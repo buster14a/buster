@@ -3429,6 +3429,7 @@ static __attribute__((noinline, cold)) void pp_read_raw_errors_slow(Preprocessor
                     break;
                 case BUSTER_PP_UNTERMINATED_CHARACTER:
                     pp_diagnose_group(pp, PP_WARNING_INVALID_PP_TOKEN, location, "missing terminating ' character");
+                    break;
                 case BUSTER_PP_TRIGRAPH_CONVERTED:
                     pp_diagnose_group(pp, PP_WARNING_TRIGRAPHS, location, "trigraph converted to '%c' character",
                                       pp_trigraph_converted(error.offset + 2 < data->length ? data->bytes[error.offset + 2] : 0));

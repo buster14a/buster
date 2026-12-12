@@ -46,7 +46,7 @@ case/#252's third review: an unterminated block comment in an #embed's line lexe
 case/#252's third review: comments that end and begin again in an #embed's line lexed again #b42524cbfde97e95	9aff986392f4a2ba
 case/#252's third review: directives hidden in an #embed's line lexed again #fc52fba96fefa9c7	be85dd34f9736692
 case/#252's third review: poisoned names in an #embed's line lexed again #67eac9a478b66db0	296a429eba841527
-case/#252's third review: poisoned names in comments of an #embed's line lexed again #b8420a0514326523	4d63ffeebc361c46
+case/#252's third review: poisoned names in comments of an #embed's line lexed again #b8420a0514326523	30b2f06a7c413073
 case/#252's third review: the token after an #embed's line lexed again #18c70fc464d2e917	f24093330400a58b
 case/#254's review: __has_include's and __has_embed's operands as their line writes them, "  x.h" alone #b7b2f29ae2ad947c	2be8cd8b7ff6e86f
 case/#254's review: __has_include's and __has_embed's operands as their line writes them, " x.h" alone #00e43f35cae03807	652873aa19290ee6
@@ -172,7 +172,7 @@ case/_Pragma's operand read expanded #01c28528bb7a46f9	854b01e81e562045
 case/__BASE_FILE__ after #line #cb97fcbdc83f7ced	ae509db16d4a0c6c
 case/__BASE_FILE__ in a forced include #49a531907b0802fc	-
 case/__LINE__ at a ')' that starts at a line splice #12dd8dce60af77da	bc3a3d08b1b3ac17
-case/__LINE__ at a ')' that starts at a trigraph's line splice #405acb21ab3465cb	e2ed3e4707c8e7d9
+case/__LINE__ at a ')' that starts at a trigraph's line splice #405acb21ab3465cb	c5176fe69b8c342a
 case/__VA_ARGS__ as a parameter #cf6d4ee61e5c35ad	b806832c0832b35c
 case/__VA_OPT__ in a macro without parameters #015e1d5615668875	3d985d31182e6024
 case/__VA_OPT__ next to ## #bf5678e21da46133	fe0f01c9c41f8513
@@ -206,7 +206,7 @@ case/a group around 50 others #5c79c7a61e6e6c93	79d935029fcb6d17
 case/a line marker's flag 2 without 1 #5b9f6ffb0da9a327	fc8c2e13cd8337b5
 case/a line marker's invalid flags #c8da3c5eae9f472e	5336527a4ad975a2
 case/a line marker's name and flags from macros #9e809ffbb16a9e19	69775aaaeb6f900e
-case/a line splice before the quote of a split literal #df0dc24d3450f274	34391583b8d2d589
+case/a line splice before the quote of a split literal #df0dc24d3450f274	e96f36e71d0eb224
 case/a line splice before the quote of u8'a' before C23 #d74f31f26a721a5c	193f347cd4fdb0e2
 case/a macro after __has_c_attribute's name #2804a0ee944e03f8	4d235b3fb7e04db9
 case/a macro-named raw embed query restores later source #bfdf9f17f71ad899	cc6b6a0eb7cba65e
@@ -380,8 +380,8 @@ case/names no character has #0e8f7c7b4fd9ba61	213655482cb28701
 case/native #694e834877600bf1	-
 case/no raw string literals in an ISO mode #cc089e56c7fb472d	a6ebc0fe2e4707f3
 case/omp pragmas expand #e2b62f2bb6181d7f	0d79d9ed28c6a264
-case/opaque header: a real unclosed comment after an opaque name #412e2ead411417c9	46f8905e397892ba
-case/opaque header: an unclosed comment delimiter in a query name #23510fe07b05f24d	d1a9dff5715d1a40
+case/opaque header: a real unclosed comment after an opaque name #412e2ead411417c9	63c1e601fe4e349d
+case/opaque header: an unclosed comment delimiter in a query name #23510fe07b05f24d	04f029ec0df5e3a4
 case/opaque header: an unclosed comment delimiter in an embed name #0e6076865638a7aa	8fe67ff68e4fd277
 case/opaque header: an unclosed comment delimiter in an include name #8ff67964c6cf5e30	c96e86255ad6a498
 case/opaque raw-looking query with no lexical overlap #a3c467a1ae4be8fe	01719a92661498d3
@@ -523,7 +523,7 @@ compile/#252's third review: an unterminated block comment in an #embed's line l
 compile/#252's third review: comments that end and begin again in an #embed's line lexed again #b42524cbfde97e95	9aff986392f4a2ba
 compile/#252's third review: directives hidden in an #embed's line lexed again #fc52fba96fefa9c7	be85dd34f9736692
 compile/#252's third review: poisoned names in an #embed's line lexed again #67eac9a478b66db0	296a429eba841527
-compile/#252's third review: poisoned names in comments of an #embed's line lexed again #b8420a0514326523	4d63ffeebc361c46
+compile/#252's third review: poisoned names in comments of an #embed's line lexed again #b8420a0514326523	30b2f06a7c413073
 compile/#252's third review: the token after an #embed's line lexed again #18c70fc464d2e917	f24093330400a58b
 compile/#254's review: __has_include's and __has_embed's operands as their line writes them, "  x.h" alone #b7b2f29ae2ad947c	2be8cd8b7ff6e86f
 compile/#254's review: __has_include's and __has_embed's operands as their line writes them, " x.h" alone #00e43f35cae03807	652873aa19290ee6
@@ -649,7 +649,7 @@ compile/_Pragma's operand read expanded #01c28528bb7a46f9	854b01e81e562045
 compile/__BASE_FILE__ after #line #cb97fcbdc83f7ced	09ea8de1c4a7c4ec
 compile/__BASE_FILE__ in a forced include #49a531907b0802fc	-
 compile/__LINE__ at a ')' that starts at a line splice #12dd8dce60af77da	146cf4d0df226797
-compile/__LINE__ at a ')' that starts at a trigraph's line splice #405acb21ab3465cb	587b042225141419
+compile/__LINE__ at a ')' that starts at a trigraph's line splice #405acb21ab3465cb	2fff466e2453e86a
 compile/__VA_ARGS__ as a parameter #cf6d4ee61e5c35ad	6a088bedea357bdc
 compile/__VA_OPT__ in a macro without parameters #015e1d5615668875	e8c38ac3f983fea4
 compile/__VA_OPT__ next to ## #bf5678e21da46133	35a09fa43f047553
@@ -683,7 +683,7 @@ compile/a group around 50 others #5c79c7a61e6e6c93	79d935029fcb6d17
 compile/a line marker's flag 2 without 1 #5b9f6ffb0da9a327	fc8c2e13cd8337b5
 compile/a line marker's invalid flags #c8da3c5eae9f472e	5336527a4ad975a2
 compile/a line marker's name and flags from macros #9e809ffbb16a9e19	12b4f0723a57ba0e
-compile/a line splice before the quote of a split literal #df0dc24d3450f274	b4eeb83b9565ec09
+compile/a line splice before the quote of a split literal #df0dc24d3450f274	4e42c7bdf44f76a4
 compile/a line splice before the quote of u8'a' before C23 #d74f31f26a721a5c	e3abce07ca471e62
 compile/a macro after __has_c_attribute's name #2804a0ee944e03f8	e00ef09eab9ceff9
 compile/a macro-named raw embed query restores later source #bfdf9f17f71ad899	cc6b6a0eb7cba65e
@@ -857,8 +857,8 @@ compile/names no character has #0e8f7c7b4fd9ba61	213655482cb28701
 compile/native #694e834877600bf1	-
 compile/no raw string literals in an ISO mode #cc089e56c7fb472d	7e5da621ad8a15b3
 compile/omp pragmas expand #e2b62f2bb6181d7f	0d79d9ed28c6a264
-compile/opaque header: a real unclosed comment after an opaque name #412e2ead411417c9	46f8905e397892ba
-compile/opaque header: an unclosed comment delimiter in a query name #23510fe07b05f24d	d1a9dff5715d1a40
+compile/opaque header: a real unclosed comment after an opaque name #412e2ead411417c9	63c1e601fe4e349d
+compile/opaque header: an unclosed comment delimiter in a query name #23510fe07b05f24d	04f029ec0df5e3a4
 compile/opaque header: an unclosed comment delimiter in an embed name #0e6076865638a7aa	8fe67ff68e4fd277
 compile/opaque header: an unclosed comment delimiter in an include name #8ff67964c6cf5e30	c96e86255ad6a498
 compile/opaque raw-looking query with no lexical overlap #a3c467a1ae4be8fe	01719a92661498d3
@@ -986,8 +986,8 @@ eval-method/case 4	91c8edf2a849cbf4
 final-copy/source 0	bdd415564fb81872
 final-copy/source 1	54488a280de27466
 # Expression overflow warnings (#4307): both modes still match Clang on all 1500 cases; two TMPDIR lengths.
-fuzz/c17	67ca9b78d5abf060
-fuzz/c23	e54e0bbedbf32500
+fuzz/c17	888280bea884e900
+fuzz/c23	9ade4910fc55dba0
 guards/!defined G || 0	cbbd5abae754f2f8
 guards/#if !defined G	27b3024125da04dc
 guards/#if !defined(G)	af5a4340aaafdfa8
@@ -2040,16 +2040,16 @@ print/a quote after '$' that a digit separator frees #4593b04d24cdbc42	f5ec458a1
 print/digit separators before C23 #431042141704afed	b8d453ad1a008b3b
 print/unknown tokens that a prefix C99 doesn't have starts #4c0cf61ecec8512a	676080e9d0aaf4aa
 print/unknown tokens that u8 starts before C23 #f93eba5f258b24eb	689262897a1f8be0
-case/-fraw-string-literals in an ISO mode #68362ffcaf0f347e	96ba85922b018564
+case/-fraw-string-literals in an ISO mode #68362ffcaf0f347e	bf3843462bc51713
 case/defined from macros in #if #28fe0ba81b481919	1d3fd00e6e3c814e
-case/raw string literals keep their splices and trigraphs #ece6a7c4bd80e0ad	cfcd8330dbf40bb5
-case/trigraphs ignored in the GNU modes #dad5bd571acb7a9a	4271125ab05c5e5e
-case/trigraphs in the ISO modes before C23 #e6d52ad2de46a021	4e17db21477e008f
-compile/-fraw-string-literals in an ISO mode #68362ffcaf0f347e	96ba85922b018564
+case/raw string literals keep their splices and trigraphs #ece6a7c4bd80e0ad	34e7a003a5479910
+case/trigraphs ignored in the GNU modes #dad5bd571acb7a9a	a67ca6b1edcf560f
+case/trigraphs in the ISO modes before C23 #e6d52ad2de46a021	3abd2100249afd62
+compile/-fraw-string-literals in an ISO mode #68362ffcaf0f347e	bf3843462bc51713
 compile/defined from macros in #if #28fe0ba81b481919	1d3fd00e6e3c814e
-compile/raw string literals keep their splices and trigraphs #ece6a7c4bd80e0ad	cfcd8330dbf40bb5
-compile/trigraphs ignored in the GNU modes #dad5bd571acb7a9a	29d41b504d79071e
-compile/trigraphs in the ISO modes before C23 #e6d52ad2de46a021	607a9e8e0419078f
+compile/raw string literals keep their splices and trigraphs #ece6a7c4bd80e0ad	34e7a003a5479910
+compile/trigraphs ignored in the GNU modes #dad5bd571acb7a9a	40c28148f188d2cf
+compile/trigraphs in the ISO modes before C23 #e6d52ad2de46a021	4d1fe46ce1360462
 print/-fraw-string-literals in an ISO mode #68362ffcaf0f347e	46d41fb92bbb4a1c
 print/defined from macros in #if #28fe0ba81b481919	080b1e7a52c71304
 print/raw string literals keep their splices and trigraphs #ece6a7c4bd80e0ad	de416c3cf66a8a6b
