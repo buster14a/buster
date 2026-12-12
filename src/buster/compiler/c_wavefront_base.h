@@ -262,6 +262,7 @@ enum WfTokKind
     WF_TOK_PP_EMPTY = 147,
     WF_TOK_PP_NUMBER = 148,
     WF_TOK_PRAGMA_PACK = 149,
+    WF_TOK_RAW_BYTES = 150,
     WF_TOK_HASH = 254,
     WF_TOK_OTHER = 255,
 };
@@ -932,7 +933,9 @@ struct WfStructInfo
     uint32_t vec_elem_ty;
     bool complete;
     bool is_vector;
+    bool has_lazy;
 };
+_Static_assert(sizeof(WfStructInfo) == 24u, "WfStructInfo must stay 24 bytes to match wf_baked_struct1_raw");
 
 enum WfMacroKind
 {
@@ -1602,6 +1605,55 @@ struct WfEngine
     bool pp_has_line_macros;
     bool pp_baked_lazy;
     bool small_unit;
+    struct WfRawBytes* raw_bytes;
+    uint32_t raw_bytes_count;
+    uint32_t raw_bytes_cap;
+    uint8_t* raw_byte_buf;
+    uint32_t raw_byte_buf_used;
+    uint32_t raw_byte_buf_cap;
+    bool raw_byte_thp_done;
+    bool lex_in_raw_hex_init;
+    bool lex_raw_hex_need_comma;
+    struct WfLazyStruct* lazy_structs;
+    struct WfLazyProto* lazy_protos;
+    uint16_t* fn_proto_idx;
+    uint8_t* lazy_tok_k;
+    uint32_t* lazy_tok_d;
+    WfTile* lazy_tile;
+    WfBind* lazy_saved_locals;
+    uint16_t* arr_ht;
+    uint16_t* arr_ht_slots;
+    uint32_t lazy_proto_count;
+    uint32_t lazy_tok_used;
+    uint32_t lazy_tok_cap;
+    uint32_t lazy_tile_used;
+};
+
+typedef struct WfLazyStruct WfLazyStruct;
+struct WfLazyStruct
+{
+    uint32_t tok_off;
+    uint32_t tok_len;
+    uint16_t attr_align;
+    uint16_t post_align;
+    uint8_t pragma_pack;
+    bool is_union;
+    bool is_packed;
+};
+
+typedef struct WfLazyProto WfLazyProto;
+struct WfLazyProto
+{
+    uint32_t tok_off;
+    uint32_t tok_len;
+    uint32_t ret_type;
+};
+
+typedef struct WfRawBytes WfRawBytes;
+struct WfRawBytes
+{
+    uint32_t offset;
+    uint32_t length;
 };
 
 typedef struct WfPlanDep WfPlanDep;

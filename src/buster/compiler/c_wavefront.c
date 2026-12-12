@@ -283,7 +283,27 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         }
 
         eng->data_cap = 16u << 20;
-        eng->data_sec = (uint8_t*)wf_slab_alloc(s, eng->data_cap, 64u);
+        eng->data_sec = (uint8_t*)wf_slab_alloc(s, eng->data_cap, BUSTER_WF_HUGE_PAGE);
+        eng->raw_bytes_cap = 4096u;
+        eng->raw_bytes = (WfRawBytes*)wf_slab_alloc(s, (uint64_t)eng->raw_bytes_cap * sizeof(WfRawBytes), 64u);
+        eng->raw_byte_buf_cap = 8u << 20;
+        eng->raw_byte_buf = (uint8_t*)wf_slab_alloc(s, eng->raw_byte_buf_cap, BUSTER_WF_HUGE_PAGE);
+        eng->lazy_structs = (WfLazyStruct*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_STRUCTS * sizeof(WfLazyStruct), 64u);
+        eng->lazy_protos = (WfLazyProto*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_FN_SIGS * sizeof(WfLazyProto), 64u);
+        eng->fn_proto_idx = (uint16_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_IDENTS * sizeof(uint16_t), 64u);
+        eng->lazy_tok_cap = 524288u;
+        eng->lazy_tok_k = (uint8_t*)wf_slab_alloc(s, (uint64_t)eng->lazy_tok_cap * sizeof(uint8_t), 64u);
+        eng->lazy_tok_d = (uint32_t*)wf_slab_alloc(s, (uint64_t)eng->lazy_tok_cap * sizeof(uint32_t), 64u);
+        eng->lazy_tile = (WfTile*)wf_slab_alloc(s, sizeof(WfTile), 64u);
+        eng->lazy_saved_locals = (WfBind*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_UNDO * sizeof(WfBind), 64u);
+        eng->arr_ht = (uint16_t*)wf_slab_alloc(s, 4096u * sizeof(uint16_t), 64u);
+        eng->arr_ht_slots = (uint16_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_ARRAYS * sizeof(uint16_t), 64u);
+        if (eng->lazy_tile != NULL)
+        {
+            eng->lazy_tile->kind = eng->lazy_tile->kind_buf0;
+            eng->lazy_tile->tok_len = eng->lazy_tile->tok_len_buf0;
+            eng->lazy_tile->data = eng->lazy_tile->data_buf0;
+        }
         eng->tdata_cap = 256u << 10;
         eng->tdata = (uint8_t*)wf_slab_alloc(s, eng->tdata_cap, 64u);
         eng->relocs = (WfObjReloc*)wf_slab_alloc(s, (uint64_t)(BUSTER_WF_MAX_RELOCS + 16u) * sizeof(WfObjReloc), 64u);
@@ -344,6 +364,10 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
              eng->pp_work_in != NULL && eng->pp_work_out != NULL &&
              eng->pp_spill != NULL &&
              eng->text != NULL && eng->rodata != NULL && eng->data_sec != NULL && eng->tdata != NULL &&
+             eng->raw_bytes != NULL && eng->raw_byte_buf != NULL &&
+             eng->lazy_structs != NULL && eng->lazy_protos != NULL && eng->fn_proto_idx != NULL &&
+             eng->lazy_tok_k != NULL && eng->lazy_tok_d != NULL && eng->lazy_tile != NULL &&
+             eng->lazy_saved_locals != NULL && eng->arr_ht != NULL && eng->arr_ht_slots != NULL &&
              eng->syms != NULL && eng->sym_remap != NULL && eng->relocs != NULL && eng->data_relocs != NULL &&
              eng->vfs_entries != NULL && eng->vfs_ht != NULL && eng->predef_snap != NULL &&
              eng->inl_defs != NULL && eng->inl_param_ids != NULL && eng->inl_data != NULL &&
@@ -747,6 +771,24 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->data_reloc_max_off = 0u;
     eng->elf_out_size = 0u;
     eng->lex_pos = 0u;
+    eng->raw_bytes_count = 0u;
+    eng->raw_byte_buf_used = 0u;
+    eng->lex_in_raw_hex_init = false;
+    eng->lex_raw_hex_need_comma = false;
+    if (eng->lazy_proto_count != 0u)
+    {
+        memset(eng->fn_proto_idx, 0, (size_t)nclear * sizeof(uint16_t));
+        eng->lazy_proto_count = 0u;
+    }
+    if (eng->arr_count > 1u)
+    {
+        uint16_t* const aht = eng->arr_ht;
+        const uint16_t* const aslots = eng->arr_ht_slots;
+        const uint32_t ac = eng->arr_count;
+        for (uint32_t i = 2u; i <= ac; i += 1u) aht[aslots[i]] = 0u;
+    }
+    eng->lazy_tok_used = 0u;
+    eng->lazy_tile_used = 0u;
     eng->carry_brace = 0u;
     eng->carry_paren = 0u;
     eng->failed = false;

@@ -1572,6 +1572,8 @@ static inline __attribute__((always_inline)) bool wf_tail_mask_ws_or_cmt(
 BUSTER_WF_PRESERVE_WARM_FE
 static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
 {
+    eng->lex_in_raw_hex_init = false;
+    eng->lex_raw_hex_need_comma = false;
     if (__builtin_expect(eng->pp_baked_lazy, 0)) wf_materialize_baked_pp_cold(eng);
     const uint8_t* const src = eng->src;
     for (;;)
@@ -2002,9 +2004,281 @@ static uint64_t wf_consume_special_rare(WfEngine* eng, uint64_t pos)
     return next;
 }
 
+// M2.5a: Direct source-byte AVX-512 raw-hex byte-array initializer scanner (`= { 0xHH, ... }`).
+// Emits one WF_TOK_RAW_BYTES token per contiguous run of comma-terminated 2-digit hex bytes,
+// stopping immediately on `#`, `/`, `\`, `}`, non-hex identifiers, or any non-`0xHH,` syntax.
+BUSTER_WF_WARM_FE
+static bool wf_lex_raw_hex_context(const WfEngine* eng, const uint8_t* k, uint32_t n, bool* need_comma)
+{
+    bool ok = false;
+    *need_comma = false;
+    if (n == 0u)
+    {
+        ok = eng->lex_in_raw_hex_init;
+        *need_comma = ok && eng->lex_raw_hex_need_comma;
+    }
+    else if (k[n - 1u] == WF_TOK_RAW_BYTES)
+    {
+        ok = true;
+    }
+    else if (n >= 2u && k[n - 1u] == WF_TOK_LBRACE && k[n - 2u] == WF_TOK_ASSIGN &&
+             (n < 3u || k[n - 3u] == WF_TOK_RBRACKET || k[n - 3u] == WF_TOK_IDENT))
+    {
+        ok = true;
+    }
+    else if ((n >= 2u && ((k[n - 1u] == WF_TOK_COMMA && k[n - 2u] == WF_TOK_INT) ||
+                          (k[n - 1u] == WF_TOK_INT && k[n - 2u] == WF_TOK_COMMA))) ||
+             (n == 1u && eng->lex_in_raw_hex_init &&
+              ((eng->lex_raw_hex_need_comma && k[0] == WF_TOK_COMMA) ||
+               (!eng->lex_raw_hex_need_comma && k[0] == WF_TOK_INT))))
+    {
+        const bool trailing_int = (k[n - 1u] == WF_TOK_INT);
+        uint32_t j = trailing_int ? (n - 1u) : n;
+        const __m128i pairs = _mm_set1_epi16((short)(WF_TOK_INT | (WF_TOK_COMMA << 8)));
+        while (j >= 16u && _mm_cmpeq_epi8_mask(_mm_loadu_si128((const __m128i*)(k + j - 16u)), pairs) == 0xffffu)
+        {
+            j -= 16u;
+        }
+        while (j >= 2u && k[j - 1u] == WF_TOK_COMMA && k[j - 2u] == WF_TOK_INT)
+        {
+            j -= 2u;
+        }
+        if (j == 0u)
+        {
+            ok = eng->lex_in_raw_hex_init && !eng->lex_raw_hex_need_comma;
+        }
+        else if (j == 1u && k[0] == WF_TOK_COMMA)
+        {
+            ok = eng->lex_in_raw_hex_init && eng->lex_raw_hex_need_comma;
+        }
+        else
+        {
+            ok = (j >= 1u && k[j - 1u] == WF_TOK_RAW_BYTES) ||
+                 (j >= 2u && k[j - 1u] == WF_TOK_LBRACE && k[j - 2u] == WF_TOK_ASSIGN &&
+                  (j < 3u || k[j - 3u] == WF_TOK_RBRACKET || k[j - 3u] == WF_TOK_IDENT));
+        }
+        *need_comma = ok && trailing_int;
+    }
+    return ok;
+}
+
+BUSTER_WF_PRESERVE_COLD
+static bool wf_lex_try_raw_hex_bytes_cold(
+    WfEngine* eng, uint32_t prev_len_in, uint32_t start_count, uint32_t limit)
+{
+    if (eng->hdr_rec_active || eng->raw_bytes_count >= eng->raw_bytes_cap) return false;
+    WfTile* const tile = eng->tile;
+    uint8_t* const out_kind = tile->kind;
+    uint8_t* const out_len = tile->tok_len;
+    uint32_t* const out_data = tile->data;
+    uint32_t count = tile->count;
+    uint64_t pos = eng->lex_pos;
+    if (prev_len_in != 0u && count > start_count)
+    {
+        count -= 1u;
+        pos = out_data[count];
+    }
+    if (count + 2u >= limit) return false;
+
+    bool need_comma = false;
+    if (!wf_lex_raw_hex_context(eng, out_kind, count, &need_comma)) return false;
+
+    const uint8_t* const src = eng->src;
+    const uint8_t* p = src + pos;
+    const uint8_t* const end = src + eng->cur_src_end;
+    while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p += 1;
+
+    const uint8_t* comma_at = NULL;
+    if (need_comma)
+    {
+        if (p >= end || *p != ',') return false;
+        comma_at = p;
+        p += 1;
+        while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p += 1;
+    }
+
+    if (p + 64 > end || p[0] != '0' || (p[1] | 0x20u) != 'x') return false;
+
+    const uint32_t out_base = eng->raw_byte_buf_used;
+    const uint32_t out_limit = (eng->raw_byte_buf_cap > out_base + 32u) ? (eng->raw_byte_buf_cap - out_base - 32u) : 0u;
+    if (out_limit < 32u) return false;
+
+    if (__builtin_expect(!eng->raw_byte_thp_done && (uint64_t)(end - p) >= (UINT64_C(256) << 10), 0))
+    {
+        eng->raw_byte_thp_done = true;
+        (void)madvise(eng->raw_byte_buf, eng->raw_byte_buf_cap, MADV_HUGEPAGE);
+        (void)madvise(eng->data_sec, eng->data_cap, MADV_HUGEPAGE);
+    }
+
+    static const uint8_t hex_low_bytes[64] __attribute__((aligned(64))) = {
+        0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
+        0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
+        0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
+    };
+    static const uint8_t hex_high_bytes[64] __attribute__((aligned(64))) = {
+        0x80, 10, 11, 12, 13, 14, 15, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
+        0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
+        0x80, 10, 11, 12, 13, 14, 15, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
+        0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
+    };
+    static const uint8_t hi_idx5_bytes[64] __attribute__((aligned(64))) = {
+        2, 7, 12, 17, 22, 27, 32, 37, 42, 47, 52, 57, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    };
+    static const uint8_t lo_idx5_bytes[64] __attribute__((aligned(64))) = {
+        3, 8, 13, 18, 23, 28, 33, 38, 43, 48, 53, 58, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    };
+    static const uint8_t hi_idx6_bytes[64] __attribute__((aligned(64))) = {
+        2, 8, 14, 20, 26, 32, 38, 44, 50, 56, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    };
+    static const uint8_t lo_idx6_bytes[64] __attribute__((aligned(64))) = {
+        3, 9, 15, 21, 27, 33, 39, 45, 51, 57, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    };
+    const __m512i hex_low = _mm512_load_si512((const void*)hex_low_bytes);
+    const __m512i hex_high = _mm512_load_si512((const void*)hex_high_bytes);
+    const __m512i hi_idx5 = _mm512_load_si512((const void*)hi_idx5_bytes);
+    const __m512i lo_idx5 = _mm512_load_si512((const void*)lo_idx5_bytes);
+    const __m512i hi_idx6 = _mm512_load_si512((const void*)hi_idx6_bytes);
+    const __m512i lo_idx6 = _mm512_load_si512((const void*)lo_idx6_bytes);
+    const __m512i b_sp = _mm512_set1_epi8(' ');
+    const __m512i b_nl = _mm512_set1_epi8('\n');
+    const __m512i b_cr = _mm512_set1_epi8('\r');
+    const __m512i b_tb = _mm512_set1_epi8('\t');
+    const __m512i b_0 = _mm512_set1_epi8('0');
+    const __m512i b_20 = _mm512_set1_epi8(0x20);
+    const __m512i b_x = _mm512_set1_epi8('x');
+    const __m512i b_cm = _mm512_set1_epi8(',');
+    const uint64_t pos0 = UINT64_C(0x0084210842108421);
+    const uint64_t pos1 = pos0 << 1;
+    const uint64_t pos23 = (pos0 << 2) | (pos0 << 3);
+    const uint64_t pos4 = pos0 << 4;
+    const uint64_t no_gap = pos0 | pos1 | (pos0 << 2);
+    const uint64_t s6_pos0 = UINT64_C(0x0041041041041041);
+    const uint64_t s6_pos1 = s6_pos0 << 1;
+    const uint64_t s6_pos23 = (s6_pos0 << 2) | (s6_pos0 << 3);
+    const uint64_t s6_pos4 = s6_pos0 << 4;
+    const uint64_t s6_pos5 = s6_pos0 << 5;
+
+    uint8_t* const out_ptr = eng->raw_byte_buf + out_base;
+    uint32_t total = 0u;
+    bool scanning = true;
+    while (scanning && p + 64 <= end && total + 16u <= out_limit)
+    {
+        _mm_prefetch((const char*)(p + 1024), _MM_HINT_T0);
+        const __m512i v = _mm512_loadu_si512((const void*)p);
+        const uint64_t m_cm_raw = (uint64_t)_mm512_cmpeq_epi8_mask(v, b_cm);
+        if (__builtin_expect((m_cm_raw & pos4) == pos4, 1))
+        {
+            const __m512i nibbles = _mm512_permutex2var_epi8(hex_low, v, hex_high);
+            const uint64_t m_zero = (uint64_t)_mm512_cmpeq_epi8_mask(v, b_0);
+            const uint64_t m_x = (uint64_t)_mm512_cmpeq_epi8_mask(_mm512_or_si512(v, b_20), b_x);
+            const uint64_t bad_hex = (uint64_t)_mm512_movepi8_mask(_mm512_or_si512(nibbles, v));
+            if (__builtin_expect((((~m_zero & pos0) | (~m_x & pos1) | (bad_hex & pos23)) == 0u), 1))
+            {
+                const __m128i hi = _mm512_castsi512_si128(_mm512_permutexvar_epi8(hi_idx5, nibbles));
+                const __m128i lo = _mm512_castsi512_si128(_mm512_permutexvar_epi8(lo_idx5, nibbles));
+                _mm_storeu_si128((__m128i*)(out_ptr + total), _mm_or_si128(_mm_slli_epi16(hi, 4), lo));
+                total += 12u;
+                p += 60;
+                continue;
+            }
+        }
+        const uint64_t m_ws_sp = (uint64_t)_mm512_cmpeq_epi8_mask(v, b_sp);
+        if (__builtin_expect(((m_cm_raw & s6_pos4) == s6_pos4) && ((m_ws_sp & s6_pos5) == s6_pos5), 0))
+        {
+            const __m512i nibbles = _mm512_permutex2var_epi8(hex_low, v, hex_high);
+            const uint64_t m_zero = (uint64_t)_mm512_cmpeq_epi8_mask(v, b_0);
+            const uint64_t m_x = (uint64_t)_mm512_cmpeq_epi8_mask(_mm512_or_si512(v, b_20), b_x);
+            const uint64_t bad_hex = (uint64_t)_mm512_movepi8_mask(_mm512_or_si512(nibbles, v));
+            if (__builtin_expect((((~m_zero & s6_pos0) | (~m_x & s6_pos1) | (bad_hex & s6_pos23)) == 0u), 1))
+            {
+                const __m128i hi = _mm512_castsi512_si128(_mm512_permutexvar_epi8(hi_idx6, nibbles));
+                const __m128i lo = _mm512_castsi512_si128(_mm512_permutexvar_epi8(lo_idx6, nibbles));
+                _mm_storeu_si128((__m128i*)(out_ptr + total), _mm_or_si128(_mm_slli_epi16(hi, 4), lo));
+                total += 10u;
+                p += 60;
+                continue;
+            }
+        }
+        const uint64_t ws = m_ws_sp | (uint64_t)(_mm512_cmpeq_epi8_mask(v, b_nl) |
+                                                 _mm512_cmpeq_epi8_mask(v, b_cr) | _mm512_cmpeq_epi8_mask(v, b_tb));
+        const uint64_t non_ws = ~ws;
+        if (non_ws == 0u)
+        {
+            p += 64;
+        }
+        else
+        {
+            const uint32_t n = (uint32_t)__builtin_popcountll(non_ws);
+            const uint32_t k_max = n / 5u;
+            if (k_max == 0u)
+            {
+                const uint32_t skip = (uint32_t)__builtin_ctzll(non_ws);
+                if (skip != 0u) p += skip;
+                else scanning = false;
+            }
+            else
+            {
+                const __m512i compact = _mm512_maskz_compress_epi8((__mmask64)non_ws, v);
+                const __m512i nibbles = _mm512_permutex2var_epi8(hex_low, compact, hex_high);
+                const uint64_t m_zero = (uint64_t)_mm512_cmpeq_epi8_mask(compact, b_0);
+                const uint64_t m_x = (uint64_t)_mm512_cmpeq_epi8_mask(_mm512_or_si512(compact, b_20), b_x);
+                const uint64_t m_cm = (uint64_t)_mm512_cmpeq_epi8_mask(compact, b_cm);
+                const uint64_t bad_hex = (uint64_t)_mm512_movepi8_mask(_mm512_or_si512(nibbles, compact));
+                const uint64_t gap = _pext_u64(ws >> 1, non_ws);
+                const uint64_t valid_len = _bzhi_u64(~UINT64_C(0), k_max * 5u);
+                const uint64_t bad = ((~m_zero & pos0) | (~m_x & pos1) | (bad_hex & pos23) | (~m_cm & pos4) | (gap & no_gap)) & valid_len;
+                const uint32_t k = bad == 0u ? k_max : ((uint32_t)__builtin_ctzll(bad) / 5u);
+                if (k != 0u)
+                {
+                    const __m128i hi = _mm512_castsi512_si128(_mm512_permutexvar_epi8(hi_idx5, nibbles));
+                    const __m128i lo = _mm512_castsi512_si128(_mm512_permutexvar_epi8(lo_idx5, nibbles));
+                    _mm_storeu_si128((__m128i*)(out_ptr + total), _mm_or_si128(_mm_slli_epi16(hi, 4), lo));
+                    total += k;
+                    const uint64_t comma_bit = _pdep_u64(UINT64_C(1) << (k * 5u - 1u), non_ws);
+                    p += (uint32_t)__builtin_ctzll(comma_bit) + 1u;
+                }
+                if (bad != 0u) scanning = false;
+            }
+        }
+    }
+    if (total < 16u) return false;
+
+    const uint32_t rb_idx = eng->raw_bytes_count;
+    eng->raw_bytes[rb_idx] = (WfRawBytes){ .offset = out_base, .length = total };
+    eng->raw_bytes_count = rb_idx + 1u;
+    eng->raw_byte_buf_used = out_base + total;
+    if (comma_at != NULL)
+    {
+        out_kind[count] = WF_TOK_COMMA;
+        out_len[count] = 1u;
+        out_data[count] = (uint32_t)(comma_at - src);
+        count += 1u;
+    }
+    out_kind[count] = WF_TOK_RAW_BYTES;
+    out_len[count] = 0u;
+    out_data[count] = rb_idx;
+    count += 1u;
+    tile->count = count;
+    eng->lex_pos = (uint64_t)(p - src);
+    return true;
+}
+
 // Stage 1 V12V57C: Fixed-stride 64B AVX-512 lexer + 128B escalated dual-load comment warp.
 BUSTER_WF_HOT_FE
-static uint32_t wf_lex_tile(WfEngine* eng, uint32_t start_count, uint32_t max_tokens)
+static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32_t start_count, uint32_t limit, bool* saw_char_io)
 {
     const uint8_t* const src = eng->src;
     uint64_t len = (uint64_t)eng->cur_src_end;
@@ -2012,8 +2286,6 @@ static uint32_t wf_lex_tile(WfEngine* eng, uint32_t start_count, uint32_t max_to
     uint8_t* const out_kind = tile->kind;
     uint8_t* const out_len = tile->tok_len;
     uint32_t* const out_data = tile->data;
-    eng->lex_start_count = start_count;
-    eng->lex_stopped_at_dir = false;
 
     const __m512i lut_lo = _mm512_load_si512((const void*)wf_ascii_lut_lo);
     const __m512i lut_hi = _mm512_load_si512((const void*)wf_ascii_lut_hi);
@@ -2031,10 +2303,8 @@ static uint32_t wf_lex_tile(WfEngine* eng, uint32_t start_count, uint32_t max_to
 
     uint64_t pos = eng->lex_pos;
     uint32_t count = start_count;
-    bool saw_char = false;
+    bool saw_char = *saw_char_io;
     uint32_t prev_len = 0u; // 0 if no trailing word, 1..191 if lane 63 of prev chunk was a word char
-    const uint32_t hard_cap = BUSTER_WF_TILE_MAX - 2048u;
-    const uint32_t limit = max_tokens < hard_cap ? max_tokens : hard_cap;
 
     while (pos < len && count < limit)
     {
@@ -2486,8 +2756,66 @@ wf_lex_done:;
 
     eng->lex_pos = pos < len ? pos : len;
     tile->count = count;
+    *saw_char_io = saw_char;
+    return count;
+}
+
+BUSTER_WF_HOT_FE
+static uint32_t wf_lex_tile(WfEngine* eng, uint32_t start_count, uint32_t max_tokens)
+{
+    WfTile* const tile = eng->tile;
+    eng->lex_start_count = start_count;
+    eng->lex_stopped_at_dir = false;
+    const uint32_t hard_cap = BUSTER_WF_TILE_MAX - 2048u;
+    const uint32_t limit = max_tokens < hard_cap ? max_tokens : hard_cap;
+    uint32_t count = start_count;
+    bool saw_char = false;
+
+    if (__builtin_expect(eng->lex_in_raw_hex_init && eng->lex_pos < (uint64_t)eng->cur_src_end && count < limit, 0))
+    {
+        tile->count = count;
+        if (wf_lex_try_raw_hex_bytes_cold(eng, 0u, start_count, limit)) count = tile->count;
+    }
+
+    while (eng->lex_pos < (uint64_t)eng->cur_src_end && count < limit)
+    {
+        const uint32_t step_lim = (count + 4096u < limit) ? (count + 4096u) : limit;
+        count = wf_lex_tile_core(eng, count, step_lim, &saw_char);
+        if (eng->lex_stopped_at_dir || eng->failed || eng->lex_pos >= (uint64_t)eng->cur_src_end || count >= limit) break;
+        if (count > start_count)
+        {
+            const uint8_t lk = tile->kind[count - 1u];
+            if (__builtin_expect(lk == WF_TOK_COMMA || lk == WF_TOK_INT || lk == WF_TOK_LBRACE || lk == WF_TOK_RAW_BYTES, 0))
+            {
+                if (wf_lex_try_raw_hex_bytes_cold(eng, 0u, start_count, limit)) count = tile->count;
+            }
+        }
+    }
+
+    if (!eng->lex_stopped_at_dir && eng->lex_pos < (uint64_t)eng->cur_src_end && count > 0u)
+    {
+        const uint8_t lk = tile->kind[count - 1u];
+        if (__builtin_expect(lk == WF_TOK_RAW_BYTES || lk == WF_TOK_LBRACE || lk == WF_TOK_COMMA || lk == WF_TOK_INT, 0))
+        {
+            bool nc = false;
+            eng->lex_in_raw_hex_init = wf_lex_raw_hex_context(eng, tile->kind, count, &nc);
+            eng->lex_raw_hex_need_comma = nc;
+        }
+        else
+        {
+            eng->lex_in_raw_hex_init = false;
+            eng->lex_raw_hex_need_comma = false;
+        }
+    }
+    else
+    {
+        eng->lex_in_raw_hex_init = false;
+        eng->lex_raw_hex_need_comma = false;
+    }
+
+    tile->count = count;
     tile->saw_char = saw_char;
-    memset(out_kind + count, 0, BUSTER_WF_TILE_PAD);
+    memset(tile->kind + count, 0, BUSTER_WF_TILE_PAD);
     eng->stats.total_tokens += (count - start_count);
     return count;
 }
