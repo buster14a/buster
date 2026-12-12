@@ -1870,11 +1870,13 @@ static __attribute__((noinline)) uint32_t tape_cc_decay_slow(TapeCC* cc, TapeVal
 }
 
 // Whether a value is an array's or a function's designator, whose address clang knows isn't null: not a string
-// literal, not a weak symbol (#3820).
+// literal, not a weak symbol (#3820). A designator loaded for its address is an IND that keeps its symbol
+// (index 0, tape_cc_operand_ident_slow's GLOBAL_GOT case), so it counts as a global here too.
 static bool tape_cc_designator_known(const TapeCC* cc, const TapeValue* v)
 {
     const uint32_t cls = tape_cc_class(cc, v->type);
-    const bool global = v->kind == TAPE_VALUE_GLOBAL || v->kind == TAPE_VALUE_GLOBAL_GOT;
+    const bool global = v->kind == TAPE_VALUE_GLOBAL || v->kind == TAPE_VALUE_GLOBAL_GOT ||
+                        (v->kind == TAPE_VALUE_IND && v->index == 0 && v->sym < cc->compiled->sym_count);
     const bool string = v->kind == TAPE_VALUE_GLOBAL && v->sym == cc->compiled->section_syms[TAPE_SECTION_STRINGS];
     const bool weak = global && (cc->compiled->syms[v->sym].flags & BUSTER_TAPE_SYM_WEAK) != 0;
     return (cls == TAPE_CLASS_ARRAY || cls == TAPE_CLASS_FUNCTION) && !string && !weak;

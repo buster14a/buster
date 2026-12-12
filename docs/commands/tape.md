@@ -927,6 +927,11 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   undefined, and read in `config-b.c`, where all are; and `made-b.c` pastes and
   stringifies `__LINE__` after `made-a.c` left long numbers in the front's
   scratch. (The larger unit of each pair is compiled first whatever the order.)
+  Seven more carry transparent unions (#4243): three share `transparent.h`,
+  whose union's mark must reach each unit the header is replayed into, and four
+  share `transparent-late.h`, whose union the third marks by a typedef after the
+  header. The fourth replays the snapshot the third left, so the mark comes back
+  off only where it noted the type mutated.
   With and without `-w`, each object must be the path's and the unit's alone.
 - **Target features.** Twelve units by the driver, each for its `-march`
   (`tape_test_target_features`): 32- and 64-byte vectors with and without
@@ -1479,11 +1484,13 @@ a definition (the checks above leave it), and under the typed stream. Every othe
 **musttail** (#4245, `tape_cc_musttail`, `tape_cc_tail_call`). `__attribute__((musttail)) return f(x);` is a jump: the
 call's arguments are placed as for the common call (at most six general values), then the homes' registers are
 restored, `leave`, and `jmp` to the callee (a pointer's callee first in `r11`), so a recursion of any depth keeps one
-frame, as clang's does. A function with one keeps every home the census chose (its restores aren't trimmed). The return's
-expression must be one call, after any `__extension__` and parentheses around it: a name or a parenthesized callee,
-postfix operators, the call. The callee's signature must be the caller's up to qualifiers at any level (clang's
-`hasSimilarType`). These leave: another signature, a variadic or unprototyped one, a call in an argument or anything
-around the call, a callee the common call doesn't place (an indexed table's, records, floats, more than six arguments),
+frame, as clang's does. An indexed table's callee (`table[i](x)`, #4245) is loaded to `r11` from its base and index
+registers before the arguments are loaded, the index having been evaluated before them as the tokens were read; a
+statement-expression callee is not loaded so. A function with one keeps every home the census chose (its restores
+aren't trimmed). The return's expression must be one call, after any `__extension__` and parentheses around it: a name or a
+parenthesized callee, postfix operators, the call. The callee's signature must be the caller's up to qualifiers at any
+level (clang's `hasSimilarType`). These leave: another signature, a variadic or unprototyped one, a call in an argument
+or anything around the call, a callee the common call doesn't place (records, floats, more than six arguments),
 a cleanup in scope, a statement expression, the attribute on a declaration or on a statement but a return, and the
 typed stream's sink, which doesn't follow it. The C23 spelling `[[clang::musttail]]` (#4245,
 `tape_cc_bracket_musttail`) is taken alone, without arguments, before a return in statement position (after a label
@@ -2533,6 +2540,11 @@ is one test where the code is hot, without a branch inside, and a cold function 
   thread-local object and without: each named section has clang's type and flags and its relocations their own
   section, no two sections' bytes overlap, the options' sections and symbols are as asked and the program runs; a
   lane (`--lanes 1`) of it and `placed.c`, in both orders, gives each unit its object alone.
+  `tests/tape/sections/writable.c` (#4245) is the writable non-dot cut's own fixture: tentative objects are
+  zero-filled `PROGBITS` beside initialized and static ones, a pointer at another object of the same section has
+  its relocations in a section of its own, and `tape_test_writable_sections` reads the object for each named
+  section's type, flags, alignment and size, its relocations' aim, the tentative bytes' zeros and the symbols'
+  sections, with four fewer sections in a unit that names none.
 - **Functions aligned past 16 and no_builtin** (#4252): `aligned(N)` on a function places its code at a multiple
   of N up to a page (the gap is int3s, `.text`'s alignment the largest), but on an inline function that is neither
   static nor extern, whose body has a symbol of its own (it leaves). clang's `no_builtin` on a function's
@@ -3277,6 +3289,133 @@ an undefined function only there links, as clang's does:
 
 `test-tape`'s `tape_test_unreached` compiles `tests/tape/unreached/dropped.c` (the shapes clang drops, after which code
 a jump reaches runs) and `kept.c` (eight that clang keeps, each its own undefined name).
+
+## Vector literals filled whole (#3817)
+
+The intrinsic headers write `_mm512_setzero_si512` as `(__m512i)(__v8di){0, 0, 0, 0, 0, 0, 0, 0}` and
+`_mm512_set1_epi32` as a list of sixteen `__s`; the compiler's own sources call those sets about 5,650 times. A compound
+literal's object was zeroed and then given each element, a store each (`_mm512_set1_epi32` 41 instructions).
+`tape_cc_vector_fill` looks at a vector's list at its `{` first:
+
+- **Zeros**: every listed element a zero constant (`0`, `0LL`, `'\0'`, `0.0f`, `0.0`; fewer than the vector's elements
+  too). At 32 bytes with AVX, and at 64 with AVX-512F, VEX's `vpxor` of a register and one store fill it; otherwise
+  the zero stores as before. Either way no element is stored.
+- **One name**: the same name listed once for each element, an automatic object (in its slot, or a home's register,
+  #3820) of the element's own type, const or not; not volatile, static, global, another type's (whose elements
+  convert) or parenthesized. Its object is broadcast and stored: `vpbroadcastb`, `w`, `d` or `q` from memory with VEX at
+  16 and 32 bytes (AVX2) and EVEX at 64 (AVX-512F, and AVX-512BW for bytes and words); a home's register by EVEX's
+  form of a general register (with AVX-512VL below 64 bytes), or where only AVX2 is there by `vmovd` or `vmovq` and
+  VEX's broadcast of the vector register. Where the function's features have neither, its elements are stored.
+
+The list's names are read as its elements would be (`BUSTER_TAPE_WALL_NAME`: -Wall's uses, `-Wuninitialized`), and its
+`}` is then the operand state's next token: `tape_cc_operand_slow` hands it to `tape_cc_compound_filled`, which ends the
+literal as its elements' end does (its value, a vector clang may know). Any other list (a lane short, two names, a zero
+among names) is the elements' as before. `tests/tape/selfhost/vector-fills.c` runs by the driver at x86-64-v4, -v3 and
+-v2; `tests/tape/vector-fills/windows.c`, one of `test-tape`'s programs, has lists of 64 zeros and of 64 names read
+ahead across the windows' edges (without AVX: zero stores, and the names' elements stored).
+
+## Shuffles by unpacks and runs (#3817)
+
+`__builtin_shufflevector` with constant selectors (the headers' `_mm512_unpacklo_epi32`, `_mm512_broadcast_i32x4`,
+`_mm512_castsi512_si128` and the other casts) was built element by element, a load and a store each after the
+result's slot was zeroed (`_mm512_broadcast_i32x4` 47 instructions), but for four 32-bit lanes of 16 bytes (#4042's
+SSE2 shuffles, kept). `tape_cc_vector_shuffle` now takes, in turn:
+
+- **An unpack** (`tape_cc_shuffle_unpack`): operands and result of one size, and in each 128-bit lane the low (or
+  high) halves of a's lane and b's interleaved, a's first: `punpckl`/`punpckh` of bytes, words, dwords or quadwords,
+  SSE2's at 16 bytes, VEX's at 32 with AVX2, EVEX's at 64 with AVX-512F (BW for bytes and words; quadwords W1).
+- **Runs** (`tape_cc_shuffle_runs`): each maximal run of consecutive elements of one operand is copied by the widest
+  moves that fit, 16 bytes through an XMM register (SSE2's `movdqu`, every function's; a run that reads the 16 bytes
+  the register holds doesn't load them again) and less through r11. A run of one element is a load and a store, as
+  before; the `-1` selectors' lanes are zeroed run by run, or the whole result first where that takes fewer stores
+  (`tape_cc_zero_stores`: every other selector `-1`), as it was, so no shuffle's code grew.
+
+`_mm512_broadcast_i32x4` is 12 instructions. The vector builtins are bound only in a unit that includes the intrinsic
+headers (`tape_cc_vector_builtins_bind`), so `tests/tape/selfhost/shuffles.c` includes them at every `-march`; it runs
+by the driver at x86-64-v4, -v3 and -v2 against clang -O0's values (every unpack shape, runs of several shapes, fixed
+random selectors, `-1` selectors and the headers' own shuffles).
+
+## Transparent unions (#4243)
+
+GNU's `transparent_union` on a union (`c_tape_transparent.c`): said before the union's body, after it, or on a typedef
+of a union whose members aren't all pointers. A typedef of pointers alone (glibc's `__SOCKADDR_ARG`) is still the
+first member's type under the typedef's name (`tape_cc_transparent_spelling`). The union stays a union, marked
+`BUSTER_TAPE_MARK_TRANSPARENT`, and follows clang's code (`useFirstFieldIfTransparentUnion`, probed at `-O0`):
+
+- **Arguments** of the union's type, to a parameter of it or past a prototype's parameters, travel in the first
+  member's convention (`tape_cc_call_general`; the record fast path doesn't take them): a short sign-extended, a
+  pointer in a register, a record by its own classes, an `__int128` in two registers.
+- **An argument of a member's type** initializes the first member, in order, that takes it, as clang checks each
+  member's assignment: a null pointer constant to a pointer member, an arithmetic value to an arithmetic member, a
+  pointer to a pointer member of the same pointee or of `void` that keeps its qualifiers, a record to a member of
+  its type. It goes into a temporary of the union's, which then travels as the first member.
+- **A parameter** of the union's type is received the same way into the union's slot (no home). One the caller left
+  on the stack is copied to the frame.
+- **`va_arg`** of the union's type fetches its first member's.
+- **A return** takes the union's own classes, as any union's.
+- **Compatibility**: GNU's merge (`mergeTransparentUnionType`) makes a function's parameter of the union's type
+  compatible with one of a member's type. The path applies it where it compares types as C does
+  (`tape_cc_types_compatible_c`: `_Generic`, `__builtin_types_compatible_p`, an alias's type). Elsewhere the two
+  stay apart and the unit leaves. A redeclaration that needs the merge gives the function a composite type, with the
+  member's type in place of the union's, which the path doesn't make. The same goes for a conversion, comparison or
+  conditional between pointers to two such functions.
+
+Clang ignores the attribute, saying so (`-Wignored-attributes`), for a union without members, a floating or vector
+first member, a member of another size or aligned past the first, or a bit-field: the path leaves for that warning.
+Under `-w`, where the warning is off, the union stays a plain union, as it does in clang.
+It also leaves for:
+
+- a struct's or an enum's attribute;
+- the attribute on a union declared without its body;
+- a union aligned past its first member. Clang passes such a union as itself, at its own size and alignment, once
+  the registers run out (`getIndirectResult` of the original type), and the path doesn't follow that.
+- the attribute said after a function's type took the union. The typedef of a union used before is one-pass code the
+  path doesn't revisit.
+
+`tests/tape/selfhost/transparent-unions.c` runs by the driver against clang -O0's values. It checks each side of a
+call against the first members' plain convention, which is clang's already. A plain function is called through a
+pointer to one of the unions' parameters, and a function of the unions' parameters through a pointer of the plain
+types. These calls go in registers and on the stack, and through `va_arg` both ways.
+
+## Loops inside statement expressions (#4243)
+
+A statement expression's `while`, `do` and `for` (`c_tape_stmt_loops.c`), with `break` and `continue` that stay
+inside it. The engine that reads a statement expression's statements inside the expression machine keeps a control
+record for each open statement (`TapeStmtControl`); a loop is one more. Its condition and a `for`'s step are frames of
+the engine, as an `if`'s condition is.
+
+- **Before a loop,** the values of the expression around it leave their registers, as before an `if` or a `do`. A call
+  in the loop's body would otherwise spill them on its path, again each time around.
+- **`while (C) S`:** `C`'s start is the loop's top. Its false jumps and the breaks are the exits, and `S` ends with a
+  jump back to the top, where a `continue` jumps too.
+- **`do S while (C);`:** a `break` jumps past `C`, a `continue` to `C`'s start.
+- **`for (I; C; E) S`:** `I` is read as a statement, in the `for`'s own scope.
+  - `C`'s start is the condition's place; its false jumps and the breaks are the exits.
+  - `E` is placed after `C`, behind a jump around it into `S`, and ends with a jump back to `C`.
+  - `S` ends with a jump back to `E` (to `C` where `E` is empty), where a `continue` jumps too.
+
+  No token is read twice. Each turn of such a loop takes one jump more than the statement machine's, which replays
+  `E` after `S`.
+- **`-Wunsequenced`:** the sequence check (`c_tape_sequence.c`) reads each of the loops' clauses as a full expression
+  of its own.
+
+These leave the unit:
+
+- a `break` or `continue` that would leave the statement expression;
+- a loop whose condition is the constant false, whose body clang's code keeps;
+- `goto`, labels, `switch`, `return` and `asm` inside a statement expression.
+
+A statement expression holds no cleanup or variable length array (both leave), so a jump crosses nothing it must undo.
+An empty body after a loop's `)` is warned (`-Wempty-body`) more widely than clang warns it, so that unit leaves too.
+
+`tests/tape/stmt-expr-loops/loops.c`, one of test-tape's programs, runs these loops against clang's value. Its counters
+and sums are the function's own locals, read after the statement expression. It also covers:
+
+- values of the expression around a loop;
+- calls in a loop's body;
+- a `do`'s and a `while`'s `continue`;
+- nested loops and statement expressions;
+- conditions with the comma operator.
 
 ## Contraction (#4451)
 

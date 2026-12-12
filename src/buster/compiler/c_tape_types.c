@@ -886,6 +886,24 @@ static inline uint32_t tape_record_origin(const TapeType* record, uint32_t index
 #define BUSTER_TAPE_COMPATIBLE_PAIRS 32u
 #define BUSTER_TAPE_SIMPLE_PARAMS 16u   // a function pointer's parameters inside a type's constant (#3820)
 
+// GNU's merge of function parameters (clang's mergeTransparentUnionType): a transparent union's parameter and one of a
+// type of its members are compatible (#4243), for _Generic, __builtin_types_compatible_p and an alias's type
+// (tape_cc_types_compatible_c). The member's type is compared by its handle, unqualified: the path's other compatible
+// pairs (an array's, a function's) aren't a member's here, and their pair is called incompatible.
+static bool tape_cc_transparent_member_of(const TapeCC* cc, uint32_t union_type, uint32_t other)
+{
+    const TapeType* const record = cc->types + (union_type >> BUSTER_TAPE_TYPE_SHIFT);
+    bool member = false;
+    if ((union_type & BUSTER_TAPE_TYPE_DEPTH) == 0 && record->kind == TAPE_TYPE_UNION && (record->marks & BUSTER_TAPE_MARK_TRANSPARENT) != 0)
+    {
+        for (uint32_t m = 0; m < record->count && !member; m += 1)
+        {
+            member = tape_cc_unqualified(cc->members[record->first + m].type) == other;
+        }
+    }
+    return member;
+}
+
 static bool tape_cc_types_compatible_as(const TapeCC* cc, uint32_t a, uint32_t b, bool unprototyped)
 {
     uint32_t xs[BUSTER_TAPE_COMPATIBLE_PAIRS];
@@ -932,7 +950,11 @@ static bool tape_cc_types_compatible_as(const TapeCC* cc, uint32_t a, uint32_t b
                     {
                         const uint32_t px = cc->params[tx->first + i];
                         const uint32_t py = cc->params[ty->first + i];
-                        if (px != py)
+                        // (GNU's merge of a transparent union's parameter, in C's compatibility alone: a redeclaration that
+                        // relies on it gives the function the member's type, which the path doesn't, and leaves. The
+                        // handles' test comes first: most parameters are the same handle.)
+                        if (px != py && !(unprototyped && (tape_cc_transparent_member_of(cc, tape_cc_unqualified(px), tape_cc_unqualified(py)) ||
+                                                           tape_cc_transparent_member_of(cc, tape_cc_unqualified(py), tape_cc_unqualified(px)))))
                         {
                             xs[pending] = tape_cc_unqualified(px);
                             ys[pending] = tape_cc_unqualified(py);
@@ -3495,11 +3517,13 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_attribute_subject(TapeCC
     return result;
 }
 
-// A record's own attributes, after its keyword or its body, that the path doesn't take. transparent_union said of
-// the union itself makes every use of it by value pass as its first member: the path has that for a typedef's name
-// alone (tape_cc_declaration). A deprecated tag leaves where it is declared (#4344): clang speaks where it is used,
-// which the path doesn't follow (wider). A mode, which clang refuses there, and what only a declaration takes (hot,
-// cold, error, warning, flatten, alloc_size, alloc_align, format_arg, unavailable) leave too (#4351).
+static void tape_cc_transparent_mark(TapeCC* cc, uint32_t type);
+
+// A record's own attributes, after its keyword or its body, that the path doesn't take. transparent_union said of a
+// union is its definition's (c_tape_transparent.c, #4243), and a struct's or an enum's leaves. A deprecated tag leaves
+// where it is declared (#4344): clang speaks where it is used, which the path doesn't follow (wider). A mode, which
+// clang refuses there, and what only a declaration takes (hot, cold, error, warning, flatten, alloc_size, alloc_align,
+// format_arg, unavailable) leave too (#4351).
 static __attribute__((noinline, cold)) void tape_cc_record_attributes(TapeCC* cc, const TapeAttributes* attributes)
 {
     const uint32_t flags = attributes->flags;
@@ -3509,7 +3533,7 @@ static __attribute__((noinline, cold)) void tape_cc_record_attributes(TapeCC* cc
     }
     if ((flags & BUSTER_TAPE_ATTR_TRANSPARENT) != 0)
     {
-        tape_cc_bail(cc, "a transparent_union attribute on a union's definition");
+        tape_cc_bail(cc, "a transparent_union attribute on a struct or an enum (-Wignored-attributes)");
     }
     if ((flags & BUSTER_TAPE_ATTR_DEPRECATED) != 0)
     {
@@ -7307,6 +7331,7 @@ struct TapeRecordFrame
     uint8_t has_bitfield;      // a trailing packed attribute needs a different bit-field layout
     uint8_t bitfield_active;   // a run ends at an ordinary member, a zero-width field or the record's end
     uint8_t has_underaligned_check; // packed member or anonymous record: finalize bit 31 on close
+    uint8_t transparent;       // a union's transparent_union, said before its tag (c_tape_transparent.c, #4243)
     TapeSpec outer;            // the specifiers the definition interrupted
     uint32_t bitfield_first;   // the run's first staged member (unnamed fields still contribute to its bounds)
     uint64_t bitfield_start;   // the run's first bit
@@ -8411,6 +8436,9 @@ static __attribute__((noinline)) bool tape_cc_specifiers(TapeCC* cc, TapeSpec* o
             any = true;
             TapeAttributes attributes = { 0 };
             tape_cc_attributes(cc, &attributes);
+            // (A union's transparent_union is its definition's, below: c_tape_transparent.c, #4243.)
+            const uint32_t transparent = is_union ? attributes.flags & BUSTER_TAPE_ATTR_TRANSPARENT : 0u;
+            attributes.flags &= ~transparent;
             if (__builtin_expect(((attributes.flags & (BUSTER_TAPE_ATTR_TRANSPARENT | BUSTER_TAPE_ATTR_DEPRECATED | BUSTER_TAPE_ATTR_REFUSED | BUSTER_TAPE_ATTR_FLATTEN | BUSTER_TAPE_ATTR_PLACED | BUSTER_TAPE_ATTR_ALIGNAS | BUSTER_TAPE_ATTR_MUST_USE | BUSTER_TAPE_ATTR_WEAK)) | (attributes.mode & 0xffu)) != 0, 0))
             {
                 tape_cc_record_attributes(cc, &attributes);
@@ -8466,6 +8494,7 @@ static __attribute__((noinline)) bool tape_cc_specifiers(TapeCC* cc, TapeSpec* o
                     f->align = 1;
                     f->declared_align = attributes.aligned;
                     f->is_union = (uint8_t)is_union;
+                    f->transparent = (uint8_t)(transparent != 0);
                     f->packed = (uint8_t)((attributes.flags & BUSTER_TAPE_ATTR_PACKED) != 0 || cc->pack == 1u);
                     f->max_align = (uint8_t)(cc->pack > 1u ? cc->pack : 0u);
                     f->outer = spec;
@@ -8478,6 +8507,11 @@ static __attribute__((noinline)) bool tape_cc_specifiers(TapeCC* cc, TapeSpec* o
             else if (tag == 0)
             {
                 tape_cc_bail(cc, "a record without a tag or a body");
+            }
+            else if (__builtin_expect(transparent != 0, 0))
+            {
+                // (clang applies it to the union declared before, where the path doesn't follow it.)
+                tape_cc_bail(cc, "a transparent_union attribute on a union's declaration without its body");
             }
             else
             {
@@ -8504,6 +8538,8 @@ static __attribute__((noinline)) bool tape_cc_specifiers(TapeCC* cc, TapeSpec* o
                 cc->pos += 1;
                 TapeAttributes attributes = { 0 };
                 tape_cc_attributes(cc, &attributes);
+                const uint32_t transparent = f->is_union ? (attributes.flags & BUSTER_TAPE_ATTR_TRANSPARENT) | (uint32_t)f->transparent : 0u;
+                attributes.flags &= f->is_union ? ~(uint32_t)BUSTER_TAPE_ATTR_TRANSPARENT : ~0u;
                 if (__builtin_expect(((attributes.flags & (BUSTER_TAPE_ATTR_TRANSPARENT | BUSTER_TAPE_ATTR_DEPRECATED | BUSTER_TAPE_ATTR_REFUSED | BUSTER_TAPE_ATTR_FLATTEN | BUSTER_TAPE_ATTR_PLACED | BUSTER_TAPE_ATTR_ALIGNAS | BUSTER_TAPE_ATTR_MUST_USE | BUSTER_TAPE_ATTR_WEAK)) | (attributes.mode & 0xffu)) != 0, 0))
                 {
                     tape_cc_record_attributes(cc, &attributes);
@@ -8594,6 +8630,10 @@ static __attribute__((noinline)) bool tape_cc_specifiers(TapeCC* cc, TapeSpec* o
                     uint8_t x87_flags = 0;
                     record->abi = tape_cc_record_x87(cc, cc->members + record->first, record->count, f->packed != 0 || f->max_align != 0, &x87_flags);
                     record->flags |= x87_flags;
+                }
+                if (__builtin_expect(transparent != 0, 0) && cc->bail == NULL)
+                {
+                    tape_cc_transparent_mark(cc, f->type);
                 }
                 staged = f->stage_base;
                 spec = f->outer;

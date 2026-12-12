@@ -6595,17 +6595,44 @@ static __attribute__((noinline, cold)) void tape_cc_compound_open(TapeCC* cc, ui
         }
         const int32_t at = base != 0 ? base : tape_cc_block_slot(cc, size, tape_cc_align(cc, object));
         const TapeValue place = { .type = object, .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .disp = at };
-        tape_cc_zero(cc, &place, size);
-        cc->compounds[cc->compound_count] = (TapeCompound){ .type = object, .base = at, .frame_base = frame_base, .depth = 1, .declaration = (uint8_t)declaration, .track = tape_cc_init_track(cc) };
+        // (A vector's list of zeros, or of one name, fills it whole: tape_cc_vector_fill, #3817.)
+        const uint32_t filled = base == 0 && !declaration && tape_cc_is_vector(cc, object) ? tape_cc_vector_fill(cc, object, &place) : 0u;
+        if (filled == 0)
+        {
+            tape_cc_zero(cc, &place, size);
+        }
+        cc->compounds[cc->compound_count] = (TapeCompound){ .type = object, .base = at, .frame_base = frame_base, .depth = 1, .declaration = (uint8_t)declaration, .filled = (uint8_t)(filled != 0), .track = tape_cc_init_track(cc) };
         cc->compound_count += 1;
         tape_cc_init_frame(cc, &cc->compound_frames[frame_base], listed, 0, true, true);
         cc->pos += 1;
         tape_cc_push_op(cc, (TapeOp){ .kind = TAPE_OP_PAREN, .prec = 0, .token = TAPE_LBRACE, .a = cc->compound_count - 1u });
-        if (tape_cc_compound_elements(cc) != TAPE_EXPR_OPERAND && cc->bail == NULL)
+        if (filled != 0)
+        {
+            tape_cc_vector_fill_names(cc, filled);
+        }
+        else if (tape_cc_compound_elements(cc) != TAPE_EXPR_OPERAND && cc->bail == NULL)
         {
             tape_cc_bail(cc, "a compound literal without an expression in it");
         }
     }
+}
+
+// `}` where an operand should be: a vector's compound literal tape_cc_vector_fill filled ends there, its value made
+// as its elements' end makes it (tape_cc_compound_elements). Anything else is a syntax error.
+static __attribute__((noinline, cold)) TapeExprState tape_cc_compound_filled(TapeCC* cc)
+{
+    TapeExprState state = TAPE_EXPR_END;
+    const bool filled = cc->compound_count != 0 && cc->otop->kind == TAPE_OP_PAREN && cc->otop->token == TAPE_LBRACE && cc->otop->a == cc->compound_count - 1u &&
+                        cc->compounds[cc->compound_count - 1u].filled != 0;
+    if (filled)
+    {
+        state = tape_cc_compound_elements(cc);
+    }
+    else
+    {
+        tape_cc_bail(cc, "an expression the path doesn't read (_Generic, a statement expression, a builtin's keyword) or a syntax error");
+    }
+    return state;
 }
 
 // An element's expression ended at its `,` (taken) or `}` (the current token): its value is stored where the cursor is,
@@ -6685,6 +6712,9 @@ static __attribute__((noinline, cold)) TapeExprState tape_cc_compound_next(TapeC
 // A statement expression's statements that ended (the current token follows the last of them): an if's arm, its else,
 // a do's body. Where a do's body did, its condition is next (TAPE_EXPR_OPERAND, the engine's frame pushed);
 // otherwise the statements go on (TAPE_EXPR_END here means only that).
+// Loops inside statement expressions (#4243).
+#include "buster/compiler/c_tape_stmt_loops.c"
+
 static TapeExprState tape_cc_stmt_expr_completed(TapeCC* cc)
 {
     TapeStmtExpr* const s = cc->stmt_exprs + cc->stmt_expr_count - 1u;
@@ -6718,10 +6748,20 @@ static TapeExprState tape_cc_stmt_expr_completed(TapeCC* cc)
         else if (c->kind == TAPE_SC_DO_BODY)
         {
             // `while (condition);` follows: the condition is the engine's.
+            tape_cc_stmt_loop_do_condition(cc, c);
             tape_cc_expect(cc, TAPE_KW_WHILE, "expected while after a do statement's body");
             tape_cc_expect(cc, TAPE_LPAREN, "expected ( after while");
             tape_cc_push_op(cc, (TapeOp){ .kind = TAPE_OP_PAREN, .prec = 0, .token = TAPE_KW_DO });
             state = TAPE_EXPR_OPERAND;
+            closing = false;
+        }
+        else if (c->kind == TAPE_SC_WHILE_BODY || c->kind == TAPE_SC_FOR_BODY)
+        {
+            tape_cc_stmt_loop_end(cc, s, c);
+        }
+        else if (c->kind == TAPE_SC_FOR_INIT)
+        {
+            state = tape_cc_stmt_loop_init_end(cc, s, c) == BUSTER_TAPE_LOOP_EXPRESSION ? TAPE_EXPR_OPERAND : TAPE_EXPR_END;
             closing = false;
         }
         else
@@ -6737,9 +6777,9 @@ static TapeExprState tape_cc_stmt_expr_completed(TapeCC* cc)
 // warns on an if without an else, a switch, and a loop only where a block could take its body: the loop is followed by
 // a `{`, or by a statement on the `;`'s line, or by one indented past the loop. An else after the `;` makes the if's
 // then-body quiet (the full pipeline's has_else, for an if only), and a loop followed by an else is quiet too: its
-// owner is that if, not a block. A switch's `;` warns, else or not. A statement expression keeps no control record, and
-// takes only an if as a head (while, for, switch and a jump leave the path there), so its `;` is that if's: quiet when
-// an else follows, warned otherwise. The path keeps no token lines outside -g and no columns, so it knows the first and
+// owner is that if, not a block. A switch's `;` warns, else or not. A statement expression keeps its own records, not
+// these (`known` false): its `;` after a head's `)` is quiet where an else follows and warned otherwise, as clang does
+// an if's; a while's or a for's is wider than clang's (a loop's only where a block follows), and the unit leaves. The path keeps no token lines outside -g and no columns, so it knows the first and
 // leaves the rest quiet, as the known gap of #4331: a loop body followed by a statement on its own line, or on the same
 // line (the full pipeline warns on the latter and on an indented next line). An if whose `;` stands on its own line
 // warns here though the full pipeline doesn't: wider, and the unit leaves. A `do`'s terminator is consumed with its
@@ -7012,7 +7052,7 @@ static TapeExprState tape_cc_stmt_expr_statements(TapeCC* cc, bool declarator_ne
             }
             else
             {
-                s->controls[s->control_count] = (TapeStmtControl){ .kind = TAPE_SC_DO_BODY, .top = tape_cc_here(cc) };
+                s->controls[s->control_count] = (TapeStmtControl){ .kind = TAPE_SC_DO_BODY, .reach = (uint16_t)cc->unreachable, .top = tape_cc_here(cc) };
                 s->control_count += 1;
             }
         }
@@ -7071,10 +7111,18 @@ static TapeExprState tape_cc_stmt_expr_statements(TapeCC* cc, bool declarator_ne
                 completed = !declarator;
             }
         }
+        else if (kind == TAPE_KW_WHILE || kind == TAPE_KW_FOR || kind == TAPE_KW_BREAK || kind == TAPE_KW_CONTINUE)
+        {
+            // c_tape_stmt_loops.c.
+            const uint32_t next = tape_cc_stmt_loop_open(cc, s, kind);
+            reading = next != BUSTER_TAPE_LOOP_EXPRESSION;
+            state = reading ? state : TAPE_EXPR_OPERAND;
+            completed = next == BUSTER_TAPE_LOOP_COMPLETED;
+        }
         else if ((kind >= TAPE_KW_IF && kind <= TAPE_KW_GOTO) || kind == TAPE_KW_ASM || kind == TAPE_KW_STATIC_ASSERT || kind == TAPE_KW_LABEL ||
                  (kind == TAPE_IDENT && tape_cc_peek(cc, 1) == TAPE_COLON))
         {
-            tape_cc_bail(cc, "a statement expression whose statements the path doesn't compile inside one (while, for, switch, a jump, a label)");
+            tape_cc_bail(cc, "a statement expression whose statements the path doesn't compile inside one (switch, return, goto, a label, asm)");
         }
         else
         {
@@ -7127,11 +7175,18 @@ static __attribute__((noinline, cold)) TapeExprState tape_cc_stmt_expr_next(Tape
 {
     TapeStmtExpr* const s = cc->stmt_exprs + cc->stmt_expr_count - 1u;
     TapeExprState state = TAPE_EXPR_END;
-    if (cc->vtop->kind == TAPE_VALUE_FLAGS)
+    const bool condition = semicolon && s->control_count != 0 && s->controls[s->control_count - 1u].kind == TAPE_SC_FOR_COND;
+    if (condition)
+    {
+        // A for's condition ends (c_tape_stmt_loops.c): its step or its body follows.
+        TapeStmtControl* const c = s->controls + s->control_count - 1u;
+        state = tape_cc_stmt_loop_condition(cc, c) == BUSTER_TAPE_LOOP_EXPRESSION ? TAPE_EXPR_OPERAND : tape_cc_stmt_expr_statements(cc, false);
+    }
+    else if (cc->vtop->kind == TAPE_VALUE_FLAGS)
     {
         tape_cc_flags_to_reg(cc, cc->vtop);
     }
-    if (semicolon)
+    if (semicolon && !condition)
     {
         cc->pos += 1;
         if (s->declaring == 0 && s->control_count == 0 && tape_cc_peek(cc, 0) == TAPE_RBRACE && tape_cc_peek(cc, 1) == TAPE_RPAREN)
@@ -7177,7 +7232,7 @@ static __attribute__((noinline, cold)) TapeExprState tape_cc_stmt_expr_next(Tape
             }
         }
     }
-    else
+    else if (!semicolon)
     {
         // A comma: the declaration's next declarator, or the comma operator's left value dropped.
         if (s->declaring == 0)
@@ -7195,14 +7250,20 @@ static __attribute__((noinline, cold)) TapeExprState tape_cc_stmt_expr_next(Tape
     return state;
 }
 
-// The `)` of a statement expression's if or do condition, or of typeof's operand.
+// The `)` of a statement expression's if, do or while condition, of a for's step, or of typeof's operand.
 static __attribute__((noinline, cold)) TapeExprState tape_cc_stmt_expr_close(TapeCC* cc, uint32_t frame)
 {
     TapeStmtExpr* const s = cc->stmt_exprs + cc->stmt_expr_count - 1u;
     TapeValue* const v = cc->vtop;
     TapeExprState state = TAPE_EXPR_END;
     cc->otop -= 1;
-    if (frame == TAPE_KW_TYPEOF)
+    if (frame == TAPE_KW_FOR)
+    {
+        // A for's step (c_tape_stmt_loops.c), its frame the operator record just above the top; the body follows.
+        tape_cc_stmt_loop_step_end(cc, cc->otop + 1);
+        state = tape_cc_stmt_expr_statements(cc, false);
+    }
+    else if (frame == TAPE_KW_TYPEOF)
     {
         // The operand's type is the declaration's; its declarators follow.
         s->spec_type = v->type;
@@ -7241,12 +7302,21 @@ static __attribute__((noinline, cold)) TapeExprState tape_cc_stmt_expr_close(Tap
                 s->control_count += 1;
                 state = tape_cc_stmt_expr_statements(cc, false);
             }
+            else if (frame == TAPE_KW_WHILE)
+            {
+                // A while's condition (c_tape_stmt_loops.c): its body follows.
+                TapeStmtControl* const c = s->controls + s->control_count - 1u;
+                c->kind = TAPE_SC_WHILE_BODY;
+                tape_cc_stmt_loop_test(cc, c, v);
+                state = tape_cc_stmt_expr_statements(cc, false);
+            }
             else
             {
                 // do's condition: back to its body's start where true; the statement ends at its `;`.
                 TapeStmtControl* const c = s->controls + s->control_count - 1u;
                 const uint32_t chain = tape_cc_flags_branch_true(cc, v);
                 tape_cc_patch_chain(cc, chain, c->top);
+                tape_cc_stmt_loop_do_end(cc, c);
                 cc->vtop -= 1;
                 s->control_count -= 1;
                 tape_cc_expect(cc, TAPE_SEMI, "expected ; after a do statement");
@@ -9260,6 +9330,47 @@ static __attribute__((noinline, cold)) void tape_cc_const_local_note(TapeCC* cc,
     }
 }
 
+// A transparent_union attribute on a declarator (glibc's __SOCKADDR_ARG): a typedef of a union. A parameter of it takes
+// any of its members and is passed as its first. Where every member is a pointer, that is the first member's type, which
+// the name is given (an argument of another member's type is converted to it, where clang stores it as it is). Other
+// members mark the union itself (c_tape_transparent.c, #4243), under its tag and its other names too, and the name
+// stays the union's; where clang ignores the attribute (under -w, which keeps its warning quiet) it stays a plain
+// union. Out of tape_cc_declaration, whose other declarations never come here.
+static __attribute__((noinline, cold)) uint32_t tape_cc_transparent_typedef(TapeCC* cc, const TapeSpec* spec, uint32_t type, uint32_t cls, uint32_t name)
+{
+    const TapeType* const record = cc->types + (type >> BUSTER_TAPE_TYPE_SHIFT);
+    uint32_t result = type;
+    bool pointers = false;
+    if (spec->storage != TAPE_STORAGE_TYPEDEF || cls != TAPE_CLASS_RECORD || record->kind != TAPE_TYPE_UNION || record->count == 0)
+    {
+        tape_cc_bail(cc, "a transparent_union attribute on anything but a union's typedef");
+    }
+    else
+    {
+        pointers = true;
+        for (uint32_t m = 0; m < record->count; m += 1)
+        {
+            pointers = pointers && tape_cc_class(cc, cc->members[record->first + m].type) == TAPE_CLASS_PTR;
+        }
+        if (!pointers)
+        {
+            tape_cc_transparent_mark(cc, type);
+        }
+    }
+    if (pointers && (record->marks & BUSTER_TAPE_MARK_TRANSPARENT) == 0 && cc->bail == NULL)
+    {
+        result = cc->members[record->first].type;
+        if (cc->transparent_count < 4u)
+        {
+            cc->transparent_types[cc->transparent_count] = result;
+            cc->transparent_unions[cc->transparent_count] = type;
+            cc->transparent_names[cc->transparent_count] = name;
+            cc->transparent_count += 1;
+        }
+    }
+    return result;
+}
+
 static bool tape_cc_declaration(TapeCC* cc)
 {
     TapeSpec spec;
@@ -9423,38 +9534,8 @@ static bool tape_cc_declaration(TapeCC* cc)
             }
             else if ((mode & BUSTER_TAPE_MODE_TRANSPARENT) != 0)
             {
-                // A transparent union's typedef (glibc's __SOCKADDR_ARG): a parameter of it takes any of its members
-                // and is passed as its first, whose type the name is given. That is the union's convention only
-                // where every member is a pointer: the attribute makes the union itself transparent, under its tag
-                // and its other names too, which the path passes by the union's own classes, and an argument of
-                // another member's type is converted to the first's here, where clang stores it as it is.
-                const TapeType* const record = cc->types + (type >> BUSTER_TAPE_TYPE_SHIFT);
-                if (spec.storage != TAPE_STORAGE_TYPEDEF || cls != TAPE_CLASS_RECORD || record->kind != TAPE_TYPE_UNION || record->count == 0)
-                {
-                    tape_cc_bail(cc, "a transparent_union attribute on anything but a union's typedef");
-                }
-                else
-                {
-                    bool pointers = true;
-                    for (uint32_t m = 0; m < record->count; m += 1)
-                    {
-                        pointers = pointers && tape_cc_class(cc, cc->members[record->first + m].type) == TAPE_CLASS_PTR;
-                    }
-                    if (!pointers)
-                    {
-                        tape_cc_bail(cc, "a transparent union with a member that isn't a pointer");
-                    }
-                    const uint32_t union_type = type;
-                    type = cc->members[record->first].type;
-                    cls = tape_cc_class(cc, type);
-                    if (cc->transparent_count < 4u)
-                    {
-                        cc->transparent_types[cc->transparent_count] = type;
-                        cc->transparent_unions[cc->transparent_count] = union_type;
-                        cc->transparent_names[cc->transparent_count] = name;
-                        cc->transparent_count += 1;
-                    }
-                }
+                type = tape_cc_transparent_typedef(cc, &spec, type, cls, name);
+                cls = tape_cc_class(cc, type);
             }
             else if (cls != TAPE_CLASS_UNSUPPORTED)
             {
@@ -13000,7 +13081,12 @@ static __attribute__((noinline)) void tape_cc_parameters(TapeCC* cc, const TapeT
             const uint32_t skipped = tape_abi_registers(record->abi, &first, &second);
             const uint32_t need_gp = (first == BUSTER_TAPE_ABI_INTEGER) + (second == BUSTER_TAPE_ABI_INTEGER);
             const uint32_t need_xmm = (first == BUSTER_TAPE_ABI_SSE) + (second == BUSTER_TAPE_ABI_SSE);
-            if (__builtin_expect(record->kind == TAPE_TYPE_VECTOR, 0) || tape_cc_record_holds_vector(cc, type))
+            if (__builtin_expect((record->marks & BUSTER_TAPE_MARK_TRANSPARENT) != 0, 0))
+            {
+                // A transparent union's: its first member's convention, into the union's slot (c_tape_transparent.c, #4243).
+                tape_cc_transparent_parameter(cc, type, &gp, &xmm, &stack, &binding);
+            }
+            else if (__builtin_expect(record->kind == TAPE_TYPE_VECTOR, 0) || tape_cc_record_holds_vector(cc, type))
             {
                 // A vector, or a record a vector register takes whole, from its register to its slot (c_tape_vector.c);
                 // past the eighth register, or a record of memory's class, where the caller left it: at its own

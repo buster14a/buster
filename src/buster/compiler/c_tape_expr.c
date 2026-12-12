@@ -1040,6 +1040,8 @@ static inline uint32_t tape_abi_registers(uint32_t abi, uint32_t* first, uint32_
 #include "buster/compiler/c_tape_i128.c"
 // __float128 (#4246).
 #include "buster/compiler/c_tape_f128.c"
+// Transparent unions' arguments, parameters and va_arg (#4243).
+#include "buster/compiler/c_tape_transparent.c"
 
 static void tape_cc_builtin(TapeCC* cc, TapeValue* callee, TapeValue* args, uint32_t argc);
 
@@ -1827,7 +1829,7 @@ static __attribute__((noinline)) bool tape_cc_call_record_fast(TapeCC* cc, TapeV
                 const uint32_t need_xmm = (uint32_t)(first == BUSTER_TAPE_ABI_SSE) + (uint32_t)(second == BUSTER_TAPE_ABI_SSE);
                 const bool abi_ok = (first == BUSTER_TAPE_ABI_INTEGER || first == BUSTER_TAPE_ABI_SSE) &&
                                     (second == 0 || second == BUSTER_TAPE_ABI_INTEGER || second == BUSTER_TAPE_ABI_SSE);
-                simple = from == TAPE_CLASS_RECORD && (rec->flags & BUSTER_TAPE_TYPE_COMPLETE) != 0 && rec->kind != TAPE_TYPE_VECTOR &&
+                simple = from == TAPE_CLASS_RECORD && (rec->flags & BUSTER_TAPE_TYPE_COMPLETE) != 0 && rec->kind != TAPE_TYPE_VECTOR && (rec->marks & BUSTER_TAPE_MARK_TRANSPARENT) == 0 &&
                          (rec->size == 8u || rec->size == 16u) && tape_cc_size(cc, v->type) == rec->size && abi_ok &&
                          gp_used + need_gp <= 6u && xmm_used + need_xmm <= 8u &&
                          ((v->kind == TAPE_VALUE_LOCAL && v->reg == TAPE_RBP) || (v->kind == TAPE_VALUE_IND && v->index == 0)) &&
@@ -2342,11 +2344,11 @@ static __attribute__((noinline, cold)) bool tape_cc_tail_call(TapeCC* cc, TapeVa
     }
     else
     {
-        if (through_pointer && callee->kind == TAPE_VALUE_REG)
+        if (through_pointer && callee->kind == TAPE_VALUE_REG && callee->reg != TAPE_R11)
         {
             tape_x_rr(cc, BUSTER_TAPE_X_W | 0x8b, TAPE_R11, callee->reg);
         }
-        else if (through_pointer)
+        else if (through_pointer && callee->kind != TAPE_VALUE_REG)
         {
             tape_x_rm(cc, BUSTER_TAPE_X_W | 0x8b, TAPE_R11, callee, 0);
         }
@@ -2647,8 +2649,15 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
         uint32_t arg_masks[6];
         const uint32_t callee_mask = tape_cc_value_gp_mask(callee);
         uint32_t held = callee_mask;
+        // A musttail return through an indexed table (#4245): its callee's value is loaded to r11 below, before any
+        // argument is loaded, so its index and base registers need not survive the loads. The index's evaluation
+        // already happened, before the arguments', as the tokens were read. A callee that is no object (a statement
+        // expression's, marked temporary) is not this case: it keeps the general call and the musttail bail.
+        const bool musttail_indexed = cc->musttail == 1 && through_pointer && callee->kind == TAPE_VALUE_IND && callee->index != 0 &&
+                                      (callee->flags & BUSTER_TAPE_VALUE_TEMPORARY) == 0;
         bool simple = (through_pointer ? (callee->kind == TAPE_VALUE_LOCAL || callee->kind == TAPE_VALUE_GLOBAL || callee->kind == TAPE_VALUE_IND || callee->kind == TAPE_VALUE_REG)
-                                       : callee->kind == TAPE_VALUE_GLOBAL) && (callee->kind != TAPE_VALUE_IND || callee->index == 0);
+                                       : callee->kind == TAPE_VALUE_GLOBAL) &&
+                      (callee->kind != TAPE_VALUE_IND || callee->index == 0 || musttail_indexed);
         for (uint32_t i = 0; i < argc && simple; i += 1)
         {
             TapeValue* const v = args + i;
@@ -2683,7 +2692,7 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
                                              (1u << TAPE_RDI) | (1u << TAPE_RSI) | (1u << TAPE_RDX) | (1u << TAPE_RCX) | (1u << TAPE_R8) | (1u << TAPE_R9) };
         const bool counted = variadic || old_style;
         const uint32_t callee_conflict = callee_mask & (targets[argc] | (counted ? (1u << TAPE_RAX) : 0u));
-        const bool callee_move_r11 = callee_conflict != 0 && (callee->kind == TAPE_VALUE_REG || (callee->kind == TAPE_VALUE_IND && callee->index == 0));
+        const bool callee_move_r11 = musttail_indexed || (callee_conflict != 0 && (callee->kind == TAPE_VALUE_REG || (callee->kind == TAPE_VALUE_IND && callee->index == 0)));
         const uint32_t eff_callee_mask = callee_move_r11 ? 0u : callee_mask;
         bool order_fwd = false;
         bool order_rev = false;
@@ -2719,7 +2728,19 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
         }
         if (order_fwd || order_rev)
         {
-            if (__builtin_expect(callee_move_r11, 0))
+            if (__builtin_expect(musttail_indexed, 0))
+            {
+                // The indexed callee's value, before the arguments: no argument load holds r11 (it is no GP
+                // temporary), and the tail jump below takes the callee there.
+                tape_x_rm(cc, BUSTER_TAPE_X_W | 0x8b, TAPE_R11, callee, 0);
+                callee->kind = TAPE_VALUE_REG;
+                callee->reg = TAPE_R11;
+                callee->index = 0;
+                callee->disp = 0;
+                callee->sym = 0;
+                callee->flags = 0;
+            }
+            else if (callee_move_r11)
             {
                 tape_x_rr(cc, 0x8b | BUSTER_TAPE_X_W, TAPE_R11, callee->reg);
                 callee->reg = TAPE_R11;
@@ -2888,6 +2909,13 @@ static __attribute__((noinline)) void tape_cc_call_general(TapeCC* cc, TapeValue
         if (v->kind == TAPE_VALUE_FLAGS)
         {
             tape_cc_flags_to_reg(cc, v);
+        }
+        if (__builtin_expect(to == TAPE_CLASS_RECORD, 0) && (cc->types[to_type >> BUSTER_TAPE_TYPE_SHIFT].marks & BUSTER_TAPE_MARK_TRANSPARENT) != 0)
+        {
+            // A transparent union's, fixed or variadic: its first member's (c_tape_transparent.c, #4243).
+            to_type = tape_cc_transparent_argument(cc, v, to_type);
+            from = tape_cc_class(cc, v->type);
+            to = tape_cc_class(cc, to_type);
         }
         memset(place, 0, sizeof(*place));
         place->reg2 = 0xff;
@@ -3694,7 +3722,7 @@ static __attribute__((noinline, cold)) void tape_cc_va_arg_vector(TapeCC* cc, Ta
     *ap = (TapeValue){ .type = type, .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .disp = slot };
 }
 
-static void tape_cc_va_arg(TapeCC* cc, TapeValue* ap, uint32_t type)
+static void tape_cc_va_arg_value(TapeCC* cc, TapeValue* ap, uint32_t type)
 {
     const uint32_t cls = tape_cc_class(cc, type);
     const uint32_t ap_class = tape_cc_decay(cc, ap);
@@ -3775,6 +3803,18 @@ static void tape_cc_va_arg(TapeCC* cc, TapeValue* ap, uint32_t type)
         ap->flags = 0;
         ap->disp = 0;
         ap->sym = 0;
+        ap->type = type;
+    }
+}
+
+// va_arg(ap, type): a transparent union's fetched as its first member's, whose object the union's then is (clang's
+// useFirstFieldIfTransparentUnion, c_tape_transparent.c, #4243).
+static void tape_cc_va_arg(TapeCC* cc, TapeValue* ap, uint32_t type)
+{
+    const uint32_t fetched = tape_cc_class(cc, type) == TAPE_CLASS_RECORD ? tape_cc_transparent_first(cc, type) : type;
+    tape_cc_va_arg_value(cc, ap, fetched);
+    if (fetched != type && cc->bail == NULL)
+    {
         ap->type = type;
     }
 }
@@ -8340,6 +8380,8 @@ static inline uint32_t tape_cc_typeof_lead_qualified(const TapeCC* cc, uint32_t 
 }
 static __attribute__((noinline, cold)) TapeExprState tape_cc_typeof_close(TapeCC* cc, uint32_t token);
 
+static TapeExprState tape_cc_compound_filled(TapeCC* cc);
+
 // The operand at the current token, which is none of the loop's own: its value pushed, or its operator. The state after it.
 static __attribute__((noinline)) TapeExprState tape_cc_operand_slow(TapeCC* cc, uint32_t kind)
 {
@@ -8637,6 +8679,9 @@ static __attribute__((noinline)) TapeExprState tape_cc_operand_slow(TapeCC* cc, 
             }
             break;
         }
+        case TAPE_RBRACE:
+            state = tape_cc_compound_filled(cc);
+            break;
         default:
             tape_cc_bail(cc, kind == TAPE_EOF ? "the unit ends inside an expression" : "an expression the path doesn't read (_Generic, a statement expression, a builtin's keyword) or a syntax error");
             state = TAPE_EXPR_END;
@@ -8821,10 +8866,10 @@ static __attribute__((noinline)) TapeExprState tape_cc_special(TapeCC* cc, bool 
     BUSTER_TAPE_STREAM_REFUSE(cc, "a compound literal, a statement expression, _Generic, va_arg or their kin");
     TapeOp* const op = cc->otop;
     TapeExprState state = TAPE_EXPR_OPERATOR;
-    if (op->token == TAPE_KW_IF || op->token == TAPE_KW_DO || op->token == TAPE_KW_TYPEOF)
+    if (op->token == TAPE_KW_IF || op->token == TAPE_KW_DO || op->token == TAPE_KW_WHILE || op->token == TAPE_KW_FOR || op->token == TAPE_KW_TYPEOF)
     {
-        // A statement expression's if or do condition, or typeof's operand: its `)` closes it (c_tape_cc.c); a
-        // comma inside it is the comma operator's.
+        // A statement expression's if, do or while condition, a for's step, or typeof's operand: its `)` closes it
+        // (c_tape_cc.c); a comma inside it is the comma operator's.
         if (closing)
         {
             state = tape_cc_stmt_expr_close(cc, op->token);

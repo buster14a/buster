@@ -1227,9 +1227,10 @@ static bool bind_test_rule_holds(const BindTestRuleLink* rule, const Runtime* ru
     }
     else if (which == BIND_TEST_RULE_WEAK_DATA_START)
     {
-        // Scrt1.o's weak definition comes first in link order, and takes the program's symbol; binding then gives
-        // it to the linker (#4906): no atom, the .data section's start.
-        result = rule->ended && bind_test_global(link, "data_start") == first && atom == 0 && symbols->source[first] == BUSTER_LINK_SOURCE_LINKER && weak;
+        // Scrt1.o's weak definition comes first in link order and takes the program's symbol, keeping its atom
+        // and storage there: the program defines the name itself, so binding leaves it (#4906, as GNU ld's
+        // PROVIDE does; a load through it reads Scrt1.o's byte, not the section start's address).
+        result = rule->ended && bind_test_global(link, "data_start") == first && atom != 0 && symbols->source[first] == BUSTER_LINK_SOURCE_RUNTIME_ARCHIVE && weak;
     }
     else if (which == BIND_TEST_RULE_WEAK_ABSOLUTE_DATA_START)
     {

@@ -178,6 +178,8 @@ struct BindOverride
     uint32_t entry;
     SymbolId symbol;
     AtomId atom;
+    // The program definition taken over was absolute (before bind_begin): no storage of its own to keep.
+    bool program_absolute;
 };
 
 // Lives for one bind_end. Only the program's atoms have input section names. Members and tail objects
@@ -478,6 +480,7 @@ static void bind_merge(Bind* bind, Link* link, const RuntimePieceView* view, Sym
             .entry = entry,
             .symbol = from_symbol,
             .atom = atom,
+            .program_absolute = source == BUSTER_LINK_SOURCE_ABSOLUTE && symbol < bind->program_symbols,
         };
         bind->override_count += found == bind->override_count ? 1 : 0;
         symbols->flags[symbol] = (uint8_t)((flags & ~BUSTER_LINK_SYMBOL_VISIBILITY) | visibility);
@@ -1200,10 +1203,13 @@ static bool bind_section_bound(Bind* bind, const Link* link, NameId name)
 
 // __data_start and data_start are the .data section's start (#4906), wherever Scrt1.o's own definition in its
 // .data contribution landed among the program's atoms: a runtime's definition of either becomes the linker's
-// (its atom dropped, its bytes staying in .data), so the writer values them at the section's start. The
-// program's own definition keeps its place, as GNU ld's PROVIDE does. Called after the head pieces join and
-// again after a static runtime's members join (whose crt1.o defines them there).
-static void bind_data_start_linker(Bind* bind, Link* link)
+// (its atom dropped, its bytes staying in .data), so the writer values them at the section's start. A program
+// definition of either keeps its place, as GNU ld's PROVIDE does, weak ones included: Scrt1.o's weak
+// data_start still wins over the program's weak one by link order, and converting it would turn a load
+// through the name from that storage's byte into the section start's address. Called after the head pieces
+// join and again after a static runtime's members join (whose crt1.o defines them there), the second call
+// with the waiting overrides installed, whose entries then mark the program's own definition.
+static void bind_data_start_linker(Bind* bind, Link* link, bool installed)
 {
     const RuntimeNames* names = &bind->runtime->global_names;
     LinkSymbols* symbols = &link->symbols;
@@ -1217,7 +1223,18 @@ static void bind_data_start_linker(Bind* bind, Link* link)
         const uint8_t* const bytes = names->strings + names->offset[entry];
         const bool start = (length == 12 && memcmp(bytes, "__data_start", 12) == 0) || (length == 10 && memcmp(bytes, "data_start", 10) == 0);
         const SymbolId symbol = start ? bind->name_symbols[entry] : 0;
-        if (symbol != 0 && symbols->source[symbol] == BUSTER_LINK_SOURCE_RUNTIME_ARCHIVE)
+        // The program's own storage definition, which keeps its place: still its source's here, or, once the
+        // waiting overrides are installed (the second call), marked by its entry among them. An absolute one
+        // has no storage to keep and converts (at the first call, or at the second once installed over).
+        bool program_defines = symbol != 0 && symbols->source[symbol] == BUSTER_LINK_SOURCE_PROGRAM;
+        for (uint32_t i = 0; installed && symbol != 0 && !program_defines && i < bind->override_count; i += 1)
+        {
+            program_defines = bind->overrides[i].entry == entry && !bind->overrides[i].program_absolute;
+        }
+        const bool weak_absolute = symbol != 0 && !program_defines && symbols->source[symbol] == BUSTER_LINK_SOURCE_ABSOLUTE &&
+                                   symbol < bind->program_symbols &&
+                                   (symbols->flags[symbol] & BUSTER_LINK_SYMBOL_BINDING) == BUSTER_LINK_SYMBOL_WEAK;
+        if (symbol != 0 && !program_defines && (weak_absolute || symbols->source[symbol] == BUSTER_LINK_SOURCE_RUNTIME_ARCHIVE))
         {
             symbols->atom[symbol] = 0;
             symbols->value[symbol] = 0;
@@ -2450,7 +2467,7 @@ static bool bind_start(Bind* bind, Link* link, const Runtime* runtime, Arena* by
     {
         bind_join(bind, link, head[i]);
     }
-    bind_data_start_linker(bind, link);
+    bind_data_start_linker(bind, link, false);
     // crtendS.o and crtn.o join last, but binding reads which of their symbols are in atoms before (bind_resolve_symbol).
     const uint32_t tail[] = {
         RUNTIME_OBJECT_END,
@@ -2504,7 +2521,7 @@ BUSTER_LINKER_ENTRY bool bind_end(Bind* bind, Link* link)
     {
         bind_static_members(bind, link);
     }
-    bind_data_start_linker(bind, link);
+    bind_data_start_linker(bind, link, true);
     bind->bound = true;
     if (bind->error == BIND_ERROR_NONE && static_runtime)
     {
