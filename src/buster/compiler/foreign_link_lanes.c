@@ -1860,6 +1860,18 @@ static void foreign_link_lane(void* argument)
                                                   (uint32_t)dr.begin, (uint32_t)dr.end, (uint32_t)rr.begin, (uint32_t)rr.end);
             }
         }
+        // --dynamic-list's names, as the exact finish marks them.
+        for (uint32_t n = 0; n < build->options.dynamic_list_count; n += 1)
+        {
+            const String8 text = build->options.dynamic_list[n];
+            const uint32_t name = foreign_find_name(foreign, (const uint8_t*)text.pointer, (uint32_t)text.length,
+                                                    link_hash((const uint8_t*)text.pointer, text.length));
+            if (name != 0 && __atomic_load_n(&state->export_marked[name - 1], __ATOMIC_RELAXED) == 0)
+            {
+                __atomic_store_n(&state->export_marked[name - 1], 1, __ATOMIC_RELAXED);
+                marked_any = 1;
+            }
+        }
         state->export_marked_any[lane] = marked_any;
         lane_sync();
         bool any_marked = false;

@@ -4358,9 +4358,12 @@ static bool import_archive_name(const char* field, String8 long_names, bool thin
             member_digits += 1;
         }
         bool spaces = true;
+        bool slash = false;
         for (; at < 16; at += 1)
         {
-            spaces = spaces && field[at] == ' ';
+            // GNU ar may end the field with '/' after the spaces, as it ends a name written in full.
+            spaces = spaces && (field[at] == ' ' || (field[at] == '/' && !slash));
+            slash = slash || field[at] == '/';
         }
         result = spaces && (!reference || member_digits != 0) && offset < long_names.length;
         *nested = result && reference ? member + 1 : 0;
