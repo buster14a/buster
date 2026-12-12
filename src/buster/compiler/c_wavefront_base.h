@@ -1441,6 +1441,7 @@ struct WfEngine
     bool pp_strict_ansi;
     bool pp_nostdinc;
     bool pp_sys_dirs_inited;
+    bool pp_base_seeded;
     bool pp_predefs_seeded;
     uint32_t pp_tok_cap;
     uint32_t pp_tok_used;

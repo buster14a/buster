@@ -812,7 +812,7 @@ static uint32_t wf_intern_str_cold(WfEngine* eng, const uint8_t* bytes, uint32_t
     return (uint32_t)wf_intern_l2(eng, src, len, hash, 0u);
 }
 
-BUSTER_WF_COLD
+BUSTER_WF_COLD __attribute__((unused))
 static void wf_seed_keywords(WfEngine* eng)
 {
     uint8_t padded[64];

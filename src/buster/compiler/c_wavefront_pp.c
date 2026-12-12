@@ -7328,7 +7328,7 @@ static void wf_pp_define_cstr_line_cold(WfEngine* eng, const char* line)
 }
 
 BUSTER_WF_COLD
-static void wf_pp_seed_predefines_cold(WfEngine* eng)
+static void wf_pp_seed_base_predefines_cold(WfEngine* eng)
 {
     eng->va_args_ident_id = wf_pp_intern_raw(eng, (const uint8_t*)"__VA_ARGS__", 11u);
     eng->defined_ident_id = wf_pp_intern_raw(eng, (const uint8_t*)"defined", 7u);
@@ -7603,6 +7603,23 @@ static void wf_pp_seed_predefines_cold(WfEngine* eng)
     {
         wf_pp_define_cstr_line_cold(eng, predefs[i]);
     }
+}
+
+BUSTER_WF_COLD __attribute__((unused))
+static void wf_pp_materialize_all_lazy_cold(WfEngine* eng)
+{
+    for (uint32_t m = 1u; m <= eng->macro_count; m += 1u)
+    {
+        if (eng->macros[m].mac_kind == WF_MAC_LAZY)
+        {
+            wf_pp_materialize_macro_cold(eng, m);
+        }
+    }
+}
+
+BUSTER_WF_COLD
+static void wf_pp_seed_cli_predefs_cold(WfEngine* eng)
+{
     if (eng->pp_strict_ansi)
     {
         wf_pp_define_cstr_line_cold(eng, "__STRICT_ANSI__ 1");
@@ -7637,6 +7654,17 @@ static void wf_pp_seed_predefines_cold(WfEngine* eng)
         const uint32_t id = wf_pp_intern_raw(eng, (const uint8_t*)u, (uint32_t)strlen(u));
         wf_pp_undef_id(eng, id);
     }
+}
+
+BUSTER_WF_COLD
+static void wf_pp_seed_predefines_cold(WfEngine* eng)
+{
+    if (!eng->pp_base_seeded)
+    {
+        wf_pp_seed_base_predefines_cold(eng);
+        eng->pp_base_seeded = true;
+    }
+    wf_pp_seed_cli_predefs_cold(eng);
 }
 
 #endif

@@ -11,6 +11,9 @@
 #include "buster/compiler/c_wavefront_pp.c"
 #include "buster/compiler/c_wavefront_encode.c"
 #include "buster/compiler/c_wavefront_lower.c"
+#ifndef BUSTER_WF_NO_BAKED_PREDEFS
+#include "buster/compiler/c_wavefront_predefs_baked.h"
+#endif
 
 static inline uint64_t wf_now_ns(void)
 {
@@ -19,12 +22,102 @@ static inline uint64_t wf_now_ns(void)
     return (uint64_t)ts.tv_sec * UINT64_C(1000000000) + (uint64_t)ts.tv_nsec;
 }
 
+#ifndef BUSTER_WF_NO_BAKED_PREDEFS
+BUSTER_WF_COLD
+static void wf_restore_baked_base_cold(WfEngine* eng)
+{
+    uint64_t* const t0 = eng->t0;
+    uint32_t* const t0_val = (uint32_t*)(t0 + BUSTER_WF_T0_SIZE);
+    for (uint32_t i = 0u; i < BUSTER_WF_BAKED_T0_COUNT; i += 1u)
+    {
+        const uint32_t s = wf_baked_t0_slot[i];
+        t0[s] = wf_baked_t0_key[i];
+        t0_val[s] = wf_baked_t0_val[i];
+    }
+    WfL2Set* const l2 = eng->l2_idents;
+    for (uint32_t i = 0u; i < BUSTER_WF_BAKED_L2_COUNT; i += 1u)
+    {
+        const uint16_t si = wf_baked_l2_idx[i];
+        memcpy(l2 + si, wf_baked_l2_raw + (size_t)i * 8u, sizeof(WfL2Set));
+        eng->l2_dirty_sets[i] = si;
+    }
+    eng->l2_dirty_count = BUSTER_WF_BAKED_L2_COUNT;
+    for (uint32_t i = 0u; i < BUSTER_WF_BAKED_BLOOM_COUNT; i += 1u)
+    {
+        eng->defined_bloom[wf_baked_bloom_idx[i]] = wf_baked_bloom_val[i];
+    }
+    memcpy(eng->str_pool, wf_baked_str_pool, BUSTER_WF_BAKED_STR_USED);
+    memcpy(eng->ident_str_off, wf_baked_ident_str_off, (size_t)(BUSTER_WF_BAKED_IDENT_COUNT + 1u) * sizeof(uint32_t));
+    memcpy(eng->ident_str_len, wf_baked_ident_str_len, (size_t)(BUSTER_WF_BAKED_IDENT_COUNT + 1u) * sizeof(uint16_t));
+    memcpy(eng->binds, wf_baked_binds, (size_t)(BUSTER_WF_BAKED_IDENT_COUNT + 1u) * sizeof(WfBind));
+    memcpy(eng->macros, wf_baked_macros_raw, (size_t)(BUSTER_WF_BAKED_MACRO_COUNT + 1u) * sizeof(WfMacro));
+    memcpy(eng->macro_def_hash, wf_baked_macro_def_hash, (size_t)(BUSTER_WF_BAKED_MACRO_COUNT + 1u) * sizeof(uint64_t));
+    memcpy(eng->macro_of_ident, wf_baked_macro_of_ident, (size_t)(BUSTER_WF_BAKED_IDENT_COUNT + 1u) * sizeof(uint32_t));
+    memcpy(eng->is_macro_bits, wf_baked_is_macro_bits, sizeof(wf_baked_is_macro_bits));
+    memcpy(eng->is_defined_bits, wf_baked_is_defined_bits, sizeof(wf_baked_is_defined_bits));
+    if (BUSTER_WF_BAKED_PP_TOK_USED > 0u)
+    {
+        memcpy(eng->pp_tok_kind, wf_baked_pp_tok_kind, BUSTER_WF_BAKED_PP_TOK_USED);
+        memcpy(eng->pp_tok_len, wf_baked_pp_tok_len, BUSTER_WF_BAKED_PP_TOK_USED);
+        memcpy(eng->pp_tok_flags, wf_baked_pp_tok_flags, BUSTER_WF_BAKED_PP_TOK_USED);
+        memcpy(eng->pp_tok_data, wf_baked_pp_tok_data, (size_t)BUSTER_WF_BAKED_PP_TOK_USED * sizeof(uint32_t));
+    }
+    if (BUSTER_WF_BAKED_PP_PARAM_USED > 0u)
+    {
+        memcpy(eng->pp_param_ids, wf_baked_pp_param_ids, (size_t)BUSTER_WF_BAKED_PP_PARAM_USED * sizeof(uint32_t));
+    }
+    if (BUSTER_WF_BAKED_I64_COUNT > 0u)
+    {
+        memcpy(eng->i64_pool, wf_baked_i64_pool, (size_t)BUSTER_WF_BAKED_I64_COUNT * sizeof(uint64_t));
+        memcpy(eng->i64_type, wf_baked_i64_type, (size_t)BUSTER_WF_BAKED_I64_COUNT * sizeof(uint32_t));
+        memcpy(eng->i64_is_ll, wf_baked_i64_is_ll, BUSTER_WF_BAKED_I64_COUNT);
+    }
+    if (BUSTER_WF_BAKED_F64_COUNT > 0u)
+    {
+        memcpy(eng->f64_pool, wf_baked_f64_pool, (size_t)BUSTER_WF_BAKED_F64_COUNT * sizeof(uint64_t));
+        memcpy(eng->f64_is_f32, wf_baked_f64_is_f32, BUSTER_WF_BAKED_F64_COUNT);
+    }
+    eng->ident_count = BUSTER_WF_BAKED_IDENT_COUNT;
+    eng->str_pool_used = BUSTER_WF_BAKED_STR_USED;
+    eng->macro_count = BUSTER_WF_BAKED_MACRO_COUNT;
+    eng->pp_tok_used = BUSTER_WF_BAKED_PP_TOK_USED;
+    eng->pp_param_used = BUSTER_WF_BAKED_PP_PARAM_USED;
+    eng->i64_count = BUSTER_WF_BAKED_I64_COUNT;
+    eng->f64_count = BUSTER_WF_BAKED_F64_COUNT;
+    eng->pp_macro_gen = BUSTER_WF_BAKED_PP_MACRO_GEN;
+    eng->va_list_type = BUSTER_WF_BAKED_VA_LIST_TYPE;
+    eng->va_args_ident_id = BUSTER_WF_BAKED_VA_ARGS_ID;
+    eng->defined_ident_id = BUSTER_WF_BAKED_DEFINED_ID;
+    eng->has_builtin_id = BUSTER_WF_BAKED_HAS_BUILTIN_ID;
+    eng->has_attribute_id = BUSTER_WF_BAKED_HAS_ATTRIBUTE_ID;
+    eng->has_feature_id = BUSTER_WF_BAKED_HAS_FEATURE_ID;
+    eng->has_extension_id = BUSTER_WF_BAKED_HAS_EXTENSION_ID;
+    eng->has_include_id = BUSTER_WF_BAKED_HAS_INCLUDE_ID;
+    eng->has_include_next_id = BUSTER_WF_BAKED_HAS_INCLUDE_NEXT_ID;
+    eng->line_ident_id = BUSTER_WF_BAKED_LINE_ID;
+    eng->file_ident_id = BUSTER_WF_BAKED_FILE_ID;
+    eng->counter_ident_id = BUSTER_WF_BAKED_COUNTER_ID;
+    eng->date_ident_id = BUSTER_WF_BAKED_DATE_ID;
+    eng->time_ident_id = BUSTER_WF_BAKED_TIME_ID;
+    eng->base_file_ident_id = BUSTER_WF_BAKED_BASE_FILE_ID;
+    eng->has_macros = true;
+    eng->has_defines = true;
+    eng->struct_count = 1u;
+    eng->arr_count = 1u;
+    memcpy(&eng->structs[1], wf_baked_struct1_raw, sizeof(WfStructInfo));
+    memcpy(&eng->arr_info[1], wf_baked_arr1_raw, sizeof(WfArrayInfo));
+    eng->pp_base_seeded = true;
+    eng->pp_predefs_seeded = false;
+}
+#endif
+
 BUSTER_WF_COLD
 static bool wf_engine_init(WfEngine* eng, uint64_t slab_bytes)
 {
     memset(eng, 0, sizeof(*eng));
-    // Zone 0: 1 single 2 MB huge page for ALL compact hot hash tables (t0, t1, member_l1, l2_idents, members, vfs_ht ~= 1.75 MB)!
-    // Zone 1: 4 KB demand-paged MADV_NOHUGEPAGE slab for sparse large buffers (zero kernel clear_page_erms on untouched tails!).
+    // Zone 0 (hot_slab): 1 x 2 MB MADV_HUGEPAGE for ALL compact hot tables + label_off (~2.01 MB -> 1 fault!).
+    // Zone 1 (2 MB-aligned MADV_HUGEPAGE regions in slab): dense sequential stream buffers (elf_out/text, rodata, tile).
+    // Zone 2 (4 KB MADV_NOHUGEPAGE in slab): sparse ID/overflow arrays (zero clear_page_erms on untouched tails!).
     bool ok = wf_slab_init_ex(&eng->hot_slab, BUSTER_WF_HUGE_PAGE, true) &&
               wf_slab_init_ex(&eng->slab, slab_bytes, false);
     if (ok)
@@ -37,9 +130,9 @@ static bool wf_engine_init(WfEngine* eng, uint64_t slab_bytes)
         eng->l2_idents = (WfL2Set*)wf_slab_alloc(hs, (uint64_t)BUSTER_WF_L2_SETS * sizeof(WfL2Set), 64u);
         eng->members = (WfMemberSet*)wf_slab_alloc(hs, (uint64_t)BUSTER_WF_MEMB_SETS * sizeof(WfMemberSet), 64u);
         eng->vfs_ht = (uint16_t*)wf_slab_alloc(hs, (uint64_t)BUSTER_WF_VFS_HT_SIZE * sizeof(uint16_t), 64u);
+        eng->label_off = (uint32_t*)wf_slab_alloc(hs, (uint64_t)(BUSTER_WF_MAX_LABELS + 1u) * sizeof(uint32_t), 64u);
         eng->hot_slab.persistent_end = eng->hot_slab.used;
 
-        eng->label_off = (uint32_t*)wf_slab_alloc(s, (uint64_t)(BUSTER_WF_MAX_LABELS + 1u) * sizeof(uint32_t), 64u);
         eng->patches = (WfBranchPatch*)wf_slab_alloc(s, (uint64_t)(BUSTER_WF_MAX_PATCHES + 16u) * sizeof(WfBranchPatch), 64u);
         eng->switch_cases = (WfSwitchCase*)wf_slab_alloc(s, 2048u * sizeof(WfSwitchCase), 64u);
         eng->hdr_cache = (WfHdrCacheEntry*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_HDR_CACHE * sizeof(WfHdrCacheEntry), 64u);
@@ -66,7 +159,6 @@ static bool wf_engine_init(WfEngine* eng, uint64_t slab_bytes)
         eng->macro_of_ident = (uint32_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_IDENTS * sizeof(uint32_t), 64u);
         eng->str_pool_cap = 8u << 20;
         eng->str_pool = (uint8_t*)wf_slab_alloc(s, eng->str_pool_cap, 64u);
-        eng->tile = (WfTile*)wf_slab_alloc(s, sizeof(WfTile), 64u);
 
         eng->pp_tok_cap = 1048576u;
         eng->pp_tok_kind = (uint8_t*)wf_slab_alloc(s, (uint64_t)eng->pp_tok_cap * sizeof(uint8_t), 64u);
@@ -83,14 +175,6 @@ static bool wf_engine_init(WfEngine* eng, uint64_t slab_bytes)
         eng->pp_spill_cap = 262144u;
         eng->pp_spill = (WfPpTok*)wf_slab_alloc(s, (uint64_t)eng->pp_spill_cap * sizeof(WfPpTok), 64u);
 
-        eng->elf_out_cap = 64u << 20;
-        eng->elf_out = (uint8_t*)wf_slab_alloc(s, eng->elf_out_cap, BUSTER_WF_HUGE_PAGE);
-        if (eng->elf_out != NULL) (void)madvise(eng->elf_out, eng->elf_out_cap, MADV_HUGEPAGE);
-        // .text is emitted IN-PLACE at elf_out + 64 (zero .text memcpy in wf_build_elf!).
-        eng->text = eng->elf_out != NULL ? (eng->elf_out + 64u) : NULL;
-        eng->text_cap = 24u << 20;
-        eng->rodata_cap = 8u << 20;
-        eng->rodata = (uint8_t*)wf_slab_alloc(s, eng->rodata_cap, 64u);
         eng->data_cap = 16u << 20;
         eng->data_sec = (uint8_t*)wf_slab_alloc(s, eng->data_cap, 64u);
         eng->tdata_cap = 256u << 10;
@@ -101,6 +185,16 @@ static bool wf_engine_init(WfEngine* eng, uint64_t slab_bytes)
         eng->data_relocs = (WfObjReloc*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_DATA_RELOCS * sizeof(WfObjReloc), 64u);
         eng->vfs_entries = (WfVfsEntry*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_VFS_HDRS * sizeof(WfVfsEntry), 64u);
         eng->predef_snap = (WfPredefSnap*)wf_slab_alloc(s, sizeof(WfPredefSnap), 64u);
+
+        eng->tile = (WfTile*)wf_slab_alloc(s, sizeof(WfTile), 64u);
+        eng->rodata_cap = 8u << 20;
+        eng->rodata = (uint8_t*)wf_slab_alloc(s, eng->rodata_cap, 64u);
+        // Zone 1 (2 MB-aligned MADV_HUGEPAGE stream buffer): elf_out (.text emitted in-place at elf_out + 64!).
+        eng->elf_out_cap = 64u << 20;
+        eng->elf_out = (uint8_t*)wf_slab_alloc(s, eng->elf_out_cap, BUSTER_WF_HUGE_PAGE);
+        if (eng->elf_out != NULL) (void)madvise(eng->elf_out, eng->elf_out_cap, MADV_HUGEPAGE);
+        eng->text = eng->elf_out != NULL ? (eng->elf_out + 64u) : NULL;
+        eng->text_cap = 24u << 20;
         eng->slab.persistent_end = eng->slab.used;
 
         // 192 MB contiguous virtual source arena (0..96MB per-TU + 96..192MB persistent zero-copy VFS header pool!).
@@ -130,7 +224,11 @@ static bool wf_engine_init(WfEngine* eng, uint64_t slab_bytes)
             eng->str_pool_used = 1u;
             eng->sym_count = 1u;
             eng->pp_macro_gen = 1u;
+#ifndef BUSTER_WF_NO_BAKED_PREDEFS
+            wf_restore_baked_base_cold(eng);
+#else
             wf_seed_keywords(eng);
+#endif
         }
         else if (eng->src_arena != NULL)
         {
@@ -142,7 +240,7 @@ static bool wf_engine_init(WfEngine* eng, uint64_t slab_bytes)
     return ok;
 }
 
-BUSTER_WF_COLD
+BUSTER_WF_COLD __attribute__((unused))
 static void wf_engine_destroy(WfEngine* eng)
 {
     if (eng->pp_sys_dirs_inited)
@@ -545,6 +643,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
         eng->arr_count = 1u;
         eng->structs[1] = snap->struct1;
         eng->arr_info[1] = snap->arr1;
+        eng->pp_base_seeded = true;
         eng->pp_predefs_seeded = true;
     }
     else
@@ -563,6 +662,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
         eng->pp_tok_used = 0u;
         eng->pp_param_used = 0u;
         eng->pp_macro_gen = 1u;
+        eng->pp_base_seeded = false;
         eng->pp_predefs_seeded = false;
         eng->line_ident_id = 0u;
         eng->file_ident_id = 0u;
@@ -570,7 +670,11 @@ static void wf_engine_reset_warm(WfEngine* eng)
         eng->date_ident_id = 0u;
         eng->time_ident_id = 0u;
         eng->base_file_ident_id = 0u;
+#ifndef BUSTER_WF_NO_BAKED_PREDEFS
+        wf_restore_baked_base_cold(eng);
+#else
         wf_seed_keywords(eng);
+#endif
     }
 }
 
@@ -586,7 +690,7 @@ static void wf_unmap_source(WfEngine* eng)
 }
 
 #ifndef BUSTER_WF_USE_MMAP
-#define BUSTER_WF_USE_MMAP 1
+#define BUSTER_WF_USE_MMAP 2
 #endif
 
 BUSTER_WF_COLD
@@ -822,6 +926,7 @@ static inline uint32_t wf_drain_pp_spill(WfEngine* eng, uint32_t fill, uint32_t 
 }
 
 // Run Stages 1-3 (Front-end: Lex + Intern + PP + Structure) only — useful for measuring real sqlite3.c front-end ceiling!
+__attribute__((unused))
 static bool wf_run_frontend_only(WfEngine* eng, bool timed)
 {
     wf_prepare_unit_cold(eng);
