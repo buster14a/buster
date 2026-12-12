@@ -364,7 +364,7 @@ static int driver_mixed_tests(const char* compiler, const char* clang)
         CCCompatibilityRun fatal = cc_compat_run(&test, test.compiler, NULL, fatal_order);
         cc_compat_expect(&test, fatal.status != 0 && fatal.errors != NULL && strstr(fatal.errors, "FIRST_ASSEMBLY_ERROR") != NULL &&
                                 strstr(fatal.errors, "LATER_C_ERROR") != NULL,
-                         "fatal assembly preprocessing does not stop later units' diagnostics (#4744)");
+                         "fatal assembly preprocessing stops its own unit only, later units diagnosed (#4744)");
         cc_compat_release(&fatal);
         cc_compat_cleanup(&test);
     }

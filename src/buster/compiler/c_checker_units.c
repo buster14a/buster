@@ -66,8 +66,9 @@ struct CheckUnitsKept
 };
 
 // A unit of the command: its source file, and its size, and what compiling it gave: its exit status, its diagnostics'
-// text in the order it wrote them (from open_memstream, or null), whether publication reached a fatal, whether it was
-// compiled, whether by the tape path (#3817, check_units_tape), and its kept link. `object` is the object -c writes.
+// text in the order it wrote them (from open_memstream, or null), whether it ended on a fatal diagnostic, whether it
+// was compiled, whether by the tape path (#3817, check_units_tape), and its kept link. `object` is the object -c
+// writes.
 struct CheckUnitsUnit
 {
     const char* path;
@@ -3223,14 +3224,14 @@ static int check_driver_units_once(const CheckDriverCommand* command, char** inp
             lane_restore(caller);
             lanes->active = active;
             check_clock_mark(stage_clock, CHECK_STAGE_LANES);
-            // All jobs have finished: publish every unit's diagnostics in input order, its notes and summary
-            // included, as clang prints every file's (#4744): a fatal in one unit (a missing include) ends no
-            // later unit's diagnostics. Release every buffer.
+            // All jobs have finished: publish every unit's diagnostics in input order, each unit's exactly as it
+            // alone prints them, fatal unit's notes and summary included. A fatal ends its own unit only, as in
+            // clang's per-file invocation: it neither cancels an earlier unit nor suppresses a later one (#4744).
+            // Release every buffer.
             result = 0;
             for (uint32_t u = 0; u < count; u += 1)
             {
-                // (Not again where the command runs a second time, after the tape path's objects' link failed:
-                // those buffers are gone, so nothing is left to publish.)
+                // (Not again where the command runs a second time, after the tape path's objects' link failed.)
                 if (units[u].diagnostic_bytes != 0 && !command->units_quiet)
                 {
                     result = fwrite(units[u].diagnostics, 1, units[u].diagnostic_bytes, stderr) == units[u].diagnostic_bytes ? result : 1;

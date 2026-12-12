@@ -3330,6 +3330,27 @@ static void check_input_warning_once(CheckInputReader* reader, const CheckWarnin
     }
 }
 
+// `_ExtInt`, deprecated for `_BitInt` (#4882, clang's ParseDeclarationSpecifiers): -Wdeprecated-type at its keyword,
+// once a token whichever reading reaches it (a specifier job's resume, a type list read again after DeclSpec drops a
+// specifier, both readers of a type name). It completes at the keyword itself, with suborder 2: at that boundary a
+// duplicate specifier's warning (suborder 1, for an earlier keyword) still precedes it, and the specifiers' own
+// errors follow it (a cannot-combine error's suborder 0 sorts past every nonzero one), as clang's parser warning does.
+static void check_input_extint_deprecated(CheckInputReader* reader, uint32_t token)
+{
+    const CheckWarningEvent event =
+    {
+        .id = CHECK_WARNING_ID_DEPRECATED_TYPE,
+        .kind = CHECK_WARNING_EVENT_DEPRECATED_TYPE,
+        .token = token,
+        .source = BUSTER_CHECK_WARNING_NO_SOURCE,
+        .completion_kind = CHECK_WARNING_COMPLETE_AT_TOKEN,
+        .completion = token,
+        .suborder = 2,
+        .payload = { .token = BUSTER_CHECK_WARNING_NO_SOURCE },
+    };
+    check_input_warning_once(reader, &event);
+}
+
 // Clang excludes only a direct enumeration reference, not a parenthesized or otherwise wrapped one. The adjacent
 // identifier must be the operator's own parse child; graph nodes alone erase the parentheses that distinguish them.
 static bool check_input_logical_enumerator(const CheckInput* input, const Parser* parser, uint32_t token, uint32_t parent)
@@ -7326,6 +7347,11 @@ static TypeId check_input_specifiers(CheckInputReader* reader, uint32_t* cursor,
         else if ((kind == PARSE_KIND_TYPEOF || kind == PARSE_KIND_ATOMIC || name == C_NAME_BITINT || name == C_NAME_EXTINT) &&
                  i + 1 < end && parser->tokens.kinds[i + 1] == PARSE_KIND_L_PAREN)
         {
+            if (name == C_NAME_EXTINT)
+            {
+                // Before a suspended job's return and a ready job's resume alike (once, check_input_extint_deprecated).
+                check_input_extint_deprecated(reader, i);
+            }
             const uint32_t close = parser->tree.parents[i + 1];
             bool region = false;
             for (uint32_t token = i + 2; kind == PARSE_KIND_TYPEOF && reader->specifier_owner == first &&

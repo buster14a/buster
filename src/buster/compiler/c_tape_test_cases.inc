@@ -53,6 +53,41 @@
                   "long run(long x) { return down(200000, x) + via_label(100000, x) * 2 + via_if(50000, x) * 4; }\n",
     },
     {
+        .name = "musttail returns through an indexed table, 200,000 deep with side-effecting index and arguments (#4245)",
+        .argument = 10,
+        .expected = INT64_C(200210410028),
+        .source_path = "tests/tape/musttail/indexed.c",
+    },
+    {
+        .name = "musttail returns through an indexed table, [[clang::musttail]] and an index an argument reads (#4245)",
+        .argument = 10,
+        .expected = 2610688,
+        .source = "static char* top;\n"
+                  "static long near(void) { char here; long d = top - &here; return d < 8192 && d > -8192; }\n"
+                  "typedef long step_fn(long n, long acc);\n"
+                  "static long step_a(long n, long acc);\n"
+                  "static long step_b(long n, long acc);\n"
+                  "static step_fn* steps[2] = { step_a, step_b };\n"
+                  "static long step_a(long n, long acc) { if (n == 0) return near() ? acc : -1; __attribute__((musttail)) return steps[n & 1](n - 1, acc + 1); }\n"
+                  "static long step_b(long n, long acc) { if (n == 0) return near() ? acc : -1; [[clang::musttail]] return steps[n & 1](n - 1, acc + 3); }\n"
+                  "typedef long order_fn(long n, long acc);\n"
+                  "static long order_a(long n, long acc);\n"
+                  "static long order_b(long n, long acc);\n"
+                  "static order_fn* orders[2] = { order_a, order_b };\n"
+                  "static long pick;\n"
+                  "static long choice;\n"
+                  "static long order_a(long n, long acc) { if (n == 0) return acc * 1000 + choice * 10 + pick; __attribute__((musttail)) return orders[(pick++ & 1)](n - 1, (choice = pick, acc + choice)); }\n"
+                  "static long order_b(long n, long acc) { if (n == 0) return acc * 1000 + choice * 10 + pick; __attribute__((musttail)) return orders[(pick++ & 1)](n - 1, (choice = pick, acc + choice + 100)); }\n"
+                  "long run(long x)\n"
+                  "{\n"
+                  "    char mark;\n"
+                  "    top = &mark;\n"
+                  "    pick = 0;\n"
+                  "    choice = 0;\n"
+                  "    return step_a(200000 + (x & 15), x) + order_a(6, 0) * 10;\n"
+                  "}\n",
+    },
+    {
         .name = "attributes whose arguments and subjects clang takes, warnings enabled (#4351)",
         .argument = 5,
         .expected = 46,
@@ -7508,6 +7543,12 @@
         .loud = true,
     },
     {
+        .name = "a narrower integer shifted by a 128-bit count known at run time, << and >> arithmetic and logical of every width and sign (#4246)",
+        .argument = 5,
+        .expected = 382978146,
+        .source_path = "tests/tape/int128/shift-count.c",
+    },
+    {
         .name = "a switch on __int128 and on unsigned __int128: wider-than-64-bit cases, fallthrough, default, break and continue in a loop (#4246)",
         .argument = 5,
         .expected = 229499111,
@@ -7527,6 +7568,13 @@
         .expected = INT64_C(1203397079216252146),
         .loud = true,
         .source_path = "tests/tape/machine-builtins/compare.c",
+    },
+    {
+        .name = "quiet comparison builtins of long doubles, and of a long double beside a double and a float, over zeros, infinities, a denormal and NaNs (#4252)",
+        .argument = 7,
+        .expected = INT64_C(5493105825423265946),
+        .loud = true,
+        .source_path = "tests/tape/machine-builtins/compare-long.c",
     },
     {
         .name = "__builtin_frame_address(0) and its caller's chain read from it, __builtin_return_address(0) and __builtin_thread_pointer (#4253)",
@@ -7569,6 +7617,35 @@
         .expected = 42084002,
         .loud = true,
         .source_path = "tests/tape/selfhost/placed-labels.c",
+    },
+    {
+        // (tests/tape/sections/writable.c: tentative objects are zero-filled PROGBITS in the section they name,
+        // writable ones beside initialized and static ones, a pointer at another object of the same section in
+        // a section of its own, and one aligned past its section's other members; 9630 is clang's at -O0, at
+        // -O2 with -fwrapv and under its undefined-behaviour sanitizer, argument 3.)
+        .name = "writable objects in a named section, tentative ones as zeros (#4245)",
+        .argument = 3,
+        .expected = 9630,
+        .loud = true,
+        .source_path = "tests/tape/sections/writable.c",
+    },
+    {
+        // (A weak array's or function's address may be null, defined here or not: clang is silent on comparing
+        // it with null and on taking it as a truth. The undefined weak array's compare is the driver programs'
+        // section-bounds fixture's, linked there; the loader takes no relocation against an undefined symbol,
+        // so this case defines its weaks. 1050 is clang's at -O0 and at -O2 with -fwrapv, argument 3.)
+        .name = "a weak array compared with null and taken as a truth (#4245)",
+        .argument = 3,
+        .expected = 1050,
+        .loud = true,
+        .source = "__attribute__((weak)) long present[] = { 9 };\n"
+                  "__attribute__((weak)) long present_fn(long v) { return v + 1; }\n"
+                  "long run(long x)\n"
+                  "{\n"
+                  "    long total = x + (present == 0) * 10 + (present ? 100 : 2) + (present_fn == 0) * 1000;\n"
+                  "    total = total * 10 + (present_fn ? 7 : 0) + present[0] + present_fn(x);\n"
+                  "    return total;\n"
+                  "}\n",
     },
     {
         // (pick's own parameters come first: its result's, one ending in an attribute, and the attribute after
@@ -7785,9 +7862,9 @@
         .source_path = "tests/tape/typeof/long-operands.c",
     },
     {
-        .name = "__auto_type's pointer (a const one among them), function and array declarators, parentheses around the name and its pointers nested, several suffixes, several declarators, attributes and _Alignas before it, names of its spelling that aren't its object (#4622, #4623)",
+        .name = "__auto_type's pointer (a const one among them), function and array declarators, parentheses around the name and its pointers nested, several suffixes, several declarators (a later declarator naming an earlier one's object among them), attributes and _Alignas before it, names of its spelling that aren't its object (#4622, #4623)",
         .argument = 5,
-        .expected = 3644827508,
+        .expected = 3644838008,
         .source_path = "tests/tape/typeof/declarators.c",
         .loud = true,
     },
@@ -7813,9 +7890,9 @@
         .loud = true,
     },
     {
-        .name = "typeof of an expression after qualifiers in a cast, a compound literal, sizeof and _Alignof (#4622)",
+        .name = "typeof of an expression after qualifiers in a cast, a compound literal, sizeof and _Alignof, two qualifiers in sizeof and _Alignof among them (#4622)",
         .argument = 5,
-        .expected = 402,
+        .expected = 860,
         .source_path = "tests/tape/typeof/qualified-casts.c",
         .loud = true,
     },
@@ -8042,4 +8119,16 @@
         .argument = 5,
         .expected = 45,
         .source_path = "tests/tape/nested-macros/deep-id.c",
+    },
+    {
+        .name = "vector literals' lists of 64 zeros or names read ahead across the windows' edges, filled or stored by element (#3817)",
+        .argument = 5,
+        .expected = INT64_C(1735568019735171120),
+        .source_path = "tests/tape/vector-fills/windows.c",
+    },
+    {
+        .name = "while, do and for inside statement expressions, with break and continue, beside the values around them (#4243)",
+        .argument = 5,
+        .expected = INT64_C(1939188954329581090),
+        .source_path = "tests/tape/stmt-expr-loops/loops.c",
     },
