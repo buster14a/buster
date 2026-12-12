@@ -31,6 +31,7 @@ linker's joined `-RPATH` meaning, with the literal path `pass=inline`.
 | Linker arguments | Effect |
 | --- | --- |
 | `-rpath PATH`, `--rpath PATH`, `-rpath=PATH`, `--rpath=PATH`, `-R PATH`, `-RPATH` | Append a runtime search path. Repeated paths are joined with `:` in command-line order; empty components are retained. `-R` follows lld's alias for `--rpath`; an existing non-directory argument is GNU ld's `--just-symbols` form and is refused. |
+| `-rpath-link DIRS`, `--rpath-link DIRS`, `-rpath-link=DIRS`, `--rpath-link=DIRS` | Append directories searched first for a DT_NEEDED name in the library check's offline search, as GNU ld searches them; nothing is recorded in the output. Repeated paths are joined with `:`; empty components are the working directory. |
 | `--enable-new-dtags`, `--disable-new-dtags` | Select `DT_RUNPATH` (the default) or `DT_RPATH`; the last selection wins. |
 | `-e NAME`, `--entry NAME`, `--entry=NAME` | Select a defined, non-local code symbol as the entry point. The last selection wins. An undefined entry is an error, not a fallback to `_start`. |
 | `--as-needed`, `--no-as-needed` | Select whether subsequent named libraries need a reference to be retained. The default preserves the driver's existing as-needed behavior. A repeated library explicitly retained by any no-as-needed occurrence is kept once. |
