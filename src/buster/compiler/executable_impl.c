@@ -11529,7 +11529,6 @@ static bool executable_script_segments(ExecutableScriptLayout* layout)
             }
             if (result && best != UINT32_MAX)
             {
-                has_load = true;
                 masks[i] |= 1ull << best;
             }
         }
