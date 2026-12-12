@@ -14376,21 +14376,32 @@ static void check_common_switches(const Parser* parser, Preprocessor* pp, const 
             check_common_exhausted(pp);
             unknown_case = true;
         }
-        // A case or default keyword without a resolved entry keeps the report silent, as before.
+        // A case or default keyword without a resolved entry keeps the report silent, as before, as does one
+        // whose colon never closed where a parse error truncated the input before it (its entry was never
+        // built, and its ownership with it), and a body with no label token at all where the parse failed
+        // (the recovery dropped the labels it never emitted).
+        bool any_label = false;
         for (uint32_t at = body; at < body_end && at < count && !unknown_case; at += 1)
         {
-            const bool owned = check_common_sparse_get(input->control_owners, at) == closer;
-            if (owned && (parser->tokens.kinds[at] == PARSE_KIND_CASE || parser->tokens.kinds[at] == PARSE_KIND_DEFAULT))
+            if (parser->tokens.kinds[at] != PARSE_KIND_CASE && parser->tokens.kinds[at] != PARSE_KIND_DEFAULT)
             {
-                uint32_t colon = at + 1 < count ? at + 1 : count;
-                for (uint32_t find = at + 1; find < body_end; find += 1)
+                continue;
+            }
+            any_label = true;
+            uint32_t colon = at + 1 < count ? at + 1 : count;
+            bool found_colon = false;
+            for (uint32_t find = at + 1; find < body_end; find += 1)
+            {
+                if (parser->tokens.kinds[find] == PARSE_KIND_COLON && parser->tree.roles[find] == PARSE_ROLE_CLOSE_CASE)
                 {
-                    if (parser->tokens.kinds[find] == PARSE_KIND_COLON && parser->tree.roles[find] == PARSE_ROLE_CLOSE_CASE)
-                    {
-                        colon = find;
-                        break;
-                    }
+                    colon = find;
+                    found_colon = true;
+                    break;
                 }
+            }
+            const bool owned = check_common_sparse_get(input->control_owners, at) == closer;
+            if (owned || !found_colon)
+            {
                 bool resolved = false;
                 for (uint32_t f = 0; !resolved && f < found_count; f += 1)
                 {
@@ -14399,6 +14410,7 @@ static void check_common_switches(const Parser* parser, Preprocessor* pp, const 
                 unknown_case = !resolved;
             }
         }
+        unknown_case = unknown_case || (!any_label && (parser->errors != 0 || parser->prefix_view || check_common_view_synthetic(parser, body_end)));
         // The switch's own labels: a default, and (for a constant condition) a case whose converted range
         // holds the condition's value -- an inverted range holds nothing, as clang's.
         bool matches = false;
