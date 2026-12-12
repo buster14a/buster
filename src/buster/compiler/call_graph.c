@@ -83,6 +83,10 @@ static const CallGraphAllowed call_graph_allowed[] = {
     // (tape_cc_typeof_generic_type): one level per such nesting in the source, capped at 24 in
     // tape_cc_typeof_ahead, where the unit leaves.
     { .functions = BUSTER_S8_INIT("tape_cc_expr tape_cc_generic_select tape_cc_special tape_cc_typeof_ahead tape_cc_typeof_generic_type") },
+    // An array parameter bound's constant evaluation (#4899): evaluating one bound can declare an implicit
+    // function whose compatible redeclaration's bounds are checked again, each nesting one bound evaluation,
+    // capped at 16 in check_input_array_parameter_segment (past it the bound is unevaluable).
+    { .functions = BUSTER_S8_INIT("check_constant_attribute_evaluate check_constant_attribute_prepare check_constant_bind check_constant_call check_constant_evaluate check_constant_intrinsic_type check_constant_raw_bind check_constant_raw_expression check_constant_raw_prepare check_constant_raw_reduce check_constant_speculative_call check_constant_tag_finish check_constant_tag_prepare check_input_annotation_evidence check_input_array_parameter_bounds check_input_array_parameter_segment check_input_attribute_array_errors check_input_attribute_cast_operand check_input_attribute_count_names check_input_attribute_read_item check_input_attribute_undeclared check_input_attribute_validate check_input_attributes check_input_attributes_in_place check_input_bind check_input_bind_checked check_input_builtin_evidence check_input_constant check_input_constant_array_type_operand check_input_constant_attribute_type check_input_constant_read check_input_constant_read_nodes check_input_constant_value check_input_enum_underlying check_input_evaluate check_input_generic_undeclared check_input_implicit_function check_input_implicit_function_known check_input_recovered_enum_suffix check_input_tag_attributes check_input_tag_identity check_input_tag_names") },
 };
 
 typedef struct CallGraphInput CallGraphInput;

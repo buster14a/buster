@@ -2324,6 +2324,9 @@ struct CheckInputReader
     uint32_t evaluated_member_capacity;
     // An independently checked array bound is a semantic unevaluation barrier, even inside sizeof/typeof.
     uint32_t warning_bound_open;
+    // Array-parameter bound evaluations nested through the constant evaluator's implicit declarations
+    // (check_input_array_parameter_segment, #4899): capped there, past which a bound is unevaluable.
+    uint32_t array_parameter_depth;
     Arena* warning_query_arena;
     CheckWarningQueries warning_queries;
     // A first-declaration query for internal_linkage fills this ordinary name's entry on demand.
@@ -16897,11 +16900,14 @@ static CheckArrayParameterBound check_input_array_parameter_segment(CheckInputRe
         result.unsized = true;
         result.evaluable = true;
     }
-    else
+    else if (close < end && reader->array_parameter_depth < 16)
     {
-        int64_t value = 0;
-        result.evaluable = close < end && check_input_constant(reader, at, close, &value) && value >= 0 && value < (INT64_C(1) << 30);
-        result.value = value;
+        // Evaluating a bound can declare an implicit function whose own redeclaration's bounds are checked
+        // again; the depth caps that nesting (past it the bound is unevaluable, as a call in it already is).
+        reader->array_parameter_depth += 1;
+        const bool folded = check_input_constant(reader, at, close, &result.value);
+        reader->array_parameter_depth -= 1;
+        result.evaluable = folded && result.value >= 0 && result.value < (INT64_C(1) << 30);
     }
     return result;
 }
