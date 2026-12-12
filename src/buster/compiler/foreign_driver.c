@@ -64,6 +64,13 @@ struct ForeignDriver
     // --startup-applies-irelative: the output's own startup applies a static link's IRELATIVE relocations, which
     // glibc's otherwise must (foreign_link_startup_applies).
     bool startup_irelative;
+    // --no-undefined / --no-allow-shlib-undefined, last of them and --allow-shlib-undefined: needed libraries'
+    // strong references and version needs are checked (#4954), as the mixed source driver's links check them.
+    bool refuse_shlib_undefined;
+    // --dynamic-list's names, in file order across every list given.
+    String8* dynamic_list;
+    uint32_t dynamic_list_count;
+    uint32_t dynamic_list_capacity;
     // A link whose failure prints nothing (#3817): the C driver's of the tape path's objects, which it then makes
     // again from the full pipeline's, whose link reports its own.
     bool quiet;
@@ -95,7 +102,7 @@ static void foreign_driver_usage(void)
                     "                    [--no-dynamic-linker] [--gc-sections|--no-gc-sections] [--merge-strings|--no-merge-strings]\n"
                     "                    [--merge-debug-strings|--no-merge-debug-strings]\n"
                     "                    [--dedup-unwind|--no-dedup-unwind] [--startup-applies-irelative] [--incremental]\n"
-                    "                    [-rpath PATH] [--enable-new-dtags|--disable-new-dtags]\n"
+                    "                    [-rpath PATH] [--enable-new-dtags|--disable-new-dtags] [--no-undefined|--allow-shlib-undefined] [--dynamic-list FILE]\n"
                     "                    [-s|--strip-all] [-S|--strip-debug] [--scalar] [--lanes N] [--time] INPUT... [-L DIR] [-l LIB] [-u NAME]\n"
                     "Defaults: static executable, a.out, entry _start, the lanes its objects' bytes pay for (--lanes N runs N, at most\n"
                     "one per CPU); GC, string merging and unwind deduplication off.\n"
@@ -151,6 +158,155 @@ static bool foreign_driver_lto_plugin(const char* path)
         }
     }
     return gcc_plugin || strcmp(name, "LLVMgold.so") == 0;
+}
+
+// Skips blanks and /* */ comments in a dynamic list's bytes; false on a comment that never ends.
+static bool foreign_driver_list_skip(const char* content, uint64_t length, uint64_t* at)
+{
+    bool result = true;
+    bool more = true;
+    while (result && more)
+    {
+        more = false;
+        while (*at < length && (content[*at] == ' ' || content[*at] == '\t' || content[*at] == '\n' || content[*at] == '\r'))
+        {
+            *at += 1;
+        }
+        if (*at + 1 < length && content[*at] == '/' && content[*at + 1] == '*')
+        {
+            const char* const end = strstr(content + *at + 2, "*/");
+            result = end != 0;
+            *at = result ? (uint64_t)(end - content) + 2 : *at;
+            more = result;
+        }
+    }
+    return result;
+}
+
+// One --dynamic-list file's names appended to the driver's: GNU ld's grammar, groups of `{ name; ... };` (a name
+// before any '{' is its syntax error, as a version node's name is). A name's `@version` suffix is dropped: the
+// export carries no version. Names the link doesn't define are ignored at conversion, as GNU ld ignores them.
+static bool foreign_driver_dynamic_list(ForeignDriver* driver, const char* path, Arena* arena)
+{
+    bool result = false;
+    bool read = false;
+    bool syntax = false;
+    bool resource = false;
+    FILE* file = fopen(path, "rb");
+    char* content = 0;
+    uint64_t length = 0;
+    if (file != 0)
+    {
+        const long size = fseek(file, 0, SEEK_END) == 0 ? ftell(file) : -1;
+        if (size >= 0 && fseek(file, 0, SEEK_SET) == 0)
+        {
+            content = BUSTER_ARENA_PUSH_ARRAY(arena, char, (uint64_t)size + 1);
+            length = content != 0 && fread(content, 1, (size_t)size, file) == (size_t)size ? (uint64_t)size : 0;
+            read = content != 0 && length == (uint64_t)size;
+            if (read)
+            {
+                // A NUL ends the list, as GNU ld's lexer ends its input there.
+                const char* const end = memchr(content, 0, length);
+                length = end != 0 ? (uint64_t)(end - content) : length;
+            }
+            if (content != 0)
+            {
+                content[length] = 0;
+            }
+        }
+        fclose(file);
+    }
+    if (read)
+    {
+        uint64_t at = 0;
+        result = foreign_driver_list_skip(content, length, &at);
+        syntax = syntax || !result;
+        while (result && at < length && !resource)
+        {
+            result = content[at] == '{';
+            syntax = syntax || !result;
+            at += result ? 1 : 0;
+            bool closed = false;
+            while (result && !closed && !resource)
+            {
+                result = foreign_driver_list_skip(content, length, &at);
+                syntax = syntax || !result;
+                if (result && at < length && content[at] == '}')
+                {
+                    at += 1;
+                    closed = true;
+                }
+                else if (result && at < length)
+                {
+                    const uint64_t begin = at;
+                    while (at < length && content[at] != ' ' && content[at] != '\t' && content[at] != '\n' && content[at] != '\r' &&
+                           content[at] != ';' && content[at] != '{' && content[at] != '}')
+                    {
+                        at += 1;
+                    }
+                    uint64_t end = begin;
+                    while (end < at && content[end] != '@')
+                    {
+                        end += 1;
+                    }
+                    result = end > begin && foreign_driver_list_skip(content, length, &at);
+                    syntax = syntax || !result;
+                    result = result && at < length && content[at] == ';';
+                    syntax = syntax || !result;
+                    at += result ? 1 : 0;
+                    if (result && driver->dynamic_list_count == driver->dynamic_list_capacity)
+                    {
+                        const uint32_t capacity = driver->dynamic_list_capacity != 0 ? driver->dynamic_list_capacity * 2 : 16;
+                        String8* grown = BUSTER_ARENA_PUSH_ARRAY(arena, String8, capacity);
+                        resource = grown == 0;
+                        result = !resource;
+                        if (result)
+                        {
+                            memcpy(grown, driver->dynamic_list, (uint64_t)driver->dynamic_list_count * sizeof(String8));
+                            driver->dynamic_list = grown;
+                            driver->dynamic_list_capacity = capacity;
+                        }
+                    }
+                    if (result)
+                    {
+                        driver->dynamic_list[driver->dynamic_list_count++] = (String8){
+                            .pointer = content + begin,
+                            .length = end - begin,
+                        };
+                    }
+                }
+                else
+                {
+                    result = false;
+                    syntax = true;
+                }
+            }
+            if (result)
+            {
+                result = foreign_driver_list_skip(content, length, &at);
+                syntax = syntax || !result;
+                if (result && at < length && content[at] == ';')
+                {
+                    at += 1;
+                }
+                result = result && foreign_driver_list_skip(content, length, &at);
+                syntax = syntax || !result;
+            }
+        }
+    }
+    if (syntax)
+    {
+        fprintf(stderr, "link-foreign: %s: syntax error in dynamic list\n", path);
+    }
+    else if (resource)
+    {
+        fprintf(stderr, "link-foreign: error: dynamic list '%s' exceeds available memory\n", path);
+    }
+    else if (!read)
+    {
+        fprintf(stderr, "link-foreign: cannot read dynamic list '%s'\n", path);
+    }
+    return result;
 }
 
 static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** argv, Arena* arena)
@@ -272,6 +428,28 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
             {
                 fprintf(stderr, "link-foreign: invalid or missing value for %s\n", argument);
             }
+        }
+        else if (strcmp(argument, "--dynamic-list") == 0 || foreign_starts_with(argument, "--dynamic-list="))
+        {
+            const char* equals = strchr(argument, '=');
+            const char* value = equals != 0 ? equals + 1 : i + 1 < argc ? argv[++i] : 0;
+            valid = value != 0 && value[0] != 0;
+            if (valid)
+            {
+                valid = foreign_driver_dynamic_list(driver, value, arena);
+            }
+            else
+            {
+                fprintf(stderr, "link-foreign: invalid or missing value for %s\n", argument);
+            }
+        }
+        else if (strcmp(argument, "--no-undefined") == 0 || strcmp(argument, "--no-allow-shlib-undefined") == 0)
+        {
+            driver->refuse_shlib_undefined = true;
+        }
+        else if (strcmp(argument, "--allow-shlib-undefined") == 0)
+        {
+            driver->refuse_shlib_undefined = false;
         }
         else if (strcmp(argument, "--no-dynamic-linker") == 0)
         {
@@ -408,6 +586,12 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
         inputs[0] = runtime_kind_is_static(driver->kind) ? (char*)"-Bstatic" : (char*)"-Bdynamic";
         const ForeignFailure failure = foreign_arguments(&driver->command, (int)count, inputs, arena);
         valid = failure.error == FOREIGN_ERROR_NONE && driver->command.argument_count != 0 && driver->entry.length <= UINT32_MAX;
+        if (valid && driver->refuse_shlib_undefined)
+        {
+            driver->command.library_versions = true;
+            driver->command.output_shared = driver->kind == RUNTIME_KIND_SHARED;
+            driver->command.runpath = driver->linker.runpath;
+        }
         if (failure.error == FOREIGN_ERROR_ARGUMENTS)
         {
             fprintf(stderr, "link-foreign: invalid input option: %s\n", inputs[failure.argument]);
@@ -1065,6 +1249,8 @@ static int foreign_driver_link(ForeignDriverRun* run)
     {
         const ForeignLinkOptions options = {
             .entry = driver.entry,
+            .dynamic_list = driver.dynamic_list,
+            .dynamic_list_count = driver.dynamic_list_count,
             .applies_irelative = driver.startup_irelative,
             .strip_debug = driver.strip_all || driver.strip_debug,
             .concatenate_debug_strings = driver.concatenate_debug_strings,

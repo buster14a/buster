@@ -7055,6 +7055,39 @@ static void foreign_check_versions(Foreign* foreign, ForeignLane* lane)
     if (loaded != 0 && reached != 0 && checked)
     {
         foreign_search_offline(foreign, reached, lane);
+        // A library the search loaded names files too: an on-line library only it names is loaded beside the
+        // program, as GNU ld's search takes the file on the line for its DT_NEEDED entry, so its exports answer
+        // the searched libraries' references; the loaded closure then runs on through what it loads.
+        for (uint32_t s = 0; s < foreign->searched_count; s += 1)
+        {
+            const RuntimeLibraryVersions* versions = &foreign->searched[s].versions;
+            for (uint32_t d = 0; d < versions->dependency_count; d += 1)
+            {
+                const uint32_t m = foreign_library_searched(foreign, versions->dependencies[d]);
+                if (m != UINT32_MAX)
+                {
+                    loaded[m] = 1;
+                }
+            }
+        }
+        bool more_loaded = true;
+        while (more_loaded)
+        {
+            more_loaded = false;
+            for (uint32_t l = 0; l < foreign->library_count; l += 1)
+            {
+                const RuntimeLibraryVersions* versions = &foreign->libraries[l].versions;
+                for (uint32_t d = 0; loaded[l] != 0 && d < versions->dependency_count; d += 1)
+                {
+                    const uint32_t m = foreign_library_loaded(foreign, versions->dependencies[d]);
+                    more_loaded = more_loaded || (m != UINT32_MAX && loaded[m] == 0);
+                    if (m != UINT32_MAX)
+                    {
+                        loaded[m] = 1;
+                    }
+                }
+            }
+        }
     }
     for (uint32_t l = 0; loaded != 0 && failure.error == FOREIGN_ERROR_NONE && l < foreign->library_count; l += 1)
     {

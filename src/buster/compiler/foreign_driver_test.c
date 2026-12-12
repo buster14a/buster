@@ -2658,6 +2658,176 @@ static void foreign_driver_test_plugin(ForeignTestTally* tally, const char* dire
     }
 }
 
+// Whether `bytes`' .dynsym carries `name` (the symbols table above reads .symtab, which names every definition).
+static bool foreign_driver_test_dynamic_exported(String8 bytes, const char* name)
+{
+    ExecutableTestImage image = executable_test_image_of(bytes, ET_DYN);
+    if (!image.valid)
+    {
+        image = executable_test_image_of(bytes, ET_EXEC);
+    }
+    const Elf64_Shdr* dynsym = image.valid ? executable_test_section(&image, ".dynsym") : 0;
+    const Elf64_Shdr* dynstr = image.valid ? executable_test_section(&image, ".dynstr") : 0;
+    const uint64_t count = dynsym != 0 && dynsym->sh_entsize == sizeof(Elf64_Sym) ? dynsym->sh_size / sizeof(Elf64_Sym) : 0;
+    bool result = false;
+    for (uint64_t i = 0; dynstr != 0 && i < count && !result; i += 1)
+    {
+        Elf64_Sym symbol;
+        memcpy(&symbol, bytes.pointer + dynsym->sh_offset + i * sizeof(symbol), sizeof(symbol));
+        result = symbol.st_name < dynstr->sh_size && strcmp(bytes.pointer + dynstr->sh_offset + symbol.st_name, name) == 0;
+    }
+    return result;
+}
+
+// --dynamic-list exports its defined names in a dynamic executable's and a static PIE's .dynsym (QEMU's plugin
+// symbols, #4955), ignoring names the link doesn't define; a version node's name or an unreadable file is refused
+// as GNU ld refuses them. --no-undefined (and --no-allow-shlib-undefined, --allow-shlib-undefined last undoing it)
+// checks needed libraries' references in the raw command too (#4954), while the default keeps link-foreign's
+// unchecked libraries (#4947).
+static void foreign_driver_test_link_options(ForeignTestTally* tally, const char* directory, ForeignDriverTestFiles* files, Arena* arena, String8 interpreter)
+{
+    ForeignTestPath poison;
+    ForeignTestPath list;
+    ForeignTestPath bad_list;
+    ForeignTestPath output;
+    ForeignTestPath errors;
+    snprintf(poison, sizeof(poison), "%s/libfdriver_poison.so", directory);
+    snprintf(list, sizeof(list), "%s/fdriver_list.syms", directory);
+    snprintf(bad_list, sizeof(bad_list), "%s/fdriver_bad_list.syms", directory);
+    snprintf(output, sizeof(output), "%s/fdriver_options.out", directory);
+    snprintf(errors, sizeof(errors), "%s/fdriver_options.err", directory);
+    static const char list_bytes[] = "{ driver_pick; driver_nosuch; };\n";
+    static const char bad_list_bytes[] = "V1 { driver_pick; };\n";
+    char* build[] = {
+        (char*)BUSTER_TEST_CC,
+        (char*)"-shared",
+        (char*)"-nostdlib",
+        (char*)"-Wl,-soname,libfdriver_poison.so",
+        files->objects[FOREIGN_DRIVER_TEST_POISON],
+        (char*)"-o",
+        poison,
+        0,
+    };
+    const bool ready = foreign_test_write(list, list_bytes, sizeof(list_bytes)) && foreign_test_write(bad_list, bad_list_bytes, sizeof(bad_list_bytes)) &&
+                       object_test_run(build, output, errors) == 0;
+    foreign_test_expect(tally, ready, "write dynamic-list and poison-library fixtures", 0);
+    if (!ready)
+    {
+        return;
+    }
+    char joined[BUSTER_FOREIGN_TEST_PATH_BYTES + 32];
+    char bad_joined[BUSTER_FOREIGN_TEST_PATH_BYTES + 32];
+    snprintf(joined, sizeof(joined), "--dynamic-list=%s", list);
+    snprintf(bad_joined, sizeof(bad_joined), "--dynamic-list=%s", bad_list);
+    {
+        char* arguments[] = {
+            (char*)"-pie",
+            (char*)"-dynamic-linker",
+            interpreter.pointer,
+            files->objects[FOREIGN_DRIVER_TEST_START],
+            files->objects[FOREIGN_DRIVER_TEST_FIRST],
+            joined,
+        };
+        const String8 bytes = foreign_driver_test_invoke(tally, directory, "dynamic_list_pie", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+        foreign_test_expect(tally, foreign_driver_test_dynamic_exported(bytes, "driver_pick") && !foreign_driver_test_dynamic_exported(bytes, "driver_nosuch"),
+                            "a dynamic list exports its defined name and ignores the rest", "dynamic_list_pie");
+    }
+    {
+        char* arguments[] = {
+            (char*)"-pie",
+            (char*)"-dynamic-linker",
+            interpreter.pointer,
+            files->objects[FOREIGN_DRIVER_TEST_START],
+            files->objects[FOREIGN_DRIVER_TEST_FIRST],
+        };
+        const String8 bytes = foreign_driver_test_invoke(tally, directory, "dynamic_list_absent", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+        foreign_test_expect(tally, !foreign_driver_test_dynamic_exported(bytes, "driver_pick"),
+                            "without a dynamic list the name is not exported", "dynamic_list_absent");
+    }
+    {
+        char* arguments[] = {
+            (char*)"-pie",
+            (char*)"-dynamic-linker",
+            interpreter.pointer,
+            files->objects[FOREIGN_DRIVER_TEST_START],
+            files->objects[FOREIGN_DRIVER_TEST_FIRST],
+            (char*)"--dynamic-list",
+            list,
+        };
+        const String8 bytes = foreign_driver_test_invoke(tally, directory, "dynamic_list_separate", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+        foreign_test_expect(tally, foreign_driver_test_dynamic_exported(bytes, "driver_pick"),
+                            "a dynamic list in separate-argument form exports too", "dynamic_list_separate");
+    }
+    {
+        char* arguments[] = {
+            (char*)"-static",
+            (char*)"-pie",
+            files->objects[FOREIGN_DRIVER_TEST_START],
+            files->objects[FOREIGN_DRIVER_TEST_FIRST],
+            joined,
+        };
+        const String8 bytes = foreign_driver_test_invoke(tally, directory, "dynamic_list_static_pie", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+        foreign_test_expect(tally, foreign_driver_test_dynamic_exported(bytes, "driver_pick"),
+                            "a static PIE's dynamic list exports too", "dynamic_list_static_pie");
+    }
+    {
+        char* arguments[] = {
+            (char*)"-pie",
+            files->objects[FOREIGN_DRIVER_TEST_START],
+            bad_joined,
+        };
+        const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "dynamic_list_syntax", arguments, BUSTER_ARRAY_LENGTH(arguments), arena);
+        foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "syntax error in dynamic list"),
+                            "a version node's name in a dynamic list is a syntax error", diagnostic.pointer);
+    }
+    {
+        char* arguments[] = {
+            (char*)"-pie",
+            files->objects[FOREIGN_DRIVER_TEST_START],
+            (char*)"--dynamic-list=/nonexistent/fdriver_list.syms",
+        };
+        const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "dynamic_list_missing", arguments, BUSTER_ARRAY_LENGTH(arguments), arena);
+        foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "cannot read dynamic list"),
+                            "an unreadable dynamic list is refused by path", diagnostic.pointer);
+    }
+    {
+        char* arguments[] = {
+            (char*)"-pie",
+            (char*)"-dynamic-linker",
+            interpreter.pointer,
+            files->objects[FOREIGN_DRIVER_TEST_START],
+            poison,
+            (char*)"--no-undefined",
+        };
+        const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "no_undefined_poison", arguments, BUSTER_ARRAY_LENGTH(arguments), arena);
+        foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "undefined reference to 'driver_missing'") &&
+                                        foreign_driver_test_contains(diagnostic, poison),
+                            "--no-undefined refuses a needed library's missing reference", diagnostic.pointer);
+    }
+    {
+        char* arguments[] = {
+            (char*)"-pie",
+            (char*)"-dynamic-linker",
+            interpreter.pointer,
+            files->objects[FOREIGN_DRIVER_TEST_START],
+            poison,
+        };
+        foreign_driver_test_invoke(tally, directory, "shlib_undefined_default", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+    }
+    {
+        char* arguments[] = {
+            (char*)"-pie",
+            (char*)"-dynamic-linker",
+            interpreter.pointer,
+            files->objects[FOREIGN_DRIVER_TEST_START],
+            poison,
+            (char*)"--no-undefined",
+            (char*)"--allow-shlib-undefined",
+        };
+        foreign_driver_test_invoke(tally, directory, "shlib_undefined_allowed", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+    }
+}
+
 // A static input may define __tls_get_addr as an ordinary function. Its unwind/debug references, direct calls,
 // address and non-relaxable GOT slot must survive, while genuine GD/LD sequences still relax, even beside those
 // calls. The original freestanding TLS entry installs its own one-word TLS block and TCB, without a C runtime.
@@ -2849,6 +3019,7 @@ static bool foreign_driver_test(const char* directory, Arena* arena, bool cross_
         foreign_driver_test_strings(&tally, directory, &files, arena);
         foreign_driver_test_dynamic(&tally, directory, &files, arena, system, runtime.loader_path);
         foreign_driver_test_plugin(&tally, directory, &files, arena);
+        foreign_driver_test_link_options(&tally, directory, &files, arena, runtime.loader_path);
         foreign_driver_test_tls_definition(&tally, directory, &files, arena, cross_check);
         if (cross_check)
         {

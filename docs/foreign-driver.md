@@ -114,7 +114,17 @@ member and section: a relocatable object or loaded archive member with a
 `.gnu.lto_*` or `.llvm.lto` section, or raw LLVM bitcode. An archive member
 that the link doesn't load isn't an object of the link, so a lazy or thin
 archive may hold LTO members nothing needs; a `--whole-archive` member is
-loaded and refused.
+loaded and refused. `--no-undefined` and `--no-allow-shlib-undefined` turn
+on the libraries' version and reference check below for this command too
+(the last of them and `--allow-shlib-undefined` wins); without them
+`link-foreign` keeps its raw behavior and leaves a needed library's
+unsatisfiable references to the loader. `--dynamic-list FILE` (or
+`--dynamic-list=FILE`, repeatable) exports the names it lists where the link
+defines them visibly, as GNU ld does: the file is groups of
+`{ name; ... };`, names the link doesn't define are ignored, and anything
+else — a version node's name alone, a name outside a group — is a syntax
+error naming the file, as GNU ld's is. A name's `@version` suffix is
+dropped: no export carries a version from a list here.
 
 Runtime search paths use `-rpath PATH`, `--rpath PATH`, either equals form,
 or `-R PATH` / `-RPATH`. `-R` follows lld's alias for `--rpath`; an existing
@@ -167,7 +177,8 @@ lld make of them, where the corpus test below compares it:
   by library, with the executable's own numbering.
 - **Exports:** a definition that a needed library refers to, or a name that
   a library defines and the executable interposes, is exported once at its
-  version, in canonical name order.
+  version, in canonical name order; so is a visible definition a
+  `--dynamic-list` names, at no version.
 - **Thread-locals' general- and local-dynamic accesses** (`-fPIC`'s objects',
   #2101) relax as GNU ld and lld relax them in an executable: the conversion
   names the link's `__tls_get_addr` (`ExecutableDynamic.tls_get_addr`), as
@@ -182,7 +193,7 @@ lld make of them, where the corpus test below compares it:
   regular object's or the command line's does.
 - **Versions, in the source driver's mixed links (#1590).** With
   `ForeignCommand.library_versions`, which the source driver sets and
-  `link-foreign` doesn't, the resolution checks the libraries' versions as
+  `--no-undefined`/`--no-allow-shlib-undefined` set for this command too, the resolution checks the libraries' versions as
   the direct path checks its `-l` libraries' (foreign.c's "Shared libraries'
   versions"): a needed library's strong reference that requires a version
   binds only to an export at that version, its name's default or not, of the
@@ -195,7 +206,10 @@ lld make of them, where the corpus test below compares it:
   for in `-rpath`'s directories, `LD_RUN_PATH`'s without them,
   `LD_LIBRARY_PATH`'s, the naming library's `DT_RUNPATH` or `DT_RPATH` (with
   `$ORIGIN`), `/etc/ld.so.conf`'s and GNU ld's own directories, never `-L`'s,
-  and the libraries found are checked alike (#4325); version needs that don't
+  and the libraries found are checked alike (#4325); a library the search
+  loads names files too, and an on-line library only it names is loaded
+  beside the program, so its exports answer the searched libraries'
+  references (#4952); version needs that don't
   read are malformed; and the version
   needs of the libraries the program loads, the needed ones and those their
   `DT_NEEDED` entries name, must be defined by the library each entry's file
@@ -607,7 +621,9 @@ can be written with `-s`.
 archive and DSO search, entry extraction, failures, dynamic CRT execution,
 exact/vector and 1/2/3/8-lane output identity, and GC and CIE option toggles
 with retained unwind records. It also covers the LTO plugin options' accepted
-and refused forms, `.gnu.lto_*` and `.llvm.lto` objects by both paths, raw
+and refused forms, the `--dynamic-list` exports and syntax refusals,
+`--no-undefined`'s library check beside its unchecked default,
+`.gnu.lto_*` and `.llvm.lto` objects by both paths, raw
 and wrapper bitcode, lazy, thin and whole archives, and a refusal on several
 lanes. Named-symbol fixtures independently inspect
 sizes, type, binding, visibility, final addresses, local ordering and imported
