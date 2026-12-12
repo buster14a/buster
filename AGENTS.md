@@ -457,7 +457,7 @@ index](docs/commands/README.md#detailed-sections).
 - `test-lexer, benchmark-lexer` — `c_lexer.c` — [guide](docs/commands/lexer.md).
 - `test-link` — `link.c` — [guide](docs/commands/link.md).
 - `benchmark-link` — `link_benchmark.c` — [guide](docs/commands/link-benchmark.md).
-- `test-lowering[-templates], benchmark-lowering-source, measure-{lowering-templates,node-machine}` — `c_lowering.c`, `c_check_{program_templates,lower_inventory,node_census}.c` — [guide](docs/commands/lowering.md#node-templates-1048).
+- `test-lowering[-templates], benchmark-lowering-source, measure-{lowering-templates,node-machine}` — `c_lowering.c` — [guide](docs/commands/lowering.md#node-templates-1048).
 - `test-object-writer, benchmark-object-writer` — `object_writer.c` — [guide](docs/commands/object-writer.md).
 - `test-oracle-cache, BUSTER_ORACLE_CACHE` — `oracle_cache.c` — [guide](docs/commands/oracle-cache.md).
 - `parallel, test-parallel, test-tool` — `parallel.c`, `test_tool.c` — [guide](docs/commands/parallel.md).
@@ -472,13 +472,14 @@ index](docs/commands/README.md#detailed-sections).
 - `test-tier0[-inline], benchmark-backend[-source]` — `tier0.c` — [guide](docs/commands/tier0.md).
 - `test-tier1-{select,pipeline,masks}, measure-tier1-{programs,rows}` — `tier1_select.c` — [guide](docs/commands/tier1.md).
 - `test-tier1-allocation, benchmark-tier1-allocation` — `tier1_allocate.c` — [guide](docs/commands/tier1-allocation.md).
-- `benchmark-tier1-{,code-}certificate`, allocation and code certificate checks — `tier1_certificate.c` — [guide](docs/commands/tier1-certificate.md).
+- `benchmark-tier1-{,code-}certificate` — `tier1_certificate.c` — [guide](docs/commands/tier1-certificate.md).
 - `test-tier1-cfg[-source]` — `tier1_cfg.c` — [guide](docs/commands/tier1-cfg.md).
 - `test-tier1-frame[-execution]` — `tier1_frame.c` — [guide](docs/commands/tier1-frame.md).
 - `test-tier1-schedule, benchmark-tier1-schedule` — `tier1_schedule.c` — [guide](docs/commands/tier1-schedule.md).
 - `{test,benchmark}-check-units, measure-attested` — `c_check{er_units,_attested}.c` — [guide](docs/commands/translation-units.md).
 - `test-types, benchmark-types` — `c_types.c` — [guide](docs/commands/types.md).
 - `test-unwind, benchmark-unwind` — `unwind_tier0.c` — [guide](docs/commands/unwind.md).
+- `buster-wf, buster-wf-cc, wf_gates` — `c_wavefront.c` — [guide](docs/commands/wavefront.md).
 - `disassemble, test-x86-disassembler` — `x86_64_disassembler.c` — [guide](docs/commands/x86-disassembler.md).
 - `test-x86-encoder, benchmark-x86-encoder` — `x86_64_encoder.c` — [guide](docs/commands/x86-encoder.md).
 - `test-x86-intrinsics` — `x86_intrinsics_test.c` — [guide](docs/commands/x86-intrinsics.md).

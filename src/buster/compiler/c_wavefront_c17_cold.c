@@ -425,6 +425,9 @@ static void wf_emit_clz_ctz_bswap_cold(WfEngine* eng, uint8_t kw, uint8_t dst_re
 BUSTER_WF_PRESERVE_COLD
 static void wf_emit_bitfield_load_cold(WfEngine* eng, WfVal v, uint8_t dst_reg)
 {
+#if BUSTER_WF_ENABLE_TRACE
+    if (__builtin_expect(eng->census != NULL, 0)) eng->census->memb_bf_load += 1u;
+#endif
     const uint32_t ty = wf_val_type(v);
     const uint32_t boff = wf_ty_bf_off(ty);
     const uint32_t bw = wf_ty_bf_width(ty);
@@ -463,6 +466,13 @@ static void wf_emit_bitfield_load_cold(WfEngine* eng, WfVal v, uint8_t dst_reg)
 BUSTER_WF_PRESERVE_COLD
 static void wf_emit_bitfield_store_cold(WfEngine* eng, WfVal lhs, uint8_t val_reg)
 {
+#if BUSTER_WF_ENABLE_TRACE
+    if (__builtin_expect(eng->census != NULL, 0))
+    {
+        eng->census->memb_bf_store += 1u;
+        eng->census->idiom_bf_assign += 1u;
+    }
+#endif
     const uint32_t ty = wf_val_type(lhs);
     const uint32_t boff = wf_ty_bf_off(ty);
     const uint32_t bw = wf_ty_bf_width(ty);
@@ -1401,20 +1411,32 @@ static void wf_parse_asm_rename_cold(WfEngine* eng, uint32_t* pos_io, uint32_t l
                     const uint32_t tl = tile->tok_len[p];
                     const uint32_t rl = tl < 255u ? tl : (uint32_t)(wf_scan_string(eng->src, d, eng->src_arena_cap) - d);
                     const uint32_t slen = rl >= 2u ? rl - 2u : 0u;
-                    if (soff + total + slen + 2u <= eng->str_pool_cap)
+                    if (__builtin_expect(soff + total + slen + 2u <= eng->str_pool_cap, 1))
                     {
                         total += wf_unescape_str_cold(eng->src + d + 1u, slen, eng->str_pool + soff + total);
+                    }
+                    else
+                    {
+                        wf_fail_cold(eng, "string pool capacity exceeded");
+                        break;
                     }
                 }
                 p += 1u;
             }
-            if (total > 0u && soff + total + 1u <= eng->str_pool_cap)
+            if (total > 0u)
             {
-                eng->str_pool[soff + total] = 0;
-                eng->str_pool_used = soff + total + 1u;
-                eng->ident_asm_off[ident_id] = soff;
-                const uint32_t si = eng->ident_sym_idx[ident_id];
-                if (si != 0u) eng->syms[si].name_off = soff;
+                if (__builtin_expect(soff + total + 1u <= eng->str_pool_cap, 1))
+                {
+                    eng->str_pool[soff + total] = 0;
+                    eng->str_pool_used = soff + total + 1u;
+                    eng->ident_asm_off[ident_id] = soff;
+                    const uint32_t si = eng->ident_sym_idx[ident_id];
+                    if (si != 0u) eng->syms[si].name_off = soff;
+                }
+                else
+                {
+                    wf_fail_cold(eng, "string pool capacity exceeded");
+                }
             }
         }
         p = end_p < limit ? end_p + 1u : limit;
@@ -1438,15 +1460,22 @@ static uint32_t wf_make_array_type_cold(WfEngine* eng, uint32_t elem_ty, uint32_
             break;
         }
     }
-    if (aid == 0u && eng->arr_count + 1u < 2047u)
+    if (aid == 0u)
     {
-        aid = ++eng->arr_count;
-        eng->arr_info[aid] = (WfArrayInfo){
-            .total_bytes = total,
-            .elem_stride = elem_sz,
-            .elem_type = elem_ty,
-            .elem_count = elem_count,
-        };
+        if (__builtin_expect(eng->arr_count + 1u < 2047u, 1))
+        {
+            aid = ++eng->arr_count;
+            eng->arr_info[aid] = (WfArrayInfo){
+                .total_bytes = total,
+                .elem_stride = elem_sz,
+                .elem_type = elem_ty,
+                .elem_count = elem_count,
+            };
+        }
+        else
+        {
+            wf_fail_cold(eng, "array type table capacity exceeded");
+        }
     }
     const bool is_simple_scalar = (elem_ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_PTR_MASK)) == 0u;
     if (is_simple_scalar)
@@ -1490,6 +1519,12 @@ static inline uint32_t wf_ty_decay_array(const WfEngine* eng, uint32_t t)
 BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_register_fn_sig_cold(WfEngine* eng, const uint32_t* param_types, uint32_t nparams, bool is_variadic, uint32_t ret_type, bool* out_needs_full)
 {
+    if (__builtin_expect(nparams > BUSTER_WF_MAX_PARAMS, 0))
+    {
+        wf_fail_cold(eng, "function parameter count exceeds BUSTER_WF_MAX_PARAMS");
+        *out_needs_full = true;
+        return 0u;
+    }
     bool full = is_variadic || nparams > 6u || wf_ty_is_float(ret_type) || wf_ty_is_bool(ret_type) ||
                 wf_ty_is_i128(ret_type) || wf_ty_is_ldouble(ret_type) ||
                 ((ret_type & BUSTER_WF_TY_STRUCT) != 0u && (ret_type & BUSTER_WF_TY_PTR_MASK) == 0u);
@@ -1507,12 +1542,15 @@ static uint32_t wf_register_fn_sig_cold(WfEngine* eng, const uint32_t* param_typ
         }
     }
     *out_needs_full = full;
-    if ((!full && nparams == 0u) || eng->fn_sig_count + 1u >= BUSTER_WF_MAX_FN_SIGS) return 0u;
+    if (!full && nparams == 0u) return 0u;
+    if (__builtin_expect(eng->fn_sig_count + 1u >= BUSTER_WF_MAX_FN_SIGS, 0))
+    {
+        wf_fail_cold(eng, "function signature table capacity exceeded");
+        return 0u;
+    }
     const uint32_t idx = ++eng->fn_sig_count;
     WfFnSig* const sig = &eng->fn_sigs[idx];
-    sig->nparams = (uint8_t)(nparams < BUSTER_WF_MAX_PARAMS ? nparams : BUSTER_WF_MAX_PARAMS);
-    sig->is_variadic = is_variadic;
-    for (uint32_t i = 0u; i < sig->nparams; i += 1u) sig->param_types[i] = param_types[i];
+    wf_fn_sig_set_params_cold(eng, sig, param_types, nparams, is_variadic);
     return idx;
 }
 
@@ -2723,13 +2761,19 @@ static WfVal wf_emit_call_full_cold(
             while (bits != 0u)
             {
                 const uint32_t cm = (w << 6) + (uint32_t)__builtin_ctzll(bits);
-                if (cm >= rparen_pos || nargs >= BUSTER_WF_MAX_PARAMS)
+                if (cm >= rparen_pos)
                 {
                     scan_done = true;
                     break;
                 }
                 if (pdepths[cm] == arg_pd && bdepths[cm] == arg_bd)
                 {
+                    if (__builtin_expect(nargs >= BUSTER_WF_MAX_PARAMS, 0))
+                    {
+                        wf_fail_cold(eng, "call argument count exceeds BUSTER_WF_MAX_PARAMS");
+                        scan_done = true;
+                        break;
+                    }
                     arg_s[nargs] = astart;
                     arg_e[nargs] = cm;
                     nargs += 1u;
@@ -2744,11 +2788,18 @@ static WfVal wf_emit_call_full_cold(
                 else bits = tile->comma_mask[w];
             }
         }
-        if (astart < rparen_pos && nargs < BUSTER_WF_MAX_PARAMS)
+        if (astart < rparen_pos)
         {
-            arg_s[nargs] = astart;
-            arg_e[nargs] = rparen_pos;
-            nargs += 1u;
+            if (__builtin_expect(nargs < BUSTER_WF_MAX_PARAMS, 1))
+            {
+                arg_s[nargs] = astart;
+                arg_e[nargs] = rparen_pos;
+                nargs += 1u;
+            }
+            else
+            {
+                wf_fail_cold(eng, "call argument count exceeds BUSTER_WF_MAX_PARAMS");
+            }
         }
     }
 
@@ -2814,7 +2865,7 @@ static WfVal wf_emit_call_full_cold(
         // Convert to declared parameter type if known, or apply C17 default variadic promotion (float -> double)!
         if (sig != NULL && a < sig->nparams)
         {
-            const uint32_t pty = sig->param_types[a];
+            const uint32_t pty = wf_fn_sig_param_type(eng, sig, a);
             const bool p_st = (pty & BUSTER_WF_TY_STRUCT) != 0u && (pty & BUSTER_WF_TY_PTR_MASK) == 0u;
             const bool a_st = (aty & BUSTER_WF_TY_STRUCT) != 0u && (aty & BUSTER_WF_TY_PTR_MASK) == 0u;
             if (p_st && a_st && wf_ty_is_vector(eng, pty) && wf_ty_is_vector(eng, aty))
@@ -2914,6 +2965,14 @@ static WfVal wf_emit_call_full_cold(
 
     // Reserve 16-byte-aligned outgoing stack argument area if any stack args exist!
     const uint32_t stack_bytes = ((stack_qwords * 8u) + 15u) & ~15u;
+#if BUSTER_WF_ENABLE_TRACE
+    if (__builtin_expect(eng->trace_on != 0u, 0))
+    {
+        const uint8_t cf = (uint8_t)(2u | (nargs > 6u || use_sret || n_fp > 0u ? 1u : 0u) | (is_indirect ? 4u : 0u) | (use_sret ? 8u : 0u));
+        wf_rec_event_cold(eng, WF_REV_CALL, WF_TOK_LPAREN, rty, 0u, 0u, cf, lparen_pos, nargs);
+        if (eng->census != NULL) wf_census_call_args_cold(eng, arg_s, arg_e, nargs);
+    }
+#endif
     if (stack_bytes != 0u)
     {
         wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_SUB_RI, 3u, WF_REG_RSP, 0u, 0u, 0u, (int32_t)stack_bytes));

@@ -131,6 +131,7 @@ static void wf_encode_flush(WfEngine* eng)
     {
         return;
     }
+    const uint32_t prev_stg = wf_perf_push(eng, WF_STG_ENCODE);
     eng->stats.total_mops += total;
     eng->flush_gen += 1u;
 
@@ -163,9 +164,9 @@ static void wf_encode_flush(WfEngine* eng)
 
     if (__builtin_expect((uint64_t)text_pos + (uint64_t)padded * 9u + 64u > (uint64_t)eng->text_cap, 0))
     {
-        eng->failed = true;
-        eng->fail_reason = "text section overflow";
+        wf_fail_cold(eng, "text section overflow");
         eng->mop_count = 0u;
+        wf_perf_pop(eng, prev_stg);
         return;
     }
 
@@ -406,17 +407,22 @@ static void wf_encode_flush(WfEngine* eng)
                 {
                     if ((fl & BUSTER_WF_MOP_FLAG_LABEL) != 0u)
                     {
-                        if (imm < BUSTER_WF_MAX_LABELS) eng->label_off[imm] = insn_off;
+                        if (__builtin_expect(imm < BUSTER_WF_MAX_LABELS, 1)) eng->label_off[imm] = insn_off;
+                        else wf_fail_cold(eng, "label capacity exceeded");
                     }
                     else if ((fl & BUSTER_WF_MOP_FLAG_BRANCH) != 0u)
                     {
-                        if (pc < BUSTER_WF_MAX_PATCHES)
+                        if (__builtin_expect(pc < BUSTER_WF_MAX_PATCHES, 1))
                         {
                             const uint32_t disp_off = insn_off + ilen - 4u;
                             patches[pc++] = (WfBranchPatch){ .text_off = disp_off, .label_id = imm };
                         }
+                        else
+                        {
+                            wf_fail_cold(eng, "branch patch capacity exceeded");
+                        }
                     }
-                    else if (rc < BUSTER_WF_MAX_RELOCS)
+                    else if (__builtin_expect(rc < BUSTER_WF_MAX_RELOCS, 1))
                     {
                         const uint32_t disp_off = op == WF_MOP_CALL_REL32 ? insn_off + 1u : insn_off + 3u;
                         const uint32_t rtype = op == WF_MOP_CALL_REL32 ? R_X86_64_PLT32 : R_X86_64_PC32;
@@ -427,6 +433,10 @@ static void wf_encode_flush(WfEngine* eng)
                             .addend = is_rodata ? ((int32_t)imm - 4) : -4,
                             .type = rtype,
                         };
+                    }
+                    else
+                    {
+                        wf_fail_cold(eng, "relocation capacity exceeded");
                     }
                 }
             }
@@ -456,6 +466,7 @@ static void wf_encode_flush(WfEngine* eng)
         // 1. Labels: branch-free 0/1/2-label VPCOMPRESSD + dummy trash slot at label_off[BUSTER_WF_MAX_LABELS]!
         const __mmask16 km_lbl_raw = _mm512_test_epi32_mask(v_lo, _mm512_set1_epi32(BUSTER_WF_MOP_FLAG_LABEL << 20));
         const __mmask16 km_lbl = _mm512_mask_cmplt_epu32_mask(km_lbl_raw, v_imm_raw, v_dummy_lbl);
+        if (__builtin_expect(km_lbl != km_lbl_raw, 0)) wf_fail_cold(eng, "label capacity exceeded");
         const __m512i c_lid = _mm512_mask_compress_epi32(v_dummy_lbl, km_lbl, v_imm_raw);
         const __m512i c_loff = _mm512_maskz_compress_epi32(km_lbl, v_off);
         const uint64_t lid01 = (uint64_t)_mm_cvtsi128_si64(_mm512_castsi512_si128(c_lid));
@@ -483,7 +494,11 @@ static void wf_encode_flush(WfEngine* eng)
         _mm512_storeu_si512((void*)(patches + pc), _mm512_maskz_compress_epi64((__mmask8)km_br, bp0));
         _mm512_storeu_si512((void*)(patches + pc + n_br0), _mm512_maskz_compress_epi64((__mmask8)(km_br >> 8), bp1));
         pc += n_br0 + n_br1;
-        if (__builtin_expect(pc > BUSTER_WF_MAX_PATCHES, 0)) pc = BUSTER_WF_MAX_PATCHES;
+        if (__builtin_expect(pc > BUSTER_WF_MAX_PATCHES, 0))
+        {
+            wf_fail_cold(eng, "branch patch capacity exceeded");
+            pc = BUSTER_WF_MAX_PATCHES;
+        }
 
         // 3. Relocs: branch-free 0/1 reloc fast path + rare multi-reloc tail (<2% of chunks)!
         uint32_t sp_rel = (uint32_t)_mm512_test_epi32_mask(v_lo, _mm512_set1_epi32(BUSTER_WF_MOP_FLAG_RELOC << 20));
@@ -526,7 +541,11 @@ static void wf_encode_flush(WfEngine* eng)
                     rc += 1u;
                 }
             }
-            if (__builtin_expect(rc > BUSTER_WF_MAX_RELOCS, 0)) rc = BUSTER_WF_MAX_RELOCS;
+            if (__builtin_expect(rc > BUSTER_WF_MAX_RELOCS, 0))
+            {
+                wf_fail_cold(eng, "relocation capacity exceeded");
+                rc = BUSTER_WF_MAX_RELOCS;
+            }
         }
         text_pos += n0 + n1;
     }
@@ -535,6 +554,7 @@ static void wf_encode_flush(WfEngine* eng)
     eng->reloc_count = rc;
     eng->text_used = text_pos;
     eng->mop_count = 0u;
+    wf_perf_pop(eng, prev_stg);
 }
 
 static inline __attribute__((always_inline)) void wf_mop_put(WfEngine* eng, uint32_t idx, uint64_t mop)
@@ -630,6 +650,7 @@ static void wf_emit_raw_reloc_cold(WfEngine* eng, const uint8_t* bytes, uint32_t
 BUSTER_WF_PRESERVE_MOST
 static void wf_flush_and_patch_tile(WfEngine* eng)
 {
+    const uint32_t prev_stg = wf_perf_push(eng, WF_STG_ENCODE);
     wf_encode_flush(eng);
     uint8_t* const text = eng->text;
     const uint32_t* const labels = eng->label_off;
@@ -663,6 +684,7 @@ static void wf_flush_and_patch_tile(WfEngine* eng)
     eng->label_count = 0u;
     eng->fn_fixup_count = 0u;
     eng->label_data_fixup_count = 0u;
+    wf_perf_pop(eng, prev_stg);
 }
 
 // Zero-copy symbol registration: references eng->str_pool directly as ELF .strtab (zero memcpy@plt, zero prologue!).
@@ -683,6 +705,10 @@ static inline __attribute__((always_inline)) uint32_t wf_add_sym_id(WfEngine* en
         };
         eng->sym_count = idx + 1u;
         eng->local_sym_count += (bind == STB_LOCAL) ? 1u : 0u;
+    }
+    else
+    {
+        wf_fail_cold(eng, "symbol table capacity exceeded");
     }
     return idx;
 }
@@ -739,6 +765,11 @@ __attribute__((noinline))
 static bool wf_build_elf(WfEngine* eng)
 {
     wf_flush_and_patch_tile(eng);
+    if (__builtin_expect(eng->failed, 0))
+    {
+        return false;
+    }
+    const uint32_t prev_stg = wf_perf_push(eng, WF_STG_ELF_WRITE);
     eng->stats.total_text_bytes = eng->text_used;
 
     static const char shstrtab[] =
@@ -996,10 +1027,10 @@ static bool wf_build_elf(WfEngine* eng)
     }
     if (!ok)
     {
-        eng->failed = true;
-        eng->fail_reason = "elf output buffer overflow";
+        wf_fail_cold(eng, "elf output buffer overflow");
     }
-    return ok;
+    wf_perf_pop(eng, prev_stg);
+    return ok && !eng->failed;
 }
 
 #endif

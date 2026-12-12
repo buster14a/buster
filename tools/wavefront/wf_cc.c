@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Lean production single-threaded C17 compiler driver for Wavefront Engine (zero test/bench harness, zero libm).
+#define BUSTER_WF_ENABLE_TRACE 0
 #include "buster/compiler/c_wavefront.c"
 
 static WfEngine eng;
@@ -41,6 +42,10 @@ int main(int argc, char** argv)
         {
             eng.hdr_cache_dir = NULL;
             eng.hdr_cache_enabled = false;
+        }
+        else if (strcmp(a, "--tile-target") == 0 && i + 1 < argc)
+        {
+            eng.tile_target = (uint32_t)strtoul(argv[++i], NULL, 10);
         }
         else if ((strcmp(a, "-MF") == 0 || strcmp(a, "-MT") == 0 || strcmp(a, "-MQ") == 0 ||
                   strcmp(a, "-x") == 0 || strcmp(a, "--lanes") == 0 || strcmp(a, "--lane-cpus") == 0) &&

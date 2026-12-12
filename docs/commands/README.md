@@ -105,6 +105,7 @@ table are entry points, not an exhaustive list of every subtest or flag.
 | `measure-attested` | `c_check_attested.c` | [translation-units](translation-units.md#attested-declarations-census-2531) |
 | `test-types, benchmark-types` | `c_types.c` | [types](types.md) |
 | `test-unwind, benchmark-unwind` | `unwind_tier0.c` | [unwind](unwind.md) |
+| `buster-wf, buster-wf-cc, wf_gates` | `c_wavefront.c`, `tools/wavefront/` | [wavefront](wavefront.md) |
 | `disassemble, test-x86-disassembler` | `x86_64_disassembler.c` | [x86-disassembler](x86-disassembler.md) |
 | `test-x86-encoder, benchmark-x86-encoder` | `x86_64_encoder.c` | [x86-encoder](x86-encoder.md) |
 | `test-x86-intrinsics` | `x86_intrinsics_test.c` | [x86-intrinsics](x86-intrinsics.md) |

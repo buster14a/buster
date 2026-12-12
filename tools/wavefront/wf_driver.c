@@ -3,9 +3,15 @@
 // Lean standalone Wavefront Engine driver, Milestone 0/1 benchmark harness & Clang oracle test suite.
 #define _GNU_SOURCE
 #include "buster/compiler/c_wavefront.c"
+#include <linux/perf_event.h>
+#include <sys/ioctl.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 
 static WfEngine eng;
+static WfCensus g_census;
+static WfRecorder g_rec;
+static WfPerfStages g_perf_stages;
 
 static void wf_print_stage_report(const char* label, uint64_t src_bytes, const WfTimings* st, uint64_t total_ns, uint32_t reps)
 {
@@ -277,7 +283,113 @@ static int wf_run_oracle_test(void)
         "clang -O2 /tmp/wf_test_unit.o /tmp/wf_test_harness.c -o /tmp/wf_got && "
         "r1=$(/tmp/wf_ref) && r2=$(/tmp/wf_got) && "
         "echo \"wf_test_main: clang=$r1 wavefront=$r2\" && test \"$r1\" = \"$r2\"");
-    return rc == 0 ? 0 : 1;
+    if (rc != 0) return 1;
+
+    // M0 Test 2: > 32,768 floating-point literals must fail explicitly with eng.fail_reason (never silently drop).
+    {
+        FILE* const ff = fopen("/tmp/wf_test_fp33k.c", "wb");
+        if (ff == NULL) return 1;
+        fputs("double wf_fp33k(void) {\n    double s = 0.0;\n", ff);
+        for (uint32_t i = 0u; i < 33000u; i += 1u)
+        {
+            fprintf(ff, "    s += %u.5;\n", i + 1u);
+        }
+        fputs("    return s;\n}\n", ff);
+        fclose(ff);
+
+        if (!wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES)) return 1;
+        const bool rd = wf_read_source_into_slab(&eng, "/tmp/wf_test_fp33k.c");
+        const bool ok = rd && wf_compile_memory(&eng, false);
+        const bool failed_cleanly = !ok && eng.failed && eng.fail_reason != NULL && eng.fail_reason[0] != '\0';
+        printf("wf_test_fp33k_cap: ok=%d failed=%d reason=\"%s\"\n",
+               ok ? 1 : 0, eng.failed ? 1 : 0, eng.fail_reason != NULL ? eng.fail_reason : "(null)");
+        wf_engine_destroy(&eng);
+        if (!failed_cleanly)
+        {
+            fprintf(stderr, "FAIL: >32768 float literals did not fail cleanly with fail_reason\n");
+            return 1;
+        }
+    }
+
+    // M0 Test 3: Tile-straddling __LINE__ inside macros must produce bit-identical .o across
+    // base_target 4,096 / 24,576 / 49,152 and match clang -O2 execution exactly!
+    {
+        FILE* const lf = fopen("/tmp/wf_test_tile_line.c", "wb");
+        if (lf == NULL) return 1;
+        fputs("#define MY_LINE __LINE__\n"
+              "#define LOG_ADD(a, b) ((a) + (b) + __LINE__)\n"
+              "#define WRAP_LINE(x) ((x) ^ MY_LINE)\n"
+              "#define MULTI_LINE_ADD(a, b, c) ( \\\n"
+              "    ((a) + __LINE__) ^ \\\n"
+              "    ((b) + MY_LINE) + \\\n"
+              "    (c) )\n"
+              "#define WIDE_LINE_EXPR(v) (((v) + __LINE__) ^ (MY_LINE * 3) + ((v) & 255) + __LINE__ + ((v) >> 1) - MY_LINE)\n",
+              lf);
+        for (uint32_t fn = 0u; fn < 72u; fn += 1u)
+        {
+            fprintf(lf,
+                    "int wf_line_fn_%u(int x) {\n"
+                    "    int a = x + __LINE__;\n"
+                    "    int b = MY_LINE;\n"
+                    "    int c = LOG_ADD(a + %u, b * 3);\n"
+                    "    int d = WRAP_LINE(c + %u);\n"
+                    "    int e = MULTI_LINE_ADD(a, b + d, c ^ __LINE__);\n"
+                    "    int f = WIDE_LINE_EXPR(a + b + c + d + e);\n"
+                    "    int g = WIDE_LINE_EXPR(f ^ (x + %u));\n"
+                    "    return a + b + c + d + e + f + g + __LINE__;\n"
+                    "}\n",
+                    fn, fn + 1u, fn + 7u, fn + 13u);
+        }
+        fputs("int wf_tile_line_main(void) {\n    int s = 0;\n", lf);
+        for (uint32_t fn = 0u; fn < 72u; fn += 1u)
+        {
+            fprintf(lf, "    s = (s * 31) ^ wf_line_fn_%u(s + %u);\n", fn, fn + 3u);
+        }
+        fputs("    return s;\n}\n", lf);
+        fclose(lf);
+
+        FILE* const lh = fopen("/tmp/wf_test_tile_line_harness.c", "wb");
+        if (lh == NULL) return 1;
+        fputs("#include <stdio.h>\nint wf_tile_line_main(void);\n"
+              "int main(void) { printf(\"%d\\n\", wf_tile_line_main()); return 0; }\n",
+              lh);
+        fclose(lh);
+
+        static const uint32_t targets[3] = { 4096u, 24576u, 49152u };
+        static const char* const opaths[3] = {
+            "/tmp/wf_test_tile_line_4k.o",
+            "/tmp/wf_test_tile_line_24k.o",
+            "/tmp/wf_test_tile_line_48k.o",
+        };
+        for (uint32_t ti = 0u; ti < 3u; ti += 1u)
+        {
+            if (!wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES)) return 1;
+            eng.tile_target = targets[ti];
+            if (!wf_read_source_into_slab(&eng, "/tmp/wf_test_tile_line.c") ||
+                !wf_compile_memory(&eng, false) ||
+                !wf_write_elf_file(&eng, opaths[ti]))
+            {
+                fprintf(stderr, "tile_line compile failed at target=%u: %s\n",
+                        targets[ti], eng.fail_reason != NULL ? eng.fail_reason : "io");
+                wf_engine_destroy(&eng);
+                return 1;
+            }
+            wf_engine_destroy(&eng);
+        }
+        const int lrc = system(
+            "cmp /tmp/wf_test_tile_line_4k.o /tmp/wf_test_tile_line_24k.o && "
+            "cmp /tmp/wf_test_tile_line_24k.o /tmp/wf_test_tile_line_48k.o && "
+            "clang -O2 /tmp/wf_test_tile_line.c /tmp/wf_test_tile_line_harness.c -o /tmp/wf_line_ref && "
+            "clang -O2 /tmp/wf_test_tile_line_4k.o /tmp/wf_test_tile_line_harness.c -o /tmp/wf_line_got && "
+            "r1=$(/tmp/wf_line_ref) && r2=$(/tmp/wf_line_got) && "
+            "echo \"wf_tile_line_main: clang=$r1 wavefront=$r2 (4k==24k==48k bit-identical)\" && test \"$r1\" = \"$r2\"");
+        if (lrc != 0)
+        {
+            fprintf(stderr, "FAIL: tile-straddling __LINE__ invariance check failed\n");
+            return 1;
+        }
+    }
+    return 0;
 }
 
 // Calibrated 9.51 MB C corpus matching real sqlite3.c's exact density (~1.07 M tokens, ~410 K idents,
@@ -986,8 +1098,610 @@ static int wf_dump_baked_predefs_cold(const char* out_path)
     return 0;
 }
 
+static const char* const g_wf_stmt_names[WF_CSTMT_COUNT] = {
+    "expr", "decl", "if", "else", "while", "for", "do", "switch", "case",
+    "return", "break", "continue", "goto", "label", "block", "empty", "asm", "other",
+};
+static const char* const g_wf_form_names[WF_CFORM_COUNT] = {
+    "IMM", "HOME", "FRAME", "GLOBAL", "MEM", "TEMP", "NONE", "COLD",
+};
+static const char* const g_wf_ty_names[WF_CTY_COUNT] = {
+    "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64",
+    "ptr", "f32", "f64", "struct", "i128", "ldouble", "vec", "void/other",
+};
+static const char* const g_wf_mac_names[WF_CMAC_COUNT] = {
+    "empty", "single", "obj_plain", "obj_flat", "func_empty", "func_wrap_empty",
+    "func_1p_burst", "func_d1b", "func_d2_plain", "func_d2_flat7", "func_d2_flat8",
+    "func_d2_paste9", "dynamic", "slow_prosser", "hdr_replay",
+};
+static const char* const g_wf_dir_names[WF_CDIR_COUNT] = {
+    "include", "include_next", "define", "undef", "if", "ifdef",
+    "ifndef", "elif", "else", "endif", "pragma", "other",
+};
+static const char* const g_wf_ev_names[WF_REV_COUNT] = {
+    "leaf", "binop", "unary", "assign", "call", "member", "index", "cast",
+    "sc_and", "sc_or", "ternary", "if", "else", "while", "for", "for_step",
+    "do", "switch", "case", "return", "break", "continue", "goto", "label",
+    "decl", "block_end", "cold",
+};
+static const char* const g_wf_stage_names[WF_STG_COUNT] = {
+    "READ", "LEX", "INTERN", "PP", "STRUCT", "FILE_SCOPE", "FUNC_BODY", "ENCODE", "ELF_WRITE",
+};
+
+static void wf_print_census_report(const WfCensus* c)
+{
+    const double body_pct = c->toks_expanded > 0u ? (100.0 * (double)c->toks_func_body / (double)c->toks_expanded) : 0.0;
+    const double fs_pct = c->toks_expanded > 0u ? (100.0 * (double)c->toks_file_scope / (double)c->toks_expanded) : 0.0;
+    const double le64_pct = c->stmt_all_toks > 0u ? (100.0 * (double)c->stmt_le64_toks / (double)c->stmt_all_toks) : 0.0;
+    const double cold_pct = c->rec_total > 0u ? (100.0 * (double)c->rec_cold / (double)c->rec_total) : 0.0;
+
+    printf("=== WAVEFRONT M0 CENSUS ===\n");
+    printf("summary: units=%llu src_bytes=%llu expanded_toks=%llu file_scope_toks=%llu (%.1f%%) func_body_toks=%llu (%.1f%%) funcs=%llu\n",
+           (unsigned long long)c->units, (unsigned long long)c->src_bytes,
+           (unsigned long long)c->toks_expanded,
+           (unsigned long long)c->toks_file_scope, fs_pct,
+           (unsigned long long)c->toks_func_body, body_pct,
+           (unsigned long long)c->funcs_total);
+    printf("fn_len_hist (<=32,<=64,<=128,<=256,<=512,<=1024,<=4096,>4096): %llu %llu %llu %llu %llu %llu %llu %llu\n",
+           (unsigned long long)c->fn_len_hist[0], (unsigned long long)c->fn_len_hist[1],
+           (unsigned long long)c->fn_len_hist[2], (unsigned long long)c->fn_len_hist[3],
+           (unsigned long long)c->fn_len_hist[4], (unsigned long long)c->fn_len_hist[5],
+           (unsigned long long)c->fn_len_hist[6], (unsigned long long)c->fn_len_hist[7]);
+
+    printf("1. statements (slice_le64_toks=%llu/%llu = %.1f%%, slice_le64_cnt=%llu):\n",
+           (unsigned long long)c->stmt_le64_toks, (unsigned long long)c->stmt_all_toks, le64_pct,
+           (unsigned long long)c->stmt_le64_count);
+    printf("   len_hist (1..4,5..8,9..16,17..32,33..64,65..128,129..256,257+): %llu %llu %llu %llu %llu %llu %llu %llu\n",
+           (unsigned long long)c->stmt_len_hist[0], (unsigned long long)c->stmt_len_hist[1],
+           (unsigned long long)c->stmt_len_hist[2], (unsigned long long)c->stmt_len_hist[3],
+           (unsigned long long)c->stmt_len_hist[4], (unsigned long long)c->stmt_len_hist[5],
+           (unsigned long long)c->stmt_len_hist[6], (unsigned long long)c->stmt_len_hist[7]);
+    printf("   by_kind:");
+    for (uint32_t i = 0u; i < WF_CSTMT_COUNT; i += 1u)
+    {
+        if (c->stmt_by_kind[i] != 0u) printf(" %s=%llu", g_wf_stmt_names[i], (unsigned long long)c->stmt_by_kind[i]);
+    }
+    printf("\n");
+
+    printf("2. records: total=%llu cold=%llu (%.2f%%)\n   by_ev:",
+           (unsigned long long)c->rec_total, (unsigned long long)c->rec_cold, cold_pct);
+    for (uint32_t i = 0u; i < WF_REV_COUNT; i += 1u)
+    {
+        if (c->rec_by_ev[i] != 0u) printf(" %s=%llu", g_wf_ev_names[i], (unsigned long long)c->rec_by_ev[i]);
+    }
+    printf("\n   by_ty:");
+    for (uint32_t i = 0u; i < WF_CTY_COUNT; i += 1u)
+    {
+        if (c->rec_by_ty[i] != 0u) printf(" %s=%llu", g_wf_ty_names[i], (unsigned long long)c->rec_by_ty[i]);
+    }
+    printf("\n   top_forms (lhs x rhs):");
+    for (uint32_t lf = 0u; lf < WF_CFORM_COUNT; lf += 1u)
+    {
+        for (uint32_t rf = 0u; rf < WF_CFORM_COUNT; rf += 1u)
+        {
+            if (c->rec_by_forms[lf][rf] != 0u)
+            {
+                printf(" %s/%s=%llu", g_wf_form_names[lf], g_wf_form_names[rf], (unsigned long long)c->rec_by_forms[lf][rf]);
+            }
+        }
+    }
+    printf("\n");
+
+    printf("3. calls: direct=%llu indirect=%llu sret=%llu arity[0..6,7+]=%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu\n",
+           (unsigned long long)c->call_direct, (unsigned long long)c->call_indirect, (unsigned long long)c->call_sret,
+           (unsigned long long)c->call_by_arity[0], (unsigned long long)c->call_by_arity[1],
+           (unsigned long long)c->call_by_arity[2], (unsigned long long)c->call_by_arity[3],
+           (unsigned long long)c->call_by_arity[4], (unsigned long long)c->call_by_arity[5],
+           (unsigned long long)c->call_by_arity[6], (unsigned long long)c->call_by_arity[7]);
+    printf("   arg_forms:");
+    for (uint32_t i = 0u; i < WF_CFORM_COUNT; i += 1u)
+    {
+        if (c->call_arg_forms[i] != 0u) printf(" %s=%llu", g_wf_form_names[i], (unsigned long long)c->call_arg_forms[i]);
+    }
+    printf("\n");
+
+    printf("4. members: dot=%llu arrow=%llu bf_load=%llu bf_store=%llu off0=%llu disp8=%llu disp32=%llu\n",
+           (unsigned long long)c->memb_dot, (unsigned long long)c->memb_arrow,
+           (unsigned long long)c->memb_bf_load, (unsigned long long)c->memb_bf_store,
+           (unsigned long long)c->memb_off_zero, (unsigned long long)c->memb_off_disp8,
+           (unsigned long long)c->memb_off_disp32);
+
+    uint64_t mac_tot = 0u;
+    for (uint32_t i = 0u; i < WF_CMAC_COUNT; i += 1u) mac_tot += c->mac_stops[i];
+    printf("5. macros: total_stops=%llu toks_out=%llu\n   by_plan:",
+           (unsigned long long)mac_tot, (unsigned long long)c->mac_toks_out);
+    for (uint32_t i = 0u; i < WF_CMAC_COUNT; i += 1u)
+    {
+        if (c->mac_stops[i] != 0u) printf(" %s=%llu", g_wf_mac_names[i], (unsigned long long)c->mac_stops[i]);
+    }
+    printf("\n");
+
+    uint64_t dir_tot = 0u;
+    for (uint32_t i = 0u; i < WF_CDIR_COUNT; i += 1u) dir_tot += c->dir_lines[i];
+    printf("6. directives: total=%llu skip_bytes=%llu skip_lines=%llu\n   by_kind:",
+           (unsigned long long)dir_tot, (unsigned long long)c->skip_group_bytes, (unsigned long long)c->skip_group_lines);
+    for (uint32_t i = 0u; i < WF_CDIR_COUNT; i += 1u)
+    {
+        if (c->dir_lines[i] != 0u) printf(" %s=%llu", g_wf_dir_names[i], (unsigned long long)c->dir_lines[i]);
+    }
+    printf("\n");
+
+    printf("7. file_scope: fn_decl=%llu fn_def=%llu fn_used=%llu var_decl=%llu var_def=%llu var_used=%llu struct_decl=%llu struct_def=%llu typedef_decl=%llu enum_const=%llu\n",
+           (unsigned long long)c->fs_fn_decl, (unsigned long long)c->fs_fn_def, (unsigned long long)c->fs_fn_used,
+           (unsigned long long)c->fs_var_decl, (unsigned long long)c->fs_var_def, (unsigned long long)c->fs_var_used,
+           (unsigned long long)c->fs_struct_decl, (unsigned long long)c->fs_struct_def,
+           (unsigned long long)c->fs_typedef_decl, (unsigned long long)c->fs_enum_const);
+
+    printf("8. locals: total=%llu home=%llu frame=%llu shadow=%llu params=%llu hist(0,1..5,6..10,11..20,21..50,51..100,101..256,257+)=%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu\n",
+           (unsigned long long)c->locals_total, (unsigned long long)c->locals_home,
+           (unsigned long long)c->locals_frame, (unsigned long long)c->locals_shadow,
+           (unsigned long long)c->params_total,
+           (unsigned long long)c->fn_locals_hist[0], (unsigned long long)c->fn_locals_hist[1],
+           (unsigned long long)c->fn_locals_hist[2], (unsigned long long)c->fn_locals_hist[3],
+           (unsigned long long)c->fn_locals_hist[4], (unsigned long long)c->fn_locals_hist[5],
+           (unsigned long long)c->fn_locals_hist[6], (unsigned long long)c->fn_locals_hist[7]);
+
+    printf("9. idioms: stmt_expr=%llu comp_lit=%llu switch=%llu case_range=%llu goto=%llu comp_goto=%llu asm=%llu va_arg=%llu i128=%llu ldouble=%llu vec=%llu static_local=%llu local_type=%llu atomic=%llu bf_assign=%llu\n",
+           (unsigned long long)c->idiom_stmt_expr, (unsigned long long)c->idiom_comp_lit,
+           (unsigned long long)c->idiom_switch, (unsigned long long)c->idiom_case_range,
+           (unsigned long long)c->idiom_goto, (unsigned long long)c->idiom_computed_goto,
+           (unsigned long long)c->idiom_inline_asm, (unsigned long long)c->idiom_va_arg,
+           (unsigned long long)c->idiom_i128, (unsigned long long)c->idiom_ldouble,
+           (unsigned long long)c->idiom_vec, (unsigned long long)c->idiom_static_local,
+           (unsigned long long)c->idiom_local_type, (unsigned long long)c->idiom_atomic,
+           (unsigned long long)c->idiom_bf_assign);
+}
+
+static bool wf_write_census_json(const WfCensus* c, const char* path)
+{
+    FILE* const fp = fopen(path, "wb");
+    if (fp == NULL) return false;
+    fprintf(fp, "{\n");
+    fprintf(fp, "  \"units\": %llu, \"src_bytes\": %llu, \"toks_expanded\": %llu, \"toks_file_scope\": %llu, \"toks_func_body\": %llu, \"funcs_total\": %llu,\n",
+            (unsigned long long)c->units, (unsigned long long)c->src_bytes,
+            (unsigned long long)c->toks_expanded, (unsigned long long)c->toks_file_scope,
+            (unsigned long long)c->toks_func_body, (unsigned long long)c->funcs_total);
+    fprintf(fp, "  \"fn_len_hist\": [%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu],\n",
+            (unsigned long long)c->fn_len_hist[0], (unsigned long long)c->fn_len_hist[1],
+            (unsigned long long)c->fn_len_hist[2], (unsigned long long)c->fn_len_hist[3],
+            (unsigned long long)c->fn_len_hist[4], (unsigned long long)c->fn_len_hist[5],
+            (unsigned long long)c->fn_len_hist[6], (unsigned long long)c->fn_len_hist[7]);
+    fprintf(fp, "  \"stmt_le64_count\": %llu, \"stmt_le64_toks\": %llu, \"stmt_all_toks\": %llu,\n",
+            (unsigned long long)c->stmt_le64_count, (unsigned long long)c->stmt_le64_toks, (unsigned long long)c->stmt_all_toks);
+    fprintf(fp, "  \"stmt_len_hist\": [%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu],\n",
+            (unsigned long long)c->stmt_len_hist[0], (unsigned long long)c->stmt_len_hist[1],
+            (unsigned long long)c->stmt_len_hist[2], (unsigned long long)c->stmt_len_hist[3],
+            (unsigned long long)c->stmt_len_hist[4], (unsigned long long)c->stmt_len_hist[5],
+            (unsigned long long)c->stmt_len_hist[6], (unsigned long long)c->stmt_len_hist[7]);
+    fprintf(fp, "  \"stmt_by_kind\": {");
+    for (uint32_t i = 0u; i < WF_CSTMT_COUNT; i += 1u)
+    {
+        fprintf(fp, "%s\"%s\":%llu", i == 0u ? "" : ",", g_wf_stmt_names[i], (unsigned long long)c->stmt_by_kind[i]);
+    }
+    fprintf(fp, "},\n");
+    fprintf(fp, "  \"rec_total\": %llu, \"rec_cold\": %llu,\n",
+            (unsigned long long)c->rec_total, (unsigned long long)c->rec_cold);
+    fprintf(fp, "  \"rec_by_ev\": {");
+    for (uint32_t i = 0u; i < WF_REV_COUNT; i += 1u)
+    {
+        fprintf(fp, "%s\"%s\":%llu", i == 0u ? "" : ",", g_wf_ev_names[i], (unsigned long long)c->rec_by_ev[i]);
+    }
+    fprintf(fp, "},\n  \"rec_by_ty\": {");
+    for (uint32_t i = 0u; i < WF_CTY_COUNT; i += 1u)
+    {
+        fprintf(fp, "%s\"%s\":%llu", i == 0u ? "" : ",", g_wf_ty_names[i], (unsigned long long)c->rec_by_ty[i]);
+    }
+    fprintf(fp, "},\n  \"rec_by_forms\": {");
+    bool first_f = true;
+    for (uint32_t lf = 0u; lf < WF_CFORM_COUNT; lf += 1u)
+    {
+        for (uint32_t rf = 0u; rf < WF_CFORM_COUNT; rf += 1u)
+        {
+            if (c->rec_by_forms[lf][rf] != 0u)
+            {
+                fprintf(fp, "%s\"%s/%s\":%llu", first_f ? "" : ",", g_wf_form_names[lf], g_wf_form_names[rf],
+                        (unsigned long long)c->rec_by_forms[lf][rf]);
+                first_f = false;
+            }
+        }
+    }
+    fprintf(fp, "},\n  \"rec_by_tok_op\": {");
+    bool first_op = true;
+    for (uint32_t op = 0u; op < 160u; op += 1u)
+    {
+        if (c->rec_by_tok_op[op] != 0u)
+        {
+            fprintf(fp, "%s\"%u\":%llu", first_op ? "" : ",", op, (unsigned long long)c->rec_by_tok_op[op]);
+            first_op = false;
+        }
+    }
+    fprintf(fp, "},\n");
+    fprintf(fp, "  \"calls\": {\"direct\":%llu,\"indirect\":%llu,\"sret\":%llu,\"arity\":[%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu],\"arg_forms\":{",
+            (unsigned long long)c->call_direct, (unsigned long long)c->call_indirect, (unsigned long long)c->call_sret,
+            (unsigned long long)c->call_by_arity[0], (unsigned long long)c->call_by_arity[1],
+            (unsigned long long)c->call_by_arity[2], (unsigned long long)c->call_by_arity[3],
+            (unsigned long long)c->call_by_arity[4], (unsigned long long)c->call_by_arity[5],
+            (unsigned long long)c->call_by_arity[6], (unsigned long long)c->call_by_arity[7]);
+    for (uint32_t i = 0u; i < WF_CFORM_COUNT; i += 1u)
+    {
+        fprintf(fp, "%s\"%s\":%llu", i == 0u ? "" : ",", g_wf_form_names[i], (unsigned long long)c->call_arg_forms[i]);
+    }
+    fprintf(fp, "}},\n");
+    fprintf(fp, "  \"members\": {\"dot\":%llu,\"arrow\":%llu,\"bf_load\":%llu,\"bf_store\":%llu,\"off0\":%llu,\"disp8\":%llu,\"disp32\":%llu},\n",
+            (unsigned long long)c->memb_dot, (unsigned long long)c->memb_arrow,
+            (unsigned long long)c->memb_bf_load, (unsigned long long)c->memb_bf_store,
+            (unsigned long long)c->memb_off_zero, (unsigned long long)c->memb_off_disp8, (unsigned long long)c->memb_off_disp32);
+    fprintf(fp, "  \"macros\": {\"toks_out\":%llu,\"by_plan\":{", (unsigned long long)c->mac_toks_out);
+    for (uint32_t i = 0u; i < WF_CMAC_COUNT; i += 1u)
+    {
+        fprintf(fp, "%s\"%s\":%llu", i == 0u ? "" : ",", g_wf_mac_names[i], (unsigned long long)c->mac_stops[i]);
+    }
+    fprintf(fp, "}},\n  \"directives\": {\"skip_bytes\":%llu,\"skip_lines\":%llu,\"by_kind\":{",
+            (unsigned long long)c->skip_group_bytes, (unsigned long long)c->skip_group_lines);
+    for (uint32_t i = 0u; i < WF_CDIR_COUNT; i += 1u)
+    {
+        fprintf(fp, "%s\"%s\":%llu", i == 0u ? "" : ",", g_wf_dir_names[i], (unsigned long long)c->dir_lines[i]);
+    }
+    fprintf(fp, "}},\n");
+    fprintf(fp, "  \"file_scope\": {\"fn_decl\":%llu,\"fn_def\":%llu,\"fn_used\":%llu,\"var_decl\":%llu,\"var_def\":%llu,\"var_used\":%llu,\"struct_decl\":%llu,\"struct_def\":%llu,\"typedef_decl\":%llu,\"enum_const\":%llu},\n",
+            (unsigned long long)c->fs_fn_decl, (unsigned long long)c->fs_fn_def, (unsigned long long)c->fs_fn_used,
+            (unsigned long long)c->fs_var_decl, (unsigned long long)c->fs_var_def, (unsigned long long)c->fs_var_used,
+            (unsigned long long)c->fs_struct_decl, (unsigned long long)c->fs_struct_def,
+            (unsigned long long)c->fs_typedef_decl, (unsigned long long)c->fs_enum_const);
+    fprintf(fp, "  \"locals\": {\"total\":%llu,\"home\":%llu,\"frame\":%llu,\"shadow\":%llu,\"params\":%llu,\"hist\":[%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu]},\n",
+            (unsigned long long)c->locals_total, (unsigned long long)c->locals_home,
+            (unsigned long long)c->locals_frame, (unsigned long long)c->locals_shadow,
+            (unsigned long long)c->params_total,
+            (unsigned long long)c->fn_locals_hist[0], (unsigned long long)c->fn_locals_hist[1],
+            (unsigned long long)c->fn_locals_hist[2], (unsigned long long)c->fn_locals_hist[3],
+            (unsigned long long)c->fn_locals_hist[4], (unsigned long long)c->fn_locals_hist[5],
+            (unsigned long long)c->fn_locals_hist[6], (unsigned long long)c->fn_locals_hist[7]);
+    fprintf(fp, "  \"idioms\": {\"stmt_expr\":%llu,\"comp_lit\":%llu,\"switch\":%llu,\"case_range\":%llu,\"goto\":%llu,\"comp_goto\":%llu,\"asm\":%llu,\"va_arg\":%llu,\"i128\":%llu,\"ldouble\":%llu,\"vec\":%llu,\"static_local\":%llu,\"local_type\":%llu,\"atomic\":%llu,\"bf_assign\":%llu}\n",
+            (unsigned long long)c->idiom_stmt_expr, (unsigned long long)c->idiom_comp_lit,
+            (unsigned long long)c->idiom_switch, (unsigned long long)c->idiom_case_range,
+            (unsigned long long)c->idiom_goto, (unsigned long long)c->idiom_computed_goto,
+            (unsigned long long)c->idiom_inline_asm, (unsigned long long)c->idiom_va_arg,
+            (unsigned long long)c->idiom_i128, (unsigned long long)c->idiom_ldouble,
+            (unsigned long long)c->idiom_vec, (unsigned long long)c->idiom_static_local,
+            (unsigned long long)c->idiom_local_type, (unsigned long long)c->idiom_atomic,
+            (unsigned long long)c->idiom_bf_assign);
+    fprintf(fp, "}\n");
+    fclose(fp);
+    return true;
+}
+
+typedef struct WfPerfEvSpec WfPerfEvSpec;
+struct WfPerfEvSpec
+{
+    uint32_t type;
+    uint64_t config;
+    const char* name;
+};
+
+static long wf_perf_event_open(struct perf_event_attr* hw, pid_t pid, int cpu, int group_fd, unsigned long flags)
+{
+    return syscall(__NR_perf_event_open, hw, pid, cpu, group_fd, flags);
+}
+
+static bool wf_perf_open_group(WfPerfStages* ps, const WfPerfEvSpec* specs, uint32_t count)
+{
+    memset(ps, 0, sizeof(*ps));
+    for (uint32_t i = 0u; i < BUSTER_WF_PERF_MAX_EVENTS; i += 1u) ps->fds[i] = -1;
+    ps->num_events = count;
+    ps->cur_stage = WF_STG_COUNT;
+    for (uint32_t i = 0u; i < count; i += 1u)
+    {
+        struct perf_event_attr attr;
+        memset(&attr, 0, sizeof(attr));
+        attr.size = sizeof(attr);
+        attr.type = specs[i].type;
+        attr.config = specs[i].config;
+        attr.disabled = (i == 0u) ? 1u : 0u;
+        attr.exclude_kernel = 1u;
+        attr.exclude_hv = 1u;
+        attr.read_format = PERF_FORMAT_GROUP | PERF_FORMAT_TOTAL_TIME_ENABLED | PERF_FORMAT_TOTAL_TIME_RUNNING;
+        const int gfd = (i == 0u) ? -1 : ps->fds[0];
+        const int fd = (int)wf_perf_event_open(&attr, 0, -1, gfd, 0u);
+        if (fd < 0)
+        {
+            for (uint32_t j = 0u; j < i; j += 1u) close(ps->fds[j]);
+            ps->fds[0] = -1;
+            return false;
+        }
+        ps->fds[i] = fd;
+    }
+    ioctl(ps->fds[0], PERF_EVENT_IOC_RESET, PERF_IOC_FLAG_GROUP);
+    ioctl(ps->fds[0], PERF_EVENT_IOC_ENABLE, PERF_IOC_FLAG_GROUP);
+    uint64_t buf[3u + BUSTER_WF_PERF_MAX_EVENTS];
+    const size_t want = (size_t)(3u + count) * sizeof(uint64_t);
+    if ((size_t)read(ps->fds[0], buf, want) != want)
+    {
+        for (uint32_t j = 0u; j < count; j += 1u) close(ps->fds[j]);
+        ps->fds[0] = -1;
+        return false;
+    }
+    ps->prev_enabled = buf[1];
+    ps->prev_running = buf[2];
+    for (uint32_t i = 0u; i < count; i += 1u) ps->prev_val[i] = buf[3u + i];
+    ps->active = true;
+    return true;
+}
+
+static void wf_perf_close_group(WfPerfStages* ps)
+{
+    if (ps->fds[0] >= 0)
+    {
+        ioctl(ps->fds[0], PERF_EVENT_IOC_DISABLE, PERF_IOC_FLAG_GROUP);
+    }
+    for (uint32_t i = 0u; i < ps->num_events; i += 1u)
+    {
+        if (ps->fds[i] >= 0)
+        {
+            close(ps->fds[i]);
+            ps->fds[i] = -1;
+        }
+    }
+    ps->active = false;
+}
+
+static int wf_run_perf_stages_cmd(int argc, char** argv)
+{
+    if (argc < 5)
+    {
+        fprintf(stderr, "usage: buster-wf --perf-stages <reps> <in.c> <out.o> [flags...]\n");
+        return 1;
+    }
+    const uint32_t reps = (uint32_t)strtoul(argv[2], NULL, 10);
+    const char* const in_path = argv[3];
+    const char* const out_path = argv[4];
+    if (reps == 0u) return 1;
+    if (!wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES)) return 1;
+    for (int i = 5; i < argc; i += 1)
+    {
+        const char* const a = argv[i];
+        if (strcmp(a, "--tile-target") == 0 && i + 1 < argc)
+        {
+            eng.tile_target = (uint32_t)strtoul(argv[++i], NULL, 10);
+        }
+        else if (strcmp(a, "-nostdinc") == 0) eng.pp_nostdinc = true;
+        else if (strncmp(a, "-I", 2u) == 0)
+        {
+            const char* dir = a[2] != '\0' ? (a + 2) : (i + 1 < argc ? argv[++i] : NULL);
+            if (dir != NULL && eng.inc_dir_count < BUSTER_WF_MAX_INC_DIRS) eng.inc_dirs[eng.inc_dir_count++] = dir;
+        }
+        else if ((strcmp(a, "-isystem") == 0 || strcmp(a, "-iquote") == 0) && i + 1 < argc)
+        {
+            if (eng.inc_dir_count < BUSTER_WF_MAX_INC_DIRS) eng.inc_dirs[eng.inc_dir_count++] = argv[++i];
+        }
+        else if (strncmp(a, "-D", 2u) == 0)
+        {
+            const char* def = a[2] != '\0' ? (a + 2) : (i + 1 < argc ? argv[++i] : NULL);
+            if (def != NULL && eng.cli_define_count < BUSTER_WF_MAX_CLI_DEFS) eng.cli_defines[eng.cli_define_count++] = def;
+        }
+        else if (strncmp(a, "-U", 2u) == 0)
+        {
+            const char* ud = a[2] != '\0' ? (a + 2) : (i + 1 < argc ? argv[++i] : NULL);
+            if (ud != NULL && eng.cli_undef_count < 64u) eng.cli_undefs[eng.cli_undef_count++] = ud;
+        }
+        else if (strcmp(a, "-include") == 0 && i + 1 < argc)
+        {
+            if (eng.cli_include_count < 16u) eng.cli_includes[eng.cli_include_count++] = argv[++i];
+        }
+        else if (strncmp(a, "-std=c", 6u) == 0) eng.pp_strict_ansi = true;
+    }
+
+    // Warmup compile to pre-fault huge-page slab and warm page cache.
+    if (!wf_read_source_into_slab(&eng, in_path) || !wf_compile_memory(&eng, false) || !wf_write_elf_file(&eng, out_path))
+    {
+        fprintf(stderr, "perf-stages warmup failed: %s\n", eng.fail_reason != NULL ? eng.fail_reason : "io");
+        return 1;
+    }
+
+    static const WfPerfEvSpec pass_specs[3][4] = {
+        {
+            { PERF_TYPE_HARDWARE, PERF_COUNT_HW_CPU_CYCLES, "cycles:u" },
+            { PERF_TYPE_HARDWARE, PERF_COUNT_HW_INSTRUCTIONS, "instructions:u" },
+            { PERF_TYPE_HARDWARE, PERF_COUNT_HW_BRANCH_INSTRUCTIONS, "branches:u" },
+            { PERF_TYPE_HARDWARE, PERF_COUNT_HW_BRANCH_MISSES, "branch_misses:u" },
+        },
+        {
+            { PERF_TYPE_HW_CACHE, PERF_COUNT_HW_CACHE_L1D | (PERF_COUNT_HW_CACHE_OP_READ << 8) | (PERF_COUNT_HW_CACHE_RESULT_ACCESS << 16), "L1D_loads:u" },
+            { PERF_TYPE_HW_CACHE, PERF_COUNT_HW_CACHE_L1D | (PERF_COUNT_HW_CACHE_OP_READ << 8) | (PERF_COUNT_HW_CACHE_RESULT_MISS << 16), "L1D_misses:u" },
+            { PERF_TYPE_HW_CACHE, PERF_COUNT_HW_CACHE_L1I | (PERF_COUNT_HW_CACHE_OP_READ << 8) | (PERF_COUNT_HW_CACHE_RESULT_MISS << 16), "L1I_misses:u" },
+            { PERF_TYPE_HW_CACHE, PERF_COUNT_HW_CACHE_DTLB | (PERF_COUNT_HW_CACHE_OP_READ << 8) | (PERF_COUNT_HW_CACHE_RESULT_MISS << 16), "dTLB_misses:u" },
+        },
+        {
+            { PERF_TYPE_RAW, UINT64_C(0x20000048f), "op_cache_miss:u" },
+            { PERF_TYPE_RAW, UINT64_C(0x1000001a0), "fe_no_ops:u" },
+            { PERF_TYPE_RAW, UINT64_C(0x100001ea0), "be_stalls:u" },
+            { PERF_TYPE_RAW, UINT64_C(0x0000000c1), "ex_ret_ops:u" },
+        },
+    };
+
+    // Pass 0: Uninstrumented reference (zero stage switches) with 4 HW events.
+    uint64_t ref_val[4] = { 0 };
+    double ref_run_pct = 0.0;
+    eng.perf_stages = NULL;
+    if (!wf_perf_open_group(&g_perf_stages, pass_specs[0], 4u))
+    {
+        perror("perf_event_open(pass0)");
+        return 1;
+    }
+    const uint64_t t0 = wf_now_ns();
+    for (uint32_t r = 0u; r < reps; r += 1u)
+    {
+        wf_engine_reset_warm(&eng);
+        if (!wf_read_source_into_slab(&eng, in_path) || !wf_compile_memory(&eng, false) || !wf_write_elf_file(&eng, out_path))
+        {
+            wf_perf_close_group(&g_perf_stages);
+            return 1;
+        }
+    }
+    const uint64_t t1 = wf_now_ns();
+    {
+        uint64_t buf[3u + 4u];
+        if ((size_t)read(g_perf_stages.fds[0], buf, sizeof(buf)) == sizeof(buf))
+        {
+            const uint64_t en = buf[1] - g_perf_stages.prev_enabled;
+            const uint64_t rn = buf[2] - g_perf_stages.prev_running;
+            ref_run_pct = en > 0u ? (100.0 * (double)rn / (double)en) : 100.0;
+            for (uint32_t i = 0u; i < 4u; i += 1u) ref_val[i] = buf[3u + i] - g_perf_stages.prev_val[i];
+        }
+    }
+    wf_perf_close_group(&g_perf_stages);
+
+    printf("=== PERF-STAGES (%s, %u reps, src=%llu B, toks=%llu, funcs=%llu, mops=%llu) ===\n",
+           in_path, reps, (unsigned long long)eng.src_len,
+           (unsigned long long)eng.stats.total_tokens,
+           (unsigned long long)eng.stats.total_funcs,
+           (unsigned long long)eng.stats.total_mops);
+    printf("uninstrumented_ref: %.3f ms/iter | cycles=%.3fM insns=%.3fM ipc=%.2f branches=%.3fM bmiss=%.1fK (running=%.2f%%)\n",
+           (double)(t1 - t0) / (double)reps / 1e6,
+           (double)ref_val[0] / (double)reps / 1e6,
+           (double)ref_val[1] / (double)reps / 1e6,
+           ref_val[0] > 0u ? (double)ref_val[1] / (double)ref_val[0] : 0.0,
+           (double)ref_val[2] / (double)reps / 1e6,
+           (double)ref_val[3] / (double)reps / 1e3,
+           ref_run_pct);
+    if (ref_run_pct < 99.5)
+    {
+        fprintf(stderr, "FAIL: pass0 multiplexed (running=%.2f%% < 99.5%%)\n", ref_run_pct);
+        return 1;
+    }
+
+    uint64_t vals[3][WF_STG_COUNT][4];
+    double min_run_pct = ref_run_pct;
+    bool pass_ok[3] = { false, false, false };
+    uint64_t transitions = 0u;
+
+    for (uint32_t p = 0u; p < 3u; p += 1u)
+    {
+        if (!wf_perf_open_group(&g_perf_stages, pass_specs[p], 4u))
+        {
+            fprintf(stderr, "warn: perf pass %u unavailable on this host (errno=%d)\n", p + 1u, errno);
+            continue;
+        }
+        eng.perf_stages = &g_perf_stages;
+        for (uint32_t r = 0u; r < reps; r += 1u)
+        {
+            wf_engine_reset_warm(&eng);
+            if (!wf_read_source_into_slab(&eng, in_path) || !wf_compile_memory(&eng, false) || !wf_write_elf_file(&eng, out_path))
+            {
+                eng.perf_stages = NULL;
+                wf_perf_close_group(&g_perf_stages);
+                return 1;
+            }
+        }
+        eng.perf_stages = NULL;
+        transitions = g_perf_stages.transitions / reps;
+        for (uint32_t s = 0u; s < WF_STG_COUNT; s += 1u)
+        {
+            if (g_perf_stages.stage_enabled[s] > 0u)
+            {
+                const double rp = 100.0 * (double)g_perf_stages.stage_running[s] / (double)g_perf_stages.stage_enabled[s];
+                if (rp < min_run_pct) min_run_pct = rp;
+            }
+            for (uint32_t e = 0u; e < 4u; e += 1u)
+            {
+                vals[p][s][e] = g_perf_stages.stage_val[s][e];
+            }
+        }
+        wf_perf_close_group(&g_perf_stages);
+        pass_ok[p] = true;
+    }
+
+    if (!pass_ok[0])
+    {
+        fprintf(stderr, "FAIL: pass 1 failed\n");
+        return 1;
+    }
+    if (min_run_pct < 99.5)
+    {
+        fprintf(stderr, "FAIL: stage counters multiplexed (min_running=%.2f%% < 99.5%%)\n", min_run_pct);
+        return 1;
+    }
+
+    printf("\nPass 1 (HW core, per-iter average, transitions/iter=%llu, min_running=%.2f%%):\n",
+           (unsigned long long)transitions, min_run_pct);
+    printf("%-11s %9s %9s %6s %9s %9s\n", "STAGE", "CYCLES_M", "INSNS_M", "IPC", "BRANCH_M", "BMISS_K");
+    uint64_t sum0[4] = { 0 };
+    for (uint32_t s = 0u; s < WF_STG_COUNT; s += 1u)
+    {
+        for (uint32_t e = 0u; e < 4u; e += 1u) sum0[e] += vals[0][s][e];
+        const double cyc = (double)vals[0][s][0] / (double)reps;
+        const double ins = (double)vals[0][s][1] / (double)reps;
+        const double br = (double)vals[0][s][2] / (double)reps;
+        const double bm = (double)vals[0][s][3] / (double)reps;
+        printf("%-11s %9.3f %9.3f %6.2f %9.3f %9.2f\n",
+               g_wf_stage_names[s], cyc / 1e6, ins / 1e6, cyc > 0.0 ? ins / cyc : 0.0, br / 1e6, bm / 1e3);
+    }
+    printf("%-11s %9.3f %9.3f %6.2f %9.3f %9.2f\n",
+           "SUM_STAGES",
+           (double)sum0[0] / (double)reps / 1e6,
+           (double)sum0[1] / (double)reps / 1e6,
+           sum0[0] > 0u ? (double)sum0[1] / (double)sum0[0] : 0.0,
+           (double)sum0[2] / (double)reps / 1e6,
+           (double)sum0[3] / (double)reps / 1e3);
+    const double ovh_pct = ref_val[0] > 0u ? (100.0 * ((double)sum0[0] - (double)ref_val[0]) / (double)ref_val[0]) : 0.0;
+    printf("stage_sum_vs_uninstr_cycles: %+.2f%%\n", ovh_pct);
+
+    if (pass_ok[1])
+    {
+        printf("\nPass 2 (L1/TLB caches, per-iter average):\n");
+        printf("%-11s %9s %9s %9s %9s\n", "STAGE", "L1D_LD_M", "L1D_MS_K", "L1I_MS_K", "DTLB_MS_K");
+        uint64_t sum1[4] = { 0 };
+        for (uint32_t s = 0u; s < WF_STG_COUNT; s += 1u)
+        {
+            for (uint32_t e = 0u; e < 4u; e += 1u) sum1[e] += vals[1][s][e];
+            printf("%-11s %9.3f %9.2f %9.2f %9.2f\n",
+                   g_wf_stage_names[s],
+                   (double)vals[1][s][0] / (double)reps / 1e6,
+                   (double)vals[1][s][1] / (double)reps / 1e3,
+                   (double)vals[1][s][2] / (double)reps / 1e3,
+                   (double)vals[1][s][3] / (double)reps / 1e3);
+        }
+        printf("%-11s %9.3f %9.2f %9.2f %9.2f\n",
+               "SUM_STAGES",
+               (double)sum1[0] / (double)reps / 1e6,
+               (double)sum1[1] / (double)reps / 1e3,
+               (double)sum1[2] / (double)reps / 1e3,
+               (double)sum1[3] / (double)reps / 1e3);
+    }
+
+    if (pass_ok[2])
+    {
+        printf("\nPass 3 (Zen 5 raw frontend/backend/op-cache, per-iter average):\n");
+        printf("%-11s %9s %9s %9s %9s\n", "STAGE", "OC_MISS_M", "FE_NOOP_M", "BE_STAL_M", "RETOPS_M");
+        uint64_t sum2[4] = { 0 };
+        for (uint32_t s = 0u; s < WF_STG_COUNT; s += 1u)
+        {
+            for (uint32_t e = 0u; e < 4u; e += 1u) sum2[e] += vals[2][s][e];
+            printf("%-11s %9.3f %9.3f %9.3f %9.3f\n",
+                   g_wf_stage_names[s],
+                   (double)vals[2][s][0] / (double)reps / 1e6,
+                   (double)vals[2][s][1] / (double)reps / 1e6,
+                   (double)vals[2][s][2] / (double)reps / 1e6,
+                   (double)vals[2][s][3] / (double)reps / 1e6);
+        }
+        printf("%-11s %9.3f %9.3f %9.3f %9.3f\n",
+               "SUM_STAGES",
+               (double)sum2[0] / (double)reps / 1e6,
+               (double)sum2[1] / (double)reps / 1e6,
+               (double)sum2[2] / (double)reps / 1e6,
+               (double)sum2[3] / (double)reps / 1e6);
+    }
+
+    fflush(stdout);
+    _exit(0);
+}
+
 int main(int argc, char** argv)
 {
+    if (argc >= 2 && strcmp(argv[1], "--perf-stages") == 0)
+    {
+        return wf_run_perf_stages_cmd(argc, argv);
+    }
+
     if (argc >= 3 && strcmp(argv[1], "--dump-baked-predefs") == 0)
     {
         return wf_dump_baked_predefs_cold(argv[2]);
@@ -1147,6 +1861,10 @@ int main(int argc, char** argv)
                 eng.hdr_cache_dir = NULL;
                 eng.hdr_cache_enabled = false;
             }
+            else if (strcmp(a, "--tile-target") == 0 && i + 1 < argc)
+            {
+                eng.tile_target = (uint32_t)strtoul(argv[++i], NULL, 10);
+            }
             else if (strncmp(a, "-std=c", 6u) == 0)
             {
                 eng.pp_strict_ansi = true;
@@ -1212,6 +1930,11 @@ int main(int argc, char** argv)
             if (!after_sep)
             {
                 if (strcmp(a, "--out-dir") == 0 && i + 1 < argc) { out_dir = argv[++i]; continue; }
+                if (strcmp(a, "--tile-target") == 0 && i + 1 < argc)
+                {
+                    eng.tile_target = (uint32_t)strtoul(argv[++i], NULL, 10);
+                    continue;
+                }
                 if (strcmp(a, "--hdr-cache") == 0 && i + 1 < argc)
                 {
                     eng.hdr_cache_dir = argv[++i];
@@ -1340,6 +2063,10 @@ int main(int argc, char** argv)
     const char* in_files[2048];
     uint32_t in_count = 0u;
     const char* out_path = NULL;
+    bool do_census = false;
+    bool no_write = false;
+    const char* census_json_path = NULL;
+    const char* record_path = NULL;
     for (int i = 1; i < argc; i += 1)
     {
         const char* const a = argv[i];
@@ -1355,6 +2082,27 @@ int main(int argc, char** argv)
         else if (strcmp(a, "-o") == 0 && i + 1 < argc)
         {
             out_path = argv[++i];
+        }
+        else if (strcmp(a, "--tile-target") == 0 && i + 1 < argc)
+        {
+            eng.tile_target = (uint32_t)strtoul(argv[++i], NULL, 10);
+        }
+        else if (strcmp(a, "--census") == 0)
+        {
+            do_census = true;
+        }
+        else if (strcmp(a, "--census-json") == 0 && i + 1 < argc)
+        {
+            do_census = true;
+            census_json_path = argv[++i];
+        }
+        else if (strcmp(a, "--record") == 0 && i + 1 < argc)
+        {
+            record_path = argv[++i];
+        }
+        else if (strcmp(a, "--no-write") == 0)
+        {
+            no_write = true;
         }
         else if (strcmp(a, "--hdr-cache") == 0 && i + 1 < argc)
         {
@@ -1411,17 +2159,27 @@ int main(int argc, char** argv)
     }
     if (in_count == 0u || (in_count > 1u && out_path != NULL))
     {
-        fprintf(stderr, "usage: buster-wf [-nostdinc] [-I dir] [-D NAME[=VAL]] [-U NAME] -c input.c [-o output.o]\n");
+        fprintf(stderr, "usage: buster-wf [-nostdinc] [-I dir] [-D NAME[=VAL]] [-U NAME] [--tile-target N] [--census] [--census-json out.json] [--record out.wfr] [--no-write] -c input.c [-o output.o]\n");
         return 1;
     }
     eng.batch_mode = in_count > 1u;
+    if (do_census)
+    {
+        memset(&g_census, 0, sizeof(g_census));
+        eng.census = &g_census;
+    }
+    if (record_path != NULL)
+    {
+        memset(&g_rec, 0, sizeof(g_rec));
+        eng.rec = &g_rec;
+    }
 
     char obuf[1024];
     for (uint32_t fi = 0u; fi < in_count; fi += 1u)
     {
         if (fi != 0u) wf_engine_reset_warm(&eng);
         const char* dst_o = out_path;
-        if (dst_o == NULL)
+        if (dst_o == NULL && !no_write)
         {
             const char* slash = strrchr(in_files[fi], '/');
             const char* base = slash != NULL ? slash + 1 : in_files[fi];
@@ -1432,12 +2190,37 @@ int main(int argc, char** argv)
         }
         if (!wf_read_source_into_slab(&eng, in_files[fi]) ||
             !wf_compile_memory(&eng, false) ||
-            !wf_write_elf_file(&eng, dst_o))
+            (!no_write && !wf_write_elf_file(&eng, dst_o)))
         {
             fprintf(stderr, "fatal error: wavefront compile failed (%s): %s\n", in_files[fi],
                     eng.fail_reason != NULL ? eng.fail_reason : "memory/io");
+            wf_rec_destroy_cold(&g_rec);
             return 1;
         }
     }
+    if (do_census)
+    {
+        wf_print_census_report(&g_census);
+        if (census_json_path != NULL && !wf_write_census_json(&g_census, census_json_path))
+        {
+            fprintf(stderr, "fatal error: failed to write census json %s\n", census_json_path);
+            wf_rec_destroy_cold(&g_rec);
+            return 1;
+        }
+    }
+    if (record_path != NULL)
+    {
+        if (!wf_rec_write_file_cold(&g_rec, record_path))
+        {
+            fprintf(stderr, "fatal error: failed to write recording %s\n", record_path);
+            wf_rec_destroy_cold(&g_rec);
+            return 1;
+        }
+        printf("recorded %s: units=%u funcs=%u toks=%u events=%u syms=%u structs=%u fields=%u\n",
+               record_path, g_rec.cur_unit, g_rec.func_count, g_rec.tok_count,
+               g_rec.ev_count, g_rec.sym_count, g_rec.struct_count, g_rec.field_count);
+        wf_rec_destroy_cold(&g_rec);
+    }
+    fflush(stdout);
     _exit(0);
 }

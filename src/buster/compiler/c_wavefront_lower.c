@@ -524,7 +524,7 @@ static void wf_member_insert(WfEngine* eng, uint32_t struct_id, uint32_t field_i
     l1->full_key = fkey;
     l1->packed_val = wf_val_pack(0u, BUSTER_WF_VAL_LVAL, field_type, (int32_t)byte_off);
 
-    if (struct_id < BUSTER_WF_MAX_STRUCTS && eng->struct_field_count + 1u < eng->struct_field_cap)
+    if (__builtin_expect(struct_id < BUSTER_WF_MAX_STRUCTS && eng->struct_field_count + 1u < eng->struct_field_cap, 1))
     {
         const uint32_t fi = ++eng->struct_field_count;
         eng->struct_fields[fi] = (WfStructField){
@@ -545,6 +545,10 @@ static void wf_member_insert(WfEngine* eng, uint32_t struct_id, uint32_t field_i
             eng->struct_fields[si->last_field].next_field = fi;
             si->last_field = fi;
         }
+    }
+    else
+    {
+        wf_fail_cold(eng, "struct field table capacity exceeded");
     }
 
     uint32_t idx = h >> (32u - BUSTER_WF_MEMB_SHIFT);
@@ -990,7 +994,8 @@ static inline void wf_apply_pragma_pack(WfEngine* eng, uint32_t code)
     const uint32_t val = code & 0xffffu;
     if (op == 1u)
     {
-        if (eng->pragma_pack_sp < 16u) eng->pragma_pack_stk[eng->pragma_pack_sp++] = eng->pragma_pack;
+        if (__builtin_expect(eng->pragma_pack_sp < 16u, 1)) eng->pragma_pack_stk[eng->pragma_pack_sp++] = eng->pragma_pack;
+        else wf_fail_cold(eng, "pragma pack stack overflow");
         if (val != 0xffffu) eng->pragma_pack = (uint8_t)val;
     }
     else if (op == 2u)
@@ -1033,17 +1038,28 @@ static uint32_t wf_parse_struct_spec_cold(WfEngine* eng, uint32_t* pos_io, uint3
     {
         const uint32_t tid = datas[p++];
         sid = eng->tag_struct_id[tid];
-        if (sid == 0u && eng->struct_count + 1u < BUSTER_WF_MAX_STRUCTS)
+        if (sid == 0u)
         {
-            sid = ++eng->struct_count;
-            eng->tag_struct_id[tid] = sid;
-            eng->structs[sid] = (WfStructInfo){ .size = 0u, .align = 1u, .first_field = 0u, .last_field = 0u, .complete = false };
+            if (__builtin_expect(eng->struct_count + 1u < BUSTER_WF_MAX_STRUCTS, 1))
+            {
+                sid = ++eng->struct_count;
+                eng->tag_struct_id[tid] = sid;
+                eng->structs[sid] = (WfStructInfo){ .size = 0u, .align = 1u, .first_field = 0u, .last_field = 0u, .complete = false };
+            }
+            else
+            {
+                wf_fail_cold(eng, "struct table capacity exceeded");
+            }
         }
     }
-    else if (eng->struct_count + 1u < BUSTER_WF_MAX_STRUCTS)
+    else if (__builtin_expect(eng->struct_count + 1u < BUSTER_WF_MAX_STRUCTS, 1))
     {
         sid = ++eng->struct_count;
         eng->structs[sid] = (WfStructInfo){ .size = 0u, .align = 1u, .first_field = 0u, .last_field = 0u, .complete = false };
+    }
+    else
+    {
+        wf_fail_cold(eng, "struct table capacity exceeded");
     }
     wf_skip_attr_cold(eng, &p, limit, &attr_align);
     const bool top_packed = eng->decl_is_packed;
@@ -1213,22 +1229,38 @@ static uint32_t wf_parse_struct_spec_cold(WfEngine* eng, uint32_t* pos_io, uint3
             {
                 tag_tok = datas[after_kw++];
             }
-            if (after_kw < limit && kinds[after_kw] == WF_TOK_LBRACE && sp < 16u)
+            if (after_kw < limit && kinds[after_kw] == WF_TOK_LBRACE)
             {
+                if (__builtin_expect(sp >= 16u, 0))
+                {
+                    wf_fail_cold(eng, "struct nesting depth exceeded");
+                    break;
+                }
                 if (tag_tok != UINT32_MAX)
                 {
                     nsid = eng->tag_struct_id[tag_tok];
-                    if (nsid == 0u && eng->struct_count + 1u < BUSTER_WF_MAX_STRUCTS)
+                    if (nsid == 0u)
                     {
-                        nsid = ++eng->struct_count;
-                        eng->tag_struct_id[tag_tok] = nsid;
-                        eng->structs[nsid] = (WfStructInfo){ .size = 0u, .align = 1u, .first_field = 0u, .last_field = 0u, .complete = false };
+                        if (__builtin_expect(eng->struct_count + 1u < BUSTER_WF_MAX_STRUCTS, 1))
+                        {
+                            nsid = ++eng->struct_count;
+                            eng->tag_struct_id[tag_tok] = nsid;
+                            eng->structs[nsid] = (WfStructInfo){ .size = 0u, .align = 1u, .first_field = 0u, .last_field = 0u, .complete = false };
+                        }
+                        else
+                        {
+                            wf_fail_cold(eng, "struct table capacity exceeded");
+                        }
                     }
                 }
-                else if (eng->struct_count + 1u < BUSTER_WF_MAX_STRUCTS)
+                else if (__builtin_expect(eng->struct_count + 1u < BUSTER_WF_MAX_STRUCTS, 1))
                 {
                     nsid = ++eng->struct_count;
                     eng->structs[nsid] = (WfStructInfo){ .size = 0u, .align = 1u, .first_field = 0u, .last_field = 0u, .complete = false };
+                }
+                else
+                {
+                    wf_fail_cold(eng, "struct table capacity exceeded");
                 }
                 p = after_kw + 1u;
                 stk[sp++] = (WfStructFrame){ .sid = nsid, .bit_off = 0u, .max_align = 1u, .is_union = nested_union };
@@ -1803,7 +1835,11 @@ static uint32_t wf_make_vector_type_cold(WfEngine* eng, uint32_t elem_ty, uint32
             return BUSTER_WF_TY_STRUCT | ((sid & 0x1fffu) << BUSTER_WF_TY_ID_SHIFT);
         }
     }
-    if (eng->struct_count + 1u >= BUSTER_WF_MAX_STRUCTS) return elem_ty;
+    if (__builtin_expect(eng->struct_count + 1u >= BUSTER_WF_MAX_STRUCTS, 0))
+    {
+        wf_fail_cold(eng, "struct table capacity exceeded");
+        return elem_ty;
+    }
     const uint32_t sid = ++eng->struct_count;
     eng->structs[sid] = (WfStructInfo){
         .size = vec_bytes,
@@ -2024,6 +2060,10 @@ static WfVal wf_leaf_slow(WfEngine* eng, uint32_t tok_i, uint8_t scratch_reg)
             const uint32_t ulen = wf_unescape_str_cold(eng->src + soff, slen, eng->rodata + roff);
             eng->rodata[roff + ulen] = 0;
             eng->rodata_used = roff + ulen + 1u;
+        }
+        else
+        {
+            wf_fail_cold(eng, "rodata buffer capacity exceeded");
         }
         // Direct .rodata section-symbol PC32 relocation (aux=1, addend=roff-4): zero .symtab/.strtab overhead!
         wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LEA_RIP, 3u, scratch_reg, 0u, 1u, BUSTER_WF_MOP_FLAG_RELOC, (int32_t)roff));
@@ -2336,6 +2376,8 @@ static WfVal wf_emit_unary_op(WfEngine* eng, uint8_t kind, WfVal rhs, uint8_t ds
 {
     const uint32_t raw_rty = wf_val_type(rhs);
     const uint32_t rty = wf_ty_strip_bitfield(raw_rty);
+    const uint8_t u_cold = (wf_ty_is_float(rty) || wf_ty_is_i128(rty) || wf_ty_is_ldouble(rty) || wf_ty_is_vector(eng, rty) || wf_ty_is_bitfield(raw_rty)) ? 1u : 0u;
+    wf_trace_ev(eng, WF_REV_UNARY, kind, rty, rhs, 0u, u_cold, eng->cur_fn_body_start, 0u);
     if (kind == WF_TOK_AMP)
     {
         if (wf_val_is_stack(rhs))
@@ -2596,6 +2638,14 @@ static WfVal wf_emit_assign_op(WfEngine* eng, uint8_t kind, WfVal lhs, WfVal rhs
     const bool lhs_lval = wf_val_is_lval(lhs);
     const bool lhs_stack = wf_val_is_stack(lhs);
     const uint8_t lhs_reg = wf_val_reg(lhs);
+#if BUSTER_WF_ENABLE_TRACE
+    if (__builtin_expect(eng->trace_on != 0u, 0))
+    {
+        const bool a_cold = wf_ty_is_bitfield(raw_lty) || wf_ty_is_float(lty) || wf_ty_is_ldouble(lty) || wf_ty_is_i128(lty) ||
+                            ((lty & BUSTER_WF_TY_STRUCT) != 0u && (lty & BUSTER_WF_TY_PTR_MASK) == 0u);
+        wf_rec_event_cold(eng, WF_REV_ASSIGN, kind, raw_lty, lhs, rhs, a_cold ? 1u : 0u, eng->cur_fn_body_start, 0u);
+    }
+#endif
 
     if (__builtin_expect(((lty & BUSTER_WF_TY_STRUCT) != 0u && (lty & BUSTER_WF_TY_PTR_MASK) == 0u) ||
                          wf_ty_is_ldouble(lty) || wf_ty_is_i128(lty), 0))
@@ -2858,6 +2908,16 @@ static WfVal wf_emit_binop_slow(WfEngine* eng, uint8_t kind, WfVal lhs, WfVal rh
 
     uint32_t lty = wf_ty_strip_bitfield(wf_val_type(lhs));
     uint32_t rty = wf_ty_strip_bitfield(wf_val_type(rhs));
+#if BUSTER_WF_ENABLE_TRACE
+    if (__builtin_expect(eng->trace_on != 0u, 0))
+    {
+        const bool b_cold = wf_ty_is_vector(eng, lty) || wf_ty_is_vector(eng, rty) ||
+                            wf_ty_is_float(lty) || wf_ty_is_float(rty) ||
+                            wf_ty_is_ldouble(lty) || wf_ty_is_ldouble(rty) ||
+                            wf_ty_is_i128(lty) || wf_ty_is_i128(rty);
+        wf_rec_event_cold(eng, WF_REV_BINOP, kind, wf_ty_common(lty, rty), lhs, rhs, b_cold ? 1u : 0u, eng->cur_fn_body_start, 0u);
+    }
+#endif
 
     if (__builtin_expect(wf_ty_is_vector(eng, lty) || wf_ty_is_vector(eng, rty), 0))
     {
@@ -3114,6 +3174,7 @@ static WfVal wf_lower_expr_short(WfEngine* eng, uint32_t start, uint32_t end, ui
             const WfVal lv = wf_leaf_val(eng, start, dst_reg);
             const bool is_arr_arrow = (op == WF_TOK_ARROW) && ((wf_val_type(lv) & BUSTER_WF_TY_ARRAY) != 0u);
             const WfVal mf = wf_member_lookup(eng, is_arr_arrow ? wf_val_arrow_struct_id(eng, lv) : wf_val_struct_id(lv), eng->tile->data[start + 2u]);
+            wf_trace_ev(eng, WF_REV_MEMBER, op, wf_val_type(mf), lv, mf, wf_ty_is_bitfield(wf_val_type(mf)) ? 1u : 0u, start + 1u, (uint32_t)wf_val_disp(mf));
             if (__builtin_expect(op == WF_TOK_ARROW && !is_arr_arrow, 1))
             {
                 uint8_t base_reg = dst_reg;
@@ -3164,6 +3225,7 @@ static WfVal wf_lower_expr_short(WfEngine* eng, uint32_t start, uint32_t end, ui
                     wf_store_mop32(eng, mc++, (rv_op_sz - is_uns_shr) | sz_bit | dst_sh8 | ((rv_lo & 15u) << 12), (uint32_t)(rv >> 32));
                     eng->mop_count = mc;
                     const uint32_t res_ty = (op_idx == 9u || op_idx == 10u) ? lv_ty : (lv_ty | rv_ty);
+                    wf_trace_ev(eng, WF_REV_BINOP, op, res_ty, lv, rv, 0u, start + 1u, 0u);
                     return (uint64_t)dst_reg | ((uint64_t)res_ty << 8);
                 }
             }
@@ -3595,6 +3657,13 @@ static WfVal wf_emit_call_expr(WfEngine* eng, uint32_t start, uint32_t end, uint
     }
     wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_CALL_REL32, 3u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_RELOC, (int32_t)sym_idx));
     const uint32_t rty = wf_val_type(fb);
+#if BUSTER_WF_ENABLE_TRACE
+    if (__builtin_expect(eng->trace_on != 0u, 0))
+    {
+        wf_rec_event_cold(eng, WF_REV_CALL, WF_TOK_LPAREN, rty, 0u, 0u, 2u, start + 1u, nargs);
+        if (eng->census != NULL) wf_census_call_args_cold(eng, arg_s, arg_e, nargs);
+    }
+#endif
     uint8_t out_r = WF_REG_RAX;
     if (dst_reg != WF_REG_RAX)
     {
@@ -4473,9 +4542,15 @@ static WfVal wf_lower_expr_nested_run(
                     {
                         cur += wf_unescape_str_cold(eng->src + d + 1u, slen, eng->rodata + cur);
                     }
+                    else
+                    {
+                        wf_fail_cold(eng, "rodata buffer capacity exceeded");
+                        break;
+                    }
                     p += 1u;
                 }
                 if (cur < eng->rodata_cap) eng->rodata[cur++] = 0;
+                else wf_fail_cold(eng, "rodata buffer capacity exceeded");
                 eng->rodata_used = cur;
                 wf_mop_put(eng, mc++, wf_mop_pack(WF_MOP_LEA_RIP, 3u, sreg[vsp], 0u, 1u, BUSTER_WF_MOP_FLAG_RELOC, (int32_t)roff));
                 vtop = wf_val_pack(sreg[vsp], 0u, wf_ty_ptr(wf_ty_scalar(0u, false), 0u), 0);
@@ -4613,6 +4688,7 @@ static WfVal wf_lower_expr_nested_run(
                                 uint8_t base_reg = wf_val_reg(vtop);
                                 const bool is_arr_arrow = (pk == WF_TOK_ARROW) && ((wf_val_type(vtop) & BUSTER_WF_TY_ARRAY) != 0u);
                                 const WfVal mf = wf_member_lookup(eng, is_arr_arrow ? wf_val_arrow_struct_id(eng, vtop) : wf_val_struct_id(vtop), tile->data[p + 1u]);
+                                wf_trace_ev(eng, WF_REV_MEMBER, pk, wf_val_type(mf), vtop, mf, wf_ty_is_bitfield(wf_val_type(mf)) ? 1u : 0u, p, (uint32_t)wf_val_disp(mf));
                                 if (pk == WF_TOK_ARROW && !is_arr_arrow)
                                 {
                                     if ((vtop & (BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_IMM)) != 0u)
@@ -4642,10 +4718,13 @@ static WfVal wf_lower_expr_nested_run(
                         {
                             eng->mop_count = mc;
                             const uint32_t rb = (uint32_t)(sreg - wf_sreg);
+                            const WfVal base_pre = vtop;
+                            const uint32_t lb_pos = p;
                             const WfExprRes ir = wf_expr_index_cold(eng, vtop, p, end, (rb << 8) | vsp, outer_live);
                             vtop = ir.v;
                             p = ir.next_p;
                             mc = eng->mop_count;
+                            wf_trace_ev(eng, WF_REV_INDEX, WF_TOK_LBRACKET, wf_val_type(vtop), base_pre, 0u, 0u, lb_pos, 0u);
                             continue;
                         }
                         if (pk == WF_TOK_LPAREN)
@@ -4745,7 +4824,9 @@ static WfVal wf_lower_expr_nested_run(
                 if (uop == 0xfeu)
                 {
                     const uint32_t cty = cast_sp > 0u ? cast_tys[--cast_sp] : wf_ty_scalar(2u, false);
+                    const WfVal pre = vtop;
                     vtop = wf_emit_cast_cold(eng, vtop, cty, target_reg);
+                    wf_trace_ev(eng, WF_REV_CAST, WF_TOK_LPAREN, cty, pre, 0u, (wf_ty_is_float(cty) || wf_ty_is_float(wf_val_type(pre))) ? 1u : 0u, p, 0u);
                 }
                 else
                 {
@@ -4760,6 +4841,7 @@ static WfVal wf_lower_expr_nested_run(
                 eng->mop_count = mc;
                 if (sc == 1u || sc == 2u)
                 {
+                    wf_trace_ev(eng, sc == 1u ? WF_REV_SC_AND : WF_REV_SC_OR, sc == 1u ? WF_TOK_LAND : WF_TOK_LOR, wf_ty_scalar(2u, false), vtop, 0u, 2u, p, 0u);
                     const uint32_t lbl_sc = (uint32_t)saved;
                     const uint32_t lbl_done = eng->label_count++;
                     const uint8_t treg = ((push_op | osp) == 0u) ? dst_reg : sreg[vsp];
@@ -5922,9 +6004,20 @@ static inline __attribute__((always_inline)) void wf_bind_push(WfEngine* eng, ui
     const uint32_t uc = eng->undo_count;
     if (__builtin_expect(uc < BUSTER_WF_MAX_UNDO, 1))
     {
+        const WfBind prev = eng->binds[ident_id];
         eng->undo[uc].ident_id = ident_id;
-        eng->undo[uc].prev = eng->binds[ident_id];
+        eng->undo[uc].prev = prev;
         eng->undo_count = uc + 1u;
+#if BUSTER_WF_ENABLE_TRACE
+        if (__builtin_expect(eng->trace_on != 0u, 0))
+        {
+            wf_census_bind_local_cold(eng, prev, nb);
+        }
+#endif
+    }
+    else
+    {
+        wf_fail_cold(eng, "local binding undo log capacity exceeded");
     }
     eng->binds[ident_id] = nb;
 }
@@ -5980,6 +6073,10 @@ static uint32_t wf_get_goto_label_cold(WfEngine* eng, uint32_t ident_id)
     if (eng->goto_label_count < BUSTER_WF_MAX_GOTO_LABELS)
     {
         eng->goto_labels[eng->goto_label_count++] = (WfGotoLabel){ .ident_id = ident_id, .label_id = lbl };
+    }
+    else
+    {
+        wf_fail_cold(eng, "goto label table capacity exceeded");
     }
     return lbl;
 }
@@ -7217,6 +7314,10 @@ static inline __attribute__((always_inline)) void wf_store_global_int_inline(
                 memcpy(dp, &cur64, 8u);
             }
         }
+        else
+        {
+            wf_fail_cold(eng, "data section capacity exceeded");
+        }
         return;
     }
     if (wf_ty_is_bool(target_ty)) val = (val != 0) ? 1 : 0;
@@ -7255,10 +7356,21 @@ static inline __attribute__((always_inline)) void wf_store_global_int_inline(
             memcpy(dp, &val, csz);
         }
     }
-    if (__builtin_expect(wf_ty_is_i128(target_ty) && data_off + 16u <= eng->data_cap, 0))
+    else
     {
-        const uint64_t hi = (val < 0) ? ~UINT64_C(0) : UINT64_C(0);
-        memcpy(eng->data_sec + data_off + 8u, &hi, 8u);
+        wf_fail_cold(eng, "data section capacity exceeded");
+    }
+    if (__builtin_expect(wf_ty_is_i128(target_ty), 0))
+    {
+        if (data_off + 16u <= eng->data_cap)
+        {
+            const uint64_t hi = (val < 0) ? ~UINT64_C(0) : UINT64_C(0);
+            memcpy(eng->data_sec + data_off + 8u, &hi, 8u);
+        }
+        else
+        {
+            wf_fail_cold(eng, "data section capacity exceeded");
+        }
     }
 }
 
@@ -7293,7 +7405,14 @@ static void wf_eval_global_scalar_cold(WfEngine* eng, uint32_t data_off, uint32_
                 }
                 const uint32_t asz = wf_type_byte_size(eng, cty);
                 const uint32_t aoff = (eng->data_used + 15u) & ~15u;
-                if (asz > 0u && aoff + asz <= eng->data_cap) memset(eng->data_sec + aoff, 0, asz);
+                if (aoff + asz <= eng->data_cap)
+                {
+                    if (asz > 0u) memset(eng->data_sec + aoff, 0, asz);
+                }
+                else
+                {
+                    wf_fail_cold(eng, "data section capacity exceeded");
+                }
                 eng->data_used = aoff + asz;
                 p = cn;
                 const uint32_t wr = wf_init_global_mem_cold(eng, aoff, cty, &p, limit);
@@ -7345,7 +7464,14 @@ static void wf_eval_global_scalar_cold(WfEngine* eng, uint32_t data_off, uint32_
                         }
                         const uint32_t asz = wf_type_byte_size(eng, cty);
                         const uint32_t aoff = (eng->data_used + 15u) & ~15u;
-                        if (asz > 0u && aoff + asz <= eng->data_cap) memset(eng->data_sec + aoff, 0, asz);
+                        if (aoff + asz <= eng->data_cap)
+                        {
+                            if (asz > 0u) memset(eng->data_sec + aoff, 0, asz);
+                        }
+                        else
+                        {
+                            wf_fail_cold(eng, "data section capacity exceeded");
+                        }
                         eng->data_used = aoff + asz;
                         p = cn;
                         const uint32_t wr = wf_init_global_mem_cold(eng, aoff, cty, &p, limit);
@@ -7373,6 +7499,7 @@ static void wf_eval_global_scalar_cold(WfEngine* eng, uint32_t data_off, uint32_
         const uint32_t avail = eng->rodata_cap > roff + 1u ? eng->rodata_cap - roff - 1u : 0u;
         const uint32_t ulen = wf_unescape_adj_str_cold(eng, &p, limit, eng->rodata + roff, avail);
         if (roff + ulen < eng->rodata_cap) eng->rodata[roff + ulen] = 0;
+        else wf_fail_cold(eng, "rodata buffer capacity exceeded");
         eng->rodata_used = roff + ulen + 1u;
         int64_t addend = (int64_t)roff;
         while (open_parens > 0u && p < limit && kinds[p] == WF_TOK_RPAREN) { open_parens -= 1u; p += 1u; }
@@ -7400,6 +7527,10 @@ static void wf_eval_global_scalar_cold(WfEngine* eng, uint32_t data_off, uint32_
                 .data_reloc_idx = ridx,
                 .label_id = lbl,
             };
+        }
+        else if (ridx < BUSTER_WF_MAX_DATA_RELOCS)
+        {
+            wf_fail_cold(eng, "label data fixup table capacity exceeded");
         }
         while (open_parens > 0u && p < limit && kinds[p] == WF_TOK_RPAREN) { open_parens -= 1u; p += 1u; }
         *pos_io = p;
@@ -7545,15 +7676,21 @@ static void wf_eval_global_scalar_cold(WfEngine* eng, uint32_t data_off, uint32_
                 memset(eng->data_sec + data_off, 0, 16u);
                 memcpy(eng->data_sec + data_off, &ld, sizeof(ld) <= 16u ? sizeof(ld) : 16u);
             }
+            else
+            {
+                wf_fail_cold(eng, "data section capacity exceeded");
+            }
         }
         else if (wf_ty_is_f64(target_ty))
         {
             if (data_off + 8u <= eng->data_cap) memcpy(eng->data_sec + data_off, &acc, 8u);
+            else wf_fail_cold(eng, "data section capacity exceeded");
         }
         else
         {
             const float fv = (float)acc;
             if (data_off + 4u <= eng->data_cap) memcpy(eng->data_sec + data_off, &fv, 4u);
+            else wf_fail_cold(eng, "data section capacity exceeded");
         }
         while (open_parens > 0u && p < limit && kinds[p] == WF_TOK_RPAREN) { open_parens -= 1u; p += 1u; }
         *pos_io = p;
@@ -7606,7 +7743,14 @@ static uint32_t wf_init_global_mem_cold(WfEngine* eng, uint32_t data_off, uint32
                 const uint32_t total = wf_type_byte_size(eng, ty);
                 const uint32_t lim = (total > 0u && total < cap) ? total : cap;
                 const uint32_t ulen = wf_unescape_adj_str_cold(eng, &p, limit, eng->data_sec + data_off, lim);
-                if (ulen < lim) eng->data_sec[data_off + ulen] = 0;
+                if (data_off + ulen > eng->data_cap || (total == 0u && data_off + ulen >= eng->data_cap))
+                {
+                    wf_fail_cold(eng, "data section capacity exceeded");
+                }
+                else if (ulen < lim)
+                {
+                    eng->data_sec[data_off + ulen] = 0;
+                }
                 written = ulen + (ulen < lim ? 1u : 0u);
                 *pos_io = p;
                 return written;
@@ -7626,11 +7770,23 @@ static uint32_t wf_init_global_mem_cold(WfEngine* eng, uint32_t data_off, uint32
                     {
                         memcpy(eng->data_sec + data_off + ci * 4u, &wbuf[ci], 4u);
                     }
+                    else
+                    {
+                        wf_fail_cold(eng, "data section capacity exceeded");
+                        break;
+                    }
                 }
-                if (ncpy < max_el && data_off + (ncpy + 1u) * 4u <= eng->data_cap)
+                if (ncpy < max_el)
                 {
-                    const uint32_t z = 0u;
-                    memcpy(eng->data_sec + data_off + ncpy * 4u, &z, 4u);
+                    if (data_off + (ncpy + 1u) * 4u <= eng->data_cap)
+                    {
+                        const uint32_t z = 0u;
+                        memcpy(eng->data_sec + data_off + ncpy * 4u, &z, 4u);
+                    }
+                    else
+                    {
+                        wf_fail_cold(eng, "data section capacity exceeded");
+                    }
                 }
                 written = (ncpy + (ncpy < max_el ? 1u : 0u)) * 4u;
                 *pos_io = p;
@@ -8125,10 +8281,17 @@ static uint32_t wf_init_global_step_cold(
             const uint32_t tsz_z = wf_type_byte_size(eng, target_ty);
             const uint32_t span = range_cnt > 1u ? ((range_cnt - 1u) * range_stride + tsz_z) : tsz_z;
             const uint32_t need_end = (target_off - data_off) + span;
-            if (need_end > written && data_off + need_end <= eng->data_cap)
+            if (need_end > written)
             {
-                memset(eng->data_sec + data_off + written, 0, need_end - written);
-                written = need_end;
+                if (data_off + need_end <= eng->data_cap)
+                {
+                    memset(eng->data_sec + data_off + written, 0, need_end - written);
+                    written = need_end;
+                }
+                else
+                {
+                    wf_fail_cold(eng, "data section capacity exceeded");
+                }
             }
         }
 
@@ -8164,7 +8327,14 @@ static uint32_t wf_init_global_step_cold(
                     const uint32_t cap = eng->data_cap > target_off ? eng->data_cap - target_off : 0u;
                     const uint32_t lim = (total > 0u && total < cap) ? total : cap;
                     const uint32_t ulen = wf_unescape_adj_str_cold(eng, &p, limit, eng->data_sec + target_off, lim);
-                    if (ulen < lim) eng->data_sec[target_off + ulen] = 0;
+                    if (target_off + ulen > eng->data_cap || (total == 0u && target_off + ulen >= eng->data_cap))
+                    {
+                        wf_fail_cold(eng, "data section capacity exceeded");
+                    }
+                    else if (ulen < lim)
+                    {
+                        eng->data_sec[target_off + ulen] = 0;
+                    }
                     const uint32_t end_off = (target_off - data_off) + (total > 0u ? total : ulen + 1u);
                     if (end_off > written) written = end_off;
                 }
@@ -8181,6 +8351,11 @@ static uint32_t wf_init_global_step_cold(
                         if (target_off + (ci + 1u) * 4u <= eng->data_cap)
                         {
                             memcpy(eng->data_sec + target_off + ci * 4u, &wbuf[ci], 4u);
+                        }
+                        else
+                        {
+                            wf_fail_cold(eng, "data section capacity exceeded");
+                            break;
                         }
                     }
                     const uint32_t end_off = (target_off - data_off) + (total > 0u ? total : (ncpy + 1u) * 4u);
@@ -8500,7 +8675,14 @@ static uint32_t wf_lower_local_decl_cold(WfEngine* eng, uint32_t p)
                             const uint32_t toff = (eng->tdata_used + 15u) & ~15u;
                             eng->data_sec = eng->tdata;
                             eng->data_cap = eng->tdata_cap;
-                            if (bsz > 0u && toff + bsz <= eng->tdata_cap) memset(eng->tdata + toff, 0, bsz);
+                            if (toff + bsz <= eng->tdata_cap)
+                            {
+                                if (bsz > 0u) memset(eng->tdata + toff, 0, bsz);
+                            }
+                            else
+                            {
+                                wf_fail_cold(eng, "tdata section capacity exceeded");
+                            }
                             eng->data_used = toff + bsz;
                             const uint32_t wr = wf_init_global_mem_cold(eng, toff, var_ty, &p, stmt_semi);
                             eng->data_sec = saved_ds;
@@ -8512,7 +8694,11 @@ static uint32_t wf_lower_local_decl_cold(WfEngine* eng, uint32_t p)
                                 const uint32_t final_cnt = esz > 0u ? ((wr + esz - 1u) / esz) : 0u;
                                 var_ty = wf_make_array_type_cold(eng, elem_ty, final_cnt);
                                 bsz = wf_type_byte_size(eng, var_ty);
-                                if (bsz > wr && toff + bsz <= eng->tdata_cap) memset(eng->tdata + toff + wr, 0, bsz - wr);
+                                if (bsz > wr)
+                                {
+                                    if (toff + bsz <= eng->tdata_cap) memset(eng->tdata + toff + wr, 0, bsz - wr);
+                                    else wf_fail_cold(eng, "tdata section capacity exceeded");
+                                }
                             }
                             const uint32_t fsz = wr > bsz ? wr : bsz;
                             bool all_zero = true;
@@ -8536,7 +8722,14 @@ static uint32_t wf_lower_local_decl_cold(WfEngine* eng, uint32_t p)
                         else
                         {
                             const uint32_t doff = (eng->data_used + 15u) & ~15u;
-                            if (bsz > 0u && doff + bsz <= eng->data_cap) memset(eng->data_sec + doff, 0, bsz);
+                            if (doff + bsz <= eng->data_cap)
+                            {
+                                if (bsz > 0u) memset(eng->data_sec + doff, 0, bsz);
+                            }
+                            else
+                            {
+                                wf_fail_cold(eng, "data section capacity exceeded");
+                            }
                             eng->data_used = doff + bsz;
                             const uint32_t wr = wf_init_global_mem_cold(eng, doff, var_ty, &p, stmt_semi);
                             if (unsized_static_brace)
@@ -8545,7 +8738,11 @@ static uint32_t wf_lower_local_decl_cold(WfEngine* eng, uint32_t p)
                                 const uint32_t final_cnt = esz > 0u ? ((wr + esz - 1u) / esz) : 0u;
                                 var_ty = wf_make_array_type_cold(eng, elem_ty, final_cnt);
                                 bsz = wf_type_byte_size(eng, var_ty);
-                                if (bsz > wr && doff + bsz <= eng->data_cap) memset(eng->data_sec + doff + wr, 0, bsz - wr);
+                                if (bsz > wr)
+                                {
+                                    if (doff + bsz <= eng->data_cap) memset(eng->data_sec + doff + wr, 0, bsz - wr);
+                                    else wf_fail_cold(eng, "data section capacity exceeded");
+                                }
                             }
                             const uint32_t fsz = wr > bsz ? wr : bsz;
                             if (doff + fsz > eng->data_used) eng->data_used = doff + fsz;
@@ -9263,6 +9460,11 @@ static uint64_t wf_lower_stmt_other_cold(WfEngine* eng, uint32_t p, uint32_t ctr
             wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)lbl_head));
             if (cond_s < cond_e) wf_emit_branch_if_false(eng, cond_s, cond_e, lbl_end);
             uint8_t top_bd = 255u;
+            if (__builtin_expect(ctrl_sp >= BUSTER_WF_MAX_CONTROL, 0))
+            {
+                wf_fail_cold(eng, "control stack capacity exceeded");
+                return ((uint64_t)((ctrl_sp << 8) | (uint32_t)top_bd) << 32) | (uint64_t)p;
+            }
             eng->ctrl_cont_lbl[ctrl_sp] = lbl_cont;
             if (p < body_end && kinds[p] == WF_TOK_LBRACE)
             {
@@ -9287,6 +9489,11 @@ static uint64_t wf_lower_stmt_other_cold(WfEngine* eng, uint32_t p, uint32_t ctr
         const uint32_t lbl_end = eng->label_count++;
         wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)lbl_head));
         uint8_t top_bd = 255u;
+        if (__builtin_expect(ctrl_sp >= BUSTER_WF_MAX_CONTROL, 0))
+        {
+            wf_fail_cold(eng, "control stack capacity exceeded");
+            return ((uint64_t)((ctrl_sp << 8) | (uint32_t)top_bd) << 32) | (uint64_t)p;
+        }
         eng->ctrl_cont_lbl[ctrl_sp] = lbl_cont;
         if (p < body_end && kinds[p] == WF_TOK_LBRACE)
         {
@@ -9332,7 +9539,16 @@ static uint64_t wf_lower_stmt_other_cold(WfEngine* eng, uint32_t p, uint32_t ctr
                     .cond_ty = cty,
                 };
             }
+            else
+            {
+                wf_fail_cold(eng, "switch nesting depth exceeded");
+            }
             uint8_t top_bd = 255u;
+            if (__builtin_expect(ctrl_sp >= BUSTER_WF_MAX_CONTROL, 0))
+            {
+                wf_fail_cold(eng, "control stack capacity exceeded");
+                return ((uint64_t)((ctrl_sp << 8) | (uint32_t)top_bd) << 32) | (uint64_t)p;
+            }
             if (p < body_end && kinds[p] == WF_TOK_LBRACE)
             {
                 top_bd = bdepths[p];
@@ -9359,6 +9575,10 @@ static uint64_t wf_lower_stmt_other_cold(WfEngine* eng, uint32_t p, uint32_t ctr
             if (eng->switch_case_count < 2048u)
             {
                 eng->switch_cases[eng->switch_case_count++] = (WfSwitchCase){ .val = val, .label_id = lbl };
+            }
+            else
+            {
+                wf_fail_cold(eng, "switch case table capacity exceeded");
             }
         }
         else
@@ -9439,6 +9659,10 @@ static uint64_t wf_lower_stmt_other_cold(WfEngine* eng, uint32_t p, uint32_t ctr
         if (ctrl_sp < BUSTER_WF_MAX_CONTROL)
         {
             wf_ctrl_push(&ctrl[ctrl_sp++], 5u, bdepths[p], 0u, 0u, 0u, 0u, eng->undo_count);
+        }
+        else
+        {
+            wf_fail_cold(eng, "control stack capacity exceeded");
         }
         const uint32_t top_bd = ctrl_sp > 0u ? (uint32_t)ctrl[ctrl_sp - 1u].target_bdepth : 0u;
         return ((uint64_t)((ctrl_sp << 8) | top_bd) << 32) | (uint64_t)(p + 1u);
@@ -9602,7 +9826,7 @@ static inline __attribute__((always_inline)) bool wf_stmt_has_top_comma(
 }
 
 static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
-    WfEngine* eng, const WfTile* tile, uint32_t p, uint32_t body_end, bool check_flush)
+    WfEngine* eng, const WfTile* tile, uint32_t p, uint32_t body_end, bool check_flush, bool trace_on)
 {
     const uint8_t* const kinds = tile->kind;
     const uint8_t* const bdepths = tile->brace_depth;
@@ -9674,6 +9898,7 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
                 {
                     const uint32_t op_i = kinds[es + 1u] == WF_TOK_ADD_ASSIGN ? WF_MOP_ADD_RI : WF_MOP_SUB_RI;
                     const int32_t iv = (int32_t)datas[es + 2u];
+                    if (trace_on) wf_trace_ev(eng, WF_REV_ASSIGN, kinds[es + 1u], lty, lb, wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), iv), 0u, es + 1u, 0u);
                     if (wf_bind_is_local_reg(lb))
                     {
                         wf_emit_mop_fast(eng, wf_mop_pack(op_i, 2u, wf_val_reg(lb), 0u, 0u, 0u, iv));
@@ -9711,6 +9936,7 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
                                          ((mty & BUSTER_WF_TY_PTR_MASK) != 0u && (mty & BUSTER_WF_TY_ARRAY) == 0u);
                     if (__builtin_expect(m_plain, 1))
                     {
+                        if (trace_on) wf_trace_ev(eng, WF_REV_MEMBER, WF_TOK_ARROW, mty, lb, mf, 0u, es + 1u, (uint32_t)wf_val_disp(mf));
                         eval_s = es + 4u;
                         eval_e = semi;
                         store_v = mf | (uint64_t)wf_val_reg(lb);
@@ -9771,6 +9997,8 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
             wf_eval_reg:
                 if (eval_e == eval_s + 1u && kinds[eval_s] == WF_TOK_INT)
                 {
+                    if (trace_on) wf_trace_ev(eng, WF_REV_ASSIGN, WF_TOK_ASSIGN, wf_val_type(store_v), store_v,
+                                              wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), (int32_t)datas[eval_s]), 0u, eval_s - 1u, 0u);
                     wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RI32, 2u, eval_reg, 0u, 0u, 0u, (int32_t)datas[eval_s]));
                 }
                 else
@@ -9778,6 +10006,7 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
                     WfVal rv = (eval_e == eval_s + 1u)
                                    ? wf_leaf_val(eng, eval_s, eval_reg)
                                    : wf_lower_expr_noleaf(eng, eval_s, eval_e, eval_reg);
+                    if (trace_on) wf_trace_ev(eng, WF_REV_ASSIGN, WF_TOK_ASSIGN, wf_val_type(store_v), store_v, rv, 0u, eval_s - 1u, 0u);
                     const uint32_t rty = wf_val_type(rv);
                     const uint32_t ety = wf_val_type(store_v);
                     if (__builtin_expect(wf_ty_is_float(rty) || wf_ty_is_i128(rty) || wf_ty_is_ldouble(rty) ||
@@ -9799,6 +10028,8 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
                 const uint32_t sty = wf_val_type(store_v);
                 if (eval_e == eval_s + 1u && kinds[eval_s] == WF_TOK_INT)
                 {
+                    if (trace_on) wf_trace_ev(eng, WF_REV_ASSIGN, WF_TOK_ASSIGN, sty, store_v,
+                                              wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), (int32_t)datas[eval_s]), 0u, eval_s - 1u, 0u);
                     wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RI32, 2u, WF_REG_RAX, 0u, 0u, 0u, (int32_t)datas[eval_s]));
                 }
                 else
@@ -9806,6 +10037,7 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
                     WfVal rv = (eval_e == eval_s + 1u)
                                    ? wf_leaf_val(eng, eval_s, WF_REG_RAX)
                                    : wf_lower_expr_noleaf_store(eng, eval_s, eval_e);
+                    if (trace_on) wf_trace_ev(eng, WF_REV_ASSIGN, WF_TOK_ASSIGN, sty, store_v, rv, 0u, eval_s - 1u, 0u);
                     const uint32_t rty = wf_val_type(rv);
                     if (__builtin_expect(wf_ty_is_float(rty) || wf_ty_is_i128(rty) || wf_ty_is_ldouble(rty) ||
                                          (wf_ty_size_log2(sty) == 3u && wf_ty_size_log2(rty) < 3u), 0))
@@ -9893,8 +10125,15 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
                     (uint64_t)(uint16_t)lbl0 | ((uint64_t)(uint16_t)lbl_end << 16) |
                         ((uint64_t)(uint16_t)eng->undo_count << 32) | ((uint64_t)ckind << 48) | ((uint64_t)nbd << 56),
                 };
-                memcpy(&eng->ctrl[csp++], fr_w, sizeof(fr_w));
-                ctrl_st = (csp << 8) | (uint32_t)nbd;
+                if (__builtin_expect(csp < BUSTER_WF_MAX_CONTROL, 1))
+                {
+                    memcpy(&eng->ctrl[csp++], fr_w, sizeof(fr_w));
+                    ctrl_st = (csp << 8) | (uint32_t)nbd;
+                }
+                else
+                {
+                    wf_fail_cold(eng, "control stack capacity exceeded");
+                }
                 wf_emit_branch_if_false(eng, cs, ce, lbl_end);
             }
             continue;
@@ -9997,8 +10236,16 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
 BUSTER_WF_HOT_BE
 static void wf_lower_function_body_fast(WfEngine* eng, const WfTile* tile, uint32_t p, uint32_t body_end)
 {
-    wf_lower_function_body_impl(eng, tile, p, body_end, true);
+    wf_lower_function_body_impl(eng, tile, p, body_end, true, false);
 }
+
+#if BUSTER_WF_ENABLE_TRACE
+BUSTER_WF_COLD
+static void wf_lower_function_body_trace_cold(WfEngine* eng, const WfTile* tile, uint32_t p, uint32_t body_end)
+{
+    wf_lower_function_body_impl(eng, tile, p, body_end, true, true);
+}
+#endif
 
 static const uint32_t wf_param_mov_diag_lo[4] __attribute__((aligned(16))) = {
     (uint32_t)WF_MOP_MOV_RR | (3u << 6) | ((uint32_t)WF_REG_RBX << 8) | ((uint32_t)WF_REG_RDI << 12),
@@ -10050,11 +10297,18 @@ static uint64_t wf_bind_params_slow_cold(WfEngine* eng, uint32_t mc, uint32_t np
     {
         const uint32_t pid = param_ids[a];
         const uint32_t pty = param_types[a];
-        if (pid != 0u && uc < BUSTER_WF_MAX_UNDO)
+        if (pid != 0u)
         {
-            undo[uc].ident_id = pid;
-            undo[uc].prev = binds[pid];
-            uc += 1u;
+            if (uc < BUSTER_WF_MAX_UNDO)
+            {
+                undo[uc].ident_id = pid;
+                undo[uc].prev = binds[pid];
+                uc += 1u;
+            }
+            else
+            {
+                wf_fail_cold(eng, "local binding undo log capacity exceeded");
+            }
         }
         const bool is_ld = wf_ty_is_ldouble(pty);
         const bool is_st = ((pty & BUSTER_WF_TY_STRUCT) != 0u && (pty & BUSTER_WF_TY_PTR_MASK) == 0u) || wf_ty_is_i128(pty) || is_ld;
@@ -10161,6 +10415,7 @@ BUSTER_WF_HOT_BE_HEAD
 static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
                               uint32_t flags_nparams, uint32_t body_start, uint32_t body_end)
 {
+    const uint32_t prev_stg = wf_perf_push(eng, WF_STG_FUNC_BODY);
     const bool is_static = (flags_nparams & 1u) != 0u;
     const bool has_special_params = (flags_nparams & 2u) != 0u;
     const uint32_t nparams = flags_nparams >> 2;
@@ -10180,6 +10435,7 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
     {
         wf_flush_mops_cold(eng);
     }
+    const uint64_t mops_before = eng->stats.total_mops + (uint64_t)eng->mop_count;
     const uint32_t fn_start_lbl = eng->label_count++;
     eng->undo_count = 0u;
     if (__builtin_expect(eng->fn_pad0 != 0u, 0))
@@ -10248,6 +10504,7 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
         eng->undo_count = nparams;
         eng->fn_next_callee = (uint8_t)nparams;
         eng->fn_next_slot = next_slot;
+        eng->fn_sret_size = 0u;
     }
     else
     {
@@ -10262,8 +10519,22 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
     eng->fn_is_main = (fn_id == eng->main_ident_id);
     eng->fn_nat = (uint8_t)nat;
     eng->fn_used_callee = (uint8_t)used_callee;
-
-    wf_lower_function_body_fast(eng, tile, body_start + 1u, body_end);
+#if BUSTER_WF_ENABLE_TRACE
+    if (__builtin_expect(eng->trace_on != 0u, 0))
+    {
+        eng->cur_fn_body_start = body_start + 1u;
+        if (eng->rec != NULL)
+        {
+            wf_rec_func_begin_cold(eng, fn_id, ret_type, body_start + 1u, body_end, nparams,
+                                   eng->param_ids_ext, eng->param_types_ext, eng->fn_is_variadic, eng->fn_sret_size != 0u);
+        }
+        wf_lower_function_body_trace_cold(eng, tile, body_start + 1u, body_end);
+    }
+    else
+#endif
+    {
+        wf_lower_function_body_fast(eng, tile, body_start + 1u, body_end);
+    }
 
     const uint32_t ep_used_callee = eng->fn_used_callee;
     const int32_t total_below_rbp = (((-eng->fn_next_slot) + 15) & ~15);
@@ -10300,8 +10571,27 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
     eng->mop_hi[emc + 2u + ep_used_callee] = fn_end_lbl;
     eng->mop_count = emc + 3u + ep_used_callee;
 
+#if BUSTER_WF_ENABLE_TRACE
+    if (__builtin_expect(eng->trace_on != 0u, 0))
+    {
+        const uint32_t nloc = eng->undo_count > nparams ? (eng->undo_count - nparams) : 0u;
+        const uint32_t mop_delta = (uint32_t)((eng->stats.total_mops + (uint64_t)eng->mop_count) - mops_before);
+        if (eng->rec != NULL)
+        {
+            wf_rec_func_end_cold(eng, nloc, (uint32_t)total_below_rbp, mop_delta);
+        }
+        if (eng->census != NULL)
+        {
+            wf_census_func_scan_cold(eng, body_start + 1u, body_end, nloc, nparams);
+        }
+    }
+#else
+    (void)mops_before;
+#endif
+
     wf_bind_pop_to(eng, 0u);
     wf_finish_func_sym_cold(eng, fn_id, ret_type, is_static, fn_start_lbl, fn_end_lbl);
+    wf_perf_pop(eng, prev_stg);
 }
 
 // Cold global variable path (tentative defs, multi-dim/unsized arrays, .rela.data, struct/designated/string/float inits, .bss, extern, multi-decl) -> out of OpCache!
@@ -10357,6 +10647,10 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
                     .bind = sbind,
                 };
             }
+            else
+            {
+                wf_fail_cold(eng, "symbol alias table capacity exceeded");
+            }
             if (eng->binds[eng->decl_alias_target_id] != 0u)
             {
                 eng->binds[cur_name] = eng->binds[eng->decl_alias_target_id];
@@ -10409,7 +10703,14 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
                 const uint32_t toff = (eng->tdata_used + 15u) & ~15u;
                 eng->data_sec = eng->tdata;
                 eng->data_cap = eng->tdata_cap;
-                if (min_sz > 0u && toff + min_sz <= eng->tdata_cap) memset(eng->tdata + toff, 0, min_sz);
+                if (toff + min_sz <= eng->tdata_cap)
+                {
+                    if (min_sz > 0u) memset(eng->tdata + toff, 0, min_sz);
+                }
+                else
+                {
+                    wf_fail_cold(eng, "tdata section capacity exceeded");
+                }
                 eng->data_used = toff + min_sz;
                 written = wf_init_global_mem_cold(eng, toff, gty, &p, count);
                 eng->data_sec = saved_ds;
@@ -10421,7 +10722,11 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
                     const uint32_t final_cnt = esz > 0u ? ((written + esz - 1u) / esz) : 0u;
                     gty = wf_make_array_type_cold(eng, elem_ty, final_cnt);
                     min_sz = wf_type_byte_size(eng, gty);
-                    if (min_sz > written && toff + min_sz <= eng->tdata_cap) memset(eng->tdata + toff + written, 0, min_sz - written);
+                    if (min_sz > written)
+                    {
+                        if (toff + min_sz <= eng->tdata_cap) memset(eng->tdata + toff + written, 0, min_sz - written);
+                        else wf_fail_cold(eng, "tdata section capacity exceeded");
+                    }
                 }
                 if (written < min_sz) written = min_sz;
                 bool all_zero = true;
@@ -10448,7 +10753,14 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
             else
             {
                 const uint32_t doff = (eng->data_used + 15u) & ~15u;
-                if (min_sz > 0u && doff + min_sz <= eng->data_cap) memset(eng->data_sec + doff, 0, min_sz);
+                if (doff + min_sz <= eng->data_cap)
+                {
+                    if (min_sz > 0u) memset(eng->data_sec + doff, 0, min_sz);
+                }
+                else
+                {
+                    wf_fail_cold(eng, "data section capacity exceeded");
+                }
                 eng->data_used = doff + min_sz;
                 written = wf_init_global_mem_cold(eng, doff, gty, &p, count);
                 if (unsized_brace)
@@ -10457,9 +10769,16 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
                     const uint32_t final_cnt = esz > 0u ? ((written + esz - 1u) / esz) : 0u;
                     gty = wf_make_array_type_cold(eng, elem_ty, final_cnt);
                     min_sz = wf_type_byte_size(eng, gty);
-                    if (min_sz > written && doff + min_sz <= eng->data_cap)
+                    if (min_sz > written)
                     {
-                        memset(eng->data_sec + doff + written, 0, min_sz - written);
+                        if (doff + min_sz <= eng->data_cap)
+                        {
+                            memset(eng->data_sec + doff + written, 0, min_sz - written);
+                        }
+                        else
+                        {
+                            wf_fail_cold(eng, "data section capacity exceeded");
+                        }
                     }
                 }
                 if (written < min_sz) written = min_sz;
@@ -10727,10 +11046,17 @@ static uint32_t wf_lower_global_decl(WfEngine* eng, uint32_t p, uint32_t count, 
                 const uint32_t final_n = arr_n != 0u ? arr_n : ne;
                 uint32_t written = ne << sl;
                 const uint32_t min_sz = final_n << sl;
-                if (written < min_sz && doff + min_sz <= eng->data_cap)
+                if (written < min_sz)
                 {
-                    memset(dst + written, 0, min_sz - written);
-                    written = min_sz;
+                    if (doff + min_sz <= eng->data_cap)
+                    {
+                        memset(dst + written, 0, min_sz - written);
+                        written = min_sz;
+                    }
+                    else
+                    {
+                        wf_fail_cold(eng, "data section capacity exceeded");
+                    }
                 }
                 eng->data_used = doff + written;
                 const uint8_t sbind = (flags & 1u) != 0u ? STB_LOCAL : (eng->decl_is_weak ? STB_WEAK : STB_GLOBAL);
@@ -10858,6 +11184,9 @@ static uint32_t wf_lower_typedef_cold(WfEngine* eng, uint32_t p, uint32_t count,
         {
             eng->binds[tid] = wf_bind_sym(WF_SYM_TYPEDEF, ty);
             eng->ident_ty_extra[tid] = tex;
+#if BUSTER_WF_ENABLE_TRACE
+            if (__builtin_expect(eng->census != NULL, 0)) eng->census->fs_typedef_decl += 1u;
+#endif
         }
         if (p < count && kinds[p] == WF_TOK_COMMA) { p += 1u; continue; }
         if (p < count && kinds[p] == WF_TOK_SEMI) break;
@@ -10880,9 +11209,7 @@ static void wf_bind_func_sig_cold(WfEngine* eng, uint32_t name_id, uint32_t ret_
     {
         // Reuse existing fn_sig slot when definition follows prototype!
         WfFnSig* const sig = &eng->fn_sigs[prev_sig];
-        sig->nparams = (uint8_t)(nparams < BUSTER_WF_MAX_PARAMS ? nparams : BUSTER_WF_MAX_PARAMS);
-        sig->is_variadic = is_variadic;
-        for (uint32_t i = 0u; i < sig->nparams; i += 1u) sig->param_types[i] = eng->param_types_ext[i];
+        wf_fn_sig_set_params_cold(eng, sig, eng->param_types_ext, nparams, is_variadic);
         needs_full = is_variadic || nparams > 6u || wf_ty_is_float(ret_type) || wf_ty_is_bool(ret_type) ||
                      wf_ty_is_i128(ret_type) || wf_ty_is_ldouble(ret_type) ||
                      ((ret_type & BUSTER_WF_TY_STRUCT) != 0u && (ret_type & BUSTER_WF_TY_PTR_MASK) == 0u);
@@ -10890,7 +11217,7 @@ static void wf_bind_func_sig_cold(WfEngine* eng, uint32_t name_id, uint32_t ret_
         {
             for (uint32_t i = 0u; i < sig->nparams; i += 1u)
             {
-                const uint32_t pt = sig->param_types[i];
+                const uint32_t pt = wf_fn_sig_param_type(eng, sig, i);
                 if (wf_ty_is_float(pt) || wf_ty_is_bool(pt) || wf_ty_is_i128(pt) || wf_ty_is_ldouble(pt) ||
                     ((pt & BUSTER_WF_TY_STRUCT) != 0u && (pt & BUSTER_WF_TY_PTR_MASK) == 0u))
                 {
@@ -11010,10 +11337,17 @@ static uint32_t wf_stream_init_continue_cold(WfEngine* eng, uint32_t p, bool is_
             gty = wf_make_array_type_cold(eng, si->elem_ty, final_cnt);
             min_sz = wf_type_byte_size(eng, gty);
         }
-        if (min_sz > written && si->data_off + min_sz <= eng->data_cap)
+        if (min_sz > written)
         {
-            memset(eng->data_sec + si->data_off + written, 0, min_sz - written);
-            written = min_sz;
+            if (si->data_off + min_sz <= eng->data_cap)
+            {
+                memset(eng->data_sec + si->data_off + written, 0, min_sz - written);
+                written = min_sz;
+            }
+            else
+            {
+                wf_fail_cold(eng, "data section capacity exceeded");
+            }
         }
         if (si->data_off + written > eng->data_used) eng->data_used = si->data_off + written;
         uint32_t sym_idx = eng->ident_sym_idx[si->cur_name];
@@ -11149,7 +11483,14 @@ static uint32_t wf_try_begin_stream_init_cold(WfEngine* eng, uint32_t count)
     const uint32_t gty = nd > 0u ? wf_make_array_type_cold(eng, elem_ty, dims[0]) : cur_ty;
     const uint32_t min_sz = wf_type_byte_size(eng, gty);
     const uint32_t doff = (eng->data_used + 15u) & ~15u;
-    if (min_sz > 0u && doff + min_sz <= eng->data_cap) memset(eng->data_sec + doff, 0, min_sz);
+    if (doff + min_sz <= eng->data_cap)
+    {
+        if (min_sz > 0u) memset(eng->data_sec + doff, 0, min_sz);
+    }
+    else
+    {
+        wf_fail_cold(eng, "data section capacity exceeded");
+    }
     if (doff + min_sz > eng->data_used) eng->data_used = doff + min_sz;
 
     WfStreamInit* const si = &eng->stream_init;
@@ -11171,9 +11512,12 @@ static uint32_t wf_try_begin_stream_init_cold(WfEngine* eng, uint32_t count)
 __attribute__((noinline))
 static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
 {
+    const uint32_t prev_stg = wf_perf_push(eng, WF_STG_FILE_SCOPE);
     if (__builtin_expect(eng->stream_init.active, 0))
     {
-        return wf_stream_init_continue_cold(eng, 0u, is_eof);
+        const uint32_t r = wf_stream_init_continue_cold(eng, 0u, is_eof);
+        wf_perf_pop(eng, prev_stg);
+        return r;
     }
 
     const WfTile* const tile = eng->tile;
@@ -11236,12 +11580,13 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
         }
         if (safe_limit == 0u)
         {
+            uint32_t sp_pos = 0u;
             if (count >= 16384u)
             {
-                const uint32_t sp_pos = wf_try_begin_stream_init_cold(eng, count);
-                if (sp_pos != 0u) return sp_pos;
+                sp_pos = wf_try_begin_stream_init_cold(eng, count);
             }
-            return 0u;
+            wf_perf_pop(eng, prev_stg);
+            return sp_pos;
         }
     }
 
@@ -11483,6 +11828,10 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                         if (nparams < 6u) { param_ids[nparams] = pid; param_types[nparams] = wf_ty_scalar(2u, false); }
                         nparams += 1u;
                     }
+                    else
+                    {
+                        wf_fail_cold(eng, "function parameter count exceeds BUSTER_WF_MAX_PARAMS");
+                    }
                     p += 2u;
                 }
                 else if (pk0 == WF_TOK_IDENT && kinds[p + 1u] == WF_TOK_STAR && kinds[p + 2u] == WF_TOK_IDENT &&
@@ -11497,6 +11846,10 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                         param_types_ext[nparams] = pty;
                         if (nparams < 6u) { param_ids[nparams] = pid; param_types[nparams] = pty; }
                         nparams += 1u;
+                    }
+                    else
+                    {
+                        wf_fail_cold(eng, "function parameter count exceeds BUSTER_WF_MAX_PARAMS");
                     }
                     p += 3u;
                 }
@@ -11610,6 +11963,10 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                             if (nparams < 6u) { param_ids[nparams] = pid; param_types[nparams] = pty; }
                             nparams += 1u;
                         }
+                        else
+                        {
+                            wf_fail_cold(eng, "function parameter count exceeds BUSTER_WF_MAX_PARAMS");
+                        }
                     }
                     else if (pk0 == WF_TOK_IDENT && (kinds[p + 1u] == WF_TOK_COMMA || kinds[p + 1u] == WF_TOK_RPAREN))
                     {
@@ -11621,6 +11978,10 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                             param_types_ext[nparams] = wf_ty_scalar(2u, false);
                             if (nparams < 6u) { param_ids[nparams] = pid; param_types[nparams] = wf_ty_scalar(2u, false); }
                             nparams += 1u;
+                        }
+                        else
+                        {
+                            wf_fail_cold(eng, "function parameter count exceeds BUSTER_WF_MAX_PARAMS");
                         }
                         p += 1u;
                     }
@@ -11703,6 +12064,9 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
 
             if (__builtin_expect(kinds[p] == WF_TOK_LBRACE, 1))
             {
+#if BUSTER_WF_ENABLE_TRACE
+                if (__builtin_expect(eng->census != NULL, 0)) eng->census->fs_fn_def += 1u;
+#endif
                 const uint32_t body_start = p;
                 const uint32_t body_end = wf_next_bit_long(tile->rbrace_b0_mask, p + 1u, count);
                 p = body_end < count ? body_end + 1u : count;
@@ -11719,6 +12083,9 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
             }
             else
             {
+#if BUSTER_WF_ENABLE_TRACE
+                if (__builtin_expect(eng->census != NULL, 0)) eng->census->fs_fn_decl += 1u;
+#endif
                 if (eng->decl_alias_target_id != 0u)
                 {
                     if (eng->sym_alias_count < BUSTER_WF_MAX_SYM_ALIASES)
@@ -11729,6 +12096,10 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                             .target_id = eng->decl_alias_target_id,
                             .bind = abind,
                         };
+                    }
+                    else
+                    {
+                        wf_fail_cold(eng, "symbol alias table capacity exceeded");
                     }
                     eng->decl_alias_target_id = 0u;
                 }
@@ -11746,6 +12117,13 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
             continue;
         }
 
+#if BUSTER_WF_ENABLE_TRACE
+        if (__builtin_expect(eng->census != NULL, 0))
+        {
+            if ((decl_flags & 2u) != 0u) eng->census->fs_var_decl += 1u;
+            else eng->census->fs_var_def += 1u;
+        }
+#endif
         if (__builtin_expect(base_ty != spec_ty, 0))
         {
             p = wf_lower_global_decl_slow(eng, p, count, name_id, base_ty, spec_ty, decl_flags);
@@ -11761,6 +12139,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
         wf_flush_and_patch_tile(eng);
     }
 
+    wf_perf_pop(eng, prev_stg);
     return p;
 }
 
@@ -11774,23 +12153,30 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
     for (uint32_t ai = 0u; ai < eng->sym_alias_count; ai += 1u)
     {
         const uint32_t tid = eng->sym_aliases[ai].target_id;
-        if (tid != 0u && eng->ident_sym_idx[tid] == 0u && eng->sym_count < BUSTER_WF_MAX_SYMS)
+        if (tid != 0u && eng->ident_sym_idx[tid] == 0u)
         {
             for (uint32_t di = 0u; di < eng->inl_def_count; di += 1u)
             {
                 if (defs[di].name_id == tid)
                 {
-                    const uint32_t sym_idx = eng->sym_count++;
-                    eng->syms[sym_idx] = (WfObjSym){
-                        .name_off = eng->ident_asm_off[tid] != 0u ? eng->ident_asm_off[tid] : eng->ident_str_off[tid],
-                        .value = 0u,
-                        .size = 0u,
-                        .shndx = 0u,
-                        .bind = STB_LOCAL,
-                        .type = STT_FUNC,
-                    };
-                    eng->local_sym_count += 1u;
-                    eng->ident_sym_idx[tid] = sym_idx;
+                    if (eng->sym_count < BUSTER_WF_MAX_SYMS)
+                    {
+                        const uint32_t sym_idx = eng->sym_count++;
+                        eng->syms[sym_idx] = (WfObjSym){
+                            .name_off = eng->ident_asm_off[tid] != 0u ? eng->ident_asm_off[tid] : eng->ident_str_off[tid],
+                            .value = 0u,
+                            .size = 0u,
+                            .shndx = 0u,
+                            .bind = STB_LOCAL,
+                            .type = STT_FUNC,
+                        };
+                        eng->local_sym_count += 1u;
+                        eng->ident_sym_idx[tid] = sym_idx;
+                    }
+                    else
+                    {
+                        wf_fail_cold(eng, "symbol table capacity exceeded");
+                    }
                     break;
                 }
             }
@@ -11811,7 +12197,11 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
             if (sid == 0u || eng->syms[sid].shndx != 0u) continue;
             d->emitted = true;
             progress = true;
-            if (d->tok_count > BUSTER_WF_TILE_MAX - 64u) continue;
+            if (d->tok_count > BUSTER_WF_TILE_MAX - 64u)
+            {
+                wf_fail_cold(eng, "deferred inline function exceeds tile capacity");
+                break;
+            }
             memcpy(tile->kind, eng->inl_kind + d->tok_off, d->tok_count);
             memcpy(tile->tok_len, eng->inl_len + d->tok_off, d->tok_count);
             memcpy(tile->data, eng->inl_data + d->tok_off, (size_t)d->tok_count * sizeof(uint32_t));

@@ -514,7 +514,12 @@ static uint64_t wf_intern_l2(WfEngine* restrict eng, const uint8_t* restrict p, 
         }
     }
 
-    if (found_id != 0u && mode != 0u)
+    if (__builtin_expect(found_id == 0u, 0))
+    {
+        wf_fail_cold(eng, "ident table exhausted");
+        return 0u;
+    }
+    if (mode != 0u)
     {
         uint8_t k = WF_TOK_IDENT;
         const uint32_t d = wf_bake_ident(eng, found_id, &k);
@@ -688,7 +693,11 @@ static void wf_register_define(WfEngine* eng, const uint8_t* name, uint32_t name
         uint32_t mid = eng->macro_of_ident[id];
         if (mid == 0u)
         {
-            if (eng->macro_count + 1u >= BUSTER_WF_MAX_MACROS) return;
+            if (__builtin_expect(eng->macro_count + 1u >= BUSTER_WF_MAX_MACROS, 0))
+            {
+                wf_fail_cold(eng, "macro table capacity exceeded");
+                return;
+            }
             mid = eng->macro_count + 1u;
             eng->macro_count = mid;
             eng->macro_of_ident[id] = mid;
@@ -764,7 +773,11 @@ static void wf_register_define_empty(WfEngine* eng, const uint8_t* name, uint32_
         uint32_t mid = eng->macro_of_ident[id];
         if (mid == 0u)
         {
-            if (eng->macro_count + 1u >= BUSTER_WF_MAX_MACROS) return;
+            if (__builtin_expect(eng->macro_count + 1u >= BUSTER_WF_MAX_MACROS, 0))
+            {
+                wf_fail_cold(eng, "macro table capacity exceeded");
+                return;
+            }
             mid = eng->macro_count + 1u;
             eng->macro_count = mid;
             eng->macro_of_ident[id] = mid;
@@ -913,6 +926,38 @@ static void wf_seed_keywords(WfEngine* eng)
             eng->binds[iid] = wf_bind_sym(WF_SYM_TYPEDEF, wf_ty_i128(i128_defs[i].is_uns));
         }
     }
+}
+
+BUSTER_WF_PRESERVE_COLD
+static void wf_tile_record_dyn_line_cold(WfEngine* eng, uint32_t full_idx, uint32_t src_off)
+{
+    WfTile* const tile = eng->tile;
+    if (tile->dyn_line_count >= BUSTER_WF_MAX_DYN_LINE)
+    {
+        wf_fail_cold(eng, "tile dyn_line capacity exceeded");
+        return;
+    }
+    uint32_t ins = tile->dyn_line_count++;
+    while (ins > 0u && tile->dyn_line_idx[ins - 1u] > full_idx)
+    {
+        tile->dyn_line_idx[ins] = tile->dyn_line_idx[ins - 1u];
+        tile->dyn_line_off[ins] = tile->dyn_line_off[ins - 1u];
+        ins -= 1u;
+    }
+    tile->dyn_line_idx[ins] = full_idx;
+    tile->dyn_line_off[ins] = src_off;
+}
+
+static inline bool wf_id_needs_dyn_line(const WfEngine* eng, uint32_t d, uint8_t kd)
+{
+    if (__builtin_expect(kd != WF_TOK_MACRO_IDENT, 1)) return false;
+    if (__builtin_expect(eng->line_ident_id != 0u && d == eng->line_ident_id, 0)) return true;
+    if (__builtin_expect(eng->pp_has_line_macros, 0))
+    {
+        const uint32_t mid = d < BUSTER_WF_MAX_IDENTS ? eng->macro_of_ident[d] : 0u;
+        if (mid != 0u && (eng->macros[mid].flags & BUSTER_WF_MAC_HAS_LINE) != 0u) return true;
+    }
+    return false;
 }
 
 // Pure branchless 4-wide BZHI Tier-0 SoA direct-mapped <=8B batch probe (ZERO coin-flip branch mispredictions, 4x MLP!).
@@ -1140,21 +1185,9 @@ static void wf_intern_resolve_t0_misses(WfEngine* eng, uint32_t seg_base, uint32
         const uint8_t kd = (uint8_t)(dk >> 32);
         datas[idx] = d;
         kinds[idx] = kd;
-        if (__builtin_expect(eng->line_ident_id != 0u && d == eng->line_ident_id && kd == WF_TOK_MACRO_IDENT, 0))
+        if (__builtin_expect(wf_id_needs_dyn_line(eng, d, kd), 0))
         {
-            if (tile->dyn_line_count < 512u)
-            {
-                const uint32_t full_idx = seg_base + idx;
-                uint32_t ins = tile->dyn_line_count++;
-                while (ins > 0u && tile->dyn_line_idx[ins - 1u] > full_idx)
-                {
-                    tile->dyn_line_idx[ins] = tile->dyn_line_idx[ins - 1u];
-                    tile->dyn_line_off[ins] = tile->dyn_line_off[ins - 1u];
-                    ins -= 1u;
-                }
-                tile->dyn_line_idx[ins] = full_idx;
-                tile->dyn_line_off[ins] = m_off[q];
-            }
+            wf_tile_record_dyn_line_cold(eng, seg_base + idx, m_off[q]);
         }
         else
         {
@@ -1336,11 +1369,20 @@ static void wf_intern_batch_t1(WfEngine* eng, uint32_t seg_base, const uint16_t*
             const uint32_t l = lens[idx];
             const uint8_t* const p = src + m_off[jq];
             const uint64_t dk = wf_intern_l2(eng, p, l, l2_hash[q], 1u);
-            datas[idx] = (uint32_t)dk;
-            kinds[idx] = (uint8_t)(dk >> 32);
-            const uint64_t dk_g = dk | gen_hi;
-            _mm256_store_si256((__m256i*)(t1 + m_s1[jq]),
-                               _mm256_insert_epi64(_mm256_load_si256(m_key + jq), (long long)dk_g, 3));
+            const uint32_t d = (uint32_t)dk;
+            const uint8_t kd = (uint8_t)(dk >> 32);
+            datas[idx] = d;
+            kinds[idx] = kd;
+            if (__builtin_expect(wf_id_needs_dyn_line(eng, d, kd), 0))
+            {
+                wf_tile_record_dyn_line_cold(eng, seg_base + idx, m_off[jq]);
+            }
+            else
+            {
+                const uint64_t dk_g = dk | gen_hi;
+                _mm256_store_si256((__m256i*)(t1 + m_s1[jq]),
+                                   _mm256_insert_epi64(_mm256_load_si256(m_key + jq), (long long)dk_g, 3));
+            }
         }
     }
 }
@@ -1424,9 +1466,15 @@ static void wf_intern_batch_t1l(WfEngine* eng, uint32_t seg_base, const uint16_t
             const uint32_t l = lens[idx];
             const uint32_t h = m_hash[jq];
             const uint64_t dk = wf_intern_l2(eng, src + m_off[jq], l, h, 1u);
-            datas[idx] = (uint32_t)dk;
-            kinds[idx] = (uint8_t)(dk >> 32);
-            if (__builtin_expect(l <= 56u, 1))
+            const uint32_t d = (uint32_t)dk;
+            const uint8_t kd = (uint8_t)(dk >> 32);
+            datas[idx] = d;
+            kinds[idx] = kd;
+            if (__builtin_expect(wf_id_needs_dyn_line(eng, d, kd), 0))
+            {
+                wf_tile_record_dyn_line_cold(eng, seg_base + idx, m_off[jq]);
+            }
+            else if (__builtin_expect(l <= 56u, 1))
             {
                 const __m512i vk = _mm512_load_si512((const void*)(m_key512 + jq));
                 const __m512i entry = _mm512_mask_blend_epi64((__mmask8)0x80, vk, _mm512_set1_epi64((long long)(dk | gen_hi)));
@@ -1814,7 +1862,7 @@ static bool wf_fixup_float_at_cold(WfEngine* eng, WfTile* tile, uint32_t i)
     {
         memcpy(&bits, &dv, 8u);
     }
-    if (eng->f64_count < BUSTER_WF_MAX_F64_POOL)
+    if (__builtin_expect(eng->f64_count < BUSTER_WF_MAX_F64_POOL, 1))
     {
         const uint32_t fid = eng->f64_count++;
         eng->f64_pool[fid] = bits;
@@ -1828,6 +1876,7 @@ static bool wf_fixup_float_at_cold(WfEngine* eng, WfTile* tile, uint32_t i)
         tile->saw_float = true;
         return true;
     }
+    wf_fail_cold(eng, "floating-point literal pool exhausted");
     return false;
 }
 

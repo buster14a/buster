@@ -115,7 +115,7 @@
 #define BUSTER_WF_MAX_LOCALS 512u
 #define BUSTER_WF_MAX_UNDO 2048u
 #define BUSTER_WF_MAX_CONTROL 512u
-#define BUSTER_WF_MAX_PARAMS 32u
+#define BUSTER_WF_MAX_PARAMS 64u
 
 // Dense 1-byte token kinds arranged for single-VPSHUFB classification and precedence lookup.
 enum WfTokKind
@@ -947,12 +947,14 @@ enum WfMacroKind
 #define BUSTER_WF_MAC_HAS_INT 0x08u
 #define BUSTER_WF_MAC_USES_PARAMS 0x10u
 #define BUSTER_WF_MAC_ALWAYS_PLAIN 0x20u
+#define BUSTER_WF_MAC_HAS_LINE 0x40u
 
 #define BUSTER_WF_PP_SPACE 0x01u
 #define BUSTER_WF_PP_NO_EXPAND 0x02u
 #define BUSTER_WF_PP_PARAM_STR 0x04u
 #define BUSTER_WF_PP_PARAM_RAW 0x08u
 
+#define BUSTER_WF_MAX_DYN_LINE 1024u
 #define BUSTER_WF_MAX_INC_DEPTH 64u
 #define BUSTER_WF_MAX_HDR_CACHE 1024u
 #define BUSTER_WF_MAX_VFS_HDRS 8192u
@@ -1116,8 +1118,8 @@ struct WfTile
     uint8_t intern_l2_j[BUSTER_WF_T1_BATCH + 4u] __attribute__((aligned(64)));
     bool has_amp;
     uint32_t dyn_line_count;
-    uint32_t dyn_line_idx[512];
-    uint32_t dyn_line_off[512];
+    uint32_t dyn_line_idx[BUSTER_WF_MAX_DYN_LINE];
+    uint32_t dyn_line_off[BUSTER_WF_MAX_DYN_LINE];
 };
 
 typedef struct WfTimings WfTimings;
@@ -1219,10 +1221,12 @@ struct WfArrayInfo
 };
 
 #define BUSTER_WF_MAX_FN_SIGS 16384u
+#define BUSTER_WF_SIG_INLINE_PARAMS 32u
 typedef struct WfFnSig WfFnSig;
 struct WfFnSig
 {
-    uint32_t param_types[BUSTER_WF_MAX_PARAMS];
+    uint32_t param_types[BUSTER_WF_SIG_INLINE_PARAMS];
+    uint16_t ext_off;
     uint8_t nparams;
     bool is_variadic;
 };
@@ -1424,6 +1428,7 @@ struct WfEngine
     uint8_t carry_brace;
     uint8_t carry_paren;
     bool failed;
+    uint8_t trace_on;
     const char* fail_reason;
     WfTimings stats;
 
@@ -1552,9 +1557,18 @@ struct WfEngine
     const struct WfHdrVariant* hdr_replay_var;
     const char* hdr_cache_dir;
     uint32_t warm_reset_count;
+    uint32_t tile_target;
+    uint32_t cur_fn_body_start;
+    struct WfCensus* census;
+    struct WfRecorder* rec;
+    struct WfPerfStages* perf_stages;
+    uint32_t* fn_sig_ext_types;
+    uint32_t fn_sig_ext_used;
+    uint32_t fn_sig_ext_cap;
     bool hdr_rec_active;
     bool batch_mode;
     bool hdr_cache_enabled;
+    bool pp_has_line_macros;
 };
 
 #define BUSTER_WF_PSNAP_MAX_IDENTS 1024u
@@ -1839,5 +1853,554 @@ struct WfDeferredInline
     bool is_variadic;
     bool emitted;
 };
+
+BUSTER_WF_PRESERVE_COLD
+static void wf_fail_cold(WfEngine* eng, const char* reason)
+{
+    if (!eng->failed)
+    {
+        eng->failed = true;
+        eng->fail_reason = reason;
+    }
+}
+
+static inline uint32_t wf_fn_sig_param_type(const WfEngine* eng, const WfFnSig* sig, uint32_t idx)
+{
+    if (__builtin_expect(idx < BUSTER_WF_SIG_INLINE_PARAMS, 1))
+    {
+        return sig->param_types[idx];
+    }
+    const uint32_t eidx = (uint32_t)sig->ext_off + (idx - BUSTER_WF_SIG_INLINE_PARAMS);
+    return (eng->fn_sig_ext_types != NULL && eidx < eng->fn_sig_ext_used) ? eng->fn_sig_ext_types[eidx] : 2u;
+}
+
+BUSTER_WF_PRESERVE_COLD
+static void wf_fn_sig_set_params_cold(WfEngine* eng, WfFnSig* sig, const uint32_t* param_types, uint32_t nparams, bool is_variadic)
+{
+    if (__builtin_expect(nparams > BUSTER_WF_MAX_PARAMS, 0))
+    {
+        wf_fail_cold(eng, "function parameter count exceeds BUSTER_WF_MAX_PARAMS");
+        nparams = BUSTER_WF_MAX_PARAMS;
+    }
+    sig->nparams = (uint8_t)nparams;
+    sig->is_variadic = is_variadic;
+    sig->ext_off = 0u;
+    const uint32_t n_in = nparams < BUSTER_WF_SIG_INLINE_PARAMS ? nparams : BUSTER_WF_SIG_INLINE_PARAMS;
+    for (uint32_t i = 0u; i < n_in; i += 1u) sig->param_types[i] = param_types[i];
+    if (__builtin_expect(nparams > BUSTER_WF_SIG_INLINE_PARAMS, 0))
+    {
+        const uint32_t extra = nparams - BUSTER_WF_SIG_INLINE_PARAMS;
+        if (eng->fn_sig_ext_used + extra > eng->fn_sig_ext_cap)
+        {
+            uint32_t ncap = eng->fn_sig_ext_cap != 0u ? eng->fn_sig_ext_cap * 2u : 256u;
+            while (ncap < eng->fn_sig_ext_used + extra) ncap *= 2u;
+            uint32_t* const np = (uint32_t*)realloc(eng->fn_sig_ext_types, (size_t)ncap * sizeof(uint32_t));
+            if (np == NULL)
+            {
+                wf_fail_cold(eng, "function signature overflow allocation failed");
+                return;
+            }
+            eng->fn_sig_ext_types = np;
+            eng->fn_sig_ext_cap = ncap;
+        }
+        sig->ext_off = (uint16_t)eng->fn_sig_ext_used;
+        memcpy(eng->fn_sig_ext_types + eng->fn_sig_ext_used, param_types + BUSTER_WF_SIG_INLINE_PARAMS, (size_t)extra * sizeof(uint32_t));
+        eng->fn_sig_ext_used += extra;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// M0 Instrumentation: Per-Stage Non-Multiplexed Perf, Census, and .wfr Recorder
+// ---------------------------------------------------------------------------
+
+typedef enum WfStageId
+{
+    WF_STG_READ = 0,
+    WF_STG_LEX = 1,
+    WF_STG_INTERN = 2,
+    WF_STG_PP = 3,
+    WF_STG_STRUCT = 4,
+    WF_STG_FILE_SCOPE = 5,
+    WF_STG_FUNC_BODY = 6,
+    WF_STG_ENCODE = 7,
+    WF_STG_ELF_WRITE = 8,
+    WF_STG_COUNT = 9,
+} WfStageId;
+
+#define BUSTER_WF_PERF_MAX_EVENTS 4u
+
+typedef struct WfPerfStages WfPerfStages;
+struct WfPerfStages
+{
+    int fds[BUSTER_WF_PERF_MAX_EVENTS];
+    uint32_t num_events;
+    uint32_t cur_stage;
+    bool active;
+    uint64_t prev_val[BUSTER_WF_PERF_MAX_EVENTS];
+    uint64_t prev_enabled;
+    uint64_t prev_running;
+    uint64_t stage_val[WF_STG_COUNT][BUSTER_WF_PERF_MAX_EVENTS];
+    uint64_t stage_enabled[WF_STG_COUNT];
+    uint64_t stage_running[WF_STG_COUNT];
+    uint64_t transitions;
+};
+
+typedef enum WfCensusStmtKind
+{
+    WF_CSTMT_EXPR = 0,
+    WF_CSTMT_DECL = 1,
+    WF_CSTMT_IF = 2,
+    WF_CSTMT_ELSE = 3,
+    WF_CSTMT_WHILE = 4,
+    WF_CSTMT_FOR = 5,
+    WF_CSTMT_DO = 6,
+    WF_CSTMT_SWITCH = 7,
+    WF_CSTMT_CASE = 8,
+    WF_CSTMT_RETURN = 9,
+    WF_CSTMT_BREAK = 10,
+    WF_CSTMT_CONTINUE = 11,
+    WF_CSTMT_GOTO = 12,
+    WF_CSTMT_LABEL = 13,
+    WF_CSTMT_BLOCK = 14,
+    WF_CSTMT_EMPTY = 15,
+    WF_CSTMT_ASM = 16,
+    WF_CSTMT_OTHER = 17,
+    WF_CSTMT_COUNT = 18,
+} WfCensusStmtKind;
+
+typedef enum WfCensusForm
+{
+    WF_CFORM_IMM = 0,
+    WF_CFORM_HOME = 1,
+    WF_CFORM_FRAME = 2,
+    WF_CFORM_GLOBAL = 3,
+    WF_CFORM_MEM = 4,
+    WF_CFORM_TEMP = 5,
+    WF_CFORM_NONE = 6,
+    WF_CFORM_COLD = 7,
+    WF_CFORM_COUNT = 8,
+} WfCensusForm;
+
+typedef enum WfCensusTyCls
+{
+    WF_CTY_I8 = 0,
+    WF_CTY_U8 = 1,
+    WF_CTY_I16 = 2,
+    WF_CTY_U16 = 3,
+    WF_CTY_I32 = 4,
+    WF_CTY_U32 = 5,
+    WF_CTY_I64 = 6,
+    WF_CTY_U64 = 7,
+    WF_CTY_PTR = 8,
+    WF_CTY_F32 = 9,
+    WF_CTY_F64 = 10,
+    WF_CTY_STRUCT = 11,
+    WF_CTY_I128 = 12,
+    WF_CTY_LDOUBLE = 13,
+    WF_CTY_VEC = 14,
+    WF_CTY_VOID_OTHER = 15,
+    WF_CTY_COUNT = 16,
+} WfCensusTyCls;
+
+typedef enum WfCensusMacPlan
+{
+    WF_CMAC_EMPTY = 0,
+    WF_CMAC_SINGLE = 1,
+    WF_CMAC_OBJ_PLAIN = 2,
+    WF_CMAC_OBJ_FLAT = 3,
+    WF_CMAC_FUNC_EMPTY = 4,
+    WF_CMAC_FUNC_WRAP_EMPTY = 5,
+    WF_CMAC_FUNC_1P_BURST = 6,
+    WF_CMAC_FUNC_D1B = 7,
+    WF_CMAC_FUNC_D2_PLAIN = 8,
+    WF_CMAC_FUNC_D2_FLAT7 = 9,
+    WF_CMAC_FUNC_D2_FLAT8 = 10,
+    WF_CMAC_FUNC_D2_PASTE9 = 11,
+    WF_CMAC_DYNAMIC = 12,
+    WF_CMAC_SLOW_PROSSER = 13,
+    WF_CMAC_HDR_REPLAY = 14,
+    WF_CMAC_COUNT = 15,
+} WfCensusMacPlan;
+
+typedef enum WfCensusDirKind
+{
+    WF_CDIR_INCLUDE = 0,
+    WF_CDIR_INCLUDE_NEXT = 1,
+    WF_CDIR_DEFINE = 2,
+    WF_CDIR_UNDEF = 3,
+    WF_CDIR_IF = 4,
+    WF_CDIR_IFDEF = 5,
+    WF_CDIR_IFNDEF = 6,
+    WF_CDIR_ELIF = 7,
+    WF_CDIR_ELSE = 8,
+    WF_CDIR_ENDIF = 9,
+    WF_CDIR_PRAGMA = 10,
+    WF_CDIR_OTHER = 11,
+    WF_CDIR_COUNT = 12,
+} WfCensusDirKind;
+
+typedef enum WfRecEvKind
+{
+    WF_REV_LEAF = 0,
+    WF_REV_BINOP = 1,
+    WF_REV_UNARY = 2,
+    WF_REV_ASSIGN = 3,
+    WF_REV_CALL = 4,
+    WF_REV_MEMBER = 5,
+    WF_REV_INDEX = 6,
+    WF_REV_CAST = 7,
+    WF_REV_SC_AND = 8,
+    WF_REV_SC_OR = 9,
+    WF_REV_TERNARY = 10,
+    WF_REV_IF = 11,
+    WF_REV_ELSE = 12,
+    WF_REV_WHILE = 13,
+    WF_REV_FOR = 14,
+    WF_REV_FOR_STEP = 15,
+    WF_REV_DO = 16,
+    WF_REV_SWITCH = 17,
+    WF_REV_CASE = 18,
+    WF_REV_RETURN = 19,
+    WF_REV_BREAK = 20,
+    WF_REV_CONTINUE = 21,
+    WF_REV_GOTO = 22,
+    WF_REV_LABEL = 23,
+    WF_REV_DECL = 24,
+    WF_REV_BLOCK_END = 25,
+    WF_REV_COLD = 26,
+    WF_REV_COUNT = 27,
+} WfRecEvKind;
+
+typedef struct WfCensus WfCensus;
+struct WfCensus
+{
+    uint64_t units;
+    uint64_t src_bytes;
+    uint64_t toks_expanded;
+    uint64_t toks_file_scope;
+    uint64_t toks_func_body;
+    uint64_t funcs_total;
+    uint64_t fn_len_hist[8]; // <=32, <=64, <=128, <=256, <=512, <=1024, <=4096, >4096
+
+    uint64_t stmt_by_kind[WF_CSTMT_COUNT];
+    uint64_t stmt_len_hist[8]; // 1..4, 5..8, 9..16, 17..32, 33..64, 65..128, 129..256, 257+
+    uint64_t stmt_le64_count;
+    uint64_t stmt_le64_toks;
+    uint64_t stmt_all_toks;
+
+    uint64_t rec_total;
+    uint64_t rec_cold;
+    uint64_t rec_by_ev[WF_REV_COUNT];
+    uint64_t rec_by_tok_op[160];
+    uint64_t rec_by_forms[WF_CFORM_COUNT][WF_CFORM_COUNT];
+    uint64_t rec_by_ty[WF_CTY_COUNT];
+
+    uint64_t call_by_arity[8]; // 0, 1, 2, 3, 4, 5, 6, 7+
+    uint64_t call_direct;
+    uint64_t call_indirect;
+    uint64_t call_sret;
+    uint64_t call_arg_forms[WF_CFORM_COUNT];
+
+    uint64_t memb_dot;
+    uint64_t memb_arrow;
+    uint64_t memb_bf_load;
+    uint64_t memb_bf_store;
+    uint64_t memb_off_zero;
+    uint64_t memb_off_disp8;
+    uint64_t memb_off_disp32;
+
+    uint64_t mac_stops[WF_CMAC_COUNT];
+    uint64_t mac_toks_out;
+
+    uint64_t dir_lines[WF_CDIR_COUNT];
+    uint64_t skip_group_bytes;
+    uint64_t skip_group_lines;
+
+    uint64_t fs_fn_decl;
+    uint64_t fs_fn_def;
+    uint64_t fs_fn_used;
+    uint64_t fs_var_decl;
+    uint64_t fs_var_def;
+    uint64_t fs_var_used;
+    uint64_t fs_struct_decl;
+    uint64_t fs_struct_def;
+    uint64_t fs_struct_used;
+    uint64_t fs_typedef_decl;
+    uint64_t fs_typedef_used;
+    uint64_t fs_enum_const;
+
+    uint64_t fn_locals_hist[8]; // 0, 1..5, 6..10, 11..20, 21..50, 51..100, 101..256, 257+
+    uint64_t locals_total;
+    uint64_t locals_shadow;
+    uint64_t locals_home;
+    uint64_t locals_frame;
+    uint64_t params_total;
+
+    uint64_t idiom_stmt_expr;
+    uint64_t idiom_comp_lit;
+    uint64_t idiom_switch;
+    uint64_t idiom_case_range;
+    uint64_t idiom_goto;
+    uint64_t idiom_computed_goto;
+    uint64_t idiom_inline_asm;
+    uint64_t idiom_va_arg;
+    uint64_t idiom_i128;
+    uint64_t idiom_ldouble;
+    uint64_t idiom_vec;
+    uint64_t idiom_static_local;
+    uint64_t idiom_local_type;
+    uint64_t idiom_atomic;
+    uint64_t idiom_bf_assign;
+};
+
+#define BUSTER_WF_REC_MAGIC UINT32_C(0x31524657) // "WFR1"
+
+typedef struct WfRecFileHeader WfRecFileHeader;
+struct WfRecFileHeader
+{
+    uint32_t magic;
+    uint32_t version;
+    uint32_t n_units;
+    uint32_t n_funcs;
+    uint32_t n_syms;
+    uint32_t n_structs;
+    uint32_t n_fields;
+    uint32_t n_toks;
+    uint32_t n_events;
+    uint32_t n_i64s;
+    uint32_t n_f64s;
+    uint32_t n_idents;
+};
+
+typedef struct WfRecSym WfRecSym;
+struct WfRecSym
+{
+    uint32_t unit_id;
+    uint32_t ident_id;
+    uint32_t ty;
+    uint32_t aux; // sym_idx or struct_id or fn_sig_idx
+    int64_t val;  // enum value or const_val
+    uint8_t kind; // WfBindKind
+    uint8_t flags;
+    uint16_t pad;
+};
+
+typedef struct WfRecStruct WfRecStruct;
+struct WfRecStruct
+{
+    uint32_t unit_id;
+    uint32_t sid;
+    uint32_t size;
+    uint32_t align;
+    uint32_t first_field;
+    uint32_t field_count;
+    uint8_t is_union;
+    uint8_t is_vector;
+    uint16_t pad;
+};
+
+typedef struct WfRecField WfRecField;
+struct WfRecField
+{
+    uint32_t ident_id;
+    uint32_t byte_off;
+    uint32_t ty;
+    uint8_t bf_pos;
+    uint8_t bf_width;
+    uint16_t pad;
+};
+
+typedef struct WfRecFunc WfRecFunc;
+struct WfRecFunc
+{
+    uint32_t unit_id;
+    uint32_t fn_id;
+    uint32_t ret_ty;
+    uint32_t tok_start;
+    uint32_t tok_count;
+    uint32_t ev_start;
+    uint32_t ev_count;
+    uint32_t mop_count;
+    uint32_t frame_size;
+    uint32_t i64_base;
+    uint32_t f64_base;
+    uint16_t nparams;
+    uint16_t nlocals;
+    uint32_t flags; // bit0=variadic, bit1=sret, bit2=has_cold
+    uint32_t param_ids[BUSTER_WF_MAX_PARAMS];
+    uint32_t param_tys[BUSTER_WF_MAX_PARAMS];
+};
+
+typedef struct WfRecTok WfRecTok;
+struct WfRecTok
+{
+    uint8_t kind;
+    uint8_t tok_len;
+    uint8_t bdepth;
+    uint8_t pdepth;
+    uint32_t data;
+};
+_Static_assert(sizeof(WfRecTok) == 8u, "WfRecTok must be 8 bytes");
+
+typedef struct WfRecEvent WfRecEvent;
+struct WfRecEvent
+{
+    uint8_t ev_kind;    // WfRecEvKind
+    uint8_t op_tok;     // WF_TOK_* operator
+    uint8_t res_ty_cls; // WfCensusTyCls
+    uint8_t lhs_form;   // WfCensusForm
+    uint8_t rhs_form;   // WfCensusForm
+    uint8_t lhs_ty_cls; // WfCensusTyCls
+    uint8_t rhs_ty_cls; // WfCensusTyCls
+    uint8_t flags;      // bit0=cold, bit1=call, bit2=branch, bit3=lval
+    uint32_t tok_rel;   // offset relative to function body start
+    uint32_t aux;       // arity / member_off / label_id / slot
+};
+_Static_assert(sizeof(WfRecEvent) == 16u, "WfRecEvent must be 16 bytes");
+
+typedef struct WfRecorder WfRecorder;
+struct WfRecorder
+{
+    uint32_t cur_unit;
+    uint32_t cur_func_idx;
+    bool in_func;
+    uint32_t cur_i64_base;
+    uint32_t cur_f64_base;
+    uint32_t max_ident_id;
+
+    WfRecSym* syms;
+    uint32_t sym_count;
+    uint32_t sym_cap;
+
+    WfRecStruct* structs;
+    uint32_t struct_count;
+    uint32_t struct_cap;
+
+    WfRecField* fields;
+    uint32_t field_count;
+    uint32_t field_cap;
+
+    WfRecFunc* funcs;
+    uint32_t func_count;
+    uint32_t func_cap;
+
+    WfRecTok* toks;
+    uint32_t tok_count;
+    uint32_t tok_cap;
+
+    WfRecEvent* events;
+    uint32_t ev_count;
+    uint32_t ev_cap;
+
+    int64_t* i64s;
+    uint32_t i64_count;
+    uint32_t i64_cap;
+
+    double* f64s;
+    uint32_t f64_count;
+    uint32_t f64_cap;
+};
+
+#ifndef BUSTER_WF_ENABLE_TRACE
+#define BUSTER_WF_ENABLE_TRACE 1
+#endif
+
+#if BUSTER_WF_ENABLE_TRACE
+BUSTER_WF_PRESERVE_COLD static void wf_perf_switch_cold(WfEngine* eng, uint32_t new_stage);
+BUSTER_WF_PRESERVE_COLD static void wf_rec_event_cold(
+    WfEngine* eng, uint8_t ev_kind, uint8_t op_tok, uint32_t res_ty,
+    uint64_t lhs_val, uint64_t rhs_val, uint8_t flags, uint32_t tok_pos, uint32_t aux);
+BUSTER_WF_PRESERVE_COLD static void wf_rec_func_begin_cold(
+    WfEngine* eng, uint32_t fn_id, uint32_t ret_ty, uint32_t body_start, uint32_t body_end,
+    uint32_t nparams, const uint32_t* param_ids, const uint32_t* param_tys, bool is_var, bool is_sret);
+BUSTER_WF_PRESERVE_COLD static void wf_rec_func_end_cold(WfEngine* eng, uint32_t nlocals, uint32_t frame_size, uint32_t mop_delta);
+BUSTER_WF_PRESERVE_COLD static void wf_census_func_scan_cold(
+    WfEngine* eng, uint32_t body_start, uint32_t body_end, uint32_t nlocals, uint32_t nparams);
+BUSTER_WF_PRESERVE_COLD static void wf_census_call_args_cold(
+    WfEngine* eng, const uint32_t* arg_s, const uint32_t* arg_e, uint32_t nargs);
+BUSTER_WF_PRESERVE_COLD static void wf_census_bind_local_cold(WfEngine* eng, uint64_t prev, uint64_t nb);
+#endif
+
+static inline bool wf_trace_active(const WfEngine* eng)
+{
+#if BUSTER_WF_ENABLE_TRACE
+    return __builtin_expect(eng->trace_on != 0u, 0);
+#else
+    (void)eng;
+    return false;
+#endif
+}
+
+static inline uint32_t wf_perf_push(WfEngine* eng, uint32_t new_stage)
+{
+#if BUSTER_WF_ENABLE_TRACE
+    if (__builtin_expect(eng->perf_stages != NULL, 0))
+    {
+        const uint32_t prev = eng->perf_stages->cur_stage;
+        wf_perf_switch_cold(eng, new_stage);
+        return prev;
+    }
+#else
+    (void)eng;
+    (void)new_stage;
+#endif
+    return WF_STG_COUNT;
+}
+
+static inline void wf_perf_pop(WfEngine* eng, uint32_t prev_stage)
+{
+#if BUSTER_WF_ENABLE_TRACE
+    if (__builtin_expect(eng->perf_stages != NULL, 0))
+    {
+        wf_perf_switch_cold(eng, prev_stage);
+    }
+#else
+    (void)eng;
+    (void)prev_stage;
+#endif
+}
+
+static inline void wf_census_mac_stop(WfEngine* eng, uint32_t plan_kind, uint32_t toks_out)
+{
+#if BUSTER_WF_ENABLE_TRACE
+    if (__builtin_expect(eng->census != NULL, 0))
+    {
+        eng->census->mac_stops[plan_kind] += 1u;
+        eng->census->mac_toks_out += toks_out;
+    }
+#else
+    (void)eng;
+    (void)plan_kind;
+    (void)toks_out;
+#endif
+}
+
+static inline void wf_census_dir(WfEngine* eng, uint32_t dir_kind)
+{
+#if BUSTER_WF_ENABLE_TRACE
+    if (__builtin_expect(eng->census != NULL, 0))
+    {
+        eng->census->dir_lines[dir_kind] += 1u;
+    }
+#else
+    (void)eng;
+    (void)dir_kind;
+#endif
+}
+
+static inline void wf_trace_ev(
+    WfEngine* eng, uint8_t ev_kind, uint8_t op_tok, uint32_t res_ty,
+    uint64_t lhs_val, uint64_t rhs_val, uint8_t flags, uint32_t tok_pos, uint32_t aux)
+{
+#if BUSTER_WF_ENABLE_TRACE
+    if (__builtin_expect(eng->trace_on != 0u, 0))
+    {
+        wf_rec_event_cold(eng, ev_kind, op_tok, res_ty, lhs_val, rhs_val, flags, tok_pos, aux);
+    }
+#else
+    (void)eng; (void)ev_kind; (void)op_tok; (void)res_ty;
+    (void)lhs_val; (void)rhs_val; (void)flags; (void)tok_pos; (void)aux;
+#endif
+}
 
 #endif

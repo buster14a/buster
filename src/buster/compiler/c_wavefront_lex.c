@@ -259,7 +259,7 @@ static void wf_parse_int_slow_ext(WfEngine* eng, WfTile* tile, uint32_t idx, con
         {
             memcpy(&bits, &dv, 8u);
         }
-        if (eng->f64_count < BUSTER_WF_MAX_F64_POOL)
+        if (__builtin_expect(eng->f64_count < BUSTER_WF_MAX_F64_POOL, 1))
         {
             const uint32_t fid = eng->f64_count++;
             eng->f64_pool[fid] = bits;
@@ -268,6 +268,8 @@ static void wf_parse_int_slow_ext(WfEngine* eng, WfTile* tile, uint32_t idx, con
             tile->data[idx] = fid;
             return;
         }
+        wf_fail_cold(eng, "floating-point literal pool exhausted");
+        return;
     }
 
     bool has_u = false;
@@ -310,7 +312,7 @@ static void wf_parse_int_slow_ext(WfEngine* eng, WfTile* tile, uint32_t idx, con
         ty = wf_ty_scalar(3u, false);
     }
 
-    if (eng->i64_count < BUSTER_WF_MAX_I64_POOL)
+    if (__builtin_expect(eng->i64_count < BUSTER_WF_MAX_I64_POOL, 1))
     {
         const uint32_t iid = eng->i64_count++;
         eng->i64_pool[iid] = val;
@@ -321,6 +323,7 @@ static void wf_parse_int_slow_ext(WfEngine* eng, WfTile* tile, uint32_t idx, con
     }
     else
     {
+        wf_fail_cold(eng, "64-bit integer literal pool exhausted");
         tile->data[idx] = (uint32_t)val;
     }
 }
@@ -599,6 +602,7 @@ BUSTER_WF_WARM_FE
 static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, bool allow_elif_else)
 {
     const uint8_t* const src = eng->src;
+    const uint64_t start_pos = pos;
     uint32_t nest = 0u;
     bool done = false;
     const __m512i vhash = _mm512_set1_epi8('#');
@@ -812,15 +816,19 @@ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, b
                 if (memcmp(src + ds, "else", 4u) == 0)
                 {
                     if (eng->pp_if_depth < 64u) eng->pp_if_stack[eng->pp_if_depth++] = 1u;
+                    else wf_fail_cold(eng, "preprocessor #if nesting depth exceeded");
+                    wf_census_dir(eng, WF_CDIR_ELSE);
                     pos = (__builtin_expect(q < len && src[q] == '\n', 1)) ? (q + 1u) : wf_warp_directive_line(src, q, len);
                     done = true;
                 }
                 else if (memcmp(src + ds, "elif", 4u) == 0)
                 {
+                    wf_census_dir(eng, WF_CDIR_ELIF);
                     const uint64_t el_end = wf_warp_directive_line(src, q, len);
                     if (wf_pp_eval_if_cold(eng, q, el_end) != 0)
                     {
                         if (eng->pp_if_depth < 64u) eng->pp_if_stack[eng->pp_if_depth++] = 1u;
+                        else wf_fail_cold(eng, "preprocessor #if nesting depth exceeded");
                         pos = el_end;
                         done = true;
                     }
@@ -838,7 +846,25 @@ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, b
             pos += 64u;
         }
     }
-    return pos < len ? pos : len;
+    const uint64_t out_pos = pos < len ? pos : len;
+#if BUSTER_WF_ENABLE_TRACE
+    if (__builtin_expect(eng->census != NULL, 0))
+    {
+        if (out_pos > start_pos)
+        {
+            eng->census->skip_group_bytes += out_pos - start_pos;
+            uint64_t nl = 0u;
+            for (uint64_t si = start_pos; si < out_pos; si += 1u)
+            {
+                if (src[si] == '\n') nl += 1u;
+            }
+            eng->census->skip_group_lines += nl;
+        }
+    }
+#else
+    (void)start_pos;
+#endif
+    return out_pos;
 }
 
 BUSTER_WF_WARM_FE
@@ -1231,6 +1257,31 @@ static bool wf_try_eval_if_flat(WfEngine* eng, const uint8_t* s, uint32_t n, boo
     return true;
 }
 
+#if BUSTER_WF_ENABLE_TRACE
+BUSTER_WF_PRESERVE_COLD
+static void wf_census_dir_line_cold(WfEngine* eng, const uint8_t* src, uint64_t hp, uint64_t len)
+{
+    uint64_t q = hp;
+    while (q < len && wf_ident_char_lut[src[q]] != 0u) q += 1u;
+    const uint32_t dlen = (uint32_t)(q - hp);
+    const bool will_stop = eng->tile->count > eng->lex_start_count;
+    uint32_t kind = WF_CDIR_OTHER;
+    if (dlen == 6u && memcmp(src + hp, "define", 6u) == 0) { if (will_stop) return; kind = WF_CDIR_DEFINE; }
+    else if (dlen == 5u && memcmp(src + hp, "undef", 5u) == 0) { if (will_stop) return; kind = WF_CDIR_UNDEF; }
+    else if (dlen == 7u && memcmp(src + hp, "include", 7u) == 0) { if (will_stop) return; kind = WF_CDIR_INCLUDE; }
+    else if (dlen == 12u && memcmp(src + hp, "include_next", 12u) == 0) { if (will_stop) return; kind = WF_CDIR_INCLUDE_NEXT; }
+    else if (dlen == 6u && memcmp(src + hp, "pragma", 6u) == 0) { if (will_stop) return; kind = WF_CDIR_PRAGMA; }
+    else if (dlen == 4u && memcmp(src + hp, "line", 4u) == 0) { if (will_stop) return; kind = WF_CDIR_OTHER; }
+    else if (dlen == 2u && memcmp(src + hp, "if", 2u) == 0) kind = WF_CDIR_IF;
+    else if (dlen == 5u && memcmp(src + hp, "ifdef", 5u) == 0) kind = WF_CDIR_IFDEF;
+    else if (dlen == 6u && memcmp(src + hp, "ifndef", 6u) == 0) kind = WF_CDIR_IFNDEF;
+    else if (dlen == 4u && memcmp(src + hp, "elif", 4u) == 0) kind = WF_CDIR_ELIF;
+    else if (dlen == 4u && memcmp(src + hp, "else", 4u) == 0) kind = WF_CDIR_ELSE;
+    else if (dlen == 5u && memcmp(src + hp, "endif", 5u) == 0) kind = WF_CDIR_ENDIF;
+    wf_census_dir(eng, kind);
+}
+#endif
+
 BUSTER_WF_PRESERVE_WARM_FE
 static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
 {
@@ -1242,6 +1293,12 @@ static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
         uint32_t fkind = 0u;
         uint64_t hp = pos + 1u;
         while (hp < len && (src[hp] == ' ' || src[hp] == '\t')) hp += 1u;
+#if BUSTER_WF_ENABLE_TRACE
+        if (__builtin_expect(eng->census != NULL, 0))
+        {
+            wf_census_dir_line_cold(eng, src, hp, len);
+        }
+#endif
         if (__builtin_expect(hp + 7u <= len, 1))
         {
             if (memcmp(src + hp, "endif", 5u) == 0 && !wf_ident_char_lut[src[hp + 5u]])
