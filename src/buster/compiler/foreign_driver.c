@@ -262,7 +262,10 @@ static bool foreign_driver_dynamic_list(ForeignDriver* driver, const char* path,
                         result = !resource;
                         if (result)
                         {
-                            memcpy(grown, driver->dynamic_list, (uint64_t)driver->dynamic_list_count * sizeof(String8));
+                            if (driver->dynamic_list_count != 0)
+                            {
+                                memcpy(grown, driver->dynamic_list, (uint64_t)driver->dynamic_list_count * sizeof(String8));
+                            }
                             driver->dynamic_list = grown;
                             driver->dynamic_list_capacity = capacity;
                         }
