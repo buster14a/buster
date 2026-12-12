@@ -599,6 +599,16 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   build calls: of a `float`, a `double` and a `long double`, of a NaN made
   at run time, an infinity and plain values, as a condition, as a value,
   negated, in `&&`, `||` and `?:`, and under a value waiting in a register.
+  Two are #4253's: `__builtin_clear_padding`'s bytes dumped after a fill of
+  `0xff` (holes, trailing padding, named and unnamed bit-fields, a zero-width
+  separator, unions whose members cover each other's padding, a packed
+  record, nested records, an array of 3000 through the loop and small ones
+  unrolled, an enum, a vector, a complex, a volatile
+  record and a `long double`'s tail), and `__builtin_addressof`'s (a
+  dereference, a member, an array's pointer to itself, a decayed parameter
+  array, a function and its dereference, a string literal, a compound
+  literal, a volatile and a void dereference, under `-w` for
+  the last one's warning).
   One is what `-w` turns off, with one vector type under two typedefs. The
   programs are compiled with `-w`, as the RAD Debugger's units are, and
   this one has the three warnings [the checks let pass there](#strictness-3820):
@@ -1297,6 +1307,7 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   `--tape-floor` the fewest it must write printing what the full pipeline prints; `--list` writes each file's verdict
   (`differs`, `writes` or `leaves`), so that two runs' lists say which units a change took or lost.
   The correctness inventory's row ("Compare the tape path with the full pipeline on tests/'s and c-testsuite's C
+  files") holds `tests/` at 0 and 1112 (713 until #4352's unit, which joins the tests/ tree, took 1; 567 until #3817's cleanup attribute and late builtins took 33, 600 until #4248's
   files") holds `tests/` at 0 and 947 (713 until #4352's unit, which joins the tests/ tree, took 1; 567 until #3817's cleanup attribute and late builtins took 33, 600 until #4248's
   pragmas and the fixtures merged meanwhile took 39, 639 until #4248's pack, eval_method, `__builtin_constant_p` and
   weak alias forms took 12, 651 before #4403's two said units, 653 until #4383, whose catalog's silent library
@@ -1307,6 +1318,8 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   engine took one and its fixture `tests/tape/type-constants/engine.c` one, 741 when its variable length arrays took
   13 and their fixture `tests/tape/variable-length-arrays/scopes.c` one, 783 when #4249's `typeof` and
   `__auto_type` took the rest, 36 of the units its inventory counted and its 4 `tests/tape/typeof/` fixtures among them,
+  and 950 now (932 until #4244's specifier constants took 8 constant-expression units and its fixture `tests/tape/type-constants/specifiers.c`, the type-name VLAs of #4244 took 2 and #4622's nullability fixture `tests/tape/typeof/nullability.c` 1; , #4253's `__builtin_clear_padding` and `__builtin_addressof` taking 6 (its `tests/tape/machine-builtins/clear-padding.c` and five `generic-clear-padding` checker programs; its `addressof.c` leaves by default, for its void dereference's warning), the batch merged after it at 944: #4572's inline assembly, #4567's builtins, #4583's options and #4250's `-W` options stack, whose 47 `tests/tape/wall/` and `tests/tape/extra/` units say nothing without -Wall or -Wextra) and c-testsuite's programs at 0 and 198 (197 until #4244's variable length arrays took `00207.c`): since step 1's checks
+  and 950 now (932 until #4244's specifier constants took 8 constant-expression units and its fixture `tests/tape/type-constants/specifiers.c`, the type-name VLAs of #4244 took 2 and #4622's nullability fixture `tests/tape/typeof/nullability.c` 1; with the batch merged after it: #4572's inline assembly, #4567's builtins, #4583's options and #4250's `-W` options stack, whose 47 `tests/tape/wall/` and `tests/tape/extra/` units say nothing without -Wall or -Wextra) and c-testsuite's programs at 0 and 198 (197 until #4244's variable length arrays took `00207.c`): since step 1's checks
   and 947 now, #4247's asm goto within a cleanup's scope taking 3 (`tests/checker/cleanup/0064.c`, `0065.c` and its fixture `tests/tape/inline-assembly/cleanup-goto.c`) (932 until #4244's specifier constants took 8 constant-expression units and its fixture `tests/tape/type-constants/specifiers.c`, the type-name VLAs of #4244 took 2 and #4622's nullability fixture `tests/tape/typeof/nullability.c` 1; with the batch merged after it at 932: #4572's inline assembly, #4567's builtins, #4583's options and #4250's `-W` options stack, whose 47 `tests/tape/wall/` and `tests/tape/extra/` units say nothing without -Wall or -Wextra) and c-testsuite's programs at 0 and 198 (197 until #4244's variable length arrays took `00207.c`): since step 1's checks
   and 947 now (932 until #4244's specifier constants took 8 constant-expression units and its fixture `tests/tape/type-constants/specifiers.c`, the type-name VLAs of #4244 took 2 and #4622's nullability fixture `tests/tape/typeof/nullability.c` 1; with the batch merged after it: #4572's inline assembly, #4567's builtins, #4583's options and #4250's `-W` options stack, whose 47 `tests/tape/wall/` and `tests/tape/extra/` units say nothing without -Wall or -Wextra) and c-testsuite's programs at 0 and 198 (197 until #4244's variable length arrays took `00207.c`): since step 1's checks
   (#3820) no file
@@ -1335,6 +1348,7 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   `--tape-ceiling` is the most whose text isn't their object, `--tape-floor` the fewest that hold, and
   `--leave-ceiling` the most that `-S` leaves to the full pipeline though `-c` writes them; `--list` writes each
   file's verdict (`holds`, `differs`, `-S leaves`, `leaves`). The correctness inventory's row ("Hold the tape
+  path's -S text to its -c object") holds `tests/` at 0, 1109 and 3 (932 until #4244's specifier constants; 782 until the batch after #4249, #4572's inline assembly, #4567's builtins, #4583's options and #4250's `-W` options stack, whose 47 `tests/tape/wall/` and `tests/tape/extra/` units say nothing without -Wall or -Wextra; 740 until #4249's `typeof` and `__auto_type`, 705 until #4351's attribute units, 708 after them, 710 until #4345's two, 724 until #4244's array sizes, 726 until its variable length arrays; 941 with #4622's nullability fixture, 942 with #4244's type-name VLAs, 1109 with #4253's six and the merges since taking the rest; an inline definition beside an external
   path's -S text to its -c object") holds `tests/` at 0, 944 and 3 (932 until #4244's specifier constants; 782 until the batch after #4249, #4572's inline assembly, #4567's builtins, #4583's options and #4250's `-W` options stack, whose 47 `tests/tape/wall/` and `tests/tape/extra/` units say nothing without -Wall or -Wextra; 740 until #4249's `typeof` and `__auto_type`, 705 until #4351's attribute units, 708 after them, 710 until #4345's two, 724 until #4244's array sizes, 726 until its variable length arrays; 941 with #4622's nullability fixture, 942 with #4244's type-name VLAs; 944 with #4247's asm goto within a cleanup's scope; an inline definition beside an external
   reference of its own name, `tests/driver/programs/inline-modes/direct-source.c`'s and since #4252
   `tests/tape/selfhost/elsewhere.c`'s, which took the third: two symbols of one name, which an assembler can't make,
@@ -1453,11 +1467,27 @@ catalog number. A plain compile without one runs none of it:
   doesn't make it ("unsupported"). Clang wants the level as an integer constant expression (#4252: the call's scan,
   `tape_cc_ice_scan`), so a level the path folds to 0 that isn't one, `(0, 0)`, leaves, as does a frame's address
   in a static initializer.
+- **Addressof and clear_padding** (#4253): `__builtin_addressof(e)` is `&e` as the operator takes it
+  (`tape_cc_builtin_addressof`): its operand's place, not its value, made a pointer to the operand's type as
+  written (an array's not decayed), of a dereferenced pointer, a member, a function or a void pointer's
+  dereference (which leaves where `-Wvoid-ptr-dereference` may print). A bit-field's, a register variable's, a
+  vector element's (marked on the element's value, `BUSTER_TAPE_VALUE_VECTOR_ELEMENT`) and a temporary's leave,
+  as clang's errors do; a packed member's is its packed view's address, and leaves for its warning where that
+  may print. `__builtin_clear_padding(p)` (`tape_cc_builtin_clear_padding`) zeroes the padding bits of `*p`:
+  the intervals its members' scalars, bit-fields and vectors hold are walked from the layouts
+  `c_tape_types.c` made (`tape_cc_padding_walk` over `TapeCC.members`), merged, and the complement's runs and
+  partial bytes are stored (`and` with the held bits where a byte is part held), an array's elements by their
+  element's runs, unrolled or in one loop. Its argument must be a pointer as written to a complete,
+  not-const, non-function type with no flexible or variable array in it, and the walk past its room (nesting,
+  intervals, stores) leaves: each is clang's error or the full pipeline's, which says it. An array its
+  declarator's parentheses spell (`struct S (a)[2]`) the path can't tell from a plain one, its types keeping
+  no sugar outside `-g`, and clears where clang leaves its padding: the one shape known to differ.
 
 **What a call is**: a const builtin's unused value is `-Wunused-value` ("ignoring return value of function declared
 with const attribute"), in a statement, a comma's left operand or a for's third clause. `tape_builtin_calls` marks
 the path's const builtins as pure (the quiet comparisons and the thread pointer too), the new ones and the old (`__builtin_expect`, the infinities and NaNs, the bit
-builtins, `__builtin_isnan`), as clang's catalog has them. The fences and the overflow builtins have effects. A
+builtins, `__builtin_isnan`), as clang's catalog has them. The fences, the overflow builtins and
+`__builtin_clear_padding` have effects. A
 builtin's name is bound with an unsupported type, so that `sizeof`, `typeof` or `_Generic` of one that isn't called
 (clang's error: "builtin functions must be directly called") leaves; a call's value has its own type.
 
@@ -1508,7 +1538,8 @@ statement but a return, and every other `[[...]]`.
 - `__builtin_fpclassify` of a selector that isn't an integer constant expression, which clang evaluates only where
   it's selected; `__builtin_isfpclass` of a mask that isn't one (clang's error).
 - `__builtin_verbose_trap` (its strings must be constant), `__builtin_expect_with_probability` (clang folds a const
-  global's probability), `__builtin_clzg` and `ctzg` (a bit-field's or an enum's promotion) and `__builtin_clear_padding`.
+  global's probability), `__builtin_clzg` and `ctzg` (a bit-field's or an enum's promotion),
+  and the classification of a `long double` (the x87 encodings).
 - An alignment from a const object's initializer, which the path doesn't keep (`tests/checker/align/0043.c`).
 - Cleanup, ten units of `tests/`: a goto or a label in its scope (four), a for statement's first clause (two), a
   record returned past one (two), a statement expression's variable (one), and two cleanups on one declaration (one:
@@ -3589,7 +3620,7 @@ Where the variant writes a unit, its object is the plain unit's, byte for byte: 
 at the path's window sizes and the tests' (`the -Wall variant wrote N of its M compiles (K of the L with -Wextra's
 checks), each the plain unit's object`), and sqlite3.c's and Lua's 34 files' objects are the plain ones. The correctness row ("Compare the tape path
 with the full pipeline on tests/'s and c-testsuite's C files") runs the differential again with `-Wall`: `tests/` at 0
-and 806, c-testsuite's programs at 0 and 181, musl's `src/` with its build's options at 0 and 1,190 (1,162 before #4647's variant said `endian.h`'s shift under -Wall).
+and 965, c-testsuite's programs at 0 and 181, musl's `src/` with its build's options at 0 and 1,190 (1,162 before #4647's variant said `endian.h`'s shift under -Wall).
 `tests/tape/wall/` has, for each family, a unit the variant leaves and one it writes.
 
 **Severity options.** `-Werror` and `-Wno-error`, `-Wno-error=` of a group the catalogue knows, and `-Werror=` of a
@@ -3598,6 +3629,7 @@ none: the driver lets them through to the plain unit or the -Wall variant (the g
 term is gone). `-Werror=` of a group they don't already turn on, of a family the full pipeline doesn't implement or
 beside `-w` (clang keeps such a group an error through it), and `-Wno-error=` of an unknown name (a warning of its own)
 still send the unit to the full pipeline first. A unit the reporting variant would write and print a warning for
+(#4403) is the full pipeline's under `-Werror`: tests/'s two `tape/reports/` units, of the plain `-c`'s 1112. test-tape's
 (#4403) is the full pipeline's under `-Werror`: tests/'s two `tape/reports/` units, of the plain `-c`'s 934. test-tape's
 `tape_test_warning_errors` holds each form to the unit it writes or leaves; the correctness row's `-Wall` run over
 `tests/` adds `-Werror -Wno-error=unused-variable -Werror=unused-label` and still writes the `-Wall` count.
@@ -3624,7 +3656,7 @@ The `(n) =` rule (a macro's assignment to its argument) now asks that no unary o
 `*(p) = v` reads `p` (Lua's `lua_numbertointeger`), which `-Wunused-but-set-parameter` and `-variable` need. test-tape
 runs every other window size of the -Wall variant's compiles with -Wextra's checks (`(K of the N with -Wextra's
 checks)`), each written object the plain one. The correctness row runs the differential once more with `-Wall
--Wextra`: `tests/` at 0 and 804, c-testsuite's programs at 0 and 179, musl's `src/` at 0 and 1,099 (788 and 550 before
+-Wextra`: `tests/` at 0 and 953, c-testsuite's programs at 0 and 179, musl's `src/` at 0 and 1,099 (788 and 550 before
 #4647 said an unused parameter). `tests/tape/extra/` has a unit for each family
 and ones they write.
 
