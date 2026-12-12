@@ -102,7 +102,7 @@ static void foreign_driver_usage(void)
                     "                    [--no-dynamic-linker] [--gc-sections|--no-gc-sections] [--merge-strings|--no-merge-strings]\n"
                     "                    [--merge-debug-strings|--no-merge-debug-strings]\n"
                     "                    [--dedup-unwind|--no-dedup-unwind] [--startup-applies-irelative] [--incremental]\n"
-                    "                    [-rpath PATH] [--enable-new-dtags|--disable-new-dtags] [--no-undefined|--allow-shlib-undefined] [--dynamic-list FILE]\n"
+                    "                    [-rpath PATH] [--rpath-link PATH] [--enable-new-dtags|--disable-new-dtags] [--no-undefined|--allow-shlib-undefined] [--dynamic-list FILE]\n"
                     "                    [-s|--strip-all] [-S|--strip-debug] [--scalar] [--lanes N] [--time] INPUT... [-L DIR] [-l LIB] [-u NAME]\n"
                     "Defaults: static executable, a.out, entry _start, the lanes its objects' bytes pay for (--lanes N runs N, at most\n"
                     "one per CPU); GC, string merging and unwind deduplication off.\n"
@@ -591,6 +591,7 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
             driver->command.library_versions = true;
             driver->command.output_shared = driver->kind == RUNTIME_KIND_SHARED;
             driver->command.runpath = driver->linker.runpath;
+            driver->command.rpath_link = driver->linker.rpath_link;
         }
         if (failure.error == FOREIGN_ERROR_ARGUMENTS)
         {

@@ -39,7 +39,9 @@ requirements. [Command index](README.md).
   `--allow-shlib-undefined`) turn on the needed libraries' reference and
   version check for executable kinds (#4954; the raw default stays
   unchecked, #4947), and `--dynamic-list FILE` exports its listed defined
-  names in a dynamic executable's and a static PIE's `.dynsym` (#4955).
+  names in a dynamic executable's and a static PIE's `.dynsym` (#4955);
+  `-rpath-link DIRS` is searched first for DT_NEEDED names in that check,
+  as GNU ld searches them (#4958).
   GC, literal pooling and CIE pooling are off by default; the debug
   sections' strings are merged by default (`--no-merge-debug-strings`). Its process
   leaves its inputs' mappings and its arenas to its exit, with the exit helper

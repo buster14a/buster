@@ -188,6 +188,7 @@ static bool check_driver_mixed_link(const CheckDriverCommand* command, const Che
                 .output_shared = shared,
                 // GNU ld's DT_NEEDED search looks in -rpath's directories first (#4325).
                 .runpath = libraries->linker.runpath,
+                .rpath_link = libraries->linker.rpath_link,
             },
             .output = foreign_string(command->output != NULL ? command->output : "a.out"),
             .entry = entry_name,
