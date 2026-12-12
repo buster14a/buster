@@ -170,6 +170,9 @@ static bool wf_engine_init(WfEngine* eng, uint64_t slab_bytes)
         eng->pp_param_ids = (uint32_t*)wf_slab_alloc(s, (uint64_t)eng->pp_param_cap * sizeof(uint32_t), 64u);
         eng->pp_hs_cap = 131072u;
         eng->pp_hs_pool = (uint32_t*)wf_slab_alloc(s, (uint64_t)eng->pp_hs_cap * sizeof(uint32_t), 64u);
+        eng->pp_flat_dep_cap = 65536u;
+        eng->pp_flat_deps = (uint32_t*)wf_slab_alloc(s, (uint64_t)eng->pp_flat_dep_cap * sizeof(uint32_t), 64u);
+        eng->macro_flat_dep = (uint32_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_MACROS * sizeof(uint32_t), 64u);
         eng->pp_work_cap = 524288u;
         eng->pp_work_in = (WfPpTok*)wf_slab_alloc(s, (uint64_t)eng->pp_work_cap * sizeof(WfPpTok), 64u);
         eng->pp_work_out = (WfPpTok*)wf_slab_alloc(s, (uint64_t)eng->pp_work_cap * sizeof(WfPpTok), 64u);
@@ -212,7 +215,8 @@ static bool wf_engine_init(WfEngine* eng, uint64_t slab_bytes)
              eng->f64_pool != NULL && eng->f64_is_f32 != NULL && eng->ident_ty_extra != NULL &&
              eng->macros != NULL && eng->macro_def_hash != NULL && eng->macro_of_ident != NULL &&
              eng->pp_tok_kind != NULL && eng->pp_tok_len != NULL && eng->pp_tok_flags != NULL && eng->pp_tok_data != NULL &&
-             eng->pp_param_ids != NULL && eng->pp_hs_pool != NULL && eng->pp_work_in != NULL && eng->pp_work_out != NULL &&
+             eng->pp_param_ids != NULL && eng->pp_hs_pool != NULL && eng->pp_flat_deps != NULL && eng->macro_flat_dep != NULL &&
+             eng->pp_work_in != NULL && eng->pp_work_out != NULL &&
              eng->pp_spill != NULL &&
              eng->text != NULL && eng->rodata != NULL && eng->data_sec != NULL && eng->tdata != NULL &&
              eng->syms != NULL && eng->sym_remap != NULL && eng->relocs != NULL && eng->data_relocs != NULL &&
@@ -430,7 +434,16 @@ static void wf_engine_reset_warm(WfEngine* eng)
 {
     eng->warm_reset_count += 1u;
     eng->hdr_rec_active = false;
+    eng->hdr_rec = NULL;
     eng->hdr_replay_var = NULL;
+    if (eng->hdr_pool != NULL)
+    {
+        while (eng->hdr_pool->rec_depth > 0u)
+        {
+            eng->hdr_pool->rec_depth -= 1u;
+            wf_hdr_rec_clear_tables_cold(&eng->hdr_pool->rec_stack[eng->hdr_pool->rec_depth]);
+        }
+    }
     const WfPredefSnap* const snap = eng->predef_snap;
     const bool use_snap = snap != NULL && snap->valid && snap->cfg_hash == wf_predef_cfg_hash_cold(eng);
 
@@ -678,6 +691,9 @@ static void wf_engine_reset_warm(WfEngine* eng)
         wf_seed_keywords(eng);
 #endif
     }
+    eng->pp_flat_dep_used = 0u;
+    eng->pp_dep_capture_cnt = 0u;
+    eng->pp_dep_capture_on = 0u;
 }
 
 static void wf_unmap_source(WfEngine* eng)
@@ -881,6 +897,7 @@ static void wf_prepare_unit_cold(WfEngine* eng)
     eng->pp_spill_tail = 0u;
     eng->pp_spill_defer_off = UINT32_MAX;
     eng->hdr_rec_active = false;
+    eng->hdr_rec = NULL;
     eng->hdr_replay_var = NULL;
     eng->tile->dyn_line_count = 0u;
     for (int32_t ci = (int32_t)eng->cli_include_count - 1; ci >= 0; ci -= 1)

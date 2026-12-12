@@ -1137,6 +1137,16 @@ int main(int argc, char** argv)
             {
                 if (eng.cli_include_count < 16u) eng.cli_includes[eng.cli_include_count++] = argv[++i];
             }
+            else if (strcmp(a, "--hdr-cache") == 0 && i + 1 < argc)
+            {
+                eng.hdr_cache_dir = argv[++i];
+                eng.hdr_cache_enabled = (eng.hdr_cache_dir != NULL && eng.hdr_cache_dir[0] != '\0');
+            }
+            else if (strcmp(a, "--no-hdr-cache") == 0)
+            {
+                eng.hdr_cache_dir = NULL;
+                eng.hdr_cache_enabled = false;
+            }
             else if (strncmp(a, "-std=c", 6u) == 0)
             {
                 eng.pp_strict_ansi = true;
@@ -1202,6 +1212,13 @@ int main(int argc, char** argv)
             if (!after_sep)
             {
                 if (strcmp(a, "--out-dir") == 0 && i + 1 < argc) { out_dir = argv[++i]; continue; }
+                if (strcmp(a, "--hdr-cache") == 0 && i + 1 < argc)
+                {
+                    eng.hdr_cache_dir = argv[++i];
+                    eng.hdr_cache_enabled = (eng.hdr_cache_dir != NULL && eng.hdr_cache_dir[0] != '\0');
+                    continue;
+                }
+                if (strcmp(a, "--no-hdr-cache") == 0) { eng.hdr_cache_dir = NULL; eng.hdr_cache_enabled = false; continue; }
                 if (strcmp(a, "-nostdinc") == 0) { eng.pp_nostdinc = true; continue; }
                 if (strncmp(a, "-I", 2u) == 0)
                 {
@@ -1338,6 +1355,16 @@ int main(int argc, char** argv)
         else if (strcmp(a, "-o") == 0 && i + 1 < argc)
         {
             out_path = argv[++i];
+        }
+        else if (strcmp(a, "--hdr-cache") == 0 && i + 1 < argc)
+        {
+            eng.hdr_cache_dir = argv[++i];
+            eng.hdr_cache_enabled = (eng.hdr_cache_dir != NULL && eng.hdr_cache_dir[0] != '\0');
+        }
+        else if (strcmp(a, "--no-hdr-cache") == 0)
+        {
+            eng.hdr_cache_dir = NULL;
+            eng.hdr_cache_enabled = false;
         }
         else if ((strcmp(a, "-MF") == 0 || strcmp(a, "-MT") == 0 || strcmp(a, "-MQ") == 0 ||
                   strcmp(a, "-x") == 0 || strcmp(a, "--lanes") == 0 || strcmp(a, "--lane-cpus") == 0) &&

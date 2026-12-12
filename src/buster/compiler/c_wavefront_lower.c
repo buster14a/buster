@@ -4380,6 +4380,7 @@ static WfVal wf_lower_expr_nested_run(
     uint32_t cast_sp = osp >> 8;
     osp &= 0xffu;
     uint32_t mc = eng->mop_count;
+    uint64_t sc_meta[32];
 
     if (start_after_atom)
     {
@@ -4755,7 +4756,7 @@ static WfVal wf_lower_expr_nested_run(
             else
             {
                 const uint32_t sc = op_packed & 7u;
-                const uint64_t saved = vsp > 0u ? ef->vstack[--vsp] : 0u;
+                const uint64_t saved = vsp > 0u ? sc_meta[--vsp] : 0u;
                 eng->mop_count = mc;
                 if (sc == 1u || sc == 2u)
                 {
@@ -4843,7 +4844,8 @@ static WfVal wf_lower_expr_nested_run(
                 }
                 wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_JCC_REL32, 2u, 0u, 0u, sc_kind == 1u ? WF_CC_E : WF_CC_NE, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)lbl_sc));
                 mc = eng->mop_count;
-                ef->vstack[vsp++] = (uint64_t)lbl_sc;
+                sc_meta[vsp] = (uint64_t)lbl_sc;
+                ef->vstack[vsp++] = wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), 0);
                 ef->ostack[osp++] = push_op & ~UINT32_C(0x8000);
                 continue;
             }
@@ -4874,7 +4876,8 @@ static WfVal wf_lower_expr_nested_run(
                 }
                 wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_JCC_REL32, 2u, 0u, 0u, WF_CC_E, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)lbl_false));
                 mc = eng->mop_count;
-                ef->vstack[vsp++] = ((uint64_t)lbl_end << 32) | (uint64_t)lbl_false;
+                sc_meta[vsp] = ((uint64_t)lbl_end << 32) | (uint64_t)lbl_false;
+                ef->vstack[vsp++] = wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), 0);
                 ef->ostack[osp++] = push_op & ~UINT32_C(0x8000);
                 rel_d_hi += 0x100000u;
                 continue;
@@ -4884,7 +4887,7 @@ static WfVal wf_lower_expr_nested_run(
                 if (rel_d_hi >= 0x100000u) rel_d_hi -= 0x100000u;
                 if (osp > 0u && (ef->ostack[osp - 1u] & 0x87u) == 0x83u && vsp > 0u)
                 {
-                    const uint64_t qv = ef->vstack[vsp - 1u];
+                    const uint64_t qv = sc_meta[vsp - 1u];
                     const uint32_t lbl_false = (uint32_t)qv;
                     const uint32_t lbl_end = (uint32_t)(qv >> 32);
                     const uint8_t treg = (osp == 1u && rel_d_hi == 0u) ? dst_reg : sreg[vsp - 1u];
@@ -4903,7 +4906,8 @@ static WfVal wf_lower_expr_nested_run(
                     wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_JMP_REL32, 2u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)lbl_end));
                     wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)lbl_false));
                     mc = eng->mop_count;
-                    ef->vstack[vsp - 1u] = ((uint64_t)lbl_end << 32) | ((uint64_t)(wf_val_type(vtop) & BUSTER_WF_TY_MASK) << 8) | (uint64_t)treg;
+                    sc_meta[vsp - 1u] = ((uint64_t)lbl_end << 32) | ((uint64_t)(wf_val_type(vtop) & BUSTER_WF_TY_MASK) << 8) | (uint64_t)treg;
+                    ef->vstack[vsp - 1u] = wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), 0);
                     ef->ostack[osp - 1u] = rel_d_hi | (3u << 16) | 0x84u;
                 }
                 continue;

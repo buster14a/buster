@@ -1007,6 +1007,10 @@ struct WfMacro
     uint8_t cached_pad;
 };
 
+#define BUSTER_WF_CF_FLT 1u
+#define BUSTER_WF_CF_DYN 2u
+#define BUSTER_WF_CF_PASTE 4u
+
 typedef struct WfPpTok WfPpTok;
 struct WfPpTok
 {
@@ -1473,6 +1477,13 @@ struct WfEngine
     uint32_t* pp_hs_pool;
     uint32_t pp_hs_cap;
     uint32_t pp_hs_used;
+    uint32_t* pp_flat_deps;
+    uint32_t pp_flat_dep_cap;
+    uint32_t pp_flat_dep_used;
+    uint32_t* macro_flat_dep;
+    uint32_t pp_dep_capture_mids[64];
+    uint32_t pp_dep_capture_cnt;
+    uint8_t pp_dep_capture_on;
     WfPpTok* pp_work_in;
     WfPpTok* pp_work_out;
     uint32_t pp_work_cap;
@@ -1537,10 +1548,13 @@ struct WfEngine
     uint64_t* macro_def_hash;
     struct WfPredefSnap* predef_snap;
     struct WfHdrReplayPool* hdr_pool;
+    struct WfHdrRecorder* hdr_rec;
     const struct WfHdrVariant* hdr_replay_var;
+    const char* hdr_cache_dir;
     uint32_t warm_reset_count;
     bool hdr_rec_active;
     bool batch_mode;
+    bool hdr_cache_enabled;
 };
 
 #define BUSTER_WF_PSNAP_MAX_IDENTS 1024u
@@ -1722,8 +1736,11 @@ struct WfHdrInoSlot
     uint64_t ino;
     uint16_t head_var; // 0 = empty, else (index + 1)
     uint16_t var_count;
-    uint32_t pad;
+    uint8_t disk_loaded;
+    uint8_t pad[3];
 };
+
+#define BUSTER_WF_HR_REC_STACK 8u
 
 typedef struct WfHdrRecorder WfHdrRecorder;
 struct WfHdrRecorder
@@ -1734,8 +1751,10 @@ struct WfHdrRecorder
     uint64_t dev;
     uint64_t ino;
     uint32_t dir_idx;
+    uint32_t inc_depth;
     uint32_t if_depth_base;
     uint32_t hdr_cache_base;
+    uint32_t var_count_start;
     uint64_t used_kw_mask[2];
     uint64_t ldef_kw_mask[2];
     uint32_t tok_count;
@@ -1766,6 +1785,18 @@ struct WfHdrRecorder
     uint32_t str_rec_start;
 };
 
+typedef struct WfHdrStatOk WfHdrStatOk;
+struct WfHdrStatOk
+{
+    uint64_t dev;
+    uint64_t ino;
+    uint64_t size;
+    uint64_t mtime_sec;
+    uint64_t mtime_nsec;
+};
+
+#define BUSTER_WF_HR_STAT_CACHE 128u
+
 typedef struct WfHdrReplayPool WfHdrReplayPool;
 struct WfHdrReplayPool
 {
@@ -1778,6 +1809,8 @@ struct WfHdrReplayPool
     uint32_t i64_used;
     uint32_t f64_used;
     uint32_t str_used;
+    uint32_t rec_depth;
+    WfHdrStatOk stat_ok[BUSTER_WF_HR_STAT_CACHE];
     WfHdrInoSlot ino_ht[BUSTER_WF_HR_INO_HT];
     WfHdrVariant vars[BUSTER_WF_HR_MAX_VARS];
     uint8_t tok_kind[BUSTER_WF_HR_MAX_TOKS] __attribute__((aligned(64)));
@@ -1790,7 +1823,7 @@ struct WfHdrReplayPool
     WfHdrI64Lit i64s[BUSTER_WF_HR_MAX_I64];
     WfHdrF64Lit f64s[BUSTER_WF_HR_MAX_F64];
     uint8_t strs[BUSTER_WF_HR_STR_CAP];
-    WfHdrRecorder rec;
+    WfHdrRecorder rec_stack[BUSTER_WF_HR_REC_STACK];
 };
 
 typedef struct WfDeferredInline WfDeferredInline;

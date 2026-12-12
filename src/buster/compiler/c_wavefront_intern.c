@@ -706,7 +706,7 @@ static void wf_register_define(WfEngine* eng, const uint8_t* name, uint32_t name
             .single_len = 4u,
             .const_int_val = val_kind == WF_TOK_INT ? (int64_t)(int32_t)val_data : 0,
         };
-        if (__builtin_expect(eng->batch_mode, 0))
+        if (__builtin_expect(eng->batch_mode || eng->hdr_cache_enabled, 0))
         {
             const uint64_t dh = (UINT64_C(0x2222000000000000) | ((uint64_t)val_kind << 32) | (uint64_t)val_data) * UINT64_C(0x9e3779b97f4a7c15);
             eng->macro_def_hash[mid] = dh;
@@ -774,7 +774,7 @@ static void wf_register_define_empty(WfEngine* eng, const uint8_t* name, uint32_
             .mac_kind = WF_MAC_EMPTY,
             .flags = BUSTER_WF_MAC_ALWAYS_PLAIN,
         };
-        if (__builtin_expect(eng->batch_mode, 0))
+        if (__builtin_expect(eng->batch_mode || eng->hdr_cache_enabled, 0))
         {
             const uint64_t dh = UINT64_C(0x1111111111111111);
             eng->macro_def_hash[mid] = dh;

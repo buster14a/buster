@@ -32,6 +32,16 @@ int main(int argc, char** argv)
         {
             out_path = argv[++i];
         }
+        else if (strcmp(a, "--hdr-cache") == 0 && i + 1 < argc)
+        {
+            eng.hdr_cache_dir = argv[++i];
+            eng.hdr_cache_enabled = (eng.hdr_cache_dir != NULL && eng.hdr_cache_dir[0] != '\0');
+        }
+        else if (strcmp(a, "--no-hdr-cache") == 0)
+        {
+            eng.hdr_cache_dir = NULL;
+            eng.hdr_cache_enabled = false;
+        }
         else if ((strcmp(a, "-MF") == 0 || strcmp(a, "-MT") == 0 || strcmp(a, "-MQ") == 0 ||
                   strcmp(a, "-x") == 0 || strcmp(a, "--lanes") == 0 || strcmp(a, "--lane-cpus") == 0) &&
                  i + 1 < argc)
