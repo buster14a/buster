@@ -454,6 +454,8 @@ struct CTapeRequest
     bool exceptions;                 // -fexceptions: a cleanup variable leaves, its landing pad unmade (#4701)
     bool library;                    // -fPIC or -fpic (pic without PIE's): thread-locals by general-dynamic (#4702)
     bool popcnt;                     // the selected output target permits POPCNT
+    bool no_x87;                     // -mno-80387 (#4744): a long double definition slot or object use leaves
+    bool no_sse2;                    // -mno-sse2 (#4744): a double register return leaves
     bool unwind_tables;
     bool unsigned_char;
     bool common;                     // -fcommon (#4251): a tentative definition of external linkage nothing initializes,

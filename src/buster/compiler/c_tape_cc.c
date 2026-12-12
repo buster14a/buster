@@ -14673,6 +14673,29 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
         tape_cc_bail(cc, "a function defined twice");
         return;
     }
+    // The target's refusals (#4744): a direct long double result or parameter without the 80387, and a double
+    // result without SSE2, are the full pipeline's errors, so the unit leaves here.
+    if (cc->request->no_x87 && result_class == TAPE_CLASS_F80)
+    {
+        tape_cc_bail(cc, "a function definition with a long double result where the target has no 80387");
+        return;
+    }
+    if (cc->request->no_sse2 && result_class == TAPE_CLASS_F64)
+    {
+        tape_cc_bail(cc, "a function definition returning double where the target has no SSE2");
+        return;
+    }
+    if (cc->request->no_x87)
+    {
+        for (uint32_t p = 0; p < function->count; p += 1)
+        {
+            if (tape_cc_class(cc, cc->params[function->first + p]) == TAPE_CLASS_F80)
+            {
+                tape_cc_bail(cc, "a function definition with a long double parameter where the target has no 80387");
+                return;
+            }
+        }
+    }
     if (result_class == TAPE_CLASS_UNSUPPORTED || (result_class == TAPE_CLASS_RECORD && !tape_cc_type_complete(cc, function->inner)) || tape_cc_result_refused(cc, function->inner, result_class))
     {
         tape_cc_bail(cc, "a function whose result's type the path doesn't return");

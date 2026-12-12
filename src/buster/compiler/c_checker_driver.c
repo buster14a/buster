@@ -165,6 +165,8 @@ static const char* check_driver_input_message(CheckInputMessage message)
         case CHECK_INPUT_CONFLICTING_TYPES: result = "conflicting types"; break;
         case CHECK_INPUT_RETURN: result = "return does not match the function result type"; break;
         case CHECK_INPUT_TARGET: result = "unsupported checker language or target model"; break;
+        case CHECK_INPUT_LONG_DOUBLE_TARGET: result = "requires  'long double' type support, but target does not support it"; break;
+        case CHECK_INPUT_SSE2_RETURN: result = "SSE2 register return with SSE2 disabled"; break;
         case CHECK_INPUT_INCOMPLETE_MEMBER: result = "record member has incomplete type"; break;
         case CHECK_INPUT_BIT_FIELD: result = "invalid bit-field"; break;
         case CHECK_INPUT_FUNCTION_MEMBER: result = "field declared as a function"; break;
@@ -7353,7 +7355,13 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                             pp_diagnose_output_notes_at(pp, PP_SEVERITY_ERROR, source, publication, &note, note.message != NULL ? 1 : 0,
                                                         "incomplete result type %.*s in function definition", (int)type.length, type.pointer);
                         }
-                        else if (phase == 0 && (kind == CHECK_INPUT_VECTOR_ELEMENT || kind == CHECK_INPUT_FUNCTION_RETURN || kind == CHECK_INPUT_ARRAY_FUNCTIONS ||
+                        else if (phase == 0 && kind == CHECK_INPUT_SSE2_RETURN)
+                        {
+                            // (#4744) A double (or vector-of-double) register return where the target has no SSE2,
+                            // at the definition's name, as clang's code generation refuses it.
+                            pp_diagnose_output_at(pp, PP_SEVERITY_ERROR, source, publication, "SSE2 register return with SSE2 disabled");
+                        }
+                        else if (phase == 0 && (kind == CHECK_INPUT_VECTOR_ELEMENT || kind == CHECK_INPUT_LONG_DOUBLE_TARGET || kind == CHECK_INPUT_FUNCTION_RETURN || kind == CHECK_INPUT_ARRAY_FUNCTIONS ||
                                  kind == CHECK_INPUT_ARRAY_INCOMPLETE || kind == CHECK_INPUT_ARRAY_NEGATIVE || kind == CHECK_INPUT_ARRAY_TOO_LARGE ||
                                  kind == CHECK_INPUT_ARRAY_ELEMENT_ALIGNMENT ||
                                  kind == CHECK_INPUT_ARRAY_NON_INTEGER ||
@@ -7433,6 +7441,32 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                             {
                                 pp_diagnose_output_at(pp, PP_SEVERITY_ERROR, source, publication, "'%.*s' declared as array of functions of type %.*s",
                                                       named < count ? name_length : 9, named < count ? name_bytes : "type name", (int)type.length, type.pointer);
+                            }
+                            else if (kind == CHECK_INPUT_LONG_DOUBLE_TARGET)
+                            {
+                                // (#4744) A long double definition slot or object use without the 80387: the name
+                                // the report values, the type as spelled, and "defined here" at the declaration.
+                                const uint32_t subject_at = (uint32_t)report->value;
+                                const uint32_t subject_id = subject_at < count ? parser->tokens.names[subject_at] : 0;
+                                const char* subject_bytes = subject_at < count ? (const char*)intern_bytes(pp->table, subject_id) : "";
+                                const int subject_length = subject_at < count ? (int)intern_length(pp->table, subject_id) : 0;
+                                const uint32_t noted_at = report->note_token;
+                                const uint32_t noted_id = noted_at < count ? parser->tokens.names[noted_at] : 0;
+                                char noted[256];
+                                snprintf(noted, sizeof(noted), "'%.*s' defined here", (int)intern_length(pp->table, noted_id),
+                                         (const char*)intern_bytes(pp->table, noted_id));
+                                const PPOutputDiagnosticNote ld_note = {
+                                    .token = noted_at < count ? parse_source_index(&parser->tokens, noted_at) : 0,
+                                    .message = noted,
+                                };
+                                char triple[128];
+                                // The build's clang default triple without --target (BUSTER_CLANG_DEFAULT_TARGET,
+                                // the toolchain clang's own), as clang names its target here (#4744).
+                                predefines_target_triple(&pp->options.predefines, triple, sizeof(triple));
+                                const String8 shown = type.length != 0 ? type : (String8){ .pointer = "'long double'", .length = 13 };
+                                pp_diagnose_output_notes_at(pp, PP_SEVERITY_ERROR, source, publication, &ld_note, noted_at < count ? 1u : 0u,
+                                                            "'%.*s' requires  %.*s type support, but target '%s' does not support it",
+                                                            subject_length, subject_bytes, (int)shown.length, shown.pointer, triple);
                             }
                             else
                             {
@@ -16269,7 +16303,8 @@ static uint32_t check_driver_typo_errors(const CheckDriverTypoEdits* edits, cons
 // memory before it returns. With `deferred` (--deferred-bodies, one source file's), the unit's reading reads its bodies
 // apart on the command's lanes, with that state, which the caller keeps until the unit is done (check_deferred_release).
 // If `fatal` is nonnull, retain the publication's fatal state before releasing the preprocessor: a multi-unit caller
-// uses that state to publish the canonical prefix, independently of which lane finishes first.
+// uses that state to publish every unit's diagnostics in input order, independently of which lane finishes first
+// (#4744: a fatal in one unit ends no later unit's diagnostics, as clang prints every file's).
 // Returns the command's exit status: 0 for a unit without errors whose outputs were written.
 // The bytes a token of the scratch that check-expressions, check-declarations, static-data and check_program push
 // before check_program gives its pages back (#628): about 64 MB of sqlite3.c's 716,157 tokens. The discard after the
@@ -19877,6 +19912,8 @@ static CTapeRequest check_driver_tape_request(const PPOptions* options, const PP
         .predefines_length = predefines_length,
         .flt_eval_method = flt_eval_method,
         .popcnt = (options->target.features & BUSTER_X86_FEATURE(POPCNT)) != 0,
+        .no_x87 = options->no_x87,
+        .no_sse2 = options->no_sse2,
         .predefines_path = options->predefines_path,
         .directories = (const char* const*)search->directories,
         .directory_system = search->directory_system,
@@ -20833,6 +20870,17 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     // it, and each unit's own (check_driver_assembly) are assembly's.
     options.assembly = assembly_exempt ? false : options.assembly;
     options.explicit_language = assembly_exempt ? false : options.explicit_language;
+    // The target's 80387 and SSE2 (#4744): -mno-80387 and -mno-sse2 as the predefines resolve them (the last
+    // -m/-mno- wins, -march included), for the reader's refusals of the long double and SSE2 register-return
+    // shapes clang refuses; emit_code is this command's code generation, which the SSE2 refusal needs.
+    if (parsed)
+    {
+        const PredefinesHost host = predefines_host_of(&options.predefines);
+        const PredefinesFeatures features = predefines_apply(&options.predefines, &host, host.cpu, 0, 0);
+        options.no_x87 = !predefines_has(features, PREDEFINES_FEATURE_X87);
+        options.no_sse2 = !predefines_has(features, PREDEFINES_FEATURE_SSE2);
+        options.emit_code = emit_object || emit_assembly || link;
+    }
     if (parsed && (stdin_count > 1 || invalid_stdin))
     {
         fprintf(stderr, "error: standard input may appear once and requires -x c, assembler or assembler-with-cpp when compiling\n");
