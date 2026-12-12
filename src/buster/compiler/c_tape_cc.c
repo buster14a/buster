@@ -6857,6 +6857,18 @@ static TapeExprState tape_cc_stmt_expr_statements(TapeCC* cc, bool declarator_ne
             continue;
         }
         const uint32_t kind = tape_cc_peek(cc, 0);
+        // (The tokens before a statement's type specifier that tape_cc_typeof_lead takes, where they end at a
+        // typeof or an __auto_type: its type is read ahead below and the statement read again. One test where
+        // the statement starts with none of them, so no scan runs; `lead_kind` is the statement's own kind
+        // where the scan does not run.)
+        uint32_t lead = 0;
+        uint32_t lead_kind = kind;
+        if (!declarator && kind != TAPE_KW_AUTO_TYPE && kind != TAPE_KW_TYPEOF &&
+            (kind == TAPE_KW_EXTENSION || kind == TAPE_KW_ATTRIBUTE || kind == TAPE_KW_ALIGNAS || (kind >= TAPE_KW_CONST && kind <= TAPE_KW_THREAD_LOCAL)))
+        {
+            lead = tape_cc_typeof_lead(cc);
+            lead_kind = tape_cc_peek(cc, lead);
+        }
         if (declarator)
         {
             // One declarator of the declaration, and its initializer.
@@ -7056,11 +7068,11 @@ static TapeExprState tape_cc_stmt_expr_statements(TapeCC* cc, bool declarator_ne
                 s->control_count += 1;
             }
         }
-        else if (kind == TAPE_KW_AUTO_TYPE && tape_cc_typeof_open(cc, cc->pos, cc->pos, BUSTER_TAPE_TYPEOF_AUTO | BUSTER_TAPE_TYPEOF_STATEMENT))
+        else if ((lead_kind == TAPE_KW_AUTO_TYPE || (lead != 0 && lead_kind == TAPE_KW_TYPEOF)) &&
+                 tape_cc_typeof_open(cc, cc->pos, cc->pos + lead, lead_kind == TAPE_KW_AUTO_TYPE ? (BUSTER_TAPE_TYPEOF_AUTO | BUSTER_TAPE_TYPEOF_STATEMENT) : BUSTER_TAPE_TYPEOF_STATEMENT))
         {
-            // __auto_type's initializer typed first, then the declaration again (c_tape_typeof.c).
-            state = TAPE_EXPR_OPERAND;
-            reading = false;
+            // Its type read ahead from the statement's first token (c_tape_typeof.c): read the statement
+            // again with the type known, which takes the specifiers below.
         }
         else if (kind == TAPE_KW_TYPEOF)
         {
@@ -7087,7 +7099,8 @@ static TapeExprState tape_cc_stmt_expr_statements(TapeCC* cc, bool declarator_ne
             }
         }
         else if (tape_cc_starts_type(cc, kind, cc->data[cc->pos]) || kind == TAPE_KW_TYPEDEF || kind == TAPE_KW_REGISTER || kind == TAPE_KW_AUTO ||
-                 kind == TAPE_KW_STATIC || kind == TAPE_KW_EXTERN || kind == TAPE_KW_THREAD_LOCAL)
+                 kind == TAPE_KW_STATIC || kind == TAPE_KW_EXTERN || kind == TAPE_KW_THREAD_LOCAL ||
+                 (kind == TAPE_KW_ALIGNAS && (lead_kind == TAPE_KW_AUTO_TYPE || lead_kind == TAPE_KW_TYPEOF)))
         {
             TapeSpec spec;
             if ((!tape_cc_specifiers_single(cc, &spec) && !tape_cc_specifiers(cc, &spec)) || (spec.storage != TAPE_STORAGE_NONE && spec.storage != TAPE_STORAGE_TYPEDEF && spec.storage != TAPE_STORAGE_REGISTER && spec.storage != TAPE_STORAGE_AUTO) ||

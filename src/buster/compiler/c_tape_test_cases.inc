@@ -7883,6 +7883,14 @@
         .loud = true,
     },
     {
+
+        .name = "__auto_type and typeof of an expression in a statement expression after an attribute, _Alignas, qualifiers, storage and __extension__, several declarators deducing one type (#4622)",
+        .argument = 5,
+        .expected = 312600,
+        .source_path = "tests/tape/typeof/statement-leads.c",
+        .loud = true,
+    },
+    {
         .name = "declarations' array sizes the folder leaves to the expression's engine: _Generic, declarators, strings, functions (#4244)",
         .argument = 5,
         .expected = 1009483,

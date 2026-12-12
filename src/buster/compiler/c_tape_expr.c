@@ -8298,6 +8298,7 @@ static __attribute__((noinline, cold)) TapeExprState tape_cc_sizeof_vla_close(Ta
 }
 
 // typeof's operands and __auto_type's initializers read ahead of their specifiers: frames too (c_tape_typeof.c).
+static uint32_t tape_cc_typeof_lead(TapeCC* cc);
 static __attribute__((noinline, cold)) bool tape_cc_typeof_open(TapeCC* cc, uint32_t restart, uint32_t at, uint32_t flags);
 static __attribute__((noinline, cold)) bool tape_cc_typeof_qualified(TapeCC* cc, uint32_t restart, uint32_t first);
 static __attribute__((noinline, cold)) uint32_t tape_cc_typeof_generic_type(TapeCC* cc, uint32_t from, uint32_t start);
