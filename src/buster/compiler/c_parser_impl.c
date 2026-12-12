@@ -7735,13 +7735,15 @@ static void parse_check_tables_init(void)
 
 #undef BUSTER_PARSE_REMOVE
 
-// A token's class, from its role, its kind, its name (a keyword's IdentId) and the typed state after it.
+// A token's class, from its role, its kind, its name (a keyword's IdentId) and the typed state after it. (A class that is
+// the role itself is `role`, not its PARSE_ROLE_ enumerator, as a PARSE_CLASS_ arm beside it would make a conditional
+// of two enums' values, which the tape path leaves for: #4252.)
 static uint8_t parse_check_class(uint8_t role, uint8_t vkind, uint32_t name, bool typed)
 {
     uint8_t result = role;
     if (role == PARSE_ROLE_OPERAND)
     {
-        result = vkind == PARSE_KIND_IDENTIFIER || vkind == PARSE_VKIND_TYPE_NAME ? PARSE_ROLE_OPERAND :
+        result = vkind == PARSE_KIND_IDENTIFIER || vkind == PARSE_VKIND_TYPE_NAME ? role :
                  vkind == PARSE_KIND_NUMBER || vkind == PARSE_KIND_CHARACTER ? PARSE_CLASS_CONSTANT :
                  vkind == PARSE_KIND_STRING ? PARSE_CLASS_STRING : vkind == PARSE_KIND_ELLIPSIS ? PARSE_CLASS_ELLIPSIS : PARSE_CLASS_WORD;
     }
@@ -7750,16 +7752,15 @@ static uint8_t parse_check_class(uint8_t role, uint8_t vkind, uint32_t name, boo
         const bool storage = vkind == PARSE_KIND_STORAGE || vkind == PARSE_KIND_TYPEDEF;
         result = vkind == PARSE_KIND_LABEL ? PARSE_CLASS_LOCAL_LABEL :
                  vkind == PARSE_KIND_TYPE || vkind == PARSE_VKIND_TYPE_NAME ? PARSE_CLASS_TYPE : vkind == PARSE_KIND_EXTENSION ? PARSE_CLASS_EXTENSION :
-                 storage ? (typed ? PARSE_CLASS_TYPED_STORAGE : PARSE_CLASS_STORAGE) : typed ? PARSE_CLASS_TYPED : PARSE_ROLE_SPECIFIER;
+                 storage ? (typed ? PARSE_CLASS_TYPED_STORAGE : PARSE_CLASS_STORAGE) : typed ? PARSE_CLASS_TYPED : role;
     }
     else if (role == PARSE_ROLE_CLOSE_ATTRIBUTE_SPECIFIER)
     {
-        result = typed ? PARSE_CLASS_TYPED_ATTRIBUTE : PARSE_ROLE_CLOSE_ATTRIBUTE_SPECIFIER;
+        result = typed ? PARSE_CLASS_TYPED_ATTRIBUTE : role;
     }
     else if (role == PARSE_ROLE_PREFIX)
     {
-        result = vkind == PARSE_KIND_STAR ? PARSE_CLASS_STAR : vkind == PARSE_KIND_SIZEOF ? PARSE_CLASS_SIZEOF : vkind == PARSE_KIND_AMPAMP ? PARSE_CLASS_LABEL_ADDRESS :
-                 PARSE_ROLE_PREFIX;
+        result = vkind == PARSE_KIND_STAR ? PARSE_CLASS_STAR : vkind == PARSE_KIND_SIZEOF ? PARSE_CLASS_SIZEOF : vkind == PARSE_KIND_AMPAMP ? PARSE_CLASS_LABEL_ADDRESS : role;
     }
     else if (role == PARSE_ROLE_LEAF_RIGHT || role == PARSE_ROLE_QUALIFIER_LEFT)
     {
@@ -7801,16 +7802,16 @@ static uint8_t parse_check_class(uint8_t role, uint8_t vkind, uint32_t name, boo
         result = vkind == PARSE_KIND_GOTO                                    ? PARSE_CLASS_GOTO
                  : vkind == PARSE_KIND_BREAK || vkind == PARSE_KIND_CONTINUE ? PARSE_CLASS_JUMP
                  : vkind == PARSE_KIND_STAR                                  ? PARSE_CLASS_STAR
-                                                                             : PARSE_ROLE_RETURN;
+                                                                             : role;
     }
     else if (role == PARSE_ROLE_OPEN_CASE)
     {
-        result = vkind == PARSE_KIND_DEFAULT ? PARSE_CLASS_DEFAULT : PARSE_ROLE_OPEN_CASE;
+        result = vkind == PARSE_KIND_DEFAULT ? PARSE_CLASS_DEFAULT : role;
     }
     else if (role == PARSE_ROLE_MEMBER_OPERATOR)
     {
         // `->` is an expression's only: designators (an initializer's and __builtin_offsetof's) take `.`.
-        result = vkind == PARSE_KIND_ARROW ? PARSE_CLASS_ARROW : PARSE_ROLE_MEMBER_OPERATOR;
+        result = vkind == PARSE_KIND_ARROW ? PARSE_CLASS_ARROW : role;
     }
     return result;
 }
