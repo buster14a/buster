@@ -513,6 +513,8 @@ silent-expr-builtin-conversions	silent-expr.c	-	-std=gnu17 -fsyntax-only -fno-ca
 silent-expr-memset-shapes	silent-expr.c	-	-std=gnu17 -fsyntax-only -fno-caret-diagnostics -DMEMSET_SHAPES	memset transposed sizeof and sizeof of a pointer type (#4744)
 silent-expr-return-label	silent-expr.c	-	-std=gnu17 -fsyntax-only -fno-caret-diagnostics -DRETURN_LABEL	returning a label's address (#4744)
 silent-expr-sizeof-div	silent-expr.c	-	-std=gnu17 -fsyntax-only -fno-caret-diagnostics -DSIZEOF_DIV	sizeof(p->p) divided by its pointee size (#4744)
+switch-nocase	switch-nocase.c	-	-fsyntax-only	no case matching a constant switch condition: literal, folded, parenthesized, cast, negative, character, const, enumerator, macro, sizeof and wide ranges (#4744)
+switch-nocase-object	switch-nocase.c	-	-c -o /dev/null	the same no-case ranges in object mode, through the tape path leaving (#4744)
 extint-deprecated	extint-deprecated.c	-	-fsyntax-only	_ExtInt warns once at each keyword in declarations, casts and type names, with _BitInt's fix-it (#4882)
 extint-deprecated-suppressed	extint-deprecated.c	-	-fsyntax-only -Wno-deprecated-type	-Wno-deprecated-type silences every _ExtInt warning (#4882)
 extint-deprecated-promoted	extint-deprecated.c	-	-fsyntax-only -Werror=deprecated-type -ferror-limit=0	-Werror=deprecated-type makes each _ExtInt warning an error (#4882)

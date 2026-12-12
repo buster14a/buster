@@ -340,6 +340,9 @@ enum
     CHECK_WARNING_ID_KNR_PROMOTED_PARAMETER,
     // A scalar member or element of an aggregate initialized by one value in braces of its own (#4531).
     CHECK_WARNING_ID_BRACED_SCALAR_INIT,
+    // A switch on a constant integer condition that no case matches and that has no default (#4744): on by
+    // default, in no group (clang's -Wno-switch does not turn it off, -w and -Wno-everything do).
+    CHECK_WARNING_ID_NO_CASE_MATCHING_SWITCH,
     // `_ExtInt`, deprecated for `_BitInt` (#4882, clang's ParseDeclarationSpecifiers): -Wdeprecated-type, on by
     // default, at the keyword. (Its ID past the ones other pull requests take.)
     CHECK_WARNING_ID_DEPRECATED_TYPE,

@@ -9333,6 +9333,12 @@ static inline __attribute__((always_inline)) void tape_expr_push_ident(TapeCC* c
     const uint32_t kind = binding->kind;
     _mm_storeu_si128((__m128i*)v, raw);
     cc->vtop = v;
+    // A use of a long double object without the 80387 (#4744) is the full pipeline's error, so the unit leaves.
+    if (__builtin_expect(cc->request->no_x87 && kind != TAPE_VALUE_IMM && kind != TAPE_VALUE_TYPEDEF &&
+                         tape_cc_class(cc, binding->type) == TAPE_CLASS_F80, 0))
+    {
+        tape_cc_bail(cc, "a use of a long double object where the target has no 80387");
+    }
 #if BUSTER_TAPE_DWARF
     // An enumerator named: its enum is one the debug information has, whoever names the type.
     if (kind == TAPE_VALUE_IMM)
