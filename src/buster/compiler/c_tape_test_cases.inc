@@ -53,6 +53,41 @@
                   "long run(long x) { return down(200000, x) + via_label(100000, x) * 2 + via_if(50000, x) * 4; }\n",
     },
     {
+        .name = "musttail returns through an indexed table, 200,000 deep with side-effecting index and arguments (#4245)",
+        .argument = 10,
+        .expected = INT64_C(200210410028),
+        .source_path = "tests/tape/musttail/indexed.c",
+    },
+    {
+        .name = "musttail returns through an indexed table, [[clang::musttail]] and an index an argument reads (#4245)",
+        .argument = 10,
+        .expected = 2610688,
+        .source = "static char* top;\n"
+                  "static long near(void) { char here; long d = top - &here; return d < 8192 && d > -8192; }\n"
+                  "typedef long step_fn(long n, long acc);\n"
+                  "static long step_a(long n, long acc);\n"
+                  "static long step_b(long n, long acc);\n"
+                  "static step_fn* steps[2] = { step_a, step_b };\n"
+                  "static long step_a(long n, long acc) { if (n == 0) return near() ? acc : -1; __attribute__((musttail)) return steps[n & 1](n - 1, acc + 1); }\n"
+                  "static long step_b(long n, long acc) { if (n == 0) return near() ? acc : -1; [[clang::musttail]] return steps[n & 1](n - 1, acc + 3); }\n"
+                  "typedef long order_fn(long n, long acc);\n"
+                  "static long order_a(long n, long acc);\n"
+                  "static long order_b(long n, long acc);\n"
+                  "static order_fn* orders[2] = { order_a, order_b };\n"
+                  "static long pick;\n"
+                  "static long choice;\n"
+                  "static long order_a(long n, long acc) { if (n == 0) return acc * 1000 + choice * 10 + pick; __attribute__((musttail)) return orders[(pick++ & 1)](n - 1, (choice = pick, acc + choice)); }\n"
+                  "static long order_b(long n, long acc) { if (n == 0) return acc * 1000 + choice * 10 + pick; __attribute__((musttail)) return orders[(pick++ & 1)](n - 1, (choice = pick, acc + choice + 100)); }\n"
+                  "long run(long x)\n"
+                  "{\n"
+                  "    char mark;\n"
+                  "    top = &mark;\n"
+                  "    pick = 0;\n"
+                  "    choice = 0;\n"
+                  "    return step_a(200000 + (x & 15), x) + order_a(6, 0) * 10;\n"
+                  "}\n",
+    },
+    {
         .name = "attributes whose arguments and subjects clang takes, warnings enabled (#4351)",
         .argument = 5,
         .expected = 46,
@@ -3878,6 +3913,18 @@
           "}\n",
     },
     {
+        .name = "an asm goto within a cleanup's scope (#4247): both edges, and returns, break and continue past it",
+        .argument = 5,
+        .expected = INT64_C(2233444556),
+        .source_path = "tests/tape/inline-assembly/cleanup-goto.c",
+    },
+    {
+        .name = "inline assembly that moves to another section (#4247): pushsection data a numeric label reads, .previous, .data and .bss sections, and an asm goto's labels in data",
+        .argument = 5,
+        .expected = 205,
+        .source_path = "tests/tape/inline-assembly/sections.c",
+    },
+    {
         .name = "inline assembly: system calls, atomics and the thread pointer",
         .argument = 5,
         .expected = 607175292,
@@ -7519,6 +7566,12 @@
         .expected = 229499111,
         .source_path = "tests/tape/int128/switch.c",
         .loud = true,
+    },
+    {
+        .name = "__int128 and unsigned __int128 bit-fields: 16-byte containers, a field crossing into a second, straddling reads and writes, signed extension, packed records and a union, byte for byte as clang lays them out (#4246)",
+        .argument = 5,
+        .expected = 74210073,
+        .source_path = "tests/tape/int128/bit-fields.c",
     },
     {
         .name = "attributes where clang takes them silently stay on the path (#4344)",
