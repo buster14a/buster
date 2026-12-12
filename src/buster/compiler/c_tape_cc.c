@@ -12549,6 +12549,7 @@ static void tape_cc_return_value(TapeCC* cc)
         if (__builtin_expect((result_class == TAPE_CLASS_PTR || result_class == TAPE_CLASS_I64 || result_class == TAPE_CLASS_U64) &&
                                  (cc->stack_arm || (cc->stack_cast && (cc->last & BUSTER_TAPE_LAST_CAST) != 0) ||
                                   (result_class == TAPE_CLASS_PTR && cc->slot_regs != 0) || v->kind == TAPE_VALUE_ADDR_LOCAL ||
+                                  (cc->label_addresses && v->kind == TAPE_VALUE_REG && v->type == BUSTER_TAPE_T_VOID + 1u) ||
                                   (v->kind == TAPE_VALUE_LOCAL && tape_cc_class(cc, v->type) == TAPE_CLASS_ARRAY)), 0))
         {
             tape_cc_bail_warning(cc, "the address of stack memory returned (-Wreturn-stack-address)");
