@@ -2800,6 +2800,9 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_nan_wide(TapeCC
     if (!infinity && argc == 1u)
     {
         args[0].kind = TAPE_VALUE_VOID;
+    }
+    return result;
+}
 // ---------------------------------------------------------------------------------------------------------------------
 // __builtin_addressof and __builtin_clear_padding (#4253).
 
