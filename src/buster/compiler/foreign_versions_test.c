@@ -55,8 +55,10 @@ static bool foreign_versions_test_build(const char* directory, ForeignTestTally*
         { "int bar(void) { return 29; }\n", "", "libP2.so", "", "fv_search/libP2.so" },
         { "int bar(void);\nint midfoo(void) { return bar(); }\n", "", "libMid.so", "libfv_p2.so", "fv_search/libMid.so" },
         { "int midfoo(void);\nint a_func(void) { return midfoo(); }\n", "", "libTop.so", "fv_search/libMid.so", "libfv_top.so" },
+        // A libP.so without foo, for the -rpath-link-before--rpath cases (#4958).
+        { "int fv_other(void) { return 1; }\n", "", "libP.so", "", "fv_search_bad/libP.so" },
     };
-    static const char* const directories[] = { "fv_old", "fv_v1only", "fv_v2only", "fv_c", "fv_search" };
+    static const char* const directories[] = { "fv_old", "fv_v1only", "fv_v2only", "fv_c", "fv_search", "fv_search_bad" };
     ForeignTestPath path;
     ForeignTestPath output;
     ForeignTestPath errors;
@@ -242,6 +244,8 @@ static void foreign_versions_test_unversioned(const char* directory, Arena* aren
         bool unchecked;
         // -rpath's directory under the test's, or 0 for none (ForeignCommand.runpath).
         const char* runpath;
+        // -rpath-link's directory under the test's, or 0 for none (ForeignCommand.rpath_link).
+        const char* rpath_link;
         ForeignError error;
         uint32_t library;
         const char* reference;
@@ -321,6 +325,27 @@ static void foreign_versions_test_unversioned(const char* directory, Arena* aren
             .name = "a DT_NEEDED dependency the search finds through -rpath provides the reference",
             .libraries = { "libfv_needed.so" },
             .runpath = "fv_search",
+            .needed = "1",
+        },
+        {
+            .name = "a DT_NEEDED dependency the search finds through -rpath-link provides the reference (#4958)",
+            .libraries = { "libfv_needed.so" },
+            .rpath_link = "fv_search",
+            .needed = "1",
+        },
+        {
+            .name = "-rpath-link's foo-less copy taken first leaves the reference an error (#4958)",
+            .libraries = { "libfv_needed.so" },
+            .runpath = "fv_search",
+            .rpath_link = "fv_search_bad",
+            .error = FOREIGN_ERROR_LIBRARY_UNDEFINED,
+            .reference = "foo",
+        },
+        {
+            .name = "-rpath-link's provider found before -rpath's foo-less copy: linked (#4958)",
+            .libraries = { "libfv_needed.so" },
+            .runpath = "fv_search_bad",
+            .rpath_link = "fv_search",
             .needed = "1",
         },
         {
@@ -535,6 +560,8 @@ static void foreign_versions_test_unversioned(const char* directory, Arena* aren
         command.partition_records = BUSTER_FOREIGN_TEST_PARTITION_RECORDS;
         char* runpath = cases[k].runpath != 0 ? foreign_test_path(directory, cases[k].runpath, arena) : 0;
         command.runpath = runpath != 0 ? (String8){ .pointer = runpath, .length = strlen(runpath) } : (String8){ 0 };
+        char* rpath_link = cases[k].rpath_link != 0 ? foreign_test_path(directory, cases[k].rpath_link, arena) : 0;
+        command.rpath_link = rpath_link != 0 ? (String8){ .pointer = rpath_link, .length = strlen(rpath_link) } : (String8){ 0 };
         for (uint32_t path = 0; ready && path < 2; path += 1)
         {
             for (uint32_t l = 0; l < BUSTER_ARRAY_LENGTH(foreign_test_lanes); l += 1)

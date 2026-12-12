@@ -2826,6 +2826,17 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
         };
         foreign_driver_test_invoke(tally, directory, "shlib_undefined_allowed", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
     }
+    {
+        char* arguments[] = {
+            (char*)"-pie",
+            (char*)"-dynamic-linker",
+            interpreter.pointer,
+            files->objects[FOREIGN_DRIVER_TEST_START],
+            (char*)"--rpath-link=/nonexistent/fdriver_link_dir",
+            (char*)"--no-undefined",
+        };
+        foreign_driver_test_invoke(tally, directory, "rpath_link_accepted", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+    }
 }
 
 // A static input may define __tls_get_addr as an ordinary function. Its unwind/debug references, direct calls,
