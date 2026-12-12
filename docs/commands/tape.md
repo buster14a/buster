@@ -2150,8 +2150,10 @@ is one test where the code is hot, without a branch inside, and a cold function 
   (with its children), `-Wtautological-constant-out-of-range-compare`, `-Wnonnull`, `-Wsizeof-pointer-memaccess`,
   `-Wsizeof-array-argument`, `-Wconstant-logical-operand`, `-Wincompatible-pointer-types-discards-qualifiers` (a
   qualifier dropped; a nested one's still leaves), `-Wdivision-by-zero`, `-Wdeprecated-declarations` (not an unavailable
-  function's), and a truth clang knows (`-Wpointer-bool-conversion`, `-Wtautological-constant-compare` and
-  `-Wint-in-bool-context` all off). An error by default (`-Wint-conversion`, `-Wincompatible-pointer-types`) and a leave
+  function's), `-Wvarargs` (a va_arg of a float, a _Bool, a small integer or its enumeration, or an array type,
+  #4858; a _BitInt narrower than int leaves wider, at its class), and a truth clang knows
+  (`-Wpointer-bool-conversion`, `-Wtautological-constant-compare` and `-Wint-in-bool-context` all off). An error by
+  default (`-Wint-conversion`, `-Wincompatible-pointer-types`) and a leave
   for what the path doesn't read still leave; a `#pragma clang diagnostic warning` that turns one back on is the front's
   leave. The lane cache's options hash holds the mask. `test-tape`'s `tape_test_warning_errors` has the cases; the
   differential holds `-w` and the families' `-Wno-` options at 0 differ, and the correctness row pins `-w` over
@@ -2182,7 +2184,9 @@ is one test where the code is hot, without a branch inside, and a cold function 
   `BUSTER_C_TAPE_QUIET_*`, #4744) and stays where it turns that family off (`-w`, `-Wno-everything`, a `-Wno-` of
   the group), the full pipeline's warnings.
 - **Statements and operators**: a switch on a value known to be 0 or 1 (`-Wswitch-bool`: the condition's truth shape
-  or a `_Bool`), a pointer's compound assignment of anything but an integer added or subtracted (`p -= q`; a 128-bit
+  or a `_Bool`), a switch on a constant no case matches and no default catches (clang's no-case warning, in no group:
+  the folded value the switch kept, or a const object's read in its condition, whose value the path doesn't keep, #4744),
+  a pointer's compound assignment of anything but an integer added or subtracted (`p -= q`; a 128-bit
   integer is an index narrowed to 64 bits, as clang has it, #4205), and a pointer given to any object's compound
   assignment but a `_Bool`'s (`x += p`).
 - **Redeclarations a block takes part in** (`tape_cc_block_redeclaration`, cold): a function or an extern object

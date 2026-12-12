@@ -1056,6 +1056,34 @@ static void check_test_driver_common_warnings(CheckTest* test, const char* clang
         "int f(enum E e) { switch (e) { case E0: return 0; case E1: return 0; case E2: return 0; case E3: return 0; case E4: return 0; case E5: return 0; case E6: return 0; case E7: return 0; case E8: return 0; case E9: return 0; case E10: return 0; case E11: return 0; case E12: return 0; case E13: return 0; case E14: return 0; case E15: return 0; case E16: return 0; case E17: return 0; case E18: return 0; case E19: return 0; case E20: return 0; case E21: return 0; case E22: return 0; case E23: return 0; case E24: return 0; case E25: return 0; case E26: return 0; case E27: return 0; case E28: return 0; case E29: return 0; case E30: return 0; case E31: return 0; case E32: return 0; case E33: return 0; case E34: return 0; case E35: return 0; case E36: return 0; case E37: return 0; case E38: return 0; case E39: return 0; case E40: return 0; case E41: return 0; case E42: return 0; case E43: return 0; case E44: return 0; case E45: return 0; case E46: return 0; case E47: return 0; case E48: return 0; case E49: return 0; case E50: return 0; case E51: return 0; case E52: return 0; case E53: return 0; case E54: return 0; case E55: return 0; case E56: return 0; case E57: return 0; case E58: return 0; case E59: return 0; case E60: return 0; case E61: return 0; case E62: return 0; case E63: return 0; } return 0; }\n"
         "enum G { G0, G1, G2, G3, G4, G5, G6, G7, G8, G9 };\n"
         "int g(enum G x) { switch (x) { case G0: return 1; case G1: return 1; case G2: return 1; case G3: return 1; case G4: return 1; case G5: return 1; } return 0; }\n";
+    // A constant condition no case matches and no default catches (#4744): literals, a const local, enumerators
+    // and a cast to an enum (whose completeness clang then leaves), folded and sizeof expressions, a character,
+    // ranges, an empty switch, Duff bodies, a _Bool, a case converted into a match and one converted past it,
+    // and a nested switch; matching, default, range-hit and non-constant controls stay silent.
+    static const char switch_no_case[] =
+        "enum E { A = 1, B = 2 };\n"
+        "int a(void) { switch (1) { case 2: return 2; } return 0; }\n"
+        "int b(void) { switch (1) { case 1: return 1; case 2: return 2; } return 0; }\n"
+        "int c(void) { switch (1) { case 2: return 2; default: return 9; } }\n"
+        "int d(int x) { switch (x) { case 2: return 2; } return 0; }\n"
+        "int e(void) { const int x = 1; switch (x) { case 2: return 2; } return 0; }\n"
+        "int f(void) { switch (A) { case B: return 2; } return 0; }\n"
+        "int g(void) { switch ((enum E)1) { case B: return 2; } return 0; }\n"
+        "int h(void) { switch ((enum E)1) { case 5: return 5; } return 0; }\n"
+        "int i(void) { switch ((enum E)1) { case 5 ... 3: return 5; } return 0; }\n"
+        "int j(void) { switch (1 + 1) { case 3: return 3; } return 0; }\n"
+        "int k(void) { switch ('a') { case 'b': return 2; } return 0; }\n"
+        "int l(void) { switch (1) { case 2 ... 5: return 2; } return 0; }\n"
+        "int m(void) { switch (3) { case 2 ... 5: return 2; } return 0; }\n"
+        "int n(void) { switch (1) { } return 0; }\n"
+        "int o(void) { switch (1) { do { case 1: return 1; } while (0); } return 0; }\n"
+        "int p(void) { switch (1) { do { case 2: return 2; } while (0); } return 0; }\n"
+        "int q(void) { switch ((_Bool)0) { case 1: return 1; } return 0; }\n"
+        "int r(void) { switch (1) { case 4294967297LL: return 2; } return 0; }\n"
+        "int s(void) { switch (1) { case 4294967298LL: return 2; } return 0; }\n"
+        "int t(void) { switch (sizeof(int)) { case 2: return 2; } return 0; }\n"
+        "int u(void) { switch (1) { case 1: switch (2) { case 3: return 3; } return 1; } return 0; }\n"
+        "int v(int x) { switch (x) { case 1: return 1; } switch (2) { case 3: return 3; } return 0; }\n";
     static const char comma_effects[] =
         "int f(void);\n"
         "int a(void) { int y; (f(), y); return 0; }\n"
@@ -1461,6 +1489,7 @@ static void check_test_driver_common_warnings(CheckTest* test, const char* clang
         { enum_scope, { "-Wall", NULL, NULL, NULL } },
         { switch_many, { "-Wall", NULL, NULL, NULL } },
         { switch_nested, { "-Wall", NULL, NULL, NULL } },
+        { switch_no_case, { NULL, NULL, NULL, NULL } },
         { comma_effects, { "-Wall", "-Wextra", NULL, NULL } },
         { typedef_void, { "-Wall", NULL, NULL, NULL } },
         { format_positional, { "-Wall", NULL, NULL, NULL } },

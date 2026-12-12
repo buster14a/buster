@@ -4575,6 +4575,18 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "-Wswitch-bool",
     },
     {
+        .name = "a switch on a constant no case matches (#4744)",
+        .source = "long run(long x)\n{\n    switch (1)\n    {\n        case 2:\n            return x;\n    }\n    return 0;\n}\n",
+        .reason = "no case matching constant switch condition",
+        .loud = true,
+    },
+    {
+        .name = "a switch on a const local no case matches (#4744)",
+        .source = "long run(long x)\n{\n    const long v = 1;\n    switch (v)\n    {\n        case 2:\n            return x;\n    }\n    return 0;\n}\n",
+        .reason = "const object clang folds",
+        .loud = true,
+    },
+    {
         .name = "two case labels with the same folded value and destination",
         .source = "long run(long x) { switch (x) { case 'a': case 96 + 1: return 1; default: return 0; } }\n",
         .reason = "duplicate case value",
@@ -7313,6 +7325,22 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "static int i = (int)(long*)0;\nlong run(long x)\n{\n    return x + i;\n}\n",
         .reason = "-Wpointer-to-int-cast",
         .loud = true,
+    },
+    {
+        .name = "a va_arg of a float, without -w (-Wvarargs, #4858)",
+        .source = "static long take(int n, ...)\n{\n    __builtin_va_list ap;\n    __builtin_va_start(ap, n);\n    long v = __builtin_va_arg(ap, float);\n    __builtin_va_end(ap);\n    return v + n;\n}\n"
+                  "long run(long x)\n{\n    return take(1, x) + x;\n}\n",
+        .reason = "-Wvarargs",
+        .loud = true,
+    },
+    {
+        .name = "a va_arg of an array type, without -w (-Wvarargs, #4858)",
+        .source = "static long take(int n, ...)\n{\n    __builtin_va_list ap;\n    __builtin_va_start(ap, n);\n    int* p = __builtin_va_arg(ap, int[3]);\n    __builtin_va_end(ap);\n    return p != 0;\n}\n"
+                  "long run(long x)\n{\n    return take(1, x) + x;\n}\n",
+        .reason = "-Wvarargs",
+        .loud = true,
+        // (Under -w the path still leaves: it fetches no array va_arg, #4858.)
+        .quiet_reason = "va_arg of a type the path doesn't fetch",
     },
     {
         .name = "noinline in a cast's type name, without -w (-Wignored-attributes)",
@@ -13096,6 +13124,8 @@ static bool tape_test_warning_errors(TapeTestPaths* paths, const char* tape_log)
 #define BUSTER_TAPE_TEST_NARROWED "char narrowed(void) { return 300; }\n"
 #define BUSTER_TAPE_TEST_REARMED "#pragma clang diagnostic warning \"-Wconstant-conversion\"\nchar narrowed(void) { return 300; }\n"
 #define BUSTER_TAPE_TEST_INTEGER "int* made(void) { return 1; }\n"
+#define BUSTER_TAPE_TEST_VA_ARG \
+    "static long take(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); long v = __builtin_va_arg(ap, float); __builtin_va_end(ap); return v + n; }\nlong run(long x) { return take(1, x); }\n"
     static const struct
     {
         const char* options[4];
@@ -13185,6 +13215,17 @@ static bool tape_test_warning_errors(TapeTestPaths* paths, const char* tape_log)
         { { "-Wno-literal-conversion" }, BUSTER_TAPE_TEST_NARROWED, 1 },
         { { "-Wno-constant-conversion" }, BUSTER_TAPE_TEST_REARMED, 1 },
         { { "-w" }, BUSTER_TAPE_TEST_INTEGER, 1 },
+        // -Wvarargs is such a default warning (#4858): the plain unit leaves for a promotable va_arg where the
+        // command prints it, stays under -w, -Wno-everything and -Wno-varargs, and is not read at all under
+        // -Wvarargs or -Werror=varargs, which send the unit to the full pipeline before the path.
+        { { NULL }, BUSTER_TAPE_TEST_VA_ARG, 1 },
+        { { "-w" }, BUSTER_TAPE_TEST_VA_ARG, 0 },
+        { { "-Wno-everything" }, BUSTER_TAPE_TEST_VA_ARG, 0 },
+        { { "-Wno-varargs" }, BUSTER_TAPE_TEST_VA_ARG, 0 },
+        { { "-Werror" }, BUSTER_TAPE_TEST_VA_ARG, 1 },
+        { { "-Wno-constant-conversion" }, BUSTER_TAPE_TEST_VA_ARG, 1 },
+        { { "-Wvarargs" }, BUSTER_TAPE_TEST_VA_ARG, 2 },
+        { { "-Werror=varargs" }, BUSTER_TAPE_TEST_VA_ARG, 2 },
     };
 #undef BUSTER_TAPE_TEST_CLEAN
 #undef BUSTER_TAPE_TEST_UNUSED
@@ -13200,6 +13241,7 @@ static bool tape_test_warning_errors(TapeTestPaths* paths, const char* tape_log)
 #undef BUSTER_TAPE_TEST_NARROWED
 #undef BUSTER_TAPE_TEST_REARMED
 #undef BUSTER_TAPE_TEST_INTEGER
+#undef BUSTER_TAPE_TEST_VA_ARG
     bool ok = true;
     for (uint32_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i += 1)
     {

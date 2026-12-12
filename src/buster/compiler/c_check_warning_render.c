@@ -2927,6 +2927,21 @@ static const char* check_driver_warning_message(const Parser* parser, Preprocess
                      NULL;
             break;
         }
+        case CHECK_WARNING_EVENT_VARARGS:
+        {
+            const String8 type = check_driver_warning_type(parser, pp, input, types, spell, scratch, payload->first_type, payload->name);
+            const String8 promoted = payload->data == BUSTER_CHECK_VARARGS_EVENT_ARRAY ? (String8){ "", 0 } :
+                                     check_driver_warning_type(parser, pp, input, types, spell, scratch, payload->second_type, 0);
+            result = type.length == 0 || (payload->data != BUSTER_CHECK_VARARGS_EVENT_ARRAY && promoted.length == 0) ? NULL :
+                     payload->data == BUSTER_CHECK_VARARGS_EVENT_ARRAY ?
+                     check_warning_text(scratch, "second argument to 'va_arg' is of array type %.*s; this va_arg has undefined behavior because arguments will never be "
+                                                 "compatible with array type",
+                                        (int)type.length, type.pointer) :
+                     check_warning_text(scratch, "second argument to 'va_arg' is of promotable type %.*s; this va_arg has undefined behavior because arguments will be "
+                                                 "promoted to %.*s",
+                                        (int)type.length, type.pointer, (int)promoted.length, promoted.pointer);
+            break;
+        }
         case CHECK_WARNING_EVENT_CHAR_SUBSCRIPT:
             result = "array subscript is of type 'char'";
             break;
@@ -3998,6 +4013,15 @@ static bool check_driver_warning_events_from(const Parser* parser, Preprocessor*
                         pp->diagnostic_arguments |= event->kind == CHECK_WARNING_EVENT_LOGICAL_OP_PARENTHESES;
                         pp_diagnose_output_notes_phase(pp, disposition, source, boundary, PP_DIAGNOSTIC_DEFERRED, notes, note_total, "%s%s", message, suffix);
                         pp->diagnostic_arguments = arguments;
+                    }
+                    else if (event->kind == CHECK_WARNING_EVENT_VARARGS)
+                    {
+                        // A type name spanning several tokens keeps its macro argument's expansion note (#4858);
+                        // a single-token type's forwarding is silent, as clang's is.
+                        const bool spans = pp->diagnostic_spans;
+                        pp->diagnostic_spans |= event->range_begin + 1 < event->range_end;
+                        pp_diagnose_output_notes_at(pp, disposition, source, boundary, notes, note_total, "%s%s", message, suffix);
+                        pp->diagnostic_spans = spans;
                     }
                     else
                     {
