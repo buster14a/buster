@@ -3703,7 +3703,7 @@ static __attribute__((noinline, cold)) void tape_cc_va_arg_vector(TapeCC* cc, Ta
     *ap = (TapeValue){ .type = type, .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .disp = slot };
 }
 
-static void tape_cc_va_arg_value(TapeCC* cc, TapeValue* ap, uint32_t type)
+static void tape_cc_va_arg_value(TapeCC* cc, TapeValue* ap, uint32_t type, uint32_t written)
 {
     const uint32_t cls = tape_cc_class(cc, type);
     const uint32_t ap_class = tape_cc_decay(cc, ap);
@@ -3712,10 +3712,15 @@ static void tape_cc_va_arg_value(TapeCC* cc, TapeValue* ap, uint32_t type)
     const bool in_memory = cls == TAPE_CLASS_F80 || (cls == TAPE_CLASS_RECORD && cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].abi == BUSTER_TAPE_ABI_MEMORY);
     const bool list = ap_class == TAPE_CLASS_PTR && (tape_cc_unqualified(ap->type) & ~BUSTER_TAPE_TYPE_BASE_QUALIFIERS) == BUSTER_TAPE_TYPE(TAPE_BASIC_VA_TAG) + 1u;
     // Clang's -Wvarargs (#4858): a float, a _Bool, a small integer or an enumeration of one (their classes), or an
-    // array type. The path prints none: the unit leaves where the command turns it on, and stays where it turns it
-    // off (BUSTER_C_TAPE_QUIET_VARARGS).
-    const bool varargs = cls == TAPE_CLASS_F32 || cls == TAPE_CLASS_BOOL || cls == TAPE_CLASS_I8 || cls == TAPE_CLASS_U8 || cls == TAPE_CLASS_I16 ||
-                         cls == TAPE_CLASS_U16 || cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].kind == TAPE_TYPE_ARRAY;
+    // array type, of the type as written: a transparent union's first-member class doesn't promote it, as clang
+    // doesn't warn there either. The path prints none: the unit leaves where the command turns it on, and stays
+    // where it turns it off (BUSTER_C_TAPE_QUIET_VARARGS).
+    const uint32_t plain = tape_cc_unqualified(written);
+    const uint32_t written_class = tape_cc_class(cc, written);
+    const bool varargs = tape_cc_transparent_first(cc, plain) == plain &&
+                         (written_class == TAPE_CLASS_F32 || written_class == TAPE_CLASS_BOOL || written_class == TAPE_CLASS_I8 ||
+                          written_class == TAPE_CLASS_U8 || written_class == TAPE_CLASS_I16 || written_class == TAPE_CLASS_U16 ||
+                          cc->types[written >> BUSTER_TAPE_TYPE_SHIFT].kind == TAPE_TYPE_ARRAY);
     if (list && varargs && tape_cc_type_complete(cc, type))
     {
         tape_cc_bail_quiet(cc, BUSTER_C_TAPE_QUIET_VARARGS, "va_arg of a promotable or array type (-Wvarargs)");
@@ -3803,7 +3808,7 @@ static void tape_cc_va_arg_value(TapeCC* cc, TapeValue* ap, uint32_t type)
 static void tape_cc_va_arg(TapeCC* cc, TapeValue* ap, uint32_t type)
 {
     const uint32_t fetched = tape_cc_class(cc, type) == TAPE_CLASS_RECORD ? tape_cc_transparent_first(cc, type) : type;
-    tape_cc_va_arg_value(cc, ap, fetched);
+    tape_cc_va_arg_value(cc, ap, fetched, type);
     if (fetched != type && cc->bail == NULL)
     {
         ap->type = type;
