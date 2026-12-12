@@ -1259,6 +1259,9 @@ static ForeignCorpusReason foreign_corpus_reason(const ForeignCorpusContext* con
         }
         result = canonical                                               ? FOREIGN_CORPUS_REASON_CANONICAL_IFUNC :
                  !ours && strncmp(name, "__evoke_link_warning_", 21) == 0 ? FOREIGN_CORPUS_REASON_LINK_WARNING :
+                 parsed && strcmp(name, "data_start") == 0 &&
+                     foreign_corpus_paired(row, other, other_unmatched, other_count, 1, ours ? "1" : "2", ours ? "2" : "1")
+                                                                           ? FOREIGN_CORPUS_REASON_DATA_START_BINDING :
                                                                          FOREIGN_CORPUS_REASON_NONE;
     }
     else if (category == FOREIGN_CORPUS_SYMBOLS && context->mold && !ours && strncmp(name, "__evoke_link_warning_", 21) == 0)
