@@ -6092,11 +6092,10 @@ static __attribute__((noinline, cold)) void tape_cc_sizeof_pointer(TapeCC* cc, c
     }
 }
 
-// A sizeof that is a memory call's fill, or a pointer type as its length (#4744): at the sizeof the arguments
-// before it wait on the value stack, as tape_cc_sizeof_pointer reads them. A memset fill of a sizeof leaves
-// (wider than clang where a cast or a sum follows it, as that check is), and a length sizeof of the
-// destination's or source's pointer type leaves for the full pipeline's -Wsizeof-pointer-memaccess.
-static __attribute__((noinline, cold)) void tape_cc_sizeof_memory_shape(TapeCC* cc, const TapeValue* v, uint32_t type)
+// A sizeof that is a memory call's fill (#4744): at the sizeof the arguments before it wait on the value
+// stack, as tape_cc_sizeof_pointer reads them. A memset fill of a sizeof leaves (wider than clang where a
+// cast or a sum follows it, as that check is); a pointer type as a length is tape_cc_sizeof_pointer's.
+static __attribute__((noinline, cold)) void tape_cc_sizeof_memory_shape(TapeCC* cc, const TapeValue* v)
 {
     const TapeOp* op = cc->otop;
     while (op > cc->ops && op->kind != TAPE_OP_CALL && op->kind != TAPE_OP_BASE)
@@ -6111,29 +6110,14 @@ static __attribute__((noinline, cold)) void tape_cc_sizeof_memory_shape(TapeCC* 
     const uint32_t ident = inside ? symbol->ident : 0;
     const char* const spelled = inside && library && symbol->name != 0 ? (const char*)cc->compiled->names + symbol->name : ident != 0 ? tape_ident_text(cc->tape->names, ident) : "";
     const char* const name = strncmp(spelled, "__builtin_", 10) == 0 ? spelled + 10 : spelled;
-    bool done = false;
-    if (inside && strcmp(name, "memset") == 0 && position == 2u)
+    // The sizeof result is the argument itself only where the next executed op does not consume it into a
+    // larger expression: inside another argument's subexpression (an index, a sum) it sits at the fill's
+    // stack place without being the fill.
+    const uint8_t next = cc->otop->kind;
+    const bool direct = next == TAPE_OP_CALL || next == TAPE_OP_BASE || next == TAPE_OP_PAREN;
+    if (inside && direct && strcmp(name, "memset") == 0 && position == 2u)
     {
         tape_cc_bail_warning(cc, "a memset whose fill is a sizeof expression (-Wmemset-transposed-args)");
-        done = true;
-    }
-    if (inside && !done && type != 0 && tape_cc_class(cc, type) == TAPE_CLASS_PTR)
-    {
-        for (uint32_t i = 0; !done && i < sizeof(tape_memaccess) / sizeof(tape_memaccess[0]); i += 1)
-        {
-            const TapeMemaccess* const f = tape_memaccess + i;
-            for (uint32_t k = 1; !done && f->length == position && strcmp(f->name, name) == 0 && k < position; k += 1)
-            {
-                const TapeValue* const arg = callee + k;
-                if (((f->pointers >> (k - 1u)) & 1u) != 0 && tape_cc_class(cc, arg->type) == TAPE_CLASS_PTR &&
-                    tape_cc_types_compatible(cc, tape_cc_unqualified(arg->type), tape_cc_unqualified(type)))
-                {
-                    tape_cc_bail_quiet(cc, BUSTER_C_TAPE_QUIET_SIZEOF_POINTER_MEMACCESS,
-                                       "sizeof of a pointer type as a memory function's length (-Wsizeof-pointer-memaccess)");
-                    done = true;
-                }
-            }
-        }
     }
 }
 
@@ -6780,7 +6764,7 @@ static __attribute__((noinline, cold)) void tape_cc_reduce_slow(TapeCC* cc, Tape
             }
             if (__builtin_expect(op.token == TAPE_KW_SIZEOF, 0))
             {
-                tape_cc_sizeof_memory_shape(cc, v, 0);
+                tape_cc_sizeof_memory_shape(cc, v);
             }
             // __alignof__ of a name or a member is its declaration's alignment in clang (an aligned attribute's, even
             // below the type's, a packed record's member's 1): once the unit declared an alignment, the path takes a
@@ -8594,7 +8578,7 @@ static __attribute__((noinline)) TapeExprState tape_cc_operand_slow(TapeCC* cc, 
                     }
                     if (kind == TAPE_KW_SIZEOF)
                     {
-                        tape_cc_sizeof_memory_shape(cc, v, type);
+                        tape_cc_sizeof_memory_shape(cc, v);
                     }
                     cc->last_sizeof_type = type;
                     cc->last = kind == TAPE_KW_SIZEOF ? BUSTER_TAPE_LAST_SIZEOF : 0;
