@@ -343,6 +343,9 @@ enum
     // A switch on a constant integer condition that no case matches and that has no default (#4744): on by
     // default, in no group (clang's -Wno-switch does not turn it off, -w and -Wno-everything do).
     CHECK_WARNING_ID_NO_CASE_MATCHING_SWITCH,
+    // `_ExtInt`, deprecated for `_BitInt` (#4882, clang's ParseDeclarationSpecifiers): -Wdeprecated-type, on by
+    // default, at the keyword. (Its ID past the ones other pull requests take.)
+    CHECK_WARNING_ID_DEPRECATED_TYPE,
     // A call of a function declared with the warning attribute (#4744, clang's DiagnoseAttribute): -Wattribute-warning,
     // on by default, given only where an object is emitted.
     CHECK_WARNING_ID_ATTRIBUTE_WARNING,
@@ -779,6 +782,8 @@ typedef enum CheckWarningEventKind
     // A scalar sub-object's one value in braces of its own (#4531, clang's warn_braces_around_init), at its `{`, the
     // braces its range.
     CHECK_WARNING_EVENT_BRACED_SCALAR_INIT,
+    // `_ExtInt` as a type specifier or in a type name (#4882), at its keyword.
+    CHECK_WARNING_EVENT_DEPRECATED_TYPE,
     // A call of a function declared with the warning attribute (#4744), at the callee: payload.name the callee's
     // name, payload.token its message's string token.
     CHECK_WARNING_EVENT_ATTRIBUTE_WARNING,

@@ -489,3 +489,7 @@ decl-labels-wno	decl-warnings-4744.c	-	-std=gnu17 -fsyntax-only -Wno-c23-extensi
 decl-label-error	decl-warnings-4744.c	-	-std=gnu17 -fsyntax-only -DSECTION_LABEL_ERROR	an initializer's error precedes the label warning at its declaration (#4744)
 switch-nocase	switch-nocase.c	-	-fsyntax-only	no case matching a constant switch condition: literal, folded, parenthesized, cast, negative, character, const, enumerator, macro, sizeof and wide ranges (#4744)
 switch-nocase-object	switch-nocase.c	-	-c -o /dev/null	the same no-case ranges in object mode, through the tape path leaving (#4744)
+extint-deprecated	extint-deprecated.c	-	-fsyntax-only	_ExtInt warns once at each keyword in declarations, casts and type names, with _BitInt's fix-it (#4882)
+extint-deprecated-suppressed	extint-deprecated.c	-	-fsyntax-only -Wno-deprecated-type	-Wno-deprecated-type silences every _ExtInt warning (#4882)
+extint-deprecated-promoted	extint-deprecated.c	-	-fsyntax-only -Werror=deprecated-type -ferror-limit=0	-Werror=deprecated-type makes each _ExtInt warning an error (#4882)
+extint-deprecated-object	extint-deprecated.c	-	-c -o /dev/null	the same warnings through the object path, which the tape leaves (#4882)

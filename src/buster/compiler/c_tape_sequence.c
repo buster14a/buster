@@ -1545,7 +1545,8 @@ static void tape_seq_full(TapeSeqParse* outer, uint32_t start, uint32_t end, uin
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Statement expressions' statements: each full expression in them on its own. The path takes blocks, empty statements,
-// if, do, declarations and expressions in a statement expression (tape_cc_stmt_expr_statements); anything else fails.
+// if, do, while, for, break, continue, declarations and expressions in a statement expression
+// (tape_cc_stmt_expr_statements, c_tape_stmt_loops.c); anything else fails.
 
 // A statement's places to go on from after a statement in it is read (tape_seq_statements' states).
 typedef enum TapeSeqStatementState
@@ -1557,6 +1558,7 @@ typedef enum TapeSeqStatementState
     TAPE_SEQ_S_VALUE,          // the statement in it read: it ends where that one does
     TAPE_SEQ_S_IF_THEN,
     TAPE_SEQ_S_DO_BODY,
+    TAPE_SEQ_S_FOR_HEAD,       // a for's first clause read: its other two, then its body
 } TapeSeqStatementState;
 
 typedef struct TapeSeqStatement TapeSeqStatement;
@@ -1565,7 +1567,7 @@ struct TapeSeqStatement
     uint8_t state;             // TapeSeqStatementState
     uint32_t at;
     uint32_t to;               // the end of what holds it
-    uint32_t close;            // a block's `}`
+    uint32_t close;            // a block's `}`, a while's or a for's `)`
     uint32_t depth;            // the parser's depth (a statement's own, once read: one more than its holder's)
 };
 
@@ -1644,6 +1646,24 @@ static void tape_seq_statements(TapeSeqParse* p, TapeSeqStatement* stack, uint32
                     call_at = at + 1u;
                     done = false;
                 }
+                else if ((kind == TAPE_KW_WHILE || kind == TAPE_KW_FOR) && at + 1u < f->to && p->kinds[at + 1u] == TAPE_LPAREN)
+                {
+                    // A while's condition, then its body; or a for's first clause as a statement, then the rest of it
+                    // (TAPE_SEQ_S_FOR_HEAD).
+                    f->close = tape_seq_partner(p, at + 1u);
+                    p->failed |= f->close + 1u >= f->to || (kind == TAPE_KW_WHILE && at + 2u >= f->close);
+                    if (!p->failed && kind == TAPE_KW_WHILE)
+                    {
+                        tape_seq_full(p, at + 2u, f->close, f->depth + 1u);
+                    }
+                    f->state = kind == TAPE_KW_WHILE ? TAPE_SEQ_S_VALUE : TAPE_SEQ_S_FOR_HEAD;
+                    call_at = kind == TAPE_KW_WHILE ? f->close + 1u : at + 2u;
+                    done = p->failed;
+                }
+                else if ((kind == TAPE_KW_BREAK || kind == TAPE_KW_CONTINUE) && at + 1u < f->to && p->kinds[at + 1u] == TAPE_SEMI)
+                {
+                    next = at + 2u;
+                }
                 else if ((kind >= TAPE_KW_VOID && kind <= TAPE_KW_STATIC_ASSERT) || (kind == TAPE_IDENT && tape_seq_type_at(p, at)))
                 {
                     // A declaration: each declarator's initializer a full expression.
@@ -1712,6 +1732,25 @@ static void tape_seq_statements(TapeSeqParse* p, TapeSeqStatement* stack, uint32
                     next = close + 2u;
                 }
                 done = true;
+                break;
+            }
+            case TAPE_SEQ_S_FOR_HEAD:
+            {
+                // The first clause read: the condition and the step, each a full expression where it is one.
+                const uint32_t condition = next;
+                const uint32_t semicolon_at = tape_seq_scan(p, condition, f->close, semicolon);
+                p->failed |= condition > f->close || semicolon_at >= f->close;
+                if (!p->failed && condition < semicolon_at)
+                {
+                    tape_seq_full(p, condition, semicolon_at, f->depth + 1u);
+                }
+                if (!p->failed && semicolon_at + 1u < f->close)
+                {
+                    tape_seq_full(p, semicolon_at + 1u, f->close, f->depth + 1u);
+                }
+                f->state = TAPE_SEQ_S_VALUE;
+                call_at = f->close + 1u;
+                done = p->failed;
                 break;
             }
             default:
