@@ -2690,7 +2690,8 @@ static bool foreign_driver_test_dynamic_exported(String8 bytes, const char* name
 }
 
 // --dynamic-list exports its defined names in a dynamic executable's and a static PIE's .dynsym (QEMU's plugin
-// symbols, #4955), ignoring names the link doesn't define; a version node's name or an unreadable file is refused
+// symbols, #4955), ignoring names the link doesn't define; -E/--export-dynamic exports every defined global
+// (#4973); a version node's name or an unreadable file is refused
 // as GNU ld refuses them. --no-undefined (and --no-allow-shlib-undefined, --allow-shlib-undefined last undoing it)
 // checks needed libraries' references in the raw command too (#4954), while the default keeps link-foreign's
 // unchecked libraries (#4947). The kernel link's other options (#4962) are taken as what the output already
@@ -2780,6 +2781,42 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
         const String8 bytes = foreign_driver_test_invoke(tally, directory, "dynamic_list_static_pie", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
         foreign_test_expect(tally, foreign_driver_test_dynamic_exported(bytes, "driver_pick"),
                             "a static PIE's dynamic list exports too", "dynamic_list_static_pie");
+    }
+    {
+        char* arguments[] = {
+            (char*)"-pie",
+            (char*)"-dynamic-linker",
+            interpreter.pointer,
+            files->objects[FOREIGN_DRIVER_TEST_START],
+            files->objects[FOREIGN_DRIVER_TEST_FIRST],
+            (char*)"--export-dynamic",
+        };
+        const String8 bytes = foreign_driver_test_invoke(tally, directory, "export_dynamic_pie", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+        foreign_test_expect(tally, foreign_driver_test_dynamic_exported(bytes, "driver_pick") && foreign_driver_test_dynamic_exported(bytes, "_start"),
+                            "--export-dynamic exports every defined global", "export_dynamic_pie");
+    }
+    {
+        char* arguments[] = {
+            (char*)"-pie",
+            (char*)"-dynamic-linker",
+            interpreter.pointer,
+            files->objects[FOREIGN_DRIVER_TEST_START],
+            files->objects[FOREIGN_DRIVER_TEST_FIRST],
+            (char*)"-E",
+        };
+        const String8 bytes = foreign_driver_test_invoke(tally, directory, "export_dynamic_short", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+        foreign_test_expect(tally, foreign_driver_test_dynamic_exported(bytes, "driver_pick"), "-E exports too", "export_dynamic_short");
+    }
+    {
+        char* arguments[] = {
+            (char*)"-static",
+            (char*)"-pie",
+            files->objects[FOREIGN_DRIVER_TEST_START],
+            files->objects[FOREIGN_DRIVER_TEST_FIRST],
+            (char*)"--export-dynamic",
+        };
+        const String8 bytes = foreign_driver_test_invoke(tally, directory, "export_dynamic_static_pie", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+        foreign_test_expect(tally, foreign_driver_test_dynamic_exported(bytes, "driver_pick"), "a static PIE's --export-dynamic exports too", "export_dynamic_static_pie");
     }
     {
         char* arguments[] = {
