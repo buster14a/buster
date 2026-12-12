@@ -7568,6 +7568,12 @@
         .loud = true,
     },
     {
+        .name = "__int128 and unsigned __int128 bit-fields: 16-byte containers, a field crossing into a second, straddling reads and writes, signed extension, packed records and a union, byte for byte as clang lays them out (#4246)",
+        .argument = 5,
+        .expected = 74210073,
+        .source_path = "tests/tape/int128/bit-fields.c",
+    },
+    {
         .name = "attributes where clang takes them silently stay on the path (#4344)",
         .argument = 5,
         .expected = 10,

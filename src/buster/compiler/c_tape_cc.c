@@ -1027,9 +1027,46 @@ static void tape_cc_init_store(TapeCC* cc, TapeInitTarget* target, uint32_t type
             {
                 tape_cc_enum_conversion(cc, value->type, field->inner);
             }
-            if (!tape_class_in(from, BUSTER_TAPE_CLASSES_GP) || field->size > 8u)
+            if (!tape_class_in(from, BUSTER_TAPE_CLASSES_GP | BUSTER_TAPE_CLASSES_WIDE128) ||
+                (field->size > 8u && !tape_cc_bitfield_wide128(field)))
             {
                 tape_cc_bail(cc, "a bit-field initializer the path doesn't write");
+            }
+            else if (tape_cc_bitfield_wide128(field))
+            {
+                // A __int128 field's unit (#4246): its at most seventeen bytes read, masked and written through a
+                // host 128-bit word, the value from a wide constant's halves or a narrower one's extension.
+                typedef unsigned __int128 TapeU128;
+                const uint32_t cnt = field->count != 0 ? field->count : field->size;
+                uint8_t* const unit_bytes = tape_cc_static_bytes(cc, target, offset + cnt) + offset;
+                TapeU128 unit = 0;
+                memcpy(&unit, unit_bytes, cnt <= 16u ? cnt : 16u);
+                TapeU128 bits = 0;
+                if (tape_class_in(from, BUSTER_TAPE_CLASSES_WIDE128))
+                {
+                    uint64_t halves[2] = { 0, 0 };
+                    tape_cc_wide_halves(cc, &v, halves, halves + 1);
+                    bits = ((TapeU128)halves[1] << 64) | halves[0];
+                }
+                else if (tape_class_in(from, BUSTER_TAPE_CLASSES_SIGNED))
+                {
+                    bits = (TapeU128)(__int128)v.imm;
+                }
+                else
+                {
+                    bits = (TapeU128)(uint64_t)v.imm;
+                }
+                const TapeU128 field_mask = field->bit_width >= 128u ? ~(TapeU128)0 : (((TapeU128)1 << field->bit_width) - 1u);
+                const TapeU128 mask = field_mask << field->bit_offset;
+                unit = (unit & ~mask) | ((bits & field_mask) << field->bit_offset);
+                memcpy(unit_bytes, &unit, cnt <= 16u ? cnt : 16u);
+                if (cnt > 16u)
+                {
+                    // A packed field's seventeenth byte: its bits are the value's past 128 - bit_offset.
+                    const uint64_t extra_mask = (uint64_t)(field_mask >> (128u - field->bit_offset));
+                    const uint64_t put = (uint64_t)((bits & field_mask) >> (128u - field->bit_offset));
+                    unit_bytes[16] = (uint8_t)((unit_bytes[16] & ~extra_mask) | (put & extra_mask));
+                }
             }
             else
             {
