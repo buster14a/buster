@@ -1010,6 +1010,7 @@ int main(int argc, char** argv)
             if (file_count < 2048u) files[file_count++] = a;
         }
         if (file_count == 0u) return 1;
+        eng.batch_mode = file_count > 1u;
         // 1 warmup pass across all files to pre-fault slab + include dir FDs.
         uint64_t total_src_bytes = 0u;
         char obuf[1024];
@@ -1036,6 +1037,7 @@ int main(int argc, char** argv)
         const uint64_t t0 = wf_now_ns();
         for (uint32_t r = 0u; r < reps; r += 1u)
         {
+            wf_hdr_pool_reset_cold(&eng);
             for (uint32_t fi = 0u; fi < file_count; fi += 1u)
             {
                 wf_engine_reset_warm(&eng);
@@ -1158,6 +1160,7 @@ int main(int argc, char** argv)
         fprintf(stderr, "usage: buster-wf [-nostdinc] [-I dir] [-D NAME[=VAL]] [-U NAME] -c input.c [-o output.o]\n");
         return 1;
     }
+    eng.batch_mode = in_count > 1u;
 
     char obuf[1024];
     for (uint32_t fi = 0u; fi < in_count; fi += 1u)

@@ -62,6 +62,7 @@ static bool wf_engine_init(WfEngine* eng, uint64_t slab_bytes)
         eng->f64_is_f32 = (uint8_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_F64_POOL * sizeof(uint8_t), 64u);
         eng->ident_ty_extra = (uint8_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_IDENTS * sizeof(uint8_t), 64u);
         eng->macros = (WfMacro*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_MACROS * sizeof(WfMacro), 64u);
+        eng->macro_def_hash = (uint64_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_MACROS * sizeof(uint64_t), 64u);
         eng->macro_of_ident = (uint32_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_IDENTS * sizeof(uint32_t), 64u);
         eng->str_pool_cap = 8u << 20;
         eng->str_pool = (uint8_t*)wf_slab_alloc(s, eng->str_pool_cap, 64u);
@@ -99,6 +100,7 @@ static bool wf_engine_init(WfEngine* eng, uint64_t slab_bytes)
         eng->relocs = (WfObjReloc*)wf_slab_alloc(s, (uint64_t)(BUSTER_WF_MAX_RELOCS + 16u) * sizeof(WfObjReloc), 64u);
         eng->data_relocs = (WfObjReloc*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_DATA_RELOCS * sizeof(WfObjReloc), 64u);
         eng->vfs_entries = (WfVfsEntry*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_VFS_HDRS * sizeof(WfVfsEntry), 64u);
+        eng->predef_snap = (WfPredefSnap*)wf_slab_alloc(s, sizeof(WfPredefSnap), 64u);
         eng->slab.persistent_end = eng->slab.used;
 
         // 192 MB contiguous virtual source arena (0..96MB per-TU + 96..192MB persistent zero-copy VFS header pool!).
@@ -113,12 +115,13 @@ static bool wf_engine_init(WfEngine* eng, uint64_t slab_bytes)
              eng->ident_asm_off != NULL && eng->struct_fields != NULL && eng->arr_info != NULL && eng->fn_sigs != NULL &&
              eng->i64_pool != NULL && eng->i64_type != NULL && eng->i64_is_ll != NULL &&
              eng->f64_pool != NULL && eng->f64_is_f32 != NULL && eng->ident_ty_extra != NULL &&
+             eng->macros != NULL && eng->macro_def_hash != NULL && eng->macro_of_ident != NULL &&
              eng->pp_tok_kind != NULL && eng->pp_tok_len != NULL && eng->pp_tok_flags != NULL && eng->pp_tok_data != NULL &&
              eng->pp_param_ids != NULL && eng->pp_hs_pool != NULL && eng->pp_work_in != NULL && eng->pp_work_out != NULL &&
              eng->pp_spill != NULL &&
              eng->text != NULL && eng->rodata != NULL && eng->data_sec != NULL && eng->tdata != NULL &&
              eng->syms != NULL && eng->sym_remap != NULL && eng->relocs != NULL && eng->data_relocs != NULL &&
-             eng->vfs_entries != NULL && eng->vfs_ht != NULL &&
+             eng->vfs_entries != NULL && eng->vfs_ht != NULL && eng->predef_snap != NULL &&
              eng->elf_out != NULL && eng->src_arena != NULL;
         if (ok)
         {
@@ -179,15 +182,167 @@ static void wf_engine_destroy(WfEngine* eng)
         eng->inl_len = NULL;
         eng->inl_data = NULL;
     }
+    if (eng->hdr_pool != NULL)
+    {
+        (void)munmap(eng->hdr_pool, sizeof(WfHdrReplayPool));
+        eng->hdr_pool = NULL;
+    }
     wf_slab_destroy(&eng->slab);
     wf_slab_destroy(&eng->hot_slab);
+}
+
+BUSTER_WF_COLD
+static uint64_t wf_predef_cfg_hash_cold(const WfEngine* eng)
+{
+    uint64_t h = UINT64_C(0xcbf29ce484222325) ^ (eng->pp_strict_ansi ? UINT64_C(1) : UINT64_C(0));
+    h = (h ^ (uint64_t)eng->cli_define_count) * UINT64_C(0x100000001b3);
+    for (uint32_t i = 0u; i < eng->cli_define_count; i += 1u)
+    {
+        const char* const s = eng->cli_defines[i];
+        if (s != NULL)
+        {
+            for (const uint8_t* p = (const uint8_t*)s; *p != 0u; p += 1u)
+            {
+                h = (h ^ (uint64_t)*p) * UINT64_C(0x100000001b3);
+            }
+        }
+        h = (h ^ UINT64_C(0xfe)) * UINT64_C(0x100000001b3);
+    }
+    h = (h ^ (uint64_t)eng->cli_undef_count) * UINT64_C(0x100000001b3);
+    for (uint32_t i = 0u; i < eng->cli_undef_count; i += 1u)
+    {
+        const char* const s = eng->cli_undefs[i];
+        if (s != NULL)
+        {
+            for (const uint8_t* p = (const uint8_t*)s; *p != 0u; p += 1u)
+            {
+                h = (h ^ (uint64_t)*p) * UINT64_C(0x100000001b3);
+            }
+        }
+        h = (h ^ UINT64_C(0xfd)) * UINT64_C(0x100000001b3);
+    }
+    return h;
+}
+
+BUSTER_WF_COLD
+static void wf_predef_snap_capture_cold(WfEngine* eng, uint64_t cfg_hash)
+{
+    WfPredefSnap* const snap = eng->predef_snap;
+    if (snap == NULL) return;
+    if (eng->ident_count + 1u >= BUSTER_WF_PSNAP_MAX_IDENTS ||
+        eng->macro_count + 1u >= BUSTER_WF_PSNAP_MAX_MACROS ||
+        eng->l2_dirty_count > BUSTER_WF_PSNAP_MAX_L2 ||
+        eng->str_pool_used > BUSTER_WF_PSNAP_MAX_STR ||
+        eng->pp_tok_used > BUSTER_WF_PSNAP_MAX_TOKS ||
+        eng->pp_param_used > BUSTER_WF_PSNAP_MAX_PARAMS ||
+        eng->i64_count > BUSTER_WF_PSNAP_MAX_LITS ||
+        eng->f64_count > BUSTER_WF_PSNAP_MAX_LITS ||
+        eng->struct_count != 1u || eng->arr_count != 1u)
+    {
+        return;
+    }
+    for (uint32_t m = 1u; m <= eng->macro_count; m += 1u)
+    {
+        if (eng->macros[m].mac_kind == WF_MAC_LAZY && eng->macros[m].tok_start < BUSTER_WF_VFS_ARENA_BASE)
+        {
+            return;
+        }
+    }
+
+    snap->cfg_hash = cfg_hash;
+    snap->ident_count = eng->ident_count;
+    snap->str_pool_used = eng->str_pool_used;
+    snap->macro_count = eng->macro_count;
+    snap->pp_tok_used = eng->pp_tok_used;
+    snap->pp_param_used = eng->pp_param_used;
+    snap->i64_count = eng->i64_count;
+    snap->f64_count = eng->f64_count;
+    snap->pp_macro_gen = eng->pp_macro_gen;
+    snap->main_ident_id = eng->main_ident_id;
+    snap->va_list_type = eng->va_list_type;
+    snap->va_args_ident_id = eng->va_args_ident_id;
+    snap->defined_ident_id = eng->defined_ident_id;
+    snap->has_builtin_id = eng->has_builtin_id;
+    snap->has_attribute_id = eng->has_attribute_id;
+    snap->has_feature_id = eng->has_feature_id;
+    snap->has_extension_id = eng->has_extension_id;
+    snap->has_include_id = eng->has_include_id;
+    snap->has_include_next_id = eng->has_include_next_id;
+    snap->line_ident_id = eng->line_ident_id;
+    snap->file_ident_id = eng->file_ident_id;
+    snap->counter_ident_id = eng->counter_ident_id;
+    snap->date_ident_id = eng->date_ident_id;
+    snap->time_ident_id = eng->time_ident_id;
+    snap->base_file_ident_id = eng->base_file_ident_id;
+    snap->has_macros = eng->has_macros;
+    snap->has_defines = eng->has_defines;
+
+    const uint32_t nl2 = eng->l2_dirty_count;
+    snap->l2_count = nl2;
+    for (uint32_t i = 0u; i < nl2; i += 1u)
+    {
+        const uint16_t si = eng->l2_dirty_sets[i];
+        snap->l2_set_idx[i] = si;
+        snap->l2_sets[i] = eng->l2_idents[si];
+    }
+    memcpy(snap->t0_raw, eng->t0, sizeof(snap->t0_raw));
+    memcpy(snap->str_pool, eng->str_pool, eng->str_pool_used);
+    const uint32_t nid = eng->ident_count + 1u;
+    memcpy(snap->ident_str_off, eng->ident_str_off, (size_t)nid * sizeof(uint32_t));
+    memcpy(snap->ident_str_len, eng->ident_str_len, (size_t)nid * sizeof(uint16_t));
+    memcpy(snap->binds, eng->binds, (size_t)nid * sizeof(WfBind));
+    memcpy(snap->macros, eng->macros, (size_t)(eng->macro_count + 1u) * sizeof(WfMacro));
+    memcpy(snap->macro_def_hash, eng->macro_def_hash, (size_t)(eng->macro_count + 1u) * sizeof(uint64_t));
+    memcpy(snap->macro_of_ident, eng->macro_of_ident, (size_t)nid * sizeof(uint32_t));
+    const size_t bw = (size_t)((nid + 63u) >> 6) * sizeof(uint64_t);
+    memcpy(snap->is_macro_bits, eng->is_macro_bits, bw);
+    memcpy(snap->is_defined_bits, eng->is_defined_bits, bw);
+    memcpy(snap->defined_bloom, eng->defined_bloom, sizeof(snap->defined_bloom));
+    if (eng->pp_tok_used > 0u)
+    {
+        memcpy(snap->pp_tok_kind, eng->pp_tok_kind, eng->pp_tok_used);
+        memcpy(snap->pp_tok_len, eng->pp_tok_len, eng->pp_tok_used);
+        memcpy(snap->pp_tok_flags, eng->pp_tok_flags, eng->pp_tok_used);
+        memcpy(snap->pp_tok_data, eng->pp_tok_data, (size_t)eng->pp_tok_used * sizeof(uint32_t));
+    }
+    if (eng->pp_param_used > 0u)
+    {
+        memcpy(snap->pp_param_ids, eng->pp_param_ids, (size_t)eng->pp_param_used * sizeof(uint32_t));
+    }
+    if (eng->i64_count > 0u)
+    {
+        memcpy(snap->i64_pool, eng->i64_pool, (size_t)eng->i64_count * sizeof(uint64_t));
+        memcpy(snap->i64_type, eng->i64_type, (size_t)eng->i64_count * sizeof(uint32_t));
+        memcpy(snap->i64_is_ll, eng->i64_is_ll, eng->i64_count);
+    }
+    if (eng->f64_count > 0u)
+    {
+        memcpy(snap->f64_pool, eng->f64_pool, (size_t)eng->f64_count * sizeof(uint64_t));
+        memcpy(snap->f64_is_f32, eng->f64_is_f32, eng->f64_count);
+    }
+    snap->struct1 = eng->structs[1];
+    snap->arr1 = eng->arr_info[1];
+    snap->valid = true;
 }
 
 // Fast warm reset between compilations (zero mmap/munmap, zero page faults!).
 BUSTER_WF_COLD
 static void wf_engine_reset_warm(WfEngine* eng)
 {
-    memset(eng->t0, 0, (size_t)BUSTER_WF_T0_SIZE * sizeof(uint64_t));
+    eng->warm_reset_count += 1u;
+    eng->hdr_rec_active = false;
+    eng->hdr_replay_var = NULL;
+    const WfPredefSnap* const snap = eng->predef_snap;
+    const bool use_snap = snap != NULL && snap->valid && snap->cfg_hash == wf_predef_cfg_hash_cold(eng);
+
+    if (use_snap)
+    {
+        memcpy(eng->t0, snap->t0_raw, sizeof(snap->t0_raw));
+    }
+    else
+    {
+        memset(eng->t0, 0, (size_t)BUSTER_WF_T0_SIZE * sizeof(uint64_t));
+    }
     eng->t1_gen += 1u;
     if (__builtin_expect(eng->t1_gen == 0u, 0))
     {
@@ -218,7 +373,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     if (eng->has_defines)
     {
         memset(eng->is_defined_bits, 0, bit_words);
-        memset(eng->defined_bloom, 0, sizeof(eng->defined_bloom));
+        if (!use_snap) memset(eng->defined_bloom, 0, sizeof(eng->defined_bloom));
     }
     if (eng->struct_field_count != 0u || eng->memb_dirty_count != 0u)
     {
@@ -244,19 +399,9 @@ static void wf_engine_reset_warm(WfEngine* eng)
     memset(eng->ident_ty_extra, 0, (size_t)nclear * sizeof(uint8_t));
     memset(eng->tag_struct_id, 0, (size_t)nclear * sizeof(uint32_t));
 
-    eng->ident_count = 0u;
-    eng->struct_count = 0u;
     eng->struct_field_count = 0u;
-    eng->arr_count = 0u;
     eng->fn_sig_count = 0u;
-    eng->i64_count = 0u;
-    eng->f64_count = 0u;
-    eng->macro_count = 0u;
-    eng->has_macros = false;
-    eng->has_defines = false;
     eng->pp_if_depth = 0u;
-    eng->str_pool[0] = 0;
-    eng->str_pool_used = 1u;
     eng->mop_count = 0u;
     eng->flush_gen = 0u;
     eng->expr_depth = 0u;
@@ -299,29 +444,18 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->lex_pos = 0u;
     eng->carry_brace = 0u;
     eng->carry_paren = 0u;
-    eng->main_ident_id = 0u;
     eng->failed = false;
     eng->fail_reason = NULL;
     memset(&eng->stats, 0, sizeof(eng->stats));
 
-    eng->pp_tok_used = 0u;
-    eng->pp_param_used = 0u;
     eng->pp_hs_used = 0u;
     eng->pp_macro_sp = 0u;
     eng->pp_counter = 0u;
-    eng->pp_macro_gen = 1u;
     eng->inc_depth = 0u;
     eng->hdr_cache_count = 0u;
-    eng->pp_predefs_seeded = false;
     eng->pp_deferred_macro = false;
     eng->pp_deferred_pos = 0u;
     eng->lex_stopped_at_dir = false;
-    eng->line_ident_id = 0u;
-    eng->file_ident_id = 0u;
-    eng->counter_ident_id = 0u;
-    eng->date_ident_id = 0u;
-    eng->time_ident_id = 0u;
-    eng->base_file_ident_id = 0u;
     eng->cur_src_start = 0u;
     eng->cur_src_end = (uint32_t)eng->src_len;
     eng->inc_stack[0].line_off = 0u;
@@ -335,7 +469,109 @@ static void wf_engine_reset_warm(WfEngine* eng)
         eng->src_arena_used = path_keep > base_keep ? path_keep : base_keep;
     }
     eng->src = eng->src_arena;
-    wf_seed_keywords(eng);
+
+    if (use_snap)
+    {
+        WfL2Set* const l2 = eng->l2_idents;
+        const uint32_t nl2 = snap->l2_count;
+        for (uint32_t i = 0u; i < nl2; i += 1u)
+        {
+            const uint16_t si = snap->l2_set_idx[i];
+            l2[si] = snap->l2_sets[i];
+            eng->l2_dirty_sets[i] = si;
+        }
+        eng->l2_dirty_count = nl2;
+        const uint32_t nid = snap->ident_count + 1u;
+        const size_t sbw = (size_t)((nid + 63u) >> 6) * sizeof(uint64_t);
+        memcpy(eng->str_pool, snap->str_pool, snap->str_pool_used);
+        memcpy(eng->ident_str_off, snap->ident_str_off, (size_t)nid * sizeof(uint32_t));
+        memcpy(eng->ident_str_len, snap->ident_str_len, (size_t)nid * sizeof(uint16_t));
+        memcpy(eng->binds, snap->binds, (size_t)nid * sizeof(WfBind));
+        memcpy(eng->macros, snap->macros, (size_t)(snap->macro_count + 1u) * sizeof(WfMacro));
+        memcpy(eng->macro_def_hash, snap->macro_def_hash, (size_t)(snap->macro_count + 1u) * sizeof(uint64_t));
+        memcpy(eng->macro_of_ident, snap->macro_of_ident, (size_t)nid * sizeof(uint32_t));
+        memcpy(eng->is_macro_bits, snap->is_macro_bits, sbw);
+        memcpy(eng->is_defined_bits, snap->is_defined_bits, sbw);
+        memcpy(eng->defined_bloom, snap->defined_bloom, sizeof(snap->defined_bloom));
+        if (snap->pp_tok_used > 0u)
+        {
+            memcpy(eng->pp_tok_kind, snap->pp_tok_kind, snap->pp_tok_used);
+            memcpy(eng->pp_tok_len, snap->pp_tok_len, snap->pp_tok_used);
+            memcpy(eng->pp_tok_flags, snap->pp_tok_flags, snap->pp_tok_used);
+            memcpy(eng->pp_tok_data, snap->pp_tok_data, (size_t)snap->pp_tok_used * sizeof(uint32_t));
+        }
+        if (snap->pp_param_used > 0u)
+        {
+            memcpy(eng->pp_param_ids, snap->pp_param_ids, (size_t)snap->pp_param_used * sizeof(uint32_t));
+        }
+        if (snap->i64_count > 0u)
+        {
+            memcpy(eng->i64_pool, snap->i64_pool, (size_t)snap->i64_count * sizeof(uint64_t));
+            memcpy(eng->i64_type, snap->i64_type, (size_t)snap->i64_count * sizeof(uint32_t));
+            memcpy(eng->i64_is_ll, snap->i64_is_ll, snap->i64_count);
+        }
+        if (snap->f64_count > 0u)
+        {
+            memcpy(eng->f64_pool, snap->f64_pool, (size_t)snap->f64_count * sizeof(uint64_t));
+            memcpy(eng->f64_is_f32, snap->f64_is_f32, snap->f64_count);
+        }
+        eng->ident_count = snap->ident_count;
+        eng->str_pool_used = snap->str_pool_used;
+        eng->macro_count = snap->macro_count;
+        eng->pp_tok_used = snap->pp_tok_used;
+        eng->pp_param_used = snap->pp_param_used;
+        eng->i64_count = snap->i64_count;
+        eng->f64_count = snap->f64_count;
+        eng->pp_macro_gen = snap->pp_macro_gen;
+        eng->main_ident_id = snap->main_ident_id;
+        eng->va_list_type = snap->va_list_type;
+        eng->va_args_ident_id = snap->va_args_ident_id;
+        eng->defined_ident_id = snap->defined_ident_id;
+        eng->has_builtin_id = snap->has_builtin_id;
+        eng->has_attribute_id = snap->has_attribute_id;
+        eng->has_feature_id = snap->has_feature_id;
+        eng->has_extension_id = snap->has_extension_id;
+        eng->has_include_id = snap->has_include_id;
+        eng->has_include_next_id = snap->has_include_next_id;
+        eng->line_ident_id = snap->line_ident_id;
+        eng->file_ident_id = snap->file_ident_id;
+        eng->counter_ident_id = snap->counter_ident_id;
+        eng->date_ident_id = snap->date_ident_id;
+        eng->time_ident_id = snap->time_ident_id;
+        eng->base_file_ident_id = snap->base_file_ident_id;
+        eng->has_macros = snap->has_macros;
+        eng->has_defines = snap->has_defines;
+        eng->struct_count = 1u;
+        eng->arr_count = 1u;
+        eng->structs[1] = snap->struct1;
+        eng->arr_info[1] = snap->arr1;
+        eng->pp_predefs_seeded = true;
+    }
+    else
+    {
+        eng->ident_count = 0u;
+        eng->struct_count = 0u;
+        eng->arr_count = 0u;
+        eng->i64_count = 0u;
+        eng->f64_count = 0u;
+        eng->macro_count = 0u;
+        eng->has_macros = false;
+        eng->has_defines = false;
+        eng->str_pool[0] = 0;
+        eng->str_pool_used = 1u;
+        eng->main_ident_id = 0u;
+        eng->pp_tok_used = 0u;
+        eng->pp_param_used = 0u;
+        eng->pp_macro_gen = 1u;
+        eng->pp_predefs_seeded = false;
+        eng->line_ident_id = 0u;
+        eng->file_ident_id = 0u;
+        eng->counter_ident_id = 0u;
+        eng->date_ident_id = 0u;
+        eng->time_ident_id = 0u;
+        eng->base_file_ident_id = 0u;
+        wf_seed_keywords(eng);
+    }
 }
 
 static void wf_unmap_source(WfEngine* eng)
@@ -489,11 +725,6 @@ static bool wf_write_elf_file(const WfEngine* eng, const char* out_path)
 BUSTER_WF_COLD
 static void wf_prepare_unit_cold(WfEngine* eng)
 {
-    if (!eng->pp_predefs_seeded)
-    {
-        wf_pp_seed_predefines_cold(eng);
-        eng->pp_predefs_seeded = true;
-    }
     {
         uint64_t vh = UINT64_C(0xcbf29ce484222325) ^ (uint64_t)eng->inc_dir_count;
         for (uint32_t d = 0u; d < eng->inc_dir_count; d += 1u)
@@ -514,6 +745,24 @@ static void wf_prepare_unit_cold(WfEngine* eng)
             eng->vfs_used = 0u;
             memset(eng->vfs_ht, 0, (size_t)BUSTER_WF_VFS_HT_SIZE * sizeof(uint16_t));
             eng->vfs_inc_hash = vh;
+            wf_hdr_pool_reset_cold(eng);
+            if (eng->predef_snap != NULL && eng->predef_snap->valid)
+            {
+                eng->predef_snap->valid = false;
+                if (eng->pp_predefs_seeded)
+                {
+                    wf_engine_reset_warm(eng);
+                }
+            }
+        }
+    }
+    if (!eng->pp_predefs_seeded)
+    {
+        wf_pp_seed_predefines_cold(eng);
+        eng->pp_predefs_seeded = true;
+        if (eng->warm_reset_count >= 1u && eng->predef_snap != NULL && !eng->predef_snap->valid)
+        {
+            wf_predef_snap_capture_cold(eng, wf_predef_cfg_hash_cold(eng));
         }
     }
     eng->lex_pos = (uint64_t)eng->cur_src_start;
@@ -525,6 +774,8 @@ static void wf_prepare_unit_cold(WfEngine* eng)
     eng->pp_spill_head = 0u;
     eng->pp_spill_tail = 0u;
     eng->pp_spill_defer_off = UINT32_MAX;
+    eng->hdr_rec_active = false;
+    eng->hdr_replay_var = NULL;
     eng->tile->dyn_line_count = 0u;
     for (int32_t ci = (int32_t)eng->cli_include_count - 1; ci >= 0; ci -= 1)
     {
@@ -596,10 +847,30 @@ static bool wf_run_frontend_only(WfEngine* eng, bool timed)
         }
         if (eng->lex_pos >= (uint64_t)eng->cur_src_end && eng->inc_depth == 0u) break;
 
+        const uint32_t prev_fill = fill;
         const uint64_t t0 = timed ? wf_now_ns() : 0u;
         const uint32_t n = wf_lex_tile(eng, fill, 22528u);
         const uint64_t t1 = timed ? wf_now_ns() : 0u;
         if (timed) eng->stats.lex_ns += t1 - t0;
+        if (__builtin_expect(eng->hdr_replay_var != NULL, 0))
+        {
+            const WfHdrVariant* const rv = eng->hdr_replay_var;
+            eng->hdr_replay_var = NULL;
+            const uint64_t tr0 = timed ? wf_now_ns() : 0u;
+            fill = wf_hdr_apply_replay_cold(eng, rv, fill);
+            const uint64_t tr1 = timed ? wf_now_ns() : 0u;
+            if (timed) eng->stats.pp_ns += tr1 - tr0;
+            if (fill > 0u)
+            {
+                eng->tile->count = fill;
+                wf_structure_tile(eng);
+                if (timed) eng->stats.struct_ns += wf_now_ns() - tr1;
+                fill = 0u;
+            }
+            pending_exp = 0u;
+            eng->tile->dyn_line_count = 0u;
+            continue;
+        }
         if (n > fill)
         {
             wf_intern_tile(eng, fill);
@@ -609,6 +880,17 @@ static bool wf_run_frontend_only(WfEngine* eng, bool timed)
             fill = wf_pp_expand_tile(eng, pending_exp, chunk_eof);
             const uint64_t t2b = timed ? wf_now_ns() : 0u;
             if (timed) eng->stats.pp_ns += t2b - t2;
+            if (__builtin_expect(eng->hdr_rec_active, 0))
+            {
+                if (eng->pp_deferred_macro || eng->pp_spill_head < eng->pp_spill_tail)
+                {
+                    wf_hdr_rec_abort_cold(eng);
+                }
+                else
+                {
+                    wf_hdr_rec_capture_tokens_cold(eng, prev_fill, fill);
+                }
+            }
             if (eng->pp_deferred_macro)
             {
                 pending_exp = eng->pp_deferred_pos;
@@ -660,11 +942,24 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
             if (!eng->pp_deferred_macro && fill >= cur_target) break;
             if (fill >= defer_cap) break;
 
+            const uint32_t prev_fill = fill;
             const uint32_t lex_cap = eng->pp_deferred_macro ? defer_cap : cur_target;
             const uint64_t t0 = timed ? wf_now_ns() : 0u;
             const uint32_t n = wf_lex_tile(eng, fill, lex_cap);
             const uint64_t t1 = timed ? wf_now_ns() : 0u;
             if (timed) eng->stats.lex_ns += t1 - t0;
+
+            if (__builtin_expect(eng->hdr_replay_var != NULL, 0))
+            {
+                const WfHdrVariant* const rv = eng->hdr_replay_var;
+                eng->hdr_replay_var = NULL;
+                const uint64_t tr0 = timed ? wf_now_ns() : 0u;
+                fill = wf_hdr_apply_replay_cold(eng, rv, fill);
+                if (timed) eng->stats.pp_ns += wf_now_ns() - tr0;
+                pending_exp = fill;
+                eng->tile->dyn_line_count = 0u;
+                continue;
+            }
 
             if (n > fill)
             {
@@ -676,6 +971,18 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
                 fill = wf_pp_expand_tile(eng, pending_exp, chunk_eof);
                 const uint64_t t2b = timed ? wf_now_ns() : 0u;
                 if (timed) eng->stats.pp_ns += t2b - t2;
+
+                if (__builtin_expect(eng->hdr_rec_active, 0))
+                {
+                    if (eng->pp_deferred_macro || eng->pp_spill_head < eng->pp_spill_tail)
+                    {
+                        wf_hdr_rec_abort_cold(eng);
+                    }
+                    else
+                    {
+                        wf_hdr_rec_capture_tokens_cold(eng, prev_fill, fill);
+                    }
+                }
 
                 if (eng->pp_deferred_macro)
                 {

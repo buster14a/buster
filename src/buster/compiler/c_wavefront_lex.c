@@ -419,8 +419,8 @@ static inline __attribute__((always_inline)) bool wf_is_line_start_hash(const ui
     return q == 0u || src[q - 1u] == '\n' || src[q - 1u] == '\0';
 }
 
-static bool wf_is_macro_defined(const WfEngine* eng, const uint8_t* name, uint32_t name_len);
-static bool wf_try_get_macro_int_exact(const WfEngine* eng, const uint8_t* name, uint32_t name_len, int64_t* out_val);
+static bool wf_is_macro_defined(WfEngine* eng, const uint8_t* name, uint32_t name_len);
+static bool wf_try_get_macro_int_exact(WfEngine* eng, const uint8_t* name, uint32_t name_len, int64_t* out_val);
 static void wf_register_define(WfEngine* eng, const uint8_t* name, uint32_t name_len, uint8_t val_kind, uint32_t val_data);
 static void wf_register_define_empty(WfEngine* eng, const uint8_t* name, uint32_t name_len);
 static void wf_unregister_define(WfEngine* eng, const uint8_t* name, uint32_t name_len);
@@ -1060,7 +1060,7 @@ static inline bool wf_pp_tail_is_ws_or_comment(const uint8_t* src, uint64_t p, u
 
 // Flat, zero-allocation #if evaluator for single-line chains of [!]defined(X), [!]X, and X cmp INT joined by && or ||.
 BUSTER_WF_WARM_FE
-static bool wf_try_eval_if_flat(const WfEngine* eng, const uint8_t* s, uint32_t n, bool* out_true)
+static bool wf_try_eval_if_flat(WfEngine* eng, const uint8_t* s, uint32_t n, bool* out_true)
 {
     uint32_t i = 0u;
     uint32_t join_op = 0u; // 0=none, 1=&&, 2=||

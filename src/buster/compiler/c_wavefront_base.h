@@ -1515,6 +1515,263 @@ struct WfEngine
     uint32_t vfs_count;
     uint32_t vfs_used;
     uint64_t vfs_inc_hash;
+    uint64_t* macro_def_hash;
+    struct WfPredefSnap* predef_snap;
+    struct WfHdrReplayPool* hdr_pool;
+    const struct WfHdrVariant* hdr_replay_var;
+    uint32_t warm_reset_count;
+    bool hdr_rec_active;
+    bool batch_mode;
+};
+
+#define BUSTER_WF_PSNAP_MAX_IDENTS 1024u
+#define BUSTER_WF_PSNAP_MAX_MACROS 512u
+#define BUSTER_WF_PSNAP_MAX_L2 512u
+#define BUSTER_WF_PSNAP_MAX_STR 16384u
+#define BUSTER_WF_PSNAP_MAX_TOKS 1024u
+#define BUSTER_WF_PSNAP_MAX_PARAMS 128u
+#define BUSTER_WF_PSNAP_MAX_LITS 64u
+
+typedef struct WfPredefSnap WfPredefSnap;
+struct WfPredefSnap
+{
+    bool valid;
+    bool has_macros;
+    bool has_defines;
+    uint64_t cfg_hash;
+    uint32_t ident_count;
+    uint32_t str_pool_used;
+    uint32_t macro_count;
+    uint32_t pp_tok_used;
+    uint32_t pp_param_used;
+    uint32_t i64_count;
+    uint32_t f64_count;
+    uint32_t pp_macro_gen;
+    uint32_t main_ident_id;
+    uint32_t va_list_type;
+    uint32_t va_args_ident_id;
+    uint32_t defined_ident_id;
+    uint32_t has_builtin_id;
+    uint32_t has_attribute_id;
+    uint32_t has_feature_id;
+    uint32_t has_extension_id;
+    uint32_t has_include_id;
+    uint32_t has_include_next_id;
+    uint32_t line_ident_id;
+    uint32_t file_ident_id;
+    uint32_t counter_ident_id;
+    uint32_t date_ident_id;
+    uint32_t time_ident_id;
+    uint32_t base_file_ident_id;
+    uint32_t l2_count;
+    uint16_t l2_set_idx[BUSTER_WF_PSNAP_MAX_L2];
+    WfL2Set l2_sets[BUSTER_WF_PSNAP_MAX_L2] __attribute__((aligned(64)));
+    uint8_t t0_raw[BUSTER_WF_T0_SIZE * (sizeof(uint64_t) + sizeof(uint32_t))] __attribute__((aligned(64)));
+    uint8_t str_pool[BUSTER_WF_PSNAP_MAX_STR];
+    uint32_t ident_str_off[BUSTER_WF_PSNAP_MAX_IDENTS];
+    uint16_t ident_str_len[BUSTER_WF_PSNAP_MAX_IDENTS];
+    WfBind binds[BUSTER_WF_PSNAP_MAX_IDENTS];
+    WfMacro macros[BUSTER_WF_PSNAP_MAX_MACROS];
+    uint64_t macro_def_hash[BUSTER_WF_PSNAP_MAX_MACROS];
+    uint32_t macro_of_ident[BUSTER_WF_PSNAP_MAX_IDENTS];
+    uint64_t is_macro_bits[BUSTER_WF_PSNAP_MAX_IDENTS / 64u];
+    uint64_t is_defined_bits[BUSTER_WF_PSNAP_MAX_IDENTS / 64u];
+    uint64_t defined_bloom[512];
+    uint8_t pp_tok_kind[BUSTER_WF_PSNAP_MAX_TOKS];
+    uint8_t pp_tok_len[BUSTER_WF_PSNAP_MAX_TOKS];
+    uint8_t pp_tok_flags[BUSTER_WF_PSNAP_MAX_TOKS];
+    uint32_t pp_tok_data[BUSTER_WF_PSNAP_MAX_TOKS];
+    uint32_t pp_param_ids[BUSTER_WF_PSNAP_MAX_PARAMS];
+    uint64_t i64_pool[BUSTER_WF_PSNAP_MAX_LITS];
+    uint32_t i64_type[BUSTER_WF_PSNAP_MAX_LITS];
+    uint8_t i64_is_ll[BUSTER_WF_PSNAP_MAX_LITS];
+    uint64_t f64_pool[BUSTER_WF_PSNAP_MAX_LITS];
+    uint8_t f64_is_f32[BUSTER_WF_PSNAP_MAX_LITS];
+    WfStructInfo struct1;
+    WfArrayInfo arr1;
+};
+
+// Persistent dependency-tracked pre-tokenized header replay cache (Phase E2b; lazily mmap'd on multi-TU batches!).
+#define BUSTER_WF_HR_MAX_VARS 4096u
+#define BUSTER_WF_HR_INO_HT 4096u
+#define BUSTER_WF_HR_MAX_TOKS (4u << 20)
+#define BUSTER_WF_HR_MAX_DEPS 262144u
+#define BUSTER_WF_HR_MAX_SYMS 262144u
+#define BUSTER_WF_HR_MAX_MAC_EFFS 524288u
+#define BUSTER_WF_HR_MAX_HDR_EFFS 32768u
+#define BUSTER_WF_HR_MAX_I64 16384u
+#define BUSTER_WF_HR_MAX_F64 8192u
+#define BUSTER_WF_HR_STR_CAP (16u << 20)
+#define BUSTER_WF_HR_REC_MAX_TOKS 24576u
+#define BUSTER_WF_HR_REC_MAX_DEPS 512u
+#define BUSTER_WF_HR_REC_MAX_SYMS 2048u
+#define BUSTER_WF_HR_REC_MAX_MACS 4096u
+#define BUSTER_WF_HR_REC_MAX_LDEFS 4096u
+#define BUSTER_WF_HR_REC_MAX_LITS 512u
+
+typedef struct WfHdrDep WfHdrDep;
+struct WfHdrDep
+{
+    uint32_t name_off;
+    uint32_t hash;
+    uint16_t name_len;
+    uint8_t kind; // 0 = must be undef, 1 = must be def w/ exact def_hash, 2 = must be def (any value)
+    uint8_t pad;
+    uint64_t def_hash;
+};
+
+typedef struct WfHdrSym WfHdrSym;
+struct WfHdrSym
+{
+    uint32_t name_off;
+    uint32_t hash;
+    uint16_t name_len;
+    uint8_t must_not_be_macro;
+    uint8_t pad;
+};
+
+typedef struct WfHdrMacEff WfHdrMacEff;
+struct WfHdrMacEff
+{
+    uint32_t name_off;
+    uint32_t hash;
+    uint32_t val_a;
+    uint32_t val_b;
+    uint16_t name_len;
+    uint8_t eff_kind; // 0 = undef, 1 = def empty, 2 = def int(val_b), 3 = def lazy(vfs_off=val_a, len=val_b)
+    uint8_t pad;
+    uint64_t def_hash;
+};
+
+typedef struct WfHdrGuardEff WfHdrGuardEff;
+struct WfHdrGuardEff
+{
+    uint64_t dev;
+    uint64_t ino;
+    uint32_t vfs_idx;
+    uint8_t pragma_once;
+    uint8_t pad[3];
+};
+
+typedef struct WfHdrI64Lit WfHdrI64Lit;
+struct WfHdrI64Lit
+{
+    uint64_t val;
+    uint32_t ty;
+    uint8_t is_ll;
+    uint8_t pad[3];
+};
+
+typedef struct WfHdrF64Lit WfHdrF64Lit;
+struct WfHdrF64Lit
+{
+    uint64_t bits;
+    uint8_t is_f32;
+    uint8_t pad[7];
+};
+
+typedef struct WfHdrVariant WfHdrVariant;
+struct WfHdrVariant
+{
+    uint64_t dev;
+    uint64_t ino;
+    uint64_t used_kw_mask[2];
+    uint32_t dir_idx;
+    uint32_t tok_start;
+    uint32_t tok_count;
+    uint32_t dep_start;
+    uint32_t dep_count;
+    uint32_t sym_start;
+    uint32_t sym_count;
+    uint32_t mac_start;
+    uint32_t mac_count;
+    uint32_t hdr_start;
+    uint32_t hdr_count;
+    uint32_t i64_start;
+    uint32_t i64_count;
+    uint32_t f64_start;
+    uint32_t f64_count;
+    uint16_t next_var; // 0 = end, else (index + 1)
+    uint8_t has_float;
+    uint8_t used_inc_next;
+};
+
+typedef struct WfHdrInoSlot WfHdrInoSlot;
+struct WfHdrInoSlot
+{
+    uint64_t dev;
+    uint64_t ino;
+    uint16_t head_var; // 0 = empty, else (index + 1)
+    uint16_t var_count;
+    uint32_t pad;
+};
+
+typedef struct WfHdrRecorder WfHdrRecorder;
+struct WfHdrRecorder
+{
+    bool aborted;
+    bool has_float;
+    bool used_inc_next;
+    uint64_t dev;
+    uint64_t ino;
+    uint32_t dir_idx;
+    uint32_t if_depth_base;
+    uint32_t hdr_cache_base;
+    uint64_t used_kw_mask[2];
+    uint64_t ldef_kw_mask[2];
+    uint32_t tok_count;
+    uint32_t dep_count;
+    uint32_t sym_count;
+    uint32_t mac_count;
+    uint32_t ldef_count;
+    uint32_t i64_count;
+    uint32_t f64_count;
+    uint8_t tok_kind[BUSTER_WF_HR_REC_MAX_TOKS];
+    uint8_t tok_len[BUSTER_WF_HR_REC_MAX_TOKS];
+    uint32_t tok_data[BUSTER_WF_HR_REC_MAX_TOKS];
+    WfHdrDep deps[BUSTER_WF_HR_REC_MAX_DEPS];
+    uint16_t dep_ht[1024];
+    uint16_t dep_ht_dirty[BUSTER_WF_HR_REC_MAX_DEPS];
+    WfHdrSym syms[BUSTER_WF_HR_REC_MAX_SYMS];
+    uint32_t sym_ident_ids[BUSTER_WF_HR_REC_MAX_SYMS];
+    uint16_t sym_ht[4096];
+    uint16_t sym_ht_dirty[BUSTER_WF_HR_REC_MAX_SYMS];
+    WfHdrMacEff macs[BUSTER_WF_HR_REC_MAX_MACS];
+    uint32_t ldef_hashes[BUSTER_WF_HR_REC_MAX_LDEFS];
+    uint32_t ldef_name_off[BUSTER_WF_HR_REC_MAX_LDEFS];
+    uint16_t ldef_name_len[BUSTER_WF_HR_REC_MAX_LDEFS];
+    uint16_t ldef_ht[8192];
+    uint16_t ldef_ht_dirty[BUSTER_WF_HR_REC_MAX_LDEFS];
+    WfHdrI64Lit i64s[BUSTER_WF_HR_REC_MAX_LITS];
+    WfHdrF64Lit f64s[BUSTER_WF_HR_REC_MAX_LITS];
+    uint32_t str_rec_start;
+};
+
+typedef struct WfHdrReplayPool WfHdrReplayPool;
+struct WfHdrReplayPool
+{
+    uint32_t var_count;
+    uint32_t tok_used;
+    uint32_t dep_used;
+    uint32_t sym_used;
+    uint32_t mac_used;
+    uint32_t hdr_used;
+    uint32_t i64_used;
+    uint32_t f64_used;
+    uint32_t str_used;
+    WfHdrInoSlot ino_ht[BUSTER_WF_HR_INO_HT];
+    WfHdrVariant vars[BUSTER_WF_HR_MAX_VARS];
+    uint8_t tok_kind[BUSTER_WF_HR_MAX_TOKS] __attribute__((aligned(64)));
+    uint8_t tok_len[BUSTER_WF_HR_MAX_TOKS] __attribute__((aligned(64)));
+    uint32_t tok_data[BUSTER_WF_HR_MAX_TOKS] __attribute__((aligned(64)));
+    WfHdrDep deps[BUSTER_WF_HR_MAX_DEPS];
+    WfHdrSym syms[BUSTER_WF_HR_MAX_SYMS];
+    WfHdrMacEff macs[BUSTER_WF_HR_MAX_MAC_EFFS];
+    WfHdrGuardEff hdrs[BUSTER_WF_HR_MAX_HDR_EFFS];
+    WfHdrI64Lit i64s[BUSTER_WF_HR_MAX_I64];
+    WfHdrF64Lit f64s[BUSTER_WF_HR_MAX_F64];
+    uint8_t strs[BUSTER_WF_HR_STR_CAP];
+    WfHdrRecorder rec;
 };
 
 typedef struct WfDeferredInline WfDeferredInline;

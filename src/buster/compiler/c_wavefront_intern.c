@@ -541,29 +541,56 @@ static uint32_t wf_lookup_ident_ro_hash(const WfEngine* restrict eng, const uint
     return found_id;
 }
 
+BUSTER_WF_WARM_FE static void wf_hdr_rec_dep_cold(WfEngine* eng, const uint8_t* name, uint32_t name_len, uint32_t hash, uint8_t kind, uint64_t def_hash);
+BUSTER_WF_WARM_FE static void wf_hdr_rec_mac_eff_cold(WfEngine* eng, uint32_t id, const uint8_t* name, uint32_t name_len, uint8_t eff_kind, uint32_t val_a, uint32_t val_b, uint64_t def_hash);
+
+static inline uint64_t wf_hash_bytes64(const uint8_t* p, uint32_t len)
+{
+    uint64_t h = UINT64_C(0xcbf29ce484222325) ^ (uint64_t)len;
+    for (uint32_t i = 0u; i < len; i += 1u)
+    {
+        h = (h ^ (uint64_t)p[i]) * UINT64_C(0x100000001b3);
+    }
+    return h;
+}
+
 BUSTER_WF_WARM_FE
-static bool wf_is_macro_defined(const WfEngine* eng, const uint8_t* name, uint32_t name_len)
+static bool wf_is_macro_defined(WfEngine* eng, const uint8_t* name, uint32_t name_len)
 {
     bool res = false;
-    if (eng->has_defines && name_len > 0u)
+    uint32_t hash = 0u;
+    if (name_len > 0u)
     {
-        const uint32_t hash = name_len <= 24u ? wf_hash_24_u32(name, name_len) : wf_hash_long(name, name_len);
-        const uint64_t bm = wf_bloom_mask(hash);
-        if (__builtin_expect((eng->defined_bloom[wf_bloom_word(hash)] & bm) == bm, 0))
+        if (eng->has_defines)
         {
-            const uint32_t id = wf_lookup_ident_ro_hash(eng, name, name_len, hash);
-            res = id != 0u && (((eng->is_defined_bits[id >> 6] >> (id & 63u)) & 1u) != 0u);
+            hash = name_len <= 24u ? wf_hash_24_u32(name, name_len) : wf_hash_long(name, name_len);
+            const uint64_t bm = wf_bloom_mask(hash);
+            if (__builtin_expect((eng->defined_bloom[wf_bloom_word(hash)] & bm) == bm, 0))
+            {
+                const uint32_t id = wf_lookup_ident_ro_hash(eng, name, name_len, hash);
+                res = id != 0u && (((eng->is_defined_bits[id >> 6] >> (id & 63u)) & 1u) != 0u);
+            }
+        }
+        if (__builtin_expect(eng->hdr_rec_active, 0))
+        {
+            if (hash == 0u) hash = name_len <= 24u ? wf_hash_24_u32(name, name_len) : wf_hash_long(name, name_len);
+            wf_hdr_rec_dep_cold(eng, name, name_len, hash, res ? 2u : 0u, 0u);
         }
     }
     return res;
 }
 
 BUSTER_WF_WARM_FE
-static bool wf_try_get_macro_int_exact(const WfEngine* eng, const uint8_t* name, uint32_t name_len, int64_t* out_val)
+static bool wf_try_get_macro_int_exact(WfEngine* eng, const uint8_t* name, uint32_t name_len, int64_t* out_val)
 {
     if (name_len == 0u) return false;
     if (!eng->has_defines)
     {
+        if (__builtin_expect(eng->hdr_rec_active, 0))
+        {
+            const uint32_t hash = name_len <= 24u ? wf_hash_24_u32(name, name_len) : wf_hash_long(name, name_len);
+            wf_hdr_rec_dep_cold(eng, name, name_len, hash, 0u, 0u);
+        }
         *out_val = 0;
         return true;
     }
@@ -571,12 +598,20 @@ static bool wf_try_get_macro_int_exact(const WfEngine* eng, const uint8_t* name,
     const uint64_t bm = wf_bloom_mask(hash);
     if (__builtin_expect((eng->defined_bloom[wf_bloom_word(hash)] & bm) != bm, 1))
     {
+        if (__builtin_expect(eng->hdr_rec_active, 0))
+        {
+            wf_hdr_rec_dep_cold(eng, name, name_len, hash, 0u, 0u);
+        }
         *out_val = 0;
         return true;
     }
     const uint32_t id = wf_lookup_ident_ro_hash(eng, name, name_len, hash);
     if (id == 0u || (((eng->is_defined_bits[id >> 6] >> (id & 63u)) & 1u) == 0u))
     {
+        if (__builtin_expect(eng->hdr_rec_active, 0))
+        {
+            wf_hdr_rec_dep_cold(eng, name, name_len, hash, 0u, 0u);
+        }
         *out_val = 0;
         return true;
     }
@@ -589,6 +624,10 @@ static bool wf_try_get_macro_int_exact(const WfEngine* eng, const uint8_t* name,
     const WfMacro* const m = &eng->macros[mid];
     if (m->mac_kind == WF_MAC_SINGLE && m->single_kind == WF_TOK_INT && (m->flags & BUSTER_WF_MAC_HAS_INT) != 0u)
     {
+        if (__builtin_expect(eng->hdr_rec_active, 0))
+        {
+            wf_hdr_rec_dep_cold(eng, name, name_len, hash, 1u, eng->macro_def_hash[mid]);
+        }
         *out_val = m->const_int_val;
         return true;
     }
@@ -637,6 +676,15 @@ static void wf_register_define(WfEngine* eng, const uint8_t* name, uint32_t name
             .single_len = 4u,
             .const_int_val = val_kind == WF_TOK_INT ? (int64_t)(int32_t)val_data : 0,
         };
+        if (__builtin_expect(eng->batch_mode, 0))
+        {
+            const uint64_t dh = (UINT64_C(0x2222000000000000) | ((uint64_t)val_kind << 32) | (uint64_t)val_data) * UINT64_C(0x9e3779b97f4a7c15);
+            eng->macro_def_hash[mid] = dh;
+            if (__builtin_expect(eng->hdr_rec_active, 0))
+            {
+                wf_hdr_rec_mac_eff_cold(eng, id, name, name_len, 2u, (uint32_t)val_kind, val_data, dh);
+            }
+        }
         if (id <= prev_id_cnt) eng->pp_macro_gen += 1u;
         eng->is_macro_bits[id >> 6] |= UINT64_C(1) << (id & 63u);
         eng->is_defined_bits[id >> 6] |= UINT64_C(1) << (id & 63u);
@@ -691,6 +739,15 @@ static void wf_register_define_empty(WfEngine* eng, const uint8_t* name, uint32_
             .mac_kind = WF_MAC_EMPTY,
             .flags = BUSTER_WF_MAC_ALWAYS_PLAIN,
         };
+        if (__builtin_expect(eng->batch_mode, 0))
+        {
+            const uint64_t dh = UINT64_C(0x1111111111111111);
+            eng->macro_def_hash[mid] = dh;
+            if (__builtin_expect(eng->hdr_rec_active, 0))
+            {
+                wf_hdr_rec_mac_eff_cold(eng, id, name, name_len, 1u, 0u, 0u, dh);
+            }
+        }
         if (id <= prev_id_cnt) eng->pp_macro_gen += 1u;
         eng->is_macro_bits[id >> 6] |= UINT64_C(1) << (id & 63u);
         eng->is_defined_bits[id >> 6] |= UINT64_C(1) << (id & 63u);
@@ -714,7 +771,14 @@ static void wf_register_define_empty(WfEngine* eng, const uint8_t* name, uint32_
 BUSTER_WF_WARM_FE
 static void wf_unregister_define(WfEngine* eng, const uint8_t* name, uint32_t name_len)
 {
-    if (!eng->has_defines || name_len == 0u) return;
+    if (name_len == 0u) return;
+    if (__builtin_expect(eng->hdr_rec_active, 0))
+    {
+        const uint32_t rh = name_len <= 24u ? wf_hash_24_u32(name, name_len) : wf_hash_long(name, name_len);
+        const uint32_t rid = wf_lookup_ident_ro_hash(eng, name, name_len, rh);
+        wf_hdr_rec_mac_eff_cold(eng, rid, name, name_len, 0u, 0u, 0u, 0u);
+    }
+    if (!eng->has_defines) return;
     const uint32_t hash = name_len <= 24u ? wf_hash_24_u32(name, name_len) : wf_hash_long(name, name_len);
     const uint64_t bm = wf_bloom_mask(hash);
     if ((eng->defined_bloom[wf_bloom_word(hash)] & bm) != bm) return;
