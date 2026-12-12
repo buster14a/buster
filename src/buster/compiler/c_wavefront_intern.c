@@ -634,6 +634,62 @@ static inline uint64_t wf_hash_bytes64(const uint8_t* p, uint32_t len)
     return h;
 }
 
+static inline __attribute__((always_inline)) uint32_t wf_lookup_ident_bloom_hit(
+    WfEngine* eng, const uint8_t* name, uint32_t name_len, uint32_t* out_hash)
+{
+    if (__builtin_expect(name_len <= 24u, 1))
+    {
+        const __m256i vk = _mm256_maskz_loadu_epi8((__mmask32)((UINT32_C(1) << name_len) - 1u), name);
+        const uint64_t h64 = wf_t1_hash24_ymm(vk);
+        const uint32_t hash = wf_h64_to_l2(h64);
+        *out_hash = hash;
+        const uint64_t bm = wf_bloom_mask(hash);
+        if (__builtin_expect((eng->defined_bloom[wf_bloom_word(hash)] & bm) != bm, 1))
+        {
+            return 0u;
+        }
+        const uint32_t s1 = (uint32_t)(h64 >> (64u - BUSTER_WF_T1_SHIFT));
+        const WfT1Entry* const e1 = eng->t1 + s1;
+        const __m256i ev = _mm256_load_si256((const __m256i*)e1);
+        const __m256i vk_g = _mm256_insert_epi64(vk, (long long)((uint64_t)eng->t1_gen << 48), 3);
+        const __m256i mask = _mm256_setr_epi64x(-1LL, -1LL, -1LL, (long long)UINT64_C(0xffff000000000000));
+        if (__builtin_expect(_mm256_testz_si256(_mm256_xor_si256(ev, vk_g), mask) != 0, 1))
+        {
+            return e1->data;
+        }
+        return wf_lookup_ident_ro_hash(eng, name, name_len, hash);
+    }
+    if (__builtin_expect(name_len <= 56u, 1))
+    {
+        const __m512i vk = _mm512_maskz_loadu_epi8((__mmask64)((UINT64_C(1) << name_len) - 1u), name);
+        const uint32_t hash = wf_t1l_hash_zmm(vk);
+        *out_hash = hash;
+        const uint64_t bm = wf_bloom_mask(hash);
+        if (__builtin_expect((eng->defined_bloom[wf_bloom_word(hash)] & bm) != bm, 1))
+        {
+            return 0u;
+        }
+        const WfT1LongEntry* const el = eng->t1_long + (hash & BUSTER_WF_T1L_MASK);
+        const __m512i ev = _mm512_load_si512((const void*)el);
+        const __m512i vk_g = _mm512_mask_blend_epi64((__mmask8)0x80, vk, _mm512_set1_epi64((long long)((uint64_t)eng->t1_gen << 48)));
+        const __m512i diff = _mm512_xor_si512(ev, vk_g);
+        const __m512i mask = _mm512_setr_epi64(-1LL, -1LL, -1LL, -1LL, -1LL, -1LL, -1LL, (long long)UINT64_C(0xffff000000000000));
+        if (__builtin_expect(_mm512_test_epi64_mask(diff, mask) == 0u, 1))
+        {
+            return el->data;
+        }
+        return wf_lookup_ident_ro_hash(eng, name, name_len, hash);
+    }
+    const uint32_t hash = wf_hash_long(name, name_len);
+    *out_hash = hash;
+    const uint64_t bm = wf_bloom_mask(hash);
+    if (__builtin_expect((eng->defined_bloom[wf_bloom_word(hash)] & bm) != bm, 1))
+    {
+        return 0u;
+    }
+    return wf_lookup_ident_ro_hash(eng, name, name_len, hash);
+}
+
 BUSTER_WF_WARM_FE
 static bool wf_is_macro_defined(WfEngine* eng, const uint8_t* name, uint32_t name_len)
 {
@@ -644,13 +700,8 @@ static bool wf_is_macro_defined(WfEngine* eng, const uint8_t* name, uint32_t nam
     {
         if (eng->has_defines)
         {
-            hash = name_len <= 24u ? wf_hash_24_u32(name, name_len) : wf_hash_long(name, name_len);
-            const uint64_t bm = wf_bloom_mask(hash);
-            if (__builtin_expect((eng->defined_bloom[wf_bloom_word(hash)] & bm) == bm, 0))
-            {
-                const uint32_t id = wf_lookup_ident_ro_hash(eng, name, name_len, hash);
-                res = id != 0u && (((eng->is_defined_bits[id >> 6] >> (id & 63u)) & 1u) != 0u);
-            }
+            const uint32_t id = wf_lookup_ident_bloom_hit(eng, name, name_len, &hash);
+            res = id != 0u && (((eng->is_defined_bits[id >> 6] >> (id & 63u)) & 1u) != 0u);
         }
         if (__builtin_expect(eng->hdr_rec_active, 0))
         {
@@ -676,18 +727,8 @@ static bool wf_try_get_macro_int_exact(WfEngine* eng, const uint8_t* name, uint3
         *out_val = 0;
         return true;
     }
-    const uint32_t hash = name_len <= 24u ? wf_hash_24_u32(name, name_len) : wf_hash_long(name, name_len);
-    const uint64_t bm = wf_bloom_mask(hash);
-    if (__builtin_expect((eng->defined_bloom[wf_bloom_word(hash)] & bm) != bm, 1))
-    {
-        if (__builtin_expect(eng->hdr_rec_active, 0))
-        {
-            wf_hdr_rec_dep_cold(eng, name, name_len, hash, 0u, 0u);
-        }
-        *out_val = 0;
-        return true;
-    }
-    const uint32_t id = wf_lookup_ident_ro_hash(eng, name, name_len, hash);
+    uint32_t hash = 0u;
+    const uint32_t id = wf_lookup_ident_bloom_hit(eng, name, name_len, &hash);
     if (id == 0u || (((eng->is_defined_bits[id >> 6] >> (id & 63u)) & 1u) == 0u))
     {
         if (__builtin_expect(eng->hdr_rec_active, 0))
@@ -1544,6 +1585,80 @@ static const uint8_t wf_hex_nib_hi[64] __attribute__((aligned(64))) = {
     0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
 };
 
+// Isolated 2-ZMM-load 16-wide AVX-512 0xHH hex burst decoder across 128B using vpermi2b.
+BUSTER_WF_WARM_FE
+static uint32_t wf_parse_hex16_burst(const uint8_t* restrict src, const uint8_t* restrict lens,
+                                     uint32_t* restrict datas, const uint16_t* restrict idxs,
+                                     uint32_t k4, uint32_t nint4p)
+{
+    const __m512i hlo = _mm512_load_si512((const void*)wf_hex_nib_lo);
+    const __m512i hhi = _mm512_load_si512((const void*)wf_hex_nib_hi);
+    const __m512i v_80 = _mm512_set1_epi8((char)0x80);
+    const __m512i v_0x_mask = _mm512_set1_epi32(0x0000dfff);
+    const __m512i v_0x_val = _mm512_set1_epi32(0x00005830);
+    const __m512i v_f0 = _mm512_set1_epi32(0x000000f0);
+    const __m512i v_dup4 = _mm512_setr_epi32(
+        0x00000000, 0x01010101, 0x02020202, 0x03030303,
+        0x04040404, 0x05050505, 0x06060606, 0x07070707,
+        0x08080808, 0x09090909, 0x0a0a0a0a, 0x0b0b0b0b,
+        0x0c0c0c0c, 0x0d0d0d0d, 0x0e0e0e0e, 0x0f0f0f0f);
+    const __m512i v_add0123 = _mm512_set1_epi32(0x03020100);
+    while (k4 + 15u < nint4p)
+    {
+        const uint32_t i0 = idxs[k4], i1 = idxs[k4 + 1u], i2 = idxs[k4 + 2u], i3 = idxs[k4 + 3u];
+        const uint32_t i4 = idxs[k4 + 4u], i5 = idxs[k4 + 5u], i6 = idxs[k4 + 6u], i7 = idxs[k4 + 7u];
+        const uint32_t i8 = idxs[k4 + 8u], i9 = idxs[k4 + 9u], i10 = idxs[k4 + 10u], i11 = idxs[k4 + 11u];
+        const uint32_t i12 = idxs[k4 + 12u], i13 = idxs[k4 + 13u], i14 = idxs[k4 + 14u], i15 = idxs[k4 + 15u];
+        if (((lens[i0] ^ 4u) | (lens[i1] ^ 4u) | (lens[i2] ^ 4u) | (lens[i3] ^ 4u) |
+             (lens[i4] ^ 4u) | (lens[i5] ^ 4u) | (lens[i6] ^ 4u) | (lens[i7] ^ 4u) |
+             (lens[i8] ^ 4u) | (lens[i9] ^ 4u) | (lens[i10] ^ 4u) | (lens[i11] ^ 4u) |
+             (lens[i12] ^ 4u) | (lens[i13] ^ 4u) | (lens[i14] ^ 4u) | (lens[i15] ^ 4u)) != 0u) break;
+        const uint32_t o0 = datas[i0];
+        const uint32_t d1 = datas[i1] - o0, d2 = datas[i2] - o0, d3 = datas[i3] - o0;
+        const uint32_t d4 = datas[i4] - o0, d5 = datas[i5] - o0, d6 = datas[i6] - o0, d7 = datas[i7] - o0;
+        const uint32_t d8 = datas[i8] - o0, d9 = datas[i9] - o0, d10 = datas[i10] - o0, d11 = datas[i11] - o0;
+        const uint32_t d12 = datas[i12] - o0, d13 = datas[i13] - o0, d14 = datas[i14] - o0, d15 = datas[i15] - o0;
+        uint32_t mx = d15;
+        if (d1 > mx) mx = d1;
+        if (d2 > mx) mx = d2;
+        if (d3 > mx) mx = d3;
+        if (d4 > mx) mx = d4;
+        if (d5 > mx) mx = d5;
+        if (d6 > mx) mx = d6;
+        if (d7 > mx) mx = d7;
+        if (d8 > mx) mx = d8;
+        if (d9 > mx) mx = d9;
+        if (d10 > mx) mx = d10;
+        if (d11 > mx) mx = d11;
+        if (d12 > mx) mx = d12;
+        if (d13 > mx) mx = d13;
+        if (d14 > mx) mx = d14;
+        if (__builtin_expect(mx > 124u, 0)) break;
+
+        const uint32_t p0 = (d1 << 8) | (d2 << 16) | (d3 << 24);
+        const uint32_t p1 = d4 | (d5 << 8) | (d6 << 16) | (d7 << 24);
+        const uint32_t p2 = d8 | (d9 << 8) | (d10 << 16) | (d11 << 24);
+        const uint32_t p3 = d12 | (d13 << 8) | (d14 << 16) | (d15 << 24);
+        const __m512i base512 = _mm512_castsi128_si512(_mm_setr_epi32((int)p0, (int)p1, (int)p2, (int)p3));
+        const __m512i perm512 = _mm512_add_epi8(_mm512_permutexvar_epi8(v_dup4, base512), v_add0123);
+        const __m512i src0 = _mm512_loadu_si512((const void*)(src + o0));
+        const __m512i src1 = _mm512_loadu_si512((const void*)(src + o0 + 64u));
+        const __m512i raw16 = _mm512_permutex2var_epi8(src0, perm512, src1);
+        if (__builtin_expect(_mm512_cmpeq_epi32_mask(_mm512_and_si512(raw16, v_0x_mask), v_0x_val) != 0xffffu, 0)) break;
+        const __m512i nibs = _mm512_or_si512(_mm512_permutex2var_epi8(hlo, raw16, hhi), _mm512_and_si512(raw16, v_80));
+        if (__builtin_expect((_mm512_movepi8_mask(nibs) & UINT64_C(0xcccccccccccccccc)) != 0u, 0)) break;
+        const __m512i vals = _mm512_or_si512(_mm512_and_si512(_mm512_srli_epi32(nibs, 12), v_f0), _mm512_srli_epi32(nibs, 24));
+        uint32_t out[16] __attribute__((aligned(64)));
+        _mm512_store_si512((void*)out, vals);
+        datas[i0] = out[0]; datas[i1] = out[1]; datas[i2] = out[2]; datas[i3] = out[3];
+        datas[i4] = out[4]; datas[i5] = out[5]; datas[i6] = out[6]; datas[i7] = out[7];
+        datas[i8] = out[8]; datas[i9] = out[9]; datas[i10] = out[10]; datas[i11] = out[11];
+        datas[i12] = out[12]; datas[i13] = out[13]; datas[i14] = out[14]; datas[i15] = out[15];
+        k4 += 16u;
+    }
+    return k4;
+}
+
 // Isolated 1-ZMM-load 8-wide AVX-512 0xHH hex burst decoder (0 ZMM regs live in scalar wf_parse_ints_batch!).
 BUSTER_WF_WARM_FE
 static uint32_t wf_parse_hex8_burst(const uint8_t* restrict src, const uint8_t* restrict lens,
@@ -1780,6 +1895,16 @@ static void wf_parse_ints_batch(WfEngine* eng, uint32_t seg_base, uint32_t nint1
 #pragma clang loop vectorize(disable) unroll(disable)
     while (k4 < nint4p)
     {
+        if (k4 + 15u < nint4p && lens[int4p_idxs[k4]] == 4u && lens[int4p_idxs[k4 + 15u]] == 4u &&
+            (uint32_t)(datas[int4p_idxs[k4 + 15u]] - datas[int4p_idxs[k4]]) <= 124u)
+        {
+            const uint32_t next_k4 = wf_parse_hex16_burst(src, lens, datas, int4p_idxs, k4, nint4p);
+            if (next_k4 > k4)
+            {
+                k4 = next_k4;
+                continue;
+            }
+        }
         if (k4 + 7u < nint4p && lens[int4p_idxs[k4]] == 4u && lens[int4p_idxs[k4 + 7u]] == 4u &&
             (uint32_t)(datas[int4p_idxs[k4 + 7u]] - datas[int4p_idxs[k4]]) <= 60u)
         {
