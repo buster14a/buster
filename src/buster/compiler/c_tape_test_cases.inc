@@ -3913,6 +3913,18 @@
           "}\n",
     },
     {
+        .name = "an asm goto within a cleanup's scope (#4247): both edges, and returns, break and continue past it",
+        .argument = 5,
+        .expected = INT64_C(2233444556),
+        .source_path = "tests/tape/inline-assembly/cleanup-goto.c",
+    },
+    {
+        .name = "inline assembly that moves to another section (#4247): pushsection data a numeric label reads, .previous, .data and .bss sections, and an asm goto's labels in data",
+        .argument = 5,
+        .expected = 205,
+        .source_path = "tests/tape/inline-assembly/sections.c",
+    },
+    {
         .name = "inline assembly: system calls, atomics and the thread pointer",
         .argument = 5,
         .expected = 607175292,
@@ -7554,6 +7566,12 @@
         .expected = 229499111,
         .source_path = "tests/tape/int128/switch.c",
         .loud = true,
+    },
+    {
+        .name = "__int128 and unsigned __int128 bit-fields: 16-byte containers, a field crossing into a second, straddling reads and writes, signed extension, packed records and a union, byte for byte as clang lays them out (#4246)",
+        .argument = 5,
+        .expected = 74210073,
+        .source_path = "tests/tape/int128/bit-fields.c",
     },
     {
         .name = "attributes where clang takes them silently stay on the path (#4344)",
