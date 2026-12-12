@@ -64,24 +64,20 @@
 #define BUSTER_WF_HOT_ENC __attribute__((noinline, aligned(4096), section(".text.wf_hot_enc")))
 #define BUSTER_WF_WARM_BE_HEAD __attribute__((noinline, aligned(4096), section(".text.wf_warm_be")))
 
-// Dual-Direct Interner (9700X-tuned):
-//   Tier-0: <=8B direct-mapped pre-baked L1D/L2 table (16 B/entry; default 8192 = 128 KB).
-//   Tier-1: <=24B direct-mapped pre-baked L2 table (32 B/entry; default 2048 = 64 KB).
-#ifndef BUSTER_WF_T0_SHIFT
-#define BUSTER_WF_T0_SHIFT 12u
+// Length-Partitioned One-Pass Open-Addressed T1 Interner (M2.3, 9700X-tuned):
+//   T1S: authoritative 1..8B 4-way SoA open-addressed cache-line sets (64 B/set, 512 KB = 32,768 slots, zero t1_gen).
+//   T1M: authoritative 9..24B 2-way open-addressed cache-line sets (64 B/set, 512 KB = 16,384 slots).
+//   T1S + T1M = 1 MB (fits in Zen 5's 1 MB L2 cache and inside a single 2 MB THP alongside aux tables!).
+//   L2: compact 256 KB 8-way AVX2 table exclusively for >24B identifiers (4096 sets * 64 B, 32,768 slots).
+#ifndef BUSTER_WF_T1S_DEFAULT_SHIFT
+#define BUSTER_WF_T1S_DEFAULT_SHIFT 12u
 #endif
-#define BUSTER_WF_T0_SIZE (1u << BUSTER_WF_T0_SHIFT)
-#define BUSTER_WF_T0_MASK (BUSTER_WF_T0_SIZE - 1u)
-
-#ifndef BUSTER_WF_T1_SHIFT
-#define BUSTER_WF_T1_SHIFT 13u
+#ifndef BUSTER_WF_T1_DEFAULT_SHIFT
+#define BUSTER_WF_T1_DEFAULT_SHIFT 14u
 #endif
-#define BUSTER_WF_T1_SIZE (1u << BUSTER_WF_T1_SHIFT)
-#define BUSTER_WF_T1_MASK (BUSTER_WF_T1_SIZE - 1u)
 
-// L2 1 MB 8-way AVX2 identifier slot table (default 16384 sets * 64 B = 1,048,576 B, 131,072 slots).
 #ifndef BUSTER_WF_L2_SETS
-#define BUSTER_WF_L2_SETS 16384u
+#define BUSTER_WF_L2_SETS 4096u
 #endif
 #define BUSTER_WF_L2_MASK (BUSTER_WF_L2_SETS - 1u)
 
@@ -741,12 +737,20 @@ static inline void wf_slab_destroy(WfSlab* slab)
     slab->persistent_end = 0;
 }
 
-// Tier-0 L1D/L2 direct-mapped <=8B pre-baked SoA table:
-//   t0[0 .. T0_SIZE-1]                    = uint64_t key8 (32 KB, empty = 0)
-//   ((uint32_t*)(t0 + T0_SIZE))[0..SIZE-1]= uint32_t dk32 (16 KB, (data << 8) | kind) -> 48 KB fits 100% in Zen 5 L1D!
-// Direct SIB *8 indexing on both halves eliminates shl $4 and base-pointer add per ident!
+// Tier-1 Short (1..8B): 4-way open-addressed SoA cache-line set (64 B = 1 Zen 5 cache line!).
+// Empty slot iff k[w] == 0. Bit 7 of byte 0 (k[w] & 0x80) marks dyn_line macros (__LINE__/HAS_LINE),
+// forcing hot vpcmpeqq to miss while preserving probe chains (zero tombstones!).
+// dk[w] = (uint64_t)id | ((uint64_t)kind << 32) | ((uint64_t)len << 40).
+typedef struct WfT1Set8 WfT1Set8;
+struct WfT1Set8
+{
+    uint64_t k[4];
+    uint64_t dk[4];
+} __attribute__((aligned(64)));
+_Static_assert(sizeof(WfT1Set8) == 64u, "WfT1Set8 must be 64 bytes");
 
-// Tier-1 2-way set-associative <=24B pre-baked cache-line set (2 * 32 B = 64 B = 1 Zen 5 cache line!).
+// Tier-1 Medium (9..24B): 2-way open-addressed cache-line set (2 * 32 B = 64 B = 1 Zen 5 cache line!).
+// Entry is live iff (gen & 0x7fffu) == eng->t1_gen; bit 15 (0x8000u) marks dyn_line macros (__LINE__/HAS_LINE).
 typedef struct WfT1Entry WfT1Entry;
 struct WfT1Entry
 {
@@ -755,7 +759,7 @@ struct WfT1Entry
     uint64_t k2;
     uint32_t data;
     uint8_t kind;
-    uint8_t pad;
+    uint8_t len;
     uint16_t gen;
 } __attribute__((aligned(32)));
 _Static_assert(sizeof(WfT1Entry) == 32u, "WfT1Entry must be 32 bytes");
@@ -1090,25 +1094,17 @@ struct WfTile
 #define BUSTER_WF_INTERN_BLK 2048u
 #endif
 #define BUSTER_WF_INTERN_ACC (BUSTER_WF_INTERN_BLK * 2u)
-    uint16_t intern_short_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
-    uint16_t intern_long_idxs[BUSTER_WF_INTERN_ACC + 128u] __attribute__((aligned(64)));
+    uint16_t intern_id8_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
+    uint16_t intern_id24_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
     uint16_t intern_xlong_idxs[BUSTER_WF_INTERN_ACC + 128u] __attribute__((aligned(64)));
     uint16_t intern_int1_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
     uint16_t intern_int2_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
     uint16_t intern_int3_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
     uint16_t intern_int4p_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
-#ifndef BUSTER_WF_T1_BATCH
-#define BUSTER_WF_T1_BATCH 128u
-#endif
-    __m256i intern_m_key[BUSTER_WF_T1_BATCH] __attribute__((aligned(64)));
-    uint64_t intern_m_h64[272] __attribute__((aligned(64)));
-    uint32_t intern_m_s1[272] __attribute__((aligned(64)));
-    uint32_t intern_batch_off[BUSTER_WF_T1_BATCH] __attribute__((aligned(64)));
-    uint32_t intern_l2_off[272] __attribute__((aligned(64)));
-    uint32_t intern_l2_hash[272] __attribute__((aligned(64)));
-    uint16_t intern_l2_idx[272] __attribute__((aligned(64)));
-    uint16_t intern_t0_idx[272] __attribute__((aligned(64)));
-    uint8_t intern_l2_j[BUSTER_WF_T1_BATCH + 4u] __attribute__((aligned(64)));
+    __m256i intern_m_key[128] __attribute__((aligned(64)));
+    uint32_t intern_batch_off[128] __attribute__((aligned(64)));
+    uint32_t intern_l2_hash[128] __attribute__((aligned(64)));
+    uint8_t intern_l2_j[128] __attribute__((aligned(64)));
     uint64_t semi_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
     uint64_t rbrace_b0_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
     uint64_t top_end_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
@@ -1290,7 +1286,7 @@ struct WfEngine
     uint8_t fn_nat;
     uint8_t fn_pad0;
     int32_t fn_next_slot;
-    uint64_t* t0;
+    WfT1Set* t1_sets;
 
     // Pinned 16 KB L1D SoA MicroOp ring starting at offset +0x40 (1-byte disp8!) + L1D expr/control frames
     uint32_t mop_lo[BUSTER_WF_MOP_RING_CAP + 16u] __attribute__((aligned(64)));
@@ -1354,9 +1350,22 @@ struct WfEngine
     uint64_t src_len;
     uint64_t src_mapped_len;
     uint64_t lex_pos;
-    WfT1Entry* t1;
-    WfT1LongEntry* t1_long;
+    uint32_t t1s_shift;
+    uint32_t t1s_mask;
+    uint32_t t1s_used;
+    uint32_t t1s_grow_limit;
+    uint64_t t1s_heap_bytes;
+    bool t1s_heap;
+    WfT1Set8* t1s_sets;
+    uint32_t t1_shift;
+    uint32_t t1_mask;
+    uint32_t t1_used;
+    uint32_t t1_grow_limit;
+    uint64_t t1_heap_bytes;
+    bool t1_heap;
+    uint8_t id_lazy_mode;
     uint16_t t1_gen;
+    WfT1LongEntry* t1_long;
     WfL2Set* l2_idents;
     WfMemberSet* members;
     uint32_t* ident_str_off;
@@ -1540,6 +1549,8 @@ struct WfEngine
     WfStreamInit stream_init;
 
     // Sparse dirty-set trackers for O(touched) warm reset across multi-TU batches!
+    uint16_t t1s_dirty_sets[2048];
+    uint32_t t1s_dirty_count;
     uint16_t l2_dirty_sets[4096];
     uint32_t l2_dirty_count;
     uint16_t memb_dirty_sets[2048];
@@ -1573,7 +1584,6 @@ struct WfEngine
     bool batch_mode;
     bool hdr_cache_enabled;
     bool pp_has_line_macros;
-    bool l2_lazy_baked;
     bool pp_baked_lazy;
     bool small_unit;
 };
@@ -1584,11 +1594,9 @@ struct WfEngine
 #define BUSTER_WF_INIT_LARGE_SINGLE 8u
 
 BUSTER_WF_COLD static void wf_materialize_baked_pp_cold(WfEngine* eng);
-BUSTER_WF_COLD static void wf_materialize_baked_l2_cold(WfEngine* eng);
 
 #define BUSTER_WF_PSNAP_MAX_IDENTS 1024u
 #define BUSTER_WF_PSNAP_MAX_MACROS 512u
-#define BUSTER_WF_PSNAP_MAX_L2 512u
 #define BUSTER_WF_PSNAP_MAX_STR 16384u
 #define BUSTER_WF_PSNAP_MAX_TOKS 1024u
 #define BUSTER_WF_PSNAP_MAX_PARAMS 128u
@@ -1625,10 +1633,7 @@ struct WfPredefSnap
     uint32_t date_ident_id;
     uint32_t time_ident_id;
     uint32_t base_file_ident_id;
-    uint32_t l2_count;
-    uint16_t l2_set_idx[BUSTER_WF_PSNAP_MAX_L2];
-    WfL2Set l2_sets[BUSTER_WF_PSNAP_MAX_L2] __attribute__((aligned(64)));
-    uint8_t t0_raw[BUSTER_WF_T0_SIZE * (sizeof(uint64_t) + sizeof(uint32_t))] __attribute__((aligned(64)));
+    uint16_t id_ht[2048] __attribute__((aligned(64)));
     uint8_t str_pool[BUSTER_WF_PSNAP_MAX_STR];
     uint32_t ident_str_off[BUSTER_WF_PSNAP_MAX_IDENTS];
     uint16_t ident_str_len[BUSTER_WF_PSNAP_MAX_IDENTS];

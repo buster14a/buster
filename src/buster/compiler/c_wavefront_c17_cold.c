@@ -572,12 +572,8 @@ static int32_t wf_i128_alloc_temp_cold(WfEngine* eng)
 BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_intern_cstr_undef_sym_cold(WfEngine* eng, const char* name)
 {
-    uint8_t padded[32];
-    memset(padded, 0, sizeof(padded));
     const uint32_t len = (uint32_t)strlen(name);
-    memcpy(padded, name, len < 24u ? len : 24u);
-    const uint32_t h = wf_hash_24_u32(padded, len);
-    const uint32_t id = (uint32_t)wf_intern_l2(eng, padded, len, h, 0u);
+    const uint32_t id = wf_intern_one(eng, (const uint8_t*)name, len, NULL);
     uint32_t sym_idx = eng->ident_sym_idx[id];
     if (sym_idx == 0u) sym_idx = wf_intern_undef_sym_cold(eng, id);
     return sym_idx;
