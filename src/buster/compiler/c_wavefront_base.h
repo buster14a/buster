@@ -767,6 +767,22 @@ struct WfT1Set
 } __attribute__((aligned(64)));
 _Static_assert(sizeof(WfT1Set) == 64u, "WfT1Set must be 64 bytes");
 
+// Tier-1 Long: 25..56B direct-mapped pre-baked cache-line entry (64 B = 1 Zen 5 cache line, 1 ZMM compare!).
+#ifndef BUSTER_WF_T1L_SIZE
+#define BUSTER_WF_T1L_SIZE 2048u
+#endif
+#define BUSTER_WF_T1L_MASK (BUSTER_WF_T1L_SIZE - 1u)
+typedef struct WfT1LongEntry WfT1LongEntry;
+struct WfT1LongEntry
+{
+    uint8_t key[56];
+    uint32_t data;
+    uint8_t kind;
+    uint8_t pad;
+    uint16_t gen;
+} __attribute__((aligned(64)));
+_Static_assert(sizeof(WfT1LongEntry) == 64u, "WfT1LongEntry must be 64 bytes");
+
 // L2 1 MB 8-way AVX2 identifier slot cache line (exactly 64 bytes: 20-bit id + 12-bit len in id_len[8]!).
 typedef struct WfL2Set WfL2Set;
 struct WfL2Set
@@ -1077,6 +1093,7 @@ struct WfTile
 #define BUSTER_WF_INTERN_ACC (BUSTER_WF_INTERN_BLK * 2u)
     uint16_t intern_short_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
     uint16_t intern_long_idxs[BUSTER_WF_INTERN_ACC + 128u] __attribute__((aligned(64)));
+    uint16_t intern_xlong_idxs[BUSTER_WF_INTERN_ACC + 128u] __attribute__((aligned(64)));
     uint16_t intern_int1_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
     uint16_t intern_int2_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
     uint16_t intern_int3_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
@@ -1330,6 +1347,7 @@ struct WfEngine
     uint64_t src_mapped_len;
     uint64_t lex_pos;
     WfT1Entry* t1;
+    WfT1LongEntry* t1_long;
     uint16_t t1_gen;
     WfL2Set* l2_idents;
     WfMemberSet* members;

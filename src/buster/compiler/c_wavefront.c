@@ -134,6 +134,7 @@ static bool wf_engine_init(WfEngine* eng, uint64_t slab_bytes)
         eng->hot_slab.persistent_end = eng->hot_slab.used;
 
         eng->patches = (WfBranchPatch*)wf_slab_alloc(s, (uint64_t)(BUSTER_WF_MAX_PATCHES + 16u) * sizeof(WfBranchPatch), 64u);
+        eng->t1_long = (WfT1LongEntry*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_T1L_SIZE * sizeof(WfT1LongEntry), 64u);
         eng->switch_cases = (WfSwitchCase*)wf_slab_alloc(s, 2048u * sizeof(WfSwitchCase), 64u);
         eng->hdr_cache = (WfHdrCacheEntry*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_HDR_CACHE * sizeof(WfHdrCacheEntry), 64u);
 
@@ -203,7 +204,7 @@ static bool wf_engine_init(WfEngine* eng, uint64_t slab_bytes)
         eng->src_arena = (sa != MAP_FAILED) ? (uint8_t*)sa : NULL;
         eng->src = eng->src_arena;
 
-        ok = eng->t0 != NULL && eng->t1 != NULL && eng->l2_idents != NULL &&
+        ok = eng->t0 != NULL && eng->t1 != NULL && eng->t1_long != NULL && eng->l2_idents != NULL &&
              eng->member_l1 != NULL && eng->members != NULL && eng->binds != NULL && eng->tile != NULL &&
              eng->label_off != NULL && eng->patches != NULL && eng->switch_cases != NULL && eng->hdr_cache != NULL &&
              eng->ident_asm_off != NULL && eng->struct_fields != NULL && eng->arr_info != NULL && eng->fn_sigs != NULL &&
@@ -445,6 +446,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     if (__builtin_expect(eng->t1_gen == 0u, 0))
     {
         memset(eng->t1, 0, (size_t)BUSTER_WF_T1_SIZE * sizeof(WfT1Entry));
+        memset(eng->t1_long, 0, (size_t)BUSTER_WF_T1L_SIZE * sizeof(WfT1LongEntry));
         eng->t1_gen = 1u;
     }
     if (eng->l2_dirty_count <= 4096u)

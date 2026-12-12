@@ -68,18 +68,35 @@ BUSTER_WF_WARM_FE
 static uint32_t wf_pp_count_newlines_avx512(const uint8_t* p, uint32_t len)
 {
     const __m512i vnl = _mm512_set1_epi8('\n');
-    uint32_t cnt = 0u;
+    uint32_t c0 = 0u;
+    uint32_t c1 = 0u;
+    uint32_t c2 = 0u;
+    uint32_t c3 = 0u;
     uint32_t i = 0u;
+    while (i + 256u <= len)
+    {
+        const uint64_t m0 = (uint64_t)_mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(p + i)), vnl);
+        const uint64_t m1 = (uint64_t)_mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(p + i + 64u)), vnl);
+        const uint64_t m2 = (uint64_t)_mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(p + i + 128u)), vnl);
+        const uint64_t m3 = (uint64_t)_mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(p + i + 192u)), vnl);
+        c0 += (uint32_t)__builtin_popcountll(m0);
+        c1 += (uint32_t)__builtin_popcountll(m1);
+        c2 += (uint32_t)__builtin_popcountll(m2);
+        c3 += (uint32_t)__builtin_popcountll(m3);
+        i += 256u;
+    }
+    uint32_t cnt = (c0 + c1) + (c2 + c3);
     while (i + 64u <= len)
     {
         const uint64_t m = (uint64_t)_mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(p + i)), vnl);
         cnt += (uint32_t)__builtin_popcountll(m);
         i += 64u;
     }
-    while (i < len)
+    if (i < len)
     {
-        cnt += (uint32_t)(p[i] == '\n');
-        i += 1u;
+        const __mmask64 km = (__mmask64)((UINT64_C(1) << (len - i)) - 1u);
+        const uint64_t m = (uint64_t)_mm512_mask_cmpeq_epi8_mask(km, _mm512_maskz_loadu_epi8(km, p + i), vnl);
+        cnt += (uint32_t)__builtin_popcountll(m);
     }
     return cnt;
 }
@@ -178,6 +195,28 @@ static uint64_t wf_pp_intern_baked(WfEngine* eng, const uint8_t* name, uint32_t 
         {
             const uint64_t dk_g = res | ((uint64_t)eng->t1_gen << 48);
             _mm256_store_si256((__m256i*)e1, _mm256_insert_epi64(vk, (long long)dk_g, 3));
+        }
+        return res;
+    }
+    if (__builtin_expect(len <= 56u, 1))
+    {
+        const __m512i vk = _mm512_maskz_loadu_epi8((__mmask64)((UINT64_C(1) << len) - 1u), name);
+        const uint32_t hash = wf_t1l_hash_zmm(vk);
+        WfT1LongEntry* const el = eng->t1_long + (hash & BUSTER_WF_T1L_MASK);
+        const __m512i vk_g = _mm512_mask_blend_epi64((__mmask8)0x80, vk, _mm512_set1_epi64((long long)((uint64_t)eng->t1_gen << 48)));
+        const __m512i vm = _mm512_setr_epi64(-1LL, -1LL, -1LL, -1LL, -1LL, -1LL, -1LL, (long long)UINT64_C(0xffff000000000000));
+        if (__builtin_expect(_mm512_test_epi64_mask(_mm512_xor_si512(_mm512_load_si512((const void*)el), vk_g), vm) == 0, 1))
+        {
+            return (uint64_t)el->data | ((uint64_t)el->kind << 32);
+        }
+        uint8_t padded[64] __attribute__((aligned(64)));
+        _mm512_store_si512((void*)padded, vk);
+        const uint64_t res = wf_intern_l2(eng, padded, len, hash, 1u);
+        const uint32_t id = (uint32_t)res;
+        const uint8_t kind = (uint8_t)(res >> 32);
+        if (id != 0u)
+        {
+            wf_t1l_install_zmm(eng, hash, vk, id, kind);
         }
         return res;
     }
