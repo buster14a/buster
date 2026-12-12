@@ -475,6 +475,12 @@ typedef enum CheckInputMessage
     // `int`); BUSTER_CHECK_MAIN_SURPLUS at the name, value the parameter count; or a parameter's index (0 to 2) at the
     // name, for one not of its type.
     CHECK_INPUT_MAIN,
+    // An invalid _BitInt width (#4855): detail bit 0 (unsigned), bit 1 (past the widest supported width), at the
+    // declaration's first specifier; a non-constant width reports CHECK_INPUT_CONSTANT_EXPRESSION (NOT_ICE) instead.
+    CHECK_INPUT_BITINT_WIDTH,
+    // _Atomic applied to a type it cannot take (#4856): the retained operand type, value the category
+    // (CheckInputAtomicType).
+    CHECK_INPUT_ATOMIC_TYPE,
     // C23's constexpr among a function parameter's specifiers (#4744), at its keyword.
     CHECK_INPUT_PARAMETER_CONSTEXPR,
     // A call of a function declared with the error attribute (#4744), at the callee's name: `value` its message's
@@ -501,6 +507,36 @@ typedef enum CheckInputBitField
     CHECK_INPUT_BIT_FIELD_ZERO,
     CHECK_INPUT_BIT_FIELD_TOO_WIDE,
 } CheckInputBitField;
+
+// CHECK_INPUT_ATOMIC_TYPE's value: why _Atomic refuses its operand, in clang's categories.
+typedef enum CheckInputAtomicType
+{
+    CHECK_INPUT_ATOMIC_INCOMPLETE,
+    CHECK_INPUT_ATOMIC_ARRAY,
+    CHECK_INPUT_ATOMIC_FUNCTION,
+    CHECK_INPUT_ATOMIC_ATOMIC,
+    CHECK_INPUT_ATOMIC_INTEGER,
+    CHECK_INPUT_ATOMIC_QUALIFIED,
+} CheckInputAtomicType;
+
+// The category of `type` _Atomic cannot be applied to (#4856), or -1 where it can: the same predicate
+// c_types.c's atomic validation refuses (incomplete, array, function, atomic, _BitInt, qualified), incomplete
+// first as clang's is.
+static int32_t check_input_atomic_category(const TypeTable* types, TypeId type)
+{
+    if (type == 0)
+    {
+        return -1;
+    }
+    const TypeId plain = type_strip_aligned(types, type);
+    const uint8_t kind = type_kind(types, plain);
+    return kind == BUSTER_TYPE_KIND_FUNCTION ? CHECK_INPUT_ATOMIC_FUNCTION :
+           type_kind_is_array(kind) ? (type_is_complete(types, type) ? CHECK_INPUT_ATOMIC_ARRAY : CHECK_INPUT_ATOMIC_INCOMPLETE) :
+           !type_is_complete(types, type) ? CHECK_INPUT_ATOMIC_INCOMPLETE :
+           kind == BUSTER_TYPE_KIND_ATOMIC ? CHECK_INPUT_ATOMIC_ATOMIC :
+           kind == BUSTER_TYPE_KIND_BIT_INT ? CHECK_INPUT_ATOMIC_INTEGER :
+           type_qualifiers(type) != 0 || type_extended_qualifiers(types, type) != 0 ? CHECK_INPUT_ATOMIC_QUALIFIED : -1;
+}
 
 // CHECK_INPUT_DIRECT_INITIALIZER_ARRAY's detail: the literal the element takes besides a list, in clang's words.
 typedef enum CheckInputArrayList
@@ -688,6 +724,8 @@ static const char* const check_input_messages[] =
     [CHECK_INPUT_ALIGNAS_MISMATCH] = "redeclaration has different alignment requirement",
     [CHECK_INPUT_ALIGNAS_MISSING] = "'_Alignas' must be specified on definition if it is specified on any declaration",
     [CHECK_INPUT_MAIN] = "invalid declaration of 'main'",
+    [CHECK_INPUT_BITINT_WIDTH] = "invalid _BitInt width",
+    [CHECK_INPUT_ATOMIC_TYPE] = "invalid _Atomic type",
     [CHECK_INPUT_PARAMETER_CONSTEXPR] = "function parameter cannot be constexpr",
     [CHECK_INPUT_ERROR_ATTRIBUTE_CALL] = "call to function declared with 'error' attribute",
 };
@@ -5225,10 +5263,14 @@ static uint32_t check_input_enum_base_skip(const Parser* parser, uint32_t colon,
         // The base's specifiers, and GNU attributes among them (`enum E : int __attribute__((unused)) { ... }`), which clang
         // takes as the base type's.
         position = colon + 1;
-        while (position < end && (parser->tree.roles[position] == PARSE_ROLE_SPECIFIER || parser->tokens.kinds[position] == PARSE_KIND_ATTRIBUTE))
+        while (position < end && (parser->tree.roles[position] == PARSE_ROLE_SPECIFIER || parser->tokens.kinds[position] == PARSE_KIND_ATTRIBUTE ||
+                                  parser->tokens.kinds[position] == PARSE_KIND_TYPEOF || parser->tokens.kinds[position] == PARSE_KIND_ATOMIC))
         {
+            // A specifier group (`_BitInt(`, `_Atomic(`, `typeof(`) is skipped with its closing parenthesis (#4857).
             const uint32_t close = position + 1 < end ? parser->tree.parents[position + 1] : end;
-            position = parser->tokens.kinds[position] == PARSE_KIND_ATTRIBUTE && close < end ? close + 1 : position + 1;
+            const bool grouped = (parser->tokens.kinds[position] == PARSE_KIND_TYPEOF || parser->tokens.kinds[position] == PARSE_KIND_ATOMIC) &&
+                                 position + 1 < end && parser->tokens.kinds[position + 1] == PARSE_KIND_L_PAREN && close > position + 1 && close < end;
+            position = parser->tokens.kinds[position] == PARSE_KIND_ATTRIBUTE && close < end ? close + 1 : grouped ? close + 1 : position + 1;
         }
     }
     return position;
@@ -5710,6 +5752,9 @@ static TypeId check_input_enum_underlying(CheckInputReader* reader, uint32_t col
     bool complex_type = false;
     bool atomic = false;
     uint32_t sign_seen = 0;
+    bool bit_int = false;
+    int64_t bit_int_width = 0;
+    uint32_t bit_int_token = BUSTER_CHECK_NONE;
     bool attempt = true;
     while (attempt)
     {
@@ -5724,6 +5769,9 @@ static TypeId check_input_enum_underlying(CheckInputReader* reader, uint32_t col
         complex_type = false;
         atomic = false;
         sign_seen = 0;
+        bit_int = false;
+        bit_int_width = 0;
+        bit_int_token = BUSTER_CHECK_NONE;
         for (uint32_t i = colon + 1; valid && i < end; i += 1)
         {
             const uint32_t name = parser->tokens.names[i];
@@ -5819,6 +5867,47 @@ static TypeId check_input_enum_underlying(CheckInputReader* reader, uint32_t col
                     reader->declared_types[i] = base;
                 }
             }
+            else if (kind == PARSE_KIND_ATOMIC && i + 1 < end && parser->tokens.kinds[i + 1] == PARSE_KIND_L_PAREN)
+            {
+                // `_Atomic(T)` (#4857): the group read as a type name, as in the specifiers.
+                const uint32_t close = parser->tree.parents[i + 1];
+                const TypeId inner = close < end ? check_input_constant_type(reader, i, close + 1) : 0;
+                valid = inner != 0 && base == 0;
+                if (valid)
+                {
+                    // Already the atomic type (the keyword form's wrap below would refuse it again).
+                    base = inner;
+                }
+                i = close < end ? close : i;
+            }
+            else if (kind == PARSE_KIND_TYPEOF && i + 1 < end && parser->tokens.kinds[i + 1] == PARSE_KIND_L_PAREN &&
+                     (name == C_NAME_BITINT || name == C_NAME_EXTINT))
+            {
+                // `_BitInt(W)` / `_ExtInt(W)` (#4857): sized below with the base's signedness final.
+                const uint32_t close = parser->tree.parents[i + 1];
+                int64_t width = 0;
+                reader->constant_names = close > i + 2 && close < end ? CHECK_CONSTANT_NAMES_REPORT : CHECK_CONSTANT_NAMES_NONE;
+                const bool read = close > i + 2 && close < end && check_input_constant(reader, i + 2, close, &width);
+                reader->constant_names = CHECK_CONSTANT_NAMES_NONE;
+                valid = read && !bit_int && base == 0;
+                bit_int = valid;
+                bit_int_width = width;
+                bit_int_token = i;
+                i = close < end ? close : i;
+            }
+            else if (kind == PARSE_KIND_TYPEOF && i + 1 < end && parser->tokens.kinds[i + 1] == PARSE_KIND_L_PAREN)
+            {
+                // `typeof(...)` (#4857): its operand's type, as in the specifiers.
+                const uint32_t close = parser->tree.parents[i + 1];
+                const TypeId inner = close < end ? check_input_constant_type(reader, i, close + 1) : 0;
+                valid = inner != 0 && base == 0;
+                if (valid)
+                {
+                    base = inner;
+                    reader->declared_types[i] = inner;
+                }
+                i = close < end ? close : i;
+            }
             else
             {
                 valid = false;
@@ -5852,6 +5941,14 @@ static TypeId check_input_enum_underlying(CheckInputReader* reader, uint32_t col
         {
             valid = !longs && !shorts && !signedness && !integer_seen;
         }
+        if (valid && bit_int)
+        {
+            // A _BitInt base (#4857), sized with the sign final: the invalid-base error below reports it.
+            const bool sized = bit_int_width >= (signedness == 2 ? 1 : 2) && bit_int_width <= 8388608 && !longs && !shorts && !integer_seen;
+            valid = sized;
+            base = valid ? check_input_type_result(reader, type_bit_int(reader->types, (uint32_t)bit_int_width, signedness == 2)) : 0;
+            valid = valid && base != 0;
+        }
         if (valid && complex_type)
         {
             const uint8_t code = type_arithmetic_code(reader->types, base);
@@ -5883,9 +5980,16 @@ static TypeId check_input_enum_underlying(CheckInputReader* reader, uint32_t col
                         check_declspec_complex_name(parser->tokens.names[at]) || check_input_attribute_starts(parser, at, end)))
     {
         complex_at = complex_at == BUSTER_CHECK_NONE && check_declspec_complex_name(parser->tokens.names[at]) ? at : complex_at;
-        at = check_input_attribute_starts(parser, at, end) ? check_input_skip_attributes(parser, at, end) : at + 1;
+        // An _Atomic(T) group's written type begins inside it (#4857).
+        at = parser->tokens.kinds[at] == PARSE_KIND_ATOMIC && at + 1 < end && parser->tokens.kinds[at + 1] == PARSE_KIND_L_PAREN ? at + 2
+                 : check_input_attribute_starts(parser, at, end) ? check_input_skip_attributes(parser, at, end) : at + 1;
     }
     at = at == end && complex_at != BUSTER_CHECK_NONE ? complex_at : at;
+    // A bit-precise base's error is at its keyword (#4857), past any sign.
+    if (bit_int && bit_int_token != BUSTER_CHECK_NONE)
+    {
+        at = bit_int_token;
+    }
     TypeId integer = valid ? type_unqualified(type_strip_aligned(reader->types, base)) : 0;
     const bool atomic_type = valid && type_kind(reader->types, integer) == BUSTER_TYPE_KIND_ATOMIC;
     const uint32_t dropped = (qualifiers | type_qualifiers(base)) & (BUSTER_TYPE_CONST | BUSTER_TYPE_VOLATILE);
@@ -7162,6 +7266,15 @@ static TypeId check_input_specifiers(CheckInputReader* reader, uint32_t* cursor,
     bool reported = false;
     // Whether a _BitInt's width had an undeclared name, which drops it (#1447).
     bool dropped_bit_int = false;
+    // A _BitInt's read width and keyword (#4855), judged once the list's signedness is final.
+    bool bit_int_read = false;
+    int64_t bit_int_width = 0;
+    uint32_t bit_int_token = BUSTER_CHECK_NONE;
+    uint32_t bit_int_width_end = BUSTER_CHECK_NONE;
+    // The width's own constant failure (#4855), kept for the signedness-final report below.
+    CheckConstantFailure bit_int_failure = { .token = BUSTER_CHECK_NONE, .callee = BUSTER_CHECK_NONE };
+    // The keyword form's _Atomic token (#4856).
+    uint32_t atomic_token = BUSTER_CHECK_NONE;
     // Whether specifiers that don't combine were dropped, as clang's DeclSpec drops them (#1447, #1820 (c)), and which:
     // the rest of the list leaves those out.
     bool specifiers_recovered = false;
@@ -7325,6 +7438,7 @@ static TypeId check_input_specifiers(CheckInputReader* reader, uint32_t* cursor,
                 check_input_duplicate_specifier(reader, i, C_NAME_ATOMIC);
             }
             atomic = true;
+            atomic_token = atomic_token == BUSTER_CHECK_NONE ? i : atomic_token;
         }
         else if ((kind == PARSE_KIND_TYPEOF || kind == PARSE_KIND_ATOMIC || name == C_NAME_BITINT || name == C_NAME_EXTINT) &&
                  i + 1 < end && parser->tokens.kinds[i + 1] == PARSE_KIND_L_PAREN)
@@ -7391,7 +7505,13 @@ static TypeId check_input_specifiers(CheckInputReader* reader, uint32_t* cursor,
                 const uint32_t missing = reader->constant_missing;
                 reader->constant_names = close > i + 2 && close < end ? CHECK_CONSTANT_NAMES_REPORT : CHECK_CONSTANT_NAMES_NONE;
                 reader->constant_failure = close > i + 2 && close < end ? &failure : NULL;
-                const bool sized = close > i + 2 && close < end && check_input_constant(reader, i + 2, close, &width) && width > 0 && width <= UINT32_MAX;
+                const bool read_width = close > i + 2 && close < end && check_input_constant(reader, i + 2, close, &width);
+                const bool sized = read_width && width > 0 && width <= UINT32_MAX;
+                bit_int_read = read_width;
+                bit_int_width = width;
+                bit_int_token = i;
+                bit_int_width_end = close;
+                bit_int_failure = failure;
                 reader->constant_names = CHECK_CONSTANT_NAMES_NONE;
                 reader->constant_failure = NULL;
                 selected = sized ? check_input_type_result(reader, type_bit_int(reader->types, (uint32_t)width, true)) : 0;
@@ -7431,13 +7551,31 @@ static TypeId check_input_specifiers(CheckInputReader* reader, uint32_t* cursor,
             }
             abi_origin = job != 0 && job->ready && job->keyword == i ? job->result_abi_origin : reader->constant_abi_origin;
             noderef = job != NULL && job->ready && job->keyword == i ? job->noderef_result : reader->constant_noderef;
+            if (kind == PARSE_KIND_ATOMIC && selected == 0 && !dropped && reader->output->report_count == typed_reports)
+            {
+                // _Atomic of a type it cannot take (#4856): clang's category error at the _Atomic, the operand
+                // type retained for its spelling.
+                const TypeId inner = check_input_constant_type(reader, i + 2, close);
+                const int32_t category = check_input_atomic_category(reader->types, inner);
+                if (category >= 0)
+                {
+                    check_input_report_typed(reader, i, CHECK_INPUT_ATOMIC_TYPE, inner, i + 2, (uint64_t)category);
+                }
+            }
             valid &= (selected != 0 || dropped) && base == 0;
-            if (selected == 0 && !dropped && failure.diagnostic != CHECK_DIAG_NONE && reader->output->report_count == typed_reports)
+            // A _BitInt width's own failure (#4855) is reported with the list's signedness below, not here; a
+            // constant failure report at the keyword would preempt it with the generic declaration error.
+            const bool bitint_width = (name == C_NAME_BITINT || name == C_NAME_EXTINT) &&
+                                      ((bit_int_read && (bit_int_width < 1 || bit_int_width > 8388608)) || (!bit_int_read && !dropped));
+            if (selected == 0 && !dropped && !bitint_width && failure.diagnostic != CHECK_DIAG_NONE && reader->output->report_count == typed_reports)
             {
                 check_input_constant_failure_report(reader, &failure, i + 2, i);
             }
             // A reading that reported its own error (an undeclared name's, #1447) needs no report here.
             reported |= selected == 0 && reader->output->report_count != typed_reports;
+            // A _BitInt width failure is reported below with the list's signedness (#4855), so the token tail's
+            // generic specifier report must not preempt it.
+            reported |= bitint_width;
             dropped_bit_int |= dropped;
             base = selected;
             bit_int = selected != 0 && (name == C_NAME_BITINT || name == C_NAME_EXTINT);
@@ -7752,6 +7890,37 @@ static TypeId check_input_specifiers(CheckInputReader* reader, uint32_t* cursor,
     {
         valid &= !longs && !shorts && !signedness && !integer_seen;
     }
+    if (bit_int_read && reader->output->report_count == reports)
+    {
+        // A _BitInt width clang refuses (#4855), judged with the list's signedness final: at the first specifier.
+        const bool too_large = bit_int_width < 0 || bit_int_width > 8388608;
+        const bool too_small = !too_large && bit_int_width < (signedness == 2 ? 1 : 2);
+        if (too_large || too_small)
+        {
+            const uint32_t before = reader->output->report_count;
+            check_input_report(reader, first, CHECK_INPUT_BITINT_WIDTH);
+            if (reader->output->report_count > before)
+            {
+                reader->output->reports[before].detail = (signedness == 2 ? 1u : 0u) | (too_large ? 2u : 0u);
+            }
+            valid = false;
+        }
+    }
+    else if (bit_int_token != BUSTER_CHECK_NONE && !bit_int_read && !dropped_bit_int && bit_int_width_end > bit_int_token + 2 &&
+             reader->output->report_count == reports)
+    {
+        // A width that is no integer constant expression (#4855), at the width: its own failure's diagnostic
+        // where the width's evaluation recorded one (a missing member's), else the generic one.
+        if (bit_int_failure.diagnostic != CHECK_DIAG_NONE)
+        {
+            check_input_constant_failure_report(reader, &bit_int_failure, bit_int_token + 2, bit_int_token);
+        }
+        else
+        {
+            check_input_report_argument(reader, bit_int_token + 2, CHECK_INPUT_CONSTANT_EXPRESSION, CHECK_ARGUMENT_NOT_ICE);
+        }
+        valid = false;
+    }
     if (auto_type != BUSTER_CHECK_NONE && valid)
     {
         valid = check_input_auto_type_specifiers(reader, first, i, complex);
@@ -7825,8 +7994,23 @@ static TypeId check_input_specifiers(CheckInputReader* reader, uint32_t* cursor,
     // __auto_type's _Atomic is its deduced type's (its placeholder's marker, below).
     if (atomic && valid && auto_type == BUSTER_CHECK_NONE)
     {
-        base = check_input_type_result(reader, type_atomic(reader->types, base));
-        noderef = check_input_noderef_wrap(reader, noderef);
+        const TypeId made = type_atomic(reader->types, base);
+        if (made != 0)
+        {
+            base = check_input_type_result(reader, made);
+            noderef = check_input_noderef_wrap(reader, noderef);
+        }
+        else
+        {
+            // The keyword form of a type _Atomic cannot take (#4856), at the _Atomic.
+            const int32_t category = check_input_atomic_category(reader->types, base);
+            if (category >= 0 && reader->output->report_count == reports)
+            {
+                check_input_report_typed(reader, atomic_token, CHECK_INPUT_ATOMIC_TYPE, base, atomic_token, (uint64_t)category);
+            }
+            valid = false;
+            base = 0;
+        }
     }
     if (attributes != 0 && valid)
     {
@@ -13029,7 +13213,22 @@ static bool check_input_tag_definition(CheckInputReader* reader, uint32_t token,
                         }
                         if (valid && identifier != 0 && (reader->member_seen[identifier] & ~BUSTER_CHECK_PROMOTED_MEMBER) == frame->token + 1)
                         {
-                            check_input_report(reader, name, CHECK_INPUT_REDECLARATION);
+                            // A duplicate member (#4859): clang's "duplicate member" at this name, with the earlier
+                            // member's name noted, not a bare redeclaration.
+                            uint32_t previous = BUSTER_CHECK_NONE;
+                            for (uint32_t m = frame->first; m != BUSTER_CHECK_NONE && previous == BUSTER_CHECK_NONE; m = members[m].next)
+                            {
+                                previous = members[m].member.name == identifier ? members[m].token : BUSTER_CHECK_NONE;
+                            }
+                            const uint32_t before = reader->output->report_count;
+                            check_input_report_subject(reader, name, CHECK_INPUT_REDECLARATION, previous);
+                            if (reader->output->report_count > before && !reader->output->resource && previous != BUSTER_CHECK_NONE)
+                            {
+                                CheckInputReport* report = reader->output->reports + before;
+                                report->detail = CHECK_REDECLARATION_MEMBER;
+                                report->note_token = previous;
+                                report->note_kind = CHECK_INPUT_NOTE_PREVIOUS_DECLARATION;
+                            }
                             valid = false;
                         }
                         if (valid)

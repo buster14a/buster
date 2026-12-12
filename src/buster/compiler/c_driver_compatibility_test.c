@@ -520,6 +520,27 @@ static void cc_compat_forced_include_depth(CCCompatibilityTest* test)
     }
 }
 
+// -E on a file with an error (#4852): clang prints the recovered token stream to standard output and fails; ours
+// prints the same stream (compared ignoring printer whitespace) and fails.
+static void cc_compat_preprocess_on_error(CCCompatibilityTest* test)
+{
+    const bool written = cc_compat_write(test, "error4852.c", "#define V4852 3\nint a4852 = V4852;\n#error oops4852\nint b4852 = V4852;\n");
+    cc_compat_expect(test, written, "-E on error fixture is written");
+    const char* const arguments[] = { "-E", "-P", "error4852.c", NULL };
+    CCCompatibilityRun ours = cc_compat_run(test, test->compiler, NULL, arguments);
+    CCCompatibilityRun oracle = cc_compat_run(test, test->clang, NULL, arguments);
+    const bool good = written && ours.status != 0 && oracle.status != 0 && cc_compat_language_output(ours.output, "inta4852=3;intb4852=3;") &&
+                      cc_compat_language_output(oracle.output, "inta4852=3;intb4852=3;");
+    cc_compat_expect(test, good, "-E prints the recovered stream on an error, as clang does");
+    if (!good)
+    {
+        fprintf(stderr, "  buster status %d, clang status %d\n  buster stdout: %s\n  clang stdout: %s\n", ours.status, oracle.status,
+                ours.output != NULL ? ours.output : "(missing)", oracle.output != NULL ? oracle.output : "(missing)");
+    }
+    cc_compat_release(&ours);
+    cc_compat_release(&oracle);
+}
+
 // -H (#1380) against clang's standard error, byte for byte: nested headers (one through a directory of its own), a
 // guarded one and a #pragma once one included twice (shown once each), an unguarded one twice (shown twice), and an
 // -include file whose own include clang doesn't show either; by -E, and by -fsyntax-only and -c on both paths. A #warning in
@@ -1090,6 +1111,7 @@ static int driver_compatibility_tests(const char* compiler, const char* clang)
         cc_compat_input_actions(&test);
         cc_compat_refusal_before_input(&test);
         cc_compat_show_includes(&test);
+        cc_compat_preprocess_on_error(&test);
         const char* const basic[] = { "-M", "./a.c", NULL };
         cc_compat_oracle(&test, "-M defaults and leading ./ normalization", NULL, basic, NULL);
         const char* const system_all[] = { "-M", "-isystem", "sys", "system.c", NULL };

@@ -214,10 +214,10 @@ buster-fixtures v1 preprocessor-cases
 0117	gnu17	markers	-	raw string literals in a GNU mode
 0118	gnu99	-	-	raw string literals in gnu99
 0119	c17	-	-	no raw string literals in an ISO mode
-0120	c17	-	-fraw-string-literals	-fraw-string-literals in an ISO mode
+0120	c17	warnings=1	-fraw-string-literals	-fraw-string-literals in an ISO mode
 0121	gnu17	-	-fno-raw-string-literals	-fno-raw-string-literals in a GNU mode
 0122	gnu17	-	-	raw string literals over lines and directives
-0123	c17	-	-fraw-string-literals	raw string literals keep their splices and trigraphs
+0123	c17	warnings=1	-fraw-string-literals	raw string literals keep their splices and trigraphs
 0124	gnu17	-	-	raw string literals pasted and stringized
 0125	gnu17	warnings=1	-	raw string literals in _Pragma, #line and a line marker
 0126	gnu17	-	-	raw string literals in __has_warning
@@ -356,8 +356,8 @@ buster-fixtures v1 preprocessor-cases
 0226	c17	-	-	#pragma lines among a macro's arguments after an invocation in a #if
 0227	c17	other	-	a file twice by #include among a macro's arguments
 0228	c23	-	-	fuzzing, seed 2106 case 190642: #pragma among arguments after an invocation in a #elif
-0229	c17	-	-	trigraphs in the ISO modes before C23
-0230	gnu17	-	-	trigraphs ignored in the GNU modes
+0229	c17	warnings=5	-	trigraphs in the ISO modes before C23
+0230	gnu17	warnings=5	-	trigraphs ignored in the GNU modes
 # #202's review: the split prefix's identifier ends before a line splice that comes before the quote, and a stringized
 # string is final (with trigraphs on, its "??=" stays), while a paste is lexed again, as clang lexes it.
 0231	c99	-	-	a line splice before the quote of a split literal

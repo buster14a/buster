@@ -14557,8 +14557,16 @@ static bool tape_test_object_details(const TapeTestPaths* paths, const char* tap
         }
     }
     protected = protected && tape_test_named_symbols(object, size, "mutable_pointer", &symbol) == 1u && symbol.st_shndx != relro;
+    uint32_t strings_index = 0;
+    Elf64_Shdr strings_section;
+    const bool merged = ok && tape_test_named_sections(object, size, ".rodata.str1.1", &strings_index, &strings_section) == 1u &&
+                        strings_section.sh_flags == (SHF_ALLOC | SHF_MERGE | SHF_STRINGS) && strings_section.sh_entsize == 1;
+    if (ok && !merged)
+    {
+        fprintf(stderr, "test-tape: object details: .rodata.str1.1 isn't SHF_MERGE|SHF_STRINGS with entsize 1\n");
+    }
     free(object);
-    ok = ok && file && visible && protected;
+    ok = ok && file && visible && protected && merged;
     // -g: the compile unit's abbreviation names DW_AT_addr_base (0x73) before DW_AT_low_pc (0x11).
     arguments[5] = (char*)"-g";
     (void)unlink(paths->object);
@@ -14594,6 +14602,27 @@ static bool tape_test_object_details(const TapeTestPaths* paths, const char* tap
         fprintf(stderr, "test-tape: object details: -c -v was the tape path's, which doesn't print -v's lines\n");
     }
     ok = ok && verbose;
+    // An inline definition has no out-of-line copy (#4850): a plain one's name stays an undefined reference, a
+    // recursive always_inline one's calls stay references to it, and a non-recursive always_inline one's name is
+    // absent entirely, as clang's and the full pipeline's objects have it.
+    static const char inline_source[] = "inline int pf4850(int n) { return n + 1; }\n"
+                                       "__attribute__((always_inline)) inline int af4850(int n) { return n + 1; }\n"
+                                       "__attribute__((always_inline)) inline int rf4850(int n) { return n ? rf4850(n - 1) : 0; }\n"
+                                       "int cg4850(int n) { return pf4850(n) + af4850(n) + rf4850(n); }\n";
+    char* inline_arguments[] = { (char*)"buster", (char*)"-c", (char*)paths->source, (char*)"-o", (char*)paths->object, NULL };
+    (void)unlink(paths->object);
+    bool copies = ok && tape_test_write(paths->source, inline_source, sizeof(inline_source) - 1u) && tape_test_driver(inline_arguments, 5, tape_log) == 0;
+    object = copies ? tape_test_read(paths->object, &size) : NULL;
+    copies = object != NULL && tape_test_named_symbols(object, size, "pf4850", &symbol) == 1u && ELF64_ST_BIND(symbol.st_info) == STB_GLOBAL && symbol.st_shndx == SHN_UNDEF &&
+             tape_test_named_symbols(object, size, "af4850", &symbol) == 0u && tape_test_named_symbols(object, size, "rf4850", &symbol) == 1u &&
+             ELF64_ST_BIND(symbol.st_info) == STB_GLOBAL && symbol.st_shndx == SHN_UNDEF && tape_test_named_symbols(object, size, "cg4850", &symbol) == 1u &&
+             ELF64_ST_BIND(symbol.st_info) == STB_GLOBAL && symbol.st_shndx != SHN_UNDEF;
+    if (ok && !copies)
+    {
+        fprintf(stderr, "test-tape: object details: an inline definition has an out-of-line copy, or a recursive one's call isn't external (#4850)\n");
+    }
+    free(object);
+    ok = ok && copies;
     (void)unlink(paths->object);
     return ok;
 }

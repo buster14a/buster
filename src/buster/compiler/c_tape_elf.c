@@ -104,6 +104,9 @@ struct TapeSectionBytes
 #define BUSTER_TAPE_SYM_ARRAY_ALIGN   0x40u // the array object's alignment came from one of its declarations
 #define BUSTER_TAPE_SYM_INLINE_ONLY   0x40u // on a function's symbol, ARRAY_ALIGN's bit: each file-scope declaration so far
                                             // had `inline` and no storage class (tape_cc_declared_first, #4252)
+#define BUSTER_TAPE_SYM_INLINE_BODY   BUSTER_TAPE_SYM_INLINE_ONLY // on an inline definition's body symbol (a STATIC
+                                            // function, tape_cc_inline_definition): the ELF writer omits it, as an
+                                            // inline-only definition has no emitted copy (#4850)
 #define BUSTER_TAPE_SYM_INCOMPLETE    0x80u // a tentative definition of an array without its size: a later declaration
                                             // must complete it (musl's towctrans.c, #3820)
 
@@ -292,6 +295,8 @@ struct TapeCompiled
 
     const TapeIdents* identifiers; // Tape.names: the unit's identifiers (c_tape.c poisons `idents`)
     TapeArena* arena;
+    bool strings_unmerged;       // a literal with an embedded NUL is in .rodata.str1.1: the section carries no merge
+                                 // flags in this object, as a merging linker would split it there (#4849)
     bool unwind_tables;
     bool common;               // CTapeRequest.common: the tentative objects that stay so are common symbols
     bool function_sections;    // CTapeRequest.function_sections (#4251): each function's code in its own
@@ -504,6 +509,54 @@ static __attribute__((noinline, cold)) uint32_t tape_object_extra_section(TapeCo
 
 static inline void tape_object_reloc(TapeCompiled* compiled, uint32_t section, uint64_t offset, uint32_t sym, int64_t addend, uint32_t type)
 {
+    // A reference to a string literal (#4849): through a local symbol of its own at its start in the mergeable
+    // strings section, as clang's .L.str is, never the section symbol at an offset (merging moves offsets). The
+    // symbol is made at its first reference (a literal no code names gets none); an unmerged unit keeps the
+    // section symbol, whose offsets merging won't move.
+    if (!compiled->strings_unmerged && sym == compiled->section_syms[TAPE_SECTION_STRINGS] && (type == R_X86_64_PC32 || type == R_X86_64_64))
+    {
+        const TapeSectionBytes* const strings = compiled->sections + TAPE_SECTION_STRINGS;
+        const int64_t bias = type == R_X86_64_PC32 ? 4 : 0;
+        const int64_t target = addend + bias;
+        if (target >= 0 && (uint64_t)target < strings->used)
+        {
+            uint64_t start = (uint64_t)target;
+            while (start > 0 && strings->bytes[start - 1u] != 0)
+            {
+                start -= 1u;
+            }
+            uint32_t literal = 0;
+            for (uint32_t i = 1; i < compiled->sym_count && literal == 0; i += 1)
+            {
+                const TapeObjSym* const candidate = compiled->syms + i;
+                literal = candidate->section == TAPE_SECTION_STRINGS && (candidate->flags & BUSTER_TAPE_SYM_SECTION) == 0 && candidate->value == start ? i : 0;
+            }
+            if (literal == 0)
+            {
+                literal = tape_object_symbol(compiled, 0, 0, BUSTER_TAPE_SYM_STATIC | BUSTER_TAPE_SYM_DEFINED);
+                if (literal == 0)
+                {
+                    compiled->bail = "the symbol table is full";
+                    return;
+                }
+                uint64_t end = start;
+                while (end < strings->used && strings->bytes[end] != 0)
+                {
+                    end += 1u;
+                }
+                compiled->syms[literal].section = (uint8_t)TAPE_SECTION_STRINGS;
+                compiled->syms[literal].value = start;
+                compiled->syms[literal].size = (uint32_t)(end + 1u - start);
+                // Named, uniquely and in the open: the -S writer prints no unnamed or `.L` local, and the assembler
+                // keeps an ordinary local's name in its symbol table, where merging reads its value (#4849).
+                char literal_name[32];
+                const int length = snprintf(literal_name, sizeof(literal_name), "buster_literal_%u", literal);
+                compiled->syms[literal].name = tape_object_name(compiled, literal_name, length > 0 ? (uint32_t)length : 0u);
+            }
+            sym = literal;
+            addend = target - bias - (int64_t)start;
+        }
+    }
     const uint32_t count = compiled->reloc_counts[section];
     if (count < compiled->reloc_capacity)
     {
@@ -625,9 +678,10 @@ static const TapeElfSection tape_elf_sections[TAPE_ELF_SECTIONS_PATCH] = {
     [TAPE_ELF_RELA_TEXT] = { ".rela.text", SHT_RELA, SHF_INFO_LINK, 8, 24 },
     [TAPE_ELF_RODATA] = { ".rodata", SHT_PROGBITS, SHF_ALLOC, 16, 0 },
     [TAPE_ELF_RELA_RODATA] = { ".rela.rodata", SHT_RELA, SHF_INFO_LINK, 8, 24 },
-    // Not SHF_MERGE: code names a literal by this section's symbol and an offset, which a linker that merges the
-    // section's strings would read as a place inside one of them.
-    [TAPE_ELF_STRINGS] = { ".rodata.str1.1", SHT_PROGBITS, SHF_ALLOC, 1, 0 },
+    // SHF_MERGE|SHF_STRINGS (#4849), as full pipeline and clang write it: identical literals (and suffixes) merge
+    // across objects at link time. A unit with a literal holding an embedded NUL writes this section unmerged
+    // (tape_cc_store_literal marks it), as a merging linker would split that literal there.
+    [TAPE_ELF_STRINGS] = { ".rodata.str1.1", SHT_PROGBITS, SHF_ALLOC | SHF_MERGE | SHF_STRINGS, 1, 1 },
     [TAPE_ELF_DATA] = { ".data", SHT_PROGBITS, SHF_ALLOC | SHF_WRITE, 16, 0 },
     [TAPE_ELF_RELA_DATA] = { ".rela.data", SHT_RELA, SHF_INFO_LINK, 8, 24 },
     [TAPE_ELF_RELRO] = { ".data.rel.ro", SHT_PROGBITS, SHF_ALLOC | SHF_WRITE, 16, 0 },
@@ -1858,7 +1912,11 @@ static bool tape_object_finish(TapeCompiled* compiled)
             {
                 const TapeObjSym* const sym = syms + i;
                 const bool local = (sym->flags & BUSTER_TAPE_SYM_STATIC) != 0;
-                const bool wanted = (sym->flags & (BUSTER_TAPE_SYM_SECTION | BUSTER_TAPE_SYM_DEFINED | BUSTER_TAPE_SYM_REFERENCED)) != 0;
+                // An inline definition's body (#4850) is no symbol of the object, as clang's and the full
+                // pipeline's aren't: a plain or recursive one's is also undefined by then (its references dropped
+                // with its unreachable code), and an always_inline one's calls still reach its bytes by fixup.
+                const bool wanted = (sym->flags & (BUSTER_TAPE_SYM_SECTION | BUSTER_TAPE_SYM_DEFINED | BUSTER_TAPE_SYM_REFERENCED)) != 0 &&
+                                    !(local && (sym->flags & BUSTER_TAPE_SYM_FUNCTION) != 0 && (sym->extra_flags & BUSTER_TAPE_SYM_INLINE_BODY) != 0);
                 if (wanted && local == (pass == 0))
                 {
                     Elf64_Sym* const out = elf_syms + elf_sym_count;
@@ -2425,6 +2483,12 @@ static bool tape_object_finish(TapeCompiled* compiled)
             headers[e].sh_size = sizes[e];
             headers[e].sh_addralign = align;
             headers[e].sh_entsize = section->entry_size;
+            if (e == TAPE_ELF_STRINGS && compiled->strings_unmerged)
+            {
+                // An embedded-NUL literal (#4849): unmerged here only, as the full pipeline writes it.
+                headers[e].sh_flags = SHF_ALLOC;
+                headers[e].sh_entsize = 0;
+            }
             if (section->type == SHT_RELA)
             {
                 headers[e].sh_link = TAPE_ELF_SYMTAB;

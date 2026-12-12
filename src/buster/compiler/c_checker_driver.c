@@ -173,6 +173,8 @@ static const char* check_driver_input_message(CheckInputMessage message)
         case CHECK_INPUT_ALIGNAS_MISMATCH: result = "redeclaration has different alignment requirement"; break;
         case CHECK_INPUT_ALIGNAS_MISSING: result = "'_Alignas' must be specified on definition if it is specified on any declaration"; break;
         case CHECK_INPUT_MAIN: result = "invalid declaration of 'main'"; break;
+        case CHECK_INPUT_BITINT_WIDTH: result = "invalid _BitInt width"; break;
+        case CHECK_INPUT_ATOMIC_TYPE: result = "invalid _Atomic type"; break;
         case CHECK_INPUT_LOOP_HINT: result = "invalid '#pragma clang loop' directive"; break;
         case CHECK_INPUT_LOOP_PLACEMENT: result = "expected a for, while, or do-while loop to follow '#pragma clang loop'"; break;
         case CHECK_INPUT_LOOP_MISSING: result = "missing argument; expected an integer value"; break;
@@ -7809,7 +7811,8 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                         }
                         else if (phase == 0 && token < count &&
                                  (((kind == CHECK_INPUT_REDECLARATION || kind == CHECK_INPUT_CONFLICTING_TYPES) &&
-                                   input->reports[index].detail > CHECK_REDECLARATION_GENERIC && input->reports[index].detail <= CHECK_REDECLARATION_NON_EXTERN) ||
+                                   ((input->reports[index].detail > CHECK_REDECLARATION_GENERIC && input->reports[index].detail <= CHECK_REDECLARATION_NON_EXTERN) ||
+                                    input->reports[index].detail == CHECK_REDECLARATION_MEMBER)) ||
                                   (kind == CHECK_INPUT_ENUMERATOR_REDEFINITION && input->reports[index].note_kind == CHECK_INPUT_NOTE_PREVIOUS_DEFINITION)))
                         {
                             const CheckInputReport* conflict = input->reports + index;
@@ -21301,6 +21304,10 @@ static int run_check_command_mode(int count, char** arguments, bool executable, 
         {
             lane_park_broadcast((uint64_t)(uint32_t)result, 0);
         }
+    }
+    if (release)
+    {
+        scratch_release();
     }
     return result;
 }

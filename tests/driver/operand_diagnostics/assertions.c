@@ -19,3 +19,4 @@ void comma_block(void) { _Static_assert((0, (Atomic)1), "block comma"); }
 struct T { int member; _Static_assert((0, (Atomic)1), "member comma"); };
 _Static_assert(_Generic(0, int: (Atomic)1), "selected atomic");
 _Static_assert(1 ? (Atomic)1 : (Atomic)2, "conditional atomic");
+void vla_assert(int n) { _Static_assert(sizeof(int[n]) > 0, "variable length"); }

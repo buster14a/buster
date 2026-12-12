@@ -1153,6 +1153,7 @@ struct TapeCC
     // as clang inlines each call at -O0 and leaves no reference to the name. Past the room the unit leaves.
     uint32_t always_inline_pairs[2u * 128u];
     uint32_t always_inline_count;
+    uint32_t function_sym; // the symbol of the function being compiled, 0 outside one (#4850: a body's self-call)
     uint32_t incomplete_tentatives; // tentative definitions of arrays without their sizes (BUSTER_TAPE_SYM_INCOMPLETE)
     // Enums declared before their definitions: each one's placeholder type until its definition, and the file-scope
     // typedefs of one, given the enum's type then (tape_cc_enum_forward, tape_cc_enum_complete).

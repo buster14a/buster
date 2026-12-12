@@ -57,3 +57,13 @@ buster-fixtures v1 preprocessor-directives
 header-diagnostic-percent	gnu17	header,expected	percent text in header and main diagnostics
 expression-overflow	c17	expected	expression overflow operator locations and macro provenance
 expression-comma	c17	expected	comma operator locations and macro provenance
+line-negative	gnu17	expected	invalid #line arguments: negative number
+line-bad-filename	gnu17	expected	invalid #line arguments: filename not a string
+line-missing	gnu17	expected	invalid #line arguments: missing number
+line-bad-digit	gnu17	expected	invalid #line arguments: bad digit in number
+line-marker-bad-filename	gnu17	expected	invalid line marker filename
+warning-trigraphs-converted	c17	expected	trigraph converted warning (ISO mode)
+warning-trigraphs-ignored	gnu17	expected	trigraph ignored warning (GNU mode)
+warning-block-comment	gnu17	expected	block comment opener within a comment warning
+warning-backslash-newline	gnu17	expected	backslash separated from newline by space warning
+warning-expansion-to-defined	gnu17	expected	macro expansion producing defined warning

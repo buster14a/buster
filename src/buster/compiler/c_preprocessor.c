@@ -669,6 +669,17 @@ typedef struct PPFileData PPFileData;
 // -Winvalid-pp-token warning, "empty character constant", at the token, read where the token is read actively
 // (a definition once, never each expansion; a skipped group suppresses it) (#4744).
 #define BUSTER_PP_EMPTY_CHARACTER 0x89
+// The lexical warnings of #4854, recorded by pp_scan_lexical_warnings at their bytes' offsets: a trigraph
+// converted (its third byte names the character) or ignored with trigraphs off, a NUL byte outside a literal, a
+// literal's last NUL (string, then character), a `/*` within a block comment, and a backslash separated from its
+// newline by space. Suppressed in skipped groups like the other warnings here.
+#define BUSTER_PP_TRIGRAPH_CONVERTED 0x8a
+#define BUSTER_PP_TRIGRAPH_IGNORED 0x8b
+#define BUSTER_PP_NULL_CHARACTER 0x8c
+#define BUSTER_PP_NULL_IN_STRING 0x8d
+#define BUSTER_PP_NULL_IN_CHAR 0x8e
+#define BUSTER_PP_BLOCK_COMMENT_NESTED 0x8f
+#define BUSTER_PP_BACKSLASH_NEWLINE 0x90
 // The bytes of a bad name pp_diagnose_named_ucn's error prints, at most.
 #define BUSTER_PP_NAMED_UCN_NAME_BYTES 1024
 
@@ -1349,6 +1360,8 @@ struct PPContext
     bool comment_read;
     // This inclusion has passed the file's first `//` comment (#4791), actively or while skipping a group.
     bool line_comment_read;
+    // This inclusion has given the file's lexical warnings past its last token (#4854), at its end.
+    bool lexical_read;
     // Confirmed header names containing an invalid raw-looking token that didn't need a full lexical repair.
     PPOpaqueSpan* opaque_spans;
     // A file's comment-gap search advances with source header names; a new private view restarts that token cursor.
@@ -1886,6 +1899,9 @@ struct Preprocessor
     // arena, the range of the chunk being filled (BUSTER_PP_NONE before the first) and how much of it is used. A clean
     // spelling is known by its arena (pp_without_splices).
     Arena scratch[2];
+    // The expression evaluator's stacks (#4851): this unit's own arena, popped per evaluation and released with
+    // the unit, so a reusable command's mappings all return however the lanes ran it.
+    Arena expression_scratch;
     uint32_t scratch_range[2];
     uint32_t scratch_used[2];
     // Clang numbers the combined stream of synthesized spellings in its own virtual buffers.
@@ -2098,7 +2114,7 @@ struct Preprocessor
 #define BUSTER_PP_ROOT_STACK 1
 // The preprocessor's arenas a root keeps (the unit's, its three of columns, its two of scratch spellings and its
 // history's first tables') beside its arena of tables, and the most tables it lists.
-#define BUSTER_PP_ROOT_ARENAS 7
+#define BUSTER_PP_ROOT_ARENAS 8
 #define BUSTER_PP_ROOT_TABLES 48
 // How many times a root is dropped before it stops capturing.
 #define BUSTER_PP_ROOT_DROPS 8
@@ -3757,6 +3773,389 @@ static bool pp_record_named_ucns(const PPPrepare* prepare, Arena* arena, PPFileD
     return result;
 }
 
+// The character a trigraph's third byte stands for, or 0 where it begins none (#4854).
+static char pp_trigraph_converted(uint8_t c)
+{
+    static const char converted[] = { '#', '\\', '^', '[', ']', '|', '{', '}', '~' };
+    static const char thirds[] = { '=', '/', '\'', '(', ')', '!', '<', '>', '-' };
+    for (uint32_t i = 0; i < sizeof(thirds) - 1; i += 1)
+    {
+        if (thirds[i] == (char)c)
+        {
+            return converted[i];
+        }
+    }
+    return 0;
+}
+
+// The length of the line splice at `i` (a backslash, or a trigraphs-on `??/`, before a newline in any of its
+// spellings), or 0 where there is none (#4854's scan; clang's phases 1 and 2).
+static uint32_t pp_splice_length(const uint8_t* bytes, uint32_t length, uint32_t i, bool trigraphs)
+{
+    uint32_t at = i;
+    if (bytes[at] == '\\')
+    {
+        at += 1;
+    }
+    else if (trigraphs && at + 2 < length && bytes[at] == '?' && bytes[at + 1] == '?' && bytes[at + 2] == '/')
+    {
+        at += 3;
+    }
+    else
+    {
+        return 0;
+    }
+    if (at >= length)
+    {
+        return 0;
+    }
+    if (bytes[at] == '\n' || bytes[at] == '\r')
+    {
+        at += bytes[at] == '\r' && at + 1 < length && bytes[at + 1] == '\n' ? 2 : 1;
+        return at - i;
+    }
+    return 0;
+}
+
+// The first byte at or after `i` that no splice precedes, for a comment delimiter a splice may split (#4854).
+static uint32_t pp_next_non_splice(const uint8_t* bytes, uint32_t length, uint32_t i, bool trigraphs)
+{
+    uint32_t splice = 0;
+    while (i < length && (splice = pp_splice_length(bytes, length, i, trigraphs)) != 0)
+    {
+        i += splice;
+    }
+    return i;
+}
+
+// The lexical warnings' scan over a file's bytes (#4854): a small state machine over comments and literals (the
+// tokens the lexer made are only its cursor), recording each trigraph outside a comment, NUL (per literal at its
+// last NUL, else per byte), nested block-comment opener and backslash-space-newline, at the token after its byte.
+// With `out` null it counts alone. Trigraphs convert (and splice) only where the unit's flags translate them.
+typedef enum PPLexicalState
+{
+    PP_LEX_NORMAL,
+    PP_LEX_LINE_COMMENT,
+    PP_LEX_BLOCK_COMMENT,
+    PP_LEX_STRING,
+    PP_LEX_CHAR,
+    PP_LEX_RAW_STRING,
+} PPLexicalState;
+
+static void pp_scan_lexical_warnings(const PPPrepare* prepare, const PPFileData* data, PPRawError* out, uint32_t* count)
+{
+    const uint8_t* bytes = data->bytes;
+    const uint32_t length = data->length;
+    const bool trigraphs = (prepare->refine_flags & C_TOKENIZER_TRIGRAPHS) != 0;
+    uint32_t token = 0;
+    PPLexicalState state = PP_LEX_NORMAL;
+    uint32_t last_nul = UINT32_MAX;
+    uint8_t raw_delimiter[16];
+    uint32_t raw_length = 0;
+    for (uint32_t i = 0; i < length;)
+    {
+        const uint8_t c = bytes[i];
+        // A trigraph outside a comment (in a raw string its bytes are the string's, untranslated).
+        if ((state == PP_LEX_NORMAL || state == PP_LEX_STRING || state == PP_LEX_CHAR) && c == '?' && i + 2 < length && bytes[i + 1] == '?' &&
+            pp_trigraph_converted(bytes[i + 2]) != 0)
+        {
+            if (out != NULL && *count < (uint32_t)1 << 30)
+            {
+                while (token < data->token_count && data->starts[token] <= i)
+                {
+                    token += 1;
+                }
+                out[*count] = (PPRawError){ .token = token != 0 ? token - 1 : 0, .offset = i, .kind = (uint8_t)(trigraphs ? BUSTER_PP_TRIGRAPH_CONVERTED : BUSTER_PP_TRIGRAPH_IGNORED) };
+            }
+            *count += 1;
+            if (trigraphs && bytes[i + 2] == '/')
+            {
+                const uint32_t splice = pp_splice_length(bytes, length, i, true);
+                i += splice != 0 ? splice : 3;
+            }
+            else
+            {
+                i += 3;
+            }
+            continue;
+        }
+        // A splice is transparent in every state (a line comment continues over it); a backslash separated from
+        // its newline by space warns outside a block comment and splices nonetheless (#4854).
+        if (c == '\\')
+        {
+            const uint32_t splice = pp_splice_length(bytes, length, i, trigraphs);
+            if (splice != 0)
+            {
+                i += splice;
+                continue;
+            }
+            if (state != PP_LEX_BLOCK_COMMENT && state != PP_LEX_RAW_STRING)
+            {
+                uint32_t j = i + 1;
+                while (j < length && (bytes[j] == ' ' || bytes[j] == '\t'))
+                {
+                    j += 1;
+                }
+                if (j > i + 1 && j < length && (bytes[j] == '\n' || bytes[j] == '\r'))
+                {
+                    if (out != NULL)
+                    {
+                        while (token < data->token_count && data->starts[token] <= i)
+                        {
+                            token += 1;
+                        }
+                        // Clang places it at the separating space, not the backslash (in a line comment, at the
+                        // backslash itself).
+                        out[*count] = (PPRawError){ .token = token != 0 ? token - 1 : 0, .offset = state == PP_LEX_LINE_COMMENT ? i : i + 1,
+                                                     .kind = BUSTER_PP_BACKSLASH_NEWLINE };
+                    }
+                    *count += 1;
+                    i = j + (bytes[j] == '\r' && j + 1 < length && bytes[j + 1] == '\n' ? 2 : 1);
+                    continue;
+                }
+            }
+            if (state == PP_LEX_STRING || state == PP_LEX_CHAR)
+            {
+                i += i + 1 < length ? 2 : 1;
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+        switch (state)
+        {
+        case PP_LEX_NORMAL:
+            if (c == 0)
+            {
+                if (out != NULL)
+                {
+                    while (token < data->token_count && data->starts[token] <= i)
+                    {
+                        token += 1;
+                    }
+                    out[*count] = (PPRawError){ .token = token != 0 ? token - 1 : 0, .offset = i, .kind = BUSTER_PP_NULL_CHARACTER };
+                }
+                *count += 1;
+                i += 1;
+            }
+            else if (c == '/' && i + 1 < length && bytes[i + 1] == '*')
+            {
+                state = PP_LEX_BLOCK_COMMENT;
+                i += 2;
+            }
+            else if (c == '/' && i + 1 < length && bytes[i + 1] == '/')
+            {
+                state = PP_LEX_LINE_COMMENT;
+                i += 2;
+            }
+            else if (c == '"')
+            {
+                // A raw string's prefix R (with u8, u, U or L) before the quote opens it (#4854's scan keeps its
+                // bytes literal: no trigraph, splice or NUL record inside).
+                uint32_t run = i;
+                while (run > 0 && (bytes[run - 1] == 'R' || bytes[run - 1] == 'u' || bytes[run - 1] == 'U' || bytes[run - 1] == 'L' || bytes[run - 1] == '8'))
+                {
+                    run -= 1;
+                }
+                const uint32_t prefix = i - run;
+                const bool raw_prefix = prefix != 0 && bytes[i - 1] == 'R' &&
+                                        (prefix == 1 || (prefix == 2 && (bytes[run] == 'u' || bytes[run] == 'U' || bytes[run] == 'L')) ||
+                                         (prefix == 3 && bytes[run] == 'u' && bytes[run + 1] == '8'));
+                uint32_t delim_end = i + 1;
+                while (raw_prefix && delim_end < length && bytes[delim_end] != '(' && bytes[delim_end] != ' ' && bytes[delim_end] != '\\' && bytes[delim_end] != '\n' &&
+                       bytes[delim_end] != '\r' && bytes[delim_end] != ')')
+                {
+                    delim_end += 1;
+                }
+                if (raw_prefix && delim_end < length && bytes[delim_end] == '(' && delim_end - i - 1 <= sizeof(raw_delimiter))
+                {
+                    raw_length = delim_end - i - 1;
+                    memcpy(raw_delimiter, bytes + i + 1, raw_length);
+                    state = PP_LEX_RAW_STRING;
+                    i = delim_end + 1;
+                }
+                else
+                {
+                    state = PP_LEX_STRING;
+                    last_nul = UINT32_MAX;
+                    i += 1;
+                }
+            }
+            else if (c == '\'' && (i == 0 || (!(bytes[i - 1] >= '0' && bytes[i - 1] <= '9') && bytes[i - 1] != '_' && bytes[i - 1] != '.')))
+            {
+                // A character constant: not a pp-number's digit separator (a digit, '_' or '.' before it).
+                state = PP_LEX_CHAR;
+                last_nul = UINT32_MAX;
+                i += 1;
+            }
+            else
+            {
+                i += 1;
+            }
+            break;
+        case PP_LEX_LINE_COMMENT:
+            if (c == '\n' || c == '\r')
+            {
+                state = PP_LEX_NORMAL;
+                i += c == '\r' && i + 1 < length && bytes[i + 1] == '\n' ? 2 : 1;
+            }
+            else
+            {
+                i += 1;
+            }
+            break;
+        case PP_LEX_BLOCK_COMMENT:
+            if (c == '*')
+            {
+                const uint32_t next = pp_next_non_splice(bytes, length, i + 1, trigraphs);
+                state = next < length && bytes[next] == '/' ? PP_LEX_NORMAL : PP_LEX_BLOCK_COMMENT;
+                i = next < length && bytes[next] == '/' ? next + 1 : i + 1;
+            }
+            else if (c == '/')
+            {
+                const uint32_t next = pp_next_non_splice(bytes, length, i + 1, trigraphs);
+                if (next < length && bytes[next] == '*')
+                {
+                    if (out != NULL)
+                    {
+                        while (token < data->token_count && data->starts[token] <= i)
+                        {
+                            token += 1;
+                        }
+                        out[*count] = (PPRawError){ .token = token != 0 ? token - 1 : 0, .offset = i, .kind = BUSTER_PP_BLOCK_COMMENT_NESTED };
+                    }
+                    *count += 1;
+                    i = next + 1;
+                }
+                else
+                {
+                    i += 1;
+                }
+            }
+            else
+            {
+                i += 1;
+            }
+            break;
+        case PP_LEX_STRING:
+        case PP_LEX_CHAR:
+        case PP_LEX_RAW_STRING:
+        {
+            const uint8_t closing = state == PP_LEX_STRING ? '"' : '\'';
+            if (c == 0 && state != PP_LEX_RAW_STRING)
+            {
+                last_nul = i;
+                i += 1;
+            }
+            else if (state == PP_LEX_RAW_STRING)
+            {
+                if (c == ')' && i + 1 + raw_length < length && bytes[i + 1 + raw_length] == '"' && memcmp(bytes + i + 1, raw_delimiter, raw_length) == 0)
+                {
+                    state = PP_LEX_NORMAL;
+                    i += raw_length + 2;
+                }
+                else
+                {
+                    i += 1;
+                }
+            }
+            else if (c == closing)
+            {
+                if (last_nul != UINT32_MAX)
+                {
+                    if (out != NULL)
+                    {
+                        while (token < data->token_count && data->starts[token] <= last_nul)
+                        {
+                            token += 1;
+                        }
+                        out[*count] = (PPRawError){ .token = token != 0 ? token - 1 : 0, .offset = last_nul,
+                                                     .kind = (uint8_t)(state == PP_LEX_STRING ? BUSTER_PP_NULL_IN_STRING : BUSTER_PP_NULL_IN_CHAR) };
+                    }
+                    *count += 1;
+                    last_nul = UINT32_MAX;
+                }
+                state = PP_LEX_NORMAL;
+                i += 1;
+            }
+            else if (c == '\n' || (c == '\r' && (i + 1 >= length || bytes[i + 1] != '\n')))
+            {
+                if (last_nul != UINT32_MAX)
+                {
+                    if (out != NULL)
+                    {
+                        while (token < data->token_count && data->starts[token] <= last_nul)
+                        {
+                            token += 1;
+                        }
+                        out[*count] = (PPRawError){ .token = token != 0 ? token - 1 : 0, .offset = last_nul,
+                                                     .kind = (uint8_t)(state == PP_LEX_STRING ? BUSTER_PP_NULL_IN_STRING : BUSTER_PP_NULL_IN_CHAR) };
+                    }
+                    *count += 1;
+                    last_nul = UINT32_MAX;
+                }
+                state = PP_LEX_NORMAL;
+                i += 1;
+            }
+            else
+            {
+                i += 1;
+            }
+            break;
+        }
+        }
+    }
+    if ((state == PP_LEX_STRING || state == PP_LEX_CHAR) && last_nul != UINT32_MAX)
+    {
+        if (out != NULL)
+        {
+            while (token < data->token_count && data->starts[token] <= last_nul)
+            {
+                token += 1;
+            }
+            out[*count] = (PPRawError){ .token = token != 0 ? token - 1 : 0, .offset = last_nul, .kind = (uint8_t)(state == PP_LEX_STRING ? BUSTER_PP_NULL_IN_STRING : BUSTER_PP_NULL_IN_CHAR) };
+        }
+        *count += 1;
+    }
+}
+
+// The lexical warnings' records (#4854), merged with the raw errors in token order as pp_record_named_ucns's are.
+static bool pp_record_lexical_warnings(const PPPrepare* prepare, Arena* arena, PPFileData* data)
+{
+    uint32_t count = 0;
+    pp_scan_lexical_warnings(prepare, data, NULL, &count);
+    if (count == 0)
+    {
+        return true;
+    }
+    const uint64_t mark = arena->length;
+    const uint32_t raw_count = data->raw_error_count;
+    PPRawError* errors = arena_push_array(arena, (uint64_t)raw_count + count, sizeof(PPRawError), _Alignof(PPRawError));
+    bool result = errors != NULL;
+    uint32_t filled = 0;
+    if (result)
+    {
+        pp_scan_lexical_warnings(prepare, data, errors + raw_count, &filled);
+        uint32_t raw = 0;
+        uint32_t lexical = 0;
+        for (uint32_t k = 0; k < raw_count + filled; k += 1)
+        {
+            const bool take_raw = raw < raw_count && (lexical == filled || data->raw_errors[raw].token <= errors[raw_count + lexical].token);
+            errors[k] = take_raw ? data->raw_errors[raw] : errors[raw_count + lexical];
+            raw += take_raw;
+            lexical += !take_raw;
+        }
+        data->raw_errors = errors;
+        data->raw_error_count = raw_count + filled;
+        arena_pop_to(arena, (uint64_t)((uint8_t*)errors - arena->base) + (uint64_t)data->raw_error_count * sizeof(PPRawError));
+    }
+    else
+    {
+        arena_pop_to(arena, mark);
+    }
+    return result;
+}
+
 // -C and -CC (PPPrepare.comments): of the comments the lexer kept as tokens (C_TOKENIZER_KEEP_COMMENTS), drops those that a
 // directive's line holds, among `count` freshly lexed tokens, as clang's lexer keeps none while it reads a directive
 // (Preprocessor::HandleDirective), but with -CC those of a #define's replacement list: from the token after the macro's
@@ -3907,6 +4306,7 @@ static PPPrepareStatus pp_prepare_whole(const PPPrepare* prepare, InternTable* t
             scratch_end(scratch);
         }
         refined = refined && pp_record_named_ucns(prepare, arena, data, &named);
+        refined = refined && pp_record_lexical_warnings(prepare, arena, data);
         if (ticks != 0)
         {
             const uint64_t now = __rdtsc();
@@ -4209,7 +4609,9 @@ static PPPrepareStatus pp_prepare_windows(const PPPrepare* prepare, InternTable*
             memcpy(data->space, space, words * sizeof(uint64_t));
             memset(data->space + words, 0, (count / 64 + 2 - words) * sizeof(uint64_t));
         }
-        result = data->space != 0 && pp_record_raw_errors(prepare, arena, data, unknowns) && pp_record_named_ucns(prepare, arena, data, &named) ? PP_PREPARE_DONE
+        result = data->space != 0 && pp_record_raw_errors(prepare, arena, data, unknowns) && pp_record_named_ucns(prepare, arena, data, &named) &&
+                         pp_record_lexical_warnings(prepare, arena, data)
+                     ? PP_PREPARE_DONE
                                                                                                                                          : PP_PREPARE_NO_MEMORY;
     }
     if (ticks != 0)
@@ -5830,7 +6232,7 @@ typedef enum PPOperator
     PP_OPERATOR_COMMA,
 } PPOperator;
 
-#define BUSTER_PP_EXPRESSION_DEPTH 1024
+#define BUSTER_PP_EXPRESSION_DEPTH 8192
 
 
 // The length of the UTF-8 sequence at `bytes` (`available` long) and its code point, as LLVM's strict conversion reads
@@ -6734,6 +7136,7 @@ static void pp_release_unit(Preprocessor* pp)
         arena_release(&pp->history_initial);
         arena_release(&pp->scratch[0]);
         arena_release(&pp->scratch[1]);
+        arena_release(&pp->expression_scratch);
         arena_release(&pp->arena);
         for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(pp->columns); i += 1)
         {
@@ -8346,7 +8749,9 @@ static __attribute__((unused)) int run_preprocessor_command_mode(int count, char
                 {
                     pp_driver_remove_output(output);
                 }
-                if (preprocessed && !options.dependencies.only)
+                // To stdout (or -) the recovered tokens print even on failure (#4852), as clang's do; to a file
+                // nothing is created (removed above), and the result stays a failure either way.
+                if ((preprocessed || output == NULL || strcmp(output, "-") == 0) && !options.dependencies.only)
                 {
                     FILE* stream = file_output ? fopen(output, "w") : stdout;
                     printed = stream != NULL && (options.dump_macros ? pp_print_macros(&pp, stream) : pp_print(&pp, stream, markers));
@@ -8380,6 +8785,7 @@ static __attribute__((unused)) int run_preprocessor_command_mode(int count, char
     }
     if (release)
     {
+        scratch_release();
         arena_release(&arena);
     }
     return result;

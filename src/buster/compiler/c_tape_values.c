@@ -2897,7 +2897,26 @@ static __attribute__((noinline)) void tape_cc_convert_float(TapeCC* cc, TapeValu
         tape_cc_to_xmm(cc, v, from);
         const uint32_t x = v->reg;
         const uint32_t reg = tape_cc_gp_alloc(cc);
-        if (to == TAPE_CLASS_U64 || to == TAPE_CLASS_PTR)
+        if ((cc->function_features & BUSTER_C_TAPE_FEATURE_READ) == 0)
+        {
+            cc->function_features = tape_cc_target_unit(cc);
+        }
+        if ((cc->function_features & BUSTER_C_TAPE_FEATURE_AVX512F) != 0 && (to == TAPE_CLASS_U32 || to == TAPE_CLASS_U64 || to == TAPE_CLASS_PTR))
+        {
+            // An AVX-512F function's unsigned conversion is the instruction's own (#4847): out of range (negative,
+            // NaN, Inf, past the max) gives the width's all-ones indefinite value, where the signed conversion
+            // below truncates. EVEX.128 vcvttsd2usi/vcvttss2usi reg, xmm (map 1, opcode 78; pp F2 for double, F3
+            // for float; W for a 64-bit destination), as Tier 0's unsigned-float templates emit.
+            const uint32_t wide = to == TAPE_CLASS_U32 ? 0u : 1u;
+            const uint32_t pp = from == TAPE_CLASS_F32 ? 2u : 3u;
+            tape_x_byte(cc, 0x62);
+            tape_x_byte(cc, (uint32_t)(((reg >> 3 & 1u) ^ 1u) << 7) | 0x40u | (uint32_t)(((x >> 3 & 1u) ^ 1u) << 5) | 0x10u | 1u);
+            tape_x_byte(cc, (wide << 7) | 0x7cu | pp);
+            tape_x_byte(cc, 0x08u);
+            tape_x_byte(cc, 0x78u);
+            tape_x_byte(cc, 0xc0u | ((reg & 7u) << 3) | (x & 7u));
+        }
+        else if (to == TAPE_CLASS_U64 || to == TAPE_CLASS_PTR)
         {
             // Unsigned 64 bits: as signed below 2^63; else 2^63 taken off before and its bit put back after.
             const uint32_t limit = tape_cc_xmm_alloc(cc);
