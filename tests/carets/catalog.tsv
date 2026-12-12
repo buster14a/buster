@@ -492,3 +492,7 @@ va-arg-promotable-suppressed	va-arg-promotable.c	-	-std=gnu23 -fsyntax-only -Wno
 va-arg-promotable-error	va-arg-promotable.c	-	-std=gnu23 -fsyntax-only -Werror=varargs	-Werror=varargs makes the promotable va_arg warnings errors
 va-arg-array	va-arg-array.c	-	-std=gnu23 -fsyntax-only	va_arg of an array type warns at the type (#4858)
 va-arg-array-suppressed	va-arg-array.c	-	-std=gnu23 -fsyntax-only -Wno-varargs	-Wno-varargs silences the array va_arg warnings
+extint-deprecated	extint-deprecated.c	-	-fsyntax-only	_ExtInt warns once at each keyword in declarations, casts and type names, with _BitInt's fix-it (#4882)
+extint-deprecated-suppressed	extint-deprecated.c	-	-fsyntax-only -Wno-deprecated-type	-Wno-deprecated-type silences every _ExtInt warning (#4882)
+extint-deprecated-promoted	extint-deprecated.c	-	-fsyntax-only -Werror=deprecated-type -ferror-limit=0	-Werror=deprecated-type makes each _ExtInt warning an error (#4882)
+extint-deprecated-object	extint-deprecated.c	-	-c -o /dev/null	the same warnings through the object path, which the tape leaves (#4882)

@@ -418,6 +418,8 @@ static const uint8_t node_census_warning_classes[CHECK_WARNING_ID_COUNT] = {
     [CHECK_WARNING_ID_BRACED_SCALAR_INIT] = NODE_CENSUS_WARNING_OUTSIDE,
     // (Only at a va_arg node, which NODE_CENSUS_OPERATOR refuses, #4858.)
     [CHECK_WARNING_ID_VARARGS] = NODE_CENSUS_WARNING_OUTSIDE,
+    // `_ExtInt` in a declaration's specifiers and in a cast's or a type query's type name (#4882).
+    [CHECK_WARNING_ID_DEPRECATED_TYPE] = NODE_CENSUS_WARNING_TESTED,
     // A call of a function declared with the warning attribute (#4744): the event stands in the reader's records at
     // the callee, and the census's scans read it there; no expression test models the call.
     [CHECK_WARNING_ID_ATTRIBUTE_WARNING] = NODE_CENSUS_WARNING_EVENTS,

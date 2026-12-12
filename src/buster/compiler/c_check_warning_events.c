@@ -343,6 +343,9 @@ enum
     // A va_arg whose type an argument is promoted from, or that is an array type (#4858):
     // -Wvarargs, on by default. (Its ID past the ones other pull requests take.)
     CHECK_WARNING_ID_VARARGS,
+    // `_ExtInt`, deprecated for `_BitInt` (#4882, clang's ParseDeclarationSpecifiers): -Wdeprecated-type, on by
+    // default, at the keyword. (Its ID past the ones other pull requests take.)
+    CHECK_WARNING_ID_DEPRECATED_TYPE,
     // A call of a function declared with the warning attribute (#4744, clang's DiagnoseAttribute): -Wattribute-warning,
     // on by default, given only where an object is emitted.
     CHECK_WARNING_ID_ATTRIBUTE_WARNING,
@@ -784,6 +787,8 @@ typedef enum CheckWarningEventKind
     // (qualifiers kept), payload.second_type a promotable one's promoted type, payload.name its typedef's spelling
     // (or 0) and payload.data BUSTER_CHECK_VARARGS_EVENT_*.
     CHECK_WARNING_EVENT_VARARGS,
+    // `_ExtInt` as a type specifier or in a type name (#4882), at its keyword.
+    CHECK_WARNING_EVENT_DEPRECATED_TYPE,
     // A call of a function declared with the warning attribute (#4744), at the callee: payload.name the callee's
     // name, payload.token its message's string token.
     CHECK_WARNING_EVENT_ATTRIBUTE_WARNING,
