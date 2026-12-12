@@ -117,6 +117,10 @@ typedef struct ForeignLinkOptions ForeignLinkOptions;
 struct ForeignLinkOptions
 {
     String8 entry;
+    // --dynamic-list's names: exported where the link defines them visibly (a dynamic executable's and a static
+    // PIE's .dynsym; a shared library exports every global definition already).
+    String8* dynamic_list;
+    uint32_t dynamic_list_count;
     bool applies_irelative;
     bool strip_debug;
     bool concatenate_debug_strings;
@@ -2402,7 +2406,7 @@ static void foreign_link_dynamic_apply(ForeignLink* output, const Foreign* forei
     output->dynamic.tls_get_addr = foreign_link_symbol(output, foreign, "__tls_get_addr");
 }
 
-static ForeignLinkError foreign_link_dynamic_finish(ForeignLink* output, const Foreign* foreign, Arena* arena)
+static ForeignLinkError foreign_link_dynamic_finish(ForeignLink* output, const Foreign* foreign, Arena* arena, ForeignLinkOptions options)
 {
     Scratch scratch = scratch_begin(arena);
     uint8_t* marked = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint8_t, foreign->names.count);
@@ -2421,6 +2425,18 @@ static ForeignLinkError foreign_link_dynamic_finish(ForeignLink* output, const F
             {
                 foreign_link_dynamic_mark_library(foreign, library, marked, false, &marked_count,
                                                   0, library->library.exports.count, 0, library->library.references.count);
+            }
+        }
+        // --dynamic-list's names are exported too, where the link defines them (collect filters the rest).
+        for (uint32_t n = 0; n < options.dynamic_list_count; n += 1)
+        {
+            const String8 text = options.dynamic_list[n];
+            const uint32_t name = foreign_find_name(foreign, (const uint8_t*)text.pointer, (uint32_t)text.length,
+                                                    link_hash((const uint8_t*)text.pointer, text.length));
+            if (name != 0 && marked[name - 1] == 0)
+            {
+                marked[name - 1] = 1;
+                marked_count += 1;
             }
         }
         foreign_link_dynamic_unmark_copies(output, foreign, marked);
@@ -2910,9 +2926,10 @@ static __attribute__((unused)) void foreign_link_build_end(ForeignLinkBuild* bui
 // __tls_get_addr (foreign_link_relaxed_name) and for a static PIE, _init and _fini for DT_INIT and DT_FINI, without
 // RELR, as lld writes -static-pie without -z pack-relative-relocs (libc.a's startup applies .rela.dyn whatever its
 // release).
-static void foreign_link_static_finish(ForeignLink* output, const Foreign* foreign, RuntimeKind kind)
+static ForeignLinkError foreign_link_static_finish(ForeignLink* output, const Foreign* foreign, RuntimeKind kind, Arena* arena, ForeignLinkOptions options)
 {
     const String8 note = foreign_link_abi_note(foreign);
+    ForeignLinkError result = FOREIGN_LINK_ERROR_NONE;
     output->runtime = (ExecutableRuntime){
         .note = note,
         .tls_get_addr = foreign_link_symbol(output, foreign, "__tls_get_addr"),
@@ -2924,7 +2941,46 @@ static void foreign_link_static_finish(ForeignLink* output, const Foreign* forei
             .init = foreign_link_named(output, foreign, "_init"),
             .fini = foreign_link_named(output, foreign, "_fini"),
         };
+        if (options.dynamic_list_count != 0)
+        {
+            // A static PIE's --dynamic-list exports, in name order: its listed names the link defines visibly.
+            const LinkSymbols* symbols = &output->link.symbols;
+            uint8_t* listed = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, foreign->names.count);
+            SymbolId* exports = listed != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, SymbolId, (uint64_t)foreign->names.count + 1) : 0;
+            result = listed != 0 && exports != 0 ? FOREIGN_LINK_ERROR_NONE : FOREIGN_LINK_ERROR_MEMORY;
+            if (result == FOREIGN_LINK_ERROR_NONE)
+            {
+                memset(listed, 0, foreign->names.count);
+                for (uint32_t n = 0; n < options.dynamic_list_count; n += 1)
+                {
+                    const String8 text = options.dynamic_list[n];
+                    const uint32_t id = foreign_find_name(foreign, (const uint8_t*)text.pointer, (uint32_t)text.length,
+                                                          link_hash((const uint8_t*)text.pointer, text.length));
+                    if (id != 0)
+                    {
+                        listed[id - 1] = 1;
+                    }
+                }
+                uint32_t count = 0;
+                for (uint32_t at = 0; at < foreign->names.count; at += 1)
+                {
+                    const uint32_t n = (uint32_t)foreign->names.order[at];
+                    const SymbolId symbol = output->names[n];
+                    const uint8_t flags = symbols->flags[symbol];
+                    const uint8_t visibility = flags & BUSTER_LINK_SYMBOL_VISIBILITY;
+                    const bool defined = symbol != 0 && (symbols->atom[symbol] != 0 || symbols->source[symbol] == BUSTER_LINK_SOURCE_ABSOLUTE);
+                    const bool global = (flags & BUSTER_LINK_SYMBOL_BINDING) != BUSTER_LINK_SYMBOL_LOCAL;
+                    if (listed[n] != 0 && defined && global && (visibility == BUSTER_LINK_SYMBOL_DEFAULT || visibility == BUSTER_LINK_SYMBOL_PROTECTED))
+                    {
+                        exports[count++] = symbol;
+                    }
+                }
+                output->dynamic.exports = exports;
+                output->dynamic.export_count = count;
+            }
+        }
     }
+    return result;
 }
 
 // A shared library's ExecutableDynamic, as lld's -shared writes one without a version script: its libraries and
@@ -2965,7 +3021,7 @@ static void foreign_link_build_finish(ForeignLinkBuild* build)
 {
     if (build->result.error == FOREIGN_LINK_ERROR_NONE && runtime_kind_is_dynamic_executable(build->kind))
     {
-        build->result.error = foreign_link_dynamic_finish(build->output, build->foreign, build->arena);
+        build->result.error = foreign_link_dynamic_finish(build->output, build->foreign, build->arena, build->options);
         // -no-pie's: an ET_EXEC at a fixed address, with a dynamic PIE's dynamic metadata (#1503).
         build->output->dynamic.position_dependent = build->kind == RUNTIME_KIND_NO_PIE;
     }
@@ -2975,7 +3031,7 @@ static void foreign_link_build_finish(ForeignLinkBuild* build)
     }
     else if (build->result.error == FOREIGN_LINK_ERROR_NONE)
     {
-        foreign_link_static_finish(build->output, build->foreign, build->kind);
+        build->result.error = foreign_link_static_finish(build->output, build->foreign, build->kind, build->arena, build->options);
     }
 }
 

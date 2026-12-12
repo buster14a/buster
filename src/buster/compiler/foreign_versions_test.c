@@ -50,6 +50,11 @@ static bool foreign_versions_test_build(const char* directory, ForeignTestTally*
         { "int helper(void);\nint foo(void) { return helper(); }\nint bar(void) { return 61; }\n", "", "libHelper.so", "", "libfv_helper.so" },
         // libP.so by its soname's file, off the line, where GNU ld's DT_NEEDED search finds it through -rpath (#4325).
         { "int foo(void) { return 19; }\n", "", "libP.so", "", "fv_search/libP.so" },
+        // A searched library's on-line as-needed provider, and the same library found by the search (#4952).
+        { "int bar(void) { return 29; }\n", "", "libP2.so", "", "libfv_p2.so" },
+        { "int bar(void) { return 29; }\n", "", "libP2.so", "", "fv_search/libP2.so" },
+        { "int bar(void);\nint midfoo(void) { return bar(); }\n", "", "libMid.so", "libfv_p2.so", "fv_search/libMid.so" },
+        { "int midfoo(void);\nint a_func(void) { return midfoo(); }\n", "", "libTop.so", "fv_search/libMid.so", "libfv_top.so" },
     };
     static const char* const directories[] = { "fv_old", "fv_v1only", "fv_v2only", "fv_c", "fv_search" };
     ForeignTestPath path;
@@ -324,6 +329,24 @@ static void foreign_versions_test_unversioned(const char* directory, Arena* aren
             .runpath = "fv_search",
             .error = FOREIGN_ERROR_LIBRARY_UNDEFINED,
             .reference = "bar",
+        },
+        {
+            .name = "a searched library's reference to the on-line as-needed library it names: linked (#4952)",
+            .libraries = { "libfv_p2.so", "libfv_top.so" },
+            .runpath = "fv_search",
+            .needed = "01",
+        },
+        {
+            .name = "the same reference to a library the search finds by the same name: linked",
+            .libraries = { "libfv_top.so" },
+            .runpath = "fv_search",
+            .needed = "1",
+        },
+        {
+            .name = "a searched library no search finds leaves its referrer's reference an error",
+            .libraries = { "libfv_top.so" },
+            .error = FOREIGN_ERROR_LIBRARY_UNDEFINED,
+            .reference = "midfoo",
         },
         {
             .name = "a present DT_NEEDED dependency leaves an unrelated missing reference an error",
