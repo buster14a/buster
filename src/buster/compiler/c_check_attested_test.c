@@ -1161,6 +1161,7 @@ static const CheckAttestedField check_attested_reader_fields[] =
     { "evaluated_member_count", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "evaluated_member_capacity", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "warning_bound_open", CHECK_ATTESTED_FIELD_TRANSIENT },
+    { "array_parameter_depth", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "warning_query_arena", CHECK_ATTESTED_FIELD_AMBIENT },
     { "warning_queries", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "internal_linkage_roots", CHECK_ATTESTED_FIELD_NAME },
