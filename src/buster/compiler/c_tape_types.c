@@ -7435,9 +7435,9 @@ static __attribute__((noinline, cold)) void tape_cc_bitfield_units(TapeCC* cc, u
             TapeType* const field = cc->types + (members[m].type >> BUSTER_TAPE_TYPE_SHIFT);
             const uint64_t absolute = (uint64_t)members[m].offset * 8u + field->bit_offset;
             const uint64_t at = bytes <= 8u ? first : (members[m].offset > first ? members[m].offset : first);
-            const uint64_t end = (uint64_t)members[m].offset + field->size;
+            const uint64_t end = (uint64_t)members[m].offset + (field->count != 0 ? field->count : field->size);
             const uint64_t span = bytes <= 8u ? common : (end < limit ? end : limit) - at;
-            if (span == 0 || span > 8u || absolute < at * 8u || absolute + field->bit_width > (at + span) * 8u)
+            if (span == 0 || span > 17u || absolute < at * 8u || absolute + field->bit_width > (at + span) * 8u)
             {
                 tape_cc_bail(cc, "a bit-field whose access unit doesn't fit its storage run");
             }
@@ -7446,7 +7446,7 @@ static __attribute__((noinline, cold)) void tape_cc_bitfield_units(TapeCC* cc, u
                 tape_cc_note_type_mutated(cc, members[m].type >> BUSTER_TAPE_TYPE_SHIFT);
                 field->bit_offset = (uint8_t)(absolute - at * 8u);
                 field->count = (span & (span - 1u)) != 0 ? (uint32_t)span : 0u;
-                field->size = field->count != 0 ? 8u : (uint32_t)span;
+                field->size = field->count != 0 ? (span <= 8u ? 8u : 16u) : (uint32_t)span;
                 members[m].offset = (uint32_t)at;
                 tape_cc_member_set_offset(cc, record, members[m].name, (uint32_t)at);
             }
@@ -7480,14 +7480,16 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_packed_bitfield(TapeCC* 
         const uint64_t start = f->is_union ? 0u : f->bits;
         const uint64_t end = (start + width + 7u) / 8u;
         const uint64_t span = end - start / 8u;
-        const uint32_t unit = span <= 1u ? 1u : (span <= 2u ? 2u : (span <= 4u ? 4u : (span <= 8u ? 8u : 0u)));
-        if (unit == 0)
+        const uint32_t unit = span <= 1u ? 1u : (span <= 2u ? 2u : (span <= 4u ? 4u : (span <= 8u ? 8u : 16u)));
+        if (span > 8u && (!tape_class_in(cls, BUSTER_TAPE_CLASSES_WIDE128) || span > 17u))
         {
             tape_cc_bail(cc, "a packed bit-field across more than eight bytes");
         }
         else
         {
-            const uint64_t at = end >= unit ? end - unit : 0u;
+            // Past eight bytes (a __int128 field's): the unit is the field's own bytes from its first byte, kept
+            // in `count`, as a run's clipped unit is; its access takes at most seventeen.
+            const uint64_t at = span <= 8u ? (end >= unit ? end - unit : 0u) : start / 8u;
             offset = (uint32_t)at;
             if (named)
             {
@@ -7499,8 +7501,8 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_packed_bitfield(TapeCC* 
                     const uint32_t integers = (0x55u << (2u * first_quarter)) & (0x55u >> (2u * (3u - last_quarter)));
                     f->abi = (uint8_t)((f->abi & ~(integers << 1u)) | integers);
                 }
-                *type = tape_cc_type_new(cc, (TapeType){ .kind = TAPE_TYPE_BITFIELD, .flags = (uint8_t)(BUSTER_TAPE_TYPE_COMPLETE | (tape_class_in(cls, BUSTER_TAPE_CLASSES_SIGNED) ? BUSTER_TAPE_TYPE_SIGNED : 0)),
-                                                         .bit_offset = (uint8_t)(start - at * 8u), .bit_width = (uint8_t)width, .size = unit, .align = unit, .inner = *type }, TAPE_CLASS_BITFIELD);
+                *type = tape_cc_type_new(cc, (TapeType){ .kind = TAPE_TYPE_BITFIELD, .flags = (uint8_t)(BUSTER_TAPE_TYPE_COMPLETE | ((tape_class_in(cls, BUSTER_TAPE_CLASSES_SIGNED) || cls == TAPE_CLASS_I128) ? BUSTER_TAPE_TYPE_SIGNED : 0)),
+                                                         .bit_offset = (uint8_t)(start - at * 8u), .bit_width = (uint8_t)width, .count = span > 8u ? (uint32_t)span : 0u, .size = unit, .align = unit, .inner = *type }, TAPE_CLASS_BITFIELD);
             }
             if (f->is_union)
             {
@@ -8795,7 +8797,7 @@ static __attribute__((noinline)) bool tape_cc_specifiers(TapeCC* cc, TapeSpec* o
                         // (A named bit-field of no width is clang's error, #3820.)
                         // (A bit-field of an aligned view's type is laid out by the view's alignment, #4329, which the
                         // path's storage units don't take.)
-                        if (!tape_class_in(cls, BUSTER_TAPE_CLASSES_INTEGER) || width < 0 || width > widest || (width == 0 && declarator.name != 0) ||
+                        if (!tape_class_in(cls, BUSTER_TAPE_CLASSES_INTEGER | BUSTER_TAPE_CLASSES_WIDE128) || width < 0 || width > widest || (width == 0 && declarator.name != 0) ||
                             tape_cc_is_aligned_view(cc, type))
                         {
                             tape_cc_bail(cc, "a bit-field the path doesn't lay out, a named one of no width, or one of an aligned typedef's type");
@@ -8826,7 +8828,7 @@ static __attribute__((noinline)) bool tape_cc_specifiers(TapeCC* cc, TapeSpec* o
                             }
                             if (width != 0 && declarator.name != 0)
                             {
-                                type = tape_cc_type_new(cc, (TapeType){ .kind = TAPE_TYPE_BITFIELD, .flags = (uint8_t)(BUSTER_TAPE_TYPE_COMPLETE | (tape_class_in(cls, BUSTER_TAPE_CLASSES_SIGNED) ? BUSTER_TAPE_TYPE_SIGNED : 0)),
+                                type = tape_cc_type_new(cc, (TapeType){ .kind = TAPE_TYPE_BITFIELD, .flags = (uint8_t)(BUSTER_TAPE_TYPE_COMPLETE | ((tape_class_in(cls, BUSTER_TAPE_CLASSES_SIGNED) || cls == TAPE_CLASS_I128) ? BUSTER_TAPE_TYPE_SIGNED : 0)),
                                                                         .bit_offset = 0, .bit_width = (uint8_t)width, .size = unit, .align = unit, .inner = type }, TAPE_CLASS_BITFIELD);
                             }
                         }
@@ -8851,7 +8853,7 @@ static __attribute__((noinline)) bool tape_cc_specifiers(TapeCC* cc, TapeSpec* o
                                 offset = (uint32_t)(f->bits / unit_bits * unit);
                                 if (declarator.name != 0)
                                 {
-                                    type = tape_cc_type_new(cc, (TapeType){ .kind = TAPE_TYPE_BITFIELD, .flags = (uint8_t)(BUSTER_TAPE_TYPE_COMPLETE | (tape_class_in(cls, BUSTER_TAPE_CLASSES_SIGNED) ? BUSTER_TAPE_TYPE_SIGNED : 0)),
+                                    type = tape_cc_type_new(cc, (TapeType){ .kind = TAPE_TYPE_BITFIELD, .flags = (uint8_t)(BUSTER_TAPE_TYPE_COMPLETE | ((tape_class_in(cls, BUSTER_TAPE_CLASSES_SIGNED) || cls == TAPE_CLASS_I128) ? BUSTER_TAPE_TYPE_SIGNED : 0)),
                                                                             .bit_offset = (uint8_t)(f->bits - (uint64_t)offset * 8u), .bit_width = (uint8_t)width, .size = unit, .align = unit, .inner = type }, TAPE_CLASS_BITFIELD);
                                 }
                                 f->bits += (uint64_t)width;

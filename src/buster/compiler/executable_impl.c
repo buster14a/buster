@@ -1644,10 +1644,11 @@ static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts*
     section_alignment[EXECUTABLE_SECTION_BUILD_ID] = 4;
     section_bytes[EXECUTABLE_SECTION_GOT] = got_slots != 0 ? 8 * (got_slots + 1) : 0;
     section_alignment[EXECUTABLE_SECTION_GOT] = 8;
-    // STRINGS follow RODATA in .rodata, at their own largest alignment. An ordered class's alignment is its atoms'
-    // largest, though they all go in its bucket of a byte. The init and fini arrays' prioritized atoms, entries, come
-    // first in their sections.
-    uint64_t strings_start = 0;
+    // STRINGS follow RODATA in .rodata, at their own largest alignment, and EXCEPT_TABLE after them there (#4891):
+    // each class's start in its section (`class_start`, 0 for a section's only class). An ordered class's alignment
+    // is its atoms' largest, though they all go in its bucket of a byte. The init and fini arrays' prioritized atoms,
+    // entries, come first in their sections.
+    uint64_t class_start[BUSTER_LINK_CLASS_COUNT] = { 0 };
     for (uint8_t class = 1; class < BUSTER_LINK_CLASS_COUNT; class += 1)
     {
         const uint8_t section = executable_class_section(class, crt);
@@ -1681,7 +1682,7 @@ static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts*
         if (class_alignment != 0 && section != EXECUTABLE_SECTION_COUNT)
         {
             const uint64_t start = executable_align(section_bytes[section], class_alignment);
-            strings_start = class == BUSTER_LINK_CLASS_STRINGS ? start : strings_start;
+            class_start[class] = start;
             uint64_t total = 0;
             overflow = __builtin_add_overflow(start, class_bytes, &total) || overflow;
             section_bytes[section] = total;
@@ -1819,7 +1820,7 @@ static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts*
             linker += 1;
         }
         const uint8_t section = executable_class_section(class, crt);
-        uint64_t cursor = section != EXECUTABLE_SECTION_COUNT ? layout->sections[section].address + (class == BUSTER_LINK_CLASS_STRINGS ? strings_start : 0) : 0;
+        uint64_t cursor = section != EXECUTABLE_SECTION_COUNT ? layout->sections[section].address + class_start[class] : 0;
         const uint64_t delta = section != EXECUTABLE_SECTION_COUNT ? layout->sections[section].offset - layout->sections[section].address : 0;
         if (class == BUSTER_LINK_CLASS_INIT_ARRAY || class == BUSTER_LINK_CLASS_FINI_ARRAY)
         {
@@ -1829,7 +1830,7 @@ static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts*
             cursor += prioritized_bytes[array];
             piece += prioritized_pieces[array];
         }
-        for (uint32_t log2 = BUSTER_EXECUTABLE_PAGE_LOG2 + 1; log2-- > 0;)
+        for (uint32_t log2 = BUSTER_EXECUTABLE_PAGE_LOG2 + 1; class != BUSTER_LINK_CLASS_EXCEPT_TABLE && log2-- > 0;)
         {
             const uint32_t bucket = executable_bucket(class, log2);
             cursor = bytes[bucket] != 0 ? executable_align(cursor, executable_class_is_ordered(class, crt) ? 1ull << ordered_log2[class] : 1ull << log2) : cursor;
@@ -1848,6 +1849,25 @@ static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts*
             layout->bucket_delta[bucket] = delta;
             cursor += bytes[bucket];
             piece += pieces[bucket];
+        }
+        // EXCEPT_TABLE's atoms are in .rodata after STRINGS' (#4891), so their buckets are placed with STRINGS'
+        // (in file order), not at their class above: at their class they place nothing. With no such atoms every
+        // bucket is empty and no piece is taken, as at their class before.
+        if (class == BUSTER_LINK_CLASS_STRINGS)
+        {
+            const uint8_t except_section = executable_class_section(BUSTER_LINK_CLASS_EXCEPT_TABLE, crt);
+            uint64_t except_cursor = except_section != EXECUTABLE_SECTION_COUNT ? layout->sections[except_section].address + class_start[BUSTER_LINK_CLASS_EXCEPT_TABLE] : 0;
+            const uint64_t except_delta = except_section != EXECUTABLE_SECTION_COUNT ? layout->sections[except_section].offset - layout->sections[except_section].address : 0;
+            for (uint32_t log2 = BUSTER_EXECUTABLE_PAGE_LOG2 + 1; log2-- > 0;)
+            {
+                const uint32_t bucket = executable_bucket(BUSTER_LINK_CLASS_EXCEPT_TABLE, log2);
+                except_cursor = bytes[bucket] != 0 ? executable_align(except_cursor, 1ull << log2) : except_cursor;
+                layout->bucket_address[bucket] = except_cursor;
+                layout->bucket_piece[bucket] = piece;
+                layout->bucket_delta[bucket] = except_delta;
+                except_cursor += bytes[bucket];
+                piece += pieces[bucket];
+            }
         }
     }
     layout->got_slots = got_slots;

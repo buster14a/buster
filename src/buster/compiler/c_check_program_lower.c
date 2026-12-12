@@ -5261,11 +5261,15 @@ struct CheckLowerBitField
     uint8_t segment;
     // Whether it is a volatile lvalue's (#3310), whose unit's LOADs and SETs are volatile accesses (check_lower_bit_override).
     bool is_volatile;
+    // Whether it is a __int128 or unsigned __int128 field's (#4246), whose value is a 128-bit pair and whose pack
+    // (check_lower_bit_pack) widens to hold its shift and width.
+    bool wide128;
 };
 
 // The place of a bit-field of `width` bits and type `type` at bit `offset`; false for one that has no integer class or
-// is wider than 64 bits. A packed one of up to 64 bits off a byte boundary may lie in 9 bytes (#2999), which its read
-// and its store take as their first 8 and their ninth (check_lower_bit_wide).
+// is wider than 64 bits, other than a __int128 or unsigned __int128 field's, up to 128 bits (#4246; a _BitInt's past
+// 64 bits stay refused). A packed one of up to 64 bits off a byte boundary may lie in 9 bytes (#2999), which its read
+// and its store take as their first 8 and their ninth (check_lower_bit_wide); a wide one's bytes are at most 17.
 static bool check_lower_bit_place(const TypeTable* types, uint64_t offset, uint32_t width, TypeId type, CheckLowerBitField* field)
 {
     uint32_t bits = 0;
@@ -5279,7 +5283,8 @@ static bool check_lower_bit_place(const TypeTable* types, uint64_t offset, uint3
     field->is_signed = sign && bits != 1;
     field->segment = 0;
     field->is_volatile = false;
-    return integer && width != 0 && width <= bits && width <= 64 && field->class < BUSTER_TYPED_CLASSES && field->class != BUSTER_TYPED_CLASS_VOID;
+    field->wide128 = integer && bits == 128 && type_kind(types, type_conversion_operand(types, type)) == BUSTER_TYPE_KIND_INTEGER;
+    return integer && width != 0 && width <= bits && (width <= 64 || field->wide128) && field->class < BUSTER_TYPED_CLASSES && field->class != BUSTER_TYPED_CLASS_VOID;
 }
 
 // A nonzero entry packs the field's shift within its first eight-byte chunk and the byte count of its touched
@@ -5295,7 +5300,7 @@ static uint16_t check_lower_bit_unit_entry(uint64_t own, uint64_t first, uint32_
     const uint32_t limit = width <= 64 - shift ? 8 : 16;
     const uint64_t remaining = chunk < bytes ? bytes - chunk : 0;
     const uint32_t span = remaining < limit ? (uint32_t)remaining : limit;
-    const bool fits = first % 8 == 0 && own >= first && width <= 64 && shift + width <= span * 8;
+    const bool fits = first % 8 == 0 && own >= first && width <= 128 && shift + width <= span * 8;
     return fits ? (uint16_t)((bytes > 16 ? BUSTER_CHECK_LOWER_BIT_UNIT_WIDE : 0) | span << BUSTER_CHECK_LOWER_BIT_UNIT_BYTES | shift) : 0;
 }
 
@@ -5541,15 +5546,36 @@ static void check_lower_bit_constant_address(CheckLowerWriter* writer, uint32_t 
 
 // A place in a task's `type`: the shift in bits 0 to 5, the width less one in bits 6 to 11, the class in bits 12 to 15,
 // the sign in bit 16, the segment in bits 17 and 18, the unit's bytes less one (0 to 15) in bits 19 to 22 and whether it
-// is volatile in bit 23. Its unit's first byte is in the address the task finds.
+// is volatile in bit 23. Its unit's first byte is in the address the task finds. A __int128 field's (#4246) is marked
+// in bit 31 and widened: shift in bits 0 to 6, width less one in bits 7 to 13, class in bits 14 to 17, sign in bit 18,
+// segment in bits 19 and 20, bytes less one (0 to 31) in bits 21 to 25, volatile in bit 26.
+#define BUSTER_CHECK_LOWER_BIT_WIDE128 (UINT32_C(1) << 31)
 static uint32_t check_lower_bit_pack(const CheckLowerBitField* field)
 {
+    if (field->wide128)
+    {
+        return BUSTER_CHECK_LOWER_BIT_WIDE128 | field->shift | (field->width - 1) << 7 | (uint32_t)field->class << 14 |
+               (uint32_t)field->is_signed << 18 | (uint32_t)field->segment << 19 | (field->bytes - 1) << 21 | (uint32_t)field->is_volatile << 26;
+    }
     return field->shift | (field->width - 1) << 6 | (uint32_t)field->class << 12 | (uint32_t)field->is_signed << 16 | (uint32_t)field->segment << 17 |
            (field->bytes - 1) << 19 | (uint32_t)field->is_volatile << 23;
 }
 
 static CheckLowerBitField check_lower_bit_unpack(uint32_t packed)
 {
+    if ((packed & BUSTER_CHECK_LOWER_BIT_WIDE128) != 0)
+    {
+        return (CheckLowerBitField){
+            .shift = packed & 127,
+            .width = (packed >> 7 & 127) + 1,
+            .bytes = (packed >> 21 & 31) + 1,
+            .class = (uint8_t)(packed >> 14 & 15),
+            .is_signed = (packed >> 18 & 1) != 0,
+            .segment = (uint8_t)(packed >> 19 & 3),
+            .is_volatile = (packed >> 26 & 1) != 0,
+            .wide128 = true,
+        };
+    }
     return (CheckLowerBitField){
         .shift = packed & 63,
         .width = (packed >> 6 & 63) + 1,
@@ -5736,10 +5762,224 @@ static __attribute__((noinline)) void check_lower_bit_wide(CheckLowerWriter* wri
     }
 }
 
+// A __int128 bit-field's unit (check_lower_bit_wide's wide field's taller brother, #4246): its at most seventeen
+// bytes at the address in local `address`, in eight-byte chunks by their pieces (check_lower_bit_unit) into locals
+// `low` and `high`, and a seventeenth byte into `extra` where there is one.
+static void check_lower_bit_unit128(CheckLowerWriter* writer, const CheckLowerBitField* field, uint32_t address, uint32_t low, uint32_t high,
+                                    uint32_t extra)
+{
+    const uint64_t override = check_lower_bit_override(writer, field);
+    const uint32_t bytes = field->bytes;
+    check_lower_emit(writer, BUSTER_TYPED_LOCAL, BUSTER_TYPED_CLASS_U64, address);
+    check_lower_bit_unit(writer, bytes < 8u ? bytes : 8u, override);
+    check_lower_emit(writer, BUSTER_TYPED_SET_LOCAL, BUSTER_TYPED_CLASS_U64, low);
+    if (bytes > 8u)
+    {
+        check_lower_emit(writer, BUSTER_TYPED_LOCAL, BUSTER_TYPED_CLASS_U64, address);
+        check_lower_offset(writer, 8);
+        check_lower_bit_unit(writer, bytes - 8u < 8u ? bytes - 8u : 8u, override);
+    }
+    else
+    {
+        check_lower_emit(writer, BUSTER_TYPED_CONST, BUSTER_TYPED_CLASS_U64, 0);
+    }
+    check_lower_emit(writer, BUSTER_TYPED_SET_LOCAL, BUSTER_TYPED_CLASS_U64, high);
+    if (bytes > 16u)
+    {
+        check_lower_emit(writer, BUSTER_TYPED_LOCAL, BUSTER_TYPED_CLASS_U64, address);
+        check_lower_offset(writer, 16);
+        check_lower_bit_unit(writer, 1, override);
+        check_lower_emit(writer, BUSTER_TYPED_SET_LOCAL, BUSTER_TYPED_CLASS_U64, extra);
+    }
+}
+
+// The pair in locals `low` and `high` as the U128 on top of the stack.
+static void check_lower_bit_pair128(CheckLowerWriter* writer, uint32_t low, uint32_t high)
+{
+    check_lower_emit(writer, BUSTER_TYPED_LOCAL, BUSTER_TYPED_CLASS_U64, high);
+    check_lower_emit(writer, BUSTER_TYPED_CONVERT, BUSTER_TYPED_CLASS_U128, 0);
+    check_lower_emit(writer, BUSTER_TYPED_CONST, BUSTER_TYPED_CLASS_U32, 64);
+    check_lower_emit(writer, BUSTER_TYPED_SHL, BUSTER_TYPED_CLASS_U128, 0);
+    check_lower_emit(writer, BUSTER_TYPED_LOCAL, BUSTER_TYPED_CLASS_U64, low);
+    check_lower_emit(writer, BUSTER_TYPED_CONVERT, BUSTER_TYPED_CLASS_U128, 0);
+    check_lower_emit(writer, BUSTER_TYPED_OR, BUSTER_TYPED_CLASS_U128, 0);
+}
+
+// The low `width` bits set, as the U128 on top of the stack: (1 << width) - 1, or all of them at 128.
+static void check_lower_bit_mask128(CheckLowerWriter* writer, uint32_t width)
+{
+    if (width >= 128u)
+    {
+        check_lower_emit(writer, BUSTER_TYPED_CONST, BUSTER_TYPED_CLASS_U128, 0);
+        check_lower_emit(writer, BUSTER_TYPED_NOT, BUSTER_TYPED_CLASS_U128, 0);
+    }
+    else
+    {
+        check_lower_emit(writer, BUSTER_TYPED_CONST, BUSTER_TYPED_CLASS_U128, 1);
+        check_lower_emit(writer, BUSTER_TYPED_CONST, BUSTER_TYPED_CLASS_U32, width);
+        check_lower_emit(writer, BUSTER_TYPED_SHL, BUSTER_TYPED_CLASS_U128, 0);
+        check_lower_emit(writer, BUSTER_TYPED_CONST, BUSTER_TYPED_CLASS_U128, 1);
+        check_lower_emit(writer, BUSTER_TYPED_SUB, BUSTER_TYPED_CLASS_U128, 0);
+    }
+}
+
+// The U128 on top of the stack, its low `width` bits sign- or zero-extended outside them, in the field's class:
+// the bits moved to the top and back down, arithmetically for a signed field and logically for an unsigned one's
+// (whose neighbours' bits in the unit are not its), as check_lower_bit_extract does in one register.
+static void check_lower_bit_extend128(CheckLowerWriter* writer, const CheckLowerBitField* field)
+{
+    uint8_t cls = BUSTER_TYPED_CLASS_U128;
+    if (field->width < 128u)
+    {
+        if (field->is_signed)
+        {
+            check_lower_emit(writer, BUSTER_TYPED_CONVERT, BUSTER_TYPED_CLASS_I128, 0);
+            cls = BUSTER_TYPED_CLASS_I128;
+        }
+        check_lower_emit(writer, BUSTER_TYPED_CONST, BUSTER_TYPED_CLASS_U32, 128u - field->width);
+        check_lower_emit(writer, BUSTER_TYPED_SHL, cls, 0);
+        check_lower_emit(writer, BUSTER_TYPED_CONST, BUSTER_TYPED_CLASS_U32, 128u - field->width);
+        check_lower_emit(writer, BUSTER_TYPED_SHR, cls, 0);
+    }
+    if (cls != field->class)
+    {
+        check_lower_emit(writer, BUSTER_TYPED_CONVERT, field->class, 0);
+    }
+}
+
+// A __int128 bit-field's value (#4246), its unit's first byte's address on top of the stack: the unit as a pair
+// (its seventeenth byte's bits above the pair, where packed), shifted down and extended (check_lower_bit_extend128).
+static __attribute__((noinline)) void check_lower_bit_read128(CheckLowerWriter* writer, const CheckLowerBitField* field)
+{
+    const uint32_t address = check_lower_temporary(writer, BUSTER_TYPED_CLASS_U64);
+    const uint32_t low = check_lower_temporary(writer, BUSTER_TYPED_CLASS_U64);
+    const uint32_t high = check_lower_temporary(writer, BUSTER_TYPED_CLASS_U64);
+    const uint32_t extra = field->bytes > 16u ? check_lower_temporary(writer, BUSTER_TYPED_CLASS_U64) : BUSTER_CHECK_NONE;
+    check_lower_emit(writer, BUSTER_TYPED_SET_LOCAL, BUSTER_TYPED_CLASS_U64, address);
+    check_lower_bit_unit128(writer, field, address, low, high, extra);
+    check_lower_bit_pair128(writer, low, high);
+    if (field->shift != 0)
+    {
+        check_lower_emit(writer, BUSTER_TYPED_CONST, BUSTER_TYPED_CLASS_U32, field->shift);
+        check_lower_emit(writer, BUSTER_TYPED_SHR, BUSTER_TYPED_CLASS_U128, 0);
+    }
+    if (field->bytes > 16u && field->shift != 0 && field->shift + field->width > 128u)
+    {
+        // The seventeenth byte's bits land at 128 - shift and up, past the shift.
+        check_lower_emit(writer, BUSTER_TYPED_LOCAL, BUSTER_TYPED_CLASS_U64, extra);
+        check_lower_emit(writer, BUSTER_TYPED_CONVERT, BUSTER_TYPED_CLASS_U128, 0);
+        check_lower_emit(writer, BUSTER_TYPED_CONST, BUSTER_TYPED_CLASS_U32, 128u - field->shift);
+        check_lower_emit(writer, BUSTER_TYPED_SHL, BUSTER_TYPED_CLASS_U128, 0);
+        check_lower_emit(writer, BUSTER_TYPED_OR, BUSTER_TYPED_CLASS_U128, 0);
+    }
+    check_lower_bit_extend128(writer, field);
+}
+
+// The value on top of the stack, in the field's class, stored into a __int128 bit-field (#4246) whose unit's first
+// byte's address local `address` holds, as check_lower_bit_store does in one register: the unit read as a pair, the
+// field's bits cleared and the value's masked bits put in their place, the unit written back by its pieces (its
+// seventeenth byte merged likewise). The value as the field now reads it stays unless `discard`.
+static __attribute__((noinline)) void check_lower_bit_store128(CheckLowerWriter* writer, const CheckLowerBitField* field, uint32_t address, bool discard)
+{
+    typedef unsigned __int128 TapeU128;
+    const uint64_t override = check_lower_bit_override(writer, field);
+    const uint32_t bytes = field->bytes;
+    const bool extra = bytes > 16u && field->shift != 0;
+    const TapeU128 field_mask = field->width >= 128u ? ~(TapeU128)0 : (((TapeU128)1 << field->width) - 1u);
+    const uint64_t extra_mask = extra ? (uint64_t)(field_mask >> (128u - field->shift)) : 0u;
+    const uint32_t value = check_lower_temporary(writer, BUSTER_TYPED_CLASS_U128);
+    const uint32_t unit = check_lower_temporary(writer, BUSTER_TYPED_CLASS_U128);
+    const uint32_t low = check_lower_temporary(writer, BUSTER_TYPED_CLASS_U64);
+    const uint32_t high = check_lower_temporary(writer, BUSTER_TYPED_CLASS_U64);
+    const uint32_t extra_local = bytes > 16u ? check_lower_temporary(writer, BUSTER_TYPED_CLASS_U64) : BUSTER_CHECK_NONE;
+    const uint32_t carry = extra ? check_lower_temporary(writer, BUSTER_TYPED_CLASS_U64) : BUSTER_CHECK_NONE;
+    if (field->class != BUSTER_TYPED_CLASS_U128)
+    {
+        check_lower_emit(writer, BUSTER_TYPED_CONVERT, BUSTER_TYPED_CLASS_U128, 0);
+    }
+    check_lower_emit(writer, BUSTER_TYPED_SET_LOCAL, BUSTER_TYPED_CLASS_U128, value);
+    check_lower_bit_unit128(writer, field, address, low, high, extra_local);
+    if (extra)
+    {
+        // The value's bits past the pair, for the seventeenth byte.
+        check_lower_emit(writer, BUSTER_TYPED_LOCAL, BUSTER_TYPED_CLASS_U128, value);
+        check_lower_emit(writer, BUSTER_TYPED_CONST, BUSTER_TYPED_CLASS_U32, 128u - field->shift);
+        check_lower_emit(writer, BUSTER_TYPED_SHR, BUSTER_TYPED_CLASS_U128, 0);
+        check_lower_emit(writer, BUSTER_TYPED_CONVERT, BUSTER_TYPED_CLASS_U64, 0);
+        check_lower_emit(writer, BUSTER_TYPED_CONST, BUSTER_TYPED_CLASS_U64, extra_mask);
+        check_lower_emit(writer, BUSTER_TYPED_AND, BUSTER_TYPED_CLASS_U64, 0);
+        check_lower_emit(writer, BUSTER_TYPED_SET_LOCAL, BUSTER_TYPED_CLASS_U64, carry);
+    }
+    // The unit with the field's bits cleared.
+    check_lower_bit_pair128(writer, low, high);
+    check_lower_bit_mask128(writer, field->width);
+    if (field->shift != 0)
+    {
+        check_lower_emit(writer, BUSTER_TYPED_CONST, BUSTER_TYPED_CLASS_U32, field->shift);
+        check_lower_emit(writer, BUSTER_TYPED_SHL, BUSTER_TYPED_CLASS_U128, 0);
+    }
+    check_lower_emit(writer, BUSTER_TYPED_NOT, BUSTER_TYPED_CLASS_U128, 0);
+    check_lower_emit(writer, BUSTER_TYPED_AND, BUSTER_TYPED_CLASS_U128, 0);
+    // The value's low `width` bits in the field's place, or'd in.
+    check_lower_emit(writer, BUSTER_TYPED_LOCAL, BUSTER_TYPED_CLASS_U128, value);
+    if (field->width < 128u)
+    {
+        check_lower_bit_mask128(writer, field->width);
+        check_lower_emit(writer, BUSTER_TYPED_AND, BUSTER_TYPED_CLASS_U128, 0);
+    }
+    if (field->shift != 0)
+    {
+        check_lower_emit(writer, BUSTER_TYPED_CONST, BUSTER_TYPED_CLASS_U32, field->shift);
+        check_lower_emit(writer, BUSTER_TYPED_SHL, BUSTER_TYPED_CLASS_U128, 0);
+    }
+    check_lower_emit(writer, BUSTER_TYPED_OR, BUSTER_TYPED_CLASS_U128, 0);
+    check_lower_emit(writer, BUSTER_TYPED_SET_LOCAL, BUSTER_TYPED_CLASS_U128, unit);
+    check_lower_emit(writer, BUSTER_TYPED_LOCAL, BUSTER_TYPED_CLASS_U128, unit);
+    check_lower_emit(writer, BUSTER_TYPED_CONVERT, BUSTER_TYPED_CLASS_U64, 0);
+    check_lower_emit(writer, BUSTER_TYPED_SET_LOCAL, BUSTER_TYPED_CLASS_U64, low);
+    check_lower_emit(writer, BUSTER_TYPED_LOCAL, BUSTER_TYPED_CLASS_U128, unit);
+    check_lower_emit(writer, BUSTER_TYPED_CONST, BUSTER_TYPED_CLASS_U32, 64);
+    check_lower_emit(writer, BUSTER_TYPED_SHR, BUSTER_TYPED_CLASS_U128, 0);
+    check_lower_emit(writer, BUSTER_TYPED_CONVERT, BUSTER_TYPED_CLASS_U64, 0);
+    check_lower_emit(writer, BUSTER_TYPED_SET_LOCAL, BUSTER_TYPED_CLASS_U64, high);
+    check_lower_emit(writer, BUSTER_TYPED_LOCAL, BUSTER_TYPED_CLASS_U64, low);
+    check_lower_bit_set_pieces(writer, address, 0, bytes < 8u ? bytes : 8u, override);
+    if (bytes > 8u)
+    {
+        check_lower_emit(writer, BUSTER_TYPED_LOCAL, BUSTER_TYPED_CLASS_U64, high);
+        check_lower_bit_set_pieces(writer, address, 8, bytes - 8u < 8u ? bytes - 8u : 8u, override);
+    }
+    if (extra)
+    {
+        check_lower_emit(writer, BUSTER_TYPED_LOCAL, BUSTER_TYPED_CLASS_U64, address);
+        check_lower_offset(writer, 16);
+        check_lower_bit_unit(writer, 1, override);
+        check_lower_emit(writer, BUSTER_TYPED_CONST, BUSTER_TYPED_CLASS_U64, (uint64_t)(~extra_mask & 0xffu));
+        check_lower_emit(writer, BUSTER_TYPED_AND, BUSTER_TYPED_CLASS_U64, 0);
+        check_lower_emit(writer, BUSTER_TYPED_LOCAL, BUSTER_TYPED_CLASS_U64, carry);
+        check_lower_emit(writer, BUSTER_TYPED_OR, BUSTER_TYPED_CLASS_U64, 0);
+        check_lower_bit_set_pieces(writer, address, 16, 1, override);
+    }
+    if (!discard)
+    {
+        check_lower_emit(writer, BUSTER_TYPED_LOCAL, BUSTER_TYPED_CLASS_U128, value);
+        if (field->width < 128u)
+        {
+            check_lower_bit_mask128(writer, field->width);
+            check_lower_emit(writer, BUSTER_TYPED_AND, BUSTER_TYPED_CLASS_U128, 0);
+        }
+        check_lower_bit_extend128(writer, field);
+    }
+}
+
 static void check_lower_bit_read(CheckLowerWriter* writer, uint32_t packed)
 {
     const CheckLowerBitField field = check_lower_bit_unpack(packed);
-    if (field.bytes > 8)
+    if (field.wide128)
+    {
+        check_lower_bit_read128(writer, &field);
+    }
+    else if (field.bytes > 8)
     {
         check_lower_bit_wide(writer, &field, BUSTER_CHECK_NONE, false, false);
     }
@@ -19383,6 +19623,11 @@ static inline __attribute__((always_inline)) void check_lower_drain_body(CheckLo
         {
             check_lower_bit_read(writer, type);
         }
+        else if (kind == CHECK_LOWER_BIT_STORE && check_lower_bit_unpack(type).wide128)
+        {
+            const CheckLowerBitField field = check_lower_bit_unpack(type);
+            check_lower_bit_store128(writer, &field, (uint32_t)(value >> 32), ((flags >> 2) & 1) != 0);
+        }
         else if (kind == CHECK_LOWER_BIT_STORE && check_lower_bit_unpack(type).bytes > 8)
         {
             const CheckLowerBitField field = check_lower_bit_unpack(type);
@@ -19565,7 +19810,7 @@ static void check_lower_object_part(CheckLowerWriter* writer, uint32_t plan, uin
         .class = BUSTER_TYPED_CLASS_U64,
     };
     const bool placed = write->kind == CHECK_INIT_VALUE ? check_lower_bit_place(types, write->bit_offset, write->bit_width, write->type, &field)
-                                                        : field.width <= 64;
+                                                        : field.width <= 64 || check_lower_bit_place(types, write->bit_offset, write->bit_width, write->type, &field);
     if (bits && !placed)
     {
         check_lower_unsupported(writer, "bit-fields of this type or wider than 64 bits");
@@ -19582,7 +19827,7 @@ static void check_lower_object_part(CheckLowerWriter* writer, uint32_t plan, uin
         check_lower_push(writer, (CheckLowerTask){ .kind = CHECK_LOWER_BIT_STORE, .type = check_lower_bit_pack(&field), .value = address, .discard = true });
         if (write->kind == CHECK_INIT_CLEAR)
         {
-            check_lower_instruction(writer, BUSTER_TYPED_CONST, BUSTER_TYPED_CLASS_U64, 0);
+            check_lower_instruction(writer, BUSTER_TYPED_CONST, field.wide128 ? field.class : BUSTER_TYPED_CLASS_U64, 0);
         }
         else
         {

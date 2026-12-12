@@ -497,6 +497,14 @@ typedef enum CheckInputMessage
     CHECK_INPUT_CHOOSE_EXPR_CONSTANT,
     // A typeof applied to a bit-field (#4913, clang's err_typecheck_typeof_bit_field): at the operand.
     CHECK_INPUT_TYPEOF_BIT_FIELD,
+    // A target without the 80387 (#4744, clang's err_target_unsupported): a function definition whose result or a
+    // parameter is a direct long double (one report, with its note at the definition's name, per such slot), or a
+    // use of a long double object (at the use, note_token its declaration, "defined here" at it). The report's
+    // type is the long double slot's, value the name the message quotes (the subject's token).
+    CHECK_INPUT_LONG_DOUBLE_TARGET,
+    // A definition returning double (or a vector of it) where the target has no SSE2 (#4744, clang's
+    // "SSE2 register return with SSE2 disabled"), at the function's name, only where the command generates code.
+    CHECK_INPUT_SSE2_RETURN,
 } CheckInputMessage;
 
 #define BUSTER_CHECK_MAIN_RETURN 3u
@@ -1338,6 +1346,11 @@ struct CheckInput
     // -Wfatal-errors: a command-line or default error is fatal before a source pragma can map it, while a source
     // pragma's own error stays an error, as clang's does.
     bool fatal_errors;
+    // The target lacks the 80387 or SSE2, and whether the command generates code (PPOptions', #4744): the
+    // long double and SSE2 register-return refusals' conditions.
+    bool no_x87;
+    bool no_sse2;
+    bool emit_code;
     uint8_t* explicit_abis;
     uint32_t* objects;
     // A declaring token's flags and linkage, a byte a token (BUSTER_CHECK_BITS_*, #1167).
@@ -2429,6 +2442,11 @@ struct CheckInputReader
     uint32_t* definition_origins;
     uint32_t* objects;
     uint8_t* ignored;
+    // The binding answers' last refused long double use (#4744): its declaration, the token scanned to, and
+    // whether a ';' separates it from the next use. Clang refuses an object once in a statement.
+    uint32_t ld_declaration;
+    uint32_t ld_scanned;
+    bool ld_separated;
     // Assignment modes 1 (scalar) and 2 (list); 3 marks a complete compact #embed list item.
     // Mode 4 marks a direct initializer's closing group, whose opening alone prepares the declaration.
     uint8_t* initializers;
@@ -14726,6 +14744,69 @@ static bool check_input_first_internal_linkage(const CheckInputReader* reader, u
     return check_input_attribute_of(attributes, CHECK_ATTRIBUTE_INTERNAL_LINKAGE) != NULL;
 }
 
+// A target without the 80387 (#4744): a function definition whose result or a parameter is a direct long double
+// is clang's "'f' requires  'long double' type support, but target '...' does not support it" at the name, with
+// "defined here" at the name, one report per such slot (a declaration without a definition is accepted, as is a
+// pointer to or a record holding a long double). Where the target has no SSE2 and the command generates code, a
+// definition returning double (or a vector of it) is clang's code generation error at the name. The reports
+// are recovered (check_input_recover_reports): they reject the unit without invalidating the declaration, so
+// its body still reads and answers its uses, as clang reads them. `parameters` is the declarator's parameter
+// token list (BUSTER_CHECK_NONE for none), for a slot's typedef spelling.
+static void check_input_target_gate(CheckInputReader* reader, uint32_t name, TypeId type, uint32_t sort_token, uint32_t parameters_token)
+{
+    const TypeTable* const types = reader->types;
+    const TypeId function = type_strip_aligned(types, type);
+    if (type_is_valid(types, function) && type_kind(types, function) == BUSTER_TYPE_KIND_FUNCTION)
+    {
+        const uint32_t before = reader->output->report_count;
+        const TypeId result = type_return(types, function);
+        if (reader->output->no_x87)
+        {
+            uint32_t count = 0;
+            const TypeId* const parameters = type_parameters(types, function, &count);
+            uint32_t parameter_token = parameters_token;
+            for (uint32_t slot = 0; slot <= count; slot += 1)
+            {
+                const TypeId slot_type = slot == 0 ? result : parameters != NULL && slot - 1u < count ? parameters[slot - 1u] : 0;
+                if (slot_type != 0 && type_unqualified(type_strip_aligned(types, slot_type)) == BUSTER_TYPE_LONG_DOUBLE)
+                {
+                    const uint32_t report_before = reader->output->report_count;
+                    check_input_report(reader, name, CHECK_INPUT_LONG_DOUBLE_TARGET);
+                    if (reader->output->report_count == report_before + 1 && !reader->output->resource)
+                    {
+                        CheckInputReport* const report = reader->output->reports + report_before;
+                        report->type = slot_type;
+                        report->type_spelling = check_input_typedef_spelling(reader->output, reader->parser, slot == 0 ? name : parameter_token);
+                        report->value = name;
+                        report->note_token = name;
+                        // Clang checks the definition's type after its body: order past the body's uses.
+                        report->sort = sort_token;
+                        report->repeated = true;
+                    }
+                }
+                if (slot != 0)
+                {
+                    parameter_token = parameter_token != BUSTER_CHECK_NONE ? check_sparse_get(reader->parameter_next, parameter_token) : BUSTER_CHECK_NONE;
+                }
+            }
+        }
+        if (reader->output->emit_code && reader->output->no_sse2 && result != 0)
+        {
+            const TypeId bare = type_unqualified(type_strip_aligned(types, result));
+            const TypeId element = type_kind(types, bare) == BUSTER_TYPE_KIND_VECTOR || type_kind(types, bare) == BUSTER_TYPE_KIND_EXT_VECTOR ?
+                                   type_unqualified(type_strip_aligned(types, type_element(types, bare))) : bare;
+            if (element == BUSTER_TYPE_DOUBLE)
+            {
+                check_input_report(reader, name, CHECK_INPUT_SSE2_RETURN);
+            }
+        }
+        if (reader->output->report_count > before)
+        {
+            (void)check_input_recover_reports(reader, before);
+        }
+    }
+}
+
 static void check_input_declaration(CheckInputReader* reader, uint32_t first)
 {
     const Parser* parser = reader->parser;
@@ -15502,6 +15583,14 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
                 .variable_definition = !function && !is_typedef && (initialized || (file && !static_storage && storage != C_NAME_EXTERN)),
                 .external = file && !static_storage,
             };
+            // The target's refusals of a function definition (#4744): a direct long double result or parameter
+            // without the 80387, and a double result without SSE2 where the command generates code. Reports
+            // only: the definition still elaborates and its body still reads, as clang reads it.
+            if (function && !is_typedef && kind == PARSE_KIND_L_BRACE)
+            {
+                const uint32_t close = i < count ? parser->tree.parents[i] : BUSTER_CHECK_NONE;
+                check_input_target_gate(reader, name, type, close < count ? close + 1 : 0, parameters);
+            }
             // The entity's previous declaration, for GNU's multiversioning checks (#839) and the inline rules below.
             const uint32_t previous_handle = c_bindings_lookup(&reader->bindings, C_BINDING_ORDINARY, parser->tokens.names[name]);
             const uint32_t previous_declaration = previous_handle != 0 ? reader->bindings.declaration[previous_handle - 1] : BUSTER_CHECK_NONE;
@@ -21978,7 +22067,10 @@ static bool check_input_run(CheckInput* input, const Parser* parser, Preprocesso
                          .implicit_function_c99 = pp->options.language.standard >= 1999,
                          .common_tentatives = pp->options.predefines.common,
                          .implicit_function_system = pp->options.implicit_function_system,
-                         .fatal_errors = pp->options.fatal_errors };
+                         .fatal_errors = pp->options.fatal_errors,
+                         .no_x87 = pp->options.no_x87,
+                         .no_sse2 = pp->options.no_sse2,
+                         .emit_code = pp->options.emit_code };
     check_input_warning_policy(input, &pp->options);
     check_input_target_table(types, pp);
     const uint32_t count = parser->tokens.count;
@@ -22066,6 +22158,7 @@ static bool check_input_run(CheckInput* input, const Parser* parser, Preprocesso
         .function_name_ids = { BUSTER_CHECK_NONE, BUSTER_CHECK_NONE, BUSTER_CHECK_NONE },
         .file_function_name_ids = { BUSTER_CHECK_NONE, BUSTER_CHECK_NONE, BUSTER_CHECK_NONE },
         .specifier_owner = BUSTER_CHECK_NONE,
+        .ld_declaration = BUSTER_CHECK_NONE,
         .specifier_auto_type = BUSTER_CHECK_NONE,
         .specifier_c23_auto = BUSTER_CHECK_NONE,
         .specifier_constexpr = BUSTER_CHECK_NONE,

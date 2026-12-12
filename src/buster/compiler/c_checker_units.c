@@ -3239,6 +3239,7 @@ static int check_driver_units_once(const CheckDriverCommand* command, char** inp
                 if (units[u].unbuffered && !command->units_quiet)
                 {
                     fprintf(stderr, "fatal error: %s: can't buffer its diagnostics\n", units[u].path);
+                    result = 1;
                 }
                 free(units[u].diagnostics);
                 units[u].diagnostics = NULL;
