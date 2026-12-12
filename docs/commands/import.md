@@ -388,7 +388,8 @@ the 9700X, and 0.32 s with `--cross-check`) checks `import.c` and
   alignment 0 or 3, a weak one and a function's, which are unsupported; and the
   object writer's object of a common and a function that refers to it, read
   back to the same common and its fixup;
-- archives made by hand (a 32-bit index, a 64-bit one and none, long names,
+- archives made by hand (a 32-bit index, a 64-bit one and none, long names
+  with and without GNU ar's trailing `'/'` on a reference field (#4953),
   an odd member's padding, a member of no bytes, a member without a symbol,
   an index of several batches with a member's symbols
   across them, and no members), then malformed ones. Each read is checked
@@ -412,7 +413,8 @@ the 9700X, and 0.32 s with `--cross-check`) checks `import.c` and
   index entry, a special member moved or repeated, the file cut short).
   Each one that reads is checked against the file, and the reads' digests
   are folded into one, which for seed 1 must be the digest the exact,
-  member-at-a-time reader gave before it went (3,618 of them read; #3453);
+  member-at-a-time reader gave before it went (3,621 of them read; #3453,
+  the trailing-`'/'` reads of #4953 among them);
 - the section names' patterns (`import_name_matches`): each pattern's mask
   must cover the bytes its length says, and each pattern's own name, the name
   less its last byte and the name with a byte more, in each of the eight lanes
