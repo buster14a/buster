@@ -7460,13 +7460,9 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                                     .message = noted,
                                 };
                                 char triple[128];
+                                // The build's clang default triple without --target (BUSTER_CLANG_DEFAULT_TARGET,
+                                // the toolchain clang's own), as clang names its target here (#4744).
                                 predefines_target_triple(&pp->options.predefines, triple, sizeof(triple));
-                                // No --target: clang names its host triple's vendor pc, where the predefines'
-                                // default is unknown (#4744).
-                                if (pp->options.predefines.target == NULL)
-                                {
-                                    (void)snprintf(triple, sizeof(triple), "x86_64-pc-linux-gnu");
-                                }
                                 const String8 shown = type.length != 0 ? type : (String8){ .pointer = "'long double'", .length = 13 };
                                 pp_diagnose_output_notes_at(pp, PP_SEVERITY_ERROR, source, publication, &ld_note, noted_at < count ? 1u : 0u,
                                                             "'%.*s' requires  %.*s type support, but target '%s' does not support it",
