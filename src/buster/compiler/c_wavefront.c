@@ -298,6 +298,8 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         eng->lazy_saved_locals = (WfBind*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_UNDO * sizeof(WfBind), 64u);
         eng->arr_ht = (uint16_t*)wf_slab_alloc(s, 4096u * sizeof(uint16_t), 64u);
         eng->arr_ht_slots = (uint16_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_ARRAYS * sizeof(uint16_t), 64u);
+        eng->sym_dirty_ids = (uint32_t*)wf_slab_alloc(s, 2048u * sizeof(uint32_t), 64u);
+        eng->tag_dirty_ids = (uint32_t*)wf_slab_alloc(s, 1024u * sizeof(uint32_t), 64u);
         if (eng->lazy_tile != NULL)
         {
             eng->lazy_tile->kind = eng->lazy_tile->kind_buf0;
@@ -368,6 +370,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
              eng->lazy_structs != NULL && eng->lazy_protos != NULL && eng->fn_proto_idx != NULL &&
              eng->lazy_tok_k != NULL && eng->lazy_tok_d != NULL && eng->lazy_tile != NULL &&
              eng->lazy_saved_locals != NULL && eng->arr_ht != NULL && eng->arr_ht_slots != NULL &&
+             eng->sym_dirty_ids != NULL && eng->tag_dirty_ids != NULL &&
              eng->syms != NULL && eng->sym_remap != NULL && eng->relocs != NULL && eng->data_relocs != NULL &&
              eng->vfs_entries != NULL && eng->vfs_ht != NULL && eng->predef_snap != NULL &&
              eng->inl_defs != NULL && eng->inl_param_ids != NULL && eng->inl_data != NULL &&
@@ -404,6 +407,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
             eng->str_pool_used = 1u;
             eng->sym_count = 1u;
             eng->pp_macro_gen = 1u;
+            eng->cond_active_cidx = 255u;
 #ifndef BUSTER_WF_NO_BAKED_PREDEFS
             if (is_small) wf_restore_baked_small_cold(eng);
             else wf_restore_baked_base_cold(eng);
@@ -645,63 +649,115 @@ static void wf_engine_reset_warm(WfEngine* eng)
     }
     const WfPredefSnap* const snap = eng->predef_snap;
     const bool use_snap = snap != NULL && snap->valid && snap->cfg_hash == wf_predef_cfg_hash_cold(eng);
+    const bool persist_idents = eng->batch_mode && eng->batch_ident_persist && use_snap &&
+                                eng->ident_count < 196608u && eng->str_pool_used < (eng->str_pool_cap - (2u << 20)) &&
+                                eng->t1_gen < 0x7ff0u;
 
-    if (eng->t1s_dirty_count <= 2048u)
-    {
-        WfT1Set8* const t1s = eng->t1s_sets;
-        const uint32_t nd = eng->t1s_dirty_count;
-        for (uint32_t i = 0u; i < nd; i += 1u)
-        {
-            memset(t1s + eng->t1s_dirty_sets[i], 0, sizeof(WfT1Set8));
-        }
-    }
-    else
-    {
-        memset(eng->t1s_sets, 0, ((size_t)1u << eng->t1s_shift) * sizeof(WfT1Set8));
-    }
-    eng->t1s_dirty_count = 0u;
-    eng->t1s_used = 0u;
-
-    eng->t1_gen += 1u;
-    eng->t1_used = 0u;
-    if (__builtin_expect(eng->t1_gen >= 0x8000u, 0))
-    {
-        memset(eng->t1_sets, 0, ((size_t)1u << eng->t1_shift) * sizeof(WfT1Set));
-        memset(eng->t1_long, 0, (size_t)BUSTER_WF_T1L_SIZE * sizeof(WfT1LongEntry));
-        eng->t1_gen = 1u;
-    }
-    if (eng->l2_dirty_count <= 4096u)
-    {
-        WfL2Set* const l2 = eng->l2_idents;
-        const uint32_t nd = eng->l2_dirty_count;
-        for (uint32_t i = 0u; i < nd; i += 1u)
-        {
-            memset(l2 + eng->l2_dirty_sets[i], 0, sizeof(WfL2Set));
-        }
-    }
-    else
-    {
-        memset(eng->l2_idents, 0, (size_t)BUSTER_WF_L2_SETS * sizeof(WfL2Set));
-    }
-    eng->l2_dirty_count = 0u;
     const uint32_t nclear = eng->ident_count + 1u;
     const size_t bit_words = (size_t)((nclear + 63u) >> 6) * sizeof(uint64_t);
-    if (eng->has_macros)
+
+    if (persist_idents)
     {
-        memset(eng->is_macro_bits, 0, bit_words);
-        memset(eng->macro_of_ident, 0, (size_t)nclear * sizeof(uint16_t));
-        memset(eng->ident_mac_ver, 0, (size_t)nclear * sizeof(uint32_t));
-        memset(eng->mac_fast, 0, (size_t)(eng->macro_count + 1u) * sizeof(WfMacFast));
-        memset(eng->macro_pdep, 0, (size_t)(eng->macro_count + 1u) * sizeof(uint32_t));
-        if (eng->pp_plan_dep_used != 0u)
+        // M2.6a: Keep T1S/T1M/T1L/L2/str_pool persistent & read-only for macros across batch TUs!
+        // Only touch T1 caches on the rare (<0.5%) unit that defined a __LINE__-using macro.
+        const uint32_t old_mac_cnt = eng->macro_count;
+        const bool had_dyn_override = eng->batch_has_dyn_line_override;
+        eng->pp_has_line_macros = false;
+        eng->batch_has_dyn_line_override = false;
+        if (eng->has_macros && old_mac_cnt > 0u)
         {
-            memset(eng->pp_plan_dep_bits, 0, bit_words);
+            if (__builtin_expect(had_dyn_override, 0))
+            {
+                for (uint32_t m = 1u; m <= old_mac_cnt; m += 1u)
+                {
+                    const uint32_t mid_id = eng->macros[m].ident_id;
+                    if (mid_id == 0u || mid_id >= BUSTER_WF_MAX_IDENTS || mid_id == eng->line_ident_id) continue;
+                    if ((eng->macros[m].flags & BUSTER_WF_MAC_HAS_LINE) != 0u)
+                    {
+                        const uint8_t rk = mid_id <= BUSTER_WF_KW_COUNT ? wf_kw_tok_kind[mid_id] : WF_TOK_IDENT;
+                        wf_caches_install_baked(eng, eng->str_pool + eng->ident_str_off[mid_id], (uint32_t)eng->ident_str_len[mid_id], mid_id, rk);
+                    }
+                }
+            }
+            for (uint32_t m = 1u; m <= old_mac_cnt; m += 1u)
+            {
+                const uint32_t mid_id = eng->macros[m].ident_id;
+                if (mid_id == 0u || mid_id >= BUSTER_WF_MAX_IDENTS) continue;
+                eng->macro_of_ident[mid_id] = 0u;
+                eng->ident_mac_ver[mid_id] = 0u;
+            }
+            memset(eng->is_macro_bits, 0, bit_words);
+            memset(eng->mac_fast, 0, (size_t)(old_mac_cnt + 1u) * sizeof(WfMacFast));
+            memset(eng->macro_pdep, 0, (size_t)(old_mac_cnt + 1u) * sizeof(uint32_t));
+            if (eng->pp_plan_dep_used != 0u)
+            {
+                memset(eng->pp_plan_dep_bits, 0, bit_words);
+            }
+        }
+        if (eng->has_defines)
+        {
+            memset(eng->is_defined_bits, 0, bit_words);
         }
     }
-    if (eng->has_defines)
+    else
     {
-        memset(eng->is_defined_bits, 0, bit_words);
-        if (!use_snap) memset(eng->defined_bloom, 0, sizeof(eng->defined_bloom));
+        if (eng->batch_ident_epoch != 0u) eng->batch_ident_epoch += 1u;
+        eng->batch_ident_persist = false;
+        if (eng->t1s_dirty_count <= 2048u)
+        {
+            WfT1Set8* const t1s = eng->t1s_sets;
+            const uint32_t nd = eng->t1s_dirty_count;
+            for (uint32_t i = 0u; i < nd; i += 1u)
+            {
+                memset(t1s + eng->t1s_dirty_sets[i], 0, sizeof(WfT1Set8));
+            }
+        }
+        else
+        {
+            memset(eng->t1s_sets, 0, ((size_t)1u << eng->t1s_shift) * sizeof(WfT1Set8));
+        }
+        eng->t1s_dirty_count = 0u;
+        eng->t1s_used = 0u;
+
+        eng->t1_gen += 1u;
+        eng->t1_used = 0u;
+        if (__builtin_expect(eng->t1_gen >= 0x8000u, 0))
+        {
+            memset(eng->t1_sets, 0, ((size_t)1u << eng->t1_shift) * sizeof(WfT1Set));
+            memset(eng->t1_long, 0, (size_t)BUSTER_WF_T1L_SIZE * sizeof(WfT1LongEntry));
+            eng->t1_gen = 1u;
+        }
+        if (eng->l2_dirty_count <= 4096u)
+        {
+            WfL2Set* const l2 = eng->l2_idents;
+            const uint32_t nd = eng->l2_dirty_count;
+            for (uint32_t i = 0u; i < nd; i += 1u)
+            {
+                memset(l2 + eng->l2_dirty_sets[i], 0, sizeof(WfL2Set));
+            }
+        }
+        else
+        {
+            memset(eng->l2_idents, 0, (size_t)BUSTER_WF_L2_SETS * sizeof(WfL2Set));
+        }
+        eng->l2_dirty_count = 0u;
+        if (eng->has_macros)
+        {
+            memset(eng->is_macro_bits, 0, bit_words);
+            memset(eng->macro_of_ident, 0, (size_t)nclear * sizeof(uint16_t));
+            memset(eng->ident_mac_ver, 0, (size_t)nclear * sizeof(uint32_t));
+            memset(eng->mac_fast, 0, (size_t)(eng->macro_count + 1u) * sizeof(WfMacFast));
+            memset(eng->macro_pdep, 0, (size_t)(eng->macro_count + 1u) * sizeof(uint32_t));
+            if (eng->pp_plan_dep_used != 0u)
+            {
+                memset(eng->pp_plan_dep_bits, 0, bit_words);
+            }
+        }
+        if (eng->has_defines)
+        {
+            memset(eng->is_defined_bits, 0, bit_words);
+            if (!use_snap) memset(eng->defined_bloom, 0, sizeof(eng->defined_bloom));
+        }
     }
     if (eng->struct_field_count != 0u || eng->memb_dirty_count != 0u)
     {
@@ -722,10 +778,34 @@ static void wf_engine_reset_warm(WfEngine* eng)
         eng->memb_dirty_count = 0u;
     }
     memset(eng->binds, 0, (size_t)nclear * sizeof(WfBind));
-    memset(eng->ident_sym_idx, 0, (size_t)nclear * sizeof(uint32_t));
-    memset(eng->ident_asm_off, 0, (size_t)nclear * sizeof(uint32_t));
+    if (eng->sym_dirty_count <= 2048u)
+    {
+        uint32_t* const isi = eng->ident_sym_idx;
+        const uint32_t ns = eng->sym_dirty_count;
+        for (uint32_t i = 0u; i < ns; i += 1u) isi[eng->sym_dirty_ids[i]] = 0u;
+    }
+    else
+    {
+        memset(eng->ident_sym_idx, 0, (size_t)nclear * sizeof(uint32_t));
+    }
+    eng->sym_dirty_count = 0u;
+    if (eng->has_asm_renames)
+    {
+        memset(eng->ident_asm_off, 0, (size_t)nclear * sizeof(uint32_t));
+        eng->has_asm_renames = false;
+    }
     memset(eng->ident_ty_extra, 0, (size_t)nclear * sizeof(uint8_t));
-    memset(eng->tag_struct_id, 0, (size_t)nclear * sizeof(uint32_t));
+    if (eng->tag_dirty_count <= 1024u)
+    {
+        uint32_t* const tsi = eng->tag_struct_id;
+        const uint32_t nt = eng->tag_dirty_count;
+        for (uint32_t i = 0u; i < nt; i += 1u) tsi[eng->tag_dirty_ids[i]] = 0u;
+    }
+    else
+    {
+        memset(eng->tag_struct_id, 0, (size_t)nclear * sizeof(uint32_t));
+    }
+    eng->tag_dirty_count = 0u;
 
     eng->struct_field_count = 0u;
     eng->fn_sig_count = 0u;
@@ -777,7 +857,9 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->lex_raw_hex_need_comma = false;
     if (eng->lazy_proto_count != 0u)
     {
-        memset(eng->fn_proto_idx, 0, (size_t)nclear * sizeof(uint16_t));
+        uint16_t* const fpi = eng->fn_proto_idx;
+        const uint32_t lpc = eng->lazy_proto_count;
+        for (uint32_t i = 1u; i <= lpc; i += 1u) fpi[eng->lazy_protos[i].name_id] = 0u;
         eng->lazy_proto_count = 0u;
     }
     if (eng->arr_count > 1u)
@@ -800,6 +882,9 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->pp_counter = 0u;
     eng->inc_depth = 0u;
     eng->hdr_cache_count = 0u;
+    eng->cond_ran_mask = 0u;
+    eng->cond_active_cidx = 255u;
+    eng->cond_active_inc_depth = 0u;
     eng->pp_deferred_macro = false;
     eng->pp_deferred_pos = 0u;
     eng->pp_has_line_macros = false;
@@ -821,12 +906,17 @@ static void wf_engine_reset_warm(WfEngine* eng)
 
     if (use_snap)
     {
-        eng->id_lazy_mode = 2u;
         const uint32_t nid = snap->ident_count + 1u;
         const size_t sbw = (size_t)((nid + 63u) >> 6) * sizeof(uint64_t);
-        memcpy(eng->str_pool, snap->str_pool, snap->str_pool_used);
-        memcpy(eng->ident_str_off, snap->ident_str_off, (size_t)nid * sizeof(uint32_t));
-        memcpy(eng->ident_str_len, snap->ident_str_len, (size_t)nid * sizeof(uint16_t));
+        if (!persist_idents)
+        {
+            eng->id_lazy_mode = 2u;
+            memcpy(eng->str_pool, snap->str_pool, snap->str_pool_used);
+            memcpy(eng->ident_str_off, snap->ident_str_off, (size_t)nid * sizeof(uint32_t));
+            memcpy(eng->ident_str_len, snap->ident_str_len, (size_t)nid * sizeof(uint16_t));
+            eng->ident_count = snap->ident_count;
+            eng->str_pool_used = snap->str_pool_used;
+        }
         memcpy(eng->binds, snap->binds, (size_t)nid * sizeof(WfBind));
         memcpy(eng->macros, snap->macros, (size_t)(snap->macro_count + 1u) * sizeof(WfMacro));
         memcpy(eng->mac_fast, snap->mac_fast, (size_t)(snap->macro_count + 1u) * sizeof(WfMacFast));
@@ -857,15 +947,13 @@ static void wf_engine_reset_warm(WfEngine* eng)
             memcpy(eng->f64_pool, snap->f64_pool, (size_t)snap->f64_count * sizeof(uint64_t));
             memcpy(eng->f64_is_f32, snap->f64_is_f32, snap->f64_count);
         }
-        eng->ident_count = snap->ident_count;
-        eng->str_pool_used = snap->str_pool_used;
         eng->macro_count = snap->macro_count;
         eng->pp_tok_used = snap->pp_tok_used;
         eng->pp_param_used = snap->pp_param_used;
         eng->i64_count = snap->i64_count;
         eng->f64_count = snap->f64_count;
         eng->pp_macro_gen = snap->pp_macro_gen;
-        eng->main_ident_id = snap->main_ident_id;
+        if (!persist_idents) eng->main_ident_id = snap->main_ident_id;
         eng->va_list_type = snap->va_list_type;
         eng->va_args_ident_id = snap->va_args_ident_id;
         eng->defined_ident_id = snap->defined_ident_id;
@@ -1184,12 +1272,17 @@ static void wf_prepare_unit_cold(WfEngine* eng)
     {
         wf_pp_seed_predefines_cold(eng);
         eng->pp_predefs_seeded = true;
-        if (eng->warm_reset_count >= 1u && eng->predef_snap != NULL && !eng->predef_snap->valid)
+        if ((eng->batch_mode || eng->warm_reset_count >= 1u) && eng->predef_snap != NULL && !eng->predef_snap->valid)
         {
             wf_predef_snap_capture_cold(eng, wf_predef_cfg_hash_cold(eng));
         }
     }
-    if (eng->id_lazy_mode != 0u && eng->src_len >= 16384u)
+    if (eng->batch_mode && !eng->batch_ident_persist && eng->predef_snap != NULL && eng->predef_snap->valid)
+    {
+        eng->batch_ident_persist = true;
+        eng->batch_ident_epoch += 1u;
+    }
+    if (eng->id_lazy_mode != 0u && (eng->batch_mode || eng->src_len >= 16384u))
     {
         if (eng->pp_baked_lazy) wf_materialize_baked_pp_cold(eng);
         wf_populate_t1_l2_from_pool_cold(eng, eng->ident_count);

@@ -1627,7 +1627,47 @@ struct WfEngine
     uint32_t lazy_tok_used;
     uint32_t lazy_tok_cap;
     uint32_t lazy_tile_used;
+    bool batch_ident_persist;
+    bool batch_has_dyn_line_override;
+    bool has_asm_renames;
+    uint32_t batch_ident_epoch;
+    uint32_t* sym_dirty_ids;
+    uint32_t sym_dirty_count;
+    uint32_t* tag_dirty_ids;
+    uint32_t tag_dirty_count;
+#define BUSTER_WF_CH_MAX 16u
+#define BUSTER_WF_CH_ITEMS_MAX 256u
+#define BUSTER_WF_CH_CONDS_MAX 256u
+#define BUSTER_WF_CH_DU_MAX 16u
+#define BUSTER_WF_CH_SPAN 0u
+#define BUSTER_WF_CH_COND 1u
+
+    uint32_t cond_ran_mask;
+    uint8_t cond_active_cidx;
+    uint8_t cond_active_inc_depth;
+    uint16_t cond_ran_du_def_mask[BUSTER_WF_CH_MAX];
+    uint64_t cond_ran_du_hash[BUSTER_WF_CH_MAX][BUSTER_WF_CH_DU_MAX];
 };
+
+static inline void wf_set_ident_sym_idx(WfEngine* eng, uint32_t id, uint32_t sym_idx)
+{
+    if (eng->ident_sym_idx[id] == 0u && sym_idx != 0u)
+    {
+        if (eng->sym_dirty_count < 2048u) eng->sym_dirty_ids[eng->sym_dirty_count++] = id;
+        else eng->sym_dirty_count = 2049u;
+    }
+    eng->ident_sym_idx[id] = sym_idx;
+}
+
+static inline void wf_set_tag_struct_id(WfEngine* eng, uint32_t tid, uint32_t val)
+{
+    if (eng->tag_struct_id[tid] == 0u && val != 0u)
+    {
+        if (eng->tag_dirty_count < 1024u) eng->tag_dirty_ids[eng->tag_dirty_count++] = tid;
+        else eng->tag_dirty_count = 1025u;
+    }
+    eng->tag_struct_id[tid] = val;
+}
 
 typedef struct WfLazyStruct WfLazyStruct;
 struct WfLazyStruct
@@ -1647,6 +1687,7 @@ struct WfLazyProto
     uint32_t tok_off;
     uint32_t tok_len;
     uint32_t ret_type;
+    uint32_t name_id;
 };
 
 typedef struct WfRawBytes WfRawBytes;
@@ -1801,6 +1842,7 @@ struct WfHdrDep
 {
     uint32_t name_off;
     uint32_t hash;
+    uint32_t batch_id;
     uint16_t name_len;
     uint8_t kind; // 0 = must be undef, 1 = must be def w/ exact def_hash, 2 = must be def (any value)
     uint8_t pad;
@@ -1812,6 +1854,7 @@ struct WfHdrSym
 {
     uint32_t name_off;
     uint32_t hash;
+    uint32_t batch_id;
     uint16_t name_len;
     uint8_t must_not_be_macro;
     uint8_t pad;
@@ -1824,6 +1867,7 @@ struct WfHdrMacEff
     uint32_t hash;
     uint32_t val_a;
     uint32_t val_b;
+    uint32_t batch_id;
     uint16_t name_len;
     uint8_t eff_kind; // 0 = undef, 1 = def empty, 2 = def int(val_b), 3 = def lazy(vfs_off=val_a, len=val_b)
     uint8_t pad;
@@ -1864,6 +1908,7 @@ struct WfHdrVariant
     uint64_t ino;
     uint64_t used_kw_mask[2];
     uint32_t dir_idx;
+    uint32_t batch_epoch;
     uint32_t tok_start;
     uint32_t tok_count;
     uint32_t dep_start;
@@ -1891,7 +1936,34 @@ struct WfHdrInoSlot
     uint16_t head_var; // 0 = empty, else (index + 1)
     uint16_t var_count;
     uint8_t disk_loaded;
+    uint8_t cond_state; // 0 = untried, 255 = ineligible, 1..BUSTER_WF_CH_MAX = conds[cond_state - 1]
+    uint8_t pad[2];
+};
+
+typedef struct WfCondItem WfCondItem;
+struct WfCondItem
+{
+    uint32_t src_start;
+    uint32_t src_end;
+    uint8_t kind;
     uint8_t pad[3];
+};
+
+typedef struct WfCondHeader WfCondHeader;
+struct WfCondHeader
+{
+    uint32_t batch_epoch;
+    uint16_t item_count;
+    uint16_t cond_count;
+    uint8_t du_count;
+    uint8_t pad[3];
+    uint32_t du_ids[BUSTER_WF_CH_DU_MAX];
+    WfCondItem items[BUSTER_WF_CH_ITEMS_MAX];
+    uint32_t pos_word[BUSTER_WF_CH_CONDS_MAX] __attribute__((aligned(64)));
+    uint64_t pos_bit[BUSTER_WF_CH_CONDS_MAX] __attribute__((aligned(64)));
+    uint32_t pos_id[BUSTER_WF_CH_CONDS_MAX];
+    uint32_t neg_id[BUSTER_WF_CH_CONDS_MAX];
+    uint8_t item_slot[BUSTER_WF_CH_CONDS_MAX];
 };
 
 #define BUSTER_WF_HR_REC_STACK 8u
@@ -1964,9 +2036,11 @@ struct WfHdrReplayPool
     uint32_t f64_used;
     uint32_t str_used;
     uint32_t rec_depth;
+    uint32_t cond_count;
     WfHdrStatOk stat_ok[BUSTER_WF_HR_STAT_CACHE];
     WfHdrInoSlot ino_ht[BUSTER_WF_HR_INO_HT];
     WfHdrVariant vars[BUSTER_WF_HR_MAX_VARS];
+    WfCondHeader conds[BUSTER_WF_CH_MAX];
     uint8_t tok_kind[BUSTER_WF_HR_MAX_TOKS] __attribute__((aligned(64)));
     uint8_t tok_len[BUSTER_WF_HR_MAX_TOKS] __attribute__((aligned(64)));
     uint32_t tok_data[BUSTER_WF_HR_MAX_TOKS] __attribute__((aligned(64)));

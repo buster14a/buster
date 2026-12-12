@@ -802,7 +802,7 @@ static bool wf_build_elf(WfEngine* eng)
         else
         {
             asym = wf_add_sym_id(eng, al.alias_id, ts.shndx, ts.value, ts.size, al.bind, ts.type);
-            eng->ident_sym_idx[al.alias_id] = asym;
+            wf_set_ident_sym_idx(eng, al.alias_id, asym);
         }
     }
 

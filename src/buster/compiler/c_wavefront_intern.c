@@ -339,6 +339,15 @@ static inline uint32_t wf_bake_ident(const WfEngine* eng, uint32_t id, uint8_t* 
     return id;
 }
 
+static inline uint8_t wf_t1_store_kind(const WfEngine* eng, uint32_t id, uint8_t baked_k)
+{
+    if (__builtin_expect(eng->batch_ident_persist, 0))
+    {
+        return id <= BUSTER_WF_KW_COUNT ? wf_kw_tok_kind[id] : WF_TOK_IDENT;
+    }
+    return baked_k;
+}
+
 static inline bool wf_id_needs_dyn_line(const WfEngine* eng, uint32_t d, uint8_t kd)
 {
     if (__builtin_expect(kd != WF_TOK_MACRO_IDENT, 1)) return false;
@@ -411,6 +420,7 @@ static inline __attribute__((always_inline)) uint32_t wf_t1l_hash_zmm(__m512i v)
 static inline __attribute__((always_inline)) void wf_t1l_install_zmm(
     WfEngine* eng, uint32_t hash, __m512i vk, uint32_t data, uint8_t kind)
 {
+    kind = wf_t1_store_kind(eng, data, kind);
     const uint32_t sl = hash & BUSTER_WF_T1L_MASK;
     const uint64_t dk_g = (uint64_t)data | ((uint64_t)kind << 32) | ((uint64_t)eng->t1_gen << 48);
     const __m512i entry = _mm512_mask_blend_epi64((__mmask8)0x80, vk, _mm512_set1_epi64((long long)dk_g));
@@ -587,6 +597,7 @@ static WfT1Entry* wf_t1_intern_24_entry_cold(WfEngine* restrict eng, uint32_t le
                 {
                     egen = (uint16_t)(t1_gen | 0x8000u);
                 }
+                k = wf_t1_store_kind(eng, id, k);
             }
             else
             {
@@ -829,6 +840,7 @@ static uint64_t wf_t1s_intern_8_cold(WfEngine* restrict eng, uint32_t len, uint6
                 {
                     kstore = k | UINT64_C(0x80);
                 }
+                kd = wf_t1_store_kind(eng, id, kd);
             }
             else
             {
@@ -1138,19 +1150,20 @@ static void wf_populate_t1_l2_from_pool_cold(WfEngine* eng, uint32_t max_id)
         const uint32_t len = (uint32_t)str_len[id];
         uint8_t k = WF_TOK_IDENT;
         (void)wf_bake_ident(eng, id, &k);
+        const uint8_t sk = wf_t1_store_kind(eng, id, k);
         if (__builtin_expect(len >= 1u && len <= 8u, 1))
         {
             const uint64_t k8 = wf_load_key8_safe(p, len);
             const uint32_t h32 = wf_t1s_hash8(k8);
             const bool dyn = wf_id_needs_dyn_line(eng, id, k);
-            wf_t1s_update_kind(eng, k8, h32, len, id, k, dyn);
+            wf_t1s_update_kind(eng, k8, h32, len, id, sk, dyn);
         }
         else if (len <= 24u)
         {
             const __m256i vk = wf_load_key24_safe(p, len);
             const uint64_t h64 = wf_t1_hash24_ymm(vk);
             const bool dyn = wf_id_needs_dyn_line(eng, id, k);
-            wf_t1_update_kind(eng, vk, h64, len, id, k, dyn);
+            wf_t1_update_kind(eng, vk, h64, len, id, sk, dyn);
         }
         else if (len > 24u)
         {
@@ -1497,19 +1510,22 @@ static void wf_register_define(WfEngine* eng, const uint8_t* name, uint32_t name
         eng->has_macros = true;
         eng->has_defines = true;
         const bool dyn = (eng->line_ident_id != 0u && id == eng->line_ident_id);
-        if (__builtin_expect(name_len <= 8u, 1))
+        if (!eng->batch_ident_persist)
         {
-            wf_t1s_update_kind(eng, k8, hash, name_len, id, WF_TOK_MACRO_IDENT, dyn);
-        }
-        else if (__builtin_expect(t1e != NULL, 1))
-        {
-            t1e->kind = WF_TOK_MACRO_IDENT;
-            t1e->gen = (uint16_t)(eng->t1_gen | (dyn ? 0x8000u : 0u));
-        }
-        else if (name_len > 24u && name_len <= 56u)
-        {
-            const __m512i vkl = _mm512_maskz_loadu_epi8((__mmask64)((UINT64_C(1) << name_len) - 1u), name);
-            wf_t1l_install_zmm(eng, hash, vkl, id, WF_TOK_MACRO_IDENT);
+            if (__builtin_expect(name_len <= 8u, 1))
+            {
+                wf_t1s_update_kind(eng, k8, hash, name_len, id, WF_TOK_MACRO_IDENT, dyn);
+            }
+            else if (__builtin_expect(t1e != NULL, 1))
+            {
+                t1e->kind = WF_TOK_MACRO_IDENT;
+                t1e->gen = (uint16_t)(eng->t1_gen | (dyn ? 0x8000u : 0u));
+            }
+            else if (name_len > 24u && name_len <= 56u)
+            {
+                const __m512i vkl = _mm512_maskz_loadu_epi8((__mmask64)((UINT64_C(1) << name_len) - 1u), name);
+                wf_t1l_install_zmm(eng, hash, vkl, id, WF_TOK_MACRO_IDENT);
+            }
         }
     }
 }
@@ -1577,19 +1593,22 @@ static void wf_register_define_empty(WfEngine* eng, const uint8_t* name, uint32_
         eng->has_macros = true;
         eng->has_defines = true;
         const bool dyn = (eng->line_ident_id != 0u && id == eng->line_ident_id);
-        if (__builtin_expect(name_len <= 8u, 1))
+        if (!eng->batch_ident_persist)
         {
-            wf_t1s_update_kind(eng, k8, hash, name_len, id, WF_TOK_MACRO_IDENT, dyn);
-        }
-        else if (__builtin_expect(t1e != NULL, 1))
-        {
-            t1e->kind = WF_TOK_MACRO_IDENT;
-            t1e->gen = (uint16_t)(eng->t1_gen | (dyn ? 0x8000u : 0u));
-        }
-        else if (name_len > 24u && name_len <= 56u)
-        {
-            const __m512i vkl = _mm512_maskz_loadu_epi8((__mmask64)((UINT64_C(1) << name_len) - 1u), name);
-            wf_t1l_install_zmm(eng, hash, vkl, id, WF_TOK_MACRO_IDENT);
+            if (__builtin_expect(name_len <= 8u, 1))
+            {
+                wf_t1s_update_kind(eng, k8, hash, name_len, id, WF_TOK_MACRO_IDENT, dyn);
+            }
+            else if (__builtin_expect(t1e != NULL, 1))
+            {
+                t1e->kind = WF_TOK_MACRO_IDENT;
+                t1e->gen = (uint16_t)(eng->t1_gen | (dyn ? 0x8000u : 0u));
+            }
+            else if (name_len > 24u && name_len <= 56u)
+            {
+                const __m512i vkl = _mm512_maskz_loadu_epi8((__mmask64)((UINT64_C(1) << name_len) - 1u), name);
+                wf_t1l_install_zmm(eng, hash, vkl, id, WF_TOK_MACRO_IDENT);
+            }
         }
     }
 }
@@ -1835,7 +1854,8 @@ static void wf_intern_resolve_t1s_misses_cold(
                     eng->t1s_dirty_count = 2049u;
                 }
             }
-            const uint64_t dk = (uint64_t)id | ((uint64_t)kd << 32) | ((uint64_t)l << 40);
+            const uint8_t sk = wf_t1_store_kind(eng, id, kd);
+            const uint64_t dk = (uint64_t)id | ((uint64_t)sk << 32) | ((uint64_t)l << 40);
             empty_st->k[ew] = kstore;
             empty_st->dk[ew] = dk;
             eng->t1s_used += 1u;
@@ -2908,6 +2928,38 @@ static void wf_intern_block(WfEngine* eng, uint32_t seg_base, uint32_t blk_start
     *io_nxlong = nxlong;
 }
 
+BUSTER_WF_WARM_FE
+static void wf_intern_mark_batch_macros_cold(WfEngine* eng, uint32_t start_count, uint32_t count)
+{
+    WfTile* const tile = eng->tile;
+    uint8_t* const kinds = tile->kind;
+    const uint32_t* const datas = tile->data;
+    const uint64_t* const mac_bits = eng->is_macro_bits;
+    const __m512i v_id = _mm512_set1_epi8((char)WF_TOK_IDENT);
+    const __m512i v_kw0 = _mm512_set1_epi8((char)WF_TOK_KW_FIRST);
+    const __m512i v_kw_span = _mm512_set1_epi8((char)(WF_TOK_KW_LAST - WF_TOK_KW_FIRST + 1u));
+    uint32_t i = start_count;
+    while (i < count)
+    {
+        const uint32_t rem = count - i;
+        const __mmask64 rm = rem >= 64u ? ~(__mmask64)0 : ((UINT64_C(1) << rem) - 1u);
+        const __m512i vk = _mm512_maskz_loadu_epi8(rm, kinds + i);
+        uint64_t m = (uint64_t)(_mm512_mask_cmpeq_epi8_mask(rm, vk, v_id) |
+                                _mm512_mask_cmplt_epu8_mask(rm, _mm512_sub_epi8(vk, v_kw0), v_kw_span));
+        while (m != 0u)
+        {
+            const uint32_t pos = i + (uint32_t)__builtin_ctzll(m);
+            m &= m - 1u;
+            const uint32_t id = datas[pos];
+            if (__builtin_expect((((mac_bits[id >> 6] >> (id & 63u)) & 1u) != 0u), 0))
+            {
+                kinds[pos] = WF_TOK_MACRO_IDENT;
+            }
+        }
+        i += 64u;
+    }
+}
+
 BUSTER_WF_HOT_FE
 static void wf_intern_tile(WfEngine* eng, uint32_t start_count)
 {
@@ -2952,6 +3004,10 @@ static void wf_intern_tile(WfEngine* eng, uint32_t start_count)
     if (__builtin_expect(saw_float_hole, 0))
     {
         wf_compact_skipped_cold(tile, start_count);
+    }
+    if (__builtin_expect(eng->batch_ident_persist && eng->has_macros, 0))
+    {
+        wf_intern_mark_batch_macros_cold(eng, start_count, tile->count);
     }
 }
 
