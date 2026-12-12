@@ -1970,7 +1970,10 @@ static TapeValue tape_cc_builtin_overflow(TapeCC* cc, uint32_t id, TapeValue* ar
             TapeValue* const v = args + i;
             const uint32_t from = classes[i];
             const uint32_t to = tape_cc_class(cc, typed);
-            if (!tape_class_in(from, BUSTER_TAPE_CLASSES_INTEGER))
+            // A constant 128-bit operand truncates to the prototype's type, as the full pipeline folds it; a
+            // runtime one's conversion there is unsupported, so it leaves here too (#4246).
+            const bool wide_constant = tape_class_in(from, BUSTER_TAPE_CLASSES_WIDE128) && v->kind == TAPE_VALUE_IMM;
+            if (!tape_class_in(from, BUSTER_TAPE_CLASSES_INTEGER) && !wide_constant)
             {
                 tape_cc_bail(cc, "a typed overflow builtin's operand that isn't an integer");
             }

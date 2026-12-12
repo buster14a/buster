@@ -400,7 +400,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
 ./build/compiler test-tape --cross-check
 ```
 
-- **Programs.** 333 small programs, each a `long run(long)`, are compiled by
+- **Programs.** 335 small programs, each a `long run(long)`, are compiled by
   the path with no predefined macros and no search directories, loaded in the
   test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
   `PC32` and `PLT32` relocations applied, the code's pages made executable)
@@ -430,6 +430,10 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   constants and in a static initializer; and hints' operands read without
   their code, so that `__builtin_assume(++i)` under `-w` leaves `i` as it
   was and `__builtin_expect`'s second argument runs nothing.
+  Two are #4246's (`tests/tape/int128/overflow.c` and `shift128.c`): the generic overflow builtins with a
+  128-bit operand or result beside narrower results and operands of the other signedness, and a typed builtin's
+  constant 128-bit operand; and shifts by a 128-bit count, of 128-bit operands by runtime and constant counts, of
+  narrower integers by runtime and constant 128-bit counts, and the compound forms.
   Six are #4294's: three compare-exchanges whose expected object is the compared object (a success leaves
   the desired value, and the failed-only store must not restore the old one), of one byte, of 8 bytes and of
   16 bytes through `cmpxchg16b`, which give 51 for 81 without the fix; and three that pin the failure's
@@ -2617,7 +2621,8 @@ is one test where the code is hot, without a branch inside, and a cold function 
   an `__int128` or `unsigned __int128` by its own signedness, the exact result in 192 bits (a sum's or difference's of
   the operands extended, a product's from the magnitudes' with their sign), which fits where the result's bits
   extended by its signedness are the 192 (a signed result's) or none past them is set (an unsigned one's). A typed
-  builtin of a 128-bit operand leaves. `tests/tape/selfhost/wide-conditional.c`, `overflow-wide.c` and
+  builtin's constant 128-bit operand truncates to its type, as the full pipeline folds it; a runtime
+  one's leaves (the full pipeline's conversion there is unsupported). `tests/tape/selfhost/wide-conditional.c`, `overflow-wide.c` and
   `overflow-matrix.c` run them at their edges.
 - **A conditional's object result after a narrower first arm** (#4252, `tape_cc_arm_join_widened`, cold;
   `c_check_actions.c`'s `nan ? 0 : check_quad_host(...)`): where the result is an object (a `__float128`, a `long
