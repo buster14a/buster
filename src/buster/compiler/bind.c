@@ -1220,6 +1220,11 @@ static void bind_data_start_linker(Bind* bind, Link* link, bool installed)
             continue;
         }
         const uint32_t length = names->length[entry];
+        // A snapshot runtime's linker names carry no strings (their offsets name nothing there): not either start name.
+        if (names->strings == NULL || (uint64_t)names->offset[entry] + length > names->strings_length)
+        {
+            continue;
+        }
         const uint8_t* const bytes = names->strings + names->offset[entry];
         const bool start = (length == 12 && memcmp(bytes, "__data_start", 12) == 0) || (length == 10 && memcmp(bytes, "data_start", 10) == 0);
         const SymbolId symbol = start ? bind->name_symbols[entry] : 0;
