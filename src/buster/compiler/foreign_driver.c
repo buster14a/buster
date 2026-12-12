@@ -71,6 +71,8 @@ struct ForeignDriver
     String8* dynamic_list;
     uint32_t dynamic_list_count;
     uint32_t dynamic_list_capacity;
+    // -E/--export-dynamic: export every global a regular object defines (#4973).
+    bool export_dynamic;
     // --script's parsed linker script, or null for the fixed class layout.
     const LinkerScript* script;
     // A link whose failure prints nothing (#3817): the C driver's of the tape path's objects, which it then makes
@@ -104,7 +106,7 @@ static void foreign_driver_usage(void)
                     "                    [--no-dynamic-linker] [--gc-sections|--no-gc-sections] [--merge-strings|--no-merge-strings]\n"
                     "                    [--merge-debug-strings|--no-merge-debug-strings]\n"
                     "                    [--dedup-unwind|--no-dedup-unwind] [--startup-applies-irelative] [--incremental]\n"
-                    "                    [-rpath PATH] [--rpath-link PATH] [--enable-new-dtags|--disable-new-dtags] [--no-undefined|--allow-shlib-undefined] [--dynamic-list FILE] [--script FILE]\n"
+                    "                    [-rpath PATH] [--rpath-link PATH] [--enable-new-dtags|--disable-new-dtags] [--no-undefined|--allow-shlib-undefined] [--dynamic-list FILE] [--script FILE] [-E|--export-dynamic]\n"
                     "                    [-s|--strip-all] [-S|--strip-debug] [--scalar] [--lanes N] [--time] INPUT... [-L DIR] [-l LIB] [-u NAME]\n"
                     "Defaults: static executable, a.out, entry _start, the lanes its objects' bytes pay for (--lanes N runs N, at most\n"
                     "one per CPU); GC, string merging and unwind deduplication off.\n"
@@ -483,6 +485,10 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
             {
                 fprintf(stderr, "link-foreign: invalid or missing value for %s\n", argument);
             }
+        }
+        else if (strcmp(argument, "--export-dynamic") == 0 || strcmp(argument, "-E") == 0)
+        {
+            driver->export_dynamic = true;
         }
         else if (strcmp(argument, "--dynamic-list") == 0 || foreign_starts_with(argument, "--dynamic-list="))
         {
@@ -1361,6 +1367,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
             .script = driver.script,
             .dynamic_list = driver.dynamic_list,
             .dynamic_list_count = driver.dynamic_list_count,
+            .export_dynamic = driver.export_dynamic,
             .applies_irelative = driver.startup_irelative,
             .strip_debug = driver.strip_all || driver.strip_debug,
             .concatenate_debug_strings = driver.concatenate_debug_strings,

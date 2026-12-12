@@ -125,7 +125,10 @@ defines them visibly, as GNU ld does: the file is groups of
 `{ name; ... };`, names the link doesn't define are ignored, and anything
 else — a version node's name alone, a name outside a group — is a syntax
 error naming the file, as GNU ld's is. A name's `@version` suffix is
-dropped: no export carries a version from a list here. `-rpath-link DIRS`
+dropped: no export carries a version from a list here. `-E` and
+`--export-dynamic` export every global a regular object defines, as GNU
+ld does (#4973): a dynamic executable's extension points, which a shared
+library already has. `-rpath-link DIRS`
 (and `--rpath-link=DIRS`, repeatable) are searched first for DT_NEEDED
 names in the offline search below, as GNU ld searches them (#4958);
 without the check above they change nothing, and nothing is recorded in

@@ -129,6 +129,9 @@ struct ForeignLinkOptions
     // PIE's .dynsym; a shared library exports every global definition already).
     String8* dynamic_list;
     uint32_t dynamic_list_count;
+    // -E/--export-dynamic: every global a regular object defines is exported (a dynamic executable's extension
+    // points, as PostgreSQL's backend needs, #4973); a shared library exports them already.
+    bool export_dynamic;
     bool applies_irelative;
     bool strip_debug;
     bool concatenate_debug_strings;
@@ -2526,6 +2529,21 @@ static ForeignLinkError foreign_link_dynamic_finish(ForeignLink* output, const F
                 marked_count += 1;
             }
         }
+        if (options.export_dynamic)
+        {
+            // -E: every name a regular object defines (strong, weak or common), as GNU ld exports them.
+            for (uint32_t n = 0; n < foreign->names.count; n += 1)
+            {
+                const uint8_t resolution = foreign->names.resolution[n];
+                if ((resolution == FOREIGN_RESOLUTION_STRONG || resolution == FOREIGN_RESOLUTION_WEAK ||
+                     resolution == FOREIGN_RESOLUTION_COMMON) &&
+                    marked[n] == 0)
+                {
+                    marked[n] = 1;
+                    marked_count += 1;
+                }
+            }
+        }
         foreign_link_dynamic_unmark_copies(output, foreign, marked);
         const uint32_t count = marked_count != 0 ? foreign_link_dynamic_collect_range(output, foreign, marked, 0, foreign->names.count, exports) : 0;
         foreign_link_dynamic_apply(output, foreign, exports, versions, count);
@@ -3041,9 +3059,10 @@ static ForeignLinkError foreign_link_static_finish(ForeignLink* output, const Fo
             .init = foreign_link_named(output, foreign, "_init"),
             .fini = foreign_link_named(output, foreign, "_fini"),
         };
-        if (options.dynamic_list_count != 0)
+        if (options.dynamic_list_count != 0 || options.export_dynamic)
         {
-            // A static PIE's --dynamic-list exports, in name order: its listed names the link defines visibly.
+            // A static PIE's --dynamic-list exports, in name order: its listed names the link defines visibly
+            // (with -E, every name a regular object defines).
             const LinkSymbols* symbols = &output->link.symbols;
             uint8_t* listed = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, foreign->names.count);
             SymbolId* exports = listed != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, SymbolId, (uint64_t)foreign->names.count + 1) : 0;
@@ -3070,7 +3089,8 @@ static ForeignLinkError foreign_link_static_finish(ForeignLink* output, const Fo
                     const uint8_t visibility = flags & BUSTER_LINK_SYMBOL_VISIBILITY;
                     const bool defined = symbol != 0 && (symbols->atom[symbol] != 0 || symbols->source[symbol] == BUSTER_LINK_SOURCE_ABSOLUTE);
                     const bool global = (flags & BUSTER_LINK_SYMBOL_BINDING) != BUSTER_LINK_SYMBOL_LOCAL;
-                    if (listed[n] != 0 && defined && global && (visibility == BUSTER_LINK_SYMBOL_DEFAULT || visibility == BUSTER_LINK_SYMBOL_PROTECTED))
+                    if ((listed[n] != 0 || options.export_dynamic) && defined && global &&
+                        (visibility == BUSTER_LINK_SYMBOL_DEFAULT || visibility == BUSTER_LINK_SYMBOL_PROTECTED))
                     {
                         exports[count++] = symbol;
                     }
