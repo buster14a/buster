@@ -333,7 +333,7 @@ static inline __attribute__((always_inline)) WfMacro* wf_pp_get_macro(WfEngine* 
 BUSTER_WF_WARM_FE
 static void wf_pp_save_flat_deps_cold(WfEngine* eng, uint32_t mid, const uint32_t* dep_mids, uint32_t dep_cnt)
 {
-    if (mid == 0u || mid >= BUSTER_WF_MAX_MACROS) return;
+    if (!(eng->batch_mode || eng->hdr_cache_enabled) || mid == 0u || mid >= BUSTER_WF_MAX_MACROS) return;
     if (dep_cnt == 0u)
     {
         eng->macro_flat_dep[mid] = 0u;
@@ -6630,6 +6630,7 @@ static bool wf_pp_try_flatten_func_cold(WfEngine* eng, WfMacro* mac, uint32_t ma
         {
             if (bd >= mac->param_count) return false;
             if ((bfl & BUSTER_WF_PP_PARAM_RAW) != 0u && !initial_paste) return false;
+            if (i + 1u < n && eng->pp_tok_kind[bs0 + i + 1u] == WF_TOK_LPAREN) return false;
         }
         cur[i] = (WfFlatTok){
             .kind = bk,
@@ -6685,8 +6686,9 @@ static bool wf_pp_try_flatten_func_cold(WfEngine* eng, WfMacro* mac, uint32_t ma
                 break;
             }
             // Never expand a token adjacent to a pending runtime ## paste (C17 6.10.3.3)!
-            const bool adj_paste = (i > 0u && cur[i - 1u].kind == WF_TOK_PP_PASTE) ||
-                                   (i + 1u < n && cur[i + 1u].kind == WF_TOK_PP_PASTE);
+            const bool adj_paste = has_rt_paste &&
+                                   ((i > 0u && cur[i - 1u].kind == WF_TOK_PP_PASTE) ||
+                                    (i + 1u < n && cur[i + 1u].kind == WF_TOK_PP_PASTE));
             if (!adj_paste && (bk == WF_TOK_IDENT || (bk >= WF_TOK_KW_FIRST && bk <= WF_TOK_KW_LAST)) &&
                 wf_pp_id_is_macro_bit(eng, t.data))
             {
