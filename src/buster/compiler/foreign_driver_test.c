@@ -39,6 +39,7 @@ typedef enum ForeignDriverTestFixture
     FOREIGN_DRIVER_TEST_LTO_LLVM,
     FOREIGN_DRIVER_TEST_LTO_FUNCTION,
     FOREIGN_DRIVER_TEST_LTO_CALL,
+    FOREIGN_DRIVER_TEST_SCRIPT_SORT,
     FOREIGN_DRIVER_TEST_FIXTURES,
 } ForeignDriverTestFixture;
 
@@ -62,6 +63,15 @@ static const ForeignDriverTestSource foreign_driver_test_sources[FOREIGN_DRIVER_
                 "mov $19,%edi\nmov $60,%eax\nsyscall\n.size _start,.-_start\n"
                 ".section .text.alternate,\"ax\",@progbits\n.globl driver_alternate\n.type driver_alternate,@function\ndriver_alternate:\n"
                 "mov $42,%edi\nmov $60,%eax\nsyscall\n.size driver_alternate,.-driver_alternate\n"
+                ".section .note.GNU-stack,\"\",@progbits\n",
+    },
+    // Two equally aligned input sections in item order .hot.b then .hot.a, for the SORT_BY_ALIGNMENT tie test.
+    [FOREIGN_DRIVER_TEST_SCRIPT_SORT] = {
+        .name = "fdriver_script_sort",
+        .text = ".section .text.start,\"ax\",@progbits\n.globl _start\n.type _start,@function\n_start:\n"
+                "mov $42,%edi\nmov $60,%eax\nsyscall\n.size _start,.-_start\n"
+                ".section .hot.b,\"aw\",@progbits\n.p2align 3\n.globl hot_b\nhot_b:\n.quad 1\n"
+                ".section .hot.a,\"aw\",@progbits\n.p2align 3\n.globl hot_a\nhot_a:\n.quad 2\n"
                 ".section .note.GNU-stack,\"\",@progbits\n",
     },
     [FOREIGN_DRIVER_TEST_DEAD] = {
@@ -2683,7 +2693,8 @@ static bool foreign_driver_test_dynamic_exported(String8 bytes, const char* name
 // symbols, #4955), ignoring names the link doesn't define; a version node's name or an unreadable file is refused
 // as GNU ld refuses them. --no-undefined (and --no-allow-shlib-undefined, --allow-shlib-undefined last undoing it)
 // checks needed libraries' references in the raw command too (#4954), while the default keeps link-foreign's
-// unchecked libraries (#4947).
+// unchecked libraries (#4947). The kernel link's other options (#4962) are taken as what the output already
+// is, except --build-id=none and a malformed max-page-size, which are refused by name.
 static void foreign_driver_test_link_options(ForeignTestTally* tally, const char* directory, ForeignDriverTestFiles* files, Arena* arena, String8 interpreter)
 {
     ForeignTestPath poison;
@@ -2836,6 +2847,127 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
             (char*)"--no-undefined",
         };
         foreign_driver_test_invoke(tally, directory, "rpath_link_accepted", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+    }
+    {
+        char* arguments[] = {
+            (char*)"-pie",
+            (char*)"-dynamic-linker",
+            interpreter.pointer,
+            files->objects[FOREIGN_DRIVER_TEST_START],
+            (char*)"-z",
+            (char*)"max-page-size=0x200000",
+            (char*)"--build-id=sha1",
+            (char*)"--fatal-warnings",
+            (char*)"--no-warn-rwx-segments",
+            (char*)"--discard-none",
+            (char*)"--orphan-handling=error",
+        };
+        foreign_driver_test_invoke(tally, directory, "kernel_options_accepted", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+    }
+    {
+        char* arguments[] = {
+            (char*)"--build-id=none",
+            files->objects[FOREIGN_DRIVER_TEST_START],
+        };
+        const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "build_id_none", arguments, BUSTER_ARRAY_LENGTH(arguments), arena);
+        foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "unsupported linker option '--build-id=none'"),
+                            "--build-id=none is refused by name", diagnostic.pointer);
+    }
+    {
+        char* arguments[] = {
+            (char*)"-zmax-page-size=banana",
+            files->objects[FOREIGN_DRIVER_TEST_START],
+        };
+        const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "max_page_size_bad", arguments, BUSTER_ARRAY_LENGTH(arguments), arena);
+        foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "unsupported linker option"),
+                            "a malformed max-page-size is refused", diagnostic.pointer);
+    }
+    // A linker script (#4963): its layout, assignments and entry are honored for a static executable alone.
+    ForeignTestPath script_path;
+    ForeignTestPath bad_script_path;
+    ForeignTestPath assert_script_path;
+    ForeignTestPath sort_script_path;
+    snprintf(script_path, sizeof(script_path), "%s/fdriver_script.lds", directory);
+    snprintf(bad_script_path, sizeof(bad_script_path), "%s/fdriver_bad_script.lds", directory);
+    snprintf(assert_script_path, sizeof(assert_script_path), "%s/fdriver_assert_script.lds", directory);
+    snprintf(sort_script_path, sizeof(sort_script_path), "%s/fdriver_sort_script.lds", directory);
+    static const char script_bytes[] = "ENTRY(_start)\nSECTIONS { . = 0x400000; .text : AT(0x400000) { _text = .; *(.text) *(.text.start) } marker = 0x1234; }\n";
+    static const char bad_script_bytes[] = "SECTIONS { .text : { *(.text) }\n";
+    static const char assert_script_bytes[] = "ENTRY(_start)\nSECTIONS { . = 0x400000; .text : AT(0x400000) { *(.text) *(.text.start) } . = ASSERT(1 == 2, \"nope\"); }\n";
+    static const char sort_script_bytes[] =
+        "ENTRY(_start)\nSECTIONS { . = 0x400000; .text : AT(0x400000) { *(.text) *(.text.start) *(SORT_BY_ALIGNMENT(.hot.*)) } }\n";
+    const bool script_ready = foreign_test_write(script_path, script_bytes, sizeof(script_bytes)) &&
+                              foreign_test_write(bad_script_path, bad_script_bytes, sizeof(bad_script_bytes)) &&
+                              foreign_test_write(assert_script_path, assert_script_bytes, sizeof(assert_script_bytes)) &&
+                              foreign_test_write(sort_script_path, sort_script_bytes, sizeof(sort_script_bytes));
+    foreign_test_expect(tally, script_ready, "write linker-script fixtures", 0);
+    if (script_ready)
+    {
+        char joined_script[BUSTER_FOREIGN_TEST_PATH_BYTES + 32];
+        char bad_joined_script[BUSTER_FOREIGN_TEST_PATH_BYTES + 32];
+        char assert_joined_script[BUSTER_FOREIGN_TEST_PATH_BYTES + 32];
+        char sort_joined_script[BUSTER_FOREIGN_TEST_PATH_BYTES + 32];
+        snprintf(joined_script, sizeof(joined_script), "--script=%s", script_path);
+        snprintf(bad_joined_script, sizeof(bad_joined_script), "--script=%s", bad_script_path);
+        snprintf(assert_joined_script, sizeof(assert_joined_script), "--script=%s", assert_script_path);
+        snprintf(sort_joined_script, sizeof(sort_joined_script), "--script=%s", sort_script_path);
+        {
+            char* arguments[] = {
+                files->objects[FOREIGN_DRIVER_TEST_START],
+                joined_script,
+            };
+            const String8 bytes = foreign_driver_test_invoke(tally, directory, "scripted_static", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+            const ForeignDriverSymbolsTable table = foreign_driver_symbols_table(bytes);
+            Elf64_Sym marker;
+            Elf64_Sym text;
+            foreign_test_expect(tally, table.valid && foreign_driver_symbols_find(&table, "marker", &marker) == 1 && marker.st_value == 0x1234 &&
+                                           foreign_driver_symbols_find(&table, "_text", &text) == 1 && text.st_value == 0x400000,
+                                "a scripted layout honors its assignments", "scripted_static");
+        }
+        {
+            char* arguments[] = {
+                files->objects[FOREIGN_DRIVER_TEST_SCRIPT_SORT],
+                sort_joined_script,
+            };
+            const String8 bytes = foreign_driver_test_invoke(tally, directory, "scripted_sort", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+            const ForeignDriverSymbolsTable table = foreign_driver_symbols_table(bytes);
+            Elf64_Sym hot_a;
+            Elf64_Sym hot_b;
+            // Equal alignments keep input order under SORT_BY_ALIGNMENT, as GNU ld leaves them: .hot.b precedes .hot.a.
+            foreign_test_expect(tally, table.valid && foreign_driver_symbols_find(&table, "hot_a", &hot_a) == 1 &&
+                                           foreign_driver_symbols_find(&table, "hot_b", &hot_b) == 1 && hot_b.st_value < hot_a.st_value,
+                                "a scripted SORT_BY_ALIGNMENT keeps input order on a tie", "scripted_sort");
+        }
+        {
+            char* arguments[] = {
+                (char*)"-pie",
+                (char*)"-dynamic-linker",
+                interpreter.pointer,
+                files->objects[FOREIGN_DRIVER_TEST_START],
+                joined_script,
+            };
+            const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "scripted_pie", arguments, BUSTER_ARRAY_LENGTH(arguments), arena);
+            foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "only for a static executable"),
+                                "a linker script is refused for a dynamic executable", diagnostic.pointer);
+        }
+        {
+            char* arguments[] = {
+                files->objects[FOREIGN_DRIVER_TEST_START],
+                bad_joined_script,
+            };
+            const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "scripted_syntax", arguments, BUSTER_ARRAY_LENGTH(arguments), arena);
+            foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "syntax error in linker script"),
+                                "a malformed linker script is refused by file and line", diagnostic.pointer);
+        }
+        {
+            char* arguments[] = {
+                files->objects[FOREIGN_DRIVER_TEST_START],
+                assert_joined_script,
+            };
+            const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "scripted_assert", arguments, BUSTER_ARRAY_LENGTH(arguments), arena);
+            foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "executable writing failed"),
+                                "a false script ASSERT fails the link", diagnostic.pointer);
+        }
     }
 }
 

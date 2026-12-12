@@ -950,6 +950,12 @@ static __attribute__((unused)) ImportResult import_sections(Link* link, const Im
                 result.type = header.sh_type;
             }
             object->section_atoms[index] = atom;
+            if (atom != 0)
+            {
+                link->atoms.type[atom] = header.sh_type;
+                link->atoms.entsize[atom] = header.sh_entsize;
+                link->atoms.flags[atom] = header.sh_flags;
+            }
         }
         if (result.error == IMPORT_ERROR_NONE && object->executable_stack_section == 0 && (header.sh_flags & SHF_EXECINSTR) != 0 &&
             import_equal(name, import_section_patterns[IMPORT_PATTERN_GNU_STACK]))

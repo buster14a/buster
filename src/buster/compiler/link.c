@@ -440,6 +440,11 @@ struct LinkAtoms
     uint32_t* fixup_count;
     // After layout: an image offset for a loaded atom, a file offset otherwise.
     uint64_t* address;
+    // The input section's ELF type and entry size (0 where the creator set none): a scripted layout's output
+    // section inherits them when its inputs agree, as GNU ld inherits them.
+    uint32_t* type;
+    uint64_t* entsize;
+    uint64_t* flags;
     uint32_t count;
     uint32_t capacity;
 };
@@ -1128,8 +1133,10 @@ static uint32_t link_add_names(Link* link, const uint8_t* const* names, const ui
 // Each table's bytes per record, over its columns, and its number of columns.
 #define BUSTER_LINK_NAME_BYTES (sizeof(const uint8_t*) + sizeof(uint32_t) + sizeof(uint64_t))
 #define BUSTER_LINK_NAME_COLUMNS 3
-#define BUSTER_LINK_ATOM_BYTES (2 * sizeof(uint8_t) + sizeof(uint32_t) + sizeof(uint64_t) + sizeof(String8) + sizeof(uint8_t*) + sizeof(FixupId) + sizeof(uint32_t) + sizeof(uint64_t))
-#define BUSTER_LINK_ATOM_COLUMNS 9
+#define BUSTER_LINK_ATOM_BYTES                                                                                                         \
+    (2 * sizeof(uint8_t) + sizeof(uint32_t) + sizeof(uint64_t) + sizeof(String8) + sizeof(uint8_t*) + sizeof(FixupId) + sizeof(uint32_t) + \
+     sizeof(uint64_t) + sizeof(uint32_t) + sizeof(uint64_t) + sizeof(uint64_t))
+#define BUSTER_LINK_ATOM_COLUMNS 12
 #define BUSTER_LINK_SYMBOL_BYTES (sizeof(NameId) + sizeof(AtomId) + 2 * sizeof(uint64_t) + 2 * sizeof(uint8_t) + 2 * sizeof(uint32_t) + sizeof(uint16_t) + sizeof(uint32_t))
 #define BUSTER_LINK_SYMBOL_COLUMNS 10
 #define BUSTER_LINK_FIXUP_BYTES (sizeof(uint32_t) + sizeof(SymbolId) + sizeof(int32_t) + sizeof(uint8_t))
@@ -1222,6 +1229,9 @@ static bool link_initialize_deferred(Link* link, Arena* arena, Arena* name_arena
         result.atoms.fixup_begin = link_push_column(arena, atoms, sizeof(*result.atoms.fixup_begin), &fits);
         result.atoms.fixup_count = link_push_column(arena, atoms, sizeof(*result.atoms.fixup_count), &fits);
         result.atoms.address = link_push_column(arena, atoms, sizeof(*result.atoms.address), &fits);
+        result.atoms.type = link_push_column(arena, atoms, sizeof(*result.atoms.type), &fits);
+        result.atoms.entsize = link_push_column(arena, atoms, sizeof(*result.atoms.entsize), &fits);
+        result.atoms.flags = link_push_column(arena, atoms, sizeof(*result.atoms.flags), &fits);
         result.symbols.name = link_push_column(arena, symbols, sizeof(*result.symbols.name), &fits);
         result.symbols.atom = link_push_column(arena, symbols, sizeof(*result.symbols.atom), &fits);
         result.symbols.value = link_push_column(arena, symbols, sizeof(*result.symbols.value), &fits);
@@ -1311,6 +1321,9 @@ static AtomId link_add_atom(Link* link, uint8_t class, uint8_t alignment_log2, u
         atoms->fixup_begin[result] = 0;
         atoms->fixup_count[result] = 0;
         atoms->address[result] = 0;
+        atoms->type[result] = 0;
+        atoms->entsize[result] = 0;
+        atoms->flags[result] = 0;
         atoms->count += 1;
     }
     return result;

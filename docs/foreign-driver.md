@@ -129,7 +129,11 @@ dropped: no export carries a version from a list here. `-rpath-link DIRS`
 (and `--rpath-link=DIRS`, repeatable) are searched first for DT_NEEDED
 names in the offline search below, as GNU ld searches them (#4958);
 without the check above they change nothing, and nothing is recorded in
-the output for them.
+the output for them. `-z max-page-size=N` sets a scripted layout's segment
+alignment and `--orphan-handling=` is recorded for its orphans;
+`--fatal-warnings`, `--no-warn-rwx-segments`, `--discard-none` and
+`--build-id=<kind>` (not `none`, which is refused) are taken as what the
+output already is (#4962).
 
 Runtime search paths use `-rpath PATH`, `--rpath PATH`, either equals form,
 or `-R PATH` / `-RPATH`. `-R` follows lld's alias for `--rpath`; an existing
