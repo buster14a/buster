@@ -10633,6 +10633,7 @@ static TapeControl* tape_cc_control_push(TapeCC* cc, uint32_t kind)
     control->undo_mark = cc->undo_count;
     control->locals_mark = (uint32_t)cc->locals;
     control->enumerated = 0;
+    control->constant = 0;
     control->serial = ++cc->control_serial;
 #if BUSTER_TAPE_DWARF
     control->place = 0;
@@ -11474,6 +11475,21 @@ static __attribute__((noinline)) void tape_cc_switch_end(TapeCC* cc, TapeControl
     const uint32_t first = control->b;
     const uint32_t count = cc->case_count - first;
     const TapeCase* const cases = cc->cases + first;
+    // A constant condition no case matches, without a default (#4744): the full pipeline says it, where the
+    // command prints it; a match or a default keeps the unit.
+    if (__builtin_expect((control->flags & BUSTER_TAPE_CONTROL_SWITCH_CONSTANT) != 0 && control->top == 0, 0))
+    {
+        bool matches = false;
+        for (uint32_t i = 0; i < count; i += 1)
+        {
+            matches |= cases[i].value == control->constant;
+        }
+        if (!matches)
+        {
+            tape_cc_bail_quiet(cc, BUSTER_C_TAPE_QUIET_NO_CASE_MATCHING_SWITCH,
+                               "a switch on a constant no case matches, without a default (no case matching constant switch condition)");
+        }
+    }
     const bool wide128 = ((control->c >> 25) & 1u) != 0;
     tape_cc_switch_check_cases(cc, cases, count, wide128);
     const int32_t slot = (int32_t)(control->c & 0xffffffu) * -1;
@@ -14961,12 +14977,35 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
 #endif
                 cc->pos += 1;
                 tape_cc_expect(cc, TAPE_LPAREN, "expected ( after switch");
+                const uint32_t cond_start = cc->pos;
                 TapeSeq seq;
                 BUSTER_TAPE_SEQ_BEGIN(cc, seq);
                 tape_cc_expr(cc, 0);
                 BUSTER_TAPE_SEQ_END(cc, seq, BUSTER_TAPE_SEQ_SOLE(cc));
+                // A const object's read in the condition (#4744): clang folds its initializer's value where
+                // the path keeps none (a local's) or reads a symbol's only as the whole value, so the unit
+                // leaves for clang's no-case check wherever the command prints it. An enumerator's binding
+                // is an immediate, which the end check below reads exactly.
+                for (uint32_t at = cond_start; at < cc->pos; at += 1)
+                {
+                    if (cc->kinds[at] != TAPE_IDENT)
+                    {
+                        continue;
+                    }
+                    const TapeValue binding = cc->bindings[cc->data[at]];
+                    if ((binding.kind == TAPE_VALUE_LOCAL && (binding.sym & BUSTER_TAPE_LOCAL_CONST_FOLDED) != 0) ||
+                        (binding.kind == TAPE_VALUE_GLOBAL && (binding.type & BUSTER_TAPE_TYPE_BASE_QUALIFIERS) == BUSTER_TAPE_TYPE_CONST) ||
+                        binding.kind == TAPE_VALUE_BUILTIN)
+                    {
+                        tape_cc_bail_quiet(cc, BUSTER_C_TAPE_QUIET_NO_CASE_MATCHING_SWITCH,
+                                           "a switch on a const object clang folds (or a builtin it folds), whose value the path doesn't keep (no case matching constant switch condition)");
+                        break;
+                    }
+                }
                 TapeValue* const v = cc->vtop;
                 const uint32_t cls = tape_cc_decay(cc, v);
+                bool sw_constant = false;
+                int64_t sw_value = 0;
                 // A value known to be 0 or 1 (a _Bool, a comparison's, a logical operator's): clang's
                 // -Wswitch-bool (#3820).
                 if (__builtin_expect((cc->last & BUSTER_TAPE_LAST_TRUTH) != 0 || cls == TAPE_CLASS_BOOL, 0))
@@ -14992,6 +15031,13 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
                     // The value waits in a slot of the frame for the dispatch after the body (16 bytes, aligned
                     // to 16, for a 128-bit one's).
                     const uint32_t promoted = tape_class_promote(cls);
+                    if (v->kind == TAPE_VALUE_IMM)
+                    {
+                        // Its value, promoted as the case labels are (#4744): the end check reads it.
+                        sw_constant = true;
+                        sw_value = tape_imm_normalize(promoted, v->imm);
+                        sw_value = tape_class_in(promoted, BUSTER_TAPE_CLASSES_WIDE) ? sw_value : (int64_t)(int32_t)sw_value;
+                    }
                     if (v->kind == TAPE_VALUE_FLAGS)
                     {
                         tape_cc_flags_to_reg(cc, v);
@@ -15019,6 +15065,11 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
                 control->b = cc->case_count;
                 // The body is reached at its cases alone (#3820).
                 control->flags = (uint8_t)cc->unreachable;
+                if (sw_constant)
+                {
+                    control->constant = sw_value;
+                    control->flags |= BUSTER_TAPE_CONTROL_SWITCH_CONSTANT;
+                }
                 cc->unreachable = 1;
                 tape_cc_substatement(cc);
                 break;
