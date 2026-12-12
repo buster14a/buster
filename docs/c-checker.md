@@ -1204,6 +1204,19 @@ enclosing block's scope (#4644): the parser and the checker open no scope at
 the clauses then, so a repeated loop variable is a redefinition and the
 variable outlives the loop. The tape path leaves such a unit to the full
 pipeline.
+Four declaration warnings clang gives by default are the reader's events
+(#4744): a `_Static_assert` with no message before C23 (`-Wc23-extensions`
+at its `)`, with clang's fix-it; a member's too), a declaration right after
+a case, default or goto label and a label at a compound's end, both
+`-Wc23-extensions` before C23 (the declaration's at its first specifier,
+completing at its `;` so its own diagnostics come first), a const or
+volatile on a function type (`-Wignored-qualifiers` at each distinct
+qualifier, spelling the type through its typedef), and `packed` off a
+record, an enum or a member (`-Wignored-attributes` at the attribute, in
+the attribute subjects' check: an object, a typedef, a parameter, a local
+and a function among them). The tape path leaves each such unit to the
+full pipeline where the command can print its family (a command that
+turns the family off keeps the path, as the full pipeline is silent then).
 Known direct calls with a wrong count have a separate arity warning.
 Source-ordered diagnostic pragmas control them, including promotion to errors,
 and quiet mode suppresses warnings. Calls in source-only `sizeof`/`typeof`
@@ -6366,7 +6379,10 @@ reading without some of its warnings, the second's are given, without the
 unit-end ones: its warning events the first reading lacks (by kind and token),
 and, where a reader's error ended the first reading's walk
 (`CheckInput.walk_end`), every report and warning of the second from there on
-(`check_driver_reports_from`). Nothing is given where an error lies outside every
+(`check_driver_reports_from`). The unread literals' suffix
+(`check_driver_unread_literals`) is published once, by that scan: the second
+reading's literal and unevaluated-string reports there are dropped, and its
+other reports and warnings from the walk's end on are given (#4740). Nothing is given where an error lies outside every
 body. Only a rejected unit reads twice.
 
 The driver publishes its reports after `check_program`, so that a control
@@ -6383,7 +6399,10 @@ with errors mid-body among warnings before and after them.
 A unit whose parse error the driver reads through a repaired view
 (`check_repair_make`: its original tokens through the last complete statement,
 then synthetic closers) gets the common warnings of the view's complete
-original statements too (#2406, #2431): `check_program` runs on the view
+original statements too (#2406, #2431), and a complete `_Generic`'s no-match
+error where its `)` is before the cut (`check_repair_input_report`, #4740):
+clang gives it before the expected `}` of the body the error left open.
+`check_program` runs on the view
 where it has no other error (without its initializers' and asms' runs, which
 the repair leaves out), and `check_driver_rejected_common`'s readings where it
 has. `CheckCommonView`, which the driver sets around those passes, selects

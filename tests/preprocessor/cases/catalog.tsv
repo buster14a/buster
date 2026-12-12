@@ -122,7 +122,7 @@ buster-fixtures v1 preprocessor-cases
 # Redefinitions are compared by spelling (1 and 01, [ and <:, parameter names) and whitespace, after splices: GCC
 # and clang warn about A, B and C only.
 0063	c17	warnings=3	-	redefinitions with other spellings
-0064	c17	-	-	true in C17
+0064	c17	warnings=1	-	true in C17
 0065	c23	-	-	true in C23
 0066	c23	-	-	__VA_OPT__ of an argument that expands to nothing
 # Probes of clang (docs/c-preprocessor.md).
@@ -290,7 +290,7 @@ buster-fixtures v1 preprocessor-cases
 0184	gnu89	-	-fno-digraphs	-fno-digraphs in gnu89
 0185	c17	-	-fno-short-wchar -fshort-wchar	short wchar in #if
 0186	c17	-	-fshort-wchar -fno-short-wchar	default wchar after short wchar in #if
-0187	c99	-	-	true in C99
+0187	c99	warnings=1	-	true in C99
 # Where clang and GCC differ, clang's answer: a #line continued on the next line counts from the line of its # (GCC
 # gives 100), and __BASE_FILE__ in a forced include is <built-in> (GCC gives the main file).
 0188	c17	-	-	#line continued on the next line
@@ -434,7 +434,7 @@ buster-fixtures v1 preprocessor-cases
 0299	c23	warnings=5	-	extra tokens after directives
 0300	c23	fails	-	#elifdef without a name
 0301	c17	-	-	#ifdef defined
-0302	c17	-	-	defined from macros in #if
+0302	c17	warnings=3	-	defined from macros in #if
 0303	c17	fails	-	defined from an argument that expands
 0304	c23	-	-	an inactive __VA_OPT__'s spacing
 0305	c23	-	-	an empty __VA_OPT__ expands nothing
@@ -491,13 +491,13 @@ buster-fixtures v1 preprocessor-cases
 0338	c23	-	-	__VA_OPT__'s content pasted left to right
 # A prefix the mode doesn't have before an empty character constant is an identifier before C23 (`u8` and `''`), so
 # pasting them forms two tokens there, and one in C23.
-0339	c17	fails	-	a prefix pasted onto an empty character constant before C23
-0340	c23	-	-	a prefix pasted onto an empty character constant in C23
+0339	c17	fails,warnings=1	-	a prefix pasted onto an empty character constant before C23
+0340	c23	warnings=1	-	a prefix pasted onto an empty character constant in C23
 # An unknown token that such a prefix starts (an empty character constant, or an unterminated literal) is the prefix
 # and an unknown token from the quote too, as clang lexes it (pp_splits_unknown), alone in a file or after a literal
 # the mode splits.
-0341	c99	-	-	unknown tokens that a prefix C99 doesn't have starts
-0342	c17	-	-	unknown tokens that u8 starts before C23
+0341	c99	warnings=1	-	unknown tokens that a prefix C99 doesn't have starts
+0342	c17	warnings=1	-	unknown tokens that u8 starts before C23
 # -E's space between a pp-number and a + or - after it (pp_separation_table): without it, an exponent's sign joins
 # the number (1e+1 is one pp-number), where the two tokens came from different places.
 0343	c17	-	-	a pp-number before a + or - that an exponent would take
@@ -656,3 +656,20 @@ buster-fixtures v1 preprocessor-cases
 0436	c17	warnings=6	-pedantic-errors -Wno-error=pedantic	#if comma operator errors can be demoted
 0437	c17	-	-pedantic-errors -w	#if comma operator diagnostics stay suppressed by -w
 0438	c17	-	-	GNU comma paste with a non-empty argument takes the argument's white space (#4352)
+0439	c17	warnings=1	-	expansion to defined with a bare operand
+0440	c17	warnings=1	-	expansion to defined through another macro
+0441	c17	-	-	defined in a function-like macro's own body is no expansion to defined
+0442	c17	warnings=1	-	true from a macro in C17
+0443	c17	-	-	true in a dead #if operand is no undef-true warning
+0444	c23	warnings=4	-	empty character constants in unused macro bodies
+0445	c17	warnings=1	-	__VA_OPT__ as a macro name
+0446	c17	warnings=1	-	__VA_OPT__ undefined
+0447	c17	-	-Wno-expansion-to-defined	expansion to defined can be disabled
+0448	c17	fails,errors=1	-Werror	undef-true becomes an error under -Werror
+0449	c17	warnings=2	-	#if a macro expanding to defined warns, written defined does not (#4744)
+0450	c17	warnings=1	-	#if undefined true warns live before C23, dead operands and false silent (#4744)
+0451	c17	warnings=1	-	an empty character constant in an unused macro body warns, in a skipped group silent (#4744)
+0452	c17	warnings=4	-	#define, #undef and #ifdef of __VA_OPT__ warn (#4744)
+0453	c17	-	-Wno-expansion-to-defined -Wno-undef-true	#if expansion-to-defined and undef-true can be disabled (#4744)
+0454	c23	-	-	#if true is 1 in C23, with no diagnostic (#4744)
+0455	c17	-	-w	__VA_OPT__ naming and empty character constant stay suppressed by -w (#4744)

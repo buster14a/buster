@@ -86,7 +86,7 @@ _Static_assert(BUSTER_TAPE_PIPE_WAYS == BUSTER_C_TAPE_PIPE_COUNTS, "the request'
 // alone, 11.25 with 20 us of mwaitx before it and 11.41 with a millisecond (8.94, 8.97 and 9.07 on two cores), and
 // the two threads were on CPUs for 17.1, 17.7 and 20.4 ms: a thread asleep leaves its sibling the whole core.
 #define BUSTER_TAPE_PIPE_SPINS 128u
-#define BUSTER_TAPE_PIPE_STACK_BYTES (UINT64_C(8) << 20)
+#define BUSTER_TAPE_PIPE_STACK_BYTES (UINT64_C(32) << 20)
 
 // A published window: its arrays (the tape's, as the front left them: a buffer of the ring, a block of the front's
 // heap where a window outgrew its buffer, or for the first window, the generator's own, the tape's first arrays) and

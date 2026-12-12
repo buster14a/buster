@@ -84,8 +84,10 @@ static unsigned __int128 check_quad_widen(long double value, bool quiet)
         uint16_t sign_exponent = 0;
         memcpy(&significand, &value, sizeof(significand));
         memcpy(&sign_exponent, (const uint8_t*)&value + sizeof(significand), sizeof(sign_exponent));
-        result = BUSTER_CHECK_QUAD_EXPONENT | ((unsigned __int128)(significand & UINT64_C(0x7fffffffffffffff)) << 49) | (quiet ? BUSTER_CHECK_QUAD_QUIET : 0);
-        result |= (sign_exponent & 0x8000u) != 0 ? BUSTER_CHECK_QUAD_SIGN : 0;
+        // (The quiet and sign bits shifted into place, without a conditional's 128-bit constant arm, which the tape path
+        // leaves to the full pipeline: #4252's bootstrap.)
+        result = BUSTER_CHECK_QUAD_EXPONENT | ((unsigned __int128)(significand & UINT64_C(0x7fffffffffffffff)) << 49) | ((unsigned __int128)quiet << 111);
+        result |= (unsigned __int128)((sign_exponent >> 15) & 1u) << 127;
     }
     else
     {

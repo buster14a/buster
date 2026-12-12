@@ -288,7 +288,10 @@ static bool dataflow_benchmark_run(Dataflow* flow, uint64_t repeats, DataflowBen
     dataflow_benchmark_stop_counters(counters, sample);
     if (valid)
     {
-        sample->nanoseconds = (double)(end.tv_sec - begin.tv_sec) * 1e9 + (double)(end.tv_nsec - begin.tv_nsec);
+        // (Two statements: a product's sum in one is fused where the target has FMA, which the tape path leaves to the full
+        // pipeline, #4451; #4252's bootstrap. The timer's rounding doesn't matter here.)
+        const double whole_nanoseconds = (double)(end.tv_sec - begin.tv_sec) * 1e9;
+        sample->nanoseconds = whole_nanoseconds + (double)(end.tv_nsec - begin.tv_nsec);
     }
     return valid;
 }

@@ -47,11 +47,12 @@ struct CheckRequestScan
     // c_predefines.c), and so do -fvisibility= and -fvisibility-ms-compat, whose default visibility the code has (#3576).
     const char* function_sections;
     const char* data_sections;
-    // The last -fshort-enums, unless -fno-short-enums follows it.
+    // The last -fshort-enums, unless -fno-short-enums follows it. Recorded as the family's resolution goes on to
+    // pp_parse_options, which decides it for the code (#4251); only `invalid_pack` refuses.
     const char* short_enums;
     // Clang's packing: the last -fpack-struct=N decides when there is one (`pack_value`), packing when N isn't 0
-    // (`packed_value`, that option) and invalid when N isn't a number (`invalid_pack`); without one, the last bare
-    // -f[no-]pack-struct does (`packed_bare`, -fpack-struct's).
+    // (`packed_value`, that option) and invalid when N isn't a power of two (`invalid_pack`); without one, the last
+    // bare -f[no-]pack-struct does (`packed_bare`, -fpack-struct's). pp_parse_options resolves the same way.
     const char* packed_bare;
     const char* packed_value;
     const char* invalid_pack;
@@ -83,7 +84,7 @@ typedef enum CheckRequestError
     CHECK_REQUEST_SANITIZER,
     CHECK_REQUEST_COVERAGE,
     CHECK_REQUEST_OPENMP,
-    // An ABI layout the checker doesn't implement (-fshort-enums, -fpack-struct).
+    // An ABI layout neither pipeline implements: an invalid -fpack-struct= value (#4251).
     CHECK_REQUEST_LAYOUT,
     // A language or target the checker doesn't take (check_input_target_supported).
     CHECK_REQUEST_TARGET,
@@ -257,8 +258,10 @@ static bool check_request_scan_match(CheckRequestScan* scan, const char* argumen
     {
         uint64_t value = 0;
         const bool valid = check_request_pack_value(argument + sizeof("-fpack-struct=") - 1, &value);
+        // Not a number, or not a power of two (clang caps a field's alignment at any N; both pipelines lay records
+        // out by log2 alignments, #4251): refused by name where the request resolves its options.
         scan->pack_value = true;
-        scan->invalid_pack = valid ? NULL : argument;
+        scan->invalid_pack = valid && (value == 0 || (value & (value - 1)) == 0) ? NULL : argument;
         scan->packed_value = value == 0 && valid ? NULL : argument;
     }
     else if (match.exact == C_OPTION_FCF_PROTECTION || match.joined == C_OPTION_FCF_PROTECTION_EQ)
@@ -296,17 +299,19 @@ static bool check_request_scan_match(CheckRequestScan* scan, const char* argumen
 // reports before a usage error; then, with `options` (null before they are parsed), its instrumentation when it emits
 // code, its layout and its language and target too, the first that applies in that order. -fPIC and -fpic are taken
 // wherever code is emitted (#2101, CheckProgramOptions.pic).
-static CheckRequestRefusal check_request_refusal(const CheckRequestScan* scan, const PPOptions* options, CheckRequestCode code)
+static CheckRequestRefusal check_request_refusal_sections(const CheckRequestScan* scan, const PPOptions* options, CheckRequestCode code, bool refuse_sections)
 {
     CheckRequestRefusal result = { .error = CHECK_REQUEST_ACCEPTED };
     const bool emits = code != CHECK_REQUEST_CODE_NONE;
-    const char* object = !emits ? NULL : scan->function_sections != NULL ? scan->function_sections : scan->data_sections;
+    const char* object = !emits || !refuse_sections ? NULL : scan->function_sections != NULL ? scan->function_sections : scan->data_sections;
     const char* codegen = scan->codegen != NULL ? scan->codegen : object;
     const bool sanitized = options != NULL && emits && options->predefines.sanitizers != 0;
     const bool covered = options != NULL && emits && options->predefines.sanitize_coverage;
     const bool parallel = options != NULL && emits && options->predefines.openmp_enabled;
-    const char* packed = scan->pack_value ? scan->packed_value : scan->packed_bare;
-    const char* layout = scan->invalid_pack != NULL ? scan->invalid_pack : scan->short_enums != NULL ? scan->short_enums : packed;
+    // The layout options the code has (#4251: -fshort-enums, -fpack-struct and -fshort-wchar go on to
+    // pp_parse_options and both pipelines lay out by them) refuse only what neither lays out: an invalid
+    // -fpack-struct= value (not a number, or not a power of two).
+    const char* layout = scan->invalid_pack;
     if (codegen != NULL)
     {
         result = (CheckRequestRefusal){ .error = CHECK_REQUEST_CODEGEN, .option = codegen };
@@ -335,6 +340,21 @@ static CheckRequestRefusal check_request_refusal(const CheckRequestScan* scan, c
         result = (CheckRequestRefusal){ .error = CHECK_REQUEST_TARGET };
     }
     return result;
+}
+
+// What the request asks for that the driver doesn't implement (check_request_refusal_sections with the object
+// options refused, as every client but the tape path's driver takes it).
+static CheckRequestRefusal check_request_refusal(const CheckRequestScan* scan, const PPOptions* options, CheckRequestCode code)
+{
+    return check_request_refusal_sections(scan, options, code, true);
+}
+
+// The same without the object options' refusal (#4251): -ffunction-sections/-fdata-sections do not refuse here,
+// so the driver can tell a request nothing else refuses -- the tape path's alone to take, where it compiles the
+// unit with them, and the refusal above where it leaves the unit or the command is not its single-file -c.
+static CheckRequestRefusal check_request_refusal_without_sections(const CheckRequestScan* scan, const PPOptions* options, CheckRequestCode code)
+{
+    return check_request_refusal_sections(scan, options, code, false);
 }
 
 // The option `refusal` names: the command line's, the instrumentation's spelling, or null for an accepted request and
@@ -367,7 +387,7 @@ static void check_request_describe(FILE* stream, const CheckRequestRefusal* refu
             fprintf(stream, "unsupported option '%s' (the checker does not implement its ABI layout)", named);
             break;
         case CHECK_REQUEST_TARGET:
-            fprintf(stream, "checker requires C, 32-bit wchar_t, x87 long double and source-precision floating evaluation");
+            fprintf(stream, "checker requires C, x87 long double and source-precision floating evaluation");
             break;
         case CHECK_REQUEST_ACCEPTED:
             break;
@@ -558,6 +578,10 @@ static CheckRequestReceipt check_request_receipt(const Preprocessor* pp, const c
     // A default visibility other than default (#3576), which changes the code but no macro, mixed in the same way.
     const uint8_t visibility = predefines_default_visibility(predefines);
     digest = visibility != BUSTER_PREDEFINES_VISIBILITY_DEFAULT ? check_request_mix_word(digest, 42, visibility) : digest;
+    // The ABI layout options (#4251), which change the code but no macro, mixed in the same way.
+    digest = predefines->short_enums ? check_request_mix_word(digest, 43, 1) : digest;
+    const uint32_t pack_struct = predefines_pack_struct(predefines);
+    digest = pack_struct != 0 ? check_request_mix_word(digest, 44, pack_struct) : digest;
     digest = check_request_mix_word(digest, 4, (uint64_t)language.standard << 32 | (uint64_t)language.gnu << 16 | (uint64_t)language.gnu_keywords << 8 | language.digraphs);
     const uint64_t lexical = (uint64_t)options->freestanding | (uint64_t)options->no_builtin << 1 | (uint64_t)options->undefine << 2 | (uint64_t)options->trigraphs << 3 |
                              (uint64_t)options->assembly << 4 | (uint64_t)options->clang_features << 5 | (uint64_t)options->no_standard_includes << 6 |

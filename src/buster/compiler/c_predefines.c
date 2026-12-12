@@ -1025,6 +1025,16 @@ struct PredefinesOptions
     uint8_t fp_eval_method;
     bool char_unsigned;
     bool short_wchar;
+    // -fshort-enums: an enum's underlying type is the smallest integer type over its enumerators (#4251), which
+    // changes no macro. The last of -f[no-]short-enums decides.
+    bool short_enums;
+    // -fpack-struct (#4251): a byte cap on every record's field alignment (1 for the bare option), which changes
+    // no macro. Clang's driver takes the last -fpack-struct=N where there is one, whatever bare spellings surround
+    // it, else the last bare -f[no-]pack-struct's (predefines_pack_struct). An invalid or oversized N is the
+    // request scan's refusal (c_check_request.c), which reads the same literal.
+    uint32_t pack_struct_value;
+    bool pack_struct_valued;
+    bool pack_struct_bare;
     uint8_t pic;
     uint8_t stack_protector;
     uint8_t dwarf2_cfi_asm;
@@ -1689,6 +1699,42 @@ static bool predefines_neutral_value(const PredefinesOptions* options, const Pre
     return result;
 }
 
+// -fpack-struct=N's N, as clang reads it (a C integer literal's prefixes, 32 bits): whether it is one, its value in
+// *value. The request scan reads the same literal for its refusal (c_check_request.c's copy).
+static bool predefines_pack_literal(const char* digits, uint64_t* value)
+{
+    uint32_t base = 10;
+    if (digits[0] == '0' && (digits[1] == 'x' || digits[1] == 'X' || digits[1] == 'b' || digits[1] == 'B'))
+    {
+        base = digits[1] == 'x' || digits[1] == 'X' ? 16 : 2;
+        digits += 2;
+    }
+    else if (digits[0] == '0')
+    {
+        base = 8;
+    }
+    bool valid = *digits != 0;
+    uint64_t result = 0;
+    for (const char* digit = digits; *digit != 0; digit += 1)
+    {
+        const uint32_t number = *digit >= '0' && *digit <= '9' ? (uint32_t)(*digit - '0') :
+                                *digit >= 'a' && *digit <= 'f' ? (uint32_t)(*digit - 'a' + 10) :
+                                *digit >= 'A' && *digit <= 'F' ? (uint32_t)(*digit - 'A' + 10) : UINT32_MAX;
+        valid &= number < base && result <= (UINT32_MAX - (uint64_t)number) / base;
+        result = valid ? result * base + number : 0;
+    }
+    *value = result;
+    return valid;
+}
+
+// The -fpack-struct packing the code has (#4251): the last -fpack-struct=N's value where there is one, else 1 for a
+// bare -fpack-struct the last of its pair asks for, else 0 (no cap), as clang's driver reads them. A record's field
+// alignment is capped at it, #pragma pack's initial value standing at it (pop and reset return to it): 0 caps nothing.
+static __attribute__((unused)) uint32_t predefines_pack_struct(const PredefinesOptions* options)
+{
+    return options->pack_struct_valued ? options->pack_struct_value : options->pack_struct_bare ? 1u : 0u;
+}
+
 // The -m options that change no macro, as clang checks them after every option: each value option's last value, and the
 // hardening flags against each other as X86.cpp's getX86TargetFeatures weighs them: one of Spectre's (retpolines, then
 // load hardening; the external thunk only without either's flags), and one of LVI's (its load hardening, then its CFI),
@@ -1935,6 +1981,20 @@ static __attribute__((unused)) PredefinesParse predefines_option_match(Predefine
     else if (match.exact == C_OPTION_FSHORT_WCHAR || match.exact == C_OPTION_FNO_SHORT_WCHAR)
     {
         options->short_wchar = argument[2] == 's';
+    }
+    else if (match.exact == C_OPTION_FSHORT_ENUMS || match.exact == C_OPTION_FNO_SHORT_ENUMS)
+    {
+        options->short_enums = argument[2] == 's';
+    }
+    else if (match.exact == C_OPTION_FPACK_STRUCT || match.exact == C_OPTION_FNO_PACK_STRUCT)
+    {
+        options->pack_struct_bare = match.exact == C_OPTION_FPACK_STRUCT;
+    }
+    else if (match.joined == C_OPTION_FPACK_STRUCT_EQ)
+    {
+        uint64_t value = 0;
+        options->pack_struct_valued = true;
+        options->pack_struct_value = predefines_pack_literal(argument + sizeof("-fpack-struct=") - 1, &value) ? (uint32_t)value : 0u;
     }
     else if (match.exact == C_OPTION_FPIC_BIG || match.exact == C_OPTION_FPIC_SMALL || match.exact == C_OPTION_FPIE_BIG || match.exact == C_OPTION_FPIE_SMALL)
     {

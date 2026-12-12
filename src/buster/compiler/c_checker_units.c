@@ -66,8 +66,9 @@ struct CheckUnitsKept
 };
 
 // A unit of the command: its source file, and its size, and what compiling it gave: its exit status, its diagnostics'
-// text in the order it wrote them (from open_memstream, or null), whether publication reached a fatal, whether it was
-// compiled, whether by the tape path (#3817, check_units_tape), and its kept link. `object` is the object -c writes.
+// text in the order it wrote them (from open_memstream, or null), whether it ended on a fatal diagnostic, whether it
+// was compiled, whether by the tape path (#3817, check_units_tape), and its kept link. `object` is the object -c
+// writes.
 struct CheckUnitsUnit
 {
     const char* path;
@@ -2515,16 +2516,19 @@ static bool check_units_tape(CheckUnitsRun* run, CheckUnitsLane* lane, CheckUnit
         bool reportable = false;
         request.out_bail_reportable = &reportable;
         int status = command->tape_debug ? c_tape_try_compile_g(&request) : command->tape_wall ? c_tape_try_compile_w(&request) : c_tape_try_compile(&request);
-        if (status == 1 && reportable && !command->tape_debug &&
+        if (status == 1 && reportable &&
             (command->tape_wall ? check_driver_tape_wall_reports(&command->options) : check_driver_tape_reports(&command->options)))
         {
             request.out_bail_reportable = NULL;
-            // (The -Wall variant that reports, c_tape_wr.c (#4647), keeps no lane's cache: its tables go back.)
-            request.lane_cache = command->tape_wall ? NULL : lane->tape_cache;
+            // (The -Wall variant that reports, c_tape_wr.c (#4647), and the reporting variant with debug
+            // information, c_tape_rg.c (#4613), keep no lane's cache: their tables go back.)
+            request.lane_cache = (command->tape_wall || command->tape_debug) ? NULL : lane->tape_cache;
             request.release = request.lane_cache == NULL;
             request.say = check_units_tape_say;
             request.say_context = unit;
-            status = command->tape_wall ? c_tape_try_compile_wr(&request) : c_tape_try_compile_r(&request);
+            // (With -g, c_tape_rg.c (#4613); a -Wall command with -g keeps no tape units (tape_command).)
+            status = command->tape_debug ? c_tape_try_compile_rg(&request) :
+                     command->tape_wall ? c_tape_try_compile_wr(&request) : c_tape_try_compile_r(&request);
             if (status != 0 && unit->diagnostics != NULL)
             {
                 free(unit->diagnostics);
@@ -3220,22 +3224,22 @@ static int check_driver_units_once(const CheckDriverCommand* command, char** inp
             lane_restore(caller);
             lanes->active = active;
             check_clock_mark(stage_clock, CHECK_STAGE_LANES);
-            // All jobs have finished: publish input order's prefix through its first fatal, including that unit's notes
-            // and summary. A later job's fatal cannot cancel an earlier job. Release every buffer even past the cutoff.
+            // All jobs have finished: publish every unit's diagnostics in input order, each unit's exactly as it
+            // alone prints them, fatal unit's notes and summary included. A fatal ends its own unit only, as in
+            // clang's per-file invocation: it neither cancels an earlier unit nor suppresses a later one (#4744).
+            // Release every buffer.
             result = 0;
-            bool stopped = false;
             for (uint32_t u = 0; u < count; u += 1)
             {
                 // (Not again where the command runs a second time, after the tape path's objects' link failed.)
-                if (!stopped && units[u].diagnostic_bytes != 0 && !command->units_quiet)
+                if (units[u].diagnostic_bytes != 0 && !command->units_quiet)
                 {
                     result = fwrite(units[u].diagnostics, 1, units[u].diagnostic_bytes, stderr) == units[u].diagnostic_bytes ? result : 1;
                 }
-                if (!stopped && units[u].unbuffered && !command->units_quiet)
+                if (units[u].unbuffered && !command->units_quiet)
                 {
                     fprintf(stderr, "fatal error: %s: can't buffer its diagnostics\n", units[u].path);
                 }
-                stopped |= units[u].fatal || units[u].unbuffered;
                 free(units[u].diagnostics);
                 units[u].diagnostics = NULL;
                 result = units[u].status != 0 ? 1 : result;

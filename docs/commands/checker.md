@@ -1338,11 +1338,17 @@ semantic/bounds coverage and need not reproduce the large-reader threshold.
 
 The C driver refuses an effective `-ffunction-sections` or
 `-fdata-sections` when writing an object (`-c`, including `check -c`)
-or linking an executable. The diagnostic names the option:
+or linking an executable, except on the tape path's single-file `-c`
+(#4251), which writes each function's and each named object's own
+section (docs/commands/tape.md, `-ffunction-sections`). The diagnostic names the option:
 `error: unsupported code generation option '…'`. This is an explicit
-unsupported boundary, not implementation of these features. The refusal
+unsupported boundary outside that path, not implementation in the full
+pipeline. The refusal
 precedes input processing and output creation, including multi-file commands,
-and preserves an existing destination in both Tier 0 and Tier 1.
+and preserves an existing destination in both Tier 0 and Tier 1; on the
+tape path's `-c` it is said where the path leaves the unit (under `-g`,
+a thread-local object under `-fdata-sections`, a weakref, a wide
+relocation), and no object is written.
 
 `-fvisibility=hidden|protected|internal` and `-fvisibility-ms-compat` are
 implemented (#3576). As clang's do, they give the unit's definitions of

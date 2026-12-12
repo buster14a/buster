@@ -758,7 +758,7 @@ static inline __attribute__((always_inline)) bool check_literal_character_unit(c
     return check_literal_character_unit_by(bytes, end, position, value, c23, false);
 }
 
-static CheckLiteral check_literal_character_by(const uint8_t* bytes, uint32_t length, bool c23, bool char_unsigned, bool extended)
+static CheckLiteral check_literal_character_by(const uint8_t* bytes, uint32_t length, bool c23, bool char_unsigned, bool extended, bool short_wchar)
 {
     CheckLiteral result = { 0 };
     uint32_t start = 0;
@@ -770,8 +770,9 @@ static CheckLiteral check_literal_character_by(const uint8_t* bytes, uint32_t le
     {
         ordinary = false;
         start = 1;
-        type = bytes[0] == 'u' ? BUSTER_TYPE_USHORT : bytes[0] == 'U' ? BUSTER_TYPE_UINT : BUSTER_TYPE_INT;
-        maximum = bytes[0] == 'u' ? UINT16_MAX : UINT32_MAX;
+        // A wide literal's type is its wchar_t under -fshort-wchar, an unsigned short (#4251).
+        type = bytes[0] == 'u' ? BUSTER_TYPE_USHORT : bytes[0] == 'U' ? BUSTER_TYPE_UINT : (bytes[0] == 'L' && short_wchar) ? BUSTER_TYPE_USHORT : BUSTER_TYPE_INT;
+        maximum = bytes[0] == 'u' || (bytes[0] == 'L' && short_wchar) ? UINT16_MAX : UINT32_MAX;
         if (bytes[0] == 'u' && length > 1 && bytes[1] == '8')
         {
             start = 2;
@@ -813,9 +814,9 @@ static CheckLiteral check_literal_character_by(const uint8_t* bytes, uint32_t le
     return result;
 }
 
-static CheckLiteral check_literal_character(const uint8_t* bytes, uint32_t length, bool c23, bool char_unsigned)
+static CheckLiteral check_literal_character(const uint8_t* bytes, uint32_t length, bool c23, bool char_unsigned, bool short_wchar)
 {
-    return check_literal_character_by(bytes, length, c23, char_unsigned, false);
+    return check_literal_character_by(bytes, length, c23, char_unsigned, false, short_wchar);
 }
 
 // A short masked load whose nominal width straddles a page can be expensive
@@ -958,12 +959,13 @@ static __attribute__((unused)) void check_literal_unevaluated_parts(CheckStringP
 }
 
 // Always inlined (#880), as profile-guided builds do; hot caller: check_literal_string_part, once per unit of a string.
-static inline __attribute__((always_inline)) bool check_literal_string_unit(uint32_t value, bool numeric, CheckStringEncoding encoding, uint8_t* output, uint64_t* length)
+static inline __attribute__((always_inline)) bool check_literal_string_unit(uint32_t value, bool numeric, CheckStringEncoding encoding, bool short_wchar, uint8_t* output, uint64_t* length)
 {
-    const uint32_t width = encoding == CHECK_STRING_UTF16 ? 2 : encoding == CHECK_STRING_UTF32 || encoding == CHECK_STRING_WIDE ? 4 : 1;
+    const uint32_t width = encoding == CHECK_STRING_UTF16 || (encoding == CHECK_STRING_WIDE && short_wchar) ? 2 : encoding == CHECK_STRING_UTF32 || encoding == CHECK_STRING_WIDE ? 4 : 1;
     uint32_t units[4] = { value, 0, 0, 0 };
     uint32_t count = 1;
-    bool valid = true;
+    // A wide16 code point or escape past 16 bits is invalid, where a UTF-16 one's is a surrogate pair (#4251).
+    bool valid = encoding != CHECK_STRING_WIDE || !short_wchar || value <= 0xffffu;
     if (numeric)
     {
         valid = value <= (width == 1 ? UINT8_MAX : width == 2 ? UINT16_MAX : UINT32_MAX);
@@ -977,7 +979,7 @@ static inline __attribute__((always_inline)) bool check_literal_string_unit(uint
             units[i] = 0x80 | ((value >> (6 * (count - i - 1))) & 63);
         }
     }
-    else if (width == 2 && value >= 0x10000)
+    else if (width == 2 && value >= 0x10000 && encoding == CHECK_STRING_UTF16)
     {
         count = 2;
         units[0] = 0xD800 | ((value - 0x10000) >> 10);
@@ -1005,7 +1007,7 @@ static inline __attribute__((always_inline)) bool check_literal_string_unit(uint
 // Decode a character or escape at *position and append its code units when output is present.
 // The extended decoder and wide encodings use this operation for individual characters.
 // The ordinary quoted-string block reader also uses it for the first unit it leaves behind.
-static inline __attribute__((always_inline)) bool check_literal_string_step(const CheckStringPart* part, const CheckStringSpan* span, CheckStringEncoding encoding, bool c23, uint32_t* position, uint8_t* output, uint64_t* length,
+static inline __attribute__((always_inline)) bool check_literal_string_step(const CheckStringPart* part, const CheckStringSpan* span, CheckStringEncoding encoding, bool c23, bool short_wchar, uint32_t* position, uint8_t* output, uint64_t* length,
                                                                           bool extended)
 {
     const uint32_t begin = *position;
@@ -1026,7 +1028,7 @@ static inline __attribute__((always_inline)) bool check_literal_string_step(cons
     }
     if (valid)
     {
-        valid = check_literal_string_unit(value, numeric, encoding, output, length);
+        valid = check_literal_string_unit(value, numeric, encoding, short_wchar, output, length);
     }
     return valid;
 }
@@ -1275,7 +1277,7 @@ static void check_raw_store_wide(__m512i block, uint64_t heads, uint64_t astral,
 
 // Checked lengths count UTF-16 code units or 32-bit code points. A surrogate pair
 // and a target code unit both commit atomically, including on length overflow.
-static bool check_raw_wide_prefix(__m512i block, uint32_t take, uint64_t high, bool utf16, uint8_t* output, uint64_t* length)
+static bool check_raw_wide_prefix(__m512i block, uint32_t take, uint64_t high, bool utf16, bool wide16, uint8_t* output, uint64_t* length)
 {
     const uint64_t active = _bzhi_u64(UINT64_MAX, take);
     const uint64_t non_ascii = high & active;
@@ -1285,12 +1287,14 @@ static bool check_raw_wide_prefix(__m512i block, uint32_t take, uint64_t high, b
     if (non_ascii != 0)
     {
         heads &= ~(non_ascii & _mm512_cmplt_epu8_mask(block, _mm512_set1_epi8((char)0xc0)));
-        astral = utf16 ? heads & _mm512_cmpge_epu8_mask(block, _mm512_set1_epi8((char)0xf0)) : 0;
+        astral = utf16 && !wide16 ? heads & _mm512_cmpge_epu8_mask(block, _mm512_set1_epi8((char)0xf0)) : 0;
         units = (uint32_t)__builtin_popcountll(heads | (astral << 1));
     }
     const uint32_t width = utf16 ? 2 : 4;
     const uint64_t room = (UINT64_MAX - *length) / width;
-    const bool valid = units <= room;
+    // A wide16 raw string's code points fit their 16 bits: an astral one is invalid, as its escaped form's is.
+    const bool valid = units <= room && !(wide16 && utf16 && non_ascii != 0 &&
+                                          (heads & _mm512_cmpge_epu8_mask(block, _mm512_set1_epi8((char)0xf0))) != 0);
     if (!valid)
     {
         // Mark a surrogate pair's two output units at its first two input bytes.
@@ -1331,7 +1335,7 @@ static bool check_raw_wide_prefix(__m512i block, uint32_t take, uint64_t high, b
 
 // Validate the UTF-8 prefix and interior delimiter once for every raw-string encoding.
 // The group encoding determines whether its output copies bytes or writes wide code units.
-static bool check_literal_raw_bytes(const CheckStringPart* part, const CheckStringSpan* span, CheckStringEncoding encoding, uint8_t* output, uint64_t* length)
+static bool check_literal_raw_bytes(const CheckStringPart* part, const CheckStringSpan* span, CheckStringEncoding encoding, bool short_wchar, uint8_t* output, uint64_t* length)
 {
     const uint8_t* bytes = part->bytes;
     const uint32_t delimiter = part->length - span->end - 2;
@@ -1445,7 +1449,7 @@ static bool check_literal_raw_bytes(const CheckStringPart* part, const CheckStri
             }
             *length += take;
         }
-        else if (!check_raw_wide_prefix(block, take, high, encoding == CHECK_STRING_UTF16, output, length))
+        else if (!check_raw_wide_prefix(block, take, high, encoding == CHECK_STRING_UTF16 || (encoding == CHECK_STRING_WIDE && short_wchar), encoding == CHECK_STRING_WIDE && short_wchar, output, length))
         {
             valid = false;
         }
@@ -1455,13 +1459,13 @@ static bool check_literal_raw_bytes(const CheckStringPart* part, const CheckStri
 }
 
 // Decode one part from its validated spelling and the encoding of the complete string group.
-static bool check_literal_string_part(const CheckStringPart* part, CheckStringSpan span, CheckStringEncoding encoding, bool c23, bool scalar, bool extended, uint8_t* output, uint64_t* length)
+static bool check_literal_string_part(const CheckStringPart* part, CheckStringSpan span, CheckStringEncoding encoding, bool c23, bool scalar, bool extended, bool short_wchar, uint8_t* output, uint64_t* length)
 {
     bool valid = span.valid;
     const bool narrow = encoding == CHECK_STRING_ORDINARY || encoding == CHECK_STRING_UTF8;
     if (valid && span.raw && span.begin != span.end)
     {
-        valid = check_literal_raw_bytes(part, &span, encoding, output, length);
+        valid = check_literal_raw_bytes(part, &span, encoding, short_wchar, output, length);
     }
     else
     {
@@ -1475,7 +1479,7 @@ static bool check_literal_string_part(const CheckStringPart* part, CheckStringSp
             }
             if (position < span.end)
             {
-                valid = check_literal_string_step(part, &span, encoding, c23, &position, output, length, extended);
+                valid = check_literal_string_step(part, &span, encoding, c23, short_wchar, &position, output, length, extended);
             }
         }
     }
@@ -1487,7 +1491,7 @@ static bool check_literal_string_part(const CheckStringPart* part, CheckStringSp
 // allocation, so invalid input or insufficient output capacity leaves the caller's arena unchanged. The caller
 // interns the completed array type and owns first-use string identities; this decoder does no interning. Input
 // slices may reside in the arena's existing used prefix, but must not overlap the storage appended by this call.
-static inline __attribute__((always_inline)) CheckStringLiteral check_literal_strings_decode(const CheckStringPart* parts, uint32_t count, bool c23, bool scalar, bool extended, Arena* output)
+static inline __attribute__((always_inline)) CheckStringLiteral check_literal_strings_decode(const CheckStringPart* parts, uint32_t count, bool c23, bool scalar, bool extended, bool short_wchar, Arena* output)
 {
     CheckStringLiteral result = { .failed_part = UINT32_MAX };
     const bool present = parts != NULL && count != 0;
@@ -1516,16 +1520,16 @@ static inline __attribute__((always_inline)) CheckStringLiteral check_literal_st
     for (uint32_t i = 0; valid && i < count; i += 1)
     {
         const CheckStringSpan span = i == 0 ? first : check_literal_string_span(&parts[i]);
-        valid = check_literal_string_part(&parts[i], span, encoding, c23, scalar, extended, NULL, &length);
+        valid = check_literal_string_part(&parts[i], span, encoding, c23, scalar, extended, short_wchar, NULL, &length);
         if (!valid)
         {
             result.failed_part = i;
         }
     }
-    valid = valid && check_literal_string_unit(0, true, encoding, NULL, &length);
+    valid = valid && check_literal_string_unit(0, true, encoding, short_wchar, NULL, &length);
     if (valid)
     {
-        const uint32_t width = encoding == CHECK_STRING_UTF16 ? 2 : encoding == CHECK_STRING_UTF32 || encoding == CHECK_STRING_WIDE ? 4 : 1;
+        const uint32_t width = encoding == CHECK_STRING_UTF16 || (encoding == CHECK_STRING_WIDE && short_wchar) ? 2 : encoding == CHECK_STRING_UTF32 || encoding == CHECK_STRING_WIDE ? 4 : 1;
         const uint64_t mark = output != NULL ? output->length : 0;
         uint8_t* bytes = output != NULL ? arena_push(output, length, width) : NULL;
         result.resource = bytes == NULL;
@@ -1535,12 +1539,12 @@ static inline __attribute__((always_inline)) CheckStringLiteral check_literal_st
             for (uint32_t i = 0; valid && i < count; i += 1)
             {
                 const CheckStringSpan span = i == 0 ? first : check_literal_string_span(&parts[i]);
-                valid = check_literal_string_part(&parts[i], span, encoding, c23, scalar, extended, bytes, &written);
+                valid = check_literal_string_part(&parts[i], span, encoding, c23, scalar, extended, short_wchar, bytes, &written);
             }
-            valid = valid && check_literal_string_unit(0, true, encoding, bytes, &written) && written == length;
+            valid = valid && check_literal_string_unit(0, true, encoding, short_wchar, bytes, &written) && written == length;
             if (valid)
             {
-                result.element_type = encoding == CHECK_STRING_UTF16 ? BUSTER_TYPE_USHORT : encoding == CHECK_STRING_UTF32 ? BUSTER_TYPE_UINT : encoding == CHECK_STRING_WIDE ? BUSTER_TYPE_INT : encoding == CHECK_STRING_UTF8 && c23 ? BUSTER_TYPE_UCHAR : BUSTER_TYPE_CHAR;
+                result.element_type = encoding == CHECK_STRING_UTF16 || (encoding == CHECK_STRING_WIDE && short_wchar) ? BUSTER_TYPE_USHORT : encoding == CHECK_STRING_UTF32 ? BUSTER_TYPE_UINT : encoding == CHECK_STRING_WIDE ? BUSTER_TYPE_INT : encoding == CHECK_STRING_UTF8 && c23 ? BUSTER_TYPE_UCHAR : BUSTER_TYPE_CHAR;
                 result.bytes = bytes;
                 result.byte_count = length;
                 result.unit_count = length / width;
@@ -1556,22 +1560,22 @@ static inline __attribute__((always_inline)) CheckStringLiteral check_literal_st
     return result;
 }
 
-static CheckStringLiteral check_literal_strings_by(const CheckStringPart* parts, uint32_t count, bool c23, bool scalar, Arena* output)
+static CheckStringLiteral check_literal_strings_by(const CheckStringPart* parts, uint32_t count, bool c23, bool scalar, bool short_wchar, Arena* output)
 {
-    return check_literal_strings_decode(parts, count, c23, scalar, false, output);
+    return check_literal_strings_decode(parts, count, c23, scalar, false, short_wchar, output);
 }
 
 // The extended decoding of a literal the fast one refused (#1447, check_literal_character_unit_by's `extended`): the
 // scalar step's, on the cold path of a refused literal alone.
-static __attribute__((noinline, cold)) CheckStringLiteral check_literal_strings_extended(const CheckStringPart* parts, uint32_t count, bool c23, Arena* output)
+static __attribute__((noinline, cold)) CheckStringLiteral check_literal_strings_extended(const CheckStringPart* parts, uint32_t count, bool c23, bool short_wchar, Arena* output)
 {
-    return check_literal_strings_decode(parts, count, c23, true, true, output);
+    return check_literal_strings_decode(parts, count, c23, true, true, short_wchar, output);
 }
 
 // Clang retains an unevaluated literal after a plain \x without digits, with a zero byte in its value. The spelling
 // still supplies the error. Repair a private view only on this cold decoding path; an evaluated literal keeps the
 // ordinary refusal. Replacing the x by 0 cannot consume another octal digit: the following byte was not hexadecimal.
-static __attribute__((noinline, cold)) CheckStringLiteral check_literal_strings_unevaluated(const CheckStringPart* parts, uint32_t count, bool c23, Arena* scratch, Arena* output, bool* recovered)
+static __attribute__((noinline, cold)) CheckStringLiteral check_literal_strings_unevaluated(const CheckStringPart* parts, uint32_t count, bool c23, bool short_wchar, Arena* scratch, Arena* output, bool* recovered)
 {
     CheckStringLiteral result = { 0 };
     CheckStringPart* repaired = count != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, CheckStringPart, count) : NULL;
@@ -1616,7 +1620,7 @@ static __attribute__((noinline, cold)) CheckStringLiteral check_literal_strings_
     }
     if (valid)
     {
-        result = check_literal_strings_extended(repaired, count, c23, output);
+        result = check_literal_strings_extended(repaired, count, c23, short_wchar, output);
     }
     if (recovered != NULL)
     {
@@ -1626,7 +1630,7 @@ static __attribute__((noinline, cold)) CheckStringLiteral check_literal_strings_
 }
 
 // check_literal_strings_by with the host's decoder: its blocks on a vector host (#1388).
-static CheckStringLiteral check_literal_strings(const CheckStringPart* parts, uint32_t count, bool c23, Arena* output)
+static CheckStringLiteral check_literal_strings(const CheckStringPart* parts, uint32_t count, bool c23, bool short_wchar, Arena* output)
 {
-    return check_literal_strings_by(parts, count, c23, false, output);
+    return check_literal_strings_by(parts, count, c23, false, short_wchar, output);
 }

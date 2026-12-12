@@ -1,0 +1,1 @@
+-0.53 the tape path's values from const reads held to what clang folds: a const object's fold is noted where its operands fold, not taken for every read through a const pointer (#4252), and the batch's hot structs and switches kept as main's: TapeSpec at 64 bytes, __real__ and __imag__ off the unary switch, the fusion rule's ternary term in its own case
