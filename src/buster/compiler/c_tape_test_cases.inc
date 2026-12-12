@@ -7975,6 +7975,20 @@
         .loud = true,
     },
     {
+        .name = "__builtin_alloca: odd sizes 16-aligned, a loop's pile up, a block's usable past it, a goto past and out, stack arguments never overwriting one, sizeof unevaluated (#4253)",
+        .argument = 5,
+        .expected = INT64_C(5753322474448845927),
+        .source_path = "tests/tape/library-builtins/alloca.c",
+        .loud = true,
+    },
+    {
+        .name = "__builtin_alloca_with_align and the uninitialized allocas: addresses rounded up to the alignment in bits past 16 bytes, as clang and the full pipeline round them (#4253)",
+        .argument = 5,
+        .expected = INT64_C(2981928978354690235),
+        .source_path = "tests/tape/library-builtins/alloca-align.c",
+        .loud = true,
+    },
+    {
         .name = "array sizes whose constant condition skips an operand: variable where it isn't a constant, constant where it is (#4671)",
         .argument = 5,
         .expected = 318165,

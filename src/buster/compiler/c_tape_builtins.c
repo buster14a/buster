@@ -15,6 +15,8 @@
 //   overflow         __builtin_add_overflow, sub and mul, and the typed ones, __builtin_sadd_overflow to umulll
 //   library          __builtin_X of a library function X (memset, strlen, sqrt, printf): a call of X, checked as X's
 //                    (tape_cc_builtin_library, in c_tape_cc.c beside the library declarations' checks, #4253)
+//   alloca           __builtin_alloca and its uninitialized and with_align forms: the frame's room below the stack
+//                    pointer (tape_cc_builtin_alloca, #4253)
 //   the bootstrap's  clrsb, clrsbl, clrsbll, cpu_supports, elementwise_max, _min, _clzg, _popcount, _fshl, _fshr, _abs, _add_sat and _sub_sat of integer
 //                    vectors, and reduce_add, _mul, _and, _or, _xor, _min and _max of them; unpredictable, and the
 //                    nontemporal store of a 64-byte vector (#4252)
@@ -22,7 +24,7 @@
 // Left listed (tape.md's builtins): fpclassify of a selector that isn't an integer constant expression (clang evaluates
 // only the selected one; the path's calls evaluate every argument first); isfpclass of a mask that isn't one (clang's
 // error); and the library builtins that aren't calls of their function or whose call clang folds to another value
-// (alloca, setjmp, strcmp: tape_cc_builtin_library). A long double's classes are taken (#4252): its x87 encodings by six
+// (setjmp, strcmp: tape_cc_builtin_library). A long double's classes are taken (#4252): its x87 encodings by six
 // bits of its fields (tape_cc_x87_index), clang's answer for each from c_builtin_float_classes.c, the full pipeline's.
 //
 //   tape_cc_builtin_late           the binding, from tape_cc_operand_ident_slow
@@ -48,6 +50,7 @@
 #define TAPE_BUILTIN_LATE_UNPREDICTABLE 0xff02u
 
 static uint32_t tape_cc_builtin_library(TapeCC* cc, uint32_t ident);
+static TapeValue tape_cc_builtin_alloca(TapeCC* cc, uint32_t id, TapeValue* args, uint32_t argc, uint32_t ice);
 
 // An x86 builtin bound by its row (#4252, tape_cc_x86_bind): TAPE_BUILTIN_ROW + its place among the unit's, with
 // TAPE_BUILTIN_ROW_PURE where clang's record of it says const or pure. Below the library builtins' numbers, which a
@@ -300,6 +303,10 @@ static bool tape_builtin_late_taken(uint32_t id)
         case CBUILTIN_ISUNORDERED:
         case CBUILTIN_FRAME_ADDRESS:
         case CBUILTIN_RETURN_ADDRESS:
+        case CBUILTIN_ALLOCA:
+        case CBUILTIN_ALLOCA_UNINITIALIZED:
+        case CBUILTIN_ALLOCA_WITH_ALIGN:
+        case CBUILTIN_ALLOCA_WITH_ALIGN_UNINITIALIZED:
         case TAPE_BUILTIN_LATE_THREAD_POINTER:
         case TAPE_BUILTIN_LATE_DEBUGTRAP:
         case TAPE_BUILTIN_LATE_UNPREDICTABLE:
@@ -521,10 +528,13 @@ static inline uint32_t tape_builtin_calls(uint32_t builtin)
         const bool overflow = id == CBUILTIN_ADD_OVERFLOW || id == CBUILTIN_SUB_OVERFLOW || id == CBUILTIN_MUL_OVERFLOW || id == CBUILTIN_UMULL_OVERFLOW ||
                               (id >= CBUILTIN_SADD_OVERFLOW && id <= CBUILTIN_UMULLL_OVERFLOW);
         // (The frame's addresses, the debug trap and the nontemporal store are neither const nor pure to clang; the
-        // thread pointer and __builtin_unpredictable are const.)
+        // thread pointer and __builtin_unpredictable are const. An alloca's is neither either: its room is an
+        // effect, and its discarded value no warning.)
         const bool machine = id == CBUILTIN_FRAME_ADDRESS || id == CBUILTIN_RETURN_ADDRESS || id == TAPE_BUILTIN_LATE_DEBUGTRAP || id == CBUILTIN_NONTEMPORAL_STORE;
+        const bool alloca = id == CBUILTIN_ALLOCA || id == CBUILTIN_ALLOCA_UNINITIALIZED || id == CBUILTIN_ALLOCA_WITH_ALIGN ||
+                            id == CBUILTIN_ALLOCA_WITH_ALIGN_UNINITIALIZED;
         // (__builtin_dump_struct's calls are its printer's, c_tape_dump.c.)
-        calls = fence || overflow || machine || atomic || id == CBUILTIN_DUMP_STRUCT ? 0u : BUSTER_TAPE_CALL_PURE;
+        calls = fence || overflow || machine || atomic || alloca || id == CBUILTIN_DUMP_STRUCT ? 0u : BUSTER_TAPE_CALL_PURE;
     }
     return calls;
 }
@@ -2873,6 +2883,12 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_late_call(TapeC
         case TAPE_BUILTIN_LATE_THREAD_POINTER:
         case TAPE_BUILTIN_LATE_DEBUGTRAP:
             result = tape_cc_builtin_machine(cc, id, args, argc, ice);
+            break;
+        case CBUILTIN_ALLOCA:
+        case CBUILTIN_ALLOCA_UNINITIALIZED:
+        case CBUILTIN_ALLOCA_WITH_ALIGN:
+        case CBUILTIN_ALLOCA_WITH_ALIGN_UNINITIALIZED:
+            result = tape_cc_builtin_alloca(cc, id, args, argc, ice);
             break;
         case CBUILTIN_CLRSB:
         case CBUILTIN_CLRSBL:
