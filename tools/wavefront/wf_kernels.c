@@ -749,6 +749,9 @@ struct WfkState
 
     uint64_t* pe_vstk;
     uint64_t* c3_vstk;
+    uint64_t* v_slice_info; // per-fn token-indexed packed slice descriptor: [len:8 | cnt:8 | off:32 | valid:1]
+    uint64_t* v_pack_recs;  // per-fn packed NSV output buffer
+    uint32_t v_fn_cap;
 
     uint8_t* fn_covered;
     uint32_t* t4_order;     // LPT descending function indices for 99.9% lane utilization!
@@ -865,9 +868,15 @@ static bool wfk_state_init(WfkState* st, const WfkCorpus* c)
     st->fn_covered = (uint8_t*)wfk_xaligned_alloc(64u, (size_t)(nf + 1u));
     st->t4_order = (uint32_t*)wfk_xaligned_alloc(64u, (size_t)(nf + 1u) * sizeof(uint32_t));
 
+    uint32_t max_fn_tc = 256u;
+    for (uint32_t i = 0u; i < nf; i += 1u) if (c->funcs[i].tok_count > max_fn_tc) max_fn_tc = c->funcs[i].tok_count;
+    st->v_fn_cap = max_fn_tc + 128u;
+    st->v_slice_info = (uint64_t*)wfk_xaligned_alloc(64u, (size_t)st->v_fn_cap * sizeof(uint64_t));
+    st->v_pack_recs = (uint64_t*)wfk_xaligned_alloc(64u, (size_t)(st->v_fn_cap * 2u + 256u) * sizeof(uint64_t));
+
     if (!st->cur_bind64 || !st->cur_bind_ty || !st->tok_val64 || !st->tok_cs16 || !st->recs_raw || !st->rec_child ||
         !st->recs_ref || !st->pref_clob_raw || !st->pref_home_raw || !st->rec_res || !st->rec_fp ||
-        !st->mops || !st->pe_vstk || !st->c3_vstk || !st->fn_covered || !st->t4_order) return false;
+        !st->mops || !st->pe_vstk || !st->c3_vstk || !st->v_slice_info || !st->v_pack_recs || !st->fn_covered || !st->t4_order) return false;
 
     uint32_t ord_n = 0u;
     for (uint32_t i = 0u; i < nf; i += 1u)
@@ -896,7 +905,7 @@ static void wfk_state_free(WfkState* st)
     free(st->fn_ranges); free(st->fn_ranges_ref);
     free(st->pref_clob_raw); free(st->pref_home_raw); free(st->rec_ctx); free(st->rec_c2_out);
     free(st->rec_res); free(st->rec_fp); free(st->rec_c3_meta); free(st->mops);
-    free(st->pe_vstk); free(st->c3_vstk); free(st->fn_covered); free(st->t4_order);
+    free(st->pe_vstk); free(st->c3_vstk); free(st->v_slice_info); free(st->v_pack_recs); free(st->fn_covered); free(st->t4_order);
     memset(st, 0, sizeof(*st));
 }
 
@@ -2455,6 +2464,116 @@ static void wfk_pass_c1_q(WfkState* st)
     st->rec_alloc = rec_alloc;
 }
 
+// ---------- C1-Q-br: Predicted-Branch Single-Stream Pushdown ----------
+static void wfk_c1_q_br_func(
+    WfkState* st, uint32_t fi, uint32_t rec_base,
+    WfkRec* out_recs, WfkTree* out_tree, WfkFnRange* out_rng)
+{
+    const WfkCorpus* const c = st->corpus;
+    const uint32_t s0_tok = c->fn_soa_start[fi], end = c->funcs[fi].tok_count;
+    const uint16_t* const restrict cs16 = st->tok_cs16 + s0_tok;
+    uint64_t* const restrict stk = st->t4_stk[0];
+    uint64_t* const restrict recs64 = (uint64_t*)(out_recs + rec_base);
+
+    const uint64_t root = wfk_pack_stk(0u, 0u, 0u, WFK_ROLE_ROOT, 0u, 0u);
+    uint64_t s0 = root, s1 = root;
+    stk[0] = root;
+    uint32_t pos = 0u, sp = 0u, nrec = 0u, want128 = 128u;
+    WfkColdIO* const cio = &st->cold_io;
+    cio->cls = st->tok_cls + s0_tok;
+    cio->skip8 = st->tok_skip8 + s0_tok;
+    cio->skip16 = st->tok_skip16 + s0_tok;
+    cio->stk = stk;
+    cio->recs64 = recs64;
+    cio->end = end;
+    cio->rec_cap = st->rec_cap - rec_base - 8u;
+    cio->for_saved = st->for_saved;
+    cio->for_sp = 0u;
+
+    const uint64_t* const restrict t_cls2 = wfk_t_cls2;
+    const uint64_t* const restrict t_delim = &wfk_t_delim[0][0];
+
+    while (pos < end || ((uint32_t)s0 & 0x0f0000u) != 0u)
+    {
+        const uint32_t cs = cs16[pos];
+        const uint64_t row = t_cls2[want128 | (cs & 127u)];
+        if ((((uint32_t)s0 >> 16) & 15u) >= (((uint32_t)row >> 16) & 15u))
+        {
+            recs64[nrec++] = s0 & UINT64_C(0xffffffff0000ffff);
+            s0 = s1;
+            s1 = sp > 0u ? stk[--sp] : root;
+            continue;
+        }
+        uint64_t act = row;
+        if (((uint32_t)row >> 24) & 1u)
+        {
+            const uint32_t didx = ((((uint32_t)s0 >> 16) & 0xf0u) | (((uint32_t)row >> 20) & 15u));
+            act = t_delim[didx];
+        }
+        const uint32_t ctrl = (uint32_t)(act >> 56);
+        if (__builtin_expect((ctrl & 0x80u) != 0u ||
+            ((((uint32_t)act >> 27) & 1u) != 0u &&
+             ((((uint32_t)s1 & 0x0f0000u) == 0x010000u) || ((uint32_t)s1 >> 31) != 0u)), 0))
+        {
+            cio->pos = pos; cio->sp = sp; cio->nrec = nrec; cio->want128 = want128;
+            cio->s0 = s0; cio->s1 = s1;
+            wfk_c1_handle_cold(cio, row);
+            pos = cio->pos; sp = cio->sp; nrec = cio->nrec; want128 = cio->want128;
+            s0 = cio->s0; s1 = cio->s1;
+            continue;
+        }
+        const uint32_t c_tok = (ctrl & WFK_C_STOK) ? (uint32_t)(s0 >> 32) : pos;
+        if (ctrl & WFK_C_EMIT)
+        {
+            uint32_t aux = 0u;
+            if (__builtin_expect(((uint32_t)act >> 25) & 1u, 0))
+                aux = (((uint32_t)s0 >> 24) & 127u) + ((want128 >> 7) ^ 1u);
+            recs64[nrec++] = (act & 0xffffu) | ((uint64_t)aux << 16) | ((uint64_t)c_tok << 32);
+        }
+        if (ctrl & WFK_C_PUSH)
+        {
+            stk[sp++] = s1;
+            s1 = s0;
+            s0 = ((act >> 32) & 0x00ffffffu) | ((uint64_t)c_tok << 32);
+        }
+        else if (ctrl & WFK_C_POP)
+        {
+            s0 = s1;
+            s1 = sp > 0u ? stk[--sp] : root;
+        }
+        else if (ctrl & WFK_C_PR)
+        {
+            s0 = ((act >> 32) & 0x00ffffffu) | ((uint64_t)c_tok << 32);
+        }
+        else if (__builtin_expect(((uint32_t)act >> 26) & 1u, 0))
+        {
+            s0 += UINT64_C(1) << 24;
+        }
+        want128 = (ctrl & WFK_C_WANT) << 2;
+        if (__builtin_expect((ctrl & WFK_C_NADV) == 0u, 1)) pos += cs >> 8;
+    }
+
+    wfk_build_parent_extent(out_recs + rec_base, nrec, rec_base, out_tree + rec_base, st->rec_child + rec_base, st->pe_vstk);
+    out_rng[fi].rec_start = rec_base;
+    out_rng[fi].rec_count = nrec;
+}
+
+static void wfk_pass_c1_q_br(WfkState* st)
+{
+    const uint32_t nf = st->corpus->hdr.n_funcs;
+    uint32_t rec_alloc = 1u, rec_total = 0u;
+    for (uint32_t i = 0u; i < nf; i += 1u)
+    {
+        if (st->fn_covered[i] == 0u) { st->fn_ranges[i].rec_start = rec_alloc; st->fn_ranges[i].rec_count = 0u; continue; }
+        wfk_c1_q_br_func(st, i, rec_alloc, st->recs, st->rec_tree, st->fn_ranges);
+        const uint32_t nr = st->fn_ranges[i].rec_count;
+        rec_total += nr;
+        rec_alloc += nr + 2u;
+    }
+    st->rec_used = rec_total;
+    st->rec_alloc = rec_alloc;
+}
+
 // ---------- C1-T4: Zero-Spill 4-Lane AVX-512VL SIMD Across 4 Function Bodies (LPT Scheduled!) ----------
 static inline void wfk_t4_load_lane_scalar(
     WfkState* st, WfkT4LaneMeta* M, uint32_t k, uint32_t fi, uint32_t rb, uint32_t budget,
@@ -2846,6 +2965,638 @@ static void wfk_pass_c1_t4(WfkState* st)
     st->rec_alloc = B->rec_alloc;
 }
 
+// ---------- C1-T2: Zero-Spill 2-Lane AVX-512VL SIMD Across 2 Function Bodies ----------
+static void wfk_pass_c1_t2(WfkState* st)
+{
+    const WfkCorpus* const c = st->corpus;
+    const uint32_t nf = c->hdr.n_funcs, ord_n = st->covered_funcs;
+    for (uint32_t i = 0u; i < nf; i += 1u) if (st->fn_covered[i] == 0u) { st->fn_ranges[i].rec_start = 1u; st->fn_ranges[i].rec_count = 0u; }
+
+    WfkT4LaneMeta* const meta = st->t4_meta;
+    WfkT4ColdBox* const B = &st->t4_box;
+    memset(B, 0, sizeof(*B));
+    B->rec_alloc = 1u;
+
+    for (uint32_t k = 0u; k < 2u; k += 1u)
+    {
+        while (B->ord_idx < ord_n && c->funcs[st->t4_order[B->ord_idx]].tok_count == 0u)
+        {
+            const uint32_t efi = st->t4_order[B->ord_idx++];
+            st->fn_ranges[efi].rec_start = B->rec_alloc; st->fn_ranges[efi].rec_count = 0u;
+        }
+        if (B->ord_idx < ord_n)
+        {
+            const uint32_t fi = st->t4_order[B->ord_idx++];
+            const uint32_t budget = c->funcs[fi].tok_count * 2u + 32u;
+            wfk_t4_load_lane_scalar(st, &meta[k], k, fi, B->rec_alloc, budget - 2u,
+                &B->pos[k], &B->fn_s0[k], &B->end[k], &B->sp[k], &B->out[k], &B->s0[k], &B->s1[k], &B->m_want);
+            B->rec_alloc += budget;
+            B->active |= (1u << k);
+        }
+    }
+
+    __m128i v_pos = _mm_loadu_si128((const __m128i*)B->pos);
+    __m128i v_fn_s0 = _mm_loadu_si128((const __m128i*)B->fn_s0);
+    __m128i v_end = _mm_loadu_si128((const __m128i*)B->end);
+    __m128i v_sp = _mm_loadu_si128((const __m128i*)B->sp);
+    __m128i v_out = _mm_loadu_si128((const __m128i*)B->out);
+    __m128i v_s0 = _mm_loadu_si128((const __m128i*)B->s0);
+    __m128i v_s1 = _mm_loadu_si128((const __m128i*)B->s1);
+    __mmask8 m_want = B->m_want;
+    uint32_t active = B->active;
+
+    const __m128i v_sp_min = _mm_set_epi32(0, 0, (int)WFK_MAX_STK, 0);
+    const __m128i v128_zero = _mm_setzero_si128();
+    const __m128i v128_1 = _mm_set1_epi32(1);
+    const __m128i v128_2 = _mm_set1_epi32(2);
+    const __m128i v128_4 = _mm_set1_epi32(4);
+    const __m128i v128_8 = _mm_set1_epi32(8);
+    const __m128i v128_10 = _mm_set1_epi32(0x10);
+    const __m128i v128_20 = _mm_set1_epi32(0x20);
+    const __m128i v128_40 = _mm_set1_epi32(0x40);
+    const __m128i v128_7f = _mm_set1_epi32(0x7f);
+    const __m128i v128_80 = _mm_set1_epi32(0x80);
+    const __m128i v128_ffff = _mm_set1_epi32(0xffff);
+    const __m128i v128_10000 = _mm_set1_epi32(0x10000);
+    const __m128i v128_f0000 = _mm_set1_epi32(0xf0000);
+    const __m128i v128_bit24 = _mm_set1_epi32(1 << 24);
+    const __m128i v128_bit25 = _mm_set1_epi32(1 << 25);
+    const __m128i v128_bit26 = _mm_set1_epi32(1 << 26);
+    const __m128i v128_bit27 = _mm_set1_epi32(1 << 27);
+    const __m128i v128_bit31 = _mm_set1_epi32((int)0x80000000u);
+    const __m128i v128_pop_mask = _mm_set1_epi64x((long long)UINT64_C(0xffffffff0000ffff));
+    const __m128i v128_bit24_64 = _mm_set1_epi64x((long long)(UINT64_C(1) << 24));
+    const __m128i v128_ffffff_64 = _mm_set1_epi64x(0x00ffffffLL);
+
+    const uint16_t* const restrict cs16_all = st->tok_cs16;
+    uint64_t* const restrict stk_flat = &st->t4_stk[0][0];
+    uint64_t* const restrict recs_all = (uint64_t*)st->recs;
+    const uint64_t* const restrict t_cls2 = wfk_t_cls2;
+    const uint64_t* const restrict t_delim = &wfk_t_delim[0][0];
+
+    while (active == 3u)
+    {
+        const uint64_t p01 = (uint64_t)_mm_cvtsi128_si64(v_pos);
+        const uint32_t cs0 = cs16_all[(uint32_t)p01];
+        const uint32_t cs1 = cs16_all[(uint32_t)(p01 >> 32)];
+        const uint32_t wm = (uint32_t)m_want;
+        const uint64_t rw0 = t_cls2[((wm & 1u) << 7) | (cs0 & 127u)];
+        const uint64_t rw1 = t_cls2[((wm & 2u) << 6) | (cs1 & 127u)];
+        const __m128i v_row = _mm_set_epi64x((long long)rw1, (long long)rw0);
+        const __m128i v_row_lo = _mm_set_epi32(0, 0, (int)(uint32_t)rw1, (int)(uint32_t)rw0);
+
+        const __m128i v_s0_lo = _mm_cvtepi64_epi32(v_s0);
+        const uint64_t sl01 = (uint64_t)_mm_cvtsi128_si64(v_s0_lo);
+        const uint32_t di0 = (((uint32_t)sl01 >> 16) & 0xf0u) | (((uint32_t)rw0 >> 20) & 15u);
+        const uint32_t di1 = (((uint32_t)(sl01 >> 32) >> 16) & 0xf0u) | (((uint32_t)rw1 >> 20) & 15u);
+        const __m128i v_dtr = _mm_unpacklo_epi64(_mm_loadl_epi64((const __m128i*)(t_delim + di0)),
+                                                 _mm_loadl_epi64((const __m128i*)(t_delim + di1)));
+
+        const __mmask8 m_delim = (__mmask8)(_mm_test_epi32_mask(v_row_lo, v128_bit24) & 3u);
+        const __m128i v_act = _mm_mask_mov_epi64(v_row, m_delim, v_dtr);
+        const __m128i v_act_lo = _mm_cvtepi64_epi32(v_act);
+        const __m128i v_ctrl = _mm_cvtepi64_epi32(_mm_srli_epi64(v_act, 56));
+
+        const __mmask8 m_pop = (__mmask8)(_mm_cmpge_epu32_mask(_mm_and_si128(v_s0_lo, v128_f0000), _mm_and_si128(v_row_lo, v128_f0000)) & 3u);
+        const __mmask8 m_not_pop = (__mmask8)((~m_pop) & 3u);
+        const __m128i v_s1_lo = _mm_cvtepi64_epi32(v_s1);
+        const __mmask8 m_s1_sb = (__mmask8)((_mm_cmpeq_epi32_mask(_mm_and_si128(v_s1_lo, v128_f0000), v128_10000) |
+                                             _mm_test_epi32_mask(v_s1_lo, v128_bit31)) & 3u);
+        const __mmask8 m_cold = (__mmask8)((_mm_test_epi32_mask(v_ctrl, v128_80) |
+                                            (_mm_test_epi32_mask(v_act_lo, v128_bit27) & m_s1_sb)) & m_not_pop);
+
+        if (__builtin_expect(m_cold != 0u, 0))
+        {
+            _mm_storeu_si128((__m128i*)B->pos, v_pos);
+            _mm_storeu_si128((__m128i*)B->sp, v_sp);
+            _mm_storeu_si128((__m128i*)B->out, v_out);
+            _mm_storeu_si128((__m128i*)B->s0, v_s0);
+            _mm_storeu_si128((__m128i*)B->s1, v_s1);
+            _mm_storeu_si128((__m128i*)B->rows, v_row);
+            B->m_want = m_want;
+            wfk_t4_handle_cold_lanes(st, m_cold);
+            v_pos = _mm_loadu_si128((const __m128i*)B->pos);
+            v_sp = _mm_loadu_si128((const __m128i*)B->sp);
+            v_out = _mm_loadu_si128((const __m128i*)B->out);
+            v_s0 = _mm_loadu_si128((const __m128i*)B->s0);
+            v_s1 = _mm_loadu_si128((const __m128i*)B->s1);
+            m_want = B->m_want;
+            const __mmask8 m_cdone = (__mmask8)(_mm_cmpge_epu32_mask(v_pos, v_end) &
+                _mm_cmpeq_epi32_mask(_mm_and_si128(_mm_cvtepi64_epi32(v_s0), v128_f0000), v128_zero) & 3u);
+            if (__builtin_expect(m_cdone != 0u, 0))
+            {
+                _mm_storeu_si128((__m128i*)B->fn_s0, v_fn_s0);
+                _mm_storeu_si128((__m128i*)B->end, v_end);
+                B->active = active;
+                wfk_t4_refill_lanes(st, m_cdone, ord_n);
+                v_pos = _mm_loadu_si128((const __m128i*)B->pos);
+                v_fn_s0 = _mm_loadu_si128((const __m128i*)B->fn_s0);
+                v_end = _mm_loadu_si128((const __m128i*)B->end);
+                v_sp = _mm_loadu_si128((const __m128i*)B->sp);
+                v_out = _mm_loadu_si128((const __m128i*)B->out);
+                v_s0 = _mm_loadu_si128((const __m128i*)B->s0);
+                v_s1 = _mm_loadu_si128((const __m128i*)B->s1);
+                m_want = B->m_want;
+                active = B->active;
+            }
+            continue;
+        }
+
+        const __m128i v_rel_pos = _mm_sub_epi32(v_pos, v_fn_s0);
+        const __m128i v_s0_hi = _mm_cvtepi64_epi32(_mm_srli_epi64(v_s0, 32));
+        const __m128i v_ctok = _mm_mask_mov_epi32(v_rel_pos, (__mmask8)(_mm_test_epi32_mask(v_ctrl, v128_40) & 3u), v_s0_hi);
+        const __mmask8 m_cr = (__mmask8)(_mm_test_epi32_mask(v_act_lo, v128_bit25) & 3u);
+        const __m128i v_aux_val = _mm_add_epi32(_mm_and_si128(_mm_srli_epi32(v_s0_lo, 24), v128_7f),
+                                                _mm_maskz_mov_epi32((__mmask8)((~m_want) & 3u), v128_1));
+        const __m128i v_crec_lo = _mm_or_si128(_mm_and_si128(v_act_lo, v128_ffff), _mm_maskz_slli_epi32(m_cr, v_aux_val, 16));
+        const __m128i v_ctok64 = _mm_slli_epi64(_mm_cvtepu32_epi64(v_ctok), 32);
+        const __m128i v_crec = _mm_or_si128(_mm_cvtepu32_epi64(v_crec_lo), v_ctok64);
+        const __m128i v_rec = _mm_mask_mov_epi64(v_crec, m_pop, _mm_and_si128(v_s0, v128_pop_mask));
+
+        const uint64_t o01 = (uint64_t)_mm_cvtsi128_si64(v_out);
+        recs_all[(uint32_t)o01] = (uint64_t)_mm_cvtsi128_si64(v_rec);
+        recs_all[(uint32_t)(o01 >> 32)] = (uint64_t)_mm_extract_epi64(v_rec, 1);
+        v_out = _mm_mask_add_epi32(v_out, (__mmask8)((m_pop | _mm_test_epi32_mask(v_ctrl, v128_1)) & 3u), v_out, v128_1);
+
+        const __mmask8 m_stk_pop = (__mmask8)((m_pop | _mm_test_epi32_mask(v_ctrl, v128_4)) & 3u);
+        const __mmask8 m_stk_push = (__mmask8)(m_not_pop & _mm_test_epi32_mask(v_ctrl, v128_2));
+        const __mmask8 m_stk_pr = (__mmask8)(m_not_pop & _mm_test_epi32_mask(v_ctrl, v128_8));
+        const __mmask8 m_sp_gt = (__mmask8)(_mm_cmpgt_epu32_mask(v_sp, v_sp_min) & 3u);
+        const __m128i v_sp_prev = _mm_mask_sub_epi32(v_sp, m_sp_gt, v_sp, v128_1);
+
+        const uint64_t spp01 = (uint64_t)_mm_cvtsi128_si64(v_sp_prev);
+        const __m128i v_reloaded = _mm_unpacklo_epi64(_mm_loadl_epi64((const __m128i*)(stk_flat + (uint32_t)spp01)),
+                                                      _mm_loadl_epi64((const __m128i*)(stk_flat + (uint32_t)(spp01 >> 32))));
+        const uint64_t sp01 = (uint64_t)_mm_cvtsi128_si64(v_sp);
+        stk_flat[(uint32_t)sp01] = (uint64_t)_mm_cvtsi128_si64(v_s1);
+        stk_flat[(uint32_t)(sp01 >> 32)] = (uint64_t)_mm_extract_epi64(v_s1, 1);
+
+        const __m128i v_s0_stay = _mm_mask_add_epi64(v_s0, (__mmask8)(_mm_test_epi32_mask(v_act_lo, v128_bit26) & 3u), v_s0, v128_bit24_64);
+        const __m128i v_new_s0 = _mm_or_si128(_mm_and_si128(_mm_srli_epi64(v_act, 32), v128_ffffff_64), v_ctok64);
+        const __m128i v_ns0 = _mm_mask_mov_epi64(_mm_mask_mov_epi64(v_s0_stay, m_stk_pr, v_new_s0), m_stk_pop, v_s1);
+        v_s1 = _mm_mask_mov_epi64(_mm_mask_mov_epi64(v_s1, m_stk_push, v_s0), m_stk_pop, v_reloaded);
+        v_s0 = v_ns0;
+        v_sp = _mm_mask_add_epi32(v_sp, m_stk_push, v_sp, v128_1);
+        v_sp = _mm_mask_sub_epi32(v_sp, (__mmask8)(m_stk_pop & m_sp_gt), v_sp, v128_1);
+
+        const __mmask8 m_adv = (__mmask8)(m_not_pop & (~_mm_test_epi32_mask(v_ctrl, v128_10) & 3u));
+        m_want = (__mmask8)((m_pop & m_want) | (m_not_pop & _mm_test_epi32_mask(v_ctrl, v128_20)));
+        const __m128i v_skip = _mm_set_epi32(0, 0, (int)(cs1 >> 8), (int)(cs0 >> 8));
+        v_pos = _mm_mask_add_epi32(v_pos, m_adv, v_pos, v_skip);
+
+        const __mmask8 m_done = (__mmask8)(_mm_cmpge_epu32_mask(v_pos, v_end) &
+            _mm_cmpeq_epi32_mask(_mm_and_si128(_mm_cvtepi64_epi32(v_s0), v128_f0000), v128_zero) & 3u);
+        if (__builtin_expect(m_done != 0u, 0))
+        {
+            _mm_storeu_si128((__m128i*)B->pos, v_pos);
+            _mm_storeu_si128((__m128i*)B->fn_s0, v_fn_s0);
+            _mm_storeu_si128((__m128i*)B->end, v_end);
+            _mm_storeu_si128((__m128i*)B->sp, v_sp);
+            _mm_storeu_si128((__m128i*)B->out, v_out);
+            _mm_storeu_si128((__m128i*)B->s0, v_s0);
+            _mm_storeu_si128((__m128i*)B->s1, v_s1);
+            B->m_want = m_want;
+            B->active = active;
+            wfk_t4_refill_lanes(st, m_done, ord_n);
+            v_pos = _mm_loadu_si128((const __m128i*)B->pos);
+            v_fn_s0 = _mm_loadu_si128((const __m128i*)B->fn_s0);
+            v_end = _mm_loadu_si128((const __m128i*)B->end);
+            v_sp = _mm_loadu_si128((const __m128i*)B->sp);
+            v_out = _mm_loadu_si128((const __m128i*)B->out);
+            v_s0 = _mm_loadu_si128((const __m128i*)B->s0);
+            v_s1 = _mm_loadu_si128((const __m128i*)B->s1);
+            m_want = B->m_want;
+            active = B->active;
+        }
+    }
+
+    _mm_storeu_si128((__m128i*)B->pos, v_pos);
+    _mm_storeu_si128((__m128i*)B->sp, v_sp);
+    _mm_storeu_si128((__m128i*)B->out, v_out);
+    _mm_storeu_si128((__m128i*)B->s0, v_s0);
+    _mm_storeu_si128((__m128i*)B->s1, v_s1);
+    for (uint32_t k = 0u; k < 2u; k += 1u)
+    {
+        if (((active >> k) & 1u) == 0u) continue;
+        wfk_t4_finish_tail_lane(st, &meta[k], k, B->pos[k], B->sp[k], B->out[k], B->s0[k], B->s1[k], ((m_want >> k) & 1u) ? 128u : 0u);
+    }
+    st->rec_used = B->rec_total;
+    st->rec_alloc = B->rec_alloc;
+}
+
+// ---------- C1-T2-br: 2-Stream Predicted-Branch Interleaved Pushdown ----------
+static void wfk_pass_c1_t2_br(WfkState* st)
+{
+    const WfkCorpus* const c = st->corpus;
+    const uint32_t nf = c->hdr.n_funcs, ord_n = st->covered_funcs;
+    for (uint32_t i = 0u; i < nf; i += 1u) if (st->fn_covered[i] == 0u) { st->fn_ranges[i].rec_start = 1u; st->fn_ranges[i].rec_count = 0u; }
+
+    WfkT4LaneMeta* const meta = st->t4_meta;
+    WfkT4ColdBox* const B = &st->t4_box;
+    memset(B, 0, sizeof(*B));
+    B->rec_alloc = 1u;
+    for (uint32_t k = 0u; k < 2u; k += 1u)
+    {
+        while (B->ord_idx < ord_n && c->funcs[st->t4_order[B->ord_idx]].tok_count == 0u)
+        {
+            const uint32_t efi = st->t4_order[B->ord_idx++];
+            st->fn_ranges[efi].rec_start = B->rec_alloc; st->fn_ranges[efi].rec_count = 0u;
+        }
+        if (B->ord_idx < ord_n)
+        {
+            const uint32_t fi = st->t4_order[B->ord_idx++];
+            const uint32_t budget = c->funcs[fi].tok_count * 2u + 32u;
+            wfk_t4_load_lane_scalar(st, &meta[k], k, fi, B->rec_alloc, budget - 2u,
+                &B->pos[k], &B->fn_s0[k], &B->end[k], &B->sp[k], &B->out[k], &B->s0[k], &B->s1[k], &B->m_want);
+            B->rec_alloc += budget;
+            B->active |= (1u << k);
+        }
+    }
+
+    const uint64_t root = wfk_pack_stk(0u, 0u, 0u, WFK_ROLE_ROOT, 0u, 0u);
+    const uint16_t* const restrict cs16_all = st->tok_cs16;
+    uint64_t* const restrict stk_flat = &st->t4_stk[0][0];
+    uint64_t* const restrict recs_all = (uint64_t*)st->recs;
+    const uint64_t* const restrict t_cls2 = wfk_t_cls2;
+    const uint64_t* const restrict t_delim = &wfk_t_delim[0][0];
+
+    uint32_t p0 = B->pos[0], p1 = B->pos[1];
+    uint32_t f0 = B->fn_s0[0], f1 = B->fn_s0[1];
+    uint32_t e0 = B->end[0], e1 = B->end[1];
+    uint32_t sp0 = B->sp[0], sp1 = B->sp[1];
+    uint32_t o0 = B->out[0], o1 = B->out[1];
+    uint64_t s00 = B->s0[0], s01 = B->s0[1];
+    uint64_t s10 = B->s1[0], s11 = B->s1[1];
+    uint32_t w0 = (B->m_want & 1u) ? 128u : 0u, w1 = (B->m_want & 2u) ? 128u : 0u;
+    uint32_t active = B->active;
+
+    while (active == 3u)
+    {
+        const uint32_t cs0 = cs16_all[p0], cs1 = cs16_all[p1];
+        const uint64_t rw0 = t_cls2[w0 | (cs0 & 127u)];
+        const uint64_t rw1 = t_cls2[w1 | (cs1 & 127u)];
+
+        // Lane 0 step:
+        if ((((uint32_t)s00 >> 16) & 15u) >= (((uint32_t)rw0 >> 16) & 15u))
+        {
+            recs_all[o0++] = s00 & UINT64_C(0xffffffff0000ffff);
+            s00 = s10;
+            s10 = sp0 > 0u ? stk_flat[--sp0] : root;
+        }
+        else
+        {
+            uint64_t a0 = rw0;
+            if (((uint32_t)rw0 >> 24) & 1u) a0 = t_delim[((((uint32_t)s00 >> 16) & 0xf0u) | (((uint32_t)rw0 >> 20) & 15u))];
+            const uint32_t c0 = (uint32_t)(a0 >> 56);
+            if (__builtin_expect((c0 & 0x80u) != 0u || ((((uint32_t)a0 >> 27) & 1u) != 0u &&
+                ((((uint32_t)s10 & 0x0f0000u) == 0x010000u) || ((uint32_t)s10 >> 31) != 0u)), 0))
+            {
+                B->pos[0] = p0; B->sp[0] = sp0; B->out[0] = o0; B->s0[0] = s00; B->s1[0] = s10; B->rows[0] = rw0;
+                B->m_want = (__mmask8)((w0 ? 1u : 0u) | (w1 ? 2u : 0u));
+                wfk_t4_handle_cold_lanes(st, 1u);
+                p0 = B->pos[0]; sp0 = B->sp[0]; o0 = B->out[0]; s00 = B->s0[0]; s10 = B->s1[0];
+                w0 = (B->m_want & 1u) ? 128u : 0u;
+            }
+            else
+            {
+                const uint32_t ct0 = (c0 & WFK_C_STOK) ? (uint32_t)(s00 >> 32) : (p0 - f0);
+                if (c0 & WFK_C_EMIT)
+                {
+                    uint32_t ax = 0u;
+                    if (__builtin_expect(((uint32_t)a0 >> 25) & 1u, 0)) ax = (((uint32_t)s00 >> 24) & 127u) + ((w0 >> 7) ^ 1u);
+                    recs_all[o0++] = (a0 & 0xffffu) | ((uint64_t)ax << 16) | ((uint64_t)ct0 << 32);
+                }
+                if (c0 & WFK_C_PUSH) { stk_flat[sp0++] = s10; s10 = s00; s00 = ((a0 >> 32) & 0x00ffffffu) | ((uint64_t)ct0 << 32); }
+                else if (c0 & WFK_C_POP) { s00 = s10; s10 = sp0 > 0u ? stk_flat[--sp0] : root; }
+                else if (c0 & WFK_C_PR) { s00 = ((a0 >> 32) & 0x00ffffffu) | ((uint64_t)ct0 << 32); }
+                else if (__builtin_expect(((uint32_t)a0 >> 26) & 1u, 0)) { s00 += UINT64_C(1) << 24; }
+                w0 = (c0 & WFK_C_WANT) << 2;
+                if (__builtin_expect((c0 & WFK_C_NADV) == 0u, 1)) p0 += cs0 >> 8;
+            }
+        }
+
+        // Lane 1 step:
+        if ((((uint32_t)s01 >> 16) & 15u) >= (((uint32_t)rw1 >> 16) & 15u))
+        {
+            recs_all[o1++] = s01 & UINT64_C(0xffffffff0000ffff);
+            s01 = s11;
+            s11 = sp1 > WFK_MAX_STK ? stk_flat[--sp1] : root;
+        }
+        else
+        {
+            uint64_t a1 = rw1;
+            if (((uint32_t)rw1 >> 24) & 1u) a1 = t_delim[((((uint32_t)s01 >> 16) & 0xf0u) | (((uint32_t)rw1 >> 20) & 15u))];
+            const uint32_t c1 = (uint32_t)(a1 >> 56);
+            if (__builtin_expect((c1 & 0x80u) != 0u || ((((uint32_t)a1 >> 27) & 1u) != 0u &&
+                ((((uint32_t)s11 & 0x0f0000u) == 0x010000u) || ((uint32_t)s11 >> 31) != 0u)), 0))
+            {
+                B->pos[1] = p1; B->sp[1] = sp1; B->out[1] = o1; B->s0[1] = s01; B->s1[1] = s11; B->rows[1] = rw1;
+                B->m_want = (__mmask8)((w0 ? 1u : 0u) | (w1 ? 2u : 0u));
+                wfk_t4_handle_cold_lanes(st, 2u);
+                p1 = B->pos[1]; sp1 = B->sp[1]; o1 = B->out[1]; s01 = B->s0[1]; s11 = B->s1[1];
+                w1 = (B->m_want & 2u) ? 128u : 0u;
+            }
+            else
+            {
+                const uint32_t ct1 = (c1 & WFK_C_STOK) ? (uint32_t)(s01 >> 32) : (p1 - f1);
+                if (c1 & WFK_C_EMIT)
+                {
+                    uint32_t ax = 0u;
+                    if (__builtin_expect(((uint32_t)a1 >> 25) & 1u, 0)) ax = (((uint32_t)s01 >> 24) & 127u) + ((w1 >> 7) ^ 1u);
+                    recs_all[o1++] = (a1 & 0xffffu) | ((uint64_t)ax << 16) | ((uint64_t)ct1 << 32);
+                }
+                if (c1 & WFK_C_PUSH) { stk_flat[sp1++] = s11; s11 = s01; s01 = ((a1 >> 32) & 0x00ffffffu) | ((uint64_t)ct1 << 32); }
+                else if (c1 & WFK_C_POP) { s01 = s11; s11 = sp1 > WFK_MAX_STK ? stk_flat[--sp1] : root; }
+                else if (c1 & WFK_C_PR) { s01 = ((a1 >> 32) & 0x00ffffffu) | ((uint64_t)ct1 << 32); }
+                else if (__builtin_expect(((uint32_t)a1 >> 26) & 1u, 0)) { s01 += UINT64_C(1) << 24; }
+                w1 = (c1 & WFK_C_WANT) << 2;
+                if (__builtin_expect((c1 & WFK_C_NADV) == 0u, 1)) p1 += cs1 >> 8;
+            }
+        }
+
+        const __mmask8 m_done = (__mmask8)(((p0 >= e0 && ((uint32_t)s00 & 0x0f0000u) == 0u) ? 1u : 0u) |
+                                           ((p1 >= e1 && ((uint32_t)s01 & 0x0f0000u) == 0u) ? 2u : 0u));
+        if (__builtin_expect(m_done != 0u, 0))
+        {
+            B->pos[0] = p0; B->pos[1] = p1; B->fn_s0[0] = f0; B->fn_s0[1] = f1; B->end[0] = e0; B->end[1] = e1;
+            B->sp[0] = sp0; B->sp[1] = sp1; B->out[0] = o0; B->out[1] = o1;
+            B->s0[0] = s00; B->s0[1] = s01; B->s1[0] = s10; B->s1[1] = s11;
+            B->m_want = (__mmask8)((w0 ? 1u : 0u) | (w1 ? 2u : 0u));
+            B->active = active;
+            wfk_t4_refill_lanes(st, m_done, ord_n);
+            p0 = B->pos[0]; p1 = B->pos[1]; f0 = B->fn_s0[0]; f1 = B->fn_s0[1]; e0 = B->end[0]; e1 = B->end[1];
+            sp0 = B->sp[0]; sp1 = B->sp[1]; o0 = B->out[0]; o1 = B->out[1];
+            s00 = B->s0[0]; s01 = B->s0[1]; s10 = B->s1[0]; s11 = B->s1[1];
+            w0 = (B->m_want & 1u) ? 128u : 0u; w1 = (B->m_want & 2u) ? 128u : 0u;
+            active = B->active;
+        }
+    }
+
+    if (active & 1u) wfk_t4_finish_tail_lane(st, &meta[0], 0u, p0, sp0, o0, s00, s10, w0);
+    if (active & 2u) wfk_t4_finish_tail_lane(st, &meta[1], 1u, p1, sp1, o1, s01, s11, w1);
+    st->rec_used = B->rec_total;
+    st->rec_alloc = B->rec_alloc;
+}
+
+// ---------- C1-T4-br: 4-Lane AVX-512VL with Predicted Branches on Delim/Pop/Push ----------
+static void wfk_pass_c1_t4_br(WfkState* st)
+{
+    const WfkCorpus* const c = st->corpus;
+    const uint32_t nf = c->hdr.n_funcs, ord_n = st->covered_funcs;
+    for (uint32_t i = 0u; i < nf; i += 1u) if (st->fn_covered[i] == 0u) { st->fn_ranges[i].rec_start = 1u; st->fn_ranges[i].rec_count = 0u; }
+
+    WfkT4LaneMeta* const meta = st->t4_meta;
+    WfkT4ColdBox* const B = &st->t4_box;
+    memset(B, 0, sizeof(*B));
+    B->rec_alloc = 1u;
+
+    for (uint32_t k = 0u; k < 4u; k += 1u)
+    {
+        while (B->ord_idx < ord_n && c->funcs[st->t4_order[B->ord_idx]].tok_count == 0u)
+        {
+            const uint32_t efi = st->t4_order[B->ord_idx++];
+            st->fn_ranges[efi].rec_start = B->rec_alloc; st->fn_ranges[efi].rec_count = 0u;
+        }
+        if (B->ord_idx < ord_n)
+        {
+            const uint32_t fi = st->t4_order[B->ord_idx++];
+            const uint32_t budget = c->funcs[fi].tok_count * 2u + 32u;
+            wfk_t4_load_lane_scalar(st, &meta[k], k, fi, B->rec_alloc, budget - 2u,
+                &B->pos[k], &B->fn_s0[k], &B->end[k], &B->sp[k], &B->out[k], &B->s0[k], &B->s1[k], &B->m_want);
+            B->rec_alloc += budget;
+            B->active |= (1u << k);
+        }
+    }
+
+    __m128i v_pos = _mm_loadu_si128((const __m128i*)B->pos);
+    __m128i v_fn_s0 = _mm_loadu_si128((const __m128i*)B->fn_s0);
+    __m128i v_end = _mm_loadu_si128((const __m128i*)B->end);
+    __m128i v_sp = _mm_loadu_si128((const __m128i*)B->sp);
+    __m128i v_out = _mm_loadu_si128((const __m128i*)B->out);
+    __m256i v_s0 = _mm256_loadu_si256((const __m256i*)B->s0);
+    __m256i v_s1 = _mm256_loadu_si256((const __m256i*)B->s1);
+    __mmask8 m_want = B->m_want;
+    uint32_t active = B->active;
+
+    const __m128i v_sp_min = _mm_set_epi32((int)(3u * WFK_MAX_STK), (int)(2u * WFK_MAX_STK), (int)WFK_MAX_STK, 0);
+    const __m128i v128_zero = _mm_setzero_si128();
+    const __m128i v128_1 = _mm_set1_epi32(1);
+    const __m128i v128_2 = _mm_set1_epi32(2);
+    const __m128i v128_4 = _mm_set1_epi32(4);
+    const __m128i v128_8 = _mm_set1_epi32(8);
+    const __m128i v128_10 = _mm_set1_epi32(0x10);
+    const __m128i v128_20 = _mm_set1_epi32(0x20);
+    const __m128i v128_40 = _mm_set1_epi32(0x40);
+    const __m128i v128_7f = _mm_set1_epi32(0x7f);
+    const __m128i v128_80 = _mm_set1_epi32(0x80);
+    const __m128i v128_ffff = _mm_set1_epi32(0xffff);
+    const __m128i v128_10000 = _mm_set1_epi32(0x10000);
+    const __m128i v128_f0000 = _mm_set1_epi32(0xf0000);
+    const __m128i v128_bit24 = _mm_set1_epi32(1 << 24);
+    const __m128i v128_bit25 = _mm_set1_epi32(1 << 25);
+    const __m128i v128_bit26 = _mm_set1_epi32(1 << 26);
+    const __m128i v128_bit27 = _mm_set1_epi32(1 << 27);
+    const __m128i v128_bit31 = _mm_set1_epi32((int)0x80000000u);
+    const __m256i v256_pop_mask = _mm256_set1_epi64x((long long)UINT64_C(0xffffffff0000ffff));
+    const __m256i v256_bit24 = _mm256_set1_epi64x((long long)(UINT64_C(1) << 24));
+    const __m256i v256_ffffff = _mm256_set1_epi64x(0x00ffffffLL);
+
+    const uint16_t* const restrict cs16_all = st->tok_cs16;
+    uint64_t* const restrict stk_flat = &st->t4_stk[0][0];
+    uint64_t* const restrict recs_all = (uint64_t*)st->recs;
+    const uint64_t* const restrict t_cls2 = wfk_t_cls2;
+    const uint64_t* const restrict t_delim = &wfk_t_delim[0][0];
+
+    while (active == 0xfu)
+    {
+        const uint64_t p01 = (uint64_t)_mm_cvtsi128_si64(v_pos);
+        const uint64_t p23 = (uint64_t)_mm_extract_epi64(v_pos, 1);
+        const uint32_t cs0 = cs16_all[(uint32_t)p01];
+        const uint32_t cs1 = cs16_all[(uint32_t)(p01 >> 32)];
+        const uint32_t cs2 = cs16_all[(uint32_t)p23];
+        const uint32_t cs3 = cs16_all[(uint32_t)(p23 >> 32)];
+
+        const uint32_t wm = (uint32_t)m_want;
+        const uint64_t rw0 = t_cls2[((wm & 1u) << 7) | (cs0 & 127u)];
+        const uint64_t rw1 = t_cls2[((wm & 2u) << 6) | (cs1 & 127u)];
+        const uint64_t rw2 = t_cls2[((wm & 4u) << 5) | (cs2 & 127u)];
+        const uint64_t rw3 = t_cls2[((wm & 8u) << 4) | (cs3 & 127u)];
+        const __m256i v_row = _mm256_set_epi64x((long long)rw3, (long long)rw2, (long long)rw1, (long long)rw0);
+        const __m128i v_row_lo = _mm_set_epi32((int)(uint32_t)rw3, (int)(uint32_t)rw2, (int)(uint32_t)rw1, (int)(uint32_t)rw0);
+        const __m128i v_s0_lo = _mm256_cvtepi64_epi32(v_s0);
+
+        const __mmask8 m_delim = _mm_test_epi32_mask(v_row_lo, v128_bit24);
+        __m256i v_act = v_row;
+        if (m_delim != 0u)
+        {
+            const uint64_t sl01 = (uint64_t)_mm_cvtsi128_si64(v_s0_lo);
+            const uint64_t sl23 = (uint64_t)_mm_extract_epi64(v_s0_lo, 1);
+            const uint32_t di0 = (((uint32_t)sl01 >> 16) & 0xf0u) | (((uint32_t)rw0 >> 20) & 15u);
+            const uint32_t di1 = (((uint32_t)(sl01 >> 32) >> 16) & 0xf0u) | (((uint32_t)rw1 >> 20) & 15u);
+            const uint32_t di2 = (((uint32_t)sl23 >> 16) & 0xf0u) | (((uint32_t)rw2 >> 20) & 15u);
+            const uint32_t di3 = (((uint32_t)(sl23 >> 32) >> 16) & 0xf0u) | (((uint32_t)rw3 >> 20) & 15u);
+            const __m128i d01 = _mm_unpacklo_epi64(_mm_loadl_epi64((const __m128i*)(t_delim + di0)),
+                                                   _mm_loadl_epi64((const __m128i*)(t_delim + di1)));
+            const __m128i d23 = _mm_unpacklo_epi64(_mm_loadl_epi64((const __m128i*)(t_delim + di2)),
+                                                   _mm_loadl_epi64((const __m128i*)(t_delim + di3)));
+            v_act = _mm256_mask_mov_epi64(v_row, m_delim, _mm256_inserti128_si256(_mm256_castsi128_si256(d01), d23, 1));
+        }
+
+        const __m128i v_act_lo = _mm256_cvtepi64_epi32(v_act);
+        const __m128i v_ctrl = _mm256_cvtepi64_epi32(_mm256_srli_epi64(v_act, 56));
+        const __mmask8 m_pop = _mm_cmpge_epu32_mask(_mm_and_si128(v_s0_lo, v128_f0000), _mm_and_si128(v_row_lo, v128_f0000));
+        const __mmask8 m_not_pop = (__mmask8)((~m_pop) & 0xfu);
+        const __m128i v_s1_lo = _mm256_cvtepi64_epi32(v_s1);
+        const __mmask8 m_s1_sb = (__mmask8)(_mm_cmpeq_epi32_mask(_mm_and_si128(v_s1_lo, v128_f0000), v128_10000) |
+                                            _mm_test_epi32_mask(v_s1_lo, v128_bit31));
+        const __mmask8 m_cold = (__mmask8)((_mm_test_epi32_mask(v_ctrl, v128_80) |
+                                            (_mm_test_epi32_mask(v_act_lo, v128_bit27) & m_s1_sb)) & m_not_pop);
+
+        if (__builtin_expect(m_cold != 0u, 0))
+        {
+            _mm_storeu_si128((__m128i*)B->pos, v_pos);
+            _mm_storeu_si128((__m128i*)B->sp, v_sp);
+            _mm_storeu_si128((__m128i*)B->out, v_out);
+            _mm256_storeu_si256((__m256i*)B->s0, v_s0);
+            _mm256_storeu_si256((__m256i*)B->s1, v_s1);
+            _mm256_storeu_si256((__m256i*)B->rows, v_row);
+            B->m_want = m_want;
+            wfk_t4_handle_cold_lanes(st, m_cold);
+            v_pos = _mm_loadu_si128((const __m128i*)B->pos);
+            v_sp = _mm_loadu_si128((const __m128i*)B->sp);
+            v_out = _mm_loadu_si128((const __m128i*)B->out);
+            v_s0 = _mm256_loadu_si256((const __m256i*)B->s0);
+            v_s1 = _mm256_loadu_si256((const __m256i*)B->s1);
+            m_want = B->m_want;
+            const __mmask8 m_cdone = (__mmask8)(_mm_cmpge_epu32_mask(v_pos, v_end) &
+                _mm_cmpeq_epi32_mask(_mm_and_si128(_mm256_cvtepi64_epi32(v_s0), v128_f0000), v128_zero));
+            if (__builtin_expect(m_cdone != 0u, 0))
+            {
+                _mm_storeu_si128((__m128i*)B->fn_s0, v_fn_s0);
+                _mm_storeu_si128((__m128i*)B->end, v_end);
+                B->active = active;
+                wfk_t4_refill_lanes(st, m_cdone, ord_n);
+                v_pos = _mm_loadu_si128((const __m128i*)B->pos);
+                v_fn_s0 = _mm_loadu_si128((const __m128i*)B->fn_s0);
+                v_end = _mm_loadu_si128((const __m128i*)B->end);
+                v_sp = _mm_loadu_si128((const __m128i*)B->sp);
+                v_out = _mm_loadu_si128((const __m128i*)B->out);
+                v_s0 = _mm256_loadu_si256((const __m256i*)B->s0);
+                v_s1 = _mm256_loadu_si256((const __m256i*)B->s1);
+                m_want = B->m_want;
+                active = B->active;
+            }
+            continue;
+        }
+
+        const __m128i v_rel_pos = _mm_sub_epi32(v_pos, v_fn_s0);
+        const __m128i v_s0_hi = _mm256_cvtepi64_epi32(_mm256_srli_epi64(v_s0, 32));
+        const __m128i v_ctok = _mm_mask_mov_epi32(v_rel_pos, _mm_test_epi32_mask(v_ctrl, v128_40), v_s0_hi);
+        const __mmask8 m_cr = _mm_test_epi32_mask(v_act_lo, v128_bit25);
+        const __m128i v_aux_val = _mm_add_epi32(_mm_and_si128(_mm_srli_epi32(v_s0_lo, 24), v128_7f),
+                                                _mm_maskz_mov_epi32((__mmask8)((~m_want) & 0xfu), v128_1));
+        const __m128i v_crec_lo = _mm_or_si128(_mm_and_si128(v_act_lo, v128_ffff), _mm_maskz_slli_epi32(m_cr, v_aux_val, 16));
+        const __m256i v_ctok64 = _mm256_slli_epi64(_mm256_cvtepu32_epi64(v_ctok), 32);
+        const __m256i v_crec = _mm256_or_si256(_mm256_cvtepu32_epi64(v_crec_lo), v_ctok64);
+        const __m256i v_rec = _mm256_mask_mov_epi64(v_crec, m_pop, _mm256_and_si256(v_s0, v256_pop_mask));
+
+        const __mmask8 m_emit = (__mmask8)(m_pop | _mm_test_epi32_mask(v_ctrl, v128_1));
+        if (m_emit != 0u)
+        {
+            const uint64_t o01 = (uint64_t)_mm_cvtsi128_si64(v_out);
+            const uint64_t o23 = (uint64_t)_mm_extract_epi64(v_out, 1);
+            const __m128i rec_lo = _mm256_castsi256_si128(v_rec);
+            const __m128i rec_hi = _mm256_extracti128_si256(v_rec, 1);
+            recs_all[(uint32_t)o01] = (uint64_t)_mm_cvtsi128_si64(rec_lo);
+            recs_all[(uint32_t)(o01 >> 32)] = (uint64_t)_mm_extract_epi64(rec_lo, 1);
+            recs_all[(uint32_t)o23] = (uint64_t)_mm_cvtsi128_si64(rec_hi);
+            recs_all[(uint32_t)(o23 >> 32)] = (uint64_t)_mm_extract_epi64(rec_hi, 1);
+            v_out = _mm_mask_add_epi32(v_out, m_emit, v_out, v128_1);
+        }
+
+        const __mmask8 m_stk_pop = (__mmask8)(m_pop | _mm_test_epi32_mask(v_ctrl, v128_4));
+        const __mmask8 m_stk_push = (__mmask8)(m_not_pop & _mm_test_epi32_mask(v_ctrl, v128_2));
+        const __mmask8 m_stk_pr = (__mmask8)(m_not_pop & _mm_test_epi32_mask(v_ctrl, v128_8));
+
+        __m256i v_reloaded = v_s1;
+        __mmask8 m_sp_gt = 0u;
+        if (m_stk_pop != 0u)
+        {
+            m_sp_gt = _mm_cmpgt_epu32_mask(v_sp, v_sp_min);
+            const __m128i v_sp_prev = _mm_mask_sub_epi32(v_sp, m_sp_gt, v_sp, v128_1);
+            const uint64_t spp01 = (uint64_t)_mm_cvtsi128_si64(v_sp_prev);
+            const uint64_t spp23 = (uint64_t)_mm_extract_epi64(v_sp_prev, 1);
+            const __m128i rl_lo = _mm_unpacklo_epi64(_mm_loadl_epi64((const __m128i*)(stk_flat + (uint32_t)spp01)),
+                                                     _mm_loadl_epi64((const __m128i*)(stk_flat + (uint32_t)(spp01 >> 32))));
+            const __m128i rl_hi = _mm_unpacklo_epi64(_mm_loadl_epi64((const __m128i*)(stk_flat + (uint32_t)spp23)),
+                                                     _mm_loadl_epi64((const __m128i*)(stk_flat + (uint32_t)(spp23 >> 32))));
+            v_reloaded = _mm256_inserti128_si256(_mm256_castsi128_si256(rl_lo), rl_hi, 1);
+        }
+        if (m_stk_push != 0u)
+        {
+            const uint64_t sp01 = (uint64_t)_mm_cvtsi128_si64(v_sp);
+            const uint64_t sp23 = (uint64_t)_mm_extract_epi64(v_sp, 1);
+            const __m128i s1_lo = _mm256_castsi256_si128(v_s1);
+            const __m128i s1_hi = _mm256_extracti128_si256(v_s1, 1);
+            stk_flat[(uint32_t)sp01] = (uint64_t)_mm_cvtsi128_si64(s1_lo);
+            stk_flat[(uint32_t)(sp01 >> 32)] = (uint64_t)_mm_extract_epi64(s1_lo, 1);
+            stk_flat[(uint32_t)sp23] = (uint64_t)_mm_cvtsi128_si64(s1_hi);
+            stk_flat[(uint32_t)(sp23 >> 32)] = (uint64_t)_mm_extract_epi64(s1_hi, 1);
+        }
+
+        const __m256i v_s0_stay = _mm256_mask_add_epi64(v_s0, _mm_test_epi32_mask(v_act_lo, v128_bit26), v_s0, v256_bit24);
+        const __m256i v_new_s0 = _mm256_or_si256(_mm256_and_si256(_mm256_srli_epi64(v_act, 32), v256_ffffff), v_ctok64);
+        const __m256i v_ns0 = _mm256_mask_mov_epi64(_mm256_mask_mov_epi64(v_s0_stay, m_stk_pr, v_new_s0), m_stk_pop, v_s1);
+        v_s1 = _mm256_mask_mov_epi64(_mm256_mask_mov_epi64(v_s1, m_stk_push, v_s0), m_stk_pop, v_reloaded);
+        v_s0 = v_ns0;
+        v_sp = _mm_mask_add_epi32(v_sp, m_stk_push, v_sp, v128_1);
+        v_sp = _mm_mask_sub_epi32(v_sp, (__mmask8)(m_stk_pop & m_sp_gt), v_sp, v128_1);
+
+        const __mmask8 m_adv = (__mmask8)(m_not_pop & (~_mm_test_epi32_mask(v_ctrl, v128_10) & 0xfu));
+        m_want = (__mmask8)((m_pop & m_want) | (m_not_pop & _mm_test_epi32_mask(v_ctrl, v128_20)));
+        const __m128i v_skip = _mm_set_epi32((int)(cs3 >> 8), (int)(cs2 >> 8), (int)(cs1 >> 8), (int)(cs0 >> 8));
+        v_pos = _mm_mask_add_epi32(v_pos, m_adv, v_pos, v_skip);
+
+        const __mmask8 m_done = (__mmask8)(_mm_cmpge_epu32_mask(v_pos, v_end) &
+            _mm_cmpeq_epi32_mask(_mm_and_si128(_mm256_cvtepi64_epi32(v_s0), v128_f0000), v128_zero));
+        if (__builtin_expect(m_done != 0u, 0))
+        {
+            _mm_storeu_si128((__m128i*)B->pos, v_pos);
+            _mm_storeu_si128((__m128i*)B->fn_s0, v_fn_s0);
+            _mm_storeu_si128((__m128i*)B->end, v_end);
+            _mm_storeu_si128((__m128i*)B->sp, v_sp);
+            _mm_storeu_si128((__m128i*)B->out, v_out);
+            _mm256_storeu_si256((__m256i*)B->s0, v_s0);
+            _mm256_storeu_si256((__m256i*)B->s1, v_s1);
+            B->m_want = m_want;
+            B->active = active;
+            wfk_t4_refill_lanes(st, m_done, ord_n);
+            v_pos = _mm_loadu_si128((const __m128i*)B->pos);
+            v_fn_s0 = _mm_loadu_si128((const __m128i*)B->fn_s0);
+            v_end = _mm_loadu_si128((const __m128i*)B->end);
+            v_sp = _mm_loadu_si128((const __m128i*)B->sp);
+            v_out = _mm_loadu_si128((const __m128i*)B->out);
+            v_s0 = _mm256_loadu_si256((const __m256i*)B->s0);
+            v_s1 = _mm256_loadu_si256((const __m256i*)B->s1);
+            m_want = B->m_want;
+            active = B->active;
+        }
+    }
+
+    _mm_storeu_si128((__m128i*)B->pos, v_pos);
+    _mm_storeu_si128((__m128i*)B->sp, v_sp);
+    _mm_storeu_si128((__m128i*)B->out, v_out);
+    _mm256_storeu_si256((__m256i*)B->s0, v_s0);
+    _mm256_storeu_si256((__m256i*)B->s1, v_s1);
+    for (uint32_t k = 0u; k < 4u; k += 1u)
+    {
+        if (((active >> k) & 1u) == 0u) continue;
+        wfk_t4_finish_tail_lane(st, &meta[k], k, B->pos[k], B->sp[k], B->out[k], B->s0[k], B->s1[k], ((m_want >> k) & 1u) ? 128u : 0u);
+    }
+    st->rec_used = B->rec_total;
+    st->rec_alloc = B->rec_alloc;
+}
+
 // ---------- C1-V: 64-wide AVX-512 NSV over <= 64-tok Pure Slices (w/ [], return) + Zero-Branch Pushdown Fallback ----------
 static __m512i wfk_nsv_lanes8, wfk_nsv_up8[6], wfk_nsv_down8[6];
 static uint8_t wfk_v_prec_lut[128] __attribute__((aligned(64)));
@@ -2932,10 +3683,12 @@ static inline __m512i wfk_nsv_next8(__m512i keys, __m512i th)
     return p;
 }
 
-static uint32_t wfk_c1_v_nsv_window(const uint8_t* cls, uint32_t win_start, uint32_t win_len, uint64_t* out_recs64)
+static uint32_t wfk_c1_v_nsv_packed_window(
+    const uint8_t* pack_cls, const uint32_t* pack_tok, uint32_t win_len,
+    uint64_t* out_recs64, uint8_t* out_pref)
 {
     const __mmask64 live = _bzhi_u64(UINT64_MAX, win_len);
-    const __m512i vc = _mm512_maskz_loadu_epi8(live, cls + win_start);
+    const __m512i vc = _mm512_maskz_loadu_epi8(live, pack_cls);
     const __m512i v_prec = _mm512_permutex2var_epi8(_mm512_load_si512(wfk_v_prec_lut), vc, _mm512_load_si512(wfk_v_prec_lut + 64));
     const __m512i v_ra = _mm512_permutex2var_epi8(_mm512_load_si512(wfk_v_rassoc_lut), vc, _mm512_load_si512(wfk_v_rassoc_lut + 64));
     const __m512i v_op = _mm512_permutex2var_epi8(_mm512_load_si512(wfk_v_emit_op_lut), vc, _mm512_load_si512(wfk_v_emit_op_lut + 64));
@@ -2968,44 +3721,176 @@ static uint32_t wfk_c1_v_nsv_window(const uint8_t* cls, uint32_t win_start, uint
     const __m512i v_parc = _mm512_mask_mov_epi8(v_par, _mm512_cmpeq_epi8_mask(_mm512_max_epu8(v_kL, v_kRb), v_zero), _mm512_set1_epi8(64));
 
     uint8_t par_arr[64] __attribute__((aligned(64))), op_arr[64] __attribute__((aligned(64)));
+    uint8_t end_lane[64] __attribute__((aligned(64))), end_cnt[64] __attribute__((aligned(64)));
     _mm512_store_si512(par_arr, v_parc);
     _mm512_store_si512(op_arr, v_op);
+    _mm512_store_si512(end_lane, wfk_nsv_lanes8);
+    _mm512_store_si512(end_cnt, v_zero);
 
-    uint8_t end_lane[64], end_cnt[65];
-    memset(end_cnt, 0, sizeof(end_cnt));
-    uint32_t n_emit = 0u;
-    for (uint32_t i = 0u; i < win_len; i += 1u) { end_lane[i] = (uint8_t)i; n_emit += (op_arr[i] != 0u); }
-    for (int32_t i = (int32_t)win_len - 1; i >= 0; i -= 1)
+    const uint64_t m_op = (uint64_t)(live & _mm512_cmpneq_epi8_mask(v_op, v_zero));
+    const uint64_t m_rp = (uint64_t)(live & _mm512_cmpeq_epi8_mask(vc, _mm512_set1_epi8((char)WFK_CLS_RPAREN)));
+    uint64_t ma = m_op | m_rp;
+    while (ma != 0ULL)
     {
-        if (op_arr[i] == 0u && cls[win_start + (uint32_t)i] != WFK_CLS_RPAREN) continue;
+        const uint32_t i = 63u - (uint32_t)__builtin_clzll(ma);
+        ma ^= (1ULL << i);
         const uint8_t p = par_arr[i];
         if (p < (uint8_t)i && end_lane[i] > end_lane[p]) end_lane[p] = end_lane[i];
     }
-    for (uint32_t i = 0u; i < win_len; i += 1u) if (op_arr[i] != 0u) end_cnt[end_lane[i]] += 1u;
-    uint8_t pref = 0u;
-    for (uint32_t i = 0u; i < win_len; i += 1u) { pref = (uint8_t)(pref + end_cnt[i]); end_cnt[i] = pref; }
-    for (uint32_t i = 0u; i < win_len; i += 1u)
+    uint64_t mc = m_op;
+    while (mc != 0ULL)
     {
+        const uint32_t i = (uint32_t)__builtin_ctzll(mc);
+        mc &= mc - 1ULL;
+        end_cnt[end_lane[i]] += 1u;
+    }
+    const __m512i v_pref = wfk_prefix_sum8(_mm512_load_si512(end_cnt));
+    _mm512_store_si512(end_cnt, v_pref);
+    if (out_pref != NULL) _mm512_store_si512(out_pref, v_pref);
+    const uint32_t n_emit = (uint32_t)end_cnt[win_len - 1u];
+
+    uint64_t me = m_op;
+    while (me != 0ULL)
+    {
+        const uint32_t i = (uint32_t)__builtin_ctzll(me);
+        me &= me - 1ULL;
         const uint8_t op = op_arr[i];
-        if (op == 0u) continue;
         const uint32_t rk = (uint32_t)(--end_cnt[end_lane[i]]);
         uint32_t flg = 0u, aux = 0u;
-        if (op == WFK_OP_RETURN) { flg = WFK_RF_CTRL; aux = (cls[win_start + i + 1u] != WFK_CLS_SEMI) ? 1u : 0u; }
-        else if (op == WFK_OP_FLOAT) flg = WFK_RF_COLD | WFK_RF_C4_STK;
-        else if (op == WFK_OP_STR) flg = WFK_RF_COLD;
-        out_recs64[rk] = wfk_rec_pack64(op, flg, aux, win_start + i);
+        if (__builtin_expect(op == WFK_OP_RETURN, 0)) { flg = WFK_RF_CTRL; aux = (pack_cls[i + 1u] != WFK_CLS_SEMI) ? 1u : 0u; }
+        else if (__builtin_expect(op == WFK_OP_FLOAT, 0)) flg = WFK_RF_COLD | WFK_RF_C4_STK;
+        else if (__builtin_expect(op == WFK_OP_STR, 0)) flg = WFK_RF_COLD;
+        out_recs64[rk] = wfk_rec_pack64(op, flg, aux, pack_tok[i]);
     }
     return n_emit;
 }
 
 static uint64_t wfk_c1_v_nsv_toks = 0u, wfk_c1_v_fb_toks = 0u;
+static uint64_t wfk_c1_v_pack_windows = 0u, wfk_c1_v_pack_toks = 0u;
+static uint32_t wfk_c1_v_gen = 1u;
 
-static void wfk_c1_v_func(WfkState* st, uint32_t fi, uint32_t rec_base)
+static inline void wfk_c1_v_flush_packed(
+    const uint8_t* pack_cls, const uint32_t* pack_tok, uint32_t pack_len,
+    const uint32_t* sl_start, const uint8_t* sl_len, const uint8_t* sl_end_lane, uint32_t n_sl,
+    uint64_t* v_recs, uint32_t* io_vrc, uint64_t* v_slice_info, uint32_t gen)
+{
+    uint8_t pref[64] __attribute__((aligned(64)));
+    const uint32_t base_rc = *io_vrc;
+    const uint32_t n_emit = wfk_c1_v_nsv_packed_window(pack_cls, pack_tok, pack_len, v_recs + base_rc, pref);
+    *io_vrc = base_rc + n_emit;
+    wfk_c1_v_pack_windows += 1u;
+    wfk_c1_v_pack_toks += pack_len;
+    uint32_t prev_p = 0u;
+    for (uint32_t j = 0u; j < n_sl; j += 1u)
+    {
+        const uint32_t cur_p = (uint32_t)pref[sl_end_lane[j]];
+        const uint32_t cnt = cur_p - prev_p;
+        const uint32_t off = base_rc + prev_p;
+        v_slice_info[sl_start[j]] = ((uint64_t)gen << 36) | ((uint64_t)sl_len[j] << 28) | ((uint64_t)cnt << 20) | (uint64_t)off;
+        prev_p = cur_p;
+    }
+}
+
+static void wfk_c1_v_pack_prepare_fn(WfkState* st, uint32_t fi, uint32_t gen)
 {
     const WfkCorpus* const c = st->corpus;
     const uint32_t s0_tok = c->fn_soa_start[fi], end = c->funcs[fi].tok_count;
     const uint8_t* const restrict cls = st->tok_cls + s0_tok;
+    const uint8_t* const restrict pdepth = c->tok_pdepth + s0_tok;
+    uint64_t* const restrict v_slice_info = st->v_slice_info;
+    uint64_t* const restrict v_recs = st->v_pack_recs;
+
+    const __m512i t_ok0 = _mm512_load_si512(wfk_v_pure_ok_lut), t_ok1 = _mm512_load_si512(wfk_v_pure_ok_lut + 64);
+    const __m512i t_dd0 = _mm512_load_si512(wfk_v_depth_delta), t_dd1 = _mm512_load_si512(wfk_v_depth_delta + 64);
+    const __m512i v_semi = _mm512_set1_epi8((char)WFK_CLS_SEMI);
+    const __m512i v_lbr = _mm512_set1_epi8((char)WFK_CLS_LBRACE);
+    const __m512i v_rbr = _mm512_set1_epi8((char)WFK_CLS_RBRACE);
+    const __m512i v_rbre = _mm512_set1_epi8((char)WFK_CLS_RBRACE_ELSE);
+    const __m512i v_seme = _mm512_set1_epi8((char)WFK_CLS_SEMI_ELSE);
+    const __m512i v_zero = _mm512_setzero_si512();
+    const __m512i v_seven = _mm512_set1_epi8(7);
+
+    uint8_t pack_cls[64] __attribute__((aligned(64)));
+    uint32_t pack_tok[64];
+    uint32_t sl_start[32];
+    uint8_t sl_len[32], sl_end_lane[32];
+    uint32_t pack_len = 0u, n_sl = 0u, vrc = 0u;
+
+    // Scan slice boundaries ({, }, ;) at 64 bytes/step and pack all pure <= 64-tok interiors:
+    uint32_t cand_start = 0u;
+    bool cand_valid = true;
+    for (uint32_t blk = 0u; blk < end; blk += 64u)
+    {
+        const uint32_t rem = (end - blk < 64u) ? (end - blk) : 64u;
+        const __mmask64 live = _bzhi_u64(UINT64_MAX, rem);
+        const __m512i vc = _mm512_maskz_loadu_epi8(live, cls + blk);
+        const __mmask64 m_semi = live & _mm512_cmpeq_epi8_mask(vc, v_semi);
+        const __mmask64 m_lbr = live & _mm512_cmpeq_epi8_mask(vc, v_lbr);
+        const __mmask64 m_rbr = live & _mm512_cmpeq_epi8_mask(vc, v_rbr);
+        const __mmask64 m_oth = live & (_mm512_cmpeq_epi8_mask(vc, v_rbre) | _mm512_cmpeq_epi8_mask(vc, v_seme));
+        uint64_t m_sep = (uint64_t)(m_semi | m_lbr | m_rbr | m_oth);
+        while (m_sep != 0ULL)
+        {
+            const uint32_t b = (uint32_t)__builtin_ctzll(m_sep);
+            m_sep &= m_sep - 1ULL;
+            const uint32_t p = blk + b;
+            const bool is_semi = ((m_semi >> b) & 1ULL) != 0ULL;
+            const bool is_good_sep = is_semi || (((m_lbr | m_rbr) >> b) & 1ULL) != 0ULL;
+            if (is_semi && cand_valid && p > cand_start && pdepth[cand_start] == 0u)
+            {
+                const uint32_t slen = p - cand_start + 1u;
+                if (slen <= 64u)
+                {
+                    const __mmask64 sm = _bzhi_u64(UINT64_MAX, slen);
+                    const __m512i sv = _mm512_maskz_loadu_epi8(sm, cls + cand_start);
+                    const __mmask64 mb = sm & _mm512_cmpeq_epi8_mask(_mm512_permutex2var_epi8(t_ok0, sv, t_ok1), v_zero);
+                    if (mb == 0ULL)
+                    {
+                        const __m512i vd = wfk_prefix_sum8(_mm512_permutex2var_epi8(t_dd0, sv, t_dd1));
+                        const __mmask64 m_end_bit = 1ULL << (slen - 1u);
+                        if (_mm512_mask_cmpgt_epu8_mask(sm, vd, v_seven) == 0ULL &&
+                            _mm512_mask_cmpneq_epi8_mask(m_end_bit, vd, v_zero) == 0ULL)
+                        {
+                            if (pack_len + slen > 64u || n_sl >= 32u)
+                            {
+                                wfk_c1_v_flush_packed(pack_cls, pack_tok, pack_len, sl_start, sl_len, sl_end_lane, n_sl,
+                                    v_recs, &vrc, v_slice_info, gen);
+                                pack_len = 0u; n_sl = 0u;
+                            }
+                            memcpy(pack_cls + pack_len, cls + cand_start, slen);
+                            for (uint32_t k = 0u; k < slen; k += 1u) pack_tok[pack_len + k] = cand_start + k;
+                            sl_start[n_sl] = cand_start;
+                            sl_len[n_sl] = (uint8_t)slen;
+                            sl_end_lane[n_sl] = (uint8_t)(pack_len + slen - 1u);
+                            n_sl += 1u;
+                            pack_len += slen;
+                        }
+                    }
+                }
+            }
+            cand_start = p + 1u;
+            cand_valid = is_good_sep;
+        }
+    }
+    if (pack_len > 0u)
+    {
+        wfk_c1_v_flush_packed(pack_cls, pack_tok, pack_len, sl_start, sl_len, sl_end_lane, n_sl,
+            v_recs, &vrc, v_slice_info, gen);
+    }
+}
+
+static void wfk_c1_v_pack_func(WfkState* st, uint32_t fi, uint32_t rec_base, bool use_br_skel)
+{
+    uint32_t gen = wfk_c1_v_gen++;
+    if (gen >= (1u << 27)) { memset(st->v_slice_info, 0, (size_t)st->v_fn_cap * sizeof(uint64_t)); wfk_c1_v_gen = 2u; gen = 1u; }
+    wfk_c1_v_pack_prepare_fn(st, fi, gen);
+
+    const WfkCorpus* const c = st->corpus;
+    const uint32_t s0_tok = c->fn_soa_start[fi], end = c->funcs[fi].tok_count;
+    const uint8_t* const restrict cls = st->tok_cls + s0_tok;
     const uint16_t* const restrict cs16 = st->tok_cs16 + s0_tok;
+    const uint64_t* const restrict v_slice_info = st->v_slice_info;
+    const uint64_t* const restrict v_recs = st->v_pack_recs;
     uint64_t* const restrict stk = st->t4_stk[0];
     uint64_t* const restrict recs64 = (uint64_t*)(st->recs + rec_base);
     const uint64_t root = wfk_pack_stk(0u, 0u, 0u, WFK_ROLE_ROOT, 0u, 0u);
@@ -3016,88 +3901,127 @@ static void wfk_c1_v_func(WfkState* st, uint32_t fi, uint32_t rec_base)
     cio->cls = cls; cio->skip8 = st->tok_skip8 + s0_tok; cio->skip16 = st->tok_skip16 + s0_tok;
     cio->stk = stk; cio->recs64 = recs64; cio->end = end; cio->rec_cap = st->rec_cap - rec_base - 8u;
     cio->for_saved = st->for_saved; cio->for_sp = 0u;
-
-    const __m512i t_ok0 = _mm512_load_si512(wfk_v_pure_ok_lut), t_ok1 = _mm512_load_si512(wfk_v_pure_ok_lut + 64);
-    const __m512i v_semi = _mm512_set1_epi8((char)WFK_CLS_SEMI), v_zero = _mm512_setzero_si512();
+    const uint64_t* const restrict t_cls2 = wfk_t_cls2;
+    const uint64_t* const restrict t_delim = &wfk_t_delim[0][0];
 
     while (pos < end || ((uint32_t)s0 & 0x0f0000u) != 0u)
     {
         const uint32_t s0_rp = ((uint32_t)s0 >> 16) & 15u, s0_role = ((uint32_t)s0 >> 20) & 15u;
-        if (s0_rp == 0u && (s0_role == WFK_ROLE_ROOT || s0_role == WFK_ROLE_BLOCK || s0_role == WFK_ROLE_IF_BLOCK || s0_role == WFK_ROLE_END_BLOCK) && want128 == 128u && pos < end)
+        if (pos < end && (v_slice_info[pos] >> 36) == (uint64_t)gen &&
+            s0_rp == 0u && want128 == 128u &&
+            (s0_role == WFK_ROLE_ROOT || s0_role == WFK_ROLE_BLOCK || s0_role == WFK_ROLE_IF_BLOCK || s0_role == WFK_ROLE_END_BLOCK || s0_role == WFK_ROLE_COLD_BLOCK))
         {
-            const uint32_t rem = end - pos < 64u ? end - pos : 64u;
-            const __mmask64 live = _bzhi_u64(UINT64_MAX, rem);
-            const __m512i vc = _mm512_maskz_loadu_epi8(live, cls + pos);
-            const __mmask64 m_bad = live & _mm512_cmpeq_epi8_mask(_mm512_permutex2var_epi8(t_ok0, vc, t_ok1), v_zero);
-            const __mmask64 m_semi = live & _mm512_cmpeq_epi8_mask(vc, v_semi);
-            const uint32_t first_bad = m_bad != 0ULL ? (uint32_t)__builtin_ctzll(m_bad) : rem;
-            const uint64_t valid_semis = m_semi & _bzhi_u64(UINT64_MAX, first_bad);
-            if (valid_semis != 0ULL)
-            {
-                const uint32_t win_len = (63u - (uint32_t)__builtin_clzll(valid_semis)) + 1u;
-                const __m512i v_dd = _mm512_permutex2var_epi8(_mm512_load_si512(wfk_v_depth_delta), vc, _mm512_load_si512(wfk_v_depth_delta + 64));
-                const __m512i v_d = wfk_prefix_sum8(v_dd);
-                const __mmask64 win_m = _bzhi_u64(UINT64_MAX, win_len);
-                if (_mm512_mask_cmpgt_epu8_mask(win_m, v_d, _mm512_set1_epi8(7)) == 0ULL &&
-                    _mm512_mask_cmpneq_epi8_mask(valid_semis, v_d, v_zero) == 0ULL)
-                {
-                    nrec += wfk_c1_v_nsv_window(cls, pos, win_len, recs64 + nrec);
-                    pos += win_len; wfk_c1_v_nsv_toks += win_len;
-                    continue;
-                }
-            }
+            const uint64_t info = v_slice_info[pos];
+            const uint32_t slen = (uint32_t)((info >> 28) & 255u);
+            const uint32_t cnt = (uint32_t)((info >> 20) & 255u);
+            const uint32_t off = (uint32_t)(info & 0xfffffu);
+            if (cnt > 0u) memcpy(recs64 + nrec, v_recs + off, (size_t)cnt * sizeof(uint64_t));
+            nrec += cnt;
+            pos += slen;
+            wfk_c1_v_nsv_toks += slen;
+            continue;
         }
         wfk_c1_v_fb_toks += 1u;
         const uint32_t cs = cs16[pos];
-        const uint64_t row = wfk_t_cls2[want128 | (cs & 127u)];
-        const uint32_t do_pop = (s0_rp >= (((uint32_t)row >> 16) & 15u));
-        const uint64_t dtr = wfk_t_delim[s0_role][((uint32_t)row >> 20) & 15u];
-        const uint64_t act = wfk_cmov64_hard(((uint32_t)row >> 24) & 1u, dtr, row);
-        const uint32_t ctrl = (uint32_t)(act >> 56);
-        const uint32_t s1_sb = ((((uint32_t)s1 & 0x0f0000u) == 0x010000u) | ((uint32_t)s1 >> 31));
-        const uint32_t cold = ((ctrl >> 7) | ((((uint32_t)act >> 27) & 1u) & s1_sb)) & (do_pop ^ 1u);
-        if (__builtin_expect(cold != 0u, 0))
+        const uint64_t row = t_cls2[want128 | (cs & 127u)];
+        if (use_br_skel)
         {
-            cio->pos = pos; cio->sp = sp; cio->nrec = nrec; cio->want128 = want128; cio->s0 = s0; cio->s1 = s1;
-            wfk_c1_handle_cold(cio, row);
-            pos = cio->pos; sp = cio->sp; nrec = cio->nrec; want128 = cio->want128; s0 = cio->s0; s1 = cio->s1;
-            continue;
+            if (s0_rp >= (((uint32_t)row >> 16) & 15u))
+            {
+                recs64[nrec++] = s0 & UINT64_C(0xffffffff0000ffff);
+                s0 = s1; s1 = sp > 0u ? stk[--sp] : root;
+                continue;
+            }
+            uint64_t act = row;
+            if (((uint32_t)row >> 24) & 1u) act = t_delim[(s0_role << 4) | (((uint32_t)row >> 20) & 15u)];
+            const uint32_t ctrl = (uint32_t)(act >> 56);
+            if (__builtin_expect((ctrl & 0x80u) != 0u ||
+                ((((uint32_t)act >> 27) & 1u) != 0u && ((((uint32_t)s1 & 0x0f0000u) == 0x010000u) || ((uint32_t)s1 >> 31) != 0u)), 0))
+            {
+                cio->pos = pos; cio->sp = sp; cio->nrec = nrec; cio->want128 = want128; cio->s0 = s0; cio->s1 = s1;
+                wfk_c1_handle_cold(cio, row);
+                pos = cio->pos; sp = cio->sp; nrec = cio->nrec; want128 = cio->want128; s0 = cio->s0; s1 = cio->s1;
+                continue;
+            }
+            const uint32_t c_tok = (ctrl & WFK_C_STOK) ? (uint32_t)(s0 >> 32) : pos;
+            if (ctrl & WFK_C_EMIT)
+            {
+                uint32_t aux = 0u;
+                if (__builtin_expect(((uint32_t)act >> 25) & 1u, 0)) aux = (((uint32_t)s0 >> 24) & 127u) + ((want128 >> 7) ^ 1u);
+                recs64[nrec++] = (act & 0xffffu) | ((uint64_t)aux << 16) | ((uint64_t)c_tok << 32);
+            }
+            if (ctrl & WFK_C_PUSH) { stk[sp++] = s1; s1 = s0; s0 = ((act >> 32) & 0x00ffffffu) | ((uint64_t)c_tok << 32); }
+            else if (ctrl & WFK_C_POP) { s0 = s1; s1 = sp > 0u ? stk[--sp] : root; }
+            else if (ctrl & WFK_C_PR) { s0 = ((act >> 32) & 0x00ffffffu) | ((uint64_t)c_tok << 32); }
+            else if (__builtin_expect(((uint32_t)act >> 26) & 1u, 0)) { s0 += UINT64_C(1) << 24; }
+            want128 = (ctrl & WFK_C_WANT) << 2;
+            if (__builtin_expect((ctrl & WFK_C_NADV) == 0u, 1)) pos += cs >> 8;
         }
-        const uint32_t not_pop = do_pop ^ 1u;
-        const uint32_t c_tok = wfk_cmov32_hard(ctrl & WFK_C_STOK, (uint32_t)(s0 >> 32), pos);
-        const uint32_t cm = -(((uint32_t)act >> 25) & 1u);
-        const uint32_t aux = ((((uint32_t)s0 >> 24) & 127u) + ((want128 >> 7) ^ 1u)) & cm;
-        const uint64_t cons_rec = (act & 0xffffu) | ((uint64_t)aux << 16) | ((uint64_t)c_tok << 32);
-        const uint64_t pm_pop = -(uint64_t)do_pop;
-        recs64[nrec] = (cons_rec & ~pm_pop) | ((s0 & UINT64_C(0xffffffff0000ffff)) & pm_pop);
-        nrec += do_pop | (ctrl & 1u);
-        const uint64_t new_s0 = ((act >> 32) & 0x00ffffffu) | ((uint64_t)c_tok << 32);
-        const uint32_t stk_pop = do_pop | ((ctrl >> 2) & 1u), stk_push = not_pop & ((ctrl >> 1) & 1u), stk_pr = not_pop & ((ctrl >> 3) & 1u);
-        const uint64_t s0_stay = s0 + (((uint64_t)((act >> 26) & 1u)) << 24);
-        const uint64_t reloaded = stk[sp ? (sp - 1u) : 0u];
-        stk[sp] = s1;
-        const uint64_t m_pr = -(uint64_t)stk_pr, m_spop = -(uint64_t)stk_pop, m_spush = -(uint64_t)stk_push;
-        const uint64_t ns0 = (((s0_stay & ~m_pr) | (new_s0 & m_pr)) & ~m_spop) | (s1 & m_spop);
-        s1 = (((s1 & ~m_spush) | (s0 & m_spush)) & ~m_spop) | (reloaded & m_spop);
-        s0 = ns0;
-        sp += stk_push - (stk_pop & (sp != 0u));
-        const uint32_t adv = not_pop & (((ctrl >> 4) & 1u) ^ 1u);
-        want128 = wfk_cmov32_hard(not_pop, (ctrl & WFK_C_WANT) << 2, want128);
-        pos += (cs >> 8) & -adv;
+        else
+        {
+            const uint32_t do_pop = (s0_rp >= (((uint32_t)row >> 16) & 15u));
+            const uint64_t dtr = t_delim[(s0_role << 4) | (((uint32_t)row >> 20) & 15u)];
+            const uint64_t act = wfk_cmov64_hard(((uint32_t)row >> 24) & 1u, dtr, row);
+            const uint32_t ctrl = (uint32_t)(act >> 56);
+            const uint32_t s1_sb = ((((uint32_t)s1 & 0x0f0000u) == 0x010000u) | ((uint32_t)s1 >> 31));
+            const uint32_t cold = ((ctrl >> 7) | ((((uint32_t)act >> 27) & 1u) & s1_sb)) & (do_pop ^ 1u);
+            if (__builtin_expect(cold != 0u, 0))
+            {
+                cio->pos = pos; cio->sp = sp; cio->nrec = nrec; cio->want128 = want128; cio->s0 = s0; cio->s1 = s1;
+                wfk_c1_handle_cold(cio, row);
+                pos = cio->pos; sp = cio->sp; nrec = cio->nrec; want128 = cio->want128; s0 = cio->s0; s1 = cio->s1;
+                continue;
+            }
+            const uint32_t not_pop = do_pop ^ 1u;
+            const uint32_t c_tok = wfk_cmov32_hard(ctrl & WFK_C_STOK, (uint32_t)(s0 >> 32), pos);
+            const uint32_t cm = -(((uint32_t)act >> 25) & 1u);
+            const uint32_t aux = ((((uint32_t)s0 >> 24) & 127u) + ((want128 >> 7) ^ 1u)) & cm;
+            const uint64_t cons_rec = (act & 0xffffu) | ((uint64_t)aux << 16) | ((uint64_t)c_tok << 32);
+            const uint64_t pm_pop = -(uint64_t)do_pop;
+            recs64[nrec] = (cons_rec & ~pm_pop) | ((s0 & UINT64_C(0xffffffff0000ffff)) & pm_pop);
+            nrec += do_pop | (ctrl & 1u);
+            const uint64_t new_s0 = ((act >> 32) & 0x00ffffffu) | ((uint64_t)c_tok << 32);
+            const uint32_t stk_pop = do_pop | ((ctrl >> 2) & 1u), stk_push = not_pop & ((ctrl >> 1) & 1u), stk_pr = not_pop & ((ctrl >> 3) & 1u);
+            const uint64_t s0_stay = s0 + (((uint64_t)((act >> 26) & 1u)) << 24);
+            const uint64_t reloaded = stk[sp ? (sp - 1u) : 0u];
+            stk[sp] = s1;
+            const uint64_t m_pr = -(uint64_t)stk_pr, m_spop = -(uint64_t)stk_pop, m_spush = -(uint64_t)stk_push;
+            const uint64_t ns0 = (((s0_stay & ~m_pr) | (new_s0 & m_pr)) & ~m_spop) | (s1 & m_spop);
+            s1 = (((s1 & ~m_spush) | (s0 & m_spush)) & ~m_spop) | (reloaded & m_spop);
+            s0 = ns0;
+            sp += stk_push - (stk_pop & (sp != 0u));
+            const uint32_t adv = not_pop & (((ctrl >> 4) & 1u) ^ 1u);
+            want128 = wfk_cmov32_hard(not_pop, (ctrl & WFK_C_WANT) << 2, want128);
+            pos += (cs >> 8) & -adv;
+        }
     }
     wfk_build_parent_extent(st->recs + rec_base, nrec, rec_base, st->rec_tree + rec_base, st->rec_child + rec_base, st->pe_vstk);
     st->fn_ranges[fi].rec_start = rec_base; st->fn_ranges[fi].rec_count = nrec;
 }
 
-static void wfk_pass_c1_v(WfkState* st)
+static void wfk_pass_c1_v_win_only(WfkState* st)
+{
+    const uint32_t nf = st->corpus->hdr.n_funcs;
+    wfk_c1_v_pack_windows = 0u; wfk_c1_v_pack_toks = 0u;
+    for (uint32_t i = 0u; i < nf; i += 1u)
+    {
+        if (st->fn_covered[i] == 0u) continue;
+        uint32_t gen = wfk_c1_v_gen++;
+        if (gen >= (1u << 27)) { memset(st->v_slice_info, 0, (size_t)st->v_fn_cap * sizeof(uint64_t)); wfk_c1_v_gen = 2u; gen = 1u; }
+        wfk_c1_v_pack_prepare_fn(st, i, gen);
+    }
+}
+
+static void wfk_pass_c1_v_impl(WfkState* st, bool use_br_skel)
 {
     const uint32_t nf = st->corpus->hdr.n_funcs;
     uint32_t rec_alloc = 1u, rec_total = 0u;
     wfk_c1_v_nsv_toks = 0u; wfk_c1_v_fb_toks = 0u;
+    wfk_c1_v_pack_windows = 0u; wfk_c1_v_pack_toks = 0u;
     for (uint32_t i = 0u; i < nf; i += 1u)
     {
         if (st->fn_covered[i] == 0u) { st->fn_ranges[i].rec_start = rec_alloc; st->fn_ranges[i].rec_count = 0u; continue; }
-        wfk_c1_v_func(st, i, rec_alloc);
+        wfk_c1_v_pack_func(st, i, rec_alloc, use_br_skel);
         const uint32_t nr = st->fn_ranges[i].rec_count;
         rec_total += nr;
         rec_alloc += nr + 2u;
@@ -3105,6 +4029,9 @@ static void wfk_pass_c1_v(WfkState* st)
     st->rec_used = rec_total;
     st->rec_alloc = rec_alloc;
 }
+
+static void wfk_pass_c1_v(WfkState* st) { wfk_pass_c1_v_impl(st, false); }
+static void wfk_pass_c1_v_br(WfkState* st) { wfk_pass_c1_v_impl(st, true); }
 
 // ============================================================================
 // 8. Pass C2 — Contiguous 8-Wide AVX-512 Prefix + Reverse Inherit (ZERO Spills!)
@@ -3549,6 +4476,240 @@ static void wfk_pass_c2(WfkState* st)
 {
     const uint32_t nf = st->corpus->hdr.n_funcs;
     for (uint32_t i = 0u; i < nf; i += 1u) if (st->fn_covered[i] != 0u) wfk_run_c2_func_simd(st, i);
+}
+
+// ---------- C2-br: 8-Wide AVX-512 Reverse with Predicted Branches on Rare Assign/Clob/Slot ----------
+__attribute__((noinline))
+static void wfk_run_c2_func_simd_br(WfkState* st, uint32_t fi)
+{
+    const uint32_t rbase = st->fn_ranges[fi].rec_start, nrec = st->fn_ranges[fi].rec_count;
+    if (nrec == 0u) return;
+    wfk_c2_prefix_func(st, fi);
+
+    const WfkC2Tables* const restrict t = &g_c2;
+    const uint8_t* const restrict xctx = t->xctx_pack;
+    const uint8_t* const restrict pnext = t->pend_next;
+    const WfkRec* const restrict recs = st->recs + rbase;
+    const WfkTree* const restrict tree = st->rec_tree + rbase;
+    const uint64_t* const restrict pref_clob = st->pref_clob + rbase;
+    const uint64_t* const restrict pref_home = st->pref_home + rbase;
+    uint8_t* const restrict ctx = st->rec_ctx + rbase;
+    uint64_t* const restrict c2_out64 = (uint64_t*)(st->rec_c2_out + rbase);
+    const uint64_t fn_last_clob = pref_clob[nrec - 1u];
+
+    const __m512i v_pkind_lut = _mm512_load_si512(t->pend_kind64);
+    const __m512i v_pfn8 = _mm512_load_si512(t->pend_fn8);
+    const __m512i v_id64 = _mm512_set1_epi64((long long)UINT64_C(0x0706050403020100));
+    const __m512i v_blk_off = _mm512_set_epi64(
+        (long long)UINT64_C(0x3838383838383838), (long long)UINT64_C(0x3030303030303030),
+        (long long)UINT64_C(0x2828282828282828), (long long)UINT64_C(0x2020202020202020),
+        (long long)UINT64_C(0x1818181818181818), (long long)UINT64_C(0x1010101010101010),
+        (long long)UINT64_C(0x0808080808080808), 0LL);
+    const __m512i v_ev_base = _mm512_set_epi64(0LL, 0LL, 0LL, 0LL, 0LL, 0LL, 0LL, (long long)UINT64_C(0x0038302820181008));
+
+    const __m256i v_cdst_lut = _mm256_load_si256((const __m256i*)t->call_dst8);
+    const __m256i v_pool_lut = _mm256_load_si256((const __m256i*)t->pool8);
+    const __m256i v_hreg_lut = _mm256_load_si256((const __m256i*)t->hreg8);
+    const __m512i v_hmask_lut = _mm512_load_si512(t->home_mask);
+    const __m512i v_rcm0 = _mm512_load_si512(t->rcm16);
+    const __m512i v_rcm1 = _mm512_load_si512(t->rcm16 + 8);
+    const __m128i v128_10 = _mm_set1_epi8(0x10);
+    const __m128i v128_20 = _mm_set1_epi8(0x20);
+    const __m128i v128_80 = _mm_set1_epi8((char)0x80);
+    const __m256i v256_15 = _mm256_set1_epi32(15);
+    const __m256i v256_ff = _mm256_set1_epi32(255);
+    const __m256i v256_fe = _mm256_set1_epi32(0xfe);
+    const __m256i v256_100 = _mm256_set1_epi32(0x100);
+    const __m256i v256_10000 = _mm256_set1_epi32(0x10000);
+    const __m256i v256_7 = _mm256_set1_epi32(7);
+    const __m512i v512_0 = _mm512_setzero_si512();
+    const __m512i v512_3 = _mm512_set1_epi64(3LL);
+    const __m512i v512_5 = _mm512_set1_epi64(5LL);
+    const __m512i v512_7 = _mm512_set1_epi64(7LL);
+    const __m512i v512_ff = _mm512_set1_epi64(255LL);
+    const __m512i v512_bit11 = _mm512_set1_epi64(1LL << 11);
+
+    uint32_t pending = 0u;
+    int32_t frame_off = -48 - (int32_t)st->fn_ranges[fi].nlocals * 8;
+    int32_t rem = (int32_t)nrec;
+    while (rem >= 8)
+    {
+        rem -= 8;
+        const uint32_t base = (uint32_t)rem;
+        const __m512i v_rec = _mm512_loadu_si512(recs + base);
+        const __mmask8 m_c4stk = _mm512_test_epi64_mask(v_rec, v512_bit11);
+        const __m512i v_tree = _mm512_loadu_si512(tree + base);
+        const __m256i v_sidx = _mm256_and_si256(_mm512_cvtepi64_epi32(v_tree), v256_ff);
+
+        const __m512i v_pk = _mm512_and_si512(_mm512_permutexvar_epi8(_mm512_and_si512(v_rec, v512_ff), v_pkind_lut), v512_3);
+        __m512i v_F = _mm512_permutexvar_epi64(v_pk, v_pfn8);
+        v_F = _mm512_permutexvar_epi8(_mm512_add_epi8(_mm512_alignr_epi64(v_id64, v_F, 1), v_blk_off), v_F);
+        v_F = _mm512_permutexvar_epi8(_mm512_add_epi8(_mm512_alignr_epi64(v_id64, v_F, 2), v_blk_off), v_F);
+        v_F = _mm512_permutexvar_epi8(_mm512_add_epi8(_mm512_alignr_epi64(v_id64, v_F, 4), v_blk_off), v_F);
+        const __m512i v_ev = _mm512_permutexvar_epi8(_mm512_add_epi8(v_ev_base, _mm512_set1_epi8((char)pending)), v_F);
+        uint64_t ev8 = (uint64_t)_mm_cvtsi128_si64(_mm512_castsi512_si128(v_ev));
+        const uint32_t p_in = pending;
+        pending = (uint32_t)(ev8 >> 56);
+        ev8 = (ev8 & UINT64_C(0x00ffffffffffffff)) | ((uint64_t)p_in << 56);
+        const __m256i v_pend = _mm256_cvtepu8_epi32(_mm_cvtsi64_si128((long long)ev8));
+
+        const WfkTree* const tp = tree + base;
+        const uint32_t ps0 = tp[0].par_slot, ps1 = tp[1].par_slot, ps2 = tp[2].par_slot, ps3 = tp[3].par_slot;
+        const uint32_t ps4 = tp[4].par_slot, ps5 = tp[5].par_slot, ps6 = tp[6].par_slot, ps7 = tp[7].par_slot;
+        const uint32_t p0 = ps0 >> 8, p1 = ps1 >> 8, p2 = ps2 >> 8, p3 = ps3 >> 8;
+        const uint32_t p4 = ps4 >> 8, p5 = ps5 >> 8, p6 = ps6 >> 8, p7 = ps7 >> 8;
+        const uint32_t op0 = recs[p0].op, op1 = recs[p1].op, op2 = recs[p2].op, op3 = recs[p3].op;
+        const uint32_t op4 = recs[p4].op, op5 = recs[p5].op, op6 = recs[p6].op, op7 = recs[p7].op;
+        const uint64_t x7 = xctx[((uint32_t)ctx[p7] << 8) | (op7 << 2) | (ps7 & 3u)]; ctx[base + 7u] = (uint8_t)(x7 & 7u);
+        const uint64_t x6 = xctx[((uint32_t)ctx[p6] << 8) | (op6 << 2) | (ps6 & 3u)]; ctx[base + 6u] = (uint8_t)(x6 & 7u);
+        const uint64_t x5 = xctx[((uint32_t)ctx[p5] << 8) | (op5 << 2) | (ps5 & 3u)]; ctx[base + 5u] = (uint8_t)(x5 & 7u);
+        const uint64_t x4 = xctx[((uint32_t)ctx[p4] << 8) | (op4 << 2) | (ps4 & 3u)]; ctx[base + 4u] = (uint8_t)(x4 & 7u);
+        const uint64_t x3 = xctx[((uint32_t)ctx[p3] << 8) | (op3 << 2) | (ps3 & 3u)]; ctx[base + 3u] = (uint8_t)(x3 & 7u);
+        const uint64_t x2 = xctx[((uint32_t)ctx[p2] << 8) | (op2 << 2) | (ps2 & 3u)]; ctx[base + 2u] = (uint8_t)(x2 & 7u);
+        const uint64_t x1 = xctx[((uint32_t)ctx[p1] << 8) | (op1 << 2) | (ps1 & 3u)]; ctx[base + 1u] = (uint8_t)(x1 & 7u);
+        const uint64_t x0 = xctx[((uint32_t)ctx[p0] << 8) | (op0 << 2) | (ps0 & 3u)]; ctx[base + 0u] = (uint8_t)(x0 & 7u);
+        const uint64_t x8 = x0 | (x1 << 8) | (x2 << 16) | (x3 << 24) | (x4 << 32) | (x5 << 40) | (x6 << 48) | (x7 << 56);
+        const __m128i v_x8 = _mm_cvtsi64_si128((long long)x8);
+        const __mmask8 m_x4 = (__mmask8)_mm_test_epi8_mask(v_x8, v128_10);
+        const __mmask8 m_x5 = (__mmask8)_mm_test_epi8_mask(v_x8, v128_20);
+        const __mmask8 m_x7 = (__mmask8)_mm_test_epi8_mask(v_x8, v128_80);
+
+        __m256i v_dreg = _mm256_permutexvar_epi32(v_pend, v_pool_lut);
+        if (__builtin_expect(m_x4 != 0u, 0))
+            v_dreg = _mm256_mask_mov_epi32(v_dreg, m_x4, _mm256_permutexvar_epi32(_mm256_min_epu32(v_sidx, v256_7), v_cdst_lut));
+
+        if (__builtin_expect(m_x5 != 0u, 0))
+        {
+            const __m512i v_hrr = _mm512_loadu_si512(pref_home + base);
+            const __m128i hp0 = _mm_loadu_si128((const __m128i*)(pref_home + (int32_t)tp[0].extent - 1));
+            const __m128i hp1 = _mm_loadu_si128((const __m128i*)(pref_home + (int32_t)tp[1].extent - 1));
+            const __m128i hp2 = _mm_loadu_si128((const __m128i*)(pref_home + (int32_t)tp[2].extent - 1));
+            const __m128i hp3 = _mm_loadu_si128((const __m128i*)(pref_home + (int32_t)tp[3].extent - 1));
+            const __m128i hp4 = _mm_loadu_si128((const __m128i*)(pref_home + (int32_t)tp[4].extent - 1));
+            const __m128i hp5 = _mm_loadu_si128((const __m128i*)(pref_home + (int32_t)tp[5].extent - 1));
+            const __m128i hp6 = _mm_loadu_si128((const __m128i*)(pref_home + (int32_t)tp[6].extent - 1));
+            const __m128i hp7 = _mm_loadu_si128((const __m128i*)(pref_home + (int32_t)tp[7].extent - 1));
+            __m512i v_hprev = _mm512_castsi128_si512(_mm_unpacklo_epi64(hp0, hp1));
+            v_hprev = _mm512_inserti32x4(v_hprev, _mm_unpacklo_epi64(hp2, hp3), 1);
+            v_hprev = _mm512_inserti32x4(v_hprev, _mm_unpacklo_epi64(hp4, hp5), 2);
+            v_hprev = _mm512_inserti32x4(v_hprev, _mm_unpacklo_epi64(hp6, hp7), 3);
+            __m512i v_he0 = _mm512_castsi128_si512(_mm_unpackhi_epi64(hp0, hp1));
+            v_he0 = _mm512_inserti32x4(v_he0, _mm_unpackhi_epi64(hp2, hp3), 1);
+            v_he0 = _mm512_inserti32x4(v_he0, _mm_unpackhi_epi64(hp4, hp5), 2);
+            v_he0 = _mm512_inserti32x4(v_he0, _mm_unpackhi_epi64(hp6, hp7), 3);
+            const __m512i v_lh64 = _mm512_and_si512(_mm512_srli_epi64(v_hprev, 60), v512_7);
+            const __m512i v_hmask = _mm512_permutexvar_epi64(v_lh64, v_hmask_lut);
+            const __m512i v_hdiff = _mm512_and_si512(_mm512_sub_epi64(v_hrr, v_he0), v_hmask);
+            const __mmask8 m_use_home = (__mmask8)(m_x5 & _mm512_cmplt_epu64_mask(v_lh64, v512_5) & _mm512_cmpeq_epi64_mask(v_hdiff, v512_0));
+            const __m256i v_hreg = _mm256_permutexvar_epi32(_mm512_cvtepi64_epi32(v_lh64), v_hreg_lut);
+            v_dreg = _mm256_mask_mov_epi32(v_dreg, m_use_home, v_hreg);
+        }
+
+        if (pref_clob[base] != fn_last_clob)
+        {
+            const __m512i v_crr = _mm512_loadu_si512(pref_clob + base);
+            __m512i v_cp = _mm512_castsi128_si512(_mm_unpacklo_epi64(_mm_loadl_epi64((const __m128i*)(pref_clob + p0)), _mm_loadl_epi64((const __m128i*)(pref_clob + p1))));
+            v_cp = _mm512_inserti32x4(v_cp, _mm_unpacklo_epi64(_mm_loadl_epi64((const __m128i*)(pref_clob + p2)), _mm_loadl_epi64((const __m128i*)(pref_clob + p3))), 1);
+            v_cp = _mm512_inserti32x4(v_cp, _mm_unpacklo_epi64(_mm_loadl_epi64((const __m128i*)(pref_clob + p4)), _mm_loadl_epi64((const __m128i*)(pref_clob + p5))), 2);
+            v_cp = _mm512_inserti32x4(v_cp, _mm_unpacklo_epi64(_mm_loadl_epi64((const __m128i*)(pref_clob + p6)), _mm_loadl_epi64((const __m128i*)(pref_clob + p7))), 3);
+            const __m512i v_dcl = _mm512_cvtepu32_epi64(_mm256_min_epu32(v_dreg, v256_15));
+            const __m512i v_rcm = _mm512_permutex2var_epi64(v_rcm0, v_dcl, v_rcm1);
+            const __mmask8 m_clob = _mm512_test_epi64_mask(_mm512_sub_epi64(v_cp, v_crr), v_rcm);
+            v_dreg = _mm256_mask_mov_epi32(v_dreg, m_clob, v256_fe);
+        }
+
+        const __mmask8 m_need = (__mmask8)(_mm256_cmpeq_epi32_mask(v_dreg, v256_fe) | m_c4stk);
+        __m256i v_slot = _mm256_setzero_si256();
+        if (__builtin_expect(m_need != 0u, 0))
+        {
+            const __m256i v_delta = _mm256_cvtepu8_epi32(_mm_loadl_epi64((const __m128i*)t->rev_need_off[m_need]));
+            v_slot = _mm256_maskz_mov_epi32(m_need, _mm256_sub_epi32(_mm256_set1_epi32(frame_off), v_delta));
+            frame_off -= (int32_t)t->rev_need_off[m_need][0];
+        }
+
+        const __m256i v_out_lo = _mm256_or_si256(v_dreg, _mm256_or_si256(_mm256_maskz_mov_epi32(m_x7, v256_100), _mm256_maskz_mov_epi32(m_need, v256_10000)));
+        const __m512i v_c2out = _mm512_or_si512(_mm512_cvtepu32_epi64(v_out_lo), _mm512_slli_epi64(_mm512_cvtepu32_epi64(v_slot), 32));
+        _mm512_storeu_si512(c2_out64 + base, v_c2out);
+    }
+
+    const uint8_t* const restrict pool = t->pool[0];
+    for (int32_t ri = rem - 1; ri >= 0; ri -= 1)
+    {
+        const uint32_t rr = (uint32_t)ri;
+        const WfkRec rec = recs[rr];
+        const WfkTree tr = tree[rr];
+        const uint32_t p = tr.par_slot >> 8, s_idx = tr.par_slot & 255u;
+        const uint8_t x = xctx[((uint32_t)ctx[p] << 8) | ((uint32_t)recs[p].op << 2) | (s_idx & 3u)];
+        ctx[rr] = x & 7u;
+        uint32_t dreg = (x & 0x10u) ? t->call_dst[s_idx] : pool[pending];
+        if (__builtin_expect((x & 0x20u) != 0u, 0))
+        {
+            const uint32_t e0 = tr.extent;
+            const uint32_t lh = (uint32_t)(pref_home[(int32_t)e0 - 1] >> 60) & 7u;
+            if (lh < 5u && ((pref_home[rr] - pref_home[e0]) & t->home_mask[lh]) == 0u) dreg = t->home_regs8[lh];
+        }
+        const uint64_t cd = pref_clob[p] - pref_clob[rr];
+        if (__builtin_expect(cd != 0u && (cd & t->reg_clob_mask[dreg]) != 0u, 0)) dreg = 0xfeu;
+        const uint32_t need_slot = (dreg == 0xfeu) | ((rec.flags >> 3) & 1u);
+        uint32_t slot = 0u;
+        if (__builtin_expect(need_slot != 0u, 0)) { frame_off -= 16; slot = (uint32_t)frame_off; }
+        c2_out64[rr] = (uint64_t)dreg | ((uint64_t)(x >> 7) << 8) | ((uint64_t)need_slot << 16) | ((uint64_t)slot << 32);
+        pending = pnext[(pending << 6) | rec.op];
+    }
+    st->fn_ranges[fi].frame_size = (uint32_t)((-frame_off + 15) & ~15);
+}
+
+static void wfk_pass_c2_br(WfkState* st)
+{
+    const uint32_t nf = st->corpus->hdr.n_funcs;
+    for (uint32_t i = 0u; i < nf; i += 1u) if (st->fn_covered[i] != 0u) wfk_run_c2_func_simd_br(st, i);
+}
+
+static void wfk_pass_c2_scalar_br(WfkState* st)
+{
+    const uint32_t nf = st->corpus->hdr.n_funcs;
+    const WfkC2Tables* const restrict t = &g_c2;
+    const uint8_t* const restrict xctx = t->xctx_pack;
+    const uint8_t* const restrict pnext = t->pend_next;
+    const uint8_t* const restrict pool = t->pool[0];
+    for (uint32_t fi = 0u; fi < nf; fi += 1u)
+    {
+        if (st->fn_covered[fi] == 0u || st->fn_ranges[fi].rec_count == 0u) continue;
+        wfk_c2_prefix_func(st, fi);
+        const uint32_t rbase = st->fn_ranges[fi].rec_start, nrec = st->fn_ranges[fi].rec_count;
+        const WfkRec* const restrict recs = st->recs + rbase;
+        const WfkTree* const restrict tree = st->rec_tree + rbase;
+        const uint64_t* const restrict pref_clob = st->pref_clob + rbase;
+        const uint64_t* const restrict pref_home = st->pref_home + rbase;
+        uint8_t* const restrict ctx = st->rec_ctx + rbase;
+        uint64_t* const restrict c2_out64 = (uint64_t*)(st->rec_c2_out + rbase);
+        uint32_t pending = 0u;
+        int32_t frame_off = -48 - (int32_t)st->fn_ranges[fi].nlocals * 8;
+        for (int32_t ri = (int32_t)nrec - 1; ri >= 0; ri -= 1)
+        {
+            const uint32_t rr = (uint32_t)ri;
+            const WfkRec rec = recs[rr];
+            const WfkTree tr = tree[rr];
+            const uint32_t p = tr.par_slot >> 8, s_idx = tr.par_slot & 255u;
+            const uint8_t x = xctx[((uint32_t)ctx[p] << 8) | ((uint32_t)recs[p].op << 2) | (s_idx & 3u)];
+            ctx[rr] = x & 7u;
+            uint32_t dreg = (x & 0x10u) ? t->call_dst[s_idx] : pool[pending];
+            if (__builtin_expect((x & 0x20u) != 0u, 0))
+            {
+                const uint32_t e0 = tr.extent;
+                const uint32_t lh = (uint32_t)(pref_home[(int32_t)e0 - 1] >> 60) & 7u;
+                if (lh < 5u && ((pref_home[rr] - pref_home[e0]) & t->home_mask[lh]) == 0u) dreg = t->home_regs8[lh];
+            }
+            const uint64_t cd = pref_clob[p] - pref_clob[rr];
+            if (__builtin_expect(cd != 0u && (cd & t->reg_clob_mask[dreg]) != 0u, 0)) dreg = 0xfeu;
+            const uint32_t need_slot = (dreg == 0xfeu) | ((rec.flags >> 3) & 1u);
+            uint32_t slot = 0u;
+            if (__builtin_expect(need_slot != 0u, 0)) { frame_off -= 16; slot = (uint32_t)frame_off; }
+            c2_out64[rr] = (uint64_t)dreg | ((uint64_t)(x >> 7) << 8) | ((uint64_t)need_slot << 16) | ((uint64_t)slot << 32);
+            pending = pnext[(pending << 6) | rec.op];
+        }
+        st->fn_ranges[fi].frame_size = (uint32_t)((-frame_off + 15) & ~15);
+    }
 }
 
 // ============================================================================
@@ -4528,8 +5689,143 @@ static void wfk_c3_emit_func_simd(WfkState* st, uint32_t fi, uint32_t* io_mc)
     *io_mc = mc;
 }
 
+static void wfk_c3_run_range_br(
+    WfkState* st, uint32_t fi, uint32_t r_cur, uint32_t r_end,
+    uint64_t* restrict vstk, uint32_t vsp, uint64_t v0, uint32_t mc, uint32_t mc0, uint32_t* io_mop_total)
+{
+    const WfkCorpus* const c = st->corpus;
+    const WfkC3Tables* const restrict t = &g_c3;
+    const uint64_t* const restrict vals64 = st->tok_val64 + c->fn_soa_start[fi];
+    const WfkRec* const restrict recs = st->recs;
+    const WfkC2Out* const restrict c2_out = st->rec_c2_out;
+    uint64_t* const restrict c3_meta64 = (uint64_t*)st->rec_c3_meta;
+    uint64_t* const restrict mops = st->mops;
+
+    for (uint32_t r = r_cur; r < r_end; r += 1u)
+    {
+        const WfkRec rec = recs[r];
+        const uint64_t opk = t->op_pack[rec.op];
+        const uint32_t oflg = (uint32_t)((opk >> 35) & 255u);
+
+        // Fast predicted-branch leaf path (~48% of all records: skips t_type, t_form, c2_out, mop stores!):
+        if ((oflg & 0x01u) != 0u)
+        {
+            const uint64_t lv = vals64[rec.tok];
+            const uint32_t lf = (uint32_t)((lv >> 36) & 7u);
+            if (__builtin_expect(lf != WF_CFORM_COLD, 1))
+            {
+                c3_meta64[r] = ((lv >> 40) & 15u) | ((uint64_t)lf << 8) | ((uint64_t)lf << 16) | ((uint64_t)WF_CFORM_NONE << 24);
+                vstk[vsp++] = v0;
+                v0 = lv;
+                continue;
+            }
+        }
+
+        const WfkC2Out c2 = c2_out[r];
+        const uint32_t dreg = (c2.dst_reg < 16u) ? (uint32_t)c2.dst_reg : WF_REG_RAX;
+        const uint32_t ar = (uint32_t)((opk >> 24) & 3u) + ((uint32_t)rec.aux & (uint32_t)((opk >> 26) & 255u));
+        const uint32_t raw_off = ((opk >> 46) & 1u) ? 2u : ar;
+        const uint32_t lidx = (raw_off > 0u && vsp + 1u > raw_off) ? (vsp + 1u - raw_off) : 0u;
+        const uint64_t rhs = v0;
+        const uint64_t lhs = (raw_off == 1u) ? v0 : vstk[lidx];
+
+        const uint32_t t1 = (uint32_t)((lhs >> 40) & 15u);
+        const uint32_t t2 = (ar >= 2u) ? (uint32_t)((rhs >> 40) & 15u) : WF_CTY_VOID_OTHER;
+        const uint8_t t_row = t->t_type[(opk >> 16) & 7u][t1][t2];
+
+        const uint64_t lv = ((oflg & 0x11u) != 0u) ? vals64[rec.tok] : 0ULL;
+        const uint32_t lhs_f = (uint32_t)(((oflg & 0x01u) ? lv : lhs) >> 36) & 7u;
+        const uint32_t rhs_f = (ar >= 2u) ? ((uint32_t)(rhs >> 36) & 7u) : WF_CFORM_NONE;
+        const uint64_t fp = t->t_form[(opk >> 20) & 7u][(t_row & 0x10u) ? WF_CFORM_COLD : lhs_f][rhs_f];
+
+        const uint32_t dcls = (uint32_t)((lhs >> 44) & 15u);
+        const uint64_t hi_src = (t_row & 0x40u) ? rhs : lhs;
+        const uint32_t is_alu = (oflg >> 6) & 1u;
+        const uint32_t is_sp = is_alu & (uint32_t)(c2.dst_reg == 0xfeu);
+
+        const uint32_t out_ty = (oflg & 0x0cu) ? dcls : (uint32_t)(t_row & 15u);
+        uint32_t out_ptee = (oflg & 0x20u) ? t1 : (uint32_t)((hi_src >> 44) & 15u);
+        if (oflg & 0x04u) out_ptee = dcls;
+        if (oflg & 0x08u) out_ptee = 0u;
+        uint32_t out_f = is_alu ? (uint32_t)((fp >> 4) & 7u) : WF_CFORM_TEMP;
+        if (is_sp) out_f = WF_CFORM_FRAME;
+        if (oflg & 0x04u) out_f = WF_CFORM_MEM;
+        if (oflg & 0x08u) out_f = (uint32_t)t->call_form[dcls];
+        const uint32_t out_reg = (oflg & 0x08u) ? WF_REG_RAX : dreg;
+        const uint32_t out_d = is_sp ? (uint32_t)c2.dst_slot : 0u;
+
+        uint64_t res;
+        if (oflg & 0x11u)
+            res = (oflg & 0x10u) ? ((lv & ~UINT64_C(0xf00000000)) | ((uint64_t)dreg << 32)) : lv;
+        else
+            res = (hi_src & UINT64_C(0x0fff000000000000)) | ((uint64_t)out_ptee << 44) |
+                  ((uint64_t)out_ty << 40) | ((uint64_t)out_f << 36) | ((uint64_t)out_reg << 32) | (uint64_t)out_d;
+
+        uint32_t moff = 0u;
+        if (__builtin_expect(((oflg & 0x02u) | (is_alu & (uint32_t)((fp >> 3) & 1u))) != 0u, 0))
+        {
+            const uint64_t cv = wfk_c3_memb_or_fold_cold(c, (fi << 4) | dreg, rec.tok, opk, lhs, rhs);
+            if ((oflg & 0x02u) != 0u)
+            {
+                res = cv;
+                moff = (oflg & 0x80u) ? ((uint32_t)cv - (uint32_t)lhs) : (uint32_t)cv;
+            }
+            else res = (res & UINT64_C(0xffffff0000000000)) | ((uint64_t)WF_CFORM_IMM << 36) | (uint64_t)(uint32_t)cv;
+        }
+
+        const uint32_t r_tcls = (uint32_t)((res >> 40) & 15u);
+        const uint32_t cnt = (uint32_t)(fp & 7u);
+        if (cnt != 0u)
+        {
+            const uint32_t sz6 = t->cls_sz6[r_tcls];
+            const uint32_t rpack = dreg | (((uint32_t)(lhs >> 32) & 15u) << 4) | (((uint32_t)(rhs >> 32) & 15u) << 8) | ((uint32_t)WF_REG_R11 << 12);
+            const uint32_t o_rr = (uint32_t)(opk & 255u);
+            const uint32_t o1 = ((((uint32_t)(fp >> 16) & 255u) | ((uint32_t)(opk & 0xffffu) << 8)) >> ((uint32_t)(fp >> 24) & 31u)) & 255u;
+            const uint32_t imf = (uint32_t)(fp >> 32) & 15u;
+            const uint32_t lhs_d = (uint32_t)lhs, rhs_d = (uint32_t)rhs;
+            const uint32_t im0 = (imf & 2u) ? rhs_d : ((imf & 1u) ? lhs_d : 0u);
+            const uint32_t im1 = (imf & 8u) ? rhs_d : ((imf & 4u) ? lhs_d : 0u);
+            mops[mc + 0u] = (uint64_t)(((uint32_t)(fp >> 8) & 255u) | sz6 | (((rpack >> ((fp >> 36) & 15u)) & 15u) << 8) | (((rpack >> ((fp >> 40) & 15u)) & 15u) << 12)) | ((uint64_t)im0 << 32);
+            if (cnt >= 2u) mops[mc + 1u] = (uint64_t)(o1 | sz6 | (((rpack >> ((fp >> 44) & 15u)) & 15u) << 8) | (((rpack >> ((fp >> 48) & 15u)) & 15u) << 12)) | ((uint64_t)im1 << 32);
+            if (cnt >= 3u) mops[mc + 2u] = (uint64_t)(o_rr | sz6 | (dreg << 8) | ((uint32_t)WF_REG_R11 << 12));
+            if (__builtin_expect(cnt == 4u, 0)) mops[mc + 3u] = 0ULL;
+            mc += cnt;
+        }
+
+        c3_meta64[r] = (uint64_t)r_tcls | (((res >> 36) & 15u) << 8) | ((uint64_t)lhs_f << 16) | ((uint64_t)rhs_f << 24) | ((uint64_t)moff << 32);
+
+        vstk[vsp] = v0;
+        const uint32_t nvsp = (vsp >= ar + 32u) ? (vsp - ar) : 32u;
+        if ((opk >> 34) & 1u) { v0 = res; vsp = nvsp + 1u; }
+        else { if (ar != 0u) v0 = vstk[nvsp]; vsp = nvsp; }
+    }
+    st->fn_ranges[fi].mop_start = mc0;
+    st->fn_ranges[fi].mop_count = mc - mc0;
+    *io_mop_total += (mc - mc0);
+}
+
+static void wfk_pass_c3_br(WfkState* st)
+{
+    const uint32_t nf = st->corpus->hdr.n_funcs;
+    uint32_t mc = 0u, mop_total = 0u;
+    const __m512i v_z = _mm512_setzero_si512();
+    _mm512_storeu_si512(st->c3_vstk + 0u, v_z); _mm512_storeu_si512(st->c3_vstk + 8u, v_z);
+    _mm512_storeu_si512(st->c3_vstk + 16u, v_z); _mm512_storeu_si512(st->c3_vstk + 24u, v_z);
+    for (uint32_t i = 0u; i < nf; i += 1u)
+    {
+        if (st->fn_covered[i] == 0u) continue;
+        const uint32_t rb = st->fn_ranges[i].rec_start, nr = st->fn_ranges[i].rec_count;
+        if (nr == 0u) { st->fn_ranges[i].mop_start = mc; st->fn_ranges[i].mop_count = 0u; continue; }
+        st->c3_vstk[32u] = 0ULL;
+        wfk_c3_run_range_br(st, i, rb, rb + nr, st->c3_vstk, 32u, 0ULL, mc, mc, &mop_total);
+        mc += st->fn_ranges[i].mop_count;
+    }
+    st->mop_used = mop_total;
+}
+
 static void wfk_pass_c3(WfkState* st) { wfk_c3_t8_run(st, false); }
 static void wfk_pass_c23(WfkState* st) { wfk_pass_c2(st); wfk_c3_t8_run(st, false); }
+static void wfk_pass_c23_br(WfkState* st) { wfk_pass_c2_br(st); wfk_pass_c3_br(st); }
 
 // ============================================================================
 // 10. Strict Verifier (Cross-C1/C2/C3 Bit-Exactness + Ground-Truth WFR1 Oracle)
@@ -4574,10 +5870,67 @@ static uint8_t wfk_op_to_tok_kind(uint8_t op)
 typedef struct WfkVerifyReport WfkVerifyReport;
 struct WfkVerifyReport
 {
-    uint32_t t4_mismatches, v_mismatches, c2_mismatches, c3_mismatches;
+    uint32_t qbr_mismatches, t2_mismatches, t2br_mismatches, t4_mismatches, t4br_mismatches, v_mismatches, vbr_mismatches;
+    uint32_t c2_mismatches, c2br_mismatches, c2sbr_mismatches, c3_mismatches, c3br_mismatches;
     uint64_t wfr_ev_total, wfr_ev_order_ok, wfr_ev_anchored, wfr_ev_anchored_ok;
     uint64_t wfr_ty_checked, wfr_ty_ok, wfr_form_checked, wfr_form_ok, wfr_memb_checked, wfr_memb_ok;
 };
+
+static uint32_t wfk_check_c1_against_ref(WfkState* st, const char* tag)
+{
+    const uint32_t nf = st->corpus->hdr.n_funcs;
+    uint32_t mm = 0u;
+    for (uint32_t fi = 0u; fi < nf; fi += 1u)
+    {
+        if (st->fn_covered[fi] == 0u) continue;
+        const WfkFnRange a = st->fn_ranges_ref[fi], b = st->fn_ranges[fi];
+        if (a.rec_count != b.rec_count ||
+            memcmp(st->recs_ref + a.rec_start, st->recs + b.rec_start, (size_t)a.rec_count * sizeof(WfkRec)) != 0 ||
+            memcmp(st->tree_ref + a.rec_start, st->rec_tree + b.rec_start, (size_t)a.rec_count * sizeof(WfkTree)) != 0)
+        {
+            if (mm < 5u) fprintf(stderr, "  [%s mismatch] fi=%u ref_n=%u got_n=%u\n", tag, fi, a.rec_count, b.rec_count);
+            mm += 1u;
+        }
+    }
+    return mm;
+}
+
+static uint32_t wfk_check_c2_against_ref(WfkState* st, const WfkC2Out* c2_ref, const char* tag)
+{
+    const uint32_t nf = st->corpus->hdr.n_funcs;
+    uint32_t mm = 0u;
+    for (uint32_t fi = 0u; fi < nf; fi += 1u)
+    {
+        if (st->fn_covered[fi] == 0u || st->fn_ranges[fi].rec_count == 0u) continue;
+        const WfkFnRange a = st->fn_ranges_ref[fi], b = st->fn_ranges[fi];
+        if (a.frame_size != b.frame_size ||
+            memcmp(c2_ref + a.rec_start, st->rec_c2_out + b.rec_start, (size_t)a.rec_count * sizeof(WfkC2Out)) != 0)
+        {
+            if (mm < 5u) fprintf(stderr, "  [%s mismatch] fi=%u ref_fs=%u got_fs=%u\n", tag, fi, a.frame_size, b.frame_size);
+            mm += 1u;
+        }
+    }
+    return mm;
+}
+
+static uint32_t wfk_check_c3_against_ref(WfkState* st, const WfkC3Meta* c3_ref, const uint64_t* mops_ref, const char* tag)
+{
+    const uint32_t nf = st->corpus->hdr.n_funcs;
+    uint32_t mm = 0u;
+    for (uint32_t fi = 0u; fi < nf; fi += 1u)
+    {
+        if (st->fn_covered[fi] == 0u || st->fn_ranges[fi].rec_count == 0u) continue;
+        const WfkFnRange a = st->fn_ranges_ref[fi], b = st->fn_ranges[fi];
+        const int mm_meta = memcmp(c3_ref + a.rec_start, st->rec_c3_meta + b.rec_start, (size_t)a.rec_count * sizeof(WfkC3Meta));
+        const int mm_mops = (a.mop_count == b.mop_count) ? memcmp(mops_ref + a.mop_start, st->mops + b.mop_start, (size_t)a.mop_count * sizeof(uint64_t)) : 1;
+        if (a.mop_count != b.mop_count || mm_meta != 0 || mm_mops != 0)
+        {
+            if (mm < 5u) fprintf(stderr, "  [%s mismatch] fi=%u ref_mc=%u got_mc=%u meta=%d mops=%d\n", tag, fi, a.mop_count, b.mop_count, mm_meta != 0, mm_mops != 0);
+            mm += 1u;
+        }
+    }
+    return mm;
+}
 
 static WfkVerifyReport wfk_verify_all(WfkState* st)
 {
@@ -4594,35 +5947,15 @@ static WfkVerifyReport wfk_verify_all(WfkState* st)
     memcpy(st->tree_ref, st->rec_tree, (size_t)ref_alloc * sizeof(WfkTree));
     memcpy(st->fn_ranges_ref, st->fn_ranges, (size_t)nf * sizeof(WfkFnRange));
 
-    wfk_pass_c1_t4(st);
-    for (uint32_t fi = 0u; fi < nf; fi += 1u)
-    {
-        if (st->fn_covered[fi] == 0u) continue;
-        const WfkFnRange a = st->fn_ranges_ref[fi], b = st->fn_ranges[fi];
-        if (a.rec_count != b.rec_count ||
-            memcmp(st->recs_ref + a.rec_start, st->recs + b.rec_start, (size_t)a.rec_count * sizeof(WfkRec)) != 0 ||
-            memcmp(st->tree_ref + a.rec_start, st->rec_tree + b.rec_start, (size_t)a.rec_count * sizeof(WfkTree)) != 0)
-        {
-            if (rep.t4_mismatches < 5u) fprintf(stderr, "  [C1-T4 mismatch] fi=%u ref_n=%u t4_n=%u\n", fi, a.rec_count, b.rec_count);
-            rep.t4_mismatches += 1u;
-        }
-    }
+    wfk_pass_c1_q_br(st); rep.qbr_mismatches = wfk_check_c1_against_ref(st, "C1-Q-br");
+    wfk_pass_c1_t2(st);   rep.t2_mismatches = wfk_check_c1_against_ref(st, "C1-T2");
+    wfk_pass_c1_t2_br(st); rep.t2br_mismatches = wfk_check_c1_against_ref(st, "C1-T2-br");
+    wfk_pass_c1_t4(st);   rep.t4_mismatches = wfk_check_c1_against_ref(st, "C1-T4");
+    wfk_pass_c1_t4_br(st); rep.t4br_mismatches = wfk_check_c1_against_ref(st, "C1-T4-br");
+    wfk_pass_c1_v(st);    rep.v_mismatches = wfk_check_c1_against_ref(st, "C1-V-pack");
+    wfk_pass_c1_v_br(st); rep.vbr_mismatches = wfk_check_c1_against_ref(st, "C1-V-pack-br");
 
-    wfk_pass_c1_v(st);
-    for (uint32_t fi = 0u; fi < nf; fi += 1u)
-    {
-        if (st->fn_covered[fi] == 0u) continue;
-        const WfkFnRange a = st->fn_ranges_ref[fi], b = st->fn_ranges[fi];
-        if (a.rec_count != b.rec_count ||
-            memcmp(st->recs_ref + a.rec_start, st->recs + b.rec_start, (size_t)a.rec_count * sizeof(WfkRec)) != 0 ||
-            memcmp(st->tree_ref + a.rec_start, st->rec_tree + b.rec_start, (size_t)a.rec_count * sizeof(WfkTree)) != 0)
-        {
-            if (rep.v_mismatches < 5u) fprintf(stderr, "  [C1-V mismatch] fi=%u ref_n=%u v_n=%u\n", fi, a.rec_count, b.rec_count);
-            rep.v_mismatches += 1u;
-        }
-    }
-
-    // Exact bit-for-bit cross-check of C2-T8 vs scalar C2, and C3-T8 vs scalar C3:
+    // Exact bit-for-bit cross-check of ALL C2 and C3 forms vs scalar reference:
     wfk_pass_c1_q(st);
     wfk_pass_c2_scalar_ref(st);
     wfk_pass_c3_scalar_ref(st);
@@ -4635,29 +5968,21 @@ static WfkVerifyReport wfk_verify_all(WfkState* st)
     memcpy(st->fn_ranges_ref, st->fn_ranges, (size_t)nf * sizeof(WfkFnRange));
 
     memset(st->rec_c2_out, 0, (size_t)st->rec_alloc * sizeof(WfkC2Out));
+    wfk_pass_c2_scalar_br(st); rep.c2sbr_mismatches = wfk_check_c2_against_ref(st, c2_ref, "C2-scalar-br");
+
+    memset(st->rec_c2_out, 0, (size_t)st->rec_alloc * sizeof(WfkC2Out));
+    wfk_pass_c2_br(st); rep.c2br_mismatches = wfk_check_c2_against_ref(st, c2_ref, "C2-br");
+
+    memset(st->rec_c2_out, 0, (size_t)st->rec_alloc * sizeof(WfkC2Out));
     memset(st->rec_c3_meta, 0, (size_t)st->rec_alloc * sizeof(WfkC3Meta));
     memset(st->mops, 0, (size_t)st->mop_cap * sizeof(uint64_t));
-    wfk_pass_c2(st);
-    wfk_pass_c3(st);
+    wfk_pass_c2(st); rep.c2_mismatches = wfk_check_c2_against_ref(st, c2_ref, "C2-T8");
+    wfk_pass_c3_br(st); rep.c3br_mismatches = wfk_check_c3_against_ref(st, c3_ref, mops_ref, "C3-br");
 
-    for (uint32_t fi = 0u; fi < nf; fi += 1u)
-    {
-        if (st->fn_covered[fi] == 0u || st->fn_ranges[fi].rec_count == 0u) continue;
-        const WfkFnRange a = st->fn_ranges_ref[fi], b = st->fn_ranges[fi];
-        if (a.frame_size != b.frame_size ||
-            memcmp(c2_ref + a.rec_start, st->rec_c2_out + b.rec_start, (size_t)a.rec_count * sizeof(WfkC2Out)) != 0)
-        {
-            if (rep.c2_mismatches < 5u) fprintf(stderr, "  [C2-T8 mismatch] fi=%u ref_fs=%u t8_fs=%u\n", fi, a.frame_size, b.frame_size);
-            rep.c2_mismatches += 1u;
-        }
-        const int mm_meta = memcmp(c3_ref + a.rec_start, st->rec_c3_meta + b.rec_start, (size_t)a.rec_count * sizeof(WfkC3Meta));
-        const int mm_mops = (a.mop_count == b.mop_count) ? memcmp(mops_ref + a.mop_start, st->mops + b.mop_start, (size_t)a.mop_count * sizeof(uint64_t)) : 1;
-        if (a.mop_count != b.mop_count || mm_meta != 0 || mm_mops != 0)
-        {
-            if (rep.c3_mismatches < 5u) fprintf(stderr, "  [C3-T8 mismatch] fi=%u ref_mc=%u t8_mc=%u meta=%d mops=%d\n", fi, a.mop_count, b.mop_count, mm_meta != 0, mm_mops != 0);
-            rep.c3_mismatches += 1u;
-        }
-    }
+    memset(st->rec_c3_meta, 0, (size_t)st->rec_alloc * sizeof(WfkC3Meta));
+    memset(st->mops, 0, (size_t)st->mop_cap * sizeof(uint64_t));
+    wfk_pass_c3(st); rep.c3_mismatches = wfk_check_c3_against_ref(st, c3_ref, mops_ref, "C3-T8");
+
     free(c2_ref); free(c3_ref); free(mops_ref);
 
     for (uint32_t fi = 0u; fi < nf; fi += 1u)
@@ -4720,15 +6045,26 @@ static void wfk_bench_b3(void* p) { wfk_pass_b3((WfkState*)p, false); }
 static void wfk_bench_b3_rc(void* p) { wfk_pass_b3((WfkState*)p, true); }
 static void wfk_bench_b3b(void* p) { wfk_pass_b3b((WfkState*)p); }
 static void wfk_bench_c1_q(void* p) { wfk_pass_c1_q((WfkState*)p); }
+static void wfk_bench_c1_q_br(void* p) { wfk_pass_c1_q_br((WfkState*)p); }
+static void wfk_bench_c1_t2(void* p) { wfk_pass_c1_t2((WfkState*)p); }
+static void wfk_bench_c1_t2_br(void* p) { wfk_pass_c1_t2_br((WfkState*)p); }
 static void wfk_bench_c1_t4(void* p) { wfk_pass_c1_t4((WfkState*)p); }
+static void wfk_bench_c1_t4_br(void* p) { wfk_pass_c1_t4_br((WfkState*)p); }
 static void wfk_bench_c1_v(void* p) { wfk_pass_c1_v((WfkState*)p); }
+static void wfk_bench_c1_v_br(void* p) { wfk_pass_c1_v_br((WfkState*)p); }
+static void wfk_bench_c1_v_win(void* p) { wfk_pass_c1_v_win_only((WfkState*)p); }
 static void wfk_bench_c2(void* p) { wfk_pass_c2((WfkState*)p); }
+static void wfk_bench_c2_br(void* p) { wfk_pass_c2_br((WfkState*)p); }
+static void wfk_bench_c2_sbr(void* p) { wfk_pass_c2_scalar_br((WfkState*)p); }
 static void wfk_bench_c3(void* p) { wfk_pass_c3((WfkState*)p); }
+static void wfk_bench_c3_sc(void* p) { wfk_pass_c3_scalar_ref((WfkState*)p); }
+static void wfk_bench_c3_br(void* p) { wfk_pass_c3_br((WfkState*)p); }
 static void wfk_bench_c23(void* p) { wfk_pass_c23((WfkState*)p); }
+static void wfk_bench_c23_br(void* p) { wfk_pass_c23_br((WfkState*)p); }
 
 static void wfk_print_row(const char* name, const WfkPerfResult* r, double denom, const char* u, double btoks)
 {
-    printf("  %-13s | %6.2f ms | %6.2f cyc/%-3s (%5.2f /tok) | %5.2f ins/%-3s IPC=%4.2f | BM=%6.4f/%-3s | OC=%5.2f/%-3s | L1D=%6.1fK L1I=%5.1fK | run=%5.1f%%\n",
+    printf("  %-14s | %6.2f ms | %6.2f cyc/%-3s (%5.2f /tok) | %5.2f ins/%-3s IPC=%4.2f | BM=%6.4f/%-3s | OC=%5.2f/%-3s | L1D=%6.1fK L1I=%5.1fK | run=%5.1f%%\n",
         name, r->wall_ns * 1e-6,
         denom > 0.0 ? (double)r->cycles / denom : 0.0, u,
         btoks > 0.0 ? (double)r->cycles / btoks : 0.0,
@@ -4794,6 +6130,7 @@ int main(int argc, char** argv)
 
         WfkVerifyReport vr;
         memset(&vr, 0, sizeof(vr));
+        double v_occ_pct = 0.0, v_nsv_pct = 0.0, rec_share_pct = 0.0;
         if (do_verify)
         {
             vr = wfk_verify_all(&st);
@@ -4802,18 +6139,27 @@ int main(int argc, char** argv)
             const double ty_pct = vr.wfr_ty_checked > 0u ? (100.0 * (double)vr.wfr_ty_ok / (double)vr.wfr_ty_checked) : 100.0;
             const double fm_pct = vr.wfr_form_checked > 0u ? (100.0 * (double)vr.wfr_form_ok / (double)vr.wfr_form_checked) : 100.0;
             const double mo_pct = vr.wfr_memb_checked > 0u ? (100.0 * (double)vr.wfr_memb_ok / (double)vr.wfr_memb_checked) : 100.0;
-            const double v_nsv_pct = (wfk_c1_v_nsv_toks + wfk_c1_v_fb_toks) > 0u ? (100.0 * (double)wfk_c1_v_nsv_toks / (double)(wfk_c1_v_nsv_toks + wfk_c1_v_fb_toks)) : 0.0;
-            printf("  verify: C1-T4==C1-Q=%u | C1-V==C1-Q=%u (NSV=%.1f%%) | C2-T8==ref=%u | C3-T8==ref=%u\n",
-                vr.t4_mismatches, vr.v_mismatches, v_nsv_pct, vr.c2_mismatches, vr.c3_mismatches);
-            printf("  oracle: recs=%u (%.2f/tok) mops=%u | anchored_order=%llu/%llu (%.2f%%) all_order=%llu/%llu (%.2f%%)\n",
+            v_nsv_pct = (wfk_c1_v_nsv_toks + wfk_c1_v_fb_toks) > 0u ? (100.0 * (double)wfk_c1_v_nsv_toks / (double)(wfk_c1_v_nsv_toks + wfk_c1_v_fb_toks)) : 0.0;
+            v_occ_pct = wfk_c1_v_pack_windows > 0u ? (100.0 * (double)wfk_c1_v_pack_toks / (double)(wfk_c1_v_pack_windows * 64u)) : 0.0;
+            rec_share_pct = st.rec_used > 0u ? (100.0 * (double)vr.wfr_ev_total / (double)st.rec_used) : 0.0;
+            const uint32_t tot_mm = vr.qbr_mismatches + vr.t2_mismatches + vr.t2br_mismatches + vr.t4_mismatches +
+                vr.t4br_mismatches + vr.v_mismatches + vr.vbr_mismatches + vr.c2_mismatches + vr.c2br_mismatches +
+                vr.c2sbr_mismatches + vr.c3_mismatches + vr.c3br_mismatches;
+            printf("  verify: mismatches=%u (Q-br=%u T2=%u T2-br=%u T4=%u T4-br=%u V=%u V-br=%u | C2=%u C2-br=%u C2-sbr=%u C3=%u C3-br=%u)\n",
+                tot_mm, vr.qbr_mismatches, vr.t2_mismatches, vr.t2br_mismatches, vr.t4_mismatches, vr.t4br_mismatches,
+                vr.v_mismatches, vr.vbr_mismatches, vr.c2_mismatches, vr.c2br_mismatches, vr.c2sbr_mismatches, vr.c3_mismatches, vr.c3br_mismatches);
+            printf("  pack_v: windows=%llu packed_toks=%llu (occupancy=%.1f%%, pure_tok_share=%.1f%%)\n",
+                (unsigned long long)wfk_c1_v_pack_windows, (unsigned long long)wfk_c1_v_pack_toks, v_occ_pct, v_nsv_pct);
+            printf("  oracle: recs=%u (%.2f/tok) mops=%u | recorded_share=%llu/%u (%.2f%%) | anchored=%llu/%llu (%.2f%%) all=%llu/%llu (%.2f%%)\n",
                 st.rec_used, st.covered_toks > 0u ? (double)st.rec_used / (double)st.covered_toks : 0.0, st.mop_used,
+                (unsigned long long)vr.wfr_ev_total, st.rec_used, rec_share_pct,
                 (unsigned long long)vr.wfr_ev_anchored_ok, (unsigned long long)vr.wfr_ev_anchored, anc_pct,
                 (unsigned long long)vr.wfr_ev_order_ok, (unsigned long long)vr.wfr_ev_total, ord_pct);
             printf("          types=%llu/%llu (%.2f%%) forms=%llu/%llu (%.2f%%) memb_off=%llu/%llu (%.2f%%)\n",
                 (unsigned long long)vr.wfr_ty_ok, (unsigned long long)vr.wfr_ty_checked, ty_pct,
                 (unsigned long long)vr.wfr_form_ok, (unsigned long long)vr.wfr_form_checked, fm_pct,
                 (unsigned long long)vr.wfr_memb_ok, (unsigned long long)vr.wfr_memb_checked, mo_pct);
-            if (vr.t4_mismatches > 0u || vr.v_mismatches > 0u || vr.c2_mismatches > 0u || vr.c3_mismatches > 0u) exit_code = 1;
+            if (tot_mm > 0u) exit_code = 1;
         }
         else { wfk_pass_b3(&st, false); wfk_pass_b3b(&st); wfk_pass_c1_q(&st); wfk_pass_c2(&st); wfk_pass_c3(&st); }
 
@@ -4829,46 +6175,96 @@ int main(int argc, char** argv)
             wfk_pass_b3(&st, false);
             const WfkPerfResult r_b3b = wfk_measure_kernel(wfk_bench_b3b, &st, er);
             const WfkPerfResult r_c1_q = wfk_measure_kernel(wfk_bench_c1_q, &st, er);
+            const WfkPerfResult r_c1_q_br = wfk_measure_kernel(wfk_bench_c1_q_br, &st, er);
+            const WfkPerfResult r_c1_t2 = wfk_measure_kernel(wfk_bench_c1_t2, &st, er);
+            const WfkPerfResult r_c1_t2_br = wfk_measure_kernel(wfk_bench_c1_t2_br, &st, er);
             const WfkPerfResult r_c1_t4 = wfk_measure_kernel(wfk_bench_c1_t4, &st, er);
+            const WfkPerfResult r_c1_t4_br = wfk_measure_kernel(wfk_bench_c1_t4_br, &st, er);
             const WfkPerfResult r_c1_v = wfk_measure_kernel(wfk_bench_c1_v, &st, er);
+            const WfkPerfResult r_c1_v_br = wfk_measure_kernel(wfk_bench_c1_v_br, &st, er);
+            const WfkPerfResult r_c1_v_win = wfk_measure_kernel(wfk_bench_c1_v_win, &st, er);
+            const double ptoks = (double)(wfk_c1_v_pack_toks > 0u ? wfk_c1_v_pack_toks : 1u);
             wfk_pass_c1_q(&st);
             const WfkPerfResult r_c2 = wfk_measure_kernel(wfk_bench_c2, &st, er);
+            const WfkPerfResult r_c2_br = wfk_measure_kernel(wfk_bench_c2_br, &st, er);
+            const WfkPerfResult r_c2_sbr = wfk_measure_kernel(wfk_bench_c2_sbr, &st, er);
             const WfkPerfResult r_c3 = wfk_measure_kernel(wfk_bench_c3, &st, er);
+            const WfkPerfResult r_c3_sc = wfk_measure_kernel(wfk_bench_c3_sc, &st, er);
+            const WfkPerfResult r_c3_br = wfk_measure_kernel(wfk_bench_c3_br, &st, er);
             const WfkPerfResult r_c23 = wfk_measure_kernel(wfk_bench_c23, &st, er);
+            const WfkPerfResult r_c23_br = wfk_measure_kernel(wfk_bench_c23_br, &st, er);
 
             wfk_print_row("B3", &r_b3, btoks, "tok", btoks);
             wfk_print_row("B3-refcount", &r_b3_rc, btoks, "tok", btoks);
             wfk_print_row("B3b (AVX512)", &r_b3b, btoks, "tok", btoks);
-            wfk_print_row("C1-Q", &r_c1_q, btoks, "tok", btoks);
-            wfk_print_row("C1-T4", &r_c1_t4, btoks, "tok", btoks);
-            wfk_print_row("C1-V (NSV)", &r_c1_v, btoks, "tok", btoks);
-            wfk_print_row("C2", &r_c2, nrecs, "rec", btoks);
-            wfk_print_row("C3", &r_c3, nrecs, "rec", btoks);
-            wfk_print_row("C2+C3", &r_c23, nrecs, "rec", btoks);
+            wfk_print_row("C1-Q (bf)", &r_c1_q, btoks, "tok", btoks);
+            wfk_print_row("C1-Q-br", &r_c1_q_br, btoks, "tok", btoks);
+            wfk_print_row("C1-T2 (bf)", &r_c1_t2, btoks, "tok", btoks);
+            wfk_print_row("C1-T2-br", &r_c1_t2_br, btoks, "tok", btoks);
+            wfk_print_row("C1-T4 (bf)", &r_c1_t4, btoks, "tok", btoks);
+            wfk_print_row("C1-T4-br", &r_c1_t4_br, btoks, "tok", btoks);
+            wfk_print_row("C1-V-pack(bf)", &r_c1_v, btoks, "tok", btoks);
+            wfk_print_row("C1-V-pack-br", &r_c1_v_br, btoks, "tok", btoks);
+            wfk_print_row("C1-V-win(pk)", &r_c1_v_win, ptoks, "ptk", btoks);
+            wfk_print_row("C2 (bf)", &r_c2, nrecs, "rec", btoks);
+            wfk_print_row("C2-br (SIMD)", &r_c2_br, nrecs, "rec", btoks);
+            wfk_print_row("C2-scalar-br", &r_c2_sbr, nrecs, "rec", btoks);
+            wfk_print_row("C3-T8 (bf)", &r_c3, nrecs, "rec", btoks);
+            wfk_print_row("C3-scalar(bf)", &r_c3_sc, nrecs, "rec", btoks);
+            wfk_print_row("C3-br (sc)", &r_c3_br, nrecs, "rec", btoks);
+            wfk_print_row("C2+C3 (bf)", &r_c23, nrecs, "rec", btoks);
+            wfk_print_row("C2+C3 (br)", &r_c23_br, nrecs, "rec", btoks);
 
-            const WfkPerfResult* best = &r_c1_q; const char* bname = "C1-Q";
-            if (r_c1_t4.cycles < best->cycles) { best = &r_c1_t4; bname = "C1-T4"; }
-            if (r_c1_v.cycles < best->cycles) { best = &r_c1_v; bname = "C1-V"; }
-            const uint64_t sum = r_b3.cycles + r_b3b.cycles + best->cycles + r_c23.cycles;
-            printf("  >> SUMMARY (best C1 = %s): C1=%.2f cyc/tok (BM=%.4f/tok) | C2+C3=%.2f cyc/rec (%.2f cyc/tok) | TOTAL (B3+B3b+C1+C2+C3) = %.2f cyc/tok\n",
-                bname, btoks > 0.0 ? (double)best->cycles / btoks : 0.0, btoks > 0.0 ? (double)best->bmisses / btoks : 0.0,
-                nrecs > 0.0 ? (double)r_c23.cycles / nrecs : 0.0, btoks > 0.0 ? (double)r_c23.cycles / btoks : 0.0,
-                btoks > 0.0 ? (double)sum / btoks : 0.0);
+            const WfkPerfResult* c1_all[8] = { &r_c1_q, &r_c1_q_br, &r_c1_t2, &r_c1_t2_br, &r_c1_t4, &r_c1_t4_br, &r_c1_v, &r_c1_v_br };
+            const char* c1_nm[8] = { "C1-Q", "C1-Q-br", "C1-T2", "C1-T2-br", "C1-T4", "C1-T4-br", "C1-V-pack", "C1-V-pack-br" };
+            const WfkPerfResult* best = c1_all[0]; const char* bname = c1_nm[0];
+            for (uint32_t k = 1u; k < 8u; k += 1u) if (c1_all[k]->cycles < best->cycles) { best = c1_all[k]; bname = c1_nm[k]; }
+            const WfkPerfResult* best_c23 = (r_c23_br.cycles < r_c23.cycles) ? &r_c23_br : &r_c23;
+            const char* b23name = (r_c23_br.cycles < r_c23.cycles) ? "C2+C3(br)" : "C2+C3(bf)";
+            const uint64_t sum = r_b3.cycles + r_b3b.cycles + best->cycles + best_c23->cycles;
+            const double sum_pt = btoks > 0.0 ? (double)sum / btoks : 0.0;
+            const double uncov_toks = (double)(st.total_toks - st.covered_toks);
+            const double est_cov_m = 1.25 * (double)sum * 1e-6;
+            const double est_uncov_m = 49.2 * uncov_toks * 1e-6;
+            const double est_whole_m = est_cov_m + est_uncov_m;
+            printf("  >> SUMMARY (best C1=%s, best C2+C3=%s): C1=%.2f cyc/tok (BM=%.4f) | C2+C3=%.2f cyc/rec (%.2f /tok) | SUM=%.2f cyc/tok\n",
+                bname, b23name, btoks > 0.0 ? (double)best->cycles / btoks : 0.0, btoks > 0.0 ? (double)best->bmisses / btoks : 0.0,
+                nrecs > 0.0 ? (double)best_c23->cycles / nrecs : 0.0, btoks > 0.0 ? (double)best_c23->cycles / btoks : 0.0, sum_pt);
+            printf("  >> WHOLE-INPUT ESTIMATE (#4961): 1.25*covered=%.2f M + uncovered(%.0f*49.2)=%.2f M => %.2f M cyc (%.2f cyc/all-tok)\n",
+                est_cov_m, uncov_toks, est_uncov_m, est_whole_m, st.total_toks > 0u ? (est_whole_m * 1e6 / (double)st.total_toks) : 0.0);
 
             if (jf)
             {
-                fprintf(jf, "  {\n    \"trace\": \"%s\", \"covered_funcs\": %u, \"total_funcs\": %u, \"covered_toks\": %llu, \"total_toks\": %llu, \"coverage_pct\": %.2f, \"recs\": %u, \"mops\": %u, \"t4_mismatches\": %u, \"v_mismatches\": %u, \"best_c1\": \"%s\", \"total_cyc_per_tok\": %.4f,\n",
-                    traces[ti], st.covered_funcs, corpus.hdr.n_funcs, (unsigned long long)st.covered_toks, (unsigned long long)st.total_toks, cov_pct,
-                    st.rec_used, st.mop_used, vr.t4_mismatches, vr.v_mismatches, bname, btoks > 0.0 ? (double)sum / btoks : 0.0);
+                fprintf(jf,
+                    "  {\n    \"trace\": \"%s\", \"covered_funcs\": %u, \"total_funcs\": %u, \"covered_toks\": %llu, \"total_toks\": %llu, "
+                    "\"coverage_pct\": %.2f, \"recs\": %u, \"mops\": %u, \"recorded_events\": %llu, \"recorded_share_pct\": %.2f, "
+                    "\"pack_v_windows\": %llu, \"pack_v_toks\": %llu, \"pack_v_occ_pct\": %.2f, \"pack_v_share_pct\": %.2f, "
+                    "\"best_c1\": \"%s\", \"best_c23\": \"%s\", \"total_cyc_per_tok\": %.4f, "
+                    "\"est_cov_m\": %.4f, \"est_uncov_m\": %.4f, \"est_whole_m\": %.4f,\n",
+                    traces[ti], st.covered_funcs, corpus.hdr.n_funcs, (unsigned long long)st.covered_toks, (unsigned long long)st.total_toks,
+                    cov_pct, st.rec_used, st.mop_used, (unsigned long long)vr.wfr_ev_total, rec_share_pct,
+                    (unsigned long long)wfk_c1_v_pack_windows, (unsigned long long)wfk_c1_v_pack_toks, v_occ_pct, v_nsv_pct,
+                    bname, b23name, sum_pt, est_cov_m, est_uncov_m, est_whole_m);
                 wfk_json_perf(jf, "b3", &r_b3, btoks, btoks, true);
                 wfk_json_perf(jf, "b3_refcount", &r_b3_rc, btoks, btoks, true);
                 wfk_json_perf(jf, "b3b", &r_b3b, btoks, btoks, true);
                 wfk_json_perf(jf, "c1_q", &r_c1_q, btoks, btoks, true);
+                wfk_json_perf(jf, "c1_q_br", &r_c1_q_br, btoks, btoks, true);
+                wfk_json_perf(jf, "c1_t2", &r_c1_t2, btoks, btoks, true);
+                wfk_json_perf(jf, "c1_t2_br", &r_c1_t2_br, btoks, btoks, true);
                 wfk_json_perf(jf, "c1_t4", &r_c1_t4, btoks, btoks, true);
-                wfk_json_perf(jf, "c1_v", &r_c1_v, btoks, btoks, true);
+                wfk_json_perf(jf, "c1_t4_br", &r_c1_t4_br, btoks, btoks, true);
+                wfk_json_perf(jf, "c1_v_pack", &r_c1_v, btoks, btoks, true);
+                wfk_json_perf(jf, "c1_v_pack_br", &r_c1_v_br, btoks, btoks, true);
+                wfk_json_perf(jf, "c1_v_win", &r_c1_v_win, ptoks, btoks, true);
                 wfk_json_perf(jf, "c2", &r_c2, nrecs, btoks, true);
+                wfk_json_perf(jf, "c2_br", &r_c2_br, nrecs, btoks, true);
+                wfk_json_perf(jf, "c2_sbr", &r_c2_sbr, nrecs, btoks, true);
                 wfk_json_perf(jf, "c3", &r_c3, nrecs, btoks, true);
-                wfk_json_perf(jf, "c23", &r_c23, nrecs, btoks, false);
+                wfk_json_perf(jf, "c3_sc", &r_c3_sc, nrecs, btoks, true);
+                wfk_json_perf(jf, "c3_br", &r_c3_br, nrecs, btoks, true);
+                wfk_json_perf(jf, "c23", &r_c23, nrecs, btoks, true);
+                wfk_json_perf(jf, "c23_br", &r_c23_br, nrecs, btoks, false);
                 fprintf(jf, "  }%s\n", (ti + 1u < n_traces) ? "," : "");
             }
         }
