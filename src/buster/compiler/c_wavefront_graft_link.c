@@ -468,7 +468,7 @@ static bool wfg_geo_build(const WfgCache* c, WfgGeo* geo, const uint32_t* item_a
 {
     const uint32_t n = c->nitems + c->h->inline_emitted;
     geo->n = n;
-    uint32_t* const all = (uint32_t*)wfg_alloc((uint64_t)(n + 1u) * 7u * sizeof(uint32_t));
+    uint32_t* const all = (uint32_t*)wfg_alloc_raw((uint64_t)(n + 1u) * 7u * sizeof(uint32_t)); // every entry is written below
     if (all == NULL) return false;
     geo->text0 = all;
     geo->rod0 = all + (n + 1u);
@@ -793,8 +793,8 @@ static bool wfg_relink(WfgCache* c, WfgPlan* plan, const uint8_t* old, uint64_t 
     }
 
     // Items by position in lowering order, and targets by item.
-    rl->item_at = (uint32_t*)wfg_alloc((uint64_t)(norder + 1u) * sizeof(uint32_t));
-    rl->target_of = (uint32_t*)wfg_alloc((uint64_t)(c->nitems + 1u) * sizeof(uint32_t));
+    rl->item_at = (uint32_t*)wfg_alloc_raw((uint64_t)(norder + 1u) * sizeof(uint32_t));
+    rl->target_of = (uint32_t*)wfg_alloc_raw((uint64_t)(c->nitems + 1u) * sizeof(uint32_t));
     rl->new_nsym = (uint32_t*)wfg_alloc((uint64_t)(plan->nlink + 1u) * sizeof(uint32_t));
     if (rl->item_at == NULL || rl->target_of == NULL || rl->new_nsym == NULL) WFG_RELINK_FAIL("out of memory");
     memset(rl->item_at, 0xff, (size_t)(norder + 1u) * sizeof(uint32_t));
@@ -824,8 +824,8 @@ static bool wfg_relink(WfgCache* c, WfgPlan* plan, const uint8_t* old, uint64_t 
     for (uint32_t t = 0u; t < plan->nlink; t += 1u) extra_syms += plan->link[t]->frag.nsyms;
     rl->moved_from = (uint32_t*)wfg_alloc((uint64_t)(extra_syms + 1u) * sizeof(uint32_t));
     if (rl->moved_from == NULL) WFG_RELINK_FAIL("out of memory");
-    WfgSymEntry* const en = (WfgSymEntry*)wfg_alloc((uint64_t)(entry_cap + extra_syms) * sizeof(WfgSymEntry));
-    uint8_t* const sym_state = (uint8_t*)wfg_alloc((uint64_t)h->nsym + 64u); // 1: taken into an earlier target's group
+    WfgSymEntry* const en = (WfgSymEntry*)wfg_alloc_raw((uint64_t)(entry_cap + extra_syms) * sizeof(WfgSymEntry));
+    uint8_t* const sym_state = (uint8_t*)wfg_alloc_raw((uint64_t)h->nsym + 64u); // 1: taken into an earlier target's group
     if (en == NULL || sym_state == NULL) WFG_RELINK_FAIL("out of memory");
     memset(sym_state, 0, (size_t)h->nsym + 64u);
     uint32_t ne = 0u;
@@ -962,7 +962,7 @@ static bool wfg_relink(WfgCache* c, WfgPlan* plan, const uint8_t* old, uint64_t 
     const uint32_t total_syms = 5u + ne;
     uint32_t lpos = 5u;
     uint32_t gpos = 5u + nlocal;
-    uint32_t* const elf_of_old = (uint32_t*)wfg_alloc((uint64_t)(o_nsym_elf + 16u) * sizeof(uint32_t));
+    uint32_t* const elf_of_old = (uint32_t*)wfg_alloc_raw((uint64_t)(o_nsym_elf + 16u) * sizeof(uint32_t));
     if (elf_of_old == NULL) WFG_RELINK_FAIL("out of memory");
     memset(elf_of_old, 0, (size_t)(o_nsym_elf + 16u) * sizeof(uint32_t));
     for (uint32_t k = 0u; k < 5u; k += 1u) elf_of_old[k] = k;

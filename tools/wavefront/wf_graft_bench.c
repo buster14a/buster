@@ -482,13 +482,15 @@ int main(int argc, char** argv)
             if (system(cmd) != 0) { rc = 1; break; }
         }
         settle();
-        if (run_timed(dir_graft, g_argv, &w, &c, mode, sizeof(mode)) != 0 || !check_objects(ref_argv)) { rc = 1; break; }
+        if (run_timed(dir_graft, g_argv, &w, &c, mode, sizeof(mode)) != 0) { rc = 1; break; }
         record("graft first build", w, c, mode);
         if (sync)
         {
+            // Waited for at once, before the objects are compared: the wait is then all of what the server put off.
             if (run_timed(dir_graft, sync_argv, &sw, &sc, NULL, 0u) != 0) { rc = 1; break; }
             record("server: index recorded after the first build's answer", sw, sc, "");
         }
+        if (!check_objects(ref_argv)) { rc = 1; break; }
         // Nothing changed.
         if (run_timed(dir_graft, g_argv, &w, &c, mode, sizeof(mode)) != 0) { rc = 1; break; }
         record("graft nothing changed, inputs read", w, c, mode);
@@ -503,7 +505,7 @@ int main(int argc, char** argv)
             {
                 if (!apply_edit(ed, serial++)) { rc = 1; break; }
                 settle();
-                if (run_timed(dir_graft, g_argv, &w, &c, mode, sizeof(mode)) != 0 || !check_objects(ref_argv)) { rc = 1; break; }
+                if (run_timed(dir_graft, g_argv, &w, &c, mode, sizeof(mode)) != 0) { rc = 1; break; }
                 snprintf(label, sizeof(label), "graft %s, %s", ed->label, pass == 0u ? "first edit" : "next edit");
                 record(label, w, c, mode);
                 if (sync)
@@ -515,6 +517,7 @@ int main(int argc, char** argv)
                         record(label, sw, sc, "");
                     }
                 }
+                if (!check_objects(ref_argv)) { rc = 1; break; }
                 if (pass == 1u)
                 {
                     // The same, trusting stat for everything that did not change.

@@ -209,7 +209,7 @@ static uint64_t wfg_scratch_cap;
 static uint64_t wfg_scratch_dirty; // bytes from the base that an earlier unit of this process wrote
 
 BUSTER_WF_COLD
-static void* wfg_alloc(uint64_t bytes)
+static void* wfg_alloc_any(uint64_t bytes, bool zeroed)
 {
     void* r = NULL;
     if (wfg_scratch_base == NULL)
@@ -222,7 +222,7 @@ static void* wfg_alloc(uint64_t bytes)
     {
         r = wfg_scratch_base + wfg_scratch_used;
         // Memory is handed out zeroed: fresh pages are, pages an earlier unit used are cleared here.
-        if (wfg_scratch_used < wfg_scratch_dirty)
+        if (zeroed && wfg_scratch_used < wfg_scratch_dirty)
         {
             const uint64_t stale = wfg_scratch_dirty - wfg_scratch_used;
             memset(r, 0, (size_t)(stale < need ? stale : need));
@@ -230,6 +230,18 @@ static void* wfg_alloc(uint64_t bytes)
         wfg_scratch_used += need;
     }
     return r;
+}
+
+static void* wfg_alloc(uint64_t bytes)
+{
+    return wfg_alloc_any(bytes, true);
+}
+
+// For an array its user writes in full before reading any of it: in a process that builds many times (a server),
+// clearing megabytes of it first costs more than everything else the build does with it.
+static void* wfg_alloc_raw(uint64_t bytes)
+{
+    return wfg_alloc_any(bytes, false);
 }
 
 // --- The index file --------------------------------------------------------------------------------------------------
@@ -549,7 +561,7 @@ static int wfg_verify(WfgCache* c, const WfgConfig* cfg, WfgPlan* plan)
     plan->files = (WfgLoaded*)wfg_alloc((uint64_t)c->nfiles * sizeof(WfgLoaded));
     plan->seg_pos = (uint32_t*)wfg_alloc((uint64_t)(c->nsegs + 1u) * sizeof(uint32_t));
     plan->target_cap = c->nitems + 1u;
-    plan->targets = (WfgTarget*)wfg_alloc((uint64_t)plan->target_cap * sizeof(WfgTarget));
+    plan->targets = (WfgTarget*)wfg_alloc_raw((uint64_t)plan->target_cap * sizeof(WfgTarget)); // each is cleared when it is taken
     if (plan->files == NULL || plan->seg_pos == NULL || plan->targets == NULL)
     {
         plan->why = "out of memory";
