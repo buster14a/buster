@@ -2364,6 +2364,7 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
         uint64_t emit_mask = skip_m;
         uint64_t emit_op_mask = ~UINT64_C(0);
         uint64_t next_pos = 0u;
+        uint32_t cmt_tail = 0u; // bytes of the next block that a comment absorbed here still covers
         uint32_t post_special = 0u;
         uint32_t lit_off = 0u;
         uint32_t lit_aux = 0u;
@@ -2391,7 +2392,22 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
                         computed_sl = true;
                     }
                     const uint64_t close_m = (sp0 <= 60u) ? (((star_m << 1) & slash_m) & (~UINT64_C(0) << (sp0 + 3u))) : 0u;
-                    if (close_m == 0u) break;
+                    if (close_m == 0u)
+                    {
+                        // A comment that closes in the next block is absorbed here as well, and the
+                        // next iteration starts after it: no trip through the warp below. Byte 63's
+                        // `*` can close it with the next block's first `/` (the opener is at <= 62).
+                        if (sp0 > 61u) break;
+                        const __m512i vn = _mm512_loadu_si512((const void*)(src + pos + 64u));
+                        const uint64_t star_n = (uint64_t)_mm512_cmpeq_epi8_mask(vn, _mm512_set1_epi8('*'));
+                        const uint64_t slash_n = (uint64_t)_mm512_cmpeq_epi8_mask(vn, _mm512_set1_epi8('/'));
+                        const uint64_t close_n = ((star_n << 1) | (star_m >> 63)) & slash_n;
+                        if (close_n == 0u) break;
+                        masked |= ~UINT64_C(0) << sp0;
+                        rem = 0u;
+                        cmt_tail = (uint32_t)__builtin_ctzll(close_n) + 1u;
+                        break;
+                    }
                     const uint32_t eb = (uint32_t)__builtin_ctzll(close_m);
                     const uint64_t end_excl = (eb == 63u) ? ~UINT64_C(0) : ((UINT64_C(1) << (eb + 1u)) - 1u);
                     const uint64_t cm = end_excl & (~UINT64_C(0) << sp0);
@@ -2581,7 +2597,7 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
                     continue;
                 }
                 prev_len = (uint32_t)__builtin_clzll(~word);
-                pos += 64u;
+                pos += 64u + cmt_tail;
                 continue;
             }
         }
