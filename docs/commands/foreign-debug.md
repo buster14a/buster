@@ -13,8 +13,9 @@ requirements. [Command index](README.md).
   to them (#4273); `.debug_str`'s and `.debug_line_str`'s strings merged
   (`foreign_debug_strings.c`), each distinct one once, with a map a section
   that the writer takes the references through (a link's one such section
-  of a name is kept whole). The conversion checks the relocations, 8 at a time with a
-  one-at-a-time check for the rare ones, and `executable_impl.c`'s writer
+  of a name is kept whole). The conversion checks the relocations, 8 at a time
+  (an `R_X86_64_NONE` and references into two sections of strings in the batch
+  too), a refused one reported one at a time, and `executable_impl.c`'s writer
   applies them to each chunk of the output as it stages it
   (`executable_debug_apply`): references between debug sections, addresses of
   code and data, lld's tombstones for discarded code. `inflate.c` decompresses
