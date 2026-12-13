@@ -1,5 +1,11 @@
 #include "p_line.h"
+
+
 int p_unit_l2(void)
 {
-    return p_line_sink(P_WHERE()) + 2;
+
+    int r = p_line_sink(P_WHERE());
+
+
+    return r + p_line_sink(P_WHERE()) + 2;
 }

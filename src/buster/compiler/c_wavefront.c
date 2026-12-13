@@ -2507,7 +2507,9 @@ static void wf_pre_pool_clear_cold(WfPrePool* pool)
 BUSTER_WF_COLD
 static bool wf_compile_unit_pooled(WfEngine* eng, const char* path, bool timed)
 {
+    const uint64_t tr0 = timed ? wf_now_ns() : 0u;
     bool ok = wf_read_source_into_slab(eng, path);
+    if (timed) eng->stats.io_read_ns += wf_now_ns() - tr0;
     WfPrePool* const pool = (ok && eng->batch_mode && !eng->pre_pool_off && eng->cli_include_count == 0u) ? wf_pre_pool_get_cold(eng) : NULL;
     if (pool != NULL)
     {

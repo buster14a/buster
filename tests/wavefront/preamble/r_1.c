@@ -1,5 +1,7 @@
-#include "p_redef.h"
+#include "p_line_fresh.h"
+
+
 int p_unit_r1(void)
 {
-    return __GNUC_MINOR__ * 100 + (int)sizeof(p_size_t) * 10 + (int)sizeof(__SIZE_TYPE__) + 1;
+    return p_here_sink(P_HERE(), 1) + p_here_sink(P_HERE(), 0);
 }
