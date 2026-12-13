@@ -139,7 +139,6 @@
 #: peak 144 Test typed postorder checking and source fixtures (part 6 of 8)
 #: peak 214 Test typed postorder checking and source fixtures (part 7 of 8)
 #: peak 111 Test typed postorder checking and source fixtures (part 8 of 8)
-#: peak 240 Allocate every function of c-testsuite's programs and the frozen SQLite and musl sources over its CFG
 #: peak 29 Test the IR and typed-stream lowering
 #: peak 242 Promote every function of the frozen SQLite and musl sources to SSA with the verifier's checks
 #: peak 173 Test the object writer
@@ -195,7 +194,6 @@
 #: peak 91 Test compiler-owned resource failure boundaries
 #: peak 61 Test the profiling tools
 #: peak 210 Dispatch Tier 1's program measurement and refuse its incomplete commands
-#: peak 22 Measure the frames and keep the frame pointer on request
 #: peak 85 Dispatch Tier 1's vector code measurement and refuse its incomplete commands
 #: peak 159 Compile the lexer's benchmark unit by Tier 1 on one lane and on four [2 CPUs]
 #: peak 49 Link Tier 1's literal pools with clang's and merge their equal entries
@@ -204,7 +202,6 @@
 #: peak 30 Test the overflow builtins through the IR's lowerings, promotion, text, interpreters and Tier 1 against clang
 #: peak 29 Test volatile accesses and compiler barriers through the IR and Tier 1's opt-in passes
 #: peak 35 Test deferred-body source-position environments
-#: peak 22 Test experimental Tier 1 scheduling, model coverage and native execution
 #: peak 61 Test verified Tier 1 optimization passes
 #: peak 22 Test dataflow bitsets
 #: peak 22 Test the emission metadata protocol
@@ -216,7 +213,6 @@
 #: peak 56 Test unsigned floating truncations' results and exception flags in both tiers
 #: peak 91 Test Tier 1's truth values across blocks, stored constants, identities and computed-goto dispatch against native and shape oracles
 #: peak 61 Test Tier 1's rip-relative symbols against a linked native oracle and their instruction shapes
-#: peak 57 Test Tier 1's loop store motion against Clang's output, its report and the unit's distinct objects
 0.1 Test the early driver feedback corpus
 7.7 Test deterministic work and growth contracts [1 CPU]
 88.1 Test runtime fixture roots and catalog contracts [1 CPU]
@@ -311,7 +307,6 @@
 153.4 Test typed postorder checking and source fixtures (part 6 of 8)
 134.6 Test typed postorder checking and source fixtures (part 7 of 8)
 25.7 Test typed postorder checking and source fixtures (part 8 of 8)
-17.5 Allocate every function of c-testsuite's programs and the frozen SQLite and musl sources over its CFG
 17.1 Test the IR and typed-stream lowering
 9.6 Promote every function of the frozen SQLite and musl sources to SSA with the verifier's checks
 23.6 Test the object writer
@@ -367,7 +362,6 @@
 0.6 Test compiler-owned resource failure boundaries
 0.5 Test the profiling tools
 9.8 Dispatch Tier 1's program measurement and refuse its incomplete commands
-0.1 Measure the frames and keep the frame pointer on request
 1.0 Dispatch Tier 1's vector code measurement and refuse its incomplete commands
 1.7 Compile the lexer's benchmark unit by Tier 1 on one lane and on four [2 CPUs]
 0.4 Link Tier 1's literal pools with clang's and merge their equal entries
@@ -376,7 +370,6 @@
 0.2 Test the overflow builtins through the IR's lowerings, promotion, text, interpreters and Tier 1 against clang
 1.8 Test volatile accesses and compiler barriers through the IR and Tier 1's opt-in passes
 0.4 Test deferred-body source-position environments
-0.2 Test experimental Tier 1 scheduling, model coverage and native execution
 13.4 Test verified Tier 1 optimization passes
 8.8 Test cleanup landing pads under -fexceptions [1 CPU]
 0.4 Test dataflow bitsets
@@ -389,4 +382,3 @@
 0.6 Test unsigned floating truncations' results and exception flags in both tiers
 3.0 Test Tier 1's truth values across blocks, stored constants, identities and computed-goto dispatch against native and shape oracles
 0.5 Test Tier 1's rip-relative symbols against a linked native oracle and their instruction shapes
-1.6 Test Tier 1's loop store motion against Clang's output, its report and the unit's distinct objects

@@ -138,7 +138,6 @@
 #: peak 299 Test typed postorder checking and source fixtures (part 6 of 8)
 #: peak 224 Test typed postorder checking and source fixtures (part 7 of 8)
 #: peak 185 Test typed postorder checking and source fixtures (part 8 of 8)
-#: peak 295 Allocate every function of c-testsuite's programs and the frozen SQLite and musl sources over its CFG
 #: peak 101 Test the IR and typed-stream lowering
 #: peak 283 Promote every function of the frozen SQLite and musl sources to SSA with the verifier's checks
 #: peak 294 Test the object writer
@@ -194,7 +193,6 @@
 #: peak 106 Test compiler-owned resource failure boundaries
 #: peak 68 Test the profiling tools
 #: peak 276 Dispatch Tier 1's program measurement and refuse its incomplete commands
-#: peak 85 Measure the frames and keep the frame pointer on request
 #: peak 163 Dispatch Tier 1's vector code measurement and refuse its incomplete commands
 #: peak 261 Compile the lexer's benchmark unit by Tier 1 on one lane and on four [2 CPUs]
 #: peak 109 Link Tier 1's literal pools with clang's and merge their equal entries
@@ -203,7 +201,6 @@
 #: peak 109 Test the overflow builtins through the IR's lowerings, promotion, text, interpreters and Tier 1 against clang
 #: peak 107 Test volatile accesses and compiler barriers through the IR and Tier 1's opt-in passes
 #: peak 74 Test deferred-body source-position environments
-#: peak 70 Test experimental Tier 1 scheduling, model coverage and native execution
 #: peak 102 Test verified Tier 1 optimization passes
 #: peak 68 Test dataflow bitsets
 #: peak 64 Test the emission metadata protocol
@@ -215,7 +212,6 @@
 #: peak 91 Test unsigned floating truncations' results and exception flags in both tiers
 #: peak 174 Test Tier 1's truth values across blocks, stored constants, identities and computed-goto dispatch against native and shape oracles
 #: peak 101 Test Tier 1's rip-relative symbols against a linked native oracle and their instruction shapes
-#: peak 106 Test Tier 1's loop store motion against Clang's output, its report and the unit's distinct objects
 0.7 Test the early driver feedback corpus
 16.4 Test deterministic work and growth contracts [1 CPU]
 124.2 Test runtime fixture roots and catalog contracts [1 CPU]
@@ -310,7 +306,6 @@
 166.1 Test typed postorder checking and source fixtures (part 6 of 8)
 136.0 Test typed postorder checking and source fixtures (part 7 of 8)
 27.5 Test typed postorder checking and source fixtures (part 8 of 8)
-39.1 Allocate every function of c-testsuite's programs and the frozen SQLite and musl sources over its CFG
 47.9 Test the IR and typed-stream lowering
 26.4 Promote every function of the frozen SQLite and musl sources to SSA with the verifier's checks
 15.7 Test the object writer
@@ -366,7 +361,6 @@
 0.8 Test compiler-owned resource failure boundaries
 1.2 Test the profiling tools
 42.8 Dispatch Tier 1's program measurement and refuse its incomplete commands
-1.3 Measure the frames and keep the frame pointer on request
 1.8 Dispatch Tier 1's vector code measurement and refuse its incomplete commands
 3.8 Compile the lexer's benchmark unit by Tier 1 on one lane and on four [2 CPUs]
 0.6 Link Tier 1's literal pools with clang's and merge their equal entries
@@ -375,9 +369,8 @@
 1.0 Test the overflow builtins through the IR's lowerings, promotion, text, interpreters and Tier 1 against clang
 10.7 Test volatile accesses and compiler barriers through the IR and Tier 1's opt-in passes
 0.5 Test deferred-body source-position environments
-0.9 Test experimental Tier 1 scheduling, model coverage and native execution
 40.7 Test verified Tier 1 optimization passes
-26.4 Test cleanup landing pads under -fexceptions [1 CPU]
+27.5 Test cleanup landing pads under -fexceptions [1 CPU]
 1.5 Test dataflow bitsets
 0.2 Test the emission metadata protocol
 2.8 Test the tier-neutral emitted function and its frame verifier
@@ -388,4 +381,3 @@
 1.6 Test unsigned floating truncations' results and exception flags in both tiers
 5.9 Test Tier 1's truth values across blocks, stored constants, identities and computed-goto dispatch against native and shape oracles
 0.9 Test Tier 1's rip-relative symbols against a linked native oracle and their instruction shapes
-6.8 Test Tier 1's loop store motion against Clang's output, its report and the unit's distinct objects

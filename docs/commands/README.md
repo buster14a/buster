@@ -56,15 +56,15 @@ table are entry points, not an exhaustive list of every subtest or flag.
 | `test-foreign-corpus` | `foreign_corpus_test.c` | [foreign-corpus](foreign-corpus.md) |
 | `link-foreign (DWARF)` | `foreign_debug.c` | [foreign-debug](foreign-debug.md) |
 | `link-foreign` | `foreign_driver.c` | [foreign-driver](foreign-driver.md) |
-| `benchmark-foreign-gc` | `foreign_gc.c` | [foreign-gc](foreign-gc.md) |
+| `foreign-gc` (section GC) | `foreign_gc.c` | [foreign-gc](foreign-gc.md) |
 | `benchmark-foreign-strings` | `foreign_strings.c` | [foreign-strings](foreign-strings.md) |
-| `benchmark-foreign-unwind` | `foreign_unwind.c` | [foreign-unwind](foreign-unwind.md) |
-| `benchmark-foreign-unwind-dedup` | `foreign_unwind_dedup.c` | [foreign-unwind-dedup](foreign-unwind-dedup.md) |
+| `foreign-unwind` (COMDAT unwind pruning) | `foreign_unwind.c` | [foreign-unwind](foreign-unwind.md) |
+| `foreign-unwind-dedup` (terminal CIE pooling) | `foreign_unwind_dedup.c` | [foreign-unwind-dedup](foreign-unwind-dedup.md) |
 | `test-check-lanes, benchmark-check-lanes` | `c_check_program_emit.c` | [function-lanes](function-lanes.md) |
 | `test-gnu, benchmark-gnu` | `c_gnu.c` | [gnu](gnu.md) |
 | `test-import, benchmark-import` | `import.c` | [import](import.md) |
 | `test-ir, test-ir-lowering, benchmark-ir` | `ir.c` | [ir](ir.md) |
-| `test-ir-optimize, test-ir-gvn, test-ir-licm, test-ir-vectorize, test-ir-unroll, test-ir-store-motion` | `ir_optimize.c`, `ir_vectorize_loops.c`, `ir_optimize_unroll.c`, `ir_store_motion.c` | [ir-optimization](ir-optimization.md) |
+| `test-ir-optimize, test-ir-gvn, test-ir-licm, test-ir-vectorize, test-ir-unroll` | `ir_optimize.c`, `ir_vectorize_loops.c`, `ir_optimize_unroll.c` | [ir-optimization](ir-optimization.md) |
 | `test-ir-parse, reduce-ir, interpret-ir, interpret-c` | `ir_parse.c`, `interpreter_source.c` | [ir-tools](ir-tools.md) |
 | `test-lanes, benchmark-lanes` | `lane.c` | [lanes](lanes.md) |
 | `test-lexer, benchmark-lexer` | `c_lexer.c` | [lexer](lexer.md) |
@@ -88,11 +88,11 @@ table are entry points, not an exhaustive list of every subtest or flag.
 | `test-tier1-select, test-tier1-pipeline, test-tier1-masks, measure-tier1-programs, measure-tier1-rows` | `tier1_select.c`, `tier1_programs_measure.c`, `tier1_rows_measure.c` | [tier1](tier1.md) |
 | `--tier1-work, --tier1-function-work, measure-typed-streams` | `c_check_tier1_work.c`, `typed_stream_measure.c` | [tier1-work](tier1-work.md) |
 | `--tier1-sweeps=back`, `test-c-testsuite --tier1-sweeps` | `tier1_sweep.c` | [tier1-sweeps](tier1-sweeps.md) |
-| `test-tier1-allocation, benchmark-tier1-allocation` | `tier1_allocate.c` | [tier1-allocation](tier1-allocation.md) |
-| `benchmark-tier1-certificate`, `benchmark-tier1-code-certificate`, allocation and code certificate checks | `tier1_certificate.c` | [tier1-certificate](tier1-certificate.md) |
-| `test-tier1-cfg, test-tier1-cfg-source` | `tier1_cfg.c` | [tier1-cfg](tier1-cfg.md) |
-| `test-tier1-frame, test-tier1-frame-execution, measure-frames` | `tier1_frame.c`, `frame_measure.c` | [tier1-frame](tier1-frame.md) |
-| `test-tier1-schedule, benchmark-tier1-schedule, --tier1-schedule` | `tier1_schedule.c`, `c_check_tier1_schedule.c`, `tier1_schedule_ir.c` | [tier1-schedule](tier1-schedule.md) |
+| `test-tier1-allocation` | `tier1_allocate.c` | [tier1-allocation](tier1-allocation.md) |
+| `benchmark-tier1-code-certificate`, allocation and code certificate checks | `tier1_certificate.c` | [tier1-certificate](tier1-certificate.md) |
+| `test-tier1-cfg` | `tier1_cfg.c` | [tier1-cfg](tier1-cfg.md) |
+| `test-tier1-frame, test-tier1-frame-execution` | `tier1_frame.c` | [tier1-frame](tier1-frame.md) |
+| operand sink (`tier1_schedule_ir_sink`) | `tier1_schedule_ir.c` | [tier1-schedule](tier1-schedule.md) |
 | `test-check-units, benchmark-check-units` | `c_checker_units.c` | [translation-units](translation-units.md) |
 | `test-types, benchmark-types` | `c_types.c` | [types](types.md) |
 | `test-unwind, benchmark-unwind` | `unwind_tier0.c` | [unwind](unwind.md) |

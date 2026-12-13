@@ -443,15 +443,15 @@ index](docs/commands/README.md#detailed-sections).
 - `test-foreign-corpus` — `foreign_corpus_test.c` — [guide](docs/commands/foreign-corpus.md).
 - `link-foreign (DWARF)` — `foreign_debug.c` — [guide](docs/commands/foreign-debug.md).
 - `link-foreign` — `foreign_driver.c` — [guide](docs/commands/foreign-driver.md).
-- `benchmark-foreign-gc` — `foreign_gc.c` — [guide](docs/commands/foreign-gc.md).
+- `foreign-gc` (section GC) — `foreign_gc.c` — [guide](docs/commands/foreign-gc.md).
 - `benchmark-foreign-strings` — `foreign_strings.c` — [guide](docs/commands/foreign-strings.md).
-- `benchmark-foreign-unwind` — `foreign_unwind.c` — [guide](docs/commands/foreign-unwind.md).
-- `benchmark-foreign-unwind-dedup` — `foreign_unwind_dedup.c` — [guide](docs/commands/foreign-unwind-dedup.md).
+- `foreign-unwind` (COMDAT unwind pruning) — `foreign_unwind.c` — [guide](docs/commands/foreign-unwind.md).
+- `foreign-unwind-dedup` (terminal CIE pooling) — `foreign_unwind_dedup.c` — [guide](docs/commands/foreign-unwind-dedup.md).
 - `test-check-lanes, benchmark-check-lanes` — `c_check_program_emit.c` — [guide](docs/commands/function-lanes.md).
 - `test-gnu, benchmark-gnu` — `c_gnu.c` — [guide](docs/commands/gnu.md).
 - `test-import, benchmark-import` — `import.c` — [guide](docs/commands/import.md).
 - `test-ir, test-ir-lowering, benchmark-ir` — `ir.c` — [guide](docs/commands/ir.md).
-- `test-ir-{optimize,gvn,licm,vectorize,unroll,store-motion}` — `ir_*.c` — [guide](docs/commands/ir-optimization.md).
+- `test-ir-{optimize,gvn,licm,vectorize,unroll}` — `ir_*.c` — [guide](docs/commands/ir-optimization.md).
 - `test-ir-parse, reduce-ir, interpret-ir, interpret-c` — [IR tools](docs/commands/ir-tools.md).
 - `test-lanes, benchmark-lanes` — `lane.c` — [guide](docs/commands/lanes.md).
 - `test-lexer, benchmark-lexer` — `c_lexer.c` — [guide](docs/commands/lexer.md).
@@ -470,11 +470,11 @@ index](docs/commands/README.md#detailed-sections).
 - `test-ssa, test-ssa-ir, test-ssa-source` — `ssa.c` — [guide](docs/commands/ssa.md).
 - `test-tier0[-inline], benchmark-backend[-source]` — `tier0.c` — [guide](docs/commands/tier0.md).
 - `test-tier1-{select,pipeline,masks}, measure-tier1-{programs,rows}` — `tier1_select.c` — [guide](docs/commands/tier1.md).
-- `test-tier1-allocation, benchmark-tier1-allocation` — `tier1_allocate.c` — [guide](docs/commands/tier1-allocation.md).
-- `benchmark-tier1-{,code-}certificate`, allocation and code certificate checks — `tier1_certificate.c` — [guide](docs/commands/tier1-certificate.md).
-- `test-tier1-cfg[-source]` — `tier1_cfg.c` — [guide](docs/commands/tier1-cfg.md).
+- `test-tier1-allocation` — `tier1_allocate.c` — [guide](docs/commands/tier1-allocation.md).
+- `benchmark-tier1-code-certificate`, allocation and code certificate checks — `tier1_certificate.c` — [guide](docs/commands/tier1-certificate.md).
+- `test-tier1-cfg` — `tier1_cfg.c` — [guide](docs/commands/tier1-cfg.md).
 - `test-tier1-frame[-execution]` — `tier1_frame.c` — [guide](docs/commands/tier1-frame.md).
-- `test-tier1-schedule, benchmark-tier1-schedule` — `tier1_schedule.c` — [guide](docs/commands/tier1-schedule.md).
+- operand sink (`tier1_schedule_ir_sink`) — `tier1_schedule_ir.c` — [guide](docs/commands/tier1-schedule.md).
 - `{test,benchmark}-check-units` — `c_checker_units.c` — [guide](docs/commands/translation-units.md).
 - `test-types, benchmark-types` — `c_types.c` — [guide](docs/commands/types.md).
 - `test-unwind, benchmark-unwind` — `unwind_tier0.c` — [guide](docs/commands/unwind.md).

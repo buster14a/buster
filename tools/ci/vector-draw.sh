@@ -80,7 +80,6 @@ if [ -n "$draw_row" ]; then
     case "$draw_row" in
         regressions) configurations=(regressions) every_item=(r1) ;;
         bootstrap) configurations=(bootstrap) every_item=(b1) ;;
-        tier1-problem) configurations=(problem) every_item=(p1) ;;
         fuzz) configurations=(fuzz) every_item=(f1 f2 f3) ;;
         sqlite-full) configurations=(sqlite) every_item=(s1) ;;
         *) printf 'vector-draw: BUSTER_DRAW_ROW=%s is no drawn job\n' "$draw_row" >&2; exit 1 ;;

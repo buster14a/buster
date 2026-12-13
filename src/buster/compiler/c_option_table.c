@@ -78,7 +78,6 @@
     ENTRY(TIER1_PASSES_EQ, "--tier1-passes=") \
     ENTRY(TIER1_REFUSALS, "--tier1-refusals") \
     ENTRY(TIER1_REPORT, "--tier1-report") \
-    ENTRY(TIER1_SCHEDULE_EQ, "--tier1-schedule=") \
     ENTRY(TIER1_STRICT, "--tier1-strict") \
     ENTRY(TIER1_SWEEPS_EQ, "--tier1-sweeps=") \
     ENTRY(TIER1_WORK, "--tier1-work") \

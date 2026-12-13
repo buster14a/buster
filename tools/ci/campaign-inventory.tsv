@@ -67,7 +67,6 @@ backend	420	c066	Benchmark the IR verifier alone
 backend	420	c067	Benchmark typed-stream lowering through IR verification
 backend	420	c068	Benchmark the IR of the frozen SQLite source's functions
 backend	420	c069	Benchmark the IR lowering of the frozen SQLite source's functions alone
-backend	420	c070	Benchmark the allocation certificates of the frozen SQLite source's functions
 backend	420	c071	Benchmark the code certificates of the frozen SQLite source's functions
 programs	360	c072	Check out the pinned Lua scripts of Tier 1's program measurement
 programs	360	c073	Time speedtest1 and Lua's scripts by both tiers, clang -O0 and -O2 and tcc

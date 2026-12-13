@@ -235,7 +235,6 @@ int run_emission_metadata_tests(int argc, char** argv);
 #include "buster/compiler/tier1_cfg_test.c"
 #endif
 #endif
-int run_tier1_allocate_benchmark(int argc, char** argv);
 int run_dominator_benchmark(int argc, char** argv);
 
 // The preprocessor's fuzz tooling (#109): the generator, the clang oracle, the comparison and the minimizer, and their
@@ -408,9 +407,6 @@ int run_snapshot_benchmark(int argc, char** argv);
 #endif
 #include "buster/compiler/foreign.c"
 #include "buster/compiler/foreign_unwind.c"
-#if BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE)
-#include "buster/compiler/foreign_unwind_benchmark.c"
-#endif
 #include "buster/compiler/foreign_gc.c"
 #include "buster/compiler/foreign_link.c"
 #include "buster/compiler/foreign_gc_link.c"
@@ -421,10 +417,6 @@ int run_snapshot_benchmark(int argc, char** argv);
 #if BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE) || BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER)
 #include "buster/compiler/foreign_driver.c"
 #include "buster/compiler/foreign_test.c"
-#endif
-#if BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE)
-#include "buster/compiler/foreign_gc_benchmark.c"
-#include "buster/compiler/foreign_unwind_dedup_benchmark.c"
 #endif
 int run_foreign_benchmark(int argc, char** argv);
 // The link benchmark (the direct path against the object writer and the linkers, on the same programs) and the floors'
@@ -496,15 +488,6 @@ int run_x86_semantics_benchmark(int argc, char** argv);
 #if BUSTER_IN_UNIT(BUSTER_UNIT_X86) || BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER)
 #include "buster/compiler/x86_intrinsics_test.c"
 #endif
-
-// Experimental postallocation scheduling over resolved machine-record effects and measured operand costs.
-#if BUSTER_BACKEND_CONSUMER
-#include "buster/compiler/tier1_schedule.c"
-#if BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND)
-#include "buster/compiler/tier1_schedule_test.c"
-#endif
-#endif
-int run_tier1_schedule_benchmark(int argc, char** argv);
 
 // The C type table (TypeIds, hash-consing, layout, conversions, compatibility and printing) and its tests, for the
 // test-types command. Its benchmark is another translation unit.
@@ -675,7 +658,6 @@ int run_calling_convention_benchmark(int argc, char** argv);
 #endif
 #endif
 int run_backend_benchmark(int argc, char** argv);
-int run_tier1_frame_benchmark(int argc, char** argv);
 
 // Source checking's program consumer shares the ABI and Tier 0 interfaces. Keep the source driver and its
 // integration tests after those consumers so one checked unit can retain both executable bodies and static data.
@@ -854,15 +836,6 @@ int run_tier1_frame_benchmark(int argc, char** argv);
 // #4191's test-tape-stream: the tape path's stream variant's typed streams against the lowering's.
 #include "buster/compiler/c_tape_stream_test.c"
 #endif
-#else
-// Keep the production pass at its first include position without the source-test preparation interface.
-#include "buster/compiler/ir_dataflow.c"
-#endif
-#include "buster/compiler/tier1_cfg_ir.c"
-#if BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND)
-#include "buster/compiler/tier1_cfg_source_test.c"
-#include "buster/compiler/tier1_cfg_source_benchmark.c"
-#include "buster/compiler/tier1_certificate_benchmark.c"
 #endif
 
 // Verified Tier 1 optimization passes and independent before/after semantic tests.
@@ -902,8 +875,6 @@ int run_tier1_frame_benchmark(int argc, char** argv);
 #endif
 // #2755: Tier 1's loop unroller, --tier1-passes=+unroll.
 #include "buster/compiler/ir_optimize_unroll.c"
-// #3309: loop store motion, before promotion.
-#include "buster/compiler/ir_store_motion.c"
 #include "buster/compiler/ir_optimize_sroa.c"
 #if BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND)
 #include "buster/compiler/ir_optimize_sroa_test.c"
@@ -921,9 +892,6 @@ int run_tier1_frame_benchmark(int argc, char** argv);
 #if BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND)
 #include "buster/compiler/ir_vectorize_loops_test.c"
 #include "buster/compiler/ir_optimize_unroll_test.c"
-#endif
-#if BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND)
-#include "buster/compiler/ir_store_motion_test.c"
 #endif
 // #866's GVN variants on real source's lowered IR are part of #131's IR benchmark, which needs GVN's definitions.
 #if BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND)
@@ -972,9 +940,6 @@ int run_tier1_frame_benchmark(int argc, char** argv);
 #include "buster/compiler/mask_spill_measure_test.c"
 #endif
 #if BUSTER_BACKEND_CONSUMER
-#if BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND)
-#include "buster/compiler/tier1_pipeline_benchmark.c"
-#endif
 #if BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND) || BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER)
 #include "buster/compiler/tier1_select_source_benchmark.c"
 #endif
@@ -1008,10 +973,7 @@ int run_tier1_frame_benchmark(int argc, char** argv);
 #include "buster/compiler/ir_simd_consumer_test.c"
 #endif
 #endif
-int run_tier1_select_benchmark(int argc, char** argv);
 bool run_x86_target_selection_tests(void);
-int run_tier1_model_measure(int argc, char** argv);
-int run_tier1_model_measure_tests(int argc, char** argv);
 
 // The call graph check (the style's rule against recursion, on the compiler's own LLVM IR) and its tests, for the
 // check-call-graph and test-call-graph commands.
@@ -1057,11 +1019,6 @@ int run_tier1_model_measure_tests(int argc, char** argv);
 // own lexer) by Tier 0, Tier 1 and another compiler's Tier 1, with the moves around Tier 1's machine rows counted.
 #if BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER)
 #include "buster/compiler/tier1_rows_measure.c"
-#endif
-// measure-frames (#177): the frames functions' code makes, by build, against another build's (Tier 1's against clang
-// -O2's, with and without the objects' lifetimes).
-#if BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER)
-#include "buster/compiler/frame_measure.c"
 #endif
 // measure-helpers (#1059): the direct forms against the helpers they replace (--helper-forms=all), by both tiers, as
 // whole processes in a Williams design's order: the primitives' kernels and speedtest1.
@@ -1217,7 +1174,6 @@ static __attribute__((unused)) void main_backend_test_interfaces(void)
     (void)&tier0_tables_open;
     (void)&tier0_tables_close;
     (void)&ir_lower_typed;
-    (void)&tier1_cfg_from_ir;
     (void)&ir_reduce_oracle;
     (void)&tier1_select_emit;
     (void)&tier1_select_plan;
@@ -1256,6 +1212,7 @@ static __attribute__((unused)) void main_x86_test_interfaces(void)
     (void)&branch_sizing_generate;
     (void)&branch_sizing_chain;
     (void)&x86_zen5_case_find;
+    (void)&x86_zen5_lookup;
     (void)&x86_zen5_missing;
 }
 
@@ -1552,12 +1509,6 @@ static __attribute__((noinline)) int main_command(int argc, char** argv, bool* f
         result = run_mask_spill_measure(argc - 2, argv + 2);
     }
 #endif
-#if BUSTER_IN_UNIT(BUSTER_UNIT_FRONTEND)
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_FRONTEND) && argc >= 2 && strcmp(argv[1], "benchmark-x86-target") == 0)
-    {
-        result = run_x86_target_benchmark(argc - 2, argv + 2);
-    }
-#endif
     else if (BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER) && argc >= 2 && strcmp(argv[1], "benchmark-x86-encoder") == 0)
     {
         result = run_x86_encoder_benchmark(argc - 1, argv + 1);
@@ -1602,26 +1553,12 @@ static __attribute__((noinline)) int main_command(int argc, char** argv, bool* f
         result = run_tier1_allocate_tests(argc - 2, argv + 2);
     }
 #endif
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND) && argc >= 2 && strcmp(argv[1], "benchmark-tier1-allocation") == 0)
-    {
-        result = run_tier1_allocate_benchmark(argc - 2, argv + 2);
-    }
 #if BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND)
     else if (BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND) && argc >= 2 && strcmp(argv[1], "test-tier1-cfg") == 0)
     {
         result = run_tier1_cfg_tests(argc - 2, argv + 2);
     }
 #endif
-#if BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND)
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND) && argc >= 2 && strcmp(argv[1], "test-tier1-schedule") == 0)
-    {
-        result = run_tier1_schedule_tests(argc - 2, argv + 2);
-    }
-#endif
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND) && argc >= 2 && strcmp(argv[1], "benchmark-tier1-schedule") == 0)
-    {
-        result = run_tier1_schedule_benchmark(argc - 1, argv + 1);
-    }
     else if (BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER) && argc >= 2 && strcmp(argv[1], "test-emission-metadata") == 0)
     {
         result = run_emission_metadata_tests(argc - 2, argv + 2);
@@ -1749,27 +1686,9 @@ static __attribute__((noinline)) int main_command(int argc, char** argv, bool* f
     {
         result = run_foreign_corpus_tests(argc - 2, argv + 2);
     }
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE) && argc >= 2 && strcmp(argv[1], "benchmark-foreign-output") == 0)
-    {
-        result = run_foreign_link_benchmark(argc - 2, argv + 2);
-    }
     else if (BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE) && argc >= 2 && strcmp(argv[1], "benchmark-foreign-strings") == 0)
     {
         result = run_foreign_strings_benchmark(argc - 2, argv + 2);
-    }
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE) && argc >= 2 && strcmp(argv[1], "benchmark-foreign-unwind") == 0)
-    {
-        result = run_foreign_unwind_benchmark(argc - 2, argv + 2);
-    }
-#endif
-#if BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE)
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE) && argc >= 2 && strcmp(argv[1], "benchmark-foreign-gc") == 0)
-    {
-        result = run_foreign_gc_benchmark(argc - 2, argv + 2);
-    }
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE) && argc >= 2 && strcmp(argv[1], "benchmark-foreign-unwind-dedup") == 0)
-    {
-        result = run_foreign_unwind_dedup_benchmark(argc - 2, argv + 2);
     }
 #endif
     else if (BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER) && argc >= 2 && strcmp(argv[1], "benchmark-foreign") == 0)
@@ -2005,18 +1924,6 @@ static __attribute__((noinline)) int main_command(int argc, char** argv, bool* f
     {
         result = run_ir_source_tests(argc - 2, argv + 2);
     }
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND) && argc >= 2 && strcmp(argv[1], "test-tier1-cfg-source") == 0)
-    {
-        result = run_tier1_cfg_source_tests(argc - 2, argv + 2);
-    }
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND) && argc >= 2 && strcmp(argv[1], "benchmark-tier1-cfg-source") == 0)
-    {
-        result = run_tier1_cfg_source_benchmark(argc - 2, argv + 2);
-    }
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND) && argc >= 2 && strcmp(argv[1], "benchmark-tier1-certificate") == 0)
-    {
-        result = run_tier1_certificate_benchmark(argc - 2, argv + 2);
-    }
     else if (BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND) && argc >= 2 && strcmp(argv[1], "benchmark-tier1-select-source") == 0)
     {
         result = run_tier1_select_source_benchmark(argc - 2, argv + 2);
@@ -2134,10 +2041,6 @@ static __attribute__((noinline)) int main_command(int argc, char** argv, bool* f
         result = run_tier1_frame_execution_tests(argc - 2, argv + 2);
     }
 #endif
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND) && argc >= 2 && strcmp(argv[1], "benchmark-tier1-frame") == 0)
-    {
-        result = run_tier1_frame_benchmark(argc - 1, argv + 1);
-    }
 #if BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND)
     else if (BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND) && argc >= 2 && strcmp(argv[1], "test-tier0") == 0)
     {
@@ -2299,10 +2202,6 @@ static __attribute__((noinline)) int main_command(int argc, char** argv, bool* f
     {
         result = run_ir_unroll_tests(argc - 1, argv + 1);
     }
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND) && argc >= 2 && strcmp(argv[1], "test-ir-store-motion") == 0)
-    {
-        result = run_ir_store_motion_tests(argc - 1, argv + 1);
-    }
     else if (BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND) && argc >= 2 && strcmp(argv[1], "test-ir-sroa") == 0)
     {
         result = run_ir_sroa_tests(argc - 1, argv + 1);
@@ -2334,24 +2233,6 @@ static __attribute__((noinline)) int main_command(int argc, char** argv, bool* f
         result = run_tier1_wide_tests(argc - 2, argv + 2);
     }
 #endif
-#if BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND)
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND) && argc >= 2 && strcmp(argv[1], "benchmark-tier1-pipeline") == 0)
-    {
-        result = run_tier1_pipeline_benchmark(argc - 2, argv + 2);
-    }
-#endif
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND) && argc >= 2 && strcmp(argv[1], "benchmark-tier1-select") == 0)
-    {
-        result = run_tier1_select_benchmark(argc - 1, argv + 1);
-    }
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND) && argc >= 2 && strcmp(argv[1], "test-tier1-model") == 0)
-    {
-        result = run_tier1_model_measure_tests(argc - 2, argv + 2);
-    }
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND) && argc >= 2 && strcmp(argv[1], "measure-tier1-model") == 0)
-    {
-        result = run_tier1_model_measure(argc - 1, argv + 1);
-    }
 #if BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND)
     else if (BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND) && argc >= 2 && strcmp(argv[1], "benchmark-ir-optimize-passes") == 0)
     {
@@ -2413,12 +2294,6 @@ static __attribute__((noinline)) int main_command(int argc, char** argv, bool* f
     else if (BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER) && argc >= 2 && strcmp(argv[1], "measure-tier1-rows") == 0)
     {
         result = run_tier1_rows_measure(argc - 1, argv + 1);
-    }
-#endif
-#if BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER)
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER) && argc >= 2 && strcmp(argv[1], "measure-frames") == 0)
-    {
-        result = run_frame_measure(argc - 1, argv + 1);
     }
 #endif
 #if BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER)

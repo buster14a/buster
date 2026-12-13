@@ -2471,24 +2471,6 @@ jobs:
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
           taskset -c "$cpu" ./build/compiler benchmark-ir-source --only lower "${source[@]}"
 
-      - name: Benchmark the allocation certificates of the frozen SQLite source's functions
-        id: c070
-        # #939: tier1_cfg.c's allocation of every function -c compiles of the oracle's frozen sqlite3.c, its certificate
-        # published (tier1_certificate_cfg) and checked (tier1_certificate_check), per IR instruction, beside the
-        # allocation itself and tier1_cfg_verify, with the certificates' sizes, after every certificate is proved.
-        # benchmark-backend-source's options.
-        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'backend' && (env.MEASURE == 'all' || contains(env.MEASURE, ',tier1-certificate,')) }}
-        env:
-          BUSTER_CAMPAIGN_CASE: c070
-        shell: bash tools/ci/campaign-step.sh {0}
-        run: |
-          unset CPATH C_INCLUDE_PATH
-          export SOURCE_DATE_EPOCH=1792454400
-          corpus="${BUSTER_MEASUREMENT_CORPUS:-/var/lib/buster-9700x/corpora/preprocessor-391e729af658}"
-          source=(--predefines "$corpus/provenance/gnu17-pinned-predefines.txt" --no-default-config --target=x86_64-linux-gnu -march=znver5 -std=gnu17 -nostdinc -isystem "$corpus/headers/usr/lib/clang/23/include" -isystem "$corpus/headers/usr/local/include" -isystem "$corpus/headers/usr/include" "$corpus/sqlite/sqlite3.c")
-          cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
-          taskset -c "$cpu" ./build/compiler benchmark-tier1-certificate "${source[@]}"
-
       - name: Benchmark the code certificates of the frozen SQLite source's functions
         id: c071
         # #939: each function -c compiles of the oracle's frozen sqlite3.c, emitted by Tier 1's CFG consumer, its code's
@@ -3302,16 +3284,6 @@ jobs:
       actions: read
     uses: ./.github/workflows/selfhost.yml
 
-  auxiliary-tier1-problem:
-    name: Auxiliary (tier1-problem.yml)
-    needs: [changes, policy]
-    if: ${{ !cancelled() && github.event_name == 'merge_group' && needs.policy.result == 'success' && needs.changes.result == 'success' && contains(needs.changes.outputs.auxiliary, ',tier1-problem,') }}
-    # Its AVX-512 job draws its runner, whose collectors and candidates read the run's jobs (drawn.yml, #2924).
-    permissions:
-      contents: read
-      actions: read
-    uses: ./.github/workflows/tier1-problem.yml
-
   qualification:
     # The required context, `Integration qualification` (#1430; it replaced the
     # hardware-named `Build and execute on Ryzen 7 9700X`): both hosted variants
@@ -3334,7 +3306,7 @@ jobs:
     # waiting for its own rows (hotfix.yml reports the context when the label is added); its candidate runs this job in
     # full, since a merge_group event has no pull request labels.
     name: Integration qualification
-    needs: [changes, evidence, glue, analyze, policy, test, fuzz, benchmarks, auxiliary-build, auxiliary-build-pgo, auxiliary-selfhost, auxiliary-tier1-problem]
+    needs: [changes, evidence, glue, analyze, policy, test, fuzz, benchmarks, auxiliary-build, auxiliary-build-pgo, auxiliary-selfhost]
     if: ${{ always() && needs.evidence.outputs.retired != 'true' && !(github.event_name == 'workflow_dispatch' && (inputs.purpose == 'backlog' || inputs.purpose == 'snapshot')) && !(github.event_name == 'push' && needs.evidence.outputs.hardware_reason == 'deferred') && !(github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'hotfix')) }}
     runs-on: ubuntu-26.04
     timeout-minutes: 5

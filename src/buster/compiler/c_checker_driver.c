@@ -14596,8 +14596,6 @@ struct CheckDriverCommand
     uint32_t window_tokens;
     // --parse-tile=N: each unit's parse by tiles of about N tokens (#2536, ParseOptions.tile_tokens); 0 parses it as one.
     uint32_t parse_tile_tokens;
-    // --tier1-schedule=post|pre (#172): BUSTER_CHECK_TIER1_SCHEDULE_*.
-    uint8_t tier1_schedule;
     // --tier1-sweeps=back (#4410): BUSTER_CHECK_TIER1_SWEEPS_*, and back:FIRST-LAST:MASK's restriction.
     uint8_t tier1_sweeps;
     uint64_t tier1_sweeps_debug;
@@ -14638,7 +14636,7 @@ static bool check_units_discard_huge(struct CheckUnitsLane* lane);
 static bool check_units_unit_left(const struct CheckUnitsLane* lane);
 
 // --tier1-passes='s list (#139's measurement): comma-separated items, each + or - and then a pass's name (sccp, dce, cfg,
-// merge, licm, sroa, memory, vectorize, unroll, vectors, tables, storemotion, hoist, numbering, carry, gvn or inline) or all, applied in turn to the passes the earlier
+// merge, licm, sroa, vectorize, unroll, vectors, tables, hoist, numbering, carry, gvn or inline) or all, applied in turn to the passes the earlier
 // options left on: the default pipeline's (SCCP, dead-code removal, CFG cleanup, its merges, the inlining, vectors and tables), with
 // --tier1-gvn's and --tier1-no-inline's changes where they came first. `toggled` holds the BUSTER_CHECK_TIER1_PASS_* bits that differ from the default; `gvn` and `no_inline` are
 // the two passes with options of their own. Returns false, and leaves all three as they were, for an empty list or item,
@@ -14647,7 +14645,7 @@ static bool check_units_unit_left(const struct CheckUnitsLane* lane);
 #define BUSTER_CHECK_DRIVER_PASS_INLINE 1024u
 static bool check_driver_tier1_passes(const char* list, uint32_t* toggled, bool* gvn, bool* no_inline)
 {
-    static const char* const names[] = { "sccp", "dce", "cfg", "merge", "licm", "sroa", "memory", "vectorize", "unroll", "vectors", "tables", "storemotion", "hoist", "numbering", "carry", "gvn", "inline", "all" };
+    static const char* const names[] = { "sccp", "dce", "cfg", "merge", "licm", "sroa", "vectorize", "unroll", "vectors", "tables", "hoist", "numbering", "carry", "gvn", "inline", "all" };
     static const uint32_t bits[] = {
         BUSTER_CHECK_TIER1_PASS_SCCP,
         BUSTER_CHECK_TIER1_PASS_DCE,
@@ -14655,12 +14653,10 @@ static bool check_driver_tier1_passes(const char* list, uint32_t* toggled, bool*
         BUSTER_CHECK_TIER1_PASS_MERGE,
         BUSTER_CHECK_TIER1_PASS_LICM,
         BUSTER_CHECK_TIER1_PASS_SROA,
-        BUSTER_CHECK_TIER1_PASS_MEMORY,
         BUSTER_CHECK_TIER1_PASS_VECTORIZE,
         BUSTER_CHECK_TIER1_PASS_UNROLL,
         BUSTER_CHECK_TIER1_PASS_VECTORS,
         BUSTER_CHECK_TIER1_PASS_TABLES,
-        BUSTER_CHECK_TIER1_PASS_STORE_MOTION,
         BUSTER_CHECK_TIER1_PASS_HOIST,
         BUSTER_CHECK_TIER1_PASS_NUMBERING,
         BUSTER_CHECK_TIER1_PASS_CARRY,
@@ -19294,8 +19290,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     // implies it and adds a line a function (#4400, c_check_tier1_work.c).
     bool tier1_report = false;
     bool tier1_gvn = false;
-    bool tier1_schedule_seen = false;
-    bool invalid_tier1_schedule = false;
+    bool invalid_tier1_sweeps = false;
     bool tier1_sweeps_seen = false;
     bool tier1_passes_seen = false;
     bool invalid_tier1_passes = false;
@@ -19577,25 +19572,9 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
             tier1_passes_seen = true;
             if (!known)
             {
-                fprintf(stderr, "error: --tier1-passes= takes a comma-separated list of +NAME and -NAME, NAME being sccp, dce, cfg, merge, licm, sroa, memory, vectorize, unroll, vectors, tables, storemotion, gvn, inline or all\n");
+                fprintf(stderr, "error: --tier1-passes= takes a comma-separated list of +NAME and -NAME, NAME being sccp, dce, cfg, merge, licm, sroa, vectorize, unroll, vectors, tables, gvn, inline or all\n");
             }
             invalid_tier1_passes |= !known;
-        }
-        else if (match.joined == C_OPTION_TIER1_SCHEDULE_EQ)
-        {
-            // #172's measurement: Tier 1's code scheduled block by block after allocation (post) or before selection
-            // (pre); none, the default, as without the option.
-            const char* variant = arguments[i] + 17;
-            const bool known = strcmp(variant, "none") == 0 || strcmp(variant, "post") == 0 || strcmp(variant, "pre") == 0;
-            lanes->tier1_schedule = strcmp(variant, "post") == 0 ? BUSTER_CHECK_TIER1_SCHEDULE_POST :
-                                    strcmp(variant, "pre") == 0  ? BUSTER_CHECK_TIER1_SCHEDULE_PRE :
-                                                                   BUSTER_CHECK_TIER1_SCHEDULE_NONE;
-            tier1_schedule_seen = true;
-            if (!known)
-            {
-                fprintf(stderr, "error: --tier1-schedule= takes none, post or pre\n");
-            }
-            invalid_tier1_schedule |= !known;
         }
         else if (match.joined == C_OPTION_TIER1_SWEEPS_EQ)
         {
@@ -19618,7 +19597,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
             {
                 fprintf(stderr, "error: --tier1-sweeps= takes none or back\n");
             }
-            invalid_tier1_schedule |= !known;
+            invalid_tier1_sweeps |= !known;
         }
         else if (match.exact == C_OPTION_LANE_CPUS || match.joined == C_OPTION_LANE_CPUS_EQ)
         {
@@ -19904,7 +19883,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     const bool arguments_ready = filtered != NULL && inputs != NULL && libraries.names != NULL && libraries.directories != NULL && linker_ready;
     invalid_lanes |= pinned_cpus_seen && (!lanes->every_lane || pinned_cpu_count != lanes->lanes);
     bool parsed = reserved && arguments_ready && linker_valid && !runtime_path_refused && !pie_conflict && (codegen.error == CHECK_REQUEST_ACCEPTED || sections_codegen) && !missing_value &&
-                  !invalid_lanes && !invalid_id_order && !invalid_units_memory && !invalid_attested && !invalid_root_image && !invalid_helper_forms && !invalid_tier1_schedule && !invalid_tier1_passes && pp_parse_options((int)filtered_count, filtered, &options, &arena, &path, &output, &markers);
+                  !invalid_lanes && !invalid_id_order && !invalid_units_memory && !invalid_attested && !invalid_root_image && !invalid_helper_forms && !invalid_tier1_sweeps && !invalid_tier1_passes && pp_parse_options((int)filtered_count, filtered, &options, &arena, &path, &output, &markers);
     // The language placed for the exemption decides nothing else: the command's options stay a C compile's, as without
     // it, and each unit's own (check_driver_assembly) are assembly's.
     options.assembly = assembly_exempt ? false : options.assembly;
@@ -19976,7 +19955,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                                    input_kinds[0].kind == CHECK_DRIVER_INPUT_C && !input_kinds[0].preprocessed &&
                                    check_request_refusal_without_sections(&request, &options, request_code).error == CHECK_REQUEST_ACCEPTED;
     const bool invalid_tier1 = !lanes->tier1 && (lanes->tier1_strict || tier1_report || lanes->tier1_refusals != NULL || lanes->tier1_no_rematerialize ||
-                                               tier1_gvn || lanes->tier1_no_lifetimes || lanes->tier1_no_inline || lanes->tier1_no_hold || tier1_schedule_seen || tier1_passes_seen || tier1_sweeps_seen);
+                                               tier1_gvn || lanes->tier1_no_lifetimes || lanes->tier1_no_inline || lanes->tier1_no_hold || tier1_passes_seen || tier1_sweeps_seen);
     const bool libraries_ready = !parsed || refusal.error != CHECK_REQUEST_ACCEPTED || !link || mixed_inputs || libraries.count == 0 ||
                                  worker_budget.dry_run || invalid_tier1 || check_driver_named_archives(&libraries, runtime_kind, &arena, &mixed_inputs);
     // The sources are read, standard input's to its end, only for a request accepted so far (#4223): a refusal known
@@ -20096,7 +20075,6 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         .tier0_inline_shapes = lanes->tier0_inline_shapes,
         .window_tokens = lanes->window_tokens,
         .parse_tile_tokens = parse_tile_tokens,
-        .tier1_schedule = lanes->tier1_schedule,
         .tier1_sweeps = lanes->tier1_sweeps,
         .tier1_sweeps_debug = lanes->tier1_sweeps_debug,
         .tier1_passes = lanes->tier1_passes,
@@ -20144,7 +20122,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     else if (!parsed)
     {
         fprintf(stderr, "usage: compiler [check] [--scalar] [--verify] [--dump-typed] [--dump-static] [--attested=on|verify|off] [--attested-memo=DIRECTORY] [--root-image=on|off] [--lower-all] [--poison-arenas] [--shared-parts] [--units-memory=BYTES] [--lanes N] [--lane-cpus LIST] "
-                        "[--worker-budget N] [--time-stages] [--id-order N] [--tier1 [--tier1-strict] [--tier1-report] [--tier1-refusals] [--tier1-function-sizes] [--tier1-work] [--tier1-function-work] [--tier1-no-rematerialize] [--tier1-gvn] [--tier1-no-lifetimes] [--tier1-schedule=none|post|pre] [--tier1-sweeps=none|back] [--tier1-passes=LIST]] [--helper-report] [--helper-forms=LIST] [-fsyntax-only | -c | -S] [-o file] [-lNAME] [-LDIR] [preprocessor options] file.c...\n");
+                        "[--worker-budget N] [--time-stages] [--id-order N] [--tier1 [--tier1-strict] [--tier1-report] [--tier1-refusals] [--tier1-function-sizes] [--tier1-work] [--tier1-function-work] [--tier1-no-rematerialize] [--tier1-gvn] [--tier1-no-lifetimes] [--tier1-sweeps=none|back] [--tier1-passes=LIST]] [--helper-report] [--helper-forms=LIST] [-fsyntax-only | -c | -S] [-o file] [-lNAME] [-LDIR] [preprocessor options] file.c...\n");
         fprintf(stderr, "note: -O flags set preprocessor optimization macros but do not select Tier 1; Tier 0 is the default, and --tier1 opts into Tier 1 (with per-function Tier 0 fallback)\n");
     }
     else if (inputs_missing)
@@ -20180,7 +20158,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                                                     tier1_report ? "--tier1-report" : lanes->tier1_refusals != NULL ? "--tier1-refusals" :
                                                     lanes->tier1_no_rematerialize ? "--tier1-no-rematerialize" : tier1_gvn ? "--tier1-gvn" :
                                                     lanes->tier1_no_lifetimes ? "--tier1-no-lifetimes" : lanes->tier1_no_inline ? "--tier1-no-inline" :
-                                                    lanes->tier1_no_hold ? "--tier1-no-hold" : tier1_passes_seen ? "--tier1-passes=" : tier1_sweeps_seen ? "--tier1-sweeps=" : "--tier1-schedule");
+                                                    lanes->tier1_no_hold ? "--tier1-no-hold" : tier1_passes_seen ? "--tier1-passes=" : "--tier1-sweeps=");
     }
     else
     {

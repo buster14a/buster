@@ -572,26 +572,18 @@ struct CheckEmitGrowth
 // lane reserves the first BUSTER_CHECK_TIER1_STEPS_ALWAYS steps; the others are the optional passes' outputs, reserved
 // only where the pass runs: step 7 #866's solver's (--tier1-gvn), 8 SROA's, 9 LICM's, 10 the default loop vectorizer's
 // at the lane's first candidate loop, and 11 the unroller's (--tier1-passes=). #2781's passes on vector and mask values take steps 7 and 9 too, reserved at
-// the lane's first function that has such values (check_tier1_lane_reserve), so that a unit without any maps neither;
-// and step 12 is loop store motion's (#3309), reserved at the lane's first function that names a listed symbol. LICM's
-// pressure policy (HOIST, #2719) takes step 9 too, reserved at the lane's first function its screen finds a loop without
-// a call in, and step 13 is the value numbering's on promoted SSA under the same policy (--tier1-passes=+numbering).
-#define BUSTER_CHECK_TIER1_STEPS 14
+// the lane's first function that has such values (check_tier1_lane_reserve), so that a unit without any maps neither.
+// LICM's pressure policy (HOIST, #2719) takes step 9 too, reserved at the lane's first function its screen finds a loop
+// without a call in, and step 12 is the value numbering's on promoted SSA under the same policy (--tier1-passes=+numbering).
+#define BUSTER_CHECK_TIER1_STEPS 13
 #define BUSTER_CHECK_TIER1_STEPS_ALWAYS 7
-// --tier1-schedule's variants (#172): none, each block's records after allocation (c_check_tier1_schedule.c), or each
-// block's IR instructions before selection and allocation (tier1_schedule_ir.c).
-#define BUSTER_CHECK_TIER1_SCHEDULE_NONE 0
-#define BUSTER_CHECK_TIER1_SCHEDULE_POST 1
-#define BUSTER_CHECK_TIER1_SCHEDULE_PRE 2
 // --tier1-passes= (#139): the passes of Tier 1's pipeline whose default the option turns over, a bit each, so that 0 is
-// the default pipeline, which runs SCCP, dead-code removal, CFG cleanup and its merges, and neither LICM, SROA, value
-// numbering with memory (#2718: the 9700X measured no run time it gains for its compile time) nor loop store motion
-// (#3309) on every function. SCCP's,
-// dead-code removal's, CFG cleanup's and the merges' bits are ir_optimize.c's BUSTER_IR_OPTIMIZE_SCCP, DCE, CFG and MERGE;
-// value numbering with memory's maps to its BUSTER_IR_OPTIMIZE_MEMORY. #866's solver and the inlining keep their own
-// options (--tier1-gvn, --tier1-no-inline), which the option's list sets too. VECTORS (#2781, on by default) is the
-// solver and LICM on vector and mask values alone, in the functions that have such values and where the option doesn't
-// run the pass on every value; HOIST (#2719, on by default) is LICM under its pressure policy in the other functions.
+// the default pipeline, which runs SCCP, dead-code removal, CFG cleanup and its merges, and neither LICM nor SROA on
+// every function. SCCP's, dead-code removal's, CFG cleanup's and the merges' bits are ir_optimize.c's
+// BUSTER_IR_OPTIMIZE_SCCP, DCE, CFG and MERGE. #866's solver and the inlining keep their own options (--tier1-gvn,
+// --tier1-no-inline), which the option's list sets too. VECTORS (#2781, on by default) is the solver and LICM on vector
+// and mask values alone, in the functions that have such values and where the option doesn't run the pass on every
+// value; HOIST (#2719, on by default) is LICM under its pressure policy in the other functions.
 #define BUSTER_CHECK_TIER1_PASS_SCCP 1u
 #define BUSTER_CHECK_TIER1_PASS_DCE 2u
 #define BUSTER_CHECK_TIER1_PASS_CFG 4u
@@ -603,9 +595,6 @@ struct CheckEmitGrowth
 // #2755's loop unroller (ir_optimize_unroll.c), off by default.
 #define BUSTER_CHECK_TIER1_PASS_UNROLL 128u
 #define BUSTER_CHECK_TIER1_PASS_VECTORS 256u
-// Value numbering with memory (#2718, ir_optimize_memory.c), off by default; past the driver's own bits
-// (c_checker_driver.c's BUSTER_CHECK_DRIVER_PASS_GVN and INLINE).
-#define BUSTER_CHECK_TIER1_PASS_MEMORY 2048u
 // #3298's switches whose arms only give constants, as loads of their jump tables' values (ir_switch_table.c), on by
 // default.
 #define BUSTER_CHECK_TIER1_PASS_TABLES 4096u
@@ -627,24 +616,15 @@ struct CheckEmitGrowth
 #define BUSTER_CHECK_TIER1_PASSES_DEFAULT                                                                                                                              \
     (BUSTER_CHECK_TIER1_PASS_SCCP | BUSTER_CHECK_TIER1_PASS_DCE | BUSTER_CHECK_TIER1_PASS_CFG | BUSTER_CHECK_TIER1_PASS_MERGE | BUSTER_CHECK_TIER1_PASS_VECTORS | \
      BUSTER_CHECK_TIER1_PASS_TABLES | BUSTER_CHECK_TIER1_PASS_VECTORIZE | BUSTER_CHECK_TIER1_PASS_HOIST)
-// Loop store motion (#3309, ir_store_motion.c): a loop's globals read from registers, before promotion; off by default
-// (docs/tier1-store-motion.md's MEASUREMENTS: of speedtest1's and Lua's code it changes one start-up loop, sqlite3.c's
-// memsys5Init, and it costs a --tier1 compile of sqlite3.c 0.27% more instructions).
-#define BUSTER_CHECK_TIER1_PASS_STORE_MOTION 8192u
 #define BUSTER_CHECK_TIER1_PASSES_ALL                                                                                                                                  \
     (BUSTER_CHECK_TIER1_PASSES_DEFAULT | BUSTER_CHECK_TIER1_PASS_LICM | BUSTER_CHECK_TIER1_PASS_SROA | BUSTER_CHECK_TIER1_PASS_UNROLL | \
-     BUSTER_CHECK_TIER1_PASS_MEMORY | BUSTER_CHECK_TIER1_PASS_STORE_MOTION | BUSTER_CHECK_TIER1_PASS_HOIST | BUSTER_CHECK_TIER1_PASS_NUMBERING |       \
-     BUSTER_CHECK_TIER1_PASS_CARRY)
+     BUSTER_CHECK_TIER1_PASS_HOIST | BUSTER_CHECK_TIER1_PASS_NUMBERING | BUSTER_CHECK_TIER1_PASS_CARRY)
 // The loop vectorizer's counts (--tier1-report), IrVectorizeResult's: the innermost loops examined, those vectorized,
 // by their widest vector (16, 32 and 64 bytes), their reductions and run-time overlap tests, then the refused loops by
 // IrVectorizeRefusal.
 #define BUSTER_CHECK_TIER1_VECTORIZE_COUNTS 15
 // The unroller's outcomes, IrUnrollRefusal's (the unrolled loops', then each refusal's), which --tier1-report prints.
 #define BUSTER_CHECK_TIER1_UNROLL_OUTCOMES 15
-// Loop store motion's counts (#3309, --tier1-report), IrStoreMotionResult's: the loops by IrStoreMotionOutcome, their
-// stored keys by IrStoreMotionKeyRefusal, then the loads that read a slot, the stores a slot takes and the
-// instructions added, then the moved keys by IrStoreMotionSink (#3346) and the sunk keys' write-backs.
-#define BUSTER_CHECK_TIER1_STORE_MOTION_COUNTS 22
 
 typedef struct CheckTier1Lane CheckTier1Lane;
 struct CheckTier1Lane
@@ -655,14 +635,9 @@ struct CheckTier1Lane
     uint8_t* allowed;
     // The vector operations the target selects, for the loop vectorizer (ir_vectorize_target.c), in `forms` with `allowed`.
     struct IrVectorizeTarget* vectorize;
-    // The C loop vectorizer's source qualifier guard (#2805), indexed by body, including inline callees. Loop store
-    // motion's too (#3309): a body with a volatile expression keeps every access.
+    // The C loop vectorizer's source qualifier guard (#2805), indexed by body, including inline callees.
     const uint8_t* vectorize_volatile;
     uint32_t emitting_body;
-    // Loop store motion's symbols (#3309, IrStoreMotionOptions.symbol_bytes): by SymbolId, the bytes of the unit's own
-    // distinct objects (check_program_store_motion_symbols), null where the pass is off.
-    const uint32_t* symbol_bytes;
-    uint32_t symbol_bytes_count;
     X86Target target;
     bool reserved;
     // Which optional steps are among the reserved ones: bit k for step BUSTER_CHECK_TIER1_STEPS_ALWAYS + k.
@@ -679,8 +654,6 @@ struct CheckTier1Lane
     Arena inline_arena;
     uint8_t* inline_marks;
     uint64_t inline_generation;
-    // --tier1-schedule's variant (BUSTER_CHECK_TIER1_SCHEDULE_*, #172), which the emission sets for each body.
-    uint8_t schedule;
     // --tier1-passes='s turned passes (BUSTER_CHECK_TIER1_PASS_*, #139), which the emission sets for each body: its own
     // pipeline and the summaries it builds for the unit's callers (c_check_tier1_inline.c) run the same passes.
     uint32_t passes;
@@ -779,9 +752,6 @@ struct CheckTier1Counts
     uint32_t row_moves;
     // The calls of always_inline functions it expanded (#1282, c_check_tier1_inline.c).
     uint32_t inlined_calls;
-    // With --tier1-schedule (#172), the blocks scheduled and the records or IR instructions that changed places.
-    uint32_t schedule_blocks;
-    uint32_t schedule_moved;
     // The expressions the operand sink moved (#2592, tier1_schedule_ir_sink).
     uint32_t sunk;
     // What #139's passes did to it (--tier1-passes=): the optimizer's folded constants, the instructions and blocks its
@@ -795,8 +765,6 @@ struct CheckTier1Counts
     uint32_t licm_moved;
     uint32_t sroa_split;
     uint32_t gvn_removed;
-    // The loads value numbering with memory forwarded (#2718).
-    uint32_t loads_forwarded;
     // The switches whose dispatch loads its jump table's values (#3298).
     uint32_t value_tables;
     // --tier1-passes=+unroll's (#2755): each loop's outcome, the copies the unrolled ones hold, the reductions they split
@@ -807,8 +775,6 @@ struct CheckTier1Counts
     uint32_t unroll_added;
     // The loop vectorizer's (BUSTER_CHECK_TIER1_VECTORIZE_COUNTS).
     uint32_t vectorize[BUSTER_CHECK_TIER1_VECTORIZE_COUNTS];
-    // Loop store motion's (BUSTER_CHECK_TIER1_STORE_MOTION_COUNTS).
-    uint32_t store_motion[BUSTER_CHECK_TIER1_STORE_MOTION_COUNTS];
     // With --tier1-sweeps (#4410): the sweeps' outcome for the body, one plus its Tier1SweepRefusal (1 for a body they
     // compiled), BUSTER_CHECK_TIER1_SWEEP_OUTCOMES for an error of their own, which the CFG consumer then compiled; 0
     // for a body they were never given.
@@ -856,8 +822,6 @@ struct CheckTier1Report
     uint64_t machine_rows;
     uint64_t row_moves;
     uint64_t inlined_calls;
-    uint64_t schedule_blocks;
-    uint64_t schedule_moved;
     uint64_t sunk;
     uint64_t folded;
     uint64_t removed_instructions;
@@ -866,14 +830,12 @@ struct CheckTier1Report
     uint64_t licm_moved;
     uint64_t sroa_split;
     uint64_t gvn_removed;
-    uint64_t loads_forwarded;
     uint64_t value_tables;
     uint64_t unroll_outcomes[BUSTER_CHECK_TIER1_UNROLL_OUTCOMES];
     uint64_t unroll_copies;
     uint64_t unroll_reductions;
     uint64_t unroll_added;
     uint64_t vectorize[BUSTER_CHECK_TIER1_VECTORIZE_COUNTS];
-    uint64_t store_motion[BUSTER_CHECK_TIER1_STORE_MOTION_COUNTS];
     // The functions the inlining left without code (#2541 step 2, CheckProgramCode.dead_functions).
     uint64_t dead_functions;
     // --tier1-work's (#4400): the user instructions of Tier 1's pipeline by CheckTier1WorkPart, summed over the bodies
@@ -1137,8 +1099,6 @@ struct CheckProgramLanes
     // A test's room for one lane's window, past which its pushes fail as in a reservation the address space cut short:
     // the bodies then go again as one part (check_program_emit_windows_again). 0 for the window's whole capacity.
     uint64_t squeeze_window;
-    // --tier1-schedule's variant (BUSTER_CHECK_TIER1_SCHEDULE_*, #172's measurement): none by default.
-    uint8_t tier1_schedule;
     // --tier1-passes='s turned passes (BUSTER_CHECK_TIER1_PASS_*, #139's measurement): 0, the default pipeline, by default.
     uint32_t tier1_passes;
     // --tier1-sweeps' halves (BUSTER_CHECK_TIER1_SWEEPS_*, #4410): none by default; and back's restriction to a range
@@ -1522,8 +1482,6 @@ struct CheckEmitRun
     // --tier1-work's count a body (#4400), null without it.
     CheckTier1Work* tier1_work;
     const uint8_t* vectorize_volatile;
-    // Loop store motion's symbols (#3309, check_program_store_motion_symbols), `access_count` of them, or null.
-    const uint32_t* symbol_bytes;
     uint64_t* costs;
     uint64_t* boundaries;
     uint32_t* orders[BUSTER_CHECK_EMIT_MAX_LANES];
@@ -2603,79 +2561,6 @@ static uint8_t* check_program_vectorize_volatile(const CheckProgram* program, Ar
     return bodies;
 }
 
-// Loop store motion's symbols (#3309, IrStoreMotionOptions.symbol_bytes): by SymbolId, the bytes of each object the unit
-// knows for a distinct one, and 0 for every other symbol; `count` entries, the access column's, in `arena`. A distinct
-// object is one whose bytes no other symbol names and no other module's definition replaces, so that a store through
-// another object's address can't write it and a load of its bytes can't fault:
-// - a named object (not a literal, a function or a label) that the unit defines or tentatively defines
-//   (check_program_object_access's `defined`) and reaches directly (`access`): not a thread-local, and not one another
-//   module may preempt in position-independent code;
-// - of a complete type that isn't volatile-qualified, whose size is its bytes;
-// - none of whose declarations has an attribute but those that leave its symbol and its storage's identity alone
-//   (aligned, alignas, unused, used, deprecated, nonstring, visibility, nocommon): weak, selectany, alias, weakref,
-//   section, common, an asm label and whatever isn't listed keep the object out.
-// And the unit names no symbol twice: it has no alias, ifunc or weakref, no `#pragma weak` or redefine_extname, no asm
-// statement (a template may define or `.set` a symbol), no section pragma, no -fcommon, and no object's declaration
-// with an asm label (`extern long y asm("x")` names `x`'s bytes); a unit with any of them lists nothing. The rule is
-// narrower than clang's, which takes any two global variables for distinct objects, declarations of another unit's
-// too: two of those may be one object's names (musl's weak_alias), which only their definitions' unit can see.
-// The attributed declarations are found 16 tokens at a time, as check_tier1_inline_marks finds them; with --tier1 every
-// body is read before the emission, so the columns are complete. Returns NULL without room; `*listed` is how many
-// symbols it lists.
-static uint32_t* check_program_store_motion_symbols(const CheckProgram* program, const uint8_t* access, const uint8_t* defined, uint32_t count, Arena* arena, uint32_t* listed)
-{
-    const CheckInput* input = program->input;
-    const TypeTable* types = program->types;
-    const uint32_t tokens = input->token_count;
-    uint32_t* bytes = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, count);
-    uint8_t* attributed = bytes != NULL ? BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, (uint64_t)tokens + 1) : NULL;
-    const bool valid = bytes != NULL && attributed != NULL;
-    bool plain = valid && program->alias_count == 0 && program->weak_late_count == 0 && (input->symbol_pragmas == NULL || input->symbol_pragmas->count == 0) &&
-                 input->asm_count == 0 && input->sections == NULL && !input->common_tentatives;
-    *listed = 0;
-    if (valid)
-    {
-        memset(bytes, 0, (uint64_t)count * sizeof(uint32_t));
-        memset(attributed, 0, (uint64_t)tokens + 1);
-    }
-    const CheckSparseWide attributes = input->attributes;
-    for (uint32_t first = plain ? check_input_attributed_next(attributes, 0, tokens) : tokens; plain && first < tokens; first = check_input_attributed_next(attributes, first + 16, tokens))
-    {
-        for (uint32_t selected = check_input_attributed_group(attributes, first, tokens); selected != 0; selected &= selected - 1)
-        {
-            const uint32_t token = first + (uint32_t)__builtin_ctz(selected);
-            const bool declares = input->declarations[token] == token && input->declaration_kinds[token] == C_BINDING_OBJECT;
-            const CheckInputAttributes* records = declares ? check_input_attributes_at(input, token) : 0;
-            const uint32_t object = input->objects[token];
-            const bool variable = !check_input_bit(input->declaration_bits, token, BUSTER_CHECK_BITS_REGISTER);
-            for (uint32_t i = 0; records != 0 && i < records->count; i += 1)
-            {
-                const CheckInputAttribute* attribute = &records->records[i];
-                const CheckInputAttributeKind kind = attribute->kind;
-                const bool harmless = kind == CHECK_ATTRIBUTE_ALIGNED || kind == CHECK_ATTRIBUTE_ALIGNAS || kind == CHECK_ATTRIBUTE_UNUSED || kind == CHECK_ATTRIBUTE_USED ||
-                                      kind == CHECK_ATTRIBUTE_DEPRECATED || kind == CHECK_ATTRIBUTE_NONSTRING || kind == CHECK_ATTRIBUTE_VISIBILITY || kind == CHECK_ATTRIBUTE_NOCOMMON;
-                attributed[object <= tokens ? object : 0] |= attribute->ignored || harmless ? 0 : 1;
-                plain = plain && (attribute->ignored || kind != CHECK_ATTRIBUTE_ASM_LABEL || !variable);
-            }
-        }
-    }
-    for (uint32_t s = 0; plain && s < program->symbol_count && s + 1 < count; s += 1)
-    {
-        const uint32_t object = program->symbol_objects[s];
-        const uint32_t declaration = program->object_declarations[object];
-        const bool named = declaration != BUSTER_CHECK_NONE && declaration < tokens && !check_input_bit(input->declaration_bits, declaration, BUSTER_CHECK_BITS_COMPOUND) &&
-                           input->declaration_kinds[declaration] == C_BINDING_OBJECT;
-        const bool own = named && object <= tokens && defined[object] != 0 && attributed[object] == 0 && access[s + 1] == BUSTER_TIER0_ACCESS_DIRECT &&
-                         !check_input_bit(input->declaration_bits, declaration, BUSTER_CHECK_BITS_THREAD_LOCAL) && program->object_symbols[object] == s + 1;
-        const TypeId type = own ? input->declared_types[declaration] : 0;
-        const bool sized = own && type != 0 && type_is_complete(types, type) && (type_qualifiers(type) & BUSTER_TYPE_VOLATILE) == 0;
-        const uint64_t size = sized ? type_size(types, type) : 0;
-        bytes[s + 1] = size < UINT32_MAX ? (uint32_t)size : UINT32_MAX;
-        *listed += size != 0;
-    }
-    return valid ? bytes : NULL;
-}
-
 // Body `b`'s code by Tier 1's pipeline (--tier1, check_tier1_compile) into run->codes[b], on its lane's arenas for it,
 // the code in its lane's scratch as Tier 0's is, with an explicit outcome and disposition. A naked
 // function's code is its templates'. Out of line, so that the plain emission carries none of it.
@@ -2690,13 +2575,10 @@ static __attribute__((noinline)) CheckTier1Outcome check_program_emit_tier1(Chec
     lane->tier1->inlining = run->tier1_inline;
     // The summaries this lane builds live in its lane state's arena of the run (#2541): another lane may read them.
     lane->tier1->summaries = run->tier1_inline != NULL && run->tier1_inline->arenas != NULL ? &run->tier1_inline->arenas[2 * (lane - run->lane_states)] : NULL;
-    lane->tier1->schedule = run->lanes->tier1_schedule;
     lane->tier1->sweeps = run->lanes->tier1_sweeps;
     lane->tier1->sweeps_debug = run->lanes->tier1_sweeps_debug;
     lane->tier1->passes = run->lanes->tier1_passes;
     lane->tier1->vectorize_volatile = run->vectorize_volatile;
-    lane->tier1->symbol_bytes = run->symbol_bytes;
-    lane->tier1->symbol_bytes_count = run->symbol_bytes != NULL ? run->access_count : 0;
     lane->tier1->emitting_body = b;
     lane->tier1->lowered = run->lowered;
     check_tier1_work_begin(&lane->tier1->working, !naked ? run->tier1_work : NULL, b);
@@ -5606,16 +5488,7 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
         memset(run.tier1_work, 0, (uint64_t)count * sizeof(CheckTier1Work));
     }
     const bool vectorize = tier1 && (lanes->tier1_passes & BUSTER_CHECK_TIER1_PASS_VECTORIZE) != 0;
-    // Loop store motion (#3309): the unit's distinct objects, and the bodies with a volatile expression, which keep
-    // every access (the typed stream's indirect accesses have no flag for it, #2805). A unit that lists no symbol
-    // runs none of the pass.
-    uint32_t motion_listed = 0;
-    const bool motion = tier1 && ((BUSTER_CHECK_TIER1_PASSES_DEFAULT ^ lanes->tier1_passes) & BUSTER_CHECK_TIER1_PASS_STORE_MOTION) != 0;
-    const uint32_t* motion_symbols = motion ? check_program_store_motion_symbols(program, access, defined, access_count, scratch, &motion_listed) : NULL;
-    valid = valid && (!motion || motion_symbols != NULL);
-    run.symbol_bytes = motion_listed != 0 ? motion_symbols : NULL;
-    const bool guarded = vectorize || run.symbol_bytes != NULL;
-    run.vectorize_volatile = guarded ? check_program_vectorize_volatile(program, scratch) : NULL;
+    run.vectorize_volatile = vectorize ? check_program_vectorize_volatile(program, scratch) : NULL;
     // The windows (#2536), where the bodies are compiled alone: the plain emission's, since --tier1's inlining and
     // --helper-report read the bodies' streams after every body's code.
     // A unit with landing pads (#4701) compiles as one part: a window would renumber its entries under the pads.
@@ -5685,7 +5558,7 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
         result->status = check_tier1_ready ? result->status : CHECK_PROGRAM_BACKEND;
     }
     valid = valid && (count == 0 || (run.codes != 0 && run.bodies != 0)) && (frames == 0 || run.frames != 0) && run.costs != 0 &&
-            (!tier1 || (run.tier1_outcomes != 0 && run.tier1_counts != 0 && check_tier1_ready && (!lanes->tier1_work || run.tier1_work != NULL))) && (!guarded || run.vectorize_volatile != NULL);
+            (!tier1 || (run.tier1_outcomes != 0 && run.tier1_counts != 0 && check_tier1_ready && (!lanes->tier1_work || run.tier1_work != NULL))) && (!vectorize || run.vectorize_volatile != NULL);
     uint64_t total = 0;
     uint64_t largest = 0;
     for (uint32_t b = 0; valid && b < count; b += 1)
@@ -7909,8 +7782,6 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
         lanes->tier1_report.machine_rows += compiled ? counts->machine_rows : 0;
         lanes->tier1_report.row_moves += compiled ? counts->row_moves : 0;
         lanes->tier1_report.inlined_calls += compiled ? counts->inlined_calls : 0;
-        lanes->tier1_report.schedule_blocks += compiled ? counts->schedule_blocks : 0;
-        lanes->tier1_report.schedule_moved += compiled ? counts->schedule_moved : 0;
         lanes->tier1_report.sunk += compiled ? counts->sunk : 0;
         lanes->tier1_report.folded += compiled ? counts->folded : 0;
         lanes->tier1_report.removed_instructions += compiled ? counts->removed_instructions : 0;
@@ -7919,7 +7790,6 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
         lanes->tier1_report.licm_moved += compiled ? counts->licm_moved : 0;
         lanes->tier1_report.sroa_split += compiled ? counts->sroa_split : 0;
         lanes->tier1_report.gvn_removed += compiled ? counts->gvn_removed : 0;
-        lanes->tier1_report.loads_forwarded += compiled ? counts->loads_forwarded : 0;
         lanes->tier1_report.value_tables += compiled ? counts->value_tables : 0;
         for (uint32_t k = 0; k < BUSTER_CHECK_TIER1_UNROLL_OUTCOMES; k += 1)
         {
@@ -7931,10 +7801,6 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
         for (uint32_t k = 0; k < BUSTER_CHECK_TIER1_VECTORIZE_COUNTS; k += 1)
         {
             lanes->tier1_report.vectorize[k] += compiled ? counts->vectorize[k] : 0;
-        }
-        for (uint32_t k = 0; k < BUSTER_CHECK_TIER1_STORE_MOTION_COUNTS; k += 1)
-        {
-            lanes->tier1_report.store_motion[k] += compiled ? counts->store_motion[k] : 0;
         }
         if (compiled && counts->sweep != 0 && counts->sweep <= BUSTER_CHECK_TIER1_SWEEP_OUTCOMES)
         {
