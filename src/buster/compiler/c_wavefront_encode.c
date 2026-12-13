@@ -681,6 +681,10 @@ static void wf_flush_and_patch_tile(WfEngine* eng)
             eng->data_relocs[lf.data_reloc_idx].addend = (int32_t)labels[lf.label_id];
         }
     }
+    // Label numbers start over with the next tile. A branch to a label that is never placed (a body the parser could
+    // not follow) then finds zero here, not the offset this number last had in an earlier tile or unit: what such
+    // a body compiles to no longer depends on what was compiled before it.
+    memset(eng->label_off, 0, (size_t)eng->label_count * sizeof(uint32_t));
     eng->patch_count = 0u;
     eng->label_count = 0u;
     eng->fn_fixup_count = 0u;

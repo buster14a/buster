@@ -817,6 +817,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->mop_count = 0u;
     eng->flush_gen = 0u;
     eng->expr_depth = 0u;
+    memset(eng->label_off, 0, (size_t)eng->label_count * sizeof(uint32_t)); // a unit that failed never reached its flush
     eng->label_count = 0u;
     eng->patch_count = 0u;
     eng->fn_fixup_count = 0u;
