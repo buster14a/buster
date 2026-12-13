@@ -5718,7 +5718,7 @@ static inline __attribute__((always_inline)) uint32_t node_facts_window_names_by
                                                                                  uint32_t first, uint32_t count, const bool scalar)
 {
     uint32_t names = 0;
-    if (BUSTER_SCALAR_PATH(scalar))
+    if (false)
     {
         for (uint32_t r = 0; r < count; r += 1)
         {

@@ -252,7 +252,7 @@ static uint32_t ir_meta_value_mask(const IrFunction* function, uint32_t row)
 static void ir_meta_remap_column(uint32_t* column, const uint8_t* masks, uint32_t bit, uint32_t count, const uint32_t* map, bool scalar)
 {
     (void)scalar;
-    if (BUSTER_SCALAR_PATH(scalar))
+    if (false)
     {
         for (uint32_t row = 0; row < count; row += 1)
         {

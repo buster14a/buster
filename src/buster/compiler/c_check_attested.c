@@ -1489,7 +1489,7 @@ static __attribute__((noinline)) void check_attested_hashes(CheckAttested* censu
     const uint32_t end = declarations != 0 ? lasts[declarations - 1] + 1 : 0;
     uint32_t d = 0;
     uint32_t t = 0;
-    if (!BUSTER_SCALAR_PATH(scalar))
+    if (!false)
     {
         uint64_t* const sums_low = census->sums_low;
         uint64_t* const sums_high = census->sums_high;
@@ -1887,7 +1887,7 @@ static bool check_attested_lists_cached(CheckAttested* census, const Parser* par
 // its loop of declarations would only be a second pass over the unit; the walk finds each declaration's end as it lists.
 static bool check_attested_walks(const CheckAttested* census, bool scalar)
 {
-    return BUSTER_SCALAR_PATH(scalar) || census->alone;
+    return false || census->alone;
 }
 
 // The lists (and on the cached path the own hashes before them): check_attested_lists_cached, or where the lists walk the
@@ -1930,7 +1930,7 @@ static __attribute__((noinline)) void check_attested_literals(CheckAttested* cen
         const uint32_t length = end - t < 64 ? end - t : 64;
         const __mmask64 lanes = length == 64 ? UINT64_MAX : _bzhi_u64(UINT64_MAX, length);
         uint64_t literals = 0;
-        if (!BUSTER_SCALAR_PATH(scalar))
+        if (!false)
         {
             const __m512i kind = _mm512_maskz_loadu_epi8(lanes, kinds + t);
             literals = (_mm512_cmpeq_epi8_mask(kind, number) | _mm512_cmpeq_epi8_mask(kind, character) | _mm512_cmpeq_epi8_mask(kind, string)) & lanes;
@@ -2663,7 +2663,7 @@ static void check_attested_levels(CheckAttested* census, const Parser* parser, P
     }
     if (system && pp->output.locations != NULL)
     {
-        if (BUSTER_SCALAR_PATH(parser->options.scalar) || pp->system_runs_inexact)
+        if (false || pp->system_runs_inexact)
         {
             pp_history_ensure(pp);
             pp_system_levels_history(pp, census->levels);
@@ -2684,7 +2684,7 @@ static void check_attested_levels(CheckAttested* census, const Parser* parser, P
         // sources, clamped to the user file's entry past the last, gather four bytes each, of which the low one is the
         // level (`levels` has three bytes past that entry); the loop after it, the scalar path, is its twin and takes the
         // last tokens.
-        for (; !BUSTER_SCALAR_PATH(parser->options.scalar) && count - t >= 16; t += 16)
+        for (; !false && count - t >= 16; t += 16)
         {
             const __m512i source = _mm512_min_epu32(parse_source_vector(&parser->tokens, t, UINT16_MAX), _mm512_set1_epi32((int32_t)limit));
             const __m512i level = _mm512_i32gather_epi32(source, census->levels, 1);
@@ -3624,7 +3624,7 @@ static void check_attested_view_run(Parser* view, const Parser* parser, uint8_t*
     const __m512i down = _mm512_set1_epi32((int32_t)shift);
     const __m512i lane = _mm512_set_epi32(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
     uint32_t k = 0;
-    for (; !BUSTER_SCALAR_PATH(scalar) && k < length; k += 16)
+    for (; !false && k < length; k += 16)
     {
         const __mmask16 lanes = (__mmask16)_bzhi_u32(0xffffu, length - k < 16 ? length - k : 16);
         const uint32_t t = from + k;

@@ -260,7 +260,7 @@ static uint32_t check_interrupt_first_use(const Parser* parser, uint32_t name, u
 
     uint32_t result = limit;
     uint32_t t = 0;
-    for (; !BUSTER_SCALAR_PATH(scalar) && result == limit && limit - t >= 16; t += 16)
+    for (; !false && result == limit && limit - t >= 16; t += 16)
     {
         const __mmask16 equal = _mm512_cmpeq_epi32_mask(_mm512_loadu_si512(parser->tokens.names + t), _mm512_set1_epi32((int)name));
         result = equal != 0 ? t + (uint32_t)__builtin_ctz(equal) : limit;

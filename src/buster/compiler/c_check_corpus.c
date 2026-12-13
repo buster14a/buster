@@ -852,7 +852,7 @@ static bool check_corpus_check_policy(CheckCorpusPath* path, Parser* parser, Pre
     path->pp_eval_position = 0;
     path->phase = "parse";
     const ParseOptions parse_options = {
-        .scalar = BUSTER_SCALAR_PATH(scalar),
+        .scalar = false,
         .tile_tokens = BUSTER_PARSE_TILE_TOKENS,
     };
     bool ready = parse_initialize(parser, &parse_options, pp->options.language);
@@ -1068,7 +1068,7 @@ static bool check_corpus_check_policy(CheckCorpusPath* path, Parser* parser, Pre
         const CheckProgramOptions options = check_request_program_options(pp, (CheckProgramOptions){
             .initializers = &path->initializers,
             .asms = &path->asms,
-            .scalar = BUSTER_SCALAR_PATH(scalar),
+            .scalar = false,
         });
         path->programmed = check_program(&path->program, view, &path->input, &path->stream, &path->types, options,
                                          &path->output_arena, &path->scratch);
@@ -1095,7 +1095,7 @@ static bool check_corpus_check_policy(CheckCorpusPath* path, Parser* parser, Pre
     if (ready && !path->parsed && !path->resource)
     {
         // Diagnostic-only recovery retains the original parse rejection and uses only whitelisted reports.
-        check_corpus_repair(path, recovered, pp, BUSTER_SCALAR_PATH(scalar));
+        check_corpus_repair(path, recovered, pp, false);
     }
     if (ready && !path->parsed && !path->resource && recovered->tokens.pragma_count != 0)
     {
@@ -1733,7 +1733,7 @@ static bool check_corpus_check(CheckCorpusPath* path, Parser* parser, Preprocess
 {
     (void)scalar;
 
-    return check_corpus_check_policy(path, parser, pp, BUSTER_SCALAR_PATH(scalar), false);
+    return check_corpus_check_policy(path, parser, pp, false, false);
 }
 
 static bool check_corpus_types_equal(const TypeTable* x, const TypeTable* y)

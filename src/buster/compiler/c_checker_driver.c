@@ -14072,7 +14072,7 @@ static void check_driver_object_code(CheckDriverCode* state, const CheckProgram*
     };
     check_clock_mark(stage_clock, CHECK_STAGE_EMIT_SETUP);
     state->valid = state->output.base != 0 && state->bytes.base != 0 &&
-                   check_program_emit_timed(&state->code, program, parser, pp->table, data_capacity, BUSTER_SCALAR_PATH(scalar), &state->output, &state->bytes, scratch,
+                   check_program_emit_timed(&state->code, program, parser, pp->table, data_capacity, false, &state->output, &state->bytes, scratch,
                                             NULL, kept != NULL && !foreign, debug ? &state->rows : NULL, unwind, verify, lanes, stage_clock);
 }
 
@@ -14791,7 +14791,7 @@ static bool check_driver_executable(const CheckProgram* program, const CheckData
         const bool emitted = !valid || (merge_lanes > 1   ? check_units_merge_lanes(&code.link, units, unit_count, &binding, debug ? &dwarf.attach : NULL, output, &bytes,
                                                                                     scratch, merge_lanes, lanes->units_flow, &merge_lease) :
                                         units != NULL     ? check_units_merge(&code.link, units, unit_count, &binding, debug ? &dwarf.attach : NULL, output, &bytes, scratch) :
-                                                            check_program_emit_timed(&code, program, parser, pp->table, data->capacity, BUSTER_SCALAR_PATH(scalar), output,
+                                                            check_program_emit_timed(&code, program, parser, pp->table, data->capacity, false, output,
                                                                                      &bytes, scratch, &binding, false, debug ? &rows : NULL, unwind, verify, lanes, stage_clock));
         check_units_slots_back(lanes->units_flow, &merge_lease);
         if (units != NULL)

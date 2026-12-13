@@ -7243,21 +7243,21 @@ static bool check_program_symbols(CheckProgramRun* run, uint8_t* needed, bool va
         // GNU's alias, ifunc and weakref attributes (#147): the unit's entries, whose aliases' and ifuncs' objects are
         // needed, and whose referenced weakrefs take their targets' symbols as the symbols are numbered.
         const bool aliased = grouped && (events->alias_count == 0 ||
-                                         check_program_aliases(program, events, needed, BUSTER_SCALAR_PATH(options.scalar), output, scratch));
+                                         check_program_aliases(program, events, needed, false, output, scratch));
         // Asm labels naming another object's symbol (#1979), whose objects take that symbol as the symbols are numbered.
-        const bool labelled = aliased && (events->label_count == 0 || check_program_label_merges(program, events, BUSTER_SCALAR_PATH(options.scalar), output, scratch));
+        const bool labelled = aliased && (events->label_count == 0 || check_program_label_merges(program, events, false, output, scratch));
         valid = naked_room && labelled && check_program_alias_number(program, needed, program->alias_states, output);
     }
-    valid = valid && (events->weak_count == 0 || check_program_weak_late(program, events, BUSTER_SCALAR_PATH(options.scalar), output, scratch));
+    valid = valid && (events->weak_count == 0 || check_program_weak_late(program, events, false, output, scratch));
     if (valid && program->status == CHECK_PROGRAM_OK && !check_program_targets(program, &options, events, output, scratch))
     {
         program->status = CHECK_PROGRAM_RESOURCE;
     }
-    if (valid && program->status == CHECK_PROGRAM_OK && !check_program_attribute_keys(program, events, BUSTER_SCALAR_PATH(options.scalar), output, scratch))
+    if (valid && program->status == CHECK_PROGRAM_OK && !check_program_attribute_keys(program, events, false, output, scratch))
     {
         program->status = CHECK_PROGRAM_RESOURCE;
     }
-    if (valid && program->status == CHECK_PROGRAM_OK && !check_program_patchable_keys(program, events, BUSTER_SCALAR_PATH(options.scalar), output, scratch))
+    if (valid && program->status == CHECK_PROGRAM_OK && !check_program_patchable_keys(program, events, false, output, scratch))
     {
         program->status = CHECK_PROGRAM_RESOURCE;
     }

@@ -8321,7 +8321,7 @@ static const CheckInitString* check_input_string(CheckInputReader* reader, uint3
             CheckStringLiteral literal = { 0 };
             if (valid)
             {
-                literal = check_literal_strings_by(parts, count, parser->language.standard >= 2023, BUSTER_SCALAR_PATH(parser->options.scalar), reader->pp->options.predefines.short_wchar, reader->arena);
+                literal = check_literal_strings_by(parts, count, parser->language.standard >= 2023, false, reader->pp->options.predefines.short_wchar, reader->arena);
                 reader->output->resource |= literal.resource;
                 valid = literal.valid;
                 // (Not a static assertion's message, an unevaluated string literal, whose escapes are the driver's:

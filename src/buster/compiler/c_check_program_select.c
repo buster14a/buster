@@ -2392,7 +2392,7 @@ static bool check_program_select_mode(CheckProgramSelection* result, const Check
 static bool check_program_select(CheckProgramSelection* result, const CheckProgram* full, const CheckDataPrepared* data, bool scalar,
                                  Arena* output, Arena* scratch)
 {
-    return check_program_select_mode(result, full, data, C_LOWERING_REACHABLE, BUSTER_SCALAR_PATH(scalar), false, output, scratch);
+    return check_program_select_mode(result, full, data, C_LOWERING_REACHABLE, false, false, output, scratch);
 }
 
 #endif

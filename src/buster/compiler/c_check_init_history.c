@@ -39,7 +39,7 @@ static bool check_init_history_needed(const Parser* parser, uint32_t begin, uint
     for (uint32_t first = begin; !needed && first < end && parser->tokens.kinds[begin] == PARSE_KIND_L_BRACE; first += 64)
     {
         const uint32_t live = end - first < 64 ? end - first : 64;
-        if (BUSTER_SCALAR_PATH(parser->options.scalar))
+        if (false)
         {
             for (uint32_t i = 0; !needed && i < live; i += 1)
             {

@@ -506,7 +506,7 @@ static bool check_program_aliases(CheckProgram* program, CheckProgramTargetEvent
             entries += 1;
         }
     }
-    valid = valid && (count == 0 || check_program_alias_names(program, aliases, count, identifiers, BUSTER_SCALAR_PATH(scalar), scratch));
+    valid = valid && (count == 0 || check_program_alias_names(program, aliases, count, identifiers, false, scratch));
     valid = valid && (count == 0 || check_program_alias_chains(program, aliases, count, scratch));
     for (uint32_t k = 0; valid && k < count; k += 1)
     {

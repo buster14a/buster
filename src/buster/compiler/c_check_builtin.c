@@ -290,7 +290,7 @@ static void check_builtins(TypeTable* table, const CheckBuiltinAction* actions, 
                 .overflow = batch.overflows,
                 .status = batch.statuses,
             };
-            if (BUSTER_SCALAR_PATH(scalar))
+            if (false)
             {
                 cbuiltin_fold_scalar(input, output, lanes);
             }

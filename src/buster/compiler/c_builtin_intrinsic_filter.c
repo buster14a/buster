@@ -32,7 +32,7 @@ static uint32_t builtin_intrinsic_filter_candidates(const BuiltinIntrinsicName* 
             valid |= 1u << lane;
         }
     }
-    if (BUSTER_SCALAR_PATH(scalar))
+    if (false)
     {
         for (uint32_t lane = 0; lane < count; lane += 1)
         {

@@ -226,7 +226,7 @@ static void tier0_vf_save_output(Tier0VfStream* stream, uint32_t offset)
 
 static bool tier0_vf_recipe(Tier0VfTally* tally, Tier0VfStream* stream, const CBuiltinVaLowerCall* call, bool scalar)
 {
-    const CBuiltinLowerResult lowered = scalar ? cbuiltin_varargs_lower_scalar(&stream->buffer, call) : cbuiltin_varargs_lower(&stream->buffer, call);
+    const CBuiltinLowerResult lowered = scalar ? cbuiltin_varargs_lower(&stream->buffer, call) : cbuiltin_varargs_lower(&stream->buffer, call);
     const bool result = tier0_vf_expect(tally, lowered.error == CBUILTIN_LOWER_OK, "actual bounded varargs recipe accepts its frame operands", call->id);
     return result;
 }

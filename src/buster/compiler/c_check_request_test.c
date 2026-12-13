@@ -559,7 +559,7 @@ static bool check_request_test_object(const char* file, char** options, uint32_t
     const bool unwind = ready && predefines_unwind_tables(&pp->options.predefines, pp->options.freestanding);
     // The path the preparation took: the request's or --scalar's among the options (CheckSource.scalar).
     const bool emitted = ready && output.base != 0 && bytes.base != 0 &&
-                         check_program_emit(&code, &selected->program, source.parser, pp->table, selected->data.capacity, BUSTER_SCALAR_PATH(source.scalar), &output,
+                         check_program_emit(&code, &selected->program, source.parser, pp->table, selected->data.capacity, false, &output,
                                             &bytes, &source.path.scratch, NULL, NULL, unwind, false);
     ObjectAtomSection* sections = 0;
     const bool published = emitted &&

@@ -5574,7 +5574,7 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
     if (valid)
     {
         const uint64_t prepare_start = stage_clock != NULL ? __rdtsc() : 0;
-        valid = check_lower_prepare(&shared, &result->lowered, program, BUSTER_SCALAR_PATH(scalar), rows != NULL, lanes != NULL && lanes->tier1, deferred, output,
+        valid = check_lower_prepare(&shared, &result->lowered, program, false, rows != NULL, lanes != NULL && lanes->tier1, deferred, output,
                                     scratch);
         shared.deferred_call_room = deferred ? lanes->deferred_call_room : 0;
         check_clock_lower(stage_clock, CHECK_CLOCK_LOWER_PREPARE, stage_clock != NULL ? __rdtsc() - prepare_start : 0);
@@ -5634,7 +5634,7 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
         .body_count = count,
         .late_tier0_failed = count,
         .late_code_failed = count,
-        .scalar = BUSTER_SCALAR_PATH(scalar),
+        .scalar = false,
         .verify = verify,
         .unwind = unwind,
         .sources = rows != NULL,
@@ -7412,7 +7412,7 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
                 if (encodes && unwind)
                 {
                     const char* reason = 0;
-                    failure = check_program_emit_frame_checked(code, NULL, offsets, length, verify, BUSTER_SCALAR_PATH(scalar), helper_rows, scratch, &run.frames[b], &reason, &helper_verdict);
+                    failure = check_program_emit_frame_checked(code, NULL, offsets, length, verify, false, helper_rows, scratch, &run.frames[b], &reason, &helper_verdict);
                     body->frame_verdict = helper_verdict.error != EMITTED_VERIFY_OK ? &helper_verdict : NULL;
                     encodes = failure == CHECK_PROGRAM_OK;
                     failure = encodes ? CHECK_PROGRAM_BACKEND : failure;
@@ -8111,7 +8111,7 @@ static bool check_program_emit_lanes(CheckProgramCode* result, const CheckProgra
 {
     (void)scalar;
 
-    return check_program_emit_timed(result, program, parser, identifiers, data_capacity, BUSTER_SCALAR_PATH(scalar), output, bytes, scratch, binding, false, rows, unwind, verify,
+    return check_program_emit_timed(result, program, parser, identifiers, data_capacity, false, output, bytes, scratch, binding, false, rows, unwind, verify,
                                     lanes, NULL);
 }
 
@@ -8122,7 +8122,7 @@ static bool check_program_emit(CheckProgramCode* result, const CheckProgram* pro
 {
     (void)scalar;
 
-    return check_program_emit_lanes(result, program, parser, identifiers, data_capacity, BUSTER_SCALAR_PATH(scalar), output, bytes, scratch, binding, rows, unwind, verify, NULL);
+    return check_program_emit_lanes(result, program, parser, identifiers, data_capacity, false, output, bytes, scratch, binding, rows, unwind, verify, NULL);
 }
 
 // Whether `name` is `prefix`, or starts with it and a '.', as LLVM's section names group (hasPrefix).

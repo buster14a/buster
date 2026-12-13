@@ -1361,7 +1361,7 @@ static void check_input_symbol_finish(CheckInputReader* reader, bool complete)
     bool valid = !present || (keys != NULL && (deferred == NULL || hidden != NULL));
     uint32_t count = 0;
     uint32_t use_count = 0;
-    const bool scalar = BUSTER_SCALAR_PATH(reader->parser->options.scalar);
+    const bool scalar = false;
     if (valid && hidden != NULL)
     {
         memset(hidden, 0xff, (uint64_t)names * sizeof(uint32_t));

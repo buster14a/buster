@@ -499,7 +499,7 @@ static uint32_t check_overload_rank_order(const uint8_t* left, const uint8_t* ri
     uint32_t bad_order = 0;
     uint32_t rank_order = 0;
     uint32_t i = 0;
-    if (!BUSTER_SCALAR_PATH(scalar))
+    if (!false)
     {
         const __m512i bad = _mm512_set1_epi8(CHECK_OVERLOAD_BAD_POINTER);
         while (i < count)
@@ -567,7 +567,7 @@ static bool check_overload_enabled(TypeTable* table, const CheckOverloadRequest*
 
 static uint32_t check_overload_better(const TypeTable* table, const CheckOverloadRequest* request, const CheckValue* arguments, const uint8_t* left, const uint8_t* right, uint32_t li, uint32_t ri, bool* full)
 {
-    uint32_t order = check_overload_rank_order(left, right, request->argument_count, BUSTER_SCALAR_PATH(request->scalar));
+    uint32_t order = check_overload_rank_order(left, right, request->argument_count, false);
     if ((order & 4u) == 0)
     {
         uint32_t lc = 0;
@@ -852,7 +852,7 @@ static CheckOverloadResult check_overload_call_with(TypeTable* table, const Chec
             .conditions = conditions,
             .argument_nonnull = argument_nonnull,
         },
-        .scalar = BUSTER_SCALAR_PATH(scalar),
+        .scalar = false,
     };
     CheckOverloadResult selected = head != UINT32_MAX ? check_overload_select(table, &request, scratch) : check_overload_result(CHECK_OVERLOAD_OK);
     if (head == UINT32_MAX)
@@ -981,7 +981,7 @@ static uint32_t check_overload_explain(TypeTable* table, const CheckOverloadCand
         .arguments = arguments,
         .argument_count = argument_count,
         .context = *context,
-        .scalar = BUSTER_SCALAR_PATH(scalar),
+        .scalar = false,
         .explained = explained,
         .explained_count = &explained_count,
     };

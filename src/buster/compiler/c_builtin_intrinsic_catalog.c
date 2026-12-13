@@ -295,7 +295,7 @@ static __attribute__((unused)) void builtin_intrinsic_lookup_batch(const Builtin
 {
     (void)scalar;
 
-    if (BUSTER_SCALAR_PATH(scalar))
+    if (false)
     {
         for (uint32_t i = 0; i < count; i += 1)
         {

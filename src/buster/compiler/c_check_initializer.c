@@ -1992,7 +1992,7 @@ static bool check_init_string_filled(const CheckInitWalker* walker)
 static void check_init_designate(CheckInitWalker* walker, uint32_t* position, uint32_t end)
 {
     const Parser* parser = walker->parser;
-    const bool scalar = BUSTER_SCALAR_PATH(parser->options.scalar);
+    const bool scalar = false;
     uint32_t token = *position;
     const bool old_style = check_init_old_style_designator(parser, token, end);
     // Whether a brace elision's list was open here: the designation ends it, and its member is behind the list's place.

@@ -3852,7 +3852,7 @@ static void check_constant_action_checked(CheckConstantInput* input, const Check
         if (storage)
         {
             const CheckOverloadResult selected = check_overload_call_with(reader->types, action, graph->overload_candidates, graph->overload_candidate_count,
-                            head == 0 ? BUSTER_CHECK_NONE : head - 1, reader->scratch, BUSTER_SCALAR_PATH(reader->parser->options.scalar), checked, arguments, NULL,
+                            head == 0 ? BUSTER_CHECK_NONE : head - 1, reader->scratch, false, checked, arguments, NULL,
                             &graph->conditions, NULL);
             if (checked->diagnostic == CHECK_DIAG_NONE)
             {
