@@ -7,8 +7,14 @@
 // stops the run.
 //
 //   wf_graft_bench --graft BIN --ref BIN --work DIR --name NAME [--cpu N] [--rounds R] [--batch]
+//                  [--time-ref BIN] [--extra LABEL=BIN]...
 //                  [--edit LABEL=FILE=ANCHOR]... [--line-edit LABEL=FILE=ANCHOR]... [--outer-edit LABEL=FILE=ANCHOR]...
 //                  -- FLAGS... -c INPUT...
+//
+// --ref is the driver the objects are checked against and, unless --time-ref names another, the one timed from
+// scratch (RAD expands __DATE__, which only graft's driver pins, so there the check uses graft's driver with no
+// cache and the timing uses the production driver). --extra times one more driver from scratch, e.g. the engine
+// before a change.
 //
 // An edit puts a statement after the first occurrence of ANCHOR in FILE (an anchor is a line of a function body that
 // ends a statement); every round uses a statement it has not used, so every build meets a change. --line-edit puts
@@ -302,6 +308,10 @@ int main(int argc, char** argv)
 {
     const char* graft = NULL;
     const char* ref = NULL;
+    const char* time_ref = NULL;
+    const char* extra_label[4] = { NULL, NULL, NULL, NULL };
+    const char* extra_bin[4] = { NULL, NULL, NULL, NULL };
+    uint32_t nextra = 0u;
     const char* name = "unit";
     uint32_t rounds = 15u;
     static Edit edits[MAX_EDITS];
@@ -312,6 +322,21 @@ int main(int argc, char** argv)
         if (strcmp(argv[i], "--") == 0) { rest = i + 1; break; }
         else if (strcmp(argv[i], "--graft") == 0 && i + 1 < argc) graft = argv[++i];
         else if (strcmp(argv[i], "--ref") == 0 && i + 1 < argc) ref = argv[++i];
+        else if (strcmp(argv[i], "--time-ref") == 0 && i + 1 < argc) time_ref = argv[++i];
+        else if (strcmp(argv[i], "--extra") == 0 && i + 1 < argc && nextra < 4u)
+        {
+            char* const spec = strdup(argv[++i]);
+            char* const eq = strchr(spec, '=');
+            if (eq == NULL)
+            {
+                fprintf(stderr, "bench: --extra is LABEL=BIN\n");
+                return 2;
+            }
+            *eq = '\0';
+            extra_label[nextra] = spec;
+            extra_bin[nextra] = eq + 1;
+            nextra += 1u;
+        }
         else if (strcmp(argv[i], "--work") == 0 && i + 1 < argc) work = argv[++i];
         else if (strcmp(argv[i], "--name") == 0 && i + 1 < argc) name = argv[++i];
         else if (strcmp(argv[i], "--cpu") == 0 && i + 1 < argc) pin_cpu = atoi(argv[++i]);
@@ -426,8 +451,17 @@ int main(int argc, char** argv)
         double w = 0.0;
         double c = 0.0;
         // From scratch, by the reference driver.
+        ref_argv[0] = (char*)(time_ref != NULL ? time_ref : ref);
         if (run_timed(dir_ref, ref_argv, &w, &c, NULL, 0u) != 0) { rc = 1; break; }
         record("wavefront from scratch", w, c, "");
+        for (uint32_t x = 0u; x < nextra && rc == 0; x += 1u)
+        {
+            ref_argv[0] = (char*)extra_bin[x];
+            if (run_timed(dir_ref, ref_argv, &w, &c, NULL, 0u) != 0) rc = 1;
+            else record(extra_label[x], w, c, "");
+        }
+        ref_argv[0] = (char*)ref;
+        if (rc != 0) break;
         // Graft's first build: an empty cache.
         {
             char cmd[4300];
