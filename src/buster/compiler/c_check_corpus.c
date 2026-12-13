@@ -3530,7 +3530,7 @@ static int run_checker_corpus(int count, char** arguments)
         {
             inputs[input_count++] = arguments[i];
         }
-        else if (strcmp(argument, "-E") == 0 || strcmp(argument, "-H") == 0 || strcmp(argument, "--scalar") == 0 ||
+        else if (strcmp(argument, "-E") == 0 || strcmp(argument, "-H") == 0 ||
                  strcmp(argument, "--buster-headers") == 0 || strcmp(argument, "--predefines") == 0 || strcmp(argument, "-o") == 0)
         {
             valid = false;

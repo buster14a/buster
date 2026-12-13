@@ -621,32 +621,25 @@ static void c_testsuite_one(const CTestsuite* suite, uint32_t index)
     char expected[PATH_MAX];
     char directory[PATH_MAX];
     char program[PATH_MAX];
-    char scalar[PATH_MAX];
     char plain[PATH_MAX];
     char log[PATH_MAX];
-    char scalar_log[PATH_MAX];
     char plain_log[PATH_MAX];
     char output[PATH_MAX];
     snprintf(source, sizeof(source), "%s/%s.c", suite->tests, name);
     snprintf(expected, sizeof(expected), "%s/%s.c.expected", suite->tests, name);
     snprintf(directory, sizeof(directory), "%s/%s", suite->work, name);
     snprintf(program, sizeof(program), "%s/program", directory);
-    snprintf(scalar, sizeof(scalar), "%s/program-scalar", directory);
     snprintf(log, sizeof(log), "%s/compile.txt", directory);
-    snprintf(scalar_log, sizeof(scalar_log), "%s/compile-scalar.txt", directory);
     snprintf(plain, sizeof(plain), "%s/program-scalar-plain", directory);
     snprintf(plain_log, sizeof(plain_log), "%s/compile-scalar-plain.txt", directory);
     snprintf(output, sizeof(output), "%s/output.txt", directory);
     char order[48];
     snprintf(order, sizeof(order), "--id-order=%llu", (unsigned long long)(suite->id_order + index));
     char* vector_arguments[BUSTER_C_TESTSUITE_ARGUMENTS];
-    char* scalar_arguments[BUSTER_C_TESTSUITE_ARGUMENTS];
     char* plain_arguments[BUSTER_C_TESTSUITE_ARGUMENTS];
     char* const vector_rest[] = { source, "-o", program, "-lm" };
-    char* const scalar_rest[] = { "--scalar", order, source, "-o", scalar, "-lm" };
-    char* const plain_rest[] = { "--scalar", source, "-o", plain, "-lm" };
+    char* const plain_rest[] = { order, source, "-o", plain, "-lm" };
     c_testsuite_compile_arguments(vector_arguments, suite, vector_rest, BUSTER_ARRAY_LENGTH(vector_rest));
-    c_testsuite_compile_arguments(scalar_arguments, suite, scalar_rest, BUSTER_ARRAY_LENGTH(scalar_rest));
     c_testsuite_compile_arguments(plain_arguments, suite, plain_rest, BUSTER_ARRAY_LENGTH(plain_rest));
     result->outcome = C_TESTSUITE_FAILED;
     bool valid = mkdir(directory, 0755) == 0;
@@ -655,19 +648,14 @@ static void c_testsuite_one(const CTestsuite* suite, uint32_t index)
         snprintf(result->detail, sizeof(result->detail), "can't make its directory: %s", strerror(errno));
     }
     bool timed_out = false;
-    bool scalar_timed_out = false;
     const int status = valid ? c_testsuite_run(vector_arguments, directory, log, suite->compile_timeout, &timed_out) : -1;
-    const int scalar_status = valid ? c_testsuite_run(scalar_arguments, directory, scalar_log, suite->compile_timeout, &scalar_timed_out) : -1;
     const bool compiled = valid && c_testsuite_compiled(status, timed_out, log, "the compiler", result->detail, sizeof(result->detail));
-    char scalar_detail[sizeof(result->detail)];
-    const bool scalar_compiled = valid && c_testsuite_compiled(scalar_status, scalar_timed_out, scalar_log, "the compiler, --scalar", scalar_detail,
-                                                                sizeof(scalar_detail));
-    // With --tier1, the scalar path again with the ids in source order: its executable is the other's to compare with.
+    // The vector path again with the ids in source order: its executable is the other's to compare with.
     bool plain_timed_out = false;
-    const int plain_status = valid && suite->tier1 && scalar_compiled ? c_testsuite_run(plain_arguments, directory, plain_log, suite->compile_timeout, &plain_timed_out) : -1;
+    const int plain_status = valid && compiled ? c_testsuite_run(plain_arguments, directory, plain_log, suite->compile_timeout, &plain_timed_out) : -1;
     char plain_detail[sizeof(result->detail)];
-    const bool plain_compiled = suite->tier1 && scalar_compiled &&
-                                c_testsuite_compiled(plain_status, plain_timed_out, plain_log, "the compiler, --scalar with the ids in source order", plain_detail,
+    const bool plain_compiled = compiled &&
+                                c_testsuite_compiled(plain_status, plain_timed_out, plain_log, "the compiler, with the ids in source order", plain_detail,
                                                      sizeof(plain_detail));
     if (suite->tier1 && compiled)
     {
@@ -677,56 +665,31 @@ static void c_testsuite_one(const CTestsuite* suite, uint32_t index)
     {
         c_testsuite_sweeps_counts(log, &result->sweeps_taken, &result->sweeps_failed);
     }
-    if (valid && compiled != scalar_compiled)
-    {
-        snprintf(result->detail, sizeof(result->detail), "the vector path %s and the scalar path %s", compiled ? "compiles it" : "refuses it",
-                 scalar_compiled ? "compiles it" : "refuses it");
-        valid = false;
-    }
-    else if (valid && compiled && suite->tier1 && !plain_compiled)
+    if (valid && compiled && suite->tier1 && !plain_compiled)
     {
         snprintf(result->detail, sizeof(result->detail), "%s", plain_detail);
         valid = false;
     }
-    else if (valid && compiled && suite->tier1 && !c_testsuite_same(plain, scalar))
+    else if (valid && compiled && suite->tier1 && !c_testsuite_same(program, plain))
     {
-        snprintf(result->detail, sizeof(result->detail), "the scalar path, with the ids in source order and in another, writes different executables");
-        valid = false;
-    }
-    else if (valid && compiled && !suite->tier1 && !c_testsuite_same(program, scalar))
-    {
-        snprintf(result->detail, sizeof(result->detail), "the vector path, and the scalar path with the ids in another order, write different executables");
-        valid = false;
-    }
-    // Only ordinary refusals promise comparable diagnostics. If either process was killed or timed out, preserve
-    // that failure's detail instead of reporting different (possibly partial) logs.
-    else if (valid && !compiled && c_testsuite_refused(status, timed_out) && c_testsuite_refused(scalar_status, scalar_timed_out) &&
-             !c_testsuite_same(log, scalar_log))
-    {
-        snprintf(result->detail, sizeof(result->detail), "the vector path, and the scalar path with the ids in another order, give different diagnostics");
+        snprintf(result->detail, sizeof(result->detail), "the vector path, with the ids in source order and in another, writes different executables");
         valid = false;
     }
     if (valid && compiled)
     {
         valid = c_testsuite_ran(suite, program, directory, output, expected, "the program", result->detail, sizeof(result->detail));
-        // With --tier1, the scalar path's program too, whose code is another.
-        valid = valid && (!suite->tier1 || c_testsuite_ran(suite, scalar, directory, output, expected, "the scalar path's program", result->detail, sizeof(result->detail)));
+        // With --tier1, the source-order program too, whose code is another.
+        valid = valid && (!suite->tier1 || c_testsuite_ran(suite, plain, directory, output, expected, "the source-order program", result->detail, sizeof(result->detail)));
         result->outcome = valid ? C_TESTSUITE_PASSED : C_TESTSUITE_FAILED;
     }
     else if (valid)
     {
-        // A refusal that names its feature is unsupported when both paths exited as the compiler does for a unit with
-        // errors. Any other is a failure, its detail as set above: the vector path's, or the scalar path's when only it
-        // was killed by a signal or for its time, though it wrote the same log.
+        // A refusal that names its feature is unsupported when the compiler exited as it does for a unit with
+        // errors. Any other is a failure, its detail as set above.
         const bool refused = c_testsuite_refused(status, timed_out);
-        const bool scalar_refused = c_testsuite_refused(scalar_status, scalar_timed_out);
         uint64_t length = 0;
-        char* text = refused && scalar_refused ? c_testsuite_read(log, &length) : 0;
-        if (refused && !scalar_refused)
-        {
-            snprintf(result->detail, sizeof(result->detail), "%s", scalar_detail);
-        }
-        else if (text != 0 && c_testsuite_feature(text, result->detail, sizeof(result->detail)))
+        char* text = refused ? c_testsuite_read(log, &length) : 0;
+        if (text != 0 && c_testsuite_feature(text, result->detail, sizeof(result->detail)))
         {
             result->outcome = C_TESTSUITE_UNSUPPORTED;
         }

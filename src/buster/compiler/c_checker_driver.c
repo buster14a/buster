@@ -15171,8 +15171,7 @@ typedef struct CheckDriverCommand CheckDriverCommand;
 // --attested=MODE (#2531, docs/attested-declarations.md): `on`, the default, skips the file-scope declarations that a
 // lane's earlier units read silently and purely and that the unit's own code doesn't reach; `verify` reads them, and
 // fails the unit where one's reading isn't what the lane's memo attests; `off` runs none of the passes. A command of one
-// source file has no memo and runs none, and --scalar is `off`: its reader, which reads every declaration, is the skip's
-// oracle.
+// source file has no memo and runs none.
 typedef enum CheckAttestedMode
 {
     CHECK_ATTESTED_MODE_ON,
@@ -21113,7 +21112,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     uint64_t pp_ticks[PP_PHASE_COUNT] = { 0 };
     // The expansion history is recorded only when something asks for it (PPOptions.defer_history): a diagnostic, and the
     // system-header judgment of a unit whose runs can't make it (check_input_system_tokens, check_lazy_definition_system).
-    // Record history up front for --scalar, debug line rows, and lazy links. A link can consult a system declaration's
+    // Record history up front for debug line rows and lazy links. A link can consult a system declaration's
     // original expansion when diagnosing an undefined library symbol after the backend releases the output.
     const bool source_rows = parsed && (link || emit_object) && (options.predefines.debug || options.predefines.debug_modules);
     // The functions' unwind tables, as clang has them: by default, unless freestanding or an option turns them off.
@@ -21286,7 +21285,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     }
     else if (!parsed)
     {
-        fprintf(stderr, "usage: compiler [check] [--scalar] [--verify] [--check-transitions] [--node-window | --node-window-assignments | --node-window-constants] [--node-bodies] [--dump-typed] [--dump-static] [-flazy-system-headers] [--deferred-bodies | --no-deferred-bodies] [--attested=on|verify|off] [--attested-memo=DIRECTORY] [--root-image=on|off] [--lower-all] [--poison-arenas] [--shared-parts] [--units-memory=BYTES] [--lanes N] [--lane-cpus LIST] "
+        fprintf(stderr, "usage: compiler [check] [--verify] [--check-transitions] [--node-window | --node-window-assignments | --node-window-constants] [--node-bodies] [--dump-typed] [--dump-static] [-flazy-system-headers] [--deferred-bodies | --no-deferred-bodies] [--attested=on|verify|off] [--attested-memo=DIRECTORY] [--root-image=on|off] [--lower-all] [--poison-arenas] [--shared-parts] [--units-memory=BYTES] [--lanes N] [--lane-cpus LIST] "
                         "[--worker-budget N] [--time-stages] [--id-order N] [--tier1 [--tier1-strict] [--tier1-report] [--tier1-refusals] [--tier1-function-sizes] [--tier1-work] [--tier1-function-work] [--tier1-no-rematerialize] [--tier1-gvn] [--tier1-no-lifetimes] [--tier1-schedule=none|post|pre] [--tier1-sweeps=none|back] [--tier1-passes=LIST]] [--helper-report] [--helper-forms=LIST] [-fsyntax-only | -c | -S] [-o file] [-lNAME] [-LDIR] [preprocessor options] file.c...\n");
         fprintf(stderr, "note: -O flags set preprocessor optimization macros but do not select Tier 1; Tier 0 is the default, and --tier1 opts into Tier 1 (with per-function Tier 0 fallback)\n");
     }
