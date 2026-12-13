@@ -2969,6 +2969,46 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
         }
     }
     {
+        // An unindexed thin archive (#4985): no symbol index member, one member naming its file beside the
+        // archive; mold synthesizes the index from the member, so driver_pick is found and pulled.
+        ForeignTestPath member;
+        ForeignTestPath archive_path;
+        snprintf(member, sizeof(member), "%s/fdunidx.o", directory);
+        snprintf(archive_path, sizeof(archive_path), "%s/libfdunidx.a", directory);
+        const String8 bytes = foreign_test_read(arena, files->objects[FOREIGN_DRIVER_TEST_FIRST]);
+        char* archive_bytes = bytes.length != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, char, 68) : 0;
+        bool written = archive_bytes != 0 && foreign_test_write(member, bytes.pointer, bytes.length);
+        if (written)
+        {
+            memset(archive_bytes, ' ', 68);
+            memcpy(archive_bytes, "!<thin>\n", 8);
+            char* header = archive_bytes + 8;
+            memcpy(header, "fdunidx.o/", 10);
+            header[16] = '0';
+            header[28] = '0';
+            header[34] = '0';
+            memcpy(header + 40, "100644", 6);
+            char size[16];
+            const int used = snprintf(size, sizeof(size), "%llu", (unsigned long long)bytes.length);
+            memcpy(header + 48, size, (uint64_t)used);
+            header[58] = '`';
+            header[59] = '\n';
+            written = foreign_test_write(archive_path, archive_bytes, 68);
+        }
+        foreign_test_expect(tally, written, "write unindexed thin archive fixture", 0);
+        if (written)
+        {
+            char* arguments[] = {
+                (char*)"-pie",
+                (char*)"-dynamic-linker",
+                interpreter.pointer,
+                files->objects[FOREIGN_DRIVER_TEST_START],
+                archive_path,
+            };
+            foreign_driver_test_invoke(tally, directory, "unindexed_thin", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+        }
+    }
+    {
         char* arguments[] = {
             (char*)"-pie",
             (char*)"-dynamic-linker",

@@ -1664,6 +1664,109 @@ static ForeignFailure foreign_import_failure(ImportResult read, uint64_t positio
     return result;
 }
 
+static String8 foreign_thin_member(const ForeignInput* input, const ImportMember* member, String8* mapping, int* error);
+
+// An archive with members but no index (#4985): mold synthesizes the index by scanning members, where GNU ld
+// refuses the archive ("archive has no index; run ranlib to add one"). The members are walked whole
+// (import_archive), then each member's defined global/weak symbols are indexed by rank, their names copied
+// into the lane's arena (a thin member's file is unmapped again once read, as in foreign_member_defines_data).
+// A member that cannot be read fails the lane as its load would; a member that is no readable object defines
+// nothing. On success the archive's members, offsets and synthesized index are in place.
+static bool foreign_synthesize_index(ForeignArchive* archive, const ForeignInput* input, ForeignLane* lane)
+{
+    bool result = false;
+    ImportArchive whole;
+    const ImportResult read = import_archive(&whole, input->bytes, &lane->arena);
+    ImportArchiveSymbol* symbols = 0;
+    uint32_t count = 0;
+    uint32_t capacity = 0;
+    if (read.error == IMPORT_ERROR_NONE)
+    {
+        // Copied, not aliased: the caller zeroes archive->members after a lazy read (its slots are filled
+        // at load), which must not reach the walk's array or anything allocated after it.
+        archive->members = BUSTER_ARENA_PUSH_ARRAY(&lane->arena, ImportMember, (uint64_t)whole.member_count + 1);
+        archive->member_count = whole.member_count;
+        archive->index.member_offsets = BUSTER_ARENA_PUSH_ARRAY(&lane->arena, uint64_t, (uint64_t)whole.member_count + 1);
+        result = archive->members != 0 && archive->index.member_offsets != 0;
+        if (result && whole.member_count != 0)
+        {
+            memcpy(archive->members, whole.members, (uint64_t)whole.member_count * sizeof(ImportMember));
+        }
+    }
+    const uint64_t position = foreign_position(archive->input, 0);
+    for (uint32_t m = 0; result && m < whole.member_count; m += 1)
+    {
+        ImportMember* member = &whole.members[m];
+        archive->index.member_offsets[m] = member->offset;
+        String8 bytes = member->bytes;
+        String8 mapping = { 0 };
+        int error = 0;
+        if (archive->thin)
+        {
+            bytes = foreign_thin_member(input, member, &mapping, &error);
+        }
+        if (error != 0)
+        {
+            ForeignFailure failure = foreign_failure(FOREIGN_ERROR_FILE, position, archive->input, m + 1);
+            failure.system_error = error;
+            foreign_fail(lane, failure);
+            result = false;
+        }
+        else
+        {
+            ImportElf elf = { 0 };
+            ImportSymbols symbols_in = { 0 };
+            const bool readable = import_elf(&elf, bytes, ET_REL).error == IMPORT_ERROR_NONE && import_symbols(&elf, &symbols_in).error == IMPORT_ERROR_NONE &&
+                                  symbols_in.section != 0;
+            const uint32_t first = readable ? import_section_header(&elf, symbols_in.section).sh_info : 0;
+            if (readable && first >= 1 && first <= symbols_in.count)
+            {
+                for (uint32_t i = first; result && i < symbols_in.count; i += 1)
+                {
+                    const Elf64_Sym symbol = import_symbol(&symbols_in, i);
+                    const uint32_t binding = ELF64_ST_BIND(symbol.st_info);
+                    String8 name = { 0 };
+                    if (symbol.st_shndx != SHN_UNDEF && (binding == STB_GLOBAL || binding == STB_WEAK || binding >= STB_LOOS) &&
+                        import_string(symbols_in.names, symbol.st_name, &name) && name.length != 0)
+                    {
+                        if (count == capacity)
+                        {
+                            capacity = capacity != 0 ? capacity * 2 : 16;
+                            ImportArchiveSymbol* grown = BUSTER_ARENA_PUSH_ARRAY(&lane->arena, ImportArchiveSymbol, capacity);
+                            result = grown != 0;
+                            if (result && count != 0)
+                            {
+                                memcpy(grown, symbols, (uint64_t)count * sizeof(ImportArchiveSymbol));
+                            }
+                            symbols = result ? grown : symbols;
+                        }
+                        char* copy = result ? arena_push(&lane->arena, name.length + 1, 1) : 0;
+                        result = copy != 0;
+                        if (result)
+                        {
+                            memcpy(copy, name.pointer, name.length);
+                            copy[name.length] = 0;
+                            symbols[count++] = (ImportArchiveSymbol){ .name = { .pointer = copy, .length = name.length }, .member = m };
+                        }
+                    }
+                }
+            }
+        }
+        if (mapping.length != 0)
+        {
+            munmap(mapping.pointer, mapping.length);
+        }
+    }
+    if (result)
+    {
+        archive->index.symbols = symbols;
+        archive->index.symbol_count = count;
+        archive->index.member_count = whole.member_count;
+        archive->index.indexed = true;
+    }
+    return result;
+}
+
 // Reads archive `a`: its index alone, or under --whole-archive every member; then its index's names hashed and
 // indexed.
 static void foreign_read_archive(Foreign* foreign, uint32_t a, ForeignLane* lane)
@@ -1673,6 +1776,7 @@ static void foreign_read_archive(Foreign* foreign, uint32_t a, ForeignLane* lane
     const uint64_t position = foreign_position(archive->input, 0);
     const bool vector = foreign->path == FOREIGN_PATH_VECTOR;
     ImportResult read = { 0 };
+    bool synthesized = false;
     if (archive->whole)
     {
         ImportArchive whole;
@@ -1685,12 +1789,24 @@ static void foreign_read_archive(Foreign* foreign, uint32_t a, ForeignLane* lane
     {
         read = import_archive_lazy(&archive->index, input->bytes, &lane->arena);
         archive->thin = archive->index.thin;
+        if (read.error == IMPORT_ERROR_NONE && !archive->index.indexed && archive->index.members)
+        {
+            synthesized = foreign_synthesize_index(archive, input, lane);
+            if (!synthesized && lane->failure.error == FOREIGN_ERROR_NONE)
+            {
+                foreign_fail(lane, foreign_failure(FOREIGN_ERROR_MEMORY, position, archive->input, 0));
+            }
+        }
         archive->member_count = read.error == IMPORT_ERROR_NONE ? archive->index.member_count : 0;
-        archive->members = BUSTER_ARENA_PUSH_ARRAY(&lane->arena, ImportMember, (uint64_t)archive->member_count + 1);
+        if (archive->members == 0)
+        {
+            archive->members = BUSTER_ARENA_PUSH_ARRAY(&lane->arena, ImportMember, (uint64_t)archive->member_count + 1);
+        }
     }
     const uint32_t count = archive->index.symbol_count;
     const uint32_t members = archive->member_count;
-    // An archive with members but no index: GNU ld doesn't link it ("archive has no index; run ranlib to add one").
+    // An archive with members but no index and no synthesized one (#4985): its synthesis above already
+    // recorded why (a member it could not read, or memory), so nothing more is recorded here.
     const bool unindexed = !archive->whole && read.error == IMPORT_ERROR_NONE && !archive->index.indexed && archive->index.members;
     archive->hashes = BUSTER_ARENA_PUSH_ARRAY(&lane->arena, uint64_t, (uint64_t)count + 1);
     archive->loaded = BUSTER_ARENA_PUSH_ARRAY(&lane->arena, uint64_t, members / 64 + 1);
@@ -1701,7 +1817,7 @@ static void foreign_read_archive(Foreign* foreign, uint32_t a, ForeignLane* lane
     }
     else if (unindexed)
     {
-        foreign_fail(lane, foreign_failure(FOREIGN_ERROR_UNSUPPORTED, position, archive->input, 0));
+        // foreign_synthesize_index above recorded the failure (or the memory failure beside it).
     }
     else if (archive->members == 0 || archive->hashes == 0 || archive->loaded == 0 || archive->member_objects == 0)
     {
@@ -1711,7 +1827,7 @@ static void foreign_read_archive(Foreign* foreign, uint32_t a, ForeignLane* lane
     {
         memset(archive->loaded, 0, (members / 64 + 1) * sizeof(uint64_t));
         memset(archive->member_objects, 0, ((uint64_t)members + 1) * sizeof(uint32_t));
-        if (!archive->whole)
+        if (!archive->whole && !synthesized)
         {
             memset(archive->members, 0, ((uint64_t)members + 1) * sizeof(ImportMember));
         }
@@ -2262,7 +2378,15 @@ static String8 foreign_thin_member(const ForeignInput* input, const ImportMember
     String8 result = { 0 };
     *mapping = none;
     *error = ENAMETOOLONG;
-    if (absolute ? foreign_join(path, none, "", member->name, "") : foreign_beside(path, input->path, member->name))
+    // A relative member name is as the archive's maker wrote it: from the working directory (Chromium's
+    // GN ar, run from its output directory, names members so), else beside the archive as GNU ar's users
+    // write them (the name beside the archive it was made in).
+    bool formed = absolute ? foreign_join(path, none, "", member->name, "") : foreign_join(path, none, "", member->name, "") && foreign_exists(path);
+    if (!formed)
+    {
+        formed = foreign_beside(path, input->path, member->name);
+    }
+    if (formed)
     {
         ForeignFileIdentity identity;
         *mapping = foreign_map(path, error, &identity);
