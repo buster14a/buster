@@ -259,6 +259,9 @@ struct ForeignCommand
     // With library_versions: -rpath-link's directories, joined by ':', searched first for a DT_NEEDED name as
     // GNU ld searches them (#4958); empty for none, an empty element the working directory.
     String8 rpath_link;
+    // --sysroot's directory (#4983): a linker script's absolute member paths resolve under it, as GNU ld
+    // prepends the sysroot to them; empty for none (the paths are the host's, as written).
+    String8 sysroot;
 };
 
 // A file by its identity (st_dev and st_ino), or 0 and 0 for none.
@@ -1332,9 +1335,18 @@ static bool foreign_find(const Foreign* foreign, const ForeignInput* input, char
             }
         }
     }
-    else if (input->parent == 0 || (input->name.length != 0 && input->name.pointer[0] == '/'))
+    else if (input->parent == 0)
     {
         result = foreign_join(path, none, "", input->name, "");
+    }
+    else if (input->name.length != 0 && input->name.pointer[0] == '/')
+    {
+        // A script's absolute member (#4983): under the sysroot when one is given, as GNU ld resolves it;
+        // the member's own leading '/' would double, so it is dropped under the sysroot directory.
+        result = command->sysroot.length != 0
+                     ? foreign_join(path, command->sysroot, "",
+                                    (String8){ .pointer = input->name.pointer + 1, .length = input->name.length - 1 }, "")
+                     : foreign_join(path, none, "", input->name, "");
     }
     else
     {

@@ -2935,6 +2935,40 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                             "-z defs after -z undefs refuses again (last wins)", diagnostic.pointer);
     }
     {
+        // --sysroot (#4983): a script's absolute member resolves under the sysroot directory, which here is
+        // the fixture directory itself holding the poison library under the member's absolute name.
+        ForeignTestPath script;
+        char joined[BUSTER_FOREIGN_TEST_PATH_BYTES + 32];
+        snprintf(script, sizeof(script), "%s/fdriver_sysroot.so", directory);
+        snprintf(joined, sizeof(joined), "--sysroot=%s", directory);
+        static const char script_bytes[] = "GROUP ( /libfdriver_poison.so )\n";
+        const bool written = foreign_test_write(script, script_bytes, sizeof(script_bytes) - 1);
+        foreign_test_expect(tally, written, "write sysroot script fixture", 0);
+        if (written)
+        {
+            char* arguments[] = {
+                (char*)"-pie",
+                (char*)"-dynamic-linker",
+                interpreter.pointer,
+                files->objects[FOREIGN_DRIVER_TEST_START],
+                script,
+                joined,
+            };
+            foreign_driver_test_invoke(tally, directory, "sysroot_script", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+            char* without[] = {
+                (char*)"-pie",
+                (char*)"-dynamic-linker",
+                interpreter.pointer,
+                files->objects[FOREIGN_DRIVER_TEST_START],
+                script,
+            };
+            const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "sysroot_absent", without, BUSTER_ARRAY_LENGTH(without), arena);
+            foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "cannot read input") &&
+                                            foreign_driver_test_contains(diagnostic, "/libfdriver_poison.so"),
+                                "without --sysroot the script's absolute member is read at the host path", diagnostic.pointer);
+        }
+    }
+    {
         char* arguments[] = {
             (char*)"-pie",
             (char*)"-dynamic-linker",
