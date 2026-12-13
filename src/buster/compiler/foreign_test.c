@@ -99,7 +99,8 @@ static uint32_t foreign_test_frame_count(const Link* link, AtomId atom)
 {
     Scratch scratch = scratch_begin(0);
     uint8_t* marks = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint8_t, (uint64_t)link->atoms.fixup_count[atom] + 1);
-    const uint32_t count = marks != 0 ? executable_eh_frame_walk(link, atom, marks) : UINT32_MAX;
+    ExecutableCieCache cache = { 0 };
+    const uint32_t count = marks != 0 ? executable_eh_frame_walk(link, atom, marks, &cache) : UINT32_MAX;
     scratch_end(scratch);
     return count;
 }

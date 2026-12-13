@@ -2436,7 +2436,9 @@ static uint64_t executable_chunk_runs(const ExecutableLayout* layout, const Exec
 //     depends on another's as a walk's next record does on its last (executable_eh_frame_fdes). An atom the candidates
 //     don't describe (its records laid out otherwise, or other fixups among them) goes to the exact walk, record by
 //     record, which leaves which of the atom's fixups are its FDEs', a byte each (executable_eh_frame_walk): it stays
-//     for the count of such atoms, measured against five vector forms of it (#3454).
+//     for the count of such atoms, measured against five vector forms of it (#3454) and seven more (#4477). Both
+//     check an atom's CIEs after their loops, each lane parsing only a CIE whose bytes differ from the last two it
+//     found indexable (executable_cie_known, #5018).
 //   - The table, once every symbol's reference is known: each lane the entries of its share's FDEs, in .eh_frame's
 //     order, every atom's from its fixups' columns alone, 16 fixups at a time, an atom the walk read by the marks it
 //     left (executable_eh_frame_entries), and an atom with an entry outside int32 failing (executable_eh_frame_table);
@@ -2445,13 +2447,45 @@ static uint64_t executable_chunk_runs(const ExecutableLayout* layout, const Exec
 //     executable's libc has them, each function's two FDEs together); only if they aren't does it sort them
 //     (executable_eh_frame_sort).
 
+// The CIEs a lane's count found indexable lately, by their bytes, whole records of at most 64 (`totals` has each one's
+// bytes, 0 for none): a CIE the same as one of them, length and all, is indexable too, since executable_cie_indexable
+// reads only the record's bytes, and a link's CIEs are a few compilers' copies, the same in every object (#5018).
+typedef struct ExecutableCieCache ExecutableCieCache;
+struct ExecutableCieCache
+{
+    __m512i records[2];
+    uint32_t totals[2];
+    uint32_t next;
+};
+
+// Whether the CIE at `cie`, of `length` bytes past its length field and within the atom, is one the header can index:
+// by `cache`, a register's compare an entry, or else by its parse, which `cache` then keeps if it is. Out of line: the
+// walk and the vector path ask once a CIE, after their loops, which it would otherwise cost registers.
+static __attribute__((noinline)) bool executable_cie_known(ExecutableCieCache* cache, const uint8_t* bytes, uint64_t cie, uint32_t length)
+{
+    const uint64_t total = (uint64_t)length + 4;
+    const bool whole = total <= 64;
+    const __m512i record = _mm512_maskz_loadu_epi8(whole ? _bzhi_u64(~0ull, (uint32_t)total) : 0, bytes + cie);
+    const bool known = whole && ((cache->totals[0] == total && _mm512_cmpneq_epi8_mask(record, cache->records[0]) == 0) ||
+                                 (cache->totals[1] == total && _mm512_cmpneq_epi8_mask(record, cache->records[1]) == 0));
+    const bool indexable = known || executable_cie_indexable(bytes, cie, length);
+    if (indexable && !known && whole)
+    {
+        cache->records[cache->next] = record;
+        cache->totals[cache->next] = (uint32_t)total;
+        cache->next ^= 1;
+    }
+    return indexable;
+}
+
 // Walks the records of an .eh_frame atom by their lengths and keeps the preceding CIE offsets in one vector. Returns
 // how many FDEs the header can index, or UINT32_MAX for a refused record. `marks` takes which of the atom's fixups
 // are its FDEs' pc_begins', a byte a fixup, 1 for those and 0 for the others, for executable_eh_frame_entries, and
 // has room for one byte past them (a failed FDE's mark may go there). The fixups' columns are taken from the atom's
-// first, so that the loop keeps one index for them and the marks. Out of line: an atom of one CIE and its FDEs, as
+// first, so that the loop keeps one index for them and the marks. The CIEs met are checked when the records are read
+// (executable_cie_known, with the lane's `cache`), outside the loop. Out of line: an atom of one CIE and its FDEs, as
 // most are, doesn't pass here, and its count would otherwise pay for this loop's registers.
-static __attribute__((noinline)) uint32_t executable_eh_frame_walk(const Link* link, AtomId atom, uint8_t* marks)
+static __attribute__((noinline)) uint32_t executable_eh_frame_walk(const Link* link, AtomId atom, uint8_t* marks, ExecutableCieCache* cache)
 {
     _Static_assert(BUSTER_EXECUTABLE_EH_FRAME_CIES <= 8, "CIE offsets fit eight 64-bit lanes");
     const uint8_t* bytes = link->atoms.bytes[atom];
@@ -2488,7 +2522,7 @@ static __attribute__((noinline)) uint32_t executable_eh_frame_walk(const Link* l
         {
             if (id == 0)
             {
-                valid = next_cie < (1u << BUSTER_EXECUTABLE_EH_FRAME_CIES) && executable_cie_indexable(bytes, offset, length);
+                valid = next_cie < (1u << BUSTER_EXECUTABLE_EH_FRAME_CIES);
                 cies = _mm512_mask_set1_epi64(cies, (__mmask8)next_cie, (int64_t)offset);
                 next_cie <<= 1;
             }
@@ -2516,6 +2550,13 @@ static __attribute__((noinline)) uint32_t executable_eh_frame_walk(const Link* l
     }
     // The short tail can contain only a zero-length terminator, which needs no CIE pointer.
     valid = valid && (offset == size || (size - offset >= 4 && executable_load32(bytes + offset) == 0));
+    // Each CIE met, one a lane from the first, the header's to index.
+    _Alignas(64) uint64_t cie_offsets[8];
+    _mm512_store_si512(cie_offsets, cies);
+    for (uint32_t c = 0; valid && c < (uint32_t)__builtin_ctz(next_cie); c += 1)
+    {
+        valid = executable_cie_known(cache, bytes, cie_offsets[c], executable_load32(bytes + cie_offsets[c]));
+    }
     return valid ? count : UINT32_MAX;
 }
 
@@ -2526,8 +2567,9 @@ static __attribute__((noinline)) uint32_t executable_eh_frame_walk(const Link* l
 // 16 at a time: each must start where the one before it ends (the first
 // where the CIE does, the one before a group's first in the last group's last lane), point back to the CIE, and be long
 // enough for pc_begin and the range; and the last must end at the atom's end or its terminator's start, so none ends
-// past it: the one after an FDE that did would start past its field's candidate.
-static uint32_t executable_eh_frame_fdes(const Link* link, AtomId atom)
+// past it: the one after an FDE that did would start past its field's candidate. The CIE is checked last
+// (executable_cie_known, with the lane's `cache`), so that an atom left to the walk is checked there alone.
+static uint32_t executable_eh_frame_fdes(const Link* link, AtomId atom, ExecutableCieCache* cache)
 {
     const uint8_t* bytes = link->atoms.bytes[atom];
     const uint64_t size = link->atoms.size[atom];
@@ -2536,7 +2578,7 @@ static uint32_t executable_eh_frame_fdes(const Link* link, AtomId atom)
     const uint32_t count = link->atoms.fixup_count[atom];
     const uint32_t cie_length = bytes != 0 && size >= 8 ? executable_load32(bytes) : 0;
     bool valid = bytes != 0 && size >= 8 && size <= BUSTER_EXECUTABLE_MAX_ATOM_BYTES && executable_load32(bytes + 4) == 0 && cie_length >= 4 &&
-                 (uint64_t)cie_length <= size - 4 && executable_cie_indexable(bytes, 0, cie_length);
+                 (uint64_t)cie_length <= size - 4;
     const __m512i size_vector = _mm512_set1_epi32((int32_t)size);
     const __m512i evens = _mm512_set_epi32(30, 28, 26, 24, 22, 20, 18, 16, 14, 12, 10, 8, 6, 4, 2, 0);
     const __m512i odds = _mm512_set_epi32(31, 29, 27, 25, 23, 21, 19, 17, 15, 13, 11, 9, 7, 5, 3, 1);
@@ -2574,7 +2616,7 @@ static uint32_t executable_eh_frame_fdes(const Link* link, AtomId atom)
         last = n - 1;
     }
     const uint64_t last_end = (uint32_t)_mm_cvtsi128_si32(_mm512_castsi512_si128(_mm512_permutexvar_epi32(_mm512_set1_epi32((int32_t)last), last_ends)));
-    valid = valid && (last_end == size || (last_end + 4 == size && executable_load32(bytes + size - 4) == 0));
+    valid = valid && (last_end == size || (last_end + 4 == size && executable_load32(bytes + size - 4) == 0)) && executable_cie_known(cache, bytes, 0, cie_length);
     return valid ? count : UINT32_MAX;
 }
 
@@ -2646,11 +2688,12 @@ static inline __attribute__((always_inline)) bool executable_eh_frame_group_entr
 // An .eh_frame atom's FDEs the header can index: their count, or UINT32_MAX for an atom with a record it can't. By the
 // vector path, which reads an atom of a CIE and its FDEs from its fixups (*plain); or, if the atom isn't that, by the
 // walk, which leaves the FDEs' fixups in `marks`, with room for a byte for each of the atom's fixups and one more.
-static uint32_t executable_eh_frame(const Link* link, AtomId atom, uint8_t* marks, bool* plain)
+// `cache` holds the CIEs the lane found indexable (executable_cie_known).
+static uint32_t executable_eh_frame(const Link* link, AtomId atom, uint8_t* marks, bool* plain, ExecutableCieCache* cache)
 {
-    const uint32_t vector = executable_eh_frame_fdes(link, atom);
+    const uint32_t vector = executable_eh_frame_fdes(link, atom, cache);
     *plain = vector != UINT32_MAX;
-    return vector != UINT32_MAX ? vector : executable_eh_frame_walk(link, atom, marks);
+    return vector != UINT32_MAX ? vector : executable_eh_frame_walk(link, atom, marks, cache);
 }
 
 // The table entries of an atom's `count` FDEs, as executable_eh_frame counted them, from its fixups' columns alone, 16
@@ -4314,6 +4357,8 @@ static void executable_count_frames(const Link* link, ExecutableShared* shared, 
         uint64_t before = 0;
         uint64_t fdes = 0;
         uint64_t marks = 0;
+        // The CIEs this lane finds indexable, which its later atoms' copies need no parse for.
+        ExecutableCieCache cache = { 0 };
         for (uint64_t i = 0; room && i < atom_count; i += 1)
         {
             const AtomId atom = found_list[i];
@@ -4324,7 +4369,7 @@ static void executable_count_frames(const Link* link, ExecutableShared* shared, 
             if (owner == lane)
             {
                 bool plain = false;
-                const uint32_t count = executable_eh_frame(link, atom, frames->marks + marks, &plain);
+                const uint32_t count = executable_eh_frame(link, atom, frames->marks + marks, &plain, &cache);
                 marks += plain ? 0 : (uint64_t)atoms->fixup_count[atom] + 1;
                 if (count == UINT32_MAX)
                 {

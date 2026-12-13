@@ -3439,10 +3439,11 @@ static void executable_test_frame_tails(ExecutableTestTally* tally)
         memset(bytes, 0, size);
         bool plain = false;
         uint8_t marks[1];
-        const uint32_t count_with_zero = executable_eh_frame(&link, 0, marks, &plain);
+        ExecutableCieCache cache = { 0 };
+        const uint32_t count_with_zero = executable_eh_frame(&link, 0, marks, &plain, &cache);
         executable_test_expect(tally, count_with_zero == (size >= 4 ? 0 : UINT32_MAX), "a short unwind tail ends only with a full terminator", size);
         bytes[0] = 4;
-        executable_test_expect(tally, executable_eh_frame(&link, 0, marks, &plain) == UINT32_MAX, "a short unwind tail cannot contain a record", size);
+        executable_test_expect(tally, executable_eh_frame(&link, 0, marks, &plain, &cache) == UINT32_MAX, "a short unwind tail cannot contain a record", size);
     }
     if (guarded != MAP_FAILED)
     {
@@ -3478,6 +3479,8 @@ static bool executable_test_frames(uint64_t seed)
     executable_test_frame_tails(&tally);
     uint64_t vector_taken = 0;
     uint64_t walk_taken = 0;
+    // The CIEs that the atoms read so far found indexable.
+    ExecutableCieCache shared = { 0 };
     uint64_t round = 0;
     for (uint32_t cie = 0; ready && cie < EXECUTABLE_TEST_CIES; cie += 1)
     {
@@ -3526,8 +3529,16 @@ static bool executable_test_frames(uint64_t seed)
                     uint8_t marked[BUSTER_EXECUTABLE_TEST_FRAMES_FIXUPS + 2];
                     memset(marks, 0xa5, sizeof(marks));
                     memset(marked, 0xa5, sizeof(marked));
-                    const uint32_t read = executable_eh_frame(&link, atom, marks, &plain);
+                    ExecutableCieCache fresh = { 0 };
+                    const uint32_t read = executable_eh_frame(&link, atom, marks, &plain, &fresh);
                     executable_test_expect(&tally, read == walked, "the count", round);
+                    // The same with the CIEs that the atoms before found indexable (#5018): one whose bytes differ, as an
+                    // unindexable kind's do from an indexable one's, must be parsed.
+                    uint8_t again[BUSTER_EXECUTABLE_TEST_FRAMES_FIXUPS + 2];
+                    memset(again, 0xa5, sizeof(again));
+                    bool plain_again = false;
+                    const uint32_t read_again = executable_eh_frame(&link, atom, again, &plain_again, &shared);
+                    executable_test_expect(&tally, read_again == read && plain_again == plain && memcmp(again, marks, sizeof(marks)) == 0, "the count by the CIEs found before", round);
                     executable_test_expect(&tally, plain == vector, vector ? "the vector path takes an atom of one CIE and its FDEs" : "the vector path leaves it to the walk", round);
                     // The walk's marks: the FDEs' fixups and no other, and no byte past the atom's.
                     if (walked != UINT32_MAX && !vector)
