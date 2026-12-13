@@ -1738,6 +1738,27 @@ marked as the expected one: the plain block's instructions are the same
 wherever the loop is, but with the loop in `executable_resolve`'s body, or
 without the mark, the symbols' phase of a shared library of 180,000 workers
 read 6 to 10% above main's, and reads 0.98 of it so.
+A load of what a block's masked store of the references has just written
+waits for the store to commit, whatever its lane's mask bit. A shared
+library's preemptible definitions keep their stubs' references
+(`executable_place`'s), and until #4480 a plain block wrote each of their
+stubs from its reference read back from the column; the stubs of the
+dynamic symbols, an import's and a preemptible definition's, are a pass of
+their own after the blocks, by the bitsets' words
+(`executable_write_dynamic_stubs`): 16 symbols at a time, the stubs'
+references and slots compressed into the low lanes and each stub's 8 bytes
+made in a 64-bit lane, stored one after another (`executable_place` numbers
+these stubs in the symbols' order). A block's GOT slots take their references
+from the vector's lanes, compressed in the slots' order, and a word's
+undefined dynamic symbols are found by masks of its atoms and sources rather
+than one at a time. On the 9700X the symbols' phase of `benchmark-executable`'s
+shared library of 180,000 workers (113,884 stubs) went from 610.3 to 431.8 us
+and that of 2,000 workers from 5.2 to 3.6. The other links' phases read 0.96
+to 1.03 of main's at 180,000 workers (1.02 to 1.09 at 2,000, 0.1 to 0.4 us),
+their whole writes 0.96 to 1.02, and the references' rows 0.95 to 1.04 (the
+IFUNCs' 1.02 to 1.03): ten forms of the blocks read within about 3% of main's
+either way on those rows, with fewer instructions, wherever their loops sat
+([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/executable-stubs-4480-2026-12-13)).
 On `benchmark-executable`'s 180,000 workers (185,457 atoms and 182,728
 symbols), linked as a dynamic PIE by `benchmark-link --functions 180000` on
 one lane, the blocks took the count from 1.51 to 1.34 ms, the layout from 0.39 to
