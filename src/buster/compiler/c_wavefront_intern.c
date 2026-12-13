@@ -3001,8 +3001,9 @@ static void wf_intern_tile(WfEngine* eng, uint32_t start_count)
             wf_intern_batch_t1l(eng, long_seg, tile->intern_xlong_idxs + b, bcnt);
         }
     }
-    if (__builtin_expect(saw_float_hole, 0))
+    if (__builtin_expect(saw_float_hole || tile->exp_hole, 0))
     {
+        tile->exp_hole = false;
         wf_compact_skipped_cold(tile, start_count);
     }
     if (__builtin_expect(eng->batch_ident_persist && eng->has_macros, 0))

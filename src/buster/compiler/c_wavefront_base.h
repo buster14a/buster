@@ -24,6 +24,12 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
+// Gate aid, off by default (wf_gates' ASan+UBSan build turns it on): a branch to a label that is never placed fails
+// the compile, naming the function (wf_flush_and_patch_tile). Production builds pay nothing for it.
+#ifndef BUSTER_WF_CHECK_LABELS
+#define BUSTER_WF_CHECK_LABELS 0
+#endif
+
 #define BUSTER_WF_HUGE_PAGE (UINT64_C(1) << 21)
 #define BUSTER_WF_SLAB_BYTES (UINT64_C(256) << 20)
 #define BUSTER_WF_SRC_PAD 256u
@@ -1090,6 +1096,7 @@ struct WfTile
     bool saw_char;
     bool saw_float;
     bool has_amp;
+    bool exp_hole; // a signed exponent left WF_TOK_OTHER tokens (wf_parse_int_slow_ext) for wf_intern_tile to drop
     uint32_t dyn_line_count;
     uint32_t dyn_line_idx[BUSTER_WF_MAX_DYN_LINE];
     uint32_t dyn_line_off[BUSTER_WF_MAX_DYN_LINE];

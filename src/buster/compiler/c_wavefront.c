@@ -208,6 +208,9 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         eng->members = (WfMemberSet*)wf_slab_alloc(aux_s, (uint64_t)BUSTER_WF_MEMB_SETS * sizeof(WfMemberSet), 64u);
         eng->vfs_ht = (uint16_t*)wf_slab_alloc(aux_s, (uint64_t)BUSTER_WF_VFS_HT_SIZE * sizeof(uint16_t), 64u);
         eng->label_off = (uint32_t*)wf_slab_alloc(aux_s, (uint64_t)(BUSTER_WF_MAX_LABELS + 1u) * sizeof(uint32_t), 64u);
+#if BUSTER_WF_CHECK_LABELS
+        if (eng->label_off != NULL) memset(eng->label_off, 0xff, (size_t)(BUSTER_WF_MAX_LABELS + 1u) * sizeof(uint32_t));
+#endif
         eng->hot_slab.persistent_end = eng->hot_slab.used;
 
         eng->t1_long = (WfT1LongEntry*)wf_slab_alloc(ws, (uint64_t)BUSTER_WF_T1L_SIZE * sizeof(WfT1LongEntry), 64u);
@@ -634,6 +637,9 @@ BUSTER_WF_COLD
 static void wf_engine_reset_warm(WfEngine* eng)
 {
     eng->warm_reset_count += 1u;
+#if BUSTER_WF_CHECK_LABELS
+    memset(eng->label_off, 0xff, (size_t)(BUSTER_WF_MAX_LABELS + 1u) * sizeof(uint32_t));
+#endif
     eng->id_lazy_mode = 0u;
     eng->pp_baked_lazy = false;
     eng->hdr_rec_active = false;

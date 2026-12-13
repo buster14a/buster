@@ -389,6 +389,65 @@ static int wf_run_oracle_test(void)
             return 1;
         }
     }
+
+    // Test 4 (#4961): a signed exponent without a '.' (`1e-3f`, musl's `0x1p-120f`) is one literal, so a conditional
+    // expression around it keeps its ':' arm and an operator after it still applies. Every result's bits must equal
+    // clang -O0's.
+    {
+        static const char fl_src[] =
+            "static float wf_fl_erf(int s) { return s ? 2 - 0x1p-120f : 0x1p-120f*0x1p-120f; }\n"
+            "static float wf_fl_sum(void) { return 1e-3f*2 + 0x1p-3f + 0x1p+3f + 1E-3F; }\n"
+            "static double wf_fl_dbl(int s, double d) { return s ? d*1e-3 : d+1e+3; }\n"
+            "void wf_test_floats(float* f, double* d) {\n"
+            "    f[0] = wf_fl_erf(0);\n"
+            "    f[1] = wf_fl_erf(1);\n"
+            "    f[2] = wf_fl_sum();\n"
+            "    d[0] = wf_fl_dbl(0, 2.5);\n"
+            "    d[1] = wf_fl_dbl(1, 2.5);\n"
+            "}\n";
+        static const char fl_harness[] =
+            "#include <stdio.h>\n"
+            "#include <string.h>\n"
+            "void wf_test_floats(float* f, double* d);\n"
+            "int main(void) {\n"
+            "    float f[3]; double d[2];\n"
+            "    wf_test_floats(f, d);\n"
+            "    for (int i = 0; i < 3; i += 1) { unsigned u; memcpy(&u, &f[i], 4); printf(\"%08x \", u); }\n"
+            "    for (int i = 0; i < 2; i += 1) { unsigned long long u; memcpy(&u, &d[i], 8); printf(\"%016llx \", u); }\n"
+            "    printf(\"\\n\");\n"
+            "    return 0;\n"
+            "}\n";
+        FILE* ff = fopen("/tmp/wf_test_floats.c", "wb");
+        if (ff == NULL) return 1;
+        fwrite(fl_src, 1u, sizeof(fl_src) - 1u, ff);
+        fclose(ff);
+        ff = fopen("/tmp/wf_test_floats_harness.c", "wb");
+        if (ff == NULL) return 1;
+        fwrite(fl_harness, 1u, sizeof(fl_harness) - 1u, ff);
+        fclose(ff);
+
+        if (!wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES)) return 1;
+        if (!wf_read_source_into_slab(&eng, "/tmp/wf_test_floats.c") ||
+            !wf_compile_memory(&eng, false) ||
+            !wf_write_elf_file(&eng, "/tmp/wf_test_floats.o"))
+        {
+            fprintf(stderr, "floats compile failed: %s\n", eng.fail_reason != NULL ? eng.fail_reason : "io");
+            wf_engine_destroy(&eng);
+            return 1;
+        }
+        wf_engine_destroy(&eng);
+        const int frc = system(
+            "clang -O0 -c /tmp/wf_test_floats.c -o /tmp/wf_test_floats_ref.o && "
+            "clang -O0 /tmp/wf_test_floats_ref.o /tmp/wf_test_floats_harness.c -o /tmp/wf_floats_ref && "
+            "clang -O0 /tmp/wf_test_floats.o /tmp/wf_test_floats_harness.c -o /tmp/wf_floats_got && "
+            "r1=$(/tmp/wf_floats_ref) && r2=$(/tmp/wf_floats_got) && "
+            "echo \"wf_test_floats: clang -O0=$r1\" && echo \"wf_test_floats: wavefront=$r2\" && test \"$r1\" = \"$r2\"");
+        if (frc != 0)
+        {
+            fprintf(stderr, "FAIL: signed-exponent literals differ from clang -O0\n");
+            return 1;
+        }
+    }
     return 0;
 }
 
