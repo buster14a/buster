@@ -193,12 +193,15 @@ struct WfgTimes
     uint64_t t0;
     uint64_t open;
     uint64_t verify;
+    uint64_t load; // of verify: opening and mapping or reading the inputs
     uint64_t plan;
     uint64_t mini;
     uint64_t relink;
     uint64_t write;
     uint64_t update;
 };
+
+static WfgTimes wfg_times;
 
 static inline uint64_t wfg_now(void)
 {
@@ -602,7 +605,10 @@ static int wfg_verify(WfgCache* c, const WfgConfig* cfg, WfgPlan* plan)
                 continue;
             }
         }
-        if (!wfg_load_file(path, lf, true))
+        const uint64_t load0 = wfg_now();
+        const bool loaded = wfg_load_file(path, lf, true);
+        wfg_times.load += wfg_now() - load0;
+        if (!loaded)
         {
             plan->why = "an input file is gone";
             result = WFG_VERIFY_CHANGED;

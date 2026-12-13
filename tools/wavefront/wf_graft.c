@@ -36,7 +36,6 @@ struct WfgArgs
 static WfEngine eng;
 static WfgArgs wfg_args;
 static WfgConfig wfg_cfg;
-static WfgTimes wfg_times;
 
 static uint64_t wfg_prof[8];  // batch profile: prepare, read, compile, write object, finalize, write index, refresh, manifest
 static bool wfg_engine_ready; // the engine has compiled in this process: the next compile starts with a warm reset
@@ -148,8 +147,8 @@ static void wfg_print_stats(const char* mode, const WfgPlan* plan, const char* w
     if (wfg_cfg.stats)
     {
         const uint64_t end = wfg_now();
-        fprintf(stderr, "graft: %s total=%.1fus open=%.1f verify=%.1f plan=%.1f mini=%.1f relink=%.1f write=%.1f update=%.1f targets=%u env_items=%u mini_bytes=%llu%s%s%s%s\n",
-                mode, (double)(end - wfg_times.t0) / 1e3, (double)wfg_times.open / 1e3, (double)wfg_times.verify / 1e3,
+        fprintf(stderr, "graft: %s total=%.1fus open=%.1f verify=%.1f load=%.1f plan=%.1f mini=%.1f relink=%.1f write=%.1f update=%.1f targets=%u env_items=%u mini_bytes=%llu%s%s%s%s\n",
+                mode, (double)(end - wfg_times.t0) / 1e3, (double)wfg_times.open / 1e3, (double)wfg_times.verify / 1e3, (double)wfg_times.load / 1e3,
                 (double)wfg_times.plan / 1e3, (double)wfg_times.mini / 1e3, (double)wfg_times.relink / 1e3, (double)wfg_times.write / 1e3,
                 (double)wfg_times.update / 1e3, plan != NULL ? plan->ntargets : 0u, plan != NULL ? plan->env_items : 0u,
                 plan != NULL ? (unsigned long long)plan->mini_len : 0ull, wfg_patch_how != NULL ? " how=" : "", wfg_patch_how != NULL ? wfg_patch_how : "",
@@ -1264,11 +1263,10 @@ static int wfg_batch_plain(WfgMan* m, WfgBatchUnit* units, uint32_t nunits, uint
         if (!first) wf_engine_reset_warm(&eng);
         first = false;
         wfg_prof[0] += wfg_now() - t0;
+        // As the production driver compiles a batch's unit: through the engine's preamble pool, which gives a unit
+        // whose leading #include block an earlier unit of this batch had the state that block leaves.
         uint64_t t1 = wfg_now();
-        const bool read_ok = wf_read_source_into_slab(&eng, bu->in_path);
-        wfg_prof[1] += wfg_now() - t1;
-        t1 = wfg_now();
-        const bool compiled = read_ok && wf_compile_memory(&eng, false);
+        const bool compiled = wf_compile_unit_pooled(&eng, bu->in_path, false);
         wfg_prof[2] += wfg_now() - t1;
         t1 = wfg_now();
         struct stat ost;
@@ -1615,6 +1613,7 @@ static int wfg_batch_main(const char** in_files, const int* in_arg, uint32_t in_
         fprintf(stderr, "graft: batch profile us: prepare=%.0f read=%.0f compile=%.0f object=%.0f finalize=%.0f index=%.0f refresh=%.0f manifest=%.0f\n",
                 (double)wfg_prof[0] / 1e3, (double)wfg_prof[1] / 1e3, (double)wfg_prof[2] / 1e3, (double)wfg_prof[3] / 1e3, (double)wfg_prof[4] / 1e3,
                 (double)wfg_prof[5] / 1e3, (double)wfg_prof[6] / 1e3, (double)wfg_prof[7] / 1e3);
+        if (nplain > 1u) wf_pre_pool_report(&eng, stderr);
     }
     if (wfg_cfg.stats)
     {
@@ -1632,6 +1631,7 @@ static int wfg_run(int argc, char** argv)
     static const char* in_files[2048];
     static int in_arg[2048];
     uint32_t in_count = 0u;
+    wfg_patch_how = NULL;
     if (wfg_serving)
     {
         memset(&wfg_args, 0, sizeof(wfg_args));
@@ -2243,9 +2243,10 @@ static int wfg_serve(int argc, char** argv)
             if (tf != NULL)
             {
                 const uint64_t now = wfg_now();
-                fprintf(tf, "request %u: read %.1f us, run %.1f us, answer %.1f us, since the last one ended %.1f us\n", served,
+                fprintf(tf, "request %u: read %.1f us, run %.1f us, answer %.1f us, since the last one ended %.1f us%s%s\n", served,
                         (double)((trace_run0 != 0u ? trace_run0 : now) - trace_accept) / 1e3, (double)(trace_run1 - trace_run0) / 1e3,
-                        (double)(now - (trace_run1 != 0u ? trace_run1 : trace_accept)) / 1e3, (double)(trace_accept - last) / 1e3);
+                        (double)(now - (trace_run1 != 0u ? trace_run1 : trace_accept)) / 1e3, (double)(trace_accept - last) / 1e3,
+                        ran && wfg_patch_how != NULL ? ", patched by " : "", ran && wfg_patch_how != NULL ? wfg_patch_how : "");
                 (void)fclose(tf);
             }
         }

@@ -217,6 +217,13 @@ static int run_timed(const char* dir, char** argv, double* wall_us, double* cpu_
             if (n >= mode_cap) n = mode_cap - 1u;
             memcpy(mode, last, n);
             mode[n] = '\0';
+            // How a patch reached the object, when the line says.
+            const char* const how = strstr(last, " how=");
+            if (how != NULL && n + 16u < mode_cap)
+            {
+                const size_t hn = strcspn(how + 5, " \n");
+                snprintf(mode + n, mode_cap - n, " (%.*s)", (int)(hn < 8u ? hn : 8u), how + 5);
+            }
             // A batch summary: keep the counts.
             if (strncmp(last, "graft: batch", 12u) == 0)
             {

@@ -93,6 +93,22 @@ up an engine.
   driver, so what is compiled from scratch is compiled exactly as without a server.
 - **After a reduced unit that did not end in a patch** the server starts over as a fresh process on the same
   socket: only successful compiles are ever followed by another in the same engine.
+- **The object is patched where it lies.** The server keeps the index and the object of the unit it built last
+  mapped, with where every item's bytes start in the object. An edit that changes a function's bytes and nothing
+  about the object's symbols (the same symbols created in the same order, the same static data and bss lengths)
+  is applied to the mapped object in place: the bytes past the function move as they are, the relocations and
+  symbols past it get their new places, section-relative addends follow what they point at, and the section table
+  is rewritten. Nothing else of the object is read or written. Any other edit makes the whole new object in
+  memory, as the driver alone writes it to a file, and copies it over the old one. `--graft-stats` says which:
+  `how=place`, `how=copy`, or `how=file` without a server.
+- **While an object is being patched the index says so** (its dirty mark, set before the first byte is written
+  and cleared when the index describes the new object); a build that finds the mark compiles from scratch. The
+  object's times are set when the patch is whole, since a write through a mapping does not move them reliably.
+  The file keeps its inode, as it does when a compiler writes over an object.
+- **The server trusts the object by the identity the index records** (device, inode, size, both times) and takes
+  no hash of it, with or without `--graft-trust-stat`. The driver alone still hashes it unless told to trust stat.
+- **What a build mapped is let go after its answer is out**, and the kept geometry is brought up to date then.
+  Before any command of its own runs, the server lets go of everything it keeps: that command may write it.
 - **Recording is put off.** A compile the server asks for is plain (`--graft-defer-index`), and once its answer
   has gone out the server records the unit's index (`--graft-index`: compile with the recorder on, keep the index
   only if the object equals the one at the output path byte for byte, write no object). A build that arrives
@@ -129,7 +145,8 @@ up an engine.
    its function; what every unedited body left behind equals the record.
 5. **Patch.** The functions' bytes, relocations, strings, static data and symbols replace the old ones in the
    object: section contents shift, symbol and relocation tables are rebuilt in the engine's own order. The index
-   is updated in place.
+   is updated in place. The driver alone writes a whole new object beside the old one and swaps the two; a server
+   edits the object where it lies (below).
 
 ### What a body can leave behind
 
@@ -157,8 +174,9 @@ which nothing changed reads each file once (or stats it), checks that the object
 unit's index.
 
 - A unit is first compiled **plainly**: all such units go through one engine in its batch mode, as
-  `buster-wf-cc a.c b.c ...` does, and nothing is recorded. Such a unit depends on its own file and on every
-  file any unit opened.
+  `buster-wf-cc a.c b.c ...` does (the engine's preamble pool included: a unit whose leading `#include` block an
+  earlier unit of the batch had starts from the state that block leaves), and nothing is recorded. Such a unit
+  depends on its own file and on every file any unit opened.
 - A unit gets an **index** when its own file is edited and nothing else changed for it; the edit after that is a
   patch. Units with an index are compiled in a process of their own, exactly as if named alone. More than eight
   at once are compiled plainly instead.
