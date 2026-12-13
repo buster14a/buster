@@ -99,6 +99,11 @@ static const CallGraphAllowed call_graph_allowed[] = {
     // Testing a script expression for readiness (executable_impl.c): one level per tree level, counted in the depth
     // argument and capped at BUSTER_EXECUTABLE_SCRIPT_MAX_DEPTH (1024), past which the expression is not ready.
     { .functions = BUSTER_S8_INIT("executable_script_expr_ready") },
+    // Whether a type holds a double in a register (#4744, check_target_feature_double_register in
+    // c_check_target_feature.c and tape_cc_type_fp_register in c_tape_types.c): each nesting through an
+    // array, vector or record member is one recursion, bounded at 32 by the callers, past which they stop.
+    { .functions = BUSTER_S8_INIT("check_target_feature_double_register") },
+    { .functions = BUSTER_S8_INIT("tape_cc_type_fp_register") },
 };
 
 typedef struct CallGraphInput CallGraphInput;
