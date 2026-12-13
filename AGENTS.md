@@ -163,25 +163,26 @@ provenance is separate from human authorship and DCO sign-off.
 ## Issue ownership
 
 Raw measurement evidence lives in
-[buster-performance/docs/measurements](https://github.com/buster14a/buster-performance/tree/main/docs/measurements).
-Put new logs, receipts, harnesses and campaign artifacts there, within its size limits.
-Push buster-performance and `davidgmbb/llm-memory` work straight to `main`
-(rebase, `git push origin HEAD:main`); open no pull requests there. Keep design
-summaries and links here. The `Measurement storage policy` check rejects any
-`docs/measurements` path here. Migrate an older PR's evidence there before
-merging it. CI consumers must pin external harnesses to an exact commit, and a
-harness-pin update must enable the affected qualification in `9700x.yml`.
+[buster-performance/docs/measurements](https://github.com/buster14a/buster-performance/tree/main/docs/measurements):
+put new logs, receipts, harnesses and artifacts there (within its size limits);
+push that repo and `davidgmbb/llm-memory` straight to `main` (rebase,
+`git push origin HEAD:main`; no PRs there), keep design summaries/links
+here, and migrate PR evidence there before merging it (the
+`Measurement storage policy` check rejects `docs/measurements` here).
+Pin CI harnesses to an exact commit; updates must enable their `9700x.yml`
+qualification.
 
-Every issue being investigated, tackled or fixed must be claimed in the issue
-itself before work begins. Read its latest comments and linked pull requests,
-then post a comment identifying who is taking the work and the scope being
-claimed. A local plan, branch, pull request or assignee alone does not replace
-this comment. When work covers several issues, claim each one.
+Claim every issue before working on it: read its comments/linked PRs, then
+comment taker and scope (plan/branch/PR/assignee alone does not count; claim
+each covered issue). Respect existing claims: coordinate before taking over,
+keep the claim current, and comment on handoff or stopping.
 
-Respect existing claims: coordinate with the current owner before taking over
-or starting overlapping work. Keep the claim current with the branch or pull
-request, and comment on the issue when handing off or stopping so others know
-whether the work is still owned.
+Do not open or claim an issue of any kind whose only subject or fix is in a
+deleted path (direct, Tier 0/legacy Tier 1, `c_check_*`/`c_checker*`, `c_tape*`;
+replaced by wavefront #4961 and the new optimizer #4336): comment the evidence
+on its tracker instead. File only if it also concerns kept/shared code,
+blocks wavefront/new optimizer, or is a deletion blocker. Kept paths:
+[CONTRIBUTING.md](CONTRIBUTING.md#reporting-issues-in-paths-being-deleted).
 
 ## Coding standards
 
