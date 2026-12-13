@@ -765,6 +765,7 @@ static ForeignLinkResult foreign_gc_link_external(ForeignLink* output, const For
         }
         output->dynamic.init = state->symbols[input->dynamic.init];
         output->dynamic.fini = state->symbols[input->dynamic.fini];
+        output->dynamic.tls_get_addr = state->symbols[input->dynamic.tls_get_addr];
         output->runtime = input->runtime;
         output->runtime.tls_get_addr = state->symbols[input->runtime.tls_get_addr];
         output->library_versions = input->library_versions;
