@@ -178,6 +178,8 @@ static uint32_t wf_parse_int_slow(const uint8_t* p, uint32_t len)
 BUSTER_WF_PRESERVE_WARM_FE
 static void wf_parse_int_slow_ext(WfEngine* eng, WfTile* tile, uint32_t idx, const uint8_t* p, uint32_t len)
 {
+    // The exponent of a literal merged below: it stays WF_TOK_OTHER for the compaction to drop.
+    if (__builtin_expect(tile->kind[idx] != WF_TOK_INT, 0)) return;
     uint64_t val = 0u;
     uint32_t i = 0u;
     bool is_hex = false;
@@ -223,22 +225,24 @@ static void wf_parse_int_slow_ext(WfEngine* eng, WfTile* tile, uint32_t idx, con
 
     // Scientific float literal without decimal point (e.g. 1e10, 1e-5, 1e5f, 0x1p3, 0x1p-3):
     const bool is_exp_ch = (i < len) && ((!is_hex && (p[i] == 'e' || p[i] == 'E')) || (is_hex && (p[i] == 'p' || p[i] == 'P')));
-    const bool exp_has_digit = is_exp_ch && ((i + 1u < len && p[i + 1u] >= '0' && p[i + 1u] <= '9') ||
-                                             (i + 1u == len && (p[len] == '+' || p[len] == '-') && idx + 2u < tile->count &&
-                                              (tile->kind[idx + 1u] == WF_TOK_PLUS || tile->kind[idx + 1u] == WF_TOK_MINUS) &&
-                                              tile->kind[idx + 2u] == WF_TOK_INT));
+    // A signed exponent was lexed as two more tokens (`1e` `-` `5f`). The exponent is found by its bytes, not its
+    // kind: the tile's numbers are parsed by length class, so `5f` may already be a WF_TOK_PP_NUMBER here (#4961).
+    const bool split_exp = is_exp_ch && i + 1u == len && (p[len] == '+' || p[len] == '-') && idx + 2u < tile->count &&
+                           (tile->kind[idx + 1u] == WF_TOK_PLUS || tile->kind[idx + 1u] == WF_TOK_MINUS) &&
+                           (uint32_t)(p[len + 1u] - '0') <= 9u;
+    const bool exp_has_digit = is_exp_ch && ((i + 1u < len && p[i + 1u] >= '0' && p[i + 1u] <= '9') || split_exp);
     if (exp_has_digit)
     {
         uint32_t flen = len;
-        if (i + 1u == len && (p[len] == '+' || p[len] == '-') && idx + 2u < tile->count &&
-            (tile->kind[idx + 1u] == WF_TOK_PLUS || tile->kind[idx + 1u] == WF_TOK_MINUS) &&
-            tile->kind[idx + 2u] == WF_TOK_INT)
+        if (split_exp)
         {
             const uint32_t elen = tile->tok_len[idx + 2u];
             flen = len + 1u + elen;
+            // The sign and the exponent leave the token stream: left in, they end the expression after the literal.
             tile->kind[idx + 1u] = WF_TOK_OTHER;
             tile->kind[idx + 2u] = WF_TOK_OTHER;
             tile->saw_float = true;
+            tile->exp_hole = true;
         }
         char buf[64];
         const uint32_t bl = flen < 60u ? flen : 60u;

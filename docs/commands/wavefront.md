@@ -8,7 +8,7 @@ Standalone single-threaded Zen 5 AVX-512 C17 compiler engine (`src/buster/compil
 | --- | --- | --- |
 | `buster-wf-cc` | `tools/wavefront/wf_cc.c` | Lean static production `-c` driver (zero test/bench harness, zero `-lm`) |
 | `buster-wf` | `tools/wavefront/wf_driver.c` | Driver with `--test`, `--bench-warm`, `--bench-batch`, `--perf-stages`, `--census`, `--census-json`, `--record`, `--dump-baked-predefs` |
-| `wf_gates` | `tools/wavefront/wf_gates.c` | Single-command C gate runner (builds Release/static/ASan+UBSan, runs `--test`, tile invariance, c-testsuite 220/220, SQLite0/14, Lua 33u x 3 link orders, musl 1,336u + run set, RAD 5/5 + 8/8 official tests, ASan+UBSan sweep) |
+| `wf_gates` | `tools/wavefront/wf_gates.c` | Single-command C gate runner (builds Release/static/ASan+UBSan, runs `--test`, tile invariance, c-testsuite 220/220, SQLite0/14, Lua 33u x 3 link orders, musl 1,336u + run set, RAD 5/5 + 8/8 official tests, ASan+UBSan sweep with the label check) |
 
 ## Build commands (Zen 5 / `benchpress`)
 
@@ -25,7 +25,7 @@ clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_gates.c -o build/wf_gates
   ./build/wf_gates
   ```
   Optional filters: `--only build|self|tile|ctest|sqlite|lua|musl|rad|san`, `--repo`, `--corpus`, `--ctest`, `--lua`, `--lua-scripts`, `--rad`, `--clang`, `--tmp`, `--keep-tmp`.
-- **Self-tests (differential oracle + `> 32,768` FP-literal explicit failure + tile-straddling `__LINE__` invariance across `4,096 / 24,576 / 49,152`):**
+- **Self-tests (differential oracle + `> 32,768` FP-literal explicit failure + tile-straddling `__LINE__` invariance across `4,096 / 24,576 / 49,152` + signed-exponent literals and long double operands, bit-equal to clang -O0):**
   ```sh
   ./build/buster-wf --test
   ```
@@ -44,6 +44,12 @@ clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_gates.c -o build/wf_gates
   ./build/buster-wf --census --census-json /dev/shm/census.json --record /dev/shm/trace.wfr --no-write -c [flags...] input.c ...
   ```
   Counts all nine M0 categories (statements by kind/length and `<= 64`-token slice coverage, records by operator/form/type class and cold rate, calls by arity and argument forms, member accesses and offsets/bit-fields, macro stops by plan kind, directive lines and skipped groups, file-scope declarations vs used symbols, locals/shadows per function, body tokens, and C17/GNU idioms) and writes a binary `WFR1` recording for M1 kernel prototyping in `tools/wavefront/wf_kernels.c`.
+
+## Label check (`BUSTER_WF_CHECK_LABELS`)
+
+Built with `-DBUSTER_WF_CHECK_LABELS=1`, the engine fails a compile whose code branches to a label that is never placed, naming the function and the branch's offset in it (`wf_flush_and_patch_tile`). Without the check such a branch reads the offset its label number last had in an earlier tile or unit: the unit compiles to different bytes alone and in a batch, and jumps into unrelated code. `wf_gates` builds its ASan+UBSan driver with the check, so the sanitizer sweep also proves every branch of its corpora reaches a placed label. Production builds compile it out.
+
+Found this way (#4961): a signed exponent without a `.` (`1e-3f`, musl's `0x1p-120f`) is lexed as three tokens that the intern stage merges into one literal; the two it leaves behind ended the expression, so `c ? 2 - 0x1p-120f : 0` lost its `:` arm.
 
 ## Intentional RAD Debugger predefines (`__GNUC__ 4`, no `__clang__` / `__SSE2__`)
 

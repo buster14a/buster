@@ -266,9 +266,10 @@ static bool wf_gate_build(const WfGateCfg* cfg)
         return false;
     }
 
+    // The sanitizer build also fails any compile with a branch to a label that is never placed (#4961).
     char* argv_san[] = {
         (char*)cfg->clang_bin, "-O1", "-g", "-march=znver5", "-fno-strict-aliasing",
-        "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+        "-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-DBUSTER_WF_CHECK_LABELS=1",
         "-Wall", "-Wextra", "-Werror", src_inc, drv_c, "-o", (char*)cfg->wf_san_bin, "-lm", NULL,
     };
     if (wf_run_proc(argv_san, cfg->repo, NULL, log, log, NULL, 0u, 180u) != 0)
@@ -1527,7 +1528,7 @@ static bool wf_gate_san(const WfGateCfg* cfg)
             return false;
         }
     }
-    printf("  [san] ASan+UBSan clean across --test, SQLite14, Lua 33u, RAD raddbg_main, musl 1,336u, c-testsuite 220u\n");
+    printf("  [san] ASan+UBSan and the label check clean across --test, SQLite14, Lua 33u, RAD raddbg_main, musl 1,336u, c-testsuite 220u\n");
     return true;
 }
 

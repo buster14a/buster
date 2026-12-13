@@ -24,6 +24,12 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
+// Gate aid, off by default (wf_gates' ASan+UBSan build turns it on): a branch to a label that is never placed fails
+// the compile, naming the function (wf_flush_and_patch_tile). Production builds pay nothing for it.
+#ifndef BUSTER_WF_CHECK_LABELS
+#define BUSTER_WF_CHECK_LABELS 0
+#endif
+
 #define BUSTER_WF_HUGE_PAGE (UINT64_C(1) << 21)
 #define BUSTER_WF_SLAB_BYTES (UINT64_C(256) << 20)
 #define BUSTER_WF_SRC_PAD 256u
@@ -393,6 +399,23 @@ static inline __attribute__((always_inline)) bool wf_ty_is_ptr_i128(uint32_t t)
     return ((t & BUSTER_WF_TY_PTR_MASK) >> BUSTER_WF_TY_PTR_SHIFT) == 1u &&
            (t & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_FLOAT)) == BUSTER_WF_TY_FLOAT &&
            ((t >> BUSTER_WF_TY_PELEM_SHIFT) & 3u) == 0u && wf_ty_arr_id(t) == 0u;
+}
+
+// A pointer to long double, or an array of them: 16-byte elements, which the 2-bit element size class cannot say
+// (it reads as a 2-byte short's).
+static inline __attribute__((always_inline)) bool wf_ty_is_ptr_ldouble(uint32_t t)
+{
+    return ((t & BUSTER_WF_TY_PTR_MASK) >> BUSTER_WF_TY_PTR_SHIFT) == 1u &&
+           (t & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_FLOAT)) == BUSTER_WF_TY_FLOAT &&
+           ((t >> BUSTER_WF_TY_PELEM_SHIFT) & 3u) == 1u;
+}
+
+// A pointer to, or an array of, 16-byte elements (__int128 or long double), which an index's SIB scale cannot reach.
+// Most pointers fail the first test.
+static inline __attribute__((always_inline)) bool wf_ty_is_ptr_wide(uint32_t t)
+{
+    return __builtin_expect((t & BUSTER_WF_TY_FLOAT) != 0u, 0) && ((t & BUSTER_WF_TY_PTR_MASK) >> BUSTER_WF_TY_PTR_SHIFT) == 1u &&
+           (t & BUSTER_WF_TY_STRUCT) == 0u && ((t >> BUSTER_WF_TY_PELEM_SHIFT) & 3u) <= 1u;
 }
 
 static inline __attribute__((always_inline)) bool wf_ty_is_fnptr(uint32_t t)
@@ -1090,6 +1113,7 @@ struct WfTile
     bool saw_char;
     bool saw_float;
     bool has_amp;
+    bool exp_hole; // a signed exponent left WF_TOK_OTHER tokens (wf_parse_int_slow_ext) for wf_intern_tile to drop
     uint32_t dyn_line_count;
     uint32_t dyn_line_idx[BUSTER_WF_MAX_DYN_LINE];
     uint32_t dyn_line_off[BUSTER_WF_MAX_DYN_LINE];

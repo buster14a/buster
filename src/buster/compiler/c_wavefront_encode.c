@@ -645,6 +645,31 @@ static void wf_emit_raw_reloc_cold(WfEngine* eng, const uint8_t* bytes, uint32_t
     }
 }
 
+#if BUSTER_WF_CHECK_LABELS
+// A branch whose label was never placed would read the offset that label number last had in an earlier tile or unit:
+// fail, naming the function and the branch's offset in it.
+BUSTER_WF_COLD
+static void wf_check_label_fail_cold(WfEngine* eng, uint32_t off)
+{
+    static char reason[256];
+    const uint32_t* const labels = eng->label_off;
+    const char* fname = "?";
+    uint32_t fst = 0u;
+    for (uint32_t k = 0u; k < eng->fn_fixup_count; k += 1u)
+    {
+        const uint32_t st = labels[eng->fn_fixups[k].start_lbl];
+        const uint32_t en = labels[eng->fn_fixups[k].end_lbl];
+        if (st != UINT32_MAX && en != UINT32_MAX && off >= st && off < en)
+        {
+            fname = (const char*)eng->str_pool + eng->syms[eng->fn_fixups[k].sym_idx].name_off;
+            fst = st;
+        }
+    }
+    snprintf(reason, sizeof(reason), "branch to a label that is never placed, in %s at +0x%x", fname, off - fst);
+    wf_fail_cold(eng, reason);
+}
+#endif
+
 // Deferred per-tile flush + branch patching + function symbol offset/size fixup!
 // Eliminates per-function wf_encode_flush calls and per-function 16-lane NOP padding waste!
 BUSTER_WF_PRESERVE_MOST
@@ -655,6 +680,22 @@ static void wf_flush_and_patch_tile(WfEngine* eng)
     uint8_t* const text = eng->text;
     const uint32_t* const labels = eng->label_off;
     const uint32_t n = eng->patch_count;
+#if BUSTER_WF_CHECK_LABELS
+    for (uint32_t i = 0u; i < n && !eng->failed; i += 1u)
+    {
+        if (labels[eng->patches[i].label_id] == UINT32_MAX)
+        {
+            wf_check_label_fail_cold(eng, eng->patches[i].text_off);
+        }
+    }
+    for (uint32_t i = 0u; i < eng->label_data_fixup_count && !eng->failed; i += 1u)
+    {
+        if (labels[eng->label_data_fixups[i].label_id] == UINT32_MAX)
+        {
+            wf_check_label_fail_cold(eng, UINT32_MAX);
+        }
+    }
+#endif
     for (uint32_t i = 0u; i < n; i += 1u)
     {
         const uint32_t off = eng->patches[i].text_off;
@@ -680,6 +721,9 @@ static void wf_flush_and_patch_tile(WfEngine* eng)
             eng->data_relocs[lf.data_reloc_idx].addend = (int32_t)labels[lf.label_id];
         }
     }
+#if BUSTER_WF_CHECK_LABELS
+    memset(eng->label_off, 0xff, (size_t)(BUSTER_WF_MAX_LABELS + 1u) * sizeof(uint32_t));
+#endif
     eng->patch_count = 0u;
     eng->label_count = 0u;
     eng->fn_fixup_count = 0u;
