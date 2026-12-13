@@ -4325,89 +4325,6 @@ static void foreign_place_pair(ForeignRecord* records, uint64_t* next, __m512i p
     next[high] += 1;
 }
 
-// Appends one 32-byte record to partition's 4-record L1 staging slot, flushing two full cache lines on the fourth.
-static inline void foreign_stage_half(ForeignRecord* records, uint64_t* next, ForeignRecord* stage, uint8_t* fill, __m256i record_vector, uint32_t partition)
-{
-    ForeignRecord* slot = stage + (uint64_t)partition * 4;
-    const uint8_t count = fill[partition];
-    if (count == 3)
-    {
-        const __m512i pair0 = _mm512_load_si512((const void*)(slot + 0));
-        const __m256i record2 = _mm256_load_si256((const __m256i*)(const void*)(slot + 2));
-        const __m512i pair1 = _mm512_inserti64x4(_mm512_castsi256_si512(record2), record_vector, 1);
-        ForeignRecord* destination = records + next[partition];
-        _mm512_storeu_si512((void*)(destination + 0), pair0);
-        _mm512_storeu_si512((void*)(destination + 2), pair1);
-        next[partition] += 4;
-        fill[partition] = 0;
-    }
-    else
-    {
-        _mm256_storeu_si256((__m256i*)(void*)(slot + count), record_vector);
-        fill[partition] = (uint8_t)(count + 1);
-    }
-}
-
-static inline void foreign_stage_pair(ForeignRecord* records, uint64_t* next, ForeignRecord* stage, uint8_t* fill, __m512i pair, uint32_t low, uint32_t high)
-{
-    foreign_stage_half(records, next, stage, fill, _mm512_castsi512_si256(pair), low);
-    foreign_stage_half(records, next, stage, fill, _mm512_extracti64x4_epi64(pair, 1), high);
-}
-
-static inline void foreign_stage_record(ForeignRecord* records, uint64_t* next, ForeignRecord* stage, uint8_t* fill, ForeignRecord record, uint32_t partition)
-{
-    foreign_stage_half(records, next, stage, fill, _mm256_loadu_si256((const __m256i*)(const void*)&record), partition);
-}
-
-// The round's items [begin, end) staged in L1 per partition (4 records / 2 cache lines flushed together).
-static void foreign_exchange_items_staged(const Foreign* foreign, ForeignRound* round, uint64_t begin, uint64_t end, uint64_t* next, ForeignRecord* stage, uint8_t* fill)
-{
-    const uint64_t symbols = round->symbol_count;
-    const uint64_t symbol_end = end < symbols ? end : symbols;
-    uint64_t item = begin;
-    uint32_t object = item < symbol_end ? foreign_round_object(foreign, round, round->first_symbol + item) : round->end_object;
-    while (item < symbol_end)
-    {
-        const ForeignObject* holder = &foreign->objects[object];
-        const uint64_t object_end = (uint64_t)holder->global_begin + holder->global_count - round->first_symbol;
-        const uint64_t stretch = object_end < symbol_end ? object_end : symbol_end;
-        while (item + BUSTER_IMPORT_BATCH <= stretch)
-        {
-            __m512i pairs[4];
-            uint32_t partitions[BUSTER_IMPORT_BATCH];
-            foreign_records_vector(foreign, round, (uint32_t)item, BUSTER_IMPORT_BATCH, object, pairs, partitions);
-            foreign_stage_pair(round->records, next, stage, fill, pairs[0], partitions[0], partitions[1]);
-            foreign_stage_pair(round->records, next, stage, fill, pairs[1], partitions[2], partitions[3]);
-            foreign_stage_pair(round->records, next, stage, fill, pairs[2], partitions[4], partitions[5]);
-            foreign_stage_pair(round->records, next, stage, fill, pairs[3], partitions[6], partitions[7]);
-            item += BUSTER_IMPORT_BATCH;
-        }
-        // An object's last few symbols (less than a batch): placed one at a time, as the direct exchange
-        // places them — building eight records in vectors and copying them through memory costs more
-        // than placing a handful on the 9700X (#5000's gate).
-        for (; item < stretch; item += 1)
-        {
-            const ForeignRecord record = foreign_symbol_record(foreign, round, (uint32_t)item, object);
-            const uint32_t partition = foreign_partition(foreign, record.hash);
-            foreign_stage_record(round->records, next, stage, fill, record, partition);
-        }
-        object += 1;
-    }
-    for (item = item > symbols ? item : symbols; item < end; item += 1)
-    {
-        const ForeignRecord record = foreign_group_record(round, (uint32_t)(item - symbols));
-        const uint32_t partition = foreign_partition(foreign, record.hash);
-        foreign_stage_record(round->records, next, stage, fill, record, partition);
-    }
-    for (uint32_t p = 0; p < foreign->partition_count; p += 1)
-    {
-        for (uint32_t k = 0; k < fill[p]; k += 1)
-        {
-            foreign_place_record(round->records, next, stage[(uint64_t)p * 4 + k], p);
-        }
-    }
-}
-
 // The round's items [begin, end), its symbols then its groups, stored directly into the exchange.
 static void foreign_exchange_items_direct(const Foreign* foreign, ForeignRound* round, uint64_t begin, uint64_t end, uint64_t* next)
 {
@@ -4523,18 +4440,10 @@ static void foreign_exchange(Foreign* foreign, uint32_t index, ForeignLane* lane
         {
             round->partition_begin[partitions] = offset;
         }
-        const bool use_stage = foreign->path == FOREIGN_PATH_VECTOR && partitions <= 128 && mine.end - mine.begin >= 512;
-        ForeignRecord* stage = use_stage ? (ForeignRecord*)arena_push(scratch.arena, (uint64_t)partitions * 4 * sizeof(ForeignRecord), 64) : 0;
-        uint8_t* fill = stage != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint8_t, partitions) : 0;
-        if (stage != 0 && fill != 0)
-        {
-            memset(fill, 0, partitions);
-            foreign_exchange_items_staged(foreign, round, mine.begin, mine.end, next, stage, fill);
-        }
-        else
-        {
-            foreign_exchange_items_direct(foreign, round, mine.begin, mine.end, next);
-        }
+        // Records go straight to their partitions: staging them in L1 slots first (a store, a load
+        // back and a second store per record) lost to the direct exchange on the 9700X at every
+        // large shape, at one lane and at four (#5000's gate).
+        foreign_exchange_items_direct(foreign, round, mine.begin, mine.end, next);
     }
     scratch_end(scratch);
     start = foreign_time(lane, FOREIGN_PHASE_EXCHANGE, start);
