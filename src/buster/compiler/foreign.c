@@ -4382,19 +4382,14 @@ static void foreign_exchange_items_staged(const Foreign* foreign, ForeignRound* 
             foreign_stage_pair(round->records, next, stage, fill, pairs[3], partitions[6], partitions[7]);
             item += BUSTER_IMPORT_BATCH;
         }
-        if (item < stretch)
+        // An object's last few symbols (less than a batch): placed one at a time, as the direct exchange
+        // places them — building eight records in vectors and copying them through memory costs more
+        // than placing a handful on the 9700X (#5000's gate).
+        for (; item < stretch; item += 1)
         {
-            const uint32_t n = (uint32_t)(stretch - item);
-            __m512i pairs[4];
-            uint32_t partitions[BUSTER_IMPORT_BATCH];
-            ForeignRecord batch[BUSTER_IMPORT_BATCH];
-            foreign_records_vector(foreign, round, (uint32_t)item, n, object, pairs, partitions);
-            memcpy(batch, pairs, sizeof(batch));
-            for (uint32_t k = 0; k < n; k += 1)
-            {
-                foreign_stage_record(round->records, next, stage, fill, batch[k], partitions[k]);
-            }
-            item += n;
+            const ForeignRecord record = foreign_symbol_record(foreign, round, (uint32_t)item, object);
+            const uint32_t partition = foreign_partition(foreign, record.hash);
+            foreign_stage_record(round->records, next, stage, fill, record, partition);
         }
         object += 1;
     }
