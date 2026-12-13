@@ -1504,7 +1504,11 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
     wf_prepare_unit_cold(eng);
     uint32_t fill = 0u;
     uint32_t pending_exp = 0u;
-    const uint32_t base_target = eng->tile_target != 0u ? eng->tile_target : 24576u;
+    // The default tile holds 49,152 expanded tokens. Each tile runs lexing, interning and preprocessing before the
+    // lowering stages, and every switch costs the body stage its warm front-end state. Against 24,576, it compiles
+    // sqlite3.c 1.2% faster cold (mean of three code placements), shell.c 0.8% and RAD's raddbg_main.c 0.5%. Lua's
+    // one-process batch loses 0.3 to 0.6% (#4961, measured on the 9700X).
+    const uint32_t base_target = eng->tile_target != 0u ? eng->tile_target : 49152u;
     uint32_t cur_target = base_target;
     const uint32_t defer_cap = BUSTER_WF_TILE_MAX - 4096u;
 

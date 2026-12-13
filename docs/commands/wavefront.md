@@ -34,7 +34,12 @@ not change.
   ./build/buster-wf --test
   ```
 - **Tile-size invariance (`--tile-target <N>`):**
-  Both `buster-wf` and `buster-wf-cc` accept `--tile-target <N>` (default `24576`). Every tile target (`4096`, `24576`, `49152`) must emit bit-identical `.o` objects.
+  Both `buster-wf` and `buster-wf-cc` accept `--tile-target <N>` (default `49152`). Every tile target (`4096`, `24576`, `49152`) must emit bit-identical `.o` objects.
+  The default is a measured trade-off between the stage switches each tile causes and the tile's working set. Against
+  `24576`, with the same binary and the flag set at run time:
+  - cold `sqlite3.c` is 1.2% faster (mean over three code placements), `shell.c` 0.8% and RAD's `raddbg_main.c` 0.5%;
+  - Lua's one-process batch is 0.3 to 0.6% slower;
+  - musl's and c-testsuite's batches are unchanged, since their units fit in one tile either way.
 - **Value fixtures (`tests/wavefront/values/`, run by the `self` gate):** each unit is built by `buster-wf-cc`
   and by clang, linked with the same clang-built harness, and must print clang's values.
   - `literals.c`: floating literals the lexer splits into pieces, in plain use, both conditional arms, a macro
