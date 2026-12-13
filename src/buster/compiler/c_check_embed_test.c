@@ -36,17 +36,7 @@ static void check_embed_test_driver(CheckTest* test, const char* directory, cons
         check_test_expect(test, compiled && object_test_run(run, out, err) == 0,
                           "production C23 driver compiles and runs static and automatic embed bytes with independent assertions");
     }
-    char* deferred[] = { "/proc/self/exe", "test-checker-corpus", "--deferred", "3", "--symbols", "--symbols-minimum", "1", "-std=c23", source_path, NULL };
-    const bool deferred_checked = written && object_test_run(deferred, out, err) == 0;
     Arena scratch = arena_reserve(UINT64_C(1) << 16);
-    const String8 deferred_output = deferred_checked ? object_test_read_file(&scratch, out) : (String8){ 0 };
-    const char summary[] = "units=1 source_order=0 bodies=3 differences=0";
-    bool merged = false;
-    for (uint64_t i = 0; deferred_output.pointer != NULL && i + sizeof(summary) - 1 <= deferred_output.length; i += 1)
-    {
-        merged |= memcmp(deferred_output.pointer + i, summary, sizeof(summary) - 1) == 0;
-    }
-    check_test_expect(test, deferred_checked && merged, "three deferred body lanes merge resource initializer modes and borrowed PP spans with source-order and Clang agreement");
     snprintf(source, sizeof(source), "unsigned char excess[3]={\n#embed \"%s\" limit(7) suffix(,99,98)\n};\n", resource);
     const bool excess_written = parse_test_write(source_path, source, strlen(source));
     char* syntax[] = { "/proc/self/exe", "-std=c23", "-fsyntax-only", source_path, NULL };

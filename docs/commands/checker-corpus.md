@@ -8,8 +8,7 @@ requirements. [Command index](README.md).
 
 `./build/compiler test-checker-corpus [--clang PATH] [--clang-server PATH [--differential]] [--report NEW.tsv]
 [--files-from LIST --root DIR] [--semantic-mutations N [--minimize N]]
-[--symbols] [--symbols-minimum N] [--seed N] [--deferred N [--deferred-bindings
-batch|direct]] [--id-order N] [--keep] [preprocessor options]
+[--symbols] [--symbols-minimum N] [--seed N] [--id-order N] [--keep] [preprocessor options]
 file-or-directory...`
 
 `--clang-server PATH` sends eligible diagnostic queries to the configured Clang server. With
@@ -40,8 +39,8 @@ reason: `-c` leaves it out as clang does, with what only it reaches
 compared: the 9700X job's test step compares eight of the frozen musl `src`
 directories so, with the count they compare. `--id-order N` checks each file
 with its identifiers' ids in another order (#153, as the driver's `--id-order`
-gives them), which the 9700X job does for c-testsuite's programs with
-`--deferred 8`. `--semantic-mutations N` then checks N
+gives them), which the 9700X job does for c-testsuite's programs.
+`--semantic-mutations N` then checks N
 mutants of the units it found no difference in (#133's last "Done when" item,
 `c_check_mutation.c`):
 
