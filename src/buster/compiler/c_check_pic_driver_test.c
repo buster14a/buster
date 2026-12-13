@@ -590,6 +590,51 @@ static void check_test_driver_pic_library(CheckTest* test, const char* executabl
         free(expected[p]);
         unlink(programs[p]);
     }
+    // A trivial library linked -shared without -fPIC (#4945): no data access needs a dynamic relocation, only
+    // .eh_frame's FDE initial location, which names the function locally as a -c object's section-symbol
+    // relocation does. It links and dlopens, as with clang and GNU ld.
+    {
+        char minimal_source[256];
+        char minimal_main[256];
+        char minimal_library[256];
+        char minimal_program[256];
+        snprintf(minimal_source, sizeof(minimal_source), "%s/pic-minimal.c", directory);
+        snprintf(minimal_main, sizeof(minimal_main), "%s/pic-minimal-main.c", directory);
+        snprintf(minimal_library, sizeof(minimal_library), "%s/libpicminimal.so", directory);
+        snprintf(minimal_program, sizeof(minimal_program), "%s/pic-minimal-program", directory);
+        static const char minimal_text[] = "int exported(void) { return 1; }\n";
+        static const char minimal_main_text[] =
+            "#include <dlfcn.h>\n"
+            "#include <stddef.h>\n"
+            "int main(int argc, char** argv)\n"
+            "{\n"
+            "    void* handle = dlopen(argv[1], RTLD_NOW);\n"
+            "    if (handle == NULL) return 2;\n"
+            "    int (*run)(void) = (int (*)(void))dlsym(handle, \"exported\");\n"
+            "    return run != NULL && run() == 1 ? 0 : 3;\n"
+            "}\n";
+        const bool written_minimal = parse_test_write(minimal_source, minimal_text, sizeof(minimal_text) - 1) &&
+                                     parse_test_write(minimal_main, minimal_main_text, sizeof(minimal_main_text) - 1);
+        char* minimal_build[] = { "clang", "-o", minimal_program, minimal_main, "-ldl", NULL };
+        bool minimal = written_minimal;
+        text = NULL;
+        minimal = minimal && check_test_driver_spawn(minimal_build, &text) == 0;
+        free(text);
+        char* minimal_link[] = { (char*)executable, "-shared", "-o", minimal_library, minimal_source, NULL };
+        text = NULL;
+        minimal = minimal && check_test_driver_spawn(minimal_link, &text) == 0;
+        free(text);
+        check_test_expect(test, minimal, "PIC library: a trivial library linked -shared without -fPIC");
+        char* minimal_run[] = { minimal_program, minimal_library, NULL };
+        text = NULL;
+        const int minimal_status = minimal ? check_test_driver_spawn(minimal_run, &text) : -1;
+        free(text);
+        check_test_expect(test, minimal && minimal_status == 0, "PIC library: the library linked -shared without -fPIC dlopens and runs");
+        unlink(minimal_source);
+        unlink(minimal_main);
+        unlink(minimal_library);
+        unlink(minimal_program);
+    }
     const char* const files[] = { library_source, data_source, main_source, preempt_source, dl_source, library, object, data_object, direct };
     for (uint32_t f = 0; f < BUSTER_ARRAY_LENGTH(files); f += 1)
     {
