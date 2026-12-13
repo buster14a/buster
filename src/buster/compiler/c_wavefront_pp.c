@@ -3772,7 +3772,6 @@ static WfPpTok wf_pp_eval_dynamic_cold(WfEngine* eng, const WfMacro* m, const Wf
     memset(&out, 0, sizeof(out));
     out.flags = inv->flags & BUSTER_WF_PP_SPACE;
     out.src_off = inv->src_off;
-    eng->pp_dyn_used |= (uint8_t)(1u << (m->dyn_kind & 7u));
     if (m->dyn_kind == 1u)
     {
         // __LINE__
@@ -3785,6 +3784,7 @@ static WfPpTok wf_pp_eval_dynamic_cold(WfEngine* eng, const WfMacro* m, const Wf
     {
         // __FILE__ / __BASE_FILE__ (cached per WfIncFrame — O(1), zero arena bloat!)
         uint8_t flen = 0u;
+        eng->pp_dyn_unit_bound |= m->dyn_kind == 6u;
         const uint32_t soff = wf_pp_get_quoted_file(eng, m->dyn_kind == 6u ? 0u : eng->inc_depth, &flen);
         out.kind = WF_TOK_STR;
         out.data = soff;
@@ -3799,6 +3799,7 @@ static WfPpTok wf_pp_eval_dynamic_cold(WfEngine* eng, const WfMacro* m, const Wf
     }
     else if (m->dyn_kind == 4u)
     {
+        eng->pp_dyn_unit_bound = true;
         static const char* const mon[12] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
         const time_t now = time(NULL);
         struct tm tmv;
@@ -3812,6 +3813,7 @@ static WfPpTok wf_pp_eval_dynamic_cold(WfEngine* eng, const WfMacro* m, const Wf
     }
     else
     {
+        eng->pp_dyn_unit_bound = true;
         const time_t now = time(NULL);
         struct tm tmv;
         localtime_r(&now, &tmv);
@@ -8071,7 +8073,6 @@ static inline uint32_t wf_pp_emit_plain_obj(
     }
     if (sub->mac_kind == WF_MAC_DYNAMIC)
     {
-        eng->pp_dyn_used |= (uint8_t)(1u << (sub->dyn_kind & 7u));
         if (sub->dyn_kind == 1u)
         {
             out_k[out_n] = WF_TOK_INT;
@@ -8081,6 +8082,7 @@ static inline uint32_t wf_pp_emit_plain_obj(
         else if (sub->dyn_kind == 2u || sub->dyn_kind == 6u)
         {
             uint8_t flen = 0u;
+            eng->pp_dyn_unit_bound |= sub->dyn_kind == 6u;
             const uint32_t soff = wf_pp_get_quoted_file(eng, sub->dyn_kind == 6u ? 0u : eng->inc_depth, &flen);
             out_k[out_n] = WF_TOK_STR;
             out_l[out_n] = flen;

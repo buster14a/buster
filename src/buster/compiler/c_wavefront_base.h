@@ -1649,11 +1649,11 @@ struct WfEngine
     uint64_t cond_ran_du_hash[BUSTER_WF_CH_MAX][BUSTER_WF_CH_DU_MAX];
 
     // #4961 M2.6c: batch preamble pool. A restored unit's lexing starts pre_skip bytes in; eof_unconsumed counts
-    // tokens a unit's end dropped; pp_dyn_used has bit k set when dynamic macro kind k was expanded.
+    // tokens a unit's end dropped; pp_dyn_unit_bound is set when __DATE__, __TIME__ or __BASE_FILE__ was expanded.
     struct WfPrePool* pre_pool;
     uint32_t pre_skip;
     uint32_t eof_unconsumed;
-    uint8_t pp_dyn_used;
+    bool pp_dyn_unit_bound;
     bool pre_pool_off;
     bool pre_trace;
 };

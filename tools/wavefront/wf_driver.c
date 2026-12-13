@@ -1946,6 +1946,25 @@ static int wf_bench_restore_cmd(int argc, char** argv)
         const double ns_r = (double)(t1 - t0) / (double)rounds;
         printf("kernel (%u rounds, entry with %u hits, %u record bytes): reset+restore %.3f us, reset alone %.3f us\n", rounds, best->hits,
                best->snap_len, ns_rr / 1e3, ns_r / 1e3);
+        // The entry's bytes by record kind and table (fields summed under one line).
+        uint32_t by_tab[64] = { 0 };
+        uint32_t by_kind[8] = { 0 };
+        const uint8_t* p = pool->store + best->snap_off;
+        const uint8_t* const end = p + best->snap_len;
+        while (p < end)
+        {
+            const WfPreRec* const r = (const WfPreRec*)p;
+            if (r->kind == WF_PRE_K_TABLE || r->kind == WF_PRE_K_SPARSE) by_tab[r->tab & 63u] += r->len;
+            by_kind[r->kind & 7u] += r->len;
+            p = (const uint8_t*)(r + 1) + ((r->len + 15u) & ~15u);
+        }
+        printf("record bytes: tables %u, fields %u, sparse %u, member sets %u, source %u; tables over 2 KB:", by_kind[WF_PRE_K_TABLE],
+               by_kind[WF_PRE_K_FIELD], by_kind[WF_PRE_K_SPARSE], by_kind[WF_PRE_K_SET], by_kind[WF_PRE_K_SRC]);
+        for (uint32_t t = 0u; t < 64u; t += 1u)
+        {
+            if (by_tab[t] > 2048u) printf(" %u:%u", t, by_tab[t]);
+        }
+        printf("\n");
     }
 
     // Batches end to end, in process: pool off against pool on (warm pool), interleaved, best of reps.

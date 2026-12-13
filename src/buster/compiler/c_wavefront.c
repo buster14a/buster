@@ -1297,7 +1297,7 @@ static void wf_prepare_unit_cold(WfEngine* eng)
     eng->lex_pos = (uint64_t)eng->cur_src_start + eng->pre_skip;
     eng->pre_skip = 0u;
     eng->eof_unconsumed = 0u;
-    eng->pp_dyn_used = 0u;
+    eng->pp_dyn_unit_bound = false;
     eng->carry_brace = 0u;
     eng->carry_paren = 0u;
     eng->pp_if_depth = 0u;
@@ -2062,39 +2062,15 @@ static bool wf_pre_put(WfPrePool* pool, uint8_t kind, uint8_t tab, uint32_t arg,
     return ok;
 }
 
-// Which of the up to 64 / elem elements from index i differ: one masked 64-byte load of each side and one compare.
+// One sparse record from n (index, value) pairs.
 BUSTER_WF_COLD
-static uint64_t wf_pre_diff_mask(const uint8_t* cur, const uint8_t* old, uint32_t i, uint32_t n, uint32_t elem)
+static bool wf_pre_put_pairs(WfPrePool* pool, uint8_t tab, uint32_t elem, const uint32_t* ids, const uint8_t* vals, uint32_t n)
 {
-    const uint32_t per = 64u / elem;
-    const uint32_t bytes = (n - i < per ? n - i : per) * elem;
-    const __mmask64 lm = bytes >= 64u ? ~(__mmask64)0 : (((__mmask64)1 << bytes) - 1u);
-    const __m512i a = _mm512_maskz_loadu_epi8(lm, cur + (size_t)i * elem);
-    const __m512i b = _mm512_maskz_loadu_epi8(lm, old + (size_t)i * elem);
-    uint64_t m = 0u;
-    if (elem == 1u) m = (uint64_t)_mm512_cmpneq_epi8_mask(a, b);
-    else if (elem == 2u) m = (uint64_t)_mm512_cmpneq_epi16_mask(a, b);
-    else if (elem == 4u) m = (uint64_t)_mm512_cmpneq_epi32_mask(a, b);
-    else m = (uint64_t)_mm512_cmpneq_epi64_mask(a, b);
-    return m;
-}
-
-// Elements of `cur` (n of `elem` bytes) that differ from `old`, as one sparse record: n indices, then the values at
-// the next 8-byte boundary. AVX-512 masks pick the differing elements; their indices are expanded from the masks.
-BUSTER_WF_COLD
-static bool wf_pre_put_sparse(WfPrePool* pool, uint8_t tab, uint32_t elem, const uint8_t* cur, const uint8_t* old, uint32_t n)
-{
-    const uint32_t per = 64u / elem;
-    uint32_t diff = 0u;
-    for (uint32_t i = 0u; i < n; i += per)
-    {
-        diff += (uint32_t)__builtin_popcountll(wf_pre_diff_mask(cur, old, i, n, elem));
-    }
     bool ok = true;
-    if (diff != 0u)
+    if (n != 0u)
     {
-        const uint32_t ids_bytes = ((diff * 4u) + 7u) & ~7u;
-        const uint32_t len = ids_bytes + diff * elem;
+        const uint32_t ids_bytes = ((n * 4u) + 7u) & ~7u;
+        const uint32_t len = ids_bytes + n * elem;
         const uint64_t need = (uint64_t)sizeof(WfPreRec) + (((uint64_t)len + 15u) & ~UINT64_C(15));
         ok = pool->store_used + need <= BUSTER_WF_PRE_STORE_BYTES;
         if (ok)
@@ -2105,28 +2081,54 @@ static bool wf_pre_put_sparse(WfPrePool* pool, uint8_t tab, uint32_t elem, const
                 .tab = tab,
                 .elem = (uint16_t)elem,
                 .len = len,
-                .arg = diff,
+                .arg = n,
                 .pad = 0u,
             };
-            uint32_t* const ids = (uint32_t*)(r + 1);
-            uint8_t* const vals = (uint8_t*)(r + 1) + ids_bytes;
-            uint32_t w = 0u;
-            for (uint32_t i = 0u; i < n; i += per)
-            {
-                uint64_t m = wf_pre_diff_mask(cur, old, i, n, elem);
-                while (m != 0u)
-                {
-                    const uint32_t k = (uint32_t)__builtin_ctzll(m);
-                    m &= m - 1u;
-                    ids[w] = i + k;
-                    memcpy(vals + (size_t)w * elem, cur + (size_t)(i + k) * elem, elem);
-                    w += 1u;
-                }
-            }
+            memcpy(r + 1, ids, (size_t)n * 4u);
+            memcpy((uint8_t*)(r + 1) + ids_bytes, vals, (size_t)n * elem);
             pool->store_used += need;
         }
     }
     return ok;
+}
+
+// Elements of `cur` (n of `elem` bytes) that differ from the state reset leaves, as one sparse record: n indices, then
+// the values at the next 8-byte boundary. The reset state is `ref` below ref_n and zero above. One pass of masked
+// 64-byte loads and AVX-512 compares; the few differing indices come out of the masks.
+static inline __attribute__((always_inline)) bool wf_pre_put_sparse(WfPrePool* pool, uint8_t tab, uint32_t elem, const uint8_t* cur,
+                                                                     const uint8_t* ref, uint32_t ref_n, uint32_t n)
+{
+    uint32_t* const ids = (uint32_t*)pool->scratch;
+    uint8_t* const vals = pool->scratch + (size_t)BUSTER_WF_MAX_IDENTS * 4u;
+    const uint32_t per = 64u / elem;
+    uint32_t w = 0u;
+    for (uint32_t i = 0u; i < n; i += per)
+    {
+        const uint32_t bytes = (n - i < per ? n - i : per) * elem;
+        const __mmask64 lm = bytes >= 64u ? ~(__mmask64)0 : (((__mmask64)1 << bytes) - 1u);
+        const __m512i a = _mm512_maskz_loadu_epi8(lm, cur + (size_t)i * elem);
+        __m512i b = _mm512_setzero_si512();
+        if (i < ref_n)
+        {
+            const uint32_t rbytes = (ref_n - i < per ? ref_n - i : per) * elem;
+            const __mmask64 rm = (rbytes >= 64u ? ~(__mmask64)0 : (((__mmask64)1 << rbytes) - 1u)) & lm;
+            b = _mm512_maskz_loadu_epi8(rm, ref + (size_t)i * elem);
+        }
+        uint64_t m = 0u;
+        if (elem == 1u) m = (uint64_t)_mm512_cmpneq_epi8_mask(a, b);
+        else if (elem == 2u) m = (uint64_t)_mm512_cmpneq_epi16_mask(a, b);
+        else if (elem == 4u) m = (uint64_t)_mm512_cmpneq_epi32_mask(a, b);
+        else m = (uint64_t)_mm512_cmpneq_epi64_mask(a, b);
+        while (m != 0u)
+        {
+            const uint32_t k = (uint32_t)__builtin_ctzll(m);
+            m &= m - 1u;
+            ids[w] = i + k;
+            memcpy(vals + (size_t)w * elem, cur + (size_t)(i + k) * elem, elem);
+            w += 1u;
+        }
+    }
+    return wf_pre_put_pairs(pool, tab, elem, ids, vals, w);
 }
 
 #define WF_PRE_FIELD(pool, eng, f) wf_pre_put((pool), WF_PRE_K_FIELD, 0u, (uint32_t)offsetof(WfEngine, f), &(eng)->f, (uint32_t)sizeof((eng)->f))
@@ -2163,7 +2165,7 @@ static const char* wf_pre_capture_cold(WfEngine* eng, WfPrePool* pool, WfPreEntr
     {
         why = "the preamble defined a macro that uses __LINE__";
     }
-    else if ((eng->pp_dyn_used & ((1u << 4) | (1u << 5) | (1u << 6))) != 0u)
+    else if (eng->pp_dyn_unit_bound)
     {
         why = "the preamble expanded __DATE__, __TIME__ or __BASE_FILE__";
     }
@@ -2172,24 +2174,15 @@ static const char* wf_pre_capture_cold(WfEngine* eng, WfPrePool* pool, WfPreEntr
         why = "the engine was not in a reusable batch state";
     }
 
+    const WfPredefSnap* const ps = eng->predef_snap;
+    if (why == NULL && (ps == NULL || !ps->valid))
+    {
+        why = "the engine had no predefine snapshot";
+    }
     const uint64_t start = pool->store_used;
     bool ok = why == NULL;
     const uint32_t nid = eng->ident_count + 1u;
     const uint32_t nwords = (nid + 63u) >> 6;
-    uint8_t* const sc = pool->scratch;
-    const size_t mi = (size_t)BUSTER_WF_MAX_IDENTS;
-    uint8_t* const s_binds = sc;
-    uint8_t* const s_ty = s_binds + mi * 8u;
-    uint8_t* const s_tag = s_ty + mi;
-    uint8_t* const s_sym = s_tag + mi * 4u;
-    uint8_t* const s_asm = s_sym + mi * 4u;
-    uint8_t* const s_mof = s_asm + mi * 4u;
-    uint8_t* const s_mver = s_mof + mi * 2u;
-    uint8_t* const s_fpi = s_mver + mi * 4u;
-    uint8_t* const s_imb = s_fpi + mi * 2u;
-    uint8_t* const s_idb = s_imb + (mi / 64u) * 8u;
-    uint8_t* const s_pdb = s_idb + (mi / 64u) * 8u;
-    const bool asm_renames = eng->has_asm_renames;
     if (ok)
     {
         const uint32_t nm = eng->macro_count + 1u;
@@ -2305,17 +2298,42 @@ static const char* wf_pre_capture_cold(WfEngine* eng, WfPrePool* pool, WfPreEntr
         }
         ent->src_hwm = eng->src_arena_used > BUSTER_WF_PRE_SRC_BASE ? eng->src_arena_used : 0u;
         ent->epoch = eng->batch_ident_epoch;
-        memcpy(s_binds, eng->binds, (size_t)nid * 8u);
-        memcpy(s_ty, eng->ident_ty_extra, (size_t)nid);
-        memcpy(s_tag, eng->tag_struct_id, (size_t)nid * 4u);
-        memcpy(s_sym, eng->ident_sym_idx, (size_t)nid * 4u);
-        if (asm_renames) memcpy(s_asm, eng->ident_asm_off, (size_t)nid * 4u);
-        memcpy(s_mof, eng->macro_of_ident, (size_t)nid * 2u);
-        memcpy(s_mver, eng->ident_mac_ver, (size_t)nid * 4u);
-        memcpy(s_fpi, eng->fn_proto_idx, (size_t)nid * 2u);
-        memcpy(s_imb, eng->is_macro_bits, (size_t)nwords * 8u);
-        memcpy(s_idb, eng->is_defined_bits, (size_t)nwords * 8u);
-        memcpy(s_pdb, eng->pp_plan_dep_bits, (size_t)nwords * 8u);
+        // What the preamble changed against the state reset leaves every unit in: the predefine snapshot's entries
+        // below its identifier count and zero above (reset clears what units set through its dirty lists, its
+        // lazy prototypes and its macro list). Macro versions reset leaves as they were except for the previous
+        // unit's macros, so the preamble's macros keep theirs.
+        const uint32_t pn = ps->ident_count + 1u < nid ? ps->ident_count + 1u : nid;
+        const uint32_t pw = (pn + 63u) >> 6;
+        ok = ok && wf_pre_put_sparse(pool, WF_PT_BINDS, 8u, (const uint8_t*)eng->binds, (const uint8_t*)ps->binds, pn, nid);
+        ok = ok && wf_pre_put_sparse(pool, WF_PT_TY_EXTRA, 1u, eng->ident_ty_extra, NULL, 0u, nid);
+        ok = ok && wf_pre_put_sparse(pool, WF_PT_TAG_STRUCT, 4u, (const uint8_t*)eng->tag_struct_id, NULL, 0u, nid);
+        ok = ok && wf_pre_put_sparse(pool, WF_PT_SYM_IDX, 4u, (const uint8_t*)eng->ident_sym_idx, NULL, 0u, nid);
+        if (eng->has_asm_renames)
+        {
+            ok = ok && wf_pre_put_sparse(pool, WF_PT_ASM_OFF, 4u, (const uint8_t*)eng->ident_asm_off, NULL, 0u, nid);
+        }
+        ok = ok && wf_pre_put_sparse(pool, WF_PT_MAC_OF_IDENT, 2u, (const uint8_t*)eng->macro_of_ident, (const uint8_t*)ps->macro_of_ident, pn, nid);
+        ok = ok && wf_pre_put_sparse(pool, WF_PT_FN_PROTO, 2u, (const uint8_t*)eng->fn_proto_idx, NULL, 0u, nid);
+        ok = ok && wf_pre_put_sparse(pool, WF_PT_IS_MACRO_BITS, 8u, (const uint8_t*)eng->is_macro_bits, (const uint8_t*)ps->is_macro_bits, pw, nwords);
+        ok = ok && wf_pre_put_sparse(pool, WF_PT_IS_DEFINED_BITS, 8u, (const uint8_t*)eng->is_defined_bits, (const uint8_t*)ps->is_defined_bits, pw, nwords);
+        ok = ok && wf_pre_put_sparse(pool, WF_PT_PLAN_DEP_BITS, 8u, (const uint8_t*)eng->pp_plan_dep_bits, NULL, 0u, nwords);
+        if (ok)
+        {
+            uint32_t* const ids = (uint32_t*)pool->scratch;
+            uint8_t* const vals = pool->scratch + (size_t)BUSTER_WF_MAX_IDENTS * 4u;
+            uint32_t w = 0u;
+            for (uint32_t m = 1u; m <= eng->macro_count && w < BUSTER_WF_MAX_IDENTS; m += 1u)
+            {
+                const uint32_t mid_id = eng->macros[m].ident_id;
+                if (mid_id != 0u && mid_id < nid)
+                {
+                    ids[w] = mid_id;
+                    memcpy(vals + (size_t)w * 4u, &eng->ident_mac_ver[mid_id], 4u);
+                    w += 1u;
+                }
+            }
+            ok = wf_pre_put_pairs(pool, WF_PT_MAC_VER, 4u, ids, vals, w);
+        }
     }
     if (!ok && why == NULL) why = "the pool's store is full";
     wf_engine_reset_warm(eng);
@@ -2323,22 +2341,6 @@ static const char* wf_pre_capture_cold(WfEngine* eng, WfPrePool* pool, WfPreEntr
     {
         ok = false;
         why = "the identifier table was renumbered";
-    }
-    if (ok)
-    {
-        // What the preamble changed against the state every unit starts from.
-        ok = ok && wf_pre_put_sparse(pool, WF_PT_BINDS, 8u, s_binds, (const uint8_t*)eng->binds, nid);
-        ok = ok && wf_pre_put_sparse(pool, WF_PT_TY_EXTRA, 1u, s_ty, eng->ident_ty_extra, nid);
-        ok = ok && wf_pre_put_sparse(pool, WF_PT_TAG_STRUCT, 4u, s_tag, (const uint8_t*)eng->tag_struct_id, nid);
-        ok = ok && wf_pre_put_sparse(pool, WF_PT_SYM_IDX, 4u, s_sym, (const uint8_t*)eng->ident_sym_idx, nid);
-        if (asm_renames) ok = ok && wf_pre_put_sparse(pool, WF_PT_ASM_OFF, 4u, s_asm, (const uint8_t*)eng->ident_asm_off, nid);
-        ok = ok && wf_pre_put_sparse(pool, WF_PT_MAC_OF_IDENT, 2u, s_mof, (const uint8_t*)eng->macro_of_ident, nid);
-        ok = ok && wf_pre_put_sparse(pool, WF_PT_MAC_VER, 4u, s_mver, (const uint8_t*)eng->ident_mac_ver, nid);
-        ok = ok && wf_pre_put_sparse(pool, WF_PT_FN_PROTO, 2u, s_fpi, (const uint8_t*)eng->fn_proto_idx, nid);
-        ok = ok && wf_pre_put_sparse(pool, WF_PT_IS_MACRO_BITS, 8u, s_imb, (const uint8_t*)eng->is_macro_bits, nwords);
-        ok = ok && wf_pre_put_sparse(pool, WF_PT_IS_DEFINED_BITS, 8u, s_idb, (const uint8_t*)eng->is_defined_bits, nwords);
-        ok = ok && wf_pre_put_sparse(pool, WF_PT_PLAN_DEP_BITS, 8u, s_pdb, (const uint8_t*)eng->pp_plan_dep_bits, nwords);
-        if (!ok) why = "the pool's store is full";
     }
     if (ok)
     {
