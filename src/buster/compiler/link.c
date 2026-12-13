@@ -2082,7 +2082,7 @@ static inline __attribute__((always_inline)) LinkError link_check_fixup_batches(
 }
 
 // link_check's record rules for the fixups [begin, end) of `atom` (link_check_fixup_batches's), without their targets'.
-static bool link_fixup_fields_valid(const Link* link, AtomId atom, FixupId begin, uint64_t end)
+static __attribute__((unused)) bool link_fixup_fields_valid(const Link* link, AtomId atom, FixupId begin, uint64_t end)
 {
     return link_check_fixup_batches(link, atom, begin, end, NULL, false) == LINK_ERROR_NONE;
 }
@@ -2118,7 +2118,7 @@ static bool link_check_own_fixups(uint64_t* owned, FixupId begin, uint64_t end, 
 
 // Whether the atom's fixups are one contiguous range of the table, which it has bytes for, that passes the record
 // rules (link_fixup_fields_valid) and that no other atom owns (link_check_own_fixups, which marks it).
-static bool link_check_fixups(const Link* link, AtomId atom, uint64_t* owned, bool shared)
+static __attribute__((unused)) bool link_check_fixups(const Link* link, AtomId atom, uint64_t* owned, bool shared)
 {
     const FixupId begin = link->atoms.fixup_begin[atom];
     const uint32_t count = link->atoms.fixup_count[atom];
