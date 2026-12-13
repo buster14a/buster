@@ -554,18 +554,19 @@ static bool wfg_geo_build(const WfgCache* c, WfgGeo* geo, const uint32_t* item_a
     return true;
 }
 
-// The position whose range holds `addr`: the last one that starts at or before it.
+// The position whose range holds `addr`: the last one that starts at or before it (the first when none does). No
+// branch depends on the data: the lookups of one relocation or symbol after another overlap.
 static inline uint32_t wfg_owner(const uint32_t* starts, uint32_t n, uint32_t addr)
 {
-    uint32_t lo = 0u;
-    uint32_t hi = n;
-    while (lo < hi)
+    const uint32_t* base = starts;
+    uint32_t len = n;
+    while (len > 1u)
     {
-        const uint32_t mid = (lo + hi) >> 1;
-        if (starts[mid] <= addr) lo = mid + 1u;
-        else hi = mid;
+        const uint32_t half = len >> 1;
+        base += base[half] <= addr ? half : 0u;
+        len -= half;
     }
-    return lo != 0u ? lo - 1u : 0u;
+    return (uint32_t)(base - starts);
 }
 
 static inline int64_t wfg_reloc_bias(uint32_t type)
@@ -584,15 +585,96 @@ struct WfgSymEntry
     uint32_t target;   // for a new symbol: the target and the index in its fragment
     uint32_t frag_sym;
     uint32_t st_name;
+    uint32_t str_len;
     uint32_t elf;
     uint8_t bind;
 };
 
+// The new object is written as it is made. Bytes the old object already holds go from its mapping to the file with
+// no copy in between; everything else passes through one small window.
+enum
+{
+    WFG_STREAM_WINDOW = 1 << 16,
+    WFG_STREAM_DIRECT = 1 << 14,
+};
+
+typedef struct WfgStream WfgStream;
+struct WfgStream
+{
+    int fd;
+    bool ok;
+    bool hashed;
+    uint32_t used;
+    uint64_t at; // bytes handed over so far: the file offset of the next one
+    WfgHashStream hash;
+    uint8_t win[WFG_STREAM_WINDOW];
+};
+
+BUSTER_WF_COLD
+static void wfg_stream_write(WfgStream* s, const uint8_t* p, uint64_t n)
+{
+    if (s->hashed) wfg_hash_stream_update(&s->hash, p, n);
+    uint64_t done = 0u;
+    while (s->ok && done < n)
+    {
+        const ssize_t w = write(s->fd, p + done, (size_t)(n - done));
+        if (w > 0) done += (uint64_t)w;
+        else if (w == 0 || errno != EINTR) s->ok = false;
+    }
+}
+
+static inline void wfg_stream_flush(WfgStream* s)
+{
+    if (s->used != 0u)
+    {
+        wfg_stream_write(s, s->win, s->used);
+        s->used = 0u;
+    }
+}
+
+static inline void wfg_stream_put(WfgStream* s, const void* p, uint64_t n)
+{
+    s->at += n;
+    if (n >= WFG_STREAM_DIRECT)
+    {
+        wfg_stream_flush(s);
+        wfg_stream_write(s, (const uint8_t*)p, n);
+    }
+    else if (n != 0u)
+    {
+        if (s->used + n > WFG_STREAM_WINDOW) wfg_stream_flush(s);
+        memcpy(s->win + s->used, p, (size_t)n);
+        s->used += (uint32_t)n;
+    }
+}
+
+// Room for `n` bytes (at most a window) that the caller fills in.
+static inline uint8_t* wfg_stream_reserve(WfgStream* s, uint32_t n)
+{
+    if (s->used + n > WFG_STREAM_WINDOW) wfg_stream_flush(s);
+    uint8_t* const at = s->win + s->used;
+    s->used += n;
+    s->at += n;
+    return at;
+}
+
+// Zeros up to the file offset `off`; false when the stream is already past it.
+static inline bool wfg_stream_zero_to(WfgStream* s, uint64_t off)
+{
+    const bool ok = off >= s->at;
+    while (ok && s->at < off)
+    {
+        const uint64_t n = off - s->at < 4096u ? off - s->at : 4096u;
+        memset(wfg_stream_reserve(s, (uint32_t)n), 0, (size_t)n);
+    }
+    return ok;
+}
+
 typedef struct WfgRelink WfgRelink;
 struct WfgRelink
 {
-    uint8_t* out;
     uint64_t out_size;
+    WfgHash out_hash; // of the object written, when the caller asked for it
     WfgSymEntry* entries;
     uint32_t nentries;
     uint32_t* new_nsym;
@@ -667,7 +749,7 @@ static const char* wfg_frag_reloc(const WfgCache* c, const WfgRelink* rl, const 
 }
 
 BUSTER_WF_COLD
-static bool wfg_relink(WfgCache* c, WfgPlan* plan, const uint8_t* old, uint64_t old_size, WfgRelink* rl)
+static bool wfg_relink(WfgCache* c, WfgPlan* plan, const uint8_t* old, uint64_t old_size, int out_fd, bool want_hash, WfgRelink* rl)
 {
     const WfgHeader* const h = c->h;
     const uint32_t norder = c->nitems + h->inline_emitted;
@@ -874,6 +956,7 @@ static bool wfg_relink(WfgCache* c, WfgPlan* plan, const uint8_t* old, uint64_t 
         }
         if (e2->bind == STB_LOCAL) nlocal += 1u;
         e2->st_name = name_len != 0u ? strtab_size : 0u;
+        e2->str_len = name_len;
         if (name_len != 0u) strtab_size += name_len + 1u;
     }
     const uint32_t total_syms = 5u + ne;
@@ -888,6 +971,17 @@ static bool wfg_relink(WfgCache* c, WfgPlan* plan, const uint8_t* old, uint64_t 
         en[k].elf = en[k].bind == STB_LOCAL ? lpos++ : gpos++;
         if (en[k].old_sym != 0u) elf_of_old[c->syms[en[k].old_sym].elf] = en[k].elf;
     }
+    // Before the first target nothing moves, and after the last one everything in a section moves by one amount: only
+    // an address between the two (the targets' own bytes, and what lies between targets) needs its owner looked up.
+    const uint32_t first_pos = plan->nlink != 0u ? c->items[plan->link[0]->item].order : norder;
+    const uint32_t after_pos = plan->nlink != 0u ? c->items[plan->link[plan->nlink - 1u]->item].order + 1u : norder;
+    const int64_t sec_floor[8] = { INT64_MAX, (int64_t)og->text0[first_pos], (int64_t)og->rod0[first_pos], (int64_t)og->dat0[first_pos],
+                                   (int64_t)og->bss0[first_pos], INT64_MAX, INT64_MAX, INT64_MAX };
+    const int64_t sec_ceil[8] = { INT64_MAX, (int64_t)og->text0[after_pos], (int64_t)og->rod0[after_pos], (int64_t)og->dat0[after_pos],
+                                  (int64_t)og->bss0[after_pos], INT64_MAX, INT64_MAX, INT64_MAX };
+    const int64_t sec_shift[8] = { 0, (int64_t)ng->text0[after_pos] - (int64_t)og->text0[after_pos], (int64_t)ng->rod0[after_pos] - (int64_t)og->rod0[after_pos],
+                                   (int64_t)ng->dat0[after_pos] - (int64_t)og->dat0[after_pos], (int64_t)ng->bss0[after_pos] - (int64_t)og->bss0[after_pos],
+                                   0, 0, 0 };
 
     // The new file's layout.
     const bool has_drel = sh_drel != 0u;
@@ -909,50 +1003,65 @@ static bool wfg_relink(WfgCache* c, WfgPlan* plan, const uint8_t* old, uint64_t 
     const uint32_t comment_off = shstrtab_off + shstrtab_size;
     const uint32_t shdr_off = (comment_off + comment_size + 7u) & ~7u;
     const uint64_t total = (uint64_t)shdr_off + (uint64_t)shnum * sizeof(Elf64_Shdr);
-    uint8_t* const out = (uint8_t*)wfg_alloc(total + 256u);
-    if (out == NULL) WFG_RELINK_FAIL("out of memory");
-    rl->out = out;
     rl->out_size = total;
+    static WfgStream stream;
+    WfgStream* const out = &stream;
+    out->fd = out_fd;
+    out->ok = true;
+    out->hashed = want_hash;
+    out->used = 0u;
+    out->at = 0u;
+    if (want_hash) wfg_hash_stream_begin(&out->hash, total);
 
-    memcpy(out, old, 64u);
-    ((Elf64_Ehdr*)out)->e_shoff = shdr_off;
-
-    // Section bytes: runs of items that did not change are copied whole.
     {
-        uint8_t* const n_text = out + text_off;
-        uint8_t* const n_rod = out + rodata_off;
-        uint8_t* const n_dat = out + data_off;
-        memset(n_text + ng->text_end, 0, rodata_off - (text_off + ng->text_end));
-        memset(n_rod + ng->rod_end, 0, data_off - (rodata_off + ng->rod_end));
-        memset(n_dat, 0, (size_t)(rela_off - data_off));
-        if (tdata_size != 0u) memcpy(out + tdata_off, old + osh[sh_tdata].sh_offset, tdata_size);
+        Elf64_Ehdr eh = *oeh;
+        eh.e_shoff = shdr_off;
+        wfg_stream_put(out, &eh, sizeof(eh));
+    }
+
+    // Section bytes: runs of items that did not change go out whole.
+    for (uint32_t pass = 0u; pass < 2u; pass += 1u)
+    {
+        const uint8_t* const o_base = pass == 0u ? o_text : o_rod;
+        const uint32_t* const o0 = pass == 0u ? og->text0 : og->rod0;
         uint32_t run = 0u;
         for (uint32_t t = 0u; t <= plan->nlink; t += 1u)
         {
             const uint32_t pos = t < plan->nlink ? c->items[plan->link[t]->item].order : norder;
-            // Unchanged positions [run, pos).
-            memcpy(n_text + ng->text0[run], o_text + og->text0[run], og->text0[pos] - og->text0[run]);
-            memcpy(n_rod + ng->rod0[run], o_rod + og->rod0[run], og->rod0[pos] - og->rod0[run]);
-            for (uint32_t k = run; k < pos; k += 1u)
-            {
-                const uint32_t i = rl->item_at[k];
-                const uint32_t dlen = i != UINT32_MAX ? c->items[i].dat_len : 0u;
-                if (dlen != 0u) memcpy(n_dat + ng->dat0[k], o_dat + og->dat0[k], dlen);
-            }
+            wfg_stream_put(out, o_base + o0[run], o0[pos] - o0[run]); // unchanged positions [run, pos)
             if (t < plan->nlink)
             {
                 const WfgFrag* const fr = &plan->link[t]->frag;
-                memcpy(n_text + ng->text0[pos], fr->text, fr->text_len);
-                memcpy(n_rod + ng->rod0[pos], fr->rod, fr->rod_len);
-                if (fr->dat_len != 0u) memcpy(n_dat + ng->dat0[pos], fr->dat, fr->dat_len);
+                if (pass == 0u) wfg_stream_put(out, fr->text, fr->text_len);
+                else wfg_stream_put(out, fr->rod, fr->rod_len);
                 run = pos + 1u;
             }
         }
+        if (!wfg_stream_zero_to(out, pass == 0u ? rodata_off : data_off)) WFG_RELINK_FAIL("the new object's sections do not line up");
     }
-
-    // Relocations of .text.
+    for (uint32_t k = 0u; k < norder; k += 1u)
     {
-        Elf64_Rela* const n_rel = (Elf64_Rela*)(out + rela_off);
+        const uint32_t i = rl->item_at[k];
+        if (i == UINT32_MAX) continue;
+        const uint32_t ti = rl->target_of[i];
+        const uint32_t dlen = ti != UINT32_MAX ? plan->link[ti]->frag.dat_len : c->items[i].dat_len;
+        if (dlen == 0u) continue;
+        if (!wfg_stream_zero_to(out, (uint64_t)data_off + ng->dat0[k])) WFG_RELINK_FAIL("the new object's data does not line up");
+        wfg_stream_put(out, ti != UINT32_MAX ? plan->link[ti]->frag.dat : o_dat + og->dat0[k], dlen);
+    }
+    if (!wfg_stream_zero_to(out, tdata_off)) WFG_RELINK_FAIL("the new object's data does not line up");
+    if (tdata_size != 0u) wfg_stream_put(out, old + osh[sh_tdata].sh_offset, tdata_size);
+    if (!wfg_stream_zero_to(out, rela_off)) WFG_RELINK_FAIL("the new object's relocations do not line up");
+
+    // Relocations of .text, then of .data. An item that did not change keeps its entries but for where they sit, the
+    // symbols' new numbers, and section-relative addends that point at bytes that moved; a chunk with one of the last
+    // (or anything unusual) is done again entry by entry.
+    for (uint32_t pass = 0u; pass < (has_drel ? 2u : 1u); pass += 1u)
+    {
+        const Elf64_Rela* const o_rels = pass == 0u ? o_rel : o_drel;
+        const uint32_t* const o_r0 = pass == 0u ? og->rel0 : og->drel0;
+        const uint32_t* const o_at = pass == 0u ? og->text0 : og->dat0;
+        const uint32_t* const n_at = pass == 0u ? ng->text0 : ng->dat0;
         uint32_t w = 0u;
         for (uint32_t k = 0u; k < norder; k += 1u)
         {
@@ -961,145 +1070,132 @@ static bool wfg_relink(WfgCache* c, WfgPlan* plan, const uint8_t* old, uint64_t 
             const uint32_t ti = rl->target_of[i];
             if (ti == UINT32_MAX)
             {
-                const int64_t d_text = (int64_t)ng->text0[k] - (int64_t)og->text0[k];
-                const uint32_t r1 = og->rel0[k] + c->items[i].nrel;
-                for (uint32_t r = og->rel0[k]; r < r1; r += 1u)
+                const int64_t d_at = (int64_t)n_at[k] - (int64_t)o_at[k];
+                const uint32_t r1 = o_r0[k] + (pass == 0u ? c->items[i].nrel : c->items[i].ndrel);
+                uint32_t r = o_r0[k];
+                while (r < r1)
                 {
-                    Elf64_Rela e2 = o_rel[r];
-                    e2.r_offset = (uint64_t)((int64_t)e2.r_offset + d_text);
-                    const uint32_t sym = (uint32_t)ELF64_R_SYM(e2.r_info);
-                    const uint32_t type = (uint32_t)ELF64_R_TYPE(e2.r_info);
-                    if (sym >= 1u && sym <= 4u)
+                    const uint32_t n = r1 - r < 1024u ? r1 - r : 1024u;
+                    uint8_t* const dst = wfg_stream_reserve(out, n * (uint32_t)sizeof(Elf64_Rela));
+                    uint64_t slow = 0u;
+                    for (uint32_t q = 0u; q < n; q += 1u)
                     {
+                        Elf64_Rela e2 = o_rels[r + q];
+                        const uint32_t sym = (uint32_t)ELF64_R_SYM(e2.r_info);
+                        const uint32_t type = (uint32_t)ELF64_R_TYPE(e2.r_info);
+                        const uint32_t is_sec = (sym - 1u) < 4u ? 1u : 0u;
+                        const uint32_t nsym = elf_of_old[sym < o_nsym_elf ? sym : 0u];
+                        const uint32_t sec = is_sec != 0u ? sym : 0u;
                         const int64_t target = e2.r_addend + wfg_reloc_bias(type);
-                        if (target < 0) WFG_RELINK_FAIL("a section-relative relocation points before its section");
-                        const uint32_t* const ostart = sym == 1u ? og->text0 : (sym == 2u ? og->rod0 : (sym == 3u ? og->dat0 : og->bss0));
-                        const uint32_t* const nstart = sym == 1u ? ng->text0 : (sym == 2u ? ng->rod0 : (sym == 3u ? ng->dat0 : ng->bss0));
-                        const uint32_t own = wfg_owner(ostart, norder, (uint32_t)target);
-                        const uint32_t oi = rl->item_at[own];
-                        if (oi != UINT32_MAX && rl->target_of[oi] != UINT32_MAX && own != k) WFG_RELINK_FAIL("another item points into a target's bytes");
-                        e2.r_addend += (int64_t)nstart[own] - (int64_t)ostart[own];
-                    }
-                    else
-                    {
-                        const uint32_t nsym = sym < o_nsym_elf ? elf_of_old[sym] : 0u;
-                        if (nsym == 0u) WFG_RELINK_FAIL("a relocation names a symbol that is gone");
+                        const bool past = target >= sec_ceil[sec];
+                        slow |= (uint64_t)(nsym == 0u) | (uint64_t)(is_sec & (uint32_t)((target >= sec_floor[sec] && !past) || target < 0));
+                        e2.r_offset = (uint64_t)((int64_t)e2.r_offset + d_at);
+                        e2.r_addend += past ? sec_shift[sec] : 0;
                         e2.r_info = ELF64_R_INFO(nsym, type);
+                        memcpy(dst + (size_t)q * sizeof(Elf64_Rela), &e2, sizeof(e2));
                     }
-                    n_rel[w++] = e2;
+                    for (uint32_t q = 0u; q < n && slow != 0u; q += 1u)
+                    {
+                        Elf64_Rela e2 = o_rels[r + q];
+                        e2.r_offset = (uint64_t)((int64_t)e2.r_offset + d_at);
+                        const uint32_t sym = (uint32_t)ELF64_R_SYM(e2.r_info);
+                        const uint32_t type = (uint32_t)ELF64_R_TYPE(e2.r_info);
+                        if (sym >= 1u && sym <= 4u)
+                        {
+                            const int64_t target = e2.r_addend + wfg_reloc_bias(type);
+                            if (target < 0) WFG_RELINK_FAIL("a section-relative relocation points before its section");
+                            const uint32_t* const ostart = sym == 1u ? og->text0 : (sym == 2u ? og->rod0 : (sym == 3u ? og->dat0 : og->bss0));
+                            const uint32_t* const nstart = sym == 1u ? ng->text0 : (sym == 2u ? ng->rod0 : (sym == 3u ? ng->dat0 : ng->bss0));
+                            const uint32_t own = wfg_owner(ostart, norder, (uint32_t)target);
+                            const uint32_t oi = rl->item_at[own];
+                            if (oi != UINT32_MAX && rl->target_of[oi] != UINT32_MAX && (pass != 0u || own != k))
+                            {
+                                WFG_RELINK_FAIL(pass == 0u ? "another item points into a target's bytes" : "data points into a target's bytes");
+                            }
+                            e2.r_addend += (int64_t)nstart[own] - (int64_t)ostart[own];
+                        }
+                        else
+                        {
+                            const uint32_t nsym = sym < o_nsym_elf ? elf_of_old[sym] : 0u;
+                            if (nsym == 0u) WFG_RELINK_FAIL(pass == 0u ? "a relocation names a symbol that is gone" : "a data relocation names a symbol that is gone");
+                            e2.r_info = ELF64_R_INFO(nsym, type);
+                        }
+                        memcpy(dst + (size_t)q * sizeof(Elf64_Rela), &e2, sizeof(e2));
+                    }
+                    r += n;
+                    w += n;
                 }
             }
             else
             {
                 const WfgFrag* const fr = &plan->link[ti]->frag;
-                for (uint32_t r = 0u; r < fr->nrel; r += 1u)
+                const uint32_t n = pass == 0u ? fr->nrel : fr->ndrel;
+                for (uint32_t r = 0u; r < n; r += 1u)
                 {
-                    const WfObjReloc* const mr = &fr->rel[r];
+                    const WfObjReloc* const mr = pass == 0u ? &fr->rel[r] : &fr->drel[r];
                     Elf64_Rela e2;
-                    e2.r_offset = (uint64_t)ng->text0[k] + (uint64_t)(mr->offset - fr->mini_text0);
-                    const char* const bad = wfg_frag_reloc(c, rl, fr, ti, k, mr, fr->reloc_ref[r], elf_of_old, &e2);
-                    if (bad != NULL) WFG_RELINK_FAIL(bad);
-                    n_rel[w++] = e2;
-                }
-            }
-        }
-        if (w != ng->rel_end) WFG_RELINK_FAIL("relocation count mismatch");
-    }
-
-    // Relocations of .data.
-    if (has_drel)
-    {
-        Elf64_Rela* const n_drel = (Elf64_Rela*)(out + data_rela_off);
-        uint32_t w = 0u;
-        for (uint32_t k = 0u; k < norder; k += 1u)
-        {
-            const uint32_t i = rl->item_at[k];
-            if (i == UINT32_MAX) continue;
-            const uint32_t ti = rl->target_of[i];
-            if (ti == UINT32_MAX)
-            {
-                const int64_t d_dat = (int64_t)ng->dat0[k] - (int64_t)og->dat0[k];
-                const uint32_t r1 = og->drel0[k] + c->items[i].ndrel;
-                for (uint32_t r = og->drel0[k]; r < r1; r += 1u)
-                {
-                    Elf64_Rela e2 = o_drel[r];
-                    e2.r_offset = (uint64_t)((int64_t)e2.r_offset + d_dat);
-                    const uint32_t sym = (uint32_t)ELF64_R_SYM(e2.r_info);
-                    const uint32_t type = (uint32_t)ELF64_R_TYPE(e2.r_info);
-                    if (sym >= 1u && sym <= 4u)
+                    if (pass == 0u)
                     {
-                        const int64_t target = e2.r_addend + wfg_reloc_bias(type);
-                        if (target < 0) WFG_RELINK_FAIL("a section-relative relocation points before its section");
-                        const uint32_t* const ostart = sym == 1u ? og->text0 : (sym == 2u ? og->rod0 : (sym == 3u ? og->dat0 : og->bss0));
-                        const uint32_t* const nstart = sym == 1u ? ng->text0 : (sym == 2u ? ng->rod0 : (sym == 3u ? ng->dat0 : ng->bss0));
-                        const uint32_t own = wfg_owner(ostart, norder, (uint32_t)target);
-                        const uint32_t oi = rl->item_at[own];
-                        if (oi != UINT32_MAX && rl->target_of[oi] != UINT32_MAX) WFG_RELINK_FAIL("data points into a target's bytes");
-                        e2.r_addend += (int64_t)nstart[own] - (int64_t)ostart[own];
+                        e2.r_offset = (uint64_t)ng->text0[k] + (uint64_t)(mr->offset - fr->mini_text0);
                     }
                     else
                     {
-                        const uint32_t nsym = sym < o_nsym_elf ? elf_of_old[sym] : 0u;
-                        if (nsym == 0u) WFG_RELINK_FAIL("a data relocation names a symbol that is gone");
-                        e2.r_info = ELF64_R_INFO(nsym, type);
+                        if (mr->offset < fr->mini_dat0 || mr->offset >= fr->mini_dat0 + fr->dat_len) WFG_RELINK_FAIL("a static's relocation lies outside the body's data");
+                        e2.r_offset = (uint64_t)ng->dat0[k] + (uint64_t)(mr->offset - fr->mini_dat0);
                     }
-                    n_drel[w++] = e2;
-                }
-            }
-            else
-            {
-                const WfgFrag* const fr = &plan->link[ti]->frag;
-                for (uint32_t r = 0u; r < fr->ndrel; r += 1u)
-                {
-                    const WfObjReloc* const mr = &fr->drel[r];
-                    if (mr->offset < fr->mini_dat0 || mr->offset >= fr->mini_dat0 + fr->dat_len) WFG_RELINK_FAIL("a static's relocation lies outside the body's data");
-                    Elf64_Rela e2;
-                    e2.r_offset = (uint64_t)ng->dat0[k] + (uint64_t)(mr->offset - fr->mini_dat0);
-                    const char* const bad = wfg_frag_reloc(c, rl, fr, ti, k, mr, fr->dreloc_ref[r], elf_of_old, &e2);
+                    const char* const bad = wfg_frag_reloc(c, rl, fr, ti, k, mr, pass == 0u ? fr->reloc_ref[r] : fr->dreloc_ref[r], elf_of_old, &e2);
                     if (bad != NULL) WFG_RELINK_FAIL(bad);
-                    n_drel[w++] = e2;
+                    wfg_stream_put(out, &e2, sizeof(e2));
+                    w += 1u;
                 }
             }
         }
-        if (w != ng->drel_end) WFG_RELINK_FAIL("data relocation count mismatch");
+        if (w != (pass == 0u ? ng->rel_end : ng->drel_end)) WFG_RELINK_FAIL(pass == 0u ? "relocation count mismatch" : "data relocation count mismatch");
+        if (!wfg_stream_zero_to(out, pass == 0u ? data_rela_off : symtab_off)) WFG_RELINK_FAIL("the new object's tables do not line up");
     }
+    if (!wfg_stream_zero_to(out, symtab_off)) WFG_RELINK_FAIL("the new object's tables do not line up");
 
-    // Symbol table and its strings.
+    // Symbol table: the five fixed entries, the local symbols in creation order, then the others.
+    wfg_stream_put(out, o_sym, 5u * sizeof(Elf64_Sym));
+    for (uint32_t pass = 0u; pass < 2u; pass += 1u)
     {
-        Elf64_Sym* const n_sym = (Elf64_Sym*)(out + symtab_off);
-        char* const n_str = (char*)(out + strtab_off);
-        memcpy(n_sym, o_sym, 5u * sizeof(Elf64_Sym));
-        n_str[0] = 0;
         for (uint32_t k = 0u; k < ne; k += 1u)
         {
             const WfgSymEntry* const e2 = &en[k];
+            if ((e2->bind == STB_LOCAL) != (pass == 0u)) continue;
             Elf64_Sym sy;
             if (e2->old_sym != 0u)
             {
                 sy = o_sym[c->syms[e2->old_sym].elf];
-                if (sy.st_name != 0u) memcpy(n_str + e2->st_name, o_str + sy.st_name, strlen(o_str + sy.st_name) + 1u);
                 sy.st_name = e2->st_name;
                 const uint32_t shndx = sy.st_shndx;
                 if (shndx >= BUSTER_WF_SH_TEXT && shndx <= BUSTER_WF_SH_BSS)
                 {
                     const uint32_t* const ostart = shndx == 1u ? og->text0 : (shndx == 2u ? og->rod0 : (shndx == 3u ? og->dat0 : og->bss0));
                     const uint32_t* const nstart = shndx == 1u ? ng->text0 : (shndx == 2u ? ng->rod0 : (shndx == 3u ? ng->dat0 : ng->bss0));
-                    const uint32_t own = wfg_owner(ostart, norder, (uint32_t)sy.st_value);
-                    const uint32_t oi = rl->item_at[own];
-                    const uint32_t ti = oi != UINT32_MAX ? rl->target_of[oi] : UINT32_MAX;
-                    if (ti != UINT32_MAX)
+                    if ((int64_t)sy.st_value >= sec_ceil[shndx])
                     {
-                        if (shndx != BUSTER_WF_SH_TEXT || c->items[oi].name != e2->name || sy.st_value != og->text0[own])
-                        {
-                            WFG_RELINK_FAIL("a symbol other than the function sits in a target's bytes");
-                        }
-                        sy.st_value = ng->text0[own];
-                        sy.st_size = plan->link[ti]->frag.text_len;
-                        sy.st_info = ELF64_ST_INFO(plan->link[ti]->frag.fn_bind, plan->link[ti]->frag.fn_type);
+                        sy.st_value = (uint64_t)((int64_t)sy.st_value + sec_shift[shndx]);
                     }
-                    else
+                    else if ((int64_t)sy.st_value >= sec_floor[shndx])
                     {
-                        sy.st_value = (uint64_t)((int64_t)sy.st_value + (int64_t)nstart[own] - (int64_t)ostart[own]);
+                        const uint32_t own = wfg_owner(ostart, norder, (uint32_t)sy.st_value);
+                        const uint32_t oi = rl->item_at[own];
+                        const uint32_t ti = oi != UINT32_MAX ? rl->target_of[oi] : UINT32_MAX;
+                        if (ti != UINT32_MAX)
+                        {
+                            if (shndx != BUSTER_WF_SH_TEXT || c->items[oi].name != e2->name || sy.st_value != og->text0[own])
+                            {
+                                WFG_RELINK_FAIL("a symbol other than the function sits in a target's bytes");
+                            }
+                            sy.st_value = ng->text0[own];
+                            sy.st_size = plan->link[ti]->frag.text_len;
+                            sy.st_info = ELF64_ST_INFO(plan->link[ti]->frag.fn_bind, plan->link[ti]->frag.fn_type);
+                        }
+                        else
+                        {
+                            sy.st_value = (uint64_t)((int64_t)sy.st_value + (int64_t)nstart[own] - (int64_t)ostart[own]);
+                        }
                     }
                 }
                 else if (shndx != SHN_UNDEF && shndx != SHN_ABS && shndx != sh_tdata && shndx != sh_tbss)
@@ -1114,7 +1210,6 @@ static bool wfg_relink(WfgCache* c, WfgPlan* plan, const uint8_t* old, uint64_t 
                 const uint32_t pos = c->items[t->item].order;
                 memset(&sy, 0, sizeof(sy));
                 sy.st_name = e2->st_name;
-                if (fs->str_len != 0u) memcpy(n_str + e2->st_name, fs->str, fs->str_len + 1u);
                 sy.st_info = ELF64_ST_INFO(fs->bind, fs->type);
                 sy.st_other = STV_DEFAULT;
                 sy.st_shndx = fs->shndx;
@@ -1140,39 +1235,94 @@ static bool wfg_relink(WfgCache* c, WfgPlan* plan, const uint8_t* old, uint64_t 
                     sy.st_value = (uint64_t)ng->bss0[pos] + fs->value_rel;
                 }
             }
-            n_sym[e2->elf] = sy;
+            wfg_stream_put(out, &sy, sizeof(sy));
         }
     }
-
-    memcpy(out + shstrtab_off, old + osh[BUSTER_WF_SH_SHSTRTAB].sh_offset, shstrtab_size);
-    memcpy(out + comment_off, old + osh[BUSTER_WF_SH_COMMENT].sh_offset, comment_size);
-    memset(out + comment_off + comment_size, 0, shdr_off - (comment_off + comment_size));
-    Elf64_Shdr* const nsh = (Elf64_Shdr*)(out + shdr_off);
-    memcpy(nsh, osh, (size_t)shnum * sizeof(Elf64_Shdr));
-    nsh[BUSTER_WF_SH_TEXT].sh_size = ng->text_end;
-    nsh[BUSTER_WF_SH_RODATA].sh_offset = rodata_off;
-    nsh[BUSTER_WF_SH_RODATA].sh_size = ng->rod_end;
-    nsh[BUSTER_WF_SH_DATA].sh_offset = data_off;
-    nsh[BUSTER_WF_SH_DATA].sh_size = ng->dat_end;
-    nsh[BUSTER_WF_SH_BSS].sh_offset = data_off + ng->dat_end;
-    nsh[BUSTER_WF_SH_BSS].sh_size = ng->bss_end;
-    nsh[BUSTER_WF_SH_RELA].sh_offset = rela_off;
-    nsh[BUSTER_WF_SH_RELA].sh_size = rela_size;
-    nsh[BUSTER_WF_SH_SYMTAB].sh_offset = symtab_off;
-    nsh[BUSTER_WF_SH_SYMTAB].sh_size = symtab_size;
-    nsh[BUSTER_WF_SH_SYMTAB].sh_info = 5u + nlocal;
-    nsh[BUSTER_WF_SH_STRTAB].sh_offset = strtab_off;
-    nsh[BUSTER_WF_SH_STRTAB].sh_size = strtab_size;
-    nsh[BUSTER_WF_SH_SHSTRTAB].sh_offset = shstrtab_off;
-    nsh[BUSTER_WF_SH_COMMENT].sh_offset = comment_off;
-    nsh[BUSTER_WF_SH_GNUSTACK].sh_offset = shdr_off;
-    if (has_drel)
+    // Their names, in creation order.
     {
-        nsh[sh_drel].sh_offset = data_rela_off;
-        nsh[sh_drel].sh_size = data_rela_size;
+        const uint8_t zero = 0u;
+        wfg_stream_put(out, &zero, 1u);
+        for (uint32_t k = 0u; k < ne; k += 1u)
+        {
+            const WfgSymEntry* const e2 = &en[k];
+            if (e2->str_len == 0u) continue;
+            if (e2->old_sym != 0u) wfg_stream_put(out, o_str + o_sym[c->syms[e2->old_sym].elf].st_name, (uint64_t)e2->str_len + 1u);
+            else wfg_stream_put(out, plan->link[e2->target]->frag.syms[e2->frag_sym].str, (uint64_t)e2->str_len + 1u);
+        }
     }
-    if (sh_tdata != 0u) nsh[sh_tdata].sh_offset = tdata_off;
-    if (sh_tbss != 0u) nsh[sh_tbss].sh_offset = tdata_off + tdata_size;
+    if (out->at != shstrtab_off) WFG_RELINK_FAIL("the new object's symbol names do not line up");
+
+    wfg_stream_put(out, old + osh[BUSTER_WF_SH_SHSTRTAB].sh_offset, shstrtab_size);
+    wfg_stream_put(out, old + osh[BUSTER_WF_SH_COMMENT].sh_offset, comment_size);
+    if (!wfg_stream_zero_to(out, shdr_off)) WFG_RELINK_FAIL("the new object's section table does not line up");
+    for (uint32_t q = 0u; q < shnum; q += 1u)
+    {
+        Elf64_Shdr sh = osh[q];
+        if (q == BUSTER_WF_SH_TEXT)
+        {
+            sh.sh_size = ng->text_end;
+        }
+        else if (q == BUSTER_WF_SH_RODATA)
+        {
+            sh.sh_offset = rodata_off;
+            sh.sh_size = ng->rod_end;
+        }
+        else if (q == BUSTER_WF_SH_DATA)
+        {
+            sh.sh_offset = data_off;
+            sh.sh_size = ng->dat_end;
+        }
+        else if (q == BUSTER_WF_SH_BSS)
+        {
+            sh.sh_offset = data_off + ng->dat_end;
+            sh.sh_size = ng->bss_end;
+        }
+        else if (q == BUSTER_WF_SH_RELA)
+        {
+            sh.sh_offset = rela_off;
+            sh.sh_size = rela_size;
+        }
+        else if (q == BUSTER_WF_SH_SYMTAB)
+        {
+            sh.sh_offset = symtab_off;
+            sh.sh_size = symtab_size;
+            sh.sh_info = 5u + nlocal;
+        }
+        else if (q == BUSTER_WF_SH_STRTAB)
+        {
+            sh.sh_offset = strtab_off;
+            sh.sh_size = strtab_size;
+        }
+        else if (q == BUSTER_WF_SH_SHSTRTAB)
+        {
+            sh.sh_offset = shstrtab_off;
+        }
+        else if (q == BUSTER_WF_SH_COMMENT)
+        {
+            sh.sh_offset = comment_off;
+        }
+        else if (q == BUSTER_WF_SH_GNUSTACK)
+        {
+            sh.sh_offset = shdr_off;
+        }
+        else if (has_drel && q == sh_drel)
+        {
+            sh.sh_offset = data_rela_off;
+            sh.sh_size = data_rela_size;
+        }
+        else if (sh_tdata != 0u && q == sh_tdata)
+        {
+            sh.sh_offset = tdata_off;
+        }
+        else if (sh_tbss != 0u && q == sh_tbss)
+        {
+            sh.sh_offset = tdata_off + tdata_size;
+        }
+        wfg_stream_put(out, &sh, sizeof(sh));
+    }
+    wfg_stream_flush(out);
+    if (!out->ok || out->at != total) WFG_RELINK_FAIL("the new object could not be written");
+    if (want_hash) rl->out_hash = wfg_hash_stream_end(&out->hash);
 #undef WFG_RELINK_FAIL
     return true;
 }
@@ -1186,20 +1336,31 @@ static bool wfg_cache_update(WfgCache* c, WfgPlan* plan, const WfgRelink* rl)
     if (ok)
     {
         h->dirty = 1u;
-        for (uint32_t s = 1u; s < h->nsym; s += 1u)
-        {
-            if (c->syms[s].name != 0u) c->names[c->syms[s].name].sym = 0u;
-        }
-        memset(&c->syms[0], 0, sizeof(WfgSym));
-        c->syms[0].creator = WFG_NO_ITEM;
-        for (uint32_t k = 0u; k < rl->nentries; k += 1u)
+        // The symbols, when any changed (most edits leave them as they were: nothing is written then).
+        bool syms_same = rl->nentries + 1u == h->nsym;
+        for (uint32_t k = 0u; k < rl->nentries && syms_same; k += 1u)
         {
             const WfgSymEntry* const e2 = &rl->entries[k];
-            c->syms[k + 1u] = (WfgSym){ .name = e2->name, .creator = e2->creator, .elf = e2->elf };
-            if (e2->name != 0u) c->names[e2->name].sym = k + 1u;
+            const WfgSym* const old = &c->syms[k + 1u];
+            syms_same = old->name == e2->name && old->creator == e2->creator && old->elf == e2->elf;
         }
-        h->sec[WFG_S_SYMS].count = rl->nentries + 1u;
-        c->nsyms = rl->nentries + 1u;
+        if (!syms_same)
+        {
+            for (uint32_t s = 1u; s < h->nsym; s += 1u)
+            {
+                if (c->syms[s].name != 0u) c->names[c->syms[s].name].sym = 0u;
+            }
+            memset(&c->syms[0], 0, sizeof(WfgSym));
+            c->syms[0].creator = WFG_NO_ITEM;
+            for (uint32_t k = 0u; k < rl->nentries; k += 1u)
+            {
+                const WfgSymEntry* const e2 = &rl->entries[k];
+                c->syms[k + 1u] = (WfgSym){ .name = e2->name, .creator = e2->creator, .elf = e2->elf };
+                if (e2->name != 0u) c->names[e2->name].sym = k + 1u;
+            }
+            h->sec[WFG_S_SYMS].count = rl->nentries + 1u;
+            c->nsyms = rl->nentries + 1u;
+        }
         for (uint32_t t = 0u; t < plan->nlink; t += 1u)
         {
             const WfgTarget* const tg = plan->link[t];

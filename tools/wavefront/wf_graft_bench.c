@@ -159,7 +159,9 @@ static int run_timed(const char* dir, char** argv, double* wall_us, double* cpu_
     if (pipe(pfd) != 0) return 255;
     struct timespec t0;
     (void)clock_gettime(CLOCK_MONOTONIC, &t0);
-    const pid_t pid = fork();
+    // vfork: the child borrows this process's memory until it execs, so starting it costs the same however much
+    // source text the bench holds.
+    const pid_t pid = vfork();
     if (pid == 0)
     {
         if (pin_cpu >= 0)

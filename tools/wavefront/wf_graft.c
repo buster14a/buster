@@ -7,6 +7,8 @@
 #include "buster/compiler/c_wavefront_graft_cache.c"
 #include "buster/compiler/c_wavefront_graft_build.c"
 #include "buster/compiler/c_wavefront_graft_link.c"
+#include <sys/prctl.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 
 #define WFG_BUILD_STAMP "graft-3 " __DATE__ " " __TIME__
@@ -34,7 +36,6 @@ static WfgTimes wfg_times;
 
 static uint64_t wfg_prof[8];  // batch profile: prepare, read, compile, write object, finalize, write index, refresh, manifest
 static bool wfg_engine_ready; // the engine has compiled in this process: the next compile starts with a warm reset
-static bool wfg_batch;        // several units in one process: each unit's object is patched where it stands
 
 static void wfg_apply_args(WfEngine* e, const WfgArgs* a)
 {
@@ -70,33 +71,40 @@ static bool wfg_engine_prepare(uint32_t init_flags)
     return ok;
 }
 
-static bool wfg_write_file_inplace(const char* path, const uint8_t* buf, uint64_t size, struct stat* out_st)
-{
-    bool ok = false;
-    const int fd = open(path, O_WRONLY | O_CREAT, 0644);
-    if (fd >= 0)
-    {
-        ok = wfg_write_all(fd, buf, size, 0u) && ftruncate(fd, (off_t)size) == 0;
-        if (ok && out_st != NULL) ok = fstat(fd, out_st) == 0;
-        if (close(fd) != 0) ok = false;
-    }
-    return ok;
-}
-
+// The object lives in one place: the output path. The index remembers which file it left there (device, inode, size
+// and both times), and trusts the object only while that still holds.
 static void wfg_record_output(WfgHeader* h, const struct stat* st)
 {
     h->out_dev = (uint64_t)st->st_dev;
     h->out_ino = (uint64_t)st->st_ino;
     h->out_size = (uint64_t)st->st_size;
     h->out_mtime_ns = (int64_t)st->st_mtim.tv_sec * INT64_C(1000000000) + (int64_t)st->st_mtim.tv_nsec;
+    h->out_ctime_ns = (int64_t)st->st_ctim.tv_sec * INT64_C(1000000000) + (int64_t)st->st_ctim.tv_nsec;
+}
+
+static bool wfg_output_matches(const WfgHeader* h, const struct stat* st)
+{
+    return (uint64_t)st->st_dev == h->out_dev && (uint64_t)st->st_ino == h->out_ino && (uint64_t)st->st_size == h->out_size &&
+           h->out_size == h->obj_size &&
+           (int64_t)st->st_mtim.tv_sec * INT64_C(1000000000) + (int64_t)st->st_mtim.tv_nsec == h->out_mtime_ns &&
+           (int64_t)st->st_ctim.tv_sec * INT64_C(1000000000) + (int64_t)st->st_ctim.tv_nsec == h->out_ctime_ns;
 }
 
 static bool wfg_output_is_current(const WfgHeader* h, const char* path)
 {
     struct stat st;
-    return stat(path, &st) == 0 && (uint64_t)st.st_dev == h->out_dev && (uint64_t)st.st_ino == h->out_ino &&
-           (uint64_t)st.st_size == h->out_size &&
-           (int64_t)st.st_mtim.tv_sec * INT64_C(1000000000) + (int64_t)st.st_mtim.tv_nsec == h->out_mtime_ns;
+    return stat(path, &st) == 0 && wfg_output_matches(h, &st);
+}
+
+// Transparent huge pages cost a build that touches little memory more than they save it: the first byte written to
+// a fresh 2 MB range has the kernel clear all of it. A build that uses the cache runs without them; a compile from
+// scratch keeps the engine's own choice.
+#define WFG_RENAME_EXCHANGE 2u // renameat2's RENAME_EXCHANGE: the two names swap files in one step
+#define WFG_MADV_POPULATE_READ 22 // MADV_POPULATE_READ (Linux 5.14); older kernels refuse it, which is fine
+
+static void wfg_huge_pages(bool on)
+{
+    (void)prctl(PR_SET_THP_DISABLE, on ? 0 : 1, 0, 0, 0);
 }
 
 static void wfg_print_stats(const char* mode, const WfgPlan* plan, const char* why)
@@ -113,7 +121,7 @@ static void wfg_print_stats(const char* mode, const WfgPlan* plan, const char* w
 }
 
 // Compiles the reduced unit and patches the cached object. False means: compile the unit from scratch.
-static bool wfg_rebuild(WfgCache* c, WfgPlan* plan, const char* obj_path)
+static bool wfg_rebuild(WfgCache* c, WfgPlan* plan, const char* obj_path, const char* spare_path)
 {
     uint64_t t0 = wfg_now();
     if (!wfg_plan_lines(c, plan) || !wfg_plan_environment(c, plan) || !wfg_plan_write_mini(c, plan)) return false;
@@ -129,8 +137,7 @@ static bool wfg_rebuild(WfgCache* c, WfgPlan* plan, const char* obj_path)
     }
 
     t0 = wfg_now();
-    const uint32_t init_flags = wfg_batch ? BUSTER_WF_INIT_ALREADY_ZERO
-                                          : (BUSTER_WF_INIT_ALREADY_ZERO | (plan->mini_len < 65536u ? BUSTER_WF_INIT_MEDIUM_UNIT : BUSTER_WF_INIT_LARGE_SINGLE));
+    const uint32_t init_flags = BUSTER_WF_INIT_ALREADY_ZERO | (plan->mini_len < 65536u ? BUSTER_WF_INIT_MEDIUM_UNIT : BUSTER_WF_INIT_LARGE_SINGLE);
     if (!wfg_engine_prepare(init_flags))
     {
         plan->why = "engine init failed";
@@ -160,75 +167,98 @@ static bool wfg_rebuild(WfgCache* c, WfgPlan* plan, const char* obj_path)
     plan->retry = ex == WFG_EXTRACT_RETRY;
     if (ex != WFG_EXTRACT_OK) return false;
 
+    // The new object is made from the old one, which stays in place until the new one is whole. Where the cache and
+    // the output share a filesystem, the new one is written over a spare file the cache keeps (the object before
+    // last: its pages are already there) and the two files swap names in one step; elsewhere it is written beside
+    // the output and renamed over it.
     t0 = wfg_now();
     bool ok = false;
+    static char tmp_path[1200];
+    snprintf(tmp_path, sizeof(tmp_path), "%s.graft-%ld", obj_path, (long)getpid());
     const int ofd = open(obj_path, O_RDONLY);
-    if (ofd >= 0)
+    struct stat st;
+    if (ofd < 0 || fstat(ofd, &st) != 0 || !wfg_output_matches(c->h, &st))
     {
-        struct stat st;
-        if (fstat(ofd, &st) == 0 && (uint64_t)st.st_size == c->h->obj_size)
-        {
-            void* const m = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE | MAP_POPULATE, ofd, 0);
-            if (m != MAP_FAILED)
-            {
-                const uint8_t* const old = (const uint8_t*)m;
-                const bool intact = wfg_cfg.trust_stat || wfg_hash_equal(wfg_hash_bytes(old, (uint64_t)st.st_size, NULL), c->h->obj_hash);
-                static WfgRelink rl;
-                if (!intact)
-                {
-                    plan->why = "the cached object changed on disk";
-                }
-                else if (wfg_relink(c, plan, old, (uint64_t)st.st_size, &rl))
-                {
-                    wfg_times.relink = wfg_now() - t0;
-                    t0 = wfg_now();
-                    struct stat ost;
-                    // In a batch the output is the cached object: one file, written once.
-                    if (wfg_write_file_inplace(wfg_cfg.out_path, rl.out, rl.out_size, &ost) &&
-                        (wfg_batch || wfg_write_file_inplace(obj_path, rl.out, rl.out_size, NULL)))
-                    {
-                        wfg_times.write = wfg_now() - t0;
-                        t0 = wfg_now();
-                        if (wfg_cache_update(c, plan, &rl))
-                        {
-                            c->h->obj_hash = wfg_hash_bytes(rl.out, rl.out_size, NULL);
-                            wfg_record_output(c->h, &ost);
-                            ok = true;
-                        }
-                        else
-                        {
-                            // The object is written and right; the index could not follow it: drop the index.
-                            c->h->magic = 0u;
-                            ok = true;
-                        }
-                        wfg_times.update = wfg_now() - t0;
-                    }
-                    else
-                    {
-                        plan->why = "cannot write the object";
-                    }
-                }
-                (void)munmap(m, (size_t)st.st_size);
-            }
-        }
-        else
-        {
-            plan->why = "the cached object is missing or has another size";
-        }
-        (void)close(ofd);
+        plan->why = "the object is not the one the last build left";
     }
     else
     {
-        plan->why = "the cached object is missing";
+        void* const m = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE | MAP_POPULATE, ofd, 0);
+        struct stat cst;
+        bool spare = m != MAP_FAILED && stat(wfg_cfg.cache_dir, &cst) == 0 && cst.st_dev == st.st_dev;
+        int nfd = spare ? open(spare_path, O_WRONLY | O_CREAT, 0644) : -1;
+        if (nfd < 0)
+        {
+            spare = false;
+            nfd = m != MAP_FAILED ? open(tmp_path, O_WRONLY | O_CREAT | O_TRUNC, 0644) : -1;
+        }
+        if (nfd >= 0)
+        {
+            const uint8_t* const old = (const uint8_t*)m;
+            const bool hashed = !wfg_cfg.trust_stat;
+            // A hash of all zeros is none: the last build trusted stat and took none.
+            const bool known = (c->h->obj_hash.lo | c->h->obj_hash.hi) != 0u;
+            static WfgRelink rl;
+            if (hashed && known && !wfg_hash_equal(wfg_hash_bytes(old, (uint64_t)st.st_size, NULL), c->h->obj_hash))
+            {
+                plan->why = "the object changed on disk";
+            }
+            else if (wfg_relink(c, plan, old, (uint64_t)st.st_size, nfd, hashed, &rl))
+            {
+                wfg_times.relink = wfg_now() - t0;
+                t0 = wfg_now();
+                struct stat ost;
+                bool placed = false;
+                if (spare)
+                {
+                    placed = ftruncate(nfd, (off_t)rl.out_size) == 0 &&
+                             (syscall(SYS_renameat2, AT_FDCWD, spare_path, AT_FDCWD, obj_path, WFG_RENAME_EXCHANGE) == 0 || rename(spare_path, obj_path) == 0);
+                }
+                else
+                {
+                    placed = rename(tmp_path, obj_path) == 0;
+                }
+                if (placed && fstat(nfd, &ost) == 0)
+                {
+                    wfg_times.write = wfg_now() - t0;
+                    t0 = wfg_now();
+                    if (wfg_cache_update(c, plan, &rl))
+                    {
+                        c->h->obj_hash = hashed ? rl.out_hash : (WfgHash){ 0u, 0u };
+                        wfg_record_output(c->h, &ost);
+                    }
+                    else
+                    {
+                        // The object is written and right; the index could not follow it: drop the index.
+                        c->h->magic = 0u;
+                    }
+                    ok = true;
+                    wfg_times.update = wfg_now() - t0;
+                }
+                else
+                {
+                    plan->why = "cannot put the new object in place";
+                }
+            }
+            if (!ok && !spare) (void)unlink(tmp_path);
+            (void)close(nfd);
+        }
+        else
+        {
+            plan->why = "cannot write beside the object";
+        }
+        if (m != MAP_FAILED) (void)munmap(m, (size_t)st.st_size);
     }
+    if (ofd >= 0) (void)close(ofd);
     return ok;
 }
 
-static int wfg_full_compile(const char* idx_path, const char* obj_path, WfgHash key)
+static int wfg_full_compile(const char* idx_path, WfgHash key)
 {
     const bool record = idx_path != NULL;
     uint64_t tp = wfg_now();
-    if (!wfg_engine_prepare(wfg_batch ? BUSTER_WF_INIT_ALREADY_ZERO : (BUSTER_WF_INIT_ALREADY_ZERO | BUSTER_WF_INIT_LARGE_SINGLE)))
+    if (!wfg_engine_ready) wfg_huge_pages(true);
+    if (!wfg_engine_prepare(BUSTER_WF_INIT_ALREADY_ZERO | BUSTER_WF_INIT_LARGE_SINGLE))
     {
         fprintf(stderr, "fatal error: wavefront engine init failed\n");
         return 1;
@@ -266,15 +296,14 @@ static int wfg_full_compile(const char* idx_path, const char* obj_path, WfgHash 
         static WfgOut out;
         struct stat ost;
         tp = wfg_now();
-        const bool ok = wfg_out_create(&out) && wfg_finalize(&eng, &out) && stat(wfg_cfg.out_path, &ost) == 0 &&
-                        (obj_path == NULL || wfg_write_file_inplace(obj_path, eng.elf_out, eng.elf_out_size, NULL));
+        const bool ok = wfg_out_create(&out) && wfg_finalize(&eng, &out) && stat(wfg_cfg.out_path, &ost) == 0;
         wfg_prof[4] += wfg_now() - tp;
         tp = wfg_now();
         if (ok)
         {
             out.h.key = key;
             out.h.obj_size = eng.elf_out_size;
-            out.h.obj_hash = wfg_hash_bytes(eng.elf_out, eng.elf_out_size, NULL);
+            out.h.obj_hash = wfg_cfg.trust_stat ? (WfgHash){ 0u, 0u } : wfg_hash_bytes(eng.elf_out, eng.elf_out_size, NULL);
             out.h.time_pin = wfg_time_now();
             wfg_record_output(&out.h, &ost);
             if (!wfg_cache_write(idx_path, &out)) (void)unlink(idx_path);
@@ -425,19 +454,31 @@ static bool wfg_hash_file(const char* path, WfgHash* out, struct stat* out_st)
         if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode))
         {
             const uint64_t size = (uint64_t)st.st_size;
-            if (size + 64u > buf_cap)
+            if (size >= (UINT64_C(1) << 18))
+            {
+                // A large file is hashed where the page cache holds it.
+                void* const m = mmap(NULL, (size_t)size, PROT_READ, MAP_PRIVATE | MAP_POPULATE, fd, 0);
+                if (m != MAP_FAILED)
+                {
+                    *out = wfg_hash_bytes((const uint8_t*)m, size, NULL);
+                    *out_st = st;
+                    ok = true;
+                    (void)munmap(m, (size_t)size);
+                }
+            }
+            else if (size + 64u > buf_cap)
             {
                 buf_cap = (size + 64u + (UINT64_C(1) << 20)) & ~((UINT64_C(1) << 20) - 1u);
                 buf = (uint8_t*)wfg_reserve(buf_cap);
             }
             uint64_t got = 0u;
-            while (buf != NULL && got < size)
+            while (!ok && buf != NULL && got < size)
             {
                 const ssize_t r = read(fd, buf + got, (size_t)(size - got));
                 if (r <= 0) break;
                 got += (uint64_t)r;
             }
-            if (buf != NULL && got == size)
+            if (!ok && buf != NULL && got == size)
             {
                 *out = wfg_hash_bytes(buf, size, NULL);
                 *out_st = st;
@@ -637,6 +678,7 @@ static int wfg_batch_child(WfgBatchUnit* u, int argc, char** argv, const uint8_t
         cv[cn++] = argv[i];
     }
     cv[cn++] = (char*)"--graft-stats";
+    cv[cn++] = (char*)"--graft-unit";
     cv[cn++] = (char*)"-o";
     cv[cn++] = u->out_path;
     cv[cn] = NULL;
@@ -748,6 +790,7 @@ static int wfg_batch_plain(WfgMan* m, WfgBatchUnit* units, uint32_t nunits, uint
     bool first = !wfg_engine_ready;
     if (first)
     {
+        wfg_huge_pages(true);
         if (!wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_ALREADY_ZERO))
         {
             fprintf(stderr, "fatal error: wavefront engine init failed\n");
@@ -868,7 +911,8 @@ static int wfg_batch_main(const char** in_files, const int* in_arg, uint32_t in_
         const char* const base = slash != NULL ? slash + 1 : in_files[u];
         size_t blen = strlen(base);
         if (blen >= 2u && base[blen - 2u] == '.' && base[blen - 1u] == 'c') blen -= 2u;
-        snprintf(bu->out_path, sizeof(bu->out_path), "%.*s.o", (int)blen, base);
+        if (in_count == 1u && wfg_cfg.out_path != NULL) snprintf(bu->out_path, sizeof(bu->out_path), "%s", wfg_cfg.out_path);
+        else snprintf(bu->out_path, sizeof(bu->out_path), "%.*s.o", (int)blen, base);
         snprintf(bu->idx_path, sizeof(bu->idx_path), "%s/%016llx%016llx.idx", wfg_cfg.cache_dir, (unsigned long long)key.hi, (unsigned long long)key.lo);
         bu->dirty = true;
     }
@@ -952,6 +996,8 @@ static int wfg_batch_main(const char** in_files, const int* in_arg, uint32_t in_
             if (mu->valid == WFG_MAN_UNIT_INDEXED) units[u].plain = dirty && other_changed;
             else units[u].plain = dirty && !(mu->valid == WFG_MAN_UNIT_PLAIN && main_changed && !shared_changed);
             if (wfg_cfg.record_all && dirty && mu->valid != WFG_MAN_UNIT_INDEXED) units[u].plain = false;
+            // A command with one unit is somebody's edit loop on that unit: whatever changed, it gets its index now.
+            if (in_count == 1u && dirty && mu->valid != 0u) units[u].plain = false;
         }
     }
     else
@@ -981,11 +1027,7 @@ static int wfg_batch_main(const char** in_files, const int* in_arg, uint32_t in_
         if (units[u].dirty && units[u].plain)
         {
             // No index stands for an object compiled plainly.
-            char obj_path[1100];
-            snprintf(obj_path, sizeof(obj_path), "%s/%016llx%016llx.o", wfg_cfg.cache_dir, (unsigned long long)units[u].key.hi,
-                     (unsigned long long)units[u].key.lo);
             (void)unlink(units[u].idx_path);
-            (void)unlink(obj_path);
         }
     }
 
@@ -1069,6 +1111,7 @@ int main(int argc, char** argv)
     bool force_full = getenv("WFG_FORCE_FULL") != NULL;
     bool graft_info = false;
     bool graft_census = false;
+    bool graft_unit = false; // this process is one unit's own: it records or uses the unit's index
     wfg_cfg.cache_dir = getenv("BUSTER_GRAFT_DIR");
     wfg_cfg.argc = argc;
     wfg_cfg.argv = argv;
@@ -1083,6 +1126,7 @@ int main(int argc, char** argv)
         else if (strcmp(arg, "--graft-dir") == 0 && i + 1 < argc) wfg_cfg.cache_dir = argv[++i];
         else if (strcmp(arg, "--graft-trust-stat") == 0) wfg_cfg.trust_stat = true;
         else if (strcmp(arg, "--graft-stats") == 0) wfg_cfg.stats = true;
+        else if (strcmp(arg, "--graft-unit") == 0) graft_unit = true;
         else if (strcmp(arg, "--graft-no-splice") == 0) wfg_cfg.no_splice = true;
         else if (strcmp(arg, "--graft-record-all") == 0) wfg_cfg.record_all = true;
         else if (strcmp(arg, "--graft-off") == 0) graft_off = true;
@@ -1123,9 +1167,20 @@ int main(int argc, char** argv)
             in_files[in_count++] = arg;
         }
     }
-    if (in_count > 1u && wfg_cfg.out_path == NULL && !graft_off && !graft_info && !graft_census && wfg_cfg.cache_dir != NULL && wfg_cfg.cache_dir[0] != '\0')
+    const bool cached = !graft_off && wfg_cfg.cache_dir != NULL && wfg_cfg.cache_dir[0] != '\0';
+    if (cached) wfg_huge_pages(false);
+    if (in_count > 1u && wfg_cfg.out_path == NULL && cached && !graft_info && !graft_census)
     {
         return wfg_batch_main(in_files, in_arg, in_count, argc, argv);
+    }
+    if (in_count == 1u && cached && !graft_info && !graft_census && !graft_unit && !force_full && !wfg_cfg.record_all)
+    {
+        // One unit with no index yet is a batch of one: its first build records nothing (it costs what the engine
+        // costs), and the unit gets its index when its own file is first edited.
+        static char probe[1024];
+        const WfgHash k = wfg_key_unit(wfg_key_base(argc, argv, in_arg, in_count), in_files[0]);
+        snprintf(probe, sizeof(probe), "%s/%016llx%016llx.idx", wfg_cfg.cache_dir, (unsigned long long)k.hi, (unsigned long long)k.lo);
+        if (access(probe, F_OK) != 0) return wfg_batch_main(in_files, in_arg, in_count, argc, argv);
     }
     if (in_count != 1u)
     {
@@ -1145,16 +1200,14 @@ int main(int argc, char** argv)
     }
     if (graft_off || wfg_cfg.cache_dir == NULL || wfg_cfg.cache_dir[0] == '\0')
     {
-        const int rc = wfg_full_compile(NULL, NULL, (WfgHash){ 0u, 0u });
+        const int rc = wfg_full_compile(NULL, (WfgHash){ 0u, 0u });
         wfg_print_stats("off", NULL, NULL);
         return rc;
     }
 
     const WfgHash key = wfg_key_unit(wfg_key_base(argc, argv, in_arg, in_count), in_files[0]);
     static char idx_path[1024];
-    static char obj_path[1024];
     snprintf(idx_path, sizeof(idx_path), "%s/%016llx%016llx.idx", wfg_cfg.cache_dir, (unsigned long long)key.hi, (unsigned long long)key.lo);
-    snprintf(obj_path, sizeof(obj_path), "%s/%016llx%016llx.o", wfg_cfg.cache_dir, (unsigned long long)key.hi, (unsigned long long)key.lo);
 
     static WfgCache cache;
     static WfgPlan plan;
@@ -1310,37 +1363,19 @@ int main(int argc, char** argv)
             if (v == WFG_VERIFY_SAME)
             {
                 t0 = wfg_now();
-                bool ok = wfg_output_is_current(cache.h, wfg_cfg.out_path);
-                if (!ok)
-                {
-                    const int ofd = open(obj_path, O_RDONLY);
-                    if (ofd >= 0)
-                    {
-                        struct stat st;
-                        if (fstat(ofd, &st) == 0 && (uint64_t)st.st_size == cache.h->obj_size)
-                        {
-                            void* const m = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE | MAP_POPULATE, ofd, 0);
-                            struct stat ost;
-                            if (m != MAP_FAILED && (wfg_cfg.trust_stat || wfg_hash_equal(wfg_hash_bytes((const uint8_t*)m, (uint64_t)st.st_size, NULL), cache.h->obj_hash)) &&
-                                wfg_write_file_inplace(wfg_cfg.out_path, (const uint8_t*)m, (uint64_t)st.st_size, &ost))
-                            {
-                                wfg_record_output(cache.h, &ost);
-                                ok = true;
-                            }
-                        }
-                        (void)close(ofd);
-                    }
-                }
+                const bool ok = wfg_output_is_current(cache.h, wfg_cfg.out_path);
                 wfg_times.write = wfg_now() - t0;
                 if (ok)
                 {
                     wfg_print_stats("same", &plan, NULL);
                     _exit(0);
                 }
-                why = "the cached object is unusable";
+                why = "the object is not the one the last build left";
             }
             else if (v == WFG_VERIFY_EDITS)
             {
+                // A patch reads most of the index: map it all in one call instead of a fault for every few pages.
+                (void)madvise(cache.base, (size_t)cache.size, WFG_MADV_POPULATE_READ);
                 // Names an earlier try of this compile found missing from its environment.
                 const char* const extra_names = getenv("WFG_EXTRA_NAMES");
                 if (extra_names != NULL && extra_names[0] != '\0')
@@ -1356,7 +1391,9 @@ int main(int argc, char** argv)
                         q += n + (comma != NULL ? 1u : 0u);
                     }
                 }
-                if (wfg_rebuild(&cache, &plan, obj_path))
+                static char spare_path[1024];
+                snprintf(spare_path, sizeof(spare_path), "%s/%016llx%016llx.obj", wfg_cfg.cache_dir, (unsigned long long)key.hi, (unsigned long long)key.lo);
+                if (wfg_rebuild(&cache, &plan, wfg_cfg.out_path, spare_path))
                 {
                     wfg_print_stats("splice", &plan, NULL);
                     _exit(0);
@@ -1387,6 +1424,7 @@ int main(int argc, char** argv)
                 }
                 wfg_print_stats("refused", &plan, why);
                 (void)setenv("WFG_FORCE_FULL", "1", 1);
+                wfg_huge_pages(true);
                 (void)execv("/proc/self/exe", argv);
                 return 1;
             }
@@ -1400,7 +1438,7 @@ int main(int argc, char** argv)
             why = "no usable cache";
         }
     }
-    const int rc = wfg_full_compile(idx_path, obj_path, key);
+    const int rc = wfg_full_compile(idx_path, key);
     wfg_print_stats("full", NULL, why);
     return rc;
 }
