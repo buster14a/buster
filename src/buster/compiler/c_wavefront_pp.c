@@ -29,9 +29,16 @@ static uint32_t wf_src_arena_alloc_cold(WfEngine* eng, uint32_t bytes)
 BUSTER_WF_WARM_FE
 static uint32_t wf_src_arena_copy_str_cold(WfEngine* eng, const uint8_t* data, uint32_t len)
 {
-    const uint32_t off = wf_src_arena_alloc_cold(eng, len + 1u);
-    if (off != 0u || !eng->failed)
+    // The byte ahead of the copy is zeroed. Lowering looks at the byte before a string literal for an L, u or U
+    // prefix, and the arena is not cleared between the units of one process: without this a literal copied here
+    // (a macro body parsed late) could stand right after a `u` that an earlier unit's source left behind, and
+    // `sizeof` of it doubled.
+    const uint32_t base = wf_src_arena_alloc_cold(eng, len + 2u);
+    uint32_t off = base;
+    if (base != 0u || !eng->failed)
     {
+        eng->src_arena[base] = '\0';
+        off = base + 1u;
         if (len > 0u) memcpy(eng->src_arena + off, data, len);
         eng->src_arena[off + len] = '\0';
     }
