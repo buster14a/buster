@@ -217,6 +217,9 @@ typedef uint32_t FixupId;
 //     R_X86_64_DTPOFF32; that offset + A, which in an executable is TPOFF32's, from the end of the block.
 //   - TPOFF64, DTPOFF64: TPOFF32's and DTPOFF32's values in 8 bytes, a 64-bit immediate (movabs rax, x@tpoff) or data
 //     (DWARF's location of a TLS variable, `.quad x@dtpoff`): R_X86_64_TPOFF64, R_X86_64_DTPOFF64 (#1115).
+//   - GOTPC32_TLSDESC, TLSDESC_CALL: the gnu2 descriptor access: the descriptor pair's GOT slot as TLSGD's
+//     pair, R_X86_64_GOTPC32_TLSDESC; G + GOT + A - P. TLSDESC_CALL marks the access's call, R_X86_64_TLSDESC_CALL,
+//     with no field of its own (#4944).
 // Imported objects and the assembler have the last five (libgcc.a's decimal floating point and split-stack members,
 // GCC 16's libgcc_eh.a's heap trampolines, and compilers' -S output); the code generator makes local-exec and
 // initial-exec accesses, and in position-independent code (-fPIC's, #2101) TLSGD, TLSLD and DTPOFF32 in its
@@ -240,7 +243,9 @@ typedef uint32_t FixupId;
 #define BUSTER_LINK_FIXUP_DTPOFF32 16
 #define BUSTER_LINK_FIXUP_TPOFF64 17
 #define BUSTER_LINK_FIXUP_DTPOFF64 18
-#define BUSTER_LINK_FIXUP_KINDS 19
+#define BUSTER_LINK_FIXUP_GOTPC32_TLSDESC 19
+#define BUSTER_LINK_FIXUP_TLSDESC_CALL 20
+#define BUSTER_LINK_FIXUP_KINDS 21
 // A fixup's kind is its BUSTER_LINK_FIXUP_KIND bits, and BUSTER_LINK_FIXUP_WIDE says its addend is in the side table.
 #define BUSTER_LINK_FIXUP_KIND 0x7f
 #define BUSTER_LINK_FIXUP_WIDE 0x80
@@ -389,6 +394,20 @@ static const LinkFixupKind link_fixup_kinds[BUSTER_LINK_FIXUP_KINDS] = {
         .width = 8,
         .pc_relative = false,
         .fields = BUSTER_LINK_FIELDS_ABSOLUTE64,
+    },
+    // The gnu2 TLS descriptor access: GOTPC32_TLSDESC's field reaches the symbol's descriptor pair (as
+    // TLSGD's does), and TLSDESC_CALL marks the access's call with no field of its own (#4944).
+    [BUSTER_LINK_FIXUP_GOTPC32_TLSDESC] = {
+        .name = "gotpc32_tlsdesc",
+        .width = 4,
+        .pc_relative = true,
+        .fields = BUSTER_LINK_FIELDS_RIP,
+    },
+    [BUSTER_LINK_FIXUP_TLSDESC_CALL] = {
+        .name = "tlsdesc_call",
+        .width = 0,
+        .pc_relative = false,
+        .fields = 0,
     },
 };
 
@@ -1915,7 +1934,8 @@ static __attribute__((unused)) bool link_check_target(const Link* link, AtomId a
     const uint8_t flags = link->symbols.flags[target];
     const uint8_t source = link->symbols.source[target];
     const bool tls_kind = kind == BUSTER_LINK_FIXUP_TPOFF32 || kind == BUSTER_LINK_FIXUP_GOTTPOFF || kind == BUSTER_LINK_FIXUP_TLSGD || kind == BUSTER_LINK_FIXUP_TLSLD ||
-                          kind == BUSTER_LINK_FIXUP_DTPOFF32 || kind == BUSTER_LINK_FIXUP_TPOFF64 || kind == BUSTER_LINK_FIXUP_DTPOFF64;
+                          kind == BUSTER_LINK_FIXUP_DTPOFF32 || kind == BUSTER_LINK_FIXUP_TPOFF64 || kind == BUSTER_LINK_FIXUP_DTPOFF64 ||
+                          kind == BUSTER_LINK_FIXUP_GOTPC32_TLSDESC || kind == BUSTER_LINK_FIXUP_TLSDESC_CALL;
     const bool size_kind = kind == BUSTER_LINK_FIXUP_SIZE32 || kind == BUSTER_LINK_FIXUP_SIZE64;
     const bool tls_target = (flags & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_TLS;
     const bool local = (flags & BUSTER_LINK_SYMBOL_BINDING) == BUSTER_LINK_SYMBOL_LOCAL;
@@ -1938,7 +1958,8 @@ static __attribute__((unused)) bool link_check_target(const Link* link, AtomId a
     {
         const bool through_got = kind == BUSTER_LINK_FIXUP_CALL_GOT || kind == BUSTER_LINK_FIXUP_LOAD_GOT || kind == BUSTER_LINK_FIXUP_GOTPCREL || kind == BUSTER_LINK_FIXUP_GOTTPOFF;
         const bool call = kind == BUSTER_LINK_FIXUP_CALL && (flags & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_FUNCTION;
-        valid = through_got || kind == BUSTER_LINK_FIXUP_TLSGD || kind == BUSTER_LINK_FIXUP_ABS64 || call;
+        valid = through_got || kind == BUSTER_LINK_FIXUP_TLSGD || kind == BUSTER_LINK_FIXUP_ABS64 || call ||
+                kind == BUSTER_LINK_FIXUP_GOTPC32_TLSDESC || kind == BUSTER_LINK_FIXUP_TLSDESC_CALL;
     }
     return valid;
 }
@@ -2336,11 +2357,13 @@ static LinkError link_check_atom_fixups_mode(const Link* link, AtomId atom, uint
     const __m512i own_unit = _mm512_set1_epi64(unit);
     const __m512i shared_unit = _mm512_set1_epi64(BUSTER_LINK_UNIT_SHARED);
     const uint64_t tls_kinds = (1ull << BUSTER_LINK_FIXUP_TPOFF32) | (1ull << BUSTER_LINK_FIXUP_GOTTPOFF) | (1ull << BUSTER_LINK_FIXUP_TLSGD) | (1ull << BUSTER_LINK_FIXUP_TLSLD) |
-                               (1ull << BUSTER_LINK_FIXUP_DTPOFF32) | (1ull << BUSTER_LINK_FIXUP_TPOFF64) | (1ull << BUSTER_LINK_FIXUP_DTPOFF64);
+                               (1ull << BUSTER_LINK_FIXUP_DTPOFF32) | (1ull << BUSTER_LINK_FIXUP_TPOFF64) | (1ull << BUSTER_LINK_FIXUP_DTPOFF64) |
+                               (1ull << BUSTER_LINK_FIXUP_GOTPC32_TLSDESC) | (1ull << BUSTER_LINK_FIXUP_TLSDESC_CALL);
     const uint64_t size_kinds = (1ull << BUSTER_LINK_FIXUP_SIZE32) | (1ull << BUSTER_LINK_FIXUP_SIZE64);
     const uint64_t got_kinds = (1ull << BUSTER_LINK_FIXUP_CALL_GOT) | (1ull << BUSTER_LINK_FIXUP_LOAD_GOT) | (1ull << BUSTER_LINK_FIXUP_GOTPCREL) |
                                (1ull << BUSTER_LINK_FIXUP_GOTTPOFF);
-    const uint64_t shared_reaching_kinds = got_kinds | (1ull << BUSTER_LINK_FIXUP_TLSGD) | (1ull << BUSTER_LINK_FIXUP_ABS64);
+    const uint64_t shared_reaching_kinds = got_kinds | (1ull << BUSTER_LINK_FIXUP_TLSGD) | (1ull << BUSTER_LINK_FIXUP_ABS64) |
+                                           (1ull << BUSTER_LINK_FIXUP_GOTPC32_TLSDESC) | (1ull << BUSTER_LINK_FIXUP_TLSDESC_CALL);
     bool binding = false;
     for (uint64_t i = 0; !record && !binding && i < count; i += BUSTER_LINK_CHECK_BATCH)
     {

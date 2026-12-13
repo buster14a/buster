@@ -287,7 +287,12 @@ BUSTER_INLINE bool executable_patch_other(ExecutablePatch patch, uint8_t* bytes,
             break;
         case BUSTER_LINK_FIXUP_TLSGD:
         case BUSTER_LINK_FIXUP_TLSLD:
-            value = patch.tlsgd_slots != 0 ? patch.base + patch.got + 8 * (kind == BUSTER_LINK_FIXUP_TLSGD ? patch.tlsgd_slots[target] : patch.tlsld_slot) + (uint64_t)addend - (uint64_t)place : 0;
+        case BUSTER_LINK_FIXUP_GOTPC32_TLSDESC:
+            value = patch.tlsgd_slots != 0 ? patch.base + patch.got + 8 * (kind == BUSTER_LINK_FIXUP_TLSLD ? patch.tlsld_slot : patch.tlsgd_slots[target]) + (uint64_t)addend - (uint64_t)place : 0;
+            break;
+        case BUSTER_LINK_FIXUP_TLSDESC_CALL:
+            // The access's call marker (#4944): no field of its own, patched nowhere.
+            value = 0;
             break;
         default:
             // No other kind fits a field: link_check refuses kinds that don't exist, and TLSGD and TLSLD, relaxed with
@@ -302,10 +307,13 @@ BUSTER_INLINE bool executable_patch_other(ExecutablePatch patch, uint8_t* bytes,
     const bool sequence = tls_access ? executable_relax_tls(&patch, bytes, address, begin, end, fixup) : relaxed_call;
     // Width 4 sign-extended fits exactly when the wrapped value passes int32's ends: +2^31 wraps the negative half
     // onto [0, 2^31), so one unsigned test covers both (#4819).
-    const bool fits = sequence || width == 8 || (width == 4 && (zero_extended ? value <= (uint64_t)UINT32_MAX : value + (uint64_t)0x80000000 <= (uint64_t)UINT32_MAX));
+    const bool fits = sequence || kind == BUSTER_LINK_FIXUP_TLSDESC_CALL || width == 8 || (width == 4 && (zero_extended ? value <= (uint64_t)UINT32_MAX : value + (uint64_t)0x80000000 <= (uint64_t)UINT32_MAX));
+    // An unpaired TLSDESC access (a static image) has no descriptor to name: the value above is 0 for it, which
+    // must fail the link rather than patch silently (#4944).
+    const bool unpaired_tlsdesc = kind == BUSTER_LINK_FIXUP_GOTPC32_TLSDESC && patch.tlsgd_slots == 0;
     // A value that doesn't fit fails the link, and its field is zeroed over what executable_patch_pc32 wrote, so that
     // either path leaves the same bytes.
-    value = fits ? value : 0;
+    value = fits && !unpaired_tlsdesc ? value : 0;
     if (sequence)
     {
         // The relaxation wrote the access's bytes, its call's among them.
@@ -318,12 +326,12 @@ BUSTER_INLINE bool executable_patch_other(ExecutablePatch patch, uint8_t* bytes,
     {
         memcpy(bytes + offset, &value, 8);
     }
-    else
+    else if (kind != BUSTER_LINK_FIXUP_TLSDESC_CALL)
     {
         const uint32_t narrow = (uint32_t)value;
         memcpy(bytes + offset, &narrow, 4);
     }
-    return fits;
+    return fits && !unpaired_tlsdesc;
 }
 
 // S + A (64-bit, image base plus signed 32-bit symbol reference) into each 8-byte field of ABS64 fixups [begin, end).
@@ -2931,6 +2939,9 @@ struct ExecutableShared
     // ordinary GOT slots in symbol order; a single TLSLD pair follows them. No fixup or symbol is reordered, each
     // lane owns complete words, and the arrays live until executable_write returns. Masked tails use logical counts.
     uint64_t* tlsgd_marks;
+    // The tlsgd-marked symbols a GOTPC32_TLSDESC fixup reaches (#4944): their pairs take one R_X86_64_TLSDESC
+    // relocation each, where a TLSGD pair takes its DTPMOD64 (and TPOFF64 for an import).
+    uint64_t* tlsdesc_marks;
     uint32_t* tlsgd_slots;
     // A position-dependent dynamic executable's: each lane's bitset of the weak references to nothing (dynamic symbols
     // that aren't imports) that a fixup reaches other than through the GOT, by a call or by an ABS64 (words_per_lane
@@ -3894,7 +3905,8 @@ static bool executable_class_is_written(uint8_t class)
 // Whether a fixup's kind reads its target's GOT slot.
 static bool executable_kind_reads_got(uint8_t kind)
 {
-    return kind == BUSTER_LINK_FIXUP_CALL_GOT || kind == BUSTER_LINK_FIXUP_LOAD_GOT || kind == BUSTER_LINK_FIXUP_GOTPCREL || kind == BUSTER_LINK_FIXUP_GOTTPOFF;
+    return kind == BUSTER_LINK_FIXUP_CALL_GOT || kind == BUSTER_LINK_FIXUP_LOAD_GOT || kind == BUSTER_LINK_FIXUP_GOTPCREL || kind == BUSTER_LINK_FIXUP_GOTTPOFF ||
+           kind == BUSTER_LINK_FIXUP_GOTPC32_TLSDESC;
 }
 
 // A dynamic PIE's filter of the symbols that the image doesn't define (sources NONE, RUNTIME_SHARED and ABSOLUTE: weak
@@ -4165,9 +4177,10 @@ static void executable_mark_all(Link* link, ExecutableShared* shared, uint32_t l
 static void executable_check_direct(const Link* link, ExecutableShared* shared, uint32_t lane, FixupId fixup, uint64_t* refused)
 {
     const SymbolId target = link->fixups.target[fixup];
-    if (!executable_bit(shared->relative_bits, target))
+    const uint8_t kind = link->fixups.kind[fixup] & BUSTER_LINK_FIXUP_KIND;
+    // A TLSDESC_CALL marker (#4944) reaches its symbol's descriptor pair alone: no slot, stub or refusal.
+    if (kind != BUSTER_LINK_FIXUP_TLSDESC_CALL && !executable_bit(shared->relative_bits, target))
     {
-        const uint8_t kind = link->fixups.kind[fixup] & BUSTER_LINK_FIXUP_KIND;
         const bool call = kind == BUSTER_LINK_FIXUP_CALL;
         const bool relative = kind == BUSTER_LINK_FIXUP_PC32 || kind == BUSTER_LINK_FIXUP_PC64;
         const bool dynamic = executable_bit(shared->dynamic_bits, target);
@@ -4517,9 +4530,11 @@ static void executable_count(Link* link, ExecutableShared* shared, uint32_t lane
     uint64_t* candidates = shared->relax_marks + lane * shared->words_per_lane;
     memset(candidates, 0, shared->words_per_lane * sizeof(*candidates));
     uint64_t* tlsgd_marks = shared->tlsgd_marks != 0 ? shared->tlsgd_marks + lane * shared->words_per_lane : 0;
+    uint64_t* tlsdesc_marks = shared->tlsdesc_marks != 0 ? shared->tlsdesc_marks + lane * shared->words_per_lane : 0;
     if (tlsgd_marks != 0)
     {
         memset(tlsgd_marks, 0, shared->words_per_lane * sizeof(*tlsgd_marks));
+        memset(tlsdesc_marks, 0, shared->words_per_lane * sizeof(*tlsdesc_marks));
     }
     if (dynamic || shared->runtime)
     {
@@ -4625,14 +4640,20 @@ static void executable_count(Link* link, ExecutableShared* shared, uint32_t lane
         {
             // General-dynamic accesses share a pair per symbol, independently of initial-exec's slots. All local-
             // dynamic accesses share one module pair. Only local-exec is impossible in a shared library.
-            const uint64_t gd = valid & _mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8(BUSTER_LINK_FIXUP_TLSGD));
+            const uint64_t gd = valid & (_mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8(BUSTER_LINK_FIXUP_TLSGD)) |
+                                         _mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8(BUSTER_LINK_FIXUP_GOTPC32_TLSDESC)));
             const uint64_t ld = valid & _mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8(BUSTER_LINK_FIXUP_TLSLD));
             const uint64_t refused_kinds = valid & (_mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8(BUSTER_LINK_FIXUP_TPOFF32)) |
                                                     _mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8(BUSTER_LINK_FIXUP_TPOFF64)));
             for (uint64_t left = gd; left != 0; left &= left - 1)
             {
-                const SymbolId target = fixups->target[group + (FixupId)__builtin_ctzll(left)];
+                const FixupId at = group + (FixupId)__builtin_ctzll(left);
+                const SymbolId target = fixups->target[at];
                 tlsgd_marks[target / 64] |= 1ull << (target % 64);
+                if ((fixups->kind[at] & BUSTER_LINK_FIXUP_KIND) == BUSTER_LINK_FIXUP_GOTPC32_TLSDESC)
+                {
+                    tlsdesc_marks[target / 64] |= 1ull << (target % 64);
+                }
                 // A hidden undefined weak TLS symbol has neither an image module nor a dynamic lookup. Giving it
                 // this image's module pair would turn an absent definition into an unrelated TLS address.
                 refused += link->symbols.atom[target] == 0 && !executable_bit(shared->dynamic_bits, target) ? 1 : 0;
@@ -4641,6 +4662,31 @@ static void executable_count(Link* link, ExecutableShared* shared, uint32_t lane
             pie_direct &= ~(gd | ld);
             refused += (uint64_t)__builtin_popcountll(refused_kinds);
             initial_exec += (uint64_t)__builtin_popcountll(valid & _mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8(BUSTER_LINK_FIXUP_GOTTPOFF)));
+        }
+        if (shared->tlsgd_marks != 0 && shared->scope != BUSTER_EXECUTABLE_SCOPE_SHARED)
+        {
+            // A dynamic executable's descriptor pairs (#4944), marked as a shared library's TLSGD pairs are:
+            // unrelaxed, through the loader's resolver.
+            const uint64_t gd = valid & (_mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8(BUSTER_LINK_FIXUP_TLSGD)) |
+                                         _mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8(BUSTER_LINK_FIXUP_GOTPC32_TLSDESC)));
+            for (uint64_t left = gd; left != 0; left &= left - 1)
+            {
+                const FixupId at = group + (FixupId)__builtin_ctzll(left);
+                const SymbolId target = fixups->target[at];
+                tlsgd_marks[target / 64] |= 1ull << (target % 64);
+                if ((fixups->kind[at] & BUSTER_LINK_FIXUP_KIND) == BUSTER_LINK_FIXUP_GOTPC32_TLSDESC)
+                {
+                    tlsdesc_marks[target / 64] |= 1ull << (target % 64);
+                }
+                refused += link->symbols.atom[target] == 0 && !executable_bit(shared->dynamic_bits, target) ? 1 : 0;
+            }
+            pie_direct &= ~gd;
+        }
+        // A TLSDESC access with no descriptor pairs (a static image, whose relocator does not process
+        // R_X86_64_TLSDESC) is refused here so the relocation walk reports it (#4944).
+        if (shared->tlsgd_slots == 0)
+        {
+            refused += (uint64_t)__builtin_popcountll(valid & _mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8(BUSTER_LINK_FIXUP_GOTPC32_TLSDESC)));
         }
         if (shared->relaxes_tls)
         {
@@ -4793,6 +4839,7 @@ static void executable_reduce_got(const Link* link, ExecutableShared* shared, ui
         uint64_t candidates = 0;
         uint64_t canonical = 0;
         uint64_t gd = 0;
+        uint64_t tlsdesc = 0;
         uint64_t zero = 0;
         for (uint32_t other = 0; other < lanes; other += 1)
         {
@@ -4801,6 +4848,7 @@ static void executable_reduce_got(const Link* link, ExecutableShared* shared, ui
             candidates |= shared->relax_marks[other * shared->words_per_lane + word];
             canonical |= shared->ifuncs ? shared->canonical_marks[other * shared->words_per_lane + word] : 0;
             gd |= shared->tlsgd_marks != 0 ? shared->tlsgd_marks[other * shared->words_per_lane + word] : 0;
+            tlsdesc |= shared->tlsdesc_marks != 0 ? shared->tlsdesc_marks[other * shared->words_per_lane + word] : 0;
             zero |= shared->zero_marks != 0 ? shared->zero_marks[other * shared->words_per_lane + word] : 0;
         }
         // A weak reference to nothing that a position-dependent executable's field takes at address 0 has no stub (nor its
@@ -4828,9 +4876,12 @@ static void executable_reduce_got(const Link* link, ExecutableShared* shared, ui
         if (shared->tlsgd_marks != 0)
         {
             shared->tlsgd_marks[word] = gd;
+            shared->tlsdesc_marks[word] = tlsdesc;
             const uint64_t pairs = (uint64_t)__builtin_popcountll(gd);
+            const uint64_t symbolic_gd = executable_slots_of_class(link, shared, word, gd, BUSTER_EXECUTABLE_RELOCATION_SYMBOLIC);
             tlsgd_pairs += pairs;
-            tlsgd_relocations += pairs + (uint64_t)__builtin_popcountll(executable_slots_of_class(link, shared, word, gd, BUSTER_EXECUTABLE_RELOCATION_SYMBOLIC));
+            // A TLSDESC pair takes one relocation; a TLSGD pair its DTPMOD64 and, for an import, TPOFF64 (#4944).
+            tlsgd_relocations += pairs + (uint64_t)__builtin_popcountll(symbolic_gd & ~tlsdesc);
         }
         count += (uint64_t)__builtin_popcountll(marks);
         if (stubbed)
@@ -5145,7 +5196,7 @@ static bool executable_is_refused(const Link* link, const ExecutableShared* shar
     // A dynamic PIE's general-dynamic access to an import relaxes to initial-exec through its GOT slot, when the PIE
     // relaxes its accesses (executable_check_direct's rule).
     const bool initial_exec = scope == BUSTER_EXECUTABLE_SCOPE_IMPORTS && kind == BUSTER_LINK_FIXUP_TLSGD && relaxes_tls;
-    const bool direct = !executable_kind_reads_got(kind) && kind != BUSTER_LINK_FIXUP_ABS64 && kind != BUSTER_LINK_FIXUP_CALL && !dynamic_tls && !initial_exec;
+    const bool direct = !executable_kind_reads_got(kind) && kind != BUSTER_LINK_FIXUP_ABS64 && kind != BUSTER_LINK_FIXUP_CALL && kind != BUSTER_LINK_FIXUP_TLSDESC_CALL && !dynamic_tls && !initial_exec;
     const bool relative = kind == BUSTER_LINK_FIXUP_PC32 || kind == BUSTER_LINK_FIXUP_PC64;
     const bool absolute = link->symbols.source[target] == BUSTER_LINK_SOURCE_ABSOLUTE;
     const bool missing_tls_pair = scope == BUSTER_EXECUTABLE_SCOPE_SHARED && kind == BUSTER_LINK_FIXUP_TLSGD &&
@@ -5153,12 +5204,14 @@ static bool executable_is_refused(const Link* link, const ExecutableShared* shar
     const bool dynamic_direct = direct && class == BUSTER_EXECUTABLE_RELOCATION_SYMBOLIC && (pie || import);
     const bool zero = pie && relative && executable_is_absolute_zero(link, target, scope);
     const bool absolute_refused = pie && absolute && executable_refuses_absolute(kind);
-    const bool refused = (relocated && (text || absolute32)) || dynamic_direct || zero || absolute_refused || missing_tls_pair ||
+    // A TLSDESC access with no descriptor pairs allocated (a static image) cannot be relocated (#4944).
+    const bool tlsdesc_unpaired = kind == BUSTER_LINK_FIXUP_GOTPC32_TLSDESC && shared->tlsgd_slots == 0;
+    const bool refused = (relocated && (text || absolute32)) || dynamic_direct || tlsdesc_unpaired || zero || absolute_refused || missing_tls_pair ||
                          (scope == BUSTER_EXECUTABLE_SCOPE_SHARED && (executable_shared_refuses(kind) || (module_kind && link->symbols.atom[target] == 0)));
     *cause = !refused                          ? EXECUTABLE_CAUSE_NONE :
              relocated && text                 ? EXECUTABLE_CAUSE_RELOCATION_TEXT :
              relocated && absolute32           ? EXECUTABLE_CAUSE_RELOCATION_ABSOLUTE32 :
-             dynamic_direct                    ? EXECUTABLE_CAUSE_RELOCATION_DYNAMIC :
+             dynamic_direct || tlsdesc_unpaired ? EXECUTABLE_CAUSE_RELOCATION_DYNAMIC :
              zero                              ? EXECUTABLE_CAUSE_RELOCATION_ZERO :
              absolute_refused                  ? EXECUTABLE_CAUSE_RELOCATION_ABSOLUTE : EXECUTABLE_CAUSE_RELOCATION_SHARED;
     return refused;
@@ -6471,6 +6524,17 @@ static void executable_dynamic_relocations(const Link* link, ExecutableShared* s
             const bool symbolic = executable_bit(shared->dynamic_bits, symbol);
             const uint64_t slot = shared->tlsgd_slots[symbol];
             const uint32_t index = symbolic ? symbols->dynamic_index[symbol] : 0;
+            if (shared->tlsdesc_marks != 0 && (shared->tlsdesc_marks[word] >> (symbol % 64) & 1) != 0)
+            {
+                // A TLSDESC pair takes one R_X86_64_TLSDESC relocation, as GNU ld writes it (#4944).
+                rela[got_tlsgd] = (Elf64_Rela){
+                    .r_offset = got + 8 * slot,
+                    .r_info = ELF64_R_INFO(symbols->dynamic_index[symbol], R_X86_64_TLSDESC),
+                    .r_addend = 0,
+                };
+                got_tlsgd += 1;
+                continue;
+            }
             rela[got_tlsgd] = (Elf64_Rela){
                 .r_offset = got + 8 * slot,
                 .r_info = ELF64_R_INFO(index, R_X86_64_DTPMOD64),
@@ -7015,11 +7079,24 @@ static ExecutableShared* executable_allocate(Arena* arena, const Link* link, uin
         shared->zero_marks = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, lanes * shared->words_per_lane);
         fits = shared->zero_marks != 0;
     }
-    if (fits && shared->scope == BUSTER_EXECUTABLE_SCOPE_SHARED)
+    // Descriptor pairs are a shared library's TLSGD machinery, and a dynamic executable's TLSDESC accesses'
+    // (#4944): allocated when either wants them.
+    bool tlsdesc = false;
+    // A static PIE's _dl_relocate_static_pie does not process TLSDESC relocations (no interpreter names the
+    // loader that would; see the refusal in executable_count).
+    if (dynamic != 0 && shared->scope != BUSTER_EXECUTABLE_SCOPE_SHARED && dynamic->interpreter.length != 0)
+    {
+        for (FixupId f = 1; !tlsdesc && f < link->fixups.count; f += 1)
+        {
+            tlsdesc = (link->fixups.kind[f] & BUSTER_LINK_FIXUP_KIND) == BUSTER_LINK_FIXUP_GOTPC32_TLSDESC;
+        }
+    }
+    if (fits && (shared->scope == BUSTER_EXECUTABLE_SCOPE_SHARED || tlsdesc))
     {
         shared->tlsgd_marks = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, lanes * shared->words_per_lane);
+        shared->tlsdesc_marks = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, lanes * shared->words_per_lane);
         shared->tlsgd_slots = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, link->symbols.count);
-        fits = shared->tlsgd_marks != 0 && shared->tlsgd_slots != 0;
+        fits = shared->tlsgd_marks != 0 && shared->tlsdesc_marks != 0 && shared->tlsgd_slots != 0;
     }
     if (fits && shared->ifuncs)
     {
@@ -9410,9 +9487,26 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
     // Lay out (every lane alike), place each lane's atoms, slots and stubs, and have lane 0 allocate what the layout
     // sizes. A lane without room for the layout fails in its error slot, so that the sync below stops every lane. Lane 0
     // first looks for the fixups a dynamic PIE can't relocate, when the counts say there are some.
-    if (ok && dynamic && lane == 0)
+    if (ok && lane == 0 && shared->dynamic_counts != 0)
     {
+        // A static image's walk too (#4944), where its counts exist: its counts refuse only what the walk
+        // then reports before any output is opened, where the patch's own failure would leave a truncated
+        // output behind.
         executable_check_relocations(link, shared, lanes, executable_error(shared, EXECUTABLE_PHASE_LAYOUT, lane, lanes));
+    }
+    if (ok && lane == 0 && shared->tlsgd_slots == 0)
+    {
+        // A plain static link has no counts to walk (#4944): refuse its TLSDESC accesses here, before the
+        // output is opened, naming the first one's fixup.
+        for (FixupId f = 1; f < link->fixups.count; f += 1)
+        {
+            if ((link->fixups.kind[f] & BUSTER_LINK_FIXUP_KIND) == BUSTER_LINK_FIXUP_GOTPC32_TLSDESC)
+            {
+                executable_lane_fail_detail(executable_error(shared, EXECUTABLE_PHASE_LAYOUT, lane, lanes), EXECUTABLE_ERROR_RELOCATION,
+                                            EXECUTABLE_CAUSE_RELOCATION_DYNAMIC, 0, 0, 0, 0, f);
+                break;
+            }
+        }
     }
     // An undefined static __tls_get_addr requires every reference to belong to an access. With a definition, and in a
     // dynamic PIE, each access still needs its call, but ordinary references to the function are preserved.
