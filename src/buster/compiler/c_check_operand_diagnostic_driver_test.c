@@ -16,14 +16,14 @@ static void check_test_driver_operand_deferred(CheckTest* test, const char* clan
     for (uint32_t lane = 0; lane < BUSTER_ARRAY_LENGTH(lanes); lane += 1)
     {
         char* arguments[] = { (char*)(executable != NULL ? executable : "/proc/self/exe"), fixture->c23 ? "-std=c23" : "-std=gnu17",
-                              "-c", "-o", object, "-fno-caret-diagnostics", (char*)fixture->name, "--deferred-bodies", "--lanes",
+                              "-c", "-o", object, "-fno-caret-diagnostics", (char*)fixture->name, "--lanes",
                               (char*)lanes[lane], (char*)fixture->options[0], NULL };
         unlink(object);
         char* actual = NULL;
         const int status = check_test_driver_spawn(arguments, &actual);
         const bool same = expected != NULL && actual != NULL && strcmp(expected, actual) == 0 && status == oracle;
         char description[256];
-        snprintf(description, sizeof(description), "%s %s deferred lanes=%s: complete Clang diagnostics and object publication",
+        snprintf(description, sizeof(description), "%s %s lanes=%s: complete Clang diagnostics and object publication",
                  fixture->name, fixture->c23 ? "c23" : "gnu17", lanes[lane]);
         check_test_expect(test, same && (access(object, F_OK) == 0) == (status == 0), description);
         if (!same)
@@ -38,7 +38,7 @@ static void check_test_driver_operand_deferred(CheckTest* test, const char* clan
 }
 
 // Compatible atomic conditional arms must preserve the selected value as well as their type. Compile the original
-// source with each reader and the deferred path, link it with the same Clang driver, and run its two-arm controls.
+// source with each reader and on lanes, link it with the same Clang driver, and run its two-arm controls.
 static void check_test_driver_atomic_conditional(CheckTest* test, const char* clang, const char* executable, const char* directory)
 {
     char source[PATH_MAX];
@@ -59,7 +59,6 @@ static void check_test_driver_atomic_conditional(CheckTest* test, const char* cl
         }
         else if (route == 3)
         {
-            arguments[count++] = "--deferred-bodies";
             arguments[count++] = "--lanes";
             arguments[count++] = "3";
         }

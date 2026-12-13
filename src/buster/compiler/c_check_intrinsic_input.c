@@ -100,7 +100,7 @@ static uint64_t check_input_intrinsic_operands(const CheckInputReader* reader, u
     const uint8_t* deferred_tokens = reader->output->deferred_tokens;
     uint64_t result = check_input_scan_equal(parser->tokens.kinds, first, count, PARSE_KIND_IDENTIFIER) &
                       check_input_scan_equal(parser->tree.roles, first, count, PARSE_ROLE_OPERAND);
-    if (deferred_tokens != 0 && reader->deferred == 0)
+    if (deferred_tokens != 0)
     {
         result &= ~check_input_scan_nonzero(deferred_tokens, first, count);
     }

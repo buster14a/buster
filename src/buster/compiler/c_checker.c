@@ -423,19 +423,6 @@ struct CheckStatistics
     uint64_t query_replay_nodes;
     uint64_t output_bytes;
     uint64_t scratch_bytes;
-    // The memoized transitions (#1050, c_check_transitions.c): the nodes an earlier node's answer completed
-    // (hits, of which those found after the batch their operands waited in ran: flushed hits), those probed and not found
-    // (misses), those whose operator memoizes but an operand or argument of which has no class, a fault or an overload set
-    // (folds), the entries inserted and the table's entries at the end, and with CheckOptions.verify_transitions, the hits
-    // checked by their actions too (verified) and those whose action gave another answer (mismatches).
-    uint32_t transition_hits;
-    uint32_t transition_flushed_hits;
-    uint32_t transition_misses;
-    uint32_t transition_folds;
-    uint32_t transition_inserts;
-    uint32_t transition_entries;
-    uint32_t transition_verified;
-    uint32_t transition_mismatches;
 };
 
 typedef struct CheckStoreEffect CheckStoreEffect;
@@ -733,13 +720,6 @@ struct CheckOptions
     // their order since the benchmark measured the two on the same actions and postorder won (#133's open question;
     // docs/c-checker.md, "Level order or postorder"); it takes the regions. The typed stream is the same.
     bool level_order;
-    // The memoized transitions (#1050, c_check_transitions.c) rather than node order: opt in (the
-    // driver's --check-transitions), since they don't save a large fraction of check-expressions, and the benchmark compares
-    // them (docs/c-checker.md, "Memoized transitions"). Level order takes none.
-    bool transitions;
-    // Each transition hit's action run as well, its result stored and compared with the transition's
-    // (CheckStatistics.transition_mismatches): the tests' check of the memo, node by node.
-    bool verify_transitions;
     // The caller knows that no copy of `output` pushed past its length, so that arena_untouched tells whether its bytes
     // past it are as the kernel mapped them, zero (#628's fresh_output): the C driver's output arena, whose first user the
     // run is. The run then clears no column and writes no zero in its main loop (CheckStream.zero_columns).
@@ -3243,17 +3223,16 @@ static void check_graph_special_action(TypeTable* types, const CheckGraph* graph
 #include "c_check_overload_graph.c"
 #include "c_check_region_graph.c"
 
-// A node's action, its result stored, with `guards` receiving what it read of its source position (CheckAction.guards),
-// or null. Always inlined (#880), as profile-guided builds do; hot caller: check_graph_scalar_node, once per impure node.
+// A node's action, its result stored. Always inlined (#880), as profile-guided builds do; hot caller:
+// check_graph_scalar_node, once per impure node.
 static inline __attribute__((always_inline)) void check_graph_node_action(TypeTable* types, const CheckGraph* graph, CheckStream* stream, uint32_t node, CheckValue* arguments,
-                                                                          Arena* scratch, CheckActionGuards* guards)
+                                                                          Arena* scratch)
 {
     CheckAction action;
     CheckActionResult result;
     check_graph_action(graph, stream, node, arguments, &action);
     // (The actions' own one-at-a-time arms, CheckAction.scalar, are the constant conditions' evaluator's: #2924's phase D.)
     action.scalar = false;
-    action.guards = guards;
     // Without overload candidates every value's overload head is zero (check_graph_validate checks the leaves', and the
     // actions only preserve their operands'): no call is contextual, and no operand takes an overload (#530).
     // The cases before the action's computation, the last, are rare at a node, and each begins with a hinted test (#1175):
@@ -3380,13 +3359,6 @@ static inline __attribute__((always_inline)) void check_graph_node_action(TypeTa
     stream->statistics.scalar_nodes += 1;
 }
 
-// check_graph_node_action out of line, for the memoized transitions (c_check_transitions.c).
-static void check_graph_guarded_node(TypeTable* types, const CheckGraph* graph, CheckStream* stream, uint32_t node, CheckValue* arguments, Arena* scratch,
-                                     CheckActionGuards* guards)
-{
-    check_graph_node_action(types, graph, stream, node, arguments, scratch, guards);
-}
-
 // Whether node `node` is a discard of an rvalue that check_graph_discard takes, with that rvalue in `value`: a cast to void,
 // a statement's value as the reader gives it (check_input_expression_terminator), of a valid rvalue without an overload set
 // that is no array, function, vector or complex value, outside a constant evaluation and FP_ENV_ACCESS, in a graph without
@@ -3469,7 +3441,7 @@ static inline __attribute__((always_inline)) void check_graph_scalar_node(TypeTa
     }
     else
     {
-        check_graph_node_action(types, graph, stream, node, arguments, scratch, NULL);
+        check_graph_node_action(types, graph, stream, node, arguments, scratch);
     }
 }
 
@@ -3613,7 +3585,7 @@ static void check_graph_region_postorder(TypeTable* types, const CheckGraph* gra
                 }
                 else if (open && !check_action_fold_operator(graph->ops[node]))
                 {
-                    check_graph_node_action(types, graph, stream, node, 0, 0, NULL);
+                    check_graph_node_action(types, graph, stream, node, 0, 0);
                     marks[node] |= BUSTER_CHECK_MARK_DONE;
                     node += 1;
                 }
@@ -3657,7 +3629,6 @@ static void check_graph_region_postorder(TypeTable* types, const CheckGraph* gra
     }
 }
 
-#include "c_check_transitions.c"
 
 static void check_graph_report(const CheckGraph* graph, CheckStream* stream, uint32_t node, CheckMessage message, CheckDiagnostic diagnostic, CheckFault fault)
 {
@@ -4526,24 +4497,10 @@ static bool check_graph_run(TypeTable* types, const CheckGraph* graph, Arena* ou
         {
             memset(stream->argument_conversions, 0, (size_t)graph->argument_count * sizeof(*stream->argument_conversions));
         }
-        // The memoized transitions (#1050, c_check_transitions.c) where the options ask for them, unless overload sets make
-        // operands contextual, a column its keys read is absent (as check_graph_validate's blocks need theirs), or the
-        // scratch arena has no room for the table. Otherwise, in node order: the leaves without their actions and the other
-        // nodes one at a time, or with its regions (CheckOptions.regions, level_order) each run of pure nodes as a region.
-        const bool columns = graph->types != NULL && graph->members != NULL && graph->argument_offsets != NULL && graph->argument_counts != NULL;
-        const bool transitions = !options->level_order && options->transitions &&
-                                 graph->overload_candidate_count == 0 && columns &&
-                                 check_graph_transitions(types, graph, stream, pure, levels, order, arguments, scratch, batch_size, options->verify_transitions);
-        // A verified run's hits each ran their actions too: a mismatch fails the run, as an invalid graph.
-        if (transitions && stream->statistics.transition_mismatches != 0)
-        {
-            result = false;
-            stream->status = CHECK_STATUS_INVALID_GRAPH;
-        }
         // The main loop writes each node once, first: in a fresh output it writes no zero (CheckStream.zero_columns), which the
         // passes after it, which may write a node again, do.
         stream->zero_columns = zero_output;
-        uint32_t node = transitions ? count : 0;
+        uint32_t node = 0;
         const bool regions = options->regions || options->level_order;
         while (node < count)
         {

@@ -40,10 +40,8 @@
     ENTRY(ATTESTED_MEMO_EQ, "--attested-memo=") \
     ENTRY(ATTESTED_EQ, "--attested=") \
     ENTRY(BUSTER_HEADERS, "--buster-headers") \
-    ENTRY(CHECK_TRANSITIONS, "--check-transitions") \
     ENTRY(CLANG_FEATURES, "--clang-features") \
     ENTRY(COVERAGE, "--coverage") \
-    ENTRY(DEFERRED_BODIES, "--deferred-bodies") \
     ENTRY(DUMP_STATIC, "--dump-static") \
     ENTRY(DUMP_TYPED, "--dump-typed") \
     ENTRY(EMBED_DIR_EQ, "--embed-dir=") \
@@ -59,7 +57,6 @@
     ENTRY(LANES_EQ, "--lanes=") \
     ENTRY(LOCATION_LIMIT, "--location-limit") \
     ENTRY(LOWER_ALL, "--lower-all") \
-    ENTRY(NO_DEFERRED_BODIES, "--no-deferred-bodies") \
     ENTRY(PARSE_TILE_EQ, "--parse-tile=") \
     ENTRY(POISON_ARENAS, "--poison-arenas") \
     ENTRY(PREDEFINES, "--predefines") \
@@ -211,7 +208,6 @@
     ENTRY(FINSTRUMENT_FUNCTIONS, "-finstrument-functions") \
     ENTRY(FINSTRUMENT_FUNCTIONS_AFTER_INLINING, "-finstrument-functions-after-inlining") \
     ENTRY(FKEEP_SYSTEM_INCLUDES, "-fkeep-system-includes") \
-    ENTRY(FLAZY_SYSTEM_HEADERS, "-flazy-system-headers") \
     ENTRY(FLTO, "-flto") \
     ENTRY(FLTO_EQ, "-flto=") \
     ENTRY(FLTO_EQ_AUTO, "-flto=auto") \
@@ -262,7 +258,6 @@
     ENTRY(FNO_INLINE_FUNCTIONS, "-fno-inline-functions") \
     ENTRY(FNO_INSTRUMENT_FUNCTIONS, "-fno-instrument-functions") \
     ENTRY(FNO_KEEP_SYSTEM_INCLUDES, "-fno-keep-system-includes") \
-    ENTRY(FNO_LAZY_SYSTEM_HEADERS, "-fno-lazy-system-headers") \
     ENTRY(FNO_LTO, "-fno-lto") \
     ENTRY(FNO_MATH_ERRNO, "-fno-math-errno") \
     ENTRY(FNO_MINIMIZE_WHITESPACE, "-fno-minimize-whitespace") \

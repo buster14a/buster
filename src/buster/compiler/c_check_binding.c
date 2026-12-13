@@ -740,8 +740,6 @@ static void check_input_binding_answer(CheckInputReader* reader, const uint32_t*
     }
 }
 
-static bool check_deferred_binding_answers(CheckDeferred* deferred, CheckInputReader* reader, const uint32_t* resolved);
-
 static bool check_input_binding_answers(CheckInputReader* reader, const uint32_t* resolved)
 {
     CheckInput* output = reader->output;
@@ -792,8 +790,7 @@ static bool check_input_binding_answers(CheckInputReader* reader, const uint32_t
         output->binding_statistics.identifiers = identifiers;
         output->binding_statistics.declarations = declarations;
     }
-    const bool deferred = valid && reader->deferred != NULL && check_deferred_binding_answers(reader->deferred, reader, resolved);
-    for (uint32_t at = 0; valid && !deferred && at < use_count; at += 1)
+    for (uint32_t at = 0; valid && at < use_count; at += 1)
     {
         check_input_binding_answer(reader, resolved, uses != NULL ? uses[at] : at);
     }
@@ -801,7 +798,7 @@ static bool check_input_binding_answers(CheckInputReader* reader, const uint32_t
     // its report is quiet; so does an ambiguous one of a name two C23 definitions of an enum declare
     // (check_tag_enum_ambiguous), whose report is clang's error. Only a unit with one pays for the pass.
     const bool invalid = reader->output->invalid_count != 0;
-    for (uint32_t at = 0; valid && !deferred && (invalid || reader->ambiguous_count != 0) && at < use_count; at += 1)
+    for (uint32_t at = 0; valid && (invalid || reader->ambiguous_count != 0) && at < use_count; at += 1)
     {
         const uint32_t event = uses != NULL ? uses[at] : at;
         const uint32_t token = events->declaration[event];

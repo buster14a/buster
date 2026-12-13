@@ -2890,7 +2890,7 @@ static bool check_attested_input(CheckAttested* census, CheckInput* input, const
     }
     census->events_checked = false;
     census->reading = parser;
-    return check_input_run(input, parser, pp, types, arena, scratch, complete_translation_unit, original_end, deferred_tokens, CHECK_INPUT_BINDINGS_DEFAULT, 0, false, true,
+    return check_input_run(input, parser, pp, types, arena, scratch, complete_translation_unit, original_end, deferred_tokens, CHECK_INPUT_BINDINGS_DEFAULT, false, true,
                            true, census);
 }
 
@@ -3814,7 +3814,7 @@ static bool check_attested_read(CheckAttested* attested, CheckInput* input, cons
     const Parser* const read = attested->viewing ? &attested->view : parser;
     attested->reading = read;
     return check_input_run(input, read, pp, types, arena, scratch, complete_translation_unit, attested->viewing ? read->tokens.count : original_end, deferred_tokens,
-                           CHECK_INPUT_BINDINGS_DEFAULT, 0, false, true, true, attested);
+                           CHECK_INPUT_BINDINGS_DEFAULT, false, true, true, attested);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -4612,8 +4612,7 @@ static __attribute__((unused)) int check_attested_run(CheckAttested* census, int
     {
         const char* argument = arguments[i];
         valid = strcmp(argument, "--lanes") != 0 && strncmp(argument, "--lanes=", 8) != 0 && strcmp(argument, "--lane-cpus") != 0 &&
-                strncmp(argument, "--lane-cpus=", 12) != 0 && strcmp(argument, "--worker-budget") != 0 && strncmp(argument, "--worker-budget=", 16) != 0 &&
-                strcmp(argument, "--deferred-bodies") != 0;
+                strncmp(argument, "--lane-cpus=", 12) != 0 && strcmp(argument, "--worker-budget") != 0 && strncmp(argument, "--worker-budget=", 16) != 0;
         forwarded[i] = arguments[i];
     }
     int result = 1;

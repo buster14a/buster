@@ -792,10 +792,8 @@ static void check_test_program_source(CheckTest* test, const char* source, const
 static bool check_test_program_function(const Tier0Function* a, const Tier0Function* b);
 // The program fixtures whose lowering the source rows' lowering compared.
 static uint32_t check_test_program_expansions;
-static void check_test_constant_conversion_lowered(CheckTest* test, const char* name, const CheckProgramLowered lowered[2], const CheckProgram* program, Arena* output,
-                                                   Arena* scratch);
-static void check_test_branch_condition_lowered(CheckTest* test, const char* name, const CheckProgramLowered lowered[2], const CheckProgram* program, Arena* output,
-                                                Arena* scratch);
+static void check_test_constant_conversion_lowered(CheckTest* test, const char* name, const CheckProgramLowered lowered[2], Arena* scratch);
+static void check_test_branch_condition_lowered(CheckTest* test, const char* name, const CheckProgramLowered lowered[2]);
 
 // The bodies fixture's columns, and those of a unit of many small bodies, each with a switch, its own labels of one name,
 // a goto back, and an empty body and a label alone among them; then the bodies fixture compiled and run against clang.
@@ -2510,24 +2508,16 @@ static void check_test_program_source_native_bounds(CheckTest* test, const char*
                 check_test_expect(test, divides == 0 && shifts != 0 && masks != 0 && (!signed_powers || dups != 0),
                                   signed_powers ? "signed constant powers of two and pointer differences lower without division on both paths"
                                                 : "unsigned constant powers of two lower to shifts/masks on both paths without division");
-                CheckProgramLowered templated = { 0 };
-                bool same = check_program_lower_templates(&templated, &program, true, &output, &scratch) && templated.count == lower[0].count &&
-                            templated.template_mismatches == 0;
-                for (uint32_t b = 0; same && b < templated.count; b += 1)
-                {
-                    same = check_test_program_function(templated.functions + b, lower[0].functions + b);
-                }
-                check_test_expect(test, same, "experimental node templates retain the exact power-of-two task stream");
             }
-            // #2678's fixtures: their constants' conversions folded, on both lowerings and by the node templates.
+            // #2678's fixtures: their constants' conversions folded.
             if (strcmp(name, "constant-conversions") == 0 || strcmp(name, "constant-conversion-code") == 0 || strcmp(name, "constant-conversion-controls") == 0)
             {
-                check_test_constant_conversion_lowered(test, name, lower, &program, &output, &scratch);
+                check_test_constant_conversion_lowered(test, name, lower, &scratch);
             }
-            // #2883's fixtures: their conditions' `&&` and `||` written as branches, on both lowerings and by the node templates.
+            // #2883's fixtures: their conditions' `&&` and `||` written as branches.
             if (strncmp(name, "branch-condition-", sizeof("branch-condition-") - 1) == 0)
             {
-                check_test_branch_condition_lowered(test, name, lower, &program, &output, &scratch);
+                check_test_branch_condition_lowered(test, name, lower);
             }
             for (uint32_t p = 0; p < 2; p += 1)
             {

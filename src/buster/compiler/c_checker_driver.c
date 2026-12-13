@@ -10720,6 +10720,8 @@ struct CheckDriverRejectedShadow
     uint32_t end;
 };
 
+#define BUSTER_CHECK_DRIVER_SHADOW_PARENTS 256u
+
 // Prove a block declaration's name from the parser's declarator path. A bound can name an outer object until the
 // suffix closes, and an initializer is outside the declarator. Stop at expressions and at uncertain scope shapes.
 static CheckDriverRejectedShadow check_driver_rejected_shadow(const Parser* parser, uint32_t name)
@@ -10731,7 +10733,7 @@ static CheckDriverRejectedShadow check_driver_rejected_shadow(const Parser* pars
     bool specifier = false;
     bool pointer = false;
     bool valid = parser->tree.roles[name] == PARSE_ROLE_OPERAND;
-    for (uint32_t steps = 0; valid && steps < BUSTER_CHECK_LAZY_TREE_PARENTS; steps += 1)
+    for (uint32_t steps = 0; valid && steps < BUSTER_CHECK_DRIVER_SHADOW_PARENTS; steps += 1)
     {
         const uint32_t parent = parser->tree.parents[at];
         const uint8_t role = parent < count ? parser->tree.roles[parent] : PARSE_ROLE_NONE;
@@ -13170,15 +13172,9 @@ static void check_driver_lower_report(const CheckProgramCode* code, const CheckC
     {
         const uint64_t nodes = code->lowered.expression_nodes;
         const uint64_t batch = code->lowered.batch_nodes;
-        const uint64_t templates = code->lowered.template_nodes;
-        // #1048's node templates: the nodes and entries their closed subtrees gave, and the shares of the evaluated nodes
-        // and of the lowering's entries.
         fprintf(stderr,
-                "lowering-nodes\tevaluated=%" PRIu64 "\tbatched=%" PRIu64 "\tshare=%.2f%%\tclassified=%" PRIu64 "\ttemplates=%" PRIu64
-                "\ttemplate-share=%.2f%%\ttemplate-entries=%" PRIu64 "\tentry-share=%.2f%%\n",
-                nodes, batch, nodes != 0 ? 100.0 * (double)batch / (double)nodes : 0.0, code->lowered.classified_nodes, templates,
-                nodes != 0 ? 100.0 * (double)templates / (double)nodes : 0.0, code->lowered.template_entries,
-                code->lowered.entries != 0 ? 100.0 * (double)code->lowered.template_entries / (double)code->lowered.entries : 0.0);
+                "lowering-nodes\tevaluated=%" PRIu64 "\tbatched=%" PRIu64 "\tshare=%.2f%%\tclassified=%" PRIu64 "\n",
+                nodes, batch, nodes != 0 ? 100.0 * (double)batch / (double)nodes : 0.0, code->lowered.classified_nodes);
     }
 }
 
@@ -14524,19 +14520,13 @@ struct CheckDriverCommand
     // #2850's default path's rule against what it replaces, where a test asks (BUSTER_TEST_DEFAULT_PATH_LOG): the
     // command's counts, which each unit's pass adds to (CheckInput.default_path_counts). Null in every other run.
     uint64_t* default_path_counts;
-    // --scalar, --verify, --dump-typed, --dump-static, -w, -flazy-system-headers and --lower-all.
+    // --scalar, --verify, --dump-typed, --dump-static, -w and --lower-all.
     bool scalar;
     bool verify;
-    // --check-transitions: the checker's vector path by its memoized transitions (CheckOptions.transitions, #1050).
-    bool check_transitions;
     bool dump;
     bool dump_static;
     bool quiet;
-    bool lazy_system_headers;
     bool lower_all;
-    // --deferred-bodies: a unit's function bodies read apart, on the command's lanes (#151, check_input_deferred_compile);
-    // --no-deferred-bodies reads them in source order.
-    bool deferred_bodies;
     // --attested=MODE (#2531): what a command of several source files does with the file-scope declarations its lanes'
     // earlier units read silently and purely (CheckAttestedMode, c_check_attested.c).
     uint8_t attested;
@@ -14646,16 +14636,6 @@ static void check_units_admit(struct CheckUnitsLane* lane, uint32_t tokens);
 static uint64_t check_units_scratch_floor(const struct CheckUnitsLane* lane);
 static bool check_units_discard_huge(struct CheckUnitsLane* lane);
 static bool check_units_unit_left(const struct CheckUnitsLane* lane);
-
-// A unit's deferred bodies' lanes in the command's flow (#151, CheckDeferredFlow): the emission's lanes (`lanes`), whose
-// worker budget's slots the bodies take under a lease of their own, and whether giving them back failed.
-typedef struct CheckDriverDeferred CheckDriverDeferred;
-struct CheckDriverDeferred
-{
-    CheckProgramLanes* lanes;
-    WorkerBudgetLease lease;
-    bool return_failed;
-};
 
 // --tier1-passes='s list (#139's measurement): comma-separated items, each + or - and then a pass's name (sccp, dce, cfg,
 // merge, licm, sroa, memory, vectorize, unroll, vectors, tables, storemotion, hoist, numbering, carry, gvn or inline) or all, applied in turn to the passes the earlier
@@ -14786,67 +14766,21 @@ static uint32_t check_driver_cpu_list(const char* text, uint32_t* cpus, uint32_t
     return valid ? count : 0;
 }
 
-// The lanes a unit's reading may give its deferred bodies: the command's (its CPUs, --lanes N and --worker-budget N), no
-// more than the reader has. Of those, its grant (check_driver_deferred_grant) takes what the session and the worker budget
-// give, once the reader has counted the bodies' tokens: a small unit's never waits for the session's lanes.
-static uint32_t check_driver_deferred_lanes(const CheckProgramLanes* lanes)
-{
-    const uint32_t result = lanes->lanes < BUSTER_CHECK_DEFERRED_MAX_LANES ? lanes->lanes : BUSTER_CHECK_DEFERRED_MAX_LANES;
-    return result != 0 ? result : 1;
-}
-
 // The unit's tokens from which a round of one source file's flow may pay for a lane past the first: the emission's rule
 // (check_program_emit_lanes) pays one per BUSTER_CHECK_EMIT_LANE_TOKENS of the bodies' tokens past twice the largest
-// body's, and the deferred reader's (--deferred-bodies) takes the bodies apart only on BUSTER_CHECK_DEFERRED_COMPILE_LANES
-// lanes, each past the first for BUSTER_CHECK_DEFERRED_LANE_TOKENS of them at the least; a unit has more tokens than its
-// bodies.
+// body's; a unit has more tokens than its bodies.
 #define BUSTER_CHECK_DRIVER_LANE_TOKENS BUSTER_CHECK_EMIT_LANE_TOKENS
-_Static_assert(BUSTER_CHECK_DRIVER_LANE_TOKENS <= (BUSTER_CHECK_DEFERRED_COMPILE_LANES - 1) * BUSTER_CHECK_DEFERRED_LANE_TOKENS,
-               "a unit whose bodies the deferred reader takes apart starts its lanes");
 
 // One source file's lanes (#1444), which its session starts on demand (BUSTER_LANE_SESSION_ON_DEMAND): once the unit is
 // preprocessed, if its `tokens` may pay for a second lane (BUSTER_CHECK_DRIVER_LANE_TOKENS), so that lane 1 counts the
-// cores and creates the others while lane 0 parses and checks it. A smaller unit's -c creates no thread. The rules that
-// ask for lanes start them too, before they ask (lane_session_start, which only its first call does): the emission's and
-// the deferred reader's grant.
+// cores and creates the others while lane 0 parses and checks it. A smaller unit's -c creates no thread. The emission's
+// rule starts them too, before it asks (lane_session_start, which only its first call does).
 static void check_driver_start_lanes(const CheckProgramLanes* lanes, uint64_t tokens)
 {
     if (lanes != NULL && lanes->flow != NULL && tokens >= BUSTER_CHECK_DRIVER_LANE_TOKENS)
     {
         lane_session_start();
     }
-}
-
-// CheckDeferredFlow.grant: of the `wanted` lanes, no more than the session asks for, by default one per core
-// (lane_session_asked), those it started (lane_flow_lanes), and those the worker budget gives, whose slots it takes without
-// waiting, as the emission takes its own (worker_budget_acquire). An on-demand session's lanes start here if they haven't.
-static uint32_t check_driver_deferred_grant(void* context, uint32_t wanted)
-{
-    CheckDriverDeferred* deferred = context;
-    CheckProgramLanes* lanes = deferred->lanes;
-    const uint32_t most = check_driver_deferred_lanes(lanes);
-    if (wanted > 1 && most > 1)
-    {
-        lane_session_start();
-    }
-    const uint32_t asked = lane_session_asked();
-    uint32_t result = wanted < most ? wanted : most;
-    result = asked < result ? asked : result;
-    const uint32_t started = result > 1 ? lane_flow_lanes(lanes->flow) : 1;
-    result = started < result ? started : result;
-    deferred->lease = (WorkerBudgetLease){ .control = -1, .reply = -1, .child = -1 };
-    if (result > 1 && lanes->budget != NULL)
-    {
-        result = worker_budget_acquire(lanes->budget, result, &deferred->lease);
-    }
-    return result;
-}
-
-// CheckDeferredFlow.give_back: the slots the grant took, once the final reader round's lanes have met.
-static void check_driver_deferred_give_back(void* context)
-{
-    CheckDriverDeferred* deferred = context;
-    deferred->return_failed |= !worker_budget_release(&deferred->lease);
 }
 
 // A typo correction that clang's parser takes at a statement's start (#1447, c_check_typo.c's CHECK_TYPO_STATEMENT):
@@ -15803,7 +15737,7 @@ static Arena check_driver_type_arena(Arena* workspace, uint64_t bytes, uint64_t 
 static int check_driver_unit(const CheckDriverCommand* command, const PPOptions* options, const char* path, InternTable* identifiers, Preprocessor* pp,
                              Parser* parser, Arena* arena, Arena* scratch, Arena* output_arena, CheckProgramLanes* lanes, CheckClock* stage_clock,
                              uint64_t* pp_ticks, FILE* errors, CheckUnitsKept* kept, bool release, DependencyOutput* dependency, Arena* dependency_arena,
-                             CheckDeferred* deferred, bool* fatal)
+                             bool* fatal)
 {
     int result = 1;
     bool driver_fatal = false;
@@ -15821,7 +15755,6 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
     const bool dump = command->dump;
     const bool dump_static = command->dump_static;
     const bool quiet = command->quiet;
-    const bool lazy_system_headers = command->lazy_system_headers;
     const bool lower_all = command->lower_all;
     const bool return_warning = command->return_warning;
     const bool warning_errors = command->warning_errors;
@@ -16013,74 +15946,19 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
         }
         check_clock_mark(stage_clock, CHECK_STAGE_TYPE_TABLE);
         CheckInput input = { 0 };
-        CheckLazy lazy = { 0 };
-        if (ready && lazy_system_headers && !prefix_only)
-        {
-            uint32_t eager_bodies = 0;
-            const bool eager = check_lazy_eager(checking, checking_pp, stage_clock != NULL ? &eager_bodies : NULL);
-            if (eager)
-            {
-                lazy = (CheckLazy)
-                {
-                    .token_count = tokens,
-                    .body_count = eager_bodies,
-                    .selected_count = eager_bodies,
-                    .tree_tokens = tokens,
-                    .tree_all_selected = true,
-                    .status = CHECK_LAZY_OK,
-                };
-            }
-            else
-            {
-                ready = (!checking_pp->history_deferred || !checking_pp->system_runs_inexact || pp_history_ensure(checking_pp)) &&
-                        check_lazy_plan(&lazy, checking, checking_pp, arena, scratch, scalar);
-            }
-            if (!ready)
-            {
-                fprintf(errors, "fatal error: system-header checking selection failed\n");
-                driver_fatal = true;
-            }
-            else if (stage_clock != NULL)
-            {
-                // Planning remains charged to check-input. These structural counters make an unsupported
-                // tree certificate's whole-unit grammar fallback visible in opt-in measurements (#1364).
-                fprintf(errors, "time-lazy planner=%s tokens=%u scalar-replay-tokens=%u bodies=%u selected=%u deferred=%u skipped=%u references=%u retained-bytes=%llu\n",
-                        eager ? "eager" : lazy.replay_tokens != 0 ? "bindings" : "tree", tokens, lazy.replay_tokens, lazy.body_count, lazy.selected_count,
-                        lazy.deferred_count, lazy.skipped_count, lazy.reference_count, (unsigned long long)lazy.retained_bytes);
-            }
-        }
         if (ready)
         {
-            // A repaired fragment (check_input_fragment), a prefix (check_input_prefix), a unit with its system headers'
-            // bodies deferred (check_input_selected) or the whole unit (check_input). A whole unit's bodies are read apart
-            // on the command's lanes (#151) where it asks for that and has more than one lane.
-            const uint8_t* selected = lazy_system_headers && !prefix_only && lazy.deferred_count != 0 ? lazy.deferred_tokens : 0;
-            const bool deferring = deferred != NULL && lanes != NULL && lanes->flow != NULL && !prefix_only && selected == NULL;
-            const uint32_t deferred_lanes = deferring ? check_driver_deferred_lanes(lanes) : 1;
-            CheckDriverDeferred grants = { .lanes = lanes };
+            // A repaired fragment (check_input_fragment), a prefix (check_input_prefix), or the whole unit (check_input).
             bool input_valid = false;
-            if (deferred_lanes > 1)
-            {
-                const CheckDeferredFlow flow = {
-                    .flow = lanes->flow,
-                    .grant = check_driver_deferred_grant,
-                    .give_back = check_driver_deferred_give_back,
-                    .context = &grants,
-                };
-                deferred->flow = &flow;
-                deferred->every_lane = lanes->every_lane;
-                input_valid = check_input_deferred_compile(deferred, &input, checking, checking_pp, &types, arena, scratch, deferred_lanes);
-                deferred->flow = NULL;
-            }
-            else if (__builtin_expect(check_driver_attested != NULL, 0))
+            if (__builtin_expect(check_driver_attested != NULL, 0))
             {
                 input_valid = check_attested_input(check_driver_attested, &input, checking, checking_pp, &types, arena, scratch, !prefix_only,
-                                                   repairing ? repair.original_end : checking->tokens.count, selected, path);
+                                                   repairing ? repair.original_end : checking->tokens.count, NULL, path);
             }
             else if (attested != NULL)
             {
                 input_valid = check_attested_read(attested, &input, checking, checking_pp, &types, arena, scratch, !prefix_only,
-                                                  repairing ? repair.original_end : checking->tokens.count, selected);
+                                                  repairing ? repair.original_end : checking->tokens.count, NULL);
                 // A unit that skipped is its view from here (#2531's step 3): the parse without its skipped declarations, whose
                 // token indices the reader's columns have. The view is a whole unit's, as the parse was (its places end where
                 // the parse's did, publication_end).
@@ -16093,7 +15971,7 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
             else
             {
                 input_valid = check_input_compile(&input, checking, checking_pp, &types, arena, scratch, !prefix_only,
-                                                  repairing ? repair.original_end : checking->tokens.count, selected);
+                                                  repairing ? repair.original_end : checking->tokens.count, NULL);
             }
             // A statement start's typo correction that clang's parser reads the statement again with (#1447,
             // check_driver_typo_edits): the original's tokens with the corrections, recovered and read again.
@@ -16195,30 +16073,13 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
             // pushes as far again.
             const uint64_t reuse = BUSTER_CHECK_DRIVER_SCRATCH_REUSE * (uint64_t)parser->tokens.count;
             uint64_t scratch_kept = scratch->length + reuse;
-            if (!deferring && reuse >= BUSTER_ARENA_HUGE_PAGE_BYTES)
+            if (reuse >= BUSTER_ARENA_HUGE_PAGE_BYTES)
             {
                 // Retain whole pages within the source reader's reuse allowance. arena_discard_past
                 // rounds its boundary up to avoid splitting a huge page and protects all live bytes.
                 scratch_kept -= ((uintptr_t)scratch->base + scratch_kept) & (BUSTER_ARENA_HUGE_PAGE_BYTES - 1);
             }
             check_driver_discard_scratch(scratch, lanes, scratch_kept);
-            if (stage_clock != NULL && deferring)
-            {
-                stage_clock->deferred = true;
-                stage_clock->deferred_lanes = deferred_lanes > 1 && !deferred->unsupported ? deferred->active : 0;
-                stage_clock->deferred_reason = deferred_lanes <= 1 ? "one lane" : deferred->unsupported ? deferred->reason : NULL;
-                stage_clock->deferred_expression_parts = deferred->expression_parts;
-                stage_clock->deferred_expression_parallel_tokens = deferred->expression_parallel_tokens;
-                stage_clock->deferred_expression_serial_tokens = deferred->expression_serial_tokens;
-                stage_clock->deferred_expression_worker_mask = deferred->expression_worker_mask;
-                stage_clock->deferred_expression_retry = deferred->expression_retry;
-                memcpy(stage_clock->deferred_expression_ticks, deferred->expression_ticks, sizeof(stage_clock->deferred_expression_ticks));
-            }
-            if (grants.return_failed)
-            {
-                fprintf(errors, "fatal error: could not return GNU make worker slots\n");
-                driver_fatal = true;
-            }
             if (stage_clock != NULL)
             {
                 _Static_assert(BUSTER_CHECK_CLOCK_WALK_PARTS == BUSTER_CHECK_EXPRESSION_PARTS, "the clock reports each of the walk's parts");
@@ -16238,7 +16099,7 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
             }
             // A rejected reader may retain complete earlier expressions solely for diagnostics. Their typed
             // reports share source order with declaration reports, but this fragment can never be emitted.
-            if (grants.return_failed || unviewed)
+            if (unviewed)
             {
                 result = 1;
             }
@@ -16246,21 +16107,12 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
             {
                 const CheckOptions check_options = {
                     .verify = verify,
-                    .transitions = command->check_transitions,
-                    .verify_transitions = verify,
                     // The run is the output arena's first user in the unit, through no copy of it: past its length it is
                     // as the kernel mapped it unless an earlier unit's pushes reached there (arena_untouched).
                     .fresh_output = true,
                 };
                 CheckStream stream;
                 ready = check_graph_run(&types, &input.graph, output_arena, scratch, &check_options, &stream);
-                if (stage_clock != NULL)
-                {
-                    stage_clock->transition_hits += stream.statistics.transition_hits;
-                    stage_clock->transition_misses += stream.statistics.transition_misses;
-                    stage_clock->transition_folds += stream.statistics.transition_folds;
-                    stage_clock->transition_entries += stream.statistics.transition_entries;
-                }
                 ready = ready && check_input_packed_finalize(&input, checking, &types, &stream, scratch);
                 input.default_path_counts = command->default_path_counts;
                 ready = ready && check_input_warning_graph(&input, checking, &types, &stream, output_arena, scratch);
@@ -17333,9 +17185,6 @@ static int check_driver_one_unit(const CheckDriverRun* run)
     static InternTable identifiers;
     static Preprocessor pp;
     static Parser parser;
-    // The deferred bodies' state (#151), which the process's commands take in turn too: its lanes' memory stays in place
-    // from one command's unit to the next, and the unit's input points into it until the unit is done.
-    static CheckDeferred deferred;
     const bool interned = intern_initialize(&identifiers);
     DependencyOutput dependency = { 0 };
     PPOptions options = run->command->options;
@@ -17345,7 +17194,7 @@ static int check_driver_one_unit(const CheckDriverRun* run)
     // a units' run's lanes read theirs, check_units_compile), then given to stderr. The stream is the heap's (no file to
     // make, and to free as the process ends): its text is what it holds up to its position, so that a reading again
     // writes over the first's from its start.
-    CheckAttested* const attested = run->command->attested_memo != NULL && !run->command->deferred_bodies ?
+    CheckAttested* const attested = run->command->attested_memo != NULL ?
                                     check_attested_lane_open(run->command->attested, run->command->attested_memo, run->command->attested_key, true) : NULL;
     char* text = NULL;
     size_t text_length = 0;
@@ -17358,8 +17207,7 @@ static int check_driver_one_unit(const CheckDriverRun* run)
     const uint64_t marks[3] = { run->arena->length, run->scratch->length, run->output_arena->length };
     check_attested_begin(run->lanes->attested, false);
     int result = check_driver_unit(run->command, &options, run->path, interned ? &identifiers : NULL, &pp, &parser, run->arena, run->scratch,
-                                  run->output_arena, run->lanes, run->stage_clock, run->pp_ticks, errors, NULL, run->release, &dependency, run->arena,
-                                  run->command->deferred_bodies ? &deferred : NULL, NULL);
+                                  run->output_arena, run->lanes, run->stage_clock, run->pp_ticks, errors, NULL, run->release, &dependency, run->arena, NULL);
     if (check_attested_again(run->lanes->attested, result != 0))
     {
         if (fseeko(errors, 0, SEEK_SET) == 0)
@@ -17370,7 +17218,7 @@ static int check_driver_one_unit(const CheckDriverRun* run)
             dependency = (DependencyOutput){ 0 };
             check_attested_begin(run->lanes->attested, true);
             result = check_driver_unit(run->command, &options, run->path, interned ? &identifiers : NULL, &pp, &parser, run->arena, run->scratch,
-                                       run->output_arena, run->lanes, run->stage_clock, run->pp_ticks, errors, NULL, run->release, &dependency, run->arena, NULL, NULL);
+                                       run->output_arena, run->lanes, run->stage_clock, run->pp_ticks, errors, NULL, run->release, &dependency, run->arena, NULL);
         }
         else
         {
@@ -17407,7 +17255,6 @@ static int check_driver_one_unit(const CheckDriverRun* run)
     if (run->release)
     {
         intern_release(&identifiers);
-        check_deferred_release(&deferred);
     }
     return result;
 }
@@ -19326,8 +19173,6 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     bool scalar = false;
     // --verify checks every function's records with x86_validate (the c-testsuite harness passes it).
     bool verify = false;
-    // --check-transitions checks the expressions by their memoized transitions (#1050), which --verify verifies.
-    bool check_transitions = false;
     // A plain -c goes to the tape path first (#3820), with -g too (#4262): --no-tape (or BUSTER_NO_TAPE) sends it to the
     // full pipeline alone, the control. --tape, which once sent a -g compile there, is the default and asks nothing.
     bool no_tape = false;
@@ -19352,10 +19197,6 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     bool return_warning = true;
     bool warning_errors = false;
     int32_t return_error = 0;
-    bool lazy_system_headers = false;
-    // --deferred-bodies reads a unit's function bodies apart, on the command's lanes (#151); --no-deferred-bodies, the
-    // default, reads them in source order.
-    bool deferred_bodies = false;
     // --attested=on|verify|off (CheckAttestedMode).
     CheckAttestedMode attested = CHECK_ATTESTED_MODE_ON;
     bool invalid_attested = false;
@@ -19646,10 +19487,6 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         {
             tape_pipe = true;
         }
-        else if (match.exact == C_OPTION_CHECK_TRANSITIONS)
-        {
-            check_transitions = true;
-        }
         else if (match.exact == C_OPTION_TIER1)
         {
             lanes->tier1 = true;
@@ -19837,14 +19674,6 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
             invalid_lanes |= !check_driver_unsigned_decimal(value, BUSTER_CHECK_EMIT_MAX_LANES, &workers) || workers == 0;
             worker_budget.maximum = (uint32_t)workers;
         }
-        else if (match.exact == C_OPTION_FLAZY_SYSTEM_HEADERS)
-        {
-            lazy_system_headers = true;
-        }
-        else if (match.exact == C_OPTION_DEFERRED_BODIES || match.exact == C_OPTION_NO_DEFERRED_BODIES)
-        {
-            deferred_bodies = arguments[i][2] == 'd';
-        }
         else if (match.exact == C_OPTION_LOWER_ALL)
         {
             lower_all = true;
@@ -19888,10 +19717,6 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         else if (match.exact == C_OPTION_TIME_STAGES)
         {
             time_stages = true;
-        }
-        else if (match.exact == C_OPTION_FNO_LAZY_SYSTEM_HEADERS)
-        {
-            lazy_system_headers = false;
         }
         else if (match.exact == C_OPTION_C)
         {
@@ -20198,13 +20023,12 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     // The preprocessor's phases' ticks in pp_run, for the report.
     uint64_t pp_ticks[PP_PHASE_COUNT] = { 0 };
     // The expansion history is recorded only when something asks for it (PPOptions.defer_history): a diagnostic, and the
-    // system-header judgment of a unit whose runs can't make it (check_input_system_tokens, check_lazy_definition_system).
-    // Record history up front for --scalar, debug line rows, and lazy links. A link can consult a system declaration's
-    // original expansion when diagnosing an undefined library symbol after the backend releases the output.
+    // system-header judgment of a unit whose runs can't make it (check_input_system_tokens).
+    // Record history up front for --scalar and debug line rows.
     const bool source_rows = parsed && (link || emit_object) && (options.predefines.debug || options.predefines.debug_modules);
     // The functions' unwind tables, as clang has them: by default, unless freestanding or an option turns them off.
     const bool unwind_tables = parsed && predefines_unwind_tables(&options.predefines, options.freestanding);
-    options.defer_history = !scalar && !source_rows && !(lazy_system_headers && link);
+    options.defer_history = !scalar && !source_rows;
     // (-g skips too: a unit's DWARF describes what its definitions reach, check_debug_value_roots, which a skipped
     // declaration is not.)
     const uint8_t command_attested = (uint8_t)(scalar ? CHECK_ATTESTED_MODE_OFF : attested);
@@ -20232,14 +20056,10 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         .default_path_counts = default_path_checked ? default_path_counts : NULL,
         .scalar = scalar,
         .verify = verify,
-        .check_transitions = check_transitions,
         .dump = dump,
         .dump_static = dump_static,
         .quiet = quiet,
-        .lazy_system_headers = lazy_system_headers,
         .lower_all = lower_all,
-        // The scalar path keeps source order's reader, the twin the deferred one is checked against.
-        .deferred_bodies = deferred_bodies && !scalar,
         .attested = command_attested,
         .attested_memo = command_attested != CHECK_ATTESTED_MODE_OFF && memo_keyed ? attested_memo : NULL,
         .attested_key = { attested_key[0], attested_key[1] },
@@ -20323,7 +20143,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     }
     else if (!parsed)
     {
-        fprintf(stderr, "usage: compiler [check] [--scalar] [--verify] [--check-transitions] [--dump-typed] [--dump-static] [-flazy-system-headers] [--deferred-bodies | --no-deferred-bodies] [--attested=on|verify|off] [--attested-memo=DIRECTORY] [--root-image=on|off] [--lower-all] [--poison-arenas] [--shared-parts] [--units-memory=BYTES] [--lanes N] [--lane-cpus LIST] "
+        fprintf(stderr, "usage: compiler [check] [--scalar] [--verify] [--dump-typed] [--dump-static] [--attested=on|verify|off] [--attested-memo=DIRECTORY] [--root-image=on|off] [--lower-all] [--poison-arenas] [--shared-parts] [--units-memory=BYTES] [--lanes N] [--lane-cpus LIST] "
                         "[--worker-budget N] [--time-stages] [--id-order N] [--tier1 [--tier1-strict] [--tier1-report] [--tier1-refusals] [--tier1-function-sizes] [--tier1-work] [--tier1-function-work] [--tier1-no-rematerialize] [--tier1-gvn] [--tier1-no-lifetimes] [--tier1-schedule=none|post|pre] [--tier1-sweeps=none|back] [--tier1-passes=LIST]] [--helper-report] [--helper-forms=LIST] [-fsyntax-only | -c | -S] [-o file] [-lNAME] [-LDIR] [preprocessor options] file.c...\n");
         fprintf(stderr, "note: -O flags set preprocessor optimization macros but do not select Tier 1; Tier 0 is the default, and --tier1 opts into Tier 1 (with per-function Tier 0 fallback)\n");
     }
@@ -20389,8 +20209,8 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
             (emit_object || link) && !(emit_assembly && assembly_intel) && !no_tape &&
             getenv("BUSTER_NO_TAPE") == NULL && check_driver_tape_epoch(&tape_epoch) >= 0 &&
             (!link || output == NULL || strcmp(output, "-") != 0) &&
-            !scalar && !verify && !check_transitions && !dump && !dump_static &&
-            !lanes->tier1 && !lazy_system_headers && !deferred_bodies && !default_path_checked &&
+            !scalar && !verify && !dump && !dump_static &&
+            !lanes->tier1 && !default_path_checked &&
             attested_memo == NULL && command_attested != CHECK_ATTESTED_MODE_VERIFY &&
             !options.no_external_files && !options.verbose &&
             !(link && runtime_kind == RUNTIME_KIND_SHARED && options.predefines.pic != BUSTER_PREDEFINES_PIC_BIG && options.predefines.pic != BUSTER_PREDEFINES_PIC_SMALL) &&

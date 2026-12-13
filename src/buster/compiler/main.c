@@ -539,11 +539,6 @@ _Static_assert(BUSTER_CHECKER_OFFSET >= 0 && BUSTER_CHECKER_OFFSET < 4096 && BUS
 #define BUSTER_CHECKER_OFFSET_TEXT_(offset) #offset
 #define BUSTER_CHECKER_OFFSET_TEXT(offset) BUSTER_CHECKER_OFFSET_TEXT_(offset)
 __asm__(".section .text.buster_checker,\"ax\",@progbits\n\t.p2align 12\n\t.skip " BUSTER_CHECKER_OFFSET_TEXT(BUSTER_CHECKER_OFFSET) ", 0xcc\n\t.text");
-#pragma clang section text = ".text.buster_checker"
-#if BUSTER_SOURCE_CONSUMER
-#include "buster/compiler/c_check_lazy.c"
-#endif
-#pragma clang section text = ""
 
 #include "buster/compiler/c_builtin.c"
 #if BUSTER_IN_UNIT(BUSTER_UNIT_TYPES) || BUSTER_IN_UNIT(BUSTER_UNIT_CHECK_BUILTINS)
@@ -576,8 +571,6 @@ __asm__(".section .text.buster_checker,\"ax\",@progbits\n\t.p2align 12\n\t.skip 
 #include "buster/compiler/c_check_initializer.c"
 #include "buster/compiler/c_check_data.c"
 #include "buster/compiler/c_check_input.c"
-// #113's deferred bodies: check_input with every function body read apart, out of order and on lanes.
-#include "buster/compiler/c_check_deferred.c"
 #include "buster/compiler/c_check_diagnostic.c"
 #include "buster/compiler/c_check_initializer_input.c"
 #include "buster/compiler/c_check_data_input.c"
@@ -680,13 +673,6 @@ int run_calling_convention_benchmark(int argc, char** argv);
 #if BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND)
 #include "buster/compiler/unwind_benchmark.c"
 #endif
-// Streaming the output (#88): Tier 0's code written while it compiles, in the data-first order, against the end.
-#include "buster/compiler/streaming.c"
-#if BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND)
-#include "buster/compiler/streaming_test.c"
-#include "buster/compiler/streaming_benchmark.c"
-#include "buster/compiler/streaming_benchmark_test.c"
-#endif
 #endif
 int run_backend_benchmark(int argc, char** argv);
 int run_tier1_frame_benchmark(int argc, char** argv);
@@ -764,7 +750,6 @@ int run_tier1_frame_benchmark(int argc, char** argv);
 #endif
 #pragma clang optimize off
 #if BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER)
-#include "buster/compiler/c_check_deferred_test.c"
 #include "buster/compiler/c_check_mutation_test.c"
 #include "buster/compiler/c_check_constraints_test.c"
 #include "buster/compiler/c_checker_driver_test.c"
@@ -783,10 +768,6 @@ int run_tier1_frame_benchmark(int argc, char** argv);
 #pragma clang optimize on
 #if BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER)
 #include "buster/compiler/c_check_source_benchmark.c"
-#endif
-// #113's benchmark-checker-deferred: the deferred reader against source order's, and its position checks.
-#if BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER)
-#include "buster/compiler/c_check_deferred_benchmark.c"
 #endif
 // #129's benchmark-lowering-source: what lowering only the referenced definitions saves on real units.
 #if BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER)
@@ -824,10 +805,6 @@ int run_tier1_frame_benchmark(int argc, char** argv);
 #include "buster/compiler/c_lowering_source_benchmark_test.c"
 #include "buster/compiler/typed_stream_measure_test.c"
 #include "buster/compiler/c_check_attested_test.c"
-#endif
-// #1048's test-lowering-templates: node templates against the tasks' rules, function for function.
-#if BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER)
-#include "buster/compiler/c_check_program_templates_test.c"
 #include "buster/compiler/tier0_source_benchmark_test.c"
 #include "buster/compiler/c_check_lanes_benchmark_test.c"
 #include "buster/compiler/c_option_table_test.c"
@@ -1188,7 +1165,6 @@ static __attribute__((unused)) void main_checker_test_interfaces(void)
     (void)&check_initializers_diagnose;
     (void)&check_data_input;
     (void)&check_program_lower_sources;
-    (void)&check_program_lower_templates;
     (void)&check_debug_value_range_scan;
     (void)&check_debug_value_range_indexed;
     (void)&lowering_symbols_compare_strings;
@@ -1222,6 +1198,8 @@ static __attribute__((unused)) void main_frontend_test_interfaces(void)
     (void)&parse_test_read_capture;
     (void)&parse_test_clang;
     (void)&parse_test_write;
+    (void)&c_environment_build;
+    (void)&c_environment_lookup_batch;
     (void)&c_environment_lookup;
     (void)&c_environment_types;
 }
@@ -1243,9 +1221,6 @@ static __attribute__((unused)) void main_backend_test_interfaces(void)
     (void)&ir_reduce_oracle;
     (void)&tier1_select_emit;
     (void)&tier1_select_plan;
-    (void)&stream_program_generate;
-    (void)&stream_write;
-    (void)&stream_write_link;
     (void)&run_ir_interpreter;
 }
 #endif
@@ -1295,6 +1270,7 @@ static __attribute__((unused)) void main_type_test_interfaces(void)
 static __attribute__((unused)) void main_link_test_interfaces(void)
 {
     (void)&debug_write;
+    (void)&debug_finalize;
 }
 #endif
 
@@ -2007,18 +1983,6 @@ static __attribute__((noinline)) int main_command(int argc, char** argv, bool* f
     }
 #endif
 #if BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER)
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER) && argc >= 2 && strcmp(argv[1], "test-checker-deferred") == 0)
-    {
-        result = run_checker_deferred_tests(argc - 2, argv + 2);
-    }
-#endif
-#if BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER)
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER) && argc >= 2 && strcmp(argv[1], "benchmark-checker-deferred") == 0)
-    {
-        result = run_checker_deferred_benchmark(argc - 2, argv + 2);
-    }
-#endif
-#if BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER)
     else if (BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER) && argc >= 2 && strcmp(argv[1], "benchmark-checker-source") == 0)
     {
         result = run_checker_source_benchmark(argc - 2, argv + 2);
@@ -2034,12 +1998,6 @@ static __attribute__((noinline)) int main_command(int argc, char** argv, bool* f
     else if (BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER) && argc >= 2 && strcmp(argv[1], "measure-typed-streams") == 0)
     {
         result = run_typed_stream_census(argc - 2, argv + 2);
-    }
-#endif
-#if BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER)
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER) && argc >= 2 && strcmp(argv[1], "test-lowering-templates") == 0)
-    {
-        result = run_lowering_templates_tests(argc - 2, argv + 2);
     }
 #endif
 #if BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND)
@@ -2244,16 +2202,6 @@ static __attribute__((noinline)) int main_command(int argc, char** argv, bool* f
     else if (BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND) && argc >= 2 && strcmp(argv[1], "benchmark-unwind") == 0)
     {
         result = run_unwind_benchmark(argc - 2, argv + 2);
-    }
-#endif
-#if BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND)
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND) && argc >= 2 && strcmp(argv[1], "test-streaming") == 0)
-    {
-        result = run_streaming_tests(argc - 2, argv + 2);
-    }
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND) && argc >= 2 && strcmp(argv[1], "benchmark-streaming") == 0)
-    {
-        result = run_streaming_benchmark(argc - 2, argv + 2);
     }
 #endif
     else if (BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER) && argc >= 2 && strcmp(argv[1], "benchmark-backend") == 0)

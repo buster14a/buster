@@ -4828,8 +4828,6 @@ static bool type_test_batch_after_completion(void)
 }
 #endif
 #if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_TYPES
-// #113's deferred bodies: the change records, views and replay.
-#include "c_types_deferred_test.c"
 #endif
 #if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_TYPES
 // #591's member lookup: the index, the scan and the walk.
@@ -4883,7 +4881,6 @@ static int run_type_tests(int argc, char** argv)
         passed = type_test_hash_consing(seed, (uint32_t)count) && passed;
         passed = type_test_batches(seed, (uint32_t)count * 8) && passed;
         passed = type_test_batch_after_completion() && passed;
-        passed = type_test_deferred(seed, (uint32_t)count / 20) && passed;
         passed = type_test_layout_fixtures_check() && passed;
         passed = type_test_member_lookup() && passed;
         passed = type_test_lookups(seed, (uint32_t)count / 6) && passed;

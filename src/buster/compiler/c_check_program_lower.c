@@ -426,13 +426,6 @@ struct CheckProgramLowered
     uint64_t expression_nodes;
     uint64_t batch_nodes;
     uint64_t classified_nodes;
-    // The evaluated nodes and the entries the closed subtrees of #1048's node templates gave (c_check_program_templates.c),
-    // the nodes its fast twin classified, and with its check (check_program_lower_templates' `check`) the nodes where the
-    // fast twin and the general rules disagreed.
-    uint64_t template_nodes;
-    uint64_t template_entries;
-    uint64_t template_fast;
-    uint64_t template_mismatches;
     // The symbols of the labels whose addresses the program takes (GNU C's &&label), each function's in the order of its
     // Tier0Function.label_entries, the functions' one after another: the emission defines each at its label's record
     // (Tier0Code.label_records). A jump table's labels are among them, at its dispatch (check_lower_switch_dispatch).
@@ -701,11 +694,6 @@ struct CheckLowerBuiltinOperands
 {
     uint32_t locals[3][BUSTER_TYPED_CLASSES];
 };
-
-// check_program_lower_body's `templates`: whether the writer takes #1048's node templates, and whether it checks their fast
-// twin against the general rules (check_program_lower_templates).
-#define BUSTER_CHECK_LOWER_TEMPLATES 1u
-#define BUSTER_CHECK_LOWER_TEMPLATES_CHECKED 2u
 
 // How deep wrappers' expansions nest (#2983, check_lower_wrapper_call): a wrapper's call in another's expression, or in
 // its own arguments. A call past it stays a call.
@@ -1065,36 +1053,6 @@ struct CheckLowerWriter
     // separate from a signature's cached first arrangement, and decides va_arg's view of a late attribute.
     const CheckLowerTransparent* transparent;
     uint32_t emission_point;
-    // #1048's node templates (c_check_program_templates.c): whether the writer takes them (`templates`, its columns
-    // allocated), and whether the body being lowered has them ready (`template_ready`), for its nodes from
-    // `template_first_node`, `template_span` of them, at most `template_capacity`. Each node's state, context and
-    // conversion target, its own entries' count and with its conversion's, its entries' offset in node order, its closed
-    // subtree's first node, evaluated nodes and the node whose token the tasks' loop would have last set in it, and its
-    // slot of entries (BUSTER_CHECK_LOWER_TEMPLATE_MOST each); and what the splices took.
-    bool templates;
-    bool template_ready;
-    uint32_t template_first_node;
-    uint32_t template_span;
-    uint32_t template_capacity;
-    uint8_t* template_states;
-    uint8_t* template_contexts;
-    uint8_t* template_own;
-    uint8_t* template_total;
-    TypeId* template_targets;
-    uint32_t* template_offsets;
-    uint32_t* template_first;
-    uint32_t* template_nodes;
-    uint32_t* template_last;
-    uint8_t* template_slot_kinds;
-    uint8_t* template_slot_classes;
-    uint64_t* template_slot_values;
-    uint64_t template_spliced_nodes;
-    uint64_t template_spliced_entries;
-    // The nodes the fast twin classified (check_lower_template_fast), and with `template_check` the nodes where the general
-    // rules gave another result.
-    bool template_check;
-    uint64_t template_fast_nodes;
-    uint64_t template_mismatches;
     // The rooms of `label_entries` and `lifetime_entries`, the controls' and the lifetime events'.
     uint32_t label_room;
     uint32_t lifetime_room;
@@ -19246,7 +19204,6 @@ static inline __attribute__((always_inline)) void check_lower_expand_split(Check
 }
 
 #include "c_check_program_batch.c"
-#include "c_check_program_templates.c"
 
 // The token a task's entries take, set as it is popped (check_lower_drain_sources): an expression's node's, a statement's
 // own, or for any other task the one it was pushed under (CheckLowerWriter.task_sources, or `source` for one pushed since
@@ -19264,14 +19221,12 @@ static void check_lower_task_source(CheckLowerWriter* writer, CheckLowerTask tas
     writer->source = token;
 }
 
-// The tasks' loop, as check_lower_drain, check_lower_drain_bit_ints, check_lower_drain_sources and
-// check_lower_drain_templates compile it: with `sources`, each task's token set before it runs (check_lower_task_source);
-// with `bit_ints`, a program's that has a _BitInt type (CheckLowerWriter.bit_ints), whose expressions and conversions it
-// tests for one; with `templates`, a body whose node templates are ready (CheckLowerWriter.template_ready), whose closed
-// subtrees it splices. Constants in each but the sources' `bit_ints`, so that the plain loop does none of it: the tests
-// for a _BitInt took 3.9 million of sqlite3.c's instructions there (#137), and the templates' test would run on every
-// expression of every compile, which takes none of them.
-static inline __attribute__((always_inline)) void check_lower_drain_body(CheckLowerWriter* writer, bool sources, bool bit_ints, bool templates)
+// The tasks' loop, as check_lower_drain, check_lower_drain_bit_ints and check_lower_drain_sources compile it: with
+// `sources`, each task's token set before it runs (check_lower_task_source); with `bit_ints`, a program's that has a
+// _BitInt type (CheckLowerWriter.bit_ints), whose expressions and conversions it tests for one. Constants in each but
+// the sources' `bit_ints`, so that the plain loop does none of it: the tests for a _BitInt took 3.9 million of
+// sqlite3.c's instructions there (#137).
+static inline __attribute__((always_inline)) void check_lower_drain_body(CheckLowerWriter* writer, bool sources, bool bit_ints)
 {
     uint64_t expression_nodes = 0;
     while (writer->depth != 0 && writer->output->status == CHECK_PROGRAM_OK)
@@ -19292,11 +19247,7 @@ static inline __attribute__((always_inline)) void check_lower_drain_body(CheckLo
         // each copy it left them out of line, and a compile without -g took 2% more cycles (#426).
         if (__builtin_expect(kind <= CHECK_LOWER_INSTRUCTION, 1))
         {
-            if (templates && kind == CHECK_LOWER_EXPRESSION && check_lower_template_splice(writer, node, flags))
-            {
-                // A closed subtree of #1048's node templates: its entries copied from the body's pass (c_check_program_templates.c).
-            }
-            else if (kind == CHECK_LOWER_EXPRESSION)
+            if (kind == CHECK_LOWER_EXPRESSION)
             {
                 // A standalone VALUE task takes the expansion: #1205 sent it to #624's leaf path (check_lower_value), and two
                 // 9700X runs showed no improvement in sqlite3.c's lowering (docs/c-lowering.md's "VALUE tasks on the leaf path").
@@ -19467,28 +19418,20 @@ static inline __attribute__((always_inline)) void check_lower_drain_body(CheckLo
 
 static void check_lower_drain(CheckLowerWriter* writer)
 {
-    check_lower_drain_body(writer, false, false, false);
+    check_lower_drain_body(writer, false, false);
 }
 
 // The tasks' loop for a program that has a _BitInt type (CheckLowerWriter.bit_ints): a copy of its own
 // (check_lower_drain_body).
 static __attribute__((noinline)) void check_lower_drain_bit_ints(CheckLowerWriter* writer)
 {
-    check_lower_drain_body(writer, false, true, false);
-}
-
-// The tasks' loop for a body whose node templates are ready (CheckLowerWriter.template_ready, #1048): a copy of its own
-// (check_lower_drain_body), which no compile reaches while none takes the templates. Its writer has neither -g's tokens
-// nor a _BitInt type (CheckLowerShared.templates_allowed).
-static __attribute__((noinline)) void check_lower_drain_templates(CheckLowerWriter* writer)
-{
-    check_lower_drain_body(writer, false, false, true);
+    check_lower_drain_body(writer, false, true);
 }
 
 // The tasks' loop for -g's rows (check_program_lower_sources): a copy of its own (check_lower_drain_body).
 static __attribute__((noinline)) void check_lower_drain_sources(CheckLowerWriter* writer)
 {
-    check_lower_drain_body(writer, true, writer->bit_ints, false);
+    check_lower_drain_body(writer, true, writer->bit_ints);
 }
 
 // An initializer's value, converted to its part's type: its expression, or the object an overloaded function's
@@ -22326,12 +22269,6 @@ struct CheckLowerShared
     bool terminal;
     bool has_expectation;
     bool scalar;
-    // #1048's node templates (c_check_program_templates.c): whether the program may take them (no -g tokens, _BitInt
-    // type or overloaded address), and whether its writers do: on the vector path, or where the caller asks
-    // (check_program_lower_templates).
-    bool templates_allowed;
-    bool template_check;
-    bool templates;
     // Whether the parts read the TSC for --time-stages' lowering rows (CheckLowerPart.statement_ticks): the emission sets
     // it with a clock, after check_lower_prepare.
     bool timed;
@@ -22386,10 +22323,6 @@ struct CheckLowerPart
     uint64_t expression_nodes;
     uint64_t batch_nodes;
     uint64_t classified_nodes;
-    uint64_t template_nodes;
-    uint64_t template_entries;
-    uint64_t template_fast;
-    uint64_t template_mismatches;
     // The TSC's ticks of its bodies' statements (their controls and tasks' loops), of the rest of its bodies' walks, and
     // of its ABI rows, abi_assign and functions' validation: --time-stages' lower.statements, lower.bodies and
     // lower.validate (check_clock_lower).
@@ -23313,14 +23246,6 @@ static bool check_lower_prepare(CheckLowerShared* shared, CheckProgramLowered* l
             }
         }
     }
-    // #1048's node templates are verified against the tasks (test-lowering-templates) but no compile takes them: on the
-    // 9700X, the vector path's compile of sqlite3.c spent 8.9 ms in their scalar pass to save 3.1 ms of its statements
-    // (docs/c-lowering.md's "Node templates over a body: the first path"), which a data-parallel pass must not.
-    // (#1048's templates write a global's entries themselves, which a thread-local's accessor doesn't take: #2101.)
-    shared->templates_allowed = valid && !sources && !shared->bit_ints && program->stream != NULL && program->stream->overload_address_count == 0 &&
-                                shared->tls_models == NULL;
-    shared->templates = false;
-    shared->template_check = false;
     return valid;
 }
 
@@ -23478,30 +23403,6 @@ static bool check_lower_writer_begin(CheckLowerWriter* writer, CheckLowerAbi* ab
     writer->cleanup_call_capacity = program->exceptions && input->cleanup_count != 0 ? (uint32_t)((uint64_t)input->cleanup_count * 16 + 64) : 0;
     BUSTER_CHECK_LOWER_COLUMN(cleanup_calls, CheckLowerCleanupCall, writer->cleanup_call_capacity != 0 ? writer->cleanup_call_capacity : 1);
     writer->cleanup_calls = writer->cleanup_call_capacity != 0 ? writer->cleanup_calls : NULL;
-    // #1048's node templates (c_check_program_templates.c): columns for a body's range of nodes, at most
-    // BUSTER_CHECK_LOWER_TEMPLATE_NODES of them, and its scratch entries. Address space alone until a body touches it.
-    writer->templates = valid && shared->templates;
-    if (writer->templates)
-    {
-        const uint32_t graph_nodes = program->input->graph.count;
-        const uint32_t template_room = graph_nodes < BUSTER_CHECK_LOWER_TEMPLATE_NODES ? graph_nodes + 1 : BUSTER_CHECK_LOWER_TEMPLATE_NODES;
-        const uint64_t template_slots = (uint64_t)template_room * BUSTER_CHECK_LOWER_TEMPLATE_MOST;
-        writer->template_capacity = template_room;
-        BUSTER_CHECK_LOWER_COLUMN(template_states, uint8_t, template_room);
-        BUSTER_CHECK_LOWER_COLUMN(template_contexts, uint8_t, template_room);
-        BUSTER_CHECK_LOWER_COLUMN(template_own, uint8_t, template_room);
-        BUSTER_CHECK_LOWER_COLUMN(template_total, uint8_t, template_room);
-        BUSTER_CHECK_LOWER_COLUMN(template_targets, TypeId, template_room);
-        BUSTER_CHECK_LOWER_COLUMN(template_offsets, uint32_t, template_room);
-        BUSTER_CHECK_LOWER_COLUMN(template_first, uint32_t, template_room);
-        BUSTER_CHECK_LOWER_COLUMN(template_nodes, uint32_t, template_room);
-        BUSTER_CHECK_LOWER_COLUMN(template_last, uint32_t, template_room);
-        BUSTER_CHECK_LOWER_COLUMN(template_slot_kinds, uint8_t, template_slots);
-        BUSTER_CHECK_LOWER_COLUMN(template_slot_classes, uint8_t, template_slots);
-        BUSTER_CHECK_LOWER_COLUMN(template_slot_values, uint64_t, template_slots);
-        writer->templates = valid;
-    }
-    writer->template_check = shared->template_check;
 #undef BUSTER_CHECK_LOWER_COLUMN
     const uint64_t label_room = (uint64_t)shared->label_symbol_capacity + shared->case_symbol_room;
     writer->label_symbol_room = valid && label_room != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, SymbolId, label_room) : 0;
@@ -23615,11 +23516,6 @@ static void check_lower_eh_pads(CheckLowerWriter* writer, const CheckLowerShared
     const uint32_t count = body.cleanup_count;
     bool valid = writer->output->status == CHECK_PROGRAM_OK && program->exceptions && count != 0 && writer->sources && writer->cleanup_calls != NULL &&
                  lowered->eh_pads != NULL && lowered->eh_sites != NULL && lowered->eh_pad_calls != NULL;
-    if (valid && writer->templates)
-    {
-        check_lower_unsupported(writer, "cleanup landing pads with node templates");
-        valid = false;
-    }
     if (valid)
     {
         check_lower_settle(writer);
@@ -23891,10 +23787,6 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
     writer->expression_nodes = 0;
     writer->batch_nodes = 0;
     writer->classified_nodes = 0;
-    writer->template_spliced_nodes = 0;
-    writer->template_spliced_entries = 0;
-    writer->template_fast_nodes = 0;
-    writer->template_mismatches = 0;
     // With a clock (CheckLowerShared.timed), two TSC reads a body's statements and three a part
     // (CheckLowerPart.statement_ticks); without one, none.
     const bool timed = shared->timed;
@@ -24449,12 +24341,6 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
             writer->named_result = check_lower_named_result(writer, first_declared);
             writer->forwards = check_lower_forwards(writer);
         }
-        // #1048's node templates: the body's nodes' contexts and closed subtrees' entries, before its statements.
-        writer->template_ready = false;
-        if (writer->templates && !bare && status->status == CHECK_PROGRAM_OK)
-        {
-            check_lower_template_body(writer, program->bodies + b);
-        }
         // The statements' nodes aren't prefetched: #531's prefetch of each next statement's checked values and conversions
         // paid while the values were 96-byte records, and once they were columns (#628) its own work cost the 9700X more
         // than its misses did (#1048: docs/c-lowering.md, "The statements' prefetch").
@@ -24474,10 +24360,6 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
             else if (writer->bit_ints)
             {
                 check_lower_drain_bit_ints(writer);
-            }
-            else if (writer->template_ready)
-            {
-                check_lower_drain_templates(writer);
             }
             else
             {
@@ -24521,10 +24403,6 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
             else if (writer->bit_ints)
             {
                 check_lower_drain_bit_ints(writer);
-            }
-            else if (writer->template_ready)
-            {
-                check_lower_drain_templates(writer);
             }
             else
             {
@@ -25103,10 +24981,6 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
     part->expression_nodes = writer->expression_nodes;
     part->batch_nodes = writer->batch_nodes;
     part->classified_nodes = writer->classified_nodes;
-    part->template_nodes = writer->template_spliced_nodes;
-    part->template_entries = writer->template_spliced_entries;
-    part->template_fast = writer->template_fast_nodes;
-    part->template_mismatches = writer->template_mismatches;
     memcpy(part->runtimes, writer->runtimes, (uint64_t)writer->runtime_count * sizeof(uint16_t));
 }
 
@@ -25176,10 +25050,6 @@ static bool check_lower_finish(CheckProgramLowered* lowered, const CheckLowerSha
         lowered->expression_nodes += parts[p].expression_nodes;
         lowered->batch_nodes += parts[p].batch_nodes;
         lowered->classified_nodes += parts[p].classified_nodes;
-        lowered->template_nodes += parts[p].template_nodes;
-        lowered->template_entries += parts[p].template_entries;
-        lowered->template_fast += parts[p].template_fast;
-        lowered->template_mismatches += parts[p].template_mismatches;
         for (uint32_t i = 0; i < parts[p].runtime_count; i += 1)
         {
             const uint32_t runtime = parts[p].runtimes[i];
@@ -25273,7 +25143,7 @@ static bool check_lower_finish(CheckProgramLowered* lowered, const CheckLowerSha
 // source tokens too (CheckProgramLowered.entry_tokens). Its bodies are one part, lowered by one writer
 // (check_lower_part).
 static inline __attribute__((always_inline)) bool check_program_lower_body(CheckProgramLowered* lowered, const CheckProgram* program, bool scalar, bool sources,
-                                                                          uint32_t templates, Arena* output, Arena* scratch)
+                                                                          Arena* output, Arena* scratch)
 {
     (void)scalar;
 
@@ -25285,9 +25155,6 @@ static inline __attribute__((always_inline)) bool check_program_lower_body(Check
     CheckProgramLowered status;
     CheckLowerPart part = { .first = 0, .end = program->body_count };
     bool valid = check_lower_prepare(&shared, lowered, program, BUSTER_SCALAR_PATH(scalar), sources, false, output, scratch);
-    // #1048's node templates where the caller asks for them on any path (check_program_lower_templates).
-    shared.templates = shared.templates || ((templates & BUSTER_CHECK_LOWER_TEMPLATES) != 0 && shared.templates_allowed);
-    shared.template_check = (templates & BUSTER_CHECK_LOWER_TEMPLATES_CHECKED) != 0;
     if (valid && !check_lower_writer_begin(&writer, &abi, &status, &shared, sources, scratch))
     {
         lowered->status = CHECK_PROGRAM_RESOURCE;
@@ -25322,7 +25189,7 @@ static bool check_program_lower(CheckProgramLowered* lowered, const CheckProgram
 {
     (void)scalar;
 
-    return check_program_lower_body(lowered, program, BUSTER_SCALAR_PATH(scalar), false, 0, output, scratch);
+    return check_program_lower_body(lowered, program, BUSTER_SCALAR_PATH(scalar), false, output, scratch);
 }
 
 // The lowering with each function's entries' source tokens (CheckProgramLowered.entry_tokens), for -g's rows: a copy of
@@ -25332,16 +25199,6 @@ static __attribute__((noinline)) bool check_program_lower_sources(CheckProgramLo
 {
     (void)scalar;
 
-    return check_program_lower_body(lowered, program, BUSTER_SCALAR_PATH(scalar), true, 0, output, scratch);
-}
-
-// The lowering with #1048's node templates (c_check_program_templates.c) on any host's path, which the tests compare with
-// the tasks' lowering (check_program_lower's): every function's entries must be the same. With `check`, every
-// node the fast twin classifies is classified by the general rules too, and CheckProgramLowered.template_mismatches counts
-// the nodes where they disagree.
-static __attribute__((noinline)) bool check_program_lower_templates(CheckProgramLowered* lowered, const CheckProgram* program, bool check, Arena* output, Arena* scratch)
-{
-    const uint32_t templates = BUSTER_CHECK_LOWER_TEMPLATES | (check ? BUSTER_CHECK_LOWER_TEMPLATES_CHECKED : 0);
-    return check_program_lower_body(lowered, program, true, false, templates, output, scratch);
+    return check_program_lower_body(lowered, program, BUSTER_SCALAR_PATH(scalar), true, output, scratch);
 }
 

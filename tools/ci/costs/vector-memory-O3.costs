@@ -117,13 +117,11 @@
 #: peak 2622 Check the repository's translation units with the checker
 #: peak 85 Compare -c's functions and objects with clang -O0 -c's on frozen musl sources
 #: peak 75 Test differential harness accounting, subprocesses and failure preservation [2 CPUs]
-#: peak 100 Test deferred function bodies against source order
 #: peak 44 Test integer builtin actions against Clang (part 1 of 4)
 #: peak 45 Test integer builtin actions against Clang (part 2 of 4)
 #: peak 50 Test integer builtin actions against Clang (part 3 of 4)
 #: peak 46 Test integer builtin actions against Clang (part 4 of 4)
 #: peak 113 Test typed postorder checking and source fixtures (part 1 of 8)
-#: peak 525 Lower c-testsuite's programs and the frozen SQLite source with node templates as the tasks do
 #: peak 525 Lower every function of c-testsuite's programs and the frozen SQLite and musl sources into the IR
 #: peak 523 Run #139's passes by both versions on every function of c-testsuite's programs and the frozen SQLite and musl sources
 #: peak 40 Test the C lexer as C++
@@ -139,7 +137,6 @@
 #: peak 388 Test typed postorder checking and source fixtures (part 6 of 8)
 #: peak 329 Test typed postorder checking and source fixtures (part 7 of 8)
 #: peak 263 Test typed postorder checking and source fixtures (part 8 of 8)
-#: peak 97 Test the semantic driver's diagnostics and emission against clang, with lazy system headers
 #: peak 509 Allocate every function of c-testsuite's programs and the frozen SQLite and musl sources over its CFG
 #: peak 72 Test the IR and typed-stream lowering
 #: peak 528 Promote every function of the frozen SQLite and musl sources to SSA with the verifier's checks
@@ -160,7 +157,7 @@
 #: peak 93 Test the backend's baked tables
 #: peak 48 Test zlib decompression of debug sections against gzip's streams
 #: peak 846 Test token refinement
-#: peak 99 Check c-testsuite's programs with their bodies read apart on 8 lanes
+#: peak 99 Check c-testsuite's programs against Clang
 #: peak 379 Compare a frozen preprocessor corpus subset with Clang
 #: peak 63 Test DWARF source lines and late address finalization
 #: peak 84 Test the x86-64 disassembler against GNU tools
@@ -179,7 +176,6 @@
 #: peak 132 Test local SSA construction and its memory interpreter
 #: peak 40 Test the independent preprocessor fuzz harness in C23
 #: peak 46 Test the x86 semantics
-#: peak 64 Test streaming the output against writing it at the end, with GDB, perf and llvm-dwarfdump on the data-first layout
 #: peak 40 Test the independent preprocessor fuzz harness in C17
 #: peak 180 Test the import path
 #: peak 92 Test Make dependency-rule serialization
@@ -293,13 +289,11 @@
 159.2 Check the repository's translation units with the checker
 74.1 Compare -c's functions and objects with clang -O0 -c's on frozen musl sources
 47.2 Test differential harness accounting, subprocesses and failure preservation [2 CPUs]
-105.8 Test deferred function bodies against source order
 24.8 Test integer builtin actions against Clang (part 1 of 4)
 57.3 Test integer builtin actions against Clang (part 2 of 4)
 98.5 Test integer builtin actions against Clang (part 3 of 4)
 11.1 Test integer builtin actions against Clang (part 4 of 4)
 65.9 Test typed postorder checking and source fixtures (part 1 of 8)
-7.0 Lower c-testsuite's programs and the frozen SQLite source with node templates as the tasks do
 53.7 Lower every function of c-testsuite's programs and the frozen SQLite and musl sources into the IR
 48.0 Run #139's passes by both versions on every function of c-testsuite's programs and the frozen SQLite and musl sources
 68.3 Test the C lexer as C++
@@ -315,7 +309,6 @@
 185.1 Test typed postorder checking and source fixtures (part 6 of 8)
 156.8 Test typed postorder checking and source fixtures (part 7 of 8)
 42.9 Test typed postorder checking and source fixtures (part 8 of 8)
-42.9 Test the semantic driver's diagnostics and emission against clang, with lazy system headers
 59.6 Allocate every function of c-testsuite's programs and the frozen SQLite and musl sources over its CFG
 84.1 Test the IR and typed-stream lowering
 39.1 Promote every function of the frozen SQLite and musl sources to SSA with the verifier's checks
@@ -336,7 +329,7 @@
 4.1 Test the backend's baked tables
 16.9 Test zlib decompression of debug sections against gzip's streams
 27.8 Test token refinement
-16.8 Check c-testsuite's programs with their bodies read apart on 8 lanes
+16.8 Check c-testsuite's programs against Clang
 25.4 Compare a frozen preprocessor corpus subset with Clang
 8.8 Test DWARF source lines and late address finalization
 22.1 Test the x86-64 disassembler against GNU tools
@@ -355,7 +348,6 @@
 27.9 Test local SSA construction and its memory interpreter
 2.8 Test the independent preprocessor fuzz harness in C23
 6.3 Test the x86 semantics
-5.4 Test streaming the output against writing it at the end, with GDB, perf and llvm-dwarfdump on the data-first layout
 1.9 Test the independent preprocessor fuzz harness in C17
 2.5 Test the import path
 1.2 Test Make dependency-rule serialization

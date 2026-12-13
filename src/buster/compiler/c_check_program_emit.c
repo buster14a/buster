@@ -3427,8 +3427,8 @@ static void check_program_emit_admitted(CheckEmitRun* run)
     }
 }
 
-// The flow's other lanes: each round's part on its lanes, until lane 0 ends the flow: the checker's deferred bodies and
-// its merge's pass (check_deferred_follow, #151), or the emission's bodies' parts.
+// The flow's other lanes: each round's part on its lanes, until lane 0 ends the flow: debug work or the emission's
+// bodies' parts.
 static void check_program_emit_follow(LaneFlow* flow)
 {
     void* argument = NULL;
@@ -3439,7 +3439,7 @@ static void check_program_emit_follow(LaneFlow* flow)
         {
             check_debug_work_lane(argument);
         }
-        CheckEmitRun* run = debug || check_deferred_follow(round, argument) ? NULL : argument;
+        CheckEmitRun* run = debug ? NULL : argument;
         if (run != NULL && run->growth != NULL)
         {
             check_program_emit_admitted(run);

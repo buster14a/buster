@@ -98,14 +98,12 @@ static void check_test_program_selection_run(CheckTest* test, const char* source
     for (uint32_t path = 0; parsed && path < 2; path += 1)
     {
         parser.options.scalar = path == 0;
-        for (uint32_t mode = 0; mode < 2; mode += 1)
         {
             CheckTestTypes types = { 0 };
             Arena retained = arena_reserve(1u << 26);
             Arena output = arena_reserve(1u << 26);
             Arena bytes = arena_reserve(1u << 22);
             Arena scratch = arena_reserve(1u << 26);
-            CheckLazy lazy = { 0 };
             CheckInput input = { 0 };
             CheckStream stream = { 0 };
             CheckInitializers initializers = { 0 };
@@ -115,9 +113,7 @@ static void check_test_program_selection_run(CheckTest* test, const char* source
             CheckProgramSelection selection = { 0 };
             const CheckOptions checking = { 0 };
             bool ready = retained.base != 0 && output.base != 0 && bytes.base != 0 && scratch.base != 0 && check_test_types_open(&types) &&
-                         check_lazy_plan(&lazy, &parser, &pp, &retained, &scratch, path == 0);
-            ready = ready && (mode == 0 ? check_input(&input, &parser, &pp, &types.table, &retained, &scratch) :
-                                        check_input_selected(&input, &parser, &pp, &types.table, &retained, &scratch, lazy.deferred_tokens));
+                         check_input(&input, &parser, &pp, &types.table, &retained, &scratch);
             ready = ready && check_graph_run(&types.table, &input.graph, &retained, &scratch, &checking, &stream) && stream.report_count == 0 &&
                     check_initializers_run(&initializers, &input, &stream, &parser, &types.table, &retained, &scratch) &&
                     check_asms_run(&asms, &input, &stream, &types.table, &retained, &scratch) &&
@@ -141,7 +137,7 @@ static void check_test_program_selection_run(CheckTest* test, const char* source
                          functions, objects);
                 check_test_expect(test, selection.selected_functions == functions && selection.selected_objects == objects &&
                                        selection.program.body_count == functions && selection.data.count == objects, description);
-                check_test_expect(test, full.body_count == (mode == 0 ? lazy.body_count : lazy.selected_count),
+                check_test_expect(test, full.body_count >= selection.selected_functions,
                                   "emission selection leaves the complete semantic checking result unchanged");
                 for (uint32_t i = 1; i < selection.program.symbol_count; i += 1)
                 {

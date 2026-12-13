@@ -52,17 +52,16 @@ static void check_test_driver_register_variables(CheckTest* test, const char* cl
         char description[4096];
         snprintf(description, sizeof(description), "register variables %u: clang's lines read", unit);
         check_test_expect(test, made && lines, description);
-        for (uint32_t mode = 0; lines && mode < 3; mode += 1)
+        for (uint32_t mode = 0; lines && mode < 2; mode += 1)
         {
             arguments[0] = (char*)executable;
-            arguments[5] = mode == 1 ? "--scalar" : mode == 2 ? "--deferred-bodies" : NULL;
-            arguments[6] = mode == 2 ? "--lanes" : NULL;
-            arguments[7] = mode == 2 ? "2" : NULL;
+            arguments[5] = mode == 1 ? "--scalar" : NULL;
+            arguments[6] = NULL;
             char* actual = NULL;
             const int status = check_test_driver_spawn(arguments, &actual);
             const bool same = actual != NULL && check_test_diagnostic_lines(actual, actual_lines, LINES) && strcmp(expected_lines, actual_lines) == 0;
             snprintf(description, sizeof(description), "register variables %u (%s %s), %s: status %d (clang %d), lines\n%s(clang\n%s)", unit, standard, text,
-                     mode == 1 ? "scalar" : mode == 2 ? "deferred bodies on two lanes" : "vector", status, oracle, actual_lines, expected_lines);
+                     mode == 1 ? "scalar" : "vector", status, oracle, actual_lines, expected_lines);
             check_test_expect(test, same && (status != 0) == (oracle != 0), description);
             free(actual);
         }

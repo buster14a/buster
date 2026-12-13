@@ -528,13 +528,6 @@ static const ChangesBenchmark changes_benchmarks[] = {
                    "object_writer|runtime|snapshot|x86_64_encoder|x86_target",
     },
     {
-        .name = "checker-deferred",
-        .sources = "c_check[a-z0-9_]*|c_builtin[a-z0-9_]*|c_bindings|c_environment|c_gnu|c_intern|c_lexer[a-z0-9_]*|"
-                   "c_lowering|c_parser[a-z0-9_]*|c_predefines[a-z0-9_]*|c_preprocessor[a-z0-9_]*|c_refine|c_types|"
-                   "c_types_transparent|c_types_sugar|preprocessor_fuzz[a-z0-9_]*|bind|dynamic|executable(_impl)?|import|lane|link|"
-                   "object_writer|runtime|snapshot|x86_64_encoder|x86_target",
-    },
-    {
         .name = "checker-source",
         .sources = "c_check[a-z0-9_]*|c_builtin[a-z0-9_]*|c_bindings|c_environment|c_gnu|c_intern|c_lexer[a-z0-9_]*|"
                    "c_lowering|c_parser[a-z0-9_]*|c_predefines[a-z0-9_]*|c_preprocessor[a-z0-9_]*|c_refine|c_types|"
@@ -674,11 +667,6 @@ static const ChangesBenchmark changes_benchmarks[] = {
     {
         .name = "ssa",
         .sources = "dataflow|dominators|lane|ssa|ssa_benchmark|ssa_program",
-    },
-    {
-        .name = "streaming",
-        .sources = "streaming[a-z0-9_]*|unwind[a-z0-9_]*|debug|executable(_impl)?|link[a-z0-9_]*|object_writer[a-z0-9_]*|"
-                   "c_types|calling_convention(_builtins)?|lane|tier0|tier0_generate|typed_stream|x86_64_encoder|x86_semantics|branch_sizing",
     },
     {
         // #939's certificates of tier1_cfg.c's allocations of real C's functions: the corpus's preparation, as
@@ -2255,7 +2243,7 @@ static const ChangesFixture changes_fixtures[] = {
         .files = "src/buster/compiler/c_check_input.c",
         .outputs_true = "checker checker_bindings compile_time",
         .outputs_false = "checker_binding_modes parser_bindings check_debug",
-        .measured = "checker-bindings checker-deferred lowering-source",
+        .measured = "checker-bindings lowering-source",
         .unmeasured = "lexer parser",
     },
     {
@@ -2298,7 +2286,7 @@ static const ChangesFixture changes_fixtures[] = {
         .files = "src/buster/compiler/c_parser_impl.c",
         .outputs_true = "code parser_bindings compile_time",
         .outputs_false = "checker checker_bindings checker_binding_modes preprocessor_clang",
-        .measured = "parser parser-bindings gnu checker-source checker-bindings checker-deferred backend-source "
+        .measured = "parser parser-bindings gnu checker-source checker-bindings backend-source "
                     "check-debug check-lanes ir-source lowering-source",
         .unmeasured = "lexer preprocessor x86-encoder",
     },
@@ -2349,7 +2337,7 @@ static const ChangesFixture changes_fixtures[] = {
         .name = "the executable implementation keeps writer and transitive consumer measurements",
         .files = "src/buster/compiler/executable_impl.c",
         .outputs_true = "code",
-        .measured = "executable snapshot link streaming foreign-strings checker-source checker-bindings checker-deferred",
+        .measured = "executable snapshot link foreign-strings checker-source checker-bindings",
         .unmeasured = "lexer preprocessor parser",
     },
     {
@@ -2478,24 +2466,24 @@ static const ChangesFixture changes_fixtures[] = {
         .name = "immutable builtin ABI facts reach their consumers",
         .files = "src/buster/compiler/calling_convention_builtins.c",
         .measured = "calling-convention backend backend-source check-debug check-lanes ir-lowering lowering-source "
-                    "streaming unwind",
+                    "unwind",
     },
     {
         .name = "a checker source with a digit in its name",
         .files = "src/buster/compiler/c_check_x86_input.c",
         .outputs_true = "checker",
-        .measured = "checker-source checker-bindings checker-deferred backend-source check-lanes lowering-source "
+        .measured = "checker-source checker-bindings backend-source check-lanes lowering-source "
                     "check-debug",
     },
     {
-        .name = "Tier 0's unwind tables, which the emission and the streamed output write",
+        .name = "Tier 0's unwind tables, which the emission writes",
         .files = "src/buster/compiler/unwind_tier0.c",
-        .measured = "streaming unwind backend-source check-lanes lowering-source check-debug",
+        .measured = "unwind backend-source check-lanes lowering-source check-debug",
     },
     {
-        .name = "the streamed output sizes its branches",
+        .name = "branch sizing reaches the unwind benchmark",
         .files = "src/buster/compiler/branch_sizing.c",
-        .measured = "streaming unwind",
+        .measured = "unwind",
     },
     {
         .name = "the emission's inline assembly",
@@ -2510,7 +2498,7 @@ static const ChangesFixture changes_fixtures[] = {
     {
         .name = "the type table's transparent queries, which checking makes",
         .files = "src/buster/compiler/c_types_transparent.c",
-        .measured = "checker-source checker-bindings checker-deferred backend-source",
+        .measured = "checker-source checker-bindings backend-source",
     },
     {
         .name = "the preprocessor's history",
@@ -3807,6 +3795,7 @@ static bool changes_campaign_policy(Text workflow, Text inventory)
     const ChangesSteps steps = changes_split_steps(blocks);
     size_t offset = 0;
     uint32_t cases = 0;
+    uint32_t previous_case = 0;
     TextList groups = { 0 };
     Text line;
     while (valid && text_next_line(inventory, &offset, &line))
@@ -3826,9 +3815,11 @@ static bool changes_campaign_policy(Text workflow, Text inventory)
                 }
             }
             cases += 1;
-            char identifier[16];
-            snprintf(identifier, sizeof(identifier), "c%03u", cases);
-            valid = fields_count == 4 && start == line.length + 1 && text_equal_c(fields[2], identifier) && fields[0].length != 0 && fields[1].length != 0 && fields[3].length != 0;
+            const bool id_format = fields[2].length == 4 && fields[2].data[0] == 'c' && fields[2].data[1] >= '0' && fields[2].data[1] <= '9' &&
+                                   fields[2].data[2] >= '0' && fields[2].data[2] <= '9' && fields[2].data[3] >= '0' && fields[2].data[3] <= '9';
+            const uint32_t case_number = id_format ? (uint32_t)(fields[2].data[1] - '0') * 100u + (uint32_t)(fields[2].data[2] - '0') * 10u + (uint32_t)(fields[2].data[3] - '0') : 0;
+            valid = fields_count == 4 && start == line.length + 1 && id_format && case_number > previous_case && fields[0].length != 0 && fields[1].length != 0 && fields[3].length != 0;
+            previous_case = case_number;
             if (!list_contains(&groups, fields[0]))
             {
                 list_append(&groups, fields[0]);
@@ -3852,7 +3843,7 @@ static bool changes_campaign_policy(Text workflow, Text inventory)
         assigned += strstr(text_terminated(steps.items[i].body), "          BUSTER_CAMPAIGN_CASE:") != NULL ? 1 : 0;
     }
     // The full inventory is deliberately explicit: adding or removing a case updates this contract and its review.
-    valid = valid && cases == 78 && assigned == cases && groups.count == 10;
+    valid = valid && cases == 76 && assigned == cases && groups.count == 10;
     return valid;
 }
 

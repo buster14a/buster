@@ -2675,7 +2675,7 @@ static void check_constant_name(CheckConstantInput* input, uint32_t token)
     const Parser* parser = reader->parser;
     const uint32_t count = parser->tokens.count;
     const bool callee = token + 1 < count && parser->tree.roles[token + 1] == PARSE_ROLE_OPEN_CALL;
-    const bool ordered = !reader->lane && reader->deferred == NULL && (!callee || parser->language.standard >= 2023) && !output->resource;
+    const bool ordered = !reader->lane && (!callee || parser->language.standard >= 2023) && !output->resource;
     if (ordered && output->declarations[token] == BUSTER_CHECK_NONE && !check_constant_name_reported(reader, token))
     {
         const uint32_t event = check_typo_walk_value(reader, token);

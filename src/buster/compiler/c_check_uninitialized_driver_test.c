@@ -38,7 +38,7 @@ static bool check_test_uninitialized_location(const char* source, const char* pa
     return found;
 }
 
-static void check_test_driver_uninitialized(CheckTest* test, const char* clang, const char* executable, const char* directory, bool require_deferred)
+static void check_test_driver_uninitialized(CheckTest* test, const char* clang, const char* executable, const char* directory)
 {
     static const CheckDriverUninitializedFixture cases[] =
     {
@@ -240,12 +240,7 @@ static void check_test_driver_uninitialized(CheckTest* test, const char* clang, 
             const int expected_status = errors != 0 ? 1 : 0;
             char reference[4096] = { 0 };
             bool reference_fits = false;
-            // Standard driver parts have one CPU. Their default/scalar/window routes are supplemented by the focused
-            // --uninitialized-only run under the correctness inventory's existing two-CPU diagnostic grant. The window
-            // route reads discarded local assignments and returns as native window summaries (#2850), whose rows are
-            // the proof's reads and writes.
-            const uint32_t routes = require_deferred ? 4u : 3u;
-            for (uint32_t route = cases[c].clang_lines ? 0u : 1u; route < routes; route += 1)
+            for (uint32_t route = cases[c].clang_lines ? 0u : 1u; route < 3u; route += 1)
             {
                 char* arguments[24] =
                 {
@@ -271,15 +266,6 @@ static void check_test_driver_uninitialized(CheckTest* test, const char* clang, 
                 {
                     arguments[used++] = "--scalar";
                 }
-                else if (route == 3)
-                {
-                    arguments[used++] = "--deferred-bodies";
-                    arguments[used++] = "--lanes";
-                    arguments[used++] = "2";
-                    arguments[used++] = "--worker-budget";
-                    arguments[used++] = "2";
-                    arguments[used++] = "--time-stages";
-                }
                 arguments[used] = NULL;
                 unlink(object);
                 char* text = NULL;
@@ -294,18 +280,16 @@ static void check_test_driver_uninitialized(CheckTest* test, const char* clang, 
                 }
                 const bool same = !cases[c].clang_lines || route == 0 || (reference_fits && strcmp(reference, lines) == 0);
                 const bool located = expected == 0 || check_test_uninitialized_location(unit, source, cases[c].variable, text, policy == 1);
-                const bool deferred = route != 3 || (text != NULL && strstr(text, "time-check\tdeferred-lanes\t2\n") != NULL &&
-                                                     strstr(text, "time-check\tdeferred-merged\tyes\n") != NULL);
                 const bool good = fit && text != NULL && status == expected_status && counts.warnings == warnings &&
-                                  counts.errors == errors && counts.notes == expected && counts.fatal == 0 && same && located && deferred &&
+                                  counts.errors == errors && counts.notes == expected && counts.fatal == 0 && same && located &&
                                   (access(object, F_OK) == 0) == (status == 0);
-                snprintf(description, sizeof(description), "uninitialized %s policy=%u route=%u: counts, use, status%s%s", cases[c].name, policy, route,
-                         cases[c].clang_lines ? ", Clang lines" : ", independent unsafe-path control", route == 3 ? ", admitted lanes" : "");
+                snprintf(description, sizeof(description), "uninitialized %s policy=%u route=%u: counts, use, status%s", cases[c].name, policy, route,
+                         cases[c].clang_lines ? ", Clang lines" : ", independent unsafe-path control");
                 check_test_expect(test, good, description);
                 if (!good)
                 {
-                    fprintf(stderr, "  %s\n  status %d expected %d; warnings %u expected %u; errors %u expected %u; notes %u expected %u; use %u; deferred %u\nClang lines:\n%s\nActual output:\n%s\n",
-                            description, status, expected_status, counts.warnings, warnings, counts.errors, errors, counts.notes, expected, located, deferred,
+                    fprintf(stderr, "  %s\n  status %d expected %d; warnings %u expected %u; errors %u expected %u; notes %u expected %u; use %u\nClang lines:\n%s\nActual output:\n%s\n",
+                            description, status, expected_status, counts.warnings, warnings, counts.errors, errors, counts.notes, expected, located,
                             reference, text != NULL ? text : "(missing)");
                 }
                 free(text);

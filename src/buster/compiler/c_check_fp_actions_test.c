@@ -448,10 +448,10 @@ static void check_test_half_constant_graph(CheckTest* test, TypeTable* table)
             for (uint32_t batch = 0; batch <= BUSTER_CHECK_BATCH; batch += 1)
             {
                 CheckStream vector;
-                const CheckOptions partition = { .batch_size = batch, .regions = batch != 0, .transitions = batch == 0 };
+                const CheckOptions partition = { .batch_size = batch, .regions = batch != 0 };
                 check_test_expect(test, check_graph_run(table, &graph, &output, &scratch, &partition, &vector) &&
                                        check_test_stream_equal(&reference, &vector, graph.argument_count),
-                                  "half required contexts and runtime chains agree across graph schedules and transition requests");
+                                  "half required contexts and runtime chains agree across graph schedules");
                 arena_pop_to(&output, mark);
             }
         }

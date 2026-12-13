@@ -41,32 +41,25 @@ static void check_test_driver_pragma_system(CheckTest* test, const char* clang, 
         const int oracle = check_test_driver_spawn(arguments, &expected);
         for (uint32_t scalar = 0; scalar < 2; scalar += 1)
         {
-            for (uint32_t lazy = 0; lazy < 2; lazy += 1)
+            arguments[0] = (char*)executable;
+            uint32_t extra = count;
+            if (scalar != 0)
             {
-                arguments[0] = (char*)executable;
-                uint32_t extra = count;
-                if (scalar != 0)
-                {
-                    arguments[extra++] = "--scalar";
-                }
-                if (lazy != 0)
-                {
-                    arguments[extra++] = "-flazy-system-headers";
-                }
-                arguments[extra] = NULL;
-                char* actual = NULL;
-                const int result = check_test_driver_spawn(arguments, &actual);
-                const uint32_t observed = check_test_pragma_diagnostics(actual, "-Wunknown-pragmas]");
-                const bool equal = oracle != 0 && result != 0 && observed == (system == 1 ? 2u : 1u) &&
-                                   observed == check_test_pragma_diagnostics(expected, "-Wunknown-pragmas]");
-                check_test_expect(test, equal, "pragma warning visibility uses the directive or macro invocation, not its neighboring C token");
-                if (!equal)
-                {
-                    fprintf(stderr, "pragma system case %u scalar %u lazy %u: Clang %d (%s), checker %d (%s)\n", system, scalar, lazy,
-                            oracle, expected != NULL ? expected : "", result, actual != NULL ? actual : "");
-                }
-                free(actual);
+                arguments[extra++] = "--scalar";
             }
+            arguments[extra] = NULL;
+            char* actual = NULL;
+            const int result = check_test_driver_spawn(arguments, &actual);
+            const uint32_t observed = check_test_pragma_diagnostics(actual, "-Wunknown-pragmas]");
+            const bool equal = oracle != 0 && result != 0 && observed == (system == 1 ? 2u : 1u) &&
+                               observed == check_test_pragma_diagnostics(expected, "-Wunknown-pragmas]");
+            check_test_expect(test, equal, "pragma warning visibility uses the directive or macro invocation, not its neighboring C token");
+            if (!equal)
+            {
+                fprintf(stderr, "pragma system case %u scalar %u: Clang %d (%s), checker %d (%s)\n", system, scalar,
+                        oracle, expected != NULL ? expected : "", result, actual != NULL ? actual : "");
+            }
+            free(actual);
         }
         free(expected);
     }

@@ -42,7 +42,6 @@ table are entry points, not an exhaustive list of every subtest or flag.
 | `dco status, audit, compose` | `tools/dco/dco.c` | [dco](dco.md) |
 | `test-dataflow, benchmark-dataflow` | `dataflow.c` | [dataflow](dataflow.md) |
 | `test-debug, benchmark-debug` | `debug.c` | [debug](debug.md) |
-| `test-checker-deferred, benchmark-checker-deferred` | `c_check_deferred_test.c` | [deferred](deferred.md) |
 | `test-diagnostics, benchmark-diagnostics` | `diagnostic.c` | [determinism](determinism.md) |
 | `test-differential, test-differential-harness` | `differential.c` | [differential](differential.md) |
 | `test-dominators, benchmark-dominators` | `dominators.c` | [dominators](dominators.md) |
@@ -72,7 +71,6 @@ table are entry points, not an exhaustive list of every subtest or flag.
 | `test-link` | `link.c` | [link](link.md) |
 | `benchmark-link` | `link_benchmark.c` | [link-benchmark](link-benchmark.md) |
 | `test-lowering, benchmark-lowering-source` | `c_lowering.c` | [lowering](lowering.md) |
-| `test-lowering-templates` | `c_check_program_templates.c` | [lowering](lowering.md#node-templates-1048) |
 | `dev.sh build, paths, asm` | `tools/performance/dev.sh` | [hand-edit measurements](profiling.md#measuring-a-hand-edit) |
 | `test-object-writer, benchmark-object-writer` | `object_writer.c` | [object-writer](object-writer.md) |
 | `test-oracle-cache, BUSTER_ORACLE_CACHE` | `oracle_cache.c` | [oracle-cache](oracle-cache.md) |
@@ -84,7 +82,6 @@ table are entry points, not an exhaustive list of every subtest or flag.
 | `test-refinement, benchmark-refinement` | `c_intern.c` | [refinement](refinement.md) |
 | `test-snapshot, benchmark-snapshot` | `snapshot.c` | [snapshot](snapshot.md) |
 | `test-ssa, test-ssa-ir, test-ssa-source` | `ssa.c` | [ssa](ssa.md) |
-| `test-streaming, benchmark-streaming` | `streaming.c` | [streaming](streaming.md) |
 | `test-tape`, `--tape` (the tape path, a plain `-c`'s and `-S`'s first) | `c_tape.c`, `c_tape_assembly.c` | [tape](tape.md) |
 | `test-tape-stream` (the tape path's typed streams against the lowering's) | `c_tape_stream.c` | [tape-stream](tape-stream.md) |
 | `test-tier0, test-tier0-inline, benchmark-backend, benchmark-backend-source` | `tier0.c`, `tier0_inline.c` | [tier0](tier0.md) |
@@ -171,11 +168,9 @@ The original section titles are retained in their owning guides.
 - [Parser tests](parser.md#parser-tests).
 - [Parser benchmark](parser.md#parser-benchmark).
 - [Scoped binding kernels](bindings.md#scoped-binding-kernels).
-- [Deferred function bodies](deferred.md#deferred-function-bodies).
 - [Function lanes](function-lanes.md#function-lanes).
 - [Translation units](translation-units.md#translation-units).
 - [Selective lowering](lowering.md#selective-lowering).
-- [Node templates (#1048)](lowering.md#node-templates-1048).
 - [Type tests](types.md#type-tests).
 - [Type benchmark](types.md#type-benchmark).
 - [Checker corpus and semantic mutations](checker-corpus.md#checker-corpus-and-semantic-mutations).
@@ -184,6 +179,4 @@ The original section titles are retained in their owning guides.
 - [Tier 0 tests](tier0.md#tier-0-tests).
 - [Inlining always_inline functions (#1398)](tier0.md#inlining-always_inline-functions-1398).
 - [Backend benchmark](tier0.md#backend-benchmark).
-- [Streaming tests](streaming.md#streaming-tests).
-- [Streaming benchmark](streaming.md#streaming-benchmark).
 - [IR tests and benchmarks](ir.md#ir-tests-and-benchmarks).

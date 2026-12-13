@@ -2655,7 +2655,7 @@ static void check_units_compile(CheckUnitsRun* run, CheckUnitsLane* lane, CheckU
             }
             check_attested_begin(lane->attested, false);
             unit->status = check_driver_unit(command, &options, unit->path, &lane->identifiers, &lane->pp, &lane->parser, &lane->arena, &lane->scratch, &lane->output,
-                                             &lane->functions, NULL, ticks, errors, command->link ? &unit->kept : NULL, true, &unit->dependency, &lane->kept, NULL, &unit->fatal);
+                                             &lane->functions, NULL, ticks, errors, command->link ? &unit->kept : NULL, true, &unit->dependency, &lane->kept, &unit->fatal);
             // A unit that skipped attested declarations where its reading may have depended on them (an error, a failure
             // of any stage, the typo corrector, an unlisted name: check_attested_after) is read again from its start with
             // nothing skipped, as it would be without them: its stream from its start, and its arenas as the next unit
@@ -2676,7 +2676,7 @@ static void check_units_compile(CheckUnitsRun* run, CheckUnitsLane* lane, CheckU
                 check_attested_begin(lane->attested, true);
                 unit->status = check_driver_unit(command, &options, unit->path, &lane->identifiers, &lane->pp, &lane->parser, &lane->arena, &lane->scratch,
                                                  &lane->output, &lane->functions, NULL, ticks, errors, command->link ? &unit->kept : NULL, true, &unit->dependency,
-                                                 &lane->kept, NULL, &unit->fatal);
+                                                 &lane->kept, &unit->fatal);
                 check_attested_begin(lane->attested, false);
             }
         }

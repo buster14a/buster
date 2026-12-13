@@ -1113,7 +1113,6 @@ static const CheckAttestedField check_attested_input_fields[] =
     { "diagnostic_report_count", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "walk_end", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "diagnostic_graph", CHECK_ATTESTED_FIELD_CONSEQUENCE },
-    { "rare_columns_shared", CHECK_ATTESTED_FIELD_AMBIENT },
     { "cpu_dispatch", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "no_builtin", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     // (The absolute value functions' identifiers where they are library builtins, #2914: options' and names', as
@@ -1450,7 +1449,6 @@ static const CheckAttestedField check_attested_reader_fields[] =
     { "builtin_member_names", CHECK_ATTESTED_FIELD_AMBIENT },
     { "position", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "predefined_positions", CHECK_ATTESTED_FIELD_TYPES },
-    { "deferred", CHECK_ATTESTED_FIELD_AMBIENT },
     { "lane_reason", CHECK_ATTESTED_FIELD_AMBIENT },
     { "lane_tags", CHECK_ATTESTED_FIELD_AMBIENT },
     { "lane", CHECK_ATTESTED_FIELD_AMBIENT },
