@@ -132,6 +132,12 @@ struct ForeignLinkOptions
     // -E/--export-dynamic: every global a regular object defines is exported (a dynamic executable's extension
     // points, as PostgreSQL's backend needs, #4973); a shared library exports them already.
     bool export_dynamic;
+    // --version-script's patterns (#4989), borrowed: names matching a local pattern are hidden from .dynsym;
+    // with any global pattern given, only names matching one (and no local) are exported by the script.
+    const String8* version_globals;
+    uint32_t version_global_count;
+    const String8* version_locals;
+    uint32_t version_local_count;
     bool applies_irelative;
     bool strip_debug;
     bool concatenate_debug_strings;
@@ -2458,6 +2464,51 @@ static void foreign_link_dynamic_apply(ForeignLink* output, const Foreign* forei
     output->dynamic.tls_get_addr = foreign_link_symbol(output, foreign, "__tls_get_addr");
 }
 
+// One --version-script pattern (`*` any run, `?` one byte) against a name, as GNU ld's script matcher takes them.
+static bool foreign_link_pattern_match(const uint8_t* name, uint32_t length, const String8* pattern)
+{
+    uint32_t at = 0;
+    uint32_t starred = UINT32_MAX;
+    uint32_t retry = 0;
+    bool result = false;
+    for (uint32_t p = 0;;)
+    {
+        if (p < pattern->length && pattern->pointer[p] == '*')
+        {
+            starred = p;
+            retry = at;
+            p += 1;
+        }
+        else if (p < pattern->length && at < length && (pattern->pointer[p] == '?' || pattern->pointer[p] == name[at]))
+        {
+            p += 1;
+            at += 1;
+        }
+        else if (starred != UINT32_MAX && retry < length)
+        {
+            p = starred + 1;
+            retry += 1;
+            at = retry;
+        }
+        else
+        {
+            result = p == pattern->length && at == length;
+            break;
+        }
+    }
+    return result;
+}
+
+static bool foreign_link_pattern_listed(const String8* patterns, uint32_t count, const uint8_t* name, uint32_t length)
+{
+    bool result = false;
+    for (uint32_t i = 0; !result && i < count; i += 1)
+    {
+        result = foreign_link_pattern_match(name, length, &patterns[i]);
+    }
+    return result;
+}
+
 static ForeignLinkError foreign_link_dynamic_finish(ForeignLink* output, const Foreign* foreign, Arena* arena, ForeignLinkOptions options)
 {
     Scratch scratch = scratch_begin(arena);
@@ -2503,6 +2554,24 @@ static ForeignLinkError foreign_link_dynamic_finish(ForeignLink* output, const F
                 {
                     marked[n] = 1;
                     marked_count += 1;
+                }
+            }
+        }
+        if (options.version_global_count != 0 || options.version_local_count != 0)
+        {
+            // --version-script (#4989), as GNU ld: a global pattern exports (even over a local one), a local
+            // pattern alone hides; unlisted names keep the marks above.
+            for (uint32_t n = 0; n < foreign->names.count; n += 1)
+            {
+                const uint8_t* const bytes = foreign->names.bytes[n];
+                const uint32_t length = foreign->names.length[n];
+                if (foreign_link_pattern_listed(options.version_globals, options.version_global_count, bytes, length))
+                {
+                    marked[n] = 1;
+                }
+                else if (foreign_link_pattern_listed(options.version_locals, options.version_local_count, bytes, length))
+                {
+                    marked[n] = 0;
                 }
             }
         }
@@ -3011,7 +3080,7 @@ static ForeignLinkError foreign_link_static_finish(ForeignLink* output, const Fo
             .init = foreign_link_named(output, foreign, "_init"),
             .fini = foreign_link_named(output, foreign, "_fini"),
         };
-        if (options.dynamic_list_count != 0 || options.export_dynamic)
+        if (options.dynamic_list_count != 0 || options.export_dynamic || options.version_global_count != 0 || options.version_local_count != 0)
         {
             // A static PIE's --dynamic-list exports, in name order: its listed names the link defines visibly
             // (with -E, every name a regular object defines).
@@ -3041,7 +3110,11 @@ static ForeignLinkError foreign_link_static_finish(ForeignLink* output, const Fo
                     const uint8_t visibility = flags & BUSTER_LINK_SYMBOL_VISIBILITY;
                     const bool defined = symbol != 0 && (symbols->atom[symbol] != 0 || symbols->source[symbol] == BUSTER_LINK_SOURCE_ABSOLUTE);
                     const bool global = (flags & BUSTER_LINK_SYMBOL_BINDING) != BUSTER_LINK_SYMBOL_LOCAL;
-                    if ((listed[n] != 0 || options.export_dynamic) && defined && global &&
+                    const bool scripted = options.version_global_count != 0 || options.version_local_count != 0;
+                    const bool kept = !scripted ||
+                                      foreign_link_pattern_listed(options.version_globals, options.version_global_count, foreign->names.bytes[n], foreign->names.length[n]) ||
+                                      !foreign_link_pattern_listed(options.version_locals, options.version_local_count, foreign->names.bytes[n], foreign->names.length[n]);
+                    if (((listed[n] != 0 || options.export_dynamic) || (scripted && options.version_global_count != 0)) && kept && defined && global &&
                         (visibility == BUSTER_LINK_SYMBOL_DEFAULT || visibility == BUSTER_LINK_SYMBOL_PROTECTED))
                     {
                         exports[count++] = symbol;
@@ -3059,7 +3132,7 @@ static ForeignLinkError foreign_link_static_finish(ForeignLink* output, const Fo
 // versions (foreign_link_libraries's), every global, weak and unique definition of default or protected visibility
 // exported, in an atom or absolute, in name order (the writer orders .dynsym's exports by .gnu.hash's buckets), at the
 // library's own base version, and _init and _fini for DT_INIT and DT_FINI. Its soname is the caller's.
-static ForeignLinkError foreign_link_shared_finish(ForeignLink* output, const Foreign* foreign, Arena* arena)
+static ForeignLinkError foreign_link_shared_finish(ForeignLink* output, const Foreign* foreign, Arena* arena, ForeignLinkOptions options)
 {
     const LinkSymbols* symbols = &output->link.symbols;
     SymbolId* exports = BUSTER_ARENA_PUSH_ARRAY(arena, SymbolId, (uint64_t)foreign->names.count + 1);
@@ -3072,7 +3145,11 @@ static ForeignLinkError foreign_link_shared_finish(ForeignLink* output, const Fo
         const uint8_t visibility = flags & BUSTER_LINK_SYMBOL_VISIBILITY;
         const bool defined = symbol != 0 && (symbols->atom[symbol] != 0 || symbols->source[symbol] == BUSTER_LINK_SOURCE_ABSOLUTE);
         const bool global = (flags & BUSTER_LINK_SYMBOL_BINDING) != BUSTER_LINK_SYMBOL_LOCAL;
-        if (defined && global && (visibility == BUSTER_LINK_SYMBOL_DEFAULT || visibility == BUSTER_LINK_SYMBOL_PROTECTED))
+        const bool scripted = options.version_global_count != 0 || options.version_local_count != 0;
+        const bool kept = !scripted ||
+                          foreign_link_pattern_listed(options.version_globals, options.version_global_count, foreign->names.bytes[n], foreign->names.length[n]) ||
+                          !foreign_link_pattern_listed(options.version_locals, options.version_local_count, foreign->names.bytes[n], foreign->names.length[n]);
+        if (kept && defined && global && (visibility == BUSTER_LINK_SYMBOL_DEFAULT || visibility == BUSTER_LINK_SYMBOL_PROTECTED))
         {
             exports[count] = symbol;
             count += 1;
@@ -3099,7 +3176,7 @@ static void foreign_link_build_finish(ForeignLinkBuild* build)
     }
     else if (build->result.error == FOREIGN_LINK_ERROR_NONE && build->kind == RUNTIME_KIND_SHARED)
     {
-        build->result.error = foreign_link_shared_finish(build->output, build->foreign, build->arena);
+        build->result.error = foreign_link_shared_finish(build->output, build->foreign, build->arena, build->options);
     }
     else if (build->result.error == FOREIGN_LINK_ERROR_NONE)
     {
