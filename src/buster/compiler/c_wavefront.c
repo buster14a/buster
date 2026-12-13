@@ -167,7 +167,8 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
     const uint64_t t1_total_bytes = t1s_bytes + t1_bytes;
     // Keep hot_slab at EXACTLY 1 single 2 MB THP:
     // T1S (256 KB) + T1M (1024 KB) + member_l1 (16 KB) + members (512 KB) + vfs_ht (32 KB) + label_off (128 KB) = 1968 KB <= 2 MB!
-    // Barely-touched >24B l2_idents (256 KB) lives in demand-paged 4 KB slab.
+    // l2_idents (256 KB) does not fit and lives in the 4 KB slab; a large single unit populates it whole (sqlite3.c
+    // touches all of it).
     const bool aux_in_hot = (t1_total_bytes <= (UINT64_C(1310720)));
     const uint64_t hot_slab_bytes = t1_total_bytes > BUSTER_WF_HUGE_PAGE ? t1_total_bytes : BUSTER_WF_HUGE_PAGE;
     const bool use_work_huge = (!is_small && !is_medium);
@@ -383,21 +384,34 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
 #if BUSTER_WF_M21_MODE == 2 || BUSTER_WF_M21_MODE == 3
             if (is_large_single)
             {
-                // Batch-populate the dense active 4 KB slices and give the header VFS arena a 2 MB THP.
+                // Batch-populate the dense active 4 KB slices and give the header VFS arena a 2 MB THP. The sizes are the
+                // pages sqlite3.c touches with the populate off (#4961): a populated page costs about half a fault.
                 const uintptr_t pgm = ~(uintptr_t)4095u;
-                (void)madvise((void*)((uintptr_t)eng->fn_sigs & pgm), 147456u, BUSTER_WF_MADV_POPULATE_WRITE);
-                (void)madvise((void*)((uintptr_t)eng->binds & pgm), 131072u, BUSTER_WF_MADV_POPULATE_WRITE);
-                (void)madvise((void*)((uintptr_t)eng->ident_str_off & pgm), 65536u, BUSTER_WF_MADV_POPULATE_WRITE);
-                (void)madvise((void*)((uintptr_t)eng->ident_str_len & pgm), 32768u, BUSTER_WF_MADV_POPULATE_WRITE);
-                (void)madvise((void*)((uintptr_t)eng->ident_sym_idx & pgm), 65536u, BUSTER_WF_MADV_POPULATE_WRITE);
-                (void)madvise((void*)((uintptr_t)eng->tag_struct_id & pgm), 65536u, BUSTER_WF_MADV_POPULATE_WRITE);
-                (void)madvise((void*)((uintptr_t)eng->macro_of_ident & pgm), 32768u, BUSTER_WF_MADV_POPULATE_WRITE);
+                (void)madvise((void*)((uintptr_t)eng->fn_sigs & pgm), 24576u, BUSTER_WF_MADV_POPULATE_WRITE);
+                (void)madvise((void*)((uintptr_t)eng->binds & pgm), 139264u, BUSTER_WF_MADV_POPULATE_WRITE);
+                (void)madvise((void*)((uintptr_t)eng->ident_str_off & pgm), 69632u, BUSTER_WF_MADV_POPULATE_WRITE);
+                (void)madvise((void*)((uintptr_t)eng->ident_str_len & pgm), 36864u, BUSTER_WF_MADV_POPULATE_WRITE);
+                (void)madvise((void*)((uintptr_t)eng->ident_sym_idx & pgm), 69632u, BUSTER_WF_MADV_POPULATE_WRITE);
+                (void)madvise((void*)((uintptr_t)eng->tag_struct_id & pgm), 69632u, BUSTER_WF_MADV_POPULATE_WRITE);
+                (void)madvise((void*)((uintptr_t)eng->macro_of_ident & pgm), 36864u, BUSTER_WF_MADV_POPULATE_WRITE);
                 (void)madvise((void*)((uintptr_t)eng->macros & pgm), 262144u, BUSTER_WF_MADV_POPULATE_WRITE);
-                (void)madvise((void*)((uintptr_t)eng->mac_fast & pgm), 65536u, BUSTER_WF_MADV_POPULATE_WRITE);
+                (void)madvise((void*)((uintptr_t)eng->mac_fast & pgm), 40960u, BUSTER_WF_MADV_POPULATE_WRITE);
                 (void)madvise((void*)((uintptr_t)eng->str_pool & pgm), 229376u, BUSTER_WF_MADV_POPULATE_WRITE);
                 (void)madvise((void*)((uintptr_t)eng->relocs & pgm), 262144u, BUSTER_WF_MADV_POPULATE_WRITE);
-                (void)madvise((void*)((uintptr_t)eng->syms & pgm), 65536u, BUSTER_WF_MADV_POPULATE_WRITE);
-                (void)madvise((void*)((uintptr_t)eng->struct_fields & pgm), 65536u, BUSTER_WF_MADV_POPULATE_WRITE);
+                (void)madvise((void*)((uintptr_t)eng->syms & pgm), 45056u, BUSTER_WF_MADV_POPULATE_WRITE);
+                (void)madvise((void*)((uintptr_t)eng->struct_fields & pgm), 45056u, BUSTER_WF_MADV_POPULATE_WRITE);
+                // The identifier hash table is used whole and probed before it is written: unpopulated, each of its
+                // 64 pages faults twice (the zero page, then a copy on write).
+                (void)madvise((void*)eng->l2_idents, (size_t)BUSTER_WF_L2_SETS * sizeof(WfL2Set), BUSTER_WF_MADV_POPULATE_WRITE);
+                // So are these identifier-indexed tables and the array dedup table.
+                (void)madvise((void*)((uintptr_t)eng->ident_mac_ver & pgm), 69632u, BUSTER_WF_MADV_POPULATE_WRITE);
+                (void)madvise((void*)((uintptr_t)eng->ident_asm_off & pgm), 65536u, BUSTER_WF_MADV_POPULATE_WRITE);
+                (void)madvise((void*)((uintptr_t)eng->ident_ty_extra & pgm), 20480u, BUSTER_WF_MADV_POPULATE_WRITE);
+                (void)madvise((void*)((uintptr_t)eng->arr_ht & pgm), 8192u, BUSTER_WF_MADV_POPULATE_WRITE);
+                // The tile's second buffers (the swap's alternate data, kinds and lengths) take a large unit's tiles too.
+                (void)madvise((void*)((uintptr_t)eng->tile->buf1_data & pgm), 212992u, BUSTER_WF_MADV_POPULATE_WRITE);
+                (void)madvise((void*)((uintptr_t)eng->tile->buf1_kind & pgm), 61440u, BUSTER_WF_MADV_POPULATE_WRITE);
+                (void)madvise((void*)((uintptr_t)eng->tile->buf1_tok_len & pgm), 61440u, BUSTER_WF_MADV_POPULATE_WRITE);
 #ifndef BUSTER_WF_M21_VFS_4K
                 (void)madvise(eng->src_arena + BUSTER_WF_VFS_ARENA_BASE, BUSTER_WF_HUGE_PAGE, MADV_HUGEPAGE);
 #else
@@ -1045,7 +1059,10 @@ static void wf_unmap_source(WfEngine* eng)
 }
 
 #ifndef BUSTER_WF_USE_MMAP
-#define BUSTER_WF_USE_MMAP 2
+#define BUSTER_WF_USE_MMAP 3
+#endif
+#ifndef BUSTER_WF_SRC_TOUCH_STRIDE
+#define BUSTER_WF_SRC_TOUCH_STRIDE 65536u
 #endif
 
 BUSTER_WF_COLD
@@ -1076,6 +1093,12 @@ static bool wf_read_source_fd_into_slab(WfEngine* eng, const char* path, int fd,
                 void* const m = mmap(eng->src_arena, sz, PROT_READ, mflags, fd, 0);
                 if (m != MAP_FAILED)
                 {
+#if BUSTER_WF_USE_MMAP == 3
+                    // Map the cached file before lexing with one touch a fault-around window (64 KB by default): the
+                    // fault maps the window's 16 pages under one page-table lock, where MAP_POPULATE locks once a page.
+                    const volatile uint8_t* const touch = (const volatile uint8_t*)m;
+                    for (uint64_t off = 0u; off < sz; off += BUSTER_WF_SRC_TOUCH_STRIDE) (void)touch[off];
+#endif
                     // Ensure 256 zero pad bytes past sz (kernel zeroes [sz, map_len); zero start of next page too!).
                     memset(eng->src_arena + map_len, 0, BUSTER_WF_SRC_PAD);
                     eng->src = eng->src_arena;

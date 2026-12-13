@@ -5530,7 +5530,7 @@ static bool wf_pp_resolve_include_cold(WfEngine* eng, const char* name, bool is_
             if (!eng->inc_dir_has_bloom[d])
             {
                 eng->inc_dir_misses[d] += 1u;
-                const uint32_t thresh = eng->batch_mode ? 4u : 24u;
+                const uint32_t thresh = 4u;
                 if (eng->inc_dir_misses[d] == thresh) wf_pp_build_dir_bloom_cold(eng, d);
             }
         }
@@ -5597,7 +5597,7 @@ static int wf_pp_open_include_cold(WfEngine* eng, const char* name, bool is_angl
             if (!eng->inc_dir_has_bloom[d])
             {
                 eng->inc_dir_misses[d] += 1u;
-                const uint32_t thresh = eng->batch_mode ? 4u : 24u;
+                const uint32_t thresh = 4u;
                 if (eng->inc_dir_misses[d] == thresh) wf_pp_build_dir_bloom_cold(eng, d);
             }
         }
