@@ -774,6 +774,12 @@ Each step is vectorized:
    AVX-512 encoder. The section allocation includes the
    encoder's required capacity and store padding beyond its logical size.
    Data and relocation fields are explicitly written after preceding batches.
+   A symbolic field, 4 or 8 bytes, is zeroed for the Link by `asm_clear_field`'s
+   two 4-byte stores, out of line (#4820): inline, they or a masked store left
+   `asm_assemble`'s batch-gathering loop with a reload an instruction, and
+   sqlite3.c by gcc -O2 retired 279K to 304K more instructions than main's
+   `memset` calls; out of line, 98K fewer
+   ([record](https://github.com/buster14a/buster-performance/tree/148f7ca04/docs/measurements/assembler-fixup-clear-4820-2026-12-13)).
 
 Labels, declarations and expression state retain their source order. For
 mixed fragments, branch promotions remain an ordered pass, sixteen events at a
