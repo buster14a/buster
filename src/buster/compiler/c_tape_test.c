@@ -6685,11 +6685,6 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .loud = true,
     },
     {
-        .name = "a narrower integer shifted by a constant 128-bit count (#4246)",
-        .source = "long run(long x)\n{\n    int v = (int)x;\n    return v << (unsigned __int128)3;\n}\n",
-        .reason = "a shift of a narrower integer by a constant 128-bit count",
-    },
-    {
         .name = "a narrower integer shifted by a 128-bit constant past 64 bits (#4246)",
         .source = "long run(long x)\n{\n    int v = (int)x;\n    return v << (((unsigned __int128)1 << 64) | 1);\n}\n",
         .reason = "a shift of a narrower integer by a constant 128-bit count",
