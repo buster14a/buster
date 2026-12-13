@@ -22,11 +22,13 @@ A compile from scratch is not made faster by any of this.
 | --- | --- | --- |
 | `buster-wf-graft` | `tools/wavefront/wf_graft.c` | `-c` driver with a cache directory; one unit or a batch |
 | `wf_graft_gates` | `tools/wavefront/wf_graft_gates.c` | Gates: edits against a from-scratch reference, batches, renumbering, test programs |
+| `buster-wf-graft-client` | `tools/wavefront/wf_graft_client.c` | The same command line, handed to a server that keeps the engine (below); becomes the driver when no server can be used |
 | `wf_graft_bench` | `tools/wavefront/wf_graft_bench.c` | Timings: graft's cases against the reference driver, round by round, objects checked after every build |
 
 ```sh
 clang -O3 -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror -static -Isrc tools/wavefront/wf_graft.c -o build/buster-wf-graft
 clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_graft_gates.c -o build/wf_graft_gates
+clang -O2 -Wall -Wextra -Werror -static tools/wavefront/wf_graft_client.c -o build/buster-wf-graft-client
 ```
 
 The recorder's hooks in the engine are macros that expand to nothing unless `BUSTER_WF_GRAFT` is 1, which only
@@ -75,6 +77,33 @@ cache keeps (the object before last, whose pages already exist) and the two swap
 (`renameat2`, `RENAME_EXCHANGE`); elsewhere it is written beside the output and renamed over it. Builds that use
 the cache run with transparent huge pages off (`PR_SET_THP_DISABLE`): they touch little memory, and with huge
 pages the kernel clears 2 MB for the first byte written to each fresh range, which was 31% of a small patch.
+
+## The server
+
+`buster-wf-graft-client` takes the driver's command line and hands it to a server that listens in the cache
+directory (`DIR/server.sock`); it starts one when none answers (`buster-wf-graft --graft-serve DIR`, the driver
+beside the client or `$BUSTER_GRAFT_BIN`). The server is one thread and takes one build at a time. What a build
+saves is everything that does not depend on the edit: starting and ending a process that maps the index and sets
+up an engine.
+
+- **What the server compiles.** Only reduced units, with an engine it keeps from one patch to the next. Every
+  other compile (a first build, a unit to record, text outside bodies) runs as a command of its own, this same
+  driver, so what is compiled from scratch is compiled exactly as without a server.
+- **After a reduced unit that did not end in a patch** the server starts over as a fresh process on the same
+  socket: only successful compiles are ever followed by another in the same engine.
+- **Recording is put off.** A compile the server asks for is plain (`--graft-defer-index`), and once its answer
+  has gone out the server records the unit's index (`--graft-index`: compile with the recorder on, keep the index
+  only if the object equals the one at the output path byte for byte, write no object). A build that arrives
+  meanwhile waits for it. The first edit of a unit is then a patch like any other. In a batch only the unit whose
+  own file changed is recorded, at that build, as without a server.
+- **`--graft-sync`** returns once the server has nothing left to do; `wf_graft_bench --sync` uses it so that no
+  build is timed while an earlier one's index is being recorded, and reports that work in rows of its own.
+- **The client becomes the driver** whenever the server cannot be used: no cache directory, an option that is the
+  driver's own (`--graft-off`, `--graft-info`, `--graft-census`, `--graft-record-all`, `--graft-no-splice`), a
+  `WFG_` variable set, or no answer. A build never depends on a server being there.
+- A server keeps one engine, set up with the flags of the first command it saw; a command with other flags is
+  run as a command of its own. It exits when its socket is gone or replaced, or after ten minutes idle
+  (`BUSTER_GRAFT_SERVER_IDLE_MS`). Builds started at once (`make -j`) wait for one another: it is one thread.
 
 ## How a unit is patched
 
@@ -159,7 +188,13 @@ a header only `#include_next` reaches. Both fail on a build whose file list leav
 
 The mutation gate's edits: a digit, a `;`, a newline, a statement, a statement with a line, a call to a new
 function, a string, a deleted line; they also break the source, and then both compilers must fail or produce the
-same object. The edited files are restored at the end; run it on a copy of the tree when anything else reads it.
+same object. One kind of broken source cannot be judged in a batch, and the batch gate counts it apart
+(`reference-unstable`): the engine compiles some broken sources without failing and to bytes that depend on the
+units before them (with a line deleted inside a call in Lua's `lua.c`, `buster-wf-cc` gives three different
+`lua.o` for the unit alone, with one other unit, and in the full batch). The gate tells by compiling the unit
+alone with the reference driver: a unit whose object alone is not its object in the batch is the engine's
+disagreement with itself, not graft's with the engine. Every gate runs through the server as well, with
+`--graft build/buster-wf-graft-client`. The edited files are restored at the end; run it on a copy of the tree when anything else reads it.
 With `SOURCE_DATE_EPOCH` set, RAD's reference is the graft driver itself with `BUSTER_GRAFT_OFF=1`.
 
 `--renumber` exists because a reduced unit numbers everything differently from the full unit: `WFG_STRUCT_BASE`,

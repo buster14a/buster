@@ -50,6 +50,7 @@ static bool wfg_index_only;   // --graft-index: record the unit's index beside t
 static bool wfg_defer_index;  // --graft-defer-index: a server asked for this compile and records later: compile plainly
 static bool wfg_last_single;  // the last command had one unit, whose index would be at wfg_last_idx
 static char wfg_last_idx[1100];
+static bool wfg_last_needs_full; // ... and the check against its index said: compile it from scratch
 
 static void wfg_apply_args(WfEngine* e, const WfgArgs* a)
 {
@@ -1208,7 +1209,7 @@ static int wfg_batch_main(const char** in_files, const int* in_arg, uint32_t in_
                 only = u;
             }
         }
-        if (nd > 1u || (nd == 1u && (units[only].plain || !have_man || man.units[only].valid != WFG_MAN_UNIT_INDEXED))) return WFG_RUN_ONESHOT;
+        if (nd > 1u || (nd == 1u && (units[only].plain || !have_man))) return WFG_RUN_ONESHOT;
     }
     static uint8_t is_input[1 << 16];
     memset(is_input, 0, (size_t)(argc < (int)sizeof(is_input) ? argc + 1 : (int)sizeof(is_input)));
@@ -1264,7 +1265,6 @@ static int wfg_batch_main(const char** in_files, const int* in_arg, uint32_t in_
                 wfg_serve_tainted = true;
             }
         }
-        if (!settled && wfg_serving) return WFG_RUN_ONESHOT;
         if (!settled) rc = wfg_batch_child(&units[u], argc, argv, is_input, in_arg[u]);
         if (rc == 0)
         {
@@ -1421,6 +1421,7 @@ static int wfg_run(int argc, char** argv)
         return wfg_batch_main(in_files, in_arg, in_count, argc, argv);
     }
     wfg_last_single = false;
+    wfg_last_needs_full = false;
     if (in_count == 1u && cached)
     {
         const WfgHash k = wfg_key_unit(wfg_key_base(argc, argv, in_arg, in_count), in_files[0]);
@@ -1616,6 +1617,7 @@ static int wfg_run(int argc, char** argv)
         if (wfg_serving)
         {
             if (r != WFG_TRY_FULL) wfg_serve_tainted = true;
+            wfg_last_needs_full = r == WFG_TRY_FULL;
             wfg_unit_release(&cache, &plan);
             return WFG_RUN_ONESHOT;
         }
@@ -1708,12 +1710,15 @@ static bool wfg_fd_write(int fd, const void* buf, size_t n)
 
 // The command as a process of its own: this executable, the client's arguments and one more option, the server's
 // current directory.
-static int wfg_serve_oneshot(char** argv, uint32_t argc, const char* option)
+static int wfg_serve_oneshot(char** argv, uint32_t argc, const char* option, bool from_scratch)
 {
     int code = 1;
     char** const full = (char**)malloc(((size_t)argc + 2u) * sizeof(char*));
     if (full != NULL)
     {
+        // When the server's own check already said "compile from scratch", the command is told so and does not
+        // read every input again to find that out.
+        if (from_scratch) (void)setenv("WFG_FORCE_FULL", "1", 1);
         // The option goes right after the program's name: before any -c, so it is never taken for an input.
         full[0] = argv[0];
         full[1] = (char*)(uintptr_t)option;
@@ -1727,6 +1732,7 @@ static int wfg_serve_oneshot(char** argv, uint32_t argc, const char* option)
         }
         int st = 0;
         if (pid > 0 && waitpid(pid, &st, 0) == pid && WIFEXITED(st)) code = WEXITSTATUS(st);
+        if (from_scratch) (void)unsetenv("WFG_FORCE_FULL");
         free(full);
     }
     return code;
@@ -1807,6 +1813,8 @@ static int wfg_serve(int argc, char** argv)
         uint8_t* body = NULL;
         int code = 1;
         bool understood = false;
+        bool warm = false; // set the engine up once this answer has gone out, with this command's flags
+        bool ran = false;  // the command was run (it was not a request to wait)
         const bool engine_before = wfg_engine_ready;
         if (wfg_fd_read(cfd, head, sizeof(head)) && head[0] == WFG_SERVE_ASK && head[1] >= 12u && head[1] <= WFG_SERVE_MAX_REQUEST)
         {
@@ -1870,11 +1878,12 @@ static int wfg_serve(int argc, char** argv)
                     }
                     else if (understood)
                     {
+                        ran = true;
                         wfg_times.t0 = wfg_now();
                         code = wfg_run((int)rargc, rargv);
                         if (code == WFG_RUN_ONESHOT)
                         {
-                            code = wfg_serve_oneshot(rargv, rargc, "--graft-defer-index");
+                            code = wfg_serve_oneshot(rargv, rargc, "--graft-defer-index", wfg_last_single && wfg_last_needs_full);
                             // One unit, compiled, and no index for it: this server records it once it has answered.
                             if (code == 0 && wfg_last_single && access(wfg_last_idx, F_OK) != 0 && record_argv == NULL)
                             {
@@ -1886,7 +1895,8 @@ static int wfg_serve(int argc, char** argv)
                     }
                 }
                 // The engine keeps pointers to the arguments it was set up with: that request is never freed.
-                if (rargv != NULL && rargv != record_argv && (engine_before || !wfg_engine_ready)) free(rargv);
+                warm = ok && understood && ran && !wfg_engine_ready && !wfg_serve_tainted && wfg_cfg.cache_dir != NULL;
+                if (rargv != NULL && rargv != record_argv && !warm && (engine_before || !wfg_engine_ready)) free(rargv);
             }
         }
         // The answer: the exit code and what went to stderr; a request that was not understood gets no answer, and
@@ -1907,12 +1917,17 @@ static int wfg_serve(int argc, char** argv)
             }
         }
         (void)close(cfd);
-        if (body != NULL && body != record_body && (engine_before || !wfg_engine_ready)) free(body);
+        if (body != NULL && body != record_body && !warm && (engine_before || !wfg_engine_ready)) free(body);
+        if (warm)
+        {
+            // The engine is set up now, with this command's flags, so that the first patch does not wait for it.
+            (void)wfg_engine_prepare(BUSTER_WF_INIT_ALREADY_ZERO | BUSTER_WF_INIT_LARGE_SINGLE);
+        }
         if (record_argv != NULL)
         {
             // The recording compile, in this server's time: a build that arrives meanwhile waits for it. It writes
             // an index only if the object it makes is the one at the output path, and never an object.
-            (void)wfg_serve_oneshot(record_argv, record_argc, "--graft-index");
+            (void)wfg_serve_oneshot(record_argv, record_argc, "--graft-index", false);
             free(record_argv);
             free(record_body);
             record_argv = NULL;
