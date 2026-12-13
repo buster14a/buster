@@ -317,7 +317,7 @@ static void foreign_link_test_structure(ForeignTestTally* tally, const Foreign* 
     }
     foreign_test_expect(tally, discarded != 0, "fixture contains a discarded COMDAT section", 0);
     foreign_test_expect(tally, notes_after_discarded == 1 && identifiers_after_discarded == 1, "a note and an identifier section after a discarded COMDAT keep their names", 0);
-    foreign_test_expect(tally, (matched != 0) == (foreign->path == FOREIGN_PATH_VECTOR), "the vector header pass alone keeps the names' matches", 0);
+    foreign_test_expect(tally, matched != 0, "the header pass keeps the names' matches", 0);
     // The priorities' record 0 is none.
     foreign_test_expect(tally, prioritized == 2 && link->priorities.count == 3 && priorities_agree, "the kept arrays have the link's priorities, and the discarded copy's none", 0);
     foreign_test_expect(tally, pruned == 1 && frames == 3, "discarded COMDAT loses only its matching FDE", 0);

@@ -81,67 +81,63 @@ static void foreign_order_test_kernel(ForeignTestTally* tally, Arena* arena)
         const uint32_t shapes = count <= 34 ? 6 : 3;
         for (uint32_t shape = 0; guarded && original != 0 && expected != 0 && shape < shapes; shape += 1)
         {
-            for (uint32_t path = 0; path < 2; path += 1)
+            ForeignNames names = { .order = (uint64_t*)order_edge.end - count, .count = count };
+            uint64_t* keys = (uint64_t*)sort_edge.end - count;
+            uint64_t* temporary = (uint64_t*)temporary_edge.end - count;
+            uint32_t any = 0;
+            uint32_t every = UINT32_MAX;
+            for (uint32_t i = 0; i < count; i += 1)
             {
-                ForeignNames names = { .order = (uint64_t*)order_edge.end - count, .count = count };
-                uint64_t* keys = (uint64_t*)sort_edge.end - count;
-                uint64_t* temporary = (uint64_t*)temporary_edge.end - count;
-                uint32_t any = 0;
-                uint32_t every = UINT32_MAX;
-                for (uint32_t i = 0; i < count; i += 1)
+                uint32_t library = i % 5 == 0;
+                uint32_t ordinal = shape == 0 ? i : shape == 1 ? UINT32_MAX - 2 - i : 0x80000000u + i * 65537u;
+                if (shape >= 3)
                 {
-                    uint32_t library = i % 5 == 0;
-                    uint32_t ordinal = shape == 0 ? i : shape == 1 ? UINT32_MAX - 2 - i : 0x80000000u + i * 65537u;
-                    if (shape >= 3)
-                    {
-                        // Stable ties across the 16-key boundary, in one class alone or both interleaved.
-                        // Three varying bytes in the regular class, two in the library class.
-                        library = shape == 3 ? 0 : shape == 4 ? 1 : i % 2;
-                        ordinal = (i / 2 % 3) * (library == 0 ? 0x01000101u : 0x00010100u);
-                    }
-                    original[i] = ((uint64_t)library << 32) | ((uint64_t)ordinal + 1);
-                    names.order[i] = original[i];
-                    keys[i] = ((uint64_t)ordinal << 32) | i;
-                    expected[i] = keys[i];
-                    any |= ordinal;
-                    every &= ordinal;
+                    // Stable ties across the 16-key boundary, in one class alone or both interleaved.
+                    // Three varying bytes in the regular class, two in the library class.
+                    library = shape == 3 ? 0 : shape == 4 ? 1 : i % 2;
+                    ordinal = (i / 2 % 3) * (library == 0 ? 0x01000101u : 0x00010100u);
                 }
-                for (uint32_t i = 1; i < count; i += 1)
-                {
-                    const uint64_t key = expected[i];
-                    uint32_t at = i;
-                    while (at != 0 && (expected[at - 1] >> 32) > (key >> 32))
-                    {
-                        expected[at] = expected[at - 1];
-                        at -= 1;
-                    }
-                    expected[at] = key;
-                }
-                const ForeignPath mode = path == 0 ? FOREIGN_PATH_EXACT : FOREIGN_PATH_VECTOR;
-                const uint64_t* sorted = foreign_order_sort(keys, temporary, count, mode, any ^ every);
-                foreign_test_expect(tally, memcmp(sorted, expected, (uint64_t)count * 8) == 0, "full-width ordinal radix agrees with independent insertion oracle", 0);
-                for (uint32_t i = 0; i < count; i += 1)
-                {
-                    expected[i] = i;
-                }
-                for (uint32_t i = 1; i < count; i += 1)
-                {
-                    const uint64_t id = expected[i];
-                    uint32_t at = i;
-                    while (at != 0 && original[expected[at - 1]] > original[id])
-                    {
-                        expected[at] = expected[at - 1];
-                        at -= 1;
-                    }
-                    expected[at] = id;
-                }
-                bool ordered = foreign_name_order(&names, scratch.arena, mode);
-                for (uint32_t i = 0; ordered && i < count; i += 1)
-                {
-                    ordered = (uint32_t)names.order[i] == expected[i] && (uint32_t)(names.order[i] >> 32) == (uint32_t)original[expected[i]] - 1;
-                }
-                foreign_test_expect(tally, ordered, "each class matches the stable first-record order with full-width ordinals", 0);
+                original[i] = ((uint64_t)library << 32) | ((uint64_t)ordinal + 1);
+                names.order[i] = original[i];
+                keys[i] = ((uint64_t)ordinal << 32) | i;
+                expected[i] = keys[i];
+                any |= ordinal;
+                every &= ordinal;
             }
+            for (uint32_t i = 1; i < count; i += 1)
+            {
+                const uint64_t key = expected[i];
+                uint32_t at = i;
+                while (at != 0 && (expected[at - 1] >> 32) > (key >> 32))
+                {
+                    expected[at] = expected[at - 1];
+                    at -= 1;
+                }
+                expected[at] = key;
+            }
+            const uint64_t* sorted = foreign_order_sort(keys, temporary, count, any ^ every);
+            foreign_test_expect(tally, memcmp(sorted, expected, (uint64_t)count * 8) == 0, "full-width ordinal radix agrees with independent insertion oracle", 0);
+            for (uint32_t i = 0; i < count; i += 1)
+            {
+                expected[i] = i;
+            }
+            for (uint32_t i = 1; i < count; i += 1)
+            {
+                const uint64_t id = expected[i];
+                uint32_t at = i;
+                while (at != 0 && original[expected[at - 1]] > original[id])
+                {
+                    expected[at] = expected[at - 1];
+                    at -= 1;
+                }
+                expected[at] = id;
+            }
+            bool ordered = foreign_name_order(&names, scratch.arena);
+            for (uint32_t i = 0; ordered && i < count; i += 1)
+            {
+                ordered = (uint32_t)names.order[i] == expected[i] && (uint32_t)(names.order[i] >> 32) == (uint32_t)original[expected[i]] - 1;
+            }
+            foreign_test_expect(tally, ordered, "each class matches the stable first-record order with full-width ordinals", 0);
         }
         foreign_test_expect(tally, original != 0 && expected != 0, "allocate independent order oracles", 0);
         scratch_end(scratch);
@@ -149,34 +145,30 @@ static void foreign_order_test_kernel(ForeignTestTally* tally, Arena* arena)
         foreign_test_edge_release(&sort_edge);
         foreign_test_edge_release(&temporary_edge);
     }
-    for (uint32_t path = 0; path < 2; path += 1)
+    uint64_t original[] = { 4, 1, (1ull << 32) | 2, 3 };
+    const uint64_t expected[] = { 1, (2ull << 32) | 3, 3ull << 32, (1ull << 32) | 2 };
+    uint64_t order[BUSTER_ARRAY_LENGTH(original)];
+    uint64_t storage[BUSTER_ARRAY_LENGTH(original) + 1];
+    const Arena saved = thread_context.scratch[0];
+    ForeignNames names = { .order = order, .count = BUSTER_ARRAY_LENGTH(order) };
+    for (uint32_t room = 0; room < 2; room += 1)
     {
-        const ForeignPath mode = path == 0 ? FOREIGN_PATH_EXACT : FOREIGN_PATH_VECTOR;
-        uint64_t original[] = { 4, 1, (1ull << 32) | 2, 3 };
-        const uint64_t expected[] = { 1, (2ull << 32) | 3, 3ull << 32, (1ull << 32) | 2 };
-        uint64_t order[BUSTER_ARRAY_LENGTH(original)];
-        uint64_t storage[BUSTER_ARRAY_LENGTH(original) + 1];
-        const Arena saved = thread_context.scratch[0];
-        ForeignNames names = { .order = order, .count = BUSTER_ARRAY_LENGTH(order) };
-        for (uint32_t room = 0; room < 2; room += 1)
-        {
-            memcpy(order, original, sizeof(order));
-            thread_context.scratch[0] = (Arena){ .base = (uint8_t*)storage, .capacity = sizeof(storage) - 1 + room };
-            const bool published = foreign_name_order(&names, arena, mode);
-            foreign_test_expect(tally, published == (room != 0) && memcmp(order, room == 0 ? original : expected, sizeof(order)) == 0 &&
-                                thread_context.scratch[0].length == 0, "one scratch column fits exactly and one byte short preserves the raw order", 0);
-        }
-        const uint64_t invalid[] = { 0, 1ull << 32, (2ull << 32) | 1, UINT64_MAX };
-        for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(invalid); i += 1)
-        {
-            original[3] = invalid[i];
-            memcpy(order, original, sizeof(order));
-            const bool refused = !foreign_name_order(&names, arena, mode);
-            foreign_test_expect(tally, refused && memcmp(order, original, sizeof(order)) == 0 && thread_context.scratch[0].length == 0,
-                                "a bad last key leaves all first-record keys available", 0);
-        }
-        thread_context.scratch[0] = saved;
+        memcpy(order, original, sizeof(order));
+        thread_context.scratch[0] = (Arena){ .base = (uint8_t*)storage, .capacity = sizeof(storage) - 1 + room };
+        const bool published = foreign_name_order(&names, arena);
+        foreign_test_expect(tally, published == (room != 0) && memcmp(order, room == 0 ? original : expected, sizeof(order)) == 0 &&
+                            thread_context.scratch[0].length == 0, "one scratch column fits exactly and one byte short preserves the raw order", 0);
     }
+    const uint64_t invalid[] = { 0, 1ull << 32, (2ull << 32) | 1, UINT64_MAX };
+    for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(invalid); i += 1)
+    {
+        original[3] = invalid[i];
+        memcpy(order, original, sizeof(order));
+        const bool refused = !foreign_name_order(&names, arena);
+        foreign_test_expect(tally, refused && memcmp(order, original, sizeof(order)) == 0 && thread_context.scratch[0].length == 0,
+                            "a bad last key leaves all first-record keys available", 0);
+    }
+    thread_context.scratch[0] = saved;
 }
 
 static bool foreign_order_test_compile(const char* directory, ForeignTestTally* tally)
@@ -324,63 +316,56 @@ static void foreign_order_test_driver(const char* directory, Arena* arena, Forei
     String8 reference = { 0 };
     for (uint32_t archive = 0; archive < 2; archive += 1)
     {
-        for (uint32_t path = 0; path < 2; path += 1)
+        for (uint32_t l = 0; l < BUSTER_ARRAY_LENGTH(foreign_test_lanes); l += 1)
         {
-            for (uint32_t l = 0; l < BUSTER_ARRAY_LENGTH(foreign_test_lanes); l += 1)
+            ForeignTestPath executable;
+            ForeignTestPath output;
+            ForeignTestPath errors;
+            char lanes[16];
+            snprintf(executable, sizeof(executable), "%s/fo_driver_%u_%u_%u_%u", directory, dynamic, archive, 1, foreign_test_lanes[l]);
+            snprintf(output, sizeof(output), "%s.out", executable);
+            snprintf(errors, sizeof(errors), "%s.err", executable);
+            snprintf(lanes, sizeof(lanes), "%u", foreign_test_lanes[l]);
+            char* arguments[24] = {
+                (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"--lanes", lanes, (char*)"-o", executable,
+            };
+            uint32_t count = 6;
+            if (dynamic)
             {
-                ForeignTestPath executable;
-                ForeignTestPath output;
-                ForeignTestPath errors;
-                char lanes[16];
-                snprintf(executable, sizeof(executable), "%s/fo_driver_%u_%u_%u_%u", directory, dynamic, archive, path, foreign_test_lanes[l]);
-                snprintf(output, sizeof(output), "%s.out", executable);
-                snprintf(errors, sizeof(errors), "%s.err", executable);
-                snprintf(lanes, sizeof(lanes), "%u", foreign_test_lanes[l]);
-                char* arguments[24] = {
-                    (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"--lanes", lanes, (char*)"-o", executable,
-                };
-                uint32_t count = 6;
-                if (path == 0)
-                {
-                    arguments[count++] = (char*)"--scalar";
-                }
+                arguments[count++] = (char*)"-pie";
+                arguments[count++] = (char*)"--dynamic-linker";
+                arguments[count++] = interpreter.pointer;
+                arguments[count++] = foreign_test_path(directory, "fo_3.so", arena);
+            }
+            arguments[count++] = foreign_test_path(directory, dynamic ? "fo_start_1.o" : "fo_start_0.o", arena);
+            arguments[count++] = foreign_test_path(directory, "fo_0.o", arena);
+            arguments[count++] = foreign_test_path(directory, archive == 0 ? "fo_small.a" : "fo_expanded.a", arena);
+            arguments[count] = 0;
+            const uint64_t iteration = arena->length;
+            const bool linked = object_test_run(arguments, output, errors) == 0;
+            char detail[96];
+            snprintf(detail, sizeof(detail), "%s archive %u path %u lanes %u", dynamic ? "PIE" : "static", archive, 1, foreign_test_lanes[l]);
+            foreign_test_expect(tally, linked, "real driver publishes foreign-order fixture", detail);
+            const String8 diagnostics = foreign_test_read(arena, errors);
+            foreign_test_expect(tally, linked && diagnostics.pointer != 0 && diagnostics.length == 0, "real driver has no unexpected diagnostics", detail);
+            foreign_test_expect(tally, linked && foreign_dynamic_test_run(directory, executable, 0, arena), "real driver output runs GOT/bounds/copy/archive checks", detail);
+            const String8 bytes = linked ? foreign_test_read(arena, executable) : (String8){ 0 };
+            if (reference.pointer != 0)
+            {
+                foreign_test_expect(tally, bytes.pointer != 0 && reference.length == bytes.length && memcmp(reference.pointer, bytes.pointer, bytes.length) == 0,
+                                    "real driver is byte-identical after unused-index and lane perturbations", detail);
+                foreign_test_expect(tally, foreign_order_test_section(reference, bytes, dynamic, ".symtab") && foreign_order_test_section(reference, bytes, dynamic, ".got"),
+                                    "real driver preserves canonical symtab and GOT bytes", detail);
                 if (dynamic)
                 {
-                    arguments[count++] = (char*)"-pie";
-                    arguments[count++] = (char*)"--dynamic-linker";
-                    arguments[count++] = interpreter.pointer;
-                    arguments[count++] = foreign_test_path(directory, "fo_3.so", arena);
+                    foreign_test_expect(tally, foreign_order_test_section(reference, bytes, true, ".dynsym"), "real driver preserves canonical dynsym bytes", detail);
                 }
-                arguments[count++] = foreign_test_path(directory, dynamic ? "fo_start_1.o" : "fo_start_0.o", arena);
-                arguments[count++] = foreign_test_path(directory, "fo_0.o", arena);
-                arguments[count++] = foreign_test_path(directory, archive == 0 ? "fo_small.a" : "fo_expanded.a", arena);
-                arguments[count] = 0;
-                const uint64_t iteration = arena->length;
-                const bool linked = object_test_run(arguments, output, errors) == 0;
-                char detail[96];
-                snprintf(detail, sizeof(detail), "%s archive %u path %u lanes %u", dynamic ? "PIE" : "static", archive, path, foreign_test_lanes[l]);
-                foreign_test_expect(tally, linked, "real driver publishes foreign-order fixture", detail);
-                const String8 diagnostics = foreign_test_read(arena, errors);
-                foreign_test_expect(tally, linked && diagnostics.pointer != 0 && diagnostics.length == 0, "real driver has no unexpected diagnostics", detail);
-                foreign_test_expect(tally, linked && foreign_dynamic_test_run(directory, executable, 0, arena), "real driver output runs GOT/bounds/copy/archive checks", detail);
-                const String8 bytes = linked ? foreign_test_read(arena, executable) : (String8){ 0 };
-                if (reference.pointer != 0)
-                {
-                    foreign_test_expect(tally, bytes.pointer != 0 && reference.length == bytes.length && memcmp(reference.pointer, bytes.pointer, bytes.length) == 0,
-                                        "real driver is byte-identical after unused-index and lane perturbations", detail);
-                    foreign_test_expect(tally, foreign_order_test_section(reference, bytes, dynamic, ".symtab") && foreign_order_test_section(reference, bytes, dynamic, ".got"),
-                                        "real driver preserves canonical symtab and GOT bytes", detail);
-                    if (dynamic)
-                    {
-                        foreign_test_expect(tally, foreign_order_test_section(reference, bytes, true, ".dynsym"), "real driver preserves canonical dynsym bytes", detail);
-                    }
-                }
-                arena_pop_to(arena, iteration);
-                if (reference.pointer == 0 && linked)
-                {
-                    reference = foreign_test_read(arena, executable);
-                    foreign_test_expect(tally, reference.pointer != 0, "retain original driver bytes", detail);
-                }
+            }
+            arena_pop_to(arena, iteration);
+            if (reference.pointer == 0 && linked)
+            {
+                reference = foreign_test_read(arena, executable);
+                foreign_test_expect(tally, reference.pointer != 0, "retain original driver bytes", detail);
             }
         }
     }
@@ -421,80 +406,77 @@ static void foreign_order_test_program(const char* directory, Arena* arena, Fore
         for (uint32_t t = 0; ready && t < BUSTER_ARRAY_LENGTH(targets); t += 1)
         {
             command.partition_records = targets[t];
-            for (uint32_t path = 0; path < 2; path += 1)
+            for (uint32_t l = 0; l < BUSTER_ARRAY_LENGTH(foreign_test_lanes); l += 1)
             {
-                for (uint32_t l = 0; l < BUSTER_ARRAY_LENGTH(foreign_test_lanes); l += 1)
+                const uint64_t iteration = arena->length;
+                Foreign foreign;
+                foreign_run(&foreign, &command, FOREIGN_PATH_VECTOR, foreign_test_lanes[l], 0);
+                Arena names = arena_reserve(1ull << 28);
+                ForeignLink converted = { 0 };
+                const ForeignLinkResult built = dynamic ? foreign_link_build_dynamic(&converted, &foreign, arena, &names, interpreter) :
+                                                          foreign_link_build(&converted, &foreign, arena, &names);
+                const bool linked = foreign.failure.error == FOREIGN_ERROR_NONE && built.error == FOREIGN_LINK_ERROR_NONE;
+                char detail[192];
+                snprintf(detail, sizeof(detail), "%s archive %u target %u path %u lanes %u: resolve %u convert %u", dynamic ? "PIE" : "static", archive, targets[t], 1,
+                         foreign_test_lanes[l], (unsigned)foreign.failure.error, (unsigned)built.error);
+                foreign_test_expect(tally, linked, "convert foreign-order fixture", detail);
+                ForeignTestPath executable;
+                snprintf(executable, sizeof(executable), "%s/fo_output_%u_%u_%u_%u_%u", directory, dynamic, archive, t, 1, foreign_test_lanes[l]);
+                bool emitted = false;
+                if (linked)
                 {
-                    const uint64_t iteration = arena->length;
-                    Foreign foreign;
-                    foreign_run(&foreign, &command, path == 0 ? FOREIGN_PATH_EXACT : FOREIGN_PATH_VECTOR, foreign_test_lanes[l], 0);
-                    Arena names = arena_reserve(1ull << 28);
-                    ForeignLink converted = { 0 };
-                    const ForeignLinkResult built = dynamic ? foreign_link_build_dynamic(&converted, &foreign, arena, &names, interpreter) :
-                                                              foreign_link_build(&converted, &foreign, arena, &names);
-                    const bool linked = foreign.failure.error == FOREIGN_ERROR_NONE && built.error == FOREIGN_LINK_ERROR_NONE;
-                    char detail[192];
-                    snprintf(detail, sizeof(detail), "%s archive %u target %u path %u lanes %u: resolve %u convert %u", dynamic ? "PIE" : "static", archive, targets[t], path,
-                             foreign_test_lanes[l], (unsigned)foreign.failure.error, (unsigned)built.error);
-                    foreign_test_expect(tally, linked, "convert foreign-order fixture", detail);
-                    ForeignTestPath executable;
-                    snprintf(executable, sizeof(executable), "%s/fo_output_%u_%u_%u_%u_%u", directory, dynamic, archive, t, path, foreign_test_lanes[l]);
-                    bool emitted = false;
-                    if (linked)
+                    foreign_test_expect(tally, foreign_order_test_symbols(&foreign, &converted, arena), "globals follow first object record, then library-only records", detail);
+                    for (uint32_t i = 0; i < BUSTER_FOREIGN_ORDER_TEST_SYMBOLS; i += 1)
                     {
-                        foreign_test_expect(tally, foreign_order_test_symbols(&foreign, &converted, arena), "globals follow first object record, then library-only records", detail);
-                        for (uint32_t i = 0; i < BUSTER_FOREIGN_ORDER_TEST_SYMBOLS; i += 1)
+                        char spelling[32];
+                        snprintf(spelling, sizeof(spelling), "fo_data_%u", i);
+                        const uint32_t id = foreign_test_name(&foreign, spelling);
+                        original_ids[i] = original_ids[i] == UINT32_MAX ? id : original_ids[i];
+                        changed_id = changed_id || original_ids[i] != id;
+                    }
+                    original_partitions = original_partitions == 0 ? foreign.partition_count : original_partitions;
+                    changed_partitions = changed_partitions || original_partitions != foreign.partition_count;
+                    SymbolId* ids = BUSTER_ARENA_PUSH_ARRAY(arena, SymbolId, converted.link.symbols.count);
+                    ExecutableSymbols symbols = {
+                        .ids = ids,
+                        .count = ids != 0 ? foreign_driver_symbols_exact(&converted.link, (Range64){ .begin = 1, .end = converted.link.symbols.count }, ids) : 0,
+                    };
+                    ExecutableTestWrite write = {
+                        .link = &converted.link,
+                        .options = {
+                            .path = { .pointer = executable, .length = strlen(executable) },
+                            .entry = foreign_link_test_symbol(&foreign, &converted, "_start"),
+                            .dynamic = dynamic ? &converted.dynamic : 0,
+                            .symbols = &symbols,
+                        },
+                    };
+                    emitted = ids != 0 && lane_run(foreign_test_lanes[l], executable_test_lane_main, &write, 0) && write.succeeded;
+                    foreign_test_expect(tally, emitted, "write foreign-order executable", detail);
+                    if (!emitted)
+                    {
+                        executable_test_print_failure(detail, &write.result);
+                    }
+                    foreign_test_expect(tally, emitted && foreign_dynamic_test_run(directory, executable, 0, arena), "execute foreign-order GOT/archive/DSO fixture", detail);
+                    const String8 bytes = emitted ? foreign_test_read(arena, executable) : (String8){ 0 };
+                    if (reference.pointer != 0)
+                    {
+                        foreign_test_expect(tally, bytes.pointer != 0 && reference.length == bytes.length && memcmp(reference.pointer, bytes.pointer, bytes.length) == 0,
+                                            "partition and unused-index perturbations preserve every byte", detail);
+                        foreign_test_expect(tally, foreign_order_test_section(reference, bytes, dynamic, ".symtab"), "symbol-table bytes retain canonical order", detail);
+                        foreign_test_expect(tally, foreign_order_test_section(reference, bytes, dynamic, ".got"), "GOT bytes retain canonical slots", detail);
+                        if (dynamic)
                         {
-                            char spelling[32];
-                            snprintf(spelling, sizeof(spelling), "fo_data_%u", i);
-                            const uint32_t id = foreign_test_name(&foreign, spelling);
-                            original_ids[i] = original_ids[i] == UINT32_MAX ? id : original_ids[i];
-                            changed_id = changed_id || original_ids[i] != id;
-                        }
-                        original_partitions = original_partitions == 0 ? foreign.partition_count : original_partitions;
-                        changed_partitions = changed_partitions || original_partitions != foreign.partition_count;
-                        SymbolId* ids = BUSTER_ARENA_PUSH_ARRAY(arena, SymbolId, converted.link.symbols.count);
-                        ExecutableSymbols symbols = {
-                            .ids = ids,
-                            .count = ids != 0 ? foreign_driver_symbols_exact(&converted.link, (Range64){ .begin = 1, .end = converted.link.symbols.count }, ids) : 0,
-                        };
-                        ExecutableTestWrite write = {
-                            .link = &converted.link,
-                            .options = {
-                                .path = { .pointer = executable, .length = strlen(executable) },
-                                .entry = foreign_link_test_symbol(&foreign, &converted, "_start"),
-                                .dynamic = dynamic ? &converted.dynamic : 0,
-                                .symbols = &symbols,
-                            },
-                        };
-                        emitted = ids != 0 && lane_run(foreign_test_lanes[l], executable_test_lane_main, &write, 0) && write.succeeded;
-                        foreign_test_expect(tally, emitted, "write foreign-order executable", detail);
-                        if (!emitted)
-                        {
-                            executable_test_print_failure(detail, &write.result);
-                        }
-                        foreign_test_expect(tally, emitted && foreign_dynamic_test_run(directory, executable, 0, arena), "execute foreign-order GOT/archive/DSO fixture", detail);
-                        const String8 bytes = emitted ? foreign_test_read(arena, executable) : (String8){ 0 };
-                        if (reference.pointer != 0)
-                        {
-                            foreign_test_expect(tally, bytes.pointer != 0 && reference.length == bytes.length && memcmp(reference.pointer, bytes.pointer, bytes.length) == 0,
-                                                "partition and unused-index perturbations preserve every byte", detail);
-                            foreign_test_expect(tally, foreign_order_test_section(reference, bytes, dynamic, ".symtab"), "symbol-table bytes retain canonical order", detail);
-                            foreign_test_expect(tally, foreign_order_test_section(reference, bytes, dynamic, ".got"), "GOT bytes retain canonical slots", detail);
-                            if (dynamic)
-                            {
-                                foreign_test_expect(tally, foreign_order_test_section(reference, bytes, true, ".dynsym"), "dynamic-symbol bytes retain canonical order", detail);
-                            }
+                            foreign_test_expect(tally, foreign_order_test_section(reference, bytes, true, ".dynsym"), "dynamic-symbol bytes retain canonical order", detail);
                         }
                     }
-                    arena_release(&names);
-                    foreign_release(&foreign);
-                    arena_pop_to(arena, iteration);
-                    if (reference.pointer == 0 && emitted)
-                    {
-                        reference = foreign_test_read(arena, executable);
-                        foreign_test_expect(tally, reference.pointer != 0, "retain unperturbed executable", detail);
-                    }
+                }
+                arena_release(&names);
+                foreign_release(&foreign);
+                arena_pop_to(arena, iteration);
+                if (reference.pointer == 0 && emitted)
+                {
+                    reference = foreign_test_read(arena, executable);
+                    foreign_test_expect(tally, reference.pointer != 0, "retain unperturbed executable", detail);
                 }
             }
         }

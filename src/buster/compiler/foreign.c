@@ -54,10 +54,10 @@
 //   - a thin archive's member of another archive (GNU ar's "/N:M"): GNU ld reads it, as this path does, and lld 23
 //     refuses the archive.
 //
-// Each phase has a vector path and an exact scalar twin (ForeignPath), which give the same result (foreign_test.c
-// compares them on every input, with groups of 1, 2, 3 and 8 lanes): the readers' two paths; the headers eight section
-// headers at a time; the symbols eight at a time with their names hashed eight at a time; and the records eight at a
-// time. Opening is system calls; the resolution probes a partition's table per record, which a vector path that grouped
+// Each phase runs its vector path (foreign_test.c checks the results on every input, with groups of 1, 2, 3 and
+// 8 lanes): the readers' paths; the headers eight section headers at a time; the symbols eight at a time with
+// their names hashed eight at a time; and the records eight at a time. Opening is system calls; the resolution
+// probes a partition's table per record, which a vector path that grouped
 // the records by name first lost to; and the probes of the archives' and libraries' indices, the groups and the winners
 // are a few records per name: these are scalar on both paths ("Steps 1 to 5, as built" in the design has the
 // measurements).
@@ -77,9 +77,9 @@
 //   - Libraries' names (#4194, #4211): foreign_library_name, foreign_library_named, foreign_library_loaded,
 //     foreign_name_libraries and foreign_shadow_named.
 //   - The first round: foreign_first_round.
-//   - The parse: foreign_thin_member, foreign_member_bytes, foreign_check_tables, foreign_headers_exact,
+//   - The parse: foreign_thin_member, foreign_member_bytes, foreign_check_tables,
 //     foreign_prefetch_sections, foreign_prefetch_objects, foreign_headers_vector, foreign_object_headers,
-//     foreign_class, foreign_symbol_exact, foreign_symbols_refusal, foreign_symbols_vector, foreign_library_symbols,
+//     foreign_class, foreign_symbols_refusal, foreign_symbols_vector, foreign_library_symbols,
 //     foreign_fill_symbols, foreign_object_groups, foreign_partitions, foreign_round_columns and foreign_parse.
 //   - The exchange: foreign_partition, foreign_records_vector, foreign_count_items, foreign_exchange_items and
 //     foreign_exchange.
@@ -1774,7 +1774,6 @@ static void foreign_read_archive(Foreign* foreign, uint32_t a, ForeignLane* lane
     ForeignArchive* archive = &foreign->archives[a];
     const ForeignInput* input = &foreign->inputs[archive->input];
     const uint64_t position = foreign_position(archive->input, 0);
-    const bool vector = foreign->path == FOREIGN_PATH_VECTOR;
     ImportResult read = { 0 };
     bool synthesized = false;
     if (archive->whole)
@@ -1842,13 +1841,9 @@ static void foreign_read_archive(Foreign* foreign, uint32_t a, ForeignLane* lane
             names[i] = (const uint8_t*)name.pointer;
             lengths[i] = (uint32_t)name.length;
         }
-        if (fits && vector)
+        if (fits)
         {
             link_hash_names(names, lengths, count, archive->hashes);
-        }
-        for (uint32_t i = 0; fits && !vector && i < count; i += 1)
-        {
-            archive->hashes[i] = link_hash(names[i], lengths[i]);
         }
         fits = fits && import_index_build(&archive->lookup, archive->hashes, count, &lane->arena);
         archive->lookup_names = fits ? BUSTER_ARENA_PUSH_ARRAY(&lane->arena, const uint8_t*, (uint64_t)count + 1) : 0;
@@ -2601,197 +2596,6 @@ static const uint8_t foreign_lto_pattern_masks[BUSTER_FOREIGN_LTO_PATTERNS][BUST
     BUSTER_IMPORT_PATTERN_MASK(sizeof(".llvm.lto")),
 };
 
-// Whether a section's name is one only an LTO plugin can link.
-static bool foreign_lto_name(String8 name)
-{
-    const uint64_t gcc = foreign_lto_pattern_bytes[0];
-    const uint64_t llvm = foreign_lto_pattern_bytes[1] - 1;
-    return (name.length >= gcc && memcmp(name.pointer, foreign_lto_patterns[0], gcc) == 0) ||
-           (name.length == llvm && memcmp(name.pointer, foreign_lto_patterns[1], llvm) == 0);
-}
-
-// The exact path: import_elf, import_symbols, a scan for the relocation and group sections, and the checks.
-static ImportResult foreign_headers_exact(ForeignObject* object, Arena* arena)
-{
-    object->elf = (ImportElf){ 0 };
-    object->symbols = (ImportSymbols){ 0 };
-    object->group_headers = 0;
-    object->shf_group_bits = 0;
-    object->alloc_bits = 0;
-    object->classed_bits = 0;
-    object->excluded_bits = 0;
-    object->group_member_words = 0;
-    object->group_count = 0;
-    object->alloc_section_count = 0;
-    object->discarded_alloc_count = 0;
-    object->priority_section_count = 0;
-    object->relocation_count = 0;
-    object->reloc_targets = 0;
-    object->reloc_sizes = 0;
-    object->relocation_bytes = 0;
-    object->lto_section = 0;
-    object->excluded_section = 0;
-    object->excluded_count = 0;
-    object->excluded_allocated = false;
-    object->link_order_section = 0;
-    object->name_matches = 0;
-    object->eh_frame_section = UINT32_MAX;
-    object->eh_frame_rela_section = 0;
-    object->sections_validated = false;
-    object->no_debug = false;
-    object->debug_section_begin = 0;
-    object->debug_section_end = 0;
-    object->debug_relocations = 0;
-    object->debug_relocation_count = 0;
-    object->debug_relocations_known = false;
-    ImportResult result = import_elf(&object->elf, object->bytes, ET_REL);
-    if (result.error == IMPORT_ERROR_NONE)
-    {
-        result = import_symbols(&object->elf, &object->symbols);
-    }
-    const uint32_t count = object->elf.section_count;
-    object->relocations = result.error == IMPORT_ERROR_NONE ? BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, count) : 0;
-    if (result.error == IMPORT_ERROR_NONE && object->relocations == 0)
-    {
-        result = import_fail(IMPORT_ERROR_MEMORY, 0);
-    }
-    uint32_t rel_section = 0;
-    bool found_debug = false;
-    uint32_t debug_begin = 0;
-    uint32_t debug_end = 0;
-    for (uint32_t index = 1; result.error == IMPORT_ERROR_NONE && index < count; index += 1)
-    {
-        const Elf64_Shdr header = import_section_header(&object->elf, index);
-        const uint32_t type = header.sh_type;
-        const bool alloc = (header.sh_flags & SHF_ALLOC) != 0;
-        const bool excluded = (header.sh_flags & SHF_EXCLUDE) != 0;
-        object->excluded_section = object->excluded_section == 0 && excluded ? index : object->excluded_section;
-        object->excluded_count += excluded ? 1 : 0;
-        object->excluded_allocated = object->excluded_allocated || (excluded && alloc);
-        object->alloc_section_count += alloc ? 1 : 0;
-        object->priority_section_count += alloc && (type == SHT_INIT_ARRAY || type == SHT_FINI_ARRAY) ? 1 : 0;
-        const bool link_order = (header.sh_flags & (SHF_ALLOC | SHF_LINK_ORDER | SHF_EXCLUDE)) == (SHF_ALLOC | SHF_LINK_ORDER) && header.sh_link != SHN_UNDEF;
-        object->link_order_section = object->link_order_section == 0 && link_order ? index : object->link_order_section;
-        if (object->lto_section == 0)
-        {
-            String8 name = { 0 };
-            if (import_section_name(&object->elf, &header, &name) && foreign_lto_name(name))
-            {
-                object->lto_section = index;
-            }
-        }
-        if (!alloc && !excluded && type == SHT_PROGBITS)
-        {
-            String8 name = { 0 };
-            if (import_section_name(&object->elf, &header, &name) && name.length >= 7 && memcmp(name.pointer, ".debug_", 7) == 0)
-            {
-                debug_begin = debug_begin == 0 ? index : debug_begin;
-                debug_end = index + 1;
-                found_debug = true;
-            }
-        }
-        if (type == SHT_RELA)
-        {
-            object->relocations[object->relocation_count] = index;
-            object->relocation_count += 1;
-            object->relocation_bytes += header.sh_size;
-        }
-        rel_section = type == SHT_REL && rel_section == 0 ? index : rel_section;
-        object->group_count += type == SHT_GROUP ? 1 : 0;
-    }
-    if (result.error == IMPORT_ERROR_NONE)
-    {
-        object->no_debug = !found_debug;
-        object->debug_section_begin = debug_begin;
-        object->debug_section_end = debug_end;
-        Scratch scratch = scratch_begin(arena);
-        result = foreign_check_tables(object, rel_section, arena, scratch.arena);
-        if (result.error == IMPORT_ERROR_NONE)
-        {
-            object->debug_relocations_known = true;
-            if (found_debug && object->relocation_count != 0)
-            {
-                uint32_t* dbg_relocs = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, object->relocation_count);
-                if (dbg_relocs == 0)
-                {
-                    result = import_fail(IMPORT_ERROR_MEMORY, 0);
-                }
-                else
-                {
-                    uint32_t dbg_count = 0;
-                    for (uint32_t r = 0; r < object->relocation_count; r += 1)
-                    {
-                        const uint32_t section = object->relocations[r];
-                        const uint32_t target = object->reloc_targets[r];
-                        if (target >= debug_begin && target < debug_end)
-                        {
-                            dbg_relocs[dbg_count] = section;
-                            dbg_count += 1;
-                        }
-                    }
-                    if (dbg_count != 0)
-                    {
-                        object->debug_relocations = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, dbg_count);
-                        if (object->debug_relocations == 0)
-                        {
-                            result = import_fail(IMPORT_ERROR_MEMORY, 0);
-                        }
-                        else
-                        {
-                            memcpy(object->debug_relocations, dbg_relocs, (uint64_t)dbg_count * sizeof(uint32_t));
-                            object->debug_relocation_count = dbg_count;
-                        }
-                    }
-                }
-            }
-        }
-        scratch_end(scratch);
-    }
-    if (result.error == IMPORT_ERROR_NONE && object->group_count != 0)
-    {
-        const uint64_t alloc_bytes = ((uint64_t)count + 7) / 8;
-        object->alloc_bits = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, alloc_bytes);
-        if (object->alloc_bits == 0)
-        {
-            result = import_fail(IMPORT_ERROR_MEMORY, 0);
-        }
-        else
-        {
-            memset(object->alloc_bits, 0, alloc_bytes);
-            for (uint32_t index = 1; index < count; index += 1)
-            {
-                const Elf64_Shdr header = import_section_header(&object->elf, index);
-                if ((header.sh_flags & SHF_ALLOC) != 0)
-                {
-                    object->alloc_bits[index >> 3] |= (uint8_t)(1u << (index & 7));
-                }
-            }
-        }
-    }
-    if (result.error == IMPORT_ERROR_NONE && object->excluded_count > 1)
-    {
-        const uint64_t excl_bytes = ((uint64_t)count + 7) / 8;
-        object->excluded_bits = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, excl_bytes);
-        if (object->excluded_bits == 0)
-        {
-            result = import_fail(IMPORT_ERROR_MEMORY, 0);
-        }
-        else
-        {
-            memset(object->excluded_bits, 0, excl_bytes);
-            for (uint32_t index = 1; index < count; index += 1)
-            {
-                const Elf64_Shdr header = import_section_header(&object->elf, index);
-                if ((header.sh_flags & SHF_EXCLUDE) != 0)
-                {
-                    object->excluded_bits[index >> 3] |= (uint8_t)(1u << (index & 7));
-                }
-            }
-        }
-    }
-    return result;
-}
-
 // How far ahead of the header pass the section names are asked for, in sections: with 16 to 64 the pass took 5.8 to
 // 7.0 ms of #4273's 129 C++ objects' 357,000 sections on one lane of the 7940HS, and 9.7 to 10.5 ms without.
 #define BUSTER_FOREIGN_NAME_PREFETCH (8 * BUSTER_IMPORT_BATCH)
@@ -3323,15 +3127,7 @@ static void foreign_object_headers(Foreign* foreign, uint32_t id, ForeignLane* l
     {
         ImportResult read;
         bool headers = false;
-        if (foreign->path == FOREIGN_PATH_VECTOR)
-        {
-            headers = foreign_headers_vector(object, &lane->arena, &read);
-        }
-        else
-        {
-            read = foreign_headers_exact(object, &lane->arena);
-            headers = read.error == IMPORT_ERROR_NONE;
-        }
+        headers = foreign_headers_vector(object, &lane->arena, &read);
         if (!headers)
         {
             foreign_fail(lane, foreign_import_failure(read, object->position, object->input, object->member));
@@ -3370,69 +3166,7 @@ static ForeignClass foreign_class(uint8_t info, uint32_t section)
     return result;
 }
 
-// Reads global symbol `index` of `object` into the round's columns at `at`, a symbol at a time, its name copied into
-// `names`: false, with *failure, if it is malformed or not linked here. The checks, each with the place it reports:
-//   - its name within the string table, NUL-terminated, and not empty (IMPORT_ERROR_BOUNDS);
-//   - a binding of a global symbol: STB_GLOBAL, STB_WEAK or STB_GNU_UNIQUE; a local one past sh_info is malformed
-//     (IMPORT_ERROR_BOUNDS), another is unsupported;
-//   - a type of NOTYPE, OBJECT, FUNC, TLS, GNU_IFUNC or COMMON (others, a SECTION or FILE symbol among them, are
-//     unsupported);
-//   - a section index of the object's, or SHN_UNDEF, SHN_ABS or SHN_COMMON, through SHN_XINDEX when the object has
-//     extended indices (IMPORT_ERROR_BOUNDS; another reserved index is unsupported);
-//   - a common symbol global, with an alignment (its st_value) that is a power of two (IMPORT_ERROR_BOUNDS); an
-//     undefined one not GNU_UNIQUE (unsupported).
-static bool foreign_symbol_exact(const ForeignObject* object, uint32_t index, uint32_t at, ForeignSymbols* symbols, Arena* names, ImportResult* failure)
-{
-    const ImportSymbols* table = &object->symbols;
-    const Elf64_Sym symbol = import_symbol(table, index);
-    const uint64_t offset = (uint64_t)(table->entries.pointer - object->elf.bytes.pointer) + (uint64_t)index * sizeof(Elf64_Sym);
-    const uint32_t type = ELF64_ST_TYPE(symbol.st_info);
-    const uint32_t binding = ELF64_ST_BIND(symbol.st_info);
-    uint32_t section = SHN_UNDEF;
-    String8 name = { 0 };
-    const bool named = import_string(table->names, symbol.st_name, &name) && name.length != 0 && name.length <= UINT32_MAX;
-    const bool indexed = import_symbol_section(table, index, &symbol, &section);
-    const bool reserved = section >= SHN_LORESERVE && symbol.st_shndx != SHN_XINDEX;
-    const bool type_known = type == STT_NOTYPE || type == STT_OBJECT || type == STT_FUNC || type == STT_TLS || type == STT_GNU_IFUNC || type == STT_COMMON;
-    const bool binding_known = binding == STB_GLOBAL || binding == STB_WEAK || binding == BUSTER_FOREIGN_UNIQUE;
-    const bool common = reserved && section == SHN_COMMON;
-    const bool alignment = !common || (symbol.st_value != 0 && (symbol.st_value & (symbol.st_value - 1)) == 0);
-    bool result = false;
-    *failure = (ImportResult){ 0 };
-    if (!named || !indexed || binding == STB_LOCAL || (!reserved && section != SHN_UNDEF && section >= object->elf.section_count) || !alignment)
-    {
-        *failure = import_fail(IMPORT_ERROR_BOUNDS, offset);
-    }
-    else if (!binding_known || !type_known || (reserved && section != SHN_ABS && section != SHN_COMMON) || (common && binding != STB_GLOBAL) ||
-             (section == SHN_UNDEF && binding == BUSTER_FOREIGN_UNIQUE))
-    {
-        *failure = import_fail(IMPORT_ERROR_UNSUPPORTED, offset);
-        failure->type = binding_known ? type : binding;
-    }
-    else
-    {
-        uint8_t* copy = arena_push(names, name.length + 1, 1);
-        if (copy != 0)
-        {
-            memcpy(copy, name.pointer, name.length);
-            copy[name.length] = 0;
-        }
-        *failure = copy == 0 ? import_fail(IMPORT_ERROR_MEMORY, offset) : *failure;
-        symbols->name[at] = copy;
-        symbols->length[at] = (uint32_t)name.length;
-        symbols->hash[at] = link_hash((const uint8_t*)name.pointer, name.length);
-        const bool excluded = object->excluded_section != 0 && !reserved && section != SHN_UNDEF &&
-                              (import_section_header(&object->elf, section).sh_flags & SHF_EXCLUDE) != 0;
-        symbols->section[at] = excluded ? BUSTER_FOREIGN_SECTION_EXCLUDED : reserved ? BUSTER_FOREIGN_SECTION_RESERVED | section : section;
-        symbols->info[at] = symbol.st_info;
-        symbols->other[at] = symbol.st_other;
-        result = copy != 0;
-    }
-    failure->symbol = result ? 0 : index;
-    return result;
-}
-
-// What the vector path reports for a batch it can't store: the failure foreign_symbol_exact has for the batch's first
+// What the symbols pass reports for a batch it can't store: the failure for the batch's first
 // symbol that fails its checks. `index` is the batch's first symbol, `malformed` the lanes with a name outside the
 // table, an extended index without its table, a section index past the table or a common symbol's alignment, and `bad`
 // those and the lanes of a binding, type or reserved index that isn't linked. A lane before the first of them fails
@@ -3472,10 +3206,10 @@ static __attribute__((noinline)) ImportResult foreign_symbols_refusal(const Fore
     return result;
 }
 
-// The vector path over symbols [first, first + count) of `object` (indices in its symbol table), stored in the round's
+// The symbols pass over [first, first + count) of `object` (indices in its symbol table), stored in the round's
 // columns from `at`: eight at a time, the checks as masks, each name's length from a masked 64-byte load, the names
-// hashed eight at a time and copied, one push from `names_arena` per batch, each row's bytes with its NUL in one masked
-// store. False, with *failure as foreign_symbol_exact has it (written then alone), at the first batch with a symbol
+// hashed eight at a time and copied, one push from `names_arena` per batch, each row's bytes with their NUL in one masked
+// store. False, with the refusal above (written then alone), at the first batch with a symbol
 // that is malformed or not linked here.
 static bool foreign_symbols_vector(const ForeignObject* object, uint32_t first, uint32_t count, uint32_t at, ForeignSymbols* symbols, Arena* names_arena, ImportResult* failure)
 {
@@ -3838,17 +3572,7 @@ static void foreign_fill_symbols(Foreign* foreign, ForeignRound* round, uint64_t
             const uint32_t index = object->first_global + (uint32_t)(round->first_symbol + place - object->global_begin);
             const uint32_t count = (uint32_t)(stretch_end - place);
             ImportResult read;
-            if (foreign->path == FOREIGN_PATH_VECTOR)
-            {
-                failed = !foreign_symbols_vector(object, index, count, (uint32_t)place, &round->symbols, &lane->arena, &read);
-            }
-            else
-            {
-                for (uint32_t k = 0; !failed && k < count; k += 1)
-                {
-                    failed = !foreign_symbol_exact(object, index + k, (uint32_t)place + k, &round->symbols, &lane->arena, &read);
-                }
-            }
+            failed = !foreign_symbols_vector(object, index, count, (uint32_t)place, &round->symbols, &lane->arena, &read);
             if (failed)
             {
                 foreign_fail(lane, foreign_import_failure(read, object->position, object->input, object->member));
@@ -3881,7 +3605,7 @@ static void foreign_object_groups(Foreign* foreign, ForeignRound* round, uint32_
         .first_global = object->first_global,
         .count = object->global_count,
     };
-    const bool use_vector = foreign->path == FOREIGN_PATH_VECTOR && object->group_headers != 0;
+    const bool use_vector = object->group_headers != 0;
     const ImportResult read = hashed == 0 ? import_fail(IMPORT_ERROR_MEMORY, 0) :
                               use_vector  ? import_vector_groups_cached(&object->elf, &object->symbols, object->group_headers, object->group_count,
                                                                         object->group_member_words, object->shf_group_bits,
@@ -4337,7 +4061,7 @@ static void foreign_exchange_items_direct(const Foreign* foreign, ForeignRound* 
         const ForeignObject* holder = &foreign->objects[object];
         const uint64_t object_end = (uint64_t)holder->global_begin + holder->global_count - round->first_symbol;
         const uint64_t stretch = object_end < symbol_end ? object_end : symbol_end;
-        while (foreign->path == FOREIGN_PATH_VECTOR && item + BUSTER_IMPORT_BATCH <= stretch)
+        while (item + BUSTER_IMPORT_BATCH <= stretch)
         {
             __m512i pairs[4];
             uint32_t partitions[BUSTER_IMPORT_BATCH];
@@ -4348,21 +4072,8 @@ static void foreign_exchange_items_direct(const Foreign* foreign, ForeignRound* 
             foreign_place_pair(round->records, next, pairs[3], partitions[6], partitions[7]);
             item += BUSTER_IMPORT_BATCH;
         }
-        // An object's last few symbols: a part batch, through memory.
-        if (foreign->path == FOREIGN_PATH_VECTOR && item < stretch)
-        {
-            const uint32_t n = (uint32_t)(stretch - item);
-            __m512i pairs[4];
-            uint32_t partitions[BUSTER_IMPORT_BATCH];
-            ForeignRecord batch[BUSTER_IMPORT_BATCH];
-            foreign_records_vector(foreign, round, (uint32_t)item, n, object, pairs, partitions);
-            memcpy(batch, pairs, sizeof(batch));
-            for (uint32_t k = 0; k < n; k += 1)
-            {
-                foreign_place_record(round->records, next, batch[k], partitions[k]);
-            }
-            item += n;
-        }
+        // An object's last few symbols (less than a batch): placed one at a time — building eight
+        // records in vectors and copying them through memory costs more than placing a handful.
         for (; item < stretch; item += 1)
         {
             const ForeignRecord record = foreign_symbol_record(foreign, round, (uint32_t)item, object);
@@ -7655,7 +7366,7 @@ static void foreign_name_order_lanes(Foreign* foreign, ForeignLane* lane)
             {
                 const uint32_t varying = foreign->order_any[class] ^ foreign->order_every[class];
                 uint64_t* order = names->order + begin;
-                const uint64_t* sorted = foreign_order_sort(keys + begin, order, class_count, FOREIGN_PATH_VECTOR, varying);
+                const uint64_t* sorted = foreign_order_sort(keys + begin, order, class_count, varying);
                 if (sorted != order)
                 {
                     memcpy(order, sorted, (uint64_t)class_count * sizeof(*order));
@@ -7977,11 +7688,11 @@ static void foreign_winners(Foreign* foreign, ForeignLane* lane)
             }
         }
     }
-    if (lanes > 1 && foreign->path == FOREIGN_PATH_VECTOR && !foreign_failed(foreign) && names->count >= 4096)
+    if (lanes > 1 && !foreign_failed(foreign) && names->count >= 4096)
     {
         foreign_name_order_lanes(foreign, lane);
     }
-    else if (lane_index() == 0 && !foreign_failed(foreign) && !foreign_name_order(names, &lane->arena, foreign->path))
+    else if (lane_index() == 0 && !foreign_failed(foreign) && !foreign_name_order(names, &lane->arena))
     {
         foreign_fail(lane, foreign_failure(FOREIGN_ERROR_MEMORY, 0, 0, 0));
     }
