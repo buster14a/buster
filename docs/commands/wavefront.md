@@ -78,6 +78,48 @@ clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_gates.c -o build/wf_gates
   `sqlite3.c`) is decided on `--perf-stages` cycles and instructions, with an untouched stage as the
   control.
 
+## Batch preamble pool (#4961 M2.6c)
+
+In a multi-input run, a unit's leading block of `#include` lines is compiled once and its state is
+written back for later units with the same block (`wf_compile_unit_pooled` in `c_wavefront.c`).
+
+- **The key** is the block's canonical form: its `#include` lines in order, with comments and spacing
+  ignored, plus the unit's directory when any include is quoted, and the configuration (`-D`, `-U`,
+  `-I`, `-std`, `-nostdinc`). A key is seen once, then captured on its second sight: the block alone
+  is compiled under the unit's path, its state is stored as records, and that unit and every later
+  one with the key restores them and lexes from its own block's end.
+- **Records**: dense table prefixes, engine fields, member sets, source-arena bytes, and sparse
+  identifier-indexed entries diffed against the state reset leaves. Tables are resolved when a record
+  is written back. Records and signatures are numbered from 1, so their prefixes include the last
+  entry.
+- **Refused**, and compiled as before:
+  - a block that emits bytes, relocations or aliases;
+  - one that leaves function or preprocessor state, or ends inside an item;
+  - one that defines a macro using `__LINE__` outright, or expands `__DATE__`, `__TIME__` or
+    `__BASE_FILE__`;
+  - any block under `-include`.
+
+  The census and the recorder turn the pool off.
+- **Flags** for `buster-wf-cc` and the `-c` form of `buster-wf`:
+  - `--no-preamble-pool`;
+  - `--preamble-stats`, which prints restores, captures, refusals by reason and first sights;
+  - `--preamble-trace` (`buster-wf-cc` only), one line a unit.
+- **`--bench-restore ROUNDS [--reps N] [flags] -- units...`** (`buster-wf`) checks and times the pool:
+  - plain and pooled batches in given, reverse and shuffled order against a plain reference, with
+    the plain batches showing what order dependence the engine has without the pool;
+  - a diff of the engine struct after a block's compile against reset plus restore;
+  - the most used entry's reset plus restore, and its record bytes by table;
+  - both batches end to end.
+- **Fixtures**: `tests/wavefront/preamble` holds one block for each refusal and one that reaches laid-out
+  records, signatures, an asm rename, `#pragma pack`, `__COUNTER__`, `__FILE__` and a unit past
+  64 KB:
+
+  ```sh
+  cd tests/wavefront/preamble && ../../../build/buster-wf --bench-restore 100 --reps 1 -Iinc -- a_1.c a_2.c a_3.c a_4.c big_1.c b_1.c b_22.c b_333.c l_1.c l_2.c l_3.c s_1.c s_2.c s_3.c t_1.c t_2.c t_3.c
+  ```
+
+  Expect 0 object differences, 4 captures and the three refusal reasons.
+
 ## Intentional RAD Debugger predefines (`__GNUC__ 4`, no `__clang__` / `__SSE2__`)
 
 `c_wavefront_pp.c` (and baked `c_wavefront_predefs_baked.h`) intentionally predefines `__GNUC__=4` and omits `__clang__` and `__SSE2__`:
