@@ -39,13 +39,11 @@
     ENTRY(END_OF_OPTIONS, "--") \
     ENTRY(ATTESTED_MEMO_EQ, "--attested-memo=") \
     ENTRY(ATTESTED_EQ, "--attested=") \
-    ENTRY(BRANCH_TRUTH_CENSUS, "--branch-truth-census") \
     ENTRY(BUSTER_HEADERS, "--buster-headers") \
     ENTRY(CHECK_TRANSITIONS, "--check-transitions") \
     ENTRY(CLANG_FEATURES, "--clang-features") \
     ENTRY(COVERAGE, "--coverage") \
     ENTRY(DEFERRED_BODIES, "--deferred-bodies") \
-    ENTRY(DEFERRED_LOWERING, "--deferred-lowering") \
     ENTRY(DUMP_STATIC, "--dump-static") \
     ENTRY(DUMP_TYPED, "--dump-typed") \
     ENTRY(EMBED_DIR_EQ, "--embed-dir=") \
@@ -62,17 +60,11 @@
     ENTRY(LOCATION_LIMIT, "--location-limit") \
     ENTRY(LOWER_ALL, "--lower-all") \
     ENTRY(NO_DEFERRED_BODIES, "--no-deferred-bodies") \
-    ENTRY(NODE_BODIES, "--node-bodies") \
-    ENTRY(NODE_WINDOW, "--node-window") \
-    ENTRY(NODE_WINDOW_ASSIGNMENTS, "--node-window-assignments") \
-    ENTRY(NODE_WINDOW_CONSTANTS, "--node-window-constants") \
     ENTRY(PARSE_TILE_EQ, "--parse-tile=") \
     ENTRY(POISON_ARENAS, "--poison-arenas") \
     ENTRY(PREDEFINES, "--predefines") \
-    ENTRY(PROVISIONAL_SELECTION, "--provisional-selection") \
     ENTRY(ROOT_IMAGE_EQ, "--root-image=") \
     ENTRY(SCALAR, "--scalar") \
-    ENTRY(SELECTION_CENSUS, "--selection-census") \
     ENTRY(SHARED_PARTS, "--shared-parts") \
     ENTRY(TARGET_EQ, "--target=") \
     ENTRY(TIER0_INLINE_SHAPES, "--tier0-inline-shapes") \
@@ -98,7 +90,6 @@
     ENTRY(VERIFY, "--verify") \
     ENTRY(VERSION, "--version") \
     ENTRY(WINDOW_BYTES, "--window-bytes") \
-    ENTRY(WINDOWED_LOOP, "--windowed-loop") \
     ENTRY(WORKER_BUDGET, "--worker-budget") \
     ENTRY(WORKER_BUDGET_EQ, "--worker-budget=") \
     ENTRY(KEEP_COMMENTS, "-C") \

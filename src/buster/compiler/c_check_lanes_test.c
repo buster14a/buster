@@ -641,27 +641,20 @@ static uint32_t check_lanes_test_unit(CheckLanesTestTally* tally, CheckLanesTest
         }
         // One lane's windows (#2536, CheckProgramLanes.window_tokens): of one token, every body a part, of 64 and of
         // 2,048, each window poisoned as it is popped: each one window's object or failure, on one lane, never again;
-        // of one token, a part a body. And the lowering that reads none of the controls' totals
-        // (CheckProgramLanes.deferred_lowering, #2536's step 2.2c.3), its tables decided a part at a time, in those
-        // windows and in one as long as the unit: the same object or failure.
-        static const uint32_t windows[] = { 1, 64, 2048, 1, 64, 2048, 0 };
+        // of one token, a part a body.
+        static const uint32_t windows[] = { 1, 64, 2048 };
         for (uint32_t w = 0; w < BUSTER_ARRAY_LENGTH(windows); w += 1)
         {
-            const bool deferred = w >= 3;
             const uint32_t tokens = windows[w];
-            // (The deferred lowering by windows of 1 and 64 starts its writer's calls' room at one call, which each part
-            // grows: CheckProgramLanes.deferred_call_room.)
             CheckProgramLanes lanes = {
                 .lanes = 1,
                 .window_tokens = tokens,
                 .poison_windows = true,
-                .deferred_lowering = deferred,
-                .deferred_call_room = deferred && tokens != 0 && tokens <= 64 ? 1 : 0,
             };
             CheckLanesTestEmission windowed = check_lanes_test_emit(unit, parser, pp, identifiers, &lanes, scalar, rows, unwind);
             const uint32_t bodies = unit->selected.program.body_count;
-            snprintf(detail, sizeof(detail), "%s, %s path, windows of %u tokens%s%s: status %u/%u, token %u/%u, %llu/%llu bytes, %u parts", what,
-                     scalar ? "scalar" : "vector", tokens, deferred ? ", deferred lowering" : "", rows ? ", -g and unwind tables" : "", (uint32_t)one.status,
+            snprintf(detail, sizeof(detail), "%s, %s path, windows of %u tokens%s: status %u/%u, token %u/%u, %llu/%llu bytes, %u parts", what,
+                     scalar ? "scalar" : "vector", tokens, rows ? ", -g and unwind tables" : "", (uint32_t)one.status,
                      (uint32_t)windowed.status, one.token, windowed.token, (unsigned long long)one.size, (unsigned long long)windowed.size, windowed.parts);
             check_lanes_test_expect(tally, check_lanes_test_same(&one, &windowed), "one lane's windows make one window's", detail);
             check_lanes_test_expect(tally, windowed.active <= 1 && windowed.again == CHECK_PROGRAM_AGAIN_NONE && (tokens != 1 || !one.emitted || windowed.parts == bodies),
@@ -670,20 +663,18 @@ static uint32_t check_lanes_test_unit(CheckLanesTestTally* tally, CheckLanesTest
             compared += 1;
         }
         // Windows short of room (CheckProgramLanes.squeeze_window: 2 KB, less than a part of 64 tokens takes): the
-        // bodies go again as one part, one window's object or failure; the deferred lowering's tables decided again.
-        for (uint32_t d = 0; d < 2; d += 1)
+        // bodies go again as one part, one window's object or failure.
         {
             CheckProgramLanes squeezed_lanes = {
                 .lanes = 1,
                 .window_tokens = 64,
                 .poison_windows = true,
                 .squeeze_window = 2048,
-                .deferred_lowering = d == 1,
             };
             CheckLanesTestEmission squeezed = check_lanes_test_emit(unit, parser, pp, identifiers, &squeezed_lanes, scalar, rows, unwind);
             const uint32_t squeezed_bodies = unit->selected.program.body_count;
-            snprintf(detail, sizeof(detail), "%s, %s path, windows of 64 tokens in 2 KB%s%s: status %u/%u, token %u/%u, %llu/%llu bytes, again %u", what,
-                     scalar ? "scalar" : "vector", d == 1 ? ", deferred lowering" : "", rows ? ", -g and unwind tables" : "", (uint32_t)one.status,
+            snprintf(detail, sizeof(detail), "%s, %s path, windows of 64 tokens in 2 KB%s: status %u/%u, token %u/%u, %llu/%llu bytes, again %u", what,
+                     scalar ? "scalar" : "vector", rows ? ", -g and unwind tables" : "", (uint32_t)one.status,
                      (uint32_t)squeezed.status, one.token, squeezed.token, (unsigned long long)one.size, (unsigned long long)squeezed.size, (uint32_t)squeezed.again);
             check_lanes_test_expect(tally, check_lanes_test_same(&one, &squeezed), "windows short of room make one window's", detail);
             check_lanes_test_expect(tally, squeezed.active <= 1 && (!one.emitted || squeezed_bodies < 40 || squeezed.again != CHECK_PROGRAM_AGAIN_NONE),

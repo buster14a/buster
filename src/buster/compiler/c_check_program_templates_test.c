@@ -95,13 +95,11 @@ static void lower_templates_print_difference(const char* name, uint32_t b, const
         printf("  %u:", i);
         if (i < tasks->count)
         {
-            printf(" tasks %s.%s %" PRIu64, tasks->kinds[i] < BUSTER_TYPED_KINDS ? lower_inventory_kind_names[tasks->kinds[i]] : "?",
-                   tasks->classes[i] < BUSTER_TYPED_CLASS_LIMIT ? lower_inventory_class_names[tasks->classes[i]] : "?", tasks->values[i]);
+            printf(" tasks %u.%u %" PRIu64, (unsigned)tasks->kinds[i], (unsigned)tasks->classes[i], tasks->values[i]);
         }
         if (i < templates->count)
         {
-            printf("  templates %s.%s %" PRIu64, templates->kinds[i] < BUSTER_TYPED_KINDS ? lower_inventory_kind_names[templates->kinds[i]] : "?",
-                   templates->classes[i] < BUSTER_TYPED_CLASS_LIMIT ? lower_inventory_class_names[templates->classes[i]] : "?", templates->values[i]);
+            printf("  templates %u.%u %" PRIu64, (unsigned)templates->kinds[i], (unsigned)templates->classes[i], templates->values[i]);
         }
         printf("\n");
     }
@@ -171,7 +169,7 @@ static bool lower_templates_file(LowerTemplatesTotals* totals, const char* file,
 {
     const uint32_t passes = (uint32_t)totals->passes;
     static LowerSource source;
-    const bool valid = lower_source_open(&source, file, options, option_count, false);
+    const bool valid = lower_source_open(&source, file, options, option_count);
     if (valid && source.prepared)
     {
         const uint64_t nodes = totals->nodes;

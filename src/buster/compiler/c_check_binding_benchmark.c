@@ -208,7 +208,6 @@ static bool check_binding_benchmark_run(CheckBindingBenchmark* benchmark, CheckI
     {
         const CheckInput summary = {
             .graph = { .count = input->graph.count },
-            .environment = { .valid = input->environment.valid },
             .report_count = input->report_count,
             .token_count = input->token_count,
             .binding_statistics = input->binding_statistics,
@@ -291,7 +290,8 @@ static bool check_binding_benchmark_peaks(CheckBindingBenchmark* benchmark, Chec
 static bool check_binding_benchmark_equal(const CheckInput* left, const CheckInput* right)
 {
     bool equal = left->token_count == right->token_count && left->report_count == right->report_count && left->graph.count == right->graph.count &&
-                 left->binding_event_count == right->binding_event_count && left->environment.valid == right->environment.valid &&
+                 left->binding_event_count == right->binding_event_count &&
+                 (left->retained_bindings != NULL) == (right->retained_bindings != NULL) &&
                  left->binding_statistics.identifiers == right->binding_statistics.identifiers &&
                  left->binding_statistics.declarations == right->binding_statistics.declarations;
     for (uint32_t token = 0; equal && token <= left->token_count; token += 1)
@@ -380,7 +380,7 @@ static bool check_binding_benchmark_measure(PPOptions* pp_options, const char* f
     {
         fprintf(stderr, "benchmark-checker-bindings: %s: the checker rejects the unit (%u reports); measure an accepted one\n", file, reference.report_count);
     }
-    valid = valid && accepted && reference.environment.valid;
+    valid = valid && accepted && reference.retained_bindings != NULL;
     CheckStream reference_stream = { 0 };
     if (valid && pipeline)
     {
@@ -418,7 +418,7 @@ static bool check_binding_benchmark_measure(PPOptions* pp_options, const char* f
     benchmark.reference = 0;
     benchmark.reference_stream = 0;
     // The reader's retained events: what they bind, and how many distinct names.
-    const CBindings* events = valid ? reference.environment.bindings : 0;
+    const CBindings* events = valid ? reference.retained_bindings : 0;
     uint64_t uses = 0;
     uint64_t declarations = 0;
     uint64_t restores = 0;

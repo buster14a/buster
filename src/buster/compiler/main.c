@@ -519,7 +519,7 @@ int run_type_benchmark(int argc, char** argv);
 
 // Immutable source-position histories retain declaration visibility for deferred body consumers.
 #include "buster/compiler/c_environment.c"
-#if BUSTER_IN_UNIT(BUSTER_UNIT_FRONTEND) || BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER)
+#if BUSTER_IN_UNIT(BUSTER_UNIT_FRONTEND)
 #include "buster/compiler/c_environment_test.c"
 #endif
 #if BUSTER_IN_UNIT(BUSTER_UNIT_FRONTEND)
@@ -541,8 +541,6 @@ _Static_assert(BUSTER_CHECKER_OFFSET >= 0 && BUSTER_CHECKER_OFFSET < 4096 && BUS
 __asm__(".section .text.buster_checker,\"ax\",@progbits\n\t.p2align 12\n\t.skip " BUSTER_CHECKER_OFFSET_TEXT(BUSTER_CHECKER_OFFSET) ", 0xcc\n\t.text");
 #pragma clang section text = ".text.buster_checker"
 #if BUSTER_SOURCE_CONSUMER
-#include "buster/compiler/c_check_environment.c"
-#include "buster/compiler/c_check_body_bindings.c"
 #include "buster/compiler/c_check_lazy.c"
 #endif
 #pragma clang section text = ""
@@ -722,29 +720,6 @@ int run_tier1_frame_benchmark(int argc, char** argv);
 // #2531's measure-attested: attested declarations' census, beside a command's units (check_driver_attested).
 #include "buster/compiler/c_check_attested.c"
 #pragma clang section text = ""
-// #2524's node machine: a full expression's typed entries in one visit a node. Its state and its records' accessors, then
-// one file a sweep: T (types), C (contexts and templates) and X (the entries). T's transition table is baked below; its
-// shadow (measure-node-machine --shadow) is c_check_node_census.c's.
-#if BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER)
-#include "buster/compiler/c_check_node_machine.c"
-#include "buster/compiler/c_check_node_machine_type.c"
-#include "buster/compiler/c_check_node_machine_contexts.c"
-#include "buster/compiler/c_check_node_machine_expand.c"
-#include "buster/compiler/c_check_node_machine_lower.c"
-// T where it sits (step 2's first measure): the machine's state at reader time and T on the front's expressions there.
-#include "buster/compiler/c_check_node_machine_reader.c"
-#include "buster/compiler/c_check_node_machine_alone.c"
-#include "buster/compiler/c_check_node_bodies.c"
-// #2850's step 1: a leaf's and a lookup's record from one load each, in the shadow (measure-node-machine --shadow --facts).
-#include "buster/compiler/c_check_node_machine_facts.c"
-// #2850's step 2's second piece: what reads T's record, counted in the shadow (measure-node-machine --shadow --facts-reads).
-#include "buster/compiler/c_check_node_machine_reads.c"
-// #2850's step 2, C on the window: C's answers from the window's bytes, 64 records a step (--shadow --window-contexts).
-#include "buster/compiler/c_check_node_window_counter.c"
-#include "buster/compiler/c_check_node_machine_window.c"
-// #2850's step 2, X's rows on the window: the kinds and classes of X's entries from C's answers there (--shadow --window-rows).
-#include "buster/compiler/c_check_node_machine_rows.c"
-#endif
 // bake-tables (#590): the backend's tables written into this executable's own file, built, by build.sh, from this
 // unit, whose Tier 0 and unwind copies the C driver above uses (baked.h).
 #include "buster/compiler/baked.c"
@@ -817,17 +792,9 @@ int run_tier1_frame_benchmark(int argc, char** argv);
 #if BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER)
 #include "buster/compiler/c_lowering_source_benchmark.c"
 #endif
-// #1048's measure-lowering-templates: how much of the lowering a table of node templates covers.
-#if BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER)
-#include "buster/compiler/c_check_lower_inventory.c"
-#endif
 // #4400's measure-typed-streams: the shape of the typed streams, which #4336's sweeps are designed from.
 #if BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER)
 #include "buster/compiler/typed_stream_measure.c"
-#endif
-// #2524's measure-node-machine: the node machine's census, what its set and silence tests would take.
-#if BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER)
-#include "buster/compiler/c_check_node_census.c"
 #endif
 // #136's benchmark-backend-source: benchmark-backend's variants on the functions -c compiles of real units.
 #if BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND) || BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER)
@@ -836,10 +803,6 @@ int run_tier1_frame_benchmark(int argc, char** argv);
 #endif
 #if BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER)
 #include "buster/compiler/tier0_source_benchmark.c"
-#endif
-// #2874's measure-tier0-entries: what a typed entry's records depend on, on the same functions.
-#if BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER)
-#include "buster/compiler/tier0_entries_measure.c"
 #endif
 // #1398's test-tier0-inline: Tier 0's splice of always_inline functions, its vector path against its twin, on real C.
 #if BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER)
@@ -859,16 +822,13 @@ int run_tier1_frame_benchmark(int argc, char** argv);
 #if BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER)
 #include "buster/compiler/c_check_source_benchmark_test.c"
 #include "buster/compiler/c_lowering_source_benchmark_test.c"
-#include "buster/compiler/c_check_lower_inventory_test.c"
 #include "buster/compiler/typed_stream_measure_test.c"
-#include "buster/compiler/c_check_node_census_test.c"
 #include "buster/compiler/c_check_attested_test.c"
 #endif
 // #1048's test-lowering-templates: node templates against the tasks' rules, function for function.
 #if BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER)
 #include "buster/compiler/c_check_program_templates_test.c"
 #include "buster/compiler/tier0_source_benchmark_test.c"
-#include "buster/compiler/tier0_entries_measure_test.c"
 #include "buster/compiler/c_check_lanes_benchmark_test.c"
 #include "buster/compiler/c_option_table_test.c"
 #include "buster/compiler/c_check_request_test.c"
@@ -1217,15 +1177,11 @@ static __attribute__((unused)) void main_checker_test_interfaces(void)
 {
     (void)&check_clock_read;
     (void)&check_program_lower;
-    (void)&check_program_lower_owners;
     (void)&check_source_left_out;
     (void)&check_source_print_receipt;
     (void)&check_source_report;
     (void)&tier1_certificate_emitted;
     (void)&tier1_certificate_emitted_check;
-    (void)&c_body_bindings_span;
-    (void)&c_body_bindings_spans;
-    (void)&c_body_bindings_resolve;
     (void)&check_input_control_next;
     (void)&check_input_label_capacity;
     (void)&check_diagnostic_first_pragma_error;
@@ -2075,25 +2031,9 @@ static __attribute__((noinline)) int main_command(int argc, char** argv, bool* f
     }
 #endif
 #if BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER)
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER) && argc >= 2 && strcmp(argv[1], "measure-lowering-templates") == 0)
-    {
-        result = run_lowering_inventory(argc - 2, argv + 2);
-    }
     else if (BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER) && argc >= 2 && strcmp(argv[1], "measure-typed-streams") == 0)
     {
         result = run_typed_stream_census(argc - 2, argv + 2);
-    }
-#endif
-#if BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER)
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER) && argc >= 2 && strcmp(argv[1], "measure-node-machine") == 0)
-    {
-        result = run_node_census(argc - 2, argv + 2);
-    }
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER) && argc >= 2 && strcmp(argv[1], "measure-attested") == 0)
-    {
-        // main_driver advised .bss already.
-        arena_limits_fix();
-        result = run_attested_census(argc - 2, argv + 2);
     }
 #endif
 #if BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER)
@@ -2152,12 +2092,6 @@ static __attribute__((noinline)) int main_command(int argc, char** argv, bool* f
     else if (BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER) && argc >= 2 && strcmp(argv[1], "benchmark-backend-source") == 0)
     {
         result = run_backend_source_benchmark(argc - 2, argv + 2);
-    }
-#endif
-#if BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER)
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER) && argc >= 2 && strcmp(argv[1], "measure-tier0-entries") == 0)
-    {
-        result = run_tier0_entries_measure(argc - 2, argv + 2);
     }
 #endif
 #if BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER)
@@ -2718,7 +2652,7 @@ static int main_driver(int argc, char** argv)
     // as well, through their units' chains, so they are advised here too, and don't advise again. A test or benchmark
     // keeps its .bss as the kernel gives it.
     const bool source = argc >= 2 && main_source_first(argv[1]);
-    const bool compiles = argc >= 2 && (strcmp(argv[1], "check") == 0 || strcmp(argv[1], "parse") == 0 || strcmp(argv[1], "measure-attested") == 0);
+    const bool compiles = argc >= 2 && (strcmp(argv[1], "check") == 0 || strcmp(argv[1], "parse") == 0);
     const bool links = argc >= 2 && strcmp(argv[1], "link-foreign") == 0;
     if (source || compiles || links)
     {

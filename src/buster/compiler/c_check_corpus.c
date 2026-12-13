@@ -2008,15 +2008,12 @@ static bool check_corpus_pragmas_equal(const CheckInput* a, const CheckInput* b)
     return equal;
 }
 
-static bool check_corpus_environments_equal(const CheckEnvironment* a, const CheckEnvironment* b)
+static bool check_corpus_bindings_equal(const CBindings* x, const CBindings* y)
 {
-    bool equal = a->valid == b->valid && a->body_count == b->body_count && a->tag_count == b->tag_count && a->token_count == b->token_count;
-    if (equal && a->valid)
+    bool equal = (x == NULL) == (y == NULL);
+    if (equal && x != NULL)
     {
-        const CBindings* x = a->bindings;
-        const CBindings* y = b->bindings;
-        equal = x->count == y->count && x->name_capacity == y->name_capacity && x->valid == y->valid &&
-                a->file.names == b->file.names && a->file.keys == b->file.keys && a->file.count == b->file.count;
+        equal = x->count == y->count && x->name_capacity == y->name_capacity && x->valid == y->valid;
         for (uint32_t event = 0; equal && event < x->count; event += 1)
         {
             equal = x->operation[event] == y->operation[event] && x->declaration[event] == y->declaration[event] && x->point[event] == y->point[event];
@@ -2026,26 +2023,6 @@ static bool check_corpus_environments_equal(const CheckEnvironment* a, const Che
                 equal = x->key[event] == y->key[event] && x->end[event] == y->end[event] &&
                         x->depth[event] == y->depth[event] && x->kind[event] == y->kind[event];
             }
-        }
-        for (uint32_t key = 0; equal && key <= a->file.keys; key += 1)
-        {
-            equal = a->file.offsets[key] == b->file.offsets[key];
-        }
-        for (uint32_t event = 0; equal && event < a->file.count; event += 1)
-        {
-            equal = a->file.points[event] == b->file.points[event] && a->file.handles[event] == b->file.handles[event];
-        }
-        for (uint32_t tag = 0; equal && tag < a->tag_count; tag += 1)
-        {
-            equal = a->tag_completions[tag] == b->tag_completions[tag];
-        }
-        for (uint32_t body = 0; equal && body < a->body_count; body += 1)
-        {
-            equal = a->bodies[body].begin == b->bodies[body].begin && a->bodies[body].end == b->bodies[body].end;
-        }
-        for (uint32_t token = 0; equal && token < a->token_count; token += 1)
-        {
-            equal = a->declaration_types[token] == b->declaration_types[token];
         }
     }
     return equal;
@@ -2394,7 +2371,7 @@ static bool check_corpus_view_equal(const CheckCorpusPath* a, const CheckCorpusP
     {
         equal = check_test_stream_equal(&a->stream, &b->stream, graph->argument_count);
     }
-    equal = equal && check_corpus_pragmas_equal(left, right) && check_corpus_environments_equal(&left->environment, &right->environment) &&
+    equal = equal && check_corpus_pragmas_equal(left, right) && check_corpus_bindings_equal(left->retained_bindings, right->retained_bindings) &&
             check_corpus_types_equal(&a->types, &b->types) &&
             check_corpus_initializers_equal(&a->initializers, &b->initializers) &&
             check_corpus_programs_equal(&a->program, &b->program);
@@ -2592,10 +2569,10 @@ static void check_corpus_deferred_difference(const CheckCorpusPath* a, const Che
                  check_sparse_get(x->declaration_bodies, token), check_sparse_get(y->declaration_bodies, token), x->token_nodes[token], y->token_nodes[token],
                  check_sparse_get(x->evaluation_nodes, token), check_sparse_get(y->evaluation_nodes, token));
     }
-    else if (!check_corpus_environments_equal(&x->environment, &y->environment))
+    else if (!check_corpus_bindings_equal(x->retained_bindings, y->retained_bindings))
     {
-        const CBindings* e = x->environment.bindings;
-        const CBindings* f = y->environment.bindings;
+        const CBindings* e = x->retained_bindings;
+        const CBindings* f = y->retained_bindings;
         uint32_t event = 0;
         while (e != 0 && f != 0 && event < e->count && event < f->count && e->operation[event] == f->operation[event] &&
                e->declaration[event] == f->declaration[event] && e->point[event] == f->point[event] &&
@@ -2605,42 +2582,11 @@ static void check_corpus_deferred_difference(const CheckCorpusPath* a, const Che
             event += 1;
         }
         const bool listed = e != 0 && f != 0 && event < e->count && event < f->count;
-        uint32_t key = 0;
-        while (key <= x->environment.file.keys && key <= y->environment.file.keys && x->environment.file.offsets[key] == y->environment.file.offsets[key])
-        {
-            key += 1;
-        }
-        uint32_t entry = 0;
-        while (entry < x->environment.file.count && entry < y->environment.file.count && x->environment.file.points[entry] == y->environment.file.points[entry] &&
-               x->environment.file.handles[entry] == y->environment.file.handles[entry])
-        {
-            entry += 1;
-        }
-        uint32_t tag = 0;
-        while (tag < x->environment.tag_count && tag < y->environment.tag_count && x->environment.tag_completions[tag] == y->environment.tag_completions[tag])
-        {
-            tag += 1;
-        }
-        uint32_t declaration = 0;
-        while (declaration < x->environment.token_count && declaration < y->environment.token_count &&
-               x->environment.declaration_types[declaration] == y->environment.declaration_types[declaration])
-        {
-            declaration += 1;
-        }
-        fprintf(stderr, "environment: valid %u %u, bodies %u %u, file keys %u %u (first offset difference %u), file count %u %u (first entry difference %u: "
-                "point %u %u handle %u %u), first tag difference %u (%u against %u), first declaration type difference %u of %u\n",
-                x->environment.valid, y->environment.valid, x->environment.body_count, y->environment.body_count, x->environment.file.keys, y->environment.file.keys,
-                key, x->environment.file.count, y->environment.file.count, entry,
-                entry < x->environment.file.count ? x->environment.file.points[entry] : 0, entry < y->environment.file.count ? y->environment.file.points[entry] : 0,
-                entry < x->environment.file.count ? x->environment.file.handles[entry] : 0, entry < y->environment.file.count ? y->environment.file.handles[entry] : 0,
-                tag, tag < x->environment.tag_count ? x->environment.tag_completions[tag] : 0, tag < y->environment.tag_count ? y->environment.tag_completions[tag] : 0,
-                declaration, x->environment.token_count);
-        snprintf(text, capacity, "the environment: %u events against %u, event %u: operation %u against %u, declaration %u against %u, point %u against %u, "
-                 "key %u against %u, end %u against %u, depth %u against %u, tags %u against %u", e != 0 ? e->count : 0, f != 0 ? f->count : 0, event,
+        snprintf(text, capacity, "the bindings: %u events against %u, event %u: operation %u against %u, declaration %u against %u, point %u against %u, "
+                 "key %u against %u, end %u against %u, depth %u against %u", e != 0 ? e->count : 0, f != 0 ? f->count : 0, event,
                  listed ? e->operation[event] : 0, listed ? f->operation[event] : 0, listed ? e->declaration[event] : 0, listed ? f->declaration[event] : 0,
                  listed ? e->point[event] : 0, listed ? f->point[event] : 0, listed ? e->key[event] : 0, listed ? f->key[event] : 0,
-                 listed ? e->end[event] : 0, listed ? f->end[event] : 0, listed ? e->depth[event] : 0, listed ? f->depth[event] : 0,
-                 x->environment.tag_count, y->environment.tag_count);
+                 listed ? e->end[event] : 0, listed ? f->end[event] : 0, listed ? e->depth[event] : 0, listed ? f->depth[event] : 0);
     }
     else if (x->graph.count != y->graph.count)
     {

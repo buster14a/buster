@@ -22,7 +22,6 @@ struct CheckDriverDefaultWarningFixture
     uint32_t notes;
     bool c23;
     bool compare_warning_text;
-    bool compare_node_window;
     bool syntax_only;
     // An opt-in, NULL-terminated list of exact primary diagnostic spellings retained by a separate existing gap.
     // Every location, warning, note and diagnostic order still compares byte for byte. No ordinary fixture uses it.
@@ -174,7 +173,7 @@ static void check_test_driver_warning_fixtures_dealt(CheckTest* test, const char
                 check_test_expect(test, oracle_matches, description);
                 for (uint32_t lane = 0; oracle_ready && lane < BUSTER_ARRAY_LENGTH(lanes); lane += 1)
                 {
-                    const char* alternate = fixture->compare_node_window ? "--node-window-assignments" : "--scalar";
+                    const char* alternate = "--scalar";
                     const uint32_t routes = policy == 0 && lane == 0 && visits_written ? 3 : 2;
                     for (uint32_t route = 0; route < routes; route += 1)
                     {
@@ -345,10 +344,6 @@ static bool check_test_driver_warning_policy(CheckDriverDefaultWarningFixture* f
             else if (strcmp(flag, "warning-text") == 0)
             {
                 field = &fixture->compare_warning_text;
-            }
-            else if (strcmp(flag, "node-window") == 0)
-            {
-                field = &fixture->compare_node_window;
             }
             else if (strcmp(flag, "syntax-only") == 0)
             {

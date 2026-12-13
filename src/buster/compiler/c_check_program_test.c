@@ -258,7 +258,7 @@ static uint32_t check_test_program_openings_definition(const CheckInput* input, 
     for (uint32_t token = 0; token < input->token_count; token += 1)
     {
         if (check_sparse_get(input->body_declarations, token) != BUSTER_CHECK_NONE &&
-            (input->deferred_tokens == NULL || input->deferred_tokens[token] == 0 || input->node_bodies))
+            (input->deferred_tokens == NULL || input->deferred_tokens[token] == 0))
         {
             openings[count++] = token;
         }
@@ -2851,17 +2851,6 @@ static void check_test_program_initializer_facts(CheckTest* test)
         }
         check_test_expect(test, pooled && scratch.length == 0,
                           "initializer pools follow selected body controls, including shared clone controls");
-        const uint32_t listed[] = { 10, 11, 11, COUNT };
-        program.initialize_list = listed;
-        program.initialize_list_count = 4;
-        pools = (CheckLowerInitializers){ 0 };
-        pooled = check_lower_init_pools(&pools, &program, facts, types.table.types.count, &output, &scratch) && pools.count == 2;
-        for (uint32_t i = 0; pooled && i < COUNT; i += 1)
-        {
-            pooled = pools.first[i + 1] - pools.first[i] == (i == 10 || i == 11);
-        }
-        check_test_expect(test, pooled && scratch.length == 0,
-                          "a provisional initializer list replaces body controls and deduplicates its plans");
         scratch.capacity = 65536;
     }
     arena_release(&scratch);
@@ -3208,7 +3197,7 @@ static void check_test_program_boundary_target(CheckTest* test, const char* sour
                     const uint64_t scratch_mark = scratch.length;
                     CheckLowerShared shared = { 0 };
                     CheckProgramLowered prepared = { 0 };
-                    const bool prepared_ok = check_lower_prepare(&shared, &prepared, &program, path == 0, false, false, false, &output, &scratch);
+                    const bool prepared_ok = check_lower_prepare(&shared, &prepared, &program, path == 0, false, false, &output, &scratch);
                     if (program.body_count == 0)
                     {
                         check_test_expect(test, prepared_ok && shared.table.capacity == 0 && shared.table.rows == 0,

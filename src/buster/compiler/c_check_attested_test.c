@@ -262,7 +262,7 @@ static bool check_attested_test_command(CheckAttested* census, const char* direc
     const int errors = valid ? dup(STDERR_FILENO) : -1;
     const int null = open("/dev/null", O_WRONLY | O_CLOEXEC);
     const bool silenced = errors >= 0 && null >= 0 && dup2(null, STDERR_FILENO) >= 0;
-    const int result = valid && silenced ? check_attested_run(census, (int)argument_count, arguments, true) : -1;
+    const int result = valid && silenced ? check_attested_run(census, (int)argument_count, arguments) : -1;
     fflush(stderr);
     if (errors >= 0)
     {
@@ -903,7 +903,7 @@ static const CheckAttestedField check_attested_input_fields[] =
     { "statement_void_casts", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "statement_calls", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "statement_call_count", CHECK_ATTESTED_FIELD_CONSEQUENCE },
-    { "environment", CHECK_ATTESTED_FIELD_NAME },
+    { "retained_bindings", CHECK_ATTESTED_FIELD_NAME },
     { "diagnostic_pragmas", CHECK_ATTESTED_FIELD_AMBIENT },
     { "nonnull_pragmas", CHECK_ATTESTED_FIELD_AMBIENT },
     { "pack_pragmas", CHECK_ATTESTED_FIELD_AMBIENT },
@@ -1105,8 +1105,6 @@ static const CheckAttestedField check_attested_input_fields[] =
     { "expression_numbering_nodes", CHECK_ATTESTED_FIELD_MEASURE },
     { "expression_numbering_checked", CHECK_ATTESTED_FIELD_MEASURE },
     { "expression_numbering_mismatches", CHECK_ATTESTED_FIELD_MEASURE },
-    { "node_front", CHECK_ATTESTED_FIELD_MEASURE },
-    { "node_bodies", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "default_path_counts", CHECK_ATTESTED_FIELD_MEASURE },
     { "sizeof_queries", CHECK_ATTESTED_FIELD_MEASURE },
     { "sizeof_query_tokens", CHECK_ATTESTED_FIELD_MEASURE },
@@ -1129,15 +1127,6 @@ static const CheckAttestedField check_attested_input_fields[] =
     { "sugar_nodes", CHECK_ATTESTED_FIELD_TYPES },
     { "sugar_mask", CHECK_ATTESTED_FIELD_TYPES },
     { "sugar_entries", CHECK_ATTESTED_FIELD_TYPES },
-    { "window_summaries", CHECK_ATTESTED_FIELD_CONSEQUENCE },
-    { "window_rows", CHECK_ATTESTED_FIELD_CONSEQUENCE },
-    { "window_row_count", CHECK_ATTESTED_FIELD_CONSEQUENCE },
-    { "window_row_capacity", CHECK_ATTESTED_FIELD_CONSEQUENCE },
-    { "window_capacity", CHECK_ATTESTED_FIELD_CONSEQUENCE },
-    { "window_count", CHECK_ATTESTED_FIELD_CONSEQUENCE },
-    { "window_nodes", CHECK_ATTESTED_FIELD_MEASURE },
-    { "integer_window_count", CHECK_ATTESTED_FIELD_MEASURE },
-    { "integer_window_removed", CHECK_ATTESTED_FIELD_MEASURE },
 };
 
 static const CheckAttestedField check_attested_reader_fields[] =
@@ -1687,14 +1676,6 @@ static __attribute__((noinline)) void check_test_attested(CheckTest* test)
     unlink(user);
     rmdir(system);
     free(records);
-    // The command refuses its own lanes' options and a run without a file.
-    {
-        CheckAttested census = { .passes = 1 };
-        char* lanes[] = { "--lanes", "2", "unit.c" };
-        check_test_expect(test, check_attested_run(&census, BUSTER_ARRAY_LENGTH(lanes), lanes, true) == 2, "measure-attested refuses --lanes, which are its own");
-        CheckAttested empty = { .passes = 1 };
-        check_test_expect(test, check_attested_run(&empty, 0, NULL, true) == 2, "measure-attested refuses a run without a file");
-    }
     if (ready)
     {
         check_test_attested_compile(test, directory);

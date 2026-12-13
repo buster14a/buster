@@ -1123,31 +1123,6 @@ struct CheckInputMusttail
 
 #include "c_check_noderef_types.c"
 
-// The reader publishes complete native rows and one range per summary graph node. Local object numbers
-// remain unit-relative until lowering. A row with a source access also carries its identifier's token offset.
-#define BUSTER_CHECK_WINDOW_LOCAL 0x01u
-#define BUSTER_CHECK_WINDOW_READ 0x02u
-#define BUSTER_CHECK_WINDOW_WRITE 0x04u
-
-typedef struct CheckInputWindowRow CheckInputWindowRow;
-struct CheckInputWindowRow
-{
-    uint64_t value;
-    uint32_t token;
-    uint8_t kind;
-    uint8_t class;
-    uint8_t flags;
-    int8_t event_offset;
-};
-
-typedef struct CheckInputWindowSummary CheckInputWindowSummary;
-struct CheckInputWindowSummary
-{
-    uint32_t node;
-    uint32_t first;
-    uint32_t count;
-};
-
 // A program's reference visibility encodes the ELF STV_ value plus one, or zero when no reference decides it.
 #define BUSTER_CHECK_PRIVATE_REFERENCE_GIVEN 0x07u
 // CheckInput.private_visibility tracks __private_extern__ storage separately from attribute and pragma visibility.
@@ -1182,7 +1157,8 @@ struct CheckInput
     // The evaluated calls of each statement with call-sensitive attributes, ordered by statement token (#1844).
     CheckInputStatementCalls* statement_calls;
     uint32_t statement_call_count;
-    CheckEnvironment environment;
+    // Retained binding events for binding tests and benchmarks; null in ordinary compiles.
+    const CBindings* retained_bindings;
     CheckInputDiagnosticPragmas* diagnostic_pragmas;
     CheckInputNonnullPragmas* nonnull_pragmas;
     CheckInputPackPragmas* pack_pragmas;
@@ -1536,13 +1512,6 @@ struct CheckInput
     uint32_t expression_numbering_nodes;
     uint32_t expression_numbering_checked;
     uint32_t expression_numbering_mismatches;
-    // Under PPOptions.node_front alone, the node machine's front's report (c_check_node_machine_front.c, #2524): null in
-    // every other run.
-    struct NodeFrontShadow* node_front;
-    // --node-bodies (#2850): the mask in `deferred_tokens` is the producer's. A masked body is still the unit's: the
-    // program keeps it with no control of its own, and the lowering writes its function from what `node_front` keeps of
-    // it (its controls, each control's root's tape and what is beside it).
-    bool node_bodies;
     // The default path's rule against what it replaces (#2850), where a test asks (BUSTER_TEST_DEFAULT_PATH_LOG): the
     // command's counts (CHECK_DEFAULT_PATH_*), which the unit's pass adds to. Null in every other run.
     uint64_t* default_path_counts;
@@ -1595,24 +1564,7 @@ struct CheckInput
     uint32_t* sugar_nodes;
     uint32_t sugar_mask;
     uint32_t sugar_entries;
-    // A summary is a VALUE at its return token, whose members column is its tape entry's one-based index.
-    CheckInputWindowSummary* window_summaries;
-    CheckInputWindowRow* window_rows;
-    uint32_t window_row_count;
-    uint32_t window_row_capacity;
-    uint32_t window_capacity;
-    uint32_t window_count;
-    uint32_t window_nodes;
-    uint32_t integer_window_count;
-    uint32_t integer_window_removed;
 };
-
-// The summary owned by this VALUE. The reciprocal link distinguishes the other uses of the members column.
-static inline __attribute__((unused)) const CheckInputWindowSummary* check_input_window_summary(const CheckInput* input, uint32_t node)
-{
-    const uint32_t slot = input->window_count != 0 && input->graph.ops[node] == CHECK_OP_VALUE ? input->graph.members[node] : 0;
-    return slot != 0 && slot <= input->window_count && input->window_summaries[slot - 1].node == node ? input->window_summaries + slot - 1 : NULL;
-}
 
 static __attribute__((unused)) uint32_t check_input_target_candidate(const CheckInput* input, uint32_t token)
 {
@@ -21397,17 +21349,16 @@ static uint32_t check_input_builtin_capacity(const CheckInputReader* reader, con
 
 // The constant context a token opens, if any: a static object's initializer, a static assertion's condition or a case
 // label's value.
-static void check_input_constant_context(CheckInputReader* reader, uint32_t token, uint32_t* assertion_end)
+static void check_input_constant_context(CheckInputReader* reader, uint32_t token)
 {
     const Parser* parser = reader->parser;
     const CheckInput* input = reader->output;
     const uint32_t count = parser->tokens.count;
-    const uint8_t context = 1u | (token < *assertion_end ? BUSTER_CHECK_CONSTANT_ASSERTION_CONTEXT : 0u);
     const uint32_t begin = check_sparse_get(input->initializer_begins, token);
     const uint32_t end = check_sparse_get(input->initializer_ends, token);
     if (check_input_bit(input->declaration_bits, token, BUSTER_CHECK_BITS_STATIC) && begin < end && end <= count)
     {
-        memset(reader->constant_contexts + begin, context, end - begin);
+        memset(reader->constant_contexts + begin, 1, end - begin);
     }
     if (parser->tokens.kinds[token] == PARSE_KIND_STATIC_ASSERT && token + 1 < count)
     {
@@ -21415,14 +21366,7 @@ static void check_input_constant_context(CheckInputReader* reader, uint32_t toke
         if (close > token + 1 && close < count)
         {
             const uint32_t separator = check_constant_punctuation(parser, token + 2, close, PARSE_KIND_COMMA);
-            // A failed assertion describes its written operand graph, even for a comparison below a comma.
-            // Tell the window reader to leave that graph in place. Nested case and initializer contexts keep the mark.
-            if (reader->pp->options.node_window_constants && separator > *assertion_end)
-            {
-                *assertion_end = separator;
-            }
-            const uint8_t assertion = 1u | (token < *assertion_end ? BUSTER_CHECK_CONSTANT_ASSERTION_CONTEXT : 0u);
-            memset(reader->constant_contexts + token + 2, assertion, separator - token - 2);
+            memset(reader->constant_contexts + token + 2, 1, separator - token - 2);
             // Clang parses this whole condition as constant-evaluated, including static-selection arms that the
             // evaluated graph does not retain as operands. Their runtime shift-count diagnostics are not queued.
             check_input_warning_suppress(reader, token + 2, separator, CHECK_WARNING_SHIFT_COUNT_NEGATIVE | CHECK_WARNING_SHIFT_COUNT_OVERFLOW);
@@ -21447,7 +21391,7 @@ static void check_input_constant_context(CheckInputReader* reader, uint32_t toke
         const uint32_t close = parser->tree.parents[token];
         if (close > token && close < count)
         {
-            memset(reader->constant_contexts + token + 1, context, close - token - 1);
+            memset(reader->constant_contexts + token + 1, 1, close - token - 1);
             check_input_warning_suppress(reader, token + 1, close, CHECK_WARNING_SHIFT_COUNT_NEGATIVE | CHECK_WARNING_SHIFT_COUNT_OVERFLOW);
         }
     }
@@ -21460,7 +21404,6 @@ static void check_input_constant_contexts_range(CheckInputReader* reader, uint32
 {
     const Parser* parser = reader->parser;
     const bool labels = parser->language.standard < 2023;
-    uint32_t assertion_end = 0;
     for (uint32_t first = begin; first < end; first += 64)
     {
         uint64_t selected = check_input_scan_bit(reader->output->declaration_bits, first, end, BUSTER_CHECK_BITS_STATIC) |
@@ -21468,7 +21411,7 @@ static void check_input_constant_contexts_range(CheckInputReader* reader, uint32
                             check_input_scan_equal(parser->tokens.kinds, first, end, PARSE_KIND_CASE);
         for (; selected != 0; selected &= selected - 1)
         {
-            check_input_constant_context(reader, first + (uint32_t)__builtin_ctzll(selected), &assertion_end);
+            check_input_constant_context(reader, first + (uint32_t)__builtin_ctzll(selected));
         }
         // A label, case or default at a compound statement's end before C23 (#4744), and a _Static_assert after one
         // (the walk's declaration step never sees the latter): the walk jumps over such a colon with its statement,
@@ -22049,9 +21992,56 @@ static void check_input_skip(CheckInputReader* reader, const uint64_t* skips, ui
     }
 }
 
+// Retain a read-only copy of the reader's binding event stream in `arena` for binding tests and benchmarks.
+static bool check_input_retain_bindings(const CBindings** retained, const Parser* parser, const CBindings* source, Arena* arena)
+{
+    *retained = NULL;
+    const uint64_t mark = arena->length;
+    const uint32_t count = source->count;
+    bool valid = source->valid && count <= source->capacity && count != UINT32_MAX && parser->errors == 0 && parser->fatal == PARSE_MESSAGE_NONE;
+    CBindings* bindings = valid ? BUSTER_ARENA_PUSH_ARRAY(arena, CBindings, 1) : NULL;
+    valid = valid && bindings != NULL;
+    if (valid)
+    {
+        *bindings = (CBindings){
+            .name_capacity = source->name_capacity,
+            .capacity = count,
+            .count = count,
+            .valid = true,
+        };
+    }
+#define BUSTER_CHECK_RETAIN_BINDING(field, type) \
+    if (valid && count != 0) \
+    { \
+        bindings->field = arena_push_array(arena, count, sizeof(type), 64); \
+        valid = bindings->field != NULL; \
+        if (valid) \
+        { \
+            memcpy(bindings->field, source->field, (uint64_t)count * sizeof(type)); \
+        } \
+    }
+    BUSTER_CHECK_RETAIN_BINDING(key, uint32_t);
+    BUSTER_CHECK_RETAIN_BINDING(declaration, uint32_t);
+    BUSTER_CHECK_RETAIN_BINDING(point, uint32_t);
+    BUSTER_CHECK_RETAIN_BINDING(end, uint32_t);
+    BUSTER_CHECK_RETAIN_BINDING(depth, uint32_t);
+    BUSTER_CHECK_RETAIN_BINDING(operation, uint8_t);
+    BUSTER_CHECK_RETAIN_BINDING(kind, uint8_t);
+#undef BUSTER_CHECK_RETAIN_BINDING
+    if (valid)
+    {
+        *retained = bindings;
+    }
+    else
+    {
+        arena_pop_to(arena, mark);
+    }
+    return valid;
+}
+
 static bool check_input_run(CheckInput* input, const Parser* parser, Preprocessor* pp, TypeTable* types, Arena* arena, Arena* scratch,
                             bool complete_translation_unit, uint32_t original_end, const uint8_t* deferred_tokens, CheckInputBindingMode binding_mode,
-                            CheckDeferred* deferred, bool environment, bool literal_tables, bool fresh_output, CheckAttested* attested)
+                            CheckDeferred* deferred, bool retain_bindings, bool literal_tables, bool fresh_output, CheckAttested* attested)
 {
     // The output columns whose empty value is zero need no clearing where `arena`'s bytes past its length are as the kernel
     // mapped them (arena_untouched), which a caller that knows no copy of the arena pushed past its length says with
@@ -22137,7 +22127,7 @@ static bool check_input_run(CheckInput* input, const Parser* parser, Preprocesso
         // A lazy mask's bodies are never read, so the packed prefixes of the declarations that are read stand under one.
         .plain_declarations = fresh_output && complete_translation_unit && deferred == NULL && attested == NULL && parser->errors == 0 &&
                               parser->recovered_types == NULL && !parser->options.scalar && pp->options.published_unused_only && !pp->options.predefines.debug &&
-                              !pp->options.predefines.debug_modules && !pp->options.node_window && !pp->options.node_window_constants,
+                              !pp->options.predefines.debug_modules,
         .output = input,
         .parser = parser,
         .pp = pp,
@@ -23019,9 +23009,9 @@ static bool check_input_run(CheckInput* input, const Parser* parser, Preprocesso
         {
             check_attested_events(attested, pp, &reader.bindings, reader.tag_completions, types, count);
         }
-        if (valid && environment)
+        if (valid && retain_bindings)
         {
-            valid = check_environment_publish(&input->environment, parser, &reader.bindings, input->declared_types, types, reader.tag_completions, arena, scratch);
+            valid = check_input_retain_bindings(&input->retained_bindings, parser, &reader.bindings, arena);
             input->resource |= !valid;
         }
         if (valid)

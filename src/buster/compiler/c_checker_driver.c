@@ -13193,18 +13193,7 @@ static bool check_units_keep_required(CheckUnitsKept* kept, const Link* link, Ar
 
 // Whether `link`'s symbol `s` is a local `.L` label defined in code, which -c's object leaves out as an assembler's
 // temporary (#1845). The helpers' own functions (`.Lbuster_asm_N`, `.Lbuster_builtin_*`), which clang's code has no
-// counterpart of, keep their symbols: the tools that read -c's objects find the helpers' calls by them. Whether link
-// symbol `s` is a placeholder of the provisional selection's (#2536's step 2.2b, check_driver_provisional_check): a
-// local without an atom named BUSTER_CHECK_PLACEHOLDER_NAME, for an object the exact selection leaves out, which no
-// code or data refers to.
-static bool check_driver_placeholder(const Link* link, uint32_t s)
-{
-    const NameId name = link->symbols.name[s];
-    const uint32_t length = (uint32_t)(sizeof(BUSTER_CHECK_PLACEHOLDER_NAME) - 1);
-    return (link->symbols.flags[s] & BUSTER_LINK_SYMBOL_BINDING) == BUSTER_LINK_SYMBOL_LOCAL && link->symbols.atom[s] == 0 && name != 0 &&
-           link->names.length[name] == length && memcmp(link->names.bytes[name], BUSTER_CHECK_PLACEHOLDER_NAME, length) == 0;
-}
-
+// counterpart of, keep their symbols: the tools that read -c's objects find the helpers' calls by them.
 static bool check_driver_code_temporary(const Link* link, uint32_t s)
 {
     const NameId name = link->symbols.name[s];
@@ -13230,7 +13219,7 @@ static bool check_driver_temporaries(const CheckProgramCode* code, Arena* scratc
     bool coded = false;
     for (uint32_t s = 1; !coded && s < link->symbols.count; s += 1)
     {
-        coded = check_driver_code_temporary(link, s) || check_driver_placeholder(link, s);
+        coded = check_driver_code_temporary(link, s);
     }
     const bool temporaries_kept = switch_symbols != 0 || code->unit_temporary_count != 0 || code->patchable_count != 0 || coded;
     uint8_t* temporary = temporaries_kept ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, link->symbols.count) : 0;
@@ -13245,7 +13234,7 @@ static bool check_driver_temporaries(const CheckProgramCode* code, Arena* scratc
         }
         for (uint32_t s = 1; coded && s < link->symbols.count; s += 1)
         {
-            temporary[s] |= check_driver_code_temporary(link, s) || check_driver_placeholder(link, s);
+            temporary[s] |= check_driver_code_temporary(link, s);
         }
     }
     *temporaries = temporary;
@@ -13358,684 +13347,6 @@ static bool check_driver_assembly_text(CheckProgramCode* code, ObjectAtomSection
         fprintf(errors, "error: could not write assembly file %s\n", output_path);
     }
     return valid;
-}
-
-// One census's verdict for --selection-census (check_driver_selection_census): "same-references" where every body's
-// candidates' references are its own, and otherwise the selection over them (`mode` and `keep_sectioned` as the exact
-// one's, `selected`) compared with the exact one: "same" bodies, symbols, data and objects, or "different", with how many
-// more bodies and objects it keeps in *bodies and *objects; "failed" where it fails. Nothing of it stays in `output` or
-// `scratch`.
-static const char* check_driver_census_verdict(const CheckProgram* program, const CheckProgramCensus* census, const CheckDataPrepared* data,
-                                               const CheckProgramSelection* selected, CLoweringMode mode, bool scalar, bool keep_sectioned, int64_t* bodies,
-                                               int64_t* objects, Arena* output, Arena* scratch)
-{
-    const uint64_t output_mark = output->length;
-    const uint64_t scratch_mark = scratch->length;
-    const char* verdict = "same-references";
-    *bodies = 0;
-    *objects = 0;
-    if (census->differing != 0)
-    {
-        CheckProgram candidates = *program;
-        CheckProgramBody* copies = program->body_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, CheckProgramBody, program->body_count) : NULL;
-        uint32_t total = 0;
-        for (uint32_t b = 0; copies != NULL && b < program->body_count; b += 1)
-        {
-            copies[b] = program->bodies[b];
-            copies[b].reference_first = census->first[b];
-            copies[b].reference_count = census->counts[b];
-            total += census->counts[b];
-        }
-        candidates.bodies = copies;
-        candidates.references = census->references;
-        candidates.reference_count = total;
-        CheckProgramSelection result;
-        const bool selection = copies != NULL && check_program_select_mode(&result, &candidates, data, mode, keep_sectioned, output, scratch);
-        bool same = selection && result.program.body_count == selected->program.body_count && result.program.symbol_count == selected->program.symbol_count &&
-                    result.data.count == selected->data.count && result.program.object_count == selected->program.object_count;
-        for (uint32_t b = 0; same && b < result.program.body_count; b += 1)
-        {
-            same = result.program.bodies[b].declaration == selected->program.bodies[b].declaration;
-        }
-        for (uint32_t o = 0; same && o < result.program.object_count; o += 1)
-        {
-            same = result.program.object_symbols[o] == selected->program.object_symbols[o];
-        }
-        verdict = !selection ? "failed" : same ? "same" : "different";
-        *bodies = selection ? (int64_t)result.program.body_count - (int64_t)selected->program.body_count : 0;
-        *objects = selection ? (int64_t)(result.program.symbol_count + result.data.count) - (int64_t)(selected->program.symbol_count + selected->data.count) : 0;
-    }
-    arena_pop_to(output, output_mark);
-    arena_pop_to(scratch, scratch_mark);
-    return verdict;
-}
-
-// Whether two helper plans (check_program_helpers) are the same helpers in the same order: what the lowering numbers them by
-// and calls them with, beside their code.
-static bool check_driver_same_helpers(const CheckProgramHelpers* a, const CheckProgramHelpers* b)
-{
-    bool same = a->status == b->status && a->count == b->count;
-    for (uint32_t i = 0; same && a->status == CHECK_PROGRAM_OK && i < a->count; i += 1)
-    {
-        const CheckProgramHelper* x = a->items + i;
-        const CheckProgramHelper* y = b->items + i;
-        same = x->id == y->id && x->bytes == y->bytes && x->parameter_count == y->parameter_count && x->result_type == y->result_type && x->rmw_format == y->rmw_format &&
-               x->rmw == y->rmw && x->math_kind == y->math_kind && x->floating_type == y->floating_type && x->terminates == y->terminates &&
-               x->compiler_barrier == y->compiler_barrier && x->reads_fp_environment == y->reads_fp_environment && x->may_raise_fp_exceptions == y->may_raise_fp_exceptions &&
-               x->may_raise_inexact == y->may_raise_inexact && x->requires_errno_address == y->requires_errno_address &&
-               x->required_alignment == y->required_alignment && x->x86 == y->x86 && x->x86_immediate == y->x86_immediate &&
-               memcmp(x->parameter_types, y->parameter_types, sizeof(x->parameter_types)) == 0;
-    }
-    return same;
-}
-
-// Whether the builtins' plans over `over`'s builtins are those over `exact`'s (#2536's step 2.2c.3, part 2): the helpers
-// (check_program_helpers, the same helpers in the same order) and the runtime functions' preparation
-// (check_lower_runtime_symbols: its queries' checks and the errno function); each plan's helpers in *exact_helpers and
-// *over_helpers. Nothing of them stays in `output` or `scratch`.
-static bool check_driver_same_builtin_plans(const CheckProgram* exact, const CheckProgram* over, uint32_t* exact_helpers, uint32_t* over_helpers, bool* same_runtime,
-                                            Arena* output, Arena* scratch)
-{
-    const uint64_t output_mark = output->length;
-    const uint64_t scratch_mark = scratch->length;
-    CheckProgramHelpers exact_plan;
-    CheckProgramHelpers over_plan;
-    const bool planned = check_program_helpers(&exact_plan, exact, output, scratch);
-    const bool over_planned = check_program_helpers(&over_plan, over, output, scratch);
-    CheckProgramLowered exact_runtime = { .token = BUSTER_CHECK_NONE };
-    CheckProgramLowered over_runtime = { .token = BUSTER_CHECK_NONE };
-    check_lower_runtime_symbols(&exact_runtime, exact);
-    check_lower_runtime_symbols(&over_runtime, over);
-    *same_runtime = exact_runtime.status == over_runtime.status && exact_runtime.errno_symbol == over_runtime.errno_symbol &&
-                    exact_runtime.errno_pointer_type == over_runtime.errno_pointer_type;
-    *exact_helpers = exact_plan.count;
-    *over_helpers = over_plan.count;
-    const bool same = planned == over_planned && check_driver_same_helpers(&exact_plan, &over_plan);
-    arena_pop_to(output, output_mark);
-    arena_pop_to(scratch, scratch_mark);
-    return same;
-}
-
-// The candidates' pass's statements as a provisional program takes them (#2536's step 2.2c.3, part 3), into `over`, as a
-// window's lowering will take them before the loop (#2536's step 2.2c.4, part 2): its plans but the compound literals'
-// (CheckProgram.initialize_list), the compound literals' as marks from `output` (compound_initializers) and its asm
-// statements (asm_list). The compound literals' count in *compound_count. False where there's no room.
-static bool check_driver_statement_assign(const CheckProgram* program, CheckProgram* over, uint32_t* compound_count, Arena* output)
-{
-    const CheckInput* input = program->input;
-    const uint32_t plans = program->initializers != NULL ? program->initializers->count : 0;
-    uint32_t* listed = program->census_pass_initializer_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(output, uint32_t, program->census_pass_initializer_count) : NULL;
-    uint8_t* compounds = plans != 0 ? BUSTER_ARENA_PUSH_ARRAY(output, uint8_t, plans) : NULL;
-    const bool valid = (program->census_pass_initializer_count == 0 || listed != NULL) && (plans == 0 || compounds != NULL);
-    uint32_t count = 0;
-    *compound_count = 0;
-    if (valid && plans != 0)
-    {
-        memset(compounds, 0, plans);
-        for (uint32_t i = 0; i < program->census_pass_initializer_count; i += 1)
-        {
-            const uint32_t plan = program->census_pass_initializers[i];
-            const uint32_t token = program->initializers->declaration_tokens[plan];
-            const bool compound = token < input->token_count && check_input_bit(input->declaration_bits, token, BUSTER_CHECK_BITS_COMPOUND);
-            compounds[plan] = compound ? 1 : 0;
-            listed[count] = plan;
-            count += compound ? 0 : 1;
-            *compound_count += compound ? 1 : 0;
-        }
-        over->compound_initializers = compounds;
-    }
-    if (valid)
-    {
-        over->initialize_list = listed;
-        over->initialize_list_count = count;
-    }
-    over->asm_list = program->census_pass_asms;
-    over->asm_list_count = program->census_pass_asm_count;
-    return valid;
-}
-
-// The candidates' pass's statements into `over` (check_driver_statement_assign), and whether its plans are the
-// INITIALIZE controls' targets over every control, as check_lower_init_pools reads them (*same_initializers), its compound
-// literals those the references reach (*same_compounds), and each of `selected`'s bodies' asm statements those its ASM
-// controls name in their order (check_program_asm_sequence, *same_asms), against `program`'s; and their counts, the
-// controls' and the lists', in `counts` (initializers, compound literals, asm statements, two each). False where there's
-// no room.
-static bool check_driver_statement_lists(const CheckProgram* program, const CheckProgram* selected, CheckProgram* over, bool* same_initializers, bool* same_compounds,
-                                         bool* same_asms, uint32_t* counts, Arena* output, Arena* scratch)
-{
-    const uint64_t mark = scratch->length;
-    const CheckInput* input = program->input;
-    const uint32_t plans = program->initializers != NULL ? program->initializers->count : 0;
-    memset(counts, 0, 6 * sizeof(uint32_t));
-    uint8_t* controlled = plans != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, plans) : NULL;
-    uint8_t* candidate = plans != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, plans) : NULL;
-    bool valid = check_driver_statement_assign(program, over, &counts[3], output) && (plans == 0 || (controlled != NULL && candidate != NULL));
-    *same_initializers = valid;
-    *same_compounds = valid;
-    if (valid && plans != 0)
-    {
-        memset(controlled, 0, plans);
-        memset(candidate, 0, plans);
-        for (uint32_t c = 0; c < program->control_count; c += 1)
-        {
-            const CheckControl* control = program->controls + c;
-            if (control->kind == CHECK_CONTROL_INITIALIZE && control->target < plans)
-            {
-                counts[0] += controlled[control->target] == 0;
-                controlled[control->target] = 1;
-            }
-        }
-        for (uint32_t i = 0; i < over->initialize_list_count; i += 1)
-        {
-            candidate[over->initialize_list[i]] = 1;
-        }
-        counts[1] = over->initialize_list_count;
-        for (uint32_t i = 0; i < plans; i += 1)
-        {
-            const bool reached = program->compound_initializers != NULL && program->compound_initializers[i] != 0;
-            counts[2] += reached ? 1 : 0;
-            *same_initializers &= controlled[i] == candidate[i];
-            *same_compounds &= reached == (over->compound_initializers[i] != 0);
-        }
-    }
-    // The asm statements: each selected body's, by its controls and by the list (check_program_asm_sequence).
-    *same_asms = valid;
-    if (valid && input->asm_count != 0)
-    {
-        CheckProgram listing = *selected;
-        listing.asm_list = over->asm_list;
-        listing.asm_list_count = over->asm_list_count;
-        uint32_t* exact_starts = NULL;
-        uint32_t* exact_statements = NULL;
-        uint32_t* exact_tokens = NULL;
-        uint32_t* list_starts = NULL;
-        uint32_t* list_statements = NULL;
-        uint32_t* list_tokens = NULL;
-        const uint32_t exact_count = check_program_asm_sequence(selected, &exact_starts, &exact_statements, &exact_tokens, scratch);
-        const uint32_t list_count = check_program_asm_sequence(&listing, &list_starts, &list_statements, &list_tokens, scratch);
-        valid = exact_count != UINT32_MAX && list_count != UINT32_MAX;
-        counts[4] = valid ? exact_count : 0;
-        counts[5] = valid ? list_count : 0;
-        *same_asms = valid && exact_count == list_count && memcmp(exact_starts, list_starts, ((uint64_t)selected->body_count + 1) * sizeof(uint32_t)) == 0 &&
-                     (exact_count == 0 || memcmp(exact_statements, list_statements, (uint64_t)exact_count * sizeof(uint32_t)) == 0);
-    }
-    arena_pop_to(scratch, mark);
-    return valid;
-}
-
-// The provisional selection (#2536's step 2.2b, --provisional-selection): the selection over the candidates' references
-// (CheckProgram.census_pass), which numbers the symbols that a window's lowering takes before every body's own
-// references are known. It is made before check_program's loop (#2536's step 2.2c.4, part 1), after its setup and the
-// tail's part over the candidates' marks (check_program_start), as a window's lowering will need it. Its builtins are
-// the candidates' pass's (CheckProgram.census_pass_builtins, #2536's step 2.2c.3, part 2). Where it reads what the loop
-// makes, it takes a bound: a block-scope static is emitted unless one of the pass's left-out ranges holds it
-// (CheckProgram.census_pass_ranges, among the writer's) and every statement expression's region counts as reached, so
-// that its statics are a superset of the exact selection's. Its lowering's locals take the pass's ranges too. Its
-// bodies' places in the loop's columns and its regions' bodies, which it copies before the loop writes them,
-// check_driver_provisional_refresh fills in after the loop, and check_driver_provisional_check decides whether it
-// serves. Whether it was made, in *provisional.
-static bool check_driver_provisional_select(CheckProgramSelection* provisional, const CheckProgram* program, const CheckDataPrepared* data, bool scalar,
-                                            CheckProgramSelectShared* shared, Arena* output, Arena* scratch)
-{
-    const CheckProgramCensus* census = &program->census_pass;
-    const uint64_t scratch_mark = scratch->length;
-    CheckProgram candidates = *program;
-    CheckProgramBody* copies = census->first != NULL && program->body_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, CheckProgramBody, program->body_count) : NULL;
-    uint32_t total = 0;
-    for (uint32_t b = 0; copies != NULL && b < program->body_count; b += 1)
-    {
-        copies[b] = program->bodies[b];
-        copies[b].reference_first = census->first[b];
-        copies[b].reference_count = census->counts[b];
-        total += census->counts[b];
-    }
-    candidates.bodies = copies;
-    candidates.references = census->references;
-    candidates.reference_count = total;
-    candidates.builtin_nodes = program->census_pass_builtins;
-    candidates.builtin_count = program->census_pass_builtin_count;
-    candidates.dropped_ranges = program->census_pass_ranges;
-    candidates.dropped_range_count = program->census_pass_arms;
-    candidates.region_reached = NULL;
-    const bool made = census->first != NULL && (copies != NULL || program->body_count == 0) &&
-                      check_program_select_shared(provisional, &candidates, data, C_LOWERING_REACHABLE, false, shared, output, scratch);
-    arena_pop_to(scratch, scratch_mark);
-    return made;
-}
-
-// A provisional selection's records after check_program's loop and tail (#2536's step 2.2c.4, part 1): each of `over`'s
-// bodies' places in the loop's columns, as check_program_select_mode copies them from `program`'s body (all of
-// CheckProgramBody but its references, which are the candidates'); the regions, each one's body renumbered as the
-// selection's; and the totals and columns of the loop and the tail that a body's lowering reads. Its left-out ranges
-// stay the pass's, which check_driver_provisional_check compares. Its bodies are `program`'s in order, a target_clones
-// copy after its body (check_program_select_mode), so one cursor finds each one's. Whether each was found.
-static bool check_driver_provisional_refresh(CheckProgram* over, const CheckProgram* program, Arena* scratch)
-{
-    const uint64_t mark = scratch->length;
-    uint32_t* map = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)program->body_count + 1);
-    bool valid = map != NULL;
-    if (valid)
-    {
-        memset(map, 0xff, ((uint64_t)program->body_count + 1) * sizeof(uint32_t));
-    }
-    uint32_t source = 0;
-    for (uint32_t b = 0; valid && b < over->body_count; b += 1)
-    {
-        const uint32_t opening = over->bodies[b].opening;
-        while (source < program->body_count && program->bodies[source].opening != opening)
-        {
-            source += 1;
-        }
-        valid = source < program->body_count;
-        if (valid)
-        {
-            CheckProgramBody body = program->bodies[source];
-            body.reference_first = over->bodies[b].reference_first;
-            body.reference_count = over->bodies[b].reference_count;
-            over->bodies[b] = body;
-            map[source] = map[source] == BUSTER_CHECK_NONE ? b : map[source];
-        }
-    }
-    for (uint32_t r = 0; valid && r < program->region_count; r += 1)
-    {
-        const uint32_t body = program->regions[r].body;
-        over->regions[r] = program->regions[r];
-        over->regions[r].body = body < program->body_count ? map[body] : BUSTER_CHECK_NONE;
-    }
-    if (valid)
-    {
-        over->controls = program->controls;
-        over->control_count = program->control_count;
-        over->label_positions = program->label_positions;
-        over->label_position_count = program->label_position_count;
-        over->exit_count = program->exit_count;
-        over->chain_stop_count = program->chain_stop_count;
-        over->switch_count = program->switch_count;
-        over->lifetime_event_count = program->lifetime_event_count;
-        over->region_reached = program->region_reached;
-        over->abi_emission_nodes = program->abi_emission_nodes;
-        over->abi_emission_objects = program->abi_emission_objects;
-        over->abi_emission_types = program->abi_emission_types;
-    }
-    arena_pop_to(scratch, mark);
-    return valid;
-}
-
-// --windowed-loop's run of check_program's loop as the emission lowers (#2536's step 2.2c.4, part 2, CheckEmitLoop): the
-// program's run, the provisional program the emission lowers, each of its bodies' body in the program (`sources`, the
-// order check_program_select_mode keeps, a target_clones copy's its body's), each of the program's bodies' first body in it
-// (`map`, none for a body it leaves out), and how many of its bodies are filled in.
-typedef struct CheckDriverLoop CheckDriverLoop;
-struct CheckDriverLoop
-{
-    CheckProgramRun* run;
-    CheckProgram* over;
-    uint32_t* sources;
-    uint32_t* map;
-    uint32_t filled;
-};
-
-// A CheckDriverLoop for `run` and `over`, its columns in `output`. Whether each of over's bodies is the program's.
-static bool check_driver_loop_prepare(CheckDriverLoop* loop, CheckProgramRun* run, CheckProgram* over, Arena* output)
-{
-    const CheckProgram* program = run->program;
-    *loop = (CheckDriverLoop){
-        .run = run,
-        .over = over,
-        .sources = BUSTER_ARENA_PUSH_ARRAY(output, uint32_t, (uint64_t)over->body_count + 1),
-        .map = BUSTER_ARENA_PUSH_ARRAY(output, uint32_t, (uint64_t)program->body_count + 1),
-    };
-    bool valid = loop->sources != NULL && loop->map != NULL;
-    if (valid)
-    {
-        memset(loop->map, 0xff, ((uint64_t)program->body_count + 1) * sizeof(uint32_t));
-    }
-    uint32_t source = 0;
-    for (uint32_t b = 0; valid && b < over->body_count; b += 1)
-    {
-        while (source < program->body_count && program->bodies[source].opening != over->bodies[b].opening)
-        {
-            source += 1;
-        }
-        valid = source < program->body_count;
-        if (valid)
-        {
-            loop->sources[b] = source;
-            loop->map[source] = loop->map[source] == BUSTER_CHECK_NONE ? b : loop->map[source];
-        }
-    }
-    return valid;
-}
-
-// The emission's loop (CheckEmitLoop.run, #2536's step 2.2c.4, part 2): check_program's loop up to the body that the
-// provisional program's body `end - 1` comes from (every body past its bodies), then that program's records of the bodies
-// run since, as check_driver_provisional_refresh fills them in after the tail: each body's (but its references, the
-// candidates'), every region's, and the loop's totals and columns as the loop leaves them, its controls the writer's
-// entries until the tail copies them. Whether the loop has run without a failure.
-static bool check_driver_loop_run(void* context, uint32_t end)
-{
-    CheckDriverLoop* loop = context;
-    CheckProgramRun* run = loop->run;
-    const CheckProgram* program = run->program;
-    CheckProgram* over = loop->over;
-    const uint32_t last = end != 0 && end <= over->body_count ? loop->sources[end - 1] + 1 : run->body_count;
-    check_program_bodies(run, last);
-    const bool valid = run->valid && program->status == CHECK_PROGRAM_OK;
-    while (valid && loop->filled < over->body_count && loop->sources[loop->filled] < run->next_body)
-    {
-        CheckProgramBody body = program->bodies[loop->sources[loop->filled]];
-        body.reference_first = over->bodies[loop->filled].reference_first;
-        body.reference_count = over->bodies[loop->filled].reference_count;
-        over->bodies[loop->filled] = body;
-        loop->filled += 1;
-    }
-    for (uint32_t r = 0; valid && r < program->region_count; r += 1)
-    {
-        const uint32_t body = program->regions[r].body;
-        over->regions[r] = program->regions[r];
-        over->regions[r].body = body < program->body_count ? loop->map[body] : BUSTER_CHECK_NONE;
-    }
-    if (valid)
-    {
-        over->controls = run->entries;
-        over->control_count = run->writer.count;
-        over->label_positions = run->writer.label_positions;
-        over->label_position_count = run->writer.label_position_count;
-        over->exit_count = program->exit_count;
-        over->chain_stop_count = program->chain_stop_count;
-        over->switch_count = run->writer.switch_count;
-        over->region_reached = program->region_reached;
-    }
-    return valid;
-}
-
-// Whether the lowering's locals over the pass's left-out ranges (CheckProgram.census_pass_ranges), which a provisional
-// selection takes (check_driver_provisional_select), are those over the writer's (CheckProgram.dropped_ranges): no
-// local's declaration (check_lower_local_declaration's) lies in a range of either that no range of the other holds.
-// Both are sorted and apart, so a cursor over the other finds whether it holds each range; only the tokens of a range
-// it doesn't are read, none where the two are the same.
-static bool check_driver_provisional_locals(const CheckProgram* program)
-{
-    const CheckInput* input = program->input;
-    CheckProgram undropped = *program;
-    undropped.dropped_range_count = 0;
-    const uint64_t* lists[2] = { program->census_pass_ranges, program->dropped_ranges };
-    const uint32_t counts[2] = { program->census_pass_arms, program->dropped_range_count };
-    bool same = true;
-    for (uint32_t side = 0; side < 2; side += 1)
-    {
-        const uint64_t* ranges = lists[side];
-        const uint64_t* other = lists[1 - side];
-        const uint32_t other_count = counts[1 - side];
-        uint32_t o = 0;
-        for (uint32_t i = 0; same && i < counts[side]; i += 1)
-        {
-            const uint32_t low = (uint32_t)(ranges[i] >> 32);
-            const uint32_t high = (uint32_t)ranges[i];
-            while (o < other_count && (uint32_t)other[o] < low)
-            {
-                o += 1;
-            }
-            const bool held = o < other_count && (uint32_t)(other[o] >> 32) <= low && high <= (uint32_t)other[o];
-            for (uint32_t token = low; same && !held && token <= high && token < input->token_count; token += 1)
-            {
-                same = !check_lower_local_declaration(&undropped, token);
-            }
-        }
-    }
-    return same;
-}
-
-// Whether each naked body of `program` holds asm statements alone (#2536's step 2.2c.4, part 2): its controls are ASM and
-// END ones, so that its plan over the program's asm list (check_program_asm_plan_naked), which a window's lowering takes
-// before the loop, is the one over its controls, whose other statements refuse it.
-static bool check_driver_naked_asm_only(const CheckProgram* program)
-{
-    bool only = true;
-    for (uint32_t b = 0; only && program->object_naked != NULL && b < program->body_count; b += 1)
-    {
-        const CheckProgramBody body = program->bodies[b];
-        for (uint32_t i = 0; only && check_program_asm_naked(program, b) && i < body.count; i += 1)
-        {
-            const CheckControlKind kind = program->controls[body.first + i].kind;
-            only = kind == CHECK_CONTROL_ASM || kind == CHECK_CONTROL_END;
-        }
-    }
-    return only;
-}
-
-// Whether the provisional selection made before the loop (check_driver_provisional_select), its records filled in after
-// it (check_driver_provisional_refresh), serves -c in place of the exact selection `selected` (#2536's steps 2.2b and
-// 2.2c.4, part 1): where both keep the same bodies in the same order and each symbol of the exact one is the
-// provisional one's of the same object, in the same order. Then each extra symbol (one whose object the exact selection
-// leaves out) takes object 0, which the emission makes a placeholder that the object leaves out (check_program_emit's
-// symbols, check_driver_object_build), and their count is in *extra. It serves only where the helpers and the runtime
-// functions' preparation over its builtins are the exact selection's (check_driver_same_builtin_plans), where no target
-// group's state over the candidates' references differs from its own (CheckProgram.target_states_differ), where its
-// pools and asm plan, over the pass's initializers' plans and asm statements, are the controls'
-// (check_driver_statement_lists, #2536's step 2.2c.3, part 3), and where its lowering's locals are the writer's
-// (check_driver_provisional_locals). False otherwise: -c takes the exact selection.
-static bool check_driver_provisional_check(CheckProgramSelection* provisional, const CheckProgram* program, const CheckProgramSelection* selected, uint32_t* extra,
-                                           Arena* output, Arena* scratch)
-{
-    bool usable = provisional->program.body_count == selected->program.body_count && provisional->program.object_count == selected->program.object_count &&
-                  provisional->program.symbol_count >= selected->program.symbol_count;
-    for (uint32_t b = 0; usable && b < provisional->program.body_count; b += 1)
-    {
-        usable = provisional->program.bodies[b].declaration == selected->program.bodies[b].declaration &&
-                 provisional->program.bodies[b].object == selected->program.bodies[b].object;
-    }
-    // The exact symbols in their order: each the provisional symbol of its object, those rising.
-    SymbolId last = 0;
-    for (uint32_t s = 0; usable && s < selected->program.symbol_count; s += 1)
-    {
-        const SymbolId symbol = provisional->program.object_symbols[selected->program.symbol_objects[s]];
-        usable = symbol > last;
-        last = symbol;
-    }
-    uint32_t exact_helpers = 0;
-    uint32_t provisional_helpers = 0;
-    bool same_runtime = false;
-    usable = usable && !program->target_states_differ &&
-             check_driver_same_builtin_plans(&selected->program, &provisional->program, &exact_helpers, &provisional_helpers, &same_runtime, output, scratch) &&
-             same_runtime;
-    // Its initializers' plans and asm statements are the candidates' pass's too (#2536's step 2.2c.3, part 3), where they
-    // are the controls'.
-    bool same_initializers = false;
-    bool same_compounds = false;
-    bool same_asms = false;
-    uint32_t statement_counts[6];
-    usable = usable &&
-             check_driver_statement_lists(program, &selected->program, &provisional->program, &same_initializers, &same_compounds, &same_asms, statement_counts, output,
-                                          scratch) &&
-             same_initializers && same_compounds && same_asms;
-    usable = usable && check_driver_provisional_locals(program) && check_driver_naked_asm_only(&selected->program);
-    uint32_t* objects = usable ? BUSTER_ARENA_PUSH_ARRAY(output, uint32_t, (uint64_t)provisional->program.symbol_count + 1) : NULL;
-    usable = usable && objects != NULL;
-    *extra = 0;
-    for (uint32_t s = 0; usable && s < provisional->program.symbol_count; s += 1)
-    {
-        const uint32_t object = provisional->program.symbol_objects[s];
-        const bool kept = object != 0 && object < selected->program.object_count && selected->program.object_symbols[object] != 0;
-        objects[s] = kept ? object : 0;
-        *extra += kept ? 0 : 1;
-    }
-    if (usable)
-    {
-        provisional->program.symbol_objects = objects;
-    }
-    return usable;
-}
-
-// --branch-truth-census (#1340), a test option: that the bit check_program_branch_truth asks before its fold
-// (check_cfg_decidable) is sound on this unit, with every node asked every way a condition is, not only the ones a walk
-// asks. Each node as a condition of its own (a statement's), each logical operator's and each conditional's first
-// operand as its operator's, and each node's tryEvaluateBool, as written and parenthesized, under an observer with no
-// cache, which hears every event: a node whose bit is clear must be undecided by all of them and fire no event. One line
-// on stderr: the nodes, those whose bit is set and those some form decides or fires an event at; the same of the
-// conditions (the CONDITION nodes and those first operands); and `unsound`, the nodes with a clear bit that a form
-// decided, which fails the compile where it isn't 0. Then `memo`, the questions a fold through one memo of the walks for
-// the whole unit (check_cfg_try_memo, #4414) answers otherwise than the fold without one, which fails it too, and
-// `steps`, the walks' steps those memo questions took (check_cfg_walk_steps): a left-associative chain's must grow with
-// its length, not 64 by 64 an operator.
-static bool check_driver_branch_truth_census(const CheckProgram* program, Arena* scratch)
-{
-    const CheckGraph* graph = &program->input->graph;
-    const uint32_t count = graph->count;
-    const uint64_t mark = scratch->length;
-    uint8_t* memo = count != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, count) : NULL;
-    if (memo != NULL)
-    {
-        memset(memo, 0, count);
-    }
-    uint32_t remembered = count != 0 && memo == NULL ? 1u : 0u;
-    uint64_t steps = 0;
-    uint32_t kept = 0;
-    uint32_t decided = 0;
-    uint32_t conditions = 0;
-    uint32_t condition_kept = 0;
-    uint32_t condition_decided = 0;
-    uint32_t events = 0;
-    uint32_t unsound = 0;
-    for (uint32_t node = 0; node < count; node += 1)
-    {
-        const CheckOp op = graph->ops[node];
-        const bool first = op == CHECK_OP_LOGICAL_AND || op == CHECK_OP_LOGICAL_OR || op == CHECK_OP_CONDITIONAL;
-        const uint32_t operand = first ? graph->operand0[node] : BUSTER_CHECK_NONE;
-        bool truth = false;
-        CheckCfgObserver observer = { 0 };
-        const bool own = check_program_branch_fold(program, node, node, &truth);
-        const bool own_truth = truth;
-        const bool bare = check_cfg_try(program, node, node, true, &observer) != BUSTER_CHECK_CFG_UNKNOWN;
-        const bool enclosed = check_cfg_try(program, node, node, false, &observer) != BUSTER_CHECK_CFG_UNKNOWN;
-        const bool found = own || bare || enclosed || observer.count != 0;
-        const bool bit = check_program_decidable(program, node);
-        const bool operand_found = operand < count && check_program_branch_fold(program, node, operand, &truth);
-        const bool operand_truth = truth;
-        const bool operand_bit = operand < count && check_program_decidable(program, operand);
-        const bool condition = op == CHECK_OP_CONDITION;
-        events += observer.count;
-        kept += bit ? 1 : 0;
-        decided += found ? 1 : 0;
-        conditions += (condition ? 1 : 0) + (operand < count ? 1 : 0);
-        condition_kept += (condition && bit ? 1 : 0) + (operand_bit ? 1 : 0);
-        condition_decided += (condition && own ? 1 : 0) + (operand_found ? 1 : 0);
-        unsound += (found && !bit ? 1 : 0) + (operand_found && !operand_bit ? 1 : 0);
-        // The same questions through the unit's memo, as the common warnings ask them, in node order.
-        if (memo != NULL)
-        {
-            bool memo_truth = false;
-            const uint64_t before = check_cfg_walk_steps;
-            const bool own_memo = check_program_branch_fold_memo(program, node, node, memo, &memo_truth);
-            remembered += own_memo != own || (own && memo_truth != own_truth) ? 1u : 0u;
-            if (operand < count)
-            {
-                const bool operand_memo = check_program_branch_fold_memo(program, node, operand, memo, &memo_truth);
-                remembered += operand_memo != operand_found || (operand_found && memo_truth != operand_truth) ? 1u : 0u;
-            }
-            steps += check_cfg_walk_steps - before;
-        }
-    }
-    arena_pop_to(scratch, mark);
-    fprintf(stderr,
-            "branch-truth-census\tnodes\t%u\tkept\t%u\tdecided\t%u\tevents\t%u\tconditions\t%u\tkept\t%u\tdecided\t%u\tbits\t%d\tunsound\t%u\tmemo\t%u\tsteps\t%llu\n",
-            count, kept, decided, events, conditions, condition_kept, condition_decided, program->decidable != NULL, unsound, remembered,
-            (unsigned long long)steps);
-    return unsound == 0 && remembered == 0;
-}
-
-// --selection-census's builtins (#2536's step 2.2c.3, part 2), a line of its own: the exact selection's builtins
-// (CheckProgram.builtin_nodes of its bodies) and those of the candidates' pass in the same bodies
-// (CheckProgram.census_pass_builtins), with the candidates' extra and missing ones, and whether the helpers
-// (check_program_helpers) and the runtime functions' preparation (check_lower_runtime_symbols: its queries' checks and the
-// errno function) over each are the same. Nothing of it stays in `output` or `scratch`.
-static void check_driver_selection_builtins(const CheckProgram* program, const CheckProgramSelection* selected, Arena* output, Arena* scratch)
-{
-    const uint64_t output_mark = output->length;
-    const uint64_t scratch_mark = scratch->length;
-    const CheckProgram* exact = &selected->program;
-    uint32_t* candidates = program->census_pass_builtin_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, program->census_pass_builtin_count) : NULL;
-    uint32_t count = 0;
-    for (uint32_t i = 0; candidates != NULL && i < program->census_pass_builtin_count; i += 1)
-    {
-        const uint32_t node = program->census_pass_builtins[i];
-        candidates[count] = node;
-        count += check_program_token_body(exact, program->input->graph.tokens[node]) != 0 ? 1 : 0;
-    }
-    uint32_t extra = 0;
-    uint32_t missing = 0;
-    uint32_t e = 0;
-    uint32_t c = 0;
-    while (e < exact->builtin_count || c < count)
-    {
-        const uint32_t x = e < exact->builtin_count ? exact->builtin_nodes[e] : UINT32_MAX;
-        const uint32_t y = c < count ? candidates[c] : UINT32_MAX;
-        missing += x < y ? 1 : 0;
-        extra += y < x ? 1 : 0;
-        e += x <= y ? 1 : 0;
-        c += y <= x ? 1 : 0;
-    }
-    CheckProgram over = *exact;
-    over.builtin_nodes = candidates;
-    over.builtin_count = count;
-    uint32_t exact_helpers = 0;
-    uint32_t candidate_helpers = 0;
-    bool same_runtime = false;
-    const bool same_helpers = check_driver_same_builtin_plans(exact, &over, &exact_helpers, &candidate_helpers, &same_runtime, output, scratch);
-    fprintf(stderr, "selection-census-builtins\texact\t%u\tcandidates\t%u\textra\t%u\tmissing\t%u\thelpers\t%u\tcandidate-helpers\t%u\thelpers-same\t%d\truntime-same\t%d\n",
-            exact->builtin_count, count, extra, missing, exact_helpers, candidate_helpers, (int)same_helpers, (int)same_runtime);
-    arena_pop_to(output, output_mark);
-    arena_pop_to(scratch, scratch_mark);
-}
-
-// --selection-census's report (#2536's step 2.1, check_program_census_walk and _scan), on stderr, in two lines. The
-// first: the bodies, those with a dropped arm, the exact selection's bodies and symbols (its data's too); for each census
-// (the scan's, where it has one), the bodies whose candidates' references aren't their own, those of them without a
-// dropped arm, those whose candidates miss one of their own, and its verdict (check_driver_census_verdict) with the extra
-// bodies and symbols. The second, selection-census-ticks: the references pass's TSC ticks and each census's, which differ
-// between any two runs, as --time-stages' report lines do.
-static void check_driver_selection_census(const CheckProgram* program, const CheckDataPrepared* data, const CheckProgramSelection* selected, CLoweringMode mode,
-                                          bool scalar, bool keep_sectioned, Arena* output, Arena* scratch)
-{
-    fprintf(stderr, "selection-census\tbodies\t%u\tdropped\t%u\tselected-bodies\t%u\tselected-symbols\t%u", program->body_count, program->census_dropped_bodies,
-            selected->program.body_count, selected->program.symbol_count + selected->data.count);
-    const CheckProgramCensus* censuses[] = { &program->census_walk, &program->census_scan, &program->census_arms, &program->census_pass };
-    const char* names[] = { "walk", "scan", "arms", "pass" };
-    for (uint32_t c = 0; c < BUSTER_ARRAY_LENGTH(censuses); c += 1)
-    {
-        const CheckProgramCensus* census = censuses[c];
-        int64_t bodies = 0;
-        int64_t objects = 0;
-        const char* verdict = census->first != NULL ? check_driver_census_verdict(program, census, data, selected, mode, scalar, keep_sectioned, &bodies, &objects,
-                                                                                  output, scratch) :
-                                                      "none";
-        fprintf(stderr, "\t%s\tdiffering\t%u\tunarmed\t%u\tmissing\t%u\tselection\t%s\textra-bodies\t%lld\textra-symbols\t%lld", names[c], census->differing,
-                census->unarmed, census->missing, verdict, (long long)bodies, (long long)objects);
-    }
-    fprintf(stderr, "\nselection-census-ticks\treferences\t%llu\twalk\t%llu\tscan\t%llu\tarms\t%llu\tpass\t%llu\n", (unsigned long long)program->census_references_ticks,
-            (unsigned long long)program->census_walk.ticks, (unsigned long long)program->census_scan.ticks, (unsigned long long)program->census_arms.ticks,
-            (unsigned long long)program->census_pass.ticks);
-    check_driver_selection_builtins(program, selected, output, scratch);
-    // The statements (#2536's step 2.2c.3, part 3), a line of its own: the controls' INITIALIZE targets, the compound literals
-    // the references reach and the selected bodies' asm statements, against the candidates' pass's (check_driver_statement_lists).
-    const uint64_t output_mark = output->length;
-    CheckProgram over = selected->program;
-    bool same_initializers = false;
-    bool same_compounds = false;
-    bool same_asms = false;
-    uint32_t counts[6];
-    const bool listed = check_driver_statement_lists(program, &selected->program, &over, &same_initializers, &same_compounds, &same_asms, counts, output, scratch);
-    fprintf(stderr, "selection-census-statements\tinitializers\t%u\tcandidates\t%u\tsame\t%d\tcompounds\t%u\tcandidates\t%u\tsame\t%d\tasms\t%u\tcandidates\t%u\tsame\t%d\n",
-            counts[0], counts[1], (int)(listed && same_initializers), counts[2], counts[3], (int)(listed && same_compounds), counts[4], counts[5],
-            (int)(listed && same_asms));
-    arena_pop_to(output, output_mark);
-    // The left-out ranges (#2536's step 2.2c.4, part 1), a line of its own: the writer's and the pass's, whether they are
-    // the same, and whether the lowering's locals over them are (check_driver_provisional_locals).
-    const bool same_ranges = program->dropped_range_count == program->census_pass_arms &&
-                             (program->dropped_range_count == 0 ||
-                              memcmp(program->dropped_ranges, program->census_pass_ranges, (uint64_t)program->dropped_range_count * sizeof(uint64_t)) == 0);
-    fprintf(stderr, "selection-census-ranges\twriter\t%u\tpass\t%u\tsame\t%d\tlocals-same\t%d\n", program->dropped_range_count, program->census_pass_arms,
-            (int)same_ranges, (int)check_driver_provisional_locals(program));
 }
 
 // The checked program's code and data, as -c writes them: its object at `output_path`, or with `kept` (one of several
@@ -15249,20 +14560,6 @@ struct CheckDriverCommand
     // predefines and the command line for their later units to start from (PPRoot); on unless the option says off, which
     // is how the tests and the measurements compare a command with it and without.
     bool root_image;
-    // --selection-census (#2536's step 2.1): the candidates' references beside the exact ones, and their selection where
-    // they differ, reported on stderr (check_driver_selection_census).
-    bool selection_census;
-    // --branch-truth-census (#1340): the bit before a branch condition's fold checked against the fold at every node
-    // (check_driver_branch_truth_census).
-    bool branch_truth_census;
-    // --provisional-selection (#2536's step 2.2b): -c's code numbered by the candidates' selection, its extra symbols
-    // left out of the object (check_driver_provisional_check).
-    bool provisional_selection;
-    // --windowed-loop (#2536's step 2.2c.4, part 2): -c's provisional selection lowered as check_program's loop runs, the
-    // loop's bodies before each window's lowering (check_driver_loop_run), and the object after the program's tail, its
-    // diagnostics and the exact selection, where the provisional selection serves; implies --provisional-selection and
-    // --deferred-lowering.
-    bool windowed_loop;
     // --shared-parts, #777's test option: a unit's emission that shares its functions' parts on the units' board pauses
     // after each part it takes itself, so that the lanes without units take some, and the command reports how many
     // they took and how many lanes left their memory to the exit, after the units' diagnostics (c_checker_units.c).
@@ -15328,8 +14625,6 @@ struct CheckDriverCommand
     // (CheckProgramOptions.helper_forms).
     CheckHelperReport* helper_report;
     uint32_t helper_forms;
-    // --deferred-lowering: a lowering that reads none of the controls' totals (#2536, CheckProgramLanes.deferred_lowering).
-    bool deferred_lowering;
     // The tape path for the units of a command of several inputs or of a link (#3817): each C unit goes to it first, on
     // its lane, and to the full pipeline where the path leaves it (check_units_tape); with tape_debug, the path with
     // its debug information (-g's, c_tape_g.c); with tape_wall, the path's -Wall variant (#4250).
@@ -16516,14 +15811,6 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
     Arena index_arena = { 0 };
     Arena* type_workspace = lanes != NULL && lanes->units_lane != NULL && arena_pool != NULL && arena_pool->keeps_commits &&
                             arena_reservation_limit() == BUSTER_ARENA_MAX_CAPACITY ? arena : NULL;
-#if BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER)
-    // #2850's producer against the unit's diagnostics, where a test asks for it (BUSTER_TEST_NODE_BODIES_LOG, which the
-    // command read: its options then have the producer's switch).
-    if (__builtin_expect((command->options.node_reader & BUSTER_NODE_READER_PRODUCE_LEAN) != 0, 0))
-    {
-        (void)node_bodies_check_begin(path);
-    }
-#endif
     // The thread's last arena failure as the unit starts, against which its end tells a commit the unit was refused.
     const ArenaFailure failure_before = arena_failure;
     // #2531's attested declarations: the lane's state where the unit is one of a command's several (none for the census's).
@@ -16805,22 +16092,9 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
             }
             else
             {
-#if BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER)
-                if (__builtin_expect((checking_pp->options.node_reader & BUSTER_NODE_READER_PRODUCE_LEAN) != 0, 0) &&
-                    (repairing || prefix_only || checking != parser || selected != NULL))
-                {
-                    // #2850's producer runs in a unit's ordinary read of its whole parse alone: not in a repaired parse's,
-                    // a prefix's or a view's, which are read where the unit has failed already.
-                    checking_pp->options.node_front = 0;
-                    checking_pp->options.node_reader = 0;
-                }
-#endif
                 input_valid = check_input_compile(&input, checking, checking_pp, &types, arena, scratch, !prefix_only,
                                                   repairing ? repair.original_end : checking->tokens.count, selected);
             }
-#if BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER)
-            node_bodies_check_read(&input, checking);
-#endif
             // A statement start's typo correction that clang's parser reads the statement again with (#1447,
             // check_driver_typo_edits): the original's tokens with the corrections, recovered and read again.
             // (Not for a unit's view, whose token indices aren't its parse's: an error makes it read again whole,
@@ -16904,14 +16178,6 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
                     {
                         checking->typo_sources = typo_edits.sources;
                         checking->typo_count = typo_edits.source_count;
-#if BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER)
-                        if (__builtin_expect((checking_pp->options.node_reader & BUSTER_NODE_READER_PRODUCE_LEAN) != 0, 0))
-                        {
-                            // (Nor in a read made again for a typo's correction: what the first read decided stands.)
-                            checking_pp->options.node_front = 0;
-                            checking_pp->options.node_reader = 0;
-                        }
-#endif
                         input_valid = check_input_compile(&input, checking, checking_pp, &types, arena, scratch, false,
                                                           repairing ? repair.original_end : checking->tokens.count, NULL);
                     }
@@ -16957,39 +16223,6 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
             {
                 _Static_assert(BUSTER_CHECK_CLOCK_WALK_PARTS == BUSTER_CHECK_EXPRESSION_PARTS, "the clock reports each of the walk's parts");
                 stage_clock->expression_ticks += input.expression_ticks;
-                if (pp->options.node_window_constants)
-                {
-                    fprintf(errors, "constant-window: roots=%u removed=%u graph-nodes=%u\n",
-                            input.integer_window_count, input.integer_window_removed, input.graph.count);
-                }
-                if (pp->options.node_window)
-                {
-                    fprintf(errors, "node-window: taken=%u ordinary-nodes-replaced=%u summary-nodes=%u graph-nodes=%u\n", input.window_count, input.window_nodes,
-                            input.window_count, input.graph.count);
-                }
-#if BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER)
-                if ((pp->options.node_reader & BUSTER_NODE_READER_BODIES) != 0)
-                {
-                    // --node-bodies: the bodies the producer decided, those the compile takes and their tokens; and the
-                    // positions of the bodies it read or began to, with the nodes its machine's columns were made for and the
-                    // bytes all the machine's state took of the reader's arenas.
-                    uint32_t decided = 0;
-                    uint32_t taken = 0;
-                    uint64_t taken_tokens = 0;
-                    const NodeFrontShadow* supply = input.node_front;
-                    for (uint32_t b = 0; supply != NULL && supply->produced_reasons != NULL && b < supply->alone_body_count; b += 1)
-                    {
-                        const uint32_t opening = supply->alone_body_openings[b];
-                        const bool masked = input.node_bodies && opening < checking->tokens.count && input.deferred_tokens[opening] != 0;
-                        decided += 1;
-                        taken += masked;
-                        taken_tokens += masked ? (uint64_t)checking->tree.parents[opening] - opening + 1 : 0;
-                    }
-                    fprintf(errors, "node-bodies: bodies=%u taken=%u tokens=%" PRIu64 " graph-nodes=%u swept=%" PRIu64 " room=%u made=%" PRIu64 "\n", decided, taken,
-                            taken_tokens, input.graph.count, supply != NULL ? supply->alone_swept : 0, supply != NULL ? supply->alone_room : 0,
-                            supply != NULL ? supply->alone_made : 0);
-                }
-#endif
                 for (uint32_t p = 0; p < BUSTER_CHECK_CLOCK_WALK_PARTS; p += 1)
                 {
                     stage_clock->expression_part_ticks[p] += input.expression_part_ticks[p];
@@ -17523,15 +16756,12 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
                         .initializer_reference_count = data.reference_count,
                         .return_warnings = !quiet && return_warning,
                         .noreturn_warnings = !quiet,
-                        .branch_truths = command->branch_truth_census,
                         // Tier 1's frame shares its objects' slots by their blocks' lifetimes (#177).
                         .lifetimes = lanes != NULL && lanes->tier1 && !lanes->tier1_no_lifetimes,
                         // Tier 1's IR takes asm bodies (#1839), not a statement's row.
                         .asm_bodies = lanes != NULL && lanes->tier1,
                         .assembly_text = lanes != NULL && lanes->assembly,
                         .helper_forms = lanes != NULL ? lanes->helper_forms : 0,
-                        .selection_census = command->selection_census,
-                        .candidates = command->provisional_selection,
                         // -fPIC's code where it may go into a shared library (#2101): -c's and -S's objects, and a
                         // -shared link's; a link's executable takes -fPIE's.
                         .pic = emit_object || (link && command->runtime_kind == RUNTIME_KIND_SHARED),
@@ -17565,45 +16795,8 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
                         diagnostic_input.visibility_error = false;
                         program_input = &diagnostic_input;
                     }
-                    // --provisional-selection's selection, made before the program's loop (#2536's step 2.2c.4, part 1,
-                    // check_driver_provisional_select) where -c's object may take it, and its records filled in after
-                    // the loop and the tail.
-                    CheckProgramSelection provisional;
-                    // What the provisional selection and the exact one share (#2536's step 2.2c.4, part 3).
-                    CheckProgramSelectShared select_shared = { 0 };
-                    bool provisional_made = false;
-                    bool program_checked = false;
-                    // --windowed-loop's code (#2536's step 2.2c.4, part 2): the provisional selection's, lowered as the loop
-                    // runs (check_driver_loop_run), whose object waits for the tail, the diagnostics and the exact selection.
-                    CheckDriverCode windowed_code;
-                    bool windowed = false;
-                    if (program_diagnostics)
-                    {
-                        const bool early = command->provisional_selection && result == 0 && emit_object && kept == NULL && !prefix_only && !lower_all &&
-                                           !dump_static && program_options.prepared_data != NULL;
-                        CheckProgramRun run;
-                        check_program_start(&run, &program, checking, program_input, &stream, &types, program_options, output_arena, scratch);
-                        provisional_made = early && run.symbols && run.symbols_valid && program.status == CHECK_PROGRAM_OK &&
-                                           check_program_select_shared_make(&select_shared, &data, program.body_count, output_arena) &&
-                                           check_driver_provisional_select(&provisional, &program, &data, scalar, &select_shared, output_arena, scratch);
-                        CheckDriverLoop loop;
-                        uint32_t compound_count = 0;
-                        // A late transparent union's signature cache needs the complete eager-emission walk (#1844).
-                        windowed = provisional_made && command->windowed_loop && lanes != NULL && !check_program_abi_late(&program, &data) &&
-                                   check_driver_statement_assign(&program, &provisional.program, &compound_count, output_arena) &&
-                                   check_driver_loop_prepare(&loop, &run, &provisional.program, output_arena);
-                        if (windowed)
-                        {
-                            run.keep_scratch = true;
-                            lanes->loop = (CheckEmitLoop){ .run = check_driver_loop_run, .context = &loop };
-                            check_driver_object_code(&windowed_code, &provisional.program, provisional.data.capacity, checking, pp, scalar, verify, source_rows,
-                                                     unwind_tables, lanes, scratch, stage_clock, NULL, command->mixed_inputs);
-                            lanes->loop = (CheckEmitLoop){ 0 };
-                        }
-                        check_program_loop(&run);
-                        program_checked = check_program_finish(&run);
-                        provisional_made = provisional_made && program_checked && check_driver_provisional_refresh(&provisional.program, &program, scratch);
-                    }
+                    const bool program_checked = program_diagnostics &&
+                                                 check_program(&program, checking, program_input, &stream, &types, program_options, output_arena, scratch);
                     // A control error's constraints, where check_program finds one: every one, as the diagnosis of a rejected unit
                     // gives them (#1447), among the unit's errors, which the reports below publish, so that the unit's warnings
                     // leave out what clang's do after them (check_driver_rejected_warnings).
@@ -17708,10 +16901,6 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
                     check_driver_x86_reports(checking, recovered, pp, &input, reported, &types, quiet);
                     if (program_checked)
                     {
-                        if (command->branch_truth_census && program.status == CHECK_PROGRAM_OK)
-                        {
-                            result = check_driver_branch_truth_census(&program, scratch) ? result : 1;
-                        }
                         // A repaired view keeps complete original statements alone; a prefix keeps its original
                         // lookahead for warnings deferred to its final body's end (CheckCommonView, #2406).
                         check_common_view = repairing ? check_driver_common_view(&repair, recovered) :
@@ -17883,7 +17072,7 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
                         pp_release_output(pp, command->poison_arenas);
                         // The program walk has popped its token columns. When its reuse allowance was at least
                         // twice the backend's, release the tail before emission starts allocating per function.
-                        if (!windowed && reuse >= 2 * BUSTER_CHECK_DRIVER_EMIT_SCRATCH_KEEP)
+                        if (reuse >= 2 * BUSTER_CHECK_DRIVER_EMIT_SCRATCH_KEEP)
                         {
                             check_driver_discard_scratch(scratch, lanes, scratch->length + BUSTER_CHECK_DRIVER_EMIT_SCRATCH_KEEP);
                         }
@@ -17893,62 +17082,20 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
                     if (result == 0 && (emit_object || kept != NULL) && !prefix_only)
                     {
                         CheckProgramSelection selected;
-                        const bool selection = check_program_select_shared(&selected, &program, &data, lower_all ? C_LOWERING_ALL : C_LOWERING_REACHABLE,
-                                                                           kept != NULL, provisional_made ? &select_shared : NULL, output_arena, scratch);
+                        const bool selection = check_program_select_mode(&selected, &program, &data, lower_all ? C_LOWERING_ALL : C_LOWERING_REACHABLE,
+                                                                         kept != NULL, output_arena, scratch);
                         check_clock_mark(stage_clock, CHECK_STAGE_SELECT);
-                        if (selection && program.census_walk.first != NULL)
-                        {
-                            check_driver_selection_census(&program, &data, &selected, lower_all ? C_LOWERING_ALL : C_LOWERING_REACHABLE, scalar, kept != NULL,
-                                                          output_arena, scratch);
-                        }
                         if (selection)
                         {
                             result = check_driver_target_features(&selected.program, checking, recovered, pp, &options->predefines, output_arena, scratch) ? result : 1;
                             result = check_driver_aliases(&selected.program, checking, pp, scratch) ? result : 1;
                         }
-                        // --provisional-selection (#2536's step 2.2b): the code numbered by the candidates' selection,
-                        // made before the loop, where it serves (check_driver_provisional_check), without --lower-all,
-                        // a dump or another unit to link with; the exact selection's data either way. Its use and its
-                        // extra symbols are reported on stderr.
-                        uint32_t extra = 0;
-                        const bool provisional_used = selection && result == 0 && provisional_made &&
-                                                      check_driver_provisional_check(&provisional, &program, &selected, &extra, output_arena, scratch);
-                        if (selection && result == 0 && command->provisional_selection)
-                        {
-                            fprintf(stderr, "provisional-selection\tused\t%d\textra-symbols\t%u\n", (int)provisional_used, extra);
-                        }
-                        // --windowed-loop's code serves where the provisional selection does and its emission went; any other
-                        // unit's object is the exact selection's, from its own emission after the loop (W = ∞'s order).
-                        const bool served = windowed && provisional_used && windowed_code.valid;
-                        const bool windowed_tried = windowed;
-                        if (selection && result == 0 && command->windowed_loop)
-                        {
-                            fprintf(stderr, "windowed-loop\tserved\t%d\n", (int)served);
-                        }
-                        if (windowed && !served)
-                        {
-                            check_driver_object_release(&windowed_code, lanes, scratch);
-                            windowed = false;
-                        }
                         if (selection && result == 0)
                         {
                             const char* object_path = output != 0 ? output : check_driver_object_name(arena, path, command->assembly ? ".s" : ".o");
-                            if (served)
-                            {
-                                windowed = object_path == 0;
-                                result = object_path != 0 && check_driver_object_finish(&windowed_code, &provisional.program, &selected.data, checking, pp, &types, path,
-                                                                                         object_path, dump_static, source_rows, lanes, scratch, stage_clock,
-                                                                                         errors, kept, command->mixed_inputs, &driver_fatal) ? 0 : 1;
-                            }
-                            else
-                            {
-                                // (The provisional selection's object where it serves; after --windowed-loop's code didn't, the
-                                // exact selection's, whose refusals are today's.)
-                                const CheckProgram* coded = provisional_used && !windowed_tried ? &provisional.program : &selected.program;
-                                result = object_path != 0 && check_driver_object(coded, &selected.data, checking, pp, &types, path, object_path, scalar, verify,
-                                                                               dump_static, source_rows, unwind_tables, lanes, scratch, stage_clock, errors, kept,
-                                                                               command->mixed_inputs, &driver_fatal) ? 0 : 1;
-                            }
+                            result = object_path != 0 && check_driver_object(&selected.program, &selected.data, checking, pp, &types, path, object_path, scalar, verify,
+                                                                             dump_static, source_rows, unwind_tables, lanes, scratch, stage_clock, errors, kept,
+                                                                             command->mixed_inputs, &driver_fatal) ? 0 : 1;
                         }
                         else if (!selection)
                         {
@@ -17956,22 +17103,12 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
                             result = 1;
                         }
                     }
-                    // --windowed-loop's code that no object took: a unit the diagnostics, the exact selection or its checks stopped.
-                    if (windowed)
-                    {
-                        check_driver_object_release(&windowed_code, lanes, scratch);
-                    }
                     if (result == 0 && link && kept == NULL && !prefix_only)
                     {
                         CheckProgramSelection selected;
                         const bool selection = check_program_select_mode(&selected, &program, &data, lower_all ? C_LOWERING_ALL : C_LOWERING_REACHABLE,
                                                                          false, output_arena, scratch);
                         check_clock_mark(stage_clock, CHECK_STAGE_SELECT);
-                        if (selection && program.census_walk.first != NULL)
-                        {
-                            check_driver_selection_census(&program, &data, &selected, lower_all ? C_LOWERING_ALL : C_LOWERING_REACHABLE, scalar, false,
-                                                          output_arena, scratch);
-                        }
                         if (selection)
                         {
                             result = check_driver_target_features(&selected.program, checking, recovered, pp, &options->predefines, output_arena, scratch) ? result : 1;
@@ -18103,9 +17240,6 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
     }
     // What follows the last stage (a dump, diagnostics after a failed parse) is charged to the release.
     check_clock_mark(stage_clock, CHECK_STAGE_RELEASE);
-#if BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER)
-    node_bodies_check_end(pp);
-#endif
     pp_diagnostic_publish(pp);
     pp_diagnostic_summary(pp);
     // Whether anything asked for the unit's expansion history, which preprocesses the unit again (pp_history_ensure).
@@ -20194,12 +19328,6 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     bool verify = false;
     // --check-transitions checks the expressions by their memoized transitions (#1050), which --verify verifies.
     bool check_transitions = false;
-    bool node_window = false;
-    bool node_window_assignments = false;
-    bool node_window_constants = false;
-    // --node-bodies (#2850): the function bodies the node machine's producer takes before the reader's walk are written
-    // from its tapes, where the unit is compiled to an object on one lane without -g.
-    bool node_bodies = false;
     // A plain -c goes to the tape path first (#3820), with -g too (#4262): --no-tape (or BUSTER_NO_TAPE) sends it to the
     // full pipeline alone, the control. --tape, which once sent a -g compile there, is the default and asks nothing.
     bool no_tape = false;
@@ -20242,10 +19370,6 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     bool poison_arenas = false;
     bool root_image = true;
     bool invalid_root_image = false;
-    bool selection_census = false;
-    bool branch_truth_census = false;
-    bool provisional_selection = false;
-    bool windowed_loop = false;
     uint32_t parse_tile_tokens = BUSTER_PARSE_TILE_TOKENS;
     bool shared_parts = false;
     uint64_t units_memory = 0;
@@ -20510,27 +19634,6 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         {
             verify = true;
         }
-        else if (match.exact == C_OPTION_NODE_WINDOW_CONSTANTS)
-        {
-            node_window_constants = true;
-            node_window = false;
-            node_window_assignments = false;
-        }
-        else if (match.exact == C_OPTION_NODE_WINDOW_ASSIGNMENTS)
-        {
-            node_window_constants = false;
-            node_window = true;
-            node_window_assignments = true;
-        }
-        else if (match.exact == C_OPTION_NODE_WINDOW)
-        {
-            node_window_constants = false;
-            node_window = true;
-        }
-        else if (match.exact == C_OPTION_NODE_BODIES)
-        {
-            node_bodies = true;
-        }
         else if (c_option_is(arguments[i], "--no-tape"))
         {
             no_tape = true;
@@ -20745,28 +19848,6 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         else if (match.exact == C_OPTION_LOWER_ALL)
         {
             lower_all = true;
-        }
-        else if (match.exact == C_OPTION_SELECTION_CENSUS)
-        {
-            selection_census = true;
-        }
-        else if (match.exact == C_OPTION_BRANCH_TRUTH_CENSUS)
-        {
-            branch_truth_census = true;
-        }
-        else if (match.exact == C_OPTION_PROVISIONAL_SELECTION)
-        {
-            provisional_selection = true;
-        }
-        else if (match.exact == C_OPTION_WINDOWED_LOOP)
-        {
-            provisional_selection = true;
-            windowed_loop = true;
-            lanes->deferred_lowering = true;
-        }
-        else if (match.exact == C_OPTION_DEFERRED_LOWERING)
-        {
-            lanes->deferred_lowering = true;
         }
         else if (match.exact == C_OPTION_POISON_ARENAS)
         {
@@ -21110,12 +20191,9 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     {
         parsed = driver_cache_streams(read_arena, inputs, input_kinds, input_count, &options);
     }
-    options.node_window_constants = node_window_constants;
     options.skip_expression_profile = !time_stages;
     options.semantic_pragmas = true;
     options.timing = time_stages;
-    options.node_window_assignments = node_window_assignments && !options.predefines.debug && !options.predefines.debug_modules;
-    options.node_window = node_window;
     CheckClock* stage_clock = time_stages ? &clock_storage : NULL;
     // The preprocessor's phases' ticks in pp_run, for the report.
     uint64_t pp_ticks[PP_PHASE_COUNT] = { 0 };
@@ -21142,52 +20220,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     options.diagnose_error_attributes = emit_object || link;
     options.recover_identifier_ucns = !options.assembly;
     options.published_unused_only = (emit_object || link) && !dump && !dump_static && attested_memo == NULL && attested != CHECK_ATTESTED_MODE_VERIFY;
-    options.statement_controls = (emit_object || link) && !scalar && !dump && !dump_static &&
-                                 !node_window && !node_window_constants && !source_rows;
-#if BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER)
-    // A test's switch (BUSTER_TEST_NODE_BODIES): --node-bodies for every command that can have it, on any number of lanes,
-    // a link's and a check's without an object among them; "N:K" takes the bodies whose place among the producer's is K
-    // modulo N, anything else every one.
-    const char* forced_bodies = getenv("BUSTER_TEST_NODE_BODIES");
-    const bool forced = forced_bodies != NULL && forced_bodies[0] != 0;
-    // (The switch reaches a link's units and a check without an object too, where the option is a compile's to an object:
-    // the programs the tests run then have taken bodies' code, and a fixture's diagnostics are read with the mask on.)
-    if ((node_bodies || forced) && parsed && ((emit_object && !link) || forced) && !scalar && !dump && !dump_static && !source_rows && !lazy_system_headers &&
-        !deferred_bodies && (lanes->lanes == 1 || forced) && !lanes->tier1 && !node_window && !node_window_constants)
-    {
-        unsigned modulus = 0;
-        unsigned residue = 0;
-        if (forced && sscanf(forced_bodies, "%u:%u", &modulus, &residue) == 2 && modulus != 0)
-        {
-            options.node_bodies_modulus = modulus;
-            options.node_bodies_residue = residue % modulus;
-        }
-        // (And a test's journal of the commands the switch forces it on, for a replay that compares their objects.)
-        const char* kept_commands = getenv("BUSTER_TEST_NODE_BODIES_KEEP");
-        if (forced && kept_commands != NULL && kept_commands[0] != 0)
-        {
-            node_bodies_keep(kept_commands, count, arguments, inputs, input_count);
-        }
-        // The producer as a compile runs it, and the compile takes what it takes (BUSTER_NODE_READER_BODIES). Off with
-        // more than one lane, with -g's rows, with Tier 1 (whose locals' lifetimes are the program's controls) and with
-        // lazily deferred or #113's deferred bodies; a unit's read of a view, a prefix or a repaired parse runs no producer
-        // (check_driver_unit).
-        options.node_front = BUSTER_NODE_FRONT_TYPES | BUSTER_NODE_FRONT_SWEEPS | BUSTER_NODE_FRONT_AFTER;
-        options.node_reader = BUSTER_NODE_READER_TESTS | BUSTER_NODE_READER_ALONE | BUSTER_NODE_READER_ALONE_FIRST | BUSTER_NODE_READER_PRODUCE | BUSTER_NODE_READER_PRODUCE_LEAN |
-                              BUSTER_NODE_READER_BODIES;
-    }
-    else if (getenv("BUSTER_TEST_NODE_BODIES_LOG") != NULL)
-    {
-        // #2850's producer of the bodies' functions, run beside each unit's ordinary read as a compile would run it and
-        // nothing masked: a test's switch (c_check_node_bodies.c's node_bodies_check_end reads what it decided against
-        // the unit's diagnostics).
-        options.node_front = BUSTER_NODE_FRONT_TYPES | BUSTER_NODE_FRONT_SWEEPS | BUSTER_NODE_FRONT_AFTER;
-        options.node_reader = BUSTER_NODE_READER_TESTS | BUSTER_NODE_READER_ALONE | BUSTER_NODE_READER_ALONE_FIRST | BUSTER_NODE_READER_PRODUCE | BUSTER_NODE_READER_PRODUCE_LEAN;
-    }
-#else
-    // (The option is the checker's unit's: elsewhere it is read and does nothing.)
-    (void)node_bodies;
-#endif
+    options.statement_controls = (emit_object || link) && !scalar && !dump && !dump_static && !source_rows;
     // #2850's default path's rule against what it replaces, where a test asks: the command's counts, and a line of them
     // in the test's file at the command's end (CheckDefaultPathCount's names say what each is).
     uint64_t default_path_counts[CHECK_DEFAULT_PATH_COUNTS] = { 0 };
@@ -21217,10 +20250,6 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         .id_order = id_order,
         .poison_arenas = poison_arenas,
         .root_image = root_image,
-        .selection_census = selection_census,
-        .branch_truth_census = branch_truth_census,
-        .provisional_selection = provisional_selection,
-        .windowed_loop = windowed_loop,
         .shared_parts = shared_parts,
         .units_memory = units_memory,
         .emit_object = emit_object,
@@ -21259,7 +20288,6 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         .tier1_function_work = lanes->tier1_function_work,
         .helper_report = helper_report ? &lanes->helper_report : NULL,
         .helper_forms = lanes->helper_forms,
-        .deferred_lowering = lanes->deferred_lowering,
     };
     if (worker_budget.dry_run)
     {
@@ -21295,7 +20323,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     }
     else if (!parsed)
     {
-        fprintf(stderr, "usage: compiler [check] [--scalar] [--verify] [--check-transitions] [--node-window | --node-window-assignments | --node-window-constants] [--node-bodies] [--dump-typed] [--dump-static] [-flazy-system-headers] [--deferred-bodies | --no-deferred-bodies] [--attested=on|verify|off] [--attested-memo=DIRECTORY] [--root-image=on|off] [--lower-all] [--poison-arenas] [--shared-parts] [--units-memory=BYTES] [--lanes N] [--lane-cpus LIST] "
+        fprintf(stderr, "usage: compiler [check] [--scalar] [--verify] [--check-transitions] [--dump-typed] [--dump-static] [-flazy-system-headers] [--deferred-bodies | --no-deferred-bodies] [--attested=on|verify|off] [--attested-memo=DIRECTORY] [--root-image=on|off] [--lower-all] [--poison-arenas] [--shared-parts] [--units-memory=BYTES] [--lanes N] [--lane-cpus LIST] "
                         "[--worker-budget N] [--time-stages] [--id-order N] [--tier1 [--tier1-strict] [--tier1-report] [--tier1-refusals] [--tier1-function-sizes] [--tier1-work] [--tier1-function-work] [--tier1-no-rematerialize] [--tier1-gvn] [--tier1-no-lifetimes] [--tier1-schedule=none|post|pre] [--tier1-sweeps=none|back] [--tier1-passes=LIST]] [--helper-report] [--helper-forms=LIST] [-fsyntax-only | -c | -S] [-o file] [-lNAME] [-LDIR] [preprocessor options] file.c...\n");
         fprintf(stderr, "note: -O flags set preprocessor optimization macros but do not select Tier 1; Tier 0 is the default, and --tier1 opts into Tier 1 (with per-function Tier 0 fallback)\n");
     }
@@ -21362,8 +20390,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
             getenv("BUSTER_NO_TAPE") == NULL && check_driver_tape_epoch(&tape_epoch) >= 0 &&
             (!link || output == NULL || strcmp(output, "-") != 0) &&
             !scalar && !verify && !check_transitions && !dump && !dump_static &&
-            !lanes->tier1 && !lazy_system_headers && !deferred_bodies && !node_bodies &&
-            !node_window && !node_window_constants && !node_window_assignments && !default_path_checked &&
+            !lanes->tier1 && !lazy_system_headers && !deferred_bodies && !default_path_checked &&
             attested_memo == NULL && command_attested != CHECK_ATTESTED_MODE_VERIFY &&
             !options.no_external_files && !options.verbose &&
             !(link && runtime_kind == RUNTIME_KIND_SHARED && options.predefines.pic != BUSTER_PREDEFINES_PIC_BIG && options.predefines.pic != BUSTER_PREDEFINES_PIC_SMALL) &&
@@ -21372,10 +20399,9 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
             !id_ordered &&
             !worker_budget_seen && !worker_budget.dry_run &&
             units_memory == 0 && !poison_arenas && !lower_all && !pinned_cpus_seen &&
-            !emit_window_seen && !parse_tile_seen && !lanes->deferred_lowering &&
+            !emit_window_seen && !parse_tile_seen &&
             !lanes->tier0_no_inline && !lanes->tier0_no_hold && !lanes->tier0_inline_shapes &&
-            lanes->helper_forms == 0 && getenv("BUSTER_TEST_NODE_BODIES") == NULL &&
-            !selection_census && !branch_truth_census && !provisional_selection && !windowed_loop && !shared_parts && !helper_report;
+            lanes->helper_forms == 0 && !shared_parts && !helper_report;
         // (#4251: -M and -MM alone never reach this: they are -E's action (main_preprocessing), as clang's -M implies
         // -E, and options.dependencies.only is never set here.)
         // (#4251: a command reaches this only once check_request_refusal has accepted it, which refuses, wherever code is

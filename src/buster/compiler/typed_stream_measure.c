@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
-// #4400 (#4336's step 0): the shape of the typed streams a back end reads, counted. Include after
-// c_check_lower_inventory.c (LowerSource).
+// #4400 (#4336's step 0): the shape of the typed streams a back end reads, counted.
 //
 //   build/compiler measure-typed-streams [--functions] [preprocessor options] file...
 //
@@ -29,6 +28,86 @@
 // This is a measurement outside the compile path: one ordered pass a function, with no vector path of its own.
 #ifndef BUSTER_TYPED_STREAM_MEASURE_INCLUDED
 #define BUSTER_TYPED_STREAM_MEASURE_INCLUDED
+
+// A source file prepared as -c prepares it, up to its selected program (check_program_select_mode's
+// C_LOWERING_REACHABLE): the stages that succeeded, and what each made. lower_source_close releases it.
+typedef struct LowerSource LowerSource;
+struct LowerSource
+{
+    InternTable identifiers;
+    Preprocessor pp;
+    Parser parser;
+    Arena option_arena;
+    CheckCorpusPath path;
+    CheckDataPrepared data;
+    CheckProgram program;
+    CheckProgramSelection selected;
+    bool valid;
+    bool preprocessed;
+    bool accepted;
+    bool exhausted;
+    bool prepared;
+};
+
+static bool lower_source_open(LowerSource* source, const char* file, char** options, uint32_t option_count)
+{
+    source->option_arena = arena_reserve(UINT64_C(1) << 24);
+    char** own = BUSTER_ARENA_PUSH_ARRAY(&source->option_arena, char*, (uint64_t)option_count + 2);
+    bool valid = own != 0;
+    for (uint32_t i = 0; valid && i < option_count; i += 1)
+    {
+        own[i] = options[i];
+    }
+    PPOptions pp_options;
+    const char* input = 0;
+    const char* output_file = 0;
+    bool markers = false;
+    if (valid)
+    {
+        own[option_count] = (char*)file;
+    }
+    valid = valid && pp_parse_options((int)option_count + 1, own, &pp_options, &source->option_arena, &input, &output_file, &markers) && output_file == 0 && input != 0;
+    pp_options.semantic_pragmas = true;
+    source->path = (CheckCorpusPath){ 0 };
+    source->data = (CheckDataPrepared){ 0 };
+    source->program = (CheckProgram){ 0 };
+    source->selected = (CheckProgramSelection){ 0 };
+    source->valid = valid;
+    source->preprocessed = valid && intern_initialize(&source->identifiers) && pp_initialize(&source->pp, &pp_options, &source->identifiers) && pp_run(&source->pp, input);
+    source->accepted = source->preprocessed && check_corpus_check_policy(&source->path, &source->parser, &source->pp, false, pp_options.quiet);
+    source->exhausted = source->preprocessed && !source->accepted && source->path.resource;
+    CheckCorpusPath* path = &source->path;
+    bool prepared = source->accepted && check_data_prepare(&source->data, &path->input, &path->stream, &path->initializers, &path->types,
+                                                           &path->output_arena, &path->scratch);
+    const CheckProgramOptions program_options = {
+        .initializers = &path->initializers,
+        .asms = &path->asms,
+        .identifiers = source->pp.table,
+        .initializer_references = source->data.references,
+        .initializer_reference_count = source->data.reference_count,
+        .target = source->pp.options.target,
+        .predefines = &source->pp.options.predefines,
+    };
+    prepared = prepared && check_program(&source->program, &source->parser, &path->input, &path->stream, &path->types, program_options, &path->output_arena, &path->scratch);
+    prepared = prepared && check_program_select_mode(&source->selected, &source->program, &source->data, C_LOWERING_REACHABLE, false, &path->output_arena, &path->scratch);
+    source->prepared = prepared && (tier0_initialized || (x86_encoder_initialize() && x86_semantics_initialize() && tier0_initialize()));
+    return valid;
+}
+
+static void lower_source_close(LowerSource* source)
+{
+    check_corpus_close(&source->path);
+    parse_release(&source->parser);
+    pp_release(&source->pp);
+    intern_release(&source->identifiers);
+    arena_release(&source->option_arena);
+}
+
+static const char* lower_source_failure(const LowerSource* source)
+{
+    return !source->preprocessed ? "it couldn't be preprocessed" : source->exhausted ? "the checker ran out of a resource" :
+           !source->accepted ? "the checker rejected it" : "its program couldn't be prepared";
+}
 
 typedef enum StreamCensusShape
 {
@@ -937,7 +1016,7 @@ static bool stream_census_function(StreamCensus* census, StreamCensusScratch* s,
 static bool stream_census_file(StreamCensus* census, StreamCensusScratch* scratch, const char* file, char** options, uint32_t option_count)
 {
     static LowerSource source;
-    const bool valid = lower_source_open(&source, file, options, option_count, false);
+    const bool valid = lower_source_open(&source, file, options, option_count);
     CheckCorpusPath* path = &source.path;
     CheckProgramLowered lowered = { 0 };
     const bool lowering = source.prepared && check_program_lower(&lowered, &source.selected.program, true, &path->output_arena, &path->scratch);

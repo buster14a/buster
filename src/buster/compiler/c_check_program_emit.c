@@ -1041,17 +1041,6 @@ struct CheckProgramLaneArenas
 // with the emission's link and lowering: the atoms' bytes and the functions' columns of the lanes past the first are in
 // their arenas here (check_program_lanes_release), which the next emission with it reuses, as it reuses the first's
 // scratch for lane 0's writer's columns (CheckEmitRun.columns) while it has their room.
-// A caller's bodies' loop, run as the emission lowers (#2536's step 2.2c.4, part 2, --windowed-loop): `run` runs the
-// checked program's loop up to the body that the emission's body `end - 1` comes from (every body, for UINT32_MAX), and
-// fills in the emission's program's records of the bodies it has run (check_driver_loop_run). False where the loop
-// failed, which the emission's parts then refuse.
-typedef struct CheckEmitLoop CheckEmitLoop;
-struct CheckEmitLoop
-{
-    bool (*run)(void* context, uint32_t end);
-    void* context;
-};
-
 typedef struct CheckProgramLanes CheckProgramLanes;
 struct CheckProgramLanes
 {
@@ -1170,17 +1159,9 @@ struct CheckProgramLanes
     CheckHelperReport helper_report;
     // --helper-forms' families (CheckProgramOptions.helper_forms): each one's operations take their helpers.
     uint32_t helper_forms;
-    // --deferred-lowering (a test option, #2536's step 2.2c.3): a lowering that reads none of the controls' totals
-    // (CheckLowerShared.deferred), on one lane, without --tier1: the objects are the same. A test's first room for its
-    // writer's calls and arguments, which each part's fit grows (CheckLowerShared.deferred_call_room): 0 for the bound.
-    bool deferred_lowering;
-    uint32_t deferred_call_room;
     // -S (#1362): the emission keeps each TEXT atom's records, sized and encoded, with its branch columns, for the
     // assembly sink (CheckProgramCode.assembly_code), and runs its bodies in one window, whose records it keeps whole.
     bool assembly;
-    // A caller's bodies' loop (#2536's step 2.2c.4, part 2): run by each part's lowering on one lane, before it lowers, and
-    // whole before the lanes or a lowering that reads the controls' totals. None (no `run`) without --windowed-loop.
-    CheckEmitLoop loop;
     // How many of the lanes' arenas, from lane 0's, an emission may have reserved (check_program_lanes_use): the ones
     // check_program_lanes_release releases. Keep their large array after every control field (#2886), so the driver
     // needs only the first page until an emission uses an arena. Reading unused arenas would touch their pages, which
@@ -1399,9 +1380,6 @@ static _Thread_local CheckTier0InlineLane check_program_thread_inline;
 // tokens on; below that a window's own cost shows at one worker (docs/all-core-path.md's "Step 1's result").
 #define BUSTER_CHECK_EMIT_WINDOW_TOKENS 2048
 
-// The name of a provisional selection's placeholder symbol (#2536's step 2.2b, check_driver_provisional_check), a local
-// `.L` one, which no object keeps.
-#define BUSTER_CHECK_PLACEHOLDER_NAME ".Lbuster_placeholder"
 // The byte --poison-arenas writes over a popped window (CheckProgramLanes.poison_windows).
 #define BUSTER_CHECK_EMIT_WINDOW_POISON 0xa5
 // The calling thread's window (#2536's step 1, check_program_emit_windows): a window's typed streams and Tier 0 code,
@@ -1581,8 +1559,6 @@ struct CheckEmitRun
     bool poison_windows;
     uint64_t squeeze_window;
     bool windowed;
-    // The caller's bodies' loop (CheckProgramLanes.loop), until it has run every body.
-    const CheckEmitLoop* loop;
 };
 
 // The typed class of body `b`'s result, as Tier 1's lowering takes it: its RETURNs' class, or for a function without one
@@ -2029,10 +2005,10 @@ static uint32_t check_program_emit_inline_of(const EmittedCode* code, uint32_t o
 // emits (a sizeof's operand, an arm clang leaves out) takes it too: an endbr64 more than clang's, never one fewer. The
 // graph's operators are compared 16 a vector, CALL's and VALUE's, and only the nodes found are read; a CALL's callee is
 // walked, at most BUSTER_CHECK_BRANCH_CALLEE nodes, past which its VALUE nodes count as taken. Every body's is marked
-// where the unit's references aren't all in its graph or columns: --node-bodies' taken bodies, a deferred lowering's
-// loop, and an overloaded function's address (#147), which names no one function here. Null for no room.
+// where the unit's references aren't all in its graph or columns (such as an overloaded function's address (#147), which
+// names no one function here). Null for no room.
 #define BUSTER_CHECK_BRANCH_CALLEE 64u
-static __attribute__((noinline, cold)) uint8_t* check_program_branch_entries(const CheckProgram* program, bool deferred, Arena* output, Arena* scratch)
+static __attribute__((noinline, cold)) uint8_t* check_program_branch_entries(const CheckProgram* program, Arena* output, Arena* scratch)
 {
     const CheckInput* input = program->input;
     const CheckGraph* graph = &input->graph;
@@ -2045,7 +2021,7 @@ static __attribute__((noinline, cold)) uint8_t* check_program_branch_entries(con
     uint8_t* direct = BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, (uint64_t)nodes + 16);
     uint32_t stack[BUSTER_CHECK_BRANCH_CALLEE];
     // (`#pragma weak A = T` makes T an alias's base, #1849, which these columns don't name.)
-    bool all = input->node_bodies || deferred || stream == NULL;
+    bool all = stream == NULL;
     for (uint32_t i = 0; input->symbol_pragmas != NULL && i < input->symbol_pragmas->count; i += 1)
     {
         all |= input->symbol_pragmas->records[i].alias_target != BUSTER_CHECK_NONE;
@@ -2801,20 +2777,10 @@ static bool check_tier0_inline_held(const CheckEmitRun* run, uint32_t b);
 
 static void check_program_emit_part_refused(CheckEmitPart* part);
 
-// A part's lowering (check_lower_part) on lane `lane`: a deferred lowering's tables and calls' room first
-// (check_lower_deferred_part), or the part's failure as a writer's without room.
+// A part's lowering (check_lower_part) on lane `lane`.
 static void check_program_emit_lower_half(CheckEmitRun* run, CheckEmitLane* lane, CheckEmitPart* part)
 {
-    // The caller's loop over the part's bodies first (#2536's step 2.2c.4, part 2), which writes what their lowering reads.
-    if (run->loop != NULL && !run->loop->run(run->loop->context, part->lower.end))
-    {
-        check_program_emit_part_refused(part);
-    }
-    else if (run->shared->deferred && !check_lower_deferred_part(&lane->writer, run->shared, &part->lower))
-    {
-        check_program_emit_part_refused(part);
-    }
-    else if (run->sources)
+    if (run->sources)
     {
         check_lower_part_sources(&lane->writer, run->shared, &part->lower, lane->streams, lane->scratch);
     }
@@ -3726,7 +3692,6 @@ static void check_program_emit_alone(CheckEmitRun* run)
 {
     CheckEmitLane* lane = run->lane_states;
     CheckEmitPart* part = run->parts;
-    check_lower_deferred_reset(run->shared);
     part->lower.first = 0;
     part->lower.end = run->body_count;
     run->part_count = 1;
@@ -5559,24 +5524,10 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
     check_clock_mark(stage_clock, CHECK_STAGE_BACKEND_SETUP);
     CheckLowerShared shared;
     const bool lowering = valid;
-    // --deferred-lowering's (CheckProgramLanes.deferred_lowering): on one lane, whose writer alone reads the tables a part
-    // decides, without --tier1's lifetimes and sparse switches.
-    const bool deferred = lanes != NULL && lanes->deferred_lowering && !lanes->tier1 && program->lifetime_first == NULL && program->control_capacity >= program->control_count &&
-                          program->chain_stop_capacity >= program->chain_stop_count;
-    // A caller's bodies' loop (#2536's step 2.2c.4, part 2), which a lowering that reads the controls' totals takes whole,
-    // before its preparation; a deferred one's parts run it as they lower.
-    const CheckEmitLoop* loop = lanes != NULL && lanes->loop.run != NULL ? &lanes->loop : NULL;
-    if (valid && loop != NULL && !deferred)
-    {
-        valid = loop->run(loop->context, UINT32_MAX);
-        loop = NULL;
-    }
     if (valid)
     {
         const uint64_t prepare_start = stage_clock != NULL ? __rdtsc() : 0;
-        valid = check_lower_prepare(&shared, &result->lowered, program, BUSTER_SCALAR_PATH(scalar), rows != NULL, lanes != NULL && lanes->tier1, deferred, output,
-                                    scratch);
-        shared.deferred_call_room = deferred ? lanes->deferred_call_room : 0;
+        valid = check_lower_prepare(&shared, &result->lowered, program, BUSTER_SCALAR_PATH(scalar), rows != NULL, lanes != NULL && lanes->tier1, output, scratch);
         check_clock_lower(stage_clock, CHECK_CLOCK_LOWER_PREPARE, stage_clock != NULL ? __rdtsc() - prepare_start : 0);
     }
     check_clock_mark(stage_clock, CHECK_STAGE_LOWER);
@@ -5586,7 +5537,7 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
     // bodies compile (check_lower_runtime), each its own, and the jump tables theirs after them
     // (CheckLowerShared.provisional_tables), the unit's own: direct; and in position-independent code the thread-locals'
     // accessors' after them (CheckLowerShared.provisional_tls, #2101), the unit's own too.
-    const uint32_t table_symbols = valid ? shared.provisional_tables + (deferred ? shared.deferred_tables->capacity : result->lowered.table_count) : 0;
+    const uint32_t table_symbols = valid ? shared.provisional_tables + result->lowered.table_count : 0;
     const uint32_t access_count = valid && shared.tls_models != NULL ? shared.provisional_tls + program->symbol_count + 1 : table_symbols;
     uint8_t* access = valid ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, access_count) : 0;
     uint8_t* defined = valid ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, (uint64_t)program->object_count + 1) : 0;
@@ -5606,9 +5557,7 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
     // can't, and then needs no address space past the caller's arenas.
     check_program_lanes_use(lanes, 1);
     Arena* reserved = lanes != NULL ? &lanes->arenas[0].scratch : &check_program_thread_columns;
-    // A deferred lowering's writer grows its calls' columns there (check_lower_fit_calls): room as a lane's has.
-    const uint64_t written_bytes = valid && count != 0 ? check_lower_writer_bytes(&shared, rows != NULL) : 0;
-    const uint64_t column_bytes = deferred && written_bytes != 0 && written_bytes < (UINT64_C(1) << 36) ? UINT64_C(1) << 36 : written_bytes;
+    const uint64_t column_bytes = valid && count != 0 ? check_lower_writer_bytes(&shared, rows != NULL) : 0;
     if (column_bytes > reserved->capacity)
     {
         arena_release(reserved);
@@ -5642,7 +5591,6 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
         .scratch = scratch,
         .bytes = bytes,
         .columns = columns,
-        .loop = loop,
     };
     run.codes = valid && count != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, EmittedCode, count) : 0;
     run.bodies = valid && count != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, CheckEmitBody, count) : 0;
@@ -5701,7 +5649,7 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
         result->token = program->cpu_group_count != 0 ? program->cpu_groups[0].first : program->target_groups[0].first;
         valid = false;
     }
-    run.entry_marks = tracking && valid ? check_program_branch_entries(program, loop != NULL, output, scratch) : NULL;
+    run.entry_marks = tracking && valid ? check_program_branch_entries(program, output, scratch) : NULL;
     if (tracking && valid && run.entry_marks == NULL)
     {
         result->status = CHECK_PROGRAM_RESOURCE;
@@ -5710,11 +5658,9 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
     // The unit's inline callees (#1282, #1398), unless --tier1-no-inline and --tier0-no-inline keep every call: Tier 1's
     // with --tier1, and Tier 0's for the bodies it compiles. A unit without them runs one epoch.
     CheckTier1Inline tier1_inline = { 0 };
-    // The attributed declarations (check_program_attributed), which the table's marks and the symbols' attributes read:
-    // listed here once the input's columns are complete, as they are unless a deferred lowering's parts run the
-    // caller's loop (CheckProgramLanes.loop), after which the symbols' pass lists them itself.
+    // The attributed declarations (check_program_attributed), which the table's marks and the symbols' attributes read.
     CheckProgramAttributed attributed = { 0 };
-    const bool attributes_listed = valid && loop == NULL && check_program_attributed(program->input, scratch, &attributed);
+    const bool attributes_listed = valid && check_program_attributed(program->input, scratch, &attributed);
     const bool tier1_inlines = tier1 && run.tier1_outcomes != 0 && !lanes->tier1_no_inline;
     const bool tier0_inlines = valid && (lanes == NULL || !lanes->tier0_no_inline);
     if ((tier1_inlines || tier0_inlines) && check_tier1_inline_table(program, &result->lowered, access_count, tier1_inlines, scratch, attributes_listed ? &attributed : NULL, &tier1_inline))
@@ -5755,7 +5701,7 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
     // lanes takes no units: an emission that starts while every lane still takes units runs alone, its bodies one part.
     CheckEmitBoard* board = lanes != NULL && lanes->board != NULL && lanes->board_lane < lanes->board->lanes ? lanes->board : NULL;
     const bool sharing = board == NULL || __atomic_load_n(&board->taking, __ATOMIC_ACQUIRE) < board->lanes;
-    const uint32_t most = lanes != NULL && lanes->lanes > 1 && sharing && !deferred ? (lanes->lanes < BUSTER_CHECK_EMIT_MAX_LANES ? lanes->lanes : BUSTER_CHECK_EMIT_MAX_LANES) : 1;
+    const uint32_t most = lanes != NULL && lanes->lanes > 1 && sharing ? (lanes->lanes < BUSTER_CHECK_EMIT_MAX_LANES ? lanes->lanes : BUSTER_CHECK_EMIT_MAX_LANES) : 1;
     const uint64_t paid = lanes != NULL && lanes->every_lane ? UINT64_MAX : 1 + (total > 2 * largest ? total - 2 * largest : 0) / BUSTER_CHECK_EMIT_LANE_TOKENS;
     const uint32_t bodies = count != 0 ? count : 1;
     uint32_t active = most < bodies ? most : bodies;
@@ -5823,12 +5769,6 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
     }
     const uint64_t lanes_begin = timing ? check_program_lanes_now() : 0;
     uint32_t worked = 0;
-    // The lanes take the caller's loop whole before they start, as their parts run at once.
-    if (valid && count != 0 && run.loop != NULL && (active > 1 || growing))
-    {
-        valid = run.loop->run(run.loop->context, UINT32_MAX);
-        run.loop = NULL;
-    }
     if (valid && count != 0)
     {
         // The lanes' run, or the calling thread's alone; lanes that couldn't start, or a part that ran out of room, go
@@ -6891,13 +6831,6 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
             const uint32_t length = record ? BUSTER_CHECK_EMIT_NUMBERED(spelling, ".Lbuster_cfstring_", parse_origin(parser, object - 1) + 1) :
                                             BUSTER_CHECK_EMIT_NUMBERED(spelling, ".Lbuster_string_", parse_origin(parser, object - 1) + 1);
             name = link_add_name(&result->link, (const uint8_t*)spelling, (uint32_t)length);
-        }
-        else if (object == 0)
-        {
-            // A provisional selection's placeholder (#2536's step 2.2b, check_driver_provisional_check): the symbol of
-            // an object that only the candidates keep, which nothing refers to and the object leaves out.
-            name = link_add_name(&result->link, (const uint8_t*)BUSTER_CHECK_PLACEHOLDER_NAME, (uint32_t)(sizeof(BUSTER_CHECK_PLACEHOLDER_NAME) - 1));
-            flags = BUSTER_LINK_SYMBOL_LOCAL | BUSTER_LINK_SYMBOL_NOTYPE;
         }
         else if (object != 0 && object - 1 < parser->tokens.count && parser->tree.roles[object - 1] == PARSE_ROLE_LABEL)
         {

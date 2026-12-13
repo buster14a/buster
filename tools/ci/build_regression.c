@@ -1449,7 +1449,6 @@ static const OwnershipException ownership_exceptions[] = {
     { "src/buster/compiler/bind_test.c", "main_unit_link.c main_unit_dynamic.c main_unit_executable.c", "bound-program builders for link, dynamic and executable fixtures", UINT64_C(0xcd3cc2d9671e8782) },
     { "src/buster/compiler/branch_sizing_test.c", "main.c main_unit_x86.c", "process runner for driver semantics and x86 branch checks", UINT64_C(0x08ec91d539e1427a) },
     { "src/buster/compiler/c_builtin_test.c", "main_unit_types.c main_unit_check_builtins.c", "integer oracle for builtin actions and builtin type tests", UINT64_C(0x0a6a824fedab403e) },
-    { "src/buster/compiler/c_environment_test.c", "main_unit_frontend.c main_unit_checker.c", "type-array comparison in frontend and checker tests", UINT64_C(0xcbebecd69c5dc0e6) },
     { "src/buster/compiler/c_types_test.c", "main_unit_types.c main_unit_frontend.c main_unit_backend.c main_unit_checker.c", "type/table builders and comparisons for parser, ABI and lowering fixtures", UINT64_C(0x2501d3624d2bce75) },
     { "src/buster/compiler/calling_convention_test.c", "main_unit_types.c main_unit_checker.c", "ABI builders for type tests and checker ABI lowering", UINT64_C(0x09c2b331f6f7727b) },
     { "src/buster/compiler/dataflow_sweeps_test.c", "main.c main_unit_backend.c", "liveness sweep oracle for the dataflow and IR dataflow tests", UINT64_C(0x2d2b55a744b0fb4b) },
@@ -1615,8 +1614,6 @@ static void ownership_check_nonstandard(const OwnershipUnits* units, const Owner
         { "src/buster/compiler/tier0_vector_baseline_test.inc", "main_unit_backend.c", true },
         { "src/buster/compiler/tier1_allocate_test_cases.c", "main_unit_backend.c", true },
         { "src/buster/compiler/tier1_schedule_fixture.c", "main_unit_backend.c", true },
-        { "src/buster/compiler/c_check_lower_inventory.c", "main_unit_checker.c", true },
-        { "src/buster/compiler/c_check_node_census.c", "main_unit_checker.c", true },
         { "src/buster/compiler/c_driver_compatibility_test.h", "main_unit_checker.c", true },
         { "src/buster/compiler/differential.c", "main_unit_backend.c", true },
         { "src/buster/compiler/test_tool_test.c", "main.c", true },
@@ -1630,8 +1627,6 @@ static void ownership_check_nonstandard(const OwnershipUnits* units, const Owner
         { "src/buster/compiler/c_preprocessor_history_impl.c", preprocessor, false },
         { "src/buster/compiler/c_preprocessor_literal.c", preprocessor, false },
         { "src/buster/compiler/executable_impl.c", executable, false },
-        { "src/buster/compiler/c_check_environment.c", source, false },
-        { "src/buster/compiler/c_check_body_bindings.c", source, false },
         { "src/buster/compiler/c_check_lazy.c", source, false },
         { "src/buster/compiler/c_check_actions.c", checker, false },
         { "src/buster/compiler/c_checker.c", checker, false },
@@ -1648,26 +1643,6 @@ static void ownership_check_nonstandard(const OwnershipUnits* units, const Owner
         { "src/buster/compiler/c_check_tier1.c", source, false },
         { "src/buster/compiler/c_check_source_prepare.c", source, false },
         { "src/buster/compiler/baked.c", source, false },
-        // #2524's node machine: its state and records' accessors, and one file a sweep, the checker unit's alone.
-        { "src/buster/compiler/c_check_node_machine.c", "main_unit_checker.c", false },
-        { "src/buster/compiler/c_check_node_machine_type.c", "main_unit_checker.c", false },
-        { "src/buster/compiler/c_check_node_machine_contexts.c", "main_unit_checker.c", false },
-        { "src/buster/compiler/c_check_node_machine_expand.c", "main_unit_checker.c", false },
-        { "src/buster/compiler/c_check_node_machine_lower.c", "main_unit_checker.c", false },
-        { "src/buster/compiler/c_check_node_machine_reader.c", "main_unit_checker.c", false },
-        // #2850's stream's first piece in the machine's shadow: its sweeps on the front's records alone, after it.
-        { "src/buster/compiler/c_check_node_machine_alone.c", "main_unit_checker.c", false },
-        // #2850's step 1 in the machine's shadow: the fact words' kernel, the checker unit's alone.
-        { "src/buster/compiler/c_check_node_machine_facts.c", "main_unit_checker.c", false },
-        // #2850's step 2's census of what reads T's record, beside it.
-        { "src/buster/compiler/c_check_node_machine_reads.c", "main_unit_checker.c", false },
-        // #2850's step 2, C on the window, beside them.
-        { "src/buster/compiler/c_check_node_machine_window.c", "main_unit_checker.c", false },
-        // #2850's step 2, X's rows on the window, after it.
-        { "src/buster/compiler/c_check_node_machine_rows.c", "main_unit_checker.c", false },
-        // Its own front (step 1b) is the reader's, included by the coded walk beside whose chunks it runs.
-        { "src/buster/compiler/c_check_node_machine_front.c", source, false },
-        { "src/buster/compiler/c_check_node_machine_flat.c", source, false },
         { "src/buster/compiler/c_check_clock.c", "main.c main_unit_checker.c", false },
         { "src/buster/compiler/c_check_clock_rss.c", "main.c main_unit_checker.c", false },
         { "src/buster/compiler/worker_budget.c", "main.c main_unit_checker.c", false },
@@ -2458,8 +2433,6 @@ static void check_incremental(void)
         { "src/buster/compiler/c_builtin_float_lower_test.c", "main_unit_backend.c " },
         { "src/buster/compiler/unwind_tier0_test.c", "main_unit_backend.c " },
         { "src/buster/compiler/c_check_source_benchmark.c", "main_unit_checker.c " },
-        { "src/buster/compiler/c_check_lower_inventory.c", "main_unit_checker.c " },
-        { "src/buster/compiler/c_check_node_census.c", "main_unit_checker.c " },
         { "src/buster/compiler/mask_spill_measure.c", "main_unit_x86.c " },
         { "src/buster/compiler/x86_64_disassembler_test.c", "main_unit_x86.c " },
         { "src/buster/compiler/debug_benchmark.c", "main_unit_backend.c main_unit_link.c " },

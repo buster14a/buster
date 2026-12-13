@@ -72,11 +72,7 @@ table are entry points, not an exhaustive list of every subtest or flag.
 | `test-link` | `link.c` | [link](link.md) |
 | `benchmark-link` | `link_benchmark.c` | [link-benchmark](link-benchmark.md) |
 | `test-lowering, benchmark-lowering-source` | `c_lowering.c` | [lowering](lowering.md) |
-| `measure-lowering-templates` | `c_check_lower_inventory.c` | [lowering](lowering.md#node-templates-1048) |
 | `test-lowering-templates` | `c_check_program_templates.c` | [lowering](lowering.md#node-templates-1048) |
-| `measure-node-machine [--shadow]` | `c_check_node_census.c`, `c_check_node_machine*.c` | [lowering](lowering.md#node-machine-census-2524) |
-| `measure-node-machine --shadow --facts`, `--facts-lean`, `--facts-loads`, `--facts-operators` | `c_check_node_machine_facts.c` | [lowering](lowering.md#the-fact-words-2850s-step-1) |
-| `measure-node-machine --shadow --facts-reads` | `c_check_node_machine_reads.c` | [lowering](lowering.md#what-reads-ts-record-2850s-step-2) |
 | `dev.sh build, paths, asm` | `tools/performance/dev.sh` | [hand-edit measurements](profiling.md#measuring-a-hand-edit) |
 | `test-object-writer, benchmark-object-writer` | `object_writer.c` | [object-writer](object-writer.md) |
 | `test-oracle-cache, BUSTER_ORACLE_CACHE` | `oracle_cache.c` | [oracle-cache](oracle-cache.md) |
@@ -91,7 +87,7 @@ table are entry points, not an exhaustive list of every subtest or flag.
 | `test-streaming, benchmark-streaming` | `streaming.c` | [streaming](streaming.md) |
 | `test-tape`, `--tape` (the tape path, a plain `-c`'s and `-S`'s first) | `c_tape.c`, `c_tape_assembly.c` | [tape](tape.md) |
 | `test-tape-stream` (the tape path's typed streams against the lowering's) | `c_tape_stream.c` | [tape-stream](tape-stream.md) |
-| `test-tier0, test-tier0-inline, benchmark-backend, benchmark-backend-source, measure-tier0-entries` | `tier0.c`, `tier0_inline.c`, `tier0_entries_measure.c` | [tier0](tier0.md) |
+| `test-tier0, test-tier0-inline, benchmark-backend, benchmark-backend-source` | `tier0.c`, `tier0_inline.c` | [tier0](tier0.md) |
 | `test-tier1-select, test-tier1-pipeline, test-tier1-masks, measure-tier1-programs, measure-tier1-rows` | `tier1_select.c`, `tier1_programs_measure.c`, `tier1_rows_measure.c` | [tier1](tier1.md) |
 | `--tier1-work, --tier1-function-work, measure-typed-streams` | `c_check_tier1_work.c`, `typed_stream_measure.c` | [tier1-work](tier1-work.md) |
 | `--tier1-sweeps=back`, `test-c-testsuite --tier1-sweeps` | `tier1_sweep.c` | [tier1-sweeps](tier1-sweeps.md) |
@@ -101,7 +97,6 @@ table are entry points, not an exhaustive list of every subtest or flag.
 | `test-tier1-frame, test-tier1-frame-execution, measure-frames` | `tier1_frame.c`, `frame_measure.c` | [tier1-frame](tier1-frame.md) |
 | `test-tier1-schedule, benchmark-tier1-schedule, --tier1-schedule` | `tier1_schedule.c`, `c_check_tier1_schedule.c`, `tier1_schedule_ir.c` | [tier1-schedule](tier1-schedule.md) |
 | `test-check-units, benchmark-check-units` | `c_checker_units.c` | [translation-units](translation-units.md) |
-| `measure-attested` | `c_check_attested.c` | [translation-units](translation-units.md#attested-declarations-census-2531) |
 | `test-types, benchmark-types` | `c_types.c` | [types](types.md) |
 | `test-unwind, benchmark-unwind` | `unwind_tier0.c` | [unwind](unwind.md) |
 | `disassemble, test-x86-disassembler` | `x86_64_disassembler.c` | [x86-disassembler](x86-disassembler.md) |
@@ -179,21 +174,8 @@ The original section titles are retained in their owning guides.
 - [Deferred function bodies](deferred.md#deferred-function-bodies).
 - [Function lanes](function-lanes.md#function-lanes).
 - [Translation units](translation-units.md#translation-units).
-- [Attested declarations' census (#2531)](translation-units.md#attested-declarations-census-2531).
 - [Selective lowering](lowering.md#selective-lowering).
 - [Node templates (#1048)](lowering.md#node-templates-1048).
-- [Node machine census (#2524)](lowering.md#node-machine-census-2524).
-- [The node machine's shadow (step 1)](lowering.md#the-shadow-step-1).
-- [The fact words (#2850's step 1)](lowering.md#the-fact-words-2850s-step-1).
-- [C on the window (#2850)](lowering.md#c-on-the-window-2850).
-- [A call's arguments in the kernel, and C's call (#2850)](lowering.md#a-calls-arguments-in-the-kernel-and-cs-call-2850).
-- [An update on the window (#2850)](lowering.md#an-update-on-the-window-2850).
-- [A condition's branches on the window (#2850)](lowering.md#a-conditions-branches-on-the-window-2850).
-- [The records' bytes' columns (#2850)](lowering.md#the-records-bytes-columns-2850).
-- [X's rows on the window (#2850)](lowering.md#xs-rows-on-the-window-2850).
-- [An operator's value and a comma on the window (#2850)](lowering.md#an-operators-value-and-a-comma-on-the-window-2850).
-- [A summary node's side facts on the window (#2850)](lowering.md#a-summary-nodes-side-facts-on-the-window-2850).
-- [The tests' holes and the objects' side (#2850)](lowering.md#the-tests-holes-and-the-objects-side-2850).
 - [Type tests](types.md#type-tests).
 - [Type benchmark](types.md#type-benchmark).
 - [Checker corpus and semantic mutations](checker-corpus.md#checker-corpus-and-semantic-mutations).
@@ -202,7 +184,6 @@ The original section titles are retained in their owning guides.
 - [Tier 0 tests](tier0.md#tier-0-tests).
 - [Inlining always_inline functions (#1398)](tier0.md#inlining-always_inline-functions-1398).
 - [Backend benchmark](tier0.md#backend-benchmark).
-- [The entries' census (#2874)](tier0.md#the-entries-census-2874).
 - [Streaming tests](streaming.md#streaming-tests).
 - [Streaming benchmark](streaming.md#streaming-benchmark).
 - [IR tests and benchmarks](ir.md#ir-tests-and-benchmarks).

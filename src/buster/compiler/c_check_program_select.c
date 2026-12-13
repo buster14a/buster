@@ -40,63 +40,6 @@ struct CheckProgramSelection
     CheckProgramStatus status;
 };
 
-// What two selections of one unit share (#2536's step 2.2c.4, part 3): the parts of check_program_select_mode that read no
-// references, which the first selection that takes them makes and the next one reads. That is the provisional selection
-// before the loop and the exact one after it, of the same static data:
-// - the static objects' root flags and inline rules (`roots` and `inline_rules`, declared_count + 1 of each), but a
-//   block-scope static's roots, which count only where code that clang emits declares it (check_program_token_emitted,
-//   which reads the loop's left-out ranges): those declarations' tokens, groups and roots (`static_count` of them), each
-//   selection's to add;
-// - each body's eager answer (check_program_body_eager), 0 where none is made yet, else 1 more than the answer;
-// - the objects whose linkage names bound a section, which read no reference either.
-// The caller makes the columns (check_program_select_shared_make), in an arena that outlives both selections.
-typedef struct CheckProgramSelectShared CheckProgramSelectShared;
-struct CheckProgramSelectShared
-{
-    uint32_t* roots;
-    uint8_t* inline_rules;
-    uint32_t* static_tokens;
-    uint32_t* static_groups;
-    uint32_t* static_roots;
-    uint8_t* eager;
-    uint32_t declared_count;
-    uint32_t declaration_count;
-    uint32_t body_count;
-    uint32_t static_count;
-    bool ready;
-    // The objects whose linkage names bound a section (check_program_select_bounds), of a program of `bound_objects`
-    // objects, where `bounds_ready`.
-    uint32_t* bounded;
-    String8* bounded_names;
-    uint32_t bounded_count;
-    uint32_t bound_objects;
-    bool bounds_ready;
-};
-
-// A CheckProgramSelectShared's columns for `data` and `body_count` bodies, in `arena`, none made yet. Whether there was
-// room.
-static bool check_program_select_shared_make(CheckProgramSelectShared* shared, const CheckDataPrepared* data, uint32_t body_count, Arena* arena)
-{
-    *shared = (CheckProgramSelectShared){
-        .roots = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, (uint64_t)data->declared_count + 1),
-        .inline_rules = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, (uint64_t)data->declared_count + 1),
-        .static_tokens = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, (uint64_t)data->declaration_count + 1),
-        .static_groups = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, (uint64_t)data->declaration_count + 1),
-        .static_roots = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, (uint64_t)data->declaration_count + 1),
-        .eager = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, (uint64_t)body_count + 1),
-        .declared_count = data->declared_count,
-        .declaration_count = data->declaration_count,
-        .body_count = body_count,
-    };
-    const bool made = shared->roots != NULL && shared->inline_rules != NULL && shared->static_tokens != NULL && shared->static_groups != NULL &&
-                      shared->static_roots != NULL && shared->eager != NULL;
-    if (made)
-    {
-        memset(shared->eager, 0, (uint64_t)body_count + 1);
-    }
-    return made;
-}
-
 // The objects whose linkage names are a section's bound (#1122), in object order: each one's object and the section its
 // bound names (link_bound_suffix_bytes of its linkage name: the first asm label of its declarations in token order, as
 // check_program_emit names its symbol, or else its identifier), into *bounded and *names in `output`; their count, or
@@ -1728,8 +1671,8 @@ static void check_program_wrapper_needed(const CheckProgram* full, const CheckPr
     }
 }
 
-static bool check_program_select_shared(CheckProgramSelection* result, const CheckProgram* full, const CheckDataPrepared* data, CLoweringMode mode,
-                                        bool keep_sectioned, CheckProgramSelectShared* shared, Arena* output, Arena* scratch)
+static bool check_program_select_mode(CheckProgramSelection* result, const CheckProgram* full, const CheckDataPrepared* data, CLoweringMode mode,
+                                      bool keep_sectioned, Arena* output, Arena* scratch)
 {
     const uint64_t mark = output->length;
     const uint64_t temporary = scratch->length;
@@ -1794,12 +1737,6 @@ static bool check_program_select_shared(CheckProgramSelection* result, const Che
     uint32_t body_references = 0;
     uint32_t data_references = 0;
     CLowering plan = { 0 };
-    // Whether this selection listed the bounded objects (check_program_select_bounds), which a shared one keeps once it
-    // stands.
-    bool bounds_made = false;
-    uint32_t* made_bounded = NULL;
-    String8* made_bounded_names = NULL;
-    uint32_t made_bounded_count = 0;
     if (valid)
     {
         memset(object_definitions, 0, (uint64_t)objects * sizeof(uint32_t));
@@ -1813,23 +1750,13 @@ static bool check_program_select_shared(CheckProgramSelection* result, const Che
         // The static declarations, which check_data_prepare found (#592): of all the tokens that declare, the only ones whose
         // attributes and spellings make an object a root or an inline-only function. Both they and the declared objects
         // are in object order, so each declaration's object is found by stepping through the objects.
-        // A shared selection's roots and inline rules where an earlier selection made them (CheckProgramSelectShared), or
-        // this one's from the declarations; a block-scope static's roots apart, listed to add below.
-        const bool sharing = shared != NULL && shared->declared_count == data->declared_count && shared->declaration_count == data->declaration_count;
-        const bool reuse = sharing && shared->ready;
-        uint32_t* static_tokens = sharing ? shared->static_tokens : BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)data->declaration_count + 1);
-        uint32_t* static_groups = sharing ? shared->static_groups : BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)data->declaration_count + 1);
-        uint32_t* static_roots = sharing ? shared->static_roots : BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)data->declaration_count + 1);
-        uint32_t static_count = reuse ? shared->static_count : 0;
+        uint32_t* static_tokens = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)data->declaration_count + 1);
+        uint32_t* static_groups = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)data->declaration_count + 1);
+        uint32_t* static_roots = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)data->declaration_count + 1);
+        uint32_t static_count = 0;
         valid = static_tokens != NULL && static_groups != NULL && static_roots != NULL;
-        if (valid && reuse)
-        {
-            memcpy(roots, shared->roots, ((uint64_t)data->declared_count + 1) * sizeof(uint32_t));
-            memcpy(inline_rules, shared->inline_rules, (uint64_t)data->declared_count + 1);
-        }
         uint32_t group = 0;
-        for (uint32_t d = 0; valid && !reuse && d < data->declaration_count; d += 1)
-
+        for (uint32_t d = 0; valid && d < data->declaration_count; d += 1)
         {
             const uint32_t token = (uint32_t)data->declaration_keys[d];
             const uint32_t object = (uint32_t)(data->declaration_keys[d] >> 32);
@@ -1861,13 +1788,6 @@ static bool check_program_select_shared(CheckProgramSelection* result, const Che
                     inline_rules[group] &= (uint8_t)~1u;
                 }
             }
-        }
-        if (valid && !reuse && sharing)
-        {
-            memcpy(shared->roots, roots, ((uint64_t)data->declared_count + 1) * sizeof(uint32_t));
-            memcpy(shared->inline_rules, inline_rules, (uint64_t)data->declared_count + 1);
-            shared->static_count = static_count;
-            shared->ready = true;
         }
         // The block-scope statics' roots, where code that clang emits declares them.
         for (uint32_t i = 0; valid && i < static_count; i += 1)
@@ -2067,22 +1987,15 @@ static bool check_program_select_shared(CheckProgramSelection* result, const Che
         const CheckInputSections* sections = input->sections;
         const Preprocessor* pp = full->parser->preprocessor;
         bool grow = valid && mode == C_LOWERING_REACHABLE && pp != 0 && sections != 0 && sections->placement_count != 0;
-        // The objects whose linkage names bound a section (check_program_select_bounds): a shared selection's where an
-        // earlier one listed them.
         const bool bounds = grow && !keep_sectioned;
-        const bool bounds_shared = bounds && shared != NULL && shared->bounds_ready && shared->bound_objects == objects;
-        uint32_t* bounded = bounds_shared ? shared->bounded : NULL;
-        String8* bounded_names = bounds_shared ? shared->bounded_names : NULL;
-        uint32_t bounded_count = bounds_shared ? shared->bounded_count : 0;
-        if (bounds && !bounds_shared)
+        uint32_t* bounded = NULL;
+        String8* bounded_names = NULL;
+        uint32_t bounded_count = 0;
+        if (bounds)
         {
             bounded_count = check_program_select_bounds(full, objects, &bounded, &bounded_names, output, scratch);
             valid = valid && bounded_count != UINT32_MAX;
-            made_bounded = bounded;
-            made_bounded_names = bounded_names;
-            made_bounded_count = bounded_count;
         }
-        bounds_made = bounds && !bounds_shared && valid;
         String8* needed_bounds = bounds && valid ? BUSTER_ARENA_PUSH_ARRAY(scratch, String8, (uint64_t)bounded_count + 1) : 0;
         valid = valid && (!bounds || needed_bounds != 0);
         while (valid && grow)
@@ -2222,13 +2135,7 @@ static bool check_program_select_shared(CheckProgramSelection* result, const Che
                 }
                 if (candidate.program.body_eager != 0)
                 {
-                    // (Each body's answer once, where two selections share it.)
-                    const bool known = shared != NULL && body < shared->body_count && shared->eager[body] != 0;
-                    candidate.program.body_eager[bodies] = known ? shared->eager[body] - 1 : check_program_body_eager(full, data, source);
-                    if (shared != NULL && body < shared->body_count)
-                    {
-                        shared->eager[body] = (uint8_t)(candidate.program.body_eager[bodies] + 1);
-                    }
+                    candidate.program.body_eager[bodies] = check_program_body_eager(full, data, source);
                 }
                 candidate.program.bodies[bodies] = *source;
                 candidate.program.bodies[bodies].reference_first = references;
@@ -2356,14 +2263,6 @@ static bool check_program_select_shared(CheckProgramSelection* result, const Che
     {
         candidate.defined_functions = full->body_count;
         candidate.defined_objects = data->count;
-        if (bounds_made && shared != NULL)
-        {
-            shared->bounded = made_bounded;
-            shared->bounded_names = made_bounded_names;
-            shared->bounded_count = made_bounded_count;
-            shared->bound_objects = objects;
-            shared->bounds_ready = true;
-        }
         candidate.statistics = plan.statistics;
         candidate.status = CHECK_PROGRAM_OK;
         candidate.program.output_bytes = output->length - mark;
@@ -2379,13 +2278,6 @@ static bool check_program_select_shared(CheckProgramSelection* result, const Che
     }
     arena_pop_to(scratch, temporary);
     return valid;
-}
-
-// check_program_select_shared alone: a selection that shares nothing with another.
-static bool check_program_select_mode(CheckProgramSelection* result, const CheckProgram* full, const CheckDataPrepared* data, CLoweringMode mode,
-                                      bool keep_sectioned, Arena* output, Arena* scratch)
-{
-    return check_program_select_shared(result, full, data, mode, keep_sectioned, NULL, output, scratch);
 }
 
 // The definitions reachable from the unit's roots: what -c and the direct path lower.

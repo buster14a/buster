@@ -221,9 +221,9 @@ static void check_test_lazy_fixture(CheckTest* test, const CheckLazyFixture* fix
                         check_test_expect(test, token < parser->tokens.count && input.deferred_tokens[token] == 0,
                                           "deferred body contributes no semantic expression node");
                     }
-                    for (uint32_t event = 0; event < input.environment.bindings->count; event += 1)
+                    for (uint32_t event = 0; input.retained_bindings != NULL && event < input.retained_bindings->count; event += 1)
                     {
-                        const CBindings* bindings = input.environment.bindings;
+                        const CBindings* bindings = input.retained_bindings;
                         const uint32_t declaration = bindings->declaration[event];
                         if (bindings->operation[event] == C_BINDING_USE && declaration < parser->tokens.count)
                         {

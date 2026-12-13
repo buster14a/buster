@@ -4452,8 +4452,6 @@ static CheckSparseWide check_input_attributes_from(Arena* arena, CheckInputAttri
 #include "c_check_builtin_vector_graph_test.c"
 #include "c_check_x86_graph_test.c"
 #include "c_check_binding_test.c"
-#include "c_check_body_bindings_test.c"
-#include "c_check_environment_test.c"
 #include "c_check_source_test.c"
 #include "c_check_record_input_test.c"
 #include "c_check_overload_test.c"
@@ -4574,13 +4572,10 @@ static __attribute__((noinline)) void check_test_builtin_capacity(CheckTest* tes
 
 static void check_test_source_benchmark(CheckTest* test);
 static void check_test_lowering_source_benchmark(CheckTest* test);
-static void check_test_lowering_inventory(CheckTest* test);
 static void check_test_typed_stream_census(CheckTest* test);
-static void check_test_node_census(CheckTest* test);
 static void check_test_attested(CheckTest* test);
 static void check_test_lowering_templates(CheckTest* test);
 static void check_test_backend_source_benchmark(CheckTest* test);
-static void check_test_tier0_entries(CheckTest* test);
 static void check_test_check_lanes_benchmark(CheckTest* test);
 static void check_test_requests(CheckTest* test);
 static void check_test_corpus_symbol_reasons(CheckTest* test, const char* clang);
@@ -5146,18 +5141,6 @@ static int run_checker_tests(int argc, char** argv)
             {
                 check_test_x86_graph(&test, &types.table, clang);
             }
-            if (check_test_takes())
-            {
-                check_test_environments(&test);
-            }
-            if (check_test_takes())
-            {
-                check_test_body_binding_guards(&test);
-            }
-            if (check_test_takes())
-            {
-                check_test_body_binding_exit_points(&test);
-            }
             if (check_test_shared())
             {
                 check_test_data(&test, &types.table, clang);
@@ -5327,12 +5310,7 @@ static int run_checker_tests(int argc, char** argv)
             }
             if (check_test_takes())
             {
-                check_test_lowering_inventory(&test);
                 check_test_typed_stream_census(&test);
-            }
-            if (check_test_takes())
-            {
-                check_test_node_census(&test);
             }
             if (check_test_takes())
             {
@@ -5357,11 +5335,6 @@ static int run_checker_tests(int argc, char** argv)
             if (check_test_takes())
             {
                 check_test_corpus_symbol_reasons(&test, clang);
-            }
-            // Dealt last, so that the units before it keep their parts and their random states.
-            if (check_test_takes())
-            {
-                check_test_tier0_entries(&test);
             }
             // The coded walk's classes (#1038) need every source fixture's counts: a part has only its own.
             if (check_test_part.count == 1)

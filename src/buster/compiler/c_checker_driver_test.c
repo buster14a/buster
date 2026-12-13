@@ -385,7 +385,7 @@ static int check_test_driver_clang_request(char* const* arguments, char** text, 
 // runs, as two children's do.
 static bool check_test_driver_timing_line(const char* line, size_t length)
 {
-    static const char* const markers[] = { "time-stage\t", "time-check\t", "time-process\t", "time-write\t", "selection-census-ticks\t" };
+    static const char* const markers[] = { "time-stage\t", "time-check\t", "time-process\t", "time-write\t" };
     static const char budget[] = "worker-budget\t";
     bool timing = length >= sizeof(budget) - 1 && memcmp(line, budget, sizeof(budget) - 1) == 0;
     for (uint32_t i = 0; !timing && i < BUSTER_ARRAY_LENGTH(markers); i += 1)
@@ -490,7 +490,7 @@ static void check_test_driver_compare_runs(char* const* arguments, int status, c
     bool reports = false;
     for (uint32_t i = 1; !reports && arguments[i] != NULL; i += 1)
     {
-        reports = strcmp(arguments[i], "--time-stages") == 0 || strcmp(arguments[i], "--lane-cpus") == 0 || strcmp(arguments[i], "--selection-census") == 0;
+        reports = strcmp(arguments[i], "--time-stages") == 0 || strcmp(arguments[i], "--lane-cpus") == 0;
     }
     const bool same_text = text != NULL && other_text != NULL &&
                            (strcmp(text, other_text) == 0 || (reports && check_test_driver_same_lines(text, other_text)));
@@ -1704,323 +1704,6 @@ static void check_test_driver_static_label_input(CheckTest* test, const char* cl
 static void check_test_driver_static_label(CheckTest* test, const char* executable, const char* directory)
 {
     check_test_driver_programs(test, NULL, executable, directory, "static-label", "program.c\tpolicy.expected", check_test_driver_static_label_input);
-}
-
-// --selection-census (#2536's step 2.1): on a unit whose exact selection leaves out a function only a constant if's dead arm
-// calls (`arm`) and one only an association _Generic doesn't select names (`association`), and leaves out of its symbols
-// a string literal only sizeof reads and memcpy, a call of which the code computes, the report's three censuses, by both
-// paths: each a superset (no body misses a reference); the walk's selection keeps both functions, the scan's both and
-// the two symbols, the pruned scan's the association alone, by the writer's dropped arms and by its own (the pass before
-// the bodies' controls, #2536's step 2.2); then the ticks' line. A unit of overloads has no scan, one of one function the
-// same references everywhere, and one of constant arms tells the writer's dropped arms from the pass's: a constant
-// switch's dead case, which only the writer leaves out. Each object is the one without the option.
-static void check_test_driver_selection_census(CheckTest* test, const char* clang, const char* executable, const char* directory, const CheckDriverProgramInput* inputs)
-{
-    const char* program = check_test_driver_input_text(test, inputs + 0);
-    const char* overloads = check_test_driver_input_text(test, inputs + 1);
-    const char* plain = check_test_driver_input_text(test, inputs + 2);
-    // A constant switch's dead case, which the writer leaves out and the pass keeps, a constant if's dead else, which both
-    // leave out, and an if (0)'s arm that a goto enters, which both keep.
-    const char* arms = check_test_driver_input_text(test, inputs + 3);
-    // A builtin that only an unevaluated operand reaches (#2536's step 2.2c.3, part 2), which the candidates' pass lists and
-    // the bodies don't, with a helper the bodies' plan hasn't and the errno function its runtime preparation needs.
-    const char* unevaluated = check_test_driver_input_text(test, inputs + 4);
-    // Compound literals in a static local's initializer (#2536's step 2.2c.3, part 3), whose leaves the candidates' pass
-    // reaches and the references' walk, which takes static initializers as data, doesn't: its compound literals differ.
-    const char* static_compound = check_test_driver_input_text(test, inputs + 5);
-    // A constant switch's dead case that declares a local (#2536's step 2.2c.4, part 1): the writer leaves the case out and
-    // the pass keeps it, so that a lowering over the pass's ranges would place the local the writer's leave out.
-    const char* switch_local = check_test_driver_input_text(test, inputs + 6);
-    const char* const sources[] = { program, overloads, plain, arms, unevaluated, static_compound, switch_local };
-    static const char* const expected[][9] = {
-        {
-            "selection-census\tbodies\t5\tdropped\t1\tselected-bodies\t3\t",
-            "\twalk\tdiffering\t1\tunarmed\t0\tmissing\t0\tselection\tdifferent\textra-bodies\t2\textra-symbols\t2\t",
-            "\tscan\tdiffering\t1\tunarmed\t0\tmissing\t0\tselection\tdifferent\textra-bodies\t2\textra-symbols\t4\t",
-            "\tarms\tdiffering\t1\tunarmed\t0\tmissing\t0\tselection\tdifferent\textra-bodies\t1\textra-symbols\t1\t",
-            "\tpass\tdiffering\t1\tunarmed\t0\tmissing\t0\tselection\tdifferent\textra-bodies\t1\textra-symbols\t1\n",
-            "\nselection-census-ticks\treferences\t",
-            "\nselection-census-builtins\texact\t1\tcandidates\t1\textra\t0\tmissing\t0\thelpers\t0\tcandidate-helpers\t0\thelpers-same\t1\truntime-same\t1\n",
-            "\nselection-census-statements\tinitializers\t2\tcandidates\t2\tsame\t1\tcompounds\t0\tcandidates\t0\tsame\t1\tasms\t0\tcandidates\t0\tsame\t1\n",
-            "\nselection-census-ranges\twriter\t2\tpass\t2\tsame\t1\tlocals-same\t1\n",
-        },
-        {
-            "selection-census\tbodies\t3\tdropped\t0\tselected-bodies\t2\t",
-            "\twalk\tdiffering\t0\tunarmed\t0\tmissing\t0\tselection\tsame-references\t",
-            "\tscan\tdiffering\t0\tunarmed\t0\tmissing\t0\tselection\tnone\t",
-            "\tarms\tdiffering\t0\tunarmed\t0\tmissing\t0\tselection\tnone\textra-bodies\t0\textra-symbols\t0\t",
-            "\tpass\tdiffering\t0\tunarmed\t0\tmissing\t0\tselection\tnone\textra-bodies\t0\textra-symbols\t0\n",
-            "\nselection-census-ticks\treferences\t",
-            "\nselection-census-builtins\texact\t0\tcandidates\t0\textra\t0\tmissing\t0\thelpers\t0\tcandidate-helpers\t0\thelpers-same\t1\truntime-same\t1\n",
-            "\nselection-census-statements\tinitializers\t0\tcandidates\t0\tsame\t1\tcompounds\t0\tcandidates\t0\tsame\t1\tasms\t0\tcandidates\t0\tsame\t1\n",
-            "\nselection-census-ranges\twriter\t0\tpass\t0\tsame\t1\tlocals-same\t1\n",
-        },
-        {
-            "selection-census\tbodies\t1\tdropped\t0\tselected-bodies\t1\t",
-            "\twalk\tdiffering\t0\tunarmed\t0\tmissing\t0\tselection\tsame-references\t",
-            "\tscan\tdiffering\t0\tunarmed\t0\tmissing\t0\tselection\tsame-references\t",
-            "\tarms\tdiffering\t0\tunarmed\t0\tmissing\t0\tselection\tsame-references\textra-bodies\t0\textra-symbols\t0\t",
-            "\tpass\tdiffering\t0\tunarmed\t0\tmissing\t0\tselection\tsame-references\textra-bodies\t0\textra-symbols\t0\n",
-            "\nselection-census-ticks\treferences\t",
-            "\nselection-census-builtins\texact\t0\tcandidates\t0\textra\t0\tmissing\t0\thelpers\t0\tcandidate-helpers\t0\thelpers-same\t1\truntime-same\t1\n",
-            "\nselection-census-statements\tinitializers\t0\tcandidates\t0\tsame\t1\tcompounds\t0\tcandidates\t0\tsame\t1\tasms\t0\tcandidates\t0\tsame\t1\n",
-            "\nselection-census-ranges\twriter\t0\tpass\t0\tsame\t1\tlocals-same\t1\n",
-        },
-        {
-            "selection-census\tbodies\t5\tdropped\t1\tselected-bodies\t3\t",
-            "\twalk\tdiffering\t1\tunarmed\t0\tmissing\t0\tselection\tdifferent\textra-bodies\t2\textra-symbols\t2\t",
-            "\tscan\tdiffering\t1\tunarmed\t0\tmissing\t0\tselection\tdifferent\textra-bodies\t2\textra-symbols\t2\t",
-            "\tarms\tdiffering\t0\tunarmed\t0\tmissing\t0\tselection\tsame-references\textra-bodies\t0\textra-symbols\t0\t",
-            "\tpass\tdiffering\t1\tunarmed\t0\tmissing\t0\tselection\tdifferent\textra-bodies\t1\textra-symbols\t1\n",
-            "\nselection-census-ticks\treferences\t",
-            "\nselection-census-builtins\texact\t0\tcandidates\t0\textra\t0\tmissing\t0\thelpers\t0\tcandidate-helpers\t0\thelpers-same\t1\truntime-same\t1\n",
-            "\nselection-census-statements\tinitializers\t1\tcandidates\t1\tsame\t1\tcompounds\t0\tcandidates\t0\tsame\t1\tasms\t0\tcandidates\t0\tsame\t1\n",
-            "\nselection-census-ranges\twriter\t5\tpass\t2\tsame\t0\tlocals-same\t1\n",
-        },
-        {
-            "selection-census\tbodies\t1\tdropped\t0\tselected-bodies\t1\t",
-            "\twalk\tdiffering\t0\tunarmed\t0\tmissing\t0\tselection\tsame-references\t",
-            "\tscan\tdiffering\t0\tunarmed\t0\tmissing\t0\tselection\tsame-references\t",
-            "\tarms\tdiffering\t0\tunarmed\t0\tmissing\t0\tselection\tsame-references\textra-bodies\t0\textra-symbols\t0\t",
-            "\tpass\tdiffering\t0\tunarmed\t0\tmissing\t0\tselection\tsame-references\textra-bodies\t0\textra-symbols\t0\n",
-            "\nselection-census-ticks\treferences\t",
-            "\nselection-census-builtins\texact\t0\tcandidates\t1\textra\t1\tmissing\t0\thelpers\t0\tcandidate-helpers\t1\thelpers-same\t0\truntime-same\t0\n",
-            "\nselection-census-statements\tinitializers\t0\tcandidates\t0\tsame\t1\tcompounds\t0\tcandidates\t0\tsame\t1\tasms\t0\tcandidates\t0\tsame\t1\n",
-            "\nselection-census-ranges\twriter\t0\tpass\t0\tsame\t1\tlocals-same\t1\n",
-        },
-        {
-            "selection-census\tbodies\t1\tdropped\t0\tselected-bodies\t1\t",
-            "\twalk\tdiffering\t1\tunarmed\t1\tmissing\t0\tselection\tsame\textra-bodies\t0\textra-symbols\t0\t",
-            "\tscan\tdiffering\t1\tunarmed\t1\tmissing\t0\tselection\tsame\textra-bodies\t0\textra-symbols\t0\t",
-            "\tarms\tdiffering\t1\tunarmed\t1\tmissing\t0\tselection\tsame\textra-bodies\t0\textra-symbols\t0\t",
-            "\tpass\tdiffering\t1\tunarmed\t1\tmissing\t0\tselection\tsame\textra-bodies\t0\textra-symbols\t0\n",
-            "\nselection-census-ticks\treferences\t",
-            "\nselection-census-builtins\texact\t0\tcandidates\t0\textra\t0\tmissing\t0\thelpers\t0\tcandidate-helpers\t0\thelpers-same\t1\truntime-same\t1\n",
-            "\nselection-census-statements\tinitializers\t1\tcandidates\t1\tsame\t1\tcompounds\t1\tcandidates\t3\tsame\t0\tasms\t0\tcandidates\t0\tsame\t1\n",
-            "\nselection-census-ranges\twriter\t0\tpass\t0\tsame\t1\tlocals-same\t1\n",
-        },
-        {
-            "selection-census\tbodies\t1\tdropped\t1\tselected-bodies\t1\t",
-            "\twalk\tdiffering\t1\tunarmed\t0\tmissing\t0\tselection\tdifferent\textra-bodies\t0\textra-symbols\t1\t",
-            "\tscan\tdiffering\t1\tunarmed\t0\tmissing\t0\tselection\tdifferent\textra-bodies\t0\textra-symbols\t1\t",
-            "\tarms\tdiffering\t0\tunarmed\t0\tmissing\t0\tselection\tsame-references\textra-bodies\t0\textra-symbols\t0\t",
-            "\tpass\tdiffering\t1\tunarmed\t0\tmissing\t0\tselection\tdifferent\textra-bodies\t0\textra-symbols\t1\n",
-            "\nselection-census-ticks\treferences\t",
-            "\nselection-census-builtins\texact\t0\tcandidates\t0\textra\t0\tmissing\t0\thelpers\t0\tcandidate-helpers\t0\thelpers-same\t1\truntime-same\t1\n",
-            "\nselection-census-statements\tinitializers\t0\tcandidates\t0\tsame\t1\tcompounds\t0\tcandidates\t0\tsame\t1\tasms\t0\tcandidates\t0\tsame\t1\n",
-            "\nselection-census-ranges\twriter\t3\tpass\t0\tsame\t0\tlocals-same\t0\n",
-        },
-    };
-    static const char* const names[] = { "dead calls", "overloads", "one function", "constant arms", "an unevaluated builtin", "a static initializer's compound literals",
-                                          "a constant switch's local" };
-    char source[256];
-    char object[256];
-    char reference[256];
-    snprintf(source, sizeof(source), "%s/selection_census.c", directory);
-    snprintf(object, sizeof(object), "%s/selection_census.o", directory);
-    snprintf(reference, sizeof(reference), "%s/selection_census_reference.o", directory);
-    for (uint32_t s = 0; s < BUSTER_ARRAY_LENGTH(sources); s += 1)
-    {
-        const bool written = parse_test_write(source, sources[s], strlen(sources[s]));
-        check_test_expect(test, written, "the selection census's fixture is written");
-        for (uint32_t path = 0; written && path < 2; path += 1)
-        {
-            char* const census_vector[] = { (char*)executable, "--selection-census", "-w", "-c", "-o", object, source, NULL };
-            char* const census_scalar[] = { (char*)executable, "--selection-census", "--scalar", "-w", "-c", "-o", object, source, NULL };
-            char* const plain_vector[] = { (char*)executable, "-w", "-c", "-o", reference, source, NULL };
-            char* const plain_scalar[] = { (char*)executable, "--scalar", "-w", "-c", "-o", reference, source, NULL };
-            char* text = NULL;
-            const int status = check_test_driver_spawn(path == 0 ? census_vector : census_scalar, &text);
-            bool reported = status == 0 && text != NULL;
-            for (uint32_t e = 0; reported && e < BUSTER_ARRAY_LENGTH(expected[s]); e += 1)
-            {
-                reported = strstr(text, expected[s][e]) != NULL;
-            }
-            free(text);
-            text = NULL;
-            const int plain_status = check_test_driver_spawn(path == 0 ? plain_vector : plain_scalar, &text);
-            free(text);
-            char description[160];
-            snprintf(description, sizeof(description), "--selection-census on %s%s: its censuses, and the object without it", names[s], path == 0 ? "" : ", scalar");
-            check_test_expect(test, reported && plain_status == 0 && check_test_driver_same_files(object, reference), description);
-        }
-    }
-    unlink(source);
-    unlink(object);
-    unlink(reference);
-}
-
-// --provisional-selection (#2536's step 2.2b): -c's code numbered by the candidates' selection, its extra symbols left
-// out of the object as placeholders. On a unit whose extra symbols are an extern and a literal that only _Generic's other
-// association names, and one whose extra ones are static objects (by -g too): the selection serves, with its extra
-// symbols reported; on one whose candidates keep a body the exact selection doesn't (a function only _Generic's other
-// association names), the exact selection serves; on a plain one it serves without extras. By both paths, each object
-// the one without the option.
-static void check_test_driver_provisional_selection(CheckTest* test, const char* clang, const char* executable, const char* directory, const CheckDriverProgramInput* inputs)
-{
-    const char* externs = check_test_driver_input_text(test, inputs + 0);
-    const char* statics = check_test_driver_input_text(test, inputs + 1);
-    const char* body = check_test_driver_input_text(test, inputs + 2);
-    const char* plain = check_test_driver_input_text(test, inputs + 3);
-    // The candidates' builtins (#2536's step 2.2c.3, part 2): a helper that only an unevaluated operand reaches, which the
-    // candidates' pass takes and the bodies don't, so that their helpers differ; the same helper reached by a call too,
-    // whose plan is the bodies'; and a target("default") group, whose state the tail before the loop took over the
-    // candidates' references (#2536's step 2.2c.2), which the emission refused before check_program_target_states.
-    const char* unevaluated = check_test_driver_input_text(test, inputs + 4);
-    const char* evaluated = check_test_driver_input_text(test, inputs + 5);
-    // A static local's initializer's compound literals, which the candidates' pass reaches and the references don't, so that
-    // the pools' compound literals differ; and an asm statement, whose plan is the controls' (#2536's step 2.2c.3, part 3).
-    const char* static_compound = check_test_driver_input_text(test, inputs + 6);
-    const char* assembly = check_test_driver_input_text(test, inputs + 7);
-    // A constant switch's dead case that declares a local (#2536's step 2.2c.4, part 1), which the lowering over the pass's
-    // ranges would place: its frame would differ.
-    const char* switch_local = check_test_driver_input_text(test, inputs + 8);
-    const char* target = check_test_driver_input_text(test, inputs + 9);
-    const char* const sources[] = { externs, statics, statics, body, plain, unevaluated, evaluated, target, static_compound, assembly, switch_local };
-    static const bool debug[] = { false, false, true, false, false, false, false, false, false, false, false };
-    static const char* const expected[] = {
-        "provisional-selection\tused\t1\textra-symbols\t2\n",
-        "provisional-selection\tused\t1\textra-symbols\t1\n",
-        "provisional-selection\tused\t1\textra-symbols\t1\n",
-        "provisional-selection\tused\t0\textra-symbols\t0\n",
-        "provisional-selection\tused\t1\textra-symbols\t0\n",
-        "provisional-selection\tused\t0\textra-symbols\t0\n",
-        "provisional-selection\tused\t1\textra-symbols\t0\n",
-        "provisional-selection\tused\t0\textra-symbols\t0\n",
-        "provisional-selection\tused\t0\textra-symbols\t0\n",
-        "provisional-selection\tused\t1\textra-symbols\t0\n",
-        "provisional-selection\tused\t0\textra-symbols\t0\n",
-    };
-    static const char* const names[] = { "extern and literal extras", "static extras", "static extras by -g", "an extra body", "no extras", "an unevaluated helper",
-                                          "a helper reached twice", "a target group", "a static initializer's compound literals", "an asm statement",
-                                          "a constant switch's local" };
-    char source[256];
-    char object[256];
-    char reference[256];
-    snprintf(source, sizeof(source), "%s/provisional_selection.c", directory);
-    snprintf(object, sizeof(object), "%s/provisional_selection.o", directory);
-    snprintf(reference, sizeof(reference), "%s/provisional_selection_reference.o", directory);
-    for (uint32_t s = 0; s < BUSTER_ARRAY_LENGTH(sources); s += 1)
-    {
-        const bool written = parse_test_write(source, sources[s], strlen(sources[s]));
-        check_test_expect(test, written, "the provisional selection's fixture is written");
-        for (uint32_t path = 0; written && path < 2; path += 1)
-        {
-            const char* g = debug[s] ? "-g" : "-w";
-            const char* scalar = path == 0 ? "-w" : "--scalar";
-            char* const provisional[] = { (char*)executable, "--provisional-selection", (char*)scalar, (char*)g, "-c", "-o", object, source, NULL };
-            char* const exact[] = { (char*)executable, (char*)scalar, (char*)g, "-c", "-o", reference, source, NULL };
-            char* text = NULL;
-            const int status = check_test_driver_spawn(provisional, &text);
-            const bool reported = status == 0 && text != NULL && strstr(text, expected[s]) != NULL;
-            free(text);
-            text = NULL;
-            const int exact_status = check_test_driver_spawn(exact, &text);
-            free(text);
-            char description[160];
-            snprintf(description, sizeof(description), "--provisional-selection on %s%s: its report, and the object without it", names[s],
-                     path == 0 ? "" : ", scalar");
-            check_test_expect(test, reported && exact_status == 0 && check_test_driver_same_files(object, reference), description);
-        }
-    }
-    unlink(source);
-    unlink(object);
-    unlink(reference);
-}
-
-// `text` without the lines of --provisional-selection's and --windowed-loop's reports, in place.
-static void check_test_driver_drop_reports(char* text)
-{
-    char* write = text;
-    const char* read = text;
-    while (read != NULL && *read != 0)
-    {
-        const char* end = strchr(read, '\n');
-        const size_t length = end != NULL ? (size_t)(end - read) + 1 : strlen(read);
-        const bool report = strncmp(read, "provisional-selection\t", 22) == 0 || strncmp(read, "windowed-loop\t", 14) == 0;
-        if (!report)
-        {
-            memmove(write, read, length);
-            write += length;
-        }
-        read += length;
-    }
-    if (write != NULL)
-    {
-        *write = 0;
-    }
-}
-
-// --windowed-loop (#2536's step 2.2c.4, part 2): the provisional selection's code lowered as the program's loop runs, each
-// window's bodies' loop before its lowering, and the object after the tail, the diagnostics and the exact selection. At
-// W of 1, 2,048 and ∞ (--emit-window=0), each source's exit status, stderr (but the options' reports) and object are the
-// plain -c's, and its report says whether the windowed code served: a unit whose provisional selection doesn't serve (a
-// constant switch's local, #2536's step 2.2c.4, part 1) or whose emission refuses a body takes the exact selection's
-// emission after the loop, and a body's error stops the unit before either.
-static void check_test_driver_windowed_loop(CheckTest* test, const char* clang, const char* executable, const char* directory, const CheckDriverProgramInput* inputs)
-{
-    const char* plain = check_test_driver_input_text(test, inputs + 0);
-    const char* naked = check_test_driver_input_text(test, inputs + 1);
-    const char* switch_local = check_test_driver_input_text(test, inputs + 2);
-    const char* region = check_test_driver_input_text(test, inputs + 3);
-    const char* callee = check_test_driver_input_text(test, inputs + 4);
-    const char* error = check_test_driver_input_text(test, inputs + 5);
-    static const char refused[] = "float f(float* p) { return __atomic_fetch_add(p, 1.0f, __ATOMIC_SEQ_CST); }\n";
-    const char* const sources[] = { plain, naked, switch_local, region, callee, error, refused };
-    static const char* const expected[] = {
-        "windowed-loop\tserved\t1\n",
-        "windowed-loop\tserved\t1\n",
-        "windowed-loop\tserved\t0\n",
-        "windowed-loop\tserved\t1\n",
-        "windowed-loop\tserved\t1\n",
-        NULL,
-        "windowed-loop\tserved\t0\n",
-    };
-    static const char* const names[] = {
-        "plain bodies",
-        "a naked function",
-        "a constant switch's local",
-        "a statement expression's static",
-        "an inline callee",
-        "a body's error",
-        "a refused body",
-    };
-    static const char* const windows[] = { "--emit-window=1", "--emit-window=2048", "--emit-window=0" };
-    char source[256];
-    char object[256];
-    char reference[256];
-    snprintf(source, sizeof(source), "%s/windowed_loop.c", directory);
-    snprintf(object, sizeof(object), "%s/windowed_loop.o", directory);
-    snprintf(reference, sizeof(reference), "%s/windowed_loop_reference.o", directory);
-    for (uint32_t s = 0; s < BUSTER_ARRAY_LENGTH(sources); s += 1)
-    {
-        const bool written = parse_test_write(source, sources[s], strlen(sources[s]));
-        check_test_expect(test, written, "the windowed loop's fixture is written");
-        for (uint32_t w = 0; written && w < BUSTER_ARRAY_LENGTH(windows); w += 1)
-        {
-            unlink(object);
-            unlink(reference);
-            char* const windowed[] = { (char*)executable, "--windowed-loop", (char*)windows[w], "-w", "-c", "-o", object, source, NULL };
-            char* const exact[] = { (char*)executable, (char*)windows[w], "-w", "-c", "-o", reference, source, NULL };
-            char* text = NULL;
-            char* exact_text = NULL;
-            const int status = check_test_driver_spawn(windowed, &text);
-            const int exact_status = check_test_driver_spawn(exact, &exact_text);
-            const bool reported = text != NULL && (expected[s] != NULL ? strstr(text, expected[s]) != NULL : strstr(text, "windowed-loop\t") == NULL);
-            check_test_driver_drop_reports(text);
-            const bool same_text = text != NULL && exact_text != NULL && strcmp(text, exact_text) == 0;
-            const bool objects = access(object, F_OK) == 0 || access(reference, F_OK) == 0;
-            const bool same_object = objects ? check_test_driver_same_files(object, reference) : true;
-            free(text);
-            free(exact_text);
-            char description[160];
-            snprintf(description, sizeof(description), "--windowed-loop %s on %s: its report, and the status, stderr and object without it", windows[w], names[s]);
-            check_test_expect(test, reported && status == exact_status && same_text && same_object, description);
-        }
-    }
-    unlink(source);
-    unlink(object);
-    unlink(reference);
 }
 
 // --parse-tile=N (#2536): the parse by tiles of about N tokens (parse_vector_tiles). At tiles of a token (every
@@ -9710,8 +9393,6 @@ static void check_test_driver_optimize_pragmas(CheckTest* test, const char* clan
 #include "c_check_asm_label_auto_driver_test.c"
 #include "c_check_assert_const_driver_test.c"
 #include "c_check_assert_bool_driver_test.c"
-#include "c_check_node_bodies_driver_test.c"
-#include "c_check_node_gate_driver_test.c"
 #include "c_check_constant_logical_driver_test.c"
 #include "c_check_default_path_driver_test.c"
 #include "c_check_query_bool_driver_test.c"
@@ -9742,7 +9423,6 @@ static void check_test_driver_optimize_pragmas(CheckTest* test, const char* clan
 #include "c_check_enum_arithmetic_driver_test.c"
 #include "c_check_float_precision_driver_test.c"
 #include "c_check_vla_fold_driver_test.c"
-#include "c_check_branch_truth_driver_test.c"
 #include "c_check_for_loop_driver_test.c"
 #include "c_check_enum_cast_driver_test.c"
 #include "c_check_type_safety_driver_test.c"
@@ -10004,8 +9684,6 @@ static int run_checker_driver_tests(int argc, char** argv)
     bool assert_diagnostics_only = false;
     // --unused-comparison-only: discarded comparisons' assignment-note eligibility (#2906).
     bool unused_comparison_only = false;
-    // --branch-truth-only: the bit before a branch condition's fold against the fold (#1340).
-    bool branch_truth_only = false;
     // --float-precision-only: -Wimplicit-float-conversion's and -Wliteral-range's floating comparisons (#1875).
     bool float_precision_only = false;
     bool reach_filter_only = false;
@@ -10139,10 +9817,6 @@ static int run_checker_driver_tests(int argc, char** argv)
         {
             query_bool_only = true;
         }
-        else if (strcmp(argv[i], "--branch-truth-only") == 0)
-        {
-            branch_truth_only = true;
-        }
         else if (strcmp(argv[i], "--assert-diagnostics-only") == 0)
         {
             assert_diagnostics_only = true;
@@ -10247,7 +9921,7 @@ static int run_checker_driver_tests(int argc, char** argv)
                              (uint32_t)operand_diagnostics_only + (uint32_t)label_attributes_only + (uint32_t)attribute_recovery_only + (uint32_t)assert_bool_only +
                              (uint32_t)malformed_calls_only + (uint32_t)record_extensions_only + (uint32_t)auto_qualifiers_only + (uint32_t)query_bool_only +
                              (uint32_t)run_modes_only + (uint32_t)correctness_edges_only + (uint32_t)imaginary_bit_int_only + (uint32_t)unused_comparison_only + (uint32_t)assert_diagnostics_only +
-                             (uint32_t)float_precision_only + (uint32_t)reach_filter_only + (uint32_t)branch_truth_only +
+                             (uint32_t)float_precision_only + (uint32_t)reach_filter_only +
                              (uint32_t)constant_logical_only + (uint32_t)quiet_roots_only + (uint32_t)pic_only + (uint32_t)string_plus_only + (uint32_t)initializer_diagnostics_only +
                              (uint32_t)stack_protector_only + (uint32_t)cf_protection_only + (uint32_t)visibility_only +
                              (uint32_t)invalid_records_only + (uint32_t)format_matches_only + (uint32_t)hex_escape_recovery_only + (uint32_t)missing_variable_only;
@@ -10869,10 +10543,6 @@ static int run_checker_driver_tests(int argc, char** argv)
     {
         check_test_driver_unused_comparisons(&test, clang, executable, directory);
     }
-    if (temporary && branch_truth_only)
-    {
-        check_test_driver_branch_truth(&test, clang, executable, directory);
-    }
     if (temporary && float_precision_only)
     {
         check_test_driver_float_precision(&test, clang, executable, directory);
@@ -11252,7 +10922,7 @@ static int run_checker_driver_tests(int argc, char** argv)
                 .weight = 500,
             },
             {
-                .check = check_test_driver_assert_bool_and_node,
+                .check = check_test_driver_assert_bool,
                 .weight = 730,
             },
             {
@@ -11338,11 +11008,6 @@ static int run_checker_driver_tests(int argc, char** argv)
             {
                 .check = check_test_driver_sizeof_array_decay,
                 .weight = 47,
-            },
-            // The bit before a branch condition's fold (#1340), against the fold at every node.
-            {
-                .check = check_test_driver_branch_truth,
-                .weight = 600,
             },
         };
         for (uint32_t s = 0; !lazy && s < BUSTER_ARRAY_LENGTH(sweeps); s += 1)
@@ -12052,9 +11717,6 @@ static int run_checker_driver_tests(int argc, char** argv)
                 check_test_driver_programs(&test, clang, executable, directory, "asm-symbols", "program.c\trefused.c", check_test_driver_asm_symbols);
                 check_test_driver_setjmp_held(&test, executable, directory);
                 check_test_driver_static_label(&test, executable, directory);
-                check_test_driver_programs(&test, clang, executable, directory, "selection-census", "program.c\toverloads.c\tplain.c\tarms.c\tunevaluated.c\tstatic-compound.c\tswitch-local.c", check_test_driver_selection_census);
-                check_test_driver_programs(&test, clang, executable, directory, "provisional-selection", "externs.c\tstatics.c\tbody.c\tplain.c\tunevaluated.c\tevaluated.c\tstatic-compound.c\tassembly.c\tswitch-local.c\ttarget.c", check_test_driver_provisional_selection);
-                check_test_driver_programs(&test, clang, executable, directory, "windowed-loop", "plain.c\tnaked.c\tswitch-local.c\tregion.c\tcallee.c\terror.c", check_test_driver_windowed_loop);
                 check_test_driver_programs(&test, clang, executable, directory, "parse-tiles", "names.c\told-style.c\tcut-short.c\terror.c", check_test_driver_parse_tiles);
                 check_test_driver_codegen_refusals(&test, executable, directory);
             }
