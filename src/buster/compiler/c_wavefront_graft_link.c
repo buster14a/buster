@@ -55,7 +55,7 @@ static int wfg_extract(WfEngine* e, WfgCache* c, WfgPlan* plan)
 {
     WfGraft* const g = e->graft;
     int result = WFG_EXTRACT_OK;
-    if (g->failed || g->dyn_unknown != 0u || e->tdata_used != 0u || e->tbss_used != 0u || e->sym_alias_count != 0u)
+    if (g->failed || g->dyn_unknown != 0u || e->tdata_used != 0u || e->tbss_used != 0u || e->sym_alias_count != 0u || g->escape_count != 0u || g->depth_faults != 0u)
     {
         plan->why = "the reduced unit used something this path does not patch";
         return WFG_EXTRACT_FAIL;
@@ -97,7 +97,7 @@ static int wfg_extract(WfEngine* e, WfgCache* c, WfgPlan* plan)
             result = WFG_EXTRACT_FAIL;
             break;
         }
-        if ((mit->flags & (WFG_F_LEAKY | WFG_F_EXTERN | WFG_F_SHADOW | WFG_F_RAW | WFG_F_KNR | WFG_F_UNKNOWN_DYN)) != 0u ||
+        if ((mit->flags & (WFG_F_LEAKY | WFG_F_EXTERN | WFG_F_SHADOW | WFG_F_RAW | WFG_F_KNR | WFG_F_UNKNOWN_DYN | WFG_F_UNDECLARED)) != 0u ||
             mit->tda0 != mit->tda1 || mit->tbs0 != mit->tbs1 || (t->emits && mit->fn_sym == 0u))
         {
             plan->why = "the new body does something that reaches past the function";

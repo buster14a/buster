@@ -30,6 +30,7 @@
 #define WFG_UNIT_R_LAYOUT 0x2000u    // a section's bytes are not the sum of the items' recorded ranges
 #define WFG_UNIT_R_RELOC 0x4000u     // text relocations are not ordered by offset
 #define WFG_UNIT_R_RECORDER 0x8000u  // the recorder ran out of room
+#define WFG_UNIT_R_ESCAPE 0x10000u   // a branch lands outside its own function: a body the parser did not understand
 
 #define WFG_FILE_MAIN 0x1u
 #define WFG_FILE_HAS_LINE 0x2u // a #line directive ran in it
@@ -376,25 +377,74 @@ static uint32_t wfg_directive_kind(const uint8_t* src, uint32_t off, uint32_t en
     return kind;
 }
 
-// Walks a body's raw text for lines that could be directives: every `#` that only white space and comments precede
-// on its line, whatever state the text around it is in. Conditionals may stand in a body. #define and #undef lines
-// may stand there too, and their text is hashed so that a later compile can tell they did not change. Anything
-// else, or conditionals that do not balance, gives false. (The engine reads no digraphs or trigraphs, so `#` is
-// the only spelling.)
+// Walks a body's raw text.
+//   Directives: every `#` that only white space and comments precede on its line counts as one, whatever state the
+//   text around it is in. Conditionals may stand in a body. #define and #undef lines may stand there too, and
+//   their text is hashed so that a later compile can tell they did not change. Anything else gives false.
+//   Parentheses: outside comments and literals they must balance, and be closed at every directive and at the end.
+//   An open one could be a macro call that goes on collecting arguments past the body's `}`, into text this path
+//   takes to be unchanged.
+// (The engine reads no digraphs or trigraphs, so `#` is the only spelling.)
 BUSTER_WF_COLD
 static bool wfg_body_scan(const uint8_t* p, uint32_t n, uint64_t* out_dir_hash, bool* out_has_define)
 {
     bool ok = true;
-    int32_t depth = 0;
+    int32_t if_depth = 0;
+    int32_t paren = 0;
     uint32_t line = 0u;
     WfgHash acc = { 0u, 0u };
     bool has_define = false;
-    for (uint32_t i = 0u; i < n && ok; i += 1u)
+    uint32_t i = 0u;
+    while (i < n && ok)
     {
         const uint8_t c = p[i];
         if (c == '\n')
         {
             line = i + 1u;
+            i += 1u;
+        }
+        else if (c == '(')
+        {
+            paren += 1;
+            i += 1u;
+        }
+        else if (c == ')')
+        {
+            paren -= 1;
+            if (paren < 0) ok = false;
+            i += 1u;
+        }
+        else if (c == '"' || c == '\'')
+        {
+            i += 1u;
+            while (i < n && p[i] != c && p[i] != '\n')
+            {
+                if (p[i] == '\\' && i + 1u < n)
+                {
+                    i += 1u;
+                    if (p[i] == '\n') line = i + 1u;
+                }
+                i += 1u;
+            }
+            if (i < n && p[i] == c) i += 1u;
+        }
+        else if (c == '/' && i + 1u < n && p[i + 1u] == '*')
+        {
+            i += 2u;
+            while (i + 1u < n && !(p[i] == '*' && p[i + 1u] == '/'))
+            {
+                if (p[i] == '\n') line = i + 1u;
+                i += 1u;
+            }
+            i = i + 2u <= n ? i + 2u : n;
+        }
+        else if (c == '/' && i + 1u < n && p[i + 1u] == '/')
+        {
+            while (i < n && p[i] != '\n')
+            {
+                if (p[i] == '\\' && i + 1u < n && p[i + 1u] == '\n') i += 1u;
+                i += 1u;
+            }
         }
         else if (c == '#')
         {
@@ -432,13 +482,14 @@ static bool wfg_body_scan(const uint8_t* p, uint32_t n, uint64_t* out_dir_hash, 
                 uint32_t name_off = 0u;
                 uint32_t name_len = 0u;
                 const uint32_t kind = wfg_directive_kind(p, i, end, &name_off, &name_len);
+                if (paren != 0) ok = false;
                 if (kind == WFG_DIR_CONDITIONAL)
                 {
                     uint32_t w = i + 1u;
                     while (w < end && (p[w] == ' ' || p[w] == '\t')) w += 1u;
-                    if (w + 1u < end && p[w] == 'i' && p[w + 1u] == 'f') depth += 1;
-                    else if (w + 4u < end && memcmp(p + w, "endif", 5u) == 0) depth -= 1;
-                    if (depth < 0) ok = false;
+                    if (w + 1u < end && p[w] == 'i' && p[w + 1u] == 'f') if_depth += 1;
+                    else if (w + 4u < end && memcmp(p + w, "endif", 5u) == 0) if_depth -= 1;
+                    if (if_depth < 0) ok = false;
                 }
                 else if (kind == WFG_DIR_DEFINE || kind == WFG_DIR_UNDEF)
                 {
@@ -449,17 +500,22 @@ static bool wfg_body_scan(const uint8_t* p, uint32_t n, uint64_t* out_dir_hash, 
                 {
                     ok = false;
                 }
-                if (end > i + 1u)
-                {
-                    i = end - 1u;
-                    line = end;
-                }
+                i = end > i ? end : i + 1u;
+                line = i;
             }
+            else
+            {
+                i += 1u;
+            }
+        }
+        else
+        {
+            i += 1u;
         }
     }
     *out_dir_hash = acc.lo;
     *out_has_define = has_define;
-    return ok && depth == 0;
+    return ok && if_depth == 0 && paren == 0;
 }
 
 // --- Building the index from a recording ----------------------------------------------------------------------------
@@ -627,6 +683,7 @@ static bool wfg_finalize(WfEngine* eng, WfgOut* o)
     const uint8_t* const src = eng->src;
     uint32_t unit_flags = 0u;
     if (g->failed) unit_flags |= WFG_UNIT_R_RECORDER;
+    if (g->escape_count != 0u || g->depth_faults != 0u) unit_flags |= WFG_UNIT_R_ESCAPE;
     if (g->dyn_unknown != 0u) unit_flags |= WFG_UNIT_R_DYN;
     if (eng->sym_alias_count != 0u) unit_flags |= WFG_UNIT_R_ALIAS;
     if (eng->tdata_used != 0u || eng->tbss_used != 0u) unit_flags |= WFG_UNIT_R_TLS;
@@ -1075,7 +1132,7 @@ static bool wfg_finalize(WfEngine* eng, WfgOut* o)
             }
         }
     }
-    if ((unit_flags & 0xff00u) != 0u) unit_flags |= WFG_UNIT_NO_SPLICE;
+    if ((unit_flags & 0xffff00u) != 0u) unit_flags |= WFG_UNIT_NO_SPLICE;
     memset(&o->h, 0, sizeof(o->h));
     o->h.magic = WFG_CACHE_MAGIC;
     o->h.version = WFG_CACHE_VERSION;

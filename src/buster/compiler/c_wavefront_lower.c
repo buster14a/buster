@@ -13139,10 +13139,10 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                                           ((decl_flags & 1u) != 0u || (decl_flags & 8u) != 0u || eng->decl_is_gnu_inline);
                 if (__builtin_expect(defer_inline && wf_defer_static_inline_cold(eng, name_id, base_ty, fn_flags | 1u, nparams, is_variadic, body_start, body_end), 0))
                 {
-                    WFG_FN_BODY(eng, name_id, body_start, body_end, 1u);
+                    WFG_FN_BODY(eng, name_id, body_start, body_end, 1u, nparams);
                     continue;
                 }
-                WFG_FN_BODY(eng, name_id, body_start, body_end, 0u);
+                WFG_FN_BODY(eng, name_id, body_start, body_end, 0u, nparams);
                 eng->fn_is_variadic = is_variadic;
                 wf_lower_function(eng, name_id, base_ty, fn_flags, body_start, body_end);
                 eng->fn_is_variadic = false;
@@ -13286,7 +13286,7 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
                 if (a < 6u) { eng->param_ids[a] = pid; eng->param_types[a] = pty; }
             }
             eng->fn_is_variadic = d->is_variadic;
-            WFG_DEFERRED_BEGIN(eng, d->name_id);
+            WFG_DEFERRED_BEGIN(eng, d->name_id, d->nparams);
             wf_lower_function(eng, d->name_id, d->ret_ty, d->fn_flags, 0u, d->tok_count - 1u);
             eng->fn_is_variadic = false;
             if (eng->mop_count != 0u || eng->fn_fixup_count != 0u || eng->patch_count != 0u)

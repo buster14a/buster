@@ -341,9 +341,17 @@ int main(int argc, char** argv)
         return 1;
     }
 
+    static Buf before;
     for (uint32_t t = 0u; t < trials; t += 1u)
     {
         int kind = -1;
+        if (before.cap < cur.n + 1u)
+        {
+            before.cap = cur.n * 2u + 4096u;
+            before.p = (uint8_t*)realloc(before.p, before.cap);
+        }
+        memcpy(before.p, cur.p, cur.n);
+        before.n = cur.n;
         if (reset_every != 0u && t != 0u && t % reset_every == 0u)
         {
             memcpy(cur.p, pristine.p, pristine.n);
@@ -386,6 +394,8 @@ int main(int argc, char** argv)
         {
             n_mismatch += 1u;
             char keep[4200];
+            snprintf(keep, sizeof(keep), "%s/before-%u.c", work, t);
+            (void)write_file(keep, before.p, before.n);
             snprintf(keep, sizeof(keep), "%s/mismatch-%u.c", work, t);
             (void)write_file(keep, cur.p, cur.n);
             fprintf(stderr, "MISMATCH at trial %u (%s): graft rc=%d ref rc=%d; source kept as %s\n%s", t, kind == 8 ? "reset" : edit_names[kind], g, r, keep, err);

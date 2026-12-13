@@ -30,6 +30,7 @@
 #define WFG_F_NOENV 0x0800u     // the item cannot stand in an environment (opaque, K&R, raw tokens)
 #define WFG_F_UNKNOWN_DYN 0x1000u
 #define WFG_F_SHADOW 0x2000u    // the body binds a name that file scope also binds: the engine's type notes are not scoped
+#define WFG_F_UNDECLARED 0x4000u // the body may use a name nothing declares: what the engine makes of it depends on other bodies
 
 #define WFG_DYN_UNKNOWN_ROUNDS 2u
 
@@ -139,6 +140,10 @@ struct WfGraft
     uint32_t snap_cap;
     uint32_t* seen;
     uint32_t seen_epoch;
+    uint32_t* local_bound; // per identifier: the epoch of the body that last bound it locally
+    uint32_t local_epoch;
+    uint32_t escape_count; // branches whose target lies outside their own function
+    uint32_t depth_faults; // items that did not start at brace and parenthesis depth zero, or ended with locals bound
     WfgBuf env;
     WfgBuf ids;
     WfgRecSeg* segs;
@@ -233,6 +238,8 @@ static WfGraft* wfg_recorder_create(WfEngine* eng)
         g->snap_cap = BUSTER_WF_TILE_MAX;
         g->snap = (WfgSnap*)wfg_reserve((uint64_t)g->snap_cap * sizeof(WfgSnap));
         g->seen = (uint32_t*)wfg_reserve((uint64_t)BUSTER_WF_MAX_IDENTS * sizeof(uint32_t));
+        g->local_bound = (uint32_t*)wfg_reserve((uint64_t)BUSTER_WF_MAX_IDENTS * sizeof(uint32_t));
+        g->local_epoch = 1u;
         g->env.cap = UINT64_C(1) << 30;
         g->env.p = (uint8_t*)wfg_reserve(g->env.cap);
         g->ids.cap = UINT64_C(1) << 29;
@@ -247,7 +254,7 @@ static WfGraft* wfg_recorder_create(WfEngine* eng)
         g->leak_cap = 1u << 20;
         g->leaks = (WfgRecLeak*)wfg_reserve((uint64_t)g->leak_cap * sizeof(WfgRecLeak));
         g->deferred_item = UINT32_MAX;
-        if (g->leaks == NULL || g->items == NULL || g->snap == NULL || g->seen == NULL || g->env.p == NULL || g->ids.p == NULL ||
+        if (g->local_bound == NULL || g->leaks == NULL || g->items == NULL || g->snap == NULL || g->seen == NULL || g->env.p == NULL || g->ids.p == NULL ||
             g->segs == NULL || g->dirs == NULL || g->dyns == NULL || g->sym_ident == NULL)
         {
             wfg_fail(g, "graft recorder reserve failed");
@@ -369,10 +376,68 @@ static inline void wfg_leak_push(WfGraft* g, uint32_t item, uint32_t name_id)
     else wfg_fail(g, "graft leak log exhausted");
 }
 
+// Does the body in tile tokens [b0, b1] use, as a value, a name that nothing binds: not file scope, and not the
+// body itself? The engine compiles such a use without complaint, and what it emits depends on what other bodies
+// left behind for that name, which a body compiled alone does not see. Member names, tags, labels and calls are
+// not such uses; a local record's field names are counted here although they are harmless.
 BUSTER_WF_COLD
-static void wfg_shadow_cold(WfEngine* eng, uint32_t ident_id)
+static bool wfg_body_uses_undeclared(WfEngine* eng, uint32_t b0, uint32_t b1)
+{
+    const WfGraft* const g = eng->graft;
+    const uint8_t* const kinds = eng->tile->kind;
+    const uint32_t* const datas = eng->tile->data;
+    bool found = false;
+    uint32_t i = b0 + 1u;
+    while (i < b1 && !found)
+    {
+        const uint8_t k = kinds[i];
+        if ((k == WF_TOK_KW_ATTRIBUTE || k == WF_TOK_KW_BUILTIN_OFFSETOF || k == WF_TOK_KW_ASM) && kinds[i + 1u] == WF_TOK_LPAREN)
+        {
+            uint32_t depth = 0u;
+            i += 1u;
+            do
+            {
+                if (kinds[i] == WF_TOK_LPAREN) depth += 1u;
+                else if (kinds[i] == WF_TOK_RPAREN) depth -= 1u;
+                i += 1u;
+            } while (i < b1 && depth != 0u);
+            continue;
+        }
+        const uint32_t id = datas[i];
+        if (k == WF_TOK_IDENT && id != 0u && id < BUSTER_WF_MAX_IDENTS && wf_bind_sym_kind(eng->binds[id]) == WF_SYM_NONE &&
+            g->local_bound[id] != g->local_epoch)
+        {
+            const uint8_t prev = kinds[i - 1u];
+            const uint8_t next = kinds[i + 1u];
+            const uint8_t prev2 = i >= b0 + 2u ? kinds[i - 2u] : (uint8_t)WF_TOK_LBRACE;
+            const bool member_or_tag = prev == WF_TOK_DOT || prev == WF_TOK_ARROW || prev == WF_TOK_KW_STRUCT || prev == WF_TOK_KW_UNION ||
+                                       prev == WF_TOK_KW_ENUM || prev == WF_TOK_KW_GOTO;
+            const bool call = next == WF_TOK_LPAREN;
+            const bool label = next == WF_TOK_COLON && (prev == WF_TOK_SEMI || prev == WF_TOK_LBRACE || prev == WF_TOK_RBRACE || prev == WF_TOK_COLON);
+            const bool label_address = prev == WF_TOK_LAND && prev2 != WF_TOK_IDENT && prev2 != WF_TOK_INT && prev2 != WF_TOK_INT64 &&
+                                       prev2 != WF_TOK_RPAREN && prev2 != WF_TOK_RBRACKET && prev2 != WF_TOK_STR && prev2 != WF_TOK_CHAR &&
+                                       prev2 != WF_TOK_FLOAT;
+            const uint8_t* const sp = eng->str_pool + eng->ident_str_off[id];
+            const uint32_t sl = eng->ident_str_len[id];
+            const bool builtin = (sl == 8u && memcmp(sp, "__func__", 8u) == 0) || (sl == 12u && memcmp(sp, "__FUNCTION__", 12u) == 0) ||
+                                 (sl == 19u && memcmp(sp, "__PRETTY_FUNCTION__", 19u) == 0);
+            if (!member_or_tag && !call && !label && !label_address && !builtin)
+            {
+                found = true;
+                if (getenv("WFG_DEBUG") != NULL) fprintf(stderr, "wfg: undeclared use of %.*s (prev kind %u next kind %u)\n", (int)sl, (const char*)sp, prev, next);
+            }
+        }
+        i += 1u;
+    }
+    return found;
+}
+
+BUSTER_WF_COLD
+static void wfg_bind_local_cold(WfEngine* eng, uint32_t ident_id, uint64_t prev_bind)
 {
     WfGraft* const g = eng->graft;
+    if (ident_id < BUSTER_WF_MAX_IDENTS) g->local_bound[ident_id] = g->local_epoch;
+    if (wf_bind_sym_kind(prev_bind) < 3u) return;
     if (g->deferred_item != UINT32_MAX)
     {
         g->items[g->deferred_item].flags |= WFG_F_SHADOW;
@@ -382,6 +447,30 @@ static void wfg_shadow_cold(WfEngine* eng, uint32_t ident_id)
     {
         g->cur.flags |= WFG_F_SHADOW;
         wfg_leak_push(g, g->item_count, ident_id);
+    }
+}
+
+// Every branch of a well-formed function lands inside the function, past its first instruction, so its bytes can
+// be moved. A body the parser could not make sense of can leave a branch on a label that was never placed: it
+// lands wherever that slot last pointed, which is at or before the start of the batch being flushed (label
+// numbers restart with each batch), and then nothing about the function's bytes can be kept or moved.
+BUSTER_WF_COLD
+static void wfg_patches_cold(WfEngine* eng)
+{
+    WfGraft* const g = eng->graft;
+    const uint32_t* const labels = eng->label_off;
+    const uint32_t nf = eng->fn_fixup_count;
+    uint32_t fi = 0u;
+    for (uint32_t i = 0u; i < eng->patch_count; i += 1u)
+    {
+        const uint32_t off = eng->patches[i].text_off;
+        const uint32_t target = labels[eng->patches[i].label_id];
+        while (fi < nf && labels[eng->fn_fixups[fi].end_lbl] <= off) fi += 1u;
+        if (fi >= nf || target <= labels[eng->fn_fixups[fi].start_lbl] || target > labels[eng->fn_fixups[fi].end_lbl] ||
+            off < labels[eng->fn_fixups[fi].start_lbl])
+        {
+            g->escape_count += 1u;
+        }
     }
 }
 
@@ -752,7 +841,31 @@ static void wfg_item_close(WfEngine* eng, uint32_t p_end)
     }
     else
     {
-        uint32_t pf = wfg_print_tokens(eng, p0, sig_end);
+        // A definition with empty parentheses takes no arguments; the same tokens as a declaration would say nothing
+        // about them. The signature is written with `void` so that it means the same in both places.
+        uint32_t void_at = UINT32_MAX;
+        if (is_fn)
+        {
+            for (uint32_t i = sig_end; i > p0 + 1u && void_at == UINT32_MAX; i -= 1u)
+            {
+                if (kinds[i - 1u] == WF_TOK_RPAREN && kinds[i - 2u] == WF_TOK_LPAREN && i >= p0 + 3u && kinds[i - 3u] == WF_TOK_IDENT &&
+                    datas[i - 3u] == it->name_id)
+                {
+                    void_at = i - 1u;
+                }
+            }
+        }
+        uint32_t pf = 0u;
+        if (void_at != UINT32_MAX)
+        {
+            pf = wfg_print_tokens(eng, p0, void_at);
+            wfg_env_text(g, "void ", 5u);
+            pf |= wfg_print_tokens(eng, void_at, sig_end);
+        }
+        else
+        {
+            pf = wfg_print_tokens(eng, p0, sig_end);
+        }
         if (is_fn)
         {
             for (uint32_t i = p0; i < sig_end; i += 1u)
@@ -816,6 +929,11 @@ static void wfg_item_close(WfEngine* eng, uint32_t p_end)
     it->def_off = (uint32_t)(def_start / sizeof(uint32_t));
     it->def_n = (uint32_t)((g->ids.used - def_start) / sizeof(uint32_t));
 
+    if (is_fn && g->cur_body_known && it->kind == WFG_ITEM_FUNC)
+    {
+        if (wfg_body_uses_undeclared(eng, g->cur_body_start, g->cur_body_end < p_end ? g->cur_body_end : p_end - 1u)) it->flags |= WFG_F_UNDECLARED;
+    }
+    g->local_epoch += 1u;
     if (g->want_body_uses && is_fn && g->cur_body_known)
     {
         wfg_collect_uses(eng, g->cur_body_start, g->cur_body_end < p_end ? g->cur_body_end + 1u : p_end, &it->body_use_off, &it->body_use_n);
@@ -865,6 +983,17 @@ static void wfg_item_begin(WfEngine* eng, uint32_t p)
     g->cur_p0 = p;
     g->cur_body_known = false;
     g->open = true;
+    // An item starts at file scope. After a body the parser could not follow, the tile's depths can be off for
+    // everything that comes after it, and then later functions are lowered differently than they would be alone.
+    if (tile->brace_depth[p] != 0u || tile->paren_depth[p] != 0u || eng->undo_count != 0u || eng->expr_depth != 0u)
+    {
+        g->depth_faults += 1u;
+        if (getenv("WFG_DEBUG") != NULL)
+        {
+            fprintf(stderr, "wfg: item %u starts at brace depth %u paren depth %u undo %u expr %u\n", g->item_count, tile->brace_depth[p],
+                    tile->paren_depth[p], eng->undo_count, eng->expr_depth);
+        }
+    }
 
     // What the engine's tables hold for every identifier of the item, before it is lowered.
     uint32_t end = wf_next_bit(tile->top_end_mask, p, count);
@@ -927,9 +1056,15 @@ static void wfg_items_close_cold(WfEngine* eng, uint32_t p)
 }
 
 BUSTER_WF_COLD
-static void wfg_fn_body_cold(WfEngine* eng, uint32_t name_id, uint32_t body_start, uint32_t body_end, uint32_t deferred)
+static void wfg_fn_body_cold(WfEngine* eng, uint32_t name_id, uint32_t body_start, uint32_t body_end, uint32_t deferred, uint32_t nparams)
 {
     WfGraft* const g = eng->graft;
+    // Parameters are bound without the undo log: they count as the body's own names.
+    for (uint32_t a = 0u; a < nparams && a < BUSTER_WF_MAX_PARAMS; a += 1u)
+    {
+        const uint32_t pid = eng->param_ids_ext[a];
+        if (pid < BUSTER_WF_MAX_IDENTS) g->local_bound[pid] = g->local_epoch;
+    }
     if (g->open)
     {
         const uint32_t* const datas = eng->tile->data;
@@ -1006,7 +1141,7 @@ static void wfg_opaque_end_cold(WfEngine* eng)
 }
 
 BUSTER_WF_COLD
-static void wfg_deferred_begin_cold(WfEngine* eng, uint32_t name_id)
+static void wfg_deferred_begin_cold(WfEngine* eng, uint32_t name_id, uint32_t nparams)
 {
     WfGraft* const g = eng->graft;
     g->deferred_item = UINT32_MAX;
@@ -1023,6 +1158,12 @@ static void wfg_deferred_begin_cold(WfEngine* eng, uint32_t name_id)
         WfgRecItem* const it = &g->items[g->deferred_item];
         const WfTile* const tile = eng->tile;
         uint32_t n = 0u;
+        g->local_epoch += 1u;
+        for (uint32_t a = 0u; a < nparams && a < BUSTER_WF_MAX_PARAMS; a += 1u)
+        {
+            const uint32_t pid = eng->param_ids_ext[a];
+            if (pid < BUSTER_WF_MAX_IDENTS) g->local_bound[pid] = g->local_epoch;
+        }
         for (uint32_t i = 0u; i < tile->count && n < g->snap_cap; i += 1u)
         {
             const uint32_t id = tile->data[i];
@@ -1076,6 +1217,8 @@ static void wfg_deferred_end_cold(WfEngine* eng)
                 wfg_leak_push(g, g->deferred_item, sn->id);
             }
         }
+        if (eng->tile->count >= 2u && wfg_body_uses_undeclared(eng, 0u, eng->tile->count - 1u)) it->flags |= WFG_F_UNDECLARED;
+        g->local_epoch += 1u;
         if (g->want_body_uses)
         {
             wfg_collect_uses(eng, 0u, eng->tile->count, &it->body_use_off, &it->body_use_n);

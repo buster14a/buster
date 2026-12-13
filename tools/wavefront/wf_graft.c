@@ -251,6 +251,7 @@ int main(int argc, char** argv)
     uint32_t in_count = 0u;
     bool graft_off = getenv("BUSTER_GRAFT_OFF") != NULL;
     bool force_full = getenv("WFG_FORCE_FULL") != NULL;
+    bool graft_info = false;
     wfg_cfg.cache_dir = getenv("BUSTER_GRAFT_DIR");
     wfg_cfg.argc = argc;
     wfg_cfg.argv = argv;
@@ -267,6 +268,7 @@ int main(int argc, char** argv)
         else if (strcmp(arg, "--graft-stats") == 0) wfg_cfg.stats = true;
         else if (strcmp(arg, "--graft-no-splice") == 0) wfg_cfg.no_splice = true;
         else if (strcmp(arg, "--graft-off") == 0) graft_off = true;
+        else if (strcmp(arg, "--graft-info") == 0) graft_info = true;
         else if (strcmp(arg, "-nostdinc") == 0) a->pp_nostdinc = true;
         else if (strcmp(arg, "-o") == 0 && i + 1 < argc) wfg_cfg.out_path = argv[++i];
         else if (strcmp(arg, "--tile-target") == 0 && i + 1 < argc) a->tile_target = (uint32_t)strtoul(argv[++i], NULL, 10);
@@ -347,6 +349,45 @@ int main(int argc, char** argv)
     static WfgCache cache;
     static WfgPlan plan;
     const char* why = NULL;
+    if (graft_info)
+    {
+        // What the index holds for this command, for records and for the curious.
+        if (!wfg_cache_open(&cache, idx_path, key))
+        {
+            fprintf(stderr, "graft: no usable index at %s\n", idx_path);
+            return 1;
+        }
+        uint32_t nfunc = 0u, ninline = 0u, nseg = 0u, ntarget = 0u, nline = 0u, nflag[16] = { 0 };
+        for (uint32_t i = 0u; i < cache.nitems; i += 1u)
+        {
+            const WfgItem* const it = &cache.items[i];
+            if (it->kind != WFG_ITEM_FUNC && it->kind != WFG_ITEM_INLINE) continue;
+            if (it->kind == WFG_ITEM_FUNC) nfunc += 1u;
+            else ninline += 1u;
+            if (it->seg != WFG_NO_ITEM) nseg += 1u;
+            if (it->seg != WFG_NO_ITEM && (it->flags & WFG_F_BLOCKS_TARGET) == 0u) ntarget += 1u;
+            if ((it->flags & WFG_F_LINE) != 0u) nline += 1u;
+            for (uint32_t b = 0u; b < 16u; b += 1u) nflag[b] += (it->flags >> b) & 1u;
+        }
+        uint32_t line_segs = 0u;
+        uint64_t bytes = 0u;
+        for (uint32_t q = 0u; q < cache.nsegs; q += 1u)
+        {
+            if (cache.segs[q].item == WFG_NO_ITEM && (cache.segs[q].flags & WFG_SEG_DYN_LINE) != 0u) line_segs += 1u;
+            bytes += cache.segs[q].len;
+        }
+        printf("index %s\n", idx_path);
+        printf("  unit flags 0x%x%s; generation %u; index %llu bytes; object %llu bytes\n", cache.h->unit_flags,
+               (cache.h->unit_flags & WFG_UNIT_NO_SPLICE) != 0u ? " (not patched by function)" : "", cache.h->generation,
+               (unsigned long long)cache.size, (unsigned long long)cache.h->obj_size);
+        printf("  files %u (%llu bytes); segments %u; items %u; names %u; macro events %u; symbols %u; leaks %u\n", cache.nfiles,
+               (unsigned long long)bytes, cache.nsegs, cache.nitems, cache.nnames, cache.nmacros, cache.nsyms, cache.nleaks);
+        printf("  functions %u + %u deferred inline; with a body segment %u; can be compiled alone %u\n", nfunc, ninline, nseg, ntarget);
+        printf("  bodies that use __LINE__ %u; text outside bodies that uses __LINE__ %u segments\n", nline, line_segs);
+        printf("  blocked by: counter %u time %u leaky %u irregular %u knr %u raw %u directive %u extern %u noenv %u unknown-dyn %u shadow %u undeclared %u\n",
+               nflag[1], nflag[2], nflag[4], nflag[5], nflag[6], nflag[7], nflag[8], nflag[10], nflag[11], nflag[12], nflag[13], nflag[14]);
+        return 0;
+    }
     if (!force_full)
     {
         uint64_t t0 = wfg_now();

@@ -16,7 +16,7 @@
 #define WFG_VERIFY_CHANGED 2
 
 #define WFG_F_BLOCKS_TARGET (WFG_F_COUNTER | WFG_F_TIME | WFG_F_LEAKY | WFG_F_IRREGULAR | WFG_F_KNR | WFG_F_RAW | WFG_F_DIRECTIVE | \
-                             WFG_F_EXTERN | WFG_F_NOENV | WFG_F_UNKNOWN_DYN | WFG_F_SHADOW)
+                             WFG_F_EXTERN | WFG_F_NOENV | WFG_F_UNKNOWN_DYN | WFG_F_SHADOW | WFG_F_UNDECLARED)
 
 typedef struct WfgCache WfgCache;
 struct WfgCache

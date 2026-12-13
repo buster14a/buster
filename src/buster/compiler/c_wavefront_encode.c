@@ -655,6 +655,7 @@ static void wf_flush_and_patch_tile(WfEngine* eng)
     uint8_t* const text = eng->text;
     const uint32_t* const labels = eng->label_off;
     const uint32_t n = eng->patch_count;
+    WFG_PATCHES(eng);
     for (uint32_t i = 0u; i < n; i += 1u)
     {
         const uint32_t off = eng->patches[i].text_off;
