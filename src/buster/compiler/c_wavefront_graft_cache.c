@@ -18,7 +18,7 @@
 #include <sys/stat.h>
 
 #define WFG_CACHE_MAGIC UINT64_C(0x3254464152474657)
-#define WFG_CACHE_VERSION 6u
+#define WFG_CACHE_VERSION 7u
 
 #define WFG_UNIT_NO_SPLICE 0x0001u   // the object cannot be patched by function: see the reason bits
 #define WFG_UNIT_HAS_TIME 0x0002u    // __DATE__ or __TIME__ was expanded
@@ -83,6 +83,7 @@ struct WfgHeader
     uint64_t out_dev;
     uint64_t out_ino;
     int64_t out_mtime_ns;
+    int64_t out_ctime_ns;
     uint64_t out_size;
     uint32_t text_size;
     uint32_t rodata_size;
@@ -530,6 +531,16 @@ static bool wfg_body_scan(const uint8_t* p, uint32_t n, uint64_t* out_dir_hash, 
     return ok && if_depth == 0 && paren == 0 && pack_depth == 0;
 }
 
+// qsort, unless the array is in order already (the recorder logs most things in the order they are wanted).
+BUSTER_WF_COLD
+static void wfg_sort(void* base, size_t n, size_t size, int (*cmp)(const void*, const void*))
+{
+    bool sorted = true;
+    const uint8_t* const p = (const uint8_t*)base;
+    for (size_t i = 1u; i < n && sorted; i += 1u) sorted = cmp(p + (i - 1u) * size, p + i * size) <= 0;
+    if (!sorted) qsort(base, n, size, cmp);
+}
+
 // --- Building the index from a recording ----------------------------------------------------------------------------
 
 typedef struct WfgOut WfgOut;
@@ -744,9 +755,11 @@ static bool wfg_finalize(WfEngine* eng, WfgOut* o)
         ht[slot] = id;
     }
 
-    // Files, by where they sit in the source arena.
-    const uint32_t nfiles = eng->vfs_count + 1u;
-    WfgArenaFile* const af = (WfgArenaFile*)wfg_tmp((uint64_t)nfiles * sizeof(WfgArenaFile));
+    // Files, by where they sit in the source arena: the unit's own, every file the engine keeps for reuse, and every
+    // other file it opened (it keeps none for a file reached by #include_next, which is how the compiler's stdint.h
+    // and limits.h reach the C library's).
+    uint32_t nfiles = eng->vfs_count + 1u;
+    WfgArenaFile* const af = (WfgArenaFile*)wfg_tmp((uint64_t)(nfiles + eng->hdr_cache_count) * sizeof(WfgArenaFile));
     if (af == NULL) return false;
     af[0] = (WfgArenaFile){
         .start = eng->inc_stack[0].src_start,
@@ -768,7 +781,25 @@ static bool wfg_finalize(WfEngine* eng, WfgOut* o)
             .index = v + 1u,
         };
     }
-    qsort(af, nfiles, sizeof(WfgArenaFile), wfg_cmp_arena_file);
+    for (uint32_t hc = 0u; hc < eng->hdr_cache_count; hc += 1u)
+    {
+        const WfHdrCacheEntry* const ce = &eng->hdr_cache[hc];
+        bool known = false;
+        for (uint32_t k = 0u; k < nfiles && !known; k += 1u) known = af[k].start == ce->src_start;
+        if (!known)
+        {
+            af[nfiles] = (WfgArenaFile){
+                .start = ce->src_start,
+                .end = ce->src_end,
+                .path_off = ce->path_off,
+                .path_len = ce->path_len,
+                .pushes = 0u,
+                .index = nfiles,
+            };
+            nfiles += 1u;
+        }
+    }
+    wfg_sort(af, nfiles, sizeof(WfgArenaFile), wfg_cmp_arena_file);
     for (uint32_t s = 1u; s < g->seg_count; s += 1u)
     {
         if (g->segs[s].depth > g->segs[s - 1u].depth)
@@ -788,6 +819,8 @@ static bool wfg_finalize(WfEngine* eng, WfgOut* o)
     {
         const uint32_t off = g->dirs[d].off;
         const uint32_t f = wfg_file_of(af, nfiles, off);
+        // A directive in no known file cannot be read back: nothing of this unit is then compiled alone.
+        if (f == UINT32_MAX) unit_flags |= WFG_UNIT_NO_SPLICE;
         const uint32_t limit = f != UINT32_MAX ? af[f].end : off + 1u;
         const uint32_t end = wfg_directive_end(src, off, limit);
         uint32_t name_off = 0u;
@@ -879,7 +912,7 @@ static bool wfg_finalize(WfEngine* eng, WfgOut* o)
             mi += 1u;
         }
     }
-    qsort(mac_pairs, nmacros, 2u * sizeof(uint32_t), wfg_cmp_u32_pair);
+    wfg_sort(mac_pairs, nmacros, 2u * sizeof(uint32_t), wfg_cmp_u32_pair);
     uint32_t* const mac_order = (uint32_t*)wfg_out_push(o, WFG_S_MACRO_ORDER, NULL, (uint64_t)nmacros * sizeof(uint32_t));
     if (mac_order == NULL) return false;
     for (uint32_t k = 0u; k < nmacros; k += 1u)
@@ -893,8 +926,54 @@ static bool wfg_finalize(WfEngine* eng, WfgOut* o)
             all_names[id].mac_n += 1u;
         }
     }
-    qsort(dirs, g->dir_count, sizeof(WfgDirInfo), wfg_cmp_dir_info);
-    qsort(g->dyns, g->dyn_count, sizeof(WfgRecDyn), wfg_cmp_dyn);
+    // A check on the log itself: what the directives say about each name at the end of the unit must be what the
+    // engine holds. A #define or #undef that never reached the log (a file the recorder could not see) shows here,
+    // and nothing of the unit is then compiled alone. Names that #pragma push_macro or pop_macro touched are left
+    // out (they are refused one by one), and a name defined with no directive must be predefined or from -D.
+    {
+        const WfgName* const all_names = (const WfgName*)o->sec[WFG_S_NAMES].p;
+        const WfgLeak* const taints = (const WfgLeak*)o->sec[WFG_S_LEAKS].p;
+        const uint32_t ntaints = (uint32_t)(o->sec[WFG_S_LEAKS].used / sizeof(WfgLeak));
+        uint32_t disagree = 0u;
+        for (uint32_t id = 1u; id < eng->ident_count; id += 1u)
+        {
+            const bool defined = ((eng->is_defined_bits[id >> 6] >> (id & 63u)) & 1u) != 0u;
+            const WfgName* const nm = &all_names[id];
+            bool ok = true;
+            if (nm->mac_n != 0u)
+            {
+                ok = (macros[mac_order[nm->mac0 + nm->mac_n - 1u]].kind == 1u) == defined;
+            }
+            else if (defined)
+            {
+                ok = (id < 64u * (uint32_t)(sizeof(wf_baked_is_macro_bits) / sizeof(wf_baked_is_macro_bits[0])) &&
+                      ((wf_baked_is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u) ||
+                     (g->defined_at_begin != NULL && ((g->defined_at_begin[id >> 6] >> (id & 63u)) & 1u) != 0u);
+                const uint8_t* const str = eng->str_pool + eng->ident_str_off[id];
+                const uint32_t len = eng->ident_str_len[id];
+                for (uint32_t k = 0u; k < eng->cli_define_count && !ok; k += 1u)
+                {
+                    const char* const d = eng->cli_defines[k];
+                    ok = strncmp(d, (const char*)str, len) == 0 && (d[len] == '\0' || d[len] == '=' || d[len] == '(');
+                }
+                if (!ok && len == 15u && memcmp(str, "__STRICT_ANSI__", 15u) == 0) ok = eng->pp_strict_ansi;
+            }
+            for (uint32_t k = 0u; k < ntaints && !ok; k += 1u) ok = taints[k].kind == WFG_LEAK_TAINT && taints[k].name == id;
+            if (!ok)
+            {
+                disagree += 1u;
+                if (getenv("WFG_DEBUG") != NULL)
+                {
+                    fprintf(stderr, "wfg: macro %.*s: the engine has it %s, the log %s\n", (int)eng->ident_str_len[id],
+                            (const char*)(eng->str_pool + eng->ident_str_off[id]), defined ? "defined" : "undefined",
+                            nm->mac_n != 0u ? "says otherwise" : "has no directive for it");
+                }
+            }
+        }
+        if (disagree != 0u) unit_flags |= WFG_UNIT_NO_SPLICE;
+    }
+    wfg_sort(dirs, g->dir_count, sizeof(WfgDirInfo), wfg_cmp_dir_info);
+    wfg_sort(g->dyns, g->dyn_count, sizeof(WfgRecDyn), wfg_cmp_dyn);
     for (uint32_t d = 0u; d < g->dyn_count; d += 1u)
     {
         if (g->dyns[d].kind == 3u) unit_flags |= WFG_UNIT_HAS_COUNTER;
@@ -983,8 +1062,14 @@ static bool wfg_finalize(WfEngine* eng, WfgOut* o)
                     if (dirs[d].kind == WFG_DIR_DEFINE || dirs[d].kind == WFG_DIR_UNDEF) it.flags |= WFG_F_DIR_DEFINE;
                     else if (dirs[d].kind != WFG_DIR_CONDITIONAL && dirs[d].kind != WFG_DIR_NULL && dirs[d].kind != WFG_DIR_PRAGMA_OK) it.flags |= WFG_F_DIRECTIVE;
                 }
+                // The body's text is walked here only when it holds a `#`: without one it has no directive, and
+                // whether its parentheses balance is asked when it becomes a target (its text is at hand then).
                 bool has_define = false;
-                if (!wfg_body_scan(src + r->lbrace_off, r->rbrace_off + 1u - r->lbrace_off, &it.dir_hash, &has_define)) it.flags |= WFG_F_DIRECTIVE;
+                const uint32_t body_len = r->rbrace_off + 1u - r->lbrace_off;
+                if (memchr(src + r->lbrace_off, '#', body_len) != NULL && !wfg_body_scan(src + r->lbrace_off, body_len, &it.dir_hash, &has_define))
+                {
+                    it.flags |= WFG_F_DIRECTIVE;
+                }
                 if (has_define) it.flags |= WFG_F_DIR_DEFINE;
                 if (last_rb[f] != 0u && r->lbrace_off <= last_rb[f]) regular = false;
             }
@@ -1034,7 +1119,7 @@ static bool wfg_finalize(WfEngine* eng, WfgOut* o)
             ndef_pairs += 1u;
         }
     }
-    qsort(def_pairs, ndef_pairs, 2u * sizeof(uint32_t), wfg_cmp_u32_pair);
+    wfg_sort(def_pairs, ndef_pairs, 2u * sizeof(uint32_t), wfg_cmp_u32_pair);
     uint32_t* const def_items = (uint32_t*)wfg_out_push(o, WFG_S_DEF_ITEMS, NULL, (uint64_t)ndef_pairs * sizeof(uint32_t));
     if (def_items == NULL) return false;
     for (uint32_t k = 0u; k < ndef_pairs; k += 1u)

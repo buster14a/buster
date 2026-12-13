@@ -753,6 +753,14 @@ static bool wfg_plan_lines(WfgCache* c, WfgPlan* plan)
                         }
                         else
                         {
+                            // An unchanged body was not walked when it was recorded unless it holds a `#`.
+                            uint64_t dir_hash = 0u;
+                            bool has_define = false;
+                            if (!wfg_body_scan(plan->files[fi].data + plan->seg_pos[s], seg->len, &dir_hash, &has_define) || dir_hash != it->dir_hash)
+                            {
+                                plan->why = "a function whose lines moved cannot be compiled alone";
+                                ok = false;
+                            }
                             t->item = seg->item;
                             t->file = fi;
                             t->seg = s;
@@ -841,7 +849,14 @@ static bool wfg_plan_add_support(WfgCache* c, WfgPlan* plan, uint32_t item)
     bool ok = it->kind == WFG_ITEM_FUNC && it->seg != WFG_NO_ITEM && (it->flags & WFG_F_BLOCKS_TARGET) == 0u &&
               (c->files[it->file].flags & WFG_FILE_MULTI) == 0u;
     const uint8_t* const data = ok ? wfg_plan_file_data(c, plan, it->file) : NULL;
-    WfgTarget* const t = data != NULL ? wfg_plan_add_target(plan) : NULL;
+    if (data != NULL)
+    {
+        // An unchanged body was not walked when it was recorded unless it holds a `#`.
+        uint64_t dir_hash = 0u;
+        bool has_define = false;
+        ok = wfg_body_scan(data + plan->seg_pos[it->seg], c->segs[it->seg].len, &dir_hash, &has_define) && dir_hash == it->dir_hash;
+    }
+    WfgTarget* const t = ok && data != NULL ? wfg_plan_add_target(plan) : NULL;
     ok = t != NULL;
     if (ok)
     {

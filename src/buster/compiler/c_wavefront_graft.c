@@ -23,12 +23,33 @@ struct WfgHash
 // 128 bits by one AES round a 64-byte block, four lanes wide. It detects changes; it is not a cryptographic hash.
 // The same pass counts the newlines.
 
-static inline WfgHash wfg_hash_bytes(const uint8_t* p, uint64_t n, uint32_t* out_newlines)
+static inline __m512i wfg_hash_key(void)
 {
-    const __m512i key = _mm512_set_epi64(
+    return _mm512_set_epi64(
         (long long)UINT64_C(0x9e3779b97f4a7c15), (long long)UINT64_C(0xbf58476d1ce4e5b9), (long long)UINT64_C(0x94d049bb133111eb),
         (long long)UINT64_C(0x2545f4914f6cdd1d), (long long)UINT64_C(0xd6e8feb86659fd93), (long long)UINT64_C(0xa0761d6478bd642f),
         (long long)UINT64_C(0xe7037ed1a0b428db), (long long)UINT64_C(0x8ebc6af09c88c6e3));
+}
+
+static inline WfgHash wfg_hash_finish(__m512i st, __m512i key, uint64_t n)
+{
+    st = _mm512_aesenc_epi128(st, key);
+    st = _mm512_aesenc_epi128(st, key);
+    const __m128i a = _mm512_extracti32x4_epi32(st, 0);
+    const __m128i b = _mm512_extracti32x4_epi32(st, 1);
+    const __m128i c = _mm512_extracti32x4_epi32(st, 2);
+    const __m128i d = _mm512_extracti32x4_epi32(st, 3);
+    __m128i h = _mm_aesenc_si128(_mm_aesenc_si128(a, b), _mm_aesenc_si128(c, d));
+    h = _mm_aesenc_si128(h, _mm512_castsi512_si128(key));
+    h = _mm_aesenc_si128(h, _mm_set1_epi64x((long long)n));
+    WfgHash out;
+    _mm_storeu_si128((__m128i*)&out, h);
+    return out;
+}
+
+static inline WfgHash wfg_hash_bytes(const uint8_t* p, uint64_t n, uint32_t* out_newlines)
+{
+    const __m512i key = wfg_hash_key();
     const __m512i v_nl = _mm512_set1_epi8('\n');
     __m512i st = _mm512_xor_si512(key, _mm512_set1_epi64((long long)n));
     uint64_t nl = 0u;
@@ -48,19 +69,68 @@ static inline WfgHash wfg_hash_bytes(const uint8_t* p, uint64_t n, uint32_t* out
         nl += (uint64_t)__builtin_popcountll((uint64_t)_mm512_mask_cmpeq_epi8_mask(m, v, v_nl));
         st = _mm512_aesenc_epi128(_mm512_xor_si512(st, v), key);
     }
-    st = _mm512_aesenc_epi128(st, key);
-    st = _mm512_aesenc_epi128(st, key);
-    const __m128i a = _mm512_extracti32x4_epi32(st, 0);
-    const __m128i b = _mm512_extracti32x4_epi32(st, 1);
-    const __m128i c = _mm512_extracti32x4_epi32(st, 2);
-    const __m128i d = _mm512_extracti32x4_epi32(st, 3);
-    __m128i h = _mm_aesenc_si128(_mm_aesenc_si128(a, b), _mm_aesenc_si128(c, d));
-    h = _mm_aesenc_si128(h, _mm512_castsi512_si128(key));
-    h = _mm_aesenc_si128(h, _mm_set1_epi64x((long long)n));
-    WfgHash out;
-    _mm_storeu_si128((__m128i*)&out, h);
     if (out_newlines != NULL) *out_newlines = (uint32_t)nl;
-    return out;
+    return wfg_hash_finish(st, key, n);
+}
+
+// The same hash over bytes that arrive in pieces; the total length is said first.
+typedef struct WfgHashStream WfgHashStream;
+struct WfgHashStream
+{
+    __m512i st;
+    uint64_t n;
+    uint32_t carry_n;
+    uint8_t carry[64];
+};
+
+static inline void wfg_hash_stream_begin(WfgHashStream* h, uint64_t n)
+{
+    h->st = _mm512_xor_si512(wfg_hash_key(), _mm512_set1_epi64((long long)n));
+    h->n = n;
+    h->carry_n = 0u;
+}
+
+static inline void wfg_hash_stream_update(WfgHashStream* h, const uint8_t* p, uint64_t len)
+{
+    const __m512i key = wfg_hash_key();
+    __m512i st = h->st;
+    if (h->carry_n != 0u)
+    {
+        const uint64_t take = len < 64u - h->carry_n ? len : 64u - h->carry_n;
+        memcpy(h->carry + h->carry_n, p, (size_t)take);
+        h->carry_n += (uint32_t)take;
+        p += take;
+        len -= take;
+        if (h->carry_n == 64u)
+        {
+            st = _mm512_aesenc_epi128(_mm512_xor_si512(st, _mm512_loadu_si512((const void*)h->carry)), key);
+            h->carry_n = 0u;
+        }
+    }
+    while (len >= 64u)
+    {
+        st = _mm512_aesenc_epi128(_mm512_xor_si512(st, _mm512_loadu_si512((const void*)p)), key);
+        p += 64u;
+        len -= 64u;
+    }
+    if (len != 0u)
+    {
+        memcpy(h->carry, p, (size_t)len);
+        h->carry_n = (uint32_t)len;
+    }
+    h->st = st;
+}
+
+static inline WfgHash wfg_hash_stream_end(WfgHashStream* h)
+{
+    const __m512i key = wfg_hash_key();
+    __m512i st = h->st;
+    if (h->carry_n != 0u)
+    {
+        const __mmask64 m = (__mmask64)((UINT64_C(1) << h->carry_n) - 1u);
+        st = _mm512_aesenc_epi128(_mm512_xor_si512(st, _mm512_maskz_loadu_epi8(m, (const void*)h->carry)), key);
+    }
+    return wfg_hash_finish(st, key, h->n);
 }
 
 static inline bool wfg_hash_equal(WfgHash a, WfgHash b)
@@ -243,7 +313,8 @@ struct WfGraft
     const WfTile* body_tile; // the tile the body being lowered stands in
     bool opaque_open_array;  // the streamed initializer's declarator ends in `[]`: its count is appended at the end
     bool time_used;          // __DATE__ or __TIME__ was expanded
-    int64_t begin_ns;        // wall clock when the recording began
+    int64_t begin_ns;
+    uint64_t* defined_at_begin; // the engine's defined-macro bits when the compile began: its own operators and predefines        // wall clock when the recording began
     uint32_t tail_sym0;
     uint8_t kw_first_id[256];
     bool want_body_uses;
@@ -394,6 +465,8 @@ static void wfg_recorder_begin(WfEngine* eng)
         struct timespec now;
         (void)clock_gettime(CLOCK_REALTIME, &now);
         g->begin_ns = (int64_t)now.tv_sec * INT64_C(1000000000) + (int64_t)now.tv_nsec;
+        if (g->defined_at_begin == NULL) g->defined_at_begin = (uint64_t*)wfg_reserve(sizeof(eng->is_defined_bits));
+        if (g->defined_at_begin != NULL) memcpy(g->defined_at_begin, eng->is_defined_bits, sizeof(eng->is_defined_bits));
         g->segs[0] = (WfgRecSeg){
             .arena_start = eng->inc_stack[0].src_start,
             .arena_end = UINT32_MAX,
