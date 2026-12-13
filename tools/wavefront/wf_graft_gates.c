@@ -669,6 +669,7 @@ int main(int argc, char** argv)
     uint32_t edits_per_trial = 1u;
     uint64_t seed = 1u;
     bool trust_stat = false;
+    bool alternate_stat = false;
     bool renumber = false;
     const char* batch_inputs = NULL;
     const char* batch_headers = NULL;
@@ -689,6 +690,7 @@ int main(int argc, char** argv)
         else if (strcmp(argv[i], "--edits") == 0 && i + 1 < argc) edits_per_trial = (uint32_t)strtoul(argv[++i], NULL, 10);
         else if (strcmp(argv[i], "--seed") == 0 && i + 1 < argc) seed = strtoull(argv[++i], NULL, 10);
         else if (strcmp(argv[i], "--trust-stat") == 0) trust_stat = true;
+        else if (strcmp(argv[i], "--alternate-stat") == 0) alternate_stat = true;
         else if (strcmp(argv[i], "--renumber") == 0) renumber = true;
         else if (strcmp(argv[i], "--batch-inputs") == 0 && i + 1 < argc) batch_inputs = argv[++i];
         else if (strcmp(argv[i], "--batch-headers") == 0 && i + 1 < argc) batch_headers = argv[++i];
@@ -749,6 +751,14 @@ int main(int argc, char** argv)
     gv[gn++] = out_g;
     rv[rn++] = "-o";
     rv[rn++] = out_r;
+    // --alternate-stat: every other build also trusts stat, so two forms of the command take turns. A server that
+    // keeps anything of one command's bytes for the next shows here.
+    char** const gv_stat = (char**)calloc((size_t)gn + 4u, sizeof(char*));
+    for (int i = 0, w = 0; i < gn; i += 1)
+    {
+        gv_stat[w++] = gv[i];
+        if (i == 3 && !trust_stat) gv_stat[w++] = "--graft-trust-stat";
+    }
 
     static Buf pristine;
     static Buf cur;
@@ -812,7 +822,7 @@ int main(int argc, char** argv)
             rc = 2;
             break;
         }
-        const int g = run(gv, NULL, err, sizeof(err));
+        const int g = run(alternate_stat && (t & 1u) != 0u ? gv_stat : gv, NULL, err, sizeof(err));
         const int r = run(rv, "BUSTER_GRAFT_OFF=1", NULL, 0u);
         const bool spliced = strstr(err, "graft: splice") != NULL;
         const bool same = strstr(err, "graft: same") != NULL;

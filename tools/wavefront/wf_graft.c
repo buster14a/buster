@@ -52,19 +52,37 @@ static bool wfg_last_single;  // the last command had one unit, whose index woul
 static char wfg_last_idx[1100];
 static bool wfg_last_needs_full; // ... and the check against its index said: compile it from scratch
 
+// A string the engine may keep for as long as it lives. In a server the command's own bytes go away with the
+// request, so the engine gets a copy that never does (one small copy per string, once per engine).
+static const char* wfg_engine_string(const char* s)
+{
+    const char* kept = s;
+    if (wfg_serving && s != NULL)
+    {
+        const size_t n = strlen(s) + 1u;
+        char* const copy = (char*)malloc(n);
+        if (copy != NULL)
+        {
+            memcpy(copy, s, n);
+            kept = copy;
+        }
+    }
+    return kept;
+}
+
 static void wfg_apply_args(WfEngine* e, const WfgArgs* a)
 {
     e->pp_nostdinc = a->pp_nostdinc;
     e->pp_strict_ansi = a->pp_strict_ansi;
     e->tile_target = a->tile_target;
     e->batch_mode = false;
-    for (uint32_t i = 0u; i < a->inc_dir_count; i += 1u) e->inc_dirs[i] = a->inc_dirs[i];
+    for (uint32_t i = 0u; i < a->inc_dir_count; i += 1u) e->inc_dirs[i] = wfg_engine_string(a->inc_dirs[i]);
     e->inc_dir_count = a->inc_dir_count;
-    for (uint32_t i = 0u; i < a->cli_define_count; i += 1u) e->cli_defines[i] = a->cli_defines[i];
+    for (uint32_t i = 0u; i < a->cli_define_count; i += 1u) e->cli_defines[i] = wfg_engine_string(a->cli_defines[i]);
     e->cli_define_count = a->cli_define_count;
-    for (uint32_t i = 0u; i < a->cli_undef_count; i += 1u) e->cli_undefs[i] = a->cli_undefs[i];
+    for (uint32_t i = 0u; i < a->cli_undef_count; i += 1u) e->cli_undefs[i] = wfg_engine_string(a->cli_undefs[i]);
     e->cli_undef_count = a->cli_undef_count;
-    for (uint32_t i = 0u; i < a->cli_include_count; i += 1u) e->cli_includes[i] = a->cli_includes[i];
+    for (uint32_t i = 0u; i < a->cli_include_count; i += 1u) e->cli_includes[i] = wfg_engine_string(a->cli_includes[i]);
     e->cli_include_count = a->cli_include_count;
 }
 
@@ -1617,6 +1635,7 @@ static int wfg_run(int argc, char** argv)
         if (wfg_serving)
         {
             if (r != WFG_TRY_FULL) wfg_serve_tainted = true;
+            if (r != WFG_TRY_FULL) wfg_print_stats(r == WFG_TRY_RETRY ? "retry" : "refused", &plan, why);
             wfg_last_needs_full = r == WFG_TRY_FULL;
             wfg_unit_release(&cache, &plan);
             return WFG_RUN_ONESHOT;
@@ -1790,6 +1809,7 @@ static int wfg_serve(int argc, char** argv)
     char** record_argv = NULL;
     uint32_t record_argc = 0u;
     uint8_t* record_body = NULL;
+    uint32_t record_len = 0u;
     while (running)
     {
         struct pollfd pfd = { .fd = lfd, .events = POLLIN, .revents = 0 };
@@ -1809,13 +1829,16 @@ static int wfg_serve(int argc, char** argv)
         }
         const int cfd = accept(lfd, NULL, NULL);
         if (cfd < 0) continue;
+        const uint64_t trace_accept = wfg_now();
+        uint64_t trace_run0 = 0u;
+        uint64_t trace_run1 = 0u;
         uint32_t head[2] = { 0u, 0u };
         uint8_t* body = NULL;
         int code = 1;
         bool understood = false;
         bool warm = false; // set the engine up once this answer has gone out, with this command's flags
         bool ran = false;  // the command was run (it was not a request to wait)
-        const bool engine_before = wfg_engine_ready;
+        char** request_argv = NULL;
         if (wfg_fd_read(cfd, head, sizeof(head)) && head[0] == WFG_SERVE_ASK && head[1] >= 12u && head[1] <= WFG_SERVE_MAX_REQUEST)
         {
             body = (uint8_t*)malloc((size_t)head[1] + 16u);
@@ -1880,7 +1903,9 @@ static int wfg_serve(int argc, char** argv)
                     {
                         ran = true;
                         wfg_times.t0 = wfg_now();
+                        trace_run0 = wfg_times.t0;
                         code = wfg_run((int)rargc, rargv);
+                        trace_run1 = wfg_now();
                         if (code == WFG_RUN_ONESHOT)
                         {
                             code = wfg_serve_oneshot(rargv, rargc, "--graft-defer-index", wfg_last_single && wfg_last_needs_full);
@@ -1890,13 +1915,13 @@ static int wfg_serve(int argc, char** argv)
                                 record_argv = rargv;
                                 record_argc = rargc;
                                 record_body = body;
+                                record_len = head[1];
                             }
                         }
                     }
                 }
-                // The engine keeps pointers to the arguments it was set up with: that request is never freed.
                 warm = ok && understood && ran && !wfg_engine_ready && !wfg_serve_tainted && wfg_cfg.cache_dir != NULL;
-                if (rargv != NULL && rargv != record_argv && !warm && (engine_before || !wfg_engine_ready)) free(rargv);
+                request_argv = rargv;
             }
         }
         // The answer: the exit code and what went to stderr; a request that was not understood gets no answer, and
@@ -1917,11 +1942,32 @@ static int wfg_serve(int argc, char** argv)
             }
         }
         (void)close(cfd);
-        if (body != NULL && body != record_body && !warm && (engine_before || !wfg_engine_ready)) free(body);
+        if (getenv("BUSTER_GRAFT_SERVER_TRACE") != NULL)
+        {
+            // Where a request's time went, as the server saw it: reading it, running it, answering it.
+            FILE* const tf = fopen(getenv("BUSTER_GRAFT_SERVER_TRACE"), "a");
+            if (tf != NULL)
+            {
+                const uint64_t now = wfg_now();
+                fprintf(tf, "request %u: read %.1f us, run %.1f us, answer %.1f us, since the last one ended %.1f us\n", served,
+                        (double)((trace_run0 != 0u ? trace_run0 : now) - trace_accept) / 1e3, (double)(trace_run1 - trace_run0) / 1e3,
+                        (double)(now - (trace_run1 != 0u ? trace_run1 : trace_accept)) / 1e3, (double)(trace_accept - last) / 1e3);
+                (void)fclose(tf);
+            }
+        }
         if (warm)
         {
-            // The engine is set up now, with this command's flags, so that the first patch does not wait for it.
+            // The engine is set up now, with this command's flags (it copies what it keeps of them), so that the
+            // first patch does not wait for it.
             (void)wfg_engine_prepare(BUSTER_WF_INIT_ALREADY_ZERO | BUSTER_WF_INIT_LARGE_SINGLE);
+        }
+        // The request is done with, unless its unit is still to be recorded (below). Its bytes are overwritten before
+        // they are freed: anything that still points at them reads rubbish at once, not when the memory is reused.
+        if (request_argv != record_argv) free(request_argv);
+        if (body != record_body && body != NULL)
+        {
+            memset(body, 0xa5, head[1]);
+            free(body);
         }
         if (record_argv != NULL)
         {
@@ -1929,6 +1975,7 @@ static int wfg_serve(int argc, char** argv)
             // an index only if the object it makes is the one at the output path, and never an object.
             (void)wfg_serve_oneshot(record_argv, record_argc, "--graft-index", false);
             free(record_argv);
+            memset(record_body, 0xa5, record_len);
             free(record_body);
             record_argv = NULL;
             record_body = NULL;

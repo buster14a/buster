@@ -226,7 +226,7 @@ static int run_timed(const char* dir, char** argv, double* wall_us, double* cpu_
             }
         }
     }
-    if (status != 0) fprintf(stderr, "%s", err);
+    if (status != 0 || getenv("WF_GRAFT_BENCH_VERBOSE") != NULL) fprintf(stderr, "%s", err);
     return status;
 }
 
