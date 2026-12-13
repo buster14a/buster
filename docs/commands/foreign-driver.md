@@ -12,7 +12,8 @@ requirements. [Command index](README.md).
   whose `--build-id`, `--eh-frame-hdr`, `--hash-style=gnu`, `-m elf_x86_64`
   and `-z relro`/`noexecstack`/`text` it takes as what its output is
   already, whose `-z defs`/`undefs` it takes as `--no-undefined`/
-  `--allow-shlib-undefined` (#4977), and whose `-z now` it emits as
+  `--allow-shlib-undefined` (#4977), whose `--sysroot` directory absolute
+  linker-script members resolve under (#4983), and whose `-z now` it emits as
   `DT_BIND_NOW` with `DF_BIND_NOW` and, in a PIE, `DF_1_NOW` (#4908). It writes every kind (#394): static executables (with `libc.a` or
   without libc, `-static`), static PIEs (`-static -pie`), dynamic PIEs (`-pie`),
   position-dependent dynamic executables (`-no-pie`, #1503: `ET_EXEC` at a
