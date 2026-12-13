@@ -7,8 +7,8 @@
 static WfEngine eng;
 
 // crtbegin's frame_dummy registers the static binary's .eh_frame at start-up, and libgcc then classifies every FDE:
-// about 180 K instructions and 0.03 ms a process, with the page faults (#4961). The compiler never unwinds, and an
-// unwinder would still find the FDEs through .eh_frame_hdr. Linked with -Wl,--wrap=__register_frame_info
+// about 180 K instructions and 6 to 9 us a process (#4961). The compiler never unwinds, and an unwinder still finds
+// the FDEs through .eh_frame_hdr (_Unwind_Backtrace walks a wrapped static test program as far as an unwrapped one). Linked with -Wl,--wrap=__register_frame_info
 // -Wl,--wrap=__deregister_frame_info, these take the calls; without the flags they are unused.
 void __wrap___register_frame_info(const void* begin, void* object);
 void* __wrap___deregister_frame_info(const void* begin);
