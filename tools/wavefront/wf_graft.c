@@ -360,6 +360,7 @@ static WfgHash wfg_key_unit(WfgHash base, const char* in_path)
 #define WFG_MAN_MAGIC UINT64_C(0x314e414d47465757)
 #define WFG_MAN_VERSION 2u
 #define WFG_MAN_FILE_SHARED 1u // some unit includes it: every unit without an index is taken to depend on it
+#define WFG_MAN_FILE_FRESH 2u  // within one build: its hash and size are of the bytes this build compiled
 #define WFG_MAN_UNIT_INDEXED 1u // the unit has an index: its file list is exact
 #define WFG_MAN_UNIT_PLAIN 2u   // compiled without one: its list is its own file, and it depends on every shared file
 
@@ -783,6 +784,18 @@ static bool wfg_batch_refresh(WfgMan* m, uint32_t ui, const WfgBatchUnit* u)
 // Units that have no index and are not being edited: compiled one after another in the engine's batch mode, as
 // buster-wf-cc compiles several inputs, with nothing recorded. In the manifest such a unit lists its own file and
 // depends on every file any unit of the batch includes: what the engine opened across the pass.
+// A file a plain compile read, with its bytes as the engine holds them: hashed once a build, where they lie.
+static void wfg_man_fresh(WfgManFile* mf, const uint8_t* bytes, uint64_t size)
+{
+    if ((mf->flags & WFG_MAN_FILE_FRESH) == 0u)
+    {
+        mf->flags |= WFG_MAN_FILE_FRESH;
+        mf->hashed = 0u;
+        mf->size = size;
+        if (!wfg_cfg.trust_stat) mf->hash = wfg_hash_bytes(bytes, size, NULL);
+    }
+}
+
 static int wfg_batch_plain(WfgMan* m, WfgBatchUnit* units, uint32_t nunits, uint32_t nplain)
 {
     int rc = 0;
@@ -790,8 +803,15 @@ static int wfg_batch_plain(WfgMan* m, WfgBatchUnit* units, uint32_t nunits, uint
     bool first = !wfg_engine_ready;
     if (first)
     {
+        // One unit gets the engine the production driver would give it.
+        uint32_t init_flags = BUSTER_WF_INIT_ALREADY_ZERO;
+        if (nunits == 1u)
+        {
+            struct stat ist;
+            init_flags |= stat(units[0].in_path, &ist) == 0 && ist.st_size < 65536 ? BUSTER_WF_INIT_MEDIUM_UNIT : BUSTER_WF_INIT_LARGE_SINGLE;
+        }
         wfg_huge_pages(true);
-        if (!wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_ALREADY_ZERO))
+        if (!wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, init_flags))
         {
             fprintf(stderr, "fatal error: wavefront engine init failed\n");
             return 1;
@@ -803,6 +823,12 @@ static int wfg_batch_plain(WfgMan* m, WfgBatchUnit* units, uint32_t nunits, uint
     eng.batch_mode = nplain > 1u;
     uint32_t nlazy = 0u;
     for (uint32_t u = 0u; u < nunits; u += 1u) nlazy += (units[u].plain || m->units[u].valid == WFG_MAN_UNIT_PLAIN) ? 1u : 0u;
+    // Every header the pass opens is shared. When the pass compiles every unit that has no index, the shared set is
+    // exactly that; otherwise the files it opens are added to it.
+    if (nplain == nlazy)
+    {
+        for (uint32_t f = 0u; f < m->nfiles; f += 1u) m->files[f].flags &= ~WFG_MAN_FILE_SHARED;
+    }
     for (uint32_t u = 0u; u < nunits && rc == 0; u += 1u)
     {
         WfgBatchUnit* const bu = &units[u];
@@ -834,9 +860,23 @@ static int wfg_batch_plain(WfgMan* m, WfgBatchUnit* units, uint32_t nunits, uint
         const uint32_t gid = wfg_man_file(m, eng.src + eng.inc_stack[0].file_path_off, eng.inc_stack[0].file_path_len);
         mu->key = bu->key;
         mu->valid = 0u;
+        // Every other file it opened: shared. This is the list that also holds a file reached by #include_next, of
+        // which the engine keeps no copy for later units.
+        for (uint32_t hc = 0u; hc < eng.hdr_cache_count && rc == 0; hc += 1u)
+        {
+            const WfHdrCacheEntry* const ce = &eng.hdr_cache[hc];
+            const uint32_t hid = wfg_man_file(m, eng.src + ce->path_off, ce->path_len);
+            if (hid == UINT32_MAX)
+            {
+                rc = 1;
+                break;
+            }
+            m->files[hid].flags |= WFG_MAN_FILE_SHARED;
+            wfg_man_fresh(&m->files[hid], eng.src + ce->src_start, ce->src_end - ce->src_start);
+        }
+        if (gid != UINT32_MAX) wfg_man_fresh(&m->files[gid], eng.src + eng.inc_stack[0].src_start, (uint64_t)eng.src_len);
         if (gid != UINT32_MAX)
         {
-            m->files[gid].hashed = 0u;
             mu->id0 = m->nids;
             m->ids[m->nids++] = gid;
             mu->id_n = 1u;
@@ -850,12 +890,6 @@ static int wfg_batch_plain(WfgMan* m, WfgBatchUnit* units, uint32_t nunits, uint
     }
     if (rc == 0)
     {
-        // Every header the pass opened is shared. When the pass compiled every unit that has no index, the shared
-        // set is exactly that; otherwise the files it opened are added to it.
-        if (nplain == nlazy)
-        {
-            for (uint32_t f = 0u; f < m->nfiles; f += 1u) m->files[f].flags &= ~WFG_MAN_FILE_SHARED;
-        }
         for (uint32_t v = 0u; v < eng.vfs_count; v += 1u)
         {
             const WfVfsEntry* const ve = &eng.vfs_entries[v];
@@ -866,23 +900,30 @@ static int wfg_batch_plain(WfgMan* m, WfgBatchUnit* units, uint32_t nunits, uint
                 break;
             }
             m->files[gid].flags |= WFG_MAN_FILE_SHARED;
-            m->files[gid].hashed = 0u;
+            wfg_man_fresh(&m->files[gid], eng.src + ve->src_start, ve->src_end - ve->src_start);
         }
     }
-    // What a file is now is what was compiled: its identity is taken when its hash is, at the manifest's writing.
+    // What a file is now is what was compiled, unless it was written so close to the build that it could have
+    // changed while it was compiled: then it gets no identity, and the next build compiles again. The hash is of the
+    // bytes the engine read, which for a settled file of the same size are the file's.
     for (uint32_t f = 0u; f < m->nfiles; f += 1u)
     {
         WfgManFile* const mf = &m->files[f];
         struct stat st;
-        if (mf->hashed == 0u && stat((const char*)(m->text + mf->path_off), &st) == 0)
+        const bool fresh = (mf->flags & WFG_MAN_FILE_FRESH) != 0u;
+        mf->flags &= ~WFG_MAN_FILE_FRESH;
+        if ((fresh || mf->hashed == 0u) && stat((const char*)(m->text + mf->path_off), &st) == 0)
         {
-            // A file written this close to the build could have changed while it was compiled: no identity then,
-            // and the next build compiles again.
             const bool settled = wfg_stat_mtime_ns(&st) + INT64_C(10000000) < wfg_batch_start_ns;
+            mf->hashed = fresh && settled && !wfg_cfg.trust_stat && (uint64_t)st.st_size == mf->size ? 1u : 0u;
             mf->size = (uint64_t)st.st_size;
             mf->mtime_ns = settled ? wfg_stat_mtime_ns(&st) : 0;
             mf->ino = (uint64_t)st.st_ino;
             mf->dev = (uint64_t)st.st_dev;
+        }
+        else if (fresh)
+        {
+            mf->hashed = 0u;
         }
     }
     eng.batch_mode = false;
