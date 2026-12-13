@@ -655,7 +655,8 @@ static int wfb_pair_main(char** groups, int ngroups_args, int reps, uint64_t src
         }
     }
     const double sib_pct = wfb_sibling_end(&sw);
-    printf("pair | rounds=%d | sibling cpu%d busy %.2f%%\n", reps, sibling, sib_pct);
+    if (sibling >= 0) printf("pair | rounds=%d | sibling cpu%d busy %.2f%%\n", reps, sibling, sib_pct);
+    else printf("pair | rounds=%d | no SMT sibling online\n", reps);
     for (int v = 0; v < nv; v += 1)
     {
         const double med = wfb_median_u64(walls[v], reps) * 1e-6;
@@ -776,7 +777,8 @@ int main(int argc, char** argv)
     const double med_ms = wfb_median_u64(walls, reps) * 1e-6;
     const double gbs = (src_bytes > 0u && med_ms > 0.0) ? ((double)src_bytes / (med_ms * 1e6)) : 0.0;
 
-    printf("%-26s | cpu=%d(sib=%s, busy %.2f%%)", label, cpu, sib, sib_pct);
+    if (sibling >= 0) printf("%-26s | cpu=%d(sib=%s, busy %.2f%%)", label, cpu, sib, sib_pct);
+    else printf("%-26s | cpu=%d(no SMT sibling online)", label, cpu);
     if (list_path != NULL) printf(" | units=%4u", list.count);
     printf(" | first=%7.3f ms | med=%7.3f ms (min=%7.3f max=%7.3f)", (double)first_r.wall_ns * 1e-6, med_ms,
            (double)sorted[0] * 1e-6, (double)sorted[reps - 1] * 1e-6);

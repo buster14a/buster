@@ -9673,14 +9673,14 @@ static uint32_t wf_scan_addr_taken_cold(const WfTile* tile, uint32_t body_start,
                                      pk == WF_TOK_RBRACKET || pk == WF_TOK_INC || pk == WF_TOK_DEC);
             if (!is_bin_amp)
             {
+                // `&x`, `&(x)`, `&((x))` and macro-wrapped `&(M(x))` all name x: skip every `(` after the `&`.
+                // Over-marking only costs a frame slot; missing one leaves x in a register and is wrong code.
                 uint32_t aid = 0u;
-                if (kinds[ai + 1u] == WF_TOK_IDENT)
+                uint32_t q = ai + 1u;
+                while (q < body_end && kinds[q] == WF_TOK_LPAREN) q += 1u;
+                if (q < body_end && kinds[q] == WF_TOK_IDENT)
                 {
-                    aid = datas[ai + 1u];
-                }
-                else if (kinds[ai + 1u] == WF_TOK_LPAREN && ai + 2u < body_end && kinds[ai + 2u] == WF_TOK_IDENT)
-                {
-                    aid = datas[ai + 2u];
+                    aid = datas[q];
                 }
                 if (aid != 0u && !wf_is_addr_taken(addr_taken_ids, nat, aid))
                 {
