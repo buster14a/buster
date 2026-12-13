@@ -414,8 +414,11 @@ int run_snapshot_benchmark(int argc, char** argv);
 #include "buster/compiler/foreign_unwind_dedup_link.c"
 #include "buster/compiler/foreign_strings.c"
 #include "buster/compiler/foreign_strings_link.c"
-#if BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE) || BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER)
+// The complete driver reads foreign_driver.c too: c_driver_mixed.c links through it.
+#if BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE) || BUSTER_SOURCE_CONSUMER
 #include "buster/compiler/foreign_driver.c"
+#endif
+#if BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE) || BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER)
 #include "buster/compiler/foreign_test.c"
 #endif
 int run_foreign_benchmark(int argc, char** argv);
