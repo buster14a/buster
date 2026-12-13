@@ -3772,6 +3772,7 @@ static WfPpTok wf_pp_eval_dynamic_cold(WfEngine* eng, const WfMacro* m, const Wf
     memset(&out, 0, sizeof(out));
     out.flags = inv->flags & BUSTER_WF_PP_SPACE;
     out.src_off = inv->src_off;
+    eng->pp_dyn_used |= (uint8_t)(1u << (m->dyn_kind & 7u));
     if (m->dyn_kind == 1u)
     {
         // __LINE__
@@ -8070,6 +8071,7 @@ static inline uint32_t wf_pp_emit_plain_obj(
     }
     if (sub->mac_kind == WF_MAC_DYNAMIC)
     {
+        eng->pp_dyn_used |= (uint8_t)(1u << (sub->dyn_kind & 7u));
         if (sub->dyn_kind == 1u)
         {
             out_k[out_n] = WF_TOK_INT;

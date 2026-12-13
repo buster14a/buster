@@ -1647,6 +1647,15 @@ struct WfEngine
     uint8_t cond_active_inc_depth;
     uint16_t cond_ran_du_def_mask[BUSTER_WF_CH_MAX];
     uint64_t cond_ran_du_hash[BUSTER_WF_CH_MAX][BUSTER_WF_CH_DU_MAX];
+
+    // #4961 M2.6c: batch preamble pool. A restored unit's lexing starts pre_skip bytes in; eof_unconsumed counts
+    // tokens a unit's end dropped; pp_dyn_used has bit k set when dynamic macro kind k was expanded.
+    struct WfPrePool* pre_pool;
+    uint32_t pre_skip;
+    uint32_t eof_unconsumed;
+    uint8_t pp_dyn_used;
+    bool pre_pool_off;
+    bool pre_trace;
 };
 
 static inline void wf_set_ident_sym_idx(WfEngine* eng, uint32_t id, uint32_t sym_idx)
@@ -2052,6 +2061,72 @@ struct WfHdrReplayPool
     WfHdrF64Lit f64s[BUSTER_WF_HR_MAX_F64];
     uint8_t strs[BUSTER_WF_HR_STR_CAP];
     WfHdrRecorder rec_stack[BUSTER_WF_HR_REC_STACK];
+};
+
+// #4961 M2.6c: batch preamble pool. A unit's leading block of #include lines is compiled once, in its canonical form,
+// as a pseudo-unit under the unit's path. The per-unit state it leaves is stored as records (dense table prefixes,
+// engine fields, sparse identifier-indexed entries diffed against the reset state, member sets, source-arena bytes)
+// and written back for every later unit whose block has the same includes (and directory, when one is quoted), which
+// then lexes from its block's end.
+#define BUSTER_WF_PRE_MAX_ENTRIES 512u
+#define BUSTER_WF_PRE_STORE_BYTES (UINT64_C(256) << 20)
+#define BUSTER_WF_PRE_SRC_BASE (UINT32_C(48) << 20)
+#define BUSTER_WF_PRE_MAX_BLOCK 8192u
+#define BUSTER_WF_PRE_SCAN_BYTES 32768u
+#define BUSTER_WF_PRE_SEEN 1u
+#define BUSTER_WF_PRE_READY 2u
+#define BUSTER_WF_PRE_REFUSED 3u
+#define BUSTER_WF_PRE_MAX_REASONS 16u
+
+typedef struct WfPreRec WfPreRec;
+struct WfPreRec
+{
+    uint8_t kind;
+    uint8_t tab;
+    uint16_t elem;
+    uint32_t len;
+    uint32_t arg;
+    uint32_t pad;
+};
+_Static_assert(sizeof(WfPreRec) == 16u, "WfPreRec must be 16 bytes");
+
+typedef struct WfPreEntry WfPreEntry;
+struct WfPreEntry
+{
+    uint64_t key;
+    uint64_t block_off;
+    uint64_t dir_off;
+    uint64_t snap_off;
+    uint32_t snap_len;
+    uint32_t block_len;
+    uint32_t dir_len;
+    uint32_t epoch;
+    uint32_t src_hwm;
+    uint32_t hits;
+    uint8_t state;
+};
+
+typedef struct WfPrePool WfPrePool;
+struct WfPrePool
+{
+    uint8_t* store;
+    uint8_t* scratch;
+    uint64_t store_used;
+    uint64_t config;
+    uint64_t config_print;
+    uint32_t entry_count;
+    uint32_t restored;
+    uint32_t captured;
+    uint32_t refused;
+    uint32_t first_sight;
+    uint32_t no_block;
+    uint32_t full;
+    uint32_t stale;
+    uint32_t far_source;
+    uint32_t reason_count;
+    const char* reasons[BUSTER_WF_PRE_MAX_REASONS];
+    uint32_t reason_hits[BUSTER_WF_PRE_MAX_REASONS];
+    WfPreEntry entries[BUSTER_WF_PRE_MAX_ENTRIES];
 };
 
 typedef struct WfDeferredInline WfDeferredInline;

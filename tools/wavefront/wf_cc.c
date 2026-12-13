@@ -43,6 +43,8 @@ int main(int argc, char** argv)
     bool pp_nostdinc = false;
     bool pp_strict_ansi = false;
     bool hdr_cache_enabled = false;
+    bool preamble_pool = true;
+    bool preamble_stats = false;
     uint32_t tile_target = 0u;
 
     for (int i = 1; i < argc; i += 1)
@@ -74,6 +76,18 @@ int main(int argc, char** argv)
         else if (strcmp(a, "--tile-target") == 0 && i + 1 < argc)
         {
             tile_target = (uint32_t)strtoul(argv[++i], NULL, 10);
+        }
+        else if (strcmp(a, "--no-preamble-pool") == 0)
+        {
+            preamble_pool = false;
+        }
+        else if (strcmp(a, "--preamble-stats") == 0)
+        {
+            preamble_stats = true;
+        }
+        else if (strcmp(a, "--preamble-trace") == 0)
+        {
+            eng.pre_trace = true;
         }
         else if ((strcmp(a, "-MF") == 0 || strcmp(a, "-MT") == 0 || strcmp(a, "-MQ") == 0 ||
                   strcmp(a, "-x") == 0 || strcmp(a, "--lanes") == 0 || strcmp(a, "--lane-cpus") == 0) &&
@@ -189,6 +203,7 @@ int main(int argc, char** argv)
     eng.hdr_cache_enabled = hdr_cache_enabled;
     eng.tile_target = tile_target;
     eng.batch_mode = in_count > 1u;
+    eng.pre_pool_off = !preamble_pool;
     for (uint32_t i = 0u; i < inc_dir_count; i += 1u) eng.inc_dirs[i] = inc_dirs[i];
     eng.inc_dir_count = inc_dir_count;
     for (uint32_t i = 0u; i < cli_define_count; i += 1u) eng.cli_defines[i] = cli_defines[i];
@@ -212,28 +227,27 @@ int main(int argc, char** argv)
             snprintf(obuf, sizeof(obuf), "%.*s.o", (int)blen, base);
             dst_o = obuf;
         }
-        bool read_ok = false;
+        bool built = false;
         if (fi == 0u && have_prebuf)
         {
-            read_ok = wf_load_source_buf_into_slab(&eng, in_files[fi], wf_cc_prebuf, single_sz);
+            built = wf_load_source_buf_into_slab(&eng, in_files[fi], wf_cc_prebuf, single_sz) && wf_compile_memory(&eng, false);
         }
         else if (fi == 0u && single_fd >= 0)
         {
-            read_ok = wf_read_source_fd_into_slab(&eng, in_files[fi], single_fd, single_sz);
+            built = wf_read_source_fd_into_slab(&eng, in_files[fi], single_fd, single_sz) && wf_compile_memory(&eng, false);
             single_fd = -1;
         }
         else
         {
-            read_ok = wf_read_source_into_slab(&eng, in_files[fi]);
+            built = wf_compile_unit_pooled(&eng, in_files[fi], false);
         }
-        if (!read_ok ||
-            !wf_compile_memory(&eng, false) ||
-            !wf_write_elf_file(&eng, dst_o))
+        if (!built || !wf_write_elf_file(&eng, dst_o))
         {
             fprintf(stderr, "fatal error: wavefront compile failed (%s): %s\n", in_files[fi],
                     eng.fail_reason != NULL ? eng.fail_reason : "memory/io");
             return 1;
         }
     }
+    if (preamble_stats) wf_pre_pool_report(&eng, stderr);
     _exit(0);
 }
