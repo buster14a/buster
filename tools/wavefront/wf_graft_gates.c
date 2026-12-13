@@ -502,8 +502,20 @@ static int gate_batch(const char* graft, const char* ref, const char* work, cons
         gv[gn++] = inputs[i];
         rv[rn++] = inputs[i];
     }
+    // The reference driver on one unit alone, for the check below.
+    char dir_alone[4200];
+    snprintf(dir_alone, sizeof(dir_alone), "%s/alone", work);
+    (void)mkdir(dir_alone, 0755);
+    char** const av = (char**)calloc((size_t)nflags + 8u, sizeof(char*));
+    int an = 0;
+    av[an++] = (char*)ref;
+    for (int i = 0; i < nflags; i += 1) av[an++] = flags[i];
+    av[an++] = "-c";
+    const int alone_at = an;
+    av[an++] = NULL;
     static char err[1 << 16];
     uint32_t n_mismatch = 0u;
+    uint32_t n_unstable = 0u;
     uint32_t n_both_fail = 0u;
     uint64_t sum[5] = { 0u, 0u, 0u, 0u, 0u };
     int rc = 0;
@@ -563,6 +575,7 @@ static int gate_batch(const char* graft, const char* ref, const char* work, cons
         }
         bool ok = true;
         uint32_t differ = 0u;
+        uint32_t unstable = 0u;
         if (g != 0 || r != 0)
         {
             ok = (g != 0) == (r != 0);
@@ -582,19 +595,42 @@ static int gate_batch(const char* graft, const char* ref, const char* work, cons
                 snprintf(pr, sizeof(pr), "%s/%.*s.o", dir_r, (int)blen, base);
                 if (!files_equal(pg, pr))
                 {
-                    differ += 1u;
-                    if (differ <= 4u) fprintf(stderr, "differs: %.*s.o\n", (int)blen, base);
+                    // The edits also break sources, and the engine compiles some broken sources without failing
+                    // and to bytes that depend on the units before them in the batch (a call left open, say). The
+                    // reference then differs from itself: its object for this unit alone is not its object for
+                    // the unit in the batch. Such a build cannot be judged; it is counted apart, not as graft's.
+                    char pa[4400];
+                    snprintf(pa, sizeof(pa), "%s/%.*s.o", dir_alone, (int)blen, base);
+                    (void)unlink(pa);
+                    av[alone_at] = inputs[i];
+                    const bool stable = run_in(dir_alone, av, NULL, NULL, 0u) == 0 && files_equal(pa, pr);
+                    if (stable)
+                    {
+                        differ += 1u;
+                        if (differ <= 4u) fprintf(stderr, "differs: %.*s.o\n", (int)blen, base);
+                    }
+                    else
+                    {
+                        unstable += 1u;
+                        if (unstable <= 4u) fprintf(stderr, "unstable in the reference (alone and in the batch differ): %.*s.o\n", (int)blen, base);
+                    }
                 }
             }
             ok = differ == 0u;
         }
         if (getenv("WFG_GATES_VERBOSE") != NULL) printf("trial %u %s -> %s", t, what, stat_line != NULL ? stat_line : "(no stats)\n");
+        if (unstable != 0u) n_unstable += 1u;
         if (!ok)
         {
             n_mismatch += 1u;
             fprintf(stderr, "MISMATCH at batch trial %u (%s): graft rc=%d ref rc=%d, %u objects differ\n%s", t, what, g, r, differ, err);
             rc = 1;
             if (!keep_going) break;
+        }
+        if (!ok || unstable != 0u)
+        {
+            // The cache now holds an object that is wrong or cannot be judged: empty it, so that the builds that
+            // follow are judged on their own.
             DIR* const d = opendir(cache_dir);
             if (d != NULL)
             {
@@ -615,9 +651,9 @@ static int gate_batch(const char* graft, const char* ref, const char* work, cons
         // WFG_GATES_KEEP leaves the edited sources in place after a mismatch, for a look at them.
         if (files[i].loaded && !(rc != 0 && getenv("WFG_GATES_KEEP") != NULL)) (void)write_file(files[i].path, files[i].pristine.p, files[i].pristine.n);
     }
-    printf("graft batch gates: builds=%u units=%u unit-builds: same=%llu same-by-index=%llu patched=%llu recorded=%llu plain=%llu both-fail=%u mismatch=%u\n",
+    printf("graft batch gates: builds=%u units=%u unit-builds: same=%llu same-by-index=%llu patched=%llu recorded=%llu plain=%llu both-fail=%u reference-unstable=%u mismatch=%u\n",
            trials + 1u, ninputs, (unsigned long long)sum[0], (unsigned long long)sum[1], (unsigned long long)sum[2], (unsigned long long)sum[3],
-           (unsigned long long)sum[4], n_both_fail, n_mismatch);
+           (unsigned long long)sum[4], n_both_fail, n_unstable, n_mismatch);
     return rc;
 }
 

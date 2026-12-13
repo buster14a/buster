@@ -6,7 +6,7 @@
 // After every graft build the objects are compared with the reference driver's for the same sources: a difference
 // stops the run.
 //
-//   wf_graft_bench --graft BIN --ref BIN --work DIR --name NAME [--cpu N] [--rounds R] [--batch]
+//   wf_graft_bench --graft BIN --ref BIN --work DIR --name NAME [--cpu N] [--rounds R] [--batch] [--sync]
 //                  [--time-ref BIN] [--extra LABEL=BIN]...
 //                  [--edit LABEL=FILE=ANCHOR]... [--line-edit LABEL=FILE=ANCHOR]... [--outer-edit LABEL=FILE=ANCHOR]...
 //                  -- FLAGS... -c INPUT...
@@ -15,6 +15,11 @@
 // scratch (RAD expands __DATE__, which only graft's driver pins, so there the check uses graft's driver with no
 // cache and the timing uses the production driver). --extra times one more driver from scratch, e.g. the engine
 // before a change.
+//
+// --sync is for graft's client and server: after every graft build the bench asks the server to finish what it put
+// off (`--graft-sync`), outside the build's time, so that no build is timed while the server is recording an index
+// for an earlier one. What the server put off is reported in rows of its own: the wait after the first build and
+// after an edit outside every function.
 //
 // An edit puts a statement after the first occurrence of ANCHOR in FILE (an anchor is a line of a function body that
 // ends a statement); every round uses a statement it has not used, so every build meets a change. --line-edit puts
@@ -315,6 +320,7 @@ int main(int argc, char** argv)
     const char* extra_bin[4] = { NULL, NULL, NULL, NULL };
     uint32_t nextra = 0u;
     const char* name = "unit";
+    bool sync = false;
     uint32_t rounds = 15u;
     static Edit edits[MAX_EDITS];
     uint32_t nedits = 0u;
@@ -325,6 +331,7 @@ int main(int argc, char** argv)
         else if (strcmp(argv[i], "--graft") == 0 && i + 1 < argc) graft = argv[++i];
         else if (strcmp(argv[i], "--ref") == 0 && i + 1 < argc) ref = argv[++i];
         else if (strcmp(argv[i], "--time-ref") == 0 && i + 1 < argc) time_ref = argv[++i];
+        else if (strcmp(argv[i], "--sync") == 0) sync = true;
         else if (strcmp(argv[i], "--extra") == 0 && i + 1 < argc && nextra < 4u)
         {
             char* const spec = strdup(argv[++i]);
@@ -444,6 +451,8 @@ int main(int argc, char** argv)
         ed->at = (size_t)(at - ed->pristine) + strlen(ed->anchor);
     }
 
+    // The server's put-off work, waited for: `graft --graft-dir CACHE --graft-sync`.
+    char* sync_argv[5] = { (char*)graft, (char*)"--graft-dir", dir_cache, (char*)"--graft-sync", NULL };
     int rc = 0;
     uint32_t serial = 0u;
     char mode[64];
@@ -452,6 +461,8 @@ int main(int argc, char** argv)
     {
         double w = 0.0;
         double c = 0.0;
+        double sw = 0.0;
+        double sc = 0.0;
         // From scratch, by the reference driver.
         ref_argv[0] = (char*)(time_ref != NULL ? time_ref : ref);
         if (run_timed(dir_ref, ref_argv, &w, &c, NULL, 0u) != 0) { rc = 1; break; }
@@ -473,6 +484,11 @@ int main(int argc, char** argv)
         settle();
         if (run_timed(dir_graft, g_argv, &w, &c, mode, sizeof(mode)) != 0 || !check_objects(ref_argv)) { rc = 1; break; }
         record("graft first build", w, c, mode);
+        if (sync)
+        {
+            if (run_timed(dir_graft, sync_argv, &sw, &sc, NULL, 0u) != 0) { rc = 1; break; }
+            record("server: index recorded after the first build's answer", sw, sc, "");
+        }
         // Nothing changed.
         if (run_timed(dir_graft, g_argv, &w, &c, mode, sizeof(mode)) != 0) { rc = 1; break; }
         record("graft nothing changed, inputs read", w, c, mode);
@@ -490,6 +506,15 @@ int main(int argc, char** argv)
                 if (run_timed(dir_graft, g_argv, &w, &c, mode, sizeof(mode)) != 0 || !check_objects(ref_argv)) { rc = 1; break; }
                 snprintf(label, sizeof(label), "graft %s, %s", ed->label, pass == 0u ? "first edit" : "next edit");
                 record(label, w, c, mode);
+                if (sync)
+                {
+                    if (run_timed(dir_graft, sync_argv, &sw, &sc, NULL, 0u) != 0) { rc = 1; break; }
+                    if (ed->kind == 2 && pass == 0u)
+                    {
+                        snprintf(label, sizeof(label), "server: index recorded after the answer to: %s", ed->label);
+                        record(label, sw, sc, "");
+                    }
+                }
                 if (pass == 1u)
                 {
                     // The same, trusting stat for everything that did not change.
@@ -498,12 +523,14 @@ int main(int argc, char** argv)
                     if (run_timed(dir_graft, gs_argv, &w, &c, mode, sizeof(mode)) != 0 || !check_objects(ref_argv)) { rc = 1; break; }
                     snprintf(label, sizeof(label), "graft %s, next edit, stat trusted", ed->label);
                     record(label, w, c, mode);
+                    if (sync && run_timed(dir_graft, sync_argv, &sw, &sc, NULL, 0u) != 0) { rc = 1; break; }
                 }
             }
             // Back to the file as it was (another change for graft; not timed).
             if (!write_whole(ed->file, ed->pristine, ed->pristine_n)) rc = 1;
             settle();
             if (rc == 0 && (run_timed(dir_graft, g_argv, &w, &c, mode, sizeof(mode)) != 0 || !check_objects(ref_argv))) rc = 1;
+            if (rc == 0 && sync && run_timed(dir_graft, sync_argv, &sw, &sc, NULL, 0u) != 0) rc = 1;
         }
     }
     for (uint32_t e = 0u; e < nedits; e += 1u)

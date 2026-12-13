@@ -7,8 +7,12 @@
 #include "buster/compiler/c_wavefront_graft_cache.c"
 #include "buster/compiler/c_wavefront_graft_build.c"
 #include "buster/compiler/c_wavefront_graft_link.c"
+#include <poll.h>
+#include <signal.h>
 #include <sys/prctl.h>
+#include <sys/socket.h>
 #include <sys/syscall.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 
 #define WFG_BUILD_STAMP "graft-3 " __DATE__ " " __TIME__
@@ -36,6 +40,16 @@ static WfgTimes wfg_times;
 
 static uint64_t wfg_prof[8];  // batch profile: prepare, read, compile, write object, finalize, write index, refresh, manifest
 static bool wfg_engine_ready; // the engine has compiled in this process: the next compile starts with a warm reset
+static bool wfg_serving;      // this process is a server: it checks, patches, and compiles nothing but reduced units
+static bool wfg_serve_tainted; // a reduced unit did not end in a patch: the server starts over before its next build
+static WfgHash wfg_cur_sig;   // the current command's flags and directory (its key base)
+static WfgHash wfg_engine_sig; // the same, for the command the engine was set up with
+
+#define WFG_RUN_ONESHOT 1000 // a server's answer to itself: this build needs a compile; run the command in a process of its own
+static bool wfg_index_only;   // --graft-index: record the unit's index beside the object that is there; write no object
+static bool wfg_defer_index;  // --graft-defer-index: a server asked for this compile and records later: compile plainly
+static bool wfg_last_single;  // the last command had one unit, whose index would be at wfg_last_idx
+static char wfg_last_idx[1100];
 
 static void wfg_apply_args(WfEngine* e, const WfgArgs* a)
 {
@@ -62,6 +76,7 @@ static bool wfg_engine_prepare(uint32_t init_flags)
     {
         ok = wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, init_flags);
         wfg_engine_ready = ok;
+        wfg_engine_sig = wfg_cur_sig;
         if (ok) wfg_apply_args(&eng, &wfg_args);
     }
     else
@@ -137,7 +152,8 @@ static bool wfg_rebuild(WfgCache* c, WfgPlan* plan, const char* obj_path, const 
     }
 
     t0 = wfg_now();
-    const uint32_t init_flags = BUSTER_WF_INIT_ALREADY_ZERO | (plan->mini_len < 65536u ? BUSTER_WF_INIT_MEDIUM_UNIT : BUSTER_WF_INIT_LARGE_SINGLE);
+    const uint32_t init_flags = BUSTER_WF_INIT_ALREADY_ZERO |
+                                (plan->mini_len < 65536u && !wfg_serving ? BUSTER_WF_INIT_MEDIUM_UNIT : BUSTER_WF_INIT_LARGE_SINGLE);
     if (!wfg_engine_prepare(init_flags))
     {
         plan->why = "engine init failed";
@@ -283,7 +299,35 @@ static int wfg_full_compile(const char* idx_path, WfgHash key)
     const bool compiled = wf_compile_memory(&eng, false);
     wfg_prof[2] += wfg_now() - tp;
     tp = wfg_now();
-    const bool written = compiled && wf_write_elf_file(&eng, wfg_cfg.out_path);
+    bool written = false;
+    if (compiled && wfg_index_only)
+    {
+        // The object at the output path must be this compile's, byte for byte: then the index describes it. If the
+        // sources changed since it was written, it is not, and nothing is recorded.
+        const int ofd = open(wfg_cfg.out_path, O_RDONLY);
+        struct stat est;
+        bool equal = false;
+        if (ofd >= 0 && fstat(ofd, &est) == 0 && (uint64_t)est.st_size == eng.elf_out_size && eng.elf_out_size != 0u)
+        {
+            void* const m = mmap(NULL, (size_t)est.st_size, PROT_READ, MAP_PRIVATE | MAP_POPULATE, ofd, 0);
+            if (m != MAP_FAILED)
+            {
+                equal = memcmp(m, eng.elf_out, (size_t)est.st_size) == 0;
+                (void)munmap(m, (size_t)est.st_size);
+            }
+        }
+        if (ofd >= 0) (void)close(ofd);
+        if (!equal)
+        {
+            (void)unlink(idx_path);
+            return 0;
+        }
+        written = true;
+    }
+    else
+    {
+        written = compiled && wf_write_elf_file(&eng, wfg_cfg.out_path);
+    }
     wfg_prof[3] += wfg_now() - tp;
     if (!written)
     {
@@ -398,6 +442,7 @@ static WfgHash wfg_key_base(int argc, char** argv, const int* in_arg, uint32_t i
     static uint8_t keybuf[1 << 17];
     static uint8_t is_input[1 << 16];
     uint64_t kn = 0u;
+    memset(is_input, 0, (size_t)(argc < (int)sizeof(is_input) ? argc + 1 : (int)sizeof(is_input)));
     kn += (uint64_t)snprintf((char*)keybuf, sizeof(keybuf), "%s%c", WFG_BUILD_STAMP, 0);
     if (getcwd((char*)keybuf + kn, sizeof(keybuf) - kn - 1u) != NULL) kn += strlen((char*)keybuf + kn) + 1u;
     for (uint32_t k = 0u; k < in_count; k += 1u)
@@ -591,15 +636,29 @@ static uint32_t wfg_man_file(WfgMan* m, const uint8_t* path, uint32_t len)
 
 static bool wfg_man_create(WfgMan* m, uint32_t nunits)
 {
-    memset(m, 0, sizeof(*m));
-    m->ht_cap = 1u << 18;
-    m->units = (WfgManUnit*)wfg_reserve((uint64_t)(nunits + 1u) * sizeof(WfgManUnit));
-    m->files = (WfgManFile*)wfg_reserve((uint64_t)(m->ht_cap / 2u) * sizeof(WfgManFile));
-    m->ids = (uint32_t*)wfg_reserve(UINT64_C(1) << 30);
-    m->text = (uint8_t*)wfg_reserve(UINT64_C(1) << 30);
-    m->ht = (uint32_t*)wfg_reserve((uint64_t)m->ht_cap * sizeof(uint32_t));
+    // The tables are reserved once a process (a server builds many manifests) and emptied for each.
+    static WfgMan tables;
+    if (tables.ht == NULL)
+    {
+        tables.ht_cap = 1u << 18;
+        tables.units = (WfgManUnit*)wfg_reserve((uint64_t)2049u * sizeof(WfgManUnit));
+        tables.files = (WfgManFile*)wfg_reserve((uint64_t)(tables.ht_cap / 2u) * sizeof(WfgManFile));
+        tables.ids = (uint32_t*)wfg_reserve(UINT64_C(1) << 30);
+        tables.text = (uint8_t*)wfg_reserve(UINT64_C(1) << 30);
+        tables.ht = (uint32_t*)wfg_reserve((uint64_t)tables.ht_cap * sizeof(uint32_t));
+    }
+    else if (tables.ht != NULL && tables.units != NULL)
+    {
+        memset(tables.ht, 0, (size_t)tables.ht_cap * sizeof(uint32_t));
+        memset(tables.units, 0, (size_t)2049u * sizeof(WfgManUnit));
+    }
+    *m = tables;
     m->nunits = nunits;
-    return m->units != NULL && m->files != NULL && m->ids != NULL && m->text != NULL && m->ht != NULL;
+    m->nfiles = 0u;
+    m->nids = 0u;
+    m->text_size = 0u;
+    m->changed = false;
+    return nunits <= 2048u && m->units != NULL && m->files != NULL && m->ids != NULL && m->text != NULL && m->ht != NULL;
 }
 
 // Reads a manifest written for exactly these units.
@@ -748,7 +807,7 @@ static int wfg_batch_child(WfgBatchUnit* u, int argc, char** argv, const uint8_t
     for (int i = 1; i < argc && cn < 4080; i += 1)
     {
         if (is_input[i] != 0u && i != own_arg) continue;
-        if (strcmp(argv[i], "--graft-stats") == 0 || strcmp(argv[i], "--graft-record-all") == 0) continue;
+        if (strcmp(argv[i], "--graft-stats") == 0 || strcmp(argv[i], "--graft-record-all") == 0 || strcmp(argv[i], "--graft-defer-index") == 0) continue;
         cv[cn++] = argv[i];
     }
     cv[cn++] = (char*)"--graft-stats";
@@ -1110,8 +1169,9 @@ static int wfg_batch_main(const char** in_files, const int* in_arg, uint32_t in_
             if (mu->valid == WFG_MAN_UNIT_INDEXED) units[u].plain = dirty && other_changed;
             else units[u].plain = dirty && !(mu->valid == WFG_MAN_UNIT_PLAIN && main_changed && !shared_changed);
             if (wfg_cfg.record_all && dirty && mu->valid != WFG_MAN_UNIT_INDEXED) units[u].plain = false;
-            // A command with one unit is somebody's edit loop on that unit: whatever changed, it gets its index now.
-            if (in_count == 1u && dirty && mu->valid != 0u) units[u].plain = false;
+            // A command with one unit is somebody's edit loop on that unit: whatever changed, it gets its index now,
+            // unless a server asked for this compile: then it is plain, and the server records once it has answered.
+            if (in_count == 1u && dirty && mu->valid != 0u) units[u].plain = wfg_defer_index;
         }
     }
     else
@@ -1134,7 +1194,24 @@ static int wfg_batch_main(const char** in_files, const int* in_arg, uint32_t in_
             }
         }
     }
+    if (wfg_serving)
+    {
+        // A server compiles nothing but reduced units. It settles a build in which nothing changed, and one in which
+        // a single unit with an index changed; anything else is a command of its own.
+        uint32_t nd = 0u;
+        uint32_t only = 0u;
+        for (uint32_t u = 0u; u < in_count; u += 1u)
+        {
+            if (units[u].dirty)
+            {
+                nd += 1u;
+                only = u;
+            }
+        }
+        if (nd > 1u || (nd == 1u && (units[only].plain || !have_man || man.units[only].valid != WFG_MAN_UNIT_INDEXED))) return WFG_RUN_ONESHOT;
+    }
     static uint8_t is_input[1 << 16];
+    memset(is_input, 0, (size_t)(argc < (int)sizeof(is_input) ? argc + 1 : (int)sizeof(is_input)));
     for (uint32_t u = 0u; u < in_count; u += 1u)
     {
         if (in_arg[u] >= 0 && in_arg[u] < (int)sizeof(is_input)) is_input[in_arg[u]] = 1u;
@@ -1163,7 +1240,8 @@ static int wfg_batch_main(const char** in_files, const int* in_arg, uint32_t in_
     {
         if (!units[u].dirty || units[u].plain) continue;
         bool settled = false;
-        if (ndirty == 1u && have_man && man.units[u].valid == WFG_MAN_UNIT_INDEXED && !wfg_engine_ready && getenv("WFG_BATCH_CHILD") == NULL)
+        if (ndirty == 1u && have_man && man.units[u].valid == WFG_MAN_UNIT_INDEXED && (!wfg_engine_ready || wfg_serving) &&
+            getenv("WFG_BATCH_CHILD") == NULL)
         {
             const char* const saved_in = wfg_cfg.in_path;
             const char* const saved_out = wfg_cfg.out_path;
@@ -1181,7 +1259,12 @@ static int wfg_batch_main(const char** in_files, const int* in_arg, uint32_t in_
                 units[u].mode = patched ? 2u : 1u;
                 settled = true;
             }
+            else if (r != WFG_TRY_FULL)
+            {
+                wfg_serve_tainted = true;
+            }
         }
+        if (!settled && wfg_serving) return WFG_RUN_ONESHOT;
         if (!settled) rc = wfg_batch_child(&units[u], argc, argv, is_input, in_arg[u]);
         if (rc == 0)
         {
@@ -1239,15 +1322,25 @@ static int wfg_batch_main(const char** in_files, const int* in_arg, uint32_t in_
     return rc;
 }
 
-int main(int argc, char** argv)
+// One command. In a server it returns WFG_RUN_ONESHOT for whatever needs a compile that is not a reduced unit's, and
+// otherwise leaves nothing mapped or open behind it.
+static int wfg_run(int argc, char** argv)
 {
-    wfg_times.t0 = wfg_now();
     WfgArgs* const a = &wfg_args;
     static const char* in_files[2048];
     static int in_arg[2048];
     uint32_t in_count = 0u;
-    bool graft_off = getenv("BUSTER_GRAFT_OFF") != NULL;
-    bool force_full = getenv("WFG_FORCE_FULL") != NULL;
+    if (wfg_serving)
+    {
+        memset(&wfg_args, 0, sizeof(wfg_args));
+        memset(&wfg_cfg, 0, sizeof(wfg_cfg));
+        memset(wfg_prof, 0, sizeof(wfg_prof));
+        const uint64_t t0 = wfg_times.t0;
+        memset(&wfg_times, 0, sizeof(wfg_times));
+        wfg_times.t0 = t0;
+    }
+    bool graft_off = !wfg_serving && getenv("BUSTER_GRAFT_OFF") != NULL;
+    bool force_full = !wfg_serving && getenv("WFG_FORCE_FULL") != NULL;
     bool graft_info = false;
     bool graft_census = false;
     bool graft_unit = false; // this process is one unit's own: it records or uses the unit's index
@@ -1266,6 +1359,8 @@ int main(int argc, char** argv)
         else if (strcmp(arg, "--graft-trust-stat") == 0) wfg_cfg.trust_stat = true;
         else if (strcmp(arg, "--graft-stats") == 0) wfg_cfg.stats = true;
         else if (strcmp(arg, "--graft-unit") == 0) graft_unit = true;
+        else if (strcmp(arg, "--graft-index") == 0) wfg_index_only = true;
+        else if (strcmp(arg, "--graft-defer-index") == 0) wfg_defer_index = true;
         else if (strcmp(arg, "--graft-no-splice") == 0) wfg_cfg.no_splice = true;
         else if (strcmp(arg, "--graft-record-all") == 0) wfg_cfg.record_all = true;
         else if (strcmp(arg, "--graft-off") == 0) graft_off = true;
@@ -1308,21 +1403,39 @@ int main(int argc, char** argv)
     }
     const bool cached = !graft_off && wfg_cfg.cache_dir != NULL && wfg_cfg.cache_dir[0] != '\0';
     if (cached) wfg_huge_pages(false);
+    // A unit's own process is there to record or use its index: nothing is put off in it.
+    if (graft_unit) wfg_defer_index = false;
+    if (wfg_serving)
+    {
+        // What a server leaves to a command of its own without looking further: anything that is not a plain cached
+        // build, and a command with other flags than the one its engine was set up with.
+        if (!cached || graft_info || graft_census || graft_unit || wfg_cfg.record_all || wfg_cfg.no_splice || in_count == 0u || wfg_index_only)
+        {
+            return WFG_RUN_ONESHOT;
+        }
+        wfg_cur_sig = wfg_key_base(argc, argv, in_arg, in_count);
+        if (wfg_engine_ready && !wfg_hash_equal(wfg_cur_sig, wfg_engine_sig)) return WFG_RUN_ONESHOT;
+    }
     if (in_count > 1u && wfg_cfg.out_path == NULL && cached && !graft_info && !graft_census)
     {
         return wfg_batch_main(in_files, in_arg, in_count, argc, argv);
     }
-    if (in_count == 1u && cached && !graft_info && !graft_census && !graft_unit && !force_full && !wfg_cfg.record_all)
+    wfg_last_single = false;
+    if (in_count == 1u && cached)
+    {
+        const WfgHash k = wfg_key_unit(wfg_key_base(argc, argv, in_arg, in_count), in_files[0]);
+        snprintf(wfg_last_idx, sizeof(wfg_last_idx), "%s/%016llx%016llx.idx", wfg_cfg.cache_dir, (unsigned long long)k.hi, (unsigned long long)k.lo);
+        wfg_last_single = true;
+    }
+    if (in_count == 1u && cached && !graft_info && !graft_census && !graft_unit && !force_full && !wfg_cfg.record_all && !wfg_index_only)
     {
         // One unit with no index yet is a batch of one: its first build records nothing (it costs what the engine
         // costs), and the unit gets its index when its own file is first edited.
-        static char probe[1024];
-        const WfgHash k = wfg_key_unit(wfg_key_base(argc, argv, in_arg, in_count), in_files[0]);
-        snprintf(probe, sizeof(probe), "%s/%016llx%016llx.idx", wfg_cfg.cache_dir, (unsigned long long)k.hi, (unsigned long long)k.lo);
-        if (access(probe, F_OK) != 0) return wfg_batch_main(in_files, in_arg, in_count, argc, argv);
+        if (access(wfg_last_idx, F_OK) != 0) return wfg_batch_main(in_files, in_arg, in_count, argc, argv);
     }
     if (in_count != 1u)
     {
+        if (wfg_serving) return WFG_RUN_ONESHOT;
         fprintf(stderr, "usage: buster-wf-graft [--graft-dir DIR] [--graft-trust-stat] [--graft-stats] [-I dir] [-D NAME[=VAL]] -c input.c [-o output.o]\n");
         return 1;
     }
@@ -1489,14 +1602,22 @@ int main(int argc, char** argv)
                (unsigned long long)support_bytes_max);
         return 0;
     }
-    if (!force_full)
+    if (!force_full && !wfg_index_only)
     {
         bool patched = false;
         const int r = wfg_unit_try(&cache, &plan, idx_path, key, getenv("WFG_EXTRA_NAMES"), &why, &patched);
         if (r == WFG_TRY_DONE)
         {
             wfg_print_stats(patched ? "splice" : "same", &plan, NULL);
-            _exit(0);
+            if (!wfg_serving) _exit(0);
+            wfg_unit_release(&cache, &plan);
+            return 0;
+        }
+        if (wfg_serving)
+        {
+            if (r != WFG_TRY_FULL) wfg_serve_tainted = true;
+            wfg_unit_release(&cache, &plan);
+            return WFG_RUN_ONESHOT;
         }
         // The engine has been used: start over in a fresh process, for another try with the names the environment
         // lacked (twice at most), or else for the full compile.
@@ -1530,7 +1651,293 @@ int main(int argc, char** argv)
             return 1;
         }
     }
+    if (wfg_index_only && !force_full)
+    {
+        // Only a unit with no usable index is recorded here; one that has an index is left as it is.
+        if (access(idx_path, F_OK) == 0 && why == NULL) return 0;
+    }
+    if (wfg_defer_index && !wfg_index_only)
+    {
+        // A server asked for this compile: plain now (the index goes), recorded once the server has answered.
+        (void)unlink(idx_path);
+        return wfg_batch_main(in_files, in_arg, in_count, argc, argv);
+    }
     const int rc = wfg_full_compile(idx_path, key);
     wfg_print_stats("full", NULL, why);
     return rc;
+}
+
+// --- The server ------------------------------------------------------------------------------------------------------
+// `buster-wf-graft --graft-serve DIR` listens on DIR/server.sock and takes one command at a time from
+// buster-wf-graft-client (tools/wavefront/wf_graft_client.c), which sends its directory and arguments and gets back
+// the exit code and what went to stderr. One thread does everything, one build after another. What a build saves by
+// it is everything that does not depend on the edit: starting and ending a process that maps the index and sets up
+// an engine. The server itself only checks inputs and compiles reduced units, with an engine it keeps; any other
+// compile is run as a command of its own (this executable, as if the client had run it), so that what gets compiled
+// from scratch is compiled exactly as without a server. After a reduced unit that did not end in a patch the
+// server starts over as a fresh process before its next build: only successful compiles are ever followed by
+// another in the same engine.
+
+#define WFG_SERVE_ASK UINT32_C(0x51474657)
+#define WFG_SERVE_ANSWER UINT32_C(0x41474657)
+#define WFG_SERVE_MAX_REQUEST (UINT32_C(1) << 24)
+
+static bool wfg_fd_read(int fd, void* buf, size_t n)
+{
+    size_t got = 0u;
+    while (got < n)
+    {
+        const ssize_t r = read(fd, (uint8_t*)buf + got, n - got);
+        if (r > 0) got += (size_t)r;
+        else if (r == 0 || errno != EINTR) break;
+    }
+    return got == n;
+}
+
+static bool wfg_fd_write(int fd, const void* buf, size_t n)
+{
+    size_t put = 0u;
+    while (put < n)
+    {
+        const ssize_t w = write(fd, (const uint8_t*)buf + put, n - put);
+        if (w > 0) put += (size_t)w;
+        else if (w == 0 || errno != EINTR) break;
+    }
+    return put == n;
+}
+
+// The command as a process of its own: this executable, the client's arguments and one more option, the server's
+// current directory.
+static int wfg_serve_oneshot(char** argv, uint32_t argc, const char* option)
+{
+    int code = 1;
+    char** const full = (char**)malloc(((size_t)argc + 2u) * sizeof(char*));
+    if (full != NULL)
+    {
+        // The option goes right after the program's name: before any -c, so it is never taken for an input.
+        full[0] = argv[0];
+        full[1] = (char*)(uintptr_t)option;
+        for (uint32_t i = 1u; i < argc; i += 1u) full[i + 1u] = argv[i];
+        full[argc + 1u] = NULL;
+        const pid_t pid = vfork();
+        if (pid == 0)
+        {
+            execv("/proc/self/exe", full);
+            _exit(127);
+        }
+        int st = 0;
+        if (pid > 0 && waitpid(pid, &st, 0) == pid && WIFEXITED(st)) code = WEXITSTATUS(st);
+        free(full);
+    }
+    return code;
+}
+
+static int wfg_serve(int argc, char** argv)
+{
+    if (argc < 3)
+    {
+        fprintf(stderr, "usage: buster-wf-graft --graft-serve DIR\n");
+        return 2;
+    }
+    // The directory by its full name: the server changes its working directory to each command's.
+    static char dir_full[4096];
+    const char* const dir = realpath(argv[2], dir_full) != NULL ? dir_full : argv[2];
+    int lfd = argc >= 4 ? atoi(argv[3]) : -1;
+    static char sock_path[4200];
+    snprintf(sock_path, sizeof(sock_path), "%s/server.sock", dir);
+    wfg_serving = true;
+    wfg_huge_pages(false);
+    (void)signal(SIGPIPE, SIG_IGN);
+    if (lfd < 0)
+    {
+        struct sockaddr_un sa;
+        memset(&sa, 0, sizeof(sa));
+        sa.sun_family = AF_UNIX;
+        if (strlen(sock_path) >= sizeof(sa.sun_path)) return 2;
+        memcpy(sa.sun_path, sock_path, strlen(sock_path) + 1u);
+        lfd = socket(AF_UNIX, SOCK_STREAM, 0);
+        if (lfd < 0) return 2;
+        if (bind(lfd, (const struct sockaddr*)&sa, sizeof(sa)) != 0)
+        {
+            // The path is taken: by a live server (leave it to that one), or by one that is gone.
+            const int probe = socket(AF_UNIX, SOCK_STREAM, 0);
+            const bool live = probe >= 0 && connect(probe, (const struct sockaddr*)&sa, sizeof(sa)) == 0;
+            if (probe >= 0) (void)close(probe);
+            if (live) return 0;
+            (void)unlink(sock_path);
+            if (bind(lfd, (const struct sockaddr*)&sa, sizeof(sa)) != 0) return 2;
+        }
+        if (listen(lfd, 64) != 0) return 2;
+    }
+    struct stat mine;
+    if (stat(sock_path, &mine) != 0) return 2;
+    const int errfd = (int)syscall(SYS_memfd_create, "graft-stderr", 0u);
+    if (errfd < 0 || dup2(errfd, 2) < 0) return 2;
+    const char* const idle_env = getenv("BUSTER_GRAFT_SERVER_IDLE_MS");
+    const uint64_t idle_limit = (idle_env != NULL ? strtoull(idle_env, NULL, 10) : UINT64_C(600000)) * UINT64_C(1000000);
+    uint64_t last = wfg_now();
+    uint32_t served = 0u;
+    static char cur_dir[4096];
+    int result = 0;
+    bool running = true;
+    // A command whose one unit was compiled with no index: recorded here once its answer has gone out.
+    char** record_argv = NULL;
+    uint32_t record_argc = 0u;
+    uint8_t* record_body = NULL;
+    while (running)
+    {
+        struct pollfd pfd = { .fd = lfd, .events = POLLIN, .revents = 0 };
+        const int ready = poll(&pfd, 1u, 200);
+        if (ready <= 0)
+        {
+            // Idle: is the socket still this server's, and has it been idle too long?
+            struct stat now;
+            const bool ours = stat(sock_path, &now) == 0 && now.st_ino == mine.st_ino && now.st_dev == mine.st_dev;
+            if (!ours) running = false;
+            else if (wfg_now() - last > idle_limit)
+            {
+                (void)unlink(sock_path);
+                running = false;
+            }
+            continue;
+        }
+        const int cfd = accept(lfd, NULL, NULL);
+        if (cfd < 0) continue;
+        uint32_t head[2] = { 0u, 0u };
+        uint8_t* body = NULL;
+        int code = 1;
+        bool understood = false;
+        const bool engine_before = wfg_engine_ready;
+        if (wfg_fd_read(cfd, head, sizeof(head)) && head[0] == WFG_SERVE_ASK && head[1] >= 12u && head[1] <= WFG_SERVE_MAX_REQUEST)
+        {
+            body = (uint8_t*)malloc((size_t)head[1] + 16u);
+            if (body != NULL && wfg_fd_read(cfd, body, head[1]))
+            {
+                // argc, directory, SOURCE_DATE_EPOCH (or nothing), then each argument: a length and bytes that end in 0.
+                uint32_t at = 0u;
+                uint32_t rargc = 0u;
+                uint32_t dir_len = 0u;
+                uint32_t epoch_len = 0u;
+                memcpy(&rargc, body + at, 4u); at += 4u;
+                memcpy(&dir_len, body + at, 4u); at += 4u;
+                const char* const rdir = (const char*)(body + at);
+                bool ok = dir_len != 0u && (uint64_t)at + dir_len + 4u <= head[1] && body[at + dir_len - 1u] == 0u;
+                if (ok)
+                {
+                    at += dir_len;
+                    memcpy(&epoch_len, body + at, 4u); at += 4u;
+                }
+                const char* const repoch = (const char*)(body + at);
+                ok = ok && (uint64_t)at + epoch_len <= head[1] && (epoch_len == 0u || body[at + epoch_len - 1u] == 0u) && rargc != 0u && rargc < 65536u;
+                if (ok) at += epoch_len;
+                char** const rargv = ok ? (char**)malloc(((size_t)rargc + 1u) * sizeof(char*)) : NULL;
+                ok = ok && rargv != NULL;
+                for (uint32_t i = 0u; i < rargc && ok; i += 1u)
+                {
+                    uint32_t len = 0u;
+                    ok = (uint64_t)at + 4u <= head[1];
+                    if (ok)
+                    {
+                        memcpy(&len, body + at, 4u);
+                        at += 4u;
+                        ok = len != 0u && (uint64_t)at + len <= head[1] && body[at + len - 1u] == 0u;
+                    }
+                    if (ok)
+                    {
+                        rargv[i] = (char*)(body + at);
+                        at += len;
+                    }
+                }
+                if (ok)
+                {
+                    rargv[rargc] = NULL;
+                    understood = true;
+                    if (strcmp(cur_dir, rdir) != 0)
+                    {
+                        if (chdir(rdir) == 0 && strlen(rdir) < sizeof(cur_dir)) memcpy(cur_dir, rdir, strlen(rdir) + 1u);
+                        else understood = false;
+                    }
+                    if (epoch_len != 0u) (void)setenv("SOURCE_DATE_EPOCH", repoch, 1);
+                    else (void)unsetenv("SOURCE_DATE_EPOCH");
+                    bool sync = false;
+                    for (uint32_t i = 1u; i < rargc; i += 1u) sync = sync || strcmp(rargv[i], "--graft-sync") == 0;
+                    (void)ftruncate(errfd, 0);
+                    (void)lseek(errfd, 0, SEEK_SET);
+                    if (understood && sync)
+                    {
+                        // Nothing to do: a request is only read once the server is idle, which is what was asked.
+                        code = 0;
+                    }
+                    else if (understood)
+                    {
+                        wfg_times.t0 = wfg_now();
+                        code = wfg_run((int)rargc, rargv);
+                        if (code == WFG_RUN_ONESHOT)
+                        {
+                            code = wfg_serve_oneshot(rargv, rargc, "--graft-defer-index");
+                            // One unit, compiled, and no index for it: this server records it once it has answered.
+                            if (code == 0 && wfg_last_single && access(wfg_last_idx, F_OK) != 0 && record_argv == NULL)
+                            {
+                                record_argv = rargv;
+                                record_argc = rargc;
+                                record_body = body;
+                            }
+                        }
+                    }
+                }
+                // The engine keeps pointers to the arguments it was set up with: that request is never freed.
+                if (rargv != NULL && rargv != record_argv && (engine_before || !wfg_engine_ready)) free(rargv);
+            }
+        }
+        // The answer: the exit code and what went to stderr; a request that was not understood gets no answer, and
+        // the client runs the command itself.
+        if (understood)
+        {
+            const off_t err_len = lseek(errfd, 0, SEEK_CUR);
+            uint32_t answer[3] = { WFG_SERVE_ANSWER, (uint32_t)code, err_len > 0 ? (uint32_t)err_len : 0u };
+            static uint8_t err_buf[1 << 16];
+            const uint32_t n = answer[2] < sizeof(err_buf) ? answer[2] : (uint32_t)sizeof(err_buf);
+            answer[2] = n;
+            const ssize_t got = n != 0u ? pread(errfd, err_buf, n, 0) : 0;
+            if (got >= 0)
+            {
+                answer[2] = (uint32_t)got;
+                (void)wfg_fd_write(cfd, answer, sizeof(answer));
+                (void)wfg_fd_write(cfd, err_buf, (size_t)got);
+            }
+        }
+        (void)close(cfd);
+        if (body != NULL && body != record_body && (engine_before || !wfg_engine_ready)) free(body);
+        if (record_argv != NULL)
+        {
+            // The recording compile, in this server's time: a build that arrives meanwhile waits for it. It writes
+            // an index only if the object it makes is the one at the output path, and never an object.
+            (void)wfg_serve_oneshot(record_argv, record_argc, "--graft-index");
+            free(record_argv);
+            free(record_body);
+            record_argv = NULL;
+            record_body = NULL;
+        }
+        last = wfg_now();
+        served += 1u;
+        if (wfg_serve_tainted || served >= 50000u)
+        {
+            // Start over as a fresh process on the same socket.
+            static char fd_text[16];
+            snprintf(fd_text, sizeof(fd_text), "%d", lfd);
+            char* again[5] = { (char*)"buster-wf-graft", (char*)"--graft-serve", (char*)(uintptr_t)dir, fd_text, NULL };
+            (void)close(errfd);
+            (void)execv("/proc/self/exe", again);
+            result = 2;
+            running = false;
+        }
+    }
+    return result;
+}
+
+int main(int argc, char** argv)
+{
+    wfg_times.t0 = wfg_now();
+    if (argc >= 2 && strcmp(argv[1], "--graft-serve") == 0) return wfg_serve(argc, argv);
+    return wfg_run(argc, argv);
 }
