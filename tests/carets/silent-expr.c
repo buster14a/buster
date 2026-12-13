@@ -51,9 +51,14 @@ void atomic_order(int *p) { int n = __atomic_load_n(p, 1.5); (void)n; }
 #ifdef MEMSET_SHAPES
 typedef __SIZE_TYPE__ size_t;
 void *memset(void *, int, size_t);
+void *memcpy(void *, const void *, size_t);
 struct sized { int values[4]; };
 void transposed(char *p) { memset(p, sizeof(struct sized), 1); }
 void pointer_size(struct sized *s) { memset(s, 0, sizeof(struct sized *)); }
+void char_pointer_size(char *p) { memset(p, 0, sizeof(char *)); }
+void record_product_size(struct sized *s, int n) { memset(s, 0, sizeof(struct sized *) * (size_t)n); }
+void char_product_size(char *d, const char **s, int n) { memcpy(d, s, sizeof(char *) * (size_t)n); }
+void record_source_size(void *d, struct sized *s) { memcpy(d, s, sizeof(struct sized *)); }
 #endif
 
 #ifdef RETURN_LABEL

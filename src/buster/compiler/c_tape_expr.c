@@ -6134,10 +6134,16 @@ static __attribute__((noinline, cold)) void tape_cc_sizeof_memory_shape(TapeCC* 
     {
         tape_cc_bail_warning(cc, "a memset whose fill is a sizeof expression (-Wmemset-transposed-args)");
     }
-    // A pointer type as the length (#4744): clang's -Wsizeof-pointer-memaccess when the destination argument
-    // has that very pointer type (an array's decayed type is the array's, so buf takes no warning).
+    // A pointer type as the length (#4744): clang's -Wsizeof-pointer-memaccess when the destination (or, for
+    // memcpy/memmove, the source) has that very pointer type to a record, and the sizeof is the argument
+    // itself: the token after it closes the argument, where a following operator (a product's `*` is not yet
+    // an op here) or a cast makes it a larger expression clang does not warn of.
     if (inside && direct && sized_type != 0 && tape_cc_class(cc, sized_type) == TAPE_CLASS_PTR && position == 3u &&
-        (strcmp(name, "memset") == 0 || strcmp(name, "memcpy") == 0 || strcmp(name, "memmove") == 0) && (callee + 1)->type == sized_type)
+        tape_cc_class(cc, tape_cc_pointee(cc, sized_type)) == TAPE_CLASS_RECORD &&
+        (strcmp(name, "memset") == 0 || strcmp(name, "memcpy") == 0 || strcmp(name, "memmove") == 0) &&
+        (tape_cc_peek(cc, 0) == TAPE_RPAREN || tape_cc_peek(cc, 0) == TAPE_COMMA) &&
+        ((callee + 1)->type == sized_type ||
+         ((strcmp(name, "memcpy") == 0 || strcmp(name, "memmove") == 0) && (callee + 2)->type == sized_type)))
     {
         tape_cc_bail_quiet(cc, BUSTER_C_TAPE_QUIET_SIZEOF_POINTER_MEMACCESS,
                            "sizeof of a memory function's pointer as its length (-Wsizeof-pointer-memaccess)");

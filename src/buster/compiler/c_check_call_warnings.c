@@ -499,9 +499,14 @@ static void check_common_call_memaccess(const Parser* parser, Preprocessor* pp, 
             }
         }
         // `sizeof` of a pointer type itself (#4744): the queried type is the size node's, with no operand node.
+        // Clang warns only where the queried pointer aims at a record: a char* (or any other) pointer's
+        // sizeof as the length is no warning there, however exact the destination's match.
         const TypeId queried = !reported && operand >= graph->count && size < graph->count ?
                                type_unqualified(type_strip_aligned(types, graph->types[size])) : 0;
-        if (queried != 0 && type_kind(types, queried) == BUSTER_TYPE_KIND_POINTER)
+        const TypeId queried_pointee = queried != 0 && type_kind(types, queried) == BUSTER_TYPE_KIND_POINTER ? type_element(types, queried) : 0;
+        const TypeId queried_element = type_unqualified(type_strip_aligned(types, queried_pointee));
+        if (queried_pointee != 0 &&
+            (type_kind(types, queried_element) == BUSTER_TYPE_KIND_STRUCT || type_kind(types, queried_element) == BUSTER_TYPE_KIND_UNION))
         {
             for (uint32_t argument = 0; !reported && argument < memory->pointers && argument < call->count; argument += 1)
             {
