@@ -169,8 +169,8 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
     const uint64_t t1_total_bytes = t1s_bytes + t1_bytes;
     // Keep hot_slab at EXACTLY 1 single 2 MB THP:
     // T1S (256 KB) + T1M (1024 KB) + member_l1 (16 KB) + members (512 KB) + vfs_ht (32 KB) + label_off (128 KB) = 1968 KB <= 2 MB!
-    // l2_idents (256 KB) does not fit and lives in the 4 KB slab; a large single unit populates it whole (sqlite3.c
-    // touches all of it).
+    // l2_idents (256 KB) does not fit and lives in the 4 KB slab; a large single unit moves it into the header text's
+    // huge page (see the populates below).
     const bool aux_in_hot = (t1_total_bytes <= (UINT64_C(1310720)));
     const uint64_t hot_slab_bytes = t1_total_bytes > BUSTER_WF_HUGE_PAGE ? t1_total_bytes : BUSTER_WF_HUGE_PAGE;
     const bool use_work_huge = (!is_small && !is_medium);
@@ -402,23 +402,32 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
                 (void)madvise((void*)((uintptr_t)eng->relocs & pgm), 262144u, BUSTER_WF_MADV_POPULATE_WRITE);
                 (void)madvise((void*)((uintptr_t)eng->syms & pgm), 45056u, BUSTER_WF_MADV_POPULATE_WRITE);
                 (void)madvise((void*)((uintptr_t)eng->struct_fields & pgm), 45056u, BUSTER_WF_MADV_POPULATE_WRITE);
-                // The identifier hash table is used whole and probed before it is written: unpopulated, each of its
-                // 64 pages faults twice (the zero page, then a copy on write).
-                (void)madvise((void*)eng->l2_idents, (size_t)BUSTER_WF_L2_SETS * sizeof(WfL2Set), BUSTER_WF_MADV_POPULATE_WRITE);
-                // So are these identifier-indexed tables and the array dedup table.
+                // These identifier-indexed tables and the array dedup table are probed before they are written:
+                // unpopulated, each of their pages faults twice (the zero page, then a copy on write).
                 (void)madvise((void*)((uintptr_t)eng->ident_mac_ver & pgm), 69632u, BUSTER_WF_MADV_POPULATE_WRITE);
                 (void)madvise((void*)((uintptr_t)eng->ident_asm_off & pgm), 65536u, BUSTER_WF_MADV_POPULATE_WRITE);
                 (void)madvise((void*)((uintptr_t)eng->ident_ty_extra & pgm), 20480u, BUSTER_WF_MADV_POPULATE_WRITE);
                 (void)madvise((void*)((uintptr_t)eng->arr_ht & pgm), 8192u, BUSTER_WF_MADV_POPULATE_WRITE);
-                // The tile's second buffers (the swap's alternate data, kinds and lengths) take a large unit's tiles too.
-                (void)madvise((void*)((uintptr_t)eng->tile->buf1_data & pgm), 212992u, BUSTER_WF_MADV_POPULATE_WRITE);
+                (void)madvise(eng->src_arena + BUSTER_WF_VFS_ARENA_BASE, BUSTER_WF_HUGE_PAGE, MADV_HUGEPAGE);
+                // The tile's second kind and length buffers take a large unit's tiles too.
                 (void)madvise((void*)((uintptr_t)eng->tile->buf1_kind & pgm), 61440u, BUSTER_WF_MADV_POPULATE_WRITE);
                 (void)madvise((void*)((uintptr_t)eng->tile->buf1_tok_len & pgm), 61440u, BUSTER_WF_MADV_POPULATE_WRITE);
-#ifndef BUSTER_WF_M21_VFS_4K
-                (void)madvise(eng->src_arena + BUSTER_WF_VFS_ARENA_BASE, BUSTER_WF_HUGE_PAGE, MADV_HUGEPAGE);
-#else
-                (void)madvise((void*)((uintptr_t)(eng->src_arena + BUSTER_WF_VFS_ARENA_BASE) & pgm), 786432u, BUSTER_WF_MADV_POPULATE_WRITE);
-#endif
+                // Header text fills 824 KB of that huge page on sqlite3.c and 1.43 MB on shell.c, so the identifier
+                // hash table and the tile's second data buffer share it: the table below the header text, and the
+                // data buffer at the top, with a 49,152-token tile's part of it inside the huge page and its unused end
+                // past it; header text skips it. They took 116 populated 4 KB pages, and a huge page of their own costs
+                // more than that (#4961, 9700X).
+                uint8_t* const hp = eng->src_arena + BUSTER_WF_VFS_ARENA_BASE;
+                const uint32_t tsz = BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD;
+                const uint32_t text_off = BUSTER_WF_L2_SETS * (uint32_t)sizeof(WfL2Set);
+                const uint32_t data_off = ((uint32_t)BUSTER_WF_HUGE_PAGE - 212992u - 192u) & ~4095u;
+                eng->l2_idents = (WfL2Set*)hp;
+                eng->tile->buf1_data = (uint32_t*)(hp + data_off + 192u);
+                eng->tile->alt_data = eng->tile->buf1_data;
+                eng->vfs_floor = text_off;
+                eng->vfs_used = text_off;
+                eng->vfs_hole_start = data_off;
+                eng->vfs_hole_end = data_off + tsz * 4u + 704u;
             }
 #endif
             eng->t1_gen = 1u;
@@ -1340,7 +1349,7 @@ static void wf_prepare_unit_cold(WfEngine* eng)
             if (eng->vfs_count != 0u)
             {
                 eng->vfs_count = 0u;
-                eng->vfs_used = 0u;
+                eng->vfs_used = eng->vfs_floor;
                 memset(eng->vfs_ht, 0, (size_t)BUSTER_WF_VFS_HT_SIZE * sizeof(uint16_t));
             }
             eng->vfs_inc_hash = vh;

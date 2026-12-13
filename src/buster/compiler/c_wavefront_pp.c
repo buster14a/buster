@@ -42,7 +42,11 @@ BUSTER_WF_WARM_FE
 static uint32_t wf_vfs_arena_alloc_cold(WfEngine* eng, uint32_t bytes, uint32_t align)
 {
     const uint32_t mask = align - 1u;
-    const uint32_t rel = (eng->vfs_used + mask) & ~mask;
+    uint32_t rel = (eng->vfs_used + mask) & ~mask;
+    if (rel < eng->vfs_hole_end && rel + bytes > eng->vfs_hole_start)
+    {
+        rel = (eng->vfs_hole_end + mask) & ~mask;
+    }
     const uint64_t abs_off = (uint64_t)BUSTER_WF_VFS_ARENA_BASE + (uint64_t)rel;
     if (abs_off + (uint64_t)bytes + 256u > eng->src_arena_cap)
     {

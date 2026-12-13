@@ -1700,6 +1700,11 @@ struct WfEngine
     int src_dir_fd[8];
     uint16_t src_dir_len[8];
     char src_dir_path[8][256];
+    // Header text starts at vfs_floor in the header arena and skips [vfs_hole_start, vfs_hole_end): a large single
+    // unit keeps the identifier hash table and the tile's second buffers there (#4961, see wf_engine_init_ex).
+    uint32_t vfs_floor;
+    uint32_t vfs_hole_start;
+    uint32_t vfs_hole_end;
 };
 
 static inline void wf_set_ident_sym_idx(WfEngine* eng, uint32_t id, uint32_t sym_idx)
