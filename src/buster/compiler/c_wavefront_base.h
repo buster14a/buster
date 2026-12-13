@@ -401,6 +401,23 @@ static inline __attribute__((always_inline)) bool wf_ty_is_ptr_i128(uint32_t t)
            ((t >> BUSTER_WF_TY_PELEM_SHIFT) & 3u) == 0u && wf_ty_arr_id(t) == 0u;
 }
 
+// A pointer to long double, or an array of them: 16-byte elements, which the 2-bit element size class cannot say
+// (it reads as a 2-byte short's).
+static inline __attribute__((always_inline)) bool wf_ty_is_ptr_ldouble(uint32_t t)
+{
+    return ((t & BUSTER_WF_TY_PTR_MASK) >> BUSTER_WF_TY_PTR_SHIFT) == 1u &&
+           (t & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_FLOAT)) == BUSTER_WF_TY_FLOAT &&
+           ((t >> BUSTER_WF_TY_PELEM_SHIFT) & 3u) == 1u;
+}
+
+// A pointer to, or an array of, 16-byte elements (__int128 or long double), which an index's SIB scale cannot reach.
+// Most pointers fail the first test.
+static inline __attribute__((always_inline)) bool wf_ty_is_ptr_wide(uint32_t t)
+{
+    return __builtin_expect((t & BUSTER_WF_TY_FLOAT) != 0u, 0) && ((t & BUSTER_WF_TY_PTR_MASK) >> BUSTER_WF_TY_PTR_SHIFT) == 1u &&
+           (t & BUSTER_WF_TY_STRUCT) == 0u && ((t >> BUSTER_WF_TY_PELEM_SHIFT) & 3u) <= 1u;
+}
+
 static inline __attribute__((always_inline)) bool wf_ty_is_fnptr(uint32_t t)
 {
     return (t & (BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_VOID &&
