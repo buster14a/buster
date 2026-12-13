@@ -11,9 +11,11 @@ scratch. Whenever a check on the way cannot establish that, graft compiles the u
 
 Measured results and their limits: [buster-performance, `graft-2026-12-13`](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/graft-2026-12-13).
 On the 9700X against `buster-wf-cc` from scratch, for sqlite3.c, RAD's unity build, Lua's 33 units and musl's
-1,336: a build in which nothing changed is 13x to 24x faster with every input read and 34x to 98x trusting stat;
-a build after an edit in one function 4.3x to 12.7x and 6.5x to 19.3x. A first build is 4% to 9% slower, and the
-two builds that record (a unit's first edit, an edit outside every function) take 1.9x to 2.4x wavefront's time.
+1,336, through the server: a build in which nothing changed is 11x to 27x faster with every input read and 44x
+to 151x trusting stat; a build after an edit in one function 6.0x to 14.0x and 7.2x to 25.6x (sqlite3.c is the
+7.2x: its one 9.5 MB file is read whole to find the edit). A first build, an edit outside every function and a
+header every unit reads cost wavefront's time and 5% to 14% more. With one process per build the same edits are
+4.3x to 12.7x and 6.5x to 19.3x, and the build that records a unit takes about twice wavefront's time.
 A compile from scratch is not made faster by any of this.
 
 ## Tools
