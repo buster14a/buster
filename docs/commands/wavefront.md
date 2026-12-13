@@ -110,15 +110,29 @@ written back for later units with the same block (`wf_compile_unit_pooled` in `c
   - a diff of the engine struct after a block's compile against reset plus restore;
   - the most used entry's reset plus restore, and its record bytes by table;
   - both batches end to end.
-- **Fixtures**: `tests/wavefront/preamble` holds one block for each refusal and one that reaches laid-out
-  records, signatures, an asm rename, `#pragma pack`, `__COUNTER__`, `__FILE__` and a unit past
-  64 KB:
+- **Fixtures**: `tests/wavefront/preamble`, run by `wf_gates`' `self` gate through `check.sh`. It
+  asserts the pool's counts after the first pooled batch (`--expect 8,3,5`), compares pooled and
+  plain batches in three orders, and compares each unit alone with the production driver's pooled
+  batch.
+  - **Refusals reached:**
+    - `__BASE_FILE__` (`b_*`, unit names of different lengths);
+    - an item that ends in the unit (`s_*`);
+    - emitted bytes (`t_*`);
+    - a `__LINE__` macro defined while the block's header is parsed fresh (`r_*`, whose header the
+      replay recorder gives up on);
+    - a `__LINE__` macro the header expands at file scope (`e_*`).
+  - **Restored:**
+    - `a_*` and `big_1.c`: laid-out records, signatures, an asm rename, `#pragma pack`, `__COUNTER__`
+      and `__FILE__`, and a unit past 64 KB;
+    - `l_*`: a `__LINE__` macro the header replay defines lazily, used twice on different lines, with
+      a plain unit (`m_mid.c`) defining its own `__LINE__` macro in between;
+    - `f_*`: an assert-shaped macro with `__FILE__` and `__LINE__`.
+  - **Not reached by a fixture:** relocations and aliases, left function or preprocessor state, and
+    a full store. `-include` turns the pool off.
 
   ```sh
-  cd tests/wavefront/preamble && ../../../build/buster-wf --bench-restore 100 --reps 1 -Iinc -- a_1.c a_2.c a_3.c a_4.c big_1.c b_1.c b_22.c b_333.c l_1.c l_2.c l_3.c s_1.c s_2.c s_3.c t_1.c t_2.c t_3.c
+  tests/wavefront/preamble/check.sh build/buster-wf build/buster-wf-cc
   ```
-
-  Expect 0 object differences, 4 captures and the three refusal reasons.
 
 ## Intentional RAD Debugger predefines (`__GNUC__ 4`, no `__clang__` / `__SSE2__`)
 

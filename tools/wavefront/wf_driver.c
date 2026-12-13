@@ -1791,6 +1791,10 @@ static int wf_bench_restore_cmd(int argc, char** argv)
     uint32_t file_count = 0u;
     uint32_t reps = 20u;
     bool after_sep = false;
+    bool expect = false;
+    uint32_t expect_restored = 0u;
+    uint32_t expect_captured = 0u;
+    uint32_t expect_refused = 0u;
     for (int i = 3; i < argc; i += 1)
     {
         const char* const a = argv[i];
@@ -1805,6 +1809,11 @@ static int wf_bench_restore_cmd(int argc, char** argv)
         else if (strcmp(a, "--reps") == 0 && i + 1 < argc)
         {
             reps = (uint32_t)strtoul(argv[++i], NULL, 10);
+        }
+        else if (strcmp(a, "--expect") == 0 && i + 1 < argc)
+        {
+            // restored,captured,refused after the first pooled batch
+            expect = sscanf(argv[++i], "%u,%u,%u", &expect_restored, &expect_captured, &expect_refused) == 3;
         }
         else if (strncmp(a, "-I", 2u) == 0)
         {
@@ -1878,6 +1887,13 @@ static int wf_bench_restore_cmd(int argc, char** argv)
         printf("after the first pooled batch: ");
         fflush(stdout);
         wf_pre_pool_report(&eng, stdout);
+        const WfPrePool* const p0 = eng.pre_pool;
+        if (expect && (p0 == NULL || p0->restored != expect_restored || p0->captured != expect_captured || p0->refused != expect_refused))
+        {
+            fprintf(stderr, "expected restored=%u captured=%u refused=%u after the first pooled batch\n", expect_restored, expect_captured,
+                    expect_refused);
+            ok = false;
+        }
     }
     uint32_t plain_bad = 0u;
     if (ok)
@@ -1917,6 +1933,7 @@ static int wf_bench_restore_cmd(int argc, char** argv)
     printf("check: %s, %u object differences over four pooled batches of %u units; %u over two plain batches in the same orders\n",
            ok ? "all compiled" : "a compile failed", bad, file_count, plain_bad);
     wf_pre_pool_report(&eng, stdout);
+    fflush(stdout);
     if (!ok) _exit(1);
 
     wf_br_struct_diff(files[file_count > 1u ? 1u : 0u]);
@@ -2306,12 +2323,11 @@ int main(int argc, char** argv)
         for (uint32_t r = 0u; r < reps; r += 1u)
         {
             wf_hdr_pool_reset_cold(&eng);
+            if (eng.pre_pool != NULL) wf_pre_pool_clear_cold(eng.pre_pool);
             for (uint32_t fi = 0u; fi < file_count; fi += 1u)
             {
                 wf_engine_reset_warm(&eng);
-                const uint64_t tr0 = wf_now_ns();
                 const bool ok = wf_compile_unit_pooled(&eng, files[fi], true);
-                const uint64_t tr1 = tr0;
                 const uint64_t tw0 = wf_now_ns();
                 bool wr = ok;
                 if (wr && out_dir != NULL)
@@ -2329,7 +2345,7 @@ int main(int argc, char** argv)
                     fprintf(stderr, "batch failed on %s: %s\n", files[fi], eng.fail_reason != NULL ? eng.fail_reason : "io");
                     return 1;
                 }
-                sum.io_read_ns += tr1 - tr0;
+                sum.io_read_ns += eng.stats.io_read_ns;
                 sum.lex_ns += eng.stats.lex_ns;
                 sum.intern_ns += eng.stats.intern_ns;
                 sum.pp_ns += eng.stats.pp_ns;
