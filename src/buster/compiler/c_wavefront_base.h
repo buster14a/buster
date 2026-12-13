@@ -1477,6 +1477,7 @@ struct WfEngine
     uint32_t pp_deferred_pos;
     uint32_t pp_counter;
     uint32_t pp_macro_gen;
+    bool pp_plan_dep_all; // some cached plan could not list what it depends on (its macro_pdep is UINT32_MAX)
     uint32_t line_ident_id;
     uint32_t file_ident_id;
     uint32_t counter_ident_id;
@@ -1801,7 +1802,9 @@ static inline __attribute__((always_inline)) void wf_pp_bump_macro_ver(WfEngine*
     if (__builtin_expect(id < BUSTER_WF_MAX_IDENTS, 1))
     {
         eng->ident_mac_ver[id] += 1u;
-        if (__builtin_expect(((eng->pp_plan_dep_bits[id >> 6] >> (id & 63u)) & 1u) != 0u, 0))
+        // A cached plan whose dependencies did not fit its list has none recorded: once there is one, every change
+        // to any macro must send the cached plans back to be checked.
+        if (__builtin_expect((((eng->pp_plan_dep_bits[id >> 6] >> (id & 63u)) & 1u) | (uint64_t)eng->pp_plan_dep_all) != 0u, 0))
         {
             eng->pp_macro_gen += 1u;
         }

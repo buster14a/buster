@@ -394,6 +394,7 @@ static void wf_pp_save_plan_deps_cold(WfEngine* eng, uint32_t mid, const uint32_
     if (mid == 0u || mid >= BUSTER_WF_MAX_MACROS) return;
     if (overflow)
     {
+        eng->pp_plan_dep_all = true;
         eng->macro_pdep[mid] = UINT32_MAX;
         return;
     }
@@ -418,6 +419,7 @@ static void wf_pp_save_plan_deps_cold(WfEngine* eng, uint32_t mid, const uint32_
         {
             if (n >= 128u)
             {
+                eng->pp_plan_dep_all = true;
                 eng->macro_pdep[mid] = UINT32_MAX;
                 return;
             }
@@ -448,7 +450,7 @@ static void wf_pp_save_plan_deps_cold(WfEngine* eng, uint32_t mid, const uint32_
                     }
                     if (!sdup)
                     {
-                        if (n >= 128u) { eng->macro_pdep[mid] = UINT32_MAX; return; }
+                        if (n >= 128u) { eng->pp_plan_dep_all = true; eng->macro_pdep[mid] = UINT32_MAX; return; }
                         seen_bloom |= sbit;
                         uniq[n++] = sid;
                     }
@@ -458,6 +460,7 @@ static void wf_pp_save_plan_deps_cold(WfEngine* eng, uint32_t mid, const uint32_
         const uint32_t sl = eng->macro_pdep[smid];
         if (sl == UINT32_MAX)
         {
+            eng->pp_plan_dep_all = true;
             eng->macro_pdep[mid] = UINT32_MAX;
             return;
         }
@@ -482,6 +485,7 @@ static void wf_pp_save_plan_deps_cold(WfEngine* eng, uint32_t mid, const uint32_
             {
                 if (n >= 128u)
                 {
+                    eng->pp_plan_dep_all = true;
                     eng->macro_pdep[mid] = UINT32_MAX;
                     return;
                 }
@@ -497,6 +501,7 @@ static void wf_pp_save_plan_deps_cold(WfEngine* eng, uint32_t mid, const uint32_
     }
     if (eng->pp_plan_dep_used + n > eng->pp_plan_dep_cap)
     {
+        eng->pp_plan_dep_all = true;
         eng->macro_pdep[mid] = UINT32_MAX;
         return;
     }
@@ -8260,7 +8265,7 @@ static bool wf_pp_try_cache_flat_obj_cold(WfEngine* eng, WfMacro* mac, uint32_t 
         }
         return true;
     }
-    if (mid != 0u && mid < BUSTER_WF_MAX_MACROS) eng->macro_pdep[mid] = UINT32_MAX;
+    if (mid != 0u && mid < BUSTER_WF_MAX_MACROS) { eng->pp_plan_dep_all = true; eng->macro_pdep[mid] = UINT32_MAX; }
     mac->cached_mode = 6u;
     mac->cached_gen = mac_gen;
     return false;
@@ -8447,6 +8452,7 @@ static void wf_pp_classify_plain_body_cold(WfEngine* eng, WfMacro* mac, uint32_t
     }
     else if (mid != 0u && mid < BUSTER_WF_MAX_MACROS)
     {
+        eng->pp_plan_dep_all = true;
         eng->macro_pdep[mid] = UINT32_MAX;
     }
     mac->cached_gen = mac_gen;
@@ -9305,7 +9311,7 @@ static void wf_pp_classify_func_d2_cold(WfEngine* eng, WfMacro* mac, uint32_t ma
     }
     if (!plain)
     {
-        if (self_mid != 0u && self_mid < BUSTER_WF_MAX_MACROS) eng->macro_pdep[self_mid] = UINT32_MAX;
+        if (self_mid != 0u && self_mid < BUSTER_WF_MAX_MACROS) { eng->pp_plan_dep_all = true; eng->macro_pdep[self_mid] = UINT32_MAX; }
         mac->cached_gen = mac_gen;
         mac->cached_mode = 3u;
         mac->cached_need = 0u;

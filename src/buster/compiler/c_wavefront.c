@@ -1013,6 +1013,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     }
     eng->pp_flat_dep_used = 0u;
     eng->pp_plan_dep_used = 0u;
+    eng->pp_plan_dep_all = false;
     eng->pp_dep_capture_cnt = 0u;
     eng->pp_dep_capture_on = 0u;
     eng->tile->kind = eng->tile->kind_buf0;
