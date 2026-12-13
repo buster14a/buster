@@ -2854,6 +2854,7 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                             "--no-undefined refuses a needed library's missing reference", diagnostic.pointer);
     }
     {
+        // The default refuses, as GNU ld's does (#4947): no flag needed for the refusal above.
         char* arguments[] = {
             (char*)"-pie",
             (char*)"-dynamic-linker",
@@ -2861,7 +2862,10 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
             files->objects[FOREIGN_DRIVER_TEST_START],
             poison,
         };
-        foreign_driver_test_invoke(tally, directory, "shlib_undefined_default", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+        const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "shlib_undefined_default", arguments, BUSTER_ARRAY_LENGTH(arguments), arena);
+        foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "undefined reference to 'driver_missing'") &&
+                                        foreign_driver_test_contains(diagnostic, poison),
+                            "by default a needed library's missing reference is refused", diagnostic.pointer);
     }
     {
         char* arguments[] = {
@@ -2948,6 +2952,7 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
         {
             char* arguments[] = {
                 (char*)"-pie",
+                (char*)"--allow-shlib-undefined",
                 (char*)"-dynamic-linker",
                 interpreter.pointer,
                 files->objects[FOREIGN_DRIVER_TEST_START],
@@ -3006,6 +3011,214 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                 archive_path,
             };
             foreign_driver_test_invoke(tally, directory, "unindexed_thin", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+        }
+    }
+    {
+        // Needed libraries' unsatisfiable references (#4947): an executable link refuses by default, as GNU ld
+        // does, with --allow-shlib-undefined lifting the refusal and -shared output unchecked either way. A
+        // library whose wrap calls a symbol nothing defines, and a main that references wrap only by address
+        // (so the allowed link runs), in the issue's shapes.
+        static const char shlib_library_text[] =
+            ".text\n"
+            ".globl fdriver_shlib_wrap\n"
+            ".type fdriver_shlib_wrap,@function\n"
+            "fdriver_shlib_wrap:\n"
+            "call fdriver_shlib_nosuch@PLT\n"
+            "ret\n"
+            ".section .note.GNU-stack,\"\",@progbits\n";
+        static const char shlib_main_text[] =
+            ".text\n"
+            ".globl _start\n"
+            ".type _start,@function\n"
+            "_start:\n"
+            "mov $42, %edi\n"
+            "mov $60, %eax\n"
+            "syscall\n"
+            ".data\n"
+            "fdriver_shlib_pointer: .quad fdriver_shlib_wrap\n"
+            ".section .note.GNU-stack,\"\",@progbits\n";
+        ForeignTestPath shlib_library_source;
+        ForeignTestPath shlib_library_object;
+        ForeignTestPath shlib_library;
+        ForeignTestPath shlib_main_source;
+        ForeignTestPath shlib_main_object;
+        ForeignTestPath shlib_output;
+        ForeignTestPath shlib_errors;
+        snprintf(shlib_library_source, sizeof(shlib_library_source), "%s/fdriver_shlib_lib.S", directory);
+        snprintf(shlib_library_object, sizeof(shlib_library_object), "%s/fdriver_shlib_lib.o", directory);
+        snprintf(shlib_library, sizeof(shlib_library), "%s/libfdriver_shlib.so", directory);
+        snprintf(shlib_main_source, sizeof(shlib_main_source), "%s/fdriver_shlib_main.S", directory);
+        snprintf(shlib_main_object, sizeof(shlib_main_object), "%s/fdriver_shlib_main.o", directory);
+        snprintf(shlib_output, sizeof(shlib_output), "%s/fdriver_shlib_compile.out", directory);
+        snprintf(shlib_errors, sizeof(shlib_errors), "%s/fdriver_shlib_compile.err", directory);
+        char* shlib_assemble_library[] = { (char*)BUSTER_TEST_CC, "-c", "-fPIC", shlib_library_source, "-o", shlib_library_object, 0 };
+        char* shlib_link_library[] = { (char*)BUSTER_TEST_CC, "-shared", "-nostdlib", "-Wl,-soname,libfdriver_shlib.so",
+                                       shlib_library_object, "-o", shlib_library, 0 };
+        char* shlib_assemble_main[] = { (char*)BUSTER_TEST_CC, "-c", shlib_main_source, "-o", shlib_main_object, 0 };
+        const bool shlib_made = foreign_test_write(shlib_library_source, shlib_library_text, strlen(shlib_library_text)) &&
+                                foreign_test_write(shlib_main_source, shlib_main_text, strlen(shlib_main_text)) &&
+                                object_test_run(shlib_assemble_library, shlib_output, shlib_errors) == 0 &&
+                                object_test_run(shlib_link_library, shlib_output, shlib_errors) == 0 &&
+                                object_test_run(shlib_assemble_main, shlib_output, shlib_errors) == 0;
+        foreign_test_expect(tally, shlib_made, "assemble shlib-undefined fixtures", 0);
+        if (shlib_made)
+        {
+            char* refused[] = {
+                (char*)"-pie",
+                (char*)"-dynamic-linker",
+                interpreter.pointer,
+                (char*)"-rpath",
+                (char*)"$ORIGIN",
+                shlib_main_object,
+                (char*)"-L",
+                (char*)directory,
+                (char*)"-l",
+                (char*)"fdriver_shlib",
+            };
+            foreign_driver_test_invoke(tally, directory, "shlib_undefined_refused", "-o", refused, BUSTER_ARRAY_LENGTH(refused), false, 0, arena);
+            char* allowed[] = {
+                (char*)"-pie",
+                (char*)"--allow-shlib-undefined",
+                (char*)"-dynamic-linker",
+                interpreter.pointer,
+                (char*)"-rpath",
+                (char*)"$ORIGIN",
+                shlib_main_object,
+                (char*)"-L",
+                (char*)directory,
+                (char*)"-l",
+                (char*)"fdriver_shlib",
+            };
+            foreign_driver_test_invoke(tally, directory, "shlib_undefined_allowed", "-o", allowed, BUSTER_ARRAY_LENGTH(allowed), true, 42, arena);
+        }
+    }
+    {
+        // A needed library's version need (#4947): libA needs foo@V1, the libB on the line defines only
+        // foo@@V2, so the executable link refuses by default and links with --allow-shlib-undefined.
+        static const char ver_library_b1_text[] =
+            "int fdriver_ver_foo_v1(void) { return 1; }\n"
+            "__asm__(\".symver fdriver_ver_foo_v1,fdriver_ver_foo@@V1\");\n";
+        static const char ver_library_b2_text[] =
+            "int fdriver_ver_foo_v2(void) { return 1; }\n"
+            "__asm__(\".symver fdriver_ver_foo_v2,fdriver_ver_foo@@V2\");\n";
+        static const char ver_script_v1[] =
+            "V1 {\n"
+            "  global:\n"
+            "    fdriver_ver_foo;\n"
+            "  local:\n"
+            "    *;\n"
+            "};\n";
+        static const char ver_script_v2[] =
+            "V2 {\n"
+            "  global:\n"
+            "    fdriver_ver_foo;\n"
+            "  local:\n"
+            "    *;\n"
+            "};\n";
+        static const char ver_library_a_text[] =
+            "extern int fdriver_ver_foo(void);\n"
+            "__asm__(\".symver fdriver_ver_foo,fdriver_ver_foo@V1\");\n"
+            "int fdriver_ver_wrap(void) { return fdriver_ver_foo(); }\n";
+        static const char ver_main_text[] =
+            ".text\n"
+            ".globl _start\n"
+            ".type _start,@function\n"
+            "_start:\n"
+            "mov $42, %edi\n"
+            "mov $60, %eax\n"
+            "syscall\n"
+            ".data\n"
+            "fdriver_ver_pointer: .quad fdriver_ver_wrap\n"
+            ".section .note.GNU-stack,\"\",@progbits\n";
+        ForeignTestPath ver_b1_source;
+        ForeignTestPath ver_b1_map;
+        ForeignTestPath ver_b1_library;
+        ForeignTestPath ver_b2_source;
+        ForeignTestPath ver_b2_map;
+        ForeignTestPath ver_b2_library;
+        ForeignTestPath ver_a_source;
+        ForeignTestPath ver_a_object;
+        ForeignTestPath ver_a_library;
+        ForeignTestPath ver_main_source;
+        ForeignTestPath ver_main_object;
+        ForeignTestPath ver_output;
+        ForeignTestPath ver_errors;
+        ForeignTestPath ver_dir1;
+        ForeignTestPath ver_dir2;
+        snprintf(ver_b1_source, sizeof(ver_b1_source), "%s/fdriver_ver_b1.c", directory);
+        snprintf(ver_b1_map, sizeof(ver_b1_map), "%s/fdriver_ver_v1.map", directory);
+        snprintf(ver_dir1, sizeof(ver_dir1), "%s/fdriver_ver_v1", directory);
+        snprintf(ver_b1_library, sizeof(ver_b1_library), "%s/libfdriver_verB.so", ver_dir1);
+        snprintf(ver_b2_source, sizeof(ver_b2_source), "%s/fdriver_ver_b2.c", directory);
+        snprintf(ver_b2_map, sizeof(ver_b2_map), "%s/fdriver_ver_v2.map", directory);
+        snprintf(ver_dir2, sizeof(ver_dir2), "%s/fdriver_ver_v2", directory);
+        snprintf(ver_b2_library, sizeof(ver_b2_library), "%s/libfdriver_verB.so", ver_dir2);
+        snprintf(ver_a_source, sizeof(ver_a_source), "%s/fdriver_ver_a.c", directory);
+        snprintf(ver_a_object, sizeof(ver_a_object), "%s/fdriver_ver_a.o", directory);
+        snprintf(ver_a_library, sizeof(ver_a_library), "%s/libfdriver_verA.so", directory);
+        snprintf(ver_main_source, sizeof(ver_main_source), "%s/fdriver_ver_main.S", directory);
+        snprintf(ver_main_object, sizeof(ver_main_object), "%s/fdriver_ver_main.o", directory);
+        snprintf(ver_output, sizeof(ver_output), "%s/fdriver_ver_compile.out", directory);
+        snprintf(ver_errors, sizeof(ver_errors), "%s/fdriver_ver_compile.err", directory);
+        char ver_script_b1[BUSTER_FOREIGN_TEST_PATH_BYTES + 32];
+        char ver_script_b2[BUSTER_FOREIGN_TEST_PATH_BYTES + 32];
+        snprintf(ver_script_b1, sizeof(ver_script_b1), "-Wl,--version-script=%s", ver_b1_map);
+        snprintf(ver_script_b2, sizeof(ver_script_b2), "-Wl,--version-script=%s", ver_b2_map);
+        char* ver_link_b1[] = { (char*)BUSTER_TEST_CC, "-shared", "-fPIC", ver_b1_source, ver_script_b1, "-Wl,-soname,libfdriver_verB.so", "-o", ver_b1_library, 0 };
+        char* ver_link_b2[] = { (char*)BUSTER_TEST_CC, "-shared", "-fPIC", ver_b2_source, ver_script_b2, "-Wl,-soname,libfdriver_verB.so", "-o", ver_b2_library, 0 };
+        char* ver_assemble_a[] = { (char*)BUSTER_TEST_CC, "-c", "-fPIC", ver_a_source, "-o", ver_a_object, 0 };
+        char* ver_link_a[] = { (char*)BUSTER_TEST_CC, "-shared", ver_a_object, "-L", ver_dir1, "-l", "fdriver_verB", "-Wl,-soname,libfdriver_verA.so", "-o", ver_a_library, 0 };
+        char* ver_assemble_main[] = { (char*)BUSTER_TEST_CC, "-c", ver_main_source, "-o", ver_main_object, 0 };
+        const bool ver_made = (mkdir(ver_dir1, 0755) == 0 || errno == EEXIST) && (mkdir(ver_dir2, 0755) == 0 || errno == EEXIST) &&
+                              foreign_test_write(ver_b1_source, ver_library_b1_text, strlen(ver_library_b1_text)) &&
+                              foreign_test_write(ver_b1_map, ver_script_v1, strlen(ver_script_v1)) &&
+                              foreign_test_write(ver_b2_source, ver_library_b2_text, strlen(ver_library_b2_text)) &&
+                              foreign_test_write(ver_b2_map, ver_script_v2, strlen(ver_script_v2)) &&
+                              foreign_test_write(ver_a_source, ver_library_a_text, strlen(ver_library_a_text)) &&
+                              foreign_test_write(ver_main_source, ver_main_text, strlen(ver_main_text)) &&
+                              object_test_run(ver_link_b1, ver_output, ver_errors) == 0 &&
+                              object_test_run(ver_link_b2, ver_output, ver_errors) == 0 &&
+                              object_test_run(ver_assemble_a, ver_output, ver_errors) == 0 &&
+                              object_test_run(ver_link_a, ver_output, ver_errors) == 0 &&
+                              object_test_run(ver_assemble_main, ver_output, ver_errors) == 0;
+        foreign_test_expect(tally, ver_made, "assemble versioned-need fixtures", 0);
+        if (ver_made)
+        {
+            char* refused[] = {
+                (char*)"-pie",
+                (char*)"-dynamic-linker",
+                interpreter.pointer,
+                (char*)"-rpath",
+                (char*)"$ORIGIN",
+                ver_main_object,
+                (char*)"-L",
+                (char*)directory,
+                (char*)"-L",
+                ver_dir2,
+                (char*)"-l",
+                (char*)"fdriver_verA",
+                (char*)"-l",
+                (char*)"fdriver_verB",
+            };
+            foreign_driver_test_invoke(tally, directory, "shlib_version_refused", "-o", refused, BUSTER_ARRAY_LENGTH(refused), false, 0, arena);
+            char* allowed[] = {
+                (char*)"-pie",
+                (char*)"--allow-shlib-undefined",
+                (char*)"-dynamic-linker",
+                interpreter.pointer,
+                (char*)"-rpath",
+                (char*)"$ORIGIN:$ORIGIN/fdriver_ver_v1:$ORIGIN/fdriver_ver_v2",
+                ver_main_object,
+                (char*)"-L",
+                (char*)directory,
+                (char*)"-L",
+                ver_dir2,
+                (char*)"-l",
+                (char*)"fdriver_verA",
+                (char*)"-l",
+                (char*)"fdriver_verB",
+            };
+            foreign_driver_test_invoke(tally, directory, "shlib_version_allowed", "-o", allowed, BUSTER_ARRAY_LENGTH(allowed), true, 42, arena);
         }
     }
     {
