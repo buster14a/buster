@@ -482,7 +482,7 @@ static void foreign_stack_test_retry(ForeignTestTally* tally, const char* direct
                 {
                     // A reused output must be initialized even on the exact path.
                     objects[1].executable_stack_section = UINT32_MAX;
-                    const ImportResult imported = foreign_link_sections(&converted, input, 1, foreign.path, arena);
+                    const ImportResult imported = foreign_link_sections(&converted, input, 1, arena);
                     foreign_test_expect(tally, imported.error == IMPORT_ERROR_UNSUPPORTED && imported.section == priority &&
                                         imported.offset == input->elf.section_offset + (uint64_t)priority * sizeof(Elf64_Shdr) &&
                                         imported.type == SHT_INIT_ARRAY && imported.symbol == 0 && imported.relocation == 0,
