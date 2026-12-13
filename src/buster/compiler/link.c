@@ -1951,12 +1951,12 @@ static __m512i link_check_gather_words(const uint32_t* column, __m512i index, __
 #define BUSTER_LINK_TARGET_SHARED (1ull << 36)
 #define BUSTER_LINK_TARGET_FUNCTION (1ull << 37)
 
-static __m512i link_check_target_facts(const LinkAtoms* atoms, __m512i atom, __m512i class, __m512i flags, __m512i source, __mmask8 placed)
+static __m512i link_check_target_facts(const uint32_t* atom_unit, __m512i atom, __m512i class, __m512i flags, __m512i source, __mmask8 placed)
 {
     const uint64_t shared_sources = (1ull << BUSTER_LINK_SOURCE_RUNTIME_SHARED) | (1ull << BUSTER_LINK_SOURCE_FOREIGN_SHARED);
     const __mmask8 absolute = _mm512_cmpeq_epi64_mask(source, _mm512_set1_epi64(BUSTER_LINK_SOURCE_ABSOLUTE));
     const __mmask8 local = _mm512_testn_epi64_mask(flags, _mm512_set1_epi64(BUSTER_LINK_SYMBOL_BINDING)) & (__mmask8)~absolute;
-    const __m512i unit = link_check_gather_words(atoms->unit, atom, placed & local);
+    const __m512i unit = link_check_gather_words(atom_unit, atom, placed & local);
     const __mmask8 pooled = placed & local & _mm512_cmpeq_epi64_mask(class, _mm512_set1_epi64(BUSTER_LINK_CLASS_STRINGS)) & _mm512_testn_epi64_mask(unit, unit);
     const __m512i type = _mm512_and_si512(flags, _mm512_set1_epi64(BUSTER_LINK_SYMBOL_TYPE));
     const __mmask8 tls = _mm512_cmpeq_epi64_mask(type, _mm512_set1_epi64(BUSTER_LINK_SYMBOL_TLS));
@@ -1966,6 +1966,55 @@ static __m512i link_check_target_facts(const LinkAtoms* atoms, __m512i atom, __m
            _mm512_maskz_set1_epi64(placed, BUSTER_LINK_TARGET_PLACED) | _mm512_maskz_set1_epi64(pooled, BUSTER_LINK_TARGET_POOLED) |
            _mm512_maskz_set1_epi64(tls, BUSTER_LINK_TARGET_TLS) | _mm512_maskz_set1_epi64(shared, BUSTER_LINK_TARGET_SHARED) |
            _mm512_maskz_set1_epi64(function, BUSTER_LINK_TARGET_FUNCTION);
+}
+
+// What the fixups' checks read of the link, loaded once for a pass over many atoms (#4812): under -fno-strict-aliasing a
+// store to the ownership marks may alias the link's columns and counts, which the compiler then loads again, and
+// broadcasts again, for every atom.
+typedef struct LinkCheckColumns LinkCheckColumns;
+struct LinkCheckColumns
+{
+    const uint8_t* kind;
+    const uint32_t* offset;
+    const SymbolId* target;
+    const int32_t* addend;
+    const uint8_t* symbol_flags;
+    const uint8_t* symbol_source;
+    const AtomId* symbol_atom;
+    const uint64_t* atom_size;
+    const uint8_t* atom_class;
+    const uint32_t* atom_unit;
+    const FixupId* fixup_begin;
+    const uint32_t* fixup_count;
+    uint8_t* const* atom_bytes;
+    uint32_t fixups;
+    uint32_t wide_count;
+    uint32_t symbols;
+    uint32_t atoms;
+};
+
+static inline __attribute__((always_inline)) LinkCheckColumns link_check_columns(const Link* link)
+{
+    const LinkCheckColumns result = {
+        .kind = link->fixups.kind,
+        .offset = link->fixups.offset,
+        .target = link->fixups.target,
+        .addend = link->fixups.addend,
+        .symbol_flags = link->symbols.flags,
+        .symbol_source = link->symbols.source,
+        .symbol_atom = link->symbols.atom,
+        .atom_size = link->atoms.size,
+        .atom_class = link->atoms.class,
+        .atom_unit = link->atoms.unit,
+        .fixup_begin = link->atoms.fixup_begin,
+        .fixup_count = link->atoms.fixup_count,
+        .atom_bytes = (uint8_t* const*)link->atoms.bytes,
+        .fixups = link->fixups.count,
+        .wide_count = link->fixups.wide_count,
+        .symbols = link->symbols.count,
+        .atoms = link->atoms.count,
+    };
+    return result;
 }
 
 // The width of each kind's field, a byte each, for a permute by kind (kinds past the table's are refused before
@@ -1991,26 +2040,22 @@ static __m256i link_fixup_widths(void)
 // to the table, so that the gather waits only for the targets' load and not for the record rules: a lane those refuse
 // reads some symbol's facts, and its binding doesn't matter, since a batch with a record error ends the pass and the
 // record error comes first. A binding error doesn't end it: a record error anywhere in the range still comes first.
-static inline __attribute__((always_inline)) LinkError link_check_fixup_batches(const Link* link, AtomId atom, FixupId begin, uint64_t end, const uint64_t* targets, bool bindings)
+static inline __attribute__((always_inline)) LinkError link_check_fixup_batches(const LinkCheckColumns* columns, AtomId atom, FixupId begin, uint64_t end, const uint64_t* targets, bool bindings)
 {
-    const uint8_t* kind_column = link->fixups.kind;
-    const uint32_t* offset_column = link->fixups.offset;
-    const SymbolId* target_column = link->fixups.target;
-    const int32_t* addend_column = link->fixups.addend;
-    const LinkSymbols* symbols = &link->symbols;
-    const LinkAtoms* atoms = &link->atoms;
-    const __m512i size = _mm512_set1_epi64((long long)atoms->size[atom]);
-    const __m256i symbol_count = _mm256_set1_epi32((int)symbols->count);
-    // The clamp's bound, and no lane to gather in a table without even record 0, whose every target the record rules
-    // refuse.
-    const __m512i last_symbol = _mm512_set1_epi64(symbols->count != 0 ? symbols->count - 1 : 0);
-    const __mmask8 gathered = symbols->count != 0 ? 0xff : 0;
-    const __m256i wide_count = _mm256_set1_epi32((int)link->fixups.wide_count);
+    const uint8_t* kind_column = columns->kind;
+    const uint32_t* offset_column = columns->offset;
+    const SymbolId* target_column = columns->target;
+    const int32_t* addend_column = columns->addend;
+    const __m512i size = _mm512_set1_epi64((long long)columns->atom_size[atom]);
+    const __m256i symbol_count = _mm256_set1_epi32((int)columns->symbols);
+    // The clamp's bound. A table without even record 0 refuses every target: its range ends before a batch.
+    const __m512i last_symbol = _mm512_set1_epi64(columns->symbols - (columns->symbols != 0));
+    const __m256i wide_count = _mm256_set1_epi32((int)columns->wide_count);
     const __m256i widths = link_fixup_widths();
-    const __m512i atom_count = _mm512_set1_epi64(atoms->count);
+    const __m512i atom_count = _mm512_set1_epi64(columns->atoms);
     // What the binding rules need of `atom`.
-    const uint8_t class = atoms->class[atom];
-    const uint32_t unit = atoms->unit[atom];
+    const uint8_t class = columns->atom_class[atom];
+    const uint32_t unit = columns->atom_unit[atom];
     const __mmask8 unwind_pool = class == BUSTER_LINK_CLASS_EH_FRAME && unit == 0 ? 0xff : 0;
     const __mmask8 shared_atom = unit == BUSTER_LINK_UNIT_SHARED ? 0xff : 0;
     const __m512i own_unit = _mm512_set1_epi64(unit);
@@ -2022,7 +2067,7 @@ static inline __attribute__((always_inline)) LinkError link_check_fixup_batches(
                                (1ull << BUSTER_LINK_FIXUP_GOTTPOFF);
     const uint64_t shared_reaching_kinds = got_kinds | (1ull << BUSTER_LINK_FIXUP_TLSGD) | (1ull << BUSTER_LINK_FIXUP_ABS64);
     __m512i previous_ends = _mm512_setzero_si512();
-    __mmask8 record = 0;
+    __mmask8 record = columns->symbols == 0 && begin < end ? 1 : 0;
     __mmask8 binding = 0;
     for (uint64_t first = begin; record == 0 && first < end; first += BUSTER_LINK_CHECK_BATCH)
     {
@@ -2047,7 +2092,7 @@ static inline __attribute__((always_inline)) LinkError link_check_fixup_batches(
         previous_ends = ends;
         if (bindings)
         {
-            const __mmask8 lanes = active & gathered;
+            const __mmask8 lanes = active;
             const __m512i kind = _mm512_cvtepu8_epi64(kinds);
             const __m512i target = _mm512_min_epu64(_mm512_cvtepu32_epi64(target_ids), last_symbol);
             __m512i facts;
@@ -2057,14 +2102,14 @@ static inline __attribute__((always_inline)) LinkError link_check_fixup_batches(
             }
             else
             {
-                const __m512i flags = link_check_gather_bytes(symbols->flags, target, lanes);
-                const __m512i source = link_check_gather_bytes(symbols->source, target, lanes);
-                const __m512i target_atom = link_check_gather_words(symbols->atom, target, lanes);
+                const __m512i flags = link_check_gather_bytes(columns->symbol_flags, target, lanes);
+                const __m512i source = link_check_gather_bytes(columns->symbol_source, target, lanes);
+                const __m512i target_atom = link_check_gather_words(columns->symbol_atom, target, lanes);
                 // A target's atom in the table, as link_check_target asks of a local one: link_check's symbols are
                 // checked already, but a caller's may not be.
                 const __mmask8 placed = lanes & _mm512_test_epi64_mask(target_atom, target_atom) & _mm512_cmplt_epu64_mask(target_atom, atom_count);
-                const __m512i target_class = link_check_gather_bytes(atoms->class, target_atom, placed);
-                facts = link_check_target_facts(atoms, target_atom, target_class, flags, source, placed);
+                const __m512i target_class = link_check_gather_bytes(columns->atom_class, target_atom, placed);
+                facts = link_check_target_facts(columns->atom_unit, target_atom, target_class, flags, source, placed);
             }
             const __mmask8 placed = _mm512_test_epi64_mask(facts, _mm512_set1_epi64(BUSTER_LINK_TARGET_PLACED));
             const __mmask8 local = _mm512_test_epi64_mask(facts, _mm512_set1_epi64(BUSTER_LINK_TARGET_LOCAL));
@@ -2089,15 +2134,17 @@ static inline __attribute__((always_inline)) LinkError link_check_fixup_batches(
 // link_check's record rules for the fixups [begin, end) of `atom` (link_check_fixup_batches's), without their targets'.
 static __attribute__((unused)) bool link_fixup_fields_valid(const Link* link, AtomId atom, FixupId begin, uint64_t end)
 {
-    return link_check_fixup_batches(link, atom, begin, end, NULL, false) == LINK_ERROR_NONE;
+    const LinkCheckColumns columns = link_check_columns(link);
+    return link_check_fixup_batches(&columns, atom, begin, end, NULL, false) == LINK_ERROR_NONE;
 }
 
 // link_check's record and binding rules for the fixups [begin, end) of `atom`, in one pass (link_check_fixup_batches's):
-// a record error first, then a binding error, or none. `targets` as link_check_fixup_batches takes them.
-// Inlined into the atom loops, whose vector constants a call would make them load again for every atom (#4812).
-static inline __attribute__((always_inline)) LinkError link_check_fixup_range(const Link* link, AtomId atom, FixupId begin, uint64_t end, const uint64_t* targets)
+// a record error first, then a binding error, or none, from `columns` (link_check_columns's of the link). `targets` as
+// link_check_fixup_batches takes them. Inlined into the atom loops, whose vector constants a call would make them load
+// again for every atom (#4812).
+static inline __attribute__((always_inline)) LinkError link_check_fixup_range(const LinkCheckColumns* columns, AtomId atom, FixupId begin, uint64_t end, const uint64_t* targets)
 {
-    return link_check_fixup_batches(link, atom, begin, end, targets, true);
+    return link_check_fixup_batches(columns, atom, begin, end, targets, true);
 }
 
 // Mark the fixups [begin, end) in `owned` a word at a time, atomically when other lanes can claim bits in the same
@@ -2220,7 +2267,7 @@ static LinkError link_check_symbols_range(const Link* link, uint64_t* targets, c
         result = link_check_first(id, binding, record);
         if (targets != NULL && result == LINK_ERROR_NONE)
         {
-            _mm512_mask_storeu_epi64(targets + first, lanes, link_check_target_facts(atoms, atom, class, flags, source, placed));
+            _mm512_mask_storeu_epi64(targets + first, lanes, link_check_target_facts(atoms->unit, atom, class, flags, source, placed));
         }
     }
     return result;
@@ -2422,13 +2469,13 @@ static LinkError link_check_priorities(const Link* link)
 // the record rules and that no earlier atom's range holds (link_check_own_fixups, which marks it), a record error
 // otherwise; and whether each may refer to its target, a binding error otherwise. One pass over the range checks both
 // (link_check_fixup_range); the range is marked unless it has a record error, as link_check_fixups marks it.
-static inline __attribute__((always_inline)) LinkError link_check_atom_fixups_mode(const Link* link, AtomId atom, uint64_t* owned, const uint64_t* targets, bool atomic)
+static inline __attribute__((always_inline)) LinkError link_check_atom_fixups_mode(const LinkCheckColumns* columns, AtomId atom, uint64_t* owned, const uint64_t* targets, bool atomic)
 {
-    const FixupId begin = link->atoms.fixup_begin[atom];
-    const uint32_t count = link->atoms.fixup_count[atom];
+    const FixupId begin = columns->fixup_begin[atom];
+    const uint32_t count = columns->fixup_count[atom];
     const uint64_t end = (uint64_t)begin + count;
-    const bool in_table = count == 0 || (begin != 0 && end <= link->fixups.count && link->atoms.bytes[atom] != 0);
-    LinkError result = in_table ? link_check_fixup_range(link, atom, begin, end, targets) : LINK_ERROR_RECORD;
+    const bool in_table = count == 0 || (begin != 0 && end <= columns->fixups && columns->atom_bytes[atom] != 0);
+    LinkError result = in_table ? link_check_fixup_range(columns, atom, begin, end, targets) : LINK_ERROR_RECORD;
     if (result != LINK_ERROR_RECORD && !link_check_own_fixups(owned, begin, end, atomic))
     {
         result = LINK_ERROR_RECORD;
@@ -2436,9 +2483,9 @@ static inline __attribute__((always_inline)) LinkError link_check_atom_fixups_mo
     return result;
 }
 
-static inline __attribute__((always_inline)) LinkError link_check_atom_fixups(const Link* link, AtomId atom, uint64_t* owned, const uint64_t* targets)
+static inline __attribute__((always_inline)) LinkError link_check_atom_fixups(const LinkCheckColumns* columns, AtomId atom, uint64_t* owned, const uint64_t* targets)
 {
-    return link_check_atom_fixups_mode(link, atom, owned, targets, false);
+    return link_check_atom_fixups_mode(columns, atom, owned, targets, false);
 }
 
 // A checked relocatable packet owns all the fixups in this interval. All its fields
@@ -2447,7 +2494,6 @@ static inline __attribute__((always_inline)) LinkError link_check_atom_fixups(co
 
 static LinkError link_check_with_ranges(Link* link, const LinkCheckedRange* ranges, uint32_t range_count)
 {
-    const LinkAtoms* atoms = &link->atoms;
     Scratch scratch = scratch_begin(0);
     uint64_t* owned = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint64_t, link->fixups.count / 64 + 1);
     uint32_t remaining = link->fixups.count;
@@ -2470,9 +2516,10 @@ static LinkError link_check_with_ranges(Link* link, const LinkCheckedRange* rang
     }
     // The atoms with fixups, 16 at a time (#3393): an atom without one passes link_check_atom_fixups as it is, and the
     // unit's data's atoms, its literals', mostly have none.
+    const LinkCheckColumns columns = link_check_columns(link);
     uint64_t fixups = 0;
     uint32_t range = 0;
-    for (AtomId first = 1; result == LINK_ERROR_NONE && first < atoms->count;)
+    for (AtomId first = 1; result == LINK_ERROR_NONE && first < columns.atoms;)
     {
         if (range < range_count && first == ranges[range].atom_begin)
         {
@@ -2493,15 +2540,15 @@ static LinkError link_check_with_ranges(Link* link, const LinkCheckedRange* rang
             first = checked.atom_end;
             continue;
         }
-        const uint32_t limit = range < range_count ? ranges[range].atom_begin : atoms->count;
+        const uint32_t limit = range < range_count ? ranges[range].atom_begin : columns.atoms;
         const uint32_t count = limit - first < 16 ? limit - first : 16;
         const __mmask16 lanes = (__mmask16)_bzhi_u32(0xffff, count);
-        const __m512i counts = _mm512_maskz_loadu_epi32(lanes, atoms->fixup_count + first);
+        const __m512i counts = _mm512_maskz_loadu_epi32(lanes, columns.fixup_count + first);
         fixups += (uint64_t)_mm512_reduce_add_epi64(_mm512_cvtepu32_epi64(_mm512_castsi512_si256(counts))) +
                   (uint64_t)_mm512_reduce_add_epi64(_mm512_cvtepu32_epi64(_mm512_extracti64x4_epi64(counts, 1)));
         for (uint32_t fixed = _mm512_test_epi32_mask(counts, counts); result == LINK_ERROR_NONE && fixed != 0; fixed &= fixed - 1)
         {
-            result = link_check_atom_fixups(link, first + (AtomId)__builtin_ctz(fixed), owned, targets);
+            result = link_check_atom_fixups(&columns, first + (AtomId)__builtin_ctz(fixed), owned, targets);
         }
         first += count;
     }
@@ -2601,6 +2648,9 @@ static LinkError link_check_lanes(Link* link)
     if (shared != 0 && !pass1_failed)
     {
         const LinkAtoms* atoms = &link->atoms;
+        const LinkCheckColumns columns = link_check_columns(link);
+        uint64_t* owned = shared->owned;
+        const uint64_t* targets = shared->targets;
         const uint64_t atom_total = atoms->count > 1 ? atoms->count - 1 : 0;
         const uint64_t block_count = (atom_total + BUSTER_LINK_CHECK_ATOM_BLOCK - 1) / BUSTER_LINK_CHECK_ATOM_BLOCK;
         uint64_t fixups = 0;
@@ -2613,12 +2663,12 @@ static LinkError link_check_lanes(Link* link)
             {
                 const uint32_t count = (uint32_t)(block_end - first < 16 ? block_end - first : 16);
                 const __mmask16 mask = (__mmask16)_bzhi_u32(0xffff, count);
-                const __m512i counts = _mm512_maskz_loadu_epi32(mask, atoms->fixup_count + first);
+                const __m512i counts = _mm512_maskz_loadu_epi32(mask, columns.fixup_count + first);
                 fixups += (uint64_t)_mm512_reduce_add_epi64(_mm512_cvtepu32_epi64(_mm512_castsi512_si256(counts))) +
                           (uint64_t)_mm512_reduce_add_epi64(_mm512_cvtepu32_epi64(_mm512_extracti64x4_epi64(counts, 1)));
                 for (uint32_t fixed = _mm512_test_epi32_mask(counts, counts); !failed && fixed != 0; fixed &= fixed - 1)
                 {
-                    failed = link_check_atom_fixups_mode(link, first + (AtomId)__builtin_ctz(fixed), shared->owned, shared->targets, true) != LINK_ERROR_NONE;
+                    failed = link_check_atom_fixups_mode(&columns, first + (AtomId)__builtin_ctz(fixed), owned, targets, true) != LINK_ERROR_NONE;
                 }
             }
         }
