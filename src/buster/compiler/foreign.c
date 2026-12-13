@@ -244,7 +244,8 @@ struct ForeignCommand
     // failure comes meanwhile. 0 for none.
     uint32_t slow_lane;
     // Whether shared libraries' references and version needs are checked as the direct path checks its -l libraries'
-    // (#1590, #2910), as the source driver's mixed links ask. link-foreign keeps its raw-link contract.
+    // (#1590, #2910). The source driver's mixed links and link-foreign ask (the raw driver by default, #4947);
+    // --allow-shlib-undefined turns it off there.
     bool library_versions;
     // Whether a shared library opened under -Bstatic is refused, needed or not (FOREIGN_ERROR_STATIC), as GNU ld and
     // lld refuse it, as the source driver's mixed links ask: their -Bstatic is the user's -static. link-foreign starts

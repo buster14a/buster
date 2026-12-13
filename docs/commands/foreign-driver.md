@@ -39,10 +39,10 @@ requirements. [Command index](README.md).
   `LLVMgold.so`, and `-plugin-opt=...`) when no input needs the plugin, and
   refuses a direct object or loaded archive member with a `.gnu.lto_*` or
   `.llvm.lto` section, or raw LLVM bitcode, by input, member and section
-  (#816). `--no-undefined`/`--no-allow-shlib-undefined` (the last against
-  `--allow-shlib-undefined`) turn on the needed libraries' reference and
-  version check for executable kinds (#4954; the raw default stays
-  unchecked, #4947), and `--dynamic-list FILE` exports its listed defined
+  (#816). The needed libraries' reference and version check for executable
+  kinds is on by default (#4947; `--allow-shlib-undefined` and `-z undefs`
+  turn it off, `--no-undefined`/`--no-allow-shlib-undefined` and `-z defs`
+  on, the last against `--allow-shlib-undefined`), and `--dynamic-list FILE` exports its listed defined
   names in a dynamic executable's and a static PIE's `.dynsym` (#4955);
   `-rpath-link DIRS` is searched first for DT_NEEDED names in that check,
   as GNU ld searches them (#4958).

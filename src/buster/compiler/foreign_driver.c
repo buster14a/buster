@@ -66,6 +66,7 @@ struct ForeignDriver
     bool startup_irelative;
     // --no-undefined / --no-allow-shlib-undefined and -z defs / -z undefs, last of them across spellings: needed
     // libraries' strong references and version needs are checked (#4954), as the mixed source driver's links check them.
+    // Defaulted on at parse (#4947), GNU ld's and lld's executable default.
     bool refuse_shlib_undefined;
     // --dynamic-list's names, in file order across every list given.
     String8* dynamic_list;
@@ -552,6 +553,9 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
         .entry = foreign_string("_start"),
         .kind = RUNTIME_KIND_STATIC,
         .path = FOREIGN_PATH_VECTOR,
+        // GNU ld and lld refuse a needed library's unsatisfiable references for executables by default
+        // (#4947); --allow-shlib-undefined and -z undefs turn the check off, as they turn it on explicitly.
+        .refuse_shlib_undefined = true,
         .linker = { .path_capacity = (uint32_t)argc + 1 },
     };
     char** inputs = argc >= 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, char*, (uint64_t)argc + 2) : 0;
