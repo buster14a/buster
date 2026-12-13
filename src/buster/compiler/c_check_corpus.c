@@ -1622,7 +1622,7 @@ static void check_corpus_symbols_file(CheckCorpusSymbols* symbols, const char* f
     options.unselected_operands = true;
     valid = valid && check_program(&unselected, parser, &path->input, &path->stream, &path->types, options, &path->output_arena, &path->scratch) &&
             check_program_select(&reached, &unselected, &data, &path->output_arena, &path->scratch);
-    const bool lowered = valid && check_program_emit(&code, &selected.program, parser, pp->table, selected.data.capacity, false, &output, &bytes,
+    const bool lowered = valid && check_program_emit(&code, &selected.program, parser, pp->table, selected.data.capacity, &output, &bytes,
                                                      &path->scratch, NULL, NULL, true, true);
     const bool emitted = lowered && check_data_publish(&selected.data, &path->types, selected.program.stream, selected.program.object_symbols,
                                                        selected.program.object_count, &code.link, 0, &bytes, &path->scratch, &emission);

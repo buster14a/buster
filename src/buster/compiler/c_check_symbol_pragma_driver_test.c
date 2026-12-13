@@ -38,11 +38,10 @@ static void check_test_driver_symbol_pragmas(CheckTest* test, const char* clang,
     check_test_expect(test, written, "symbol pragma link fixture is written");
     for (uint32_t pass = 0; written && pass < 5; pass += 1)
     {
-        const bool scalar = pass == 2 || pass == 4;
         const bool lazy = pass >= 3;
         char* diagnostics = NULL;
         char* arguments[] = { (char*)(pass == 0 ? clang : executable), "-std=gnu17", "-O0", "-c", path, "-o", object,
-                              lazy ? "-flazy-system-headers" : "-fno-lazy-system-headers", scalar ? "--scalar" : NULL, NULL };
+                              lazy ? "-flazy-system-headers" : "-fno-lazy-system-headers", NULL, NULL };
         // Clang has no lazy-system-headers driver option.
         if (pass == 0)
         {
@@ -98,7 +97,7 @@ static void check_test_driver_symbol_pragmas(CheckTest* test, const char* clang,
         unlink(object);
         char* diagnostics = NULL;
         char* arguments[] = { (char*)executable, "-std=gnu17", "-c", path, "-o", object,
-                              pass == 0 ? "-fno-lazy-system-headers" : "-flazy-system-headers", pass == 2 ? "--scalar" : NULL, NULL };
+                              pass == 0 ? "-fno-lazy-system-headers" : "-flazy-system-headers", NULL };
         const bool compiled = check_test_driver_spawn(arguments, &diagnostics) == 0;
         uint16_t weak = UINT16_MAX;
         uint16_t renamed = UINT16_MAX;
@@ -119,7 +118,7 @@ static void check_test_driver_symbol_pragmas(CheckTest* test, const char* clang,
     for (uint32_t scalar = 0; prepared && scalar < 2; scalar += 1)
     {
         char* diagnostics = NULL;
-        char* arguments[] = { (char*)executable, "-std=gnu17", "-c", path, "-o", object, "-flazy-system-headers", scalar ? "--scalar" : NULL, NULL };
+        char* arguments[] = { (char*)executable, "-std=gnu17", "-c", path, "-o", object, "-flazy-system-headers", NULL, NULL };
         const int status = check_test_driver_spawn(arguments, &diagnostics);
         check_test_expect(test, status == 1 && diagnostics != NULL && strstr(diagnostics, "unsupported semantic") != NULL,
                           "a hidden earlier spelling of the pragma name fails closed in lazy mode");
@@ -208,7 +207,6 @@ static void check_test_driver_weak_alias_diagnostic_suite(CheckTest* test, const
                     uint32_t count = 6;
                     if (mode == 1 || mode == 3)
                     {
-                        arguments[count++] = "--scalar";
                     }
                     if (emitting)
                     {
@@ -347,7 +345,6 @@ static void check_test_driver_weak_alias_common(CheckTest* test, const char* cla
                 uint32_t count = 9;
                 if ((mode & 1u) != 0)
                 {
-                    arguments[count++] = "--scalar";
                 }
                 if (mode >= 2)
                 {
@@ -448,7 +445,7 @@ static void check_test_driver_weak_aliases(CheckTest* test, const char* clang, c
         char* text = NULL;
         const bool deferred = p == 3 || p == 4;
         char* arguments[] = { (char*)(p == 0 ? clang : executable), "-std=gnu17", "-O0", "-c", path, "-o", objects[p],
-                              deferred ? "--deferred-bodies" : p == 2 ? "--scalar" : p == 5 ? "-g" : NULL,
+                              deferred ? "--deferred-bodies" : p == 5 ? "-g" : NULL,
                               deferred ? "--lanes" : NULL, p == 3 ? "1" : p == 4 ? "3" : NULL, NULL };
         const bool compiled = check_test_driver_spawn(arguments, &text) == 0;
         check_test_expect(test, compiled, "weak alias pragmas compile through clang and every checker path");
@@ -499,7 +496,7 @@ static void check_test_driver_weak_aliases(CheckTest* test, const char* clang, c
     for (uint32_t p = 0; shape && p < 2; p += 1)
     {
         char* ours = NULL;
-        char* arguments[] = { (char*)executable, "-std=gnu17", "-fsyntax-only", path, p == 1 ? "--scalar" : NULL, NULL };
+        char* arguments[] = { (char*)executable, "-std=gnu17", "-fsyntax-only", path, NULL };
         const int status = check_test_driver_spawn(arguments, &ours);
         check_test_expect(test, status == clang_status && ours != NULL && theirs != NULL && strstr(ours, "warning: weak identifier 'undeclared_target' never declared") != NULL &&
                                 strstr(theirs, "1:14: warning: weak identifier 'undeclared_target' never declared") != NULL && strstr(ours, "1:14:") != NULL,

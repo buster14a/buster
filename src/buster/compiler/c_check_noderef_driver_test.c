@@ -175,7 +175,6 @@ static void check_test_driver_noderef(CheckTest* test, const char* clang, const 
                     uint32_t count = errors != 0 ? 7 : 6;
                     if (mode == 1)
                     {
-                        arguments[count++] = "--scalar";
                     }
                     else if (mode == 2)
                     {

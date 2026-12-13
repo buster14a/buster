@@ -124,7 +124,7 @@ static void check_test_program_volatile_reads(CheckTest* test)
                  check_asms_run(&asms, &input, &stream, &types.table, &input_arena, &scratch);
     const CheckProgramOptions options = { .initializers = &plans, .asms = &asms, .identifiers = &identifiers };
     ready = ready && check_program(&program, &parser, &input, &stream, &types.table, options, &input_arena, &scratch) &&
-            check_program_emit(&code, &program, &parser, &identifiers, (LinkCapacity){ 0 }, false, &output, &bytes, &scratch, NULL, NULL, false, true);
+            check_program_emit(&code, &program, &parser, &identifiers, (LinkCapacity){ 0 }, &output, &bytes, &scratch, NULL, NULL, false, true);
     check_test_expect(test, ready && code.lowered.count == BUSTER_ARRAY_LENGTH(cases), "volatile reads: all functions lower");
     for (uint32_t f = 0; ready && f < code.lowered.count && f < BUSTER_ARRAY_LENGTH(cases); f += 1)
     {
@@ -217,7 +217,7 @@ static void check_test_program_folds(CheckTest* test, const char* clang)
                      check_asms_run(&asms, &input, &stream, &types.table, &input_arena, &scratch);
         const CheckProgramOptions options = { .initializers = &plans, .asms = &asms, .identifiers = &identifiers};
         ready = ready && check_program(&program, &parser, &input, &stream, &types.table, options, &input_arena, &scratch) &&
-                check_program_emit(&code, &program, &parser, &identifiers, (LinkCapacity){ 0 }, path == 0, &output, &bytes, &scratch, NULL, NULL, false, true);
+                check_program_emit(&code, &program, &parser, &identifiers, (LinkCapacity){ 0 }, &output, &bytes, &scratch, NULL, NULL, false, true);
         char description[160];
         snprintf(description, sizeof(description), "folds: the functions lower by the %s path", path == 0 ? "scalar" : "vector");
         check_test_expect(test, ready && code.lowered.count == 5, description);

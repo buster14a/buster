@@ -228,7 +228,6 @@ static void check_test_driver_system_error_limits(CheckTest* test, const char* c
                 checked[used++] = (char*)directory;
                 if ((route & 1) != 0)
                 {
-                    checked[used++] = "--scalar";
                 }
                 if (route < 2)
                 {
@@ -396,7 +395,6 @@ static void check_test_driver_fatal_errors(CheckTest* test, const char* clang, c
                 checked[used++] = "-std=gnu17";
                 if ((route & 1) != 0)
                 {
-                    checked[used++] = "--scalar";
                 }
                 if (route < 2)
                 {
@@ -737,7 +735,6 @@ static void check_test_driver_error_limits(CheckTest* test, const char* clang, c
                             uint32_t used = 2;
                             if ((route & 1) != 0)
                             {
-                                checked[used++] = "--scalar";
                             }
                             if (route < 2)
                             {
@@ -813,7 +810,6 @@ static void check_test_driver_error_limits(CheckTest* test, const char* clang, c
                     checked[used++] = "-std=gnu17";
                     if ((route & 1) != 0)
                     {
-                        checked[used++] = "--scalar";
                     }
                     if (route < 2)
                     {
@@ -885,7 +881,7 @@ static void check_test_driver_error_limits(CheckTest* test, const char* clang, c
                 free(text);
                 for (uint32_t scalar = 0; scalar < 2; scalar += 1)
                 {
-                    char* checked[] = { (char*)(executable != NULL ? executable : "/proc/self/exe"), "-fsyntax-only", scalar != 0 ? "--scalar" : "-std=gnu17",
+                    char* checked[] = { (char*)(executable != NULL ? executable : "/proc/self/exe"), "-fsyntax-only", "-std=gnu17",
                                         quiet != 0 ? "-w" : "-std=gnu17", source, NULL };
                     text = NULL;
                     const int status = check_test_driver_spawn(checked, &text);
@@ -919,7 +915,7 @@ static void check_test_driver_error_limits(CheckTest* test, const char* clang, c
             free(text);
             for (uint32_t scalar = 0; scalar < 2; scalar += 1)
             {
-                char* checked[] = { (char*)(executable != NULL ? executable : "/proc/self/exe"), "-fsyntax-only", scalar != 0 ? "--scalar" : "-std=gnu17",
+                char* checked[] = { (char*)(executable != NULL ? executable : "/proc/self/exe"), "-fsyntax-only", "-std=gnu17",
                                     (char*)repeated[fixture][0], (char*)repeated[fixture][1], source, NULL };
                 text = NULL;
                 const int status = check_test_driver_spawn(checked, &text);

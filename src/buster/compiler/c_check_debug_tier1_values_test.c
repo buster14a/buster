@@ -457,7 +457,7 @@ static bool check_debug_tier1_values_compile(CheckDebugTestTally* tally, const c
     count += debug;
     arguments[count] = object ? (char*)"-c" : NULL;
     count += object;
-    arguments[count] = variant->scalar ? (char*)"--scalar" : NULL;
+    arguments[count] = NULL;
     count += variant->scalar;
     arguments[count] = variant->frame_pointer ? (char*)"-fno-omit-frame-pointer" : NULL;
     count += variant->frame_pointer;

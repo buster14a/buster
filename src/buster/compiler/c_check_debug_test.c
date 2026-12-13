@@ -168,7 +168,7 @@ static void check_debug_test_rows(CheckDebugTestTally* tally)
             if (events != 0 && resolved != 0)
             {
                 const bool accepted = check_debug_rows_protocol(entry_records, 0, tokens, entries, offsets, records, length, declaration, closing, vector_offsets,
-                                                                vector_tokens, vector, false, events, resolved);
+                                                                vector_tokens, vector, events, resolved);
                 check_debug_test_expect(tally, accepted, "the source metadata protocol accepts the raw rows", detail);
                 uint32_t* bad_offsets = records >= 2 ? calloc((uint64_t)records + 1, sizeof(uint32_t)) : 0;
                 if (bad_offsets != 0)
@@ -177,7 +177,7 @@ static void check_debug_test_rows(CheckDebugTestTally* tally)
                     bad_offsets[0] = 1;
                     bad_offsets[1] = 0;
                     const bool rejected = !check_debug_rows_protocol(entry_records, 0, tokens, entries, bad_offsets, records, length, declaration, closing,
-                                                                     vector_offsets, vector_tokens, vector, false, events, resolved);
+                                                                     vector_offsets, vector_tokens, vector, events, resolved);
                     check_debug_test_expect(tally, rejected, "the source metadata protocol rejects a malformed layout", detail);
                     free(bad_offsets);
                 }
@@ -505,7 +505,7 @@ static void check_debug_test_compile(CheckDebugTestUnit* unit, Preprocessor* pp,
     };
     ready = ready && check_program(&unit->program, parser, &unit->input, &unit->stream, &unit->types, program_options, &unit->output, &unit->scratch) &&
             check_program_select(&unit->selected, &unit->program, &unit->data, &unit->output, &unit->scratch) &&
-            check_program_emit(&unit->code, &unit->selected.program, parser, identifiers, unit->selected.data.capacity, scalar, &unit->output, &unit->bytes,
+            check_program_emit(&unit->code, &unit->selected.program, parser, identifiers, unit->selected.data.capacity, &unit->output, &unit->bytes,
                                &unit->scratch, NULL, &unit->rows, false, true);
     unit->ready = ready;
 }
@@ -978,7 +978,7 @@ static void check_debug_test_library_main(CheckDebugTestTally* tally, const char
         char errors[PATH_MAX + 8];
         snprintf(outputs[path], sizeof(outputs[path]), "%s/dbg_nofunctions%s", directory, path == 0 ? "" : ".scalar");
         snprintf(errors, sizeof(errors), "%s.err", outputs[path]);
-        char* arguments[] = { (char*)"/proc/self/exe", (char*)"-g", (char*)"-o", outputs[path], source, search, (char*)"-ldbgmain", path == 1 ? (char*)"--scalar" : 0, 0 };
+        char* arguments[] = { (char*)"/proc/self/exe", (char*)"-g", (char*)"-o", outputs[path], source, search, (char*)"-ldbgmain", 0, 0 };
         const bool linked = object_test_run(arguments, "/dev/null", errors) == 0;
         check_debug_test_expect(tally, linked, "the driver links a unit without functions with -g, its main a library's", errors);
         files[path] = linked ? foreign_test_read(arena, outputs[path]) : (String8){ 0 };
@@ -1068,7 +1068,7 @@ static void check_debug_test_driver(CheckDebugTestTally* tally, const char* dire
         char errors[PATH_MAX + 8];
         snprintf(outputs[path], sizeof(outputs[path]), "%s/dbg_rows%s", directory, path == 0 ? "" : ".scalar");
         snprintf(errors, sizeof(errors), "%s.err", outputs[path]);
-        char* arguments[] = { (char*)"/proc/self/exe", (char*)"-g", include, (char*)"-o", outputs[path], source, path == 1 ? (char*)"--scalar" : 0, 0 };
+        char* arguments[] = { (char*)"/proc/self/exe", (char*)"-g", include, (char*)"-o", outputs[path], source, 0, 0 };
         const bool linked = object_test_run(arguments, "/dev/null", errors) == 0;
         check_debug_test_expect(tally, linked, "the driver links the fixture with -g", errors);
         files[path] = linked ? foreign_test_read(arena, outputs[path]) : (String8){ 0 };
@@ -1152,7 +1152,7 @@ static void check_debug_test_units(CheckDebugTestTally* tally, const char* direc
     }
     check_debug_test_expect(tally, written, "write the units' fixtures", directory);
     // The two units by --lanes 1 and 8 and by each path.
-    static const char* const variants[][3] = { { "--lanes", "1", 0 }, { "--lanes", "8", 0 }, { "--scalar", "--lanes", "8" } };
+    static const char* const variants[][3] = { { "--lanes", "1", 0 }, { "--lanes", "8", 0 }, { "--lanes", "8" } };
     char outputs[3][PATH_MAX];
     String8 files[3] = { 0 };
     for (uint32_t v = 0; written && v < BUSTER_ARRAY_LENGTH(variants); v += 1)
@@ -1354,7 +1354,7 @@ static void check_debug_test_objects(CheckDebugTestTally* tally, const char* dir
         char errors[PATH_MAX + 8];
         snprintf(objects[path], sizeof(objects[path]), "%s/dbg_rows%s.o", directory, path == 0 ? "" : ".scalar");
         snprintf(errors, sizeof(errors), "%s.err", objects[path]);
-        char* arguments[] = { (char*)"/proc/self/exe", (char*)"-c", (char*)"-g", include, (char*)"-o", objects[path], source, path == 1 ? (char*)"--scalar" : 0, 0 };
+        char* arguments[] = { (char*)"/proc/self/exe", (char*)"-c", (char*)"-g", include, (char*)"-o", objects[path], source, 0, 0 };
         const bool written = object_test_run(arguments, "/dev/null", errors) == 0;
         check_debug_test_expect(tally, written, "the driver writes the fixture's object with -c -g", errors);
         files[path] = written ? foreign_test_read(arena, objects[path]) : (String8){ 0 };

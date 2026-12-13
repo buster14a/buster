@@ -5646,7 +5646,6 @@ struct NodeShadow
     NodeShadowRecord* records_out;
     uint32_t record_count;
     uint32_t record_capacity;
-    bool scalar;
     bool verify;
     uint32_t passes;
     // --repeat N: each expression's sweeps N times in a row in the timing passes (1 by default).
@@ -9832,7 +9831,7 @@ static bool node_census_file(NodeCensus* census, const char* file, char** option
             shadow->timed_count = 0;
             room = s.object_locals != NULL && s.object_stamps != NULL && s.local_objects != NULL && s.local_stamps != NULL && s.temporary_locals != NULL && s.consumers != NULL &&
                    s.fused_kinds != NULL && s.fused_classes != NULL && s.fused_tape != NULL && s.fused_labels != NULL && s.fused_calls != NULL && shadow->timed != NULL &&
-                   node_machine_begin(&machine, &selected.program, shadow->scalar, shadow->verify, &scratch);
+                   node_machine_begin(&machine, &selected.program, shadow->verify, &scratch);
             if (room)
             {
                 memset(s.object_stamps, 0, (uint64_t)objects * sizeof(uint32_t));
@@ -10403,10 +10402,6 @@ static int run_node_census(int count, char** arguments)
         {
             shadowed = true;
         }
-        else if (strcmp(arguments[i], "--scalar") == 0)
-        {
-            shadow.scalar = true;
-        }
         else if (strcmp(arguments[i], "--verify") == 0)
         {
             shadow.verify = true;
@@ -10590,7 +10585,7 @@ static int run_node_census(int count, char** arguments)
     }
     // The operators' kernel makes whole or lean records: the loads' kernel is a lookup's alone. The reads' census runs the
     // kernel's rules on whole records.
-    valid = valid && file_count != 0 && (shadowed || (!shadow.scalar && !shadow.verify && !shadow.fused && !shadow.interleave && !shadow.facts)) &&
+    valid = valid && file_count != 0 && (shadowed || (!shadow.verify && !shadow.fused && !shadow.interleave && !shadow.facts)) &&
             !(shadow.facts_operators && shadow.facts_mode == BUSTER_NODE_FACTS_LOADS) && !(shadow.facts_reads && shadow.facts_mode != BUSTER_NODE_FACTS_WHOLE);
     // --verify with T at reader time checks its rows and rules against the action there too.
     shadow.reader |= shadow.verify && (shadow.front & BUSTER_NODE_FRONT_TYPES) != 0 ? BUSTER_NODE_READER_VERIFY : 0;

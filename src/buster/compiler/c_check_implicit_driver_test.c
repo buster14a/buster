@@ -87,7 +87,7 @@ static void check_test_driver_implicit_system(CheckTest* test, const char* clang
                 char* actual = NULL;
                 arguments[0] = (char*)executable;
                 arguments[6] = objects[scalar];
-                arguments[count] = scalar == 0 ? "--scalar" : NULL;
+                arguments[count] = NULL;
                 arguments[count + 1] = NULL;
                 unlink(objects[scalar]);
                 const int status = check_test_driver_spawn(arguments, &actual);
@@ -195,7 +195,7 @@ static void check_test_driver_implicit(CheckTest* test, const char* clang, const
                 char* actual = NULL;
                 arguments[0] = (char*)executable;
                 arguments[6] = objects[scalar];
-                arguments[count] = scalar == 0 ? "--scalar" : NULL;
+                arguments[count] = NULL;
                 arguments[count + 1] = NULL;
                 unlink(objects[scalar]);
                 const int status = check_test_driver_spawn(arguments, &actual);
@@ -235,7 +235,7 @@ static void check_test_driver_implicit(CheckTest* test, const char* clang, const
         {
             char* actual = NULL;
             char* arguments[] = { (char*)executable, "-Wno-implicit-function-declaration", "-fsyntax-only", path,
-                                  scalar != 0 ? "--scalar" : NULL, NULL };
+                                  NULL, NULL };
             const int status = check_test_driver_spawn(arguments, &actual);
             check_test_expect(test, status == 1 && actual != NULL && strstr(actual, "implicit function") == NULL &&
                                     strstr(actual, "implicit-function-declaration") == NULL,
@@ -251,7 +251,7 @@ static void check_test_driver_implicit(CheckTest* test, const char* clang, const
     {
         char* diagnostics = NULL;
         char* arguments[] = { (char*)(path_index == 0 ? clang : executable), "-std=gnu17", "-Wno-implicit-function-declaration", path,
-                              "-o", objects[0], path_index == 2 ? "--scalar" : NULL, NULL };
+                              "-o", objects[0], NULL };
         const int status = check_test_driver_spawn(arguments, &diagnostics);
         check_test_expect(test, status == 0, "implicit function caller/callee with default float and integer promotions links");
         free(diagnostics);
@@ -335,7 +335,7 @@ static void check_test_driver_common_exhaustion(CheckTest* test, const char* exe
     check_test_expect(test, written, "common warning exhaustion fixture is written");
     for (uint32_t mode = 0; written && mode < 2; mode += 1)
     {
-        char* arguments[] = { (char*)executable, "-std=gnu17", "-fsyntax-only", "-Wall", path, mode == 0 ? (char*)"--scalar" : NULL, NULL };
+        char* arguments[] = { (char*)executable, "-std=gnu17", "-fsyntax-only", "-Wall", path, NULL };
         char* unconstrained = NULL;
         const int clean = check_test_driver_spawn(arguments, &unconstrained);
         uint32_t failures = 0;
@@ -653,7 +653,7 @@ static void check_test_driver_unknown_builtins(CheckTest* test, const char* clan
             free(expected);
             for (uint32_t scalar = 0; scalar < 2; scalar += 1)
             {
-                char* arguments[] = { (char*)executable, (char*)options[o][0], "-fsyntax-only", path, scalar != 0 ? "--scalar" : (char*)options[o][1],
+                char* arguments[] = { (char*)executable, (char*)options[o][0], "-fsyntax-only", path, (char*)options[o][1],
                                       scalar != 0 ? (char*)options[o][1] : NULL, NULL };
                 char* text = NULL;
                 const int status = check_test_driver_spawn(arguments, &text);
@@ -1547,7 +1547,6 @@ static void check_test_driver_common_warnings(CheckTest* test, const char* clang
             oracle_arguments[oracle_count] = NULL;
             if (mode == 0)
             {
-                checker_arguments[checker_count++] = (char*)"--scalar";
             }
             checker_arguments[checker_count] = NULL;
             char* expected = NULL;
@@ -1589,7 +1588,7 @@ static void check_test_driver_common_warnings(CheckTest* test, const char* clang
         char* oracle_arguments[10] = { (char*)clang, "-std=gnu17", "-fsyntax-only", "-fno-caret-diagnostics", "-fno-color-diagnostics",
                                        "-Wall", "-Wextra", "-Werror", source_path, NULL };
         char* checker_arguments[10] = { (char*)executable, "-std=gnu17", "-fsyntax-only", "-Wall", "-Wextra", "-Werror", source_path,
-                                        mode == 0 ? (char*)"--scalar" : NULL, NULL };
+                                        NULL };
         char* expected = NULL;
         char* actual = NULL;
         const int oracle = check_test_driver_spawn(oracle_arguments, &expected);

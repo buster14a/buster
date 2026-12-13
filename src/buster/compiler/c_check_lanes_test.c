@@ -459,9 +459,9 @@ static CheckLanesTestEmission check_lanes_test_emit_limited(CheckLanesTestUnit* 
     const uint64_t scratch_capacity = scratch.capacity;
     scratch.capacity = scratch_room < scratch_capacity ? scratch_room : scratch_capacity;
     const bool emitted = ready && (room == UINT64_MAX || result.limited) &&
-                         (lanes != NULL ? check_program_emit_lanes(&code, program, parser, identifiers, unit->selected.data.capacity, scalar, &output, &bytes, &scratch,
+                         (lanes != NULL ? check_program_emit_lanes(&code, program, parser, identifiers, unit->selected.data.capacity, &output, &bytes, &scratch,
                                                                    NULL, rows ? &row_set : NULL, unwind, true, lanes) :
-                                          check_program_emit(&code, program, parser, identifiers, unit->selected.data.capacity, scalar, &output, &bytes, &scratch, NULL,
+                                          check_program_emit(&code, program, parser, identifiers, unit->selected.data.capacity, &output, &bytes, &scratch, NULL,
                                                              rows ? &row_set : NULL, unwind, true));
 #if BUSTER_SANITIZER_RESOURCES
     lane_test_resources.arena_limited = before_limited;
@@ -1435,7 +1435,7 @@ static void check_lanes_test_settle(CheckLanesTestTally* tally, const char* dire
         for (uint32_t emission = 0; ready && emission < 3; emission += 1)
         {
             CheckProgramCode code = { 0 };
-            const bool emitted = check_program_emit_lanes(&code, &unit.selected.program, &parser, &identifiers, unit.selected.data.capacity, scalar != 0, &output,
+            const bool emitted = check_program_emit_lanes(&code, &unit.selected.program, &parser, &identifiers, unit.selected.data.capacity, &output,
                                                           &bytes, &scratch, NULL, NULL, false, true, &lanes);
             const uint8_t* columns = lanes.arenas[0].scratch.base;
             first_columns = emission == 0 ? columns : first_columns;
@@ -1612,7 +1612,6 @@ static void check_lanes_test_numeric_options(CheckLanesTestTally* tally, const c
                 uint32_t count = 7;
                 if (scalar != 0)
                 {
-                    arguments[count++] = "--scalar";
                 }
                 for (uint32_t v = 0; v < (repeated ? 2u : 1u); v += 1)
                 {
@@ -1711,8 +1710,6 @@ static void check_lanes_test_driver(CheckLanesTestTally* tally, const char* exec
                 uint32_t count = 1;
                 if (scalar != 0)
                 {
-                    object_arguments[count] = (char*)"--scalar";
-                    program_arguments[count++] = (char*)"--scalar";
                 }
                 if (lane_counts[c] != NULL)
                 {
@@ -1762,8 +1759,6 @@ static void check_lanes_test_driver(CheckLanesTestTally* tally, const char* exec
             uint32_t count = 1;
             if (scalar != 0)
             {
-                object_arguments[count] = (char*)"--scalar";
-                program_arguments[count++] = (char*)"--scalar";
             }
             object_arguments[count] = (char*)"--lanes=8";
             program_arguments[count++] = (char*)"--lanes=8";
@@ -1818,8 +1813,6 @@ static void check_lanes_test_driver(CheckLanesTestTally* tally, const char* exec
             uint32_t count = 1;
             if (scalar != 0)
             {
-                object_arguments[count] = (char*)"--scalar";
-                program_arguments[count++] = (char*)"--scalar";
             }
             object_arguments[count] = (char*)"--lanes=8";
             program_arguments[count++] = (char*)"--lanes=8";
@@ -2185,7 +2178,6 @@ static void check_lanes_test_driver_failing(CheckLanesTestTally* tally, const ch
                 uint32_t count = 1;
                 if (scalar != 0)
                 {
-                    arguments[count++] = (char*)"--scalar";
                 }
                 arguments[count++] = w == 0 ? (char*)"--lanes=1" : (char*)"--lanes=8";
                 char order[48];

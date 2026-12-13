@@ -25749,7 +25749,7 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
             Tier0Check check = { .error = TIER0_OK };
             if (status->status == CHECK_PROGRAM_OK)
             {
-                check = shared->scalar ? tier0_validate_scalar(function) : tier0_validate(function);
+                check = tier0_validate(function);
             }
             if (check.error != TIER0_OK)
             {

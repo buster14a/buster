@@ -12908,7 +12908,7 @@ static const CheckInputSymbolPragma* check_driver_alias_pragma(const CheckProgra
 // diagnostic records, with no object identity of their own; they never enter program numbering or alias chains.
 // A target already carrying alias is ignored by the reader; one that acquires it later follows the program's resolved
 // alias chain. An ifunc is a defined indirect function, and a weakref's C identifier is not an emitted symbol.
-static bool check_driver_pragma_aliases(const CheckProgram* program, const Parser* parser, Preprocessor* pp, bool scalar, Arena* scratch, uint32_t* errors)
+static bool check_driver_pragma_aliases(const CheckProgram* program, const Parser* parser, Preprocessor* pp, Arena* scratch, uint32_t* errors)
 {
     const CheckInput* input = program->input;
     const CheckInputSymbolPragmas* history = input->symbol_pragmas;
@@ -12950,7 +12950,7 @@ static bool check_driver_pragma_aliases(const CheckProgram* program, const Parse
             }
         }
     }
-    valid = valid && (clone_count == 0 || check_program_alias_names(program, clones, clone_count, pp->table, scalar, scratch));
+    valid = valid && (clone_count == 0 || check_program_alias_names(program, clones, clone_count, pp->table, scratch));
     const uint64_t* sorted = valid && count > 1 ? c_bindings_sort(keys, keys + capacity, count, UINT32_MAX) : keys;
     for (uint32_t i = 0; valid && i < count; i += 1)
     {
@@ -13027,7 +13027,7 @@ static bool check_driver_pragma_aliases(const CheckProgram* program, const Parse
 // But an alias or ifunc that names itself stops clang's code generation at its first declaration with the attribute
 // (EmitAliasDefinition and emitIFuncDefinition report its cycle at once, after which no later declaration is emitted
 // and checkAliases doesn't run): the first such one's error is then the unit's only one. Returns false after an error.
-static bool check_driver_aliases(const CheckProgram* program, const Parser* parser, Preprocessor* pp, bool scalar, Arena* scratch)
+static bool check_driver_aliases(const CheckProgram* program, const Parser* parser, Preprocessor* pp, Arena* scratch)
 {
     const uint64_t mark = scratch->length;
     // Two functions' definitions of one symbol name through an asm label (#1979, CheckProgram.label_conflict): clang's
@@ -13092,7 +13092,7 @@ static bool check_driver_aliases(const CheckProgram* program, const Parser* pars
         const CheckInputSymbolPragma* pragma = check_driver_alias_pragma(program, alias);
         valid = check_driver_alias_error(program, parser, pp, alias, error, pragma != NULL ? pragma->source + 3 : parse_source_index(&parser->tokens, at), scratch);
     }
-    valid = valid && (itself != BUSTER_CHECK_NONE || check_driver_pragma_aliases(program, parser, pp, scalar, scratch, &errors));
+    valid = valid && (itself != BUSTER_CHECK_NONE || check_driver_pragma_aliases(program, parser, pp, scratch, &errors));
     if (!valid)
     {
         check_driver_resource(pp, "checker program capacity exhausted");
@@ -14070,7 +14070,7 @@ static void check_driver_object_code(CheckDriverCode* state, const CheckProgram*
     };
     check_clock_mark(stage_clock, CHECK_STAGE_EMIT_SETUP);
     state->valid = state->output.base != 0 && state->bytes.base != 0 &&
-                   check_program_emit_timed(&state->code, program, parser, pp->table, data_capacity, false, &state->output, &state->bytes, scratch,
+                   check_program_emit_timed(&state->code, program, parser, pp->table, data_capacity, &state->output, &state->bytes, scratch,
                                             NULL, kept != NULL && !foreign, debug ? &state->rows : NULL, unwind, verify, lanes, stage_clock);
 }
 
@@ -14789,7 +14789,7 @@ static bool check_driver_executable(const CheckProgram* program, const CheckData
         const bool emitted = !valid || (merge_lanes > 1   ? check_units_merge_lanes(&code.link, units, unit_count, &binding, debug ? &dwarf.attach : NULL, output, &bytes,
                                                                                     scratch, merge_lanes, lanes->units_flow, &merge_lease) :
                                         units != NULL     ? check_units_merge(&code.link, units, unit_count, &binding, debug ? &dwarf.attach : NULL, output, &bytes, scratch) :
-                                                            check_program_emit_timed(&code, program, parser, pp->table, data->capacity, false, output,
+                                                            check_program_emit_timed(&code, program, parser, pp->table, data->capacity, output,
                                                                                      &bytes, scratch, &binding, false, debug ? &rows : NULL, unwind, verify, lanes, stage_clock));
         check_units_slots_back(lanes->units_flow, &merge_lease);
         if (units != NULL)
@@ -16744,7 +16744,7 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
             else
             {
                 ready = (!checking_pp->history_deferred || !checking_pp->system_runs_inexact || pp_history_ensure(checking_pp)) &&
-                        check_lazy_plan(&lazy, checking, checking_pp, arena, scratch, scalar);
+                        check_lazy_plan(&lazy, checking, checking_pp, arena, scratch);
             }
             if (!ready)
             {
@@ -17902,7 +17902,7 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
                         if (selection)
                         {
                             result = check_driver_target_features(&selected.program, checking, recovered, pp, &options->predefines, output_arena, scratch) ? result : 1;
-                            result = check_driver_aliases(&selected.program, checking, pp, scalar, scratch) ? result : 1;
+                            result = check_driver_aliases(&selected.program, checking, pp, scratch) ? result : 1;
                         }
                         // --provisional-selection (#2536's step 2.2b): the code numbered by the candidates' selection,
                         // made before the loop, where it serves (check_driver_provisional_check), without --lower-all,
@@ -17973,7 +17973,7 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
                         if (selection)
                         {
                             result = check_driver_target_features(&selected.program, checking, recovered, pp, &options->predefines, output_arena, scratch) ? result : 1;
-                            result = check_driver_aliases(&selected.program, checking, pp, scalar, scratch) ? result : 1;
+                            result = check_driver_aliases(&selected.program, checking, pp, scratch) ? result : 1;
                         }
                         if (selection && result == 0)
                         {

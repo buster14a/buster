@@ -248,9 +248,8 @@ static uint32_t check_lazy_header(const Parser* parser, const Preprocessor* pp, 
 }
 
 // Keep the independent grammar/resolver path as the fallback and differential oracle for the tree certificate.
-static bool check_lazy_replay(CheckLazy* result, const Parser* parser, const Preprocessor* pp, Arena* output, Arena* scratch, bool scalar)
+static bool check_lazy_replay(CheckLazy* result, const Parser* parser, const Preprocessor* pp, Arena* output, Arena* scratch)
 {
-    (void)scalar;
 
     const uint64_t mark = output->length;
     const uint64_t scratch_mark = scratch->length;
@@ -500,13 +499,13 @@ static bool check_lazy_eager(const Parser* parser, const Preprocessor* pp, uint3
     return opaque;
 }
 
-static bool check_lazy_plan(CheckLazy* result, const Parser* parser, const Preprocessor* pp, Arena* output, Arena* scratch, bool scalar)
+static bool check_lazy_plan(CheckLazy* result, const Parser* parser, const Preprocessor* pp, Arena* output, Arena* scratch)
 {
     const CheckLazyStatus status = check_lazy_tree_plan(result, parser, pp, output, scratch);
     bool valid = status == CHECK_LAZY_OK;
     if (status == CHECK_LAZY_UNSUPPORTED)
     {
-        valid = check_lazy_replay(result, parser, pp, output, scratch, scalar);
+        valid = check_lazy_replay(result, parser, pp, output, scratch);
     }
     else if (valid)
     {

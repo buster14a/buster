@@ -135,7 +135,6 @@ static void check_test_driver_x87(CheckTest* test, const char* clang, const char
         uint32_t count = 2;
         if (scalar)
         {
-            arguments[count++] = "--scalar";
         }
         if (tier1)
         {

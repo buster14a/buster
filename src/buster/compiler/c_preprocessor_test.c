@@ -6965,7 +6965,6 @@ static bool pp_test_clang_command(const char* directory)
     char* passed[BUSTER_PP_TEST_COMMAND_DEFINITIONS + 4];
     int count = 0;
     passed[count++] = "--buster-headers";
-    passed[count++] = "--scalar";
     passed[count++] = "--clang-features";
     for (uint32_t i = 0; i < BUSTER_PP_TEST_COMMAND_DEFINITIONS; i += 1)
     {

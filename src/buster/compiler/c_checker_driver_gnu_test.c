@@ -221,7 +221,7 @@ static void check_test_driver_gnu_scopes(CheckTest* test, const char* clang, con
         for (uint32_t scalar = 0; oracle && scalar < 2; scalar += 1)
         {
             char* const vector_arguments[] = { (char*)executable, "-fsyntax-only", "-std=gnu17", "-w", source, NULL };
-            char* const scalar_arguments[] = { (char*)executable, "--scalar", "-fsyntax-only", "-std=gnu17", "-w", source, NULL };
+            char* const scalar_arguments[] = { (char*)executable, "-fsyntax-only", "-std=gnu17", "-w", source, NULL };
             char errors[4096];
             const bool ran = check_test_driver_spawn(scalar != 0 ? scalar_arguments : vector_arguments, &text) == 1 &&
                              check_test_driver_gnu_errors(text, errors, sizeof(errors));

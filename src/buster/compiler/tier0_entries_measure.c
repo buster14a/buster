@@ -1732,7 +1732,7 @@ static bool tier0_census_file(Tier0Census* census, const char* file, char** opti
     const uint64_t lowered_mark = lowered->length;
     CheckProgramCode code = { .status = CHECK_PROGRAM_RESOURCE, .token = BUSTER_CHECK_NONE };
     const bool emitted = chosen && reserved && check_program_emit(&code, &selected->program, prepared.parser, prepared.pp->table, selected->data.capacity,
-                                                                  false, lowered, &bytes, &prepared.path.scratch, NULL, NULL, false, false);
+                                                                  lowered, &bytes, &prepared.path.scratch, NULL, NULL, false, false);
     const bool refused = chosen && reserved && !emitted && code.status == CHECK_PROGRAM_UNSUPPORTED;
     const uint32_t count = selected->program.body_count;
     uint8_t* defined = 0;

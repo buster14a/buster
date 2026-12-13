@@ -55,7 +55,6 @@ static void check_test_driver_atomic_conditional(CheckTest* test, const char* cl
         uint32_t count = 6;
         if (route == 2)
         {
-            arguments[count++] = "--scalar";
         }
         else if (route == 3)
         {

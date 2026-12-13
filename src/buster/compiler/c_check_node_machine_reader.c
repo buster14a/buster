@@ -202,7 +202,7 @@ static bool node_machine_begin_reader(NodeMachine* machine, const CheckInput* in
         .object_count = count + 1,
     };
     const uint32_t late = types->types.capacity - types->types.count < BUSTER_NODE_MACHINE_LATE_TYPES ? types->types.capacity - types->types.count : BUSTER_NODE_MACHINE_LATE_TYPES;
-    const bool room = node_machine_setup(machine, types, graph, types->types.count + late, false, verify, arena);
+    const bool room = node_machine_setup(machine, types, graph, types->types.count + late, verify, arena);
     machine->overloads = node_machine_overloads(input, graph);
     machine->renames = node_machine_renames(input);
     machine->reader_declarations = declarations;

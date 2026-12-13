@@ -2597,7 +2597,7 @@ static void check_test_program_source_native_bounds(CheckTest* test, const char*
         CheckProgramCode code = { 0 };
         CheckDataResult emission = { 0 };
         // Every atom in place, the aliases' and ifuncs' symbols at their definitions (#147; -c's check_program_sections).
-        const bool emitted = lowered && check_program_emit(&code, &program, &parser, &identifiers, data.capacity, path == 0, &output, &bytes, &scratch, NULL, NULL, false, true) &&
+        const bool emitted = lowered && check_program_emit(&code, &program, &parser, &identifiers, data.capacity, &output, &bytes, &scratch, NULL, NULL, false, true) &&
                              check_data_publish(&data, &types.table, &stream, program.object_symbols, program.object_count, &code.link, 0, &bytes, &scratch, &emission) &&
                              check_program_define_aliases(&code, &program);
         snprintf(description, sizeof(description), "%s: shared code/data Link emits through real ABI/Tier0/encoder consumers", name);
@@ -3257,7 +3257,7 @@ static void check_test_program_boundary_target(CheckTest* test, const char* sour
                                            empty.length == 17 && scratch.length == 0, "unit ABI/lowering exhaustion is atomic");
                     CheckProgramCode failed_code = { 0 };
                     const uint64_t emission_mark = output.length;
-                    const bool failed_code_ok = check_program_emit(&failed_code, &program, &parser, &identifiers, (LinkCapacity){ 0 }, path == 0,
+                    const bool failed_code_ok = check_program_emit(&failed_code, &program, &parser, &identifiers, (LinkCapacity){ 0 },
                                                                    &output, &empty, &scratch, NULL, NULL, false, true);
                     check_test_expect(test, !failed_code_ok && failed_code.status == CHECK_PROGRAM_RESOURCE && failed_code.link.symbols.count == 0 &&
                                            failed_code.lowered.functions == 0 && output.length == emission_mark && empty.length == 17 && scratch.length == 0,

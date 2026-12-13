@@ -7112,13 +7112,13 @@ static bool node_window_test_debug_driver(const char* directory)
 // Get the ordinary native object before requesting the typed dump, which selects a separate reader path.
 static bool node_window_test_statement_outputs(char* source, char* object, char* dump_object, bool scalar, char** dump)
 {
-    char* args[] = { "/proc/self/exe", "-nostdinc", "-c", "-o", object, source, scalar ? "--scalar" : NULL, NULL };
+    char* args[] = { "/proc/self/exe", "-nostdinc", "-c", "-o", object, source, NULL, NULL };
     char* diagnostics = NULL;
     bool valid = check_test_driver_spawn(args, &diagnostics) == 0;
     free(diagnostics);
     if (valid)
     {
-        char* dump_args[] = { "/proc/self/exe", "-nostdinc", "-c", "--dump-typed", "-o", dump_object, source, scalar ? "--scalar" : NULL, NULL };
+        char* dump_args[] = { "/proc/self/exe", "-nostdinc", "-c", "--dump-typed", "-o", dump_object, source, NULL, NULL };
         valid = check_test_driver_spawn_stream(dump_args, dump, true) == 0 && *dump != NULL && (*dump)[0] != '\0';
     }
     return valid;

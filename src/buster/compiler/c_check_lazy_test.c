@@ -78,7 +78,7 @@ static void check_test_lazy_failures(CheckTest* test, const Parser* parser, cons
         }
         const uint64_t mark = output.length;
         CheckLazy failed = { 0 };
-        const bool valid = guard != 0 && check_lazy_plan(&failed, parser, pp, &output, scratch, false);
+        const bool valid = guard != 0 && check_lazy_plan(&failed, parser, pp, &output, scratch);
         check_test_expect(test, valid || (failed.status != CHECK_LAZY_OK && failed.bodies == 0 && failed.deferred_tokens == 0 && output.length == mark),
                           "lazy planner failure discards partial publication and restores its output mark");
         check_test_expect(test, scratch->length == scratch_mark && (guard == 0 || guard[0] == 0xa7) && (guard == 0 || guard[7] == 0xa7),
@@ -88,9 +88,9 @@ static void check_test_lazy_failures(CheckTest* test, const Parser* parser, cons
     Arena output = arena_reserve(1u << 24);
     Arena exhausted = { 0 };
     CheckLazy failed = { 0 };
-    check_test_expect(test, !check_lazy_plan(&failed, parser, pp, &output, &exhausted, false) && failed.status == CHECK_LAZY_RESOURCE &&
+    check_test_expect(test, !check_lazy_plan(&failed, parser, pp, &output, &exhausted) && failed.status == CHECK_LAZY_RESOURCE &&
                            output.length == 0 && exhausted.length == 0, "lazy planner releases allocations when private grammar/graph scratch is exhausted");
-    check_test_expect(test, !check_lazy_plan(&failed, parser, pp, scratch, scratch, false) && failed.status == CHECK_LAZY_INVALID &&
+    check_test_expect(test, !check_lazy_plan(&failed, parser, pp, scratch, scratch) && failed.status == CHECK_LAZY_INVALID &&
                            scratch->length == scratch_mark, "lazy planner rejects aliased retained/transient arenas");
     uint8_t* mask = BUSTER_ARENA_PUSH_ARRAY(&output, uint8_t, (uint64_t)parser->tokens.count + 1);
     if (mask != 0)
@@ -147,7 +147,7 @@ static void check_test_lazy_fixture(CheckTest* test, const CheckLazyFixture* fix
         ready = parse_initialize(parsers + path, &parse_options, options.language) && parse_translation_unit(parsers + path, &pp);
         snprintf(description, sizeof(description), "%s: independent %s syntax parse", fixture->name, path == 0 ? "scalar" : "vector");
         check_test_expect(test, ready, description);
-        const bool replayed = ready && check_lazy_replay(replays + path, parsers + path, &pp, output + 4 + path, &scratch, path == 0);
+        const bool replayed = ready && check_lazy_replay(replays + path, parsers + path, &pp, output + 4 + path, &scratch);
         snprintf(description, sizeof(description), "%s: %s grammar replay oracle", fixture->name, path == 0 ? "scalar" : "vector");
         check_test_expect(test, replayed && scratch.length == 0, description);
         check_test_lazy_path(test, replays + path, parsers[path].tokens.count, CHECK_LAZY_TEST_REPLAY, "replay oracle reports every grammar token");
@@ -162,7 +162,7 @@ static void check_test_lazy_fixture(CheckTest* test, const CheckLazyFixture* fix
     {
         Parser* parser = parsers + path / 2;
         const bool scalar = (path & 1) == 0;
-        const bool planned = check_lazy_plan(&plans[path], parser, &pp, &output[path], &scratch, scalar);
+        const bool planned = check_lazy_plan(&plans[path], parser, &pp, &output[path], &scratch);
         snprintf(description, sizeof(description), "%s: %s parse with %s demand plan", fixture->name, path < 2 ? "scalar" : "vector", scalar ? "scalar" : "vector");
         check_test_expect(test, planned && plans[path].status == CHECK_LAZY_OK && plans[path].body_count == fixture->bodies && scratch.length == 0,
                           description);
@@ -319,7 +319,7 @@ static void check_test_lazy_frontier(CheckTest* test)
         const ParseOptions parse_options = { .extension_metadata = true };
         ready = parse_initialize(parsers + path, &parse_options, options.language) && parse_translation_unit(parsers + path, &pp);
         check_test_expect(test, ready, "original 138-body demand graph parses independently on both syntax paths");
-        const bool replayed = ready && check_lazy_replay(replays + path, parsers + path, &pp, outputs + 4 + path, &scratch, path == 0);
+        const bool replayed = ready && check_lazy_replay(replays + path, parsers + path, &pp, outputs + 4 + path, &scratch);
         check_test_expect(test, replayed && scratch.length == 0, "original 138-body demand graph has an independent grammar replay oracle");
         check_test_lazy_path(test, replays + path, parsers[path].tokens.count, CHECK_LAZY_TEST_REPLAY, "frontier replay reports every grammar token");
     }
@@ -328,7 +328,7 @@ static void check_test_lazy_frontier(CheckTest* test)
     for (uint32_t path = 0; ready && path < BUSTER_ARRAY_LENGTH(plans); path += 1)
     {
         const Parser* parser = parsers + path;
-        const bool planned = check_lazy_plan(plans + path, parser, &pp, outputs + path, &scratch, path == 0);
+        const bool planned = check_lazy_plan(plans + path, parser, &pp, outputs + path, &scratch);
         check_test_expect(test, planned && plans[path].body_count == 138 && plans[path].selected_count == 72 && plans[path].deferred_count == 66,
                           "demand crossing two bitset words retains 71-function chain and ordinary entry");
         check_test_lazy_same(test, plans + path, replays + path, "demand frontier agrees with the grammar replay on every body and token");

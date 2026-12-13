@@ -47,7 +47,6 @@ static void check_test_driver_pragma_system(CheckTest* test, const char* clang, 
                 uint32_t extra = count;
                 if (scalar != 0)
                 {
-                    arguments[extra++] = "--scalar";
                 }
                 if (lazy != 0)
                 {
@@ -93,7 +92,7 @@ static void check_test_driver_pragma_execution(CheckTest* test, const char* exec
     for (uint32_t scalar = 0; written && scalar < 2; scalar += 1)
     {
         char* text = NULL;
-        char* arguments[] = { (char*)executable, source, "-o", binary, scalar != 0 ? "--scalar" : NULL, NULL };
+        char* arguments[] = { (char*)executable, source, "-o", binary, NULL, NULL };
         const bool compiled = check_test_driver_spawn(arguments, &text) == 0;
         free(text);
         text = NULL;
@@ -146,7 +145,7 @@ static void check_test_driver_fp_pragma_errors(CheckTest* test, const char* clan
         for (uint32_t scalar = 0; scalar < 2; scalar += 1)
         {
             arguments[0] = (char*)executable;
-            arguments[5] = scalar != 0 ? "--scalar" : NULL;
+            arguments[5] = NULL;
             char* actual = NULL;
             const int result = written ? check_test_driver_spawn(arguments, &actual) : -1;
             const uint64_t length = expected != NULL ? strcspn(expected, "\n") : 0;
@@ -204,7 +203,7 @@ static void check_test_driver_symbol_pragma_diagnostics(CheckTest* test, const c
             for (uint32_t scalar = 0; scalar < 2; scalar += 1)
             {
                 arguments[0] = (char*)executable;
-                arguments[mode != 0 ? 6 : 5] = scalar != 0 ? "--scalar" : NULL;
+                arguments[mode != 0 ? 6 : 5] = NULL;
                 char* actual = NULL;
                 const int result = check_test_driver_spawn(arguments, &actual);
                 const uint64_t length = expected != NULL ? strcspn(expected, "\n") : 0;
@@ -561,7 +560,6 @@ static void check_test_driver_symbol_pragma_objects(CheckTest* test, const char*
         }
         if (producer == 2 || producer == 4)
         {
-            arguments[count++] = "--scalar";
         }
         arguments[count] = NULL;
         text = NULL;
@@ -652,7 +650,7 @@ static void check_test_driver_pack_includes(CheckTest* test, const char* clang, 
         for (uint32_t scalar = 0; scalar < 2; scalar += 1)
         {
             arguments[0] = (char*)executable;
-            arguments[7] = scalar != 0 ? "--scalar" : NULL;
+            arguments[7] = NULL;
             char* actual = NULL;
             const int status = check_test_driver_spawn(arguments, &actual);
             const bool same = expected != NULL && actual != NULL && status == oracle && strstr(expected, "modified in the included file") != NULL &&
@@ -737,7 +735,7 @@ static void check_test_driver_pack_errors(CheckTest* test, const char* clang, co
                     const bool saved = parse_test_write(object, sentinel, sizeof(sentinel) - 1);
                     check_test_expect(test, saved, "an existing output is installed before a rejected compilation");
                     arguments[0] = (char*)executable;
-                    arguments[count] = scalar != 0 ? "--scalar" : NULL;
+                    arguments[count] = NULL;
                     char* actual = NULL;
                     const int result = check_test_driver_spawn(arguments, &actual);
                     pp_test_normalize_scratch(actual);
@@ -874,7 +872,7 @@ static void check_test_driver_ignored_pragmas(CheckTest* test, const char* clang
             {
                 unlink(object);
                 arguments[0] = (char*)executable;
-                arguments[count] = scalar != 0 ? "--scalar" : NULL;
+                arguments[count] = NULL;
                 char* actual = NULL;
                 const int result = check_test_driver_spawn(arguments, &actual);
                 bool equal = expected != NULL && actual != NULL && (result == 0) == (oracle == 0);
@@ -936,7 +934,7 @@ static void check_test_driver_ignored_pragmas(CheckTest* test, const char* clang
             {
                 syntax[syntax_count++] = (char*)refused[c].second;
             }
-            syntax[syntax_count] = scalar != 0 ? "--scalar" : NULL;
+            syntax[syntax_count] = NULL;
             char* actual = NULL;
             const int syntax_status = check_test_driver_spawn(syntax, &actual);
             check_test_expect(test, syntax_status != 0 && actual != NULL && strstr(actual, "unsupported semantic '#pragma ") != NULL &&
@@ -955,7 +953,7 @@ static void check_test_driver_ignored_pragmas(CheckTest* test, const char* clang
             {
                 arguments[count++] = (char*)refused[c].second;
             }
-            arguments[count] = scalar != 0 ? "--scalar" : NULL;
+            arguments[count] = NULL;
             actual = NULL;
             const int compiled = check_test_driver_spawn(arguments, &actual);
             const bool named = compiled != 0 && actual != NULL &&
@@ -979,7 +977,7 @@ static void check_test_driver_ignored_pragmas(CheckTest* test, const char* clang
         for (uint32_t scalar = 0; written && scalar < 2; scalar += 1)
         {
             char* text = NULL;
-            char* arguments[] = { (char*)executable, "-fsyntax-only", "-w", source, scalar != 0 ? "--scalar" : NULL, NULL };
+            char* arguments[] = { (char*)executable, "-fsyntax-only", "-w", source, NULL, NULL };
             check_test_expect(test, check_test_driver_spawn(arguments, &text) != 0, "malformed supported pragma does not become an ignorable unknown");
             free(text);
         }

@@ -30,7 +30,7 @@ static void check_embed_test_driver(CheckTest* test, const char* directory, cons
     {
         char* lanes = path < 2 ? "--lanes=1" : "--lanes=3";
         char* vector[] = { "/proc/self/exe", "-std=c23", lanes, "-o", executable, source_path, NULL };
-        char* scalar[] = { "/proc/self/exe", "--scalar", "-std=c23", lanes, "-o", executable, source_path, NULL };
+        char* scalar[] = { "/proc/self/exe", "-std=c23", lanes, "-o", executable, source_path, NULL };
         char* run[] = { executable, NULL };
         const bool compiled = object_test_run(path % 2 == 0 ? vector : scalar, out, err) == 0;
         check_test_expect(test, compiled && object_test_run(run, out, err) == 0,

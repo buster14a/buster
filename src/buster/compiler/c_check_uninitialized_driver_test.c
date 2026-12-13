@@ -269,7 +269,6 @@ static void check_test_driver_uninitialized(CheckTest* test, const char* clang, 
                 }
                 if (route == 2)
                 {
-                    arguments[used++] = "--scalar";
                 }
                 else if (route == 3)
                 {

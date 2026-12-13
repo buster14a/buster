@@ -317,7 +317,7 @@ static void check_test_overload_driver(CheckTest* test, const char* clang)
     String8 original = { 0 };
     for (uint32_t path = 0; valid && path < 3; path += 1)
     {
-        char* object[] = { "/proc/self/exe", "-std=gnu17", "-c", sources[2], "-o", objects[0], path == 1 ? "--scalar" : NULL, NULL };
+        char* object[] = { "/proc/self/exe", "-std=gnu17", "-c", sources[2], "-o", objects[0], NULL };
         char* link[] = { (char*)clang, objects[0], "-lm", "-o", executable, NULL };
         char* direct[] = { "/proc/self/exe", "-std=gnu17", sources[2], "-lm", "-o", executable, NULL };
         if (path != 2)

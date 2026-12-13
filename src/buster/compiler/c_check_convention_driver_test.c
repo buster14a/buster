@@ -215,7 +215,7 @@ static void check_test_driver_ocl_avx512(CheckTest* test, const char* clang, con
         {
             char* arguments[] = { (char*)executable, "--verify", "-std=gnu17", "-Wall", "-g", "-march=x86-64-v4",
                                   f == 0 ? "-fomit-frame-pointer" : "-fno-omit-frame-pointer", "-c", source,
-                                  "-o", object, p == 1 ? "--scalar" : NULL, NULL };
+                                  "-o", object, NULL };
             const int status = check_test_driver_spawn(arguments, &text);
             char description[1024];
             snprintf(description, sizeof(description), "AVX-512 OpenCL calls: %s path, with%s frame pointers, matches Clang diagnostics (%d: %s)",
@@ -242,7 +242,7 @@ static void check_test_driver_ocl_avx512(CheckTest* test, const char* clang, con
         const int rejected = check_test_driver_spawn(wrong_reference, &reference_text);
         for (uint32_t p = 0; p < 2; p += 1)
         {
-            char* arguments[] = { (char*)executable, "-std=gnu17", "-Wall", "-march=x86-64-v4", "-fsyntax-only", source, p == 1 ? "--scalar" : NULL, NULL };
+            char* arguments[] = { (char*)executable, "-std=gnu17", "-Wall", "-march=x86-64-v4", "-fsyntax-only", source, NULL };
             const int status = check_test_driver_spawn(arguments, &text);
             check_test_expect(test, rejected == 1 && status == 1 && text != NULL && reference_text != NULL && strcmp(text, reference_text) == 0,
                               "AVX-512 OpenCL calls: an incompatible pointer conversion still gives the full Clang diagnostic");
@@ -306,7 +306,6 @@ static void check_test_driver_swift_abi_paths(CheckTest* test, const char* clang
             }
             if (compiler % 2 == 0)
             {
-                arguments[option++] = "--scalar";
             }
             char* ours = NULL;
             const int status = check_test_driver_spawn(arguments, &ours);
@@ -365,7 +364,7 @@ static void check_test_driver_ocl_placement(CheckTest* test, const char* clang, 
 {
     static const char* const targets[] = { "-march=x86-64", "-march=x86-64-v4" };
     static const char* const roles[] = { "caller", "callee" };
-    static const char* const options[] = { NULL, "--scalar", "--node-bodies" };
+    static const char* const options[] = { NULL, "--node-bodies" };
     static const char* const refused[] = {
         "struct Big { long a,b,c; };\n"
         "long __attribute__((intel_ocl_bicc)) f(struct Big);\n"
@@ -522,7 +521,7 @@ static void check_test_driver_conventions(CheckTest* test, const char* clang, co
             snprintf(expected, sizeof(expected), "unsupported: functions of the %s calling convention", conventions[c]);
             for (uint32_t p = 0; written && p < 2; p += 1)
             {
-                char* arguments[] = { (char*)executable, "-std=gnu17", "-c", path, "-o", object, p == 1 ? "--scalar" : NULL, NULL };
+                char* arguments[] = { (char*)executable, "-std=gnu17", "-c", path, "-o", object, NULL };
                 const int status = check_test_driver_spawn(arguments, &text);
                 const bool named = text != NULL && strstr(text, expected) != NULL;
                 snprintf(description, sizeof(description), "conventions: %s of %s by the %s path %s (status %d: %s)", shapes[s], conventions[c],
@@ -566,7 +565,7 @@ static void check_test_driver_conventions(CheckTest* test, const char* clang, co
         free(text);
         for (uint32_t p = 0; written && p < 2; p += 1)
         {
-            char* arguments[] = { (char*)executable, "-std=gnu17", "-Wall", "-c", path, "-o", object, p == 1 ? "--scalar" : NULL, NULL };
+            char* arguments[] = { (char*)executable, "-std=gnu17", "-Wall", "-c", path, "-o", object, NULL };
             unlink(object);
             const int status = check_test_driver_spawn(arguments, &text);
             check_test_expect(test, status == 1 && text != NULL && strstr(text, swift_refusals[c].feature) != NULL && access(object, F_OK) != 0,
@@ -622,7 +621,7 @@ static void check_test_driver_conventions(CheckTest* test, const char* clang, co
         char linked[512];
         snprintf(caller_object, sizeof(caller_object), "%s/convention-callers-%u.o", directory, p);
         snprintf(linked, sizeof(linked), "%s/convention-ours-%u", directory, p);
-        char* arguments[] = { (char*)executable, "-std=gnu17", "-w", "-c", caller_path, "-o", caller_object, p == 1 ? "--scalar" : NULL, NULL };
+        char* arguments[] = { (char*)executable, "-std=gnu17", "-w", "-c", caller_path, "-o", caller_object, NULL };
         const bool compiled = check_test_driver_spawn(arguments, &text) == 0;
         free(text);
         char* link[] = { (char*)clang, caller_object, callee_object, "-o", linked, NULL };
@@ -878,7 +877,7 @@ static void check_test_driver_convention_diagnostics(CheckTest* test, const char
         for (uint32_t scalar = 0; lines && scalar < 2; scalar += 1)
         {
             arguments[0] = (char*)executable;
-            arguments[6] = scalar != 0 ? "--scalar" : NULL;
+            arguments[6] = NULL;
             char* actual = NULL;
             const int status = check_test_driver_spawn(arguments, &actual);
             const bool same = actual != NULL && check_test_diagnostic_lines(actual, actual_lines, LINES) && strcmp(expected_lines, actual_lines) == 0;
@@ -1206,7 +1205,7 @@ static void check_test_driver_preserving_frames(CheckTest* test, const char* cla
             {
                 arguments[at++] = (char*)configurations[c][k];
             }
-            arguments[at] = p == 1 ? "--scalar" : NULL;
+            arguments[at] = NULL;
             const int status = check_test_driver_spawn(arguments, &text);
             char description[2048];
             snprintf(description, sizeof(description), "preserving frames: %s%s by the %s path compile (status %d: %s)", configurations[c][0],
@@ -1236,7 +1235,7 @@ static void check_test_driver_preserving_frames(CheckTest* test, const char* cla
         for (uint32_t p = 0; made && p < 2; p += 1)
         {
             text = NULL;
-            char* arguments[] = { (char*)executable, "-std=gnu17", "-c", callee_path, "-o", object, p == 1 ? "--scalar" : NULL, NULL };
+            char* arguments[] = { (char*)executable, "-std=gnu17", "-c", callee_path, "-o", object, NULL };
             const int status = check_test_driver_spawn(arguments, &text);
             char description[1024];
             snprintf(description, sizeof(description), "preserving frames: %s by the %s path is refused by name where clang compiles it (status %d, clang %d: %s)",
@@ -1582,7 +1581,7 @@ static void check_test_driver_interrupt_handlers(CheckTest* test, const char* cl
             {
                 arguments[at++] = (char*)configurations[c][k];
             }
-            arguments[at] = p == 1 ? "--scalar" : NULL;
+            arguments[at] = NULL;
             const int status = check_test_driver_spawn(arguments, &text);
             char description[2048];
             snprintf(description, sizeof(description), "interrupt handlers: %s%s by the %s path compile (status %d: %s)", configurations[c][0],

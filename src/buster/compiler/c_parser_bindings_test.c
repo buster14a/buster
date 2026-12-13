@@ -806,7 +806,7 @@ static bool parse_binding_arguments_add(ParseBindingArguments* arguments, int ar
                             strcmp(argument, "-isystem") == 0 || strcmp(argument, "-include") == 0 || strcmp(argument, "-iquote") == 0 ||
                             strcmp(argument, "-idirafter") == 0 || strcmp(argument, "-x") == 0 || strcmp(argument, "-target") == 0;
         arguments->options[arguments->option_count++] = argv[*index];
-        if (!own && strcmp(argument, "--scalar") != 0)
+        if (!own)
         {
             arguments->clang_options[arguments->clang_option_count++] = argv[*index];
         }

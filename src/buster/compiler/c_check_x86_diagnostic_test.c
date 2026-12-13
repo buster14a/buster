@@ -609,7 +609,6 @@ static int check_test_x86_hard_run(const char* source, const char* object, const
         int count = 0;
         if (scalar)
         {
-            arguments[count++] = "--scalar";
         }
         if (compile)
         {

@@ -28,7 +28,7 @@ static int check_test_packed_run_options(const char* executable, const char* sou
     {
         arguments[count++] = (char*)executable;
     }
-    arguments[count++] = scalar ? "--scalar" : "-fsyntax-only";
+    arguments[count++] = "-fsyntax-only";
     arguments[count++] = quiet ? "-w" : "-fsyntax-only";
     arguments[count++] = "-fsyntax-only";
     arguments[count++] = "-std=gnu17";

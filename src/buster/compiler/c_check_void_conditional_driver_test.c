@@ -90,7 +90,6 @@ static void check_test_driver_void_conditionals(CheckTest* test, const char* cla
                 }
                 if (route == 2)
                 {
-                    arguments[used++] = "--scalar";
                 }
                 else if (route == 3)
                 {

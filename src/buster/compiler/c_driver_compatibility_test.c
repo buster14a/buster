@@ -526,7 +526,6 @@ static void cc_compat_forced_include_depth(CCCompatibilityTest* test)
                 arguments[used++] = "forced1616.c";
                 if (route == 2)
                 {
-                    arguments[used++] = "--scalar";
                 }
                 arguments[used] = NULL;
                 CCCompatibilityRun run = cc_compat_run(test, route == 0 ? test->clang : test->compiler, NULL, arguments);
@@ -595,7 +594,6 @@ static void cc_compat_show_includes(CCCompatibilityTest* test)
                 CCCompatibilityRun clang = cc_compat_run(test, test->clang, NULL, arguments);
                 if (route == 2)
                 {
-                    arguments[used++] = "--scalar";
                     arguments[used] = NULL;
                 }
                 CCCompatibilityRun ours = cc_compat_run(test, route == 0 ? test->clang : test->compiler, NULL, arguments);

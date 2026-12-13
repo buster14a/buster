@@ -174,7 +174,7 @@ static void check_test_driver_warning_fixtures_dealt(CheckTest* test, const char
                 check_test_expect(test, oracle_matches, description);
                 for (uint32_t lane = 0; oracle_ready && lane < BUSTER_ARRAY_LENGTH(lanes); lane += 1)
                 {
-                    const char* alternate = fixture->compare_node_window ? "--node-window-assignments" : "--scalar";
+                    const char* alternate = fixture->compare_node_window ? "--node-window-assignments" : NULL;
                     const uint32_t routes = policy == 0 && lane == 0 && visits_written ? 3 : 2;
                     for (uint32_t route = 0; route < routes; route += 1)
                     {
@@ -571,7 +571,7 @@ static void check_test_driver_lazy_final_warnings(CheckTest* test, const char* c
             {
                 char* run[] = { (char*)(executable != NULL && route != 0 ? executable : "/proc/self/exe"), "-std=gnu17",
                                 "-fno-caret-diagnostics", "-fno-color-diagnostics", "-fsyntax-only", "-flazy-system-headers", source,
-                                scalar != 0 ? "--scalar" : NULL, NULL };
+                                NULL, NULL };
                 char* actual = NULL;
                 const int status = check_test_driver_spawn(run, &actual);
                 check_test_expect(test, status == oracle && actual != NULL && expected != NULL && strcmp(actual, expected) == 0,

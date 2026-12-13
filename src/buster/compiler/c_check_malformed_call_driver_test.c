@@ -327,7 +327,6 @@ static void check_test_driver_malformed_calls(CheckTest* test, const char* clang
                     uint32_t count = 7;
                     if ((mode & 1) != 0)
                     {
-                        arguments[count++] = "--scalar";
                     }
                     bool output_ready = true;
                     if (compile)

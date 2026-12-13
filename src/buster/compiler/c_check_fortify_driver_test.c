@@ -368,7 +368,7 @@ static void check_test_driver_fortify(CheckTest* test, const char* clang, const 
                 }
                 char* text = NULL;
                 char* arguments[] = { (char*)(path == 0 ? clang : executable), optimization == 0 ? "-O0" : "-O2",
-                                      "-Wno-fortify-source", source, "-o", binary, path == 1 ? "--scalar" : NULL, NULL };
+                                      "-Wno-fortify-source", source, "-o", binary, NULL };
                 unlink(binary);
                 const int compiled = check_test_driver_spawn(arguments, &text);
                 const int ran = compiled == 0 ? check_test_fortify_execute(binary) : -1;
@@ -507,7 +507,7 @@ static void check_test_driver_fortify(CheckTest* test, const char* clang, const 
                 char* text = NULL;
                 char* arguments[] = { (char*)(path == 0 ? clang : executable), "-O2", level == 2 ? "-D_FORTIFY_SOURCE=2" : "-D_FORTIFY_SOURCE=3",
                                       source, "-o", header_cases[c].system_link ? object : binary, path == 0 ? "-Wno-unused-parameter" : path >= 3 ? "-fno-lazy-system-headers" : "-flazy-system-headers",
-                                      path == 1 || path == 3 ? "--scalar" : path == 5 ? "--tier1" : "-Wno-unused-parameter", header_cases[c].system_link ? "-c" : NULL, NULL };
+                                      path == 1 || path == 5 ? "--tier1" : "-Wno-unused-parameter", header_cases[c].system_link ? "-c" : NULL, NULL };
                 unlink(binary);
                 unlink(object);
                 const int compiled = check_test_driver_spawn(arguments, &text);
@@ -558,7 +558,7 @@ static void check_test_driver_fortify(CheckTest* test, const char* clang, const 
         {
             char* text = NULL;
             char* arguments[] = { (char*)(path == 0 ? clang : executable), "-O2", level == 2 ? "-D_FORTIFY_SOURCE=2" : "-D_FORTIFY_SOURCE=3",
-                                  source, other_source, "-o", binary, path == 1 ? "--scalar" : "-Wno-unused-parameter", NULL };
+                                  source, other_source, "-o", binary, "-Wno-unused-parameter", NULL };
             unlink(binary);
             const int compiled = check_test_driver_spawn(arguments, &text);
             check_test_expect(test, compiled == 0 && check_test_fortify_execute(binary) == 0, "fortified wrappers remain private across translation units");
@@ -597,7 +597,7 @@ static void check_test_driver_fortify(CheckTest* test, const char* clang, const 
         {
             char* text = NULL;
             char* arguments[] = { (char*)(path == 0 ? clang : executable), "-std=gnu17", "-Werror", "-c", source, "-o", object,
-                                  path == 1 ? "--scalar" : NULL, NULL };
+                                  NULL };
             unlink(object);
             const int compiled = check_test_driver_spawn(arguments, &text);
             check_test_expect(test, compiled > 0 && access(object, F_OK) != 0, "bad fortify signature/mode/spelling is rejected without an object");
@@ -639,7 +639,7 @@ static void check_test_driver_fortify(CheckTest* test, const char* clang, const 
             for (uint32_t path = 0; written && path < 2; path += 1)
             {
                 char* text = NULL;
-                char* arguments[] = { (char*)executable, "-O0", "-c", source, "-o", object, path == 0 ? "--scalar" : NULL, NULL };
+                char* arguments[] = { (char*)executable, "-O0", "-c", source, "-o", object, NULL };
                 unlink(object);
                 const int compiled = check_test_driver_spawn(arguments, &text);
                 free(text);

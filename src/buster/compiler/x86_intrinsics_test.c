@@ -3313,7 +3313,7 @@ static int run_x86_intrinsic_tests(int argc, char** argv)
     char* compiles[3][16] = {
         { (char*)clang, "-O0", march_option },
         { (char*)executable, march_option },
-        { (char*)executable, "--scalar", march_option },
+        { (char*)executable, march_option },
     };
     for (uint32_t i = 0; i < 3; i += 1)
     {

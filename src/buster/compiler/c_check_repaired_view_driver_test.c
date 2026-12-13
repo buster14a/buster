@@ -86,7 +86,6 @@ static void check_test_driver_repaired_view(CheckTest* test, const char* clang, 
                     char** spawned = arguments;
                     if (mode == 1)
                     {
-                        arguments[at++] = "--scalar";
                         arguments[at] = NULL;
                     }
                     else if (mode_lanes[mode] != NULL)
@@ -120,7 +119,7 @@ static void check_test_driver_repaired_view(CheckTest* test, const char* clang, 
         for (uint32_t scalar = 0; made && scalar < 2; scalar += 1)
         {
             unlink(object);
-            char* arguments[] = { (char*)executable, "-std=gnu17", "-c", source, "-o", object, scalar != 0 ? "--scalar" : NULL, NULL };
+            char* arguments[] = { (char*)executable, "-std=gnu17", "-c", source, "-o", object, NULL, NULL };
             char* text = NULL;
             const int status = check_test_driver_spawn(arguments, &text);
             const bool written = access(object, F_OK) == 0;

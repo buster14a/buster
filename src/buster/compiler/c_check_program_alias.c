@@ -159,7 +159,7 @@ static bool check_program_alias_named(const CheckProgram* program, const CheckPr
 // by its mangled name where it has no label, never by its identifier. The first scan finds the labels and the
 // identifiers' matches, the second the groups' objects' definitions: a function's body, or a variable's definition,
 // else its first tentative one.
-static bool check_program_alias_names(const CheckProgram* program, CheckProgramAlias* aliases, uint32_t count, const InternTable* identifiers, bool scalar,
+static bool check_program_alias_names(const CheckProgram* program, CheckProgramAlias* aliases, uint32_t count, const InternTable* identifiers,
                                       Arena* scratch)
 {
     const CheckInput* input = program->input;
@@ -506,7 +506,7 @@ static bool check_program_aliases(CheckProgram* program, CheckProgramTargetEvent
             entries += 1;
         }
     }
-    valid = valid && (count == 0 || check_program_alias_names(program, aliases, count, identifiers, false, scratch));
+    valid = valid && (count == 0 || check_program_alias_names(program, aliases, count, identifiers, scratch));
     valid = valid && (count == 0 || check_program_alias_chains(program, aliases, count, scratch));
     for (uint32_t k = 0; valid && k < count; k += 1)
     {

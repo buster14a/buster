@@ -3384,7 +3384,7 @@ static void check_test_semantic_diagnostics(CheckTest* test, const char* clang)
                 for (uint32_t scalar = 0; scalar < 2; scalar += 1)
                 {
                     char* command[] = { executable, "-std=gnu17", "-nostdinc", "-fsyntax-only", "-fno-color-diagnostics", path,
-                                        scalar != 0 ? "--scalar" : NULL, NULL };
+                                        NULL, NULL };
                     char* text = NULL;
                     const int status = check_test_driver_spawn(command, &text);
                     const char* error = text != NULL ? strstr(text, ": error: ") : NULL;

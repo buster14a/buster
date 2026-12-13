@@ -82,7 +82,7 @@ static bool backend_source_file(BackendSource* source, const char* file, char** 
     const bool reserved = bytes.base != 0;
     CheckProgramCode code = { .status = CHECK_PROGRAM_RESOURCE, .token = BUSTER_CHECK_NONE };
     bool emitted = chosen && reserved && check_program_emit(&code, &selected->program, prepared.parser, prepared.pp->table, selected->data.capacity,
-                                                            false, &source->lowered, &bytes, &prepared.path.scratch, NULL, NULL,
+                                                            &source->lowered, &bytes, &prepared.path.scratch, NULL, NULL,
                                                             false, false);
     if (emitted && refuse)
     {

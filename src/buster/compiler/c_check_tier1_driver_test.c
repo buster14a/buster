@@ -1804,7 +1804,6 @@ static bool check_test_tier1_build_names(const char* executable, const char* sou
     }
     if (scalar)
     {
-        arguments[count++] = "--scalar";
     }
     if (object)
     {
@@ -2412,7 +2411,6 @@ static void check_test_driver_tier1_schedule(CheckTest* test, const char* clang,
             }
             if (path != 0)
             {
-                arguments[count++] = "--scalar";
             }
             arguments[count++] = "-o";
             arguments[count++] = output;
@@ -2818,7 +2816,6 @@ static bool check_test_tier1_passes_build(const char* executable, const char* so
     }
     if (scalar)
     {
-        arguments[count++] = "--scalar";
     }
     arguments[count++] = "-o";
     arguments[count++] = (char*)output;
@@ -4056,7 +4053,6 @@ static bool check_test_tier1_lifetime_build(const char* executable, const char* 
     }
     if (scalar)
     {
-        arguments[count++] = "--scalar";
     }
     arguments[count++] = "-o";
     arguments[count++] = (char*)output;
@@ -4251,7 +4247,6 @@ static bool check_test_tier1_scopes_build(const char* executable, const char* so
     }
     if (scalar)
     {
-        arguments[count++] = "--scalar";
     }
     arguments[count++] = "-o";
     arguments[count++] = (char*)output;
@@ -4406,7 +4401,6 @@ static void check_test_driver_tier1_twice(CheckTest* test, const char* clang, co
             }
             if (path != 0)
             {
-                arguments[count++] = "--scalar";
             }
             arguments[count++] = "-o";
             arguments[count++] = object;
@@ -7456,7 +7450,6 @@ static void check_test_driver_tier1_half(CheckTest* test, const char* clang, con
         uint32_t count = 5;
         if (path != 0)
         {
-            arguments[count++] = "--scalar";
         }
         arguments[count++] = "-o";
         arguments[count++] = program;
@@ -7562,7 +7555,6 @@ static void check_test_driver_tier1_vector_copies(CheckTest* test, const char* c
                 }
                 if (path != 0)
                 {
-                    arguments[count++] = "--scalar";
                 }
                 if (build != 0)
                 {
@@ -7739,7 +7731,7 @@ static void check_test_driver_tier1_vectorize(CheckTest* test, const char* clang
             char program[512];
             snprintf(program, sizeof(program), "%s/tier1-vectorize-%u-%u", directory, t, path);
             snprintf(objects[path], sizeof(objects[path]), "%s/tier1-vectorize-%u-%u.o", directory, t, path);
-            char* arguments[12] = { (char*)executable, "--tier1", "--tier1-passes=+vectorize", "--tier1-report", "--verify", march, "-o", program, unit, path != 0 ? "--scalar" : NULL, NULL };
+            char* arguments[12] = { (char*)executable, "--tier1", "--tier1-passes=+vectorize", "--tier1-report", "--verify", march, "-o", program, unit, NULL, NULL };
             text = NULL;
             const bool built = check_test_driver_spawn(arguments, &text) == 0;
             uint64_t internal = UINT64_MAX;
@@ -7756,7 +7748,7 @@ static void check_test_driver_tier1_vectorize(CheckTest* test, const char* clang
             snprintf(message, sizeof(message), "the loop vectorizer's fixture by --tier1 runs as clang -O0's build does (%s, %s path)", targets[t], path != 0 ? "scalar" : "vector");
             check_test_expect(test, clean && (!host || (check_test_driver_capture(program, actual, sizeof(actual)) && strcmp(actual, expected) == 0)), message);
             unlink(program);
-            char* compile[12] = { (char*)executable, "--tier1", "--tier1-passes=+vectorize", march, "-c", "-o", objects[path], unit, path != 0 ? "--scalar" : NULL, NULL };
+            char* compile[12] = { (char*)executable, "--tier1", "--tier1-passes=+vectorize", march, "-c", "-o", objects[path], unit, NULL, NULL };
             text = NULL;
             const bool compiled = check_test_driver_spawn(compile, &text) == 0;
             free(text);
@@ -8138,7 +8130,6 @@ static void check_test_driver_tier1_inline(CheckTest* test, const char* clang, c
         uint32_t count = 5;
         if (scalar)
         {
-            arguments[count++] = "--scalar";
         }
         if (!inlining)
         {
@@ -8172,7 +8163,7 @@ static void check_test_driver_tier1_inline(CheckTest* test, const char* clang, c
         for (uint32_t k = 0; k < 2; k += 1)
         {
             snprintf(objects[k], sizeof(objects[k]), "%s/tier1-inline-lanes-%u.o", directory, k);
-            char* arguments[12] = { (char*)executable, "--tier1", "-march=x86-64-v4", "--lanes", k == 0 ? "1" : "8", "-c", "-o", objects[k], unit, path != 0 ? "--scalar" : NULL, NULL };
+            char* arguments[12] = { (char*)executable, "--tier1", "-march=x86-64-v4", "--lanes", k == 0 ? "1" : "8", "-c", "-o", objects[k], unit, NULL, NULL };
             text = NULL;
             compiled = check_test_driver_spawn(arguments, &text) == 0 && compiled;
             free(text);
@@ -8350,7 +8341,6 @@ static void check_test_driver_tier1_unit_inline(CheckTest* test, const char* cla
             uint32_t count = 4;
             if (scalar)
             {
-                arguments[count++] = "--scalar";
             }
             if (!inlining)
             {
@@ -8410,7 +8400,6 @@ static void check_test_driver_tier1_unit_inline(CheckTest* test, const char* cla
             uint32_t count = 8;
             if (path != 0)
             {
-                arguments[count++] = "--scalar";
             }
             if (k == 2)
             {

@@ -5266,7 +5266,7 @@ static int run_parser_tests(int argument_count, char** arguments)
                 rest_count += 1;
                 i += 1;
             }
-            else if (strcmp(argument, "--scalar") != 0)
+            else
             {
                 // Everything but our own options goes to clang too.
                 const bool takes = (strcmp(argument, "-I") == 0 || strcmp(argument, "-D") == 0 || strcmp(argument, "-U") == 0 || strcmp(argument, "-isystem") == 0 ||

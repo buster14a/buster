@@ -370,8 +370,6 @@ struct NodeMachine
     // Whether the unit has a `#pragma redefine_extname` the reader took: T refuses every plain library builtin's call
     // of such a unit, the one answer an object's asm label decides (node_machine_renames).
     bool renames;
-    // --scalar: T types every node by the action, the rows' exact twin.
-    bool scalar;
     // --verify: T types each row-typed node by the action too, and counts the nodes where the two differ.
     bool verify;
     uint64_t row_nodes;
@@ -558,7 +556,7 @@ static uint32_t node_machine_make_word(const TypeTable* types, uint32_t index, u
 // The machine's columns for a unit whose types are `types` and whose graph is `graph`, from `arena`, with room for
 // `type_room` types' words (the unit's count, or more at reader time): whether there was room. The machine's `program`,
 // or its reader's fields, are the caller's to set first.
-static bool node_machine_setup(NodeMachine* machine, TypeTable* types, const CheckGraph* graph, uint32_t type_room, bool scalar, bool verify, Arena* arena)
+static bool node_machine_setup(NodeMachine* machine, TypeTable* types, const CheckGraph* graph, uint32_t type_room, bool verify, Arena* arena)
 {
     const uint32_t most = BUSTER_NODE_MACHINE_MOST;
     const uint32_t entries = BUSTER_NODE_MACHINE_TAPE_MOST;
@@ -566,7 +564,6 @@ static bool node_machine_setup(NodeMachine* machine, TypeTable* types, const Che
     machine->graph = graph;
     machine->type_count = types->types.count;
     machine->type_capacity = type_room;
-    machine->scalar = scalar;
     machine->verify = verify;
     machine->type_words = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, (uint64_t)type_room + 64);
     machine->type_complete_at = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, (uint64_t)type_room + 64);
@@ -652,7 +649,7 @@ static bool node_machine_renames(const CheckInput* input)
 }
 
 // The machine's columns for `program`'s unit, from `arena`: whether there was room.
-static bool node_machine_begin(NodeMachine* machine, const CheckProgram* program, bool scalar, bool verify, Arena* arena)
+static bool node_machine_begin(NodeMachine* machine, const CheckProgram* program, bool verify, Arena* arena)
 {
     *machine = (NodeMachine){
         .program = program,
@@ -666,7 +663,7 @@ static bool node_machine_begin(NodeMachine* machine, const CheckProgram* program
         features |= program->targets[t].features;
     }
     machine->fuses = (features & BUSTER_NODE_MACHINE_FUSED) != 0;
-    const bool room = node_machine_setup(machine, (TypeTable*)program->types, &program->input->graph, program->types->types.count, scalar, verify, arena);
+    const bool room = node_machine_setup(machine, (TypeTable*)program->types, &program->input->graph, program->types->types.count, verify, arena);
     machine->overloads = node_machine_overloads(program->input, &program->input->graph);
     machine->renames = node_machine_renames(program->input);
     if (room)

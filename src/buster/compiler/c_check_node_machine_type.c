@@ -2370,7 +2370,7 @@ static NodeMachineRefusal node_machine_type_in_context(NodeMachine* machine, uin
             {
                 refusal = NODE_MACHINE_REFUSED_CALLEE;
             }
-            else if (__builtin_expect(!machine->scalar && (a != UINT32_MAX || op == CHECK_OP_SIZEOF || op == CHECK_OP_ALIGNOF) && (c == UINT32_MAX || op == CHECK_OP_CONDITIONAL) &&
+            else if (__builtin_expect((a != UINT32_MAX || op == CHECK_OP_SIZEOF || op == CHECK_OP_ALIGNOF) && (c == UINT32_MAX || op == CHECK_OP_CONDITIONAL) &&
                                           ((node_machine_row_operators[op] != NODE_MACHINE_ROW_NONE && node_machine_row(machine, r, op, a, b)) || node_machine_rule(machine, r, node, op, a, b)),
                                       1))
             {

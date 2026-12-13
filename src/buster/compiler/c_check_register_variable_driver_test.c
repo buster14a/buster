@@ -55,7 +55,7 @@ static void check_test_driver_register_variables(CheckTest* test, const char* cl
         for (uint32_t mode = 0; lines && mode < 3; mode += 1)
         {
             arguments[0] = (char*)executable;
-            arguments[5] = mode == 1 ? "--scalar" : mode == 2 ? "--deferred-bodies" : NULL;
+            arguments[5] = mode == 2 ? "--deferred-bodies" : NULL;
             arguments[6] = mode == 2 ? "--lanes" : NULL;
             arguments[7] = mode == 2 ? "2" : NULL;
             char* actual = NULL;
@@ -108,13 +108,13 @@ static void check_test_driver_register_variables(CheckTest* test, const char* cl
     char expected[256] = { 0 };
     const bool ran = referenced && check_test_driver_capture(reference, expected, sizeof(expected)) && expected[0] != 0;
     check_test_expect(test, ran, "clang's build of the global register variables' program runs");
-    static const char* const option_names[] = { "the direct path", "--scalar", "--tier1", "--tier1 --scalar" };
+    static const char* const option_names[] = { "the direct path", "--tier1", "--tier1 --scalar" };
     for (uint32_t path = 0; ran && path < 4; path += 1)
     {
         char* plain[] = { (char*)executable, "--verify", "-w", "-o", built, unit, NULL };
-        char* scalar[] = { (char*)executable, "--verify", "--scalar", "-w", "-o", built, unit, NULL };
+        char* scalar[] = { (char*)executable, "--verify", "-w", "-o", built, unit, NULL };
         char* tier1[] = { (char*)executable, "--verify", "--tier1", "-w", "-o", built, unit, NULL };
-        char* tier1_scalar[] = { (char*)executable, "--verify", "--tier1", "--scalar", "-w", "-o", built, unit, NULL };
+        char* tier1_scalar[] = { (char*)executable, "--verify", "--tier1", "-w", "-o", built, unit, NULL };
         char* const* arguments = path == 0 ? plain : path == 1 ? scalar : path == 2 ? tier1 : tier1_scalar;
         char* output = NULL;
         const bool compiled = check_test_driver_spawn((char**)arguments, &output) == 0;

@@ -34,7 +34,7 @@ static void check_test_driver_asm_units(CheckTest* test, const char* clang, cons
         for (uint32_t mode = 0; lines && mode < 3; mode += 1)
         {
             arguments[0] = (char*)executable;
-            arguments[5] = mode == 1 ? "--scalar" : mode == 2 ? "--deferred-bodies" : NULL;
+            arguments[5] = mode == 2 ? "--deferred-bodies" : NULL;
             arguments[6] = mode == 2 ? "--lanes" : NULL;
             arguments[7] = mode == 2 ? "2" : NULL;
             char* actual = NULL;

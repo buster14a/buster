@@ -114,7 +114,7 @@ static void check_test_program_selection_run(CheckTest* test, const char* source
             CheckProgramSelection selection = { 0 };
             const CheckOptions checking = { 0 };
             bool ready = retained.base != 0 && output.base != 0 && bytes.base != 0 && scratch.base != 0 && check_test_types_open(&types) &&
-                         check_lazy_plan(&lazy, &parser, &pp, &retained, &scratch, path == 0);
+                         check_lazy_plan(&lazy, &parser, &pp, &retained, &scratch);
             ready = ready && (mode == 0 ? check_input(&input, &parser, &pp, &types.table, &retained, &scratch) :
                                         check_input_selected(&input, &parser, &pp, &types.table, &retained, &scratch, lazy.deferred_tokens));
             ready = ready && check_graph_run(&types.table, &input.graph, &retained, &scratch, &checking, &stream) && stream.report_count == 0 &&
@@ -160,7 +160,7 @@ static void check_test_program_selection_run(CheckTest* test, const char* source
             CheckProgramCode code = { 0 };
             CheckDataResult emitted_data = { 0 };
             const CheckProgram* program = &selection.program;
-            bool emitted = ready && check_program_emit(&code, program, &parser, &identifiers, selection.data.capacity, path == 0, &output, &bytes, &scratch, NULL, NULL, false, true) &&
+            bool emitted = ready && check_program_emit(&code, program, &parser, &identifiers, selection.data.capacity, &output, &bytes, &scratch, NULL, NULL, false, true) &&
                            check_data_publish(&selection.data, &types.table, &stream, program->object_symbols, program->object_count, &code.link, 0,
                                               &bytes, &scratch, &emitted_data) && check_program_define_aliases(&code, program) &&
                            link_check(&code.link) == LINK_ERROR_NONE;

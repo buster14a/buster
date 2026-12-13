@@ -185,7 +185,6 @@ static void check_test_driver_attribute_declarations(CheckTest* test, const char
                     uint32_t at = count;
                     if (mode == 1 || mode == 3)
                     {
-                        arguments[at++] = "--scalar";
                     }
                     if (lanes[mode] != NULL)
                     {
@@ -240,7 +239,6 @@ static void check_test_driver_attribute_declarations(CheckTest* test, const char
         uint32_t at = 7;
         if (mode == 3)
         {
-            arguments[at++] = "--scalar";
         }
         if (lanes[mode] != NULL)
         {

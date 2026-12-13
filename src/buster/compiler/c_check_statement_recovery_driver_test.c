@@ -79,7 +79,6 @@ static void check_test_driver_parse_statement_recovery(CheckTest* test, const ch
                     uint32_t count = 6;
                     if (mode == 1)
                     {
-                        arguments[count++] = "--scalar";
                     }
                     if (compile)
                     {
@@ -519,7 +518,6 @@ static void check_test_driver_statement_recovery(CheckTest* test, const char* cl
                     uint32_t at = count;
                     if (mode == 1)
                     {
-                        arguments[at++] = "--scalar";
                     }
                     else if (mode == 2)
                     {
@@ -557,7 +555,6 @@ static void check_test_driver_statement_recovery(CheckTest* test, const char* cl
             uint32_t at = 7;
             if (scalar != 0)
             {
-                arguments[at++] = "--scalar";
             }
             if (lane_count != NULL)
             {
@@ -616,7 +613,6 @@ static void check_test_driver_statement_recovery(CheckTest* test, const char* cl
                 arguments[0] = side == 0 ? (char*)clang : (char*)executable;
                 if (side == 1 && mode == 1)
                 {
-                    arguments[at++] = "--scalar";
                 }
                 else if (side == 1 && mode == 2)
                 {
@@ -692,7 +688,6 @@ static void check_test_driver_statement_recovery(CheckTest* test, const char* cl
                 }
                 if (side == 1 && mode == 1)
                 {
-                    arguments[at++] = "--scalar";
                 }
                 else if (side == 1 && mode == 2)
                 {
