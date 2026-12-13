@@ -626,14 +626,11 @@ static __attribute__((noinline)) void check_test_action_constraints(CheckTest* t
     const uint64_t member_capacity = member_scratch.arena->capacity;
     member_scratch.arena->capacity = member_scratch.arena->length;
     bool allocation_free = pointer_chain != 0;
-    for (uint32_t scalar = 0; scalar < 2; scalar += 1)
-    {
-        CheckActionResult lookup_result = { 0 };
-        uint64_t offset = UINT64_MAX;
-        uint32_t qualifiers = UINT32_MAX;
-        const uint32_t member = check_action_find_member(table, record, 82, &offset, &qualifiers, scalar != 0, &lookup_result);
-        allocation_free &= member != 0 && lookup_result.diagnostic == CHECK_DIAG_NONE && offset == 0 && qualifiers == 0;
-    }
+    CheckActionResult lookup_result = { 0 };
+    uint64_t offset = UINT64_MAX;
+    uint32_t qualifiers = UINT32_MAX;
+    const uint32_t member = check_action_find_member(table, record, 82, &offset, &qualifiers, &lookup_result);
+    allocation_free &= member != 0 && lookup_result.diagnostic == CHECK_DIAG_NONE && offset == 0 && qualifiers == 0;
     member_scratch.arena->capacity = member_capacity;
     scratch_end(member_scratch);
     check_test_expect(test, allocation_free, "small-record action lookup needs no scratch after 512 unrelated pointer types on either path");
@@ -2364,46 +2361,45 @@ static void check_test_graph_recorded(CheckTest* test, TypeTable* table, Arena* 
                        check_graph_add(&graph, CHECK_OP_POSITIVE, node, previous, BUSTER_CHECK_NONE, BUSTER_CHECK_NONE);
         }
         check_graph_record_finish(&graph);
-        for (uint32_t scalar = 0; scalar < 2; scalar += 1)
+        const CheckOptions options = { .verify = true };
+        CheckStream stream;
+        bool checked = check_graph_run(table, &graph, output, scratch, &options, &stream);
+        check_test_expect(test, checked, "incremental recorded graph facts verify across a vector block boundary");
+        arena_pop_to(output, output_mark);
+        const CheckGraphValidation original = graph.recorded;
+        for (uint32_t byte = 0; byte < offsetof(CheckGraphValidation, vector_blocks); byte += sizeof(uint32_t))
         {
-            const CheckOptions options = { .verify = true };
-            CheckStream stream;
-            bool checked = check_graph_run(table, &graph, output, scratch, &options, &stream);
-            check_test_expect(test, checked, "incremental recorded graph facts verify across a vector block boundary");
-            arena_pop_to(output, output_mark);
-            const CheckGraphValidation original = graph.recorded;
-            for (uint32_t byte = 0; byte < offsetof(CheckGraphValidation, vector_blocks); byte += sizeof(uint32_t))
-            {
-                ((uint8_t*)&graph.recorded)[byte] ^= 1;
-                checked = check_graph_run(table, &graph, output, scratch, &options, &stream);
-                check_test_expect(test, !checked && stream.status == CHECK_STATUS_INVALID_GRAPH &&
-                                  output->length == output_mark && scratch->length == scratch_mark,
-                                  "verification rejects every stale allocation counter without publishing output");
-                graph.recorded = original;
-            }
-            for (uint32_t node = 0; node < graph.count; node += 1)
-            {
-                graph.recorded_pure[node] ^= 1;
-                checked = check_graph_run(table, &graph, output, scratch, &options, &stream);
-                check_test_expect(test, !checked && stream.status == CHECK_STATUS_INVALID_GRAPH && stream.failed_node == node &&
-                                  output->length == output_mark && scratch->length == scratch_mark,
-                                  "verification identifies each stale purity byte and rolls back");
-                graph.recorded_pure[node] ^= 1;
-            }
-            graph.operand0[31] = graph.count;
+            ((uint8_t*)&graph.recorded)[byte] ^= 1;
             checked = check_graph_run(table, &graph, output, scratch, &options, &stream);
-            check_test_expect(test, !checked && stream.status == CHECK_STATUS_INVALID_GRAPH && stream.failed_node == 31,
-                              "verification still checks the reader graph's operand topology");
-            graph.operand0[31] = 30;
+            check_test_expect(test, !checked && stream.status == CHECK_STATUS_INVALID_GRAPH &&
+                              output->length == output_mark && scratch->length == scratch_mark,
+                              "verification rejects every stale allocation counter without publishing output");
+            graph.recorded = original;
         }
+        for (uint32_t node = 0; node < graph.count; node += 1)
+        {
+            graph.recorded_pure[node] ^= 1;
+            checked = check_graph_run(table, &graph, output, scratch, &options, &stream);
+            check_test_expect(test, !checked && stream.status == CHECK_STATUS_INVALID_GRAPH && stream.failed_node == node &&
+                              output->length == output_mark && scratch->length == scratch_mark,
+                              "verification identifies each stale purity byte and rolls back");
+            graph.recorded_pure[node] ^= 1;
+        }
+        graph.operand0[31] = graph.count;
+        checked = check_graph_run(table, &graph, output, scratch, &options, &stream);
+        check_test_expect(test, !checked && stream.status == CHECK_STATUS_INVALID_GRAPH && stream.failed_node == 31,
+                          "verification still checks the reader graph's operand topology");
+        graph.operand0[31] = 30;
         check_test_leaf(&graph, graph.count, check_test_integer(BUSTER_TYPE_INT, 8));
         check_test_expect(test, !graph.recorded_ready, "appending a node invalidates a previously published summary");
         graph.operand0[31] = graph.count;
+        {
         const CheckOptions options = { 0 };
         CheckStream stream;
         const bool checked = check_graph_run(table, &graph, output, scratch, &options, &stream);
         check_test_expect(test, !checked && stream.status == CHECK_STATUS_INVALID_GRAPH && stream.failed_node == 31,
                           "an invalidated summary uses the ordinary validator without the verify option");
+        }
     }
     arena_pop_to(output, output_mark);
     arena_pop_to(scratch, scratch_mark);

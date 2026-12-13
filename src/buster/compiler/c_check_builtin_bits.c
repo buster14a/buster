@@ -246,17 +246,7 @@ static bool check_builtin_bits_fold(CBuiltinId id, unsigned __int128 bits, uint3
 
 // --- Operands past 128 bits (#1447): their constants' limbs (c_check_wide.c). ---
 
-// The set bits of `count` limbs: 8 a zmm (vpopcntq), with its scalar twin.
-static __attribute__((unused)) uint32_t check_builtin_bits_popcount_scalar(const uint64_t* limbs, uint32_t count)
-{
-    uint32_t total = 0;
-    for (uint32_t i = 0; i < count; i += 1)
-    {
-        total += (uint32_t)__builtin_popcountll(limbs[i]);
-    }
-    return total;
-}
-
+// The set bits of `count` limbs: 8 a zmm (vpopcntq).
 static uint32_t check_builtin_bits_popcount_vector(const uint64_t* limbs, uint32_t count)
 {
     __m512i sums = _mm512_setzero_si512();

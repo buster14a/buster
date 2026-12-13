@@ -960,10 +960,9 @@ static __attribute__((unused)) uint32_t type_find_member(const TypeTable* table,
 // the way. The member is the first with the name in declaration order, depth first through anonymous members, as clang's
 // lookup finds it; BUSTER_TYPE_MEMBER_UNKNOWN if the scratch memory couldn't hold a walk. type_lookup_member takes each
 // record's lookup (TypeLookup: its index or its scan, compared in vectors, and the walk only where its index didn't
-// fit); type_lookup_member_scalar is its exact twin, which compares one name at a time; type_lookup_walk walks the
+// fit); type_lookup_walk walks the
 // members, without the index, depth first.
 static __attribute__((unused)) uint32_t type_lookup_member(const TypeTable* table, TypeId record, uint32_t name, uint64_t* offset, uint32_t* qualifiers);
-static __attribute__((unused)) uint32_t type_lookup_member_scalar(const TypeTable* table, TypeId record, uint32_t name, uint64_t* offset, uint32_t* qualifiers);
 static __attribute__((unused)) uint32_t type_lookup_walk(const TypeTable* table, TypeId record, uint32_t name, uint64_t* offset, uint32_t* qualifiers);
 // x86-64's __builtin_va_list: struct __va_list_tag { unsigned gp_offset, fp_offset; void* overflow_arg_area,
 // *reg_save_area; }[1], with the names' ids given in that order (the tag's first).
@@ -4109,11 +4108,6 @@ static inline __attribute__((always_inline)) uint32_t type_lookup_member_with(co
 static inline __attribute__((always_inline)) uint32_t type_lookup_member(const TypeTable* table, TypeId record, uint32_t name, uint64_t* offset, uint32_t* qualifiers)
 {
     return type_lookup_member_with(table, record, name, offset, qualifiers, false);
-}
-
-static uint32_t type_lookup_member_scalar(const TypeTable* table, TypeId record, uint32_t name, uint64_t* offset, uint32_t* qualifiers)
-{
-    return type_lookup_member_with(table, record, name, offset, qualifiers, true);
 }
 
 // Skip ordinary members that cannot match. Anonymous fields remain in declaration order with direct hits.

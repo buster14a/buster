@@ -1892,8 +1892,7 @@ static uint32_t check_init_member(const TypeTable* types, uint32_t tag, uint32_t
             {
                 uint64_t offset = 0;
                 uint32_t qualifiers = 0;
-                const uint32_t inner = scalar ? type_lookup_member_scalar(types, member_types[begin + i], name, &offset, &qualifiers) :
-                                               type_lookup_member(types, member_types[begin + i], name, &offset, &qualifiers);
+                const uint32_t inner = type_lookup_member(types, member_types[begin + i], name, &offset, &qualifiers);
                 if (inner != 0 && inner != BUSTER_TYPE_MEMBER_UNKNOWN)
                 {
                     member = begin + i;

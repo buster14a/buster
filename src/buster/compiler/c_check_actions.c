@@ -403,7 +403,7 @@ struct CheckAction
 {
     CheckOp op;
     // The checker's scalar path (CheckOptions.scalar), whose actions take the exact twins of what has one: a member
-    // access's lookup compares one name at a time (type_lookup_member_scalar).
+    // access's lookup compares one name at a time.
     bool scalar;
     CheckValue operands[3];
     // Cast destination; sizeof/alignof type when nonzero. Otherwise these query operand 0's type.
@@ -2612,15 +2612,15 @@ static void check_action_pointer_compare(TypeTable* table, const CheckAction* ac
 }
 
 // The member of a record that a name finds, through its anonymous members, with its bit offset and the qualifiers it
-// inherits: by the records' lookups (type_lookup_member), or on the scalar path by its exact twin. The usual scan/index
+// inherits: by the records' lookups (type_lookup_member). The usual scan/index
 // paths avoid a whole-table clear and a linear member scan; collision chains, anonymous depth and the capacity fallback
 // still determine their worst-case work (#591). Every member access runs it, inlined into check_action_member;
 // the atomic alignment walk calls its copy (check_action_member_lookup), so that a second caller doesn't take it out of
 // check_action_member's code.
 static inline __attribute__((always_inline)) uint32_t check_action_find_member(const TypeTable* table, TypeId record, uint32_t name, uint64_t* offset,
-                                                                                uint32_t* qualifiers, bool scalar, CheckActionResult* result)
+                                                                                uint32_t* qualifiers, CheckActionResult* result)
 {
-    uint32_t member = scalar ? type_lookup_member_scalar(table, record, name, offset, qualifiers) : type_lookup_member(table, record, name, offset, qualifiers);
+    uint32_t member = type_lookup_member(table, record, name, offset, qualifiers);
     if (member == BUSTER_TYPE_MEMBER_UNKNOWN)
     {
         check_action_diagnose(result, CHECK_DIAG_RESOURCE, 0);
@@ -2632,7 +2632,7 @@ static inline __attribute__((always_inline)) uint32_t check_action_find_member(c
 static __attribute__((noinline)) uint32_t check_action_member_lookup(const TypeTable* table, TypeId record, uint32_t name, uint64_t* offset, uint32_t* qualifiers,
                                                                       CheckActionResult* result)
 {
-    return check_action_find_member(table, record, name, offset, qualifiers, false, result);
+    return check_action_find_member(table, record, name, offset, qualifiers, result);
 }
 
 // Check every union along an anonymous-member path. Equal byte offsets and equal scalar types cannot distinguish
@@ -2660,8 +2660,7 @@ static bool check_action_const_member(const TypeTable* table, const CheckAction*
             {
                 uint64_t ignored_offset = 0;
                 uint32_t ignored_qualifiers = 0;
-                const uint32_t found = action->scalar ? type_lookup_member_scalar(table, child, action->member, &ignored_offset, &ignored_qualifiers) :
-                                                       type_lookup_member(table, child, action->member, &ignored_offset, &ignored_qualifiers);
+                const uint32_t found = type_lookup_member(table, child, action->member, &ignored_offset, &ignored_qualifiers);
                 selected = found == member ? candidate : 0;
             }
         }
@@ -2728,7 +2727,7 @@ static inline __attribute__((always_inline)) void check_action_member(TypeTable*
     {
         uint64_t offset = 0;
         uint32_t qualifiers = 0;
-        const uint32_t member = check_action_find_member(table, record, action->member, &offset, &qualifiers, action->scalar, result);
+        const uint32_t member = check_action_find_member(table, record, action->member, &offset, &qualifiers, result);
         if (member == 0)
         {
             check_action_diagnose(result, CHECK_DIAG_MEMBER, 0);

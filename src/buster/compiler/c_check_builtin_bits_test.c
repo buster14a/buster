@@ -884,9 +884,14 @@ static void check_builtin_bits_test_constraints(CheckBuiltinBitsTest* test, Type
         {
             limbs[i] = check_builtin_bits_test_random(test);
         }
-        same &= check_builtin_bits_popcount_vector(limbs, count) == check_builtin_bits_popcount_scalar(limbs, count);
+        uint32_t expected = 0;
+        for (uint32_t i = 0; i < count; i += 1)
+        {
+            expected += (uint32_t)__builtin_popcountll(limbs[i]);
+        }
+        same &= check_builtin_bits_popcount_vector(limbs, count) == expected;
     }
-    check_builtin_bits_test_expect(test, same, "the set bits of limbs match their scalar twin");
+    check_builtin_bits_test_expect(test, same, "the set bits of limbs match a per-limb count");
     const CheckValue fixed_refused = { .type = type_pointer(table, BUSTER_TYPE_UINT), .category = CHECK_RVALUE };
     const CBuiltinId fixed[] = { CBUILTIN_BITREVERSE32, CBUILTIN_CLRSBL, CBUILTIN_CTZS };
     for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(fixed); i += 1)
