@@ -4299,6 +4299,25 @@ static uint32_t check_program_emit_asm_name(const CheckProgramAsms* asms, String
     return result;
 }
 
+// A local alias of `symbol` at its atom and value, for an FDE's initial-location fixup: naming the (possibly
+// preemptible) global there makes a shared or PIE link refuse the PC32 as needing a dynamic relocation, where
+// the -c object's section-symbol spelling (object_unwind_section_symbol) resolves it locally. The alias is one
+// of the unit's temporaries, which -c's object leaves out (its fixup names the section symbol instead). A
+// symbol with no atom (undefined or absolute) aliases to itself. 0 only when the link has no room.
+static SymbolId check_program_emit_local_alias(CheckProgramCode* result, SymbolId symbol)
+{
+    Link* link = &result->link;
+    const AtomId atom = symbol < link->symbols.count ? link->symbols.atom[symbol] : 0;
+    SymbolId alias = atom != 0 ? link_add_symbol(link, 0, atom, link->symbols.value[symbol], link->symbols.size[symbol],
+                                                 BUSTER_LINK_SYMBOL_LOCAL | BUSTER_LINK_SYMBOL_NOTYPE, BUSTER_LINK_SOURCE_PROGRAM)
+                               : symbol;
+    if (alias != 0 && atom != 0 && result->unit_temporary != NULL)
+    {
+        result->unit_temporary[result->unit_temporary_count++] = alias;
+    }
+    return alias;
+}
+
 // Publishes a template's assembled unit (check_program_asm_unit): copies its atoms' bytes into `bytes`, adds its atoms,
 // symbols and fixups to the emission's link, and maps its symbols to the names' symbols (`asm_symbols`), defining its
 // labels and the function's or helper's `symbol` at the unit's entry atom. Its entry atom, bytes and length are
@@ -4464,8 +4483,12 @@ static bool check_program_emit_asm_unit(CheckProgramCode* result, const CheckPro
             }
             else
             {
-                valid = target != 0 && link_add_fixup(&result->link, mapped[a], source->fixups.offset[fixup], source->fixups.kind[fixup] & BUSTER_LINK_FIXUP_KIND,
-                                                       target, link_fixup_addend(source, fixup)) != 0;
+                const uint8_t kind = source->fixups.kind[fixup] & BUSTER_LINK_FIXUP_KIND;
+                const SymbolId fixup_target = valid && target != 0 && source->atoms.class[a] == BUSTER_LINK_CLASS_EH_FRAME && kind == BUSTER_LINK_FIXUP_PC32 ?
+                                              check_program_emit_local_alias(result, target) :
+                                              target;
+                valid = valid && fixup_target != 0 && link_add_fixup(&result->link, mapped[a], source->fixups.offset[fixup], kind,
+                                                                      fixup_target, link_fixup_addend(source, fixup)) != 0;
             }
         }
     }
@@ -5519,6 +5542,24 @@ static bool check_program_emit_frame_code(CheckProgramCode* result, Arena* outpu
         code->personality = personality;
     }
     return valid;
+}
+
+// How many PC32 fixups in an EH_FRAME atom `unit` publishes: each takes a local alias symbol at publication
+// (check_program_emit_local_alias), reserved in check_program_emit's symbol count.
+static uint64_t check_program_emit_unit_frame_fixups(const Link* unit)
+{
+    uint64_t count = 0;
+    for (uint32_t a = 1; a < unit->atoms.count; a += 1)
+    {
+        if (unit->atoms.class[a] == BUSTER_LINK_CLASS_EH_FRAME)
+        {
+            for (uint32_t f = 0; f < unit->atoms.fixup_count[a]; f += 1)
+            {
+                count += (unit->fixups.kind[unit->atoms.fixup_begin[a] + f] & BUSTER_LINK_FIXUP_KIND) == BUSTER_LINK_FIXUP_PC32 ? 1 : 0;
+            }
+        }
+    }
+    return count;
 }
 
 // The emission (check_program_emit_lanes'), each step's time charged to `stage_clock`. With `binding`, an executable's
@@ -6588,6 +6629,7 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
     uint64_t unit_names = 0;
     uint64_t unit_fixups = 0;
     uint64_t unit_wide = 0;
+    uint64_t unit_frame_fixups = 0;
     for (uint32_t s = 0; valid && asms->plans != 0 && s < asms->plan_count; s += 1)
     {
         const CheckProgramAsm* plan = asms->plans + s;
@@ -6598,6 +6640,7 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
             unit_names += plan->unit.link.names.count != 0 ? plan->unit.link.names.count - 1 : 0;
             unit_fixups += plan->unit.link.fixups.count;
             unit_wide += plan->unit.link.fixups.wide_count;
+            unit_frame_fixups += check_program_emit_unit_frame_fixups(&plan->unit.link);
         }
     }
     for (uint32_t b = 0; valid && asms->naked != 0 && b < program->body_count; b += 1)
@@ -6610,6 +6653,7 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
             unit_names += naked->unit.link.names.count != 0 ? naked->unit.link.names.count - 1 : 0;
             unit_fixups += naked->unit.link.fixups.count;
             unit_wide += naked->unit.link.fixups.wide_count;
+            unit_frame_fixups += check_program_emit_unit_frame_fixups(&naked->unit.link);
         }
     }
     // The file-scope assembly's (check_program_asm_plan_file), whose atoms are counted apart: they come first.
@@ -6620,6 +6664,7 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
         unit_names += file_unit->link.names.count != 0 ? file_unit->link.names.count - 1 : 0;
         unit_fixups += file_unit->link.fixups.count;
         unit_wide += file_unit->link.fixups.wide_count;
+        unit_frame_fixups += check_program_emit_unit_frame_fixups(&file_unit->link);
     }
     // patchable_function_entry's entries (#1447, CheckProgramCode.patchable_atoms): an atom, a fixup, a label and its name
     // each.
@@ -6664,8 +6709,10 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
     const uint64_t fixup_count = (uint64_t)data_capacity.fixups + references + runtime.fixups + frames + table_entries + structor_count + unit_fixups + patched +
                                  cpu_fixups + 3 * tls_room + 2 * eh_room + eh_bodies;
     const uint64_t wide_count = (uint64_t)data_capacity.wide_addends + references + runtime.wide_addends + unit_wide;
+    // The FDE initial locations' local aliases (check_program_emit_local_alias): one per frame, and one per
+    // EH_FRAME PC32 fixup a published asm unit carries.
     const uint64_t symbol_count = (uint64_t)program->symbol_count + helpers->count + pools->count + result->lowered.runtime_symbol_count + switch_symbols + asm_own + runtime.symbols +
-                                  unit_symbols + patched + cpu_symbols + literal_room + tls_room + eh_bodies + 2 * eh_room;
+                                  unit_symbols + patched + cpu_symbols + literal_room + tls_room + eh_bodies + 2 * eh_room + frames + unit_frame_fixups;
     const uint64_t name_count = (uint64_t)program->symbol_count + helpers->count + pools->count + result->lowered.runtime_symbol_count + switch_symbols + asm_own + runtime.names +
                                 unit_names + patched + cpu_symbols + literal_room + tls_room + eh_bodies + 2 * eh_room;
     // A unit with literals keeps every symbol below their provisional targets (BUSTER_EMITTED_LITERAL), so that a target
@@ -7212,10 +7259,12 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
     result->unit_atoms = valid && sectioned_atoms != 0 ? BUSTER_ARENA_PUSH_ARRAY(output, AtomId, sectioned_atoms) : 0;
     result->unit_sections = valid && sectioned_atoms != 0 ? BUSTER_ARENA_PUSH_ARRAY(output, ObjectAtomSection, sectioned_atoms) : 0;
     result->unit_atom_count = 0;
-    result->unit_temporary = valid && unit_symbols != 0 ? BUSTER_ARENA_PUSH_ARRAY(output, SymbolId, unit_symbols) : 0;
+    // The asm units' temporaries, and the FDE aliases' (check_program_emit_local_alias).
+    const uint64_t temporary_count = unit_symbols + frames + unit_frame_fixups;
+    result->unit_temporary = valid && temporary_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(output, SymbolId, temporary_count) : 0;
     result->unit_temporary_count = 0;
     valid = valid && (sectioned_atoms == 0 || (result->unit_atoms != 0 && result->unit_sections != 0)) &&
-            (unit_symbols == 0 || result->unit_temporary != 0);
+            (temporary_count == 0 || result->unit_temporary != 0);
     // -S's records, by atom, including the full assembler's code/data fragments published before ordinary bodies.
     const bool keep_records = valid && lanes != NULL && lanes->assembly;
     result->assembly_code_count = keep_records ? result->link.atoms.capacity : 0;
@@ -7706,7 +7755,8 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
         }
         for (uint32_t f = 0; valid && f < plain; f += 1)
         {
-            valid = link_add_fixup(&result->link, atom, locations[f], BUSTER_LINK_FIXUP_PC32, plain_symbols[f], 0) != 0 &&
+            const SymbolId location_symbol = check_program_emit_local_alias(result, plain_symbols[f]);
+            valid = location_symbol != 0 && link_add_fixup(&result->link, atom, locations[f], BUSTER_LINK_FIXUP_PC32, location_symbol, 0) != 0 &&
                     (!keep_records || padded != 0 || check_program_emit_frame_code(result, output, plain_symbols[f], &plain_frames[f], 0, 0));
         }
         if (valid && padded != 0)
@@ -7737,8 +7787,9 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
             const SymbolId lsda_symbol = lsda_name != 0 ? link_add_symbol(&result->link, lsda_name, lsda_atom, 0, length,
                                                                           BUSTER_LINK_SYMBOL_LOCAL | BUSTER_LINK_SYMBOL_NOTYPE, BUSTER_LINK_SOURCE_PROGRAM) :
                                                         0;
-            valid = valid && lsda_atom != 0 && lsda_symbol != 0 &&
-                    link_add_fixup(&result->link, atom, (uint32_t)tables.size + aug_locations[f], BUSTER_LINK_FIXUP_PC32, pad_symbols[f], 0) != 0 &&
+            const SymbolId location_symbol = valid ? check_program_emit_local_alias(result, pad_symbols[f]) : 0;
+            valid = valid && lsda_atom != 0 && lsda_symbol != 0 && location_symbol != 0 &&
+                    link_add_fixup(&result->link, atom, (uint32_t)tables.size + aug_locations[f], BUSTER_LINK_FIXUP_PC32, location_symbol, 0) != 0 &&
                     link_add_fixup(&result->link, atom, (uint32_t)tables.size + lsda_locations[f], BUSTER_LINK_FIXUP_PC32, lsda_symbol, 0) != 0;
         }
         // With pads (#4701) the table stays data: the assembler takes no .cfi_personality/.cfi_lsda yet, so
