@@ -134,6 +134,7 @@ static bool wfg_rebuild(WfgCache* c, WfgPlan* plan, const char* obj_path)
     }
     const int ex = wfg_extract(&eng, c, plan);
     wfg_times.mini = wfg_now() - t0;
+    plan->retry = ex == WFG_EXTRACT_RETRY;
     if (ex != WFG_EXTRACT_OK) return false;
 
     t0 = wfg_now();
@@ -207,6 +208,12 @@ static int wfg_full_compile(const char* idx_path, const char* obj_path, WfgHash 
         return 1;
     }
     wfg_apply_args(&eng, &wfg_args);
+    // A check, not a feature: what the engine emits must not depend on the numbers it gives structs, array types and
+    // identifiers, since a reduced unit numbers them differently. WFG_STRUCT_BASE=N, WFG_ARRAY_BASE=N and
+    // WFG_IDENT_BASE=N start a numbering N higher; the object must not change.
+    if (getenv("WFG_STRUCT_BASE") != NULL) eng.struct_count += (uint32_t)strtoul(getenv("WFG_STRUCT_BASE"), NULL, 10);
+    if (getenv("WFG_ARRAY_BASE") != NULL) eng.arr_count += (uint32_t)strtoul(getenv("WFG_ARRAY_BASE"), NULL, 10);
+    if (getenv("WFG_IDENT_BASE") != NULL) eng.ident_count += (uint32_t)strtoul(getenv("WFG_IDENT_BASE"), NULL, 10);
     if (record) (void)wfg_recorder_create(&eng);
     if (!wf_read_source_into_slab(&eng, wfg_cfg.in_path))
     {
@@ -252,6 +259,7 @@ int main(int argc, char** argv)
     bool graft_off = getenv("BUSTER_GRAFT_OFF") != NULL;
     bool force_full = getenv("WFG_FORCE_FULL") != NULL;
     bool graft_info = false;
+    bool graft_census = false;
     wfg_cfg.cache_dir = getenv("BUSTER_GRAFT_DIR");
     wfg_cfg.argc = argc;
     wfg_cfg.argv = argv;
@@ -269,6 +277,7 @@ int main(int argc, char** argv)
         else if (strcmp(arg, "--graft-no-splice") == 0) wfg_cfg.no_splice = true;
         else if (strcmp(arg, "--graft-off") == 0) graft_off = true;
         else if (strcmp(arg, "--graft-info") == 0) graft_info = true;
+        else if (strcmp(arg, "--graft-census") == 0) graft_census = true;
         else if (strcmp(arg, "-nostdinc") == 0) a->pp_nostdinc = true;
         else if (strcmp(arg, "-o") == 0 && i + 1 < argc) wfg_cfg.out_path = argv[++i];
         else if (strcmp(arg, "--tile-target") == 0 && i + 1 < argc) a->tile_target = (uint32_t)strtoul(argv[++i], NULL, 10);
@@ -388,6 +397,105 @@ int main(int argc, char** argv)
                nflag[1], nflag[2], nflag[4], nflag[5], nflag[6], nflag[7], nflag[8], nflag[10], nflag[11], nflag[12], nflag[13], nflag[14]);
         return 0;
     }
+    if (graft_census)
+    {
+        // For every function body: would an edit inside it be patched, and if not, why not? Nothing is compiled.
+        if (!wfg_cache_open(&cache, idx_path, key) || wfg_verify(&cache, &wfg_cfg, &plan) != WFG_VERIFY_SAME)
+        {
+            fprintf(stderr, "graft: the census needs an index that matches the sources (%s)\n", plan.why != NULL ? plan.why : "none");
+            return 1;
+        }
+        enum { WFG_CENSUS_REASONS = 24 };
+        const char* reasons[WFG_CENSUS_REASONS] = { NULL };
+        uint32_t counts[WFG_CENSUS_REASONS] = { 0 };
+        uint64_t bytes[WFG_CENSUS_REASONS] = { 0 };
+        uint32_t nbody = 0u;
+        uint64_t body_bytes = 0u;
+        uint64_t env_items = 0u;
+        uint32_t nok = 0u;
+        uint32_t with_support = 0u;
+        uint64_t support_total = 0u;
+        uint64_t support_bytes_total = 0u;
+        uint32_t support_max = 0u;
+        uint64_t support_bytes_max = 0u;
+        for (uint32_t i = 0u; i < cache.nitems; i += 1u)
+        {
+            const WfgItem* const it = &cache.items[i];
+            if ((it->kind != WFG_ITEM_FUNC && it->kind != WFG_ITEM_INLINE) || it->seg == WFG_NO_ITEM) continue;
+            const WfgSeg* const seg = &cache.segs[it->seg];
+            nbody += 1u;
+            body_bytes += seg->len;
+            const char* r = NULL;
+            plan.why_name = 0u;
+            if ((it->flags & WFG_F_BLOCKS_TARGET) != 0u || (cache.files[it->file].flags & WFG_FILE_MULTI) != 0u)
+            {
+                r = "the function cannot be compiled alone";
+            }
+            else
+            {
+                plan.ntargets = 0u;
+                plan.why = NULL;
+                plan.why_name = 0u;
+                plan.env_items = 0u;
+                if (plan.item_in_env != NULL) memset(plan.item_in_env, 0, cache.nitems);
+                WfgTarget* const t = wfg_plan_add_target(&plan);
+                t->item = i;
+                t->file = it->file;
+                t->seg = it->seg;
+                t->body = plan.files[it->file].data + plan.seg_pos[it->seg];
+                t->body_len = seg->len;
+                t->edited = true;
+                t->is_inline = it->kind == WFG_ITEM_INLINE;
+                t->emits = it->order != UINT32_MAX;
+                t->has_define = (it->flags & WFG_F_DIR_DEFINE) != 0u;
+                if (!wfg_plan_environment(&cache, &plan)) r = plan.why != NULL ? plan.why : "refused";
+                else
+                {
+                    env_items += plan.env_items;
+                    nok += 1u;
+                    if (plan.nsupport != 0u)
+                    {
+                        with_support += 1u;
+                        support_total += plan.nsupport;
+                        support_bytes_total += plan.support_bytes;
+                        if (plan.nsupport > support_max) support_max = plan.nsupport;
+                        if (plan.support_bytes > support_bytes_max) support_bytes_max = plan.support_bytes;
+                        if (getenv("WFG_DEBUG") != NULL)
+                        {
+                            fprintf(stderr, "census: %.*s bytes=%u support=%u support_bytes=%llu\n", (int)cache.names[it->name].str_len,
+                                    (const char*)(cache.text + cache.names[it->name].str_off), seg->len, plan.nsupport,
+                                    (unsigned long long)plan.support_bytes);
+                        }
+                    }
+                }
+            }
+            if (r != NULL && getenv("WFG_DEBUG") != NULL)
+            {
+                fprintf(stderr, "census: %.*s flags=%x bytes=%u: %s%s%.*s\n", (int)cache.names[it->name].str_len,
+                        (const char*)(cache.text + cache.names[it->name].str_off), it->flags, seg->len, r, plan.why_name != 0u ? " " : "",
+                        plan.why_name != 0u ? (int)cache.names[plan.why_name].str_len : 0,
+                        plan.why_name != 0u ? (const char*)(cache.text + cache.names[plan.why_name].str_off) : "");
+            }
+            const char* const key_reason = r != NULL ? r : "patched";
+            uint32_t k = 0u;
+            while (k < WFG_CENSUS_REASONS - 1u && reasons[k] != NULL && strcmp(reasons[k], key_reason) != 0) k += 1u;
+            reasons[k] = key_reason;
+            counts[k] += 1u;
+            bytes[k] += seg->len;
+        }
+        printf("census: %u function bodies, %llu bytes; mean environment %.1f items\n", nbody, (unsigned long long)body_bytes,
+               nok != 0u ? (double)env_items / (double)nok : 0.0);
+        for (uint32_t k = 0u; k < WFG_CENSUS_REASONS && reasons[k] != NULL; k += 1u)
+        {
+            printf("  %6u bodies %10llu bytes %5.1f%%  %s\n", counts[k], (unsigned long long)bytes[k],
+                   body_bytes != 0u ? 100.0 * (double)bytes[k] / (double)body_bytes : 0.0, reasons[k]);
+        }
+        printf("  %u of the patched bodies need earlier bodies compiled with them: mean %.1f bodies and %.0f bytes, most %u bodies, %llu bytes\n",
+               with_support, with_support != 0u ? (double)support_total / (double)with_support : 0.0,
+               with_support != 0u ? (double)support_bytes_total / (double)with_support : 0.0, support_max,
+               (unsigned long long)support_bytes_max);
+        return 0;
+    }
     if (!force_full)
     {
         uint64_t t0 = wfg_now();
@@ -432,13 +540,50 @@ int main(int argc, char** argv)
             }
             else if (v == WFG_VERIFY_EDITS)
             {
+                // Names an earlier try of this compile found missing from its environment.
+                const char* const extra_names = getenv("WFG_EXTRA_NAMES");
+                if (extra_names != NULL && extra_names[0] != '\0')
+                {
+                    plan.extra = (uint32_t*)wfg_alloc(((uint64_t)cache.h->sec[WFG_S_NAMES].cap + 64u) * sizeof(uint32_t));
+                    const char* q = extra_names;
+                    while (plan.extra != NULL && *q != '\0')
+                    {
+                        const char* const comma = strchr(q, ',');
+                        const size_t n = comma != NULL ? (size_t)(comma - q) : strlen(q);
+                        const uint32_t name = n != 0u ? wfg_cache_find_name(&cache, (const uint8_t*)q, (uint32_t)n) : 0u;
+                        if (name != 0u) plan.extra[plan.extra_n++] = name;
+                        q += n + (comma != NULL ? 1u : 0u);
+                    }
+                }
                 if (wfg_rebuild(&cache, &plan, obj_path))
                 {
                     wfg_print_stats("splice", &plan, NULL);
                     _exit(0);
                 }
                 why = plan.why != NULL ? plan.why : "the patch was refused";
-                // The engine has been used: start over in a fresh process for the full compile.
+                // The engine has been used: start over in a fresh process, for another try with the names the
+                // environment lacked (twice at most), or else for the full compile.
+                const char* const tries = getenv("WFG_RETRY");
+                const int ntries = tries != NULL ? atoi(tries) : 0;
+                if (plan.retry && plan.extra_n != 0u && ntries < 2)
+                {
+                    static char names[1 << 16];
+                    size_t used = 0u;
+                    for (uint32_t x = 0u; x < plan.extra_n; x += 1u)
+                    {
+                        const WfgName* const nm = &cache.names[plan.extra[x]];
+                        if (used + nm->str_len + 2u >= sizeof(names)) break;
+                        memcpy(names + used, cache.text + nm->str_off, nm->str_len);
+                        used += nm->str_len;
+                        names[used++] = ',';
+                    }
+                    names[used] = '\0';
+                    wfg_print_stats("retry", &plan, why);
+                    (void)setenv("WFG_EXTRA_NAMES", names, 1);
+                    (void)setenv("WFG_RETRY", ntries == 0 ? "1" : "2", 1);
+                    (void)execv("/proc/self/exe", argv);
+                    return 1;
+                }
                 wfg_print_stats("refused", &plan, why);
                 (void)setenv("WFG_FORCE_FULL", "1", 1);
                 (void)execv("/proc/self/exe", argv);

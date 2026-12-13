@@ -1320,6 +1320,7 @@ static void wf_parse_struct_body_cold(
                 }
                 if (tag_tok != UINT32_MAX)
                 {
+                    WFG_STRUCT_NESTED(eng, tag_tok, after_kw);
                     nsid = eng->tag_struct_id[tag_tok];
                     if (nsid == 0u)
                     {
@@ -1592,9 +1593,11 @@ static uint32_t wf_parse_struct_spec_cold(WfEngine* eng, uint32_t* pos_io, uint3
         wf_skip_attr_cold(eng, &p, limit, &attr_align);
     }
     uint32_t sid = 0u;
+    WFG_STRUCT_TAG(eng, 0u);
     if (p < limit && kinds[p] == WF_TOK_IDENT)
     {
         const uint32_t tid = datas[p++];
+        WFG_STRUCT_TAG(eng, tid);
         sid = eng->tag_struct_id[tid];
         if (sid == 0u)
         {
@@ -1702,6 +1705,7 @@ static uint32_t wf_parse_struct_spec_cold(WfEngine* eng, uint32_t* pos_io, uint3
         }
     }
 
+    WFG_STRUCT_BODY(eng, p);
     p += 1u;
     wf_parse_struct_body_cold(eng, sid, &p, limit, top_is_union, top_packed, attr_align, 0u);
     *pos_io = p;
@@ -12115,7 +12119,7 @@ static uint32_t wf_try_begin_stream_init_cold(WfEngine* eng, uint32_t count)
     }
     if (p + 1u >= count || kinds[p] != WF_TOK_ASSIGN || kinds[p + 1u] != WF_TOK_LBRACE) return 0u;
     p += 2u; // consume `=` and `{`
-    WFG_OPAQUE_ITEM(eng, cur_name);
+    WFG_OPAQUE_ITEM(eng, cur_name, p);
 
     eng->last_ty_extra = pt_base_ex;
     eng->ident_ty_extra[cur_name] = pt_decl_ex;

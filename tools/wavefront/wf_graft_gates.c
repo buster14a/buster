@@ -4,6 +4,7 @@
 // driver on its cache and by a reference driver from scratch. Both must succeed or fail together, and when they
 // succeed their objects must be the same bytes.
 #define _GNU_SOURCE
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdbool.h>
@@ -95,6 +96,30 @@ static bool files_equal(const char* a, const char* b)
     static Buf x;
     static Buf y;
     return read_file(a, &x) && read_file(b, &y) && x.n == y.n && memcmp(x.p, y.p, x.n) == 0;
+}
+
+// Runs argv[0] found on PATH, quietly. Returns the exit status, or 255.
+static int run_path(char** argv)
+{
+    const pid_t pid = fork();
+    if (pid == 0)
+    {
+        const int nul = open("/dev/null", O_WRONLY);
+        if (nul >= 0)
+        {
+            (void)dup2(nul, 1);
+            (void)dup2(nul, 2);
+        }
+        execvp(argv[0], argv);
+        _exit(254);
+    }
+    int status = 255;
+    if (pid > 0)
+    {
+        int st = 0;
+        if (waitpid(pid, &st, 0) == pid && WIFEXITED(st)) status = WEXITSTATUS(st);
+    }
+    return status;
 }
 
 // Runs argv with stderr captured into `err` (when not NULL). Returns the exit status, or 255.
@@ -223,7 +248,7 @@ static int mutate(Buf* cur, uint32_t allowed)
             const size_t ins_n = strlen(ins);
             for (size_t i = at; i + 1u < cur->n && i < at + 4096u; i += 1u)
             {
-                if (cur->p[i] == ';' && cur->p[i + 1u] == '\n')
+                if (cur->p[i] == ';' && (cur->p[i + 1u] == '\n' || (cur->p[i + 1u] == '\r' && i + 2u < cur->n && cur->p[i + 2u] == '\n')))
                 {
                     if (cur->n + ins_n + 1u > cur->cap)
                     {
@@ -242,6 +267,102 @@ static int mutate(Buf* cur, uint32_t allowed)
     return kind;
 }
 
+// The engine numbers structs, array types and identifiers as it meets them, and a reduced unit meets fewer: what it
+// emits must not depend on the numbers. The unit is compiled from scratch with each numbering started higher, and
+// every object must equal the first.
+static int gate_renumber(const char* graft, const char* work, int nargs, char** args)
+{
+    static const char* const variants[] = {
+        "WFG_STRUCT_BASE=0", "WFG_STRUCT_BASE=511", "WFG_STRUCT_BASE=1024", "WFG_STRUCT_BASE=2100", "WFG_STRUCT_BASE=4100",
+        "WFG_ARRAY_BASE=300", "WFG_ARRAY_BASE=640", "WFG_IDENT_BASE=1000", "WFG_IDENT_BASE=4097",
+    };
+    char out0[4096];
+    char out1[4096];
+    snprintf(out0, sizeof(out0), "%s/renumber-0.o", work);
+    snprintf(out1, sizeof(out1), "%s/renumber-n.o", work);
+    (void)mkdir(work, 0755);
+    char** const v = (char**)calloc((size_t)nargs + 8u, sizeof(char*));
+    int n = 0;
+    v[n++] = (char*)graft;
+    v[n++] = "--graft-off";
+    for (int i = 0; i < nargs; i += 1) v[n++] = args[i];
+    v[n++] = "-o";
+    const int out_at = n;
+    v[n++] = out0;
+    int rc = 0;
+    uint32_t ran = 0u;
+    uint32_t skipped = 0u;
+    for (uint32_t k = 0u; k < sizeof(variants) / sizeof(variants[0]); k += 1u)
+    {
+        v[out_at] = k == 0u ? out0 : out1;
+        (void)unlink(v[out_at]);
+        const int r = run(v, variants[k], NULL, 0u);
+        if (k == 0u && r != 0)
+        {
+            fprintf(stderr, "FAIL: the unit does not compile (rc=%d)\n", r);
+            rc = 1;
+            break;
+        }
+        if (r != 0)
+        {
+            // A table that has no room for the offset: not a finding.
+            skipped += 1u;
+            continue;
+        }
+        ran += 1u;
+        if (k != 0u && !files_equal(out0, out1))
+        {
+            fprintf(stderr, "MISMATCH: the object changes with %s\n", variants[k]);
+            rc = 1;
+        }
+    }
+    printf("graft renumber: %u numberings compared, %u without room, %s\n", ran, skipped, rc == 0 ? "identical" : "DIFFERENT");
+    return rc;
+}
+
+// Programs that each return 0 from main when compiled right: compiled by the engine alone, linked by `cc`, run.
+static int gate_run_dir(const char* graft, const char* cc, const char* work, const char* dir)
+{
+    (void)mkdir(work, 0755);
+    DIR* const d = opendir(dir);
+    if (d == NULL)
+    {
+        fprintf(stderr, "cannot open %s\n", dir);
+        return 2;
+    }
+    int rc = 0;
+    uint32_t ran = 0u;
+    uint32_t failed = 0u;
+    struct dirent* de;
+    while ((de = readdir(d)) != NULL)
+    {
+        const size_t len = strlen(de->d_name);
+        if (len < 3u || strcmp(de->d_name + len - 2u, ".c") != 0) continue;
+        char src[4400];
+        char obj[4400];
+        char exe[4400];
+        snprintf(src, sizeof(src), "%s/%s", dir, de->d_name);
+        snprintf(obj, sizeof(obj), "%s/run-%s.o", work, de->d_name);
+        snprintf(exe, sizeof(exe), "%s/run-%s.exe", work, de->d_name);
+        char* cv[] = { (char*)graft, "--graft-off", "-c", "-w", src, "-o", obj, NULL };
+        char* lv[] = { (char*)cc, obj, "-o", exe, NULL };
+        char* xv[] = { exe, NULL };
+        const int c = run(cv, NULL, NULL, 0u);
+        const int l = c == 0 ? run_path(lv) : -1;
+        const int x = l == 0 ? run(xv, NULL, NULL, 0u) : -1;
+        ran += 1u;
+        if (c != 0 || l != 0 || x != 0)
+        {
+            fprintf(stderr, "FAIL: %s (compile %d, link %d, run %d)\n", de->d_name, c, l, x);
+            failed += 1u;
+            rc = 1;
+        }
+    }
+    (void)closedir(d);
+    printf("graft run-dir: %u programs, %u failed\n", ran, failed);
+    return rc;
+}
+
 int main(int argc, char** argv)
 {
     const char* graft = NULL;
@@ -254,6 +375,9 @@ int main(int argc, char** argv)
     uint32_t edits_per_trial = 1u;
     uint64_t seed = 1u;
     bool trust_stat = false;
+    bool renumber = false;
+    const char* run_dir = NULL;
+    const char* cc = "cc";
     bool keep_going = false;
     int rest = argc;
     for (int i = 1; i < argc; i += 1)
@@ -269,12 +393,25 @@ int main(int argc, char** argv)
         else if (strcmp(argv[i], "--edits") == 0 && i + 1 < argc) edits_per_trial = (uint32_t)strtoul(argv[++i], NULL, 10);
         else if (strcmp(argv[i], "--seed") == 0 && i + 1 < argc) seed = strtoull(argv[++i], NULL, 10);
         else if (strcmp(argv[i], "--trust-stat") == 0) trust_stat = true;
+        else if (strcmp(argv[i], "--renumber") == 0) renumber = true;
+        else if (strcmp(argv[i], "--run-dir") == 0 && i + 1 < argc) run_dir = argv[++i];
+        else if (strcmp(argv[i], "--cc") == 0 && i + 1 < argc) cc = argv[++i];
         else if (strcmp(argv[i], "--keep-going") == 0) keep_going = true;
+    }
+    if (renumber && graft != NULL && work != NULL && rest < argc)
+    {
+        return gate_renumber(graft, work, argc - rest, argv + rest);
+    }
+    if (run_dir != NULL && graft != NULL && work != NULL)
+    {
+        return gate_run_dir(graft, cc, work, run_dir);
     }
     if (graft == NULL || ref == NULL || work == NULL || mutate_path == NULL || rest >= argc)
     {
         fprintf(stderr, "usage: wf_graft_gates --graft BIN --ref BIN --work DIR --mutate FILE [--trials N] [--reset-every K] [--kinds MASK] "
-                        "[--edits N] [--seed S] [--trust-stat] [--keep-going] -- COMPILE-ARGS...\n");
+                        "[--edits N] [--seed S] [--trust-stat] [--keep-going] -- COMPILE-ARGS...\n"
+                        "       wf_graft_gates --renumber --graft BIN --work DIR -- COMPILE-ARGS...\n"
+                        "       wf_graft_gates --run-dir DIR --graft BIN --work DIR [--cc CC]\n");
         return 2;
     }
     rng_state = seed * UINT64_C(0x2545f4914f6cdd1d) + 1u;
@@ -401,9 +538,28 @@ int main(int argc, char** argv)
             fprintf(stderr, "MISMATCH at trial %u (%s): graft rc=%d ref rc=%d; source kept as %s\n%s", t, kind == 8 ? "reset" : edit_names[kind], g, r, keep, err);
             rc = 1;
             if (!keep_going) break;
+            // The cache now holds a wrong object: empty it, so that the trials that follow are judged on their own.
+            DIR* const d = opendir(cache_dir);
+            if (d != NULL)
+            {
+                struct dirent* de;
+                while ((de = readdir(d)) != NULL)
+                {
+                    if (de->d_name[0] == '.') continue;
+                    char path[8300];
+                    snprintf(path, sizeof(path), "%s/%s", cache_dir, de->d_name);
+                    (void)unlink(path);
+                }
+                (void)closedir(d);
+            }
         }
         const char* why = strstr(err, "why=");
-        if (getenv("WFG_GATES_VERBOSE") != NULL)
+        const char* const verbose = getenv("WFG_GATES_VERBOSE");
+        if (verbose != NULL && verbose[0] == '2')
+        {
+            printf("%s", err);
+        }
+        if (verbose != NULL)
         {
             printf("trial %u %s -> %s%s%s", t, kind == 8 ? "reset" : edit_names[kind], spliced ? "splice" : (same ? "same" : "full"),
                    why != NULL ? " " : "\n", why != NULL ? why : "");

@@ -1655,6 +1655,7 @@ struct WfEngine
 #if BUSTER_WF_GRAFT
     // Graft recorder (docs/commands/graft.md): NULL unless a graft driver records this compile.
     struct WfGraft* graft;
+    uint32_t graft_spec_tag; // the tag of the struct or union specifier being parsed, 0 without one
 #endif
 };
 
@@ -1663,7 +1664,7 @@ struct WfEngine
 static void wfg_item_open_cold(WfEngine* eng, uint32_t p);
 static void wfg_items_close_cold(WfEngine* eng, uint32_t p);
 static void wfg_fn_body_cold(WfEngine* eng, uint32_t name_id, uint32_t body_start, uint32_t body_end, uint32_t deferred, uint32_t nparams);
-static void wfg_opaque_item_cold(WfEngine* eng, uint32_t name_id);
+static void wfg_opaque_item_cold(WfEngine* eng, uint32_t name_id, uint32_t p);
 static void wfg_opaque_end_cold(WfEngine* eng);
 static void wfg_deferred_begin_cold(WfEngine* eng, uint32_t name_id, uint32_t nparams);
 static void wfg_deferred_end_cold(WfEngine* eng);
@@ -1674,12 +1675,13 @@ static void wfg_sym_ident_cold(WfEngine* eng, uint32_t id, uint32_t sym_idx);
 static void wfg_round_cold(WfEngine* eng);
 static void wfg_patches_cold(WfEngine* eng);
 static void wfg_bind_local_cold(WfEngine* eng, uint32_t ident_id, uint64_t prev_bind);
+static void wfg_struct_def_cold(WfEngine* eng, uint32_t tag, uint32_t lbrace_pos);
 static int64_t wfg_time_now(void);
 #define WFG_ON(eng) (__builtin_expect((eng)->graft != NULL, 0))
 #define WFG_ITEM_OPEN(eng, p) do { if (WFG_ON(eng)) wfg_item_open_cold((eng), (p)); } while (0)
 #define WFG_ITEMS_CLOSE(eng, p) do { if (WFG_ON(eng)) wfg_items_close_cold((eng), (p)); } while (0)
 #define WFG_FN_BODY(eng, id, bs, be, d, np) do { if (WFG_ON(eng)) wfg_fn_body_cold((eng), (id), (bs), (be), (d), (np)); } while (0)
-#define WFG_OPAQUE_ITEM(eng, id) do { if (WFG_ON(eng)) wfg_opaque_item_cold((eng), (id)); } while (0)
+#define WFG_OPAQUE_ITEM(eng, id, p) do { if (WFG_ON(eng)) wfg_opaque_item_cold((eng), (id), (p)); } while (0)
 #define WFG_OPAQUE_END(eng) do { if (WFG_ON(eng)) wfg_opaque_end_cold((eng)); } while (0)
 #define WFG_DEFERRED_BEGIN(eng, id, np) do { if (WFG_ON(eng)) wfg_deferred_begin_cold((eng), (id), (np)); } while (0)
 #define WFG_DEFERRED_END(eng) do { if (WFG_ON(eng)) wfg_deferred_end_cold((eng)); } while (0)
@@ -1690,12 +1692,15 @@ static int64_t wfg_time_now(void);
 #define WFG_ROUND(eng) do { if (WFG_ON(eng)) wfg_round_cold((eng)); } while (0)
 #define WFG_PATCHES(eng) do { if (WFG_ON(eng)) wfg_patches_cold((eng)); } while (0)
 #define WFG_SHADOW(eng, id, prev) do { if (WFG_ON(eng)) wfg_bind_local_cold((eng), (id), (prev)); } while (0)
+#define WFG_STRUCT_TAG(eng, tag) ((eng)->graft_spec_tag = (tag))
+#define WFG_STRUCT_BODY(eng, lb) do { if (WFG_ON(eng)) wfg_struct_def_cold((eng), (eng)->graft_spec_tag, (lb)); } while (0)
+#define WFG_STRUCT_NESTED(eng, tag, lb) do { if (WFG_ON(eng)) wfg_struct_def_cold((eng), (tag), (lb)); } while (0)
 #define WFG_TIME_NOW() ((time_t)wfg_time_now())
 #else
 #define WFG_ITEM_OPEN(eng, p) ((void)0)
 #define WFG_ITEMS_CLOSE(eng, p) ((void)0)
 #define WFG_FN_BODY(eng, id, bs, be, d, np) ((void)0)
-#define WFG_OPAQUE_ITEM(eng, id) ((void)0)
+#define WFG_OPAQUE_ITEM(eng, id, p) ((void)0)
 #define WFG_OPAQUE_END(eng) ((void)0)
 #define WFG_DEFERRED_BEGIN(eng, id, np) ((void)0)
 #define WFG_DEFERRED_END(eng) ((void)0)
@@ -1706,6 +1711,9 @@ static int64_t wfg_time_now(void);
 #define WFG_ROUND(eng) ((void)0)
 #define WFG_PATCHES(eng) ((void)0)
 #define WFG_SHADOW(eng, id, prev) ((void)0)
+#define WFG_STRUCT_TAG(eng, tag) ((void)0)
+#define WFG_STRUCT_BODY(eng, lb) ((void)0)
+#define WFG_STRUCT_NESTED(eng, tag, lb) ((void)0)
 #define WFG_TIME_NOW() (time(NULL))
 #endif
 

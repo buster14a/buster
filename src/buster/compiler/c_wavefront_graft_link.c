@@ -48,6 +48,127 @@ static uint32_t wfg_translate_ref(WfEngine* e, WfgCache* c, const WfgRecItem* mi
     return ref;
 }
 
+// How many items other than `it` name `name`.
+static inline uint32_t wfg_other_mentions(const WfgCache* c, const WfgItem* it, uint32_t name)
+{
+    bool own = false;
+    for (uint32_t u = 0u; u < it->use_n && !own; u += 1u) own = c->ids[it->use_off + u] == name;
+    for (uint32_t u = 0u; u < it->buse_n && !own; u += 1u) own = c->ids[it->buse_off + u] == name;
+    const uint32_t all = c->names[name].mentions;
+    return own && all != 0u ? all - 1u : all;
+}
+
+// What the target's body left behind in the full compile against what it left in this one. Equal lists mean the
+// same was left: every body that was not edited must give that, or the reduced unit did not stand in for the full
+// one. An edited body may leave something else only where no other item names any of it.
+BUSTER_WF_COLD
+static bool wfg_extract_leaks(WfEngine* e, WfgCache* c, WfgPlan* plan, const WfgTarget* t, uint32_t mi)
+{
+    const WfGraft* const g = e->graft;
+    const WfgItem* const it = &c->items[t->item];
+    bool equal = true;
+    uint32_t k = 0u;
+    uint32_t m = 0u;
+    while (equal)
+    {
+        while (k < c->nleaks && c->leaks[k].item != t->item) k += 1u;
+        while (m < g->leak_count && g->leaks[m].item != mi) m += 1u;
+        const bool has_old = k < c->nleaks;
+        const bool has_new = m < g->leak_count;
+        if (!has_old && !has_new) break;
+        if (has_old != has_new)
+        {
+            equal = false;
+        }
+        else
+        {
+            const WfgLeak* const o = &c->leaks[k];
+            const WfgRecLeak* const n = &g->leaks[m];
+            equal = wfg_mini_name(e, c, n->name_id, false) == o->name && n->kind == o->kind && (n->flags | o->flags) == 0u && n->hash == o->hash;
+            k += 1u;
+            m += 1u;
+        }
+    }
+    bool ok = equal;
+    if (!equal && !t->edited)
+    {
+        plan->why = "a body that did not change left something else behind than in the full compile";
+    }
+    else if (!equal)
+    {
+        ok = true;
+        for (k = 0u; k < c->nleaks && ok; k += 1u)
+        {
+            if (c->leaks[k].item == t->item && c->leaks[k].name < c->nnames && wfg_other_mentions(c, it, c->leaks[k].name) != 0u)
+            {
+                plan->why_name = c->leaks[k].name;
+                ok = false;
+            }
+        }
+        for (m = 0u; m < g->leak_count && ok; m += 1u)
+        {
+            if (g->leaks[m].item != mi) continue;
+            const uint32_t name = wfg_mini_name(e, c, g->leaks[m].name_id, false);
+            if (name != 0u && wfg_other_mentions(c, it, name) != 0u)
+            {
+                plan->why_name = name;
+                ok = false;
+            }
+        }
+        if (!ok) plan->why = "the edit changes something the body leaves behind for a name other items use";
+    }
+    return ok;
+}
+
+// Every identifier a target's tokens ended up holding: the items before the target that declare it must be in the
+// environment, and a macro defined for it there must have been given. What is missing is listed for another try.
+BUSTER_WF_COLD
+static bool wfg_extract_missing(WfEngine* e, WfgCache* c, WfgPlan* plan, const WfgTarget* t, const WfgRecItem* mit)
+{
+    const WfGraft* const g = e->graft;
+    const WfgItem* const it = &c->items[t->item];
+    const uint32_t* const ids = (const uint32_t*)g->ids.p;
+    const uint32_t* const macs = plan->macs + t->mac0;
+    bool any = false;
+    for (uint32_t u = 0u; u < mit->body_use_n; u += 1u)
+    {
+        const uint32_t name = wfg_mini_name(e, c, ids[mit->body_use_off + u], false);
+        if (name == 0u) continue;
+        const WfgName* const un = &c->names[name];
+        bool missing = false;
+        for (uint32_t d = 0u; d < un->def_n; d += 1u)
+        {
+            const uint32_t di = c->def_items[un->def0 + d];
+            if (plan->item_is_target[di] == 0u && (t->is_inline || di < t->item) && plan->item_in_env[di] == 0u) missing = true;
+        }
+        if (un->mac_n != 0u)
+        {
+            const uint32_t m = wfg_macro_as_of(c, name, it->clock);
+            if (m != UINT32_MAX && c->macros[m].kind == 1u)
+            {
+                bool given = false;
+                for (uint32_t k = 0u; k < t->mac_n; k += 1u)
+                {
+                    if (macs[k] == m) given = true;
+                }
+                if (!given) missing = true;
+            }
+        }
+        if (missing)
+        {
+            if (plan->extra == NULL) plan->extra = (uint32_t*)wfg_alloc(((uint64_t)c->h->sec[WFG_S_NAMES].cap + 64u) * sizeof(uint32_t));
+            bool listed = false;
+            for (uint32_t x = 0u; x < plan->extra_n; x += 1u)
+            {
+                if (plan->extra[x] == name) listed = true;
+            }
+            if (plan->extra != NULL && !listed) plan->extra[plan->extra_n++] = name;
+            any = true;
+        }
+    }
+    return any;
+}
+
 // Checks that the reduced unit compiled to exactly the targets, takes each one's fragment, and checks that the
 // environment held every declaration and macro the bodies turned out to name.
 BUSTER_WF_COLD
@@ -55,17 +176,45 @@ static int wfg_extract(WfEngine* e, WfgCache* c, WfgPlan* plan)
 {
     WfGraft* const g = e->graft;
     int result = WFG_EXTRACT_OK;
-    if (g->failed || g->dyn_unknown != 0u || e->tdata_used != 0u || e->tbss_used != 0u || e->sym_alias_count != 0u || g->escape_count != 0u || g->depth_faults != 0u)
+    if (g->failed || g->dyn_unknown != 0u || e->sym_alias_count != 0u || g->escape_count != 0u || g->depth_faults != 0u)
     {
+        if (getenv("WFG_DEBUG") != NULL)
+        {
+            fprintf(stderr, "wfg: reduced unit: failed=%d (%s) dyn_unknown=%u aliases=%u escapes=%u depth_faults=%u\n", (int)g->failed,
+                    g->fail_reason != NULL ? g->fail_reason : "", g->dyn_unknown, e->sym_alias_count, g->escape_count, g->depth_faults);
+        }
         plan->why = "the reduced unit used something this path does not patch";
         return WFG_EXTRACT_FAIL;
     }
     qsort(g->dyns, g->dyn_count, sizeof(WfgRecDyn), wfg_cmp_dyn);
     uint32_t ti = 0u;
+    // First of all: did the environment hold what the bodies turned out to name? A body compiled without a
+    // declaration it needs fails the checks below for that reason alone, and the cure is another try with it.
+    bool missing = false;
+    for (uint32_t mi = 0u; mi < g->item_count; mi += 1u)
+    {
+        const WfgRecItem* const mit = &g->items[mi];
+        if (mit->kind != WFG_ITEM_FUNC && mit->kind != WFG_ITEM_INLINE) continue;
+        if (mit->kind == WFG_ITEM_FUNC && e->ident_str_len[mit->name_id] > 12u &&
+            memcmp(e->str_pool + e->ident_str_off[mit->name_id], "__wfg_force_", 12u) == 0)
+        {
+            continue;
+        }
+        if (ti >= plan->ntargets) break;
+        if (wfg_extract_missing(e, c, plan, &plan->targets[ti], mit)) missing = true;
+        ti += 1u;
+    }
+    if (missing)
+    {
+        plan->why = "the environment missed a name the body expands to";
+        return WFG_EXTRACT_RETRY;
+    }
+    ti = 0u;
     for (uint32_t mi = 0u; mi < g->item_count && result == WFG_EXTRACT_OK; mi += 1u)
     {
         const WfgRecItem* const mit = &g->items[mi];
-        if (mit->kind == WFG_ITEM_DECL) continue;
+        // A declaration of the environment; one with a long initializer can take the engine's streaming path.
+        if (mit->kind == WFG_ITEM_DECL || mit->kind == WFG_ITEM_OPAQUE) continue;
         if (mit->kind == WFG_ITEM_FUNC && e->ident_str_len[mit->name_id] > 12u &&
             memcmp(e->str_pool + e->ident_str_off[mit->name_id], "__wfg_force_", 12u) == 0)
         {
@@ -73,6 +222,11 @@ static int wfg_extract(WfEngine* e, WfgCache* c, WfgPlan* plan)
         }
         if ((mit->kind != WFG_ITEM_FUNC && mit->kind != WFG_ITEM_INLINE) || ti >= plan->ntargets)
         {
+            if (getenv("WFG_DEBUG") != NULL)
+            {
+                fprintf(stderr, "wfg: reduced unit item %u kind %u name %.*s is not a target (targets %u of %u matched)\n", mi, mit->kind,
+                        (int)e->ident_str_len[mit->name_id], (const char*)(e->str_pool + e->ident_str_off[mit->name_id]), ti, plan->ntargets);
+            }
             plan->why = "the reduced unit holds a definition that is not a target";
             result = WFG_EXTRACT_FAIL;
             break;
@@ -97,24 +251,37 @@ static int wfg_extract(WfEngine* e, WfgCache* c, WfgPlan* plan)
             result = WFG_EXTRACT_FAIL;
             break;
         }
-        if ((mit->flags & (WFG_F_LEAKY | WFG_F_EXTERN | WFG_F_SHADOW | WFG_F_RAW | WFG_F_KNR | WFG_F_UNKNOWN_DYN | WFG_F_UNDECLARED)) != 0u ||
+        if (!wfg_extract_leaks(e, c, plan, t, mi))
+        {
+            result = WFG_EXTRACT_FAIL;
+            break;
+        }
+        if ((mit->flags & (WFG_F_EXTERN | WFG_F_RAW | WFG_F_KNR | WFG_F_UNKNOWN_DYN | WFG_F_UNDECLARED | WFG_F_SHADOW)) != 0u ||
             mit->tda0 != mit->tda1 || mit->tbs0 != mit->tbs1 || (t->emits && mit->fn_sym == 0u))
         {
+            if (getenv("WFG_DEBUG") != NULL)
+            {
+                fprintf(stderr, "wfg: target %.*s: flags %x tls %u/%u fn_sym %u emits %d\n", (int)nm->str_len, (const char*)(c->text + nm->str_off),
+                        mit->flags, mit->tda1 - mit->tda0, mit->tbs1 - mit->tbs0, mit->fn_sym, (int)t->emits);
+            }
             plan->why = "the new body does something that reaches past the function";
             result = WFG_EXTRACT_FAIL;
             break;
         }
         WfgFrag* const fr = &t->frag;
         memset(fr, 0, sizeof(*fr));
+        t->mini_item = mi;
         const uint32_t y0 = wfg_lower_bound_dyn(g->dyns, g->dyn_count, mit->lbrace_off);
         for (uint32_t y = y0; y < g->dyn_count && g->dyns[y].off <= mit->rbrace_off; y += 1u)
         {
-            if (g->dyns[y].kind == 1u) fr->flags |= WFG_F_LINE;
-            else if (g->dyns[y].kind != 2u && g->dyns[y].kind != 6u) result = WFG_EXTRACT_FAIL;
+            const uint32_t dk = g->dyns[y].kind;
+            if (dk == 1u) fr->flags |= WFG_F_LINE;
+            else if ((dk == 4u || dk == 5u) && (c->h->unit_flags & WFG_UNIT_HAS_TIME) != 0u) fr->flags |= WFG_F_TIME;
+            else if (dk != 2u && dk != 6u) result = WFG_EXTRACT_FAIL;
         }
         if (result != WFG_EXTRACT_OK)
         {
-            plan->why = "the new body uses __COUNTER__, __DATE__ or __TIME__";
+            plan->why = "the new body uses __COUNTER__, or __DATE__ or __TIME__ in a unit that did not";
             break;
         }
         if ((fr->flags & WFG_F_LINE) != 0u && (c->files[t->file].flags & WFG_FILE_HAS_LINE) != 0u)
@@ -123,7 +290,7 @@ static int wfg_extract(WfEngine* e, WfgCache* c, WfgPlan* plan)
             result = WFG_EXTRACT_FAIL;
             break;
         }
-        if (!t->emits) goto wfg_check_names;
+        if (!t->emits || t->support) goto wfg_check_names;
         const WfObjSym* const fn = &e->syms[mit->fn_sym];
         fr->mini_text0 = fn->value;
         fr->text = e->text + fn->value;
@@ -210,44 +377,35 @@ static int wfg_extract(WfEngine* e, WfgCache* c, WfgPlan* plan)
         }
 
     wfg_check_names:;
-        // Every identifier the body's tokens ended up holding: the items before the target that declare it must be
-        // in the environment, and a macro defined for it there must have been given.
         const uint32_t* const ids = (const uint32_t*)g->ids.p;
-        const uint32_t* const macs = plan->macs + t->mac0;
-        for (uint32_t u = 0u; u < mit->body_use_n; u += 1u)
+        if (t->edited)
         {
-            const uint32_t name = wfg_mini_name(e, c, ids[mit->body_use_off + u], false);
-            if (name == 0u) continue;
-            const WfgName* const un = &c->names[name];
-            bool missing = false;
-            for (uint32_t d = 0u; d < un->def_n; d += 1u)
+            // For the index: the names the new body holds, and what it leaves behind.
+            uint32_t nleak = 0u;
+            for (uint32_t k = 0u; k < g->leak_count; k += 1u) nleak += g->leaks[k].item == mi ? 1u : 0u;
+            t->new_buse = (uint32_t*)wfg_alloc((uint64_t)(mit->body_use_n + 1u) * sizeof(uint32_t));
+            t->new_leaks = (WfgLeak*)wfg_alloc((uint64_t)(nleak + 1u) * sizeof(WfgLeak));
+            bool fits = t->new_buse != NULL && t->new_leaks != NULL;
+            t->new_buse_n = 0u;
+            t->new_leaks_n = 0u;
+            for (uint32_t u = 0u; u < mit->body_use_n && fits; u += 1u)
             {
-                const uint32_t di = c->def_items[un->def0 + d];
-                if (plan->item_is_target[di] == 0u && (t->is_inline || di < t->item) && plan->item_in_env[di] == 0u) missing = true;
+                const uint32_t name = wfg_mini_name(e, c, ids[mit->body_use_off + u], true);
+                if (name == 0u) fits = false;
+                else t->new_buse[t->new_buse_n++] = name;
             }
-            if (un->mac_n != 0u)
+            for (uint32_t k = 0u; k < g->leak_count && fits; k += 1u)
             {
-                const uint32_t m = wfg_macro_as_of(c, name, it->clock);
-                if (m != UINT32_MAX && c->macros[m].kind == 1u)
-                {
-                    bool given = false;
-                    for (uint32_t k = 0u; k < t->mac_n; k += 1u)
-                    {
-                        if (macs[k] == m) given = true;
-                    }
-                    if (!given) missing = true;
-                }
+                if (g->leaks[k].item != mi) continue;
+                const uint32_t name = wfg_mini_name(e, c, g->leaks[k].name_id, true);
+                if (name == 0u) fits = false;
+                else t->new_leaks[t->new_leaks_n++] = (WfgLeak){ .item = t->item, .name = name, .kind = g->leaks[k].kind, .flags = g->leaks[k].flags, .hash = g->leaks[k].hash };
             }
-            if (missing)
+            if (!fits)
             {
-                if (plan->extra == NULL) plan->extra = (uint32_t*)wfg_alloc(((uint64_t)c->h->sec[WFG_S_NAMES].cap + 64u) * sizeof(uint32_t));
-                bool listed = false;
-                for (uint32_t x = 0u; x < plan->extra_n; x += 1u)
-                {
-                    if (plan->extra[x] == name) listed = true;
-                }
-                if (plan->extra != NULL && !listed) plan->extra[plan->extra_n++] = name;
-                result = WFG_EXTRACT_RETRY;
+                plan->why = "the index has no room for the new body's names";
+                result = WFG_EXTRACT_FAIL;
+                break;
             }
         }
     }
@@ -256,7 +414,6 @@ static int wfg_extract(WfEngine* e, WfgCache* c, WfgPlan* plan)
         plan->why = "a target did not compile to a function";
         result = WFG_EXTRACT_FAIL;
     }
-    if (result == WFG_EXTRACT_RETRY) plan->why = "the environment missed a name the body expands to";
     if (result == WFG_EXTRACT_OK)
     {
         // The targets that have bytes in the object, in lowering order.
@@ -270,7 +427,7 @@ static int wfg_extract(WfEngine* e, WfgCache* c, WfgPlan* plan)
         for (uint32_t k = 0u; k < plan->ntargets && result == WFG_EXTRACT_OK; k += 1u)
         {
             WfgTarget* const t = &plan->targets[k];
-            if (!t->emits) continue;
+            if (!t->emits || t->support) continue;
             uint32_t at = plan->nlink++;
             while (at > 0u && c->items[plan->link[at - 1u]->item].order > c->items[t->item].order)
             {
@@ -527,11 +684,16 @@ static bool wfg_relink(WfgCache* c, WfgPlan* plan, const uint8_t* old, uint64_t 
     const Elf64_Shdr* const osh = (const Elf64_Shdr*)(old + oeh->e_shoff);
     const uint32_t shnum = oeh->e_shnum;
     uint32_t sh_drel = 0u;
+    uint32_t sh_tdata = 0u;
+    uint32_t sh_tbss = 0u;
     for (uint32_t s = BUSTER_WF_SH_COUNT; s < shnum; s += 1u)
     {
         if (osh[s].sh_type == SHT_RELA && osh[s].sh_info == BUSTER_WF_SH_DATA) sh_drel = s;
-        else WFG_RELINK_FAIL("the cached object has thread-local sections");
+        else if (osh[s].sh_type == SHT_PROGBITS && (osh[s].sh_flags & SHF_TLS) != 0u) sh_tdata = s;
+        else if (osh[s].sh_type == SHT_NOBITS && (osh[s].sh_flags & SHF_TLS) != 0u) sh_tbss = s;
+        else WFG_RELINK_FAIL("the cached object has a section this path does not know");
     }
+    const uint32_t tdata_size = sh_tdata != 0u ? (uint32_t)osh[sh_tdata].sh_size : 0u;
     const uint8_t* const o_text = old + osh[BUSTER_WF_SH_TEXT].sh_offset;
     const uint8_t* const o_rod = old + osh[BUSTER_WF_SH_RODATA].sh_offset;
     const uint8_t* const o_dat = old + osh[BUSTER_WF_SH_DATA].sh_offset;
@@ -734,7 +896,7 @@ static bool wfg_relink(WfgCache* c, WfgPlan* plan, const uint8_t* old, uint64_t 
     const uint32_t rodata_off = wfg_align16(text_off + ng->text_end);
     const uint32_t data_off = wfg_align16(rodata_off + ng->rod_end);
     const uint32_t tdata_off = wfg_align16(data_off + ng->dat_end);
-    const uint32_t rela_off = (tdata_off + 7u) & ~7u;
+    const uint32_t rela_off = (tdata_off + tdata_size + 7u) & ~7u;
     const uint32_t rela_size = ng->rel_end * (uint32_t)sizeof(Elf64_Rela);
     const uint32_t data_rela_off = (rela_off + rela_size + 7u) & ~7u;
     const uint32_t data_rela_size = ng->drel_end * (uint32_t)sizeof(Elf64_Rela);
@@ -763,6 +925,7 @@ static bool wfg_relink(WfgCache* c, WfgPlan* plan, const uint8_t* old, uint64_t 
         memset(n_text + ng->text_end, 0, rodata_off - (text_off + ng->text_end));
         memset(n_rod + ng->rod_end, 0, data_off - (rodata_off + ng->rod_end));
         memset(n_dat, 0, (size_t)(rela_off - data_off));
+        if (tdata_size != 0u) memcpy(out + tdata_off, old + osh[sh_tdata].sh_offset, tdata_size);
         uint32_t run = 0u;
         for (uint32_t t = 0u; t <= plan->nlink; t += 1u)
         {
@@ -939,7 +1102,7 @@ static bool wfg_relink(WfgCache* c, WfgPlan* plan, const uint8_t* old, uint64_t 
                         sy.st_value = (uint64_t)((int64_t)sy.st_value + (int64_t)nstart[own] - (int64_t)ostart[own]);
                     }
                 }
-                else if (shndx != SHN_UNDEF && shndx != SHN_ABS)
+                else if (shndx != SHN_UNDEF && shndx != SHN_ABS && shndx != sh_tdata && shndx != sh_tbss)
                 {
                     WFG_RELINK_FAIL("a symbol sits in a section this path does not move");
                 }
@@ -1008,6 +1171,8 @@ static bool wfg_relink(WfgCache* c, WfgPlan* plan, const uint8_t* old, uint64_t 
         nsh[sh_drel].sh_offset = data_rela_off;
         nsh[sh_drel].sh_size = data_rela_size;
     }
+    if (sh_tdata != 0u) nsh[sh_tdata].sh_offset = tdata_off;
+    if (sh_tbss != 0u) nsh[sh_tbss].sh_offset = tdata_off + tdata_size;
 #undef WFG_RELINK_FAIL
     return true;
 }
@@ -1048,15 +1213,74 @@ static bool wfg_cache_update(WfgCache* c, WfgPlan* plan, const WfgRelink* rl)
             it->ndrel = fr->ndrel;
             it->nsym = rl->new_nsym[t];
         }
-        for (uint32_t t = 0u; t < plan->ntargets; t += 1u)
+        memset(plan->name_seen, 0, c->nnames);
+        for (uint32_t t = 0u; t < plan->ntargets && ok; t += 1u)
         {
             const WfgTarget* const tg = &plan->targets[t];
+            if (tg->support) continue;
             WfgItem* const it = &c->items[tg->item];
-            it->flags = (it->flags & ~WFG_F_LINE) | (tg->frag.flags & WFG_F_LINE);
+            it->flags = (it->flags & ~(WFG_F_LINE | WFG_F_TIME)) | (tg->frag.flags & (WFG_F_LINE | WFG_F_TIME));
             WfgSeg* const seg = &c->segs[tg->seg];
             seg->len = tg->body_len;
             seg->hash = tg->hash;
             seg->nl = tg->nl;
+            if (!tg->edited) continue;
+            // The edited body's names: who mentions what, for the leak rule of later edits.
+            uint8_t* const seen = plan->name_seen;
+            for (uint32_t u = 0u; u < it->use_n; u += 1u) seen[c->ids[it->use_off + u]] = 1u;
+            for (uint32_t u = 0u; u < it->buse_n; u += 1u)
+            {
+                const uint32_t name = c->ids[it->buse_off + u];
+                if (seen[name] == 0u)
+                {
+                    seen[name] = 2u;
+                    if (c->names[name].mentions != 0u) c->names[name].mentions -= 1u;
+                }
+            }
+            for (uint32_t u = 0u; u < it->buse_n; u += 1u)
+            {
+                if (seen[c->ids[it->buse_off + u]] == 2u) seen[c->ids[it->buse_off + u]] = 0u;
+            }
+            for (uint32_t u = 0u; u < tg->new_buse_n; u += 1u)
+            {
+                const uint32_t name = tg->new_buse[u];
+                if (seen[name] == 0u)
+                {
+                    seen[name] = 2u;
+                    c->names[name].mentions += 1u;
+                }
+            }
+            for (uint32_t u = 0u; u < tg->new_buse_n; u += 1u) seen[tg->new_buse[u]] = 0u;
+            for (uint32_t u = 0u; u < it->use_n; u += 1u) seen[c->ids[it->use_off + u]] = 0u;
+            if (h->sec[WFG_S_IDS].count + tg->new_buse_n <= h->sec[WFG_S_IDS].cap)
+            {
+                const uint32_t at = (uint32_t)h->sec[WFG_S_IDS].count;
+                if (tg->new_buse_n != 0u) memcpy(c->ids + at, tg->new_buse, (size_t)tg->new_buse_n * sizeof(uint32_t));
+                h->sec[WFG_S_IDS].count += tg->new_buse_n;
+                it->buse_off = at;
+                it->buse_n = tg->new_buse_n;
+            }
+            else
+            {
+                ok = false;
+            }
+            // What it leaves behind now.
+            uint32_t w = 0u;
+            for (uint32_t k = 0u; k < c->nleaks; k += 1u)
+            {
+                if (c->leaks[k].item != tg->item) c->leaks[w++] = c->leaks[k];
+            }
+            if (w + tg->new_leaks_n <= h->sec[WFG_S_LEAKS].cap)
+            {
+                for (uint32_t k = 0u; k < tg->new_leaks_n; k += 1u) c->leaks[w++] = tg->new_leaks[k];
+                c->nleaks = w;
+                h->sec[WFG_S_LEAKS].count = w;
+            }
+            else
+            {
+                ok = false;
+            }
+            it->flags = (it->flags & ~(WFG_F_LEAKY | WFG_F_DIR_DEFINE)) | (tg->new_leaks_n != 0u ? WFG_F_LEAKY : 0u) | (tg->has_define ? WFG_F_DIR_DEFINE : 0u);
         }
         for (uint32_t m = 0u; m < rl->moved_n; m += 1u)
         {

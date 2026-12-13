@@ -15,8 +15,10 @@
 #define WFG_VERIFY_EDITS 1
 #define WFG_VERIFY_CHANGED 2
 
-#define WFG_F_BLOCKS_TARGET (WFG_F_COUNTER | WFG_F_TIME | WFG_F_LEAKY | WFG_F_IRREGULAR | WFG_F_KNR | WFG_F_RAW | WFG_F_DIRECTIVE | \
-                             WFG_F_EXTERN | WFG_F_NOENV | WFG_F_UNKNOWN_DYN | WFG_F_SHADOW | WFG_F_UNDECLARED)
+// A body that expands __DATE__ or __TIME__ is no obstacle: such a unit is only patched while SOURCE_DATE_EPOCH
+// pins the time it was recorded with. A body that leaves something behind is none either: see the leak rules.
+#define WFG_F_BLOCKS_TARGET (WFG_F_COUNTER | WFG_F_IRREGULAR | WFG_F_KNR | WFG_F_RAW | WFG_F_DIRECTIVE | WFG_F_EXTERN | WFG_F_NOENV | \
+                             WFG_F_UNKNOWN_DYN | WFG_F_SHADOW | WFG_F_UNDECLARED)
 
 typedef struct WfgCache WfgCache;
 struct WfgCache
@@ -112,12 +114,19 @@ struct WfgTarget
     uint32_t line;
     WfgHash hash;
     bool edited;
+    bool support;   // compiled only for what it leaves behind for a later target: its bytes are not taken
     bool is_inline; // a deferred static inline function: lowered at the unit's end, if anything refers to it
     bool emits;     // it has bytes in the object
     bool has_define;
+    uint32_t mini_item; // the target's item in the recompile's recording
     uint32_t mini_body_off;
     uint32_t mac0; // range in the plan's macro list
     uint32_t mac_n;
+    // An edited body, after its recompile: the names its tokens hold and what it leaves behind, for the index.
+    uint32_t* new_buse;
+    uint32_t new_buse_n;
+    WfgLeak* new_leaks;
+    uint32_t new_leaks_n;
     WfgFrag frag;
 };
 
@@ -130,6 +139,10 @@ struct WfgPlan
     uint32_t ntargets;
     uint32_t target_cap;
     const char* why;
+    uint32_t why_name; // the name the refusal is about, when there is one
+    uint32_t nsupport;
+    uint64_t support_bytes;
+    bool retry; // the recompile named something the environment lacked: `extra` lists it
     // environment
     uint8_t* item_in_env;
     uint8_t* name_seen;
@@ -239,6 +252,8 @@ static bool wfg_cache_write(const char* idx_path, WfgOut* o)
     static const uint32_t slack[WFG_S_COUNT] = {
         [WFG_S_NAMES] = 4096u,
         [WFG_S_SYMS] = 4096u,
+        [WFG_S_LEAKS] = 4096u,
+        [WFG_S_IDS] = 1u << 18,
         [WFG_S_TEXT] = 1u << 20,
     };
     uint64_t off = (sizeof(WfgHeader) + 63u) & ~UINT64_C(63);
@@ -558,6 +573,11 @@ static int wfg_verify(WfgCache* c, const WfgConfig* cfg, WfgPlan* plan)
                 if ((it->kind != WFG_ITEM_FUNC && it->kind != WFG_ITEM_INLINE) || (it->flags & WFG_F_BLOCKS_TARGET) != 0u ||
                     (f->flags & WFG_FILE_MULTI) != 0u)
                 {
+                    if (getenv("WFG_DEBUG") != NULL)
+                    {
+                        fprintf(stderr, "wfg: blocked target %.*s flags=%x file flags=%x\n", (int)c->names[it->name].str_len,
+                                (const char*)(c->text + c->names[it->name].str_off), it->flags, f->flags);
+                    }
                     plan->why = "the changed function cannot be compiled alone";
                     result = WFG_VERIFY_CHANGED;
                     break;
@@ -709,6 +729,82 @@ static bool wfg_plan_lines(WfgCache* c, WfgPlan* plan)
     return ok;
 }
 
+// A file's bytes and where its segments start. With --graft-trust-stat a file whose stat matched was not read.
+BUSTER_WF_COLD
+static const uint8_t* wfg_plan_file_data(WfgCache* c, WfgPlan* plan, uint32_t fi)
+{
+    WfgLoaded* const lf = &plan->files[fi];
+    if (!lf->loaded)
+    {
+        const WfgFile* const f = &c->files[fi];
+        WfgLoaded fresh;
+        memset(&fresh, 0, sizeof(fresh));
+        if (wfg_load_file((const char*)(c->text + f->path_off), &fresh, true) && fresh.size == f->size)
+        {
+            lf->data = fresh.data;
+            lf->loaded = true;
+            uint64_t pos = 0u;
+            for (uint32_t s = f->seg0; s < f->seg0 + f->seg_n; s += 1u)
+            {
+                plan->seg_pos[s] = (uint32_t)pos;
+                pos += c->segs[s].len;
+            }
+            if (pos != f->size) lf->loaded = false;
+        }
+    }
+    return lf->loaded ? lf->data : NULL;
+}
+
+// The line a segment starts on, in the file as it is now.
+BUSTER_WF_COLD
+static uint32_t wfg_plan_seg_line(const WfgCache* c, const WfgPlan* plan, uint32_t fi, uint32_t seg)
+{
+    const WfgFile* const f = &c->files[fi];
+    uint32_t line = 1u;
+    for (uint32_t s = f->seg0; s < seg; s += 1u)
+    {
+        uint32_t nl = c->segs[s].nl;
+        for (uint32_t t = 0u; t < plan->ntargets; t += 1u)
+        {
+            if (plan->targets[t].seg == s && plan->targets[t].edited) nl = plan->targets[t].nl;
+        }
+        line += nl;
+    }
+    return line;
+}
+
+// An earlier body left something behind for a name a target uses: that body joins the reduced unit, as it stands in
+// its file, so that the target is compiled after it as it was in the full compile.
+BUSTER_WF_COLD
+static bool wfg_plan_add_support(WfgCache* c, WfgPlan* plan, uint32_t item)
+{
+    const WfgItem* const it = &c->items[item];
+    bool ok = it->kind == WFG_ITEM_FUNC && it->seg != WFG_NO_ITEM && (it->flags & WFG_F_BLOCKS_TARGET) == 0u &&
+              (c->files[it->file].flags & WFG_FILE_MULTI) == 0u;
+    const uint8_t* const data = ok ? wfg_plan_file_data(c, plan, it->file) : NULL;
+    WfgTarget* const t = data != NULL ? wfg_plan_add_target(plan) : NULL;
+    ok = t != NULL;
+    if (ok)
+    {
+        const WfgSeg* const seg = &c->segs[it->seg];
+        t->item = item;
+        t->file = it->file;
+        t->seg = it->seg;
+        t->body = data + plan->seg_pos[it->seg];
+        t->body_len = seg->len;
+        t->nl = seg->nl;
+        t->hash = seg->hash;
+        t->line = wfg_plan_seg_line(c, plan, it->file, it->seg);
+        t->support = true;
+        t->emits = it->order != UINT32_MAX;
+        t->has_define = (it->flags & WFG_F_DIR_DEFINE) != 0u;
+        plan->item_is_target[item] = 1u;
+        plan->nsupport += 1u;
+        plan->support_bytes += seg->len;
+    }
+    return ok;
+}
+
 // --- The environment of the targets ----------------------------------------------------------------------------------
 
 static inline void wfg_plan_seed(WfgCache* c, WfgPlan* plan, uint32_t name)
@@ -802,6 +898,7 @@ static bool wfg_plan_close(WfgCache* c, WfgPlan* plan, WfgTarget* t, uint32_t* m
             const WfgItem* const dit = &c->items[di];
             if ((dit->flags & WFG_F_NOENV) != 0u)
             {
+                plan->why_name = name;
                 plan->why = "a needed declaration cannot be written back";
                 ok = false;
             }
@@ -866,6 +963,9 @@ static bool wfg_plan_environment(WfgCache* c, WfgPlan* plan)
         for (uint32_t ti = 0u; ti < plan->ntargets; ti += 1u) plan->item_is_target[plan->targets[ti].item] = 1u;
     }
     plan->mac_total = 0u;
+    plan->nsupport = 0u;
+    plan->support_bytes = 0u;
+    // The list grows while it is walked: a target can bring earlier bodies in, and those are walked like it.
     for (uint32_t ti = 0u; ti < plan->ntargets && ok; ti += 1u)
     {
         WfgTarget* const t = &plan->targets[ti];
@@ -875,6 +975,9 @@ static bool wfg_plan_environment(WfgCache* c, WfgPlan* plan)
         plan->work_n = 0u;
         for (uint32_t u = 0u; u < it->use_n; u += 1u) wfg_plan_seed(c, plan, c->ids[it->use_off + u]);
         wfg_plan_seed_words(c, plan, t->body, t->body_len);
+        // The names the body's tokens held after expansion when it was last compiled: all of them for an unchanged
+        // body, most of them for an edited one (the recompile tells which the new text adds).
+        for (uint32_t u = 0u; u < it->buse_n; u += 1u) wfg_plan_seed(c, plan, c->ids[it->buse_off + u]);
         // Items already in the environment were expanded for an earlier target: their names are seeded again so that
         // this target's own view of them is complete.
         for (uint32_t i = 0u; i < c->nitems; i += 1u)
@@ -887,16 +990,50 @@ static bool wfg_plan_environment(WfgCache* c, WfgPlan* plan)
         ok = wfg_plan_close(c, plan, t, plan->macs + t->mac0, &n, plan->mac_cap - t->mac0);
         t->mac_n = n;
         plan->mac_total += n;
-        // A name some other body left changed where this target sees it: the saved state cannot be rebuilt here.
+        // What other bodies left behind for the names seen here. A body that is not deferred is lowered where it
+        // stands: what it leaves reaches every later body and every deferred one. A deferred body is lowered at the
+        // unit's end: what it leaves reaches only deferred bodies, in an order this path does not rebuild.
         for (uint32_t k = 0u; k < c->nleaks && ok; k += 1u)
         {
             const WfgLeak* const lk = &c->leaks[k];
-            if ((t->is_inline || lk->item < t->item) && lk->item != t->item && lk->name < c->nnames && plan->name_seen[lk->name] != 0u)
+            if (lk->name >= c->nnames || plan->name_seen[lk->name] == 0u || lk->item == t->item) continue;
+            if (lk->item == UINT32_MAX)
             {
-                plan->why = "the target names something an earlier body left changed";
+                plan->why_name = lk->name;
+                plan->why = "the target names a macro that #pragma push_macro or pop_macro touched";
+                ok = false;
+                break;
+            }
+            const WfgItem* const lit = &c->items[lk->item];
+            if (lit->kind == WFG_ITEM_INLINE)
+            {
+                if (!t->is_inline) continue;
+                plan->why_name = lk->name;
+                plan->why = "a deferred inline target names something another deferred body left changed";
                 ok = false;
             }
+            else if ((t->is_inline || lk->item < t->item) && plan->item_is_target[lk->item] == 0u)
+            {
+                if (!wfg_plan_add_support(c, plan, lk->item))
+                {
+                    plan->why_name = lk->name;
+                    plan->why = "the target names something left changed by an earlier body that cannot be compiled alone";
+                    ok = false;
+                }
+            }
         }
+    }
+    // In item order again.
+    for (uint32_t a = 1u; a < plan->ntargets && ok; a += 1u)
+    {
+        const WfgTarget key = plan->targets[a];
+        uint32_t b = a;
+        while (b > 0u && plan->targets[b - 1u].item > key.item)
+        {
+            plan->targets[b] = plan->targets[b - 1u];
+            b -= 1u;
+        }
+        plan->targets[b] = key;
     }
     return ok;
 }

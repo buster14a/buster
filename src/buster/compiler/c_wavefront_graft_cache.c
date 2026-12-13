@@ -17,11 +17,12 @@
 #include <immintrin.h>
 
 #define WFG_CACHE_MAGIC UINT64_C(0x3254464152474657)
-#define WFG_CACHE_VERSION 4u
+#define WFG_CACHE_VERSION 6u
 
 #define WFG_UNIT_NO_SPLICE 0x0001u   // the object cannot be patched by function: see the reason bits
 #define WFG_UNIT_HAS_TIME 0x0002u    // __DATE__ or __TIME__ was expanded
 #define WFG_UNIT_HAS_COUNTER 0x0004u // __COUNTER__ was expanded
+#define WFG_UNIT_HAS_TLS 0x0008u     // thread-local sections: kept as they are, a target may not add to them
 #define WFG_UNIT_R_TILING 0x0100u    // function symbols do not tile .text in lowering order
 #define WFG_UNIT_R_ALIAS 0x0200u     // symbol aliases
 #define WFG_UNIT_R_PRAGMA 0x0400u    // push_macro, pop_macro or a pragma this prototype does not know
@@ -55,13 +56,6 @@ enum
     WFG_S_LEAKS,
     WFG_S_TEXT,
     WFG_S_COUNT,
-};
-
-typedef struct WfgHash WfgHash;
-struct WfgHash
-{
-    uint64_t lo;
-    uint64_t hi;
 };
 
 typedef struct WfgSection WfgSection;
@@ -149,16 +143,21 @@ struct WfgItem
     uint32_t ndrel;
     uint32_t nsym;
     uint32_t file;
-    uint32_t pad;
+    uint32_t buse_n;
     uint64_t dir_hash;
+    uint32_t buse_off; // the names the body's tokens hold, in IDS
+    uint32_t pad;
 };
 
 // A name some body left changed at file scope, and the item that did it.
 typedef struct WfgLeak WfgLeak;
 struct WfgLeak
 {
-    uint32_t item;
+    uint32_t item; // UINT32_MAX: not a body (a taint)
     uint32_t name;
+    uint32_t kind;  // WFG_LEAK_*
+    uint32_t flags; // WFG_LEAK_OPAQUE
+    uint64_t hash;
 };
 
 typedef struct WfgName WfgName;
@@ -171,7 +170,7 @@ struct WfgName
     uint32_t mac0;
     uint32_t mac_n;
     uint32_t sym;
-    uint32_t pad;
+    uint32_t mentions; // how many items name it, in their signature or body
 };
 
 typedef struct WfgMacro WfgMacro;
@@ -192,61 +191,6 @@ struct WfgSym
     uint32_t elf;
     uint32_t pad;
 };
-
-// --- Hash ---------------------------------------------------------------------------------------------------------
-// 128 bits by one AES round a 64-byte block, four lanes wide. It detects changes; it is not a cryptographic hash.
-// The same pass counts the newlines.
-
-static inline WfgHash wfg_hash_bytes(const uint8_t* p, uint64_t n, uint32_t* out_newlines)
-{
-    const __m512i key = _mm512_set_epi64(
-        (long long)UINT64_C(0x9e3779b97f4a7c15), (long long)UINT64_C(0xbf58476d1ce4e5b9), (long long)UINT64_C(0x94d049bb133111eb),
-        (long long)UINT64_C(0x2545f4914f6cdd1d), (long long)UINT64_C(0xd6e8feb86659fd93), (long long)UINT64_C(0xa0761d6478bd642f),
-        (long long)UINT64_C(0xe7037ed1a0b428db), (long long)UINT64_C(0x8ebc6af09c88c6e3));
-    const __m512i v_nl = _mm512_set1_epi8('\n');
-    __m512i st = _mm512_xor_si512(key, _mm512_set1_epi64((long long)n));
-    uint64_t nl = 0u;
-    uint64_t left = n;
-    while (left >= 64u)
-    {
-        const __m512i v = _mm512_loadu_si512((const void*)p);
-        nl += (uint64_t)__builtin_popcountll((uint64_t)_mm512_cmpeq_epi8_mask(v, v_nl));
-        st = _mm512_aesenc_epi128(_mm512_xor_si512(st, v), key);
-        p += 64u;
-        left -= 64u;
-    }
-    if (left != 0u)
-    {
-        const __mmask64 m = (__mmask64)((UINT64_C(1) << left) - 1u);
-        const __m512i v = _mm512_maskz_loadu_epi8(m, (const void*)p);
-        nl += (uint64_t)__builtin_popcountll((uint64_t)_mm512_mask_cmpeq_epi8_mask(m, v, v_nl));
-        st = _mm512_aesenc_epi128(_mm512_xor_si512(st, v), key);
-    }
-    st = _mm512_aesenc_epi128(st, key);
-    st = _mm512_aesenc_epi128(st, key);
-    const __m128i a = _mm512_extracti32x4_epi32(st, 0);
-    const __m128i b = _mm512_extracti32x4_epi32(st, 1);
-    const __m128i c = _mm512_extracti32x4_epi32(st, 2);
-    const __m128i d = _mm512_extracti32x4_epi32(st, 3);
-    __m128i h = _mm_aesenc_si128(_mm_aesenc_si128(a, b), _mm_aesenc_si128(c, d));
-    h = _mm_aesenc_si128(h, _mm512_castsi512_si128(key));
-    h = _mm_aesenc_si128(h, _mm_set1_epi64x((long long)n));
-    WfgHash out;
-    _mm_storeu_si128((__m128i*)&out, h);
-    if (out_newlines != NULL) *out_newlines = (uint32_t)nl;
-    return out;
-}
-
-static inline bool wfg_hash_equal(WfgHash a, WfgHash b)
-{
-    return ((a.lo ^ b.lo) | (a.hi ^ b.hi)) == 0u;
-}
-
-static inline WfgHash wfg_hash_mix(WfgHash a, WfgHash b)
-{
-    uint64_t pair[4] = { a.lo, a.hi, b.lo, b.hi };
-    return wfg_hash_bytes((const uint8_t*)pair, sizeof(pair), NULL);
-}
 
 static inline uint32_t wfg_name_hash(const uint8_t* s, uint32_t n)
 {
@@ -312,6 +256,7 @@ static uint32_t wfg_directive_end(const uint8_t* src, uint32_t off, uint32_t lim
 #define WFG_DIR_PRAGMA_OTHER 7u
 #define WFG_DIR_OTHER 8u
 #define WFG_DIR_NULL 9u
+#define WFG_DIR_PRAGMA_MACRO 10u
 
 static inline bool wfg_word_is(const uint8_t* s, uint32_t n, const char* w)
 {
@@ -366,7 +311,21 @@ static uint32_t wfg_directive_kind(const uint8_t* src, uint32_t off, uint32_t en
         const uint32_t pn = i - ps;
         const uint8_t* const pw = src + ps;
         kind = WFG_DIR_PRAGMA_OTHER;
-        if (wfg_word_is(pw, pn, "once") || wfg_word_is(pw, pn, "pack") || wfg_word_is(pw, pn, "GCC") || wfg_word_is(pw, pn, "clang") ||
+        if (wfg_word_is(pw, pn, "push_macro") || wfg_word_is(pw, pn, "pop_macro"))
+        {
+            // #pragma push_macro("NAME"): the name's history is no longer the #define and #undef lines alone.
+            while (i < end && src[i] != '"') i += 1u;
+            const uint32_t ns = i + 1u;
+            uint32_t ne = ns;
+            while (ne < end && wfg_is_ident_byte(src[ne])) ne += 1u;
+            if (ns < end && ne > ns)
+            {
+                *out_name_off = ns;
+                *out_name_len = ne - ns;
+                kind = WFG_DIR_PRAGMA_MACRO;
+            }
+        }
+        else if (wfg_word_is(pw, pn, "once") || wfg_word_is(pw, pn, "pack") || wfg_word_is(pw, pn, "GCC") || wfg_word_is(pw, pn, "clang") ||
             wfg_word_is(pw, pn, "message") || wfg_word_is(pw, pn, "region") || wfg_word_is(pw, pn, "endregion") ||
             wfg_word_is(pw, pn, "warning") || wfg_word_is(pw, pn, "comment") || wfg_word_is(pw, pn, "STDC") ||
             wfg_word_is(pw, pn, "optimize") || wfg_word_is(pw, pn, "intrinsic") || wfg_word_is(pw, pn, "function"))
@@ -381,9 +340,10 @@ static uint32_t wfg_directive_kind(const uint8_t* src, uint32_t off, uint32_t en
 //   Directives: every `#` that only white space and comments precede on its line counts as one, whatever state the
 //   text around it is in. Conditionals may stand in a body. #define and #undef lines may stand there too, and
 //   their text is hashed so that a later compile can tell they did not change. Anything else gives false.
-//   Parentheses: outside comments and literals they must balance, and be closed at every directive and at the end.
-//   An open one could be a macro call that goes on collecting arguments past the body's `}`, into text this path
-//   takes to be unchanged.
+//   Parentheses: outside comments and literals they must balance whichever branches of the body's conditionals
+//   are compiled: every branch ends at the depth its #if stood at, the depth is never negative, and it is zero at
+//   the end and at every #define and #undef. An open one could be a macro call that goes on collecting arguments
+//   past the body's `}`, into text this path takes to be unchanged.
 // (The engine reads no digraphs or trigraphs, so `#` is the only spelling.)
 BUSTER_WF_COLD
 static bool wfg_body_scan(const uint8_t* p, uint32_t n, uint64_t* out_dir_hash, bool* out_has_define)
@@ -391,6 +351,9 @@ static bool wfg_body_scan(const uint8_t* p, uint32_t n, uint64_t* out_dir_hash, 
     bool ok = true;
     int32_t if_depth = 0;
     int32_t paren = 0;
+    int32_t pack_depth = 0;
+    int32_t if_paren[64];
+    int32_t if_pack[64];
     uint32_t line = 0u;
     WfgHash acc = { 0u, 0u };
     bool has_define = false;
@@ -482,19 +445,67 @@ static bool wfg_body_scan(const uint8_t* p, uint32_t n, uint64_t* out_dir_hash, 
                 uint32_t name_off = 0u;
                 uint32_t name_len = 0u;
                 const uint32_t kind = wfg_directive_kind(p, i, end, &name_off, &name_len);
-                if (paren != 0) ok = false;
                 if (kind == WFG_DIR_CONDITIONAL)
                 {
                     uint32_t w = i + 1u;
                     while (w < end && (p[w] == ' ' || p[w] == '\t')) w += 1u;
-                    if (w + 1u < end && p[w] == 'i' && p[w + 1u] == 'f') if_depth += 1;
-                    else if (w + 4u < end && memcmp(p + w, "endif", 5u) == 0) if_depth -= 1;
+                    if (w + 1u < end && p[w] == 'i' && p[w + 1u] == 'f')
+                    {
+                        if (if_depth >= 64)
+                        {
+                            ok = false;
+                        }
+                        else
+                        {
+                            if_paren[if_depth] = paren;
+                            if_pack[if_depth] = pack_depth;
+                        }
+                        if_depth += 1;
+                    }
+                    else
+                    {
+                        // #elif, #else, #endif: the branch that ends here left the depths where it found them.
+                        if (if_depth <= 0 || if_depth > 64 || if_paren[if_depth - 1] != paren || if_pack[if_depth - 1] != pack_depth) ok = false;
+                        if (w + 4u < end && memcmp(p + w, "endif", 5u) == 0) if_depth -= 1;
+                    }
                     if (if_depth < 0) ok = false;
+                }
+                else if (paren != 0)
+                {
+                    ok = false;
                 }
                 else if (kind == WFG_DIR_DEFINE || kind == WFG_DIR_UNDEF)
                 {
                     has_define = true;
                     acc = wfg_hash_mix(acc, wfg_hash_bytes(p + i, end - i, NULL));
+                }
+                else if (kind == WFG_DIR_PRAGMA_OK)
+                {
+                    // #pragma pack may stand in a body where it leaves the packing as it found it, whatever that
+                    // was: every pop closes a push of this body, in the same branch of the body's conditionals.
+                    uint32_t w = i + 1u;
+                    while (w < end && (p[w] == ' ' || p[w] == '\t')) w += 1u;
+                    w += 6u; // "pragma"
+                    while (w < end && (p[w] == ' ' || p[w] == '\t')) w += 1u;
+                    if (w + 4u <= end && memcmp(p + w, "pack", 4u) == 0 && (w + 4u == end || !wfg_is_ident_byte(p[w + 4u])))
+                    {
+                        w += 4u;
+                        while (w < end && (p[w] == ' ' || p[w] == '\t' || p[w] == '(')) w += 1u;
+                        const int32_t floor = if_depth > 0 && if_depth <= 64 ? if_pack[if_depth - 1] : 0;
+                        if (w + 4u <= end && memcmp(p + w, "push", 4u) == 0) pack_depth += 1;
+                        else if (w + 3u <= end && memcmp(p + w, "pop", 3u) == 0) pack_depth -= 1;
+                        else if (pack_depth <= floor) ok = false;
+                        if (pack_depth < floor) ok = false;
+                    }
+                }
+                else if (kind == WFG_DIR_OTHER)
+                {
+                    // #error and #warning hold no state: where one runs, this compile and a full one fail alike.
+                    uint32_t w = i + 1u;
+                    while (w < end && (p[w] == ' ' || p[w] == '\t')) w += 1u;
+                    const bool is_error = w + 5u <= end && memcmp(p + w, "error", 5u) == 0;
+                    const bool is_warning = w + 7u <= end && memcmp(p + w, "warning", 7u) == 0;
+                    if (!is_error && !is_warning) ok = false;
                 }
                 else if (kind != WFG_DIR_NULL)
                 {
@@ -515,7 +526,7 @@ static bool wfg_body_scan(const uint8_t* p, uint32_t n, uint64_t* out_dir_hash, 
     }
     *out_dir_hash = acc.lo;
     *out_has_define = has_define;
-    return ok && if_depth == 0 && paren == 0;
+    return ok && if_depth == 0 && paren == 0 && pack_depth == 0;
 }
 
 // --- Building the index from a recording ----------------------------------------------------------------------------
@@ -686,7 +697,7 @@ static bool wfg_finalize(WfEngine* eng, WfgOut* o)
     if (g->escape_count != 0u || g->depth_faults != 0u) unit_flags |= WFG_UNIT_R_ESCAPE;
     if (g->dyn_unknown != 0u) unit_flags |= WFG_UNIT_R_DYN;
     if (eng->sym_alias_count != 0u) unit_flags |= WFG_UNIT_R_ALIAS;
-    if (eng->tdata_used != 0u || eng->tbss_used != 0u) unit_flags |= WFG_UNIT_R_TLS;
+    if (eng->tdata_used != 0u || eng->tbss_used != 0u) unit_flags |= WFG_UNIT_HAS_TLS;
     if (eng->cli_include_count != 0u) unit_flags |= WFG_UNIT_R_PRAGMA;
 
     // Names: every identifier of the compile keeps its id; the spellings are one block of TEXT.
@@ -773,6 +784,23 @@ static bool wfg_finalize(WfEngine* eng, WfgOut* o)
     uint32_t mi = 0u;
     for (uint32_t d = 0u; d < g->dir_count; d += 1u)
     {
+        if (dirs[d].kind == WFG_DIR_PRAGMA_MACRO)
+        {
+            uint32_t slot = wfg_name_hash(src + dirs[d].name_off, dirs[d].name_len) & (ht_cap - 1u);
+            while (ht[slot] != 0u)
+            {
+                const uint32_t cand = ht[slot];
+                const WfgName* const all_names = (const WfgName*)o->sec[WFG_S_NAMES].p;
+                if (all_names[cand].str_len == dirs[d].name_len &&
+                    memcmp(o->sec[WFG_S_TEXT].p + all_names[cand].str_off, src + dirs[d].name_off, dirs[d].name_len) == 0)
+                {
+                    const WfgLeak lk = { .item = UINT32_MAX, .name = cand, .kind = WFG_LEAK_TAINT, .flags = WFG_LEAK_OPAQUE, .hash = 0u };
+                    (void)wfg_out_push(o, WFG_S_LEAKS, &lk, sizeof(lk));
+                    break;
+                }
+                slot = (slot + 1u) & (ht_cap - 1u);
+            }
+        }
         if (dirs[d].kind == WFG_DIR_DEFINE || dirs[d].kind == WFG_DIR_UNDEF)
         {
             uint32_t id = 0u;
@@ -847,6 +875,7 @@ static bool wfg_finalize(WfEngine* eng, WfgOut* o)
         if (g->dyns[d].kind == 3u) unit_flags |= WFG_UNIT_HAS_COUNTER;
         if (g->dyns[d].kind == 4u || g->dyns[d].kind == 5u) unit_flags |= WFG_UNIT_HAS_TIME;
     }
+    if (g->time_used) unit_flags |= WFG_UNIT_HAS_TIME;
 
     // Items.
     const uint32_t nitems = g->item_count;
@@ -873,6 +902,24 @@ static bool wfg_finalize(WfEngine* eng, WfgOut* o)
         it.env_len = r->env_len;
         it.use_off = r->use_off;
         it.use_n = r->use_n;
+        it.buse_off = r->body_use_off;
+        it.buse_n = r->body_use_n;
+        {
+            // One mention per item for each name its signature or body holds.
+            const uint32_t* const all_ids = (const uint32_t*)g->ids.p;
+            WfgName* const all_names = (WfgName*)o->sec[WFG_S_NAMES].p;
+            const uint32_t epoch = ++g->seen_epoch;
+            for (uint32_t k = 0u; k < r->use_n; k += 1u)
+            {
+                const uint32_t id = all_ids[r->use_off + k];
+                if (id < nnames && g->seen[id] != epoch) { g->seen[id] = epoch; all_names[id].mentions += 1u; }
+            }
+            for (uint32_t k = 0u; k < r->body_use_n; k += 1u)
+            {
+                const uint32_t id = all_ids[r->body_use_off + k];
+                if (id < nnames && g->seen[id] != epoch) { g->seen[id] = epoch; all_names[id].mentions += 1u; }
+            }
+        }
         it.def_off = r->def_off;
         it.def_n = r->def_n;
         it.pack = r->pack;
@@ -909,7 +956,7 @@ static bool wfg_finalize(WfEngine* eng, WfgOut* o)
                 for (uint32_t d = dl; d < dr && d < g->dir_count; d += 1u)
                 {
                     if (dirs[d].kind == WFG_DIR_DEFINE || dirs[d].kind == WFG_DIR_UNDEF) it.flags |= WFG_F_DIR_DEFINE;
-                    else if (dirs[d].kind != WFG_DIR_CONDITIONAL && dirs[d].kind != WFG_DIR_NULL) it.flags |= WFG_F_DIRECTIVE;
+                    else if (dirs[d].kind != WFG_DIR_CONDITIONAL && dirs[d].kind != WFG_DIR_NULL && dirs[d].kind != WFG_DIR_PRAGMA_OK) it.flags |= WFG_F_DIRECTIVE;
                 }
                 bool has_define = false;
                 if (!wfg_body_scan(src + r->lbrace_off, r->rbrace_off + 1u - r->lbrace_off, &it.dir_hash, &has_define)) it.flags |= WFG_F_DIRECTIVE;
@@ -1048,7 +1095,13 @@ static bool wfg_finalize(WfEngine* eng, WfgOut* o)
 
     for (uint32_t k = 0u; k < g->leak_count; k += 1u)
     {
-        const WfgLeak lk = { .item = g->leaks[k].item, .name = g->leaks[k].name_id };
+        const WfgLeak lk = {
+            .item = g->leaks[k].item,
+            .name = g->leaks[k].name_id,
+            .kind = g->leaks[k].kind,
+            .flags = g->leaks[k].flags,
+            .hash = g->leaks[k].hash,
+        };
         (void)wfg_out_push(o, WFG_S_LEAKS, &lk, sizeof(lk));
     }
 
