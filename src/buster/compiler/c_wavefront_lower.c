@@ -9673,14 +9673,28 @@ static uint32_t wf_scan_addr_taken_cold(const WfTile* tile, uint32_t body_start,
                                      pk == WF_TOK_RBRACKET || pk == WF_TOK_INC || pk == WF_TOK_DEC);
             if (!is_bin_amp)
             {
-                // `&x`, `&(x)`, `&((x))` and macro-wrapped `&(M(x))` all name x: skip every `(` after the `&`.
-                // Over-marking only costs a frame slot; missing one leaves x in a register and is wrong code.
+                // `&x...` and `&(x...` mark x as before. Behind two or more `(` (`&((x))`, a macro-wrapped
+                // `&(M(x))`), x is marked when the `)`s right after it close every `(` and no `->` or `[`
+                // follows them: the operand is then x itself. `&((base + i))->f`, `&((t)->a[i])` and a
+                // binary `(s) & ((n) - 1)` name no local. Missing a mark leaves x in a register and is wrong
+                // code; an extra one costs a frame slot.
                 uint32_t aid = 0u;
                 uint32_t q = ai + 1u;
                 while (q < body_end && kinds[q] == WF_TOK_LPAREN) q += 1u;
                 if (q < body_end && kinds[q] == WF_TOK_IDENT)
                 {
-                    aid = datas[q];
+                    if (q - (ai + 1u) <= 1u)
+                    {
+                        aid = datas[q];
+                    }
+                    else
+                    {
+                        uint32_t r = q + 1u;
+                        while (r < body_end && kinds[r] == WF_TOK_RPAREN) r += 1u;
+                        const bool closes = (r - (q + 1u)) >= (q - (ai + 1u));
+                        const bool pointee = r < body_end && (kinds[r] == WF_TOK_ARROW || kinds[r] == WF_TOK_LBRACKET);
+                        if (closes && !pointee) aid = datas[q];
+                    }
                 }
                 if (aid != 0u && !wf_is_addr_taken(addr_taken_ids, nat, aid))
                 {
