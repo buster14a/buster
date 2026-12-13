@@ -606,20 +606,12 @@ jobs:
         # whole matrix.
         # `address` already combines ASan, UBSan, bounds and LSan; standalone UBSan remains
         # available for diagnosis but does not repeat the entire hosted suite.
-        sanitizer: ${{ fromJSON((github.event_name == 'pull_request' || needs.evidence.outputs.scope == 'plain') && '["none"]' || '["none", "address", "thread", "memory"]') }}
+        # The `native` architecture keeps its plain row alone (#2032); the vector pool carries all four configurations.
+        sanitizer: [none]
         optimization: [3]
         # The vector row, one pool of its configurations' items, where the sanitizer rows run (on a pull request it is
         # the matrix's own row, `none`); none in the `plain` scope, whose `native` row is its plain row.
         include: ${{ fromJSON((github.event_name == 'pull_request' || needs.evidence.outputs.scope == 'plain') && '[]' || '[{"host_arch":"vector","sanitizer":"none address thread memory","optimization":3}]') }}
-        # The `native` architecture keeps its plain row alone (#2032): tools/ci/nightly.c's plain verdict, the nightly
-        # window's credit from a candidate's run, reads it.
-        exclude:
-          - host_arch: native
-            sanitizer: address
-          - host_arch: native
-            sanitizer: thread
-          - host_arch: native
-            sanitizer: memory
     # The vector row's candidates and collectors read the run's artifacts and jobs (their claims and decisions); nothing
     # here writes but the artifacts.
     permissions:

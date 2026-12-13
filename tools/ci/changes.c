@@ -3974,7 +3974,7 @@ static bool changes_main_policy(Text workflow)
         { 1, "      fail-fast: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}" },
         { 1, BUSTER_CHANGES_HOST_ARCHES },
         { 1, BUSTER_CHANGES_VECTOR_ROWS },
-        { 1, "        sanitizer: ${{ fromJSON((github.event_name == 'pull_request' || needs.evidence.outputs.scope == 'plain') && '[\"none\"]' || '[\"none\", \"address\", \"thread\", \"memory\"]') }}" },
+        { 1, "        sanitizer: [none]" },
         { 1, "        optimization: [3]" },
         // The fuzz campaigns draw AVX-512 runners (#2924): drawn.yml's `fuzz` row, whose items are the campaigns
         // (changes_drawn_policy keeps them, and their fail-fast, in that file).
@@ -4198,10 +4198,10 @@ static void changes_test_main_policy(ChangesTest* test, Text workflow)
         { "  test:", "\"sanitizer\":\"none address thread memory\"", "\"sanitizer\":\"none\"", "the vector sanitizer configurations dropped" },
         { "  test:", "\"sanitizer\":\"none address thread memory\"", "\"sanitizer\":\"none address thread\"", "the vector memory configuration dropped" },
         { "  test:", " || needs.evidence.outputs.scope == 'plain') && '[]' || '[{", " || true) && '[]' || '[{", "the vector sanitizer configurations never run" },
-        { "  test:", "        sanitizer: ${{ fromJSON((github.event_name == 'pull_request' || needs.evidence.outputs.scope == 'plain') && '[\"none\"]' || '[\"none\", \"address\", \"thread\", \"memory\"]') }}", "        sanitizer: ${{ fromJSON((github.event_name == 'pull_request' || needs.evidence.outputs.scope == 'plain') && '[\"none\"]' || '[\"none\", \"thread\", \"memory\"]') }}", "missing address sanitizer" },
-        { "  test:", "        sanitizer: ${{ fromJSON((github.event_name == 'pull_request' || needs.evidence.outputs.scope == 'plain') && '[\"none\"]' || '[\"none\", \"address\", \"thread\", \"memory\"]') }}", "        sanitizer: ${{ fromJSON((github.event_name == 'pull_request' || needs.evidence.outputs.scope == 'plain') && '[\"none\"]' || '[\"none\", \"address\", \"memory\"]') }}", "missing thread sanitizer" },
-        { "  test:", "        sanitizer: ${{ fromJSON((github.event_name == 'pull_request' || needs.evidence.outputs.scope == 'plain') && '[\"none\"]' || '[\"none\", \"address\", \"thread\", \"memory\"]') }}", "        sanitizer: ${{ fromJSON((github.event_name == 'pull_request' || needs.evidence.outputs.scope == 'plain') && '[\"none\"]' || '[\"none\", \"address\", \"thread\"]') }}", "missing memory sanitizer" },
-        { "  test:", "        sanitizer: ${{ fromJSON((github.event_name == 'pull_request' || needs.evidence.outputs.scope == 'plain') && '[\"none\"]' || '[\"none\", \"address\", \"thread\", \"memory\"]') }}", "        sanitizer: ${{ fromJSON((github.event_name != 'schedule' || needs.evidence.outputs.scope == 'plain') && '[\"none\"]' || '[\"none\", \"address\", \"thread\", \"memory\"]') }}", "push gets plain matrix" },
+        { "  test:", "\"sanitizer\":\"none address thread memory\"", "\"sanitizer\":\"none thread memory\"", "missing address sanitizer" },
+        { "  test:", "\"sanitizer\":\"none address thread memory\"", "\"sanitizer\":\"none address memory\"", "missing thread sanitizer" },
+        { "  test:", "        sanitizer: [none]", "        sanitizer: [address]", "base matrix row missing plain none" },
+        { "  test:", "fromJSON((github.event_name == 'pull_request' || needs.evidence.outputs.scope == 'plain') && '[]'", "fromJSON((github.event_name != 'schedule' || needs.evidence.outputs.scope == 'plain') && '[]'", "push gets plain matrix" },
         { "  test:", "        optimization: [3]", "        optimization: [1]", "missing O3 optimization" },
         { "  test:", "    uses: " BUSTER_CHANGES_ROW_WORKFLOW_USES, "    uses: ./.github/workflows/absent.yml", "missing hosted row workflow" },
         { "  test:", "      hosted-tools: ${{ needs.prepare-hosted-tools.outputs.artifact-name }}", "      hosted-tools: ''", "rows without the verified preparation" },

@@ -1317,11 +1317,11 @@ struct ImportGroupGlobalCache
     uint32_t count;
 };
 
-static ImportResult import_vector_groups_cached(const ImportElf* elf, const ImportSymbols* symbols,
-                                                const uint32_t* group_headers, uint32_t group_count,
-                                                uint64_t member_words, const uint8_t* shf_group_bits,
-                                                const ImportGroupGlobalCache* global_cache,
-                                                ImportObject* object, uint64_t* out_hashes, uint8_t* out_hashed, Arena* arena)
+static __attribute__((unused)) ImportResult import_vector_groups_cached(const ImportElf* elf, const ImportSymbols* symbols,
+                                                                        const uint32_t* group_headers, uint32_t group_count,
+                                                                        uint64_t member_words, const uint8_t* shf_group_bits,
+                                                                        const ImportGroupGlobalCache* global_cache,
+                                                                        ImportObject* object, uint64_t* out_hashes, uint8_t* out_hashed, Arena* arena)
 {
     ImportResult result = { 0 };
     const uint32_t count = elf->section_count;
@@ -1488,14 +1488,6 @@ static ImportResult import_vector_groups_cached(const ImportElf* elf, const Impo
     }
     scratch_end(scratch);
     return result;
-}
-
-static __attribute__((unused)) ImportResult import_vector_groups(const ImportElf* elf, const ImportSymbols* symbols,
-                                                                 const uint32_t* group_headers, uint32_t group_count,
-                                                                 uint64_t member_words, const uint8_t* shf_group_bits,
-                                                                 ImportObject* object, Arena* arena)
-{
-    return import_vector_groups_cached(elf, symbols, group_headers, group_count, member_words, shf_group_bits, 0, object, 0, 0, arena);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

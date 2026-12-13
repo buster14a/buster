@@ -172,7 +172,6 @@
     ENTRY(FCARET_DIAGNOSTICS_MAX_LINES_EQ, "-fcaret-diagnostics-max-lines=") \
     ENTRY(FCF_PROTECTION, "-fcf-protection") \
     ENTRY(FCF_PROTECTION_EQ, "-fcf-protection=") \
-    ENTRY(FCF_PROTECTION_EQ_NONE, "-fcf-protection=none") \
     ENTRY(FCOLOR_DIAGNOSTICS, "-fcolor-diagnostics") \
     ENTRY(FCOMMON, "-fcommon") \
     ENTRY(FCONSTANT_CFSTRINGS, "-fconstant-cfstrings") \

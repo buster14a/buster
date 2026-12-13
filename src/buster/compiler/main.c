@@ -418,8 +418,8 @@ int run_snapshot_benchmark(int argc, char** argv);
 #include "buster/compiler/foreign_unwind_dedup_link.c"
 #include "buster/compiler/foreign_strings.c"
 #include "buster/compiler/foreign_strings_link.c"
-#include "buster/compiler/foreign_driver.c"
 #if BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE) || BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER)
+#include "buster/compiler/foreign_driver.c"
 #include "buster/compiler/foreign_test.c"
 #endif
 #if BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE)
@@ -1832,13 +1832,6 @@ static __attribute__((noinline)) int main_command(int argc, char** argv, bool* f
         result = run_foreign_unwind_benchmark(argc - 2, argv + 2);
     }
 #endif
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE) && argc >= 2 && strcmp(argv[1], "link-foreign") == 0)
-    {
-        result = run_foreign_link(argc - 2, argv + 2);
-        // The process exits next, with the link's inputs still mapped and its arenas reserved (ForeignDriverRun.terminal,
-        // #4273): one that started no lane leaves its address space's teardown to a helper (#1444).
-        lane_exit_helper_start();
-    }
 #if BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE)
     else if (BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE) && argc >= 2 && strcmp(argv[1], "benchmark-foreign-gc") == 0)
     {
@@ -2018,31 +2011,6 @@ static __attribute__((noinline)) int main_command(int argc, char** argv, bool* f
     }
 #endif
 #if BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND)
-    /* Short aliases of the canonical -lowering tests below (test-builtin-lowering, test-builtin-varargs, test-builtin-misc-lowering, test-builtin-float-lowering): same functions, dispatched again there. */
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND) && argc >= 2 && strcmp(argv[1], "test-builtin-lower") == 0)
-    {
-        result = run_builtin_lower_tests(argc - 2, argv + 2);
-    }
-#endif
-#if BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND)
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND) && argc >= 2 && strcmp(argv[1], "test-builtin-varargs-lower") == 0)
-    {
-        result = run_builtin_varargs_lower_tests(argc - 2, argv + 2);
-    }
-#endif
-#if BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND)
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND) && argc >= 2 && strcmp(argv[1], "test-builtin-misc-lower") == 0)
-    {
-        result = run_builtin_misc_lower_tests(argc - 2, argv + 2);
-    }
-#endif
-#if BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND)
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND) && argc >= 2 && strcmp(argv[1], "test-builtin-float-lower") == 0)
-    {
-        result = run_builtin_float_lower_tests(argc - 2, argv + 2);
-    }
-#endif
-#if BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND)
     else if (BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND) && argc >= 2 && strcmp(argv[1], "test-builtin-terminal-helpers") == 0)
     {
         result = run_builtin_terminal_helper_tests(argc - 2, argv + 2);
@@ -2153,12 +2121,10 @@ static __attribute__((noinline)) int main_command(int argc, char** argv, bool* f
     {
         result = run_tier1_certificate_benchmark(argc - 2, argv + 2);
     }
-#if BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND)
     else if (BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND) && argc >= 2 && strcmp(argv[1], "benchmark-tier1-select-source") == 0)
     {
         result = run_tier1_select_source_benchmark(argc - 2, argv + 2);
     }
-#endif
 #endif
 #if BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER)
     else if (BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER) && argc >= 2 && strcmp(argv[1], "benchmark-tier1-code-certificate") == 0)
@@ -2283,15 +2249,12 @@ static __attribute__((noinline)) int main_command(int argc, char** argv, bool* f
         result = run_tier1_frame_benchmark(argc - 1, argv + 1);
     }
 #if BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND)
-#if BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND)
     else if (BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND) && argc >= 2 && strcmp(argv[1], "test-tier0") == 0)
     {
         result = run_tier0_tests(argc - 2, argv + 2);
     }
 #endif
-#endif
 #if BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND)
-    /* Canonical spellings; the short -lower names above are aliases of these four tests. */
     else if (BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND) && argc >= 2 && strcmp(argv[1], "test-builtin-lowering") == 0)
     {
         result = run_builtin_lower_tests(argc - 2, argv + 2);
@@ -2464,12 +2427,10 @@ static __attribute__((noinline)) int main_command(int argc, char** argv, bool* f
     {
         result = run_ir_sroa_tests(argc - 1, argv + 1);
     }
-#if BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND)
     else if (BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND) && argc >= 2 && strcmp(argv[1], "test-tier1-select") == 0)
     {
         result = run_tier1_select_tests(argc - 2, argv + 2);
     }
-#endif
     else if (BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND) && argc >= 2 && strcmp(argv[1], "test-tier1-liveness") == 0)
     {
         result = run_tier1_liveness_tests(argc - 2, argv + 2);

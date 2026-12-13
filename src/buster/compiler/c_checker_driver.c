@@ -20163,7 +20163,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     }
     const bool lean_arenas = !tape_disabled && compile_only && !assembly && !dependency_opt && !BUSTER_SANITIZER_RESOURCES &&
                              (warm_directory == NULL || warm_directory[0] == 0) &&
-                             warm_flags == 0 && count <= 128 && arg_bytes <= 8192u && getenv("BUSTER_NO_DIRECT") == NULL;
+                             warm_flags == 0 && count <= 128 && arg_bytes <= 8192u;
     _Alignas(64) uint8_t lean_arena_buf[65536];
     _Alignas(64) uint8_t lean_scratch_buf[131072];
     const bool warm_begun = !lean_arenas && arena_warm_begin(warm_directory != NULL && warm_directory[0] != 0 ? warm_directory : NULL, warm_flags);

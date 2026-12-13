@@ -905,34 +905,6 @@ static ForeignLinkResult foreign_link_names(ForeignLink* output, const Foreign* 
     return result;
 }
 
-static __attribute__((unused)) void foreign_link_count_rela_bytes(String8 bytes, ForeignPath path, uint64_t* fixups, uint64_t* entries)
-{
-    const uint64_t count = bytes.length / sizeof(Elf64_Rela);
-    uint64_t counted = 0;
-    if (path == FOREIGN_PATH_VECTOR)
-    {
-        const __m512i low32 = _mm512_set1_epi64(BUSTER_IMPORT_LOW32);
-        for (uint64_t first = 0; first < count; first += BUSTER_IMPORT_BATCH)
-        {
-            const uint32_t n = (uint32_t)(count - first < BUSTER_IMPORT_BATCH ? count - first : BUSTER_IMPORT_BATCH);
-            const __m512i infos = import_load_records3_word1(bytes.pointer + first * sizeof(Elf64_Rela), n);
-            const __m512i types = _mm512_and_si512(infos, low32);
-            counted += (uint64_t)__builtin_popcount(_mm512_test_epi64_mask(types, types) & import_lane_mask(n));
-        }
-    }
-    else
-    {
-        for (uint64_t r = 0; r < count; r += 1)
-        {
-            Elf64_Rela relocation;
-            memcpy(&relocation, bytes.pointer + r * sizeof(Elf64_Rela), sizeof(relocation));
-            counted += ELF64_R_TYPE(relocation.r_info) != R_X86_64_NONE ? 1 : 0;
-        }
-    }
-    *fixups = counted;
-    *entries = count;
-}
-
 static __attribute__((noinline)) bool foreign_link_relocations_unwind_entries(ImportFixupPass* pass, Link* link, const ImportSymbols* symbols,
                                                                                const ImportObject* object, AtomId atom, String8 entries,
                                                                                __m512i kinds, Arena* scratch, ImportResult* refusal)
@@ -1026,20 +998,10 @@ static ImportResult foreign_link_relocations_range_checked(ForeignLink* output, 
     return result;
 }
 
-static __attribute__((unused)) ImportResult foreign_link_relocations_range(ForeignLink* output, const Foreign* foreign, uint32_t id, uint32_t reloc_begin, uint32_t reloc_end, ForeignPath path, Arena* arena)
-{
-    return foreign_link_relocations_range_checked(output, foreign, id, reloc_begin, reloc_end, path, 0, 0, arena);
-}
-
 static __attribute__((unused)) ImportResult foreign_link_relocations_checked(ForeignLink* output, const Foreign* foreign, uint32_t id, ForeignPath path,
                                                                              const ImportFixupCheck* check, bool* out_all_checked, Arena* arena)
 {
     return foreign_link_relocations_range_checked(output, foreign, id, 0, foreign->objects[id].relocation_count, path, check, out_all_checked, arena);
-}
-
-static __attribute__((unused)) ImportResult foreign_link_relocations(ForeignLink* output, const Foreign* foreign, uint32_t id, ForeignPath path, Arena* arena)
-{
-    return foreign_link_relocations_range_checked(output, foreign, id, 0, foreign->objects[id].relocation_count, path, 0, 0, arena);
 }
 
 // Preserve the resolver's needed-library choices, including an unversioned as-needed DSO. Original ELF version
@@ -3027,16 +2989,6 @@ static void foreign_link_build_end_after_copies(ForeignLinkBuild* build)
         result = (ForeignLinkResult){ 0 };
     }
     build->result = result;
-}
-
-static __attribute__((unused)) void foreign_link_build_end(ForeignLinkBuild* build)
-{
-    foreign_link_build_end_before_copies(build);
-    if (build->result.error == FOREIGN_LINK_ERROR_NONE && runtime_kind_is_dynamic_executable(build->kind))
-    {
-        build->result = foreign_link_copies(build->output, build->foreign, build->arena, build->has_shared_names);
-    }
-    foreign_link_build_end_after_copies(build);
 }
 
 // A static executable's and a static PIE's ExecutableRuntime, and a static PIE's ExecutableDynamic, as dynamic.c's

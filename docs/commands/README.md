@@ -78,7 +78,6 @@ table are entry points, not an exhaustive list of every subtest or flag.
 | `measure-node-machine --shadow --facts`, `--facts-lean`, `--facts-loads`, `--facts-operators` | `c_check_node_machine_facts.c` | [lowering](lowering.md#the-fact-words-2850s-step-1) |
 | `measure-node-machine --shadow --facts-reads` | `c_check_node_machine_reads.c` | [lowering](lowering.md#what-reads-ts-record-2850s-step-2) |
 | `dev.sh build, paths, asm` | `tools/performance/dev.sh` | [hand-edit measurements](profiling.md#measuring-a-hand-edit) |
-| micro-architecture campaign (`run.sh`, `uarch test`) | `tools/microarch/run.sh`, `tools/microarch/uarch.c` | [microarch](microarch.md) |
 | `test-object-writer, benchmark-object-writer` | `object_writer.c` | [object-writer](object-writer.md) |
 | `test-oracle-cache, BUSTER_ORACLE_CACHE` | `oracle_cache.c` | [oracle-cache](oracle-cache.md) |
 | `parallel, test-parallel, test-tool` | `parallel.c`, `test_tool.c` | [parallel](parallel.md) |
@@ -163,7 +162,6 @@ The original section titles are retained in their owning guides.
 - [Foreign corpus test](foreign-corpus.md#foreign-corpus-test).
 - [DCO sign-off tooling](dco.md#dco-sign-off-tooling).
 - [all-core gauge](all-core.md#all-core-gauge).
-- [Micro-architecture campaign](microarch.md#micro-architecture-campaign).
 - [Dataflow tests](dataflow.md#dataflow-tests).
 - [Dataflow benchmark](dataflow.md#dataflow-benchmark).
 - [Preprocessor harness tests](preprocessor-fuzz.md#preprocessor-harness-tests).
