@@ -263,7 +263,7 @@ static __attribute__((noinline)) uint32_t node_flat_compact(const CheckInputRead
     uint32_t result = 0;
     uint32_t position = first;
     const __m512i lane_steps = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
-    for (; !false && indexed && position < end; position += 16)
+    for (; indexed && position < end; position += 16)
     {
         const uint32_t length = end - position < 16 ? end - position : 16;
         const __mmask16 lanes = (__mmask16)_bzhi_u32(UINT32_MAX, length);
@@ -353,7 +353,7 @@ static __attribute__((noinline)) void node_flat_classify(NodeFlat* flat, uint32_
     const __m512i ops_high = _mm512_cvtepu8_epi32(_mm_load_si128((const __m128i*)(node_flat_class_ops + 16)));
     const __m512i flags_low = _mm512_slli_epi32(_mm512_cvtepu8_epi32(_mm_load_si128((const __m128i*)node_flat_class_flags)), 24);
     const __m512i flags_high = _mm512_slli_epi32(_mm512_cvtepu8_epi32(_mm_load_si128((const __m128i*)(node_flat_class_flags + 16))), 24);
-    for (; !false && i < work; i += 16)
+    for (; i < work; i += 16)
     {
         const uint32_t length = work - i < 16 ? work - i : 16;
         const __mmask16 lanes = (__mmask16)_bzhi_u32(UINT32_MAX, length);

@@ -499,23 +499,20 @@ static uint32_t check_overload_rank_order(const uint8_t* left, const uint8_t* ri
     uint32_t bad_order = 0;
     uint32_t rank_order = 0;
     uint32_t i = 0;
-    if (!false)
+    const __m512i bad = _mm512_set1_epi8(CHECK_OVERLOAD_BAD_POINTER);
+    while (i < count)
     {
-        const __m512i bad = _mm512_set1_epi8(CHECK_OVERLOAD_BAD_POINTER);
-        while (i < count)
-        {
-            const uint32_t lanes = count - i < 64 ? count - i : 64;
-            const __mmask64 active = lanes == 64 ? UINT64_MAX : (UINT64_C(1) << lanes) - 1;
-            const __m512i l = _mm512_maskz_loadu_epi8(active, left + i);
-            const __m512i r = _mm512_maskz_loadu_epi8(active, right + i);
-            const uint64_t lb = _mm512_mask_cmpeq_epi8_mask(active, l, bad);
-            const uint64_t rb = _mm512_mask_cmpeq_epi8_mask(active, r, bad);
-            bad_order |= (rb & ~lb) != 0 ? 1u : 0u;
-            bad_order |= (lb & ~rb) != 0 ? 2u : 0u;
-            rank_order |= _mm512_mask_cmplt_epu8_mask(active, l, r) != 0 ? 1u : 0u;
-            rank_order |= _mm512_mask_cmpgt_epu8_mask(active, l, r) != 0 ? 2u : 0u;
-            i += lanes;
-        }
+        const uint32_t lanes = count - i < 64 ? count - i : 64;
+        const __mmask64 active = lanes == 64 ? UINT64_MAX : (UINT64_C(1) << lanes) - 1;
+        const __m512i l = _mm512_maskz_loadu_epi8(active, left + i);
+        const __m512i r = _mm512_maskz_loadu_epi8(active, right + i);
+        const uint64_t lb = _mm512_mask_cmpeq_epi8_mask(active, l, bad);
+        const uint64_t rb = _mm512_mask_cmpeq_epi8_mask(active, r, bad);
+        bad_order |= (rb & ~lb) != 0 ? 1u : 0u;
+        bad_order |= (lb & ~rb) != 0 ? 2u : 0u;
+        rank_order |= _mm512_mask_cmplt_epu8_mask(active, l, r) != 0 ? 1u : 0u;
+        rank_order |= _mm512_mask_cmpgt_epu8_mask(active, l, r) != 0 ? 2u : 0u;
+        i += lanes;
     }
     for (; i < count; i += 1)
     {

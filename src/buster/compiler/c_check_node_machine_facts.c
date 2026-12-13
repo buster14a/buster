@@ -5718,41 +5718,27 @@ static inline __attribute__((always_inline)) uint32_t node_facts_window_names_by
                                                                                  uint32_t first, uint32_t count, const bool scalar)
 {
     uint32_t names = 0;
-    if (false)
+    const __m512i step = _mm512_set1_epi32(16);
+    __m512i places = _mm512_set_epi32(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
+    for (uint32_t i = 0; i < count; i += 16)
     {
-        for (uint32_t r = 0; r < count; r += 1)
-        {
-            if (kinds[r] == BUSTER_NODE_FACTS_IDENTIFIER)
-            {
-                node_facts_window_name(facts, kinds, entries, r, front->tokens[first + r]);
-                names += 1;
-            }
-        }
+        const uint32_t live = count - i < 16 ? count - i : 16;
+        const __mmask16 mask = (__mmask16)((1u << live) - 1);
+        const __mmask16 found = _mm_mask_cmpeq_epi8_mask(mask, _mm_maskz_loadu_epi8(mask, kinds + i), _mm_set1_epi8(BUSTER_NODE_FACTS_IDENTIFIER));
+        _mm512_storeu_si512(list + names, _mm512_maskz_compress_epi32(found, places));
+        names += (uint32_t)__builtin_popcount((uint32_t)found);
+        places = _mm512_add_epi32(places, step);
     }
-    else
+    const uint32_t* numbers = facts->numbers;
+    const uint64_t* lines = facts->lines;
+    for (uint32_t k = 0; k < names; k += 1)
     {
-        const __m512i step = _mm512_set1_epi32(16);
-        __m512i places = _mm512_set_epi32(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
-        for (uint32_t i = 0; i < count; i += 16)
-        {
-            const uint32_t live = count - i < 16 ? count - i : 16;
-            const __mmask16 mask = (__mmask16)((1u << live) - 1);
-            const __mmask16 found = _mm_mask_cmpeq_epi8_mask(mask, _mm_maskz_loadu_epi8(mask, kinds + i), _mm_set1_epi8(BUSTER_NODE_FACTS_IDENTIFIER));
-            _mm512_storeu_si512(list + names, _mm512_maskz_compress_epi32(found, places));
-            names += (uint32_t)__builtin_popcount((uint32_t)found);
-            places = _mm512_add_epi32(places, step);
-        }
-        const uint32_t* numbers = facts->numbers;
-        const uint64_t* lines = facts->lines;
-        for (uint32_t k = 0; k < names; k += 1)
-        {
-            __builtin_prefetch(lines + 4 * (uint64_t)(numbers[entries[list[k]]] & ~BUSTER_NODE_FACTS_LINE_UNSETTLED));
-        }
-        for (uint32_t k = 0; k < names; k += 1)
-        {
-            const uint32_t r = list[k];
-            node_facts_window_name(facts, kinds, entries, r, front->tokens[first + r]);
-        }
+        __builtin_prefetch(lines + 4 * (uint64_t)(numbers[entries[list[k]]] & ~BUSTER_NODE_FACTS_LINE_UNSETTLED));
+    }
+    for (uint32_t k = 0; k < names; k += 1)
+    {
+        const uint32_t r = list[k];
+        node_facts_window_name(facts, kinds, entries, r, front->tokens[first + r]);
     }
     return names;
 }
