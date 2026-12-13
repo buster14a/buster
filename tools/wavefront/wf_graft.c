@@ -141,17 +141,284 @@ static void wfg_huge_pages(bool on)
     (void)prctl(PR_SET_THP_DISABLE, on ? 0 : 1, 0, 0, 0);
 }
 
+static const char* wfg_patch_how; // how the last patch reached the object: "place", "copy" or "file"
+
 static void wfg_print_stats(const char* mode, const WfgPlan* plan, const char* why)
 {
     if (wfg_cfg.stats)
     {
         const uint64_t end = wfg_now();
-        fprintf(stderr, "graft: %s total=%.1fus open=%.1f verify=%.1f plan=%.1f mini=%.1f relink=%.1f write=%.1f update=%.1f targets=%u env_items=%u mini_bytes=%llu%s%s\n",
+        fprintf(stderr, "graft: %s total=%.1fus open=%.1f verify=%.1f plan=%.1f mini=%.1f relink=%.1f write=%.1f update=%.1f targets=%u env_items=%u mini_bytes=%llu%s%s%s%s\n",
                 mode, (double)(end - wfg_times.t0) / 1e3, (double)wfg_times.open / 1e3, (double)wfg_times.verify / 1e3,
                 (double)wfg_times.plan / 1e3, (double)wfg_times.mini / 1e3, (double)wfg_times.relink / 1e3, (double)wfg_times.write / 1e3,
                 (double)wfg_times.update / 1e3, plan != NULL ? plan->ntargets : 0u, plan != NULL ? plan->env_items : 0u,
-                plan != NULL ? (unsigned long long)plan->mini_len : 0ull, why != NULL ? " why=" : "", why != NULL ? why : "");
+                plan != NULL ? (unsigned long long)plan->mini_len : 0ull, wfg_patch_how != NULL ? " how=" : "", wfg_patch_how != NULL ? wfg_patch_how : "",
+                why != NULL ? " why=" : "", why != NULL ? why : "");
     }
+}
+
+// --- What a server keeps between builds ------------------------------------------------------------------------------
+// The index and the object of the unit it built last stay mapped, and with them where every item's bytes start in the
+// object. The next build of that unit finds them as it left them, after checking that they are still the files' own:
+// the index by its file and its generation count (anyone who patches it counts one up), the object by the identity
+// the index recorded for it. Whatever else happens to the unit (a refusal, a compile from scratch, another process),
+// all of it is let go and read again from the files.
+typedef struct WfgKept WfgKept;
+struct WfgKept
+{
+    bool have_index;
+    char idx_path[1100];
+    uint64_t idx_dev;
+    uint64_t idx_ino;
+    uint32_t generation; // the index's, when this server last finished with it
+    WfgCache cache;
+    bool have_geo;       // geo and item_at are those of `generation`
+    WfgGeo geo;
+    uint32_t* geo_mem;
+    uint32_t* item_at;
+    uint32_t geo_cap;    // positions there is room for
+    uint8_t* obj;        // the object, mapped to be written: `obj_room` bytes of mapping
+    uint64_t obj_room;
+    int obj_fd;
+    uint64_t obj_dev;
+    uint64_t obj_ino;
+};
+
+static WfgKept wfg_kept;
+
+static void wfg_kept_drop_object(void)
+{
+    if (wfg_kept.obj != NULL)
+    {
+        (void)munmap(wfg_kept.obj, (size_t)wfg_kept.obj_room);
+        (void)close(wfg_kept.obj_fd);
+        wfg_kept.obj = NULL;
+        wfg_kept.obj_fd = -1;
+    }
+}
+
+static void wfg_kept_drop(void)
+{
+    wfg_kept_drop_object();
+    if (wfg_kept.have_index)
+    {
+        (void)munmap(wfg_kept.cache.base, (size_t)wfg_kept.cache.size);
+        if (wfg_kept.cache.fd >= 0) (void)close(wfg_kept.cache.fd);
+        wfg_kept.have_index = false;
+        wfg_cache_kept_base = NULL;
+    }
+    wfg_kept.have_geo = false;
+}
+
+// The index for a build: in a server the mapping kept from the last build of the unit, when it is still the file's.
+static bool wfg_cache_attach(WfgCache* c, const char* idx_path, WfgHash key)
+{
+    bool ok = false;
+    if (wfg_serving && wfg_kept.have_index && strcmp(wfg_kept.idx_path, idx_path) == 0)
+    {
+        struct stat st;
+        const WfgHeader* const h = wfg_kept.cache.h;
+        ok = stat(idx_path, &st) == 0 && (uint64_t)st.st_dev == wfg_kept.idx_dev && (uint64_t)st.st_ino == wfg_kept.idx_ino &&
+             (uint64_t)st.st_size == wfg_kept.cache.size && h->magic == WFG_CACHE_MAGIC && h->version == WFG_CACHE_VERSION && h->dirty == 0u &&
+             h->generation == wfg_kept.generation && wfg_hash_equal(h->key, key);
+        if (ok)
+        {
+            *c = wfg_kept.cache;
+            c->geo = wfg_kept.have_geo ? &wfg_kept.geo : NULL;
+            c->item_at = wfg_kept.have_geo ? wfg_kept.item_at : NULL;
+        }
+    }
+    if (!ok)
+    {
+        if (wfg_serving) wfg_kept_drop();
+        ok = wfg_cache_open(c, idx_path, key);
+        struct stat st;
+        if (ok && wfg_serving && strlen(idx_path) < sizeof(wfg_kept.idx_path) && fstat(c->fd, &st) == 0)
+        {
+            memcpy(wfg_kept.idx_path, idx_path, strlen(idx_path) + 1u);
+            wfg_kept.idx_dev = (uint64_t)st.st_dev;
+            wfg_kept.idx_ino = (uint64_t)st.st_ino;
+            wfg_kept.generation = c->h->generation;
+            wfg_kept.cache = *c;
+            wfg_kept.have_index = true;
+            wfg_cache_kept_base = c->base;
+        }
+    }
+    return ok;
+}
+
+// After a build that left the unit in order: the index as it is now is the one kept.
+static void wfg_kept_settle(const WfgCache* c)
+{
+    if (wfg_kept.have_index && c->base == wfg_kept.cache.base)
+    {
+        if (wfg_kept.generation != c->h->generation) wfg_kept.have_geo = false;
+        wfg_kept.cache = *c;
+        wfg_kept.cache.geo = NULL;
+        wfg_kept.cache.item_at = NULL;
+        wfg_kept.generation = c->h->generation;
+    }
+}
+
+// Where every item's bytes start, for the kept index as it is now: worked out when the server has nothing to answer.
+static void wfg_kept_geometry(void)
+{
+    if (wfg_kept.have_index && !wfg_kept.have_geo)
+    {
+        const WfgCache* const c = &wfg_kept.cache;
+        const uint32_t n = c->nitems + c->h->inline_emitted;
+        if (n + 1u > wfg_kept.geo_cap)
+        {
+            free(wfg_kept.geo_mem);
+            free(wfg_kept.item_at);
+            wfg_kept.geo_cap = n + 1u + n / 8u;
+            wfg_kept.geo_mem = (uint32_t*)malloc((size_t)wfg_kept.geo_cap * 7u * sizeof(uint32_t));
+            wfg_kept.item_at = (uint32_t*)malloc((size_t)wfg_kept.geo_cap * sizeof(uint32_t));
+            if (wfg_kept.geo_mem == NULL || wfg_kept.item_at == NULL) wfg_kept.geo_cap = 0u;
+        }
+        if (wfg_kept.geo_cap != 0u)
+        {
+            wfg_item_positions(c, wfg_kept.item_at);
+            wfg_kept.have_geo = wfg_geo_build(c, &wfg_kept.geo, wfg_kept.item_at, NULL, NULL, NULL, wfg_kept.geo_mem);
+        }
+    }
+}
+
+// The object, mapped to be written, with room to grow. `st` is what the path holds now.
+static bool wfg_kept_object(const char* obj_path, const struct stat* st, uint64_t need)
+{
+    bool ok = wfg_kept.obj != NULL && wfg_kept.obj_dev == (uint64_t)st->st_dev && wfg_kept.obj_ino == (uint64_t)st->st_ino && need <= wfg_kept.obj_room;
+    if (!ok)
+    {
+        wfg_kept_drop_object();
+        const int fd = open(obj_path, O_RDWR);
+        struct stat fst;
+        if (fd >= 0 && fstat(fd, &fst) == 0 && fst.st_dev == st->st_dev && fst.st_ino == st->st_ino && fst.st_size == st->st_size)
+        {
+            const uint64_t room = (need * 2u + (UINT64_C(4) << 20) + 4095u) & ~UINT64_C(4095);
+            void* const m = mmap(NULL, (size_t)room, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+            if (m != MAP_FAILED)
+            {
+                (void)madvise(m, (size_t)st->st_size, WFG_MADV_POPULATE_READ);
+                wfg_kept.obj = (uint8_t*)m;
+                wfg_kept.obj_room = room;
+                wfg_kept.obj_fd = fd;
+                wfg_kept.obj_dev = (uint64_t)st->st_dev;
+                wfg_kept.obj_ino = (uint64_t)st->st_ino;
+                ok = true;
+            }
+        }
+        if (!ok && fd >= 0) (void)close(fd);
+    }
+    return ok;
+}
+
+// A server's patch: the object is edited where it lies, through the mapping the server keeps of it. From the first
+// byte written until the index is brought up to date, the index says so (its dirty mark), and a build that finds
+// it so compiles from scratch.
+static bool wfg_patch_kept(WfgCache* c, WfgPlan* plan, const char* obj_path)
+{
+    bool ok = false;
+    uint64_t t0 = wfg_now();
+    struct stat st;
+    static WfgRelink rl;
+    if (stat(obj_path, &st) != 0 || !wfg_output_matches(c->h, &st))
+    {
+        plan->why = "the object is not the one the last build left";
+    }
+    else if (!wfg_kept_object(obj_path, &st, (uint64_t)st.st_size))
+    {
+        plan->why = "the object cannot be mapped";
+    }
+    else
+    {
+        if (c->geo == NULL)
+        {
+            // The first patch since the index was mapped: the geometry is worked out now, in scratch memory.
+            uint32_t* const item_at = (uint32_t*)wfg_alloc_raw((uint64_t)(c->nitems + c->h->inline_emitted + 1u) * sizeof(uint32_t));
+            WfgGeo* const geo = (WfgGeo*)wfg_alloc(sizeof(WfgGeo));
+            if (item_at != NULL && geo != NULL)
+            {
+                wfg_item_positions(c, item_at);
+                if (wfg_geo_build(c, geo, item_at, NULL, NULL, NULL, NULL))
+                {
+                    c->geo = geo;
+                    c->item_at = item_at;
+                }
+            }
+        }
+        const uint64_t old_size = (uint64_t)st.st_size;
+        c->h->dirty = 1u;
+        int placed = wfg_patch_in_place(c, plan, wfg_kept.obj, old_size, wfg_kept.obj_room, wfg_kept.obj_fd, &rl);
+        wfg_patch_how = "place";
+        if (placed == WFG_PLACE_OTHER)
+        {
+            // Any other edit: the whole new object is made in memory from the old one, then copied over it.
+            wfg_patch_how = "copy";
+            uint64_t cap = old_size + 4096u;
+            for (uint32_t t = 0u; t < plan->nlink; t += 1u)
+            {
+                const WfgFrag* const fr = &plan->link[t]->frag;
+                cap += (uint64_t)fr->text_len + fr->rod_len + fr->dat_len + 64u + (uint64_t)(fr->nrel + fr->ndrel) * sizeof(Elf64_Rela);
+                for (uint32_t f = 0u; f < fr->nsyms; f += 1u) cap += sizeof(Elf64_Sym) + fr->syms[f].str_len + 1u;
+            }
+            uint8_t* const mem = (uint8_t*)wfg_alloc_raw(cap);
+            if (mem == NULL)
+            {
+                plan->why = "out of memory";
+            }
+            else if (wfg_relink(c, plan, wfg_kept.obj, old_size, -1, mem, cap, false, &rl))
+            {
+                // Nothing of the object has been written yet. It grows before the copy and shrinks after it.
+                placed = WFG_PLACE_REFUSED;
+                plan->why = "the object could not be written";
+                if ((rl.out_size <= wfg_kept.obj_room || wfg_kept_object(obj_path, &st, rl.out_size)) &&
+                    (rl.out_size <= old_size || ftruncate(wfg_kept.obj_fd, (off_t)rl.out_size) == 0))
+                {
+                    memcpy(wfg_kept.obj, mem, (size_t)rl.out_size);
+                    if (rl.out_size >= old_size || ftruncate(wfg_kept.obj_fd, (off_t)rl.out_size) == 0)
+                    {
+                        placed = WFG_PLACE_DONE;
+                        plan->why = NULL;
+                    }
+                }
+            }
+        }
+        wfg_times.relink = wfg_now() - t0;
+        t0 = wfg_now();
+        struct stat ost;
+        if (placed == WFG_PLACE_DONE)
+        {
+            // The object's times are set here: a write through a mapping does not reliably move them.
+            if (futimens(wfg_kept.obj_fd, NULL) == 0 && fstat(wfg_kept.obj_fd, &ost) == 0)
+            {
+                wfg_times.write = wfg_now() - t0;
+                t0 = wfg_now();
+                if (wfg_cache_update(c, plan, &rl))
+                {
+                    c->h->obj_hash = (WfgHash){ 0u, 0u }; // none taken: a server trusts the object by its identity
+                    wfg_record_output(c->h, &ost);
+                }
+                else
+                {
+                    // The object is written and right; the index could not follow it: drop the index.
+                    c->h->magic = 0u;
+                }
+                ok = true;
+                wfg_times.update = wfg_now() - t0;
+            }
+            else
+            {
+                plan->why = "the object's times could not be set";
+            }
+        }
+        else if (placed == WFG_PLACE_OTHER)
+        {
+            // Refused before a byte of the object was written: the index still describes it.
+            c->h->dirty = 0u;
+        }
+    }
+    return ok;
 }
 
 // Compiles the reduced unit and patches the cached object. False means: compile the unit from scratch.
@@ -201,6 +468,7 @@ static bool wfg_rebuild(WfgCache* c, WfgPlan* plan, const char* obj_path, const 
     wfg_times.mini = wfg_now() - t0;
     plan->retry = ex == WFG_EXTRACT_RETRY;
     if (ex != WFG_EXTRACT_OK) return false;
+    if (wfg_serving) return wfg_patch_kept(c, plan, obj_path);
 
     // The new object is made from the old one, which stays in place until the new one is whole. Where the cache and
     // the output share a filesystem, the new one is written over a spare file the cache keeps (the object before
@@ -238,8 +506,9 @@ static bool wfg_rebuild(WfgCache* c, WfgPlan* plan, const char* obj_path, const 
             {
                 plan->why = "the object changed on disk";
             }
-            else if (wfg_relink(c, plan, old, (uint64_t)st.st_size, nfd, hashed, &rl))
+            else if (wfg_relink(c, plan, old, (uint64_t)st.st_size, nfd, NULL, 0u, hashed, &rl))
             {
+                wfg_patch_how = "file";
                 wfg_times.relink = wfg_now() - t0;
                 t0 = wfg_now();
                 struct stat ost;
@@ -395,7 +664,8 @@ static int wfg_unit_try(WfgCache* cache, WfgPlan* plan, const char* idx_path, Wf
     int result = WFG_TRY_FULL;
     *patched = false;
     uint64_t t0 = wfg_now();
-    const bool opened = wfg_cache_open(cache, idx_path, key);
+    wfg_patch_how = NULL;
+    const bool opened = wfg_cache_attach(cache, idx_path, key);
     wfg_times.open = wfg_now() - t0;
     if (opened)
     {
@@ -412,8 +682,9 @@ static int wfg_unit_try(WfgCache* cache, WfgPlan* plan, const char* idx_path, Wf
         }
         else if (v == WFG_VERIFY_EDITS)
         {
-            // A patch reads most of the index: map it all in one call instead of a fault for every few pages.
-            (void)madvise(cache->base, (size_t)cache->size, WFG_MADV_POPULATE_READ);
+            // A patch reads most of the index: map it all in one call instead of a fault for every few pages. (A
+            // server's kept mapping has been through this.)
+            if (cache->geo == NULL) (void)madvise(cache->base, (size_t)cache->size, WFG_MADV_POPULATE_READ);
             // Names an earlier try of this compile found missing from its environment.
             if (extra_names != NULL && extra_names[0] != '\0')
             {
@@ -450,6 +721,8 @@ static int wfg_unit_try(WfgCache* cache, WfgPlan* plan, const char* idx_path, Wf
     {
         *why = "no usable cache";
     }
+    // A server keeps the unit's mappings only past a build that left it in order.
+    if (wfg_serving && result == WFG_TRY_DONE) wfg_kept_settle(cache);
     return result;
 }
 
@@ -572,6 +845,9 @@ struct WfgMan
 
 static WfgCache wfg_bcache;
 static WfgPlan wfg_bplan;
+static WfgCache wfg_ucache; // a single unit's
+static WfgPlan wfg_uplan;
+static bool wfg_release_due; // a server's build is answered first, and what it held is let go after
 static int64_t wfg_batch_start_ns;
 
 static int64_t wfg_stat_mtime_ns(const struct stat* st)
@@ -1228,6 +1504,9 @@ static int wfg_batch_main(const char** in_files, const int* in_arg, uint32_t in_
             }
         }
         if (nd > 1u || (nd == 1u && (units[only].plain || !have_man))) return WFG_RUN_ONESHOT;
+        // A command's one unit that changed and has no index (its recording was overtaken by another edit): compiled
+        // plainly by a command of its own, and recorded once the answer is out, like any first build.
+        if (nd == 1u && in_count == 1u && man.units[only].valid != WFG_MAN_UNIT_INDEXED) return WFG_RUN_ONESHOT;
     }
     static uint8_t is_input[1 << 16];
     memset(is_input, 0, (size_t)(argc < (int)sizeof(is_input) ? argc + 1 : (int)sizeof(is_input)));
@@ -1271,6 +1550,7 @@ static int wfg_batch_main(const char** in_files, const int* in_arg, uint32_t in_
             wfg_unit_release(&wfg_bcache, &wfg_bplan);
             const int r = wfg_unit_try(&wfg_bcache, &wfg_bplan, units[u].idx_path, units[u].key, NULL, &why, &patched);
             wfg_unit_release(&wfg_bcache, &wfg_bplan);
+            if (wfg_serving && r != WFG_TRY_DONE) wfg_kept_drop();
             wfg_cfg.in_path = saved_in;
             wfg_cfg.out_path = saved_out;
             if (r == WFG_TRY_DONE)
@@ -1283,7 +1563,11 @@ static int wfg_batch_main(const char** in_files, const int* in_arg, uint32_t in_
                 wfg_serve_tainted = true;
             }
         }
-        if (!settled) rc = wfg_batch_child(&units[u], argc, argv, is_input, in_arg[u]);
+        if (!settled)
+        {
+            if (wfg_serving) wfg_kept_drop(); // the unit's own process may write what is kept mapped here
+            rc = wfg_batch_child(&units[u], argc, argv, is_input, in_arg[u]);
+        }
         if (rc == 0)
         {
             counts[units[u].mode] += 1u;
@@ -1480,21 +1764,21 @@ static int wfg_run(int argc, char** argv)
     static char idx_path[1024];
     snprintf(idx_path, sizeof(idx_path), "%s/%016llx%016llx.idx", wfg_cfg.cache_dir, (unsigned long long)key.hi, (unsigned long long)key.lo);
 
-    static WfgCache cache;
-    static WfgPlan plan;
+    WfgCache* const cache = &wfg_ucache;
+    WfgPlan* const plan = &wfg_uplan;
     const char* why = NULL;
     if (graft_info)
     {
         // What the index holds for this command, for records and for the curious.
-        if (!wfg_cache_open(&cache, idx_path, key))
+        if (!wfg_cache_open(cache, idx_path, key))
         {
             fprintf(stderr, "graft: no usable index at %s\n", idx_path);
             return 1;
         }
         uint32_t nfunc = 0u, ninline = 0u, nseg = 0u, ntarget = 0u, nline = 0u, nflag[16] = { 0 };
-        for (uint32_t i = 0u; i < cache.nitems; i += 1u)
+        for (uint32_t i = 0u; i < cache->nitems; i += 1u)
         {
-            const WfgItem* const it = &cache.items[i];
+            const WfgItem* const it = &cache->items[i];
             if (it->kind != WFG_ITEM_FUNC && it->kind != WFG_ITEM_INLINE) continue;
             if (it->kind == WFG_ITEM_FUNC) nfunc += 1u;
             else ninline += 1u;
@@ -1505,17 +1789,17 @@ static int wfg_run(int argc, char** argv)
         }
         uint32_t line_segs = 0u;
         uint64_t bytes = 0u;
-        for (uint32_t q = 0u; q < cache.nsegs; q += 1u)
+        for (uint32_t q = 0u; q < cache->nsegs; q += 1u)
         {
-            if (cache.segs[q].item == WFG_NO_ITEM && (cache.segs[q].flags & WFG_SEG_DYN_LINE) != 0u) line_segs += 1u;
-            bytes += cache.segs[q].len;
+            if (cache->segs[q].item == WFG_NO_ITEM && (cache->segs[q].flags & WFG_SEG_DYN_LINE) != 0u) line_segs += 1u;
+            bytes += cache->segs[q].len;
         }
         printf("index %s\n", idx_path);
-        printf("  unit flags 0x%x%s; generation %u; index %llu bytes; object %llu bytes\n", cache.h->unit_flags,
-               (cache.h->unit_flags & WFG_UNIT_NO_SPLICE) != 0u ? " (not patched by function)" : "", cache.h->generation,
-               (unsigned long long)cache.size, (unsigned long long)cache.h->obj_size);
-        printf("  files %u (%llu bytes); segments %u; items %u; names %u; macro events %u; symbols %u; leaks %u\n", cache.nfiles,
-               (unsigned long long)bytes, cache.nsegs, cache.nitems, cache.nnames, cache.nmacros, cache.nsyms, cache.nleaks);
+        printf("  unit flags 0x%x%s; generation %u; index %llu bytes; object %llu bytes\n", cache->h->unit_flags,
+               (cache->h->unit_flags & WFG_UNIT_NO_SPLICE) != 0u ? " (not patched by function)" : "", cache->h->generation,
+               (unsigned long long)cache->size, (unsigned long long)cache->h->obj_size);
+        printf("  files %u (%llu bytes); segments %u; items %u; names %u; macro events %u; symbols %u; leaks %u\n", cache->nfiles,
+               (unsigned long long)bytes, cache->nsegs, cache->nitems, cache->nnames, cache->nmacros, cache->nsyms, cache->nleaks);
         printf("  functions %u + %u deferred inline; with a body segment %u; can be compiled alone %u\n", nfunc, ninline, nseg, ntarget);
         printf("  bodies that use __LINE__ %u; text outside bodies that uses __LINE__ %u segments\n", nline, line_segs);
         printf("  blocked by: counter %u time %u leaky %u irregular %u knr %u raw %u directive %u extern %u noenv %u unknown-dyn %u shadow %u undeclared %u\n",
@@ -1525,9 +1809,9 @@ static int wfg_run(int argc, char** argv)
     if (graft_census)
     {
         // For every function body: would an edit inside it be patched, and if not, why not? Nothing is compiled.
-        if (!wfg_cache_open(&cache, idx_path, key) || wfg_verify(&cache, &wfg_cfg, &plan) != WFG_VERIFY_SAME)
+        if (!wfg_cache_open(cache, idx_path, key) || wfg_verify(cache, &wfg_cfg, plan) != WFG_VERIFY_SAME)
         {
-            fprintf(stderr, "graft: the census needs an index that matches the sources (%s)\n", plan.why != NULL ? plan.why : "none");
+            fprintf(stderr, "graft: the census needs an index that matches the sources (%s)\n", plan->why != NULL ? plan->why : "none");
             return 1;
         }
         enum { WFG_CENSUS_REASONS = 24 };
@@ -1543,63 +1827,63 @@ static int wfg_run(int argc, char** argv)
         uint64_t support_bytes_total = 0u;
         uint32_t support_max = 0u;
         uint64_t support_bytes_max = 0u;
-        for (uint32_t i = 0u; i < cache.nitems; i += 1u)
+        for (uint32_t i = 0u; i < cache->nitems; i += 1u)
         {
-            const WfgItem* const it = &cache.items[i];
+            const WfgItem* const it = &cache->items[i];
             if ((it->kind != WFG_ITEM_FUNC && it->kind != WFG_ITEM_INLINE) || it->seg == WFG_NO_ITEM) continue;
-            const WfgSeg* const seg = &cache.segs[it->seg];
+            const WfgSeg* const seg = &cache->segs[it->seg];
             nbody += 1u;
             body_bytes += seg->len;
             const char* r = NULL;
-            plan.why_name = 0u;
-            if ((it->flags & WFG_F_BLOCKS_TARGET) != 0u || (cache.files[it->file].flags & WFG_FILE_MULTI) != 0u)
+            plan->why_name = 0u;
+            if ((it->flags & WFG_F_BLOCKS_TARGET) != 0u || (cache->files[it->file].flags & WFG_FILE_MULTI) != 0u)
             {
                 r = "the function cannot be compiled alone";
             }
             else
             {
-                plan.ntargets = 0u;
-                plan.why = NULL;
-                plan.why_name = 0u;
-                plan.env_items = 0u;
-                if (plan.item_in_env != NULL) memset(plan.item_in_env, 0, cache.nitems);
-                WfgTarget* const t = wfg_plan_add_target(&plan);
+                plan->ntargets = 0u;
+                plan->why = NULL;
+                plan->why_name = 0u;
+                plan->env_items = 0u;
+                if (plan->item_in_env != NULL) memset(plan->item_in_env, 0, cache->nitems);
+                WfgTarget* const t = wfg_plan_add_target(plan);
                 t->item = i;
                 t->file = it->file;
                 t->seg = it->seg;
-                t->body = plan.files[it->file].data + plan.seg_pos[it->seg];
+                t->body = plan->files[it->file].data + plan->seg_pos[it->seg];
                 t->body_len = seg->len;
                 t->edited = true;
                 t->is_inline = it->kind == WFG_ITEM_INLINE;
                 t->emits = it->order != UINT32_MAX;
                 t->has_define = (it->flags & WFG_F_DIR_DEFINE) != 0u;
-                if (!wfg_plan_environment(&cache, &plan)) r = plan.why != NULL ? plan.why : "refused";
+                if (!wfg_plan_environment(cache, plan)) r = plan->why != NULL ? plan->why : "refused";
                 else
                 {
-                    env_items += plan.env_items;
+                    env_items += plan->env_items;
                     nok += 1u;
-                    if (plan.nsupport != 0u)
+                    if (plan->nsupport != 0u)
                     {
                         with_support += 1u;
-                        support_total += plan.nsupport;
-                        support_bytes_total += plan.support_bytes;
-                        if (plan.nsupport > support_max) support_max = plan.nsupport;
-                        if (plan.support_bytes > support_bytes_max) support_bytes_max = plan.support_bytes;
+                        support_total += plan->nsupport;
+                        support_bytes_total += plan->support_bytes;
+                        if (plan->nsupport > support_max) support_max = plan->nsupport;
+                        if (plan->support_bytes > support_bytes_max) support_bytes_max = plan->support_bytes;
                         if (getenv("WFG_DEBUG") != NULL)
                         {
-                            fprintf(stderr, "census: %.*s bytes=%u support=%u support_bytes=%llu\n", (int)cache.names[it->name].str_len,
-                                    (const char*)(cache.text + cache.names[it->name].str_off), seg->len, plan.nsupport,
-                                    (unsigned long long)plan.support_bytes);
+                            fprintf(stderr, "census: %.*s bytes=%u support=%u support_bytes=%llu\n", (int)cache->names[it->name].str_len,
+                                    (const char*)(cache->text + cache->names[it->name].str_off), seg->len, plan->nsupport,
+                                    (unsigned long long)plan->support_bytes);
                         }
                     }
                 }
             }
             if (r != NULL && getenv("WFG_DEBUG") != NULL)
             {
-                fprintf(stderr, "census: %.*s flags=%x bytes=%u: %s%s%.*s\n", (int)cache.names[it->name].str_len,
-                        (const char*)(cache.text + cache.names[it->name].str_off), it->flags, seg->len, r, plan.why_name != 0u ? " " : "",
-                        plan.why_name != 0u ? (int)cache.names[plan.why_name].str_len : 0,
-                        plan.why_name != 0u ? (const char*)(cache.text + cache.names[plan.why_name].str_off) : "");
+                fprintf(stderr, "census: %.*s flags=%x bytes=%u: %s%s%.*s\n", (int)cache->names[it->name].str_len,
+                        (const char*)(cache->text + cache->names[it->name].str_off), it->flags, seg->len, r, plan->why_name != 0u ? " " : "",
+                        plan->why_name != 0u ? (int)cache->names[plan->why_name].str_len : 0,
+                        plan->why_name != 0u ? (const char*)(cache->text + cache->names[plan->why_name].str_off) : "");
             }
             const char* const key_reason = r != NULL ? r : "patched";
             uint32_t k = 0u;
@@ -1624,20 +1908,22 @@ static int wfg_run(int argc, char** argv)
     if (!force_full && !wfg_index_only)
     {
         bool patched = false;
-        const int r = wfg_unit_try(&cache, &plan, idx_path, key, getenv("WFG_EXTRA_NAMES"), &why, &patched);
+        const int r = wfg_unit_try(cache, plan, idx_path, key, getenv("WFG_EXTRA_NAMES"), &why, &patched);
         if (r == WFG_TRY_DONE)
         {
-            wfg_print_stats(patched ? "splice" : "same", &plan, NULL);
+            wfg_print_stats(patched ? "splice" : "same", plan, NULL);
             if (!wfg_serving) _exit(0);
-            wfg_unit_release(&cache, &plan);
+            // What the build mapped and took is let go once the answer is out.
+            wfg_release_due = true;
             return 0;
         }
         if (wfg_serving)
         {
             if (r != WFG_TRY_FULL) wfg_serve_tainted = true;
-            if (r != WFG_TRY_FULL) wfg_print_stats(r == WFG_TRY_RETRY ? "retry" : "refused", &plan, why);
+            if (r != WFG_TRY_FULL) wfg_print_stats(r == WFG_TRY_RETRY ? "retry" : "refused", plan, why);
             wfg_last_needs_full = r == WFG_TRY_FULL;
-            wfg_unit_release(&cache, &plan);
+            wfg_unit_release(cache, plan);
+            wfg_kept_drop();
             return WFG_RUN_ONESHOT;
         }
         // The engine has been used: start over in a fresh process, for another try with the names the environment
@@ -1648,16 +1934,16 @@ static int wfg_run(int argc, char** argv)
         {
             static char names[1 << 16];
             size_t used = 0u;
-            for (uint32_t x = 0u; x < plan.extra_n; x += 1u)
+            for (uint32_t x = 0u; x < plan->extra_n; x += 1u)
             {
-                const WfgName* const nm = &cache.names[plan.extra[x]];
+                const WfgName* const nm = &cache->names[plan->extra[x]];
                 if (used + nm->str_len + 2u >= sizeof(names)) break;
-                memcpy(names + used, cache.text + nm->str_off, nm->str_len);
+                memcpy(names + used, cache->text + nm->str_off, nm->str_len);
                 used += nm->str_len;
                 names[used++] = ',';
             }
             names[used] = '\0';
-            wfg_print_stats("retry", &plan, why);
+            wfg_print_stats("retry", plan, why);
             (void)setenv("WFG_EXTRA_NAMES", names, 1);
             (void)setenv("WFG_RETRY", ntries == 0 ? "1" : "2", 1);
             (void)execv("/proc/self/exe", argv);
@@ -1665,7 +1951,7 @@ static int wfg_run(int argc, char** argv)
         }
         if (r == WFG_TRY_RETRY || r == WFG_TRY_REFUSED)
         {
-            wfg_print_stats("refused", &plan, why);
+            wfg_print_stats("refused", plan, why);
             (void)setenv("WFG_FORCE_FULL", "1", 1);
             wfg_huge_pages(true);
             (void)execv("/proc/self/exe", argv);
@@ -1908,6 +2194,7 @@ static int wfg_serve(int argc, char** argv)
                         trace_run1 = wfg_now();
                         if (code == WFG_RUN_ONESHOT)
                         {
+                            wfg_kept_drop(); // the command may write what is kept mapped here
                             code = wfg_serve_oneshot(rargv, rargc, "--graft-defer-index", wfg_last_single && wfg_last_needs_full);
                             // One unit, compiled, and no index for it: this server records it once it has answered.
                             if (code == 0 && wfg_last_single && access(wfg_last_idx, F_OK) != 0 && record_argv == NULL)
@@ -1942,6 +2229,13 @@ static int wfg_serve(int argc, char** argv)
             }
         }
         (void)close(cfd);
+        // The answer is out. What the build held is let go now, and the kept unit's geometry is brought up to date.
+        if (wfg_release_due)
+        {
+            wfg_unit_release(&wfg_ucache, &wfg_uplan);
+            wfg_release_due = false;
+        }
+        wfg_kept_geometry();
         if (getenv("BUSTER_GRAFT_SERVER_TRACE") != NULL)
         {
             // Where a request's time went, as the server saw it: reading it, running it, answering it.
@@ -1973,6 +2267,7 @@ static int wfg_serve(int argc, char** argv)
         {
             // The recording compile, in this server's time: a build that arrives meanwhile waits for it. It writes
             // an index only if the object it makes is the one at the output path, and never an object.
+            wfg_kept_drop();
             (void)wfg_serve_oneshot(record_argv, record_argc, "--graft-index", false);
             free(record_argv);
             memset(record_body, 0xa5, record_len);

@@ -20,6 +20,7 @@
 #define WFG_F_BLOCKS_TARGET (WFG_F_COUNTER | WFG_F_IRREGULAR | WFG_F_KNR | WFG_F_RAW | WFG_F_DIRECTIVE | WFG_F_EXTERN | WFG_F_NOENV | \
                              WFG_F_UNKNOWN_DYN | WFG_F_SHADOW | WFG_F_UNDECLARED)
 
+typedef struct WfgGeo WfgGeo;
 typedef struct WfgCache WfgCache;
 struct WfgCache
 {
@@ -27,6 +28,10 @@ struct WfgCache
     uint8_t* base;
     uint64_t size;
     int fd;
+    // A server keeps these between builds, for the index as it is now: where each position's bytes start in the
+    // object, and the item at each position. NULL: to be worked out by whoever needs them.
+    const WfgGeo* geo;
+    const uint32_t* item_at;
     WfgFile* files;
     uint32_t nfiles;
     WfgSeg* segs;
@@ -94,6 +99,7 @@ struct WfgFrag
     uint32_t nsyms;
     uint32_t* reloc_ref;  // per text reloc: the translated symbol reference
     uint32_t* dreloc_ref; // per data reloc
+    uint32_t* frag_elf;   // per symbol, while the object is patched: its number in the new object (0: not this function's to place)
     uint32_t mini_text0;
     uint32_t mini_rod0;
     uint32_t mini_dat0;
@@ -381,6 +387,9 @@ static inline uint32_t wfg_cache_find_name(const WfgCache* c, const uint8_t* s, 
     return id;
 }
 
+// The index mapping a server keeps from one build to the next: releasing a unit leaves it mapped.
+static uint8_t* wfg_cache_kept_base;
+
 // Lets go of what one unit's compile held: the index mapping, mapped inputs, and the scratch memory.
 BUSTER_WF_COLD
 static void wfg_unit_release(WfgCache* c, WfgPlan* plan)
@@ -394,7 +403,7 @@ static void wfg_unit_release(WfgCache* c, WfgPlan* plan)
     }
     if (c != NULL)
     {
-        if (c->base != NULL)
+        if (c->base != NULL && c->base != wfg_cache_kept_base)
         {
             (void)munmap(c->base, (size_t)c->size);
             if (c->fd >= 0) (void)close(c->fd);
@@ -617,6 +626,11 @@ static int wfg_verify(WfgCache* c, const WfgConfig* cfg, WfgPlan* plan)
             }
             else if (seg->item == WFG_NO_ITEM)
             {
+                if (getenv("WFG_DEBUG") != NULL)
+                {
+                    fprintf(stderr, "wfg: %s: the %u bytes from offset %llu (segment %u of the file's %u) changed and are no function's body\n", path,
+                            seg->len, (unsigned long long)pos, s - f->seg0, f->seg_n);
+                }
                 plan->why = "text outside function bodies changed";
                 result = WFG_VERIFY_CHANGED;
                 break;
