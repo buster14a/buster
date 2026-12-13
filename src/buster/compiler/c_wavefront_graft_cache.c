@@ -15,6 +15,7 @@
 #define BUSTER_C_WAVEFRONT_GRAFT_CACHE_C
 
 #include <immintrin.h>
+#include <sys/stat.h>
 
 #define WFG_CACHE_MAGIC UINT64_C(0x3254464152474657)
 #define WFG_CACHE_VERSION 6u
@@ -665,6 +666,26 @@ static inline uint32_t wfg_align16(uint32_t v)
     return (v + 15u) & ~15u;
 }
 
+// Scratch for building one index: zeroed like a fresh mapping, given back when the next index is begun.
+static uint8_t* wfg_tmp_base;
+static uint64_t wfg_tmp_used;
+
+BUSTER_WF_COLD
+static void* wfg_tmp(uint64_t bytes)
+{
+    const uint64_t cap = UINT64_C(16) << 30;
+    void* r = NULL;
+    if (wfg_tmp_base == NULL) wfg_tmp_base = (uint8_t*)wfg_reserve(cap);
+    const uint64_t need = (bytes + 63u) & ~UINT64_C(63);
+    if (wfg_tmp_base != NULL && wfg_tmp_used + need <= cap)
+    {
+        r = wfg_tmp_base + wfg_tmp_used;
+        wfg_tmp_used += need;
+        memset(r, 0, (size_t)need);
+    }
+    return r;
+}
+
 BUSTER_WF_COLD
 static bool wfg_out_create(WfgOut* o)
 {
@@ -674,15 +695,19 @@ static bool wfg_out_create(WfgOut* o)
         [WFG_S_DEF_ITEMS] = sizeof(uint32_t),  [WFG_S_MACROS] = sizeof(WfgMacro), [WFG_S_MACRO_ORDER] = sizeof(uint32_t),
         [WFG_S_SYMS] = sizeof(WfgSym),         [WFG_S_LEAKS] = sizeof(WfgLeak),   [WFG_S_TEXT] = 1u,
     };
+    // The buffers are kept from one index to the next (a batch builds one per unit).
+    uint8_t* kept[WFG_S_COUNT];
+    for (uint32_t s = 0u; s < WFG_S_COUNT; s += 1u) kept[s] = o->sec[s].p;
     memset(o, 0, sizeof(*o));
     bool ok = true;
     for (uint32_t s = 0u; s < WFG_S_COUNT; s += 1u)
     {
         o->elem[s] = elem[s];
         o->sec[s].cap = UINT64_C(1) << 30;
-        o->sec[s].p = (uint8_t*)wfg_reserve(o->sec[s].cap);
+        o->sec[s].p = kept[s] != NULL ? kept[s] : (uint8_t*)wfg_reserve(o->sec[s].cap);
         if (o->sec[s].p == NULL) ok = false;
     }
+    wfg_tmp_used = 0u;
     return ok;
 }
 
@@ -721,7 +746,7 @@ static bool wfg_finalize(WfEngine* eng, WfgOut* o)
 
     // Files, by where they sit in the source arena.
     const uint32_t nfiles = eng->vfs_count + 1u;
-    WfgArenaFile* const af = (WfgArenaFile*)wfg_reserve((uint64_t)nfiles * sizeof(WfgArenaFile));
+    WfgArenaFile* const af = (WfgArenaFile*)wfg_tmp((uint64_t)nfiles * sizeof(WfgArenaFile));
     if (af == NULL) return false;
     af[0] = (WfgArenaFile){
         .start = eng->inc_stack[0].src_start,
@@ -754,9 +779,9 @@ static bool wfg_finalize(WfEngine* eng, WfgOut* o)
     }
 
     // Directives, by offset: where each ends, what it is, and the macro history.
-    WfgDirInfo* const dirs = (WfgDirInfo*)wfg_reserve((uint64_t)(g->dir_count + 1u) * sizeof(WfgDirInfo));
+    WfgDirInfo* const dirs = (WfgDirInfo*)wfg_tmp((uint64_t)(g->dir_count + 1u) * sizeof(WfgDirInfo));
     if (dirs == NULL) return false;
-    uint32_t* const file_flags = (uint32_t*)wfg_reserve((uint64_t)nfiles * sizeof(uint32_t));
+    uint32_t* const file_flags = (uint32_t*)wfg_tmp((uint64_t)nfiles * sizeof(uint32_t));
     if (file_flags == NULL) return false;
     uint32_t nmacros = 0u;
     for (uint32_t d = 0u; d < g->dir_count; d += 1u)
@@ -779,7 +804,7 @@ static bool wfg_finalize(WfEngine* eng, WfgOut* o)
     }
     // Macro events stay in clock order, which is the order they were logged in.
     WfgMacro* const macros = (WfgMacro*)wfg_out_push(o, WFG_S_MACROS, NULL, (uint64_t)nmacros * sizeof(WfgMacro));
-    uint32_t* const mac_pairs = (uint32_t*)wfg_reserve((uint64_t)(nmacros + 1u) * 2u * sizeof(uint32_t));
+    uint32_t* const mac_pairs = (uint32_t*)wfg_tmp((uint64_t)(nmacros + 1u) * 2u * sizeof(uint32_t));
     if (macros == NULL || mac_pairs == NULL) return false;
     uint32_t mi = 0u;
     for (uint32_t d = 0u; d < g->dir_count; d += 1u)
@@ -883,9 +908,9 @@ static bool wfg_finalize(WfEngine* eng, WfgOut* o)
     if (items == NULL) return false;
     (void)wfg_out_push(o, WFG_S_IDS, g->ids.p, g->ids.used);
     const uint32_t env_base = wfg_out_text(o, g->env.p, (uint32_t)g->env.used);
-    uint32_t* const item_file = (uint32_t*)wfg_reserve((uint64_t)(nitems + 1u) * sizeof(uint32_t));
-    uint32_t* const last_rb = (uint32_t*)wfg_reserve((uint64_t)nfiles * sizeof(uint32_t));
-    uint32_t* const def_pairs = (uint32_t*)wfg_reserve((uint64_t)(g->ids.used / 4u + 1u) * 2u * sizeof(uint32_t));
+    uint32_t* const item_file = (uint32_t*)wfg_tmp((uint64_t)(nitems + 1u) * sizeof(uint32_t));
+    uint32_t* const last_rb = (uint32_t*)wfg_tmp((uint64_t)nfiles * sizeof(uint32_t));
+    uint32_t* const def_pairs = (uint32_t*)wfg_tmp((uint64_t)(g->ids.used / 4u + 1u) * 2u * sizeof(uint32_t));
     if (item_file == NULL || last_rb == NULL || def_pairs == NULL) return false;
     uint32_t ndef_pairs = 0u;
     uint32_t inline_emitted = 0u;
@@ -1026,7 +1051,7 @@ static bool wfg_finalize(WfEngine* eng, WfgOut* o)
     // Lowering order: the items in order, then the deferred inline bodies as they were emitted. In that order the
     // function symbols must tile .text, and each section must be the items' ranges end to end.
     const uint32_t norder = nitems + inline_emitted;
-    uint32_t* const order = (uint32_t*)wfg_reserve((uint64_t)(norder + 1u) * sizeof(uint32_t));
+    uint32_t* const order = (uint32_t*)wfg_tmp((uint64_t)(norder + 1u) * sizeof(uint32_t));
     if (order == NULL) return false;
     for (uint32_t i = 0u; i < norder; i += 1u) order[i] = UINT32_MAX;
     for (uint32_t i = 0u; i < nitems; i += 1u)
@@ -1108,7 +1133,7 @@ static bool wfg_finalize(WfEngine* eng, WfgOut* o)
     // Files and their segments: bodies, and the bytes between them.
     WfgFile* const files = (WfgFile*)wfg_out_push(o, WFG_S_FILES, NULL, (uint64_t)nfiles * sizeof(WfgFile));
     if (files == NULL) return false;
-    uint32_t* const first_item = (uint32_t*)wfg_reserve((uint64_t)(nitems + 1u) * sizeof(uint32_t));
+    uint32_t* const first_item = (uint32_t*)wfg_tmp((uint64_t)(nitems + 1u) * sizeof(uint32_t));
     if (first_item == NULL) return false;
     // Items of one file, in offset order: they were recorded in that order (a file is read once).
     uint32_t nseg_total = 0u;
@@ -1121,6 +1146,21 @@ static bool wfg_finalize(WfEngine* eng, WfgOut* o)
         wf->path_len = a->path_len;
         (void)wfg_out_text(o, "", 1u);
         wf->size = (uint64_t)(a->end - a->start);
+        {
+            // The file's identity, for builds that trust stat: taken only when the file is plainly older than this
+            // compile, so that it names the bytes that were compiled and not an edit made while they were read.
+            struct stat st;
+            if (stat((const char*)(o->sec[WFG_S_TEXT].p + wf->path_off), &st) == 0 && (uint64_t)st.st_size == wf->size)
+            {
+                const int64_t mtime_ns = (int64_t)st.st_mtim.tv_sec * INT64_C(1000000000) + (int64_t)st.st_mtim.tv_nsec;
+                if (mtime_ns + INT64_C(10000000) < g->begin_ns)
+                {
+                    wf->mtime_ns = mtime_ns;
+                    wf->ino = (uint64_t)st.st_ino;
+                    wf->dev = (uint64_t)st.st_dev;
+                }
+            }
+        }
         wf->flags = file_flags[fa] | (a->index == 0u ? WFG_FILE_MAIN : 0u) | (a->pushes > 1u ? WFG_FILE_MULTI : 0u);
         wf->seg0 = nseg_total;
         uint32_t cursor = a->start;

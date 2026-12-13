@@ -9,6 +9,7 @@ Standalone single-threaded Zen 5 AVX-512 C17 compiler engine (`src/buster/compil
 | `buster-wf-cc` | `tools/wavefront/wf_cc.c` | Lean static production `-c` driver (zero test/bench harness, zero `-lm`) |
 | `buster-wf` | `tools/wavefront/wf_driver.c` | Driver with `--test`, `--bench-warm`, `--bench-batch`, `--perf-stages`, `--census`, `--census-json`, `--record`, `--dump-baked-predefs` |
 | `wf_gates` | `tools/wavefront/wf_gates.c` | Single-command C gate runner (builds Release/static/ASan+UBSan, runs `--test`, tile invariance, c-testsuite 220/220, SQLite0/14, Lua 33u x 3 link orders, musl 1,336u + run set, RAD 5/5 + 8/8 official tests, ASan+UBSan sweep) |
+| `buster-wf-graft`, `wf_graft_gates` | `tools/wavefront/wf_graft.c`, `wf_graft_gates.c` | Incremental `-c` driver over this engine and its gates: see [graft](graft.md) |
 
 ## Build commands (Zen 5 / `benchpress`)
 

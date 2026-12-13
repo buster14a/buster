@@ -59,6 +59,7 @@ struct WfgLoaded
     uint64_t dev;
     bool loaded;
     bool statted;
+    bool mapped; // data is a mapping of the file, to be unmapped
 };
 
 typedef struct WfgFragSym WfgFragSym;
@@ -142,7 +143,8 @@ struct WfgPlan
     uint32_t why_name; // the name the refusal is about, when there is one
     uint32_t nsupport;
     uint64_t support_bytes;
-    bool retry; // the recompile named something the environment lacked: `extra` lists it
+    bool retry;     // the recompile named something the environment lacked: `extra` lists it
+    int64_t now_ns; // wall clock when the inputs were read: a file changed this close to it has no trusted stat
     // environment
     uint8_t* item_in_env;
     uint8_t* name_seen;
@@ -174,6 +176,7 @@ struct WfgConfig
     bool stats;
     bool no_splice;
     bool verbose;
+    bool record_all; // a batch gives every unit an index at its first build
     int argc;
     char** argv;
 };
@@ -203,6 +206,7 @@ static inline uint64_t wfg_now(void)
 static uint8_t* wfg_scratch_base;
 static uint64_t wfg_scratch_used;
 static uint64_t wfg_scratch_cap;
+static uint64_t wfg_scratch_dirty; // bytes from the base that an earlier unit of this process wrote
 
 BUSTER_WF_COLD
 static void* wfg_alloc(uint64_t bytes)
@@ -217,6 +221,12 @@ static void* wfg_alloc(uint64_t bytes)
     if (wfg_scratch_base != NULL && wfg_scratch_used + need <= wfg_scratch_cap)
     {
         r = wfg_scratch_base + wfg_scratch_used;
+        // Memory is handed out zeroed: fresh pages are, pages an earlier unit used are cleared here.
+        if (wfg_scratch_used < wfg_scratch_dirty)
+        {
+            const uint64_t stale = wfg_scratch_dirty - wfg_scratch_used;
+            memset(r, 0, (size_t)(stale < need ? stale : need));
+        }
         wfg_scratch_used += need;
     }
     return r;
@@ -359,6 +369,32 @@ static inline uint32_t wfg_cache_find_name(const WfgCache* c, const uint8_t* s, 
     return id;
 }
 
+// Lets go of what one unit's compile held: the index mapping, mapped inputs, and the scratch memory.
+BUSTER_WF_COLD
+static void wfg_unit_release(WfgCache* c, WfgPlan* plan)
+{
+    if (plan != NULL && plan->files != NULL && c != NULL)
+    {
+        for (uint32_t f = 0u; f < c->nfiles; f += 1u)
+        {
+            if (plan->files[f].mapped) (void)munmap((void*)(uintptr_t)plan->files[f].data, (size_t)plan->files[f].size);
+        }
+    }
+    if (c != NULL)
+    {
+        if (c->base != NULL)
+        {
+            (void)munmap(c->base, (size_t)c->size);
+            if (c->fd >= 0) (void)close(c->fd);
+        }
+        memset(c, 0, sizeof(*c));
+        c->fd = -1;
+    }
+    if (plan != NULL) memset(plan, 0, sizeof(*plan));
+    if (wfg_scratch_used > wfg_scratch_dirty) wfg_scratch_dirty = wfg_scratch_used;
+    wfg_scratch_used = 0u;
+}
+
 // A name the cache has not seen: it takes the next id while the index has room.
 BUSTER_WF_COLD
 static uint32_t wfg_cache_add_name(WfgCache* c, const uint8_t* s, uint32_t n)
@@ -408,8 +444,15 @@ static bool wfg_load_file(const char* path, WfgLoaded* f, bool want_content)
                 if (f->size >= (UINT64_C(1) << 18))
                 {
                     void* const m = mmap(NULL, (size_t)f->size, PROT_READ, MAP_PRIVATE | MAP_POPULATE, fd, 0);
-                    if (m != MAP_FAILED) f->data = (const uint8_t*)m;
-                    else ok = false;
+                    if (m != MAP_FAILED)
+                    {
+                        f->data = (const uint8_t*)m;
+                        f->mapped = true;
+                    }
+                    else
+                    {
+                        ok = false;
+                    }
                 }
                 else
                 {
@@ -513,10 +556,16 @@ static int wfg_verify(WfgCache* c, const WfgConfig* cfg, WfgPlan* plan)
         return WFG_VERIFY_CHANGED;
     }
     const bool splice_ok = (c->h->unit_flags & WFG_UNIT_NO_SPLICE) == 0u && !cfg->no_splice;
+    {
+        struct timespec now;
+        (void)clock_gettime(CLOCK_REALTIME, &now);
+        plan->now_ns = (int64_t)now.tv_sec * INT64_C(1000000000) + (int64_t)now.tv_nsec;
+    }
     for (uint32_t fi = 0u; fi < c->nfiles && result != WFG_VERIFY_CHANGED; fi += 1u)
     {
-        const WfgFile* const f = &c->files[fi];
+        WfgFile* const f = &c->files[fi];
         WfgLoaded* const lf = &plan->files[fi];
+        const uint32_t targets_before = plan->ntargets;
         const char* const path = (const char*)(c->text + f->path_off);
         if (cfg->trust_stat)
         {
@@ -615,6 +664,15 @@ static int wfg_verify(WfgCache* c, const WfgConfig* cfg, WfgPlan* plan)
         {
             plan->why = "a file's length changed outside function bodies";
             result = WFG_VERIFY_CHANGED;
+        }
+        // Read and found unchanged: its identity is remembered for builds that trust stat, unless it was written so
+        // recently that the same identity could name later bytes.
+        if (result != WFG_VERIFY_CHANGED && plan->ntargets == targets_before && lf->mtime_ns + INT64_C(10000000) < plan->now_ns &&
+            (f->mtime_ns != lf->mtime_ns || f->ino != lf->ino || f->dev != lf->dev))
+        {
+            f->mtime_ns = lf->mtime_ns;
+            f->ino = lf->ino;
+            f->dev = lf->dev;
         }
     }
     if (result != WFG_VERIFY_CHANGED && (c->h->unit_flags & WFG_UNIT_HAS_TIME) != 0u)
@@ -742,6 +800,7 @@ static const uint8_t* wfg_plan_file_data(WfgCache* c, WfgPlan* plan, uint32_t fi
         if (wfg_load_file((const char*)(c->text + f->path_off), &fresh, true) && fresh.size == f->size)
         {
             lf->data = fresh.data;
+            lf->mapped = fresh.mapped;
             lf->loaded = true;
             uint64_t pos = 0u;
             for (uint32_t s = f->seg0; s < f->seg0 + f->seg_n; s += 1u)
@@ -948,8 +1007,10 @@ static bool wfg_plan_environment(WfgCache* c, WfgPlan* plan)
         plan->work = (uint32_t*)wfg_alloc(((uint64_t)c->h->sec[WFG_S_NAMES].cap + 64u) * sizeof(uint32_t));
         plan->mac_cap = (c->nmacros + (uint32_t)c->h->sec[WFG_S_NAMES].cap + 64u) * 8u;
         plan->macs = (uint32_t*)wfg_alloc((uint64_t)plan->mac_cap * sizeof(uint32_t));
+        static uint8_t* mini_buf; // one for the process: a batch patches many units
         plan->mini_cap = UINT64_C(1) << 30;
-        plan->mini = (uint8_t*)wfg_reserve(plan->mini_cap);
+        if (mini_buf == NULL) mini_buf = (uint8_t*)wfg_reserve(plan->mini_cap);
+        plan->mini = mini_buf;
         if (plan->item_in_env == NULL || plan->name_seen == NULL || plan->work == NULL || plan->macs == NULL || plan->mini == NULL ||
             plan->item_is_target == NULL || plan->mac_state == NULL)
         {

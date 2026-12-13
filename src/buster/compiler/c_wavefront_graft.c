@@ -233,6 +233,7 @@ struct WfGraft
     uint32_t dyn_unknown;
     uint32_t dyn_unknown_rounds;
     uint32_t* sym_ident;
+    uint32_t sym_hi; // one past the highest symbol index sym_ident was written at
     WfgRecLeak* leaks;
     uint32_t leak_count;
     uint32_t leak_cap;
@@ -242,6 +243,7 @@ struct WfGraft
     const WfTile* body_tile; // the tile the body being lowered stands in
     bool opaque_open_array;  // the streamed initializer's declarator ends in `[]`: its count is appended at the end
     bool time_used;          // __DATE__ or __TIME__ was expanded
+    int64_t begin_ns;        // wall clock when the recording began
     uint32_t tail_sym0;
     uint8_t kw_first_id[256];
     bool want_body_uses;
@@ -308,6 +310,41 @@ static inline void wfg_buf_put(WfGraft* g, WfgBuf* b, const void* src, uint64_t 
 BUSTER_WF_COLD
 static WfGraft* wfg_recorder_create(WfEngine* eng)
 {
+    if (eng->graft != NULL)
+    {
+        // A batch records one unit after another with the same recorder: everything counted starts over, the
+        // buffers stay. (The per-identifier epochs only ever grow, so marks of an earlier unit match nothing.)
+        WfGraft* const r = eng->graft;
+        memset(r->sym_ident, 0, (size_t)r->sym_hi * sizeof(uint32_t));
+        r->sym_hi = 0u;
+        r->item_count = 0u;
+        memset(&r->cur, 0, sizeof(r->cur));
+        r->open = false;
+        r->cur_body_known = false;
+        r->snap_n = 0u;
+        r->escape_count = 0u;
+        r->depth_faults = 0u;
+        r->env.used = 0u;
+        r->ids.used = 0u;
+        r->seg_count = 0u;
+        r->dir_count = 0u;
+        r->dyn_count = 0u;
+        r->dyn_unknown = 0u;
+        r->dyn_unknown_rounds = 0u;
+        r->leak_count = 0u;
+        r->round = 0u;
+        r->emit_seq = 0u;
+        r->deferred_item = UINT32_MAX;
+        r->body_tile = NULL;
+        r->opaque_open_array = false;
+        r->time_used = false;
+        r->tail_sym0 = 0u;
+        r->want_body_uses = false;
+        r->failed = false;
+        r->fail_reason = NULL;
+        eng->graft_spec_tag = 0u;
+        return r;
+    }
     WfGraft* const g = (WfGraft*)wfg_reserve(sizeof(WfGraft));
     if (g != NULL)
     {
@@ -354,6 +391,9 @@ static void wfg_recorder_begin(WfEngine* eng)
     WfGraft* const g = eng->graft;
     if (g != NULL && g->seg_count == 0u)
     {
+        struct timespec now;
+        (void)clock_gettime(CLOCK_REALTIME, &now);
+        g->begin_ns = (int64_t)now.tv_sec * INT64_C(1000000000) + (int64_t)now.tv_nsec;
         g->segs[0] = (WfgRecSeg){
             .arena_start = eng->inc_stack[0].src_start,
             .arena_end = UINT32_MAX,
@@ -452,7 +492,11 @@ BUSTER_WF_COLD
 static void wfg_sym_ident_cold(WfEngine* eng, uint32_t id, uint32_t sym_idx)
 {
     WfGraft* const g = eng->graft;
-    if (sym_idx < BUSTER_WF_MAX_SYMS && g->sym_ident[sym_idx] == 0u) g->sym_ident[sym_idx] = id;
+    if (sym_idx < BUSTER_WF_MAX_SYMS && g->sym_ident[sym_idx] == 0u)
+    {
+        g->sym_ident[sym_idx] = id;
+        if (sym_idx >= g->sym_hi) g->sym_hi = sym_idx + 1u;
+    }
 }
 
 static inline void wfg_leak_push(WfGraft* g, uint32_t item, uint32_t name_id, uint32_t kind, uint32_t flags, uint64_t hash)

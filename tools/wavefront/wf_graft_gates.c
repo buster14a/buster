@@ -363,6 +363,264 @@ static int gate_run_dir(const char* graft, const char* cc, const char* work, con
     return rc;
 }
 
+// A batch under edits: every trial edits one to three files (units of the batch, now and then a header they
+// include), builds the batch with graft in one directory and with the reference driver in another, and compares
+// every object. Half of the trials build at once, half wait until the edit is older than graft's 10 ms race guard.
+typedef struct BatchFile BatchFile;
+struct BatchFile
+{
+    const char* path;
+    Buf pristine;
+    Buf cur;
+    bool loaded;
+    bool is_header;
+};
+
+static int run_in(const char* dir, char** argv, const char* extra_env, char* err, size_t err_cap)
+{
+    int pfd[2] = { -1, -1 };
+    if (err != NULL && pipe(pfd) != 0) return 255;
+    const pid_t pid = fork();
+    if (pid == 0)
+    {
+        if (chdir(dir) != 0) _exit(253);
+        if (extra_env != NULL) (void)putenv((char*)extra_env);
+        if (err != NULL)
+        {
+            (void)dup2(pfd[1], 2);
+            (void)close(pfd[0]);
+            (void)close(pfd[1]);
+        }
+        else
+        {
+            const int nul = open("/dev/null", O_WRONLY);
+            if (nul >= 0) (void)dup2(nul, 2);
+        }
+        execv(argv[0], argv);
+        _exit(254);
+    }
+    int status = 255;
+    if (pid > 0)
+    {
+        if (err != NULL)
+        {
+            (void)close(pfd[1]);
+            size_t got = 0u;
+            for (;;)
+            {
+                const ssize_t r = read(pfd[0], err + got, err_cap - 1u - got);
+                if (r <= 0) break;
+                got += (size_t)r;
+                if (got + 1u >= err_cap) break;
+            }
+            err[got] = '\0';
+            (void)close(pfd[0]);
+        }
+        int st = 0;
+        if (waitpid(pid, &st, 0) == pid && WIFEXITED(st)) status = WEXITSTATUS(st);
+    }
+    return status;
+}
+
+static uint32_t read_list(const char* path, char*** out)
+{
+    static Buf b;
+    Buf mine = { 0 };
+    if (!read_file(path, &mine)) return 0u;
+    b = mine;
+    uint32_t n = 0u;
+    for (size_t i = 0u; i < b.n; i += 1u) n += b.p[i] == '\n' ? 1u : 0u;
+    char** const list = (char**)calloc((size_t)n + 2u, sizeof(char*));
+    uint32_t k = 0u;
+    size_t start = 0u;
+    for (size_t i = 0u; i <= b.n; i += 1u)
+    {
+        if (i == b.n || b.p[i] == '\n')
+        {
+            if (i > start)
+            {
+                char* const copy = (char*)malloc(i - start + 1u);
+                memcpy(copy, b.p + start, i - start);
+                copy[i - start] = '\0';
+                list[k++] = copy;
+            }
+            start = i + 1u;
+        }
+    }
+    *out = list;
+    return k;
+}
+
+static int gate_batch(const char* graft, const char* ref, const char* work, const char* inputs_path, const char* headers_path, uint32_t trials,
+                      uint32_t reset_every, uint32_t allowed, bool trust_stat, bool keep_going, int nflags, char** flags)
+{
+    char** inputs = NULL;
+    char** headers = NULL;
+    const uint32_t ninputs = read_list(inputs_path, &inputs);
+    const uint32_t nheaders = headers_path != NULL ? read_list(headers_path, &headers) : 0u;
+    if (ninputs == 0u)
+    {
+        fprintf(stderr, "cannot read the input list %s\n", inputs_path);
+        return 2;
+    }
+    char dir_g[4096];
+    char dir_r[4096];
+    char cache_dir[4096];
+    snprintf(dir_g, sizeof(dir_g), "%s/g", work);
+    snprintf(dir_r, sizeof(dir_r), "%s/r", work);
+    snprintf(cache_dir, sizeof(cache_dir), "%s/cache", work);
+    (void)mkdir(work, 0755);
+    (void)mkdir(dir_g, 0755);
+    (void)mkdir(dir_r, 0755);
+    (void)mkdir(cache_dir, 0755);
+    const uint32_t nfiles = ninputs + nheaders;
+    BatchFile* const files = (BatchFile*)calloc(nfiles, sizeof(BatchFile));
+    for (uint32_t i = 0u; i < nfiles; i += 1u)
+    {
+        files[i].path = i < ninputs ? inputs[i] : headers[i - ninputs];
+        files[i].is_header = i >= ninputs;
+    }
+    char** const gv = (char**)calloc((size_t)nflags + ninputs + 12u, sizeof(char*));
+    char** const rv = (char**)calloc((size_t)nflags + ninputs + 12u, sizeof(char*));
+    int gn = 0;
+    int rn = 0;
+    gv[gn++] = (char*)graft;
+    gv[gn++] = "--graft-dir";
+    gv[gn++] = cache_dir;
+    gv[gn++] = "--graft-stats";
+    if (trust_stat) gv[gn++] = "--graft-trust-stat";
+    rv[rn++] = (char*)ref;
+    for (int i = 0; i < nflags; i += 1)
+    {
+        gv[gn++] = flags[i];
+        rv[rn++] = flags[i];
+    }
+    gv[gn++] = "-c";
+    rv[rn++] = "-c";
+    for (uint32_t i = 0u; i < ninputs; i += 1u)
+    {
+        gv[gn++] = inputs[i];
+        rv[rn++] = inputs[i];
+    }
+    static char err[1 << 16];
+    uint32_t n_mismatch = 0u;
+    uint32_t n_both_fail = 0u;
+    uint64_t sum[5] = { 0u, 0u, 0u, 0u, 0u };
+    int rc = 0;
+    for (uint32_t t = 0u; t <= trials; t += 1u)
+    {
+        const char* what = "first build";
+        if (t != 0u)
+        {
+            const bool reset = reset_every != 0u && t % reset_every == 0u;
+            what = reset ? "reset" : "edit";
+            const uint32_t nedit = reset ? 0u : 1u + (uint32_t)(rng_next() % 3u);
+            for (uint32_t i = 0u; i < nfiles && reset; i += 1u)
+            {
+                if (files[i].loaded && (files[i].cur.n != files[i].pristine.n || memcmp(files[i].cur.p, files[i].pristine.p, files[i].cur.n) != 0))
+                {
+                    memcpy(files[i].cur.p, files[i].pristine.p, files[i].pristine.n);
+                    files[i].cur.n = files[i].pristine.n;
+                    (void)write_file(files[i].path, files[i].cur.p, files[i].cur.n);
+                }
+            }
+            for (uint32_t e = 0u; e < nedit; e += 1u)
+            {
+                // One edit in eight goes to a header, when there are any.
+                const bool header = nheaders != 0u && rng_next() % 8u == 0u;
+                const uint32_t fi = header ? ninputs + (uint32_t)(rng_next() % nheaders) : (uint32_t)(rng_next() % ninputs);
+                BatchFile* const f = &files[fi];
+                if (!f->loaded)
+                {
+                    if (!read_file(f->path, &f->pristine)) continue;
+                    f->cur.cap = f->pristine.n * 2u + 65536u;
+                    f->cur.p = (uint8_t*)malloc(f->cur.cap);
+                    memcpy(f->cur.p, f->pristine.p, f->pristine.n);
+                    f->cur.n = f->pristine.n;
+                    f->loaded = true;
+                }
+                if (f->cur.n + 4096u > f->cur.cap) continue;
+                if (mutate(&f->cur, allowed) >= 0) (void)write_file(f->path, f->cur.p, f->cur.n);
+            }
+            if (rng_next() % 2u == 0u)
+            {
+                const struct timespec pause = { 0, 15000000 };
+                (void)nanosleep(&pause, NULL);
+            }
+        }
+        const int g = run_in(dir_g, gv, NULL, err, sizeof(err));
+        const int r = run_in(dir_r, rv, NULL, NULL, 0u);
+        const char* const stat_line = strstr(err, "graft: batch total=");
+        if (stat_line != NULL)
+        {
+            static const char* const keys[5] = { "same=", "same-by-index=", "patched=", "recorded=", "plain=" };
+            for (uint32_t k = 0u; k < 5u; k += 1u)
+            {
+                const char* const at = strstr(stat_line, keys[k]);
+                // "same=" also ends "…-index=": the first match is the plain key since it comes first on the line.
+                if (at != NULL) sum[k] += strtoull(at + strlen(keys[k]), NULL, 10);
+            }
+        }
+        bool ok = true;
+        uint32_t differ = 0u;
+        if (g != 0 || r != 0)
+        {
+            ok = (g != 0) == (r != 0);
+            if (ok) n_both_fail += 1u;
+        }
+        else
+        {
+            for (uint32_t i = 0u; i < ninputs; i += 1u)
+            {
+                const char* const slash = strrchr(inputs[i], '/');
+                const char* const base = slash != NULL ? slash + 1 : inputs[i];
+                size_t blen = strlen(base);
+                if (blen >= 2u && base[blen - 2u] == '.' && base[blen - 1u] == 'c') blen -= 2u;
+                char pg[4400];
+                char pr[4400];
+                snprintf(pg, sizeof(pg), "%s/%.*s.o", dir_g, (int)blen, base);
+                snprintf(pr, sizeof(pr), "%s/%.*s.o", dir_r, (int)blen, base);
+                if (!files_equal(pg, pr))
+                {
+                    differ += 1u;
+                    if (differ <= 4u) fprintf(stderr, "differs: %.*s.o\n", (int)blen, base);
+                }
+            }
+            ok = differ == 0u;
+        }
+        if (getenv("WFG_GATES_VERBOSE") != NULL) printf("trial %u %s -> %s", t, what, stat_line != NULL ? stat_line : "(no stats)\n");
+        if (!ok)
+        {
+            n_mismatch += 1u;
+            fprintf(stderr, "MISMATCH at batch trial %u (%s): graft rc=%d ref rc=%d, %u objects differ\n%s", t, what, g, r, differ, err);
+            rc = 1;
+            if (!keep_going) break;
+            DIR* const d = opendir(cache_dir);
+            if (d != NULL)
+            {
+                struct dirent* de;
+                while ((de = readdir(d)) != NULL)
+                {
+                    if (de->d_name[0] == '.') continue;
+                    char path[8300];
+                    snprintf(path, sizeof(path), "%s/%s", cache_dir, de->d_name);
+                    (void)unlink(path);
+                }
+                (void)closedir(d);
+            }
+        }
+    }
+    for (uint32_t i = 0u; i < nfiles; i += 1u)
+    {
+        // WFG_GATES_KEEP leaves the edited sources in place after a mismatch, for a look at them.
+        if (files[i].loaded && !(rc != 0 && getenv("WFG_GATES_KEEP") != NULL)) (void)write_file(files[i].path, files[i].pristine.p, files[i].pristine.n);
+    }
+    printf("graft batch gates: builds=%u units=%u unit-builds: same=%llu same-by-index=%llu patched=%llu recorded=%llu plain=%llu both-fail=%u mismatch=%u\n",
+           trials + 1u, ninputs, (unsigned long long)sum[0], (unsigned long long)sum[1], (unsigned long long)sum[2], (unsigned long long)sum[3],
+           (unsigned long long)sum[4], n_both_fail, n_mismatch);
+    return rc;
+}
+
 int main(int argc, char** argv)
 {
     const char* graft = NULL;
@@ -376,6 +634,8 @@ int main(int argc, char** argv)
     uint64_t seed = 1u;
     bool trust_stat = false;
     bool renumber = false;
+    const char* batch_inputs = NULL;
+    const char* batch_headers = NULL;
     const char* run_dir = NULL;
     const char* cc = "cc";
     bool keep_going = false;
@@ -394,9 +654,17 @@ int main(int argc, char** argv)
         else if (strcmp(argv[i], "--seed") == 0 && i + 1 < argc) seed = strtoull(argv[++i], NULL, 10);
         else if (strcmp(argv[i], "--trust-stat") == 0) trust_stat = true;
         else if (strcmp(argv[i], "--renumber") == 0) renumber = true;
+        else if (strcmp(argv[i], "--batch-inputs") == 0 && i + 1 < argc) batch_inputs = argv[++i];
+        else if (strcmp(argv[i], "--batch-headers") == 0 && i + 1 < argc) batch_headers = argv[++i];
         else if (strcmp(argv[i], "--run-dir") == 0 && i + 1 < argc) run_dir = argv[++i];
         else if (strcmp(argv[i], "--cc") == 0 && i + 1 < argc) cc = argv[++i];
         else if (strcmp(argv[i], "--keep-going") == 0) keep_going = true;
+    }
+    if (batch_inputs != NULL && graft != NULL && ref != NULL && work != NULL)
+    {
+        rng_state = seed * UINT64_C(0x2545f4914f6cdd1d) + 1u;
+        return gate_batch(graft, ref, work, batch_inputs, batch_headers, trials, reset_every, allowed, trust_stat, keep_going,
+                          rest < argc ? argc - rest : 0, argv + (rest < argc ? rest : argc));
     }
     if (renumber && graft != NULL && work != NULL && rest < argc)
     {
@@ -410,6 +678,7 @@ int main(int argc, char** argv)
     {
         fprintf(stderr, "usage: wf_graft_gates --graft BIN --ref BIN --work DIR --mutate FILE [--trials N] [--reset-every K] [--kinds MASK] "
                         "[--edits N] [--seed S] [--trust-stat] [--keep-going] -- COMPILE-ARGS...\n"
+                        "       wf_graft_gates --batch-inputs LIST [--batch-headers LIST] --graft BIN --ref BIN --work DIR [--trials N] -- FLAGS...\n"
                         "       wf_graft_gates --renumber --graft BIN --work DIR -- COMPILE-ARGS...\n"
                         "       wf_graft_gates --run-dir DIR --graft BIN --work DIR [--cc CC]\n");
         return 2;

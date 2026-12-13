@@ -479,7 +479,7 @@ index](docs/commands/README.md#detailed-sections).
 - `{test,benchmark}-check-units, measure-attested` — `c_check{er_units,_attested}.c` — [guide](docs/commands/translation-units.md).
 - `test-types, benchmark-types` — `c_types.c` — [guide](docs/commands/types.md).
 - `test-unwind, benchmark-unwind` — `unwind_tier0.c` — [guide](docs/commands/unwind.md).
-- `buster-wf, buster-wf-cc, wf_gates` — `c_wavefront.c` — [guide](docs/commands/wavefront.md).
+- `buster-wf[-cc,-graft], wf_gates` — `c_wavefront.c` — [guide](docs/commands/wavefront.md).
 - `disassemble, test-x86-disassembler` — `x86_64_disassembler.c` — [guide](docs/commands/x86-disassembler.md).
 - `test-x86-encoder, benchmark-x86-encoder` — `x86_64_encoder.c` — [guide](docs/commands/x86-encoder.md).
 - `test-x86-intrinsics` — `x86_intrinsics_test.c` — [guide](docs/commands/x86-intrinsics.md).

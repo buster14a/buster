@@ -1288,13 +1288,19 @@ static bool wfg_cache_update(WfgCache* c, WfgPlan* plan, const WfgRelink* rl)
         }
         for (uint32_t f = 0u; f < c->nfiles; f += 1u)
         {
+            // What the file is now, for builds that trust stat. A file written too close to this build to be
+            // trusted keeps no identity at all: its old one names bytes this object no longer comes from.
             const WfgLoaded* const lf = &plan->files[f];
-            if (lf->statted)
+            if (!lf->statted) continue;
+            const bool settled = lf->mtime_ns + INT64_C(10000000) < plan->now_ns;
+            const bool moved = c->files[f].size != lf->size || c->files[f].mtime_ns != lf->mtime_ns || c->files[f].ino != lf->ino ||
+                               c->files[f].dev != lf->dev;
+            if (moved)
             {
                 c->files[f].size = lf->size;
-                c->files[f].mtime_ns = lf->mtime_ns;
-                c->files[f].ino = lf->ino;
-                c->files[f].dev = lf->dev;
+                c->files[f].mtime_ns = settled ? lf->mtime_ns : 0;
+                c->files[f].ino = settled ? lf->ino : 0u;
+                c->files[f].dev = settled ? lf->dev : 0u;
             }
         }
         const WfgGeo* const ng = &rl->new_geo;
