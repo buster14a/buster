@@ -101,7 +101,9 @@ written back for later units with the same block (`wf_compile_unit_pooled` in `c
     only for the rows `cond_ran_mask` sets.
   - A sparse list that would not be smaller than its table is written dense.
   - musl's most used entry fell from 85,968 bytes to 58,400 with these, and `syn_headers_200`'s from
-    207,776 to 182,272.
+    207,776 to 182,272. On the 9700X musl's batch ran 0.25% to 1.0% faster than with the old records and
+    `syn_headers_200` 2.2% to 3.5%. User cycles stayed flat; the kernel zeroed fewer store pages
+    ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-4961-records-2026-12-13)).
 - **Refused**, and compiled as before:
   - a block that emits bytes, relocations or aliases;
   - one that leaves function or preprocessor state, or ends inside an item;
