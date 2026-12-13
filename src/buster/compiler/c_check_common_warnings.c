@@ -15440,8 +15440,8 @@ struct CheckCommonSelectionWork
 // positive depth changes is linear in their count (parse_brackets_* and parse_secondary_*); 2 * count also covers the
 // closer's depth adjustment. Check that bound before the index fills an entry for each newly entered depth. Synthetic
 // trees with arbitrary depths retain the exact walk, rather than allocating by an unchecked depth or filling gaps
-// quadratically. The vector path checks 16 depths at a time; the scalar twin checks every adjacent pair.
-static bool check_common_chosen_depths(const Parser* parser, bool vector, uint32_t* maximum, uint64_t* visited)
+// quadratically. The pass checks 16 depths at a time.
+static bool check_common_chosen_depths(const Parser* parser, uint32_t* maximum, uint64_t* visited)
 {
     const uint32_t count = parser->tokens.count;
     const uint32_t* const depths = parser->tree.depths;
@@ -15452,29 +15452,16 @@ static bool check_common_chosen_depths(const Parser* parser, bool vector, uint32
     for (uint32_t first = 0; bounded && first < count;)
     {
         const uint32_t live = count - first < 16 ? count - first : 16;
-        if ((vector))
-        {
-            const __mmask16 lanes = (__mmask16)((1u << live) - 1);
-            const __m512i values = _mm512_maskz_loadu_epi32(lanes, depths + first);
-            const __m512i before = _mm512_alignr_epi32(values, _mm512_set1_epi32((int)previous), 15);
-            const __mmask16 rising = _mm512_mask_cmpgt_epu32_mask(lanes, values, before);
-            const __m512i increments = _mm512_maskz_sub_epi32(rising, values, before);
-            const uint32_t high = _mm512_reduce_max_epu32(values);
-            highest = high > highest ? high : highest;
-            rises += (uint64_t)_mm512_reduce_add_epi64(_mm512_cvtepu32_epi64(_mm512_castsi512_si256(increments)));
-            rises += (uint64_t)_mm512_reduce_add_epi64(_mm512_cvtepu32_epi64(_mm512_extracti64x4_epi64(increments, 1)));
-            previous = depths[first + live - 1];
-        }
-        else
-        {
-            for (uint32_t lane = 0; lane < live; lane += 1)
-            {
-                const uint32_t depth = depths[first + lane];
-                highest = depth > highest ? depth : highest;
-                rises += depth > previous ? depth - previous : 0;
-                previous = depth;
-            }
-        }
+        const __mmask16 lanes = (__mmask16)((1u << live) - 1);
+        const __m512i values = _mm512_maskz_loadu_epi32(lanes, depths + first);
+        const __m512i before = _mm512_alignr_epi32(values, _mm512_set1_epi32((int)previous), 15);
+        const __mmask16 rising = _mm512_mask_cmpgt_epu32_mask(lanes, values, before);
+        const __m512i increments = _mm512_maskz_sub_epi32(rising, values, before);
+        const uint32_t high = _mm512_reduce_max_epu32(values);
+        highest = high > highest ? high : highest;
+        rises += (uint64_t)_mm512_reduce_add_epi64(_mm512_cvtepu32_epi64(_mm512_castsi512_si256(increments)));
+        rises += (uint64_t)_mm512_reduce_add_epi64(_mm512_cvtepu32_epi64(_mm512_extracti64x4_epi64(increments, 1)));
+        previous = depths[first + live - 1];
         bounded = highest <= count && rises <= (uint64_t)count * 2;
         first += live;
         *visited += live;
@@ -15490,7 +15477,7 @@ static bool check_common_chosen_depths(const Parser* parser, bool vector, uint32
 // depth + 1, even when a test's chosen token is unrelated to that selection. This preserves the walk's exact meaning.
 // Selections live below this helper's scratch mark and do not overlap the immutable graph or parser columns.
 static bool check_common_chosen_spans(const CheckGraph* graph, const Parser* parser, CheckCommonSelection* selections, uint32_t selection_count,
-                                      bool vector, Arena* scratch, CheckCommonSelectionWork* work)
+                                      Arena* scratch, CheckCommonSelectionWork* work)
 {
     const uint32_t count = parser->tokens.count;
     uint64_t visited = 0;
@@ -15505,7 +15492,7 @@ static bool check_common_chosen_spans(const CheckGraph* graph, const Parser* par
         completed += 1;
     }
     uint32_t maximum = 0;
-    const bool indexed = completed < selection_count && check_common_chosen_depths(parser, vector, &maximum, &indexed_work);
+    const bool indexed = completed < selection_count && check_common_chosen_depths(parser, &maximum, &indexed_work);
     bool valid = true;
     if (completed < selection_count && !indexed)
     {
@@ -15564,17 +15551,14 @@ static bool check_common_chosen_spans(const CheckGraph* graph, const Parser* par
                 const uint32_t live = through - first < 16 ? through - first : 16;
                 const uint32_t lanes = (1u << live) - 1;
                 uint32_t pending = lanes;
-                if ((vector))
+                const __m512i values = _mm512_maskz_loadu_epi32((__mmask16)lanes, depths + first);
+                const __m512i before = _mm512_alignr_epi32(values, _mm512_set1_epi32((int)previous), 15);
+                const __m512i codes = _mm512_maskz_loadu_epi8((__mmask64)lanes, kinds + first);
+                pending = _mm512_mask_cmpneq_epu32_mask((__mmask16)lanes, values, before) |
+                          (uint32_t)_mm512_mask_cmpeq_epi8_mask((__mmask64)lanes, codes, _mm512_set1_epi8((char)PARSE_KIND_COMMA));
+                for (uint32_t q = query; q < queries && (uint32_t)(sorted[q] >> 32) < first + live; q += 1)
                 {
-                    const __m512i values = _mm512_maskz_loadu_epi32((__mmask16)lanes, depths + first);
-                    const __m512i before = _mm512_alignr_epi32(values, _mm512_set1_epi32((int)previous), 15);
-                    const __m512i codes = _mm512_maskz_loadu_epi8((__mmask64)lanes, kinds + first);
-                    pending = _mm512_mask_cmpneq_epu32_mask((__mmask16)lanes, values, before) |
-                              (uint32_t)_mm512_mask_cmpeq_epi8_mask((__mmask64)lanes, codes, _mm512_set1_epi8((char)PARSE_KIND_COMMA));
-                    for (uint32_t q = query; q < queries && (uint32_t)(sorted[q] >> 32) < first + live; q += 1)
-                    {
-                        pending |= 1u << ((uint32_t)(sorted[q] >> 32) - first);
-                    }
+                    pending |= 1u << ((uint32_t)(sorted[q] >> 32) - first);
                 }
                 while (pending != 0)
                 {
@@ -15595,17 +15579,7 @@ static bool check_common_chosen_spans(const CheckGraph* graph, const Parser* par
                     for (uint32_t level = previous; level < depth;)
                     {
                         const uint32_t fill = depth - level < 16 ? depth - level : 16;
-                        if ((vector))
-                        {
-                            _mm512_mask_storeu_epi32(positions + level + 1, (__mmask16)((1u << fill) - 1), _mm512_set1_epi32((int)at));
-                        }
-                        else
-                        {
-                            for (uint32_t d = 1; d <= fill; d += 1)
-                            {
-                                positions[level + d] = at;
-                            }
-                        }
+                        _mm512_mask_storeu_epi32(positions + level + 1, (__mmask16)((1u << fill) - 1), _mm512_set1_epi32((int)at));
                         level += fill;
                         indexed_work += fill;
                     }
@@ -15627,14 +15601,11 @@ static bool check_common_chosen_spans(const CheckGraph* graph, const Parser* par
                 const uint32_t live = end - first;
                 const uint64_t lanes = live == 64 ? UINT64_MAX : (UINT64_C(1) << live) - 1;
                 uint64_t pending = lanes;
-                if ((vector))
+                const __m512i codes = _mm512_maskz_loadu_epi8((__mmask64)lanes, kinds + first);
+                pending = _mm512_mask_cmpeq_epi8_mask((__mmask64)lanes, codes, _mm512_set1_epi8((char)PARSE_KIND_COMMA));
+                for (uint32_t q = query; q != 0 && (uint32_t)(sorted[q - 1] >> 32) >= first; q -= 1)
                 {
-                    const __m512i codes = _mm512_maskz_loadu_epi8((__mmask64)lanes, kinds + first);
-                    pending = _mm512_mask_cmpeq_epi8_mask((__mmask64)lanes, codes, _mm512_set1_epi8((char)PARSE_KIND_COMMA));
-                    for (uint32_t q = query; q != 0 && (uint32_t)(sorted[q - 1] >> 32) >= first; q -= 1)
-                    {
-                        pending |= UINT64_C(1) << ((uint32_t)(sorted[q - 1] >> 32) - first);
-                    }
+                    pending |= UINT64_C(1) << ((uint32_t)(sorted[q - 1] >> 32) - first);
                 }
                 while (pending != 0)
                 {
@@ -15763,7 +15734,6 @@ static bool check_common_unselected_roots_indexed(const CheckGraph* graph, const
     const uint32_t* const operands = graph->operand0;
     const uint8_t* const kinds = parser->tokens.kinds;
     const uint32_t* const parents = parser->tree.parents;
-    const bool vector = !false;
     const uint64_t mark = scratch->length;
     static const CheckOp selects[] = { CHECK_OP_SELECT };
     const CheckCommonOps set = check_common_ops(selects, BUSTER_ARRAY_LENGTH(selects));
@@ -15863,7 +15833,7 @@ static bool check_common_unselected_roots_indexed(const CheckGraph* graph, const
                 matched += 1;
             }
         }
-        valid = valid && check_common_chosen_spans(graph, parser, records, matched, vector, scratch, NULL);
+        valid = valid && check_common_chosen_spans(graph, parser, records, matched, scratch, NULL);
         uint32_t pieces = 0;
         for (uint32_t i = 0; valid && i < matched; i += 1)
         {

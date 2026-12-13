@@ -428,8 +428,7 @@ static void check_test_selection_nested(CheckTest* test, Arena* scratch)
                     // Count actual token work, not elapsed time. Reversing the graph also reverses these queries; the
                     // indexed continuation must stay bounded and return the walk's spans in either order.
                     CheckCommonSelectionWork work = { 0 };
-                    const bool vector = !false;
-                    same &= check_common_chosen_spans(&graph, &parser, records, record_count, vector, scratch, &work) && scratch->length == length;
+                    same &= check_common_chosen_spans(&graph, &parser, records, record_count, scratch, &work) && scratch->length == length;
                     same &= record_count == selections && work.walked <= (uint64_t)token_count * 2 && work.indexed <= (uint64_t)token_count * 6 + 2 &&
                             work.queries <= selections && (shape != 0 || selections == 1 || work.queries != 0);
                     for (uint32_t record = 0; record < record_count; record += 1)
