@@ -740,7 +740,7 @@ static inline uint32_t wf_type_pointee_size(WfEngine* eng, uint32_t t)
             wf_ensure_struct_parsed(eng, sid);
             return sid <= eng->struct_count ? eng->structs[sid].size : 8u;
         }
-        if (wf_ty_is_ptr_i128(t)) return 16u;
+        if (wf_ty_is_ptr_i128(t) || wf_ty_is_ptr_ldouble(t)) return 16u;
         return 1u << ((t >> BUSTER_WF_TY_PELEM_SHIFT) & 3u);
     }
     return 1u;
@@ -2150,6 +2150,23 @@ static inline __attribute__((always_inline)) void wf_emit_load_lval(WfEngine* en
     wf_emit_load_lval_slow(eng, v, dst_reg);
 }
 
+// A conditional expression's arm of this type is passed by address: an aggregate, an __int128 or a long double.
+static inline bool wf_ty_tern_in_memory(uint32_t ty)
+{
+    return (ty & BUSTER_WF_TY_PTR_MASK) == 0u &&
+           ((ty & BUSTER_WF_TY_STRUCT) != 0u || (ty & (BUSTER_WF_TY_FLOAT | 3u)) == (BUSTER_WF_TY_FLOAT | 1u) ||
+            (ty & (BUSTER_WF_TY_I128 | BUSTER_WF_TY_BITFIELD)) == BUSTER_WF_TY_I128);
+}
+
+// The address of a value in memory, into dst_reg.
+static inline void wf_emit_tern_addr(WfEngine* eng, WfVal v, uint8_t dst_reg)
+{
+    const uint8_t b = wf_val_is_stack(v) ? WF_REG_RBP : wf_val_reg(v);
+    const int32_t d = wf_val_disp(v);
+    if (d != 0) wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LEA_DISP, 3u, dst_reg, b, 0u, 0u, d));
+    else if (b != dst_reg) wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RR, 3u, dst_reg, b, 0u, 0u, 0));
+}
+
 static inline bool wf_ty_is_vector(const WfEngine* eng, uint32_t ty)
 {
     if ((ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) != BUSTER_WF_TY_STRUCT) return false;
@@ -2195,6 +2212,38 @@ static uint32_t wf_make_vector_type_cold(WfEngine* eng, uint32_t elem_ty, uint32
 }
 
 #include "buster/compiler/c_wavefront_c17_cold.c"
+
+// Reduces `c ? t : f` when an arm is passed by address (wf_ty_tern_in_memory). saved holds the end label, the true
+// arm's type and its register, which holds its address or, for a scalar arm, its value. The result's address ends in
+// that register on both paths; a true arm not in the result's form is converted in a stub the false arm jumps over.
+BUSTER_WF_PRESERVE_COLD
+static WfVal wf_tern_reduce_mem_cold(WfEngine* eng, uint64_t saved, WfVal fv)
+{
+    const uint32_t lbl_end = (uint32_t)(saved >> 32);
+    const uint8_t treg = (uint8_t)(saved & 15u);
+    const uint32_t tty = (uint32_t)((saved >> 8) & BUSTER_WF_TY_MASK);
+    const uint32_t fty = wf_val_type(fv);
+    const bool t_agg = wf_ty_tern_in_memory(tty);
+    const uint32_t rty = (wf_ty_is_ldouble(tty) || wf_ty_is_ldouble(fty)) ? wf_ty_ldouble() : (t_agg ? tty : fty);
+    WfVal v = fv;
+    if (wf_ty_is_ldouble(rty) && !wf_ty_is_ldouble(fty)) v = wf_emit_cast_cold(eng, v, rty, WF_REG_RAX);
+    else if (wf_ty_is_i128(rty) && !wf_ty_is_i128(fty)) v = wf_emit_i128_cast_cold(eng, v, rty, WF_REG_RAX);
+    wf_emit_tern_addr(eng, v, treg);
+    if (!t_agg || (wf_ty_is_ldouble(rty) && !wf_ty_is_ldouble(tty)))
+    {
+        const uint32_t lbl_join = eng->label_count++;
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_JMP_REL32, 2u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)lbl_join));
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)lbl_end));
+        const WfVal tv = wf_emit_cast_cold(eng, wf_val_pack(treg, t_agg ? BUSTER_WF_VAL_LVAL : 0u, tty, 0), rty, WF_REG_RAX);
+        wf_emit_tern_addr(eng, tv, treg);
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)lbl_join));
+    }
+    else
+    {
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)lbl_end));
+    }
+    return wf_val_pack(treg, BUSTER_WF_VAL_LVAL, rty, 0);
+}
 
 BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_unescape_str_cold(const uint8_t* sp, uint32_t slen, uint8_t* dp)
@@ -2922,8 +2971,21 @@ static WfVal wf_emit_assign_agg_cold(WfEngine* eng, uint8_t kind, WfVal lhs, WfV
     }
     if (wf_ty_is_ldouble(lty))
     {
+        // Converting the right side goes through RAX: a target address there waits in a stack slot.
+        const bool keep_rax = !lhs_stack && lhs_reg == WF_REG_RAX && !wf_ty_is_ldouble(wf_val_type(rhs));
+        int32_t aslot = 0;
+        if (keep_rax)
+        {
+            eng->fn_next_slot -= 8;
+            aslot = eng->fn_next_slot;
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, aslot));
+        }
         WfVal src = (kind == WF_TOK_ASSIGN) ? rhs : wf_emit_ldouble_binop_cold(eng, kind, lhs, rhs, WF_REG_RAX);
         if (!wf_ty_is_ldouble(wf_val_type(src))) src = wf_emit_ldouble_cast_cold(eng, src, wf_ty_ldouble(), WF_REG_RAX);
+        if (keep_rax)
+        {
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, aslot));
+        }
         const uint8_t dbase = lhs_stack ? WF_REG_RBP : lhs_reg;
         const uint8_t sbase = wf_val_is_stack(src) ? WF_REG_RBP : wf_val_reg(src);
         wf_emit_ldouble_copy_cold(eng, dbase, wf_val_disp(lhs), sbase, wf_val_disp(src));
@@ -3263,13 +3325,14 @@ static WfVal wf_emit_binop_slow(WfEngine* eng, uint8_t kind, WfVal lhs, WfVal rh
     {
         return wf_emit_vec_binop_cold(eng, kind, lhs, rhs);
     }
-    if (__builtin_expect(wf_ty_is_float(lty) || wf_ty_is_float(rty), 0))
-    {
-        return wf_emit_binop_fp_cold(eng, kind, lhs, rhs, lty, rty, dst_reg);
-    }
+    // long double first: with a float or double on the other side the SSE path would read it as a 16-bit integer.
     if (__builtin_expect(wf_ty_is_ldouble(lty) || wf_ty_is_ldouble(rty), 0))
     {
         return wf_emit_ldouble_binop_cold(eng, kind, lhs, rhs, dst_reg);
+    }
+    if (__builtin_expect(wf_ty_is_float(lty) || wf_ty_is_float(rty), 0))
+    {
+        return wf_emit_binop_fp_cold(eng, kind, lhs, rhs, lty, rty, dst_reg);
     }
     if (__builtin_expect(wf_ty_is_i128(lty) || wf_ty_is_i128(rty), 0))
     {
@@ -4390,7 +4453,9 @@ static WfVal wf_emit_index_complex(WfEngine* eng, WfVal base_v, uint32_t idx_s, 
         wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LEA_SIB, elog2, breg, breg, ireg, 0u, 0));
         return wf_val_pack(breg, BUSTER_WF_VAL_LVAL, ety, 0);
     }
-    if (__builtin_expect((bty & BUSTER_WF_TY_PTR_MASK) != 0u && (bty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_COMPLEX_ARR)) == 0u, 1))
+    // 16-byte elements take the scaled addition below: an index's SIB scale stops at 8.
+    if (__builtin_expect((bty & BUSTER_WF_TY_PTR_MASK) != 0u && (bty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_COMPLEX_ARR)) == 0u &&
+                         !wf_ty_is_ptr_wide(bty), 1))
     {
         if ((base_v & (BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_IMM)) == 0u)
         {
@@ -4521,7 +4586,7 @@ static WfExprRes wf_expr_index_cold(WfEngine* eng, WfVal vtop, uint32_t p, uint3
     const bool masked_idx = (!simple_idx && p + 4u < end && kinds[p + 4u] == WF_TOK_RBRACKET &&
                              kinds[p + 1u] == WF_TOK_IDENT && kinds[p + 2u] == WF_TOK_AMP &&
                              kinds[p + 3u] == WF_TOK_INT && (datas[p + 3u] & UINT32_C(0x80000000)) == 0u);
-    if (__builtin_expect((simple_idx || masked_idx) && !wf_ty_is_ptr_i128(bty) &&
+    if (__builtin_expect((simple_idx || masked_idx) && !wf_ty_is_ptr_wide(bty) &&
                          (bty & BUSTER_WF_TY_PTR_MASK) != 0u && (bty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_COMPLEX_ARR)) == 0u, 1))
     {
         if ((vtop & (BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_IMM)) == 0u)
@@ -4772,7 +4837,7 @@ static WfVal wf_eval_stmt_expr_cold(WfEngine* eng, uint32_t p, uint32_t end, uin
 BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_get_goto_label_cold(WfEngine* eng, uint32_t ident_id);
 
-// An operand of the usual arithmetic conversions: an integer, floating or long double scalar.
+// An operand of the usual arithmetic conversions: an integer or floating scalar (long double arms are in memory).
 static inline bool wf_ty_is_arith(uint32_t t)
 {
     return (t & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY)) == 0u && !wf_ty_is_i128(t);
@@ -4784,11 +4849,7 @@ static inline bool wf_cond_arm_converts(uint32_t src, uint32_t dst)
 {
     const uint32_t s = wf_ty_strip_bitfield(src);
     bool converts = false;
-    if (wf_ty_is_ldouble(dst))
-    {
-        converts = !wf_ty_is_ldouble(s);
-    }
-    else if (wf_ty_is_float(dst))
+    if (wf_ty_is_float(dst))
     {
         converts = (s & (BUSTER_WF_TY_FLOAT | 3u)) != (dst & (BUSTER_WF_TY_FLOAT | 3u));
     }
@@ -4799,26 +4860,10 @@ static inline bool wf_cond_arm_converts(uint32_t src, uint32_t dst)
     return converts;
 }
 
-// The address of a memory-resident value (a struct, __int128 or long double) into `treg`.
-static void wf_emit_mem_val_addr(WfEngine* eng, WfVal v, uint8_t treg)
-{
-    const uint8_t b = wf_val_is_stack(v) ? WF_REG_RBP : wf_val_reg(v);
-    const int32_t d = wf_val_disp(v);
-    if (d != 0)
-    {
-        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LEA_DISP, 3u, treg, b, 0u, 0u, d));
-    }
-    else if (b != treg)
-    {
-        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RR, 3u, treg, b, 0u, 0u, 0));
-    }
-}
-
-// The join of `c ? a : b` (C17 6.5.15p5). `saved` holds the join label, the true arm's type, whether it is a
-// non-negative constant (bit 4) and the result register the true arm reached the label with. Arithmetic arms take
-// their common type: the false arm converts here, and the true arm converts in a stub placed at its label, which the
-// false arm jumps over. Structs, __int128 and long double results are memory-resident: the register holds their
-// address.
+// The join of `c ? a : b` (C17 6.5.15p5) when neither arm is passed by address (wf_tern_reduce_mem_cold takes
+// those). `saved` holds the join label, the true arm's type, whether it is a non-negative constant (bit 4) and the
+// result register the true arm reached the label with. Arithmetic arms take their common type: the false arm
+// converts here, and the true arm converts in a stub placed at its label, which the false arm jumps over.
 BUSTER_WF_PRESERVE_COLD
 static WfVal wf_lower_cond_join_cold(WfEngine* eng, uint64_t saved, WfVal fv)
 {
@@ -4826,29 +4871,9 @@ static WfVal wf_lower_cond_join_cold(WfEngine* eng, uint64_t saved, WfVal fv)
     const uint8_t treg = (uint8_t)(saved & 15u);
     const uint32_t tty = wf_ty_strip_bitfield((uint32_t)((saved >> 8) & BUSTER_WF_TY_MASK));
     const uint32_t fty = wf_ty_strip_bitfield(wf_val_type(fv));
-    const bool t_agg = ((tty & BUSTER_WF_TY_STRUCT) != 0u && (tty & BUSTER_WF_TY_PTR_MASK) == 0u) || wf_ty_is_i128(tty);
-    const bool f_agg = ((fty & BUSTER_WF_TY_STRUCT) != 0u && (fty & BUSTER_WF_TY_PTR_MASK) == 0u) || wf_ty_is_i128(fty);
-    const bool arith = !t_agg && !f_agg && wf_ty_is_arith(tty) && wf_ty_is_arith(fty);
-    uint32_t rty = wf_ty_common(tty, fty);
-    bool in_mem = false;
+    const uint32_t rty = wf_ty_common(tty, fty);
     bool t_converts = false;
-    if (t_agg || f_agg)
-    {
-        WfVal mv = fv;
-        if (wf_ty_is_i128(tty) && !wf_ty_is_i128(fty)) mv = wf_emit_i128_cast_cold(eng, fv, tty, WF_REG_RAX);
-        wf_emit_mem_val_addr(eng, mv, treg);
-        rty = t_agg ? tty : fty;
-        in_mem = true;
-        t_converts = !t_agg && wf_ty_is_i128(fty) && wf_ty_is_arith(tty);
-    }
-    else if (arith && wf_ty_is_ldouble(rty))
-    {
-        const WfVal mv = wf_ty_is_ldouble(fty) ? fv : wf_emit_ldouble_cast_cold(eng, fv, rty, treg);
-        wf_emit_mem_val_addr(eng, mv, treg);
-        in_mem = true;
-        t_converts = !wf_ty_is_ldouble(tty);
-    }
-    else if (arith)
+    if (wf_ty_is_arith(tty) && wf_ty_is_arith(fty))
     {
         const WfVal cv = wf_cond_arm_converts(fty, rty) ? wf_emit_cast_cold(eng, fv, rty, treg) : fv;
         wf_emit_load_lval(eng, cv, treg);
@@ -4864,23 +4889,14 @@ static WfVal wf_lower_cond_join_cold(WfEngine* eng, uint64_t saved, WfVal fv)
         const uint32_t lbl_join = eng->label_count++;
         wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_JMP_REL32, 2u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)lbl_join));
         wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)lbl_end));
-        const WfVal tv = wf_val_pack(treg, 0u, tty, 0);
-        if (in_mem)
-        {
-            const WfVal mv = wf_ty_is_ldouble(rty) ? wf_emit_ldouble_cast_cold(eng, tv, rty, treg) : wf_emit_i128_cast_cold(eng, tv, rty, WF_REG_RAX);
-            wf_emit_mem_val_addr(eng, mv, treg);
-        }
-        else
-        {
-            wf_emit_load_lval(eng, wf_emit_cast_cold(eng, tv, rty, treg), treg);
-        }
+        wf_emit_load_lval(eng, wf_emit_cast_cold(eng, wf_val_pack(treg, 0u, tty, 0), rty, treg), treg);
         wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)lbl_join));
     }
     else
     {
         wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)lbl_end));
     }
-    return wf_val_pack(treg, in_mem ? BUSTER_WF_VAL_LVAL : 0u, rty, 0);
+    return wf_val_pack(treg, 0u, rty, 0);
 }
 
 // GNU `a ?: b` is `a ? a : b` with `a` evaluated once: `a` stays in `rreg` as the result, and a nonzero `a` jumps to
@@ -5354,7 +5370,15 @@ static WfVal wf_lower_expr_nested_run(
                 }
                 else if (sc == 4u)
                 {
-                    vtop = wf_lower_cond_join_cold(eng, saved, vtop);
+                    const uint32_t tty = (uint32_t)((saved >> 8) & BUSTER_WF_TY_MASK);
+                    if (__builtin_expect(wf_ty_tern_in_memory(tty) || wf_ty_tern_in_memory(wf_val_type(vtop)), 0))
+                    {
+                        vtop = wf_tern_reduce_mem_cold(eng, saved, vtop);
+                    }
+                    else
+                    {
+                        vtop = wf_lower_cond_join_cold(eng, saved, vtop);
+                    }
                 }
                 mc = eng->mop_count;
             }
@@ -5448,13 +5472,9 @@ static WfVal wf_lower_expr_nested_run(
                     const uint32_t lbl_end = (uint32_t)(qv >> 32);
                     const uint8_t treg = (osp == 1u && rel_d_hi == 0u) ? dst_reg : sreg[vsp - 1u];
                     const uint32_t tty_val = wf_val_type(vtop);
-                    if (((tty_val & BUSTER_WF_TY_STRUCT) != 0u && (tty_val & BUSTER_WF_TY_PTR_MASK) == 0u) || wf_ty_is_i128(tty_val) ||
-                        wf_ty_is_ldouble(tty_val))
+                    if (wf_ty_tern_in_memory(tty_val))
                     {
-                        const uint8_t b = wf_val_is_stack(vtop) ? WF_REG_RBP : wf_val_reg(vtop);
-                        const int32_t d = wf_val_disp(vtop);
-                        if (d != 0) wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LEA_DISP, 3u, treg, b, 0u, 0u, d));
-                        else if (b != treg) wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RR, 3u, treg, b, 0u, 0u, 0));
+                        wf_emit_tern_addr(eng, vtop, treg);
                     }
                     else
                     {

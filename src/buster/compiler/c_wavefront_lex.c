@@ -175,8 +175,11 @@ static uint32_t wf_parse_int_slow(const uint8_t* p, uint32_t len)
 }
 
 // Full C17 integer / scientific-float literal parser (cold/warm path for U/L/LL/ULL, >INT32_MAX, 0x80000000+, 1e10).
-static inline __attribute__((always_inline)) void wf_parse_number_body(WfEngine* eng, WfTile* tile, uint32_t idx, const uint8_t* p, uint32_t len)
+BUSTER_WF_PRESERVE_WARM_FE
+static void wf_parse_int_slow_ext(WfEngine* eng, WfTile* tile, uint32_t idx, const uint8_t* p, uint32_t len)
 {
+    // The exponent of a literal merged below: it stays WF_TOK_OTHER for the compaction to drop.
+    if (__builtin_expect(tile->kind[idx] != WF_TOK_INT, 0)) return;
     uint64_t val = 0u;
     uint32_t i = 0u;
     bool is_hex = false;
@@ -222,21 +225,20 @@ static inline __attribute__((always_inline)) void wf_parse_number_body(WfEngine*
 
     // Scientific float literal without decimal point (e.g. 1e10, 1e-5, 1e5f, 0x1p3, 0x1p-3):
     const bool is_exp_ch = (i < len) && ((!is_hex && (p[i] == 'e' || p[i] == 'E')) || (is_hex && (p[i] == 'p' || p[i] == 'P')));
-    // A signed exponent lexes as three tokens (`1e`, `-`, `3f`). Intern parses numbers by length bucket, so the
-    // exponent's digits may already be parsed: in place (`3`), as a pp-number (`3f`) or as a 64-bit integer (`3L`).
-    const uint8_t exp_kind = idx + 2u < tile->count ? tile->kind[idx + 2u] : 0u;
-    const bool signed_exp = is_exp_ch && i + 1u == len && (p[len] == '+' || p[len] == '-') &&
-                            p[len + 1u] >= '0' && p[len + 1u] <= '9' &&
-                            (exp_kind == WF_TOK_INT || exp_kind == WF_TOK_PP_NUMBER || exp_kind == WF_TOK_INT64) &&
-                            (tile->kind[idx + 1u] == WF_TOK_PLUS || tile->kind[idx + 1u] == WF_TOK_MINUS);
-    const bool exp_has_digit = is_exp_ch && ((i + 1u < len && p[i + 1u] >= '0' && p[i + 1u] <= '9') || signed_exp);
+    // A signed exponent was lexed as two more tokens (`1e` `-` `5f`). The exponent is found by its bytes, not its
+    // kind: the tile's numbers are parsed by length class, so `5f` may already be a WF_TOK_PP_NUMBER here (#4961).
+    const bool split_exp = is_exp_ch && i + 1u == len && (p[len] == '+' || p[len] == '-') && idx + 2u < tile->count &&
+                           (tile->kind[idx + 1u] == WF_TOK_PLUS || tile->kind[idx + 1u] == WF_TOK_MINUS) &&
+                           (uint32_t)(p[len + 1u] - '0') <= 9u;
+    const bool exp_has_digit = is_exp_ch && ((i + 1u < len && p[i + 1u] >= '0' && p[i + 1u] <= '9') || split_exp);
     if (exp_has_digit)
     {
         uint32_t flen = len;
-        if (signed_exp)
+        if (split_exp)
         {
             const uint32_t elen = tile->tok_len[idx + 2u];
             flen = len + 1u + elen;
+            // The sign and the exponent leave the token stream: left in, they end the expression after the literal.
             tile->kind[idx + 1u] = WF_TOK_OTHER;
             tile->kind[idx + 2u] = WF_TOK_OTHER;
             tile->saw_float = true;
@@ -327,17 +329,6 @@ static inline __attribute__((always_inline)) void wf_parse_number_body(WfEngine*
     {
         wf_fail_cold(eng, "64-bit integer literal pool exhausted");
         tile->data[idx] = (uint32_t)val;
-    }
-}
-
-// The length buckets parse `3f` in `1e-3f` after `1e` when its bucket comes later. The exponent merge has
-// marked it WF_TOK_OTHER by then, and it stays absorbed rather than turning into a stray pp-number.
-BUSTER_WF_PRESERVE_WARM_FE
-static void wf_parse_int_slow_ext(WfEngine* eng, WfTile* tile, uint32_t idx, const uint8_t* p, uint32_t len)
-{
-    if (tile->kind[idx] != WF_TOK_OTHER)
-    {
-        wf_parse_number_body(eng, tile, idx, p, len);
     }
 }
 
@@ -2415,7 +2406,6 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
         uint64_t emit_mask = skip_m;
         uint64_t emit_op_mask = ~UINT64_C(0);
         uint64_t next_pos = 0u;
-        uint32_t cmt_tail = 0u; // bytes of the next block that a comment absorbed here still covers
         uint32_t post_special = 0u;
         uint32_t lit_off = 0u;
         uint32_t lit_aux = 0u;
@@ -2443,22 +2433,7 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
                         computed_sl = true;
                     }
                     const uint64_t close_m = (sp0 <= 60u) ? (((star_m << 1) & slash_m) & (~UINT64_C(0) << (sp0 + 3u))) : 0u;
-                    if (close_m == 0u)
-                    {
-                        // A comment that closes in the next block is absorbed here as well, and the
-                        // next iteration starts after it: no trip through the warp below. Byte 63's
-                        // `*` can close it with the next block's first `/` (the opener is at <= 62).
-                        if (sp0 > 61u) break;
-                        const __m512i vn = _mm512_loadu_si512((const void*)(src + pos + 64u));
-                        const uint64_t star_n = (uint64_t)_mm512_cmpeq_epi8_mask(vn, _mm512_set1_epi8('*'));
-                        const uint64_t slash_n = (uint64_t)_mm512_cmpeq_epi8_mask(vn, _mm512_set1_epi8('/'));
-                        const uint64_t close_n = ((star_n << 1) | (star_m >> 63)) & slash_n;
-                        if (close_n == 0u) break;
-                        masked |= ~UINT64_C(0) << sp0;
-                        rem = 0u;
-                        cmt_tail = (uint32_t)__builtin_ctzll(close_n) + 1u;
-                        break;
-                    }
+                    if (close_m == 0u) break;
                     const uint32_t eb = (uint32_t)__builtin_ctzll(close_m);
                     const uint64_t end_excl = (eb == 63u) ? ~UINT64_C(0) : ((UINT64_C(1) << (eb + 1u)) - 1u);
                     const uint64_t cm = end_excl & (~UINT64_C(0) << sp0);
@@ -2648,7 +2623,7 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
                     continue;
                 }
                 prev_len = (uint32_t)__builtin_clzll(~word);
-                pos += 64u + cmt_tail;
+                pos += 64u;
                 continue;
             }
         }

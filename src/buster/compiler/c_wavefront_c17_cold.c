@@ -1084,9 +1084,31 @@ static WfVal wf_emit_ldouble_neg_cold(WfEngine* eng, WfVal src)
     return wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, wf_ty_ldouble(), dslot);
 }
 
+// A long double read through RAX, copied to a stack slot: converting a value to long double goes through RAX.
+BUSTER_WF_PRESERVE_COLD
+static WfVal wf_ldouble_off_rax_cold(WfEngine* eng, WfVal v)
+{
+    WfVal out = v;
+    if (!wf_val_is_stack(v) && wf_val_reg(v) == WF_REG_RAX)
+    {
+        eng->fn_next_slot = (eng->fn_next_slot - 15) & ~15;
+        eng->fn_next_slot -= 16;
+        const int32_t dslot = eng->fn_next_slot;
+        wf_emit_x87_mem_cold(eng, 0xDBu, 5u, WF_REG_RAX, wf_val_disp(v)); // fldt
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_XOR_RR, 2u, WF_REG_R11, WF_REG_R11, 0u, 0u, 0));
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_R11, WF_REG_RBP, 0u, 0u, dslot + 8));
+        wf_emit_x87_mem_cold(eng, 0xDBu, 7u, WF_REG_RBP, dslot);         // fstpt
+        out = wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, wf_ty_ldouble(), dslot);
+    }
+    return out;
+}
+
 BUSTER_WF_PRESERVE_COLD
 static WfVal wf_emit_ldouble_binop_cold(WfEngine* eng, uint8_t tok_op, WfVal lhs, WfVal rhs, uint8_t dst_reg)
 {
+    // The side converted below would clobber the other side's address if RAX held it (a global's, for one).
+    if (!wf_ty_is_ldouble(wf_val_type(rhs))) lhs = wf_ldouble_off_rax_cold(eng, lhs);
+    if (!wf_ty_is_ldouble(wf_val_type(lhs))) rhs = wf_ldouble_off_rax_cold(eng, rhs);
     if (!wf_ty_is_ldouble(wf_val_type(lhs))) lhs = wf_emit_ldouble_cast_cold(eng, lhs, wf_ty_ldouble(), WF_REG_RAX);
     if (!wf_ty_is_ldouble(wf_val_type(rhs))) rhs = wf_emit_ldouble_cast_cold(eng, rhs, wf_ty_ldouble(), WF_REG_RCX);
     const uint8_t lbase = wf_val_is_stack(lhs) ? WF_REG_RBP : wf_val_reg(lhs);

@@ -2967,7 +2967,6 @@ static void wf_intern_tile(WfEngine* eng, uint32_t start_count)
     const uint32_t count = tile->count;
     const bool saw_char = tile->saw_char;
     bool saw_float_hole = false;
-    tile->exp_hole = false;
 
     uint32_t nxlong = 0u;
     uint32_t long_seg = start_count & ~0xffffu;
@@ -3004,6 +3003,7 @@ static void wf_intern_tile(WfEngine* eng, uint32_t start_count)
     }
     if (__builtin_expect(saw_float_hole || tile->exp_hole, 0))
     {
+        tile->exp_hole = false;
         wf_compact_skipped_cold(tile, start_count);
     }
     if (__builtin_expect(eng->batch_ident_persist && eng->has_macros, 0))
