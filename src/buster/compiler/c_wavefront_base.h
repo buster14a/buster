@@ -1076,6 +1076,19 @@ struct WfIncFrame
     int32_t hdr_idx;
 };
 
+// A continuation frame (#4961): an include frame with an empty range that stands for a header whose replay is part
+// way through. Its next segment is replayed when the frame comes back to the top of the include stack.
+typedef struct WfHdrCont WfHdrCont;
+struct WfHdrCont
+{
+    uint32_t var_plus1; // 0: the frame at this depth is not a continuation
+    uint32_t next_ip;   // include points already performed
+    int32_t hdr_idx;    // the header's own hdr_cache entry, for resuming it from source
+    uint32_t if_base;   // pp_if_depth when the header's replay started
+    uint32_t i64_base;  // where the variant's literals were copied
+    uint32_t f64_base;
+};
+
 typedef struct WfHdrCacheEntry WfHdrCacheEntry;
 struct WfHdrCacheEntry
 {
@@ -1604,6 +1617,7 @@ struct WfEngine
     struct WfHdrReplayPool* hdr_pool;
     struct WfHdrRecorder* hdr_rec;
     const struct WfHdrVariant* hdr_replay_var;
+    WfHdrCont inc_cont[BUSTER_WF_MAX_INC_DEPTH];
     const char* hdr_cache_dir;
     uint32_t warm_reset_count;
     uint32_t tile_target;
@@ -1626,6 +1640,7 @@ struct WfEngine
     bool hdr_rec_active;
     bool batch_mode;
     bool hdr_cache_enabled;
+    bool hdr_compose;
     bool pp_has_line_macros;
     bool pp_baked_lazy;
     bool small_unit;
@@ -1869,6 +1884,29 @@ struct WfPredefSnap
 #define BUSTER_WF_HR_REC_MAX_MACS 4096u
 #define BUSTER_WF_HR_REC_MAX_LDEFS 4096u
 #define BUSTER_WF_HR_REC_MAX_LITS 512u
+#define BUSTER_WF_HR_REC_MAX_IPS 64u
+#define BUSTER_WF_HR_MAX_IPS 32768u
+#define BUSTER_WF_HR_IP_IF_SNAP 8u
+
+// #4961 compositional replay: a recording keeps each #include in its header's own text as an include point instead
+// of the child's tokens, so its variant does not depend on its children's state. At replay the directive is run
+// again from a continuation frame, and each segment after it is checked against the macro state the child left.
+typedef struct WfHdrIncPoint WfHdrIncPoint;
+struct WfHdrIncPoint
+{
+    uint32_t q;        // the directive's argument and the end of its line, in the shared source arena
+    uint32_t next;
+    uint32_t line_off; // the frame's line anchor at the directive, for resuming the header from source
+    int32_t line_num;
+    uint32_t tok_end;  // the recording's counts before the include: its segment's ends
+    uint32_t mac_end;
+    uint32_t dep_end;
+    uint32_t sym_end;
+    uint8_t is_next;
+    uint8_t rel_if_depth;
+    uint8_t if_snap[BUSTER_WF_HR_IP_IF_SNAP];
+    uint8_t pad[2];
+};
 
 typedef struct WfHdrDep WfHdrDep;
 struct WfHdrDep
@@ -1959,6 +1997,8 @@ struct WfHdrVariant
     uint16_t next_var; // 0 = end, else (index + 1)
     uint8_t has_float;
     uint8_t used_inc_next;
+    uint32_t ip_start;
+    uint32_t ip_count;
 };
 
 typedef struct WfHdrInoSlot WfHdrInoSlot;
@@ -2042,6 +2082,10 @@ struct WfHdrRecorder
     WfHdrI64Lit i64s[BUSTER_WF_HR_REC_MAX_LITS];
     WfHdrF64Lit f64s[BUSTER_WF_HR_REC_MAX_LITS];
     uint32_t str_rec_start;
+    bool compose;
+    uint32_t suspend_depth; // non-zero while a child of the header runs: its frame's depth
+    uint32_t ip_count;
+    WfHdrIncPoint ips[BUSTER_WF_HR_REC_MAX_IPS];
 };
 
 typedef struct WfHdrStatOk WfHdrStatOk;
@@ -2070,6 +2114,7 @@ struct WfHdrReplayPool
     uint32_t str_used;
     uint32_t rec_depth;
     uint32_t cond_count;
+    uint32_t ip_used;
     WfHdrStatOk stat_ok[BUSTER_WF_HR_STAT_CACHE];
     WfHdrInoSlot ino_ht[BUSTER_WF_HR_INO_HT];
     WfHdrVariant vars[BUSTER_WF_HR_MAX_VARS];
@@ -2083,6 +2128,7 @@ struct WfHdrReplayPool
     WfHdrGuardEff hdrs[BUSTER_WF_HR_MAX_HDR_EFFS];
     WfHdrI64Lit i64s[BUSTER_WF_HR_MAX_I64];
     WfHdrF64Lit f64s[BUSTER_WF_HR_MAX_F64];
+    WfHdrIncPoint ips[BUSTER_WF_HR_MAX_IPS];
     uint8_t strs[BUSTER_WF_HR_STR_CAP];
     WfHdrRecorder rec_stack[BUSTER_WF_HR_REC_STACK];
 };

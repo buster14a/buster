@@ -65,6 +65,7 @@ int main(int argc, char** argv)
     bool preamble_pool = true;
     bool preamble_stats = false;
     uint32_t tile_target = 0u;
+    bool hdr_compose = true;
 
     for (int i = 1; i < argc; i += 1)
     {
@@ -95,6 +96,10 @@ int main(int argc, char** argv)
         else if (strcmp(a, "--tile-target") == 0 && i + 1 < argc)
         {
             tile_target = (uint32_t)strtoul(argv[++i], NULL, 10);
+        }
+        else if (strcmp(a, "--no-hdr-compose") == 0)
+        {
+            hdr_compose = false;
         }
         else if (strcmp(a, "--no-preamble-pool") == 0)
         {
@@ -221,6 +226,7 @@ int main(int argc, char** argv)
     eng.hdr_cache_dir = hdr_cache_dir;
     eng.hdr_cache_enabled = hdr_cache_enabled;
     eng.tile_target = tile_target;
+    eng.hdr_compose = hdr_compose;
     eng.batch_mode = in_count > 1u;
     eng.pre_pool_off = !preamble_pool;
     for (uint32_t i = 0u; i < inc_dir_count; i += 1u) eng.inc_dirs[i] = inc_dirs[i];

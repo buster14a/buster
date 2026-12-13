@@ -140,6 +140,21 @@ written back for later units with the same block (`wf_compile_unit_pooled` in `c
   - `--no-preamble-pool`;
   - `--preamble-stats`, which prints restores, captures, refusals by reason and first sights;
   - `--preamble-trace` (`buster-wf-cc` only), one line a unit.
+- **Header replay variants** (`c_wavefront_pp.c`, batches only):
+  - A header records at most 4 replay variants.
+  - Recordings are compositional. A recording keeps each `#include` in its header's own text as an include point:
+    the directive, the line after it and the `#if` levels open there. The child's tokens, definitions and
+    dependencies stay out of the variant, and its segments' dependencies are recorded again after each point.
+  - A replay applies the first segment, then pushes a continuation frame: an empty range with the header's path
+    and directory.
+  - When the frame comes back to the top of the include stack, it runs the next `#include` again through the usual
+    handler (guard, replay, conditional header or full processing). Then it checks the following segment's
+    dependencies against the state the child left, and replays it.
+  - When a segment does not hold, the frame becomes the header's own frame again at the line after the include, with
+    its `#if` levels restored, and the lexer goes on with the header's text.
+  - On musl's 1,336-unit batch this is 20% faster in the given order and 15% shuffled, and Lua's and c-testsuite's
+    batches are 3% faster. `--no-hdr-compose` (`buster-wf-cc`) records flat variants as before.
+  - The opt-in `--hdr-cache` keeps flat recordings, since it saves variants to disk.
 - **`--bench-restore ROUNDS [--reps N] [flags] -- units...`** (`buster-wf`) checks and times the pool:
   - plain and pooled batches in given, reverse and shuffled order against a plain reference, with
     the plain batches showing what order dependence the engine has without the pool;

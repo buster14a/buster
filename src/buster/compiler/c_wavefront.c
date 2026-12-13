@@ -154,6 +154,8 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
     {
         memset(eng, 0, sizeof(*eng));
     }
+    // Header replay is compositional by default: a recording keeps its header's includes as include points (#4961).
+    eng->hdr_compose = true;
     const bool is_small = (init_flags & BUSTER_WF_INIT_SMALL_UNIT) != 0u;
     const bool is_medium = (init_flags & BUSTER_WF_INIT_MEDIUM_UNIT) != 0u;
     const bool is_large_single = (init_flags & BUSTER_WF_INIT_LARGE_SINGLE) != 0u;
@@ -1270,6 +1272,8 @@ static bool wf_write_elf_file(WfEngine* eng, const char* out_path)
 BUSTER_WF_COLD
 static void wf_prepare_unit_cold(WfEngine* eng)
 {
+    // No continuation frame survives a unit, even one that failed part way through a compositional replay.
+    memset(eng->inc_cont, 0, sizeof(eng->inc_cont));
     {
         uint64_t vh = UINT64_C(0xcbf29ce484222325) ^ (uint64_t)eng->inc_dir_count;
         for (uint32_t d = 0u; d < eng->inc_dir_count; d += 1u)
@@ -1525,9 +1529,20 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
                 fill = wf_drain_pp_spill(eng, fill, cap, &pending_exp);
                 if (eng->pp_spill_head < eng->pp_spill_tail) break;
             }
-            while (eng->lex_pos >= (uint64_t)eng->cur_src_end && eng->inc_depth > 0u)
+            while (eng->lex_pos >= (uint64_t)eng->cur_src_end && eng->inc_depth > 0u && eng->inc_cont[eng->inc_depth].var_plus1 == 0u)
             {
                 (void)wf_pp_pop_include_cold(eng);
+            }
+            if (__builtin_expect(eng->inc_depth > 0u && eng->inc_cont[eng->inc_depth].var_plus1 != 0u &&
+                                 eng->lex_pos >= (uint64_t)eng->cur_src_end, 0))
+            {
+                // A compositional replay's continuation frame is back on top: its next segment and include point.
+                const uint32_t ps_pp = wf_perf_push(eng, WF_STG_PP);
+                fill = wf_hdr_cont_advance_cold(eng, fill);
+                wf_perf_pop(eng, ps_pp);
+                pending_exp = fill;
+                eng->tile->dyn_line_count = 0u;
+                continue;
             }
             const bool at_eof = (eng->lex_pos >= (uint64_t)eng->cur_src_end && eng->inc_depth == 0u);
             if (at_eof) break;
@@ -1550,6 +1565,7 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
                 const uint32_t ps_pp = wf_perf_push(eng, WF_STG_PP);
                 const uint64_t tr0 = timed ? wf_now_ns() : 0u;
                 fill = wf_hdr_apply_replay_cold(eng, rv, fill);
+                wf_hdr_rec_resume_check(eng);
                 wf_perf_pop(eng, ps_pp);
                 if (timed) eng->stats.pp_ns += wf_now_ns() - tr0;
                 wf_census_mac_stop(eng, WF_CMAC_HDR_REPLAY, fill > prev_fill ? (fill - prev_fill) : 0u);
@@ -1603,7 +1619,7 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
 
         if (eng->failed) break;
 
-        while (eng->lex_pos >= (uint64_t)eng->cur_src_end && eng->inc_depth > 0u)
+        while (eng->lex_pos >= (uint64_t)eng->cur_src_end && eng->inc_depth > 0u && eng->inc_cont[eng->inc_depth].var_plus1 == 0u)
         {
             (void)wf_pp_pop_include_cold(eng);
         }
