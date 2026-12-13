@@ -3145,7 +3145,7 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
 // A static input may define __tls_get_addr as an ordinary function. Its unwind/debug references, direct calls,
 // address and non-relaxable GOT slot must survive, while genuine GD/LD sequences still relax, even beside those
 // calls. The original freestanding TLS entry installs its own one-word TLS block and TCB, without a C runtime.
-static void foreign_driver_test_tls_definition(ForeignTestTally* tally, const char* directory, ForeignDriverTestFiles* files, Arena* arena, bool cross_check)
+static void foreign_driver_test_tls_definition(ForeignTestTally* tally, const char* directory, ForeignDriverTestFiles* files, Arena* arena, bool cross_check, String8 interpreter, const ForeignTestSystem* system)
 {
     static const ForeignDriverTestSource sources[] = {
         {
@@ -3178,6 +3178,20 @@ static void foreign_driver_test_tls_definition(ForeignTestTally* tally, const ch
                     "mov $42,%edi\njmp 2f\n1: mov $1,%edi\n2: mov $60,%eax\nsyscall\n.size driver_tls_entry,.-driver_tls_entry\n"
                     ".section .tdata,\"awT\",@progbits\n.balign 8\n.type driver_tls_value,@tls_object\ndriver_tls_value:\n.quad 41\n.size driver_tls_value,8\n"
                     ".data\n.balign 8\n.quad 41\ndriver_tls_tcb:\n.quad 0\n.section .note.GNU-stack,\"\",@progbits\n",
+        },
+        {
+            .name = "fdriver_tls_import",
+            .text = ".text\n.globl _start\n.type _start,@function\n_start:\n"
+                    "lea driver_tls_tcb(%rip),%rsi\nmov %rsi,(%rsi)\nmov $0x1002,%edi\nmov $158,%eax\nsyscall\n"
+                    "test %eax,%eax\njne 1f\n"
+                    "data16 lea driver_tls_value@TLSGD(%rip),%rdi\n.value 0x6666\nrex64 call __tls_get_addr@PLT\n"
+                    "cmpq $41,(%rax)\njne 1f\n"
+                    "lea driver_tls_value@TLSLD(%rip),%rdi\ncall __tls_get_addr@PLT\n"
+                    "cmpq $41,driver_tls_value@DTPOFF(%rax)\njne 1f\n"
+                    "mov $42,%edi\njmp 2f\n1: mov $1,%edi\n2: mov $60,%eax\nsyscall\n.size _start,.-_start\n"
+                    ".section .tdata,\"awT\",@progbits\n.balign 8\n.type driver_tls_value,@tls_object\ndriver_tls_value:\n"
+                    ".quad 41\n.size driver_tls_value,8\n"
+                    ".data\n.balign 8\ndriver_tls_tcb:\n.quad 0\n.section .note.GNU-stack,\"\",@progbits\n",
         },
     };
     static const char* const linkers[] = {
@@ -3283,6 +3297,46 @@ static void foreign_driver_test_tls_definition(ForeignTestTally* tally, const ch
                 }
             }
         }
+        // The access object alone as a dynamic PIE, its __tls_get_addr an import the relaxation consumes
+        // (#4986): through the lanes/GC conversion its dynamic tls_get_addr must remap with the symbols, or
+        // no access's call is consumed and the writer refuses the link.
+        foreign_test_expect(tally, system->found, "find system CRT inputs for TLS import case", 0);
+        for (uint32_t l = 1; system->found && l < BUSTER_ARRAY_LENGTH(foreign_test_lanes); l += 1)
+        {
+            char name[96];
+            char lanes[16];
+            snprintf(name, sizeof(name), "tls_import_%u_%u", debug, foreign_test_lanes[l]);
+            snprintf(lanes, sizeof(lanes), "%u", foreign_test_lanes[l]);
+            ForeignTestPath executable;
+            ForeignTestPath output;
+            ForeignTestPath errors;
+            snprintf(executable, sizeof(executable), "%s/fdriver_%s", directory, name);
+            snprintf(output, sizeof(output), "%s/fdriver_%s.out", directory, name);
+            snprintf(errors, sizeof(errors), "%s/fdriver_%s.err", directory, name);
+            char* arguments[] = {
+                (char*)"/proc/self/exe",
+                (char*)"link-foreign",
+                (char*)"-pie",
+                (char*)"-dynamic-linker",
+                interpreter.pointer,
+                objects[3],
+                (char*)system->directories[0],
+                (char*)system->directories[1],
+                (char*)system->directories[2],
+                (char*)"-lc",
+                (char*)"--lanes",
+                lanes,
+                (char*)"-o",
+                executable,
+                0,
+            };
+            const int status = object_test_run(arguments, output, errors);
+            foreign_test_expect(tally, status == 0, "dynamic PIE relaxes imported __tls_get_addr accesses (link only; the fake TCB cannot run them)", name);
+            if (status == 0)
+            {
+                foreign_driver_test_structure(tally, foreign_test_read(arena, executable), ET_DYN, interpreter, name);
+            }
+        }
     }
     arena_pop_to(arena, saved);
 }
@@ -3334,7 +3388,7 @@ static bool foreign_driver_test(const char* directory, Arena* arena, bool cross_
         foreign_driver_test_dynamic(&tally, directory, &files, arena, system, runtime.loader_path);
         foreign_driver_test_plugin(&tally, directory, &files, arena);
         foreign_driver_test_link_options(&tally, directory, &files, arena, runtime.loader_path);
-        foreign_driver_test_tls_definition(&tally, directory, &files, arena, cross_check);
+        foreign_driver_test_tls_definition(&tally, directory, &files, arena, cross_check, runtime.loader_path, system);
         if (cross_check)
         {
             foreign_driver_test_oracles(&tally, directory, &files, arena, runtime.loader_path);
