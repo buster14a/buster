@@ -257,7 +257,8 @@ static bool wf_gate_build(const WfGateCfg* cfg)
 
     char* argv_cc[] = {
         (char*)cfg->clang_bin, "-O3", "-march=znver5", "-fno-strict-aliasing",
-        "-Wall", "-Wextra", "-Werror", "-static", src_inc, cc_c, "-o", (char*)cfg->wf_cc_bin, NULL,
+        "-Wall", "-Wextra", "-Werror", "-static", "-Wl,--wrap=__register_frame_info", "-Wl,--wrap=__deregister_frame_info",
+        src_inc, cc_c, "-o", (char*)cfg->wf_cc_bin, NULL,
     };
     if (wf_run_proc(argv_cc, cfg->repo, NULL, log, log, NULL, 0u, 180u) != 0)
     {

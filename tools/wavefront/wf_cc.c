@@ -5,6 +5,25 @@
 #include "buster/compiler/c_wavefront.c"
 
 static WfEngine eng;
+
+// crtbegin's frame_dummy registers the static binary's .eh_frame at start-up, and libgcc then classifies every FDE:
+// about 180 K instructions and 0.03 ms a process, with the page faults (#4961). The compiler never unwinds, and an
+// unwinder would still find the FDEs through .eh_frame_hdr. Linked with -Wl,--wrap=__register_frame_info
+// -Wl,--wrap=__deregister_frame_info, these take the calls; without the flags they are unused.
+void __wrap___register_frame_info(const void* begin, void* object);
+void* __wrap___deregister_frame_info(const void* begin);
+
+void __wrap___register_frame_info(const void* begin, void* object)
+{
+    (void)begin;
+    (void)object;
+}
+
+void* __wrap___deregister_frame_info(const void* begin)
+{
+    (void)begin;
+    return NULL;
+}
 static uint8_t wf_cc_prebuf[65536u + BUSTER_WF_SRC_PAD];
 
 static bool wf_cc_has_include_hint(const uint8_t* text, uint64_t size)

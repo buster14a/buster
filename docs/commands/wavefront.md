@@ -14,9 +14,12 @@ Standalone single-threaded Zen 5 AVX-512 C17 compiler engine (`src/buster/compil
 
 ```sh
 clang -O3 -g -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror -Isrc tools/wavefront/wf_driver.c -o build/buster-wf -lm
-clang -O3 -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror -static -Isrc tools/wavefront/wf_cc.c -o build/buster-wf-cc
+clang -O3 -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Isrc tools/wavefront/wf_cc.c -o build/buster-wf-cc
 clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_gates.c -o build/wf_gates
 ```
+
+The two `--wrap` flags send crtbegin's start-up registration of `.eh_frame` to no-op functions in `wf_cc.c`;
+without them libgcc classifies every FDE in each process (about 0.03 ms, #4961). Objects do not change.
 
 ## M0 instrumentation and verification commands
 
@@ -84,7 +87,7 @@ clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_gates.c -o build/wf_gates
   ```sh
   clang -O3 -march=znver5 -fno-strict-aliasing -Isrc -c tools/wavefront/wf_cc.c -o build/wf_cc.o
   clang -O2 -c -DWF_PAD_BYTES=1040 tools/wavefront/wf_pad.c -o build/pad.o
-  clang -static build/pad.o build/wf_cc.o -o build/buster-wf-cc
+  clang -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info build/pad.o build/wf_cc.o -o build/buster-wf-cc
   ```
 
   A pad in a named section of the same unit lands after its functions and moves nothing. The hot
