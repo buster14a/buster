@@ -392,16 +392,23 @@ static uint32_t check_common_member_attributes_token(const Parser* parser, const
             depth -= depth != 0 && (kind == PARSE_KIND_R_PAREN || kind == PARSE_KIND_R_SQUARE || kind == PARSE_KIND_R_BRACE) ? 1u : 0u;
             end += 1;
         }
-        for (uint32_t t = check_input_attributed_next(input->attributes, begin, end); result == declarator && t < end;
-             t = check_input_attributed_next(input->attributes, t + 1, end))
+        // The attributed tokens in [begin, end), by groups of 16: check_input_attributed_next returns the first
+        // token of the next group that has attributes, so the walk advances a whole group at a time (a token at
+        // a time would return the same group forever where its tokens carry no format/result record).
+        for (uint32_t first = check_input_attributed_next(input->attributes, begin, end); result == declarator && first < end;
+             first = check_input_attributed_next(input->attributes, first + BUSTER_CHECK_SPARSE_TOKENS, end))
         {
-            const CheckInputAttributes* attributes = check_input_attributes_at(input, t);
-            for (uint32_t a = 0; result == declarator && attributes != NULL && a < attributes->count; a += 1)
+            for (uint32_t set = check_input_attributed_group(input->attributes, first, end); result == declarator && set != 0; set &= set - 1)
             {
-                const uint8_t kind = attributes->records[a].kind;
-                if (kind == CHECK_ATTRIBUTE_FORMAT || kind == CHECK_ATTRIBUTE_FORMAT_ARG || kind == CHECK_ATTRIBUTE_WARN_UNUSED_RESULT)
+                const uint32_t t = first + (uint32_t)__builtin_ctz(set);
+                const CheckInputAttributes* attributes = t >= begin ? check_input_attributes_at(input, t) : NULL;
+                for (uint32_t a = 0; result == declarator && attributes != NULL && a < attributes->count; a += 1)
                 {
-                    result = t;
+                    const uint8_t kind = attributes->records[a].kind;
+                    if (kind == CHECK_ATTRIBUTE_FORMAT || kind == CHECK_ATTRIBUTE_FORMAT_ARG || kind == CHECK_ATTRIBUTE_WARN_UNUSED_RESULT)
+                    {
+                        result = t;
+                    }
                 }
             }
         }
