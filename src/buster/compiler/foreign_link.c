@@ -2148,7 +2148,7 @@ static bool foreign_link_check_bound_fixups(const Link* link, const ForeignLinkB
                 const uint64_t end = (uint64_t)begin + count;
                 // The record and binding rules in one pass over the fixups (link_check_fixup_range, #4812).
                 valid = begin == pre_bounds_fixups + accounted && end <= link->fixups.count && link->atoms.bytes[atom] != 0 &&
-                        link_check_fixup_range(&columns, atom, begin, end, NULL) == LINK_ERROR_NONE;
+                        link_check_fixup_range(&columns, atom, begin, end, NULL, false) == LINK_ERROR_NONE;
                 accounted += count;
             }
         }

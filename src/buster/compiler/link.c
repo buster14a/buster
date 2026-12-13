@@ -2040,7 +2040,10 @@ static __m256i link_fixup_widths(void)
 // to the table, so that the gather waits only for the targets' load and not for the record rules: a lane those refuse
 // reads some symbol's facts, and its binding doesn't matter, since a batch with a record error ends the pass and the
 // record error comes first. A binding error doesn't end it: a record error anywhere in the range still comes first.
-static inline __attribute__((always_inline)) LinkError link_check_fixup_batches(const LinkCheckColumns* columns, AtomId atom, FixupId begin, uint64_t end, const uint64_t* targets, bool bindings)
+// Without `symbols_checked`, a target's atom is also held to the table, as link_check_target holds a local one's;
+// link_check's symbols are checked before their fixups (link_check_symbols), so its passes leave that out.
+static inline __attribute__((always_inline)) LinkError link_check_fixup_batches(const LinkCheckColumns* columns, AtomId atom, FixupId begin, uint64_t end, const uint64_t* targets, bool bindings,
+                                                                                 bool symbols_checked)
 {
     const uint8_t* kind_column = columns->kind;
     const uint32_t* offset_column = columns->offset;
@@ -2105,9 +2108,8 @@ static inline __attribute__((always_inline)) LinkError link_check_fixup_batches(
                 const __m512i flags = link_check_gather_bytes(columns->symbol_flags, target, lanes);
                 const __m512i source = link_check_gather_bytes(columns->symbol_source, target, lanes);
                 const __m512i target_atom = link_check_gather_words(columns->symbol_atom, target, lanes);
-                // A target's atom in the table, as link_check_target asks of a local one: link_check's symbols are
-                // checked already, but a caller's may not be.
-                const __mmask8 placed = lanes & _mm512_test_epi64_mask(target_atom, target_atom) & _mm512_cmplt_epu64_mask(target_atom, atom_count);
+                const __mmask8 in_table = symbols_checked ? 0xff : _mm512_cmplt_epu64_mask(target_atom, atom_count);
+                const __mmask8 placed = lanes & _mm512_test_epi64_mask(target_atom, target_atom) & in_table;
                 const __m512i target_class = link_check_gather_bytes(columns->atom_class, target_atom, placed);
                 facts = link_check_target_facts(columns->atom_unit, target_atom, target_class, flags, source, placed);
             }
@@ -2135,16 +2137,17 @@ static inline __attribute__((always_inline)) LinkError link_check_fixup_batches(
 static __attribute__((unused)) bool link_fixup_fields_valid(const Link* link, AtomId atom, FixupId begin, uint64_t end)
 {
     const LinkCheckColumns columns = link_check_columns(link);
-    return link_check_fixup_batches(&columns, atom, begin, end, NULL, false) == LINK_ERROR_NONE;
+    return link_check_fixup_batches(&columns, atom, begin, end, NULL, false, false) == LINK_ERROR_NONE;
 }
 
 // link_check's record and binding rules for the fixups [begin, end) of `atom`, in one pass (link_check_fixup_batches's):
-// a record error first, then a binding error, or none, from `columns` (link_check_columns's of the link). `targets` as
-// link_check_fixup_batches takes them. Inlined into the atom loops, whose vector constants a call would make them load
-// again for every atom (#4812).
-static inline __attribute__((always_inline)) LinkError link_check_fixup_range(const LinkCheckColumns* columns, AtomId atom, FixupId begin, uint64_t end, const uint64_t* targets)
+// a record error first, then a binding error, or none, from `columns` (link_check_columns's of the link). `targets` and
+// `symbols_checked` as link_check_fixup_batches takes them. Inlined into the atom loops, whose vector constants a call
+// would make them load again for every atom (#4812).
+static inline __attribute__((always_inline)) LinkError link_check_fixup_range(const LinkCheckColumns* columns, AtomId atom, FixupId begin, uint64_t end, const uint64_t* targets,
+                                                                               bool symbols_checked)
 {
-    return link_check_fixup_batches(columns, atom, begin, end, targets, true);
+    return link_check_fixup_batches(columns, atom, begin, end, targets, true, symbols_checked);
 }
 
 // Mark the fixups [begin, end) in `owned` a word at a time, atomically when other lanes can claim bits in the same
@@ -2475,7 +2478,7 @@ static inline __attribute__((always_inline)) LinkError link_check_atom_fixups_mo
     const uint32_t count = columns->fixup_count[atom];
     const uint64_t end = (uint64_t)begin + count;
     const bool in_table = count == 0 || (begin != 0 && end <= columns->fixups && columns->atom_bytes[atom] != 0);
-    LinkError result = in_table ? link_check_fixup_range(columns, atom, begin, end, targets) : LINK_ERROR_RECORD;
+    LinkError result = in_table ? link_check_fixup_range(columns, atom, begin, end, targets, true) : LINK_ERROR_RECORD;
     if (result != LINK_ERROR_RECORD && !link_check_own_fixups(owned, begin, end, atomic))
     {
         result = LINK_ERROR_RECORD;
