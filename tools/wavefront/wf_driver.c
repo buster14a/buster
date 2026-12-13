@@ -1783,6 +1783,151 @@ static void wf_br_struct_diff(const char* path)
     }
 }
 
+// Table names for the record report, by WF_PT_* number.
+static const char* const wf_br_table_names[WF_PT_COUNT] = {
+    [WF_PT_MACROS] = "macros",
+    [WF_PT_MAC_FAST] = "mac_fast",
+    [WF_PT_MACRO_DEF_HASH] = "macro_def_hash",
+    [WF_PT_MACRO_FLAT_DEP] = "macro_flat_dep",
+    [WF_PT_MACRO_PDEP] = "macro_pdep",
+    [WF_PT_PP_TOK_KIND] = "pp_tok_kind",
+    [WF_PT_PP_TOK_LEN] = "pp_tok_len",
+    [WF_PT_PP_TOK_FLAGS] = "pp_tok_flags",
+    [WF_PT_PP_TOK_DATA] = "pp_tok_data",
+    [WF_PT_PP_PARAM_IDS] = "pp_param_ids",
+    [WF_PT_PP_HS_POOL] = "pp_hs_pool",
+    [WF_PT_PP_FLAT_DEPS] = "pp_flat_deps",
+    [WF_PT_PP_PLAN_DEPS] = "pp_plan_deps",
+    [WF_PT_I64_POOL] = "i64_pool",
+    [WF_PT_I64_TYPE] = "i64_type",
+    [WF_PT_I64_IS_LL] = "i64_is_ll",
+    [WF_PT_F64_POOL] = "f64_pool",
+    [WF_PT_F64_IS_F32] = "f64_is_f32",
+    [WF_PT_STRUCTS] = "structs",
+    [WF_PT_LAZY_STRUCTS] = "lazy_structs",
+    [WF_PT_STRUCT_FIELDS] = "struct_fields",
+    [WF_PT_ARR_INFO] = "arr_info",
+    [WF_PT_ARR_HT_SLOTS] = "arr_ht_slots",
+    [WF_PT_FN_SIGS] = "fn_sigs",
+    [WF_PT_FN_SIG_EXT] = "fn_sig_ext",
+    [WF_PT_LAZY_PROTOS] = "lazy_protos",
+    [WF_PT_LAZY_TOK_K] = "lazy_tok_k",
+    [WF_PT_LAZY_TOK_D] = "lazy_tok_d",
+    [WF_PT_INL_DEFS] = "inl_defs",
+    [WF_PT_INL_PARAM_IDS] = "inl_param_ids",
+    [WF_PT_INL_PARAM_TYPES] = "inl_param_types",
+    [WF_PT_INL_KIND] = "inl_kind",
+    [WF_PT_INL_LEN] = "inl_len",
+    [WF_PT_INL_DATA] = "inl_data",
+    [WF_PT_HDR_CACHE] = "hdr_cache",
+    [WF_PT_SYM_DIRTY] = "sym_dirty",
+    [WF_PT_TAG_DIRTY] = "tag_dirty",
+    [WF_PT_SYMS] = "syms",
+    [WF_PT_DEFINED_BLOOM] = "defined_bloom",
+    [WF_PT_BINDS] = "binds",
+    [WF_PT_TY_EXTRA] = "ident_ty_extra",
+    [WF_PT_TAG_STRUCT] = "tag_struct_id",
+    [WF_PT_SYM_IDX] = "ident_sym_idx",
+    [WF_PT_ASM_OFF] = "ident_asm_off",
+    [WF_PT_MAC_OF_IDENT] = "macro_of_ident",
+    [WF_PT_MAC_VER] = "macro_versions",
+    [WF_PT_FN_PROTO] = "fn_proto_idx",
+    [WF_PT_IS_MACRO_BITS] = "is_macro_bits",
+    [WF_PT_IS_DEFINED_BITS] = "is_defined_bits",
+    [WF_PT_PLAN_DEP_BITS] = "plan_dep_bits",
+};
+
+typedef struct WfBrField WfBrField;
+struct WfBrField
+{
+    const char* name;
+    uint32_t off;
+    uint32_t size;
+};
+
+// An entry's record bytes: the whole entry, then the payload by record kind, by table (dense and sparse) and by the
+// larger engine fields, so that two builds' records can be compared table by table.
+static void wf_br_record_bytes(const WfPrePool* pool, const WfPreEntry* ent)
+{
+    const WfBrField fields[] = {
+        {
+            .name = "defined_bloom",
+            .off = (uint32_t)offsetof(WfEngine, defined_bloom),
+            .size = (uint32_t)sizeof(eng.defined_bloom),
+        },
+        {
+            .name = "cond_ran_du_hash",
+            .off = (uint32_t)offsetof(WfEngine, cond_ran_du_hash),
+            .size = (uint32_t)sizeof(eng.cond_ran_du_hash),
+        },
+        {
+            .name = "cond_ran_du_def_mask",
+            .off = (uint32_t)offsetof(WfEngine, cond_ran_du_def_mask),
+            .size = (uint32_t)sizeof(eng.cond_ran_du_def_mask),
+        },
+        {
+            .name = "memb_dirty_sets",
+            .off = (uint32_t)offsetof(WfEngine, memb_dirty_sets),
+            .size = (uint32_t)sizeof(eng.memb_dirty_sets),
+        },
+        {
+            .name = "vec_type_cache",
+            .off = (uint32_t)offsetof(WfEngine, vec_type_cache),
+            .size = (uint32_t)sizeof(eng.vec_type_cache),
+        },
+    };
+    const uint32_t nfields = (uint32_t)(sizeof(fields) / sizeof(fields[0]));
+    uint32_t dense[WF_PT_COUNT] = { 0 };
+    uint32_t sparse[WF_PT_COUNT] = { 0 };
+    uint32_t by_field[sizeof(fields) / sizeof(fields[0])] = { 0 };
+    uint32_t by_kind[8] = { 0 };
+    uint32_t records = 0u;
+    uint32_t payload = 0u;
+    const uint8_t* p = pool->store + ent->snap_off;
+    const uint8_t* const end = p + ent->snap_len;
+    while (p < end)
+    {
+        const WfPreRec* const r = (const WfPreRec*)p;
+        const uint32_t tab = r->tab < WF_PT_COUNT ? r->tab : 0u;
+        if (r->kind == WF_PRE_K_SPARSE)
+        {
+            sparse[tab] += r->len;
+        }
+        else if (r->kind != WF_PRE_K_FIELD && r->kind != WF_PRE_K_SET && r->kind != WF_PRE_K_SRC)
+        {
+            dense[tab] += r->len;
+        }
+        else if (r->kind == WF_PRE_K_FIELD)
+        {
+            for (uint32_t f = 0u; f < nfields; f += 1u)
+            {
+                if (r->arg >= fields[f].off && r->arg < fields[f].off + fields[f].size) by_field[f] += r->len;
+            }
+        }
+        by_kind[r->kind & 7u] += r->len;
+        records += 1u;
+        payload += r->len;
+        p = (const uint8_t*)(r + 1) + ((r->len + 15u) & ~15u);
+    }
+    printf("record bytes: %u in %u records, payload %u (tables %u, fields %u, sparse %u, member sets %u, source %u)\n", ent->snap_len, records,
+           payload, by_kind[WF_PRE_K_TABLE] + by_kind[WF_PRE_K_ARR], by_kind[WF_PRE_K_FIELD], by_kind[WF_PRE_K_SPARSE], by_kind[WF_PRE_K_SET],
+           by_kind[WF_PRE_K_SRC]);
+    printf("record tables (dense+sparse payload):");
+    for (uint32_t t = 0u; t < WF_PT_COUNT; t += 1u)
+    {
+        if (dense[t] + sparse[t] != 0u)
+        {
+            printf(" %s=%u+%u", wf_br_table_names[t] != NULL ? wf_br_table_names[t] : "?", dense[t], sparse[t]);
+        }
+    }
+    printf("\nrecord fields:");
+    for (uint32_t f = 0u; f < nfields; f += 1u)
+    {
+        printf(" %s=%u", fields[f].name, by_field[f]);
+    }
+    printf("\n");
+}
+
 static int wf_bench_restore_cmd(int argc, char** argv)
 {
     const uint32_t rounds = (uint32_t)strtoul(argv[2], NULL, 10);
@@ -1963,25 +2108,7 @@ static int wf_bench_restore_cmd(int argc, char** argv)
         const double ns_r = (double)(t1 - t0) / (double)rounds;
         printf("kernel (%u rounds, entry with %u hits, %u record bytes): reset+restore %.3f us, reset alone %.3f us\n", rounds, best->hits,
                best->snap_len, ns_rr / 1e3, ns_r / 1e3);
-        // The entry's bytes by record kind and table (fields summed under one line).
-        uint32_t by_tab[64] = { 0 };
-        uint32_t by_kind[8] = { 0 };
-        const uint8_t* p = pool->store + best->snap_off;
-        const uint8_t* const end = p + best->snap_len;
-        while (p < end)
-        {
-            const WfPreRec* const r = (const WfPreRec*)p;
-            if (r->kind == WF_PRE_K_TABLE || r->kind == WF_PRE_K_SPARSE) by_tab[r->tab & 63u] += r->len;
-            by_kind[r->kind & 7u] += r->len;
-            p = (const uint8_t*)(r + 1) + ((r->len + 15u) & ~15u);
-        }
-        printf("record bytes: tables %u, fields %u, sparse %u, member sets %u, source %u; tables over 2 KB:", by_kind[WF_PRE_K_TABLE],
-               by_kind[WF_PRE_K_FIELD], by_kind[WF_PRE_K_SPARSE], by_kind[WF_PRE_K_SET], by_kind[WF_PRE_K_SRC]);
-        for (uint32_t t = 0u; t < 64u; t += 1u)
-        {
-            if (by_tab[t] > 2048u) printf(" %u:%u", t, by_tab[t]);
-        }
-        printf("\n");
+        wf_br_record_bytes(pool, best);
     }
 
     // Batches end to end, in process: pool off against pool on (warm pool), interleaved, best of reps.

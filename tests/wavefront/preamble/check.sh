@@ -5,9 +5,9 @@
 set -eu
 wf="$1"; cc="$2"
 here=$(cd "$(dirname "$0")" && pwd)
-units="a_1.c a_2.c a_3.c a_4.c big_1.c b_1.c b_22.c b_333.c l_1.c l_2.c m_mid.c l_3.c s_1.c s_2.c s_3.c t_1.c t_2.c t_3.c r_1.c r_2.c r_3.c f_1.c f_22.c f_333.c e_1.c e_2.c e_3.c"
+units="a_1.c a_2.c a_3.c a_4.c big_1.c b_1.c b_22.c b_333.c l_1.c l_2.c m_mid.c l_3.c s_1.c s_2.c s_3.c t_1.c t_2.c t_3.c r_1.c r_2.c r_3.c f_1.c f_22.c f_333.c e_1.c e_2.c e_3.c c_1.c c_2.c c_3.c d_1.c d_2.c d_3.c"
 cd "$here"
-"$wf" --bench-restore 10 --reps 1 --expect 8,3,5 -Iinc -- $units
+"$wf" --bench-restore 10 --reps 1 --expect 12,5,5 -Iinc -- $units
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 mkdir "$out/batch" "$out/alone"

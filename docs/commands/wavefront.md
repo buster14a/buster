@@ -103,10 +103,22 @@ written back for later units with the same block (`wf_compile_unit_pooled` in `c
   `-I`, `-std`, `-nostdinc`). A key is seen once, then captured on its second sight: the block alone
   is compiled under the unit's path, its state is stored as records, and that unit and every later
   one with the key restores them and lexes from its own block's end.
-- **Records**: dense table prefixes, engine fields, member sets, source-arena bytes, and sparse
-  identifier-indexed entries diffed against the state reset leaves. Tables are resolved when a record
-  is written back. Records and signatures are numbered from 1, so their prefixes include the last
-  entry.
+- **Records** hold what differs from the state reset leaves: dense table prefixes, engine fields,
+  member sets, source-arena bytes, and sparse identifier-indexed entries. Tables are resolved when a
+  record is written back. Records and signatures are numbered from 1, so their prefixes include the
+  last entry.
+  - Reset restores the predefined macros and the predefine snapshot's part of the token, parameter
+    and literal pools. Those tables are recorded past the snapshot's part, plus the 8-byte words of
+    that part that differ from the snapshot. A predefined macro's entry changes when its plan is
+    cached or it is redefined; the pools only grow within a unit, so their words never differ.
+  - The `#define` bloom is diffed against the snapshot's. The array dedup table is rebuilt from the
+    arrays' slots, since reset leaves only array 1 in it. A conditional header's state is recorded
+    only for the rows `cond_ran_mask` sets.
+  - A sparse list that would not be smaller than its table is written dense.
+  - musl's most used entry fell from 85,968 bytes to 58,400 with these, and `syn_headers_200`'s from
+    207,776 to 182,272. On the 9700X musl's batch ran 0.25% to 1.0% faster than with the old records and
+    `syn_headers_200` 2.2% to 3.5%. User cycles stayed flat; the kernel zeroed fewer store pages
+    ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-4961-records-2026-12-13)).
 - **Refused**, and compiled as before:
   - a block that emits bytes, relocations or aliases;
   - one that leaves function or preprocessor state, or ends inside an item;
@@ -126,7 +138,7 @@ written back for later units with the same block (`wf_compile_unit_pooled` in `c
   - the most used entry's reset plus restore, and its record bytes by table;
   - both batches end to end.
 - **Fixtures**: `tests/wavefront/preamble`, run by `wf_gates`' `self` gate through `check.sh`. It
-  asserts the pool's counts after the first pooled batch (`--expect 8,3,5`), compares pooled and
+  asserts the pool's counts after the first pooled batch (`--expect 12,5,5`), compares pooled and
   plain batches in three orders, and compares each unit alone with the production driver's pooled
   batch.
   - **Refusals reached:**
@@ -141,7 +153,12 @@ written back for later units with the same block (`wf_compile_unit_pooled` in `c
       and `__FILE__`, and a unit past 64 KB;
     - `l_*`: a `__LINE__` macro the header replay defines lazily, used twice on different lines, with
       a plain unit (`m_mid.c`) defining its own `__LINE__` macro in between;
-    - `f_*`: an assert-shaped macro with `__FILE__` and `__LINE__`.
+    - `f_*`: an assert-shaped macro with `__FILE__` and `__LINE__`;
+    - `d_*`: a predefined macro redefined in the block, whose changed words the restore must write
+      back (dropping them from the record makes `d_2.c` and `d_3.c` differ);
+    - `c_*`: a block that ends inside a conditional header's run, so `cond_ran_mask` is set at the
+      capture. This only exercises the path: a header's rows read the same in every run of a batch,
+      so a missed row changes no object.
   - **Not reached by a fixture:** relocations and aliases, left function or preprocessor state, and
     a full store. `-include` turns the pool off.
 
