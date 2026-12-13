@@ -3772,6 +3772,7 @@ static WfPpTok wf_pp_eval_dynamic_cold(WfEngine* eng, const WfMacro* m, const Wf
     memset(&out, 0, sizeof(out));
     out.flags = inv->flags & BUSTER_WF_PP_SPACE;
     out.src_off = inv->src_off;
+    WFG_DYNAMIC(eng, m->dyn_kind, inv->src_off);
     if (m->dyn_kind == 1u)
     {
         // __LINE__
@@ -3799,7 +3800,7 @@ static WfPpTok wf_pp_eval_dynamic_cold(WfEngine* eng, const WfMacro* m, const Wf
     else if (m->dyn_kind == 4u)
     {
         static const char* const mon[12] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
-        const time_t now = time(NULL);
+        const time_t now = WFG_TIME_NOW();
         struct tm tmv;
         localtime_r(&now, &tmv);
         char dbuf[32];
@@ -3811,7 +3812,7 @@ static WfPpTok wf_pp_eval_dynamic_cold(WfEngine* eng, const WfMacro* m, const Wf
     }
     else
     {
-        const time_t now = time(NULL);
+        const time_t now = WFG_TIME_NOW();
         struct tm tmv;
         localtime_r(&now, &tmv);
         char tbuf[32];
@@ -6451,6 +6452,7 @@ static bool wf_cond_hdr_try_cold(
     nf->hdr_idx = -1;
     eng->cur_src_start = s0;
     eng->cur_src_end = cur;
+    WFG_SEGMENT(eng);
     if (ch->du_count > 0u)
     {
         eng->cond_active_cidx = (uint8_t)cidx;
@@ -6539,6 +6541,7 @@ static uint64_t wf_pp_push_cached_hdr_cold(WfEngine* eng, int32_t hit, uint32_t 
     nf->hdr_idx = hit;
     eng->cur_src_start = ce->src_start;
     eng->cur_src_end = ce->src_end;
+    WFG_SEGMENT(eng);
     if (allow_replay && wf_hdr_replay_on(eng) && eng->inc_depth >= 1u && eng->inc_depth <= BUSTER_WF_HR_REC_STACK &&
         !eng->pp_deferred_macro && ce->src_start >= BUSTER_WF_VFS_ARENA_BASE)
     {
@@ -6684,6 +6687,7 @@ static uint64_t wf_pp_push_fd_cold(WfEngine* eng, int fd, const char* full_path,
     nf->hdr_idx = cidx;
     eng->cur_src_start = start;
     eng->cur_src_end = start + got;
+    WFG_SEGMENT(eng);
     return (uint64_t)start;
 }
 
@@ -6884,6 +6888,7 @@ static uint64_t wf_pp_handle_include_cold(WfEngine* eng, uint64_t q, uint64_t ne
                 nf->hdr_idx = cidx;
                 eng->cur_src_start = ve->src_start;
                 eng->cur_src_end = ve->src_end;
+                WFG_SEGMENT(eng);
                 if (wf_hdr_replay_on(eng) && eng->inc_depth >= 1u && eng->inc_depth <= BUSTER_WF_HR_REC_STACK &&
                     !eng->pp_deferred_macro && ve->src_start >= BUSTER_WF_VFS_ARENA_BASE)
                 {
@@ -7045,6 +7050,7 @@ static bool wf_pp_pop_include_cold(WfEngine* eng)
     eng->cur_src_start = fr->src_start;
     eng->cur_src_end = fr->src_end;
     eng->lex_pos = (uint64_t)fr->saved_pos;
+    WFG_SEGMENT(eng);
     return true;
 }
 
@@ -8070,6 +8076,7 @@ static inline uint32_t wf_pp_emit_plain_obj(
     }
     if (sub->mac_kind == WF_MAC_DYNAMIC)
     {
+        WFG_DYNAMIC(eng, sub->dyn_kind, inv_soff);
         if (sub->dyn_kind == 1u)
         {
             out_k[out_n] = WF_TOK_INT;

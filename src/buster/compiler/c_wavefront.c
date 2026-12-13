@@ -14,6 +14,9 @@
 #include "buster/compiler/c_wavefront_pp.c"
 #include "buster/compiler/c_wavefront_encode.c"
 #include "buster/compiler/c_wavefront_lower.c"
+#if BUSTER_WF_GRAFT
+#include "buster/compiler/c_wavefront_graft.c"
+#endif
 
 static inline uint64_t wf_now_ns(void)
 {
@@ -1617,6 +1620,7 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
         const uint64_t t3 = timed ? wf_now_ns() : 0u;
         wf_perf_pop(eng, ps_st);
         const uint32_t consumed = wf_lower_tile(eng, true_eof && !has_defer);
+        WFG_ROUND(eng);
         const uint64_t t4 = timed ? wf_now_ns() : 0u;
 
 #if BUSTER_WF_ENABLE_TRACE

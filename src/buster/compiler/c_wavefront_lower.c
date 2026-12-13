@@ -6358,6 +6358,7 @@ static inline __attribute__((always_inline)) void wf_bind_push(WfEngine* eng, ui
         eng->undo[uc].ident_id = ident_id;
         eng->undo[uc].prev = prev;
         eng->undo_count = uc + 1u;
+        WFG_SHADOW(eng, ident_id, prev);
 #if BUSTER_WF_ENABLE_TRACE
         if (__builtin_expect(eng->trace_on != 0u, 0))
         {
@@ -12016,6 +12017,7 @@ static uint32_t wf_stream_init_continue_cold(WfEngine* eng, uint32_t p, bool is_
         }
         eng->binds[si->cur_name] = wf_bind_sym(WF_SYM_GLOBAL_DATA, gty);
         si->active = false;
+        WFG_OPAQUE_END(eng);
     }
     return p;
 }
@@ -12110,6 +12112,7 @@ static uint32_t wf_try_begin_stream_init_cold(WfEngine* eng, uint32_t count)
     }
     if (p + 1u >= count || kinds[p] != WF_TOK_ASSIGN || kinds[p + 1u] != WF_TOK_LBRACE) return 0u;
     p += 2u; // consume `=` and `{`
+    WFG_OPAQUE_ITEM(eng, cur_name);
 
     eng->last_ty_extra = pt_base_ex;
     eng->ident_ty_extra[cur_name] = pt_decl_ex;
@@ -12571,6 +12574,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
     uint32_t p = 0u;
     while (p < safe_limit)
     {
+        WFG_ITEM_OPEN(eng, p);
         const uint8_t k0 = kinds[p];
         if (k0 == WF_TOK_SEMI) { p += 1u; continue; }
         if (__builtin_expect(k0 == WF_TOK_KW_STATIC_ASSERT, 0))
@@ -13135,8 +13139,10 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                                           ((decl_flags & 1u) != 0u || (decl_flags & 8u) != 0u || eng->decl_is_gnu_inline);
                 if (__builtin_expect(defer_inline && wf_defer_static_inline_cold(eng, name_id, base_ty, fn_flags | 1u, nparams, is_variadic, body_start, body_end), 0))
                 {
+                    WFG_FN_BODY(eng, name_id, body_start, body_end, 1u);
                     continue;
                 }
+                WFG_FN_BODY(eng, name_id, body_start, body_end, 0u);
                 eng->fn_is_variadic = is_variadic;
                 wf_lower_function(eng, name_id, base_ty, fn_flags, body_start, body_end);
                 eng->fn_is_variadic = false;
@@ -13193,6 +13199,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
             p = wf_lower_global_decl(eng, p, count, name_id, base_ty, decl_flags);
         }
     }
+    WFG_ITEMS_CLOSE(eng, p);
 
     if (eng->mop_count != 0u || eng->fn_fixup_count != 0u || eng->patch_count != 0u)
     {
@@ -13279,12 +13286,14 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
                 if (a < 6u) { eng->param_ids[a] = pid; eng->param_types[a] = pty; }
             }
             eng->fn_is_variadic = d->is_variadic;
+            WFG_DEFERRED_BEGIN(eng, d->name_id);
             wf_lower_function(eng, d->name_id, d->ret_ty, d->fn_flags, 0u, d->tok_count - 1u);
             eng->fn_is_variadic = false;
             if (eng->mop_count != 0u || eng->fn_fixup_count != 0u || eng->patch_count != 0u)
             {
                 wf_flush_and_patch_tile(eng);
             }
+            WFG_DEFERRED_END(eng);
         }
     }
     eng->emitting_deferred = false;

@@ -1578,6 +1578,7 @@ static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
     const uint8_t* const src = eng->src;
     for (;;)
     {
+        WFG_DIRECTIVE(eng, pos);
         const uint64_t len = (uint64_t)eng->cur_src_end;
         uint64_t hp = pos + 1u;
         if (__builtin_expect(hp < len && (src[hp] == ' ' || src[hp] == '\t'), 0))
