@@ -6156,10 +6156,13 @@ static void wf_emit_branch_if_false_slow(WfEngine* eng, uint32_t start, uint32_t
     wf_emit_branch_clause(eng, start, end, false_label, true, end);
 }
 
+// A struct type carries its struct's number in the bits where other types carry the i128 and bit-field flags: for
+// it those bits say nothing about the type, and what is emitted must not depend on how structs were numbered.
 static inline __attribute__((always_inline)) bool wf_ty_is_fast_branch_scalar(uint32_t t)
 {
-    return (t & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_I128 | BUSTER_WF_TY_BITFIELD | BUSTER_WF_TY_ARRAY)) == 0u &&
-           ((t & BUSTER_WF_TY_PTR_MASK) != 0u || (t & BUSTER_WF_TY_STRUCT) == 0u);
+    const uint32_t flags = (t & BUSTER_WF_TY_STRUCT) != 0u ? (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_ARRAY)
+                                                          : (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_I128 | BUSTER_WF_TY_BITFIELD | BUSTER_WF_TY_ARRAY);
+    return (t & flags) == 0u && ((t & BUSTER_WF_TY_PTR_MASK) != 0u || (t & BUSTER_WF_TY_STRUCT) == 0u);
 }
 
 // Ultra-compact L1I hot branch emitter: shared CMP+JCC & TEST+JCC tails, SWAR64 7-tok `(x & imm) cmp imm`!
