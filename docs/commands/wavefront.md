@@ -88,10 +88,20 @@ written back for later units with the same block (`wf_compile_unit_pooled` in `c
   `-I`, `-std`, `-nostdinc`). A key is seen once, then captured on its second sight: the block alone
   is compiled under the unit's path, its state is stored as records, and that unit and every later
   one with the key restores them and lexes from its own block's end.
-- **Records**: dense table prefixes, engine fields, member sets, source-arena bytes, and sparse
-  identifier-indexed entries diffed against the state reset leaves. Tables are resolved when a record
-  is written back. Records and signatures are numbered from 1, so their prefixes include the last
-  entry.
+- **Records** hold what differs from the state reset leaves: dense table prefixes, engine fields,
+  member sets, source-arena bytes, and sparse identifier-indexed entries. Tables are resolved when a
+  record is written back. Records and signatures are numbered from 1, so their prefixes include the
+  last entry.
+  - Reset restores the predefined macros and the predefine snapshot's part of the token, parameter
+    and literal pools. Those tables are recorded past the snapshot's part, plus the 8-byte words of
+    that part that differ from the snapshot. A predefined macro's entry changes when its plan is
+    cached or it is redefined; the pools only grow within a unit, so their words never differ.
+  - The `#define` bloom is diffed against the snapshot's. The array dedup table is rebuilt from the
+    arrays' slots, since reset leaves only array 1 in it. A conditional header's state is recorded
+    only for the rows `cond_ran_mask` sets.
+  - A sparse list that would not be smaller than its table is written dense.
+  - musl's most used entry fell from 85,968 bytes to 58,400 with these, and `syn_headers_200`'s from
+    207,776 to 182,272.
 - **Refused**, and compiled as before:
   - a block that emits bytes, relocations or aliases;
   - one that leaves function or preprocessor state, or ends inside an item;
@@ -112,13 +122,18 @@ written back for later units with the same block (`wf_compile_unit_pooled` in `c
   - both batches end to end.
 - **Fixtures**: `tests/wavefront/preamble` holds one block for each refusal and one that reaches laid-out
   records, signatures, an asm rename, `#pragma pack`, `__COUNTER__`, `__FILE__` and a unit past
-  64 KB:
+  64 KB. Two more cover the records diffed against the reset state:
+  - `r_*.c` redefine a predefined macro in their block, whose changed words a restore must write back.
+    Dropping those words makes `r_2.c` and `r_3.c` differ.
+  - `c_*.c` end their block inside a conditional header's run, so `cond_ran_mask` is set at the capture.
+    This only exercises the path: a header's rows read the same in every run of a batch, so a missed row
+    changes no object.
 
   ```sh
-  cd tests/wavefront/preamble && ../../../build/buster-wf --bench-restore 100 --reps 1 -Iinc -- a_1.c a_2.c a_3.c a_4.c big_1.c b_1.c b_22.c b_333.c l_1.c l_2.c l_3.c s_1.c s_2.c s_3.c t_1.c t_2.c t_3.c
+  cd tests/wavefront/preamble && ../../../build/buster-wf --bench-restore 100 --reps 1 -Iinc -- a_1.c a_2.c a_3.c a_4.c big_1.c b_1.c b_22.c b_333.c c_1.c c_2.c c_3.c l_1.c l_2.c l_3.c r_1.c r_2.c r_3.c s_1.c s_2.c s_3.c t_1.c t_2.c t_3.c
   ```
 
-  Expect 0 object differences, 4 captures and the three refusal reasons.
+  Expect 0 object differences, 8 captures and the three refusal reasons.
 
 ## Intentional RAD Debugger predefines (`__GNUC__ 4`, no `__clang__` / `__SSE2__`)
 

@@ -2064,10 +2064,11 @@ struct WfHdrReplayPool
 };
 
 // #4961 M2.6c: batch preamble pool. A unit's leading block of #include lines is compiled once, in its canonical form,
-// as a pseudo-unit under the unit's path. The per-unit state it leaves is stored as records (dense table prefixes,
-// engine fields, sparse identifier-indexed entries diffed against the reset state, member sets, source-arena bytes)
-// and written back for every later unit whose block has the same includes (and directory, when one is quoted), which
-// then lexes from its block's end.
+// as a pseudo-unit under the unit's path. The per-unit state it leaves is stored as records and written back for every
+// later unit whose block has the same includes (and directory, when one is quoted), which then lexes from its block's
+// end. Each record holds only what differs from the state reset leaves: dense table prefixes, or for a table reset
+// restores from the predefine snapshot its part past the snapshot's plus the 8-byte words of the snapshot's part that
+// changed; engine fields; sparse identifier-indexed entries; member sets; array slots; source-arena bytes.
 #define BUSTER_WF_PRE_MAX_ENTRIES 512u
 #define BUSTER_WF_PRE_STORE_BYTES (UINT64_C(256) << 20)
 #define BUSTER_WF_PRE_SRC_BASE (UINT32_C(48) << 20)
@@ -2078,6 +2079,9 @@ struct WfHdrReplayPool
 #define BUSTER_WF_PRE_REFUSED 3u
 #define BUSTER_WF_PRE_MAX_REASONS 16u
 
+// One record: this header, then its payload padded to 16 bytes. arg is, by kind: the byte offset a table's bytes go
+// to, the engine offset of a field, the pair count of a sparse list, a member set's index, a source-arena offset, or
+// the array count whose hash slots the restore puts back.
 typedef struct WfPreRec WfPreRec;
 struct WfPreRec
 {

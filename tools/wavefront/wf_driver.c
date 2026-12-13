@@ -1807,7 +1807,6 @@ static const char* const wf_br_table_names[WF_PT_COUNT] = {
     [WF_PT_LAZY_STRUCTS] = "lazy_structs",
     [WF_PT_STRUCT_FIELDS] = "struct_fields",
     [WF_PT_ARR_INFO] = "arr_info",
-    [WF_PT_ARR_HT] = "arr_ht",
     [WF_PT_ARR_HT_SLOTS] = "arr_ht_slots",
     [WF_PT_FN_SIGS] = "fn_sigs",
     [WF_PT_FN_SIG_EXT] = "fn_sig_ext",
@@ -1824,6 +1823,7 @@ static const char* const wf_br_table_names[WF_PT_COUNT] = {
     [WF_PT_SYM_DIRTY] = "sym_dirty",
     [WF_PT_TAG_DIRTY] = "tag_dirty",
     [WF_PT_SYMS] = "syms",
+    [WF_PT_DEFINED_BLOOM] = "defined_bloom",
     [WF_PT_BINDS] = "binds",
     [WF_PT_TY_EXTRA] = "ident_ty_extra",
     [WF_PT_TAG_STRUCT] = "tag_struct_id",
@@ -1910,7 +1910,8 @@ static void wf_br_record_bytes(const WfPrePool* pool, const WfPreEntry* ent)
         p = (const uint8_t*)(r + 1) + ((r->len + 15u) & ~15u);
     }
     printf("record bytes: %u in %u records, payload %u (tables %u, fields %u, sparse %u, member sets %u, source %u)\n", ent->snap_len, records,
-           payload, by_kind[WF_PRE_K_TABLE], by_kind[WF_PRE_K_FIELD], by_kind[WF_PRE_K_SPARSE], by_kind[WF_PRE_K_SET], by_kind[WF_PRE_K_SRC]);
+           payload, by_kind[WF_PRE_K_TABLE] + by_kind[WF_PRE_K_ARR], by_kind[WF_PRE_K_FIELD], by_kind[WF_PRE_K_SPARSE], by_kind[WF_PRE_K_SET],
+           by_kind[WF_PRE_K_SRC]);
     printf("record tables (dense+sparse payload):");
     for (uint32_t t = 0u; t < WF_PT_COUNT; t += 1u)
     {
