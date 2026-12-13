@@ -102,11 +102,9 @@ static void check_test_environment_queries(CheckTest* test, const CheckEnvironme
                                        parser->tokens.kinds[complete - 1] == PARSE_KIND_R_BRACE,
                                   "retained completion is not the token after the tag's closing brace");
                 const uint8_t expected_complete = slot != 0;
-                uint8_t scalar = 3;
                 uint8_t vector = 5;
-                c_environment_types_scalar(types, environment.tag_completions, environment.tag_count, &type, &point, 1, &scalar);
                 c_environment_types(types, environment.tag_completions, environment.tag_count, &type, &point, 1, &vector);
-                check_test_expect(test, scalar == expected_complete && vector == scalar, "production tag completion leaked into an earlier body");
+                check_test_expect(test, vector == expected_complete, "production tag completion leaked into an earlier body");
             }
         }
     }

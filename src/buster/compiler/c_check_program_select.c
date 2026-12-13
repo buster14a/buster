@@ -104,7 +104,7 @@ static bool check_program_select_shared_make(CheckProgramSelectShared* shared, c
 // (#2536's step 2.2c.4, part 3: an object-sized column of every object's bound, written and read whole, cost main.c's
 // selection about two fifths of its time). The asm labels come from the tokens with attributes
 // (check_input_attributed_next, 16 at a time), and the declared objects from object_declarations, 16 at a time.
-static uint32_t check_program_select_bounds(const CheckProgram* full, uint32_t objects, bool scalar, uint32_t** bounded, String8** names, Arena* output,
+static uint32_t check_program_select_bounds(const CheckProgram* full, uint32_t objects, uint32_t** bounded, String8** names, Arena* output,
                                             Arena* scratch)
 {
     const CheckInput* input = full->input;
@@ -1729,7 +1729,7 @@ static void check_program_wrapper_needed(const CheckProgram* full, const CheckPr
 }
 
 static bool check_program_select_shared(CheckProgramSelection* result, const CheckProgram* full, const CheckDataPrepared* data, CLoweringMode mode,
-                                        bool scalar, bool keep_sectioned, CheckProgramSelectShared* shared, Arena* output, Arena* scratch)
+                                        bool keep_sectioned, CheckProgramSelectShared* shared, Arena* output, Arena* scratch)
 {
     const uint64_t mark = output->length;
     const uint64_t temporary = scratch->length;
@@ -2076,7 +2076,7 @@ static bool check_program_select_shared(CheckProgramSelection* result, const Che
         uint32_t bounded_count = bounds_shared ? shared->bounded_count : 0;
         if (bounds && !bounds_shared)
         {
-            bounded_count = check_program_select_bounds(full, objects, scalar, &bounded, &bounded_names, output, scratch);
+            bounded_count = check_program_select_bounds(full, objects, &bounded, &bounded_names, output, scratch);
             valid = valid && bounded_count != UINT32_MAX;
             made_bounded = bounded;
             made_bounded_names = bounded_names;
@@ -2383,16 +2383,16 @@ static bool check_program_select_shared(CheckProgramSelection* result, const Che
 
 // check_program_select_shared alone: a selection that shares nothing with another.
 static bool check_program_select_mode(CheckProgramSelection* result, const CheckProgram* full, const CheckDataPrepared* data, CLoweringMode mode,
-                                      bool scalar, bool keep_sectioned, Arena* output, Arena* scratch)
+                                      bool keep_sectioned, Arena* output, Arena* scratch)
 {
-    return check_program_select_shared(result, full, data, mode, scalar, keep_sectioned, NULL, output, scratch);
+    return check_program_select_shared(result, full, data, mode, keep_sectioned, NULL, output, scratch);
 }
 
 // The definitions reachable from the unit's roots: what -c and the direct path lower.
-static bool check_program_select(CheckProgramSelection* result, const CheckProgram* full, const CheckDataPrepared* data, bool scalar,
+static bool check_program_select(CheckProgramSelection* result, const CheckProgram* full, const CheckDataPrepared* data,
                                  Arena* output, Arena* scratch)
 {
-    return check_program_select_mode(result, full, data, C_LOWERING_REACHABLE, BUSTER_SCALAR_PATH(scalar), false, output, scratch);
+    return check_program_select_mode(result, full, data, C_LOWERING_REACHABLE, false, output, scratch);
 }
 
 #endif

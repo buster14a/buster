@@ -1267,7 +1267,6 @@ static __attribute__((unused)) void main_frontend_test_interfaces(void)
     (void)&parse_test_clang;
     (void)&parse_test_write;
     (void)&c_environment_lookup;
-    (void)&c_environment_types_scalar;
     (void)&c_environment_types;
 }
 #endif
@@ -1332,7 +1331,6 @@ static __attribute__((unused)) void main_x86_test_interfaces(void)
 #if !BUSTER_IN_UNIT(BUSTER_UNIT_TYPES)
 static __attribute__((unused)) void main_type_test_interfaces(void)
 {
-    (void)&cbuiltin_lookup_scalar;
     (void)&cbuiltin_lookup;
 }
 #endif

@@ -14933,7 +14933,7 @@ static bool check_common_unreachable(const CheckProgram* program, const CheckGra
     bool valid = check_common_body_regions(program, &regions, scratch);
     // What surely doesn't return, which ends its edge (#4743). The facts read the program but write it only where a
     // builtin's arguments are malformed, which a checked program that reached its warnings never has.
-    regions.stops = valid && program->status == CHECK_PROGRAM_OK ? check_program_return_facts((CheckProgram*)program, scratch, NULL, false) : NULL;
+    regions.stops = valid && program->status == CHECK_PROGRAM_OK ? check_program_return_facts((CheckProgram*)program, scratch, NULL) : NULL;
     for (uint32_t b = 0; valid && b < program->body_count; b += 1)
     {
         const CheckProgramBody* body = program->bodies + b;

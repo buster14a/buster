@@ -2046,7 +2046,7 @@ static bool check_test_program_sparse(const CheckProgram* program, const CheckDa
     CheckTestDataPrepared dense = { 0 };
     CheckDataPrepared other = { 0 };
     bool same = check_test_data_prepare_dense(&dense, input, stream, initializers, types, output, scratch) &&
-                check_data_prepare(&other, input, stream, initializers, types, !scalar, output, scratch);
+                check_data_prepare(&other, input, stream, initializers, types, output, scratch);
     for (uint32_t path = 0; same && path < 2; path += 1)
     {
         const CheckDataPrepared* prepared = path == 0 ? data : &other;
@@ -2256,7 +2256,7 @@ static void check_test_program_source_native_bounds(CheckTest* test, const char*
                 check_graph_run(&types.table, &input.graph, &input_arena, &scratch, &options, &stream) && stream.report_count == 0 &&
                 check_initializers_run(&initializers, &input, &stream, &parser, &types.table, &input_arena, &scratch) &&
                 check_asms_run(&asms, &input, &stream, &types.table, &input_arena, &scratch) &&
-                check_data_prepare(&data, &input, &stream, &initializers, &types.table, parser.options.scalar, &input_arena, &scratch);
+                check_data_prepare(&data, &input, &stream, &initializers, &types.table, &input_arena, &scratch);
         uint64_t return_flow_work = 0;
         uint64_t region_target_work = 0;
         uint64_t statement_walk_work = 0;
@@ -2268,7 +2268,6 @@ static void check_test_program_source_native_bounds(CheckTest* test, const char*
             .identifiers = &identifiers,
             .initializer_references = data.references,
             .initializer_reference_count = data.reference_count,
-            .scalar = path == 0,
             .return_flow_work = &return_flow_work,
             .region_target_work = &region_target_work,
             .statement_walk_work = &statement_walk_work,
@@ -2318,7 +2317,7 @@ static void check_test_program_source_native_bounds(CheckTest* test, const char*
             // node's must be the definition's, check_program_return_node at every node in order.
             const uint64_t facts_mark = scratch.length;
             const uint8_t* exact = check_test_return_facts_definition(&program, &scratch);
-            const uint8_t* sparse = check_program_return_facts(&program, &scratch, NULL, false);
+            const uint8_t* sparse = check_program_return_facts(&program, &scratch, NULL);
             snprintf(description, sizeof(description), "%s: the return facts' walk gives every node the definition's facts", name);
             check_test_expect(test, input.graph.count == 0 || (exact != NULL && sparse != NULL && memcmp(exact, sparse, input.graph.count) == 0), description);
             CheckReturnFacts cached = { 0 };
@@ -2342,7 +2341,7 @@ static void check_test_program_source_native_bounds(CheckTest* test, const char*
         if (ready && (check_test_program_includes || check_test_program_cloned(&program)))
         {
             CheckProgramSelection selected;
-            ready = check_program_select(&selected, &program, &data, path == 0, &output, &scratch);
+            ready = check_program_select(&selected, &program, &data, &output, &scratch);
             snprintf(description, sizeof(description), "%s: %s definitions the roots reach are selected", name, path == 0 ? "scalar" : "vector");
             check_test_expect(test, ready, description);
             program = selected.program;
@@ -3177,7 +3176,7 @@ static void check_test_program_boundary_target(CheckTest* test, const char* sour
         }
         if (ready)
         {
-            const CheckProgramOptions options = { .initializers = &plans, .asms = &asms, .identifiers = &identifiers, .scalar = path == 0,
+            const CheckProgramOptions options = { .initializers = &plans, .asms = &asms, .identifiers = &identifiers,
                                                   .target = pp_options.target, .predefines = &predefines };
             CheckProgram program = { 0 };
             const bool built = check_program(&program, &parser, &input, &stream, &types.table, options, &output, &scratch);
@@ -3329,7 +3328,7 @@ static void check_test_program_tables(CheckTest* test, const char* source, const
                            check_graph_run(&types.table, &input.graph, &input_arena, &scratch, &checking, &stream) && stream.report_count == 0 &&
                            check_initializers_run(&plans, &input, &stream, &parser, &types.table, &input_arena, &scratch) &&
                            check_asms_run(&asms, &input, &stream, &types.table, &input_arena, &scratch);
-        const CheckProgramOptions options = { .initializers = &plans, .asms = &asms, .identifiers = &identifiers, .scalar = path == 0 };
+        const CheckProgramOptions options = { .initializers = &plans, .asms = &asms, .identifiers = &identifiers };
         const bool lowered_ok = ready && check_program(&program, &parser, &input, &stream, &types.table, options, &output, &scratch) &&
                                 check_program_lower(&lowered, &program, path == 0, &output, &scratch);
         char description[256];
@@ -4012,7 +4011,7 @@ static void check_test_program_return_marks(CheckTest* test)
         {
             const bool size = path >= 2;
             members[1] = size ? CBUILTIN_OBJECT_SIZE : CBUILTIN_CONSTANT_P;
-            const uint8_t* query_facts = check_program_return_facts(&program, &scratch, NULL, (path & 1) == 0);
+            const uint8_t* query_facts = check_program_return_facts(&program, &scratch, NULL);
             check_test_expect(test, query_facts != NULL && query_facts[0] == BUSTER_CHECK_RETURN_STOPS &&
                                    query_facts[1] == (size ? 0 : BUSTER_CHECK_RETURN_STOPS),
                               "a query returns: constant_p's terminating operand ends the path, object_size's is left out");

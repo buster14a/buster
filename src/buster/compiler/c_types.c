@@ -977,12 +977,10 @@ static __attribute__((unused)) TypeId type_promote(const TypeTable* table, TypeI
 static __attribute__((unused)) TypeId type_promote_bit_field(const TypeTable* table, TypeId type, uint32_t width);
 static __attribute__((unused)) TypeId type_default_argument_promote(const TypeTable* table, TypeId type);
 static __attribute__((unused)) TypeId type_usual_arithmetic(TypeTable* table, TypeId left, TypeId right);
-// The same on arithmetic codes, 64 at a time in vectors, and their scalar twins. A pair the codes alone don't decide
+// The same on arithmetic codes, 64 at a time in vectors. A pair the codes alone don't decide
 // (a _BitInt or a complex integer type with no floating type) gets BUSTER_TYPE_CODE_DEFERRED.
 static __attribute__((unused)) void type_promote_codes(const uint8_t* codes, uint64_t count, uint8_t* results);
-static __attribute__((unused)) void type_promote_codes_scalar(const uint8_t* codes, uint64_t count, uint8_t* results);
 static __attribute__((unused)) void type_usual_arithmetic_codes(const uint8_t* left, const uint8_t* right, uint64_t count, uint8_t* results);
-static __attribute__((unused)) void type_usual_arithmetic_codes_scalar(const uint8_t* left, const uint8_t* right, uint64_t count, uint8_t* results);
 // The common types of `count` pairs of TypeIds: the codes' kernel, with the deferred pairs given to type_usual_arithmetic.
 static __attribute__((unused)) void type_usual_arithmetic_types(TypeTable* table, const TypeId* left, const TypeId* right, uint64_t count, TypeId* results);
 
@@ -5414,8 +5412,8 @@ static const uint8_t type_pair_codes[2 * BUSTER_TYPE_CODE_COUNT] __attribute__((
     0x16, 0x16, 0x16, 0x16, 0x16, 0x16, 0x16, 0x16,
 };
 
-// The scalar twin of type_promote_codes: the same promotion, from ranges of codes rather than the table.
-static uint8_t type_promote_code(uint8_t code)
+// Single-code promotion specification, from ranges of codes rather than the table (checked by c_types_test.c).
+static __attribute__((unused)) uint8_t type_promote_code(uint8_t code)
 {
     uint8_t result = code;
     if (code >= BUSTER_TYPE_CODE_BOOL && code <= BUSTER_TYPE_CODE_USHORT)
@@ -5427,16 +5425,6 @@ static uint8_t type_promote_code(uint8_t code)
         result = BUSTER_TYPE_CODE_FLOAT;
     }
     return result;
-}
-
-static void type_promote_codes_scalar(const uint8_t* codes, uint64_t count, uint8_t* results)
-{
-    // Kept scalar (clang would vectorize the loop itself), as the twin the kernel is measured against.
-#pragma clang loop vectorize(disable) interleave(disable)
-    for (uint64_t i = 0; i < count; i += 1)
-    {
-        results[i] = type_promote_code(codes[i]);
-    }
 }
 
 // 64 codes at a time, with a masked load and store for the last ones: one vpermb each.
@@ -5451,7 +5439,7 @@ static void type_promote_codes(const uint8_t* codes, uint64_t count, uint8_t* re
     }
 }
 
-// What a code is, from its ranges (the scalar twin's, independent of type_code_classes).
+// What a code is, from its ranges (independent of type_code_classes, checked by c_types_test.c).
 static bool type_code_is_integer(uint32_t code)
 {
     return code >= BUSTER_TYPE_CODE_BOOL && code <= BUSTER_TYPE_CODE_UINT128;
@@ -5480,7 +5468,7 @@ static bool type_code_is_arithmetic(uint32_t code)
 }
 
 // The integer conversion of two promoted builtin integer codes, as type_integer_conversion decides it.
-static uint8_t type_integer_conversion_code(uint32_t left, uint32_t right)
+static __attribute__((unused)) uint8_t type_integer_conversion_code(uint32_t left, uint32_t right)
 {
     const TypeIntegerInfo l = type_integer_info[left];
     const TypeIntegerInfo r = type_integer_info[right];
@@ -5514,8 +5502,8 @@ static uint8_t type_integer_conversion_code(uint32_t left, uint32_t right)
     return (uint8_t)result;
 }
 
-// The scalar twin of the codes' kernel: type_usual_arithmetic's cases on codes, branch by branch.
-static uint8_t type_usual_arithmetic_code(uint8_t left, uint8_t right)
+// Single-pair specification of the codes' kernel: type_usual_arithmetic's cases on codes, branch by branch.
+static __attribute__((unused)) uint8_t type_usual_arithmetic_code(uint8_t left, uint8_t right)
 {
     const uint8_t l = type_promote_code(left);
     const uint8_t r = type_promote_code(right);
@@ -5544,15 +5532,6 @@ static uint8_t type_usual_arithmetic_code(uint8_t left, uint8_t right)
         result = type_integer_conversion_code(l, r);
     }
     return result;
-}
-
-static void type_usual_arithmetic_codes_scalar(const uint8_t* left, const uint8_t* right, uint64_t count, uint8_t* results)
-{
-#pragma clang loop vectorize(disable) interleave(disable)
-    for (uint64_t i = 0; i < count; i += 1)
-    {
-        results[i] = type_usual_arithmetic_code(left[i], right[i]);
-    }
 }
 
 // Pairs with an equal code (and no _BitInt) keep it. Of the rest, those with a floating operand get the larger floating

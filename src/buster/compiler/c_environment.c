@@ -259,17 +259,8 @@ static uint32_t c_environment_type_point(const TypeTable* types, const uint32_t*
     return result;
 }
 
-// These entry points include TypeId-to-completion-column preparation. Results have count bytes, exactly. The
+// This entry point includes TypeId-to-completion-column preparation. Results have count bytes, exactly. The
 // completion column has tags u32s; tag zero is unused. UINT32_MAX positions remain reserved for never-complete.
-static void c_environment_types_scalar(const TypeTable* types, const uint32_t* completions, uint32_t tags, const TypeId* requested, const uint32_t* points, uint32_t count, uint8_t* results)
-{
-    for (uint32_t i = 0; i < count; i += 1)
-    {
-        const uint32_t required = c_environment_type_point(types, completions, tags, requested[i]);
-        results[i] = required != BUSTER_C_ENVIRONMENT_INCOMPLETE && required <= points[i];
-    }
-}
-
 static void c_environment_types(const TypeTable* types, const uint32_t* completions, uint32_t tags, const TypeId* requested, const uint32_t* points, uint32_t count, uint8_t* results)
 {
     for (uint64_t block = 0; block < count; block += BUSTER_C_ENVIRONMENT_LANES)

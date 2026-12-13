@@ -50,19 +50,6 @@ struct CBuiltinIntegerResults
     uint32_t* status;
 };
 
-static CBuiltinId cbuiltin_lookup_scalar(const char* name, uint32_t length)
-{
-    CBuiltinId result = CBUILTIN_NONE;
-    for (uint32_t i = 1; i < CBUILTIN_COUNT; i += 1)
-    {
-        if (length == cbuiltin_names[i].length && memcmp(name, cbuiltin_names[i].bytes, length) == 0)
-        {
-            result = (CBuiltinId)i;
-        }
-    }
-    return result;
-}
-
 static CBuiltinId cbuiltin_lookup(const char* name, uint32_t length)
 {
     CBuiltinId result = CBUILTIN_NONE;

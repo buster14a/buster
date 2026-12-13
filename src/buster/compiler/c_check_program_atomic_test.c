@@ -487,14 +487,13 @@ static bool check_test_program_atomic_lowered(CheckTest* test, const char* sourc
                 check_graph_run(&types.table, &input.graph, &input_arena, &scratch, &options, &stream) && stream.report_count == 0 &&
                 check_initializers_run(&initializers, &input, &stream, &parser, &types.table, &input_arena, &scratch) &&
                 check_asms_run(&asms, &input, &stream, &types.table, &input_arena, &scratch) &&
-                check_data_prepare(&data, &input, &stream, &initializers, &types.table, parser.options.scalar, &input_arena, &scratch);
+                check_data_prepare(&data, &input, &stream, &initializers, &types.table, &input_arena, &scratch);
         const CheckProgramOptions program_options = {
             .initializers = &initializers,
             .asms = &asms,
             .identifiers = &identifiers,
             .initializer_references = data.references,
             .initializer_reference_count = data.reference_count,
-            .scalar = path == 0,
         };
         ready = ready && check_program(&program, &parser, &input, &stream, &types.table, program_options, &input_arena, &scratch);
         CheckProgramLowered lowered = { 0 };

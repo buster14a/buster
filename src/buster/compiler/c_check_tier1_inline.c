@@ -119,7 +119,7 @@ static void check_tier1_inline_marks(const CheckProgram* program, const CheckPro
 // definition (#2541 step 2) is a candidate as an internal one is, but where another unit's may replace it
 // (check_tier1_inline_marks); it keeps its own code whatever its callers expand. `scalar` takes the attributes'
 // scan's scalar twin.
-static bool check_tier1_inline_table(const CheckProgram* program, const CheckProgramLowered* lowered, uint32_t symbol_count, bool tier1, bool scalar, Arena* arena,
+static bool check_tier1_inline_table(const CheckProgram* program, const CheckProgramLowered* lowered, uint32_t symbol_count, bool tier1, Arena* arena,
                                      const CheckProgramAttributed* attributed, CheckTier1Inline* table)
 {
     const CheckInput* input = program->input;
@@ -608,7 +608,7 @@ static uint8_t* check_tier1_inline_lane_marks(CheckTier1Lane* lane, const CheckT
 // call doesn't match (ir_inline_signature, which would refuse the whole unit) stays a call. The unit's columns are in
 // steps[4], before the expansion. *vectors is whether the body's source has vectors (Tier0Function.vectors) or an
 // expanded callee's summary's does (CheckTier1Summary.vectors).
-static bool check_tier1_inline_expand(CheckTier1Lane* lane, const CheckTier1Inline* inlining, uint32_t caller, const IrFunction* lowered, const X86Target* target, bool scalar,
+static bool check_tier1_inline_expand(CheckTier1Lane* lane, const CheckTier1Inline* inlining, uint32_t caller, const IrFunction* lowered, const X86Target* target,
                                       IrFunction* result, uint32_t* inlined, bool* verified, bool* vectors, bool* vectorize_volatile)
 {
     const CheckProgram* program = inlining->program;
@@ -837,7 +837,7 @@ static IrCheck check_tier1_lower_body(const CheckTier1Lane* lane, const Tier0Fun
 // Tier0Function.calls_returns_twice, and its own code is Tier 0's. So is a body the stack protector guards (#3558): its
 // buffers would reach a caller whose frame Tier 1 doesn't guard, and its own code is Tier 0's. And so is a body whose
 // indirect branches' targets Tier 0 marks (#3570, check_tier1_compile's): a caller's Tier 1 code would have them unmarked.
-static void check_tier1_inline_build(CheckTier1Lane* lane, const CheckTier1Inline* inlining, uint32_t b, bool scalar, bool certify)
+static void check_tier1_inline_build(CheckTier1Lane* lane, const CheckTier1Inline* inlining, uint32_t b, bool certify)
 {
     const CheckTier1WorkPart part = check_tier1_work_enter(&lane->working, CHECK_TIER1_WORK_SUMMARY);
     const CheckProgram* program = inlining->program;
@@ -868,7 +868,7 @@ static void check_tier1_inline_build(CheckTier1Lane* lane, const CheckTier1Inlin
     bool verified = true;
     bool vectors = function->vectors;
     bool vectorize_volatile = lane->vectorize_volatile != NULL && lane->vectorize_volatile[b] != 0;
-    const bool changed = check.error == IR_OK && check_tier1_inline_expand(lane, inlining, b, &lowered, target, scalar, &expanded, &inlined, &verified, &vectors, &vectorize_volatile);
+    const bool changed = check.error == IR_OK && check_tier1_inline_expand(lane, inlining, b, &lowered, target, &expanded, &inlined, &verified, &vectors, &vectorize_volatile);
     CheckTier1Summary summary = { .vectors = vectors, .vectorize_volatile = vectorize_volatile };
     bool built = false;
     if (check.error == IR_OK)
@@ -957,7 +957,7 @@ static void check_tier1_inline_build(CheckTier1Lane* lane, const CheckTier1Inlin
 // Candidate body `b`'s summary, ready or refused once this returns: built by this lane where no lane has claimed it,
 // after each of its acyclic candidate callees' (an explicit stack: a body is claimed, then its callees are, then it is
 // built), or waited for where another lane is building it. Returns whether it is ready.
-static bool check_tier1_inline_summary(CheckTier1Lane* lane, const CheckTier1Inline* inlining, uint32_t b, bool scalar, bool certify)
+static bool check_tier1_inline_summary(CheckTier1Lane* lane, const CheckTier1Inline* inlining, uint32_t b, bool certify)
 {
     const uint32_t count = inlining->body_count;
     bool ready = inlining->cyclic[b] == 0 && inlining->classes[b] != BUSTER_CHECK_TIER1_INLINE_CLASS_NONE && inlining->ready[b] != 0;
@@ -1020,7 +1020,7 @@ static bool check_tier1_inline_summary(CheckTier1Lane* lane, const CheckTier1Inl
                 }
                 else
                 {
-                    check_tier1_inline_build(lane, inlining, top, scalar, certify);
+                    check_tier1_inline_build(lane, inlining, top, certify);
                     depth -= 1;
                 }
             }
@@ -1035,7 +1035,7 @@ static bool check_tier1_inline_summary(CheckTier1Lane* lane, const CheckTier1Inl
 // built by its first lane), then its calls expanded from them (check_tier1_inline_expand), into *result in
 // steps[4] and steps[5], verified where *verified; or false, and `lowered` stays the body's. The unit stage runs first,
 // once.
-static bool check_tier1_inline(CheckTier1Lane* lane, uint32_t caller, const IrFunction* lowered, const X86Target* target, bool scalar, bool certify, IrFunction* result,
+static bool check_tier1_inline(CheckTier1Lane* lane, uint32_t caller, const IrFunction* lowered, const X86Target* target, bool certify, IrFunction* result,
                                uint32_t* inlined, bool* verified, bool* vectorize_volatile, bool* expanding)
 {
     const CheckTier1Inline* inlining = lane->inlining;
@@ -1052,23 +1052,23 @@ static bool check_tier1_inline(CheckTier1Lane* lane, uint32_t caller, const IrFu
             const uint32_t candidate = check_tier1_inline_callee(inlining, function, c, caller);
             if (candidate != 0)
             {
-                check_tier1_inline_summary(lane, inlining, candidate - 1, scalar, certify);
+                check_tier1_inline_summary(lane, inlining, candidate - 1, certify);
             }
         }
         bool vectors = false;
-        changed = check_tier1_inline_expand(lane, inlining, caller, lowered, target, scalar, result, inlined, verified, &vectors, vectorize_volatile);
+        changed = check_tier1_inline_expand(lane, inlining, caller, lowered, target, result, inlined, verified, &vectors, vectorize_volatile);
     }
     return changed;
 }
 
 // Whether body `b`'s own code goes on from its summary (the file's comment): a candidate whose summary is ready, its
 // passes' result in *passes, which nothing writes, and the calls its summary expanded in *inlined.
-static bool check_tier1_inline_own(CheckTier1Lane* lane, uint32_t b, bool scalar, bool certify, CheckTier1Passes* passes, uint32_t* inlined)
+static bool check_tier1_inline_own(CheckTier1Lane* lane, uint32_t b, bool certify, CheckTier1Passes* passes, uint32_t* inlined)
 {
     const CheckTier1Inline* inlining = lane->inlining;
     const bool candidate = inlining != NULL && inlining->stage != 0 && b < inlining->body_count && inlining->classes[b] != BUSTER_CHECK_TIER1_INLINE_CLASS_NONE &&
                            inlining->ready[b] != 0 && check_tier1_inline_staged(lane, inlining);
-    const bool ready = candidate && check_tier1_inline_summary(lane, inlining, b, scalar, certify);
+    const bool ready = candidate && check_tier1_inline_summary(lane, inlining, b, certify);
     *passes = ready ? inlining->summaries[b].passes : (CheckTier1Passes){ 0 };
     *inlined = ready ? inlining->summaries[b].inlined : 0;
     return ready;

@@ -1836,10 +1836,13 @@ static bool type_test_layout_twins(uint64_t seed, uint32_t per_level)
 // ---------------------------------------------------------------------------------------------------------------------
 // Conversions
 
-// Both kernels and the scalar twin on `count` pairs of codes, which may end at a PROT_NONE page.
+// Both kernels against type_usual_arithmetic_code on `count` pairs of codes, which may end at a PROT_NONE page.
 static bool type_test_kernels_agree(const uint8_t* left, const uint8_t* right, uint64_t count, uint8_t* scalar, uint8_t* vector, uint8_t* pairs)
 {
-    type_usual_arithmetic_codes_scalar(left, right, count, scalar);
+    for (uint64_t i = 0; i < count; i += 1)
+    {
+        scalar[i] = type_usual_arithmetic_code(left[i], right[i]);
+    }
     type_usual_arithmetic_codes(left, right, count, vector);
     type_usual_arithmetic_codes_pairs(left, right, count, pairs);
     return count == 0 || (memcmp(scalar, vector, count) == 0 && memcmp(scalar, pairs, count) == 0);

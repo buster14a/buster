@@ -354,20 +354,19 @@ static void check_lanes_test_compile_order(CheckLanesTestUnit* unit, Preprocesso
             check_graph_run(&unit->types, &unit->input.graph, &unit->output, &unit->scratch, &check_options, &unit->stream) && unit->stream.report_count == 0 &&
             check_asms_run(&unit->asms, &unit->input, &unit->stream, &unit->types, &unit->output, &unit->scratch) &&
             check_initializers_run(&unit->initializers, &unit->input, &unit->stream, parser, &unit->types, &unit->output, &unit->scratch) &&
-            check_data_prepare(&unit->data, &unit->input, &unit->stream, &unit->initializers, &unit->types, scalar, &unit->output, &unit->scratch);
+            check_data_prepare(&unit->data, &unit->input, &unit->stream, &unit->initializers, &unit->types, &unit->output, &unit->scratch);
     const CheckProgramOptions program_options = {
         .initializers = &unit->initializers,
         .asms = &unit->asms,
         .identifiers = identifiers,
         .initializer_references = unit->data.references,
         .initializer_reference_count = unit->data.reference_count,
-        .scalar = scalar,
         .asm_bodies = tier1,
         .target = options.target,
         .predefines = &options.predefines,
     };
     ready = ready && check_program(&unit->program, parser, &unit->input, &unit->stream, &unit->types, program_options, &unit->output, &unit->scratch) &&
-            check_program_select(&unit->selected, &unit->program, &unit->data, scalar, &unit->output, &unit->scratch);
+            check_program_select(&unit->selected, &unit->program, &unit->data, &unit->output, &unit->scratch);
     unit->ready = ready;
 }
 

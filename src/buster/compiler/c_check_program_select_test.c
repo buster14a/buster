@@ -121,12 +121,12 @@ static void check_test_program_selection_run(CheckTest* test, const char* source
             ready = ready && check_graph_run(&types.table, &input.graph, &retained, &scratch, &checking, &stream) && stream.report_count == 0 &&
                     check_initializers_run(&initializers, &input, &stream, &parser, &types.table, &retained, &scratch) &&
                     check_asms_run(&asms, &input, &stream, &types.table, &retained, &scratch) &&
-                    check_data_prepare(&data, &input, &stream, &initializers, &types.table, path == 0, &retained, &scratch);
+                    check_data_prepare(&data, &input, &stream, &initializers, &types.table, &retained, &scratch);
             const CheckProgramOptions options = { .initializers = &initializers, .asms = &asms, .identifiers = &identifiers,
-                                                 .initializer_references = data.references, .initializer_reference_count = data.reference_count, .scalar = path == 0,
+                                                 .initializer_references = data.references, .initializer_reference_count = data.reference_count,
                                                  .unselected_operands = model };
             ready = ready && check_program(&full, &parser, &input, &stream, &types.table, options, &retained, &scratch) &&
-                    check_program_select(&selection, &full, &data, path == 0, &retained, &scratch);
+                    check_program_select(&selection, &full, &data, &retained, &scratch);
             snprintf(description, sizeof(description), "%s: checked semantic dependency/root selection succeeds", name);
             check_test_expect(test, ready, description);
             if (!ready)
@@ -152,7 +152,7 @@ static void check_test_program_selection_run(CheckTest* test, const char* source
                 exhausted.length = 17;
                 exhausted.capacity = 17;
                 CheckProgramSelection failed = { 0 };
-                check_test_expect(test, !check_program_select(&failed, &full, &data, path == 0, &exhausted, &scratch) &&
+                check_test_expect(test, !check_program_select(&failed, &full, &data, &exhausted, &scratch) &&
                                        failed.status == CHECK_PROGRAM_RESOURCE && failed.program.bodies == 0 && failed.data.objects == 0 &&
                                        exhausted.length == 17 && scratch.length == 0,
                                   "selected emission view rolls back atomically without destroying checked semantic input");

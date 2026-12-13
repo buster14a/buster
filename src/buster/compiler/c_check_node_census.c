@@ -6728,7 +6728,7 @@ static void node_shadow_summaries(NodeShadow* shadow, const NodeCensusScratch* s
     const uint32_t nodes = graph->count < typed->node_capacity ? graph->count : typed->node_capacity;
     const uint64_t objects = (uint64_t)program->object_count + 2;
     const bool control = (shadow->reader & BUSTER_NODE_READER_WINDOW_SUMMARY_FAULT) != 0;
-    const uint8_t* facts = check_program_return_facts(program, scratch, NULL, false);
+    const uint8_t* facts = check_program_return_facts(program, scratch, NULL);
     uint32_t* seen = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, objects);
     uint32_t* ours = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, objects);
     uint32_t* marks = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)graph->count + 2);

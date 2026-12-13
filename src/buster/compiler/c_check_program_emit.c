@@ -1201,7 +1201,7 @@ static BUSTER_START_DATA bool check_tier1_ready = false;
 // (--verify), each allocation must pass its certificate (#939, Tier1EmitOptions.certify): a refusal is an internal
 // failure, and the checker's capacity a resource failure. A failed attempt leaves output unchanged and clears
 // code/counts, retaining its cause and location by value.
-static CheckTier1Outcome check_tier1_compile(CheckTier1Lane* lane, const Tier0Function* function, uint8_t result_class, const X86Target* target, bool scalar,
+static CheckTier1Outcome check_tier1_compile(CheckTier1Lane* lane, const Tier0Function* function, uint8_t result_class, const X86Target* target,
                                              bool rematerialize, bool gvn, bool certify, bool sources, Arena* output, EmittedCode* code,
                                              CheckTier1Counts* counts, const CheckTier1Fault* fault);
 // Releases a lane's arenas for the pipeline.
@@ -1315,7 +1315,7 @@ static bool check_program_attributed(const CheckInput* input, Arena* arena, Chec
 
 // Defined in c_check_tier1_inline.c (#1282): the unit's inline callees by symbol, in `arena`, or false for none. Its marks
 // are `attributed`'s, or with none its own pass's (check_program_attributed).
-static bool check_tier1_inline_table(const CheckProgram* program, const CheckProgramLowered* lowered, uint32_t symbol_count, bool tier1, bool scalar, Arena* arena,
+static bool check_tier1_inline_table(const CheckProgram* program, const CheckProgramLowered* lowered, uint32_t symbol_count, bool tier1, Arena* arena,
                                      const CheckProgramAttributed* attributed, CheckTier1Inline* table);
 static void check_tier1_inline_release(CheckTier1Inline* table);
 // Defined in c_check_tier1_inline.c (#2541 step 2): one body's entries that take a candidate's address, marked in `addressed`
@@ -2725,7 +2725,7 @@ static __attribute__((noinline)) CheckTier1Outcome check_program_emit_tier1(Chec
     lane->tier1->lowered = run->lowered;
     check_tier1_work_begin(&lane->tier1->working, !naked ? run->tier1_work : NULL, b);
     CheckTier1Outcome outcome = naked ? check_tier1_failure(CHECK_TIER1_NAKED, CHECK_TIER1_CAUSE_ADMISSION, BUSTER_CHECK_TIER1_NAKED, UINT32_MAX, 0) :
-                                        check_tier1_compile(lane->tier1, function, check_program_result_class(function, program, b, false), target, run->scalar,
+                                        check_tier1_compile(lane->tier1, function, check_program_result_class(function, program, b, false), target,
                                                             !run->lanes->tier1_no_rematerialize, run->lanes->tier1_gvn, run->verify, run->sources, lane->scratch,
                                                             &run->codes[b], &run->tier1_counts[b], fault);
     check_tier1_work_end(&lane->tier1->working);
@@ -5717,7 +5717,7 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
     const bool attributes_listed = valid && loop == NULL && check_program_attributed(program->input, scratch, &attributed);
     const bool tier1_inlines = tier1 && run.tier1_outcomes != 0 && !lanes->tier1_no_inline;
     const bool tier0_inlines = valid && (lanes == NULL || !lanes->tier0_no_inline);
-    if ((tier1_inlines || tier0_inlines) && check_tier1_inline_table(program, &result->lowered, access_count, tier1_inlines, run.scalar, scratch, attributes_listed ? &attributed : NULL, &tier1_inline))
+    if ((tier1_inlines || tier0_inlines) && check_tier1_inline_table(program, &result->lowered, access_count, tier1_inlines, scratch, attributes_listed ? &attributed : NULL, &tier1_inline))
     {
         run.inline_table = &tier1_inline;
         run.tier1_inline = tier1_inlines ? &tier1_inline : NULL;

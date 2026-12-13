@@ -332,7 +332,8 @@ static bool foreign_unwind_benchmark_equal(const ForeignUnwindBenchmarkFixture* 
 
 static __attribute__((noinline)) ForeignUnwindResult foreign_unwind_benchmark_prune(const ForeignUnwindInput* input, ForeignPath path, Arena* arena, ForeignUnwind* output)
 {
-    return foreign_unwind_prune(input, path, arena, output);
+    (void)path;
+    return foreign_unwind_prune(input, arena, output);
 }
 
 static int foreign_unwind_benchmark_compare(const void* left, const void* right)

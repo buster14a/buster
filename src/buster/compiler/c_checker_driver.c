@@ -11584,7 +11584,6 @@ static CheckDriverRound check_driver_rejected_read(const Parser* unit, const Par
     const CheckProgramOptions program_options = check_request_program_options(pp, (CheckProgramOptions){
         .initializers = &initializers,
         .asms = &asms,
-        .scalar = scalar,
         .return_warnings = return_warning,
         .noreturn_warnings = true,
     });
@@ -12910,7 +12909,7 @@ static const CheckInputSymbolPragma* check_driver_alias_pragma(const CheckProgra
 // diagnostic records, with no object identity of their own; they never enter program numbering or alias chains.
 // A target already carrying alias is ignored by the reader; one that acquires it later follows the program's resolved
 // alias chain. An ifunc is a defined indirect function, and a weakref's C identifier is not an emitted symbol.
-static bool check_driver_pragma_aliases(const CheckProgram* program, const Parser* parser, Preprocessor* pp, bool scalar, Arena* scratch, uint32_t* errors)
+static bool check_driver_pragma_aliases(const CheckProgram* program, const Parser* parser, Preprocessor* pp, Arena* scratch, uint32_t* errors)
 {
     const CheckInput* input = program->input;
     const CheckInputSymbolPragmas* history = input->symbol_pragmas;
@@ -12952,7 +12951,7 @@ static bool check_driver_pragma_aliases(const CheckProgram* program, const Parse
             }
         }
     }
-    valid = valid && (clone_count == 0 || check_program_alias_names(program, clones, clone_count, pp->table, scalar, scratch));
+    valid = valid && (clone_count == 0 || check_program_alias_names(program, clones, clone_count, pp->table, scratch));
     const uint64_t* sorted = valid && count > 1 ? c_bindings_sort(keys, keys + capacity, count, UINT32_MAX) : keys;
     for (uint32_t i = 0; valid && i < count; i += 1)
     {
@@ -13029,7 +13028,7 @@ static bool check_driver_pragma_aliases(const CheckProgram* program, const Parse
 // But an alias or ifunc that names itself stops clang's code generation at its first declaration with the attribute
 // (EmitAliasDefinition and emitIFuncDefinition report its cycle at once, after which no later declaration is emitted
 // and checkAliases doesn't run): the first such one's error is then the unit's only one. Returns false after an error.
-static bool check_driver_aliases(const CheckProgram* program, const Parser* parser, Preprocessor* pp, bool scalar, Arena* scratch)
+static bool check_driver_aliases(const CheckProgram* program, const Parser* parser, Preprocessor* pp, Arena* scratch)
 {
     const uint64_t mark = scratch->length;
     // Two functions' definitions of one symbol name through an asm label (#1979, CheckProgram.label_conflict): clang's
@@ -13094,7 +13093,7 @@ static bool check_driver_aliases(const CheckProgram* program, const Parser* pars
         const CheckInputSymbolPragma* pragma = check_driver_alias_pragma(program, alias);
         valid = check_driver_alias_error(program, parser, pp, alias, error, pragma != NULL ? pragma->source + 3 : parse_source_index(&parser->tokens, at), scratch);
     }
-    valid = valid && (itself != BUSTER_CHECK_NONE || check_driver_pragma_aliases(program, parser, pp, scalar, scratch, &errors));
+    valid = valid && (itself != BUSTER_CHECK_NONE || check_driver_pragma_aliases(program, parser, pp, scratch, &errors));
     if (!valid)
     {
         check_driver_resource(pp, "checker program capacity exhausted");
@@ -13391,7 +13390,7 @@ static const char* check_driver_census_verdict(const CheckProgram* program, cons
         candidates.references = census->references;
         candidates.reference_count = total;
         CheckProgramSelection result;
-        const bool selection = copies != NULL && check_program_select_mode(&result, &candidates, data, mode, scalar, keep_sectioned, output, scratch);
+        const bool selection = copies != NULL && check_program_select_mode(&result, &candidates, data, mode, keep_sectioned, output, scratch);
         bool same = selection && result.program.body_count == selected->program.body_count && result.program.symbol_count == selected->program.symbol_count &&
                     result.data.count == selected->data.count && result.program.object_count == selected->program.object_count;
         for (uint32_t b = 0; same && b < result.program.body_count; b += 1)
@@ -13599,7 +13598,7 @@ static bool check_driver_provisional_select(CheckProgramSelection* provisional, 
     candidates.dropped_range_count = program->census_pass_arms;
     candidates.region_reached = NULL;
     const bool made = census->first != NULL && (copies != NULL || program->body_count == 0) &&
-                      check_program_select_shared(provisional, &candidates, data, C_LOWERING_REACHABLE, scalar, false, shared, output, scratch);
+                      check_program_select_shared(provisional, &candidates, data, C_LOWERING_REACHABLE, false, shared, output, scratch);
     arena_pop_to(scratch, scratch_mark);
     return made;
 }
@@ -17502,7 +17501,7 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
                     CheckProgram program;
                     CheckDataPrepared data = { 0 };
                     check_clock_mark(stage_clock, CHECK_STAGE_CHECK_DECLARATIONS);
-                    if (result == 0 && (emit_object || link) && !prefix_only && !check_data_prepare(&data, &input, &stream, &initializers, &types, scalar, output_arena, scratch))
+                    if (result == 0 && (emit_object || link) && !prefix_only && !check_data_prepare(&data, &input, &stream, &initializers, &types, output_arena, scratch))
                     {
                         // A named refusal of the static data (an NSString of no literal's object, #1785), as the code's are.
                         char refusal[256];
@@ -17522,7 +17521,6 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
                         .prepared_data = result == 0 && (emit_object || link) && !prefix_only ? &data : NULL,
                         .initializer_references = data.references,
                         .initializer_reference_count = data.reference_count,
-                        .scalar = scalar,
                         .return_warnings = !quiet && return_warning,
                         .noreturn_warnings = !quiet,
                         .branch_truths = command->branch_truth_census,
@@ -17895,7 +17893,7 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
                     if (result == 0 && (emit_object || kept != NULL) && !prefix_only)
                     {
                         CheckProgramSelection selected;
-                        const bool selection = check_program_select_shared(&selected, &program, &data, lower_all ? C_LOWERING_ALL : C_LOWERING_REACHABLE, scalar,
+                        const bool selection = check_program_select_shared(&selected, &program, &data, lower_all ? C_LOWERING_ALL : C_LOWERING_REACHABLE,
                                                                            kept != NULL, provisional_made ? &select_shared : NULL, output_arena, scratch);
                         check_clock_mark(stage_clock, CHECK_STAGE_SELECT);
                         if (selection && program.census_walk.first != NULL)
@@ -17906,7 +17904,7 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
                         if (selection)
                         {
                             result = check_driver_target_features(&selected.program, checking, recovered, pp, &options->predefines, output_arena, scratch) ? result : 1;
-                            result = check_driver_aliases(&selected.program, checking, pp, scalar, scratch) ? result : 1;
+                            result = check_driver_aliases(&selected.program, checking, pp, scratch) ? result : 1;
                         }
                         // --provisional-selection (#2536's step 2.2b): the code numbered by the candidates' selection,
                         // made before the loop, where it serves (check_driver_provisional_check), without --lower-all,
@@ -17966,7 +17964,7 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
                     if (result == 0 && link && kept == NULL && !prefix_only)
                     {
                         CheckProgramSelection selected;
-                        const bool selection = check_program_select_mode(&selected, &program, &data, lower_all ? C_LOWERING_ALL : C_LOWERING_REACHABLE, scalar,
+                        const bool selection = check_program_select_mode(&selected, &program, &data, lower_all ? C_LOWERING_ALL : C_LOWERING_REACHABLE,
                                                                          false, output_arena, scratch);
                         check_clock_mark(stage_clock, CHECK_STAGE_SELECT);
                         if (selection && program.census_walk.first != NULL)
@@ -17977,7 +17975,7 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
                         if (selection)
                         {
                             result = check_driver_target_features(&selected.program, checking, recovered, pp, &options->predefines, output_arena, scratch) ? result : 1;
-                            result = check_driver_aliases(&selected.program, checking, pp, scalar, scratch) ? result : 1;
+                            result = check_driver_aliases(&selected.program, checking, pp, scratch) ? result : 1;
                         }
                         if (selection && result == 0)
                         {

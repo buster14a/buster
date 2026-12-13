@@ -260,7 +260,6 @@ struct CheckProgramOptions
     const InternTable* identifiers;
     const uint32_t* initializer_references;
     uint32_t initializer_reference_count;
-    bool scalar;
     // Give non-aggregate functions the return-flow walk that -Wreturn-type needs. A warning-suppressed command leaves
     // it out, so its checking cost stays where it was before the warning existed.
     bool return_warnings;
@@ -1137,7 +1136,7 @@ static bool check_program_cpu_groups(CheckProgram* program, const CheckProgramTa
 static void check_program_cpu_needed(const CheckProgram* program, uint8_t* needed);
 // GNU's weak attribute and `#pragma weak` after a use (#1849, CheckProgram.weak_late_keys), in
 // c_check_program_symbol_pragma.c.
-static bool check_program_weak_late(CheckProgram* program, const CheckProgramTargetEvents* events, bool scalar, Arena* output, Arena* scratch);
+static bool check_program_weak_late(CheckProgram* program, const CheckProgramTargetEvents* events, Arena* output, Arena* scratch);
 // Late transparent unions' code-generation points, defined after the emission walk in c_check_program_select.c.
 static bool check_program_abi_emission(CheckProgram* program, const CheckDataPrepared* data, Arena* output, Arena* scratch);
 static bool check_program_cpu_number(CheckProgram* program, Arena* output);
@@ -5135,7 +5134,7 @@ static bool check_program_targets(CheckProgram* program, const CheckProgramOptio
 // object with the bindings' radix sort (c_bindings_sort). A late symbol rename also needs the callee keys for the
 // shared emission walk's noreturn decisions. Other units without a target attribute keep none. Returns false if
 // there was no room.
-__attribute__((noinline)) static bool check_program_attribute_keys(CheckProgram* program, const CheckProgramTargetEvents* events, bool scalar, Arena* output, Arena* scratch)
+__attribute__((noinline)) static bool check_program_attribute_keys(CheckProgram* program, const CheckProgramTargetEvents* events, Arena* output, Arena* scratch)
 {
     const uint64_t total = (uint64_t)events->count + events->callee_count;
     bool valid = events->room && total <= UINT32_MAX;
@@ -5182,7 +5181,7 @@ __attribute__((noinline)) static bool check_program_attribute_keys(CheckProgram*
 // The patchable_function_entry declarations' keys (#1447, CheckProgram.patchable_keys), in `output`, where the unit has
 // one: in token order as the scan found them, sorted stably by object with the bindings' radix sort (c_bindings_sort), so
 // that each object's are in token order. Returns false if there was no room.
-__attribute__((noinline)) static bool check_program_patchable_keys(CheckProgram* program, const CheckProgramTargetEvents* events, bool scalar, Arena* output, Arena* scratch)
+__attribute__((noinline)) static bool check_program_patchable_keys(CheckProgram* program, const CheckProgramTargetEvents* events, Arena* output, Arena* scratch)
 {
     const uint32_t total = events->patchable_count;
     bool valid = events->room;
@@ -5378,7 +5377,7 @@ static void check_program_census_compare(const CheckProgram* program, const Pars
 // compound_initializers, the status) is put back. False if there's no room.
 static bool check_program_census_walk(CheckProgram* program, const Parser* parser, const uint32_t* token_first, const uint32_t* node_next, const uint32_t* plan_first,
                                       const uint64_t* planned, const uint32_t* plan_next, uint32_t* seen,
-                                      uint32_t* nodes, uint32_t* stack, uint64_t* reference_items, uint64_t* reference_sort, bool scalar, Arena* output,
+                                      uint32_t* nodes, uint32_t* stack, uint64_t* reference_items, uint64_t* reference_sort, Arena* output,
                                       Arena* scratch)
 {
     const CheckInput* input = program->input;
@@ -5902,7 +5901,7 @@ static bool check_program_census_statements(CheckProgram* program, const uint32_
 // (check_program_census_touched), only its chunks; the rest one at a time. False if there's no room.
 static bool check_program_census_scan(CheckProgram* program, CheckProgramCensus* census, const Parser* parser, const uint32_t* openings, uint32_t body_count,
                                       const uint64_t* arms, uint32_t arm_count, bool prune, bool builtins, const uint64_t* touched, uint64_t* reference_items,
-                                      uint64_t* reference_sort, bool scalar, Arena* output, Arena* scratch)
+                                      uint64_t* reference_sort, Arena* output, Arena* scratch)
 {
     const CheckInput* input = program->input;
     const CheckGraph* graph = &input->graph;
@@ -6231,7 +6230,7 @@ static uint32_t check_program_constant_if(const CheckProgram* program, const Par
 // another; their count (0 where there's no room). Calls `writer` before its first body, whose label count it leaves as it
 // found it.
 static uint32_t check_program_constant_arms(CheckControlWriter* writer, const uint32_t* openings, uint32_t body_count, const uint64_t* touched, uint64_t** found,
-                                            bool scalar, Arena* scratch)
+                                            Arena* scratch)
 {
     const Parser* parser = writer->parser;
     const CheckProgram* program = writer->program;
@@ -6974,9 +6973,9 @@ static bool check_program_begin(CheckProgramRun* run, CheckProgram* program, con
             check_program_census_touched(program, bounds, bounds + body_count, body_count, touched);
         }
         uint64_t* arms = NULL;
-        const uint32_t arm_count = valid && scanned ? check_program_constant_arms(&writer, openings, body_count, touched, &arms, options.scalar, scratch) : 0;
+        const uint32_t arm_count = valid && scanned ? check_program_constant_arms(&writer, openings, body_count, touched, &arms, scratch) : 0;
         valid = valid && (!scanned || check_program_census_scan(program, &program->census_pass, parser, openings, body_count, arms, arm_count, true, true, touched,
-                                                                reference_items, reference_sort, options.scalar, output, scratch));
+                                                                reference_items, reference_sort, output, scratch));
         program->census_pass.ticks = scanned ? __rdtsc() - pass_start : 0;
         program->census_pass_arms = arm_count;
         // Kept for a selection before the loop (check_driver_provisional_select) and the census's comparison with the
@@ -7243,21 +7242,21 @@ static bool check_program_symbols(CheckProgramRun* run, uint8_t* needed, bool va
         // GNU's alias, ifunc and weakref attributes (#147): the unit's entries, whose aliases' and ifuncs' objects are
         // needed, and whose referenced weakrefs take their targets' symbols as the symbols are numbered.
         const bool aliased = grouped && (events->alias_count == 0 ||
-                                         check_program_aliases(program, events, needed, BUSTER_SCALAR_PATH(options.scalar), output, scratch));
+                                         check_program_aliases(program, events, needed, output, scratch));
         // Asm labels naming another object's symbol (#1979), whose objects take that symbol as the symbols are numbered.
-        const bool labelled = aliased && (events->label_count == 0 || check_program_label_merges(program, events, BUSTER_SCALAR_PATH(options.scalar), output, scratch));
+        const bool labelled = aliased && (events->label_count == 0 || check_program_label_merges(program, events, output, scratch));
         valid = naked_room && labelled && check_program_alias_number(program, needed, program->alias_states, output);
     }
-    valid = valid && (events->weak_count == 0 || check_program_weak_late(program, events, BUSTER_SCALAR_PATH(options.scalar), output, scratch));
+    valid = valid && (events->weak_count == 0 || check_program_weak_late(program, events, output, scratch));
     if (valid && program->status == CHECK_PROGRAM_OK && !check_program_targets(program, &options, events, output, scratch))
     {
         program->status = CHECK_PROGRAM_RESOURCE;
     }
-    if (valid && program->status == CHECK_PROGRAM_OK && !check_program_attribute_keys(program, events, BUSTER_SCALAR_PATH(options.scalar), output, scratch))
+    if (valid && program->status == CHECK_PROGRAM_OK && !check_program_attribute_keys(program, events, output, scratch))
     {
         program->status = CHECK_PROGRAM_RESOURCE;
     }
-    if (valid && program->status == CHECK_PROGRAM_OK && !check_program_patchable_keys(program, events, BUSTER_SCALAR_PATH(options.scalar), output, scratch))
+    if (valid && program->status == CHECK_PROGRAM_OK && !check_program_patchable_keys(program, events, output, scratch))
     {
         program->status = CHECK_PROGRAM_RESOURCE;
     }
@@ -7310,12 +7309,12 @@ static bool check_program_finish(CheckProgramRun* run)
     {
         const uint64_t walk_start = __rdtsc();
         valid = check_program_census_walk(program, parser, token_first, node_next, plan_first, planned, plan_next, seen, nodes, stack, reference_items, reference_sort,
-                                          options.scalar, output, scratch);
+                                          output, scratch);
         program->census_walk.ticks = __rdtsc() - walk_start;
         const uint64_t scan_start = __rdtsc();
         const bool scanned = stream->overload_count == 0 && stream->overload_address_count == 0 && program->cfstring_count == 0;
         valid = valid && (!scanned || check_program_census_scan(program, &program->census_scan, parser, openings, program->body_count, NULL, 0, false, false, NULL,
-                                                                reference_items, reference_sort, options.scalar, output, scratch));
+                                                                reference_items, reference_sort, output, scratch));
         program->census_scan.ticks = scanned ? __rdtsc() - scan_start : 0;
         // The scan without the writer's dropped arms and conditions, sorted, and the operands the walk leaves out: the
         // candidates of a pass before the windows that finds every constant if and switch the writer does. Its ticks don't
@@ -7336,7 +7335,7 @@ static bool check_program_finish(CheckProgramRun* run)
         }
         const uint64_t arms_start = __rdtsc();
         valid = valid && (!scanned || check_program_census_scan(program, &program->census_arms, parser, openings, program->body_count, arms, arm_count, true, false, NULL,
-                                                                reference_items, reference_sort, options.scalar, output, scratch));
+                                                                reference_items, reference_sort, output, scratch));
         program->census_arms.ticks = scanned ? __rdtsc() - arms_start : 0;
         CheckProgramCensus* censuses[] = { &program->census_walk, &program->census_scan, &program->census_arms, &program->census_pass };
         for (uint32_t c = 0; valid && c < BUSTER_ARRAY_LENGTH(censuses); c += 1)

@@ -798,7 +798,7 @@ static int run_checker_binding_benchmark(int count, char** arguments)
     const char* output_file = 0;
     bool markers = false;
     valid = valid && passes != 0 && passes <= BUSTER_CHECK_SOURCE_MAX_PASSES && after <= 1000 && (after == 0 || only != CHECK_INPUT_BINDING_MODES) &&
-            pp_parse_options((int)used, own, &pp_options, &option_arena, &file, &output_file, &markers) && output_file == 0 &&
+            pp_parse_options((int)used, own, &pp_options, &option_arena, &file, &output_file, &markers) && !pp_options.scalar && output_file == 0 &&
             (!print || input_name != 0);
     uint32_t input_length = 0;
     const char* input_text = valid && input_name != 0 ? check_binding_benchmark_input(&option_arena, input_name, &input_length) : 0;

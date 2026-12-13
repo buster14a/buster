@@ -5266,7 +5266,7 @@ static int run_parser_tests(int argument_count, char** arguments)
                 rest_count += 1;
                 i += 1;
             }
-            else if (strcmp(argument, "--scalar") != 0)
+            else
             {
                 // Everything but our own options goes to clang too.
                 const bool takes = (strcmp(argument, "-I") == 0 || strcmp(argument, "-D") == 0 || strcmp(argument, "-U") == 0 || strcmp(argument, "-isystem") == 0 ||
@@ -5292,7 +5292,7 @@ static int run_parser_tests(int argument_count, char** arguments)
     const char* output;
     bool markers;
     rest[rest_count] = "placeholder.c";
-    valid = valid && pp_parse_options(rest_count + 1, rest, &options, &arena, &placeholder, &output, &markers);
+    valid = valid && pp_parse_options(rest_count + 1, rest, &options, &arena, &placeholder, &output, &markers) && !options.scalar;
     char standard[32];
     snprintf(standard, sizeof(standard), "-std=%s%u", options.language.gnu ? "gnu" : "c", options.language.standard % 100);
     clang_arguments[clang_argument_count] = standard;

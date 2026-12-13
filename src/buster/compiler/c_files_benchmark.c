@@ -588,7 +588,7 @@ int run_files_benchmark(int argc, char** argv)
     {
         // pp_parse_options wants one input: give it the first path, and use its options for every root.
         passed[passed_count] = (char*)sources.paths[0];
-        valid = pp_parse_options(passed_count + 1, passed, &options, &arena, &input, &output, &markers);
+        valid = pp_parse_options(passed_count + 1, passed, &options, &arena, &input, &output, &markers) && !options.scalar;
     }
     if (!valid)
     {

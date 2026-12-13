@@ -203,7 +203,7 @@ static void check_test_lazy_fixture(CheckTest* test, const CheckLazyFixture* fix
                 const bool prepared = graphed && stream.report_count == 0 &&
                                       check_initializers_run(&initializers, &input, &stream, parser, &types.table, &checked, &scratch) &&
                                       check_asms_run(&asms, &input, &stream, &types.table, &checked, &scratch);
-                const CheckProgramOptions program_options = { .initializers = &initializers, .asms = &asms, .identifiers = &identifiers, .scalar = scalar };
+                const CheckProgramOptions program_options = { .initializers = &initializers, .asms = &asms, .identifiers = &identifiers };
                 const bool accepted = prepared && check_program(&program, parser, &input, &stream, &types.table, program_options, &checked, &scratch);
                 const bool expected = mode == 0 ? fixture->ordinary_valid : fixture->lazy_valid;
                 snprintf(description, sizeof(description), "%s: %s checking has the required acceptance", fixture->name, mode == 0 ? "default all-body" : "selected-body");

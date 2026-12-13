@@ -970,7 +970,7 @@ static CheckTier1Outcome check_tier1_finish_own(CheckTier1Lane* lane, bool certi
 
 #include "c_check_tier1_inline.c"
 
-static CheckTier1Outcome check_tier1_compile(CheckTier1Lane* lane, const Tier0Function* function, uint8_t result_class, const X86Target* target, bool scalar,
+static CheckTier1Outcome check_tier1_compile(CheckTier1Lane* lane, const Tier0Function* function, uint8_t result_class, const X86Target* target,
                                              bool rematerialize, bool gvn, bool certify, bool sources, Arena* output, EmittedCode* code,
                                              CheckTier1Counts* counts, const CheckTier1Fault* fault)
 {
@@ -1036,7 +1036,7 @@ static CheckTier1Outcome check_tier1_compile(CheckTier1Lane* lane, const Tier0Fu
                                       check_tier1_switch_tables(lane->lowered, lane->emitting_body, function, scratch, &table_count, &table_first) :
                                       NULL;
     const bool ready = stage == CHECK_TIER1_COMPILED && member && !function->calls_returns_twice && !sources && !gvn && !sroa && fault == NULL &&
-                       check_tier1_inline_own(lane, (uint32_t)body, scalar, certify, &passes, &inlined_calls);
+                       check_tier1_inline_own(lane, (uint32_t)body, certify, &passes, &inlined_calls);
     // A candidate whose callers should expand every call of it makes no code now (#2541 step 2, check_tier1_inline_held):
     // it waits for the emission's last pass, which makes it where some emitted code still refers to it.
     if (ready && check_tier1_inline_held(lane, (uint32_t)body, target))
@@ -1076,7 +1076,7 @@ static CheckTier1Outcome check_tier1_compile(CheckTier1Lane* lane, const Tier0Fu
     // Whether the expansion ran, and with it SROA where the function has aggregates (check_tier1_inline_expand).
     bool expanding = false;
     if (stage == CHECK_TIER1_COMPILED && !own && member &&
-        check_tier1_inline(lane, (uint32_t)body, &lowered, target, scalar, certify, &expanded, &inlined_calls, &expanded_verified, &vectorize_volatile, &expanding))
+        check_tier1_inline(lane, (uint32_t)body, &lowered, target, certify, &expanded, &inlined_calls, &expanded_verified, &vectorize_volatile, &expanding))
     {
         lowered = expanded;
         lowered_verified = expanded_verified;

@@ -249,36 +249,22 @@ static uint32_t ir_meta_value_mask(const IrFunction* function, uint32_t row)
     return mask;
 }
 
-static void ir_meta_remap_column(uint32_t* column, const uint8_t* masks, uint32_t bit, uint32_t count, const uint32_t* map, bool scalar)
+static void ir_meta_remap_column(uint32_t* column, const uint8_t* masks, uint32_t bit, uint32_t count, const uint32_t* map)
 {
-    (void)scalar;
-    if (BUSTER_SCALAR_PATH(scalar))
+    for (uint32_t first = 0; first < count; first += 16)
     {
-        for (uint32_t row = 0; row < count; row += 1)
-        {
-            if ((masks[row] & bit) != 0)
-            {
-                column[row] = map[column[row]];
-            }
-        }
-    }
-    else
-    {
-        for (uint32_t first = 0; first < count; first += 16)
-        {
-            const uint32_t lanes = count - first < 16 ? count - first : 16;
-            const __mmask16 active = (__mmask16)((1u << lanes) - 1);
-            const __m128i bytes = _mm_maskz_loadu_epi8(active, masks + first);
-            const __m512i flags = _mm512_cvtepu8_epi32(bytes);
-            const __mmask16 selected = _mm512_mask_test_epi32_mask(active, flags, _mm512_set1_epi32((int)bit));
-            const __m512i indices = _mm512_maskz_loadu_epi32(selected, column + first);
-            const __m512i values = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), selected, indices, map, 4);
-            _mm512_mask_storeu_epi32(column + first, selected, values);
-        }
+        const uint32_t lanes = count - first < 16 ? count - first : 16;
+        const __mmask16 active = (__mmask16)((1u << lanes) - 1);
+        const __m128i bytes = _mm_maskz_loadu_epi8(active, masks + first);
+        const __m512i flags = _mm512_cvtepu8_epi32(bytes);
+        const __mmask16 selected = _mm512_mask_test_epi32_mask(active, flags, _mm512_set1_epi32((int)bit));
+        const __m512i indices = _mm512_maskz_loadu_epi32(selected, column + first);
+        const __m512i values = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), selected, indices, map, 4);
+        _mm512_mask_storeu_epi32(column + first, selected, values);
     }
 }
 
-static IrMetaFailure ir_meta_transform(const IrFunction* source, uint32_t variant, bool scalar, Arena* output, Arena* scratch, IrFunction* result, bool* changed)
+static IrMetaFailure ir_meta_transform(const IrFunction* source, uint32_t variant, Arena* output, Arena* scratch, IrFunction* result, bool* changed)
 {
     const uint64_t mark = output->length;
     IrMetaFailure failure = IR_META_OK;
@@ -454,9 +440,9 @@ static IrMetaFailure ir_meta_transform(const IrFunction* source, uint32_t varian
                 }
             }
         }
-        ir_meta_remap_column(built.a, masks, 1, built.instruction_count, values, scalar);
-        ir_meta_remap_column(built.b, masks, 2, built.instruction_count, values, scalar);
-        ir_meta_remap_column(built.c, masks, 4, built.instruction_count, values, scalar);
+        ir_meta_remap_column(built.a, masks, 1, built.instruction_count, values);
+        ir_meta_remap_column(built.b, masks, 2, built.instruction_count, values);
+        ir_meta_remap_column(built.c, masks, 4, built.instruction_count, values);
         for (uint32_t row = 0; row < built.instruction_count; row += 1)
         {
             if (built.op[row] == IR_BR)
@@ -766,12 +752,11 @@ static IrMetaFailure ir_meta_campaign(const IrMetaOptions* options, IrMetaTally*
 {
     Arena original = arena_reserve(BUSTER_IR_META_ARENA);
     Arena transformed = arena_reserve(BUSTER_IR_META_ARENA);
-    Arena twin = arena_reserve(BUSTER_IR_META_ARENA);
     Arena optimized = arena_reserve(BUSTER_IR_META_ARENA);
     Arena printed = arena_reserve(BUSTER_IR_META_ARENA);
     Arena parsed = arena_reserve(BUSTER_IR_META_ARENA);
     Arena scratch = arena_reserve(BUSTER_IR_META_ARENA);
-    IrMetaFailure failure = original.base != NULL && transformed.base != NULL && twin.base != NULL && optimized.base != NULL &&
+    IrMetaFailure failure = original.base != NULL && transformed.base != NULL && optimized.base != NULL &&
                             printed.base != NULL && parsed.base != NULL && scratch.base != NULL ? IR_META_OK : IR_META_RESOURCE;
     if (failure == IR_META_OK)
     {
@@ -787,7 +772,6 @@ static IrMetaFailure ir_meta_campaign(const IrMetaOptions* options, IrMetaTally*
     {
         original.length = 0;
         transformed.length = 0;
-        twin.length = 0;
         IrMetaFailureRecord record = { .test = ir_meta_case(options->seed, options->first + number) };
         char source_text[BUSTER_IR_META_TEXT];
         IrFunction function = { 0 };
@@ -814,112 +798,102 @@ static IrMetaFailure ir_meta_campaign(const IrMetaOptions* options, IrMetaTally*
         for (uint32_t variant = 0; failure == IR_META_OK && variant < BUSTER_IR_META_VARIANTS; variant += 1)
         {
             transformed.length = 0;
-            twin.length = 0;
             record.variant = variant;
             record.pass = 0;
             record.scalar = 0;
             record.input = 0;
             record.expected = ir_meta_model(&record.test, 0);
             record.actual = (IrMetaObservation){ 0 };
-            IrFunction changed[2] = { 0 };
-            bool alteration[2] = { 0 };
-            const IrMetaFailure vector = ir_meta_transform(&function, variant, false, &transformed, &scratch, changed, alteration);
-            const IrMetaFailure scalar = ir_meta_transform(&function, variant, true, &twin, &scratch, changed + 1, alteration + 1);
-            failure = vector != IR_META_OK ? vector : scalar != IR_META_OK ? scalar : alteration[0] == alteration[1] ? IR_META_OK : IR_META_TRANSFORM;
-            record.transformed_view = changed[0];
-            record.transformed = vector == IR_META_OK ? &record.transformed_view : NULL;
-            record.variant_view = changed[0];
-            record.variant_input = vector == IR_META_OK ? &record.variant_view : NULL;
-            String8 texts[2] = { 0 };
-            for (uint32_t path = 0; failure == IR_META_OK && path < 2; path += 1)
+            IrFunction changed = { 0 };
+            bool alteration = false;
+            failure = ir_meta_transform(&function, variant, &transformed, &scratch, &changed, &alteration);
+            record.transformed_view = changed;
+            record.transformed = failure == IR_META_OK ? &record.transformed_view : NULL;
+            record.variant_view = changed;
+            record.variant_input = failure == IR_META_OK ? &record.variant_view : NULL;
+            String8 text = { 0 };
+            if (failure == IR_META_OK)
             {
-                failure = ir_meta_print(changed + path, &printed, &scratch, texts + path);
-            }
-            if (failure == IR_META_OK && !ir_meta_same_text(texts[0], texts[1]))
-            {
-                failure = IR_META_TRANSFORM;
+                failure = ir_meta_print(&changed, &printed, &scratch, &text);
             }
             if (failure == IR_META_OK)
             {
-                tally->fingerprint = ir_meta_hash(tally->fingerprint, texts[0].pointer, texts[0].length);
+                tally->fingerprint = ir_meta_hash(tally->fingerprint, text.pointer, text.length);
             }
             printed.length = 0;
             tally->checks += 1;
             tally->variants += failure == IR_META_OK;
-            tally->changed += alteration[0];
+            tally->changed += alteration;
             for (uint32_t pass = 0; failure == IR_META_OK && pass < BUSTER_IR_META_PASSES; pass += 1)
             {
                 record.pass = pass;
-                for (uint32_t scalar_path = 0; failure == IR_META_OK && scalar_path < 2; scalar_path += 1)
+                optimized.length = 0;
+                IrFunction candidate = { 0 };
+                record.scalar = 0;
+                record.variant_view = changed;
+                record.variant_input = &record.variant_view;
+                record.transformed_view = changed;
+                record.transformed = &record.transformed_view;
+                record.input = 0;
+                record.expected = ir_meta_model(&record.test, 0);
+                record.actual = (IrMetaObservation){ 0 };
+                failure = ir_meta_optimize(&changed, pass, &optimized, &scratch, &candidate);
+                tally->checks += 1;
+                // Explicit fault injection exercises the failure/artifact protocol. It is recorded in replay
+                // metadata and never enabled by the default campaign or interpreted as an organic compiler bug.
+                bool injecting = failure == IR_META_OK && options->inject != 0 && variant == 0 && pass == 0;
+                if (injecting)
                 {
-                    optimized.length = 0;
-                    IrFunction candidate = { 0 };
-                    record.scalar = scalar_path;
-                    record.variant_view = changed[scalar_path];
-                    record.variant_input = &record.variant_view;
-                    record.transformed_view = changed[scalar_path];
-                    record.transformed = &record.transformed_view;
-                    record.input = 0;
-                    record.expected = ir_meta_model(&record.test, 0);
-                    record.actual = (IrMetaObservation){ 0 };
-                    failure = ir_meta_optimize(changed + scalar_path, pass, &optimized, &scratch, &candidate);
-                    tally->checks += 1;
-                    // Explicit fault injection exercises the failure/artifact protocol. It is recorded in replay
-                    // metadata and never enabled by the default campaign or interpreted as an organic compiler bug.
-                    bool injecting = failure == IR_META_OK && options->inject != 0 && variant == 0 && pass == 0 && scalar_path == 0;
+                    IrFunction private_candidate = { 0 };
+                    bool altered = false;
+                    failure = ir_meta_transform(&candidate, 0, &optimized, &scratch, &private_candidate, &altered);
+                    injecting = failure == IR_META_OK;
                     if (injecting)
                     {
-                        IrFunction private_candidate = { 0 };
-                        bool altered = false;
-                        failure = ir_meta_transform(&candidate, 0, scalar_path != 0, &optimized, &scratch, &private_candidate, &altered);
-                        injecting = failure == IR_META_OK;
-                        if (injecting)
+                        candidate = private_candidate;
+                    }
+                }
+                if (injecting && options->inject == IR_META_SEMANTICS && candidate.constant_count != 0)
+                {
+                    candidate.constants[0].low ^= 1;
+                }
+                if (injecting && options->inject == IR_META_VERIFY)
+                {
+                    for (uint32_t row = 0; row < candidate.instruction_count; row += 1)
+                    {
+                        if (candidate.op[row] == IR_ADD)
                         {
-                            candidate = private_candidate;
+                            candidate.a[row] = candidate.instruction_count;
+                            break;
                         }
                     }
-                    if (injecting && options->inject == IR_META_SEMANTICS && candidate.constant_count != 0)
-                    {
-                        candidate.constants[0].low ^= 1;
-                    }
-                    if (injecting && options->inject == IR_META_VERIFY)
-                    {
-                        for (uint32_t row = 0; row < candidate.instruction_count; row += 1)
-                        {
-                            if (candidate.op[row] == IR_ADD)
-                            {
-                                candidate.a[row] = candidate.instruction_count;
-                                break;
-                            }
-                        }
-                    }
-                    if (failure == IR_META_OK)
-                    {
-                        record.transformed_view = candidate;
-                        record.transformed = &record.transformed_view;
-                        failure = ir_meta_validate(&candidate, &scratch);
-                        tally->checks += 1;
-                    }
-                    if (failure == IR_META_OK)
-                    {
-                        failure = ir_meta_roundtrip(&candidate, &printed, &parsed, &scratch, NULL);
-                        tally->checks += 1;
-                    }
-                    static const uint64_t inputs[] = { 0, 1, 2, 3, 15, UINT64_MAX, UINT64_C(0x8000000000000000) };
-                    for (uint32_t i = 0; failure == IR_META_OK && i < BUSTER_ARRAY_LENGTH(inputs); i += 1)
-                    {
-                        record.input = inputs[i];
-                        record.expected = ir_meta_model(&record.test, record.input);
-                        const uint64_t steps = injecting && options->inject == IR_META_STEPS ? 1 : options->max_steps;
-                        record.actual = ir_meta_execute(&candidate, record.input, steps, &scratch);
-                        failure = ir_meta_observation(&record.actual, record.expected);
-                        tally->checks += 1;
-                        tally->executions += 1;
-                    }
-                    if (failure == IR_META_OK && ir_meta_milliseconds() - began >= options->max_ms)
-                    {
-                        failure = IR_META_TIME;
-                    }
+                }
+                if (failure == IR_META_OK)
+                {
+                    record.transformed_view = candidate;
+                    record.transformed = &record.transformed_view;
+                    failure = ir_meta_validate(&candidate, &scratch);
+                    tally->checks += 1;
+                }
+                if (failure == IR_META_OK)
+                {
+                    failure = ir_meta_roundtrip(&candidate, &printed, &parsed, &scratch, NULL);
+                    tally->checks += 1;
+                }
+                static const uint64_t inputs[] = { 0, 1, 2, 3, 15, UINT64_MAX, UINT64_C(0x8000000000000000) };
+                for (uint32_t i = 0; failure == IR_META_OK && i < BUSTER_ARRAY_LENGTH(inputs); i += 1)
+                {
+                    record.input = inputs[i];
+                    record.expected = ir_meta_model(&record.test, record.input);
+                    const uint64_t steps = injecting && options->inject == IR_META_STEPS ? 1 : options->max_steps;
+                    record.actual = ir_meta_execute(&candidate, record.input, steps, &scratch);
+                    failure = ir_meta_observation(&record.actual, record.expected);
+                    tally->checks += 1;
+                    tally->executions += 1;
+                }
+                if (failure == IR_META_OK && ir_meta_milliseconds() - began >= options->max_ms)
+                {
+                    failure = IR_META_TIME;
                 }
             }
         }
@@ -955,7 +929,6 @@ static IrMetaFailure ir_meta_campaign(const IrMetaOptions* options, IrMetaTally*
     arena_release(&parsed);
     arena_release(&printed);
     arena_release(&optimized);
-    arena_release(&twin);
     arena_release(&transformed);
     arena_release(&original);
     return failure;

@@ -218,53 +218,50 @@ static void foreign_unwind_test_kept(ForeignTestTally* tally, const ForeignUnwin
             }
         }
     }
-    for (uint32_t path = 0; path < 2; path += 1)
+    const uint64_t saved = arena->length;
+    ImportSymbols symbols;
+    const ForeignUnwindInput input = foreign_unwind_test_input(fixture, &symbols);
+    ForeignUnwind output = { 0 };
+    const ForeignUnwindResult result = foreign_unwind_prune(&input, arena, &output);
+    foreign_test_expect(tally, result.error == FOREIGN_UNWIND_ERROR_NONE, "prune accepted records", detail);
+    foreign_test_expect(tally, memcmp(fixture, original, sizeof(original)) == 0, "pruning preserves all input storage", detail);
+    if (result.error == FOREIGN_UNWIND_ERROR_NONE)
     {
-        const uint64_t saved = arena->length;
-        ImportSymbols symbols;
-        const ForeignUnwindInput input = foreign_unwind_test_input(fixture, &symbols);
-        ForeignUnwind output = { 0 };
-        const ForeignUnwindResult result = foreign_unwind_prune(&input, path == 0 ? FOREIGN_PATH_EXACT : FOREIGN_PATH_VECTOR, arena, &output);
-        foreign_test_expect(tally, result.error == FOREIGN_UNWIND_ERROR_NONE, "prune accepted records", detail);
-        foreign_test_expect(tally, memcmp(fixture, original, sizeof(original)) == 0, "pruning preserves all input storage", detail);
-        if (result.error == FOREIGN_UNWIND_ERROR_NONE)
+        const bool bytes = output.bytes.length == length && (length == 0 || (output.bytes.pointer != 0 && output.bytes.pointer != input.bytes.pointer && memcmp(output.bytes.pointer, expected, length) == 0));
+        foreign_test_expect(tally, bytes, "retained bytes and CIE displacements match the fixture", detail);
+        foreign_test_expect(tally, output.old_length == input.bytes.length && output.fde_count == fdes && output.record_count == fixture->record_count,
+                            "old extent, records and live FDE count", detail);
+        bool records = output.record_count == fixture->record_count && (output.record_count == 0 || output.records != 0);
+        for (uint32_t r = 0; records && r < fixture->record_count; r += 1)
         {
-            const bool bytes = output.bytes.length == length && (length == 0 || (output.bytes.pointer != 0 && output.bytes.pointer != input.bytes.pointer && memcmp(output.bytes.pointer, expected, length) == 0));
-            foreign_test_expect(tally, bytes, "retained bytes and CIE displacements match the fixture", detail);
-            foreign_test_expect(tally, output.old_length == input.bytes.length && output.fde_count == fdes && output.record_count == fixture->record_count,
-                                "old extent, records and live FDE count", detail);
-            bool records = output.record_count == fixture->record_count && (output.record_count == 0 || output.records != 0);
-            for (uint32_t r = 0; records && r < fixture->record_count; r += 1)
-            {
-                const ForeignUnwindTestRecord* wanted = &fixture->records[r];
-                const ForeignUnwindRecord* actual = &output.records[r];
-                const uint64_t cie = wanted->cie != UINT32_MAX ? fixture->records[wanted->cie].offset : UINT64_MAX;
-                records = actual->old_offset == wanted->offset && actual->new_offset == positions[r] && actual->length == wanted->length &&
-                          actual->kind == wanted->kind && actual->cie_offset == cie &&
-                          (wanted->kind != FOREIGN_UNWIND_FDE || (actual->section == wanted->section && actual->atom == wanted->atom));
-            }
-            foreign_test_expect(tally, records, "record map retains original ownership", detail);
-            bool mapped = true;
-            for (uint32_t r = 0; r < fixture->record_count; r += 1)
-            {
-                const ForeignUnwindTestRecord* record = &fixture->records[r];
-                for (uint32_t byte = 0; byte < record->length; byte += 1)
-                {
-                    uint64_t translated = UINT64_MAX;
-                    const bool found = foreign_unwind_offset(&output, record->offset + byte, &translated);
-                    mapped = mapped && found == record->kept && (!found || translated == positions[r] + byte);
-                }
-            }
-            uint64_t end = UINT64_MAX;
-            uint64_t outside = 0;
-            mapped = mapped && foreign_unwind_offset(&output, input.bytes.length, &end) && end == length &&
-                     !foreign_unwind_offset(&output, input.bytes.length + 1, &outside) && !foreign_unwind_offset(&output, UINT64_MAX, &outside);
-            foreign_test_expect(tally, mapped, "every retained byte and section end translate; removed bytes do not", detail);
-            const bool relocated = output.relocation_count == count && (count == 0 || (output.relocations != 0 && memcmp(output.relocations, relocations, count * sizeof(Elf64_Rela)) == 0));
-            foreign_test_expect(tally, relocated, "retained relocation bytes match in original input order", detail);
+            const ForeignUnwindTestRecord* wanted = &fixture->records[r];
+            const ForeignUnwindRecord* actual = &output.records[r];
+            const uint64_t cie = wanted->cie != UINT32_MAX ? fixture->records[wanted->cie].offset : UINT64_MAX;
+            records = actual->old_offset == wanted->offset && actual->new_offset == positions[r] && actual->length == wanted->length &&
+                      actual->kind == wanted->kind && actual->cie_offset == cie &&
+                      (wanted->kind != FOREIGN_UNWIND_FDE || (actual->section == wanted->section && actual->atom == wanted->atom));
         }
-        arena_pop_to(arena, saved);
+        foreign_test_expect(tally, records, "record map retains original ownership", detail);
+        bool mapped = true;
+        for (uint32_t r = 0; r < fixture->record_count; r += 1)
+        {
+            const ForeignUnwindTestRecord* record = &fixture->records[r];
+            for (uint32_t byte = 0; byte < record->length; byte += 1)
+            {
+                uint64_t translated = UINT64_MAX;
+                const bool found = foreign_unwind_offset(&output, record->offset + byte, &translated);
+                mapped = mapped && found == record->kept && (!found || translated == positions[r] + byte);
+            }
+        }
+        uint64_t end = UINT64_MAX;
+        uint64_t outside = 0;
+        mapped = mapped && foreign_unwind_offset(&output, input.bytes.length, &end) && end == length &&
+                 !foreign_unwind_offset(&output, input.bytes.length + 1, &outside) && !foreign_unwind_offset(&output, UINT64_MAX, &outside);
+        foreign_test_expect(tally, mapped, "every retained byte and section end translate; removed bytes do not", detail);
+        const bool relocated = output.relocation_count == count && (count == 0 || (output.relocations != 0 && memcmp(output.relocations, relocations, count * sizeof(Elf64_Rela)) == 0));
+        foreign_test_expect(tally, relocated, "retained relocation bytes match in original input order", detail);
     }
+    arena_pop_to(arena, saved);
 }
 
 static void foreign_unwind_test_successes(ForeignTestTally* tally, Arena* arena)
@@ -366,31 +363,18 @@ static ForeignUnwindResult foreign_unwind_test_refused(ForeignTestTally* tally, 
 {
     uint8_t original[sizeof(*fixture)];
     memcpy(original, fixture, sizeof(original));
-    ForeignUnwindResult exact = { 0 };
-    for (uint32_t path = 0; path < 2; path += 1)
-    {
-        const uint64_t saved = arena->length;
-        ForeignUnwind output;
-        uint8_t original_output[sizeof(output)];
-        memset(&output, 0xa5, sizeof(output));
-        memcpy(original_output, &output, sizeof(output));
-        const ForeignUnwindResult result = foreign_unwind_prune(input, path == 0 ? FOREIGN_PATH_EXACT : FOREIGN_PATH_VECTOR, arena, &output);
-        foreign_test_expect(tally, result.error != FOREIGN_UNWIND_ERROR_NONE, "refuse malformed or unsupported unwind input", detail);
-        if (path == 0)
-        {
-            exact = result;
-        }
-        else
-        {
-            foreign_test_expect(tally, result.error == exact.error && result.offset == exact.offset && result.relocation == exact.relocation,
-                                "exact and vector refusal diagnostics agree", detail);
-        }
-        foreign_test_expect(tally, arena->length == saved && memcmp(&output, original_output, sizeof(output)) == 0,
-                            "refusal rolls arena back and does not publish output", detail);
-        foreign_test_expect(tally, memcmp(fixture, original, sizeof(original)) == 0, "refusal preserves input storage", detail);
-        arena_pop_to(arena, saved);
-    }
-    return exact;
+    const uint64_t saved = arena->length;
+    ForeignUnwind output;
+    uint8_t original_output[sizeof(output)];
+    memset(&output, 0xa5, sizeof(output));
+    memcpy(original_output, &output, sizeof(output));
+    const ForeignUnwindResult result = foreign_unwind_prune(input, arena, &output);
+    foreign_test_expect(tally, result.error != FOREIGN_UNWIND_ERROR_NONE, "refuse malformed or unsupported unwind input", detail);
+    foreign_test_expect(tally, arena->length == saved && memcmp(&output, original_output, sizeof(output)) == 0,
+                        "refusal rolls arena back and does not publish output", detail);
+    foreign_test_expect(tally, memcmp(fixture, original, sizeof(original)) == 0, "refusal preserves input storage", detail);
+    arena_pop_to(arena, saved);
+    return result;
 }
 
 static void foreign_unwind_test_order_errors(ForeignTestTally* tally, Arena* arena)
