@@ -315,6 +315,26 @@ static bool wf_gate_self(const WfGateCfg* cfg)
             wf_print_file_tail(plog, 4096u);
         }
     }
+    if (ok)
+    {
+        // Value fixtures: split floating literals, conditional arms' conversions, and literals across tile targets.
+        char script[PATH_MAX];
+        char vlog[PATH_MAX];
+        snprintf(script, sizeof(script), "%s/tests/wavefront/values/check.sh", cfg->repo);
+        snprintf(vlog, sizeof(vlog), "%s/self-values.log", cfg->tmp_dir);
+        char* vargv[] = { "/bin/sh", script, (char*)cfg->wf_cc_bin, (char*)cfg->clang_bin, NULL };
+        const int vrc = wf_run_proc(vargv, cfg->tmp_dir, NULL, vlog, vlog, NULL, 0u, 120u);
+        ok = vrc == 0;
+        if (ok)
+        {
+            printf("  [self] value fixtures (literals, conditional arms, 65 tile targets) PASS against clang\n");
+        }
+        else
+        {
+            fprintf(stderr, "[self] FAIL: tests/wavefront/values/check.sh exited %d:\n", vrc);
+            wf_print_file_tail(vlog, 4096u);
+        }
+    }
     return ok;
 }
 

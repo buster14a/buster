@@ -31,6 +31,14 @@ clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_gates.c -o build/wf_gates
   ```
 - **Tile-size invariance (`--tile-target <N>`):**
   Both `buster-wf` and `buster-wf-cc` accept `--tile-target <N>` (default `24576`). Every tile target (`4096`, `24576`, `49152`) must emit bit-identical `.o` objects.
+- **Value fixtures (`tests/wavefront/values/`, run by the `self` gate):** each unit is built by `buster-wf-cc`
+  and by clang, linked with the same clang-built harness, and must print clang's values.
+  - `cond.c`: conditional arms of different types take their usual arithmetic conversions (both arms,
+    nested, at spill depth); pointer, struct, `__int128` and long double arms; GNU `a ?: b`.
+
+  ```sh
+  tests/wavefront/values/check.sh build/buster-wf-cc
+  ```
 - **Non-multiplexed per-stage hardware counters (`--perf-stages`):**
   ```sh
   taskset -c 2 ./build/buster-wf --perf-stages 5 /path/to/unit.c /dev/shm/out.o [flags...]
