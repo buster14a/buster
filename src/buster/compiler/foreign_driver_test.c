@@ -40,6 +40,7 @@ typedef enum ForeignDriverTestFixture
     FOREIGN_DRIVER_TEST_LTO_FUNCTION,
     FOREIGN_DRIVER_TEST_LTO_CALL,
     FOREIGN_DRIVER_TEST_SCRIPT_SORT,
+    FOREIGN_DRIVER_TEST_NOTE,
     FOREIGN_DRIVER_TEST_FIXTURES,
 } ForeignDriverTestFixture;
 
@@ -73,6 +74,13 @@ static const ForeignDriverTestSource foreign_driver_test_sources[FOREIGN_DRIVER_
                 ".section .hot.b,\"aw\",@progbits\n.p2align 3\n.globl hot_b\nhot_b:\n.quad 1\n"
                 ".section .hot.a,\"aw\",@progbits\n.p2align 3\n.globl hot_a\nhot_a:\n.quad 2\n"
                 ".section .note.GNU-stack,\"\",@progbits\n",
+    },
+    // An allocated note's defined global (#4993): _start exits 42 iff its address resolves and reads back.
+    [FOREIGN_DRIVER_TEST_NOTE] = {
+        .name = "fdriver_note",
+        .text = ".section .text.start,\"ax\",@progbits\n.globl _start\n.type _start,@function\n_start:\n"
+                "mov $1,%edi\nlea driver_note(%rip),%rax\ntest %rax,%rax\nje 1f\nmov 4(%rax),%edi\n1:\nmov $60,%eax\nsyscall\n.size _start,.-_start\n"
+                ".section .note.fdriver,\"a\",@note\n.globl driver_note\ndriver_note:\n.long 1\n.long 42\n.section .note.GNU-stack,\"\",@progbits\n",
     },
     [FOREIGN_DRIVER_TEST_DEAD] = {
         .name = "fdriver_dead",
@@ -3037,6 +3045,16 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
             foreign_test_expect(tally, foreign_driver_test_dynamic_exported(bytes, "driver_string_a") &&
                                             !foreign_driver_test_dynamic_exported(bytes, "driver_string_b"),
                                 "version script exports its global and localizes the rest under -E", "version_script_local");
+    }
+    {
+        // An allocated note's defined global resolves and reads back (#4993).
+        char* arguments[] = {
+            (char*)"-pie",
+            (char*)"-dynamic-linker",
+            interpreter.pointer,
+            files->objects[FOREIGN_DRIVER_TEST_NOTE],
+        };
+        foreign_driver_test_invoke(tally, directory, "note_symbol", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
             char bad_joined[BUSTER_FOREIGN_TEST_PATH_BYTES + 32];
             snprintf(bad_joined, sizeof(bad_joined), "--version-script=%s", bad_map);
             char* bad_arguments[] = {
