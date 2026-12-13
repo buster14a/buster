@@ -1695,6 +1695,11 @@ struct WfEngine
     bool pp_dyn_unit_bound;
     bool pre_pool_off;
     bool pre_trace;
+    // A batch opens its sources through these cached directory descriptors (#4961): see wf_open_source_cold.
+    uint32_t src_dir_next;
+    int src_dir_fd[8];
+    uint16_t src_dir_len[8];
+    char src_dir_path[8][256];
 };
 
 static inline void wf_set_ident_sym_idx(WfEngine* eng, uint32_t id, uint32_t sym_idx)

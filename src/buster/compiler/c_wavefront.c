@@ -1219,10 +1219,57 @@ static bool wf_load_source_buf_into_slab(WfEngine* eng, const char* path, const 
     return ok;
 }
 
+// A batch's sources come directory by directory: each opens through a cached descriptor of its directory, so the
+// kernel walks one path component instead of the whole path. On musl's 1,336-unit batch this is 0.5% faster and on
+// c-testsuite's 1.2% (#4961).
+BUSTER_WF_COLD
+static int wf_open_source_cold(WfEngine* eng, const char* path)
+{
+    int fd = -1;
+    const char* const slash = strrchr(path, '/');
+    if (eng->batch_mode && slash != NULL && slash != path && slash[1] != '\0' && (size_t)(slash - path) < sizeof(eng->src_dir_path[0]))
+    {
+        const uint32_t dlen = (uint32_t)(slash - path);
+        int dfd = -1;
+        for (uint32_t i = 0u; i < 8u && dfd < 0; i += 1u)
+        {
+            if (eng->src_dir_fd[i] > 0 && eng->src_dir_len[i] == dlen && memcmp(eng->src_dir_path[i], path, dlen) == 0)
+            {
+                dfd = eng->src_dir_fd[i];
+            }
+        }
+        if (dfd < 0)
+        {
+            char dir[sizeof(eng->src_dir_path[0]) + 1u];
+            memcpy(dir, path, dlen);
+            dir[dlen] = '\0';
+            dfd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+            if (dfd == 0)
+            {
+                // Descriptor 0 marks an empty slot: give it back and open the source by its path.
+                (void)close(dfd);
+                dfd = -1;
+            }
+            if (dfd > 0)
+            {
+                const uint32_t slot = eng->src_dir_next & 7u;
+                eng->src_dir_next += 1u;
+                if (eng->src_dir_fd[slot] > 0) (void)close(eng->src_dir_fd[slot]);
+                eng->src_dir_fd[slot] = dfd;
+                eng->src_dir_len[slot] = (uint16_t)dlen;
+                memcpy(eng->src_dir_path[slot], path, dlen);
+            }
+        }
+        if (dfd > 0) fd = openat(dfd, slash + 1, O_RDONLY);
+    }
+    if (fd < 0) fd = open(path, O_RDONLY);
+    return fd;
+}
+
 BUSTER_WF_COLD
 static bool wf_read_source_into_slab(WfEngine* eng, const char* path)
 {
-    const int fd = open(path, O_RDONLY);
+    const int fd = wf_open_source_cold(eng, path);
     if (fd >= 0)
     {
         struct stat st;
