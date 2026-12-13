@@ -71,6 +71,13 @@ struct ForeignDriver
     String8* dynamic_list;
     uint32_t dynamic_list_count;
     uint32_t dynamic_list_capacity;
+    // --version-script's global and local patterns (#4989), in file order across every script given.
+    String8* version_globals;
+    uint32_t version_global_count;
+    uint32_t version_global_capacity;
+    String8* version_locals;
+    uint32_t version_local_count;
+    uint32_t version_local_capacity;
     // -E/--export-dynamic: export every global a regular object defines (#4973).
     bool export_dynamic;
     // --sysroot's directory (#4983): absolute linker-script members resolve under it.
@@ -108,7 +115,7 @@ static void foreign_driver_usage(void)
                     "                    [--no-dynamic-linker] [--gc-sections|--no-gc-sections] [--merge-strings|--no-merge-strings]\n"
                     "                    [--merge-debug-strings|--no-merge-debug-strings]\n"
                     "                    [--dedup-unwind|--no-dedup-unwind] [--startup-applies-irelative] [--incremental]\n"
-                    "                    [-rpath PATH] [--rpath-link PATH] [--sysroot DIR] [--enable-new-dtags|--disable-new-dtags] [--no-undefined|--allow-shlib-undefined] [--dynamic-list FILE] [--script FILE] [-E|--export-dynamic]\n"
+                    "                    [-rpath PATH] [--rpath-link PATH] [--sysroot DIR] [--enable-new-dtags|--disable-new-dtags] [--no-undefined|--allow-shlib-undefined] [--dynamic-list FILE] [--version-script FILE] [--script FILE] [-E|--export-dynamic]\n"
                     "                    [-s|--strip-all] [-S|--strip-debug] [--scalar] [--lanes N] [--time] INPUT... [-L DIR] [-l LIB] [-u NAME]\n"
                     "Defaults: static executable, a.out, entry _start, the lanes its objects' bytes pay for (--lanes N runs N, at most\n"
                     "one per CPU); GC, string merging and unwind deduplication off.\n"
@@ -192,36 +199,44 @@ static bool foreign_driver_list_skip(const char* content, uint64_t length, uint6
 // One --dynamic-list file's names appended to the driver's: GNU ld's grammar, groups of `{ name; ... };` (a name
 // before any '{' is its syntax error, as a version node's name is). A name's `@version` suffix is dropped: the
 // export carries no version. Names the link doesn't define are ignored at conversion, as GNU ld ignores them.
-static bool foreign_driver_dynamic_list(ForeignDriver* driver, const char* path, Arena* arena)
+// A list file's bytes in the arena, NUL-truncated and terminated: false when it cannot be read whole.
+static bool foreign_driver_read_list_file(const char* path, Arena* arena, char** content, uint64_t* length)
 {
-    bool result = false;
     bool read = false;
-    bool syntax = false;
-    bool resource = false;
     FILE* file = fopen(path, "rb");
-    char* content = 0;
-    uint64_t length = 0;
+    *content = 0;
+    *length = 0;
     if (file != 0)
     {
         const long size = fseek(file, 0, SEEK_END) == 0 ? ftell(file) : -1;
         if (size >= 0 && fseek(file, 0, SEEK_SET) == 0)
         {
-            content = BUSTER_ARENA_PUSH_ARRAY(arena, char, (uint64_t)size + 1);
-            length = content != 0 && fread(content, 1, (size_t)size, file) == (size_t)size ? (uint64_t)size : 0;
-            read = content != 0 && length == (uint64_t)size;
+            char* bytes = BUSTER_ARENA_PUSH_ARRAY(arena, char, (uint64_t)size + 1);
+            uint64_t count = bytes != 0 && fread(bytes, 1, (size_t)size, file) == (size_t)size ? (uint64_t)size : 0;
+            read = bytes != 0 && count == (uint64_t)size;
             if (read)
             {
                 // A NUL ends the list, as GNU ld's lexer ends its input there.
-                const char* const end = memchr(content, 0, length);
-                length = end != 0 ? (uint64_t)(end - content) : length;
-            }
-            if (content != 0)
-            {
-                content[length] = 0;
+                const char* const end = memchr(bytes, 0, count);
+                count = end != 0 ? (uint64_t)(end - bytes) : count;
+                bytes[count] = 0;
+                *content = bytes;
+                *length = count;
             }
         }
         fclose(file);
     }
+    return read;
+}
+
+static bool foreign_driver_dynamic_list(ForeignDriver* driver, const char* path, Arena* arena)
+{
+    bool result = false;
+    bool syntax = false;
+    bool resource = false;
+    char* content = 0;
+    uint64_t length = 0;
+    const bool read = foreign_driver_read_list_file(path, arena, &content, &length);
     if (read)
     {
         uint64_t at = 0;
@@ -314,6 +329,168 @@ static bool foreign_driver_dynamic_list(ForeignDriver* driver, const char* path,
     else if (!read)
     {
         fprintf(stderr, "link-foreign: cannot read dynamic list '%s'\n", path);
+    }
+    return result;
+}
+
+// Skips blanks, /* */ comments and #-to-end-of-line comments in a version script, then one token: false
+// when a comment never ends or the input ends inside the token's readers' account. Tokens are runs excluding
+// blanks and the punctuation ; { } (so patterns keep their * ? [ ] and global:/local: their colon).
+static bool foreign_driver_version_skip(const char* content, uint64_t length, uint64_t* at)
+{
+    bool result = true;
+    bool more = true;
+    while (result && more)
+    {
+        more = false;
+        while (*at < length && (content[*at] == ' ' || content[*at] == '\t' || content[*at] == '\n' || content[*at] == '\r'))
+        {
+            *at += 1;
+        }
+        if (*at + 1 < length && content[*at] == '/' && content[*at + 1] == '*')
+        {
+            const char* const end = strstr(content + *at + 2, "*/");
+            result = end != 0;
+            *at = result ? (uint64_t)(end - content) + 2 : *at;
+            more = result;
+        }
+        else if (*at < length && content[*at] == '#')
+        {
+            while (*at < length && content[*at] != '\n')
+            {
+                *at += 1;
+            }
+            more = true;
+        }
+    }
+    return result;
+}
+
+static bool foreign_driver_version_append(String8** patterns, uint32_t* count, uint32_t* capacity, String8 text, Arena* arena)
+{
+    bool result = true;
+    if (*count == *capacity)
+    {
+        const uint32_t capacity_next = *capacity != 0 ? *capacity * 2 : 16;
+        String8* grown = BUSTER_ARENA_PUSH_ARRAY(arena, String8, capacity_next);
+        result = grown != 0;
+        if (result && *count != 0)
+        {
+            memcpy(grown, *patterns, (uint64_t)*count * sizeof(String8));
+        }
+        *patterns = result ? grown : *patterns;
+        *capacity = result ? capacity_next : *capacity;
+    }
+    if (result)
+    {
+        (*patterns)[(*count)++] = text;
+    }
+    return result;
+}
+
+// One --version-script file's global:/local: patterns appended to the driver's (#4989): blocks of
+// `[version] { (global:|local:) pattern; ... };` as GNU ld's grammar takes them, across every script given.
+// A version name is accepted and dropped (its globals export unversioned here, as --dynamic-list's names do);
+// a pattern with no keyword, a missing ';' or an unclosed block is a syntax error by path.
+static bool foreign_driver_version_script(ForeignDriver* driver, const char* path, Arena* arena)
+{
+    bool result = false;
+    bool syntax = false;
+    bool resource = false;
+    char* content = 0;
+    uint64_t length = 0;
+    const bool read = foreign_driver_read_list_file(path, arena, &content, &length);
+    if (read)
+    {
+        result = true;
+        uint64_t at = 0;
+        uint32_t mode = 0;
+        bool blocked = false;
+        while (result && !resource)
+        {
+            result = foreign_driver_version_skip(content, length, &at);
+            syntax = syntax || !result;
+            if (!result || at >= length)
+            {
+                break;
+            }
+            const uint64_t begin = at;
+            if (content[at] == ';' || content[at] == '{' || content[at] == '}')
+            {
+                at += 1;
+            }
+            else
+            {
+                while (at < length && content[at] != ' ' && content[at] != '\t' && content[at] != '\n' && content[at] != '\r' &&
+                       content[at] != ';' && content[at] != '{' && content[at] != '}')
+                {
+                    at += 1;
+                }
+            }
+            const String8 token = { .pointer = content + begin, .length = at - begin };
+            if (token.length == 1 && token.pointer[0] == '{')
+            {
+                result = !blocked;
+                blocked = true;
+                mode = 0;
+            }
+            else if (token.length == 1 && token.pointer[0] == '}')
+            {
+                result = blocked;
+                blocked = false;
+                mode = 0;
+                result = result && foreign_driver_version_skip(content, length, &at);
+                if (result && at < length && content[at] == ';')
+                {
+                    at += 1;
+                }
+            }
+            else if (token.length == 7 && memcmp(token.pointer, "global:", 7) == 0)
+            {
+                result = blocked;
+                mode = 1;
+            }
+            else if (token.length == 6 && memcmp(token.pointer, "local:", 6) == 0)
+            {
+                result = blocked;
+                mode = 2;
+            }
+            else if (blocked && mode != 0)
+            {
+                result = foreign_driver_version_skip(content, length, &at);
+                result = result && at < length && content[at] == ';';
+                if (result)
+                {
+                    at += 1;
+                    String8** patterns = mode == 1 ? &driver->version_globals : &driver->version_locals;
+                    uint32_t* count = mode == 1 ? &driver->version_global_count : &driver->version_local_count;
+                    uint32_t* capacity = mode == 1 ? &driver->version_global_capacity : &driver->version_local_capacity;
+                    resource = !foreign_driver_version_append(patterns, count, capacity, token, arena);
+                    result = !resource;
+                }
+            }
+            else
+            {
+                // A version node's name before its '{' (the only word outside a block).
+                result = !blocked && token.length != 0;
+                mode = 0;
+            }
+            syntax = syntax || !result;
+        }
+        result = result && !blocked && !resource;
+        syntax = syntax || blocked;
+    }
+    if (syntax)
+    {
+        fprintf(stderr, "link-foreign: %s: syntax error in version script\n", path);
+    }
+    else if (resource)
+    {
+        fprintf(stderr, "link-foreign: error: version script '%s' exceeds available memory\n", path);
+    }
+    else if (!read)
+    {
+        fprintf(stderr, "link-foreign: cannot read version script '%s'\n", path);
     }
     return result;
 }
@@ -504,6 +681,20 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
             if (valid)
             {
                 driver->sysroot = foreign_string(value);
+            }
+            else
+            {
+                fprintf(stderr, "link-foreign: invalid or missing value for %s\n", argument);
+            }
+        }
+        else if (strcmp(argument, "--version-script") == 0 || foreign_starts_with(argument, "--version-script="))
+        {
+            const char* equals = strchr(argument, '=');
+            const char* value = equals != 0 ? equals + 1 : i + 1 < argc ? argv[++i] : 0;
+            valid = value != 0 && value[0] != 0;
+            if (valid)
+            {
+                valid = foreign_driver_version_script(driver, value, arena);
             }
             else
             {
@@ -1388,6 +1579,10 @@ static int foreign_driver_link(ForeignDriverRun* run)
             .script = driver.script,
             .dynamic_list = driver.dynamic_list,
             .dynamic_list_count = driver.dynamic_list_count,
+            .version_globals = driver.version_globals,
+            .version_global_count = driver.version_global_count,
+            .version_locals = driver.version_locals,
+            .version_local_count = driver.version_local_count,
             .export_dynamic = driver.export_dynamic,
             .applies_irelative = driver.startup_irelative,
             .strip_debug = driver.strip_all || driver.strip_debug,
