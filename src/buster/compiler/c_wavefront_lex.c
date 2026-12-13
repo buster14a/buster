@@ -175,8 +175,7 @@ static uint32_t wf_parse_int_slow(const uint8_t* p, uint32_t len)
 }
 
 // Full C17 integer / scientific-float literal parser (cold/warm path for U/L/LL/ULL, >INT32_MAX, 0x80000000+, 1e10).
-BUSTER_WF_PRESERVE_WARM_FE
-static void wf_parse_int_slow_ext(WfEngine* eng, WfTile* tile, uint32_t idx, const uint8_t* p, uint32_t len)
+static inline __attribute__((always_inline)) void wf_parse_number_body(WfEngine* eng, WfTile* tile, uint32_t idx, const uint8_t* p, uint32_t len)
 {
     uint64_t val = 0u;
     uint32_t i = 0u;
@@ -223,22 +222,25 @@ static void wf_parse_int_slow_ext(WfEngine* eng, WfTile* tile, uint32_t idx, con
 
     // Scientific float literal without decimal point (e.g. 1e10, 1e-5, 1e5f, 0x1p3, 0x1p-3):
     const bool is_exp_ch = (i < len) && ((!is_hex && (p[i] == 'e' || p[i] == 'E')) || (is_hex && (p[i] == 'p' || p[i] == 'P')));
-    const bool exp_has_digit = is_exp_ch && ((i + 1u < len && p[i + 1u] >= '0' && p[i + 1u] <= '9') ||
-                                             (i + 1u == len && (p[len] == '+' || p[len] == '-') && idx + 2u < tile->count &&
-                                              (tile->kind[idx + 1u] == WF_TOK_PLUS || tile->kind[idx + 1u] == WF_TOK_MINUS) &&
-                                              tile->kind[idx + 2u] == WF_TOK_INT));
+    // A signed exponent lexes as three tokens (`1e`, `-`, `3f`). Intern parses numbers by length bucket, so the
+    // exponent's digits may already be parsed: in place (`3`), as a pp-number (`3f`) or as a 64-bit integer (`3L`).
+    const uint8_t exp_kind = idx + 2u < tile->count ? tile->kind[idx + 2u] : 0u;
+    const bool signed_exp = is_exp_ch && i + 1u == len && (p[len] == '+' || p[len] == '-') &&
+                            p[len + 1u] >= '0' && p[len + 1u] <= '9' &&
+                            (exp_kind == WF_TOK_INT || exp_kind == WF_TOK_PP_NUMBER || exp_kind == WF_TOK_INT64) &&
+                            (tile->kind[idx + 1u] == WF_TOK_PLUS || tile->kind[idx + 1u] == WF_TOK_MINUS);
+    const bool exp_has_digit = is_exp_ch && ((i + 1u < len && p[i + 1u] >= '0' && p[i + 1u] <= '9') || signed_exp);
     if (exp_has_digit)
     {
         uint32_t flen = len;
-        if (i + 1u == len && (p[len] == '+' || p[len] == '-') && idx + 2u < tile->count &&
-            (tile->kind[idx + 1u] == WF_TOK_PLUS || tile->kind[idx + 1u] == WF_TOK_MINUS) &&
-            tile->kind[idx + 2u] == WF_TOK_INT)
+        if (signed_exp)
         {
             const uint32_t elen = tile->tok_len[idx + 2u];
             flen = len + 1u + elen;
             tile->kind[idx + 1u] = WF_TOK_OTHER;
             tile->kind[idx + 2u] = WF_TOK_OTHER;
             tile->saw_float = true;
+            tile->exp_hole = true;
         }
         char buf[64];
         const uint32_t bl = flen < 60u ? flen : 60u;
@@ -325,6 +327,17 @@ static void wf_parse_int_slow_ext(WfEngine* eng, WfTile* tile, uint32_t idx, con
     {
         wf_fail_cold(eng, "64-bit integer literal pool exhausted");
         tile->data[idx] = (uint32_t)val;
+    }
+}
+
+// The length buckets parse `3f` in `1e-3f` after `1e` when its bucket comes later. The exponent merge has
+// marked it WF_TOK_OTHER by then, and it stays absorbed rather than turning into a stray pp-number.
+BUSTER_WF_PRESERVE_WARM_FE
+static void wf_parse_int_slow_ext(WfEngine* eng, WfTile* tile, uint32_t idx, const uint8_t* p, uint32_t len)
+{
+    if (tile->kind[idx] != WF_TOK_OTHER)
+    {
+        wf_parse_number_body(eng, tile, idx, p, len);
     }
 }
 
@@ -2276,6 +2289,44 @@ static bool wf_lex_try_raw_hex_bytes_cold(
     return true;
 }
 
+// Whether token `t` and the bytes at `next`, where it must end, are pieces of one pp-number (C17 6.4.8): a number
+// before `.`; `.` before a word or `.`; a number, or a word right after `.` (`1.e`), ending in e/E/p/P before a sign;
+// that sign before a digit.
+BUSTER_WF_COLD
+static bool wf_lex_piece_joins(const uint8_t* src, const uint8_t* kinds, const uint8_t* lens, const uint32_t* datas,
+                               uint32_t start_count, uint32_t t, uint64_t next)
+{
+    const uint8_t k = kinds[t];
+    const uint8_t c = src[next];
+    const uint8_t lc = (uint8_t)(c | 0x20u);
+    const bool digit_c = c >= '0' && c <= '9';
+    const bool word_c = digit_c || (lc >= 'a' && lc <= 'z') || c == '_';
+    const bool sign_c = c == '+' || c == '-';
+    const uint8_t before = (uint8_t)(src[next - 1u] | 0x20u);
+    const bool exp_before = before == 'e' || before == 'p';
+    const bool prev_adjacent = t > start_count && datas[t - 1u] + (uint32_t)lens[t - 1u] == datas[t];
+    const bool frac_word = k == WF_TOK_IDENT && prev_adjacent && kinds[t - 1u] == WF_TOK_DOT;
+    bool joins = false;
+    if (k == WF_TOK_INT)
+    {
+        joins = c == '.' || (sign_c && exp_before);
+    }
+    else if (k == WF_TOK_DOT)
+    {
+        joins = word_c || c == '.';
+    }
+    else if (frac_word)
+    {
+        joins = sign_c && exp_before;
+    }
+    else if ((k == WF_TOK_PLUS || k == WF_TOK_MINUS) && prev_adjacent)
+    {
+        const uint8_t exp_c = (uint8_t)(src[datas[t] - 1u] | 0x20u);
+        joins = digit_c && (exp_c == 'e' || exp_c == 'p') && (kinds[t - 1u] == WF_TOK_INT || kinds[t - 1u] == WF_TOK_IDENT);
+    }
+    return joins && (uint64_t)datas[t] + (uint64_t)lens[t] == next;
+}
+
 // Stage 1 V12V57C: Fixed-stride 64B AVX-512 lexer + 128B escalated dual-load comment warp.
 BUSTER_WF_HOT_FE
 static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32_t start_count, uint32_t limit, bool* saw_char_io)
@@ -2763,6 +2814,15 @@ wf_lex_done:;
             {
                 const uint8_t lk = out_kind[count - 1u];
                 if (lk != WF_TOK_INT && lk != WF_TOK_DOT && lk != WF_TOK_PLUS && lk != WF_TOK_MINUS) break;
+                count -= 1u;
+                pos = out_data[count];
+                rw += 1u;
+            }
+            // That rewind can stop inside a literal (`x*1.5e-3f+` gives back `+`, `3f`, `-`, `5e` and keeps `1.`;
+            // `1.e-3` stops at the word `e`), and intern joins a literal's pieces only within one tile: give back the
+            // rest of the pieces too.
+            while (rw < 64u && count > start_count && wf_lex_piece_joins(src, out_kind, out_len, out_data, start_count, count - 1u, pos))
+            {
                 count -= 1u;
                 pos = out_data[count];
                 rw += 1u;

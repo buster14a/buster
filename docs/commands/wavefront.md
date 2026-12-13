@@ -33,8 +33,15 @@ clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_gates.c -o build/wf_gates
   Both `buster-wf` and `buster-wf-cc` accept `--tile-target <N>` (default `24576`). Every tile target (`4096`, `24576`, `49152`) must emit bit-identical `.o` objects.
 - **Value fixtures (`tests/wavefront/values/`, run by the `self` gate):** each unit is built by `buster-wf-cc`
   and by clang, linked with the same clang-built harness, and must print clang's values.
+  - `literals.c`: floating literals the lexer splits into pieces, in plain use, both conditional arms, a macro
+    and arithmetic. A signed exponent without a `.` (`1e-3f`, `0x1p-120L`, `12e-3f`) lexes as `1e` `-` `3f`,
+    and intern parses the pieces in length buckets, so either piece may be parsed first.
+  - `holes.c`: such literals in a unit with no macro use and no `1.5`-style literal, where the joined
+    pieces' holes are the only reason to compact the tile.
   - `cond.c`: conditional arms of different types take their usual arithmetic conversions (both arms,
     nested, at spill depth); pointer, struct, `__int128` and long double arms; GNU `a ?: b`.
+  - `tiles.c`: literals of up to five pieces at every column, at every tile target from 16 to 80. A lexing
+    round must not end inside a literal, and each object must equal the default target's.
 
   ```sh
   tests/wavefront/values/check.sh build/buster-wf-cc

@@ -1090,6 +1090,7 @@ struct WfTile
     bool saw_char;
     bool saw_float;
     bool has_amp;
+    bool exp_hole; // intern joined a signed exponent's pieces (`1e` `-` `3f`) and left WF_TOK_OTHER holes to compact
     uint32_t dyn_line_count;
     uint32_t dyn_line_idx[BUSTER_WF_MAX_DYN_LINE];
     uint32_t dyn_line_off[BUSTER_WF_MAX_DYN_LINE];
