@@ -64,8 +64,8 @@ struct ForeignDriver
     // --startup-applies-irelative: the output's own startup applies a static link's IRELATIVE relocations, which
     // glibc's otherwise must (foreign_link_startup_applies).
     bool startup_irelative;
-    // --no-undefined / --no-allow-shlib-undefined, last of them and --allow-shlib-undefined: needed libraries'
-    // strong references and version needs are checked (#4954), as the mixed source driver's links check them.
+    // --no-undefined / --no-allow-shlib-undefined and -z defs / -z undefs, last of them across spellings: needed
+    // libraries' strong references and version needs are checked (#4954), as the mixed source driver's links check them.
     bool refuse_shlib_undefined;
     // --dynamic-list's names, in file order across every list given.
     String8* dynamic_list;
@@ -395,6 +395,10 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
         const bool lanes = strcmp(argument, "--lanes") == 0 || foreign_starts_with(argument, "--lanes=");
         if (linker_options_parse(&driver->linker, argc, argv, &i, arena))
         {
+            if (driver->linker.shlib_undefined_given)
+            {
+                driver->refuse_shlib_undefined = driver->linker.refuse_shlib_undefined;
+            }
             valid = driver->linker.error == NULL && !driver->linker.resource;
             // As with the input array above, a failed initial path-array reservation returns the usage diagnostic.
             if (!valid && (!driver->linker.resource || driver->linker.paths != NULL))

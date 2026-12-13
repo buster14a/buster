@@ -2692,7 +2692,8 @@ static bool foreign_driver_test_dynamic_exported(String8 bytes, const char* name
 // --dynamic-list exports its defined names in a dynamic executable's and a static PIE's .dynsym (QEMU's plugin
 // symbols, #4955), ignoring names the link doesn't define; -E/--export-dynamic exports every defined global
 // (#4973); a version node's name or an unreadable file is refused
-// as GNU ld refuses them. --no-undefined (and --no-allow-shlib-undefined, --allow-shlib-undefined last undoing it)
+// as GNU ld refuses them. --no-undefined (and --no-allow-shlib-undefined, --allow-shlib-undefined last undoing it,
+// -z defs/-z undefs likewise across spellings, #4977)
 // checks needed libraries' references in the raw command too (#4954), while the default keeps link-foreign's
 // unchecked libraries (#4947). The kernel link's other options (#4962) are taken as what the output already
 // is, except --build-id=none and a malformed max-page-size, which are refused by name.
@@ -2873,6 +2874,65 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
             (char*)"--allow-shlib-undefined",
         };
         foreign_driver_test_invoke(tally, directory, "shlib_undefined_allowed", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+    }
+    {
+        char* arguments[] = {
+            (char*)"-pie",
+            (char*)"-dynamic-linker",
+            interpreter.pointer,
+            files->objects[FOREIGN_DRIVER_TEST_START],
+            poison,
+            (char*)"-z",
+            (char*)"defs",
+        };
+        const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "z_defs_poison", arguments, BUSTER_ARRAY_LENGTH(arguments), arena);
+        foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "undefined reference to 'driver_missing'") &&
+                                        foreign_driver_test_contains(diagnostic, poison),
+                            "-z defs refuses a needed library's missing reference", diagnostic.pointer);
+    }
+    {
+        char* arguments[] = {
+            (char*)"-pie",
+            (char*)"-dynamic-linker",
+            interpreter.pointer,
+            files->objects[FOREIGN_DRIVER_TEST_START],
+            poison,
+            (char*)"-zdefs",
+        };
+        const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "z_defs_joined_poison", arguments, BUSTER_ARRAY_LENGTH(arguments), arena);
+        foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "undefined reference to 'driver_missing'") &&
+                                        foreign_driver_test_contains(diagnostic, poison),
+                            "-zdefs (joined) refuses a needed library's missing reference", diagnostic.pointer);
+    }
+    {
+        char* arguments[] = {
+            (char*)"-pie",
+            (char*)"-dynamic-linker",
+            interpreter.pointer,
+            files->objects[FOREIGN_DRIVER_TEST_START],
+            poison,
+            (char*)"--no-undefined",
+            (char*)"-z",
+            (char*)"undefs",
+        };
+        foreign_driver_test_invoke(tally, directory, "z_undefs_allowed", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+    }
+    {
+        char* arguments[] = {
+            (char*)"-pie",
+            (char*)"-dynamic-linker",
+            interpreter.pointer,
+            files->objects[FOREIGN_DRIVER_TEST_START],
+            poison,
+            (char*)"-z",
+            (char*)"undefs",
+            (char*)"-z",
+            (char*)"defs",
+        };
+        const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "z_undefs_then_defs_poison", arguments, BUSTER_ARRAY_LENGTH(arguments), arena);
+        foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "undefined reference to 'driver_missing'") &&
+                                        foreign_driver_test_contains(diagnostic, poison),
+                            "-z defs after -z undefs refuses again (last wins)", diagnostic.pointer);
     }
     {
         char* arguments[] = {
