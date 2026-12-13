@@ -129,7 +129,7 @@ With `SOURCE_DATE_EPOCH` set, RAD's reference is the graft driver itself with `B
 
 ## What the gates found in the engine
 
-Three engine defects showed as differences between a function compiled in a reduced unit and in the full unit;
+Four engine defects showed up as differences between two compiles of the same function or unit that should agree;
 each is fixed in the engine and has a gate here:
 
 - `if (p)` on a pointer to a struct depended on the struct's number (the type's struct-id bits were read as the
@@ -138,9 +138,16 @@ each is fixed in the engine and has a gate here:
   the macros it expands: `tests/graft/macro_list_redefined.c` fails from scratch without the fix.
 - A branch to a label that is never placed (a body the parser could not follow) read the offset the label number
   last had in an earlier tile or unit; labels are zeroed when their numbers start over.
+- In a process that compiles several units, `sizeof` of a string literal that came from a macro body could double
+  or quadruple: the literal is copied into the source arena, lowering looks at the byte before it for an `L`, `u`
+  or `U` prefix, and that byte could be what an earlier unit's source had left there. `buster-wf-cc` itself
+  compiled Lua's `llex.c` differently after `lfunc.c`, an edited `lgc.c` and `liolib.c` than alone
+  (`sizeof(LUA_ENV)` read 10). The byte ahead of a copy is zeroed now. The batch gate found it; the edit that
+  shows it is in the measurement record.
 
-Compiling several units in one engine without its batch mode (warm reset only) is not supported by the engine:
-a batch gate found a unit compiled with an earlier unit's macro. Graft never does that.
+Graft uses the engine only in the two ways the production driver does, one unit per process or one batch-mode
+pass in a fresh process: recording several units in one engine was tried and dropped while the last defect was
+still unexplained.
 
 ## Debugging
 
