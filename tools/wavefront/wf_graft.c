@@ -317,6 +317,79 @@ static int wfg_full_compile(const char* idx_path, WfgHash key)
     return 0;
 }
 
+enum
+{
+    WFG_TRY_DONE = 0,    // the object is current: nothing had changed, or it was patched
+    WFG_TRY_FULL = 1,    // compile the unit from scratch (the engine was not used)
+    WFG_TRY_RETRY = 2,   // the engine was used; one more try, with the names in plan->extra, may patch it
+    WFG_TRY_REFUSED = 3, // the engine was used; compile the unit from scratch in a fresh process
+};
+
+// A unit with an index: its inputs are checked against it, and when only function bodies changed the object is
+// patched. wfg_cfg.out_path is the unit's object. Nothing is printed and the process goes on either way.
+static int wfg_unit_try(WfgCache* cache, WfgPlan* plan, const char* idx_path, WfgHash key, const char* extra_names, const char** why, bool* patched)
+{
+    int result = WFG_TRY_FULL;
+    *patched = false;
+    uint64_t t0 = wfg_now();
+    const bool opened = wfg_cache_open(cache, idx_path, key);
+    wfg_times.open = wfg_now() - t0;
+    if (opened)
+    {
+        t0 = wfg_now();
+        const int v = wfg_verify(cache, &wfg_cfg, plan);
+        wfg_times.verify = wfg_now() - t0;
+        if (v == WFG_VERIFY_SAME)
+        {
+            t0 = wfg_now();
+            const bool ok = wfg_output_is_current(cache->h, wfg_cfg.out_path);
+            wfg_times.write = wfg_now() - t0;
+            if (ok) result = WFG_TRY_DONE;
+            else *why = "the object is not the one the last build left";
+        }
+        else if (v == WFG_VERIFY_EDITS)
+        {
+            // A patch reads most of the index: map it all in one call instead of a fault for every few pages.
+            (void)madvise(cache->base, (size_t)cache->size, WFG_MADV_POPULATE_READ);
+            // Names an earlier try of this compile found missing from its environment.
+            if (extra_names != NULL && extra_names[0] != '\0')
+            {
+                plan->extra = (uint32_t*)wfg_alloc(((uint64_t)cache->h->sec[WFG_S_NAMES].cap + 64u) * sizeof(uint32_t));
+                const char* q = extra_names;
+                while (plan->extra != NULL && *q != '\0')
+                {
+                    const char* const comma = strchr(q, ',');
+                    const size_t n = comma != NULL ? (size_t)(comma - q) : strlen(q);
+                    const uint32_t name = n != 0u ? wfg_cache_find_name(cache, (const uint8_t*)q, (uint32_t)n) : 0u;
+                    if (name != 0u) plan->extra[plan->extra_n++] = name;
+                    q += n + (comma != NULL ? 1u : 0u);
+                }
+            }
+            static char spare_path[1024];
+            snprintf(spare_path, sizeof(spare_path), "%s/%016llx%016llx.obj", wfg_cfg.cache_dir, (unsigned long long)key.hi, (unsigned long long)key.lo);
+            if (wfg_rebuild(cache, plan, wfg_cfg.out_path, spare_path))
+            {
+                *patched = true;
+                result = WFG_TRY_DONE;
+            }
+            else
+            {
+                *why = plan->why != NULL ? plan->why : "the patch was refused";
+                result = plan->retry && plan->extra_n != 0u ? WFG_TRY_RETRY : WFG_TRY_REFUSED;
+            }
+        }
+        else
+        {
+            *why = plan->why;
+        }
+    }
+    else
+    {
+        *why = "no usable cache";
+    }
+    return result;
+}
+
 // Cache keys. A command's base is this build of the compiler, the working directory, and every argument that is
 // neither an input, the output, nor one of graft's own. A unit's key is the base with its input; a batch's is the
 // base with every input: a unit compiled alone and the same unit in a batch share one index.
@@ -1080,11 +1153,36 @@ static int wfg_batch_main(const char** in_files, const int* in_arg, uint32_t in_
         if (!units[u].dirty) counts[0] += 1u;
         else if (units[u].plain) nplain += 1u;
     }
-    // Units with an index, or about to get one: each in a process of its own.
+    // Units with an index, or about to get one: each in a process of its own, where what it compiles is what a
+    // command for it alone would. One exception saves that process: when a single unit of the batch changed and it
+    // has an index, the check and the patch happen here (this process's engine is still unused), and the unit gets
+    // its own process only if that does not settle it.
+    uint32_t ndirty = 0u;
+    for (uint32_t u = 0u; u < in_count; u += 1u) ndirty += units[u].dirty ? 1u : 0u;
     for (uint32_t u = 0u; u < in_count && rc == 0; u += 1u)
     {
         if (!units[u].dirty || units[u].plain) continue;
-        rc = wfg_batch_child(&units[u], argc, argv, is_input, in_arg[u]);
+        bool settled = false;
+        if (ndirty == 1u && have_man && man.units[u].valid == WFG_MAN_UNIT_INDEXED && !wfg_engine_ready && getenv("WFG_BATCH_CHILD") == NULL)
+        {
+            const char* const saved_in = wfg_cfg.in_path;
+            const char* const saved_out = wfg_cfg.out_path;
+            wfg_cfg.in_path = units[u].in_path;
+            wfg_cfg.out_path = units[u].out_path;
+            const char* why = NULL;
+            bool patched = false;
+            wfg_unit_release(&wfg_bcache, &wfg_bplan);
+            const int r = wfg_unit_try(&wfg_bcache, &wfg_bplan, units[u].idx_path, units[u].key, NULL, &why, &patched);
+            wfg_unit_release(&wfg_bcache, &wfg_bplan);
+            wfg_cfg.in_path = saved_in;
+            wfg_cfg.out_path = saved_out;
+            if (r == WFG_TRY_DONE)
+            {
+                units[u].mode = patched ? 2u : 1u;
+                settled = true;
+            }
+        }
+        if (!settled) rc = wfg_batch_child(&units[u], argc, argv, is_input, in_arg[u]);
         if (rc == 0)
         {
             counts[units[u].mode] += 1u;
@@ -1393,90 +1491,43 @@ int main(int argc, char** argv)
     }
     if (!force_full)
     {
-        uint64_t t0 = wfg_now();
-        const bool opened = wfg_cache_open(&cache, idx_path, key);
-        wfg_times.open = wfg_now() - t0;
-        if (opened)
+        bool patched = false;
+        const int r = wfg_unit_try(&cache, &plan, idx_path, key, getenv("WFG_EXTRA_NAMES"), &why, &patched);
+        if (r == WFG_TRY_DONE)
         {
-            t0 = wfg_now();
-            const int v = wfg_verify(&cache, &wfg_cfg, &plan);
-            wfg_times.verify = wfg_now() - t0;
-            if (v == WFG_VERIFY_SAME)
-            {
-                t0 = wfg_now();
-                const bool ok = wfg_output_is_current(cache.h, wfg_cfg.out_path);
-                wfg_times.write = wfg_now() - t0;
-                if (ok)
-                {
-                    wfg_print_stats("same", &plan, NULL);
-                    _exit(0);
-                }
-                why = "the object is not the one the last build left";
-            }
-            else if (v == WFG_VERIFY_EDITS)
-            {
-                // A patch reads most of the index: map it all in one call instead of a fault for every few pages.
-                (void)madvise(cache.base, (size_t)cache.size, WFG_MADV_POPULATE_READ);
-                // Names an earlier try of this compile found missing from its environment.
-                const char* const extra_names = getenv("WFG_EXTRA_NAMES");
-                if (extra_names != NULL && extra_names[0] != '\0')
-                {
-                    plan.extra = (uint32_t*)wfg_alloc(((uint64_t)cache.h->sec[WFG_S_NAMES].cap + 64u) * sizeof(uint32_t));
-                    const char* q = extra_names;
-                    while (plan.extra != NULL && *q != '\0')
-                    {
-                        const char* const comma = strchr(q, ',');
-                        const size_t n = comma != NULL ? (size_t)(comma - q) : strlen(q);
-                        const uint32_t name = n != 0u ? wfg_cache_find_name(&cache, (const uint8_t*)q, (uint32_t)n) : 0u;
-                        if (name != 0u) plan.extra[plan.extra_n++] = name;
-                        q += n + (comma != NULL ? 1u : 0u);
-                    }
-                }
-                static char spare_path[1024];
-                snprintf(spare_path, sizeof(spare_path), "%s/%016llx%016llx.obj", wfg_cfg.cache_dir, (unsigned long long)key.hi, (unsigned long long)key.lo);
-                if (wfg_rebuild(&cache, &plan, wfg_cfg.out_path, spare_path))
-                {
-                    wfg_print_stats("splice", &plan, NULL);
-                    _exit(0);
-                }
-                why = plan.why != NULL ? plan.why : "the patch was refused";
-                // The engine has been used: start over in a fresh process, for another try with the names the
-                // environment lacked (twice at most), or else for the full compile.
-                const char* const tries = getenv("WFG_RETRY");
-                const int ntries = tries != NULL ? atoi(tries) : 0;
-                if (plan.retry && plan.extra_n != 0u && ntries < 2)
-                {
-                    static char names[1 << 16];
-                    size_t used = 0u;
-                    for (uint32_t x = 0u; x < plan.extra_n; x += 1u)
-                    {
-                        const WfgName* const nm = &cache.names[plan.extra[x]];
-                        if (used + nm->str_len + 2u >= sizeof(names)) break;
-                        memcpy(names + used, cache.text + nm->str_off, nm->str_len);
-                        used += nm->str_len;
-                        names[used++] = ',';
-                    }
-                    names[used] = '\0';
-                    wfg_print_stats("retry", &plan, why);
-                    (void)setenv("WFG_EXTRA_NAMES", names, 1);
-                    (void)setenv("WFG_RETRY", ntries == 0 ? "1" : "2", 1);
-                    (void)execv("/proc/self/exe", argv);
-                    return 1;
-                }
-                wfg_print_stats("refused", &plan, why);
-                (void)setenv("WFG_FORCE_FULL", "1", 1);
-                wfg_huge_pages(true);
-                (void)execv("/proc/self/exe", argv);
-                return 1;
-            }
-            else
-            {
-                why = plan.why;
-            }
+            wfg_print_stats(patched ? "splice" : "same", &plan, NULL);
+            _exit(0);
         }
-        else
+        // The engine has been used: start over in a fresh process, for another try with the names the environment
+        // lacked (twice at most), or else for the full compile.
+        const char* const tries = getenv("WFG_RETRY");
+        const int ntries = tries != NULL ? atoi(tries) : 0;
+        if (r == WFG_TRY_RETRY && ntries < 2)
         {
-            why = "no usable cache";
+            static char names[1 << 16];
+            size_t used = 0u;
+            for (uint32_t x = 0u; x < plan.extra_n; x += 1u)
+            {
+                const WfgName* const nm = &cache.names[plan.extra[x]];
+                if (used + nm->str_len + 2u >= sizeof(names)) break;
+                memcpy(names + used, cache.text + nm->str_off, nm->str_len);
+                used += nm->str_len;
+                names[used++] = ',';
+            }
+            names[used] = '\0';
+            wfg_print_stats("retry", &plan, why);
+            (void)setenv("WFG_EXTRA_NAMES", names, 1);
+            (void)setenv("WFG_RETRY", ntries == 0 ? "1" : "2", 1);
+            (void)execv("/proc/self/exe", argv);
+            return 1;
+        }
+        if (r == WFG_TRY_RETRY || r == WFG_TRY_REFUSED)
+        {
+            wfg_print_stats("refused", &plan, why);
+            (void)setenv("WFG_FORCE_FULL", "1", 1);
+            wfg_huge_pages(true);
+            (void)execv("/proc/self/exe", argv);
+            return 1;
         }
     }
     const int rc = wfg_full_compile(idx_path, key);
