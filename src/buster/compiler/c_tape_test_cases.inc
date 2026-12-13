@@ -7572,7 +7572,8 @@
         .argument = 5,
         .expected = 74210073,
         .source_path = "tests/tape/int128/bit-fields.c",
-
+    },
+    {
         .name = "generic overflow builtins with a 128-bit operand or result beside narrower results and operands of the other signedness, and a typed builtin's constant 128-bit operand (#4246)",
         .argument = 5,
         .expected = 2234,
