@@ -1887,6 +1887,25 @@ static void foreign_link_lane(void* argument)
                 }
             }
         }
+        if (build->options.version_global_count != 0 || build->options.version_local_count != 0)
+        {
+            // --version-script (#4989), as the exact finish applies it: a global pattern exports (even over a
+            // local one), a local pattern alone hides; unlisted names keep the marks above.
+            for (uint32_t n = (uint32_t)mr.begin; n < mr.end; n += 1)
+            {
+                const uint8_t* const bytes = foreign->names.bytes[n];
+                const uint32_t length = foreign->names.length[n];
+                if (foreign_link_pattern_listed(build->options.version_globals, build->options.version_global_count, bytes, length))
+                {
+                    state->export_marked[n] = 1;
+                    marked_any = 1;
+                }
+                else if (foreign_link_pattern_listed(build->options.version_locals, build->options.version_local_count, bytes, length))
+                {
+                    state->export_marked[n] = 0;
+                }
+            }
+        }
         state->export_marked_any[lane] = marked_any;
         lane_sync();
         bool any_marked = false;
