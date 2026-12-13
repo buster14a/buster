@@ -11434,7 +11434,7 @@ static CheckDriverRound check_driver_rejected_read(const Parser* unit, const Par
                                                    const uint32_t* errors, uint32_t error_count,
                                                    const CBodyRange* ranges, uint32_t body_count, const uint8_t* bodies, uint8_t* mask, const uint8_t* edits,
                                                    const uint8_t* casts, const uint8_t* incomplete, const uint8_t* skipped, const uint32_t* owners,
-                                                   bool whole, uint32_t unread_literals, bool scalar, bool return_warning,
+                                                   bool whole, uint32_t unread_literals, bool return_warning,
                                                    CheckWarningSeverity return_baseline,
                                                    uint64_t parse_error, CheckCommonShiftWarnings* shifts,
                                                    const CheckWarningEvents* first, const CheckWarningEvents* first_graph, uint32_t stop,
@@ -11991,7 +11991,7 @@ static CheckDriverRound check_driver_rejected_read(const Parser* unit, const Par
 static void check_driver_rejected_common(const Parser* unit, const Parser* original, Preprocessor* pp, const CheckInput* first_input, const TypeTable* first_types,
                                          const CheckDriverDiagnostic* extra, uint32_t extra_count,
                                          const uint32_t* errors, uint32_t error_count, const CheckDriverConversionSite* sites, uint32_t site_count,
-                                         const uint8_t* nonconstant, bool scalar, bool return_warning,
+                                         const uint8_t* nonconstant, bool return_warning,
                                          CheckWarningSeverity return_baseline, uint64_t parse_error,
                                          CheckCommonShiftWarnings* shifts, const CheckWarningEvents* first, const CheckWarningEvents* first_graph,
                                          uint32_t stop, uint32_t unread_literals, uint32_t publication_end, Arena* arena, Arena* scratch)
@@ -12361,7 +12361,6 @@ static void check_driver_rejected_common(const Parser* unit, const Parser* origi
         ready = ready && (whole_declaration_fallback || operands || rejected_initializers);
         round = ready && edited ? check_driver_rejected_read(unit, original, pp, first_input, known, known_count, ranges, body_count, bodies, mask, edits, casts, incomplete,
                                                              skipped, owners, false, whole_declaration_fallback ? count : unread_literals,
-                                                             scalar,
                                                              return_warning, return_baseline, parse_error, shifts, first, first_graph, stop, publication_end, fresh,
                                                              fresh_capacity, &added, &quiet, arena, scratch) :
                                   CHECK_DRIVER_ROUND_FAILED;
@@ -12374,7 +12373,7 @@ static void check_driver_rejected_common(const Parser* unit, const Parser* origi
             }
             added = 0;
             round = check_driver_rejected_read(unit, original, pp, first_input, known, known_count, ranges, body_count, bodies, mask, edits, casts, incomplete, skipped, owners,
-                                               false, count, scalar,
+                                               false, count,
                                                return_warning, return_baseline, parse_error, shifts, first, first_graph, stop, publication_end, fresh, fresh_capacity, &added,
                                                &quiet, arena, scratch);
         }
@@ -12407,7 +12406,6 @@ static void check_driver_rejected_common(const Parser* unit, const Parser* origi
         {
             round = check_driver_rejected_read(unit, original, pp, first_input, known, known_count, ranges, body_count, bodies, fallback, fallback_view, NULL, NULL, NULL, NULL,
                                                whole, count,
-                                               scalar,
                                                return_warning, return_baseline, parse_error, shifts, first, first_graph, stop, publication_end, fresh, fresh_capacity,
                                                &added, &quiet, arena, scratch);
         }
@@ -14205,7 +14203,7 @@ static bool check_driver_object_finish(CheckDriverCode* state, const CheckProgra
 
 static bool check_driver_object(const CheckProgram* program, const CheckDataPrepared* data, const Parser* parser,
                                  Preprocessor* pp, TypeTable* types, const char* source_path, const char* output_path,
-                                 bool scalar, bool verify, bool dump_static, bool debug, bool unwind, CheckProgramLanes* lanes, Arena* scratch,
+                                 bool verify, bool dump_static, bool debug, bool unwind, CheckProgramLanes* lanes, Arena* scratch,
                                  CheckClock* stage_clock, FILE* errors, CheckUnitsKept* kept, bool foreign, bool* fatal)
 {
     CheckDriverCode state;
@@ -14719,12 +14717,10 @@ static bool check_units_system_declared(const CheckUnitsUnit* units, uint32_t co
 // `types`, and the executable is written on `lanes`' count of lanes; with `debug`, its DWARF is their units', one each,
 // which the merge joins (#779).
 static bool check_driver_executable(const CheckProgram* program, const CheckDataPrepared* data, const Parser* parser,
-                                     Preprocessor* pp, TypeTable* types, const char* output_path, bool scalar, bool verify, bool debug,
+                                     Preprocessor* pp, TypeTable* types, const char* output_path, bool verify, bool debug,
                                      bool unwind, const CheckDriverLibraries* libraries, CheckProgramLanes* lanes, Arena* storage, Arena* scratch, CheckClock* stage_clock,
                                      const CheckUnitsUnit* units, uint32_t unit_count, RuntimeKind runtime_kind)
 {
-    (void)scalar;
-
     char cache[PATH_MAX];
     const bool cached = snapshot_directory(cache, sizeof(cache));
     bool valid = false;
@@ -16527,7 +16523,6 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
     // #2531's attested declarations: the lane's state where the unit is one of a command's several (none for the census's).
     CheckAttested* const attested = check_driver_attested != NULL || lanes == NULL ? NULL :
                                     lanes->units_lane != NULL ? check_units_attested(lanes->units_lane) : lanes->attested;
-    const bool scalar = false;
     const bool verify = command->verify;
     const bool dump = command->dump;
     const bool dump_static = command->dump_static;
@@ -17820,7 +17815,7 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
                             check_common_view = repairing ? check_driver_common_view(&repair, recovered) :
                                                 (CheckCommonView){ .original = recovered, .count = tokens };
                             check_driver_rejected_common(checking, recovered, pp, &input, &types, additional, additional_count,
-                                                         error_tokens, error_count, sites, site_count, nonconstant, scalar,
+                                                         error_tokens, error_count, sites, site_count, nonconstant,
                                                          return_warning, baseline, parse_error,
                                                          &shift_warnings,
                                                          &input.warning_events, &stream.warning_events,
@@ -17943,7 +17938,7 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
                                 // (The provisional selection's object where it serves; after --windowed-loop's code didn't, the
                                 // exact selection's, whose refusals are today's.)
                                 const CheckProgram* coded = provisional_used && !windowed_tried ? &provisional.program : &selected.program;
-                                result = object_path != 0 && check_driver_object(coded, &selected.data, checking, pp, &types, path, object_path, scalar, verify,
+                                result = object_path != 0 && check_driver_object(coded, &selected.data, checking, pp, &types, path, object_path, verify,
                                                                                dump_static, source_rows, unwind_tables, lanes, scratch, stage_clock, errors, kept,
                                                                                command->mixed_inputs, &driver_fatal) ? 0 : 1;
                             }
@@ -17977,7 +17972,7 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
                         }
                         if (selection && result == 0)
                         {
-                            result = check_driver_executable(&selected.program, &selected.data, checking, pp, &types, output != 0 ? output : "a.out", scalar, verify,
+                            result = check_driver_executable(&selected.program, &selected.data, checking, pp, &types, output != 0 ? output : "a.out", verify,
                                                              source_rows, unwind_tables, command->libraries, lanes, output_arena, scratch, stage_clock, NULL, 0, command->runtime_kind) ? 0 : 1;
                         }
                         else if (!selection)
