@@ -331,29 +331,26 @@ static void foreign_test_resolve(ForeignTestTally* tally, const char* what, cons
     text.bytes = arena_push(arena, text.capacity, 64);
     bool first = true;
     *kept = (Foreign){ 0 };
-    for (uint32_t path = 0; reference.bytes != 0 && text.bytes != 0 && path < 2; path += 1)
+    for (uint32_t l = 0; l < BUSTER_ARRAY_LENGTH(foreign_test_lanes); l += 1)
     {
-        for (uint32_t l = 0; l < BUSTER_ARRAY_LENGTH(foreign_test_lanes); l += 1)
+        Foreign foreign;
+        foreign_run(&foreign, command, foreign_test_lanes[l], 0);
+        foreign_test_describe(&foreign, first ? &reference : &text);
+        if (!first)
         {
-            Foreign foreign;
-            foreign_run(&foreign, command, path == 0 ? FOREIGN_PATH_EXACT : FOREIGN_PATH_VECTOR, foreign_test_lanes[l], 0);
-            foreign_test_describe(&foreign, first ? &reference : &text);
-            if (!first)
-            {
-                char detail[128];
-                snprintf(detail, sizeof(detail), "the %s path on %u lanes differs from the exact path on one", path == 0 ? "exact" : "vector", foreign_test_lanes[l]);
-                foreign_test_expect(tally, text.length == reference.length && memcmp(text.bytes, reference.bytes, text.length) == 0, what, detail);
-            }
-            if (first)
-            {
-                *kept = foreign;
-            }
-            else
-            {
-                foreign_release(&foreign);
-            }
-            first = false;
+            char detail[128];
+            snprintf(detail, sizeof(detail), "the vector path on %u lanes differs from one lane", foreign_test_lanes[l]);
+            foreign_test_expect(tally, text.length == reference.length && memcmp(text.bytes, reference.bytes, text.length) == 0, what, detail);
         }
+        if (first)
+        {
+            *kept = foreign;
+        }
+        else
+        {
+            foreign_release(&foreign);
+        }
+        first = false;
     }
     foreign_test_expect(tally, reference.bytes != 0 && text.bytes != 0, what, "room for the descriptions");
     arena_pop_to(arena, length);
@@ -2378,8 +2375,7 @@ static void foreign_test_edge_release(ForeignTestEdge* edge)
     *edge = (ForeignTestEdge){ 0 };
 }
 
-// Resolves a command line of given inputs (`count` of them, names, bytes and flags, 0 for none) by both paths on one lane, and returns
-// whether the two agree; *failure gets the exact path's failure.
+// Resolves a command line of given inputs (`count` of them, names, bytes and flags, 0 for none) on one lane, describing the resolution; *failure gets its failure.
 static bool foreign_test_given(const char* const* names, const String8* inputs, const uint8_t* flags, uint32_t count, ForeignFailure* failure, Arena* arena)
 {
     const uint64_t mark = arena->length;
@@ -2396,28 +2392,18 @@ static bool foreign_test_given(const char* const* names, const String8* inputs, 
             .bytes = inputs[i],
         };
     }
-    ForeignTestText texts[2];
-    bool result = true;
-    for (uint32_t path = 0; path < 2; path += 1)
+    ForeignTestText text = {
+        .bytes = arena_push(arena, 1u << 20, 64),
+        .capacity = 1u << 20,
+    };
+    Foreign foreign;
+    *failure = foreign_run(&foreign, &command, 1, 0);
+    bool result = text.bytes != 0;
+    if (result)
     {
-        texts[path] = (ForeignTestText){
-            .bytes = arena_push(arena, 1u << 20, 64),
-            .capacity = 1u << 20,
-        };
-        Foreign foreign;
-        const ForeignFailure got = foreign_run(&foreign, &command, path == 0 ? FOREIGN_PATH_EXACT : FOREIGN_PATH_VECTOR, 1, 0);
-        if (path == 0)
-        {
-            *failure = got;
-        }
-        if (texts[path].bytes != 0)
-        {
-            foreign_test_describe(&foreign, &texts[path]);
-        }
-        result = result && texts[path].bytes != 0;
-        foreign_release(&foreign);
+        foreign_test_describe(&foreign, &text);
     }
-    result = result && texts[0].length == texts[1].length && memcmp(texts[0].bytes, texts[1].bytes, texts[0].length) == 0;
+    foreign_release(&foreign);
     arena_pop_to(arena, mark);
     return result;
 }
@@ -2482,7 +2468,7 @@ static ForeignFailure foreign_test_slow(const ForeignCommand* given, uint32_t la
     foreign_test_watched = what;
     alarm(BUSTER_FOREIGN_TEST_TIMEOUT_SECONDS);
     Foreign foreign;
-    const ForeignFailure result = foreign_run(&foreign, &command, FOREIGN_PATH_VECTOR, lanes, 0);
+    const ForeignFailure result = foreign_run(&foreign, &command, lanes, 0);
     alarm(0);
     foreign_release(&foreign);
     return result;
@@ -2577,7 +2563,7 @@ static ForeignFailure foreign_test_failure_on(ForeignTestTally* tally, const cha
         Foreign foreign;
         foreign_test_watched = what != 0 ? what : "a refusal";
         alarm(BUSTER_FOREIGN_TEST_TIMEOUT_SECONDS);
-        result = foreign_run(&foreign, &command, FOREIGN_PATH_VECTOR, 1, 0);
+        result = foreign_run(&foreign, &command, 1, 0);
         alarm(0);
         foreign_release(&foreign);
         if (tally != 0)
@@ -2605,7 +2591,7 @@ static ForeignFailure foreign_test_static_failure(ForeignTestTally* tally, const
         command.static_refuses_libraries = refuses;
         foreign_test_watched = what;
         alarm(BUSTER_FOREIGN_TEST_TIMEOUT_SECONDS);
-        result = foreign_run(&foreign, &command, FOREIGN_PATH_VECTOR, 1, 0);
+        result = foreign_run(&foreign, &command, 1, 0);
         alarm(0);
         foreign_release(&foreign);
         foreign_test_decisions(tally, what, &command, &result);
@@ -2642,9 +2628,9 @@ static void foreign_test_unstarted(ForeignTestTally* tally, char** arguments, ui
 #endif
             const uint32_t cpus[2] = { 0, 1 };
             Foreign foreign;
-            const ForeignFailure pinned = foreign_run(&foreign, &command, FOREIGN_PATH_VECTOR, 2, cpus);
+            const ForeignFailure pinned = foreign_run(&foreign, &command, 2, cpus);
             foreign_release(&foreign);
-            const ForeignFailure unpinned = foreign_run(&foreign, &command, FOREIGN_PATH_VECTOR, 2, 0);
+            const ForeignFailure unpinned = foreign_run(&foreign, &command, 2, 0);
             foreign_release(&foreign);
             _exit(limited && pinned.error == FOREIGN_ERROR_LANES && unpinned.error == FOREIGN_ERROR_LANES ? 0 : 1);
         }
@@ -2673,8 +2659,8 @@ static ForeignTestEdit foreign_test_edit(uint64_t offset, uint32_t width, uint64
     return result;
 }
 
-// Both paths on one object given alone, on one lane: whether they describe the resolution alike and fail alike, the
-// type an unsupported symbol or section reports included. *failure is the vector path's.
+// One object given alone, on one lane: whether it describes the resolution and fails alike, the
+// type an unsupported symbol or section reports included. *failure is that run's.
 static bool foreign_test_paths_agree(String8 bytes, ForeignFailure* failure, Arena* arena)
 {
     const uint64_t mark = arena->length;
@@ -2686,27 +2672,18 @@ static bool foreign_test_paths_agree(String8 bytes, ForeignFailure* failure, Are
         .arguments = &argument,
         .argument_count = 1,
     };
-    ForeignTestText texts[2];
-    ForeignFailure failures[2];
-    bool result = true;
-    for (uint32_t path = 0; path < 2; path += 1)
+    ForeignTestText text = {
+        .bytes = arena_push(arena, 1u << 20, 64),
+        .capacity = 1u << 20,
+    };
+    Foreign foreign;
+    *failure = foreign_run(&foreign, &command, 1, 0);
+    bool result = text.bytes != 0;
+    if (result)
     {
-        texts[path] = (ForeignTestText){
-            .bytes = arena_push(arena, 1u << 20, 64),
-            .capacity = 1u << 20,
-        };
-        Foreign foreign;
-        failures[path] = foreign_run(&foreign, &command, path == 0 ? FOREIGN_PATH_EXACT : FOREIGN_PATH_VECTOR, 1, 0);
-        if (texts[path].bytes != 0)
-        {
-            foreign_test_describe(&foreign, &texts[path]);
-        }
-        result = result && texts[path].bytes != 0;
-        foreign_release(&foreign);
+        foreign_test_describe(&foreign, &text);
     }
-    result = result && texts[0].length == texts[1].length && memcmp(texts[0].bytes, texts[1].bytes, texts[0].length) == 0 && foreign_test_same_failure(&failures[0], &failures[1]) &&
-             failures[0].import.type == failures[1].import.type;
-    *failure = failures[1];
+    foreign_release(&foreign);
     arena_pop_to(arena, mark);
     return result;
 }
@@ -3213,7 +3190,7 @@ static bool foreign_test_refusals(const char* directory, Arena* arena)
         .argument_count = 1,
     };
     Foreign truncated_foreign;
-    failure = foreign_run(&truncated_foreign, &truncated_command, FOREIGN_PATH_VECTOR, 1, 0);
+    failure = foreign_run(&truncated_foreign, &truncated_command, 1, 0);
     foreign_release(&truncated_foreign);
     foreign_test_expect(&tally, failure.error == FOREIGN_ERROR_FORMAT && failure.input == 0, "a truncated ELF header", foreign_test_errors[failure.error]);
     foreign_test_decisions(&tally, "a truncated ELF header", &truncated_command, &failure);
@@ -3665,48 +3642,41 @@ static bool foreign_test_versioned_driver(bool cross_check, const char* director
     {
         const int expected_status = fixture == 0 ? 11 : 99;
         String8 reference = { 0 };
-        for (uint32_t path = 0; path < 2; path += 1)
+        for (uint32_t l = 0; l < BUSTER_ARRAY_LENGTH(foreign_test_lanes); l += 1)
         {
-            for (uint32_t l = 0; l < BUSTER_ARRAY_LENGTH(foreign_test_lanes); l += 1)
+            char name[64];
+            char lanes[16];
+            snprintf(name, sizeof(name), "versioned_archive_%u_%u", fixture, foreign_test_lanes[l]);
+            snprintf(lanes, sizeof(lanes), "%u", foreign_test_lanes[l]);
+            char* arguments[20];
+            uint32_t count = 0;
+            arguments[count++] = (char*)"-pie";
+            arguments[count++] = (char*)"--dynamic-linker";
+            arguments[count++] = runtime.loader_path.pointer;
+            arguments[count++] = (char*)"--lanes";
+            arguments[count++] = lanes;
+            arguments[count++] = files[0];
+            if (fixture != 0)
             {
-                char name[64];
-                char lanes[16];
-                snprintf(name, sizeof(name), "versioned_archive_%u_%u_%u", fixture, path, foreign_test_lanes[l]);
-                snprintf(lanes, sizeof(lanes), "%u", foreign_test_lanes[l]);
-                char* arguments[20];
-                uint32_t count = 0;
-                arguments[count++] = (char*)"-pie";
-                arguments[count++] = (char*)"--dynamic-linker";
-                arguments[count++] = runtime.loader_path.pointer;
-                arguments[count++] = (char*)"--lanes";
-                arguments[count++] = lanes;
-                if (path != 0)
-                {
-                    arguments[count++] = (char*)"--scalar";
-                }
-                arguments[count++] = files[0];
-                if (fixture != 0)
-                {
-                    arguments[count++] = files[fixture + 3];
-                }
-                arguments[count++] = (char*)"--as-needed";
-                arguments[count++] = files[1];
-                arguments[count++] = (char*)"--no-as-needed";
-                arguments[count++] = files[2];
-                arguments[count++] = files[3];
-                const String8 bytes = foreign_driver_test_invoke(&tally, directory, name, "-o", arguments, count, true, expected_status, arena);
-                const DynamicTestImage image = dynamic_test_image(bytes);
-                Elf64_Sym symbol = { 0 };
-                const bool exported = image.valid && foreign_dynamic_test_symbol(&image, "ver_foo", &symbol) != 0 && symbol.st_shndx != SHN_UNDEF;
-                foreign_test_expect(&tally, image.valid && exported == (fixture != 0), "only selected executable definitions export the library's bare name", name);
-                if (path == 0 && l == 0)
-                {
-                    reference = bytes;
-                }
-                else
-                {
-                    foreign_test_expect(&tally, foreign_driver_test_same(reference, bytes), "versioned archive output agrees across paths and lanes", name);
-                }
+                arguments[count++] = files[fixture + 3];
+            }
+            arguments[count++] = (char*)"--as-needed";
+            arguments[count++] = files[1];
+            arguments[count++] = (char*)"--no-as-needed";
+            arguments[count++] = files[2];
+            arguments[count++] = files[3];
+            const String8 bytes = foreign_driver_test_invoke(&tally, directory, name, "-o", arguments, count, true, expected_status, arena);
+            const DynamicTestImage image = dynamic_test_image(bytes);
+            Elf64_Sym symbol = { 0 };
+            const bool exported = image.valid && foreign_dynamic_test_symbol(&image, "ver_foo", &symbol) != 0 && symbol.st_shndx != SHN_UNDEF;
+            foreign_test_expect(&tally, image.valid && exported == (fixture != 0), "only selected executable definitions export the library's bare name", name);
+            if (l == 0)
+            {
+                reference = bytes;
+            }
+            else
+            {
+                foreign_test_expect(&tally, foreign_driver_test_same(reference, bytes), "versioned archive output agrees across lanes", name);
             }
         }
         static const char* const linkers[] = {

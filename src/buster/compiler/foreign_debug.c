@@ -1061,10 +1061,10 @@ static bool foreign_debug_strings_mergeable(const Elf64_Shdr* header, uint64_t a
 #define BUSTER_FOREIGN_DEBUG_RELOC_SLICE_STEP 8192u
 #define BUSTER_FOREIGN_DEBUG_RELOC_MAX_SLICES 64u
 
-static uint32_t foreign_debug_reloc_slices(uint64_t entries, bool for_lanes, bool vector_path, bool has_symbols)
+static uint32_t foreign_debug_reloc_slices(uint64_t entries, bool for_lanes, bool has_symbols)
 {
     uint32_t slices = 1;
-    if (for_lanes && vector_path && has_symbols && entries >= BUSTER_FOREIGN_DEBUG_RELOC_SLICE)
+    if (for_lanes && has_symbols && entries >= BUSTER_FOREIGN_DEBUG_RELOC_SLICE)
     {
         const uint64_t n = (entries + BUSTER_FOREIGN_DEBUG_RELOC_SLICE_STEP - 1) / BUSTER_FOREIGN_DEBUG_RELOC_SLICE_STEP;
         slices = n > BUSTER_FOREIGN_DEBUG_RELOC_MAX_SLICES ? BUSTER_FOREIGN_DEBUG_RELOC_MAX_SLICES : (uint32_t)n;
@@ -1147,7 +1147,7 @@ static ForeignLinkResult foreign_debug_plan(ForeignDebugPlan* plan, const Foreig
                         if (relocations.sh_size >= sizeof(Elf64_Rela) && relocations.sh_info >= sec_begin && relocations.sh_info < sec_end)
                         {
                             const uint64_t entries = relocations.sh_size / sizeof(Elf64_Rela);
-                            relocated[relocations.sh_info - sec_begin] += foreign_debug_reloc_slices(entries, for_lanes, foreign->path == FOREIGN_PATH_VECTOR, input->symbols.count != 0);
+                            relocated[relocations.sh_info - sec_begin] += foreign_debug_reloc_slices(entries, for_lanes, input->symbols.count != 0);
                         }
                     }
                 }
@@ -1333,7 +1333,7 @@ static ForeignLinkResult foreign_debug_plan(ForeignDebugPlan* plan, const Foreig
                 foreign_debug_extent(input, &target, &size, &alignment, &stream);
                 const uint32_t part = plan->section_parts[id][header.sh_info - sec_begin];
                 const uint64_t entries = header.sh_size / sizeof(Elf64_Rela);
-                const uint32_t slices = foreign_debug_reloc_slices(entries, for_lanes, foreign->path == FOREIGN_PATH_VECTOR, input->symbols.count != 0);
+                const uint32_t slices = foreign_debug_reloc_slices(entries, for_lanes, input->symbols.count != 0);
                 const uint32_t item_base = plan->relocation_count;
                 if (part != UINT32_MAX)
                 {
@@ -1425,7 +1425,7 @@ static void foreign_debug_inflate(ForeignDebugPlan* plan, const Foreign* foreign
     }
 }
 
-// Relocation section `item`'s check: by the vector path, or one at a time on Foreign's exact path (FOREIGN_PATH_EXACT);
+// Relocation section `item`'s check: by the vector check, its leftover batches one at a time;
 // then, for unsplit sections whose fields are out of order, check that none overlap. Split sections delay the
 // cross-slice ordering and overlap check to foreign_debug_check_reduce.
 static void foreign_debug_relocation_section(ForeignDebugPlan* plan, const Foreign* foreign, uint32_t item)
@@ -1443,8 +1443,7 @@ static void foreign_debug_relocation_section(ForeignDebugPlan* plan, const Forei
         .string_sections = plan->string_sections,
     };
     ForeignDebugChecked checked = { .first_offset = UINT64_MAX };
-    const ForeignLinkResult result = foreign->path == FOREIGN_PATH_VECTOR ? foreign_debug_check_vector_range(&section, relocations->first, relocations->last, &checked) :
-                                                                            foreign_debug_check(&section, relocations->first, relocations->last, &checked);
+    const ForeignLinkResult result = foreign_debug_check_vector_range(&section, relocations->first, relocations->last, &checked);
     relocations->checked_first_offset = checked.first_offset;
     relocations->checked_end = checked.end;
     relocations->skips = checked.skips;

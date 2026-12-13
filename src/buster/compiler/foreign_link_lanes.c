@@ -1683,7 +1683,7 @@ static void foreign_link_lane(void* argument)
         state->prepare_ok = false;
         state->reloc_all_checked = false;
         state->check_skipped = false;
-        if (build->result.error == FOREIGN_LINK_ERROR_NONE && foreign->path == FOREIGN_PATH_VECTOR)
+        if (build->result.error == FOREIGN_LINK_ERROR_NONE)
         {
             const uint64_t words = 2 * (((uint64_t)build->output->link.symbols.count + 63) / 64);
             state->special_bits = BUSTER_ARENA_PUSH_ARRAY(build->scratch.arena, uint32_t, words);

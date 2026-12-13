@@ -410,7 +410,7 @@ static void foreign_order_test_program(const char* directory, Arena* arena, Fore
             {
                 const uint64_t iteration = arena->length;
                 Foreign foreign;
-                foreign_run(&foreign, &command, FOREIGN_PATH_VECTOR, foreign_test_lanes[l], 0);
+                foreign_run(&foreign, &command, foreign_test_lanes[l], 0);
                 Arena names = arena_reserve(1ull << 28);
                 ForeignLink converted = { 0 };
                 const ForeignLinkResult built = dynamic ? foreign_link_build_dynamic(&converted, &foreign, arena, &names, interpreter) :
@@ -439,7 +439,7 @@ static void foreign_order_test_program(const char* directory, Arena* arena, Fore
                     SymbolId* ids = BUSTER_ARENA_PUSH_ARRAY(arena, SymbolId, converted.link.symbols.count);
                     ExecutableSymbols symbols = {
                         .ids = ids,
-                        .count = ids != 0 ? foreign_driver_symbols_exact(&converted.link, (Range64){ .begin = 1, .end = converted.link.symbols.count }, ids) : 0,
+                        .count = ids != 0 ? foreign_driver_symbols_vector(&converted.link, (Range64){ .begin = 1, .end = converted.link.symbols.count }, ids) : 0,
                     };
                     ExecutableTestWrite write = {
                         .link = &converted.link,

@@ -64,7 +64,7 @@
 //
 // main.c includes this file after import.c and runtime.c, whose readers and linker names it uses. Layout, in this
 // order:
-//   - API: ForeignError, ForeignPath, ForeignKind, ForeignResolution, ForeignClass, ForeignArgument, ForeignCommand,
+//   - API: ForeignError, ForeignKind, ForeignResolution, ForeignClass, ForeignArgument, ForeignCommand,
 //     ForeignInput, ForeignArchive, ForeignLibrary, ForeignObject, ForeignSymbols, ForeignGroups, ForeignRecord,
 //     ForeignEntry, ForeignGroupEntry, ForeignTable, ForeignNames, ForeignRound, ForeignPhase, ForeignFailure,
 //     ForeignLane, Foreign and the entry points' prototypes.
@@ -158,14 +158,6 @@ typedef enum ForeignError
     // object").
     FOREIGN_ERROR_STATIC,
 } ForeignError;
-
-// Which way each phase runs (docs/object-writer-and-linker.md, "Step 5's phases, data-parallel"): its vector path, or
-// its exact scalar twin, which is the vector path's oracle in the tests. Both give the same result.
-typedef enum ForeignPath
-{
-    FOREIGN_PATH_VECTOR,
-    FOREIGN_PATH_EXACT,
-} ForeignPath;
 
 // What an input is.
 typedef enum ForeignKind
@@ -766,7 +758,6 @@ typedef struct Foreign Foreign;
 struct Foreign
 {
     // The options, and the command, which the lanes read while they run (0 after foreign_run).
-    ForeignPath path;
     uint32_t lanes;
     const ForeignCommand* command;
     // Where the shared columns are pushed from, by lane 0 between syncs.
@@ -870,11 +861,11 @@ static __attribute__((unused)) ForeignFailure foreign_arguments(ForeignCommand* 
 // Resolves `command` on a group of `lanes` lanes (pinned to `cpus`, if given), by `path`: fills `foreign`, whose arena
 // it reserves. Returns the first failure by position (also foreign->failure); release `foreign` either way. It is
 // foreign_begin and foreign_run_lanes, between which a caller may open the first inputs (foreign_open_first).
-static __attribute__((unused)) ForeignFailure foreign_run(Foreign* foreign, const ForeignCommand* command, ForeignPath path, uint32_t lanes, const uint32_t* cpus);
-// Sets `foreign` up to resolve `command` by `path` on up to `capacity` lanes: reserves its arena, and pushes its inputs
+static __attribute__((unused)) ForeignFailure foreign_run(Foreign* foreign, const ForeignCommand* command, uint32_t lanes, const uint32_t* cpus);
+// Sets `foreign` up to resolve `command` on up to `capacity` lanes: reserves its arena, and pushes its inputs
 // and its lanes' states. Returns false, with foreign->failure saying why, if `capacity` is 0 or past
 // BUSTER_LANE_MAX_COUNT or the arena can't hold them; release `foreign` either way.
-static __attribute__((unused)) bool foreign_begin(Foreign* foreign, const ForeignCommand* command, ForeignPath path, uint32_t capacity);
+static __attribute__((unused)) bool foreign_begin(Foreign* foreign, const ForeignCommand* command, uint32_t capacity);
 // Opens the command line's inputs on the calling thread, as lane 0 (foreign_open_input), in link order, until the
 // objects among them, and the archives under --whole-archive, come to `enough` bytes, or every one is open; returns
 // those bytes, or 0 once one fails (lane 0's failure, as in the open phase, which the link then fails in on any number
@@ -7824,10 +7815,9 @@ static void foreign_lane_main(void* argument)
     lane_sync();
 }
 
-static bool foreign_begin(Foreign* foreign, const ForeignCommand* command, ForeignPath path, uint32_t capacity)
+static bool foreign_begin(Foreign* foreign, const ForeignCommand* command, uint32_t capacity)
 {
     *foreign = (Foreign){
-        .path = path,
         .lanes = capacity,
         .command = command,
         .arena = arena_reserve(BUSTER_FOREIGN_ARENA_BYTES),
@@ -7924,9 +7914,9 @@ static ForeignFailure foreign_run_lanes(Foreign* foreign, uint32_t lanes, const 
     return result;
 }
 
-static ForeignFailure foreign_run(Foreign* foreign, const ForeignCommand* command, ForeignPath path, uint32_t lanes, const uint32_t* cpus)
+static ForeignFailure foreign_run(Foreign* foreign, const ForeignCommand* command, uint32_t lanes, const uint32_t* cpus)
 {
-    foreign_begin(foreign, command, path, lanes);
+    foreign_begin(foreign, command, lanes);
     return foreign_run_lanes(foreign, lanes, cpus);
 }
 

@@ -326,7 +326,7 @@ static void foreign_stack_test_case(ForeignTestTally* tally, const char* directo
         {
             const uint64_t iteration = arena->length;
             Foreign foreign;
-            foreign_run(&foreign, &command, path == 0 ? FOREIGN_PATH_EXACT : FOREIGN_PATH_VECTOR, foreign_test_lanes[l], 0);
+            foreign_run(&foreign, &command, foreign_test_lanes[l], 0);
             char detail[256];
             snprintf(detail, sizeof(detail), "%s, %s on %u lanes", fixture->name, path == 0 ? "exact" : "vector", foreign_test_lanes[l]);
             foreign_test_expect(tally, foreign.failure.error == FOREIGN_ERROR_NONE, "resolve stack fixture", detail);
@@ -455,7 +455,7 @@ static void foreign_stack_test_retry(ForeignTestTally* tally, const char* direct
         {
             const uint64_t iteration = arena->length;
             Foreign foreign;
-            foreign_run(&foreign, &command, path == 0 ? FOREIGN_PATH_EXACT : FOREIGN_PATH_VECTOR, foreign_test_lanes[l], 0);
+            foreign_run(&foreign, &command, foreign_test_lanes[l], 0);
             char detail[128];
             snprintf(detail, sizeof(detail), "invalid priority %s stack, %s on %u lanes", before ? "before" : "after",
                      path == 0 ? "exact" : "vector", foreign_test_lanes[l]);

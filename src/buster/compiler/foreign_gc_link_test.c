@@ -302,7 +302,7 @@ static void foreign_gc_link_test_refused(ForeignTestTally* tally, const Foreign*
                 const ForeignLink original_output = output;
                 const ForeignLink original_input = *input;
                 ForeignLink* destination = failure == 4 ? input : &output;
-                const ForeignLinkResult result = foreign_gc_link(destination, foreign, input, &invalid, path == 0 ? FOREIGN_PATH_EXACT : FOREIGN_PATH_VECTOR, &arena, &names);
+                const ForeignLinkResult result = foreign_gc_link(destination, foreign, input, &invalid, &arena, &names);
                 foreign_test_expect(tally, result.error != FOREIGN_LINK_ERROR_NONE, "invalid, aliased or exhausted GC output is refused", 0);
                 if (path == 0)
                 {
@@ -344,7 +344,7 @@ static void foreign_gc_link_test_whole_unwind(ForeignTestTally* tally, const For
     for (uint32_t path = 0; path < 2; path += 1)
     {
         ForeignLink output = { 0 };
-        const ForeignLinkResult result = foreign_gc_link(&output, foreign, input, &retained, path == 0 ? FOREIGN_PATH_EXACT : FOREIGN_PATH_VECTOR, &arena, &names);
+        const ForeignLinkResult result = foreign_gc_link(&output, foreign, input, &retained, &arena, &names);
         foreign_test_expect(tally, frame != 0 && result.error == FOREIGN_LINK_ERROR_NONE, "explicitly retained EH fragment is supported", 0);
         if (result.error == FOREIGN_LINK_ERROR_NONE)
         {
@@ -461,7 +461,7 @@ static void foreign_gc_link_test_program(ForeignTestTally* tally, const char* di
     if (command_ready)
     {
         Foreign foreign;
-        foreign_run(&foreign, &command, FOREIGN_PATH_VECTOR, 1, 0);
+        foreign_run(&foreign, &command, 1, 0);
         Arena input_arena = arena_reserve(1ull << 24);
         Arena input_names = arena_reserve(1ull << 20);
         ForeignLink input = { 0 };
@@ -518,7 +518,7 @@ static void foreign_gc_link_test_program(ForeignTestTally* tally, const char* di
                 String8 bytes[2] = { 0 };
                 for (uint32_t path = 0; path < 2; path += 1)
                 {
-                    const ForeignLinkResult result = foreign_gc_link(&compact[path], &foreign, &input, &roots, path == 0 ? FOREIGN_PATH_EXACT : FOREIGN_PATH_VECTOR,
+                    const ForeignLinkResult result = foreign_gc_link(&compact[path], &foreign, &input, &roots, 
                                                                     &arenas[path], &names[path]);
                     accepted[path] = result.error == FOREIGN_LINK_ERROR_NONE;
                     char detail[128];
@@ -579,7 +579,7 @@ static void foreign_gc_link_test_program(ForeignTestTally* tally, const char* di
                         input.link.atoms.fixup_begin[empty] = 1;
                         input.link.atoms.fixup_count[empty] = 1;
                         ForeignLink output = { 0 };
-                        const ForeignLinkResult result = foreign_gc_link(&output, &foreign, &input, &roots, FOREIGN_PATH_VECTOR, &arenas[0], &names[0]);
+                        const ForeignLinkResult result = foreign_gc_link(&output, &foreign, &input, &roots, &arenas[0], &names[0]);
                         const uint32_t section = result.import.section;
                         foreign_test_expect(tally, result.error == FOREIGN_LINK_ERROR_INPUT && result.object == 1 && section < input.objects[1].section_count &&
                                                   input.objects[1].section_atoms[section] == empty, "a fixup outside every unwind record identifies its input section", 0);
@@ -643,7 +643,7 @@ static void foreign_gc_link_test_undefined(ForeignTestTally* tally, const char* 
             if (prepared)
             {
                 Foreign foreign;
-                foreign_run(&foreign, &command, path == 0 ? FOREIGN_PATH_EXACT : FOREIGN_PATH_VECTOR, 1, 0);
+                foreign_run(&foreign, &command, 1, 0);
                 Arena input_arena = arena_reserve(1ull << 24);
                 Arena input_names = arena_reserve(1ull << 20);
                 ForeignLink strict = { 0 };
@@ -688,7 +688,7 @@ static void foreign_gc_link_test_undefined(ForeignTestTally* tally, const char* 
                         const uint64_t output_mark = arena.length;
                         const uint64_t name_mark = names.length;
                         const ForeignLinkResult result = foreign_gc_link(&output, &foreign, &input, &roots,
-                                                                        path == 0 ? FOREIGN_PATH_EXACT : FOREIGN_PATH_VECTOR, &arena, &names);
+                                                                        &arena, &names);
                         if (mode == 0)
                         {
                             foreign_test_expect(tally, result.error == FOREIGN_LINK_ERROR_NONE, "dead strong undefined does not prevent GC output", descriptions[mode]);

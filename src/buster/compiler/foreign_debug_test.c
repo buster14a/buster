@@ -348,10 +348,10 @@ static void foreign_debug_test_variant(ForeignTestTally* tally, const char* dire
     {
         foreign_test_pie_end(line, system);
     }
-    // link-foreign on 1 lane, on 8, by the exact path, and with -S.
-    static const char* const ways[4] = { "--lanes=1", "--lanes=8", "--scalar", "-S" };
+    // link-foreign on 1 lane, on 8, and with -S.
+    static const char* const ways[3] = { "--lanes=1", "--lanes=8", "-S" };
     String8 files[4] = { 0 };
-    for (uint32_t way = 0; ready && way < 4; way += 1)
+    for (uint32_t way = 0; ready && way < 3; way += 1)
     {
         ForeignTestPath output;
         ForeignTestPath errors;
@@ -395,12 +395,12 @@ static void foreign_debug_test_variant(ForeignTestTally* tally, const char* dire
         bool any = false;
         char sizes[4096];
         foreign_debug_test_sizes(files[way], sizes, sizeof(sizes), &any);
-        foreign_test_expect(tally, files[way].pointer == 0 || any == (way != 3), "the debug sections are written, and left out with -S", output);
+        foreign_test_expect(tally, files[way].pointer == 0 || any == (way != 2), "the debug sections are written, and left out with -S", output);
     }
-    for (uint32_t way = 1; ready && way < 3; way += 1)
+    for (uint32_t way = 1; ready && way < 2; way += 1)
     {
         foreign_test_expect(tally, files[0].pointer != 0 && files[way].pointer != 0 && files[0].length == files[way].length && memcmp(files[0].pointer, files[way].pointer, files[0].length) == 0,
-                            "the same bytes on 8 lanes and by the exact path as on 1", variant->name);
+                            "the same bytes on 8 lanes as on 1", variant->name);
     }
     if (ready && cross_check && files[0].pointer != 0)
     {
@@ -811,9 +811,9 @@ static void foreign_debug_test_sections(ForeignTestTally* tally, const char* dir
             foreign_test_add(line, objects[fixture], true, true);
             foreign_test_pie_end(line, system);
         }
-        static const char* const ways[3] = { "--lanes=1", "--lanes=8", "--scalar" };
+        static const char* const ways[2] = { "--lanes=1", "--lanes=8" };
         String8 files[3] = { 0 };
-        for (uint32_t way = 0; lined && way < 3; way += 1)
+        for (uint32_t way = 0; lined && way < 2; way += 1)
         {
             ForeignTestPath output;
             ForeignTestPath link_errors;
@@ -852,11 +852,11 @@ static void foreign_debug_test_sections(ForeignTestTally* tally, const char* dir
                                     "no excluded debug byte, lld's tombstones into them, an empty section's place, and an empty relocation section's field", output);
             }
         }
-        for (uint32_t way = 1; lined && way < 3; way += 1)
+        for (uint32_t way = 1; lined && way < 2; way += 1)
         {
             foreign_test_expect(tally, files[0].pointer != 0 && files[way].pointer != 0 && files[0].length == files[way].length &&
                                        memcmp(files[0].pointer, files[way].pointer, files[0].length) == 0,
-                                "the same bytes on 8 lanes and by the exact path as on 1", objects[fixture]);
+                                "the same bytes on 8 lanes as on 1", objects[fixture]);
         }
         if (lined && cross_check)
         {
@@ -972,9 +972,9 @@ static void foreign_debug_test_names(ForeignTestTally* tally, const char* direct
     }
     for (uint32_t gc = 0; lined && gc < 2; gc += 1)
     {
-        static const char* const ways[3] = { "--lanes=1", "--lanes=8", "--scalar" };
+        static const char* const ways[2] = { "--lanes=1", "--lanes=8" };
         String8 files[3] = { 0 };
-        for (uint32_t way = 0; way < 3; way += 1)
+        for (uint32_t way = 0; way < 2; way += 1)
         {
             ForeignTestPath output;
             ForeignTestPath link_errors;
@@ -1005,11 +1005,11 @@ static void foreign_debug_test_names(ForeignTestTally* tally, const char* direct
             foreign_test_expect(tally, foreign_debug_test_names_hold(files[way], gc != 0),
                                 gc != 0 ? ".debug_names' fields to code section GC dropped are all ones, lld's tombstone" : ".debug_names' fields hold their functions' addresses", output);
         }
-        for (uint32_t way = 1; way < 3; way += 1)
+        for (uint32_t way = 1; way < 2; way += 1)
         {
             foreign_test_expect(tally, files[0].pointer != 0 && files[way].pointer != 0 && files[0].length == files[way].length &&
                                        memcmp(files[0].pointer, files[way].pointer, files[0].length) == 0,
-                                "the same bytes on 8 lanes and by the exact path as on 1", object);
+                                "the same bytes on 8 lanes as on 1", object);
         }
         if (cross_check)
         {
@@ -1097,9 +1097,9 @@ static void foreign_debug_test_offsets(ForeignTestTally* tally, const char* dire
             foreign_test_add(line, object, true, true);
             foreign_test_pie_end(line, system);
         }
-        static const char* const ways[3] = { "--lanes=1", "--lanes=8", "--scalar" };
+        static const char* const ways[2] = { "--lanes=1", "--lanes=8" };
         String8 files[3] = { 0 };
-        for (uint32_t way = 0; lined && way < 3; way += 1)
+        for (uint32_t way = 0; lined && way < 2; way += 1)
         {
             ForeignTestPath output;
             ForeignTestPath link_errors;
@@ -1143,11 +1143,11 @@ static void foreign_debug_test_offsets(ForeignTestTally* tally, const char* dire
                 foreign_test_expect(tally, status > 0, "link-foreign refuses a 32-bit field's value past its range", output);
             }
         }
-        for (uint32_t way = 1; lined && fixture == 0 && way < 3; way += 1)
+        for (uint32_t way = 1; lined && fixture == 0 && way < 2; way += 1)
         {
             foreign_test_expect(tally, files[0].pointer != 0 && files[way].pointer != 0 && files[0].length == files[way].length &&
                                        memcmp(files[0].pointer, files[way].pointer, files[0].length) == 0,
-                                "the same bytes on 8 lanes and by the exact path as on 1", object);
+                                "the same bytes on 8 lanes as on 1", object);
         }
         // lld's, where it agrees: the fields with a symbol, and the two with a symbol past the range refused.
         if (lined && cross_check && fixture <= 2)
@@ -1391,9 +1391,9 @@ static void foreign_debug_test_strings(ForeignTestTally* tally, const char* dire
             }
             foreign_test_pie_end(line, system);
         }
-        static const char* const ways[4] = { "--lanes=1", "--lanes=8", "--scalar", "--no-merge-debug-strings" };
+        static const char* const ways[3] = { "--lanes=1", "--lanes=8", "--no-merge-debug-strings" };
         String8 files[4] = { 0 };
-        for (uint32_t way = 0; lined && way < 4; way += 1)
+        for (uint32_t way = 0; lined && way < 3; way += 1)
         {
             ForeignTestPath output;
             ForeignTestPath link_errors;
@@ -1423,7 +1423,7 @@ static void foreign_debug_test_strings(ForeignTestTally* tally, const char* dire
                 files[way] = status == 0 ? foreign_test_read(arena, output) : (String8){ 0 };
                 char* run[] = { output, 0 };
                 foreign_test_expect(tally, status == 0 && object_test_run(run, "/dev/null", "/dev/null") == 0, "the program runs", output);
-                const bool merged = way != 3;
+                const bool merged = way != 2;
                 foreign_test_expect(tally, files[way].pointer != 0 && foreign_debug_test_strings_hold(files[way], merged ? 12 + 551 : 31 + 31 + 12 + 524, merged ? 23 : 11 + 23, merged, true),
                                     merged ? "each reference reads its string, each distinct string is once, and the sections have the distinct strings' bytes" :
                                              "without the merge each reference reads its string from the objects' own sections",
@@ -1448,7 +1448,7 @@ static void foreign_debug_test_strings(ForeignTestTally* tally, const char* dire
                 const uint8_t* marker = file.pointer != 0 ? foreign_debug_test_marked(file, ".debug_info", 0x5a5a5a0b, 4, 4) : 0;
                 const uint8_t* bytes = strings != 0 ? dynamic_test_bytes(&image, strings) : 0;
                 // Merged or not, the first's 31 bytes and this one's 8, which lead where the strings are merged.
-                const uint64_t at = way != 3 ? 0 : 31;
+                const uint64_t at = way != 2 ? 0 : 31;
                 uint32_t field = UINT32_MAX;
                 const bool held = bytes != 0 && info != 0 && marker != 0 && strings->sh_size == 31 + 8 && memcmp(bytes + at, "rel", 4) == 0;
                 if (held)
@@ -1465,14 +1465,14 @@ static void foreign_debug_test_strings(ForeignTestTally* tally, const char* dire
                 const String8 file = status == 0 ? foreign_test_read(arena, output) : (String8){ 0 };
                 const DynamicTestImage image = dynamic_test_image(file);
                 const Elf64_Shdr* strings = dynamic_test_section(&image, ".debug_str");
-                foreign_test_expect(tally, strings != 0 && strings->sh_size == (way != 3 ? 11 + 6 + 11 + 31 : 32 + 11 + 6 + 11) && strings->sh_addralign == 4,
+                foreign_test_expect(tally, strings != 0 && strings->sh_size == (way != 2 ? 11 + 6 + 11 + 31 : 32 + 11 + 6 + 11) && strings->sh_addralign == 4,
                                     "sections to merge that are aligned, of wider characters or not of strings are contributions as any other", link_errors);
             }
             else if (link == 5)
             {
                 foreign_test_expect(tally, status > 0, "a reference to a string whose value is past its four bytes is refused", link_errors);
             }
-            else if (way != 3)
+            else if (way != 2)
             {
                 const String8 message = foreign_test_read(arena, link_errors);
                 const char* file = strrchr(objects[refused], '/');
@@ -1487,11 +1487,11 @@ static void foreign_debug_test_strings(ForeignTestTally* tally, const char* dire
                 foreign_test_expect(tally, status == 0, "the same objects link without the merge", link_errors);
             }
         }
-        for (uint32_t way = 1; lined && link == 0 && way < 3; way += 1)
+        for (uint32_t way = 1; lined && link == 0 && way < 2; way += 1)
         {
             foreign_test_expect(tally, files[0].pointer != 0 && files[way].pointer != 0 && files[0].length == files[way].length &&
                                        memcmp(files[0].pointer, files[way].pointer, files[0].length) == 0,
-                                "the same bytes on 8 lanes and by the exact path as on 1", "merged strings");
+                                "the same bytes on 8 lanes as on 1", "merged strings");
         }
         if (lined && cross_check && link < 4)
         {
@@ -1685,10 +1685,10 @@ static void foreign_debug_test_fields(ForeignTestTally* tally, const char* direc
             foreign_test_add(line, object, true, true);
             foreign_test_pie_end(line, system);
         }
-        static const char* const ways[3] = { "--lanes=1", "--lanes=8", "--scalar" };
+        static const char* const ways[2] = { "--lanes=1", "--lanes=8" };
         String8 files[3] = { 0 };
         String8 messages[3] = { 0 };
-        for (uint32_t way = 0; lined && way < 3; way += 1)
+        for (uint32_t way = 0; lined && way < 2; way += 1)
         {
             ForeignTestPath output;
             ForeignTestPath link_errors;
@@ -1729,7 +1729,7 @@ static void foreign_debug_test_fields(ForeignTestTally* tally, const char* direc
                 foreign_test_expect(tally, foreign_debug_test_fields_hold(files[way], name), "fields out of order as they are, and a debug section at its alignment", output);
             }
         }
-        for (uint32_t way = 1; lined && way < 3; way += 1)
+        for (uint32_t way = 1; lined && way < 2; way += 1)
         {
             const bool same = refused ? messages[0].pointer != 0 && messages[way].pointer != 0 && strcmp(messages[0].pointer, messages[way].pointer) == 0 :
                                         files[0].pointer != 0 && files[way].pointer != 0 && files[0].length == files[way].length &&
@@ -1886,11 +1886,11 @@ static void foreign_debug_test_chunks(ForeignTestTally* tally, const char* direc
         foreign_test_pie_end(line, system);
     }
     // The last way's output is a FIFO, which a reader copies to a file.
-    static const char* const ways[6] = { "--lanes=1", "--lanes=2", "--lanes=3", "--lanes=8", "--scalar", "--lanes=3" };
+    static const char* const ways[5] = { "--lanes=1", "--lanes=2", "--lanes=3", "--lanes=8", "--lanes=3" };
     String8 files[6] = { 0 };
-    for (uint32_t way = 0; lined && way < 6; way += 1)
+    for (uint32_t way = 0; lined && way < 5; way += 1)
     {
-        const bool ordered = way == 5;
+        const bool ordered = way == 4;
         ForeignTestPath output;
         ForeignTestPath copy;
         ForeignTestPath link_errors;
@@ -2024,8 +2024,8 @@ static void foreign_debug_test_zero_streams(ForeignTestTally* tally, const char*
             foreign_test_add(line, copy_path, true, true);
             foreign_test_pie_end(line, system);
         }
-        static const char* const ways[3] = { "--lanes=1", "--lanes=8", "--scalar" };
-        for (uint32_t way = 0; lined && way < 3; way += 1)
+        static const char* const ways[2] = { "--lanes=1", "--lanes=8" };
+        for (uint32_t way = 0; lined && way < 2; way += 1)
         {
             ForeignTestPath output;
             ForeignTestPath link_errors;
@@ -2473,7 +2473,7 @@ static void foreign_debug_test_storage(ForeignTestTally* tally)
         .relocations = &relocation,
         .relocation_count = 1,
     };
-    const Foreign foreign = { .objects = objects, .object_count = 2, .path = FOREIGN_PATH_VECTOR };
+    const Foreign foreign = { .objects = objects, .object_count = 2 };
     const uint32_t order[] = { 0, 1 };
     ImportObject imported[2] = { 0 };
     ForeignLink output = { .objects = imported };

@@ -30,27 +30,15 @@ typedef struct ForeignGcBenchmarkVariant ForeignGcBenchmarkVariant;
 struct ForeignGcBenchmarkVariant
 {
     const char* name;
-    ForeignPath path;
     bool collect;
 };
 
 static const ForeignGcBenchmarkVariant foreign_gc_benchmark_variants[] = {
     {
-        .name = "no-gc-exact",
-        .path = FOREIGN_PATH_EXACT,
-    },
-    {
-        .name = "gc-exact",
-        .path = FOREIGN_PATH_EXACT,
-        .collect = true,
-    },
-    {
         .name = "no-gc-vector",
-        .path = FOREIGN_PATH_VECTOR,
     },
     {
         .name = "gc-vector",
-        .path = FOREIGN_PATH_VECTOR,
         .collect = true,
     },
 };
@@ -528,7 +516,7 @@ static ForeignGcBenchmarkSample foreign_gc_benchmark_sample(const ForeignGcBench
     const uint64_t start = foreign_now();
     Arena arena = arena_reserve(1ull << 32);
     Arena names = arena_reserve(1ull << 30);
-    foreign_run(&foreign, &input->command, variant->path, 1, 0);
+    foreign_run(&foreign, &input->command, 1, 0);
     const uint64_t resolved = foreign_now();
     sample.built = variant->collect ? foreign_link_build_for_gc(&converted, &foreign, &arena, &names, RUNTIME_KIND_STATIC, (String8){ 0 }, (ForeignLinkOptions){ .entry = foreign_string("_start") }) :
                                      foreign_link_build(&converted, &foreign, &arena, &names);
@@ -539,7 +527,7 @@ static ForeignGcBenchmarkSample foreign_gc_benchmark_sample(const ForeignGcBench
         const ForeignGcRoots roots = {
             .entry = foreign_link_test_symbol(&foreign, &converted, "_start"),
         };
-        sample.collected = foreign_gc_link(&collected, &foreign, &converted, &roots, variant->path, &arena, &names);
+        sample.collected = foreign_gc_link(&collected, &foreign, &converted, &roots, &arena, &names);
         result = &collected;
     }
     const uint64_t collected_at = foreign_now();

@@ -330,9 +330,9 @@ static bool foreign_unwind_benchmark_equal(const ForeignUnwindBenchmarkFixture* 
     return same;
 }
 
-static __attribute__((noinline)) ForeignUnwindResult foreign_unwind_benchmark_prune(const ForeignUnwindInput* input, ForeignPath path, Arena* arena, ForeignUnwind* output)
+static __attribute__((noinline)) ForeignUnwindResult foreign_unwind_benchmark_prune(const ForeignUnwindInput* input, Arena* arena, ForeignUnwind* output)
 {
-    return foreign_unwind_prune(input, path, arena, output);
+    return foreign_unwind_prune(input, arena, output);
 }
 
 static int foreign_unwind_benchmark_compare(const void* left, const void* right)
@@ -372,7 +372,6 @@ static bool foreign_unwind_benchmark_case(uint32_t fdes, ForeignUnwindBenchmarkP
         for (uint32_t turn = 0; valid && turn < 2; turn += 1)
         {
             const uint32_t path = (pass + turn) & 1;
-            const ForeignPath implementation = path == 0 ? FOREIGN_PATH_EXACT : FOREIGN_PATH_VECTOR;
             Arena* arena = &outputs[path];
             arena_pop_to(arena, 0);
             ForeignUnwind output = { 0 };
@@ -385,7 +384,7 @@ static bool foreign_unwind_benchmark_case(uint32_t fdes, ForeignUnwindBenchmarkP
             }
             if (valid)
             {
-                result = foreign_unwind_benchmark_prune(&fixture.input, implementation, arena, &output);
+                result = foreign_unwind_benchmark_prune(&fixture.input, arena, &output);
                 __asm__ volatile("" : : "r"(output.bytes.pointer), "r"(output.records), "r"(output.relocations) : "memory");
                 if (pass >= 2)
                 {

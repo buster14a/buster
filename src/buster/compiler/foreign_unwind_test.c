@@ -224,7 +224,7 @@ static void foreign_unwind_test_kept(ForeignTestTally* tally, const ForeignUnwin
         ImportSymbols symbols;
         const ForeignUnwindInput input = foreign_unwind_test_input(fixture, &symbols);
         ForeignUnwind output = { 0 };
-        const ForeignUnwindResult result = foreign_unwind_prune(&input, path == 0 ? FOREIGN_PATH_EXACT : FOREIGN_PATH_VECTOR, arena, &output);
+        const ForeignUnwindResult result = foreign_unwind_prune(&input, arena, &output);
         foreign_test_expect(tally, result.error == FOREIGN_UNWIND_ERROR_NONE, "prune accepted records", detail);
         foreign_test_expect(tally, memcmp(fixture, original, sizeof(original)) == 0, "pruning preserves all input storage", detail);
         if (result.error == FOREIGN_UNWIND_ERROR_NONE)
@@ -374,7 +374,7 @@ static ForeignUnwindResult foreign_unwind_test_refused(ForeignTestTally* tally, 
         uint8_t original_output[sizeof(output)];
         memset(&output, 0xa5, sizeof(output));
         memcpy(original_output, &output, sizeof(output));
-        const ForeignUnwindResult result = foreign_unwind_prune(input, path == 0 ? FOREIGN_PATH_EXACT : FOREIGN_PATH_VECTOR, arena, &output);
+        const ForeignUnwindResult result = foreign_unwind_prune(input, arena, &output);
         foreign_test_expect(tally, result.error != FOREIGN_UNWIND_ERROR_NONE, "refuse malformed or unsupported unwind input", detail);
         if (path == 0)
         {

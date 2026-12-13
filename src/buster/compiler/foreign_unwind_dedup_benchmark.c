@@ -29,27 +29,15 @@ typedef struct ForeignUnwindDedupBenchmarkVariant ForeignUnwindDedupBenchmarkVar
 struct ForeignUnwindDedupBenchmarkVariant
 {
     const char* name;
-    ForeignPath path;
     bool dedup;
 };
 
 static const ForeignUnwindDedupBenchmarkVariant foreign_unwind_dedup_benchmark_variants[] = {
     {
-        .name = "no-dedup-exact",
-        .path = FOREIGN_PATH_EXACT,
-    },
-    {
-        .name = "dedup-exact",
-        .path = FOREIGN_PATH_EXACT,
-        .dedup = true,
-    },
-    {
         .name = "no-dedup-vector",
-        .path = FOREIGN_PATH_VECTOR,
     },
     {
         .name = "dedup-vector",
-        .path = FOREIGN_PATH_VECTOR,
         .dedup = true,
     },
 };
@@ -454,7 +442,7 @@ static ForeignUnwindDedupBenchmarkSample foreign_unwind_dedup_benchmark_sample(c
     const uint64_t start = foreign_now();
     Arena arena = arena_reserve(1ull << 32);
     Arena names = arena_reserve(1ull << 30);
-    foreign_run(&foreign, &input->command, variant->path, 1, 0);
+    foreign_run(&foreign, &input->command, 1, 0);
     const uint64_t resolved = foreign_now();
     sample.built = foreign_link_build(&converted, &foreign, &arena, &names);
     const uint64_t converted_at = foreign_now();
@@ -462,7 +450,7 @@ static ForeignUnwindDedupBenchmarkSample foreign_unwind_dedup_benchmark_sample(c
     if (sample.built.error == FOREIGN_LINK_ERROR_NONE && variant->dedup)
     {
         const ForeignGcRoots roots = { .entry = foreign_link_test_symbol(&foreign, &converted, "_start") };
-        sample.pooled = foreign_unwind_dedup_link(&pooled, &foreign, &converted, &roots, variant->path, &arena, &names);
+        sample.pooled = foreign_unwind_dedup_link(&pooled, &foreign, &converted, &roots, &arena, &names);
         sample.fallback = sample.pooled.error == FOREIGN_LINK_ERROR_UNSUPPORTED;
         result = sample.pooled.error == FOREIGN_LINK_ERROR_NONE ? &pooled.converted : result;
     }
