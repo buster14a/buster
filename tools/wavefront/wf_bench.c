@@ -9,7 +9,7 @@
 //   - Reports the SMT sibling's busy share over the timed window (from /proc/stat) and rejects a run
 //     where it exceeds --sibling-max (default 2%).
 //   - Keeps every sample in run order (--raw FILE) and labels the untimed warm-up run "first".
-//   - --pair: interleaves several commands round by round (ABBA order) for paired comparisons.
+//   - --pair: interleaves several commands round by round (rotating the start slot) for paired comparisons.
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -613,9 +613,10 @@ static bool wfb_sibling_ok(double pct, double max_pct, int sibling)
 #define WFB_MAX_VARIANTS 8
 #define WFB_MAX_REPS 1024
 
-// --pair: variants separated by ":::" after "--", each "LABEL cmd args...". Rounds alternate the
-// order (A B, B A, ...); every sample is printed in run order, then medians and per-round ratios
-// of each variant against the first.
+// --pair: variants separated by ":::" after "--", each "LABEL cmd args...". Each round starts one
+// slot later (A B C, B C A, C A B, ...), so every variant runs in every slot and none follows itself
+// more than another; every sample is printed in run order, then medians and per-round ratios of
+// each variant against the first.
 static int wfb_pair_main(char** groups, int ngroups_args, int reps, uint64_t src_bytes, FILE* raw, int sibling, double sib_max)
 {
     char** var_argv[WFB_MAX_VARIANTS];
@@ -646,7 +647,7 @@ static int wfb_pair_main(char** groups, int ngroups_args, int reps, uint64_t src
     {
         for (int k = 0; k < nv; k += 1)
         {
-            const int v = (r % 2 == 0) ? k : (nv - 1 - k);
+            const int v = (r + k) % nv;
             WfbRun cur;
             if (!wfb_spawn_wait4(var_argv[v], &cur)) return 1;
             walls[v][r] = cur.wall_ns;
