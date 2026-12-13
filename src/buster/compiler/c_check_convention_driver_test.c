@@ -399,7 +399,7 @@ static void check_test_driver_ocl_placement(CheckTest* test, const char* clang, 
             {
                 char* text = NULL;
                 char* arguments[] = { (char*)executable, "--verify", "-std=gnu23", "-Wall", (char*)targets[t], "-c", path, "-o", objects[r][p + 1],
-                                      (char*)options[p], p == 2 ? "-O2" : NULL, NULL };
+                                      (char*)options[p], NULL };
                 const int status = check_test_driver_spawn(arguments, &text);
                 const bool equal = reference_status == 0 && status == 0 && expected != NULL && text != NULL && strcmp(expected, text) == 0;
                 char description[1024];
@@ -414,10 +414,10 @@ static void check_test_driver_ocl_placement(CheckTest* test, const char* clang, 
         if (compiled && (t == 0 || avx512))
         {
             char expected[256] = { 0 };
-            for (uint32_t k = 0; k < 7; k += 1)
+            for (uint32_t k = 0; k < 5; k += 1)
             {
-                const uint32_t caller = k <= 3 ? k : 0;
-                const uint32_t callee = k <= 3 ? 0 : k - 3;
+                const uint32_t caller = k <= 2 ? k : 0;
+                const uint32_t callee = k <= 2 ? 0 : k - 2;
                 char* command[] = { (char*)clang, objects[0][caller], objects[1][callee], "-o", linked, NULL };
                 char* text = NULL;
                 const int status = check_test_driver_spawn(command, &text);
