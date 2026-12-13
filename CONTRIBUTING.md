@@ -16,6 +16,60 @@ repository. The required `Measurement storage policy` check rejects the retired
 `docs/measurements` path here, even on documentation-only pull requests. Move
 evidence from older branches to the performance repository before merging them.
 
+## Reporting issues in paths being deleted
+
+Some paths in this tree are being deleted rather than maintained, so an issue
+of any kind -- bug, enhancement, performance report, cleanup proposal, or test
+or documentation gap -- that concerns only one of them is not worth a claim or
+a fix:
+
+- **Direct path:** the direct-link binder (`bind.c`, `snapshot.c`, `dynamic.c`
+  and its driver glue; [#5001](https://github.com/buster14a/buster/issues/5001)).
+- **Tier 0:** `tier0*` and `unwind_tier0*`
+  ([#3817](https://github.com/buster14a/buster/issues/3817),
+  [#5003](https://github.com/buster14a/buster/issues/5003)).
+- **Legacy Tier 1:** the pre-sweep backend (`tier1_select*`, `tier1_allocate*`,
+  `tier1_liveness*`, `tier1_emit*`, `tier1_cfg*`, `tier1_schedule*`,
+  `tier1_problem*`; [#5002](https://github.com/buster14a/buster/issues/5002),
+  [#5004](https://github.com/buster14a/buster/issues/5004)).
+- **Legacy front ends:** `c_check_*`, `c_checker*` and `c_tape*`
+  ([#3817](https://github.com/buster14a/buster/issues/3817),
+  [#4996](https://github.com/buster14a/buster/issues/4996)).
+
+The wavefront engine ([#4961](https://github.com/buster14a/buster/issues/4961),
+branch `wavefront-engine`) replaces the front ends and the direct path, and the
+new optimizer ([#4336](https://github.com/buster14a/buster/issues/4336), the
+`tier1_sweep.c` spine) replaces Tier 0 and legacy Tier 1.
+
+Do not open a new issue of any kind whose subject is only a deleted path (for
+example a `--no-tape`/full-pipeline, Tier 0, legacy `--tier1`, pure-C direct-link
+or `c_tape*` bail, diagnostic or performance result), or whose fix would land
+only in deleted files. Instead, leave the evidence -- command or input and the
+observed difference, or the measurement -- as a comment on the relevant tracker
+(wavefront #4961; new optimizer #4336; front-end/Tier 0 retirement #3817;
+direct binder #5001; legacy Tier 1 #5002/#5004), labeled doomed-path-only and
+not filed under this section. Found while working a claimed issue or pull
+request, note it there; do not spawn a new issue or a fix for it.
+
+File the issue when any of these holds, and name the kept subject or the
+blocker in it:
+
+- it also concerns kept or shared code (below), whatever path reached it;
+- it blocks wavefront (#4961), the new optimizer (#4336, `tier1_sweep.c`), or a
+  deletion milestone;
+- it is in driver, option or file handling before a path is selected;
+- it is itself a blocker for deleting a path (report it as cleanup, in the
+  pattern of issues #4996 to #5004, not as an issue about the doomed code).
+
+Kept and shared code therefore remains reportable: wavefront and
+`tier1_sweep.c`; the x86-64 encoder, semantics and target tables; the ELF
+object writer and the `foreign*.c` linker; the runtime, import and baked-table
+code those use; lanes and parallelism; and diagnostics formatting shared with
+them. When in doubt, check a kept path first: a subject only a deleted path
+shows is doomed-path-only. This section does not retroactively close
+existing issues; a maintainer may close a doomed-path-only one pointing at its
+tracker above.
+
 ## Terms
 
 By intentionally submitting original material for inclusion in material
