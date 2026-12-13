@@ -12298,6 +12298,82 @@ static uint32_t wf_try_begin_stream_init_cold(WfEngine* eng, uint32_t count)
     return wf_stream_init_continue_cold(eng, p, false);
 }
 
+// A pointer parameter with a plain base, `[const] (T | void | char | int | unsigned char) *... [name]` before `,` or `)`,
+// with const, restrict or volatile among the stars, gets the type and last_ty_extra wf_parse_type gives it, without the
+// general specifier loop. On sqlite3.c these are most of the parameters the shorter forms below miss (#4961).
+static inline __attribute__((always_inline)) bool wf_try_ptr_param(WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t p,
+                                                                   uint32_t* out_next, uint32_t* out_ty, uint32_t* out_id)
+{
+    uint32_t q = p;
+    const bool base_const = kinds[q] == WF_TOK_KW_CONST;
+    if (base_const) q += 1u;
+    const uint8_t k = kinds[q];
+    uint32_t ty = 0u;
+    uint8_t td_ex = 0u;
+    bool ok = true;
+    if (k == WF_TOK_KW_VOID)
+    {
+        ty = wf_ty_void();
+        q += 1u;
+    }
+    else if (k == WF_TOK_KW_CHAR)
+    {
+        ty = wf_ty_scalar(0u, false);
+        q += 1u;
+    }
+    else if (k == WF_TOK_KW_INT)
+    {
+        ty = wf_ty_scalar(2u, false);
+        q += 1u;
+    }
+    else if (k == WF_TOK_KW_UNSIGNED && kinds[q + 1u] == WF_TOK_KW_CHAR)
+    {
+        ty = wf_ty_scalar(0u, true);
+        q += 2u;
+    }
+    else if (k == WF_TOK_IDENT && wf_bind_sym_kind(eng->binds[datas[q]]) == WF_SYM_TYPEDEF)
+    {
+        ty = wf_val_type(eng->binds[datas[q]]);
+        td_ex = eng->ident_ty_extra[datas[q]];
+        q += 1u;
+    }
+    else
+    {
+        ok = false;
+    }
+    bool top_const = base_const || (td_ex & 8u) != 0u;
+    bool ptr_const = (td_ex & 1u) != 0u;
+    uint32_t stars = 0u;
+    while (ok && (kinds[q] == WF_TOK_STAR || kinds[q] == WF_TOK_KW_CONST || kinds[q] == WF_TOK_KW_RESTRICT ||
+                  kinds[q] == WF_TOK_KW_VOLATILE))
+    {
+        if (kinds[q] == WF_TOK_STAR)
+        {
+            ptr_const = top_const;
+            top_const = false;
+            ty = wf_ty_ptr(ty, 0u);
+            stars += 1u;
+        }
+        else if (kinds[q] == WF_TOK_KW_CONST)
+        {
+            top_const = true;
+        }
+        q += 1u;
+    }
+    // A prototype may leave the parameter unnamed: its id is then 0, as in the general path.
+    const bool named = kinds[q] == WF_TOK_IDENT;
+    const uint32_t end = named ? q + 1u : q;
+    ok = ok && stars != 0u && (kinds[end] == WF_TOK_COMMA || kinds[end] == WF_TOK_RPAREN);
+    if (ok)
+    {
+        eng->last_ty_extra = (uint8_t)((ptr_const ? 1u : 0u) | (td_ex & 6u) | (top_const ? 8u : 0u));
+        *out_ty = (ty & BUSTER_WF_TY_ARRAY) != 0u ? wf_ty_decay_array(eng, ty) : ty;
+        *out_id = named ? datas[q] : 0u;
+        *out_next = end;
+    }
+    return ok;
+}
+
 BUSTER_WF_WARM
 static uint32_t wf_parse_fn_params_cold(
     WfEngine* eng, uint32_t p, uint32_t count, uint32_t base_ty,
@@ -12322,6 +12398,9 @@ static uint32_t wf_parse_fn_params_cold(
     {
         const uint32_t old_pp = p;
         const uint8_t pk0 = kinds[p];
+        uint32_t fp_next = 0u;
+        uint32_t fp_ty = 0u;
+        uint32_t fp_id = 0u;
         if (pk0 == WF_TOK_RPAREN)
         {
             if (nparams == 0u && p + 1u < count && kinds[p + 1u] == WF_TOK_SEMI)
@@ -12396,6 +12475,27 @@ static uint32_t wf_parse_fn_params_cold(
             }
         }
         else if (pk0 == WF_TOK_KW_VOID && pk1 == WF_TOK_RPAREN) { p += 2u; break; }
+        else if (wf_try_ptr_param(eng, kinds, datas, p, &fp_next, &fp_ty, &fp_id))
+        {
+            // A pointer: never special, no signature record, and 64 bits wide.
+            if (nparams < BUSTER_WF_MAX_PARAMS)
+            {
+                param_ids_ext[nparams] = fp_id;
+                param_types_ext[nparams] = fp_ty;
+                if (nparams < 6u)
+                {
+                    param_ids[nparams] = fp_id;
+                    param_types[nparams] = fp_ty;
+                    if (wf_ty_size_log2(fp_ty) == 3u) p64_mask |= UINT32_C(1) << nparams;
+                }
+                nparams += 1u;
+            }
+            else
+            {
+                wf_fail_cold(eng, "function parameter count exceeds BUSTER_WF_MAX_PARAMS");
+            }
+            p = fp_next;
+        }
         else if (pk0 == WF_TOK_DOT && p + 2u < count && pk1 == WF_TOK_DOT && kinds[p + 2u] == WF_TOK_DOT)
         {
             is_variadic = true;
