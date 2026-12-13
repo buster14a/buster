@@ -2,13 +2,19 @@
 
 A compile that keeps what the previous compile of the same unit already made. It is a layer over the
 [wavefront engine](wavefront.md) (`src/buster/compiler/c_wavefront_graft*.c`, driver `tools/wavefront/wf_graft.c`):
-the first compile of a unit is a wavefront compile that also records an index; a later compile reads the inputs,
-finds what changed, compiles only the changed function bodies with the same engine, and patches the object.
+a first build is a wavefront compile plus a list of its input files; the first build that finds a unit changed
+compiles it again and records an index; from then on a build reads the inputs, finds what changed, compiles only
+the changed function bodies with the same engine, and patches the object.
 
 **The gate:** every object graft writes is byte for byte what `buster-wf-cc` writes for the same sources from
 scratch. Whenever a check on the way cannot establish that, graft compiles the unit from scratch.
 
 Measured results and their limits: [buster-performance, `graft-2026-12-13`](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/graft-2026-12-13).
+On the 9700X against `buster-wf-cc` from scratch, for sqlite3.c, RAD's unity build, Lua's 33 units and musl's
+1,336: a build in which nothing changed is 13x to 24x faster with every input read and 34x to 98x trusting stat;
+a build after an edit in one function 4.3x to 12.7x and 6.5x to 19.3x. A first build is 4% to 9% slower, and the
+two builds that record (a unit's first edit, an edit outside every function) take 1.9x to 2.4x wavefront's time.
+A compile from scratch is not made faster by any of this.
 
 ## Tools
 
@@ -16,6 +22,7 @@ Measured results and their limits: [buster-performance, `graft-2026-12-13`](http
 | --- | --- | --- |
 | `buster-wf-graft` | `tools/wavefront/wf_graft.c` | `-c` driver with a cache directory; one unit or a batch |
 | `wf_graft_gates` | `tools/wavefront/wf_graft_gates.c` | Gates: edits against a from-scratch reference, batches, renumbering, test programs |
+| `wf_graft_bench` | `tools/wavefront/wf_graft_bench.c` | Timings: graft's cases against the reference driver, round by round, objects checked after every build |
 
 ```sh
 clang -O3 -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror -static -Isrc tools/wavefront/wf_graft.c -o build/buster-wf-graft
@@ -40,12 +47,34 @@ The flags are `buster-wf-cc`'s. Graft's own:
 | `--graft-trust-stat` | An input whose size, time, inode and device are the recorded ones is not read. Without it every input is read and hashed. |
 | `--graft-stats` | One line on stderr: what was done (`same`, `splice`, `full`, `refused`, `retry`, or a batch summary) and where the time went. |
 | `--graft-no-splice` | Never patch: an edit recompiles the unit. |
-| `--graft-record-all` | Batch: give every unit an index at its first build. |
+| `--graft-record-all` | Give every unit an index at its first build (the census and `--graft-info` need one). |
 | `--graft-info`, `--graft-census` | Print what the unit's index holds; for every function body, whether an edit inside it would be patched, and why not. |
 
 The cache key is this build of the compiler, the working directory, every argument that is neither an input nor
 the output nor graft's own, and the input. `SOURCE_DATE_EPOCH` pins `__DATE__` and `__TIME__` (graft builds only);
 a unit that expands them is patched only while it is set to the recorded value.
+
+## A unit's builds
+
+- **First build.** A plain compile; the cache gets a manifest of the files it read (their identity, and their
+  hash unless stat is trusted). Recording costs more than the compile it rides on (25.6 ms against 11.1 ms for
+  sqlite3.c), so a build that no edit follows does not pay for it.
+- **Nothing changed.** The manifest, or the index once there is one, is checked against the files, and the
+  object against what the last build left at the output path.
+- **First change.** The unit is compiled again, recorded: it gets its index. In a batch only a unit whose own
+  file changed gets one.
+- **Later changes** are patched by function where they can be (below), and otherwise the unit is compiled and
+  recorded again.
+
+The object lives in one place, the output path; the cache holds no copy. The index remembers which file it left
+there (device, inode, size, modification and change time) and, unless stat is trusted, its hash: an output that
+is gone or is another file means a compile from scratch. A patch writes the new object from the old one as it is
+made: bytes that did not change go from the old object's mapping to the file with no copy between, the rest
+through one 64 KB window. Where the cache and the output share a filesystem it is written over a spare file the
+cache keeps (the object before last, whose pages already exist) and the two swap names in one step
+(`renameat2`, `RENAME_EXCHANGE`); elsewhere it is written beside the output and renamed over it. Builds that use
+the cache run with transparent huge pages off (`PR_SET_THP_DISABLE`): they touch little memory, and with huge
+pages the kernel clears 2 MB for the first byte written to each fresh range, which was 31% of a small patch.
 
 ## How a unit is patched
 
@@ -54,6 +83,9 @@ a unit that expands them is patched only while it is set to the recorded value.
    function body, what it added to each section, the symbols it created; every `#define` and `#undef` on a clock
    that orders it against the bodies; every use of `__LINE__` and its kin; and what a body left behind for later
    code (below). Each input file is cut into segments, bodies and the text between them, with a 128-bit hash each.
+   The files are all the engine opened (its header cache), which includes those reached by `#include_next`; at
+   the end, what the logged directives say about every macro must be what the engine holds, or nothing of the
+   unit is ever compiled alone.
 2. **Verify.** Every segment is hashed again. Nothing changed: the object is current. Text outside bodies
    changed: compile from scratch. Bodies changed: those are the targets, with every later body of the same file
    that expands `__LINE__` when lines moved.
@@ -95,11 +127,12 @@ unit's index.
 
 - A unit is first compiled **plainly**: all such units go through one engine in its batch mode, as
   `buster-wf-cc a.c b.c ...` does, and nothing is recorded. Such a unit depends on its own file and on every
-  file any unit includes.
+  file any unit opened.
 - A unit gets an **index** when its own file is edited and nothing else changed for it; the edit after that is a
   patch. Units with an index are compiled in a process of their own, exactly as if named alone. More than eight
   at once are compiled plainly instead.
 - A header edit recompiles the units that read it plainly and drops their indexes.
+- A command with one unit is a batch of one until the unit has an index; whatever changes first gives it one.
 
 A file written less than 10 ms before a build has no trusted identity: the build after it reads or compiles
 once more.
@@ -119,6 +152,11 @@ wf_graft_gates --renumber --graft build/buster-wf-graft --work /dev/shm/rn -- [f
 wf_graft_gates --run-dir tests/graft --graft build/buster-wf-graft --work /dev/shm/run
 ```
 
+Two fixtures are for the first two gates. `tests/graft/edits/include_next_macro.c` (with `--mutate`) has bodies
+that use macros a file reached by `#include_next` defines; `tests/graft/include_next/` (with `--batch-inputs` on
+`area.c` and `edge.c`, `--batch-headers` on `far/shape.h`, and `-I.../near -I.../far`, all as absolute paths) has
+a header only `#include_next` reaches. Both fail on a build whose file list leaves such files out.
+
 The mutation gate's edits: a digit, a `;`, a newline, a statement, a statement with a line, a call to a new
 function, a string, a deleted line; they also break the source, and then both compilers must fail or produce the
 same object. The edited files are restored at the end; run it on a copy of the tree when anything else reads it.
@@ -126,6 +164,16 @@ With `SOURCE_DATE_EPOCH` set, RAD's reference is the graft driver itself with `B
 
 `--renumber` exists because a reduced unit numbers everything differently from the full unit: `WFG_STRUCT_BASE`,
 `WFG_ARRAY_BASE` and `WFG_IDENT_BASE` start a numbering higher, and the object must stay the same.
+
+## What the gates found in graft
+
+The recorder took its files from the engine's reusable copies, and the engine keeps none for a file reached by
+`#include_next` (how a compiler's `stdint.h` and `limits.h` hand over to the C library's). Every `#define` of
+such a file was missing from the log, and the file from the unit's inputs. One edit in 6,880 of sqlite3.c showed
+it: `powerOfTen` compiled alone had `UINT64_C` unexpanded, and inside a static initializer the engine takes
+`UINT64_C(1)` as two elements, so its tables came out twice as long. The manifest of unrecorded units had the
+same gap, and a change in such a file left objects stale. Both lists now come from every file the engine
+opened, and the two fixtures above hold the cases.
 
 ## What the gates found in the engine
 
