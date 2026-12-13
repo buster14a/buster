@@ -988,7 +988,12 @@ static void wf_hdr_rec_start_cold(WfEngine* eng, uint64_t dev, uint64_t ino, uin
     if (pool == NULL || pool->var_count >= BUSTER_WF_HR_MAX_VARS || pool->rec_depth >= BUSTER_WF_HR_REC_STACK) return;
     // Skip pushing a new recorder for multi-inclusion/X-macro headers (e.g. <bits/alltypes.h>) once variant cap is reached,
     // letting nested includes record directly into their parent recorder instead of aborting the parent on commit!
-    const uint32_t vcap = pool->rec_depth > 0u ? 16u : 32u;
+    // A header records at most 4 variants. A parent inlines its nested headers, so it depends on their state too: musl's
+    // headers split into a variant per set of `__NEED_*`/`__DEFINED_*` macros already defined. With 32 variants a
+    // header, 71% of musl's recorded variants were never replayed. On musl's 1,336-unit batch, 4 against 32/16 is 9.1%
+    // faster in the given order and 11.6% in a shuffled one (2 reads 4.5%, 8 reads 8.4%), and Lua's batch is 1.5% faster
+    // (#4961, measured on the 9700X).
+    const uint32_t vcap = 4u;
     uint32_t slot = wf_hdr_ino_hash(dev, ino);
     for (uint32_t pr = 0u; pr < 64u; pr += 1u)
     {
