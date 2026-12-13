@@ -839,7 +839,7 @@ static void foreign_driver_test_cases(ForeignTestTally* tally, const char* direc
                 (char*)"-u",
                 (char*)"--gc-sections",
                 (char*)"-u",
-                (char*)
+                (char*)"--scalar",
                 files->options,
             },
             .success = true,
