@@ -45,6 +45,39 @@ clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_gates.c -o build/wf_gates
   ```
   Counts all nine M0 categories (statements by kind/length and `<= 64`-token slice coverage, records by operator/form/type class and cold rate, calls by arity and argument forms, member accesses and offsets/bit-fields, macro stops by plan kind, directive lines and skipped groups, file-scope declarations vs used symbols, locals/shadows per function, body tokens, and C17/GNU idioms) and writes a binary `WFR1` recording for M1 kernel prototyping in `tools/wavefront/wf_kernels.c`.
 
+## Timing and code placement (`wf_bench`, `wf_pad.c`)
+
+- **`wf_bench`** (`tools/wavefront/wf_bench.c`) pins itself once to `--cpu N` (default 2). It times
+  fresh processes with `posix_spawn` and `wait4`, so no launcher sits inside the timer.
+  - It reports the SMT sibling's busy share over the timed window and fails above `--sibling-max`
+    (default 2%). On the 9700X the sibling of CPU 2 is offline, and it says so.
+  - The untimed warm-up run is printed as `first`. `--raw FILE` keeps every sample in run order.
+  - `--perf-reps K` reads `perf stat -j` by key and rejects a running share that is not finite, is
+    above 100 or under 99.5%, and any zero event runtime. `--self-test` checks the reader (7 cases).
+  - `--perproc-list FILE` times one command a line; with `--perf-reps` the whole list is counted
+    through `--run-list-once`.
+  - `--pair -- LABEL cmd... ::: LABEL cmd...` interleaves builds round by round, starting each
+    round one slot later, and prints per-round ratios against the first.
+
+  ```sh
+  build/wf_bench --reps 31 --bytes 9507037 --raw pair.raw --pair -- base build/a/buster-wf-cc -c -w -Idir dir/sqlite3.c -o /dev/shm/a.o ::: head build/b/buster-wf-cc -c -w -Idir dir/sqlite3.c -o /dev/shm/b.o
+  ```
+- **Code placement** (`tools/wavefront/wf_pad.c`). Link it before the driver so that its `.text`
+  precedes the compiler's; `WF_PAD_BYTES` then moves every function after it. Save `nm` of the hot
+  symbols with each result.
+
+  ```sh
+  clang -O3 -march=znver5 -fno-strict-aliasing -Isrc -c tools/wavefront/wf_cc.c -o build/wf_cc.o
+  clang -O2 -c -DWF_PAD_BYTES=1040 tools/wavefront/wf_pad.c -o build/pad.o
+  clang -static build/pad.o build/wf_cc.o -o build/buster-wf-cc
+  ```
+
+  A pad in a named section of the same unit lands after its functions and moves nothing. The hot
+  back end (`.text.wf_hot_be`) starts 4096-aligned, so a pad moves only the front end. Use at least
+  three placements per arm. A difference smaller than an arm's own placement spread (up to 2% on
+  `sqlite3.c`) is decided on `--perf-stages` cycles and instructions, with an untouched stage as the
+  control.
+
 ## Intentional RAD Debugger predefines (`__GNUC__ 4`, no `__clang__` / `__SSE2__`)
 
 `c_wavefront_pp.c` (and baked `c_wavefront_predefs_baked.h`) intentionally predefines `__GNUC__=4` and omits `__clang__` and `__SSE2__`:
