@@ -1526,7 +1526,7 @@ static bool node_shadow_test_fixture(const char* directory, bool scalar, uint8_t
     NodeShadow shadow = {
         .records_out = calloc(512, sizeof(NodeShadowRecord)),
         .record_capacity = 512,
-        .scalar = scalar,
+        
         .verify = !scalar,
         .fused = true,
         .interleave = true,
@@ -6337,7 +6337,7 @@ static bool node_front_test_limits(const char* directory, bool boundaries, uint8
     }
     valid = valid && length + 256 < capacity && parse_test_write(path, text, length);
     NodeShadow shadow = {
-        .scalar = true,
+        
         .front = front,
         .reader = reader,
         .passes = 1,
@@ -6444,7 +6444,7 @@ static bool node_facts_test_window_room(const char* directory, char** options, u
     }
     valid = valid && length + 64 < capacity && parse_test_write(path, text, length);
     NodeShadow shadow = {
-        .scalar = true,
+        
         .front = BUSTER_NODE_FRONT_AFTER | BUSTER_NODE_FRONT_LEAN | BUSTER_NODE_FRONT_TYPES,
         .reader = BUSTER_NODE_READER_FACTS | BUSTER_NODE_READER_WINDOW,
         .passes = 1,
@@ -6560,7 +6560,7 @@ static bool node_facts_test_window_wait(const char* directory, char** options, u
     }
     valid = valid && length + 512 < capacity && parse_test_write(path, text, length);
     NodeShadow shadow = {
-        .scalar = true,
+        
         .front = BUSTER_NODE_FRONT_AFTER | BUSTER_NODE_FRONT_LEAN | BUSTER_NODE_FRONT_TYPES,
         .reader = BUSTER_NODE_READER_FACTS | BUSTER_NODE_READER_WINDOW,
         .passes = 1,
@@ -6610,7 +6610,7 @@ static bool node_facts_test_window_calls(const char* directory, char** options, 
     }
     valid = valid && length + 128 < capacity && parse_test_write(path, text, length);
     NodeShadow shadow = {
-        .scalar = true,
+        
         .front = BUSTER_NODE_FRONT_AFTER | BUSTER_NODE_FRONT_LEAN | BUSTER_NODE_FRONT_TYPES,
         .reader = BUSTER_NODE_READER_FACTS | BUSTER_NODE_READER_WINDOW,
         .passes = 1,
@@ -6679,7 +6679,7 @@ static bool node_facts_test_window_again(const char* directory, char** options, 
     }
     valid = valid && length + 128 < capacity && parse_test_write(path, text, length);
     NodeShadow shadow = {
-        .scalar = true,
+        
         .front = BUSTER_NODE_FRONT_AFTER | BUSTER_NODE_FRONT_LEAN | BUSTER_NODE_FRONT_TYPES,
         .reader = BUSTER_NODE_READER_FACTS | BUSTER_NODE_READER_WINDOW,
         .passes = 1,
@@ -6730,7 +6730,7 @@ static bool node_facts_test_reader_lines(const char* directory, uint8_t reader, 
     }
     valid = valid && length + 64 < capacity && parse_test_write(path, text, length);
     NodeShadow shadow = {
-        .scalar = true,
+        
         .front = BUSTER_NODE_FRONT_AFTER | BUSTER_NODE_FRONT_LEAN | BUSTER_NODE_FRONT_TYPES,
         .reader = reader,
         .passes = 1,
@@ -6835,7 +6835,7 @@ static bool node_flat_test_reach(const char* directory, bool first, char** optio
     }
     valid = valid && length + 256 < capacity && parse_test_write(path, text, length);
     NodeShadow shadow = {
-        .scalar = true,
+        
         .front = (uint8_t)(BUSTER_NODE_FRONT_AFTER | BUSTER_NODE_FRONT_LEAN | BUSTER_NODE_FRONT_FLAT | (first ? BUSTER_NODE_FRONT_FLAT_FIRST : 0)),
         .passes = 1,
         .repeat = 1,

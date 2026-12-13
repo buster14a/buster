@@ -15,7 +15,7 @@ static void check_test_driver_prefix_meanings(CheckTest* test)
     static Preprocessor pp;
     static Parser parser;
     const PPOptions options = { .language = { .standard = 2017, .gnu = true }, .no_standard_includes = true };
-    const ParseOptions parse_options = { .scalar = true };
+    const ParseOptions parse_options = { };
     Arena output = arena_reserve(UINT64_C(1) << 20);
     Arena scratch = arena_reserve(UINT64_C(1) << 20);
     char source[PATH_MAX];

@@ -1774,7 +1774,6 @@ static void asm_test_preprocessed(AsmTest* test, const char* directory)
         bool markers = false;
         String8 source = {0};
         bool assembled = okay && pp_parse_options(1, arguments, &options, &files, &path, &output, &markers);
-        options.scalar = vectorized == 0;
         assembled = assembled && asm_preprocess_file(input, options, &files, &source);
         const AsmResult result = assembled ? asm_assemble(source, test->index, (AsmOptions){0}, &files) : (AsmResult){.error = "preprocessing failed"};
         assembled = result.error == 0 && result.link.atoms.count == 2 && result.link.atoms.size[1] == sizeof(expected) && memcmp(result.link.atoms.bytes[1], expected, sizeof(expected)) == 0;
@@ -1923,7 +1922,7 @@ static int run_assembler_tests(int count, char** arguments)
     AsmTest test =
         {
             .index = BUSTER_ARENA_PUSH_ARRAY(&arena, X86MatchIndex, 1),
-            .scalar = arena_reserve(1ull << 30),
+            
             .vector = arena_reserve(1ull << 30),
     };
     valid = valid && test.index != 0 && x86_encoder_initialize() && x86_semantics_initialize();

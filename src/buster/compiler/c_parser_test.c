@@ -3204,7 +3204,7 @@ static uint32_t parse_test_check_unit(ParseTestUnits* units, const char* path, c
             {
                 Parser* tile = &units->parsers[2 + t];
                 failures += parse_test_tree_only(parser, tile, &pp, path, tiled[t]);
-                const bool counted = tile->statistics.tiles != 0 || tile->options.scalar || tile->tokens.count == 0 || tile->fatal != PARSE_MESSAGE_NONE;
+                const bool counted = tile->statistics.tiles != 0 || false || tile->tokens.count == 0 || tile->fatal != PARSE_MESSAGE_NONE;
                 if (!counted)
                 {
                     parse_test_report("%s: %s took no tile\n", path, tiled[t]);

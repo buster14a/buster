@@ -134,7 +134,6 @@ static void pp_order_lane(void* argument)
         }
         if (out->ready)
         {
-            options.scalar = test->scalar;
             options.expansion_starts = true;
             options.diagnostics = diagnostics;
             out->ready = pp_initialize(pp, &options, &table);

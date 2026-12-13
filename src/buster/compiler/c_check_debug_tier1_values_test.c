@@ -598,7 +598,7 @@ static void check_debug_tier1_values_test(CheckDebugTestTally* tally, const char
     check_debug_test_expect(tally, written, "write the Tier 1 value fixtures and checked debugger script", directory);
     static const CheckDebugTier1ValuesVariant variants[] = {
         { .name = "default" },
-        { .name = "scalar", .scalar = true },
+        { .name = "scalar"},
         { .name = "pre", .schedule = "--tier1-schedule=pre" },
         { .name = "post", .schedule = "--tier1-schedule=post" },
         { .name = "frame-pointer", .frame_pointer = true },
@@ -884,7 +884,7 @@ static void check_debug_tier1_inline_test(CheckDebugTestTally* tally, const char
     check_debug_test_expect(tally, written, "write the Tier 1 inline-instance fixture and its debugger script", directory);
     static const CheckDebugTier1ValuesVariant variants[] = {
         { .name = "default" },
-        { .name = "scalar", .scalar = true },
+        { .name = "scalar"},
     };
     String8 baseline = { 0 };
     for (uint32_t v = 0; written && v < BUSTER_ARRAY_LENGTH(variants); v += 1)
@@ -1145,7 +1145,7 @@ static void check_debug_tier1_header_test(CheckDebugTestTally* tally, const char
     check_debug_test_expect(tally, written, "write the Tier 1 header-callee fixture and its debugger script", directory);
     static const CheckDebugTier1ValuesVariant variants[] = {
         { .name = "default" },
-        { .name = "scalar", .scalar = true },
+        { .name = "scalar"},
     };
     String8 baseline = { 0 };
     for (uint32_t v = 0; written && v < BUSTER_ARRAY_LENGTH(variants); v += 1)
@@ -1264,7 +1264,7 @@ static void check_debug_tier1_loop_test(CheckDebugTestTally* tally, const char* 
     check_debug_test_expect(tally, written, "write the Tier 1 expanded-loop fixture and its debugger script", directory);
     static const CheckDebugTier1ValuesVariant variants[] = {
         { .name = "default" },
-        { .name = "scalar", .scalar = true },
+        { .name = "scalar"},
     };
     String8 baseline = { 0 };
     for (uint32_t v = 0; written && v < BUSTER_ARRAY_LENGTH(variants); v += 1)

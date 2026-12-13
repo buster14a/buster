@@ -203,7 +203,7 @@ static bool check_condition_run(TypeTable* types, const CheckCondition* conditio
         }
         else
         {
-            CheckAction action = { .op = (CheckOp)step->op, .type = step->type, .node = node, .scalar = true };
+            CheckAction action = { .op = (CheckOp)step->op, .type = step->type, .node = node };
             action.context.constant_evaluated = true;
             action.context.extensions = extensions;
             const bool unary = step->op == CHECK_OP_CAST || step->op == CHECK_OP_NEGATIVE || step->op == CHECK_OP_POSITIVE || step->op == CHECK_OP_NOT ||

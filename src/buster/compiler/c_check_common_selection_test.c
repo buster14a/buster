@@ -76,7 +76,6 @@ static bool check_test_selection_compare(const CheckTestSelections* input, uint8
         for (uint32_t scalar = 0; same && scalar < 2; scalar += 1)
         {
             Parser parser = { 0 };
-            parser.options.scalar = scalar != 0;
             parser.tokens.kinds = input->kinds;
             parser.tokens.count = input->token_count;
             parser.tree.parents = input->parents;
@@ -219,7 +218,6 @@ static bool check_test_selection_exhaustion(const CheckTestSelections* input, Ar
     for (uint32_t scalar = 0; same && scalar < 2; scalar += 1)
     {
         Parser parser = { 0 };
-        parser.options.scalar = scalar != 0;
         parser.tokens.kinds = input->kinds;
         parser.tokens.count = input->token_count;
         parser.tree.parents = input->parents;
@@ -405,7 +403,6 @@ static void check_test_selection_nested(CheckTest* test, Arena* scratch)
                 for (uint32_t scalar = 0; same && scalar < 2; scalar += 1)
                 {
                     Parser parser = { 0 };
-                    parser.options.scalar = scalar != 0;
                     parser.tokens.kinds = kinds;
                     parser.tokens.count = token_count;
                     parser.tree.parents = parents;
@@ -563,7 +560,6 @@ static void check_test_selection_shared_close(CheckTest* test, Arena* scratch)
         for (uint32_t scalar = 0; same && scalar < 2; scalar += 1)
         {
             Parser parser = { 0 };
-            parser.options.scalar = scalar != 0;
             parser.tokens.kinds = kinds;
             parser.tokens.count = BUSTER_ARRAY_LENGTH(kinds);
             parser.tree.parents = parents;
@@ -805,7 +801,6 @@ static void check_test_driver_unselected_roots(CheckTest* test)
         // (Without the depths, which a test's parser may lack, no operand is known to be chosen.)
         const bool deep = scalar < 2;
         Parser parser = { 0 };
-        parser.options.scalar = (scalar & 1) != 0;
         parser.tokens.kinds = kinds;
         parser.tokens.count = FIXTURE_TOKENS;
         parser.tree.parents = parents;

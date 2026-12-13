@@ -402,9 +402,6 @@ struct CheckActionGuards
 struct CheckAction
 {
     CheckOp op;
-    // The checker's scalar path (CheckOptions.scalar), whose actions take the exact twins of what has one: a member
-    // access's lookup compares one name at a time.
-    bool scalar;
     CheckValue operands[3];
     // Cast destination; sizeof/alignof type when nonzero. Otherwise these query operand 0's type.
     TypeId type;
@@ -2019,7 +2016,7 @@ static void check_action_arithmetic(TypeTable* table, const CheckAction* action,
                                                               action->context.constant_evaluated);
                 }
                 else if (__builtin_expect(left.constant_kind == CHECK_CONSTANT_INTEGER && (unary || right.constant_kind == CHECK_CONSTANT_INTEGER), 0) &&
-                         check_wide_fold(table, op, &left, &right, &result->value, action->node, action->context.extensions, action->scalar, &result->warnings))
+                         check_wide_fold(table, op, &left, &right, &result->value, action->node, action->context.extensions, &result->warnings))
                 {
                     // A _BitInt past 128 bits (#1447, c_check_wide.c).
                 }

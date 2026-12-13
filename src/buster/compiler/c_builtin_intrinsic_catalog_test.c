@@ -303,8 +303,8 @@ static void builtin_intrinsic_catalog_test_names(BuiltinIntrinsicCatalogTest* te
             {
                 const BuiltinIntrinsicInfo* outputs[BUSTER_BUILTIN_INTRINSIC_CATALOG_TEST_BATCH];
                 memset(outputs, 0xa5, sizeof(outputs));
-                builtin_intrinsic_lookup_batch(names, outputs, split, scalar != 0);
-                builtin_intrinsic_lookup_batch(names + split, outputs + split, count - split, scalar != 0);
+                builtin_intrinsic_lookup_batch(names, outputs, split);
+                builtin_intrinsic_lookup_batch(names + split, outputs + split, count - split);
                 bool equal = true;
                 for (uint32_t i = 0; i < count; i += 1)
                 {
@@ -320,7 +320,7 @@ static void builtin_intrinsic_catalog_test_names(BuiltinIntrinsicCatalogTest* te
                 builtin_intrinsic_catalog_test_expect(test, untouched, "batch writes no inactive output elements");
             }
         }
-        builtin_intrinsic_lookup_batch(NULL, NULL, 0, scalar != 0);
+        builtin_intrinsic_lookup_batch(NULL, NULL, 0);
     }
     builtin_intrinsic_catalog_test_expect(test, true, "both empty batch paths permit null slices");
     bool table = builtin_intrinsic_table_ready || builtin_intrinsic_table_initialize();
@@ -410,8 +410,8 @@ static void builtin_intrinsic_catalog_test_batches(BuiltinIntrinsicCatalogTest* 
                 .length = info->name_length,
             };
         }
-        builtin_intrinsic_lookup_batch(inputs, scalar, count, true);
-        builtin_intrinsic_lookup_batch(inputs, vector, count, false);
+        builtin_intrinsic_lookup_batch(inputs, scalar, count);
+        builtin_intrinsic_lookup_batch(inputs, vector, count);
         for (uint32_t i = 0; i < count; i += 1)
         {
             const uint32_t index = (uint32_t)(((uint64_t)i * 37) % count);
@@ -433,7 +433,7 @@ static void builtin_intrinsic_catalog_test_batches(BuiltinIntrinsicCatalogTest* 
             for (uint32_t base = 0; base < count;)
             {
                 const uint32_t lanes = count - base < partitions[p] ? count - base : partitions[p];
-                builtin_intrinsic_lookup_batch(inputs + base, vector + base, lanes, false);
+                builtin_intrinsic_lookup_batch(inputs + base, vector + base, lanes);
                 base += lanes;
             }
             bool equal = true;
@@ -473,7 +473,7 @@ static void builtin_intrinsic_catalog_test_pages(BuiltinIntrinsicCatalogTest* te
             !builtin_intrinsic_own_main_x86_in_scope((const char*)name_end, 0), "empty scope name at an inaccessible page is never dereferenced or admitted");
         for (uint32_t scalar = 0; scalar < 2; scalar += 1)
         {
-            builtin_intrinsic_lookup_batch((const BuiltinIntrinsicName*)input_end, (const BuiltinIntrinsicInfo**)output_end, 0, scalar != 0);
+            builtin_intrinsic_lookup_batch((const BuiltinIntrinsicName*)input_end, (const BuiltinIntrinsicInfo**)output_end, 0);
         }
         for (uint32_t i = 0; i < BUSTER_BUILTIN_INTRINSIC_COUNT; i += 1)
         {
@@ -490,7 +490,7 @@ static void builtin_intrinsic_catalog_test_pages(BuiltinIntrinsicCatalogTest* te
                     .length = info->name_length,
                 };
                 const BuiltinIntrinsicInfo* output = NULL;
-                builtin_intrinsic_lookup_batch(&input, &output, 1, false);
+                builtin_intrinsic_lookup_batch(&input, &output, 1);
                 builtin_intrinsic_catalog_test_expect(test, output == info && builtin_intrinsic_lookup(name, info->name_length) == info,
                     "every unterminated table name ends exactly at a guard page for scalar and SIMD search");
                 builtin_intrinsic_catalog_test_expect(test, (builtin_intrinsic_table_ready || builtin_intrinsic_table_initialize()) &&
@@ -564,8 +564,8 @@ static void builtin_intrinsic_catalog_test_pages(BuiltinIntrinsicCatalogTest* te
                 for (uint32_t split = 0; split <= count; split += 1)
                 {
                     memset(mapping + 4 * page, 0xa5, page);
-                    builtin_intrinsic_lookup_batch(inputs, outputs, split, scalar != 0);
-                    builtin_intrinsic_lookup_batch(inputs + split, outputs + split, count - split, scalar != 0);
+                    builtin_intrinsic_lookup_batch(inputs, outputs, split);
+                    builtin_intrinsic_lookup_batch(inputs + split, outputs + split, count - split);
                     bool equal = true;
                     for (uint32_t i = 0; i < count; i += 1)
                     {

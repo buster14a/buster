@@ -440,7 +440,7 @@ static void check_test_request_program_options(CheckTest* test)
             .initializers = &initializers,
             .initializer_references = references,
             .initializer_reference_count = 1,
-            .scalar = true,
+            
             .lifetimes = true,
             .unselected_operands = true,
             .target = { .features = UINT64_MAX },
@@ -451,7 +451,7 @@ static void check_test_request_program_options(CheckTest* test)
                                 made.target.architecture == X86_ARCH_V3 && made.predefines == &pp->options.predefines,
                           "request: the program's identifiers, target and predefines are the preprocessor's");
         check_test_expect(test, made.initializers == &initializers && made.initializer_references == references && made.initializer_reference_count == 1 &&
-                                made.scalar && made.lifetimes && made.unselected_operands,
+                                made.lifetimes && made.unselected_operands,
                           "request: the program's options keep the unit's own fields and the client's overrides");
     }
     arena_release(&arena);
@@ -462,7 +462,7 @@ static void check_test_request_program_options(CheckTest* test)
 static bool check_request_test_receipt(const char* file, char** options, uint32_t count, bool scalar, const char* overrides, CheckRequestReceipt* receipt)
 {
     CheckSource source;
-    const bool ready = check_source_prepare(&source, file, options, count, (CheckSourceRequest){ .emits = true, .scalar = scalar });
+    const bool ready = check_source_prepare(&source, file, options, count, (CheckSourceRequest){ .emits = true});
     const bool known = check_source_receipt(&source, overrides, receipt);
     check_source_release(&source);
     return ready && known;
@@ -548,7 +548,7 @@ static bool check_request_test_object(const char* file, char** options, uint32_t
     *object = NULL;
     *size = 0;
     CheckSource source;
-    const bool ready = check_source_prepare(&source, file, options, count, (CheckSourceRequest){ .select = true, .emits = true, .scalar = scalar });
+    const bool ready = check_source_prepare(&source, file, options, count, (CheckSourceRequest){ .select = true, .emits = true});
     Arena output = arena_reserve(UINT64_C(1) << 32);
     Arena bytes = arena_reserve(UINT64_C(1) << 32);
     CheckProgramCode code = { .status = CHECK_PROGRAM_RESOURCE, .token = BUSTER_CHECK_NONE };
@@ -634,7 +634,7 @@ static void check_test_request_parity(CheckTest* test, const char* directory)
         { .label = "scalar code for the baseline", .fixture = 0, .options = { "-nostdinc", 0 } },
         { .label = "scalar code for AVX2", .fixture = 0, .options = { "-nostdinc", "-march=x86-64-v3", 0 } },
         { .label = "scalar code for AVX-512", .fixture = 0, .options = { "-nostdinc", "-march=znver5", 0 } },
-        { .label = "scalar code for the baseline by the scalar path", .fixture = 0, .options = { "-nostdinc", 0 }, .scalar = true },
+        { .label = "scalar code for the baseline by the scalar path", .fixture = 0, .options = { "-nostdinc", 0 }},
         { .label = "scalar code for AVX-512 by --scalar among the options", .fixture = 0, .options = { "-nostdinc", "-march=znver5", "--scalar", 0 } },
         { .label = "32-byte vectors for AVX2", .fixture = 1, .options = { "-nostdinc", "-march=x86-64-v3", 0 } },
         { .label = "32-byte vectors for the baseline, split across its registers (#1193)", .fixture = 1, .options = { "-nostdinc", 0 } },
@@ -643,7 +643,7 @@ static void check_test_request_parity(CheckTest* test, const char* directory)
         { .label = "32-byte variable shifts element by element for the baseline", .fixture = 6, .options = { "-nostdinc", 0 } },
         { .label = "32-byte variable shifts for AVX2", .fixture = 6, .options = { "-nostdinc", "-march=x86-64-v3", 0 } },
         { .label = "a function's target attribute in a baseline unit", .fixture = 3, .options = { "-nostdinc", 0 } },
-        { .label = "a function's target attribute by the scalar path", .fixture = 3, .options = { "-nostdinc", 0 }, .scalar = true },
+        { .label = "a function's target attribute by the scalar path", .fixture = 3, .options = { "-nostdinc", 0 }},
         { .label = "the default macros", .fixture = 4, .options = { "-nostdinc", 0 } },
         { .label = "-funsigned-char, -D and -std=c11", .fixture = 4, .options = { "-nostdinc", "-funsigned-char", "-DVALUE=5", "-std=c11", 0 } },
         { .label = "an always_inline callee's target the caller lacks", .fixture = 5, .options = { "-nostdinc", 0 }, .outcome = 2 },

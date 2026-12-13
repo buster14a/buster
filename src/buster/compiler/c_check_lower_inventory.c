@@ -670,11 +670,11 @@ static bool lower_source_open(LowerSource* source, const char* file, char** opti
     source->selected = (CheckProgramSelection){ 0 };
     source->valid = valid;
     source->preprocessed = valid && intern_initialize(&source->identifiers) && pp_initialize(&source->pp, &pp_options, &source->identifiers) && pp_run(&source->pp, input);
-    source->accepted = source->preprocessed && check_corpus_check_policy(&source->path, &source->parser, &source->pp, false, pp_options.quiet);
+    source->accepted = source->preprocessed && check_corpus_check_policy(&source->path, &source->parser, &source->pp, pp_options.quiet);
     source->exhausted = source->preprocessed && !source->accepted && source->path.resource;
     CheckCorpusPath* path = &source->path;
     bool prepared = source->accepted && check_data_prepare(&source->data, &path->input, &path->stream, &path->initializers, &path->types,
-                                                           source->parser.options.scalar, &path->output_arena, &path->scratch);
+                                                           &path->output_arena, &path->scratch);
     const CheckProgramOptions program_options = {
         .initializers = &path->initializers,
         .asms = &path->asms,
@@ -687,7 +687,7 @@ static bool lower_source_open(LowerSource* source, const char* file, char** opti
         .noreturn_warnings = lower_source_return_flow,
     };
     prepared = prepared && check_program(&source->program, &source->parser, &path->input, &path->stream, &path->types, program_options, &path->output_arena, &path->scratch);
-    prepared = prepared && check_program_select_mode(&source->selected, &source->program, &source->data, C_LOWERING_REACHABLE, false, false, &path->output_arena, &path->scratch);
+    prepared = prepared && check_program_select_mode(&source->selected, &source->program, &source->data, C_LOWERING_REACHABLE, false, &path->output_arena, &path->scratch);
     source->prepared = prepared && (tier0_initialized || (x86_encoder_initialize() && x86_semantics_initialize() && tier0_initialize()));
     return valid;
 }

@@ -59,13 +59,12 @@ static inline __attribute__((always_inline)) bool check_init_object_candidate(co
 // The declarations among tokens 0 to `end` - 1 that have an initializer (initializer_begins isn't BUSTER_CHECK_NONE), in
 // token order into `declarations`, which has room for `end`: how many. Few of a unit's tokens declare with an initializer
 // (#592), so the vector path tests 16 tokens at a time; the scalar path takes every token.
-static uint32_t check_init_declarations(const CheckInput* input, uint32_t end, uint32_t* declarations, bool scalar)
+static uint32_t check_init_declarations(const CheckInput* input, uint32_t end, uint32_t* declarations)
 {
     uint32_t count = 0;
     for (uint32_t first = 0; first < end; first += 16)
     {
-        const uint32_t lanes = scalar ? (uint32_t)check_input_scan_all(first, end) & 0xffff :
-                                        check_sparse_below(input->initializer_begins, first, end, BUSTER_CHECK_NONE);
+        const uint32_t lanes = check_sparse_below(input->initializer_begins, first, end, BUSTER_CHECK_NONE);
         for (uint32_t selected = lanes; selected != 0; selected &= selected - 1)
         {
             const uint32_t token = first + (uint32_t)__builtin_ctz(selected);
@@ -244,15 +243,14 @@ static void check_initializers_noderef(CheckInitWarningSink* warnings, const Che
 
 // The warnings' tokens the collector added to its sink from `first` on, in token order: the tokens it saw, 64 at a time
 // (the scalar path takes every token), where it added any.
-static void check_init_warning_order(CheckInitWarningCollector* collector, uint32_t first, bool scalar)
+static void check_init_warning_order(CheckInitWarningCollector* collector, uint32_t first)
 {
     if (collector->sink != NULL && collector->sink->count != first)
     {
         uint32_t at = first;
         for (uint32_t token = 0; token < collector->token_count; token += 64)
         {
-            const uint64_t lanes = scalar ? check_input_scan_all(token, collector->token_count) :
-                                            check_input_scan_equal(collector->seen, token, collector->token_count, 1);
+            const uint64_t lanes = check_input_scan_equal(collector->seen, token, collector->token_count, 1);
             for (uint64_t selected = lanes; selected != 0; selected &= selected - 1)
             {
                 const uint32_t warned = token + (uint32_t)__builtin_ctzll(selected);
@@ -814,7 +812,7 @@ static bool check_initializers_diagnose_walk(CheckInitDiagnostic* result, const 
     // The declarations with initializers before the cutoff: those of any other token begin at BUSTER_CHECK_NONE, which
     // makes them ineligible below.
     uint32_t* declarations = valid ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)cutoff + 1) : 0;
-    const uint32_t declaration_count = declarations != 0 ? check_init_declarations(input, cutoff, declarations, parser->options.scalar) : 0;
+    const uint32_t declaration_count = declarations != 0 ? check_init_declarations(input, cutoff, declarations) : 0;
     if (valid && declarations == 0)
     {
         valid = false;
@@ -1222,7 +1220,7 @@ static bool check_initializers_diagnose_walk(CheckInitDiagnostic* result, const 
     }
     if (valid)
     {
-        check_init_warning_order(&collector, warning_start, parser->options.scalar);
+        check_init_warning_order(&collector, warning_start);
     }
     if (output != 0)
     {
@@ -1396,7 +1394,7 @@ static bool check_initializers_run_events(CheckInitializers* result, const Check
     // The declarations with initializers, which the checks, the objects' table and the plans visit rather than every token
     // (#592).
     uint32_t* declarations = valid ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)tokens + 1) : 0;
-    const uint32_t count = declarations != 0 ? check_init_declarations(input, tokens, declarations, parser->options.scalar) : 0;
+    const uint32_t count = declarations != 0 ? check_init_declarations(input, tokens, declarations) : 0;
     if (valid && declarations == 0)
     {
         valid = false;
@@ -1485,7 +1483,7 @@ static bool check_initializers_run_events(CheckInitializers* result, const Check
     }
     if (valid)
     {
-        check_init_warning_order(&collector, 0, parser->options.scalar);
+        check_init_warning_order(&collector, 0);
         result->count = count;
         result->token_count = tokens;
         result->warning_count = warnings.count;

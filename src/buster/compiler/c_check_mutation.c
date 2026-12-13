@@ -557,7 +557,6 @@ static bool check_mutation_read(CheckMutationUnit* unit, const char* name, const
                  pp_run_source(pp, name, (const uint8_t*)unit->text, (uint32_t)unit->length) && pp->errors == 0;
     const ParseOptions scalar =
     {
-        .scalar = true,
     };
     valid = valid && parse_initialize(parser, &scalar, plain->language) && parse_translation_unit(parser, pp) && parser->errors == 0 &&
             parser->fatal == PARSE_MESSAGE_NONE && parser->postorder != NULL;

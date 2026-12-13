@@ -629,9 +629,8 @@ static void check_corpus_late_diagnostics(CheckCorpusPath* path, const Parser* p
     }
 }
 
-static void check_corpus_repair(CheckCorpusPath* path, const Parser* original, Preprocessor* pp, bool scalar)
+static void check_corpus_repair(CheckCorpusPath* path, const Parser* original, Preprocessor* pp)
 {
-    (void)scalar;
 
     path->repair = BUSTER_ARENA_PUSH_ARRAY(&path->prefix_arena, CheckRepair, 1);
     bool ready = path->repair != NULL;
@@ -838,9 +837,8 @@ static void check_corpus_first_warning(CheckCorpusPath* path, const Parser* pars
     }
 }
 
-static bool check_corpus_check_policy(CheckCorpusPath* path, Parser* parser, Preprocessor* pp, bool scalar, bool suppress_warnings)
+static bool check_corpus_check_policy(CheckCorpusPath* path, Parser* parser, Preprocessor* pp, bool suppress_warnings)
 {
-    (void)scalar;
 
     path->suppress_warnings = suppress_warnings;
     path->warning_token = BUSTER_CHECK_NONE;
@@ -852,7 +850,6 @@ static bool check_corpus_check_policy(CheckCorpusPath* path, Parser* parser, Pre
     path->pp_eval_position = 0;
     path->phase = "parse";
     const ParseOptions parse_options = {
-        .scalar = false,
         .tile_tokens = BUSTER_PARSE_TILE_TOKENS,
     };
     bool ready = parse_initialize(parser, &parse_options, pp->options.language);
@@ -1068,8 +1065,7 @@ static bool check_corpus_check_policy(CheckCorpusPath* path, Parser* parser, Pre
         const CheckProgramOptions options = check_request_program_options(pp, (CheckProgramOptions){
             .initializers = &path->initializers,
             .asms = &path->asms,
-            .scalar = false,
-        });
+            });
         path->programmed = check_program(&path->program, view, &path->input, &path->stream, &path->types, options,
                                          &path->output_arena, &path->scratch);
         path->resource |= path->program.status == CHECK_PROGRAM_RESOURCE;
@@ -1095,7 +1091,7 @@ static bool check_corpus_check_policy(CheckCorpusPath* path, Parser* parser, Pre
     if (ready && !path->parsed && !path->resource)
     {
         // Diagnostic-only recovery retains the original parse rejection and uses only whitelisted reports.
-        check_corpus_repair(path, recovered, pp, false);
+        check_corpus_repair(path, recovered, pp);
     }
     if (ready && !path->parsed && !path->resource && recovered->tokens.pragma_count != 0)
     {
@@ -1614,7 +1610,7 @@ static void check_corpus_symbols_file(CheckCorpusSymbols* symbols, const char* f
     CheckProgramCode code = { .status = CHECK_PROGRAM_RESOURCE, .token = BUSTER_CHECK_NONE };
     CheckDataResult emission = { .status = CHECK_DATA_RESOURCE };
     bool valid = output.base != 0 && bytes.base != 0 &&
-                 check_data_prepare(&data, &path->input, &path->stream, &path->initializers, &path->types, parser->options.scalar, &path->output_arena, &path->scratch);
+                 check_data_prepare(&data, &path->input, &path->stream, &path->initializers, &path->types, &path->output_arena, &path->scratch);
     CheckProgramOptions options = check_request_program_options(pp, (CheckProgramOptions){
         .initializers = &path->initializers,
         .asms = &path->asms,
@@ -1622,10 +1618,10 @@ static void check_corpus_symbols_file(CheckCorpusSymbols* symbols, const char* f
         .initializer_reference_count = data.reference_count,
     });
     valid = valid && check_program(&program, parser, &path->input, &path->stream, &path->types, options, &path->output_arena, &path->scratch) &&
-            check_program_select(&selected, &program, &data, false, &path->output_arena, &path->scratch);
+            check_program_select(&selected, &program, &data, &path->output_arena, &path->scratch);
     options.unselected_operands = true;
     valid = valid && check_program(&unselected, parser, &path->input, &path->stream, &path->types, options, &path->output_arena, &path->scratch) &&
-            check_program_select(&reached, &unselected, &data, false, &path->output_arena, &path->scratch);
+            check_program_select(&reached, &unselected, &data, &path->output_arena, &path->scratch);
     const bool lowered = valid && check_program_emit(&code, &selected.program, parser, pp->table, selected.data.capacity, false, &output, &bytes,
                                                      &path->scratch, NULL, NULL, true, true);
     const bool emitted = lowered && check_data_publish(&selected.data, &path->types, selected.program.stream, selected.program.object_symbols,
@@ -1729,11 +1725,9 @@ static void check_corpus_symbols_file(CheckCorpusSymbols* symbols, const char* f
     arena_pop_to(&path->output_arena, output_mark);
 }
 
-static bool check_corpus_check(CheckCorpusPath* path, Parser* parser, Preprocessor* pp, bool scalar)
+static bool check_corpus_check(CheckCorpusPath* path, Parser* parser, Preprocessor* pp)
 {
-    (void)scalar;
-
-    return check_corpus_check_policy(path, parser, pp, false, false);
+    return check_corpus_check_policy(path, parser, pp, false);
 }
 
 static bool check_corpus_types_equal(const TypeTable* x, const TypeTable* y)
@@ -2755,7 +2749,7 @@ static void check_corpus_measure(const char* file, const PPOptions* options, boo
     bool accepted[3] = { false, false, false };
     for (uint32_t path = 0; prepared && path < count; path += 1)
     {
-        accepted[path] = check_corpus_check_policy(paths + path, parsers + path, &pp, path == 0, suppress_warnings);
+        accepted[path] = check_corpus_check_policy(paths + path, parsers + path, &pp, suppress_warnings);
     }
     outcome->accepted[0] = accepted[0];
     outcome->accepted[1] = accepted[1];

@@ -423,7 +423,7 @@ static void parse_binding_test_file(ParseBindingTest* test, const char* path, co
     bool accepted = false;
     for (uint32_t mode = 0; loaded && mode < 2; mode += 1)
     {
-        const ParseOptions parse_options = { .scalar = mode != 0 };
+        const ParseOptions parse_options = { };
         const bool initialized = parse_initialize(&parser, &parse_options, options->language);
         const bool parsed = initialized && parse_translation_unit(&parser, &pp);
         parse_binding_test_check(test, parsed || allow_rejection, path, "source did not parse", 0);

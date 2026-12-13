@@ -2696,7 +2696,7 @@ static void check_test_constraint_preprocess(CheckTest* test, const char* name, 
                 .gnu = true
             },
             .no_standard_includes = true,
-            .scalar = p == 0,
+            
             .diagnostics = stream,
         };
         const bool ready = stream != NULL && intern_initialize(&identifiers) && pp_initialize(&pp, &options, &identifiers);

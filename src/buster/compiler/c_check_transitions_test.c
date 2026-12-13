@@ -287,7 +287,7 @@ static void check_test_transition_source(CheckTest* test, const CheckTransitionF
                  pp_run_source(&pp, "transitions.c", (const uint8_t*)fixture->source, strlen(fixture->source));
     for (uint32_t path = 0; path < 2; path += 1)
     {
-        const ParseOptions parsing = { .scalar = path == 0 };
+        const ParseOptions parsing = { };
         storage[path] = arena_reserve(UINT64_C(1) << 28);
         output[path] = arena_reserve(UINT64_C(1) << 28);
         scratch[path] = arena_reserve(UINT64_C(1) << 28);

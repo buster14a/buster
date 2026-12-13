@@ -22136,7 +22136,7 @@ static bool check_input_run(CheckInput* input, const Parser* parser, Preprocesso
     {
         // A lazy mask's bodies are never read, so the packed prefixes of the declarations that are read stand under one.
         .plain_declarations = fresh_output && complete_translation_unit && deferred == NULL && attested == NULL && parser->errors == 0 &&
-                              parser->recovered_types == NULL && !parser->options.scalar && pp->options.published_unused_only && !pp->options.predefines.debug &&
+                              parser->recovered_types == NULL && pp->options.published_unused_only && !pp->options.predefines.debug &&
                               !pp->options.predefines.debug_modules && !pp->options.node_window && !pp->options.node_window_constants,
         .output = input,
         .parser = parser,

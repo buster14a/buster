@@ -101,7 +101,7 @@ static CheckLanesBenchmarkOutcome check_lanes_benchmark_file(const char* file, c
     CheckSource prepared;
     const bool ready = check_source_prepare(&prepared, file, options, option_count, (CheckSourceRequest){ .select = true, .emits = true });
     bool valid = ready;
-    const bool scalar = prepared.scalar;
+    const bool scalar = false;
     const char* failure = NULL;
     // The configuration, for every file preprocessed, measured or not: -c's for these options, but for the emission's
     // tables and rows, which -c writes and the benchmark's emission doesn't, and its lanes, forced for each count and the

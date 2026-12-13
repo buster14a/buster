@@ -273,7 +273,7 @@ static bool pp_test_line_comment_warnings(const char* directory)
             const PPOptions options =
             {
                 .language = { .standard = test->standard, .gnu = test->gnu, .digraphs = test->digraphs ? C_DIGRAPHS_ON : C_DIGRAPHS_MODE },
-                .scalar = (mode & 1) != 0,
+                
                 .defer_history = (mode & 2) != 0,
                 .quiet = true,
                 .no_standard_includes = true,

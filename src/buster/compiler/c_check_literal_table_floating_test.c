@@ -279,7 +279,6 @@ static void check_test_literal_floating_tails(CheckTest* test, bool wide)
         const uint64_t spelled_length = scratch.length;
         for (uint32_t path = 0; spelled && path < 2; path += 1)
         {
-            parser.options.scalar = path != 0;
             for (uint32_t count = 0; count <= found; count += 1)
             {
                 const uint64_t bytes = (uint64_t)count * (width / 8);

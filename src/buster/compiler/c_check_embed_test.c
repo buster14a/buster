@@ -90,9 +90,9 @@ static void check_embed_test_compact(CheckTest* test, const char* resource, cons
         const PPOptions pp_options = {
             .language = { .standard = 2023 },
             .no_standard_includes = true,
-            .scalar = path == 0,
+            
         };
-        const ParseOptions parse_options = { .scalar = path == 0 };
+        const ParseOptions parse_options = { };
         const CheckOptions options = { 0 };
         bool ready = intern_initialize(&identifiers) && pp_initialize(&pp, &pp_options, &identifiers) &&
                      pp_run_source(&pp, "compact-embed.c", (const uint8_t*)source, (uint32_t)strlen(source)) && check_test_types_open(&types) &&
@@ -151,8 +151,8 @@ static void check_embed_test_mixed(CheckTest* test, const char* resource, const 
         CheckTestTypes types = { 0 };
         Arena output = arena_reserve(UINT64_C(1) << 26);
         Arena scratch = arena_reserve(UINT64_C(1) << 26);
-        const PPOptions pp_options = { .language = { .standard = 2023 }, .no_standard_includes = true, .scalar = path == 0 };
-        const ParseOptions parse_options = { .scalar = path == 0 };
+        const PPOptions pp_options = { .language = { .standard = 2023 }, .no_standard_includes = true};
+        const ParseOptions parse_options = { };
         const CheckOptions options = { 0 };
         CheckInput input = { 0 };
         CheckStream stream = { 0 };

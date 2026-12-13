@@ -5975,7 +5975,6 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                                       CheckCommonShiftWarnings* shifts, bool construction, uint32_t from, Arena* scratch)
 {
     const uint64_t mark = scratch->length;
-    const bool scalar = parser->options.scalar;
     const uint32_t count = parser->tokens.count;
     CheckWarningSpelling spell = { 0 };
     // Whether signed overflow is defined (-fwrapv, or -fno-strict-overflow without -fno-wrapv), as the predefines read it.
@@ -6119,7 +6118,7 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
         uint32_t warning_total = 0;
         for (uint32_t first = 0; show_warnings && node_warnings != 0 && first < nodes; first += 16)
         {
-            const uint32_t lanes = scalar ? (uint32_t)check_input_scan_all(first, nodes) & 0xffff : check_input_scan_nonzero32(stream->warnings, first, nodes);
+            const uint32_t lanes = check_input_scan_nonzero32(stream->warnings, first, nodes);
             for (uint32_t selected = lanes; selected != 0; selected &= selected - 1)
             {
                 const uint32_t node = first + (uint32_t)__builtin_ctz(selected);
@@ -6224,7 +6223,7 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
         }
         for (uint32_t first = 0; show_warnings && constant_warnings != 0 && input->constant_warnings != NULL && first < scanned; first += 64)
         {
-            const uint64_t lanes = scalar ? check_input_scan_all(first, scanned) : check_input_scan_nonzero(input->constant_warnings, first, scanned);
+            const uint64_t lanes = check_input_scan_nonzero(input->constant_warnings, first, scanned);
             for (uint64_t selected = lanes; selected != 0; selected &= selected - 1)
             {
                 const uint32_t token = first + (uint32_t)__builtin_ctzll(selected);
@@ -11584,7 +11583,6 @@ static CheckDriverRound check_driver_rejected_read(const Parser* unit, const Par
     const CheckProgramOptions program_options = check_request_program_options(pp, (CheckProgramOptions){
         .initializers = &initializers,
         .asms = &asms,
-        .scalar = scalar,
         .return_warnings = return_warning,
         .noreturn_warnings = true,
     });
@@ -13367,7 +13365,7 @@ static bool check_driver_assembly_text(CheckProgramCode* code, ObjectAtomSection
 // more bodies and objects it keeps in *bodies and *objects; "failed" where it fails. Nothing of it stays in `output` or
 // `scratch`.
 static const char* check_driver_census_verdict(const CheckProgram* program, const CheckProgramCensus* census, const CheckDataPrepared* data,
-                                               const CheckProgramSelection* selected, CLoweringMode mode, bool scalar, bool keep_sectioned, int64_t* bodies,
+                                               const CheckProgramSelection* selected, CLoweringMode mode, bool keep_sectioned, int64_t* bodies,
                                                int64_t* objects, Arena* output, Arena* scratch)
 {
     const uint64_t output_mark = output->length;
@@ -13391,7 +13389,7 @@ static const char* check_driver_census_verdict(const CheckProgram* program, cons
         candidates.references = census->references;
         candidates.reference_count = total;
         CheckProgramSelection result;
-        const bool selection = copies != NULL && check_program_select_mode(&result, &candidates, data, mode, scalar, keep_sectioned, output, scratch);
+        const bool selection = copies != NULL && check_program_select_mode(&result, &candidates, data, mode, keep_sectioned, output, scratch);
         bool same = selection && result.program.body_count == selected->program.body_count && result.program.symbol_count == selected->program.symbol_count &&
                     result.data.count == selected->data.count && result.program.object_count == selected->program.object_count;
         for (uint32_t b = 0; same && b < result.program.body_count; b += 1)
@@ -13575,7 +13573,7 @@ static bool check_driver_statement_lists(const CheckProgram* program, const Chec
 // bodies' places in the loop's columns and its regions' bodies, which it copies before the loop writes them,
 // check_driver_provisional_refresh fills in after the loop, and check_driver_provisional_check decides whether it
 // serves. Whether it was made, in *provisional.
-static bool check_driver_provisional_select(CheckProgramSelection* provisional, const CheckProgram* program, const CheckDataPrepared* data, bool scalar,
+static bool check_driver_provisional_select(CheckProgramSelection* provisional, const CheckProgram* program, const CheckDataPrepared* data,
                                             CheckProgramSelectShared* shared, Arena* output, Arena* scratch)
 {
     const CheckProgramCensus* census = &program->census_pass;
@@ -13599,7 +13597,7 @@ static bool check_driver_provisional_select(CheckProgramSelection* provisional, 
     candidates.dropped_range_count = program->census_pass_arms;
     candidates.region_reached = NULL;
     const bool made = census->first != NULL && (copies != NULL || program->body_count == 0) &&
-                      check_program_select_shared(provisional, &candidates, data, C_LOWERING_REACHABLE, scalar, false, shared, output, scratch);
+                      check_program_select_shared(provisional, &candidates, data, C_LOWERING_REACHABLE, false, shared, output, scratch);
     arena_pop_to(scratch, scratch_mark);
     return made;
 }
@@ -13996,7 +13994,7 @@ static void check_driver_selection_builtins(const CheckProgram* program, const C
 // bodies and symbols. The second, selection-census-ticks: the references pass's TSC ticks and each census's, which differ
 // between any two runs, as --time-stages' report lines do.
 static void check_driver_selection_census(const CheckProgram* program, const CheckDataPrepared* data, const CheckProgramSelection* selected, CLoweringMode mode,
-                                          bool scalar, bool keep_sectioned, Arena* output, Arena* scratch)
+                                          bool keep_sectioned, Arena* output, Arena* scratch)
 {
     fprintf(stderr, "selection-census\tbodies\t%u\tdropped\t%u\tselected-bodies\t%u\tselected-symbols\t%u", program->body_count, program->census_dropped_bodies,
             selected->program.body_count, selected->program.symbol_count + selected->data.count);
@@ -14007,7 +14005,7 @@ static void check_driver_selection_census(const CheckProgram* program, const Che
         const CheckProgramCensus* census = censuses[c];
         int64_t bodies = 0;
         int64_t objects = 0;
-        const char* verdict = census->first != NULL ? check_driver_census_verdict(program, census, data, selected, mode, scalar, keep_sectioned, &bodies, &objects,
+        const char* verdict = census->first != NULL ? check_driver_census_verdict(program, census, data, selected, mode, keep_sectioned, &bodies, &objects,
                                                                                   output, scratch) :
                                                       "none";
         fprintf(stderr, "\t%s\tdiffering\t%u\tunarmed\t%u\tmissing\t%u\tselection\t%s\textra-bodies\t%lld\textra-symbols\t%lld", names[c], census->differing,
@@ -14061,7 +14059,7 @@ struct CheckDriverCode
 // The code half of check_driver_object (#2536's step 2.2c.4, part 2): the emission of `program`'s code, its static data's
 // room `data_capacity`, into `state`, which reports nothing.
 static void check_driver_object_code(CheckDriverCode* state, const CheckProgram* program, LinkCapacity data_capacity, const Parser* parser, Preprocessor* pp,
-                                     bool scalar, bool verify, bool debug, bool unwind, CheckProgramLanes* lanes, Arena* scratch, CheckClock* stage_clock,
+                                     bool verify, bool debug, bool unwind, CheckProgramLanes* lanes, Arena* scratch, CheckClock* stage_clock,
                                      CheckUnitsKept* kept, bool foreign)
 {
     *state = (CheckDriverCode){
@@ -14211,7 +14209,7 @@ static bool check_driver_object(const CheckProgram* program, const CheckDataPrep
                                  CheckClock* stage_clock, FILE* errors, CheckUnitsKept* kept, bool foreign, bool* fatal)
 {
     CheckDriverCode state;
-    check_driver_object_code(&state, program, data->capacity, parser, pp, scalar, verify, debug, unwind, lanes, scratch, stage_clock, kept, foreign);
+    check_driver_object_code(&state, program, data->capacity, parser, pp, verify, debug, unwind, lanes, scratch, stage_clock, kept, foreign);
     return check_driver_object_finish(&state, program, data, parser, pp, types, source_path, output_path, dump_static, debug, lanes, scratch, stage_clock,
                                       errors, kept, foreign, fatal);
 }
@@ -15214,8 +15212,7 @@ struct CheckDriverCommand
     // #2850's default path's rule against what it replaces, where a test asks (BUSTER_TEST_DEFAULT_PATH_LOG): the
     // command's counts, which each unit's pass adds to (CheckInput.default_path_counts). Null in every other run.
     uint64_t* default_path_counts;
-    // --scalar, --verify, --dump-typed, --dump-static, -w, -flazy-system-headers and --lower-all.
-    bool scalar;
+    // --verify, --dump-typed, --dump-static, -w, -flazy-system-headers and --lower-all.
     bool verify;
     // --check-transitions: the checker's vector path by its memoized transitions (CheckOptions.transitions, #1050).
     bool check_transitions;
@@ -16530,7 +16527,7 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
     // #2531's attested declarations: the lane's state where the unit is one of a command's several (none for the census's).
     CheckAttested* const attested = check_driver_attested != NULL || lanes == NULL ? NULL :
                                     lanes->units_lane != NULL ? check_units_attested(lanes->units_lane) : lanes->attested;
-    const bool scalar = command->scalar;
+    const bool scalar = false;
     const bool verify = command->verify;
     const bool dump = command->dump;
     const bool dump_static = command->dump_static;
@@ -16549,7 +16546,7 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
     const char* output = command->output;
     // The parse's temporaries in the checker's scratch, whose reader then takes their pages again (#528), and the tree
     // alone: the reader derives the traversal it reads into those pages (check_input_run).
-    const ParseOptions parser_options = { .scalar = scalar, .tree_only = true, .tile_tokens = command->parse_tile_tokens, .scratch = scratch };
+    const ParseOptions parser_options = { .tree_only = true, .tile_tokens = command->parse_tile_tokens, .scratch = scratch };
     bool ready = identifiers != NULL && (!id_ordered || check_driver_id_order(identifiers, options, path, id_order));
     // A preprocessor that refused to start on its own fatal error (an invalid SOURCE_DATE_EPOCH, #2996) has printed it;
     // the unit ends with that error alone, not with a memory failure that didn't happen.
@@ -17502,7 +17499,7 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
                     CheckProgram program;
                     CheckDataPrepared data = { 0 };
                     check_clock_mark(stage_clock, CHECK_STAGE_CHECK_DECLARATIONS);
-                    if (result == 0 && (emit_object || link) && !prefix_only && !check_data_prepare(&data, &input, &stream, &initializers, &types, scalar, output_arena, scratch))
+                    if (result == 0 && (emit_object || link) && !prefix_only && !check_data_prepare(&data, &input, &stream, &initializers, &types, output_arena, scratch))
                     {
                         // A named refusal of the static data (an NSString of no literal's object, #1785), as the code's are.
                         char refusal[256];
@@ -17522,8 +17519,7 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
                         .prepared_data = result == 0 && (emit_object || link) && !prefix_only ? &data : NULL,
                         .initializer_references = data.references,
                         .initializer_reference_count = data.reference_count,
-                        .scalar = scalar,
-                        .return_warnings = !quiet && return_warning,
+                                        .return_warnings = !quiet && return_warning,
                         .noreturn_warnings = !quiet,
                         .branch_truths = command->branch_truth_census,
                         // Tier 1's frame shares its objects' slots by their blocks' lifetimes (#177).
@@ -17587,7 +17583,7 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
                         check_program_start(&run, &program, checking, program_input, &stream, &types, program_options, output_arena, scratch);
                         provisional_made = early && run.symbols && run.symbols_valid && program.status == CHECK_PROGRAM_OK &&
                                            check_program_select_shared_make(&select_shared, &data, program.body_count, output_arena) &&
-                                           check_driver_provisional_select(&provisional, &program, &data, scalar, &select_shared, output_arena, scratch);
+                                           check_driver_provisional_select(&provisional, &program, &data, &select_shared, output_arena, scratch);
                         CheckDriverLoop loop;
                         uint32_t compound_count = 0;
                         // A late transparent union's signature cache needs the complete eager-emission walk (#1844).
@@ -17598,7 +17594,7 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
                         {
                             run.keep_scratch = true;
                             lanes->loop = (CheckEmitLoop){ .run = check_driver_loop_run, .context = &loop };
-                            check_driver_object_code(&windowed_code, &provisional.program, provisional.data.capacity, checking, pp, scalar, verify, source_rows,
+                            check_driver_object_code(&windowed_code, &provisional.program, provisional.data.capacity, checking, pp, verify, source_rows,
                                                      unwind_tables, lanes, scratch, stage_clock, NULL, command->mixed_inputs);
                             lanes->loop = (CheckEmitLoop){ 0 };
                         }
@@ -17895,12 +17891,12 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
                     if (result == 0 && (emit_object || kept != NULL) && !prefix_only)
                     {
                         CheckProgramSelection selected;
-                        const bool selection = check_program_select_shared(&selected, &program, &data, lower_all ? C_LOWERING_ALL : C_LOWERING_REACHABLE, scalar,
+                        const bool selection = check_program_select_shared(&selected, &program, &data, lower_all ? C_LOWERING_ALL : C_LOWERING_REACHABLE,
                                                                            kept != NULL, provisional_made ? &select_shared : NULL, output_arena, scratch);
                         check_clock_mark(stage_clock, CHECK_STAGE_SELECT);
                         if (selection && program.census_walk.first != NULL)
                         {
-                            check_driver_selection_census(&program, &data, &selected, lower_all ? C_LOWERING_ALL : C_LOWERING_REACHABLE, scalar, kept != NULL,
+                            check_driver_selection_census(&program, &data, &selected, lower_all ? C_LOWERING_ALL : C_LOWERING_REACHABLE, kept != NULL,
                                                           output_arena, scratch);
                         }
                         if (selection)
@@ -17966,12 +17962,12 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
                     if (result == 0 && link && kept == NULL && !prefix_only)
                     {
                         CheckProgramSelection selected;
-                        const bool selection = check_program_select_mode(&selected, &program, &data, lower_all ? C_LOWERING_ALL : C_LOWERING_REACHABLE, scalar,
+                        const bool selection = check_program_select_mode(&selected, &program, &data, lower_all ? C_LOWERING_ALL : C_LOWERING_REACHABLE,
                                                                          false, output_arena, scratch);
                         check_clock_mark(stage_clock, CHECK_STAGE_SELECT);
                         if (selection && program.census_walk.first != NULL)
                         {
-                            check_driver_selection_census(&program, &data, &selected, lower_all ? C_LOWERING_ALL : C_LOWERING_REACHABLE, scalar, false,
+                            check_driver_selection_census(&program, &data, &selected, lower_all ? C_LOWERING_ALL : C_LOWERING_REACHABLE, false,
                                                           output_arena, scratch);
                         }
                         if (selection)
@@ -20378,7 +20374,6 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
             assembly_intel = true;
             continue;
         }
-        scalar |= match.exact == C_OPTION_SCALAR;
         quiet |= match.exact == C_OPTION_W;
         // An option that takes the next argument as its value (pp_option_takes_value: pp_parse_options' and
         // c_predefines.c's) passes on with it, unread: `-o -lresult` writes -lresult, as clang's driver takes it.
@@ -21199,7 +21194,6 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     CheckDriverCommand command = {
         .options = options,
         .default_path_counts = default_path_checked ? default_path_counts : NULL,
-        .scalar = scalar,
         .verify = verify,
         .check_transitions = check_transitions,
         .dump = dump,

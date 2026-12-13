@@ -129,7 +129,7 @@ static void check_test_program_atomic_rmws(CheckTest* test, const char* clang)
         Arena output = arena_reserve(UINT64_C(1) << 26);
         Arena bytes = arena_reserve(UINT64_C(1) << 22);
         Arena scratch = arena_reserve(UINT64_C(1) << 26);
-        const ParseOptions parsing = { .scalar = path == 0 };
+        const ParseOptions parsing = { };
         const CheckOptions checking = { 0 };
         CheckInput input = { 0 };
         CheckStream stream = { 0 };
@@ -143,7 +143,7 @@ static void check_test_program_atomic_rmws(CheckTest* test, const char* clang)
                      check_graph_run(&types.table, &input.graph, &input_arena, &scratch, &checking, &stream) && stream.report_count == 0 &&
                      check_initializers_run(&plans, &input, &stream, &parser, &types.table, &input_arena, &scratch) &&
                      check_asms_run(&asms, &input, &stream, &types.table, &input_arena, &scratch);
-        const CheckProgramOptions options = { .initializers = &plans, .asms = &asms, .identifiers = &identifiers, .scalar = path == 0 };
+        const CheckProgramOptions options = { .initializers = &plans, .asms = &asms, .identifiers = &identifiers};
         // The functions' access column in the output (check_program_access), as benchmark-backend-source compiles them
         // again: the emission's own is its scratch's, which the compilations below reuse.
         uint8_t* defined = 0;

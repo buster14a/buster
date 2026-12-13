@@ -3142,10 +3142,8 @@ static void check_test_source(CheckTest* test, const CheckSourceFixture* fixture
     };
     const ParseOptions parser_options[2] = {
         {
-            .scalar = true
         },
         {
-            .scalar = false
         },
     };
     CheckTestTypes types[2] = { 0 };

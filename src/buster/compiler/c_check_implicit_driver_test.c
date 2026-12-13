@@ -565,12 +565,12 @@ static void check_test_common_empty_history(CheckTest* test)
                 .no_standard_includes = true,
                 .quiet = true,
                 .defer_history = true,
-                .scalar = path != 0,
+                
                 .suppress_warnings = c == 2,
             };
             const ParseOptions parsing =
             {
-                .scalar = path != 0,
+                
             };
             const CheckInput input =
             {

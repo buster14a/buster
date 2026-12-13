@@ -1291,7 +1291,7 @@ static bool node_census_builtin_result(const Preprocessor* pp, uint32_t name)
 {
     const InternSpan span = pp->table->spans[name];
     const BuiltinIntrinsicName spelled = { (const char*)pp->table->records + span.offset, span.length };
-    const BuiltinIntrinsicInfo* info = builtin_intrinsic_filter_candidates(&spelled, 1, pp->options.scalar) != 0 ?
+    const BuiltinIntrinsicInfo* info = builtin_intrinsic_filter_candidates(&spelled, 1) != 0 ?
                                        builtin_intrinsic_lookup(spelled.name, spelled.length) : NULL;
     bool result = false;
     bool library = false;

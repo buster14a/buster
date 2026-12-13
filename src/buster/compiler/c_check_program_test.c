@@ -916,7 +916,7 @@ static void check_test_program_declaring(CheckTest* test)
             for (uint32_t path = 0; ready && path < 2; path += 1)
             {
                 const CheckInput input = { .initializer_begins = sparse_begins, .token_count = count };
-                const uint32_t got = check_init_declarations(&input, count, initialized, path == 0);
+                const uint32_t got = check_init_declarations(&input, count, initialized);
                 const bool same = got == begun && memcmp(initialized, expected, (uint64_t)begun * sizeof(uint32_t)) == 0;
                 all &= same;
                 checked += 1;
@@ -2046,7 +2046,7 @@ static bool check_test_program_sparse(const CheckProgram* program, const CheckDa
     CheckTestDataPrepared dense = { 0 };
     CheckDataPrepared other = { 0 };
     bool same = check_test_data_prepare_dense(&dense, input, stream, initializers, types, output, scratch) &&
-                check_data_prepare(&other, input, stream, initializers, types, !scalar, output, scratch);
+                check_data_prepare(&other, input, stream, initializers, types, output, scratch);
     for (uint32_t path = 0; same && path < 2; path += 1)
     {
         const CheckDataPrepared* prepared = path == 0 ? data : &other;
@@ -2242,7 +2242,7 @@ static void check_test_program_source_native_bounds(CheckTest* test, const char*
         Arena output = arena_reserve(plan_room);
         Arena bytes = arena_reserve(UINT64_C(1) << 22);
         Arena scratch = arena_reserve(plan_room);
-        const ParseOptions parse_options = { .scalar = path == 0 };
+        const ParseOptions parse_options = { };
         const CheckOptions options = { 0 };
         bool ready = input_arena.base != 0 && output.base != 0 && bytes.base != 0 && scratch.base != 0 && check_test_types_open(&types) &&
                      parse_initialize(&parser, &parse_options, pp_options.language) && parse_translation_unit(&parser, &pp) && parser.errors == 0;
@@ -2256,7 +2256,7 @@ static void check_test_program_source_native_bounds(CheckTest* test, const char*
                 check_graph_run(&types.table, &input.graph, &input_arena, &scratch, &options, &stream) && stream.report_count == 0 &&
                 check_initializers_run(&initializers, &input, &stream, &parser, &types.table, &input_arena, &scratch) &&
                 check_asms_run(&asms, &input, &stream, &types.table, &input_arena, &scratch) &&
-                check_data_prepare(&data, &input, &stream, &initializers, &types.table, parser.options.scalar, &input_arena, &scratch);
+                check_data_prepare(&data, &input, &stream, &initializers, &types.table, &input_arena, &scratch);
         uint64_t return_flow_work = 0;
         uint64_t region_target_work = 0;
         uint64_t statement_walk_work = 0;
@@ -2268,7 +2268,7 @@ static void check_test_program_source_native_bounds(CheckTest* test, const char*
             .identifiers = &identifiers,
             .initializer_references = data.references,
             .initializer_reference_count = data.reference_count,
-            .scalar = path == 0,
+            
             .return_flow_work = &return_flow_work,
             .region_target_work = &region_target_work,
             .statement_walk_work = &statement_walk_work,
@@ -2342,7 +2342,7 @@ static void check_test_program_source_native_bounds(CheckTest* test, const char*
         if (ready && (check_test_program_includes || check_test_program_cloned(&program)))
         {
             CheckProgramSelection selected;
-            ready = check_program_select(&selected, &program, &data, path == 0, &output, &scratch);
+            ready = check_program_select(&selected, &program, &data, &output, &scratch);
             snprintf(description, sizeof(description), "%s: %s definitions the roots reach are selected", name, path == 0 ? "scalar" : "vector");
             check_test_expect(test, ready, description);
             program = selected.program;
@@ -3156,7 +3156,7 @@ static void check_test_program_boundary_target(CheckTest* test, const char* sour
         Arena input_arena = arena_reserve(UINT64_C(1) << 26);
         Arena output = arena_reserve(UINT64_C(1) << 26);
         Arena scratch = arena_reserve(UINT64_C(1) << 26);
-        const ParseOptions parsing = { .scalar = path == 0 };
+        const ParseOptions parsing = { };
         const CheckOptions checking = { 0 };
         CheckInput input = { 0 };
         CheckStream stream = { 0 };
@@ -3177,7 +3177,7 @@ static void check_test_program_boundary_target(CheckTest* test, const char* sour
         }
         if (ready)
         {
-            const CheckProgramOptions options = { .initializers = &plans, .asms = &asms, .identifiers = &identifiers, .scalar = path == 0,
+            const CheckProgramOptions options = { .initializers = &plans, .asms = &asms, .identifiers = &identifiers, 
                                                   .target = pp_options.target, .predefines = &predefines };
             CheckProgram program = { 0 };
             const bool built = check_program(&program, &parser, &input, &stream, &types.table, options, &output, &scratch);
@@ -3315,7 +3315,7 @@ static void check_test_program_tables(CheckTest* test, const char* source, const
         Arena input_arena = arena_reserve(UINT64_C(1) << 26);
         Arena output = arena_reserve(UINT64_C(1) << 26);
         Arena scratch = arena_reserve(UINT64_C(1) << 26);
-        const ParseOptions parsing = { .scalar = path == 0 };
+        const ParseOptions parsing = { };
         const CheckOptions checking = { 0 };
         CheckInput input = { 0 };
         CheckStream stream = { 0 };
@@ -3329,7 +3329,7 @@ static void check_test_program_tables(CheckTest* test, const char* source, const
                            check_graph_run(&types.table, &input.graph, &input_arena, &scratch, &checking, &stream) && stream.report_count == 0 &&
                            check_initializers_run(&plans, &input, &stream, &parser, &types.table, &input_arena, &scratch) &&
                            check_asms_run(&asms, &input, &stream, &types.table, &input_arena, &scratch);
-        const CheckProgramOptions options = { .initializers = &plans, .asms = &asms, .identifiers = &identifiers, .scalar = path == 0 };
+        const CheckProgramOptions options = { .initializers = &plans, .asms = &asms, .identifiers = &identifiers};
         const bool lowered_ok = ready && check_program(&program, &parser, &input, &stream, &types.table, options, &output, &scratch) &&
                                 check_program_lower(&lowered, &program, path == 0, &output, &scratch);
         char description[256];
@@ -3601,7 +3601,7 @@ static void check_test_program_sparse_switches(CheckTest* test)
                 .reachable = true,
                 .stack_head = 1,
                 .stack_count = 1,
-                .scalar = true,
+                
             };
             bool room = true;
 #define BUSTER_CHECK_TEST_SWITCH_COLUMN(field, element) writer.field = BUSTER_ARENA_PUSH_ARRAY(&scratch, element, capacity); room &= writer.field != NULL

@@ -343,8 +343,6 @@ struct PPOptions
     // The target's and the other options' predefined macros (c_predefines.c): -march, the -m feature flags, -O, -f...,
     // -g. All zero is clang's defaults with no option.
     PredefinesOptions predefines;
-    // The compile driver includes its scalar option in the prepared request's identity.
-    bool scalar;
     // The target lacks the 80387 or SSE2 (-mno-80387, -mno-sse2, as the predefines resolve them): the reader
     // refuses the long double and SSE2 register-return shapes clang refuses (#4744). Zero (every in-process
     // test's options) supports both. Set by the compile driver after pp_parse_options.
@@ -7983,10 +7981,6 @@ static bool pp_parse_options_inputs(int count, char** arguments, PPOptions* opti
         else if (match.exact == C_OPTION_UNDEF)
         {
             options->undefine = true;
-        }
-        else if (match.exact == C_OPTION_SCALAR && inputs == NULL)
-        {
-            options->scalar = true;
         }
         else if (match.exact == C_OPTION_LOCATION_LIMIT && next != 0)
         {

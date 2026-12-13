@@ -927,7 +927,7 @@ static bool files_test_tree(const char* directory, const uint32_t* lanes, uint32
         .split_bytes = split ? UINT64_MAX : 0,
         .options = {
             .language = { .standard = 2017, .gnu = true },
-            .scalar = !vectorized,
+            
             .no_standard_includes = true,
             .include_directories = includes,
             .include_directory_count = 3,

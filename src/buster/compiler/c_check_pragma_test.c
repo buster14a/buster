@@ -563,7 +563,7 @@ static __attribute__((noinline)) void check_test_pragmas(CheckTest* test, const 
                 .clang_features = true,
                 .diagnostics = diagnostics,
             };
-            const ParseOptions parse_options = { .scalar = variant == 0 };
+            const ParseOptions parse_options = { };
             bool initialized = diagnostics != 0 && intern_initialize(&identifiers) && pp_initialize(&pp, &options, &identifiers) &&
                                parse_initialize(&parser, &parse_options, options.language);
             check_test_expect(test, initialized, "diagnostic pragma fixture initializes");

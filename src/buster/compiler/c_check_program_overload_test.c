@@ -75,7 +75,6 @@ static void check_test_mangling_enable_if(CheckTest* test)
         Arena output = arena_reserve(1u << 20);
         Arena scratch = arena_reserve(1u << 24);
         CheckInput input = { 0 };
-        parser.options.scalar = path == 0;
         bool checked = check_test_types_open(&types) && retained.base != NULL && output.base != NULL && scratch.base != NULL &&
                        check_input(&input, &parser, &pp, &types.table, &retained, &scratch) && input.report_count == 0;
         // (The plain `g` is a candidate too, which has no overloadable name.)
@@ -181,7 +180,6 @@ static void check_test_mangling(CheckTest* test)
         Arena output = arena_reserve(1u << 20);
         Arena scratch = arena_reserve(1u << 24);
         CheckInput input = { 0 };
-        parser.options.scalar = path == 0;
         bool checked = check_test_types_open(&types) && retained.base != NULL && output.base != NULL && scratch.base != NULL &&
                        check_input(&input, &parser, &pp, &types.table, &retained, &scratch) && input.report_count == 0;
         check_test_expect(test, checked && input.graph.overload_candidate_count == BUSTER_ARRAY_LENGTH(expected), "overload mangling signature identities are retained");

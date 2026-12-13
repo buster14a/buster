@@ -143,7 +143,7 @@ static void check_test_lazy_fixture(CheckTest* test, const CheckLazyFixture* fix
     check_test_expect(test, ready, description);
     for (uint32_t path = 0; ready && path < BUSTER_ARRAY_LENGTH(parsers); path += 1)
     {
-        const ParseOptions parse_options = { .scalar = path == 0, .extension_metadata = true };
+        const ParseOptions parse_options = { .extension_metadata = true };
         ready = parse_initialize(parsers + path, &parse_options, options.language) && parse_translation_unit(parsers + path, &pp);
         snprintf(description, sizeof(description), "%s: independent %s syntax parse", fixture->name, path == 0 ? "scalar" : "vector");
         check_test_expect(test, ready, description);
@@ -203,7 +203,7 @@ static void check_test_lazy_fixture(CheckTest* test, const CheckLazyFixture* fix
                 const bool prepared = graphed && stream.report_count == 0 &&
                                       check_initializers_run(&initializers, &input, &stream, parser, &types.table, &checked, &scratch) &&
                                       check_asms_run(&asms, &input, &stream, &types.table, &checked, &scratch);
-                const CheckProgramOptions program_options = { .initializers = &initializers, .asms = &asms, .identifiers = &identifiers, .scalar = scalar };
+                const CheckProgramOptions program_options = { .initializers = &initializers, .asms = &asms, .identifiers = &identifiers};
                 const bool accepted = prepared && check_program(&program, parser, &input, &stream, &types.table, program_options, &checked, &scratch);
                 const bool expected = mode == 0 ? fixture->ordinary_valid : fixture->lazy_valid;
                 snprintf(description, sizeof(description), "%s: %s checking has the required acceptance", fixture->name, mode == 0 ? "default all-body" : "selected-body");
@@ -316,7 +316,7 @@ static void check_test_lazy_frontier(CheckTest* test)
     check_test_expect(test, ready, "original 138-body demand graph preprocesses");
     for (uint32_t path = 0; ready && path < BUSTER_ARRAY_LENGTH(parsers); path += 1)
     {
-        const ParseOptions parse_options = { .scalar = path == 0, .extension_metadata = true };
+        const ParseOptions parse_options = { .extension_metadata = true };
         ready = parse_initialize(parsers + path, &parse_options, options.language) && parse_translation_unit(parsers + path, &pp);
         check_test_expect(test, ready, "original 138-body demand graph parses independently on both syntax paths");
         const bool replayed = ready && check_lazy_replay(replays + path, parsers + path, &pp, outputs + 4 + path, &scratch, path == 0);

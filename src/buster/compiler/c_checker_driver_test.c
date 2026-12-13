@@ -6965,7 +6965,7 @@ static void check_test_driver_warning_order(CheckTest* test)
                 tokens[1] = UINT32_MAX;
                 CheckInitWarningSink sink = { .tokens = tokens, .capacity = 2, .count = 2 };
                 CheckInitWarningCollector collector = { .sink = &sink, .seen = seen, .token_count = count };
-                check_init_warning_order(&collector, 1, scalar != 0);
+                check_init_warning_order(&collector, 1);
                 same &= sink.count == 2 && tokens[0] == 0 && tokens[1] == 1;
             }
         }
@@ -7469,7 +7469,6 @@ static void check_test_driver_reports(CheckTest* test)
                 pp.errors = errors;
                 pp.warnings = warnings;
                 pp.fatal = false;
-                parser.options.scalar = variant == 2;
                 FILE* memory = open_memstream(&texts[variant], &sizes[variant]);
                 pp.options.diagnostics = memory;
                 const CheckInput* original = apart ? &pragmas : NULL;
@@ -7503,7 +7502,6 @@ static void check_test_driver_reports(CheckTest* test)
                 free(texts[variant]);
             }
         }
-        parser.options.scalar = false;
         parse_release(&parser);
         pp_release(&pp);
         intern_release(&identifiers);

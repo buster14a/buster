@@ -254,9 +254,8 @@ static bool check_interrupt_call(const CheckGraph* graph, uint32_t node)
 // The first token below `limit` whose name is `name`, or `limit`: where clang looks a builtin's name up first, and so
 // declares it, which its notes name (#147). The vector path compares 16 tokens' names at a time; the scalar path, its
 // twin, each token's.
-static uint32_t check_interrupt_first_use(const Parser* parser, uint32_t name, uint32_t limit, bool scalar)
+static uint32_t check_interrupt_first_use(const Parser* parser, uint32_t name, uint32_t limit)
 {
-    (void)scalar;
 
     uint32_t result = limit;
     uint32_t t = 0;
@@ -448,7 +447,6 @@ static void check_interrupt_call_report(CheckInputReader* reader, const CheckInt
     CheckInput* input = reader->output;
     const Parser* parser = reader->parser;
     const uint32_t count = parser->tokens.count;
-    const bool scalar = parser->options.scalar;
     const uint32_t location = callee_first < open ? check_input_expression_root_location(parser, callee_first, open, NULL) : BUSTER_CHECK_NONE;
     const uint32_t declaration = named < count ? input->declarations[named] : BUSTER_CHECK_NONE;
     const uint32_t object = declaration < count && input->declaration_kinds[declaration] == C_BINDING_FUNCTION ? input->objects[declaration] : 0;
@@ -483,7 +481,7 @@ static void check_interrupt_call_report(CheckInputReader* reader, const CheckInt
     }
     else if (location < count && body != NULL && !invalid && !(function && check_interrupt_marked(calls, object, declaration, 1)))
     {
-        const uint32_t noted = function ? declaration : builtin < count ? check_interrupt_first_use(parser, parser->tokens.names[builtin], builtin + 1, scalar) :
+        const uint32_t noted = function ? declaration : builtin < count ? check_interrupt_first_use(parser, parser->tokens.names[builtin], builtin + 1) :
                                                                         BUSTER_CHECK_NONE;
         const CheckWarningEvent event =
         {

@@ -473,7 +473,7 @@ static void check_debug_test_compile(CheckDebugTestUnit* unit, Preprocessor* pp,
                  pp_parse_options(BUSTER_ARRAY_LENGTH(arguments), arguments, &options, &unit->arena, &input, &output, &markers);
     options.semantic_pragmas = true;
     options.quiet = true;
-    const ParseOptions parse_options = { .scalar = scalar };
+    const ParseOptions parse_options = { };
     ready = ready && intern_initialize(identifiers) && pp_initialize(pp, &options, identifiers) && parse_initialize(parser, &parse_options, options.language) &&
             pp_run(pp, input) && pp->errors == 0 && parse_translation_unit(parser, pp) && parser->errors == 0;
     const uint32_t tokens = ready ? parser->tokens.count : 0;
@@ -494,17 +494,17 @@ static void check_debug_test_compile(CheckDebugTestUnit* unit, Preprocessor* pp,
             check_graph_run(&unit->types, &unit->input.graph, &unit->output, &unit->scratch, &check_options, &unit->stream) && unit->stream.report_count == 0 &&
             check_asms_run(&unit->asms, &unit->input, &unit->stream, &unit->types, &unit->output, &unit->scratch) &&
             check_initializers_run(&unit->initializers, &unit->input, &unit->stream, parser, &unit->types, &unit->output, &unit->scratch) &&
-            check_data_prepare(&unit->data, &unit->input, &unit->stream, &unit->initializers, &unit->types, scalar, &unit->output, &unit->scratch);
+            check_data_prepare(&unit->data, &unit->input, &unit->stream, &unit->initializers, &unit->types, &unit->output, &unit->scratch);
     const CheckProgramOptions program_options = {
         .initializers = &unit->initializers,
         .asms = &unit->asms,
         .identifiers = identifiers,
         .initializer_references = unit->data.references,
         .initializer_reference_count = unit->data.reference_count,
-        .scalar = scalar,
+        
     };
     ready = ready && check_program(&unit->program, parser, &unit->input, &unit->stream, &unit->types, program_options, &unit->output, &unit->scratch) &&
-            check_program_select(&unit->selected, &unit->program, &unit->data, scalar, &unit->output, &unit->scratch) &&
+            check_program_select(&unit->selected, &unit->program, &unit->data, &unit->output, &unit->scratch) &&
             check_program_emit(&unit->code, &unit->selected.program, parser, identifiers, unit->selected.data.capacity, scalar, &unit->output, &unit->bytes,
                                &unit->scratch, NULL, &unit->rows, false, true);
     unit->ready = ready;

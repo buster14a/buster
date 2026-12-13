@@ -62,7 +62,7 @@ static void check_test_malformed_call_views(CheckTest* test)
         check_test_expect(test, ready, "malformed calls: view and boundary fixture initializes");
         for (uint32_t scalar = 0; ready && scalar < 2; scalar += 1)
         {
-            const ParseOptions parse_options = { .scalar = scalar != 0 };
+            const ParseOptions parse_options = { };
             const bool initialized = parse_initialize(&parser, &parse_options, options.language);
             const bool parsed = initialized && parse_translation_unit(&parser, &pp);
             CheckDriverTypoEdits edits = { .table = &identifiers, .scratch = &scratch };

@@ -13583,11 +13583,6 @@ static __attribute__((unused)) int run_parse_command(int count, char** arguments
     const char* output;
     bool markers;
     bool parsed = arena.base != 0 && pp_parse_options(count, arguments, &options, &arena, &input, &output, &markers);
-    if (parsed && options.scalar)
-    {
-        fprintf(stderr, "unknown argument: --scalar\n");
-        parsed = false;
-    }
     if (arena.base == 0 || (!parsed && arena_failure.bytes != 0))
     {
         arena_report_failure(stderr, "parsing", 1ull << 36);

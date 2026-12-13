@@ -278,7 +278,7 @@ static void check_test_environment_source(CheckTest* test, const CheckEnvironmen
                  pp_run_source(&pp, "checker-environment.c", (const uint8_t*)fixture->source, (uint32_t)strlen(fixture->source));
     for (uint32_t path = 0; path < 2; path += 1)
     {
-        const ParseOptions parse_options = { .scalar = path == 0 };
+        const ParseOptions parse_options = { };
         ready = ready && parse_initialize(&parsers[path], &parse_options, options.language) && check_test_types_open(&types[path]);
         storage[path] = arena_reserve(1u << 24);
         checked_storage[path] = arena_reserve(1u << 24);

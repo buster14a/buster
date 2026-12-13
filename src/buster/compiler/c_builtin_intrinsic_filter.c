@@ -16,11 +16,10 @@ static const uint64_t builtin_intrinsic_filter_bits[BUSTER_BUILTIN_INTRINSIC_FIL
 _Static_assert(BUSTER_BUILTIN_INTRINSIC_FILTER_COUNT == BUSTER_BUILTIN_INTRINSIC_COUNT, "regenerate the intrinsic filter after catalog changes");
 
 // At most eight input records, count zero permits null. Never read inactive records or a null/empty name.
-// The scalar mixing is an exact twin of the vector mixing; the public scalar catalog lookup stays
+// The mixing here is the vector mixing; the public catalog lookup stays
 // completely unfiltered and independently checks that filtering cannot hide a real catalog hit.
-static uint32_t builtin_intrinsic_filter_candidates(const BuiltinIntrinsicName* inputs, uint32_t count, bool scalar)
+static uint32_t builtin_intrinsic_filter_candidates(const BuiltinIntrinsicName* inputs, uint32_t count)
 {
-    (void)scalar;
     uint32_t keys[8] = { 0 };
     uint32_t hashes[8] = { 0 };
     uint32_t valid = 0;

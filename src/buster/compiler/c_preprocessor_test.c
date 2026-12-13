@@ -2820,7 +2820,6 @@ static bool pp_test_lookup_accounting(const char* directory)
     for (uint32_t k = 0; result && k < 3; k += 1)
     {
         options.search = k == 0 ? NULL : &search;
-        options.scalar = k == 1;
         options.timing = k != 2;
         Preprocessor* pp = &runs[k];
         result = intern_initialize(&tables[k]) && pp_initialize(pp, &options, &tables[k]) && pp_run(pp, path);
@@ -3748,7 +3747,7 @@ static bool pp_test_final_copy_accounting(void)
                     .standard = 2017,
                     .gnu = true,
                 },
-                .scalar = k == 1,
+                
                 .no_standard_includes = true,
                 .timing = k != 2,
                 .expansion_starts = true,
@@ -3828,7 +3827,7 @@ static bool pp_test_trailing_splices(void)
                     .standard = 2017,
                     .gnu = true,
                 },
-                .scalar = k == 1,
+                
                 .no_standard_includes = true,
                 .quiet = true,
             };
@@ -4039,7 +4038,6 @@ static bool pp_test_assembly_printing(const char* directory)
         bool ran[2] = { false, false };
         for (uint32_t kernel = 0; passed && kernel < 2; kernel += 1)
         {
-            options.scalar = kernel != 0;
             ran[kernel] = pp_test_run(&runs[kernel], &tables[kernel], &options, path);
         }
         char key[512];
@@ -4705,7 +4703,6 @@ static bool pp_test_raw_query_views(const char* directory)
     static FileCache cache;
     for (uint32_t kernel = 0; result && kernel < 2; kernel += 1)
     {
-        options.scalar = kernel != 0;
         uint64_t hashes[16] = { 0 };
         uint32_t records = 0;
         bool cached = false;
@@ -4944,7 +4941,6 @@ static bool pp_test_named_ucns(const char* directory, bool with_clang)
             char* diagnostics = 0;
             size_t length = 0;
             FILE* stream = result ? open_memstream(&diagnostics, &length) : 0;
-            options.scalar = k == 1;
             options.diagnostics = stream;
             static InternTable table;
             static Preprocessor pp;
@@ -5038,7 +5034,6 @@ static bool pp_test_named_ucn_boundaries(const char* directory)
                 char* diagnostics = 0;
                 size_t size = 0;
                 FILE* stream = result ? open_memstream(&diagnostics, &size) : 0;
-                options.scalar = run == 2;
                 options.window_bytes = run == 0 ? 4096 : 0;
                 options.diagnostics = stream;
                 static InternTable table;
@@ -5126,7 +5121,6 @@ static bool pp_test_named_ucn_scaling(const char* directory)
             const char* output;
             bool markers;
             result = pp_parse_options(3, arguments, &options, &arena, &input, &output, &markers);
-            options.scalar = k == 1;
             options.quiet = true;
             static InternTable table;
             static Preprocessor pp;
@@ -5225,7 +5219,7 @@ static bool pp_test_direct_argument_failures(void)
         const uint32_t fault = run % 3;
         static InternTable table;
         static Preprocessor pp;
-        const PPOptions options = { .language = { .standard = 2017, .gnu = true }, .scalar = run >= 3, .quiet = true };
+        const PPOptions options = { .language = { .standard = 2017, .gnu = true }, .quiet = true };
         const bool initialized = intern_initialize(&table) && pp_initialize(&pp, &options, &table);
         const uint32_t capacity = initialized ? pp.arguments.capacity : 0;
         const uint32_t captures = initialized ? pp.captures.capacity : 0;
@@ -5237,7 +5231,7 @@ static bool pp_test_direct_argument_failures(void)
                                                        : !ran && pp.fatal && pp.errors == 1 && pp.output.count == 0);
         if (!passed)
         {
-            printf("direct argument failure %u, scalar %u: ran %u, fatal %u, errors %u, output %u\n", fault, options.scalar, ran, initialized && pp.fatal,
+            printf("direct argument failure %u, scalar %u: ran %u, fatal %u, errors %u, output %u\n", fault, false, ran, initialized && pp.fatal,
                    initialized ? pp.errors : 0, initialized ? pp.output.count : 0);
         }
         result = result && passed;
@@ -5783,7 +5777,6 @@ static bool pp_test_timestamps(const char* directory, bool with_clang)
         static Preprocessor preprocessors[2];
         for (uint32_t k = 0; k < 2; k += 1)
         {
-            options.scalar = k == 1;
             result = result && pp_test_run(&preprocessors[k], &tables[k], &options, path);
             if (result && runs[r].epoch != 0)
             {
@@ -6493,7 +6486,7 @@ static bool pp_test_many_parameters(const char* directory, bool with_clang)
                 FILE* stream = open_memstream(&diagnostics, &diagnostic_length);
                 static Preprocessor pp;
                 static InternTable table;
-                const PPOptions options = { .scalar = mode != 0, .diagnostics = stream, .language = { .standard = 2023 } };
+                const PPOptions options = { .diagnostics = stream, .language = { .standard = 2023 } };
                 const bool ready = stream != 0 && intern_initialize(&table) && pp_initialize(&pp, &options, &table);
                 const bool ran = ready && pp_run_source(&pp, "parameters.c", (const uint8_t*)source, length);
                 result = ready && !ran && pp.errors == 1 && !pp.fatal;
@@ -7738,7 +7731,6 @@ static bool pp_test_asm_flag_predefine(const char* directory)
             const char* output;
             bool markers;
             bool passed = pp_parse_options(count, arguments, &options, &arena, &input, &output, &markers);
-            options.scalar = scalar != 0;
             options.predefines_path = cases[c].explicit_predefines ? predefines : NULL;
             static InternTable table;
             static Preprocessor pp;
@@ -7820,7 +7812,6 @@ static bool pp_test_implemented_features(const char* directory)
                 bool markers;
                 bool passed = pp_parse_options(1, arguments, &options, &arena, &input, &output, &markers);
                 options.language.standard = standards[mode];
-                options.scalar = scalar != 0;
                 options.clang_features = clang != 0;
                 static InternTable table;
                 static Preprocessor pp;
@@ -8576,7 +8567,7 @@ static bool pp_test_pragma_origins(const char* directory, bool with_clang)
             const PPOptions options =
             {
                 .language = { .standard = 2017, .gnu = true },
-                .scalar = mode != 0,
+                
                 .semantic_pragmas = true,
                 .diagnostics = stream,
             };

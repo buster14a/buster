@@ -23,7 +23,7 @@ static void check_test_program_queries(CheckTest* test, const char* clang)
         Arena output = arena_reserve(UINT64_C(1) << 24);
         Arena bytes = arena_reserve(UINT64_C(1) << 22);
         Arena scratch = arena_reserve(UINT64_C(1) << 24);
-        const ParseOptions parsing = { .scalar = path == 0 };
+        const ParseOptions parsing = { };
         const CheckOptions checking = { 0 };
         CheckInput input = { 0 };
         CheckStream stream = { 0 };
@@ -41,7 +41,7 @@ static void check_test_program_queries(CheckTest* test, const char* clang)
             .initializers = &initializers,
             .asms = &asms,
             .identifiers = &identifiers,
-            .scalar = path == 0,
+            
         };
         ready = ready && check_program(&program, &parser, &input, &stream, &types.table, options, &storage, &scratch) && stream.query_count == 1;
         check_test_expect(test, ready, "source proof and query plan reach the actual program consumer");

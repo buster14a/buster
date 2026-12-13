@@ -396,7 +396,6 @@ static void check_test_x86_context_storage(CheckTest* test)
         const uint64_t capacity = scratch.capacity;
         for (uint32_t scalar = 0; scalar < 2; scalar += 1)
         {
-            parser.options.scalar = scalar != 0;
             bool succeeded = false;
             for (uint32_t limit = 17; limit <= 96; limit += 1)
             {
