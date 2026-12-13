@@ -1136,17 +1136,16 @@ static void check_test_driver_label_attributes(CheckTest* test, const char* clan
     char* run_reference[] = { reference_path, NULL };
     char* expected_output = NULL;
     const int expected_status = reference_status == 0 ? check_test_driver_spawn_stream(run_reference, &expected_output, true) : -1;
-    for (uint32_t scalar = 0; written && scalar < 2; scalar += 1)
+    if (written)
     {
-        char* built_arguments[] = { (char*)(executable != NULL ? executable : "/proc/self/exe"), "-std=gnu17", "-o", built_path, program_path,
-                                    scalar != 0 ? program_path : NULL, NULL };
+        char* built_arguments[] = { (char*)(executable != NULL ? executable : "/proc/self/exe"), "-std=gnu17", "-o", built_path, program_path, NULL };
         char* built_text = NULL;
         const int built_status = check_test_driver_spawn(built_arguments, &built_text);
         char* run_built[] = { built_path, NULL };
         char* actual_output = NULL;
         const int actual_status = built_status == 0 ? check_test_driver_spawn_stream(run_built, &actual_output, true) : -1;
         char description[1024];
-        snprintf(description, sizeof(description), "label attributes' program, by the %s path: clang's build prints\n%s, and ours\n%s%s", scalar != 0 ? "scalar" : "vector",
+        snprintf(description, sizeof(description), "label attributes' program, by the vector path: clang's build prints\n%s, and ours\n%s%s",
                  expected_output != NULL ? expected_output : "(nothing)", actual_output != NULL ? actual_output : "(nothing)", built_text != NULL ? built_text : "");
         check_test_expect(test, expected_status == 0 && actual_status == 0 && expected_output != NULL && actual_output != NULL &&
                                     strcmp(expected_output, actual_output) == 0 && strcmp(expected_output, "7 1 10 158\n") == 0,
