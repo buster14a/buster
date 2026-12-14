@@ -46,7 +46,8 @@ struct LinkerOptions
 // when it is no such spelling, or would not fit).
 static const char* const linker_options_long_names[] = {
     "allow-shlib-undefined", "as-needed", "build-id", "dedup-unwind", "disable-new-dtags", "discard-none",
-    "dynamic-list", "eh-frame-hdr", "enable-new-dtags", "end-group", "entry", "export-dynamic", "fatal-warnings",
+    "dynamic-list", "eh-frame-hdr", "enable-new-dtags", "end-group", "entry", "export-dynamic", "export-dynamic-symbol",
+    "export-dynamic-symbol-list", "fatal-warnings",
     "gc-sections", "hash-style", "help", "incremental", "lanes", "merge-debug-strings", "merge-strings",
     "no-allow-shlib-undefined", "no-as-needed", "no-dedup-unwind", "no-dynamic-linker", "no-gc-sections",
     "no-incremental", "no-merge-debug-strings", "no-merge-strings", "no-undefined", "no-warn-rwx-segments",
