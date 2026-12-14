@@ -2621,6 +2621,120 @@ static void foreign_driver_test_exit(ForeignTestTally* tally, const char* direct
     }
 }
 
+// Single-dash long options (#5023, GNU ld's getopt_long_only): every spelling below links the start fixture and
+// produces the double-dash form's bytes. -export-dynamic is the one gcc/clang -rdynamic passes.
+static void foreign_driver_test_single_dash(ForeignTestTally* tally, const char* directory, ForeignDriverTestFiles* files, Arena* arena)
+{
+    static const char* const pairs[][2] = {
+        { "sd_export", "-export-dynamic" },
+        { "sd_gc", "-gc-sections" },
+        { "sd_no_gc", "-no-gc-sections" },
+        { "sd_no_undefined", "-no-undefined" },
+        { "sd_as_needed", "-as-needed" },
+        { "sd_no_as_needed", "-no-as-needed" },
+        { "sd_whole", "-whole-archive" },
+        { "sd_strip_all", "-strip-all" },
+        { "sd_strip_debug", "-strip-debug" },
+        { "sd_scalar", "-scalar" },
+        { "sd_entry_eq", "-entry=_start" },
+    };
+    for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(pairs); i += 1)
+    {
+        char* arguments[] = {
+            (char*)pairs[i][1],
+            files->objects[FOREIGN_DRIVER_TEST_START],
+        };
+        foreign_driver_test_invoke(tally, directory, pairs[i][0], "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+    }
+    {
+        char* arguments[] = {
+            (char*)"-start-group",
+            files->objects[FOREIGN_DRIVER_TEST_START],
+            (char*)"-end-group",
+            (char*)"-push-state",
+            (char*)"-pop-state",
+        };
+        foreign_driver_test_invoke(tally, directory, "sd_group_state", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+    }
+    {
+        char* arguments[] = {
+            (char*)"-e_start",
+            files->objects[FOREIGN_DRIVER_TEST_START],
+        };
+        foreign_driver_test_invoke(tally, directory, "sd_entry_joined", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+    }
+    {
+        char joined[BUSTER_FOREIGN_TEST_PATH_BYTES + 4];
+        snprintf(joined, sizeof(joined), "-L%s", directory);
+        char* arguments[] = {
+            joined,
+            files->objects[FOREIGN_DRIVER_TEST_START],
+        };
+        foreign_driver_test_invoke(tally, directory, "sd_L_joined", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+    }
+    {
+        ForeignTestPath script;
+        snprintf(script, sizeof(script), "%s/fdriver_sd.ver", directory);
+        foreign_test_expect(tally, foreign_test_write(script, "{ global: _start; local: *; };\n", 29), "write version script fixture", 0);
+        char* separate[] = {
+            (char*)"-version-script",
+            script,
+            files->objects[FOREIGN_DRIVER_TEST_START],
+        };
+        char joined_arg[BUSTER_FOREIGN_TEST_PATH_BYTES + 32];
+        snprintf(joined_arg, sizeof(joined_arg), "-version-script=%s", script);
+        char* joined[] = {
+            joined_arg,
+            files->objects[FOREIGN_DRIVER_TEST_START],
+        };
+        const String8 first = foreign_driver_test_invoke(tally, directory, "sd_version_separate", "-o", separate, BUSTER_ARRAY_LENGTH(separate), true, 42, arena);
+        const String8 second = foreign_driver_test_invoke(tally, directory, "sd_version_joined", "-o", joined, BUSTER_ARRAY_LENGTH(joined), true, 42, arena);
+        foreign_test_expect(tally, foreign_driver_test_same(first, second), "-version-script FILE and -version-script=FILE agree", 0);
+    }
+    {
+        ForeignTestPath list;
+        snprintf(list, sizeof(list), "%s/fdriver_sd.list", directory);
+        foreign_test_expect(tally, foreign_test_write(list, "{ _start; };\n", 13), "write dynamic list fixture", 0);
+        char* arguments[] = {
+            (char*)"-dynamic-list",
+            list,
+            files->objects[FOREIGN_DRIVER_TEST_START],
+        };
+        foreign_driver_test_invoke(tally, directory, "sd_dynamic_list", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+    }
+    {
+        // -hNAME and --soname NAME (separate) on a shared library, checked by its DT_SONAME bytes.
+        static const char* const sonames[][2] = {
+            { "sd_soname_h", "-hlibsd.so" },
+            { "sd_soname_sep", "--soname" },
+        };
+        for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(sonames); i += 1)
+        {
+            ForeignTestPath library;
+            ForeignTestPath output;
+            ForeignTestPath errors;
+            snprintf(library, sizeof(library), "%s/fdriver_%s.so", directory, sonames[i][0]);
+            snprintf(output, sizeof(output), "%s/fdriver_%s.out", directory, sonames[i][0]);
+            snprintf(errors, sizeof(errors), "%s/fdriver_%s.err", directory, sonames[i][0]);
+            char* arguments[] = {
+                (char*)"/proc/self/exe",
+                (char*)"link-foreign",
+                (char*)"-shared",
+                (char*)sonames[i][1],
+                i == 0 ? files->objects[FOREIGN_DRIVER_TEST_START] : (char*)"libsd.so",
+                i == 0 ? (char*)"-o" : files->objects[FOREIGN_DRIVER_TEST_START],
+                i == 0 ? library : (char*)"-o",
+                i == 0 ? 0 : library,
+                0,
+            };
+            const bool made = object_test_run(arguments, output, errors) == 0;
+            const String8 bytes = made ? foreign_test_read(arena, library) : (String8){ 0 };
+            foreign_test_expect(tally, made && bytes.pointer != 0 && memmem(bytes.pointer, bytes.length, "libsd.so", 8) != 0,
+                                "single-dash/separate soname spellings write DT_SONAME", sonames[i][0]);
+        }
+    }
+}
+
 // GCC's collect2 and LLVM's drivers pass LTO plugin options to the linker. They are taken and ignored when no input
 // needs the plugin; an object or loaded archive member that does is refused by input, member and section.
 static void foreign_driver_test_plugin(ForeignTestTally* tally, const char* directory, ForeignDriverTestFiles* files, Arena* arena)
@@ -3801,6 +3915,7 @@ static bool foreign_driver_test(const char* directory, Arena* arena, bool cross_
         foreign_driver_test_exit(&tally, directory, &files, arena);
         foreign_driver_test_strings(&tally, directory, &files, arena);
         foreign_driver_test_dynamic(&tally, directory, &files, arena, system, runtime.loader_path);
+        foreign_driver_test_single_dash(&tally, directory, &files, arena);
         foreign_driver_test_plugin(&tally, directory, &files, arena);
         foreign_driver_test_link_options(&tally, directory, &files, arena, runtime.loader_path);
         foreign_driver_test_tls_definition(&tally, directory, &files, arena, cross_check, runtime.loader_path, system);
