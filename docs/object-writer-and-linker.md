@@ -2406,12 +2406,14 @@ link of the same object runs, and with `--cross-check` as lld's.
   end), `_edata` and `edata` (the end of the sections with bytes in the
   file, lld's), `__bss_start`, and `_end` and `end` (the image's end).
 - **Absolute symbols** (glibc's `_nl_current_LC_CTYPE_used` and the like) are
-  their values, as image offsets in the references column, which can't hold
-  one farther than int32 from the base: such a symbol is refused. A `CALL` or
-  `PC32` can still be farther from one than int32 reaches, which the patch's
-  range proof takes in ("Patching and writing"): the link then takes the
-  checked path, which refuses the fixup, as GNU ld says the relocation is
-  truncated to fit.
+  their values, as image offsets in the references column. One farther than
+  int32 from the base (#5021) keeps its full value in `far_addresses` instead,
+  every fixup then takes the checked path, and a narrow fixup it cannot hold
+  (a `CALL`/`PC32` past int32, an `ABS32` past its field) is refused before
+  writing, as GNU ld says the relocation is truncated to fit; wide and
+  GOT-mediated fixups take the full value. A `CALL` or `PC32` can still be
+  farther from an ordinary symbol than int32 reaches, which the patch's
+  range proof takes in ("Patching and writing").
 
 The passes it adds, each data-parallel; the table keeps the exact twins'
 names that `ExecutableOptions.exact` selected until #2924 deleted them:
@@ -5223,7 +5225,8 @@ it. It writes every kind the direct path writes: static executables (with
   a library's own references left to the loader, which make no `--as-needed`
   library needed (lld's rule); copy relocations for a library's data that
   `-fPIE` code reads by `PC32`, with the library's other names at its address
-  and lld's alignment; `__start_` and `__stop_` over the sections of a
+  and lld's alignment — a read-only source's copy in `.data.rel.ro` under
+  `PT_GNU_RELRO` (#5040), a writable one's in `.bss`; `__start_` and `__stop_` over the sections of a
   C-identifier name; `STB_GNU_UNIQUE` kept; the linker's names with lld's
   visibilities; and lld's regular symbol table. A dynamic PIE's own IFUNCs get
   stubs beside its imports' and `IRELATIVE` relocations, last in `.rela.dyn`,

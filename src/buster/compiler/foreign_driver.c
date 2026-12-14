@@ -67,6 +67,13 @@ struct ForeignDriver
     // libraries' strong references and version needs are checked (#4954), as the mixed source driver's links check them.
     // Defaulted on at parse (#4947), GNU ld's and lld's executable default.
     bool refuse_shlib_undefined;
+    // --wrap's symbols (#5034), in the order given; the command's own list once arguments are read.
+    String8* wrap;
+    uint32_t wrap_count;
+    uint32_t wrap_capacity;
+    // --no-undefined and -z defs/-z undefs, last of them across spellings: the link's own references must
+    // resolve, in -shared too (#5043). Separate from the needed-libraries check above.
+    bool no_undefined;
     // --dynamic-list's names, in file order across every list given.
     String8* dynamic_list;
     uint32_t dynamic_list_count;
@@ -109,6 +116,8 @@ struct ForeignDriverWrite
     uint32_t offsets[BUSTER_LANE_MAX_COUNT];
     ExecutableResult result;
     bool strip_all;
+    // -x/-X/--discard-none's mode (LinkerOptions.discard_locals): which locals the symbol selection keeps.
+    uint32_t discard_locals;
     bool symbols_ready;
     bool succeeded;
 };
@@ -120,72 +129,6 @@ struct ForeignDriverWrite
 #else
 #define BUSTER_FOREIGN_DRIVER_STANDALONE 0
 #endif
-
-#if BUSTER_FOREIGN_DRIVER_STANDALONE
-static void foreign_driver_usage(void)
-{
-    fprintf(stderr, "usage: link-foreign [-o OUTPUT] [-e ENTRY] [-static] [-pie|-no-pie] [-shared] [-soname NAME] [--dynamic-linker PATH]\n"
-                    "                    [--no-dynamic-linker] [--gc-sections|--no-gc-sections] [--merge-strings|--no-merge-strings]\n"
-                    "                    [--merge-debug-strings|--no-merge-debug-strings]\n"
-                    "                    [--dedup-unwind|--no-dedup-unwind] [--startup-applies-irelative] [--incremental]\n"
-                    "                    [-rpath PATH] [--rpath-link PATH] [--sysroot DIR] [--enable-new-dtags|--disable-new-dtags] [--no-undefined|--allow-shlib-undefined] [--dynamic-list FILE] [--version-script FILE] [--script FILE] [-E|--export-dynamic]\n"
-                    "                    [-s|--strip-all] [-S|--strip-debug] [--lanes N] [--time] INPUT... [-L DIR] [-l LIB] [-u NAME]\n"
-                    "Defaults: static executable, a.out, entry _start, the lanes its objects' bytes pay for (--lanes N runs N, at most\n"
-                    "one per CPU); GC, string merging and unwind deduplication off.\n"
-                    "Supply startup objects and runtime libraries explicitly, in link order, as GCC's driver gives them to GNU ld.\n"
-                    "-pie writes a dynamic PIE, -no-pie a position-dependent dynamic executable, -static -pie a static PIE and -shared\n"
-                    "a shared library (no entry point without -e); the last of -pie and -no-pie counts.\n"
-                    "Static output searches archives by default; dynamic and shared output prefer shared libraries.\n"
-                    "A static link takes IFUNCs when its entry is glibc's startup, which applies their relocations: the system's crt1.o\n"
-                    "or rcrt1.o, as GCC's driver finds them, calling libc.a's __libc_start_main. Other startup needs\n"
-                    "--startup-applies-irelative to say it applies them (those between __rela_iplt_start and __rela_iplt_end, or a\n"
-                    "static PIE's through _DYNAMIC).\n"
-                    "Named regular symbols and the inputs' DWARF are emitted by default; -s/--strip-all omits both, preserving\n"
-                    "dynamic symbols, and -S/--strip-debug the DWARF alone.\n"
-                    "Archive groups, --whole-archive, --as-needed, -Bstatic and -Bdynamic retain input order.\n"
-                    "-plugin PATH (GCC's liblto_plugin.so or LLVM's LLVMgold.so) and -plugin-opt=... are taken when no input needs\n"
-                    "the plugin; a slim LTO object (one defining __gnu_lto_slim) or LLVM bitcode is refused by name, and a\n"
-                    "fat object's ordinary sections link, its .gnu.lto_* or .llvm.lto sections dropped.\n"
-                    "--time reports each stage's time on standard error.\n");
-}
-
-static bool foreign_driver_count(const char* text, uint32_t* count)
-{
-    uint32_t value = 0;
-    bool valid = text != 0 && text[0] != 0;
-    for (uint64_t i = 0; valid && text[i] != 0; i += 1)
-    {
-        valid = text[i] >= '0' && text[i] <= '9' && value <= BUSTER_LANE_MAX_COUNT / 10;
-        if (valid)
-        {
-            value = value * 10 + (uint32_t)(text[i] - '0');
-            valid = value <= BUSTER_LANE_MAX_COUNT;
-        }
-    }
-    valid = valid && value != 0;
-    *count = valid ? value : 0;
-    return valid;
-}
-
-// Whether `path` names an LTO plugin whose options GCC's or LLVM's driver passes to the linker: GCC's
-// liblto_plugin.so (or a versioned liblto_plugin.so.N) or LLVM's LLVMgold.so. Any other plugin may transform ordinary
-// inputs, which this command doesn't run, so it is refused rather than ignored.
-static bool foreign_driver_lto_plugin(const char* path)
-{
-    static const char gcc[] = "liblto_plugin.so";
-    const char* name = strrchr(path, '/');
-    name = name != 0 ? name + 1 : path;
-    bool gcc_plugin = strncmp(name, gcc, sizeof(gcc) - 1) == 0;
-    if (gcc_plugin && name[sizeof(gcc) - 1] != 0)
-    {
-        gcc_plugin = name[sizeof(gcc) - 1] == '.' && name[sizeof(gcc)] != 0;
-        for (uint64_t i = sizeof(gcc); gcc_plugin && name[i] != 0; i += 1)
-        {
-            gcc_plugin = (name[i] >= '0' && name[i] <= '9') || name[i] == '.';
-        }
-    }
-    return gcc_plugin || strcmp(name, "LLVMgold.so") == 0;
-}
 
 // Skips blanks and /* */ comments in a dynamic list's bytes; false on a comment that never ends.
 static bool foreign_driver_list_skip(const char* content, uint64_t length, uint64_t* at)
@@ -519,6 +462,74 @@ static bool foreign_driver_version_script(ForeignDriver* driver, const char* pat
     return result;
 }
 
+#if BUSTER_FOREIGN_DRIVER_STANDALONE
+static void foreign_driver_usage(void)
+{
+    fprintf(stderr, "usage: link-foreign [-o OUTPUT] [-e ENTRY] [-static] [-pie|-no-pie] [-shared] [-soname NAME] [--dynamic-linker PATH]\n"
+                    "                    [--no-dynamic-linker] [--gc-sections|--no-gc-sections] [--merge-strings|--no-merge-strings]\n"
+                    "                    [--merge-debug-strings|--no-merge-debug-strings]\n"
+                    "                    [--dedup-unwind|--no-dedup-unwind] [--startup-applies-irelative] [--incremental]\n"
+                    "                    [-rpath PATH] [--rpath-link PATH] [--sysroot DIR] [--enable-new-dtags|--disable-new-dtags] [--no-undefined|--allow-shlib-undefined] [--dynamic-list FILE] [--version-script FILE] [--script FILE] [-E|--export-dynamic]\n"
+                    "                    [-s|--strip-all] [-S|--strip-debug] [--lanes N] [--time] INPUT... [-L DIR] [-l LIB] [-u NAME]\n"
+                    "Defaults: static executable (a dynamic position-dependent one when the line names a dynamic linker or a\n"
+                    "shared library, with neither -static nor -pie, #5050), a.out, entry _start, the lanes its objects' bytes pay for (--lanes N runs N, at most\n"
+                    "one per CPU); GC, string merging and unwind deduplication off.\n"
+                    "Supply startup objects and runtime libraries explicitly, in link order, as GCC's driver gives them to GNU ld.\n"
+                    "-pie writes a dynamic PIE, -no-pie a position-dependent dynamic executable, -static -pie a static PIE and -shared\n"
+                    "a shared library (no entry point without -e); the last of -pie and -no-pie counts.\n"
+                    "Static output searches archives by default; dynamic and shared output prefer shared libraries.\n"
+                    "A static link takes IFUNCs when its entry is glibc's startup, which applies their relocations: the system's crt1.o\n"
+                    "or rcrt1.o, as GCC's driver finds them, calling libc.a's __libc_start_main. Other startup needs\n"
+                    "--startup-applies-irelative to say it applies them (those between __rela_iplt_start and __rela_iplt_end, or a\n"
+                    "static PIE's through _DYNAMIC).\n"
+                    "Named regular symbols and the inputs' DWARF are emitted by default; -s/--strip-all omits both, preserving\n"
+                    "dynamic symbols, and -S/--strip-debug the DWARF alone.\n"
+                    "Archive groups, --whole-archive, --as-needed, -Bstatic and -Bdynamic retain input order.\n"
+                    "-plugin PATH (GCC's liblto_plugin.so or LLVM's LLVMgold.so) and -plugin-opt=... are taken when no input needs\n"
+                    "the plugin; a slim LTO object (one defining __gnu_lto_slim) or LLVM bitcode is refused by name, and a\n"
+                    "fat object's ordinary sections link, its .gnu.lto_* or .llvm.lto sections dropped.\n"
+                    "--time reports each stage's time on standard error.\n");
+}
+
+static bool foreign_driver_count(const char* text, uint32_t* count)
+{
+    uint32_t value = 0;
+    bool valid = text != 0 && text[0] != 0;
+    for (uint64_t i = 0; valid && text[i] != 0; i += 1)
+    {
+        valid = text[i] >= '0' && text[i] <= '9' && value <= BUSTER_LANE_MAX_COUNT / 10;
+        if (valid)
+        {
+            value = value * 10 + (uint32_t)(text[i] - '0');
+            valid = value <= BUSTER_LANE_MAX_COUNT;
+        }
+    }
+    valid = valid && value != 0;
+    *count = valid ? value : 0;
+    return valid;
+}
+
+// Whether `path` names an LTO plugin whose options GCC's or LLVM's driver passes to the linker: GCC's
+// liblto_plugin.so (or a versioned liblto_plugin.so.N) or LLVM's LLVMgold.so. Any other plugin may transform ordinary
+// inputs, which this command doesn't run, so it is refused rather than ignored.
+static bool foreign_driver_lto_plugin(const char* path)
+{
+    static const char gcc[] = "liblto_plugin.so";
+    const char* name = strrchr(path, '/');
+    name = name != 0 ? name + 1 : path;
+    bool gcc_plugin = strncmp(name, gcc, sizeof(gcc) - 1) == 0;
+    if (gcc_plugin && name[sizeof(gcc) - 1] != 0)
+    {
+        gcc_plugin = name[sizeof(gcc) - 1] == '.' && name[sizeof(gcc)] != 0;
+        for (uint64_t i = sizeof(gcc); gcc_plugin && name[i] != 0; i += 1)
+        {
+            gcc_plugin = (name[i] >= '0' && name[i] <= '9') || name[i] == '.';
+        }
+    }
+    return gcc_plugin || strcmp(name, "LLVMgold.so") == 0;
+}
+
+
 // One --script file parsed (#4963): its bytes and tree in the arena. An unreadable file is refused by path, a
 // syntax error by file and line, as GNU ld's are.
 static bool foreign_driver_script(ForeignDriver* driver, const char* path, Arena* arena)
@@ -569,6 +580,82 @@ static bool foreign_driver_script(ForeignDriver* driver, const char* path, Arena
     return result;
 }
 
+// Whether `path` names a shared library by suffix (.so, .so.NNN) (#5050).
+static bool foreign_driver_shared_name(const char* path)
+{
+    const char* const so = strstr(path, ".so");
+    bool result = so != 0 && so[3] == 0;
+    if (so != 0 && so[3] == '.')
+    {
+        result = so[4] != 0;
+        for (uint32_t i = 4; result && so[i] != 0; i += 1)
+        {
+            result = so[i] >= '0' && so[i] <= '9';
+        }
+    }
+    return result;
+}
+
+// Whether any input names or resolves to a shared library (#5050): an explicit .so input, or a -lNAME whose
+// libNAME.so is in a -L directory the line names. The default kind follows it, as GNU ld's dynamic default does
+// for the gcc/clang -no-pie lines (which name -dynamic-linker, handled by the caller).
+static bool foreign_driver_links_shared(char* const* inputs, uint32_t count)
+{
+    const char* directories[64];
+    uint32_t directory_count = 0;
+    bool result = false;
+    bool after_dashes = false;
+    for (uint32_t i = 1; i < count && !result; i += 1)
+    {
+        const char* const argument = inputs[i];
+        if (!after_dashes && strcmp(argument, "--") == 0)
+        {
+            after_dashes = true;
+        }
+        else if (!after_dashes && strcmp(argument, "-L") == 0 && i + 1 < count)
+        {
+            if (directory_count < BUSTER_ARRAY_LENGTH(directories))
+            {
+                directories[directory_count++] = inputs[++i];
+            }
+        }
+        else if (!after_dashes && foreign_starts_with(argument, "-L") && argument[2] != 0)
+        {
+            if (directory_count < BUSTER_ARRAY_LENGTH(directories))
+            {
+                directories[directory_count++] = argument + 2;
+            }
+        }
+        else if (!after_dashes && (strcmp(argument, "-l") == 0 || (foreign_starts_with(argument, "-l") && argument[2] != 0)))
+        {
+            const char* const name = strcmp(argument, "-l") == 0 ? (i + 1 < count ? inputs[++i] : "") : argument + 2;
+            const bool exact = name[0] == ':';
+            const char* const file_name = exact ? name + 1 : name;
+            char path[1024];
+            for (uint32_t d = 0; d < directory_count && !result; d += 1)
+            {
+                if (exact)
+                {
+                    snprintf(path, sizeof(path), "%s/%s", directories[d], file_name);
+                    struct stat status;
+                    result = stat(path, &status) == 0 && foreign_driver_shared_name(file_name);
+                }
+                else
+                {
+                    snprintf(path, sizeof(path), "%s/lib%s.so", directories[d], file_name);
+                    struct stat status;
+                    result = stat(path, &status) == 0;
+                }
+            }
+        }
+        else if (argument[0] != '-')
+        {
+            result = foreign_driver_shared_name(argument);
+        }
+    }
+    return result;
+}
+
 static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** argv, Arena* arena)
 {
     *driver = (ForeignDriver){
@@ -603,6 +690,15 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
             if (driver->linker.shlib_undefined_given)
             {
                 driver->refuse_shlib_undefined = driver->linker.refuse_shlib_undefined;
+            }
+            if (driver->linker.build_id_warn)
+            {
+                driver->linker.build_id_warn = false;
+                fprintf(stderr, "link-foreign: warning: unrecognized --build-id style ignored\n");
+            }
+            if (driver->linker.no_undefined_given)
+            {
+                driver->no_undefined = driver->linker.no_undefined;
             }
             valid = driver->linker.error == NULL && !driver->linker.resource;
             // As with the input array above, a failed initial path-array reservation returns the usage diagnostic.
@@ -758,6 +854,37 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
                 fprintf(stderr, "link-foreign: invalid or missing value for %s\n", argument);
             }
         }
+        else if (strcmp(argument, "--wrap") == 0 || foreign_starts_with(argument, "--wrap="))
+        {
+            // --wrap=SYM (#5034): collected here, handed to the command once its arguments are read (the
+            // resolver renames undefined references to it, foreign_wrap_name).
+            const char* equals = strchr(argument, '=');
+            const char* value = equals != 0 ? equals + 1 : i + 1 < argc ? argv[++i] : 0;
+            valid = value != 0 && value[0] != 0;
+            if (valid && driver->wrap_count == driver->wrap_capacity)
+            {
+                const uint32_t capacity = driver->wrap_capacity != 0 ? driver->wrap_capacity * 2 : 8;
+                String8* grown = BUSTER_ARENA_PUSH_ARRAY(arena, String8, capacity);
+                valid = grown != 0;
+                if (valid)
+                {
+                    if (driver->wrap_count != 0)
+                    {
+                        memcpy(grown, driver->wrap, (uint64_t)driver->wrap_count * sizeof(String8));
+                    }
+                    driver->wrap = grown;
+                    driver->wrap_capacity = capacity;
+                }
+            }
+            if (valid)
+            {
+                driver->wrap[driver->wrap_count++] = (String8){ .pointer = (char*)value, .length = strlen(value) };
+            }
+            else
+            {
+                fprintf(stderr, "link-foreign: invalid or missing value for %s\n", argument);
+            }
+        }
         else if (strcmp(argument, "--dynamic-list") == 0 || foreign_starts_with(argument, "--dynamic-list="))
         {
             const char* equals = strchr(argument, '=');
@@ -800,7 +927,12 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
                 fprintf(stderr, "link-foreign: invalid or missing value for %s\n", argument);
             }
         }
-        else if (strcmp(argument, "--no-undefined") == 0 || strcmp(argument, "--no-allow-shlib-undefined") == 0)
+        else if (strcmp(argument, "--no-undefined") == 0)
+        {
+            // The own-references check (#5043), not the needed-libraries one below.
+            driver->no_undefined = true;
+        }
+        else if (strcmp(argument, "--no-allow-shlib-undefined") == 0)
         {
             driver->refuse_shlib_undefined = true;
         }
@@ -917,10 +1049,14 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
         driver->entry = driver->linker.entry;
         driver->entry_given = true;
     }
+    // With neither -static nor -pie, a line naming a dynamic linker or linking a shared library is a dynamic
+    // position-dependent executable, as GNU ld's default makes the gcc/clang -no-pie lines (#5050).
     driver->kind = shared                    ? RUNTIME_KIND_SHARED
                    : pie && static_link      ? RUNTIME_KIND_STATIC_PIE
                    : pie                     ? RUNTIME_KIND_DYNAMIC
                    : no_pie && !static_link  ? RUNTIME_KIND_NO_PIE
+                   : !static_link && !no_interpreter && (driver->interpreter.length != 0 || foreign_driver_links_shared(inputs, count))
+                                             ? RUNTIME_KIND_NO_PIE
                                              : RUNTIME_KIND_STATIC;
     if (valid && runtime_kind_is_static(driver->kind) && driver->linker.runpath.pointer != NULL)
     {
@@ -953,11 +1089,14 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
         inputs[0] = runtime_kind_is_static(driver->kind) ? (char*)"-Bstatic" : (char*)"-Bdynamic";
         const ForeignFailure failure = foreign_arguments(&driver->command, (int)count, inputs, arena);
         driver->command.sysroot = driver->sysroot;
+        driver->command.wrap = driver->wrap;
+        driver->command.wrap_count = driver->wrap_count;
         valid = failure.error == FOREIGN_ERROR_NONE && driver->command.argument_count != 0 && driver->entry.length <= UINT32_MAX;
         if (valid && driver->refuse_shlib_undefined)
         {
             driver->command.library_versions = true;
             driver->command.output_shared = driver->kind == RUNTIME_KIND_SHARED;
+            driver->command.refuse_shlib_undefined = true;
             driver->command.runpath = driver->linker.runpath;
             driver->command.rpath_link = driver->linker.rpath_link;
         }
@@ -1153,7 +1292,7 @@ static __mmask8 foreign_driver_temporaries(const Link* link, __m256i named, __mm
     return lanes & _mm512_cmpeq_epi64_mask(_mm512_and_si512(bytes, _mm512_set1_epi64(0xffff)), _mm512_set1_epi64('.' | 'L' << 8));
 }
 
-static uint32_t foreign_driver_symbols_vector(const Link* link, Range64 range, SymbolId* ids)
+static uint32_t foreign_driver_symbols_vector(const Link* link, Range64 range, SymbolId* ids, uint32_t discard_locals)
 {
     const NameId* names = link->symbols.name;
     uint32_t count = 0;
@@ -1167,7 +1306,11 @@ static uint32_t foreign_driver_symbols_vector(const Link* link, Range64 range, S
         // The named locals of two bytes or more, whose names the temporaries' test reads.
         const __m512i binding = _mm512_and_si512(_mm512_cvtepu8_epi32(_mm_maskz_loadu_epi8(active, link->symbols.flags + first)), _mm512_set1_epi32(BUSTER_LINK_SYMBOL_BINDING));
         const __mmask16 locals = selected & _mm512_cmpeq_epi32_mask(binding, _mm512_set1_epi32(BUSTER_LINK_SYMBOL_LOCAL));
-        if (locals != 0)
+        if (discard_locals == 2)
+        {
+            selected &= (__mmask16)~locals;
+        }
+        else if (discard_locals == 0 && locals != 0)
         {
             const __m512i lengths = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), locals, named, (const void*)link->names.length, 4);
             const __mmask16 candidates = _mm512_mask_cmpge_epu32_mask(locals, lengths, _mm512_set1_epi32(2));
@@ -1195,7 +1338,7 @@ static void foreign_driver_symbols(ForeignDriverWrite* write)
     const Range64 part = lane_range(count);
     const Range64 range = { .begin = part.begin + 1, .end = part.end + 1 };
     const Link* link = write->link;
-    write->counts[lane] = foreign_driver_symbols_vector(link, range, 0);
+    write->counts[lane] = foreign_driver_symbols_vector(link, range, 0, write->discard_locals);
     lane_sync();
     if (lane == 0)
     {
@@ -1217,7 +1360,7 @@ static void foreign_driver_symbols(ForeignDriverWrite* write)
     if (write->symbols_ready && write->counts[lane] != 0)
     {
         SymbolId* ids = write->selected + write->offsets[lane];
-        foreign_driver_symbols_vector(link, range, ids);
+        foreign_driver_symbols_vector(link, range, ids, write->discard_locals);
     }
     lane_sync();
 }
@@ -1501,6 +1644,16 @@ static int foreign_driver_link(ForeignDriverRun* run)
     Arena names = run->names;
     ForeignDriver driver = run->driver;
     bool succeeded = run->succeeded;
+    // The command's --version-script and --dynamic-list files (#5039), as the C driver forwards them beside
+    // the raw command line's own, which its parse already read into the same fields.
+    for (uint32_t i = 0; succeeded && i < driver.command.version_script_count; i += 1)
+    {
+        succeeded = foreign_driver_version_script(&driver, driver.command.version_scripts[i].pointer, &arena);
+    }
+    for (uint32_t i = 0; succeeded && i < driver.command.dynamic_list_count; i += 1)
+    {
+        succeeded = foreign_driver_dynamic_list(&driver, driver.command.dynamic_lists[i].pointer, &arena);
+    }
     Foreign foreign = run->preopened ? run->foreign : (Foreign){ 0 };
     Runtime runtime = { 0 };
     ForeignLink converted = { 0 };
@@ -1656,6 +1809,10 @@ static int foreign_driver_link(ForeignDriverRun* run)
             .strip_debug = driver.strip_all || driver.strip_debug,
             .concatenate_debug_strings = driver.concatenate_debug_strings,
             .skip_local_hashes = !driver.gc && !driver.dedup_unwind,
+            .allow_multiple = driver.linker.allow_multiple,
+            .exclude_libs = driver.linker.exclude_libs,
+            .exclude_lib_count = driver.linker.exclude_lib_count,
+            .no_undefined = driver.no_undefined,
         };
         ForeignLinkResult result = driver.gc ? foreign_link_build_for_gc(&converted, &foreign, &arena, &names, driver.kind, driver.interpreter, options) :
                                                foreign_link_build_kind(&converted, &foreign, &arena, &names, driver.kind, driver.interpreter, options);
@@ -1788,6 +1945,12 @@ static int foreign_driver_link(ForeignDriverRun* run)
                 .debug_sections = debug ? &converted.debug : 0,
                 .script = driver.script,
                 .max_page_size = driver.linker.max_page_size,
+                .build_id_style = driver.linker.build_id_style,
+                .build_id = driver.linker.build_id,
+                .build_id_length = driver.linker.build_id_length,
+                .common_page_size = driver.linker.common_page_size,
+                .stack_size = driver.linker.stack_size,
+                .noseparate_code = driver.linker.separate_code == 2,
                 .orphan_handling = driver.linker.orphan_handling,
                 // The atoms' bytes are the inputs' private mappings: staged, a chunk is patched in a lane's buffer
                 // rather than in pages that each write would copy.
@@ -1797,6 +1960,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
                 .names_nul_free = names_nul_free,
             },
             .strip_all = driver.strip_all,
+            .discard_locals = driver.linker.discard_locals,
             .symbols_ready = true,
         };
         lane_flow_round_begin(active_flow, FOREIGN_FLOW_WRITE, &write, lanes);
