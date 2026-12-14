@@ -337,7 +337,7 @@ static void foreign_benchmark_line(ForeignBenchmarkLine* line, ForeignBenchmarkS
 
 // Resolves a command `runs` times after a warm-up by `path` on `lanes` lanes (pinned to `cpus`), and prints the
 // medians: the whole and each phase, the slowest lane's. Returns false if a resolution fails.
-static bool foreign_benchmark_resolve(const ForeignCommand* command, ForeignPath path, uint32_t lanes, const uint32_t* cpus, uint32_t runs, Arena* arena)
+static bool foreign_benchmark_resolve(const ForeignCommand* command, uint32_t lanes, const uint32_t* cpus, uint32_t runs, Arena* arena)
 {
     const uint64_t mark = arena->length;
     uint64_t* totals = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, runs + 1);
@@ -347,7 +347,7 @@ static bool foreign_benchmark_resolve(const ForeignCommand* command, ForeignPath
     {
         Foreign foreign;
         const uint64_t start = foreign_benchmark_now();
-        const ForeignFailure failure = foreign_run(&foreign, command, path, lanes, cpus);
+        const ForeignFailure failure = foreign_run(&foreign, command, lanes, cpus);
         const uint64_t elapsed = foreign_benchmark_now() - start;
         result = failure.error == FOREIGN_ERROR_NONE;
         if (result && run != 0)
@@ -371,7 +371,7 @@ static bool foreign_benchmark_resolve(const ForeignCommand* command, ForeignPath
     }
     if (result)
     {
-        printf("  %-6s %2u lane%s %10.1f us:", path == FOREIGN_PATH_VECTOR ? "vector" : "exact", lanes, lanes == 1 ? " " : "s", foreign_benchmark_median(totals, runs));
+        printf("  %-6s %2u lane%s %10.1f us:", "vector", lanes, lanes == 1 ? " " : "s", foreign_benchmark_median(totals, runs));
         for (uint32_t p = 0; p < FOREIGN_PHASES; p += 1)
         {
             printf(" %s %.1f", foreign_benchmark_phase_names[p], foreign_benchmark_median(phases + (uint64_t)p * runs, runs));
@@ -382,20 +382,12 @@ static bool foreign_benchmark_resolve(const ForeignCommand* command, ForeignPath
     return result;
 }
 
-// What a resolution did, once: its inputs, the objects it loaded (members among them), its rounds, records, names, and
-// whether both paths make the same names and loads.
+// What a resolution did, once: its inputs, the objects it loaded (members among them), its rounds, records and names.
 static bool foreign_benchmark_describe(const ForeignCommand* command, const uint32_t* cpus)
 {
     Foreign vector;
-    Foreign exact;
-    const ForeignFailure vector_failure = foreign_run(&vector, command, FOREIGN_PATH_VECTOR, 1, cpus);
-    const ForeignFailure exact_failure = foreign_run(&exact, command, FOREIGN_PATH_EXACT, 1, cpus);
-    bool result = vector_failure.error == FOREIGN_ERROR_NONE && exact_failure.error == FOREIGN_ERROR_NONE && vector.object_count == exact.object_count &&
-                  vector.names.count == exact.names.count && vector.round_count == exact.round_count;
-    for (uint32_t n = 0; result && n < vector.names.count; n += 1)
-    {
-        result = vector.names.resolution[n] == exact.names.resolution[n] && vector.names.symbol[n] == exact.names.symbol[n] && vector.names.hash[n] == exact.names.hash[n];
-    }
+    const ForeignFailure vector_failure = foreign_run(&vector, command, 1, cpus);
+    bool result = vector_failure.error == FOREIGN_ERROR_NONE;
     if (result)
     {
         uint32_t members = 0;
@@ -412,10 +404,9 @@ static bool foreign_benchmark_describe(const ForeignCommand* command, const uint
     }
     else
     {
-        printf("  the paths' resolutions differ, or one fails (errors %d and %d)\n", vector_failure.error, exact_failure.error);
+        printf("  the resolution fails (error %d)\n", vector_failure.error);
     }
     foreign_release(&vector);
-    foreign_release(&exact);
     return result;
 }
 
@@ -769,10 +760,7 @@ int run_foreign_benchmark(int argc, char** argv)
             }
             for (uint32_t l = 0; result && l < lane_count_count; l += 1)
             {
-                for (uint32_t path = 0; result && path < 2; path += 1)
-                {
-                    result = foreign_benchmark_resolve(&command, path == 0 ? FOREIGN_PATH_VECTOR : FOREIGN_PATH_EXACT, lane_counts[l], cpu_count != 0 ? cpus : 0, runs, &arena);
-                }
+                result = foreign_benchmark_resolve(&command, lane_counts[l], cpu_count != 0 ? cpus : 0, runs, &arena);
             }
             if (result && linkers)
             {

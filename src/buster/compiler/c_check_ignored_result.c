@@ -280,7 +280,7 @@ static __attribute__((noinline)) uint8_t check_common_ignored_builtin(CheckCommo
             // The catalog's negative filter answers most names (a unit's own functions') without its search.
             const InternSpan span = pp->table->spans[name];
             const BuiltinIntrinsicName spelled = { (const char*)pp->table->records + span.offset, span.length };
-            const BuiltinIntrinsicInfo* info = builtin_intrinsic_filter_candidates(&spelled, 1, pp->options.scalar) != 0 ?
+            const BuiltinIntrinsicInfo* info = builtin_intrinsic_filter_candidates(&spelled, 1) != 0 ?
                                                builtin_intrinsic_lookup(spelled.name, spelled.length) : NULL;
             result = BUSTER_CHECK_IGNORED_KNOWN;
             bool argument = false;

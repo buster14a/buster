@@ -825,7 +825,7 @@ static void check_test_driver_visibility(CheckTest* test, const char* clang, con
     {
         snprintf(objects[p], sizeof(objects[p]), "%s/visibility-%u.o", directory, p);
         char* diagnostics = NULL;
-        char* arguments[] = { (char*)(p == 0 ? clang : executable), "-std=gnu17", "-O0", "-c", path, "-o", objects[p], p == 2 ? "--scalar" : NULL, NULL };
+        char* arguments[] = { (char*)(p == 0 ? clang : executable), "-std=gnu17", "-O0", "-c", path, "-o", objects[p], NULL };
         const bool compiled = check_test_driver_spawn(arguments, &diagnostics) == 0;
         check_test_expect(test, compiled, "visibility pragmas compile through Clang and both checker paths");
         free(diagnostics);
@@ -878,7 +878,7 @@ static void check_test_driver_visibility(CheckTest* test, const char* clang, con
             {
                 char* actual = NULL;
                 arguments[0] = (char*)executable;
-                arguments[p != 0 ? 5 : 4] = scalar != 0 ? "--scalar" : NULL;
+                arguments[p != 0 ? 5 : 4] = NULL;
                 const int status = check_test_driver_spawn(arguments, &actual);
                 char description[160];
                 snprintf(description, sizeof(description), "malformed visibility case %u %s %s has Clang's exact diagnostic", c,

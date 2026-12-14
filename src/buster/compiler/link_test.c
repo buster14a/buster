@@ -911,7 +911,8 @@ static bool link_test_rules(void)
     link_test_expect(&tally, sized != 0 && link_add_fixup(&link, sized, 0, BUSTER_LINK_FIXUP_SIZE64, variable, 0) != 0 && link_test_check(&link, &mismatches) == LINK_ERROR_NONE,
                      "a TLS symbol's size", 0);
     // A shared library's symbols: a function, the object `foreign`, and a TLS variable. The GOT kinds reach each, ABS64
-    // the function and the object, and CALL the function; no other kind reaches one.
+    // the function and the object, CALL the function, and PC32 a function through its canonical PLT entry (#4950);
+    // no other kind reaches one.
     const SymbolId shared_function = link_add_symbol(&link, name, 0, 0, 0, BUSTER_LINK_SYMBOL_GLOBAL | BUSTER_LINK_SYMBOL_FUNCTION, BUSTER_LINK_SOURCE_RUNTIME_SHARED);
     const SymbolId shared_tls = link_add_symbol(&link, name, 0, 0, 0, tls, BUSTER_LINK_SOURCE_RUNTIME_SHARED);
     link_test_expect(&tally, shared_function != 0 && shared_tls != 0, "a shared library's function and TLS variable", 0);
@@ -961,8 +962,8 @@ static bool link_test_rules(void)
         {
             BUSTER_LINK_FIXUP_PC32,
             shared_function,
-            false,
-            "a shared library's function by PC32",
+            true,
+            "a shared library's function by PC32 through a canonical PLT entry",
         },
         {
             BUSTER_LINK_FIXUP_CALL,
@@ -2652,10 +2653,12 @@ static bool link_test_programs(uint64_t seed, uint32_t functions)
         {
             const uint32_t absolute = (1u << BUSTER_LINK_FIXUP_ABS32) | (1u << BUSTER_LINK_FIXUP_ABS32S);
             const uint32_t sizes = (1u << BUSTER_LINK_FIXUP_SIZE32) | (1u << BUSTER_LINK_FIXUP_SIZE64);
-            // The general- and local-dynamic kinds and the 64-bit TLS offsets, which only imported objects and the assembler
-            // have.
+            // The general- and local-dynamic kinds, the 64-bit TLS offsets and the medium and large PIC models' five
+            // kinds (#4948), which only imported objects and the assembler have.
             const uint32_t imported = (1u << BUSTER_LINK_FIXUP_TLSGD) | (1u << BUSTER_LINK_FIXUP_TLSLD) | (1u << BUSTER_LINK_FIXUP_DTPOFF32) |
-                                      (1u << BUSTER_LINK_FIXUP_TPOFF64) | (1u << BUSTER_LINK_FIXUP_DTPOFF64);
+                                      (1u << BUSTER_LINK_FIXUP_TPOFF64) | (1u << BUSTER_LINK_FIXUP_DTPOFF64) | (1u << BUSTER_LINK_FIXUP_GOTPC32) |
+                                      (1u << BUSTER_LINK_FIXUP_GOT64) | (1u << BUSTER_LINK_FIXUP_GOTPC64) | (1u << BUSTER_LINK_FIXUP_GOTOFF64) |
+                                      (1u << BUSTER_LINK_FIXUP_PLTOFF64);
             // A shared library has no local-exec access.
             const uint32_t local_exec = options[i].shared ? 1u << BUSTER_LINK_FIXUP_TPOFF32 : 0;
             const uint32_t expected =
@@ -2744,6 +2747,11 @@ static const char* const link_test_relocations[BUSTER_LINK_FIXUP_KINDS] = {
     [BUSTER_LINK_FIXUP_DTPOFF32] = "R_X86_64_DTPOFF32",
     [BUSTER_LINK_FIXUP_TPOFF64] = "R_X86_64_TPOFF64",
     [BUSTER_LINK_FIXUP_DTPOFF64] = "R_X86_64_DTPOFF64",
+    [BUSTER_LINK_FIXUP_GOTPC32] = "R_X86_64_GOTPC32",
+    [BUSTER_LINK_FIXUP_GOT64] = "R_X86_64_GOT64",
+    [BUSTER_LINK_FIXUP_GOTPC64] = "R_X86_64_GOTPC64",
+    [BUSTER_LINK_FIXUP_GOTOFF64] = "R_X86_64_GOTOFF64",
+    [BUSTER_LINK_FIXUP_PLTOFF64] = "R_X86_64_PLTOFF64",
 };
 
 // A symbol's name in the source: its own, or .Lsym_ and its id without one (a label that stays out of the object's

@@ -49,7 +49,7 @@ static void check_test_driver_sockets(CheckTest* test, const char* clang, const 
     for (uint32_t path = 0; written && path < 2; path += 1)
     {
         char* const vector_arguments[] = { (char*)executable, "-o", outputs[0], source, NULL };
-        char* const scalar_arguments[] = { (char*)executable, "--scalar", "-o", outputs[1], source, NULL };
+        char* const scalar_arguments[] = { (char*)executable, "-o", outputs[1], source, NULL };
         const int status = check_test_driver_spawn(path == 0 ? vector_arguments : scalar_arguments, &text);
         check_test_expect(test, status == 0, path == 0 ? "glibc's socket calls with _GNU_SOURCE link" : "glibc's socket calls with _GNU_SOURCE link, scalar");
         linked = linked && status == 0;

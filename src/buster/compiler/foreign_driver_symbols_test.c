@@ -181,14 +181,11 @@ static void foreign_driver_symbols_guarded(ForeignTestTally* tally)
                     }
                 }
                 SymbolId* ids = (SymbolId*)(memory + 5 * page) - count;
-                bool same = foreign_driver_symbols_exact(&link, range, 0) == count && foreign_driver_symbols_vector(&link, range, 0) == count;
-                for (uint32_t path = 0; same && path < 2; path += 1)
-                {
-                    memset(ids, 0xcc, count * sizeof(SymbolId));
-                    const uint32_t filled = path == 0 ? foreign_driver_symbols_exact(&link, range, ids) : foreign_driver_symbols_vector(&link, range, ids);
-                    same = filled == count && memcmp(ids, expected, count * sizeof(SymbolId)) == 0;
-                }
-                foreign_test_expect(tally, same, "guarded exact/vector counts and compact ordered IDs without temporaries", 0);
+                bool same = foreign_driver_symbols_vector(&link, range, 0) == count;
+                memset(ids, 0xcc, count * sizeof(SymbolId));
+                const uint32_t filled = foreign_driver_symbols_vector(&link, range, ids);
+                same = filled == count && memcmp(ids, expected, count * sizeof(SymbolId)) == 0;
+                foreign_test_expect(tally, same, "guarded counts and compact ordered IDs without temporaries", 0);
             }
         }
     }
@@ -216,18 +213,15 @@ static void foreign_driver_symbols_capacity(ForeignTestTally* tally)
     for (uint32_t empty = 0; empty < 2; empty += 1)
     {
         Link link = { .symbols = { .name = names, .flags = flags, .count = empty != 0 ? 1 : BUSTER_ARRAY_LENGTH(names) } };
-        for (uint32_t path = 0; path < 2; path += 1)
+        for (uint32_t l = 0; l < BUSTER_ARRAY_LENGTH(foreign_test_lanes); l += 1)
         {
-            for (uint32_t l = 0; l < BUSTER_ARRAY_LENGTH(foreign_test_lanes); l += 1)
-            {
-                Arena arena = { 0 };
-                ForeignDriverWrite write = { .link = &link, .arena = &arena, .exact = path != 0, .symbols_ready = true };
-                const bool ran = lane_run(foreign_test_lanes[l], foreign_driver_symbols_select_lane, &write, 0);
-                const bool valid = empty != 0 ? write.symbols_ready && write.result.error == EXECUTABLE_ERROR_NONE && write.symbols.count == 0 && write.symbols.ids == 0 :
-                                               !write.symbols_ready && write.result.error == EXECUTABLE_ERROR_MEMORY;
-                foreign_test_expect(tally, ran && valid && arena.length == 0,
-                                    "empty selection allocates nothing; allocation failure converges before writer on every lane", 0);
-            }
+            Arena arena = { 0 };
+            ForeignDriverWrite write = { .link = &link, .arena = &arena, .symbols_ready = true };
+            const bool ran = lane_run(foreign_test_lanes[l], foreign_driver_symbols_select_lane, &write, 0);
+            const bool valid = empty != 0 ? write.symbols_ready && write.result.error == EXECUTABLE_ERROR_NONE && write.symbols.count == 0 && write.symbols.ids == 0 :
+                                           !write.symbols_ready && write.result.error == EXECUTABLE_ERROR_MEMORY;
+            foreign_test_expect(tally, ran && valid && arena.length == 0,
+                                "empty selection allocates nothing; allocation failure converges before writer on every lane", 0);
         }
     }
 }
@@ -367,62 +361,55 @@ static void foreign_driver_symbols_test(ForeignTestTally* tally, const char* dir
     {
         for (uint32_t stripped = 0; stripped < 2; stripped += 1)
         {
-            for (uint32_t path = 0; path < 2; path += 1)
+            for (uint32_t l = 0; l < BUSTER_ARRAY_LENGTH(foreign_test_lanes); l += 1)
             {
-                for (uint32_t l = 0; l < BUSTER_ARRAY_LENGTH(foreign_test_lanes); l += 1)
+                char name[80];
+                char lanes[16];
+                snprintf(name, sizeof(name), "symbols_dynamic%u_strip%u_lanes%u", dynamic, stripped, foreign_test_lanes[l]);
+                snprintf(lanes, sizeof(lanes), "%u", foreign_test_lanes[l]);
+                char* arguments[16];
+                uint32_t count = 0;
+                arguments[count++] = dynamic != 0 ? files->objects[FOREIGN_DRIVER_TEST_CALL] : object;
+                arguments[count++] = (char*)"--lanes";
+                arguments[count++] = lanes;
+                if (dynamic != 0)
                 {
-                    char name[80];
-                    char lanes[16];
-                    snprintf(name, sizeof(name), "symbols_dynamic%u_strip%u_path%u_lanes%u", dynamic, stripped, path, foreign_test_lanes[l]);
-                    snprintf(lanes, sizeof(lanes), "%u", foreign_test_lanes[l]);
-                    char* arguments[16];
-                    uint32_t count = 0;
-                    arguments[count++] = dynamic != 0 ? files->objects[FOREIGN_DRIVER_TEST_CALL] : object;
-                    arguments[count++] = (char*)"--lanes";
-                    arguments[count++] = lanes;
-                    if (dynamic != 0)
-                    {
-                        arguments[count++] = (char*)"-pie";
-                        arguments[count++] = (char*)"--dynamic-linker";
-                        arguments[count++] = interpreter.pointer;
-                        arguments[count++] = files->needed;
-                    }
-                    if (stripped != 0)
-                    {
-                        arguments[count++] = (char*)(l % 2 == 0 ? "-s" : "--strip-all");
-                    }
-                    if (path != 0)
-                    {
-                        arguments[count++] = (char*)"--scalar";
-                    }
-                    const String8 bytes = foreign_driver_test_invoke(tally, directory, name, "-o", arguments, count, true, 42, arena);
-                    if (stripped != 0)
-                    {
-                        foreign_test_expect(tally, foreign_driver_symbols_absent(bytes), "both strip spellings omit regular tables", name);
-                    }
-                    else if (dynamic == 0)
-                    {
-                        foreign_driver_symbols_metadata(tally, bytes, name);
-                    }
-                    else
-                    {
-                        const ForeignDriverSymbolsTable table = foreign_driver_symbols_table(bytes);
-                        Elf64_Sym imported = { 0 };
-                        Elf64_Sym entry = { 0 };
-                        foreign_test_expect(tally, foreign_driver_symbols_find(&table, "driver_pick", &imported) == 1 && imported.st_shndx == SHN_UNDEF &&
-                                                  imported.st_value == 0 && imported.st_size == 0 && imported.st_info == ELF64_ST_INFO(STB_GLOBAL, STT_FUNC) &&
-                                                  foreign_driver_symbols_find(&table, "_start", &entry) == 1 && entry.st_size == 14 && entry.st_value == table.image.elf.e_entry &&
-                                                  entry.st_info == ELF64_ST_INFO(STB_GLOBAL, STT_FUNC) && entry.st_shndx != SHN_UNDEF,
-                                            "regular table keeps an import's type and binding, undefined and without a size, as lld writes it", name);
-                    }
-                    if (path == 0 && l == 0)
-                    {
-                        references[dynamic][stripped] = bytes;
-                    }
-                    else
-                    {
-                        foreign_test_expect(tally, foreign_driver_test_same(references[dynamic][stripped], bytes), "selected/stripped bytes agree across exact/vector and every lane count", name);
-                    }
+                    arguments[count++] = (char*)"-pie";
+                    arguments[count++] = (char*)"--dynamic-linker";
+                    arguments[count++] = interpreter.pointer;
+                    arguments[count++] = files->needed;
+                }
+                if (stripped != 0)
+                {
+                    arguments[count++] = (char*)(l % 2 == 0 ? "-s" : "--strip-all");
+                }
+                const String8 bytes = foreign_driver_test_invoke(tally, directory, name, "-o", arguments, count, true, 42, arena);
+                if (stripped != 0)
+                {
+                    foreign_test_expect(tally, foreign_driver_symbols_absent(bytes), "both strip spellings omit regular tables", name);
+                }
+                else if (dynamic == 0)
+                {
+                    foreign_driver_symbols_metadata(tally, bytes, name);
+                }
+                else
+                {
+                    const ForeignDriverSymbolsTable table = foreign_driver_symbols_table(bytes);
+                    Elf64_Sym imported = { 0 };
+                    Elf64_Sym entry = { 0 };
+                    foreign_test_expect(tally, foreign_driver_symbols_find(&table, "driver_pick", &imported) == 1 && imported.st_shndx == SHN_UNDEF &&
+                                              imported.st_value == 0 && imported.st_size == 0 && imported.st_info == ELF64_ST_INFO(STB_GLOBAL, STT_FUNC) &&
+                                              foreign_driver_symbols_find(&table, "_start", &entry) == 1 && entry.st_size == 14 && entry.st_value == table.image.elf.e_entry &&
+                                              entry.st_info == ELF64_ST_INFO(STB_GLOBAL, STT_FUNC) && entry.st_shndx != SHN_UNDEF,
+                                        "regular table keeps an import's type and binding, undefined and without a size, as lld writes it", name);
+                }
+                if (l == 0)
+                {
+                    references[dynamic][stripped] = bytes;
+                }
+                else
+                {
+                    foreign_test_expect(tally, foreign_driver_test_same(references[dynamic][stripped], bytes), "selected/stripped bytes agree across every lane count", name);
                 }
             }
         }
