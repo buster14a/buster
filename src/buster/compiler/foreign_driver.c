@@ -112,6 +112,8 @@ struct ForeignDriverWrite
     uint32_t offsets[BUSTER_LANE_MAX_COUNT];
     ExecutableResult result;
     bool strip_all;
+    // -x/-X/--discard-none's mode (LinkerOptions.discard_locals): which locals the symbol selection keeps.
+    uint32_t discard_locals;
     bool symbols_ready;
     bool succeeded;
 };
@@ -1167,7 +1169,7 @@ static __mmask8 foreign_driver_temporaries(const Link* link, __m256i named, __mm
     return lanes & _mm512_cmpeq_epi64_mask(_mm512_and_si512(bytes, _mm512_set1_epi64(0xffff)), _mm512_set1_epi64('.' | 'L' << 8));
 }
 
-static uint32_t foreign_driver_symbols_vector(const Link* link, Range64 range, SymbolId* ids)
+static uint32_t foreign_driver_symbols_vector(const Link* link, Range64 range, SymbolId* ids, uint32_t discard_locals)
 {
     const NameId* names = link->symbols.name;
     uint32_t count = 0;
@@ -1181,7 +1183,11 @@ static uint32_t foreign_driver_symbols_vector(const Link* link, Range64 range, S
         // The named locals of two bytes or more, whose names the temporaries' test reads.
         const __m512i binding = _mm512_and_si512(_mm512_cvtepu8_epi32(_mm_maskz_loadu_epi8(active, link->symbols.flags + first)), _mm512_set1_epi32(BUSTER_LINK_SYMBOL_BINDING));
         const __mmask16 locals = selected & _mm512_cmpeq_epi32_mask(binding, _mm512_set1_epi32(BUSTER_LINK_SYMBOL_LOCAL));
-        if (locals != 0)
+        if (discard_locals == 2)
+        {
+            selected &= (__mmask16)~locals;
+        }
+        else if (discard_locals == 0 && locals != 0)
         {
             const __m512i lengths = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), locals, named, (const void*)link->names.length, 4);
             const __mmask16 candidates = _mm512_mask_cmpge_epu32_mask(locals, lengths, _mm512_set1_epi32(2));
@@ -1209,7 +1215,7 @@ static void foreign_driver_symbols(ForeignDriverWrite* write)
     const Range64 part = lane_range(count);
     const Range64 range = { .begin = part.begin + 1, .end = part.end + 1 };
     const Link* link = write->link;
-    write->counts[lane] = foreign_driver_symbols_vector(link, range, 0);
+    write->counts[lane] = foreign_driver_symbols_vector(link, range, 0, write->discard_locals);
     lane_sync();
     if (lane == 0)
     {
@@ -1231,7 +1237,7 @@ static void foreign_driver_symbols(ForeignDriverWrite* write)
     if (write->symbols_ready && write->counts[lane] != 0)
     {
         SymbolId* ids = write->selected + write->offsets[lane];
-        foreign_driver_symbols_vector(link, range, ids);
+        foreign_driver_symbols_vector(link, range, ids, write->discard_locals);
     }
     lane_sync();
 }
@@ -1680,6 +1686,9 @@ static int foreign_driver_link(ForeignDriverRun* run)
             .strip_debug = driver.strip_all || driver.strip_debug,
             .concatenate_debug_strings = driver.concatenate_debug_strings,
             .skip_local_hashes = !driver.gc && !driver.dedup_unwind,
+            .allow_multiple = driver.linker.allow_multiple,
+            .exclude_libs = driver.linker.exclude_libs,
+            .exclude_lib_count = driver.linker.exclude_lib_count,
             .no_undefined = driver.no_undefined,
         };
         ForeignLinkResult result = driver.gc ? foreign_link_build_for_gc(&converted, &foreign, &arena, &names, driver.kind, driver.interpreter, options) :
@@ -1813,6 +1822,9 @@ static int foreign_driver_link(ForeignDriverRun* run)
                 .debug_sections = debug ? &converted.debug : 0,
                 .script = driver.script,
                 .max_page_size = driver.linker.max_page_size,
+                .common_page_size = driver.linker.common_page_size,
+                .stack_size = driver.linker.stack_size,
+                .noseparate_code = driver.linker.separate_code == 2,
                 .orphan_handling = driver.linker.orphan_handling,
                 // The atoms' bytes are the inputs' private mappings: staged, a chunk is patched in a lane's buffer
                 // rather than in pages that each write would copy.
@@ -1822,6 +1834,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
                 .names_nul_free = names_nul_free,
             },
             .strip_all = driver.strip_all,
+            .discard_locals = driver.linker.discard_locals,
             .symbols_ready = true,
         };
         lane_flow_round_begin(active_flow, FOREIGN_FLOW_WRITE, &write, lanes);
