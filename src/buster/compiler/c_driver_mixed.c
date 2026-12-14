@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-// Mixed-input commands (#1120): the unit scheduler keeps C and assembly objects in memory, then the ordinary foreign
-// resolver consumes them beside files and archives in argv order, with the DSO version checks of the direct link path
-// (ForeignCommand.library_versions, #1590). C-only links without selected named archives retain their direct link path
-// and runtime snapshot.
+// The C driver's links (#1120, #5001): the unit scheduler keeps C and assembly objects in memory, then the ordinary
+// foreign resolver consumes them beside files and archives in argv order, with the libraries' version checks
+// (ForeignCommand.library_versions, #1590). A link of C units alone is one too, of one unit's object or several's.
+
+// The interpreter GCC's driver names for a dynamic executable (its -dynamic-linker), which a link of C units alone
+// names too.
+#define BUSTER_DYNAMIC_INTERPRETER "/lib64/ld-linux-x86-64.so.2"
 
 // `index` is the command's matcher for its target (CheckUnitsRun.assembly_index, #4229), null where it couldn't be made.
 static int check_driver_assembly(const CheckDriverCommand* command, const PPOptions* preprocessing, CheckUnitsUnit* unit,
@@ -87,15 +90,21 @@ static bool check_driver_mixed_link(const CheckDriverCommand* command, const Che
     const int native_length = runtime.gcc_directory.length != 0 ? snprintf(native_lib64, sizeof(native_lib64), "%.*s/../../../../lib64",
                                                                          (int)runtime.gcc_directory.length, runtime.gcc_directory.pointer) : 0;
     const bool native_directory = runtime.gcc_directory.length != 0 && native_length > 0 && (uint64_t)native_length < sizeof(native_lib64);
-    // The entry, and the names the units' kept links would need defined that their objects don't name (#3817,
+    // The entry, and the names the full pipeline's own linker needed defined that the units' objects don't name (#3817,
     // CheckUnitsKept.required): undefined names of the command's, as -u's are.
     uint64_t required = 0;
+    uint64_t system = 0;
     for (uint32_t i = 0; i < count; i += 1)
     {
         required += units[i].kept.required_count;
+        system += units[i].kept.system_count;
     }
     String8* undefined = BUSTER_ARENA_PUSH_ARRAY(&run.arena, String8, required + 1);
-    run.succeeded = discovered == RUNTIME_ERROR_NONE && arguments != NULL && directories != NULL && undefined != NULL && run.names.base != NULL;
+    // The names a system header declared in the units, for the error about one the link leaves undefined
+    // (ForeignDriver.system_names).
+    String8* system_names = BUSTER_ARENA_PUSH_ARRAY(&run.arena, String8, system + 1);
+    run.succeeded = discovered == RUNTIME_ERROR_NONE && arguments != NULL && directories != NULL && undefined != NULL && system_names != NULL &&
+                    run.names.base != NULL;
     if (discovered != RUNTIME_ERROR_NONE && !quiet)
     {
         fprintf(stderr, "error: can't find the C runtime inputs%s%s\n", runtime.failed_file[0] != 0 ? ": " : "", runtime.failed_file);
@@ -107,7 +116,7 @@ static bool check_driver_mixed_link(const CheckDriverCommand* command, const Che
     uint32_t used = 0;
     if (run.succeeded)
     {
-        // The same runtime selection as the direct path, without importing a snapshot: the foreign resolver owns
+        // The C runtime's files as GCC's driver selects them: the foreign resolver owns
         // these files' symbol resolution and archive extraction. Startup precedes the user's argv-ordered inputs.
         for (uint32_t i = RUNTIME_OBJECT_START; i <= RUNTIME_OBJECT_BEGIN; i += 1)
         {
@@ -161,6 +170,7 @@ static bool check_driver_mixed_link(const CheckDriverCommand* command, const Che
         const String8 entry_name = libraries->linker.entry.pointer != NULL ? libraries->linker.entry : shared ? (String8){ 0 } : foreign_string("_start");
         uint32_t undefined_count = entry ? 1 : 0;
         undefined[0] = entry_name;
+        uint32_t system_count = 0;
         for (uint32_t i = 0; i < count; i += 1)
         {
             for (uint32_t r = 0; r < units[i].kept.required_count; r += 1)
@@ -168,8 +178,13 @@ static bool check_driver_mixed_link(const CheckDriverCommand* command, const Che
                 undefined[undefined_count] = units[i].kept.required[r];
                 undefined_count += 1;
             }
+            for (uint32_t n = 0; n < units[i].kept.system_count; n += 1)
+            {
+                system_names[system_count] = units[i].kept.system[n];
+                system_count += 1;
+            }
         }
-        // A command whose link was the kept units' before the tape path (#3817) keeps that link's interpreter, GCC's
+        // A link of C units alone keeps the interpreter the full pipeline's own linker named before #5001, GCC's
         // driver's name for it; a command of mixed inputs the one libc.so's script names, as before.
         const bool direct = !command->mixed_inputs || command->tape_keyed;
         const bool named = direct && runtime_kind_is_dynamic_executable(command->runtime_kind);
@@ -181,7 +196,7 @@ static bool check_driver_mixed_link(const CheckDriverCommand* command, const Che
                 .directory_count = system_begin + defaults,
                 .undefined = undefined,
                 .undefined_count = undefined_count,
-                // The libraries' versions checked as the direct path checks them (#1590).
+                // The libraries' versions checked as glibc's loader checks them (#1590).
                 .library_versions = true,
                 // A shared library under the user's -static refused, needed or not, as GNU ld refuses it.
                 .static_refuses_libraries = true,
@@ -198,6 +213,11 @@ static bool check_driver_mixed_link(const CheckDriverCommand* command, const Che
             .linker = libraries->linker,
             .kind = command->runtime_kind,
             .quiet = quiet,
+            // -z defs/--no-undefined's own-references check (#5043), as the raw command takes it.
+            .no_undefined = libraries->linker.no_undefined,
+            .c_driver = true,
+            .system_names = system_names,
+            .system_name_count = system_count,
         };
     }
     bool result = false;

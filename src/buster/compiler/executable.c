@@ -3,7 +3,9 @@
 //
 // The direct path's executables: a link (link.c) laid out, patched and written as an executable, in one call that every
 // lane of a group makes (docs/object-writer-and-linker.md, "The direct path (no -c)", "Layout", "Patching and writing",
-// "The first executables", "The dynamic PIE", "The static executable with libc" and "The static PIE"). It writes six
+// "The first executables", "The dynamic PIE", "The static executable with libc" and "The static PIE"). Since #5001 its
+// links are the foreign objects' (foreign_link.c fills ExecutableDynamic and ExecutableRuntime from the inputs); the
+// direct path's binding (bind.c) and inputs (dynamic.c) that the kinds below name were retired with it. It writes six
 // kinds:
 //   - a static executable at a fixed address, without libc, crt objects or dynamic sections (step 4 of the plan): the
 //     program's _start makes its system calls;
@@ -543,6 +545,8 @@ typedef enum ExecutableCause
     EXECUTABLE_CAUSE_RELOCATION_ZERO,
     EXECUTABLE_CAUSE_RELOCATION_ABSOLUTE,
     EXECUTABLE_CAUSE_RELOCATION_SHARED,
+    // An 8/16-bit absolute field against a symbol that moves at load time (#5030), which no dynamic relocation can patch.
+    EXECUTABLE_CAUSE_RELOCATION_ABSOLUTE_SMALL,
 } ExecutableCause;
 
 // How the output was written.
@@ -842,7 +846,8 @@ BUSTER_LINKER_ENTRY __attribute__((unused)) bool executable_write(Link* link, co
 __attribute__((unused)) bool executable_write(Link* link, const ExecutableOptions* options, ExecutableResult* result);
 #endif
 
-static uint64_t executable_now(void)
+// The writer's clock, which its phases read (executable_impl.c) and its benchmark: a unit that has neither has no call.
+static __attribute__((unused)) uint64_t executable_now(void)
 {
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
