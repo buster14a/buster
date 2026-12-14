@@ -21,8 +21,19 @@ requirements. [Command index](README.md).
   relocations into `DT_RELR` with its `GLIBC_ABI_DT_RELR` version need where a needed library
   defines it, whose `-Bsymbolic-functions`/`-Bsymbolic-non-weak-functions`/`-Bsymbolic` protect a
   shared library's own definitions so its references bind locally (`-Bsymbolic` also setting
-  `DF_SYMBOLIC`), and whose `-v`/`-V`/`--version` print the version line and exit (#5033), and whose `-b binary` embeds each
-  following input as a synthetic object with `_binary_<mangled name>_start`/`_end`/`_size` symbols (#5034). It writes every kind (#394): static executables (with `libc.a` or
+  `DF_SYMBOLIC`), and whose `-v`/`-V`/`--version` print the version line and exit (#5033),
+  whose `--allow-multiple-definition`/`-z muldefs` let the first definition win,
+  `-z stack-size=N` sets `PT_GNU_STACK`'s memory size, `-z separate-code` (the
+  fixed layout) and `-z noseparate-code` (compact segment file offsets,
+  addresses still a page apart) choose the segment spacing in that layout,
+  `-z common-page-size=N` (a power of two) aligns its segment transitions to
+  it, `-x`/`--discard-all` leaves no local in the symbol table while
+  `-X`/`--discard-locals` is the default (only `.L` temporaries dropped) and
+  `--discard-none` keeps even those, and `--exclude-libs=LIBS` (`ALL`
+  included) hides a matching archive member's definitions in a shared
+  library (#5034), and whose `-b binary` embeds each following input as a
+  synthetic object with `_binary_<mangled name>_start`/`_end`/`_size` symbols
+  (#5034). It writes every kind (#394): static executables (with `libc.a` or
   without libc, `-static`), static PIEs (`-static -pie`), dynamic PIEs (`-pie`),
   position-dependent dynamic executables (`-no-pie`, #1503: `ET_EXEC` at a
   fixed address with the interpreter; the last of `-pie` and `-no-pie` counts,

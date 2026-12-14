@@ -712,6 +712,15 @@ struct ExecutableOptions
     const LinkerScript* script;
     // -z max-page-size's value (0 to keep the layout's own alignment): a scripted layout's PT_LOAD alignment.
     uint64_t max_page_size;
+    // -z common-page-size's value (0 for none): when above the page size, the fixed layout aligns segment
+    // transitions to it instead of one page, as GNU ld's does (PT_LOAD p_align stays one page).
+    uint64_t common_page_size;
+    // -z stack-size's value (0 for none): PT_GNU_STACK's p_memsz.
+    uint64_t stack_size;
+    // -z noseparate-code: segment file offsets stay compact (no page of file between segments; virtual
+    // addresses still advance a page per segment), as GNU ld's does. The fixed layout's default,
+    // -z separate-code, puts each segment on a fresh page in both.
+    bool noseparate_code;
     // --orphan-handling's: 0 unset, 1 warn/place, 2 error. Only a scripted layout places orphans.
     uint32_t orphan_handling;
     // For a link whose atoms' bytes are borrowed from files mapped privately (link-foreign's): each chunk is copied into

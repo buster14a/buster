@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Self-host qualification (#1111). Run from the repository root with build.sh's NUL-delimited
 // source/flag exports. One unit and one compiler lane at a time bound bootstrap memory (#1109).
+// The stage 2 smoke commands, whose peaks are a few hundred MiB, run at once on the CPUs this
+// process may use (#4618): on the 8573C a merge-queue draw drew, one at a time they took 603 s
+// of the step's 922 s, test-lexer 277 s of it.
 // All outputs live in a new directory: a failed command cannot reuse an earlier successful output.
 // Each command runs in a process group with this program's own deadline, so wait4 reports the
 // command's peak RSS rather than a timeout(1) wrapper's.
 #define _GNU_SOURCE
+#include <sched.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -44,35 +48,44 @@ struct Qualification
     unsigned sequence;
 };
 
-// The gate runs one command at a time. A cancelled CI job must not leave a large compile behind.
-static volatile sig_atomic_t selfhost_active_child = -1;
+// The process groups of the commands running, 0 in a free slot: one at a time, but the smoke
+// commands, which run at once. A cancelled CI job must not leave a large compile behind.
+#define BUSTER_SELFHOST_ACTIVE 64
+static volatile sig_atomic_t selfhost_active[BUSTER_SELFHOST_ACTIVE];
 
 static void forward_signal(int number)
 {
-    if (selfhost_active_child > 0)
+    for (unsigned i = 0; i < BUSTER_SELFHOST_ACTIVE; ++i)
     {
-        kill(-selfhost_active_child, SIGKILL);
+        if (selfhost_active[i] > 0)
+        {
+            kill(-selfhost_active[i], SIGKILL);
+        }
     }
     _exit(128 + number);
 }
 
+// The longest first, so that the jobs end together (on the 8573C: test-lexer 277 s,
+// test-refinement 101 s, test-baked-tables 73 s, test-branch-sizing 70 s, test-x86-encoder 66 s,
+// the others 10 s or less).
 static const char *const selfhost_smoke[] =
 {
-    "test-baked-tables",
     "test-lexer",
-    "test-x86-encoder",
-    "test-branch-sizing",
-    "test-dataflow",
-    "test-link",
-    "test-types",
     "test-refinement",
-    "test-lanes",
-    "test-ir",
-    "test-calling-convention",
-    "test-diagnostics",
-    "test-bindings",
+    "test-baked-tables",
+    "test-branch-sizing",
+    "test-x86-encoder",
     "test-x86-semantics",
+    "test-dataflow",
+    "test-diagnostics",
+    "test-lanes",
+    "test-types",
+    "test-link",
+    "test-calling-convention",
+    "test-ir",
+    "test-bindings",
 };
+#define BUSTER_SELFHOST_SMOKE (sizeof(selfhost_smoke) / sizeof(selfhost_smoke[0]))
 
 static void fail(const char *format, ...)
 {
@@ -209,20 +222,43 @@ static uint64_t now_ns(void)
     return (uint64_t)time.tv_sec * 1000000000 + (uint64_t)time.tv_nsec;
 }
 
-static uint64_t run_command(Qualification *qualification, const char *phase, const char *label, char *const arguments[])
+// A command the gate runs: its log and timing row are its sequence number's, in the order the
+// gate lists its commands, however many run at once.
+typedef struct Command Command;
+struct Command
+{
+    const char *phase;
+    const char *label;
+    char **argv;
+    char *log;
+    unsigned sequence;
+    unsigned slot;
+    pid_t child;
+    uint64_t start;
+    uint64_t deadline;
+    uint64_t kill_at;
+    bool timed_out;
+    bool finished;
+    int code;
+    uint64_t elapsed;
+    long maxrss;
+};
+
+static void command_start(Qualification *qualification, Command *command, unsigned sequence, const char *phase, const char *label, char *const arguments[])
 {
     size_t count = 0;
     while (arguments[count])
     {
         count++;
     }
-    char **command = allocate(count + 1, sizeof(char *));
-    memcpy(command, arguments, (count + 1) * sizeof(char *));
-    char *log = format_path("%s/%03u.log", qualification->directory, qualification->sequence);
-    int descriptor = open(log, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    *command = (Command){.phase = phase, .label = label, .sequence = sequence, .slot = BUSTER_SELFHOST_ACTIVE};
+    command->argv = allocate(count + 1, sizeof(char *));
+    memcpy(command->argv, arguments, (count + 1) * sizeof(char *));
+    command->log = format_path("%s/%03u.log", qualification->directory, sequence);
+    int descriptor = open(command->log, O_WRONLY | O_CREAT | O_EXCL, 0600);
     if (descriptor < 0)
     {
-        fail("%s: %s", log, strerror(errno));
+        fail("%s: %s", command->log, strerror(errno));
     }
     for (size_t i = 0; i < count; ++i)
     {
@@ -231,8 +267,17 @@ static uint64_t run_command(Qualification *qualification, const char *phase, con
             fail("cannot write command log");
         }
     }
+    for (unsigned i = 0; i < BUSTER_SELFHOST_ACTIVE && command->slot == BUSTER_SELFHOST_ACTIVE; ++i)
+    {
+        command->slot = selfhost_active[i] == 0 ? i : command->slot;
+    }
+    if (command->slot == BUSTER_SELFHOST_ACTIVE)
+    {
+        fail("more than %u commands at once", BUSTER_SELFHOST_ACTIVE);
+    }
     fflush(stdout);
-    uint64_t start = now_ns();
+    command->start = now_ns();
+    command->deadline = command->start + (uint64_t)qualification->timeout_seconds * 1000000000ull;
     pid_t child = fork();
     if (child < 0)
     {
@@ -256,8 +301,8 @@ static uint64_t run_command(Qualification *qualification, const char *phase, con
             _exit(127);
         }
         close(descriptor);
-        execvp(command[0], command);
-        dprintf(STDERR_FILENO, "exec %s: %s\n", command[0], strerror(errno));
+        execvp(command->argv[0], command->argv);
+        dprintf(STDERR_FILENO, "exec %s: %s\n", command->argv[0], strerror(errno));
         _exit(127);
     }
     // The child sets its own group before exec; a racing parent call is harmless.
@@ -265,100 +310,193 @@ static uint64_t run_command(Qualification *qualification, const char *phase, con
     {
         fail("setpgid: %s", strerror(errno));
     }
-    selfhost_active_child = child;
+    command->child = child;
+    selfhost_active[command->slot] = child;
     close(descriptor);
-    uint64_t deadline = start + (uint64_t)qualification->timeout_seconds * 1000000000ull;
+}
+
+// SIGKILL to the command's group, or to the command alone if the group is gone.
+static void command_kill(const Command *command)
+{
+    if (kill(-command->child, SIGKILL) != 0)
+    {
+        kill(command->child, SIGKILL);
+    }
+}
+
+// Releases the command's slot, then its leader's PID: no handler may signal this numeric group ID
+// after wait4 releases it.
+static void command_reap(Command *command)
+{
+    selfhost_active[command->slot] = 0;
     int status = 0;
     struct rusage usage = {0};
-    bool timed_out = false;
-    for (;;)
-    {
-        // Keep the leader waitable until the last group signal so its PID cannot be reused.
-        siginfo_t information = {0};
-        int waited = waitid(P_PID, child, &information, WEXITED | WNOHANG | WNOWAIT);
-        if (waited < 0)
-        {
-            if (errno == EINTR)
-            {
-                continue;
-            }
-            fail("waitid: %s", strerror(errno));
-        }
-        if (information.si_pid == child)
-        {
-            break;
-        }
-        uint64_t now = now_ns();
-        if (now >= deadline)
-        {
-            timed_out = true;
-            if (kill(-child, SIGTERM) != 0)
-            {
-                kill(child, SIGTERM);
-            }
-            uint64_t kill_at = now + BUSTER_SELFHOST_KILL_GRACE_NS;
-            for (;;)
-            {
-                information.si_pid = 0;
-                waited = waitid(P_PID, child, &information, WEXITED | WNOHANG | WNOWAIT);
-                if (waited < 0)
-                {
-                    if (errno == EINTR)
-                    {
-                        continue;
-                    }
-                    fail("waitid: %s", strerror(errno));
-                }
-                if (information.si_pid == child || now_ns() >= kill_at)
-                {
-                    break;
-                }
-                struct timespec pause = {0, (long)BUSTER_SELFHOST_POLL_NS};
-                nanosleep(&pause, NULL);
-            }
-            // The leader's exit does not imply that its descendants accepted SIGTERM.
-            if (kill(-child, SIGKILL) != 0)
-            {
-                kill(child, SIGKILL);
-            }
-            break;
-        }
-        struct timespec pause = {0, (long)BUSTER_SELFHOST_POLL_NS};
-        nanosleep(&pause, NULL);
-    }
-    // No handler may signal this numeric group ID after wait4 releases the leader's PID.
-    selfhost_active_child = -1;
     pid_t waited;
     do
     {
-        waited = wait4(child, &status, 0, &usage);
+        waited = wait4(command->child, &status, 0, &usage);
     } while (waited < 0 && errno == EINTR);
-    if (waited != child)
+    if (waited != command->child)
     {
         fail("wait4: %s", strerror(errno));
     }
-    uint64_t elapsed = now_ns() - start;
-    int code = timed_out ? 124 : (WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status));
-    fprintf(qualification->timings, "%u\t%s\t%s\t%llu\t%ld\t%d\n", qualification->sequence, phase, label, (unsigned long long)elapsed, usage.ru_maxrss, code);
+    command->elapsed = now_ns() - command->start;
+    command->code = command->timed_out ? 124 : (WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status));
+    command->maxrss = usage.ru_maxrss;
+    command->finished = true;
+}
+
+// Whether the command has ended, reaping it if it has. Its leader stays waitable until the last
+// group signal, so that its PID can't be reused. Past its deadline it gets SIGTERM, and SIGKILL
+// once its leader exits or after the grace: the leader's exit does not imply that its descendants
+// accepted SIGTERM.
+static bool command_poll(Command *command)
+{
+    siginfo_t information = {0};
+    int waited;
+    do
+    {
+        information.si_pid = 0;
+        waited = waitid(P_PID, command->child, &information, WEXITED | WNOHANG | WNOWAIT);
+    } while (waited < 0 && errno == EINTR);
+    if (waited < 0)
+    {
+        fail("waitid: %s", strerror(errno));
+    }
+    const bool exited = information.si_pid == command->child;
+    const uint64_t now = now_ns();
+    if (!exited && !command->timed_out && now >= command->deadline)
+    {
+        command->timed_out = true;
+        command->kill_at = now + BUSTER_SELFHOST_KILL_GRACE_NS;
+        if (kill(-command->child, SIGTERM) != 0)
+        {
+            kill(command->child, SIGTERM);
+        }
+    }
+    const bool done = command->timed_out ? exited || now >= command->kill_at : exited;
+    if (done && command->timed_out)
+    {
+        command_kill(command);
+    }
+    if (done)
+    {
+        command_reap(command);
+    }
+    return done;
+}
+
+// The command's timing row and line, in the gate's order.
+static void command_record(Qualification *qualification, const Command *command)
+{
+    fprintf(qualification->timings, "%u\t%s\t%s\t%llu\t%ld\t%d\n", command->sequence, command->phase, command->label, (unsigned long long)command->elapsed, command->maxrss, command->code);
     if (fflush(qualification->timings) != 0)
     {
         fail("cannot flush timings");
     }
-    printf("selfhost: %s %s: %.3f s, %ld KiB, status %d\n", phase, label, (double)elapsed / 1e9, usage.ru_maxrss, code);
-    if (code != 0)
+    printf("selfhost: %s %s: %.3f s, %ld KiB, status %d\n", command->phase, command->label, (double)command->elapsed / 1e9, command->maxrss, command->code);
+}
+
+static void command_free(Command *command)
+{
+    free(command->log);
+    free(command->argv);
+}
+
+static uint64_t run_command(Qualification *qualification, const char *phase, const char *label, char *const arguments[])
+{
+    Command command;
+    command_start(qualification, &command, qualification->sequence, phase, label, arguments);
+    while (!command_poll(&command))
     {
-        fail("%s failed; command and diagnostics: %s", label, log);
+        struct timespec pause = {0, (long)BUSTER_SELFHOST_POLL_NS};
+        nanosleep(&pause, NULL);
+    }
+    command_record(qualification, &command);
+    if (command.code != 0)
+    {
+        fail("%s failed; command and diagnostics: %s", label, command.log);
     }
     qualification->sequence++;
-    free(log);
-    free(command);
+    command_free(&command);
+    return command.elapsed;
+}
+
+// Runs `count` commands, at most `jobs` at once, each as run_command runs one: their sequence
+// numbers, logs, timing rows and lines are the list's, whatever order they end in. The first that
+// fails stops the others, SIGKILL to their groups, and starts no more; the gate fails once every
+// started one is reaped and recorded. Returns the phase's wall time.
+static uint64_t run_parallel(Qualification *qualification, const char *phase, const char *const labels[], char *const *const arguments[], size_t count, unsigned jobs)
+{
+    Command *commands = allocate(count, sizeof(Command));
+    size_t started = 0;
+    size_t running = 0;
+    size_t failed = count;
+    uint64_t start = now_ns();
+    while ((failed == count && started < count) || running > 0)
+    {
+        while (failed == count && started < count && running < jobs)
+        {
+            command_start(qualification, &commands[started], qualification->sequence + (unsigned)started, phase, labels[started], arguments[started]);
+            started++;
+            running++;
+        }
+        bool ended = false;
+        for (size_t i = 0; i < started; ++i)
+        {
+            if (!commands[i].finished && command_poll(&commands[i]))
+            {
+                running--;
+                ended = true;
+                failed = commands[i].code != 0 && failed == count ? i : failed;
+            }
+        }
+        for (size_t i = 0; failed != count && i < started; ++i)
+        {
+            if (!commands[i].finished)
+            {
+                command_kill(&commands[i]);
+                command_reap(&commands[i]);
+                running--;
+            }
+        }
+        if (!ended && running > 0)
+        {
+            struct timespec pause = {0, (long)BUSTER_SELFHOST_POLL_NS};
+            nanosleep(&pause, NULL);
+        }
+    }
+    uint64_t elapsed = now_ns() - start;
+    for (size_t i = 0; i < started; ++i)
+    {
+        command_record(qualification, &commands[i]);
+    }
+    if (failed != count)
+    {
+        fail("%s failed; command and diagnostics: %s", labels[failed], commands[failed].log);
+    }
+    qualification->sequence += (unsigned)count;
+    for (size_t i = 0; i < count; ++i)
+    {
+        command_free(&commands[i]);
+    }
+    free(commands);
     return elapsed;
+}
+
+// The CPUs this process may run on, at least 1.
+static unsigned available_cpus(void)
+{
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    const int count = sched_getaffinity(0, sizeof(set), &set) == 0 ? CPU_COUNT(&set) : 1;
+    return count > 0 ? (unsigned)count : 1u;
 }
 
 static void check_inventory(void)
 {
     FILE *file = open_file("tools/ci/correctness.tests", "r");
-    bool found[sizeof(selfhost_smoke) / sizeof(selfhost_smoke[0])] = {0};
+    bool found[BUSTER_SELFHOST_SMOKE] = {0};
     char *line = NULL;
     size_t capacity = 0;
     while (getline(&line, &capacity, file) >= 0)
@@ -466,17 +604,30 @@ static uint64_t compile(Qualification *qualification, const char *compiler, Argu
 
 static int qualify(int argc, char **argv)
 {
-    if (argc != 5 && argc != 6)
+    if (argc != 5 && argc != 6 && argc != 7)
     {
-        fail("usage: selfhost STAGE1 SOURCES.argv FLAGS.argv NEW_DIRECTORY [COMMAND_TIMEOUT_SECONDS]");
+        fail("usage: selfhost STAGE1 SOURCES.argv FLAGS.argv NEW_DIRECTORY [COMMAND_TIMEOUT_SECONDS [SMOKE_JOBS]]");
     }
-    const char *seconds = argc == 6 ? argv[5] : "600";
+    const char *seconds = argc >= 6 ? argv[5] : "600";
     char *end = NULL;
     long timeout = strtol(seconds, &end, 10);
     if (!*seconds || *end || timeout < 1 || timeout > 3600)
     {
         fail("command timeout must be between 1 and 3600 seconds");
     }
+    // The smoke commands at once: the CPUs this process may run on, unless given.
+    const char *jobs_text = argc == 7 ? argv[6] : NULL;
+    long jobs = (long)available_cpus();
+    if (jobs_text)
+    {
+        end = NULL;
+        jobs = strtol(jobs_text, &end, 10);
+    }
+    if ((jobs_text && (!*jobs_text || *end)) || jobs < 1 || jobs > BUSTER_SELFHOST_ACTIVE)
+    {
+        fail("smoke jobs must be between 1 and %u", BUSTER_SELFHOST_ACTIVE);
+    }
+    const unsigned smoke_jobs = (unsigned)jobs < BUSTER_SELFHOST_SMOKE ? (unsigned)jobs : (unsigned)BUSTER_SELFHOST_SMOKE;
     struct sigaction action = {0};
     action.sa_handler = forward_signal;
     sigemptyset(&action.sa_mask);
@@ -563,17 +714,18 @@ static int qualify(int argc, char **argv)
     link[next++] = stage2;
     uint64_t link_ns = run_command(&qualification, "bootstrap-link", "compiler", link);
     off_t stage2_bytes = require_file(stage2, true);
-    uint64_t smoke_ns = 0;
-    size_t smoke_count = sizeof(selfhost_smoke) / sizeof(selfhost_smoke[0]);
+    size_t smoke_count = BUSTER_SELFHOST_SMOKE;
+    char *smoke_arguments[BUSTER_SELFHOST_SMOKE][4];
+    char *const *smoke_lists[BUSTER_SELFHOST_SMOKE];
     for (size_t i = 0; i < smoke_count; ++i)
     {
-        char *arguments[] = {stage2, (char *)selfhost_smoke[i], NULL, NULL};
-        if (strcmp(selfhost_smoke[i], "test-refinement") == 0)
-        {
-            arguments[2] = "src";
-        }
-        smoke_ns += run_command(&qualification, "smoke", selfhost_smoke[i], arguments);
+        smoke_arguments[i][0] = stage2;
+        smoke_arguments[i][1] = (char *)selfhost_smoke[i];
+        smoke_arguments[i][2] = strcmp(selfhost_smoke[i], "test-refinement") == 0 ? "src" : NULL;
+        smoke_arguments[i][3] = NULL;
+        smoke_lists[i] = smoke_arguments[i];
     }
+    uint64_t smoke_ns = run_parallel(&qualification, "smoke", selfhost_smoke, smoke_lists, smoke_count, smoke_jobs);
     uint64_t probe_start = now_ns();
     for (unsigned probe = 0; probe < BUSTER_SELFHOST_PROBES; ++probe)
     {
@@ -617,7 +769,7 @@ static int qualify(int argc, char **argv)
     char *summary_path = format_path("%s/summary.md", directory);
     FILE *summary = open_file(summary_path, "wx");
     fprintf(summary, "## Self-host qualification\n\nPASS: %zu units; %zu smoke commands; %u probes; %u byte comparisons; %u executable runs.\n\n", sources.count, smoke_count, BUSTER_SELFHOST_PROBES, BUSTER_SELFHOST_PROBES * 2, BUSTER_SELFHOST_PROBES * 2);
-    fprintf(summary, "| Phase | Wall seconds |\n| --- | ---: |\n| Sequential unit compilation | %.3f |\n| Host link | %.3f |\n| Stage 2 smoke | %.3f |\n| Probe compilation, comparison and execution | %.3f |\n| Total | %.3f |\n\n", (double)bootstrap_ns / 1e9, (double)link_ns / 1e9, (double)smoke_ns / 1e9, (double)probe_ns / 1e9, (double)(now_ns() - start) / 1e9);
+    fprintf(summary, "| Phase | Wall seconds |\n| --- | ---: |\n| Sequential unit compilation | %.3f |\n| Host link | %.3f |\n| Stage 2 smoke, %u at once | %.3f |\n| Probe compilation, comparison and execution | %.3f |\n| Total | %.3f |\n\n", (double)bootstrap_ns / 1e9, (double)link_ns / 1e9, smoke_jobs, (double)smoke_ns / 1e9, (double)probe_ns / 1e9, (double)(now_ns() - start) / 1e9);
     fprintf(summary, "Stage 1: %lld bytes. Stage 2: %lld bytes. Per-command time, peak RSS and exit status are in `timings.tsv`.\n\nThis is probe-output equivalence, not a full stage-2/stage-3 compiler-binary fixed point or Tier 1 qualification.\n", (long long)stage1_bytes, (long long)stage2_bytes);
     close_file(summary);
     char *pass_path = format_path("%s/PASS", directory);

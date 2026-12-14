@@ -250,6 +250,122 @@ static void cc_mixed_version_probe(CCCompatibilityTest* test)
     }
 }
 
+// Everyday link options through the C driver (#5039): each links with GNU ld's effect through the foreign link,
+// and an unknown -Wl option stays an error, as #1123 made it.
+static void cc_mixed_link_options(CCCompatibilityTest* test)
+{
+    const bool files = cc_compat_write(test, "options.map", "{ global: answer; local: *; };\n") &&
+                       cc_compat_write(test, "options.list", "{ answer; };\n") &&
+                       cc_compat_write(test, "marker.c", "int marker(void) { return 3; }\n") &&
+                       cc_compat_write(test, "nostd.s",
+                                       ".text\n.globl _start\n_start:\nmov $60,%eax\nxor %edi,%edi\nsyscall\n.section .note.GNU-stack,\"\",@progbits\n");
+    cc_compat_expect(test, files, "write link-option fixtures");
+    bool built = files;
+    if (built)
+    {
+        const char* const compile_marker[] = { "-c", "marker.c", "-o", "marker.o", NULL };
+        CCCompatibilityRun compile = cc_compat_run(test, test->clang, NULL, compile_marker);
+        built = compile.status == 0;
+        cc_compat_release(&compile);
+    }
+    if (built)
+    {
+        const char* const archive_marker[] = { "rcs", "libmarker.a", "marker.o", NULL };
+        CCCompatibilityRun archive = cc_compat_run(test, "ar", NULL, archive_marker);
+        built = archive.status == 0;
+        cc_compat_release(&archive);
+    }
+    cc_compat_expect(test, built, "build the marker archive for link options");
+    static const char* const link_cases[][12] = {
+        { "main.c", "helper.o", "-Wl,--gc-sections", "-o", "program", NULL },
+        { "main.c", "helper.o", "-Wl,--export-dynamic", "-o", "program", NULL },
+        { "main.c", "helper.o", "-rdynamic", "-o", "program", NULL },
+        { "main.c", "helper.o", "-s", "-o", "program", NULL },
+        { "main.c", "helper.o", "-Wl,-s", "-o", "program", NULL },
+        { "main.c", "helper.o", "-Wl,-S", "-o", "program", NULL },
+        { "main.c", "helper.o", "-Wl,--no-undefined", "-o", "program", NULL },
+        { "main.c", "helper.o", "-u", "answer", "-o", "program", NULL },
+        { "main.c", "helper.o", "-uanswer", "-o", "program", NULL },
+        { "main.c", "helper.o", "-Wl,-u,answer", "-o", "program", NULL },
+        { "main.c", "helper.o", "-Wl,--start-group", "libanswer.a", "-Wl,--end-group", "-o", "program", NULL },
+        { "main.c", "helper.o", "-Wl,--push-state,--as-needed", "-Wl,--pop-state", "-o", "program", NULL },
+        { "nostd.s", "-nostdlib", "-o", "program", NULL },
+        { "nostd.s", "-nostartfiles", "-nostdlib", "-o", "program", NULL },
+    };
+    for (uint32_t i = 0; built && i < sizeof(link_cases) / sizeof(link_cases[0]); i += 1)
+    {
+        char name[80];
+        snprintf(name, sizeof(name), "driver link option case %u", i + 1);
+        cc_mixed_command(test, name, link_cases[i], NULL, true);
+    }
+    if (built)
+    {
+        // -s leaves no symbol table; -S leaves it but no DWARF (nm still reads the symbols).
+        const char* const stripped[] = { "main.c", "helper.o", "-s", "-o", "program", NULL };
+        cc_mixed_command(test, "driver -s links and runs", stripped, NULL, true);
+        const char* const nm_program[] = { "program", NULL };
+        CCCompatibilityRun names = cc_compat_run(test, "nm", NULL, nm_program);
+        cc_compat_expect(test, names.status == 0 && (names.output == NULL || strstr(names.output, " main") == NULL),
+                         "driver -s leaves no symbol table");
+        cc_compat_release(&names);
+        const char* const debug_stripped[] = { "main.c", "helper.o", "-Wl,-S", "-o", "program", NULL };
+        cc_mixed_command(test, "driver -Wl,-S links and runs", debug_stripped, NULL, true);
+        names = cc_compat_run(test, "nm", NULL, nm_program);
+        cc_compat_expect(test, names.status == 0 && names.output != NULL && strstr(names.output, " main") != NULL,
+                         "driver -Wl,-S keeps the symbol table");
+        cc_compat_release(&names);
+        // -rdynamic exports main in .dynsym.
+        const char* const dynamic_build[] = { "main.c", "helper.o", "-rdynamic", "-o", "program", NULL };
+        cc_mixed_command(test, "driver -rdynamic links and runs", dynamic_build, NULL, true);
+        const char* const nm_dynamic[] = { "-D", "--defined-only", "program", NULL };
+        names = cc_compat_run(test, "nm", NULL, nm_dynamic);
+        cc_compat_expect(test, names.status == 0 && names.output != NULL && strstr(names.output, " main") != NULL,
+                         "driver -rdynamic exports main dynamically");
+        cc_compat_release(&names);
+        // -u pulls the otherwise unreferenced archive member; without it the member stays out.
+        const char* const undefined_build[] = { "main.c", "helper.o", "-u", "marker", "-L.", "-lmarker", "-o", "program", NULL };
+        cc_mixed_command(test, "driver -u links and runs", undefined_build, NULL, true);
+        const char* const nm_defined[] = { "--defined-only", "program", NULL };
+        names = cc_compat_run(test, "nm", NULL, nm_defined);
+        cc_compat_expect(test, names.status == 0 && names.output != NULL && strstr(names.output, " marker") != NULL,
+                         "driver -u pulls the archive member");
+        cc_compat_release(&names);
+        const char* const plain_build[] = { "main.c", "helper.o", "-L.", "-lmarker", "-o", "program", NULL };
+        cc_mixed_command(test, "driver plain archive link runs", plain_build, NULL, true);
+        names = cc_compat_run(test, "nm", NULL, nm_defined);
+        cc_compat_expect(test, names.status == 0 && names.output != NULL && strstr(names.output, " marker") == NULL,
+                         "an unreferenced archive member stays out without -u");
+        cc_compat_release(&names);
+        // --whole-archive pulls the member unconditionally.
+        const char* const whole_build[] = { "main.c", "helper.o", "-Wl,--whole-archive", "-L.", "-lmarker", "-Wl,--no-whole-archive", "-o", "program", NULL };
+        cc_mixed_command(test, "driver --whole-archive links and runs", whole_build, NULL, true);
+        names = cc_compat_run(test, "nm", NULL, nm_defined);
+        cc_compat_expect(test, names.status == 0 && names.output != NULL && strstr(names.output, " marker") != NULL,
+                         "driver --whole-archive pulls the archive member");
+        cc_compat_release(&names);
+        // --version-script hides marker in a shared library; --dynamic-list exports answer from the program.
+        const char* const shared_build[] = { "-shared", "-fPIC", "helper.c", "marker.c", "-Wl,--version-script=options.map", "-o", "liboptions.so", NULL };
+        cc_mixed_command(test, "driver --version-script shared link", shared_build, NULL, false);
+        const char* const nm_library[] = { "-D", "--defined-only", "liboptions.so", NULL };
+        names = cc_compat_run(test, "nm", NULL, nm_library);
+        cc_compat_expect(test, names.status == 0 && names.output != NULL && strstr(names.output, " answer") != NULL && strstr(names.output, " marker") == NULL,
+                         "driver --version-script exports its global and hides the rest");
+        cc_compat_release(&names);
+        const char* const list_build[] = { "main.c", "helper.o", "-Wl,--dynamic-list=options.list", "-o", "program", NULL };
+        cc_mixed_command(test, "driver --dynamic-list links and runs", list_build, NULL, true);
+        names = cc_compat_run(test, "nm", NULL, nm_dynamic);
+        cc_compat_expect(test, names.status == 0 && names.output != NULL && strstr(names.output, " answer") != NULL,
+                         "driver --dynamic-list exports its name");
+        cc_compat_release(&names);
+    }
+    const char* const unknown[] = { "main.c", "helper.o", "-Wl,--bogus-option", "-o", "program", NULL };
+    cc_mixed_refusal(test, "an unknown -Wl option is refused by name", unknown, "unsupported linker option '--bogus-option'");
+    const char* const stray_pop[] = { "main.c", "helper.o", "-Wl,--pop-state", "-o", "program", NULL };
+    cc_mixed_refusal(test, "a --pop-state with no --push-state is refused by name", stray_pop, "unsupported linker option '--pop-state'");
+    const char* const missing_map[] = { "main.c", "helper.o", "-Wl,--version-script=missing-options.map", "-o", "program", NULL };
+    cc_mixed_refusal(test, "an unreadable version script is refused by path", missing_map, "cannot read version script 'missing-options.map'");
+}
+
 // A copy relocation of read-only data lands in RELRO (#5040): reading it and writing the writable copy
 // works, writing the read-only copy faults under the loader's RELRO protection.
 static void cc_mixed_copy_relro(CCCompatibilityTest* test)
@@ -408,6 +524,9 @@ static int driver_mixed_tests(const char* compiler, const char* clang)
         cc_mixed_versioned_archive(&test);
         cc_mixed_unsupported_sources(&test);
         cc_mixed_version_probe(&test);
+}
+
+        cc_mixed_link_options(&test);
         cc_mixed_copy_relro(&test);
         const char* const fatal_order[] = { "-c", "-Wfatal-errors", "fatal.S", "later.c", NULL };
         CCCompatibilityRun fatal = cc_compat_run(&test, test.compiler, NULL, fatal_order);

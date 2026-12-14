@@ -1961,7 +1961,22 @@ the print commands, shifts and a lexer variant (in Debug, whose build of every
 unit is the cheapest: Release's at `-g0` took 250 s of the hosted runner's 35
 minutes): what runs, what is published and what is left behind, not how
 long it takes. Its `clean --all` check removes every tree under `build/cmake`
-first. `build-regression --flags-only` runs just the fresh-tree flag checks:
+first.
+
+The workflow runs it as three drawn items (#4618), each `build-regression
+--shard K/3`: the full run is a table of steps, each owned by one item, and an
+item runs its own in the full run's order, so every check runs once over the
+three. Item 1 has the fresh tree, `clean --all`, the incremental,
+configuration, failure, preset and experiment checks; item 2 builds Release
+and runs the Develop and self-built checks; item 3 the fixtures that build no
+compiler and the compiler in parts, in its own tree. In merge-queue run
+49324264206 the whole run took 1,624 s on one runner, item 1's checks 765 s,
+item 2's 868 s with its Release build and item 3's 361 s. `--shard` refuses an
+N other than 3, which `drawn.yml` passes from the take's count, so a table
+that named another count of items can't leave checks unrun. With no argument
+it runs every step, in order.
+
+`build-regression --flags-only` runs just the fresh-tree flag checks:
 independent hostile `CFLAGS` and `LDFLAGS` through `build.sh`, direct CMake and
 a preset, plus hostile global and Debug/Release cache flags. It checks compiler
 probe logs, the generated compile/link commands and real unit compiles in both
