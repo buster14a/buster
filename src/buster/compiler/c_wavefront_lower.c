@@ -8334,6 +8334,338 @@ static inline __attribute__((always_inline)) uint32_t wf_push_init_frame_inline(
     return 0u;
 }
 
+static inline __attribute__((always_inline)) bool wf_try_parse_init_int_or_chain(
+    const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t p, uint32_t limit,
+    int64_t* out_val, uint32_t* out_next);
+
+BUSTER_WF_PRESERVE_MOST
+static uint32_t wf_init_flat_struct_array_avx512(
+    WfEngine* eng, WfInitFrame* fr, uint32_t data_off, bool root_unbounded, uint32_t* written_io,
+    uint32_t p, uint32_t stop_at, uint32_t limit)
+{
+    const WfTile* const tile = eng->tile;
+    const uint8_t* const kinds = tile->kind;
+    const uint32_t* const datas = tile->data;
+    const uint32_t ety = fr->elem_ty;
+    const uint32_t sid = (ety & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
+    if (__builtin_expect(sid == 0u || sid > eng->struct_count, 0)) return p;
+    wf_ensure_struct_parsed(eng, sid);
+    const WfStructInfo* const si = &eng->structs[sid];
+    const uint32_t stride = fr->stride;
+    if (si->is_vector || si->first_field == 0u || stride == 0u || stride > 32u || stride != si->size)
+    {
+        return p;
+    }
+    if (p + 3u > limit) return p;
+    const uint8_t k1 = kinds[p + 1u];
+    if (k1 != WF_TOK_IDENT && k1 != WF_TOK_INT && k1 != WF_TOK_INT64 && k1 != WF_TOK_CHAR && k1 != WF_TOK_MINUS)
+    {
+        return p;
+    }
+    const uint32_t base_off = (uint32_t)fr->base_off;
+    uint32_t idx = fr->idx;
+    if (base_off >= eng->data_cap) return p;
+    const uint32_t start_byte = base_off + idx * stride;
+    if (eng->data_reloc_count != 0u && start_byte <= eng->data_reloc_max_off) return p;
+    const uint32_t max_cap_el = (eng->data_cap - base_off) / stride;
+    const uint32_t max_lim = (fr->count != 0u && fr->count < max_cap_el) ? fr->count : max_cap_el;
+    if (idx >= max_lim) return p;
+
+    // Build compact AVX-512 vertical bit-packing plan for up to 48 scalar/bitfield fields in <=32B struct:
+    uint64_t raw_mask[6][8] __attribute__((aligned(64)));
+    uint64_t lo_sh[6][8] __attribute__((aligned(64)));
+    uint64_t hi_sh[6][8] __attribute__((aligned(64)));
+    uint8_t lo_wmask[6][4];
+    uint8_t hi_wmask[6][4];
+    bool has_hi[6];
+    uint64_t f_mask[48];
+    uint8_t f_w[48];
+    uint8_t f_sh[48];
+    uint8_t f_hi_sh[48];
+    memset(raw_mask, 0, sizeof(raw_mask));
+    memset(lo_sh, 0, sizeof(lo_sh));
+    memset(hi_sh, 0, sizeof(hi_sh));
+    memset(lo_wmask, 0, sizeof(lo_wmask));
+    memset(hi_wmask, 0, sizeof(hi_wmask));
+    memset(has_hi, 0, sizeof(has_hi));
+
+    uint32_t nf = 0u;
+    uint32_t prev_end_bit = 0u;
+    for (uint32_t fi = si->first_field; fi != 0u; fi = eng->struct_fields[fi].next_field)
+    {
+        if (nf >= 48u) return p;
+        const WfStructField f = eng->struct_fields[fi];
+        const uint32_t fty = f.field_type;
+        if ((fty & (BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK |
+                    BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_VOID | BUSTER_WF_TY_I128)) != 0u ||
+            wf_ty_is_ldouble(fty) || wf_ty_is_bool(fty))
+        {
+            return p;
+        }
+        uint32_t bit_pos;
+        uint32_t bw;
+        if (wf_ty_is_bitfield(fty))
+        {
+            bit_pos = f.byte_off * 8u + wf_ty_bf_off(fty);
+            bw = wf_ty_bf_width(fty);
+        }
+        else
+        {
+            bit_pos = f.byte_off * 8u;
+            bw = 8u << (fty & 3u);
+        }
+        if (bw == 0u || bit_pos < prev_end_bit || bit_pos + bw > stride * 8u) return p;
+        prev_end_bit = bit_pos + bw;
+        const uint32_t w = bit_pos >> 6;
+        const uint32_t sh = bit_pos & 63u;
+        const uint32_t g = nf >> 3;
+        const uint32_t l = nf & 7u;
+        const uint64_t rm = (bw >= 64u) ? ~UINT64_C(0) : ((UINT64_C(1) << bw) - 1u);
+        raw_mask[g][l] = rm;
+        lo_sh[g][l] = (uint64_t)sh;
+        lo_wmask[g][w] |= (uint8_t)(1u << l);
+        f_mask[nf] = rm;
+        f_w[nf] = (uint8_t)w;
+        f_sh[nf] = (uint8_t)sh;
+        if (sh + bw > 64u)
+        {
+            const uint32_t hsh = 64u - sh;
+            hi_sh[g][l] = (uint64_t)hsh;
+            hi_wmask[g][w + 1u] |= (uint8_t)(1u << l);
+            has_hi[g] = true;
+            f_hi_sh[nf] = (uint8_t)hsh;
+        }
+        else
+        {
+            f_hi_sh[nf] = 0u;
+        }
+        nf += 1u;
+    }
+    if (nf == 0u) return p;
+    const uint32_t row_toks = 2u * nf + 1u;
+
+    uint8_t sep_pat[128] __attribute__((aligned(64)));
+    memset(sep_pat, 0, sizeof(sep_pat));
+    sep_pat[0] = WF_TOK_LBRACE;
+    for (uint32_t k = 0u; k + 1u < nf; k += 1u) sep_pat[2u * k + 2u] = WF_TOK_COMMA;
+    sep_pat[2u * nf] = WF_TOK_RBRACE;
+
+    const uint32_t n0 = row_toks < 64u ? row_toks : 64u;
+    const uint64_t m0 = (n0 == 64u) ? ~UINT64_C(0) : ((UINT64_C(1) << n0) - 1u);
+    const __mmask64 km_sep0 = (__mmask64)(UINT64_C(0x5555555555555555) & m0);
+    const __mmask64 km_val0 = (__mmask64)(UINT64_C(0xaaaaaaaaaaaaaaaa) & m0);
+    const __m512i v_sep0 = _mm512_load_si512((const void*)sep_pat);
+
+    const bool tail_rbrace_only = (row_toks == 65u);
+    const bool two_chunks = (row_toks > 65u);
+    const uint32_t n1 = two_chunks ? (row_toks - 64u) : 0u;
+    const uint64_t m1 = two_chunks ? ((UINT64_C(1) << n1) - 1u) : 0u;
+    const __mmask64 km_sep1 = (__mmask64)(UINT64_C(0x5555555555555555) & m1);
+    const __mmask64 km_val1 = (__mmask64)(UINT64_C(0xaaaaaaaaaaaaaaaa) & m1);
+    const __m512i v_sep1 = _mm512_load_si512((const void*)(sep_pat + 64u));
+
+    const uint32_t ng = (nf + 7u) >> 3;
+    const uint32_t nwords = (stride + 7u) >> 3;
+    const __m512i v_ident8 = _mm512_set1_epi8((char)WF_TOK_IDENT);
+    const __m512i v_int8 = _mm512_set1_epi8((char)WF_TOK_INT);
+    const __m512i v_i648 = _mm512_set1_epi8((char)WF_TOK_INT64);
+    const __m512i v_odd8 = _mm512_setr_epi32(1, 3, 5, 7, 9, 11, 13, 15, 0, 0, 0, 0, 0, 0, 0, 0);
+    const __m512i v_zero64 = _mm512_setzero_si512();
+    const __m512i v_enum_mask = _mm512_set1_epi64((long long)(BUSTER_WF_VAL_FAST_LOCAL | BUSTER_WF_VAL_IMM));
+    const WfBind* const binds = eng->binds;
+    const uint64_t* const i64_pool = eng->i64_pool;
+
+    uint32_t written = *written_io;
+    if (root_unbounded && (base_off - data_off) + idx * stride > written)
+    {
+        const uint32_t gap_end = (base_off - data_off) + idx * stride;
+        memset(eng->data_sec + data_off + written, 0, gap_end - written);
+        written = gap_end;
+    }
+
+    uint8_t* const dst_base = eng->data_sec + base_off;
+    const uint32_t start_idx = idx;
+    uint32_t fixed_miss = 0u;
+
+    while (p < stop_at && idx < max_lim && kinds[p] == WF_TOK_LBRACE)
+    {
+        uint64_t row[4] __attribute__((aligned(32))) = { 0u, 0u, 0u, 0u };
+        bool packed = false;
+
+        if (__builtin_expect(fixed_miss < 2u && p + row_toks <= stop_at, 1))
+        {
+            const __m512i vk0 = _mm512_loadu_si512((const void*)(kinds + p));
+            if (_mm512_mask_cmpneq_epi8_mask(km_sep0, vk0, v_sep0) == 0 &&
+                (!tail_rbrace_only || kinds[p + 64u] == WF_TOK_RBRACE))
+            {
+                const __mmask64 id0 = _mm512_mask_cmpeq_epi8_mask(km_val0, vk0, v_ident8);
+                const __mmask64 i320 = _mm512_mask_cmpeq_epi8_mask(km_val0, vk0, v_int8);
+                const __mmask64 i640 = _mm512_mask_cmpeq_epi8_mask(km_val0, vk0, v_i648);
+                if ((id0 | i320 | i640) == km_val0)
+                {
+                    bool chunk1_ok = true;
+                    uint32_t id_m1 = 0u;
+                    uint32_t i64_m1 = 0u;
+                    if (__builtin_expect(two_chunks, 0))
+                    {
+                        const __m512i vk1 = _mm512_loadu_si512((const void*)(kinds + p + 64u));
+                        const __mmask64 id1 = _mm512_mask_cmpeq_epi8_mask(km_val1, vk1, v_ident8);
+                        const __mmask64 i321 = _mm512_mask_cmpeq_epi8_mask(km_val1, vk1, v_int8);
+                        const __mmask64 i641 = _mm512_mask_cmpeq_epi8_mask(km_val1, vk1, v_i648);
+                        if (_mm512_mask_cmpneq_epi8_mask(km_sep1, vk1, v_sep1) != 0 || (id1 | i321 | i641) != km_val1)
+                        {
+                            chunk1_ok = false;
+                        }
+                        else
+                        {
+                            id_m1 = (uint32_t)_pext_u64((uint64_t)id1, UINT64_C(0xaaaaaaaaaaaaaaaa));
+                            i64_m1 = (uint32_t)_pext_u64((uint64_t)i641, UINT64_C(0xaaaaaaaaaaaaaaaa));
+                        }
+                    }
+                    if (__builtin_expect(chunk1_ok, 1))
+                    {
+                        const uint32_t id_m0 = (uint32_t)_pext_u64((uint64_t)id0, UINT64_C(0xaaaaaaaaaaaaaaaa));
+                        const uint32_t i64_m0 = (uint32_t)_pext_u64((uint64_t)i640, UINT64_C(0xaaaaaaaaaaaaaaaa));
+                        __m512i v_acc[4] = { v_zero64, v_zero64, v_zero64, v_zero64 };
+                        bool row_ok = true;
+                        for (uint32_t g = 0u; g < ng; g += 1u)
+                        {
+                            const __m512i v_pair = _mm512_loadu_si512((const void*)(datas + p + (g << 4)));
+                            const __m256i v_d8 = _mm512_castsi512_si256(_mm512_permutexvar_epi32(v_odd8, v_pair));
+                            __m512i v64 = _mm512_cvtepi32_epi64(v_d8);
+                            const __mmask8 km_id = (__mmask8)((g < 4u ? (id_m0 >> (g << 3)) : (id_m1 >> ((g - 4u) << 3))) & 0xffu);
+                            if (km_id != 0u)
+                            {
+                                const __m512i vb = _mm512_mask_i32gather_epi64(v_zero64, km_id, v_d8, binds, 8);
+                                if (__builtin_expect(_mm512_mask_cmpneq_epi64_mask(km_id, _mm512_and_si512(vb, v_enum_mask), v_enum_mask) != 0, 0))
+                                {
+                                    row_ok = false;
+                                    break;
+                                }
+                                v64 = _mm512_mask_srai_epi64(v64, km_id, vb, 32);
+                            }
+                            const __mmask8 km_i64 = (__mmask8)((g < 4u ? (i64_m0 >> (g << 3)) : (i64_m1 >> ((g - 4u) << 3))) & 0xffu);
+                            if (km_i64 != 0u)
+                            {
+                                v64 = _mm512_mask_i32gather_epi64(v64, km_i64, v_d8, i64_pool, 8);
+                            }
+                            v64 = _mm512_and_si512(v64, _mm512_load_si512((const void*)raw_mask[g]));
+                            const __m512i v_lo = _mm512_sllv_epi64(v64, _mm512_load_si512((const void*)lo_sh[g]));
+                            for (uint32_t w = 0u; w < nwords; w += 1u)
+                            {
+                                if (lo_wmask[g][w] != 0u)
+                                {
+                                    v_acc[w] = _mm512_mask_or_epi64(v_acc[w], (__mmask8)lo_wmask[g][w], v_acc[w], v_lo);
+                                }
+                            }
+                            if (__builtin_expect(has_hi[g], 0))
+                            {
+                                const __m512i v_hi = _mm512_srlv_epi64(v64, _mm512_load_si512((const void*)hi_sh[g]));
+                                for (uint32_t w = 1u; w < nwords; w += 1u)
+                                {
+                                    if (hi_wmask[g][w] != 0u)
+                                    {
+                                        v_acc[w] = _mm512_mask_or_epi64(v_acc[w], (__mmask8)hi_wmask[g][w], v_acc[w], v_hi);
+                                    }
+                                }
+                            }
+                        }
+                        if (__builtin_expect(row_ok, 1))
+                        {
+                            for (uint32_t w = 0u; w < nwords; w += 1u)
+                            {
+                                row[w] = (uint64_t)_mm512_reduce_or_epi64(v_acc[w]);
+                            }
+                            p += row_toks;
+                            if (p < limit && kinds[p] == WF_TOK_COMMA) p += 1u;
+                            packed = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        if (!packed)
+        {
+            // Register-accumulated flat row fallback (handles `|` bitmask chains like zydis encoder_instructions[], negative ints, partial rows) — ZERO STLF stalls!
+            uint32_t q = p + 1u;
+            uint32_t f = 0u;
+            bool ok = true;
+            while (q < limit && kinds[q] != WF_TOK_RBRACE)
+            {
+                if (f >= nf)
+                {
+                    ok = false;
+                    break;
+                }
+                int64_t iv = 0;
+                if (!wf_try_parse_init_int_or_chain(eng, kinds, datas, q, limit, &iv, &q))
+                {
+                    ok = false;
+                    break;
+                }
+                const uint64_t uv = (uint64_t)iv & f_mask[f];
+                const uint32_t w = f_w[f];
+                row[w] |= uv << f_sh[f];
+                if (__builtin_expect(f_hi_sh[f] != 0u, 0))
+                {
+                    row[w + 1u] |= uv >> f_hi_sh[f];
+                }
+                f += 1u;
+                if (q < limit && kinds[q] == WF_TOK_COMMA)
+                {
+                    q += 1u;
+                }
+                else if (q < limit && kinds[q] == WF_TOK_RBRACE)
+                {
+                    break;
+                }
+                else
+                {
+                    ok = false;
+                    break;
+                }
+            }
+            if (!ok || q >= limit || kinds[q] != WF_TOK_RBRACE) break;
+            if (fixed_miss < 2u) fixed_miss += 1u;
+            p = q + 1u;
+            if (p < limit && kinds[p] == WF_TOK_COMMA) p += 1u;
+        }
+
+        uint8_t* const dp = dst_base + idx * stride;
+        const uint8_t* const rp = (const uint8_t*)row;
+        if (stride >= 16u)
+        {
+            _mm_storeu_si128((__m128i*)dp, _mm_loadu_si128((const __m128i*)rp));
+            _mm_storeu_si128((__m128i*)(dp + stride - 16u), _mm_loadu_si128((const __m128i*)(rp + stride - 16u)));
+        }
+        else if (stride >= 8u)
+        {
+            memcpy(dp, rp, 8u);
+            memcpy(dp + stride - 8u, rp + stride - 8u, 8u);
+        }
+        else if (stride >= 4u)
+        {
+            memcpy(dp, rp, 4u);
+            memcpy(dp + stride - 4u, rp + stride - 4u, 4u);
+        }
+        else
+        {
+            memcpy(dp, rp, stride);
+        }
+        idx += 1u;
+    }
+
+    if (idx != start_idx)
+    {
+        fr->idx = idx;
+        const uint32_t end_w = (base_off - data_off) + idx * stride;
+        if (end_w > written) written = end_w;
+        *written_io = written;
+    }
+    return p;
+}
+
 static inline uint32_t wf_init_flat_int_array_avx512(
     WfEngine* eng, WfInitFrame* fr, uint32_t data_off, bool root_unbounded, uint32_t* written_io, uint32_t p, uint32_t stop_at)
 {
@@ -8823,6 +9155,16 @@ static uint32_t wf_init_global_step_cold(
             if (kinds[p] == WF_TOK_INT && p + 1u < stop_at && kinds[p + 1u] == WF_TOK_COMMA)
             {
                 const uint32_t np = wf_init_flat_int_array_avx512(eng, fr, data_off, root_unbounded, &written, p, stop_at);
+                if (np != p)
+                {
+                    p = np;
+                    continue;
+                }
+            }
+            if (kinds[p] == WF_TOK_LBRACE &&
+                (fr->elem_ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT)
+            {
+                const uint32_t np = wf_init_flat_struct_array_avx512(eng, fr, data_off, root_unbounded, &written, p, stop_at, limit);
                 if (np != p)
                 {
                     p = np;
