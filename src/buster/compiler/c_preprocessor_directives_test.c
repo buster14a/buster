@@ -453,7 +453,7 @@ static bool pp_directive_test_initialize(PPDirectiveTest* test)
     {
         const PPOptions options = {
             .language = { .standard = 2017, .gnu = true },
-            .scalar = k == 1,
+            
         };
         result = intern_initialize(&test->tables[k]) && pp_initialize(&test->runs[k], &options, &test->tables[k]);
     }
@@ -855,7 +855,7 @@ static bool pp_directive_test_diagnostics(const char* suite, const char* label, 
             FILE* stream = open_memstream(&diagnostics[k], &length);
             PPOptions options = {
                 .language = { .standard = 2017, .gnu = true },
-                .scalar = k == 1,
+                
                 .diagnostics = stream,
             };
             result = stream != 0 && (fixture->standard == 0 || pp_parse_standard(fixture->standard, &options.language));
@@ -929,7 +929,7 @@ static bool pp_directive_test_message_capacity(void)
         {
             static Preprocessor pp;
             static InternTable table;
-            const PPOptions options = { .language = { .standard = 2017, .gnu = true }, .quiet = true, .scalar = kernel != 0 };
+            const PPOptions options = { .language = { .standard = 2017, .gnu = true }, .quiet = true};
             const bool initialized = intern_initialize(&table) && pp_initialize(&pp, &options, &table);
             const bool ran = initialized && pp_run_source(&pp, "message-capacity.c", (const uint8_t*)source, length);
             bool same = initialized && ran && !pp.fatal && pp.errors == 0 && pp.warnings == count;
@@ -957,7 +957,7 @@ static bool pp_directive_test_predefines_origin(const char* directory)
     {
         static Preprocessor pp;
         static InternTable table;
-        const PPOptions options = { .language = { .standard = 2017, .gnu = true }, .quiet = true, .scalar = kernel != 0, .predefines_path = path };
+        const PPOptions options = { .language = { .standard = 2017, .gnu = true }, .quiet = true, .predefines_path = path };
         const bool initialized = intern_initialize(&table) && pp_initialize(&pp, &options, &table);
         static const uint8_t source[] = "#undef __STDC__\n";
         const bool ran = initialized && pp_run_source(&pp, "message-origin.c", source, sizeof(source) - 1);
@@ -996,7 +996,7 @@ static bool pp_directive_test_guard(const PPDirectiveTestGuard* fixture, const c
     {
         const PPOptions options = {
             .language = { .standard = 2017, .gnu = true },
-            .scalar = k == 1,
+            
             .timing = true,
         };
         ran[k] = intern_initialize(&tables[k]) && pp_initialize(&runs[k], &options, &tables[k]) && pp_run(&runs[k], path);
@@ -1088,7 +1088,7 @@ static bool pp_directive_test_space_run(const char* path, uint32_t limit, bool s
     FILE* stream = open_memstream(diagnostics, &diagnostics_length);
     const PPOptions options = {
         .language = { .standard = 2017, .gnu = true },
-        .scalar = scalar,
+        
         .diagnostics = stream,
         .location_limit = limit,
     };

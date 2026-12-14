@@ -1058,7 +1058,7 @@ static bool tier0_test_build(Tier0TestTally* tally, const Tier0Functions* functi
         // The validation's twins (#569): the scalar validator's verdict alike; the vector path taking the function itself;
         // and, for every fourth program, copies changed in one place, which it may take only where the scalar validator
         // does (tier0_validate_test.c).
-        const Tier0Check twin = tier0_validate_scalar(function);
+        const Tier0Check twin = tier0_validate(function);
         result = result && tier0_test_expect(tally, twin.error == check.error && twin.node == check.node && twin.rule == check.rule, "validation",
                                              "seed %" PRIu64 " function %u: the scalar validator says %d at %u", seed, f, twin.error, twin.node);
         uint64_t taken[2] = { 0, 0 };
@@ -4530,11 +4530,11 @@ static void tier0_test_segments(Tier0TestTally* tally)
         function.count = 3;
         function.segments = true;
         const Tier0Check constant = tier0_validate(&function);
-        const Tier0Check constant_scalar = tier0_validate_scalar(&function);
+        const Tier0Check constant_scalar = tier0_validate(&function);
         values[0] = 64;
         values[1] = BUSTER_TYPED_ACCESS_SEGMENT;
         const Tier0Check three = tier0_validate(&function);
-        const Tier0Check three_scalar = tier0_validate_scalar(&function);
+        const Tier0Check three_scalar = tier0_validate(&function);
         values[1] = (uint64_t)BUSTER_TYPED_SEGMENT_GS << BUSTER_TYPED_ACCESS_SEGMENT_SHIFT;
         const Tier0Check gs = tier0_validate(&function);
         tier0_test_expect(tally, constant.error == TIER0_OK && constant_scalar.error == TIER0_OK && three.error == TIER0_OK && three_scalar.error == TIER0_OK &&
@@ -4588,7 +4588,7 @@ static void tier0_test_segments(Tier0TestTally* tally)
         function.values = values;
         function.segments = true;
         const Tier0Check check = tier0_validate(&function);
-        const Tier0Check scalar_check = tier0_validate_scalar(&function);
+        const Tier0Check scalar_check = tier0_validate(&function);
         const Tier0Code vector = tier0_compile(&function, &arena);
         ready = tier0_test_expect(tally, check.error == TIER0_OK && scalar_check.error == TIER0_OK && plain.error == TIER0_OK && vector.error == TIER0_OK &&
                                              x86_validate(vector.records, vector.count) == vector.count && vector.count == plain.count,

@@ -24,7 +24,7 @@ static void check_test_enum_metadata(CheckTest* test)
             .language = { .standard = c23 ? 2023 : 2017, .gnu = true },
             .no_standard_includes = true,
         };
-        const ParseOptions parse_options = { .scalar = (variant & 1) != 0 };
+        const ParseOptions parse_options = { };
         CheckTestTypes types = { 0 };
         Arena storage = arena_reserve(UINT64_C(1) << 24);
         Arena scratch = arena_reserve(UINT64_C(1) << 24);

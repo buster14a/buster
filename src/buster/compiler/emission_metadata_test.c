@@ -97,15 +97,15 @@ static void test_empty(void)
         .frame_count = 9,
         .size = 11,
     };
-    BUSTER_EMISSION_TEST(emission_metadata_plan(&metadata, &layout, false, &plan).error == EMISSION_OK);
+    BUSTER_EMISSION_TEST(emission_metadata_plan(&metadata, &layout, &plan).error == EMISSION_OK);
     BUSTER_EMISSION_TEST(plan.source_count == 0 && plan.frame_count == 0);
-    BUSTER_EMISSION_TEST(emission_metadata_resolve(&metadata, &layout, &storage, false, &resolved).error == EMISSION_OK);
+    BUSTER_EMISSION_TEST(emission_metadata_resolve(&metadata, &layout, &storage, &resolved).error == EMISSION_OK);
     BUSTER_EMISSION_TEST(resolved.sources == NULL && resolved.frames == NULL && resolved.source_count == 0 && resolved.frame_count == 0 && resolved.size == 0);
-    BUSTER_EMISSION_TEST(emission_metadata_check(NULL, &layout, false).error == EMISSION_INVALID);
-    BUSTER_EMISSION_TEST(emission_metadata_check(&metadata, NULL, false).error == EMISSION_INVALID);
-    BUSTER_EMISSION_TEST(emission_metadata_plan(&metadata, &layout, false, NULL).error == EMISSION_INVALID);
-    BUSTER_EMISSION_TEST(emission_metadata_resolve(&metadata, &layout, NULL, false, &resolved).error == EMISSION_INVALID);
-    BUSTER_EMISSION_TEST(emission_metadata_resolve(&metadata, &layout, &storage, false, NULL).error == EMISSION_INVALID);
+    BUSTER_EMISSION_TEST(emission_metadata_check(NULL, &layout).error == EMISSION_INVALID);
+    BUSTER_EMISSION_TEST(emission_metadata_check(&metadata, NULL).error == EMISSION_INVALID);
+    BUSTER_EMISSION_TEST(emission_metadata_plan(&metadata, &layout, NULL).error == EMISSION_INVALID);
+    BUSTER_EMISSION_TEST(emission_metadata_resolve(&metadata, &layout, NULL, &resolved).error == EMISSION_INVALID);
+    BUSTER_EMISSION_TEST(emission_metadata_resolve(&metadata, &layout, &storage, NULL).error == EMISSION_INVALID);
     const EmissionLayout padding = {
         .size = 32,
     };
@@ -136,7 +136,7 @@ static void test_empty(void)
         .sources = rows,
         .source_capacity = 2,
     };
-    BUSTER_EMISSION_TEST(emission_metadata_resolve(&generated, &padding, &destination, false, &resolved).error == EMISSION_OK);
+    BUSTER_EMISSION_TEST(emission_metadata_resolve(&generated, &padding, &destination, &resolved).error == EMISSION_OK);
     BUSTER_EMISSION_TEST(rows[0].offset == 0 && rows[1].offset == 32);
 }
 
@@ -321,7 +321,7 @@ static void test_layouts(void)
     EmissionResolved result;
     for (uint32_t scalar = 0; scalar < 2; scalar += 1)
     {
-        const bool resolved = emission_metadata_resolve(&metadata, &layout, &storage, scalar != 0, &result).error == EMISSION_OK;
+        const bool resolved = emission_metadata_resolve(&metadata, &layout, &storage, &result).error == EMISSION_OK;
         BUSTER_EMISSION_TEST(resolved);
         if (!resolved)
         {
@@ -354,7 +354,7 @@ static void test_layouts(void)
         .count = 5,
         .size = 13,
     };
-    const bool resolved = emission_metadata_resolve(&metadata, &relaxed, &storage, false, &result).error == EMISSION_OK;
+    const bool resolved = emission_metadata_resolve(&metadata, &relaxed, &storage, &result).error == EMISSION_OK;
     BUSTER_EMISSION_TEST(resolved);
     if (resolved)
     {
@@ -395,11 +395,11 @@ static void test_failure(const EmissionMetadata* metadata, const EmissionLayout*
     {
         EmissionResolved result = unchanged;
         EmissionMetadataPlan plan = unplanned;
-        const EmissionCheck check = emission_metadata_resolve(metadata, layout, &storage, scalar != 0, &result);
+        const EmissionCheck check = emission_metadata_resolve(metadata, layout, &storage, &result);
         BUSTER_EMISSION_TEST(check.error == error && check.part == part && check.index == index);
         BUSTER_EMISSION_TEST(memcmp(sources, before_sources, sizeof(sources)) == 0 && memcmp(frames, before_frames, sizeof(frames)) == 0);
         BUSTER_EMISSION_TEST(result.sources == unchanged.sources && result.frames == unchanged.frames && result.source_count == unchanged.source_count && result.frame_count == unchanged.frame_count && result.size == unchanged.size);
-        BUSTER_EMISSION_TEST(test_same_check(check, emission_metadata_plan(metadata, layout, scalar != 0, &plan)));
+        BUSTER_EMISSION_TEST(test_same_check(check, emission_metadata_plan(metadata, layout, &plan)));
         BUSTER_EMISSION_TEST(plan.source_count == unplanned.source_count && plan.frame_count == unplanned.frame_count);
     }
 }
@@ -424,7 +424,7 @@ static void test_invalid(void)
         .origin_count = 2,
         .register_count = 17,
     };
-    BUSTER_EMISSION_TEST(emission_metadata_check(&metadata, &layout, false).error == EMISSION_OK);
+    BUSTER_EMISSION_TEST(emission_metadata_check(&metadata, &layout).error == EMISSION_OK);
     starts[1] = 1;
     test_failure(&metadata, &layout, EMISSION_INVALID, EMISSION_LAYOUT, 1);
     starts[1] = 2;
@@ -546,7 +546,7 @@ static void test_capacity(void)
         EmissionResolved result = {
             .size = 123,
         };
-        const EmissionCheck check = emission_metadata_resolve(&metadata, &layout, &storage, false, &result);
+        const EmissionCheck check = emission_metadata_resolve(&metadata, &layout, &storage, &result);
         BUSTER_EMISSION_TEST(check.error == (which < 2 ? EMISSION_CAPACITY : EMISSION_INVALID) && check.part == EMISSION_DESTINATION);
         BUSTER_EMISSION_TEST(row.offset == 77 && row.origin == 88 && row.kind == 99);
         BUSTER_EMISSION_TEST(rule.offset == 11 && rule.value == 22 && rule.reg == 33 && rule.kind == 44 && rule.reserved == 55);
@@ -611,7 +611,7 @@ static void test_guarded_tails(void)
     const EmissionMetadata missing_sources = { .source_count = 1 };
     const EmissionCheck no_layout = { .error = EMISSION_INVALID, .part = EMISSION_LAYOUT };
     const EmissionCheck no_metadata = { .error = EMISSION_INVALID, .part = EMISSION_DESCRIPTOR };
-    BUSTER_EMISSION_TEST(test_same_check(emission_metadata_check(&empty, NULL, false), no_layout));
+    BUSTER_EMISSION_TEST(test_same_check(emission_metadata_check(&empty, NULL), no_layout));
     for (uint32_t count = 0; count <= 65; count += 1)
     {
         const TestGuard sg = test_guard((size_t)count * sizeof(uint32_t));
@@ -643,18 +643,18 @@ static void test_guarded_tails(void)
                 };
                 const EmissionCheck expected = count == 0 ? (EmissionCheck){ .error = EMISSION_OK } :
                                                           (EmissionCheck){ .error = EMISSION_INVALID, .part = EMISSION_LAYOUT };
-                BUSTER_EMISSION_TEST(test_same_check(emission_metadata_check(&empty, &missing, false), expected));
-                BUSTER_EMISSION_TEST(test_same_check(emission_metadata_check(&empty, &missing, true), expected));
-                BUSTER_EMISSION_TEST(test_same_check(emission_metadata_check(&missing_sources, &missing, false), no_metadata));
+                BUSTER_EMISSION_TEST(test_same_check(emission_metadata_check(&empty, &missing), expected));
+                BUSTER_EMISSION_TEST(test_same_check(emission_metadata_check(&empty, &missing), expected));
+                BUSTER_EMISSION_TEST(test_same_check(emission_metadata_check(&missing_sources, &missing), no_metadata));
             }
-            const EmissionCheck valid_layout = emission_layout_check(&layout, false);
+            const EmissionCheck valid_layout = emission_layout_check(&layout);
             BUSTER_EMISSION_TEST(valid_layout.error == EMISSION_OK && valid_layout.part == EMISSION_NONE);
             for (uint32_t i = 0; i < count; i += 1)
             {
                 const uint32_t original = ends[i];
                 ends[i] = UINT32_MAX;
-                const EmissionCheck scalar = emission_layout_check(&layout, true);
-                const EmissionCheck vector = emission_layout_check(&layout, false);
+                const EmissionCheck scalar = emission_layout_check(&layout);
+                const EmissionCheck vector = emission_layout_check(&layout);
                 BUSTER_EMISSION_TEST(test_same_check(scalar, vector) && scalar.error == EMISSION_INVALID && scalar.index == i);
                 ends[i] = original;
             }
@@ -665,15 +665,15 @@ static void test_guarded_tails(void)
                 const uint32_t original_end = ends[i];
                 starts[i] = 4 * i - 3;
                 ends[i] = 4 * i - 1;
-                const EmissionCheck scalar_start = emission_layout_check(&layout, true);
-                const EmissionCheck vector_start = emission_layout_check(&layout, false);
+                const EmissionCheck scalar_start = emission_layout_check(&layout);
+                const EmissionCheck vector_start = emission_layout_check(&layout);
                 BUSTER_EMISSION_TEST(test_same_check(scalar_start, vector_start) && scalar_start.error == EMISSION_INVALID && scalar_start.index == i);
                 starts[i] = original_start;
                 ends[i] = original_end;
                 starts[i] = 4 * i;
                 ends[i] = 4 * i - 1;
-                const EmissionCheck scalar_end = emission_layout_check(&layout, true);
-                const EmissionCheck vector_end = emission_layout_check(&layout, false);
+                const EmissionCheck scalar_end = emission_layout_check(&layout);
+                const EmissionCheck vector_end = emission_layout_check(&layout);
                 BUSTER_EMISSION_TEST(test_same_check(scalar_end, vector_end) && scalar_end.error == EMISSION_INVALID && scalar_end.index == i);
                 starts[i] = original_start;
                 ends[i] = original_end;
@@ -711,7 +711,7 @@ static void test_guarded_tails(void)
                 .frame_capacity = 2,
             };
             EmissionResolved result;
-            BUSTER_EMISSION_TEST(emission_metadata_resolve(&metadata, &layout, &storage, false, &result).error == EMISSION_OK);
+            BUSTER_EMISSION_TEST(emission_metadata_resolve(&metadata, &layout, &storage, &result).error == EMISSION_OK);
             BUSTER_EMISSION_TEST(result.frames[0].offset == (count == 0 ? 0 : 4 * count - 2));
             BUSTER_EMISSION_TEST(result.frames[1].offset == layout.size);
         }
@@ -790,13 +790,13 @@ static void test_properties(uint32_t seed)
             };
             EmissionResolved result;
             EmissionMetadataPlan plan;
-            const bool planned = emission_metadata_plan(&metadata, &layout, scalar != 0, &plan).error == EMISSION_OK;
+            const bool planned = emission_metadata_plan(&metadata, &layout, &plan).error == EMISSION_OK;
             BUSTER_EMISSION_TEST(planned);
             if (planned)
             {
                 BUSTER_EMISSION_TEST(plan.source_count == events && plan.frame_count == events);
             }
-            const bool resolved = emission_metadata_resolve(&metadata, &layout, &storage, scalar != 0, &result).error == EMISSION_OK;
+            const bool resolved = emission_metadata_resolve(&metadata, &layout, &storage, &result).error == EMISSION_OK;
             BUSTER_EMISSION_TEST(resolved);
             resolved_all &= resolved;
             if (!resolved)
@@ -945,7 +945,7 @@ static void test_frame_vocabulary(void)
         .frame_capacity = 12,
     };
     EmissionResolved result;
-    BUSTER_EMISSION_TEST(emission_metadata_resolve(&metadata, &layout, &storage, false, &result).error == EMISSION_OK);
+    BUSTER_EMISSION_TEST(emission_metadata_resolve(&metadata, &layout, &storage, &result).error == EMISSION_OK);
     BUSTER_EMISSION_TEST(result.source_count == 0 && result.sources == NULL && result.frame_count == 12);
     BUSTER_EMISSION_TEST(rows[3].value == -4096 && rows[8].offset == 20 && rows[11].offset == 32);
     EmissionFrameEvent probes[] = {
@@ -958,7 +958,7 @@ static void test_frame_vocabulary(void)
         .frame_count = 3,
         .register_count = 17,
     };
-    BUSTER_EMISSION_TEST(emission_metadata_resolve(&probed, &layout, &storage, false, &result).error == EMISSION_OK);
+    BUSTER_EMISSION_TEST(emission_metadata_resolve(&probed, &layout, &storage, &result).error == EMISSION_OK);
     BUSTER_EMISSION_TEST(rows[0].value == 4104 && rows[1].value == 8200 && rows[2].value == 12296);
 }
 
@@ -992,18 +992,18 @@ static void test_limits_and_state_stack(void)
         .frame_capacity = 5,
     };
     EmissionResolved result;
-    BUSTER_EMISSION_TEST(emission_metadata_resolve(&metadata, &layout, &storage, false, &result).error == EMISSION_OK);
+    BUSTER_EMISSION_TEST(emission_metadata_resolve(&metadata, &layout, &storage, &result).error == EMISSION_OK);
     BUSTER_EMISSION_TEST(frame_rows[2].reg == UINT16_MAX && frame_rows[2].value == INT32_MIN && frame_rows[4].offset == UINT32_MAX);
     BUSTER_EMISSION_TEST(source_row.origin == UINT32_MAX - 1 && result.size == UINT32_MAX);
     metadata.register_count -= 1;
-    const EmissionCheck invalid_register = emission_metadata_check(&metadata, &layout, false);
+    const EmissionCheck invalid_register = emission_metadata_check(&metadata, &layout);
     BUSTER_EMISSION_TEST(invalid_register.error == EMISSION_INVALID && invalid_register.part == EMISSION_FRAME && invalid_register.index == 2);
     metadata.register_count += 1;
     frames[4].kind = EMISSION_FRAME_UNDEFINED;
-    const EmissionCheck leaked_state = emission_metadata_check(&metadata, &layout, false);
+    const EmissionCheck leaked_state = emission_metadata_check(&metadata, &layout);
     BUSTER_EMISSION_TEST(leaked_state.error == EMISSION_INVALID && leaked_state.part == EMISSION_FRAME && leaked_state.index == 5);
     frames[1].kind = EMISSION_FRAME_RESTORE_STATE;
-    const EmissionCheck underflow = emission_metadata_check(&metadata, &layout, false);
+    const EmissionCheck underflow = emission_metadata_check(&metadata, &layout);
     BUSTER_EMISSION_TEST(underflow.error == EMISSION_INVALID && underflow.part == EMISSION_FRAME && underflow.index == 3);
 }
 
@@ -1043,7 +1043,7 @@ static void test_capacity_spare(void)
         .frame_capacity = 4,
     };
     EmissionResolved result;
-    const EmissionCheck check = emission_metadata_resolve(&metadata, &layout, &storage, false, &result);
+    const EmissionCheck check = emission_metadata_resolve(&metadata, &layout, &storage, &result);
     BUSTER_EMISSION_TEST(check.error == EMISSION_OK && check.part == EMISSION_NONE);
     BUSTER_EMISSION_TEST(result.sources == sources && result.frames == frames && result.source_count == 1 && result.frame_count == 1 && result.size == 1);
     BUSTER_EMISSION_TEST(sources[0].offset == 0 && sources[0].origin == 0 && sources[0].kind == EMISSION_SOURCE_ORIGIN);
@@ -1071,13 +1071,13 @@ static void test_wide_frame_values(void)
     {
         const EmissionStorage storage = { .frames = rows[scalar], .frame_capacity = (sizeof(values) / sizeof(values[0])) };
         EmissionResolved resolved;
-        BUSTER_EMISSION_TEST(emission_metadata_resolve(&metadata, &layout, &storage, scalar != 0, &resolved).error == EMISSION_OK);
+        BUSTER_EMISSION_TEST(emission_metadata_resolve(&metadata, &layout, &storage, &resolved).error == EMISSION_OK);
         for (uint32_t i = 0; i < (sizeof(values) / sizeof(values[0])); i += 1)
         {
             BUSTER_EMISSION_TEST(rows[scalar][i].value == values[i] && rows[scalar][i].offset == 1);
         }
         events[0] = test_frame(1, EMISSION_LEFT, EMISSION_FRAME_REGISTER, 3, INT64_C(0x100000006));
-        const EmissionCheck bad = emission_metadata_check(&metadata, &layout, scalar != 0);
+        const EmissionCheck bad = emission_metadata_check(&metadata, &layout);
         BUSTER_EMISSION_TEST(bad.error == EMISSION_INVALID && bad.part == EMISSION_FRAME && bad.index == 0);
         events[0] = test_frame(1, EMISSION_LEFT, EMISSION_FRAME_CFA_OFFSET, 0, values[0]);
     }

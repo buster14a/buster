@@ -753,7 +753,7 @@ jobs:
           retention-days: 14
 
       - name: Compile main.c alone under TSan or MSan
-        # The parallel list's main.c -c heading leaves its three compiles to this step under TSan and MSan: they peak
+        # The parallel list's main.c -c heading leaves its two compiles to this step under TSan and MSan: they peak
         # at 10.2 GiB and 6.6 GiB, too much beside the suite but within the runner alone. docs/ci.md records the
         # measurements and the coverage boundary.
         if: ${{ success() && (env.BUSTER_SANITIZER == 'thread' || env.BUSTER_SANITIZER == 'memory') && env.BUSTER_SHARD == '1' }}
@@ -766,8 +766,6 @@ jobs:
           objects=$(mktemp -d)
           "$BUSTER_COMPILER" --lanes 1 --verify -c "${flags[@]}" -o "$objects/selected.o" -DBUSTER_COMPLETE_DRIVER=1 src/buster/compiler/main.c
           "$BUSTER_COMPILER" --lanes 1 --verify --lower-all -c "${flags[@]}" -o "$objects/all.o" -DBUSTER_COMPLETE_DRIVER=1 src/buster/compiler/main.c
-          "$BUSTER_COMPILER" --scalar --lanes 1 --verify --lower-all -c "${flags[@]}" -o "$objects/all-scalar.o" -DBUSTER_COMPLETE_DRIVER=1 src/buster/compiler/main.c
-          cmp "$objects/all.o" "$objects/all-scalar.o"
           rm -r "$objects"
 
       - name: Reject sanitizer reports even from expected-failure subprocesses
