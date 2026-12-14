@@ -3898,9 +3898,11 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
         uint64_t compact_offset = 0;
         uint64_t compact_address = 0;
         const bool have_compact = foreign_driver_test_load(noseparate, 1, &compact_offset, &compact_address);
+        // Separate-code addresses align each segment to a fresh page (#5045); noseparate-code keeps the
+        // in-page remainder, so its address is the separate one plus the compact offset's page remainder.
         foreign_test_expect(tally, have_separate && have_compact && separate_offset >= 0x1000 && compact_offset < 0x1000 &&
-                                        compact_address == separate_address,
-                            "noseparate-code compacts segment file offsets, keeping their addresses", "noseparate_code");
+                                        compact_address == separate_address + (compact_offset & 0xfff),
+                            "noseparate-code compacts segment file offsets, keeping their addresses congruent", "noseparate_code");
         char* common[] = {
             (char*)"-z",
             (char*)"common-page-size=65536",
