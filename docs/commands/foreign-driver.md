@@ -9,13 +9,31 @@ requirements. [Command index](README.md).
 - `src/buster/compiler/foreign_driver.c` supplies `link-foreign`, a raw input
   command using the built-in resolver/converter/writer. The caller supplies
   startup objects and libraries in order, as GCC's driver hands them to GNU ld,
-  whose `--build-id`, `--eh-frame-hdr`, `--hash-style=gnu`, `-m elf_x86_64`
+  whose `--eh-frame-hdr`, `--hash-style=gnu`, `-m elf_x86_64`, and whose
+  `--no-eh-frame-hdr` suppresses the `.eh_frame_hdr` it otherwise emits (#5034),
   and `-z relro`/`noexecstack`/`text` it takes as what its output is
-  already, whose `-z defs`/`undefs` it takes as `--no-undefined`/
-  `--allow-shlib-undefined` (#4977), whose `--sysroot` directory absolute
+  already, whose `-z execstack`/`noexecstack` (last of them) set `PT_GNU_STACK`'s
+  `PF_X` and govern executable-stack inputs (#5031), whose `--build-id` styles it honors (`sha1` 20 bytes, `md5`/`uuid`
+  16, `0xHEX` exactly those bytes; an unrecognized style warns and keeps its
+  own hash, #5044; bare `--build-id` keeps its own hash over the chunks),
+  whose `-z defs`/`undefs` and `--no-undefined` refuse the link's own unresolved references
+  (in `-shared` too, naming the symbol and its object) and whose `--no-allow-shlib-undefined` alone checks
+  needed libraries' references (#5043, splitting #4977's merged check), whose `--sysroot` directory absolute
   linker-script members resolve under (#4983), whose `--version-script`
-  global patterns export and local patterns hide (#4989), and whose `-z now` it emits as
-  `DT_BIND_NOW` with `DF_BIND_NOW` and, in a PIE, `DF_1_NOW` (#4908). It writes every kind (#394): static executables (with `libc.a` or
+  global patterns export and local patterns hide (#4989), whose `--wrap=SYM` sends undefined references
+  to `__wrap_SYM` and `__real_SYM` ones to `SYM` itself (#5034), and whose `-z now` it emits as
+  `DT_BIND_NOW` with `DF_BIND_NOW` and, in a PIE, `DF_1_NOW` (#4908), and whose `-b binary` embeds each
+  following input as a synthetic object with `_binary_<mangled name>_start`/`_end`/`_size` symbols (#5034),
+  whose `--allow-multiple-definition`/`-z muldefs` let the first definition win,
+  `-z stack-size=N` sets `PT_GNU_STACK`'s memory size, `-z separate-code` (the
+  fixed layout) and `-z noseparate-code` (compact segment file offsets,
+  addresses still a page apart) choose the segment spacing in that layout,
+  `-z common-page-size=N` (a power of two) aligns its segment transitions to
+  it, `-x`/`--discard-all` leaves no local in the symbol table while
+  `-X`/`--discard-locals` is the default (only `.L` temporaries dropped) and
+  `--discard-none` keeps even those, and `--exclude-libs=LIBS` (`ALL`
+  included) hides a matching archive member's definitions in a shared
+  library (#5034). It writes every kind (#394): static executables (with `libc.a` or
   without libc, `-static`), static PIEs (`-static -pie`), dynamic PIEs (`-pie`),
   position-dependent dynamic executables (`-no-pie`, #1503: `ET_EXEC` at a
   fixed address with the interpreter; the last of `-pie` and `-no-pie` counts,
@@ -49,6 +67,14 @@ requirements. [Command index](README.md).
   as GNU ld searches them (#4958). A `--version-script` with named version
   nodes is refused for `-shared`, and an input defining `name@VER`, until
   `.gnu.version_d` emission exists (#5025): unnamed patterns still localize.
+  `-Map FILE`, `--print-map` and `--cref`
+  write GNU ld's map after a successful link (#5034): memory configuration,
+  output sections with their input sections, discarded input sections, and
+  the cross-reference table with `--cref`; the format is an approximation of
+  GNU ld's, for diagnostics. In a `-T` script, a section whose `AT`
+  breaks the LMA delta of the sections before it starts its own `PT_LOAD`
+  with `p_paddr` its LMA and a VMA-congruent file offset, and keeps its
+  flags (#5054).
   GC, literal pooling and CIE pooling are off by default; the debug
   sections' strings are merged by default (`--no-merge-debug-strings`). Its process
   leaves its inputs' mappings and its arenas to its exit, with the exit helper
