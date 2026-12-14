@@ -126,73 +126,6 @@ struct ForeignDriverWrite
 #define BUSTER_FOREIGN_DRIVER_STANDALONE 0
 #endif
 
-#if BUSTER_FOREIGN_DRIVER_STANDALONE
-static void foreign_driver_usage(void)
-{
-    fprintf(stderr, "usage: link-foreign [-o OUTPUT] [-e ENTRY] [-static] [-pie|-no-pie] [-shared] [-soname NAME] [--dynamic-linker PATH]\n"
-                    "                    [--no-dynamic-linker] [--gc-sections|--no-gc-sections] [--merge-strings|--no-merge-strings]\n"
-                    "                    [--merge-debug-strings|--no-merge-debug-strings]\n"
-                    "                    [--dedup-unwind|--no-dedup-unwind] [--startup-applies-irelative] [--incremental]\n"
-                    "                    [-rpath PATH] [--rpath-link PATH] [--sysroot DIR] [--enable-new-dtags|--disable-new-dtags] [--no-undefined|--allow-shlib-undefined] [--dynamic-list FILE] [--version-script FILE] [--script FILE] [-E|--export-dynamic]\n"
-                    "                    [-s|--strip-all] [-S|--strip-debug] [--lanes N] [--time] INPUT... [-L DIR] [-l LIB] [-u NAME]\n"
-                    "Defaults: static executable (a dynamic position-dependent one when the line names a dynamic linker or a\n"
-                    "shared library, with neither -static nor -pie, #5050), a.out, entry _start, the lanes its objects' bytes pay for (--lanes N runs N, at most\n"
-                    "one per CPU); GC, string merging and unwind deduplication off.\n"
-                    "Supply startup objects and runtime libraries explicitly, in link order, as GCC's driver gives them to GNU ld.\n"
-                    "-pie writes a dynamic PIE, -no-pie a position-dependent dynamic executable, -static -pie a static PIE and -shared\n"
-                    "a shared library (no entry point without -e); the last of -pie and -no-pie counts.\n"
-                    "Static output searches archives by default; dynamic and shared output prefer shared libraries.\n"
-                    "A static link takes IFUNCs when its entry is glibc's startup, which applies their relocations: the system's crt1.o\n"
-                    "or rcrt1.o, as GCC's driver finds them, calling libc.a's __libc_start_main. Other startup needs\n"
-                    "--startup-applies-irelative to say it applies them (those between __rela_iplt_start and __rela_iplt_end, or a\n"
-                    "static PIE's through _DYNAMIC).\n"
-                    "Named regular symbols and the inputs' DWARF are emitted by default; -s/--strip-all omits both, preserving\n"
-                    "dynamic symbols, and -S/--strip-debug the DWARF alone.\n"
-                    "Archive groups, --whole-archive, --as-needed, -Bstatic and -Bdynamic retain input order.\n"
-                    "-plugin PATH (GCC's liblto_plugin.so or LLVM's LLVMgold.so) and -plugin-opt=... are taken when no input needs\n"
-                    "the plugin; a slim LTO object (one defining __gnu_lto_slim) or LLVM bitcode is refused by name, and a\n"
-                    "fat object's ordinary sections link, its .gnu.lto_* or .llvm.lto sections dropped.\n"
-                    "--time reports each stage's time on standard error.\n");
-}
-
-static bool foreign_driver_count(const char* text, uint32_t* count)
-{
-    uint32_t value = 0;
-    bool valid = text != 0 && text[0] != 0;
-    for (uint64_t i = 0; valid && text[i] != 0; i += 1)
-    {
-        valid = text[i] >= '0' && text[i] <= '9' && value <= BUSTER_LANE_MAX_COUNT / 10;
-        if (valid)
-        {
-            value = value * 10 + (uint32_t)(text[i] - '0');
-            valid = value <= BUSTER_LANE_MAX_COUNT;
-        }
-    }
-    valid = valid && value != 0;
-    *count = valid ? value : 0;
-    return valid;
-}
-
-// Whether `path` names an LTO plugin whose options GCC's or LLVM's driver passes to the linker: GCC's
-// liblto_plugin.so (or a versioned liblto_plugin.so.N) or LLVM's LLVMgold.so. Any other plugin may transform ordinary
-// inputs, which this command doesn't run, so it is refused rather than ignored.
-static bool foreign_driver_lto_plugin(const char* path)
-{
-    static const char gcc[] = "liblto_plugin.so";
-    const char* name = strrchr(path, '/');
-    name = name != 0 ? name + 1 : path;
-    bool gcc_plugin = strncmp(name, gcc, sizeof(gcc) - 1) == 0;
-    if (gcc_plugin && name[sizeof(gcc) - 1] != 0)
-    {
-        gcc_plugin = name[sizeof(gcc) - 1] == '.' && name[sizeof(gcc)] != 0;
-        for (uint64_t i = sizeof(gcc); gcc_plugin && name[i] != 0; i += 1)
-        {
-            gcc_plugin = (name[i] >= '0' && name[i] <= '9') || name[i] == '.';
-        }
-    }
-    return gcc_plugin || strcmp(name, "LLVMgold.so") == 0;
-}
-
 // Skips blanks and /* */ comments in a dynamic list's bytes; false on a comment that never ends.
 static bool foreign_driver_list_skip(const char* content, uint64_t length, uint64_t* at)
 {
@@ -534,7 +467,8 @@ static void foreign_driver_usage(void)
                     "                    [--dedup-unwind|--no-dedup-unwind] [--startup-applies-irelative] [--incremental]\n"
                     "                    [-rpath PATH] [--rpath-link PATH] [--sysroot DIR] [--enable-new-dtags|--disable-new-dtags] [--no-undefined|--allow-shlib-undefined] [--dynamic-list FILE] [--version-script FILE] [--script FILE] [-E|--export-dynamic]\n"
                     "                    [-s|--strip-all] [-S|--strip-debug] [--lanes N] [--time] INPUT... [-L DIR] [-l LIB] [-u NAME]\n"
-                    "Defaults: static executable, a.out, entry _start, the lanes its objects' bytes pay for (--lanes N runs N, at most\n"
+                    "Defaults: static executable (a dynamic position-dependent one when the line names a dynamic linker or a\n"
+                    "shared library, with neither -static nor -pie, #5050), a.out, entry _start, the lanes its objects' bytes pay for (--lanes N runs N, at most\n"
                     "one per CPU); GC, string merging and unwind deduplication off.\n"
                     "Supply startup objects and runtime libraries explicitly, in link order, as GCC's driver gives them to GNU ld.\n"
                     "-pie writes a dynamic PIE, -no-pie a position-dependent dynamic executable, -static -pie a static PIE and -shared\n"
