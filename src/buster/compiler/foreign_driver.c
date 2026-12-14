@@ -681,7 +681,10 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
     bool no_interpreter = false;
     for (int i = 0; valid && i < argc; i += 1)
     {
-        const char* argument = argv[i];
+        // GNU ld's getopt_long_only (#5023): -export-dynamic and friends reach here as their -- forms, with the
+        // spelling as given kept for diagnostics.
+        const char* const given = argv[i];
+        const char* argument = linker_options_single_dash(given, arena);
         const bool foreign_value = strcmp(argument, "-L") == 0 || strcmp(argument, "-l") == 0 || strcmp(argument, "-u") == 0 || strcmp(argument, "--undefined") == 0;
         const bool output = strcmp(argument, "-o") == 0 || strcmp(argument, "--output") == 0 || foreign_starts_with(argument, "--output=") ||
                             (foreign_starts_with(argument, "-o") && argument[2] != 0);
@@ -711,7 +714,7 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
         }
         else if (foreign_value)
         {
-            inputs[count] = argv[i];
+            inputs[count] = (char*)argument;
             count += 1;
             if (i + 1 < argc)
             {
@@ -744,7 +747,7 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
             }
             if (!valid)
             {
-                fprintf(stderr, "link-foreign: invalid or missing value for %s\n", argument);
+                fprintf(stderr, "link-foreign: invalid or missing value for %s\n", given);
             }
         }
         else if (strcmp(argument, "-pie") == 0 || strcmp(argument, "--pie") == 0 || strcmp(argument, "-pic-executable") == 0)
@@ -768,29 +771,30 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
             {
                 state_depth -= 1;
             }
-            inputs[count] = argv[i];
+            inputs[count] = (char*)argument;
             count += 1;
         }
         else if (strcmp(argument, "-static") == 0)
         {
             static_link = static_link || state_depth == 0;
-            inputs[count] = argv[i];
+            inputs[count] = (char*)argument;
             count += 1;
         }
         else if (strcmp(argument, "-shared") == 0 || strcmp(argument, "-Bshareable") == 0)
         {
             shared = true;
         }
-        else if (strcmp(argument, "-soname") == 0 || strcmp(argument, "-h") == 0 || foreign_starts_with(argument, "-soname=") ||
-                 foreign_starts_with(argument, "--soname="))
+        else if (strcmp(argument, "-soname") == 0 || strcmp(argument, "--soname") == 0 || strcmp(argument, "-h") == 0 ||
+                 foreign_starts_with(argument, "-soname=") || foreign_starts_with(argument, "--soname=") ||
+                 (argument[0] == '-' && argument[1] == 'h' && argument[2] != 0))
         {
             const char* equals = strchr(argument, '=');
-            const char* value = equals != 0 ? equals + 1 : i + 1 < argc ? argv[++i] : 0;
+            const char* value = argument[1] == 'h' && argument[2] != 0 ? argument + 2 : equals != 0 ? equals + 1 : i + 1 < argc ? argv[++i] : 0;
             valid = value != 0 && value[0] != 0;
             driver->soname = valid ? foreign_string(value) : driver->soname;
             if (!valid)
             {
-                fprintf(stderr, "link-foreign: invalid or missing value for %s\n", argument);
+                fprintf(stderr, "link-foreign: invalid or missing value for %s\n", given);
             }
         }
         else if (strcmp(argument, "--export-dynamic") == 0 || strcmp(argument, "-E") == 0)
@@ -839,7 +843,7 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
             }
             else
             {
-                fprintf(stderr, "link-foreign: invalid or missing value for %s\n", argument);
+                fprintf(stderr, "link-foreign: invalid or missing value for %s\n", given);
             }
         }
         else if (strcmp(argument, "--version-script") == 0 || foreign_starts_with(argument, "--version-script="))
@@ -853,7 +857,7 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
             }
             else
             {
-                fprintf(stderr, "link-foreign: invalid or missing value for %s\n", argument);
+                fprintf(stderr, "link-foreign: invalid or missing value for %s\n", given);
             }
         }
         else if (strcmp(argument, "--wrap") == 0 || foreign_starts_with(argument, "--wrap="))
@@ -898,7 +902,7 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
             }
             else
             {
-                fprintf(stderr, "link-foreign: invalid or missing value for %s\n", argument);
+                fprintf(stderr, "link-foreign: invalid or missing value for %s\n", given);
             }
         }
         else if (strcmp(argument, "--script") == 0 || strcmp(argument, "-T") == 0 || foreign_starts_with(argument, "--script=") ||
@@ -926,7 +930,7 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
             }
             else
             {
-                fprintf(stderr, "link-foreign: invalid or missing value for %s\n", argument);
+                fprintf(stderr, "link-foreign: invalid or missing value for %s\n", given);
             }
         }
         else if (strcmp(argument, "--no-undefined") == 0)
@@ -1007,7 +1011,7 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
             valid = value != 0 && value[0] != 0;
             if (!valid)
             {
-                fprintf(stderr, "link-foreign: invalid or missing value for %s\n", argument);
+                fprintf(stderr, "link-foreign: invalid or missing value for %s\n", given);
             }
         }
         else if (strcmp(argument, "-plugin") == 0 || strcmp(argument, "--plugin") == 0 ||
@@ -1025,7 +1029,7 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
             }
             else if (!valid)
             {
-                fprintf(stderr, "link-foreign: invalid or missing value for %s\n", argument);
+                fprintf(stderr, "link-foreign: invalid or missing value for %s\n", given);
             }
         }
         else if (strcmp(argument, "--help") == 0)
@@ -1034,7 +1038,7 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
         }
         else
         {
-            inputs[count] = argv[i];
+            inputs[count] = (char*)argument;
             count += 1;
         }
     }
