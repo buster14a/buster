@@ -445,6 +445,7 @@ endfunction()
 #   buster_sanitizer_flags  what a sanitizer build adds to every unit and to the link
 #   buster_link_mode        -no-pie (with -static from buster_settings_linker), or -pie for TSan and MSan
 #   buster_fuzz_libraries   what a fuzzing build links after the objects
+#   buster_fuzz_entry_flags what a fuzzing build's main.c adds to the flags: its entry's definition (BUSTER_FUZZ_ENTRY)
 # buster_settings_normalize must have run.
 function(buster_settings_tools clang)
     # The stack-protector policy is pinned (#916): a distribution's Clang may default to -fstack-protector-strong
@@ -549,8 +550,11 @@ function(buster_settings_tools clang)
     endif()
 
     # Fuzzing is opt-in. Its entry source defines buster_fuzz_test_input and is included where the compiler's normal
-    # entry point has access to its modules.
+    # entry point has access to its modules: main.c's driver unit, whose definition of it (buster_fuzz_entry_flags)
+    # CMakeLists.txt adds to that unit alone, so that every other unit's flags are the same for every entry and
+    # switching the entry in a tree recompiles main.c and relinks (#4616).
     set(fuzz_libraries "")
+    set(fuzz_entry_flags "")
     if(buster_fuzz)
         # Clang's per-target runtime directory holds it (the official releases' only layout); older layouts name the
         # architecture in the file.
@@ -563,7 +567,8 @@ function(buster_settings_tools clang)
         if(NOT IS_ABSOLUTE "${runtime}" OR NOT EXISTS "${runtime}")
             buster_settings_fail("Clang libFuzzer no-main runtime is missing")
         endif()
-        list(APPEND flags -fsanitize=fuzzer-no-link -DBUSTER_FUZZ_AVAILABLE=1 "-DBUSTER_FUZZ_ENTRY=\"${buster_fuzz_entry}\"")
+        list(APPEND flags -fsanitize=fuzzer-no-link -DBUSTER_FUZZ_AVAILABLE=1)
+        set(fuzz_entry_flags "-DBUSTER_FUZZ_ENTRY=\"${buster_fuzz_entry}\"")
         set(fuzz_libraries "${runtime}" -lstdc++ -pthread)
     endif()
 
@@ -583,6 +588,7 @@ function(buster_settings_tools clang)
     set(buster_sanitizer_flags ${sanitizer_flags} PARENT_SCOPE)
     set(buster_link_mode ${link_mode} PARENT_SCOPE)
     set(buster_fuzz_libraries ${fuzz_libraries} PARENT_SCOPE)
+    set(buster_fuzz_entry_flags ${fuzz_entry_flags} PARENT_SCOPE)
 endfunction()
 
 # The Debug configuration's debug information and optimization, in place of the Release configuration's. Debug keeps

@@ -422,6 +422,12 @@ foreach(index IN LISTS order)
         set(unit_profile_use "${tape_profile_use}")
     endif()
     buster_unit_options(buster_${name} "${defines_group}" "${unit_profile_use}")
+    # A fuzzing build's entry (BUSTER_FUZZ_ENTRY) is the driver unit's alone, which includes it: switching the entry
+    # recompiles main.c and relinks, and no other unit's command changes (#4616).
+    if(name STREQUAL "main" AND buster_fuzz_entry_flags)
+        buster_shell_group(entry_group ${buster_fuzz_entry_flags})
+        target_compile_options(buster_${name} PRIVATE "${entry_group}")
+    endif()
     buster_codegen_split_unit("${name}" split)
     buster_unit_partitions("${name}" partitions)
     if(file IN_LIST buster_self_built AND NOT buster_release_parts)
@@ -829,7 +835,7 @@ set(call_graph "${CMAKE_BINARY_DIR}/call-graph")
 set(captures "")
 function(buster_capture source output)
     add_custom_command(OUTPUT "${output}"
-        COMMAND "${CMAKE_C_COMPILER}" -S -emit-llvm ${buster_optimization} -Xclang -disable-llvm-passes ${flags}
+        COMMAND "${CMAKE_C_COMPILER}" -S -emit-llvm ${buster_optimization} -Xclang -disable-llvm-passes ${flags} ${ARGN}
             "-fmacro-prefix-map=${CMAKE_SOURCE_DIR}/=" -fno-sanitize=all "${CMAKE_SOURCE_DIR}/${source}" -o "${output}"
             -MD -MF "${output}.d"
         DEPFILE "${output}.d"
@@ -842,7 +848,12 @@ buster_capture(src/buster/compiler/call_graph_capture/strong.c "${call_graph}/ca
 foreach(index IN LISTS order)
     list(GET BUSTER_SOURCES ${index} source)
     get_filename_component(name "${source}" NAME_WE)
-    buster_capture("${source}" "${call_graph}/${name}.ll")
+    # main.c with its unit's own definitions too: a fuzzing build's entry.
+    set(unit_flags "")
+    if(name STREQUAL "main")
+        set(unit_flags ${buster_fuzz_entry_flags})
+    endif()
+    buster_capture("${source}" "${call_graph}/${name}.ll" ${unit_flags})
 endforeach()
 add_custom_target(call-graph-ir DEPENDS ${captures})
 add_custom_target(check-call-graph

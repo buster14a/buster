@@ -224,6 +224,10 @@ and `-g0` (`BUSTER_DEBUG_INFO=0`, but in a sanitizer build, whose units have
 line tables either way) where they apply, and `-lexer` for lexer variants:
 `native`, `vector-g0`, `native-address-O3`, `native-address-O1-fuzz`. These change every unit's flags,
 so each has its objects apart and switching between them rebuilds nothing.
+`BUSTER_FUZZ_ENTRY` names no tree: it is a definition of `main.c`'s unit
+alone, the driver that includes the entry, so switching it in a fuzzing tree
+recompiles `main.c` and relinks, and every other unit's command stays the same
+(#4616). `print-compile-flags` prints every unit's flags, without it.
 
 It passes every setting to CMake explicitly, so unsetting an environment
 variable restores the default rather than leaving a tree's cached value, and
@@ -260,7 +264,7 @@ a preset's tree with `cmake --fresh --preset NAME`, or build it with
 | `BUSTER_SANITIZER` | `none` | `address` (with UBSan and bounds), `undefined`, `thread`, `memory`; `thread`, `memory` and fuzzing builds link a PIE, the others link at a fixed address |
 | `BUSTER_SANITIZER_OPTIMIZATION` | `3` | a sanitizer build's Release optimization, `1` to `3` |
 | `BUSTER_FUZZ_AVAILABLE` | `0` | `1` adds libFuzzer and `--fuzz`, with AddressSanitizer unless a sanitizer is given |
-| `BUSTER_FUZZ_ENTRY` | `fuzz.c` | the fuzzing entry's C file, with `BUSTER_FUZZ_AVAILABLE=1` alone |
+| `BUSTER_FUZZ_ENTRY` | `fuzz.c` | the fuzzing entry's C file, with `BUSTER_FUZZ_AVAILABLE=1` alone; `main.c`'s definition, not every unit's |
 | `BUSTER_BAKE` | `1` | `0` leaves the tables to be built when the executable runs |
 | `BUSTER_PGO` | `0` | `1` builds Release with a profile of the compiler's own compiles (below): a `-pgo` tree, Release alone |
 | `BUSTER_PGO_TRAIN` | none | with `BUSTER_PGO=1`, a bash script that trains the profile in place of those compiles |
