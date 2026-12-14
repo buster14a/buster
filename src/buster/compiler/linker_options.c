@@ -26,6 +26,12 @@ struct LinkerOptions
     uint32_t orphan_handling;
     bool old_dtags;
     bool bind_now;
+    // --gc-sections/-no-gc-sections, -E/--export-dynamic and -s/-S as the C driver forwards them (#5039; the
+    // raw link-foreign command takes these spellings itself and never reads these fields).
+    bool gc_sections;
+    bool export_dynamic;
+    bool strip_all;
+    bool strip_debug;
     // -z defs / -z undefs, last of them: GNU ld's --no-undefined / --allow-shlib-undefined for needed libraries'
     // references. Named (not only value) so link-foreign merges it with those spellings in argument order.
     bool refuse_shlib_undefined;

@@ -545,7 +545,10 @@
     ENTRY(NO_PIE, "-no-pie") \
     ENTRY(NO_PTHREAD, "-no-pthread") \
     ENTRY(NOBUILTININC, "-nobuiltininc") \
+    ENTRY(NODEFAULTLIBS, "-nodefaultlibs") \
+    ENTRY(NOSTARTFILES, "-nostartfiles") \
     ENTRY(NOSTDINC, "-nostdinc") \
+    ENTRY(NOSTDLIB, "-nostdlib") \
     ENTRY(O, "-o") \
     ENTRY(PEDANTIC, "-pedantic") \
     ENTRY(PEDANTIC_ERRORS, "-pedantic-errors") \
@@ -556,13 +559,16 @@
     ENTRY(PRINT_PROG_NAME_EQ, "-print-prog-name=") \
     ENTRY(PRINT_SEARCH_DIRS, "-print-search-dirs") \
     ENTRY(PTHREAD, "-pthread") \
+    ENTRY(RDYNAMIC, "-rdynamic") \
     ENTRY(RPATH, "-rpath") \
+    ENTRY(STRIP_ALL, "-s") \
     ENTRY(SHARED, "-shared") \
     ENTRY(STATIC, "-static") \
     ENTRY(STATIC_PIE, "-static-pie") \
     ENTRY(STD_EQ, "-std=") \
     ENTRY(TARGET, "-target") \
     ENTRY(TRIGRAPHS, "-trigraphs") \
+    ENTRY(UNDEFINED, "-u") \
     ENTRY(UNDEF, "-undef") \
     ENTRY(V, "-v") \
     ENTRY(W, "-w") \

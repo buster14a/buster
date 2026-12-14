@@ -94,7 +94,7 @@ static bool check_driver_mixed_link(const CheckDriverCommand* command, const Che
     {
         required += units[i].kept.required_count;
     }
-    String8* undefined = BUSTER_ARENA_PUSH_ARRAY(&run.arena, String8, required + 1);
+    String8* undefined = BUSTER_ARENA_PUSH_ARRAY(&run.arena, String8, required + 1 + libraries->undefined_count);
     run.succeeded = discovered == RUNTIME_ERROR_NONE && arguments != NULL && directories != NULL && undefined != NULL && run.names.base != NULL;
     if (discovered != RUNTIME_ERROR_NONE && !quiet)
     {
@@ -109,9 +109,10 @@ static bool check_driver_mixed_link(const CheckDriverCommand* command, const Che
     {
         // The same runtime selection as the direct path, without importing a snapshot: the foreign resolver owns
         // these files' symbol resolution and archive extraction. Startup precedes the user's argv-ordered inputs.
+        // -nostartfiles/-nostdlib leave the startup objects out (#5039).
         for (uint32_t i = RUNTIME_OBJECT_START; i <= RUNTIME_OBJECT_BEGIN; i += 1)
         {
-            if (runtime.object_paths[i].length != 0)
+            if (runtime.object_paths[i].length != 0 && !libraries->no_startup_files)
             {
                 arguments[used++] = (ForeignArgument){ .name = runtime.object_paths[i] };
             }
@@ -127,21 +128,28 @@ static bool check_driver_mixed_link(const CheckDriverCommand* command, const Che
                 run.succeeded &= units[i].kept.object.pointer != NULL;
             }
         }
-        for (uint32_t i = 0; i < runtime.archive_count; i += 1)
+        // -nodefaultlibs/-nostdlib leave the default libraries out (#5039); the user's own -l inputs stay.
+        if (!libraries->no_default_libs)
         {
-            arguments[used++] = (ForeignArgument){ .name = runtime.archives[i].path };
-        }
-        if (runtime.gcc_s_path.length != 0)
-        {
-            arguments[used++] = (ForeignArgument){ .name = runtime.gcc_s_path, .flags = BUSTER_FOREIGN_INPUT_AS_NEEDED };
-        }
-        if (runtime.libc_script.length != 0)
-        {
-            arguments[used++] = (ForeignArgument){ .name = runtime.libc_script };
+            for (uint32_t i = 0; i < runtime.archive_count; i += 1)
+            {
+                arguments[used++] = (ForeignArgument){ .name = runtime.archives[i].path };
+            }
+            if (runtime.gcc_s_path.length != 0)
+            {
+                arguments[used++] = (ForeignArgument){ .name = runtime.gcc_s_path, .flags = BUSTER_FOREIGN_INPUT_AS_NEEDED };
+            }
+            if (runtime.libc_script.length != 0)
+            {
+                arguments[used++] = (ForeignArgument){ .name = runtime.libc_script };
+            }
         }
         for (uint32_t i = RUNTIME_OBJECT_END; i < RUNTIME_OBJECTS; i += 1)
         {
-            arguments[used++] = (ForeignArgument){ .name = runtime.object_paths[i] };
+            if (!libraries->no_startup_files)
+            {
+                arguments[used++] = (ForeignArgument){ .name = runtime.object_paths[i] };
+            }
         }
         memcpy(directories, libraries->directories, (uint64_t)libraries->directory_count * sizeof(*directories));
         directories[libraries->directory_count] = runtime.gcc_directory;
@@ -169,6 +177,12 @@ static bool check_driver_mixed_link(const CheckDriverCommand* command, const Che
                 undefined_count += 1;
             }
         }
+        // The command line's -u names (#5039), strong references like the units' required ones.
+        for (uint32_t i = 0; i < libraries->undefined_count; i += 1)
+        {
+            undefined[undefined_count] = libraries->undefined[i];
+            undefined_count += 1;
+        }
         // A command whose link was the kept units' before the tape path (#3817) keeps that link's interpreter, GCC's
         // driver's name for it; a command of mixed inputs the one libc.so's script names, as before.
         const bool direct = !command->mixed_inputs || command->tape_keyed;
@@ -189,6 +203,11 @@ static bool check_driver_mixed_link(const CheckDriverCommand* command, const Che
                 // GNU ld's DT_NEEDED search looks in -rpath's directories first (#4325).
                 .runpath = libraries->linker.runpath,
                 .rpath_link = libraries->linker.rpath_link,
+                // The command's --version-script and --dynamic-list files (#5039), read by the link itself.
+                .version_scripts = libraries->version_scripts,
+                .version_script_count = libraries->version_script_count,
+                .dynamic_lists = libraries->dynamic_lists,
+                .dynamic_list_count = libraries->dynamic_list_count,
             },
             .output = foreign_string(command->output != NULL ? command->output : "a.out"),
             .entry = entry_name,
@@ -199,6 +218,13 @@ static bool check_driver_mixed_link(const CheckDriverCommand* command, const Che
             .kind = command->runtime_kind,
             .path = command->scalar ? FOREIGN_PATH_EXACT : FOREIGN_PATH_VECTOR,
             .quiet = quiet,
+            // The forwarded link options (#5039): section GC, exported and stripped output, and the needed
+            // libraries' reference check's refusal, as link-foreign's own command line takes them.
+            .gc = libraries->linker.gc_sections,
+            .export_dynamic = libraries->linker.export_dynamic,
+            .strip_all = libraries->linker.strip_all,
+            .strip_debug = libraries->linker.strip_debug,
+            .refuse_shlib_undefined = libraries->linker.refuse_shlib_undefined,
         };
     }
     bool result = false;

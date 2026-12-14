@@ -683,6 +683,17 @@ writes that source's object to standard output (#4221). `-mzvector` and
 syntax checking does not write an object. The explicit `assemble` command keeps
 its standalone options; preprocessing-only commands retain their own driver.
 Existing unsupported C code-generation and linker options remain refusals.
+The everyday link options go to the foreign link with their GNU ld effect
+(#5039): `-Wl,--gc-sections`, `-Wl,-E`/`--export-dynamic` and `-rdynamic`,
+`-s`/`-Wl,-s` and `-Wl,-S`, `-Wl,--no-undefined`, `-Wl,--dynamic-list=FILE`,
+`-Wl,--version-script=FILE`, `-u SYM` (also `-uSYM` and `-Wl,-u,SYM`),
+`-Wl,--whole-archive`/`--no-whole-archive`, `-Wl,--start-group`/`--end-group`
+(the resolver searches every archive for every reference either way) and
+`-Wl,--push-state`/`--pop-state` around them, in argument order. `-s` and
+`-rdynamic` are the driver spellings of the `-Wl` forms. `-nostartfiles`,
+`-nodefaultlibs` and `-nostdlib` leave the discovered startup objects and
+default libraries out of that link, as GCC's do. An unknown `-Wl` option
+stays a refusal by name, as #1123 made it.
 
 ```sh
 ./build/compiler main.c helper.o answer.s -o program
