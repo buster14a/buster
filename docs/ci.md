@@ -357,8 +357,11 @@ preservation uploads—are non-fatal (`continue-on-error: true`) and bounded to 
 transient artifact-finalizer outage falls back to local code generation or preserves a passing
 shard's evidence instead of failing the row.
 
-On the first attempt, a vector sanitizer owner and the address and memory checker helpers can reuse compiler
-objects from the nearest passing commit within eight first-parent links. Preparation checks each SHA in order
+On the first attempt, a vector sanitizer owner, the plain configuration's builder and the address and memory
+checker helpers can reuse compiler objects from the nearest passing commit within eight first-parent links. A pull
+request's plain builder reads them too, from the first-parent ancestry of its merge with its base, and publishes
+none: only a passing merge group's records reach a later candidate or pull request (#4617). Its plain
+configuration's other items set the same launcher, which the product's identity covers. Preparation checks each SHA in order
 for a completed successful merge-group run in this repository's queue workflow. Each builder starts at its own
 checkout and verifies the Git object hash of every intervening commit before following its first parent.
 It then verifies the artifact's run, SHA, row, attempt and GitHub archive digest. If there is no passing source
@@ -387,7 +390,12 @@ four steps, three of them `tools/ci/hosted-product.sh`'s:
 
 - `build`: the pragma oracle, the clang server and
   `./build.sh --config Release --jobs "$(nproc)"`, with the build step's checks
-  of `build/compiler`. A native row's shards run this same command. The
+  of `build/compiler`. The oracles build beside the compiler, at the lowest
+  priority, rather than before it (#4617): they were the step's first 10 to
+  12 s on every builder, and they take the CPU the build leaves idle, as while
+  its last part or the link runs alone. They are not cached, as on the 9700X
+  (above), and the row's products come from no cache. Their log follows the
+  build's, and their failure fails the step first. A native row's shards run this same command. The
   server's build exits 77 where a toolchain can't give it one copy of LLVM (a
   distribution's shared LLVM without clang's archives). With another clang that
   is a notice and no server, and the driver's checks run the oracle clang as
@@ -776,9 +784,10 @@ request that runs the build regressions, the self-host bootstrap and Tier 1's
 problem interchange beside its vector row adds at most 30, and a merge-queue
 candidate that calls all three and runs the campaigns beside its two rows uses
 at most 84 requests for the draws (34 + 10 + 10 + 30).
-The optional first-parent object handoff adds at most nine on the first attempt, bringing the candidate total
-to 97. Preparation looks up one completed queue run and up to three named row artifacts. Each of the five
-eligible builders downloads one archive at most. A miss takes the cold build path without polling. Job lists larger than their allowance remain unknown; they do not
+The optional first-parent object handoff adds at most eleven on the first attempt, bringing the candidate total
+to 99. Preparation looks up one completed queue run and up to four named row artifacts. Each of the six
+eligible builders downloads one archive at most. A pull request's adds three: one queue run, the plain row's
+artifact and its builder's download. A miss takes the cold build path without polling. Job lists larger than their allowance remain unknown; they do not
 extend the budget or permit a partial list to establish that a job is absent.
 
 Failed-job and full reruns need additional job identity reads: the jobs API

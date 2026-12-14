@@ -266,6 +266,7 @@ a preset's tree with `cmake --fresh --preset NAME`, or build it with
 | `BUSTER_FUZZ_AVAILABLE` | `0` | `1` adds libFuzzer and `--fuzz`, with AddressSanitizer unless a sanitizer is given |
 | `BUSTER_FUZZ_ENTRY` | `fuzz.c` | the fuzzing entry's C file, with `BUSTER_FUZZ_AVAILABLE=1` alone; `main.c`'s definition, not every unit's |
 | `BUSTER_BAKE` | `1` | `0` leaves the tables to be built when the executable runs |
+| `BUSTER_OMIT_BENCHMARKS` | `0` | `1` leaves the benchmark units a sanitizer tree leaves out of every configuration's executable, in an uninstrumented tree too: a `-nobench` tree, for builds that run none of their commands (the hosted rows'; [below](#develop)). A sanitizer tree is the same either way; `BUSTER_PGO` refuses it |
 | `BUSTER_PGO` | `0` | `1` builds Release with a profile of the compiler's own compiles (below): a `-pgo` tree, Release alone |
 | `BUSTER_PGO_TRAIN` | none | with `BUSTER_PGO=1`, a bash script that trains the profile in place of those compiles |
 | `BUSTER_PGO_CORPUS` | none | with `BUSTER_PGO=1`, the frozen corpus `tools/ci/fetch-corpus.sh` writes, whose `sqlite3.c` trains the tape path's own profile (below) |
@@ -1319,6 +1320,21 @@ unit time, 387.4 of 1,324.0 s ([buster-performance#492](https://github.com/buste
 portable `x86-64` build, whose benchmarks compile to their scalar refusal, 1%.
 `test-preprocessor`'s location option takes the sanitizer stand-in's refusal as
 it takes Develop's.
+
+**`BUSTER_OMIT_BENCHMARKS=1` leaves the same units out of an uninstrumented
+tree** (#4617), in every configuration, a `-nobench` tree of its own. Their
+stand-ins say that the command is in the builds without the setting. The hosted
+rows set it (`hosted-correctness.yml`'s plain rows, `drawn.yml`'s `bootstrap`
+and `sqlite-full`), whose runs call none of those commands: `benchmark-lexer`
+stays, and `test-preprocessor` and `test-executable` take the others'
+stand-ins as they take a sanitizer build's. Local builds, `build.yml`,
+`build-pgo.yml` and the 9700X's benchmark builds keep the default, `0`, and
+`BUSTER_PGO=1` refuses it. A clean vector Release build without debug
+information (the plain rows' `vector-g0`), on a 4-core cloud container with
+CI's clang, CMake and Ninja and nothing else running, took 269.7 s with the
+units and 218.6 s without: 22 units compiled instead of 45, and 853 rather than
+1,064 s of compile jobs. The build keeps all four cores busy throughout (3.9
+jobs at a time on average), so the omitted units' CPU comes off its wall time.
 
 **Measured** on the 9700X, eight jobs, the host's clang 23.1.1 ([the record](https://github.com/buster14a/buster-performance/tree/ba33a36de7aecf915f9ffceb48ea9d5cf666ae8a/docs/measurements/develop-configuration-2559-2026-11-12)):
 
