@@ -44,7 +44,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Its steps are drawn.yml's `regressions` row's; the draws read the run's jobs.
+  # Its steps are drawn.yml's `regressions` row's, three items, each a shard of build_regression.c's checks (#4618); the
+  # draws read the run's jobs.
   regressions:
     name: Fresh, incremental, failed and switched builds (Clang 23, native)
     permissions:

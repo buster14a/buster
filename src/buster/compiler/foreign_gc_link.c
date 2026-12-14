@@ -290,9 +290,32 @@ static ForeignLinkResult foreign_gc_link_frames(ForeignGcLinkState* state, const
     return result;
 }
 
+// Whether some object has a group without GRP_COMDAT whose sections became two or more atoms: its members are
+// kept or discarded together under section GC (buster#5048), which needs the edge graph below.
+static bool foreign_gc_link_has_group_edges(const Foreign* foreign, const ForeignLink* input)
+{
+    bool result = false;
+    for (uint32_t id = 1; id < foreign->object_count && !result; id += 1)
+    {
+        const ImportObject* imported = &input->objects[id];
+        const ForeignObject* object = &foreign->objects[id];
+        for (uint32_t g = 0; object->group_list != 0 && imported->section_atoms != 0 && g < object->group_count && !result; g += 1)
+        {
+            const ImportGroup* group = &object->group_list[g];
+            uint32_t atoms = 0;
+            for (uint32_t k = 0; !group->comdat && k < group->count; k += 1)
+            {
+                atoms += imported->section_atoms[object->group_sections[group->first + k]] != 0 ? 1 : 0;
+            }
+            result = atoms >= 2;
+        }
+    }
+    return result;
+}
+
 // Only the atom columns and fixup offsets change in this temporary graph; the other immutable Link columns are
 // borrowed. No consumer except foreign_gc_mark_edges reads it, and its graph checks validate every virtual range.
-static ForeignLinkResult foreign_gc_link_graph(ForeignGcLinkState* state, const ForeignLink* input, Arena* arena)
+static ForeignLinkResult foreign_gc_link_graph(ForeignGcLinkState* state, const Foreign* foreign, const ForeignLink* input, Arena* arena)
 {
     const Link* link = &input->link;
     Link* graph = &state->graph;
@@ -387,6 +410,35 @@ static ForeignLinkResult foreign_gc_link_graph(ForeignGcLinkState* state, const 
             offsets[(uint64_t)linked + 1] += 1;
         }
     }
+    // A group without GRP_COMDAT's members live and die together (buster#5048): edges both ways between
+    // successive member atoms, as the link-order edges above.
+    for (uint32_t id = 1; result.error == FOREIGN_LINK_ERROR_NONE && id < foreign->object_count; id += 1)
+    {
+        const ImportObject* imported = &input->objects[id];
+        const ForeignObject* object = &foreign->objects[id];
+        for (uint32_t g = 0; object->group_list != 0 && imported->section_atoms != 0 && g < object->group_count; g += 1)
+        {
+            const ImportGroup* group = &object->group_list[g];
+            AtomId previous = 0;
+            for (uint32_t k = 0; k < group->count; k += 1)
+            {
+                const AtomId atom = group->comdat ? 0 : imported->section_atoms[object->group_sections[group->first + k]];
+                if (atom >= link->atoms.count)
+                {
+                    result.error = FOREIGN_LINK_ERROR_INPUT;
+                }
+                else if (atom != 0 && atom != previous)
+                {
+                    if (previous != 0)
+                    {
+                        offsets[(uint64_t)previous + 1] += 1;
+                        offsets[(uint64_t)atom + 1] += 1;
+                    }
+                    previous = atom;
+                }
+            }
+        }
+    }
     uint64_t edges = 0;
     for (uint32_t atom = 0; result.error == FOREIGN_LINK_ERROR_NONE && atom < atoms->count; atom += 1)
     {
@@ -450,6 +502,31 @@ static ForeignLinkResult foreign_gc_link_graph(ForeignGcLinkState* state, const 
         cursors[linked] += 1;
         targets[cursors[dependent]] = linked;
         cursors[dependent] += 1;
+    }
+    for (uint32_t id = 1; result.error == FOREIGN_LINK_ERROR_NONE && id < foreign->object_count; id += 1)
+    {
+        const ImportObject* imported = &input->objects[id];
+        const ForeignObject* object = &foreign->objects[id];
+        for (uint32_t g = 0; object->group_list != 0 && imported->section_atoms != 0 && g < object->group_count; g += 1)
+        {
+            const ImportGroup* group = &object->group_list[g];
+            AtomId previous = 0;
+            for (uint32_t k = 0; k < group->count; k += 1)
+            {
+                const AtomId atom = group->comdat ? 0 : imported->section_atoms[object->group_sections[group->first + k]];
+                if (atom != 0 && atom != previous)
+                {
+                    if (previous != 0)
+                    {
+                        targets[cursors[previous]] = atom;
+                        cursors[previous] += 1;
+                        targets[cursors[atom]] = previous;
+                        cursors[atom] += 1;
+                    }
+                    previous = atom;
+                }
+            }
+        }
     }
     return result;
 }
@@ -876,9 +953,9 @@ static ForeignLinkResult foreign_gc_link(ForeignLink* output, const Foreign* for
         result = foreign_link_orders(foreign, input->objects, scratch.arena, &state.orders);
     }
     const ForeignGcEdges* edges = 0;
-    if (result.error == FOREIGN_LINK_ERROR_NONE && (state.needs_unwind_graph || state.orders.count != 0))
+    if (result.error == FOREIGN_LINK_ERROR_NONE && (state.needs_unwind_graph || state.orders.count != 0 || foreign_gc_link_has_group_edges(foreign, input)))
     {
-        result = foreign_gc_link_graph(&state, input, scratch.arena);
+        result = foreign_gc_link_graph(&state, foreign, input, scratch.arena);
         edges = &state.edges;
     }
     if (result.error == FOREIGN_LINK_ERROR_NONE)

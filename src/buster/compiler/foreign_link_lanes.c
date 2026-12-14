@@ -136,6 +136,7 @@ struct ForeignLinkLanes
     uint64_t copied_words;
     // Parallel dynamic export mark/collect buffers.
     uint8_t* export_marked;
+    uint64_t* canonical_bits;
     SymbolId* exports;
     uint16_t* export_versions;
     uint64_t export_marked_any[BUSTER_LANE_MAX_COUNT];
@@ -1310,7 +1311,7 @@ static void foreign_link_objects_lanes(ForeignLinkLanes* state)
         {
             const uint32_t id = order[at];
             const ForeignObject* input = &foreign->objects[id];
-            refused = id != 0 && input->library == 0 && !foreign_link_object_vector(&view_output, input, id, base.atoms, build->options.skip_local_hashes);
+            refused = id != 0 && input->library == 0 && !foreign_link_object_vector(&view_output, foreign, input, id, base.atoms, build->options.skip_local_hashes);
         }
         state->object_refused[lane] = refused;
         state->object_named[lane] = view->has_section_names;
@@ -1777,7 +1778,7 @@ static void foreign_link_lane(void* argument)
         if (build->result.error == FOREIGN_LINK_ERROR_NONE && runtime_kind_is_dynamic_executable(build->kind))
         {
             const uint64_t marked = state->copied != 0 ? foreign_link_mark_copies_count(&build->output->link, state->copied) : 0;
-            build->result = foreign_link_copies_marked(build->output, build->foreign, build->arena, build->scratch.arena, state->copied, marked);
+            build->result = foreign_link_copies_marked(build->output, build->foreign, build->arena, build->scratch.arena, state->copied, marked, build->kind == RUNTIME_KIND_NO_PIE);
         }
         foreign_link_build_end_after_copies(build);
         bool check_skipped = false;
@@ -1824,7 +1825,11 @@ static void foreign_link_lane(void* argument)
             state->export_marked = BUSTER_ARENA_PUSH_ARRAY(build->scratch.arena, uint8_t, foreign->names.count);
             state->exports = BUSTER_ARENA_PUSH_ARRAY(build->arena, SymbolId, capacity);
             state->export_versions = output->copy_export_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(build->arena, uint16_t, capacity) : 0;
-            if (state->export_marked == 0 || state->exports == 0 || (output->copy_export_count != 0 && state->export_versions == 0))
+            state->canonical_bits = build->kind == RUNTIME_KIND_NO_PIE ?
+                                    BUSTER_ARENA_PUSH_ARRAY(build->scratch.arena, uint64_t, (output->link.symbols.count + 63) / 64) :
+                                    0;
+            if (state->export_marked == 0 || state->exports == 0 || (output->copy_export_count != 0 && state->export_versions == 0) ||
+                (build->kind == RUNTIME_KIND_NO_PIE && state->canonical_bits == 0))
             {
                 build->result.error = FOREIGN_LINK_ERROR_MEMORY;
                 state->export_marked = 0;
@@ -1849,6 +1854,28 @@ static void foreign_link_lane(void* argument)
             memset(state->export_marked + mr.begin, 0, mr.end - mr.begin);
         }
         lane_sync();
+        if (lane == 0 && state->canonical_bits != 0)
+        {
+            // Canonical PLT entries (#4950), as the exact finish marks them: one scan, read by every lane below.
+            const uint64_t words = (output->link.symbols.count + 63) / 64;
+            memset(state->canonical_bits, 0, words * sizeof(uint64_t));
+            for (FixupId f = 1; f < output->link.fixups.count; f += 1)
+            {
+                const uint8_t kind = output->link.fixups.kind[f] & BUSTER_LINK_FIXUP_KIND;
+                const SymbolId target = output->link.fixups.target[f];
+                if ((kind == BUSTER_LINK_FIXUP_PC32 || kind == BUSTER_LINK_FIXUP_PC64 || kind == BUSTER_LINK_FIXUP_ABS32 ||
+                     kind == BUSTER_LINK_FIXUP_ABS32S) &&
+                    output->link.symbols.source[target] == BUSTER_LINK_SOURCE_FOREIGN_SHARED &&
+                    (output->link.symbols.flags[target] & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_FUNCTION)
+                {
+                    state->canonical_bits[target / 64] |= 1ull << (target % 64);
+                }
+            }
+        }
+        if (state->canonical_bits != 0)
+        {
+            lane_sync();
+        }
         uint64_t marked_any = 0;
         for (uint32_t l = 0; l < foreign->library_count; l += 1)
         {
@@ -1907,6 +1934,19 @@ static void foreign_link_lane(void* argument)
                 }
             }
         }
+        if (state->canonical_bits != 0)
+        {
+            for (uint32_t n = (uint32_t)mr.begin; n < mr.end; n += 1)
+            {
+                const SymbolId symbol = output->names[n];
+                if (foreign->names.resolution[n] == FOREIGN_RESOLUTION_SHARED &&
+                    (state->canonical_bits[symbol / 64] >> (symbol % 64) & 1) != 0 && state->export_marked[n] == 0)
+                {
+                    state->export_marked[n] = 1;
+                    marked_any = 1;
+                }
+            }
+        }
         state->export_marked_any[lane] = marked_any;
         lane_sync();
         bool any_marked = false;
@@ -1935,7 +1975,8 @@ static void foreign_link_lane(void* argument)
                 local_ok = local_exports != 0;
                 if (local_ok)
                 {
-                    local_count = foreign_link_dynamic_collect_range(output, foreign, state->export_marked, order_range.begin, order_range.end, local_exports);
+                    local_count = foreign_link_dynamic_collect_range(output, foreign, state->export_marked, order_range.begin, order_range.end, local_exports,
+                                                                     state->canonical_bits);
                 }
             }
         }

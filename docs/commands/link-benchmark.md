@@ -7,49 +7,30 @@ requirements. [Command index](README.md).
 ## Module overview
 
 - `src/buster/compiler/link_benchmark.c` provides `benchmark-link`, the whole
-  link (step 5's last part): generated programs that call libc linked by the
-  direct path (the runtime opened from its snapshot, binding and the dynamic
-  PIE's write) and, from the object writer's objects, by GNU ld, lld, mold and
-  wild as the design's appendix links them, with the work each does.
+  link (step 5's last part): generated programs that call libc linked, from
+  the object writer's objects, by link-foreign and by GNU ld, lld, mold and
+  wild as the design's appendix links them, with the work each does. Its
+  direct path's side (`--only direct`, `--cache`) went with the direct path
+  (#5001).
   `floors_benchmark.c` provides `benchmark-floors`: what the machine and the
   kernel charge a linker (the design's "The floors"). The two take over the
   appendix's harness and floor programs.
 ## Link benchmark
 
 `./build/compiler benchmark-link [--functions LIST [--filler N]] [--seed N]
-[--directory PATH] [--cache PATH] [--cpus LIST] [--linkers LIST] [--runs N]
-[--only direct|linkers] [--kinds LIST] [--no-linker-fork] [--keep]` (about 122 s on the 9700X)
+[--directory PATH] [--cpus LIST] [--linkers LIST] [--runs N]
+[--kinds LIST] [--no-linker-fork] [--keep]` (about 121 s on the 9700X)
 links generated programs that call libc, without `SIZE32` and `SIZE64`, as
 dynamic PIEs, static executables, static PIEs and shared libraries (`--kinds`, a
 list of `dynamic`, `static`, `static-pie` and `shared`, every kind by default),
-by the direct path and by each linker, and reports medians:
+by each linker, and reports medians:
 
 - the programs: one worker and 2,000 workers (about hello world's and tcc's
   outputs), and one of synth's shape, 102,400 workers in 512 units with up to
   64 filler instructions each (44 MB); or with `--functions`, a program of
   each count of workers, of up to `--filler` (8) filler instructions each;
-- the direct path, on a lane per CPU of `--cpus` (CPU 2): `runtime_open` (or
-  `runtime_open_static`, `runtime_open_static_pie`), which must load the
-  kind's snapshot in `--cache` (the cache directory), and `bind_begin`; then,
-  after the program's atoms, `bind_end` and `dynamic_inputs` (or
-  `dynamic_static_inputs`, `dynamic_static_pie_inputs`), and
-  `executable_write` (a static PIE's with `ExecutableOptions.dynamic` and
-  `.runtime` both set) over the file of the run before into a directory under
-  `--directory` (`TMPDIR` or `/tmp`). Each part is the
-  median of its runs after a warm-up, each run from the link and binding as
-  they were before the part, put back outside the time (a static link's
-  COMDAT signatures among them), and must bind the link the first binding
-  made (its atoms, symbols and fixups) and write the warm-up's file again (its
-  build ID); the link is the parts' sum. A binding that finds a piece of the
-  snapshot damaged (`BIND_ERROR_SNAPSHOT`) throws the measurement away: the
-  snapshot is discarded and written again, outside any measurement, and the
-  program measured again from the start, once. Then its work: the bytes
-  written, the fixups applied, the names looked up, over the warm-ups the
-  page faults and how much the peak resident set grew, and a timed run's page
-  faults in `runtime_open` and in `bind_begin` (the snapshot's mapping's,
-  #490); and the floor, one
-  `pwrite` of the output;
-- the objects, each unit's as `-c` writes them, on the same lanes;
+- the objects, each unit's as `-c` writes them, on a lane per CPU of `--cpus`
+  (CPU 2);
 - each linker of `--linkers` (`ld.bfd`, `ld.lld`, `mold`, `wild` and `link-foreign`) linking
   them with the appendix's command, the clang driver's with the matched
   options (its `-static` one for a static executable, with
@@ -84,14 +65,14 @@ static executables and static PIEs of a program whose `.tbss` is more aligned
 than its `.tdata`, whose TLS segment wild 0.10 starts at `.tdata`'s
 alignment, off its own wherever the layout puts it there, so that glibc's
 static startup faults: the benchmark doesn't run wild on such a program, and
-says so. `--only direct` and `--only linkers` run one side, and
-`--keep` leaves the directory.
+says so. `--keep` leaves the directory.
 Run it under the 9700X's lock without `taskset`: it pins its lanes and the
 linkers' runs on one thread itself, and the linkers' other runs need every CPU.
 `docs/object-writer-and-linker.md` ("The whole link") has the numbers. The
-default 9700X job runs it after benchmark-snapshot, with its lane on the job's
-first allowed CPU; like the others, its measurements are informational. The
-linkers' side, about 121 s of its 122, times other programs on the machine,
-the same for every pull request: the job runs it on the daily and dispatched
-runs and on pull requests that change `link_benchmark.c` or `floors_benchmark.c`,
-and only the direct path (`--only direct`, about 1 s) on other pull requests.
+default 9700X job runs it with its lane on the job's first allowed CPU; like
+the others, its measurements are informational. Most of it times other
+programs on the machine, the same for every pull request: the job runs every
+linker on the daily and dispatched runs and on pull requests that change
+`link_benchmark.c` or `floors_benchmark.c` (`c027`), and link-foreign alone
+(`--linkers link-foreign`, `c028`) on the other pull requests whose changes
+reach the benchmark.

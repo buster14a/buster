@@ -3,7 +3,9 @@
 //
 // The direct path's executables: a link (link.c) laid out, patched and written as an executable, in one call that every
 // lane of a group makes (docs/object-writer-and-linker.md, "The direct path (no -c)", "Layout", "Patching and writing",
-// "The first executables", "The dynamic PIE", "The static executable with libc" and "The static PIE"). It writes six
+// "The first executables", "The dynamic PIE", "The static executable with libc" and "The static PIE"). Since #5001 its
+// links are the foreign objects' (foreign_link.c fills ExecutableDynamic and ExecutableRuntime from the inputs); the
+// direct path's binding (bind.c) and inputs (dynamic.c) that the kinds below name were retired with it. It writes six
 // kinds:
 //   - a static executable at a fixed address, without libc, crt objects or dynamic sections (step 4 of the plan): the
 //     program's _start makes its system calls;
@@ -233,9 +235,12 @@
 #define BUSTER_EXECUTABLE_CHUNK_BYTES (256ull << 10)
 #define BUSTER_EXECUTABLE_STAGE_LIMIT (512ull << 10)
 #define BUSTER_EXECUTABLE_DEBUG_TILE_BYTES (32ull << 10)
-// The build ID's hash, and its note: Elf64_Nhdr, "GNU" and its NUL, and the hash.
+// The build ID's hash, and its note: Elf64_Nhdr, "GNU" and its NUL, and the hash. BUSTER_EXECUTABLE_NOTE_BYTES is
+// the default style's note; a --build-id style's descriptor may be longer (#5044), up to the max the note buffer holds.
 #define BUSTER_EXECUTABLE_BUILD_ID_BYTES 16
+#define BUSTER_EXECUTABLE_BUILD_ID_MAX_BYTES 1024
 #define BUSTER_EXECUTABLE_NOTE_BYTES (sizeof(Elf64_Nhdr) + 4 + BUSTER_EXECUTABLE_BUILD_ID_BYTES)
+#define BUSTER_EXECUTABLE_NOTE_MAX_BYTES (sizeof(Elf64_Nhdr) + 4 + BUSTER_EXECUTABLE_BUILD_ID_MAX_BYTES)
 // A dynamic PIE's stub for an import that calls reach: jmp [rip + its GOT slot] and a two-byte nop, as GNU ld's .plt.got
 // entries are.
 #define BUSTER_EXECUTABLE_STUB_BYTES 8
@@ -546,6 +551,8 @@ typedef enum ExecutableCause
     EXECUTABLE_CAUSE_RELOCATION_ZERO,
     EXECUTABLE_CAUSE_RELOCATION_ABSOLUTE,
     EXECUTABLE_CAUSE_RELOCATION_SHARED,
+    // An 8/16-bit absolute field against a symbol that moves at load time (#5030), which no dynamic relocation can patch.
+    EXECUTABLE_CAUSE_RELOCATION_ABSOLUTE_SMALL,
 } ExecutableCause;
 
 // How the output was written.
@@ -712,8 +719,25 @@ struct ExecutableOptions
     String8 gnu_property;
     // -z max-page-size's value (0 to keep the layout's own alignment): a scripted layout's PT_LOAD alignment.
     uint64_t max_page_size;
+    // -z execstack: PT_GNU_STACK gains PF_X (the stack is executable, for trampolines a nested function needs);
+    // without it the segment is PF_R|PF_W (#5031).
+    bool executable_stack;
+    // -z common-page-size's value (0 for none): when above the page size, the fixed layout aligns segment
+    // transitions to it instead of one page, as GNU ld's does (PT_LOAD p_align stays one page).
+    uint64_t common_page_size;
+    // -z stack-size's value (0 for none): PT_GNU_STACK's p_memsz.
+    uint64_t stack_size;
+    // -z noseparate-code: segment file offsets stay compact (no page of file between segments; virtual
+    // addresses still advance a page per segment), as GNU ld's does. The fixed layout's default,
+    // -z separate-code, puts each segment on a fresh page in both.
+    bool noseparate_code;
     // --orphan-handling's: 0 unset, 1 warn/place, 2 error. Only a scripted layout places orphans.
     uint32_t orphan_handling;
+    // --build-id's style (#5044): 0 the writer's own 16-byte hash, 1 sha1 (20 bytes), 2 md5 (16), 3 uuid (16 random
+    // bytes), 4 build_id's build_id_length bytes exactly. The fixed layout only; a scripted layout keeps its own.
+    uint32_t build_id_style;
+    const uint8_t* build_id;
+    uint32_t build_id_length;
     // For a link whose atoms' bytes are borrowed from files mapped privately (link-foreign's): each chunk is copied into
     // a lane's buffer, patched there, hashed and written from it, so that the atoms' bytes are only read. Patched in
     // place, each page of a mapped file would be copied on its first write. An output written in order (a FIFO) is
@@ -845,7 +869,8 @@ BUSTER_LINKER_ENTRY __attribute__((unused)) bool executable_write(Link* link, co
 __attribute__((unused)) bool executable_write(Link* link, const ExecutableOptions* options, ExecutableResult* result);
 #endif
 
-static uint64_t executable_now(void)
+// The writer's clock, which its phases read (executable_impl.c) and its benchmark: a unit that has neither has no call.
+static __attribute__((unused)) uint64_t executable_now(void)
 {
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
@@ -1727,6 +1752,227 @@ static inline void executable_hash_end(ExecutableHash* hash, uint8_t* output)
     folded = _mm_aesenc_si128(folded, _mm512_extracti32x4_epi32(x, 3));
     folded = _mm_aesenclast_si128(_mm_aesenc_si128(folded, key), key);
     _mm_storeu_si128((__m128i*)output, folded);
+}
+
+// SHA-1 (FIPS 180-1) and MD5 (RFC 1321), scalar streaming digests for --build-id=sha1/=md5 (#5044): computed once
+// per link over the output, so the writer's vector hash does not apply. Neither is a security boundary here.
+typedef struct ExecutableSha1 ExecutableSha1;
+struct ExecutableSha1
+{
+    uint32_t state[5];
+    uint8_t block[64];
+    uint64_t length;
+    uint32_t queued;
+};
+
+static void executable_sha1_block(uint32_t* state, const uint8_t* block)
+{
+    uint32_t words[80];
+    for (uint32_t i = 0; i < 16; i += 1)
+    {
+        words[i] = ((uint32_t)block[4 * i] << 24) | ((uint32_t)block[4 * i + 1] << 16) | ((uint32_t)block[4 * i + 2] << 8) | block[4 * i + 3];
+    }
+    for (uint32_t i = 16; i < 80; i += 1)
+    {
+        const uint32_t joined = words[i - 3] ^ words[i - 8] ^ words[i - 14] ^ words[i - 16];
+        words[i] = (joined << 1) | (joined >> 31);
+    }
+    uint32_t a = state[0];
+    uint32_t b = state[1];
+    uint32_t c = state[2];
+    uint32_t d = state[3];
+    uint32_t e = state[4];
+    for (uint32_t i = 0; i < 80; i += 1)
+    {
+        const uint32_t f = i < 20 ? (b & c) | (~b & d) : i < 40 ? b ^ c ^ d : i < 60 ? (b & c) | (b & d) | (c & d) : b ^ c ^ d;
+        const uint32_t k = i < 20 ? 0x5a827999u : i < 40 ? 0x6ed9eba1u : i < 60 ? 0x8f1bbcdcu : 0xca62c1d6u;
+        const uint32_t rotated = (a << 5) | (a >> 27);
+        const uint32_t next = rotated + f + e + k + words[i];
+        e = d;
+        d = c;
+        c = (b << 30) | (b >> 2);
+        b = a;
+        a = next;
+    }
+    state[0] += a;
+    state[1] += b;
+    state[2] += c;
+    state[3] += d;
+    state[4] += e;
+}
+
+static inline void executable_sha1_begin(ExecutableSha1* sha1)
+{
+    *sha1 = (ExecutableSha1){
+        .state = { 0x67452301u, 0xefcdab89u, 0x98badcfeu, 0x10325476u, 0xc3d2e1f0u },
+    };
+}
+
+static inline void executable_sha1_bytes(ExecutableSha1* sha1, const uint8_t* bytes, uint64_t length)
+{
+    sha1->length += length;
+    while (length != 0)
+    {
+        const uint32_t room = 64 - sha1->queued;
+        const uint32_t take = length < room ? (uint32_t)length : room;
+        memcpy(sha1->block + sha1->queued, bytes, take);
+        sha1->queued += take;
+        bytes += take;
+        length -= take;
+        if (sha1->queued == 64)
+        {
+            executable_sha1_block(sha1->state, sha1->block);
+            sha1->queued = 0;
+        }
+    }
+}
+
+static inline void executable_sha1_end(ExecutableSha1* sha1, uint8_t* output)
+{
+    const uint64_t bits = sha1->length * 8;
+    const uint8_t mark = 0x80;
+    executable_sha1_bytes(sha1, &mark, 1);
+    const uint8_t zero = 0;
+    while (sha1->queued != 56)
+    {
+        executable_sha1_bytes(sha1, &zero, 1);
+    }
+    uint8_t tail[8];
+    for (uint32_t i = 0; i < 8; i += 1)
+    {
+        tail[i] = (uint8_t)(bits >> (56 - 8 * i));
+    }
+    executable_sha1_bytes(sha1, tail, 8);
+    for (uint32_t i = 0; i < 5; i += 1)
+    {
+        output[4 * i] = (uint8_t)(sha1->state[i] >> 24);
+        output[4 * i + 1] = (uint8_t)(sha1->state[i] >> 16);
+        output[4 * i + 2] = (uint8_t)(sha1->state[i] >> 8);
+        output[4 * i + 3] = (uint8_t)sha1->state[i];
+    }
+}
+
+typedef struct ExecutableMd5 ExecutableMd5;
+struct ExecutableMd5
+{
+    uint32_t state[4];
+    uint8_t block[64];
+    uint64_t length;
+    uint32_t queued;
+};
+
+static const uint32_t executable_md5_round[64] = {
+    0xd76aa478u, 0xe8c7b756u, 0x242070dbu, 0xc1bdceeeu, 0xf57c0fafu, 0x4787c62au, 0xa8304613u, 0xfd469501u, 0x698098d8u, 0x8b44f7afu, 0xffff5bb1u,
+    0x895cd7beu, 0x6b901122u, 0xfd987193u, 0xa679438eu, 0x49b40821u, 0xf61e2562u, 0xc040b340u, 0x265e5a51u, 0xe9b6c7aau, 0xd62f105du, 0x02441453u,
+    0xd8a1e681u, 0xe7d3fbc8u, 0x21e1cde6u, 0xc33707d6u, 0xf4d50d87u, 0x455a14edu, 0xa9e3e905u, 0xfcefa3f8u, 0x676f02d9u, 0x8d2a4c8au, 0xfffa3942u,
+    0x8771f681u, 0x6d9d6122u, 0xfde5380cu, 0xa4beea44u, 0x4bdecfa9u, 0xf6bb4b60u, 0xbebfbc70u, 0x289b7ec6u, 0xeaa127fau, 0xd4ef3085u, 0x04881d05u,
+    0xd9d4d039u, 0xe6db99e5u, 0x1fa27cf8u, 0xc4ac5665u, 0xf4292244u, 0x432aff97u, 0xab9423a7u, 0xfc93a039u, 0x655b59c3u, 0x8f0ccc92u, 0xffeff47du,
+    0x85845dd1u, 0x6fa87e4fu, 0xfe2ce6e0u, 0xa3014314u, 0x4e0811a1u, 0xf7537e82u, 0xbd3af235u, 0x2ad7d2bbu, 0xeb86d391u,
+};
+
+static const uint8_t executable_md5_shift[64] = {
+    7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
+    4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
+};
+
+static void executable_md5_block(uint32_t* state, const uint8_t* block)
+{
+    uint32_t words[16];
+    for (uint32_t i = 0; i < 16; i += 1)
+    {
+        words[i] = (uint32_t)block[4 * i] | ((uint32_t)block[4 * i + 1] << 8) | ((uint32_t)block[4 * i + 2] << 16) | ((uint32_t)block[4 * i + 3] << 24);
+    }
+    uint32_t a = state[0];
+    uint32_t b = state[1];
+    uint32_t c = state[2];
+    uint32_t d = state[3];
+    for (uint32_t i = 0; i < 64; i += 1)
+    {
+        uint32_t f = 0;
+        uint32_t at = 0;
+        if (i < 16)
+        {
+            f = (b & c) | (~b & d);
+            at = i;
+        }
+        else if (i < 32)
+        {
+            f = (d & b) | (~d & c);
+            at = (5 * i + 1) % 16;
+        }
+        else if (i < 48)
+        {
+            f = b ^ c ^ d;
+            at = (3 * i + 5) % 16;
+        }
+        else
+        {
+            f = c ^ (b | ~d);
+            at = (7 * i) % 16;
+        }
+        const uint32_t summed = a + f + executable_md5_round[i] + words[at];
+        const uint32_t shift = executable_md5_shift[i];
+        const uint32_t rotated = (summed << shift) | (summed >> (32 - shift));
+        a = d;
+        d = c;
+        c = b;
+        b += rotated;
+    }
+    state[0] += a;
+    state[1] += b;
+    state[2] += c;
+    state[3] += d;
+}
+
+static inline void executable_md5_begin(ExecutableMd5* md5)
+{
+    *md5 = (ExecutableMd5){
+        .state = { 0x67452301u, 0xefcdab89u, 0x98badcfeu, 0x10325476u },
+    };
+}
+
+static inline void executable_md5_bytes(ExecutableMd5* md5, const uint8_t* bytes, uint64_t length)
+{
+    md5->length += length;
+    while (length != 0)
+    {
+        const uint32_t room = 64 - md5->queued;
+        const uint32_t take = length < room ? (uint32_t)length : room;
+        memcpy(md5->block + md5->queued, bytes, take);
+        md5->queued += take;
+        bytes += take;
+        length -= take;
+        if (md5->queued == 64)
+        {
+            executable_md5_block(md5->state, md5->block);
+            md5->queued = 0;
+        }
+    }
+}
+
+static inline void executable_md5_end(ExecutableMd5* md5, uint8_t* output)
+{
+    const uint64_t bits = md5->length * 8;
+    const uint8_t mark = 0x80;
+    executable_md5_bytes(md5, &mark, 1);
+    const uint8_t zero = 0;
+    while (md5->queued != 56)
+    {
+        executable_md5_bytes(md5, &zero, 1);
+    }
+    uint8_t tail[8];
+    for (uint32_t i = 0; i < 8; i += 1)
+    {
+        tail[i] = (uint8_t)(bits >> (8 * i));
+    }
+    executable_md5_bytes(md5, tail, 8);
+    for (uint32_t i = 0; i < 4; i += 1)
+    {
+        output[4 * i] = (uint8_t)md5->state[i];
+        output[4 * i + 1] = (uint8_t)(md5->state[i] >> 8);
+        output[4 * i + 2] = (uint8_t)(md5->state[i] >> 16);
+        output[4 * i + 3] = (uint8_t)(md5->state[i] >> 24);
+    }
 }
 
 // The sections' names, types and flags, for .shstrtab and the section headers.
