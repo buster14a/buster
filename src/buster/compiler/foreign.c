@@ -3547,8 +3547,12 @@ static bool foreign_symbol_exact(const ForeignObject* object, uint32_t index, ui
         }
         *failure = copy == 0 ? import_fail(IMPORT_ERROR_MEMORY, offset) : *failure;
         symbols->name[at] = copy;
-        symbols->length[at] = (uint32_t)name.length;
-        symbols->hash[at] = link_hash((const uint8_t*)name.pointer, name.length);
+        // A versioned name (foo@VER, foo@@VER) canonicalizes to its base (#4949): the suffix stays in the
+        // copy past the base length, where the probe reads it back; the hash and length are the base's.
+        const uint8_t* version_at = (const uint8_t*)memchr(name.pointer, '@', name.length);
+        const size_t base_length = version_at != 0 && version_at != (const uint8_t*)name.pointer ? (size_t)(version_at - (const uint8_t*)name.pointer) : name.length;
+        symbols->length[at] = (uint32_t)base_length;
+        symbols->hash[at] = link_hash((const uint8_t*)name.pointer, base_length);
         const bool excluded = object->excluded_section != 0 && !reserved && section != SHN_UNDEF &&
                               (import_section_header(&object->elf, section).sh_flags & SHF_EXCLUDE) != 0;
         symbols->section[at] = excluded ? BUSTER_FOREIGN_SECTION_EXCLUDED : reserved ? BUSTER_FOREIGN_SECTION_RESERVED | section : section;
@@ -3897,6 +3901,18 @@ static bool foreign_symbols_vector(const ForeignObject* object, uint32_t first, 
                 import_store32(symbols->section + place, indices, n);
                 import_store8(symbols->info + place, info, n);
                 import_store8(symbols->other + place, other, n);
+            }
+            // A versioned name (foo@VER, foo@@VER) canonicalizes to its base (#4949), as the exact path's
+            // records do: the suffix stays in the borrowed string past the base length for the probe to read.
+            for (uint32_t k = 0; k < n; k += 1)
+            {
+                const uint8_t* base = symbols->name[place + k];
+                const uint8_t* version_at = memchr(base, '@', symbols->length[place + k]);
+                if (version_at != 0 && version_at != base)
+                {
+                    symbols->length[place + k] = (uint32_t)(version_at - base);
+                    symbols->hash[place + k] = link_hash(base, symbols->length[place + k]);
+                }
             }
             stored += n;
         }
@@ -5614,6 +5630,51 @@ __attribute__((cold, noinline)) static void foreign_probe_archives(const Foreign
     entry->flags |= BUSTER_FOREIGN_ENTRY_ARCHIVES_PROBED;
 }
 
+// One library's export for `entry`: by name, and at the version a versioned reference requires (#4949 --
+// foo@VER canonicalized to foo at the records, the suffix past its length). An unversioned reference takes
+// the name index's first match, as before; a versioned one only the export at its version, scanning the
+// name's bucket for other versions of it. 0 when the library exports neither.
+static uint32_t foreign_probe_library(const ForeignLibrary* library, const ForeignEntry* entry)
+{
+    const ImportLibrary* shared = &library->library;
+    uint32_t result = import_library_find(shared, entry->name, entry->length, entry->hash);
+    const uint8_t* suffix = entry->name + entry->length;
+    if (result != 0 && *suffix != '@')
+    {
+        return result;
+    }
+    if (*suffix != '@')
+    {
+        return 0;
+    }
+    const uint8_t* version = suffix + 1 + (suffix[1] == '@' ? 1 : 0);
+    const size_t version_length = strlen((const char*)version);
+    const ImportExports* exports = &shared->exports;
+    uint32_t begin = 0;
+    uint32_t end = 0;
+    import_index_bucket(&shared->index, entry->hash, &begin, &end);
+    for (uint32_t place = begin; place < end; place += 1)
+    {
+        const uint32_t e = shared->index.order[place];
+        if (shared->index.hash[place] != entry->hash || exports->length[e] != entry->length ||
+            !import_same_bytes(exports->name[e], entry->name, entry->length))
+        {
+            continue;
+        }
+        const uint16_t wanted = exports->version[e];
+        for (uint32_t v = 0; v < shared->version_count; v += 1)
+        {
+            const ImportVersion* definition = &shared->versions[v];
+            if (definition->index == wanted && definition->name.length == version_length &&
+                memcmp(definition->name.pointer, version, version_length) == 0)
+            {
+                return e + 1;
+            }
+        }
+    }
+    return 0;
+}
+
 // Looks a name up in the shared libraries' exports, in link order, those before `bound` but the shadowed ones: the
 // first that exports it is the first of all, which the entry keeps. Once one does, or every library has been looked in, what the entry knows is
 // final; a lookup stopped at the bound tells only that no library before it exports the name.
@@ -5626,7 +5687,7 @@ __attribute__((cold, noinline)) static void foreign_probe_libraries(const Foreig
     {
         const ForeignLibrary* library = &foreign->libraries[l];
         within = foreign_position(library->input, 0) < bound;
-        const uint32_t export = within && !library->shadowed ? import_library_find(&library->library, entry->name, entry->length, entry->hash) : 0;
+        const uint32_t export = within && !library->shadowed ? foreign_probe_library(library, entry) : 0;
         found = export != 0;
         owner->shared_library = found ? l + 1 : 0;
         owner->shared_export = found ? export - 1 : 0;
