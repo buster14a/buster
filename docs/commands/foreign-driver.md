@@ -68,7 +68,11 @@ requirements. [Command index](README.md).
   ET_EXEC at it, as GNU ld writes it), while `-Ttext`/`-Tdata`/`-Tbss`/
   `-Ttext-segment` and `--section-start` refuse by name — the fixed layout
   packs its segments, so a section address is a linker script's to give
-  (#5034). In a `-T` script, a section whose `AT`
+  (#5034). `-Map FILE`, `--print-map` and `--cref`
+  write GNU ld's map after a successful link (#5034): memory configuration,
+  output sections with their input sections, discarded input sections, and
+  the cross-reference table with `--cref`; the format is an approximation of
+  GNU ld's, for diagnostics. In a `-T` script, a section whose `AT`
   breaks the LMA delta of the sections before it starts its own `PT_LOAD`
   with `p_paddr` its LMA and a VMA-congruent file offset, and keeps its
   flags (#5054).

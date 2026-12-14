@@ -3492,6 +3492,19 @@ static inline void tape_cc_convert(TapeCC* cc, TapeValue* v, uint32_t from, uint
 // ---------------------------------------------------------------------------------------------------------------------
 // Stores.
 
+// A 16-byte unaligned move's opcode word (movdqu, 0F 6F to a register, 0F 7F to memory): its VEX twin, vmovdqu, in a
+// function whose target has AVX (#5118), whose AVX-512 code around it leaves ymm0 to ymm15 dirty, where the legacy
+// form costs about 100 cycles on Sapphire, Emerald and Granite Rapids (tape_x_head).
+static uint32_t tape_cc_move16(TapeCC* cc, bool store)
+{
+    if ((cc->function_features & BUSTER_C_TAPE_FEATURE_READ) == 0)
+    {
+        cc->function_features = tape_cc_target_unit(cc);
+    }
+    const uint32_t vex = (cc->function_features & BUSTER_C_TAPE_FEATURE_AVX) != 0 ? BUSTER_TAPE_X_VEX : 0u;
+    return (store ? 0x7fu : 0x6fu) | BUSTER_TAPE_X_F3 | BUSTER_TAPE_X_0F | vex;
+}
+
 // `size` bytes copied from `source` to `target`, both objects in memory on the value stack or free of registers.
 static __attribute__((noinline)) void tape_cc_copy_record(TapeCC* cc, TapeValue* target, TapeValue* source, uint32_t size)
 {
@@ -3510,10 +3523,12 @@ static __attribute__((noinline)) void tape_cc_copy_record(TapeCC* cc, TapeValue*
         {
             // Borrow a free vector register for whole, possibly unaligned chunks. The tail stays within the record.
             const uint32_t reg = tape_cc_xmm_alloc(cc);
+            const uint32_t load = tape_cc_move16(cc, false);
+            const uint32_t store = tape_cc_move16(cc, true);
             do
             {
-                tape_x_rm(cc, 0x6f | BUSTER_TAPE_X_F3 | BUSTER_TAPE_X_0F, reg, &from, 0);
-                tape_x_rm(cc, 0x7f | BUSTER_TAPE_X_F3 | BUSTER_TAPE_X_0F, reg, &to, 0);
+                tape_x_rm(cc, load, reg, &from, 0);
+                tape_x_rm(cc, store, reg, &to, 0);
                 from.disp += 16;
                 to.disp += 16;
                 done += 16u;

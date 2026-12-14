@@ -146,9 +146,9 @@ static void tier1_extension_compile(Tier1EmitTest* test, const Tier1ExtensionCas
     const Tier1EmitOptions options = { .register_mask = tier1_liveness_register_mask(), .rematerialize = true, .certify = true };
     Tier1EmitResult emitted;
     const Tier1EmitError error = planned ? tier1_emit_function(&plan, &options, test->allowed, &test->output, &test->scratch, &emitted, &node) : TIER1_EMIT_INVALID;
-    // The CFG consumer certifies its code (Tier1EmitResult.code_checked); the straight-line one has none to check.
-    const bool certified = error == TIER1_EMIT_OK && emitted.general == branch && (!branch || (emitted.code_checked && emitted.code_reason == TIER1_CERT_EMITTED_OK));
-    tier1_emit_test_expect(test, certified, "the extensions' fixture emits through its consumer, the CFG one's code certified");
+    // The CFG consumer certifies its code (Tier1EmitResult.code_checked).
+    const bool certified = error == TIER1_EMIT_OK && emitted.general && emitted.code_checked && emitted.code_reason == TIER1_CERT_EMITTED_OK;
+    tier1_emit_test_expect(test, certified, "the extensions' fixture emits through the CFG consumer, its code certified");
     void* executable = MAP_FAILED;
     uint64_t bytes = 0;
     if (certified && tier1_emit_test_load(test, &emitted.code, &executable, &bytes))
