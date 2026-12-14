@@ -1241,6 +1241,44 @@ static uint8_t foreign_link_copy_alignment(const Foreign* foreign, const Foreign
     return result < BUSTER_LINK_MAX_ALIGNMENT_LOG2 ? result : BUSTER_LINK_MAX_ALIGNMENT_LOG2;
 }
 
+// Whether a copy's source section in its library is read-only (#5040): not writable, or inside the
+// library's PT_GNU_RELRO. Such copies go to the RELRO class, covered by the output's PT_GNU_RELRO once
+// the copy relocation has run, as GNU ld's .data.rel.ro and lld's .bss.rel.ro copies are.
+static bool foreign_link_copy_readonly(const Foreign* foreign, const ForeignLibrary* library, uint16_t section)
+{
+    const String8 bytes = foreign->inputs[library->input].bytes;
+    bool result = false;
+    Elf64_Ehdr header = { 0 };
+    if (bytes.length >= sizeof(header))
+    {
+        memcpy(&header, bytes.pointer, sizeof(header));
+    }
+    const uint64_t at = header.e_shoff + (uint64_t)section * sizeof(Elf64_Shdr);
+    if (section != SHN_UNDEF && section < SHN_LORESERVE && section < header.e_shnum && header.e_shentsize == sizeof(Elf64_Shdr) &&
+        header.e_phentsize == sizeof(Elf64_Phdr) && import_within(bytes.length, at, sizeof(Elf64_Shdr)))
+    {
+        Elf64_Shdr found;
+        memcpy(&found, bytes.pointer + at, sizeof(found));
+        result = (found.sh_flags & SHF_WRITE) == 0;
+        if (!result && (found.sh_flags & SHF_ALLOC) != 0)
+        {
+            for (uint32_t p = 0; p < header.e_phnum; p += 1)
+            {
+                const uint64_t pat = header.e_phoff + (uint64_t)p * sizeof(Elf64_Phdr);
+                if (import_within(bytes.length, pat, sizeof(Elf64_Phdr)))
+                {
+                    Elf64_Phdr program;
+                    memcpy(&program, bytes.pointer + pat, sizeof(program));
+                    result = result || (program.p_type == PT_GNU_RELRO && found.sh_offset >= program.p_offset &&
+                                        found.sh_offset + found.sh_size >= found.sh_offset &&
+                                        found.sh_offset + found.sh_size <= program.p_offset + program.p_filesz);
+                }
+            }
+        }
+    }
+    return result;
+}
+
 typedef struct ForeignLinkCopyAlias ForeignLinkCopyAlias;
 struct ForeignLinkCopyAlias
 {
@@ -1440,7 +1478,17 @@ static ForeignLinkResult foreign_link_copies_marked(ForeignLink* output, const F
         const ForeignLibrary* library = &foreign->libraries[copy->library];
         const ImportExports* exports = &library->library.exports;
         const uint64_t size = copy->alias_size > link->symbols.size[copy->symbol] ? copy->alias_size : link->symbols.size[copy->symbol];
-        const AtomId atom = link_add_atom(link, BUSTER_LINK_CLASS_BSS, foreign_link_copy_alignment(foreign, library, copy->value, copy->section), size, 0, 0);
+        const uint8_t copy_class = foreign_link_copy_readonly(foreign, library, copy->section) ? BUSTER_LINK_CLASS_DATA_RELRO : BUSTER_LINK_CLASS_BSS;
+        // A RELRO copy is a PROGBITS atom: it needs its (zero) bytes where .bss needs none.
+        uint8_t* copy_bytes = copy_class == BUSTER_LINK_CLASS_BSS || size == 0 ? 0 : BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, size);
+        if (copy_bytes != 0)
+        {
+            memset(copy_bytes, 0, size);
+        }
+        result.error = copy_bytes == 0 && copy_class != BUSTER_LINK_CLASS_BSS && size != 0 ? FOREIGN_LINK_ERROR_MEMORY : result.error;
+        const AtomId atom = result.error == FOREIGN_LINK_ERROR_NONE ? link_add_atom(link, copy_class,
+                                                                                      foreign_link_copy_alignment(foreign, library, copy->value, copy->section), size, copy_bytes, 0) :
+                                                                      0;
         result.error = atom != 0 ? FOREIGN_LINK_ERROR_NONE : FOREIGN_LINK_ERROR_LINK;
         uint32_t added = 0;
         for (const ForeignLinkCopyAlias* alias = copy->aliases; result.error == FOREIGN_LINK_ERROR_NONE && alias != NULL; alias = alias->next)
