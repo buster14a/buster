@@ -11,8 +11,9 @@ requirements. [Command index](README.md).
   startup objects and libraries in order, as GCC's driver hands them to GNU ld,
   whose `--build-id`, `--eh-frame-hdr`, `--hash-style=gnu`, `-m elf_x86_64`
   and `-z relro`/`noexecstack`/`text` it takes as what its output is
-  already, whose `-z defs`/`undefs` it takes as `--no-undefined`/
-  `--allow-shlib-undefined` (#4977), whose `--sysroot` directory absolute
+  already, whose `-z defs`/`undefs` and `--no-undefined` refuse the link's own unresolved references
+  (in `-shared` too, naming the symbol and its object) and whose `--no-allow-shlib-undefined` alone checks
+  needed libraries' references (#5043, splitting #4977's merged check), whose `--sysroot` directory absolute
   linker-script members resolve under (#4983), whose `--version-script`
   global patterns export and local patterns hide (#4989), and whose `-z now` it emits as
   `DT_BIND_NOW` with `DF_BIND_NOW` and, in a PIE, `DF_1_NOW` (#4908). It writes every kind (#394): static executables (with `libc.a` or
