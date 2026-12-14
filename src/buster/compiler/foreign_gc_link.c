@@ -62,7 +62,7 @@ struct ForeignGcLinkState
 };
 
 static __attribute__((unused)) ForeignLinkResult foreign_gc_link(ForeignLink* output, const Foreign* foreign, const ForeignLink* input,
-                                                                const ForeignGcRoots* roots, ForeignPath path, Arena* arena, Arena* name_arena);
+                                                                const ForeignGcRoots* roots, Arena* arena, Arena* name_arena);
 
 static ForeignLinkResult foreign_gc_link_failure(ForeignLinkError error, uint32_t object, uint32_t section)
 {
@@ -161,7 +161,7 @@ static ForeignLinkResult foreign_gc_link_roots(ForeignGcLinkState* state, const 
     return result;
 }
 
-static ForeignLinkResult foreign_gc_link_frame(ForeignGcFrame* frame, const Foreign* foreign, const ForeignLink* input, ForeignPath path, Arena* arena)
+static ForeignLinkResult foreign_gc_link_frame(ForeignGcFrame* frame, const Foreign* foreign, const ForeignLink* input, Arena* arena)
 {
     const ForeignObject* object = &foreign->objects[frame->object];
     const ImportObject* imported = &input->objects[frame->object];
@@ -231,7 +231,7 @@ static ForeignLinkResult foreign_gc_link_frame(ForeignGcFrame* frame, const Fore
     return result;
 }
 
-static ForeignLinkResult foreign_gc_link_frames(ForeignGcLinkState* state, const Foreign* foreign, const ForeignLink* input, ForeignPath path, Arena* arena)
+static ForeignLinkResult foreign_gc_link_frames(ForeignGcLinkState* state, const Foreign* foreign, const ForeignLink* input, Arena* arena)
 {
     const Link* link = &input->link;
     state->frames = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignGcFrame*, link->atoms.count);
@@ -263,7 +263,7 @@ static ForeignLinkResult foreign_gc_link_frames(ForeignGcLinkState* state, const
                         .atom = atom,
                         .first_node = (AtomId)nodes,
                     };
-                    result = foreign_gc_link_frame(frame, foreign, input, path, arena);
+                    result = foreign_gc_link_frame(frame, foreign, input, arena);
                     state->frames[atom] = frame;
                     nodes += frame->current.record_count;
                     // An empty EH atom with no fixups is already a non-root leaf. Other frames need
@@ -546,7 +546,7 @@ static bool foreign_gc_link_dead_frame(const ForeignGcFrame* frame, const Foreig
     return dead;
 }
 
-static ForeignLinkResult foreign_gc_link_plans(ForeignGcLinkState* state, const ForeignLink* input, ForeignPath path, Arena* arena, Arena* scratch)
+static ForeignLinkResult foreign_gc_link_plans(ForeignGcLinkState* state, const ForeignLink* input, Arena* arena, Arena* scratch)
 {
     ForeignLinkResult result = { 0 };
     for (AtomId atom = 1; result.error == FOREIGN_LINK_ERROR_NONE && atom < input->link.atoms.count; atom += 1)
@@ -918,10 +918,9 @@ static ForeignLinkResult foreign_gc_link_external(ForeignLink* output, const For
 }
 
 static ForeignLinkResult foreign_gc_link(ForeignLink* output, const Foreign* foreign, const ForeignLink* input,
-                                        const ForeignGcRoots* roots, ForeignPath path, Arena* arena, Arena* name_arena)
+                                        const ForeignGcRoots* roots, Arena* arena, Arena* name_arena)
 {
-    const bool arguments = output != 0 && foreign != 0 && input != 0 && roots != 0 && arena != 0 && name_arena != 0 && output != input &&
-                           (path == FOREIGN_PATH_EXACT || path == FOREIGN_PATH_VECTOR);
+    const bool arguments = output != 0 && foreign != 0 && input != 0 && roots != 0 && arena != 0 && name_arena != 0 && output != input;
     const uint64_t saved = arena != 0 ? arena->length : 0;
     const uint64_t saved_names = name_arena != 0 ? name_arena->length : 0;
     ForeignLinkResult result = { .error = arguments ? FOREIGN_LINK_ERROR_NONE : FOREIGN_LINK_ERROR_INPUT };
@@ -943,7 +942,7 @@ static ForeignLinkResult foreign_gc_link(ForeignLink* output, const Foreign* for
     }
     if (result.error == FOREIGN_LINK_ERROR_NONE)
     {
-        result = foreign_gc_link_frames(&state, foreign, input, path, scratch.arena);
+        result = foreign_gc_link_frames(&state, foreign, input, scratch.arena);
     }
     // An SHF_LINK_ORDER section is no root: it is live exactly when its linked section is, as lld keeps it (GNU ld also
     // keeps every one that a __start_ or __stop_ reference names), and keeps that section live in turn.
@@ -959,12 +958,12 @@ static ForeignLinkResult foreign_gc_link(ForeignLink* output, const Foreign* for
     }
     if (result.error == FOREIGN_LINK_ERROR_NONE)
     {
-        const ForeignGcError marked = foreign_gc_mark_edges(&state.graph, &state.roots, edges, path, scratch.arena, &state.marked);
+        const ForeignGcError marked = foreign_gc_mark_edges(&state.graph, &state.roots, edges, scratch.arena, &state.marked);
         result.error = marked == FOREIGN_GC_ERROR_NONE ? FOREIGN_LINK_ERROR_NONE : marked == FOREIGN_GC_ERROR_MEMORY ? FOREIGN_LINK_ERROR_MEMORY : FOREIGN_LINK_ERROR_INPUT;
     }
     if (result.error == FOREIGN_LINK_ERROR_NONE)
     {
-        result = foreign_gc_link_plans(&state, input, path, arena, scratch.arena);
+        result = foreign_gc_link_plans(&state, input, arena, scratch.arena);
     }
     if (result.error == FOREIGN_LINK_ERROR_NONE)
     {

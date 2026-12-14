@@ -24,7 +24,7 @@ static void check_test_sizeof_source(CheckTest* test, const char* source, uint32
                  pp_run_source(&pp, "sizeof-scaling.c", (const uint8_t*)source, strlen(source));
     for (uint32_t path = 0; path < 2; path += 1)
     {
-        const ParseOptions parsing = { .scalar = path == 0 };
+        const ParseOptions parsing = { };
         const CheckOptions checking = { .verify = true };
         storage[path] = arena_reserve(UINT64_C(1) << 28);
         output[path] = arena_reserve(UINT64_C(1) << 28);

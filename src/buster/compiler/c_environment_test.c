@@ -375,7 +375,7 @@ static void c_environment_test_source(CEnvironmentTest* test, Arena* arena, Aren
             Preprocessor pp = { 0 };
             Parser parser = { 0 };
             const PPOptions options = { .language = { .standard = 2017 } };
-            const ParseOptions parse_options = { .scalar = scalar != 0 };
+            const ParseOptions parse_options = { };
             bool parsed = intern_initialize(&table) && pp_initialize(&pp, &options, &table) && parse_initialize(&parser, &parse_options, options.language);
             parsed = parsed && pp_run(&pp, path) && parse_translation_unit(&parser, &pp) && parser.errors == 0;
             c_environment_test_check(test, parsed, "source preprocessing/parser");

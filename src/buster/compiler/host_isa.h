@@ -13,8 +13,5 @@
       defined(__SSE4_1__) && defined(__XSAVE__))
 #error "buster's host needs AVX-512 F, BW, VL, DQ, CD, VBMI, VBMI2, VPOPCNTDQ, BITALG and VNNI, GFNI, VAES, AES, BMI, BMI2, LZCNT, POPCNT and XSAVE: build with BUSTER_HOST_ARCH=native on such a CPU, znver5 or vector"
 #endif
-// The scalar twins that remain select themselves by these until #2924 removes each.
-#define BUSTER_SCALAR_PATH(requested) (requested)
-#define BUSTER_VECTOR_PATH(requested) (requested)
 #include <immintrin.h>
 #endif

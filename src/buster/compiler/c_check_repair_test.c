@@ -200,7 +200,7 @@ static void check_test_repair_pack_pragmas(CheckTest* test)
         {
             Arena output = arena_reserve(UINT64_C(1) << 20);
             Arena scratch = arena_reserve(UINT64_C(1) << 20);
-            const ParseOptions parse_options = { .scalar = path == 0 };
+            const ParseOptions parse_options = { };
             const bool ready = output.base != NULL && scratch.base != NULL && parse_initialize(&parser, &parse_options, options.language);
             check_test_expect(test, ready, "original align pragma parser initializes");
             if (ready)
@@ -272,7 +272,7 @@ static void check_test_repair_fixture(CheckTest* test, const CheckRepairFixture*
         Arena values = arena_reserve(UINT64_C(1) << 24);
         Arena scratch = arena_reserve(UINT64_C(1) << 24);
         CheckTestTypes types = { 0 };
-        const ParseOptions parse_options = { .scalar = path_index == 0 };
+        const ParseOptions parse_options = { };
         const bool ready = output.base != 0 && input_storage.base != 0 && values.base != 0 && scratch.base != 0 &&
                            check_test_types_open(&types) && parse_initialize(&original, &parse_options, options.language);
         check_test_expect(test, ready, "repair parser/checker storage initializes");

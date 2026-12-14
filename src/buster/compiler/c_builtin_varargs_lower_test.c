@@ -291,7 +291,7 @@ static bool cbuiltin_va_lower_test_program(CBuiltinVaLowerTestTally* tally, Aren
         {
             cbuiltin_va_lower_test_emit(stream, BUSTER_TYPED_LOCAL, BUSTER_TYPED_CLASS_U64, 1);
         }
-        lowered[path] = path == 0 ? cbuiltin_varargs_lower_scalar(&stream->buffer, call) : cbuiltin_varargs_lower(&stream->buffer, call);
+        lowered[path] = cbuiltin_varargs_lower(&stream->buffer, call);
         result &= cbuiltin_va_lower_test_expect(tally, lowered[path].error == CBUILTIN_LOWER_OK && lowered[path].first == (argument ? 3u : 2u), "append after prefix", item);
         if (call->id == CBUILTIN_VA_END)
         {
@@ -816,7 +816,7 @@ static void cbuiltin_va_lower_test_guards(CBuiltinVaLowerTestTally* tally)
     };
     CBuiltinVaLowerTestStream stream;
     cbuiltin_va_lower_test_stream(&stream, 1);
-    const CBuiltinLowerResult expected = cbuiltin_varargs_lower_scalar(&stream.buffer, &call);
+    const CBuiltinLowerResult expected = cbuiltin_varargs_lower(&stream.buffer, &call);
     cbuiltin_va_lower_test_expect(tally, expected.error == CBUILTIN_LOWER_OK && expected.count < BUSTER_CBUILTIN_VA_TEST_PAGE / sizeof(uint64_t) - 2, "guard recipe bound", 0);
     uint8_t* pages[5];
     bool mapped = true;
@@ -888,7 +888,7 @@ static void cbuiltin_va_lower_test_guards(CBuiltinVaLowerTestTally* tally)
                 {
                     memcpy(snapshots[i], pages[i], BUSTER_CBUILTIN_VA_TEST_PAGE);
                 }
-                const CBuiltinLowerResult lowered = path == 0 ? cbuiltin_varargs_lower_scalar(&buffer, &request) : cbuiltin_varargs_lower(&buffer, &request);
+                const CBuiltinLowerResult lowered = cbuiltin_varargs_lower(&buffer, &request);
                 if (variant == 0)
                 {
                     bool valid = lowered.error == CBUILTIN_LOWER_OK && lowered.first == 2 && lowered.count == expected.count && buffer.count == entries && buffer.local_count == locals;

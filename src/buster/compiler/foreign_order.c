@@ -115,13 +115,13 @@ static void foreign_order_scatter_direct(const uint64_t* input, uint64_t* output
 }
 
 // The high half is the complete checked first-record ordinal, the low half the opaque name ID. Stable LSD radix
-// count/place/fill. The exact path takes all four 8-bit digits; vector skips constant digits and uses 11-bit passes when
-// keys span >= 2^16 (2 passes up to 4M symbols) or 8-bit passes when < 2^16. Return the buffer holding the last completed pass.
-static uint64_t* foreign_order_sort(uint64_t* keys, uint64_t* temporary, uint32_t count, ForeignPath path, uint32_t varying)
+// count/place/fill, skipping constant digits and using 11-bit passes when keys span >= 2^16 (2 passes up to 4M
+// symbols) or 8-bit passes when < 2^16. Return the buffer holding the last completed pass.
+static uint64_t* foreign_order_sort(uint64_t* keys, uint64_t* temporary, uint32_t count, uint32_t varying)
 {
     uint64_t* input = keys;
     uint64_t* output = temporary;
-    if (count > 1 && path == FOREIGN_PATH_VECTOR)
+    if (count > 1)
     {
         static const uint8_t shifts11[3] = { 0, 11, 22 };
         static const uint16_t masks11[3] = { 2047, 2047, 1023 };
@@ -155,40 +155,13 @@ static uint64_t* foreign_order_sort(uint64_t* keys, uint64_t* temporary, uint32_
             }
         }
     }
-    else if (count > 1)
-    {
-        for (uint32_t pass = 0; pass < 4; pass += 1)
-        {
-            uint32_t histogram[256] = { 0 };
-            const uint32_t shift = 32 + pass * 8;
-            for (uint32_t i = 0; i < count; i += 1)
-            {
-                histogram[(uint32_t)(input[i] >> shift) & 255] += 1;
-            }
-            uint32_t total = 0;
-            for (uint32_t bucket = 0; bucket < 256; bucket += 1)
-            {
-                const uint32_t frequency = histogram[bucket];
-                histogram[bucket] = total;
-                total += frequency;
-            }
-            for (uint32_t i = 0; i < count; i += 1)
-            {
-                const uint32_t bucket = (uint32_t)(input[i] >> shift) & 255;
-                output[histogram[bucket]++] = input[i];
-            }
-            uint64_t* swap = input;
-            input = output;
-            output = swap;
-        }
-    }
     return input;
 }
 
 // Lane 0 after all winners join. Replace first-record keys by the ordered (ordinal, ID) pairs in the same persistent
 // column. Temporary keys die before the next consumer, while the permutation lives with Foreign. No hash table,
 // record, symbol-name map or lookup ID changes. Allocation failure rejects resolution before conversion is allowed.
-static bool foreign_name_order(ForeignNames* names, Arena* arena, ForeignPath path)
+static bool foreign_name_order(ForeignNames* names, Arena* arena)
 {
     Scratch scratch = scratch_begin(arena);
     uint64_t* keys = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint64_t, (uint64_t)names->count + 1);
@@ -220,7 +193,7 @@ static bool foreign_name_order(ForeignNames* names, Arena* arena, ForeignPath pa
         if (count != 0)
         {
             uint64_t* order = names->order + begin;
-            const uint64_t* sorted = foreign_order_sort(keys + begin, order, count, path, any[class] ^ every[class]);
+            const uint64_t* sorted = foreign_order_sort(keys + begin, order, count, any[class] ^ every[class]);
             if (sorted != order)
             {
                 memcpy(order, sorted, (uint64_t)count * sizeof(*order));

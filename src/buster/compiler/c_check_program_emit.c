@@ -1460,7 +1460,6 @@ struct CheckEmitRun
     const uint8_t* access;
     uint32_t access_count;
     uint32_t body_count;
-    bool scalar;
     bool verify;
     bool unwind;
     bool sources;
@@ -1543,7 +1542,7 @@ static uint8_t check_program_result_class(const Tier0Function* function, const C
 // end. Only -g reaches it, out of line so that the plain emission carries none of it.
 static __attribute__((noinline)) bool check_program_emit_body_rows(CheckEmitBody* body, const CheckProgram* program, const Parser* parser,
                                                                    const uint32_t* tokens, const EmittedCode* code, uint32_t b, uint32_t* offsets, uint32_t length,
-                                                                   bool scalar, Arena* scratch)
+                                                                   Arena* scratch)
 {
     offsets[code->count] = length;
     const uint32_t declaration = program->bodies[b].declaration;
@@ -1561,7 +1560,7 @@ static __attribute__((noinline)) bool check_program_emit_body_rows(CheckEmitBody
     if (valid)
     {
         valid = check_debug_rows_protocol(records, origins, tokens, code->source_count, offsets, code->count, length, declaration, closing, body->row_offsets,
-                                          body->row_tokens, body->row_count, scalar, events, resolved);
+                                          body->row_tokens, body->row_count, events, resolved);
         body->status = valid ? CHECK_PROGRAM_OK : CHECK_PROGRAM_BACKEND;
         body->reason = valid ? 0 : "internal compiler error: source metadata disagrees with the raw rows";
         body->token = valid ? body->token : declaration;
@@ -1581,7 +1580,7 @@ static __attribute__((noinline)) bool check_program_emit_body_rows(CheckEmitBody
 // resource failure, which the lanes retry on one. Returns the status of a failure (CHECK_PROGRAM_OK for none) and its
 // reason. Where provided, failed receives a rejected verifier verdict for the calling thread's diagnostic, never
 // printed on a lane.
-static CheckProgramStatus check_program_emit_frame_checked(const EmittedCode* code, const Tier0Code* direct, uint32_t* offsets, int64_t length, bool verify, bool scalar,
+static CheckProgramStatus check_program_emit_frame_checked(const EmittedCode* code, const Tier0Code* direct, uint32_t* offsets, int64_t length, bool verify,
                                                            EmissionFrameRow* rows, Arena* scratch, UnwindFunction* frame, const char** reason, EmittedVerdict* failed)
 {
     if (failed != NULL)
@@ -1599,7 +1598,7 @@ static CheckProgramStatus check_program_emit_frame_checked(const EmittedCode* co
     if (status == CHECK_PROGRAM_OK)
     {
         offsets[code->count] = (uint32_t)length;
-        const UnwindError error = direct != NULL ? unwind_tier0_frame_tails(direct, offsets, (uint32_t)length, frame, 0) : emitted_unwind(code, offsets, (uint32_t)length, scalar, rows, frame);
+        const UnwindError error = direct != NULL ? unwind_tier0_frame_tails(direct, offsets, (uint32_t)length, frame, 0) : emitted_unwind(code, offsets, (uint32_t)length, rows, frame);
         status = error == UNWIND_OK ? status : CHECK_PROGRAM_BACKEND;
         *reason = error == UNWIND_OK ? 0 : direct != NULL ? mismatch : "internal compiler error: a function's frame events don't resolve to an unwind table";
     }
@@ -1638,10 +1637,10 @@ static CheckProgramStatus check_program_emit_frame_checked(const EmittedCode* co
 }
 
 // The status-only entry point used by the frame checks; compilation retains failures for source-order reporting.
-static __attribute__((unused)) CheckProgramStatus check_program_emit_frame(const EmittedCode* code, uint32_t* offsets, int64_t length, bool verify, bool scalar,
+static __attribute__((unused)) CheckProgramStatus check_program_emit_frame(const EmittedCode* code, uint32_t* offsets, int64_t length, bool verify,
                                                                            EmissionFrameRow* rows, Arena* scratch, UnwindFunction* frame, const char** reason)
 {
-    return check_program_emit_frame_checked(code, NULL, offsets, length, verify, scalar, rows, scratch, frame, reason, NULL);
+    return check_program_emit_frame_checked(code, NULL, offsets, length, verify, rows, scratch, frame, reason, NULL);
 }
 #if !defined(BUSTER_UNIT) || BUSTER_SOURCE_CONSUMER
 // A bounded diagnostic for the selected failure only, after the lanes have joined. Numeric form and raw operand
@@ -2350,7 +2349,7 @@ static bool check_program_emit_code(CheckEmitRun* run, CheckEmitLane* lane, uint
             valid = code->source_inline_count == 0 || check_program_emit_inline_tokens(run, code, b, scratch, &row_tokens, &tokens, body);
             body->status = valid ? body->status : CHECK_PROGRAM_RESOURCE;
             body->reason = valid ? body->reason : "no room for the source metadata's expanded callees";
-            valid = valid && check_program_emit_body_rows(body, program, run->parser, row_tokens, code, b, offsets, (uint32_t)length, run->scalar, scratch);
+            valid = valid && check_program_emit_body_rows(body, program, run->parser, row_tokens, code, b, offsets, (uint32_t)length, scratch);
             failure = valid ? failure : body->status;
             if (valid)
             {
@@ -2399,7 +2398,7 @@ static bool check_program_emit_code(CheckEmitRun* run, CheckEmitLane* lane, uint
             // records don't establish.
             const char* reason = 0;
             const Tier0Code* direct = code->frame_direct ? lane->frame_code : NULL;
-            failure = check_program_emit_frame_checked(code, direct, offsets, length, run->verify, run->scalar, frame_rows, scratch, &run->frames[b], &reason, &frame_verdict);
+            failure = check_program_emit_frame_checked(code, direct, offsets, length, run->verify, frame_rows, scratch, &run->frames[b], &reason, &frame_verdict);
             valid = failure == CHECK_PROGRAM_OK;
             failure = valid ? CHECK_PROGRAM_BACKEND : failure;
             body->reason = valid ? body->reason : reason;
@@ -5413,11 +5412,10 @@ static uint64_t check_program_emit_unit_frame_fixups(const Link* unit)
 // link bound to the C runtime; with `kept`, a link kept for a link of several units (c_checker_units.c), which binds its
 // every program symbol as an executable's does: neither leaves a function without code (#2541 step 2's dead functions).
 static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgram* program, const Parser* parser,
-                                     const InternTable* identifiers, LinkCapacity data_capacity, bool scalar, Arena* output, Arena* bytes, Arena* scratch,
+                                     const InternTable* identifiers, LinkCapacity data_capacity, Arena* output, Arena* bytes, Arena* scratch,
                                      CheckProgramBinding* binding, bool kept, CheckProgramRows* rows, bool unwind, bool verify, CheckProgramLanes* lanes,
                                      CheckClock* stage_clock)
 {
-    (void)scalar;
 
     *result = (CheckProgramCode){ .token = BUSTER_CHECK_NONE, .pic = program->pic };
     const bool timing = lanes != NULL && lanes->timing;
@@ -5450,7 +5448,8 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
     if (valid)
     {
         const uint64_t prepare_start = stage_clock != NULL ? __rdtsc() : 0;
-        valid = check_lower_prepare(&shared, &result->lowered, program, BUSTER_SCALAR_PATH(scalar), rows != NULL, lanes != NULL && lanes->tier1, output, scratch);
+        valid = check_lower_prepare(&shared, &result->lowered, program, false, rows != NULL, lanes != NULL && lanes->tier1, output,
+                                    scratch);
         check_clock_lower(stage_clock, CHECK_CLOCK_LOWER_PREPARE, stage_clock != NULL ? __rdtsc() - prepare_start : 0);
     }
     check_clock_mark(stage_clock, CHECK_STAGE_LOWER);
@@ -5506,7 +5505,6 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
         .body_count = count,
         .late_tier0_failed = count,
         .late_code_failed = count,
-        .scalar = BUSTER_SCALAR_PATH(scalar),
         .verify = verify,
         .unwind = unwind,
         .sources = rows != NULL,
@@ -7267,7 +7265,7 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
                 if (encodes && unwind)
                 {
                     const char* reason = 0;
-                    failure = check_program_emit_frame_checked(code, NULL, offsets, length, verify, BUSTER_SCALAR_PATH(scalar), helper_rows, scratch, &run.frames[b], &reason, &helper_verdict);
+                    failure = check_program_emit_frame_checked(code, NULL, offsets, length, verify, helper_rows, scratch, &run.frames[b], &reason, &helper_verdict);
                     body->frame_verdict = helper_verdict.error != EMITTED_VERIFY_OK ? &helper_verdict : NULL;
                     encodes = failure == CHECK_PROGRAM_OK;
                     failure = encodes ? CHECK_PROGRAM_BACKEND : failure;
@@ -7956,23 +7954,19 @@ static void check_program_print_tier1_sizes(FILE* stream, const CheckProgramCode
 
 // check_program_emit_timed without a clock: the benchmark's and the tests' emission on lanes.
 static bool check_program_emit_lanes(CheckProgramCode* result, const CheckProgram* program, const Parser* parser,
-                                     const InternTable* identifiers, LinkCapacity data_capacity, bool scalar, Arena* output, Arena* bytes, Arena* scratch,
+                                     const InternTable* identifiers, LinkCapacity data_capacity, Arena* output, Arena* bytes, Arena* scratch,
                                      CheckProgramBinding* binding, CheckProgramRows* rows, bool unwind, bool verify, CheckProgramLanes* lanes)
 {
-    (void)scalar;
-
-    return check_program_emit_timed(result, program, parser, identifiers, data_capacity, BUSTER_SCALAR_PATH(scalar), output, bytes, scratch, binding, false, rows, unwind, verify,
+    return check_program_emit_timed(result, program, parser, identifiers, data_capacity, output, bytes, scratch, binding, false, rows, unwind, verify,
                                     lanes, NULL);
 }
 
 // check_program_emit_lanes on the calling thread alone.
 static bool check_program_emit(CheckProgramCode* result, const CheckProgram* program, const Parser* parser,
-                               const InternTable* identifiers, LinkCapacity data_capacity, bool scalar, Arena* output, Arena* bytes, Arena* scratch,
+                               const InternTable* identifiers, LinkCapacity data_capacity, Arena* output, Arena* bytes, Arena* scratch,
                                CheckProgramBinding* binding, CheckProgramRows* rows, bool unwind, bool verify)
 {
-    (void)scalar;
-
-    return check_program_emit_lanes(result, program, parser, identifiers, data_capacity, BUSTER_SCALAR_PATH(scalar), output, bytes, scratch, binding, rows, unwind, verify, NULL);
+    return check_program_emit_lanes(result, program, parser, identifiers, data_capacity, output, bytes, scratch, binding, rows, unwind, verify, NULL);
 }
 
 // Whether `name` is `prefix`, or starts with it and a '.', as LLVM's section names group (hasPrefix).

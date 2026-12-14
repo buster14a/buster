@@ -173,7 +173,7 @@ static void check_test_driver_warning_fixtures_dealt(CheckTest* test, const char
                 check_test_expect(test, oracle_matches, description);
                 for (uint32_t lane = 0; oracle_ready && lane < BUSTER_ARRAY_LENGTH(lanes); lane += 1)
                 {
-                    const char* alternate = "--scalar";
+                    const char* alternate = NULL;
                     const uint32_t routes = policy == 0 && lane == 0 && visits_written ? 3 : 2;
                     for (uint32_t route = 0; route < routes; route += 1)
                     {

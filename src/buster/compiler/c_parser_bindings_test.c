@@ -855,7 +855,7 @@ static int run_parser_bindings_tests(int argc, char** argv)
     if (valid)
     {
         arguments.options[arguments.option_count] = "placeholder.c";
-        valid = pp_parse_options(arguments.option_count + 1, arguments.options, &options, &arena, &input, &output, &markers) && !options.scalar;
+        valid = pp_parse_options(arguments.option_count + 1, arguments.options, &options, &arena, &input, &output, &markers);
     }
     char directory[4096] = { 0 };
     const char* temporary = oracle_temporary_directory();

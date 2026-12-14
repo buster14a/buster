@@ -121,7 +121,7 @@ static bool pp_test_warning_possible(const char* directory)
             const PPOptions options =
             {
                 .language = { .standard = 2017, .gnu = true },
-                .scalar = (mode & 1) != 0,
+                
                 .defer_history = (mode & 2) != 0,
                 .quiet = true,
                 .no_standard_includes = true,

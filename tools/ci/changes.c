@@ -3950,8 +3950,8 @@ static bool changes_main_policy(Text workflow)
         { 1, BUSTER_CHANGES_VECTOR_ROWS },
         { 1, "        sanitizer: [none]" },
         { 1, "        optimization: [3]" },
-        // The fuzz campaigns draw AVX-512 runners (#2924): drawn.yml's `fuzz` row, whose items are the campaigns
-        // (changes_drawn_policy keeps them, and their fail-fast, in that file).
+        // The fuzz campaigns draw AVX-512 runners (#2924): drawn.yml's `fuzz` row, whose one item runs the campaigns
+        // (changes_drawn_policy keeps them, and their fail-fast, in that file; #4616).
         { 2, "    needs: [changes, evidence, policy, prepare-hosted-tools]" },
         { 2, "      hosted-tools: ${{ needs.prepare-hosted-tools.outputs.artifact-name }}" },
         { 2, "    uses: ./.github/workflows/drawn.yml" },
@@ -4848,21 +4848,46 @@ static void changes_test_vector_policy(ChangesTest* test, Text row, Text host_is
     }
 }
 
+// The step named NAME in TEXT, at or after AFTER, whose lines up to the next step hold every one of the NULL-terminated
+// NEEDLES and none of AVOID (NULL for none): the step's start, or NULL.
+static const char* changes_step_holding(const char* after, const char* name, const char* const* needles, const char* avoid)
+{
+    char line[256];
+    snprintf(line, sizeof(line), "\n      - name: %s\n", name);
+    const char* step = after != NULL ? strstr(after, line) : NULL;
+    const char* next = step != NULL ? strstr(step + 1, "\n      - ") : NULL;
+    const size_t length = step == NULL ? 0 : next != NULL ? (size_t)(next - step) : strlen(step);
+    bool valid = step != NULL;
+    for (uint32_t i = 0; valid && needles[i] != NULL; i += 1)
+    {
+        const char* at = strstr(step, needles[i]);
+        valid = at != NULL && (size_t)(at - step) < length;
+    }
+    const char* avoided = valid && avoid != NULL ? strstr(step, avoid) : NULL;
+    valid = valid && (avoided == NULL || (size_t)(avoided - step) >= length);
+    return valid ? step : NULL;
+}
+
 // The AVX-512 jobs' draws (.github/workflows/drawn.yml, #2924): its draws are changes_draw_scaffold's; its first draw
-// has 3 candidates per item (9 for the fuzz campaigns' 3, which tools/ci/vector-draw.sh's table names, 3 otherwise), and
-// every draw and collector of a job fails fast where its job's workflow did; the fuzz campaigns are the items' shards
-// 1 to 3, the frontend, the ELF import's override and the crash-replay proof; each job's own steps, between the
-// draw's record and the item's evidence, run only for a candidate that took an item; and its ledgers and verdict are
-// the job's row's.
+// has 3 candidates for the job's one item, which tools/ci/vector-draw.sh's table names (the fuzz campaigns' one item
+// since #4616), and every draw and collector of a job fails fast where its job's workflow did; each job's own steps,
+// between the draw's record and the item's evidence, run only for a candidate that took an item; and its ledgers and
+// verdict are the job's row's. The fuzz row's item runs the three campaigns in one tree for the explicit vector target,
+// in order, between the sanitizers' fatal policy with its detectors' proofs and the audit of every report: the frontend
+// (fuzz.c), the ELF import's override (entry_override.c) and the crash-replay proof (entry_probe.c), each built on its
+// own entry, a later one's build compiling main.c alone; the two fuzzing campaigns with seed 133, the bounded inputs
+// (100,000 on a schedule or dispatch), the dictionary and the seeds; the proof with its planted abort, its one crash
+// input and its exact replay; a later campaign once the tree is built, after an earlier one's failure too but in a
+// pull request's or merge-queue candidate's job, which fails fast. Every run keeps the campaigns' records, a failed one
+// alone the executables.
 #define BUSTER_CHANGES_DRAWN_WORKFLOW ".github/workflows/drawn.yml"
 static bool changes_drawn_policy(Text drawn, Text script)
 {
     const char* text = text_terminated(drawn);
     static const char* const required[] = {
-        "\n        candidate: ${{ fromJSON(inputs.row == 'fuzz' && '[1, 2, 3, 4, 5, 6, 7, 8, 9]' || '[1, 2, 3]') }}\n",
-        "\n      BUSTER_DRAW_CANDIDATES: ${{ inputs.row == 'fuzz' && '9' || '3' }}\n",
-        "\n                  entries=(frontend elf-override crash-replay-proof)\n",
-        "\n                  sources=(src/buster/compiler/fuzz.c tests/fuzz/entry_override.c tests/fuzz/entry_probe.c)\n",
+        "\n        candidate: [1, 2, 3]\n",
+        "\n      BUSTER_DRAW_CANDIDATES: '3'\n",
+        "\n                  settings=(BUSTER_HOST_ARCH=vector BUSTER_SANITIZER=address BUSTER_FUZZ_AVAILABLE=1 BUSTER_LINKER=lld)\n",
         "\n  BUSTER_DRAW_ROW: ${{ inputs.row }}\n",
         "\n          ref: ${{ github.sha }}\n          persist-credentials: false\n",
     };
@@ -4872,11 +4897,81 @@ static bool changes_drawn_policy(Text drawn, Text script)
         valid = valid && strstr(text, required[i]) != NULL;
     }
     valid = valid && changes_count(text, "\n      fail-fast: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}\n") == 4;
-    valid = valid && strstr(text_terminated(script), "\n        fuzz) configurations=(fuzz) every_item=(f1 f2 f3) ;;\n") != NULL;
+    valid = valid && strstr(text_terminated(script), "\n        fuzz) configurations=(fuzz) every_item=(f1) ;;\n") != NULL;
+    // The fuzz campaigns, in their order: each step holds what it must.
+    static const char* const policy[] = { "\n          bash tools/ci/sanitizers.sh configure \"$RUNNER_TEMP/sanitizer-reports\"\n",
+                                          "\n          bash tools/ci/sanitizers.sh probe \"$RUNNER_TEMP/sanitizer-probes\"\n", NULL };
+    static const char* const frontend_build[] = {
+        "\n        if: env.BUSTER_SHARD != '' && inputs.row == 'fuzz'\n",
+        "\n          BUSTER_FUZZ_CAMPAIGN: frontend\n          BUSTER_FUZZ_ENTRY: src/buster/compiler/fuzz.c\n",
+        "\n        run: &fuzz-build |\n",
+        "\n          \"$compiler\" -fsyntax-only tests/fuzz/corpus/basic.c\n",
+        "if [ \"$BUSTER_FUZZ_CAMPAIGN\" != frontend ] && ! grep -Eq '^build\\.sh: Release: 1 units compiled, ' \"$campaign/build.log\"; then\n",
+        NULL,
+    };
+    static const char* const frontend_run[] = {
+        "\n          BUSTER_FUZZ_CAMPAIGN: frontend\n",
+        "\n        run: &fuzz-run |\n",
+        "\n          cp tests/fuzz/corpus/* \"$campaign/corpus/\"\n",
+        "\n          if [ \"$GITHUB_EVENT_NAME\" = schedule ] || [ \"$GITHUB_EVENT_NAME\" = workflow_dispatch ]; then runs=100000; fi\n",
+        "\n          \"$BUSTER_COMPILER\" --fuzz -seed=133 -runs=\"$runs\" -max_len=4096 -timeout=10 -rss_limit_mb=4096 \\\n"
+        "            -dict=tests/fuzz/c.dict -artifact_prefix=\"$campaign/artifacts/\" \\\n"
+        "            \"$campaign/corpus\" 2>&1 | tee \"$campaign/fuzzer.log\"\n",
+        "\n              grep -Fq 'Buster fuzz entry: ELF import' \"$campaign/fuzzer.log\"\n",
+        NULL,
+    };
+    static const char* const override_build[] = {
+        "\n        if: ${{ !cancelled() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz' && steps.fuzz-build-frontend.outcome == 'success' && (success() || (github.event_name != 'pull_request' && github.event_name != 'merge_group')) }}\n",
+        "\n          BUSTER_FUZZ_CAMPAIGN: elf-override\n          BUSTER_FUZZ_ENTRY: tests/fuzz/entry_override.c\n",
+        "\n        run: *fuzz-build\n",
+        NULL,
+    };
+    static const char* const override_run[] = {
+        "\n        if: ${{ !cancelled() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz' && steps.fuzz-build-elf-override.outcome == 'success' }}\n",
+        "\n          BUSTER_FUZZ_CAMPAIGN: elf-override\n",
+        "\n        run: *fuzz-run\n",
+        NULL,
+    };
+    static const char* const proof_build[] = {
+        "\n        if: ${{ !cancelled() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz' && steps.fuzz-build-frontend.outcome == 'success' && (success() || (github.event_name != 'pull_request' && github.event_name != 'merge_group')) }}\n",
+        "\n          BUSTER_FUZZ_CAMPAIGN: crash-replay-proof\n          BUSTER_FUZZ_ENTRY: tests/fuzz/entry_probe.c\n",
+        "\n        run: *fuzz-build\n",
+        NULL,
+    };
+    static const char* const proof[] = {
+        "\n        if: ${{ !cancelled() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz' && steps.fuzz-build-crash-replay-proof.outcome == 'success' }}\n",
+        "\n          printf %s BUSTER_FUZZ_ENTRY_PROBE > \"$campaign/corpus/trigger\"\n",
+        "\n          planted \"$BUSTER_COMPILER\" --fuzz -seed=133 -runs=2 -artifact_prefix=\"$campaign/artifacts/\" \\\n",
+        "\n          test \"$status\" -eq 77\n          grep -Fq 'libFuzzer: deadly signal' \"$campaign/fuzzer.log\"\n",
+        "\n          test \"${#artifacts[@]}\" -eq 1\n          cmp \"$campaign/corpus/trigger\" \"${artifacts[0]}\"\n",
+        "\n          test \"$status\" -eq 77\n          grep -Fq 'libFuzzer: deadly signal' \"$campaign/fuzzer-replay.log\"\n",
+        "\n          test \"${#reports[@]}\" -eq 2\n",
+        "\n              grep -Fq 'in buster_fuzz_test_input' \"$report\"\n              grep -Fq 'tests/fuzz/entry_probe.c:' \"$report\"\n",
+        NULL,
+    };
+    static const char* const audit[] = { "\n        if: ${{ !cancelled() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz' }}\n",
+                                         "\n        run: bash tools/ci/sanitizers.sh audit \"$RUNNER_TEMP/sanitizer-reports\"\n", NULL };
+    static const char* const records[] = { "\n        if: always() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz'\n", "\n            ${{ runner.temp }}/fuzz-frontend\n",
+                                           "\n            ${{ runner.temp }}/fuzz-elf-override\n", "\n            ${{ runner.temp }}/fuzz-crash-replay-proof\n",
+                                           "\n            !${{ runner.temp }}/fuzz-*/compiler\n", "\n            ${{ runner.temp }}/sanitizer-reports\n",
+                                           "\n            ${{ runner.temp }}/sanitizer-probes\n", NULL };
+    static const char* const executables[] = { "\n        if: failure() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz'\n", "\n            build/compiler\n",
+                                               "\n            build/compile_commands.json\n", "\n            ${{ runner.temp }}/fuzz-*/compiler\n", NULL };
+    const char* campaign = changes_step_holding(text, "Set fatal sanitizer policy and verify detectors", policy, NULL);
+    campaign = changes_step_holding(campaign, "Build the frontend campaign's entry and check ordinary dispatch", frontend_build, NULL);
+    campaign = changes_step_holding(campaign, "Fuzz the frontend with retained seeds and deterministic mutation seed", frontend_run, NULL);
+    campaign = changes_step_holding(campaign, "Build the ELF import's override's entry and check ordinary dispatch", override_build, NULL);
+    campaign = changes_step_holding(campaign, "Fuzz the ELF import's override with retained seeds and deterministic mutation seed", override_run, NULL);
+    campaign = changes_step_holding(campaign, "Build the crash-replay proof's planted entry and check ordinary dispatch", proof_build, NULL);
+    campaign = changes_step_holding(campaign, "Prove entry override, crash preservation and exact-input replay", proof, NULL);
+    campaign = changes_step_holding(campaign, "Reject every unexpected sanitizer diagnostic", audit, NULL);
+    campaign = changes_step_holding(campaign, "Preserve every campaign's corpus, crash inputs, logs and reports", records, "\n            build/");
+    campaign = changes_step_holding(campaign, "Preserve the failed run's executables and compile commands", executables, NULL);
+    valid = valid && campaign != NULL;
     // Each job's steps: every step after the draw's record, up to the item's evidence, runs only with an item.
     const char* first = strstr(text, "\n      - name: Record the draw\n");
     const char* last = strstr(text, "\n      - name: Write the vector item's evidence\n");
-    valid = valid && first != NULL && last != NULL && first < last;
+    valid = valid && first != NULL && last != NULL && first < last && first < campaign && campaign < last;
     uint32_t steps = 0;
     for (const char* step = first != NULL ? strstr(first + 1, "\n      - name: ") : NULL; valid && step != NULL && step < last; step = strstr(step + 1, "\n      - name: "))
     {
@@ -4900,14 +4995,32 @@ static void changes_test_drawn_policy(ChangesTest* test, Text drawn, Text script
         const char* after;
         const char* name;
     } mutants[] = {
-        { 0, "'[1, 2, 3, 4, 5, 6, 7, 8, 9]' || '[1, 2, 3]'", "'[1, 2, 3, 4, 5, 6]' || '[1, 2, 3]'", "a fuzz draw of fewer than 3 candidates per campaign" },
-        { 0, "inputs.row == 'fuzz' && '9' || '3'", "inputs.row == 'fuzz' && '6' || '3'", "a fuzz collector waiting for other candidates than the draw's" },
-        { 0, "entries=(frontend elf-override crash-replay-proof)", "entries=(frontend crash-replay-proof)", "a missing fuzz campaign" },
-        { 0, "sources=(src/buster/compiler/fuzz.c tests/fuzz/entry_override.c tests/fuzz/entry_probe.c)", "sources=(src/buster/compiler/fuzz.c tests/fuzz/entry_probe.c tests/fuzz/entry_override.c)", "fuzz campaigns on each other's entries" },
-        { 1, "fuzz) configurations=(fuzz) every_item=(f1 f2 f3) ;;", "fuzz) configurations=(fuzz) every_item=(f1 f2) ;;", "a fuzz campaign without an item" },
+        { 0, "        candidate: [1, 2, 3]\n", "        candidate: [1, 2]\n", "a draw of fewer than 3 candidates" },
+        { 0, "      BUSTER_DRAW_CANDIDATES: '3'\n", "      BUSTER_DRAW_CANDIDATES: '2'\n", "a collector waiting for other candidates than the draw's" },
+        { 1, "fuzz) configurations=(fuzz) every_item=(f1) ;;", "fuzz) configurations=(fuzz) every_item=(f1 f2 f3) ;;", "the fuzz campaigns drawn as items of their own again" },
+        { 0, "settings=(BUSTER_HOST_ARCH=vector BUSTER_SANITIZER=address", "settings=(BUSTER_HOST_ARCH=native BUSTER_SANITIZER=address", "the fuzz campaigns on the native target" },
+        { 0, "          BUSTER_FUZZ_CAMPAIGN: frontend\n          BUSTER_FUZZ_ENTRY: src/buster/compiler/fuzz.c\n", "          BUSTER_FUZZ_CAMPAIGN: frontend\n          BUSTER_FUZZ_ENTRY: tests/fuzz/entry_override.c\n", "the frontend campaign on another entry" },
+        { 0, "          BUSTER_FUZZ_ENTRY: tests/fuzz/entry_override.c\n", "          BUSTER_FUZZ_ENTRY: src/buster/compiler/fuzz.c\n", "the ELF override's campaign on another entry" },
+        { 0, "          BUSTER_FUZZ_ENTRY: tests/fuzz/entry_probe.c\n", "          BUSTER_FUZZ_ENTRY: tests/fuzz/entry_override.c\n", "the crash-replay proof on another entry" },
+        { 0, "      - name: Fuzz the frontend with retained seeds and deterministic mutation seed\n", "      - name: Fuzz nothing\n", "a missing frontend campaign" },
+        { 0, "          BUSTER_FUZZ_CAMPAIGN: elf-override\n        run: *fuzz-run\n", "          BUSTER_FUZZ_CAMPAIGN: elf-override\n        run: true\n", "a missing ELF override's campaign" },
+        { 0, "      - name: Prove entry override, crash preservation and exact-input replay\n", "      - name: Prove nothing\n", "a missing crash-replay proof" },
+        { 0, "test \"$status\" -eq 77\n          grep -Fq 'libFuzzer: deadly signal' \"$campaign/fuzzer-replay.log\"", "grep -Fq 'libFuzzer: deadly signal' \"$campaign/fuzzer-replay.log\"", "a crash proof without its exact replay" },
+        { 0, "--fuzz -seed=133 -runs=\"$runs\"", "--fuzz -runs=\"$runs\"", "a campaign without its mutation seed" },
+        { 0, "then runs=100000; fi", "then runs=10000; fi", "the scheduled campaigns' inputs bounded as a candidate's" },
+        { 0, "-dict=tests/fuzz/c.dict ", "", "a campaign without its dictionary" },
+        { 0, "! grep -Eq '^build\\.sh: Release: 1 units compiled, '", "! grep -Eq '^build\\.sh: Release: [0-9]* units compiled, '", "a later campaign that may build the whole tree again" },
+        { 0, "steps.fuzz-build-frontend.outcome == 'success' && (success()", "steps.fuzz-build-frontend.outcome == 'failure' && (success()", "a later campaign that doesn't follow the tree's build" },
+        { 0, "(success() || (github.event_name != 'pull_request' && github.event_name != 'merge_group')) }}\n        env:\n          BUSTER_FUZZ_CAMPAIGN: crash-replay-proof", "(success() || github.event_name != 'schedule') }}\n        env:\n          BUSTER_FUZZ_CAMPAIGN: crash-replay-proof", "a merge-queue candidate's campaign after an earlier one's failure" },
+        { 0, "steps.fuzz-build-frontend.outcome == 'success' && (success() || (github.event_name != 'pull_request' && github.event_name != 'merge_group')) }}\n        env:\n          BUSTER_FUZZ_CAMPAIGN: elf-override", "steps.fuzz-build-frontend.outcome == 'success' && success() }}\n        env:\n          BUSTER_FUZZ_CAMPAIGN: elf-override", "a scheduled run's later campaign skipped after an earlier one's failure" },
+        { 0, "          bash tools/ci/sanitizers.sh probe \"$RUNNER_TEMP/sanitizer-probes\"\n", "", "the campaigns without their detectors' proofs" },
+        { 0, "        run: bash tools/ci/sanitizers.sh audit \"$RUNNER_TEMP/sanitizer-reports\"\n", "        run: true\n", "the campaigns without their reports' audit" },
+        { 0, "            ${{ runner.temp }}/sanitizer-probes\n            LICENSE\n", "            ${{ runner.temp }}/sanitizer-probes\n            build/compiler\n            LICENSE\n", "the executable uploaded by every run" },
+        { 0, "        if: failure() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz'\n", "        if: always() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz'\n", "the executables uploaded by a passing run" },
+        { 0, "            build/compiler\n            build/compile_commands.json\n", "            build/compile_commands.json\n", "a failed run's executable lost" },
         { 0, "    strategy:\n      fail-fast: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}", "    strategy:\n      fail-fast: false", "a candidate's job that doesn't fail fast" },
         { 0, "      - name: Check the build's regressions\n        if: env.BUSTER_SHARD != '' && inputs.row == 'regressions'", "      - name: Check the build's regressions\n        if: inputs.row == 'regressions'", "a job's step in every redraw" },
-        { 0, "      - name: Preserve corpus, crash inputs, reports and the matching executable\n        if: always() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz'", "      - name: Preserve corpus, crash inputs, reports and the matching executable\n        if: always() && inputs.row == 'fuzz'", "a job's upload in every redraw" },
+        { 0, "      - name: Preserve every campaign's corpus, crash inputs, logs and reports\n        if: always() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz'", "      - name: Preserve every campaign's corpus, crash inputs, logs and reports\n        if: always() && inputs.row == 'fuzz'", "a job's upload in every redraw" },
         { 0, "      - name: Check out triggering commit\n        if: env.BUSTER_SHARD != ''\n", "      - name: Check out triggering commit\n", "a redraw's checkout" },
         { 0, "          ref: ${{ github.sha }}\n          persist-credentials: false\n", "          ref: main\n          persist-credentials: false\n", "a job on a moving revision" },
         { 0, "      BUSTER_DRAW_LEVEL: '4'\n      BUSTER_DRAW_CANDIDATE: ${{ matrix.candidate }}\n    steps: *job-steps\n", "      BUSTER_DRAW_LEVEL: '4'\n      BUSTER_DRAW_CANDIDATE: ${{ matrix.candidate }}\n    steps: []\n", "a draw without the job's steps" },
