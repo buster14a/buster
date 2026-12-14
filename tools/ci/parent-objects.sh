@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 # Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-# On a merge group's vector sanitizer row, ccache preprocesses with the current compiler. Its only remote store is
-# a read-only directory from a passing first-parent ancestor's queue run. Every run starts an empty local store.
+# On a merge group's vector row, its plain configuration's builder (n1) and its sanitizer configurations', ccache
+# preprocesses with the current compiler. Its only remote store is a read-only directory from a passing first-parent
+# ancestor's queue run. Every run starts an empty local store. A pull request's plain builder reads the same archives
+# from its base's ancestry, and publishes none (#4617).
 set -euo pipefail
 shopt -s inherit_errexit
 root=${RUNNER_TEMP:?}/parent-objects
@@ -35,12 +37,17 @@ prepare()
     fi
 }
 
-# Query exact SHAs, nearest first, until one has passed. Only its three row archives are looked up.
+# Query exact SHAs, nearest first, until one has passed. Only its row archives are looked up: the four configurations'
+# on a merge group, the plain one's on a pull request, whose row has no other.
 # The shallow consumers can reproduce every link using the intervening raw Git commit objects in their handoff.
 discover()
 {
     local directory=$1 parent run attempt name id digest runs fields artifact row depth proof
     local api="repos/${GITHUB_REPOSITORY:?}/actions"
+    local -a rows=(none address memory thread)
+    if [ "${GITHUB_EVENT_NAME:?}" = pull_request ]; then
+        rows=(none)
+    fi
     parent=$(git cat-file commit HEAD | first_parent) || return 1
     [ "$(git rev-parse HEAD)" = "${GITHUB_SHA:?}" ] || return 1
     for ((depth = 1; depth <= max_parents; depth++)); do
@@ -61,7 +68,7 @@ discover()
     read -r run attempt <<< "$fields"
     [[ $run =~ ^[0-9]+$ && $attempt =~ ^[0-9]+$ ]] || return 0
     mkdir -p -- "$directory"
-    for row in address memory thread; do
+    for row in "${rows[@]}"; do
         name="compiler-objects-vector-$row-O3-$attempt"
         artifact=$(timeout 5s gh api "$api/runs/$run/artifacts?name=$name&per_page=2") || continue
         fields=$(jq -er --arg name "$name" --arg sha "$parent" --arg run "$run" '
@@ -142,7 +149,7 @@ restore_parent()
     [ -s "$root/entries" ] || return 1
     while IFS= read -r entry; do
         if [[ $entry =~ ^checker-[0-9a-f]{64}-[0-9a-f]{64}\.zst$ ]]; then
-            [[ -z $checker && $row != thread ]] || return 1
+            [[ -z $checker && ($row = address || $row = memory) ]] || return 1
             checker=$entry
             continue
         fi
@@ -161,13 +168,16 @@ restore_parent()
 
 setup()
 {
-    [ "${GITHUB_EVENT_NAME:?}" = merge_group ] && [ "${BUSTER_HOST_ARCH:?}" = vector ]
-    case "${BUSTER_SANITIZER:?}" in address|memory|thread) ;; *) exit 2 ;; esac
+    # A merge group's vector configurations, and a pull request's, whose vector row is the plain one alone.
+    case "${GITHUB_EVENT_NAME:?}:${BUSTER_HOST_ARCH:?}:${BUSTER_SANITIZER:?}" in
+        merge_group:vector:none|merge_group:vector:address|merge_group:vector:memory|merge_group:vector:thread|pull_request:vector:none) ;;
+        *) exit 2 ;;
+    esac
     mkdir "$root"
     # Every consumer reproduces its owner's CMake configuration when verifying the row product.
     printf 'BUSTER_QUEUE_OBJECT_LAUNCHER=%s/tools/ci/parent-objects.sh\n' "$PWD" >> "$GITHUB_ENV"
     case "${BUSTER_VECTOR_ITEM:?}:${GITHUB_RUN_ATTEMPT:?}" in
-        a1:1|a2:1|m1:1|m2:1|t1:1) ;;
+        a1:1|a2:1|m1:1|m2:1|t1:1|n1:1) ;;
         *) return ;;
     esac
     local archive="${BUSTER_HOSTED_OFFLINE:?}/parent-objects/ccache.tar.gz"
@@ -204,6 +214,8 @@ setup()
 publish()
 {
     local tree record relative digest seen=0 count=0 extracted="$root/extracted"
+    # Only a passing merge group's records reach a later candidate or pull request (discover); a pull request reads them.
+    [ "${GITHUB_EVENT_NAME:?}" = merge_group ] || exit 2
     local -A used=()
     local -a directories
     tree=$(dirname "$(dirname "$(./build.sh print-output --config Release)")")

@@ -974,9 +974,8 @@ static bool cbuiltin_lower_slot_valid(const CBuiltinLowerBuffer* buffer, uint32_
            (!wide || (buffer->local_flags[slot] & BUSTER_TYPED_LOCAL_ADDRESS_TAKEN) != 0);
 }
 
-static CBuiltinLowerResult cbuiltin_lower_append(CBuiltinLowerBuffer* buffer, const CBuiltinLowerCall* call, bool vector)
+static CBuiltinLowerResult cbuiltin_lower_append(CBuiltinLowerBuffer* buffer, const CBuiltinLowerCall* call)
 {
-    (void)vector;
 
     CBuiltinLowerResult result = { 0 };
     CBuiltinLowerRecipe recipe = { 0 };
@@ -1055,30 +1054,18 @@ static CBuiltinLowerResult cbuiltin_lower_append(CBuiltinLowerBuffer* buffer, co
             result.count = recipe.count;
             result.temporary_first = buffer->local_count;
             result.temporary_count = added;
-            if (BUSTER_VECTOR_PATH(vector))
+            for (uint32_t i = 0; i < recipe.count; i += 64)
             {
-                for (uint32_t i = 0; i < recipe.count; i += 64)
-                {
-                    const uint32_t remaining = recipe.count - i < 64 ? recipe.count - i : 64;
-                    const __mmask64 mask = UINT64_MAX >> (64 - remaining);
-                    _mm512_mask_storeu_epi8(buffer->kinds + buffer->count + i, mask, _mm512_maskz_loadu_epi8(mask, recipe.kinds + i));
-                    _mm512_mask_storeu_epi8(buffer->classes + buffer->count + i, mask, _mm512_maskz_loadu_epi8(mask, recipe.classes + i));
-                }
-                for (uint32_t i = 0; i < recipe.count; i += 8)
-                {
-                    const uint32_t remaining = recipe.count - i < 8 ? recipe.count - i : 8;
-                    const __mmask8 mask = (__mmask8)(UINT32_C(255) >> (8 - remaining));
-                    _mm512_mask_storeu_epi64(buffer->values + buffer->count + i, mask, _mm512_maskz_loadu_epi64(mask, recipe.values + i));
-                }
+                const uint32_t remaining = recipe.count - i < 64 ? recipe.count - i : 64;
+                const __mmask64 mask = UINT64_MAX >> (64 - remaining);
+                _mm512_mask_storeu_epi8(buffer->kinds + buffer->count + i, mask, _mm512_maskz_loadu_epi8(mask, recipe.kinds + i));
+                _mm512_mask_storeu_epi8(buffer->classes + buffer->count + i, mask, _mm512_maskz_loadu_epi8(mask, recipe.classes + i));
             }
-            else
+            for (uint32_t i = 0; i < recipe.count; i += 8)
             {
-                for (uint32_t i = 0; i < recipe.count; i += 1)
-                {
-                    buffer->kinds[buffer->count + i] = recipe.kinds[i];
-                    buffer->classes[buffer->count + i] = recipe.classes[i];
-                    buffer->values[buffer->count + i] = recipe.values[i];
-                }
+                const uint32_t remaining = recipe.count - i < 8 ? recipe.count - i : 8;
+                const __mmask8 mask = (__mmask8)(UINT32_C(255) >> (8 - remaining));
+                _mm512_mask_storeu_epi64(buffer->values + buffer->count + i, mask, _mm512_maskz_loadu_epi64(mask, recipe.values + i));
             }
             memset(buffer->local_classes + buffer->local_count, BUSTER_TYPED_CLASS_U64, added);
             memset(buffer->local_flags + buffer->local_count, 0, added);
@@ -1097,17 +1084,10 @@ static CBuiltinLowerResult cbuiltin_lower_append(CBuiltinLowerBuffer* buffer, co
     return result;
 }
 
-static CBuiltinLowerResult cbuiltin_lower_scalar(CBuiltinLowerBuffer* buffer, const CBuiltinLowerCall* call);
 
 static CBuiltinLowerResult cbuiltin_lower(CBuiltinLowerBuffer* buffer, const CBuiltinLowerCall* call)
 {
-    const CBuiltinLowerResult result = cbuiltin_lower_append(buffer, call, true);
-    return result;
-}
-
-static CBuiltinLowerResult cbuiltin_lower_scalar(CBuiltinLowerBuffer* buffer, const CBuiltinLowerCall* call)
-{
-    const CBuiltinLowerResult result = cbuiltin_lower_append(buffer, call, false);
+    const CBuiltinLowerResult result = cbuiltin_lower_append(buffer, call);
     return result;
 }
 

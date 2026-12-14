@@ -178,7 +178,7 @@ static void check_test_warning_render(CheckTest* test)
             .collect_diagnostics = true,
             .diagnostics = output,
         };
-        const ParseOptions parsing = { .extension_metadata = true, .scalar = scalar != 0 };
+        const ParseOptions parsing = { .extension_metadata = true};
         CheckInput input = { 0 };
         bool ready = output != NULL && retained.base != NULL && scratch.base != NULL && check_test_types_open(&types) &&
                      intern_initialize(&identifiers) && pp_initialize(&pp, &preprocessing, &identifiers) &&

@@ -53,6 +53,11 @@ env:
   # Nothing here reads the executable's debug information, which takes a fifth of the build's time; the inventory's own
   # build.sh calls (check-call-graph) configure and build in the checkout's tree.
   BUSTER_DEBUG_INFO: '0'
+  # The benchmark units leave every row's executable, as they always left a sanitizer build's (#2639): nothing these rows
+  # run calls their commands (BUSTER_OMIT_BENCHMARKS, #4617; docs/commands/build.md, "Develop"). benchmark-lexer's
+  # unit stays for "Confirm the vector kernels run on this CPU", and test-preprocessor and test-executable take the
+  # others' stand-ins. A plain row's builder compiles 23 units fewer, and the SQLite comparison's base build too.
+  BUSTER_OMIT_BENCHMARKS: '1'
   # The prepared offline inputs' handoff, which a feedback record names so that its replay prefers them (#1427).
   BUSTER_FEEDBACK_HOSTED_TOOLS: ${{ inputs.hosted-tools }}
   # The vector row's configurations (#2033): its sanitizers, `none` on a pull request and all four on the runs that run
@@ -325,8 +330,11 @@ jobs:
           git worktree add --detach "$RUNNER_TEMP/count-base" HEAD^1
           bash tools/ci/compile-count.sh check "$RUNNER_TEMP/count-base" "$GITHUB_WORKSPACE" "$BUSTER_CORPUS" "$RUNNER_TEMP/compile-count"
 
+      # A merge group's vector configurations, the plain one's builder too (#4617), and a pull request's plain row, which
+      # reads the passing queue runs' objects and publishes none. Every item sets the launcher, which the product's
+      # identity covers; item 1 of each restores (tools/ci/parent-objects.sh).
       - name: Set up verified first-parent compiler objects
-        if: github.event_name == 'merge_group' && inputs.host_arch == 'vector' && env.BUSTER_SHARD != '' && env.BUSTER_SANITIZER != 'none'
+        if: (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && env.BUSTER_SANITIZER == 'none')) && inputs.host_arch == 'vector' && env.BUSTER_SHARD != ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash tools/ci/parent-objects.sh setup
@@ -477,7 +485,7 @@ jobs:
       - name: Check this product's compiler object records
         id: compiler-objects
         continue-on-error: true
-        if: env.BUSTER_PARENT_OBJECT_CACHE != '' && env.BUSTER_VECTOR_BUILDER == '1'
+        if: github.event_name == 'merge_group' && env.BUSTER_PARENT_OBJECT_CACHE != '' && env.BUSTER_VECTOR_BUILDER == '1'
         run: bash tools/ci/parent-objects.sh publish
 
       - name: Publish compiler objects for the next queue candidate
@@ -753,7 +761,7 @@ jobs:
           retention-days: 14
 
       - name: Compile main.c alone under TSan or MSan
-        # The parallel list's main.c -c heading leaves its three compiles to this step under TSan and MSan: they peak
+        # The parallel list's main.c -c heading leaves its two compiles to this step under TSan and MSan: they peak
         # at 10.2 GiB and 6.6 GiB, too much beside the suite but within the runner alone. docs/ci.md records the
         # measurements and the coverage boundary.
         if: ${{ success() && (env.BUSTER_SANITIZER == 'thread' || env.BUSTER_SANITIZER == 'memory') && env.BUSTER_SHARD == '1' }}
@@ -766,8 +774,6 @@ jobs:
           objects=$(mktemp -d)
           "$BUSTER_COMPILER" --lanes 1 --verify -c "${flags[@]}" -o "$objects/selected.o" -DBUSTER_COMPLETE_DRIVER=1 src/buster/compiler/main.c
           "$BUSTER_COMPILER" --lanes 1 --verify --lower-all -c "${flags[@]}" -o "$objects/all.o" -DBUSTER_COMPLETE_DRIVER=1 src/buster/compiler/main.c
-          "$BUSTER_COMPILER" --scalar --lanes 1 --verify --lower-all -c "${flags[@]}" -o "$objects/all-scalar.o" -DBUSTER_COMPLETE_DRIVER=1 src/buster/compiler/main.c
-          cmp "$objects/all.o" "$objects/all-scalar.o"
           rm -r "$objects"
 
       - name: Reject sanitizer reports even from expected-failure subprocesses

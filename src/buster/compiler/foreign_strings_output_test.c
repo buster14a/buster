@@ -296,17 +296,15 @@ static void foreign_strings_output_no_saving(ForeignTestTally* tally, const Fore
         ForeignLink view = *converted;
         view.objects = maps;
         Foreign input = {
-            .path = foreign->path,
             .objects = foreign->objects + 1,
             .object_count = 2,
         };
         const uint64_t mark = arena->length;
-        for (uint32_t test = 0; test < 4; test += 1)
+        for (uint32_t test = 0; test < 3; test += 1)
         {
             const bool selected = test == 1 || test == 2;
             maps[1].section_atoms[section] = selected ? atom : 0;
             view.link.atoms.size[atom] = test == 2 ? 7 : 8;
-            input.path = test == 3 ? (ForeignPath)255 : foreign->path;
             ForeignStringsMerge result;
             uint8_t poison[sizeof(result)];
             memset(poison, 0xa5, sizeof(poison));
@@ -323,7 +321,7 @@ static void foreign_strings_output_no_saving(ForeignTestTally* tally, const Fore
             else
             {
                 foreign_test_expect(tally, error == FOREIGN_STRINGS_ERROR_INPUT && memcmp(&result, poison, sizeof(result)) == 0 && arena->length == mark,
-                                    "a partial code unit or invalid empty-input path preserves the result and arena", 0);
+                                    "a partial code unit preserves the result and arena", 0);
             }
         }
         view.link.atoms.size[atom] = 8;
@@ -391,7 +389,7 @@ static void foreign_strings_output_program(ForeignTestTally* tally, const char* 
         {
             const uint64_t iteration = arena->length;
             Foreign foreign;
-            foreign_run(&foreign, &command, path == 0 ? FOREIGN_PATH_EXACT : FOREIGN_PATH_VECTOR, foreign_test_lanes[lane], 0);
+            foreign_run(&foreign, &command, foreign_test_lanes[lane], 0);
             Arena names = arena_reserve(1ull << 20);
             Arena snapshots = arena_reserve(1ull << 22);
             ForeignLink converted = { 0 };

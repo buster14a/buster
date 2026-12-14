@@ -13,7 +13,7 @@ test "$(uname -m)" = x86_64
 . /etc/os-release
 test "$VERSION_ID" = 26.04
 here=$(cd -- "$(dirname -- "$0")" && pwd)
-bash "$here/hosted-release.sh" verify "$BUSTER_HOSTED_RELEASES"
+bash "$here/hosted-release.sh" verify-once "$BUSTER_HOSTED_RELEASES"
 # The packages (hosted-offline.sh's list) come from the closure the preparation
 # job downloaded, with no apt-get update and no download (#2275): a resolver
 # outage on Ubuntu's mirror names failed every hosted job for over half an hour

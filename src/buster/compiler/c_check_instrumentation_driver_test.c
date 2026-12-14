@@ -73,7 +73,7 @@ static void check_test_driver_instrumentation(CheckTest* test, const char* execu
                 uint32_t count = 1;
                 if (mode >= 2)
                 {
-                    arguments[count++] = mode == 2 ? "check" : mode == 3 ? "--tier1" : "--scalar";
+                    arguments[count++] = mode == 2 ? "check" : mode == 3 ? "--tier1" : "check";
                 }
                 if (mode != 1)
                 {

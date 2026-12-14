@@ -167,7 +167,7 @@ static bool tier0_test_scan_pushes(uint32_t kind, uint32_t class)
 static bool tier0_test_scan_agree(const Tier0Function* function, bool may_leave, uint64_t* taken)
 {
     const bool vector = tier0_validate_accepts(function);
-    const bool scalar = tier0_validate_scalar(function).error == TIER0_OK;
+    const bool scalar = tier0_validate(function).error == TIER0_OK;
     taken[0] += vector ? 1 : 0;
     taken[1] += scalar ? 1 : 0;
     return vector == scalar || (may_leave && scalar);
@@ -333,8 +333,8 @@ static void tier0_test_scan_entries(Tier0TestTally* tally, bool memory, uint64_t
                         {
                             tier0_test_expect(tally, false, "validation", "kind %u class %u after %u and %u, value %" PRIu64 ": the vector path %s, the scalar validator %s (%s)",
                                               kind, class, second, top, values[v], tier0_validate_accepts(&scan.function) ? "takes it" : "leaves it",
-                                              tier0_validate_scalar(&scan.function).error == TIER0_OK ? "takes it" : "refuses it",
-                                              tier0_validate_scalar(&scan.function).rule != 0 ? tier0_validate_scalar(&scan.function).rule : "");
+                                              tier0_validate(&scan.function).error == TIER0_OK ? "takes it" : "refuses it",
+                                              tier0_validate(&scan.function).rule != 0 ? tier0_validate(&scan.function).rule : "");
                         }
                     }
                 }
@@ -440,7 +440,7 @@ static void tier0_test_scan_program(Tier0TestTally* tally, const Tier0Function* 
         copy.count = changed;
         if (!tier0_test_scan_agree(&copy, true, taken))
         {
-            const Tier0Check check = tier0_validate_scalar(&copy);
+            const Tier0Check check = tier0_validate(&copy);
             tier0_test_expect(tally, false, "validation", "seed %" PRIu64 " change %u (way %u at %u): the vector path takes what the scalar validator refuses at %u (%s)", seed,
                               c, way, at, check.node, check.rule != 0 ? check.rule : "");
         }
@@ -519,7 +519,7 @@ static void tier0_test_stream_judge(Tier0TestTally* tally, const char* name, con
         function.values = values;
     }
     const bool vector = tier0_validate_accepts(&function);
-    const Tier0Check scalar = tier0_validate_scalar(&function);
+    const Tier0Check scalar = tier0_validate(&function);
     const Tier0Check selected = tier0_validate(&function);
     const bool same_rule = (selected.rule == 0) == (scalar.rule == 0) && (selected.rule == 0 || strcmp(selected.rule, scalar.rule) == 0);
     taken[0] += vector ? 1 : 0;
@@ -1454,7 +1454,7 @@ static bool tier0_test_meta_check(Tier0TestTally* tally, bool objects, uint32_t 
     }
     tier0_test_meta_stream(&meta);
     const bool vector = tier0_validate_accepts(&meta.function);
-    const Tier0Check scalar = tier0_validate_scalar(&meta.function);
+    const Tier0Check scalar = tier0_validate(&meta.function);
     taken[0] += vector ? 1 : 0;
     taken[1] += scalar.error == TIER0_OK ? 1 : 0;
     tier0_test_expect(tally, vector == (scalar.error == TIER0_OK), "validation", "metadata (%s) field %u [%u] = %" PRIu64 ": the vector path %s, the scalar validator %s (%s at %u)",
@@ -1639,7 +1639,7 @@ static bool tier0_test_meta_judge(Tier0TestTally* tally, Tier0TestMeta* meta, bo
 {
     tier0_test_meta_stream(meta);
     const bool vector = tier0_validate_accepts(&meta->function);
-    const Tier0Check scalar = tier0_validate_scalar(&meta->function);
+    const Tier0Check scalar = tier0_validate(&meta->function);
     const bool valid = scalar.error == TIER0_OK;
     taken[0] += vector ? 1 : 0;
     taken[1] += valid ? 1 : 0;
@@ -2140,7 +2140,7 @@ static void tier0_test_scan_wide_call(Tier0TestTally* tally, uint64_t* taken)
                     tier0_test_stream_add(&stream, BUSTER_TYPED_RETURN, BUSTER_TYPED_CLASS_VOID, 0);
                     function->count = stream.count;
                     const bool vector = tier0_validate_accepts(function);
-                    const bool valid = tier0_validate_scalar(function).error == TIER0_OK;
+                    const bool valid = tier0_validate(function).error == TIER0_OK;
                     taken[0] += vector ? 1 : 0;
                     taken[1] += valid ? 1 : 0;
                     tier0_test_expect(tally, vector == valid, "validation", "a call of %u arguments (%s), arguments %u and %u in registers %#x and %#x: the vector path %s, the scalar validator %s",

@@ -331,7 +331,7 @@ static void check_test_driver_asm_comdat_units(CheckTest* test, const char* clan
         {
             snprintf(objects[p][u], sizeof(objects[p][u]), "%s/asm-comdat-unit-%u-%u.o", directory, u, p);
             char* text = NULL;
-            char* arguments[] = { (char*)(p == 0 ? clang : executable), "-std=gnu17", "-w", "-c", paths[u], "-o", objects[p][u], p == 2 ? "--scalar" : NULL, NULL };
+            char* arguments[] = { (char*)(p == 0 ? clang : executable), "-std=gnu17", "-w", "-c", paths[u], "-o", objects[p][u], NULL };
             const bool built = check_test_driver_spawn(arguments, &text) == 0;
             char description[2048];
             snprintf(description, sizeof(description), "COMDAT units: unit %u's -c by %s: %s", u, p == 0 ? "clang" : p == 1 ? "the vector path" : "the scalar path",
@@ -368,7 +368,7 @@ static void check_test_driver_asm_comdat_units(CheckTest* test, const char* clan
         for (uint32_t route = 0; expected[0] != 0 && route < 3; route += 1)
         {
             char* text = NULL;
-            char* arguments[] = { (char*)executable, "-std=gnu17", "-w", paths[order], paths[1 - order], "-o", program, route == 1 ? "--scalar" : route == 2 ? "--lanes" : NULL,
+            char* arguments[] = { (char*)executable, "-std=gnu17", "-w", paths[order], paths[1 - order], "-o", program, route == 2 ? "--lanes" : NULL,
                                   route == 2 ? "4" : NULL, NULL };
             const bool built = check_test_driver_spawn(arguments, &text) == 0;
             char output[256] = { 0 };
@@ -384,7 +384,7 @@ static void check_test_driver_asm_comdat_units(CheckTest* test, const char* clan
     for (uint32_t route = 0; written && route < 2; route += 1)
     {
         char* text = NULL;
-        char* arguments[] = { (char*)executable, "-std=gnu17", "-w", paths[0], paths[2], "-o", program, route == 1 ? "--scalar" : NULL, NULL };
+        char* arguments[] = { (char*)executable, "-std=gnu17", "-w", paths[0], paths[2], "-o", program, NULL };
         const int status = check_test_driver_spawn(arguments, &text);
         char description[2048];
         snprintf(description, sizeof(description), "COMDAT units: a group of a signature of its own is refused by name in a link of several units (%s): %s",
@@ -684,7 +684,7 @@ static void check_test_driver_asm_definitions(CheckTest* test, const char* clang
             snprintf(objects[p], sizeof(objects[p]), "%s/asm-definition-%u-%u.o", directory, f, p);
             snprintf(programs[p], sizeof(programs[p]), "%s/asm-definition-%u-%u", directory, f, p);
             char* text = NULL;
-            char* arguments[] = { (char*)(p == 0 ? clang : executable), "-std=gnu17", "-O0", "-c", path, "-o", objects[p], p == 2 ? "--scalar" : NULL, NULL };
+            char* arguments[] = { (char*)(p == 0 ? clang : executable), "-std=gnu17", "-O0", "-c", path, "-o", objects[p], NULL };
             const bool compiled = check_test_driver_spawn(arguments, &text) == 0;
             snprintf(description, sizeof(description), "%s: -c by %s: %s", fixtures[f].name, p == 0 ? "clang" : p == 1 ? "the vector path" : "the scalar path",
                      text != NULL ? text : "");
@@ -715,7 +715,7 @@ static void check_test_driver_asm_definitions(CheckTest* test, const char* clang
         {
             snprintf(direct[p], sizeof(direct[p]), "%s/asm-definition-%u-direct-%u", directory, f, p);
             char* text = NULL;
-            char* arguments[] = { (char*)executable, "-std=gnu17", "-O0", path, "-o", direct[p], p == 1 ? "--scalar" : NULL, NULL };
+            char* arguments[] = { (char*)executable, "-std=gnu17", "-O0", path, "-o", direct[p], NULL };
             const bool built = check_test_driver_spawn(arguments, &text) == 0;
             free(text);
             char output[256] = { 0 };
@@ -786,7 +786,7 @@ static void check_test_driver_asm_definitions(CheckTest* test, const char* clang
             char* text = NULL;
             char* arguments[] = { (char*)executable, "-std=gnu17", (route & 4) != 0 ? "-fcommon" : "-fno-common", path, "-o", output, (route & 2) != 0 ? "-c" : NULL,
                                   NULL, NULL };
-            arguments[(route & 2) != 0 ? 7 : 6] = (route & 1) != 0 ? "--scalar" : NULL;
+            arguments[(route & 2) != 0 ? 7 : 6] = NULL;
             const int status = check_test_driver_spawn(arguments, &text);
             const bool refused = !common_definitions[f].fcommon || (route & 4) != 0;
             char description[1024];
@@ -846,7 +846,7 @@ static void check_test_driver_asm_definitions(CheckTest* test, const char* clang
                 char* text = NULL;
                 char* arguments[] = { (char*)executable, "-std=gnu17", common != 0 ? "-fcommon" : "-fno-common", "-fno-caret-diagnostics", path,
                                       mode == 2 ? "-fsyntax-only" : "-o", mode == 2 ? NULL : output, mode == 0 ? "-c" : NULL, NULL, NULL };
-                arguments[mode == 2 ? 6 : mode == 0 ? 8 : 7] = (route & 1) != 0 ? "--scalar" : NULL;
+                arguments[mode == 2 ? 6 : mode == 0 ? 8 : 7] = NULL;
                 const int status = check_test_driver_spawn(arguments, &text);
                 const bool reported = mode == 2       ? status == 0 && (text == NULL || text[0] == 0) :
                                       reason == NULL ? status == 1 && text != NULL && expected != NULL && strcmp(text, expected) == 0 :
@@ -885,7 +885,7 @@ static void check_test_driver_asm_definitions(CheckTest* test, const char* clang
     {
         snprintf(naked_objects[p], sizeof(naked_objects[p]), "%s/asm-naked-code-%u.o", directory, p);
         char* text = NULL;
-        char* arguments[] = { (char*)(p == 0 ? clang : executable), "-std=gnu17", "-c", naked_path, "-o", naked_objects[p], p == 2 ? "--scalar" : NULL, NULL };
+        char* arguments[] = { (char*)(p == 0 ? clang : executable), "-std=gnu17", "-c", naked_path, "-o", naked_objects[p], NULL };
         const bool compiled = check_test_driver_spawn(arguments, &text) == 0;
         char description[1024];
         snprintf(description, sizeof(description), "naked functions' code compiles by %s: %s", p == 0 ? "clang" : p == 1 ? "the vector path" : "the scalar path",
@@ -919,7 +919,7 @@ static void check_test_driver_asm_definitions(CheckTest* test, const char* clang
     for (uint32_t p = 0; temporary_written && p < 2; p += 1)
     {
         char* text = NULL;
-        char* arguments[] = { (char*)executable, "-std=gnu17", "-c", temporary_path, "-o", temporary_object, p == 1 ? "--scalar" : NULL, NULL };
+        char* arguments[] = { (char*)executable, "-std=gnu17", "-c", temporary_path, "-o", temporary_object, NULL };
         const bool compiled = check_test_driver_spawn(arguments, &text) == 0;
         free(text);
         char found[256] = { 0 };
@@ -969,7 +969,7 @@ static void check_test_driver_asm_definitions(CheckTest* test, const char* clang
             char* text = NULL;
             char* arguments[] = { (char*)executable, "-std=gnu17", "-fno-caret-diagnostics", path, mode == 2 ? "-fsyntax-only" : "-o", mode == 2 ? NULL : output,
                                   mode == 0 ? "-c" : NULL, NULL, NULL };
-            arguments[mode == 2 ? 5 : mode == 0 ? 7 : 6] = (route & 1) != 0 ? "--scalar" : NULL;
+            arguments[mode == 2 ? 5 : mode == 0 ? 7 : 6] = NULL;
             const int status = check_test_driver_spawn(arguments, &text);
             const bool reported = mode == 2 ? status == 0 && (text == NULL || text[0] == 0) :
                                   function  ? status == 1 && text != NULL && expected != NULL && strcmp(text, expected) == 0 :

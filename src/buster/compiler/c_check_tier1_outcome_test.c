@@ -692,7 +692,7 @@ static void check_tier1_outcome_tests(CheckLanesTestTally* tally, const char* di
         const bool wrote_caller = parse_test_write(caller, oracle, strlen(oracle));
         for (uint32_t scalar = 0; wrote_caller && scalar < 2; scalar += 1)
         {
-            const char* path = scalar != 0 ? "--scalar" : "--verify";
+            const char* path = "--verify";
             char* compile[] = { (char*)executable, "--tier1", "--tier1-report", "--tier1-refusals", (char*)path, "--lanes", "3", "-c", source, "-o", object, NULL };
             const int status = check_lanes_test_run(compile, errors);
             check_lanes_test_expect(tally, status == 0, "the public mixed-tier driver produces an object", source);

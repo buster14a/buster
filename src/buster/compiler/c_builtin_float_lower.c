@@ -496,9 +496,8 @@ static uint32_t cbuiltin_float_lower_prototype(CBuiltinId id)
     return result;
 }
 
-static CBuiltinLowerResult cbuiltin_float_lower_append(CBuiltinLowerBuffer* buffer, const CBuiltinFloatLowerCall* call, bool vector)
+static CBuiltinLowerResult cbuiltin_float_lower_append(CBuiltinLowerBuffer* buffer, const CBuiltinFloatLowerCall* call)
 {
-    (void)vector;
 
     CBuiltinLowerResult result = { 0 };
     CBuiltinLowerRecipe recipe = { 0 };
@@ -582,30 +581,18 @@ static CBuiltinLowerResult cbuiltin_float_lower_append(CBuiltinLowerBuffer* buff
             result.result_class = classification ? BUSTER_TYPED_CLASS_I32 : absolute || canonicalize ? call->argument_class : constant_class;
             result.temporary_first = buffer->local_count;
             result.temporary_count = recipe.temporary_count;
-            if (BUSTER_VECTOR_PATH(vector))
+            for (uint32_t i = 0; i < recipe.count; i += 64)
             {
-                for (uint32_t i = 0; i < recipe.count; i += 64)
-                {
-                    const uint32_t remaining = recipe.count - i < 64 ? recipe.count - i : 64;
-                    const __mmask64 mask = UINT64_MAX >> (64 - remaining);
-                    _mm512_mask_storeu_epi8(buffer->kinds + buffer->count + i, mask, _mm512_maskz_loadu_epi8(mask, recipe.kinds + i));
-                    _mm512_mask_storeu_epi8(buffer->classes + buffer->count + i, mask, _mm512_maskz_loadu_epi8(mask, recipe.classes + i));
-                }
-                for (uint32_t i = 0; i < recipe.count; i += 8)
-                {
-                    const uint32_t remaining = recipe.count - i < 8 ? recipe.count - i : 8;
-                    const __mmask8 mask = (__mmask8)(UINT32_C(255) >> (8 - remaining));
-                    _mm512_mask_storeu_epi64(buffer->values + buffer->count + i, mask, _mm512_maskz_loadu_epi64(mask, recipe.values + i));
-                }
+                const uint32_t remaining = recipe.count - i < 64 ? recipe.count - i : 64;
+                const __mmask64 mask = UINT64_MAX >> (64 - remaining);
+                _mm512_mask_storeu_epi8(buffer->kinds + buffer->count + i, mask, _mm512_maskz_loadu_epi8(mask, recipe.kinds + i));
+                _mm512_mask_storeu_epi8(buffer->classes + buffer->count + i, mask, _mm512_maskz_loadu_epi8(mask, recipe.classes + i));
             }
-            else
+            for (uint32_t i = 0; i < recipe.count; i += 8)
             {
-                for (uint32_t i = 0; i < recipe.count; i += 1)
-                {
-                    buffer->kinds[buffer->count + i] = recipe.kinds[i];
-                    buffer->classes[buffer->count + i] = recipe.classes[i];
-                    buffer->values[buffer->count + i] = recipe.values[i];
-                }
+                const uint32_t remaining = recipe.count - i < 8 ? recipe.count - i : 8;
+                const __mmask8 mask = (__mmask8)(UINT32_C(255) >> (8 - remaining));
+                _mm512_mask_storeu_epi64(buffer->values + buffer->count + i, mask, _mm512_maskz_loadu_epi64(mask, recipe.values + i));
             }
             memset(buffer->local_classes + buffer->local_count, BUSTER_TYPED_CLASS_U64, recipe.temporary_count);
             memset(buffer->local_flags + buffer->local_count, 0, recipe.temporary_count);
@@ -623,17 +610,10 @@ static CBuiltinLowerResult cbuiltin_float_lower_append(CBuiltinLowerBuffer* buff
     return result;
 }
 
-static CBuiltinLowerResult cbuiltin_float_lower_scalar(CBuiltinLowerBuffer* buffer, const CBuiltinFloatLowerCall* call);
 
 static CBuiltinLowerResult cbuiltin_float_lower(CBuiltinLowerBuffer* buffer, const CBuiltinFloatLowerCall* call)
 {
-    const CBuiltinLowerResult result = cbuiltin_float_lower_append(buffer, call, true);
-    return result;
-}
-
-static CBuiltinLowerResult cbuiltin_float_lower_scalar(CBuiltinLowerBuffer* buffer, const CBuiltinFloatLowerCall* call)
-{
-    const CBuiltinLowerResult result = cbuiltin_float_lower_append(buffer, call, false);
+    const CBuiltinLowerResult result = cbuiltin_float_lower_append(buffer, call);
     return result;
 }
 
