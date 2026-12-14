@@ -867,7 +867,8 @@ static void wf_clear_data_reloc_cold(WfEngine* eng, uint32_t data_off)
     }
 }
 
-// Assemble a complete, valid SysV x86-64 ELF64 ET_REL object in eng->elf_out.
+// The file driver can supply .data directly from its slab at write time.
+// Memory consumers always get the contiguous SysV x86-64 ET_REL object.
 __attribute__((noinline))
 static bool wf_build_elf(WfEngine* eng)
 {
@@ -980,7 +981,8 @@ static bool wf_build_elf(WfEngine* eng)
         {
             memset(out + rodata_off + eng->rodata_used, 0, data_off - (rodata_off + eng->rodata_used));
         }
-        if (eng->data_used != 0u)
+        eng->elf_data_off = eng->elf_direct_data && eng->data_used >= 4096u ? data_off : 0u;
+        if (eng->elf_data_off == 0u && eng->data_used != 0u)
         {
             memcpy(out + data_off, eng->data_sec, eng->data_used);
         }

@@ -22,6 +22,28 @@ The two `--wrap` flags send crtbegin's start-up registration of `.eh_frame` to n
 without them libgcc classifies every FDE in each process (about 180 K instructions, 6 to 9 µs, #4961). Objects do
 not change.
 
+## Single-threaded throughput
+
+The normal drivers select the SIMD paths automatically. The lexer checks ahead for hex lists,
+packs complete comma-terminated bytes, and retains the element count for unsized arrays.
+Decimal runs of one to five digits use the lexer offsets directly. A group falls back to the
+ordinary integer parser if any value could be octal, has a suffix, or falls outside the vector
+window. Small flat records use field masks and shifts to form one output word. The file
+driver can pass large `.data` sections straight to `writev`. The in-memory driver keeps a
+contiguous ELF image.
+
+For normal C, the preprocessor copies each run to the next macro in padded 64-token blocks.
+The call parser filters separators by both parenthesis and brace depth and compresses the
+argument boundaries in one vector for calls with fewer than 64 interior tokens.
+
+On the 9700X, against `05b17d7e`, the static driver took 1.884 ms for 10,001,428 bytes
+of mixed tables (5.31 GB/s, previously 3.799 ms) and 9.823 ms for 9,507,037 bytes of
+`sqlite3.c` (0.968 GB/s, previously 9.955 ms). These are medians of the medians at
+three code placements, each with 25 interleaved pairs in fresh processes. Inputs were
+in the page cache and objects went to tmpfs. For comparisons use the same source mix.
+On SQLite the function bodies alone took 24.8 million user cycles in the warm stage
+profile. The entire 5 GB/s budget at 5.3 GHz is about 10.1 million cycles.
+
 ## M0 instrumentation and verification commands
 
 - **All correctness & sanitizer gates (one command):**
@@ -55,6 +77,9 @@ not change.
     pieces' holes are the only reason to compact the tile.
   - `cond.c`: conditional arms of different types take their usual arithmetic conversions (both arms,
     nested, at spill depth); pointer, struct, `__int128` and long double arms; GNU `a ?: b`.
+  - `dense.c` covers comments, inactive directives, decimal and hex initializers, unsized arrays,
+    packed bitfields, nested calls and the six-register argument boundary. The 65 tile targets
+    from 16 through 80 must each produce the default object's bytes.
   - `tiles.c`: literals of up to five pieces at every column, at every tile target from 16 to 80. A lexing
     round must not end inside a literal, and each object must equal the default target's.
 

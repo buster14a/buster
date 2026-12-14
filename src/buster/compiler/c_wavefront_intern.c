@@ -2792,6 +2792,60 @@ static inline __attribute__((always_inline)) uint32_t wf_emit_idx_zmm32(uint16_t
     return n + c;
 }
 
+// Decimal arrays and struct initializers often occupy whole groups of
+// tokens. Decode consecutive lanes before partitioning by length. Each
+// 16-token group fetches one source line, using the lexer offsets for
+// punctuation as well as numbers. The source tail has BUSTER_WF_SRC_PAD.
+// Only commit after checking all four groups, including the octal rule.
+BUSTER_WF_WARM_FE
+static bool wf_intern_decimal_block(const uint8_t* src, uint32_t* data, const uint8_t* lens, uint64_t integers)
+{
+    __m512i results[4];
+    __m512i bad_digits = _mm512_setzero_si512();
+    __mmask16 bad = 0u;
+    const __m512i one = _mm512_set1_epi32(1);
+    const __m512i four = _mm512_set1_epi32(4);
+    const __m512i ascii = _mm512_set1_epi8('0');
+#pragma clang loop unroll(full)
+    for (uint32_t j = 0u; j < 4u; j += 1u)
+    {
+        const uint32_t i = j * 16u;
+        const __mmask16 numbers = (__mmask16)(integers >> i);
+        const uint32_t base = data[i];
+        const __m512i offsets = _mm512_sub_epi32(_mm512_load_si512(data + i), _mm512_set1_epi32((int)base));
+        const __m512i lengths = _mm512_maskz_cvtepu8_epi32(numbers, _mm_load_si128((const __m128i*)(lens + i)));
+        bad |= _mm512_mask_cmpgt_epu32_mask(numbers, offsets, _mm512_set1_epi32(59));
+        bad |= _mm512_mask_cmpgt_epu32_mask(numbers, _mm512_sub_epi32(lengths, one), four);
+
+        const __m512i bytes = _mm512_sub_epi8(_mm512_loadu_si512(src + base), ascii);
+        const __m512i repeats = _mm512_mullo_epi32(offsets, _mm512_set1_epi32(0x01010101));
+        const __m512i index = _mm512_add_epi32(repeats, _mm512_set1_epi32(0x03020100));
+        const __m512i digits = _mm512_permutexvar_epi8(index, bytes);
+        const __mmask16 leading_zero = _mm512_testn_epi32_mask(digits, _mm512_set1_epi32(255));
+        bad |= _mm512_mask_cmpgt_epi32_mask(leading_zero, lengths, one);
+
+        const __m512i pad = _mm512_max_epi32(_mm512_sub_epi32(four, lengths), _mm512_setzero_si512());
+        const __m512i aligned = _mm512_sllv_epi32(digits, _mm512_slli_epi32(pad, 3));
+        const __m512i pairs = _mm512_maddubs_epi16(aligned, _mm512_set1_epi16(0x010a));
+        const __m512i value = _mm512_madd_epi16(pairs, _mm512_set1_epi32(0x00010064));
+        const __mmask16 five = _mm512_cmpgt_epi32_mask(lengths, four);
+        const __m512i fifth = _mm512_permutexvar_epi8(_mm512_add_epi32(offsets, four), bytes);
+        const __m512i extra = _mm512_maskz_and_epi32(five, fifth, _mm512_set1_epi32(255));
+        bad_digits = _mm512_max_epu8(bad_digits, _mm512_max_epu8(aligned, extra));
+        const __m512i longer = _mm512_add_epi32(_mm512_mullo_epi32(value, _mm512_set1_epi32(10)), extra);
+        results[j] = _mm512_mask_mov_epi32(value, five, longer);
+    }
+    const bool ok = (bad | _mm512_cmpgt_epu8_mask(bad_digits, _mm512_set1_epi8(9))) == 0u;
+    if (ok)
+    {
+        for (uint32_t j = 0u; j < 4u; j += 1u)
+        {
+            _mm512_mask_store_epi32(data + 16u * j, (__mmask16)(integers >> (16u * j)), results[j]);
+        }
+    }
+    return ok;
+}
+
 static inline __attribute__((always_inline)) void wf_intern_chunk64(
     WfEngine* restrict eng, WfTile* restrict tile, uint32_t i, uint32_t blk_end, uint32_t count,
     __mmask64 k_valid, bool is_full, bool saw_char, bool* saw_float_hole,
@@ -2915,6 +2969,20 @@ static void wf_intern_block(WfEngine* eng, uint32_t seg_base, uint32_t blk_start
     const uint32_t full_end = blk_end & ~63u;
     for (; i < full_end; i += 64u)
     {
+        const __m512i group = _mm512_load_si512(tile->kind + i);
+        const uint64_t nums = _mm512_cmpeq_epi8_mask(group, vint);
+        if (__builtin_expect(__builtin_popcountll(nums) >= 20, 0))
+        {
+            _Static_assert(WF_TOK_RBRACE == WF_TOK_LBRACE + 1, "consecutive brace tokens");
+            const __m512i delta = _mm512_sub_epi8(group, _mm512_set1_epi8(WF_TOK_LBRACE));
+            const uint64_t braces = _mm512_cmple_epu8_mask(delta, _mm512_set1_epi8(1));
+            const uint64_t commas = _mm512_cmpeq_epi8_mask(group, _mm512_set1_epi8(WF_TOK_COMMA));
+            if ((nums | braces | commas) == UINT64_MAX && (i + 64u >= count || tile->kind[i + 64u] != WF_TOK_DOT) &&
+                wf_intern_decimal_block(eng->src, tile->data + i, tile->tok_len + i, nums))
+            {
+                continue;
+            }
+        }
         wf_intern_chunk64(eng, tile, i, blk_end, count, (__mmask64)~UINT64_C(0), true, saw_char, saw_float_hole,
                           vident, vint, vchar, vdot, v3, v8, v24, vi64,
                           &n_id8, &n_id24, &nxlong, &nint1, &nint2, &nint3, &nint4p);
