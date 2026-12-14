@@ -44,6 +44,10 @@ typedef enum ForeignDriverTestFixture
     FOREIGN_DRIVER_TEST_LTO_CALL,
     FOREIGN_DRIVER_TEST_SCRIPT_SORT,
     FOREIGN_DRIVER_TEST_NOTE,
+    FOREIGN_DRIVER_TEST_GROUP_PLAIN_A,
+    FOREIGN_DRIVER_TEST_GROUP_PLAIN_B,
+    FOREIGN_DRIVER_TEST_GROUP_CHECK,
+    FOREIGN_DRIVER_TEST_GROUP_GC,
     FOREIGN_DRIVER_TEST_FIXTURES,
 } ForeignDriverTestFixture;
 
@@ -79,6 +83,39 @@ static const ForeignDriverTestSource foreign_driver_test_sources[FOREIGN_DRIVER_
                 ".section .note.GNU-stack,\"\",@progbits\n",
     },
     // An allocated note's defined global (#4993): _start exits 42 iff its address resolves and reads back.
+    // A group without GRP_COMDAT (buster#5048): the same signature in both objects below, so only its COMDAT-ness
+    // (absent) can keep two such groups from being deduplicated against each other.
+    [FOREIGN_DRIVER_TEST_GROUP_PLAIN_A] = {
+        .name = "fdriver_group_plain_a",
+        .text = ".section .data.ng_a,\"awG\",@progbits,ng_sig\n.globl ng_a\n.type ng_a,@object\n"
+                "ng_a:\n.quad 111\n.size ng_a,.-ng_a\n"
+                ".section .note.GNU-stack,\"\",@progbits\n",
+    },
+    [FOREIGN_DRIVER_TEST_GROUP_PLAIN_B] = {
+        .name = "fdriver_group_plain_b",
+        .text = ".section .data.ng_b,\"awG\",@progbits,ng_sig\n.globl ng_b\n.type ng_b,@object\n"
+                "ng_b:\n.quad 222\n.size ng_b,.-ng_b\n"
+                ".section .note.GNU-stack,\"\",@progbits\n",
+    },
+    // Exits 42 only when both plain groups' sections reached the output with their values.
+    [FOREIGN_DRIVER_TEST_GROUP_CHECK] = {
+        .name = "fdriver_group_check",
+        .text = ".section .text.start,\"ax\",@progbits\n.globl _start\n.type _start,@function\n_start:\n"
+                "mov ng_a(%rip),%rax\ncmp $111,%rax\njne 1f\nmov ng_b(%rip),%rax\ncmp $222,%rax\njne 1f\nmov $42,%edi\njmp 2f\n"
+                "1:\nmov $1,%edi\n2:\nmov $60,%eax\nsyscall\n.size _start,.-_start\n"
+                ".section .note.GNU-stack,\"\",@progbits\n",
+    },
+    // A plain group whose code _start calls and whose data nothing references: under --gc-sections the data
+    // survives only as its group mate (buster#5048).
+    [FOREIGN_DRIVER_TEST_GROUP_GC] = {
+        .name = "fdriver_group_gc",
+        .text = ".section .text.ng_fn,\"axG\",@progbits,ng_gc_sig\n.globl ng_fn\n.type ng_fn,@function\n"
+                "ng_fn:\nmov $43,%eax\nret\n.size ng_fn,.-ng_fn\n"
+                ".section .data.ng_mate,\"awG\",@progbits,ng_gc_sig\n.ascii \"NGMATE42\"\n"
+                ".section .text.start,\"ax\",@progbits\n.globl _start\n.type _start,@function\n_start:\n"
+                "call ng_fn\nmov %eax,%edi\nmov $60,%eax\nsyscall\n.size _start,.-_start\n"
+                ".section .note.GNU-stack,\"\",@progbits\n",
+    },
     [FOREIGN_DRIVER_TEST_NOTE] = {
         .name = "fdriver_note",
         .text = ".section .text.start,\"ax\",@progbits\n.globl _start\n.type _start,@function\n_start:\n"
@@ -2621,6 +2658,38 @@ static void foreign_driver_test_exit(ForeignTestTally* tally, const char* direct
     }
 }
 
+// Groups without GRP_COMDAT (clang's profile instrumentation, buster#5048): never deduplicated against another
+// input's group of the same signature, and kept whole under section GC.
+static void foreign_driver_test_plain_groups(ForeignTestTally* tally, const char* directory, ForeignDriverTestFiles* files, Arena* arena)
+{
+    {
+        char* arguments[] = {
+            files->objects[FOREIGN_DRIVER_TEST_GROUP_CHECK],
+            files->objects[FOREIGN_DRIVER_TEST_GROUP_PLAIN_A],
+            files->objects[FOREIGN_DRIVER_TEST_GROUP_PLAIN_B],
+        };
+        foreign_driver_test_invoke(tally, directory, "group_plain", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+    }
+    {
+        char* arguments[] = {
+            (char*)"--scalar",
+            files->objects[FOREIGN_DRIVER_TEST_GROUP_CHECK],
+            files->objects[FOREIGN_DRIVER_TEST_GROUP_PLAIN_A],
+            files->objects[FOREIGN_DRIVER_TEST_GROUP_PLAIN_B],
+        };
+        foreign_driver_test_invoke(tally, directory, "group_plain_scalar", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+    }
+    {
+        char* arguments[] = {
+            (char*)"--gc-sections",
+            files->objects[FOREIGN_DRIVER_TEST_GROUP_GC],
+        };
+        const String8 linked = foreign_driver_test_invoke(tally, directory, "group_plain_gc", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 43, arena);
+        foreign_test_expect(tally, linked.pointer != 0 && memmem(linked.pointer, linked.length, "NGMATE42", 8) != 0,
+                            "a plain group's unreferenced member survives --gc-sections with its referenced mate", 0);
+    }
+}
+
 // GCC's collect2 and LLVM's drivers pass LTO plugin options to the linker. They are taken and ignored when no input
 // needs the plugin; an object or loaded archive member that does is refused by input, member and section.
 static void foreign_driver_test_plugin(ForeignTestTally* tally, const char* directory, ForeignDriverTestFiles* files, Arena* arena)
@@ -3801,6 +3870,7 @@ static bool foreign_driver_test(const char* directory, Arena* arena, bool cross_
         foreign_driver_test_exit(&tally, directory, &files, arena);
         foreign_driver_test_strings(&tally, directory, &files, arena);
         foreign_driver_test_dynamic(&tally, directory, &files, arena, system, runtime.loader_path);
+        foreign_driver_test_plain_groups(&tally, directory, &files, arena);
         foreign_driver_test_plugin(&tally, directory, &files, arena);
         foreign_driver_test_link_options(&tally, directory, &files, arena, runtime.loader_path);
         foreign_driver_test_tls_definition(&tally, directory, &files, arena, cross_check, runtime.loader_path, system);

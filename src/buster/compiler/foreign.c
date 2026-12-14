@@ -409,7 +409,7 @@ struct ForeignObject
     ImportElf elf;
     ImportSymbols symbols;
     uint32_t first_global;
-    // Its COMDAT groups (import_object_groups or import_vector_groups), in section order, with their sections.
+    // Its groups (import_object_groups or import_vector_groups_cached), in section order, with their sections.
     ImportGroup* group_list;
     uint32_t* group_sections;
     uint32_t* group_headers;
@@ -4073,6 +4073,15 @@ static void foreign_object_groups(Foreign* foreign, ForeignRound* round, uint32_
                         groups->hash[at] = link_hash(groups->signature[at], groups->length[at]);
                     }
                 }
+            }
+        }
+        // A group without GRP_COMDAT is never deduplicated (buster#5048): mix its place into its hash, so its record
+        // wins its own entry and the group is kept whole, whatever signature another input's group carries.
+        for (uint32_t g = 0; g < object->group_count; g += 1)
+        {
+            if (!imported.groups[g].comdat)
+            {
+                groups->hash[first_at + g] ^= 0x9e3779b97f4a7c15ULL * ((uint64_t)id + 1) ^ 0xbf58476d1ce4e5b9ULL * ((uint64_t)g + 1);
             }
         }
     }
