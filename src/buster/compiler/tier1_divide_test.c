@@ -206,7 +206,7 @@ static uint32_t tier1_divide_compile(Tier1EmitTest* test, const Tier1DivideCase*
     uint32_t saved = 0;
     if (error == TIER1_EMIT_OK)
     {
-        tier1_emit_test_expect(test, emitted.general == loop && emitted.fixed_count == 2, "the straight-line consumer takes its own divisions, and the CFG consumer a loop's");
+        tier1_emit_test_expect(test, emitted.general && emitted.fixed_count == 2, "the CFG consumer takes the divisions, a loop's and a straight line's");
         saved = emitted.call_stores;
         void* executable = MAP_FAILED;
         uint64_t bytes = 0;

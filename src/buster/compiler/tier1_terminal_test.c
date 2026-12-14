@@ -462,7 +462,7 @@ static void tier1_terminal_supported(Tier1EmitTest* test)
                 if (error == TIER1_EMIT_OK)
                 {
                     const uint64_t required = test->output.length;
-                    tier1_emit_test_expect(test, tier1_allocation_verify(&emitted.prepared.allocation, &emitted.allocation), "terminal allocation satisfies independent interference checks");
+                    tier1_emit_test_expect(test, tier1_emit_test_verified(&emitted, &test->scratch), "terminal allocation satisfies independent interference checks");
                     tier1_emit_test_expect(test, emitted.frame.frame_pointer == (frame != 0) && (shape < TIER1_TERMINAL_RETURNING_HELPER || !emitted.frame.red_zone), "terminal variants realize the requested frame pointer and protect calls from the red zone");
                     tier1_terminal_execute(test, (Tier1TerminalShape)shape, &function, &emitted);
                     arena_pop_to(&test->output, output_mark);

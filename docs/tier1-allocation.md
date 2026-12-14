@@ -93,10 +93,11 @@ small fixed sets on the simple path while bounding its work linearly as well.
 The scalar allocator keeps its independent cross-product reference. Empty fixed
 sets allocate no additional scratch.
 
-The current native caller receives its input from `tier1_liveness_build`, whose
-allocation initializer leaves `fixed` empty. `tier1_emit_prepare` copies that
-input and adds allowed masks and required uses; calls save and restore live
-caller registers separately. Thus this change addresses the allocator API's
+The native caller then received its input from `tier1_liveness_build`, whose
+allocation initializer left `fixed` empty; `tier1_emit_prepare` copied that
+input and added allowed masks and required uses; calls saved and restored live
+caller registers separately. (Both went with the straight-line consumer, #5002;
+the CFG allocator, `tier1_cfg.c`, is the interval allocator's caller now.) Thus this change addresses the allocator API's
 fixed-range scaling; it does not establish a speedup in the current native
 pipeline or the default Tier 0 compiler.
 
