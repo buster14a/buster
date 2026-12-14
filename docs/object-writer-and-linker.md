@@ -5223,7 +5223,8 @@ it. It writes every kind the direct path writes: static executables (with
   a library's own references left to the loader, which make no `--as-needed`
   library needed (lld's rule); copy relocations for a library's data that
   `-fPIE` code reads by `PC32`, with the library's other names at its address
-  and lld's alignment; `__start_` and `__stop_` over the sections of a
+  and lld's alignment — a read-only source's copy in `.data.rel.ro` under
+  `PT_GNU_RELRO` (#5040), a writable one's in `.bss`; `__start_` and `__stop_` over the sections of a
   C-identifier name; `STB_GNU_UNIQUE` kept; the linker's names with lld's
   visibilities; and lld's regular symbol table. A dynamic PIE's own IFUNCs get
   stubs beside its imports' and `IRELATIVE` relocations, last in `.rela.dyn`,
