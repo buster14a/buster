@@ -64,9 +64,12 @@ struct ForeignDriver
     // --startup-applies-irelative: the output's own startup applies a static link's IRELATIVE relocations, which
     // glibc's otherwise must (foreign_link_startup_applies).
     bool startup_irelative;
-    // --no-undefined / --no-allow-shlib-undefined and -z defs / -z undefs, last of them across spellings: needed
-    // libraries' strong references and version needs are checked (#4954), as the mixed source driver's links check them.
+    // --no-allow-shlib-undefined / --allow-shlib-undefined, last of them across spellings: needed libraries'
+    // strong references and version needs are checked (#4954), as the mixed source driver's links check them.
     bool refuse_shlib_undefined;
+    // --no-undefined and -z defs/-z undefs, last of them across spellings: the link's own references must
+    // resolve, in -shared too (#5043). Separate from the needed-libraries check above.
+    bool no_undefined;
     // --dynamic-list's names, in file order across every list given.
     String8* dynamic_list;
     uint32_t dynamic_list_count;
@@ -587,6 +590,10 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
             {
                 driver->refuse_shlib_undefined = driver->linker.refuse_shlib_undefined;
             }
+            if (driver->linker.no_undefined_given)
+            {
+                driver->no_undefined = driver->linker.no_undefined;
+            }
             valid = driver->linker.error == NULL && !driver->linker.resource;
             // As with the input array above, a failed initial path-array reservation returns the usage diagnostic.
             if (!valid && (!driver->linker.resource || driver->linker.paths != NULL))
@@ -752,7 +759,12 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
                 fprintf(stderr, "link-foreign: invalid or missing value for %s\n", argument);
             }
         }
-        else if (strcmp(argument, "--no-undefined") == 0 || strcmp(argument, "--no-allow-shlib-undefined") == 0)
+        else if (strcmp(argument, "--no-undefined") == 0)
+        {
+            // The own-references check (#5043), not the needed-libraries one below.
+            driver->no_undefined = true;
+        }
+        else if (strcmp(argument, "--no-allow-shlib-undefined") == 0)
         {
             driver->refuse_shlib_undefined = true;
         }
@@ -914,6 +926,7 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
         {
             driver->command.library_versions = true;
             driver->command.output_shared = driver->kind == RUNTIME_KIND_SHARED;
+            driver->command.refuse_shlib_undefined = true;
             driver->command.runpath = driver->linker.runpath;
             driver->command.rpath_link = driver->linker.rpath_link;
         }
@@ -1603,6 +1616,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
             .strip_debug = driver.strip_all || driver.strip_debug,
             .concatenate_debug_strings = driver.concatenate_debug_strings,
             .skip_local_hashes = !driver.gc && !driver.dedup_unwind,
+            .no_undefined = driver.no_undefined,
         };
         ForeignLinkResult result = driver.gc ? foreign_link_build_for_gc(&converted, &foreign, &arena, &names, driver.kind, driver.interpreter, options) :
                                                foreign_link_build_kind(&converted, &foreign, &arena, &names, driver.kind, driver.interpreter, options);

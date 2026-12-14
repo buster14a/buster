@@ -26,10 +26,14 @@ struct LinkerOptions
     uint32_t orphan_handling;
     bool old_dtags;
     bool bind_now;
-    // -z defs / -z undefs, last of them: GNU ld's --no-undefined / --allow-shlib-undefined for needed libraries'
-    // references. Named (not only value) so link-foreign merges it with those spellings in argument order.
+    // --no-allow-shlib-undefined / --allow-shlib-undefined, last of them: needed libraries' references must
+    // resolve or not. Named (not only value) so link-foreign merges it with those spellings in argument order.
     bool refuse_shlib_undefined;
     bool shlib_undefined_given;
+    // -z defs / --no-undefined and -z undefs undoing it, last of them: the link's own (regular object)
+    // references must resolve, in -shared too (#5043). Separate from the needed-libraries check above.
+    bool no_undefined;
+    bool no_undefined_given;
     const char* error;
     const char* error_value;
     bool missing;
@@ -153,10 +157,10 @@ static bool linker_options_parse(LinkerOptions* options, int count, char** argum
         }
         else if (strcmp(value, "defs") == 0 || strcmp(value, "undefs") == 0)
         {
-            // GNU ld's --no-undefined / --allow-shlib-undefined (#4977): whether needed libraries' references
-            // must resolve. The callers merge it with those spellings in argument order.
-            options->refuse_shlib_undefined = strcmp(value, "defs") == 0;
-            options->shlib_undefined_given = true;
+            // -z defs/-z undefs: GNU ld's --no-undefined and its undoing, the own-references check (#5043),
+            // last of them. The needed-libraries check is --[no-]allow-shlib-undefined's alone.
+            options->no_undefined = strcmp(value, "defs") == 0;
+            options->no_undefined_given = true;
         }
         else if (strcmp(value, "relro") != 0 && strcmp(value, "noexecstack") != 0 && strcmp(value, "text") != 0)
         {

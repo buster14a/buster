@@ -199,6 +199,8 @@ static bool check_driver_mixed_link(const CheckDriverCommand* command, const Che
             .kind = command->runtime_kind,
             .path = command->scalar ? FOREIGN_PATH_EXACT : FOREIGN_PATH_VECTOR,
             .quiet = quiet,
+            // -z defs/--no-undefined's own-references check (#5043), as the raw command takes it.
+            .no_undefined = libraries->linker.no_undefined,
         };
     }
     bool result = false;
