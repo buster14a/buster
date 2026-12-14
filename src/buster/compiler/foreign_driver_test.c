@@ -3199,10 +3199,10 @@ static bool foreign_driver_test_dynamic_exported(String8 bytes, const char* name
 // --dynamic-list exports its defined names in a dynamic executable's and a static PIE's .dynsym (QEMU's plugin
 // symbols, #4955), ignoring names the link doesn't define; -E/--export-dynamic exports every defined global
 // (#4973); a version node's name or an unreadable file is refused
-// as GNU ld refuses them. --no-undefined (and --no-allow-shlib-undefined, --allow-shlib-undefined last undoing it,
-// -z defs/-z undefs likewise across spellings, #4977)
+// as GNU ld refuses them. --no-allow-shlib-undefined (and --allow-shlib-undefined last undoing it, #4977)
 // checks needed libraries' references in the raw command too (#4954), while the default keeps link-foreign's
-// unchecked libraries (#4947). The kernel link's other options (#4962) are taken as what the output already
+// unchecked libraries (#4947); --no-undefined and -z defs/-z undefs are the separate own-references check
+// (#5043), refusing a shared library's own unresolved references while leaving needed libraries' alone. The kernel link's other options (#4962) are taken as what the output already
 // is, except --build-id=none and a malformed max-page-size, which are refused by name.
 static void foreign_driver_test_link_options(ForeignTestTally* tally, const char* directory, ForeignDriverTestFiles* files, Arena* arena, String8 interpreter)
 {
@@ -3381,6 +3381,8 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                             "an unreadable dynamic list is refused by path", diagnostic.pointer);
     }
     {
+        // --no-undefined alone (#5043): the PIE's own references resolve, and with the needed-libraries
+        // check allowed off (on by default, #5015) its missing one is left alone.
         char* arguments[] = {
             (char*)"-pie",
             (char*)"-dynamic-linker",
@@ -3388,11 +3390,9 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
             files->objects[FOREIGN_DRIVER_TEST_START],
             poison,
             (char*)"--no-undefined",
+            (char*)"--allow-shlib-undefined",
         };
-        const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "no_undefined_poison", arguments, BUSTER_ARRAY_LENGTH(arguments), arena);
-        foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "undefined reference to 'driver_missing'") &&
-                                        foreign_driver_test_contains(diagnostic, poison),
-                            "--no-undefined refuses a needed library's missing reference", diagnostic.pointer);
+        foreign_driver_test_invoke(tally, directory, "no_undefined_poison_allowed", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
     }
     {
         // The default refuses, as GNU ld's does (#4947): no flag needed for the refusal above.
@@ -3421,6 +3421,8 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
         foreign_driver_test_invoke(tally, directory, "shlib_undefined_allowed", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
     }
     {
+        // #5043: -z defs is the own-references check alone; the PIE's own references resolve, and the needed
+        // library's missing one is --no-allow-shlib-undefined's to refuse.
         char* arguments[] = {
             (char*)"-pie",
             (char*)"-dynamic-linker",
@@ -3429,25 +3431,31 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
             poison,
             (char*)"-z",
             (char*)"defs",
+            (char*)"--allow-shlib-undefined",
         };
-        const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "z_defs_poison", arguments, BUSTER_ARRAY_LENGTH(arguments), arena);
-        foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "undefined reference to 'driver_missing'") &&
-                                        foreign_driver_test_contains(diagnostic, poison),
-                            "-z defs refuses a needed library's missing reference", diagnostic.pointer);
-    }
-    {
-        char* arguments[] = {
+        foreign_driver_test_invoke(tally, directory, "z_defs_poison_allowed", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+        char* joined[] = {
             (char*)"-pie",
             (char*)"-dynamic-linker",
             interpreter.pointer,
             files->objects[FOREIGN_DRIVER_TEST_START],
             poison,
             (char*)"-zdefs",
+            (char*)"--allow-shlib-undefined",
         };
-        const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "z_defs_joined_poison", arguments, BUSTER_ARRAY_LENGTH(arguments), arena);
+        foreign_driver_test_invoke(tally, directory, "z_defs_joined_allowed", "-o", joined, BUSTER_ARRAY_LENGTH(joined), true, 42, arena);
+        char* refused[] = {
+            (char*)"-pie",
+            (char*)"-dynamic-linker",
+            interpreter.pointer,
+            files->objects[FOREIGN_DRIVER_TEST_START],
+            poison,
+            (char*)"--no-allow-shlib-undefined",
+        };
+        const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "no_allow_shlib_poison", refused, BUSTER_ARRAY_LENGTH(refused), arena);
         foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "undefined reference to 'driver_missing'") &&
                                         foreign_driver_test_contains(diagnostic, poison),
-                            "-zdefs (joined) refuses a needed library's missing reference", diagnostic.pointer);
+                            "--no-allow-shlib-undefined refuses a needed library's missing reference", diagnostic.pointer);
     }
     {
         char* arguments[] = {
@@ -3459,25 +3467,101 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
             (char*)"--no-undefined",
             (char*)"-z",
             (char*)"undefs",
+            (char*)"--allow-shlib-undefined",
         };
         foreign_driver_test_invoke(tally, directory, "z_undefs_allowed", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
     }
     {
+        // The needed-libraries axis's last wins across its spellings (#5043): --no-allow-shlib-undefined then
+        // --allow-shlib-undefined links; the reverse refuses.
         char* arguments[] = {
             (char*)"-pie",
             (char*)"-dynamic-linker",
             interpreter.pointer,
             files->objects[FOREIGN_DRIVER_TEST_START],
             poison,
-            (char*)"-z",
-            (char*)"undefs",
+            (char*)"--no-allow-shlib-undefined",
+            (char*)"--allow-shlib-undefined",
+        };
+        foreign_driver_test_invoke(tally, directory, "shlib_undefined_last_allowed", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+        char* reversed[] = {
+            (char*)"-pie",
+            (char*)"-dynamic-linker",
+            interpreter.pointer,
+            files->objects[FOREIGN_DRIVER_TEST_START],
+            poison,
+            (char*)"--allow-shlib-undefined",
+            (char*)"--no-allow-shlib-undefined",
+        };
+        const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "shlib_undefined_last_refused", reversed, BUSTER_ARRAY_LENGTH(reversed), arena);
+        foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "undefined reference to 'driver_missing'") &&
+                                        foreign_driver_test_contains(diagnostic, poison),
+                            "--no-allow-shlib-undefined last refuses again (last wins)", diagnostic.pointer);
+    }
+    {
+        // The own-references axis (#5043): a shared library's own unresolved reference is refused under
+        // --no-undefined and -z defs (naming the symbol and its object), allowed without them and undone
+        // by -z undefs; a needed library's unresolved reference alone never refuses under them.
+        char* refused[] = {
+            (char*)"-shared",
+            files->objects[FOREIGN_DRIVER_TEST_DEAD],
+            (char*)"--no-undefined",
+        };
+        const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "shared_no_undefined_dead", refused, BUSTER_ARRAY_LENGTH(refused), arena);
+        foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "undefined symbol: driver_missing") &&
+                                        foreign_driver_test_contains(diagnostic, files->objects[FOREIGN_DRIVER_TEST_DEAD]),
+                            "--no-undefined refuses a shared library's own unresolved reference, by symbol and object",
+                            diagnostic.pointer);
+        char* defs[] = {
+            (char*)"-shared",
+            files->objects[FOREIGN_DRIVER_TEST_DEAD],
             (char*)"-z",
             (char*)"defs",
         };
-        const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "z_undefs_then_defs_poison", arguments, BUSTER_ARRAY_LENGTH(arguments), arena);
-        foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "undefined reference to 'driver_missing'") &&
-                                        foreign_driver_test_contains(diagnostic, poison),
-                            "-z defs after -z undefs refuses again (last wins)", diagnostic.pointer);
+        const String8 joined_diagnostic = foreign_driver_test_diagnostic(tally, directory, "shared_defs_dead", defs, BUSTER_ARRAY_LENGTH(defs), arena);
+        foreign_test_expect(tally, foreign_driver_test_contains(joined_diagnostic, "undefined symbol: driver_missing"),
+                            "-z defs refuses it likewise", joined_diagnostic.pointer);
+        static const struct
+        {
+            const char* options[6];
+            uint32_t input;
+            const char* verdict;
+        } allowed_forms[] = {
+            { { NULL }, FOREIGN_DRIVER_TEST_DEAD, "a shared library's own unresolved reference links by default" },
+            { { "-z", "defs", "-z", "undefs", NULL }, FOREIGN_DRIVER_TEST_DEAD, "-z undefs after -z defs leaves it to the loader" },
+            { { "-z", "defs", "--allow-shlib-undefined", NULL }, FOREIGN_DRIVER_TEST_START, "a needed library's unresolved reference alone does not refuse under -z defs" },
+            { { "--no-undefined", "--allow-shlib-undefined", NULL }, FOREIGN_DRIVER_TEST_START, "nor under --no-undefined" },
+        };
+        for (uint32_t form = 0; form < BUSTER_ARRAY_LENGTH(allowed_forms); form += 1)
+        {
+            char name[64];
+            snprintf(name, sizeof(name), "shared_own_undefined_%u", form);
+            ForeignTestPath library;
+            ForeignTestPath output;
+            ForeignTestPath errors;
+            snprintf(library, sizeof(library), "%s/fdriver_%s.so", directory, name);
+            snprintf(output, sizeof(output), "%s/fdriver_%s.out", directory, name);
+            snprintf(errors, sizeof(errors), "%s/fdriver_%s.err", directory, name);
+            char* arguments[16];
+            uint32_t count = 0;
+            arguments[count++] = (char*)"/proc/self/exe";
+            arguments[count++] = (char*)"link-foreign";
+            arguments[count++] = (char*)"-shared";
+            for (uint32_t o = 0; allowed_forms[form].options[o] != NULL; o += 1)
+            {
+                arguments[count++] = (char*)allowed_forms[form].options[o];
+            }
+            arguments[count++] = (char*)"-o";
+            arguments[count++] = library;
+            arguments[count++] = files->objects[allowed_forms[form].input];
+            if (allowed_forms[form].input == FOREIGN_DRIVER_TEST_START)
+            {
+                arguments[count++] = poison;
+            }
+            arguments[count] = NULL;
+            const bool linked = object_test_run(arguments, output, errors) == 0;
+            foreign_test_expect(tally, linked, allowed_forms[form].verdict, name);
+        }
     }
     {
         // --sysroot (#4983): a script's absolute member resolves under the sysroot directory, which here is
@@ -3552,6 +3636,70 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                 archive_path,
             };
             foreign_driver_test_invoke(tally, directory, "unindexed_thin", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+        }
+    }
+    {
+        // gnu2 TLS descriptors (#4944): a -mtls-dialect=gnu2 object links and runs in a PIE through its
+        // descriptor pair, links -shared, and is refused in a static link (no loader processes its pairs).
+        static const char tlsdesc_source_text[] =
+            "__thread int fdriver_tlsdesc_var = 7;\n"
+            "int fdriver_tlsdesc_get(void) { return fdriver_tlsdesc_var; }\n";
+        static const char tlsdesc_main_text[] =
+            ".text\n"
+            ".globl _start\n"
+            ".type _start,@function\n"
+            "_start:\n"
+            "call fdriver_tlsdesc_get@PLT\n"
+            "cmp $7, %eax\n"
+            "jne .Lbad\n"
+            "mov $42, %edi\n"
+            "mov $60, %eax\n"
+            "syscall\n"
+            ".Lbad:\n"
+            "mov $5, %edi\n"
+            "mov $60, %eax\n"
+            "syscall\n"
+            ".section .note.GNU-stack,\"\",@progbits\n";
+        ForeignTestPath tlsdesc_source;
+        ForeignTestPath tlsdesc_object;
+        ForeignTestPath tlsdesc_main_source;
+        ForeignTestPath tlsdesc_main_object;
+        ForeignTestPath tlsdesc_output;
+        ForeignTestPath tlsdesc_errors;
+        snprintf(tlsdesc_source, sizeof(tlsdesc_source), "%s/fdriver_tlsdesc.c", directory);
+        snprintf(tlsdesc_object, sizeof(tlsdesc_object), "%s/fdriver_tlsdesc.o", directory);
+        snprintf(tlsdesc_main_source, sizeof(tlsdesc_main_source), "%s/fdriver_tlsdesc_main.S", directory);
+        snprintf(tlsdesc_main_object, sizeof(tlsdesc_main_object), "%s/fdriver_tlsdesc_main.o", directory);
+        snprintf(tlsdesc_output, sizeof(tlsdesc_output), "%s/fdriver_tlsdesc_compile.out", directory);
+        snprintf(tlsdesc_errors, sizeof(tlsdesc_errors), "%s/fdriver_tlsdesc_compile.err", directory);
+        char* tlsdesc_assemble[] = { (char*)BUSTER_TEST_CC, "-c", "-fPIC", "-mtls-dialect=gnu2", tlsdesc_source, "-o", tlsdesc_object, 0 };
+        char* tlsdesc_assemble_main[] = { (char*)BUSTER_TEST_CC, "-c", tlsdesc_main_source, "-o", tlsdesc_main_object, 0 };
+        const bool tlsdesc_made = foreign_test_write(tlsdesc_source, tlsdesc_source_text, strlen(tlsdesc_source_text)) &&
+                                  foreign_test_write(tlsdesc_main_source, tlsdesc_main_text, strlen(tlsdesc_main_text)) &&
+                                  object_test_run(tlsdesc_assemble, tlsdesc_output, tlsdesc_errors) == 0 &&
+                                  object_test_run(tlsdesc_assemble_main, tlsdesc_output, tlsdesc_errors) == 0;
+        foreign_test_expect(tally, tlsdesc_made, "assemble gnu2 TLS fixtures", 0);
+        if (tlsdesc_made)
+        {
+            char* pie_arguments[] = {
+                (char*)"-pie",
+                (char*)"-dynamic-linker",
+                interpreter.pointer,
+                tlsdesc_main_object,
+                tlsdesc_object,
+            };
+            foreign_driver_test_invoke(tally, directory, "tlsdesc_pie", "-o", pie_arguments, BUSTER_ARRAY_LENGTH(pie_arguments), true, 42, arena);
+            char* static_arguments[] = {
+                (char*)"-static",
+                tlsdesc_main_object,
+                tlsdesc_object,
+            };
+            foreign_driver_test_invoke(tally, directory, "tlsdesc_static_refused", "-o", static_arguments, BUSTER_ARRAY_LENGTH(static_arguments), false, 0, arena);
+            ForeignTestPath tlsdesc_library;
+            snprintf(tlsdesc_library, sizeof(tlsdesc_library), "%s/libfdriver_tlsdesc.so", directory);
+            char* shared_arguments[] = { (char*)"/proc/self/exe", "link-foreign", "-shared", "-o", tlsdesc_library, tlsdesc_object, 0 };
+            const bool shared_linked = object_test_run(shared_arguments, tlsdesc_output, tlsdesc_errors) == 0;
+            foreign_test_expect(tally, shared_linked, "driver links a gnu2 shared library", 0);
         }
     }
     {
@@ -4426,6 +4574,15 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
             (char*)"--fatal-warnings",
             (char*)"--no-warn-rwx-segments",
             (char*)"--discard-none",
+            (char*)"--verbose",
+            (char*)"-t",
+            (char*)"--print-gc-sections",
+            (char*)"--stats",
+            (char*)"--no-demangle",
+            (char*)"--warn-common",
+            (char*)"--warn-once",
+            (char*)"--reduce-memory-overheads",
+            (char*)"--no-copy-dt-needed-entries",
             (char*)"--orphan-handling=error",
         };
         foreign_driver_test_invoke(tally, directory, "kernel_options_accepted", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
