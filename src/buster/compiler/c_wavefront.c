@@ -4,6 +4,7 @@
 #ifndef BUSTER_C_WAVEFRONT_C
 #define BUSTER_C_WAVEFRONT_C
 
+#include <sys/uio.h>
 #include <time.h>
 #include "buster/compiler/c_wavefront_base.h"
 #ifndef BUSTER_WF_NO_BAKED_PREDEFS
@@ -1430,7 +1431,25 @@ static bool wf_write_elf_file(WfEngine* eng, const char* out_path)
     {
         uint32_t sent = 0u;
         ok = true;
-        while (sent < eng->elf_out_size)
+        if (eng->elf_data_off != 0u)
+        {
+            const uint32_t off = eng->elf_data_off;
+            const uint32_t end = off + eng->data_used;
+            const struct iovec vec[3] = {
+                { eng->elf_out, off },
+                { eng->data_sec, eng->data_used },
+                { eng->elf_out + end, eng->elf_out_size - end },
+            };
+            const ssize_t w = writev(fd, vec, 3);
+            ok = w > 0;
+            if (ok)
+            {
+                sent = (uint32_t)w;
+                // A short write can end in any of the three spans.
+                if (sent < end) memcpy(eng->elf_out + off, eng->data_sec, eng->data_used);
+            }
+        }
+        while (ok && sent < eng->elf_out_size)
         {
             const ssize_t w = write(fd, eng->elf_out + sent, (size_t)(eng->elf_out_size - sent));
             if (w <= 0)
@@ -2305,7 +2324,7 @@ static bool wf_compile_memory_pipe_cold(
     return true;
 }
 
-// Run the full end-to-end Stages 1-5 pipeline from eng->src into eng->elf_out!
+// Run Stages 1-5. With elf_direct_data the result is consumed by wf_write_elf_file.
 static bool wf_compile_memory(WfEngine* eng, bool timed)
 {
     wf_prepare_unit_cold(eng);

@@ -1476,6 +1476,8 @@ struct WfEngine
     uint32_t tbss_used;
     bool decl_is_tls;
     bool decl_is_packed;
+    bool elf_direct_data;  // File consumer permits writev from data_sec.
+    uint32_t elf_data_off; // Zero for a contiguous object in elf_out.
     uint8_t* elf_out;
     uint32_t elf_out_cap;
     uint32_t elf_out_size;

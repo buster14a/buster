@@ -509,13 +509,15 @@ static inline __attribute__((always_inline)) uint32_t wf_find_rparen_depth(
     uint64_t bits;
     memcpy(&bits, ((const uint8_t*)rparen_mask) + (from >> 3), 8u);
     bits >>= (from & 7u);
-    while (bits != 0u)
+    // A whole word of nested closes can be filtered in one comparison.
+    const __m512i depth = _mm512_loadu_si512(pdepths + from);
+    const uint64_t match = _mm512_mask_cmplt_epu8_mask(bits, depth, _mm512_set1_epi8((char)pd));
+    if (__builtin_expect(match != 0u, 1))
     {
-        const uint32_t idx = from + (uint32_t)__builtin_ctzll(bits);
-        if (idx >= end) return end;
-        if (pdepths[idx] < pd) return idx;
-        bits &= bits - 1u;
+        const uint32_t idx = from + (uint32_t)__builtin_ctzll(match);
+        return idx < end ? idx : end;
     }
+    if (end - from <= 57u) return end;
     return wf_find_rparen_depth_slow(rparen_mask, pdepths, (from >> 6) + 1u, end, pd);
 }
 
@@ -4130,58 +4132,51 @@ static WfVal wf_emit_call_expr(WfEngine* eng, uint32_t start, uint32_t end, uint
         return wf_emit_call_dispatch_cold(eng, start, end, dst_reg, outer_live, fb);
     }
 
-    uint32_t arg_s[6];
-    uint32_t arg_e[6];
+    // One window covers most calls, even when they straddle a mask word.
+    // The depths include the current token. A ')' below the argument depth
+    // terminates this call, so f(a) + g(b) belongs to the expression parser.
+    const uint32_t arg_end = end - 1u;
+    uint32_t astart = start + 2u;
+    const uint32_t span = arg_end - astart;
+    uint32_t arg_s[8] __attribute__((aligned(32)));
+    uint32_t arg_e[8] __attribute__((aligned(32)));
     uint32_t nargs = 0u;
     uint32_t nnl = 0u;
     uint32_t nl_a = 0u;
-    const uint32_t arg_end = end - 1u;
-    uint32_t astart = start + 2u;
-    bool args_parsed = false;
-
-    // Fast path (~85% of calls): single 64-tok word with zero inner `)` proves whole-call AND all commas top-level!
-    if (__builtin_expect(astart < arg_end && (astart >> 6) == (arg_end >> 6), 1))
+    if (__builtin_expect(span < 64u, 1))
     {
-        const uint32_t widx = astart >> 6;
-        const uint64_t wmask = ((UINT64_C(1) << (arg_end & 63u)) - 1u) & (~UINT64_C(0) << (astart & 63u));
-        if (__builtin_expect((tile->rparen_mask[widx] & wmask) == 0u, 1))
+        const uint64_t stop = UINT64_C(1) << span;
+        const __mmask64 interior = stop - 1u;
+        const __m512i k = _mm512_loadu_si512(tile->kind + astart);
+        const __m512i pd = _mm512_loadu_si512(pdepths + astart);
+        const __m512i arg_pd = _mm512_set1_epi8((char)(pdepths[start] + 1u));
+        const __mmask64 close = _mm512_mask_cmpeq_epi8_mask(interior, k, _mm512_set1_epi8(WF_TOK_RPAREN));
+        if (__builtin_expect(_mm512_mask_cmplt_epu8_mask(close, pd, arg_pd) != 0u, 0))
         {
-            const uint32_t wbase = astart & ~63u;
-            uint64_t cm = tile->comma_mask[widx] & wmask;
-            while (cm != 0u && nargs < 6u)
-            {
-                const uint32_t cpos = wbase + (uint32_t)__builtin_ctzll(cm);
-                cm &= cm - 1u;
-                arg_s[nargs] = astart;
-                arg_e[nargs] = cpos;
-                if (cpos - astart > 1u)
-                {
-                    nl_a = nargs;
-                    nnl += 1u;
-                }
-                nargs += 1u;
-                astart = cpos + 1u;
-            }
-            if (__builtin_expect(cm != 0u || (astart < arg_end && nargs >= 6u), 0))
-            {
-                return wf_emit_call_full_cold(eng, fid, start + 1u, arg_end, dst_reg, outer_live, 0u, false);
-            }
-            if (astart < arg_end)
-            {
-                arg_s[nargs] = astart;
-                arg_e[nargs] = arg_end;
-                if (arg_end - astart > 1u)
-                {
-                    nl_a = nargs;
-                    nnl += 1u;
-                }
-                nargs += 1u;
-            }
-            args_parsed = true;
+            return wf_lower_expr_complex(eng, start, end, dst_reg, outer_live);
         }
+        const __m512i bd = _mm512_loadu_si512(tile->brace_depth + astart);
+        const __m512i arg_bd = _mm512_set1_epi8((char)tile->brace_depth[start]);
+        const __mmask64 comma = _mm512_mask_cmpeq_epi8_mask(interior, k, _mm512_set1_epi8(WF_TOK_COMMA));
+        const uint64_t cuts = _mm512_mask_cmpeq_epi8_mask(_mm512_mask_cmpeq_epi8_mask(comma, pd, arg_pd), bd, arg_bd);
+        const uint64_t ends = cuts | (span != 0u ? stop : 0u);
+        nargs = (uint32_t)__builtin_popcountll(ends);
+        if (__builtin_expect(nargs > 6u, 0))
+        {
+            return wf_emit_call_full_cold(eng, fid, start + 1u, arg_end, dst_reg, outer_live, 0u, false);
+        }
+        // Compress positions, then shift the ends by one lane to get starts.
+        const __m512i positions = _mm512_load_si512(wf_iota64);
+        const __m128i e = _mm512_castsi512_si128(_mm512_maskz_compress_epi8(ends, positions));
+        const __m128i s = _mm_slli_si128(_mm_add_epi8(e, _mm_set1_epi8(1)), 1);
+        const __m256i base = _mm256_set1_epi32((int)astart);
+        _mm256_store_si256((__m256i*)arg_s, _mm256_add_epi32(base, _mm256_cvtepu8_epi32(s)));
+        _mm256_store_si256((__m256i*)arg_e, _mm256_add_epi32(base, _mm256_cvtepu8_epi32(e)));
+        const uint32_t multi = _mm_cmpgt_epi8_mask(e, _mm_add_epi8(s, _mm_set1_epi8(1)));
+        nnl = (uint32_t)__builtin_popcount(multi);
+        nl_a = (uint32_t)_tzcnt_u32(multi);
     }
-
-    if (!args_parsed)
+    else
     {
         // Authoritative whole-call check (e.g., rejects `f(a) + g(b)` back to shunting-yard).
         if (__builtin_expect(end - start > 3u, 1))
@@ -6760,6 +6755,14 @@ static uint32_t wf_count_brace_elems_cold(WfEngine* eng, uint32_t lbrace_pos, ui
         }
         if (bd == 1u && at_elem_start)
         {
+            if (k == WF_TOK_RAW_BYTES)
+            {
+                // A compact run includes the comma after its last element.
+                cur_idx += eng->raw_bytes[tile->data[q]].length;
+                if (cur_idx > max_cnt) max_cnt = cur_idx;
+                q += 1u;
+                continue;
+            }
             at_elem_start = false;
             if (k == WF_TOK_LBRACKET)
             {
@@ -8758,6 +8761,33 @@ static uint32_t wf_init_flat_struct_array_avx512(
     const uint32_t start_idx = idx;
     uint32_t fixed_miss = 0u;
 
+    // Up to eight integer fields fit in one group. For a one-word row
+    // there is no cross-word routing. The dwords at odd token positions
+    // are already the high halves of qwords, including their sign bits.
+    if (ng == 1u && stride <= 8u)
+    {
+        const __mmask64 trailing = UINT64_C(1) << row_toks;
+        const __m512i values = _mm512_mask_mov_epi8(v_sep0, km_val0, v_int8);
+        const __m512i pattern = _mm512_mask_mov_epi8(values, trailing, _mm512_set1_epi8(WF_TOK_COMMA));
+        const __m512i mask = _mm512_load_si512(raw_mask[0]);
+        const __m512i shift = _mm512_load_si512(lo_sh[0]);
+        const __mmask16 bytes = (__mmask16)((1u << stride) - 1u);
+        while (p + row_toks < stop_at && idx < max_lim)
+        {
+            const __m512i row_kinds = _mm512_loadu_si512(kinds + p);
+            if (_mm512_mask_cmpneq_epi8_mask(m0 | trailing, row_kinds, pattern) != 0u)
+            {
+                break;
+            }
+            const __m512i fields = _mm512_srai_epi64(_mm512_loadu_si512(datas + p), 32);
+            const __m512i bits = _mm512_sllv_epi64(_mm512_and_si512(fields, mask), shift);
+            const __m128i word = _mm_cvtsi64_si128(_mm512_reduce_or_epi64(bits));
+            _mm_mask_storeu_epi8(dst_base + idx * stride, bytes, word);
+            p += row_toks + 1u;
+            idx += 1u;
+        }
+    }
+
     while (p < stop_at && idx < max_lim && kinds[p] == WF_TOK_LBRACE)
     {
         uint64_t row[4] __attribute__((aligned(32))) = { 0u, 0u, 0u, 0u };
@@ -8803,7 +8833,7 @@ static uint32_t wf_init_flat_struct_array_avx512(
                         {
                             const __m512i v_pair = _mm512_loadu_si512((const void*)(datas + p + (g << 4)));
                             const __m256i v_d8 = _mm512_castsi512_si256(_mm512_permutexvar_epi32(v_odd8, v_pair));
-                            __m512i v64 = _mm512_cvtepi32_epi64(v_d8);
+                            __m512i v64 = _mm512_srai_epi64(v_pair, 32);
                             const __mmask8 km_id = (__mmask8)((g < 4u ? (id_m0 >> (g << 3)) : (id_m1 >> ((g - 4u) << 3))) & 0xffu);
                             if (km_id != 0u)
                             {
@@ -11112,7 +11142,16 @@ static inline __attribute__((always_inline)) bool wf_stmt_has_top_comma(
     const WfTile* tile, uint32_t start, uint32_t end, uint8_t pd, uint8_t bd)
 {
     const uint64_t* const cmask = pd == 0u ? tile->comma_p0_mask : tile->comma_mask;
-    const uint32_t cm = wf_next_bit_inbounds(cmask, start, end);
+    // An unaligned load covers at least 57 tokens from the start. Only
+    // search the next word if this slice can actually extend into it.
+    uint64_t bits;
+    memcpy(&bits, ((const uint8_t*)cmask) + (start >> 3), 8u);
+    bits >>= (start & 7u);
+    uint32_t cm = start + (uint32_t)_tzcnt_u64(bits);
+    if (__builtin_expect(bits == 0u && end - start > 57u, 0))
+    {
+        cm = wf_next_bit_slow(cmask, start >> 6, end);
+    }
     if (__builtin_expect(cm >= end, 1)) return false;
     return wf_stmt_has_top_comma_cold(tile, cm, end, pd, bd);
 }
@@ -11292,14 +11331,7 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
             {
                 const uint8_t pd = pdepths[p];
                 const uint32_t cs = p + 1u;
-                if (cs + 3u < body_end && kinds[cs + 3u] == WF_TOK_RPAREN && pdepths[cs + 3u] < pd && kinds[cs + 1u] != WF_TOK_RPAREN)
-                {
-                    p = cs + 3u;
-                }
-                else
-                {
-                    p = wf_find_rparen_p0(tile, cs, body_end, pd);
-                }
+                p = wf_find_rparen_p0(tile, cs, body_end, pd);
                 const uint32_t ce = p;
                 p += (uint32_t)(kinds[p] == WF_TOK_RPAREN);
                 const uint32_t w_u = (uint32_t)is_while;

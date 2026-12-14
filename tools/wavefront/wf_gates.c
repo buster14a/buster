@@ -319,7 +319,7 @@ static bool wf_gate_self(const WfGateCfg* cfg)
     }
     if (ok)
     {
-        // Value fixtures: split floating literals, conditional arms' conversions, and literals across tile targets.
+        // Check literals, conditional conversions, dense initializers and calls against clang.
         char script[PATH_MAX];
         char vlog[PATH_MAX];
         snprintf(script, sizeof(script), "%s/tests/wavefront/values/check.sh", cfg->repo);
@@ -329,7 +329,7 @@ static bool wf_gate_self(const WfGateCfg* cfg)
         ok = vrc == 0;
         if (ok)
         {
-            printf("  [self] value fixtures (literals, conditional arms, 65 tile targets) PASS against clang\n");
+            printf("  [self] value fixtures (literals, conditional arms, dense data and calls, 65 tile targets) PASS against clang\n");
         }
         else
         {

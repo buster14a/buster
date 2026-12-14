@@ -13450,116 +13450,39 @@ static uint32_t wf_pp_expand_tile_phase2_cold(
 
     while (in_i < count)
     {
-        uint32_t cur = in_i;
-        uint64_t m = 0u;
-        uint32_t mid = 0u;
-        while (cur + 64u <= count)
+        // Both tile buffers have a full vector of padding. Write the whole
+        // group speculatively, commit only the prefix preceding the macro.
+        // Macro expansion or the next copy overwrites any excess. TZCNT
+        // gives 64 for an empty mask, including a final partial group.
+        const __m512i vk = _mm512_loadu_si512(kinds + in_i);
+        const uint64_t macros = _mm512_cmpeq_epi8_mask(vk, vmac);
+        const uint32_t first = (uint32_t)_tzcnt_u64(macros);
+        const uint32_t rem = count - in_i;
+        const uint32_t n = first < rem ? first : rem;
+        if (__builtin_expect(!spilled && out_n + n <= out_cap, 1))
         {
-            const __m512i vk = _mm512_loadu_si512((const void*)(kinds + cur));
-            m = (uint64_t)_mm512_cmpeq_epi8_mask(vk, vmac);
-            if (m != 0u)
-            {
-                const uint32_t off = (uint32_t)__builtin_ctzll(m);
-                const uint32_t stop = cur + off;
-                mid = (uint32_t)mac_of_id[datas[stop]];
-                _mm_prefetch((const char*)&mac_fast[mid], _MM_HINT_T0);
-                // Branch-free overwriting copy even when off==0 (zero unpredictable `if (off > 0u)` branch!):
-                if (__builtin_expect(!spilled && out_n + off <= out_cap, 1))
-                {
-                    _mm512_storeu_si512((void*)(out_k + out_n), vk);
-                    _mm512_storeu_si512((void*)(out_d + out_n), _mm512_loadu_si512((const void*)(datas + cur)));
-                    if (off > 16u)
-                    {
-                        _mm512_storeu_si512((void*)(out_d + out_n + 16u), _mm512_loadu_si512((const void*)(datas + cur + 16u)));
-                        if (off > 32u)
-                        {
-                            _mm512_storeu_si512((void*)(out_d + out_n + 32u), _mm512_loadu_si512((const void*)(datas + cur + 32u)));
-                            if (off > 48u)
-                            {
-                                _mm512_storeu_si512((void*)(out_d + out_n + 48u), _mm512_loadu_si512((const void*)(datas + cur + 48u)));
-                            }
-                        }
-                    }
-                    out_n += off;
-                }
-                else if (off > 0u)
-                {
-                    uint32_t ton = out_n;
-                    bool tsp = spilled;
-                    wf_pp_emit_or_spill_soa_cold(eng, out_k, out_d, &ton, max_tile, &tsp, kinds + cur, datas + cur, off);
-                    out_n = ton;
-                    spilled = tsp;
-                }
-                in_i = stop;
-                goto wf_p2_have_stop;
-            }
-            if (__builtin_expect(!spilled && out_n + 64u <= out_cap, 1))
-            {
-                _mm512_storeu_si512((void*)(out_k + out_n), vk);
-                _mm512_storeu_si512((void*)(out_d + out_n), _mm512_loadu_si512((const void*)(datas + cur)));
-                _mm512_storeu_si512((void*)(out_d + out_n + 16u), _mm512_loadu_si512((const void*)(datas + cur + 16u)));
-                _mm512_storeu_si512((void*)(out_d + out_n + 32u), _mm512_loadu_si512((const void*)(datas + cur + 32u)));
-                _mm512_storeu_si512((void*)(out_d + out_n + 48u), _mm512_loadu_si512((const void*)(datas + cur + 48u)));
-                out_n += 64u;
-            }
-            else
-            {
-                uint32_t ton = out_n;
-                bool tsp = spilled;
-                wf_pp_emit_or_spill_soa_cold(eng, out_k, out_d, &ton, max_tile, &tsp, kinds + cur, datas + cur, 64u);
-                out_n = ton;
-                spilled = tsp;
-            }
-            cur += 64u;
+            _mm512_storeu_si512(out_k + out_n, vk);
+            _mm512_storeu_si512(out_d + out_n, _mm512_loadu_si512(datas + in_i));
+            _mm512_storeu_si512(out_d + out_n + 16u, _mm512_loadu_si512(datas + in_i + 16u));
+            _mm512_storeu_si512(out_d + out_n + 32u, _mm512_loadu_si512(datas + in_i + 32u));
+            _mm512_storeu_si512(out_d + out_n + 48u, _mm512_loadu_si512(datas + in_i + 48u));
+            out_n += n;
         }
-        if (cur < count)
+        else if (n != 0u)
         {
-            const uint32_t rem = count - cur;
-            const __mmask64 rmask = (UINT64_C(1) << rem) - 1u;
-            const __m512i vk = _mm512_maskz_loadu_epi8(rmask, kinds + cur);
-            m = (uint64_t)_mm512_mask_cmpeq_epi8_mask(rmask, vk, vmac);
-            if (m != 0u)
-            {
-                const uint32_t off = (uint32_t)__builtin_ctzll(m);
-                const uint32_t stop = cur + off;
-                mid = (uint32_t)mac_of_id[datas[stop]];
-                if (off > 0u)
-                {
-                    if (__builtin_expect(!spilled && out_n + off <= out_cap, 1))
-                    {
-                        wf_soa_copy_le16_or_large(out_k + out_n, out_d + out_n, kinds + cur, datas + cur, off);
-                        out_n += off;
-                    }
-                    else
-                    {
-                        uint32_t ton = out_n;
-                        bool tsp = spilled;
-                        wf_pp_emit_or_spill_soa_cold(eng, out_k, out_d, &ton, max_tile, &tsp, kinds + cur, datas + cur, off);
-                        out_n = ton;
-                        spilled = tsp;
-                    }
-                }
-                in_i = stop;
-                goto wf_p2_have_stop;
-            }
-            if (__builtin_expect(!spilled && out_n + rem <= out_cap, 1))
-            {
-                wf_soa_copy_le16_or_large(out_k + out_n, out_d + out_n, kinds + cur, datas + cur, rem);
-                out_n += rem;
-            }
-            else
-            {
-                uint32_t ton = out_n;
-                bool tsp = spilled;
-                wf_pp_emit_or_spill_soa_cold(eng, out_k, out_d, &ton, max_tile, &tsp, kinds + cur, datas + cur, rem);
-                out_n = ton;
-                spilled = tsp;
-            }
+            uint32_t ton = out_n;
+            bool tsp = spilled;
+            wf_pp_emit_or_spill_soa_cold(eng, out_k, out_d, &ton, max_tile, &tsp, kinds + in_i, datas + in_i, n);
+            out_n = ton;
+            spilled = tsp;
         }
-        in_i = count;
-        break;
+        in_i += n;
+        if (macros == 0u || in_i == count)
+        {
+            continue;
+        }
 
-    wf_p2_have_stop:;
+        const uint32_t mid = mac_of_id[datas[in_i]];
         if (__builtin_expect(!rec_mode && !spilled, 1))
         {
             uint64_t mf64;
@@ -13827,22 +13750,18 @@ static uint32_t wf_pp_expand_tile(WfEngine* eng, uint32_t start_count, bool is_e
     const uint8_t* const kinds = tile->kind;
     const __m512i vmac = _mm512_set1_epi8((char)WF_TOK_MACRO_IDENT);
     uint32_t i = start_count;
-    while (i + 64u <= count)
-    {
-        const uint64_t m = (uint64_t)_mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(kinds + i)), vmac);
-        if (__builtin_expect(m != 0u, 0))
-        {
-            return wf_pp_expand_tile_slow_cold(eng, start_count, i + (uint32_t)__builtin_ctzll(m), is_eof);
-        }
-        i += 64u;
-    }
     while (i < count)
     {
-        if (__builtin_expect(kinds[i] == WF_TOK_MACRO_IDENT, 0))
+        const uint64_t m = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(kinds + i), vmac);
+        if (m != 0u)
         {
-            return wf_pp_expand_tile_slow_cold(eng, start_count, i, is_eof);
+            const uint32_t first = i + (uint32_t)__builtin_ctzll(m);
+            if (first < count)
+            {
+                return wf_pp_expand_tile_slow_cold(eng, start_count, first, is_eof);
+            }
         }
-        i += 1u;
+        i += 64u;
     }
     return count;
 }

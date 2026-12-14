@@ -247,20 +247,27 @@ int main(int argc, char** argv)
         }
         else
         {
-            // Peek first 8 KB of medium-large (<1 MB) single files to detect giant unity builds (e.g. RAD linker/lnk.c)!
-            if (single_sz < 1048576u)
+            // Dense initializers rarely touch the large macro, symbol,
+            // relocation and header tables. Leave them demand-paged when
+            // the first 8 KiB averages at least one comma per eight bytes.
+            const ssize_t pr = pread(single_fd, wf_cc_prebuf, 8192u, 0);
+            bool dense = false;
+            if (pr > 0)
             {
-                const ssize_t pr = pread(single_fd, wf_cc_prebuf, 8192u, 0);
-                if (pr > 0)
+                memset(wf_cc_prebuf + (uint64_t)pr, 0, BUSTER_WF_SRC_PAD);
+                if (single_sz < 1048576u && wf_cc_scan_unit_hint(wf_cc_prebuf, (uint64_t)pr) == 2u)
                 {
-                    memset(wf_cc_prebuf + (uint64_t)pr, 0, BUSTER_WF_SRC_PAD);
-                    if (wf_cc_scan_unit_hint(wf_cc_prebuf, (uint64_t)pr) == 2u)
-                    {
-                        init_flags |= BUSTER_WF_INIT_UNITY;
-                    }
+                    init_flags |= BUSTER_WF_INIT_UNITY;
                 }
+                uint32_t commas = 0u;
+                for (uint32_t at = 0u; at < (uint32_t)pr; at += 64u)
+                {
+                    const __m512i v = _mm512_loadu_si512(wf_cc_prebuf + at);
+                    commas += (uint32_t)__builtin_popcountll(_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(',')));
+                }
+                dense = commas * 8u >= (uint32_t)pr;
             }
-            if ((init_flags & BUSTER_WF_INIT_UNITY) == 0u)
+            if (!dense && (init_flags & BUSTER_WF_INIT_UNITY) == 0u)
             {
                 init_flags |= BUSTER_WF_INIT_LARGE_SINGLE;
             }
@@ -274,6 +281,7 @@ int main(int argc, char** argv)
         return 1;
     }
 
+    eng.elf_direct_data = true;
     eng.pp_nostdinc = pp_nostdinc;
     eng.pp_strict_ansi = pp_strict_ansi;
     eng.hdr_cache_dir = hdr_cache_dir;
