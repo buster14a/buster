@@ -326,7 +326,7 @@ static void check_test_program_bit_units(CheckTest* test, const char* clang)
         // Tier 0's records and the traces' columns, apart from `scratch`: each lowered function's access column
         // (Tier0Function.symbol_access) is the emission's, in what it left of `scratch` (check_program_access).
         Arena work = arena_reserve(UINT64_C(1) << 26);
-        const ParseOptions parsing = { .scalar = path == 0 };
+        const ParseOptions parsing = { };
         const CheckOptions checking = { 0 };
         CheckInput input = { 0 };
         CheckStream stream = { 0 };
@@ -340,9 +340,9 @@ static void check_test_program_bit_units(CheckTest* test, const char* clang)
                      check_graph_run(&types.table, &input.graph, &input_arena, &scratch, &checking, &stream) && stream.report_count == 0 &&
                      check_initializers_run(&plans, &input, &stream, &parser, &types.table, &input_arena, &scratch) &&
                      check_asms_run(&asms, &input, &stream, &types.table, &input_arena, &scratch);
-        const CheckProgramOptions options = { .initializers = &plans, .asms = &asms, .identifiers = &identifiers, .scalar = path == 0 };
+        const CheckProgramOptions options = { .initializers = &plans, .asms = &asms, .identifiers = &identifiers };
         ready = ready && check_program(&program, &parser, &input, &stream, &types.table, options, &input_arena, &scratch) &&
-                check_program_emit(&code, &program, &parser, &identifiers, (LinkCapacity){ 0 }, path == 0, &output, &bytes, &scratch, NULL, NULL, false, true);
+                check_program_emit(&code, &program, &parser, &identifiers, (LinkCapacity){ 0 }, &output, &bytes, &scratch, NULL, NULL, false, true);
         const char* const way = path == 0 ? "scalar" : "vector";
         char description[256];
         snprintf(description, sizeof(description), "bit-field units: the %u functions lower by the %s path", count, way);

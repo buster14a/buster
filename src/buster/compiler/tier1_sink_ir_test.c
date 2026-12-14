@@ -947,20 +947,9 @@ static void tier1_schedule_ir_test_extra(IrOptimizeTest* test, const Tier1Schedu
     ir_optimize_test_expect(test, !valid || copied, message);
     if (copied)
     {
-        IrError error = IR_OK;
-        uint32_t moved = 0;
-        if (fixture->sink)
-        {
-            Tier1SinkIrStats stats = { 0 };
-            error = tier1_schedule_ir_sink(&f, scratch, order, &stats);
-            moved = stats.trees != 0 ? stats.moved : 0;
-        }
-        else
-        {
-            Tier1ScheduleIrStats stats = { 0 };
-            error = tier1_schedule_ir_function(&f, scratch, order, &stats);
-            moved = stats.moved;
-        }
+        Tier1SinkIrStats stats = { 0 };
+        const IrError error = tier1_schedule_ir_sink(&f, scratch, order, &stats);
+        const uint32_t moved = stats.trees != 0 ? stats.moved : 0;
         snprintf(message, sizeof(message), "extra operands %s: the pass moves %u instructions", fixture->name, fixture->moved);
         ir_optimize_test_expect(test, error == IR_OK && moved == fixture->moved && scratch->length == tm, message);
         snprintf(message, sizeof(message), "extra operands %s: every operand, extra ones included, renamed to its value's new place", fixture->name);

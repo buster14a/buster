@@ -626,14 +626,11 @@ static __attribute__((noinline)) void check_test_action_constraints(CheckTest* t
     const uint64_t member_capacity = member_scratch.arena->capacity;
     member_scratch.arena->capacity = member_scratch.arena->length;
     bool allocation_free = pointer_chain != 0;
-    for (uint32_t scalar = 0; scalar < 2; scalar += 1)
-    {
-        CheckActionResult lookup_result = { 0 };
-        uint64_t offset = UINT64_MAX;
-        uint32_t qualifiers = UINT32_MAX;
-        const uint32_t member = check_action_find_member(table, record, 82, &offset, &qualifiers, scalar != 0, &lookup_result);
-        allocation_free &= member != 0 && lookup_result.diagnostic == CHECK_DIAG_NONE && offset == 0 && qualifiers == 0;
-    }
+    CheckActionResult lookup_result = { 0 };
+    uint64_t offset = UINT64_MAX;
+    uint32_t qualifiers = UINT32_MAX;
+    const uint32_t member = check_action_find_member(table, record, 82, &offset, &qualifiers, &lookup_result);
+    allocation_free &= member != 0 && lookup_result.diagnostic == CHECK_DIAG_NONE && offset == 0 && qualifiers == 0;
     member_scratch.arena->capacity = member_capacity;
     scratch_end(member_scratch);
     check_test_expect(test, allocation_free, "small-record action lookup needs no scratch after 512 unrelated pointer types on either path");
@@ -2177,39 +2174,34 @@ static void check_test_compare_graph(CheckTest* test, TypeTable* table, const Ch
     if (reference_valid && recorded_room)
     {
         check_graph_record_finish(&recorded);
-        for (uint32_t path = 0; path < 8; path += 1)
+        for (uint32_t path = 0; path < 6; path += 1)
         {
-            const CheckOptions options = { .verify = path >= 4, .transitions = path % 4 == 1, .level_order = path % 4 == 2, .regions = path % 4 == 3 };
+            const CheckOptions options = { .verify = path >= 3, .level_order = path % 3 == 1, .regions = path % 3 == 2 };
             CheckStream stream;
             const uint64_t recorded_mark = scratch->length;
             const bool checked = check_graph_run(table, &recorded, output, scratch, &options, &stream);
             check_test_expect(test, checked && check_test_stream_equal(&reference, &stream, graph->argument_count),
-                              "recorded graph facts agree with the validator and all four schedules");
+                              "recorded graph facts agree with the validator and all three schedules");
             check_test_expect(test, scratch->length == recorded_mark, "recorded graph run releases only its own scratch");
             arena_pop_to(output, reference_end);
         }
     }
     arena_pop_to(scratch, scratch_mark);
     // Each batch size by each of the checker's orders but node order, which takes none: its regions in postorder
-    // batches (CheckOptions.regions), its regions by level (CheckOptions.level_order), and its memoized transitions (#1050),
-    // every hit verified against its action.
-    for (uint32_t run = partitions ? 3 : 3 * BUSTER_CHECK_BATCH; reference_valid && run < 3 * (BUSTER_CHECK_BATCH + 1); run += 1)
+    // batches (CheckOptions.regions) and its regions by level (CheckOptions.level_order).
+    for (uint32_t run = partitions ? 2 : 2 * BUSTER_CHECK_BATCH; reference_valid && run < 2 * (BUSTER_CHECK_BATCH + 1); run += 1)
     {
-        const uint32_t batch = run / 3;
-        const uint32_t order = run % 3;
+        const uint32_t batch = run / 2;
+        const uint32_t order = run % 2;
         const CheckOptions vector_options = {
             .batch_size = batch,
             .regions = order == 0,
             .level_order = order == 1,
-            .transitions = order == 2,
-            .verify_transitions = true,
         };
         CheckStream vector;
         const bool vector_valid = check_graph_run(table, graph, output, scratch, &vector_options, &vector);
-        check_test_expect(test, vector_valid && check_test_stream_equal(&reference, &vector, graph->argument_count) && vector.statistics.transition_mismatches == 0 &&
-                                vector.statistics.transition_verified == vector.statistics.transition_hits,
-                          order == 1 ? "graph paths or level-order batch partitions differ" :
-                          order == 2 ? "graph paths or the transitions differ" : "graph paths or batch partitions differ");
+        check_test_expect(test, vector_valid && check_test_stream_equal(&reference, &vector, graph->argument_count),
+                          order == 1 ? "graph paths or level-order batch partitions differ" : "graph paths or batch partitions differ");
         check_test_expect(test, scratch->length == scratch_mark, "vector graph retained scratch storage");
         if (vector_valid)
         {
@@ -2364,46 +2356,45 @@ static void check_test_graph_recorded(CheckTest* test, TypeTable* table, Arena* 
                        check_graph_add(&graph, CHECK_OP_POSITIVE, node, previous, BUSTER_CHECK_NONE, BUSTER_CHECK_NONE);
         }
         check_graph_record_finish(&graph);
-        for (uint32_t scalar = 0; scalar < 2; scalar += 1)
+        const CheckOptions options = { .verify = true };
+        CheckStream stream;
+        bool checked = check_graph_run(table, &graph, output, scratch, &options, &stream);
+        check_test_expect(test, checked, "incremental recorded graph facts verify across a vector block boundary");
+        arena_pop_to(output, output_mark);
+        const CheckGraphValidation original = graph.recorded;
+        for (uint32_t byte = 0; byte < offsetof(CheckGraphValidation, vector_blocks); byte += sizeof(uint32_t))
         {
-            const CheckOptions options = { .verify = true };
-            CheckStream stream;
-            bool checked = check_graph_run(table, &graph, output, scratch, &options, &stream);
-            check_test_expect(test, checked, "incremental recorded graph facts verify across a vector block boundary");
-            arena_pop_to(output, output_mark);
-            const CheckGraphValidation original = graph.recorded;
-            for (uint32_t byte = 0; byte < offsetof(CheckGraphValidation, vector_blocks); byte += sizeof(uint32_t))
-            {
-                ((uint8_t*)&graph.recorded)[byte] ^= 1;
-                checked = check_graph_run(table, &graph, output, scratch, &options, &stream);
-                check_test_expect(test, !checked && stream.status == CHECK_STATUS_INVALID_GRAPH &&
-                                  output->length == output_mark && scratch->length == scratch_mark,
-                                  "verification rejects every stale allocation counter without publishing output");
-                graph.recorded = original;
-            }
-            for (uint32_t node = 0; node < graph.count; node += 1)
-            {
-                graph.recorded_pure[node] ^= 1;
-                checked = check_graph_run(table, &graph, output, scratch, &options, &stream);
-                check_test_expect(test, !checked && stream.status == CHECK_STATUS_INVALID_GRAPH && stream.failed_node == node &&
-                                  output->length == output_mark && scratch->length == scratch_mark,
-                                  "verification identifies each stale purity byte and rolls back");
-                graph.recorded_pure[node] ^= 1;
-            }
-            graph.operand0[31] = graph.count;
+            ((uint8_t*)&graph.recorded)[byte] ^= 1;
             checked = check_graph_run(table, &graph, output, scratch, &options, &stream);
-            check_test_expect(test, !checked && stream.status == CHECK_STATUS_INVALID_GRAPH && stream.failed_node == 31,
-                              "verification still checks the reader graph's operand topology");
-            graph.operand0[31] = 30;
+            check_test_expect(test, !checked && stream.status == CHECK_STATUS_INVALID_GRAPH &&
+                              output->length == output_mark && scratch->length == scratch_mark,
+                              "verification rejects every stale allocation counter without publishing output");
+            graph.recorded = original;
         }
+        for (uint32_t node = 0; node < graph.count; node += 1)
+        {
+            graph.recorded_pure[node] ^= 1;
+            checked = check_graph_run(table, &graph, output, scratch, &options, &stream);
+            check_test_expect(test, !checked && stream.status == CHECK_STATUS_INVALID_GRAPH && stream.failed_node == node &&
+                              output->length == output_mark && scratch->length == scratch_mark,
+                              "verification identifies each stale purity byte and rolls back");
+            graph.recorded_pure[node] ^= 1;
+        }
+        graph.operand0[31] = graph.count;
+        checked = check_graph_run(table, &graph, output, scratch, &options, &stream);
+        check_test_expect(test, !checked && stream.status == CHECK_STATUS_INVALID_GRAPH && stream.failed_node == 31,
+                          "verification still checks the reader graph's operand topology");
+        graph.operand0[31] = 30;
         check_test_leaf(&graph, graph.count, check_test_integer(BUSTER_TYPE_INT, 8));
         check_test_expect(test, !graph.recorded_ready, "appending a node invalidates a previously published summary");
         graph.operand0[31] = graph.count;
+        {
         const CheckOptions options = { 0 };
         CheckStream stream;
         const bool checked = check_graph_run(table, &graph, output, scratch, &options, &stream);
         check_test_expect(test, !checked && stream.status == CHECK_STATUS_INVALID_GRAPH && stream.failed_node == 31,
                           "an invalidated summary uses the ordinary validator without the verify option");
+        }
     }
     arena_pop_to(output, output_mark);
     arena_pop_to(scratch, scratch_mark);
@@ -2471,28 +2462,25 @@ static __attribute__((noinline)) void check_test_graph_limits(CheckTest* test, T
 
 static __attribute__((noinline)) void check_test_graph_type_order(CheckTest* test, Arena* storage, Arena* output, Arena* scratch)
 {
-    CheckTestTypes types[4] = { 0 };
-    const bool initialized = check_test_types_open(&types[0]) && check_test_types_open(&types[1]) && check_test_types_open(&types[2]) &&
-                             check_test_types_open(&types[3]);
+    CheckTestTypes types[3] = { 0 };
+    const bool initialized = check_test_types_open(&types[0]) && check_test_types_open(&types[1]) && check_test_types_open(&types[2]);
     check_test_expect(test, initialized, "independent type tables for scheduling-order test");
     const uint64_t mark = storage->length;
     const uint64_t output_mark = output->length;
     if (initialized)
     {
-        TypeId array_int[4];
-        TypeId pointer_array_int[4];
-        TypeId array_short[4];
-        for (uint32_t path = 0; path < 4; path += 1)
+        TypeId array_int[3];
+        TypeId pointer_array_int[3];
+        TypeId array_short[3];
+        for (uint32_t path = 0; path < 3; path += 1)
         {
             array_int[path] = type_array(&types[path].table, BUSTER_TYPE_INT, 3);
             pointer_array_int[path] = type_pointer(&types[path].table, array_int[path]);
             array_short[path] = type_array(&types[path].table, BUSTER_TYPE_SHORT, 5);
         }
         check_test_expect(test, array_int[0] == array_int[1] && pointer_array_int[0] == pointer_array_int[1] && array_short[0] == array_short[1],
-                          "type-order fixture input identities");
-        check_test_expect(test, array_int[0] == array_int[2] && pointer_array_int[0] == pointer_array_int[2] && array_short[0] == array_short[2],
                           "level-order fixture input identities");
-        check_test_expect(test, array_int[0] == array_int[3] && pointer_array_int[0] == pointer_array_int[3] && array_short[0] == array_short[3],
+        check_test_expect(test, array_int[0] == array_int[2] && pointer_array_int[0] == pointer_array_int[2] && array_short[0] == array_short[2],
                           "region fixture input identities");
         CheckGraph graph;
         const bool allocated = check_graph_initialize(&graph, storage, 8, 0);
@@ -2513,11 +2501,8 @@ static __attribute__((noinline)) void check_test_graph_type_order(CheckTest* tes
                 .category = CHECK_LVALUE
             });
             check_graph_add(&graph, CHECK_OP_ADD, 5, second_array, one, BUSTER_CHECK_NONE);
-            const CheckOptions options[4] = {
+            const CheckOptions options[3] = {
                 { 0 },
-                {
-                    .transitions = true
-                },
                 {
                     .level_order = true
                 },
@@ -2525,10 +2510,10 @@ static __attribute__((noinline)) void check_test_graph_type_order(CheckTest* tes
                     .regions = true
                 },
             };
-            CheckStream streams[4];
+            CheckStream streams[3];
             const bool first = check_graph_run(&types[0].table, &graph, output, scratch, &options[0], &streams[0]);
             check_test_expect(test, !first || check_test_stream_recorded(&streams[0], &graph, 0, "scheduler"), "scheduler: the reference stream is its recorded digest");
-            for (uint32_t path = 1; path < 4; path += 1)
+            for (uint32_t path = 1; path < 3; path += 1)
             {
                 const bool checked = check_graph_run(&types[path].table, &graph, output, scratch, &options[path], &streams[path]);
                 check_test_expect(test, first && checked && check_test_stream_equal(&streams[0], &streams[path], 0), "scheduler changed newly interned TypeIds");
@@ -2538,7 +2523,6 @@ static __attribute__((noinline)) void check_test_graph_type_order(CheckTest* tes
     }
     arena_pop_to(output, output_mark);
     arena_pop_to(storage, mark);
-    check_test_types_close(&types[3]);
     check_test_types_close(&types[2]);
     check_test_types_close(&types[1]);
     check_test_types_close(&types[0]);
@@ -3146,10 +3130,8 @@ static void check_test_source(CheckTest* test, const CheckSourceFixture* fixture
     };
     const ParseOptions parser_options[2] = {
         {
-            .scalar = true
         },
         {
-            .scalar = false
         },
     };
     CheckTestTypes types[2] = { 0 };
@@ -3356,15 +3338,6 @@ static void check_test_source(CheckTest* test, const CheckSourceFixture* fixture
             check_test_expect(test, test_digest_matches(&check_stream_digests, check_test_stream_digest(&streams[1], input[1].graph.argument_count), "sources", key, false) &&
                                    check_test_stream_flipped(&streams[1], input[1].graph.argument_count, "sources"),
                               streams_message);
-            // The vector path by its memoized transitions too (#1050, CheckOptions.transitions), every hit verified.
-            const uint64_t mark = output_storage[1].length;
-            const CheckOptions memoized = { .verify = true, .transitions = true, .verify_transitions = true };
-            CheckStream stream;
-            const bool rechecked = check_graph_run(&types[1].table, &input[1].graph, &output_storage[1], &scratch[1], &memoized, &stream);
-            check_test_expect(test, rechecked && stream.statistics.transition_mismatches == 0 &&
-                                   stream.statistics.transition_verified == stream.statistics.transition_hits &&
-                                   check_test_stream_equal(&streams[0], &stream, input[0].graph.argument_count), "source paths' transitions produce another typed stream");
-            arena_pop_to(&output_storage[1], mark);
         }
     }
     for (uint32_t p = 0; p < 2; p += 1)
@@ -4452,8 +4425,6 @@ static CheckSparseWide check_input_attributes_from(Arena* arena, CheckInputAttri
 #include "c_check_builtin_vector_graph_test.c"
 #include "c_check_x86_graph_test.c"
 #include "c_check_binding_test.c"
-#include "c_check_body_bindings_test.c"
-#include "c_check_environment_test.c"
 #include "c_check_source_test.c"
 #include "c_check_record_input_test.c"
 #include "c_check_overload_test.c"
@@ -4471,7 +4442,6 @@ static CheckSparseWide check_input_attributes_from(Arena* arena, CheckInputAttri
 #include "c_check_integer_extension_test.c"
 #include "c_check_wide_test.c"
 #include "c_check_sizeof_test.c"
-#include "c_check_transitions_test.c"
 #include "c_check_integer_policy_test.c"
 #include "c_check_fp_actions_test.c"
 #include "c_check_query_runtime_test.c"
@@ -4485,7 +4455,6 @@ static CheckSparseWide check_input_attributes_from(Arena* arena, CheckInputAttri
 #include "c_check_const_values_test.c"
 #include "c_check_context_test.c"
 #include "c_check_context_source_test.c"
-#include "c_check_warning_deferred_test.c"
 #include "c_check_warning_policy_test.c"
 #include "c_check_warning_render_test.c"
 #include "c_check_warning_reader_test.c"
@@ -4493,7 +4462,6 @@ static CheckSparseWide check_input_attributes_from(Arena* arena, CheckInputAttri
 #include "c_check_warning_graph_test.c"
 #include "c_check_warning_initializer_test.c"
 #include "c_check_warning_undefined_test.c"
-#include "c_check_lazy_test.c"
 #include "c_check_intrinsic_input_test.c"
 #include "c_check_initializer_test.c"
 #include "c_check_data_source_test.c"
@@ -4574,13 +4542,9 @@ static __attribute__((noinline)) void check_test_builtin_capacity(CheckTest* tes
 
 static void check_test_source_benchmark(CheckTest* test);
 static void check_test_lowering_source_benchmark(CheckTest* test);
-static void check_test_lowering_inventory(CheckTest* test);
 static void check_test_typed_stream_census(CheckTest* test);
-static void check_test_node_census(CheckTest* test);
 static void check_test_attested(CheckTest* test);
-static void check_test_lowering_templates(CheckTest* test);
 static void check_test_backend_source_benchmark(CheckTest* test);
-static void check_test_tier0_entries(CheckTest* test);
 static void check_test_check_lanes_benchmark(CheckTest* test);
 static void check_test_requests(CheckTest* test);
 static void check_test_corpus_symbol_reasons(CheckTest* test, const char* clang);
@@ -4625,7 +4589,6 @@ static int run_checker_tests(int argc, char** argv)
     bool requests = false;
     bool attested = false;
     bool sizeof_only = false;
-    bool transitions_only = false;
     bool semantic_diagnostics = false;
     bool options = true;
     for (int i = 0; options && i < argc; i += 1)
@@ -4710,10 +4673,6 @@ static int run_checker_tests(int argc, char** argv)
         {
             semantic_diagnostics = true;
         }
-        else if (strcmp(argv[i], "--transitions") == 0)
-        {
-            transitions_only = true;
-        }
         else if (strcmp(argv[i], "--clang") == 0 && i + 1 < argc)
         {
             clang = argv[++i];
@@ -4754,12 +4713,12 @@ static int run_checker_tests(int argc, char** argv)
     // The selections run their own checks whole: --part deals the default run's.
     options = options && (check_test_part.count == 1 || !(direct_initializers || program_initializers || const_values || program_vectors || program_amx || program_asm ||
                                                            program_bits || program_align || program_float_constants || program_overloads ||
-                                                           program_library || embed_initializers || requests || attested || sizeof_only || transitions_only || semantic_diagnostics ||
+                                                           program_library || embed_initializers || requests || attested || sizeof_only || semantic_diagnostics ||
                                                            program_selection || program_fixtures));
     options = options && check_test_fixture_digests();
     CheckTestTypes types = { 0 };
     options = options && (!differential || clang_server != NULL);
-    check_test_expect(&test, options, "usage: test-checker [--seed N] [--clang PATH] [--clang-server PATH [--differential]] [--fixtures DIR] [--part K/N] [--direct-initializers|--program-initializers|--program-selection|--program-fixtures|--program-vectors|--program-amx|--program-asm|--program-bits|--program-align|--program-float-constants|--program-overloads|--program-library|--embed-initializers|--requests|--attested|--const-values|--sizeof|--transitions|--semantic-diagnostics]");
+    check_test_expect(&test, options, "usage: test-checker [--seed N] [--clang PATH] [--clang-server PATH [--differential]] [--fixtures DIR] [--part K/N] [--direct-initializers|--program-initializers|--program-selection|--program-fixtures|--program-vectors|--program-amx|--program-asm|--program-bits|--program-align|--program-float-constants|--program-overloads|--program-library|--embed-initializers|--requests|--attested|--const-values|--sizeof|--semantic-diagnostics]");
     // The process's oracle cache, set up before any check runs clang through it (oracle_cache.c, #542).
     OracleCache* oracle = oracle_cache();
     if (options)
@@ -4783,10 +4742,6 @@ static int run_checker_tests(int argc, char** argv)
         else if (initialized && semantic_diagnostics)
         {
             check_test_semantic_diagnostics(&test, clang);
-        }
-        else if (initialized && transitions_only)
-        {
-            check_test_transitions(&test);
         }
         else if (initialized && sizeof_only)
         {
@@ -4913,10 +4868,6 @@ static int run_checker_tests(int argc, char** argv)
             if (check_test_takes())
             {
                 check_test_semantic_context_sources(&test, clang);
-            }
-            if (check_test_takes())
-            {
-                check_test_warning_deferred(&test);
             }
             if (check_test_takes())
             {
@@ -5146,18 +5097,6 @@ static int run_checker_tests(int argc, char** argv)
             {
                 check_test_x86_graph(&test, &types.table, clang);
             }
-            if (check_test_takes())
-            {
-                check_test_environments(&test);
-            }
-            if (check_test_takes())
-            {
-                check_test_body_binding_guards(&test);
-            }
-            if (check_test_takes())
-            {
-                check_test_body_binding_exit_points(&test);
-            }
             if (check_test_shared())
             {
                 check_test_data(&test, &types.table, clang);
@@ -5189,10 +5128,6 @@ static int run_checker_tests(int argc, char** argv)
             if (check_test_takes())
             {
                 check_test_sizeof_scaling(&test);
-            }
-            if (check_test_takes())
-            {
-                check_test_transitions(&test);
             }
             if (check_test_shared())
             {
@@ -5229,10 +5164,6 @@ static int run_checker_tests(int argc, char** argv)
             if (check_test_takes())
             {
                 check_test_diagnostic_policy(&test);
-            }
-            if (check_test_takes())
-            {
-                check_test_lazy(&test);
             }
             if (check_test_takes())
             {
@@ -5327,20 +5258,11 @@ static int run_checker_tests(int argc, char** argv)
             }
             if (check_test_takes())
             {
-                check_test_lowering_inventory(&test);
                 check_test_typed_stream_census(&test);
             }
             if (check_test_takes())
             {
-                check_test_node_census(&test);
-            }
-            if (check_test_takes())
-            {
                 check_test_attested(&test);
-            }
-            if (check_test_takes())
-            {
-                check_test_lowering_templates(&test);
             }
             if (check_test_takes())
             {
@@ -5357,11 +5279,6 @@ static int run_checker_tests(int argc, char** argv)
             if (check_test_takes())
             {
                 check_test_corpus_symbol_reasons(&test, clang);
-            }
-            // Dealt last, so that the units before it keep their parts and their random states.
-            if (check_test_takes())
-            {
-                check_test_tier0_entries(&test);
             }
             // The coded walk's classes (#1038) need every source fixture's counts: a part has only its own.
             if (check_test_part.count == 1)

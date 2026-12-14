@@ -1892,8 +1892,7 @@ static uint32_t check_init_member(const TypeTable* types, uint32_t tag, uint32_t
             {
                 uint64_t offset = 0;
                 uint32_t qualifiers = 0;
-                const uint32_t inner = scalar ? type_lookup_member_scalar(types, member_types[begin + i], name, &offset, &qualifiers) :
-                                               type_lookup_member(types, member_types[begin + i], name, &offset, &qualifiers);
+                const uint32_t inner = type_lookup_member(types, member_types[begin + i], name, &offset, &qualifiers);
                 if (inner != 0 && inner != BUSTER_TYPE_MEMBER_UNKNOWN)
                 {
                     member = begin + i;
@@ -1992,7 +1991,7 @@ static bool check_init_string_filled(const CheckInitWalker* walker)
 static void check_init_designate(CheckInitWalker* walker, uint32_t* position, uint32_t end)
 {
     const Parser* parser = walker->parser;
-    const bool scalar = BUSTER_SCALAR_PATH(parser->options.scalar);
+    const bool scalar = false;
     uint32_t token = *position;
     const bool old_style = check_init_old_style_designator(parser, token, end);
     // Whether a brace elision's list was open here: the designation ends it, and its member is behind the list's place.
@@ -4173,17 +4172,6 @@ static bool check_initializer_run(TypeTable* types, const Parser* parser, const 
 {
     return check_initializer_plan(types, parser, token_nodes, stream, strings, string_count, string_ids, type, begin, end,
                                   static_storage, false, false, output, scratch, result, NULL);
-}
-
-// Clang's ordinary C language modes diagnose excess elements as warnings. Their expressions remain in the
-// checked graph, but source-compatible plans omit them. Direct consumers can request the strict API above.
-static __attribute__((unused)) bool check_initializer_source(TypeTable* types, const Parser* parser, const uint32_t* token_nodes,
-                                     const CheckStream* stream, const CheckInitString* strings, uint32_t string_count, CheckSparseColumn string_ids,
-                                     TypeId type, uint32_t begin, uint32_t end, bool static_storage,
-                                     Arena* output, Arena* scratch, CheckInitializer* result)
-{
-    return check_initializer_plan(types, parser, token_nodes, stream, strings, string_count, string_ids, type, begin, end,
-                                  static_storage, false, true, output, scratch, result, NULL);
 }
 
 static bool check_initializer_infer_array(TypeTable* types, const Parser* parser, const InternTable* identifiers, TypeId type, uint32_t begin,

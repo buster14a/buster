@@ -27,6 +27,13 @@ When a serial link has more fixups than symbols, validation can keep each
 symbol's target facts in scratch as it checks the symbol table. Subsequent
 fixup batches gather the packed facts together. The checker reads the
 original columns when scratch has insufficient room for those facts.
+Each atom's fixups take one pass, eight a batch, for both the record rules
+and what each may refer to (`link_check_fixup_batches`, #4812). The pass reads
+the link's columns from a snapshot taken once a check (`LinkCheckColumns`), so
+that the ownership marks' stores don't make the compiler reload them for every
+atom. On the 9700X this cut the check's time 6.1% on the full pipeline's `-c`
+of sqlite3.c and 2.0% on gcc's `-O2` assembly of it
+([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/link-check-one-pass-4812-2026-12-13)).
 
 ## Link representation tests
 

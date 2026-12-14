@@ -175,7 +175,7 @@ static void check_test_driver_deep(CheckTest* test, const char* clang, const cha
             const char* extra[] = { "--tier1" };
             CheckCorpusOracle outcome;
             uint32_t warnings = 0;
-            const bool ran = check_test_driver_run_with(executable, source, object, route == 2 || route == 4, false, false, false,
+            const bool ran = check_test_driver_run_with(executable, source, object, route == 2 || route == 4, false, false,
                                                         extra, route >= 3 ? 1 : 0, &outcome, &warnings);
             compiled = ran && !outcome.rejected ? 0 : -1;
         }

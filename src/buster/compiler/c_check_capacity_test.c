@@ -168,7 +168,7 @@ static void check_test_driver_large_function(CheckTest* test, const char* clang,
     {
         CheckCorpusOracle checked = { 0 };
         uint32_t warnings = 0;
-        compiled[path] = check_test_driver_run(executable, source, objects[path], path != 0, false, false, false, &checked, &warnings) &&
+        compiled[path] = check_test_driver_run(executable, source, objects[path], path != 0, false, false, &checked, &warnings) &&
                          !checked.rejected && warnings == 0;
         check_test_expect(test, compiled[path], path == 0 ? "vector driver compiles 65,537 locals" : "scalar driver compiles 65,537 locals");
         char* const link[] = { (char*)clang, objects[path], "-o", output, NULL };
@@ -244,7 +244,7 @@ static void check_test_driver_large_asm(CheckTest* test, const char* clang, cons
     {
         CheckCorpusOracle checked = { 0 };
         uint32_t warnings = 0;
-        compiled[path] = check_test_driver_run(executable, source, objects[path], path != 0, false, false, false, &checked, &warnings) &&
+        compiled[path] = check_test_driver_run(executable, source, objects[path], path != 0, false, false, &checked, &warnings) &&
                          !checked.rejected && warnings == 0;
         check_test_expect(test, compiled[path], path == 0 ? "vector driver compiles 4,125 distinct asm rows" : "scalar driver compiles 4,125 distinct asm rows");
         char* const link[] = { (char*)clang, objects[path], "-o", output, NULL };

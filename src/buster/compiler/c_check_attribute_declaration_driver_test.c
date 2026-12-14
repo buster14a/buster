@@ -15,7 +15,7 @@ static void check_test_driver_prefix_meanings(CheckTest* test)
     static Preprocessor pp;
     static Parser parser;
     const PPOptions options = { .language = { .standard = 2017, .gnu = true }, .no_standard_includes = true };
-    const ParseOptions parse_options = { .scalar = true };
+    const ParseOptions parse_options = { };
     Arena output = arena_reserve(UINT64_C(1) << 20);
     Arena scratch = arena_reserve(UINT64_C(1) << 20);
     char source[PATH_MAX];
@@ -185,11 +185,9 @@ static void check_test_driver_attribute_declarations(CheckTest* test, const char
                     uint32_t at = count;
                     if (mode == 1 || mode == 3)
                     {
-                        arguments[at++] = "--scalar";
                     }
                     if (lanes[mode] != NULL)
                     {
-                        arguments[at++] = "--deferred-bodies";
                         arguments[at++] = "--lanes";
                         arguments[at++] = (char*)lanes[mode];
                     }
@@ -232,7 +230,7 @@ static void check_test_driver_attribute_declarations(CheckTest* test, const char
     {
         fclose(catalog);
     }
-    // A rejected request also leaves a previously absent path absent, across both readers and all deferred lane counts.
+    // A rejected request also leaves a previously absent path absent, across both readers and all lane counts.
     for (uint32_t mode = 2; available && mode < BUSTER_ARRAY_LENGTH(lanes); mode += 1)
     {
         unlink(object);
@@ -240,11 +238,9 @@ static void check_test_driver_attribute_declarations(CheckTest* test, const char
         uint32_t at = 7;
         if (mode == 3)
         {
-            arguments[at++] = "--scalar";
         }
         if (lanes[mode] != NULL)
         {
-            arguments[at++] = "--deferred-bodies";
             arguments[at++] = "--lanes";
             arguments[at++] = (char*)lanes[mode];
         }

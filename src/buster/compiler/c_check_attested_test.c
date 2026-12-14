@@ -262,7 +262,7 @@ static bool check_attested_test_command(CheckAttested* census, const char* direc
     const int errors = valid ? dup(STDERR_FILENO) : -1;
     const int null = open("/dev/null", O_WRONLY | O_CLOEXEC);
     const bool silenced = errors >= 0 && null >= 0 && dup2(null, STDERR_FILENO) >= 0;
-    const int result = valid && silenced ? check_attested_run(census, (int)argument_count, arguments, true) : -1;
+    const int result = valid && silenced ? check_attested_run(census, (int)argument_count, arguments) : -1;
     fflush(stderr);
     if (errors >= 0)
     {
@@ -563,9 +563,6 @@ static __attribute__((noinline)) void check_test_attested_compile(CheckTest* tes
                                     check_units_attested_last[CHECK_ATTESTED_SUMMARY_SKIPPED] != 0,
                           "-g skips attested declarations, and its objects (their DWARF) are --attested=off's");
         check_attested_test_compiled_remove(directory, "on", units);
-        const char* scalar[] = { "-nostdinc", "-std=gnu17", "--scalar", "--lanes", "1", "-c" };
-        const bool scalar_on = written && check_attested_test_compile(directory, "on", "on", scalar, BUSTER_ARRAY_LENGTH(scalar), units - 2, 0);
-        check_test_expect(test, scalar_on && check_units_attested_last[CHECK_ATTESTED_SUMMARY_UNITS] == 0, "--scalar runs no attested declarations' passes");
         check_attested_test_compiled_remove(directory, "off", units);
         check_attested_test_compiled_remove(directory, "on", units);
     }
@@ -903,7 +900,7 @@ static const CheckAttestedField check_attested_input_fields[] =
     { "statement_void_casts", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "statement_calls", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "statement_call_count", CHECK_ATTESTED_FIELD_CONSEQUENCE },
-    { "environment", CHECK_ATTESTED_FIELD_NAME },
+    { "retained_bindings", CHECK_ATTESTED_FIELD_NAME },
     { "diagnostic_pragmas", CHECK_ATTESTED_FIELD_AMBIENT },
     { "nonnull_pragmas", CHECK_ATTESTED_FIELD_AMBIENT },
     { "pack_pragmas", CHECK_ATTESTED_FIELD_AMBIENT },
@@ -1105,8 +1102,6 @@ static const CheckAttestedField check_attested_input_fields[] =
     { "expression_numbering_nodes", CHECK_ATTESTED_FIELD_MEASURE },
     { "expression_numbering_checked", CHECK_ATTESTED_FIELD_MEASURE },
     { "expression_numbering_mismatches", CHECK_ATTESTED_FIELD_MEASURE },
-    { "node_front", CHECK_ATTESTED_FIELD_MEASURE },
-    { "node_bodies", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "default_path_counts", CHECK_ATTESTED_FIELD_MEASURE },
     { "sizeof_queries", CHECK_ATTESTED_FIELD_MEASURE },
     { "sizeof_query_tokens", CHECK_ATTESTED_FIELD_MEASURE },
@@ -1115,7 +1110,6 @@ static const CheckAttestedField check_attested_input_fields[] =
     { "diagnostic_report_count", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "walk_end", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "diagnostic_graph", CHECK_ATTESTED_FIELD_CONSEQUENCE },
-    { "rare_columns_shared", CHECK_ATTESTED_FIELD_AMBIENT },
     { "cpu_dispatch", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "no_builtin", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     // (The absolute value functions' identifiers where they are library builtins, #2914: options' and names', as
@@ -1129,15 +1123,6 @@ static const CheckAttestedField check_attested_input_fields[] =
     { "sugar_nodes", CHECK_ATTESTED_FIELD_TYPES },
     { "sugar_mask", CHECK_ATTESTED_FIELD_TYPES },
     { "sugar_entries", CHECK_ATTESTED_FIELD_TYPES },
-    { "window_summaries", CHECK_ATTESTED_FIELD_CONSEQUENCE },
-    { "window_rows", CHECK_ATTESTED_FIELD_CONSEQUENCE },
-    { "window_row_count", CHECK_ATTESTED_FIELD_CONSEQUENCE },
-    { "window_row_capacity", CHECK_ATTESTED_FIELD_CONSEQUENCE },
-    { "window_capacity", CHECK_ATTESTED_FIELD_CONSEQUENCE },
-    { "window_count", CHECK_ATTESTED_FIELD_CONSEQUENCE },
-    { "window_nodes", CHECK_ATTESTED_FIELD_MEASURE },
-    { "integer_window_count", CHECK_ATTESTED_FIELD_MEASURE },
-    { "integer_window_removed", CHECK_ATTESTED_FIELD_MEASURE },
 };
 
 static const CheckAttestedField check_attested_reader_fields[] =
@@ -1461,7 +1446,6 @@ static const CheckAttestedField check_attested_reader_fields[] =
     { "builtin_member_names", CHECK_ATTESTED_FIELD_AMBIENT },
     { "position", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "predefined_positions", CHECK_ATTESTED_FIELD_TYPES },
-    { "deferred", CHECK_ATTESTED_FIELD_AMBIENT },
     { "lane_reason", CHECK_ATTESTED_FIELD_AMBIENT },
     { "lane_tags", CHECK_ATTESTED_FIELD_AMBIENT },
     { "lane", CHECK_ATTESTED_FIELD_AMBIENT },
@@ -1611,7 +1595,7 @@ static __attribute__((noinline)) void check_test_attested(CheckTest* test)
     // The main fixture by the scalar path (--scalar's parser and reader, the twins): the same outcomes.
     {
         CheckAttested census = { .passes = 1, .twins = true, .records = records, .record_capacity = 1024 };
-        const char* options[] = { "-nostdinc", "-std=gnu17", "--scalar", "-c" };
+        const char* options[] = { "-nostdinc", "-std=gnu17", "-c" };
         const bool ran = written && records != NULL && check_attested_test_command(&census, directory, "#include \"h.h\"\n", check_attested_test_units,
                                                                                   "#include \"late.h\"\n", 4, options, BUSTER_ARRAY_LENGTH(options), 1);
         check_test_expect(test, ran && check_attested_test_lines(&census, "h.h", check_attested_test_header, 0xf) &&
@@ -1687,14 +1671,6 @@ static __attribute__((noinline)) void check_test_attested(CheckTest* test)
     unlink(user);
     rmdir(system);
     free(records);
-    // The command refuses its own lanes' options and a run without a file.
-    {
-        CheckAttested census = { .passes = 1 };
-        char* lanes[] = { "--lanes", "2", "unit.c" };
-        check_test_expect(test, check_attested_run(&census, BUSTER_ARRAY_LENGTH(lanes), lanes, true) == 2, "measure-attested refuses --lanes, which are its own");
-        CheckAttested empty = { .passes = 1 };
-        check_test_expect(test, check_attested_run(&empty, 0, NULL, true) == 2, "measure-attested refuses a run without a file");
-    }
     if (ready)
     {
         check_test_attested_compile(test, directory);

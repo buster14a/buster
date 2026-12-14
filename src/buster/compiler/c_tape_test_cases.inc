@@ -856,6 +856,25 @@
           "}\n",
     },
     {
+        // #4848: a runtime long double to an unsigned char/short past the next signed width takes that width's
+        // indefinite value (low bits 0), at run(7)'s 70000 and 200.
+        .name = "a long double to an unsigned char/short out of range (#4848)",
+        .argument = 7,
+        .expected = INT64_C(139458071),
+        .source =
+          "long run(long x)\n"
+          "{\n"
+          "    long double b = (long double)x * 10000.0L;\n"
+          "    long double c = b / 350.0L;\n"
+          "    long r = x;\n"
+          "    r = r * 31 + (unsigned short)b;\n"
+          "    r = r * 31 + (unsigned char)b;\n"
+          "    r = r * 31 + (unsigned char)c;\n"
+          "    r = r * 31 + (unsigned short)c;\n"
+          "    return r;\n"
+          "}\n",
+    },
+    {
         .name = "declarations in a block that agree, va_arg of a va_list, prefetch and assume hints",
         .argument = 5,
         .expected = INT64_C(21),
@@ -7572,6 +7591,20 @@
         .argument = 5,
         .expected = 74210073,
         .source_path = "tests/tape/int128/bit-fields.c",
+    },
+    {
+        .name = "generic overflow builtins with a 128-bit operand or result beside narrower results and operands of the other signedness, and a typed builtin's constant 128-bit operand (#4246)",
+        .argument = 5,
+        .expected = 2234,
+        .source_path = "tests/tape/int128/overflow.c",
+        .loud = true,
+    },
+    {
+        .name = "shifts by a 128-bit count: 128-bit operands by runtime and constant counts, narrower integers by runtime and constant 128-bit counts, and the compound forms (#4246)",
+        .argument = 5,
+        .expected = 25612417,
+        .source_path = "tests/tape/int128/shift128.c",
+        .loud = true,
     },
     {
         .name = "attributes where clang takes them silently stay on the path (#4344)",

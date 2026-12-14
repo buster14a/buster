@@ -15,11 +15,6 @@ requirements. [Command index](README.md).
   `sh_link` section are edges of each other (#4305): the metadata is no root
   and lives exactly when its code does, as lld keeps it. `test-foreign --cross-check` includes
   independent closure models, guarded tails, rollback, unwind-aware output
-  and GNU ld/lld runtime checks. `benchmark-foreign-gc [--counts LIST]
-  [--runs N]` measures fresh links with GC on/off and exact/vector paths,
-  including cleanup, against independent maps/CFI and complete output bytes.
-  Its original static leaf fixtures include mixed-dead and all-live controls;
-  these are not corpus or multi-lane evidence. Run tests under the shared
-  9700X lock and pin each benchmark process to CPU 2. The linker guide's
-  "Foreign section garbage collection" documents borrowed lifetimes,
-  terminal-pooling order and complete measurement boundaries.
+  and GNU ld/lld runtime checks. Run tests under the shared 9700X lock. The
+  linker guide's "Foreign section garbage collection" documents borrowed
+  lifetimes, terminal-pooling order and complete measurement boundaries.

@@ -837,7 +837,7 @@ int run_preprocessor_benchmark(int argc, char** argv)
         else if (strcmp(argument, "--only") == 0 && i + 1 < argc)
         {
             i += 1;
-            only = strcmp(argv[i], "vectorized") == 0 ? 1 : (strcmp(argv[i], "control") == 0 || strcmp(argv[i], "scalar") == 0) ? 2 : 0;
+            only = strcmp(argv[i], "vectorized") == 0 ? 1 : strcmp(argv[i], "control") == 0 ? 2 : 0;
         }
         else if (strcmp(argument, "--read-limit") == 0 && i + 1 < argc)
         {

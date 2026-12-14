@@ -947,7 +947,7 @@ static void foreign_link_relocations_lanes(ForeignLinkLanes* state)
                     view->fixups.wide_capacity = (uint32_t)(task->wide_begin + task->wide_count);
                     view->error = LINK_ERROR_NONE;
                     bool task_checked = false;
-                    const ImportResult imported = foreign_link_relocations_range_checked(&view_output, foreign, task->object, task->reloc_begin, task->reloc_end, foreign->path,
+                    const ImportResult imported = foreign_link_relocations_range_checked(&view_output, foreign, task->object, task->reloc_begin, task->reloc_end,
                                                                                          task_check, &task_checked, scratch.arena);
                     const bool placed = imported.error == IMPORT_ERROR_NONE && view->fixups.count <= view->fixups.capacity &&
                                         view->fixups.wide_count <= view->fixups.wide_capacity;
@@ -1074,7 +1074,7 @@ static void foreign_link_relocations_lanes(ForeignLinkLanes* state)
                         active_serial_check = &serial_check;
                     }
                     const ImportResult imported = foreign_link_relocations_range_checked(&view_output, foreign, obj_id, base_task->reloc_begin, base_task->reloc_begin + 1,
-                                                                                         foreign->path, active_serial_check, &slice_checked, scratch.arena);
+                                                                                         active_serial_check, &slice_checked, scratch.arena);
                     all_checked = all_checked && slice_checked;
                     const bool placed = imported.error == IMPORT_ERROR_NONE && view->fixups.count <= view->fixups.capacity &&
                                         view->fixups.wide_count <= view->fixups.wide_capacity;
@@ -1684,7 +1684,7 @@ static void foreign_link_lane(void* argument)
         state->prepare_ok = false;
         state->reloc_all_checked = false;
         state->check_skipped = false;
-        if (build->result.error == FOREIGN_LINK_ERROR_NONE && foreign->path == FOREIGN_PATH_VECTOR)
+        if (build->result.error == FOREIGN_LINK_ERROR_NONE)
         {
             const uint64_t words = 2 * (((uint64_t)build->output->link.symbols.count + 63) / 64);
             state->special_bits = BUSTER_ARENA_PUSH_ARRAY(build->scratch.arena, uint32_t, words);

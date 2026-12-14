@@ -199,6 +199,7 @@ static bool tape_cc_init_tables(TapeCC* cc, Tape* tape, TapeArena* arena, const 
     memset(cc->wide_helpers, 0, sizeof(cc->wide_helpers));
     cc->wide_helper_count = 0;
     cc->always_inline_count = 0;
+    cc->function_sym = 0;
     TapeLaneSpans* const ls = arena->spans;
     const bool compact = ls == NULL && compact_tokens != 0 && arena->small_base != NULL;
     const uint32_t id_cap = compact ? tape->names->count + 1024u : BUSTER_TAPE_IDENT_SLOTS_MAX;
@@ -354,6 +355,7 @@ static bool tape_cc_init_tables(TapeCC* cc, Tape* tape, TapeArena* arena, const 
         cc->text_limit = cc->text + compiled->sections[TAPE_SECTION_TEXT].capacity - BUSTER_TAPE_TEXT_MARGIN;
         cc->statement_limit = (uintptr_t)cc->text_limit;
         cc->vtop = cc->values;
+        cc->target_unit = 0;
         cc->argument_limit = cc->values + BUSTER_TAPE_VALUE_STACK - 8u;
         cc->otop = cc->ops;
         cc->ops[0] = (TapeOp){ .kind = TAPE_OP_BASE, .prec = 0 };
@@ -4664,6 +4666,9 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_inline_definition(TapeCC
         {
             compiled->sym_calls[body] = compiled->sym_calls[sym];
             compiled->syms[body].extra_flags |= (uint8_t)(compiled->syms[sym].extra_flags & BUSTER_TAPE_SYM_TARGET);
+            // Tagged as a body (#4850): no symbol of the object (c_tape_elf.c), and a plain or recursive one's
+            // definition is taken away at the unit's end (tape_cc_inline_definitions_end).
+            compiled->syms[body].extra_flags |= (uint8_t)BUSTER_TAPE_SYM_INLINE_BODY;
             cc->sym_targets[body] = cc->sym_targets[sym];
             compiled->syms[sym].flags |= BUSTER_TAPE_SYM_TENTATIVE;
             cc->inline_definitions += 1;
@@ -4716,6 +4721,11 @@ static __attribute__((noinline, cold)) void tape_cc_aliases_end(TapeCC* cc)
 
 // The unit's end: the inline definitions' marks taken away (an object's tentative mark is what makes it .bss). A weak
 // one is emitted (clang gives it weak linkage), and an alias may name one, which clang refuses as undefined: both leave.
+// A body no always_inline pair reaches (#4850: a plain inline one's, or a recursive always_inline one's, whose pair
+// its self-call took away) has no emitted copy, as clang's and the full pipeline's haven't: undefined here, its
+// references are dropped with its unreachable code (tape_cc_unreached_end). An always_inline pair's body keeps its
+// definition for its callers' fixups; the ELF writer omits its symbol. Under tape DWARF it is omitted too: a
+// DIE's addresses are the text section symbol and an offset (tape_dwarf_code_address), never the function's.
 static __attribute__((noinline, cold)) void tape_cc_inline_definitions_end(TapeCC* cc)
 {
     TapeCompiled* const compiled = cc->compiled;
@@ -4732,7 +4742,17 @@ static __attribute__((noinline, cold)) void tape_cc_inline_definitions_end(TapeC
             {
                 tape_cc_bail(cc, "a weak inline definition, which is emitted");
             }
-            compiled->syms[i].flags = (uint8_t)(flags & ~BUSTER_TAPE_SYM_TENTATIVE);
+            uint8_t clear = (uint8_t)~BUSTER_TAPE_SYM_TENTATIVE;
+            if ((flags & BUSTER_TAPE_SYM_STATIC) != 0 && (compiled->syms[i].extra_flags & BUSTER_TAPE_SYM_INLINE_BODY) != 0)
+            {
+                bool paired = false;
+                for (uint32_t p = 0; p < cc->always_inline_count; p += 1)
+                {
+                    paired = paired || cc->always_inline_pairs[2u * p + 1u] == i;
+                }
+                clear = (uint8_t)(clear & ~(paired ? 0u : (BUSTER_TAPE_SYM_DEFINED | BUSTER_TAPE_SYM_REFERENCED)));
+            }
+            compiled->syms[i].flags = (uint8_t)(flags & clear);
         }
     }
 }
@@ -14737,6 +14757,22 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
         tape_cc_bail(cc, "a function whose result's type the path doesn't return");
         return;
     }
+    // #4744's: a function whose signature the full pipeline refuses where the unit's features lack x87 (a long
+    // double) or lack SSE2 with x87 kept (a double in a register): the path leaves it, and the pipeline errors.
+    {
+        const uint32_t unit_features = tape_cc_target_unit(cc);
+        if ((unit_features & BUSTER_C_TAPE_FEATURE_X87) == 0 && tape_cc_signature_fp_register(cc, function, true))
+        {
+            tape_cc_bail(cc, "a function whose signature uses long double where x87 is disabled (-mno-80387)");
+            return;
+        }
+        if ((unit_features & BUSTER_C_TAPE_FEATURE_X87) != 0 && (unit_features & BUSTER_C_TAPE_FEATURE_SSE2) == 0 &&
+            tape_cc_signature_fp_register(cc, function, false))
+        {
+            tape_cc_bail(cc, "a function registering a double result or parameter where SSE2 is disabled (-mno-sse2)");
+            return;
+        }
+    }
     // Its place: aligned to 16, the gap filled with int3: one store of 16 bytes and a step over the gap, not a store and a
     // test of cc->cp a byte (the prologue's own writes already reach past cp + 16); -fpatchable-function-entry's nops
     // before its symbol after them (#4251). One aligned past 16 (#4252) fills its larger gap first.
@@ -14762,6 +14798,15 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
     compiled->syms[sym].section = TAPE_SECTION_TEXT;
     compiled->syms[sym].value = start;
     compiled->syms[sym].flags |= BUSTER_TAPE_SYM_DEFINED;
+    cc->function_sym = sym;
+#if BUSTER_TAPE_DWARF
+    // An inline definition's body has no symbol (#4850), so no DIEs either, as clang writes none for it: silent
+    // for its compile, as a deferred nodebug body's is (tape_cc_deferred_body).
+    if (cc->dwarf != NULL && (compiled->syms[sym].extra_flags & BUSTER_TAPE_SYM_INLINE_BODY) != 0)
+    {
+        cc->dwarf->silent = true;
+    }
+#endif
     compiled->syms[sym].type = type;
     cc->function_noreturn = (compiled->sym_calls[sym] & BUSTER_TAPE_CALL_NORETURN) != 0;
     cc->function_popcnt = cc->request->popcnt && (compiled->syms[sym].extra_flags & BUSTER_TAPE_SYM_TARGET) == 0;
@@ -15620,6 +15665,13 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
         returns += kept;
     }
     compiled->return_count = returns;
+    cc->function_sym = 0;
+#if BUSTER_TAPE_DWARF
+    if (cc->dwarf != NULL && (compiled->syms[sym].extra_flags & BUSTER_TAPE_SYM_INLINE_BODY) != 0)
+    {
+        cc->dwarf->silent = false;
+    }
+#endif
     if (compiled->function_count < compiled->function_capacity)
     {
         compiled->functions[compiled->function_count] = (TapeFunctionRange){ .start = start, .length = end - start, .homes = homes, .sym = sym, .returns = cc->function_returns, .return_count = returns - cc->function_returns };
@@ -15644,9 +15696,6 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
 
 // The whole unit compiled into `compiled`, its object's layout made. False where the unit leaves the path, the
 // reason at tape->bail.
-#ifdef BUSTER_TAPE_DEBUG_STATS
-static const TapeCC* tape_cc_debug_last;   // a harness's view of the tables' sizes after a compile
-#endif
 
 // A deferred body compiled (tape_cc_defer): its tokens, with the unit's end after them, read in place of the window's.
 static void tape_cc_deferred_compile(TapeCC* cc, const TapeDeferred* deferred)
@@ -17764,9 +17813,6 @@ static bool tape_cc_finish_unit(TapeCC* cc, Tape* tape, const CTapeRequest* requ
         cc->bail = "debug information larger than the path's tables";
     }
 #endif
-#ifdef BUSTER_TAPE_DEBUG_STATS
-    tape_cc_debug_last = cc;
-#endif
     if (cc->bail == NULL && tape->bail != NULL)
     {
         cc->bail = tape->bail;
@@ -17881,6 +17927,8 @@ static bool tape_cc_snap_eligible(const TapeCC* cc)
     if (cc->wide_offset_count != 0) { rej |= 1u << 14; }
     if (cc->f80_count > 1u) { rej |= 1u << 15; }
     if (cc->cleanups != NULL || cc->pretty != NULL || cc->vlas != NULL || cc->overaligned_locals != 0) { rej |= 1u << 16; }
+    // The snapshot doesn't hold an unmerged strings section's mark (#4849).
+    if (obj->strings_unmerged) { rej |= 1u << 17; }
     if (cc->member_bucket_mask > 2047u) { rej |= 1u << 18; }
     if (cc->type_count > 8192u) { rej |= 1u << 19; }
     if (cc->enum_type_count > 1024u) { rej |= 1u << 20; }

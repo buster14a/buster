@@ -514,12 +514,14 @@ static void executable_benchmark_unwind(Link* link, Arena* arena)
     bool room = counts != 0 && marks != 0;
     uint64_t frame = 0;
     uint64_t used = 0;
+    // The CIEs found indexable, which a lane keeps over its share of the atoms: each pass over them starts without any.
+    ExecutableCieCache cache = { 0 };
     for (AtomId atom = 1; room && atom < link->atoms.count; atom += 1)
     {
         if (link->atoms.class[atom] == BUSTER_LINK_CLASS_EH_FRAME)
         {
             bool plain = false;
-            const uint32_t count = executable_eh_frame(link, atom, marks + used, &plain);
+            const uint32_t count = executable_eh_frame(link, atom, marks + used, &plain, &cache);
             counts[frame] = (count != UINT32_MAX ? count : 0) | (plain ? 0 : BUSTER_EXECUTABLE_FRAMES_WALKED);
             used += plain ? 0 : (uint64_t)link->atoms.fixup_count[atom] + 1;
             fdes += count != UINT32_MAX ? count : 0;
@@ -545,6 +547,10 @@ static void executable_benchmark_unwind(Link* link, Arena* arena)
                 found = 0;
                 frame = 0;
                 used = 0;
+                if (!entries)
+                {
+                    cache = (ExecutableCieCache){ 0 };
+                }
                 for (AtomId atom = 1; atom < link->atoms.count; atom += 1)
                 {
                     if (link->atoms.class[atom] == BUSTER_LINK_CLASS_EH_FRAME)
@@ -556,7 +562,7 @@ static void executable_benchmark_unwind(Link* link, Arena* arena)
                         bool plain = false;
                         if (!entries)
                         {
-                            count = executable_eh_frame(link, atom, marks + used, &plain);
+                            count = executable_eh_frame(link, atom, marks + used, &plain, &cache);
                         }
                         else if (!executable_eh_frame_entries(link, atom, count, walked ? marks + used : 0, table + 2 * found, 0, link->atoms.address[atom]))
                         {
@@ -733,10 +739,12 @@ static bool executable_benchmark_frames(ExecutableBenchmarkFrameShape shape, uin
         {
             const uint64_t begin = executable_now();
             found = 0;
+            // The CIEs found indexable, which a lane keeps over its share of the atoms: each pass starts without any.
+            ExecutableCieCache cache = { 0 };
             for (AtomId atom = 1; atom < link.atoms.count; atom += 1)
             {
                 bool plain = false;
-                const uint32_t count = executable_eh_frame(&link, atom, marks + (atom - 1) * atom_marks, &plain);
+                const uint32_t count = executable_eh_frame(&link, atom, marks + (atom - 1) * atom_marks, &plain, &cache);
                 counts[atom - 1] = (count != UINT32_MAX ? count : 0) | (plain ? 0 : BUSTER_EXECUTABLE_FRAMES_WALKED);
                 found += count != UINT32_MAX ? count : 0;
             }

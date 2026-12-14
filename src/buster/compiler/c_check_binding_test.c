@@ -60,7 +60,7 @@ static void check_test_binding_parser_columns(CheckTest* test, Parser* parser, c
             }
         }
     }
-    if (input->environment.valid)
+    if (input->retained_bindings != NULL)
     {
         uint32_t* declarations = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)count + 1);
         TypeId* types = BUSTER_ARENA_PUSH_ARRAY(scratch, TypeId, (uint64_t)count + 1);
@@ -83,7 +83,7 @@ static void check_test_binding_parser_columns(CheckTest* test, Parser* parser, c
                 .output = &oracle,
                 .parser = parser,
                 .scratch = scratch,
-                .bindings = *input->environment.bindings,
+                .bindings = *input->retained_bindings,
                 .declared_types = types,
                 .ignored = ignored,
             };
@@ -210,7 +210,7 @@ static void check_test_binding_source(CheckTest* test, const char* source, const
     bool ready = intern_initialize(&identifiers) && pp_initialize(&pp, &pp_options, &identifiers);
     for (uint32_t path = 0; path < 2; path += 1)
     {
-        const ParseOptions options = { .scalar = path == 0 };
+        const ParseOptions options = { };
         ready = ready && parse_initialize(&parsers[path], &options, pp_options.language) && check_test_types_open(&types[path]);
         storage[path] = arena_reserve(UINT64_C(1) << 24);
         scratch[path] = arena_reserve(UINT64_C(1) << 24);

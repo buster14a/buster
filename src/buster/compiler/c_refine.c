@@ -343,45 +343,6 @@ static IdentId refine_intern_identifier(InternTable* table, const uint8_t* sourc
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// The scalar reference
-
-// Refines `count` tokens of `source`, a token at a time: `values[i]` is token i's IdentId if it is an identifier and
-// its end otherwise, and bit i % 64 of `space[i / 64]` is its leading-space bit. `values` may be `ends`. `space` needs
-// (count + 63) / 64 words. Returns false if the intern table runs out of room. test-refinement and its benchmark read
-// it; the preprocessor's preparation no longer does (#2924: the refinement's twin is a piece of its own).
-static __attribute__((unused)) bool refine_tokens_scalar(InternTable* table, const uint8_t* source, uint64_t length, const uint8_t* kinds, const uint32_t* starts, const uint32_t* ends,
-                                 uint64_t count, uint32_t* values, uint64_t* space, uint32_t flags)
-{
-    bool result = true;
-    uint32_t previous_end = 0;
-    for (uint64_t i = 0; i < count; i += 64)
-    {
-        space[i / 64] = 0;
-    }
-    for (uint64_t i = 0; result && i < count; i += 1)
-    {
-        const uint32_t start = starts[i];
-        const uint32_t end = ends[i];
-        const bool start_of_line = (kinds[i] & BUSTER_C_TOKEN_START_OF_LINE) != 0;
-        bool leading_space = start != previous_end;
-        if (leading_space && !start_of_line)
-        {
-            leading_space = !refine_gap_is_splices(source, length, previous_end, start, flags);
-        }
-        space[i / 64] |= (uint64_t)leading_space << (i % 64);
-        previous_end = end;
-        uint32_t value = end;
-        if ((kinds[i] & (uint8_t)~BUSTER_C_TOKEN_START_OF_LINE) == C_TOKEN_RAW_IDENTIFIER)
-        {
-            value = refine_intern_identifier(table, source, length, start, end - start, flags);
-            result = value != 0;
-        }
-        values[i] = value;
-    }
-    return result;
-}
-
-// ---------------------------------------------------------------------------------------------------------------------
 // The vectorized path
 
 // What pass A collects about a block's identifiers for pass B, and what pass B gives back for pass C: dense arrays with

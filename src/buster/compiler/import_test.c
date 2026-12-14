@@ -18,7 +18,8 @@
 //     pointing at the same place with the same addend: the writer may refer to a local through its section's symbol,
 //     which imports as an unnamed local at its atom's start, and to the unit's global and undefined symbols by name.
 //   - Objects made by hand (import_test_object): one with a section of every class the importer gives, sections it
-//     drops (.sframe with its relocations, a note, .note.GNU-stack and .comment), every kind of symbol (FILE, section
+//     drops (.sframe with its relocations, .note.GNU-stack and .comment; the allocated .note.gnu.property it keeps
+//     as rodata, #4993), every kind of symbol (FILE, section
 //     symbols, among them a dropped section's and a TLS section's, locals, an unnamed one, a dropped section's local,
 //     globals of every visibility, weak ones and undefined ones) and every relocation type the representation has, its
 //     .rela.text out of order, with R_X86_64_NONE and addends that need the side table: each section, symbol and fixup
@@ -1307,6 +1308,7 @@ static bool import_test_object(ImportTestObject* test, Arena* arena)
     test->classes[IMPORT_TEST_BASE] = BUSTER_LINK_CLASS_RODATA;
     test->classes[IMPORT_TEST_INIT_PRIORITY] = BUSTER_LINK_CLASS_INIT_ARRAY;
     test->classes[IMPORT_TEST_FINI_PRIORITY] = BUSTER_LINK_CLASS_FINI_ARRAY;
+    test->classes[IMPORT_TEST_PROPERTY] = BUSTER_LINK_CLASS_RODATA;
     return import_test_elf(&test->file, ET_REL, sections, IMPORT_TEST_SECTIONS, arena);
 }
 
@@ -3961,8 +3963,10 @@ static ImportTestFile import_test_names_last(const ImportTestFile* base, Arena* 
 
 // The copies of the hand-made object read with changes drawn at random.
 #define BUSTER_IMPORT_TEST_OBJECT_MUTATIONS 20000
-// The digest of seed 1's reads: what the exact reader, a record at a time, gave for each before it went (#3453).
-#define BUSTER_IMPORT_TEST_OBJECT_MUTATIONS_DIGEST 0x2c0ca203b53d0dd9ull
+// The digest of seed 1's reads: what the exact reader, a record at a time, gave for each before it went (#3453);
+// allocated notes read as rodata since (#4993), and mutations landing on R_X86_64_GOTOFF64/GOTPC32/GOT64/GOTPC64/
+// PLTOFF64 now read as fixups of the new kinds where the reader refused the type before (#4948).
+#define BUSTER_IMPORT_TEST_OBJECT_MUTATIONS_DIGEST 0x1591e3b47198c83dull
 // How many records of each table a changed object gets room for when import_object_capacity can't count them.
 #define BUSTER_IMPORT_TEST_OBJECT_ROOM 4096
 

@@ -44,27 +44,16 @@ struct ForeignUnwindDedup
     LinkCapacity capacity;
 };
 
-static bool foreign_unwind_dedup_bytes(const uint8_t* left, const uint8_t* right, uint64_t length, ForeignPath path)
+static bool foreign_unwind_dedup_bytes(const uint8_t* left, const uint8_t* right, uint64_t length)
 {
     bool equal = true;
     for (uint64_t at = 0; equal && at < length; at += 64)
     {
         const uint32_t count = (uint32_t)(length - at < 64 ? length - at : 64);
-        if (path == FOREIGN_PATH_VECTOR)
-        {
-            const __mmask64 mask = count == 64 ? UINT64_MAX : (1ull << count) - 1;
-            const __m512i a = _mm512_maskz_loadu_epi8(mask, left + at);
-            const __m512i b = _mm512_maskz_loadu_epi8(mask, right + at);
-            equal = (_mm512_cmpeq_epi8_mask(a, b) & mask) == mask;
-        }
-        else
-        {
-            #pragma clang loop vectorize(disable) interleave(disable)
-            for (uint32_t i = 0; i < count; i += 1)
-            {
-                equal = equal && left[at + i] == right[at + i];
-            }
-        }
+        const __mmask64 mask = count == 64 ? UINT64_MAX : (1ull << count) - 1;
+        const __m512i a = _mm512_maskz_loadu_epi8(mask, left + at);
+        const __m512i b = _mm512_maskz_loadu_epi8(mask, right + at);
+        equal = (_mm512_cmpeq_epi8_mask(a, b) & mask) == mask;
     }
     return equal;
 }
@@ -90,10 +79,10 @@ static FixupId foreign_unwind_dedup_fixup_at(const Link* link, AtomId atom, uint
 }
 
 static bool foreign_unwind_dedup_identity(const Link* link, AtomId left, const ForeignUnwindRecord* a,
-                                         AtomId right, const ForeignUnwindRecord* b, ForeignPath path)
+                                         AtomId right, const ForeignUnwindRecord* b)
 {
     bool equal = a->length == b->length && foreign_unwind_dedup_bytes(link->atoms.bytes[left] + a->old_offset,
-                                                                   link->atoms.bytes[right] + b->old_offset, a->length, path);
+                                                                   link->atoms.bytes[right] + b->old_offset, a->length);
     const FixupId a_begin = foreign_unwind_dedup_fixup_at(link, left, a->old_offset);
     const FixupId b_begin = foreign_unwind_dedup_fixup_at(link, right, b->old_offset);
     const FixupId a_end = foreign_unwind_dedup_fixup_at(link, left, a->old_offset + a->length);
@@ -120,12 +109,7 @@ static bool foreign_unwind_dedup_identity(const Link* link, AtomId left, const F
             b_addends[i] = link_fixup_addend(link, bf);
             a_offsets[i] = link->fixups.offset[af] - a->old_offset;
             b_offsets[i] = link->fixups.offset[bf] - b->old_offset;
-            if (path == FOREIGN_PATH_EXACT)
-            {
-                equal = equal && a_fields[i] == b_fields[i] && a_addends[i] == b_addends[i] && a_offsets[i] == b_offsets[i];
-            }
         }
-        if (path == FOREIGN_PATH_VECTOR)
         {
             const __mmask8 fields = _mm512_cmpeq_epi64_mask(_mm512_loadu_si512(a_fields), _mm512_loadu_si512(b_fields));
             const __mmask8 addends = _mm512_cmpeq_epi64_mask(_mm512_loadu_si512(a_addends), _mm512_loadu_si512(b_addends));
@@ -165,7 +149,7 @@ static bool foreign_unwind_dedup_offset(const ForeignUnwindDedupAtom* map, uint6
 }
 
 static ForeignUnwindResult foreign_unwind_dedup_records(ForeignUnwindDedupAtom* map, const Link* link, AtomId atom,
-                                                       const ForeignUnwind* frame, ForeignPath path, Arena* arena)
+                                                       const ForeignUnwind* frame, Arena* arena)
 {
     ForeignUnwindResult result = { 0 };
     const uint64_t length = link->atoms.size[atom];
@@ -226,7 +210,7 @@ static ForeignUnwindResult foreign_unwind_dedup_records(ForeignUnwindDedupAtom* 
             if (r != 0)
             {
                 map->eligible = map->eligible && frame->records[0].kind == FOREIGN_UNWIND_CIE &&
-                                foreign_unwind_dedup_identity(link, atom, &frame->records[0], atom, &record, path);
+                                foreign_unwind_dedup_identity(link, atom, &frame->records[0], atom, &record);
             }
         }
         else
@@ -270,12 +254,11 @@ static ForeignUnwindResult foreign_unwind_dedup_records(ForeignUnwindDedupAtom* 
 }
 
 static __attribute__((unused)) ForeignUnwindResult foreign_unwind_dedup_plan(const Link* link, const ForeignUnwind* const* frames,
-                                                                           const uint8_t* pinned, const uint8_t* section_symbols, ForeignPath path,
+                                                                           const uint8_t* pinned, const uint8_t* section_symbols,
                                                                            Arena* arena, ForeignUnwindDedup* output)
 {
     const uint64_t saved = arena != 0 ? arena->length : 0;
-    const bool arguments = link != 0 && frames != 0 && pinned != 0 && section_symbols != 0 && arena != 0 && output != 0 &&
-                           (path == FOREIGN_PATH_EXACT || path == FOREIGN_PATH_VECTOR);
+    const bool arguments = link != 0 && frames != 0 && pinned != 0 && section_symbols != 0 && arena != 0 && output != 0;
     ForeignUnwindResult result = { .error = arguments ? FOREIGN_UNWIND_ERROR_NONE : FOREIGN_UNWIND_ERROR_INPUT };
     Link checked = arguments ? *link : (Link){ 0 };
     if (arguments && (link->error != LINK_ERROR_NONE || link->atoms.count == 0 || link->symbols.count == 0 || link->names.count == 0 ||
@@ -311,7 +294,7 @@ static __attribute__((unused)) ForeignUnwindResult foreign_unwind_dedup_plan(con
         map->alignment_log2 = link->atoms.alignment_log2[atom];
         if (link->atoms.class[atom] == BUSTER_LINK_CLASS_EH_FRAME)
         {
-            result = foreign_unwind_dedup_records(map, link, atom, frames[atom], path, arena);
+            result = foreign_unwind_dedup_records(map, link, atom, frames[atom], arena);
             map->eligible = map->eligible && pinned[atom] == 0;
         }
     }
@@ -359,7 +342,7 @@ static __attribute__((unused)) ForeignUnwindResult foreign_unwind_dedup_plan(con
                 {
                     contribution += map->records[r].kind == FOREIGN_UNWIND_FDE ? map->records[r].length : 0;
                 }
-                const bool matches = pool != 0 && foreign_unwind_dedup_identity(link, pool, &built.maps[pool].records[0], atom, &map->records[0], path);
+                const bool matches = pool != 0 && foreign_unwind_dedup_identity(link, pool, &built.maps[pool].records[0], atom, &map->records[0]);
                 if (!matches || contribution > BUSTER_EXECUTABLE_MAX_ATOM_BYTES - built.maps[pool].length)
                 {
                     pool = atom;

@@ -77,24 +77,20 @@ static void check_test_driver_lane_attributes(CheckTest* test, const char* clang
         const int oracle = made ? check_test_driver_spawn(oracle_arguments, &expected) : -1;
         const bool lines = expected != NULL && check_test_diagnostic_lines(expected, expected_lines, LINES);
         check_test_expect(test, made && lines, "lane attributes: fixture written and clang's lines read");
-        // Both paths of -fsyntax-only, then -c with the bodies deferred on 1, 2 and 4 lanes.
-        static const char* const lanes[] = { "1", "2", "4" };
+        // Both paths of -fsyntax-only, then -c on 1 and 2 lanes.
+        static const char* const lanes[] = { "1", "2" };
         for (uint32_t run = 0; lines && run < 2 + BUSTER_ARRAY_LENGTH(lanes); run += 1)
         {
-            char* syntax[] = { (char*)executable, "-std=gnu17", "-fsyntax-only", source, run == 1 ? "--scalar" : NULL, NULL };
-            char* compile[] = { (char*)executable, "-std=gnu17", "-c", "-o", object, "--deferred-bodies", "--time-stages", "--lanes",
+            char* syntax[] = { (char*)executable, "-std=gnu17", "-fsyntax-only", source, NULL };
+            char* compile[] = { (char*)executable, "-std=gnu17", "-c", "-o", object, "--time-stages", "--lanes",
                                 (char*)(run >= 2 ? lanes[run - 2] : "1"), source, NULL };
             char* actual = NULL;
             const int status = check_test_driver_spawn(run < 2 ? syntax : compile, &actual);
             const bool same = actual != NULL && check_test_diagnostic_lines(actual, actual_lines, LINES) && strcmp(expected_lines, actual_lines) == 0;
-            // On more than one lane, the source order's reason, where a body's redeclaration decides it.
-            const bool reason = run < 3 || !fixtures[f].replayed ||
-                                (actual != NULL && strstr(actual, "\ntime-check\tdeferred-merged\ta body's redeclaration has attributes its entity's other "
-                                                                  "declarations decide\n") != NULL);
             char description[4096];
             snprintf(description, sizeof(description), "lane attributes %u, %s%s: status %d (clang %d), lines\n%s(clang\n%s)", f,
                      run == 0 ? "vector" : run == 1 ? "scalar" : "-c on lanes ", run >= 2 ? lanes[run - 2] : "", status, oracle, actual_lines, expected_lines);
-            check_test_expect(test, same && reason && (status != 0) == (oracle != 0), description);
+            check_test_expect(test, same && (status != 0) == (oracle != 0), description);
             free(actual);
         }
         free(expected);

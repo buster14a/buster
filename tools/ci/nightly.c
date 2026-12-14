@@ -1139,7 +1139,7 @@ static NightlyHosted nightly_hosted(const NightlyFacts* facts, const char* commi
 
 // --- A merge-queue candidate's coverage, job by job (#1430) ---
 
-// The fuzz campaigns' verdict (9700x.yml's fuzz job, a call of drawn.yml whose items the campaigns are, since #2924) and
+// The fuzz campaigns' verdict (9700x.yml's fuzz job, a call of drawn.yml since #2924, whose one item runs them, #4616) and
 // the vector pool's configurations (the test job's one call of the row workflow for the vector row, where the sanitizer
 // rows run).
 #define BUSTER_NIGHTLY_FUZZ_VERDICT "libFuzzer (ASan + UBSan + leaks) / Vector row verdict (fuzz)"
@@ -1157,11 +1157,11 @@ static bool nightly_row_required(uint32_t row)
 // The auxiliary workflows a candidate calls where its change touches their pull_request paths (tools/ci/changes.c's
 // changes_auxiliary, the same names in its order), each by 9700x.yml's job `Auxiliary (NAME.yml)`, whose called jobs
 // the API names `Auxiliary (NAME.yml) / JOB`.
-static const char* const nightly_auxiliary_names[] = { "build", "build-pgo", "selfhost", "tier1-problem" };
+static const char* const nightly_auxiliary_names[] = { "build", "build-pgo", "selfhost" };
 // Each one's job that draws an AVX-512 runner (drawn.yml, #2924), by its row: its verdict, `... / Vector row verdict
 // (ROW)`, credits it, and its draws' jobs (`Vector draw ...`) may be skipped, the later draws' when an earlier one held
 // every item. NULL for a workflow without draws, whose every job must succeed.
-static const char* const nightly_auxiliary_rows[] = { "regressions", NULL, "bootstrap", "tier1-problem" };
+static const char* const nightly_auxiliary_rows[] = { "regressions", NULL, "bootstrap" };
 
 // The selector's auxiliary output: `,` or `,NAME,NAME,` of nightly_auxiliary_names, each at most once, in their
 // order. Sets each one's flag; false for anything else, an empty list (no selector) included.
@@ -6599,10 +6599,10 @@ static void nightly_test_auxiliary(NightlyTest* test)
     } short_of[] = {
         { NULL, ",build,", "a called auxiliary workflow that ran nothing" },
         { "job\t60\tcompleted\tskipped\tAuxiliary (build.yml)", ",build,", "a called auxiliary workflow skipped" },
-        { "job\t60\tcompleted\tfailure\tAuxiliary (tier1-problem.yml) / correctness (native) / Vector row verdict (tier1-problem)", ",tier1-problem,", "a failed auxiliary job" },
-        { "job\t60\tcompleted\tsuccess\tAuxiliary (tier1-problem.yml) / correctness (native) / Vector draw 1, candidate 1 (tier1-problem)", ",tier1-problem,", "a drawn auxiliary job without its verdict" },
-        { "job\t60\tcompleted\tskipped\tAuxiliary (tier1-problem.yml) / correctness (native) / Vector row verdict (tier1-problem)", ",tier1-problem,", "a drawn auxiliary job whose verdict was skipped" },
-        { "job\t60\tcompleted\tsuccess\tAuxiliary (tier1-problem.yml) / correctness (native) / Vector row verdict (bootstrap)", ",tier1-problem,", "another drawn job's verdict" },
+        { "job\t60\tcompleted\tfailure\tAuxiliary (selfhost.yml) / bootstrap (native) / Vector row verdict (bootstrap)", ",selfhost,", "a failed auxiliary job" },
+        { "job\t60\tcompleted\tsuccess\tAuxiliary (selfhost.yml) / bootstrap (native) / Vector draw 1, candidate 1 (bootstrap)", ",selfhost,", "a drawn auxiliary job without its verdict" },
+        { "job\t60\tcompleted\tskipped\tAuxiliary (selfhost.yml) / bootstrap (native) / Vector row verdict (bootstrap)", ",selfhost,", "a drawn auxiliary job whose verdict was skipped" },
+        { "job\t60\tcompleted\tsuccess\tAuxiliary (selfhost.yml) / bootstrap (native) / Vector row verdict (regressions)", ",selfhost,", "another drawn job's verdict" },
         { "job\t60\tcompleted\tskipped\tAuxiliary (build-pgo.yml) / build.sh refuses BUSTER_PGO's unsupported builds before compiling", ",build-pgo,", "a skipped job of an auxiliary workflow without draws" },
         { "job\t60\tcompleted\tcancelled\tAuxiliary (build-pgo.yml) / build.sh refuses BUSTER_PGO's unsupported builds before compiling", ",build-pgo,", "a cancelled auxiliary job" },
         { "job\t60\tin_progress\t-\tAuxiliary (build-pgo.yml) / build.sh refuses BUSTER_PGO's unsupported builds before compiling", ",build-pgo,", "an auxiliary job still running" },

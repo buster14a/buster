@@ -192,8 +192,6 @@ static void check_test_output_none(CheckTest* test)
         CheckInput input;
         CheckInputReader reader;
         check_test_output_none_columns(columns, count, &input, &reader);
-        CheckDeferred deferred = { 0 };
-        reader.deferred = count % 2 != 0 ? &deferred : NULL;
         check_input_output_none(&input, &reader, count);
         bool exact = true;
         for (uint32_t column = 0; column < BUSTER_ARRAY_LENGTH(columns); column += 1)
@@ -206,7 +204,7 @@ static void check_test_output_none(CheckTest* test)
             for (uint32_t token = 0; token <= count; token += 1)
             {
                 const bool head = columns[column] == reader.initializer_finish_heads || columns[column] == reader.activate;
-                const bool untouched = columns[column] == reader.last_value || (reader.deferred == NULL && head);
+                const bool untouched = columns[column] == reader.last_value || head;
                 exact &= columns[column][token] == (untouched ? UINT32_C(0xa5a5a5a5) : BUSTER_CHECK_NONE);
             }
         }

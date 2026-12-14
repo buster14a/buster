@@ -567,7 +567,8 @@ jobs:
       # A pull request's or a candidate's every hosted job waited for these fixtures' 22 s (#2658): the glue job, beside
       # the rows, runs them instead, and the required aggregate requires it to have passed.
       fixtures: ${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
-      parent-objects: ${{ github.event_name == 'merge_group' }}
+      # A pull request's plain builder reads the passing queue runs' compiler objects too, and publishes none (#4617).
+      parent-objects: ${{ github.event_name == 'merge_group' || github.event_name == 'pull_request' }}
 
   test:
     name: Tests on Ubuntu 26.04 (${{ matrix.host_arch }}, ${{ matrix.sanitizer }}, O${{ matrix.optimization }})
@@ -606,20 +607,12 @@ jobs:
         # whole matrix.
         # `address` already combines ASan, UBSan, bounds and LSan; standalone UBSan remains
         # available for diagnosis but does not repeat the entire hosted suite.
-        sanitizer: ${{ fromJSON((github.event_name == 'pull_request' || needs.evidence.outputs.scope == 'plain') && '["none"]' || '["none", "address", "thread", "memory"]') }}
+        # The `native` architecture keeps its plain row alone (#2032); the vector pool carries all four configurations.
+        sanitizer: [none]
         optimization: [3]
         # The vector row, one pool of its configurations' items, where the sanitizer rows run (on a pull request it is
         # the matrix's own row, `none`); none in the `plain` scope, whose `native` row is its plain row.
         include: ${{ fromJSON((github.event_name == 'pull_request' || needs.evidence.outputs.scope == 'plain') && '[]' || '[{"host_arch":"vector","sanitizer":"none address thread memory","optimization":3}]') }}
-        # The `native` architecture keeps its plain row alone (#2032): tools/ci/nightly.c's plain verdict, the nightly
-        # window's credit from a candidate's run, reads it.
-        exclude:
-          - host_arch: native
-            sanitizer: address
-          - host_arch: native
-            sanitizer: thread
-          - host_arch: native
-            sanitizer: memory
     # The vector row's candidates and collectors read the run's artifacts and jobs (their claims and decisions); nothing
     # here writes but the artifacts.
     permissions:
@@ -636,9 +629,10 @@ jobs:
       sqlite-stable: ${{ needs.changes.outputs.sqlite_stable == 'true' }}
 
   # The fuzz campaigns: libFuzzer with ASan, UBSan and leaks, each of the frontend, the ELF import's override and the
-  # crash-replay proof. Each builds the compiler for its runner's CPU and runs it, so they draw AVX-512 runners as one
-  # pool of 3 items, one a campaign (drawn.yml's `fuzz` row, which holds their steps; #2924). Its verdict is the job
-  # the merge queue's coverage credits (tools/ci/nightly.c), and a failed campaign fails this call as its job did.
+  # crash-replay proof. They build the compiler for the explicit vector target and run it, so they draw an AVX-512
+  # runner, one item that runs the three in one tree, each campaign's entry recompiling main.c alone (drawn.yml's
+  # `fuzz` row, which holds their steps; #2924, #4616). Its verdict is the job the merge queue's coverage credits
+  # (tools/ci/nightly.c), and a failed campaign fails this call as its job did.
   fuzz:
     name: libFuzzer (ASan + UBSan + leaks)
     needs: [changes, evidence, policy, prepare-hosted-tools]
@@ -2026,10 +2020,6 @@ jobs:
           taskset -c 2 ./build/compiler benchmark-checker-source --only vector --after-scalar 100 "${source[@]}"
           taskset -c 2 ./build/compiler benchmark-checker-source --only levels "${source[@]}"
           taskset -c 2 ./build/compiler benchmark-checker-source --only levels --after-scalar 100 "${source[@]}"
-          # #1050: the vector path by its memoized transitions (opt-in, CheckOptions.transitions) and with its regions in
-          # postorder batches (opt-in, CheckOptions.regions), alone and after scalar work as its node order (`vector`) is.
-          taskset -c 2 ./build/compiler benchmark-checker-source --only transitions "${source[@]}"
-          taskset -c 2 ./build/compiler benchmark-checker-source --only transitions --after-scalar 100 "${source[@]}"
           taskset -c 2 ./build/compiler benchmark-checker-source --only regions "${source[@]}"
           taskset -c 2 ./build/compiler benchmark-checker-source --only regions --after-scalar 100 "${source[@]}"
           # A second corpus, every path: musl's regcomp.c, with the per-file jobs' musl options.
@@ -2037,19 +2027,6 @@ jobs:
           taskset -c 2 ./build/compiler benchmark-checker-source -std=c99 -nostdinc -ffreestanding -D_XOPEN_SOURCE=700 -I "$musl/arch/x86_64" -I "$musl/arch/generic" \
             -I "$corpus/musl-generated/obj/src/internal" -I "$musl/src/include" -I "$musl/src/internal" -I "$corpus/musl-generated/obj/include" -I "$musl/include" \
             "$musl/src/regex/regcomp.c"
-          # The whole compile with them and without: sqlite3.c's -c with measure-compile's options, as whole processes in a
-          # Williams design's order, whose objects must be the same bytes.
-          sqlite="$corpus/sqlite"
-          options=(-c -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_THREADSAFE=0 -DSQLITE_ENABLE_MEMSYS5 -DSQLITE_ENABLE_RTREE "-I$sqlite" "$sqlite/sqlite3.c")
-          taskset -c 2 ./build/compiler time-runs --runs 21 --list "${options[@]}" -o "$RUNNER_TEMP/regions.o" \
-            --list --check-transitions "${options[@]}" -o "$RUNNER_TEMP/transitions.o"
-          cmp "$RUNNER_TEMP/regions.o" "$RUNNER_TEMP/transitions.o"
-          # Where the graph run's gain goes in that compile: its stages with the transitions, and both compiles' counters.
-          taskset -c 2 ./build/compiler measure-compile --runs 11 -- --check-transitions "${options[@]}"
-          for transitions in "" --check-transitions; do
-            taskset -c 2 perf stat -r 11 -e cycles:u,instructions:u,branch-misses:u,cache-references:u,cache-misses:u \
-              -- ./build/compiler $transitions "${options[@]}" -o "$RUNNER_TEMP/counted.o"
-          done
 
       - name: Capture the paired checker comparison
         id: c050
@@ -2187,35 +2164,6 @@ jobs:
             taskset -c 2 ./build/compiler benchmark-check-debug "${only[@]}" --path vector
             taskset -c 2 ./build/compiler benchmark-check-debug "${only[@]}" --path vector --after-scalar 200
           done
-
-      - name: Benchmark the deferred bodies' reader on frozen SQLite
-        id: c054
-        # #113: source order's reader against the deferred one on one lane and on eight, with its position checks apart,
-        # in twice the six orders of its readings (--passes is a multiple of six). The command and lane 0 run on CPU 2,
-        # the other lanes on one CPU of each other core the job may use.
-        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'compiler' && (env.MEASURE == 'all' || contains(env.MEASURE, ',checker-deferred,')) }}
-        env:
-          BUSTER_CAMPAIGN_CASE: c054
-        shell: bash tools/ci/campaign-step.sh {0}
-        run: |
-          unset CPATH C_INCLUDE_PATH
-          export SOURCE_DATE_EPOCH=1792454400
-          corpus="${BUSTER_MEASUREMENT_CORPUS:-/var/lib/buster-9700x/corpora/preprocessor-391e729af658}"
-          allowed="$(awk '/^Cpus_allowed_list:/ { print $2 }' /proc/self/status)"
-          others="$(lscpu -p=CPU,CORE,SOCKET,ONLINE | awk -F, -v allowed="$allowed" '
-              BEGIN {
-                  n = split(allowed, ranges, ",")
-                  for (r = 1; r <= n; r++) {
-                      m = split(ranges[r], ends, "-")
-                      last = m == 2 ? ends[2] : ends[1]
-                      for (c = ends[1]; c <= last; c++) permitted[c] = 1
-                  }
-              }
-              $0 !~ /^#/ && $4 == "Y" && permitted[$1] && !seen[$3 ":" $2]++ && $1 != 2 { print $1 }
-          ' | head -n 7 | paste -sd, -)"
-          test "$(tr ',' '\n' <<< "$others" | wc -l)" -eq 7
-          source=(--predefines "$corpus/provenance/gnu17-pinned-predefines.txt" --clang-features --no-default-config --target=x86_64-linux-gnu -march=znver5 -std=gnu17 -nostdinc -isystem "$corpus/headers/usr/lib/clang/23/include" -isystem "$corpus/headers/usr/local/include" -isystem "$corpus/headers/usr/include" "$corpus/sqlite/sqlite3.c")
-          ./build/compiler benchmark-checker-deferred --passes 12 --lanes 8 --cpus "2,$others" "${source[@]}"
 
       - name: Benchmark the functions' lanes on frozen SQLite
         id: c055
@@ -2443,35 +2391,6 @@ jobs:
           taskset -c "$cpu" ./build/compiler benchmark-backend
           taskset -c "$cpu" ./build/compiler benchmark-unwind --functions 64
 
-      - name: Benchmark streaming on distinct physical cores
-        id: c063
-        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'backend' && (env.MEASURE == 'all' || contains(env.MEASURE, ',streaming,')) }}
-        env:
-          BUSTER_CAMPAIGN_CASE: c063
-        shell: bash tools/ci/campaign-step.sh {0}
-        run: |
-          allowed="$(awk '/^Cpus_allowed_list:/ { print $2 }' /proc/self/status)"
-          mapfile -t core_cpus < <(lscpu -p=CPU,CORE,SOCKET,ONLINE | awk -F, -v allowed="$allowed" '
-              BEGIN {
-                  n = split(allowed, ranges, ",")
-                  for (r = 1; r <= n; r++) {
-                      m = split(ranges[r], ends, "-")
-                      last = m == 2 ? ends[2] : ends[1]
-                      for (c = ends[1]; c <= last; c++) permitted[c] = 1
-                  }
-              }
-              $0 !~ /^#/ && $4 == "Y" && permitted[$1] && !seen[$3 ":" $2]++ && count++ < 8 { print $1 }
-          ')
-          test "${#core_cpus[@]}" -gt 0
-          printf -v placement '%s,' "${core_cpus[@]}"
-          placement="${placement%,}"
-          writer=()
-          if [ "${#core_cpus[@]}" -ge 2 ]; then
-            writer=(--cpus "${core_cpus[0]},${core_cpus[1]}")
-          fi
-          printf 'Streaming: allowed CPUs=%s; distinct-core CPUs=%s; lanes=%s\n' "$allowed" "$placement" "${#core_cpus[@]}"
-          taskset -c "$placement" ./build/compiler benchmark-streaming --units 100 --runs 5 --lanes "${#core_cpus[@]}" "${writer[@]}"
-
       - name: Benchmark the backend on the frozen SQLite source's functions
         id: c064
         # #136: benchmark-backend's variants on the functions -c compiles of the oracle's frozen sqlite3.c, after every
@@ -2553,24 +2472,6 @@ jobs:
           source=(--predefines "$corpus/provenance/gnu17-pinned-predefines.txt" --no-default-config --target=x86_64-linux-gnu -march=znver5 -std=gnu17 -nostdinc -isystem "$corpus/headers/usr/lib/clang/23/include" -isystem "$corpus/headers/usr/local/include" -isystem "$corpus/headers/usr/include" "$corpus/sqlite/sqlite3.c")
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
           taskset -c "$cpu" ./build/compiler benchmark-ir-source --only lower "${source[@]}"
-
-      - name: Benchmark the allocation certificates of the frozen SQLite source's functions
-        id: c070
-        # #939: tier1_cfg.c's allocation of every function -c compiles of the oracle's frozen sqlite3.c, its certificate
-        # published (tier1_certificate_cfg) and checked (tier1_certificate_check), per IR instruction, beside the
-        # allocation itself and tier1_cfg_verify, with the certificates' sizes, after every certificate is proved.
-        # benchmark-backend-source's options.
-        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'backend' && (env.MEASURE == 'all' || contains(env.MEASURE, ',tier1-certificate,')) }}
-        env:
-          BUSTER_CAMPAIGN_CASE: c070
-        shell: bash tools/ci/campaign-step.sh {0}
-        run: |
-          unset CPATH C_INCLUDE_PATH
-          export SOURCE_DATE_EPOCH=1792454400
-          corpus="${BUSTER_MEASUREMENT_CORPUS:-/var/lib/buster-9700x/corpora/preprocessor-391e729af658}"
-          source=(--predefines "$corpus/provenance/gnu17-pinned-predefines.txt" --no-default-config --target=x86_64-linux-gnu -march=znver5 -std=gnu17 -nostdinc -isystem "$corpus/headers/usr/lib/clang/23/include" -isystem "$corpus/headers/usr/local/include" -isystem "$corpus/headers/usr/include" "$corpus/sqlite/sqlite3.c")
-          cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
-          taskset -c "$cpu" ./build/compiler benchmark-tier1-certificate "${source[@]}"
 
       - name: Benchmark the code certificates of the frozen SQLite source's functions
         id: c071
@@ -3385,16 +3286,6 @@ jobs:
       actions: read
     uses: ./.github/workflows/selfhost.yml
 
-  auxiliary-tier1-problem:
-    name: Auxiliary (tier1-problem.yml)
-    needs: [changes, policy]
-    if: ${{ !cancelled() && github.event_name == 'merge_group' && needs.policy.result == 'success' && needs.changes.result == 'success' && contains(needs.changes.outputs.auxiliary, ',tier1-problem,') }}
-    # Its AVX-512 job draws its runner, whose collectors and candidates read the run's jobs (drawn.yml, #2924).
-    permissions:
-      contents: read
-      actions: read
-    uses: ./.github/workflows/tier1-problem.yml
-
   qualification:
     # The required context, `Integration qualification` (#1430; it replaced the
     # hardware-named `Build and execute on Ryzen 7 9700X`): both hosted variants
@@ -3417,7 +3308,7 @@ jobs:
     # waiting for its own rows (hotfix.yml reports the context when the label is added); its candidate runs this job in
     # full, since a merge_group event has no pull request labels.
     name: Integration qualification
-    needs: [changes, evidence, glue, analyze, policy, test, fuzz, benchmarks, auxiliary-build, auxiliary-build-pgo, auxiliary-selfhost, auxiliary-tier1-problem]
+    needs: [changes, evidence, glue, analyze, policy, test, fuzz, benchmarks, auxiliary-build, auxiliary-build-pgo, auxiliary-selfhost]
     if: ${{ always() && needs.evidence.outputs.retired != 'true' && !(github.event_name == 'workflow_dispatch' && (inputs.purpose == 'backlog' || inputs.purpose == 'snapshot')) && !(github.event_name == 'push' && needs.evidence.outputs.hardware_reason == 'deferred') && !(github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'hotfix')) }}
     runs-on: ubuntu-26.04
     timeout-minutes: 5

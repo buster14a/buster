@@ -98,7 +98,6 @@ static void check_test_driver_suppress_recovery(CheckTest* test, const char* cla
                         uint32_t at = 8;
                         if (mode >= 4)
                         {
-                            arguments[at++] = "--deferred-bodies";
                             arguments[at++] = "--lanes";
                             arguments[at++] = mode == 4 ? "1" : "3";
                         }

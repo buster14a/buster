@@ -458,7 +458,7 @@ static bool check_data_cfstring_objects(CheckDataPrepared* result, const CheckIn
 }
 
 static bool check_data_prepare(CheckDataPrepared* result, const CheckInput* input, const CheckStream* stream,
-                               const CheckInitializers* initializers, TypeTable* types, bool scalar, Arena* output, Arena* scratch)
+                               const CheckInitializers* initializers, TypeTable* types, Arena* output, Arena* scratch)
 {
     *result = (CheckDataPrepared){ .token = BUSTER_CHECK_NONE };
     const uint64_t output_mark = output->length;
@@ -823,7 +823,7 @@ static bool check_data_input_prepared(CheckDataInput* result, const CheckInput* 
     CheckDataPrepared prepared = { .status = CHECK_DATA_INPUT_INVALID, .token = BUSTER_CHECK_NONE };
     if (valid)
     {
-        valid = check_data_prepare(&prepared, input, stream, initializers, types, parser->options.scalar, output, scratch);
+        valid = check_data_prepare(&prepared, input, stream, initializers, types, output, scratch);
     }
     result->status = prepared.status;
     result->token = prepared.token;

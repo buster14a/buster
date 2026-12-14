@@ -472,13 +472,11 @@ static void check_test_driver_structural_recovery(CheckTest* test, const char* c
                     char** spawned = arguments;
                     if (mode == 1)
                     {
-                        arguments[at++] = "--scalar";
                         arguments[at] = NULL;
                     }
                     else if (mode_lanes[mode] != NULL)
                     {
                         at = compile_count;
-                        compile[at++] = "--deferred-bodies";
                         compile[at++] = "--lanes";
                         compile[at++] = (char*)mode_lanes[mode];
                         compile[at] = NULL;
@@ -506,7 +504,7 @@ static void check_test_driver_structural_recovery(CheckTest* test, const char* c
         for (uint32_t scalar = 0; made && scalar < 2; scalar += 1)
         {
             unlink(object);
-            char* arguments[] = { (char*)executable, "-std=gnu17", "-c", source, "-o", object, scalar != 0 ? "--scalar" : NULL, NULL };
+            char* arguments[] = { (char*)executable, "-std=gnu17", "-c", source, "-o", object, NULL, NULL };
             char* text = NULL;
             const int status = check_test_driver_spawn(arguments, &text);
             const bool written = access(object, F_OK) == 0;

@@ -88,12 +88,12 @@ static bool check_test_literal_table_source(char* source, uint64_t capacity, con
     return used > 0 && (uint64_t)used < capacity;
 }
 
-static void check_test_literal_table_case(CheckTest* test, const char* source, bool compact, bool replay)
+static void check_test_literal_table_case(CheckTest* test, const char* source, bool compact)
 {
     uint8_t expected[16384];
     uint64_t expected_size = 0;
     uint32_t dense_nodes = 0;
-    for (uint32_t path = 0; path < (replay ? 5u : 3u); path += 1)
+    for (uint32_t path = 0; path < 3u; path += 1)
     {
         InternTable identifiers = { 0 };
         Preprocessor pp = { 0 };
@@ -104,16 +104,14 @@ static void check_test_literal_table_case(CheckTest* test, const char* source, b
         CheckInput input = { 0 };
         CheckStream stream = { 0 };
         CheckInitializers plans = { 0 };
-        CheckDeferred deferred = { .fail_after_replay = path == 4 };
         const PPOptions preprocessing = { .language = { .standard = 2017, .gnu = true }, .no_standard_includes = true };
-        const ParseOptions parsing = { .scalar = path == 1 };
+        const ParseOptions parsing = { };
         const CheckOptions checking = { 0 };
         bool ready = output.base != NULL && scratch.base != NULL && intern_initialize(&identifiers) &&
                      pp_initialize(&pp, &preprocessing, &identifiers) && parse_initialize(&parser, &parsing, preprocessing.language) &&
                      pp_run_source(&pp, "literal-table.c", (const uint8_t*)source, strlen(source)) && parse_translation_unit(&parser, &pp) &&
                      check_test_types_open(&types);
         ready = ready && (path == 0 ? check_input_tables_reference(&input, &parser, &pp, &types.table, &output, &scratch) :
-                          path >= 3 ? check_input_deferred(&deferred, &input, &parser, &pp, &types.table, &output, &scratch, 2, CHECK_INPUT_BINDINGS_DEFAULT) :
                                       check_input(&input, &parser, &pp, &types.table, &output, &scratch)) &&
                 check_graph_run(&types.table, &input.graph, &output, &scratch, &checking, &stream) && stream.report_count == 0 &&
                 check_initializers_run(&plans, &input, &stream, &parser, &types.table, &output, &scratch) && plans.count == 1;
@@ -142,11 +140,7 @@ static void check_test_literal_table_case(CheckTest* test, const char* source, b
             {
                 const CheckInputLiteralTable* table = input.literal_tables;
                 check_test_expect(test, table->plan.type == input.declared_types[table->declaration] && table->part.type == table->plan.type,
-                                  "retained array types follow deferred type replay and source-order fallback");
-            }
-            if (path >= 3)
-            {
-                check_test_expect(test, deferred.unsupported == (path == 4), "the type replay fixture exercises both a real merge and forced late fallback");
+                                  "retained array types match declared table types");
             }
         }
         check_test_expect(test, scratch.length == 0, "table production and all consumers restore scratch");
@@ -156,7 +150,6 @@ static void check_test_literal_table_case(CheckTest* test, const char* source, b
         intern_release(&identifiers);
         arena_release(&output);
         arena_release(&scratch);
-        check_deferred_release(&deferred);
     }
 }
 
@@ -608,7 +601,6 @@ static void check_test_literal_table_contract(CheckTest* test, const char* eleme
         CheckInputReader reader = { .parser = &parser, .pp = &pp, .types = &types.table, .output = &input, .scratch = &scratch };
         for (uint32_t path = 0; path < 2; path += 1)
         {
-            parser.options.scalar = path != 0;
             if (records)
             {
                 const CheckInputLiteralTable* table = input.literal_tables;
@@ -668,7 +660,6 @@ static void check_test_literal_table_contract(CheckTest* test, const char* eleme
                 }
             }
         }
-        parser.options.scalar = false;
         const uint64_t scratch_mark = scratch.length;
         uint32_t* declarations = BUSTER_ARENA_PUSH_ARRAY(&scratch, uint32_t, (uint64_t)parser.tokens.count + 1);
         uint8_t* ignored = declarations != NULL ? BUSTER_ARENA_PUSH_ARRAY(&scratch, uint8_t, (uint64_t)parser.tokens.count + 1) : NULL;
@@ -792,7 +783,7 @@ static void check_test_literal_table_order(CheckTest* test)
         CheckStream stream = { 0 };
         CheckInitializers plans = { 0 };
         const PPOptions preprocessing = { .language = { .standard = 2017, .gnu = true }, .no_standard_includes = true };
-        const ParseOptions parsing = { .scalar = path == 1 };
+        const ParseOptions parsing = { };
         const CheckOptions checking = { 0 };
         bool valid = output.base != NULL && scratch.base != NULL && intern_initialize(&identifiers) &&
                      pp_initialize(&pp, &preprocessing, &identifiers) && parse_initialize(&parser, &parsing, preprocessing.language) &&
@@ -861,7 +852,7 @@ static void check_test_literal_tables(CheckTest* test, const char* clang)
                  "#define CAT(a,b) a ## b\n#define VALUES 0231, CAT(0x1,7), __LINE__, __COUNTER__\n"
                  "#define FOUR(...) __VA_ARGS__, __VA_ARGS__, __VA_ARGS__, __VA_ARGS__\n"
                  "unsigned table[] = {17, FOUR(FOUR(FOUR(VALUES))), %s, 19u};\n", numbers[i]);
-        check_test_literal_table_case(test, source, true, false);
+        check_test_literal_table_case(test, source, true);
     }
     static const uint32_t counts[] = { 127, 128, 129, 255, 256, 257 };
     for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(counts); i += 1)
@@ -870,7 +861,7 @@ static void check_test_literal_tables(CheckTest* test, const char* clang)
         check_test_expect(test, made, "literal table fixture fits its source buffer");
         if (made)
         {
-            check_test_literal_table_case(test, source, counts[i] >= BUSTER_CHECK_LITERAL_TABLE_MINIMUM, false);
+            check_test_literal_table_case(test, source, counts[i] >= BUSTER_CHECK_LITERAL_TABLE_MINIMUM);
         }
     }
     for (uint32_t tail = 0; tail < BUSTER_CHECK_LITERAL_TABLE_BATCH; tail += 1)
@@ -881,7 +872,7 @@ static void check_test_literal_tables(CheckTest* test, const char* clang)
         check_test_expect(test, made, "negated literal table fixture fits");
         if (made)
         {
-            check_test_literal_table_case(test, source, true, false);
+            check_test_literal_table_case(test, source, true);
         }
     }
     static const char* const types[] = { "signed char", "short", "unsigned short", "int", "unsigned", "long", "unsigned long",
@@ -893,7 +884,7 @@ static void check_test_literal_tables(CheckTest* test, const char* clang)
         check_test_expect(test, made, "typed literal table fixture fits its source buffer");
         if (made)
         {
-            check_test_literal_table_case(test, source, i < 8, false);
+            check_test_literal_table_case(test, source, i < 8);
         }
     }
     {
@@ -901,10 +892,10 @@ static void check_test_literal_tables(CheckTest* test, const char* clang)
         const bool made = check_test_literal_table_source(table_source, sizeof(table_source), "const unsigned char", 129, 0, false);
         const int used = made ? snprintf(source, sizeof(source),
                                         "int before(int n){struct P{long x;int y;};return n+(int)sizeof(struct P);}\n%s", table_source) : -1;
-        check_test_expect(test, used > 0 && (uint64_t)used < sizeof(source), "deferred type replay source fits");
+        check_test_expect(test, used > 0 && (uint64_t)used < sizeof(source), "literal table after local struct source fits");
         if (used > 0 && (uint64_t)used < sizeof(source))
         {
-            check_test_literal_table_case(test, source, true, true);
+            check_test_literal_table_case(test, source, true);
         }
     }
     for (uint32_t form = 0; form < 3; form += 1)
@@ -951,7 +942,7 @@ static void check_test_literal_tables(CheckTest* test, const char* clang)
         check_test_expect(test, fits, "struct literal table native fixture fits");
         if (fits)
         {
-            check_test_literal_table_case(test, source, form < 4, false);
+            check_test_literal_table_case(test, source, form < 4);
             check_test_program_source(test, source, "literal-table-records", clang);
         }
     }
@@ -963,7 +954,7 @@ static void check_test_literal_tables(CheckTest* test, const char* clang)
             check_test_expect(test, made, "record table source fixture fits");
             if (made)
             {
-                check_test_literal_table_case(test, source, form < 3 || form == 4, false);
+                check_test_literal_table_case(test, source, form < 3 || form == 4);
             }
         }
     }
@@ -972,10 +963,10 @@ static void check_test_literal_tables(CheckTest* test, const char* clang)
         char table[8192];
         const bool made = check_test_literal_records_source(table, sizeof(table), rows, 0, false);
         const int used = made ? snprintf(source, sizeof(source), "int before(int n){struct P{int x;};return n+(int)sizeof(struct P);}\n%s", table) : -1;
-        check_test_expect(test, used > 0 && (uint64_t)used < sizeof(source), "record table threshold and deferred replay source fits");
+        check_test_expect(test, used > 0 && (uint64_t)used < sizeof(source), "record table threshold source fits");
         if (used > 0 && (uint64_t)used < sizeof(source))
         {
-            check_test_literal_table_case(test, source, rows >= 32, true);
+            check_test_literal_table_case(test, source, rows >= 32);
         }
     }
     // Block-scope statics (#1383) take the table path from the source-order reader; an automatic table keeps the
@@ -1027,7 +1018,7 @@ static void check_test_literal_tables(CheckTest* test, const char* clang)
                 check_test_expect(test, made, "literal rows fixture fits its source buffer");
                 if (made)
                 {
-                    check_test_literal_table_case(test, source, row->compact, false);
+                    check_test_literal_table_case(test, source, row->compact);
                 }
             }
         }
@@ -1036,10 +1027,10 @@ static void check_test_literal_tables(CheckTest* test, const char* clang)
             const bool made = check_test_literal_rows_source(rows_source, sizeof(rows_source), "const unsigned char", 33, 4, 0, false);
             const int used = made ? snprintf(source, sizeof(source),
                                             "int before(int n){struct P{long x;int y;};return n+(int)sizeof(struct P);}\n%s", rows_source) : -1;
-            check_test_expect(test, used > 0 && (uint64_t)used < sizeof(source), "deferred rows type replay source fits");
+            check_test_expect(test, used > 0 && (uint64_t)used < sizeof(source), "literal rows after local struct source fits");
             if (used > 0 && (uint64_t)used < sizeof(source))
             {
-                check_test_literal_table_case(test, source, true, true);
+                check_test_literal_table_case(test, source, true);
             }
         }
         for (uint32_t form = 0; form < 6; form += 1)

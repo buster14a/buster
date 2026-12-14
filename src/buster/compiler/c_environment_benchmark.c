@@ -26,8 +26,8 @@ static bool c_environment_benchmark_queries(const CEnvironment* environment, con
 
 static int run_c_environment_benchmark(int argc, char** argv)
 {
-    const char* const paths[] = { "index", "scalar", "vector", "full-scalar", "full-vector", "types-scalar", "types-vector" };
-    uint32_t only = 7;
+    const char* const paths[] = { "index", "scalar", "vector", "full-scalar", "full-vector", "types-vector" };
+    uint32_t only = 6;
     uint32_t names = 4096;
     uint32_t queries = 65536;
     uint32_t history = 4;
@@ -37,16 +37,16 @@ static int run_c_environment_benchmark(int argc, char** argv)
     {
         if (strcmp(argv[i], "--only") == 0 && i + 1 < argc)
         {
-            only = 7;
+            only = 6;
             i += 1;
-            for (uint32_t path = 0; path < 7; path += 1)
+            for (uint32_t path = 0; path < 6; path += 1)
             {
                 if (strcmp(argv[i], paths[path]) == 0)
                 {
                     only = path;
                 }
             }
-            valid = only < 7;
+            valid = only < 6;
         }
         else if (i + 1 < argc && (strcmp(argv[i], "--names") == 0 || strcmp(argv[i], "--queries") == 0 || strcmp(argv[i], "--history") == 0 || strcmp(argv[i], "--after-scalar") == 0))
         {
@@ -117,14 +117,15 @@ static int run_c_environment_benchmark(int argc, char** argv)
             .bit_width = BUSTER_TYPE_NOT_BIT_FIELD,
         };
         valid = type_complete_record(table, record, &member, 1, (TypeRecordAttributes){ 0 });
-        completions[table->types.index[record >> BUSTER_TYPE_INDEX_SHIFT]] = names * history / 2;
+        const uint32_t completion_point = names * history / 2;
+        completions[table->types.index[record >> BUSTER_TYPE_INDEX_SHIFT]] = completion_point;
         const TypeId array = type_array(table, record, 4);
         const TypeId pointer = type_pointer(table, record);
         for (uint32_t i = 0; valid && i < queries; i += 1)
         {
             requested[i] = i % 3 == 0 ? record : i % 3 == 1 ? array : pointer;
+            type_expected[i] = i % 3 == 2 || completion_point <= points[i];
         }
-        c_environment_types_scalar(table, completions, 65, requested, points, queries, type_expected);
     }
     struct perf_event_attr attribute =
     {
@@ -138,13 +139,13 @@ static int run_c_environment_benchmark(int argc, char** argv)
     };
     const int counter = valid ? (int)syscall(SYS_perf_event_open, &attribute, 0, -1, -1, PERF_FLAG_FD_CLOEXEC) : -1;
     bool cycles_available = counter >= 0;
-    CBindingSample samples[7][BUSTER_C_BINDING_BENCHMARK_PASSES] = { 0 };
+    CBindingSample samples[6][BUSTER_C_BINDING_BENCHMARK_PASSES] = { 0 };
     for (uint32_t pass = 0; valid && pass <= BUSTER_C_BINDING_BENCHMARK_PASSES; pass += 1)
     {
-        for (uint32_t step = 0; valid && step < 7; step += 1)
+        for (uint32_t step = 0; valid && step < 6; step += 1)
         {
-            const uint32_t path = pass % 2 ? 6 - step : step;
-            if (only == 7 || only == path)
+            const uint32_t path = pass % 2 ? 5 - step : step;
+            if (only == 6 || only == path)
             {
                 const uint64_t until = c_binding_benchmark_time() + (uint64_t)after_scalar * 1000000;
                 while (after_scalar != 0 && c_binding_benchmark_time() < until)
@@ -168,10 +169,6 @@ static int run_c_environment_benchmark(int argc, char** argv)
                     valid = c_environment_benchmark_queries(path >= 3 ? &built : &environment, keys, points, queries, output, path == 1 || path == 3);
                 }
                 if (path == 5)
-                {
-                    c_environment_types_scalar(&world.table, completions, 65, requested, points, queries, complete);
-                }
-                if (path == 6)
                 {
                     c_environment_types(&world.table, completions, 65, requested, points, queries, complete);
                 }
@@ -211,9 +208,9 @@ static int run_c_environment_benchmark(int argc, char** argv)
     {
         printf("environments synthetic: %u declarations, %u names, %u queries, %u passes, after-scalar %u ms\n", bindings.count, names, queries, BUSTER_C_BINDING_BENCHMARK_PASSES, after_scalar);
         printf("  retained index %llu bytes; construction scratch %llu bytes plus alignment; query scratch bounded on stack\n", (unsigned long long)index_bytes, (unsigned long long)names * 8);
-        for (uint32_t path = 0; path < 7; path += 1)
+        for (uint32_t path = 0; path < 6; path += 1)
         {
-            if (only == 7 || only == path)
+            if (only == 6 || only == path)
             {
                 const uint32_t items = path == 0 ? bindings.count : queries;
                 printf("  %s: %.3f ns/%s", paths[path], (double)c_binding_benchmark_median(samples[path], false) / items, path == 0 ? "declaration" : "query");

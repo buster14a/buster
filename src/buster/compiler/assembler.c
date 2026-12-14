@@ -5794,6 +5794,19 @@ static int64_t asm_emit_address32(const AsmParser* parser, const X86Instruction*
     return length > 0 ? length + 1 : -1;
 }
 
+// Zero a symbolic reference's field, 4 or 8 bytes, as the Link's representation wants it: two 4-byte stores, the second
+// over the first when the field is 4 bytes, where memset of a width the compiler can't see ran libc's (#4820). Out of
+// line: asm_assemble, into which both callers inline, allocates its registers otherwise without a call here, and its
+// loop gathering instructions for the encoder then reloads a value an instruction. On the 9700X, sqlite3.c by gcc -O2
+// (11,119 relocations) retired 97,772 fewer instructions than with memset, and 278,761 more with these stores inline
+// (303,922 more with link_add_code_fixups's masked store).
+static __attribute__((noinline)) void asm_clear_field(uint8_t* field, uint32_t width)
+{
+    const uint32_t zero = 0;
+    memcpy(field, &zero, sizeof(zero));
+    memcpy(field + width - sizeof(zero), &zero, sizeof(zero));
+}
+
 static void asm_data_value(AsmParser* parser, AtomId atom, AsmFragment* fragment)
 {
     // GNU as's `.long A - B` where B is in the datum's section and A isn't (#1115: GCC's -O2 PIE jump tables, `.long
@@ -5853,7 +5866,7 @@ static void asm_data_value(AsmParser* parser, AtomId atom, AsmFragment* fragment
                            : relative                                       ? (fragment->size == 4 ? BUSTER_LINK_FIXUP_PC32 : BUSTER_LINK_FIXUP_PC64)
                            : fragment->size == 4                            ? BUSTER_LINK_FIXUP_ABS32
                                                                             : BUSTER_LINK_FIXUP_ABS64;
-        memset(bytes + fragment->offset, 0, fragment->size);
+        asm_clear_field(bytes + fragment->offset, fragment->size);
         link_add_fixup(&parser->result.link, atom, fragment->offset, kind, parser->symbols[expression.plus].link, (int64_t)expression.value);
     }
 }
@@ -5967,7 +5980,7 @@ static void asm_instruction_fixups(AsmParser* parser, AtomId atom, AsmInstructio
                         kind = asm_tls_kind(parser, instruction->location, expression.relocation, displacement && (operand->mode & BUSTER_X86_MODE_RIP) != 0,
                                             !pc_relative && width == 4 && signed_field, !pc_relative && !displacement && width == 8);
                     }
-                    memset(bytes, 0, width);
+                    asm_clear_field(bytes, width);
                     link_add_fixup(&parser->result.link, atom, offset, kind, parser->symbols[expression.plus].link, addend);
                 }
             }

@@ -3204,7 +3204,7 @@ static uint32_t parse_test_check_unit(ParseTestUnits* units, const char* path, c
             {
                 Parser* tile = &units->parsers[2 + t];
                 failures += parse_test_tree_only(parser, tile, &pp, path, tiled[t]);
-                const bool counted = tile->statistics.tiles != 0 || tile->options.scalar || tile->tokens.count == 0 || tile->fatal != PARSE_MESSAGE_NONE;
+                const bool counted = tile->statistics.tiles != 0 || false || tile->tokens.count == 0 || tile->fatal != PARSE_MESSAGE_NONE;
                 if (!counted)
                 {
                     parse_test_report("%s: %s took no tile\n", path, tiled[t]);
@@ -5266,7 +5266,7 @@ static int run_parser_tests(int argument_count, char** arguments)
                 rest_count += 1;
                 i += 1;
             }
-            else if (strcmp(argument, "--scalar") != 0)
+            else
             {
                 // Everything but our own options goes to clang too.
                 const bool takes = (strcmp(argument, "-I") == 0 || strcmp(argument, "-D") == 0 || strcmp(argument, "-U") == 0 || strcmp(argument, "-isystem") == 0 ||

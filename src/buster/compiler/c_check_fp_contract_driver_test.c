@@ -139,12 +139,9 @@ static void check_test_driver_fp_contract(CheckTest* test, const char* clang, co
             }
             if (scalar)
             {
-                arguments[count++] = "--scalar";
-                arguments[count++] = "--deferred-bodies";
             }
             arguments[count++] = "--lanes";
             arguments[count++] = scalar ? "3" : "1";
-            arguments[count++] = "--check-transitions";
             if (tier1)
             {
                 arguments[count++] = "--tier1";

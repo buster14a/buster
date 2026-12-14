@@ -136,7 +136,7 @@ static void check_test_intrinsic_input_fixture(CheckTest* test, const CheckIntri
         Arena scratch = arena_reserve(UINT64_C(1) << 20);
         Arena bindings = arena_reserve(UINT64_C(1) << 20);
         const PPOptions options = { .language = { .standard = 2017, .gnu = true }, .no_standard_includes = true };
-        const ParseOptions parse_options = { .scalar = variant == 0 };
+        const ParseOptions parse_options = { };
         bool ready = arena.base != 0 && scratch.base != 0 && bindings.base != 0 && intern_initialize(&identifiers) &&
                      pp_initialize(&pp, &options, &identifiers) && parse_initialize(&parser, &parse_options, options.language) && check_test_types_open(&types);
         ready = ready && pp_run_source(&pp, "intrinsic-source.c", (const uint8_t*)fixture->source, (uint32_t)strlen(fixture->source)) &&
@@ -396,7 +396,6 @@ static void check_test_intrinsic_no_scratch_large(CheckTest* test)
         deferred[COUNT] = 1;
         for (uint32_t variant = 0; variant < 2; variant += 1)
         {
-            parser.options.scalar = variant == 0;
             CheckInput output = { .deferred_tokens = deferred };
             CheckInputReader reader = { .parser = &parser, .pp = &pp, .output = &output, .arena = &arena, .scratch = &scratch };
             struct timespec start = { 0 }, end = { 0 };
@@ -470,7 +469,7 @@ static bool check_test_intrinsic_operand(const CheckInputReader* reader, uint32_
     const uint8_t* deferred_tokens = reader->output->deferred_tokens;
     const bool skipped = reader->skips != NULL && (reader->skips[token / 64] >> (token % 64) & 1) != 0;
     return parser->tokens.kinds[token] == PARSE_KIND_IDENTIFIER && parser->tree.roles[token] == PARSE_ROLE_OPERAND &&
-           (deferred_tokens == 0 || reader->deferred != 0 || !deferred_tokens[token]) && !skipped;
+           (deferred_tokens == 0 || !deferred_tokens[token]) && !skipped;
 }
 
 // Runs `unit` on `table` (its spellings interned there first) by one path, and checks it against the oracle.
@@ -492,7 +491,7 @@ static void check_test_intrinsic_memo_run(CheckTest* test, CheckIntrinsicMemoUni
     {
         .tokens = { .kinds = unit->kinds, .names = unit->names, .count = CHECK_TEST_INTRINSIC_MEMO_TOKENS },
         .tree = { .roles = unit->roles, .parents = unit->parents },
-        .options = { .scalar = scalar },
+        .options = { },
     };
     CheckInput output = { .deferred_tokens = unit->deferring ? unit->deferred : NULL };
     CheckInputReader reader = { .output = &output, .parser = &parser, .pp = &pp, .arena = &arena, .scratch = &scratch };

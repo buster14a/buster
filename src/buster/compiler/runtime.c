@@ -2779,12 +2779,6 @@ static bool runtime_libraries_refer(const RuntimeLibraries* libraries, uint32_t 
 // ---------------------------------------------------------------------------------------------------------------------
 // Bytes and pieces
 
-// The records of the crt objects in each table, from record 0.
-static __attribute__((unused)) ImportMark runtime_object_records(const Runtime* runtime)
-{
-    return runtime->pieces[RUNTIME_OBJECTS - 1].end;
-}
-
 // Record zero belongs to the first packet, so every retained column byte has exactly one owning piece.
 static ImportMark runtime_piece_first(const RuntimePiece* piece, bool first)
 {

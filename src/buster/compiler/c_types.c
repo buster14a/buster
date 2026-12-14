@@ -542,7 +542,6 @@ struct TypeIndex
     uint32_t count;
 };
 
-typedef struct TypeChanges TypeChanges;
 typedef struct TypeTable TypeTable;
 struct TypeTable
 {
@@ -554,11 +553,6 @@ struct TypeTable
     TypeIndex index;
     // Why the last request that failed did, for its diagnostic.
     TypeError last_error;
-    // #113: where the table records its changes, or null; and the types a view hides, the indices from hidden_begin
-    // to hidden_end (excluded), which lookups never find, so that a request for one makes the type again.
-    TypeChanges* changes;
-    uint32_t hidden_begin;
-    uint32_t hidden_end;
     // Whether plain char is unsigned (-funsigned-char): the source reader sets it from the unit's options
     // (check_input_run), and type_integer_properties answers it. Signed, x86-64's, when false.
     bool char_unsigned;
@@ -576,8 +570,7 @@ struct TypeTable
     // Whether an atomic struct/union has been made, monotonic like ext_vectors: only such a unit needs the
     // -Watomic-access member candidates in the common runtime-warning walk.
     bool atomic_records;
-    // Error-dependent types are recorded only during source-order recovery. A unit with an invalid declaration
-    // never merges a deferred type view, so ordinary units and deferred tables have no extra column.
+    // Error-dependent types are recorded only during source-order recovery.
     uint64_t* recovery_types;
 };
 
@@ -622,85 +615,6 @@ struct TypeRecordAttributes
     uint8_t pack_log2;
     uint8_t alignment_log2;
     bool ms_struct;
-};
-
-// #113's deferred bodies check each function body apart from the top level, and the top level without its bodies,
-// each with a table of its own: the top level's, and for a body a copy of it (type_copy) that hides the types the top
-// level made after the body (TypeTable.hidden_begin to hidden_end). Each table records its changes (TypeChanges), with
-// the source position its caller is at (type_changes_at) and their order there, and type_replay merges the records by
-// position into one table: the one that checking in source order makes, with the same types in the same order.
-//
-// A change is what a mutating call did: DERIVE a derived type (type_find_or_add's request, normalized already, so that
-// the replay normalizes nothing), TAG a tag (type_tag), DEFINE a record's members (type_record_define), LAYOUT a
-// record's layout and completion (type_finish_record), ENUM an enum's completion (type_enum_complete) and TRANSPARENT a
-// union made transparent. ENUM_MODE changes a completed enum's integer type and, if still unobserved, its layout.
-// A request that fails changes nothing but last_error, of which a record keeps the last write.
-#define BUSTER_TYPE_CHANGE_DERIVE 1
-#define BUSTER_TYPE_CHANGE_TAG 2
-#define BUSTER_TYPE_CHANGE_DEFINE 3
-#define BUSTER_TYPE_CHANGE_LAYOUT 4
-#define BUSTER_TYPE_CHANGE_ENUM 5
-#define BUSTER_TYPE_CHANGE_TRANSPARENT 6
-#define BUSTER_TYPE_CHANGE_ENUM_MODE 7
-#define BUSTER_TYPE_CHANGE_ENUM_LAYOUT 8
-// The largest mark of a predefined type (TypeChanges.predefined) a replay keeps apart.
-#define BUSTER_TYPE_PREDEFINED_MARKS 32
-
-typedef struct TypeChange TypeChange;
-struct TypeChange
-{
-    // The key: the caller's source position, and the change's order among the record's changes there.
-    uint32_t position;
-    uint32_t sequence;
-    uint8_t operation;
-    // DERIVE: the request's kind and flags; TAG: the tag's kind; ENUM: the aligned attribute (log2 + 1, or 0).
-    uint8_t kind;
-    uint8_t flags;
-    uint8_t alignment_log2;
-    // DERIVE: the request's base; ENUM: the underlying type; ENUM_LAYOUT: the enum whose identity the view shares.
-    TypeId base;
-    // DERIVE: the request's extent (a FUNCTION's parameter count). ENUM_MODE: the prior size.
-    uint64_t extent;
-    // A FUNCTION's DERIVE: its first parameter in TypeChanges.parameters. DEFINE: its first member in
-    // TypeChanges.members, and how many. ENUM_MODE: the prior integer type and natural alignment.
-    uint32_t first;
-    uint32_t count;
-    // The type made (DERIVE, TAG) or changed (DEFINE, LAYOUT, ENUM, TRANSPARENT), in the recording table's ids.
-    TypeId type;
-    // TAG: the tag's name, and its mark (TypeChanges.predefined), 0 for none. ENUM_MODE: the prior explicit alignment.
-    uint32_t name;
-    uint32_t predefined;
-    // TAG, DEFINE, LAYOUT, ENUM and TRANSPARENT: the tag's index in the recording table.
-    uint32_t tag;
-    // DEFINE: the record's layout attributes.
-    TypeRecordAttributes attributes;
-};
-
-// A table's record of its changes, in arrays of the caller's with their capacities (type_changes_initialize).
-struct TypeChanges
-{
-    TypeChange* items;
-    uint32_t count;
-    uint32_t capacity;
-    TypeId* parameters;
-    uint32_t parameter_count;
-    uint32_t parameter_capacity;
-    TypeMember* members;
-    uint32_t member_count;
-    uint32_t member_capacity;
-    // The key of the next change: the caller's position (type_changes_at), and the next order there.
-    uint32_t position;
-    uint32_t sequence;
-    // The mark type_tag gives the tags it makes, which the caller sets around its predefined types' construction (0
-    // for none): a replay keeps the first tag of each mark, by key, and takes every later one's changes for its.
-    uint32_t predefined;
-    // The last write of last_error, with its key; error_written is false while there has been none.
-    bool error_written;
-    uint32_t error_position;
-    uint32_t error_sequence;
-    TypeError error;
-    // A change didn't fit: the record is incomplete, and a replay refuses it.
-    bool full;
 };
 
 typedef enum TypeTransparentUnionStatus
@@ -960,10 +874,9 @@ static __attribute__((unused)) uint32_t type_find_member(const TypeTable* table,
 // the way. The member is the first with the name in declaration order, depth first through anonymous members, as clang's
 // lookup finds it; BUSTER_TYPE_MEMBER_UNKNOWN if the scratch memory couldn't hold a walk. type_lookup_member takes each
 // record's lookup (TypeLookup: its index or its scan, compared in vectors, and the walk only where its index didn't
-// fit); type_lookup_member_scalar is its exact twin, which compares one name at a time; type_lookup_walk walks the
+// fit); type_lookup_walk walks the
 // members, without the index, depth first.
 static __attribute__((unused)) uint32_t type_lookup_member(const TypeTable* table, TypeId record, uint32_t name, uint64_t* offset, uint32_t* qualifiers);
-static __attribute__((unused)) uint32_t type_lookup_member_scalar(const TypeTable* table, TypeId record, uint32_t name, uint64_t* offset, uint32_t* qualifiers);
 static __attribute__((unused)) uint32_t type_lookup_walk(const TypeTable* table, TypeId record, uint32_t name, uint64_t* offset, uint32_t* qualifiers);
 // x86-64's __builtin_va_list: struct __va_list_tag { unsigned gp_offset, fp_offset; void* overflow_arg_area,
 // *reg_save_area; }[1], with the names' ids given in that order (the tag's first).
@@ -977,12 +890,10 @@ static __attribute__((unused)) TypeId type_promote(const TypeTable* table, TypeI
 static __attribute__((unused)) TypeId type_promote_bit_field(const TypeTable* table, TypeId type, uint32_t width);
 static __attribute__((unused)) TypeId type_default_argument_promote(const TypeTable* table, TypeId type);
 static __attribute__((unused)) TypeId type_usual_arithmetic(TypeTable* table, TypeId left, TypeId right);
-// The same on arithmetic codes, 64 at a time in vectors, and their scalar twins. A pair the codes alone don't decide
+// The same on arithmetic codes, 64 at a time in vectors. A pair the codes alone don't decide
 // (a _BitInt or a complex integer type with no floating type) gets BUSTER_TYPE_CODE_DEFERRED.
 static __attribute__((unused)) void type_promote_codes(const uint8_t* codes, uint64_t count, uint8_t* results);
-static __attribute__((unused)) void type_promote_codes_scalar(const uint8_t* codes, uint64_t count, uint8_t* results);
 static __attribute__((unused)) void type_usual_arithmetic_codes(const uint8_t* left, const uint8_t* right, uint64_t count, uint8_t* results);
-static __attribute__((unused)) void type_usual_arithmetic_codes_scalar(const uint8_t* left, const uint8_t* right, uint64_t count, uint8_t* results);
 // The common types of `count` pairs of TypeIds: the codes' kernel, with the deferred pairs given to type_usual_arithmetic.
 static __attribute__((unused)) void type_usual_arithmetic_types(TypeTable* table, const TypeId* left, const TypeId* right, uint64_t count, TypeId* results);
 
@@ -1014,17 +925,12 @@ static __attribute__((unused)) TypeAnswer type_same_canonical(const TypeTable* t
 // the result's bytes take in order; `names` spell the tags. Returns the text, empty if the arena is full.
 static __attribute__((unused)) String8 type_print(const TypeTable* table, Arena* arena, TypeId type, String8 name, const TypeNames* names, uint32_t options);
 
-// #113's deferred bodies (see TypeChange). type_changes_initialize pushes a record's arrays from `arena`, with room for
-// `changes` changes, `parameters` parameters and `members` members; false if the arena can't hold them. type_changes_at
-// gives the position of the changes that follow; their order restarts at each new position.
-static __attribute__((unused)) bool type_changes_initialize(TypeChanges* changes, Arena* arena, uint32_t count, uint32_t parameters, uint32_t members);
-static __attribute__((unused)) void type_changes_at(TypeTable* table, uint32_t position);
 // Copies `source` into `table`, its columns from `arena` with room for `extra` more of each kind of record, and its index
 // from `index_arena`, with room for the source's types and a slack more (BUSTER_TYPE_COPY_INDEX_SLACK), which grows past
 // them as any index does (type_view_reset takes it back to a mark). False, with the arenas as they were, without room.
 static __attribute__((unused)) bool type_copy(TypeTable* table, const TypeTable* source, Arena* arena, Arena* index_arena, TypeCapacity extra);
-// Takes a copy back to the counts it had (`mark`, from type_view_mark), the types made since out of its index, and
-// hides nothing. An index that grew since is rebuilt at the mark's size.
+// Takes a copy back to the counts it had (`mark`, from type_view_mark), the types made since out of its index.
+// An index that grew since is rebuilt at the mark's size.
 typedef struct TypeViewMark TypeViewMark;
 struct TypeViewMark
 {
@@ -1038,33 +944,10 @@ struct TypeViewMark
 };
 static __attribute__((unused)) TypeViewMark type_view_mark(const TypeTable* table);
 static __attribute__((unused)) bool type_view_reset(TypeTable* table, TypeViewMark mark);
-// A tag's definition, completion and transparency withdrawn from a copy, for a body that comes before them
+// A tag's definition, completion and transparency withdrawn from a copy
 // (transparency alone with `transparency_only`), and given back from the table it was copied from.
 static __attribute__((unused)) void type_tag_withdraw(TypeTable* table, uint32_t tag, bool transparency_only);
 static __attribute__((unused)) void type_tag_restore(TypeTable* table, const TypeTable* source, uint32_t tag);
-// A record's part in type_replay: its changes, and the maps from its table's type and tag indices to the replay's,
-// which the replay fills, from `base` and `tag_base` (room for all its table made). Smaller indices are `parent`'s,
-// the table its table was copied from, or with no parent the builtin types and tag 0, which every table shares.
-typedef struct TypeReplayPart TypeReplayPart;
-struct TypeReplayPart
-{
-    const TypeChanges* changes;
-    const TypeReplayPart* parent;
-    uint32_t base;
-    uint32_t tag_base;
-    uint32_t* types;
-    uint32_t* tags;
-    // Per tag from tag_base: 1 for one whose predefined type an earlier tag of the replay's is, whose changes are skipped.
-    uint8_t* merged;
-};
-// Replays the parts' changes into `table`, a table without changes of its own, merged by key: parts[0]'s (the top
-// level's) and then the others' in their order (bodies', in source order, whose positions don't overlap), parts[0]'s
-// first at a position both have. Each change is made again with its types mapped, and last_error is the last write's
-// by key. False if a change can't be made again as it was, or a record is incomplete: the parts aren't one unit's.
-static __attribute__((unused)) bool type_replay(TypeTable* table, TypeReplayPart* parts, uint32_t count, Arena* scratch);
-// The replay's index for a part's TypeId, with its qualifiers, and for a part's tag index.
-static __attribute__((unused)) TypeId type_replay_type(const TypeReplayPart* part, TypeId type);
-static __attribute__((unused)) uint32_t type_replay_tag(const TypeReplayPart* part, uint32_t tag);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The builtin types
@@ -1408,52 +1291,9 @@ static bool type_initialize(TypeTable* table, Arena* arena, Arena* index_arena, 
     return fits;
 }
 
-// last_error's every write, and its key in the table's record of changes if it has one (TypeChanges.error_written).
 static void type_set_error(TypeTable* table, TypeError error)
 {
-    TypeChanges* changes = table->changes;
     table->last_error = error;
-    if (changes != 0)
-    {
-        changes->error_written = true;
-        changes->error_position = changes->position;
-        changes->error_sequence = changes->sequence;
-        changes->error = error;
-        changes->sequence += 1;
-    }
-}
-
-// Records a change, with the next key, its parameters (a FUNCTION's) or its members (DEFINE's), in the table's record
-// if it has one; a change that doesn't fit marks the record full.
-static void type_change_record(TypeTable* table, TypeChange change, const TypeId* parameters, uint64_t parameter_count, const TypeMember* members,
-                               uint32_t member_count)
-{
-    TypeChanges* changes = table->changes;
-    if (changes != 0 && !changes->full)
-    {
-        changes->full = changes->count == changes->capacity || parameter_count > changes->parameter_capacity - changes->parameter_count ||
-                        member_count > changes->member_capacity - changes->member_count;
-        if (!changes->full)
-        {
-            change.position = changes->position;
-            change.sequence = changes->sequence;
-            changes->sequence += 1;
-            if (parameter_count != 0)
-            {
-                change.first = changes->parameter_count;
-                memcpy(changes->parameters + changes->parameter_count, parameters, parameter_count * sizeof(TypeId));
-                changes->parameter_count += (uint32_t)parameter_count;
-            }
-            if (member_count != 0)
-            {
-                change.first = changes->member_count;
-                change.count = member_count;
-                memcpy(changes->members + changes->member_count, members, (uint64_t)member_count * sizeof(TypeMember));
-                changes->member_count += member_count;
-            }
-            changes->items[changes->count++] = change;
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1805,8 +1645,7 @@ static bool type_key_matches(const TypeTable* table, uint32_t index, uint32_t ke
 }
 
 // The one-at-a-time lookup, slot by slot: the index of the type with this key, or 0, with *slot the empty slot where it
-// would go. Types are never removed, so a key is absent once its probe meets an empty slot. A hidden type (a view's,
-// TypeTable.hidden_begin) is passed over, and a type made again for the view comes after it in the probe.
+// would go. Types are never removed, so a key is absent once its probe meets an empty slot.
 static uint32_t type_index_find(const TypeTable* table, uint32_t key, TypeId base, uint64_t extent, const TypeId* parameters, uint64_t hash, uint32_t* slot)
 {
     const TypeIndex* index = &table->index;
@@ -1825,7 +1664,7 @@ static uint32_t type_index_find(const TypeTable* table, uint32_t key, TypeId bas
                 *slot = position;
                 searching = false;
             }
-            else if (entry.key == key && entry.base == base && entry.extent == (uint32_t)extent && (entry.index < table->hidden_begin || entry.index >= table->hidden_end) &&
+            else if (entry.key == key && entry.base == base && entry.extent == (uint32_t)extent &&
                      type_key_matches(table, entry.index, key, extent, parameters))
             {
                 result = entry.index;
@@ -2338,15 +2177,6 @@ static uint32_t type_find_or_add(TypeTable* table, uint8_t kind, uint8_t flags, 
                 .index = result,
             };
             table->index.count += 1;
-            const TypeChange change = {
-                .operation = BUSTER_TYPE_CHANGE_DERIVE,
-                .kind = kind,
-                .flags = flags,
-                .base = base,
-                .extent = extent,
-                .type = (TypeId)result << BUSTER_TYPE_INDEX_SHIFT,
-            };
-            type_change_record(table, change, parameters, words, 0, 0);
         }
         else
         {
@@ -3316,17 +3146,11 @@ static inline __attribute__((always_inline)) TypeId type_adjust_parameter(TypeTa
 // entry for it, made before its tag was completed, which is stale.
 static void type_derive_batch(TypeTable* table, TypeKeys keys, uint32_t count, TypeId* results)
 {
-    // A view's lookups pass its hidden types over, which the vector lookup doesn't: its requests go one at a time.
-    const uint32_t vector_count = table->hidden_end != 0 ? 0 : count;
-    for (uint32_t i = vector_count; i < count; i += 1)
-    {
-        results[i] = type_derive(table, keys.kinds[i], keys.flags[i], keys.bases[i], keys.extents[i]);
-    }
     const __m512i one = _mm512_set1_epi64(1);
     const __m512i multiplier = _mm512_set1_epi64((long long)BUSTER_TYPE_HASH_MULTIPLIER);
-    for (uint32_t first = 0; first < vector_count; first += BUSTER_TYPE_BATCH)
+    for (uint32_t first = 0; first < count; first += BUSTER_TYPE_BATCH)
     {
-        const uint32_t batch = vector_count - first < BUSTER_TYPE_BATCH ? vector_count - first : BUSTER_TYPE_BATCH;
+        const uint32_t batch = count - first < BUSTER_TYPE_BATCH ? count - first : BUSTER_TYPE_BATCH;
         const __mmask8 lanes = (__mmask8)_bzhi_u32(0xff, batch);
         const __m512i kinds = _mm512_cvtepu8_epi64(_mm_maskz_loadu_epi8(lanes, keys.kinds + first));
         const __m512i flags = _mm512_and_si512(_mm512_cvtepu8_epi64(_mm_maskz_loadu_epi8(lanes, keys.flags + first)), _mm512_set1_epi64(BUSTER_TYPE_FLAG_KEY));
@@ -3428,15 +3252,6 @@ static TypeId type_tag(TypeTable* table, uint8_t kind, uint32_t name)
         tags->lookup[tag] = 0;
         tags->lookup_log2[tag] = 0;
         tags->count += 1;
-        const TypeChange change = {
-            .operation = BUSTER_TYPE_CHANGE_TAG,
-            .kind = kind,
-            .type = result,
-            .name = name,
-            .predefined = table->changes != 0 ? table->changes->predefined : 0,
-            .tag = tag,
-        };
-        type_change_record(table, change, 0, 0, 0, 0);
     }
     return result;
 }
@@ -3791,13 +3606,6 @@ static bool type_record_define(TypeTable* table, TypeId record, const TypeMember
         table->tags.alignment_log2[tag] = attributes.alignment_log2;
         type_lookup_build(table, tag);
         table->types.flags[type_index(record)] |= flags;
-        const TypeChange change = {
-            .operation = BUSTER_TYPE_CHANGE_DEFINE,
-            .type = record,
-            .attributes = attributes,
-            .tag = tag,
-        };
-        type_change_record(table, change, 0, 0, members, count);
     }
     else
     {
@@ -3921,14 +3729,6 @@ static bool type_enum_complete(TypeTable* table, TypeId enumeration, TypeId unde
         types->flags[index] |= BUSTER_TYPE_FLAG_COMPLETE;
         table->tags.completions += 1;
         table->tags.completion[types->index[index]] = table->tags.completions;
-        const TypeChange change = {
-            .operation = BUSTER_TYPE_CHANGE_ENUM,
-            .alignment_log2 = alignment_log2,
-            .base = underlying,
-            .type = enumeration,
-            .tag = types->index[index],
-        };
-        type_change_record(table, change, 0, 0, 0, 0);
     }
     else
     {
@@ -3939,39 +3739,14 @@ static bool type_enum_complete(TypeTable* table, TypeId enumeration, TypeId unde
 
 // A mode on a completed fixed enum is part of the type history. Layout queries may have cached the original width,
 // even though later operations and enumerators use the new integer type.
-static void type_enum_remode(TypeTable* table, TypeId enumeration, TypeId integer, uint8_t alignment_log2, bool keep_layout)
+static __attribute__((unused)) void type_enum_remode(TypeTable* table, TypeId enumeration, TypeId integer, uint8_t alignment_log2, bool keep_layout)
 {
-    const uint32_t index = type_index(enumeration);
-    const uint32_t tag = table->types.index[index];
-    const TypeChange change = {
-        .operation = BUSTER_TYPE_CHANGE_ENUM_MODE,
-        .flags = keep_layout,
-        .alignment_log2 = alignment_log2,
-        .base = integer,
-        .extent = table->types.size[index],
-        .first = table->types.base[index],
-        .count = table->types.alignment_log2[index],
-        .type = enumeration,
-        .name = table->tags.alignment_log2[tag],
-        .tag = tag,
-    };
     type_enum_layout(table, enumeration, integer, alignment_log2, keep_layout);
-    type_change_record(table, change, 0, 0, 0, 0);
-}
-
-static __attribute__((unused)) void type_enum_unmode(TypeTable* table, const TypeChange* change)
-{
-    const uint32_t index = type_index(change->type);
-    table->types.base[index] = change->first;
-    table->types.code[index] = table->types.code[type_index(change->first)];
-    table->types.size[index] = change->extent;
-    table->types.alignment_log2[index] = (uint8_t)change->count;
-    table->tags.alignment_log2[change->tag] = (uint8_t)change->name;
 }
 
 // A constant declared by a fixed enum gets the final layout, which can differ from a layout already read by a tag
 // type name. Both types have the same tag identity. A view needs no tag allocation or entry in the derived-type index.
-static TypeId type_enum_layout_view(TypeTable* table, TypeId enumeration, uint8_t alignment_log2)
+static __attribute__((unused)) TypeId type_enum_layout_view(TypeTable* table, TypeId enumeration, uint8_t alignment_log2)
 {
     TypeColumns* types = &table->types;
     const uint32_t source = type_index(enumeration);
@@ -3999,14 +3774,6 @@ static TypeId type_enum_layout_view(TypeTable* table, TypeId enumeration, uint8_
             types->extent[index] = 0;
             types->size[index] = size;
             types->hash[index] = 0;
-            const TypeChange change = {
-                .operation = BUSTER_TYPE_CHANGE_ENUM_LAYOUT,
-                .alignment_log2 = alignment_log2,
-                .base = enumeration,
-                .type = result,
-                .tag = types->index[source],
-            };
-            type_change_record(table, change, 0, 0, 0, 0);
         }
     }
     return result;
@@ -4024,8 +3791,7 @@ static bool type_enum_same_tag(const TypeTable* table, TypeId left, TypeId right
 
 // A fixed enum's aligned attribute after its body (#1447), where nothing has asked its layout since its completion at the
 // body's `{`: clang applies it then (ASTContext::getTypeInfo of an enum takes its declaration's largest alignment, and
-// memoizes it at the first query, which the caller rules out). The completion's record, the table's last ENUM of the
-// tag, takes the alignment too, so that a replay completes it so from the start, which nothing could tell apart.
+// memoizes it at the first query, which the caller rules out).
 static __attribute__((unused)) bool type_enum_realign(TypeTable* table, TypeId enumeration, uint8_t alignment_log2)
 {
     const bool valid = type_is_valid(table, enumeration) && type_kind(table, enumeration) == BUSTER_TYPE_KIND_ENUM && type_is_complete(table, enumeration) &&
@@ -4036,19 +3802,6 @@ static __attribute__((unused)) bool type_enum_realign(TypeTable* table, TypeId e
         const uint32_t tag = table->types.index[index];
         table->types.alignment_log2[index] = (uint8_t)(alignment_log2 - 1);
         table->tags.alignment_log2[tag] = alignment_log2;
-        TypeChanges* changes = table->changes;
-        bool amended = changes == 0 || changes->full;
-        for (uint32_t i = amended ? 0 : changes->count; !amended && i-- > 0;)
-        {
-            TypeChange* change = changes->items + i;
-            amended = change->operation == BUSTER_TYPE_CHANGE_ENUM && change->tag == tag;
-            change->alignment_log2 = amended ? alignment_log2 : change->alignment_log2;
-        }
-        // A record without the completion can't be replayed.
-        if (!amended)
-        {
-            changes->full = true;
-        }
     }
     else
     {
@@ -4109,11 +3862,6 @@ static inline __attribute__((always_inline)) uint32_t type_lookup_member_with(co
 static inline __attribute__((always_inline)) uint32_t type_lookup_member(const TypeTable* table, TypeId record, uint32_t name, uint64_t* offset, uint32_t* qualifiers)
 {
     return type_lookup_member_with(table, record, name, offset, qualifiers, false);
-}
-
-static uint32_t type_lookup_member_scalar(const TypeTable* table, TypeId record, uint32_t name, uint64_t* offset, uint32_t* qualifiers)
-{
-    return type_lookup_member_with(table, record, name, offset, qualifiers, true);
 }
 
 // Skip ordinary members that cannot match. Anonymous fields remain in declaration order with direct hits.
@@ -4566,12 +4314,6 @@ static void type_finish_record(TypeTable* table, uint32_t tag, uint64_t size, ui
     types->flags[index] |= BUSTER_TYPE_FLAG_COMPLETE;
     table->tags.completions += 1;
     table->tags.completion[tag] = table->tags.completions;
-    const TypeChange change = {
-        .operation = BUSTER_TYPE_CHANGE_LAYOUT,
-        .type = table->tags.type[tag],
-        .tag = tag,
-    };
-    type_change_record(table, change, 0, 0, 0, 0);
 }
 
 // Whether a record can be laid out now: a struct or union, defined, and not complete.
@@ -4672,18 +4414,7 @@ static TypeTransparentUnionResult type_mark_transparent_union(TypeTable* table, 
             }
             if (result.status == TYPE_TRANSPARENT_UNION_APPLIED)
             {
-                // A change only where the flag changes: a union made transparent again records nothing.
-                const bool already = (table->types.flags[type_index(record)] & BUSTER_TYPE_FLAG_TRANSPARENT_UNION) != 0;
                 table->types.flags[type_index(record)] |= BUSTER_TYPE_FLAG_TRANSPARENT_UNION;
-                const TypeChange change = {
-                    .operation = BUSTER_TYPE_CHANGE_TRANSPARENT,
-                    .type = record,
-                    .tag = tag,
-                };
-                if (!already)
-                {
-                    type_change_record(table, change, 0, 0, 0, 0);
-                }
             }
         }
     }
@@ -5414,8 +5145,8 @@ static const uint8_t type_pair_codes[2 * BUSTER_TYPE_CODE_COUNT] __attribute__((
     0x16, 0x16, 0x16, 0x16, 0x16, 0x16, 0x16, 0x16,
 };
 
-// The scalar twin of type_promote_codes: the same promotion, from ranges of codes rather than the table.
-static uint8_t type_promote_code(uint8_t code)
+// Single-code promotion specification, from ranges of codes rather than the table (checked by c_types_test.c).
+static __attribute__((unused)) uint8_t type_promote_code(uint8_t code)
 {
     uint8_t result = code;
     if (code >= BUSTER_TYPE_CODE_BOOL && code <= BUSTER_TYPE_CODE_USHORT)
@@ -5427,16 +5158,6 @@ static uint8_t type_promote_code(uint8_t code)
         result = BUSTER_TYPE_CODE_FLOAT;
     }
     return result;
-}
-
-static void type_promote_codes_scalar(const uint8_t* codes, uint64_t count, uint8_t* results)
-{
-    // Kept scalar (clang would vectorize the loop itself), as the twin the kernel is measured against.
-#pragma clang loop vectorize(disable) interleave(disable)
-    for (uint64_t i = 0; i < count; i += 1)
-    {
-        results[i] = type_promote_code(codes[i]);
-    }
 }
 
 // 64 codes at a time, with a masked load and store for the last ones: one vpermb each.
@@ -5451,7 +5172,7 @@ static void type_promote_codes(const uint8_t* codes, uint64_t count, uint8_t* re
     }
 }
 
-// What a code is, from its ranges (the scalar twin's, independent of type_code_classes).
+// What a code is, from its ranges (independent of type_code_classes, checked by c_types_test.c).
 static bool type_code_is_integer(uint32_t code)
 {
     return code >= BUSTER_TYPE_CODE_BOOL && code <= BUSTER_TYPE_CODE_UINT128;
@@ -5480,7 +5201,7 @@ static bool type_code_is_arithmetic(uint32_t code)
 }
 
 // The integer conversion of two promoted builtin integer codes, as type_integer_conversion decides it.
-static uint8_t type_integer_conversion_code(uint32_t left, uint32_t right)
+static __attribute__((unused)) uint8_t type_integer_conversion_code(uint32_t left, uint32_t right)
 {
     const TypeIntegerInfo l = type_integer_info[left];
     const TypeIntegerInfo r = type_integer_info[right];
@@ -5514,8 +5235,8 @@ static uint8_t type_integer_conversion_code(uint32_t left, uint32_t right)
     return (uint8_t)result;
 }
 
-// The scalar twin of the codes' kernel: type_usual_arithmetic's cases on codes, branch by branch.
-static uint8_t type_usual_arithmetic_code(uint8_t left, uint8_t right)
+// Single-pair specification of the codes' kernel: type_usual_arithmetic's cases on codes, branch by branch.
+static __attribute__((unused)) uint8_t type_usual_arithmetic_code(uint8_t left, uint8_t right)
 {
     const uint8_t l = type_promote_code(left);
     const uint8_t r = type_promote_code(right);
@@ -5544,15 +5265,6 @@ static uint8_t type_usual_arithmetic_code(uint8_t left, uint8_t right)
         result = type_integer_conversion_code(l, r);
     }
     return result;
-}
-
-static void type_usual_arithmetic_codes_scalar(const uint8_t* left, const uint8_t* right, uint64_t count, uint8_t* results)
-{
-#pragma clang loop vectorize(disable) interleave(disable)
-    for (uint64_t i = 0; i < count; i += 1)
-    {
-        results[i] = type_usual_arithmetic_code(left[i], right[i]);
-    }
 }
 
 // Pairs with an equal code (and no _BitInt) keep it. Of the rest, those with a floating operand get the larger floating
@@ -7456,45 +7168,7 @@ static String8 type_print(const TypeTable* table, Arena* arena, TypeId type, Str
 #include "c_types_sugar.c"
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Deferred bodies (#113)
-
-static bool type_changes_initialize(TypeChanges* changes, Arena* arena, uint32_t count, uint32_t parameters, uint32_t members)
-{
-    const uint64_t mark = arena->length;
-    *changes = (TypeChanges){ 0 };
-    TypeChange* items = arena_push_array(arena, (uint64_t)count + 1, sizeof(TypeChange), _Alignof(TypeChange));
-    TypeId* parameter_items = items != 0 ? arena_push_array(arena, (uint64_t)parameters + 1, sizeof(TypeId), _Alignof(TypeId)) : 0;
-    TypeMember* member_items = parameter_items != 0 ? arena_push_array(arena, (uint64_t)members + 1, sizeof(TypeMember), _Alignof(TypeMember)) : 0;
-    const bool valid = member_items != 0;
-    if (valid)
-    {
-        *changes = (TypeChanges){
-            .items = items,
-            .capacity = count,
-            .parameters = parameter_items,
-            .parameter_capacity = parameters,
-            .members = member_items,
-            .member_capacity = members,
-        };
-    }
-    else
-    {
-        arena_pop_to(arena, mark);
-    }
-    return valid;
-}
-
-static void type_changes_at(TypeTable* table, uint32_t position)
-{
-    TypeChanges* changes = table->changes;
-    // Only the deferred bodies' tables record their changes (c_check_deferred.c, -flazy-system-headers), so the input
-    // reader's walk, which calls this once a visit, nearly always has none (#1175).
-    if (__builtin_expect(changes != 0, 0) && changes->position != position)
-    {
-        changes->position = position;
-        changes->sequence = 0;
-    }
-}
+// Table copies and view marks
 
 // The index made again with `buckets` buckets from the first `types` types, in the memory it has and past it. If the
 // arena can't hold it, the index stays as it was, as type_index_grow leaves it.
@@ -7572,7 +7246,7 @@ static bool type_copy(TypeTable* table, const TypeTable* source, Arena* arena, A
         .members = members < UINT32_MAX ? (uint32_t)members : UINT32_MAX,
         .lookups = lookups < UINT32_MAX ? (uint32_t)lookups : UINT32_MAX,
     };
-    bool valid = source->hidden_end == 0 && type_initialize(table, arena, index_arena, capacity);
+    bool valid = type_initialize(table, arena, index_arena, capacity);
     if (valid)
     {
         const uint64_t count = source->types.count;
@@ -7619,14 +7293,6 @@ static bool type_copy(TypeTable* table, const TypeTable* source, Arena* arena, A
         table->last_error = source->last_error;
         table->char_unsigned = source->char_unsigned;
         table->atomic_inline_16 = source->atomic_inline_16;
-        // type_find_or_add grows the index past 3 types a bucket. An index for every type the copy may hold would be mostly
-        // empty, and its probes would miss the caches: #113's lanes each copy a unit's table with room for eight types a
-        // token of its largest body, 232,048 for sqlite3.c's 3,256, an index of 8 MB a lane. So it has room for a slack
-        // of types past the source's, no more than BUSTER_TYPE_COPY_INDEX_SLACK and than the source's own (512 at
-        // least): a copy that outgrows it places its types again as any index does, in time proportional to those types.
-        // A larger slack cost every copy its pages, a memset copy's first touches: 32 of the 55 to 63 page faults of a
-        // lane's table on #697's units of a few hundred to a few thousand types. The source's index is copied as it is
-        // where it has the room, its slots rather than its types placed again.
         const uint64_t own = source->index.count > BUSTER_TYPE_COPY_INDEX_MINIMUM ? source->index.count : BUSTER_TYPE_COPY_INDEX_MINIMUM;
         uint64_t slack = extra.types < BUSTER_TYPE_COPY_INDEX_SLACK ? extra.types : BUSTER_TYPE_COPY_INDEX_SLACK;
         slack = slack < own ? slack : own;
@@ -7712,8 +7378,6 @@ static bool type_view_reset(TypeTable* table, TypeViewMark mark)
         table->members.count = mark.members;
         table->lookup.count = mark.lookups;
         table->tags.completions = mark.completions;
-        table->hidden_begin = 0;
-        table->hidden_end = 0;
     }
     return valid;
 }
@@ -7766,203 +7430,4 @@ static void type_tag_restore(TypeTable* table, const TypeTable* source, uint32_t
     tags->alignment_log2[tag] = source->tags.alignment_log2[tag];
     tags->lookup[tag] = source->tags.lookup[tag];
     tags->lookup_log2[tag] = source->tags.lookup_log2[tag];
-}
-
-static TypeId type_replay_type(const TypeReplayPart* part, TypeId type)
-{
-    const uint32_t index = type_index(type);
-    const TypeReplayPart* owner = part;
-    while (owner != 0 && index < owner->base)
-    {
-        owner = owner->parent;
-    }
-    const uint32_t mapped = owner != 0 ? owner->types[index - owner->base] : index;
-    return (TypeId)mapped << BUSTER_TYPE_INDEX_SHIFT | type_qualifiers(type);
-}
-
-static uint32_t type_replay_tag(const TypeReplayPart* part, uint32_t tag)
-{
-    const TypeReplayPart* owner = part;
-    while (owner != 0 && tag < owner->tag_base)
-    {
-        owner = owner->parent;
-    }
-    return owner != 0 ? owner->tags[tag - owner->tag_base] : tag;
-}
-
-// Whether a tag change of `part` is for a tag the replay merged into an earlier one of its mark (TypeReplayPart.merged).
-static bool type_replay_merged(const TypeReplayPart* part, const TypeChange* change)
-{
-    return change->tag >= part->tag_base && part->merged[change->tag - part->tag_base] != 0;
-}
-
-// Makes one change again in the replay's table, with `part`'s types mapped: whether it was made as it was recorded.
-// marks and mark_tags are the replay's predefined types by mark.
-static bool type_replay_change(TypeTable* table, TypeReplayPart* part, const TypeChange* change, TypeId* parameters, TypeMember* members, TypeId* marks,
-                               uint32_t* mark_tags)
-{
-    const TypeChanges* changes = part->changes;
-    const uint32_t local = type_index(change->type);
-    bool valid = true;
-    if (change->operation == BUSTER_TYPE_CHANGE_DERIVE)
-    {
-        // A function's parameters are types to map; its info word and parameter ABIs' words, after them, are not.
-        const bool function = change->kind == BUSTER_TYPE_KIND_FUNCTION;
-        const uint64_t parameter_count = function ? change->extent : 0;
-        const uint64_t word_count = function ? type_function_words(changes->parameters + change->first, change->flags, change->extent) : 0;
-        for (uint64_t i = 0; i < word_count; i += 1)
-        {
-            const TypeId word = changes->parameters[change->first + i];
-            parameters[i] = i < parameter_count ? type_replay_type(part, word) : word;
-        }
-        const uint32_t made = type_find_or_add(table, change->kind, change->flags, type_replay_type(part, change->base), change->extent, parameters);
-        valid = made != 0 && local >= part->base;
-        if (valid)
-        {
-            part->types[local - part->base] = made;
-        }
-    }
-    else if (change->operation == BUSTER_TYPE_CHANGE_TAG)
-    {
-        const uint32_t mark = change->predefined;
-        valid = mark < BUSTER_TYPE_PREDEFINED_MARKS && local >= part->base && change->tag >= part->tag_base;
-        const bool merged = valid && mark != 0 && marks[mark] != 0;
-        if (merged)
-        {
-            part->types[local - part->base] = type_index(marks[mark]);
-            part->tags[change->tag - part->tag_base] = mark_tags[mark];
-        }
-        else if (valid)
-        {
-            const TypeId made = type_tag(table, change->kind, change->name);
-            valid = made != 0;
-            if (valid)
-            {
-                part->types[local - part->base] = type_index(made);
-                part->tags[change->tag - part->tag_base] = table->tags.count - 1;
-                marks[mark] = mark != 0 ? made : 0;
-                mark_tags[mark] = mark != 0 ? table->tags.count - 1 : 0;
-            }
-        }
-        if (valid)
-        {
-            part->merged[change->tag - part->tag_base] = merged ? 1 : 0;
-        }
-    }
-    else if (change->operation == BUSTER_TYPE_CHANGE_DEFINE && !type_replay_merged(part, change))
-    {
-        for (uint32_t i = 0; i < change->count; i += 1)
-        {
-            members[i] = changes->members[change->first + i];
-            members[i].type = type_replay_type(part, members[i].type);
-        }
-        valid = type_record_define(table, type_replay_type(part, change->type), members, change->count, change->attributes);
-    }
-    else if (change->operation == BUSTER_TYPE_CHANGE_LAYOUT && !type_replay_merged(part, change))
-    {
-        valid = type_record_layout(table, type_replay_type(part, change->type));
-    }
-    else if (change->operation == BUSTER_TYPE_CHANGE_ENUM)
-    {
-        valid = type_enum_complete(table, type_replay_type(part, change->type), type_replay_type(part, change->base), change->alignment_log2);
-    }
-    else if (change->operation == BUSTER_TYPE_CHANGE_ENUM_MODE)
-    {
-        type_enum_remode(table, type_replay_type(part, change->type), type_replay_type(part, change->base), change->alignment_log2, change->flags != 0);
-    }
-    else if (change->operation == BUSTER_TYPE_CHANGE_ENUM_LAYOUT)
-    {
-        const TypeId made = type_enum_layout_view(table, type_replay_type(part, change->base), change->alignment_log2);
-        valid = made != 0 && local >= part->base;
-        if (valid)
-        {
-            part->types[local - part->base] = type_index(made);
-        }
-    }
-    else if (change->operation == BUSTER_TYPE_CHANGE_TRANSPARENT)
-    {
-        valid = type_mark_transparent_union(table, type_replay_type(part, change->type)).status == TYPE_TRANSPARENT_UNION_APPLIED;
-    }
-    return valid;
-}
-
-static bool type_replay(TypeTable* table, TypeReplayPart* parts, uint32_t count, Arena* scratch)
-{
-    const uint64_t mark = scratch->length;
-    bool valid = count != 0 && table->changes == 0 && table->hidden_end == 0;
-    uint64_t parameter_room = 0;
-    uint32_t member_room = 0;
-    for (uint32_t p = 0; valid && p < count; p += 1)
-    {
-        const TypeChanges* changes = parts[p].changes;
-        valid = changes != 0 && !changes->full && (p == 0 || parts[p].parent == &parts[0]);
-        for (uint32_t i = 0; valid && i < changes->count; i += 1)
-        {
-            const TypeChange* change = changes->items + i;
-            // A function's words: its parameters, and at most an info word and a word per four parameter infos.
-            const uint64_t words = change->extent + 1 + (change->extent + BUSTER_TYPE_PARAMETER_ABIS_PER_WORD - 1) / BUSTER_TYPE_PARAMETER_ABIS_PER_WORD;
-            parameter_room = change->operation == BUSTER_TYPE_CHANGE_DERIVE && change->kind == BUSTER_TYPE_KIND_FUNCTION && words > parameter_room ? words : parameter_room;
-            member_room = change->operation == BUSTER_TYPE_CHANGE_DEFINE && change->count > member_room ? change->count : member_room;
-        }
-    }
-    TypeId* parameters = valid ? arena_push_array(scratch, parameter_room + 1, sizeof(TypeId), _Alignof(TypeId)) : 0;
-    TypeMember* members = parameters != 0 ? arena_push_array(scratch, (uint64_t)member_room + 1, sizeof(TypeMember), _Alignof(TypeMember)) : 0;
-    valid = members != 0;
-    TypeId marks[BUSTER_TYPE_PREDEFINED_MARKS] = { 0 };
-    uint32_t mark_tags[BUSTER_TYPE_PREDEFINED_MARKS] = { 0 };
-    // The top level's changes and the bodies' merged by position, the top level's first at a position both have.
-    uint32_t top = 0;
-    uint32_t body = 1;
-    uint32_t item = 0;
-    while (valid && (top < parts[0].changes->count || body < count))
-    {
-        if (body < count && item == parts[body].changes->count)
-        {
-            body += 1;
-            item = 0;
-        }
-        else
-        {
-            const TypeChange* next_top = top < parts[0].changes->count ? parts[0].changes->items + top : 0;
-            const TypeChange* next_body = body < count ? parts[body].changes->items + item : 0;
-            const bool from_top = next_body == 0 || (next_top != 0 && next_top->position <= next_body->position);
-            if (from_top)
-            {
-                valid = type_replay_change(table, &parts[0], next_top, parameters, members, marks, mark_tags);
-                top += 1;
-            }
-            else
-            {
-                valid = type_replay_change(table, &parts[body], next_body, parameters, members, marks, mark_tags);
-                item += 1;
-            }
-        }
-    }
-    // last_error's last write by key: a body's after the top level's at a position both have.
-    bool written = false;
-    uint32_t position = 0;
-    uint32_t rank = 0;
-    uint32_t sequence = 0;
-    TypeError error = TYPE_ERROR_NONE;
-    for (uint32_t p = 0; valid && p < count; p += 1)
-    {
-        const TypeChanges* changes = parts[p].changes;
-        const uint32_t part_rank = p == 0 ? 0 : 1;
-        const bool later = !written || changes->error_position > position ||
-                           (changes->error_position == position && (part_rank > rank || (part_rank == rank && changes->error_sequence > sequence)));
-        if (changes->error_written && later)
-        {
-            written = true;
-            position = changes->error_position;
-            rank = part_rank;
-            sequence = changes->error_sequence;
-            error = changes->error;
-        }
-    }
-    if (valid && written)
-    {
-        table->last_error = error;
-    }
-    arena_pop_to(scratch, mark);
-    return valid;
 }

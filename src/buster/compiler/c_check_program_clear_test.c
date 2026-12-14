@@ -43,7 +43,7 @@ static bool check_test_program_clear_lower(const char* source, bool scalar, Chec
     Arena output = arena_reserve(UINT64_C(1) << 26);
     Arena bytes = arena_reserve(UINT64_C(1) << 22);
     Arena scratch = arena_reserve(UINT64_C(1) << 26);
-    const ParseOptions parsing = { .scalar = scalar };
+    const ParseOptions parsing = { };
     const CheckOptions checking = { 0 };
     CheckInput input = { 0 };
     CheckStream stream = { 0 };
@@ -57,9 +57,9 @@ static bool check_test_program_clear_lower(const char* source, bool scalar, Chec
             check_graph_run(&types.table, &input.graph, &input_arena, &scratch, &checking, &stream) && stream.report_count == 0 &&
             check_initializers_run(&plans, &input, &stream, &parser, &types.table, &input_arena, &scratch) &&
             check_asms_run(&asms, &input, &stream, &types.table, &input_arena, &scratch);
-    const CheckProgramOptions options = { .initializers = &plans, .asms = &asms, .identifiers = &identifiers, .scalar = scalar };
+    const CheckProgramOptions options = { .initializers = &plans, .asms = &asms, .identifiers = &identifiers };
     ready = ready && check_program(&program, &parser, &input, &stream, &types.table, options, &input_arena, &scratch) &&
-            check_program_emit(&code, &program, &parser, &identifiers, (LinkCapacity){ 0 }, scalar, &output, &bytes, &scratch, NULL, NULL, false, true);
+            check_program_emit(&code, &program, &parser, &identifiers, (LinkCapacity){ 0 }, &output, &bytes, &scratch, NULL, NULL, false, true);
     *shape = (CheckTestClearShape){
         .clears = ready && code.lowered.runtime_symbols[CHECK_LOWER_RUNTIME_MEMSET] != 0,
         .moves = ready && code.lowered.runtime_symbols[CHECK_LOWER_RUNTIME_MEMMOVE] != 0,
