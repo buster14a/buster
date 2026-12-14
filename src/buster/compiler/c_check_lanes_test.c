@@ -448,8 +448,8 @@ static CheckLanesTestEmission check_lanes_test_emit_limited(CheckLanesTestUnit* 
     scratch.capacity = scratch_room < scratch_capacity ? scratch_room : scratch_capacity;
     const bool emitted = ready && (room == UINT64_MAX || result.limited) &&
                          (lanes != NULL ? check_program_emit_lanes(&code, program, parser, identifiers, unit->selected.data.capacity, &output, &bytes, &scratch,
-                                                                   NULL, rows ? &row_set : NULL, unwind, true, lanes) :
-                                          check_program_emit(&code, program, parser, identifiers, unit->selected.data.capacity, &output, &bytes, &scratch, NULL,
+                                                                   rows ? &row_set : NULL, unwind, true, lanes) :
+                                          check_program_emit(&code, program, parser, identifiers, unit->selected.data.capacity, &output, &bytes, &scratch,
                                                              rows ? &row_set : NULL, unwind, true));
 #if BUSTER_SANITIZER_RESOURCES
     lane_test_resources.arena_limited = before_limited;
@@ -1415,7 +1415,7 @@ static void check_lanes_test_settle(CheckLanesTestTally* tally, const char* dire
         {
             CheckProgramCode code = { 0 };
             const bool emitted = check_program_emit_lanes(&code, &unit.selected.program, &parser, &identifiers, unit.selected.data.capacity, &output,
-                                                          &bytes, &scratch, NULL, NULL, false, true, &lanes);
+                                                          &bytes, &scratch, NULL, false, true, &lanes);
             const uint8_t* columns = lanes.arenas[0].scratch.base;
             first_columns = emission == 0 ? columns : first_columns;
             first_code = emission == 0 ? code.code_bytes : first_code;
