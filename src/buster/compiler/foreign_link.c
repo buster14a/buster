@@ -1443,6 +1443,10 @@ static ForeignLinkResult foreign_link_copies_marked(ForeignLink* output, const F
         const uint8_t copy_class = foreign_link_copy_readonly(foreign, library, copy->section) ? BUSTER_LINK_CLASS_DATA_RELRO : BUSTER_LINK_CLASS_BSS;
         // A RELRO copy is a PROGBITS atom: it needs its (zero) bytes where .bss needs none.
         uint8_t* copy_bytes = copy_class == BUSTER_LINK_CLASS_BSS || size == 0 ? 0 : BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, size);
+        if (copy_bytes != 0)
+        {
+            memset(copy_bytes, 0, size);
+        }
         result.error = copy_bytes == 0 && copy_class != BUSTER_LINK_CLASS_BSS && size != 0 ? FOREIGN_LINK_ERROR_MEMORY : result.error;
         const AtomId atom = result.error == FOREIGN_LINK_ERROR_NONE ? link_add_atom(link, copy_class,
                                                                                       foreign_link_copy_alignment(foreign, library, copy->value, copy->section), size, copy_bytes, 0) :
