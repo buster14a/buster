@@ -42,6 +42,8 @@ typedef enum ForeignDriverTestFixture
     FOREIGN_DRIVER_TEST_LTO_LLVM,
     FOREIGN_DRIVER_TEST_LTO_FUNCTION,
     FOREIGN_DRIVER_TEST_LTO_CALL,
+    FOREIGN_DRIVER_TEST_LTO_FAT,
+    FOREIGN_DRIVER_TEST_LTO_FAT_FUNCTION,
     FOREIGN_DRIVER_TEST_SCRIPT_SORT,
     FOREIGN_DRIVER_TEST_NOTE,
     FOREIGN_DRIVER_TEST_FIXTURES,
@@ -288,13 +290,15 @@ static const ForeignDriverTestSource foreign_driver_test_sources[FOREIGN_DRIVER_
                 ".size _dl_relocate_static_pie_ifunc,.-_dl_relocate_static_pie_ifunc\n"
                 ".data\n.balign 8\n.quad _DYNAMIC\n.section .note.GNU-stack,\"\",@progbits\n",
     },
-    // GCC's LTO object: a .gnu.lto_* section that only its plugin can link, beside ordinary code.
+    // A slim GCC LTO object: .gnu.lto_* sections only its plugin can link, marked by the common symbol GCC defines
+    // only where the ordinary sections carry no code (buster#5032).
     [FOREIGN_DRIVER_TEST_LTO] = {
         .name = "fdriver_lto",
         .text = ".section .gnu.lto_.opts,\"\",@progbits\n.byte 1\n"
                 ".section .llvm.lto,\"\",@progbits\n.byte 2\n"
                 ".section .text.start,\"ax\",@progbits\n.globl _start\n.type _start,@function\n_start:\n"
                 "mov $42,%edi\nmov $60,%eax\nsyscall\n.size _start,.-_start\n"
+                ".comm __gnu_lto_slim,1\n"
                 ".section .note.GNU-stack,\"\",@progbits\n",
     },
     // The first plugin section wins even when another producer's marker follows it in the same batch.
@@ -304,12 +308,31 @@ static const ForeignDriverTestSource foreign_driver_test_sources[FOREIGN_DRIVER_
                 ".section .gnu.lto_.opts,\"\",@progbits\n.byte 2\n"
                 ".section .text.start,\"ax\",@progbits\n.globl _start\n.type _start,@function\n_start:\n"
                 "mov $42,%edi\nmov $60,%eax\nsyscall\n.size _start,.-_start\n"
+                ".comm __gnu_lto_slim,1\n"
                 ".section .note.GNU-stack,\"\",@progbits\n",
     },
-    // A .gnu.lto_* member of an archive, which defines the function the call below needs.
+    // A slim .gnu.lto_* member of an archive, which defines the function the call below needs.
     [FOREIGN_DRIVER_TEST_LTO_FUNCTION] = {
         .name = "fdriver_lto_function",
         .text = ".section .gnu.lto_.opts,\"\",@progbits\n.byte 1\n"
+                ".text\n.globl driver_lto\n.type driver_lto,@function\ndriver_lto:\nmov $42,%eax\nret\n.size driver_lto,.-driver_lto\n"
+                ".comm __gnu_lto_slim,1\n"
+                ".section .note.GNU-stack,\"\",@progbits\n",
+    },
+    // A fat LTO object: SHF_EXCLUDE .gnu.lto_* and .llvm.lto sections beside ordinary code and no slim marker, so it
+    // links from the ordinary sections (buster#5032).
+    [FOREIGN_DRIVER_TEST_LTO_FAT] = {
+        .name = "fdriver_lto_fat",
+        .text = ".section .gnu.lto_.opts,\"e\",@progbits\n.byte 1\n"
+                ".section .llvm.lto,\"e\",@progbits\n.byte 2\n"
+                ".section .text.start,\"ax\",@progbits\n.globl _start\n.type _start,@function\n_start:\n"
+                "mov $42,%edi\nmov $60,%eax\nsyscall\n.size _start,.-_start\n"
+                ".section .note.GNU-stack,\"\",@progbits\n",
+    },
+    // A fat .gnu.lto_* member of an archive, defining the function the call above needs.
+    [FOREIGN_DRIVER_TEST_LTO_FAT_FUNCTION] = {
+        .name = "fdriver_lto_fat_function",
+        .text = ".section .gnu.lto_.opts,\"e\",@progbits\n.byte 1\n"
                 ".text\n.globl driver_lto\n.type driver_lto,@function\ndriver_lto:\nmov $42,%eax\nret\n.size driver_lto,.-driver_lto\n"
                 ".section .note.GNU-stack,\"\",@progbits\n",
     },
@@ -2862,6 +2885,38 @@ static void foreign_driver_test_plugin(ForeignTestTally* tally, const char* dire
                             foreign_driver_test_contains(diagnostic, "LLVM bitcode") && foreign_driver_test_contains(diagnostic, bitcode_archive) &&
                                 foreign_driver_test_contains(diagnostic, "fdriver_input.bc"),
                             "a whole archive's bitcode member is refused by archive and member", diagnostic.pointer);
+    }
+    {
+        // A fat object (no __gnu_lto_slim) links from its ordinary sections, its excluded LTO sections dropped,
+        // with or without the plugin options GCC's driver passes (buster#5032).
+        char* arguments[] = {
+            (char*)"-plugin",
+            plugin,
+            (char*)"-plugin-opt=-fresolution=/dev/null",
+            files->objects[FOREIGN_DRIVER_TEST_LTO_FAT],
+        };
+        foreign_driver_test_invoke(tally, directory, "plugin_lto_fat", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+    }
+    {
+        char* arguments[] = {
+            files->objects[FOREIGN_DRIVER_TEST_LTO_FAT],
+        };
+        foreign_driver_test_invoke(tally, directory, "plugin_lto_fat_plain", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+    }
+    {
+        const char* fat_members[] = {
+            "fdriver_lto_fat_function.o",
+        };
+        char* fat_archive = foreign_test_archive(directory, "libfdriver_lto_fat.a", fat_members, BUSTER_ARRAY_LENGTH(fat_members), false, arena);
+        foreign_test_expect(tally, fat_archive != 0, "write a fat LTO archive", 0);
+        if (fat_archive != 0)
+        {
+            char* arguments[] = {
+                files->objects[FOREIGN_DRIVER_TEST_LTO_CALL],
+                fat_archive,
+            };
+            foreign_driver_test_invoke(tally, directory, "plugin_lto_fat_archive", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+        }
     }
 }
 
