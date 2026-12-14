@@ -1,0 +1,1176 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+//
+//
+// Partial linking (-r, #5034): the selected input objects merged into one relocatable object, as GNU ld's and
+// lld's -r write it: sections merged by name, type, flags and entry size in first-appearance order, each input's
+// contribution at its alignment (commons allocated into .bss), defined globals and undefined symbols kept by
+// name, locals kept (relocations to them folded to the merged section symbol, as GNU ld folds them), and the
+// merged relocations written back per section (the imported fixups for atom sections, the inputs' own
+// relocations for the rest, debug sections included). A compressed input section is decompressed into the
+// output. Refused by name: an SHF_EXCLUDE section, an input section several atoms share (a bounds-merged
+// __start_/__stop_ group), a merged section offered both atom and input contributions, and an atom no walk
+// places. The driver's -r refuses a script, --gc-sections, --dedup-unwind, --merge-strings, stripping and an
+// incremental link with it (foreign_driver.c). Global symbol order is the link's id order, not GNU ld's hash
+// order; the output relinks through a plain final link either way.
+//
+// Layout map: RelinkMerged (a merged section), RelinkPart (one contribution: an atom's or an input section's
+// bytes at an offset in it), then foreign_relink_write, which places, resolves symbols and relocations, and
+// writes the file. foreign_link.c converts the inputs first (ForeignLinkOptions.relink: undefined deferred,
+// IFUNCs carried), so the Link's canonical symbols and fixups are the resolution this writer renames into.
+
+// executable_impl.c's local test, restated (the pieces keep that one file-local): local binding, or hidden/internal.
+static bool relink_symbol_is_local(uint8_t flags)
+{
+    const uint8_t visibility = flags & BUSTER_LINK_SYMBOL_VISIBILITY;
+    return (flags & BUSTER_LINK_SYMBOL_BINDING) == BUSTER_LINK_SYMBOL_LOCAL || visibility == BUSTER_LINK_SYMBOL_HIDDEN || visibility == BUSTER_LINK_SYMBOL_INTERNAL;
+}
+
+typedef struct RelinkPart RelinkPart;
+struct RelinkPart
+{
+    uint32_t merged;
+    uint64_t offset;
+    uint64_t size;
+    AtomId atom;
+    uint32_t object;
+    uint32_t section;
+    const uint8_t* bytes;
+};
+
+typedef struct RelinkMerged RelinkMerged;
+struct RelinkMerged
+{
+    String8 name;
+    uint32_t type;
+    uint64_t flags;
+    uint64_t entsize;
+    uint64_t align;
+    uint64_t size;
+    uint64_t cursor;
+    bool has_atoms;
+    bool has_inputs;
+    uint64_t rela_count;
+    // A kept COMDAT group section (.group): its ImportGroup, whose members' merged sections it names.
+    const ImportGroup* group;
+    uint32_t group_object;
+    uint32_t group_signature;
+    uint32_t group_flags;
+};
+
+typedef struct RelinkState RelinkState;
+struct RelinkState
+{
+    Arena* arena;
+    const Link* link;
+    const Foreign* foreign;
+    const ForeignLink* converted;
+    RelinkMerged* merged;
+    uint32_t merged_count;
+    uint32_t merged_capacity;
+    RelinkPart* parts;
+    uint32_t part_count;
+    uint32_t part_capacity;
+    uint64_t* atom_offset;
+    uint32_t* atom_merged;
+    uint64_t* section_offset;
+    uint32_t* section_merged;
+    uint32_t section_slots;
+    bool failed;
+};
+
+static uint32_t relink_find_merged(RelinkState* state, String8 name, uint32_t type, uint64_t flags, uint64_t entsize)
+{
+    uint32_t result = UINT32_MAX;
+    for (uint32_t i = 0; i < state->merged_count; i += 1)
+    {
+        const RelinkMerged* merged = &state->merged[i];
+        if (merged->type == type && merged->flags == flags && merged->entsize == entsize && merged->name.length == name.length &&
+            (name.length == 0 || memcmp(merged->name.pointer, name.pointer, name.length) == 0))
+        {
+            result = i;
+        }
+    }
+    if (result == UINT32_MAX && !state->failed)
+    {
+        if (state->merged_count == state->merged_capacity)
+        {
+            const uint32_t capacity = state->merged_capacity != 0 ? state->merged_capacity * 2 : 16;
+            RelinkMerged* grown = BUSTER_ARENA_PUSH_ARRAY(state->arena, RelinkMerged, capacity);
+            state->failed = grown == 0;
+            if (!state->failed)
+            {
+                memcpy(grown, state->merged, sizeof(RelinkMerged) * state->merged_count);
+                state->merged = grown;
+                state->merged_capacity = capacity;
+            }
+        }
+        if (!state->failed)
+        {
+            result = state->merged_count;
+            state->merged[state->merged_count] = (RelinkMerged){ .name = name, .type = type, .flags = flags, .entsize = entsize };
+            state->merged_count += 1;
+        }
+    }
+    return result;
+}
+
+static uint64_t relink_align_up(uint64_t value, uint64_t alignment)
+{
+    const uint64_t modulus = alignment != 0 ? value % alignment : 0;
+    return modulus == 0 ? value : value + alignment - modulus;
+}
+
+static void relink_place(RelinkState* state, uint32_t merged_index, uint64_t alignment, uint64_t size, uint64_t* offset)
+{
+    RelinkMerged* merged = &state->merged[merged_index];
+    merged->cursor = relink_align_up(merged->cursor, alignment != 0 ? alignment : 1);
+    merged->align = merged->align < alignment ? alignment : merged->align;
+    *offset = merged->cursor;
+    merged->cursor += size;
+    merged->size = merged->cursor;
+}
+
+static bool relink_add_part(RelinkState* state, RelinkPart part)
+{
+    bool result = !state->failed;
+    if (result && state->part_count == state->part_capacity)
+    {
+        const uint32_t capacity = state->part_capacity != 0 ? state->part_capacity * 2 : 64;
+        RelinkPart* grown = BUSTER_ARENA_PUSH_ARRAY(state->arena, RelinkPart, capacity);
+        result = grown != 0;
+        if (result)
+        {
+            memcpy(grown, state->parts, sizeof(RelinkPart) * state->part_count);
+            state->parts = grown;
+            state->part_capacity = capacity;
+        }
+    }
+    if (result)
+    {
+        state->parts[state->part_count] = part;
+        state->part_count += 1;
+    }
+    state->failed = state->failed || !result;
+    return result;
+}
+
+static uint64_t relink_slot_base(const RelinkState* state, uint32_t object)
+{
+    uint64_t base = 0;
+    for (uint32_t id = 1; id < object; id += 1)
+    {
+        base += state->foreign->objects[id].elf.section_count;
+    }
+    return base;
+}
+
+// An input section's bytes for the merge: its own, or decompressed (SHF_COMPRESSED) into the arena at the
+// header's size. `size` takes the merged contribution's size.
+static const uint8_t* relink_section_bytes(RelinkState* state, const ForeignObject* input, const Elf64_Shdr* header, uint64_t* size, uint64_t* alignment)
+{
+    const String8 contents = import_section_bytes(&input->elf, header);
+    const uint8_t* result = (const uint8_t*)contents.pointer;
+    *size = header->sh_type == SHT_NOBITS ? header->sh_size : contents.length;
+    *alignment = header->sh_addralign;
+    if (header->sh_type == SHT_NOBITS)
+    {
+        return result;
+    }
+    if ((header->sh_flags & SHF_COMPRESSED) != 0)
+    {
+        Elf64_Chdr compression = { 0 };
+        if (contents.length < sizeof(compression))
+        {
+            state->failed = true;
+        }
+        else
+        {
+            memcpy(&compression, contents.pointer, sizeof(compression));
+            uint8_t* buffer = compression.ch_size != 0 ? BUSTER_ARENA_PUSH_ARRAY(state->arena, uint8_t, compression.ch_size) : 0;
+            const uint8_t* stream = (const uint8_t*)contents.pointer + sizeof(compression);
+            const size_t stream_size = contents.length - sizeof(compression);
+            const bool inflated = compression.ch_type == ELFCOMPRESS_ZSTD ? zstd_decompress(stream, stream_size, buffer, compression.ch_size) == ZSTD_ERROR_NONE :
+                                                                          compression.ch_type == ELFCOMPRESS_ZLIB &&
+                                                                          inflate_zlib(stream, stream_size, buffer, compression.ch_size) == INFLATE_ERROR_NONE;
+            state->failed = state->failed || !inflated || (compression.ch_size != 0 && buffer == 0);
+            result = buffer;
+            *size = compression.ch_size;
+            *alignment = compression.ch_addralign;
+        }
+    }
+    return result;
+}
+
+// Place every kept contribution: the objects' sections in order (an atom-backed section places its atom, an
+// atomless one its own bytes), then the atomless common atoms into .bss. False (state->failed) on the refused
+// shapes the header comment names.
+static void relink_place_all(RelinkState* state)
+{
+    const Link* link = state->link;
+    for (uint32_t id = 1; !state->failed && id < state->foreign->object_count; id += 1)
+    {
+        const ForeignObject* input = &state->foreign->objects[id];
+        const ImportObject* imported = &state->converted->objects[id];
+        if (imported->section_atoms == 0 || input->library != 0)
+        {
+            continue;
+        }
+        uint64_t slot_base = 0;
+        for (uint32_t other = 1; other < id; other += 1)
+        {
+            slot_base += state->foreign->objects[other].elf.section_count;
+        }
+        uint32_t group_at = 0;
+        for (uint32_t section = 1; !state->failed && section < input->elf.section_count; section += 1)
+        {
+            const Elf64_Shdr header = import_section_header(&input->elf, section);
+            if (header.sh_type == SHT_GROUP)
+            {
+                const uint32_t ordinal = group_at++;
+                (void)ordinal;
+                // A kept group is its own output section (several groups share the name): the signature's
+                // symbol index and the members' header indices, filled at assembly (relink_group_bytes).
+                if (input->discarded != 0 && input->discarded[section] != 0)
+                {
+                    continue;
+                }
+                // The groups are in section order in the object's list, discarded ones among them. A losing
+                // group's own section is not marked discarded, its members are: kept iff a member survives.
+                const ImportGroup* group = ordinal < input->group_count ? &input->group_list[ordinal] : 0;
+                const bool group_discarded = group == 0 ||
+                                             (input->discarded != 0 && group->count != 0 && input->discarded[input->group_sections[group->first]] != 0);
+                if (group_discarded)
+                {
+                    continue;
+                }
+                if (state->merged_count == state->merged_capacity)
+                {
+                    const uint32_t capacity = state->merged_capacity != 0 ? state->merged_capacity * 2 : 16;
+                    RelinkMerged* grown = BUSTER_ARENA_PUSH_ARRAY(state->arena, RelinkMerged, capacity);
+                    state->failed = state->failed || grown == 0;
+                    if (!state->failed)
+                    {
+                        memcpy(grown, state->merged, sizeof(RelinkMerged) * state->merged_count);
+                        state->merged = grown;
+                        state->merged_capacity = capacity;
+                    }
+                }
+                state->failed = state->failed || group == 0;
+                if (!state->failed)
+                {
+                    const uint32_t merged = state->merged_count;
+                    const String8 group_bytes = import_section_bytes(&input->elf, &header);
+                    uint32_t group_flags = 0;
+                    state->failed = state->failed || group_bytes.length < sizeof(uint32_t);
+                    if (group_bytes.length >= sizeof(uint32_t))
+                    {
+                        memcpy(&group_flags, group_bytes.pointer, sizeof(group_flags));
+                    }
+                    state->merged[state->merged_count++] = (RelinkMerged){
+                        .name = (String8){ .pointer = (char*)".group", .length = 6 },
+                        .type = SHT_GROUP,
+                        .flags = 0,
+                        .entsize = 4,
+                        .align = 4,
+                        .size = (1 + group->count) * sizeof(uint32_t),
+                        .group = group,
+                        .group_object = id,
+                        .group_signature = header.sh_info,
+                        .group_flags = group_flags,
+                    };
+                    relink_add_part(state, (RelinkPart){ .merged = merged, .offset = 0, .size = state->merged[merged].size, .object = id, .section = section });
+                }
+                continue;
+            }
+            if (header.sh_type == SHT_NULL || header.sh_type == SHT_SYMTAB || header.sh_type == SHT_STRTAB || header.sh_type == SHT_RELA || header.sh_type == SHT_REL ||
+                (input->discarded != 0 && input->discarded[section] != 0))
+            {
+                continue;
+            }
+            if ((header.sh_flags & SHF_EXCLUDE) != 0 && imported->section_atoms[section] == 0)
+            {
+                state->failed = true;
+                continue;
+            }
+            const AtomId atom = imported->section_atoms[section];
+            const uint32_t slot = (uint32_t)(slot_base + section);
+            if (atom != 0)
+            {
+                if (state->atom_merged[atom] != UINT32_MAX)
+                {
+                    state->failed = true;
+                    continue;
+                }
+                // The input section's own name, type, flags and entry size key the merge (the atom's are the
+                // import's class shorthand: unnamed for the standard sections, and unset by the vector pass).
+                const char* name_at = header.sh_name < input->elf.section_names.length ? input->elf.section_names.pointer + header.sh_name : "";
+                const String8 name = { .pointer = (char*)name_at, .length = strlen(name_at) };
+                state->failed = state->failed || (header.sh_flags & SHF_COMPRESSED) != 0;
+                const uint32_t merged = relink_find_merged(state, name, header.sh_type, header.sh_flags & ~(uint64_t)SHF_GROUP, header.sh_entsize);
+                state->failed = state->failed || merged == UINT32_MAX;
+                if (!state->failed)
+                {
+                    if (state->merged[merged].has_inputs)
+                    {
+                        state->failed = true;
+                    }
+                    state->merged[merged].has_atoms = true;
+                    uint64_t offset = 0;
+                    relink_place(state, merged, 1ull << link->atoms.alignment_log2[atom], link->atoms.size[atom], &offset);
+                    state->atom_merged[atom] = merged;
+                    state->atom_offset[atom] = offset;
+                    state->section_merged[slot] = merged;
+                    state->section_offset[slot] = offset;
+                    relink_add_part(state, (RelinkPart){ .merged = merged, .offset = offset, .size = link->atoms.size[atom], .atom = atom, .object = id, .section = section });
+                }
+            }
+            else
+            {
+                const char* name_at = header.sh_name < input->elf.section_names.length ? input->elf.section_names.pointer + header.sh_name : "";
+                const String8 name = { .pointer = (char*)name_at, .length = strlen(name_at) };
+                if (name.length == 0)
+                {
+                    continue;
+                }
+                uint64_t size = 0;
+                uint64_t alignment = 1;
+                const uint8_t* bytes = relink_section_bytes(state, input, &header, &size, &alignment);
+                const uint32_t merged = relink_find_merged(state, name, header.sh_type, header.sh_flags & ~(uint64_t)(SHF_GROUP | SHF_COMPRESSED), header.sh_entsize);
+                state->failed = state->failed || merged == UINT32_MAX || (bytes == 0 && size != 0 && header.sh_type != SHT_NOBITS);
+                if (!state->failed)
+                {
+                    if (state->merged[merged].has_atoms)
+                    {
+                        state->failed = true;
+                    }
+                    state->merged[merged].has_inputs = true;
+                    uint64_t offset = 0;
+                    relink_place(state, merged, alignment, size, &offset);
+                    state->section_merged[slot] = merged;
+                    state->section_offset[slot] = offset;
+                    relink_add_part(state, (RelinkPart){ .merged = merged, .offset = offset, .size = size, .object = id, .section = section, .bytes = bytes });
+                }
+            }
+        }
+    }
+    // The common atoms (no section of their own) into .bss, and any atom still unplaced refused.
+    for (AtomId atom = 1; !state->failed && atom < link->atoms.count; atom += 1)
+    {
+        if (state->atom_merged[atom] != UINT32_MAX)
+        {
+            continue;
+        }
+        const bool common_atom = link->atoms.section[atom].length == 0 && link->atoms.class[atom] == BUSTER_LINK_CLASS_BSS;
+        if (!common_atom)
+        {
+            state->failed = link->atoms.size[atom] != 0;
+            continue;
+        }
+        const uint32_t merged = relink_find_merged(state, (String8){ .pointer = (char*)".bss", .length = 4 }, SHT_NOBITS, SHF_WRITE | SHF_ALLOC, 0);
+        state->failed = state->failed || merged == UINT32_MAX || state->merged[merged].has_inputs;
+        if (!state->failed)
+        {
+            state->merged[merged].has_atoms = true;
+            uint64_t offset = 0;
+            relink_place(state, merged, 1ull << link->atoms.alignment_log2[atom], link->atoms.size[atom], &offset);
+            state->atom_merged[atom] = merged;
+            state->atom_offset[atom] = offset;
+            relink_add_part(state, (RelinkPart){ .merged = merged, .offset = offset, .size = link->atoms.size[atom], .atom = atom });
+        }
+    }
+    // The kept groups' member sections carry SHF_GROUP in the output, as GNU ld writes them.
+    for (uint32_t merged = 0; !state->failed && merged < state->merged_count; merged += 1)
+    {
+        const RelinkMerged* group_section = &state->merged[merged];
+        if (group_section->group == 0)
+        {
+            continue;
+        }
+        const ForeignObject* group_input = &state->foreign->objects[group_section->group_object];
+        const uint64_t slot_base = relink_slot_base(state, group_section->group_object);
+        for (uint32_t at = 0; at < group_section->group->count; at += 1)
+        {
+            const uint32_t member = group_input->group_sections[group_section->group->first + at];
+            const uint32_t target = member < state->foreign->objects[group_section->group_object].elf.section_count
+                                        ? state->section_merged[slot_base + member]
+                                        : UINT32_MAX;
+            state->failed = state->failed || target == UINT32_MAX;
+            if (target != UINT32_MAX)
+            {
+                state->merged[target].flags |= SHF_GROUP;
+            }
+        }
+    }
+}
+
+// The output symbol table's layout: a null entry, the merged sections' symbols, absolute locals, then per
+// input its FILE symbol (when the input has one) and its locals, then the globals in link id order. `sym_index`
+// (per link symbol, 0 for none emitted) and the counts are filled here; the bytes are built by the writer.
+typedef struct RelinkSymtab RelinkSymtab;
+struct RelinkSymtab
+{
+    uint32_t* sym_index;
+    // Per foreign object (index 0 unused): its FILE symbol's index, or 0 for none.
+    uint32_t* file_index;
+    uint32_t count;
+    uint32_t first_global;
+    uint64_t strtab_size;
+};
+
+static void relink_symtab_layout(RelinkState* state, RelinkSymtab* layout)
+{
+    const Link* link = state->link;
+    uint32_t next = 1;
+    uint64_t names = 1;
+    for (uint32_t i = 0; i < state->merged_count; i += 1)
+    {
+        next += 1;
+    }
+    for (SymbolId symbol = 1; symbol < link->symbols.count; symbol += 1)
+    {
+        if (relink_symbol_is_local(link->symbols.flags[symbol]) && link->symbols.atom[symbol] == 0 &&
+            link->symbols.source[symbol] == BUSTER_LINK_SOURCE_ABSOLUTE)
+        {
+            layout->sym_index[symbol] = next++;
+            names += link->names.length[link->symbols.name[symbol]] + 1;
+        }
+    }
+    for (uint32_t id = 1; id < state->foreign->object_count; id += 1)
+    {
+        const ForeignObject* input = &state->foreign->objects[id];
+        if (state->converted->objects[id].section_atoms == 0 || input->library != 0)
+        {
+            continue;
+        }
+        bool has_file = false;
+        for (uint32_t at = 0; at < input->symbols.count; at += 1)
+        {
+            const Elf64_Sym symbol = import_symbol(&input->symbols, at);
+            if (ELF64_ST_TYPE(symbol.st_info) == STT_FILE)
+            {
+                const char* file_name = symbol.st_name < input->symbols.names.length ? input->symbols.names.pointer + symbol.st_name : "";
+                const char* slash = strrchr(file_name, '/');
+                names += strlen(slash != 0 ? slash + 1 : file_name) + 1;
+                has_file = true;
+                break;
+            }
+        }
+        if (has_file)
+        {
+            layout->file_index[id] = next++;
+        }
+        for (SymbolId symbol = 1; symbol < link->symbols.count; symbol += 1)
+        {
+            const AtomId atom = link->symbols.atom[symbol];
+            if (relink_symbol_is_local(link->symbols.flags[symbol]) && atom != 0 && link->atoms.unit[atom] == id &&
+                link->names.length[link->symbols.name[symbol]] != 0)
+            {
+                layout->sym_index[symbol] = next++;
+                names += link->names.length[link->symbols.name[symbol]] + 1;
+            }
+        }
+    }
+    layout->first_global = next;
+    for (SymbolId symbol = 1; symbol < link->symbols.count; symbol += 1)
+    {
+        const String8 global_name = { .pointer = (char*)link->names.bytes[link->symbols.name[symbol]],
+                                      .length = link->names.length[link->symbols.name[symbol]] };
+        const bool stray_entry = link->symbols.atom[symbol] == 0 && link->symbols.source[symbol] == BUSTER_LINK_SOURCE_NONE && global_name.length == 6 &&
+                                 memcmp(global_name.pointer, "_start", 6) == 0;
+        const bool got_symbol = global_name.length == 21 && memcmp(global_name.pointer, "_GLOBAL_OFFSET_TABLE_", 21) == 0;
+        if ((!relink_symbol_is_local(link->symbols.flags[symbol]) || got_symbol) && !stray_entry)
+        {
+            layout->sym_index[symbol] = next++;
+            names += global_name.length + 1;
+        }
+    }
+    layout->count = next;
+    layout->strtab_size = names;
+}
+
+// One output symbol's value and section index from its link symbol (`header_index` maps merged sections to
+// their section-header indices in the final list).
+static void relink_symbol_place(const RelinkState* state, const uint32_t* header_index, SymbolId symbol, uint32_t* shndx, uint64_t* value)
+{
+    const Link* link = state->link;
+    const AtomId atom = link->symbols.atom[symbol];
+    if (atom != 0 && state->atom_merged[atom] != UINT32_MAX)
+    {
+        *shndx = header_index[state->atom_merged[atom]];
+        *value = state->atom_offset[atom] + link->symbols.value[symbol];
+    }
+    else if (link->symbols.source[symbol] == BUSTER_LINK_SOURCE_ABSOLUTE)
+    {
+        *shndx = SHN_ABS;
+        *value = link->symbols.value[symbol];
+    }
+    else
+    {
+        *shndx = SHN_UNDEF;
+        *value = 0;
+    }
+}
+
+// The merged relocations of one merged section, as counts first (the caller then fills): from the placed
+// atoms' imported fixups, and from the inputs' relocations of their atomless sections. `count` only counts;
+// the fill recomputes the same resolutions into buffers of these counts.
+static void relink_count_relas(RelinkState* state)
+{
+    const Link* link = state->link;
+    for (AtomId atom = 1; !state->failed && atom < link->atoms.count; atom += 1)
+    {
+        const uint32_t merged = state->atom_merged[atom];
+        if (merged == UINT32_MAX)
+        {
+            continue;
+        }
+        const uint32_t begin = link->atoms.fixup_begin[atom];
+        for (uint32_t at = 0; at < link->atoms.fixup_count[atom]; at += 1)
+        {
+            const FixupId fixup = begin + at;
+            if (link->fixups.elf_type[fixup] == 0)
+            {
+                continue;
+            }
+            const SymbolId target = link->fixups.target[fixup];
+            const bool folded = relink_symbol_is_local(link->symbols.flags[target]) && link->symbols.atom[target] != 0;
+            const uint32_t target_merged = folded ? state->atom_merged[link->symbols.atom[target]] : UINT32_MAX;
+            const bool drop = folded && target_merged == merged && link_fixup_kinds[link->fixups.kind[fixup] & BUSTER_LINK_FIXUP_KIND].pc_relative;
+            state->failed = state->failed || (target_merged == UINT32_MAX && folded);
+            if (!drop && !state->failed)
+            {
+                state->merged[merged].rela_count += 1;
+            }
+        }
+    }
+    for (uint32_t id = 1; !state->failed && id < state->foreign->object_count; id += 1)
+    {
+        const ForeignObject* input = &state->foreign->objects[id];
+        if (state->converted->objects[id].section_atoms == 0 || input->library != 0)
+        {
+            continue;
+        }
+        for (uint32_t at = 0; at < input->relocation_count; at += 1)
+        {
+            const uint32_t target = input->reloc_targets[at];
+            if (target >= input->elf.section_count || state->section_merged[relink_slot_base(state, id) + target] == UINT32_MAX)
+            {
+                continue;
+            }
+            if (state->converted->objects[id].section_atoms[target] != 0)
+            {
+                continue;
+            }
+            state->merged[state->section_merged[relink_slot_base(state, id) + target]].rela_count += input->reloc_sizes[at] / sizeof(Elf64_Rela);
+        }
+    }
+}
+
+// Fill the merged relocations (buffers of the counted sizes, one per merged section), sorted by offset.
+static void relink_fill_relas(RelinkState* state, const RelinkSymtab* symtab_layout, Elf64_Rela** buffers)
+{
+    const Link* link = state->link;
+    uint64_t* filled = BUSTER_ARENA_PUSH_ARRAY(state->arena, uint64_t, state->merged_count != 0 ? state->merged_count : 1);
+    state->failed = state->failed || filled == 0;
+    if (!state->failed)
+    {
+        memset(filled, 0, sizeof(uint64_t) * state->merged_count);
+    }
+    for (AtomId atom = 1; !state->failed && atom < link->atoms.count; atom += 1)
+    {
+        const uint32_t merged = state->atom_merged[atom];
+        if (merged == UINT32_MAX)
+        {
+            continue;
+        }
+        const uint32_t begin = link->atoms.fixup_begin[atom];
+        for (uint32_t at = 0; !state->failed && at < link->atoms.fixup_count[atom]; at += 1)
+        {
+            const FixupId fixup = begin + at;
+            const uint32_t elf_type = link->fixups.elf_type[fixup];
+            if (elf_type == 0)
+            {
+                continue;
+            }
+            const SymbolId target = link->fixups.target[fixup];
+            const bool folded = relink_symbol_is_local(link->symbols.flags[target]) && link->symbols.atom[target] != 0;
+            const uint32_t target_atom = link->symbols.atom[target];
+            const uint32_t target_merged = folded ? state->atom_merged[target_atom] : UINT32_MAX;
+            const bool drop = folded && target_merged == merged && link_fixup_kinds[link->fixups.kind[fixup] & BUSTER_LINK_FIXUP_KIND].pc_relative;
+            if (drop)
+            {
+                continue;
+            }
+            uint32_t index = 0;
+            int64_t addend = link_fixup_addend(link, fixup);
+            if (folded)
+            {
+                index = target_merged + 1;
+                addend += (int64_t)(link->symbols.value[target] + state->atom_offset[target_atom]);
+            }
+            else
+            {
+                index = symtab_layout->sym_index[target];
+            }
+            state->failed = state->failed || index == 0 || filled[merged] >= state->merged[merged].rela_count;
+            if (!state->failed)
+            {
+                buffers[merged][filled[merged]] = (Elf64_Rela){
+                    .r_offset = state->atom_offset[atom] + link->fixups.offset[fixup],
+                    .r_info = ELF64_R_INFO(index, elf_type),
+                    .r_addend = addend,
+                };
+                filled[merged] += 1;
+            }
+        }
+    }
+    for (uint32_t id = 1; !state->failed && id < state->foreign->object_count; id += 1)
+    {
+        const ForeignObject* input = &state->foreign->objects[id];
+        const ImportObject* imported = &state->converted->objects[id];
+        if (imported->section_atoms == 0 || input->library != 0)
+        {
+            continue;
+        }
+        const uint64_t slot_base = relink_slot_base(state, id);
+        for (uint32_t at = 0; !state->failed && at < input->relocation_count; at += 1)
+        {
+            const uint32_t target = input->reloc_targets[at];
+            if (target >= input->elf.section_count || state->section_merged[slot_base + target] == UINT32_MAX ||
+                imported->section_atoms[target] != 0)
+            {
+                continue;
+            }
+            const Elf64_Shdr rela_header = import_section_header(&input->elf, input->relocations[at]);
+            const String8 entries = import_section_bytes(&input->elf, &rela_header);
+            const uint32_t merged = state->section_merged[slot_base + target];
+            const uint64_t field_base = state->section_offset[slot_base + target];
+            const uint64_t count = entries.length / sizeof(Elf64_Rela);
+            for (uint64_t entry_at = 0; !state->failed && entry_at < count; entry_at += 1)
+            {
+                Elf64_Rela relocation;
+                memcpy(&relocation, entries.pointer + entry_at * sizeof(Elf64_Rela), sizeof(relocation));
+                const uint64_t input_symbol = ELF64_R_SYM(relocation.r_info);
+                const Elf64_Sym symbol = input_symbol < input->symbols.count ? import_symbol(&input->symbols, (uint32_t)input_symbol) : (Elf64_Sym){ 0 };
+                const SymbolId link_symbol = input_symbol != 0 && input_symbol < imported->symbol_count ? imported->symbols[input_symbol] : 0;
+                uint32_t index = 0;
+                int64_t addend = relocation.r_addend;
+                if (input_symbol == 0)
+                {
+                    index = 0;
+                }
+                else if (ELF64_ST_TYPE(symbol.st_info) == STT_SECTION ||
+                         (link_symbol != 0 && relink_symbol_is_local(link->symbols.flags[link_symbol]) && link->symbols.atom[link_symbol] != 0))
+                {
+                    const AtomId atom = link_symbol != 0 && relink_symbol_is_local(link->symbols.flags[link_symbol]) ? link->symbols.atom[link_symbol] : 0;
+                    if (atom != 0 && state->atom_merged[atom] != UINT32_MAX)
+                    {
+                        index = state->atom_merged[atom] + 1;
+                        addend += (int64_t)(state->atom_offset[atom] + link->symbols.value[link_symbol]);
+                    }
+                    else if (symbol.st_shndx != SHN_UNDEF && symbol.st_shndx < input->elf.section_count &&
+                             state->section_merged[slot_base + symbol.st_shndx] != UINT32_MAX)
+                    {
+                        index = state->section_merged[slot_base + symbol.st_shndx] + 1;
+                        addend += (int64_t)(state->section_offset[slot_base + symbol.st_shndx] + symbol.st_value);
+                    }
+                }
+                else if (link_symbol != 0)
+                {
+                    index = symtab_layout->sym_index[link_symbol];
+                }
+                state->failed = state->failed || filled[merged] >= state->merged[merged].rela_count;
+                if (!state->failed)
+                {
+                    buffers[merged][filled[merged]] = (Elf64_Rela){
+                        .r_offset = field_base + relocation.r_offset,
+                        .r_info = ELF64_R_INFO(index, (uint32_t)ELF64_R_TYPE(relocation.r_info)),
+                        .r_addend = addend,
+                    };
+                    filled[merged] += 1;
+                }
+            }
+        }
+    }
+    for (uint32_t merged = 0; !state->failed && merged < state->merged_count; merged += 1)
+    {
+        const uint64_t count = state->merged[merged].rela_count;
+        state->failed = state->failed || filled[merged] != count;
+        if (!state->failed && count > 1)
+        {
+            uint32_t* const order = BUSTER_ARENA_PUSH_ARRAY(state->arena, uint32_t, count);
+            uint32_t* const spare = BUSTER_ARENA_PUSH_ARRAY(state->arena, uint32_t, count);
+            Elf64_Rela* const sorted = BUSTER_ARENA_PUSH_ARRAY(state->arena, Elf64_Rela, count);
+            state->failed = state->failed || order == 0 || spare == 0 || sorted == 0;
+            if (!state->failed)
+            {
+                for (uint64_t at = 0; at < count; at += 1)
+                {
+                    order[at] = (uint32_t)at;
+                }
+                const String8 entries = { .pointer = (char*)buffers[merged], .length = count * sizeof(Elf64_Rela) };
+                const uint32_t* const indices = import_sort_relocations(entries, order, spare, count);
+                for (uint64_t at = 0; at < count; at += 1)
+                {
+                    sorted[at] = buffers[merged][indices[at]];
+                }
+                memcpy(buffers[merged], sorted, count * sizeof(Elf64_Rela));
+            }
+        }
+    }
+}
+
+// The output .symtab and .strtab bytes in the layout's order (relink_symtab_layout), `header_index` giving each
+// merged section's header index. FILE symbols take their input's first FILE symbol's name, basenamed.
+static void relink_build_symtab(RelinkState* state, const RelinkSymtab* layout, const uint32_t* header_index, Elf64_Sym** symtab_out, uint8_t** strtab_out)
+{
+    const Link* link = state->link;
+    Elf64_Sym* const symbols = BUSTER_ARENA_PUSH_ARRAY(state->arena, Elf64_Sym, layout->count);
+    uint8_t* const strings = BUSTER_ARENA_PUSH_ARRAY(state->arena, uint8_t, layout->strtab_size);
+    state->failed = state->failed || symbols == 0 || strings == 0;
+    if (!state->failed)
+    {
+        memset(symbols, 0, sizeof(Elf64_Sym) * layout->count);
+        memset(strings, 0, layout->strtab_size);
+        uint64_t at = 1;
+        for (uint32_t merged = 0; merged < state->merged_count; merged += 1)
+        {
+            symbols[at++] = (Elf64_Sym){
+                .st_info = ELF64_ST_INFO(STB_LOCAL, STT_SECTION),
+                .st_shndx = (uint16_t)header_index[merged],
+            };
+        }
+        uint64_t name_at = 1;
+        const uint32_t* const sym_index = layout->sym_index;
+        for (SymbolId symbol = 1; symbol < link->symbols.count; symbol += 1)
+        {
+            if (sym_index[symbol] == 0 || link->symbols.atom[symbol] != 0 || link->symbols.source[symbol] != BUSTER_LINK_SOURCE_ABSOLUTE)
+            {
+                continue;
+            }
+            const String8 name = { .pointer = (char*)link->names.bytes[link->symbols.name[symbol]], .length = link->names.length[link->symbols.name[symbol]] };
+            memcpy(strings + name_at, name.pointer, name.length);
+            symbols[sym_index[symbol]] = (Elf64_Sym){
+                .st_name = (uint32_t)name_at,
+                .st_info = (uint8_t)(link->symbols.flags[symbol] & BUSTER_LINK_SYMBOL_INFO),
+                .st_other = (uint8_t)(link->symbols.flags[symbol] >> BUSTER_LINK_SYMBOL_VISIBILITY_SHIFT),
+                .st_shndx = SHN_ABS,
+                .st_value = link->symbols.value[symbol],
+                .st_size = link->symbols.size[symbol],
+            };
+            name_at += name.length + 1;
+        }
+        for (uint32_t id = 1; id < state->foreign->object_count; id += 1)
+        {
+            const ForeignObject* input = &state->foreign->objects[id];
+            if (state->converted->objects[id].section_atoms == 0 || input->library != 0)
+            {
+                continue;
+            }
+            for (uint32_t at_sym = 0; at_sym < input->symbols.count; at_sym += 1)
+            {
+                const Elf64_Sym symbol = import_symbol(&input->symbols, at_sym);
+                if (ELF64_ST_TYPE(symbol.st_info) != STT_FILE)
+                {
+                    continue;
+                }
+                const char* file_name = symbol.st_name < input->symbols.names.length ? input->symbols.names.pointer + symbol.st_name : "";
+                const char* slash = strrchr(file_name, '/');
+                const char* base = slash != 0 ? slash + 1 : file_name;
+                const uint64_t length = strlen(base);
+                memcpy(strings + name_at, base, length);
+                symbols[layout->file_index[id]] = (Elf64_Sym){
+                    .st_name = (uint32_t)name_at,
+                    .st_info = ELF64_ST_INFO(STB_LOCAL, STT_FILE),
+                    .st_shndx = SHN_ABS,
+                };
+                name_at += length + 1;
+                break;
+            }
+            for (SymbolId symbol_id = 1; symbol_id < link->symbols.count; symbol_id += 1)
+            {
+                const AtomId atom = link->symbols.atom[symbol_id];
+                if (sym_index[symbol_id] == 0 || !relink_symbol_is_local(link->symbols.flags[symbol_id]) || atom == 0 || link->atoms.unit[atom] != id)
+                {
+                    continue;
+                }
+                const String8 name = { .pointer = (char*)link->names.bytes[link->symbols.name[symbol_id]],
+                                       .length = link->names.length[link->symbols.name[symbol_id]] };
+                memcpy(strings + name_at, name.pointer, name.length);
+                uint32_t shndx = SHN_UNDEF;
+                uint64_t value = 0;
+                relink_symbol_place(state, header_index, symbol_id, &shndx, &value);
+                symbols[sym_index[symbol_id]] = (Elf64_Sym){
+                    .st_name = (uint32_t)name_at,
+                    .st_info = (uint8_t)(link->symbols.flags[symbol_id] & BUSTER_LINK_SYMBOL_INFO),
+                    .st_other = (uint8_t)(link->symbols.flags[symbol_id] >> BUSTER_LINK_SYMBOL_VISIBILITY_SHIFT),
+                    .st_shndx = (uint16_t)shndx,
+                    .st_value = value,
+                    .st_size = link->symbols.size[symbol_id],
+                };
+                name_at += name.length + 1;
+            }
+        }
+        for (SymbolId symbol_id = 1; symbol_id < link->symbols.count; symbol_id += 1)
+        {
+            const String8 name = { .pointer = (char*)link->names.bytes[link->symbols.name[symbol_id]],
+                                   .length = link->names.length[link->symbols.name[symbol_id]] };
+            const bool got_symbol = name.length == 21 && memcmp(name.pointer, "_GLOBAL_OFFSET_TABLE_", 21) == 0;
+            if (sym_index[symbol_id] == 0 || (relink_symbol_is_local(link->symbols.flags[symbol_id]) && !got_symbol))
+            {
+                continue;
+            }
+            memcpy(strings + name_at, name.pointer, name.length);
+            uint32_t shndx = SHN_UNDEF;
+            uint64_t value = 0;
+            relink_symbol_place(state, header_index, symbol_id, &shndx, &value);
+            symbols[sym_index[symbol_id]] = (Elf64_Sym){
+                .st_name = (uint32_t)name_at,
+                .st_info = (uint8_t)(link->symbols.flags[symbol_id] & BUSTER_LINK_SYMBOL_INFO),
+                // The GOT symbol is UND with default visibility in a relocatable, as GNU ld and lld write it.
+                .st_other = got_symbol ? 0 : (uint8_t)(link->symbols.flags[symbol_id] >> BUSTER_LINK_SYMBOL_VISIBILITY_SHIFT),
+                .st_shndx = (uint16_t)shndx,
+                .st_value = value,
+                .st_size = link->symbols.size[symbol_id],
+            };
+            name_at += name.length + 1;
+        }
+        state->failed = state->failed || name_at != layout->strtab_size;
+    }
+    *symtab_out = symbols;
+    *strtab_out = strings;
+}
+
+// The merged object: place, count and fill the relocations, build the tables, and write the file (sections in
+// merged order, each followed by its .rela, then .symtab, .strtab, .shstrtab). False-ish failures come back as
+// ForeignLinkResult (unsupported for a refused shape, memory for an allocation or write failure).
+static __attribute__((unused)) ForeignLinkResult foreign_relink_write(const ForeignLink* converted, const Foreign* foreign, String8 output, Arena* arena)
+{
+    ForeignLinkResult result = { 0 };
+    const Link* link = &converted->link;
+    RelinkState state = { .arena = arena, .link = link, .foreign = foreign, .converted = converted };
+    uint64_t total_sections = 0;
+    for (uint32_t id = 1; id < foreign->object_count; id += 1)
+    {
+        total_sections += foreign->objects[id].elf.section_count;
+    }
+    state.atom_offset = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, link->atoms.count != 0 ? link->atoms.count : 1);
+    state.atom_merged = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, link->atoms.count != 0 ? link->atoms.count : 1);
+    state.section_offset = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, total_sections != 0 ? total_sections : 1);
+    state.section_merged = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, total_sections != 0 ? total_sections : 1);
+    state.failed = state.atom_offset == 0 || state.atom_merged == 0 || state.section_offset == 0 || state.section_merged == 0;
+    if (!state.failed)
+    {
+        memset(state.atom_merged, 0xff, sizeof(uint32_t) * link->atoms.count);
+        memset(state.section_merged, 0xff, sizeof(uint32_t) * total_sections);
+        memset(state.atom_offset, 0, sizeof(uint64_t) * link->atoms.count);
+        memset(state.section_offset, 0, sizeof(uint64_t) * total_sections);
+    }
+    relink_place_all(&state);
+    RelinkSymtab symtab_layout = { 0 };
+    symtab_layout.sym_index = !state.failed ? BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, link->symbols.count != 0 ? link->symbols.count : 1) : 0;
+    symtab_layout.file_index = !state.failed ? BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, foreign->object_count != 0 ? foreign->object_count : 1) : 0;
+    state.failed = state.failed || symtab_layout.file_index == 0;
+    if (!state.failed)
+    {
+        memset(symtab_layout.file_index, 0, sizeof(uint32_t) * foreign->object_count);
+    }
+    state.failed = state.failed || symtab_layout.sym_index == 0;
+    if (!state.failed)
+    {
+        memset(symtab_layout.sym_index, 0, sizeof(uint32_t) * link->symbols.count);
+        relink_symtab_layout(&state, &symtab_layout);
+        relink_count_relas(&state);
+    }
+    // The final section list and header indices.
+    uint32_t header_count = 1;
+    uint32_t* const header_index = !state.failed ? BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, state.merged_count != 0 ? state.merged_count : 1) : 0;
+    Elf64_Rela** const rela_buffers = !state.failed ? BUSTER_ARENA_PUSH_ARRAY(arena, Elf64_Rela*, state.merged_count != 0 ? state.merged_count : 1) : 0;
+    uint8_t** const contents = !state.failed ? BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t*, state.merged_count != 0 ? state.merged_count : 1) : 0;
+    state.failed = state.failed || header_index == 0 || rela_buffers == 0 || contents == 0;
+    if (!state.failed)
+    {
+        memset(header_index, 0, sizeof(uint32_t) * state.merged_count);
+        memset(rela_buffers, 0, sizeof(Elf64_Rela*) * state.merged_count);
+        memset(contents, 0, sizeof(uint8_t*) * state.merged_count);
+        for (uint32_t merged = 0; merged < state.merged_count; merged += 1)
+        {
+            header_index[merged] = header_count++;
+            if (state.merged[merged].rela_count != 0)
+            {
+                header_count += 1;
+                rela_buffers[merged] = BUSTER_ARENA_PUSH_ARRAY(arena, Elf64_Rela, state.merged[merged].rela_count);
+                state.failed = state.failed || rela_buffers[merged] == 0;
+            }
+            if (state.merged[merged].type != SHT_NOBITS && state.merged[merged].size != 0)
+            {
+                contents[merged] = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, state.merged[merged].size);
+                state.failed = state.failed || contents[merged] == 0;
+                if (contents[merged] != 0)
+                {
+                    memset(contents[merged], 0, state.merged[merged].size);
+                }
+            }
+        }
+        header_count += 3;
+    }
+    if (!state.failed)
+    {
+        for (uint32_t merged = 0; !state.failed && merged < state.merged_count; merged += 1)
+        {
+            const RelinkMerged* group_section = &state.merged[merged];
+            if (group_section->group == 0)
+            {
+                continue;
+            }
+            const ForeignObject* group_input = &state.foreign->objects[group_section->group_object];
+            const ImportObject* imported = &state.converted->objects[group_section->group_object];
+            const SymbolId signature = group_section->group_signature != 0 && group_section->group_signature < imported->symbol_count
+                                           ? imported->symbols[group_section->group_signature]
+                                           : 0;
+            const uint64_t slot_base = relink_slot_base(&state, group_section->group_object);
+            uint32_t* words = (uint32_t*)contents[merged];
+            state.failed = state.failed || signature == 0 || symtab_layout.sym_index[signature] == 0 || words == 0;
+            if (!state.failed)
+            {
+                words[0] = group_section->group_flags;
+                for (uint32_t at = 0; at < group_section->group->count; at += 1)
+                {
+                    const uint32_t member = group_input->group_sections[group_section->group->first + at];
+                    const uint32_t target = member < foreign->objects[group_section->group_object].elf.section_count
+                                                ? state.section_merged[slot_base + member]
+                                                : UINT32_MAX;
+                    state.failed = state.failed || target == UINT32_MAX;
+                    if (target != UINT32_MAX)
+                    {
+                        words[1 + at] = header_index[target];
+                    }
+                }
+                state.merged[merged].group_signature = symtab_layout.sym_index[signature];
+            }
+        }
+        for (uint32_t part = 0; part < state.part_count; part += 1)
+        {
+            const RelinkPart* piece = &state.parts[part];
+            if (piece->atom != 0)
+            {
+                if (link->atoms.bytes[piece->atom] != 0 && contents[piece->merged] != 0)
+                {
+                    memcpy(contents[piece->merged] + piece->offset, link->atoms.bytes[piece->atom], piece->size);
+                }
+            }
+            else if (piece->bytes != 0 && contents[piece->merged] != 0)
+            {
+                memcpy(contents[piece->merged] + piece->offset, piece->bytes, piece->size);
+            }
+        }
+        relink_fill_relas(&state, &symtab_layout, rela_buffers);
+    }
+    Elf64_Sym* symtab = 0;
+    uint8_t* strtab = 0;
+    if (!state.failed)
+    {
+        relink_build_symtab(&state, &symtab_layout, header_index, &symtab, &strtab);
+    }
+    // .shstrtab over the final list's names.
+    uint8_t* shstrtab = 0;
+    uint32_t* const name_offsets = !state.failed ? BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, header_count) : 0;
+    if (!state.failed)
+    {
+        uint64_t size = 1;
+        for (uint32_t merged = 0; merged < state.merged_count; merged += 1)
+        {
+            size += state.merged[merged].name.length + 1;
+            if (state.merged[merged].rela_count != 0)
+            {
+                size += 5 + state.merged[merged].name.length + 1;
+            }
+        }
+        size += sizeof(".symtab") + sizeof(".strtab") + sizeof(".shstrtab");
+        shstrtab = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, size);
+        state.failed = state.failed || shstrtab == 0 || name_offsets == 0;
+        if (!state.failed)
+        {
+            memset(shstrtab, 0, size);
+            memset(name_offsets, 0, sizeof(uint32_t) * header_count);
+            uint64_t at = 1;
+            uint32_t header_at = 1;
+            for (uint32_t merged = 0; merged < state.merged_count; merged += 1)
+            {
+                name_offsets[header_at++] = (uint32_t)at;
+                memcpy(shstrtab + at, state.merged[merged].name.pointer, state.merged[merged].name.length);
+                at += state.merged[merged].name.length + 1;
+                if (state.merged[merged].rela_count != 0)
+                {
+                    name_offsets[header_at++] = (uint32_t)at;
+                    memcpy(shstrtab + at, ".rela", 5);
+                    memcpy(shstrtab + at + 5, state.merged[merged].name.pointer, state.merged[merged].name.length);
+                    at += 5 + state.merged[merged].name.length + 1;
+                }
+            }
+            name_offsets[header_at++] = (uint32_t)at;
+            memcpy(shstrtab + at, ".symtab", sizeof(".symtab"));
+            at += sizeof(".symtab");
+            name_offsets[header_at++] = (uint32_t)at;
+            memcpy(shstrtab + at, ".strtab", sizeof(".strtab"));
+            at += sizeof(".strtab");
+            name_offsets[header_at] = (uint32_t)at;
+            memcpy(shstrtab + at, ".shstrtab", sizeof(".shstrtab"));
+            at += sizeof(".shstrtab");
+            state.failed = state.failed || at != size;
+        }
+    }
+    if (!state.failed)
+    {
+        char* path = BUSTER_ARENA_PUSH_ARRAY(arena, char, output.length + 1);
+        state.failed = path == 0;
+        if (!state.failed)
+        {
+            memcpy(path, output.pointer, output.length);
+            path[output.length] = 0;
+            FILE* file = fopen(path, "wb");
+            state.failed = file == 0;
+            uint64_t cursor = sizeof(Elf64_Ehdr);
+            uint64_t* const offsets = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, header_count);
+            Elf64_Shdr* const headers = BUSTER_ARENA_PUSH_ARRAY(arena, Elf64_Shdr, header_count);
+            state.failed = state.failed || offsets == 0 || headers == 0;
+            if (!state.failed)
+            {
+                memset(offsets, 0, sizeof(uint64_t) * header_count);
+                memset(headers, 0, sizeof(Elf64_Shdr) * header_count);
+                const uint8_t zeros[4096] = { 0 };
+                uint64_t header_at = 1;
+                state.failed = fwrite(zeros, 1, sizeof(Elf64_Ehdr), file) != sizeof(Elf64_Ehdr);
+                for (uint32_t merged = 0; !state.failed && merged < state.merged_count; merged += 1)
+                {
+                    const RelinkMerged* section = &state.merged[merged];
+                    const uint64_t alignment = section->align != 0 ? section->align : 1;
+                    const uint64_t aligned = relink_align_up(cursor, alignment);
+                    while (!state.failed && cursor < aligned)
+                    {
+                        const uint64_t chunk = aligned - cursor < sizeof(zeros) ? aligned - cursor : sizeof(zeros);
+                        state.failed = fwrite(zeros, 1, chunk, file) != chunk;
+                        cursor += chunk;
+                    }
+                    offsets[header_at] = cursor;
+                    headers[header_at] = (Elf64_Shdr){
+                        .sh_name = name_offsets[header_at],
+                        .sh_type = section->type,
+                        .sh_flags = section->flags,
+                        .sh_offset = cursor,
+                        .sh_size = section->size,
+                        .sh_link = section->group != 0 ? header_count - 3 : 0,
+                        .sh_info = section->group != 0 ? section->group_signature : 0,
+                        .sh_addralign = alignment,
+                        .sh_entsize = section->entsize,
+                    };
+                    header_at += 1;
+                    if (section->type != SHT_NOBITS && section->size != 0)
+                    {
+                        state.failed = fwrite(contents[merged], 1, section->size, file) != section->size;
+                        cursor += section->size;
+                    }
+                    if (section->rela_count != 0)
+                    {
+                        const uint64_t rela_aligned = relink_align_up(cursor, 8);
+                        while (!state.failed && cursor < rela_aligned)
+                        {
+                            const uint64_t chunk = rela_aligned - cursor < sizeof(zeros) ? rela_aligned - cursor : sizeof(zeros);
+                            state.failed = fwrite(zeros, 1, chunk, file) != chunk;
+                            cursor += chunk;
+                        }
+                        offsets[header_at] = cursor;
+                        headers[header_at] = (Elf64_Shdr){
+                            .sh_name = name_offsets[header_at],
+                            .sh_type = SHT_RELA,
+                            .sh_flags = SHF_INFO_LINK,
+                            .sh_offset = cursor,
+                            .sh_size = section->rela_count * sizeof(Elf64_Rela),
+                            .sh_link = header_count - 3,
+                            .sh_info = header_index[merged],
+                            .sh_addralign = 8,
+                            .sh_entsize = sizeof(Elf64_Rela),
+                        };
+                        header_at += 1;
+                        state.failed = state.failed || fwrite(rela_buffers[merged], sizeof(Elf64_Rela), section->rela_count, file) != section->rela_count;
+                        cursor += section->rela_count * sizeof(Elf64_Rela);
+                    }
+                }
+                const uint64_t table_alignment[3] = { 8, 1, 1 };
+                const uint8_t* const table_bytes[3] = { (const uint8_t*)symtab, strtab, shstrtab };
+                const uint64_t table_sizes[3] = { (uint64_t)symtab_layout.count * sizeof(Elf64_Sym), symtab_layout.strtab_size, 0 };
+                uint64_t shstrtab_size = 1;
+                for (uint32_t merged = 0; merged < state.merged_count; merged += 1)
+                {
+                    shstrtab_size += state.merged[merged].name.length + 1;
+                    if (state.merged[merged].rela_count != 0)
+                    {
+                        shstrtab_size += 5 + state.merged[merged].name.length + 1;
+                    }
+                }
+                shstrtab_size += sizeof(".symtab") + sizeof(".strtab") + sizeof(".shstrtab");
+                const uint64_t sizes[3] = { table_sizes[0], table_sizes[1], shstrtab_size };
+                const uint32_t types[3] = { SHT_SYMTAB, SHT_STRTAB, SHT_STRTAB };
+                const char* const table_names[3] = { ".symtab", ".strtab", ".shstrtab" };
+                (void)table_names;
+                for (uint32_t table = 0; !state.failed && table < 3; table += 1)
+                {
+                    const uint64_t aligned = relink_align_up(cursor, table_alignment[table]);
+                    while (!state.failed && cursor < aligned)
+                    {
+                        const uint64_t chunk = aligned - cursor < sizeof(zeros) ? aligned - cursor : sizeof(zeros);
+                        state.failed = fwrite(zeros, 1, chunk, file) != chunk;
+                        cursor += chunk;
+                    }
+                    offsets[header_at] = cursor;
+                    headers[header_at] = (Elf64_Shdr){
+                        .sh_name = name_offsets[header_at],
+                        .sh_type = types[table],
+                        .sh_offset = cursor,
+                        .sh_size = sizes[table],
+                        .sh_link = table == 0 ? header_count - 2 : 0,
+                        .sh_info = table == 0 ? symtab_layout.first_global : 0,
+                        .sh_addralign = table_alignment[table],
+                        .sh_entsize = table == 0 ? sizeof(Elf64_Sym) : 0,
+                    };
+                    header_at += 1;
+                    state.failed = state.failed || fwrite(table_bytes[table], 1, sizes[table], file) != sizes[table];
+                    cursor += sizes[table];
+                }
+                const uint64_t shoff = relink_align_up(cursor, 8);
+                while (!state.failed && cursor < shoff)
+                {
+                    const uint64_t chunk = shoff - cursor < sizeof(zeros) ? shoff - cursor : sizeof(zeros);
+                    state.failed = fwrite(zeros, 1, chunk, file) != chunk;
+                    cursor += chunk;
+                }
+                state.failed = state.failed || fwrite(headers, sizeof(Elf64_Shdr), header_count, file) != header_count;
+                if (!state.failed)
+                {
+                    Elf64_Ehdr ehdr = { 0 };
+                    memcpy(ehdr.e_ident, ELFMAG, SELFMAG);
+                    ehdr.e_ident[EI_CLASS] = ELFCLASS64;
+                    ehdr.e_ident[EI_DATA] = ELFDATA2LSB;
+                    ehdr.e_ident[EI_VERSION] = EV_CURRENT;
+                    ehdr.e_ident[EI_OSABI] = ELFOSABI_SYSV;
+                    ehdr.e_type = ET_REL;
+                    ehdr.e_machine = EM_X86_64;
+                    ehdr.e_version = EV_CURRENT;
+                    ehdr.e_ehsize = sizeof(Elf64_Ehdr);
+                    ehdr.e_shentsize = sizeof(Elf64_Shdr);
+                    ehdr.e_shnum = (uint16_t)header_count;
+                    ehdr.e_shstrndx = (uint16_t)(header_count - 1);
+                    ehdr.e_shoff = shoff;
+                    state.failed = fseek(file, 0, SEEK_SET) != 0 || fwrite(&ehdr, 1, sizeof(ehdr), file) != sizeof(ehdr);
+                }
+                state.failed = state.failed || fclose(file) != 0;
+            }
+        }
+    }
+    if (state.failed)
+    {
+        result.error = FOREIGN_LINK_ERROR_UNSUPPORTED;
+    }
+    return result;
+}
