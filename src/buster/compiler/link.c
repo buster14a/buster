@@ -131,7 +131,10 @@ typedef uint32_t FixupId;
 // Exception tables (#4701): LSDA bytes a personality reads through an FDE's augmentation, .gcc_except_table in
 // an object. In an executable they go to .rodata, which nothing parses as frames.
 #define BUSTER_LINK_CLASS_EXCEPT_TABLE 14
-#define BUSTER_LINK_CLASS_COUNT 15
+// Pre-initializers (#5027): a SHT_PREINIT_ARRAY input section's entries, run before every constructor. Its own
+// .preinit_array section, before .init_array in the RELRO span; classed last though placed there, as EXCEPT_TABLE is.
+#define BUSTER_LINK_CLASS_PREINIT_ARRAY 15
+#define BUSTER_LINK_CLASS_COUNT 16
 // An atom's alignment is at most 2^this: 4 GB.
 #define BUSTER_LINK_MAX_ALIGNMENT_LOG2 32
 // The unit of an atom that merges several units' input sections (a foreign link's section of a name that __start_ and
@@ -1658,10 +1661,10 @@ static int64_t link_fixup_addend(const Link* link, FixupId fixup)
     return result;
 }
 
-// Whether atoms of the class are an init or a fini array's.
+// Whether atoms of the class are an init, fini or preinit array's entries.
 static bool link_class_is_array(uint8_t class)
 {
-    return class == BUSTER_LINK_CLASS_INIT_ARRAY || class == BUSTER_LINK_CLASS_FINI_ARRAY;
+    return class == BUSTER_LINK_CLASS_INIT_ARRAY || class == BUSTER_LINK_CLASS_FINI_ARRAY || class == BUSTER_LINK_CLASS_PREINIT_ARRAY;
 }
 
 static bool link_add_priority(Link* link, AtomId atom, uint32_t priority)

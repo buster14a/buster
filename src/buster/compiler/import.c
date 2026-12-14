@@ -18,9 +18,9 @@
 //     bytes, which the caller keeps for as long as the link and lets the link write: an executable patches atoms in
 //     place. Unallocated sections, notes and .sframe are dropped: GCC 16's crt objects have an .sframe, which lld copies
 //     and GNU ld merges, and which the representation has no class for (libc.a's .gnu.warning.* and .note.stapsdt go
-//     too). An init or fini array's .init_array.N or .fini_array.N gets priority N (link_add_priority). SHT_REL and
-//     SHT_PREINIT_ARRAY sections, and .ctors and .dtors, which linkers would move into the arrays reversed, are
-//     unsupported.
+//     too). An init or fini array's .init_array.N or .fini_array.N gets priority N (link_add_priority); a
+//     SHT_PREINIT_ARRAY section's entries keep link order in the preinit class, with no priorities (buster#5027).
+//     SHT_REL sections, and .ctors and .dtors, which linkers would move into the arrays reversed, are unsupported.
 //   - COMDAT groups (libc.a's DW.ref.__gcc_personality_v0 and .stapsdt.base): each becomes an ImportGroup with its
 //     sections, which are imported as any others; the caller keeps the first group of each signature and discards the
 //     rest. A group without GRP_COMDAT, and a section with SHF_GROUP in no group or in two, are unsupported.
@@ -683,7 +683,7 @@ static uint8_t import_section_class(const Elf64_Shdr* header, String8 name, bool
     const uint64_t flags = header->sh_flags;
     const uint32_t type = header->sh_type;
     const bool allocated = (flags & SHF_ALLOC) != 0;
-    const bool contents = type == SHT_PROGBITS || type == SHT_NOBITS || type == SHT_INIT_ARRAY || type == SHT_FINI_ARRAY || type == SHT_X86_64_UNWIND;
+    const bool contents = type == SHT_PROGBITS || type == SHT_NOBITS || type == SHT_INIT_ARRAY || type == SHT_FINI_ARRAY || type == SHT_PREINIT_ARRAY || type == SHT_X86_64_UNWIND;
     uint8_t result = BUSTER_LINK_CLASS_NONE;
     *supported = true;
     *priority = BUSTER_IMPORT_NO_PRIORITY;
@@ -691,7 +691,7 @@ static uint8_t import_section_class(const Elf64_Shdr* header, String8 name, bool
     {
         result = BUSTER_LINK_CLASS_NONE;
     }
-    else if (type == SHT_REL || type == SHT_PREINIT_ARRAY || import_section_family(name, import_section_patterns[IMPORT_PATTERN_CTORS]) ||
+    else if (type == SHT_REL || import_section_family(name, import_section_patterns[IMPORT_PATTERN_CTORS]) ||
         import_section_family(name, import_section_patterns[IMPORT_PATTERN_DTORS]))
     {
         *supported = false;
@@ -723,6 +723,10 @@ static uint8_t import_section_class(const Elf64_Shdr* header, String8 name, bool
     {
         *supported = import_array_priority(name, import_section_patterns[IMPORT_PATTERN_FINI_ARRAY], priority);
         result = BUSTER_LINK_CLASS_FINI_ARRAY;
+    }
+    else if (type == SHT_PREINIT_ARRAY)
+    {
+        result = BUSTER_LINK_CLASS_PREINIT_ARRAY;
     }
     else if ((flags & SHF_TLS) != 0)
     {
@@ -2093,6 +2097,7 @@ static bool import_vector_sections_mode(Link* link, const ImportElf* elf, uint32
         const uint32_t unwind = import_lanes_equal(type, SHT_X86_64_UNWIND);
         const uint32_t init_array = import_lanes_equal(type, SHT_INIT_ARRAY);
         const uint32_t fini_array = import_lanes_equal(type, SHT_FINI_ARRAY);
+        const uint32_t preinit_array = import_lanes_equal(type, SHT_PREINIT_ARRAY);
         const uint32_t merged_strings = _mm512_cmpeq_epi64_mask(_mm512_and_si512(flags, _mm512_set1_epi64(SHF_MERGE | SHF_STRINGS)), _mm512_set1_epi64(SHF_MERGE | SHF_STRINGS)) &
                                         import_lanes_equal(entry_size, 1);
         uint32_t left = active;
@@ -2107,10 +2112,10 @@ static bool import_vector_sections_mode(Link* link, const ImportElf* elf, uint32
             named = _mm512_cmplt_epu64_mask(_mm512_and_si512(words[0], _mm512_set1_epi64(BUSTER_IMPORT_LOW32)), _mm512_set1_epi64((long long)names_end));
             const uint32_t power_of_two = _mm512_testn_epi64_mask(alignment, _mm512_sub_epi64(alignment, one));
             const uint32_t aligned = power_of_two & _mm512_cmple_epu64_mask(alignment_log2, _mm512_set1_epi64(BUSTER_LINK_MAX_ALIGNMENT_LOG2));
-            const uint32_t contents = import_lanes_equal(type, SHT_PROGBITS) | nobits | init_array | fini_array | unwind | import_lanes_equal(type, SHT_NOTE);
+            const uint32_t contents = import_lanes_equal(type, SHT_PROGBITS) | nobits | init_array | fini_array | preinit_array | unwind | import_lanes_equal(type, SHT_NOTE);
             group = import_lanes_equal(type, SHT_GROUP);
             const uint32_t excluded = import_lanes_have(flags, SHF_EXCLUDE);
-            unsupported = ~excluded & (import_lanes_equal(type, SHT_REL) | import_lanes_equal(type, SHT_PREINIT_ARRAY) | matches[IMPORT_PATTERN_CTORS] |
+            unsupported = ~excluded & (import_lanes_equal(type, SHT_REL) | matches[IMPORT_PATTERN_CTORS] |
                                        matches[IMPORT_PATTERN_CTORS_DOT] | matches[IMPORT_PATTERN_DTORS] | matches[IMPORT_PATTERN_DTORS_DOT]);
             const uint32_t dropped = excluded | ~import_lanes_have(flags, SHF_ALLOC) | group | import_lanes_equal(type, BUSTER_IMPORT_SHT_GNU_SFRAME) |
                                      matches[IMPORT_PATTERN_SFRAME];
@@ -2126,6 +2131,8 @@ static bool import_vector_sections_mode(Link* link, const ImportElf* elf, uint32
         left &= ~init_arrays;
         const uint32_t fini_arrays = left & fini_array;
         left &= ~fini_arrays;
+        const uint32_t preinit_arrays = left & preinit_array;
+        left &= ~preinit_arrays;
         const uint32_t tls = left & import_lanes_have(flags, SHF_TLS);
         left &= ~tls;
         const uint32_t code = left & import_lanes_have(flags, SHF_EXECINSTR);
@@ -2139,6 +2146,7 @@ static bool import_vector_sections_mode(Link* link, const ImportElf* elf, uint32
         class = _mm512_mask_mov_epi64(class, (__mmask8)eh_frame, _mm512_set1_epi64(BUSTER_LINK_CLASS_EH_FRAME));
         class = _mm512_mask_mov_epi64(class, (__mmask8)init_arrays, _mm512_set1_epi64(BUSTER_LINK_CLASS_INIT_ARRAY));
         class = _mm512_mask_mov_epi64(class, (__mmask8)fini_arrays, _mm512_set1_epi64(BUSTER_LINK_CLASS_FINI_ARRAY));
+        class = _mm512_mask_mov_epi64(class, (__mmask8)preinit_arrays, _mm512_set1_epi64(BUSTER_LINK_CLASS_PREINIT_ARRAY));
         class = _mm512_mask_mov_epi64(class, (__mmask8)(tls & ~nobits), _mm512_set1_epi64(BUSTER_LINK_CLASS_TDATA));
         class = _mm512_mask_mov_epi64(class, (__mmask8)(tls & nobits), _mm512_set1_epi64(BUSTER_LINK_CLASS_TBSS));
         class = _mm512_mask_mov_epi64(class, (__mmask8)code, _mm512_set1_epi64(BUSTER_LINK_CLASS_TEXT));
@@ -2157,7 +2165,7 @@ static bool import_vector_sections_mode(Link* link, const ImportElf* elf, uint32
         uint32_t kept = active;
         if (!fast_skip)
         {
-            const uint32_t classed = eh_frame | init_arrays | fini_arrays | tls | code | data | left;
+            const uint32_t classed = eh_frame | init_arrays | fini_arrays | preinit_arrays | tls | code | data | left;
             // A zero-fill class exactly for a NOBITS section.
             const uint32_t mismatched = classed & ~zero_fill & nobits;
             // An init or fini array named other than .init_array and .fini_array has a priority, its name's number, read a

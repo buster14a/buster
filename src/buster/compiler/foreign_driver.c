@@ -979,6 +979,24 @@ static void foreign_driver_version_error(const Foreign* foreign)
 
 static void foreign_driver_conversion_error(const Foreign* foreign, ForeignLinkResult result, RuntimeKind kind)
 {
+    // GNU ld's refusal of a .preinit_array in a shared object (#5027), naming the input (and member).
+    if (result.error == FOREIGN_LINK_ERROR_PREINIT && result.object != 0 && result.object < foreign->object_count)
+    {
+        const ForeignObject* object = &foreign->objects[result.object];
+        const String8 path = object->input < foreign->input_count ? foreign->inputs[object->input].path : (String8){ 0 };
+        fprintf(stderr, "link-foreign: %.*s", (int)path.length, path.pointer);
+        if (object->member != 0 && foreign->inputs[object->input].kind == FOREIGN_KIND_ARCHIVE && foreign->inputs[object->input].item < foreign->archive_count)
+        {
+            const ForeignArchive* archive = &foreign->archives[foreign->inputs[object->input].item];
+            if (object->member - 1 < archive->member_count)
+            {
+                const String8 member = archive->members[object->member - 1].name;
+                fprintf(stderr, "(%.*s)", (int)member.length, member.pointer);
+            }
+        }
+        fprintf(stderr, ": DT_PREINIT_ARRAY in shared object\n");
+        return;
+    }
     // GNU ld's refusal of a copy relocation against a protected definition (#4905), naming its library.
     if (result.error == FOREIGN_LINK_ERROR_COPY_PROTECTED && result.name != 0 && result.name <= foreign->names.count)
     {
@@ -1023,6 +1041,7 @@ static void foreign_driver_conversion_error(const Foreign* foreign, ForeignLinkR
             "an SHF_LINK_ORDER section that can't be ordered: its sh_link section isn't in the output, or sections without the flag share its "
             "__start_/__stop_ name",
             "a copy relocation against a protected symbol (which GNU ld refuses as non-copyable)",
+            "DT_PREINIT_ARRAY in shared object",
         };
         // An IFUNC's refusal says why for the kind (foreign_link_refuse_ifuncs).
         const char* ifunc = runtime_kind_is_static(kind) ? "an IFUNC whose IRELATIVE relocation nothing applies: the entry isn't glibc's startup (the system's "

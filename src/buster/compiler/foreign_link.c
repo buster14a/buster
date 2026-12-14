@@ -40,6 +40,9 @@ typedef enum ForeignLinkError
     // A copy relocation against a protected definition: GNU ld refuses it ("copy relocation against non-copyable
     // protected symbol"), since the copy would diverge from the library's own (foreign_link_copies_marked, #4905).
     FOREIGN_LINK_ERROR_COPY_PROTECTED,
+    // A kept .preinit_array in a shared library: GNU ld refuses it ("DT_PREINIT_ARRAY in shared object"), since a
+    // shared object's preinitializers have no defined order to run in (#5027).
+    FOREIGN_LINK_ERROR_PREINIT,
 } ForeignLinkError;
 
 typedef struct ForeignLinkResult ForeignLinkResult;
@@ -2726,6 +2729,24 @@ static void foreign_link_build_objects(ForeignLinkBuild* build)
         if (id != 0 && input->library == 0)
         {
             result.import = foreign_link_sections(output, input, id, foreign->path, arena);
+            // A kept .preinit_array in a shared library is refused by input and section, as GNU ld refuses it
+            // (#5027): a discarded copy (a losing COMDAT group) made no atom and does not refuse.
+            uint32_t preinit_section = 0;
+            if (result.import.error == IMPORT_ERROR_NONE && build->kind == RUNTIME_KIND_SHARED)
+            {
+                for (uint32_t section = 1; section < input->elf.section_count && preinit_section == 0; section += 1)
+                {
+                    const Elf64_Shdr header = import_section_header(&input->elf, section);
+                    preinit_section = header.sh_type == SHT_PREINIT_ARRAY && output->objects[id].section_atoms[section] != 0 ? section : 0;
+                }
+            }
+            if (preinit_section != 0)
+            {
+                const Elf64_Shdr header = import_section_header(&input->elf, preinit_section);
+                result.import = import_fail(IMPORT_ERROR_UNSUPPORTED, input->elf.section_offset + (uint64_t)preinit_section * sizeof(Elf64_Shdr));
+                result.import.section = preinit_section;
+                result.import.type = header.sh_type;
+            }
             const uint32_t stack_section = output->objects[id].executable_stack_section;
             if (result.import.error == IMPORT_ERROR_NONE && stack_section != 0)
             {
@@ -2741,7 +2762,8 @@ static void foreign_link_build_objects(ForeignLinkBuild* build)
             {
                 result.import = foreign_link_locals(output, input, id, foreign->path, build->options.skip_local_hashes, arena);
             }
-            result.error = result.import.error != IMPORT_ERROR_NONE ? FOREIGN_LINK_ERROR_IMPORT : FOREIGN_LINK_ERROR_NONE;
+            result.error = preinit_section != 0 ? FOREIGN_LINK_ERROR_PREINIT :
+                           result.import.error != IMPORT_ERROR_NONE ? FOREIGN_LINK_ERROR_IMPORT : FOREIGN_LINK_ERROR_NONE;
             result.object = result.error != FOREIGN_LINK_ERROR_NONE ? id : 0;
         }
     }

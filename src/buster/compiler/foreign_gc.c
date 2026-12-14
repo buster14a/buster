@@ -207,7 +207,8 @@ static void foreign_gc_root_classes(const Link* link, ForeignPath path, uint64_t
             const __mmask64 fini = _mm512_cmpeq_epi8_mask(classes, _mm512_set1_epi8(BUSTER_LINK_CLASS_FINI));
             const __mmask64 init_array = _mm512_cmpeq_epi8_mask(classes, _mm512_set1_epi8(BUSTER_LINK_CLASS_INIT_ARRAY));
             const __mmask64 fini_array = _mm512_cmpeq_epi8_mask(classes, _mm512_set1_epi8(BUSTER_LINK_CLASS_FINI_ARRAY));
-            live[atom / 64] |= (init | fini | init_array | fini_array) & tail;
+            const __mmask64 preinit_array = _mm512_cmpeq_epi8_mask(classes, _mm512_set1_epi8(BUSTER_LINK_CLASS_PREINIT_ARRAY));
+            live[atom / 64] |= (init | fini | init_array | fini_array | preinit_array) & tail;
             atom += width;
         }
     }

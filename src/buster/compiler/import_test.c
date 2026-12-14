@@ -1919,7 +1919,7 @@ static bool import_test_objects(Arena* arena)
                          import_test_result(IMPORT_ERROR_UNSUPPORTED, rela_data, IMPORT_TEST_RELA_DATA, 0, 0, SHT_REL), arena);
         const uint64_t init_array = f->headers[IMPORT_TEST_INIT_ARRAY];
         import_test_case(&tally, o, f, "SHT_PREINIT_ARRAY", init_array + offsetof(Elf64_Shdr, sh_type), 4, SHT_PREINIT_ARRAY,
-                         import_test_result(IMPORT_ERROR_UNSUPPORTED, init_array, IMPORT_TEST_INIT_ARRAY, 0, 0, SHT_PREINIT_ARRAY), arena);
+                         import_test_result(IMPORT_ERROR_NONE, 0, 0, 0, 0, 0), arena);
         const uint64_t rodata = f->headers[IMPORT_TEST_RODATA];
         import_test_case(&tally, o, f, "read-only NOBITS", rodata + offsetof(Elf64_Shdr, sh_type), 4, SHT_NOBITS,
                          import_test_result(IMPORT_ERROR_UNSUPPORTED, rodata, IMPORT_TEST_RODATA, 0, 0, SHT_NOBITS), arena);
