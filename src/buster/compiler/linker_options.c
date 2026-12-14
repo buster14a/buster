@@ -44,6 +44,8 @@ struct LinkerOptions
     // -z nodelete/nodlopen/initfirst/interpose/origin's DT_FLAGS_1 bits, accumulated (#5034), and -z norelro.
     uint32_t flags_1;
     bool no_relro;
+    // --eh-frame-hdr / --no-eh-frame-hdr, last of them: whether the writer emits .eh_frame_hdr (#5034).
+    bool no_eh_frame_hdr;
     // --gc-sections/-no-gc-sections, -E/--export-dynamic and -s/-S as the C driver forwards them (#5039; the
     // raw link-foreign command takes these spellings itself and never reads these fields).
     bool gc_sections;
@@ -393,6 +395,10 @@ static bool linker_options_parse(LinkerOptions* options, int count, char** argum
         {
             options->error = argument;
         }
+    }
+    else if (strcmp(argument, "--eh-frame-hdr") == 0 || strcmp(argument, "--no-eh-frame-hdr") == 0)
+    {
+        options->no_eh_frame_hdr = strcmp(argument, "--no-eh-frame-hdr") == 0;
     }
     else if (strcmp(argument, "--fatal-warnings") == 0 || strcmp(argument, "--no-fatal-warnings") == 0)
     {

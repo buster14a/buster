@@ -7341,7 +7341,8 @@ static ExecutableShared* executable_allocate(Arena* arena, const Link* link, uin
         }
         shared->debug_addresses = debug_relocated ? BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, (uint64_t)link->symbols.count + 8) : 0;
         shared->runtime = options->runtime != 0;
-        shared->ifuncs = shared->runtime || (dynamic != 0 && !dynamic->shared);
+        // A shared library takes IFUNCs too (#5026): stubs and IRELATIVE slots, the loader applying the latter.
+        shared->ifuncs = shared->runtime || dynamic != 0;
         shared->debug_sections = options->debug_sections;
         shared->crt = dynamic != 0 || shared->runtime;
         shared->slot_sizes = options->slot_sizes;
@@ -10107,7 +10108,7 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
         fdes += shared->counts[other].fdes;
         unwind = unwind || shared->counts[other].bytes[executable_bucket(BUSTER_LINK_CLASS_EH_FRAME, 0)] != 0;
     }
-    totals.linker_bytes[EXECUTABLE_SECTION_EH_FRAME_HDR] = unwind ? BUSTER_EXECUTABLE_EH_FRAME_HDR_BYTES + 8 * fdes : 0;
+    totals.linker_bytes[EXECUTABLE_SECTION_EH_FRAME_HDR] = unwind && !options->no_eh_frame_hdr ? BUSTER_EXECUTABLE_EH_FRAME_HDR_BYTES + 8 * fdes : 0;
     for (uint32_t section = 0; ok && options->debug != 0 && section < BUSTER_EXECUTABLE_DEBUG_SECTIONS; section += 1)
     {
         totals.linker_bytes[executable_native_debug_section(section)] = options->debug->sections[section].length;
