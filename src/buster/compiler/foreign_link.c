@@ -1090,8 +1090,9 @@ static ForeignLinkError foreign_link_libraries(ForeignLink* output, const Foreig
 // the same address (environ's _environ and __environ) are defined at the copy too and exported, as lld defines them
 // (its getSymbolsAt), so that a reference to any of them finds the one object. The copy is aligned as lld aligns it, by
 // the largest power of two that divides the definition's address, at most its section's alignment, and it is as large
-// as the largest of its names. A function reached that way would need a canonical PLT entry, and a definition of no
-// size can't be copied: both are refused, naming the symbol.
+// as the largest of its names. A function reached that way would need a canonical PLT entry instead: in a
+// position-dependent executable the writer makes one (#4950), elsewhere the function is refused, naming the
+// symbol, as is a definition of no size, which can't be copied.
 //
 // Classify 64 relocation kinds at a time, including the final partial block. A call
 // to an imported function uses its PLT entry. Other direct uses of imports need copies.
@@ -1294,7 +1295,7 @@ static bool foreign_link_define_copy(Link* link, SymbolId symbol, AtomId atom, u
     return result;
 }
 
-static ForeignLinkResult foreign_link_copies_marked(ForeignLink* output, const Foreign* foreign, Arena* arena, Arena* scratch_arena, const uint32_t* copied, uint64_t marked)
+static ForeignLinkResult foreign_link_copies_marked(ForeignLink* output, const Foreign* foreign, Arena* arena, Arena* scratch_arena, const uint32_t* copied, uint64_t marked, bool position_dependent)
 {
     ForeignLinkResult result = { 0 };
     Link* link = &output->link;
@@ -1348,10 +1349,18 @@ static ForeignLinkResult foreign_link_copies_marked(ForeignLink* output, const F
                                         (exports->flags[e] & BUSTER_LINK_SYMBOL_VISIBILITY) == BUSTER_LINK_SYMBOL_PROTECTED;
             const bool copyable = names->resolution[name] == FOREIGN_RESOLUTION_SHARED && exports->value != 0 && exports->size[e] != 0 &&
                                   (exports->flags[e] & BUSTER_LINK_SYMBOL_TYPE) != BUSTER_LINK_SYMBOL_FUNCTION && !protected_copy;
-            if (!copyable)
+            // A function a position-dependent executable reaches by its address takes a canonical PLT entry
+            // instead of a copy (#4950): the writer makes it, as it makes a call's stub.
+            const bool canonical = position_dependent && names->resolution[name] == FOREIGN_RESOLUTION_SHARED &&
+                                   (exports->flags[e] & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_FUNCTION;
+            if (!copyable && !canonical)
             {
                 result.error = protected_copy ? FOREIGN_LINK_ERROR_COPY_PROTECTED : FOREIGN_LINK_ERROR_UNSUPPORTED;
                 result.name = name + 1;
+                continue;
+            }
+            if (canonical)
+            {
                 continue;
             }
             const uint64_t value = exports->value[e];
@@ -1448,7 +1457,7 @@ static ForeignLinkResult foreign_link_copies_marked(ForeignLink* output, const F
     return result;
 }
 
-static ForeignLinkResult foreign_link_copies(ForeignLink* output, const Foreign* foreign, Arena* arena, bool has_shared_names)
+static ForeignLinkResult foreign_link_copies(ForeignLink* output, const Foreign* foreign, Arena* arena, bool has_shared_names, bool position_dependent)
 {
     ForeignLinkResult result = { 0 };
     Link* link = &output->link;
@@ -1467,7 +1476,7 @@ static ForeignLinkResult foreign_link_copies(ForeignLink* output, const Foreign*
     }
     if (result.error == FOREIGN_LINK_ERROR_NONE)
     {
-        result = foreign_link_copies_marked(output, foreign, arena, scratch.arena, copied, marked);
+        result = foreign_link_copies_marked(output, foreign, arena, scratch.arena, copied, marked, position_dependent);
     }
     scratch_end(scratch);
     return result;
@@ -2406,7 +2415,7 @@ static void foreign_link_dynamic_unmark_copies(const ForeignLink* output, const 
 }
 
 static uint32_t foreign_link_dynamic_collect_range(const ForeignLink* output, const Foreign* foreign, const uint8_t* marked,
-                                                   uint64_t begin, uint64_t end, SymbolId* out_exports)
+                                                   uint64_t begin, uint64_t end, SymbolId* out_exports, const uint64_t* canonical)
 {
     const LinkSymbols* symbols = &output->link.symbols;
     uint32_t count = 0;
@@ -2416,7 +2425,9 @@ static uint32_t foreign_link_dynamic_collect_range(const ForeignLink* output, co
         if (marked[n] != 0)
         {
             const SymbolId symbol = output->names[n];
-            const bool defined = symbol != 0 && (symbols->atom[symbol] != 0 || symbols->source[symbol] == BUSTER_LINK_SOURCE_ABSOLUTE);
+            // A canonical PLT entry's symbol (#4950) is exported at its stub though it has no atom here.
+            const bool defined = symbol != 0 && (symbols->atom[symbol] != 0 || symbols->source[symbol] == BUSTER_LINK_SOURCE_ABSOLUTE ||
+                                                 (canonical != 0 && (canonical[symbol / 64] >> (symbol % 64) & 1) != 0));
             const uint8_t visibility = symbols->flags[symbol] & BUSTER_LINK_SYMBOL_VISIBILITY;
             if (defined && (visibility == BUSTER_LINK_SYMBOL_DEFAULT || visibility == BUSTER_LINK_SYMBOL_PROTECTED))
             {
@@ -2499,7 +2510,7 @@ static bool foreign_link_pattern_listed(const String8* patterns, uint32_t count,
     return result;
 }
 
-static ForeignLinkError foreign_link_dynamic_finish(ForeignLink* output, const Foreign* foreign, Arena* arena, ForeignLinkOptions options)
+static ForeignLinkError foreign_link_dynamic_finish(ForeignLink* output, const Foreign* foreign, Arena* arena, ForeignLinkOptions options, bool position_dependent)
 {
     Scratch scratch = scratch_begin(arena);
     uint8_t* marked = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint8_t, foreign->names.count);
@@ -2565,8 +2576,46 @@ static ForeignLinkError foreign_link_dynamic_finish(ForeignLink* output, const F
                 }
             }
         }
+        uint64_t* canonical = 0;
+        if (position_dependent)
+        {
+            // Canonical PLT entries (#4950): an imported function a PC32, PC64, ABS32 or ABS32S fixup reaches
+            // is exported at its stub, so however the library refers to it binds there too.
+            const uint64_t canonical_words = (output->link.symbols.count + 63) / 64;
+            canonical = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint64_t, canonical_words);
+            if (canonical != 0)
+            {
+                memset(canonical, 0, canonical_words * sizeof(uint64_t));
+                for (FixupId f = 1; f < output->link.fixups.count; f += 1)
+                {
+                    const uint8_t kind = output->link.fixups.kind[f] & BUSTER_LINK_FIXUP_KIND;
+                    const SymbolId target = output->link.fixups.target[f];
+                    if ((kind == BUSTER_LINK_FIXUP_PC32 || kind == BUSTER_LINK_FIXUP_PC64 || kind == BUSTER_LINK_FIXUP_ABS32 ||
+                         kind == BUSTER_LINK_FIXUP_ABS32S) &&
+                        output->link.symbols.source[target] == BUSTER_LINK_SOURCE_FOREIGN_SHARED &&
+                        (output->link.symbols.flags[target] & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_FUNCTION)
+                    {
+                        canonical[target / 64] |= 1ull << (target % 64);
+                    }
+                }
+                for (uint32_t n = 0; n < foreign->names.count; n += 1)
+                {
+                    const SymbolId symbol = output->names[n];
+                    if (foreign->names.resolution[n] == FOREIGN_RESOLUTION_SHARED &&
+                        (canonical[symbol / 64] >> (symbol % 64) & 1) != 0 && marked[n] == 0)
+                    {
+                        marked[n] = 1;
+                        marked_count += 1;
+                    }
+                }
+            }
+            else
+            {
+                result = FOREIGN_LINK_ERROR_MEMORY;
+            }
+        }
         foreign_link_dynamic_unmark_copies(output, foreign, marked);
-        const uint32_t count = marked_count != 0 ? foreign_link_dynamic_collect_range(output, foreign, marked, 0, foreign->names.count, exports) : 0;
+        const uint32_t count = marked_count != 0 ? foreign_link_dynamic_collect_range(output, foreign, marked, 0, foreign->names.count, exports, canonical) : 0;
         foreign_link_dynamic_apply(output, foreign, exports, versions, count);
     }
     scratch_end(scratch);
@@ -3185,7 +3234,7 @@ static void foreign_link_build_finish(ForeignLinkBuild* build)
 {
     if (build->result.error == FOREIGN_LINK_ERROR_NONE && runtime_kind_is_dynamic_executable(build->kind))
     {
-        build->result.error = foreign_link_dynamic_finish(build->output, build->foreign, build->arena, build->options);
+        build->result.error = foreign_link_dynamic_finish(build->output, build->foreign, build->arena, build->options, build->kind == RUNTIME_KIND_NO_PIE);
         // -no-pie's: an ET_EXEC at a fixed address, with a dynamic PIE's dynamic metadata (#1503).
         build->output->dynamic.position_dependent = build->kind == RUNTIME_KIND_NO_PIE;
     }
@@ -3367,11 +3416,11 @@ static ForeignLinkResult foreign_link_build_mode(ForeignLink* output, const Fore
             if (all_checked)
             {
                 const uint64_t marked = copied != 0 ? foreign_link_mark_copies_count(&output->link, copied) : 0;
-                build.result = foreign_link_copies_marked(output, foreign, arena, build.scratch.arena, copied, marked);
+                build.result = foreign_link_copies_marked(output, foreign, arena, build.scratch.arena, copied, marked, kind == RUNTIME_KIND_NO_PIE);
             }
             else
             {
-                build.result = foreign_link_copies(output, foreign, arena, build.has_shared_names);
+                build.result = foreign_link_copies(output, foreign, arena, build.has_shared_names, kind == RUNTIME_KIND_NO_PIE);
             }
         }
         foreign_link_build_end_after_copies(&build);
