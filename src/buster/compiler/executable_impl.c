@@ -3063,6 +3063,9 @@ struct ExecutableShared
     // Full addresses of the symbols whose image offset doesn't fit a signed 32-bit reference, or null: filled before
     // the symbols' phase and read by GOT slots, dynamic relocations and the patch.
     uint64_t* far_addresses;
+    // Whether any absolute symbol stands farther than int32 from the base (#5021): far_addresses is
+    // allocated then, and every fixup goes through the checked patch.
+    bool far_absolutes;
     uint64_t* boundaries;
     uint8_t* hashes;
     uint64_t* part_boundaries;
@@ -6026,6 +6029,82 @@ static void executable_write_stub(uint8_t* stubs, const ExecutableLayout* layout
 // nothing.
 static void executable_check_far(const Link* link, ExecutableShared* shared, const ExecutableLayout* layout, ExecutableLaneError* error)
 {
+    for (SymbolId symbol = 1; symbol < link->symbols.count; symbol += 1)
+    {
+        if (link->symbols.source[symbol] == BUSTER_LINK_SOURCE_ABSOLUTE)
+        {
+            const int64_t relative = (int64_t)(link->symbols.value[symbol] - layout->base);
+            if (relative < INT32_MIN || relative > INT32_MAX)
+            {
+                shared->far_addresses[symbol] = link->symbols.value[symbol];
+            }
+        }
+    }
+    // A narrow fixup to a far absolute whose value its field cannot hold is refused here, before any
+    // writing, as GNU ld refuses it (relocation truncated to fit, #5021); the checked patch would refuse
+    // it mid-write and leave a partial output. Wide and GOT-mediated fields hold the full value.
+    if (shared->far_absolutes)
+    {
+        for (AtomId atom = 1; atom < link->atoms.count; atom += 1)
+        {
+            const FixupId begin = link->atoms.fixup_begin[atom];
+            for (FixupId fixup = begin; fixup < begin + link->atoms.fixup_count[atom]; fixup += 1)
+            {
+                const SymbolId target = link->fixups.target[fixup];
+                if (link->symbols.source[target] != BUSTER_LINK_SOURCE_ABSOLUTE || shared->far_addresses[target] == 0)
+                {
+                    continue;
+                }
+                const uint8_t kind = link->fixups.kind[fixup] & BUSTER_LINK_FIXUP_KIND;
+                const int64_t addend = (link->fixups.kind[fixup] & BUSTER_LINK_FIXUP_WIDE) != 0
+                                           ? link->fixups.wide_addends[(uint32_t)link->fixups.addend[fixup]]
+                                           : link->fixups.addend[fixup];
+                const uint64_t symbol_value = link->symbols.value[target];
+                const uint64_t place = layout->base + link->atoms.address[atom] + link->fixups.offset[fixup];
+                uint64_t value = 0;
+                uint64_t half = 0;
+                uint64_t limit = 0;
+                bool narrow = true;
+                switch (kind)
+                {
+                case BUSTER_LINK_FIXUP_CALL:
+                case BUSTER_LINK_FIXUP_PC32:
+                    value = symbol_value + (uint64_t)addend - place;
+                    half = 0x80000000ull;
+                    limit = UINT32_MAX;
+                    break;
+                case BUSTER_LINK_FIXUP_ABS32:
+                    value = symbol_value + (uint64_t)addend;
+                    half = 0;
+                    limit = UINT32_MAX;
+                    break;
+                case BUSTER_LINK_FIXUP_ABS32S:
+                    value = symbol_value + (uint64_t)addend;
+                    half = 0x80000000ull;
+                    limit = UINT32_MAX;
+                    break;
+                case BUSTER_LINK_FIXUP_ABS16:
+                    value = symbol_value + (uint64_t)addend;
+                    half = 0x8000ull;
+                    limit = 0xffffull;
+                    break;
+                case BUSTER_LINK_FIXUP_ABS8:
+                    value = symbol_value + (uint64_t)addend;
+                    half = 0x80ull;
+                    limit = 0xffull;
+                    break;
+                default:
+                    narrow = false;
+                    break;
+                }
+                if (narrow && value + half > limit)
+                {
+                    executable_lane_fail_detail(error, EXECUTABLE_ERROR_FIXUP, EXECUTABLE_CAUSE_NONE, value, limit, atom, target, fixup);
+                    return;
+                }
+            }
+        }
+    }
     if (layout->image_size < BUSTER_EXECUTABLE_MAX_ADDRESS)
     {
         return;
@@ -6351,9 +6430,10 @@ static inline __attribute__((always_inline)) void executable_resolve_mixed(Link*
         memcpy(got + 8 * (uint64_t)slot_of[symbol], &value, sizeof(value));
         written_references = _mm512_alignr_epi32(written_references, written_references, 1);
     }
-    if ((rare | outside) != 0)
+    (void)outside;
+    if (rare != 0)
     {
-        executable_resolve_rare(link, shared, layout, block, (uint64_t)rare | (uint64_t)outside << 16 | (uint64_t)(slotted & rare) << 32 | (uint64_t)(tls & 0xffff) << 48, error);
+        executable_resolve_rare(link, shared, layout, block, (uint64_t)rare | (uint64_t)(slotted & rare) << 32 | (uint64_t)(tls & 0xffff) << 48, error);
     }
 }
 
@@ -7463,11 +7543,20 @@ static void executable_capture_write(const Link* link, const ExecutableOptions* 
 
 // Lane 0's part once the layout is known: the arrays sized by it, the linker's sections' bytes, and the linker's
 // pieces. Returns false if the arena can't hold them.
-static bool executable_prepare(Arena* arena, ExecutableShared* shared, const ExecutableLayout* layout, uint32_t lanes, uint32_t symbols)
+static bool executable_prepare(Arena* arena, ExecutableShared* shared, const ExecutableLayout* layout, uint32_t lanes, const Link* link)
 {
     const uint64_t parts = BUSTER_LANE_PARTS_PER_LANE * (uint64_t)lanes;
     shared->got = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, 8 * (layout->got_slots + 1));
-    shared->far_addresses = layout->image_size >= BUSTER_EXECUTABLE_MAX_ADDRESS ? BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, symbols) : 0;
+    const uint32_t symbols = link->symbols.count;
+    for (SymbolId symbol = 1; symbol < symbols && !shared->far_absolutes; symbol += 1)
+    {
+        if (link->symbols.source[symbol] == BUSTER_LINK_SOURCE_ABSOLUTE)
+        {
+            const int64_t relative = (int64_t)(link->symbols.value[symbol] - layout->base);
+            shared->far_absolutes = relative < INT32_MIN || relative > INT32_MAX;
+        }
+    }
+    shared->far_addresses = layout->image_size >= BUSTER_EXECUTABLE_MAX_ADDRESS || shared->far_absolutes ? BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, symbols) : 0;
     if (shared->far_addresses != 0)
     {
         memset(shared->far_addresses, 0, (uint64_t)symbols * sizeof(*shared->far_addresses));
@@ -9809,7 +9898,7 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
         executable_lane_fail(executable_error(shared, EXECUTABLE_PHASE_LAYOUT, lane, lanes), EXECUTABLE_ERROR_MEMORY, 0, 0, 0);
     }
     arena_pop_to(scratch.arena, sorted);
-    if (laid_out && lane == 0 && !executable_prepare(scratch.arena, shared, layout, lanes, link->symbols.count))
+    if (laid_out && lane == 0 && !executable_prepare(scratch.arena, shared, layout, lanes, link))
     {
         executable_lane_fail(executable_error(shared, EXECUTABLE_PHASE_LAYOUT, lane, lanes), EXECUTABLE_ERROR_MEMORY, 0, 0, 0);
     }
@@ -9820,7 +9909,7 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
     lane_sync();
     // A link that reaches the 32-bit references' limit: lane 0 checks each fixup to a farther symbol, after every lane
     // has placed its atoms, and publishes the full addresses the 64-bit and GOT-mediated fixups use.
-    if (ok && laid_out && shared->far_addresses != 0 && layout->image_size >= BUSTER_EXECUTABLE_MAX_ADDRESS)
+    if (ok && laid_out && shared->far_addresses != 0)
     {
         if (lane == 0)
         {
@@ -10002,7 +10091,7 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
         .imports = shared != 0 && shared->scope == BUSTER_EXECUTABLE_SCOPE_IMPORTS ? shared->dynamic_bits : 0,
         .relaxable = shared != 0 ? shared->relaxable_bits : 0,
         .zero_abs64 = shared != 0 && shared->scope == BUSTER_EXECUTABLE_SCOPE_IMPORTS && !shared->pie ? shared->dynamic_bits : 0,
-        .checked = !proven,
+        .checked = !proven || (shared != 0 && shared->far_absolutes),
     };
     if (ok)
     {

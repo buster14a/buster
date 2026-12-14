@@ -1242,6 +1242,7 @@ static void foreign_driver_test_cases(ForeignTestTally* tally, const char* direc
             },
         },
         {
+            // A call to a far absolute is refused (#5021): its PC32 field cannot hold the distance.
             .name = "call_out_of_range",
             .arguments = {
                 files->objects[FOREIGN_DRIVER_TEST_CALL],
