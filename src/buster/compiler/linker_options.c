@@ -54,6 +54,9 @@ struct LinkerOptions
     // resolve or not. Named (not only value) so link-foreign merges it with those spellings in argument order.
     bool refuse_shlib_undefined;
     bool shlib_undefined_given;
+    // -z execstack / -z noexecstack, last of them: 0 unset (an input's request is refused), 1 an executable stack,
+    // 2 a non-executable one (the option overrides any input's request) (#5031).
+    uint32_t executable_stack;
     // --build-id's style (#5044), last of them: 0 the writer's own hash (bare --build-id too), 1 sha1, 2 md5,
     // 3 uuid, 4 the 0xHEX bytes decoded into build_id. An unrecognized style warns (build_id_warn) and resets to 0.
     uint32_t build_id_style;
@@ -70,6 +73,46 @@ struct LinkerOptions
     bool resource;
 };
 
+// GNU ld's getopt_long_only (#5023): a long option may be spelled with one dash as with two (only multi-letter
+// options starting with 'o' need two, -o being a short option). These are the long names whose double-dash form
+// the drivers take; the single-dash spelling is rewritten into `buffer` (or the argument returned unchanged
+// when it is no such spelling, or would not fit).
+static const char* const linker_options_long_names[] = {
+    "allow-shlib-undefined", "as-needed", "build-id", "dedup-unwind", "disable-new-dtags", "discard-none",
+    "dynamic-list", "eh-frame-hdr", "enable-new-dtags", "end-group", "entry", "export-dynamic", "export-dynamic-symbol",
+    "export-dynamic-symbol-list", "fatal-warnings",
+    "gc-sections", "hash-style", "help", "incremental", "lanes", "merge-debug-strings", "merge-strings",
+    "no-allow-shlib-undefined", "no-as-needed", "no-dedup-unwind", "no-dynamic-linker", "no-gc-sections",
+    "no-incremental", "no-merge-debug-strings", "no-merge-strings", "no-undefined", "no-warn-rwx-segments",
+    "no-whole-archive", "plugin", "plugin-opt", "pop-state", "push-state", "scalar", "script", "soname",
+    "start-group", "startup-applies-irelative", "strip-all", "strip-debug", "sysroot", "time", "undefined",
+    "version-script", "whole-archive",
+};
+
+static const char* linker_options_single_dash(const char* argument, Arena* arena)
+{
+    const char* result = argument;
+    if (argument[0] == '-' && argument[1] != '-' && argument[1] != 0)
+    {
+        const char* equals = strchr(argument, '=');
+        const uint32_t name_length = (uint32_t)((equals != 0 ? equals : argument + strlen(argument)) - (argument + 1));
+        for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(linker_options_long_names); i += 1)
+        {
+            if (strlen(linker_options_long_names[i]) == name_length && memcmp(argument + 1, linker_options_long_names[i], name_length) == 0)
+            {
+                char* const copy = arena_push(arena, strlen(argument) + 2, 1);
+                if (copy != 0)
+                {
+                    copy[0] = '-';
+                    copy[1] = '-';
+                    strcpy(copy + 2, argument + 1);
+                    result = copy;
+                }
+            }
+        }
+    }
+    return result;
+}
 // A -z size value: a plain or 0x number, K/M/G scaling it by 1024 at each step, nothing left over.
 static bool linker_options_size(const char* text, uint64_t* size)
 {
@@ -91,7 +134,7 @@ static bool linker_options_size(const char* text, uint64_t* size)
 
 static bool linker_options_parse(LinkerOptions* options, int count, char** arguments, int* index, Arena* arena)
 {
-    const char* argument = arguments[*index];
+    const char* argument = linker_options_single_dash(arguments[*index], arena);
     // lld's -R is --rpath. GNU ld's -R FILE is --just-symbols, and only a directory argument is --rpath. Detect the
     // existing-file form below instead of silently changing its meaning.
     const bool legacy_rpath = argument[0] == '-' && argument[1] == 'R';
@@ -99,13 +142,14 @@ static bool linker_options_parse(LinkerOptions* options, int count, char** argum
                       strncmp(argument, "-rpath=", 7) == 0 || strncmp(argument, "--rpath=", 8) == 0 || legacy_rpath;
     const bool linkpath = strcmp(argument, "-rpath-link") == 0 || strcmp(argument, "--rpath-link") == 0 ||
                           strncmp(argument, "-rpath-link=", 12) == 0 || strncmp(argument, "--rpath-link=", 13) == 0;
-    const bool entry = strcmp(argument, "-e") == 0 || strcmp(argument, "--entry") == 0 || strncmp(argument, "--entry=", 8) == 0;
+    const bool entry = strcmp(argument, "-e") == 0 || strcmp(argument, "--entry") == 0 || strncmp(argument, "--entry=", 8) == 0 ||
+                       (argument[0] == '-' && argument[1] == 'e' && argument[2] != 0);
     const bool keyword = strncmp(argument, "-z", 2) == 0;
     bool handled = true;
     if (path || linkpath || entry || keyword)
     {
-        // -R/path and -znow are the joined short forms. An equals sign inside their value is literal.
-        const bool joined = (argument[1] == 'R' || keyword) && argument[2] != 0;
+        // -R/path, -znow and -eSYM are the joined short forms. An equals sign inside their value is literal.
+        const bool joined = (argument[1] == 'R' || keyword || (entry && argument[1] == 'e')) && argument[2] != 0;
         const char* equals = !joined ? strchr(argument, '=') : NULL;
         const char* value = joined ? argument + 2 : equals != NULL ? equals + 1 : NULL;
         if (value == NULL && *index + 1 < count)
@@ -267,7 +311,11 @@ static bool linker_options_parse(LinkerOptions* options, int count, char** argum
             options->no_undefined = strcmp(value, "defs") == 0;
             options->no_undefined_given = true;
         }
-        else if (strcmp(value, "relro") != 0 && strcmp(value, "noexecstack") != 0 && strcmp(value, "text") != 0)
+        else if (strcmp(value, "execstack") == 0 || strcmp(value, "noexecstack") == 0)
+        {
+            options->executable_stack = strcmp(value, "execstack") == 0 ? 1 : 2;
+        }
+        else if (strcmp(value, "relro") != 0 && strcmp(value, "text") != 0)
         {
             options->error = argument;
             options->error_value = joined ? NULL : value;
