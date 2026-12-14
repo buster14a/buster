@@ -138,7 +138,8 @@ typedef enum ForeignError
     // that isn't an object, more objects than a record holds, libraries decided again more often than the rounds'
     // room allows (no input then).
     FOREIGN_ERROR_UNSUPPORTED,
-    // An input only GCC's or LLVM's LTO plugin could link: an object with a .gnu.lto_* or .llvm.lto section, or raw
+    // An input only GCC's or LLVM's LTO plugin could link: a slim GCC object (one defining __gnu_lto_slim beside its
+    // .gnu.lto_* sections; a fat object's ordinary sections link without the plugin, its LTO sections dropped), or raw
     // LLVM bitcode. ForeignFailure.detail names the section or the bitcode, copied into the failure.
     FOREIGN_ERROR_PLUGIN,
     // An arena couldn't hold what a phase needs.
@@ -426,8 +427,9 @@ struct ForeignObject
     uint32_t* reloc_targets;
     uint64_t* reloc_sizes;
     uint64_t relocation_bytes;
-    // The index of its first .gnu.lto_* or .llvm.lto section, which only an LTO plugin can link, or 0 for none. The
-    // header passes find it; the vector one compares the first 16 bytes of each section's name in its section pass.
+    // The index of its first .gnu.lto_* or .llvm.lto section, or 0 for none. The header passes find it; the vector one
+    // compares the first 16 bytes of each section's name in its section pass. Only a slim object (foreign_object_slim)
+    // is refused for it: a fat object's LTO sections are SHF_EXCLUDE and drop.
     uint32_t lto_section;
     // The index of its first section named .note.ABI-tag, or 0 for none, which the vector header pass finds among the
     // names it reads: a static executable's or a dynamic one's ABI note is the first object's that has one
@@ -3418,6 +3420,25 @@ static bool foreign_headers_vector(ForeignObject* object, Arena* arena, ImportRe
     return result;
 }
 
+// Whether `object` is a slim GCC LTO object: it defines the common symbol __gnu_lto_slim, the marker GCC writes only
+// where the ordinary sections carry no code, so the LTO sections are the object. A fat object defines no such symbol
+// and links from its ordinary sections, its SHF_EXCLUDE .gnu.lto_* sections dropped, as GNU ld links it without the
+// plugin (buster#5032).
+static bool foreign_object_slim(const ForeignObject* object)
+{
+    static const char slim[] = "__gnu_lto_slim";
+    const ImportSymbols* table = &object->symbols;
+    bool result = false;
+    for (uint32_t index = 1; index < table->count && !result; index += 1)
+    {
+        const Elf64_Sym symbol = import_symbol(table, index);
+        String8 name = { 0 };
+        result = symbol.st_shndx != SHN_UNDEF && import_string(table->names, symbol.st_name, &name) &&
+                 name.length == sizeof(slim) - 1 && memcmp(name.pointer, slim, sizeof(slim) - 1) == 0;
+    }
+    return result;
+}
+
 // An object's headers, by the path's way; an archive member's header and bytes first. A library's object of references
 // has no headers: its global symbols are the library's references.
 static void foreign_object_headers(Foreign* foreign, uint32_t id, ForeignLane* lane)
@@ -3464,7 +3485,7 @@ static void foreign_object_headers(Foreign* foreign, uint32_t id, ForeignLane* l
         {
             foreign_fail(lane, foreign_import_failure(read, object->position, object->input, object->member));
         }
-        if (headers && object->lto_section != 0)
+        if (headers && object->lto_section != 0 && foreign_object_slim(object))
         {
             const Elf64_Shdr header = import_section_header(&object->elf, object->lto_section);
             String8 lto = { 0 };

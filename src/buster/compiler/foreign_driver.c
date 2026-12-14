@@ -140,7 +140,8 @@ static void foreign_driver_usage(void)
                     "dynamic symbols, and -S/--strip-debug the DWARF alone.\n"
                     "Archive groups, --whole-archive, --as-needed, -Bstatic and -Bdynamic retain input order.\n"
                     "-plugin PATH (GCC's liblto_plugin.so or LLVM's LLVMgold.so) and -plugin-opt=... are taken when no input needs\n"
-                    "the plugin; an object with .gnu.lto_* or .llvm.lto sections, or LLVM bitcode, is refused by name.\n"
+                    "the plugin; a slim LTO object (one defining __gnu_lto_slim) or LLVM bitcode is refused by name, and a\n"
+                    "fat object's ordinary sections link, its .gnu.lto_* or .llvm.lto sections dropped.\n"
                     "--time reports each stage's time on standard error.\n");
 }
 
