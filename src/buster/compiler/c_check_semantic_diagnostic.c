@@ -549,6 +549,23 @@ static const char* check_semantic_input(const Parser* parser, Preprocessor* pp, 
             result = check_warning_text(scratch, "named %s has zero width", subject);
         }
     }
+    else if (report->message == CHECK_INPUT_BITINT_WIDTH)
+    {
+        const bool unsigned_ = (report->detail & 1u) != 0;
+        result = (report->detail & 2u) != 0 ? (unsigned_ ? "unsigned _BitInt of bit sizes greater than 8388608 not supported" :
+                                                                          "signed _BitInt of bit sizes greater than 8388608 not supported") :
+                   unsigned_ ? "unsigned _BitInt must have a bit size of at least 1" :
+                               "signed _BitInt must have a bit size of at least 2";
+    }
+    else if (report->message == CHECK_INPUT_ATOMIC_TYPE)
+    {
+        static const char* const categories[] = { "incomplete", "array", "function", "atomic", "integer", "qualified" };
+        const String8 type = check_driver_warning_type(parser, pp, input, types, spell, scratch, report->type, report->type_spelling);
+        result = type.length == 0 ? NULL :
+                 check_warning_text(scratch, "_Atomic cannot be applied to %s type %.*s ",
+                                    categories[report->value < BUSTER_ARRAY_LENGTH(categories) ? (uint32_t)report->value : 0u],
+                                    (int)type.length, type.pointer);
+    }
     else if (report->message == CHECK_INPUT_FUNCTION_MEMBER)
     {
         result = check_warning_text(scratch, "field '%.*s' declared as a function", (int)name.length, name.pointer);
@@ -722,6 +739,10 @@ static const char* check_semantic_input(const Parser* parser, Preprocessor* pp, 
             const char* format = report->detail == CHECK_REDECLARATION_EXTERN ? "extern declaration of '%.*s' follows non-extern declaration" :
                                  "non-extern declaration of '%.*s' follows extern declaration";
             result = check_warning_text(scratch, format, (int)name.length, name.pointer);
+        }
+        else if (report->detail == CHECK_REDECLARATION_MEMBER)
+        {
+            result = check_warning_text(scratch, "duplicate member '%.*s'", (int)name.length, name.pointer);
         }
         else if (report->detail > CHECK_REDECLARATION_GENERIC && report->detail <= CHECK_REDECLARATION_NON_STATIC)
         {
@@ -960,7 +981,27 @@ static const char* check_semantic_requirement(const Parser* parser, Preprocessor
         }
         // C23's bool keyword is the type _Bool spells there (clang's printer's "bool" where the language has it).
         const bool boolean = cast && stop == run + 1 && parser->language.standard >= 2023 && parts[run].length == 5 && memcmp(parts[run].pointer, "_Bool", 5) == 0;
-        const char* builtin = boolean ? "bool" : cast && stop > run ? check_semantic_builtin_spelling(parts + run, stop - run) : NULL;
+        // A _BitInt's run keeps its keywords as written (#4862): `_BitInt` is no PARSE_KIND_TYPE token, so the run
+        // before it is only the sign, which clang's printer spells `unsigned _BitInt(3)` (a bare `signed` dropped),
+        // never `unsigned int _BitInt(3)`.
+        const bool bitint = cast && stop < count &&
+                            (parser->tokens.names[first + stop] == C_NAME_BITINT || parser->tokens.names[first + stop] == C_NAME_EXTINT);
+        if (bitint && stop > run)
+        {
+            bool all_signed = true;
+            for (uint32_t k = run; all_signed && k < stop; k += 1)
+            {
+                const String8 word = parts[k];
+                all_signed = (word.length == 6 && memcmp(word.pointer, "signed", 6) == 0) ||
+                             (word.length == 8 && memcmp(word.pointer, "__signed", 8) == 0) ||
+                             (word.length == 10 && memcmp(word.pointer, "__signed__", 10) == 0);
+            }
+            for (uint32_t k = run; all_signed && k < stop; k += 1)
+            {
+                dropped[k] = 1;
+            }
+        }
+        const char* builtin = boolean ? "bool" : cast && stop > run && !bitint ? check_semantic_builtin_spelling(parts + run, stop - run) : NULL;
         if (builtin != NULL)
         {
             parts[run] = (String8){ .pointer = (char*)builtin, .length = strlen(builtin) };
@@ -3810,6 +3851,20 @@ static const char* check_semantic_expression(const Parser* parser, Preprocessor*
             result = "static assertion expression is not an integral constant expression";
             *location = keyword < parser->tokens.count ? keyword + 2 : check_semantic_first_token(parser, token);
         }
+        else if (report->message == CHECK_MESSAGE_ICE && check_semantic_assertion_keyword(parser, token) < parser->tokens.count)
+        {
+            // A static assertion whose condition is no integral constant expression (a variable-length array's
+            // size, #4860): clang's words at the condition, ranged over it, not the generic ICE error at its end.
+            const uint32_t keyword = check_semantic_assertion_keyword(parser, token);
+            result = "static assertion expression is not an integral constant expression";
+            *location = keyword + 2;
+            const uint32_t close = keyword + 1 < parser->tokens.count ? parser->tree.parents[keyword + 1] : parser->tokens.count;
+            const uint32_t end = close < parser->tokens.count ? check_constant_punctuation(parser, keyword + 2, close, PARSE_KIND_COMMA) : 0;
+            if (end > keyword + 2)
+            {
+                pp_diagnostic_range_tokens(pp, parse_source_index(&parser->tokens, keyword + 2), parse_source_index(&parser->tokens, end - 1));
+            }
+        }
         else if (first < parser->tokens.count)
         {
             if (!check_program_switch_type(types, value.type))
@@ -4126,6 +4181,29 @@ static const char* check_semantic_expression(const Parser* parser, Preprocessor*
                 check_semantic_range(parser, pp, graph->tokens[second], true);
             }
         }
+        else if (report->message == CHECK_MESSAGE_ACTION && report->diagnostic == CHECK_DIAG_INCOMPLETE && op == CHECK_OP_VARARGS &&
+                 graph->members != NULL && graph->members[node] == CBUILTIN_VA_ARG && node < stream->count)
+        {
+            // va_arg of an incomplete type (#4858, clang's CheckVAArg): at the type name, ranged over it.
+            const uint32_t effect = graph->argument_offsets[node];
+            const TypeId requested = effect < stream->varargs_count && stream->varargs[effect].node == node ? stream->varargs[effect].requested_type : 0;
+            uint32_t opening = token;
+            while (opening > 0 && !(parser->tree.parents[opening] == token &&
+                                    (parser->tree.roles[opening] == PARSE_ROLE_OPEN_CALL || parser->tree.roles[opening] == PARSE_ROLE_OPEN_KEYWORD)))
+            {
+                opening -= 1;
+            }
+            const uint32_t comma = opening < token ? check_constant_punctuation(parser, opening + 1, token, PARSE_KIND_COMMA) : token;
+            const uint32_t first = comma < token ? comma + 1 : token;
+            const String8 type = requested != 0 ? check_driver_warning_type(parser, pp, input, types, spell, scratch, requested, first) : (String8){ 0 };
+            *location = first;
+            if (first < token && token < count)
+            {
+                pp_diagnostic_range_tokens(pp, parse_source_index(&parser->tokens, first), parse_source_index(&parser->tokens, token - 1));
+            }
+            result = type.length == 0 ? NULL :
+                     check_warning_text(scratch, "second argument to 'va_arg' is of incomplete type %.*s", (int)type.length, type.pointer);
+        }
         else if (report->diagnostic == CHECK_DIAG_INCOMPATIBLE && op == CHECK_OP_CAST && operand_type != 0 && token + 1 < parser->tokens.count &&
                  parser->tree.roles[token] == PARSE_ROLE_CLOSE_CAST && node < stream->count && graph->types != NULL &&
                  check_action_is_scalar(types, type_conversion_operand(types, graph->types[node])) &&
@@ -4163,6 +4241,25 @@ static const char* check_semantic_expression(const Parser* parser, Preprocessor*
             result = type.length == 0 ? NULL :
                      to_union ? check_warning_text(scratch, "cast to union type from type %.*s not present in union", (int)type.length, type.pointer) :
                                 check_warning_text(scratch, "used type %.*s where arithmetic or pointer type is required", (int)type.length, type.pointer);
+        }
+        else if (report->diagnostic == CHECK_DIAG_INCOMPATIBLE && op == CHECK_OP_CAST && operand_type != 0 && token < parser->tokens.count &&
+                 parser->tree.roles[token] == PARSE_ROLE_CLOSE_CAST && node < stream->count && graph->types != NULL &&
+                 (check_action_kind(types, type_strip_aligned(types, graph->types[node])) == BUSTER_TYPE_KIND_FUNCTION ||
+                  (type_kind_is_array(check_action_kind(types, type_strip_aligned(types, graph->types[node]))) &&
+                   type_is_complete(types, type_strip_aligned(types, graph->types[node])))))
+        {
+            // A cast to a complete array or function type (#4861, clang's CheckCStyleCast used-type error), at the
+            // cast's `(` ranged over its type name: neither is an arithmetic or pointer type a cast may name.
+            const TypeId target = graph->types[node];
+            const String8 type = check_driver_warning_type(parser, pp, input, types, spell, scratch, target, check_input_operand_type_spelling(input, parser, node));
+            const uint32_t open = check_warning_graph_void_opener(parser, token);
+            *location = open < parser->tokens.count ? open : token;
+            if (open < token && token < count)
+            {
+                pp_diagnostic_range_tokens(pp, parse_source_index(&parser->tokens, open), parse_source_index(&parser->tokens, token));
+            }
+            result = type.length == 0 ? NULL :
+                     check_warning_text(scratch, "used type %.*s where arithmetic or pointer type is required", (int)type.length, type.pointer);
         }
         else if (report->diagnostic == CHECK_DIAG_INCOMPATIBLE && op == CHECK_OP_CAST && operand_type != 0 && token + 1 < parser->tokens.count &&
                  parser->tree.roles[token] == PARSE_ROLE_CLOSE_CAST && node < stream->count && graph->types != NULL &&
