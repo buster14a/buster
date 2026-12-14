@@ -4326,6 +4326,28 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
         }
     }
     {
+        // -Map/--cref (#5034): the map file carries the memory configuration, the output sections with
+        // their input sections, and driver_pick's cross-reference lines (defined in FIRST, called by CALL).
+        ForeignTestPath map_path;
+        snprintf(map_path, sizeof(map_path), "%s/fdriver_link_map.map", directory);
+        char* arguments[] = {
+            (char*)"-pie",
+            (char*)"-dynamic-linker",
+            interpreter.pointer,
+            files->objects[FOREIGN_DRIVER_TEST_CALL],
+            files->objects[FOREIGN_DRIVER_TEST_FIRST],
+            (char*)"-Map",
+            map_path,
+            (char*)"--cref",
+        };
+        foreign_driver_test_invoke(tally, directory, "link_map", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+        const String8 map = foreign_test_read(arena, map_path);
+        foreign_test_expect(tally, foreign_driver_test_contains(map, "Memory Configuration") && foreign_driver_test_contains(map, ".text") &&
+                                         foreign_driver_test_contains(map, "fdriver_first") && foreign_driver_test_contains(map, "Cross Reference Table") &&
+                                         foreign_driver_test_contains(map, "driver_pick"),
+                            "the map file carries sections, inputs and the cref table", map.pointer);
+    }
+    {
         // --sysroot (#4983): a script's absolute member resolves under the sysroot directory, which here is
         // the fixture directory itself holding the poison library under the member's absolute name.
         ForeignTestPath script;
