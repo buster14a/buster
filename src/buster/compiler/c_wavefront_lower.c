@@ -537,19 +537,27 @@ static inline __attribute__((always_inline)) bool wf_can_start_type(const WfEngi
            (k == WF_TOK_IDENT && wf_bind_sym_kind(eng->binds[data]) == WF_SYM_TYPEDEF);
 }
 
+static inline __attribute__((always_inline)) void wf_member_l1_put(
+    WfEngine* eng, uint32_t h, uint32_t fkey, WfVal pv, uint32_t fi)
+{
+    const uint32_t l1_idx = h >> (32u - BUSTER_WF_MEMB_L1_SHIFT);
+    WfMemberCache* const l1 = eng->member_l1 + l1_idx;
+    l1->full_key = fkey;
+    l1->field_idx = fi;
+    l1->packed_val = pv;
+    eng->member_l1_dirty[l1_idx >> 6] |= UINT64_C(1) << (l1_idx & 63u);
+}
+
 static void wf_member_insert(WfEngine* eng, uint32_t struct_id, uint32_t field_id, uint32_t byte_off, uint32_t field_type)
 {
     const uint32_t fkey = ((struct_id & 0x1fffu) << 19) | (field_id & 0x7ffffu);
     const uint32_t h = fkey * UINT32_C(0x9e3779b1);
-    const uint32_t l1_idx = h >> (32u - BUSTER_WF_MEMB_L1_SHIFT);
-    WfMemberCache* const l1 = eng->member_l1 + l1_idx;
-    l1->full_key = fkey;
-    l1->packed_val = wf_val_pack(0u, BUSTER_WF_VAL_LVAL, field_type, (int32_t)byte_off);
-    eng->member_l1_dirty[l1_idx >> 6] |= UINT64_C(1) << (l1_idx & 63u);
+    const WfVal pv = wf_val_pack(0u, BUSTER_WF_VAL_LVAL, field_type, (int32_t)byte_off);
 
+    uint32_t fi = 0u;
     if (__builtin_expect(struct_id < BUSTER_WF_MAX_STRUCTS && eng->struct_field_count + 1u < eng->struct_field_cap, 1))
     {
-        const uint32_t fi = ++eng->struct_field_count;
+        fi = ++eng->struct_field_count;
         eng->struct_fields[fi] = (WfStructField){
             .field_id = field_id,
             .byte_off = byte_off,
@@ -575,6 +583,8 @@ static void wf_member_insert(WfEngine* eng, uint32_t struct_id, uint32_t field_i
         wf_fail_cold(eng, "struct field table capacity exceeded");
     }
 
+    wf_member_l1_put(eng, h, fkey, pv, fi);
+
     uint32_t idx = h >> (32u - BUSTER_WF_MEMB_SHIFT);
     for (uint32_t p = 0u; p < BUSTER_WF_MEMB_SETS; p += 1u)
     {
@@ -591,6 +601,7 @@ static void wf_member_insert(WfEngine* eng, uint32_t struct_id, uint32_t field_i
                 set->full_key[w] = fkey;
                 set->byte_off[w] = byte_off;
                 set->field_type[w] = field_type;
+                set->field_idx[w] = fi;
                 return;
             }
         }
@@ -603,11 +614,8 @@ static void wf_member_update_cold(WfEngine* eng, uint32_t struct_id, uint32_t fi
 {
     const uint32_t fkey = ((struct_id & 0x1fffu) << 19) | (field_id & 0x7ffffu);
     const uint32_t h = fkey * UINT32_C(0x9e3779b1);
-    const uint32_t l1_idx = h >> (32u - BUSTER_WF_MEMB_L1_SHIFT);
-    WfMemberCache* const l1 = eng->member_l1 + l1_idx;
-    l1->full_key = fkey;
-    l1->packed_val = wf_val_pack(0u, BUSTER_WF_VAL_LVAL, field_type, (int32_t)byte_off);
-    eng->member_l1_dirty[l1_idx >> 6] |= UINT64_C(1) << (l1_idx & 63u);
+    const WfVal pv = wf_val_pack(0u, BUSTER_WF_VAL_LVAL, field_type, (int32_t)byte_off);
+    uint32_t fi = 0u;
     uint32_t idx = h >> (32u - BUSTER_WF_MEMB_SHIFT);
     for (uint32_t p = 0u; p < BUSTER_WF_MEMB_SETS; p += 1u)
     {
@@ -618,12 +626,19 @@ static void wf_member_update_cold(WfEngine* eng, uint32_t struct_id, uint32_t fi
             {
                 set->byte_off[w] = byte_off;
                 set->field_type[w] = field_type;
+                fi = set->field_idx[w];
+                wf_member_l1_put(eng, h, fkey, pv, fi);
                 return;
             }
-            if (set->full_key[w] == 0u) return;
+            if (set->full_key[w] == 0u)
+            {
+                wf_member_l1_put(eng, h, fkey, pv, 0u);
+                return;
+            }
         }
         idx = (idx + 1u) & BUSTER_WF_MEMB_MASK;
     }
+    wf_member_l1_put(eng, h, fkey, pv, fi);
 }
 
 BUSTER_WF_PRESERVE_COLD static void wf_materialize_struct_cold(WfEngine* eng, uint32_t sid);
@@ -661,11 +676,7 @@ static WfVal wf_member_lookup_l2(WfEngine* eng, uint32_t fkey)
         {
             const uint32_t w = (uint32_t)__builtin_ctz(eq);
             const WfVal pv = wf_val_pack(0u, BUSTER_WF_VAL_LVAL, set->field_type[w], (int32_t)set->byte_off[w]);
-            const uint32_t l1_idx = h >> (32u - BUSTER_WF_MEMB_L1_SHIFT);
-            WfMemberCache* const l1 = eng->member_l1 + l1_idx;
-            l1->full_key = fkey;
-            l1->packed_val = pv;
-            eng->member_l1_dirty[l1_idx >> 6] |= UINT64_C(1) << (l1_idx & 63u);
+            wf_member_l1_put(eng, h, fkey, pv, set->field_idx[w]);
             return pv;
         }
         if (_mm_cmpeq_epi32_mask(keys, _mm_setzero_si128()) != 0)
@@ -674,6 +685,38 @@ static WfVal wf_member_lookup_l2(WfEngine* eng, uint32_t fkey)
         }
         idx = (idx + 1u) & BUSTER_WF_MEMB_MASK;
     }
+    return wf_val_pack(0u, BUSTER_WF_VAL_LVAL, wf_ty_scalar(2u, false), 0);
+}
+
+BUSTER_WF_PRESERVE_COLD
+static WfVal wf_member_lookup_l2_fi(WfEngine* eng, uint32_t fkey, uint32_t* out_fi)
+{
+    wf_ensure_struct_parsed(eng, fkey >> 19);
+    const __m128i vfk = _mm_set1_epi32((int)fkey);
+    const uint32_t h = fkey * UINT32_C(0x9e3779b1);
+    uint32_t idx = h >> (32u - BUSTER_WF_MEMB_SHIFT);
+
+    for (uint32_t p = 0u; p < 128u; p += 1u)
+    {
+        const WfMemberSet* const set = eng->members + idx;
+        const __m128i keys = _mm_load_si128((const __m128i*)set->full_key);
+        const uint32_t eq = (uint32_t)_mm_cmpeq_epi32_mask(keys, vfk);
+        if (__builtin_expect(eq != 0u, 1))
+        {
+            const uint32_t w = (uint32_t)__builtin_ctz(eq);
+            const WfVal pv = wf_val_pack(0u, BUSTER_WF_VAL_LVAL, set->field_type[w], (int32_t)set->byte_off[w]);
+            const uint32_t fi = set->field_idx[w];
+            wf_member_l1_put(eng, h, fkey, pv, fi);
+            *out_fi = fi;
+            return pv;
+        }
+        if (_mm_cmpeq_epi32_mask(keys, _mm_setzero_si128()) != 0)
+        {
+            break;
+        }
+        idx = (idx + 1u) & BUSTER_WF_MEMB_MASK;
+    }
+    *out_fi = 0u;
     return wf_val_pack(0u, BUSTER_WF_VAL_LVAL, wf_ty_scalar(2u, false), 0);
 }
 
@@ -686,6 +729,19 @@ static inline __attribute__((always_inline)) WfVal wf_member_lookup(WfEngine* en
         return c->packed_val;
     }
     return wf_member_lookup_l2(eng, fkey);
+}
+
+static inline __attribute__((always_inline)) WfVal wf_member_lookup_fi(
+    WfEngine* eng, uint32_t struct_id, uint32_t field_id, uint32_t* out_fi)
+{
+    const uint32_t fkey = ((struct_id & 0x1fffu) << 19) | (field_id & 0x7ffffu);
+    const WfMemberCache* const c = eng->member_l1 + ((fkey * UINT32_C(0x9e3779b1)) >> (32u - BUSTER_WF_MEMB_L1_SHIFT));
+    if (__builtin_expect(c->full_key == fkey, 1))
+    {
+        *out_fi = c->field_idx;
+        return c->packed_val;
+    }
+    return wf_member_lookup_l2_fi(eng, fkey, out_fi);
 }
 
 static inline uint32_t wf_val_arrow_struct_id(const WfEngine* eng, WfVal v)
@@ -7415,16 +7471,16 @@ static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty
                 {
                     const uint32_t sid = (target_ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
                     const uint32_t fid = datas[p + 1u];
-                    const WfVal mf = wf_member_lookup(eng, sid, fid);
+                    uint32_t fi = 0u;
+                    const WfVal mf = wf_member_lookup_fi(eng, sid, fid, &fi);
                     target_off += wf_val_disp(mf);
                     target_ty = wf_val_type(mf);
                     if (first_des && fr->is_struct && sid <= eng->struct_count)
                     {
-                        uint32_t fi = eng->structs[sid].first_field;
-                        while (fi != 0u && eng->struct_fields[fi].field_id != fid) fi = eng->struct_fields[fi].next_field;
                         uint32_t nxt = fi != 0u ? eng->struct_fields[fi].next_field : 0u;
-                        if (fi != 0u && !wf_ty_is_bitfield(eng->struct_fields[fi].field_type) &&
-                            wf_type_byte_size(eng, eng->struct_fields[fi].field_type) > 0u)
+                        if (__builtin_expect(fi != 0u && eng->structs[sid].has_overlap &&
+                                             !wf_ty_is_bitfield(eng->struct_fields[fi].field_type) &&
+                                             wf_type_byte_size(eng, eng->struct_fields[fi].field_type) > 0u, 0))
                         {
                             const uint32_t cur_bo = eng->struct_fields[fi].byte_off;
                             while (nxt != 0u && eng->struct_fields[nxt].byte_off <= cur_bo &&
@@ -8711,16 +8767,16 @@ static uint32_t wf_init_global_step_cold(
                 {
                     const uint32_t sid = (target_ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
                     const uint32_t fid = datas[p + 1u];
-                    const WfVal mf = wf_member_lookup(eng, sid, fid);
+                    uint32_t fi = 0u;
+                    const WfVal mf = wf_member_lookup_fi(eng, sid, fid, &fi);
                     target_off += (uint32_t)wf_val_disp(mf);
                     target_ty = wf_val_type(mf);
                     if (first_des && fr->is_struct && sid <= eng->struct_count)
                     {
-                        uint32_t fi = eng->structs[sid].first_field;
-                        while (fi != 0u && eng->struct_fields[fi].field_id != fid) fi = eng->struct_fields[fi].next_field;
                         uint32_t nxt = fi != 0u ? eng->struct_fields[fi].next_field : 0u;
-                        if (fi != 0u && !wf_ty_is_bitfield(eng->struct_fields[fi].field_type) &&
-                            wf_type_byte_size(eng, eng->struct_fields[fi].field_type) > 0u)
+                        if (__builtin_expect(fi != 0u && eng->structs[sid].has_overlap &&
+                                             !wf_ty_is_bitfield(eng->struct_fields[fi].field_type) &&
+                                             wf_type_byte_size(eng, eng->struct_fields[fi].field_type) > 0u, 0))
                         {
                             const uint32_t cur_bo = eng->struct_fields[fi].byte_off;
                             while (nxt != 0u && eng->struct_fields[nxt].byte_off <= cur_bo &&

@@ -823,24 +823,24 @@ struct WfL2Set
 _Static_assert(sizeof(WfL2Set) == 64u, "WfL2Set must be one 64B cache line");
 _Static_assert(BUSTER_WF_MAX_IDENTS <= 524288u, "ident_id must fit in 19 bits for WfMemberCache full_key");
 
-// 16 KB L1D direct-mapped struct-member cache entry (16 bytes; pre-baked WfVal -> 1 load + 1 OR!).
+// 16 KB L1D direct-mapped struct-member cache entry (16 bytes; pre-baked WfVal + O(1) field_idx!).
 typedef struct WfMemberCache WfMemberCache;
 struct WfMemberCache
 {
     uint32_t full_key;
-    uint32_t pad;
+    uint32_t field_idx;
     WfVal packed_val;
 } __attribute__((aligned(16)));
 _Static_assert(sizeof(WfMemberCache) == 16u, "WfMemberCache must be 16 bytes");
 
-// 64 KB 4-way flat global struct-member cache line (full_key = (sid<<16)|fid is unique; 1 SSE compare!).
+// 512 KB 4-way flat global struct-member cache line (full_key = (sid<<19)|fid is unique; 1 SSE compare!).
 typedef struct WfMemberSet WfMemberSet;
 struct WfMemberSet
 {
     uint32_t full_key[4];
     uint32_t byte_off[4];
     uint32_t field_type[4];
-    uint32_t pad[4];
+    uint32_t field_idx[4];
 } __attribute__((aligned(64)));
 _Static_assert(sizeof(WfMemberSet) == 64u, "WfMemberSet must be one 64B cache line");
 
