@@ -47,11 +47,19 @@ Debug, sanitizer and fuzz exports are rejected. This is not a Tier 1
 self-host qualification.
 
 The self-hosted compiler must pass 14 smoke commands from the correctness
-inventory: baked tables, lexer, encoder, branch sizing, dataflow, link, types,
-refinement on `src`, lanes, IR, calling convention, diagnostics, bindings and
-x86 semantics. The tool verifies that each command still exists in
+inventory: lexer, refinement on `src`, baked tables, branch sizing, encoder,
+x86 semantics, dataflow, diagnostics, lanes, types, link, calling convention,
+IR and bindings. The tool verifies that each command still exists in
 `tools/ci/correctness.tests`; commented-out or `-old` inventory lines do not
-count. Costly optional cross-check flags are omitted.
+count. Costly optional cross-check flags are omitted. The smoke commands, whose
+peaks are a few hundred MiB, run at once (#4618): as many as the CPUs the gate
+may run on, or the optional argument after the timeout, the longest first.
+One at a time they took 603 s of a merge-queue job's 922 s step on a Xeon
+8573C, `test-lexer` 277 s of it, and 80 s on an EPYC 9V45. Their logs, timing
+rows and lines keep the list's order and sequence numbers, whatever order they
+end in. The first that fails, or passes its deadline, stops the others with
+SIGKILL to their groups, and the gate fails once it has reaped and recorded
+every one it started.
 
 Five original deterministic probes cover wrapping arithmetic/unsigned char,
 aggregate calls and floating point, static-data/function-pointer relocations,
@@ -82,7 +90,7 @@ count, exported argv, all command logs, per-command monotonic wall time, the
 command's peak RSS and its status, generated probe sources, and both compared
 outputs. `PASS` is written only after every check succeeds; partial reports
 survive errors and timeouts. The summary separates bootstrap compilation, host
-linking, smoke tests and probes, and records both compiler sizes. Large
+linking, smoke tests (their wall time, with how many ran at once) and probes, and records both compiler sizes. Large
 bootstrap objects/compiler binaries are not uploaded by default. Raw timings
 are CI artifacts, not checked-in measurements. Any durable performance
 campaign belongs in `buster14a/buster-performance` under its measurement
@@ -111,7 +119,11 @@ The standalone harness tests require only a C compiler (`cc`), not a built
 Buster or AVX-512. They use subprocess stand-ins to test failures, signals, timeouts,
 missing/empty outputs, failed smoke/execution, object/executable byte
 differences, invalid lists, duplicate/missing sources, stale directories,
-inventory drift and argv containing spaces/quotes. Two timeout cases fork a
+inventory drift and argv containing spaces/quotes. The passing case's smoke
+commands each see another running and never more than the harness's 4 jobs,
+and its timing rows keep the list's order; a failing smoke command stops a
+30-second one in under 10 seconds, a smoke command past its deadline keeps
+status 124, and a job count of 0 is refused. Two timeout cases fork a
 SIGTERM-ignoring descendant: one parent exits on SIGTERM and the other ignores
 it. A test-only child subreaper verifies that both descendants die from SIGKILL
 and reaps them, cleaning up even if the runner regresses; both timing rows must
