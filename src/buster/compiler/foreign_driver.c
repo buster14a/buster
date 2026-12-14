@@ -78,6 +78,10 @@ struct ForeignDriver
     String8* dynamic_list;
     uint32_t dynamic_list_count;
     uint32_t dynamic_list_capacity;
+    // --require-defined's names (#5034): forced references like -u's, checked after the resolution.
+    String8* require_defined;
+    uint32_t require_defined_count;
+    uint32_t require_defined_capacity;
     // --version-script's global and local patterns (#4989), in file order across every script given.
     String8* version_globals;
     uint32_t version_global_count;
@@ -923,6 +927,45 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
                 fprintf(stderr, "link-foreign: invalid or missing value for %s\n", argument);
             }
         }
+        else if (strcmp(argument, "--require-defined") == 0 || foreign_starts_with(argument, "--require-defined="))
+        {
+            const char* equals = strchr(argument, '=');
+            const char* value = equals != 0 ? equals + 1 : i + 1 < argc ? argv[++i] : 0;
+            valid = value != 0 && value[0] != 0;
+            if (valid && driver->require_defined_count == driver->require_defined_capacity)
+            {
+                const uint32_t capacity = driver->require_defined_capacity != 0 ? driver->require_defined_capacity * 2 : 8;
+                String8* grown = BUSTER_ARENA_PUSH_ARRAY(arena, String8, capacity);
+                valid = grown != 0;
+                if (valid)
+                {
+                    if (driver->require_defined_count != 0)
+                    {
+                        memcpy(grown, driver->require_defined, (uint64_t)driver->require_defined_count * sizeof(String8));
+                    }
+                    driver->require_defined = grown;
+                    driver->require_defined_capacity = capacity;
+                }
+            }
+            if (valid)
+            {
+                driver->require_defined[driver->require_defined_count++] = foreign_string(value);
+            }
+            else
+            {
+                fprintf(stderr, "link-foreign: invalid or missing value for %s\n", argument);
+            }
+        }
+        else if (strcmp(argument, "--undefined-version") == 0)
+        {
+            // Accepted without effect (#5034): GNU ld takes it for lld compatibility; undefined version
+            // references are already left to the loader here unless --no-undefined-version asked otherwise.
+        }
+        else if (strcmp(argument, "--no-undefined-version") == 0)
+        {
+            // Undefined version needs are refused, with the needed libraries' references (#5034).
+            driver->refuse_shlib_undefined = true;
+        }
         else if (strcmp(argument, "--dynamic-list") == 0 || foreign_starts_with(argument, "--dynamic-list="))
         {
             const char* equals = strchr(argument, '=');
@@ -1146,6 +1189,24 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
         if (valid && driver->kind == RUNTIME_KIND_SHARED && !driver->entry_given)
         {
             driver->entry = (String8){ 0 };
+        }
+        if (valid && driver->require_defined_count != 0)
+        {
+            // --require-defined's names are command references (they pull archive members, as -u's do);
+            // foreign_arguments reserved only the entry's slot, so the array grows by the names here.
+            String8* grown = BUSTER_ARENA_PUSH_ARRAY(arena, String8, driver->command.undefined_count + driver->require_defined_count + 1);
+            valid = grown != 0;
+            if (valid)
+            {
+                if (driver->command.undefined_count != 0)
+                {
+                    memcpy(grown, driver->command.undefined, (uint64_t)driver->command.undefined_count * sizeof(String8));
+                }
+                memcpy(grown + driver->command.undefined_count, driver->require_defined,
+                       (uint64_t)driver->require_defined_count * sizeof(String8));
+                driver->command.undefined = grown;
+                driver->command.undefined_count += driver->require_defined_count;
+            }
         }
         if (valid && driver->entry.length != 0)
         {
@@ -2166,6 +2227,27 @@ static int foreign_driver_link(ForeignDriverRun* run)
     {
         foreign_run_lanes(&foreign, lanes, 0);
         succeeded = foreign.failure.error == FOREIGN_ERROR_NONE;
+        bool require_failed = false;
+        if (succeeded && driver.require_defined_count != 0)
+        {
+            // --require-defined (#5034): each name must stand defined after the resolution, as GNU ld words it.
+            for (uint32_t r = 0; succeeded && r < driver.require_defined_count; r += 1)
+            {
+                const String8 required = driver.require_defined[r];
+                const uint32_t named = foreign_find_name(&foreign, (const uint8_t*)required.pointer, (uint32_t)required.length,
+                                                         link_hash((const uint8_t*)required.pointer, required.length));
+                const bool defined = named != 0 && foreign.names.resolution[named - 1] != FOREIGN_RESOLUTION_UNDEFINED;
+                if (!defined)
+                {
+                    if (!driver.quiet)
+                    {
+                        fprintf(stderr, "link-foreign: required symbol `%.*s' not defined\n", (int)required.length, required.pointer);
+                    }
+                    succeeded = false;
+                    require_failed = true;
+                }
+            }
+        }
         const bool versions = foreign.failure.error == FOREIGN_ERROR_LIBRARY_UNDEFINED || foreign.failure.error == FOREIGN_ERROR_LIBRARY_VERSION;
         const ForeignInput* const failed = foreign.failure.input < foreign.input_count ? &foreign.inputs[foreign.failure.input] : NULL;
         // The C driver's link says of a -l no directory has what GNU ld says (ForeignDriver.c_driver).
@@ -2179,7 +2261,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
         {
             fprintf(stderr, "error: cannot find -l%.*s\n", (int)failed->name.length, failed->name.pointer);
         }
-        else if (!succeeded && !driver.quiet)
+        else if (!succeeded && !require_failed && !driver.quiet)
         {
             static const char* const messages[] = {
                 "none",

@@ -4360,6 +4360,27 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
         }
     }
     {
+        // --require-defined (#5034): a defined name links, an absent one is refused by name after the
+        // resolution, as GNU ld words it; --undefined-version is taken without effect.
+        char* defined_arguments[] = {
+            (char*)"-static",
+            files->objects[FOREIGN_DRIVER_TEST_START],
+            (char*)"--require-defined=_start",
+            (char*)"--undefined-version",
+        };
+        foreign_driver_test_invoke(tally, directory, "require_defined", "-o", defined_arguments, BUSTER_ARRAY_LENGTH(defined_arguments), true, 42, arena);
+        char* missing_arguments[] = {
+            (char*)"-static",
+            files->objects[FOREIGN_DRIVER_TEST_START],
+            (char*)"--require-defined",
+            (char*)"driver_nosuch",
+        };
+        const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "require_defined_missing", missing_arguments,
+                                                                  BUSTER_ARRAY_LENGTH(missing_arguments), arena);
+        foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "required symbol `driver_nosuch' not defined"),
+                            "--require-defined refuses an undefined name by name", diagnostic.pointer);
+    }
+    {
         // -Map/--cref (#5034): the map file carries the memory configuration, the output sections with
         // their input sections, and driver_pick's cross-reference lines (defined in FIRST, called by CALL).
         ForeignTestPath map_path;
