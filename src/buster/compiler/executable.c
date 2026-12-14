@@ -730,6 +730,8 @@ struct ExecutableOptions
     bool noseparate_code;
     // --orphan-handling's: 0 unset, 1 warn/place, 2 error. Only a scripted layout places orphans.
     uint32_t orphan_handling;
+    // -z notext: ABS64 fixups in text atoms take dynamic relocations (DT_TEXTREL) instead of a refusal.
+    bool notext;
     // --no-eh-frame-hdr: no .eh_frame_hdr section (and no PT_GNU_EH_FRAME) however many FDEs there are.
     bool no_eh_frame_hdr;
     // --build-id's style (#5044): 0 the writer's own 16-byte hash, 1 sha1 (20 bytes), 2 md5 (16), 3 uuid (16 random

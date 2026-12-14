@@ -1343,6 +1343,24 @@ static void foreign_driver_conversion_error(const Foreign* foreign, ForeignLinkR
                 (int)foreign->names.length[name], foreign->names.bytes[name], (int)path.length, path.pointer);
         return;
     }
+    // A writable+executable input section ("awx", #5022) is refused by name: the input and its section.
+    if (result.import.error == IMPORT_ERROR_UNSUPPORTED && result.object != 0 && result.object < foreign->object_count && result.import.section != 0)
+    {
+        const ForeignObject* object = &foreign->objects[result.object];
+        if (result.import.section < object->elf.section_count)
+        {
+            const Elf64_Shdr header = import_section_header(&object->elf, result.import.section);
+            String8 section_name = { 0 };
+            if ((header.sh_flags & (SHF_ALLOC | SHF_WRITE | SHF_EXECINSTR)) == (SHF_ALLOC | SHF_WRITE | SHF_EXECINSTR) &&
+                import_section_name(&object->elf, &header, &section_name))
+            {
+                const String8 path = foreign->inputs[object->input].path;
+                fprintf(stderr, "link-foreign: unsupported input: section %.*s in %.*s is writable and executable (\"awx\"), which link-foreign refuses rather than dropping a permission\n",
+                        (int)section_name.length, section_name.pointer, (int)path.length, path.pointer);
+                return;
+            }
+        }
+    }
     String8 shared_library = { 0 };
     if (runtime_kind_is_static(kind) && result.error == FOREIGN_LINK_ERROR_UNSUPPORTED)
     {
@@ -2519,6 +2537,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
                 .max_page_size = driver.linker.max_page_size,
                 .image_base = driver.image_base,
                 .has_image_base = driver.has_image_base,
+                .notext = driver.linker.notext,
                 .no_eh_frame_hdr = driver.linker.no_eh_frame_hdr,
                 .executable_stack = driver.linker.executable_stack == 1,
                 .build_id_style = driver.linker.build_id_style,
