@@ -27,7 +27,6 @@ static void check_init_test_old_style_bounds(CheckTest* test)
                   (count == 0 || !check_init_old_style_designator(&parser, count - 1, count));
         for (uint32_t path = 0; bounded && path < 2; path += 1)
         {
-            parser.options.scalar = path == 0;
             bounded = !check_init_history_needed(&parser, 0, count);
         }
         if (count >= 3)
@@ -37,7 +36,6 @@ static void check_init_test_old_style_bounds(CheckTest* test)
             parser.tree.roles[count - 1] = PARSE_ROLE_CLOSE_TERNARY;
             for (uint32_t path = 0; bounded && path < 2; path += 1)
             {
-                parser.options.scalar = path == 0;
                 bounded = !check_init_old_style_designator(&parser, count - 2, count) &&
                           !check_init_history_needed(&parser, 0, count);
                 parser.tree.roles[count - 1] = PARSE_ROLE_ASSIGN;

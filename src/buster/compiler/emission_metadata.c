@@ -201,47 +201,19 @@ struct EmissionResolved
     uint32_t size;
 };
 
-static __attribute__((unused)) EmissionCheck emission_metadata_check(const EmissionMetadata* metadata, const EmissionLayout* layout, bool scalar);
-static __attribute__((unused)) EmissionCheck emission_metadata_plan(const EmissionMetadata* metadata, const EmissionLayout* layout, bool scalar,
+static __attribute__((unused)) EmissionCheck emission_metadata_check(const EmissionMetadata* metadata, const EmissionLayout* layout);
+static __attribute__((unused)) EmissionCheck emission_metadata_plan(const EmissionMetadata* metadata, const EmissionLayout* layout,
                                                                     EmissionMetadataPlan* result);
 static __attribute__((unused)) EmissionCheck emission_metadata_resolve(const EmissionMetadata* metadata, const EmissionLayout* layout,
-                                                                       const EmissionStorage* storage, bool scalar, EmissionResolved* result);
+                                                                       const EmissionStorage* storage, EmissionResolved* result);
 static __attribute__((unused)) uint32_t emission_anchor_offset(const EmissionLayout* layout, EmissionAnchor at);
 
-// Both row validators receive a structurally complete layout from emission_metadata_check.
-static EmissionCheck emission_layout_check_scalar(const EmissionLayout* layout)
-{
-    EmissionCheck check = { .error = EMISSION_OK, .part = EMISSION_NONE };
-    const uint32_t count = layout->count;
-    const uint32_t size = layout->size;
-    const uint32_t* const starts = layout->starts;
-    const uint32_t* const ends = layout->ends;
-    uint32_t previous = 0;
-    for (uint32_t i = 0; check.error == EMISSION_OK && i < count; i += 1)
-    {
-        const uint32_t start = starts[i];
-        const uint32_t end = ends[i];
-        if (start < previous || end < start || end > size)
-        {
-            check.error = EMISSION_INVALID;
-            check.part = EMISSION_LAYOUT;
-            check.index = i;
-        }
-        previous = end;
-    }
-    return check;
-}
 
 // Contiguous validation only: sparse event-to-record resolution below uses scalar loads rather than AVX-512 gathers.
 // The same first invalid record as the exact path, including errors at a batch boundary. Masked tails need no slack.
-static EmissionCheck emission_layout_check(const EmissionLayout* layout, bool scalar)
+static EmissionCheck emission_layout_check(const EmissionLayout* layout)
 {
     EmissionCheck check;
-    if (scalar)
-    {
-        check = emission_layout_check_scalar(layout);
-    }
-    else
     {
         const uint32_t count = layout->count;
         const uint32_t size = layout->size;
@@ -303,7 +275,7 @@ static uint32_t emission_anchor_offset(const EmissionLayout* layout, EmissionAnc
     return offset;
 }
 
-static EmissionCheck emission_metadata_check(const EmissionMetadata* metadata, const EmissionLayout* layout, bool scalar)
+static EmissionCheck emission_metadata_check(const EmissionMetadata* metadata, const EmissionLayout* layout)
 {
     EmissionCheck check = {
         .error = EMISSION_INVALID,
@@ -324,7 +296,7 @@ static EmissionCheck emission_metadata_check(const EmissionMetadata* metadata, c
             check.part = EMISSION_LAYOUT;
             if (layout != NULL && (layout->count == 0 || (layout->starts != NULL && layout->ends != NULL)))
             {
-                check = emission_layout_check(layout, scalar);
+                check = emission_layout_check(layout);
                 const uint32_t count = layout->count;
                 EmissionAnchor previous = { 0 };
                 for (uint32_t i = 0; check.error == EMISSION_OK && i < sources; i += 1)
@@ -414,7 +386,7 @@ static EmissionCheck emission_metadata_check(const EmissionMetadata* metadata, c
     return check;
 }
 
-static EmissionCheck emission_metadata_plan(const EmissionMetadata* metadata, const EmissionLayout* layout, bool scalar, EmissionMetadataPlan* result)
+static EmissionCheck emission_metadata_plan(const EmissionMetadata* metadata, const EmissionLayout* layout, EmissionMetadataPlan* result)
 {
     EmissionCheck check = {
         .error = EMISSION_INVALID,
@@ -422,7 +394,7 @@ static EmissionCheck emission_metadata_plan(const EmissionMetadata* metadata, co
     };
     if (result != NULL)
     {
-        check = emission_metadata_check(metadata, layout, scalar);
+        check = emission_metadata_check(metadata, layout);
         if (check.error == EMISSION_OK)
         {
             *result = (EmissionMetadataPlan){
@@ -435,7 +407,7 @@ static EmissionCheck emission_metadata_plan(const EmissionMetadata* metadata, co
 }
 
 static EmissionCheck emission_metadata_resolve(const EmissionMetadata* metadata, const EmissionLayout* layout, const EmissionStorage* storage,
-                                               bool scalar, EmissionResolved* result)
+                                               EmissionResolved* result)
 {
     EmissionCheck check = {
         .error = EMISSION_INVALID,
@@ -443,7 +415,7 @@ static EmissionCheck emission_metadata_resolve(const EmissionMetadata* metadata,
     };
     if (storage != NULL && result != NULL)
     {
-        check = emission_metadata_check(metadata, layout, scalar);
+        check = emission_metadata_check(metadata, layout);
         if (check.error == EMISSION_OK)
         {
             const uint32_t source_count = metadata->source_count;

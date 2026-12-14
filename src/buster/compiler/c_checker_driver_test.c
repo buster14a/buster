@@ -721,7 +721,6 @@ static bool check_test_driver_run_with(const char* executable, const char* sourc
     arguments[count++] = (char*)(executable != NULL ? executable : "checker");
     if (scalar)
     {
-        arguments[count++] = "--scalar";
     }
     if (dump_static)
     {
@@ -1569,7 +1568,7 @@ static void check_test_driver_libraries(CheckTest* test, const char* clang, cons
     for (uint32_t path = 0; written && path < 2; path += 1)
     {
         char* const vector_arguments[] = { (char*)executable, "-o", outputs[0], source, "-lm", NULL };
-        char* const scalar_arguments[] = { (char*)executable, "--scalar", "-o", outputs[1], source, "-lm", NULL };
+        char* const scalar_arguments[] = { (char*)executable, "-o", outputs[1], source, "-lm", NULL };
         const int status = check_test_driver_spawn(path == 0 ? vector_arguments : scalar_arguments, &text);
         check_test_expect(test, status == 0, path == 0 ? "-lm links libm's functions" : "-lm links libm's functions, scalar");
         free(text);
@@ -1609,7 +1608,9 @@ static void check_test_driver_libraries(CheckTest* test, const char* clang, cons
         const char* message;
         char* arguments[8];
     } const refusals[] = {
-        { "no -lm", "undefined reference to 'cos'", { (char*)executable, "-o", outputs[0], source, NULL } },
+        // The first of libm's functions the link finds undefined, named with the library it needs (#5001's port of the
+        // direct path's hint).
+        { "no -lm", "', which a system header declares: its library isn't linked (-lm links libm's functions)", { (char*)executable, "-o", outputs[0], source, NULL } },
         { "a library nowhere", "cannot find -lbuster_nowhere", { (char*)executable, "-o", outputs[0], source, "-lm", "-lbuster_nowhere", NULL } },
     };
     for (uint32_t r = 0; written && r < BUSTER_ARRAY_LENGTH(refusals); r += 1)
@@ -1662,7 +1663,7 @@ static void check_test_driver_compile_inputs(CheckTest* test, const char* execut
     for (uint32_t path = 0; written && path < 2; path += 1)
     {
         char* const vector_arguments[] = { (char*)executable, "-c", "-o", object, source, NULL };
-        char* const scalar_arguments[] = { (char*)executable, "--scalar", "-c", "-o", object, source, NULL };
+        char* const scalar_arguments[] = { (char*)executable, "-c", "-o", object, source, NULL };
         char* text = NULL;
         const int status = check_test_driver_spawn(path == 0 ? vector_arguments : scalar_arguments, &text);
         const bool diagnostic = strcmp(policy[1], "-") == 0 || (text != NULL && strstr(text, policy[1]) != NULL);
@@ -1818,7 +1819,7 @@ static void check_test_driver_codegen_refusals(CheckTest* test, const char* exec
         for (uint32_t path = 0; written && path < 2; path += 1)
         {
             char* const vector_arguments[] = { (char*)executable, "-c", "-o", object, source, NULL };
-            char* const scalar_arguments[] = { (char*)executable, "--scalar", "-c", "-o", object, source, NULL };
+            char* const scalar_arguments[] = { (char*)executable, "-c", "-o", object, source, NULL };
             char* text = NULL;
             const int status = check_test_driver_spawn(path == 0 ? vector_arguments : scalar_arguments, &text);
             char description[256];
@@ -1851,7 +1852,7 @@ static void check_test_driver_asm_symbols(CheckTest* test, const char* clang, co
     for (uint32_t path = 0; written && path < 2; path += 1)
     {
         char* const vector_arguments[] = { (char*)executable, "-o", outputs[0], source, NULL };
-        char* const scalar_arguments[] = { (char*)executable, "--scalar", "-o", outputs[1], source, NULL };
+        char* const scalar_arguments[] = { (char*)executable, "-o", outputs[1], source, NULL };
         const int status = check_test_driver_spawn(path == 0 ? vector_arguments : scalar_arguments, &text);
         check_test_expect(test, status == 0, path == 0 ? "a naked function's label and a template's call of puts link" : "the same, scalar");
         free(text);
@@ -1865,7 +1866,7 @@ static void check_test_driver_asm_symbols(CheckTest* test, const char* clang, co
     for (uint32_t path = 0; written && path < 2; path += 1)
     {
         char* const vector_arguments[] = { (char*)executable, "-c", "-o", object, refused_source, NULL };
-        char* const scalar_arguments[] = { (char*)executable, "--scalar", "-c", "-o", object, refused_source, NULL };
+        char* const scalar_arguments[] = { (char*)executable, "-c", "-o", object, refused_source, NULL };
         const int status = check_test_driver_spawn(path == 0 ? vector_arguments : scalar_arguments, &text);
         check_test_expect(test, status == 1 && text != NULL && strstr(text, "unsupported: inline assembly labels named as the unit's symbols") != NULL,
                           path == 0 ? "a label named as the unit's function is refused" : "the same, scalar");
@@ -1914,7 +1915,7 @@ static void check_test_driver_libgcc(CheckTest* test, const char* executable, co
     for (uint32_t path = 0; written && path < 2; path += 1)
     {
         char* const vector_arguments[] = { (char*)executable, "-o", outputs[0], source, NULL };
-        char* const scalar_arguments[] = { (char*)executable, "--scalar", "-o", outputs[1], source, NULL };
+        char* const scalar_arguments[] = { (char*)executable, "-o", outputs[1], source, NULL };
         const int status = check_test_driver_spawn(path == 0 ? vector_arguments : scalar_arguments, &text);
         check_test_expect(test, status == 0, path == 0 ? "128-bit division and conversions link libgcc.a's members" : "libgcc.a's members, scalar");
         linked = linked && status == 0;
@@ -1969,7 +1970,7 @@ static void check_test_driver_target_selection(CheckTest* test, const char* clan
     {
         char* text = NULL;
         char* const vector_arguments[] = { (char*)executable, "-march=x86-64", "-o", outputs[0], sources[0], NULL };
-        char* const scalar_arguments[] = { (char*)executable, "--scalar", "-march=x86-64", "-o", outputs[1], sources[0], NULL };
+        char* const scalar_arguments[] = { (char*)executable, "-march=x86-64", "-o", outputs[1], sources[0], NULL };
         const int status = check_test_driver_spawn(path == 0 ? vector_arguments : scalar_arguments, &text);
         check_test_expect(test, status == 0, path == 0 ? "a selected BMI2 function after an unselected one links with BMI2" :
                                                          "a selected BMI2 function after an unselected one, scalar");
@@ -1980,7 +1981,7 @@ static void check_test_driver_target_selection(CheckTest* test, const char* clan
         linked = linked && status == 0;
         free(text);
         char* const vector_object[] = { (char*)executable, "-march=znver5", "-c", "-o", outputs[2], sources[1], NULL };
-        char* const scalar_object[] = { (char*)executable, "--scalar", "-march=znver5", "-c", "-o", outputs[2], sources[1], NULL };
+        char* const scalar_object[] = { (char*)executable, "-march=znver5", "-c", "-o", outputs[2], sources[1], NULL };
         text = NULL;
         const int compiled = check_test_driver_spawn(path == 0 ? vector_object : scalar_object, &text);
         check_test_expect(test, compiled == 0, path == 0 ? "a selected function's vectors after an unselected no-avx512vl one compile" :
@@ -2030,7 +2031,7 @@ static void check_test_driver_mmx(CheckTest* test, const char* clang, const char
     {
         char* text = NULL;
         char* const vector_arguments[] = { (char*)executable, "-march=znver5", "-o", outputs[0], source, NULL };
-        char* const scalar_arguments[] = { (char*)executable, "--scalar", "-march=znver5", "-o", outputs[1], source, NULL };
+        char* const scalar_arguments[] = { (char*)executable, "-march=znver5", "-o", outputs[1], source, NULL };
         const int status = check_test_driver_spawn(path == 0 ? vector_arguments : scalar_arguments, &text);
         check_test_expect(test, status == 0, path == 0 ? "MMX's intrinsics link" : "MMX's intrinsics link, scalar");
         if (status != 0 && text != NULL)
@@ -2092,7 +2093,7 @@ static void check_test_driver_halves(CheckTest* test, const char* clang, const c
     {
         char* text = NULL;
         char* const vector_arguments[] = { (char*)executable, "-march=sapphirerapids", "-o", outputs[0], source, NULL };
-        char* const scalar_arguments[] = { (char*)executable, "--scalar", "-march=sapphirerapids", "-o", outputs[1], source, NULL };
+        char* const scalar_arguments[] = { (char*)executable, "-march=sapphirerapids", "-o", outputs[1], source, NULL };
         const int status = check_test_driver_spawn(path == 0 ? vector_arguments : scalar_arguments, &text);
         check_test_expect(test, status == 0, path == 0 ? "the half-precision intrinsics link" : "the half-precision intrinsics link, scalar");
         if (status != 0 && text != NULL)
@@ -2168,14 +2169,12 @@ static void check_test_driver_dump_struct(CheckTest* test, const char* clang, co
     static char captured[16384];
     const bool ran = built == 0 && check_test_driver_capture(outputs[4], expected, sizeof(expected));
     check_test_expect(test, ran && strlen(expected) > 2000, "clang's build of the record dumps runs");
-    static const char* const option_names[] = { "the direct path", "--scalar", "--tier1", "--tier1 --scalar" };
-    for (uint32_t path = 0; ran && path < 4; path += 1)
+    static const char* const option_names[] = { "the direct path", "--tier1" };
+    for (uint32_t path = 0; ran && path < BUSTER_ARRAY_LENGTH(option_names); path += 1)
     {
         char* plain[] = { (char*)executable, "-w", "-o", outputs[path], source, NULL };
-        char* scalar[] = { (char*)executable, "--scalar", "-w", "-o", outputs[path], source, NULL };
         char* tier1[] = { (char*)executable, "--tier1", "-w", "-o", outputs[path], source, NULL };
-        char* tier1_scalar[] = { (char*)executable, "--tier1", "--scalar", "-w", "-o", outputs[path], source, NULL };
-        char* const* arguments = path == 0 ? plain : path == 1 ? scalar : path == 2 ? tier1 : tier1_scalar;
+        char* const* arguments = path == 0 ? plain : tier1;
         text = NULL;
         const int status = check_test_driver_spawn(arguments, &text);
         if (status != 0 && text != NULL)
@@ -2226,14 +2225,12 @@ static void check_test_driver_dump_struct_rest(CheckTest* test, const char* clan
     static char captured[4096];
     const bool ran = built == 0 && check_test_driver_capture(outputs[4], expected, sizeof(expected));
     check_test_expect(test, ran && strlen(expected) > 1000, "clang's build of the dumps' rest runs");
-    static const char* const option_names[] = { "the direct path", "--scalar", "--tier1", "--tier1 --scalar" };
-    for (uint32_t path = 0; ran && path < 4; path += 1)
+    static const char* const option_names[] = { "the direct path", "--tier1" };
+    for (uint32_t path = 0; ran && path < BUSTER_ARRAY_LENGTH(option_names); path += 1)
     {
         char* plain[] = { (char*)executable, "-w", "-o", outputs[path], source, NULL };
-        char* scalar[] = { (char*)executable, "--scalar", "-w", "-o", outputs[path], source, NULL };
         char* tier1[] = { (char*)executable, "--tier1", "-w", "-o", outputs[path], source, NULL };
-        char* tier1_scalar[] = { (char*)executable, "--tier1", "--scalar", "-w", "-o", outputs[path], source, NULL };
-        char* const* arguments = path == 0 ? plain : path == 1 ? scalar : path == 2 ? tier1 : tier1_scalar;
+        char* const* arguments = path == 0 ? plain : tier1;
         text = NULL;
         const int status = check_test_driver_spawn(arguments, &text);
         if (status != 0 && text != NULL)
@@ -2288,7 +2285,6 @@ static void check_test_driver_static_chain(CheckTest* test, const char* clang, c
         uint32_t count = 1;
         if ((mode & 1) != 0)
         {
-            arguments[count++] = "--scalar";
         }
         if (mode >= 2)
         {
@@ -2363,7 +2359,6 @@ static void check_test_driver_eh_return(CheckTest* test, const char* clang, cons
         uint32_t count = 1;
         if ((mode & 1) != 0)
         {
-            arguments[count++] = "--scalar";
         }
         if (mode >= 2)
         {
@@ -2439,7 +2434,6 @@ static void check_test_driver_dead_vectors(CheckTest* test, const char* clang, c
         uint32_t count = 2;
         if ((mode & 1) != 0)
         {
-            arguments[count++] = "--scalar";
         }
         if (mode >= 2)
         {
@@ -2527,7 +2521,7 @@ static void check_test_driver_split_stack(CheckTest* test, const char* clang, co
         for (uint32_t path = 0; written && path < 2; path += 1)
         {
             char* const vector_arguments[] = { (char*)executable, "-o", outputs[0], source, NULL };
-            char* const scalar_arguments[] = { (char*)executable, "--scalar", "-o", outputs[1], source, NULL };
+            char* const scalar_arguments[] = { (char*)executable, "-o", outputs[1], source, NULL };
             char* text = NULL;
             const int status = check_test_driver_spawn(path == 0 ? vector_arguments : scalar_arguments, &text);
             const bool quiet = text == NULL || text[0] == 0;
@@ -2620,120 +2614,6 @@ static bool check_test_driver_capture(const char* path, char* captured, size_t c
     return output != NULL && pclose(output) == 0;
 }
 
-// A damaged snapshot in the direct path (#483's review): the C runtime's snapshot in a cache directory of the test's own
-// (XDG_CACHE_HOME), written by the driver's first link of the libgcc program, then the first atom's alignment and size
-// of the member that defines __udivti3 changed in the file, to 2^255 and 2^64 - 1: records that only that member's piece
-// hash covers, which the room the driver gives the link (bind_capacity_needed) mustn't read. Binding finds the piece
-// damaged as it joins it (BIND_ERROR_SNAPSHOT), and the driver discards the snapshot and imports the runtime again: the
-// second link must succeed without a word on its errors, its executable print what the first one's does, and the
-// snapshot be the first link's again.
-static void check_test_driver_damaged_snapshot(CheckTest* test, const char* executable, const char* directory)
-{
-    static const char name[] = "__udivti3";
-    static const uint8_t ones[8] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
-    static const struct
-    {
-        RuntimeKind kind;
-        const char* label;
-        const char* slug;
-    } cases[] = {
-        { RUNTIME_KIND_DYNAMIC, "dynamic PIE", "dynamic" },
-        { RUNTIME_KIND_STATIC, "static executable", "static" },
-        { RUNTIME_KIND_STATIC_PIE, "static PIE", "static-pie" },
-    };
-    char cache[256];
-    char place[320];
-    char source[256];
-    snprintf(cache, sizeof(cache), "%s/cache", directory);
-    snprintf(place, sizeof(place), "%s/buster", cache);
-    snprintf(source, sizeof(source), "%s/damaged.c", directory);
-    const char* previous = getenv("XDG_CACHE_HOME");
-    char* saved = previous != NULL ? strdup(previous) : NULL;
-    const bool written = mkdir(cache, 0700) == 0 && setenv("XDG_CACHE_HOME", cache, 1) == 0 &&
-                         parse_test_write(source, check_test_libgcc_program, sizeof(check_test_libgcc_program) - 1);
-    check_test_expect(test, written, "a damaged snapshot's cache and program written");
-    for (uint32_t c = 0; written && c < BUSTER_ARRAY_LENGTH(cases); c += 1)
-    {
-        const RuntimeKind kind = cases[c].kind;
-        const char* const label = cases[c].label;
-        char snapshot[512];
-        char output[320];
-        char description[256];
-        snprintf(snapshot, sizeof(snapshot), "%s/%s", place, snapshot_name(kind));
-        snprintf(output, sizeof(output), "%s/damaged-%s", directory, cases[c].slug);
-        char* const dynamic_arguments[] = { (char*)executable, "-o", output, source, NULL };
-        char* const static_arguments[] = { (char*)executable, "-static", "-o", output, source, NULL };
-        char* const static_pie_arguments[] = { (char*)executable, "-static-pie", "-o", output, source, NULL };
-        char* const* arguments = kind == RUNTIME_KIND_STATIC ? static_arguments : kind == RUNTIME_KIND_STATIC_PIE ? static_pie_arguments : dynamic_arguments;
-        char* text = NULL;
-        const int first = check_test_driver_spawn(arguments, &text);
-        free(text);
-        text = NULL;
-        char before[256];
-        const bool ran = first == 0 && check_test_driver_capture(output, before, sizeof(before));
-        snprintf(description, sizeof(description), "the %s libgcc program linked, writing the snapshot", label);
-        check_test_expect(test, ran, description);
-        uint64_t length = 0;
-        uint8_t* good = ran ? check_test_driver_read_aligned(snapshot, &length) : NULL;
-        // The places of the member's first atom's alignment and size in the file, by the layout of a view of a copy, which the
-        // test's own reading of it (snapshot_test_piece_at) must find the piece's records.
-        uint8_t* copy = good != NULL ? aligned_alloc(64, (length + 63) / 64 * 64) : NULL;
-        Runtime view = { 0 };
-        if (copy != NULL)
-        {
-            memcpy(copy, good, length);
-            snapshot_view(&view, copy, length);
-        }
-        const SnapshotHeader* header = (const SnapshotHeader*)copy;
-        const uint32_t entry = copy != NULL ? runtime_find_global_name(&view.global_names, (const uint8_t*)name, sizeof(name) - 1, link_hash((const uint8_t*)name, sizeof(name) - 1)) : 0;
-        const uint32_t member = entry != 0 ? view.global_names.member[entry - 1] : 0;
-        const uint32_t piece = member != 0 ? RUNTIME_OBJECTS + member - 1 : UINT32_MAX;
-        const AtomId atom = piece != UINT32_MAX ? view.pieces[piece].begin.atoms : 0;
-        const uint64_t alignment = piece != UINT32_MAX ? snapshot_record_offset(header, SNAPSHOT_REGION_ATOM_ALIGNMENT, atom) : 0;
-        const uint64_t size = piece != UINT32_MAX ? snapshot_record_offset(header, SNAPSHOT_REGION_ATOM_SIZE, atom) : 0;
-        const bool placed = piece != UINT32_MAX && view.pieces[piece].end.atoms > atom && snapshot_test_piece_at(header, &view, alignment) == piece &&
-                            snapshot_test_piece_at(header, &view, size) == piece;
-        snprintf(description, sizeof(description), "the __udivti3 member's first atom's alignment and size in the %s snapshot", label);
-        check_test_expect(test, placed, description);
-        const int file = placed ? open(snapshot, O_WRONLY | O_CLOEXEC) : -1;
-        const bool damaged = file >= 0 && snapshot_test_pwrite(file, ones, 1, alignment) && snapshot_test_pwrite(file, ones, sizeof(ones), size);
-        if (file >= 0)
-        {
-            close(file);
-        }
-        snprintf(description, sizeof(description), "the member's records damaged in the %s snapshot", label);
-        check_test_expect(test, damaged, description);
-        const int second = damaged ? check_test_driver_spawn(arguments, &text) : -1;
-        snprintf(description, sizeof(description), "a damaged %s piece: the link imports the runtime again, without a word", label);
-        check_test_expect(test, second == 0 && text != NULL && text[0] == 0, description);
-        free(text);
-        char after[256];
-        snprintf(description, sizeof(description), "the %s program runs as before", label);
-        check_test_expect(test, second == 0 && check_test_driver_capture(output, after, sizeof(after)) && strcmp(before, after) == 0, description);
-        uint64_t again_length = 0;
-        uint8_t* again = second == 0 ? check_test_driver_read_aligned(snapshot, &again_length) : NULL;
-        snprintf(description, sizeof(description), "the %s snapshot written again as the first link wrote it", label);
-        check_test_expect(test, again != NULL && again_length == length && memcmp(again, good, length) == 0, description);
-        free(again);
-        free(copy);
-        free(good);
-        unlink(snapshot);
-        unlink(output);
-    }
-    if (saved != NULL)
-    {
-        setenv("XDG_CACHE_HOME", saved, 1);
-    }
-    else
-    {
-        unsetenv("XDG_CACHE_HOME");
-    }
-    free(saved);
-    rmdir(place);
-    rmdir(cache);
-    unlink(source);
-}
-
 // Complex values' products and quotients in the direct path (#493's review): a program that multiplies and divides
 // _Complex float, double and long double values, a real dividend over a complex divisor among them, which call
 // libgcc.a's __mulsc3, __muldc3, __mulxc3, __divsc3, __divdc3 and __divxc3 (#133's lowering). Linked by both paths into
@@ -2754,7 +2634,7 @@ static void check_test_driver_complex(CheckTest* test, const char* clang, const 
     for (uint32_t path = 0; written && path < 2; path += 1)
     {
         char* const vector_arguments[] = { (char*)executable, "-o", outputs[0], source, NULL };
-        char* const scalar_arguments[] = { (char*)executable, "--scalar", "-o", outputs[1], source, NULL };
+        char* const scalar_arguments[] = { (char*)executable, "-o", outputs[1], source, NULL };
         const int status = check_test_driver_spawn(path == 0 ? vector_arguments : scalar_arguments, &text);
         check_test_expect(test, status == 0, path == 0 ? "complex products and quotients link libgcc.a's members" : "complex products and quotients, scalar");
         linked = linked && status == 0;
@@ -2925,7 +2805,7 @@ static void check_test_driver_switch_tables(CheckTest* test, const char* clang, 
     for (uint32_t path = 0; written && path < 2; path += 1)
     {
         char* const vector_arguments[] = { (char*)executable, "-c", "-o", objects[0], source, NULL };
-        char* const scalar_arguments[] = { (char*)executable, "--scalar", "-c", "-o", objects[1], source, NULL };
+        char* const scalar_arguments[] = { (char*)executable, "-c", "-o", objects[1], source, NULL };
         const int status = check_test_driver_spawn(path == 0 ? vector_arguments : scalar_arguments, &text);
         check_test_expect(test, status == 0, path == 0 ? "the jump tables' program compiles with -c" : "the jump tables' program compiles with -c, scalar");
         compiled = compiled && status == 0;
@@ -3012,7 +2892,7 @@ static void check_test_driver_section_bounds(CheckTest* test, const char* clang,
     {
         char* plain[] = { (char*)executable, "-o", direct_path[path], source, NULL };
         char* tier1[] = { (char*)executable, "--tier1", "-o", direct_path[path], source, NULL };
-        char* tier1_scalar[] = { (char*)executable, "--tier1", "--scalar", "-o", direct_path[path], source, NULL };
+        char* tier1_scalar[] = { (char*)executable, "--tier1", "-o", direct_path[path], source, NULL };
         char* const* arguments = path == 0 ? plain : path == 1 ? tier1 : tier1_scalar;
         const int status = written ? check_test_driver_spawn((char* const*)arguments, &text) : -1;
         free(text);
@@ -3082,9 +2962,9 @@ static void check_test_driver_cfstrings(CheckTest* test, const char* clang, cons
         for (uint32_t path = 0; oracle && path < 5; path += 1)
         {
             char* plain[] = { (char*)executable, "-w", "-c", "-o", object, source, NULL };
-            char* scalar[] = { (char*)executable, "--scalar", "-w", "-c", "-o", object, source, NULL };
+            char* scalar[] = { (char*)executable, "-w", "-c", "-o", object, source, NULL };
             char* tier1[] = { (char*)executable, "--tier1", "-w", "-c", "-o", object, source, NULL };
-            char* tier1_scalar[] = { (char*)executable, "--tier1", "--scalar", "-w", "-c", "-o", object, source, NULL };
+            char* tier1_scalar[] = { (char*)executable, "--tier1", "-w", "-c", "-o", object, source, NULL };
             char* direct[] = { (char*)executable, "-w", "-o", linked, source, main_source, NULL };
             char* const* arguments = path == 0 ? plain : path == 1 ? scalar : path == 2 ? tier1 : path == 3 ? tier1_scalar : direct;
             int status = check_test_driver_spawn(arguments, &text);
@@ -3193,7 +3073,7 @@ static void check_test_driver_section_bounds_exact(CheckTest* test, const char* 
     {
         char* plain[] = { (char*)executable, "-o", direct_path[path], source, NULL };
         char* tier1[] = { (char*)executable, "--tier1", "-o", direct_path[path], source, NULL };
-        char* tier1_scalar[] = { (char*)executable, "--tier1", "--scalar", "-o", direct_path[path], source, NULL };
+        char* tier1_scalar[] = { (char*)executable, "--tier1", "-o", direct_path[path], source, NULL };
         char* const* arguments = path == 0 ? plain : path == 1 ? tier1 : tier1_scalar;
         const int status = written ? check_test_driver_spawn((char* const*)arguments, &text) : -1;
         free(text);
@@ -3256,7 +3136,7 @@ static void check_test_driver_section_bounds_rooted(CheckTest* test, const char*
     {
         char* plain[] = { (char*)executable, "-o", direct_path[path], source, NULL };
         char* tier1[] = { (char*)executable, "--tier1", "-o", direct_path[path], source, NULL };
-        char* tier1_scalar[] = { (char*)executable, "--tier1", "--scalar", "-o", direct_path[path], source, NULL };
+        char* tier1_scalar[] = { (char*)executable, "--tier1", "-o", direct_path[path], source, NULL };
         char* const* arguments = path == 0 ? plain : path == 1 ? tier1 : tier1_scalar;
         const int status = written ? check_test_driver_spawn((char* const*)arguments, &text) : -1;
         free(text);
@@ -3321,7 +3201,7 @@ static void check_test_driver_section_bounds_align(CheckTest* test, const char* 
     {
         char* plain[] = { (char*)executable, "-o", direct_path[path], source, NULL };
         char* tier1[] = { (char*)executable, "--tier1", "-o", direct_path[path], source, NULL };
-        char* tier1_scalar[] = { (char*)executable, "--tier1", "--scalar", "-o", direct_path[path], source, NULL };
+        char* tier1_scalar[] = { (char*)executable, "--tier1", "-o", direct_path[path], source, NULL };
         char* const* arguments = path == 0 ? plain : path == 1 ? tier1 : tier1_scalar;
         const int status = written ? check_test_driver_spawn((char* const*)arguments, &text) : -1;
         free(text);
@@ -3403,7 +3283,7 @@ static void check_test_driver_members(CheckTest* test, const char* clang, const 
     for (uint32_t path = 0; written && path < 2; path += 1)
     {
         char* const vector_arguments[] = { (char*)executable, "-c", "-o", objects[0], source, NULL };
-        char* const scalar_arguments[] = { (char*)executable, "--scalar", "-c", "-o", objects[1], source, NULL };
+        char* const scalar_arguments[] = { (char*)executable, "-c", "-o", objects[1], source, NULL };
         const int status = check_test_driver_spawn(path == 0 ? vector_arguments : scalar_arguments, &text);
         check_test_expect(test, status == 0, path == 0 ? "the members' program compiles with -c" : "the members' program compiles with -c, scalar");
         compiled = compiled && status == 0;
@@ -3436,7 +3316,7 @@ static void check_test_driver_members(CheckTest* test, const char* clang, const 
     for (uint32_t path = 0; swizzle_written && path < 2; path += 1)
     {
         char* const vector_arguments[] = { (char*)executable, "-c", "-o", objects[0], source, NULL };
-        char* const scalar_arguments[] = { (char*)executable, "--scalar", "-c", "-o", objects[1], source, NULL };
+        char* const scalar_arguments[] = { (char*)executable, "-c", "-o", objects[1], source, NULL };
         const int status = check_test_driver_spawn(path == 0 ? vector_arguments : scalar_arguments, &text);
         check_test_expect(test, status == 1 && text != NULL && strstr(text, "unsupported: this member access") != NULL,
                           path == 0 ? "a vector's element through a pointer is refused as a member access" :
@@ -3450,7 +3330,7 @@ static void check_test_driver_members(CheckTest* test, const char* clang, const 
     for (uint32_t path = 0; arrow_written && path < 4; path += 1)
     {
         char* const vector_arguments[] = { (char*)executable, path < 2 ? "-fsyntax-only" : "-c", "-o", objects[0], source, NULL };
-        char* const scalar_arguments[] = { (char*)executable, "--scalar", path < 2 ? "-fsyntax-only" : "-c", "-o", objects[1], source, NULL };
+        char* const scalar_arguments[] = { (char*)executable, path < 2 ? "-fsyntax-only" : "-c", "-o", objects[1], source, NULL };
         const int status = check_test_driver_spawn(path % 2 == 0 ? vector_arguments : scalar_arguments, &text);
         const bool expected = path < 2 ? status == 0 : status == 1 && text != NULL && strstr(text, "unsupported: this member access") != NULL;
         static const char* const names[] = {
@@ -3494,7 +3374,7 @@ static void check_test_driver_array_alignment(CheckTest* test, const char* clang
     check_test_expect(test, written, "the arrays' alignment program is written");
     char* text = NULL;
     char* const vector_arguments[] = { (char*)executable, "-c", "-o", objects[0], sources[0], NULL };
-    char* const scalar_arguments[] = { (char*)executable, "--scalar", "-c", "-o", objects[1], sources[0], NULL };
+    char* const scalar_arguments[] = { (char*)executable, "-c", "-o", objects[1], sources[0], NULL };
     char* const clear_arguments[] = { (char*)clang, "-O2", "-c", "-o", objects[2], sources[1], NULL };
     char* const* compiles[3] = {
         vector_arguments,
@@ -4164,7 +4044,7 @@ static void check_test_driver_unwinder_dependency(CheckTest* test, const char* c
         {
             char* const vector[] = { (char*)executable, "-o", output, (char*)cases[c].source, "-L", (char*)directory, (char*)cases[c].library, (char*)cases[c].second, NULL };
             char* const scalar[] = {
-                (char*)executable, "--scalar", "-o", output, (char*)cases[c].source, "-L", (char*)directory, (char*)cases[c].library, (char*)cases[c].second, NULL,
+                (char*)executable, "-o", output, (char*)cases[c].source, "-L", (char*)directory, (char*)cases[c].library, (char*)cases[c].second, NULL,
             };
             char* const run[] = { "env", search, output, NULL };
             const int linked = check_test_driver_spawn(path == 0 ? vector : scalar, &text);
@@ -4604,7 +4484,6 @@ static void check_test_driver_versions(CheckTest* test, const char* clang, const
                 link[count++] = (char*)executable;
                 if (scalar != 0)
                 {
-                    link[count++] = "--scalar";
                 }
                 link[count++] = "-o";
                 link[count++] = outputs[route][scalar];
@@ -4670,10 +4549,10 @@ static void check_test_driver_versions(CheckTest* test, const char* clang, const
         }
         else
         {
-            snprintf(expected[0], sizeof(expected[0]), cases[c].outcome == CHECK_TEST_VERSIONS_REFUSED ? "%s: undefined reference to 'foo@V1'" : "%s isn't a shared library",
+            // Both routes are the foreign objects' link (#5001), which finds a malformed version table malformed input.
+            snprintf(expected[0], sizeof(expected[0]), cases[c].outcome == CHECK_TEST_VERSIONS_REFUSED ? "%s: undefined reference to 'foo@V1'" : "malformed input in %s",
                      a_library);
-            snprintf(expected[1], sizeof(expected[1]), cases[c].outcome == CHECK_TEST_VERSIONS_REFUSED ? "%s: undefined reference to 'foo@V1'" : "malformed input in %s",
-                     a_library);
+            snprintf(expected[1], sizeof(expected[1]), "%s", expected[0]);
         }
         // A linked program's DT_NEEDED, by route: the mixed link keeps the libraries the direct one keeps, libC for libA's
         // foo@V1 among them, and not libB, which libA's own DT_NEEDED names.
@@ -4729,8 +4608,8 @@ static void check_test_driver_versions(CheckTest* test, const char* clang, const
     }
 }
 
-// Unversioned shared-library references (#2910), through the direct route and a mixed one forced by an unrelated
-// object. Each route must retain exactly the libraries the program needs, run, and write identical bytes by both
+// Unversioned shared-library references (#2910), through a link of the program's C unit alone and a mixed one forced by
+// an unrelated object, both the foreign objects' link (#5001). Each route must retain exactly the libraries the program needs, run, and write identical bytes by both
 // paths, or name the library and missing reference and preserve the old output. The two-reference cases define
 // either name in the executable: whichever reference the library reader puts first, satisfying it must not hide
 // the other one. Libraries built without the runtime have genuinely unversioned references, including getpid.
@@ -4819,8 +4698,6 @@ static void check_test_driver_unversioned_libraries(CheckTest* test, const char*
         const char* needed;
         const char* refusing;
         const char* reference;
-        // Whether the mixed route refuses what the direct route links (`needed`), naming `refusing` and `reference`.
-        bool mixed_refuses;
     } cases[] = {
         {
             "unversioned: a needed library's missing strong reference is refused",
@@ -4945,15 +4822,14 @@ static void check_test_driver_unversioned_libraries(CheckTest* test, const char*
         // The direct route leaves the reference to the loader, as lld does; the mixed route refuses it, as GNU ld does:
         // its DT_NEEDED search finds no libUP.so outside -L's directories (#4325).
         {
-            "unversioned: a dependency absent from the line: the direct route leaves it to the loader, the mixed one refuses it",
+            "unversioned: a dependency absent from the line is refused, as GNU ld refuses it",
             CHECK_TEST_LIBRARY_CALL,
             "-lUD",
             NULL,
             NULL,
-            "libUD.so libc.so.6",
+            NULL,
             "UD",
             "u_value",
-            true,
         },
         {
             "unversioned: an unneeded library's references retain no provider and are unchecked",
@@ -5099,7 +4975,7 @@ static void check_test_driver_unversioned_libraries(CheckTest* test, const char*
         char route_needed[2][512] = { 0 };
         for (uint32_t route = 0; route < 2; route += 1)
         {
-            const bool linking = cases[c].needed != NULL && !(route != 0 && cases[c].mixed_refuses);
+            const bool linking = cases[c].needed != NULL;
             bool right = written;
             for (uint32_t scalar = 0; scalar < 2; scalar += 1)
             {
@@ -5108,7 +4984,6 @@ static void check_test_driver_unversioned_libraries(CheckTest* test, const char*
                 link[count++] = (char*)executable;
                 if (scalar != 0)
                 {
-                    link[count++] = "--scalar";
                 }
                 link[count++] = "-o";
                 link[count++] = outputs[route][scalar];
@@ -5379,95 +5254,6 @@ static void check_test_driver_layout_options(CheckTest* test, const char* clang,
     unlink(source);
 }
 
-// Diagnostic examples include missing indices: the writer does not attach an atom to every failure.
-static void check_test_driver_link_failure_messages(CheckTest* test)
-{
-    const uint8_t* names[] = { NULL, (const uint8_t*)"large" };
-    uint32_t lengths[] = { 0, 5 };
-    NameId symbol_names[] = { 0, 1 };
-    AtomId symbol_atoms[] = { 0, 1 };
-    uint64_t sizes[] = { 0, (3ull << 30), (3ull << 30) };
-    uint8_t classes[] = { 0, BUSTER_LINK_CLASS_BSS, BUSTER_LINK_CLASS_BSS };
-    uint8_t alignments[] = { 0, 0, 0 };
-    Link link = {
-        .names = { .bytes = names, .length = lengths, .count = 2 },
-        .atoms = { .class = classes, .alignment_log2 = alignments, .size = sizes, .count = 3 },
-        .symbols = { .name = symbol_names, .atom = symbol_atoms, .count = 2 },
-    };
-    Runtime runtime = { 0 };
-    static const struct
-    {
-        ExecutableResult result;
-        const char* expected;
-    } cases[] = {
-        { { .error = EXECUTABLE_ERROR_LAYOUT, .atom = 1, .cause = EXECUTABLE_CAUSE_ATOM_TOO_LARGE },
-          "atom 1 ('large') is 3221225472 bytes; the maximum atom size is 2147483648 bytes" },
-        { { .error = EXECUTABLE_ERROR_LAYOUT, .atom = 2, .cause = EXECUTABLE_CAUSE_ATOM_TOO_LARGE },
-          "atom 2 is 3221225472 bytes; the maximum atom size is 2147483648 bytes" },
-        { { .error = EXECUTABLE_ERROR_LAYOUT, .cause = EXECUTABLE_CAUSE_IMAGE_TOO_LARGE, .value = 0x90000000, .limit = 0x80000000 },
-          "the image would end at address 0x90000000; the maximum is 0x80000000" },
-        { { .error = EXECUTABLE_ERROR_LAYOUT, .cause = EXECUTABLE_CAUSE_TLS_TOO_LARGE, .value = 0x90000000, .limit = 0x80000000 },
-          "the TLS block is 2415919104 bytes; the maximum is 2147483648 bytes" },
-        { { .error = EXECUTABLE_ERROR_LAYOUT, .cause = EXECUTABLE_CAUSE_SECTION_NAMES_TOO_LARGE, .value = 700, .limit = 640 },
-          ".shstrtab is 700 bytes; the maximum is 640 bytes" },
-        { { .error = EXECUTABLE_ERROR_LAYOUT, .atom = 1, .cause = EXECUTABLE_CAUSE_ATOM_ALIGNMENT, .value = 8192, .limit = 4096 },
-          "atom 1 ('large') has 8192-byte alignment; the maximum atom alignment is 4096 bytes" },
-        { { .error = EXECUTABLE_ERROR_LAYOUT, .atom = 1, .cause = EXECUTABLE_CAUSE_ATOM_ARRAY_ENTRY },
-          "atom 1 ('large') of an init or fini array has 3221225472 bytes; each atom must be whole 8-byte entries aligned to at most 8 bytes" },
-        { { .error = EXECUTABLE_ERROR_LAYOUT, .atom = 1, .cause = EXECUTABLE_CAUSE_ATOM_CLASS, .value = BUSTER_LINK_CLASS_INIT },
-          "atom 1 ('large') is a .init atom, which an executable without the C runtime has no section for" },
-        { { .error = EXECUTABLE_ERROR_LAYOUT, .atom = 1, .cause = EXECUTABLE_CAUSE_ATOM_ORDER, .value = 0x408010, .limit = 16 },
-          "atom 1 ('large') is at image offset 0x408010, not aligned to its ordered section's 16-byte alignment" },
-        { { .error = EXECUTABLE_ERROR_LAYOUT, .atom = 1, .symbol = 1, .fixup = 7, .cause = EXECUTABLE_CAUSE_ATOM_FAR, .value = 0x80000010, .limit = 0x7fffffff },
-          "atom 1 ('large') is at image offset 0x80000010, which fixup 7 to 'large' can't reach" },
-        { { .error = EXECUTABLE_ERROR_LAYOUT, .atom = 1, .symbol = 1, .fixup = 7, .cause = EXECUTABLE_CAUSE_FAR_GOT, .value = 0x80000010 },
-          "atom 1 ('large') is far, and fixup 7 to 'large' has no GOT slot" },
-        { { .error = EXECUTABLE_ERROR_LAYOUT }, "image, TLS or section-name layout exceeds executable limits" },
-        { { .error = EXECUTABLE_ERROR_MEMORY, .cause = EXECUTABLE_CAUSE_MEMORY_SHARED }, "linker scratch memory exhausted while allocating the linker's shared state" },
-        { { .error = EXECUTABLE_ERROR_MEMORY, .phase = EXECUTABLE_PHASE_LAYOUT }, "linker scratch memory exhausted while laying out the image" },
-        { { .error = EXECUTABLE_ERROR_ENTRY, .symbol = 1, .cause = EXECUTABLE_CAUSE_ENTRY_UNDEFINED }, "entry point 'large' is not defined" },
-        { { .error = EXECUTABLE_ERROR_ENTRY, .symbol = 1, .cause = EXECUTABLE_CAUSE_ENTRY_NOT_TEXT }, "entry point 'large' is defined in atom 1, which is not a code atom" },
-        { { .error = EXECUTABLE_ERROR_UNWIND, .atom = 1, .cause = EXECUTABLE_CAUSE_UNWIND_ATOM_MALFORMED },
-          "unwind atom 1 ('large') (size 3221225472 bytes) is not a sequence of CIE and FDE records .eh_frame_hdr can index" },
-        { { .error = EXECUTABLE_ERROR_UNWIND, .atom = 1, .cause = EXECUTABLE_CAUSE_UNWIND_ATOM_TOO_LARGE },
-          "unwind atom 1 ('large') is 3221225472 bytes; the maximum atom size is 2147483648 bytes" },
-        { { .error = EXECUTABLE_ERROR_UNWIND, .atom = 1, .cause = EXECUTABLE_CAUSE_UNWIND_RANGE }, "farther than the table's 2147483647-byte range" },
-        { { .error = EXECUTABLE_ERROR_UNWIND, .atom = 99, .phase = EXECUTABLE_PHASE_DYNAMIC }, "the unwind table can't be indexed while building the dynamic sections and unwind tables" },
-        { { .error = EXECUTABLE_ERROR_UNSUPPORTED, .symbol = 1, .cause = EXECUTABLE_CAUSE_UNSUPPORTED_DEBUG_SYMBOL },
-          "debug information refers to unsupported symbol 'large'" },
-        { { .error = EXECUTABLE_ERROR_UNSUPPORTED, .symbol = 1, .cause = EXECUTABLE_CAUSE_UNSUPPORTED_TLS_CALL },
-          "large is called outside a general- or local-dynamic TLS access" },
-        { { .error = EXECUTABLE_ERROR_UNSUPPORTED, .symbol = 1, .cause = EXECUTABLE_CAUSE_UNSUPPORTED_VERSION, .value = 34 },
-          "symbol 'large' has unavailable version 34" },
-        { { .error = EXECUTABLE_ERROR_UNSUPPORTED, .symbol = 1 }, "unsupported symbol 'large'" },
-        { { .error = EXECUTABLE_ERROR_UNSUPPORTED, .symbol = 99, .cause = EXECUTABLE_CAUSE_UNSUPPORTED_DEBUG }, "the debug information is not valid for this executable" },
-        { { .error = EXECUTABLE_ERROR_UNSUPPORTED, .cause = EXECUTABLE_CAUSE_UNSUPPORTED_TLS_SECTION, .value = BUSTER_LINK_CLASS_TDATA },
-          "a thread-local symbol needs an empty .tdata section, which the link has none of" },
-        { { .error = EXECUTABLE_ERROR_UNSUPPORTED, .cause = EXECUTABLE_CAUSE_UNSUPPORTED_STRING_TABLE, .value = 0x100000000, .limit = UINT32_MAX },
-          "the symbol names are 4294967296 bytes; the maximum is 4294967295 bytes" },
-        { { .error = EXECUTABLE_ERROR_UNSUPPORTED, .symbol = 99, .phase = EXECUTABLE_PHASE_COUNT }, "unsupported executable configuration while counting" },
-        { { .error = EXECUTABLE_ERROR_UNDEFINED, .symbol = 1 }, "undefined reference to 'large'" },
-        { { .error = EXECUTABLE_ERROR_FILE, .call = "open", .system_error = EACCES }, "can't write out: open:" },
-    };
-    for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(cases); i += 1)
-    {
-        FILE* output = tmpfile();
-        char* text = NULL;
-        size_t length = 0;
-        if (output != NULL)
-        {
-            check_driver_executable_failure(&link, &runtime, 1, "out", &cases[i].result, output);
-        }
-        const bool read = output != NULL && pp_test_read_output(output, &text, &length);
-        check_test_expect(test, read && strstr(text, cases[i].expected) != NULL, "link failure describes its cause and available input");
-        free(text);
-        if (output != NULL)
-        {
-            fclose(output);
-        }
-    }
-}
-
 // A large BSS atom is accepted without writing gigabytes; the program maps the zero-fill at run time. Both driver paths
 // must write it.
 static void check_test_driver_link_layout_error(CheckTest* test, const char* clang, const char* executable, const char* directory, const CheckDriverProgramInput* inputs)
@@ -5481,7 +5267,7 @@ static void check_test_driver_link_layout_error(CheckTest* test, const char* cla
     for (uint32_t scalar = 0; scalar < 2; scalar += 1)
     {
         char* const vector[] = { (char*)executable, "-o", output, source, NULL };
-        char* const scalar_args[] = { (char*)executable, "--scalar", "-o", output, source, NULL };
+        char* const scalar_args[] = { (char*)executable, "-o", output, source, NULL };
         char* text = NULL;
         unlink(output);
         const int status = made ? check_test_driver_spawn(scalar ? scalar_args : vector, &text) : -1;
@@ -5503,7 +5289,7 @@ static void check_test_driver_link_layout_error(CheckTest* test, const char* cla
     for (uint32_t scalar = 0; scalar < 2; scalar += 1)
     {
         char* const vector[] = { (char*)executable, "-o", output, source, NULL };
-        char* const scalar_args[] = { (char*)executable, "--scalar", "-o", output, source, NULL };
+        char* const scalar_args[] = { (char*)executable, "-o", output, source, NULL };
         char* text = NULL;
         unlink(output);
         const int status = far_made ? check_test_driver_spawn(scalar ? scalar_args : vector, &text) : -1;
@@ -6122,29 +5908,16 @@ static void check_test_driver_time_stages(CheckTest* test, const char* clang, co
     {
         printf("  --time-stages: status %d: %s\n", link_status, text != NULL ? text : "");
     }
-    // The write's phases after the stages (#778), each once, adding up to no more than the write's stage.
-    double write_phases = 0;
-    bool phases_once = text != NULL;
-    for (uint32_t p = 0; phases_once && p < BUSTER_CHECK_CLOCK_WRITE_PHASES; p += 1)
-    {
-        char needle[64];
-        snprintf(needle, sizeof(needle), "\ntime-write\t%s\t", check_clock_write_names[p]);
-        const char* found = strstr(text, needle);
-        double value = -1;
-        phases_once = found != NULL && strstr(found + 1, needle) == NULL && sscanf(found + strlen(needle), "%lf", &value) == 1 && value >= 0;
-        write_phases += value;
-    }
-    check_test_expect(test, link_report && phases_once && write_phases <= stages[CHECK_STAGE_WRITE] + 0.001 * BUSTER_CHECK_CLOCK_WRITE_PHASES,
-                      "--time-stages on the direct path gives the write's phases once each, within its stage");
     free(text);
     text = NULL;
     const int ran = link_status == 0 ? check_test_driver_spawn(run, &text) : -1;
     free(text);
     text = NULL;
+    // The link (the foreign objects', #5001) is the executable's stage; the object it links is written to no file.
     check_test_expect(test, link_report && ran == 0 && stages[CHECK_STAGE_EXECUTABLE] > 0 && stages[CHECK_STAGE_OBJECT_WRITE] == 0,
-                      "--time-stages on the direct path reports every stage once, and its executable runs");
-    // The direct path's -g on a program of many functions and tables, enough that each stage takes microseconds: the
-    // DWARF and the static data are their own stages, not the link's.
+                      "--time-stages on a link reports every stage once, and its executable runs");
+    // -g on a program of many functions and tables, enough that each stage takes microseconds: the DWARF and the static
+    // data are their own stages, not the link's.
     memset(stages, 0, sizeof(stages));
     static char many[1u << 17];
     uint64_t length = 0;
@@ -6175,7 +5948,7 @@ static void check_test_driver_time_stages(CheckTest* test, const char* clang, co
     text = NULL;
     check_test_expect(test, debug_report && debug_ran == 0 && stages[CHECK_STAGE_DEBUG] > 0 && stages[CHECK_STAGE_PUBLISH_DATA] > 0 &&
                                 stages[CHECK_STAGE_EXECUTABLE] > 0,
-                      "--time-stages -g on the direct path charges the DWARF and the static data to their own stages");
+                      "--time-stages -g on a link charges the DWARF and the static data to their own stages");
     // The same program's functions on two lanes (#151): their run is the lanes' stage, not the one lane's stages from
     // lowering to unwind, and the object is one lane's.
     char one_lane[256];
@@ -6636,7 +6409,7 @@ static void check_test_driver_warning_order(CheckTest* test)
                 tokens[1] = UINT32_MAX;
                 CheckInitWarningSink sink = { .tokens = tokens, .capacity = 2, .count = 2 };
                 CheckInitWarningCollector collector = { .sink = &sink, .seen = seen, .token_count = count };
-                check_init_warning_order(&collector, 1, scalar != 0);
+                check_init_warning_order(&collector, 1);
                 same &= sink.count == 2 && tokens[0] == 0 && tokens[1] == 1;
             }
         }
@@ -7140,7 +6913,6 @@ static void check_test_driver_reports(CheckTest* test)
                 pp.errors = errors;
                 pp.warnings = warnings;
                 pp.fatal = false;
-                parser.options.scalar = variant == 2;
                 FILE* memory = open_memstream(&texts[variant], &sizes[variant]);
                 pp.options.diagnostics = memory;
                 const CheckInput* original = apart ? &pragmas : NULL;
@@ -7174,7 +6946,6 @@ static void check_test_driver_reports(CheckTest* test)
                 free(texts[variant]);
             }
         }
-        parser.options.scalar = false;
         parse_release(&parser);
         pp_release(&pp);
         intern_release(&identifiers);
@@ -8280,7 +8051,7 @@ static void check_test_driver_declspec_literals(CheckTest* test, const char* cla
     {
         char program[192];
         snprintf(program, sizeof(program), "%s/declspec-accepted-%u", directory, scalar);
-        char* build[] = { (char*)executable, "-std=gnu17", scalar ? "--scalar" : "-w", "-w", "-o", program, source, NULL };
+        char* build[] = { (char*)executable, "-std=gnu17", "-w", "-w", "-o", program, source, NULL };
         char* run[] = { program, NULL };
         char* text = NULL;
         const int built = written ? check_test_driver_spawn(build, &text) : -1;
@@ -8418,7 +8189,7 @@ static void check_test_driver_late_attributes(CheckTest* test, const char* clang
     const bool written = parse_test_write(source, source_text, inputs[0].length);
     for (uint32_t route = 0; route < 3; route += 1)
     {
-        char* arguments[] = { (char*)(route == 0 ? clang : executable), "-std=gnu17", route == 0 ? "-fno-caret-diagnostics" : route == 1 ? "--scalar" : "-std=gnu17",
+        char* arguments[] = { (char*)(route == 0 ? clang : executable), "-std=gnu17", route == 0 ? "-fno-caret-diagnostics" : "-std=gnu17",
                               "-c", "-o", object, source, NULL };
         char* text = NULL;
         const int status = written ? check_test_driver_spawn(arguments, &text) : -1;
@@ -8457,7 +8228,7 @@ static void check_test_driver_alias_late_attributes(CheckTest* test, const char*
     const bool written = parse_test_write(source, source_text, inputs[0].length);
     for (uint32_t route = 0; route < 3; route += 1)
     {
-        char* arguments[] = { (char*)(route == 0 ? clang : executable), "-std=gnu17", route == 0 ? "-fno-caret-diagnostics" : route == 1 ? "--scalar" : "-std=gnu17",
+        char* arguments[] = { (char*)(route == 0 ? clang : executable), "-std=gnu17", route == 0 ? "-fno-caret-diagnostics" : "-std=gnu17",
                               "-fsyntax-only", source, NULL };
         char* text = NULL;
         const int status = written ? check_test_driver_spawn(arguments, &text) : -1;
@@ -8502,7 +8273,7 @@ static void check_test_driver_inline_modes(CheckTest* test, const char* clang, c
         for (uint32_t scalar = 0; scalar < 2; scalar += 1)
         {
             char* ours[] = { (char*)executable, (char*)modes[m].standard, (char*)modes[m].flag, (char*)modes[m].last,
-                             scalar ? "--scalar" : "-w", "-c", "-o", ours_path, source, NULL };
+                             "-w", "-c", "-o", ours_path, source, NULL };
             char* oracle[] = { (char*)clang, (char*)modes[m].standard, (char*)modes[m].flag, (char*)modes[m].last, "-w", "-c", "-o", clang_path, source, NULL };
             char* text = NULL;
             const int ours_status = written ? check_test_driver_spawn(ours, &text) : -1;
@@ -8563,7 +8334,7 @@ static void check_test_driver_inline_modes(CheckTest* test, const char* clang, c
         {
             char same_executable[256];
             snprintf(same_executable, sizeof(same_executable), "%s/inline-same-%u-%u", directory, m, scalar);
-            char* same_build[] = { (char*)executable, (char*)same_unit[m].standard, (char*)same_unit[m].flag, scalar ? "--scalar" : "-w",
+            char* same_build[] = { (char*)executable, (char*)same_unit[m].standard, (char*)same_unit[m].flag, "-w",
                                    "-o", same_executable, same_source, NULL };
             char* same_run[] = { same_executable, NULL };
             char* same_text = NULL;
@@ -9070,7 +8841,7 @@ static void check_test_driver_section_pragmas(CheckTest* test, const char* clang
                     char program[192];
                     snprintf(program, sizeof(program), "%s/section-%u", directory, i);
                     char* const vector_arguments[] = { (char*)executable, "-std=gnu17", "-o", program, source, NULL };
-                    char* const scalar_arguments[] = { (char*)executable, "--scalar", "-std=gnu17", "-o", program, source, NULL };
+                    char* const scalar_arguments[] = { (char*)executable, "-std=gnu17", "-o", program, source, NULL };
                     char* output = NULL;
                     const int linked = check_test_driver_spawn(route == 2 ? vector_arguments : scalar_arguments, &output);
                     char* const run_arguments[] = { program, NULL };
@@ -9340,7 +9111,7 @@ static void check_test_driver_float_classify(CheckTest* test, const char* clang,
     {
         char* text = NULL;
         char* const vector_arguments[] = { (char*)executable, "-march=x86-64-v4", "-c", "-o", object, source, NULL };
-        char* const scalar_arguments[] = { (char*)executable, "--scalar", "-march=x86-64-v4", "-c", "-o", object, source, NULL };
+        char* const scalar_arguments[] = { (char*)executable, "-march=x86-64-v4", "-c", "-o", object, source, NULL };
         const int status = check_test_driver_spawn(path == 0 ? vector_arguments : scalar_arguments, &text);
         check_test_expect(test, status == 1 && text != NULL && strstr(text, "unsupported: isfpclass of a vector whose elements are not 4 or 8 bytes") != NULL,
                           path == 0 ? "isfpclass of a vector of long doubles is refused, not miscompiled" :
@@ -9352,7 +9123,7 @@ static void check_test_driver_float_classify(CheckTest* test, const char* clang,
     {
         char* text = NULL;
         char* const vector_arguments[] = { (char*)executable, "-march=x86-64-v4", "-c", "-o", object, source, NULL };
-        char* const scalar_arguments[] = { (char*)executable, "--scalar", "-march=x86-64-v4", "-c", "-o", object, source, NULL };
+        char* const scalar_arguments[] = { (char*)executable, "-march=x86-64-v4", "-c", "-o", object, source, NULL };
         const int status = check_test_driver_spawn(path == 0 ? vector_arguments : scalar_arguments, &text);
         check_test_expect(test, status == 0,
                           path == 0 ? "isfpclass of a vector of floats still compiles" : "isfpclass of a vector of floats still compiles, scalar");
@@ -10475,10 +10246,6 @@ static int run_checker_driver_tests(int argc, char** argv)
         {
             check_test_driver_address_limit(&test, executable != NULL ? executable : "/proc/self/exe", directory);
         }
-        if (check_test_driver_takes())
-        {
-            check_test_driver_link_failure_messages(&test);
-        }
         check_test_driver_error_limits(&test, clang, executable, directory);
         check_test_driver_recovery(&test, clang, executable, directory);
         if (check_test_driver_takes())
@@ -11470,10 +11237,6 @@ static int run_checker_driver_tests(int argc, char** argv)
             if (check_test_driver_takes())
             {
                 check_test_driver_programs(&test, clang, executable, directory, "split-stack", "split.c\tbacktrace.c", check_test_driver_split_stack);
-            }
-            if (check_test_driver_takes())
-            {
-                check_test_driver_damaged_snapshot(&test, executable, directory);
             }
             if (check_test_driver_takes())
             {

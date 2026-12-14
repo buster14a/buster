@@ -89,7 +89,7 @@ static bool check_complex_wide_equal(const CheckValue* left, const CheckValue* r
     {
         const uint64_t* a = check_complex_wide_limbs(left, part != 0, count);
         const uint64_t* b = check_complex_wide_limbs(right, part != 0, count);
-        same &= a != NULL && b != NULL && check_wide_compare((CheckWideKernels){ 0 }, a, b, count) == 0;
+        same &= a != NULL && b != NULL && check_wide_compare(a, b, count) == 0;
     }
     return same;
 }
@@ -333,7 +333,7 @@ static CheckValue check_complex_part_fold(const TypeTable* table, CheckOp op, co
         value.type = element;
         value.category = CHECK_RVALUE;
         if (left->constant_kind != CHECK_CONSTANT_INTEGER || right->constant_kind != CHECK_CONSTANT_INTEGER ||
-            !check_wide_fold(table, op, left, right, &value, node, extensions, false, &warnings))
+            !check_wide_fold(table, op, left, right, &value, node, extensions, &warnings))
         {
             check_action_set_fault(&value, CHECK_FAULT_UNSUPPORTED_CONSTANT, node);
         }

@@ -895,48 +895,49 @@ unset VECTOR_DRAW_CPUINFO
 pass
 
 # --- A job's draws (#2924) ---
-# The fuzz campaigns, one pool of 3 items, the costliest first: its records and its jobs' names are its own, so the
-# rows' beside it in the run (native-O3, vector-O3, with their own candidates' numbers) are none of its; its items set
-# no sanitizer (the job's steps do), build no product and pass on their steps alone.
+# The fuzz campaigns, one item that runs all three (#4616): its records and its jobs' names are its own, so the rows'
+# beside it in the run (native-O3, vector-O3, with their own candidates' numbers) are none of its; its item sets no
+# sanitizer (the job's steps do), builds no product and passes on its steps alone.
 export BUSTER_DRAW_ROW=fuzz GITHUB_RUN_ATTEMPT=1
 saved_prefix=$p
 p=fuzz
 fuzz_draw() { printf 'libFuzzer (ASan + UBSan + leaks) / Vector draw %s, candidate %s (fuzz)|%s|%s|%s' "$1" "$2" "$3" "$4" "${5:-}"; }
 fuzz_collector() { printf "libFuzzer (ASan + UBSan + leaks) / Vector draw %s's assignment (fuzz)|%s|%s" "$1" "$2" "$3"; }
 : > "$GITHUB_OUTPUT"
-artifacts "$p-1-probe-1-2-yes" "$p-1-probe-1-5-yes" "$p-1-probe-1-7-yes" "$p-1-probe-1-1-no" "native-O3-1-probe-1-3-yes" "vector-O3-1-probe-1-4-yes"
+artifacts "$p-1-probe-1-2-yes" "$p-1-probe-1-3-yes" "$p-1-probe-1-1-no" "native-O3-1-probe-1-1-yes" "vector-O3-1-probe-1-1-yes"
 jobs 1
-bash "$draw_script" assign 1 9 4 > "$work/log" 2>&1 || { cat "$work/log"; fail "a job's collector"; }
-[ "$(output name)" = "$p-1-assign-1-f1x2-f2x5-f3x7" ] || fail "a job's assignment, by rank, of its own candidates: $(output name)"
-if bash "$draw_script" assign 1 3 4 > "$work/log" 2>&1; then fail "a first draw of a 3-item job with 3 candidates"; fi
-# Two of its candidates qualified, six didn't, and the ninth ended without a verdict; the other rows' candidates 9,
-# which ended too, are none of its. Only its own ends the wait at once.
+bash "$draw_script" assign 1 3 4 > "$work/log" 2>&1 || { cat "$work/log"; fail "a job's collector"; }
+[ "$(output name)" = "$p-1-assign-1-f1x2" ] && [ "$(output count)" = 0 ] || fail "a job's assignment, by rank, of its own candidates: $(output name), $(output count)"
+if bash "$draw_script" assign 1 2 4 > "$work/log" 2>&1; then fail "a first draw of a job's item with 2 candidates"; fi
+# Two of its candidates didn't qualify, and the third ended without a verdict; the other rows' candidates 3, which
+# ended too, are none of its. Only its own ends the wait at once.
 : > "$GITHUB_OUTPUT"
-artifacts "$p-1-probe-1-1-no" "$p-1-probe-1-2-yes" "$p-1-probe-1-3-no" "$p-1-probe-1-4-no" "$p-1-probe-1-5-yes" "$p-1-probe-1-6-no" "$p-1-probe-1-7-no" "$p-1-probe-1-8-no"
-jobs 1 "$(draw 1 9 completed 1 success)" "Tests on Ubuntu 26.04 (native, none, O3) / Vector draw 1, candidate 9 (Clang 23, none, O3)|completed|1|success"
-bash "$draw_script" assign 1 9 4 > "$work/log" 2>&1 || fail "a job's late collector"
+artifacts "$p-1-probe-1-1-no" "$p-1-probe-1-2-no" "native-O3-1-probe-1-1-yes"
+jobs 1 "$(draw 1 3 completed 1 success)" "Tests on Ubuntu 26.04 (native, none, O3) / Vector draw 1, candidate 3 (Clang 23, none, O3)|completed|1|success"
+bash "$draw_script" assign 1 3 4 > "$work/log" 2>&1 || fail "a job's late collector"
 grep -q '::warning' "$work/log" || fail "other rows' ended candidates decided a job's draw"
-[ "$(output name)" = "$p-1-assign-1-f1x2-f2x5" ] && [ "$(output count)" = 4 ] || fail "a job's partial assignment: $(output name), $(output count)"
+[ "$(output name)" = "$p-1-assign-1" ] && [ "$(output count)" = 4 ] || fail "a job's draw without a holder: $(output name), $(output count)"
 : > "$GITHUB_OUTPUT"
-jobs 1 "$(fuzz_draw 1 9 completed 1 failure)" "Tests on Ubuntu 26.04 (native, none, O3) / Vector draw 1, candidate 9 (Clang 23, none, O3)|completed|1|success"
-bash "$draw_script" assign 1 9 4 > "$work/log" 2>&1 || fail "a job's collector whose candidates all decided"
-! grep -q '::warning' "$work/log" && [ "$(output name)" = "$p-1-assign-1-f1x2-f2x5" ] || fail "a job's own ended candidate decides its draw"
+jobs 1 "$(fuzz_draw 1 3 completed 1 failure)" "Tests on Ubuntu 26.04 (native, none, O3) / Vector draw 1, candidate 3 (Clang 23, none, O3)|completed|1|success"
+bash "$draw_script" assign 1 3 4 > "$work/log" 2>&1 || fail "a job's collector whose candidates all decided"
+! grep -q '::warning' "$work/log" && [ "$(output name)" = "$p-1-assign-1" ] || fail "a job's own ended candidate decides its draw"
 pass
-artifacts "$p-1-assign-1-f1x2-f2x5" "native-O3-1-assign-1-n1x5"
-take 1 5 qualified || fail "a job's candidate that takes its item"
-[ "$(setting BUSTER_VECTOR_ITEM)" = f2 ] && [ "$(setting BUSTER_SHARD)" = 2 ] && [ "$(setting BUSTER_VECTOR_SHARDS)" = 3 ] || fail "a job's item"
+# Another row's assignment names the same candidate: the job's own decides.
+artifacts "$p-1-assign-1-f1x2" "native-O3-1-assign-1-n1x2"
+take 1 2 qualified || fail "a job's candidate that takes its item"
+[ "$(setting BUSTER_VECTOR_ITEM)" = f1 ] && [ "$(setting BUSTER_SHARD)" = 1 ] && [ "$(setting BUSTER_VECTOR_SHARDS)" = 1 ] || fail "a job's item"
 [ "$(setting BUSTER_VECTOR_BUILDER)" = 0 ] && ! grep -q '^BUSTER_SANITIZER=' "$GITHUB_ENV" || fail "a job's item sets a sanitizer or builds a product"
 [ "$(setting BUSTER_DRAW_CONFIGURATION)" = fuzz ] || fail "a job's item's configuration, which its evidence names"
-grep -qx 'Vector item f2: fuzz, shard 2 of 3' "$work/log" || fail "a job's item line"
+grep -qx 'Vector item f1: fuzz, shard 1 of 1' "$work/log" || fail "a job's item line"
 # A rerun of the failed jobs: its own collector didn't rerun, though another row's, of the same draw, did.
 export GITHUB_RUN_ATTEMPT=2
 jobs 2 "$(fuzz_collector 1 completed 1)" "Tests on Ubuntu 26.04 (native, none, O3) / Vector draw 1's assignment (Clang 23, none, O3)|completed|2"
-take 1 5 qualified || { cat "$work/log"; fail "a job's holder that reruns"; }
-[ "$(setting BUSTER_VECTOR_ITEM)" = f2 ] && grep -q "$(printf 'decision\ttook f2 again (assigned in attempt 1)')" "$work/record" || fail "a job's holder retakes its item in a rerun"
+take 1 2 qualified || { cat "$work/log"; fail "a job's holder that reruns"; }
+[ "$(setting BUSTER_VECTOR_ITEM)" = f1 ] && grep -q "$(printf 'decision\ttook f1 again (assigned in attempt 1)')" "$work/record" || fail "a job's holder retakes its item in a rerun"
 export GITHUB_RUN_ATTEMPT=1
 pass
 rm -rf -- "$records"
-mkdir -p "$records/$p-1-assign-1-f1x2-f2x5"
+mkdir -p "$records/$p-1-assign-1"
 ledger "$p-1-rest-collect-1" assign 1
 job_evidence()
 {
@@ -948,17 +949,16 @@ job_evidence()
     printf 'item\t%s\nconfiguration\tfuzz\nshard\t%s\nsuite\t%s\n' "$item" "${item:1}" "$suite" >> "$records/$p-1-evidence-$item/record"
     ledger "$p-1-rest-draw-$level-$candidate" take 0
 }
-job_evidence f1 1 2; job_evidence f2 1 5
 # A row's records in the same directory: none of the job's.
 mkdir -p "$records/native-O3-1-assign-1-n1x3"
-if verdict; then fail "a job's verdict without its item 3"; fi
-grep -q 'incomplete: no qualifying CPU drawn for item(s) f3' "$work/log" || { debug; fail "a job's item without a holder"; }
-mkdir -p "$records/$p-1-assign-2-f3x1"
+if verdict; then fail "a job's verdict without its item"; fi
+grep -q 'incomplete: no qualifying CPU drawn for item(s) f1' "$work/log" || { debug; fail "a job's item without a holder"; }
+mkdir -p "$records/$p-1-assign-2-f1x3"
 ledger "$p-1-rest-collect-2" assign 0
-job_evidence f3 2 1
-verdict || { debug; fail "a job whose every item passed on its holder's CPU"; }
-grep -q '^## Vector row (fuzz), attempt 1' "$work/log" && grep -q '| f3 | fuzz | 3 | 2 | 1 | 1 | AMD EPYC 9V45 | none - | passed |' "$work/log" || { debug; fail "a job's verdict table"; }
-job_evidence f2 1 5 failed
+job_evidence f1 2 3
+verdict || { debug; fail "a job whose item passed on its holder's CPU"; }
+grep -q '^## Vector row (fuzz), attempt 1' "$work/log" && grep -q '| f1 | fuzz | 1 | 2 | 3 | 1 | AMD EPYC 9V45 | none - | passed |' "$work/log" || { debug; fail "a job's verdict table"; }
+job_evidence f1 2 3 failed
 if verdict; then fail "a job's item whose steps failed passes"; fi
 unset BUSTER_DRAW_ROW
 p=$saved_prefix

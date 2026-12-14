@@ -101,7 +101,7 @@ static void check_test_driver_symbols(CheckTest* test, const char* clang, const 
         snprintf(objects[p], sizeof(objects[p]), "%s/symbols-%u.o", directory, p);
         snprintf(programs[p], sizeof(programs[p]), "%s/symbols-%u", directory, p);
         snprintf(strong_programs[p], sizeof(strong_programs[p]), "%s/symbols-strong-%u", directory, p);
-        char* arguments[] = { (char*)(p == 0 ? clang : executable), "-std=gnu17", "-O0", "-c", path, "-o", objects[p], p == 2 ? "--scalar" : NULL, NULL };
+        char* arguments[] = { (char*)(p == 0 ? clang : executable), "-std=gnu17", "-O0", "-c", path, "-o", objects[p], NULL };
         const bool compiled = check_test_driver_spawn(arguments, &text) == 0;
         free(text);
         check_test_expect(test, compiled, "constructors, destructors and weak symbols compile through clang and both checker paths");
@@ -145,7 +145,7 @@ static void check_test_driver_symbols(CheckTest* test, const char* clang, const 
     for (uint32_t p = 0; written && p < 2; p += 1)
     {
         snprintf(direct[p], sizeof(direct[p]), "%s/symbols-direct-%u", directory, p);
-        char* arguments[] = { (char*)executable, "-std=gnu17", "-O0", path, "-o", direct[p], p == 1 ? "--scalar" : NULL, NULL };
+        char* arguments[] = { (char*)executable, "-std=gnu17", "-O0", path, "-o", direct[p], NULL };
         const bool built = check_test_driver_spawn(arguments, &text) == 0;
         free(text);
         char description[512];
@@ -238,7 +238,7 @@ static void check_test_driver_weak_late(CheckTest* test, const char* clang, cons
             snprintf(objects[p], sizeof(objects[p]), "%s/weak-late-%u-%u.o", directory, common, p);
             snprintf(programs[p], sizeof(programs[p]), "%s/weak-late-%u-%u", directory, common, p);
             char* arguments[] = { (char*)(p == 0 ? clang : executable), "-std=gnu17", "-O0", common != 0 ? "-fcommon" : "-fno-common", "-c", path, "-o", objects[p],
-                                  p == 2 ? "--scalar" : NULL, NULL };
+                                  NULL };
             const bool compiled = check_test_driver_spawn(arguments, &text) == 0;
             free(text);
             check_test_expect(test, compiled, "late weak declarations compile through clang and both checker paths");

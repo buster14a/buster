@@ -46,7 +46,7 @@ static bool check_lanes_benchmark_emit(const CheckProgram* program, const CheckD
     const uint64_t byte_mark = bytes->length;
     const uint64_t scratch_mark = scratch->length;
     CheckProgramCode code = { 0 };
-    bool valid = check_program_emit_lanes(&code, program, parser, identifiers, data->capacity, BUSTER_SCALAR_PATH(scalar), output, bytes, scratch, NULL, NULL,
+    bool valid = check_program_emit_lanes(&code, program, parser, identifiers, data->capacity, output, bytes, scratch, NULL,
                                           false, false, lanes);
     const uint64_t made[3] = { code.code_bytes, code.link.atoms.count, code.link.fixups.count };
     for (uint32_t i = 0; valid && i < 3; i += 1)
@@ -101,7 +101,7 @@ static CheckLanesBenchmarkOutcome check_lanes_benchmark_file(const char* file, c
     CheckSource prepared;
     const bool ready = check_source_prepare(&prepared, file, options, option_count, (CheckSourceRequest){ .select = true, .emits = true });
     bool valid = ready;
-    const bool scalar = prepared.scalar;
+    const bool scalar = false;
     const char* failure = NULL;
     // The configuration, for every file preprocessed, measured or not: -c's for these options, but for the emission's
     // tables and rows, which -c writes and the benchmark's emission doesn't, and its lanes, forced for each count and the

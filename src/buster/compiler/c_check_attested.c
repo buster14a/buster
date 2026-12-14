@@ -1463,7 +1463,7 @@ static inline __m512i check_attested_mix_lanes(__m512i value, uint64_t first, ui
 // one (compressed into `sums` at the roots); the scalar path, its twin, a token at a time. No branch a token. A function
 // definition's own hash is zero on both paths, and neither reads its tokens past the block it starts in: its semantic
 // hash is its own (check_attested_chain), and its body is a third of musl's tokens.
-static __attribute__((noinline)) void check_attested_hashes(CheckAttested* census, const Parser* parser, bool scalar)
+static __attribute__((noinline)) void check_attested_hashes(CheckAttested* census, const Parser* parser)
 {
     const uint8_t* const kinds = parser->tokens.kinds;
     const uint8_t* const roles = parser->tree.roles;
@@ -1479,125 +1479,89 @@ static __attribute__((noinline)) void check_attested_hashes(CheckAttested* censu
     const uint32_t end = declarations != 0 ? lasts[declarations - 1] + 1 : 0;
     uint32_t d = 0;
     uint32_t t = 0;
-    if (!BUSTER_SCALAR_PATH(scalar))
+    uint64_t* const sums_low = census->sums_low;
+    uint64_t* const sums_high = census->sums_high;
+    const __m512i lane = _mm512_set_epi64(7, 6, 5, 4, 3, 2, 1, 0);
+    const __m512i zero = _mm512_setzero_si512();
+    const __m512i last = _mm512_set1_epi64(7);
+    __m512i carry_low = zero;
+    __m512i carry_high = zero;
+    __m512i carry_first = zero;
+    uint32_t previous_root = 1;
+    while (t < end)
     {
-        uint64_t* const sums_low = census->sums_low;
-        uint64_t* const sums_high = census->sums_high;
-        const __m512i lane = _mm512_set_epi64(7, 6, 5, 4, 3, 2, 1, 0);
-        const __m512i zero = _mm512_setzero_si512();
-        const __m512i last = _mm512_set1_epi64(7);
-        __m512i carry_low = zero;
-        __m512i carry_high = zero;
-        __m512i carry_first = zero;
-        uint32_t previous_root = 1;
-        while (t < end)
-        {
-            // Inside a function definition (`d` is the declaration `t` is in): its sum at its root is the running one, and the
-            // next declaration starts a block.
-            while (d < declarations && t < end && (flags[d] & BUSTER_ATTESTED_DEFINITION) != 0)
-            {
-                _mm512_storeu_si512(sums_low + d, carry_low);
-                _mm512_storeu_si512(sums_high + d, carry_high);
-                t = lasts[d] + 1;
-                d += 1;
-                previous_root = 1;
-            }
-            if (t >= end)
-            {
-                break;
-            }
-            const uint32_t length = end - t < 8 ? end - t : 8;
-            const __mmask8 lanes = (__mmask8)_bzhi_u32(0xffu, length);
-            // A name's word: its id above the token's parts, or with a memo kept across processes its spelling's (id 0, no
-            // name's, has the word zero: the parts alone).
-            const __m256i ids = _mm256_maskz_loadu_epi32(lanes, names + t);
-            const __m512i name = words != NULL ? _mm512_mask_i32gather_epi64(zero, lanes, ids, words, 8) : _mm512_slli_epi64(_mm512_cvtepu32_epi64(ids), 32);
-            const __m512i kind = _mm512_cvtepu8_epi64(_mm_maskz_loadu_epi8(lanes, kinds + t));
-            const __m512i role = _mm512_cvtepu8_epi64(_mm_maskz_loadu_epi8(lanes, roles + t));
-            const __m512i level = _mm512_cvtepu8_epi64(_mm_maskz_loadu_epi8(lanes, levels + t));
-            __m512i word = _mm512_xor_si512(name, _mm512_slli_epi64(level, 16));
-            word = _mm512_or_si512(word, _mm512_or_si512(_mm512_slli_epi64(role, 8), kind));
-            const __mmask8 roots = (__mmask8)(_mm256_cmpeq_epi32_mask(_mm256_maskz_loadu_epi32(lanes, parents + t), _mm256_set1_epi32(-1)) & lanes);
-            const __mmask8 starts = (__mmask8)(((uint32_t)roots << 1 | previous_root) & lanes);
-            const __m512i token = _mm512_add_epi64(_mm512_set1_epi64(t), lane);
-            // Each lane's declaration's first token: the greatest start at or below it in the block, or the last blocks'
-            // (the block's own maximum doesn't wait for theirs: one max carries from block to block).
-            __m512i local_first = _mm512_maskz_mov_epi64(starts, token);
-            local_first = _mm512_max_epu64(local_first, _mm512_alignr_epi64(local_first, zero, 7));
-            local_first = _mm512_max_epu64(local_first, _mm512_alignr_epi64(local_first, zero, 6));
-            local_first = _mm512_max_epu64(local_first, _mm512_alignr_epi64(local_first, zero, 4));
-            const __m512i first = _mm512_max_epu64(local_first, carry_first);
-            const __m512i placed = _mm512_xor_si512(word, _mm512_mullo_epi64(_mm512_sub_epi64(token, first), _mm512_set1_epi64((int64_t)BUSTER_ATTESTED_K3)));
-            __m512i low = _mm512_maskz_mov_epi64(lanes, check_attested_mix_lanes(_mm512_xor_si512(placed, _mm512_set1_epi64((int64_t)BUSTER_ATTESTED_K0)),
-                                                                                 BUSTER_ATTESTED_M0, BUSTER_ATTESTED_M1));
-            __m512i high = _mm512_maskz_mov_epi64(lanes, check_attested_mix_lanes(_mm512_xor_si512(placed, _mm512_set1_epi64((int64_t)BUSTER_ATTESTED_K2)),
-                                                                                  BUSTER_ATTESTED_M2, BUSTER_ATTESTED_M3));
-            // The block's own running sums at each lane, which don't wait for the last blocks': the running sums are them
-            // and the carry, one add from block to block.
-            low = _mm512_add_epi64(low, _mm512_alignr_epi64(low, zero, 7));
-            high = _mm512_add_epi64(high, _mm512_alignr_epi64(high, zero, 7));
-            low = _mm512_add_epi64(low, _mm512_alignr_epi64(low, zero, 6));
-            high = _mm512_add_epi64(high, _mm512_alignr_epi64(high, zero, 6));
-            low = _mm512_add_epi64(low, _mm512_alignr_epi64(low, zero, 4));
-            high = _mm512_add_epi64(high, _mm512_alignr_epi64(high, zero, 4));
-            // At the roots, the running sums, packed (`sums` has room for a register past the last declaration).
-            _mm512_storeu_si512(sums_low + d, _mm512_add_epi64(_mm512_maskz_compress_epi64(roots, low), carry_low));
-            _mm512_storeu_si512(sums_high + d, _mm512_add_epi64(_mm512_maskz_compress_epi64(roots, high), carry_high));
-            d += (uint32_t)__builtin_popcount(roots);
-            carry_low = _mm512_add_epi64(carry_low, _mm512_permutexvar_epi64(last, low));
-            carry_high = _mm512_add_epi64(carry_high, _mm512_permutexvar_epi64(last, high));
-            carry_first = _mm512_max_epu64(carry_first, _mm512_permutexvar_epi64(last, local_first));
-            previous_root = (uint32_t)roots >> (length - 1) & 1;
-            t += length;
-        }
-        // A last declaration that no root ends (a failed parse's view): the sums at the end.
-        if (d < declarations)
+        // Inside a function definition (`d` is the declaration `t` is in): its sum at its root is the running one, and the
+        // next declaration starts a block.
+        while (d < declarations && t < end && (flags[d] & BUSTER_ATTESTED_DEFINITION) != 0)
         {
             _mm512_storeu_si512(sums_low + d, carry_low);
             _mm512_storeu_si512(sums_high + d, carry_high);
+            t = lasts[d] + 1;
+            d += 1;
+            previous_root = 1;
         }
-        uint64_t before_low = 0;
-        uint64_t before_high = 0;
-        for (uint32_t k = 0; k < declarations; k += 1)
+        if (t >= end)
         {
-            const bool definition = (flags[k] & BUSTER_ATTESTED_DEFINITION) != 0;
-            owns[k] = definition ? (CheckAttestedHash){ 0 } : (CheckAttestedHash){ .low = sums_low[k] - before_low, .high = sums_high[k] - before_high };
-            before_low = sums_low[k];
-            before_high = sums_high[k];
+            break;
         }
+        const uint32_t length = end - t < 8 ? end - t : 8;
+        const __mmask8 lanes = (__mmask8)_bzhi_u32(0xffu, length);
+        // A name's word: its id above the token's parts, or with a memo kept across processes its spelling's (id 0, no
+        // name's, has the word zero: the parts alone).
+        const __m256i ids = _mm256_maskz_loadu_epi32(lanes, names + t);
+        const __m512i name = words != NULL ? _mm512_mask_i32gather_epi64(zero, lanes, ids, words, 8) : _mm512_slli_epi64(_mm512_cvtepu32_epi64(ids), 32);
+        const __m512i kind = _mm512_cvtepu8_epi64(_mm_maskz_loadu_epi8(lanes, kinds + t));
+        const __m512i role = _mm512_cvtepu8_epi64(_mm_maskz_loadu_epi8(lanes, roles + t));
+        const __m512i level = _mm512_cvtepu8_epi64(_mm_maskz_loadu_epi8(lanes, levels + t));
+        __m512i word = _mm512_xor_si512(name, _mm512_slli_epi64(level, 16));
+        word = _mm512_or_si512(word, _mm512_or_si512(_mm512_slli_epi64(role, 8), kind));
+        const __mmask8 roots = (__mmask8)(_mm256_cmpeq_epi32_mask(_mm256_maskz_loadu_epi32(lanes, parents + t), _mm256_set1_epi32(-1)) & lanes);
+        const __mmask8 starts = (__mmask8)(((uint32_t)roots << 1 | previous_root) & lanes);
+        const __m512i token = _mm512_add_epi64(_mm512_set1_epi64(t), lane);
+        // Each lane's declaration's first token: the greatest start at or below it in the block, or the last blocks'
+        // (the block's own maximum doesn't wait for theirs: one max carries from block to block).
+        __m512i local_first = _mm512_maskz_mov_epi64(starts, token);
+        local_first = _mm512_max_epu64(local_first, _mm512_alignr_epi64(local_first, zero, 7));
+        local_first = _mm512_max_epu64(local_first, _mm512_alignr_epi64(local_first, zero, 6));
+        local_first = _mm512_max_epu64(local_first, _mm512_alignr_epi64(local_first, zero, 4));
+        const __m512i first = _mm512_max_epu64(local_first, carry_first);
+        const __m512i placed = _mm512_xor_si512(word, _mm512_mullo_epi64(_mm512_sub_epi64(token, first), _mm512_set1_epi64((int64_t)BUSTER_ATTESTED_K3)));
+        __m512i low = _mm512_maskz_mov_epi64(lanes, check_attested_mix_lanes(_mm512_xor_si512(placed, _mm512_set1_epi64((int64_t)BUSTER_ATTESTED_K0)),
+                                                                             BUSTER_ATTESTED_M0, BUSTER_ATTESTED_M1));
+        __m512i high = _mm512_maskz_mov_epi64(lanes, check_attested_mix_lanes(_mm512_xor_si512(placed, _mm512_set1_epi64((int64_t)BUSTER_ATTESTED_K2)),
+                                                                              BUSTER_ATTESTED_M2, BUSTER_ATTESTED_M3));
+        // The block's own running sums at each lane, which don't wait for the last blocks': the running sums are them
+        // and the carry, one add from block to block.
+        low = _mm512_add_epi64(low, _mm512_alignr_epi64(low, zero, 7));
+        high = _mm512_add_epi64(high, _mm512_alignr_epi64(high, zero, 7));
+        low = _mm512_add_epi64(low, _mm512_alignr_epi64(low, zero, 6));
+        high = _mm512_add_epi64(high, _mm512_alignr_epi64(high, zero, 6));
+        low = _mm512_add_epi64(low, _mm512_alignr_epi64(low, zero, 4));
+        high = _mm512_add_epi64(high, _mm512_alignr_epi64(high, zero, 4));
+        // At the roots, the running sums, packed (`sums` has room for a register past the last declaration).
+        _mm512_storeu_si512(sums_low + d, _mm512_add_epi64(_mm512_maskz_compress_epi64(roots, low), carry_low));
+        _mm512_storeu_si512(sums_high + d, _mm512_add_epi64(_mm512_maskz_compress_epi64(roots, high), carry_high));
+        d += (uint32_t)__builtin_popcount(roots);
+        carry_low = _mm512_add_epi64(carry_low, _mm512_permutexvar_epi64(last, low));
+        carry_high = _mm512_add_epi64(carry_high, _mm512_permutexvar_epi64(last, high));
+        carry_first = _mm512_max_epu64(carry_first, _mm512_permutexvar_epi64(last, local_first));
+        previous_root = (uint32_t)roots >> (length - 1) & 1;
+        t += length;
     }
-    else
+    // A last declaration that no root ends (a failed parse's view): the sums at the end.
+    if (d < declarations)
     {
-        // The token's place in its declaration times BUSTER_ATTESTED_K3, kept as a running sum.
-        uint64_t place = 0;
-        uint64_t low = 0;
-        uint64_t high = 0;
-        for (; t < end; t += 1)
-        {
-            // A function definition's own hash zero, its tokens unread.
-            while (d < declarations && t < end && (flags[d] & BUSTER_ATTESTED_DEFINITION) != 0)
-            {
-                owns[d] = (CheckAttestedHash){ 0 };
-                t = lasts[d] + 1;
-                d += 1;
-            }
-            if (t >= end)
-            {
-                break;
-            }
-            const uint64_t name = words != NULL ? words[names[t]] : (uint64_t)names[t] << 32;
-            const uint64_t word = name ^ ((uint64_t)levels[t] << 16 | (uint64_t)roles[t] << 8 | kinds[t]);
-            const uint64_t placed = word ^ place;
-            low += check_attested_mix(placed ^ BUSTER_ATTESTED_K0, BUSTER_ATTESTED_M0, BUSTER_ATTESTED_M1);
-            high += check_attested_mix(placed ^ BUSTER_ATTESTED_K2, BUSTER_ATTESTED_M2, BUSTER_ATTESTED_M3);
-            // The sum so far, kept as the declaration's own until its last token's is: then the next declaration's.
-            owns[d] = (CheckAttestedHash){ .low = low, .high = high };
-            const bool ends = parents[t] == BUSTER_PARSE_ROOT;
-            d += ends ? 1u : 0u;
-            place = ends ? 0 : place + BUSTER_ATTESTED_K3;
-            low = ends ? 0 : low;
-            high = ends ? 0 : high;
-        }
+        _mm512_storeu_si512(sums_low + d, carry_low);
+        _mm512_storeu_si512(sums_high + d, carry_high);
+    }
+    uint64_t before_low = 0;
+    uint64_t before_high = 0;
+    for (uint32_t k = 0; k < declarations; k += 1)
+    {
+        const bool definition = (flags[k] & BUSTER_ATTESTED_DEFINITION) != 0;
+        owns[k] = definition ? (CheckAttestedHash){ 0 } : (CheckAttestedHash){ .low = sums_low[k] - before_low, .high = sums_high[k] - before_high };
+        before_low = sums_low[k];
+        before_high = sums_high[k];
     }
 }
 
@@ -1788,7 +1752,7 @@ static bool check_attested_lists_cached(CheckAttested* census, const Parser* par
         census->declared_starts[0] = 0;
         census->body_key_starts[0] = 0;
         check_attested_bounds(census, parser);
-        check_attested_hashes(census, parser, false);
+        check_attested_hashes(census, parser);
     }
     const uint32_t declarations = valid ? census->declaration_count : 0;
     for (uint32_t d = 0; d < declarations; d += 1)
@@ -1875,22 +1839,22 @@ static bool check_attested_lists_cached(CheckAttested* census, const Parser* par
 // Whether the lists walk the unit (check_attested_lists_walk, the own hashes after them): on the scalar path, and for a
 // command of one source file (CheckAttested.alone), which keeps no cache of lists, so that the cached path's bounds and
 // its loop of declarations would only be a second pass over the unit; the walk finds each declaration's end as it lists.
-static bool check_attested_walks(const CheckAttested* census, bool scalar)
+static bool check_attested_walks(const CheckAttested* census)
 {
-    return BUSTER_SCALAR_PATH(scalar) || census->alone;
+    return census->alone;
 }
 
 // The lists (and on the cached path the own hashes before them): check_attested_lists_cached, or where the lists walk the
 // unit, check_attested_lists_walk, its twin.
-static __attribute__((noinline)) bool check_attested_lists(CheckAttested* census, const Parser* parser, bool scalar)
+static __attribute__((noinline)) bool check_attested_lists(CheckAttested* census, const Parser* parser)
 {
-    return check_attested_walks(census, scalar) ? check_attested_lists_walk(census, parser) : check_attested_lists_cached(census, parser);
+    return check_attested_walks(census) ? check_attested_lists_walk(census, parser) : check_attested_lists_cached(census, parser);
 }
 
 // The own hashes' literals: each one's word added to its declaration's sum (a cursor that only rises, as the literals
 // do), then every declaration's sum finished with its length. A function definition's literals are spelled by neither
 // path (its own hash is zero, check_attested_hashes): a block starting in one goes on at its end.
-static __attribute__((noinline)) void check_attested_literals(CheckAttested* census, const Parser* parser, Preprocessor* pp, bool scalar)
+static __attribute__((noinline)) void check_attested_literals(CheckAttested* census, const Parser* parser, Preprocessor* pp)
 {
     const uint8_t* const kinds = parser->tokens.kinds;
     const uint32_t* const firsts = census->firsts;
@@ -1920,19 +1884,8 @@ static __attribute__((noinline)) void check_attested_literals(CheckAttested* cen
         const uint32_t length = end - t < 64 ? end - t : 64;
         const __mmask64 lanes = length == 64 ? UINT64_MAX : _bzhi_u64(UINT64_MAX, length);
         uint64_t literals = 0;
-        if (!BUSTER_SCALAR_PATH(scalar))
-        {
-            const __m512i kind = _mm512_maskz_loadu_epi8(lanes, kinds + t);
-            literals = (_mm512_cmpeq_epi8_mask(kind, number) | _mm512_cmpeq_epi8_mask(kind, character) | _mm512_cmpeq_epi8_mask(kind, string)) & lanes;
-        }
-        else
-        {
-            for (uint32_t k = 0; k < length; k += 1)
-            {
-                const uint8_t kind = kinds[t + k];
-                literals |= (uint64_t)(kind == PARSE_KIND_NUMBER || kind == PARSE_KIND_CHARACTER || kind == PARSE_KIND_STRING) << k;
-            }
-        }
+        const __m512i kind = _mm512_maskz_loadu_epi8(lanes, kinds + t);
+        literals = (_mm512_cmpeq_epi8_mask(kind, number) | _mm512_cmpeq_epi8_mask(kind, character) | _mm512_cmpeq_epi8_mask(kind, string)) & lanes;
         while (literals != 0)
         {
             const uint32_t token = t + (uint32_t)_tzcnt_u64(literals);
@@ -2653,7 +2606,7 @@ static void check_attested_levels(CheckAttested* census, const Parser* parser, P
     }
     if (system && pp->output.locations != NULL)
     {
-        if (BUSTER_SCALAR_PATH(parser->options.scalar) || pp->system_runs_inexact)
+        if (pp->system_runs_inexact)
         {
             pp_history_ensure(pp);
             pp_system_levels_history(pp, census->levels);
@@ -2674,7 +2627,7 @@ static void check_attested_levels(CheckAttested* census, const Parser* parser, P
         // sources, clamped to the user file's entry past the last, gather four bytes each, of which the low one is the
         // level (`levels` has three bytes past that entry); the loop after it, the scalar path, is its twin and takes the
         // last tokens.
-        for (; !BUSTER_SCALAR_PATH(parser->options.scalar) && count - t >= 16; t += 16)
+        for (; count - t >= 16; t += 16)
         {
             const __m512i source = _mm512_min_epu32(parse_source_vector(&parser->tokens, t, UINT16_MAX), _mm512_set1_epi32((int32_t)limit));
             const __m512i level = _mm512_i32gather_epi32(source, census->levels, 1);
@@ -2706,20 +2659,19 @@ static bool check_attested_passes(CheckAttested* census, const Parser* parser, P
     uint64_t times[CHECK_ATTESTED_PASSES + 1];
     check_attested_counts(census, laps[0]);
     times[0] = __rdtsc();
-    const bool scalar = parser->options.scalar;
-    const bool listed = check_attested_lists(census, parser, scalar) && check_attested_pragmas(census, parser, pp);
+    const bool listed = check_attested_lists(census, parser) && check_attested_pragmas(census, parser, pp);
     times[1] = __rdtsc();
     check_attested_counts(census, laps[1]);
     // (The cached path's lists made the own hashes first, their key: its own-hashes pass is in its lists'.)
-    if (listed && check_attested_walks(census, scalar))
+    if (listed && check_attested_walks(census))
     {
-        check_attested_hashes(census, parser, scalar);
+        check_attested_hashes(census, parser);
     }
     times[2] = __rdtsc();
     check_attested_counts(census, laps[2]);
     if (listed)
     {
-        check_attested_literals(census, parser, pp, scalar);
+        check_attested_literals(census, parser, pp);
     }
     times[3] = __rdtsc();
     check_attested_counts(census, laps[3]);
@@ -2784,15 +2736,14 @@ static void check_attested_twins(CheckAttested* census, const Parser* parser, Pr
         memcpy(texts, census->string_tokens, (uint64_t)strings * sizeof(uint32_t));
         memcpy(owns, census->owns, (uint64_t)declarations * sizeof(CheckAttestedHash));
         memcpy(blocks, census->list_blocks, (uint64_t)declarations * sizeof(uint32_t));
-        const bool other = !parser->options.scalar;
-        const bool listed = check_attested_lists(census, parser, other) && check_attested_pragmas(census, parser, pp);
+        const bool listed = check_attested_lists(census, parser) && check_attested_pragmas(census, parser, pp);
         if (listed)
         {
-            if (check_attested_walks(census, other))
+            if (check_attested_walks(census))
             {
-                check_attested_hashes(census, parser, other);
+                check_attested_hashes(census, parser);
             }
-            check_attested_literals(census, parser, pp, other);
+            check_attested_literals(census, parser, pp);
         }
         const bool same = listed && census->declaration_count == declarations && census->name_count == names && census->string_count == strings;
         census->twin_differences += same ? 0 : 1;
@@ -3537,7 +3488,6 @@ static void check_attested_syntax_save(CheckAttested* census, const char* path, 
 static bool check_attested_decide(CheckAttested* attested, const Parser* parser, Preprocessor* pp)
 {
     attested->stamp += 1;
-    const bool scalar = parser->options.scalar;
     char path[PATH_MAX];
     CheckAttestedHash key = { 0 };
     bool cache = attested->alone && attested->portable && attested->stamp == 1 && parser->tokens.count >= BUSTER_ATTESTED_SYNTAX_MIN_TOKENS && pp->history_path != NULL;
@@ -3549,10 +3499,10 @@ static bool check_attested_decide(CheckAttested* attested, const Parser* parser,
         key = check_attested_syntax_key(attested, parser);
     }
     const bool loaded = cache && check_attested_syntax_load(attested, parser, path, key);
-    bool listed = loaded || check_attested_lists(attested, parser, scalar);
-    if (listed && !loaded && check_attested_walks(attested, scalar))
+    bool listed = loaded || check_attested_lists(attested, parser);
+    if (listed && !loaded && check_attested_walks(attested))
     {
-        check_attested_hashes(attested, parser, scalar);
+        check_attested_hashes(attested, parser);
         if (cache)
         {
             check_attested_syntax_save(attested, path, key);
@@ -3561,7 +3511,7 @@ static bool check_attested_decide(CheckAttested* attested, const Parser* parser,
     listed = listed && check_attested_pragmas(attested, parser, pp);
     if (listed)
     {
-        check_attested_literals(attested, parser, pp, scalar);
+        check_attested_literals(attested, parser, pp);
         check_attested_chain(attested);
         // Without the runtime functions' names: a runtime call takes a declaration's symbol only where the selection
         // numbered the declaration's object (check_lower_declared_runtime), which only a reference of the code it selects
@@ -3607,14 +3557,14 @@ static void* check_attested_view_column(Arena* arena, const void* column, uint32
 // and its system level where the passes mapped them (`levels`, or null). The vector path 16 tokens at a time, each
 // column a masked load and store, so that a short run costs no call; the scalar path's a token at a time is its twin.
 static void check_attested_view_run(Parser* view, const Parser* parser, uint8_t* view_levels, const uint8_t* levels, uint32_t* origins, uint32_t from,
-                                    uint32_t at, uint32_t length, bool scalar)
+                                    uint32_t at, uint32_t length)
 {
     const uint32_t shift = from - at;
     const __m512i root = _mm512_set1_epi32((int32_t)BUSTER_PARSE_ROOT);
     const __m512i down = _mm512_set1_epi32((int32_t)shift);
     const __m512i lane = _mm512_set_epi32(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
     uint32_t k = 0;
-    for (; !BUSTER_SCALAR_PATH(scalar) && k < length; k += 16)
+    for (; k < length; k += 16)
     {
         const __mmask16 lanes = (__mmask16)_bzhi_u32(0xffffu, length - k < 16 ? length - k : 16);
         const uint32_t t = from + k;
@@ -3664,7 +3614,6 @@ static bool check_attested_view(CheckAttested* census, const Parser* parser)
     const uint32_t count = parser->tokens.count;
     const uint32_t declarations = census->declaration_count;
     const uint32_t read = count - (uint32_t)census->skipped_tokens;
-    const bool scalar = parser->options.scalar;
     Arena* const arena = &census->unit_arena;
     const uint64_t mark = arena->length;
     Parser* const view = &census->view;
@@ -3728,7 +3677,7 @@ static bool check_attested_view(CheckAttested* census, const Parser* parser)
         }
         if (!skipped)
         {
-            check_attested_view_run(view, parser, census->view_levels, census->view_levels != NULL ? census->token_levels : NULL, origins, from, at, to - from, scalar);
+            check_attested_view_run(view, parser, census->view_levels, census->view_levels != NULL ? census->token_levels : NULL, origins, from, at, to - from);
             at += to - from;
         }
         d = e;

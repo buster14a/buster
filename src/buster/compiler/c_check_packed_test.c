@@ -28,7 +28,7 @@ static int check_test_packed_run_options(const char* executable, const char* sou
     {
         arguments[count++] = (char*)executable;
     }
-    arguments[count++] = scalar ? "--scalar" : "-fsyntax-only";
+    arguments[count++] = "-fsyntax-only";
     arguments[count++] = quiet ? "-w" : "-fsyntax-only";
     arguments[count++] = "-fsyntax-only";
     arguments[count++] = "-std=gnu17";
@@ -205,7 +205,6 @@ static void check_test_packed_bounds(CheckTest* test)
             }
             for (uint32_t scalar = 0; scalar < 2; scalar += 1)
             {
-                parser.options.scalar = scalar != 0;
                 check_test_expect(test, check_input_packed_candidates(&parser, first, count) == expected,
                                   "packed classifiers match independent positions at guarded tails");
             }
@@ -243,7 +242,6 @@ static void check_test_packed_bounds(CheckTest* test)
         const uint64_t scratch_capacity = scratch.capacity;
         arena.capacity = scratch.capacity = 0;
         ends[0] = 1;
-        parser.options.scalar = scalar != 0;
         CheckInput input = { 0 };
         CheckInputReader reader = { .output = &input, .parser = &parser, .types = &types, .arena = &arena, .scratch = &scratch, .ends = ends, .expression_limit = 4 };
         check_input_packed_members(&reader);

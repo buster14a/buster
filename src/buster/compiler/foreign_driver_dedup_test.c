@@ -37,10 +37,6 @@ static bool foreign_driver_dedup_test(const char* directory, Arena* arena)
         {
             arguments[count++] = (char*)"--dedup-unwind";
         }
-        if (mode == 6)
-        {
-            arguments[count++] = (char*)"--scalar";
-        }
         if (mode == 7)
         {
             arguments[count++] = (char*)"--lanes";
