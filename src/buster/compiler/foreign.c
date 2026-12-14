@@ -266,6 +266,12 @@ struct ForeignCommand
     // __real_<name> resolves to the name itself (foreign_wrap_name).
     String8* wrap;
     uint32_t wrap_count;
+    // --version-script's and --dynamic-list's files (#5039), as the C driver forwards them: the link reads
+    // them through the foreign driver's own readers before the conversion, as its command line's are.
+    String8* version_scripts;
+    uint32_t version_script_count;
+    String8* dynamic_lists;
+    uint32_t dynamic_list_count;
 };
 
 // A file by its identity (st_dev and st_ino), or 0 and 0 for none.
@@ -413,7 +419,7 @@ struct ForeignObject
     ImportElf elf;
     ImportSymbols symbols;
     uint32_t first_global;
-    // Its COMDAT groups (import_object_groups or import_vector_groups), in section order, with their sections.
+    // Its groups (import_object_groups or import_vector_groups_cached), in section order, with their sections.
     ImportGroup* group_list;
     uint32_t* group_sections;
     uint32_t* group_headers;
@@ -4034,6 +4040,15 @@ static void foreign_object_groups(Foreign* foreign, ForeignRound* round, uint32_
                         groups->hash[at] = link_hash(groups->signature[at], groups->length[at]);
                     }
                 }
+            }
+        }
+        // A group without GRP_COMDAT is never deduplicated (buster#5048): mix its place into its hash, so its record
+        // wins its own entry and the group is kept whole, whatever signature another input's group carries.
+        for (uint32_t g = 0; g < object->group_count; g += 1)
+        {
+            if (!imported.groups[g].comdat)
+            {
+                groups->hash[first_at + g] ^= 0x9e3779b97f4a7c15ULL * ((uint64_t)id + 1) ^ 0xbf58476d1ce4e5b9ULL * ((uint64_t)g + 1);
             }
         }
     }
