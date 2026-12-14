@@ -543,6 +543,8 @@ typedef enum ExecutableCause
     EXECUTABLE_CAUSE_RELOCATION_ZERO,
     EXECUTABLE_CAUSE_RELOCATION_ABSOLUTE,
     EXECUTABLE_CAUSE_RELOCATION_SHARED,
+    // An 8/16-bit absolute field against a symbol that moves at load time (#5030), which no dynamic relocation can patch.
+    EXECUTABLE_CAUSE_RELOCATION_ABSOLUTE_SMALL,
 } ExecutableCause;
 
 // How the output was written.
