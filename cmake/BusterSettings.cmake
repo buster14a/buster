@@ -104,7 +104,6 @@ set(BUSTER_SOURCES
     src/buster/compiler/executable_benchmark.c
     src/buster/compiler/import_benchmark.c
     src/buster/compiler/branch_sizing_benchmark.c
-    src/buster/compiler/bind_benchmark.c
     src/buster/compiler/c_refine_benchmark.c
     src/buster/compiler/c_preprocessor_benchmark.c
     src/buster/compiler/c_files_benchmark.c
@@ -113,7 +112,6 @@ set(BUSTER_SOURCES
     src/buster/compiler/c_builtin_benchmark.c
     src/buster/compiler/c_checker_benchmark.c
     src/buster/compiler/calling_convention_benchmark.c
-    src/buster/compiler/snapshot_benchmark.c
     src/buster/compiler/link_benchmark.c
     src/buster/compiler/foreign_benchmark.c
     src/buster/compiler/floors_benchmark.c
@@ -132,8 +130,8 @@ set(BUSTER_COMPILE_ORDER
     main_unit_checker.c main_unit_backend.c main_unit_frontend.c main_unit_executable.c main_unit_dynamic.c
     main_unit_link.c c_parser_benchmark.c main.c main_unit_x86.c main_unit_types.c main_unit_check_builtins.c
     c_tape.c c_tape_g.c c_tape_r.c c_tape_w.c c_tape_wr.c c_tape_rg.c c_tape_stream.c c_files_benchmark.c c_preprocessor_benchmark.c link_benchmark.c executable_benchmark.c
-    main_unit_assembler.c foreign_benchmark.c tier0_benchmark.c snapshot_benchmark.c x86_64_encoder_benchmark.c
-    bind_benchmark.c c_refine_benchmark.c c_checker_benchmark.c import_benchmark.c
+    main_unit_assembler.c foreign_benchmark.c tier0_benchmark.c x86_64_encoder_benchmark.c
+    c_refine_benchmark.c c_checker_benchmark.c import_benchmark.c
     c_lexer_benchmark.c branch_sizing_benchmark.c object_writer_benchmark.c x86_64_disassembler_benchmark.c
     calling_convention_benchmark.c x86_semantics_benchmark.c
     c_types_benchmark.c dominators_benchmark.c lane_benchmark.c
@@ -645,9 +643,9 @@ set(BUSTER_LINE_TABLES_CODEGEN -mllvm -experimental-debug-variable-locations=fal
 set(BUSTER_DEVELOP_ON_DEMAND
     c_lexer_benchmark.c x86_64_encoder_benchmark.c lane_benchmark.c dataflow_benchmark.c dominators_benchmark.c
     object_writer_benchmark.c executable_benchmark.c import_benchmark.c
-    branch_sizing_benchmark.c bind_benchmark.c c_refine_benchmark.c c_files_benchmark.c
+    branch_sizing_benchmark.c c_refine_benchmark.c c_files_benchmark.c
     c_parser_benchmark.c c_types_benchmark.c c_builtin_benchmark.c c_checker_benchmark.c calling_convention_benchmark.c
-    snapshot_benchmark.c link_benchmark.c foreign_benchmark.c x86_64_disassembler_benchmark.c
+    link_benchmark.c foreign_benchmark.c x86_64_disassembler_benchmark.c
     x86_semantics_benchmark.c tier0_benchmark.c
     c_preprocessor_benchmark.c)
 

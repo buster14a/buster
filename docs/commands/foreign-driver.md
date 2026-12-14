@@ -11,12 +11,14 @@ requirements. [Command index](README.md).
   startup objects and libraries in order, as GCC's driver hands them to GNU ld,
   whose `--build-id`, `--eh-frame-hdr`, `--hash-style=gnu`, `-m elf_x86_64`
   and `-z relro`/`noexecstack`/`text` it takes as what its output is
-  already, whose `-z defs`/`undefs` it takes as `--no-undefined`/
-  `--allow-shlib-undefined` (#4977), whose `--sysroot` directory absolute
+  already, whose `-z defs`/`undefs` and `--no-undefined` refuse the link's own unresolved references
+  (in `-shared` too, naming the symbol and its object) and whose `--no-allow-shlib-undefined` alone checks
+  needed libraries' references (#5043, splitting #4977's merged check), whose `--sysroot` directory absolute
   linker-script members resolve under (#4983), whose `--version-script`
   global patterns export and local patterns hide (#4989), and whose `-z now` it emits as
-  `DT_BIND_NOW` with `DF_BIND_NOW` and, in a PIE, `DF_1_NOW` (#4908), whose
-  `--allow-multiple-definition`/`-z muldefs` let the first definition win,
+  `DT_BIND_NOW` with `DF_BIND_NOW` and, in a PIE, `DF_1_NOW` (#4908), and whose `-b binary` embeds each
+  following input as a synthetic object with `_binary_<mangled name>_start`/`_end`/`_size` symbols (#5034),
+  whose `--allow-multiple-definition`/`-z muldefs` let the first definition win,
   `-z stack-size=N` sets `PT_GNU_STACK`'s memory size, `-z separate-code` (the
   fixed layout) and `-z noseparate-code` (compact segment file offsets,
   addresses still a page apart) choose the segment spacing in that layout,
@@ -26,6 +28,11 @@ requirements. [Command index](README.md).
   `--discard-none` keeps even those, and `--exclude-libs=LIBS` (`ALL`
   included) hides a matching archive member's definitions in a shared
   library (#5034). It writes every kind (#394): static executables (with `libc.a` or
+=======
+  `DT_BIND_NOW` with `DF_BIND_NOW` and, in a PIE, `DF_1_NOW` (#4908), and whose `-b binary` embeds each
+  following input as a synthetic object with `_binary_<mangled name>_start`/`_end`/`_size` symbols (#5034).
+  It writes every kind (#394): static executables (with `libc.a` or
+>>>>>>> origin/main
   without libc, `-static`), static PIEs (`-static -pie`), dynamic PIEs (`-pie`),
   position-dependent dynamic executables (`-no-pie`, #1503: `ET_EXEC` at a
   fixed address with the interpreter; the last of `-pie` and `-no-pie` counts,
@@ -50,10 +57,10 @@ requirements. [Command index](README.md).
   refuses a direct object or loaded archive member that is a slim LTO object
   (one defining `__gnu_lto_slim`), or raw LLVM bitcode, by input, member and
   section (#816). A fat LTO object's ordinary sections link and its
-  `.gnu.lto_*`/`.llvm.lto` sections drop (#5032). `--no-undefined`/`--no-allow-shlib-undefined` (the last against
-  `--allow-shlib-undefined`) turn on the needed libraries' reference and
-  version check for executable kinds (#4954; the raw default stays
-  unchecked, #4947), and `--dynamic-list FILE` exports its listed defined
+  `.gnu.lto_*`/`.llvm.lto` sections drop (#5032). The needed libraries' reference and version check for executable
+  kinds is on by default (#4947; `--allow-shlib-undefined` and `-z undefs`
+  turn it off, `--no-undefined`/`--no-allow-shlib-undefined` and `-z defs`
+  on, the last against `--allow-shlib-undefined`), and `--dynamic-list FILE` exports its listed defined
   names in a dynamic executable's and a static PIE's `.dynsym` (#4955);
   `-rpath-link DIRS` is searched first for DT_NEEDED names in that check,
   as GNU ld searches them (#4958).
