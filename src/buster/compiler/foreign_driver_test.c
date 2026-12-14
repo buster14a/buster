@@ -3787,6 +3787,8 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
         const String8 bad_diagnostic = foreign_driver_test_diagnostic(tally, directory, "glob_bad", bad_args, BUSTER_ARRAY_LENGTH(bad_args), arena);
         foreign_test_expect(tally, foreign_driver_test_contains(bad_diagnostic, "syntax error in dynamic list"),
                             "a malformed bracket pattern is refused", bad_diagnostic.pointer);
+    }
+    {
         // The default kind (#5050): with neither -static nor -pie, a named dynamic linker makes a dynamic
         // position-dependent executable (ET_EXEC), as the gcc/clang -no-pie lines do.
         char* arguments[] = {
