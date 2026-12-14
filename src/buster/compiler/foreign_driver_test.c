@@ -2618,6 +2618,86 @@ static void foreign_driver_test_exit(ForeignTestTally* tally, const char* direct
     }
 }
 
+// -z max-page-size (#5045): every PT_LOAD aligned to the page size with congruent vaddr/offset, in each kind;
+// a non-power-of-two value is refused.
+static void foreign_driver_test_max_page(ForeignTestTally* tally, const char* directory, ForeignDriverTestFiles* files, Arena* arena)
+{
+    static const char* const kinds[][2] = {
+        { "maxpage_static", "" },
+        { "maxpage_pie", "-pie" },
+        { "maxpage_no_pie", "-no-pie" },
+    };
+    for (uint32_t k = 0; k < BUSTER_ARRAY_LENGTH(kinds); k += 1)
+    {
+        char* plain[] = {
+            (char*)"-z",
+            (char*)"max-page-size=0x10000",
+            files->objects[FOREIGN_DRIVER_TEST_START],
+        };
+        char* flagged[] = {
+            (char*)"-z",
+            (char*)"max-page-size=0x10000",
+            (char*)kinds[k][1],
+            files->objects[FOREIGN_DRIVER_TEST_START],
+        };
+        char** arguments = k == 0 ? plain : flagged;
+        const uint32_t count = k == 0 ? BUSTER_ARRAY_LENGTH(plain) : BUSTER_ARRAY_LENGTH(flagged);
+        const String8 linked = foreign_driver_test_invoke(tally, directory, kinds[k][0], "-o", arguments, count, true, 42, arena);
+        ExecutableTestImage image = executable_test_image_of(linked, ET_EXEC);
+        if (!image.valid)
+        {
+            image = executable_test_image_of(linked, ET_DYN);
+        }
+        bool aligned = image.valid;
+        for (uint32_t i = 0; image.valid && i < image.header->e_phnum; i += 1)
+        {
+            const Elf64_Phdr* const program = image.program_headers + i;
+            aligned = aligned && (program->p_type != PT_LOAD || (program->p_align == 0x10000 && program->p_vaddr % 0x10000 == program->p_offset % 0x10000 &&
+                                                                 program->p_vaddr % 0x10000 == 0));
+        }
+        foreign_test_expect(tally, aligned, "every PT_LOAD is 64 KiB aligned and congruent", kinds[k][0]);
+    }
+    {
+        ForeignTestPath library;
+        ForeignTestPath output;
+        ForeignTestPath errors;
+        snprintf(library, sizeof(library), "%s/fdriver_maxpage.so", directory);
+        snprintf(output, sizeof(output), "%s/fdriver_maxpage.out", directory);
+        snprintf(errors, sizeof(errors), "%s/fdriver_maxpage.err", directory);
+        char* arguments[] = {
+            (char*)"/proc/self/exe",
+            (char*)"link-foreign",
+            (char*)"-shared",
+            (char*)"-z",
+            (char*)"max-page-size=0x200000",
+            files->objects[FOREIGN_DRIVER_TEST_START],
+            (char*)"-o",
+            library,
+            0,
+        };
+        const bool made = object_test_run(arguments, output, errors) == 0;
+        const String8 bytes = made ? foreign_test_read(arena, library) : (String8){ 0 };
+        const ExecutableTestImage image = executable_test_image_of(bytes, ET_DYN);
+        bool aligned = made && image.valid;
+        for (uint32_t i = 0; image.valid && i < image.header->e_phnum; i += 1)
+        {
+            const Elf64_Phdr* const program = image.program_headers + i;
+            aligned = aligned && (program->p_type != PT_LOAD || program->p_align == 0x200000);
+        }
+        foreign_test_expect(tally, aligned, "a shared library's PT_LOADs are 2 MiB aligned", "maxpage_shared");
+    }
+    {
+        char* arguments[] = {
+            (char*)"-z",
+            (char*)"max-page-size=0x3000",
+            files->objects[FOREIGN_DRIVER_TEST_START],
+        };
+        const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "maxpage_bad", arguments, BUSTER_ARRAY_LENGTH(arguments), arena);
+        foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "unsupported linker option '-z max-page-size=0x3000'"),
+                            "a non-power-of-two max-page-size is refused", diagnostic.pointer);
+    }
+}
+
 // GCC's collect2 and LLVM's drivers pass LTO plugin options to the linker. They are taken and ignored when no input
 // needs the plugin; an object or loaded archive member that does is refused by input, member and section.
 static void foreign_driver_test_plugin(ForeignTestTally* tally, const char* directory, ForeignDriverTestFiles* files, Arena* arena)
@@ -3639,6 +3719,35 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                                 "a scripted SORT_BY_ALIGNMENT keeps input order on a tie", "scripted_sort");
         }
         {
+            // The default script's expressions (#5053): SIZEOF_HEADERS, SEGMENT_START, CONSTANT, DEFINED, and
+            // PROVIDE/HIDDEN at SECTIONS level and inside an output section.
+            ForeignTestPath expr_path;
+            snprintf(expr_path, sizeof(expr_path), "%s/fdriver_expr_script.lds", directory);
+            static const char expr_bytes[] =
+                "ENTRY(_start)\nSECTIONS { . = SEGMENT_START(\"text-segment\", 0x400000) + SIZEOF_HEADERS; .text : AT(0x400000) { _text = .; "
+                "PROVIDE(provided_in = .); *(.text) *(.text.start) } marker = 0x1234; PROVIDE(foo = .); HIDDEN(hidden_v = .); "
+                "_end_val = DEFINED(marker) ? marker : 0; _missing_val = DEFINED(nosuch_symbol) ? 1 : 7; . = ALIGN(CONSTANT(MAXPAGESIZE)); }\n";
+            foreign_test_expect(tally, foreign_test_write(expr_path, expr_bytes, sizeof(expr_bytes)), "write expression script fixture", 0);
+            char joined_expr[BUSTER_FOREIGN_TEST_PATH_BYTES + 32];
+            snprintf(joined_expr, sizeof(joined_expr), "--script=%s", expr_path);
+            char* arguments[] = {
+                files->objects[FOREIGN_DRIVER_TEST_START],
+                joined_expr,
+            };
+            const String8 bytes = foreign_driver_test_invoke(tally, directory, "scripted_exprs", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+            const ForeignDriverSymbolsTable table = foreign_driver_symbols_table(bytes);
+            Elf64_Sym end_val;
+            Elf64_Sym missing_val;
+            Elf64_Sym hidden_v;
+            Elf64_Sym text_sym;
+            foreign_test_expect(tally, table.valid && foreign_driver_symbols_find(&table, "_end_val", &end_val) == 1 && end_val.st_value == 0x1234 &&
+                                           foreign_driver_symbols_find(&table, "_missing_val", &missing_val) == 1 && missing_val.st_value == 7 &&
+                                           foreign_driver_symbols_find(&table, "hidden_v", &hidden_v) == 1 &&
+                                           hidden_v.st_other == STV_HIDDEN &&
+                                           foreign_driver_symbols_find(&table, "_text", &text_sym) == 1 && text_sym.st_value >= 0x400000 + 64,
+                                "SIZEOF_HEADERS/SEGMENT_START/DEFINED/HIDDEN in a default-script-shaped layout", "scripted_exprs");
+        }
+        {
             char* arguments[] = {
                 (char*)"-pie",
                 (char*)"-dynamic-linker",
@@ -3908,6 +4017,7 @@ static bool foreign_driver_test(const char* directory, Arena* arena, bool cross_
         foreign_driver_test_exit(&tally, directory, &files, arena);
         foreign_driver_test_strings(&tally, directory, &files, arena);
         foreign_driver_test_dynamic(&tally, directory, &files, arena, system, runtime.loader_path);
+        foreign_driver_test_max_page(&tally, directory, &files, arena);
         foreign_driver_test_plugin(&tally, directory, &files, arena);
         foreign_driver_test_link_options(&tally, directory, &files, arena, runtime.loader_path);
         foreign_driver_test_tls_definition(&tally, directory, &files, arena, cross_check, runtime.loader_path, system);

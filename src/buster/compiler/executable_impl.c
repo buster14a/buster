@@ -1525,6 +1525,9 @@ struct ExecutableLayout
     bool runtime;
     bool has_notes;
     uint64_t base;
+    // -z max-page-size's value, or the usual page when unset (#5045): every PT_LOAD's alignment, and the
+    // granularity segment starts and the RELRO end align to.
+    uint64_t page_size;
     ExecutableSectionLayout sections[EXECUTABLE_SECTION_COUNT];
     // Each section's index among the section headers, 0 for one without bytes or memory.
     uint32_t section_index[EXECUTABLE_SECTION_COUNT];
@@ -1617,7 +1620,8 @@ struct ExecutableCounts
 // and an oversized .bss atom at most BUSTER_EXECUTABLE_MAX_ZERO_FILL_BYTES, so no sum of their sizes wraps without the
 // checks below.
 static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts* counts, uint32_t lanes, uint64_t got_slots, bool dynamic, bool pie, bool crt,
-                               bool runtime, const uint64_t* linker_bytes, const uint64_t* linker_alignments, const uint32_t* linker_pieces, const String8* note_names)
+                               bool runtime, const uint64_t* linker_bytes, const uint64_t* linker_alignments, const uint32_t* linker_pieces, const String8* note_names,
+                               uint64_t page_size)
 {
     *layout = (ExecutableLayout){ 0 };
     memcpy(layout->note_names, note_names, sizeof(layout->note_names));
@@ -1625,7 +1629,8 @@ static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts*
     layout->pie = pie;
     layout->crt = crt;
     layout->runtime = runtime;
-    layout->base = pie ? 0 : BUSTER_EXECUTABLE_BASE;
+    layout->page_size = page_size != 0 ? page_size : BUSTER_EXECUTABLE_PAGE_BYTES;
+    layout->base = pie ? 0 : executable_align(BUSTER_EXECUTABLE_BASE, layout->page_size);
     uint64_t bytes[BUSTER_EXECUTABLE_BUCKETS] = { 0 };
     uint64_t pieces[BUSTER_EXECUTABLE_BUCKETS] = { 0 };
     uint8_t ordered_log2[BUSTER_LINK_CLASS_COUNT] = { 0 };
@@ -1770,7 +1775,10 @@ static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts*
             previous->file_size = offset - previous->offset;
             previous->memory_size = address - previous->address;
             segment += 1;
-            address = executable_align(address, BUSTER_EXECUTABLE_PAGE_BYTES) + (offset & (BUSTER_EXECUTABLE_PAGE_BYTES - 1));
+            // Each segment starts at a new page (#5045): both its address and file offset align to the page size
+            // (padding the file gap), so p_vaddr == p_offset (mod page) with aligned starts, as GNU ld places them.
+            offset = executable_align(offset, layout->page_size);
+            address = executable_align(address, layout->page_size);
             // Keep one mapping base for every loaded segment. perf/libdw identifies a module by map.start-pgoff;
             // compact file offsets with distinct virtual pages make it report overlapping modules while unwinding.
             // The gaps are page multiples, so virtual addresses and their page congruence stay unchanged.
@@ -1802,7 +1810,7 @@ static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts*
     last->memory_size = address - last->address;
     // RELRO's memory runs to its page's end, so that PT_GNU_RELRO protects all of it.
     ExecutableSegmentLayout* relro = &layout->segments[EXECUTABLE_SEGMENT_RELRO];
-    relro->memory_size = executable_align(relro->address + relro->memory_size, BUSTER_EXECUTABLE_PAGE_BYTES) - relro->address;
+    relro->memory_size = executable_align(relro->address + relro->memory_size, layout->page_size) - relro->address;
     for (uint32_t loaded = 0; loaded < EXECUTABLE_SEGMENTS; loaded += 1)
     {
         const uint64_t end = layout->segments[loaded].address + layout->segments[loaded].memory_size;
@@ -2044,7 +2052,7 @@ static void executable_write_headers(ExecutableHeaders* headers, const Executabl
         if (layout->has_segment[segment])
         {
             program[count] = executable_program_header(layout, PT_LOAD, load_flags[segment], placed->offset, placed->address, placed->file_size, placed->memory_size,
-                                                       BUSTER_EXECUTABLE_PAGE_BYTES);
+                                                       layout->page_size);
             count += 1;
         }
     }
@@ -9648,7 +9656,8 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
     }
     const bool laid_out =
         ok && executable_lay_out(layout, shared->counts, lanes, got_slots + totals.ifunc_stubs + 2 * totals.tlsgd_pairs + (totals.tlsld ? 2 : 0), dynamic,
-                                 shared->pie, dynamic || runtime, runtime, totals.linker_bytes, totals.linker_alignments, totals.linker_pieces, shared->note_names);
+                                 shared->pie, dynamic || runtime, runtime, totals.linker_bytes, totals.linker_alignments, totals.linker_pieces, shared->note_names,
+                                 options->max_page_size);
     if (laid_out)
     {
         layout->bound_sections = &shared->bound_sections;
@@ -10435,6 +10444,24 @@ static bool executable_script_eval_call(ExecutableScriptLayout* layout, const Li
         }
         *out = dot;
     }
+    else if (linker_script_name_is(expr->name, "CONSTANT"))
+    {
+        // MAXPAGESIZE and COMMONPAGESIZE (#5053): the page size in effect (the parse checks the name).
+        *out = layout->options->max_page_size != 0 ? layout->options->max_page_size : 0x1000;
+    }
+    else if (linker_script_name_is(expr->name, "DEFINED"))
+    {
+        uint64_t ignored_value = 0;
+        const SymbolId symbol = executable_script_find_symbol(layout->link, expr->text);
+        *out = executable_script_value_get(layout, expr->text, &ignored_value) ||
+               (symbol != 0 && (layout->link->symbols.atom[symbol] != 0 || layout->link->symbols.source[symbol] == BUSTER_LINK_SOURCE_ABSOLUTE))
+                   ? 1 : 0;
+    }
+    else if (linker_script_name_is(expr->name, "SEGMENT_START"))
+    {
+        // No -Ttext-segment in this subset (#5053): always the default argument.
+        result = executable_script_eval(layout, expr->a, dot, depth + 1, out);
+    }
     else
     {
         uint64_t first = 0;
@@ -10480,6 +10507,10 @@ static bool executable_script_eval(ExecutableScriptLayout* layout, const LinkerS
     else if (expr->kind == BUSTER_LINKER_SCRIPT_EXPR_DOT)
     {
         *out = dot;
+    }
+    else if (expr->kind == BUSTER_LINKER_SCRIPT_EXPR_HEADERS)
+    {
+        *out = layout->headers_end;
     }
     else if (expr->kind == BUSTER_LINKER_SCRIPT_EXPR_SYMBOL)
     {
@@ -10881,6 +10912,11 @@ static bool executable_script_place_section(ExecutableScriptLayout* layout, uint
         {
             result = executable_script_assign(layout, content->name, content->plus, content->expr);
         }
+        else if (content->kind == BUSTER_LINKER_SCRIPT_CONTENT_PROVIDE)
+        {
+            result = content->conditional ? executable_script_provide(layout, content->name, content->expr) :
+                                            executable_script_assign(layout, content->name, false, content->expr);
+        }
         else if (content->kind == BUSTER_LINKER_SCRIPT_CONTENT_INPUT)
         {
             for (uint32_t a = 0; result && a < lists[i].count; a += 1)
@@ -11013,10 +11049,18 @@ static bool executable_script_expr_ready(ExecutableScriptLayout* layout, const L
         result = executable_script_expr_ready(layout, expr->a, depth + 1) && executable_script_expr_ready(layout, expr->b, depth + 1) &&
                  executable_script_expr_ready(layout, expr->c, depth + 1);
     }
+    else if (expr->kind == BUSTER_LINKER_SCRIPT_EXPR_HEADERS)
+    {
+        result = layout->headers_end != 0;
+    }
     else if (expr->kind == BUSTER_LINKER_SCRIPT_EXPR_CALL)
     {
-        if (linker_script_name_is(expr->name, "ADDR") || linker_script_name_is(expr->name, "SIZEOF") ||
-            linker_script_name_is(expr->name, "LOADADDR"))
+        if (linker_script_name_is(expr->name, "CONSTANT") || linker_script_name_is(expr->name, "DEFINED"))
+        {
+            result = true;
+        }
+        else if (linker_script_name_is(expr->name, "ADDR") || linker_script_name_is(expr->name, "SIZEOF") ||
+                 linker_script_name_is(expr->name, "LOADADDR"))
         {
             const uint32_t index = executable_script_section_index(layout, expr->text);
             result = index != UINT32_MAX && layout->sections[index].vma != UINT64_MAX;
@@ -11113,6 +11157,13 @@ static bool executable_script_walk(ExecutableScriptLayout* layout)
     uint32_t deferred_capacity = 0;
     uint32_t slot = 0;
     bool seen_sections = false;
+    // SIZEOF_HEADERS (#5053) reads before the segments pass computes the exact count: seed an upper bound (every
+    // PHDRS entry plus the writer's own program headers) so no assignment places a section over the headers; the
+    // segments pass recomputes the exact end for emission.
+    if (layout->headers_end == 0)
+    {
+        layout->headers_end = sizeof(Elf64_Ehdr) + (uint64_t)(script->phdr_count + 8) * sizeof(Elf64_Phdr);
+    }
     for (uint32_t i = 0; result && i < script->item_count; i += 1)
     {
         const LinkerScriptItem* item = &script->items[i];
@@ -11134,11 +11185,19 @@ static bool executable_script_walk(ExecutableScriptLayout* layout)
                 {
                     result = executable_script_assert(layout, stmt->expr);
                 }
-                else if (stmt->kind == BUSTER_LINKER_SCRIPT_STMT_ASSIGN || stmt->kind == BUSTER_LINKER_SCRIPT_STMT_ASSERT)
+                else if (stmt->kind == BUSTER_LINKER_SCRIPT_STMT_PROVIDE && executable_script_expr_ready(layout, stmt->expr, 0))
+                {
+                    result = stmt->conditional ? executable_script_provide(layout, stmt->name, stmt->expr) :
+                                                  executable_script_assign(layout, stmt->name, false, stmt->expr);
+                }
+                else if (stmt->kind == BUSTER_LINKER_SCRIPT_STMT_ASSIGN || stmt->kind == BUSTER_LINKER_SCRIPT_STMT_ASSERT ||
+                         stmt->kind == BUSTER_LINKER_SCRIPT_STMT_PROVIDE)
                 {
                     // A forward reference (phys_startup_64 before .text): evaluated after the sections.
                     const ExecutableScriptDeferred entry = {
-                        .kind = stmt->kind == BUSTER_LINKER_SCRIPT_STMT_ASSIGN ? 1 : 2,
+                        .kind = stmt->kind == BUSTER_LINKER_SCRIPT_STMT_ASSIGN || (stmt->kind == BUSTER_LINKER_SCRIPT_STMT_PROVIDE && !stmt->conditional)
+                                    ? 1
+                                    : stmt->kind == BUSTER_LINKER_SCRIPT_STMT_ASSERT ? 2 : 3,
                         .name = stmt->name,
                         .plus = stmt->plus,
                         .expr = stmt->expr,
@@ -11156,7 +11215,9 @@ static bool executable_script_walk(ExecutableScriptLayout* layout)
         else if (!seen_sections)
         {
             const ExecutableScriptDeferred entry = {
-                .kind = item->kind == BUSTER_LINKER_SCRIPT_ITEM_ASSIGN ? 1 : item->kind == BUSTER_LINKER_SCRIPT_ITEM_ASSERT ? 2 : 3,
+                .kind = item->kind == BUSTER_LINKER_SCRIPT_ITEM_ASSIGN || (item->kind == BUSTER_LINKER_SCRIPT_ITEM_PROVIDE && !item->conditional)
+                            ? 1
+                            : item->kind == BUSTER_LINKER_SCRIPT_ITEM_ASSERT ? 2 : 3,
                 .name = item->name,
                 .plus = item->plus,
                 .expr = item->expr,
