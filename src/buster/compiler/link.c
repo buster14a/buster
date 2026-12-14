@@ -91,8 +91,8 @@
 #include "host_isa.h"
 
 // The linkage of the linker's entry points that main.c's units compile in one of them, their home, and call there
-// (main.c), in the modules that build on this file (import.c, runtime.c, bind.c, executable.c, dynamic.c and
-// snapshot.c): a unit of its own, such as a benchmark's, has them static, as every other function there.
+// (main.c), in the modules that build on this file (import.c, runtime.c and executable.c): a unit of its own, such as
+// a benchmark's, has them static, as every other function there.
 #ifndef BUSTER_LINKER_ENTRY
 #define BUSTER_LINKER_ENTRY static
 #endif
@@ -253,7 +253,13 @@ typedef uint32_t FixupId;
 #define BUSTER_LINK_FIXUP_GOTPC64 21
 #define BUSTER_LINK_FIXUP_GOTOFF64 22
 #define BUSTER_LINK_FIXUP_PLTOFF64 23
-#define BUSTER_LINK_FIXUP_KINDS 24
+// Small fields and an absolute GOT offset (#5030), from hand-written assembly's .byte/.word and sym@GOT forms.
+#define BUSTER_LINK_FIXUP_ABS8 24
+#define BUSTER_LINK_FIXUP_ABS16 25
+#define BUSTER_LINK_FIXUP_PC8 26
+#define BUSTER_LINK_FIXUP_PC16 27
+#define BUSTER_LINK_FIXUP_GOT32 28
+#define BUSTER_LINK_FIXUP_KINDS 29
 // A fixup's kind is its BUSTER_LINK_FIXUP_KIND bits, and BUSTER_LINK_FIXUP_WIDE says its addend is in the side table.
 #define BUSTER_LINK_FIXUP_KIND 0x7f
 #define BUSTER_LINK_FIXUP_WIDE 0x80
@@ -432,6 +438,36 @@ static const LinkFixupKind link_fixup_kinds[BUSTER_LINK_FIXUP_KINDS] = {
         .width = 8,
         .pc_relative = false,
         .fields = BUSTER_LINK_FIELDS_ABSOLUTE64,
+    },
+    [BUSTER_LINK_FIXUP_ABS8] = {
+        .name = "abs8",
+        .width = 1,
+        .pc_relative = false,
+        .fields = 0,
+    },
+    [BUSTER_LINK_FIXUP_ABS16] = {
+        .name = "abs16",
+        .width = 2,
+        .pc_relative = false,
+        .fields = 0,
+    },
+    [BUSTER_LINK_FIXUP_PC8] = {
+        .name = "pc8",
+        .width = 1,
+        .pc_relative = true,
+        .fields = 0,
+    },
+    [BUSTER_LINK_FIXUP_PC16] = {
+        .name = "pc16",
+        .width = 2,
+        .pc_relative = true,
+        .fields = 0,
+    },
+    [BUSTER_LINK_FIXUP_GOT32] = {
+        .name = "got32",
+        .width = 4,
+        .pc_relative = false,
+        .fields = 0,
     },
 };
 
