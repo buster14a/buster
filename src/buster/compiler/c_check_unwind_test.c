@@ -552,10 +552,7 @@ static bool check_unwind_test_compile(const char* compiler, const char* source, 
         arguments[count] = (char*)"-c";
         count += 1;
     }
-    if (scalar)
-    {
-        count += 1;
-    }
+    (void)scalar;
     if (no_tape)
     {
         arguments[count] = (char*)"--no-tape";
