@@ -39,13 +39,9 @@
     ENTRY(END_OF_OPTIONS, "--") \
     ENTRY(ATTESTED_MEMO_EQ, "--attested-memo=") \
     ENTRY(ATTESTED_EQ, "--attested=") \
-    ENTRY(BRANCH_TRUTH_CENSUS, "--branch-truth-census") \
     ENTRY(BUSTER_HEADERS, "--buster-headers") \
-    ENTRY(CHECK_TRANSITIONS, "--check-transitions") \
     ENTRY(CLANG_FEATURES, "--clang-features") \
     ENTRY(COVERAGE, "--coverage") \
-    ENTRY(DEFERRED_BODIES, "--deferred-bodies") \
-    ENTRY(DEFERRED_LOWERING, "--deferred-lowering") \
     ENTRY(DUMP_STATIC, "--dump-static") \
     ENTRY(DUMP_TYPED, "--dump-typed") \
     ENTRY(EMBED_DIR_EQ, "--embed-dir=") \
@@ -61,18 +57,11 @@
     ENTRY(LANES_EQ, "--lanes=") \
     ENTRY(LOCATION_LIMIT, "--location-limit") \
     ENTRY(LOWER_ALL, "--lower-all") \
-    ENTRY(NO_DEFERRED_BODIES, "--no-deferred-bodies") \
-    ENTRY(NODE_BODIES, "--node-bodies") \
-    ENTRY(NODE_WINDOW, "--node-window") \
-    ENTRY(NODE_WINDOW_ASSIGNMENTS, "--node-window-assignments") \
-    ENTRY(NODE_WINDOW_CONSTANTS, "--node-window-constants") \
     ENTRY(PARSE_TILE_EQ, "--parse-tile=") \
     ENTRY(POISON_ARENAS, "--poison-arenas") \
     ENTRY(PREDEFINES, "--predefines") \
-    ENTRY(PROVISIONAL_SELECTION, "--provisional-selection") \
     ENTRY(ROOT_IMAGE_EQ, "--root-image=") \
     ENTRY(SCALAR, "--scalar") \
-    ENTRY(SELECTION_CENSUS, "--selection-census") \
     ENTRY(SHARED_PARTS, "--shared-parts") \
     ENTRY(TARGET_EQ, "--target=") \
     ENTRY(TIER0_INLINE_SHAPES, "--tier0-inline-shapes") \
@@ -89,7 +78,6 @@
     ENTRY(TIER1_PASSES_EQ, "--tier1-passes=") \
     ENTRY(TIER1_REFUSALS, "--tier1-refusals") \
     ENTRY(TIER1_REPORT, "--tier1-report") \
-    ENTRY(TIER1_SCHEDULE_EQ, "--tier1-schedule=") \
     ENTRY(TIER1_STRICT, "--tier1-strict") \
     ENTRY(TIER1_SWEEPS_EQ, "--tier1-sweeps=") \
     ENTRY(TIER1_WORK, "--tier1-work") \
@@ -98,7 +86,6 @@
     ENTRY(VERIFY, "--verify") \
     ENTRY(VERSION, "--version") \
     ENTRY(WINDOW_BYTES, "--window-bytes") \
-    ENTRY(WINDOWED_LOOP, "--windowed-loop") \
     ENTRY(WORKER_BUDGET, "--worker-budget") \
     ENTRY(WORKER_BUDGET_EQ, "--worker-budget=") \
     ENTRY(KEEP_COMMENTS, "-C") \
@@ -172,7 +159,6 @@
     ENTRY(FCARET_DIAGNOSTICS_MAX_LINES_EQ, "-fcaret-diagnostics-max-lines=") \
     ENTRY(FCF_PROTECTION, "-fcf-protection") \
     ENTRY(FCF_PROTECTION_EQ, "-fcf-protection=") \
-    ENTRY(FCF_PROTECTION_EQ_NONE, "-fcf-protection=none") \
     ENTRY(FCOLOR_DIAGNOSTICS, "-fcolor-diagnostics") \
     ENTRY(FCOMMON, "-fcommon") \
     ENTRY(FCONSTANT_CFSTRINGS, "-fconstant-cfstrings") \
@@ -221,7 +207,6 @@
     ENTRY(FINSTRUMENT_FUNCTIONS, "-finstrument-functions") \
     ENTRY(FINSTRUMENT_FUNCTIONS_AFTER_INLINING, "-finstrument-functions-after-inlining") \
     ENTRY(FKEEP_SYSTEM_INCLUDES, "-fkeep-system-includes") \
-    ENTRY(FLAZY_SYSTEM_HEADERS, "-flazy-system-headers") \
     ENTRY(FLTO, "-flto") \
     ENTRY(FLTO_EQ, "-flto=") \
     ENTRY(FLTO_EQ_AUTO, "-flto=auto") \
@@ -272,7 +257,6 @@
     ENTRY(FNO_INLINE_FUNCTIONS, "-fno-inline-functions") \
     ENTRY(FNO_INSTRUMENT_FUNCTIONS, "-fno-instrument-functions") \
     ENTRY(FNO_KEEP_SYSTEM_INCLUDES, "-fno-keep-system-includes") \
-    ENTRY(FNO_LAZY_SYSTEM_HEADERS, "-fno-lazy-system-headers") \
     ENTRY(FNO_LTO, "-fno-lto") \
     ENTRY(FNO_MATH_ERRNO, "-fno-math-errno") \
     ENTRY(FNO_MINIMIZE_WHITESPACE, "-fno-minimize-whitespace") \

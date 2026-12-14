@@ -1738,6 +1738,27 @@ marked as the expected one: the plain block's instructions are the same
 wherever the loop is, but with the loop in `executable_resolve`'s body, or
 without the mark, the symbols' phase of a shared library of 180,000 workers
 read 6 to 10% above main's, and reads 0.98 of it so.
+A load of what a block's masked store of the references has just written
+waits for the store to commit, whatever its lane's mask bit. A shared
+library's preemptible definitions keep their stubs' references
+(`executable_place`'s), and until #4480 a plain block wrote each of their
+stubs from its reference read back from the column; the stubs of the
+dynamic symbols, an import's and a preemptible definition's, are a pass of
+their own after the blocks, by the bitsets' words
+(`executable_write_dynamic_stubs`): 16 symbols at a time, the stubs'
+references and slots compressed into the low lanes and each stub's 8 bytes
+made in a 64-bit lane, stored one after another (`executable_place` numbers
+these stubs in the symbols' order). A block's GOT slots take their references
+from the vector's lanes, compressed in the slots' order, and a word's
+undefined dynamic symbols are found by masks of its atoms and sources rather
+than one at a time. On the 9700X the symbols' phase of `benchmark-executable`'s
+shared library of 180,000 workers (113,884 stubs) went from 610.3 to 431.8 us
+and that of 2,000 workers from 5.2 to 3.6. The other links' phases read 0.96
+to 1.03 of main's at 180,000 workers (1.02 to 1.09 at 2,000, 0.1 to 0.4 us),
+their whole writes 0.96 to 1.02, and the references' rows 0.95 to 1.04 (the
+IFUNCs' 1.02 to 1.03): ten forms of the blocks read within about 3% of main's
+either way on those rows, with fewer instructions, wherever their loops sat
+([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/executable-stubs-4480-2026-12-13)).
 On `benchmark-executable`'s 180,000 workers (185,457 atoms and 182,728
 symbols), linked as a dynamic PIE by `benchmark-link --functions 180000` on
 one lane, the blocks took the count from 1.51 to 1.34 ms, the layout from 0.39 to
@@ -5979,7 +6000,7 @@ Where the decisions stand:
 | Copying chunks | bandwidth | `memcpy`; the chunks stay in L2 |
 | Hashing names | arithmetic | vectorized, one name per masked load, several in flight |
 | Reading foreign objects' global symbols (the foreign path's parse) | shuffles and masked loads | AVX-512 with an exact path, eight symbols at a time with their names hashed and copied eight at a time (done: 8.3 against 13.8 ns per symbol for the synth-size link; "Steps 1 to 5, as built") |
-| Reading foreign objects' section headers (the resolution's header pass) | each object's lines, and a batch's fixed work where an object has nine sections | AVX-512 with an exact path: eight headers transposed, a row past an object's last read at the first's address (a load masked to no lanes reads its lines), each name's 16 bytes compared with the patterns as two vectors of words (done: 829 to 496 µs on 4,097 objects of nine sections, where the exact path takes 327, so that path stays; a static hello and four objects of 10,013 sections as before; [the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/link-foreign-headers-2924-2026-12-07)) |
+| Reading foreign objects' section headers (the resolution's header pass) | each object's lines: a batch loads its eight rows at once, so the core's prefetchers never see a pattern to follow | AVX-512 with an exact path: eight headers transposed, an object's batches from section 1 (one batch for an object of nine sections), each name's 16 bytes compared with the patterns as two vectors of words, the next objects' file headers, first section headers with the last one's tail line, and section names asked for 4, 2 and 1 objects ahead, and what the conversion keeps in one push of its sizes (done: 829 to 496 µs on 4,097 objects of nine sections in [the first record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/link-foreign-headers-2924-2026-12-07), then 446 to 251 µs, where the exact path takes 255, with the section pass 412 to 327 and the link 0.96 of the exact path's; a static hello and four objects of 10,013 sections ahead of the exact path in every phase but the exchange, #5007's; [the second record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/link-foreign-small-4359-2026-12-13)) |
 | The foreign path's exchange | stores to every partition | the records built eight at a time by a transpose and stored from the registers, with an exact path; the counts a histogram of the hashes' top bits on both (done: 3.7 against 4.1 ns per record, bound by the records' new memory; a batch stored to memory and copied a record at a time lost to the exact path) |
 | Resolving foreign names (a partition's table) | each compare's wait for two names' bytes | scalar probes per record on both paths, each record's name prefetched ahead, and its slot, entry and entry's name where an earlier round made the entry (done: 12 ns per record): grouping a partition's records by name first with a radix sort, to probe each name once, lost (7.7 against 5.3 ms for the synth-size link before the prefetches; "Steps 1 to 5, as built") |
 | Splitting strings at NULs | arithmetic | the lexer's bitmask-to-positions method |

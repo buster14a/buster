@@ -316,8 +316,8 @@ static const char* const changes_fixed_names[CHANGES_FIXED_COUNT] = {
 // The workflows a merge-queue candidate calls where they apply (#1430), by file stem: .github/workflows/NAME.yml, which
 // 9700x.yml's job auxiliary-NAME calls. Each runs on its own for a pull request that changes a path its
 // `pull_request` trigger lists; a candidate calls it on the same rule, read from that list, over its own change.
-#define BUSTER_CHANGES_AUXILIARY_COUNT 4u
-static const char* const changes_auxiliary[BUSTER_CHANGES_AUXILIARY_COUNT] = { "build", "build-pgo", "selfhost", "tier1-problem" };
+#define BUSTER_CHANGES_AUXILIARY_COUNT 3u
+static const char* const changes_auxiliary[BUSTER_CHANGES_AUXILIARY_COUNT] = { "build", "build-pgo", "selfhost" };
 
 typedef struct ChangesModule ChangesModule;
 struct ChangesModule
@@ -528,13 +528,6 @@ static const ChangesBenchmark changes_benchmarks[] = {
                    "object_writer|runtime|snapshot|x86_64_encoder|x86_target",
     },
     {
-        .name = "checker-deferred",
-        .sources = "c_check[a-z0-9_]*|c_builtin[a-z0-9_]*|c_bindings|c_environment|c_gnu|c_intern|c_lexer[a-z0-9_]*|"
-                   "c_lowering|c_parser[a-z0-9_]*|c_predefines[a-z0-9_]*|c_preprocessor[a-z0-9_]*|c_refine|c_types|"
-                   "c_types_transparent|c_types_sugar|preprocessor_fuzz[a-z0-9_]*|bind|dynamic|executable(_impl)?|import|lane|link|"
-                   "object_writer|runtime|snapshot|x86_64_encoder|x86_target",
-    },
-    {
         .name = "checker-source",
         .sources = "c_check[a-z0-9_]*|c_builtin[a-z0-9_]*|c_bindings|c_environment|c_gnu|c_intern|c_lexer[a-z0-9_]*|"
                    "c_lowering|c_parser[a-z0-9_]*|c_predefines[a-z0-9_]*|c_preprocessor[a-z0-9_]*|c_refine|c_types|"
@@ -674,23 +667,6 @@ static const ChangesBenchmark changes_benchmarks[] = {
     {
         .name = "ssa",
         .sources = "dataflow|dominators|lane|ssa|ssa_benchmark|ssa_program",
-    },
-    {
-        .name = "streaming",
-        .sources = "streaming[a-z0-9_]*|unwind[a-z0-9_]*|debug|executable(_impl)?|link[a-z0-9_]*|object_writer[a-z0-9_]*|"
-                   "c_types|calling_convention(_builtins)?|lane|tier0|tier0_generate|typed_stream|x86_64_encoder|x86_semantics|branch_sizing",
-    },
-    {
-        // #939's certificates of tier1_cfg.c's allocations of real C's functions: the corpus's preparation, as
-        // benchmark-tier1-cfg-source's (benchmark-backend-source's, then the IR's lowering and promotion and the
-        // allocation problem's model), the allocation, its certificate's publication and check, and tier1_cfg_verify.
-        .name = "tier1-certificate",
-        .sources = "tier1_certificate[a-z0-9_]*|tier1_cfg[a-z0-9_]*|tier1_allocate|dataflow|ir|ir_validate|ir_lower[a-z0-9_]*|ir_source[a-z0-9_]*|"
-                   "ssa|ssa_ir|dominators|c_check[a-z0-9_]*|c_builtin[a-z0-9_]*|c_bindings|c_environment|c_gnu|c_intern|c_lexer[a-z0-9_]*|"
-                   "c_lowering[a-z0-9_]*|c_parser[a-z0-9_]*|c_predefines[a-z0-9_]*|c_preprocessor[a-z0-9_]*|c_refine|c_types|"
-                   "c_types_transparent|c_types_sugar|preprocessor_fuzz[a-z0-9_]*|tier0[a-z0-9_]*|typed_stream|calling_convention|branch_sizing|unwind[a-z0-9_]*|"
-                   "debug|link|lane|x86_64_encoder|x86_semantics|x86_target[a-z0-9_]*|x86_match|assembler[a-z0-9_]*|object_writer|"
-                   "bind|import|runtime",
     },
     {
         // #939's certificates of the CFG consumer's code of real C's functions, decoded from its records: the corpus's
@@ -2255,7 +2231,7 @@ static const ChangesFixture changes_fixtures[] = {
         .files = "src/buster/compiler/c_check_input.c",
         .outputs_true = "checker checker_bindings compile_time",
         .outputs_false = "checker_binding_modes parser_bindings check_debug",
-        .measured = "checker-bindings checker-deferred lowering-source",
+        .measured = "checker-bindings lowering-source",
         .unmeasured = "lexer parser",
     },
     {
@@ -2298,7 +2274,7 @@ static const ChangesFixture changes_fixtures[] = {
         .files = "src/buster/compiler/c_parser_impl.c",
         .outputs_true = "code parser_bindings compile_time",
         .outputs_false = "checker checker_bindings checker_binding_modes preprocessor_clang",
-        .measured = "parser parser-bindings gnu checker-source checker-bindings checker-deferred backend-source "
+        .measured = "parser parser-bindings gnu checker-source checker-bindings backend-source "
                     "check-debug check-lanes ir-source lowering-source",
         .unmeasured = "lexer preprocessor x86-encoder",
     },
@@ -2349,7 +2325,7 @@ static const ChangesFixture changes_fixtures[] = {
         .name = "the executable implementation keeps writer and transitive consumer measurements",
         .files = "src/buster/compiler/executable_impl.c",
         .outputs_true = "code",
-        .measured = "executable snapshot link streaming foreign-strings checker-source checker-bindings checker-deferred",
+        .measured = "executable snapshot link foreign-strings checker-source checker-bindings",
         .unmeasured = "lexer preprocessor parser",
     },
     {
@@ -2478,24 +2454,24 @@ static const ChangesFixture changes_fixtures[] = {
         .name = "immutable builtin ABI facts reach their consumers",
         .files = "src/buster/compiler/calling_convention_builtins.c",
         .measured = "calling-convention backend backend-source check-debug check-lanes ir-lowering lowering-source "
-                    "streaming unwind",
+                    "unwind",
     },
     {
         .name = "a checker source with a digit in its name",
         .files = "src/buster/compiler/c_check_x86_input.c",
         .outputs_true = "checker",
-        .measured = "checker-source checker-bindings checker-deferred backend-source check-lanes lowering-source "
+        .measured = "checker-source checker-bindings backend-source check-lanes lowering-source "
                     "check-debug",
     },
     {
-        .name = "Tier 0's unwind tables, which the emission and the streamed output write",
+        .name = "Tier 0's unwind tables, which the emission writes",
         .files = "src/buster/compiler/unwind_tier0.c",
-        .measured = "streaming unwind backend-source check-lanes lowering-source check-debug",
+        .measured = "unwind backend-source check-lanes lowering-source check-debug",
     },
     {
-        .name = "the streamed output sizes its branches",
+        .name = "branch sizing reaches the unwind benchmark",
         .files = "src/buster/compiler/branch_sizing.c",
-        .measured = "streaming unwind",
+        .measured = "unwind",
     },
     {
         .name = "the emission's inline assembly",
@@ -2510,7 +2486,7 @@ static const ChangesFixture changes_fixtures[] = {
     {
         .name = "the type table's transparent queries, which checking makes",
         .files = "src/buster/compiler/c_types_transparent.c",
-        .measured = "checker-source checker-bindings checker-deferred backend-source",
+        .measured = "checker-source checker-bindings backend-source",
     },
     {
         .name = "the preprocessor's history",
@@ -2923,11 +2899,10 @@ static void changes_test_auxiliary(ChangesTest* test, Text workflow, const char*
         { "build.sh", ",build,build-pgo,selfhost," },
         { "cmake/BusterSettings.cmake", ",build,build-pgo,selfhost," },
         { "tools/ci/build_regression.c", ",build," },
-        { "src/buster/compiler/host_isa.h", ",selfhost,tier1-problem," },
-        { "src/buster/compiler/tier1_problem_wire.c", ",tier1-problem," },
+        { "src/buster/compiler/host_isa.h", ",selfhost," },
         { ".github/workflows/selfhost.yml", ",selfhost," },
-        { ".github/actions/download-artifact-retry/action.yml", ",build,selfhost,tier1-problem," },
-        { "docs/ci.md src/buster/compiler/lane.c tools/ci/build_regression.c", ",build,tier1-problem," },
+        { ".github/actions/download-artifact-retry/action.yml", ",build,selfhost," },
+        { "docs/ci.md src/buster/compiler/lane.c tools/ci/build_regression.c", ",build," },
     };
     for (uint32_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); i += 1)
     {
@@ -3807,6 +3782,7 @@ static bool changes_campaign_policy(Text workflow, Text inventory)
     const ChangesSteps steps = changes_split_steps(blocks);
     size_t offset = 0;
     uint32_t cases = 0;
+    uint32_t previous_case = 0;
     TextList groups = { 0 };
     Text line;
     while (valid && text_next_line(inventory, &offset, &line))
@@ -3826,9 +3802,11 @@ static bool changes_campaign_policy(Text workflow, Text inventory)
                 }
             }
             cases += 1;
-            char identifier[16];
-            snprintf(identifier, sizeof(identifier), "c%03u", cases);
-            valid = fields_count == 4 && start == line.length + 1 && text_equal_c(fields[2], identifier) && fields[0].length != 0 && fields[1].length != 0 && fields[3].length != 0;
+            const bool id_format = fields[2].length == 4 && fields[2].data[0] == 'c' && fields[2].data[1] >= '0' && fields[2].data[1] <= '9' &&
+                                   fields[2].data[2] >= '0' && fields[2].data[2] <= '9' && fields[2].data[3] >= '0' && fields[2].data[3] <= '9';
+            const uint32_t case_number = id_format ? (uint32_t)(fields[2].data[1] - '0') * 100u + (uint32_t)(fields[2].data[2] - '0') * 10u + (uint32_t)(fields[2].data[3] - '0') : 0;
+            valid = fields_count == 4 && start == line.length + 1 && id_format && case_number > previous_case && fields[0].length != 0 && fields[1].length != 0 && fields[3].length != 0;
+            previous_case = case_number;
             if (!list_contains(&groups, fields[0]))
             {
                 list_append(&groups, fields[0]);
@@ -3852,7 +3830,7 @@ static bool changes_campaign_policy(Text workflow, Text inventory)
         assigned += strstr(text_terminated(steps.items[i].body), "          BUSTER_CAMPAIGN_CASE:") != NULL ? 1 : 0;
     }
     // The full inventory is deliberately explicit: adding or removing a case updates this contract and its review.
-    valid = valid && cases == 78 && assigned == cases && groups.count == 10;
+    valid = valid && cases == 75 && assigned == cases && groups.count == 10;
     return valid;
 }
 
@@ -3936,7 +3914,7 @@ static bool changes_main_policy(Text workflow)
         { 6, "        run: bash tools/ci/nightly.sh coverage \"$RUNNER_TEMP/coverage\"" },
         { 6, "          COVERAGE_RESULT: ${{ steps.coverage.outcome }}" },
         { 6, "          AUXILIARY: ${{ needs.changes.outputs.auxiliary }}" },
-        { 6, "    needs: [changes, evidence, glue, analyze, policy, test, fuzz, benchmarks, auxiliary-build, auxiliary-build-pgo, auxiliary-selfhost, auxiliary-tier1-problem]" },
+        { 6, "    needs: [changes, evidence, glue, analyze, policy, test, fuzz, benchmarks, auxiliary-build, auxiliary-build-pgo, auxiliary-selfhost]" },
         { 6, "          GLUE_RESULT: ${{ needs.glue.result }}" },
         { 6, "          ANALYZER_RESULT: ${{ needs.analyze.result }}" },
         { 11, "    name: Clang Static Analyzer" },
@@ -3947,7 +3925,7 @@ static bool changes_main_policy(Text workflow)
         // the aggregate requires them (tools/ci/qualification.c's qualification_evidence).
         { 3, "    name: CI glue fixtures" },
         { 3, "    if: github.event_name == 'pull_request' || github.event_name == 'merge_group'" },
-        // Each auxiliary workflow by its job (7 build, 8 selfhost, 9 tier1-problem, 10 build-pgo); the three whose jobs
+        // Each auxiliary workflow by its job (7 build, 8 selfhost, 10 build-pgo); the two whose jobs
         // draw AVX-512 runners (drawn.yml, #2924) grant the draws' job reads.
         { 7, "    uses: ./.github/workflows/build.yml" },
         { 7, "    if: ${{ !cancelled() && github.event_name == 'merge_group' && needs.policy.result == 'success' && needs.changes.result == 'success' && contains(needs.changes.outputs.auxiliary, ',build,') }}" },
@@ -3960,10 +3938,6 @@ static bool changes_main_policy(Text workflow)
         { 8, "    if: ${{ !cancelled() && github.event_name == 'merge_group' && needs.policy.result == 'success' && needs.changes.result == 'success' && contains(needs.changes.outputs.auxiliary, ',selfhost,') }}" },
         { 8, "    needs: [changes, policy]" },
         { 8, "      actions: read" },
-        { 9, "    uses: ./.github/workflows/tier1-problem.yml" },
-        { 9, "    if: ${{ !cancelled() && github.event_name == 'merge_group' && needs.policy.result == 'success' && needs.changes.result == 'success' && contains(needs.changes.outputs.auxiliary, ',tier1-problem,') }}" },
-        { 9, "    needs: [changes, policy]" },
-        { 9, "      actions: read" },
         { 4, "    needs: [changes, evidence]" },
         { 4, "    if: ${{ !cancelled() && github.repository_id == '1421805693' && needs.evidence.result == 'success' && needs.evidence.outputs.hosted == 'run' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) }}" },
         { 4, "    uses: ./.github/workflows/prepare-hosted-tools.yml" },
@@ -3974,7 +3948,7 @@ static bool changes_main_policy(Text workflow)
         { 1, "      fail-fast: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}" },
         { 1, BUSTER_CHANGES_HOST_ARCHES },
         { 1, BUSTER_CHANGES_VECTOR_ROWS },
-        { 1, "        sanitizer: ${{ fromJSON((github.event_name == 'pull_request' || needs.evidence.outputs.scope == 'plain') && '[\"none\"]' || '[\"none\", \"address\", \"thread\", \"memory\"]') }}" },
+        { 1, "        sanitizer: [none]" },
         { 1, "        optimization: [3]" },
         // The fuzz campaigns draw AVX-512 runners (#2924): drawn.yml's `fuzz` row, whose items are the campaigns
         // (changes_drawn_policy keeps them, and their fail-fast, in that file).
@@ -4032,7 +4006,7 @@ static bool changes_main_policy(Text workflow)
             }
             else if (section == 3 && indent == 2)
             {
-                job = text_equal_c(line, "  test:") ? 1 : text_equal_c(line, "  fuzz:") ? 2 : text_equal_c(line, "  prepare-hosted-tools:") ? 4 : text_equal_c(line, "  changes:") ? 5 : text_equal_c(line, "  qualification:") ? 6 : text_equal_c(line, "  auxiliary-build:") ? 7 : text_equal_c(line, "  auxiliary-selfhost:") ? 8 : text_equal_c(line, "  auxiliary-tier1-problem:") ? 9 : text_equal_c(line, "  auxiliary-build-pgo:") ? 10 : text_equal_c(line, "  analyze:") ? 11 : 3;
+                job = text_equal_c(line, "  test:") ? 1 : text_equal_c(line, "  fuzz:") ? 2 : text_equal_c(line, "  prepare-hosted-tools:") ? 4 : text_equal_c(line, "  changes:") ? 5 : text_equal_c(line, "  qualification:") ? 6 : text_equal_c(line, "  auxiliary-build:") ? 7 : text_equal_c(line, "  auxiliary-selfhost:") ? 8 : text_equal_c(line, "  auxiliary-build-pgo:") ? 10 : text_equal_c(line, "  analyze:") ? 11 : 3;
             }
             const uint32_t current = section == 2 ? 0 : section == 3 ? job : 3;
             for (uint32_t i = 0; i < sizeof(required) / sizeof(required[0]); i += 1)
@@ -4169,7 +4143,7 @@ static void changes_test_main_policy(ChangesTest* test, Text workflow)
         { "  changes:", "      auxiliary: ${{ steps.files.outputs.auxiliary }}\n", "", "a candidate's auxiliary list dropped" },
         { "  auxiliary-selfhost:", "contains(needs.changes.outputs.auxiliary, ',selfhost,')", "false", "an auxiliary workflow never called" },
         { "  auxiliary-build:", "    uses: ./.github/workflows/build.yml", "    uses: ./.github/workflows/build-pgo.yml", "an auxiliary workflow called for another" },
-        { "  auxiliary-tier1-problem:", "github.event_name == 'merge_group' && ", "", "an auxiliary workflow called on every event" },
+        { "  auxiliary-build:", "github.event_name == 'merge_group' && ", "", "an auxiliary workflow called on every event" },
         { "  qualification:", ", auxiliary-build-pgo, ", ", ", "the aggregate doesn't wait for an auxiliary workflow" },
         { "  qualification:", "          AUXILIARY: ${{ needs.changes.outputs.auxiliary }}\n", "", "a candidate's auxiliary workflows unchecked" },
         { "  qualification:", ", glue, ", ", ", "the aggregate doesn't wait for the CI glue's fixtures" },
@@ -4198,10 +4172,10 @@ static void changes_test_main_policy(ChangesTest* test, Text workflow)
         { "  test:", "\"sanitizer\":\"none address thread memory\"", "\"sanitizer\":\"none\"", "the vector sanitizer configurations dropped" },
         { "  test:", "\"sanitizer\":\"none address thread memory\"", "\"sanitizer\":\"none address thread\"", "the vector memory configuration dropped" },
         { "  test:", " || needs.evidence.outputs.scope == 'plain') && '[]' || '[{", " || true) && '[]' || '[{", "the vector sanitizer configurations never run" },
-        { "  test:", "        sanitizer: ${{ fromJSON((github.event_name == 'pull_request' || needs.evidence.outputs.scope == 'plain') && '[\"none\"]' || '[\"none\", \"address\", \"thread\", \"memory\"]') }}", "        sanitizer: ${{ fromJSON((github.event_name == 'pull_request' || needs.evidence.outputs.scope == 'plain') && '[\"none\"]' || '[\"none\", \"thread\", \"memory\"]') }}", "missing address sanitizer" },
-        { "  test:", "        sanitizer: ${{ fromJSON((github.event_name == 'pull_request' || needs.evidence.outputs.scope == 'plain') && '[\"none\"]' || '[\"none\", \"address\", \"thread\", \"memory\"]') }}", "        sanitizer: ${{ fromJSON((github.event_name == 'pull_request' || needs.evidence.outputs.scope == 'plain') && '[\"none\"]' || '[\"none\", \"address\", \"memory\"]') }}", "missing thread sanitizer" },
-        { "  test:", "        sanitizer: ${{ fromJSON((github.event_name == 'pull_request' || needs.evidence.outputs.scope == 'plain') && '[\"none\"]' || '[\"none\", \"address\", \"thread\", \"memory\"]') }}", "        sanitizer: ${{ fromJSON((github.event_name == 'pull_request' || needs.evidence.outputs.scope == 'plain') && '[\"none\"]' || '[\"none\", \"address\", \"thread\"]') }}", "missing memory sanitizer" },
-        { "  test:", "        sanitizer: ${{ fromJSON((github.event_name == 'pull_request' || needs.evidence.outputs.scope == 'plain') && '[\"none\"]' || '[\"none\", \"address\", \"thread\", \"memory\"]') }}", "        sanitizer: ${{ fromJSON((github.event_name != 'schedule' || needs.evidence.outputs.scope == 'plain') && '[\"none\"]' || '[\"none\", \"address\", \"thread\", \"memory\"]') }}", "push gets plain matrix" },
+        { "  test:", "\"sanitizer\":\"none address thread memory\"", "\"sanitizer\":\"none thread memory\"", "missing address sanitizer" },
+        { "  test:", "\"sanitizer\":\"none address thread memory\"", "\"sanitizer\":\"none address memory\"", "missing thread sanitizer" },
+        { "  test:", "        sanitizer: [none]", "        sanitizer: [address]", "base matrix row missing plain none" },
+        { "  test:", "fromJSON((github.event_name == 'pull_request' || needs.evidence.outputs.scope == 'plain') && '[]'", "fromJSON((github.event_name != 'schedule' || needs.evidence.outputs.scope == 'plain') && '[]'", "push gets plain matrix" },
         { "  test:", "        optimization: [3]", "        optimization: [1]", "missing O3 optimization" },
         { "  test:", "    uses: " BUSTER_CHANGES_ROW_WORKFLOW_USES, "    uses: ./.github/workflows/absent.yml", "missing hosted row workflow" },
         { "  test:", "      hosted-tools: ${{ needs.prepare-hosted-tools.outputs.artifact-name }}", "      hosted-tools: ''", "rows without the verified preparation" },
@@ -4215,7 +4189,6 @@ static void changes_test_main_policy(ChangesTest* test, Text workflow)
         { "  fuzz:", "      actions: read\n", "", "fuzz draws that can't read the run's jobs" },
         { "  auxiliary-selfhost:", "      actions: read\n", "      actions: none\n", "auxiliary draws that can't read the run's jobs" },
         { "  auxiliary-build:", "      actions: read\n", "", "the build's regressions' draws that can't read the run's jobs" },
-        { "  auxiliary-tier1-problem:", "      actions: read\n", "", "Tier 1's problem interchange's draws that can't read the run's jobs" },
     };
     const char* original = text_terminated(workflow);
     for (uint32_t i = 0; i < sizeof(mutants) / sizeof(mutants[0]); i += 1)

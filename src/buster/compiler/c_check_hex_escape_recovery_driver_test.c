@@ -142,10 +142,6 @@ static void check_test_driver_hex_escape_recovery(CheckTest* test, const char* c
                     arguments[used++] = "--lanes";
                     arguments[used++] = route == 1 ? "1" : "3";
                 }
-                if (route >= 2)
-                {
-                    arguments[used++] = "--deferred-bodies";
-                }
                 if (compile)
                 {
                     arguments[used++] = "-o";

@@ -72,10 +72,6 @@ static void check_test_driver_format_matches(CheckTest* test, const char* clang,
                     arguments[used++] = "--lanes";
                     arguments[used++] = route == 1 ? "1" : "3";
                 }
-                if (route == 2)
-                {
-                    arguments[used++] = "--deferred-bodies";
-                }
                 arguments[used] = NULL;
                 char* text = NULL;
                 const int status = check_test_driver_spawn(arguments, &text);

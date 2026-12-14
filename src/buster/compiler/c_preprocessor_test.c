@@ -2820,7 +2820,6 @@ static bool pp_test_lookup_accounting(const char* directory)
     for (uint32_t k = 0; result && k < 3; k += 1)
     {
         options.search = k == 0 ? NULL : &search;
-        options.scalar = k == 1;
         options.timing = k != 2;
         Preprocessor* pp = &runs[k];
         result = intern_initialize(&tables[k]) && pp_initialize(pp, &options, &tables[k]) && pp_run(pp, path);
@@ -3736,21 +3735,20 @@ static bool pp_test_final_copy_accounting(void)
         "plain\n#define O 1 + 2\nO\n#define ID(x) x\nID(O)\n#if O == 3\nok\n#endif\n__LINE__\n",
         "#define O 1 + 2\n#if O == 3\n#endif\n",
     };
-    static InternTable tables[3];
-    static Preprocessor runs[3];
+    static InternTable tables[2];
+    static Preprocessor runs[2];
     bool result = true;
     for (uint32_t s = 0; result && s < BUSTER_ARRAY_LENGTH(sources); s += 1)
     {
-        for (uint32_t k = 0; result && k < 3; k += 1)
+        for (uint32_t k = 0; result && k < 2; k += 1)
         {
             const PPOptions options = {
                 .language = {
                     .standard = 2017,
                     .gnu = true,
                 },
-                .scalar = k == 1,
                 .no_standard_includes = true,
-                .timing = k != 2,
+                .timing = k == 0,
                 .expansion_starts = true,
                 .quiet = true,
             };
@@ -3778,23 +3776,23 @@ static bool pp_test_final_copy_accounting(void)
                 char source[32];
                 snprintf(source, sizeof(source), "source %u", s);
                 result = pp_same_streams(&runs[0], pp, "final copy accounting") && pp_same_directive_tables(&runs[0], pp, "final copy accounting") &&
-                         (k != 1 || pp_kernel_digest_check(&runs[0], "final-copy", source));
+                         pp_kernel_digest_check(&runs[0], "final-copy", source);
             }
         }
-        for (uint32_t k = 0; k < 3; k += 1)
+        for (uint32_t k = 0; k < 2; k += 1)
         {
             pp_release(&runs[k]);
             intern_release(&tables[k]);
         }
     }
-    printf("final copy accounting: %s (captures excluded, direct objects, empty output, scalar/vector and timing off)\n", result ? "as expected" : "WRONG");
+    printf("final copy accounting: %s (captures excluded, direct objects, empty output, timing on/off)\n", result ? "as expected" : "WRONG");
     return result;
 }
 
 // An unterminated literal that ends in a line splice is spelled as clang cleans it (pp_trailing_splice): with the
 // character after the splice, the newline that ends the literal, or at the file's end the NUL that ends clang's buffer
-// (#109's seed 3110). Each source's last token, by both kernels, must be clang's spelling, byte for byte (clang 23's
-// -E); the last two keep their own.
+// (#109's seed 3110). Each source's last token must be clang's spelling, byte for byte (clang 23's -E); the last two
+// keep their own.
 static bool pp_test_trailing_splices(void)
 {
     typedef struct PPTrailingSplice
@@ -3816,47 +3814,42 @@ static bool pp_test_trailing_splices(void)
         { "'\\\nx\n", "'x", 2 },
         { "'\\", "'\\", 2 },
     };
-    static InternTable tables[2];
-    static Preprocessor runs[2];
+    static InternTable table;
+    static Preprocessor run;
     uint32_t failures = 0;
     for (uint32_t c = 0; c < BUSTER_ARRAY_LENGTH(cases); c += 1)
     {
-        for (uint32_t k = 0; k < 2; k += 1)
+        const PPOptions options = {
+            .language = {
+                .standard = 2017,
+                .gnu = true,
+            },
+            .no_standard_includes = true,
+            .quiet = true,
+        };
+        const bool ran = intern_initialize(&table) && pp_initialize(&run, &options, &table);
+        if (ran)
         {
-            const PPOptions options = {
-                .language = {
-                    .standard = 2017,
-                    .gnu = true,
-                },
-                .scalar = k == 1,
-                .no_standard_includes = true,
-                .quiet = true,
-            };
-            Preprocessor* pp = &runs[k];
-            const bool ran = intern_initialize(&tables[k]) && pp_initialize(pp, &options, &tables[k]);
-            if (ran)
-            {
-                pp_run_source(pp, "trailing-splice.c", (const uint8_t*)cases[c].source, (uint32_t)strlen(cases[c].source));
-            }
-            const PPTokens* out = &pp->output;
-            uint8_t buffer[16];
-            const uint8_t* spelling = 0;
-            const uint32_t last = ran && out->count != 0 ? out->count - 1 : 0;
-            const bool fits = ran && out->count != 0 && out->kinds[last] == C_TOKEN_UNKNOWN && out->values[last] - out->locations[last] < sizeof(buffer);
-            const uint32_t length = fits ? pp_spelling(pp, out->kinds[last], out->values[last], out->locations[last], buffer, &spelling) : 0;
-            if (!fits || length != cases[c].length || memcmp(spelling, cases[c].spelling, length) != 0)
-            {
-                printf("trailing splices: case %u, %s kernels: spelled with %u bytes, not clang's %u\n", c, k == 0 ? "vectorized" : "scalar", length, cases[c].length);
-                failures += 1;
-            }
-            if (ran)
-            {
-                pp_release(pp);
-            }
-            intern_release(&tables[k]);
+            pp_run_source(&run, "trailing-splice.c", (const uint8_t*)cases[c].source, (uint32_t)strlen(cases[c].source));
         }
+        const PPTokens* out = &run.output;
+        uint8_t buffer[16];
+        const uint8_t* spelling = 0;
+        const uint32_t last = ran && out->count != 0 ? out->count - 1 : 0;
+        const bool fits = ran && out->count != 0 && out->kinds[last] == C_TOKEN_UNKNOWN && out->values[last] - out->locations[last] < sizeof(buffer);
+        const uint32_t length = fits ? pp_spelling(&run, out->kinds[last], out->values[last], out->locations[last], buffer, &spelling) : 0;
+        if (!fits || length != cases[c].length || memcmp(spelling, cases[c].spelling, length) != 0)
+        {
+            printf("trailing splices: case %u: spelled with %u bytes, not clang's %u\n", c, length, cases[c].length);
+            failures += 1;
+        }
+        if (ran)
+        {
+            pp_release(&run);
+        }
+        intern_release(&table);
     }
-    printf("trailing splices: %u of %lu runs fail\n", failures, 2 * (unsigned long)BUSTER_ARRAY_LENGTH(cases));
+    printf("trailing splices: %u of %lu runs fail\n", failures, (unsigned long)BUSTER_ARRAY_LENGTH(cases));
     return failures == 0;
 }
 
@@ -4034,43 +4027,31 @@ static bool pp_test_assembly_printing(const char* directory)
         bool markers;
         const int argument_count = (int)BUSTER_ARRAY_LENGTH(arguments) - (option == 0);
         bool passed = pp_test_write_file(path, source) && pp_parse_options(argument_count, arguments, &options, &arena, &input, &output, &markers);
-        static InternTable tables[2];
-        static Preprocessor runs[2];
-        bool ran[2] = { false, false };
-        for (uint32_t kernel = 0; passed && kernel < 2; kernel += 1)
-        {
-            options.scalar = kernel != 0;
-            ran[kernel] = pp_test_run(&runs[kernel], &tables[kernel], &options, path);
-        }
+        static InternTable table;
+        static Preprocessor run;
+        const bool ran = passed && pp_test_run(&run, &table, &options, path);
         char key[512];
         snprintf(key, sizeof(key), "%u %s", i, name);
-        passed = passed && ran[0] && ran[1] && pp_same_streams(&runs[0], &runs[1], name) && pp_same_directive_tables(&runs[0], &runs[1], name) &&
-                 pp_kernel_digest_check(&runs[0], "assembly", key);
-        for (uint32_t kernel = 0; passed && kernel < 2; kernel += 1)
+        passed = passed && ran && pp_kernel_digest_check(&run, "assembly", key);
+        for (uint32_t marking = 0; passed && marking < 2; marking += 1)
         {
-            for (uint32_t marking = 0; passed && marking < 2; marking += 1)
+            size_t vector_length = 0;
+            char* vector_text = pp_test_print(&run, marking != 0, &vector_length);
+            passed = vector_text != 0 && (marking != 0 || (vector_length == strlen(expected) && memcmp(vector_text, expected, vector_length) == 0));
+            if (!passed)
             {
-                size_t vector_length = 0;
-                char* vector_text = pp_test_print(&runs[kernel], marking != 0, &vector_length);
-                passed = vector_text != 0 && (marking != 0 || (vector_length == strlen(expected) && memcmp(vector_text, expected, vector_length) == 0));
-                if (!passed)
+                printf("%s: dollar-printing case %u (%u leading tokens)%s differs\n", name, i, prefix,
+                       marking != 0 ? " with line markers" : "");
+                if (marking == 0 && vector_text != 0)
                 {
-                    printf("%s: dollar-printing case %u (%u leading tokens), %s kernels%s differs\n", name, i, prefix,
-                           kernel == 0 ? "vectorized" : "scalar", marking != 0 ? " with line markers" : "");
-                    if (marking == 0 && vector_text != 0)
-                    {
-                        printf("  ours: %s  wanted: %s", vector_text, expected);
-                    }
+                    printf("  ours: %s  wanted: %s", vector_text, expected);
                 }
-                free(vector_text);
             }
+            free(vector_text);
         }
         failures += !passed;
-        for (uint32_t kernel = 0; kernel < 2; kernel += 1)
-        {
-            pp_release(&runs[kernel]);
-            intern_release(&tables[kernel]);
-        }
+        pp_release(&run);
+        intern_release(&table);
         arena_release(&arena);
     }
     unlink(path);
@@ -4703,71 +4684,67 @@ static bool pp_test_raw_query_views(const char* directory)
     static InternTable table;
     static Preprocessor run;
     static FileCache cache;
-    for (uint32_t kernel = 0; result && kernel < 2; kernel += 1)
+    uint64_t hashes[16] = { 0 };
+    uint32_t records = 0;
+    bool cached = false;
+    for (uint32_t pass = 0; result && pass < 3; pass += 1)
     {
-        options.scalar = kernel != 0;
-        uint64_t hashes[16] = { 0 };
-        uint32_t records = 0;
-        bool cached = false;
-        for (uint32_t pass = 0; result && pass < 3; pass += 1)
+        if (pass == 0)
         {
-            if (pass == 0)
+            options.files = 0;
+            result = pp_test_run(&run, &table, &options, path);
+        }
+        else
+        {
+            if (pass == 1)
             {
-                options.files = 0;
-                result = pp_test_run(&run, &table, &options, path);
+                cached = intern_initialize(&table) && file_cache_initialize(&cache, &table, pp_prepare_options(&options));
             }
-            else
+            options.files = &cache;
+            result = cached && pp_initialize(&run, &options, &table) && pp_run(&run, path);
+        }
+        PPSpellings ours = { 0 };
+        PPSpellings expected = { 0 };
+        result = result && pp_stream_spellings(&run, &ours) &&
+                 pp_text_spellings((const uint8_t*)test.expected, strlen(test.expected), run.split_kinds, pp_test_lex_flags(&run), &expected) &&
+                 pp_compare_spellings(&run, &ours, &expected, test.name, "wanted");
+        result = result && run.statistics.skipped_once != 0 && run.statistics.skipped_guards != 0;
+        uint32_t views = 0;
+        for (uint32_t d = 0; d < run.data_count; d += 1)
+        {
+            views += run.datas[d].lexical_bytes != 0;
+        }
+        result = result && views >= 4;
+        if (pass != 0)
+        {
+            result = result && cache.record_count <= BUSTER_ARRAY_LENGTH(hashes) && (pass == 1 || records == cache.record_count);
+            records = cache.record_count;
+            for (uint32_t r = 0; result && r < records; r += 1)
             {
-                if (pass == 1)
-                {
-                    cached = intern_initialize(&table) && file_cache_initialize(&cache, &table, pp_prepare_options(&options));
-                }
-                options.files = &cache;
-                result = cached && pp_initialize(&run, &options, &table) && pp_run(&run, path);
-            }
-            PPSpellings ours = { 0 };
-            PPSpellings expected = { 0 };
-            result = result && pp_stream_spellings(&run, &ours) &&
-                     pp_text_spellings((const uint8_t*)test.expected, strlen(test.expected), run.split_kinds, pp_test_lex_flags(&run), &expected) &&
-                     pp_compare_spellings(&run, &ours, &expected, test.name, "wanted");
-            result = result && run.statistics.skipped_once != 0 && run.statistics.skipped_guards != 0;
-            uint32_t views = 0;
-            for (uint32_t d = 0; d < run.data_count; d += 1)
-            {
-                views += run.datas[d].lexical_bytes != 0;
-            }
-            result = result && views >= 4;
-            if (pass != 0)
-            {
-                result = result && cache.record_count <= BUSTER_ARRAY_LENGTH(hashes) && (pass == 1 || records == cache.record_count);
-                records = cache.record_count;
-                for (uint32_t r = 0; result && r < records; r += 1)
-                {
-                    const PPFileData* data = &cache.records[r];
-                    const uint64_t hash = intern_hash_bytes(data->kinds, data->token_count) ^
-                                          intern_hash_bytes((const uint8_t*)data->starts, (uint64_t)data->token_count * sizeof(uint32_t)) ^
-                                          intern_hash_bytes((const uint8_t*)data->values, (uint64_t)data->token_count * sizeof(uint32_t));
-                    result = data->lexical_bytes == 0 && (pass == 1 || hash == hashes[r]);
-                    hashes[r] = hash;
-                }
-            }
-            arena_release(&ours.arena);
-            arena_release(&expected.arena);
-            pp_release(&run);
-            if (pass == 0)
-            {
-                intern_release(&table);
+                const PPFileData* data = &cache.records[r];
+                const uint64_t hash = intern_hash_bytes(data->kinds, data->token_count) ^
+                                      intern_hash_bytes((const uint8_t*)data->starts, (uint64_t)data->token_count * sizeof(uint32_t)) ^
+                                      intern_hash_bytes((const uint8_t*)data->values, (uint64_t)data->token_count * sizeof(uint32_t));
+                result = data->lexical_bytes == 0 && (pass == 1 || hash == hashes[r]);
+                hashes[r] = hash;
             }
         }
-        if (cached)
+        arena_release(&ours.arena);
+        arena_release(&expected.arena);
+        pp_release(&run);
+        if (pass == 0)
         {
-            file_cache_release(&cache);
             intern_release(&table);
         }
     }
+    if (cached)
+    {
+        file_cache_release(&cache);
+        intern_release(&table);
+    }
     arena_release(&arena);
     pp_test_remove_case(&test, directory);
-    printf("raw query private views: %s (fresh, cold shared and warm shared caches, both kernels)\n", result ? "pass" : "FAIL");
+    printf("raw query private views: %s (fresh, cold shared and warm shared caches)\n", result ? "pass" : "FAIL");
     return result;
 }
 
@@ -4933,7 +4910,7 @@ static bool pp_test_named_ucns(const char* directory, bool with_clang)
         char* arguments[BUSTER_PP_TEST_MAX_ARGUMENTS + 1];
         const int argument_count = pp_test_arguments(&test, directory, path, text, sizeof(text), arguments);
         result = result && argument_count >= 0;
-        for (uint32_t k = 0; result && k < 2; k += 1)
+        if (result)
         {
             Arena arena = arena_reserve(1ull << 20);
             PPOptions options = { 0 };
@@ -4944,7 +4921,6 @@ static bool pp_test_named_ucns(const char* directory, bool with_clang)
             char* diagnostics = 0;
             size_t length = 0;
             FILE* stream = result ? open_memstream(&diagnostics, &length) : 0;
-            options.scalar = k == 1;
             options.diagnostics = stream;
             static InternTable table;
             static Preprocessor pp;
@@ -4959,7 +4935,7 @@ static bool pp_test_named_ucns(const char* directory, bool with_clang)
             result = result && pp_test_named_lines(diagnostics, lines, sizeof(lines), cases[c].warnings) && strcmp(lines, cases[c].expected) == 0;
             if (!result)
             {
-                printf("named UCNs: %s (%s kernels): not the diagnostics written for it:\n%s", cases[c].name, k == 0 ? "vectorized" : "scalar",
+                printf("named UCNs: %s: not the diagnostics written for it:\n%s", cases[c].name,
                        diagnostics != 0 ? diagnostics : "");
             }
             free(diagnostics);
@@ -5027,7 +5003,7 @@ static bool pp_test_named_ucn_boundaries(const char* directory)
             char standard[] = "-std=gnu17";
             char iso[] = "-std=c17";
             char* arguments[] = { trigraphs != 0 ? iso : standard, path, 0 };
-            for (uint32_t run = 0; result && run < 3; run += 1)
+            for (uint32_t run = 0; result && run < 2; run += 1)
             {
                 Arena arena = arena_reserve(1ull << 20);
                 PPOptions options;
@@ -5038,7 +5014,6 @@ static bool pp_test_named_ucn_boundaries(const char* directory)
                 char* diagnostics = 0;
                 size_t size = 0;
                 FILE* stream = result ? open_memstream(&diagnostics, &size) : 0;
-                options.scalar = run == 2;
                 options.window_bytes = run == 0 ? 4096 : 0;
                 options.diagnostics = stream;
                 static InternTable table;
@@ -5060,7 +5035,7 @@ static bool pp_test_named_ucn_boundaries(const char* directory)
                 if (!result)
                 {
                     printf("named UCNs: at byte %u%s (%s): %u errors, not one at %u:%u:\n%s", at, trigraphs != 0 ? " as a trigraph" : "",
-                           run == 0 ? "vectorized kernels, windows of 4 KB" : run == 1 ? "vectorized kernels, whole" : "scalar kernels", errors, at / 2 + 1,
+                           run == 0 ? "windows of 4 KB" : "whole", errors, at / 2 + 1,
                            at % 2 + 1, diagnostics != 0 ? diagnostics : "");
                 }
                 free(diagnostics);
@@ -5118,7 +5093,7 @@ static bool pp_test_named_ucn_scaling(const char* directory)
         // This checks every misspelled UCN, independently of the command-line diagnostic publication budget.
         char limit[] = "-ferror-limit=0";
         char* arguments[] = { standard, limit, path, 0 };
-        for (uint32_t k = 0; result && k < 2; k += 1)
+        if (result)
         {
             Arena arena = arena_reserve(1ull << 20);
             PPOptions options;
@@ -5126,7 +5101,6 @@ static bool pp_test_named_ucn_scaling(const char* directory)
             const char* output;
             bool markers;
             result = pp_parse_options(3, arguments, &options, &arena, &input, &output, &markers);
-            options.scalar = k == 1;
             options.quiet = true;
             static InternTable table;
             static Preprocessor pp;
@@ -5145,9 +5119,101 @@ static bool pp_test_named_ucn_scaling(const char* directory)
             }
             const uint32_t wanted = u == 0 ? 0 : BUSTER_PP_TEST_NAMED_UCNS;
             result = ready && ran == (wanted == 0) && errors == wanted && seconds < BUSTER_PP_TEST_NAMED_UCN_SECONDS;
-            printf("named UCNs: %u %s (%s kernels): %u errors in %.3f s%s\n", BUSTER_PP_TEST_NAMED_UCNS, u == 0 ? "in one identifier" : "misspelled in a row",
-                   k == 0 ? "vectorized" : "scalar", errors, seconds, result ? "" : ", not the errors wanted in time");
+            printf("named UCNs: %u %s: %u errors in %.3f s%s\n", BUSTER_PP_TEST_NAMED_UCNS, u == 0 ? "in one identifier" : "misspelled in a row",
+                   errors, seconds, result ? "" : ", not the errors wanted in time");
             arena_release(&arena);
+        }
+    }
+    unlink(path);
+    return result;
+}
+
+// Null characters' lexical warnings (#4854): one ignored outside a literal, one preserved in a string literal and
+// one in a character literal, on both kernels. (A generated source: the text-fixture reader holds no zero byte.)
+static bool pp_test_null_character_warnings(const char* directory)
+{
+    static const uint8_t source[] = { 'a', 0, 'b', ' ', '"', 'x', 0, 'y', '"', ' ', '\'', 'c', 0, 'd', '\'', '\n' };
+    char path[4096];
+    snprintf(path, sizeof(path), "%s/case.c", directory);
+    bool result = pp_test_write_bytes(path, (const char*)source, sizeof(source));
+    static InternTable table;
+    static Preprocessor pp;
+    for (uint32_t k = 0; result && k < 2; k += 1)
+    {
+        const PPOptions options = { .language = { .standard = 2017, .gnu = true }, .scalar = k == 1, .quiet = true };
+        const bool ready = intern_initialize(&table) && pp_initialize(&pp, &options, &table);
+        const bool ran = ready && pp_run(&pp, path);
+        const uint32_t errors = ready ? pp.errors : 1;
+        const uint32_t warnings = ready ? pp.warnings : 0;
+        if (ready)
+        {
+            pp_release(&pp);
+            intern_release(&table);
+        }
+        result = ready && ran && errors == 0 && warnings == 3;
+        if (!result)
+        {
+            printf("null character warnings kernel %u: %u errors, %u warnings\n", k, errors, warnings);
+        }
+    }
+    unlink(path);
+    return result;
+}
+
+// A #if expression nested thousands deep (#4851): parentheses and unary operators past the old 1024 stack depth
+// evaluate (the stacks are in scratch), on both kernels.
+static bool pp_test_expression_depth(const char* directory)
+{
+    static const uint32_t depths[] = { 1024, 4096 };
+    char path[4096];
+    snprintf(path, sizeof(path), "%s/case.c", directory);
+    bool result = true;
+    for (uint32_t d = 0; result && d < BUSTER_ARRAY_LENGTH(depths); d += 1)
+    {
+        const uint32_t depth = depths[d];
+        for (uint32_t shape = 0; result && shape < 2; shape += 1)
+        {
+            const uint32_t length = 4 + depth + 1 + (shape == 0 ? depth : 0) + 8;
+            char* source = malloc(length + 1);
+            result = source != 0;
+            uint32_t at = 0;
+            if (result)
+            {
+                memcpy(source, "#if ", 4);
+                at = 4;
+                for (uint32_t i = 0; i < depth; i += 1)
+                {
+                    source[at++] = shape == 0 ? '(' : '!';
+                }
+                source[at++] = '1';
+                for (uint32_t i = 0; shape == 0 && i < depth; i += 1)
+                {
+                    source[at++] = ')';
+                }
+                memcpy(source + at, "\nY\n#endif\n", 9);
+                at += 9;
+                result = pp_test_write_bytes(path, source, at);
+            }
+            free(source);
+            static InternTable table;
+            static Preprocessor pp;
+            for (uint32_t k = 0; result && k < 2; k += 1)
+            {
+                const PPOptions options = { .language = { .standard = 2017, .gnu = true }, .scalar = k == 1, .quiet = true };
+                const bool ready = intern_initialize(&table) && pp_initialize(&pp, &options, &table);
+                const bool ran = ready && pp_run(&pp, path);
+                const uint32_t errors = ready ? pp.errors : 1;
+                if (ready)
+                {
+                    pp_release(&pp);
+                    intern_release(&table);
+                }
+                result = ready && ran && errors == 0;
+                if (!result)
+                {
+                    printf("expression depth %u shape %u kernel %u: %u errors\n", depth, shape, k, errors);
+                }
+            }
         }
     }
     unlink(path);
@@ -5225,7 +5291,7 @@ static bool pp_test_direct_argument_failures(void)
         const uint32_t fault = run % 3;
         static InternTable table;
         static Preprocessor pp;
-        const PPOptions options = { .language = { .standard = 2017, .gnu = true }, .scalar = run >= 3, .quiet = true };
+        const PPOptions options = { .language = { .standard = 2017, .gnu = true }, .quiet = true };
         const bool initialized = intern_initialize(&table) && pp_initialize(&pp, &options, &table);
         const uint32_t capacity = initialized ? pp.arguments.capacity : 0;
         const uint32_t captures = initialized ? pp.captures.capacity : 0;
@@ -5237,7 +5303,7 @@ static bool pp_test_direct_argument_failures(void)
                                                        : !ran && pp.fatal && pp.errors == 1 && pp.output.count == 0);
         if (!passed)
         {
-            printf("direct argument failure %u, scalar %u: ran %u, fatal %u, errors %u, output %u\n", fault, options.scalar, ran, initialized && pp.fatal,
+            printf("direct argument failure %u, run %u: ran %u, fatal %u, errors %u, output %u\n", fault, run, ran, initialized && pp.fatal,
                    initialized ? pp.errors : 0, initialized ? pp.output.count : 0);
         }
         result = result && passed;
@@ -5779,42 +5845,35 @@ static bool pp_test_timestamps(const char* directory, bool with_clang)
         bool markers;
         result = argument_count >= 0 && pp_parse_options(argument_count + 1, arguments, &options, &arena, &input, &output, &markers);
         options.clang_features = true;
-        static InternTable tables[2];
-        static Preprocessor preprocessors[2];
-        for (uint32_t k = 0; k < 2; k += 1)
+        static InternTable table;
+        static Preprocessor pp;
+        result = result && pp_test_run(&pp, &table, &options, path);
+        if (result && runs[r].epoch != 0)
         {
-            options.scalar = k == 1;
-            result = result && pp_test_run(&preprocessors[k], &tables[k], &options, path);
-            if (result && runs[r].epoch != 0)
-            {
-                result = preprocessors[k].has_epoch && strcmp(preprocessors[k].date, runs[r].date) == 0 && strcmp(preprocessors[k].time, runs[r].time) == 0;
-            }
+            result = pp.has_epoch && strcmp(pp.date, runs[r].date) == 0 && strcmp(pp.time, runs[r].time) == 0;
         }
         PPSpellings ours = { 0 };
         PPSpellings expected = { 0 };
         char key[512];
         snprintf(key, sizeof(key), "%u %s", r, test.name);
-        result = result && pp_same_streams(&preprocessors[0], &preprocessors[1], test.name) && pp_kernel_digest_check(&preprocessors[0], "timestamps", key) &&
-                 pp_stream_spellings(&preprocessors[0], &ours) &&
-                 pp_text_spellings((const uint8_t*)test.expected, strlen(test.expected), preprocessors[0].split_kinds, pp_test_lex_flags(&preprocessors[0]), &expected) &&
-                 pp_compare_spellings(&preprocessors[0], &ours, &expected, test.name, "wanted");
+        result = result && pp_kernel_digest_check(&pp, "timestamps", key) &&
+                 pp_stream_spellings(&pp, &ours) &&
+                 pp_text_spellings((const uint8_t*)test.expected, strlen(test.expected), pp.split_kinds, pp_test_lex_flags(&pp), &expected) &&
+                 pp_compare_spellings(&pp, &ours, &expected, test.name, "wanted");
         if (result && with_clang)
         {
             size_t length;
             char* clang_text = pp_test_clang(arguments, argument_count, path, 0, &length);
             PPPlaced theirs = { 0 };
-            result = clang_text != 0 && pp_placed_tokens((const uint8_t*)clang_text, length, preprocessors[0].split_kinds, pp_test_lex_flags(&preprocessors[0]), &theirs) &&
-                     pp_compare_spellings(&preprocessors[0], &ours, &theirs.spellings, test.name, "clang");
+            result = clang_text != 0 && pp_placed_tokens((const uint8_t*)clang_text, length, pp.split_kinds, pp_test_lex_flags(&pp), &theirs) &&
+                     pp_compare_spellings(&pp, &ours, &theirs.spellings, test.name, "clang");
             pp_placed_release(&theirs);
             free(clang_text);
         }
         arena_release(&ours.arena);
         arena_release(&expected.arena);
-        for (uint32_t k = 0; k < 2; k += 1)
-        {
-            pp_release(&preprocessors[k]);
-            intern_release(&tables[k]);
-        }
+        pp_release(&pp);
+        intern_release(&table);
         arena_release(&arena);
     }
     if (zone != 0)
@@ -6486,14 +6545,14 @@ static bool pp_test_many_parameters(const char* directory, bool with_clang)
                 fprintf(input, "%s\n", variant == 0 ? ",p0,1) #bad" : variant == 1 ? ",1,p0) #bad" : ") #bad");
                 result = fclose(input) == 0;
             }
-            for (uint32_t mode = 0; result && mode < 2; mode += 1)
+            if (result)
             {
                 char* diagnostics = 0;
                 size_t diagnostic_length = 0;
                 FILE* stream = open_memstream(&diagnostics, &diagnostic_length);
                 static Preprocessor pp;
                 static InternTable table;
-                const PPOptions options = { .scalar = mode != 0, .diagnostics = stream, .language = { .standard = 2023 } };
+                const PPOptions options = { .diagnostics = stream, .language = { .standard = 2023 } };
                 const bool ready = stream != 0 && intern_initialize(&table) && pp_initialize(&pp, &options, &table);
                 const bool ran = ready && pp_run_source(&pp, "parameters.c", (const uint8_t*)source, length);
                 result = ready && !ran && pp.errors == 1 && !pp.fatal;
@@ -6513,7 +6572,7 @@ static bool pp_test_many_parameters(const char* directory, bool with_clang)
                 result = result && diagnostics != 0 && strstr(diagnostics, wanted) != 0 && strstr(diagnostics, place) != 0;
                 if (!result)
                 {
-                    printf("macro parameter diagnostics: count %u variant %u mode %u: wanted %s, got %s\n", count, variant, mode, wanted,
+                    printf("macro parameter diagnostics: count %u variant %u: wanted %s, got %s\n", count, variant, wanted,
                            diagnostics != 0 ? diagnostics : "(none)");
                 }
                 free(diagnostics);
@@ -7454,7 +7513,7 @@ static uint32_t pp_test_files(int passed_count, char** passed, int file_count, c
         memcpy(with_input, passed, (size_t)passed_count * sizeof(char*));
         with_input[passed_count] = files[0];
     }
-    ready = ready && pp_parse_options(passed_count + 1, with_input, &options, &arena, &input, &output, &markers);
+    ready = ready && pp_parse_options(passed_count + 1, with_input, &options, &arena, &input, &output, &markers) && !options.scalar;
     if (ready)
     {
         options.clang_features = true;
@@ -7722,38 +7781,34 @@ static bool pp_test_asm_flag_predefine(const char* directory)
     snprintf(path, sizeof(path), "%s/asm-flag.c", directory);
     snprintf(predefines, sizeof(predefines), "%s/asm-flag-predefines.h", directory);
     bool result = pp_test_write_file(path, source) && pp_test_write_file(predefines, "#define __GCC_ASM_FLAG_OUTPUTS__ 3\n");
-    for (uint32_t scalar = 0; scalar < 2; scalar += 1)
+    for (uint32_t c = 0; c < BUSTER_ARRAY_LENGTH(cases); c += 1)
     {
-        for (uint32_t c = 0; c < BUSTER_ARRAY_LENGTH(cases); c += 1)
+        char* arguments[3] = { (char*)cases[c].option, path, NULL };
+        const int count = cases[c].option != NULL ? 2 : 1;
+        if (cases[c].option == NULL)
         {
-            char* arguments[3] = { (char*)cases[c].option, path, NULL };
-            const int count = cases[c].option != NULL ? 2 : 1;
-            if (cases[c].option == NULL)
-            {
-                arguments[0] = path;
-            }
-            Arena arena = arena_reserve(1ull << 20);
-            PPOptions options;
-            const char* input;
-            const char* output;
-            bool markers;
-            bool passed = pp_parse_options(count, arguments, &options, &arena, &input, &output, &markers);
-            options.scalar = scalar != 0;
-            options.predefines_path = cases[c].explicit_predefines ? predefines : NULL;
-            static InternTable table;
-            static Preprocessor pp;
-            PPSpellings ours = { 0 };
-            PPSpellings wanted = { 0 };
-            passed = passed && pp_test_run(&pp, &table, &options, path) && pp_stream_spellings(&pp, &ours) &&
-                     pp_text_spellings((const uint8_t*)cases[c].expected, strlen(cases[c].expected), pp.split_kinds, pp_test_lex_flags(&pp), &wanted) &&
-                     pp_compare_spellings(&pp, &ours, &wanted, "asm flag predefine", "wanted");
-            pp_release(&pp);
-            intern_release(&table);
-            arena_release(&ours.arena);
-            arena_release(&wanted.arena);
-            arena_release(&arena);
-            result &= passed;
+            arguments[0] = path;
         }
+        Arena arena = arena_reserve(1ull << 20);
+        PPOptions options;
+        const char* input;
+        const char* output;
+        bool markers;
+        bool passed = pp_parse_options(count, arguments, &options, &arena, &input, &output, &markers);
+        options.predefines_path = cases[c].explicit_predefines ? predefines : NULL;
+        static InternTable table;
+        static Preprocessor pp;
+        PPSpellings ours = { 0 };
+        PPSpellings wanted = { 0 };
+        passed = passed && pp_test_run(&pp, &table, &options, path) && pp_stream_spellings(&pp, &ours) &&
+                 pp_text_spellings((const uint8_t*)cases[c].expected, strlen(cases[c].expected), pp.split_kinds, pp_test_lex_flags(&pp), &wanted) &&
+                 pp_compare_spellings(&pp, &ours, &wanted, "asm flag predefine", "wanted");
+        pp_release(&pp);
+        intern_release(&table);
+        arena_release(&ours.arena);
+        arena_release(&wanted.arena);
+        arena_release(&arena);
+        result &= passed;
     }
     unlink(path);
     unlink(predefines);
@@ -7808,34 +7863,30 @@ static bool pp_test_implemented_features(const char* directory)
     bool result = pp_test_source_feature_matrix();
     for (uint32_t mode = 0; mode < BUSTER_ARRAY_LENGTH(standards); mode += 1)
     {
-        for (uint32_t scalar = 0; scalar < 2; scalar += 1)
+        for (uint32_t clang = 0; clang < 2; clang += 1)
         {
-            for (uint32_t clang = 0; clang < 2; clang += 1)
-            {
-                char* arguments[2] = { path, 0 };
-                Arena arena = arena_reserve(1ull << 20);
-                PPOptions options;
-                const char* input;
-                const char* output;
-                bool markers;
-                bool passed = pp_parse_options(1, arguments, &options, &arena, &input, &output, &markers);
-                options.language.standard = standards[mode];
-                options.scalar = scalar != 0;
-                options.clang_features = clang != 0;
-                static InternTable table;
-                static Preprocessor pp;
-                PPSpellings ours = { 0 };
-                PPSpellings wanted = { 0 };
-                passed = passed && pp_test_run(&pp, &table, &options, path) && pp_stream_spellings(&pp, &ours) &&
-                         pp_text_spellings((const uint8_t*)expected[clang], strlen(expected[clang]), pp.split_kinds, pp_test_lex_flags(&pp), &wanted) &&
-                         pp_compare_spellings(&pp, &ours, &wanted, clang != 0 ? "clang's feature answers" : "implemented feature answers", "wanted");
-                pp_release(&pp);
-                intern_release(&table);
-                arena_release(&ours.arena);
-                arena_release(&wanted.arena);
-                arena_release(&arena);
-                result &= passed;
-            }
+            char* arguments[2] = { path, 0 };
+            Arena arena = arena_reserve(1ull << 20);
+            PPOptions options;
+            const char* input;
+            const char* output;
+            bool markers;
+            bool passed = pp_parse_options(1, arguments, &options, &arena, &input, &output, &markers);
+            options.language.standard = standards[mode];
+            options.clang_features = clang != 0;
+            static InternTable table;
+            static Preprocessor pp;
+            PPSpellings ours = { 0 };
+            PPSpellings wanted = { 0 };
+            passed = passed && pp_test_run(&pp, &table, &options, path) && pp_stream_spellings(&pp, &ours) &&
+                     pp_text_spellings((const uint8_t*)expected[clang], strlen(expected[clang]), pp.split_kinds, pp_test_lex_flags(&pp), &wanted) &&
+                     pp_compare_spellings(&pp, &ours, &wanted, clang != 0 ? "clang's feature answers" : "implemented feature answers", "wanted");
+            pp_release(&pp);
+            intern_release(&table);
+            arena_release(&ours.arena);
+            arena_release(&wanted.arena);
+            arena_release(&arena);
+            result &= passed;
         }
     }
     // This explicit acceptance inventory is independent of the catalog's generation macros. A source entry needs
@@ -8566,73 +8617,60 @@ static bool pp_test_pragma_origins(const char* directory, bool with_clang)
     for (uint32_t fixture = 0; fixture < BUSTER_ARRAY_LENGTH(fixtures); fixture += 1)
     {
         bool passed = pp_test_write_file(path, fixtures[fixture].source);
-        static Preprocessor runs[2];
-        static InternTable tables[2];
-        char* diagnostics[2] = { 0 };
-        for (uint32_t mode = 0; passed && mode < 2; mode += 1)
+        static Preprocessor run;
+        static InternTable table;
+        char* diagnostics = NULL;
+        size_t length = 0;
+        FILE* stream = open_memstream(&diagnostics, &length);
+        const PPOptions options =
         {
-            size_t length = 0;
-            FILE* stream = open_memstream(diagnostics + mode, &length);
-            const PPOptions options =
-            {
-                .language = { .standard = 2017, .gnu = true },
-                .scalar = mode != 0,
-                .semantic_pragmas = true,
-                .diagnostics = stream,
-            };
-            bool valid = stream != NULL && intern_initialize(tables + mode) && pp_initialize(runs + mode, &options, tables + mode) &&
-                         pp_run(runs + mode, path);
-            uint32_t diagnosed = 0;
-            for (uint32_t token = 0; valid && token < runs[mode].output.count; token += 1)
-            {
-                if (pp_token_is_name(runs + mode, &runs[mode].output, token, runs[mode].output.count, "MAYBE"))
-                {
-                    pp_diagnose_output(runs + mode, PP_SEVERITY_ERROR, token, "expected 'ON' or 'OFF' or 'DEFAULT' in pragma");
-                    diagnosed += 1;
-                }
-            }
-            if (stream != NULL)
-            {
-                valid = fclose(stream) == 0 && valid;
-            }
-            char file[512] = { 0 };
-            uint32_t line = 0;
-            uint32_t column = 0;
-            valid = valid && diagnosed == 1 && diagnostics[mode] != NULL &&
-                    sscanf(diagnostics[mode], "%511[^:]:%u:%u:", file, &line, &column) == 3 &&
-                    strcmp(file, "pragma-origin-input.c") == 0 && line == fixtures[fixture].line && column != 0;
-            passed &= valid;
-        }
-        passed = passed && pp_same_streams(runs, runs + 1, fixtures[fixture].name) && strcmp(diagnostics[0], diagnostics[1]) == 0 &&
-                 pp_kernel_digest_check(runs, "pragma-origin", fixtures[fixture].name);
-        for (uint32_t token = 0; passed && token < runs[0].output.count; token += 1)
+            .language = { .standard = 2017, .gnu = true },
+            .semantic_pragmas = true,
+            .diagnostics = stream,
+        };
+        bool valid = passed && stream != NULL && intern_initialize(&table) && pp_initialize(&run, &options, &table) &&
+                     pp_run(&run, path);
+        uint32_t diagnosed = 0;
+        for (uint32_t token = 0; valid && token < run.output.count; token += 1)
         {
-            passed = pp_history_at(runs, token) == pp_history_at(runs + 1, token);
+            if (pp_token_is_name(&run, &run.output, token, run.output.count, "MAYBE"))
+            {
+                pp_diagnose_output(&run, PP_SEVERITY_ERROR, token, "expected 'ON' or 'OFF' or 'DEFAULT' in pragma");
+                diagnosed += 1;
+            }
         }
+        if (stream != NULL)
+        {
+            valid = fclose(stream) == 0 && valid;
+        }
+        char file[512] = { 0 };
+        uint32_t line = 0;
+        uint32_t column = 0;
+        passed = valid && diagnosed == 1 && diagnostics != NULL &&
+                 sscanf(diagnostics, "%511[^:]:%u:%u:", file, &line, &column) == 3 &&
+                 strcmp(file, "pragma-origin-input.c") == 0 && line == fixtures[fixture].line && column != 0 &&
+                 pp_kernel_digest_check(&run, "pragma-origin", fixtures[fixture].name);
         char* oracle = passed && with_clang ? pp_test_clang_diagnostics(path, directory, true) : NULL;
         if (passed && with_clang)
         {
-            char file[512] = { 0 };
-            uint32_t line = 0;
-            uint32_t column = 0;
-            passed = oracle != NULL && sscanf(oracle, "%511[^:]:%u:%u:", file, &line, &column) == 3 &&
-                     strcmp(file, "pragma-origin-input.c") == 0 && line == fixtures[fixture].line && column != 0;
+            char oracle_file[512] = { 0 };
+            uint32_t oracle_line = 0;
+            uint32_t oracle_column = 0;
+            passed = oracle != NULL && sscanf(oracle, "%511[^:]:%u:%u:", oracle_file, &oracle_line, &oracle_column) == 3 &&
+                     strcmp(oracle_file, "pragma-origin-input.c") == 0 && oracle_line == fixtures[fixture].line && oracle_column != 0;
         }
         if (!passed)
         {
-            printf("pragma origin %s differs: %s\n", fixtures[fixture].name, diagnostics[0] != NULL ? diagnostics[0] : "unavailable");
+            printf("pragma origin %s differs: %s\n", fixtures[fixture].name, diagnostics != NULL ? diagnostics : "unavailable");
         }
         failures += !passed;
         free(oracle);
-        for (uint32_t mode = 0; mode < 2; mode += 1)
-        {
-            free(diagnostics[mode]);
-            pp_release(runs + mode);
-            intern_release(tables + mode);
-        }
+        free(diagnostics);
+        pp_release(&run);
+        intern_release(&table);
     }
     unlink(path);
-    printf("pragma origins: %u of %zu fail (scalar/vector%s)\n", failures, BUSTER_ARRAY_LENGTH(fixtures), with_clang ? ", Clang first file/line" : "");
+    printf("pragma origins: %u of %zu fail%s\n", failures, BUSTER_ARRAY_LENGTH(fixtures), with_clang ? " (Clang first file/line)" : "");
     const bool result = failures == 0;
     return result;
 }
@@ -8859,6 +8897,8 @@ static bool pp_test_sections(PPTestDeal* deal, const char* directory, bool with_
     passed &= PP_TEST_SECTION(deal, 1, pp_test_raw_recovery_failures());
     passed &= PP_TEST_SECTION(deal, 1, pp_test_named_ucns(directory, with_clang));
     passed &= PP_TEST_SECTION(deal, 1, pp_test_named_ucn_scaling(directory));
+    passed &= PP_TEST_SECTION(deal, 1, pp_test_expression_depth(directory));
+    passed &= PP_TEST_SECTION(deal, 1, pp_test_null_character_warnings(directory));
     passed &= PP_TEST_SECTION(deal, 2, pp_test_named_ucn_boundaries(directory));
     passed &= PP_TEST_SECTION(deal, 1, pp_test_prelude_failures());
     passed &= PP_TEST_SECTION(deal, 1, pp_test_raw_forced_include_contexts(directory));

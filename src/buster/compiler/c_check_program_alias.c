@@ -159,7 +159,7 @@ static bool check_program_alias_named(const CheckProgram* program, const CheckPr
 // by its mangled name where it has no label, never by its identifier. The first scan finds the labels and the
 // identifiers' matches, the second the groups' objects' definitions: a function's body, or a variable's definition,
 // else its first tentative one.
-static bool check_program_alias_names(const CheckProgram* program, CheckProgramAlias* aliases, uint32_t count, const InternTable* identifiers, bool scalar,
+static bool check_program_alias_names(const CheckProgram* program, CheckProgramAlias* aliases, uint32_t count, const InternTable* identifiers,
                                       Arena* scratch)
 {
     const CheckInput* input = program->input;
@@ -454,7 +454,7 @@ static bool check_program_alias_chains(CheckProgram* program, CheckProgramAlias*
 // object's are in token order), into `output`; their names resolved and their chains followed; and each alias's and
 // ifunc's object `needed`, as clang emits every one of them. A weakref without a target (which clang refuses: "must also
 // have an alias attribute") has the error UNDEFINED. Returns false where there was no room.
-static bool check_program_aliases(CheckProgram* program, CheckProgramTargetEvents* events, uint8_t* needed, bool scalar, Arena* output, Arena* scratch)
+static bool check_program_aliases(CheckProgram* program, CheckProgramTargetEvents* events, uint8_t* needed, Arena* output, Arena* scratch)
 {
     const CheckInput* input = program->input;
     const uint64_t mark = scratch->length;
@@ -506,7 +506,7 @@ static bool check_program_aliases(CheckProgram* program, CheckProgramTargetEvent
             entries += 1;
         }
     }
-    valid = valid && (count == 0 || check_program_alias_names(program, aliases, count, identifiers, BUSTER_SCALAR_PATH(scalar), scratch));
+    valid = valid && (count == 0 || check_program_alias_names(program, aliases, count, identifiers, scratch));
     valid = valid && (count == 0 || check_program_alias_chains(program, aliases, count, scratch));
     for (uint32_t k = 0; valid && k < count; k += 1)
     {
@@ -569,7 +569,7 @@ static uint32_t check_program_label_member(const uint32_t* groups, uint32_t coun
 // Cost: nothing in a unit without asm labels with linkage. With them (glibc's headers' redirections), each labelled
 // object is sorted once by object and by its label's hash; the unit's declarations are scanned, 64 tokens at a time,
 // only where a label is also an identifier of the unit or names two objects, which glibc's redirections rarely are.
-static bool check_program_label_merges(CheckProgram* program, const CheckProgramTargetEvents* events, bool scalar, Arena* output, Arena* scratch)
+static bool check_program_label_merges(CheckProgram* program, const CheckProgramTargetEvents* events, Arena* output, Arena* scratch)
 {
     const CheckInput* input = program->input;
     const Parser* parser = program->parser;

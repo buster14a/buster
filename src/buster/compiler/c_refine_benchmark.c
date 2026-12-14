@@ -255,10 +255,9 @@ static bool refine_benchmark_add_path(Corpus* corpus, const char* path)
 // The implementations: the variants of the vectorized path (RefineVariant; refine_tokens is REFINE_VARIANT_BATCH_64),
 // the scalar path, the lexer, and the lexer followed by refine_tokens file by file, as the compiler runs them (each
 // file's tokens are then still in the caches when they are refined).
-#define BUSTER_REFINE_IMPLEMENTATION_SCALAR REFINE_VARIANT_COUNT
-#define BUSTER_REFINE_IMPLEMENTATION_LEXER (REFINE_VARIANT_COUNT + 1)
-#define BUSTER_REFINE_IMPLEMENTATION_PIPELINE (REFINE_VARIANT_COUNT + 2)
-#define BUSTER_REFINE_IMPLEMENTATION_COUNT (REFINE_VARIANT_COUNT + 3)
+#define BUSTER_REFINE_IMPLEMENTATION_LEXER REFINE_VARIANT_COUNT
+#define BUSTER_REFINE_IMPLEMENTATION_PIPELINE (REFINE_VARIANT_COUNT + 1)
+#define BUSTER_REFINE_IMPLEMENTATION_COUNT (REFINE_VARIANT_COUNT + 2)
 
 static const char* refine_implementation_name(uint32_t implementation)
 {
@@ -266,10 +265,6 @@ static const char* refine_implementation_name(uint32_t implementation)
     if (implementation < REFINE_VARIANT_COUNT)
     {
         result = refine_variant_names[implementation];
-    }
-    else if (implementation == BUSTER_REFINE_IMPLEMENTATION_SCALAR)
-    {
-        result = "refine_tokens_scalar";
     }
     else if (implementation == BUSTER_REFINE_IMPLEMENTATION_PIPELINE)
     {
@@ -309,8 +304,8 @@ static void refine_benchmark_count_rare(const Corpus* corpus, uint64_t* long_ide
     }
 }
 
-// Refines every file with every variant of the vectorized path and with the scalar path, each with a table of its own,
-// and compares them. Returns how many files differ.
+// Refines every file with every variant of the vectorized path, each with a table of its own, and compares them.
+// Returns how many files differ.
 static uint64_t refine_benchmark_check(Corpus* corpus, InternTable* tables)
 {
     uint64_t different = 0;
@@ -326,9 +321,9 @@ static uint64_t refine_benchmark_check(Corpus* corpus, InternTable* tables)
     {
         CorpusFile* file = &corpus->files[f];
         const uint64_t words = (file->count + 63) / 64;
-        bool same = refine_tokens_scalar(&tables[BUSTER_REFINE_IMPLEMENTATION_SCALAR], file->bytes, file->length, file->kinds, file->starts, file->pristine_ends,
-                                         file->count, values, space, corpus->flags);
-        for (uint32_t variant = 0; variant < REFINE_VARIANT_COUNT; variant += 1)
+        bool same = refine_tokens_variant((RefineVariant)0, &tables[0], file->bytes, file->length, file->kinds, file->starts, file->pristine_ends,
+                                          file->count, values, space, corpus->flags);
+        for (uint32_t variant = 1; variant < REFINE_VARIANT_COUNT; variant += 1)
         {
             memcpy(file->ends, file->pristine_ends, file->count * sizeof(uint32_t));
             same &= refine_tokens_variant((RefineVariant)variant, &tables[variant], file->bytes, file->length, file->kinds, file->starts, file->ends, file->count,
@@ -424,31 +419,32 @@ static void refine_benchmark_sort(uint64_t* values, uint64_t count)
 // ---------------------------------------------------------------------------------------------------------------------
 // The passes
 
-// --after-scalar: the scalar path over the corpus's files, again and again, for `milliseconds`, before a timed pass of a
-// vectorized one. A compiler runs its vector phases in bursts after lighter ones, which let the clock boost, and at that
-// clock a heavy vector loop runs under the core's power cap for 5 to 20 ms (#199; docs/x86-64-encoder.md, "Zen 5's
-// costs, measured"). Back-to-back passes miss that state. It writes the working ends and words, which the pass restores.
-static void refine_benchmark_after_scalar(Corpus* corpus, InternTable* table, uint64_t milliseconds)
+// --after-scalar: scalar integer work over the corpus's bytes, again and again, for `milliseconds`, before a timed pass
+// of a vectorized one. A compiler runs its vector phases in bursts after lighter ones, which let the clock boost, and at
+// that clock a heavy vector loop runs under the core's power cap for 5 to 20 ms (#199; docs/x86-64-encoder.md, "Zen 5's
+// costs, measured"). Back-to-back passes miss that state.
+static void refine_benchmark_after_scalar(Corpus* corpus, uint64_t milliseconds)
 {
     const uint64_t end = refine_benchmark_now(-1, -1).nanoseconds + milliseconds * 1000000;
-    intern_reset(table);
+    uint64_t hash = UINT64_C(14695981039346656037);
     for (uint64_t f = 0; refine_benchmark_now(-1, -1).nanoseconds < end; f = f + 1 < corpus->file_count ? f + 1 : 0)
     {
-        CorpusFile* file = &corpus->files[f];
-        if (!refine_tokens_scalar(table, file->bytes, file->length, file->kinds, file->starts, file->pristine_ends, file->count, file->ends, file->space, corpus->flags))
+        const CorpusFile* file = &corpus->files[f];
+        for (uint64_t i = 0; i < file->length; i += 1)
         {
-            intern_reset(table);
+            hash = (hash ^ file->bytes[i]) * UINT64_C(1099511628211);
         }
     }
+    __asm__ volatile("" : : "r"(hash));
 }
 
-// One implementation over the whole corpus, after `after_scalar` ms of the scalar path for a vectorized one. The
+// One implementation over the whole corpus, after `after_scalar` ms of scalar work for a vectorized one. The
 // refinements' working ends are restored before the clock starts.
 static RefineSample refine_benchmark_pass(Corpus* corpus, uint32_t implementation, InternTable* table, int cycles_fd, int instructions_fd, uint64_t after_scalar)
 {
     if (after_scalar != 0 && (implementation < REFINE_VARIANT_COUNT || implementation == BUSTER_REFINE_IMPLEMENTATION_PIPELINE))
     {
-        refine_benchmark_after_scalar(corpus, table, after_scalar);
+        refine_benchmark_after_scalar(corpus, after_scalar);
     }
     if (implementation != BUSTER_REFINE_IMPLEMENTATION_LEXER)
     {
@@ -467,11 +463,6 @@ static RefineSample refine_benchmark_pass(Corpus* corpus, uint32_t implementatio
         {
             fits &= refine_tokens_variant((RefineVariant)implementation, table, file->bytes, file->length, file->kinds, file->starts, file->ends, file->count,
                                           file->ends, file->space, corpus->flags);
-        }
-        else if (implementation == BUSTER_REFINE_IMPLEMENTATION_SCALAR)
-        {
-            fits &= refine_tokens_scalar(table, file->bytes, file->length, file->kinds, file->starts, file->ends, file->count, file->ends, file->space,
-                                         corpus->flags);
         }
         else if (implementation == BUSTER_REFINE_IMPLEMENTATION_LEXER)
         {

@@ -189,7 +189,6 @@ static void check_test_driver_attribute_declarations(CheckTest* test, const char
                     }
                     if (lanes[mode] != NULL)
                     {
-                        arguments[at++] = "--deferred-bodies";
                         arguments[at++] = "--lanes";
                         arguments[at++] = (char*)lanes[mode];
                     }
@@ -232,7 +231,7 @@ static void check_test_driver_attribute_declarations(CheckTest* test, const char
     {
         fclose(catalog);
     }
-    // A rejected request also leaves a previously absent path absent, across both readers and all deferred lane counts.
+    // A rejected request also leaves a previously absent path absent, across both readers and all lane counts.
     for (uint32_t mode = 2; available && mode < BUSTER_ARRAY_LENGTH(lanes); mode += 1)
     {
         unlink(object);
@@ -244,7 +243,6 @@ static void check_test_driver_attribute_declarations(CheckTest* test, const char
         }
         if (lanes[mode] != NULL)
         {
-            arguments[at++] = "--deferred-bodies";
             arguments[at++] = "--lanes";
             arguments[at++] = (char*)lanes[mode];
         }

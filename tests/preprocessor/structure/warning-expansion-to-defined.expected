@@ -1,0 +1,2 @@
+%d/structure.c:3:5: warning: macro expansion producing 'defined' has undefined behavior [-Wexpansion-to-defined]
+%d/structure.c:2:12: note: expanded from macro 'OP'

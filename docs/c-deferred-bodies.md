@@ -1,5 +1,8 @@
 # Deferred function bodies
 
+> Retired by [#4996](https://github.com/buster14a/buster/issues/4996): `c_check_deferred.c`,
+> `test-checker-deferred` and `test-checker-corpus --deferred` were deleted. This page stays as the design record.
+
 `c_check_deferred.c` is [#113](https://github.com/buster14a/buster/issues/113)'s
 deferred reader. `check_input_deferred` checks a translation unit as
 `check_input` does, with the same `CheckInput` and `TypeTable` out, but reads

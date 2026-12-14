@@ -463,16 +463,32 @@ static bool cbuiltin_test_pages(void)
         const uint32_t length = cbuiltin_names[id].length;
         char* name = (char*)mapping + page - length;
         memcpy(name, cbuiltin_names[id].bytes, length);
-        passed &= cbuiltin_lookup(name, length) == id && cbuiltin_lookup_scalar(name, length) == id;
+        passed &= cbuiltin_lookup(name, length) == id;
         for (uint32_t b = 0; b < length; b += 1)
         {
             name[b] ^= 1;
-            passed &= cbuiltin_lookup(name, length) == cbuiltin_lookup_scalar(name, length);
+            CBuiltinId expected = CBUILTIN_NONE;
+            for (uint32_t k = 1; k < CBUILTIN_COUNT; k += 1)
+            {
+                if (length == cbuiltin_names[k].length && memcmp(name, cbuiltin_names[k].bytes, length) == 0)
+                {
+                    expected = (CBuiltinId)k;
+                }
+            }
+            passed &= cbuiltin_lookup(name, length) == expected;
             name[b] ^= 1;
         }
-        passed &= cbuiltin_lookup(name, length - 1) == cbuiltin_lookup_scalar(name, length - 1);
+        CBuiltinId prefix_expected = CBUILTIN_NONE;
+        for (uint32_t k = 1; k < CBUILTIN_COUNT; k += 1)
+        {
+            if (length - 1 == cbuiltin_names[k].length && memcmp(name, cbuiltin_names[k].bytes, length - 1) == 0)
+            {
+                prefix_expected = (CBuiltinId)k;
+            }
+        }
+        passed &= cbuiltin_lookup(name, length - 1) == prefix_expected;
     }
-    passed &= cbuiltin_lookup(0, 0) == CBUILTIN_NONE && cbuiltin_lookup_scalar(0, 0) == CBUILTIN_NONE;
+    passed &= cbuiltin_lookup(0, 0) == CBUILTIN_NONE;
     passed &= cbuiltin_lookup("__builtin_memcpy", 16) == CBUILTIN_NONE;
     cbuiltin_fold((CBuiltinIntegers){0}, (CBuiltinIntegerResults){0}, 0);
     cbuiltin_fold_scalar((CBuiltinIntegers){0}, (CBuiltinIntegerResults){0}, 0);

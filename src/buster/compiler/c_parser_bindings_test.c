@@ -417,20 +417,13 @@ static void parse_binding_test_file(ParseBindingTest* test, const char* path, co
     Arena scratch = arena_reserve(1ull << 32);
     bool loaded = intern_initialize(&table) && pp_initialize(&pp, options, &table) && pp_run(&pp, path);
     parse_binding_test_check(test, loaded || allow_rejection, path, "preprocessing failed", 0);
-    uint32_t* previous = 0;
-    uint32_t previous_count = 0;
-    bool previous_success = false;
     bool accepted = false;
-    for (uint32_t mode = 0; loaded && mode < 2; mode += 1)
+    if (loaded)
     {
-        const ParseOptions parse_options = { .scalar = mode != 0 };
+        const ParseOptions parse_options = { 0 };
         const bool initialized = parse_initialize(&parser, &parse_options, options->language);
         const bool parsed = initialized && parse_translation_unit(&parser, &pp);
         parse_binding_test_check(test, parsed || allow_rejection, path, "source did not parse", 0);
-        if (mode != 0)
-        {
-            parse_binding_test_check(test, parsed == previous_success, path, "parser acceptance differs", 0);
-        }
         if (parsed)
         {
             const uint64_t mark = arena.length;
@@ -441,22 +434,6 @@ static void parse_binding_test_file(ParseBindingTest* test, const char* path, co
             {
                 parse_binding_test_expected(test, path, &parser, &table, &bindings, expected, expected_count);
                 parse_binding_test_columns(test, path, &bindings, &scratch);
-                if (mode == 0)
-                {
-                    previous_count = bindings.count;
-                    previous = malloc(((uint64_t)bindings.count + 1) * sizeof(uint32_t));
-                    parse_binding_test_check(test, previous != 0, path, "could not save parser comparison", 0);
-                    if (previous != 0)
-                    {
-                        memcpy(previous, bindings.declarations, (uint64_t)bindings.count * sizeof(uint32_t));
-                    }
-                }
-                else
-                {
-                    const bool same = previous != 0 && previous_count == bindings.count &&
-                                      memcmp(previous, bindings.declarations, (uint64_t)bindings.count * sizeof(uint32_t)) == 0;
-                    parse_binding_test_check(test, same, path, "parser paths produce different declaration columns", 0);
-                }
                 accepted = true;
             }
             arena_pop_to(&arena, mark);
@@ -469,12 +446,10 @@ static void parse_binding_test_file(ParseBindingTest* test, const char* path, co
             const bool built = parse_bindings_build(&bindings, &parser, &arena);
             parse_binding_test_check(test, !built && !bindings.valid && arena.length == mark, path, "invalid source was not rejected transactionally", 0);
         }
-        previous_success = parsed;
         parse_release(&parser);
     }
     test->files += accepted;
     test->rejected += !accepted;
-    free(previous);
     pp_release(&pp);
     intern_release(&table);
     arena_release(&scratch);
@@ -806,7 +781,7 @@ static bool parse_binding_arguments_add(ParseBindingArguments* arguments, int ar
                             strcmp(argument, "-isystem") == 0 || strcmp(argument, "-include") == 0 || strcmp(argument, "-iquote") == 0 ||
                             strcmp(argument, "-idirafter") == 0 || strcmp(argument, "-x") == 0 || strcmp(argument, "-target") == 0;
         arguments->options[arguments->option_count++] = argv[*index];
-        if (!own && strcmp(argument, "--scalar") != 0)
+        if (!own)
         {
             arguments->clang_options[arguments->clang_option_count++] = argv[*index];
         }
@@ -880,7 +855,7 @@ static int run_parser_bindings_tests(int argc, char** argv)
     if (valid)
     {
         arguments.options[arguments.option_count] = "placeholder.c";
-        valid = pp_parse_options(arguments.option_count + 1, arguments.options, &options, &arena, &input, &output, &markers);
+        valid = pp_parse_options(arguments.option_count + 1, arguments.options, &options, &arena, &input, &output, &markers) && !options.scalar;
     }
     char directory[4096] = { 0 };
     const char* temporary = oracle_temporary_directory();

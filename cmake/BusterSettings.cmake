@@ -100,7 +100,6 @@ set(BUSTER_SOURCES
     src/buster/compiler/lane_benchmark.c
     src/buster/compiler/dataflow_benchmark.c
     src/buster/compiler/dominators_benchmark.c
-    src/buster/compiler/tier1_allocate_benchmark.c
     src/buster/compiler/object_writer_benchmark.c
     src/buster/compiler/executable_benchmark.c
     src/buster/compiler/import_benchmark.c
@@ -114,7 +113,6 @@ set(BUSTER_SOURCES
     src/buster/compiler/c_builtin_benchmark.c
     src/buster/compiler/c_checker_benchmark.c
     src/buster/compiler/calling_convention_benchmark.c
-    src/buster/compiler/tier1_frame_benchmark.c
     src/buster/compiler/snapshot_benchmark.c
     src/buster/compiler/link_benchmark.c
     src/buster/compiler/foreign_benchmark.c
@@ -122,9 +120,6 @@ set(BUSTER_SOURCES
     src/buster/compiler/x86_64_disassembler_benchmark.c
     src/buster/compiler/x86_semantics_benchmark.c
     src/buster/compiler/tier0_benchmark.c
-    src/buster/compiler/tier1_schedule_benchmark.c
-    src/buster/compiler/tier1_select_benchmark.c
-    src/buster/compiler/tier1_model_measure.c
     src/buster/compiler/emission_metadata_test.c
     src/buster/compiler/c_check_target_feature_emission_test.c)
 
@@ -138,10 +133,10 @@ set(BUSTER_COMPILE_ORDER
     main_unit_link.c c_parser_benchmark.c main.c main_unit_x86.c main_unit_types.c main_unit_check_builtins.c
     c_tape.c c_tape_g.c c_tape_r.c c_tape_w.c c_tape_wr.c c_tape_rg.c c_tape_stream.c c_files_benchmark.c c_preprocessor_benchmark.c link_benchmark.c executable_benchmark.c
     main_unit_assembler.c foreign_benchmark.c tier0_benchmark.c snapshot_benchmark.c x86_64_encoder_benchmark.c
-    bind_benchmark.c c_refine_benchmark.c c_checker_benchmark.c import_benchmark.c tier1_select_benchmark.c
+    bind_benchmark.c c_refine_benchmark.c c_checker_benchmark.c import_benchmark.c
     c_lexer_benchmark.c branch_sizing_benchmark.c object_writer_benchmark.c x86_64_disassembler_benchmark.c
-    calling_convention_benchmark.c tier1_schedule_benchmark.c x86_semantics_benchmark.c tier1_model_measure.c
-    c_types_benchmark.c dominators_benchmark.c tier1_frame_benchmark.c tier1_allocate_benchmark.c lane_benchmark.c
+    calling_convention_benchmark.c x86_semantics_benchmark.c
+    c_types_benchmark.c dominators_benchmark.c lane_benchmark.c
     floors_benchmark.c dataflow_benchmark.c c_builtin_benchmark.c emission_metadata_test.c
     c_check_target_feature_emission_test.c)
 
@@ -618,15 +613,14 @@ set(BUSTER_LINE_TABLES_CODEGEN -mllvm -experimental-debug-variable-locations=fal
 # benchmark-preprocessor (c_preprocessor_benchmark.c), and takes Develop's stand-in as it takes a scalar build's
 # refusal: the unit was Develop's longest compile (7.4 s on the 9700X, #2624). test-executable runs benchmark-executable
 # --only references (executable_benchmark.c) and takes its stand-in likewise (#4481). Develop builds the others:
-# floors_benchmark.c also holds test-floors-input's tests, and tier1_model_measure.c and the two test units serve the
-# correctness inventory.
+# floors_benchmark.c also holds test-floors-input's tests, and the two test units serve the correctness inventory.
 set(BUSTER_DEVELOP_ON_DEMAND
     c_lexer_benchmark.c x86_64_encoder_benchmark.c lane_benchmark.c dataflow_benchmark.c dominators_benchmark.c
-    tier1_allocate_benchmark.c object_writer_benchmark.c executable_benchmark.c import_benchmark.c
+    object_writer_benchmark.c executable_benchmark.c import_benchmark.c
     branch_sizing_benchmark.c bind_benchmark.c c_refine_benchmark.c c_files_benchmark.c
     c_parser_benchmark.c c_types_benchmark.c c_builtin_benchmark.c c_checker_benchmark.c calling_convention_benchmark.c
-    tier1_frame_benchmark.c snapshot_benchmark.c link_benchmark.c foreign_benchmark.c x86_64_disassembler_benchmark.c
-    x86_semantics_benchmark.c tier0_benchmark.c tier1_schedule_benchmark.c tier1_select_benchmark.c
+    snapshot_benchmark.c link_benchmark.c foreign_benchmark.c x86_64_disassembler_benchmark.c
+    x86_semantics_benchmark.c tier0_benchmark.c
     c_preprocessor_benchmark.c)
 
 # The units a sanitizer tree leaves out of every configuration's executable (#2639): Develop's on-demand units but
@@ -643,7 +637,7 @@ list(REMOVE_ITEM BUSTER_SANITIZER_ON_DEMAND c_lexer_benchmark.c)
 # link-foreign, interpret-c, reduce-ir), whose code the previous stage then compiles.
 set(BUSTER_SELF_BUILT_TESTS
     main_unit_backend.c main_unit_check_builtins.c main_unit_types.c main_unit_x86.c main_unit_assembler.c
-    main_unit_link.c main_unit_executable.c floors_benchmark.c tier1_model_measure.c emission_metadata_test.c
+    main_unit_link.c main_unit_executable.c floors_benchmark.c emission_metadata_test.c
     c_check_target_feature_emission_test.c)
 
 # The linker for the executable's link alone (compilation and IR capture keep their flags), from BUSTER_LINKER, into

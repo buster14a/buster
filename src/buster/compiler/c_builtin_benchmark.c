@@ -113,7 +113,7 @@ int run_builtin_benchmark(int argc, char** argv)
             bt[i] = (i & 4) ? 32 : 160;
             rt[i] = (i & 8) ? 64 : 160;
         }
-        passed = cbuiltin_lookup("__builtin_bswap64", 17) == cbuiltin_lookup_scalar("__builtin_bswap64", 17);
+        passed = cbuiltin_lookup("__builtin_bswap64", 17) == CBUILTIN_BSWAP64;
         const char* const names[] = { "bit-mixed", "overflow-mixed", "all-mixed" };
         for (uint32_t shape = 0; shape < 3 && passed; shape += 1)
         {

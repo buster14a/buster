@@ -42,7 +42,7 @@ static bool check_test_driver_gnu_errors(char* text, char* errors, size_t capaci
     return valid;
 }
 
-static void check_test_driver_gnu_scopes(CheckTest* test, const char* clang, const char* executable, const char* directory, bool lazy)
+static void check_test_driver_gnu_scopes(CheckTest* test, const char* clang, const char* executable, const char* directory)
 {
     static const struct
     {
@@ -107,7 +107,7 @@ static void check_test_driver_gnu_scopes(CheckTest* test, const char* clang, con
         {
             CheckCorpusOracle checked = { 0 };
             uint32_t warnings = 0;
-            const bool ran = check_test_driver_run(route >= 2 ? executable : NULL, source, object, (route & 1) != 0, false, true, lazy, &checked, &warnings);
+            const bool ran = check_test_driver_run(route >= 2 ? executable : NULL, source, object, (route & 1) != 0, false, true, &checked, &warnings);
             snprintf(description, sizeof(description), "%s, route %u: first error %u:%u, clang %u:%u", fixtures[i].name, route,
                      checked.line, checked.column, oracle.line, oracle.column);
             check_test_expect(test, ran && checked.rejected && checked.line == oracle.line && checked.column == oracle.column, description);
@@ -279,7 +279,7 @@ static void check_test_driver_gnu_scopes(CheckTest* test, const char* clang, con
         {
             CheckCorpusOracle checked = { 0 };
             uint32_t warnings = 0;
-            const bool ran = check_test_driver_run_with(route >= 2 ? executable : NULL, source, NULL, (route & 1) != 0, false, true, lazy, extra,
+            const bool ran = check_test_driver_run_with(route >= 2 ? executable : NULL, source, NULL, (route & 1) != 0, false, true, extra,
                                                          BUSTER_ARRAY_LENGTH(extra), &checked, &warnings);
             snprintf(description, sizeof(description), "%s, route %u: accepted with no diagnostic", c23[i].name, route);
             check_test_expect(test, ran && !checked.rejected && warnings == 0, description);

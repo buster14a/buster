@@ -5716,14 +5716,9 @@ static __attribute__((always_inline)) void check_input_controls_range(CheckInput
     arena_pop_to(reader->scratch, mark);
 }
 
-static bool check_deferred_controls(CheckDeferred* deferred, CheckInputReader* reader);
-
 static void check_input_controls(CheckInputReader* reader)
 {
-    if (reader->deferred == NULL || !check_deferred_controls(reader->deferred, reader))
-    {
-        check_input_controls_range(reader, BUSTER_CHECK_NONE, 0, reader->parser->tokens.count);
-    }
+    check_input_controls_range(reader, BUSTER_CHECK_NONE, 0, reader->parser->tokens.count);
 }
 
 static __attribute__((noinline)) void check_input_controls_prefix(CheckInputReader* reader, uint32_t before)

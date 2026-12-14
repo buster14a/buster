@@ -127,7 +127,7 @@ static int run_gnu_benchmark(int argc, char** argv)
     const char* input = 0;
     const char* output = 0;
     bool markers = false;
-    valid = valid && options_arena.base != 0 && pp_parse_options(rest_count, rest, &options, &options_arena, &input, &output, &markers);
+    valid = valid && options_arena.base != 0 && pp_parse_options(rest_count, rest, &options, &options_arena, &input, &output, &markers) && !options.scalar;
     static InternTable table;
     static Preprocessor pp;
     static Parser reference;

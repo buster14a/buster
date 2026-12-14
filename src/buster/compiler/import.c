@@ -696,6 +696,12 @@ static uint8_t import_section_class(const Elf64_Shdr* header, String8 name, bool
     {
         *supported = false;
     }
+    else if (type == SHT_NOTE && allocated)
+    {
+        // An allocated note (#4993): rodata bytes (its atom keeps SHT_NOTE type, as the scripted path's do),
+        // so symbols defined in it resolve; a non-allocated note falls to the dropped branch below.
+        result = BUSTER_LINK_CLASS_RODATA;
+    }
     else if (type == SHT_GROUP || !allocated || type == SHT_NOTE || type == BUSTER_IMPORT_SHT_GNU_SFRAME || import_equal(name, import_section_patterns[IMPORT_PATTERN_SFRAME]))
     {
         result = BUSTER_LINK_CLASS_NONE;
@@ -1317,11 +1323,11 @@ struct ImportGroupGlobalCache
     uint32_t count;
 };
 
-static ImportResult import_vector_groups_cached(const ImportElf* elf, const ImportSymbols* symbols,
-                                                const uint32_t* group_headers, uint32_t group_count,
-                                                uint64_t member_words, const uint8_t* shf_group_bits,
-                                                const ImportGroupGlobalCache* global_cache,
-                                                ImportObject* object, uint64_t* out_hashes, uint8_t* out_hashed, Arena* arena)
+static __attribute__((unused)) ImportResult import_vector_groups_cached(const ImportElf* elf, const ImportSymbols* symbols,
+                                                                        const uint32_t* group_headers, uint32_t group_count,
+                                                                        uint64_t member_words, const uint8_t* shf_group_bits,
+                                                                        const ImportGroupGlobalCache* global_cache,
+                                                                        ImportObject* object, uint64_t* out_hashes, uint8_t* out_hashed, Arena* arena)
 {
     ImportResult result = { 0 };
     const uint32_t count = elf->section_count;
@@ -1488,14 +1494,6 @@ static ImportResult import_vector_groups_cached(const ImportElf* elf, const Impo
     }
     scratch_end(scratch);
     return result;
-}
-
-static __attribute__((unused)) ImportResult import_vector_groups(const ImportElf* elf, const ImportSymbols* symbols,
-                                                                 const uint32_t* group_headers, uint32_t group_count,
-                                                                 uint64_t member_words, const uint8_t* shf_group_bits,
-                                                                 ImportObject* object, Arena* arena)
-{
-    return import_vector_groups_cached(elf, symbols, group_headers, group_count, member_words, shf_group_bits, 0, object, 0, 0, arena);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -2109,12 +2107,12 @@ static bool import_vector_sections_mode(Link* link, const ImportElf* elf, uint32
             named = _mm512_cmplt_epu64_mask(_mm512_and_si512(words[0], _mm512_set1_epi64(BUSTER_IMPORT_LOW32)), _mm512_set1_epi64((long long)names_end));
             const uint32_t power_of_two = _mm512_testn_epi64_mask(alignment, _mm512_sub_epi64(alignment, one));
             const uint32_t aligned = power_of_two & _mm512_cmple_epu64_mask(alignment_log2, _mm512_set1_epi64(BUSTER_LINK_MAX_ALIGNMENT_LOG2));
-            const uint32_t contents = import_lanes_equal(type, SHT_PROGBITS) | nobits | init_array | fini_array | unwind;
+            const uint32_t contents = import_lanes_equal(type, SHT_PROGBITS) | nobits | init_array | fini_array | unwind | import_lanes_equal(type, SHT_NOTE);
             group = import_lanes_equal(type, SHT_GROUP);
             const uint32_t excluded = import_lanes_have(flags, SHF_EXCLUDE);
             unsupported = ~excluded & (import_lanes_equal(type, SHT_REL) | import_lanes_equal(type, SHT_PREINIT_ARRAY) | matches[IMPORT_PATTERN_CTORS] |
                                        matches[IMPORT_PATTERN_CTORS_DOT] | matches[IMPORT_PATTERN_DTORS] | matches[IMPORT_PATTERN_DTORS_DOT]);
-            const uint32_t dropped = excluded | ~import_lanes_have(flags, SHF_ALLOC) | group | import_lanes_equal(type, SHT_NOTE) | import_lanes_equal(type, BUSTER_IMPORT_SHT_GNU_SFRAME) |
+            const uint32_t dropped = excluded | ~import_lanes_have(flags, SHF_ALLOC) | group | import_lanes_equal(type, BUSTER_IMPORT_SHT_GNU_SFRAME) |
                                      matches[IMPORT_PATTERN_SFRAME];
             // import_section_class's order: each mask takes its lanes from what the ones before it left.
             left = active & ~unsupported & ~dropped;

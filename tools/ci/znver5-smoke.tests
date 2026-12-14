@@ -4,7 +4,5 @@
 "$BUSTER_COMPILER" test-lexer
 == Test the backend's baked tables
 "$BUSTER_COMPILER" test-baked-tables
-== Test deferred function bodies against source order
-"$BUSTER_COMPILER" test-checker-deferred
 == Test the direct path's executables [8 CPUs]
 "$BUSTER_COMPILER" test-executable
