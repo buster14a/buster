@@ -193,16 +193,6 @@ typedef enum CheckWideBitwise
     CHECK_WIDE_NOT,
 } CheckWideBitwise;
 
-static void check_wide_bitwise_scalar(CheckWideBitwise op, uint64_t* destination, const uint64_t* a, const uint64_t* b, uint32_t count)
-{
-    for (uint32_t i = 0; i < count; i += 1)
-    {
-        const uint64_t x = a[i];
-        const uint64_t y = b[i];
-        destination[i] = op == CHECK_WIDE_AND ? x & y : op == CHECK_WIDE_OR ? x | y : op == CHECK_WIDE_XOR ? x ^ y : ~x;
-    }
-}
-
 static void check_wide_bitwise_vector(CheckWideBitwise op, uint64_t* destination, const uint64_t* a, const uint64_t* b, uint32_t count)
 {
     const uint8_t imm = op == CHECK_WIDE_AND ? 0xc0 : op == CHECK_WIDE_OR ? 0xfc : op == CHECK_WIDE_XOR ? 0x3c : 0x0f;
@@ -225,19 +215,6 @@ static void check_wide_bitwise_vector(CheckWideBitwise op, uint64_t* destination
 }
 
 // destination = a + (invert ? ~b : b) + carry, over `count` limbs; returns the carry out of the top limb.
-static uint32_t check_wide_add_scalar(uint64_t* destination, const uint64_t* a, const uint64_t* b, uint32_t count, bool invert, uint32_t carry)
-{
-    uint32_t c = carry;
-    for (uint32_t i = 0; i < count; i += 1)
-    {
-        const uint64_t y = invert ? ~b[i] : b[i];
-        const unsigned __int128 sum = (unsigned __int128)a[i] + y + c;
-        destination[i] = (uint64_t)sum;
-        c = (uint32_t)(sum >> 64);
-    }
-    return c;
-}
-
 static uint32_t check_wide_add_vector(uint64_t* destination, const uint64_t* a, const uint64_t* b, uint32_t count, bool invert, uint32_t carry)
 {
     uint32_t c = carry;
@@ -265,16 +242,6 @@ static uint32_t check_wide_add_vector(uint64_t* destination, const uint64_t* a, 
 }
 
 // Unsigned compare of two `count`-limb numbers: -1, 0 or 1.
-static int32_t check_wide_compare_scalar(const uint64_t* a, const uint64_t* b, uint32_t count)
-{
-    int32_t result = 0;
-    for (uint32_t i = count; result == 0 && i != 0; i -= 1)
-    {
-        result = a[i - 1] < b[i - 1] ? -1 : a[i - 1] > b[i - 1] ? 1 : 0;
-    }
-    return result;
-}
-
 static int32_t check_wide_compare_vector(const uint64_t* a, const uint64_t* b, uint32_t count)
 {
     int32_t result = 0;
@@ -301,19 +268,6 @@ static int32_t check_wide_compare_vector(const uint64_t* a, const uint64_t* b, u
 }
 
 // destination = a << amount over `count` limbs (amount below count * 64), bits shifted past the top dropped.
-static void check_wide_shift_left_scalar(uint64_t* destination, const uint64_t* a, uint32_t count, uint32_t amount)
-{
-    const uint32_t limbs = amount / BUSTER_CHECK_WIDE_LIMB_BITS;
-    const uint32_t bits = amount % BUSTER_CHECK_WIDE_LIMB_BITS;
-    for (uint32_t i = count; i != 0; i -= 1)
-    {
-        const uint32_t index = i - 1;
-        const uint64_t high = index >= limbs ? a[index - limbs] : 0;
-        const uint64_t low = index >= limbs + 1 ? a[index - limbs - 1] : 0;
-        destination[index] = bits == 0 ? high : (high << bits) | (low >> (BUSTER_CHECK_WIDE_LIMB_BITS - bits));
-    }
-}
-
 static void check_wide_shift_left_vector(uint64_t* destination, const uint64_t* a, uint32_t count, uint32_t amount)
 {
     const uint32_t limbs = amount / BUSTER_CHECK_WIDE_LIMB_BITS;
@@ -336,18 +290,6 @@ static void check_wide_shift_left_vector(uint64_t* destination, const uint64_t* 
 }
 
 // destination = a >> amount over `count` limbs (amount below count * 64), zeros shifted in.
-static void check_wide_shift_right_scalar(uint64_t* destination, const uint64_t* a, uint32_t count, uint32_t amount)
-{
-    const uint32_t limbs = amount / BUSTER_CHECK_WIDE_LIMB_BITS;
-    const uint32_t bits = amount % BUSTER_CHECK_WIDE_LIMB_BITS;
-    for (uint32_t i = 0; i < count; i += 1)
-    {
-        const uint64_t low = i + limbs < count ? a[i + limbs] : 0;
-        const uint64_t high = i + limbs + 1 < count ? a[i + limbs + 1] : 0;
-        destination[i] = bits == 0 ? low : (low >> bits) | (high << (BUSTER_CHECK_WIDE_LIMB_BITS - bits));
-    }
-}
-
 static void check_wide_shift_right_vector(uint64_t* destination, const uint64_t* a, uint32_t count, uint32_t amount)
 {
     const uint32_t limbs = amount / BUSTER_CHECK_WIDE_LIMB_BITS;
@@ -369,50 +311,28 @@ static void check_wide_shift_right_vector(uint64_t* destination, const uint64_t*
     }
 }
 
-// The kernels' choice: the checker's scalar path takes the twins.
-typedef struct CheckWideKernels CheckWideKernels;
-struct CheckWideKernels
+static void check_wide_bitwise(CheckWideBitwise op, uint64_t* destination, const uint64_t* a, const uint64_t* b, uint32_t count)
 {
-    bool scalar;
-};
-
-static void check_wide_bitwise(CheckWideKernels kernels, CheckWideBitwise op, uint64_t* destination, const uint64_t* a, const uint64_t* b, uint32_t count)
-{
-    if (kernels.scalar)
-    {
-        check_wide_bitwise_scalar(op, destination, a, b, count);
-    }
-    else
-    {
-        check_wide_bitwise_vector(op, destination, a, b, count);
-    }
+    check_wide_bitwise_vector(op, destination, a, b, count);
 }
 
-static uint32_t check_wide_add(CheckWideKernels kernels, uint64_t* destination, const uint64_t* a, const uint64_t* b, uint32_t count, bool invert, uint32_t carry)
+static uint32_t check_wide_add(uint64_t* destination, const uint64_t* a, const uint64_t* b, uint32_t count, bool invert, uint32_t carry)
 {
-    const uint32_t result = kernels.scalar ? check_wide_add_scalar(destination, a, b, count, invert, carry) : check_wide_add_vector(destination, a, b, count, invert, carry);
+    const uint32_t result = check_wide_add_vector(destination, a, b, count, invert, carry);
     return result;
 }
 
-static int32_t check_wide_compare(CheckWideKernels kernels, const uint64_t* a, const uint64_t* b, uint32_t count)
+static int32_t check_wide_compare(const uint64_t* a, const uint64_t* b, uint32_t count)
 {
-    const int32_t result = kernels.scalar ? check_wide_compare_scalar(a, b, count) : check_wide_compare_vector(a, b, count);
+    const int32_t result = check_wide_compare_vector(a, b, count);
     return result;
 }
 
-static void check_wide_shift(CheckWideKernels kernels, bool left, uint64_t* destination, const uint64_t* a, uint32_t count, uint32_t amount)
+static void check_wide_shift(bool left, uint64_t* destination, const uint64_t* a, uint32_t count, uint32_t amount)
 {
-    if (left && kernels.scalar)
-    {
-        check_wide_shift_left_scalar(destination, a, count, amount);
-    }
-    else if (left)
+    if (left)
     {
         check_wide_shift_left_vector(destination, a, count, amount);
-    }
-    else if (kernels.scalar)
-    {
-        check_wide_shift_right_scalar(destination, a, count, amount);
     }
     else
     {
@@ -946,7 +866,6 @@ struct CheckWideFold
     bool is_signed;
     uint32_t node;
     uint32_t extensions;
-    CheckWideKernels kernels;
 };
 
 // The GNU folding of a faulted wide operation, as check_integer_extension's narrow one: a signed overflow wraps; a shift
@@ -1022,7 +941,7 @@ static bool check_wide_shift_count(const TypeTable* table, const CheckValue* rig
 // count. `left` and `right` are converted (the usual arithmetic conversions, or a shift's promotions); `right` is
 // `left` for a unary operator. Returns whether it applied: false leaves the caller's unsupported fault.
 static __attribute__((noinline, cold)) bool check_wide_fold(const TypeTable* table, CheckOp op, const CheckValue* left, const CheckValue* right, CheckValue* value,
-                                                            uint32_t node, uint32_t extensions, bool scalar, uint32_t* warnings)
+                                                            uint32_t node, uint32_t extensions, uint32_t* warnings)
 {
     uint32_t width = 0;
     bool is_signed = false;
@@ -1065,7 +984,6 @@ static __attribute__((noinline, cold)) bool check_wide_fold(const TypeTable* tab
             .is_signed = is_signed,
             .node = node,
             .extensions = extensions,
-            .kernels = { .scalar = scalar },
         };
         const uint32_t count = check_wide_count(width);
         const uint64_t top_mask = check_wide_top_mask(width);
@@ -1101,7 +1019,7 @@ static __attribute__((noinline, cold)) bool check_wide_fold(const TypeTable* tab
             }
             else
             {
-                order = check_wide_compare(fold.kernels, a, b, count);
+                order = check_wide_compare(a, b, count);
             }
             const bool truth = op == CHECK_OP_LESS ? order < 0 : op == CHECK_OP_LESS_EQUAL ? order <= 0 : op == CHECK_OP_GREATER ? order > 0 :
                                op == CHECK_OP_GREATER_EQUAL ? order >= 0 : op == CHECK_OP_EQUAL ? order == 0 : order != 0;
@@ -1116,27 +1034,27 @@ static __attribute__((noinline, cold)) bool check_wide_fold(const TypeTable* tab
             {
                 case CHECK_OP_POSITIVE:
                 {
-                    check_wide_bitwise(fold.kernels, CHECK_WIDE_OR, answer, a, a, count);
+                    check_wide_bitwise(CHECK_WIDE_OR, answer, a, a, count);
                 } break;
                 case CHECK_OP_BIT_NOT:
                 {
                     // The complement sets every bit of each limb. The bits past the width are not the value
                     // (#2811): left set, ~(T)0 of an unsigned _BitInt whose width is not a multiple of 64 is read
                     // as larger than T, and the conversion warning has no digits for it.
-                    check_wide_bitwise(fold.kernels, CHECK_WIDE_NOT, answer, a, a, count);
+                    check_wide_bitwise(CHECK_WIDE_NOT, answer, a, a, count);
                     answer[count - 1] &= top_mask;
                 } break;
                 case CHECK_OP_BIT_AND:
                 {
-                    check_wide_bitwise(fold.kernels, CHECK_WIDE_AND, answer, a, b, count);
+                    check_wide_bitwise(CHECK_WIDE_AND, answer, a, b, count);
                 } break;
                 case CHECK_OP_BIT_OR:
                 {
-                    check_wide_bitwise(fold.kernels, CHECK_WIDE_OR, answer, a, b, count);
+                    check_wide_bitwise(CHECK_WIDE_OR, answer, a, b, count);
                 } break;
                 case CHECK_OP_BIT_XOR:
                 {
-                    check_wide_bitwise(fold.kernels, CHECK_WIDE_XOR, answer, a, b, count);
+                    check_wide_bitwise(CHECK_WIDE_XOR, answer, a, b, count);
                 } break;
                 case CHECK_OP_NEGATIVE:
                 case CHECK_OP_ADD:
@@ -1153,7 +1071,7 @@ static __attribute__((noinline, cold)) bool check_wide_fold(const TypeTable* tab
                     }
                     const uint64_t* x = negation ? b : a;
                     const uint64_t* y = negation ? a : b;
-                    check_wide_add(fold.kernels, answer, x, y, count, op != CHECK_OP_ADD, op != CHECK_OP_ADD);
+                    check_wide_add(answer, x, y, count, op != CHECK_OP_ADD, op != CHECK_OP_ADD);
                     answer[count - 1] &= top_mask;
                     const bool xn = negation ? false : an;
                     const bool yn = negation ? an : bn;
@@ -1244,7 +1162,7 @@ static __attribute__((noinline, cold)) bool check_wide_fold(const TypeTable* tab
                         // GNU's folding clamps an invalid count to width - 1 and a negative one shifts the other way.
                         const uint32_t amount = magnitude >= width ? width - 1 : magnitude;
                         const bool left_shift = (op == CHECK_OP_SHIFT_LEFT) != negative;
-                        check_wide_shift(fold.kernels, left_shift, answer, a, count, amount);
+                        check_wide_shift(left_shift, answer, a, count, amount);
                         if (!left_shift && an && amount != 0)
                         {
                             // The sign's copies into the vacated top `amount` bits of the width.
@@ -1466,7 +1384,6 @@ static __attribute__((noinline, cold, unused)) bool check_wide_align_fold(const 
     const bool valid = answer != NULL && exponent < width && check_wide_operand(table, source, x, count);
     if (valid)
     {
-        const CheckWideKernels kernels = { .scalar = false };
         x[count - 1] &= check_wide_top_mask(width);
         // a - 1: the low `exponent` bits.
         for (uint32_t i = 0; i < count; i += 1)
@@ -1476,7 +1393,7 @@ static __attribute__((noinline, cold, unused)) bool check_wide_align_fold(const 
         }
         if (kind == 2)
         {
-            check_wide_bitwise(kernels, CHECK_WIDE_AND, answer, x, mask, count);
+            check_wide_bitwise(CHECK_WIDE_AND, answer, x, mask, count);
             value->constant_kind = CHECK_CONSTANT_INTEGER;
             value->integer = check_wide_is_zero(answer, count);
             value->floating_storage[0] = 0;
@@ -1485,7 +1402,7 @@ static __attribute__((noinline, cold, unused)) bool check_wide_align_fold(const 
         {
             if (kind == 1)
             {
-                check_wide_add(kernels, x, x, mask, count, false, 0);
+                check_wide_add(x, x, mask, count, false, 0);
             }
             for (uint32_t i = 0; i < count; i += 1)
             {

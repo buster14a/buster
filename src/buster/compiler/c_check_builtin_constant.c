@@ -278,13 +278,13 @@ static bool check_constant_call(CheckConstantInput* input, uint32_t keyword, uin
         if (check_builtin_typed_overflow_info(builtin) != NULL)
         {
             CheckBuiltinTypedOverflowResult checked;
-            check_builtin_typed_overflow(reader->types, &action, &checked, 1, BUSTER_SCALAR_PATH(reader->parser->options.scalar));
+            check_builtin_typed_overflow(reader->types, &action, &checked, 1, false);
             result = checked.builtin.action;
         }
         else
         {
             CheckBuiltinResult checked;
-            check_builtins(reader->types, &action, &checked, 1, BUSTER_SCALAR_PATH(reader->parser->options.scalar));
+            check_builtins(reader->types, &action, &checked, 1, false);
             result = checked.action;
         }
     }

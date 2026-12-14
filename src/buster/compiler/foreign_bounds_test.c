@@ -221,7 +221,7 @@ static void foreign_bounds_test_case(ForeignTestTally* tally, const char* direct
         {
             const uint64_t iteration = arena->length;
             Foreign foreign;
-            foreign_run(&foreign, &command, path == 0 ? FOREIGN_PATH_EXACT : FOREIGN_PATH_VECTOR, foreign_test_lanes[l], 0);
+            foreign_run(&foreign, &command, foreign_test_lanes[l], 0);
             Arena names = arena_reserve(1ull << 28);
             ForeignLink converted = { 0 };
             const ForeignLinkResult built = shared ? foreign_link_build_kind(&converted, &foreign, arena, &names, RUNTIME_KIND_SHARED, (String8){ 0 }, (ForeignLinkOptions){ .entry = foreign_string("_start") }) :
@@ -347,9 +347,8 @@ static void foreign_bounds_test_gc(ForeignTestTally* tally, const char* director
         for (uint32_t l = 0; l < BUSTER_ARRAY_LENGTH(foreign_test_lanes); l += 1)
         {
             const uint64_t iteration = arena->length;
-            const ForeignPath mode = path == 0 ? FOREIGN_PATH_EXACT : FOREIGN_PATH_VECTOR;
             Foreign foreign;
-            foreign_run(&foreign, &command, mode, foreign_test_lanes[l], 0);
+            foreign_run(&foreign, &command, foreign_test_lanes[l], 0);
             Arena names = arena_reserve(1ull << 28);
             ForeignLink input = { 0 };
             ForeignLink output = { 0 };
@@ -358,7 +357,7 @@ static void foreign_bounds_test_gc(ForeignTestTally* tally, const char* director
             const ForeignGcRoots roots = {
                 .entry = built.error == FOREIGN_LINK_ERROR_NONE ? foreign_link_test_symbol(&foreign, &input, "_start") : 0,
             };
-            const ForeignLinkResult collected = built.error == FOREIGN_LINK_ERROR_NONE ? foreign_gc_link(&output, &foreign, &input, &roots, mode, arena, &names) : built;
+            const ForeignLinkResult collected = built.error == FOREIGN_LINK_ERROR_NONE ? foreign_gc_link(&output, &foreign, &input, &roots, arena, &names) : built;
             char detail[192];
             snprintf(detail, sizeof(detail), "%s %u lanes: resolve %u convert %u collect %u", path == 0 ? "exact" : "vector", foreign_test_lanes[l], (unsigned)foreign.failure.error,
                      (unsigned)built.error, (unsigned)collected.error);

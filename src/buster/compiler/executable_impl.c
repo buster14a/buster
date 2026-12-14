@@ -244,7 +244,22 @@ BUSTER_INLINE bool executable_patch_other(ExecutablePatch patch, uint8_t* bytes,
             break;
         case BUSTER_LINK_FIXUP_GOTPCREL:
         case BUSTER_LINK_FIXUP_GOTTPOFF:
+        case BUSTER_LINK_FIXUP_GOTPC32:
             value = (uint64_t)slot + (uint64_t)addend - (uint64_t)place;
+            break;
+        case BUSTER_LINK_FIXUP_GOTPC64:
+            value = (uint64_t)slot + (uint64_t)addend - (uint64_t)place;
+            width = 8;
+            break;
+        case BUSTER_LINK_FIXUP_GOT64:
+            value = (uint64_t)slot + (uint64_t)addend;
+            width = 8;
+            break;
+        case BUSTER_LINK_FIXUP_GOTOFF64:
+        case BUSTER_LINK_FIXUP_PLTOFF64:
+            // S (or its stub) measured from the GOT's base: patch.got is the base's offset in the image.
+            value = (uint64_t)symbol + (uint64_t)addend - (uint64_t)(patch.base + patch.got);
+            width = 8;
             break;
         case BUSTER_LINK_FIXUP_TPOFF32:
             // A TLS symbol's reference is its offset from the thread pointer.
@@ -376,7 +391,8 @@ BUSTER_INLINE FixupId executable_patch_mixed(ExecutablePatch patch, uint8_t* byt
             const uint32_t value = patch.reference[target] + (uint32_t)addend - (address + offset) + (jump ? 1u : 0u);
             executable_relax_got(bytes, offset, kind, jump, value);
         }
-        else if ((kind == BUSTER_LINK_FIXUP_CALL_GOT || kind == BUSTER_LINK_FIXUP_LOAD_GOT || kind == BUSTER_LINK_FIXUP_GOTPCREL || kind == BUSTER_LINK_FIXUP_GOTTPOFF) && !relaxed)
+        else if ((kind == BUSTER_LINK_FIXUP_CALL_GOT || kind == BUSTER_LINK_FIXUP_LOAD_GOT || kind == BUSTER_LINK_FIXUP_GOTPCREL || kind == BUSTER_LINK_FIXUP_GOTTPOFF ||
+                  kind == BUSTER_LINK_FIXUP_GOTPC32) && !relaxed)
         {
             const uint32_t value = got + 8 * patch.got_slots[target] + (uint32_t)addend - (address + offset);
             memcpy(bytes + offset, &value, sizeof(value));
@@ -1509,6 +1525,9 @@ struct ExecutableLayout
     bool runtime;
     bool has_notes;
     uint64_t base;
+    // -z max-page-size's value, or the usual page when unset (#5045): every PT_LOAD's alignment, and the
+    // granularity segment starts and the RELRO end align to.
+    uint64_t page_size;
     ExecutableSectionLayout sections[EXECUTABLE_SECTION_COUNT];
     // Each section's index among the section headers, 0 for one without bytes or memory.
     uint32_t section_index[EXECUTABLE_SECTION_COUNT];
@@ -1601,7 +1620,8 @@ struct ExecutableCounts
 // and an oversized .bss atom at most BUSTER_EXECUTABLE_MAX_ZERO_FILL_BYTES, so no sum of their sizes wraps without the
 // checks below.
 static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts* counts, uint32_t lanes, uint64_t got_slots, bool dynamic, bool pie, bool crt,
-                               bool runtime, const uint64_t* linker_bytes, const uint64_t* linker_alignments, const uint32_t* linker_pieces, const String8* note_names)
+                               bool runtime, const uint64_t* linker_bytes, const uint64_t* linker_alignments, const uint32_t* linker_pieces, const String8* note_names,
+                               uint64_t page_size)
 {
     *layout = (ExecutableLayout){ 0 };
     memcpy(layout->note_names, note_names, sizeof(layout->note_names));
@@ -1609,7 +1629,8 @@ static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts*
     layout->pie = pie;
     layout->crt = crt;
     layout->runtime = runtime;
-    layout->base = pie ? 0 : BUSTER_EXECUTABLE_BASE;
+    layout->page_size = page_size != 0 ? page_size : BUSTER_EXECUTABLE_PAGE_BYTES;
+    layout->base = pie ? 0 : executable_align(BUSTER_EXECUTABLE_BASE, layout->page_size);
     uint64_t bytes[BUSTER_EXECUTABLE_BUCKETS] = { 0 };
     uint64_t pieces[BUSTER_EXECUTABLE_BUCKETS] = { 0 };
     uint8_t ordered_log2[BUSTER_LINK_CLASS_COUNT] = { 0 };
@@ -1754,7 +1775,10 @@ static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts*
             previous->file_size = offset - previous->offset;
             previous->memory_size = address - previous->address;
             segment += 1;
-            address = executable_align(address, BUSTER_EXECUTABLE_PAGE_BYTES) + (offset & (BUSTER_EXECUTABLE_PAGE_BYTES - 1));
+            // Each segment starts at a new page (#5045): both its address and file offset align to the page size
+            // (padding the file gap), so p_vaddr == p_offset (mod page) with aligned starts, as GNU ld places them.
+            offset = executable_align(offset, layout->page_size);
+            address = executable_align(address, layout->page_size);
             // Keep one mapping base for every loaded segment. perf/libdw identifies a module by map.start-pgoff;
             // compact file offsets with distinct virtual pages make it report overlapping modules while unwinding.
             // The gaps are page multiples, so virtual addresses and their page congruence stay unchanged.
@@ -1786,7 +1810,7 @@ static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts*
     last->memory_size = address - last->address;
     // RELRO's memory runs to its page's end, so that PT_GNU_RELRO protects all of it.
     ExecutableSegmentLayout* relro = &layout->segments[EXECUTABLE_SEGMENT_RELRO];
-    relro->memory_size = executable_align(relro->address + relro->memory_size, BUSTER_EXECUTABLE_PAGE_BYTES) - relro->address;
+    relro->memory_size = executable_align(relro->address + relro->memory_size, layout->page_size) - relro->address;
     for (uint32_t loaded = 0; loaded < EXECUTABLE_SEGMENTS; loaded += 1)
     {
         const uint64_t end = layout->segments[loaded].address + layout->segments[loaded].memory_size;
@@ -2028,7 +2052,7 @@ static void executable_write_headers(ExecutableHeaders* headers, const Executabl
         if (layout->has_segment[segment])
         {
             program[count] = executable_program_header(layout, PT_LOAD, load_flags[segment], placed->offset, placed->address, placed->file_size, placed->memory_size,
-                                                       BUSTER_EXECUTABLE_PAGE_BYTES);
+                                                       layout->page_size);
             count += 1;
         }
     }
@@ -2939,6 +2963,9 @@ struct ExecutableShared
     uint64_t* tpoff_bits;
     uint64_t* relaxable_bits;
     uint64_t* canonical_marks;
+    // The imported functions a position-dependent executable reaches by address (#4950), one bit per symbol:
+    // they are exports at their stubs, not undefined entries. Scanned from the fixups at setup.
+    uint64_t* canonical_bits;
     uint64_t* stub_slot_marks;
     // Each lane's part of the filters, filter_words words: a PIE's of the symbols outside the image
     // (BUSTER_EXECUTABLE_FILTER_WORDS words), and with the static runtime, from word ifunc_filter, its IFUNCs' by two
@@ -3942,7 +3969,18 @@ static bool executable_class_is_written(uint8_t class)
 // Whether a fixup's kind reads its target's GOT slot.
 static bool executable_kind_reads_got(uint8_t kind)
 {
-    return kind == BUSTER_LINK_FIXUP_CALL_GOT || kind == BUSTER_LINK_FIXUP_LOAD_GOT || kind == BUSTER_LINK_FIXUP_GOTPCREL || kind == BUSTER_LINK_FIXUP_GOTTPOFF;
+    return kind == BUSTER_LINK_FIXUP_CALL_GOT || kind == BUSTER_LINK_FIXUP_LOAD_GOT || kind == BUSTER_LINK_FIXUP_GOTPCREL || kind == BUSTER_LINK_FIXUP_GOTTPOFF ||
+           kind == BUSTER_LINK_FIXUP_GOTPC32 || kind == BUSTER_LINK_FIXUP_GOT64 || kind == BUSTER_LINK_FIXUP_GOTPC64;
+}
+
+// Whether `target` is the linker's _GLOBAL_OFFSET_TABLE_: its value is the GOT's base, so a GOT form against it
+// names the base itself (slot offset 0) and takes no slot of its own (#4948's GOTPC32 and GOTPC64).
+static bool executable_is_got_base(const Link* link, SymbolId target)
+{
+    static const char name[] = "_GLOBAL_OFFSET_TABLE_";
+    const NameId symbol_name = link->symbols.name[target];
+    return link->symbols.source[target] == BUSTER_LINK_SOURCE_LINKER && symbol_name != 0 &&
+           link->names.length[symbol_name] == sizeof(name) - 1 && memcmp(link->names.bytes[symbol_name], name, sizeof(name) - 1) == 0;
 }
 
 // A dynamic PIE's filter of the symbols that the image doesn't define (sources NONE, RUNTIME_SHARED and ABSOLUTE: weak
@@ -4035,13 +4073,15 @@ static void executable_count_dynamic_symbol(const Link* link, ExecutableShared* 
     ExecutableDynamicCounts* counts = &shared->dynamic_counts[lane];
     const bool imported = symbols->source[symbol] == BUSTER_LINK_SOURCE_RUNTIME_SHARED || symbols->source[symbol] == BUSTER_LINK_SOURCE_FOREIGN_SHARED;
     const uint16_t version = imported ? symbols->version[symbol] : 0;
-    counts->symbols += 1;
-    counts->name_bytes += (uint64_t)link->names.length[symbols->name[symbol]] + 1;
-    if (version < shared->version_limit)
+    // A canonical PLT entry's symbol is an export at its stub (#4950), not an undefined entry.
+    const bool canonical = shared->canonical_bits != 0 && executable_bit(shared->canonical_bits, symbol);
+    counts->symbols += canonical ? 0 : 1;
+    counts->name_bytes += canonical ? 0 : (uint64_t)link->names.length[symbols->name[symbol]] + 1;
+    if (!canonical && version < shared->version_limit)
     {
         shared->versions_used[lane * shared->version_words + version / 64] |= 1ull << (version % 64);
     }
-    if (version > VER_NDX_GLOBAL && (version >= shared->version_limit || shared->version_numbers[version] == 0) && counts->unknown_version == 0)
+    if (!canonical && version > VER_NDX_GLOBAL && (version >= shared->version_limit || shared->version_numbers[version] == 0) && counts->unknown_version == 0)
     {
         counts->unknown_version = symbol;
     }
@@ -4232,8 +4272,18 @@ static void executable_check_direct(const Link* link, ExecutableShared* shared, 
         const bool addressed = relative || kind == BUSTER_LINK_FIXUP_ABS32 || kind == BUSTER_LINK_FIXUP_ABS32S;
         const bool zero = !shared->pie && dynamic && !import && addressed;
         const uint64_t word = lane * shared->words_per_lane + target / 64;
+        // A position-dependent executable's address-taken imported function takes a canonical PLT entry, as a
+        // call's stub does, and is exported at it (#4950).
+        const bool canonical = !shared->pie && addressed && import &&
+                               (link->symbols.flags[target] & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_FUNCTION;
         // A dynamic symbol's stub reads its GOT slot, which executable_reduce_got marks for each stub that stays.
-        const uint64_t bit = dynamic && call ? 1ull << (target % 64) : 0;
+        // A PLTOFF64 fixup names the stub itself (#4948), so it marks one and is not refused for reaching it.
+        const bool pltoff = kind == BUSTER_LINK_FIXUP_PLTOFF64;
+        const uint64_t bit = dynamic && (call || canonical || pltoff) ? 1ull << (target % 64) : 0;
+        if (canonical && shared->canonical_marks != 0)
+        {
+            shared->canonical_marks[word] |= 1ull << (target % 64);
+        }
         shared->got_marks[word] |= initial_exec ? 1ull << (target % 64) : 0;
         shared->stub_marks[word] |= bit;
         if (zero)
@@ -4241,7 +4291,7 @@ static void executable_check_direct(const Link* link, ExecutableShared* shared, 
             shared->zero_marks[word] |= 1ull << (target % 64);
         }
         const bool loaded = shared->pie || import;
-        *refused += (dynamic && !call && !module_offset && !initial_exec && loaded) ||
+        *refused += (dynamic && !call && !canonical && !pltoff && !module_offset && !initial_exec && loaded) ||
                             (shared->pie && relative && !dynamic && executable_is_absolute_zero(link, target, shared->scope)) ||
                             (shared->pie && absolute && executable_refuses_absolute(kind)) || missing_module_offset
                         ? 1
@@ -4579,7 +4629,7 @@ static void executable_count(Link* link, ExecutableShared* shared, uint32_t lane
     {
         memset(shared->zero_marks + lane * shared->words_per_lane, 0, shared->words_per_lane * sizeof(uint64_t));
     }
-    if (shared->ifuncs)
+    if (shared->canonical_marks != 0)
     {
         memset(shared->canonical_marks + lane * shared->words_per_lane, 0, shared->words_per_lane * sizeof(uint64_t));
     }
@@ -4610,7 +4660,10 @@ static void executable_count(Link* link, ExecutableShared* shared, uint32_t lane
         const __m512i bytes = _mm512_maskz_loadu_epi8(valid, fixups->kind + group);
         const __m512i kinds = _mm512_and_si512(bytes, _mm512_set1_epi8(BUSTER_LINK_FIXUP_KIND));
         const __mmask64 slot_reads = _mm512_cmple_epu8_mask(_mm512_sub_epi8(kinds, _mm512_set1_epi8(BUSTER_LINK_FIXUP_CALL_GOT)), _mm512_set1_epi8(2));
-        const uint64_t through_got = valid & (slot_reads | _mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8(BUSTER_LINK_FIXUP_GOTTPOFF)));
+        const uint64_t through_got = valid & (slot_reads | _mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8(BUSTER_LINK_FIXUP_GOTTPOFF)) |
+                                             _mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8(BUSTER_LINK_FIXUP_GOTPC32)) |
+                                             _mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8(BUSTER_LINK_FIXUP_GOT64)) |
+                                             _mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8(BUSTER_LINK_FIXUP_GOTPC64)));
         uint64_t minus_four = 0;
         for (uint32_t part = 0; part < 4; part += 1)
         {
@@ -4647,7 +4700,11 @@ static void executable_count(Link* link, ExecutableShared* shared, uint32_t lane
             const uint64_t bit = (uint64_t)__builtin_ctzll(got);
             const SymbolId target = fixups->target[group + (FixupId)bit];
             uint64_t* row = (relaxing >> bit & 1) != 0 ? candidates : marks;
-            row[target / 64] |= 1ull << (target % 64);
+            // _GLOBAL_OFFSET_TABLE_ names the GOT's base itself (slot offset 0): no slot to mark (#4948).
+            if (!executable_is_got_base(link, target))
+            {
+                row[target / 64] |= 1ull << (target % 64);
+            }
         }
         // A PIE's ABS64, ABS32 and ABS32S fixups counted, and its direct ones (neither through the GOT nor ABS64) to
         // be tested against the filter of the symbols outside the image; the static runtime's TLS accesses counted by a
@@ -4664,9 +4721,12 @@ static void executable_count(Link* link, ExecutableShared* shared, uint32_t lane
         if (dynamic)
         {
             const uint64_t abs64_mask = valid & _mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8(BUSTER_LINK_FIXUP_ABS64));
+            // GOT64 fields count with ABS64's for the relocation walk's text test (#4948): a GOT64 outside the
+            // loader-written atoms is refused there, as an ABS64's text relocation is.
             const uint64_t absolute32_mask =
                 valid & (_mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8(BUSTER_LINK_FIXUP_ABS32)) | _mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8(BUSTER_LINK_FIXUP_ABS32S)));
-            abs64 += (uint64_t)__builtin_popcountll(abs64_mask);
+            abs64 += (uint64_t)__builtin_popcountll(abs64_mask) +
+                     (uint64_t)__builtin_popcountll(valid & _mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8(BUSTER_LINK_FIXUP_GOT64)));
             absolute32 += shared->pie ? (uint64_t)__builtin_popcountll(absolute32_mask) : 0;
             pie_direct = valid & ~(through_got | abs64_mask | consumed);
             fixed_abs64 = shared->pie ? 0 : abs64_mask;
@@ -4849,7 +4909,7 @@ static void executable_reduce_got(const Link* link, ExecutableShared* shared, ui
             marks |= shared->got_marks[other * shared->words_per_lane + word];
             stub_marks |= stubbed ? shared->stub_marks[other * shared->words_per_lane + word] : 0;
             candidates |= shared->relax_marks[other * shared->words_per_lane + word];
-            canonical |= shared->ifuncs ? shared->canonical_marks[other * shared->words_per_lane + word] : 0;
+            canonical |= shared->canonical_marks != 0 ? shared->canonical_marks[other * shared->words_per_lane + word] : 0;
             gd |= shared->tlsgd_marks != 0 ? shared->tlsgd_marks[other * shared->words_per_lane + word] : 0;
             zero |= shared->zero_marks != 0 ? shared->zero_marks[other * shared->words_per_lane + word] : 0;
         }
@@ -4875,6 +4935,10 @@ static void executable_reduce_got(const Link* link, ExecutableShared* shared, ui
             shared->stub_slot_marks[word] = stub_slots;
         }
         shared->got_marks[word] = marks;
+        if (shared->canonical_marks != 0)
+        {
+            shared->canonical_marks[word] = canonical;
+        }
         if (shared->tlsgd_marks != 0)
         {
             shared->tlsgd_marks[word] = gd;
@@ -5087,9 +5151,12 @@ static uint64_t executable_classify_atom(const Link* link, const ExecutableShare
         {
             const FixupId fixup = group + k;
             const bool abs64 = (fixups->kind[fixup] & BUSTER_LINK_FIXUP_KIND) == BUSTER_LINK_FIXUP_ABS64;
+            const bool got64 = (fixups->kind[fixup] & BUSTER_LINK_FIXUP_KIND) == BUSTER_LINK_FIXUP_GOT64;
             const SymbolId target = fixups->target[fixup];
             const bool outside = ((outside_mask >> k) & 1) != 0;
-            const uint8_t class = abs64 ? executable_abs64_class(link, shared, target, outside) : BUSTER_EXECUTABLE_RELOCATION_NONE;
+            // A GOT64 field holds its slot's address, in the image: always a RELATIVE relocation (#4948).
+            const uint8_t class = abs64 ? executable_abs64_class(link, shared, target, outside) :
+                                  got64 ? BUSTER_EXECUTABLE_RELOCATION_RELATIVE : BUSTER_EXECUTABLE_RELOCATION_NONE;
             const bool relative = class == BUSTER_EXECUTABLE_RELOCATION_RELATIVE;
             const bool packed = relative && shared->relr && executable_relr_eligible(alignment_log2, fixups->offset[fixup]);
             counts->abs64_written += abs64 ? 1 : 0;
@@ -5168,8 +5235,8 @@ static bool executable_shared_refuses(uint8_t kind)
     return kind == BUSTER_LINK_FIXUP_TPOFF32 || kind == BUSTER_LINK_FIXUP_TPOFF64;
 }
 
-// Whether a PIE can't relocate a fixup of `kind` to `target` in an atom of class `atom_class`: an ABS64 that needs a
-// relocation outside the atoms the loader writes (a text relocation), an ABS32 or ABS32S that needs one (no load
+// Whether a PIE can't relocate a fixup of `kind` to `target` in an atom of class `atom_class`: an ABS64 or GOT64
+// that needs a relocation outside the atoms the loader writes (a text relocation), an ABS32 or ABS32S that needs one (no load
 // address fits it), a fixup of another kind to a dynamic symbol, but for a GOT kind, a CALL, which goes to the symbol's
 // stub, and a TLSGD of a dynamic PIE that relaxes its accesses (`relaxes_tls`), which becomes initial-exec, a PC32 or
 // PC64 to address 0 (executable_is_absolute_zero), or a CALL, PC32 or PC64 to an absolute symbol
@@ -5188,14 +5255,23 @@ static bool executable_is_refused(const Link* link, const ExecutableShared* shar
     const bool relocated = pie ? class == BUSTER_EXECUTABLE_RELOCATION_RELATIVE || class == BUSTER_EXECUTABLE_RELOCATION_SYMBOLIC
                                : class == BUSTER_EXECUTABLE_RELOCATION_SYMBOLIC && import;
     const bool absolute32 = kind == BUSTER_LINK_FIXUP_ABS32 || kind == BUSTER_LINK_FIXUP_ABS32S;
-    const bool text = kind == BUSTER_LINK_FIXUP_ABS64 && !executable_class_is_written(atom_class);
+    // A GOT64 field holds its slot's absolute address: outside the loader-written atoms a dynamic image cannot
+    // relocate it (as ABS64's text relocation), so only a static image patches it there (#4948).
+    const bool text = (kind == BUSTER_LINK_FIXUP_ABS64 || (kind == BUSTER_LINK_FIXUP_GOT64 && scope != BUSTER_EXECUTABLE_SCOPE_STATIC)) &&
+                      !executable_class_is_written(atom_class);
     const bool module_kind = kind == BUSTER_LINK_FIXUP_DTPOFF32 || kind == BUSTER_LINK_FIXUP_DTPOFF64;
     const bool dynamic_tls = scope == BUSTER_EXECUTABLE_SCOPE_SHARED && (kind == BUSTER_LINK_FIXUP_TLSGD || kind == BUSTER_LINK_FIXUP_TLSLD ||
                                                                        (module_kind && link->symbols.atom[target] != 0));
     // A dynamic PIE's general-dynamic access to an import relaxes to initial-exec through its GOT slot, when the PIE
     // relaxes its accesses (executable_check_direct's rule).
     const bool initial_exec = scope == BUSTER_EXECUTABLE_SCOPE_IMPORTS && kind == BUSTER_LINK_FIXUP_TLSGD && relaxes_tls;
-    const bool direct = !executable_kind_reads_got(kind) && kind != BUSTER_LINK_FIXUP_ABS64 && kind != BUSTER_LINK_FIXUP_CALL && !dynamic_tls && !initial_exec;
+    // A position-dependent executable's canonical PLT entry for an imported function (#4950): its stub stands
+    // for the function, as a call's does, so an address-taken fixup to it is relocated, not refused.
+    const bool canonical = !pie && scope == BUSTER_EXECUTABLE_SCOPE_IMPORTS && import &&
+                           (kind == BUSTER_LINK_FIXUP_PC32 || kind == BUSTER_LINK_FIXUP_PC64 || kind == BUSTER_LINK_FIXUP_ABS32 ||
+                            kind == BUSTER_LINK_FIXUP_ABS32S) &&
+                           (link->symbols.flags[target] & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_FUNCTION;
+    const bool direct = !executable_kind_reads_got(kind) && kind != BUSTER_LINK_FIXUP_ABS64 && kind != BUSTER_LINK_FIXUP_CALL && !dynamic_tls && !initial_exec && !canonical;
     const bool relative = kind == BUSTER_LINK_FIXUP_PC32 || kind == BUSTER_LINK_FIXUP_PC64;
     const bool absolute = link->symbols.source[target] == BUSTER_LINK_SOURCE_ABSOLUTE;
     const bool missing_tls_pair = scope == BUSTER_EXECUTABLE_SCOPE_SHARED && kind == BUSTER_LINK_FIXUP_TLSGD &&
@@ -5203,10 +5279,10 @@ static bool executable_is_refused(const Link* link, const ExecutableShared* shar
     const bool dynamic_direct = direct && class == BUSTER_EXECUTABLE_RELOCATION_SYMBOLIC && (pie || import);
     const bool zero = pie && relative && executable_is_absolute_zero(link, target, scope);
     const bool absolute_refused = pie && absolute && executable_refuses_absolute(kind);
-    const bool refused = (relocated && (text || absolute32)) || dynamic_direct || zero || absolute_refused || missing_tls_pair ||
+    const bool refused = (relocated && (text || (absolute32 && !canonical))) || (text && kind == BUSTER_LINK_FIXUP_GOT64) || dynamic_direct || zero || absolute_refused || missing_tls_pair ||
                          (scope == BUSTER_EXECUTABLE_SCOPE_SHARED && (executable_shared_refuses(kind) || (module_kind && link->symbols.atom[target] == 0)));
     *cause = !refused                          ? EXECUTABLE_CAUSE_NONE :
-             relocated && text                 ? EXECUTABLE_CAUSE_RELOCATION_TEXT :
+             text                              ? EXECUTABLE_CAUSE_RELOCATION_TEXT :
              relocated && absolute32           ? EXECUTABLE_CAUSE_RELOCATION_ABSOLUTE32 :
              dynamic_direct                    ? EXECUTABLE_CAUSE_RELOCATION_DYNAMIC :
              zero                              ? EXECUTABLE_CAUSE_RELOCATION_ZERO :
@@ -5938,8 +6014,9 @@ static void executable_check_far(const Link* link, ExecutableShared* shared, con
                 continue;
             }
             const uint8_t kind = link->fixups.kind[fixup] & BUSTER_LINK_FIXUP_KIND;
-            const bool got_kind = kind == BUSTER_LINK_FIXUP_CALL_GOT || kind == BUSTER_LINK_FIXUP_LOAD_GOT || kind == BUSTER_LINK_FIXUP_GOTPCREL || kind == BUSTER_LINK_FIXUP_GOTTPOFF;
-            if (got_kind && symbols->got_slot[target] == 0)
+            const bool got_kind = kind == BUSTER_LINK_FIXUP_CALL_GOT || kind == BUSTER_LINK_FIXUP_LOAD_GOT || kind == BUSTER_LINK_FIXUP_GOTPCREL || kind == BUSTER_LINK_FIXUP_GOTTPOFF ||
+                                  kind == BUSTER_LINK_FIXUP_GOTPC32 || kind == BUSTER_LINK_FIXUP_GOT64 || kind == BUSTER_LINK_FIXUP_GOTPC64;
+            if (got_kind && symbols->got_slot[target] == 0 && !executable_is_got_base(link, target))
             {
                 executable_lane_fail_detail(error, EXECUTABLE_ERROR_LAYOUT, EXECUTABLE_CAUSE_FAR_GOT, address, INT32_MAX, target_atom, target, fixup);
                 return;
@@ -6389,7 +6466,13 @@ static void executable_resolve(Link* link, ExecutableShared* shared, const Execu
                 defined |= (uint64_t)_mm512_mask_test_epi32_mask(marked, atoms, atoms) << (16 * part);
             }
         }
-        const uint64_t undefined = dynamic_word & ~defined;
+        uint64_t undefined = dynamic_word & ~defined;
+        // A canonical PLT entry's symbol (#4950) is defined at its stub, not undefined.
+        if (shared->canonical_bits != 0)
+        {
+            undefined &= ~shared->canonical_bits[word];
+        }
+
         for (uint64_t left = undefined; left != 0; left &= left - 1)
         {
             // A stub's address, or address 0 (its fixups reach it through the GOT or the loader). Its GOT slot holds 0
@@ -6637,18 +6720,23 @@ static void executable_dynamic_relocations(const Link* link, ExecutableShared* s
                     const SymbolId target = fixups->target[fixup];
                     const bool outside = ((outside_mask >> k) & 1) != 0;
                     const uint8_t class =
-                        (kind & BUSTER_LINK_FIXUP_KIND) == BUSTER_LINK_FIXUP_ABS64 ? executable_abs64_class(link, shared, target, outside) : BUSTER_EXECUTABLE_RELOCATION_NONE;
+                        (kind & BUSTER_LINK_FIXUP_KIND) == BUSTER_LINK_FIXUP_ABS64 ? executable_abs64_class(link, shared, target, outside) :
+                        (kind & BUSTER_LINK_FIXUP_KIND) == BUSTER_LINK_FIXUP_GOT64 ? BUSTER_EXECUTABLE_RELOCATION_RELATIVE : BUSTER_EXECUTABLE_RELOCATION_NONE;
                     const bool packed = shared->relr && executable_relr_eligible(atoms->alignment_log2[atom], fixups->offset[fixup]);
                     const int64_t addend = (kind & BUSTER_LINK_FIXUP_WIDE) != 0 ? fixups->wide_addends[(uint32_t)fixups->addend[fixup]] : fixups->addend[fixup];
                     const uint64_t place = layout->base + atoms->address[atom] + fixups->offset[fixup];
                     if (class == BUSTER_EXECUTABLE_RELOCATION_RELATIVE && !packed)
                     {
                         const uint64_t far = shared->far_addresses != 0 ? shared->far_addresses[target] : 0;
+                        // A GOT64 field's addend is its slot's address (in the image), not its target's (#4948).
+                        const bool got64 = (kind & BUSTER_LINK_FIXUP_KIND) == BUSTER_LINK_FIXUP_GOT64;
+                        const uint64_t value_at_base = got64 ? got + 8 * (uint64_t)symbols->got_slot[target] :
+                                                           far != 0 ? far : layout->base + (uint64_t)(int64_t)(int32_t)symbols->reference[target];
                         rela[abs64_relative] = (Elf64_Rela){
                             .r_offset = place,
                             .r_info = ELF64_R_INFO(0, R_X86_64_RELATIVE),
                             // The loader adds B + A modulo 2^64 (#4819): a wide addend is computed unsigned, never signed.
-                            .r_addend = (int64_t)((far != 0 ? far : layout->base + (uint64_t)(int64_t)(int32_t)symbols->reference[target]) + (uint64_t)addend),
+                            .r_addend = (int64_t)(value_at_base + (uint64_t)addend),
                         };
                         abs64_relative += 1;
                     }
@@ -6847,6 +6935,11 @@ static void executable_write_exports(const Link* link, ExecutableShared* shared,
                 shndx = executable_boundary_section(layout, offset);
                 address = offset;
             }
+        }
+        else if (shared->canonical_bits != 0 && executable_bit(shared->canonical_bits, symbol))
+        {
+            // A canonical PLT entry (#4950): defined at its stub, in the section holding it.
+            shndx = executable_boundary_section(layout, symbols->reference[symbol]);
         }
         dynsym[index] = (Elf64_Sym){
             .st_name = (uint32_t)name_offset,
@@ -7122,6 +7215,34 @@ static ExecutableShared* executable_allocate(Arena* arena, const Link* link, uin
         shared->canonical_marks = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, lanes * shared->words_per_lane);
         shared->stub_slot_marks = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, shared->words_per_lane);
         fits = shared->ifunc_bits != 0 && shared->canonical_marks != 0 && shared->stub_slot_marks != 0;
+    }
+    if (fits && shared->canonical_marks == 0 && dynamic != 0 && !shared->pie)
+    {
+        // A position-dependent executable's canonical PLT entries (#4950) mark in the same bitset IFUNCs' do.
+        shared->canonical_marks = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, lanes * shared->words_per_lane);
+        fits = shared->canonical_marks != 0;
+    }
+    if (fits && shared->canonical_bits == 0 && dynamic != 0 && !shared->pie)
+    {
+        shared->canonical_bits = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, shared->words_per_lane);
+        fits = shared->canonical_bits != 0;
+        if (fits && shared->scope == BUSTER_EXECUTABLE_SCOPE_IMPORTS)
+        {
+            memset(shared->canonical_bits, 0, shared->words_per_lane * sizeof(uint64_t));
+            for (FixupId f = 1; f < link->fixups.count; f += 1)
+            {
+                const uint8_t kind = link->fixups.kind[f] & BUSTER_LINK_FIXUP_KIND;
+                const SymbolId target = link->fixups.target[f];
+                const uint8_t source = link->symbols.source[target];
+                if ((kind == BUSTER_LINK_FIXUP_PC32 || kind == BUSTER_LINK_FIXUP_PC64 || kind == BUSTER_LINK_FIXUP_ABS32 ||
+                     kind == BUSTER_LINK_FIXUP_ABS32S) &&
+                    (source == BUSTER_LINK_SOURCE_RUNTIME_SHARED || source == BUSTER_LINK_SOURCE_FOREIGN_SHARED) &&
+                    (link->symbols.flags[target] & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_FUNCTION)
+                {
+                    shared->canonical_bits[target / 64] |= 1ull << (target % 64);
+                }
+            }
+        }
     }
     if (fits)
     {
@@ -9305,6 +9426,14 @@ static void executable_symbol_sections(const Link* link, const ExecutableLayout*
             address = layout->base + (named ? offset : 0);
             section = named ? executable_boundary_section(layout, offset) : SHN_UNDEF;
         }
+        else if (shared->canonical_marks != 0 && shared->stub_marks != 0 && executable_bit(shared->canonical_marks, symbol) &&
+                 executable_bit(shared->stub_marks, symbol))
+        {
+            // A canonical PLT entry (#4950): the import is defined at its stub in this executable, so the
+            // library's own references bind there and the function has one address however it is taken.
+            address = layout->base + (uint64_t)(int32_t)link->symbols.reference[symbol];
+            section = executable_boundary_section(layout, link->symbols.reference[symbol]);
+        }
         const uint8_t flags = link->symbols.flags[symbol];
         const bool is_local = executable_symbol_is_local(flags);
         const uint32_t index = is_local ? local : global;
@@ -9598,7 +9727,8 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
     }
     const bool laid_out =
         ok && executable_lay_out(layout, shared->counts, lanes, got_slots + totals.ifunc_stubs + 2 * totals.tlsgd_pairs + (totals.tlsld ? 2 : 0), dynamic,
-                                 shared->pie, dynamic || runtime, runtime, totals.linker_bytes, totals.linker_alignments, totals.linker_pieces, shared->note_names);
+                                 shared->pie, dynamic || runtime, runtime, totals.linker_bytes, totals.linker_alignments, totals.linker_pieces, shared->note_names,
+                                 options->max_page_size);
     if (laid_out)
     {
         layout->bound_sections = &shared->bound_sections;
@@ -10385,6 +10515,24 @@ static bool executable_script_eval_call(ExecutableScriptLayout* layout, const Li
         }
         *out = dot;
     }
+    else if (linker_script_name_is(expr->name, "CONSTANT"))
+    {
+        // MAXPAGESIZE and COMMONPAGESIZE (#5053): the page size in effect (the parse checks the name).
+        *out = layout->options->max_page_size != 0 ? layout->options->max_page_size : 0x1000;
+    }
+    else if (linker_script_name_is(expr->name, "DEFINED"))
+    {
+        uint64_t ignored_value = 0;
+        const SymbolId symbol = executable_script_find_symbol(layout->link, expr->text);
+        *out = executable_script_value_get(layout, expr->text, &ignored_value) ||
+               (symbol != 0 && (layout->link->symbols.atom[symbol] != 0 || layout->link->symbols.source[symbol] == BUSTER_LINK_SOURCE_ABSOLUTE))
+                   ? 1 : 0;
+    }
+    else if (linker_script_name_is(expr->name, "SEGMENT_START"))
+    {
+        // No -Ttext-segment in this subset (#5053): always the default argument.
+        result = executable_script_eval(layout, expr->a, dot, depth + 1, out);
+    }
     else
     {
         uint64_t first = 0;
@@ -10430,6 +10578,10 @@ static bool executable_script_eval(ExecutableScriptLayout* layout, const LinkerS
     else if (expr->kind == BUSTER_LINKER_SCRIPT_EXPR_DOT)
     {
         *out = dot;
+    }
+    else if (expr->kind == BUSTER_LINKER_SCRIPT_EXPR_HEADERS)
+    {
+        *out = layout->headers_end;
     }
     else if (expr->kind == BUSTER_LINKER_SCRIPT_EXPR_SYMBOL)
     {
@@ -10831,6 +10983,11 @@ static bool executable_script_place_section(ExecutableScriptLayout* layout, uint
         {
             result = executable_script_assign(layout, content->name, content->plus, content->expr);
         }
+        else if (content->kind == BUSTER_LINKER_SCRIPT_CONTENT_PROVIDE)
+        {
+            result = content->conditional ? executable_script_provide(layout, content->name, content->expr) :
+                                            executable_script_assign(layout, content->name, false, content->expr);
+        }
         else if (content->kind == BUSTER_LINKER_SCRIPT_CONTENT_INPUT)
         {
             for (uint32_t a = 0; result && a < lists[i].count; a += 1)
@@ -10963,10 +11120,18 @@ static bool executable_script_expr_ready(ExecutableScriptLayout* layout, const L
         result = executable_script_expr_ready(layout, expr->a, depth + 1) && executable_script_expr_ready(layout, expr->b, depth + 1) &&
                  executable_script_expr_ready(layout, expr->c, depth + 1);
     }
+    else if (expr->kind == BUSTER_LINKER_SCRIPT_EXPR_HEADERS)
+    {
+        result = layout->headers_end != 0;
+    }
     else if (expr->kind == BUSTER_LINKER_SCRIPT_EXPR_CALL)
     {
-        if (linker_script_name_is(expr->name, "ADDR") || linker_script_name_is(expr->name, "SIZEOF") ||
-            linker_script_name_is(expr->name, "LOADADDR"))
+        if (linker_script_name_is(expr->name, "CONSTANT") || linker_script_name_is(expr->name, "DEFINED"))
+        {
+            result = true;
+        }
+        else if (linker_script_name_is(expr->name, "ADDR") || linker_script_name_is(expr->name, "SIZEOF") ||
+                 linker_script_name_is(expr->name, "LOADADDR"))
         {
             const uint32_t index = executable_script_section_index(layout, expr->text);
             result = index != UINT32_MAX && layout->sections[index].vma != UINT64_MAX;
@@ -11063,6 +11228,13 @@ static bool executable_script_walk(ExecutableScriptLayout* layout)
     uint32_t deferred_capacity = 0;
     uint32_t slot = 0;
     bool seen_sections = false;
+    // SIZEOF_HEADERS (#5053) reads before the segments pass computes the exact count: seed an upper bound (every
+    // PHDRS entry plus the writer's own program headers) so no assignment places a section over the headers; the
+    // segments pass recomputes the exact end for emission.
+    if (layout->headers_end == 0)
+    {
+        layout->headers_end = sizeof(Elf64_Ehdr) + (uint64_t)(script->phdr_count + 8) * sizeof(Elf64_Phdr);
+    }
     for (uint32_t i = 0; result && i < script->item_count; i += 1)
     {
         const LinkerScriptItem* item = &script->items[i];
@@ -11084,11 +11256,19 @@ static bool executable_script_walk(ExecutableScriptLayout* layout)
                 {
                     result = executable_script_assert(layout, stmt->expr);
                 }
-                else if (stmt->kind == BUSTER_LINKER_SCRIPT_STMT_ASSIGN || stmt->kind == BUSTER_LINKER_SCRIPT_STMT_ASSERT)
+                else if (stmt->kind == BUSTER_LINKER_SCRIPT_STMT_PROVIDE && executable_script_expr_ready(layout, stmt->expr, 0))
+                {
+                    result = stmt->conditional ? executable_script_provide(layout, stmt->name, stmt->expr) :
+                                                  executable_script_assign(layout, stmt->name, false, stmt->expr);
+                }
+                else if (stmt->kind == BUSTER_LINKER_SCRIPT_STMT_ASSIGN || stmt->kind == BUSTER_LINKER_SCRIPT_STMT_ASSERT ||
+                         stmt->kind == BUSTER_LINKER_SCRIPT_STMT_PROVIDE)
                 {
                     // A forward reference (phys_startup_64 before .text): evaluated after the sections.
                     const ExecutableScriptDeferred entry = {
-                        .kind = stmt->kind == BUSTER_LINKER_SCRIPT_STMT_ASSIGN ? 1 : 2,
+                        .kind = stmt->kind == BUSTER_LINKER_SCRIPT_STMT_ASSIGN || (stmt->kind == BUSTER_LINKER_SCRIPT_STMT_PROVIDE && !stmt->conditional)
+                                    ? 1
+                                    : stmt->kind == BUSTER_LINKER_SCRIPT_STMT_ASSERT ? 2 : 3,
                         .name = stmt->name,
                         .plus = stmt->plus,
                         .expr = stmt->expr,
@@ -11106,7 +11286,9 @@ static bool executable_script_walk(ExecutableScriptLayout* layout)
         else if (!seen_sections)
         {
             const ExecutableScriptDeferred entry = {
-                .kind = item->kind == BUSTER_LINKER_SCRIPT_ITEM_ASSIGN ? 1 : item->kind == BUSTER_LINKER_SCRIPT_ITEM_ASSERT ? 2 : 3,
+                .kind = item->kind == BUSTER_LINKER_SCRIPT_ITEM_ASSIGN || (item->kind == BUSTER_LINKER_SCRIPT_ITEM_PROVIDE && !item->conditional)
+                            ? 1
+                            : item->kind == BUSTER_LINKER_SCRIPT_ITEM_ASSERT ? 2 : 3,
                 .name = item->name,
                 .plus = item->plus,
                 .expr = item->expr,

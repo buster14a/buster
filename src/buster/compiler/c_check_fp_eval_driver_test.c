@@ -114,7 +114,7 @@ static void check_test_driver_fp_evaluation(CheckTest* test, const char* clang, 
         for (uint32_t scalar = 0; written && scalar < 2; scalar += 1)
         {
             arguments[0] = (char*)executable;
-            arguments[count] = scalar != 0 ? "--scalar" : NULL;
+            arguments[count] = NULL;
             char* actual = NULL;
             const int result = check_test_driver_spawn(arguments, &actual);
             char actual_lines[8192];
@@ -156,7 +156,7 @@ static void check_test_driver_fp_evaluation(CheckTest* test, const char* clang, 
             {
                 arguments[count++] = (char*)refused[i].second;
             }
-            arguments[count] = scalar != 0 ? "--scalar" : NULL;
+            arguments[count] = NULL;
             char* actual = NULL;
             const int result = check_test_driver_spawn(arguments, &actual);
             check_test_expect(test, result == 1 && actual != NULL && strstr(actual, expected) != NULL,

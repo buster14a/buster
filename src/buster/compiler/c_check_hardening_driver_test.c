@@ -29,7 +29,6 @@ static int check_test_driver_hardening_command(const char* executable, const cha
     const bool preprocess = actions[action][0] != NULL && strcmp(actions[action][0], "-E") == 0;
     if (scalar && !preprocess)
     {
-        arguments[count++] = "--scalar";
     }
     if (tier1)
     {

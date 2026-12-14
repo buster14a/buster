@@ -123,7 +123,7 @@ static void check_test_function_name_fixture(CheckTest* test, const CheckFunctio
         Arena output_arena = arena_reserve(UINT64_C(1) << 22);
         Arena scratch = arena_reserve(UINT64_C(1) << 22);
         const PPOptions options = { .language = { .standard = 2017, .gnu = true }, .no_standard_includes = true };
-        const ParseOptions parse_options = { .scalar = variant == 0 };
+        const ParseOptions parse_options = { };
         char source[8192];
         const int length = snprintf(source, sizeof(source), "#define NAMES (void)__func__; (void)__FUNCTION__; (void)__PRETTY_FUNCTION__; (void)__func__; (void)__FUNCTION__; (void)__PRETTY_FUNCTION__\n%s", fixture->source);
         bool ready = length > 0 && length < (int)sizeof(source) && input_arena.base != 0 && output_arena.base != 0 && scratch.base != 0 &&

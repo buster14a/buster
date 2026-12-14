@@ -26,7 +26,7 @@ static __attribute__((noinline)) void check_test_source_benchmark(CheckTest* tes
     for (uint32_t path = 0; prepared && path < 2; path += 1)
     {
         CheckCorpusPath checked = { 0 };
-        bool valid = check_corpus_check(&checked, &parser, &pp, path == 0);
+        bool valid = check_corpus_check(&checked, &parser, &pp);
         check_test_expect(test, valid, "body extraction original source passes complete checking");
         CheckGraph* original = &checked.input.graph;
         uint32_t owners[3] = { BUSTER_CHECK_NONE, BUSTER_CHECK_NONE, BUSTER_CHECK_NONE };
