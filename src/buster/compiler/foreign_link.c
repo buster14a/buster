@@ -220,6 +220,9 @@ struct ForeignLinkOptions
     // --no-undefined / -z defs (#5043): a shared library's own strong references to nothing are refused
     // here instead of left to the loader.
     bool no_undefined;
+    // -r: a partial link's conversion (undefined references deferred, IFUNCs and dynamic symbols carried, no
+    // entry required); the caller writes the merged object itself (foreign_relink.c).
+    bool relink;
 };
 
 // `interpreter` is a dynamic PIE's alone. A shared library's soname is its caller's to set in the result's
@@ -3895,12 +3898,12 @@ static void foreign_link_build_end_after_copies(ForeignLinkBuild* build)
     ForeignLink* output = build->output;
     const Foreign* foreign = build->foreign;
     ForeignLinkResult result = build->result;
-    if (result.error == FOREIGN_LINK_ERROR_NONE && build->kind != RUNTIME_KIND_STATIC)
+    if (result.error == FOREIGN_LINK_ERROR_NONE && build->kind != RUNTIME_KIND_STATIC && !build->options.relink)
     {
         result.error = foreign_link_dynamic_symbol(output, foreign);
     }
     const bool static_kind = runtime_kind_is_static(build->kind);
-    if (result.error == FOREIGN_LINK_ERROR_NONE && (build->kind == RUNTIME_KIND_SHARED || static_kind))
+    if (result.error == FOREIGN_LINK_ERROR_NONE && (build->kind == RUNTIME_KIND_SHARED || static_kind) && !build->options.relink)
     {
         result = foreign_link_refuse_ifuncs(output, foreign, build->arena, static_kind);
     }
@@ -4165,7 +4168,7 @@ static ForeignLinkResult foreign_link_build_mode(ForeignLink* output, const Fore
         .name_arena = name_arena,
         .kind = kind,
         .interpreter = interpreter,
-        .defer_undefined = defer_undefined,
+        .defer_undefined = defer_undefined || options.relink,
         .options = options,
         .start = foreign_now(),
     };

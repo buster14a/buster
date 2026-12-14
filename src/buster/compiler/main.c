@@ -200,6 +200,7 @@ int run_executable_benchmark(int argc, char** argv);
 #include "buster/compiler/foreign_unwind.c"
 #include "buster/compiler/foreign_gc.c"
 #include "buster/compiler/foreign_link.c"
+#include "buster/compiler/foreign_relink.c"
 #include "buster/compiler/foreign_gc_link.c"
 #include "buster/compiler/foreign_unwind_dedup.c"
 #include "buster/compiler/foreign_unwind_dedup_link.c"
