@@ -9,7 +9,8 @@ requirements. [Command index](README.md).
 - `src/buster/compiler/foreign_driver.c` supplies `link-foreign`, a raw input
   command using the built-in resolver/converter/writer. The caller supplies
   startup objects and libraries in order, as GCC's driver hands them to GNU ld,
-  whose `--eh-frame-hdr`, `--hash-style=gnu`, `-m elf_x86_64`
+  whose `--eh-frame-hdr`, `--hash-style=gnu`, `-m elf_x86_64`, and whose
+  `--no-eh-frame-hdr` suppresses the `.eh_frame_hdr` it otherwise emits (#5034),
   and `-z relro`/`noexecstack`/`text` it takes as what its output is
   already, whose `-z execstack`/`noexecstack` (last of them) set `PT_GNU_STACK`'s
   `PF_X` and govern executable-stack inputs (#5031), whose `--build-id` styles it honors (`sha1` 20 bytes, `md5`/`uuid`
@@ -68,7 +69,12 @@ requirements. [Command index](README.md).
   ET_EXEC at it, as GNU ld writes it), while `-Ttext`/`-Tdata`/`-Tbss`/
   `-Ttext-segment` and `--section-start` refuse by name — the fixed layout
   packs its segments, so a section address is a linker script's to give
-  (#5034). `-Map FILE`, `--print-map` and `--cref`
+  (#5034). `--require-defined=SYM` forces SYM's
+  reference like `-u` and refuses the link after the resolution when SYM
+  stands undefined (`required symbol 'SYM' not defined`, as GNU ld words
+  it); `--undefined-version` is taken without effect and
+  `--no-undefined-version` turns the needed libraries' check on (#5034).
+  `-Map FILE`, `--print-map` and `--cref`
   write GNU ld's map after a successful link (#5034): memory configuration,
   output sections with their input sections, discarded input sections, and
   the cross-reference table with `--cref`; the format is an approximation of
