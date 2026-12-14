@@ -5456,6 +5456,52 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
         foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "unsupported linker option"),
                             "a malformed max-page-size is refused", diagnostic.pointer);
     }
+    {
+        // --sysroot (#5046): -L=/opt/libs and -L$SYSROOT/opt/libs search under the sysroot, and a script
+        // inside it resolves its absolute member there too.
+        char sysroot[BUSTER_FOREIGN_TEST_PATH_BYTES];
+        char opt[BUSTER_FOREIGN_TEST_PATH_BYTES];
+        char libs[BUSTER_FOREIGN_TEST_PATH_BYTES];
+        snprintf(sysroot, sizeof(sysroot), "%s/sysroot", directory);
+        snprintf(opt, sizeof(opt), "%s/opt", sysroot);
+        snprintf(libs, sizeof(libs), "%s/libs", opt);
+        const bool made = (mkdir(sysroot, 0755) == 0 || errno == EEXIST) && (mkdir(opt, 0755) == 0 || errno == EEXIST) &&
+                          (mkdir(libs, 0755) == 0 || errno == EEXIST);
+        const char* const members[] = { "fdriver_first.o" };
+        char* archive = made ? foreign_test_archive(directory, "sysroot/opt/libs/libsysrootpick.a", members, BUSTER_ARRAY_LENGTH(members), false, arena) :
+                               NULL;
+        foreign_test_expect(tally, archive != NULL, "build the sysroot library archive", 0);
+        char sysroot_arg[BUSTER_FOREIGN_TEST_PATH_BYTES + 16];
+        char script_path[BUSTER_FOREIGN_TEST_PATH_BYTES];
+        snprintf(sysroot_arg, sizeof(sysroot_arg), "--sysroot=%s", sysroot);
+        snprintf(script_path, sizeof(script_path), "%s/script.ld", opt);
+        static const char script_text[] = "INPUT ( \"/opt/libs/libsysrootpick.a\" )\n";
+        const bool scripted = archive != NULL && foreign_test_write(script_path, script_text, sizeof(script_text) - 1);
+        foreign_test_expect(tally, scripted, "write the sysroot script", 0);
+        {
+            char* arguments[] = {
+                (char*)"-L=/opt/libs",
+                sysroot_arg,
+                files->objects[FOREIGN_DRIVER_TEST_CALL],
+                (char*)"-lsysrootpick",
+            };
+            foreign_driver_test_invoke(tally, directory, "sysroot_equals_dir", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+            char* dollar[] = {
+                (char*)"-L$SYSROOT/opt/libs",
+                sysroot_arg,
+                files->objects[FOREIGN_DRIVER_TEST_CALL],
+                (char*)"-lsysrootpick",
+            };
+            foreign_driver_test_invoke(tally, directory, "sysroot_dollar_dir", "-o", dollar, BUSTER_ARRAY_LENGTH(dollar), true, 42, arena);
+            char* inside[] = {
+                sysroot_arg,
+                files->objects[FOREIGN_DRIVER_TEST_CALL],
+                script_path,
+            };
+            foreign_driver_test_invoke(tally, directory, "sysroot_script_inside", "-o", inside, BUSTER_ARRAY_LENGTH(inside), true, 42, arena);
+        }
+    }
+
     // #5034's second tranche: muldefs (the first definition wins), stack-size, separate-code, common-page-size,
     // discard locals and exclude-libs, each as GNU ld does it.
     {

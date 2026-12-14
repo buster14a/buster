@@ -1361,11 +1361,39 @@ static bool foreign_beside(char* path, String8 file, String8 name)
     return result;
 }
 
+// A -L directory under the sysroot (#5046): a leading '=' or "$SYSROOT" is the sysroot's, as GNU ld expands
+// them, into `buffer` (the directory itself when neither prefix nor a sysroot is given).
+static String8 foreign_expand_sysroot(const ForeignCommand* command, String8 directory, char* buffer)
+{
+    String8 result = directory;
+    const String8 rest = directory.length != 0 && directory.pointer[0] == '='                          ? (String8){ .pointer = directory.pointer + 1, .length = directory.length - 1 } :
+                         directory.length >= 8 && memcmp(directory.pointer, "$SYSROOT", 8) == 0 ? (String8){ .pointer = directory.pointer + 8, .length = directory.length - 8 } :
+                                                                                                directory;
+    if (command->sysroot.length != 0 && rest.pointer != directory.pointer)
+    {
+        uint64_t length = command->sysroot.length;
+        const bool separator = length != 0 && command->sysroot.pointer[length - 1] != '/' && rest.length != 0 && rest.pointer[0] != '/';
+        if (length + separator + rest.length < BUSTER_FOREIGN_PATH_BYTES)
+        {
+            memcpy(buffer, command->sysroot.pointer, length);
+            if (separator)
+            {
+                buffer[length++] = '/';
+            }
+            memcpy(buffer + length, rest.pointer, rest.length);
+            buffer[length + rest.length] = 0;
+            result = (String8){ .pointer = buffer, .length = length + rest.length };
+        }
+    }
+    return result;
+}
+
 // Finds input `index`'s file into `path`: false if no place has it.
 static bool foreign_find(const Foreign* foreign, const ForeignInput* input, char* path)
 {
     const ForeignCommand* command = foreign->command;
     const String8 none = { 0 };
+    char expanded[BUSTER_FOREIGN_PATH_BYTES];
     bool result = false;
     if ((input->flags & BUSTER_FOREIGN_INPUT_LIBRARY) != 0)
     {
@@ -1377,7 +1405,8 @@ static bool foreign_find(const Foreign* foreign, const ForeignInput* input, char
         const bool dynamic = (input->flags & BUSTER_FOREIGN_INPUT_STATIC) == 0;
         for (uint32_t d = 0; !result && d < command->directory_count + foreign->script_directory_count; d += 1)
         {
-            const String8 directory = d < command->directory_count ? command->directories[d] : foreign->script_directories[d - command->directory_count];
+            const String8 directory = d < command->directory_count ? foreign_expand_sysroot(command, command->directories[d], expanded) :
+                                                                      foreign->script_directories[d - command->directory_count];
             if (exact)
             {
                 result = foreign_join(path, directory, "", file, "") && foreign_exists(path);
@@ -1395,12 +1424,16 @@ static bool foreign_find(const Foreign* foreign, const ForeignInput* input, char
     }
     else if (input->name.length != 0 && input->name.pointer[0] == '/')
     {
-        // A script's absolute member (#4983): under the sysroot when one is given, as GNU ld resolves it;
-        // the member's own leading '/' would double, so it is dropped under the sysroot directory.
-        result = command->sysroot.length != 0
-                     ? foreign_join(path, command->sysroot, "",
-                                    (String8){ .pointer = input->name.pointer + 1, .length = input->name.length - 1 }, "")
-                     : foreign_join(path, none, "", input->name, "");
+        // A script's absolute member (#4983, #5046): under the sysroot exactly when the script itself was
+        // found inside it, as GNU ld resolves it; the member's own leading '/' would double, so it is
+        // dropped under the sysroot directory. A host script's members stay as written.
+        const String8 script_path = foreign->inputs[input->parent - 1].path;
+        const bool inside = command->sysroot.length != 0 && script_path.length > command->sysroot.length &&
+                            memcmp(script_path.pointer, command->sysroot.pointer, command->sysroot.length) == 0 &&
+                            (command->sysroot.pointer[command->sysroot.length - 1] == '/' || script_path.pointer[command->sysroot.length] == '/');
+        result = inside ? foreign_join(path, command->sysroot, "",
+                                       (String8){ .pointer = input->name.pointer + 1, .length = input->name.length - 1 }, "") :
+                          foreign_join(path, none, "", input->name, "");
     }
     else
     {
@@ -1410,7 +1443,8 @@ static bool foreign_find(const Foreign* foreign, const ForeignInput* input, char
         result = result || (foreign_join(path, none, "", input->name, "") && foreign_exists(path));
         for (uint32_t d = 0; !result && d < command->directory_count + foreign->script_directory_count; d += 1)
         {
-            const String8 directory = d < command->directory_count ? command->directories[d] : foreign->script_directories[d - command->directory_count];
+            const String8 directory = d < command->directory_count ? foreign_expand_sysroot(command, command->directories[d], expanded) :
+                                                                      foreign->script_directories[d - command->directory_count];
             result = foreign_join(path, directory, "", input->name, "") && foreign_exists(path);
         }
     }
