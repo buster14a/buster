@@ -564,20 +564,17 @@ static bool check_source_body_equal(const CheckGraph* source_graph, const CheckS
 
 // The paths a sample takes: the scalar reader's graph (the front end's scalar paths, CheckOptions' default since #2924
 // removed the checker's scalar schedule), the vector path (in node order), its regions by dependency level
-// (CheckOptions.level_order), its memoized transitions in node order (CheckOptions.transitions, #1050) and its regions in
-// postorder batches (CheckOptions.regions), on the same actions: #133's question of which order wins, which these decided,
-// what the transitions save, and #1050's of what the regions do.
-#define BUSTER_CHECK_SOURCE_PATHS 5u
+// (CheckOptions.level_order) and its regions in postorder batches (CheckOptions.regions), on the same actions.
+#define BUSTER_CHECK_SOURCE_PATHS 4u
 
-static const char* const check_source_path_names[BUSTER_CHECK_SOURCE_PATHS] = { "scalar", "vector", "levels", "transitions", "regions" };
+static const char* const check_source_path_names[BUSTER_CHECK_SOURCE_PATHS] = { "scalar", "vector", "levels", "regions" };
 
 static bool check_source_graph_run(TypeTable* types, const CheckGraph* graph, Arena* output, Arena* scratch, uint32_t path, CheckStream* stream)
 {
     arena_pop_to(output, 0);
     const CheckOptions options = {
         .level_order = path == 2,
-        .transitions = path == 3,
-        .regions = path == 4,
+        .regions = path == 3,
     };
     return check_graph_run(types, graph, output, scratch, &options, stream) && stream->report_count == 0;
 }
@@ -647,7 +644,7 @@ static int run_checker_source_benchmark(int count, char** arguments)
     for (uint32_t path = 0; valid && path < 2; path += 1)
     {
         const uint64_t begin = check_source_time();
-        valid = check_corpus_check_policy(paths + path, parsers + path, &pp, path == 0, pp_options.quiet);
+        valid = check_corpus_check_policy(paths + path, parsers + path, &pp, pp_options.quiet);
         validation[path] = check_source_time() - begin;
         if (!valid)
         {
@@ -663,11 +660,10 @@ static int run_checker_source_benchmark(int count, char** arguments)
         arena_reserve(UINT64_C(1) << 36),
         arena_reserve(UINT64_C(1) << 36),
         arena_reserve(UINT64_C(1) << 36),
-        arena_reserve(UINT64_C(1) << 36),
     };
     Arena scratch = arena_reserve(UINT64_C(1) << 36);
     valid = valid && graph_arena.base != 0 && oracle_arena.base != 0 && outputs[0].base != 0 && outputs[1].base != 0 && outputs[2].base != 0 &&
-            outputs[3].base != 0 && outputs[4].base != 0 && scratch.base != 0;
+            outputs[3].base != 0 && scratch.base != 0;
     CheckGraph graph = { 0 };
     uint32_t bodies = 0;
     uint32_t* mapping = 0;
@@ -678,8 +674,8 @@ static int run_checker_source_benchmark(int count, char** arguments)
     CheckStream streams[BUSTER_CHECK_SOURCE_PATHS] = { 0 };
     valid = valid && check_source_graph_run(&paths[0].types, &graph, &oracle_arena, &scratch, 0, &reference);
     valid = valid && check_source_body_equal(&paths[0].input.graph, &paths[0].stream, &graph, &reference, mapping);
-    // The level order, the transitions and the regions run on the vector path's table.
-    TypeTable* tables[BUSTER_CHECK_SOURCE_PATHS] = { &paths[0].types, &paths[1].types, &paths[1].types, &paths[1].types, &paths[1].types };
+    // The level order and the regions run on the vector path's table.
+    TypeTable* tables[BUSTER_CHECK_SOURCE_PATHS] = { &paths[0].types, &paths[1].types, &paths[1].types, &paths[1].types };
     for (uint32_t path = 0; valid && path < BUSTER_CHECK_SOURCE_PATHS; path += 1)
     {
         valid = check_source_graph_run(tables[path], &graph, outputs + path, &scratch, path, streams + path) &&
@@ -755,14 +751,11 @@ static int run_checker_source_benchmark(int count, char** arguments)
             {
                 const double nodes = (double)graph.count * (double)iterations;
                 const CheckStatistics statistics = streams[path].statistics;
-                printf("body_graph: path=%s ns_per_node=%.3f cycles_per_node=%.3f cycles_available=%u scalar_nodes=%u vector_nodes=%u scalar_share=%.6f batches=%u levels=%u query_proof_nodes=%" PRIu64 " query_replay_nodes=%" PRIu64 " output_bytes=%" PRIu64 " scratch_bytes=%" PRIu64
-                       " transition_hits=%u transition_misses=%u transition_folds=%u transition_inserts=%u transition_entries=%u\n",
+                printf("body_graph: path=%s ns_per_node=%.3f cycles_per_node=%.3f cycles_available=%u scalar_nodes=%u vector_nodes=%u scalar_share=%.6f batches=%u levels=%u query_proof_nodes=%" PRIu64 " query_replay_nodes=%" PRIu64 " output_bytes=%" PRIu64 " scratch_bytes=%" PRIu64 "\n",
                        check_source_path_names[path], (double)check_source_median(nanoseconds[path], (uint32_t)passes) / nodes,
                        counters ? (double)check_source_median(cycles[path], (uint32_t)passes) / nodes : -1.0, counters,
                        statistics.scalar_nodes, statistics.vector_nodes, (double)statistics.scalar_nodes / graph.count, statistics.batches, statistics.levels,
-                       statistics.query_proof_nodes, statistics.query_replay_nodes, outputs[path].length, statistics.scratch_bytes,
-                       statistics.transition_hits, statistics.transition_misses, statistics.transition_folds, statistics.transition_inserts,
-                       statistics.transition_entries);
+                       statistics.query_proof_nodes, statistics.query_replay_nodes, outputs[path].length, statistics.scratch_bytes);
             }
         }
     }

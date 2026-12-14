@@ -8095,7 +8095,6 @@ static bool abi_test_sse_fixture(const char* clang, const char* buster, bool kee
                 build[count++] = "--verify";
                 if (scalar)
                 {
-                    build[count++] = "--scalar";
                 }
                 if (tier1)
                 {
@@ -8375,7 +8374,7 @@ static bool abi_test_cross(AbiTestTally* tally, uint64_t seed, uint32_t count, c
                     char* scalar_build[] = {
                         (char*)buster,
                         "--verify",
-                        "--scalar",
+                        
                         "-std=gnu23",
                         (char*)march,
                         "-w",
@@ -8866,7 +8865,7 @@ static bool abi_test_cross_extension(AbiTestTally* tally, const char* compiler, 
             char* scalar_build[] = {
                 (char*)buster,
                 "--verify",
-                "--scalar",
+                
                 "-std=gnu23",
                 "-w",
                 signedness,

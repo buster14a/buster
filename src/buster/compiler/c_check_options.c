@@ -18,8 +18,6 @@ static bool check_request_known_option(const char* spelling, COptionMatch spelle
     // These options already have a parser and a semantic consumer, or a resolved refusal in check_request_refusal.
     static const uint16_t handled[] = {
         C_OPTION_FSYNTAX_ONLY,
-        C_OPTION_FLAZY_SYSTEM_HEADERS,
-        C_OPTION_FNO_LAZY_SYSTEM_HEADERS,
         C_OPTION_FHOSTED,
         C_OPTION_FFREESTANDING,
         C_OPTION_FBUILTIN,

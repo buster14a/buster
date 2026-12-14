@@ -2,8 +2,8 @@ buster-fixtures v2 checker-warnings
 # ID	FILE	WARNINGS	ERRORS	NOTES	FLAGS	OPTIONS	NAME
 # Narrowing at builtin parameter edges, including nested calls and a group of controls.
 # Suppress fabsf's independent -Wabsolute-value diagnostic so these cases isolate the argument conversions.
-builtin-floating-parameter-conversions	builtin-float-arguments-source.c	15	0	0	node-window	-Wno-absolute-value -Wimplicit-float-conversion	builtin floating parameter conversions
-builtin-floating-parameter-conversions-with-the-warning-disabled	builtin-float-arguments-source.c	0	0	0	node-window	-Wno-absolute-value -Wimplicit-float-conversion -Wno-implicit-float-conversion	builtin floating parameter conversions with the warning disabled
+builtin-floating-parameter-conversions	builtin-float-arguments-source.c	15	0	0	-	-Wno-absolute-value -Wimplicit-float-conversion	builtin floating parameter conversions
+builtin-floating-parameter-conversions-with-the-warning-disabled	builtin-float-arguments-source.c	0	0	0	-	-Wno-absolute-value -Wimplicit-float-conversion -Wno-implicit-float-conversion	builtin floating parameter conversions with the warning disabled
 # Conversions to a lower floating rank in every place clang checks one: initializers (scalar, brace, designated, nested,
 # file scope), assignments, arguments (a prototype's, not a variadic or an unprototyped one's), returns, a conditional's
 # arms and a comma's result, macros' arguments and bodies, typedefs and qualifiers, complex types, _Float16 and __bf16,

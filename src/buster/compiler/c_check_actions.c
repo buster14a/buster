@@ -387,24 +387,9 @@ typedef struct CheckVectorMember CheckVectorMember;
 typedef struct CheckVectorCall CheckVectorCall;
 struct CheckConstValues;
 
-// What an action read of its source position (#1050): each tag whose completion it asked about, with the answer (bit i of
-// `answers`, tag i complete there), for a memoized transition (c_check_transitions.c) to ask again at another node.
-// `unknown` marks a read the guards can't hold: more tags than they have room for, or a transparent union's activation.
-#define BUSTER_CHECK_ACTION_GUARDS 4u
-typedef struct CheckActionGuards CheckActionGuards;
-struct CheckActionGuards
-{
-    uint32_t tags[BUSTER_CHECK_ACTION_GUARDS];
-    uint32_t count;
-    uint32_t answers;
-    bool unknown;
-};
 struct CheckAction
 {
     CheckOp op;
-    // The checker's scalar path (CheckOptions.scalar), whose actions take the exact twins of what has one: a member
-    // access's lookup compares one name at a time (type_lookup_member_scalar).
-    bool scalar;
     CheckValue operands[3];
     // Cast destination; sizeof/alignof type when nonzero. Otherwise these query operand 0's type.
     TypeId type;
@@ -424,9 +409,6 @@ struct CheckAction
         const CheckVectorMember* vector_member;
         const CheckVectorCall* vector_members;
     };
-    // Optional: where the action records the answers it read of the source position, which only the checker's memoized
-    // transitions ask for (c_check_transitions.c). Null records nothing.
-    CheckActionGuards* guards;
 };
 
 typedef struct CheckActionResult CheckActionResult;
@@ -481,57 +463,9 @@ static bool check_action_runtime_size(const TypeTable* table, TypeId type)
     return runtime;
 }
 
-// Records that the action read tag `tag`'s completion at its source position, and the answer (CheckAction.guards).
-static void check_action_guard(const CheckAction* action, uint32_t tag, bool complete)
-{
-    CheckActionGuards* guards = action->guards;
-    if (guards != NULL)
-    {
-        bool found = false;
-        for (uint32_t i = 0; i < guards->count; i += 1)
-        {
-            found |= guards->tags[i] == tag;
-        }
-        const bool room = guards->count < BUSTER_CHECK_ACTION_GUARDS;
-        if (!found && room)
-        {
-            guards->tags[guards->count] = tag;
-            guards->answers |= (uint32_t)complete << guards->count;
-            guards->count += 1;
-        }
-        guards->unknown |= !found && !room;
-    }
-}
-
-// Records that the action read a transparent union's activation at its source position, which no guard holds.
-static void check_action_guard_unknown(const CheckAction* action)
-{
-    if (action->guards != NULL && action->context.transparent_unions != NULL)
-    {
-        action->guards->unknown = true;
-    }
-}
-
 static bool check_action_source_complete(const TypeTable* table, TypeId type, const CheckAction* action)
 {
-    const bool complete = check_context_source_complete(table, type, &action->context);
-    // The memoized transitions' guard (CheckAction.guards): the nominal tag whose completion at the source position
-    // check_context_source_complete read, and its answer. A tag past the history is incomplete wherever the action is.
-    if (action->guards != NULL && action->context.tag_completions != NULL && type_is_complete(table, type))
-    {
-        TypeId base = type_strip_aligned(table, type);
-        while (type_kind_is_array(type_kind(table, base)))
-        {
-            base = type_strip_aligned(table, type_element(table, base));
-        }
-        const uint8_t kind = type_kind(table, base);
-        const uint32_t tag = table->types.index[type_index(base)];
-        if ((kind == BUSTER_TYPE_KIND_STRUCT || kind == BUSTER_TYPE_KIND_UNION || kind == BUSTER_TYPE_KIND_ENUM) && tag < action->context.tag_completion_count)
-        {
-            check_action_guard(action, tag, complete);
-        }
-    }
-    return complete;
+    return check_context_source_complete(table, type, &action->context);
 }
 
 // An enumeration's type is rare among the operands (#1175).
@@ -1328,7 +1262,6 @@ static bool check_action_compatible(const TypeTable* table, TypeId left, TypeId 
 
 static bool check_action_compatible_at(const TypeTable* table, TypeId left, TypeId right, const CheckAction* action, CheckActionResult* result)
 {
-    check_action_guard_unknown(action);
     const TypeAnswer answer = left == right ? TYPE_ANSWER_YES :
                               type_compatible_at(table, left, right, action->context.transparent_unions, action->context.tag_completion_count, action->context.source_position);
     if (answer == TYPE_ANSWER_FULL)
@@ -2019,7 +1952,7 @@ static void check_action_arithmetic(TypeTable* table, const CheckAction* action,
                                                               action->context.constant_evaluated);
                 }
                 else if (__builtin_expect(left.constant_kind == CHECK_CONSTANT_INTEGER && (unary || right.constant_kind == CHECK_CONSTANT_INTEGER), 0) &&
-                         check_wide_fold(table, op, &left, &right, &result->value, action->node, action->context.extensions, action->scalar, &result->warnings))
+                         check_wide_fold(table, op, &left, &right, &result->value, action->node, action->context.extensions, &result->warnings))
                 {
                     // A _BitInt past 128 bits (#1447, c_check_wide.c).
                 }
@@ -2612,15 +2545,15 @@ static void check_action_pointer_compare(TypeTable* table, const CheckAction* ac
 }
 
 // The member of a record that a name finds, through its anonymous members, with its bit offset and the qualifiers it
-// inherits: by the records' lookups (type_lookup_member), or on the scalar path by its exact twin. The usual scan/index
+// inherits: by the records' lookups (type_lookup_member). The usual scan/index
 // paths avoid a whole-table clear and a linear member scan; collision chains, anonymous depth and the capacity fallback
 // still determine their worst-case work (#591). Every member access runs it, inlined into check_action_member;
 // the atomic alignment walk calls its copy (check_action_member_lookup), so that a second caller doesn't take it out of
 // check_action_member's code.
 static inline __attribute__((always_inline)) uint32_t check_action_find_member(const TypeTable* table, TypeId record, uint32_t name, uint64_t* offset,
-                                                                                uint32_t* qualifiers, bool scalar, CheckActionResult* result)
+                                                                                uint32_t* qualifiers, CheckActionResult* result)
 {
-    uint32_t member = scalar ? type_lookup_member_scalar(table, record, name, offset, qualifiers) : type_lookup_member(table, record, name, offset, qualifiers);
+    uint32_t member = type_lookup_member(table, record, name, offset, qualifiers);
     if (member == BUSTER_TYPE_MEMBER_UNKNOWN)
     {
         check_action_diagnose(result, CHECK_DIAG_RESOURCE, 0);
@@ -2632,7 +2565,7 @@ static inline __attribute__((always_inline)) uint32_t check_action_find_member(c
 static __attribute__((noinline)) uint32_t check_action_member_lookup(const TypeTable* table, TypeId record, uint32_t name, uint64_t* offset, uint32_t* qualifiers,
                                                                       CheckActionResult* result)
 {
-    return check_action_find_member(table, record, name, offset, qualifiers, false, result);
+    return check_action_find_member(table, record, name, offset, qualifiers, result);
 }
 
 // Check every union along an anonymous-member path. Equal byte offsets and equal scalar types cannot distinguish
@@ -2660,8 +2593,7 @@ static bool check_action_const_member(const TypeTable* table, const CheckAction*
             {
                 uint64_t ignored_offset = 0;
                 uint32_t ignored_qualifiers = 0;
-                const uint32_t found = action->scalar ? type_lookup_member_scalar(table, child, action->member, &ignored_offset, &ignored_qualifiers) :
-                                                       type_lookup_member(table, child, action->member, &ignored_offset, &ignored_qualifiers);
+                const uint32_t found = type_lookup_member(table, child, action->member, &ignored_offset, &ignored_qualifiers);
                 selected = found == member ? candidate : 0;
             }
         }
@@ -2728,7 +2660,7 @@ static inline __attribute__((always_inline)) void check_action_member(TypeTable*
     {
         uint64_t offset = 0;
         uint32_t qualifiers = 0;
-        const uint32_t member = check_action_find_member(table, record, action->member, &offset, &qualifiers, action->scalar, result);
+        const uint32_t member = check_action_find_member(table, record, action->member, &offset, &qualifiers, result);
         if (member == 0)
         {
             check_action_diagnose(result, CHECK_DIAG_MEMBER, 0);
@@ -3308,7 +3240,6 @@ static TypeId check_action_transparent_parameter(const TypeTable* table, TypeId 
     {
         const uint32_t index = type_index(type_strip_aligned(table, destination));
         const uint32_t tag = table->types.index[index];
-        check_action_guard_unknown(action);
         const bool active = action->context.transparent_unions == NULL ||
                             (tag < action->context.tag_completion_count && action->context.transparent_unions[tag] != 0 &&
                              action->context.transparent_unions[tag] <= action->context.source_position);

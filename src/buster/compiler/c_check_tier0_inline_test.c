@@ -124,14 +124,14 @@ static bool tier0_inline_test_file(Tier0InlineTestTally* tally, const char* file
     Arena work = arena_reserve(UINT64_C(1) << 34);
     CheckProgramCode code = { .status = CHECK_PROGRAM_RESOURCE, .token = BUSTER_CHECK_NONE };
     const bool emitted = chosen && lowered.base != 0 && bytes.base != 0 && work.base != 0 &&
-                         check_program_emit(&code, program, prepared.parser, prepared.pp->table, selected->data.capacity, false, &lowered, &bytes,
+                         check_program_emit(&code, program, prepared.parser, prepared.pp->table, selected->data.capacity, &lowered, &bytes,
                                             &prepared.path.scratch, NULL, NULL, false, false);
     uint8_t* defined = 0;
     const bool accessed = emitted && check_program_access(&code, program, &lowered, &prepared.path.scratch, &defined);
     const uint32_t count = program->body_count;
     const uint32_t symbol_count = accessed && count != 0 ? code.lowered.functions[0].symbol_count : 0;
     CheckTier1Inline table = { 0 };
-    const bool callees = accessed && count != 0 && check_tier1_inline_table(program, &code.lowered, symbol_count, false, false, &work, NULL, &table);
+    const bool callees = accessed && count != 0 && check_tier1_inline_table(program, &code.lowered, symbol_count, false, &work, NULL, &table);
     if (callees)
     {
         memset(table.ready, 1, count);

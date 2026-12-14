@@ -83,9 +83,7 @@ c_tape.c tape_idents_grow
 c_tape.c tape_ident_insert
 c_tape.c tape_refill
 c_tape.c front_header_try_replay_slice
-c_tape.c front_header_replay_resolve_and_intern
 c_tape.c front_cond_header_try
-c_tape.c front_header_replay_intern_missing
 c_tape.c front_header_replay_apply_ops
 c_tape.c front_header_rec_commit
 c_tape.c front_line_tokens_into
@@ -554,7 +552,6 @@ c_tape.c front_header_replay_body_op
 c_tape.c tape_front_close
 c_tape.c tape_cache_snap_find_define
 c_tape.c front_header_replay_sub_files_and_deps
-c_tape.c front_intern_slot_missing_slow
 c_tape.c front_header_replay_emit_tokens
 c_tape.c tape_cc_decl_try_replay
 c_tape.c front_at_file_scope_boundary
@@ -669,7 +666,6 @@ main_unit_frontend.c pp_directive
 main_unit_frontend.c pp_prepared_directive
 main_unit_frontend.c pp_copy_line
 main_unit_frontend.c pp_pragma
-main_unit_frontend.c pp_scan_body_vector
 main_unit_frontend.c pp_pragma_run
 main_unit_frontend.c file_cache_probe
 main_unit_frontend.c file_cache_add_path
@@ -1101,7 +1097,6 @@ main_unit_checker.c check_graph_report_node
 main_unit_checker.c check_program_return_facts
 main_unit_checker.c check_program_return_flow
 main_unit_checker.c check_program_case
-main_unit_checker.c check_program_return_library_names
 main_unit_checker.c check_control_drain
 main_unit_checker.c check_control_children
 main_unit_checker.c check_program_reference_roots
@@ -1773,7 +1768,6 @@ main_unit_checker.c check_semantic_member_token
 main_unit_checker.c check_common_enum_cast_edge
 main_unit_checker.c check_input_enum_operand
 main_unit_checker.c check_input_enum_named
-main_unit_checker.c abi_assign_call
 main_unit_checker.c cbuiltin_varargs_start
 main_unit_checker.c host_frexpl
 main_unit_checker.c check_graph_builtin_op
@@ -1941,7 +1935,6 @@ main_unit_checker.c check_common_enum_cast
 main_unit_frontend.c parse_scalar_not_expression_start
 main_unit_checker.c type_lookup_probe
 main_unit_checker.c tier0_measure_vector_deep
-main_unit_checker.c check_literal_string_part_scalar
 main_unit_checker.c check_input_warning_queries
 main_unit_checker.c check_driver_parameter_place
 main_unit_checker.c check_lower_bit_read
@@ -1983,7 +1976,6 @@ main_unit_checker.c check_lower_complex_update_emit
 - pp_history_ensure
 main.c lex_numeric_constant
 main.c needs_scalar
-main.c prefixed_literal_kind
 main_unit_frontend.c pp_prepare_windows
 main_unit_frontend.c pp_window_cut
 main_unit_frontend.c refine_tokens_blocks_plain
@@ -2043,7 +2035,6 @@ main_unit_checker.c check_program_call_marked
 main_unit_checker.c check_graph_atomic_address_alignment
 main_unit_checker.c check_action_member_lookup
 main_unit_checker.c check_program_builtin_index
-main_unit_checker.c check_program_emit_given_name
 main_unit_checker.c check_tier1_inline_dead
 main_unit_checker.c check_program_direct_access
 main_unit_checker.c check_program_direct_fence

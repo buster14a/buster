@@ -126,24 +126,18 @@ static void check_test_driver_x87(CheckTest* test, const char* clang, const char
     const bool written = parse_test_write(source, check_test_x87_source, sizeof(check_test_x87_source) - 1) &&
                          parse_test_write(harness, check_test_x87_harness, sizeof(check_test_x87_harness) - 1);
     check_test_expect(test, written, "long double transfer driver sources written");
-    for (uint32_t mode = 0; written && mode < 6; mode += 1)
+    for (uint32_t mode = 0; written && mode < 4; mode += 1)
     {
         const bool scalar = (mode & 1) != 0;
         const bool tier1 = mode >= 2;
-        const bool scheduled = mode >= 4;
         char* arguments[20] = { (char*)executable, "--verify" };
         uint32_t count = 2;
         if (scalar)
         {
-            arguments[count++] = "--scalar";
         }
         if (tier1)
         {
             arguments[count++] = "--tier1";
-        }
-        if (scheduled)
-        {
-            arguments[count++] = "--tier1-schedule=post";
         }
         arguments[count++] = "-std=gnu17";
         arguments[count++] = "-w";
@@ -214,8 +208,8 @@ static void check_test_driver_x87(CheckTest* test, const char* clang, const char
         char captured[128] = "";
         const bool ran = status == 0 && check_test_driver_capture(output, captured, sizeof(captured));
         char description[256];
-        snprintf(description, sizeof(description), "long double values, flags, controls and literal bytes (%s, Tier %u, %s)",
-                 scalar ? "scalar" : "vector", tier1 ? 1 : 0, scheduled ? "post-scheduled" : "original order");
+        snprintf(description, sizeof(description), "long double values, flags, controls and literal bytes (%s, Tier %u)",
+                 scalar ? "scalar" : "vector", tier1 ? 1 : 0);
         check_test_expect(test, ran && strcmp(captured, "0\n") == 0, description);
         if (status == 0 && (!ran || strcmp(captured, "0\n") != 0))
         {

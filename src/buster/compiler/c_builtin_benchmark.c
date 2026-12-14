@@ -20,23 +20,12 @@ static uint64_t cbuiltin_benchmark_time(void)
     return (uint64_t)now.tv_sec * 1000000000 + now.tv_nsec;
 }
 
-static __attribute__((noinline)) void cbuiltin_benchmark_repeat(CBuiltinIntegers input, CBuiltinIntegerResults output, uint32_t count, uint32_t repeats, bool scalar)
+static __attribute__((noinline)) void cbuiltin_benchmark_repeat(CBuiltinIntegers input, CBuiltinIntegerResults output, uint32_t count, uint32_t repeats)
 {
-    if (scalar)
+    for (uint32_t i = 0; i < repeats; i += 1)
     {
-        for (uint32_t i = 0; i < repeats; i += 1)
-        {
-            cbuiltin_fold_scalar(input, output, count);
-            __asm__ volatile("" : : "r"(output.value) : "memory");
-        }
-    }
-    else
-    {
-        for (uint32_t i = 0; i < repeats; i += 1)
-        {
-            cbuiltin_fold(input, output, count);
-            __asm__ volatile("" : : "r"(output.value) : "memory");
-        }
+        cbuiltin_fold(input, output, count);
+        __asm__ volatile("" : : "r"(output.value) : "memory");
     }
 }
 
@@ -113,7 +102,7 @@ int run_builtin_benchmark(int argc, char** argv)
             bt[i] = (i & 4) ? 32 : 160;
             rt[i] = (i & 8) ? 64 : 160;
         }
-        passed = cbuiltin_lookup("__builtin_bswap64", 17) == cbuiltin_lookup_scalar("__builtin_bswap64", 17);
+        passed = cbuiltin_lookup("__builtin_bswap64", 17) == CBUILTIN_BSWAP64;
         const char* const names[] = { "bit-mixed", "overflow-mixed", "all-mixed" };
         for (uint32_t shape = 0; shape < 3 && passed; shape += 1)
         {
@@ -121,7 +110,7 @@ int run_builtin_benchmark(int argc, char** argv)
             {
                 ids[i] = shape == 0 ? 1 + i % 18 : (shape == 1 ? CBUILTIN_ADD_OVERFLOW + i % 3 : 1 + i % 21);
             }
-            cbuiltin_fold_scalar(input, output[0], count);
+            cbuiltin_fold(input, output[0], count);
             cbuiltin_fold(input, output[1], count);
             passed = memcmp(output[0].value, output[1].value, count * 8) == 0 && memcmp(output[0].status, output[1].status, count * 4) == 0 && memcmp(output[0].overflow, output[1].overflow, count * 4) == 0;
             uint32_t repeats[2] = { 1, 1 };
@@ -132,7 +121,7 @@ int run_builtin_benchmark(int argc, char** argv)
                 {
                     repeats[path] *= 2;
                     const uint64_t start = cbuiltin_benchmark_time();
-                    cbuiltin_benchmark_repeat(input, output[path], count, repeats[path], path == 0);
+                    cbuiltin_benchmark_repeat(input, output[path], count, repeats[path]);
                     elapsed = cbuiltin_benchmark_time() - start;
                 }
             }
@@ -149,11 +138,11 @@ int run_builtin_benchmark(int argc, char** argv)
                             const uint64_t end = cbuiltin_benchmark_time() + (uint64_t)after_ms * 1000000;
                             while (cbuiltin_benchmark_time() < end)
                             {
-                                cbuiltin_benchmark_repeat(input, output[0], count, 1, true);
+                                cbuiltin_benchmark_repeat(input, output[0], count, 1);
                             }
                         }
                         const uint64_t start = cbuiltin_benchmark_time();
-                        cbuiltin_benchmark_repeat(input, output[path], count, repeats[path], path == 0);
+                        cbuiltin_benchmark_repeat(input, output[path], count, repeats[path]);
                         samples[path][pass] = (double)(cbuiltin_benchmark_time() - start) / ((double)count * repeats[path]);
                     }
                 }

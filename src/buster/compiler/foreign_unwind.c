@@ -257,11 +257,10 @@ static bool foreign_unwind_offset(const ForeignUnwind* output, uint64_t old_offs
     return result;
 }
 
-static ForeignUnwindResult foreign_unwind_prune_mode(const ForeignUnwindInput* input, ForeignPath path, bool borrow_unchanged, Arena* arena, ForeignUnwind* output)
+static ForeignUnwindResult foreign_unwind_prune_mode(const ForeignUnwindInput* input, bool borrow_unchanged, Arena* arena, ForeignUnwind* output)
 {
     ForeignUnwindResult result = { 0 };
-    const bool arguments = input != 0 && arena != 0 && output != 0 && input->symbols != 0 && input->sections != 0 &&
-                           (path == FOREIGN_PATH_EXACT || path == FOREIGN_PATH_VECTOR);
+    const bool arguments = input != 0 && arena != 0 && output != 0 && input->symbols != 0 && input->sections != 0;
     const uint64_t saved = arena != 0 ? arena->length : 0;
     bool valid = arguments;
     if (valid)
@@ -800,7 +799,7 @@ static ForeignUnwindResult foreign_unwind_prune_mode(const ForeignUnwindInput* i
     return result;
 }
 
-static __attribute__((unused)) ForeignUnwindResult foreign_unwind_prune(const ForeignUnwindInput* input, ForeignPath path, Arena* arena, ForeignUnwind* output)
+static __attribute__((unused)) ForeignUnwindResult foreign_unwind_prune(const ForeignUnwindInput* input, Arena* arena, ForeignUnwind* output)
 {
-    return foreign_unwind_prune_mode(input, path, false, arena, output);
+    return foreign_unwind_prune_mode(input, false, arena, output);
 }

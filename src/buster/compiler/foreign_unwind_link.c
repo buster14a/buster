@@ -66,7 +66,7 @@ static ForeignLinkResult foreign_link_object_unwind(const ForeignLink* output, c
                         .sections = object->section_atoms,
                         .section_count = object->section_count,
                     };
-                    const ForeignUnwindResult pruned = foreign_unwind_prune_mode(&source, foreign->path, true, arena, &frame->plan);
+                    const ForeignUnwindResult pruned = foreign_unwind_prune_mode(&source, true, arena, &frame->plan);
                     if (pruned.error != FOREIGN_UNWIND_ERROR_NONE)
                     {
                         result.error = pruned.error == FOREIGN_UNWIND_ERROR_MEMORY ? FOREIGN_LINK_ERROR_MEMORY : FOREIGN_LINK_ERROR_UNSUPPORTED;

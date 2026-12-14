@@ -279,7 +279,6 @@ static void check_test_literal_floating_tails(CheckTest* test, bool wide)
         const uint64_t spelled_length = scratch.length;
         for (uint32_t path = 0; spelled && path < 2; path += 1)
         {
-            parser.options.scalar = path != 0;
             for (uint32_t count = 0; count <= found; count += 1)
             {
                 const uint64_t bytes = (uint64_t)count * (width / 8);
@@ -352,7 +351,7 @@ static void check_test_literal_floating_radix(CheckTest* test)
         check_test_expect(test, made, "radix boundary table source fits");
         if (made)
         {
-            check_test_literal_table_case(test, source, cases[c].compact, false);
+            check_test_literal_table_case(test, source, cases[c].compact);
         }
     }
 }
@@ -518,7 +517,7 @@ static void check_test_literal_floating_elements(CheckTest* test)
         check_test_expect(test, made, "table element source fits");
         if (made)
         {
-            check_test_literal_table_case(test, source, cases[c].compact, false);
+            check_test_literal_table_case(test, source, cases[c].compact);
         }
     }
 }
@@ -585,7 +584,7 @@ static void check_test_literal_floating_records(CheckTest* test, const char* cla
         check_test_expect(test, made, "floating record table source fits");
         if (made)
         {
-            check_test_literal_table_case(test, source, form < 3, false);
+            check_test_literal_table_case(test, source, form < 3);
         }
         if (made && form != 4)
         {
@@ -596,18 +595,18 @@ static void check_test_literal_floating_records(CheckTest* test, const char* cla
     check_test_expect(test, made, "floating record late precision-loss source fits");
     if (made)
     {
-        check_test_literal_table_case(test, source, false, false);
+        check_test_literal_table_case(test, source, false);
     }
     made = check_test_literal_floating_records_source(source, sizeof(source), 26, 0, NULL, false);
     check_test_expect(test, made, "floating record threshold source fits");
     if (made)
     {
-        check_test_literal_table_case(test, source, true, false);
+        check_test_literal_table_case(test, source, true);
     }
     made = check_test_literal_floating_records_source(source, sizeof(source), 25, 0, NULL, false);
     if (made)
     {
-        check_test_literal_table_case(test, source, false, false);
+        check_test_literal_table_case(test, source, false);
     }
 }
 
@@ -634,7 +633,7 @@ static void check_test_literal_floating_tables(CheckTest* test, const char* clan
             check_test_expect(test, made, "mixed floating table source fits");
             if (made)
             {
-                check_test_literal_table_case(test, source, counts[i] >= BUSTER_CHECK_LITERAL_TABLE_MINIMUM, false);
+                check_test_literal_table_case(test, source, counts[i] >= BUSTER_CHECK_LITERAL_TABLE_MINIMUM);
             }
         }
         const char* loss = wide ? "9007199254740993ULL" : "16777217";
@@ -642,21 +641,21 @@ static void check_test_literal_floating_tables(CheckTest* test, const char* clan
         check_test_expect(test, made, "late integer precision-loss source fits");
         if (made)
         {
-            check_test_literal_table_case(test, source, false, false);
+            check_test_literal_table_case(test, source, false);
         }
         made = check_test_literal_floating_source(source, sizeof(source), wide ? "volatile double" : "volatile float", 129, true, wide, NULL);
         check_test_expect(test, made, "volatile floating fallback source fits");
         if (made)
         {
-            check_test_literal_table_case(test, source, false, false);
+            check_test_literal_table_case(test, source, false);
         }
         made = check_test_literal_floating_source(table, sizeof(table), type, 129, false, wide, NULL);
         const int replay = made ? snprintf(source, sizeof(source),
                                           "int before(int n){struct P{long x;int y;};return n+(int)sizeof(struct P);}\n%s", table) : -1;
-        check_test_expect(test, replay > 0 && (uint64_t)replay < sizeof(source), "floating deferred replay source fits");
+        check_test_expect(test, replay > 0 && (uint64_t)replay < sizeof(source), "floating table after local struct source fits");
         if (replay > 0 && (uint64_t)replay < sizeof(source))
         {
-            check_test_literal_table_case(test, source, true, true);
+            check_test_literal_table_case(test, source, true);
         }
         // Runtime casts stay in int range; the byte oracle above covers extremes, subnormals and zero signs.
         made = check_test_literal_table_source(source, sizeof(source), type, 129, 4, true);
@@ -675,7 +674,7 @@ static void check_test_literal_floating_tables(CheckTest* test, const char* clan
     check_test_expect(test, made, "late rounded floating source fits");
     if (made)
     {
-        check_test_literal_table_case(test, source, true, false);
+        check_test_literal_table_case(test, source, true);
     }
     for (uint32_t form = 5; form <= 7; form += 2)
     {
@@ -683,7 +682,7 @@ static void check_test_literal_floating_tables(CheckTest* test, const char* clan
         check_test_expect(test, fallback, "designated/general-expression floating fallback source fits");
         if (fallback)
         {
-            check_test_literal_table_case(test, source, false, false);
+            check_test_literal_table_case(test, source, false);
         }
     }
 }

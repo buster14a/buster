@@ -37,9 +37,10 @@ requirements. [Command index](README.md).
   inputs' DWARF (`foreign_debug.c`), which `-S` and `-s` leave out. It takes
   GCC's `collect2` LTO plugin options (`-plugin` for `liblto_plugin.so` or
   `LLVMgold.so`, and `-plugin-opt=...`) when no input needs the plugin, and
-  refuses a direct object or loaded archive member with a `.gnu.lto_*` or
-  `.llvm.lto` section, or raw LLVM bitcode, by input, member and section
-  (#816). `--no-undefined`/`--no-allow-shlib-undefined` (the last against
+  refuses a direct object or loaded archive member that is a slim LTO object
+  (one defining `__gnu_lto_slim`), or raw LLVM bitcode, by input, member and
+  section (#816). A fat LTO object's ordinary sections link and its
+  `.gnu.lto_*`/`.llvm.lto` sections drop (#5032). `--no-undefined`/`--no-allow-shlib-undefined` (the last against
   `--allow-shlib-undefined`) turn on the needed libraries' reference and
   version check for executable kinds (#4954; the raw default stays
   unchecked, #4947), and `--dynamic-list FILE` exports its listed defined
@@ -49,11 +50,19 @@ requirements. [Command index](README.md).
   GC, literal pooling and CIE pooling are off by default; the debug
   sections' strings are merged by default (`--no-merge-debug-strings`). Its process
   leaves its inputs' mappings and its arenas to its exit, with the exit helper
-  where it started no lane, and takes its arenas' huge pages unadvised where
+  where it started no lane, but not its output's shared mapping, which would
+  hold the output open for writing (`ETXTBSY`) until the address space's
+  teardown, after the caller's wait where another holder of the address space
+  ends it (#5055); and takes its arenas' huge pages unadvised where
   the host gives them to every mapping (#4273; the contract's "Memory and the
   process's exit"); its path tests link with the helper forced and refused and
   with the advice kept and left out, on one lane and on three, into the same
-  bytes.
+  bytes. Its threads test also runs each program from the command's exit,
+  where ptrace stops it before its address space goes
+  (`foreign_driver_test_link_traced`; untraced under AddressSanitizer, whose
+  leak check ptrace-attaches the threads at the exit), and its run checks
+  report how a failed run ended: the spawn's error, the exit status or
+  signal, a timeout, and the program's first line of standard error.
   It runs on the lanes its objects pay for (#594, `foreign_driver_lanes`): one,
   and one more per 3 MB of its objects, at most 8 and one per core of the CPUs
   it may run on, which lane 0 decides by opening the command line's first inputs

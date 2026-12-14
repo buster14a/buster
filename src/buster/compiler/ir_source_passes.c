@@ -49,12 +49,9 @@ typedef enum IrSourcePass
     IR_SOURCE_PASS_MERGE,
     IR_SOURCE_PASS_OPTIMIZER,
     IR_SOURCE_PASS_TIER1,
-    IR_SOURCE_PASS_MEMORY,
-    IR_SOURCE_PASS_TIER1_MEMORY,
     IR_SOURCE_PASS_LICM,
     IR_SOURCE_PASS_VECTORIZE,
     IR_SOURCE_PASS_UNROLL,
-    IR_SOURCE_PASS_STORE_MOTION,
     IR_SOURCE_PASS_INLINE,
     // #2719's pressure policies as Tier 1 runs them: LICM (Tier 1's default `hoist`) and value numbering (`+numbering`).
     IR_SOURCE_PASS_HOIST,
@@ -71,19 +68,15 @@ static const char* const ir_source_pass_names[IR_SOURCE_PASS_COUNT] = {
     "merge",
     "optimizer",
     "tier1",
-    "memory",
-    "tier1-memory",
     "licm",
     "vectorize",
     "unroll",
-    "store-motion",
     "inline",
     "hoist",
     "numbering",
 };
 
-// The optimizer's pass bits of each of its rows (IR_SOURCE_PASS_SCCP to IR_SOURCE_PASS_TIER1_MEMORY): value numbering
-// with memory (#2718) alone and in Tier 1's set the last two.
+// The optimizer's pass bits of each of its rows (IR_SOURCE_PASS_SCCP to IR_SOURCE_PASS_TIER1).
 static const uint32_t ir_source_pass_optimizer[] = {
     BUSTER_IR_OPTIMIZE_SCCP,
     BUSTER_IR_OPTIMIZE_DCE,
@@ -91,11 +84,8 @@ static const uint32_t ir_source_pass_optimizer[] = {
     BUSTER_IR_OPTIMIZE_CFG | BUSTER_IR_OPTIMIZE_MERGE,
     BUSTER_IR_OPTIMIZE_SCCP | BUSTER_IR_OPTIMIZE_DCE | BUSTER_IR_OPTIMIZE_CFG,
     BUSTER_IR_OPTIMIZE_SCCP | BUSTER_IR_OPTIMIZE_DCE | BUSTER_IR_OPTIMIZE_CFG | BUSTER_IR_OPTIMIZE_MERGE | BUSTER_IR_OPTIMIZE_LAYOUT | BUSTER_IR_OPTIMIZE_IDENTITY,
-    BUSTER_IR_OPTIMIZE_MEMORY,
-    BUSTER_IR_OPTIMIZE_SCCP | BUSTER_IR_OPTIMIZE_DCE | BUSTER_IR_OPTIMIZE_CFG | BUSTER_IR_OPTIMIZE_MERGE | BUSTER_IR_OPTIMIZE_LAYOUT | BUSTER_IR_OPTIMIZE_IDENTITY |
-        BUSTER_IR_OPTIMIZE_MEMORY,
 };
-_Static_assert(BUSTER_ARRAY_LENGTH(ir_source_pass_optimizer) == IR_SOURCE_PASS_TIER1_MEMORY - IR_SOURCE_PASS_SCCP + 1, "a mask for each optimizer row");
+_Static_assert(BUSTER_ARRAY_LENGTH(ir_source_pass_optimizer) == IR_SOURCE_PASS_TIER1 - IR_SOURCE_PASS_SCCP + 1, "a mask for each optimizer row");
 
 typedef struct IrSourcePassTotals IrSourcePassTotals;
 struct IrSourcePassTotals
@@ -190,11 +180,10 @@ static void ir_source_passes_function(IrSourcePassTotals* totals, const char* fi
         options.passes = ir_source_pass_optimizer[row];
         IrOptimizeResult vector = { 0 };
         const IrCheck vector_check = ir_optimize(promoted, output, scratch, options, &vector);
-        const bool changed = vector.folded != 0 || vector.removed_instructions != 0 || vector.removed_blocks != 0 || vector.forwarded_loads != 0;
-        // The merges' row counts its merged blocks, value numbering with memory's its forwarded loads; the others their
-        // removed instructions.
+        const bool changed = vector.folded != 0 || vector.removed_instructions != 0 || vector.removed_blocks != 0;
+        // The merges' row counts its merged blocks; the others their removed instructions.
         const IrSourcePass pass = (IrSourcePass)(IR_SOURCE_PASS_SCCP + row);
-        const uint64_t effect = pass == IR_SOURCE_PASS_MERGE ? vector.merged_blocks : pass >= IR_SOURCE_PASS_MEMORY ? vector.forwarded_loads : vector.removed_instructions;
+        const uint64_t effect = pass == IR_SOURCE_PASS_MERGE ? vector.merged_blocks : vector.removed_instructions;
         ir_source_passes_record(totals, (IrSourcePass)(IR_SOURCE_PASS_SCCP + row), file, name, vector_check, vector_check, true, true, changed, effect);
         arena_pop_to(output, output_mark);
     }
@@ -289,34 +278,6 @@ static void ir_source_passes_function(IrSourcePassTotals* totals, const char* fi
         ir_source_passes_record(totals, IR_SOURCE_PASS_UNROLL, file, name, vector_check, vector_check, verified, true, vector.outcomes[IR_UNROLL_UNROLLED] != 0, vector.copies);
         arena_pop_to(output, output_mark);
         arena_pop_to(twin, twin_mark);
-    }
-    // #3309's loop store motion on the lowered function, every symbol listed. A changed function must promote and its
-    // promotion go through the optimizer (Tier 1's set), whose final verification checks dominance. Its effect is the
-    // keys moved.
-    {
-        const uint64_t scratch_mark = scratch->length;
-        const uint32_t symbols = source->symbol_count <= (UINT32_C(1) << 24) ? source->symbol_count : 0;
-        uint32_t* listed = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)symbols + 1);
-        for (uint32_t k = 0; listed != 0 && k < symbols; k += 1)
-        {
-            listed[k] = UINT32_C(1) << 20;
-        }
-        IrStoreMotionOptions options = ir_store_motion_options();
-        options.symbol_bytes = listed;
-        options.symbol_count = listed != 0 ? symbols : 0;
-        IrStoreMotionResult moved = { 0 };
-        const IrCheck check = ir_store_motion(lowered, &options, output, scratch, &moved);
-        IrFunction taken = { 0 };
-        IrOptimizeOptions cleanup = ir_optimize_options();
-        cleanup.passes = ir_source_pass_optimizer[IR_SOURCE_PASS_TIER1 - IR_SOURCE_PASS_SCCP];
-        IrOptimizeResult cleaned = { 0 };
-        const bool promotes = check.error != IR_OK || !moved.changed ||
-                              (ssa_ir_promote(&moved.function, promotion, scratch, &taken).error == IR_OK && ir_optimize(&taken, twin, scratch, cleanup, &cleaned).error == IR_OK);
-        ir_source_passes_record(totals, IR_SOURCE_PASS_STORE_MOTION, file, name, check, check, true, promotes, moved.changed, moved.keys[IR_STORE_MOTION_KEY_MOVED]);
-        arena_pop_to(output, output_mark);
-        arena_pop_to(twin, twin_mark);
-        arena_pop_to(promotion, promotion_mark);
-        arena_pop_to(scratch, scratch_mark);
     }
 }
 
@@ -606,10 +567,6 @@ struct IrSourcePassCorpus
     uint64_t instructions;
     uint64_t promoted_instructions;
     uint64_t failures;
-    // Loop store motion's list for the corpus (#3309): every symbol below `symbol_count`, the files' largest bound, an
-    // object of a megabyte.
-    uint32_t* listed;
-    uint32_t symbol_count;
 };
 
 // One run of `pass` by one version over the corpus; the output put back after each function. Returns its reading, with
@@ -656,14 +613,6 @@ static Tier0BenchmarkReading ir_source_passes_run(IrSourcePass pass, const IrSou
             IrUnrollOptions options = ir_unroll_options();
             IrUnrollResult result = { 0 };
             check = ir_optimize_unroll(&corpus->promoted[f], output, scratch, options, &result);
-        }
-        else if (pass == IR_SOURCE_PASS_STORE_MOTION)
-        {
-            IrStoreMotionOptions options = ir_store_motion_options();
-            options.symbol_bytes = corpus->listed;
-            options.symbol_count = corpus->symbol_count;
-            IrStoreMotionResult result = { 0 };
-            check = ir_store_motion(&corpus->lowered[f], &options, output, scratch, &result);
         }
         else if (pass == IR_SOURCE_PASS_HOIST)
         {
@@ -862,7 +811,6 @@ static int run_ir_source_passes_benchmark(int count, char** arguments)
             const bool lowers = ir_lower_typed_target(source->function, source->result_type, source->symbol_count, source->target_features, &kept, &scratch, lowered).error == IR_OK;
             const bool promotes = lowers && ssa_ir_promote(lowered, &kept_promoted, &scratch, &corpus.promoted[corpus.count]).error == IR_OK;
             corpus.failures += !promotes;
-            corpus.symbol_count = source->symbol_count <= (UINT32_C(1) << 24) && source->symbol_count > corpus.symbol_count ? source->symbol_count : corpus.symbol_count;
             corpus.instructions += lowers ? lowered->instruction_count : 0;
             corpus.promoted_instructions += promotes ? corpus.promoted[corpus.count].instruction_count : 0;
             corpus.count += 1;
@@ -878,12 +826,6 @@ static int run_ir_source_passes_benchmark(int count, char** arguments)
         arena_pop_to(&lowered_arena, 0);
         arena_pop_to(&arena, 0);
     }
-    corpus.listed = valid ? BUSTER_ARENA_PUSH_ARRAY(&tables, uint32_t, (uint64_t)corpus.symbol_count + 1) : 0;
-    for (uint32_t k = 0; corpus.listed != 0 && k < corpus.symbol_count; k += 1)
-    {
-        corpus.listed[k] = UINT32_C(1) << 20;
-    }
-    corpus.symbol_count = corpus.listed != 0 ? corpus.symbol_count : 0;
     bool reported = false;
     if (valid && corpus.failures == 0 && corpus.count != 0)
     {
@@ -942,7 +884,7 @@ static int run_ir_source_passes_benchmark(int count, char** arguments)
     }
     else
     {
-        fprintf(stderr, "usage: compiler benchmark-ir-source --passes [--only sroa|gvn|sccp|dce|cfg|merge|optimizer|tier1|licm|inline|memory|tier1-memory|vectorize|unroll|store-motion|hoist|numbering] [preprocessor options] file...\n");
+        fprintf(stderr, "usage: compiler benchmark-ir-source --passes [--only sroa|gvn|sccp|dce|cfg|merge|optimizer|tier1|licm|inline|vectorize|unroll|hoist|numbering] [preprocessor options] file...\n");
     }
     arena_release(&scratch);
     arena_release(&output);

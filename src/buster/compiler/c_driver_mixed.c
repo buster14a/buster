@@ -197,7 +197,6 @@ static bool check_driver_mixed_link(const CheckDriverCommand* command, const Che
             .interpreter = named ? foreign_string(BUSTER_DYNAMIC_INTERPRETER) : (String8){ 0 },
             .linker = libraries->linker,
             .kind = command->runtime_kind,
-            .path = command->scalar ? FOREIGN_PATH_EXACT : FOREIGN_PATH_VECTOR,
             .quiet = quiet,
         };
     }

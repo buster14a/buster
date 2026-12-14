@@ -97,15 +97,12 @@ static void check_test_program_selection_run(CheckTest* test, const char* source
     check_test_expect(test, parsed && expected_storage.base != 0, description);
     for (uint32_t path = 0; parsed && path < 2; path += 1)
     {
-        parser.options.scalar = path == 0;
-        for (uint32_t mode = 0; mode < 2; mode += 1)
         {
             CheckTestTypes types = { 0 };
             Arena retained = arena_reserve(1u << 26);
             Arena output = arena_reserve(1u << 26);
             Arena bytes = arena_reserve(1u << 22);
             Arena scratch = arena_reserve(1u << 26);
-            CheckLazy lazy = { 0 };
             CheckInput input = { 0 };
             CheckStream stream = { 0 };
             CheckInitializers initializers = { 0 };
@@ -115,18 +112,16 @@ static void check_test_program_selection_run(CheckTest* test, const char* source
             CheckProgramSelection selection = { 0 };
             const CheckOptions checking = { 0 };
             bool ready = retained.base != 0 && output.base != 0 && bytes.base != 0 && scratch.base != 0 && check_test_types_open(&types) &&
-                         check_lazy_plan(&lazy, &parser, &pp, &retained, &scratch, path == 0);
-            ready = ready && (mode == 0 ? check_input(&input, &parser, &pp, &types.table, &retained, &scratch) :
-                                        check_input_selected(&input, &parser, &pp, &types.table, &retained, &scratch, lazy.deferred_tokens));
+                         check_input(&input, &parser, &pp, &types.table, &retained, &scratch);
             ready = ready && check_graph_run(&types.table, &input.graph, &retained, &scratch, &checking, &stream) && stream.report_count == 0 &&
                     check_initializers_run(&initializers, &input, &stream, &parser, &types.table, &retained, &scratch) &&
                     check_asms_run(&asms, &input, &stream, &types.table, &retained, &scratch) &&
-                    check_data_prepare(&data, &input, &stream, &initializers, &types.table, path == 0, &retained, &scratch);
+                    check_data_prepare(&data, &input, &stream, &initializers, &types.table, &retained, &scratch);
             const CheckProgramOptions options = { .initializers = &initializers, .asms = &asms, .identifiers = &identifiers,
-                                                 .initializer_references = data.references, .initializer_reference_count = data.reference_count, .scalar = path == 0,
+                                                 .initializer_references = data.references, .initializer_reference_count = data.reference_count,
                                                  .unselected_operands = model };
             ready = ready && check_program(&full, &parser, &input, &stream, &types.table, options, &retained, &scratch) &&
-                    check_program_select(&selection, &full, &data, path == 0, &retained, &scratch);
+                    check_program_select(&selection, &full, &data, &retained, &scratch);
             snprintf(description, sizeof(description), "%s: checked semantic dependency/root selection succeeds", name);
             check_test_expect(test, ready, description);
             if (!ready)
@@ -141,7 +136,7 @@ static void check_test_program_selection_run(CheckTest* test, const char* source
                          functions, objects);
                 check_test_expect(test, selection.selected_functions == functions && selection.selected_objects == objects &&
                                        selection.program.body_count == functions && selection.data.count == objects, description);
-                check_test_expect(test, full.body_count == (mode == 0 ? lazy.body_count : lazy.selected_count),
+                check_test_expect(test, full.body_count >= selection.selected_functions,
                                   "emission selection leaves the complete semantic checking result unchanged");
                 for (uint32_t i = 1; i < selection.program.symbol_count; i += 1)
                 {
@@ -152,7 +147,7 @@ static void check_test_program_selection_run(CheckTest* test, const char* source
                 exhausted.length = 17;
                 exhausted.capacity = 17;
                 CheckProgramSelection failed = { 0 };
-                check_test_expect(test, !check_program_select(&failed, &full, &data, path == 0, &exhausted, &scratch) &&
+                check_test_expect(test, !check_program_select(&failed, &full, &data, &exhausted, &scratch) &&
                                        failed.status == CHECK_PROGRAM_RESOURCE && failed.program.bodies == 0 && failed.data.objects == 0 &&
                                        exhausted.length == 17 && scratch.length == 0,
                                   "selected emission view rolls back atomically without destroying checked semantic input");
@@ -161,7 +156,7 @@ static void check_test_program_selection_run(CheckTest* test, const char* source
             CheckProgramCode code = { 0 };
             CheckDataResult emitted_data = { 0 };
             const CheckProgram* program = &selection.program;
-            bool emitted = ready && check_program_emit(&code, program, &parser, &identifiers, selection.data.capacity, path == 0, &output, &bytes, &scratch, NULL, NULL, false, true) &&
+            bool emitted = ready && check_program_emit(&code, program, &parser, &identifiers, selection.data.capacity, &output, &bytes, &scratch, NULL, NULL, false, true) &&
                            check_data_publish(&selection.data, &types.table, &stream, program->object_symbols, program->object_count, &code.link, 0,
                                               &bytes, &scratch, &emitted_data) && check_program_define_aliases(&code, program) &&
                            link_check(&code.link) == LINK_ERROR_NONE;

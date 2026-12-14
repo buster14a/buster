@@ -177,7 +177,7 @@ static void foreign_unwind_dedup_test_cases(ForeignTestTally* tally, Arena* aren
         for (uint32_t path = 0; ready && path < 2; path += 1)
         {
             const ForeignUnwindResult result = foreign_unwind_dedup_plan(&test->link, test->by_atom, test->pins, test->sections,
-                                                                        path == 0 ? FOREIGN_PATH_EXACT : FOREIGN_PATH_VECTOR, arena, &plans[path]);
+                                                                        arena, &plans[path]);
             foreign_test_expect(tally, result.error == FOREIGN_UNWIND_ERROR_NONE, "plan exact/vector pool or pinned fallback", detail);
             if (result.error == FOREIGN_UNWIND_ERROR_NONE)
             {
@@ -225,7 +225,8 @@ static void foreign_unwind_dedup_test_cases(ForeignTestTally* tally, Arena* aren
                         const uint8_t alignment = variant == 15 ? 4 : variant == 14 ? 2 : 3;
                         foreign_test_expect(tally, copied.converted.link.atoms.alignment_log2[pool] == alignment,
                                             "pool preserves maximum 4/8/16-byte section alignment", detail);
-                        foreign_test_expect(tally, executable_eh_frame_fdes(&copied.converted.link, pool) == fdes,
+                        ExecutableCieCache cache = { 0 };
+                        foreign_test_expect(tally, executable_eh_frame_fdes(&copied.converted.link, pool, &cache) == fdes,
                                             "single-CIE plain pool remains eligible for writer SIMD", detail);
                         const AtomId code = plans[path].atoms[test->code[0]];
                         foreign_test_expect(tally, link_check_target(&copied.converted.link, pool, BUSTER_LINK_FIXUP_PC32, test->functions[2]) &&
@@ -281,7 +282,7 @@ static void foreign_unwind_dedup_test_failures(ForeignTestTally* tally, Arena* a
             const ForeignUnwindDedup untouched = result;
             const uint64_t length = output.length;
             const ForeignUnwindResult planned = foreign_unwind_dedup_plan(&test->link, test->by_atom, test->pins, test->sections,
-                                                                         path == 0 ? FOREIGN_PATH_EXACT : FOREIGN_PATH_VECTOR, &output, &result);
+                                                                         &output, &result);
             foreign_test_expect(tally, planned.error != FOREIGN_UNWIND_ERROR_NONE && output.length == length && memcmp(&result, &untouched, sizeof(result)) == 0,
                                 "allocation/malformed map failure leaves arena and result unchanged", 0);
             if (failure == 3)
@@ -314,14 +315,14 @@ static void foreign_unwind_dedup_test_guards(ForeignTestTally* tally)
             a[i] = (uint8_t)(i * 13 + length);
             b[i] = a[i];
         }
-        const bool exact = foreign_unwind_dedup_bytes(a, b, length, FOREIGN_PATH_EXACT);
-        const bool vector = foreign_unwind_dedup_bytes(a, b, length, FOREIGN_PATH_VECTOR);
+        const bool exact = foreign_unwind_dedup_bytes(a, b, length);
+        const bool vector = foreign_unwind_dedup_bytes(a, b, length);
         foreign_test_expect(tally, exact && vector, "exact/vector identity stops at guarded tail", 0);
         if (length != 0)
         {
             b[length - 1] ^= 1;
-            foreign_test_expect(tally, !foreign_unwind_dedup_bytes(a, b, length, FOREIGN_PATH_EXACT) &&
-                                      !foreign_unwind_dedup_bytes(a, b, length, FOREIGN_PATH_VECTOR), "last byte participates in identity", 0);
+            foreign_test_expect(tally, !foreign_unwind_dedup_bytes(a, b, length) &&
+                                      !foreign_unwind_dedup_bytes(a, b, length), "last byte participates in identity", 0);
         }
     }
     if (memory != MAP_FAILED)

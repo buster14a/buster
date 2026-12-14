@@ -4128,20 +4128,13 @@ static bool check_program_asm_plan_naked(CheckProgramAsms* result, const CheckPr
     const uint64_t scratch_mark = scratch->length;
     CheckProgramNaked* naked = result->naked + b;
     *naked = (CheckProgramNaked){ .planned = true };
-    // Its statements: its controls, or with the program's list (CheckProgram.asm_list, a window's lowering's before the loop,
-    // #2536's step 2.2c.4, part 2) its asm statements in order (check_program_asm_sequence), which the epilogue finds are
-    // its controls' and the body's only statements (check_driver_naked_asm_only).
-    const bool listed = program->asm_list != NULL;
-    const uint32_t first = listed && sequence_starts != NULL ? sequence_starts[b] : 0;
-    const uint32_t control_count = !listed ? body.count : sequence_starts != NULL ? sequence_starts[b + 1] - first : 0;
-    CheckControl* view = listed && control_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, CheckControl, control_count) : NULL;
-    for (uint32_t i = 0; view != NULL && i < control_count; i += 1)
-    {
-        view[i] = (CheckControl){ .kind = CHECK_CONTROL_ASM, .target = sequence[first + i], .token = sequence_tokens[first + i] };
-    }
-    const CheckControl* controls = listed ? view : program->controls + body.first;
+    (void)sequence_starts;
+    (void)sequence;
+    (void)sequence_tokens;
+    const uint32_t control_count = body.count;
+    const CheckControl* controls = program->controls + body.first;
     String8* texts = BUSTER_ARENA_PUSH_ARRAY(scratch, String8, (uint64_t)control_count + 1);
-    bool valid = texts != 0 && (!listed || control_count == 0 || view != NULL);
+    bool valid = texts != 0;
     const char* reason = NULL;
     uint64_t length = 0;
     uint32_t statements = 0;
@@ -4615,45 +4608,18 @@ static bool check_program_asm_plan_file(CheckProgramAsms* result, const CheckPro
 // target_clones copy's again: the list needs no control. Returns the statements' count, UINT32_MAX where there's no room.
 static uint32_t check_program_asm_sequence(const CheckProgram* program, uint32_t** starts, uint32_t** statements, uint32_t** tokens, Arena* scratch)
 {
-    const CheckInput* input = program->input;
-    const bool listed = program->asm_list != NULL;
     *starts = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)program->body_count + 1);
     uint64_t total = 0;
     bool valid = *starts != NULL;
-    uint32_t cursor = 0;
     // Two passes, the counts' and the entries', the second where `pass` is 1.
     for (uint32_t pass = 0; valid && pass < 2; pass += 1)
     {
         total = 0;
-        cursor = 0;
         for (uint32_t b = 0; b < program->body_count; b += 1)
         {
             const CheckProgramBody* body = program->bodies + b;
             (*starts)[b] = (uint32_t)total;
-            if (listed)
-            {
-                const uint32_t opening = body->opening;
-                const uint32_t closing = program->parser->tree.parents[opening];
-                // (A target_clones copy is its body again, right after it: its statements again.)
-                while (cursor != 0 && input->asm_statements[program->asm_list[cursor - 1]].statement >= opening)
-                {
-                    cursor -= 1;
-                }
-                while (cursor < program->asm_list_count && input->asm_statements[program->asm_list[cursor]].statement < opening)
-                {
-                    cursor += 1;
-                }
-                for (; cursor < program->asm_list_count && input->asm_statements[program->asm_list[cursor]].statement <= closing; cursor += 1)
-                {
-                    if (pass == 1)
-                    {
-                        (*statements)[total] = program->asm_list[cursor];
-                        (*tokens)[total] = input->asm_statements[program->asm_list[cursor]].statement;
-                    }
-                    total += 1;
-                }
-            }
-            for (uint32_t i = 0; !listed && i < body->count; i += 1)
+            for (uint32_t i = 0; i < body->count; i += 1)
             {
                 const CheckControl control = program->controls[body->first + i];
                 if (control.kind == CHECK_CONTROL_ASM && pass == 1)

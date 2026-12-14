@@ -248,7 +248,7 @@ static void tier0_test_labels(Tier0TestTally* tally)
     // Against a fresh compile without them: branch sizing rewrote the first one's records for the native run.
     const Tier0Code plain = tier0_compile(&function, &arena);
     const Tier0Code tabled_code = tier0_compile(&tabled, &arena);
-    tier0_test_expect(tally, tier0_validate(&tabled).error == TIER0_OK && tier0_validate_scalar(&tabled).error == TIER0_OK && plain.error == TIER0_OK &&
+    tier0_test_expect(tally, tier0_validate(&tabled).error == TIER0_OK && tier0_validate(&tabled).error == TIER0_OK && plain.error == TIER0_OK &&
                                  tier0_test_same_code(&plain, &tabled_code),
                       "labels", "a jump table's columns change Tier 0's code or aren't taken");
     typedef struct Tier0TestTableBreak Tier0TestTableBreak;
@@ -276,7 +276,7 @@ static void tier0_test_labels(Tier0TestTally* tally)
         broken.table_jumps = table_breaks[b].jumps;
         broken.table_count = table_breaks[b].count;
         const Tier0Check vector = tier0_validate(&broken);
-        const Tier0Check exact = tier0_validate_scalar(&broken);
+        const Tier0Check exact = tier0_validate(&broken);
         tier0_test_expect(tally, vector.error == TIER0_ERROR_INVALID && exact.error == TIER0_ERROR_INVALID && vector.node == exact.node, "labels", "%s: taken (%d, %d)",
                           table_breaks[b].name, vector.error, exact.error);
     }

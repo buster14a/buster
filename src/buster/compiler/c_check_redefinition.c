@@ -39,6 +39,8 @@ typedef enum CheckRedeclarationKind
     // A linked declaration's explicit visibility conflicts with the entity's earlier visibility. Its note token is a
     // preprocessor output token so the earlier spelling can be an attribute or a retained pragma.
     CHECK_REDECLARATION_VISIBILITY,
+    // A record member declared twice (#4859): clang's "duplicate member 'N'" with a previous-declaration note.
+    CHECK_REDECLARATION_MEMBER,
 } CheckRedeclarationKind;
 
 // Whether the declaration of `token`, a declarator's name, says extern or __private_extern__: a storage-class specifier
@@ -173,11 +175,8 @@ static void check_input_redeclaration_report(CheckInputReader* reader, uint32_t 
             const uint32_t entity = reader->objects != NULL ? reader->objects[previous] : 0;
             uint32_t latest = BUSTER_CHECK_NONE;
             const bool conflict = object && detail == CHECK_REDECLARATION_OBJECT_TYPE && linkage != 0 && earlier_linkage != 0 && entity != 0;
-            // Bodies read apart (c_check_deferred.c, #1447) haven't read one another's declarations: a deferred top level
-            // hasn't read the bodies it skipped, nor a lane the other bodies. A scan that reaches another body's closing
-            // brace before its declaration sends the unit to source order.
             const uint8_t* roles = reader->parser->tree.roles;
-            const bool apart = (reader->deferred != 0 || reader->lane) && roles != NULL;
+            const bool apart = reader->lane && roles != NULL;
             bool crossed = false;
             for (uint32_t t = token; conflict && latest == BUSTER_CHECK_NONE && !crossed && t > previous + 1;)
             {
@@ -188,10 +187,6 @@ static void check_input_redeclaration_report(CheckInputReader* reader, uint32_t 
                 latest = same ? t : BUSTER_CHECK_NONE;
             }
             check_input_lane_refuse(reader, crossed && reader->lane, "a body's redeclaration notes another body's declaration");
-            if (crossed && reader->deferred != 0)
-            {
-                check_deferred_note_scan(reader);
-            }
             if (latest < token && latest != previous)
             {
                 noted = latest;

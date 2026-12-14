@@ -256,7 +256,6 @@ static __attribute__((noinline)) void check_test_fresh_output(CheckTest* test)
     check_test_expect(test, ready, "fresh output: source setup");
     for (uint32_t path = 0; ready && path < 2; path += 1)
     {
-        parser.options.scalar = path == 0;
         CheckInput inputs[2];
         CheckStream streams[2];
         CheckTestTypes types[2] = { 0 };

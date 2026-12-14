@@ -295,16 +295,21 @@ static void builtin_intrinsic_catalog_test_names(BuiltinIntrinsicCatalogTest* te
     wanted[1] = expected;
     wanted[2] = expected;
     builtin_intrinsic_catalog_test_expect(test, expected != NULL, "bounded-name fixture resolves its exact positive control");
-    for (uint32_t scalar = 0; scalar < 2; scalar += 1)
+    for (uint32_t count = 0; count <= BUSTER_BUILTIN_INTRINSIC_CATALOG_TEST_BATCH; count += 1)
     {
-        for (uint32_t count = 0; count <= BUSTER_BUILTIN_INTRINSIC_CATALOG_TEST_BATCH; count += 1)
+        for (uint32_t split = 0; split <= count; split += 1)
         {
-            for (uint32_t split = 0; split <= count; split += 1)
+            const BuiltinIntrinsicInfo* outputs[BUSTER_BUILTIN_INTRINSIC_CATALOG_TEST_BATCH];
+            memset(outputs, 0xa5, sizeof(outputs));
+            builtin_intrinsic_lookup_batch(names, outputs, split);
+            builtin_intrinsic_lookup_batch(names + split, outputs + split, count - split);
+            bool equal = true;
+            for (uint32_t i = 0; i < count; i += 1)
             {
                 const BuiltinIntrinsicInfo* outputs[BUSTER_BUILTIN_INTRINSIC_CATALOG_TEST_BATCH];
                 memset(outputs, 0xa5, sizeof(outputs));
-                builtin_intrinsic_lookup_batch(names, outputs, split, scalar != 0);
-                builtin_intrinsic_lookup_batch(names + split, outputs + split, count - split, scalar != 0);
+                builtin_intrinsic_lookup_batch(names, outputs, split);
+                builtin_intrinsic_lookup_batch(names + split, outputs + split, count - split);
                 bool equal = true;
                 for (uint32_t i = 0; i < count; i += 1)
                 {
@@ -319,10 +324,18 @@ static void builtin_intrinsic_catalog_test_names(BuiltinIntrinsicCatalogTest* te
                 }
                 builtin_intrinsic_catalog_test_expect(test, untouched, "batch writes no inactive output elements");
             }
+            builtin_intrinsic_catalog_test_expect(test, equal, "exact slices, prefix/suffix bytes, embedded NUL, unsigned bytes and misses survive every batch partition");
+            bool untouched = true;
+            const unsigned char* bytes = (const unsigned char*)(outputs + count);
+            for (size_t i = 0; i < (BUSTER_BUILTIN_INTRINSIC_CATALOG_TEST_BATCH - count) * sizeof(*outputs); i += 1)
+            {
+                untouched = untouched && bytes[i] == 0xa5;
+            }
+            builtin_intrinsic_catalog_test_expect(test, untouched, "batch writes no inactive output elements");
         }
-        builtin_intrinsic_lookup_batch(NULL, NULL, 0, scalar != 0);
     }
-    builtin_intrinsic_catalog_test_expect(test, true, "both empty batch paths permit null slices");
+    builtin_intrinsic_lookup_batch(NULL, NULL, 0);
+    builtin_intrinsic_catalog_test_expect(test, true, "empty batch permits null slices");
     bool table = builtin_intrinsic_table_ready || builtin_intrinsic_table_initialize();
     for (uint32_t i = 0; table && i < BUSTER_ARRAY_LENGTH(names); i += 1)
     {
@@ -393,9 +406,8 @@ static void builtin_intrinsic_catalog_test_batches(BuiltinIntrinsicCatalogTest* 
 {
     const uint32_t count = BUSTER_BUILTIN_INTRINSIC_COUNT;
     BuiltinIntrinsicName* inputs = calloc(count, sizeof(*inputs));
-    const BuiltinIntrinsicInfo** scalar = calloc(count, sizeof(*scalar));
     const BuiltinIntrinsicInfo** vector = calloc(count, sizeof(*vector));
-    const bool ready = inputs != NULL && scalar != NULL && vector != NULL;
+    const bool ready = inputs != NULL && vector != NULL;
     builtin_intrinsic_catalog_test_expect(test, ready, "full inventory batch fixture allocation");
     if (ready)
     {
@@ -410,13 +422,12 @@ static void builtin_intrinsic_catalog_test_batches(BuiltinIntrinsicCatalogTest* 
                 .length = info->name_length,
             };
         }
-        builtin_intrinsic_lookup_batch(inputs, scalar, count, true);
-        builtin_intrinsic_lookup_batch(inputs, vector, count, false);
+        builtin_intrinsic_lookup_batch(inputs, vector, count);
         for (uint32_t i = 0; i < count; i += 1)
         {
             const uint32_t index = (uint32_t)(((uint64_t)i * 37) % count);
-            builtin_intrinsic_catalog_test_expect(test, scalar[i] == builtin_intrinsic_at(index) && vector[i] == scalar[i],
-                "whole-table scalar and SIMD lookup return every original row in requested order");
+            builtin_intrinsic_catalog_test_expect(test, vector[i] == builtin_intrinsic_at(index),
+                "whole-table SIMD lookup returns every original row in requested order");
         }
         const uint32_t partitions[] =
         {
@@ -433,19 +444,19 @@ static void builtin_intrinsic_catalog_test_batches(BuiltinIntrinsicCatalogTest* 
             for (uint32_t base = 0; base < count;)
             {
                 const uint32_t lanes = count - base < partitions[p] ? count - base : partitions[p];
-                builtin_intrinsic_lookup_batch(inputs + base, vector + base, lanes, false);
+                builtin_intrinsic_lookup_batch(inputs + base, vector + base, lanes);
                 base += lanes;
             }
             bool equal = true;
             for (uint32_t i = 0; i < count; i += 1)
             {
-                equal = equal && vector[i] == scalar[i];
+                const uint32_t index = (uint32_t)(((uint64_t)i * 37) % count);
+                equal = equal && vector[i] == builtin_intrinsic_at(index);
             }
             builtin_intrinsic_catalog_test_expect(test, equal, "whole-table lookup is invariant under tiny, vector-boundary and partial batch partitions");
         }
     }
     free(vector);
-    free(scalar);
     free(inputs);
 }
 
@@ -471,10 +482,7 @@ static void builtin_intrinsic_catalog_test_pages(BuiltinIntrinsicCatalogTest* te
             "empty name at an inaccessible page is never dereferenced");
         builtin_intrinsic_catalog_test_expect(test, builtin_intrinsic_own_main_lookup((const char*)name_end, 0) == NULL &&
             !builtin_intrinsic_own_main_x86_in_scope((const char*)name_end, 0), "empty scope name at an inaccessible page is never dereferenced or admitted");
-        for (uint32_t scalar = 0; scalar < 2; scalar += 1)
-        {
-            builtin_intrinsic_lookup_batch((const BuiltinIntrinsicName*)input_end, (const BuiltinIntrinsicInfo**)output_end, 0, scalar != 0);
-        }
+        builtin_intrinsic_lookup_batch((const BuiltinIntrinsicName*)input_end, (const BuiltinIntrinsicInfo**)output_end, 0);
         for (uint32_t i = 0; i < BUSTER_BUILTIN_INTRINSIC_COUNT; i += 1)
         {
             const BuiltinIntrinsicInfo* info = builtin_intrinsic_at(i);
@@ -490,7 +498,7 @@ static void builtin_intrinsic_catalog_test_pages(BuiltinIntrinsicCatalogTest* te
                     .length = info->name_length,
                 };
                 const BuiltinIntrinsicInfo* output = NULL;
-                builtin_intrinsic_lookup_batch(&input, &output, 1, false);
+                builtin_intrinsic_lookup_batch(&input, &output, 1);
                 builtin_intrinsic_catalog_test_expect(test, output == info && builtin_intrinsic_lookup(name, info->name_length) == info,
                     "every unterminated table name ends exactly at a guard page for scalar and SIMD search");
                 builtin_intrinsic_catalog_test_expect(test, (builtin_intrinsic_table_ready || builtin_intrinsic_table_initialize()) &&
@@ -559,13 +567,17 @@ static void builtin_intrinsic_catalog_test_pages(BuiltinIntrinsicCatalogTest* te
             }
             BuiltinIntrinsicName before[BUSTER_BUILTIN_INTRINSIC_CATALOG_TEST_BATCH];
             memcpy(before, inputs, count * sizeof(*inputs));
-            for (uint32_t scalar = 0; scalar < 2; scalar += 1)
+            for (uint32_t split = 0; split <= count; split += 1)
             {
-                for (uint32_t split = 0; split <= count; split += 1)
+                memset(mapping + 4 * page, 0xa5, page);
+                builtin_intrinsic_lookup_batch(inputs, outputs, split);
+                builtin_intrinsic_lookup_batch(inputs + split, outputs + split, count - split);
+                bool equal = true;
+                for (uint32_t i = 0; i < count; i += 1)
                 {
                     memset(mapping + 4 * page, 0xa5, page);
-                    builtin_intrinsic_lookup_batch(inputs, outputs, split, scalar != 0);
-                    builtin_intrinsic_lookup_batch(inputs + split, outputs + split, count - split, scalar != 0);
+                    builtin_intrinsic_lookup_batch(inputs, outputs, split);
+                    builtin_intrinsic_lookup_batch(inputs + split, outputs + split, count - split);
                     bool equal = true;
                     for (uint32_t i = 0; i < count; i += 1)
                     {
@@ -581,6 +593,15 @@ static void builtin_intrinsic_catalog_test_pages(BuiltinIntrinsicCatalogTest* te
                     builtin_intrinsic_catalog_test_expect(test, canaries && memcmp(inputs, before, count * sizeof(*inputs)) == 0,
                         "guarded batches preserve prefix canaries and immutable input records");
                 }
+                builtin_intrinsic_catalog_test_expect(test, equal, "guarded mixed-lane searches and every two-part partition match independent expected row identities");
+                bool canaries = true;
+                for (uint32_t i = 1; i <= 32; i += 1)
+                {
+                    canaries = canaries && ((const unsigned char*)inputs)[-(ptrdiff_t)i] == 0xa5 &&
+                        ((const unsigned char*)outputs)[-(ptrdiff_t)i] == 0xa5;
+                }
+                builtin_intrinsic_catalog_test_expect(test, canaries && memcmp(inputs, before, count * sizeof(*inputs)) == 0,
+                    "guarded batches preserve prefix canaries and immutable input records");
             }
         }
         payload = (char*)name_end - length - 1;

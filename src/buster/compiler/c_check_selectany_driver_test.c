@@ -252,7 +252,7 @@ static void check_units_test_selectany(CheckUnitsTestTally* tally, const char* e
         { "--lanes", "1", NULL },
         { "--lanes", "2", NULL },
         { "--lanes", "8", "--poison-arenas", "--id-order", "1447", NULL },
-        { "--scalar", "--lanes", "8", NULL },
+        { "--lanes", "8", NULL },
         { "--lanes", "1", "-g", NULL },
         { "--lanes", "8", "-g", NULL },
         { "--tier1", "--lanes", "2", NULL },
@@ -306,7 +306,7 @@ static void check_units_test_selectany(CheckUnitsTestTally* tally, const char* e
     for (uint32_t kernel = 0; written && kernel < 3; kernel += 1)
     {
         char* arguments[] = { (char*)(kernel == 0 ? clang : executable), "-std=gnu17", "-fcommon", "-w", "-c", "first.c", "second.c", "main.c",
-                              kernel == 2 ? "--scalar" : NULL, NULL };
+                              NULL };
         const bool built = check_units_test_run(own, arguments, "/dev/null", errors, false) == 0;
         snprintf(path, sizeof(path), "%s/first.o", own);
         check_units_test_expect(tally, built && check_units_test_selectany_object(path, kernel == 0), "selectany objects have Clang's weak COMDAT signatures and relocation members", arguments[0]);
@@ -322,12 +322,12 @@ static void check_units_test_selectany(CheckUnitsTestTally* tally, const char* e
     }
     for (uint32_t scalar = 0; written && scalar < 2; scalar += 1)
     {
-        char* one_build[] = { (char*)executable, "one.c", "-o", "one", scalar != 0 ? "--scalar" : NULL, NULL };
+        char* one_build[] = { (char*)executable, "one.c", "-o", "one", NULL, NULL };
         const bool built = check_units_test_run(own, one_build, "/dev/null", errors, false) == 0;
         char* one_run[] = { "./one", NULL };
         check_units_test_expect(tally, built && check_units_test_run(own, one_run, "/dev/null", errors, false) == 0,
                                 "single-unit selectany survives runtime binding", scalar != 0 ? "scalar" : "vector");
-        char* reversed[] = { (char*)executable, "second.c", "first.c", "main.c", "-o", "reversed", scalar != 0 ? "--scalar" : NULL, NULL };
+        char* reversed[] = { (char*)executable, "second.c", "first.c", "main.c", "-o", "reversed", NULL, NULL };
         const int status = check_units_test_run(own, reversed, "/dev/null", errors, false);
         uint64_t length = 0;
         char* text = check_units_test_read(errors, &length);

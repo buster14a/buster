@@ -71,7 +71,6 @@ static void check_test_driver_attribute_calls(CheckTest* test, const char* clang
                     uint32_t count = 6;
                     if ((mode & 1) != 0)
                     {
-                        arguments[count++] = "--scalar";
                     }
                     bool output_ready = true;
                     if (compile)
@@ -80,10 +79,6 @@ static void check_test_driver_attribute_calls(CheckTest* test, const char* clang
                         arguments[count++] = object;
                         arguments[count++] = "--lanes";
                         arguments[count++] = mode >= 4 ? "3" : "1";
-                        if (mode >= 4)
-                        {
-                            arguments[count++] = "--deferred-bodies";
-                        }
                         unlink(object);
                         output_ready = parse_test_write(object, sentinel, sizeof(sentinel) - 1);
                     }
