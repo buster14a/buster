@@ -131,15 +131,12 @@ static void check_test_driver_linker(CheckTest* test, const char* clang, const c
         { { "-Xlinker", "--bogus-option-xyz" }, "unsupported linker option '--bogus-option-xyz'" },
         { { "-Wl,--defsym,foo=0x1234" }, "unsupported linker option '--defsym'" },
         { { "-Wl,-Map,out.map" }, "unsupported linker option '-Map'" },
-        { { "-Wl,--version-script=script" }, "unsupported linker option '--version-script=script'" },
-        { { "-Wl,--whole-archive" }, "unsupported linker option '--whole-archive'" },
+        // --version-script is taken (#5039): an unreadable file is refused by path, as GNU ld refuses it.
+        { { "-Wl,--version-script=script" }, "cannot read version script 'script'" },
         { { "-Wl,-soname,libignored.so" }, "unsupported linker option '-soname'" },
-        { { "-Wl,--gc-sections" }, "unsupported linker option '--gc-sections'" },
         { { "-Wl,--build-id=none" }, "unsupported linker option '--build-id=none'" },
         { { "-Wl,-z,lazy" }, "unsupported linker option '-z lazy'" },
-        { { "-Wl,-z,execstack" }, "unsupported linker option '-z execstack'" },
         { { "-Wl,-z,norelro" }, "unsupported linker option '-z norelro'" },
-        { { "-Xlinker", "-E" }, "unsupported linker option '-E'" },
         { { "-Xlinker", "-c" }, "unsupported linker option '-c'" },
         { { "-Xlinker", "--version" }, "unsupported linker option '--version'" },
         { { "-Wl," }, "unsupported linker option ''" },
@@ -156,7 +153,8 @@ static void check_test_driver_linker(CheckTest* test, const char* clang, const c
         { { "-Wl,-rpath" }, "missing argument to linker option '-rpath'" },
         { { "-Wl,-e" }, "missing argument to linker option '-e'" },
         { { "-Wl,-z" }, "missing argument to linker option '-z'" },
-        { { "-Wl,-e,nosuch_entry" }, "linker entry 'nosuch_entry' is not a defined code symbol" },
+        // The link takes the entry as a -u's, which nothing defines (#5001).
+        { { "-Wl,-e,nosuch_entry" }, "undefined reference to 'nosuch_entry'" },
         { { "-static", "-Wl,-rpath,/x" }, "runtime search paths require dynamic output" },
     };
     for (uint32_t r = 0; written && r < BUSTER_ARRAY_LENGTH(refused); r += 1)
@@ -183,13 +181,30 @@ static void check_test_driver_linker(CheckTest* test, const char* clang, const c
     }
     // Every accepted fixed-output flag is exercised individually, rather than hidden behind another parse failure.
     static const char* const defaults[] = { "-Wl,--build-id", "-Wl,--eh-frame-hdr", "-Wl,--hash-style=gnu", "-Wl,-z,now",
-                                           "-Wl,-z,relro", "-Wl,-z,noexecstack", "-Wl,-z,text", "-Wl,-znow" };
+                                           "-Wl,-z,relro", "-Wl,-z,noexecstack", "-Wl,-z,execstack", "-Wl,-z,text", "-Wl,-znow",
+                                           // The forwarded link options (#5039), each linking as GNU ld links it.
+                                           "-Wl,--gc-sections", "-Wl,--whole-archive", "-Wl,--export-dynamic", "-Wl,--no-undefined" };
     for (uint32_t d = 0; written && d < BUSTER_ARRAY_LENGTH(defaults); d += 1)
     {
         char* text = NULL;
         const int status = check_test_driver_linker_command(executable, source, output, false, defaults + d, 1, &text);
         check_test_expect(test, status == 0, defaults[d]);
         free(text);
+    }
+    {
+        // -Xlinker's two-token forms of the forwarded options (#5039).
+        static const char* const forwarded[][4] = {
+            { "-Xlinker", "-E" },
+            { "-Xlinker", "--gc-sections" },
+            { "-Xlinker", "--whole-archive" },
+        };
+        for (uint32_t f = 0; written && f < BUSTER_ARRAY_LENGTH(forwarded); f += 1)
+        {
+            char* text = NULL;
+            const int status = check_test_driver_linker_command(executable, source, output, false, forwarded[f], 2, &text);
+            check_test_expect(test, status == 0, forwarded[f][1]);
+            free(text);
+        }
     }
     const bool entry_written = parse_test_write(source, alternate, sizeof(alternate) - 1);
     const char* entries[][4] = {

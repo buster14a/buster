@@ -156,7 +156,7 @@ static void check_test_program_selection_run(CheckTest* test, const char* source
             CheckProgramCode code = { 0 };
             CheckDataResult emitted_data = { 0 };
             const CheckProgram* program = &selection.program;
-            bool emitted = ready && check_program_emit(&code, program, &parser, &identifiers, selection.data.capacity, &output, &bytes, &scratch, NULL, NULL, false, true) &&
+            bool emitted = ready && check_program_emit(&code, program, &parser, &identifiers, selection.data.capacity, &output, &bytes, &scratch, NULL, false, true) &&
                            check_data_publish(&selection.data, &types.table, &stream, program->object_symbols, program->object_count, &code.link, 0,
                                               &bytes, &scratch, &emitted_data) && check_program_define_aliases(&code, program) &&
                            link_check(&code.link) == LINK_ERROR_NONE;
