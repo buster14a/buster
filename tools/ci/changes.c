@@ -4869,8 +4869,9 @@ static const char* changes_step_holding(const char* after, const char* name, con
 }
 
 // The AVX-512 jobs' draws (.github/workflows/drawn.yml, #2924): its draws are changes_draw_scaffold's; its first draw
-// has 3 candidates for the job's one item, which tools/ci/vector-draw.sh's table names (the fuzz campaigns' one item
-// since #4616), and every draw and collector of a job fails fast where its job's workflow did; each job's own steps,
+// has 3 candidates per item, which tools/ci/vector-draw.sh's table names: a job's one (the fuzz campaigns' one item
+// since #4616), and the build's regressions' three, each running its shard of build_regression.c's checks by the
+// take's count (#4618); and every draw and collector of a job fails fast where its job's workflow did; each job's own steps,
 // between the draw's record and the item's evidence, run only for a candidate that took an item; and its ledgers and
 // verdict are the job's row's. The fuzz row's item runs the three campaigns in one tree for the explicit vector target,
 // in order, between the sanitizers' fatal policy with its detectors' proofs and the audit of every report: the frontend
@@ -4885,8 +4886,9 @@ static bool changes_drawn_policy(Text drawn, Text script)
 {
     const char* text = text_terminated(drawn);
     static const char* const required[] = {
-        "\n        candidate: [1, 2, 3]\n",
-        "\n      BUSTER_DRAW_CANDIDATES: '3'\n",
+        "\n        candidate: ${{ fromJSON(inputs.row == 'regressions' && '[1, 2, 3, 4, 5, 6, 7, 8, 9]' || '[1, 2, 3]') }}\n",
+        "\n      BUSTER_DRAW_CANDIDATES: ${{ inputs.row == 'regressions' && '9' || '3' }}\n",
+        "\n          TMPDIR=\"$RUNNER_TEMP\" \"$RUNNER_TEMP/build-regression\" --shard \"$BUSTER_SHARD/$BUSTER_VECTOR_SHARDS\"\n",
         "\n                  settings=(BUSTER_HOST_ARCH=vector BUSTER_SANITIZER=address BUSTER_FUZZ_AVAILABLE=1 BUSTER_LINKER=lld)\n",
         "\n  BUSTER_DRAW_ROW: ${{ inputs.row }}\n",
         "\n          ref: ${{ github.sha }}\n          persist-credentials: false\n",
@@ -4898,6 +4900,7 @@ static bool changes_drawn_policy(Text drawn, Text script)
     }
     valid = valid && changes_count(text, "\n      fail-fast: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}\n") == 4;
     valid = valid && strstr(text_terminated(script), "\n        fuzz) configurations=(fuzz) every_item=(f1) ;;\n") != NULL;
+    valid = valid && strstr(text_terminated(script), "\n        regressions) configurations=(regressions) every_item=(r1 r2 r3) ;;\n") != NULL;
     // The fuzz campaigns, in their order: each step holds what it must.
     static const char* const policy[] = { "\n          bash tools/ci/sanitizers.sh configure \"$RUNNER_TEMP/sanitizer-reports\"\n",
                                           "\n          bash tools/ci/sanitizers.sh probe \"$RUNNER_TEMP/sanitizer-probes\"\n", NULL };
@@ -4995,9 +4998,14 @@ static void changes_test_drawn_policy(ChangesTest* test, Text drawn, Text script
         const char* after;
         const char* name;
     } mutants[] = {
-        { 0, "        candidate: [1, 2, 3]\n", "        candidate: [1, 2]\n", "a draw of fewer than 3 candidates" },
-        { 0, "      BUSTER_DRAW_CANDIDATES: '3'\n", "      BUSTER_DRAW_CANDIDATES: '2'\n", "a collector waiting for other candidates than the draw's" },
+        { 0, "|| '[1, 2, 3]') }}\n", "|| '[1, 2]') }}\n", "a draw of fewer than 3 candidates" },
+        { 0, "'[1, 2, 3, 4, 5, 6, 7, 8, 9]'", "'[1, 2, 3, 4, 5, 6, 7, 8]'", "a draw of fewer than 3 candidates per regressions item" },
+        { 0, "      BUSTER_DRAW_CANDIDATES: ${{ inputs.row == 'regressions' && '9' || '3' }}\n", "      BUSTER_DRAW_CANDIDATES: '3'\n", "a collector waiting for other candidates than the draw's" },
+        { 0, "inputs.row == 'regressions' && '9' || '3'", "inputs.row == 'regressions' && '9' || '2'", "a job's collector waiting for fewer candidates than the draw's" },
         { 1, "fuzz) configurations=(fuzz) every_item=(f1) ;;", "fuzz) configurations=(fuzz) every_item=(f1 f2 f3) ;;", "the fuzz campaigns drawn as items of their own again" },
+        { 1, "regressions) configurations=(regressions) every_item=(r1 r2 r3) ;;", "regressions) configurations=(regressions) every_item=(r1) ;;", "the build's regressions drawn as one item again" },
+        { 0, "\"$RUNNER_TEMP/build-regression\" --shard \"$BUSTER_SHARD/$BUSTER_VECTOR_SHARDS\"\n", "\"$RUNNER_TEMP/build-regression\"\n", "every regressions item running every check" },
+        { 0, "--shard \"$BUSTER_SHARD/$BUSTER_VECTOR_SHARDS\"", "--shard \"$BUSTER_SHARD/3\"", "a regressions shard count of the step's own" },
         { 0, "settings=(BUSTER_HOST_ARCH=vector BUSTER_SANITIZER=address", "settings=(BUSTER_HOST_ARCH=native BUSTER_SANITIZER=address", "the fuzz campaigns on the native target" },
         { 0, "          BUSTER_FUZZ_CAMPAIGN: frontend\n          BUSTER_FUZZ_ENTRY: src/buster/compiler/fuzz.c\n", "          BUSTER_FUZZ_CAMPAIGN: frontend\n          BUSTER_FUZZ_ENTRY: tests/fuzz/entry_override.c\n", "the frontend campaign on another entry" },
         { 0, "          BUSTER_FUZZ_ENTRY: tests/fuzz/entry_override.c\n", "          BUSTER_FUZZ_ENTRY: src/buster/compiler/fuzz.c\n", "the ELF override's campaign on another entry" },
