@@ -44,6 +44,10 @@ typedef enum ForeignDriverTestFixture
     FOREIGN_DRIVER_TEST_LTO_CALL,
     FOREIGN_DRIVER_TEST_SCRIPT_SORT,
     FOREIGN_DRIVER_TEST_NOTE,
+    FOREIGN_DRIVER_TEST_SMALLRELOC,
+    FOREIGN_DRIVER_TEST_SMALLRELOC_END,
+    FOREIGN_DRIVER_TEST_SMALLRELOC_OVERFLOW,
+    FOREIGN_DRIVER_TEST_SMALLRELOC_MOVABLE,
     FOREIGN_DRIVER_TEST_FIXTURES,
 } ForeignDriverTestFixture;
 
@@ -79,6 +83,41 @@ static const ForeignDriverTestSource foreign_driver_test_sources[FOREIGN_DRIVER_
                 ".section .note.GNU-stack,\"\",@progbits\n",
     },
     // An allocated note's defined global (#4993): _start exits 42 iff its address resolves and reads back.
+    // The small-field and GOT32 relocations (#5030): _start exits 42 only if every field holds its value.
+    [FOREIGN_DRIVER_TEST_SMALLRELOC] = {
+        .name = "fdriver_smallreloc",
+        .text = ".section .text.start,\"ax\",@progbits\n.globl _start\n.type _start,@function\n_start:\n"
+                "cmpb $127,b8(%rip)\njne 1f\ncmpw $127,w16(%rip)\njne 1f\n"
+                "mov gotbase(%rip),%rbx\nmovq tgt@GOT(%rbx),%rax\nmov (%rax),%rcx\nlea tgt(%rip),%rdx\ncmp %rdx,%rcx\nje 3f\ncmp %rdx,%rax\njne 1f\n3:\n"
+                "lea tgt(%rip),%rax\nlea pc8field(%rip),%rcx\nsub %rcx,%rax\ncmp %al,pc8field(%rip)\njne 1f\n"
+                "lea tgt(%rip),%rax\nlea pc16field(%rip),%rcx\nsub %rcx,%rax\ncmp %ax,pc16field(%rip)\njne 1f\n"
+                "mov $42,%edi\njmp 2f\n"
+                "1:\nmov $1,%edi\n"
+                "2:\nmov $60,%eax\nsyscall\n.size _start,.-_start\n"
+                ".section .data.got,\"aw\",@progbits\n"
+                ".data\nb8:\n.byte small\nw16:\n.word small\npc8field:\n.byte tgt - .\npc16field:\n.word tgt - .\n"
+                "tgt:\n.quad 1\ngotbase:\n.quad _GLOBAL_OFFSET_TABLE_\n"
+                ".section .note.GNU-stack,\"\",@progbits\n",
+    },
+    // The absolute constants and movable target the small fields read.
+    [FOREIGN_DRIVER_TEST_SMALLRELOC_END] = {
+        .name = "fdriver_smallreloc_end",
+        .text = ".globl small\n.set small,0x7f\n.globl smallreloc_big\n.set smallreloc_big,0x1234\n"
+                ".data\n.globl smallreloc_tgt\nsmallreloc_tgt:\n.quad 0\n"
+                ".section .note.GNU-stack,\"\",@progbits\n",
+    },
+    // An ABS8 field against a movable symbol: refused in a PIE (#5030).
+    [FOREIGN_DRIVER_TEST_SMALLRELOC_MOVABLE] = {
+        .name = "fdriver_smallreloc_movable",
+        .text = ".section .text.start,\"ax\",@progbits\n.globl _start\n.type _start,@function\n_start:\n"
+                "mov $1,%edi\nmov $60,%eax\nsyscall\n.size _start,.-_start\n"
+                ".data\n.byte smallreloc_tgt\n.section .note.GNU-stack,\"\",@progbits\n",
+    },
+    // An ABS8 field against a too-large absolute value from another object (#5030 overflow).
+    [FOREIGN_DRIVER_TEST_SMALLRELOC_OVERFLOW] = {
+        .name = "fdriver_smallreloc_overflow",
+        .text = ".data\n.byte smallreloc_big\n.section .note.GNU-stack,\"\",@progbits\n",
+    },
     [FOREIGN_DRIVER_TEST_NOTE] = {
         .name = "fdriver_note",
         .text = ".section .text.start,\"ax\",@progbits\n.globl _start\n.type _start,@function\n_start:\n"
@@ -2621,6 +2660,68 @@ static void foreign_driver_test_exit(ForeignTestTally* tally, const char* direct
     }
 }
 
+// The small-field and GOT32 relocations (#5030): applied in static and PIE kinds, refused where GNU ld refuses.
+static void foreign_driver_test_smallreloc(ForeignTestTally* tally, const char* directory, ForeignDriverTestFiles* files, Arena* arena)
+{
+    {
+        char* arguments[] = {
+            files->objects[FOREIGN_DRIVER_TEST_SMALLRELOC],
+            files->objects[FOREIGN_DRIVER_TEST_SMALLRELOC_END],
+        };
+        foreign_driver_test_invoke(tally, directory, "smallreloc_static", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+    }
+    {
+        char* arguments[] = {
+            (char*)"-pie",
+            files->objects[FOREIGN_DRIVER_TEST_SMALLRELOC],
+            files->objects[FOREIGN_DRIVER_TEST_SMALLRELOC_END],
+        };
+        foreign_driver_test_invoke(tally, directory, "smallreloc_pie", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+    }
+    {
+        char* arguments[] = {
+            (char*)"-pie",
+            files->objects[FOREIGN_DRIVER_TEST_SMALLRELOC_MOVABLE],
+            files->objects[FOREIGN_DRIVER_TEST_SMALLRELOC_END],
+        };
+        const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "smallreloc_movable", arguments, BUSTER_ARRAY_LENGTH(arguments), arena);
+        foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "absolute 8/16-bit relocation"),
+                            "an ABS8 against a movable symbol is refused in a PIE", diagnostic.pointer);
+    }
+    {
+        char* arguments[] = {
+            (char*)"-shared",
+            files->objects[FOREIGN_DRIVER_TEST_SMALLRELOC],
+            files->objects[FOREIGN_DRIVER_TEST_SMALLRELOC_END],
+        };
+        const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "smallreloc_shared", arguments, BUSTER_ARRAY_LENGTH(arguments), arena);
+        foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "absolute 8/16-bit relocation"),
+                            "an ABS8 is refused in a shared library, as GNU ld refuses it", diagnostic.pointer);
+    }
+    {
+        // Run directly, not through the diagnostic helper: a patch-time fit failure happens after the output
+        // file is opened, so no sentinel survives it (as for every fit failure).
+        ForeignTestPath output;
+        ForeignTestPath errors;
+        snprintf(output, sizeof(output), "%s/fdriver_smallreloc_overflow.out", directory);
+        snprintf(errors, sizeof(errors), "%s/fdriver_smallreloc_overflow.err", directory);
+        char* arguments[] = {
+            (char*)"/proc/self/exe",
+            (char*)"link-foreign",
+            files->objects[FOREIGN_DRIVER_TEST_SMALLRELOC_OVERFLOW],
+            files->objects[FOREIGN_DRIVER_TEST_SMALLRELOC_END],
+            files->objects[FOREIGN_DRIVER_TEST_START],
+            (char*)"-o",
+            output,
+            0,
+        };
+        const int status = object_test_run(arguments, output, errors);
+        const String8 diagnostic = foreign_test_read(arena, errors);
+        foreign_test_expect(tally, status != 0 && foreign_driver_test_contains(diagnostic, "does not fit"),
+                            "an ABS8 that does not fit is refused", diagnostic.pointer);
+    }
+}
+
 // GCC's collect2 and LLVM's drivers pass LTO plugin options to the linker. They are taken and ignored when no input
 // needs the plugin; an object or loaded archive member that does is refused by input, member and section.
 static void foreign_driver_test_plugin(ForeignTestTally* tally, const char* directory, ForeignDriverTestFiles* files, Arena* arena)
@@ -3801,6 +3902,7 @@ static bool foreign_driver_test(const char* directory, Arena* arena, bool cross_
         foreign_driver_test_exit(&tally, directory, &files, arena);
         foreign_driver_test_strings(&tally, directory, &files, arena);
         foreign_driver_test_dynamic(&tally, directory, &files, arena, system, runtime.loader_path);
+        foreign_driver_test_smallreloc(&tally, directory, &files, arena);
         foreign_driver_test_plugin(&tally, directory, &files, arena);
         foreign_driver_test_link_options(&tally, directory, &files, arena, runtime.loader_path);
         foreign_driver_test_tls_definition(&tally, directory, &files, arena, cross_check, runtime.loader_path, system);
