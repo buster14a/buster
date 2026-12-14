@@ -20,14 +20,12 @@ object	300	c017	Benchmark the preprocessor fuzz harness
 object	300	c018	Benchmark the object writer
 object	300	c019	Benchmark DWARF validation, sizing, emission and final addresses
 object	300	c020	Benchmark the import path
-object	300	c021	Benchmark binding
-object	300	c022	Benchmark the direct path's executables
-object	300	c023	Benchmark the runtime snapshot
+object	300	c022	Benchmark the executable writer
 object	300	c024	Benchmark the foreign inputs against mold and wild
 object	300	c025	Benchmark the foreign inputs
 object	300	c026	Benchmark foreign string pooling through executable output
 backend	420	c027	Benchmark the whole link against GNU ld, lld, mold and wild
-backend	420	c028	Benchmark the whole link by the direct path
+backend	420	c028	Benchmark the whole link by link-foreign
 object	300	c029	Benchmark the floors
 frontend	300	c030	Benchmark token refinement on the repository sources
 frontend	300	c031	Benchmark the preprocessor on main.c against clang -E

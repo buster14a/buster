@@ -29,7 +29,6 @@
 #: derived Test the foreign linker against lld and mold [2 CPUs]
 #: derived Test the per-file jobs [2 CPUs]
 #: derived Test the per-file jobs on the frozen C library corpus, flat [3 CPUs]
-#: derived Test the runtime snapshot [2 CPUs]
 #: derived Test the per-file jobs on the frozen sqlite3.c [2 CPUs]
 #: derived Test SQLite's shell by both tiers against clang's [2 CPUs]
 #: derived Test SQLite's Tcl suite's pinned subset through testfixture by both tiers against clang's [3 CPUs]
@@ -51,13 +50,10 @@
 #: peak 154 Test the foreign inputs [2 CPUs]
 #: peak 1159 Check the no-recursion rule on the call graph [8 CPUs]
 #: peak 181 Test the calling convention [8 CPUs]
-#: peak 630 Test the static executables with libc [8 CPUs]
 #: peak 424 Test the functions' lanes [2 CPUs]
-#: peak 621 Test the dynamic PIEs [8 CPUs]
 #: peak 154 Test the foreign linker against lld and mold [2 CPUs]
 #: peak 532 Test the per-file jobs [2 CPUs]
 #: peak 751 Test the per-file jobs on the frozen C library corpus, flat [3 CPUs]
-#: peak 162 Test the runtime snapshot [2 CPUs]
 #: peak 65 Test the floors' shared-libc input
 #: peak 387 Test the per-file jobs on the frozen sqlite3.c [2 CPUs]
 #: peak 432 Test SQLite's shell by both tiers against clang's [2 CPUs]
@@ -166,7 +162,6 @@
 #: peak 105 Test the assembly sink against GNU as
 #: peak 72 Assemble a .s and a .S file that -c comes before
 #: peak 71 Test generated-code ISA selection and native records
-#: peak 101 Test binding
 #: peak 76 Test the corpus oracle's accounting and process failures
 #: peak 103 Test shared IR local promotion and typed-stream semantics
 #: peak 107 Test Tier 1 selection, liveness and native fragments
@@ -219,13 +214,10 @@
 125.2 Test the foreign inputs [2 CPUs]
 115.2 Check the no-recursion rule on the call graph [8 CPUs]
 156.7 Test the calling convention [8 CPUs]
-59.2 Test the static executables with libc [8 CPUs]
 167.6 Test the functions' lanes [2 CPUs]
-60.9 Test the dynamic PIEs [8 CPUs]
 37.6 Test the foreign linker against lld and mold [2 CPUs]
 15.9 Test the per-file jobs [2 CPUs]
 18.3 Test the per-file jobs on the frozen C library corpus, flat [3 CPUs]
-8.4 Test the runtime snapshot [2 CPUs]
 0.2 Test the floors' shared-libc input
 7.2 Test the per-file jobs on the frozen sqlite3.c [2 CPUs]
 29.0 Test SQLite's shell by both tiers against clang's [2 CPUs]
@@ -334,7 +326,6 @@
 46.1 Test the assembly sink against GNU as
 0.5 Assemble a .s and a .S file that -c comes before
 3.8 Test generated-code ISA selection and native records
-7.6 Test binding
 18.6 Test the corpus oracle's accounting and process failures
 6.4 Test shared IR local promotion and typed-stream semantics
 86.6 Test Tier 1 selection, liveness and native fragments
@@ -370,7 +361,7 @@
 10.7 Test volatile accesses and compiler barriers through the IR and Tier 1's opt-in passes
 0.5 Test deferred-body source-position environments
 40.7 Test verified Tier 1 optimization passes
-27.5 Test cleanup landing pads under -fexceptions [1 CPU]
+27.7 Test cleanup landing pads under -fexceptions [1 CPU]
 1.5 Test dataflow bitsets
 0.2 Test the emission metadata protocol
 2.8 Test the tier-neutral emitted function and its frame verifier
