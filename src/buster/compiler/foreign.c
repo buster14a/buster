@@ -175,6 +175,9 @@ typedef enum ForeignKind
 #define BUSTER_FOREIGN_INPUT_WHOLE_ARCHIVE 0x02
 #define BUSTER_FOREIGN_INPUT_AS_NEEDED 0x04
 #define BUSTER_FOREIGN_INPUT_STATIC 0x08
+// -b binary's: the input file is embedded as a synthetic object (foreign_open_input), symbols
+// _binary_<mangled name>_start/_end/_size, as GNU ld's binary target makes it (#5034).
+#define BUSTER_FOREIGN_INPUT_BINARY 0x10
 
 // How a global name is resolved: to a strong, common or weak definition in a loaded object, to a shared library's
 // export, to nothing for a name only weak references refer to (0 in the link), or to nothing for one a strong reference
@@ -1135,6 +1138,30 @@ static ForeignFailure foreign_arguments(ForeignCommand* command, int argc, char*
         {
             flags &= (uint8_t)~BUSTER_FOREIGN_INPUT_STATIC;
         }
+        else if (strcmp(argument, "-b") == 0 || strcmp(argument, "--format") == 0 || foreign_starts_with(argument, "--format="))
+        {
+            // -b binary / --format: the inputs that follow are embedded until the next -b (#5034). The
+            // default formats name this linker's own objects and turn the embedding off.
+            const char* format = foreign_starts_with(argument, "--format=") ? argument + strlen("--format=") : i + 1 < count ? argv[++i] : 0;
+            if (format == 0 || format[0] == 0)
+            {
+                result = foreign_failure(FOREIGN_ERROR_ARGUMENTS, 0, 0, 0);
+                result.argument = (uint32_t)(foreign_starts_with(argument, "--format=") ? i : i - 1);
+            }
+            else if (strcmp(format, "binary") == 0)
+            {
+                flags |= BUSTER_FOREIGN_INPUT_BINARY;
+            }
+            else if (strcmp(format, "elf64-x86-64") == 0 || strcmp(format, "elf64-little-x86-64") == 0)
+            {
+                flags &= (uint8_t)~BUSTER_FOREIGN_INPUT_BINARY;
+            }
+            else
+            {
+                result = foreign_failure(FOREIGN_ERROR_ARGUMENTS, 0, 0, 0);
+                result.argument = (uint32_t)(foreign_starts_with(argument, "--format=") ? i : i - 1);
+            }
+        }
         else if (strcmp(argument, "--start-group") == 0 || strcmp(argument, "--end-group") == 0 || strcmp(argument, "-(") == 0 || strcmp(argument, "-)") == 0)
         {
             // Every archive's definitions are in reach of every reference (see "Archive members").
@@ -1403,6 +1430,117 @@ static String8 foreign_map(const char* path, int* error, ForeignFileIdentity* id
     return result;
 }
 
+// One -b binary input's synthetic object (#5034): a .data holding `content` and the globals
+// _binary_<name>_start/_end (in it) and _size (absolute), <name> the input's path with every byte that is
+// not a letter, digit or underscore turned into one, as GNU ld's binary target names them. In `arena`, or
+// empty when it has no room.
+static String8 foreign_binary_object(Arena* arena, String8 path, String8 content)
+{
+    static const char shstrtab[] = "\0.data\0.symtab\0.strtab\0.shstrtab\0";
+    const uint64_t prefix = 8;  // "_binary_"
+    const uint64_t mangled = path.length;
+    const uint64_t strtab_size = 1 + (prefix + mangled + 5) + (prefix + mangled + 6) + (prefix + mangled + 7);
+    const uint64_t data_offset = sizeof(Elf64_Ehdr);
+    const uint64_t symtab_offset = (data_offset + content.length + 7) & ~(uint64_t)7;
+    const uint64_t strtab_offset = symtab_offset + 5 * sizeof(Elf64_Sym);
+    const uint64_t shstrtab_offset = strtab_offset + strtab_size;
+    const uint64_t shoff = (shstrtab_offset + sizeof(shstrtab) + 7) & ~(uint64_t)7;
+    const uint64_t total = shoff + 5 * sizeof(Elf64_Shdr);
+    uint8_t* buffer = total <= UINT64_MAX ? arena_push(arena, total, 8) : 0;
+    String8 result = { 0 };
+    if (buffer != 0)
+    {
+        memset(buffer, 0, total);
+        Elf64_Ehdr* header = (Elf64_Ehdr*)buffer;
+        memcpy(header->e_ident, ELFMAG, SELFMAG);
+        header->e_ident[EI_CLASS] = ELFCLASS64;
+        header->e_ident[EI_DATA] = ELFDATA2LSB;
+        header->e_ident[EI_VERSION] = EV_CURRENT;
+        header->e_type = ET_REL;
+        header->e_machine = EM_X86_64;
+        header->e_version = EV_CURRENT;
+        header->e_shoff = shoff;
+        header->e_ehsize = sizeof(Elf64_Ehdr);
+        header->e_shentsize = sizeof(Elf64_Shdr);
+        header->e_shnum = 5;
+        header->e_shstrndx = 4;
+        memcpy(buffer + data_offset, content.pointer, content.length);
+        // The string table: the three names, in the order GNU ld's object lists its globals (_end, _size, _start).
+        char* strings = (char*)buffer + strtab_offset;
+        uint64_t at = 1;
+        const char* suffixes[3] = { "_end", "_size", "_start" };
+        uint32_t name_offsets[3] = { 0 };
+        for (uint32_t s = 0; s < 3; s += 1)
+        {
+            name_offsets[s] = (uint32_t)at;
+            memcpy(strings + at, "_binary_", prefix);
+            at += prefix;
+            for (uint64_t c = 0; c < path.length; c += 1)
+            {
+                const unsigned char ch = (unsigned char)path.pointer[c];
+                strings[at++] = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' ? (char)ch : '_';
+            }
+            const uint64_t suffix_length = strlen(suffixes[s]);
+            memcpy(strings + at, suffixes[s], suffix_length);
+            at += suffix_length;
+            strings[at++] = 0;
+        }
+        Elf64_Sym* symbols = (Elf64_Sym*)(buffer + symtab_offset);
+        symbols[1] = (Elf64_Sym){ .st_info = ELF64_ST_INFO(STB_LOCAL, STT_SECTION), .st_shndx = 1 };
+        symbols[2] = (Elf64_Sym){
+            .st_name = name_offsets[0],
+            .st_info = ELF64_ST_INFO(STB_GLOBAL, STT_NOTYPE),
+            .st_value = content.length,
+            .st_shndx = 1,
+        };
+        symbols[3] = (Elf64_Sym){
+            .st_name = name_offsets[1],
+            .st_info = ELF64_ST_INFO(STB_GLOBAL, STT_NOTYPE),
+            .st_value = content.length,
+            .st_shndx = SHN_ABS,
+        };
+        symbols[4] = (Elf64_Sym){
+            .st_name = name_offsets[2],
+            .st_info = ELF64_ST_INFO(STB_GLOBAL, STT_NOTYPE),
+            .st_shndx = 1,
+        };
+        memcpy(buffer + shstrtab_offset, shstrtab, sizeof(shstrtab));
+        Elf64_Shdr* sections = (Elf64_Shdr*)(buffer + shoff);
+        sections[1] = (Elf64_Shdr){
+            .sh_name = 1,
+            .sh_type = SHT_PROGBITS,
+            .sh_flags = SHF_WRITE | SHF_ALLOC,
+            .sh_offset = data_offset,
+            .sh_size = content.length,
+            .sh_addralign = 1,
+        };
+        sections[2] = (Elf64_Shdr){
+            .sh_name = 7,
+            .sh_type = SHT_SYMTAB,
+            .sh_offset = symtab_offset,
+            .sh_size = 5 * sizeof(Elf64_Sym),
+            .sh_link = 3,
+            .sh_info = 2,
+            .sh_addralign = 8,
+            .sh_entsize = sizeof(Elf64_Sym),
+        };
+        sections[3] = (Elf64_Shdr){
+            .sh_name = 15,
+            .sh_type = SHT_STRTAB,
+            .sh_offset = strtab_offset,
+            .sh_size = strtab_size,
+        };
+        sections[4] = (Elf64_Shdr){
+            .sh_name = 23,
+            .sh_type = SHT_STRTAB,
+            .sh_offset = shstrtab_offset,
+            .sh_size = sizeof(shstrtab),
+        };
+        result = (String8){ .pointer = (char*)buffer, .length = total };
+    }
+    return result;
+}
+
 // Tells what an input's bytes are, or records why they aren't an input this linker takes.
 static void foreign_open_bytes(const Foreign* foreign, ForeignLane* lane, ForeignInput* input, uint64_t position, uint32_t index)
 {
@@ -1478,6 +1616,28 @@ static void foreign_open_input(Foreign* foreign, uint32_t index, ForeignLane* la
             ForeignFailure failure = foreign_failure(FOREIGN_ERROR_FILE, position, index, 0);
             failure.system_error = error;
             foreign_fail(lane, failure);
+        }
+        else if (copy != 0 && (input->flags & BUSTER_FOREIGN_INPUT_BINARY) != 0)
+        {
+            // -b binary (#5034): the file's bytes become a synthetic object (foreign_binary_object) in the
+            // lane's arena; the file's own mapping is released here, its content copied into .data.
+            const String8 content = input->bytes;
+            const bool borrowed = input->borrowed;
+            input->bytes = foreign_binary_object(&lane->arena, input->path, content);
+            if (input->bytes.pointer == 0)
+            {
+                foreign_fail(lane, foreign_failure(FOREIGN_ERROR_MEMORY, position, index, 0));
+            }
+            else
+            {
+                if (!borrowed && content.length != 0)
+                {
+                    munmap(content.pointer, content.length);
+                }
+                input->given = true;
+                input->borrowed = false;
+                foreign_open_bytes(foreign, lane, input, position, index);
+            }
         }
         else if (copy != 0)
         {

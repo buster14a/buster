@@ -4536,6 +4536,65 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
         foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "unsupported linker option"),
                             "a malformed max-page-size is refused", diagnostic.pointer);
     }
+    {
+        // -b binary (#5034): the blob is embedded as a synthetic object whose _binary_ symbols carry its
+        // size absolute and its bounds in .data; an unknown format is refused by name.
+        ForeignTestPath blob;
+        snprintf(blob, sizeof(blob), "%s/fdriver_blob.bin", directory);
+        static const char blob_bytes[] = "AB\0\1hello";
+        const bool written = foreign_test_write(blob, blob_bytes, sizeof(blob_bytes) - 1);
+        foreign_test_expect(tally, written, "write binary-embed fixture", 0);
+        if (written)
+        {
+            ForeignTestPath library;
+            ForeignTestPath output;
+            ForeignTestPath errors;
+            snprintf(library, sizeof(library), "%s/fdriver_blob.so", directory);
+            snprintf(output, sizeof(output), "%s/fdriver_blob.out", directory);
+            snprintf(errors, sizeof(errors), "%s/fdriver_blob.err", directory);
+            char* arguments[] = {
+                (char*)"/proc/self/exe",
+                (char*)"link-foreign",
+                (char*)"-shared",
+                (char*)"-b",
+                (char*)"binary",
+                (char*)"-o",
+                library,
+                blob,
+                0,
+            };
+            const bool linked = object_test_run(arguments, output, errors) == 0;
+            const String8 bytes = linked ? foreign_test_read(arena, library) : (String8){ 0 };
+            const ExecutableTestImage image = executable_test_image_of(bytes, ET_DYN);
+            const Elf64_Shdr* dynsym = image.valid ? executable_test_section(&image, ".dynsym") : 0;
+            const Elf64_Shdr* dynstr = image.valid ? executable_test_section(&image, ".dynstr") : 0;
+            const uint64_t count = dynsym != 0 && dynsym->sh_entsize == sizeof(Elf64_Sym) ? dynsym->sh_size / sizeof(Elf64_Sym) : 0;
+            bool start = false;
+            bool size = false;
+            for (uint64_t i = 0; dynstr != 0 && i < count; i += 1)
+            {
+                Elf64_Sym symbol;
+                memcpy(&symbol, bytes.pointer + dynsym->sh_offset + i * sizeof(symbol), sizeof(symbol));
+                const char* text = symbol.st_name < dynstr->sh_size ? bytes.pointer + dynstr->sh_offset + symbol.st_name : "";
+                const uint64_t length = strlen(text);
+                const uint64_t start_suffix = strlen("_fdriver_blob_bin_start");
+                const uint64_t size_suffix = strlen("_fdriver_blob_bin_size");
+                start = start || (length >= start_suffix && strcmp(text + length - start_suffix, "_fdriver_blob_bin_start") == 0);
+                size = size || (length >= size_suffix && strcmp(text + length - size_suffix, "_fdriver_blob_bin_size") == 0 && symbol.st_shndx == SHN_ABS &&
+                                symbol.st_value == sizeof(blob_bytes) - 1);
+            }
+            foreign_test_expect(tally, linked && start && size,
+                                "-b binary embeds the blob with _binary_ start and absolute size symbols", "binary_embed");
+            char* bad[] = {
+                (char*)"-b",
+                (char*)"nosuchformat",
+                blob,
+            };
+            const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "binary_bad_format", bad, BUSTER_ARRAY_LENGTH(bad), arena);
+            foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "invalid input option: -b"),
+                                "an unknown -b format is refused by name", diagnostic.pointer);
+        }
+    }
     // A linker script (#4963): its layout, assignments and entry are honored for a static executable alone.
     ForeignTestPath script_path;
     ForeignTestPath bad_script_path;
