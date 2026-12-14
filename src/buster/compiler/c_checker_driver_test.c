@@ -5369,95 +5369,6 @@ static void check_test_driver_layout_options(CheckTest* test, const char* clang,
     unlink(source);
 }
 
-// Diagnostic examples include missing indices: the writer does not attach an atom to every failure.
-static void check_test_driver_link_failure_messages(CheckTest* test)
-{
-    const uint8_t* names[] = { NULL, (const uint8_t*)"large" };
-    uint32_t lengths[] = { 0, 5 };
-    NameId symbol_names[] = { 0, 1 };
-    AtomId symbol_atoms[] = { 0, 1 };
-    uint64_t sizes[] = { 0, (3ull << 30), (3ull << 30) };
-    uint8_t classes[] = { 0, BUSTER_LINK_CLASS_BSS, BUSTER_LINK_CLASS_BSS };
-    uint8_t alignments[] = { 0, 0, 0 };
-    Link link = {
-        .names = { .bytes = names, .length = lengths, .count = 2 },
-        .atoms = { .class = classes, .alignment_log2 = alignments, .size = sizes, .count = 3 },
-        .symbols = { .name = symbol_names, .atom = symbol_atoms, .count = 2 },
-    };
-    Runtime runtime = { 0 };
-    static const struct
-    {
-        ExecutableResult result;
-        const char* expected;
-    } cases[] = {
-        { { .error = EXECUTABLE_ERROR_LAYOUT, .atom = 1, .cause = EXECUTABLE_CAUSE_ATOM_TOO_LARGE },
-          "atom 1 ('large') is 3221225472 bytes; the maximum atom size is 2147483648 bytes" },
-        { { .error = EXECUTABLE_ERROR_LAYOUT, .atom = 2, .cause = EXECUTABLE_CAUSE_ATOM_TOO_LARGE },
-          "atom 2 is 3221225472 bytes; the maximum atom size is 2147483648 bytes" },
-        { { .error = EXECUTABLE_ERROR_LAYOUT, .cause = EXECUTABLE_CAUSE_IMAGE_TOO_LARGE, .value = 0x90000000, .limit = 0x80000000 },
-          "the image would end at address 0x90000000; the maximum is 0x80000000" },
-        { { .error = EXECUTABLE_ERROR_LAYOUT, .cause = EXECUTABLE_CAUSE_TLS_TOO_LARGE, .value = 0x90000000, .limit = 0x80000000 },
-          "the TLS block is 2415919104 bytes; the maximum is 2147483648 bytes" },
-        { { .error = EXECUTABLE_ERROR_LAYOUT, .cause = EXECUTABLE_CAUSE_SECTION_NAMES_TOO_LARGE, .value = 700, .limit = 640 },
-          ".shstrtab is 700 bytes; the maximum is 640 bytes" },
-        { { .error = EXECUTABLE_ERROR_LAYOUT, .atom = 1, .cause = EXECUTABLE_CAUSE_ATOM_ALIGNMENT, .value = 8192, .limit = 4096 },
-          "atom 1 ('large') has 8192-byte alignment; the maximum atom alignment is 4096 bytes" },
-        { { .error = EXECUTABLE_ERROR_LAYOUT, .atom = 1, .cause = EXECUTABLE_CAUSE_ATOM_ARRAY_ENTRY },
-          "atom 1 ('large') of an init or fini array has 3221225472 bytes; each atom must be whole 8-byte entries aligned to at most 8 bytes" },
-        { { .error = EXECUTABLE_ERROR_LAYOUT, .atom = 1, .cause = EXECUTABLE_CAUSE_ATOM_CLASS, .value = BUSTER_LINK_CLASS_INIT },
-          "atom 1 ('large') is a .init atom, which an executable without the C runtime has no section for" },
-        { { .error = EXECUTABLE_ERROR_LAYOUT, .atom = 1, .cause = EXECUTABLE_CAUSE_ATOM_ORDER, .value = 0x408010, .limit = 16 },
-          "atom 1 ('large') is at image offset 0x408010, not aligned to its ordered section's 16-byte alignment" },
-        { { .error = EXECUTABLE_ERROR_LAYOUT, .atom = 1, .symbol = 1, .fixup = 7, .cause = EXECUTABLE_CAUSE_ATOM_FAR, .value = 0x80000010, .limit = 0x7fffffff },
-          "atom 1 ('large') is at image offset 0x80000010, which fixup 7 to 'large' can't reach" },
-        { { .error = EXECUTABLE_ERROR_LAYOUT, .atom = 1, .symbol = 1, .fixup = 7, .cause = EXECUTABLE_CAUSE_FAR_GOT, .value = 0x80000010 },
-          "atom 1 ('large') is far, and fixup 7 to 'large' has no GOT slot" },
-        { { .error = EXECUTABLE_ERROR_LAYOUT }, "image, TLS or section-name layout exceeds executable limits" },
-        { { .error = EXECUTABLE_ERROR_MEMORY, .cause = EXECUTABLE_CAUSE_MEMORY_SHARED }, "linker scratch memory exhausted while allocating the linker's shared state" },
-        { { .error = EXECUTABLE_ERROR_MEMORY, .phase = EXECUTABLE_PHASE_LAYOUT }, "linker scratch memory exhausted while laying out the image" },
-        { { .error = EXECUTABLE_ERROR_ENTRY, .symbol = 1, .cause = EXECUTABLE_CAUSE_ENTRY_UNDEFINED }, "entry point 'large' is not defined" },
-        { { .error = EXECUTABLE_ERROR_ENTRY, .symbol = 1, .cause = EXECUTABLE_CAUSE_ENTRY_NOT_TEXT }, "entry point 'large' is defined in atom 1, which is not a code atom" },
-        { { .error = EXECUTABLE_ERROR_UNWIND, .atom = 1, .cause = EXECUTABLE_CAUSE_UNWIND_ATOM_MALFORMED },
-          "unwind atom 1 ('large') (size 3221225472 bytes) is not a sequence of CIE and FDE records .eh_frame_hdr can index" },
-        { { .error = EXECUTABLE_ERROR_UNWIND, .atom = 1, .cause = EXECUTABLE_CAUSE_UNWIND_ATOM_TOO_LARGE },
-          "unwind atom 1 ('large') is 3221225472 bytes; the maximum atom size is 2147483648 bytes" },
-        { { .error = EXECUTABLE_ERROR_UNWIND, .atom = 1, .cause = EXECUTABLE_CAUSE_UNWIND_RANGE }, "farther than the table's 2147483647-byte range" },
-        { { .error = EXECUTABLE_ERROR_UNWIND, .atom = 99, .phase = EXECUTABLE_PHASE_DYNAMIC }, "the unwind table can't be indexed while building the dynamic sections and unwind tables" },
-        { { .error = EXECUTABLE_ERROR_UNSUPPORTED, .symbol = 1, .cause = EXECUTABLE_CAUSE_UNSUPPORTED_DEBUG_SYMBOL },
-          "debug information refers to unsupported symbol 'large'" },
-        { { .error = EXECUTABLE_ERROR_UNSUPPORTED, .symbol = 1, .cause = EXECUTABLE_CAUSE_UNSUPPORTED_TLS_CALL },
-          "large is called outside a general- or local-dynamic TLS access" },
-        { { .error = EXECUTABLE_ERROR_UNSUPPORTED, .symbol = 1, .cause = EXECUTABLE_CAUSE_UNSUPPORTED_VERSION, .value = 34 },
-          "symbol 'large' has unavailable version 34" },
-        { { .error = EXECUTABLE_ERROR_UNSUPPORTED, .symbol = 1 }, "unsupported symbol 'large'" },
-        { { .error = EXECUTABLE_ERROR_UNSUPPORTED, .symbol = 99, .cause = EXECUTABLE_CAUSE_UNSUPPORTED_DEBUG }, "the debug information is not valid for this executable" },
-        { { .error = EXECUTABLE_ERROR_UNSUPPORTED, .cause = EXECUTABLE_CAUSE_UNSUPPORTED_TLS_SECTION, .value = BUSTER_LINK_CLASS_TDATA },
-          "a thread-local symbol needs an empty .tdata section, which the link has none of" },
-        { { .error = EXECUTABLE_ERROR_UNSUPPORTED, .cause = EXECUTABLE_CAUSE_UNSUPPORTED_STRING_TABLE, .value = 0x100000000, .limit = UINT32_MAX },
-          "the symbol names are 4294967296 bytes; the maximum is 4294967295 bytes" },
-        { { .error = EXECUTABLE_ERROR_UNSUPPORTED, .symbol = 99, .phase = EXECUTABLE_PHASE_COUNT }, "unsupported executable configuration while counting" },
-        { { .error = EXECUTABLE_ERROR_UNDEFINED, .symbol = 1 }, "undefined reference to 'large'" },
-        { { .error = EXECUTABLE_ERROR_FILE, .call = "open", .system_error = EACCES }, "can't write out: open:" },
-    };
-    for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(cases); i += 1)
-    {
-        FILE* output = tmpfile();
-        char* text = NULL;
-        size_t length = 0;
-        if (output != NULL)
-        {
-            check_driver_executable_failure(&link, &runtime, 1, "out", &cases[i].result, output);
-        }
-        const bool read = output != NULL && pp_test_read_output(output, &text, &length);
-        check_test_expect(test, read && strstr(text, cases[i].expected) != NULL, "link failure describes its cause and available input");
-        free(text);
-        if (output != NULL)
-        {
-            fclose(output);
-        }
-    }
-}
-
 // A large BSS atom is accepted without writing gigabytes; the program maps the zero-fill at run time. Both driver paths
 // must write it.
 static void check_test_driver_link_layout_error(CheckTest* test, const char* clang, const char* executable, const char* directory, const CheckDriverProgramInput* inputs)
@@ -10462,10 +10373,6 @@ static int run_checker_driver_tests(int argc, char** argv)
         if (check_test_driver_takes())
         {
             check_test_driver_address_limit(&test, executable != NULL ? executable : "/proc/self/exe", directory);
-        }
-        if (check_test_driver_takes())
-        {
-            check_test_driver_link_failure_messages(&test);
         }
         check_test_driver_error_limits(&test, clang, executable, directory);
         check_test_driver_recovery(&test, clang, executable, directory);

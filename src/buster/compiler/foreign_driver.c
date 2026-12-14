@@ -86,6 +86,12 @@ struct ForeignDriver
     // A link whose failure prints nothing (#3817): the C driver's of the tape path's objects, which it then makes
     // again from the full pipeline's, whose link reports its own.
     bool quiet;
+    // The C driver's link (check_driver_mixed_link, #5001): a name nothing defines is its error, worded as GNU ld
+    // words it ("undefined reference"), and one of `system_names`, which a system header declared in one of its C
+    // units, names the library a function the C library doesn't have needs (-lm for libm's).
+    bool c_driver;
+    const String8* system_names;
+    uint32_t system_name_count;
     // Pad plain TEXT/RODATA/DATA/BSS atoms with slack slots so incremental updates grow in place.
     bool incremental;
 };
@@ -970,6 +976,19 @@ static void foreign_driver_version_error(const Foreign* foreign)
     }
 }
 
+// The C driver's words for a name its link leaves undefined (ForeignDriver.c_driver): GNU ld's, and where a system
+// header declared the name, the library its function needs.
+static void foreign_driver_undefined_error(const ForeignDriver* driver, const uint8_t* name, uint32_t length)
+{
+    bool system = false;
+    for (uint32_t i = 0; i < driver->system_name_count; i += 1)
+    {
+        system |= driver->system_names[i].length == length && memcmp(driver->system_names[i].pointer, name, length) == 0;
+    }
+    fprintf(stderr, "error: undefined reference to '%.*s'%s\n", (int)length, (const char*)name,
+            system ? ", which a system header declares: its library isn't linked (-lm links libm's functions)" : "");
+}
+
 static void foreign_driver_conversion_error(const Foreign* foreign, ForeignLinkResult result, RuntimeKind kind)
 {
     // GNU ld's refusal of a copy relocation against a protected definition (#4905), naming its library.
@@ -1045,6 +1064,27 @@ static void foreign_driver_conversion_error(const Foreign* foreign, ForeignLinkR
             }
         }
         fprintf(stderr, " (section %u, relocation %u, offset %llu)\n", result.import.section, result.import.relocation, (unsigned long long)result.import.offset);
+    }
+}
+
+// A conversion's refusal: a name the C driver's link leaves undefined or finds defined twice in its words
+// (foreign_driver_undefined_error), any other as link-foreign words it.
+static void foreign_driver_link_error(const ForeignDriver* driver, const Foreign* foreign, ForeignLinkResult result)
+{
+    const bool named = driver->c_driver && result.name != 0 && result.name <= foreign->names.count;
+    const uint8_t* const name = named ? foreign->names.bytes[result.name - 1] : NULL;
+    const uint32_t length = named ? foreign->names.length[result.name - 1] : 0;
+    if (named && result.error == FOREIGN_LINK_ERROR_UNDEFINED)
+    {
+        foreign_driver_undefined_error(driver, name, length);
+    }
+    else if (named && result.error == FOREIGN_LINK_ERROR_DUPLICATE)
+    {
+        fprintf(stderr, "error: multiple definition of '%.*s'\n", (int)length, (const char*)name);
+    }
+    else
+    {
+        foreign_driver_conversion_error(foreign, result, driver->kind);
     }
 }
 
@@ -1580,7 +1620,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
         succeeded = result.error == FOREIGN_LINK_ERROR_NONE;
         if (!succeeded && !driver.quiet)
         {
-            foreign_driver_conversion_error(&foreign, result, driver.kind);
+            foreign_driver_link_error(&driver, &foreign, result);
         }
     }
     ends[FOREIGN_DRIVER_STAGE_CONVERT] = foreign_driver_now();
@@ -1617,7 +1657,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
         succeeded = result.error == FOREIGN_LINK_ERROR_NONE;
         if (!succeeded && !driver.quiet)
         {
-            foreign_driver_conversion_error(&foreign, result, driver.kind);
+            foreign_driver_link_error(&driver, &foreign, result);
         }
     }
     ends[FOREIGN_DRIVER_STAGE_MERGE_STRINGS] = foreign_driver_now();
