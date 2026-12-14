@@ -2440,6 +2440,7 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
     while (pos < len && count < limit)
     {
         // Note: eng->src has BUSTER_WF_SRC_PAD (256) zero bytes after len; 0x00 maps to cls=0 (ws=1, special=0).
+        _mm_prefetch((const char*)(src + pos + 1024u), _MM_HINT_T0);
         __m512i v = _mm512_loadu_si512((const void*)(src + pos));
         __m512i cls = _mm512_or_si512(_mm512_permutex2var_epi8(lut_lo, v, lut_hi), _mm512_and_si512(v, v_80));
 
