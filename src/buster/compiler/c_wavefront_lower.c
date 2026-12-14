@@ -13370,19 +13370,26 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
         eng->decl_alias_target_id = 0u;
         // tile->kind has BUSTER_WF_TILE_PAD (64) zero bytes after count -> lookahead is always in-bounds!
         const uint8_t k1 = kinds[p + 1u];
-        if (__builtin_expect(k0 == WF_TOK_KW_INT && k1 == WF_TOK_IDENT, 0))
+        if (((uint32_t)(k0 - WF_TOK_KW_VOID) <= 4u || k0 == WF_TOK_KW_DOUBLE || k0 == WF_TOK_KW_FLOAT) &&
+            (k1 == WF_TOK_IDENT || (k1 == WF_TOK_STAR && kinds[p + 2u] == WF_TOK_IDENT)))
         {
-            p += 1u;
-            name_id = datas[p++];
-            eng->last_ty_extra = 0u;
-            eng->ident_ty_extra[name_id] = 0u;
-        }
-        else if (__builtin_expect(k0 == WF_TOK_KW_VOID && k1 == WF_TOK_IDENT, 0))
-        {
-            base_ty = wf_ty_void();
-            spec_ty = base_ty;
-            p += 1u;
-            name_id = datas[p++];
+            static const uint32_t wf_lt_prim5[5] = {
+                BUSTER_WF_TY_VOID, 0u, 1u, 2u, 3u,
+            };
+            spec_ty = (k0 <= WF_TOK_KW_LONG) ? wf_lt_prim5[k0 - WF_TOK_KW_VOID]
+                                             : (k0 == WF_TOK_KW_DOUBLE ? wf_ty_float(true) : wf_ty_float(false));
+            if (k1 == WF_TOK_STAR)
+            {
+                base_ty = wf_ty_ptr(spec_ty, 0u);
+                name_id = datas[p + 2u];
+                p += 3u;
+            }
+            else
+            {
+                base_ty = spec_ty;
+                name_id = datas[p + 1u];
+                p += 2u;
+            }
             eng->last_ty_extra = 0u;
             eng->ident_ty_extra[name_id] = 0u;
         }
@@ -13490,10 +13497,10 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
             eng->last_ty_extra = 8u;
             wf_set_ty_extra(eng, name_id, 1u);
         }
-        else if (k0 == WF_TOK_KW_CONST && k1 == WF_TOK_KW_CHAR &&
+        else if (k0 == WF_TOK_KW_CONST && (k1 == WF_TOK_KW_CHAR || k1 == WF_TOK_KW_VOID) &&
                  kinds[p + 2u] == WF_TOK_STAR && kinds[p + 3u] == WF_TOK_IDENT)
         {
-            spec_ty = wf_ty_scalar(0u, false);
+            spec_ty = (k1 == WF_TOK_KW_CHAR) ? wf_ty_scalar(0u, false) : wf_ty_void();
             base_ty = wf_ty_ptr(spec_ty, 0u);
             name_id = datas[p + 3u];
             p += 4u;
@@ -13508,15 +13515,6 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
             base_ty = wf_ty_ptr(spec_ty, 0u);
             name_id = datas[p + 3u];
             p += 4u;
-            eng->last_ty_extra = 0u;
-            eng->ident_ty_extra[name_id] = 0u;
-        }
-        else if (k0 == WF_TOK_KW_VOID && k1 == WF_TOK_STAR && kinds[p + 2u] == WF_TOK_IDENT)
-        {
-            spec_ty = wf_ty_void();
-            base_ty = wf_ty_ptr(spec_ty, 0u);
-            name_id = datas[p + 2u];
-            p += 3u;
             eng->last_ty_extra = 0u;
             eng->ident_ty_extra[name_id] = 0u;
         }
@@ -13705,6 +13703,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                         const uint32_t ps = p + 1u;
                         const uint32_t plen = rp - ps;
                         bool has_brace_or_str = false;
+                        __m512i vk_first = _mm512_setzero_si512();
                         if (plen > 0u)
                         {
                             const __m512i v_lb = _mm512_set1_epi8((char)WF_TOK_LBRACE);
@@ -13712,9 +13711,9 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                             if (__builtin_expect(plen <= 64u, 1))
                             {
                                 const __mmask64 rm = plen == 64u ? ~(__mmask64)0 : ((UINT64_C(1) << plen) - 1u);
-                                const __m512i vk = _mm512_maskz_loadu_epi8(rm, kinds + ps);
-                                has_brace_or_str = ((uint64_t)(_mm512_mask_cmpeq_epi8_mask(rm, vk, v_lb) |
-                                                               _mm512_mask_cmpeq_epi8_mask(rm, vk, v_str)) != 0u);
+                                vk_first = _mm512_loadu_si512((const void*)(kinds + ps));
+                                has_brace_or_str = ((uint64_t)(_mm512_mask_cmpeq_epi8_mask(rm, vk_first, v_lb) |
+                                                               _mm512_mask_cmpeq_epi8_mask(rm, vk_first, v_str)) != 0u);
                             }
                             else
                             {
@@ -13722,7 +13721,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                                 {
                                     const uint32_t rem = plen - si;
                                     const __mmask64 rm = rem >= 64u ? ~(__mmask64)0 : ((UINT64_C(1) << rem) - 1u);
-                                    const __m512i vk = _mm512_maskz_loadu_epi8(rm, kinds + ps + si);
+                                    const __m512i vk = _mm512_loadu_si512((const void*)(kinds + ps + si));
                                     if ((uint64_t)(_mm512_mask_cmpeq_epi8_mask(rm, vk, v_lb) |
                                                    _mm512_mask_cmpeq_epi8_mask(rm, vk, v_str)) != 0u)
                                     {
@@ -13770,8 +13769,28 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                                     eng->lazy_tok_used = off + plen;
                                     if (plen > 0u)
                                     {
-                                        memcpy(eng->lazy_tok_k + off, kinds + ps, plen);
-                                        memcpy(eng->lazy_tok_d + off, datas + ps, (size_t)plen * sizeof(uint32_t));
+                                        if (__builtin_expect(plen <= 16u && off + 16u <= eng->lazy_tok_cap, 1))
+                                        {
+                                            _mm_storeu_si128((__m128i*)(eng->lazy_tok_k + off), _mm512_castsi512_si128(vk_first));
+                                            _mm512_storeu_si512((void*)(eng->lazy_tok_d + off), _mm512_loadu_si512((const void*)(datas + ps)));
+                                        }
+                                        else if (__builtin_expect(plen <= 64u && off + 64u <= eng->lazy_tok_cap, 1))
+                                        {
+                                            _mm512_storeu_si512((void*)(eng->lazy_tok_k + off), vk_first);
+                                            uint32_t ci = 0u;
+                                            do
+                                            {
+                                                _mm512_storeu_si512((void*)(eng->lazy_tok_d + off + ci),
+                                                                    _mm512_loadu_si512((const void*)(datas + ps + ci)));
+                                                ci += 16u;
+                                            }
+                                            while (ci < plen);
+                                        }
+                                        else
+                                        {
+                                            memcpy(eng->lazy_tok_k + off, kinds + ps, plen);
+                                            memcpy(eng->lazy_tok_d + off, datas + ps, (size_t)plen * sizeof(uint32_t));
+                                        }
                                     }
                                     const uint32_t pidx = ++eng->lazy_proto_count;
                                     eng->lazy_protos[pidx] = (WfLazyProto){ .tok_off = off, .tok_len = plen, .ret_type = base_ty, .name_id = name_id };
