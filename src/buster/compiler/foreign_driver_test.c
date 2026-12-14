@@ -7,6 +7,9 @@
 // The output starts as a sentinel, so both successful replacement and failure preservation are observable. Archive
 // winners, scoped input options, GC, string pooling and dynamic dependencies are checked in the resulting programs.
 
+// foreign_driver_test_link_traced's, which stops a link at its exit.
+#include <sys/ptrace.h>
+
 #define BUSTER_FOREIGN_DRIVER_TEST_ARGUMENTS 64
 
 typedef enum ForeignDriverTestFixture
@@ -463,7 +466,8 @@ static bool foreign_driver_test_same(String8 left, String8 right)
 
 // Execute the output path directly: env would parse a path containing '=' as another assignment. Borrow every
 // inherited entry except LD_LIBRARY_PATH, replacing all its occurrences without changing the process environment.
-static int foreign_driver_test_run(const char* directory, const char* executable, const char* output, const char* errors, Arena* arena)
+// Returns the exit status, or -1, as object_test_run_status does, with how the run ended in `run`.
+static int foreign_driver_test_run_status(const char* directory, const char* executable, const char* output, const char* errors, Arena* arena, ObjectTestRun* run)
 {
     const uint64_t saved = arena->length;
     char library_path[BUSTER_FOREIGN_TEST_PATH_BYTES + 32];
@@ -489,9 +493,159 @@ static int foreign_driver_test_run(const char* directory, const char* executable
         environment[used] = library_path;
         environment[used + 1] = 0;
         char* arguments[] = { (char*)executable, 0 };
-        result = object_test_run_environment(arguments, output, errors, environment);
+        result = object_test_run_status(arguments, output, errors, environment, run);
+    }
+    else
+    {
+        *run = (ObjectTestRun){
+            .spawn_error = ENOMEM,
+        };
     }
     arena_pop_to(arena, saved);
+    return result;
+}
+
+static int foreign_driver_test_run(const char* directory, const char* executable, const char* output, const char* errors, Arena* arena)
+{
+    ObjectTestRun run;
+    return foreign_driver_test_run_status(directory, executable, output, errors, arena, &run);
+}
+
+// How `run` ended, into `text`: the spawn's error, waitpid's, the timeout, the signal or the exit status, and then the
+// first line of what the program wrote to the file at `errors`, read from `arena` (and popped), if it wrote any.
+static void foreign_driver_test_describe(const ObjectTestRun* run, const char* errors, Arena* arena, char* text, uint64_t capacity)
+{
+    int length = 0;
+    if (run->spawn_error != 0)
+    {
+        length = snprintf(text, capacity, "spawn error %d (%s)", run->spawn_error, strerror(run->spawn_error));
+    }
+    else if (run->wait_error != 0)
+    {
+        length = snprintf(text, capacity, "waitpid error %d (%s)", run->wait_error, strerror(run->wait_error));
+    }
+    else if (run->timed_out)
+    {
+        length = snprintf(text, capacity, "still running after %u s, killed", (unsigned)BUSTER_OBJECT_TEST_RUN_SECONDS);
+    }
+    else if (WIFSIGNALED(run->status))
+    {
+        length = snprintf(text, capacity, "killed by signal %d (%s)", WTERMSIG(run->status), strsignal(WTERMSIG(run->status)));
+    }
+    else
+    {
+        length = snprintf(text, capacity, "exit status %d", WIFEXITED(run->status) ? WEXITSTATUS(run->status) : -1);
+    }
+    const uint64_t saved = arena->length;
+    const String8 printed = foreign_test_read(arena, errors);
+    const uint64_t used = length > 0 && (uint64_t)length < capacity ? (uint64_t)length : capacity - 1;
+    if (run->spawn_error == 0 && printed.pointer != 0 && printed.length != 0)
+    {
+        const int line = (int)strcspn(printed.pointer, "\n");
+        snprintf(text + used, capacity - used, ", stderr: %.*s", line < 160 ? line : 160, printed.pointer);
+    }
+    arena_pop_to(arena, saved);
+}
+
+// Where `ready`, runs the program at `executable` (foreign_driver_test_run, with its stdout and stderr in the files
+// at `output` and `errors`) and expects it to exit with 42. A failed run's detail is `name` and how the run ended
+// (foreign_driver_test_describe), so that a failure seen once, in a merge queue's candidate, says which way it failed.
+static void foreign_driver_test_expect_runs(ForeignTestTally* tally, bool ready, const char* what, const char* name, const char* directory, const char* executable, const char* output, const char* errors, Arena* arena)
+{
+    ObjectTestRun run = { 0 };
+    const int status = ready ? foreign_driver_test_run_status(directory, executable, output, errors, arena, &run) : -1;
+    char detail[BUSTER_FOREIGN_TEST_PATH_BYTES + 512];
+    char how[384];
+    if (!ready)
+    {
+        snprintf(how, sizeof(how), "not run: what it needs failed before it");
+    }
+    else
+    {
+        foreign_driver_test_describe(&run, errors, arena, how, sizeof(how));
+    }
+    snprintf(detail, sizeof(detail), "%s: %s", name, how);
+    foreign_test_expect(tally, status == 42, what, detail);
+}
+
+// Runs link-foreign's command line `arguments` (from /proc/self/exe) with stdout and stderr in the files at `output` and
+// `errors` and the null-terminated `environment`, for up to BUSTER_OBJECT_TEST_RUN_SECONDS, as
+// object_test_run_environment does, but traced: stopped at the start of its exit (PTRACE_O_TRACEEXIT), before its
+// address space goes, it waits while the program at `executable` runs (foreign_driver_test_run_status, with its stdout
+// and stderr in the files at `exit_output` and `exit_errors`) into `run`, and then ends. Returns the command's exit
+// status, or -1 if it couldn't start, was killed by a signal or ran out of time; `run` holds ECHILD as its spawn's error
+// if the command never stopped at its exit (as where the kernel refuses to trace it). That run finds the output closed
+// only if the command closed it before its exit: a run after the command's end finds it closed whenever nothing else
+// holds the command's address space as it exits, which is nearly always (#5055).
+static int foreign_driver_test_link_traced(char* const* arguments, const char* output, const char* errors, char* const* environment, const char* directory, const char* executable, const char* exit_output, const char* exit_errors, Arena* arena, ObjectTestRun* run)
+{
+    *run = (ObjectTestRun){
+        .spawn_error = ECHILD,
+    };
+    int result = -1;
+    const pid_t child = fork();
+    if (child == 0)
+    {
+        // Only what a child of a process with other threads may call before its exec.
+        const int out = open(output, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+        const int err = open(errors, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+        if (out >= 0 && err >= 0 && dup2(out, 1) == 1 && dup2(err, 2) == 2 && ptrace(PTRACE_TRACEME, 0, 0, 0) == 0)
+        {
+            execve(arguments[0], arguments, environment);
+        }
+        _exit(127);
+    }
+    // The exec's stop, then the exit's, and the end; any other stop is a signal, which goes on to the command.
+    int status = 0;
+    const bool stopped = child > 0 && waitpid(child, &status, 0) == child && WIFSTOPPED(status);
+    bool traced = stopped && ptrace(PTRACE_SETOPTIONS, child, 0, (void*)(intptr_t)(PTRACE_O_TRACEEXIT | PTRACE_O_EXITKILL)) == 0;
+    int forwarded = 0;
+    bool ended = false;
+    uint64_t milliseconds = 0;
+    const struct timespec pause = {
+        .tv_sec = 0,
+        .tv_nsec = 1000000,
+    };
+    while (traced && !ended && milliseconds < 1000ull * BUSTER_OBJECT_TEST_RUN_SECONDS)
+    {
+        traced = ptrace(PTRACE_CONT, child, 0, (void*)(intptr_t)forwarded) == 0;
+        forwarded = 0;
+        pid_t waited = 0;
+        while (traced && waited == 0 && milliseconds < 1000ull * BUSTER_OBJECT_TEST_RUN_SECONDS)
+        {
+            waited = waitpid(child, &status, WNOHANG);
+            if (waited < 0 && errno == EINTR)
+            {
+                waited = 0;
+            }
+            if (waited == 0)
+            {
+                nanosleep(&pause, 0);
+                milliseconds += 1;
+            }
+        }
+        traced = traced && waited == child;
+        ended = traced && (WIFEXITED(status) || WIFSIGNALED(status));
+        if (ended)
+        {
+            result = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+        }
+        else if (traced && status >> 8 == (SIGTRAP | (PTRACE_EVENT_EXIT << 8)))
+        {
+            foreign_driver_test_run_status(directory, executable, exit_output, exit_errors, arena, run);
+        }
+        else if (traced)
+        {
+            forwarded = WSTOPSIG(status) == SIGTRAP ? 0 : WSTOPSIG(status);
+        }
+    }
+    // A command that stopped but didn't end in time, or that the trace lost, is ended here; one that never stopped (its
+    // exec or its trace failed) has gone.
+    if (stopped && !ended)
+    {
+        kill(child, SIGKILL);
+        waitpid(child, &status, 0);
+    }
     return result;
 }
 
@@ -1976,7 +2130,7 @@ static void foreign_driver_test_time(ForeignTestTally* tally, const char* direct
         else
         {
             foreign_test_expect(tally, status == 0 && complete && restored, "--time reports every stage and phase, and the lanes it ran on", errors);
-            foreign_test_expect(tally, status == 0 && foreign_driver_test_run(directory, executable, output, errors, arena) == 42, "a link with --time runs", executable);
+            foreign_driver_test_expect_runs(tally, status == 0, "a link with --time runs", executable, directory, executable, output, errors, arena);
         }
     }
 }
@@ -2046,17 +2200,15 @@ static void foreign_driver_test_unstarted(ForeignTestTally* tally, const char* d
         if (laned)
         {
             const String8 diagnostic = foreign_test_read(arena, errors);
-            foreign_test_expect(tally, exited == 0 && diagnostic.length == 0 && foreign_driver_test_run(directory, executable, output, errors, arena) == 42,
-                                "a link of --lanes whose threads can't start runs on one lane", errors);
+            foreign_driver_test_expect_runs(tally, exited == 0 && diagnostic.length == 0, "a link of --lanes whose threads can't start runs on one lane", errors, directory, executable, output, errors, arena);
         }
         else if (way == 2 && !skipped)
         {
-            foreign_test_expect(tally, exited == 0 && foreign_driver_test_run(directory, executable, output, errors, arena) == 42,
-                                "a link that chose its lanes runs on one when its threads can't start", executable);
+            foreign_driver_test_expect_runs(tally, exited == 0, "a link that chose its lanes runs on one when its threads can't start", executable, directory, executable, output, errors, arena);
         }
         else if (!skipped)
         {
-            foreign_test_expect(tally, exited == 0 && foreign_driver_test_run(directory, executable, output, errors, arena) == 42, "a link on one lane starts no thread", executable);
+            foreign_driver_test_expect_runs(tally, exited == 0, "a link on one lane starts no thread", executable, directory, executable, output, errors, arena);
         }
     }
 }
@@ -2067,7 +2219,12 @@ static void foreign_driver_test_unstarted(ForeignTestTally* tally, const char* d
 // GC, unwind deduplication and string merging after the conversion; and by default, whatever lanes its objects' bytes
 // then pay for (#594), the most the command takes (BUSTER_FOREIGN_DRIVER_LANES, at most the CPUs' cores, #905, and its
 // lane 1, which counts them, where one core leaves it no other), for a small object and for the large one, whose link on
-// the lanes its bytes pay for writes the bytes of its link on one lane, which starts none. Each program must still run.
+// the lanes its bytes pay for writes the bytes of its link on one lane, which starts none. Each program must still run:
+// after the command has ended, and from the command's exit, which the test stops with ptrace before the command's
+// address space goes (foreign_driver_test_link_traced, #5055). An output that the command still held open for writing
+// as it exited, as the large link's shared mapping of it did until the address space was torn down, fails the run from
+// the exit with ETXTBSY every time, and the run after the end whenever the teardown comes after the command's parent
+// has seen it end.
 static void foreign_driver_test_threads(ForeignTestTally* tally, const char* directory, ForeignDriverTestFiles* files, Arena* arena, String8 interpreter, bool large)
 {
     static const char counter[] = "#define _GNU_SOURCE\n"
@@ -2204,6 +2361,19 @@ static void foreign_driver_test_threads(ForeignTestTally* tally, const char* dir
         }
         unlink(counted);
         unlink(lanes_counted);
+        // Traced, so that its program runs from the command's exit as well (foreign_driver_test_link_traced); but not
+        // under AddressSanitizer, whose leak check stops the process's threads with ptrace as it exits, which a traced
+        // process refuses: such a build's program runs after the command's end alone.
+#if __has_feature(address_sanitizer)
+        const bool traced = false;
+#else
+        const bool traced = true;
+#endif
+        ForeignTestPath exit_output;
+        ForeignTestPath exit_errors;
+        snprintf(exit_output, sizeof(exit_output), "%s.exit.out", executable);
+        snprintf(exit_errors, sizeof(exit_errors), "%s.exit.err", executable);
+        ObjectTestRun at_exit = { 0 };
         int status = -1;
         if (environment != 0)
         {
@@ -2211,7 +2381,7 @@ static void foreign_driver_test_threads(ForeignTestTally* tally, const char* dir
             environment[used + 1] = count_path;
             environment[used + 2] = lanes_path;
             environment[used + 3] = 0;
-            status = object_test_run_environment(arguments, output, errors, environment);
+            status = traced ? foreign_driver_test_link_traced(arguments, output, errors, environment, directory, executable, exit_output, exit_errors, arena, &at_exit) : object_test_run_environment(arguments, output, errors, environment);
         }
         const String8 text = foreign_test_read(arena, counted);
         const String8 lanes_text = foreign_test_read(arena, lanes_counted);
@@ -2236,31 +2406,28 @@ static void foreign_driver_test_threads(ForeignTestTally* tally, const char* dir
                  lanes_text.pointer != 0 ? (int)strcspn(lanes_text.pointer, "\n") : 0, lanes_text.pointer != 0 ? lanes_text.pointer : "", lanes);
         const bool ran = !on_large || large;
         foreign_test_expect(tally, !ran || (status == 0 && started), "link-foreign starts a thread per lane past the first, once for the command", detail);
-        int ran_status = -1;
-        if (ran && status == 0)
+        // Its program's run from the command's exit: an output that the command still held open for writing as it exited
+        // fails it with ETXTBSY every time.
+        const bool exit_ran = at_exit.spawn_error == 0 && at_exit.wait_error == 0 && !at_exit.timed_out && WIFEXITED(at_exit.status) && WEXITSTATUS(at_exit.status) == 42;
+        char exit_how[384];
+        char exit_detail[BUSTER_FOREIGN_TEST_PATH_BYTES + 512];
+        if (at_exit.spawn_error == ECHILD)
         {
-            // A run starved of processes or memory by the commands beside this one (a merge-queue
-            // candidate failed way 5 this way while way 6's byte-identical output ran) is retried a few
-            // times; -1 (couldn't start, signal or timeout) and 127 (the loader could not start it) are
-            // the resource answers, and any other status is the program's own.
-            for (uint32_t attempt = 0; attempt < 5; attempt += 1)
-            {
-                ran_status = foreign_driver_test_run(directory, executable, output, errors, arena);
-                if (ran_status == 42 || (ran_status != -1 && ran_status != 127) || attempt + 1 == 5)
-                {
-                    break;
-                }
-                const struct timespec pause = {
-                    .tv_sec = 0,
-                    .tv_nsec = 250000000,
-                };
-                nanosleep(&pause, 0);
-            }
+            snprintf(exit_how, sizeof(exit_how), "the command never stopped at its exit");
         }
-        char run_detail[BUSTER_FOREIGN_TEST_PATH_BYTES + 32];
-        snprintf(run_detail, sizeof(run_detail), "%s: run status %d", executable, ran_status);
-        foreign_test_expect(tally, !ran || (status == 0 && ran_status == 42), "a link on the command's threads runs",
-                            run_detail);
+        else
+        {
+            foreign_driver_test_describe(&at_exit, exit_errors, arena, exit_how, sizeof(exit_how));
+        }
+        snprintf(exit_detail, sizeof(exit_detail), "%s: %s", executable, exit_how);
+        foreign_test_expect(tally, !ran || !traced || (status == 0 && exit_ran), "a link on the command's threads runs from the command's exit, its output closed", exit_detail);
+        // And after the command has ended, once: the merge queue's failures of this run (six candidates, 2026-12-12 to
+        // 2026-12-14) were ETXTBSY from an output the command still held open (#5055), which retrying the run hid
+        // rather than fixed. A spawn starved of processes or memory is retried by object_test_run_status itself.
+        if (ran)
+        {
+            foreign_driver_test_expect_runs(tally, status == 0, "a link on the command's threads runs", executable, directory, executable, output, errors, arena);
+        }
         arena_pop_to(arena, saved);
         // Read after the pop: the large link's bytes stay below the next way's pushes.
         if (way == 5 && ran)
@@ -2411,8 +2578,7 @@ static void foreign_driver_test_exit(ForeignTestTally* tally, const char* direct
         snprintf(detail, sizeof(detail), "%s: %s %s", executable, lanes[way / 4], settings[way % 4]);
         foreign_test_expect(tally, status == 0 && foreign_driver_test_contains(report, "link-foreign: ") && foreign_driver_test_contains(report, "  release "),
                             "link-foreign links and reports its stages whole, however its process exits", detail);
-        foreign_test_expect(tally, status == 0 && foreign_driver_test_run(directory, executable, output, errors, arena) == 42, "a link by a process that leaves its memory to its exit runs",
-                            detail);
+        foreign_driver_test_expect_runs(tally, status == 0, "a link by a process that leaves its memory to its exit runs", detail, directory, executable, output, errors, arena);
         arena_pop_to(arena, saved);
         // Read after the pop: the first link's bytes stay below the next way's pushes.
         if (way == 0)
