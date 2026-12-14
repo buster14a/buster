@@ -705,6 +705,10 @@ struct ExecutableOptions
     const LinkerScript* script;
     // -z max-page-size's value (0 to keep the layout's own alignment): a scripted layout's PT_LOAD alignment.
     uint64_t max_page_size;
+    // --image-base's value (has_image_base): the image base, page-aligned down by the layout, instead of
+    // the kind's own (BUSTER_EXECUTABLE_BASE, or 0 for a PIE) (#5034).
+    uint64_t image_base;
+    bool has_image_base;
     // --orphan-handling's: 0 unset, 1 warn/place, 2 error. Only a scripted layout places orphans.
     uint32_t orphan_handling;
     // For a link whose atoms' bytes are borrowed from files mapped privately (link-foreign's): each chunk is copied into

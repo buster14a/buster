@@ -1621,7 +1621,7 @@ struct ExecutableCounts
 // checks below.
 static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts* counts, uint32_t lanes, uint64_t got_slots, bool dynamic, bool pie, bool crt,
                                bool runtime, const uint64_t* linker_bytes, const uint64_t* linker_alignments, const uint32_t* linker_pieces, const String8* note_names,
-                               uint64_t page_size)
+                               uint64_t page_size, uint64_t image_base, bool has_image_base)
 {
     *layout = (ExecutableLayout){ 0 };
     memcpy(layout->note_names, note_names, sizeof(layout->note_names));
@@ -1630,7 +1630,7 @@ static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts*
     layout->crt = crt;
     layout->runtime = runtime;
     layout->page_size = page_size != 0 ? page_size : BUSTER_EXECUTABLE_PAGE_BYTES;
-    layout->base = pie ? 0 : executable_align(BUSTER_EXECUTABLE_BASE, layout->page_size);
+    layout->base = has_image_base ? image_base & ~(layout->page_size - 1) : pie ? 0 : executable_align(BUSTER_EXECUTABLE_BASE, layout->page_size);
     uint64_t bytes[BUSTER_EXECUTABLE_BUCKETS] = { 0 };
     uint64_t pieces[BUSTER_EXECUTABLE_BUCKETS] = { 0 };
     uint8_t ordered_log2[BUSTER_LINK_CLASS_COUNT] = { 0 };
@@ -9657,7 +9657,7 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
     const bool laid_out =
         ok && executable_lay_out(layout, shared->counts, lanes, got_slots + totals.ifunc_stubs + 2 * totals.tlsgd_pairs + (totals.tlsld ? 2 : 0), dynamic,
                                  shared->pie, dynamic || runtime, runtime, totals.linker_bytes, totals.linker_alignments, totals.linker_pieces, shared->note_names,
-                                 options->max_page_size);
+                                 options->max_page_size, options->image_base, options->has_image_base);
     if (laid_out)
     {
         layout->bound_sections = &shared->bound_sections;

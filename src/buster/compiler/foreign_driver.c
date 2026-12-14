@@ -86,6 +86,9 @@ struct ForeignDriver
     // A link whose failure prints nothing (#3817): the C driver's of the tape path's objects, which it then makes
     // again from the full pipeline's, whose link reports its own.
     bool quiet;
+    // --image-base's value (#5034): the writer's image base, page-aligned down in the layout.
+    uint64_t image_base;
+    bool has_image_base;
     // Pad plain TEXT/RODATA/DATA/BSS atoms with slack slots so incremental updates grow in place.
     bool incremental;
 };
@@ -121,7 +124,7 @@ static void foreign_driver_usage(void)
                     "                    [--no-dynamic-linker] [--gc-sections|--no-gc-sections] [--merge-strings|--no-merge-strings]\n"
                     "                    [--merge-debug-strings|--no-merge-debug-strings]\n"
                     "                    [--dedup-unwind|--no-dedup-unwind] [--startup-applies-irelative] [--incremental]\n"
-                    "                    [-rpath PATH] [--rpath-link PATH] [--sysroot DIR] [--enable-new-dtags|--disable-new-dtags] [--no-undefined|--allow-shlib-undefined] [--dynamic-list FILE] [--version-script FILE] [--script FILE] [-E|--export-dynamic]\n"
+                    "                    [-rpath PATH] [--rpath-link PATH] [--sysroot DIR] [--enable-new-dtags|--disable-new-dtags] [--no-undefined|--allow-shlib-undefined] [--dynamic-list FILE] [--version-script FILE] [--script FILE] [--image-base ADDR] [-E|--export-dynamic]\n"
                     "                    [-s|--strip-all] [-S|--strip-debug] [--lanes N] [--time] INPUT... [-L DIR] [-l LIB] [-u NAME]\n"
                     "Defaults: static executable, a.out, entry _start, the lanes its objects' bytes pay for (--lanes N runs N, at most\n"
                     "one per CPU); GC, string merging and unwind deduplication off.\n"
@@ -721,6 +724,35 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
                 fprintf(stderr, "link-foreign: invalid or missing value for %s\n", argument);
             }
         }
+        else if (strcmp(argument, "--image-base") == 0 || foreign_starts_with(argument, "--image-base="))
+        {
+            const char* equals = strchr(argument, '=');
+            const char* value = equals != 0 ? equals + 1 : i + 1 < argc ? argv[++i] : 0;
+            char* end = 0;
+            const uint64_t parsed = value != 0 ? strtoull(value, &end, 0) : 0;
+            valid = value != 0 && end != value && *end == 0;
+            if (valid)
+            {
+                driver->image_base = parsed;
+                driver->has_image_base = true;
+            }
+            else
+            {
+                fprintf(stderr, "link-foreign: invalid or missing value for %s\n", argument);
+            }
+        }
+        else if (foreign_starts_with(argument, "-Ttext") || foreign_starts_with(argument, "-Tdata") || foreign_starts_with(argument, "-Tbss") ||
+                 strcmp(argument, "--section-start") == 0 || foreign_starts_with(argument, "--section-start="))
+        {
+            // The fixed layout packs its segments; a named section's address is a linker script's to give
+            // (these spellings refuse by name rather than as an invalid input option, #5034).
+            if (strcmp(argument, "--section-start") == 0 && i + 1 < argc)
+            {
+                i += 1;
+            }
+            fprintf(stderr, "link-foreign: %s sets a section address, which the fixed layout cannot honour: use --image-base=ADDR to move the image, or --script for named sections\n", argument);
+            valid = false;
+        }
         else if (strcmp(argument, "--script") == 0 || strcmp(argument, "-T") == 0 || foreign_starts_with(argument, "--script=") ||
                  (argument[0] == '-' && argument[1] == 'T' && argument[2] != 0 && strncmp(argument + 2, "text", 4) != 0 &&
                   strncmp(argument + 2, "data", 4) != 0 && strncmp(argument + 2, "bss", 3) != 0))
@@ -871,6 +903,15 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
                    : pie                     ? RUNTIME_KIND_DYNAMIC
                    : no_pie && !static_link  ? RUNTIME_KIND_NO_PIE
                                              : RUNTIME_KIND_STATIC;
+    if (driver->kind == RUNTIME_KIND_DYNAMIC && driver->has_image_base)
+    {
+        // A PIE given a nonzero image base is an executable at that base, as GNU ld writes it ET_EXEC (#5034).
+        const uint64_t alignment = driver->linker.max_page_size != 0 ? driver->linker.max_page_size : 0x1000;
+        if ((driver->image_base & ~(alignment - 1)) != 0)
+        {
+            driver->kind = RUNTIME_KIND_NO_PIE;
+        }
+    }
     if (valid && runtime_kind_is_static(driver->kind) && driver->linker.runpath.pointer != NULL)
     {
         fprintf(stderr, "link-foreign: runtime search paths require dynamic output\n");
@@ -1694,6 +1735,8 @@ static int foreign_driver_link(ForeignDriverRun* run)
                 .debug_sections = debug ? &converted.debug : 0,
                 .script = driver.script,
                 .max_page_size = driver.linker.max_page_size,
+                .image_base = driver.image_base,
+                .has_image_base = driver.has_image_base,
                 .orphan_handling = driver.linker.orphan_handling,
                 // The atoms' bytes are the inputs' private mappings: staged, a chunk is patched in a lane's buffer
                 // rather than in pages that each write would copy.
