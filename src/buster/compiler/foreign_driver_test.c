@@ -3225,6 +3225,102 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
         }
     }
     {
+        // The medium and large PIC models' relocations (#4948): GOTPC32 and GOTPC64 against
+        // _GLOBAL_OFFSET_TABLE_ (the GOT's base, slot offset 0), GOT64 slot addresses, GOTOFF64 offsets from
+        // the base and a PLTOFF64 through the base, in the shapes gcc's medium and large output assembles to.
+        static const char medium_text[] =
+            ".text\n"
+            ".globl _start\n"
+            ".type _start,@function\n"
+            "_start:\n"
+            "lea _GLOBAL_OFFSET_TABLE_(%rip), %rbx\n"
+            "mov fdriver_medium_slot(%rip), %rcx\n"
+            "sub %rbx, %rcx\n"
+            "cmp $4096, %rcx\n"
+            "jae .Lbad\n"
+            "mov (%rbx,%rcx), %rax\n"
+            "mov (%rax), %eax\n"
+            "cmp $123, %eax\n"
+            "jne .Lbad\n"
+            "mov $42, %edi\n"
+            "mov $60, %eax\n"
+            "syscall\n"
+            ".Lbad:\n"
+            "mov $5, %edi\n"
+            "mov $60, %eax\n"
+            "syscall\n"
+            ".data\n"
+            "fdriver_medium_slot: .quad fdriver_medium_data@GOT\n"
+            "fdriver_medium_data: .long 123\n"
+            ".section .note.GNU-stack,\"\",@progbits\n";
+        static const char large_text[] =
+            ".text\n"
+            ".globl _start\n"
+            ".type _start,@function\n"
+            "_start:\n"
+            "lea .Lbase(%rip), %rax\n"
+            "movabs $_GLOBAL_OFFSET_TABLE_-.Lbase, %rdx\n"
+            "add %rax, %rdx\n"
+            ".Lbase:\n"
+            "movabs $fdriver_large_data@GOTOFF, %rcx\n"
+            "mov (%rdx,%rcx), %eax\n"
+            "cmp $123, %eax\n"
+            "jne .Lbad\n"
+            "movabs $fdriver_large_fn@PLTOFF, %rcx\n"
+            "add %rdx, %rcx\n"
+            "call *%rcx\n"
+            "cmp $42, %eax\n"
+            "jne .Lbad\n"
+            "mov $42, %edi\n"
+            "mov $60, %eax\n"
+            "syscall\n"
+            ".Lbad:\n"
+            "mov $5, %edi\n"
+            "mov $60, %eax\n"
+            "syscall\n"
+            ".globl fdriver_large_fn\n"
+            ".type fdriver_large_fn,@function\n"
+            "fdriver_large_fn:\n"
+            "mov $42, %eax\n"
+            "ret\n"
+            ".data\n"
+            "fdriver_large_data: .long 123\n"
+            ".section .note.GNU-stack,\"\",@progbits\n";
+        static const struct
+        {
+            const char* name;
+            const char* text;
+        } models[] = {
+            { "medium_model", medium_text },
+            { "large_model", large_text },
+        };
+        for (uint32_t m = 0; m < BUSTER_ARRAY_LENGTH(models); m += 1)
+        {
+            ForeignTestPath source;
+            ForeignTestPath object;
+            ForeignTestPath output;
+            ForeignTestPath errors;
+            snprintf(source, sizeof(source), "%s/fdriver_%s.S", directory, models[m].name);
+            snprintf(object, sizeof(object), "%s/fdriver_%s.o", directory, models[m].name);
+            snprintf(output, sizeof(output), "%s/fdriver_%s_compile.out", directory, models[m].name);
+            snprintf(errors, sizeof(errors), "%s/fdriver_%s_compile.err", directory, models[m].name);
+            char* assemble[] = { (char*)BUSTER_TEST_CC, "-c", source, "-o", object, 0 };
+            const bool made = foreign_test_write(source, models[m].text, strlen(models[m].text)) &&
+                              object_test_run(assemble, output, errors) == 0;
+            foreign_test_expect(tally, made, "assemble code-model fixture", models[m].name);
+            if (made)
+            {
+                char* arguments[] = {
+                    (char*)"-pie",
+                    (char*)"-dynamic-linker",
+                    interpreter.pointer,
+                    object,
+                };
+                foreign_driver_test_invoke(tally, directory, models[m].name, "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+            }
+        }
+    }
+    {
         // A regular archive with no symbol index at all (#4946), the `ar rcS` spelling: the member's bytes are
         // inline and mold's synthesized index finds driver_pick in it under lazy extraction, as <thin> above.
         ForeignTestPath archive_path;
@@ -3381,7 +3477,6 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
             }
         }
     }
-
     {
         // --version-script (#4989): with -E exporting both string globals, the script's global pattern keeps
         // driver_string_a exported and local:* hides driver_string_b; a malformed script and a missing file

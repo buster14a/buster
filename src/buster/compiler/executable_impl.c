@@ -244,7 +244,22 @@ BUSTER_INLINE bool executable_patch_other(ExecutablePatch patch, uint8_t* bytes,
             break;
         case BUSTER_LINK_FIXUP_GOTPCREL:
         case BUSTER_LINK_FIXUP_GOTTPOFF:
+        case BUSTER_LINK_FIXUP_GOTPC32:
             value = (uint64_t)slot + (uint64_t)addend - (uint64_t)place;
+            break;
+        case BUSTER_LINK_FIXUP_GOTPC64:
+            value = (uint64_t)slot + (uint64_t)addend - (uint64_t)place;
+            width = 8;
+            break;
+        case BUSTER_LINK_FIXUP_GOT64:
+            value = (uint64_t)slot + (uint64_t)addend;
+            width = 8;
+            break;
+        case BUSTER_LINK_FIXUP_GOTOFF64:
+        case BUSTER_LINK_FIXUP_PLTOFF64:
+            // S (or its stub) measured from the GOT's base: patch.got is the base's offset in the image.
+            value = (uint64_t)symbol + (uint64_t)addend - (uint64_t)(patch.base + patch.got);
+            width = 8;
             break;
         case BUSTER_LINK_FIXUP_TPOFF32:
             // A TLS symbol's reference is its offset from the thread pointer.
@@ -376,7 +391,8 @@ BUSTER_INLINE FixupId executable_patch_mixed(ExecutablePatch patch, uint8_t* byt
             const uint32_t value = patch.reference[target] + (uint32_t)addend - (address + offset) + (jump ? 1u : 0u);
             executable_relax_got(bytes, offset, kind, jump, value);
         }
-        else if ((kind == BUSTER_LINK_FIXUP_CALL_GOT || kind == BUSTER_LINK_FIXUP_LOAD_GOT || kind == BUSTER_LINK_FIXUP_GOTPCREL || kind == BUSTER_LINK_FIXUP_GOTTPOFF) && !relaxed)
+        else if ((kind == BUSTER_LINK_FIXUP_CALL_GOT || kind == BUSTER_LINK_FIXUP_LOAD_GOT || kind == BUSTER_LINK_FIXUP_GOTPCREL || kind == BUSTER_LINK_FIXUP_GOTTPOFF ||
+                  kind == BUSTER_LINK_FIXUP_GOTPC32) && !relaxed)
         {
             const uint32_t value = got + 8 * patch.got_slots[target] + (uint32_t)addend - (address + offset);
             memcpy(bytes + offset, &value, sizeof(value));
@@ -3942,7 +3958,18 @@ static bool executable_class_is_written(uint8_t class)
 // Whether a fixup's kind reads its target's GOT slot.
 static bool executable_kind_reads_got(uint8_t kind)
 {
-    return kind == BUSTER_LINK_FIXUP_CALL_GOT || kind == BUSTER_LINK_FIXUP_LOAD_GOT || kind == BUSTER_LINK_FIXUP_GOTPCREL || kind == BUSTER_LINK_FIXUP_GOTTPOFF;
+    return kind == BUSTER_LINK_FIXUP_CALL_GOT || kind == BUSTER_LINK_FIXUP_LOAD_GOT || kind == BUSTER_LINK_FIXUP_GOTPCREL || kind == BUSTER_LINK_FIXUP_GOTTPOFF ||
+           kind == BUSTER_LINK_FIXUP_GOTPC32 || kind == BUSTER_LINK_FIXUP_GOT64 || kind == BUSTER_LINK_FIXUP_GOTPC64;
+}
+
+// Whether `target` is the linker's _GLOBAL_OFFSET_TABLE_: its value is the GOT's base, so a GOT form against it
+// names the base itself (slot offset 0) and takes no slot of its own (#4948's GOTPC32 and GOTPC64).
+static bool executable_is_got_base(const Link* link, SymbolId target)
+{
+    static const char name[] = "_GLOBAL_OFFSET_TABLE_";
+    const NameId symbol_name = link->symbols.name[target];
+    return link->symbols.source[target] == BUSTER_LINK_SOURCE_LINKER && symbol_name != 0 &&
+           link->names.length[symbol_name] == sizeof(name) - 1 && memcmp(link->names.bytes[symbol_name], name, sizeof(name) - 1) == 0;
 }
 
 // A dynamic PIE's filter of the symbols that the image doesn't define (sources NONE, RUNTIME_SHARED and ABSOLUTE: weak
@@ -4233,7 +4260,9 @@ static void executable_check_direct(const Link* link, ExecutableShared* shared, 
         const bool zero = !shared->pie && dynamic && !import && addressed;
         const uint64_t word = lane * shared->words_per_lane + target / 64;
         // A dynamic symbol's stub reads its GOT slot, which executable_reduce_got marks for each stub that stays.
-        const uint64_t bit = dynamic && call ? 1ull << (target % 64) : 0;
+        // A PLTOFF64 fixup names the stub itself (#4948), so it marks one and is not refused for reaching it.
+        const bool pltoff = kind == BUSTER_LINK_FIXUP_PLTOFF64;
+        const uint64_t bit = dynamic && (call || pltoff) ? 1ull << (target % 64) : 0;
         shared->got_marks[word] |= initial_exec ? 1ull << (target % 64) : 0;
         shared->stub_marks[word] |= bit;
         if (zero)
@@ -4241,7 +4270,7 @@ static void executable_check_direct(const Link* link, ExecutableShared* shared, 
             shared->zero_marks[word] |= 1ull << (target % 64);
         }
         const bool loaded = shared->pie || import;
-        *refused += (dynamic && !call && !module_offset && !initial_exec && loaded) ||
+        *refused += (dynamic && !call && !pltoff && !module_offset && !initial_exec && loaded) ||
                             (shared->pie && relative && !dynamic && executable_is_absolute_zero(link, target, shared->scope)) ||
                             (shared->pie && absolute && executable_refuses_absolute(kind)) || missing_module_offset
                         ? 1
@@ -4610,7 +4639,10 @@ static void executable_count(Link* link, ExecutableShared* shared, uint32_t lane
         const __m512i bytes = _mm512_maskz_loadu_epi8(valid, fixups->kind + group);
         const __m512i kinds = _mm512_and_si512(bytes, _mm512_set1_epi8(BUSTER_LINK_FIXUP_KIND));
         const __mmask64 slot_reads = _mm512_cmple_epu8_mask(_mm512_sub_epi8(kinds, _mm512_set1_epi8(BUSTER_LINK_FIXUP_CALL_GOT)), _mm512_set1_epi8(2));
-        const uint64_t through_got = valid & (slot_reads | _mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8(BUSTER_LINK_FIXUP_GOTTPOFF)));
+        const uint64_t through_got = valid & (slot_reads | _mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8(BUSTER_LINK_FIXUP_GOTTPOFF)) |
+                                             _mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8(BUSTER_LINK_FIXUP_GOTPC32)) |
+                                             _mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8(BUSTER_LINK_FIXUP_GOT64)) |
+                                             _mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8(BUSTER_LINK_FIXUP_GOTPC64)));
         uint64_t minus_four = 0;
         for (uint32_t part = 0; part < 4; part += 1)
         {
@@ -4647,7 +4679,11 @@ static void executable_count(Link* link, ExecutableShared* shared, uint32_t lane
             const uint64_t bit = (uint64_t)__builtin_ctzll(got);
             const SymbolId target = fixups->target[group + (FixupId)bit];
             uint64_t* row = (relaxing >> bit & 1) != 0 ? candidates : marks;
-            row[target / 64] |= 1ull << (target % 64);
+            // _GLOBAL_OFFSET_TABLE_ names the GOT's base itself (slot offset 0): no slot to mark (#4948).
+            if (!executable_is_got_base(link, target))
+            {
+                row[target / 64] |= 1ull << (target % 64);
+            }
         }
         // A PIE's ABS64, ABS32 and ABS32S fixups counted, and its direct ones (neither through the GOT nor ABS64) to
         // be tested against the filter of the symbols outside the image; the static runtime's TLS accesses counted by a
@@ -4664,9 +4700,12 @@ static void executable_count(Link* link, ExecutableShared* shared, uint32_t lane
         if (dynamic)
         {
             const uint64_t abs64_mask = valid & _mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8(BUSTER_LINK_FIXUP_ABS64));
+            // GOT64 fields count with ABS64's for the relocation walk's text test (#4948): a GOT64 outside the
+            // loader-written atoms is refused there, as an ABS64's text relocation is.
             const uint64_t absolute32_mask =
                 valid & (_mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8(BUSTER_LINK_FIXUP_ABS32)) | _mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8(BUSTER_LINK_FIXUP_ABS32S)));
-            abs64 += (uint64_t)__builtin_popcountll(abs64_mask);
+            abs64 += (uint64_t)__builtin_popcountll(abs64_mask) +
+                     (uint64_t)__builtin_popcountll(valid & _mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8(BUSTER_LINK_FIXUP_GOT64)));
             absolute32 += shared->pie ? (uint64_t)__builtin_popcountll(absolute32_mask) : 0;
             pie_direct = valid & ~(through_got | abs64_mask | consumed);
             fixed_abs64 = shared->pie ? 0 : abs64_mask;
@@ -5087,9 +5126,12 @@ static uint64_t executable_classify_atom(const Link* link, const ExecutableShare
         {
             const FixupId fixup = group + k;
             const bool abs64 = (fixups->kind[fixup] & BUSTER_LINK_FIXUP_KIND) == BUSTER_LINK_FIXUP_ABS64;
+            const bool got64 = (fixups->kind[fixup] & BUSTER_LINK_FIXUP_KIND) == BUSTER_LINK_FIXUP_GOT64;
             const SymbolId target = fixups->target[fixup];
             const bool outside = ((outside_mask >> k) & 1) != 0;
-            const uint8_t class = abs64 ? executable_abs64_class(link, shared, target, outside) : BUSTER_EXECUTABLE_RELOCATION_NONE;
+            // A GOT64 field holds its slot's address, in the image: always a RELATIVE relocation (#4948).
+            const uint8_t class = abs64 ? executable_abs64_class(link, shared, target, outside) :
+                                  got64 ? BUSTER_EXECUTABLE_RELOCATION_RELATIVE : BUSTER_EXECUTABLE_RELOCATION_NONE;
             const bool relative = class == BUSTER_EXECUTABLE_RELOCATION_RELATIVE;
             const bool packed = relative && shared->relr && executable_relr_eligible(alignment_log2, fixups->offset[fixup]);
             counts->abs64_written += abs64 ? 1 : 0;
@@ -5168,8 +5210,8 @@ static bool executable_shared_refuses(uint8_t kind)
     return kind == BUSTER_LINK_FIXUP_TPOFF32 || kind == BUSTER_LINK_FIXUP_TPOFF64;
 }
 
-// Whether a PIE can't relocate a fixup of `kind` to `target` in an atom of class `atom_class`: an ABS64 that needs a
-// relocation outside the atoms the loader writes (a text relocation), an ABS32 or ABS32S that needs one (no load
+// Whether a PIE can't relocate a fixup of `kind` to `target` in an atom of class `atom_class`: an ABS64 or GOT64
+// that needs a relocation outside the atoms the loader writes (a text relocation), an ABS32 or ABS32S that needs one (no load
 // address fits it), a fixup of another kind to a dynamic symbol, but for a GOT kind, a CALL, which goes to the symbol's
 // stub, and a TLSGD of a dynamic PIE that relaxes its accesses (`relaxes_tls`), which becomes initial-exec, a PC32 or
 // PC64 to address 0 (executable_is_absolute_zero), or a CALL, PC32 or PC64 to an absolute symbol
@@ -5188,7 +5230,10 @@ static bool executable_is_refused(const Link* link, const ExecutableShared* shar
     const bool relocated = pie ? class == BUSTER_EXECUTABLE_RELOCATION_RELATIVE || class == BUSTER_EXECUTABLE_RELOCATION_SYMBOLIC
                                : class == BUSTER_EXECUTABLE_RELOCATION_SYMBOLIC && import;
     const bool absolute32 = kind == BUSTER_LINK_FIXUP_ABS32 || kind == BUSTER_LINK_FIXUP_ABS32S;
-    const bool text = kind == BUSTER_LINK_FIXUP_ABS64 && !executable_class_is_written(atom_class);
+    // A GOT64 field holds its slot's absolute address: outside the loader-written atoms a dynamic image cannot
+    // relocate it (as ABS64's text relocation), so only a static image patches it there (#4948).
+    const bool text = (kind == BUSTER_LINK_FIXUP_ABS64 || (kind == BUSTER_LINK_FIXUP_GOT64 && scope != BUSTER_EXECUTABLE_SCOPE_STATIC)) &&
+                      !executable_class_is_written(atom_class);
     const bool module_kind = kind == BUSTER_LINK_FIXUP_DTPOFF32 || kind == BUSTER_LINK_FIXUP_DTPOFF64;
     const bool dynamic_tls = scope == BUSTER_EXECUTABLE_SCOPE_SHARED && (kind == BUSTER_LINK_FIXUP_TLSGD || kind == BUSTER_LINK_FIXUP_TLSLD ||
                                                                        (module_kind && link->symbols.atom[target] != 0));
@@ -5203,10 +5248,10 @@ static bool executable_is_refused(const Link* link, const ExecutableShared* shar
     const bool dynamic_direct = direct && class == BUSTER_EXECUTABLE_RELOCATION_SYMBOLIC && (pie || import);
     const bool zero = pie && relative && executable_is_absolute_zero(link, target, scope);
     const bool absolute_refused = pie && absolute && executable_refuses_absolute(kind);
-    const bool refused = (relocated && (text || absolute32)) || dynamic_direct || zero || absolute_refused || missing_tls_pair ||
+    const bool refused = (relocated && (text || absolute32)) || (text && kind == BUSTER_LINK_FIXUP_GOT64) || dynamic_direct || zero || absolute_refused || missing_tls_pair ||
                          (scope == BUSTER_EXECUTABLE_SCOPE_SHARED && (executable_shared_refuses(kind) || (module_kind && link->symbols.atom[target] == 0)));
     *cause = !refused                          ? EXECUTABLE_CAUSE_NONE :
-             relocated && text                 ? EXECUTABLE_CAUSE_RELOCATION_TEXT :
+             text                              ? EXECUTABLE_CAUSE_RELOCATION_TEXT :
              relocated && absolute32           ? EXECUTABLE_CAUSE_RELOCATION_ABSOLUTE32 :
              dynamic_direct                    ? EXECUTABLE_CAUSE_RELOCATION_DYNAMIC :
              zero                              ? EXECUTABLE_CAUSE_RELOCATION_ZERO :
@@ -5938,8 +5983,9 @@ static void executable_check_far(const Link* link, ExecutableShared* shared, con
                 continue;
             }
             const uint8_t kind = link->fixups.kind[fixup] & BUSTER_LINK_FIXUP_KIND;
-            const bool got_kind = kind == BUSTER_LINK_FIXUP_CALL_GOT || kind == BUSTER_LINK_FIXUP_LOAD_GOT || kind == BUSTER_LINK_FIXUP_GOTPCREL || kind == BUSTER_LINK_FIXUP_GOTTPOFF;
-            if (got_kind && symbols->got_slot[target] == 0)
+            const bool got_kind = kind == BUSTER_LINK_FIXUP_CALL_GOT || kind == BUSTER_LINK_FIXUP_LOAD_GOT || kind == BUSTER_LINK_FIXUP_GOTPCREL || kind == BUSTER_LINK_FIXUP_GOTTPOFF ||
+                                  kind == BUSTER_LINK_FIXUP_GOTPC32 || kind == BUSTER_LINK_FIXUP_GOT64 || kind == BUSTER_LINK_FIXUP_GOTPC64;
+            if (got_kind && symbols->got_slot[target] == 0 && !executable_is_got_base(link, target))
             {
                 executable_lane_fail_detail(error, EXECUTABLE_ERROR_LAYOUT, EXECUTABLE_CAUSE_FAR_GOT, address, INT32_MAX, target_atom, target, fixup);
                 return;
@@ -6637,18 +6683,23 @@ static void executable_dynamic_relocations(const Link* link, ExecutableShared* s
                     const SymbolId target = fixups->target[fixup];
                     const bool outside = ((outside_mask >> k) & 1) != 0;
                     const uint8_t class =
-                        (kind & BUSTER_LINK_FIXUP_KIND) == BUSTER_LINK_FIXUP_ABS64 ? executable_abs64_class(link, shared, target, outside) : BUSTER_EXECUTABLE_RELOCATION_NONE;
+                        (kind & BUSTER_LINK_FIXUP_KIND) == BUSTER_LINK_FIXUP_ABS64 ? executable_abs64_class(link, shared, target, outside) :
+                        (kind & BUSTER_LINK_FIXUP_KIND) == BUSTER_LINK_FIXUP_GOT64 ? BUSTER_EXECUTABLE_RELOCATION_RELATIVE : BUSTER_EXECUTABLE_RELOCATION_NONE;
                     const bool packed = shared->relr && executable_relr_eligible(atoms->alignment_log2[atom], fixups->offset[fixup]);
                     const int64_t addend = (kind & BUSTER_LINK_FIXUP_WIDE) != 0 ? fixups->wide_addends[(uint32_t)fixups->addend[fixup]] : fixups->addend[fixup];
                     const uint64_t place = layout->base + atoms->address[atom] + fixups->offset[fixup];
                     if (class == BUSTER_EXECUTABLE_RELOCATION_RELATIVE && !packed)
                     {
                         const uint64_t far = shared->far_addresses != 0 ? shared->far_addresses[target] : 0;
+                        // A GOT64 field's addend is its slot's address (in the image), not its target's (#4948).
+                        const bool got64 = (kind & BUSTER_LINK_FIXUP_KIND) == BUSTER_LINK_FIXUP_GOT64;
+                        const uint64_t value_at_base = got64 ? got + 8 * (uint64_t)symbols->got_slot[target] :
+                                                           far != 0 ? far : layout->base + (uint64_t)(int64_t)(int32_t)symbols->reference[target];
                         rela[abs64_relative] = (Elf64_Rela){
                             .r_offset = place,
                             .r_info = ELF64_R_INFO(0, R_X86_64_RELATIVE),
                             // The loader adds B + A modulo 2^64 (#4819): a wide addend is computed unsigned, never signed.
-                            .r_addend = (int64_t)((far != 0 ? far : layout->base + (uint64_t)(int64_t)(int32_t)symbols->reference[target]) + (uint64_t)addend),
+                            .r_addend = (int64_t)(value_at_base + (uint64_t)addend),
                         };
                         abs64_relative += 1;
                     }
