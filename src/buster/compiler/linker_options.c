@@ -56,6 +56,8 @@ struct LinkerOptions
     bool export_dynamic;
     bool strip_all;
     bool strip_debug;
+    // --hash-style: 0 gnu (default), 1 sysv, 2 both (#5034).
+    uint8_t hash_style;
     // --no-allow-shlib-undefined / --allow-shlib-undefined, last of them: needed libraries' references must
     // resolve or not. Named (not only value) so link-foreign merges it with those spellings in argument order.
     bool refuse_shlib_undefined;
@@ -420,6 +422,25 @@ static bool linker_options_parse(LinkerOptions* options, int count, char** argum
             options->error = argument;
         }
     }
+    else if (strncmp(argument, "--hash-style=", 13) == 0)
+    {
+        if (strcmp(argument + 13, "gnu") == 0)
+        {
+            options->hash_style = 0;
+        }
+        else if (strcmp(argument + 13, "sysv") == 0)
+        {
+            options->hash_style = 1;
+        }
+        else if (strcmp(argument + 13, "both") == 0)
+        {
+            options->hash_style = 2;
+        }
+        else
+        {
+            options->error = argument;
+        }
+    }
     else if (strcmp(argument, "--eh-frame-hdr") == 0 || strcmp(argument, "--no-eh-frame-hdr") == 0)
     {
         options->no_eh_frame_hdr = strcmp(argument, "--no-eh-frame-hdr") == 0;
@@ -481,8 +502,8 @@ static bool linker_options_parse(LinkerOptions* options, int count, char** argum
             options->resource = true;
         }
     }
-    else if (strcmp(argument, "--build-id") == 0 || strcmp(argument, "--eh-frame-hdr") == 0 || strcmp(argument, "--hash-style=gnu") == 0 ||
-             strcmp(argument, "--fatal-warnings") == 0 || strcmp(argument, "--no-warn-rwx-segments") == 0)
+    else if (strcmp(argument, "--build-id") == 0 || strcmp(argument, "--eh-frame-hdr") == 0 ||
+             strcmp(argument, "--fatal-warnings") == 0 || strcmp(argument, "--no-warn-rwx-segments") == 0 || strcmp(argument, "--discard-none") == 0)
     {
         // The writer always emits these. Its GOT is RELRO, its stack non-executable, and relocations into read-only
         // memory are refused: the -z keywords above (now recorded, for DT_BIND_NOW).

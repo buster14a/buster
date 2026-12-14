@@ -845,6 +845,7 @@ static const uint32_t executable_section_types[EXECUTABLE_SECTION_COUNT] = {
     [EXECUTABLE_SECTION_VERSYM] = SHT_GNU_versym,
     [EXECUTABLE_SECTION_VERNEED] = SHT_GNU_verneed,
     [EXECUTABLE_SECTION_VERDEF] = SHT_GNU_verdef,
+    [EXECUTABLE_SECTION_HASH] = SHT_HASH,
     [EXECUTABLE_SECTION_GNU_HASH] = SHT_GNU_HASH,
     [EXECUTABLE_SECTION_DYNSTR] = SHT_STRTAB,
     [EXECUTABLE_SECTION_RELA_DYN] = SHT_RELA,
@@ -902,6 +903,7 @@ static const uint64_t executable_section_flags[EXECUTABLE_SECTION_COUNT] = {
     [EXECUTABLE_SECTION_VERSYM] = SHF_ALLOC,
     [EXECUTABLE_SECTION_VERNEED] = SHF_ALLOC,
     [EXECUTABLE_SECTION_VERDEF] = SHF_ALLOC,
+    [EXECUTABLE_SECTION_HASH] = SHF_ALLOC,
     [EXECUTABLE_SECTION_GNU_HASH] = SHF_ALLOC,
     [EXECUTABLE_SECTION_DYNSTR] = SHF_ALLOC,
     [EXECUTABLE_SECTION_RELA_DYN] = SHF_ALLOC,
@@ -937,6 +939,7 @@ static const uint64_t executable_linker_alignment[EXECUTABLE_SECTION_COUNT] = {
     [EXECUTABLE_SECTION_VERSYM] = 2,
     [EXECUTABLE_SECTION_VERNEED] = 4,
     [EXECUTABLE_SECTION_VERDEF] = 8,
+    [EXECUTABLE_SECTION_HASH] = 8,
     [EXECUTABLE_SECTION_GNU_HASH] = 8,
     [EXECUTABLE_SECTION_DYNSTR] = 1,
     [EXECUTABLE_SECTION_RELA_DYN] = 8,
@@ -961,6 +964,7 @@ static const uint64_t executable_section_entry_bytes[EXECUTABLE_SECTION_COUNT] =
     [EXECUTABLE_SECTION_DYNAMIC] = sizeof(Elf64_Dyn),
     [EXECUTABLE_SECTION_GOT] = 8,
     [EXECUTABLE_SECTION_SYMTAB] = sizeof(Elf64_Sym),
+    [EXECUTABLE_SECTION_HASH] = sizeof(uint32_t),
     [EXECUTABLE_SECTION_RELA_RODATA ... EXECUTABLE_SECTION_RELA_DEBUG_GNU_PUBTYPES] = sizeof(Elf64_Rela),
 };
 
@@ -1025,6 +1029,7 @@ static const uint8_t executable_section_links[EXECUTABLE_SECTION_COUNT] = {
     [EXECUTABLE_SECTION_VERSYM] = EXECUTABLE_SECTION_DYNSYM,
     [EXECUTABLE_SECTION_VERNEED] = EXECUTABLE_SECTION_DYNSTR,
     [EXECUTABLE_SECTION_VERDEF] = EXECUTABLE_SECTION_DYNSTR,
+    [EXECUTABLE_SECTION_HASH] = EXECUTABLE_SECTION_DYNSYM,
     [EXECUTABLE_SECTION_GNU_HASH] = EXECUTABLE_SECTION_DYNSYM,
     [EXECUTABLE_SECTION_RELA_DYN] = EXECUTABLE_SECTION_DYNSYM,
     [EXECUTABLE_SECTION_DYNAMIC] = EXECUTABLE_SECTION_DYNSTR,
@@ -1043,6 +1048,7 @@ static const uint8_t executable_linker_before[EXECUTABLE_SECTION_COUNT] = {
     [EXECUTABLE_SECTION_VERSYM] = BUSTER_LINK_CLASS_RODATA,
     [EXECUTABLE_SECTION_VERNEED] = BUSTER_LINK_CLASS_RODATA,
     [EXECUTABLE_SECTION_VERDEF] = BUSTER_LINK_CLASS_RODATA,
+    [EXECUTABLE_SECTION_HASH] = BUSTER_LINK_CLASS_RODATA,
     [EXECUTABLE_SECTION_GNU_HASH] = BUSTER_LINK_CLASS_RODATA,
     [EXECUTABLE_SECTION_DYNSTR] = BUSTER_LINK_CLASS_RODATA,
     [EXECUTABLE_SECTION_RELA_DYN] = BUSTER_LINK_CLASS_RODATA,
@@ -3131,6 +3137,9 @@ struct ExecutableDynamicTotals
     bool old_dtags;
     bool bind_now;
     uint32_t flags_1;
+    bool has_gnu_hash;
+    bool has_hash;
+    uint64_t hash_buckets;
     uint64_t got_relative;
     uint64_t got_symbolic;
     uint64_t got_tpoff;
@@ -3216,9 +3225,10 @@ struct ExecutableShared
     bool runtime;
     // Whether the executable takes the IFUNCs it defines (an IFUNC with a resolver: executable_is_ifunc), with a stub
     // that its calls reach and that stands for its address when anything else takes it, and IRELATIVE relocations: with
-    // the static runtime, and a dynamic PIE (lld's .iplt beside its .plt). A shared library doesn't: its producer refuses
-    // the IFUNCs the loader can't bind as dynamic symbols (foreign_link_refuse_ifuncs).
+    // the static runtime, a dynamic PIE (lld's .iplt beside its .plt), and a shared library (#5026).
     bool ifuncs;
+    // --hash-style (ExecutableOptions.hash_style): which hash tables .dynamic names.
+    uint8_t hash_style;
     uint8_t scope;
     // Whether the image is position independent (ExecutableLayout.pie): a dynamic image's but a position-dependent
     // executable's (ExecutableDynamic.position_dependent), whose RELATIVE symbols, the image's, need no relocation:
@@ -5701,7 +5711,7 @@ static void executable_check_relocations(const Link* link, const ExecutableShare
 // DT_DEBUG (an executable's), the relocations' (.rela.dyn's, a static PIE's IRELATIVE ones among them, then .relr.dyn's), the
 // symbols' and strings', DT_GNU_HASH, the init and fini arrays', DT_INIT and DT_FINI, the versions', and DT_NULL. With
 // `entries` 0, only how many; otherwise their values from the layout, and DT_INIT's and DT_FINI's addresses.
-#define BUSTER_EXECUTABLE_MAX_DYNAMIC_ENTRIES 30
+#define BUSTER_EXECUTABLE_MAX_DYNAMIC_ENTRIES 31
 
 static uint32_t executable_dynamic_entries(const ExecutableLayout* layout, const ExecutableDynamicTotals* totals, uint64_t init, uint64_t fini, Elf64_Dyn* entries)
 {
@@ -5715,6 +5725,7 @@ static uint32_t executable_dynamic_entries(const ExecutableLayout* layout, const
     const uint64_t dynsym = sections != 0 ? base + sections[EXECUTABLE_SECTION_DYNSYM].address : 0;
     const uint64_t dynstr = sections != 0 ? base + sections[EXECUTABLE_SECTION_DYNSTR].address : 0;
     const uint64_t gnu_hash = sections != 0 ? base + sections[EXECUTABLE_SECTION_GNU_HASH].address : 0;
+    const uint64_t hash_address = sections != 0 ? base + sections[EXECUTABLE_SECTION_HASH].address : 0;
     const uint64_t versym = sections != 0 ? base + sections[EXECUTABLE_SECTION_VERSYM].address : 0;
     const uint64_t verneed = sections != 0 ? base + sections[EXECUTABLE_SECTION_VERNEED].address : 0;
     const uint64_t verdef = sections != 0 ? base + sections[EXECUTABLE_SECTION_VERDEF].address : 0;
@@ -5741,7 +5752,8 @@ static uint32_t executable_dynamic_entries(const ExecutableLayout* layout, const
         { .d_tag = DT_SYMENT, .d_un.d_val = sizeof(Elf64_Sym) },
         { .d_tag = DT_STRTAB, .d_un.d_ptr = dynstr },
         { .d_tag = DT_STRSZ, .d_un.d_val = totals->linker_bytes[EXECUTABLE_SECTION_DYNSTR] },
-        { .d_tag = DT_GNU_HASH, .d_un.d_ptr = gnu_hash },
+        { .d_tag = totals->has_hash ? DT_HASH : DT_NULL, .d_un.d_ptr = hash_address },
+        { .d_tag = totals->has_gnu_hash ? DT_GNU_HASH : DT_NULL, .d_un.d_ptr = gnu_hash },
         { .d_tag = totals->has_init_array ? DT_INIT_ARRAY : DT_NULL, .d_un.d_ptr = init_array != 0 ? base + init_array->address : 0 },
         { .d_tag = totals->has_init_array ? DT_INIT_ARRAYSZ : DT_NULL, .d_un.d_val = init_array != 0 ? init_array->size : 0 },
         { .d_tag = totals->has_fini_array ? DT_FINI_ARRAY : DT_NULL, .d_un.d_ptr = fini_array != 0 ? base + fini_array->address : 0 },
@@ -5783,6 +5795,23 @@ static uint32_t executable_dynamic_entries(const ExecutableLayout* layout, const
 }
 
 // The GNU hash of a name (.gnu.hash's): h = h * 33 + c from 5381, per byte.
+// The SysV hash (elf_hash): the .hash table's chains, over the same dynsym indices .gnu.hash's buckets use.
+static uint32_t executable_sysv_hash(const uint8_t* bytes, uint64_t length)
+{
+    uint32_t result = 0;
+    for (uint64_t at = 0; at < length; at += 1)
+    {
+        const uint32_t high = (result >> 24) & 0xf0;
+        result = (result << 4) + bytes[at];
+        if (high != 0)
+        {
+            result ^= high >> 24;
+        }
+        result &= ~high;
+    }
+    return result;
+}
+
 static uint32_t executable_gnu_hash(const uint8_t* bytes, uint64_t length)
 {
     uint32_t hash = 5381;
@@ -5958,6 +5987,9 @@ static void executable_dynamic_totals(const Link* link, const ExecutableShared* 
     totals->runpath_name = dynamic->runpath.pointer != NULL ? runpath : 0;
     totals->old_dtags = dynamic->old_dtags;
     totals->bind_now = dynamic->bind_now;
+    totals->nodelete = dynamic->nodelete;
+    totals->has_gnu_hash = shared->hash_style != 1;
+    totals->has_hash = shared->hash_style != 0;
     totals->version_names = runpath + (dynamic->runpath.pointer != NULL ? dynamic->runpath.length + 1 : 0);
     totals->version_defs = dynamic->version_def_count;
     totals->version_name_bytes = version_name_bytes;
@@ -5986,7 +6018,9 @@ static void executable_dynamic_totals(const Link* link, const ExecutableShared* 
         verdef_auxiliaries += dynamic->version_defs[d].parent.length != 0 ? 2 : 1;
     }
     bytes[EXECUTABLE_SECTION_VERDEF] = dynamic->version_def_count * sizeof(Elf64_Verdef) + verdef_auxiliaries * sizeof(Elf64_Verdaux);
-    bytes[EXECUTABLE_SECTION_GNU_HASH] = 16 + 8 * totals->bloom_words + 4 * totals->buckets + 4 * totals->exports;
+    totals->hash_buckets = entries / 2 != 0 ? entries / 2 : 1;
+    bytes[EXECUTABLE_SECTION_GNU_HASH] = totals->has_gnu_hash ? 16 + 8 * totals->bloom_words + 4 * totals->buckets + 4 * totals->exports : 0;
+    bytes[EXECUTABLE_SECTION_HASH] = totals->has_hash ? (2 + totals->hash_buckets + entries) * sizeof(uint32_t) : 0;
     bytes[EXECUTABLE_SECTION_DYNSTR] = totals->version_names + version_name_bytes + verdef_names;
     bytes[EXECUTABLE_SECTION_RELA_DYN] =
         (totals->got_relative + totals->got_symbolic + totals->got_tpoff + totals->abs64_relative + totals->abs64_symbolic + totals->irelatives +
@@ -7431,26 +7465,29 @@ static void executable_write_exports(const Link* link, ExecutableShared* shared,
             const uint16_t ndx = (uint16_t)(version & 0x7fff);
             versym[index] = ndx > VER_NDX_GLOBAL ? (uint16_t)(shared->version_numbers[ndx] | (version & 0x8000)) : VER_NDX_GLOBAL;
         }
-        const uint64_t bits = 1ull << (hash % 64) | 1ull << ((hash >> 26) % 64);
-        const uint64_t bloom_index = (hash / 64) % totals->bloom_words;
-        if (use_local_bloom)
+        if (totals->has_gnu_hash)
         {
-            local_bloom[bloom_index] |= bits;
+            const uint64_t bits = 1ull << (hash % 64) | 1ull << ((hash >> 26) % 64);
+            const uint64_t bloom_index = (hash / 64) % totals->bloom_words;
+            if (use_local_bloom)
+            {
+                local_bloom[bloom_index] |= bits;
+            }
+            else if (lanes > 1)
+            {
+                __atomic_fetch_or(bloom + bloom_index, bits, __ATOMIC_RELAXED);
+            }
+            else
+            {
+                bloom[bloom_index] |= bits;
+            }
+            const bool last = place + 1 == shared->bucket_starts[b + 1];
+            const uint32_t chained = last ? hash | 1 : hash & ~1u;
+            memcpy(chain + 4 * (uint64_t)place, &chained, sizeof(chained));
         }
-        else if (lanes > 1)
-        {
-            __atomic_fetch_or(bloom + bloom_index, bits, __ATOMIC_RELAXED);
-        }
-        else
-        {
-            bloom[bloom_index] |= bits;
-        }
-        const bool last = place + 1 == shared->bucket_starts[b + 1];
-        const uint32_t chained = last ? hash | 1 : hash & ~1u;
-        memcpy(chain + 4 * (uint64_t)place, &chained, sizeof(chained));
         name_offset += length + 1;
     }
-    if (use_local_bloom)
+    if (totals->has_gnu_hash && use_local_bloom)
     {
         for (uint64_t w = 0; w < totals->bloom_words; w += 1)
         {
@@ -7460,12 +7497,15 @@ static void executable_write_exports(const Link* link, ExecutableShared* shared,
             }
         }
     }
-    const Range64 bucket_range = lane_range(buckets);
-    for (uint64_t b = bucket_range.begin; b < bucket_range.end; b += 1)
+    if (totals->has_gnu_hash)
     {
-        const uint32_t first = shared->bucket_starts[b];
-        const uint32_t index = first != shared->bucket_starts[b + 1] ? (uint32_t)(1 + totals->undefined + first) : 0;
-        memcpy(bucket_bytes + 4 * b, &index, sizeof(index));
+        const Range64 bucket_range = lane_range(buckets);
+        for (uint64_t b = bucket_range.begin; b < bucket_range.end; b += 1)
+        {
+            const uint32_t first = shared->bucket_starts[b];
+            const uint32_t index = first != shared->bucket_starts[b + 1] ? (uint32_t)(1 + totals->undefined + first) : 0;
+            memcpy(bucket_bytes + 4 * b, &index, sizeof(index));
+        }
     }
 }
 
@@ -7498,7 +7538,10 @@ static bool executable_dynamic_sections(Link* link, ExecutableShared* shared, co
             (uint32_t)totals->bloom_words,
             26,
         };
-        memcpy(shared->section_bytes[EXECUTABLE_SECTION_GNU_HASH], header, sizeof(header));
+        if (totals->has_gnu_hash)
+        {
+            memcpy(shared->section_bytes[EXECUTABLE_SECTION_GNU_HASH], header, sizeof(header));
+        }
 
         // The needed libraries' names, a shared library's soname, then the needed versions' names, each with its NUL,
         // and .gnu.version_r as lld lays it out: an entry per library with a needed version, in ExecutableDynamic's
@@ -7668,6 +7711,7 @@ static ExecutableShared* executable_allocate(Arena* arena, const Link* link, uin
         shared->notext = options->notext;
         // A shared library takes IFUNCs too (#5026): stubs and IRELATIVE slots, the loader applying the latter.
         shared->ifuncs = shared->runtime || dynamic != 0;
+        shared->hash_style = options->hash_style;
         shared->debug_sections = options->debug_sections;
         shared->crt = dynamic != 0 || shared->runtime;
         shared->slot_sizes = options->slot_sizes;
@@ -10832,6 +10876,33 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
     if (laid_out && dynamic && !executable_place_exports(link, shared, dynamic_options, totals.undefined, lane, lanes, scratch.arena))
     {
         executable_lane_fail(executable_error(shared, EXECUTABLE_PHASE_LAYOUT, lane, lanes), EXECUTABLE_ERROR_MEMORY, 0, 0, 0);
+    }
+    // --hash-style=sysv|both: the .hash table (nbucket, nchain, buckets, chains) over every .dynsym entry's
+    // index, by its name's SysV hash, inserted at the bucket head. Lane 0, after the exports are numbered and
+    // before the chunks write; undefined entries' chains stay 0 (their indices are assigned in the chunk phase,
+    // and nothing looks a name up by them here).
+    if (ok && shared != 0 && shared->hash_style != 0 && layout->sections[EXECUTABLE_SECTION_HASH].size != 0)
+    {
+        uint32_t* const table = (uint32_t*)shared->section_bytes[EXECUTABLE_SECTION_HASH];
+        const uint64_t entries = layout->sections[EXECUTABLE_SECTION_DYNSYM].size / sizeof(Elf64_Sym);
+        const uint32_t buckets = entries / 2 != 0 ? (uint32_t)(entries / 2) : 1;
+        memset(table, 0, layout->sections[EXECUTABLE_SECTION_HASH].size);
+        table[0] = buckets;
+        table[1] = (uint32_t)entries;
+        uint32_t* const bucket_words = table + 2;
+        uint32_t* const chain_words = bucket_words + buckets;
+        for (SymbolId symbol = 1; symbol < link->symbols.count; symbol += 1)
+        {
+            const uint32_t index = link->symbols.dynamic_index[symbol];
+            if (index == 0 || index >= entries)
+            {
+                continue;
+            }
+            const NameId name = link->symbols.name[symbol];
+            const uint32_t bucket = executable_sysv_hash(link->names.bytes[name], link->names.length[name]) % buckets;
+            chain_words[index] = bucket_words[bucket];
+            bucket_words[bucket] = index;
+        }
     }
     lane_sync();
     // A link that reaches the 32-bit references' limit: lane 0 checks each fixup to a farther symbol, after every lane

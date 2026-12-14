@@ -3005,6 +3005,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
                 .noseparate_code = driver.linker.separate_code == 2,
                 .orphan_handling = driver.linker.orphan_handling,
                 .emit_relocs = driver.linker.emit_relocs,
+                .hash_style = driver.linker.hash_style,
                 // The atoms' bytes are the inputs' private mappings: staged, a chunk is patched in a lane's buffer
                 // rather than in pages that each write would copy.
                 .stage = true,
