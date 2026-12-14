@@ -10,8 +10,9 @@ name: Drawn AVX-512 job
 # item: an item without a holder after the last fails it as incomplete, not as a test failure.
 #
 # The job is its caller's `row` input, a row of tools/ci/vector-draw.sh's table, whose name is its records' and its
-# jobs': `regressions` (build.yml's), `bootstrap` (selfhost.yml's), `fuzz` (9700x.yml's three campaigns, one item that
-# runs them in one tree) and `sqlite-full` (hosted-correctness.yml's native plain row's). Each job's steps below run on
+# jobs': `regressions` (build.yml's, three items, each a shard of build_regression.c's checks; #4618), `bootstrap`
+# (selfhost.yml's), `fuzz` (9700x.yml's three campaigns, one item that runs them in one tree) and `sqlite-full`
+# (hosted-correctness.yml's native plain row's). Each job's steps below run on
 # its own row alone, as they ran in its own workflow before; its settings are set once the item is taken. A caller
 # grants `actions: read`, which the draws' job reads need.
 on:
@@ -47,8 +48,9 @@ jobs:
     strategy:
       fail-fast: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
       matrix:
-        # 3 candidates for the job's one item (the fuzz campaigns' too, since #4616). The collector refuses fewer.
-        candidate: [1, 2, 3]
+        # 3 candidates per item: the regressions' 3 items 9, every other job's one item 3 (the fuzz campaigns' too, since
+        # #4616). The collector refuses fewer.
+        candidate: ${{ fromJSON(inputs.row == 'regressions' && '[1, 2, 3, 4, 5, 6, 7, 8, 9]' || '[1, 2, 3]') }}
     defaults:
       run:
         shell: bash
@@ -155,12 +157,16 @@ jobs:
         run: bash tools/ci/setup-hosted.sh
 
       # --- The build's regressions (build.yml) ---
+      # Each item runs its shard of the checks (#4618): r1 the fresh tree's, incremental, configuration, failure, preset
+      # and experiment checks; r2 a Release build's Develop and self-built checks; r3 the fixtures and the compiler in
+      # parts. build-regression refuses an N other than its own count of shards, so the take's count and its can't
+      # disagree and leave checks unrun.
       - name: Check the build's regressions
         if: env.BUSTER_SHARD != '' && inputs.row == 'regressions'
         run: |
           set -euo pipefail
           cc -std=c17 -O2 -Wall -Wextra -Werror -o "$RUNNER_TEMP/build-regression" tools/ci/build_regression.c
-          TMPDIR="$RUNNER_TEMP" "$RUNNER_TEMP/build-regression"
+          TMPDIR="$RUNNER_TEMP" "$RUNNER_TEMP/build-regression" --shard "$BUSTER_SHARD/$BUSTER_VECTOR_SHARDS"
 
       # --- The self-host bootstrap (selfhost.yml) ---
       # The drawn CPU has every feature of the host's; host_isa.h must take the official Clang's native target.
@@ -203,7 +209,10 @@ jobs:
           # Redirect before consuming; process substitution would hide an exporter failure.
           ./build.sh print-sources > "$artifacts/sources.argv"
           ./build.sh print-compile-flags --config Release > "$artifacts/flags.argv"
-          ./build.sh --config Release 2>&1 | tee "$artifacts/build.log"
+          # A compile per CPU, as the hosted rows' builders do (hosted-product.sh): build.sh's default, one per core, is
+          # 2 on a hosted runner's 4 CPUs, where the stage 1 build of 22 units took 281 s and the plain row's builder,
+          # with 4, 166 s (#4618).
+          ./build.sh --config Release --jobs "$(nproc)" 2>&1 | tee "$artifacts/build.log"
           # The Release configuration's own executable, which build/compiler is too.
           compiler=$(./build.sh print-output --config Release)
           test build/compiler -ef "$compiler"
@@ -474,7 +483,7 @@ jobs:
         shell: bash
     env:
       BUSTER_DRAW_LEVEL: '1'
-      BUSTER_DRAW_CANDIDATES: '3'
+      BUSTER_DRAW_CANDIDATES: ${{ inputs.row == 'regressions' && '9' || '3' }}
       BUSTER_DRAW_NEXT: '4'
     steps: &collect-steps
       - name: Fetch the vector draw's script from this commit
