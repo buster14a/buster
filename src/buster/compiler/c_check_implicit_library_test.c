@@ -129,7 +129,7 @@ static void check_test_driver_implicit_library(CheckTest* test, const char* clan
             {
                 arguments[0] = (char*)executable;
                 arguments[6] = objects[scalar];
-                arguments[count] = scalar == 0 ? "--scalar" : NULL;
+                arguments[count] = NULL;
                 arguments[count + 1] = NULL;
                 unlink(objects[scalar]);
                 char* actual = NULL;
@@ -186,7 +186,7 @@ static void check_test_driver_implicit_library(CheckTest* test, const char* clan
                 {
                     arguments[count++] = (char*)options[option];
                 }
-                arguments[count] = route == 1 ? "--scalar" : NULL;
+                arguments[count] = NULL;
                 char* diagnostics = NULL;
                 const int built = check_test_driver_spawn(arguments, &diagnostics);
                 check_test_expect(test, built == 0, "implicit library native fixture builds");

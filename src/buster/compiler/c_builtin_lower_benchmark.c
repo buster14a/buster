@@ -49,12 +49,12 @@ static uint64_t cbuiltin_lower_benchmark_time(void)
     return result;
 }
 
-static bool cbuiltin_lower_benchmark_compile(Arena* arena, const CBuiltinLowerCall* call, bool scalar, bool validate, CBuiltinLowerBenchmarkOutput* output)
+static bool cbuiltin_lower_benchmark_compile(Arena* arena, const CBuiltinLowerCall* call, bool validate, CBuiltinLowerBenchmarkOutput* output)
 {
     const uint64_t mark = arena->length;
     CBuiltinLowerTestStream stream;
     cbuiltin_lower_test_stream(&stream, call);
-    const CBuiltinLowerResult lowered = scalar ? cbuiltin_lower_scalar(&stream.buffer, call) : cbuiltin_lower(&stream.buffer, call);
+    const CBuiltinLowerResult lowered = cbuiltin_lower(&stream.buffer, call);
     bool result = lowered.error == CBUILTIN_LOWER_OK;
     if (result)
     {
@@ -137,14 +137,14 @@ static bool cbuiltin_lower_benchmark_compile(Arena* arena, const CBuiltinLowerCa
 
 // Each iteration charges output use and rewind. The barrier makes every emitted byte observable to the bootstrap
 // compiler without adding a second hash traversal to the pipeline being measured.
-static __attribute__((noinline)) bool cbuiltin_lower_benchmark_repeat(Arena* arena, const CBuiltinLowerCall* call, bool scalar, uint32_t repeats, uint64_t* checksum)
+static __attribute__((noinline)) bool cbuiltin_lower_benchmark_repeat(Arena* arena, const CBuiltinLowerCall* call, uint32_t repeats, uint64_t* checksum)
 {
     bool result = true;
     for (uint32_t i = 0; result && i < repeats; i += 1)
     {
         const uint64_t mark = arena->length;
         CBuiltinLowerBenchmarkOutput output = { 0 };
-        result = cbuiltin_lower_benchmark_compile(arena, call, scalar, false, &output);
+        result = cbuiltin_lower_benchmark_compile(arena, call, false, &output);
         if (result)
         {
             *checksum += output.byte_count + output.bytes[0] + output.bytes[output.byte_count - 1];
@@ -174,13 +174,7 @@ static bool cbuiltin_lower_benchmark_shape(Arena* arena, const CBuiltinLowerBenc
 {
     const uint64_t mark = arena->length;
     CBuiltinLowerBenchmarkOutput outputs[2] = { 0 };
-    bool result = cbuiltin_lower_benchmark_compile(arena, &shape->call, true, true, &outputs[0]) &&
-                  cbuiltin_lower_benchmark_compile(arena, &shape->call, false, true, &outputs[1]);
-    if (result)
-    {
-        result = cbuiltin_lower_test_same_code(&outputs[0].code, &outputs[1].code) && outputs[0].byte_count == outputs[1].byte_count &&
-                 memcmp(outputs[0].bytes, outputs[1].bytes, outputs[0].byte_count) == 0;
-    }
+    bool result = cbuiltin_lower_benchmark_compile(arena, &shape->call, true, &outputs[0]);
     if (result)
     {
         printf("%-21s entries=%u records=%u emitted=%u B temporaries=%u locals=%u output-arena=%" PRIu64 " B\n", shape->name, outputs[0].entry_count,
@@ -192,7 +186,7 @@ static bool cbuiltin_lower_benchmark_shape(Arena* arena, const CBuiltinLowerBenc
         1,
         1,
     };
-    for (uint32_t path = 0; result && path < 2; path += 1)
+    for (uint32_t path = 0; result && path < 1; path += 1)
     {
         if (only == -1 || only == (int)path)
         {
@@ -200,7 +194,7 @@ static bool cbuiltin_lower_benchmark_shape(Arena* arena, const CBuiltinLowerBenc
             while (result && elapsed < BUSTER_CBUILTIN_LOWER_BENCHMARK_SAMPLE_NS && repeats[path] <= BUSTER_CBUILTIN_LOWER_BENCHMARK_REPEAT_LIMIT)
             {
                 const uint64_t start = cbuiltin_lower_benchmark_time();
-                result = cbuiltin_lower_benchmark_repeat(arena, &shape->call, path == 0, repeats[path], checksum);
+                result = cbuiltin_lower_benchmark_repeat(arena, &shape->call, repeats[path], checksum);
                 elapsed = cbuiltin_lower_benchmark_time() - start;
                 if (elapsed < BUSTER_CBUILTIN_LOWER_BENCHMARK_SAMPLE_NS && repeats[path] < BUSTER_CBUILTIN_LOWER_BENCHMARK_REPEAT_LIMIT)
                 {
@@ -218,7 +212,7 @@ static bool cbuiltin_lower_benchmark_shape(Arena* arena, const CBuiltinLowerBenc
     {
         for (uint32_t order = 0; result && order < 2; order += 1)
         {
-            const uint32_t path = order ^ (pass & 1);
+            const uint32_t path = 0;
             if (only == -1 || only == (int)path)
             {
                 if (path == 1 && after_ms != 0)
@@ -226,21 +220,21 @@ static bool cbuiltin_lower_benchmark_shape(Arena* arena, const CBuiltinLowerBenc
                     const uint64_t end = cbuiltin_lower_benchmark_time() + (uint64_t)after_ms * UINT64_C(1000000);
                     while (result && cbuiltin_lower_benchmark_time() < end)
                     {
-                        result = cbuiltin_lower_benchmark_repeat(arena, &shape->call, true, 1, checksum);
+                        result = cbuiltin_lower_benchmark_repeat(arena, &shape->call, 1, checksum);
                     }
                 }
                 const uint64_t start = cbuiltin_lower_benchmark_time();
-                result = result && cbuiltin_lower_benchmark_repeat(arena, &shape->call, path == 0, repeats[path], checksum);
+                result = result && cbuiltin_lower_benchmark_repeat(arena, &shape->call, repeats[path], checksum);
                 samples[path][pass] = (double)(cbuiltin_lower_benchmark_time() - start) / repeats[path];
             }
         }
     }
-    for (uint32_t path = 0; result && path < 2; path += 1)
+    for (uint32_t path = 0; result && path < 1; path += 1)
     {
         if (only == -1 || only == (int)path)
         {
             cbuiltin_lower_benchmark_sort(samples[path]);
-            printf("  %-6s median=%.2f ns/function range=[%.2f, %.2f] samples=%u repeats=%u after-scalar=%u ms\n", path == 0 ? "scalar" : "vector",
+            printf("  %-6s median=%.2f ns/function range=[%.2f, %.2f] samples=%u repeats=%u after-scalar=%u ms\n", "vector",
                    samples[path][BUSTER_CBUILTIN_LOWER_BENCHMARK_PASSES / 2], samples[path][0], samples[path][BUSTER_CBUILTIN_LOWER_BENCHMARK_PASSES - 1],
                    BUSTER_CBUILTIN_LOWER_BENCHMARK_PASSES, repeats[path], path == 1 ? after_ms : 0);
         }

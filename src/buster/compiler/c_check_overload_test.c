@@ -47,9 +47,8 @@ static void check_test_overload_ranks(CheckTest* test)
                 ranks |= left[i] > right[i] ? 2u : 0u;
             }
             const uint32_t expected = bad == 0 ? ranks : bad | 4u;
-            check_test_expect(test, check_overload_rank_order(left, right, count, true) == expected &&
-                                   check_overload_rank_order(left, right, count, false) == expected,
-                              "overload rank partial order agrees on scalar/vector guarded tails");
+            check_test_expect(test, check_overload_rank_order(left, right, count) == expected,
+                              "overload rank partial order agrees on guarded tails");
         }
     }
     if (pages != MAP_FAILED)
@@ -214,7 +213,7 @@ static void check_test_overload_selection(CheckTest* test, TypeTable* table, con
                 .context.source_position = 100,
             };
             CheckActionResult checked;
-            const CheckOverloadResult result = check_overload_call(table, &action, candidates, fixture->count, fixture->count - 1, &scratch, path != 0, &checked, 0, 0);
+            const CheckOverloadResult result = check_overload_call(table, &action, candidates, fixture->count, fixture->count - 1, &scratch, &checked, 0, 0);
             check_test_expect(test, result.status == fixture->status, fixture->name);
             if (result.status == CHECK_OVERLOAD_OK || result.status == CHECK_OVERLOAD_UNAVAILABLE)
             {
@@ -323,7 +322,6 @@ static void check_test_overload_history(CheckTest* test, TypeTable* table)
     };
     for (uint32_t path = 0; path < 2; path += 1)
     {
-        request.scalar = path != 0;
         result = check_overload_select(table, &request, &scratch);
         check_test_expect(test, result.status == CHECK_OVERLOAD_OK && result.candidate == 123 && result.object == 1123,
                           "large overload set retains exact candidate through canonical hash collisions");
@@ -370,7 +368,7 @@ static void check_test_overload_history(CheckTest* test, TypeTable* table)
     for (uint32_t path = 0; path < 2; path += 1)
     {
         CheckActionResult checked;
-        result = check_overload_call(table, &action, candidates, 2, 1, &scratch, path != 0, &checked, 0, 0);
+        result = check_overload_call(table, &action, candidates, 2, 1, &scratch, &checked, 0, 0);
         check_test_expect(test, result.status == CHECK_OVERLOAD_OK && result.candidate == 0 && checked.diagnostic == CHECK_DIAG_NONE && checked.value.type == BUSTER_TYPE_INT,
                           "arbitrary argument slices cross all rank vector boundaries");
         for (uint32_t i = 0; i < 257; i += 1)
@@ -417,7 +415,7 @@ static void check_test_overload_arguments(CheckTest* test, TypeTable* table)
         CheckActionResult checked;
         CheckOverloadResult identity;
         uint64_t peak = 0;
-        CheckOverloadResult selected = check_overload_call(table, &action, candidates, 4, 3, &scratch, path != 0, &checked, &identity, &peak);
+        CheckOverloadResult selected = check_overload_call(table, &action, candidates, 4, 3, &scratch, &checked, &identity, &peak);
         check_test_expect(test, selected.status == CHECK_OVERLOAD_OK && selected.candidate == 2 && selected.object == 300 && checked.diagnostic == CHECK_DIAG_NONE,
                           "outer overload is selected by contextual function argument");
         check_test_expect(test, identity.status == CHECK_OVERLOAD_OK && identity.candidate == 0 && identity.declaration == 10 && identity.object == 100 && identity.type == fi,
@@ -428,28 +426,28 @@ static void check_test_overload_arguments(CheckTest* test, TypeTable* table)
         check_test_expect(test, peak != 0 && peak <= scratch.capacity && scratch.length == 0,
                           "overload scratch peak retains popped nested argument allocations");
         candidates[3].type = take_d;
-        selected = check_overload_call(table, &action, candidates, 4, 3, &scratch, path != 0, &checked, &identity, 0);
+        selected = check_overload_call(table, &action, candidates, 4, 3, &scratch, &checked, &identity, 0);
         check_test_expect(test, selected.status == CHECK_OVERLOAD_AMBIGUOUS && checked.diagnostic == CHECK_DIAG_INCOMPATIBLE &&
                               identity.status == CHECK_OVERLOAD_INVALID && identity.candidate == UINT32_MAX && identity.object == 0 && scratch.length == 0,
                           "ambiguous outer call commits no contextual argument identity");
         candidates[3].type = take_c;
         CheckAction ordinary = action;
         ordinary.operands[0] = (CheckValue){ .type = type_pointer(table, take_i), .category = CHECK_RVALUE };
-        selected = check_overload_call(table, &ordinary, candidates, 4, UINT32_MAX, &scratch, path != 0, &checked, &identity, 0);
+        selected = check_overload_call(table, &ordinary, candidates, 4, UINT32_MAX, &scratch, &checked, &identity, 0);
         check_test_expect(test, selected.status == CHECK_OVERLOAD_OK && selected.candidate == UINT32_MAX && checked.diagnostic == CHECK_DIAG_NONE && identity.object == 100,
                           "ordinary function pointer prototype supplies contextual argument type");
         ordinary.operands[0].type = type_pointer(table, old);
-        selected = check_overload_call(table, &ordinary, candidates, 4, UINT32_MAX, &scratch, path != 0, &checked, &identity, 0);
+        selected = check_overload_call(table, &ordinary, candidates, 4, UINT32_MAX, &scratch, &checked, &identity, 0);
         check_test_expect(test, selected.status == CHECK_OVERLOAD_AMBIGUOUS && checked.diagnostic == CHECK_DIAG_INCOMPATIBLE && identity.candidate == UINT32_MAX,
                           "old-style callee cannot invent context for multiple function identities");
         argument.overload_head = 1;
         argument.type = fi;
         argument.object = 100;
-        selected = check_overload_call(table, &ordinary, candidates, 4, UINT32_MAX, &scratch, path != 0, &checked, &identity, 0);
+        selected = check_overload_call(table, &ordinary, candidates, 4, UINT32_MAX, &scratch, &checked, &identity, 0);
         check_test_expect(test, selected.status == CHECK_OVERLOAD_OK && checked.diagnostic == CHECK_DIAG_NONE && identity.object == 100,
                           "old-style callee accepts an already unique function designator");
         candidates[0].flags |= BUSTER_CHECK_OVERLOAD_UNAVAILABLE;
-        selected = check_overload_call(table, &ordinary, candidates, 4, UINT32_MAX, &scratch, path != 0, &checked, &identity, 0);
+        selected = check_overload_call(table, &ordinary, candidates, 4, UINT32_MAX, &scratch, &checked, &identity, 0);
         check_test_expect(test, selected.status == CHECK_OVERLOAD_UNAVAILABLE && checked.diagnostic == CHECK_DIAG_INCOMPATIBLE && identity.candidate == UINT32_MAX,
                           "unavailable singleton argument remains a hard use constraint");
         candidates[0].flags &= ~BUSTER_CHECK_OVERLOAD_UNAVAILABLE;
@@ -464,7 +462,7 @@ static void check_test_overload_arguments(CheckTest* test, TypeTable* table)
         scratch.capacity = limit;
         CheckActionResult checked;
         CheckOverloadResult identity;
-        const CheckOverloadResult selected = check_overload_call(table, &action, candidates, 4, 3, &scratch, false, &checked, &identity, 0);
+        const CheckOverloadResult selected = check_overload_call(table, &action, candidates, 4, 3, &scratch, &checked, &identity, 0);
         succeeded |= selected.status == CHECK_OVERLOAD_OK;
         check_test_expect(test, (selected.status == CHECK_OVERLOAD_FULL || (selected.status == CHECK_OVERLOAD_OK && identity.object == 100)) &&
                               (selected.status != CHECK_OVERLOAD_FULL || identity.candidate == UINT32_MAX) && scratch.length == 0,

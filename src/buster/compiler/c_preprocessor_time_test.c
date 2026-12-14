@@ -48,7 +48,7 @@ static bool pp_test_time_errors(const char* path)
             FILE* stream = open_memstream(&diagnostic, &length);
             const PPOptions options = {
                 .language = { .standard = 2017, .gnu = true },
-                .scalar = k != 0,
+                
                 .no_standard_includes = true,
                 .diagnostics = stream,
             };
@@ -83,7 +83,7 @@ static bool pp_test_time_errors(const char* path)
             FILE* stream = open_memstream(&diagnostic, &length);
             const PPOptions options = {
                 .language = { .standard = 2017, .gnu = true },
-                .scalar = k != 0,
+                
                 .no_standard_includes = true,
                 .diagnostics = stream,
             };
@@ -136,7 +136,7 @@ static bool pp_test_time_errors(const char* path)
         FILE* stream = open_memstream(&diagnostic, &length);
         const PPOptions options = {
             .language = { .standard = 2017, .gnu = true },
-            .scalar = (k & 1) != 0,
+            
             .no_standard_includes = true,
             .diagnostics = stream,
         };

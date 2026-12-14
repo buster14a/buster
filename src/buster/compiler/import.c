@@ -2248,8 +2248,11 @@ static bool import_vector_sections_mode(Link* link, const ImportElf* elf, uint32
             }
             else if (named_atoms != 0)
             {
+                // The lane's atoms before this batch, which no batch cleared while the lane had no name, and this
+                // batch's: import_clear_strings takes at most a batch, so the ones before it are cleared apart.
                 const AtomId clear_at = lane_atom_base != 0 && lane_atom_base <= at ? lane_atom_base : at;
-                import_clear_strings(atoms->section + clear_at, at + atom_count - clear_at);
+                memset(atoms->section + clear_at, 0, (uint64_t)(at - clear_at) * sizeof(*atoms->section));
+                import_clear_strings(atoms->section + at, atom_count);
             }
             for (uint32_t rare = named_atoms | (kept & prioritized); rare != 0; rare &= rare - 1)
             {

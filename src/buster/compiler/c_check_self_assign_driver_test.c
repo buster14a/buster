@@ -80,7 +80,6 @@ static void check_test_driver_self_assign_macros(CheckTest* test, const char* cl
                 }
                 if (route == 2)
                 {
-                    arguments[used++] = "--scalar";
                 }
                 arguments[used] = NULL;
                 char* text = NULL;
