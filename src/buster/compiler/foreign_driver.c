@@ -691,6 +691,11 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
             {
                 driver->refuse_shlib_undefined = driver->linker.refuse_shlib_undefined;
             }
+            if (driver->linker.build_id_warn)
+            {
+                driver->linker.build_id_warn = false;
+                fprintf(stderr, "link-foreign: warning: unrecognized --build-id style ignored\n");
+            }
             if (driver->linker.no_undefined_given)
             {
                 driver->no_undefined = driver->linker.no_undefined;
@@ -1940,6 +1945,9 @@ static int foreign_driver_link(ForeignDriverRun* run)
                 .debug_sections = debug ? &converted.debug : 0,
                 .script = driver.script,
                 .max_page_size = driver.linker.max_page_size,
+                .build_id_style = driver.linker.build_id_style,
+                .build_id = driver.linker.build_id,
+                .build_id_length = driver.linker.build_id_length,
                 .common_page_size = driver.linker.common_page_size,
                 .stack_size = driver.linker.stack_size,
                 .noseparate_code = driver.linker.separate_code == 2,
