@@ -19061,6 +19061,11 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         else if (linker_options_parse(&libraries.linker, linker_count, linker_arguments, &i, &arena))
         {
             // Shared output options.
+            if (libraries.linker.build_id_warn)
+            {
+                libraries.linker.build_id_warn = false;
+                fprintf(stderr, "warning: unrecognized --build-id style ignored\n");
+            }
         }
         else if (runtime_kind == RUNTIME_KIND_SHARED && (strcmp(argument, "-soname") == 0 || strcmp(argument, "-h") == 0 ||
                                                         strncmp(argument, "-soname=", 8) == 0 || strncmp(argument, "--soname=", 9) == 0))
