@@ -17,7 +17,6 @@ table are entry points, not an exhaustive list of every subtest or flag.
 | Commands / area | Source entry point | Guide |
 | --- | --- | --- |
 | `test-assembler, benchmark-assembler` | `assembler.c` | [assembler](assembler.md) |
-| `test-bind, benchmark-bind` | `bind.c` | [bind](bind.md) |
 | `test-bindings, test-parser-bindings` | `c_bindings.c` | [bindings](bindings.md) |
 | `test-branch-sizing, benchmark-branch-sizing` | `branch_sizing.c` | [branch-sizing](branch-sizing.md) |
 | `./build.sh, bake-tables, test-baked-tables` | `baked.c` | [build](build.md) |
@@ -49,7 +48,7 @@ table are entry points, not an exhaustive list of every subtest or flag.
 | `-E, parse, -fsyntax-only, -c, -S, --no-tape` | `main.c`, `c_checker_driver.c` | [driver](driver.md) |
 | `test-assembly-output` (the assembly sink) | `assembly_output.c` | [driver](driver.md#the-assembly-sink-1362) |
 | `test-emitted-code` | `emitted_code.c` | [emission](emission.md) |
-| `test-executable, test-dynamic, test-static` | `executable.c` | [executable](executable.md) |
+| `test-executable` | `executable.c` | [executable](executable.md) |
 | `test-files, benchmark-files` | `c_files.c` | [files](files.md) |
 | `benchmark-floors, test-floors-input` | `floors_benchmark.c` | [floors](floors.md) |
 | `test-foreign, benchmark-foreign` | `foreign.c` | [foreign](foreign.md) |
@@ -80,7 +79,6 @@ table are entry points, not an exhaustive list of every subtest or flag.
 | `test-preprocessor-fuzz, benchmark-preprocessor-fuzz` | `preprocessor_fuzz.c` | [preprocessor-fuzz](preprocessor-fuzz.md) |
 | `ab, time-runs, start-order, start-trace, test-profile` | `profile.c` | [profiling](profiling.md) |
 | `test-refinement, benchmark-refinement` | `c_intern.c` | [refinement](refinement.md) |
-| `test-snapshot, benchmark-snapshot` | `snapshot.c` | [snapshot](snapshot.md) |
 | `test-ssa, test-ssa-ir, test-ssa-source` | `ssa.c` | [ssa](ssa.md) |
 | `test-tape`, `--tape` (the tape path, a plain `-c`'s and `-S`'s first) | `c_tape.c`, `c_tape_assembly.c` | [tape](tape.md) |
 | `test-tape-stream` (the tape path's typed streams against the lowering's) | `c_tape_stream.c` | [tape-stream](tape-stream.md) |
@@ -139,14 +137,8 @@ The original section titles are retained in their owning guides.
 - [Object writer benchmark](object-writer.md#object-writer-benchmark).
 - [Import tests](import.md#import-tests).
 - [Import benchmark](import.md#import-benchmark).
-- [Bind tests](bind.md#bind-tests).
-- [Bind benchmark](bind.md#bind-benchmark).
 - [Direct executable tests](executable.md#direct-executable-tests).
-- [Dynamic PIE and shared library tests](executable.md#dynamic-pie-and-shared-library-tests).
-- [Static executable tests](executable.md#static-executable-tests).
-- [Direct executable benchmark](executable.md#direct-executable-benchmark).
-- [Snapshot tests](snapshot.md#snapshot-tests).
-- [Snapshot benchmark](snapshot.md#snapshot-benchmark).
+- [Executable benchmark](executable.md#executable-benchmark).
 - [Link benchmark](link-benchmark.md#link-benchmark).
 - [Floors benchmark](floors.md#floors-benchmark).
 - [Foreign tests](foreign.md#foreign-tests).

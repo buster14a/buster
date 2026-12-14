@@ -1578,7 +1578,7 @@ static AssemblyError assembly_data_fixup(AssemblyText* text, const Link* link, c
                             kind == BUSTER_LINK_FIXUP_TPOFF64 || kind == BUSTER_LINK_FIXUP_DTPOFF64;
     const bool expression = kind == BUSTER_LINK_FIXUP_ABS64 || kind == BUSTER_LINK_FIXUP_ABS32 ||
                             kind == BUSTER_LINK_FIXUP_PC32 || kind == BUSTER_LINK_FIXUP_PC64 || tls_offset;
-    bool zero = bytes != NULL && (uint64_t)offset + width <= size && (width == 4 || width == 8);
+    bool zero = bytes != NULL && (uint64_t)offset + width <= size && (width == 1 || width == 2 || width == 4 || width == 8);
     for (uint32_t i = 0; zero && i < width; i += 1)
     {
         zero = bytes[offset + i] == 0;
@@ -1617,8 +1617,10 @@ static AssemblyError assembly_data_fixup(AssemblyText* text, const Link* link, c
         BUSTER_ASSEMBLY_LITERAL(text, "\n");
         if (!expression)
         {
+            BUSTER_ASSEMBLY_LITERAL_IF(text, width == 1, "\t.byte 0\n");
+            BUSTER_ASSEMBLY_LITERAL_IF(text, width == 2, "\t.word 0\n");
+            BUSTER_ASSEMBLY_LITERAL_IF(text, width == 4, "\t.long 0\n");
             BUSTER_ASSEMBLY_LITERAL_IF(text, width == 8, "\t.quad 0\n");
-            BUSTER_ASSEMBLY_LITERAL_IF(text, width != 8, "\t.long 0\n");
         }
     }
     return error;
