@@ -1551,6 +1551,8 @@ struct ExecutableLayout
     uint64_t section_headers_offset;
     uint32_t section_header_count;
     uint32_t symbol_local_count;
+    // -z stack-size's value (0 for none): PT_GNU_STACK's p_memsz, set by the caller after the layout.
+    uint64_t stack_size;
     uint64_t piece_count;
     uint64_t image_size;
     uint64_t file_size;
@@ -1601,7 +1603,8 @@ struct ExecutableCounts
 // and an oversized .bss atom at most BUSTER_EXECUTABLE_MAX_ZERO_FILL_BYTES, so no sum of their sizes wraps without the
 // checks below.
 static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts* counts, uint32_t lanes, uint64_t got_slots, bool dynamic, bool pie, bool crt,
-                               bool runtime, const uint64_t* linker_bytes, const uint64_t* linker_alignments, const uint32_t* linker_pieces, const String8* note_names)
+                               bool runtime, const uint64_t* linker_bytes, const uint64_t* linker_alignments, const uint32_t* linker_pieces, const String8* note_names,
+                               uint64_t common_page_size, bool noseparate_code)
 {
     *layout = (ExecutableLayout){ 0 };
     memcpy(layout->note_names, note_names, sizeof(layout->note_names));
@@ -1754,11 +1757,25 @@ static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts*
             previous->file_size = offset - previous->offset;
             previous->memory_size = address - previous->address;
             segment += 1;
-            address = executable_align(address, BUSTER_EXECUTABLE_PAGE_BYTES) + (offset & (BUSTER_EXECUTABLE_PAGE_BYTES - 1));
+            // -z noseparate-code: virtual addresses still advance a page per segment (segments sharing a virtual
+            // page would lose the earlier one's permissions to the later mapping), but file offsets do not: the
+            // next segment's first file page is the one the previous segment ended in, as GNU ld compacts them.
+            // Otherwise the segment starts on a fresh page, or a fresh common page when -z common-page-size asks
+            // for a larger one (the in-page offset keeps address and file offset congruent either way).
+            if (noseparate_code)
+            {
+                address = executable_align(address, BUSTER_EXECUTABLE_PAGE_BYTES) + (offset & (BUSTER_EXECUTABLE_PAGE_BYTES - 1));
+            }
+            else
+            {
+                const uint64_t alignment = common_page_size > BUSTER_EXECUTABLE_PAGE_BYTES ? common_page_size : (uint64_t)BUSTER_EXECUTABLE_PAGE_BYTES;
+                address = executable_align(address, alignment) + (offset & (BUSTER_EXECUTABLE_PAGE_BYTES - 1));
+            }
             // Keep one mapping base for every loaded segment. perf/libdw identifies a module by map.start-pgoff;
             // compact file offsets with distinct virtual pages make it report overlapping modules while unwinding.
             // The gaps are page multiples, so virtual addresses and their page congruence stay unchanged.
-            offset = layout->has_segment[segment] ? address : offset;
+            // -z noseparate-code asks for the compact offsets anyway (the tracks then differ by page multiples).
+            offset = !noseparate_code && layout->has_segment[segment] ? address : offset;
             layout->segments[segment].address = executable_align(address, section_alignment[section]);
             layout->segments[segment].offset = executable_align(offset, section_alignment[section]);
         }
@@ -2059,6 +2076,8 @@ static void executable_write_headers(ExecutableHeaders* headers, const Executabl
     program[count] = (Elf64_Phdr){
         .p_type = PT_GNU_STACK,
         .p_flags = PF_R | PF_W,
+        // -z stack-size's value, or 0 for the loader's default.
+        .p_memsz = layout->stack_size,
     };
     count += 1;
     // The ABI note, when there is one, ends where the build ID's begins: both are 4-aligned and their sizes multiples of 4.
@@ -9597,7 +9616,8 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
     }
     const bool laid_out =
         ok && executable_lay_out(layout, shared->counts, lanes, got_slots + totals.ifunc_stubs + 2 * totals.tlsgd_pairs + (totals.tlsld ? 2 : 0), dynamic,
-                                 shared->pie, dynamic || runtime, runtime, totals.linker_bytes, totals.linker_alignments, totals.linker_pieces, shared->note_names);
+                                 shared->pie, dynamic || runtime, runtime, totals.linker_bytes, totals.linker_alignments, totals.linker_pieces, shared->note_names,
+                                 options->common_page_size, options->noseparate_code);
     if (laid_out)
     {
         layout->bound_sections = &shared->bound_sections;
@@ -9607,6 +9627,7 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
         layout->tlsgd_slot = got_slots + 1;
         layout->tlsld_slot = totals.tlsld ? layout->tlsgd_slot + 2 * totals.tlsgd_pairs : 0;
         layout->symbol_local_count = symbol_locals;
+        layout->stack_size = options->stack_size;
         // A zero-sized TLS definition needs an actual TLS section index. Until empty sections are retained, refuse
         // this optional attachment before publication instead of assigning a TLS offset to an ordinary section.
         const bool missing_tdata = (symbol_tls_classes & (1u << BUSTER_LINK_CLASS_TDATA)) != 0 &&

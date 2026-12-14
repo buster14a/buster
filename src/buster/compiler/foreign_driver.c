@@ -103,6 +103,8 @@ struct ForeignDriverWrite
     uint32_t offsets[BUSTER_LANE_MAX_COUNT];
     ExecutableResult result;
     bool strip_all;
+    // -x/-X/--discard-none's mode (LinkerOptions.discard_locals): which locals the symbol selection keeps.
+    uint32_t discard_locals;
     // The symbol table's selection by its exact twin, one symbol at a time on lane 0 (link-foreign --scalar).
     bool exact;
     bool symbols_ready;
@@ -1066,14 +1068,17 @@ static bool foreign_driver_temporary(const Link* link, SymbolId symbol)
     return local && link->names.length[name] >= 2 && link->names.bytes[name][0] == '.' && link->names.bytes[name][1] == 'L';
 }
 
-static uint32_t foreign_driver_symbols_exact(const Link* link, Range64 range, SymbolId* ids)
+static uint32_t foreign_driver_symbols_exact(const Link* link, Range64 range, SymbolId* ids, uint32_t discard_locals)
 {
     const NameId* names = link->symbols.name;
     uint32_t count = 0;
     #pragma clang loop vectorize(disable) interleave(disable)
     for (uint64_t i = range.begin; i < range.end; i += 1)
     {
-        if (names[i] != 0 && !foreign_driver_temporary(link, (SymbolId)i))
+        // -x drops every local; --discard-none keeps even the temporaries; the default (and -X) drops temporaries.
+        const bool local = (link->symbols.flags[i] & BUSTER_LINK_SYMBOL_BINDING) == BUSTER_LINK_SYMBOL_LOCAL;
+        const bool keep = names[i] != 0 && (discard_locals == 2 ? !local : discard_locals == 1 || !foreign_driver_temporary(link, (SymbolId)i));
+        if (keep)
         {
             if (ids != 0)
             {
@@ -1101,7 +1106,7 @@ static __mmask8 foreign_driver_temporaries(const Link* link, __m256i named, __mm
     return lanes & _mm512_cmpeq_epi64_mask(_mm512_and_si512(bytes, _mm512_set1_epi64(0xffff)), _mm512_set1_epi64('.' | 'L' << 8));
 }
 
-static uint32_t foreign_driver_symbols_vector(const Link* link, Range64 range, SymbolId* ids)
+static uint32_t foreign_driver_symbols_vector(const Link* link, Range64 range, SymbolId* ids, uint32_t discard_locals)
 {
     const NameId* names = link->symbols.name;
     uint32_t count = 0;
@@ -1115,7 +1120,11 @@ static uint32_t foreign_driver_symbols_vector(const Link* link, Range64 range, S
         // The named locals of two bytes or more, whose names the temporaries' test reads.
         const __m512i binding = _mm512_and_si512(_mm512_cvtepu8_epi32(_mm_maskz_loadu_epi8(active, link->symbols.flags + first)), _mm512_set1_epi32(BUSTER_LINK_SYMBOL_BINDING));
         const __mmask16 locals = selected & _mm512_cmpeq_epi32_mask(binding, _mm512_set1_epi32(BUSTER_LINK_SYMBOL_LOCAL));
-        if (locals != 0)
+        if (discard_locals == 2)
+        {
+            selected &= (__mmask16)~locals;
+        }
+        else if (discard_locals == 0 && locals != 0)
         {
             const __m512i lengths = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), locals, named, (const void*)link->names.length, 4);
             const __mmask16 candidates = _mm512_mask_cmpge_epu32_mask(locals, lengths, _mm512_set1_epi32(2));
@@ -1144,7 +1153,7 @@ static void foreign_driver_symbols(ForeignDriverWrite* write)
     const Range64 range = write->exact ? (Range64){ .begin = lane == 0 ? 1 : (uint64_t)count + 1, .end = (uint64_t)count + 1 } :
                                                (Range64){ .begin = part.begin + 1, .end = part.end + 1 };
     const Link* link = write->link;
-    write->counts[lane] = write->exact ? foreign_driver_symbols_exact(link, range, 0) : foreign_driver_symbols_vector(link, range, 0);
+    write->counts[lane] = write->exact ? foreign_driver_symbols_exact(link, range, 0, write->discard_locals) : foreign_driver_symbols_vector(link, range, 0, write->discard_locals);
     lane_sync();
     if (lane == 0)
     {
@@ -1168,11 +1177,11 @@ static void foreign_driver_symbols(ForeignDriverWrite* write)
         SymbolId* ids = write->selected + write->offsets[lane];
         if (write->exact)
         {
-            foreign_driver_symbols_exact(link, range, ids);
+            foreign_driver_symbols_exact(link, range, ids, write->discard_locals);
         }
         else
         {
-            foreign_driver_symbols_vector(link, range, ids);
+            foreign_driver_symbols_vector(link, range, ids, write->discard_locals);
         }
     }
     lane_sync();
@@ -1603,6 +1612,9 @@ static int foreign_driver_link(ForeignDriverRun* run)
             .strip_debug = driver.strip_all || driver.strip_debug,
             .concatenate_debug_strings = driver.concatenate_debug_strings,
             .skip_local_hashes = !driver.gc && !driver.dedup_unwind,
+            .allow_multiple = driver.linker.allow_multiple,
+            .exclude_libs = driver.linker.exclude_libs,
+            .exclude_lib_count = driver.linker.exclude_lib_count,
         };
         ForeignLinkResult result = driver.gc ? foreign_link_build_for_gc(&converted, &foreign, &arena, &names, driver.kind, driver.interpreter, options) :
                                                foreign_link_build_kind(&converted, &foreign, &arena, &names, driver.kind, driver.interpreter, options);
@@ -1735,6 +1747,9 @@ static int foreign_driver_link(ForeignDriverRun* run)
                 .debug_sections = debug ? &converted.debug : 0,
                 .script = driver.script,
                 .max_page_size = driver.linker.max_page_size,
+                .common_page_size = driver.linker.common_page_size,
+                .stack_size = driver.linker.stack_size,
+                .noseparate_code = driver.linker.separate_code == 2,
                 .orphan_handling = driver.linker.orphan_handling,
                 // The atoms' bytes are the inputs' private mappings: staged, a chunk is patched in a lane's buffer
                 // rather than in pages that each write would copy.
@@ -1744,6 +1759,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
                 .names_nul_free = names_nul_free,
             },
             .strip_all = driver.strip_all,
+            .discard_locals = driver.linker.discard_locals,
             .exact = driver.path == FOREIGN_PATH_EXACT,
             .symbols_ready = true,
         };

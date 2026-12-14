@@ -85,6 +85,10 @@ struct ForeignLink
     // The caller's linker script (ForeignLinkOptions.script), or null: its defined names are absolute here,
     // valued by the writer's scripted layout.
     const LinkerScript* script;
+    // --allow-multiple-definition's and --exclude-libs' (ForeignLinkOptions'): foreign_link_decide_name reads them.
+    bool allow_multiple;
+    const String8* exclude_libs;
+    uint32_t exclude_lib_count;
     // The selected objects' debug sections, as parts of the inputs' bytes with their relocations (foreign_debug.c).
     ExecutableDebugSections debug;
     // Original library version index -> output version index, one table per ForeignLibrary; null for dropped DSOs.
@@ -142,6 +146,12 @@ struct ForeignLinkOptions
     bool strip_debug;
     bool concatenate_debug_strings;
     bool skip_local_hashes;
+    // --allow-multiple-definition / -z muldefs: the resolver's earliest strong definition wins where two meet.
+    bool allow_multiple;
+    // --exclude-libs' libraries, borrowed: a definition from a matching archive member is hidden in a
+    // shared library, so it is not exported.
+    const String8* exclude_libs;
+    uint32_t exclude_lib_count;
 };
 
 // `interpreter` is a dynamic PIE's alone. A shared library's soname is its caller's to set in the result's
@@ -592,6 +602,30 @@ static bool foreign_link_crt_object(const Foreign* foreign, const ForeignNames* 
     return result;
 }
 
+// --exclude-libs: whether `object` is a member of an archive the caller excluded (by ALL, by the archive's
+// path or name as given, or by its file name), whose definitions a shared library then hides.
+static bool foreign_link_excluded(const Foreign* foreign, const ForeignLink* output, uint32_t object)
+{
+    bool excluded = false;
+    const uint32_t input = foreign->objects[object].input;
+    const ForeignInput* archive = input < foreign->input_count ? &foreign->inputs[input] : NULL;
+    if (archive != NULL && archive->kind == FOREIGN_KIND_ARCHIVE)
+    {
+        const char* slash = archive->path.pointer != NULL ? strrchr(archive->path.pointer, '/') : NULL;
+        const String8 base = slash != NULL ? (String8){ .pointer = (char*)(slash + 1), .length = archive->path.length - (uint32_t)(slash + 1 - archive->path.pointer) } :
+                                             archive->path;
+        for (uint32_t i = 0; !excluded && i < output->exclude_lib_count; i += 1)
+        {
+            const String8 lib = output->exclude_libs[i];
+            const bool same = (lib.length == archive->name.length && memcmp(lib.pointer, archive->name.pointer, lib.length) == 0) ||
+                              (lib.length == archive->path.length && memcmp(lib.pointer, archive->path.pointer, lib.length) == 0) ||
+                              (lib.length == base.length && memcmp(lib.pointer, base.pointer, lib.length) == 0);
+            excluded = same || (lib.length == 3 && memcmp(lib.pointer, "ALL", 3) == 0);
+        }
+    }
+    return excluded;
+}
+
 // The decision for name `name`, which reads the conversion so far and changes nothing (foreign_link_add_name acts on
 // it): the same on any lane.
 static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide_name(const ForeignLink* output, const Foreign* foreign, const uint8_t* required,
@@ -609,6 +643,7 @@ static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide
     uint64_t size = 0;
     uint16_t version = 0;
     bool discarded_shared = false;
+    bool hide = false;
     bool linker = false;
     bool bounded = false;
     bool relaxed = false;
@@ -616,7 +651,7 @@ static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide
     const String8 name_text = { .pointer = (char*)names->bytes[name], .length = names->length[name] };
     const bool script_plain = script != NULL && resolution != FOREIGN_RESOLUTION_SHARED && linker_script_defines(script, name_text);
     const bool script_provide = script != NULL && !script_plain && !defined && linker_script_provides(script, name_text);
-    if (names->definitions[name] > 1)
+    if (names->definitions[name] > 1 && !output->allow_multiple)
     {
         result.error = FOREIGN_LINK_ERROR_DUPLICATE;
     }
@@ -667,6 +702,13 @@ static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide
         source = BUSTER_LINK_SOURCE_FOREIGN_OBJECT;
         const bool known = import_symbol_flags(&symbol, &flags);
         flags = unique ? (uint8_t)((flags & ~BUSTER_LINK_SYMBOL_BINDING) | BUSTER_LINK_SYMBOL_UNIQUE) : flags;
+        // --exclude-libs: a shared library hides an excluded archive member's definition (its `hide` below),
+        // so it is not exported, as GNU ld and lld hide it. A hidden binding, not GNU ld's local one: the link
+        // check forbids another unit's reaching a local symbol, and the references stay.
+        if (kind == RUNTIME_KIND_SHARED && foreign_link_excluded(foreign, output, object_id))
+        {
+            hide = true;
+        }
         if (!known)
         {
             result.error = FOREIGN_LINK_ERROR_UNSUPPORTED;
@@ -759,6 +801,7 @@ static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide
         flags = BUSTER_LINK_SYMBOL_WEAK;
     }
     const uint8_t visibility = linker                                         ? foreign_link_linker_visibility(names->bytes[name], names->length[name]) :
+                               hide                                                                 ? STV_HIDDEN :
                                bounded && names->visibility[name] == STV_DEFAULT ? STV_PROTECTED :
                                                                                  names->visibility[name];
     flags = (uint8_t)((flags & ~BUSTER_LINK_SYMBOL_VISIBILITY) | visibility << BUSTER_LINK_SYMBOL_VISIBILITY_SHIFT);
@@ -2625,6 +2668,9 @@ static void foreign_link_build_start(ForeignLinkBuild* build)
     const RuntimeKind kind = build->kind;
     *output = (ForeignLink){ 0 };
     output->script = build->options.script;
+    output->allow_multiple = build->options.allow_multiple;
+    output->exclude_libs = build->options.exclude_libs;
+    output->exclude_lib_count = build->options.exclude_lib_count;
     ForeignLinkResult result = { 0 };
     LinkCapacity capacity = { 0 };
     const bool executable = runtime_kind_is_dynamic_executable(kind);
