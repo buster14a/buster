@@ -306,7 +306,7 @@ static bool cbuiltin_float_lower_test_programs(CBuiltinFloatLowerTestTally* tall
             stream->local_flags[0] = BUSTER_TYPED_LOCAL_ADDRESS_TAKEN;
         }
         cbuiltin_float_lower_test_emit(stream, BUSTER_TYPED_CONST, BUSTER_TYPED_CLASS_U64, BUSTER_CBUILTIN_FLOAT_TEST_PREFIX);
-        lowered[path] = path == 0 ? cbuiltin_float_lower_scalar(&stream->buffer, call) : cbuiltin_float_lower(&stream->buffer, call);
+        lowered[path] = cbuiltin_float_lower(&stream->buffer, call);
         result &= cbuiltin_float_lower_test_expect(tally, lowered[path].error == CBUILTIN_LOWER_OK && lowered[path].first == 1 &&
             lowered[path].result_class == (classification ? BUSTER_TYPED_CLASS_I32 : class), "append after live prefix", call->id, path);
         if (cbuiltin_float_canonicalize(call->id))
@@ -692,7 +692,7 @@ static bool cbuiltin_float_lower_test_x87_program(CBuiltinFloatLowerTestTally* t
             cbuiltin_float_lower_test_emit(stream, BUSTER_TYPED_LOCAL, BUSTER_TYPED_CLASS_U64, 0);
         }
         const uint32_t first = stream->buffer.count;
-        lowered[path] = path == 0 ? cbuiltin_float_lower_scalar(&stream->buffer, call) : cbuiltin_float_lower(&stream->buffer, call);
+        lowered[path] = cbuiltin_float_lower(&stream->buffer, call);
         result &= cbuiltin_float_lower_test_expect(tally, lowered[path].error == CBUILTIN_LOWER_OK && lowered[path].first == first &&
             lowered[path].result_class == (absolute ? BUSTER_TYPED_CLASS_F80 : BUSTER_TYPED_CLASS_I32), "long double append after live prefix", call->id, path);
         bool registers = stream->local_classes[1] == BUSTER_TYPED_CLASS_VOID && stream->local_flags[1] == BUSTER_TYPED_LOCAL_ADDRESS_TAKEN;
@@ -914,7 +914,7 @@ static void cbuiltin_float_lower_test_guards(CBuiltinFloatLowerTestTally* tally)
             };
             CBuiltinFloatLowerTestStream stream;
             cbuiltin_float_lower_test_stream(&stream, original.argument_class);
-            const CBuiltinLowerResult expected = cbuiltin_float_lower_scalar(&stream.buffer, &original);
+            const CBuiltinLowerResult expected = cbuiltin_float_lower(&stream.buffer, &original);
             cbuiltin_float_lower_test_expect(tally, expected.error == CBUILTIN_LOWER_OK, "guard recipe", original.id, shape);
             for (uint32_t prefix = 0; prefix < 18; prefix += 1)
             {
@@ -958,7 +958,7 @@ static void cbuiltin_float_lower_test_guards(CBuiltinFloatLowerTestTally* tally)
                         {
                             memcpy(snapshots[i], pages[i], BUSTER_CBUILTIN_FLOAT_TEST_PAGE);
                         }
-                        const CBuiltinLowerResult lowered = path == 0 ? cbuiltin_float_lower_scalar(&buffer, &call) : cbuiltin_float_lower(&buffer, &call);
+                        const CBuiltinLowerResult lowered = cbuiltin_float_lower(&buffer, &call);
                         if (variant == 0 || (variant == 2 && expected.temporary_count == 0))
                         {
                             bool same = lowered.error == CBUILTIN_LOWER_OK && lowered.first == prefix && lowered.count == expected.count &&

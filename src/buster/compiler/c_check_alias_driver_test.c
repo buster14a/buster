@@ -143,7 +143,7 @@ static void check_test_alias_errors(CheckTest* test, const char* clang, const ch
         for (uint32_t p = 0; p < 2; p += 1)
         {
             char ours[4096];
-            char* const arguments[] = { (char*)executable, "-std=gnu17", "-O0", mode == 0 ? "-c" : "-fsyntax-only", path, "-o", object, p == 1 ? "--scalar" : NULL, NULL };
+            char* const arguments[] = { (char*)executable, "-std=gnu17", "-O0", mode == 0 ? "-c" : "-fsyntax-only", path, "-o", object, NULL };
             const int status = check_test_driver_spawn(arguments, &text);
             check_test_alias_diagnostics(text != NULL ? text : "", ours, sizeof(ours));
             free(text);
@@ -183,8 +183,8 @@ static void check_test_alias_warnings(CheckTest* test, const char* clang, const 
         {
             char ours[8192];
             char* const arguments[] = { (char*)executable, "-std=gnu17", "-O0", mode == 0 ? "-c" : "-fsyntax-only", path, "-o", object, (char*)flag,
-                                        flag != NULL && p == 1 ? "--scalar" : NULL, NULL };
-            char* const plain[] = { (char*)executable, "-std=gnu17", "-O0", mode == 0 ? "-c" : "-fsyntax-only", path, "-o", object, p == 1 ? "--scalar" : NULL, NULL };
+                                        NULL };
+            char* const plain[] = { (char*)executable, "-std=gnu17", "-O0", mode == 0 ? "-c" : "-fsyntax-only", path, "-o", object, NULL };
             const int status = check_test_driver_spawn(flag != NULL ? arguments : plain, &text);
             check_test_alias_lines(text != NULL ? text : "", ours, sizeof(ours), true);
             free(text);
@@ -263,7 +263,7 @@ static void check_test_driver_alias_overloads(CheckTest* test, const char* clang
         snprintf(objects[p], sizeof(objects[p]), "%s/alias-overloads-%u.o", directory, p);
         snprintf(programs[p], sizeof(programs[p]), "%s/alias-overloads-%u", directory, p);
         char* text = NULL;
-        char* arguments[] = { (char*)(p == 0 ? clang : executable), "-std=gnu17", "-O0", "-c", path, "-o", objects[p], p == 2 ? "--scalar" : NULL, NULL };
+        char* arguments[] = { (char*)(p == 0 ? clang : executable), "-std=gnu17", "-O0", "-c", path, "-o", objects[p], NULL };
         const bool compiled = check_test_driver_spawn(arguments, &text) == 0;
         if (!compiled && text != NULL)
         {
@@ -414,7 +414,7 @@ static void check_test_driver_aliases(CheckTest* test, const char* clang, const 
         snprintf(objects[p], sizeof(objects[p]), "%s/aliases-%u.o", directory, p);
         snprintf(programs[p], sizeof(programs[p]), "%s/aliases-%u", directory, p);
         snprintf(strong_programs[p], sizeof(strong_programs[p]), "%s/aliases-strong-%u", directory, p);
-        char* arguments[] = { (char*)(p == 0 ? clang : executable), "-std=gnu17", "-O0", "-c", path, "-o", objects[p], p == 2 ? "--scalar" : NULL, NULL };
+        char* arguments[] = { (char*)(p == 0 ? clang : executable), "-std=gnu17", "-O0", "-c", path, "-o", objects[p], NULL };
         const bool compiled = check_test_driver_spawn(arguments, &text) == 0;
         check_test_expect(test, compiled, "aliases, ifuncs and weakrefs compile through clang and both checker paths");
         if (!compiled && text != NULL)
@@ -472,7 +472,7 @@ static void check_test_driver_aliases(CheckTest* test, const char* clang, const 
     for (uint32_t p = 0; written && p < 2; p += 1)
     {
         snprintf(direct[p], sizeof(direct[p]), "%s/aliases-direct-%u", directory, p);
-        char* arguments[] = { (char*)executable, "-std=gnu17", "-O0", path, helper_path, "-o", direct[p], p == 1 ? "--scalar" : NULL, NULL };
+        char* arguments[] = { (char*)executable, "-std=gnu17", "-O0", path, helper_path, "-o", direct[p], NULL };
         const bool built = check_test_driver_spawn(arguments, &text) == 0;
         if (!built && text != NULL)
         {
@@ -569,7 +569,7 @@ static void check_test_driver_aliases(CheckTest* test, const char* clang, const 
         for (uint32_t p = 0; written && p < 2; p += 1)
         {
             char* text = NULL;
-            char* const arguments[] = { (char*)executable, "-std=gnu17", "-O0", "-c", path, "-o", object, p == 1 ? "--scalar" : NULL, NULL };
+            char* const arguments[] = { (char*)executable, "-std=gnu17", "-O0", "-c", path, "-o", object, NULL };
             const int status = check_test_driver_spawn(arguments, &text);
             check_test_expect(test, status != 0 && text != NULL && strstr(text, "a reference to an alias whose thread-local storage isn't its definition's") != NULL,
                               "a reference to an alias whose thread-local storage isn't its definition's is refused by name");
@@ -758,7 +758,7 @@ static void check_test_driver_accepted(CheckTest* test, const char* clang, const
     for (uint32_t p = 0; written && p < 2; p += 1)
     {
         char ours[4096];
-        char* const arguments[] = { (char*)executable, "-std=gnu17", "-O0", "-fsyntax-only", path, p == 1 ? "--scalar" : NULL, NULL };
+        char* const arguments[] = { (char*)executable, "-std=gnu17", "-O0", "-fsyntax-only", path, NULL };
         const int status = check_test_driver_spawn(arguments, &text);
         check_test_alias_diagnostics(text != NULL ? text : "", ours, sizeof(ours));
         free(text);
@@ -807,7 +807,7 @@ static void check_test_driver_retained(CheckTest* test, const char* clang, const
     {
         snprintf(objects[p], sizeof(objects[p]), "%s/retained-%u.o", directory, p);
         snprintf(programs[p], sizeof(programs[p]), "%s/retained-%u", directory, p);
-        char* arguments[] = { (char*)(p == 0 ? clang : executable), "-std=gnu17", "-O0", "-c", path, "-o", objects[p], p == 2 ? "--scalar" : NULL, NULL };
+        char* arguments[] = { (char*)(p == 0 ? clang : executable), "-std=gnu17", "-O0", "-c", path, "-o", objects[p], NULL };
         const bool compiled = check_test_driver_spawn(arguments, &text) == 0;
         free(text);
         check_test_expect(test, compiled, "retained definitions compile through clang and both checker paths");
@@ -837,7 +837,7 @@ static void check_test_driver_retained(CheckTest* test, const char* clang, const
     for (uint32_t p = 0; written && p < 2; p += 1)
     {
         snprintf(direct[p], sizeof(direct[p]), "%s/retained-direct-%u", directory, p);
-        char* arguments[] = { (char*)executable, "-std=gnu17", "-O0", path, "-o", direct[p], p == 1 ? "--scalar" : NULL, NULL };
+        char* arguments[] = { (char*)executable, "-std=gnu17", "-O0", path, "-o", direct[p], NULL };
         const bool built = check_test_driver_spawn(arguments, &text) == 0;
         free(text);
         char ran[256] = { 0 };

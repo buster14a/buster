@@ -453,7 +453,7 @@ static bool pp_directive_test_initialize(PPDirectiveTest* test)
     {
         const PPOptions options = {
             .language = { .standard = 2017, .gnu = true },
-            .scalar = k == 1,
+            
         };
         result = intern_initialize(&test->tables[k]) && pp_initialize(&test->runs[k], &options, &test->tables[k]);
     }
@@ -855,7 +855,7 @@ static bool pp_directive_test_diagnostics(const char* suite, const char* label, 
             FILE* stream = open_memstream(&diagnostics[k], &length);
             PPOptions options = {
                 .language = { .standard = 2017, .gnu = true },
-                .scalar = k == 1,
+                
                 .diagnostics = stream,
             };
             result = stream != 0 && (fixture->standard == 0 || pp_parse_standard(fixture->standard, &options.language));
@@ -929,7 +929,7 @@ static bool pp_directive_test_message_capacity(void)
         {
             static Preprocessor pp;
             static InternTable table;
-            const PPOptions options = { .language = { .standard = 2017, .gnu = true }, .quiet = true, .scalar = kernel != 0 };
+            const PPOptions options = { .language = { .standard = 2017, .gnu = true }, .quiet = true};
             const bool initialized = intern_initialize(&table) && pp_initialize(&pp, &options, &table);
             const bool ran = initialized && pp_run_source(&pp, "message-capacity.c", (const uint8_t*)source, length);
             bool same = initialized && ran && !pp.fatal && pp.errors == 0 && pp.warnings == count;
@@ -957,7 +957,7 @@ static bool pp_directive_test_predefines_origin(const char* directory)
     {
         static Preprocessor pp;
         static InternTable table;
-        const PPOptions options = { .language = { .standard = 2017, .gnu = true }, .quiet = true, .scalar = kernel != 0, .predefines_path = path };
+        const PPOptions options = { .language = { .standard = 2017, .gnu = true }, .quiet = true, .predefines_path = path };
         const bool initialized = intern_initialize(&table) && pp_initialize(&pp, &options, &table);
         static const uint8_t source[] = "#undef __STDC__\n";
         const bool ran = initialized && pp_run_source(&pp, "message-origin.c", source, sizeof(source) - 1);
@@ -996,7 +996,7 @@ static bool pp_directive_test_guard(const PPDirectiveTestGuard* fixture, const c
     {
         const PPOptions options = {
             .language = { .standard = 2017, .gnu = true },
-            .scalar = k == 1,
+            
             .timing = true,
         };
         ran[k] = intern_initialize(&tables[k]) && pp_initialize(&runs[k], &options, &tables[k]) && pp_run(&runs[k], path);
@@ -1088,7 +1088,7 @@ static bool pp_directive_test_space_run(const char* path, uint32_t limit, bool s
     FILE* stream = open_memstream(diagnostics, &diagnostics_length);
     const PPOptions options = {
         .language = { .standard = 2017, .gnu = true },
-        .scalar = scalar,
+        
         .diagnostics = stream,
         .location_limit = limit,
     };
@@ -1250,18 +1250,21 @@ static bool pp_directive_test_location_option(const char* directory, bool with_c
             char* output = 0;
             char* errors = 0;
             const int status = pp_directive_test_command(argv, &output, &errors);
-            // benchmark-preprocessor's refusal by the stand-in of Develop or a sanitizer build (#2639), which leave its
-            // unit out (docs/commands/build.md, "Develop"): Release's and Debug's executables without a sanitizer check
-            // the option.
+            // benchmark-preprocessor's refusal by the stand-in of Develop, a sanitizer build (#2639) or a
+            // BUSTER_OMIT_BENCHMARKS build (#4617), which leave its unit out (docs/commands/build.md, "Develop"):
+            // Release's and Debug's executables without a sanitizer or the setting check the option.
             static const char develop_refusal[] =
                 "buster: this command is in the Release and Debug configurations' executables; Develop's leaves c_preprocessor_benchmark.c "
                 "out (docs/commands/build.md, \"Develop\"): build Release with ./build.sh --config Release\n";
             static const char sanitizer_refusal[] =
                 "buster: this command is in the executables built without a sanitizer; a sanitizer build leaves c_preprocessor_benchmark.c "
                 "out (docs/commands/build.md, \"Develop\"): build without BUSTER_SANITIZER\n";
+            static const char omitted_refusal[] =
+                "buster: this command is in the executables built without BUSTER_OMIT_BENCHMARKS; this build leaves c_preprocessor_benchmark.c "
+                "out (docs/commands/build.md, \"Develop\"): build with BUSTER_OMIT_BENCHMARKS=0\n";
             const bool benchmark = strcmp(runs[r].command, "benchmark-preprocessor") == 0;
             const bool refused = status == 1 && output != 0 && output[0] == 0 && errors != 0;
-            const bool develop = benchmark && refused && (strcmp(errors, develop_refusal) == 0 || strcmp(errors, sanitizer_refusal) == 0);
+            const bool develop = benchmark && refused && (strcmp(errors, develop_refusal) == 0 || strcmp(errors, sanitizer_refusal) == 0 || strcmp(errors, omitted_refusal) == 0);
             const bool unavailable = develop;
             const char* text = runs[r].status == 0 ? output : errors;
             // clang's driver reports an option it doesn't know, or a value it takes for an input, as an error.

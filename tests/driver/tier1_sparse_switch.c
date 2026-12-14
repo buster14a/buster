@@ -660,7 +660,7 @@ int main(int argc, char** argv)
         unlink(program);
         unlink(assembly);
         char* compile[] = { argv[1], "--tier1", "--tier1-strict", "--verify", "--lanes", "1", "--tier1-report", "-std=gnu17", "-w", "-DBUSTER_TIER1_SPARSE_SUBJECT",
-                            "-c", source, "-o", subject[scalar], scalar ? "--scalar" : NULL, NULL };
+                            "-c", source, "-o", subject[scalar], NULL, NULL };
         char* link[] = { argv[2], oracle, subject[scalar], "-o", program, NULL };
         char* execute[] = { program, NULL };
         char* disassemble[] = { "objdump", "-d", "--no-show-raw-insn", "--disassemble=sparse_signed32", subject[scalar], NULL };

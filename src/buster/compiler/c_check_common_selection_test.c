@@ -76,7 +76,6 @@ static bool check_test_selection_compare(const CheckTestSelections* input, uint8
         for (uint32_t scalar = 0; same && scalar < 2; scalar += 1)
         {
             Parser parser = { 0 };
-            parser.options.scalar = scalar != 0;
             parser.tokens.kinds = input->kinds;
             parser.tokens.count = input->token_count;
             parser.tree.parents = input->parents;
@@ -219,7 +218,6 @@ static bool check_test_selection_exhaustion(const CheckTestSelections* input, Ar
     for (uint32_t scalar = 0; same && scalar < 2; scalar += 1)
     {
         Parser parser = { 0 };
-        parser.options.scalar = scalar != 0;
         parser.tokens.kinds = input->kinds;
         parser.tokens.count = input->token_count;
         parser.tree.parents = input->parents;
@@ -405,7 +403,6 @@ static void check_test_selection_nested(CheckTest* test, Arena* scratch)
                 for (uint32_t scalar = 0; same && scalar < 2; scalar += 1)
                 {
                     Parser parser = { 0 };
-                    parser.options.scalar = scalar != 0;
                     parser.tokens.kinds = kinds;
                     parser.tokens.count = token_count;
                     parser.tree.parents = parents;
@@ -428,8 +425,7 @@ static void check_test_selection_nested(CheckTest* test, Arena* scratch)
                     // Count actual token work, not elapsed time. Reversing the graph also reverses these queries; the
                     // indexed continuation must stay bounded and return the walk's spans in either order.
                     CheckCommonSelectionWork work = { 0 };
-                    const bool vector = !BUSTER_SCALAR_PATH(parser.options.scalar);
-                    same &= check_common_chosen_spans(&graph, &parser, records, record_count, vector, scratch, &work) && scratch->length == length;
+                    same &= check_common_chosen_spans(&graph, &parser, records, record_count, scratch, &work) && scratch->length == length;
                     same &= record_count == selections && work.walked <= (uint64_t)token_count * 2 && work.indexed <= (uint64_t)token_count * 6 + 2 &&
                             work.queries <= selections && (shape != 0 || selections == 1 || work.queries != 0);
                     for (uint32_t record = 0; record < record_count; record += 1)
@@ -564,7 +560,6 @@ static void check_test_selection_shared_close(CheckTest* test, Arena* scratch)
         for (uint32_t scalar = 0; same && scalar < 2; scalar += 1)
         {
             Parser parser = { 0 };
-            parser.options.scalar = scalar != 0;
             parser.tokens.kinds = kinds;
             parser.tokens.count = BUSTER_ARRAY_LENGTH(kinds);
             parser.tree.parents = parents;
@@ -806,7 +801,6 @@ static void check_test_driver_unselected_roots(CheckTest* test)
         // (Without the depths, which a test's parser may lack, no operand is known to be chosen.)
         const bool deep = scalar < 2;
         Parser parser = { 0 };
-        parser.options.scalar = (scalar & 1) != 0;
         parser.tokens.kinds = kinds;
         parser.tokens.count = FIXTURE_TOKENS;
         parser.tree.parents = parents;

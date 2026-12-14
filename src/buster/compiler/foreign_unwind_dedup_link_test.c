@@ -401,7 +401,7 @@ static void foreign_unwind_dedup_link_test_refused(ForeignTestTally* tally, cons
             const uint64_t saved = arena.length;
             const uint64_t saved_names = names.length;
             const ForeignLinkResult result = foreign_unwind_dedup_link(&output, foreign, tested, &invalid,
-                                                                       path == 0 ? FOREIGN_PATH_EXACT : FOREIGN_PATH_VECTOR, &arena, &names);
+                                                                       &arena, &names);
             // The planner allocates from the output arena directly. Name bytes are allocated by link_add_name_hashed,
             // whose failure the adapter reports as LINK, consistently with the GC adapter's copy path.
             const ForeignLinkError expected = failure == 0 ? FOREIGN_LINK_ERROR_MEMORY : failure == 1 ? FOREIGN_LINK_ERROR_LINK :
@@ -509,7 +509,7 @@ static void foreign_unwind_dedup_link_test_program(ForeignTestTally* tally, cons
     if (ready)
     {
         Foreign foreign;
-        foreign_run(&foreign, &command, FOREIGN_PATH_VECTOR, 1, 0);
+        foreign_run(&foreign, &command, 1, 0);
         Arena input_arena = arena_reserve(1ull << 26);
         Arena input_names = arena_reserve(1ull << 22);
         ForeignLink input = { 0 };
@@ -556,8 +556,7 @@ static void foreign_unwind_dedup_link_test_program(ForeignTestTally* tally, cons
             };
             for (uint32_t path = 0; original_saved && path < 2; path += 1)
             {
-                const ForeignPath mode = path == 0 ? FOREIGN_PATH_EXACT : FOREIGN_PATH_VECTOR;
-                const ForeignLinkResult collected = foreign_gc_link(&compact[path], &foreign, &input, &roots, mode, &compact_arenas[path], &compact_names[path]);
+                const ForeignLinkResult collected = foreign_gc_link(&compact[path], &foreign, &input, &roots, &compact_arenas[path], &compact_names[path]);
                 foreign_test_expect(tally, collected.error == FOREIGN_LINK_ERROR_NONE, "collect before terminal pooling", cpp ? "C++" : "assembly");
                 if (collected.error == FOREIGN_LINK_ERROR_NONE)
                 {
@@ -580,7 +579,7 @@ static void foreign_unwind_dedup_link_test_program(ForeignTestTally* tally, cons
                             foreign_test_expect(tally, foreign_unwind_dedup_link_test_unchanged(&snapshots[path], &compact[path], &compact_arenas[path], &compact_names[path]),
                                                 "refusals preserve every input byte and column", 0);
                         }
-                        const ForeignLinkResult result = foreign_unwind_dedup_link(&pooled[path], &foreign, &compact[path], &compact_roots, mode,
+                        const ForeignLinkResult result = foreign_unwind_dedup_link(&pooled[path], &foreign, &compact[path], &compact_roots,
                                                                                   &pool_arenas[path], &pool_names[path]);
                         accepted[path] = result.error == FOREIGN_LINK_ERROR_NONE;
                         char detail[128];

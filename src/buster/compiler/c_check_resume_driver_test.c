@@ -86,7 +86,7 @@ static void check_test_driver_resumed_declarations(CheckTest* test, const char* 
                 for (uint32_t scalar = 0; lines && scalar < 2; scalar += 1)
                 {
                     arguments[0] = (char*)executable;
-                    arguments[count] = scalar != 0 ? "--scalar" : NULL;
+                    arguments[count] = NULL;
                     char* actual = NULL;
                     const int status = check_test_driver_spawn(arguments, &actual);
                     const bool same = actual != NULL && check_test_diagnostic_lines(actual, actual_lines, LINES) && strcmp(expected_lines, actual_lines) == 0;
@@ -125,7 +125,7 @@ static void check_test_driver_resumed_declarations(CheckTest* test, const char* 
     for (uint32_t scalar = 0; lines && scalar < 2; scalar += 1)
     {
         arguments[0] = (char*)executable;
-        arguments[6] = scalar != 0 ? "--scalar" : NULL;
+        arguments[6] = NULL;
         char* actual = NULL;
         const int status = check_test_driver_spawn(arguments, &actual);
         const size_t actual_capacity = actual != NULL ? strlen(actual) + 2 : 0;

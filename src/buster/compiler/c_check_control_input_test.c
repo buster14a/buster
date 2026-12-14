@@ -50,7 +50,6 @@ static void check_test_label_capacity(CheckTest* test)
                 parser.tree.roles = roles;
                 for (uint32_t path = 0; path < 2; path += 1)
                 {
-                    parser.options.scalar = path == 0;
                     check_test_expect(test, check_input_label_capacity(&parser, prefix) == expected,
                                       "label table capacity matches independent insertion counts at guarded tails and prefix cuts");
                 }
@@ -108,7 +107,6 @@ static void check_test_label_prefix_capacity(CheckTest* test)
     {
         for (uint32_t path = 0; path < 2; path += 1)
         {
-            parser.options.scalar = path == 0;
             uint32_t targets[count];
             CheckInputReport reports[32] = { 0 };
             memset(targets, 0xff, sizeof(targets));
@@ -375,7 +373,6 @@ static void check_test_control_walks(CheckTest* test)
         memset(owners, 0xff, sizeof(owners));
         for (uint32_t path = 0; path < 2; path += 1)
         {
-            parser.options.scalar = path == 0;
             Arena scratch = arena_reserve(8192);
             Arena columns = arena_reserve(UINT64_C(1) << 20);
             CheckSparseColumn sparse[3] = { 0 };

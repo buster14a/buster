@@ -23,7 +23,7 @@
 # for the CPU it drew, so it has no product. A job that needs an AVX-512 CPU and isn't a row (the build's regressions,
 # the self-host bootstrap, Tier 1's problem interchange, the fuzz campaigns, SQLite's full suite; #2924) draws the
 # same way, through .github/workflows/drawn.yml: its PREFIX is BUSTER_DRAW_ROW, the job's name in the table below, and
-# its items are the job's (each fuzz campaign is one), which run its own steps. The row is one pool of items across its configurations (its sanitizers,
+# its items are the job's (one, the fuzz campaigns' too since #4616), which run its own steps. The row is one pool of items across its configurations (its sanitizers,
 # BUSTER_VECTOR_CONFIGURATIONS, whose initials differ): an item is a configuration's initial and one of its shards, `m2`
 # for memory's shard 2 of its items' count. BUSTER_VECTOR_ITEMS lists every item the costliest first, and the row's
 # items are those of its configurations, in that order. Artifact names are not claims: of 16 jobs that upload one name
@@ -80,7 +80,7 @@ if [ -n "$draw_row" ]; then
     case "$draw_row" in
         regressions) configurations=(regressions) every_item=(r1) ;;
         bootstrap) configurations=(bootstrap) every_item=(b1) ;;
-        fuzz) configurations=(fuzz) every_item=(f1 f2 f3) ;;
+        fuzz) configurations=(fuzz) every_item=(f1) ;;
         sqlite-full) configurations=(sqlite) every_item=(s1) ;;
         *) printf 'vector-draw: BUSTER_DRAW_ROW=%s is no drawn job\n' "$draw_row" >&2; exit 1 ;;
     esac

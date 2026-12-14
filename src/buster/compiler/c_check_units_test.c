@@ -552,7 +552,6 @@ static void check_units_test_one_program(CheckUnitsTestTally* tally, const char*
             uint32_t used = 0;
             if (scalar != 0)
             {
-                options[used++] = "--scalar";
             }
             if (poisoned)
             {
@@ -609,7 +608,7 @@ static void check_units_test_one_program(CheckUnitsTestTally* tally, const char*
         { "-g", "--lanes", "1", "-o", "debug_1", NULL },
         { "-g", "--lanes", "8", "-o", "debug_8", NULL },
         { "-g", "--poison-arenas", "--id-order", "153", "--lanes", "8", "-o", "debug_poisoned", NULL },
-        { "-g", "--scalar", "--lanes", "3", "-o", "debug_scalar", NULL },
+        { "-g", "--lanes", "3", "-o", "debug_scalar", NULL },
     };
     for (uint32_t d = 0; d < BUSTER_ARRAY_LENGTH(debug_options); d += 1)
     {
@@ -1504,7 +1503,6 @@ static void check_units_test_fatals(CheckUnitsTestTally* tally, const char* exec
                     arguments[used++] = (char*)lane_counts[c];
                     if (scalar != 0)
                     {
-                        arguments[used++] = "--scalar";
                     }
                     if (scenario == 1)
                     {
@@ -1757,7 +1755,7 @@ static void check_units_test_merge(CheckUnitsTestTally* tally, const char* execu
         { "--lanes", "1", NULL },
         { "--lanes", "2", NULL },
         { "--lanes", "8", NULL },
-        { "--scalar", "--lanes", "8", NULL },
+        { "--lanes", "8", NULL },
     };
     static const char duplicate[] = "error: multiple definition of 'beta': d3.c defines it, and d1.c first\n";
     char* first_errors = NULL;
@@ -1862,7 +1860,7 @@ static void check_units_test_bounds(CheckUnitsTestTally* tally, const char* exec
     static const char* const options[][4] = {
         { "--lanes", "1", NULL },
         { "--lanes", "8", NULL },
-        { "--scalar", "--lanes", "8", NULL },
+        { "--lanes", "8", NULL },
     };
     for (uint32_t o = 0; written && o < BUSTER_ARRAY_LENGTH(options); o += 1)
     {
@@ -2330,7 +2328,7 @@ static void check_units_test_shared(CheckUnitsTestTally* tally, const char* exec
     static const char* const options[][5] = {
         { "--lanes", "1", NULL },
         { "--lanes", "8", "--shared-parts", NULL },
-        { "--scalar", "--lanes", "8", "--shared-parts", NULL },
+        { "--lanes", "8", "--shared-parts", NULL },
     };
     for (uint32_t o = 0; alone && o < BUSTER_ARRAY_LENGTH(options); o += 1)
     {
