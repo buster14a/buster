@@ -272,6 +272,11 @@ static const uint32_t object_test_relocation_types[BUSTER_LINK_FIXUP_KINDS] = {
     [BUSTER_LINK_FIXUP_GOTPC64] = R_X86_64_GOTPC64,
     [BUSTER_LINK_FIXUP_GOTOFF64] = R_X86_64_GOTOFF64,
     [BUSTER_LINK_FIXUP_PLTOFF64] = R_X86_64_PLTOFF64,
+    [BUSTER_LINK_FIXUP_ABS8] = R_X86_64_8,
+    [BUSTER_LINK_FIXUP_ABS16] = R_X86_64_16,
+    [BUSTER_LINK_FIXUP_PC8] = R_X86_64_PC8,
+    [BUSTER_LINK_FIXUP_PC16] = R_X86_64_PC16,
+    [BUSTER_LINK_FIXUP_GOT32] = R_X86_64_GOT32,
 };
 
 #define BUSTER_OBJECT_TEST_INT3 0xcc
@@ -309,8 +314,19 @@ static uint64_t object_test_relocation_width(uint32_t type)
         case R_X86_64_TLSLD:
         case R_X86_64_DTPOFF32:
         case R_X86_64_GOTPC32:
+        case R_X86_64_GOT32:
         {
             result = 4;
+        } break;
+        case R_X86_64_8:
+        case R_X86_64_PC8:
+        {
+            result = 1;
+        } break;
+        case R_X86_64_16:
+        case R_X86_64_PC16:
+        {
+            result = 2;
         } break;
         default:
         {
@@ -1055,7 +1071,7 @@ static bool object_test_compare(ObjectTestTally* tally, const ObjectView* view, 
 #endif
 // ---------------------------------------------------------------------------------------------------------------------
 // Running programs
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_ASSEMBLER || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE || BUSTER_UNIT == BUSTER_UNIT_DYNAMIC || BUSTER_UNIT == BUSTER_UNIT_BACKEND || BUSTER_UNIT == BUSTER_UNIT_CHECKER
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_ASSEMBLER || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE || BUSTER_UNIT == BUSTER_UNIT_BACKEND || BUSTER_UNIT == BUSTER_UNIT_CHECKER
 // How a program run by object_test_run_status ended, so that a check can say which way it failed: the spawn's error
 // (its file actions' or posix_spawnp's, after its retries; 0 once the program started), and, for a started program,
 // waitpid's error (0 once it was reaped), whether it ran out of time (and was killed), and its wait status.
@@ -1160,7 +1176,7 @@ static int object_test_run_environment(char* const* arguments, const char* outpu
     return object_test_run_status(arguments, output_path, error_path, environment, &run);
 }
 #endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_ASSEMBLER || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE || BUSTER_UNIT == BUSTER_UNIT_DYNAMIC || BUSTER_UNIT == BUSTER_UNIT_BACKEND || BUSTER_UNIT == BUSTER_UNIT_CHECKER
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_ASSEMBLER || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE || BUSTER_UNIT == BUSTER_UNIT_BACKEND || BUSTER_UNIT == BUSTER_UNIT_CHECKER
 static int object_test_run(char* const* arguments, const char* output_path, const char* error_path)
 {
     return object_test_run_environment(arguments, output_path, error_path, environ);
@@ -1256,7 +1272,7 @@ struct ObjectListing
     uint64_t relocation_length;
 };
 #endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_DYNAMIC
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK
 // The next line of `text` from *position, without its newline, advancing past it; false at the end.
 static bool object_test_next_line(String8 text, uint64_t* position, String8* line)
 {
@@ -1275,7 +1291,7 @@ static bool object_test_next_line(String8 text, uint64_t* position, String8* lin
     return result;
 }
 #endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_DYNAMIC
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK
 // A line's space-separated tokens, at most `capacity` of them; returns how many there are.
 static uint64_t object_test_tokens(String8 line, String8* tokens, uint64_t capacity)
 {
@@ -1307,19 +1323,19 @@ static uint64_t object_test_tokens(String8 line, String8* tokens, uint64_t capac
     return count;
 }
 #endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_DYNAMIC
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK
 static bool object_test_equal(String8 string, const char* text)
 {
     return text != 0 && string.length == strlen(text) && memcmp(string.pointer, text, string.length) == 0;
 }
 #endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_DYNAMIC
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK
 static bool object_test_starts_with(String8 string, const char* text)
 {
     return string.length >= strlen(text) && memcmp(string.pointer, text, strlen(text)) == 0;
 }
 #endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_DYNAMIC
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK
 static String8 object_test_after(String8 string, uint64_t count)
 {
     String8 result = {
@@ -1329,7 +1345,7 @@ static String8 object_test_after(String8 string, uint64_t count)
     return result;
 }
 #endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_DYNAMIC
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK
 // A number: hexadecimal with a 0x prefix or when `hexadecimal`, otherwise decimal. False if `token` isn't one.
 static bool object_test_number(String8 token, bool hexadecimal, uint64_t* value)
 {
@@ -1983,7 +1999,7 @@ static bool object_compare_listing(const ObjectView* view, const ObjectListing* 
 // The programs are test-link's (link_test_program_options): static ones (the defaults, the smallest, many units,
 // without absolute addresses, and BUSTER_OBJECT_TEST_FUNCTIONS workers without sizes, which wild links) and two that
 // call libc (the defaults, and many units without sizes).
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE || BUSTER_UNIT == BUSTER_UNIT_DYNAMIC
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // A unit's source name for its STT_FILE: "u<unit>.c", in `buffer`.
 static String8 object_test_source_name(char* buffer, uint64_t size, uint32_t unit)
 {
@@ -3589,7 +3605,7 @@ static bool object_test_against_as(ObjectTestTally* tally, const LinkProgram* pr
 #define BUSTER_OBJECT_TEST_ALL_LINKERS 0xfu
 #define BUSTER_OBJECT_TEST_WILD 0x8u
 #endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE || BUSTER_UNIT == BUSTER_UNIT_DYNAMIC
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // What runs a shared library of test-link's (LinkProgramOptions.shared): a program that clang builds into `path`, which
 // loads the library its first argument names (dlopen) and calls its buster_library_main with main's arguments,
 // returning its status (99 if it can't). Whether clang built it.
