@@ -13396,7 +13396,7 @@ static void check_driver_object_code(CheckDriverCode* state, const CheckProgram*
     check_clock_mark(stage_clock, CHECK_STAGE_EMIT_SETUP);
     state->valid = state->output.base != 0 && state->bytes.base != 0 &&
                    check_program_emit_timed(&state->code, program, parser, pp->table, data_capacity, &state->output, &state->bytes, scratch,
-                                            NULL, false, debug ? &state->rows : NULL, unwind, verify, lanes, stage_clock);
+                                            debug ? &state->rows : NULL, unwind, verify, lanes, stage_clock);
 }
 
 // Release a finished or abandoned object's arenas and lanes. A units' lane keeps its writer's columns for the next unit.
@@ -13563,7 +13563,7 @@ static uint32_t check_units_slots(WorkerBudget* budget, uint32_t wanted, WorkerB
 static void check_units_slots_back(CheckUnitsFlow* flow, WorkerBudgetLease* lease);
 
 // The libraries the command line names, -lNAME (or -l NAME), and the directories it adds to their search, -LDIR (or
-// -L DIR), each in its order, for the direct path to link (runtime_libraries_import).
+// -L DIR), each in its order; and the positional files and -l requests in their order, for the foreign objects' link.
 typedef struct CheckDriverLibraries CheckDriverLibraries;
 struct CheckDriverLibraries
 {
@@ -13771,7 +13771,7 @@ struct CheckDriverCommand
     bool unwind_tables;
     // -o's file, or null.
     const char* output;
-    // The direct path's -l libraries and -L directories.
+    // The link's -l libraries and -L directories.
     const CheckDriverLibraries* libraries;
     const CheckDriverInput* inputs;
     uint32_t source_count;
@@ -13824,7 +13824,7 @@ struct CheckDriverCommand
     // A link some of whose units the path compiled is the foreign objects' (check_driver_mixed_link), whose failure
     // prints nothing: the command then runs again as it did before the path, with units_quiet, its units' diagnostics
     // having been printed already. And in a link the path's objects made the foreign objects' (tape_keyed), a unit the
-    // full pipeline compiles is refused what a kept link's is (CheckUnitsKept.keyed).
+    // full pipeline compiles is refused what the full pipeline's own linker refused before #5001 (CheckUnitsKept.keyed).
     bool units_quiet;
     bool tape_keyed;
 };
@@ -16130,7 +16130,7 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
                             check_driver_discard_scratch(scratch, lanes, scratch->length + BUSTER_CHECK_DRIVER_EMIT_SCRATCH_KEEP);
                         }
                     }
-                    // -c's object, or a kept link (one of several units that link), are written alike: the unit's code and
+                    // -c's object, or the object kept for a link of several units, are made alike: the unit's code and
                     // data.
                     if (result == 0 && (emit_object || kept != NULL) && !prefix_only)
                     {

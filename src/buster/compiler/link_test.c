@@ -2476,7 +2476,7 @@ static const char* const link_test_program_directories[BUSTER_LINK_TEST_PROGRAMS
     "libc-defaults",
     "libc-units-no-sizes",
 };
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE || BUSTER_UNIT == BUSTER_UNIT_DYNAMIC
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 static void link_test_program_options(LinkProgramOptions* options, uint64_t seed, uint32_t functions)
 {
     const LinkProgramOptions defaults = link_program_default_options();
@@ -2532,7 +2532,7 @@ static const char* const link_test_shared_directories[BUSTER_LINK_TEST_SHARED_PR
     "shared-defaults",
     "shared-units-no-sizes",
 };
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_DYNAMIC
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK
 static void link_test_shared_options(LinkProgramOptions* options, uint64_t seed, uint32_t functions)
 {
     LinkProgramOptions sets[BUSTER_LINK_TEST_PROGRAMS];

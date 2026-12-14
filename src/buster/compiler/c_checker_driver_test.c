@@ -1608,7 +1608,9 @@ static void check_test_driver_libraries(CheckTest* test, const char* clang, cons
         const char* message;
         char* arguments[8];
     } const refusals[] = {
-        { "no -lm", "undefined reference to 'cos'", { (char*)executable, "-o", outputs[0], source, NULL } },
+        // The first of libm's functions the link finds undefined, named with the library it needs (#5001's port of the
+        // direct path's hint).
+        { "no -lm", "', which a system header declares: its library isn't linked (-lm links libm's functions)", { (char*)executable, "-o", outputs[0], source, NULL } },
         { "a library nowhere", "cannot find -lbuster_nowhere", { (char*)executable, "-o", outputs[0], source, "-lm", "-lbuster_nowhere", NULL } },
     };
     for (uint32_t r = 0; written && r < BUSTER_ARRAY_LENGTH(refusals); r += 1)
@@ -2610,120 +2612,6 @@ static bool check_test_driver_capture(const char* path, char* captured, size_t c
     const size_t got = output != NULL ? fread(captured, 1, capacity - 1, output) : 0;
     captured[got] = 0;
     return output != NULL && pclose(output) == 0;
-}
-
-// A damaged snapshot in the direct path (#483's review): the C runtime's snapshot in a cache directory of the test's own
-// (XDG_CACHE_HOME), written by the driver's first link of the libgcc program, then the first atom's alignment and size
-// of the member that defines __udivti3 changed in the file, to 2^255 and 2^64 - 1: records that only that member's piece
-// hash covers, which the room the driver gives the link (bind_capacity_needed) mustn't read. Binding finds the piece
-// damaged as it joins it (BIND_ERROR_SNAPSHOT), and the driver discards the snapshot and imports the runtime again: the
-// second link must succeed without a word on its errors, its executable print what the first one's does, and the
-// snapshot be the first link's again.
-static void check_test_driver_damaged_snapshot(CheckTest* test, const char* executable, const char* directory)
-{
-    static const char name[] = "__udivti3";
-    static const uint8_t ones[8] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
-    static const struct
-    {
-        RuntimeKind kind;
-        const char* label;
-        const char* slug;
-    } cases[] = {
-        { RUNTIME_KIND_DYNAMIC, "dynamic PIE", "dynamic" },
-        { RUNTIME_KIND_STATIC, "static executable", "static" },
-        { RUNTIME_KIND_STATIC_PIE, "static PIE", "static-pie" },
-    };
-    char cache[256];
-    char place[320];
-    char source[256];
-    snprintf(cache, sizeof(cache), "%s/cache", directory);
-    snprintf(place, sizeof(place), "%s/buster", cache);
-    snprintf(source, sizeof(source), "%s/damaged.c", directory);
-    const char* previous = getenv("XDG_CACHE_HOME");
-    char* saved = previous != NULL ? strdup(previous) : NULL;
-    const bool written = mkdir(cache, 0700) == 0 && setenv("XDG_CACHE_HOME", cache, 1) == 0 &&
-                         parse_test_write(source, check_test_libgcc_program, sizeof(check_test_libgcc_program) - 1);
-    check_test_expect(test, written, "a damaged snapshot's cache and program written");
-    for (uint32_t c = 0; written && c < BUSTER_ARRAY_LENGTH(cases); c += 1)
-    {
-        const RuntimeKind kind = cases[c].kind;
-        const char* const label = cases[c].label;
-        char snapshot[512];
-        char output[320];
-        char description[256];
-        snprintf(snapshot, sizeof(snapshot), "%s/%s", place, snapshot_name(kind));
-        snprintf(output, sizeof(output), "%s/damaged-%s", directory, cases[c].slug);
-        char* const dynamic_arguments[] = { (char*)executable, "-o", output, source, NULL };
-        char* const static_arguments[] = { (char*)executable, "-static", "-o", output, source, NULL };
-        char* const static_pie_arguments[] = { (char*)executable, "-static-pie", "-o", output, source, NULL };
-        char* const* arguments = kind == RUNTIME_KIND_STATIC ? static_arguments : kind == RUNTIME_KIND_STATIC_PIE ? static_pie_arguments : dynamic_arguments;
-        char* text = NULL;
-        const int first = check_test_driver_spawn(arguments, &text);
-        free(text);
-        text = NULL;
-        char before[256];
-        const bool ran = first == 0 && check_test_driver_capture(output, before, sizeof(before));
-        snprintf(description, sizeof(description), "the %s libgcc program linked, writing the snapshot", label);
-        check_test_expect(test, ran, description);
-        uint64_t length = 0;
-        uint8_t* good = ran ? check_test_driver_read_aligned(snapshot, &length) : NULL;
-        // The places of the member's first atom's alignment and size in the file, by the layout of a view of a copy, which the
-        // test's own reading of it (snapshot_test_piece_at) must find the piece's records.
-        uint8_t* copy = good != NULL ? aligned_alloc(64, (length + 63) / 64 * 64) : NULL;
-        Runtime view = { 0 };
-        if (copy != NULL)
-        {
-            memcpy(copy, good, length);
-            snapshot_view(&view, copy, length);
-        }
-        const SnapshotHeader* header = (const SnapshotHeader*)copy;
-        const uint32_t entry = copy != NULL ? runtime_find_global_name(&view.global_names, (const uint8_t*)name, sizeof(name) - 1, link_hash((const uint8_t*)name, sizeof(name) - 1)) : 0;
-        const uint32_t member = entry != 0 ? view.global_names.member[entry - 1] : 0;
-        const uint32_t piece = member != 0 ? RUNTIME_OBJECTS + member - 1 : UINT32_MAX;
-        const AtomId atom = piece != UINT32_MAX ? view.pieces[piece].begin.atoms : 0;
-        const uint64_t alignment = piece != UINT32_MAX ? snapshot_record_offset(header, SNAPSHOT_REGION_ATOM_ALIGNMENT, atom) : 0;
-        const uint64_t size = piece != UINT32_MAX ? snapshot_record_offset(header, SNAPSHOT_REGION_ATOM_SIZE, atom) : 0;
-        const bool placed = piece != UINT32_MAX && view.pieces[piece].end.atoms > atom && snapshot_test_piece_at(header, &view, alignment) == piece &&
-                            snapshot_test_piece_at(header, &view, size) == piece;
-        snprintf(description, sizeof(description), "the __udivti3 member's first atom's alignment and size in the %s snapshot", label);
-        check_test_expect(test, placed, description);
-        const int file = placed ? open(snapshot, O_WRONLY | O_CLOEXEC) : -1;
-        const bool damaged = file >= 0 && snapshot_test_pwrite(file, ones, 1, alignment) && snapshot_test_pwrite(file, ones, sizeof(ones), size);
-        if (file >= 0)
-        {
-            close(file);
-        }
-        snprintf(description, sizeof(description), "the member's records damaged in the %s snapshot", label);
-        check_test_expect(test, damaged, description);
-        const int second = damaged ? check_test_driver_spawn(arguments, &text) : -1;
-        snprintf(description, sizeof(description), "a damaged %s piece: the link imports the runtime again, without a word", label);
-        check_test_expect(test, second == 0 && text != NULL && text[0] == 0, description);
-        free(text);
-        char after[256];
-        snprintf(description, sizeof(description), "the %s program runs as before", label);
-        check_test_expect(test, second == 0 && check_test_driver_capture(output, after, sizeof(after)) && strcmp(before, after) == 0, description);
-        uint64_t again_length = 0;
-        uint8_t* again = second == 0 ? check_test_driver_read_aligned(snapshot, &again_length) : NULL;
-        snprintf(description, sizeof(description), "the %s snapshot written again as the first link wrote it", label);
-        check_test_expect(test, again != NULL && again_length == length && memcmp(again, good, length) == 0, description);
-        free(again);
-        free(copy);
-        free(good);
-        unlink(snapshot);
-        unlink(output);
-    }
-    if (saved != NULL)
-    {
-        setenv("XDG_CACHE_HOME", saved, 1);
-    }
-    else
-    {
-        unsetenv("XDG_CACHE_HOME");
-    }
-    free(saved);
-    rmdir(place);
-    rmdir(cache);
-    unlink(source);
 }
 
 // Complex values' products and quotients in the direct path (#493's review): a program that multiplies and divides
@@ -4661,10 +4549,10 @@ static void check_test_driver_versions(CheckTest* test, const char* clang, const
         }
         else
         {
-            snprintf(expected[0], sizeof(expected[0]), cases[c].outcome == CHECK_TEST_VERSIONS_REFUSED ? "%s: undefined reference to 'foo@V1'" : "%s isn't a shared library",
+            // Both routes are the foreign objects' link (#5001), which finds a malformed version table malformed input.
+            snprintf(expected[0], sizeof(expected[0]), cases[c].outcome == CHECK_TEST_VERSIONS_REFUSED ? "%s: undefined reference to 'foo@V1'" : "malformed input in %s",
                      a_library);
-            snprintf(expected[1], sizeof(expected[1]), cases[c].outcome == CHECK_TEST_VERSIONS_REFUSED ? "%s: undefined reference to 'foo@V1'" : "malformed input in %s",
-                     a_library);
+            snprintf(expected[1], sizeof(expected[1]), "%s", expected[0]);
         }
         // A linked program's DT_NEEDED, by route: the mixed link keeps the libraries the direct one keeps, libC for libA's
         // foo@V1 among them, and not libB, which libA's own DT_NEEDED names.
@@ -4720,8 +4608,8 @@ static void check_test_driver_versions(CheckTest* test, const char* clang, const
     }
 }
 
-// Unversioned shared-library references (#2910), through the direct route and a mixed one forced by an unrelated
-// object. Each route must retain exactly the libraries the program needs, run, and write identical bytes by both
+// Unversioned shared-library references (#2910), through a link of the program's C unit alone and a mixed one forced by
+// an unrelated object, both the foreign objects' link (#5001). Each route must retain exactly the libraries the program needs, run, and write identical bytes by both
 // paths, or name the library and missing reference and preserve the old output. The two-reference cases define
 // either name in the executable: whichever reference the library reader puts first, satisfying it must not hide
 // the other one. Libraries built without the runtime have genuinely unversioned references, including getpid.
@@ -4810,8 +4698,6 @@ static void check_test_driver_unversioned_libraries(CheckTest* test, const char*
         const char* needed;
         const char* refusing;
         const char* reference;
-        // Whether the mixed route refuses what the direct route links (`needed`), naming `refusing` and `reference`.
-        bool mixed_refuses;
     } cases[] = {
         {
             "unversioned: a needed library's missing strong reference is refused",
@@ -4936,15 +4822,14 @@ static void check_test_driver_unversioned_libraries(CheckTest* test, const char*
         // The direct route leaves the reference to the loader, as lld does; the mixed route refuses it, as GNU ld does:
         // its DT_NEEDED search finds no libUP.so outside -L's directories (#4325).
         {
-            "unversioned: a dependency absent from the line: the direct route leaves it to the loader, the mixed one refuses it",
+            "unversioned: a dependency absent from the line is refused, as GNU ld refuses it",
             CHECK_TEST_LIBRARY_CALL,
             "-lUD",
             NULL,
             NULL,
-            "libUD.so libc.so.6",
+            NULL,
             "UD",
             "u_value",
-            true,
         },
         {
             "unversioned: an unneeded library's references retain no provider and are unchecked",
@@ -5090,7 +4975,7 @@ static void check_test_driver_unversioned_libraries(CheckTest* test, const char*
         char route_needed[2][512] = { 0 };
         for (uint32_t route = 0; route < 2; route += 1)
         {
-            const bool linking = cases[c].needed != NULL && !(route != 0 && cases[c].mixed_refuses);
+            const bool linking = cases[c].needed != NULL;
             bool right = written;
             for (uint32_t scalar = 0; scalar < 2; scalar += 1)
             {
@@ -6023,29 +5908,16 @@ static void check_test_driver_time_stages(CheckTest* test, const char* clang, co
     {
         printf("  --time-stages: status %d: %s\n", link_status, text != NULL ? text : "");
     }
-    // The write's phases after the stages (#778), each once, adding up to no more than the write's stage.
-    double write_phases = 0;
-    bool phases_once = text != NULL;
-    for (uint32_t p = 0; phases_once && p < BUSTER_CHECK_CLOCK_WRITE_PHASES; p += 1)
-    {
-        char needle[64];
-        snprintf(needle, sizeof(needle), "\ntime-write\t%s\t", check_clock_write_names[p]);
-        const char* found = strstr(text, needle);
-        double value = -1;
-        phases_once = found != NULL && strstr(found + 1, needle) == NULL && sscanf(found + strlen(needle), "%lf", &value) == 1 && value >= 0;
-        write_phases += value;
-    }
-    check_test_expect(test, link_report && phases_once && write_phases <= stages[CHECK_STAGE_WRITE] + 0.001 * BUSTER_CHECK_CLOCK_WRITE_PHASES,
-                      "--time-stages on the direct path gives the write's phases once each, within its stage");
     free(text);
     text = NULL;
     const int ran = link_status == 0 ? check_test_driver_spawn(run, &text) : -1;
     free(text);
     text = NULL;
+    // The link (the foreign objects', #5001) is the executable's stage; the object it links is written to no file.
     check_test_expect(test, link_report && ran == 0 && stages[CHECK_STAGE_EXECUTABLE] > 0 && stages[CHECK_STAGE_OBJECT_WRITE] == 0,
-                      "--time-stages on the direct path reports every stage once, and its executable runs");
-    // The direct path's -g on a program of many functions and tables, enough that each stage takes microseconds: the
-    // DWARF and the static data are their own stages, not the link's.
+                      "--time-stages on a link reports every stage once, and its executable runs");
+    // -g on a program of many functions and tables, enough that each stage takes microseconds: the DWARF and the static
+    // data are their own stages, not the link's.
     memset(stages, 0, sizeof(stages));
     static char many[1u << 17];
     uint64_t length = 0;
@@ -6076,7 +5948,7 @@ static void check_test_driver_time_stages(CheckTest* test, const char* clang, co
     text = NULL;
     check_test_expect(test, debug_report && debug_ran == 0 && stages[CHECK_STAGE_DEBUG] > 0 && stages[CHECK_STAGE_PUBLISH_DATA] > 0 &&
                                 stages[CHECK_STAGE_EXECUTABLE] > 0,
-                      "--time-stages -g on the direct path charges the DWARF and the static data to their own stages");
+                      "--time-stages -g on a link charges the DWARF and the static data to their own stages");
     // The same program's functions on two lanes (#151): their run is the lanes' stage, not the one lane's stages from
     // lowering to unwind, and the object is one lane's.
     char one_lane[256];
@@ -11365,10 +11237,6 @@ static int run_checker_driver_tests(int argc, char** argv)
             if (check_test_driver_takes())
             {
                 check_test_driver_programs(&test, clang, executable, directory, "split-stack", "split.c\tbacktrace.c", check_test_driver_split_stack);
-            }
-            if (check_test_driver_takes())
-            {
-                check_test_driver_damaged_snapshot(&test, executable, directory);
             }
             if (check_test_driver_takes())
             {

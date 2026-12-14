@@ -1533,9 +1533,17 @@ static int foreign_driver_link(ForeignDriverRun* run)
         foreign_run_lanes(&foreign, lanes, 0);
         succeeded = foreign.failure.error == FOREIGN_ERROR_NONE;
         const bool versions = foreign.failure.error == FOREIGN_ERROR_LIBRARY_UNDEFINED || foreign.failure.error == FOREIGN_ERROR_LIBRARY_VERSION;
+        const ForeignInput* const failed = foreign.failure.input < foreign.input_count ? &foreign.inputs[foreign.failure.input] : NULL;
+        // The C driver's link says of a -l no directory has what GNU ld says (ForeignDriver.c_driver).
+        const bool unfound = driver.c_driver && foreign.failure.error == FOREIGN_ERROR_NOT_FOUND && failed != NULL && failed->path.length == 0 &&
+                             (failed->flags & BUSTER_FOREIGN_INPUT_LIBRARY) != 0;
         if (versions && !driver.quiet)
         {
             foreign_driver_version_error(&foreign);
+        }
+        else if (unfound && !driver.quiet)
+        {
+            fprintf(stderr, "error: cannot find -l%.*s\n", (int)failed->name.length, failed->name.pointer);
         }
         else if (!succeeded && !driver.quiet)
         {
@@ -1750,7 +1758,22 @@ static int foreign_driver_link(ForeignDriverRun* run)
         lane_flow_round_end(active_flow);
         succeeded = write.succeeded;
         written = write.result;
-        if (!succeeded && !driver.quiet)
+        // The C driver's link names the target of a fixup whose value doesn't fit or that can't be relocated, as the
+        // direct path did (ForeignDriver.c_driver).
+        const Link* const failed_link = &converted.link;
+        const FixupId failed_fixup = write.result.fixup;
+        const bool fixed = driver.c_driver && (write.result.error == EXECUTABLE_ERROR_FIXUP || write.result.error == EXECUTABLE_ERROR_RELOCATION) &&
+                           failed_fixup != 0 && failed_fixup < failed_link->fixups.count;
+        const SymbolId failed_target = fixed ? failed_link->fixups.target[failed_fixup] : 0;
+        const NameId failed_target_name = failed_target != 0 && failed_target < failed_link->symbols.count ? failed_link->symbols.name[failed_target] : 0;
+        if (!succeeded && !driver.quiet && fixed)
+        {
+            const bool named = failed_target_name != 0 && failed_target_name < failed_link->names.count;
+            fprintf(stderr, "error: can't link %.*s: the fixup to '%.*s': %s\n", (int)driver.output.length, driver.output.pointer,
+                    named ? (int)failed_link->names.length[failed_target_name] : 0, named ? (const char*)failed_link->names.bytes[failed_target_name] : "",
+                    write.result.error == EXECUTABLE_ERROR_FIXUP ? "the relocation's value does not fit its field" : "the fixup can't be relocated");
+        }
+        else if (!succeeded && !driver.quiet)
         {
             const ExecutableResult* failure = &write.result;
             fprintf(stderr, "link-foreign: executable writing failed: %s", foreign_driver_executable_error_name(failure->error));

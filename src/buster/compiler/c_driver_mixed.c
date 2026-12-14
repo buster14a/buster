@@ -4,6 +4,10 @@
 // foreign resolver consumes them beside files and archives in argv order, with the libraries' version checks
 // (ForeignCommand.library_versions, #1590). A link of C units alone is one too, of one unit's object or several's.
 
+// The interpreter GCC's driver names for a dynamic executable (its -dynamic-linker), which a link of C units alone
+// names too.
+#define BUSTER_DYNAMIC_INTERPRETER "/lib64/ld-linux-x86-64.so.2"
+
 // `index` is the command's matcher for its target (CheckUnitsRun.assembly_index, #4229), null where it couldn't be made.
 static int check_driver_assembly(const CheckDriverCommand* command, const PPOptions* preprocessing, CheckUnitsUnit* unit,
                                  CheckUnitsLane* lane, const X86MatchIndex* index, FILE* errors)
@@ -86,7 +90,7 @@ static bool check_driver_mixed_link(const CheckDriverCommand* command, const Che
     const int native_length = runtime.gcc_directory.length != 0 ? snprintf(native_lib64, sizeof(native_lib64), "%.*s/../../../../lib64",
                                                                          (int)runtime.gcc_directory.length, runtime.gcc_directory.pointer) : 0;
     const bool native_directory = runtime.gcc_directory.length != 0 && native_length > 0 && (uint64_t)native_length < sizeof(native_lib64);
-    // The entry, and the names the units' kept links would need defined that their objects don't name (#3817,
+    // The entry, and the names the full pipeline's own linker needed defined that the units' objects don't name (#3817,
     // CheckUnitsKept.required): undefined names of the command's, as -u's are.
     uint64_t required = 0;
     uint64_t system = 0;
@@ -112,7 +116,7 @@ static bool check_driver_mixed_link(const CheckDriverCommand* command, const Che
     uint32_t used = 0;
     if (run.succeeded)
     {
-        // The same runtime selection as the direct path, without importing a snapshot: the foreign resolver owns
+        // The C runtime's files as GCC's driver selects them: the foreign resolver owns
         // these files' symbol resolution and archive extraction. Startup precedes the user's argv-ordered inputs.
         for (uint32_t i = RUNTIME_OBJECT_START; i <= RUNTIME_OBJECT_BEGIN; i += 1)
         {

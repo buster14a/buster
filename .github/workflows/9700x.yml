@@ -1663,17 +1663,7 @@ jobs:
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
           taskset -c "$cpu" ./build/compiler benchmark-import
 
-      - name: Benchmark binding
-        id: c021
-        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'object' && (env.MEASURE == 'all' || contains(env.MEASURE, ',bind,')) }}
-        env:
-          BUSTER_CAMPAIGN_CASE: c021
-        shell: bash tools/ci/campaign-step.sh {0}
-        run: |
-          cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
-          taskset -c "$cpu" ./build/compiler benchmark-bind
-
-      - name: Benchmark the direct path's executables
+      - name: Benchmark the executable writer
         id: c022
         if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'object' && (env.MEASURE == 'all' || contains(env.MEASURE, ',executable,')) }}
         env:
@@ -1682,16 +1672,6 @@ jobs:
         run: |
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
           taskset -c "$cpu" ./build/compiler benchmark-executable
-
-      - name: Benchmark the runtime snapshot
-        id: c023
-        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'object' && (env.MEASURE == 'all' || contains(env.MEASURE, ',snapshot,')) }}
-        env:
-          BUSTER_CAMPAIGN_CASE: c023
-        shell: bash tools/ci/campaign-step.sh {0}
-        run: |
-          cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
-          taskset -c "$cpu" ./build/compiler benchmark-snapshot
 
       - name: Benchmark the foreign inputs against mold and wild
         id: c024
@@ -1740,16 +1720,17 @@ jobs:
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
           ./build/compiler benchmark-link --cpus "$cpu" --no-linker-fork
 
-      - name: Benchmark the whole link by the direct path
+      - name: Benchmark the whole link by link-foreign
         id: c028
-        # Every other pull request's: the direct path's times, and its programs must still run as their models predict.
+        # Every other pull request's: the objects' writes and link-foreign's links of them, without the baselines'
+        # linkers, and its programs must still run as their models predict.
         if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'backend' && (needs.changes.outputs.baselines == 'false' && (env.MEASURE == 'all' || contains(env.MEASURE, ',link,'))) }}
         env:
           BUSTER_CAMPAIGN_CASE: c028
         shell: bash tools/ci/campaign-step.sh {0}
         run: |
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
-          ./build/compiler benchmark-link --cpus "$cpu" --only direct
+          ./build/compiler benchmark-link --cpus "$cpu" --linkers link-foreign
 
       - name: Benchmark the floors
         id: c029

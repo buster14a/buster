@@ -67,7 +67,7 @@ struct CheckUnitsKept
 
 // A unit of the command: its source file, and its size, and what compiling it gave: its exit status, its diagnostics'
 // text in the order it wrote them (from open_memstream, or null), whether it ended on a fatal diagnostic, whether it
-// was compiled, whether by the tape path (#3817, check_units_tape), and its kept link. `object` is the object -c
+// was compiled, whether by the tape path (#3817, check_units_tape), and its kept object. `object` is the object -c
 // writes.
 struct CheckUnitsUnit
 {
@@ -179,9 +179,9 @@ static void check_units_kept_system(CheckUnitsKept* kept, Preprocessor* pp)
 
 // The names of `link`'s undefined global symbols that none of its fixups refers to, into `kept` (#3817). The emission
 // gives a symbol to every function and object the unit's code names, and folds some of the code away (`if (&f)`,
-// `!!f`): the unit's kept link holds such a symbol, undefined, and the units' link fails where nothing defines it,
-// while the unit's object, which lists the symbols its relocations refer to, doesn't name it. A weak one binds to 0 in
-// either link. False without room.
+// `!!f`): the full pipeline's own linker took such a symbol, undefined, and failed where nothing defined it, while the
+// unit's object, which lists the symbols its relocations refer to, doesn't name it; the foreign objects' link takes each
+// as a -u's, as that linker failed (CheckUnitsKept.keyed). A weak one binds to 0 in either link. False without room.
 static bool check_units_keep_required(CheckUnitsKept* kept, const Link* link, Arena* scratch)
 {
     const uint32_t symbols = link->symbols.count;
@@ -1293,8 +1293,8 @@ static void check_units_slots_back(CheckUnitsFlow* flow, WorkerBudgetLease* leas
 // The command's translation units (`count` source files, `inputs`, two or more): the lanes compile them (at most
 // `lanes->lanes` of them, a unit at a time each and past the units as many as their sources pay for, which a GNU make
 // jobserver's budget may reduce; the lanes without a unit left take the units' functions' parts), the units' diagnostics are
-// printed in the command line's order, and then with a link to make, the units' links are merged and linked
-// (check_driver_executable), with -g their DWARF units, one each. -o with -c and a dump are refused: their
+// printed in the command line's order, and then with a link to make, the units' objects are linked
+// (check_driver_mixed_link), with -g their DWARF units, one each. -o with -c and a dump are refused: their
 // outputs are one unit's.
 // With `stage_clock`, the setup, the lanes' run, the link and the release are its stages. Without `release` (a command
 // whose process exits after it) and without a link, the last lane to stop taking units leaves its memory to the exit.
@@ -1615,7 +1615,7 @@ static int check_driver_units_once(const CheckDriverCommand* command, char** inp
                         memory.most, memory.most != 1 ? "s" : "", run.kept, run.kept != 1 ? "s" : "");
             }
             // The lanes released their caches and arenas as they ended (check_units_lane_release), but the last one's in a
-            // command without a link that doesn't release its memory: the kept links are all the link reads.
+            // command without a link that doesn't release its memory: the kept objects are all the link reads.
             for (uint32_t l = 0; run.release && l < active; l += 1)
             {
                 check_units_lane_release(states + l);

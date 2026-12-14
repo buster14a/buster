@@ -4935,13 +4935,13 @@ static void check_test_driver_tier1_asm(CheckTest* test, const char* clang, cons
             CheckTestTier1Build build;
             const bool compiled = check_test_tier1_build(executable, unit, "", program, rematerialize != 0, path != 0, false, false, NULL, &build);
             check_test_expect(test, compiled, "the asm bodies' fixture compiles by --tier1, every function Tier 1's");
-            // --verify certifies the code of every function with an asm body (#1839, tier1_cert_emitted_asm): only the
-            // x87's long doubles' (tier1_sqrtl's, tier1_fmodl's and main's) and tier1_stack's, whose body moves a value
-            // into rsp (#1846, IrAsmBody.stack), are left uncertified.
+            // --verify certifies the code of every function with an asm body (#1839, tier1_cert_emitted_asm) that the
+            // executable's object keeps (the functions Tier 1 expanded at every call are left out, #5001): only the x87's
+            // long doubles' (tier1_sqrtl's, tier1_fmodl's and main's) are left uncertified.
             char message[256];
             snprintf(message, sizeof(message), "the asm bodies' fixture's code is certified but the long doubles' functions' (%" PRIu64 " certified, %" PRIu64 " not)", build.code_certified,
                      build.code_uncertified);
-            check_test_expect(test, compiled && build.code_certified == 20 && build.code_uncertified == 4, message);
+            check_test_expect(test, compiled && build.code_certified == 5 && build.code_uncertified == 3, message);
             char actual[4096] = { 0 };
             check_test_expect(test, compiled && check_test_driver_capture(program, actual, sizeof(actual)) && strcmp(actual, expected) == 0,
                               "Tier 1's asm bodies print clang -O0's build's output");
@@ -5051,8 +5051,9 @@ static void check_test_driver_tier1_asm_masks(CheckTest* test, const char* clang
             CheckTestTier1Build build;
             const bool compiled = check_test_tier1_build(executable, unit, "tier1_kept", program, rematerialize != 0, path != 0, false, false, "-march=x86-64-v4", &build);
             check_test_expect(test, compiled, "the asm bodies' opmask fixture compiles by --tier1, tier1_kept Tier 1's");
-            // --verify certifies every function's code (immintrin.h's among them), tier1_kept's asm body and the masks saved around it (#1839).
-            check_test_expect(test, compiled && build.code_certified == 7 && build.code_uncertified == 0, "the asm bodies' opmask fixture's code is certified, its intrinsics' functions' with it");
+            // --verify certifies the code of every function the executable's object keeps (immintrin.h's are expanded at
+            // their calls and left out, #5001), tier1_kept's asm body and the masks saved around it (#1839).
+            check_test_expect(test, compiled && build.code_certified == 2 && build.code_uncertified == 0, "the asm bodies' opmask fixture's code is certified, its intrinsics' expanded in it");
             char actual[256] = { 0 };
             check_test_expect(test, !host || (compiled && check_test_driver_capture(program, actual, sizeof(actual)) && strcmp(actual, expected) == 0),
                               "Tier 1 keeps the masks live across a template that writes k1 to k7, as clang -O0's build does");
@@ -8177,7 +8178,7 @@ static void check_test_driver_tier1_inline_marks(CheckTest* test, const char* cl
 // runtime's symbol whichever lane lowered the callee (by eight lanes, the parts are apart). By each path, with and without inlining, the build runs as clang -O0's does; its
 // object defines the kept functions and leaves out the dead ones (all of them without inlining); and its object by one
 // lane is its object by eight, and its object without holding the candidates' code for the last pass (--tier1-no-hold).
-// An executable keeps every function: its binding resolves every program symbol.
+// An executable is the link of that object (#5001): its report is the object's, its dead functions left out.
 static const char check_test_tier1_unit_inline_source[] =
     "#include <setjmp.h>\n"
     "#include <stdio.h>\n"
@@ -8267,14 +8268,13 @@ static void check_test_driver_tier1_unit_inline(CheckTest* test, const char* cla
             arguments[count] = NULL;
             text = NULL;
             built = check_test_driver_spawn(arguments, &text) == 0 && built;
-            // The executable's report: its calls expanded; the object's: its dead functions, which -c's object alone leaves
-            // out (an executable's binding resolves every program symbol).
+            // The executable's report: its calls expanded; the object's: its dead functions, which the object leaves out.
             built = built && check_test_tier1_field(text, k == 0 ? "inlined" : "dead", k == 0 ? &inlined : &dropped);
             free(text);
         }
         snprintf(message, sizeof(message), "--tier1 %s the unit's calls and leaves %s function without code (build %u)", inlining ? "expands" : "keeps",
                  inlining ? "each dead" : "no", build);
-        check_test_expect(test, built && (inlining ? inlined >= 12 && dropped == 4 : inlined == 0 && dropped == 0), message);
+        check_test_expect(test, built && (inlining ? inlined >= 9 && dropped == 4 : inlined == 0 && dropped == 0), message);
         char actual[256] = { 0 };
         snprintf(message, sizeof(message), "the unit inlining fixture by --tier1 runs as clang -O0's build does (build %u)", build);
         check_test_expect(test, built && check_test_driver_capture(program, actual, sizeof(actual)) && strcmp(actual, expected) == 0, message);
