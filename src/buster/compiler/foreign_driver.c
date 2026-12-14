@@ -69,6 +69,9 @@ struct ForeignDriver
     // libraries' strong references and version needs are checked (#4954), as the mixed source driver's links check them.
     // Defaulted on at parse (#4947), GNU ld's and lld's executable default.
     bool refuse_shlib_undefined;
+    // --no-undefined and -z defs/-z undefs, last of them across spellings: the link's own references must
+    // resolve, in -shared too (#5043). Separate from the needed-libraries check above.
+    bool no_undefined;
     // --dynamic-list's names, in file order across every list given.
     String8* dynamic_list;
     uint32_t dynamic_list_count;
@@ -245,6 +248,32 @@ static bool foreign_driver_read_list_file(const char* path, Arena* arena, char**
     return read;
 }
 
+// Appends one name to the dynamic list's names (--dynamic-list's and --export-dynamic-symbol's alike, #5051).
+static bool foreign_driver_add_dynamic_name(ForeignDriver* driver, String8 name, Arena* arena)
+{
+    bool result = true;
+    if (driver->dynamic_list_count == driver->dynamic_list_capacity)
+    {
+        const uint32_t capacity = driver->dynamic_list_capacity != 0 ? driver->dynamic_list_capacity * 2 : 16;
+        String8* grown = BUSTER_ARENA_PUSH_ARRAY(arena, String8, capacity);
+        result = grown != 0;
+        if (result)
+        {
+            if (driver->dynamic_list_count != 0)
+            {
+                memcpy(grown, driver->dynamic_list, (uint64_t)driver->dynamic_list_count * sizeof(String8));
+            }
+            driver->dynamic_list = grown;
+            driver->dynamic_list_capacity = capacity;
+        }
+    }
+    if (result)
+    {
+        driver->dynamic_list[driver->dynamic_list_count++] = name;
+    }
+    return result;
+}
+
 static bool foreign_driver_dynamic_list(ForeignDriver* driver, const char* path, Arena* arena)
 {
     bool result = false;
@@ -291,29 +320,13 @@ static bool foreign_driver_dynamic_list(ForeignDriver* driver, const char* path,
                     result = result && at < length && content[at] == ';';
                     syntax = syntax || !result;
                     at += result ? 1 : 0;
-                    if (result && driver->dynamic_list_count == driver->dynamic_list_capacity)
-                    {
-                        const uint32_t capacity = driver->dynamic_list_capacity != 0 ? driver->dynamic_list_capacity * 2 : 16;
-                        String8* grown = BUSTER_ARENA_PUSH_ARRAY(arena, String8, capacity);
-                        resource = grown == 0;
-                        result = !resource;
-                        if (result)
-                        {
-                            if (driver->dynamic_list_count != 0)
-                            {
-                                memcpy(grown, driver->dynamic_list, (uint64_t)driver->dynamic_list_count * sizeof(String8));
-                            }
-                            driver->dynamic_list = grown;
-                            driver->dynamic_list_capacity = capacity;
-                        }
-                    }
-                    if (result)
-                    {
-                        driver->dynamic_list[driver->dynamic_list_count++] = (String8){
-                            .pointer = content + begin,
-                            .length = end - begin,
-                        };
-                    }
+                    result = result && foreign_driver_add_dynamic_name(driver,
+                                                                       (String8){
+                                                                           .pointer = content + begin,
+                                                                           .length = end - begin,
+                                                                       },
+                                                                       arena);
+                    resource = resource || !result;
                 }
                 else
                 {
@@ -597,6 +610,10 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
                 driver->refuse_shlib_undefined = driver->linker.refuse_shlib_undefined;
             }
             driver->version |= driver->linker.version;
+            if (driver->linker.no_undefined_given)
+            {
+                driver->no_undefined = driver->linker.no_undefined;
+            }
             valid = driver->linker.error == NULL && !driver->linker.resource;
             // As with the input array above, a failed initial path-array reservation returns the usage diagnostic.
             if (!valid && (!driver->linker.resource || driver->linker.paths != NULL))
@@ -692,6 +709,37 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
         {
             driver->export_dynamic = true;
         }
+        else if (strcmp(argument, "--export-dynamic-symbol") == 0 || strcmp(argument, "-export-dynamic-symbol") == 0 ||
+                 foreign_starts_with(argument, "--export-dynamic-symbol=") || foreign_starts_with(argument, "-export-dynamic-symbol="))
+        {
+            // One named symbol exported as --dynamic-list exports it (#5051; Go's cgo link passes three per link).
+            const char* equals = strchr(argument, '=');
+            const char* value = equals != 0 ? equals + 1 : i + 1 < argc ? argv[++i] : 0;
+            valid = value != 0 && value[0] != 0;
+            if (valid)
+            {
+                valid = foreign_driver_add_dynamic_name(driver, foreign_string(value), arena);
+            }
+            if (!valid)
+            {
+                fprintf(stderr, "link-foreign: invalid or missing value for %s\n", argument);
+            }
+        }
+        else if (strcmp(argument, "--export-dynamic-symbol-list") == 0 || strcmp(argument, "-export-dynamic-symbol-list") == 0 ||
+                 foreign_starts_with(argument, "--export-dynamic-symbol-list=") || foreign_starts_with(argument, "-export-dynamic-symbol-list="))
+        {
+            const char* equals = strchr(argument, '=');
+            const char* value = equals != 0 ? equals + 1 : i + 1 < argc ? argv[++i] : 0;
+            valid = value != 0 && value[0] != 0;
+            if (valid)
+            {
+                valid = foreign_driver_dynamic_list(driver, value, arena);
+            }
+            if (!valid)
+            {
+                fprintf(stderr, "link-foreign: invalid or missing value for %s\n", argument);
+            }
+        }
         else if (strcmp(argument, "--sysroot") == 0 || foreign_starts_with(argument, "--sysroot="))
         {
             const char* equals = strchr(argument, '=');
@@ -762,7 +810,12 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
                 fprintf(stderr, "link-foreign: invalid or missing value for %s\n", argument);
             }
         }
-        else if (strcmp(argument, "--no-undefined") == 0 || strcmp(argument, "--no-allow-shlib-undefined") == 0)
+        else if (strcmp(argument, "--no-undefined") == 0)
+        {
+            // The own-references check (#5043), not the needed-libraries one below.
+            driver->no_undefined = true;
+        }
+        else if (strcmp(argument, "--no-allow-shlib-undefined") == 0)
         {
             driver->refuse_shlib_undefined = true;
         }
@@ -920,6 +973,7 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
         {
             driver->command.library_versions = true;
             driver->command.output_shared = driver->kind == RUNTIME_KIND_SHARED;
+            driver->command.refuse_shlib_undefined = true;
             driver->command.runpath = driver->linker.runpath;
             driver->command.rpath_link = driver->linker.rpath_link;
         }
@@ -1620,6 +1674,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
             .skip_local_hashes = !driver.gc && !driver.dedup_unwind,
             .symbolic = driver.linker.symbolic,
             .pack_relative_relocs = driver.linker.pack_relative_relocs,
+            .no_undefined = driver.no_undefined,
         };
         ForeignLinkResult result = driver.gc ? foreign_link_build_for_gc(&converted, &foreign, &arena, &names, driver.kind, driver.interpreter, options) :
                                                foreign_link_build_kind(&converted, &foreign, &arena, &names, driver.kind, driver.interpreter, options);

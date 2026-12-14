@@ -213,6 +213,8 @@ static bool check_driver_mixed_link(const CheckDriverCommand* command, const Che
             .linker = libraries->linker,
             .kind = command->runtime_kind,
             .quiet = quiet,
+            // -z defs/--no-undefined's own-references check (#5043), as the raw command takes it.
+            .no_undefined = libraries->linker.no_undefined,
             .c_driver = true,
             .system_names = system_names,
             .system_name_count = system_count,

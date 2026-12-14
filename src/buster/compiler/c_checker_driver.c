@@ -19063,13 +19063,9 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
             libraries.linker.missing = true;
         }
     }
-    // -z defs names the check these links always make (c_driver_mixed.c); -z undefs asks to drop it, which they
-    // do not: refuse it here, as --allow-shlib-undefined is refused, rather than accept and check anyway.
-    if (libraries.linker.error == NULL && libraries.linker.shlib_undefined_given && !libraries.linker.refuse_shlib_undefined)
-    {
-        libraries.linker.error = "-z";
-        libraries.linker.error_value = "undefs";
-    }
+    // These links always check needed libraries' references (c_driver_mixed.c), as they did; -z defs/-z undefs
+    // now name only the own-references check (#5043), which the mixed conversion honours either way, so both
+    // spellings are taken here. --allow-shlib-undefined remains refused, as it cannot undo that check.
     // -Wl,--version (and -Wl,-v/-V) (#5033): the linker identification probes print the version line and
     // exit without linking, as GNU ld's --version does through a driver.
     if (libraries.linker.version)
