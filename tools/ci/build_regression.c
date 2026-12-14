@@ -4913,6 +4913,97 @@ static void check_parallel_codegen_compiler(void)
     pass("the full compiler in parts links its units, puts the start's functions first, passes baking/canary checks and reuses its unchanged executable");
 }
 
+// The fixtures that build no compiler: the guarded roots' preprocessing, the target rows' bounds, build.sh's helpers and
+// toolchain, the parallel native generation's splitter and joiner, and the compile commands' database.
+static void check_fixtures(void)
+{
+    check_standalone_preprocessing();
+    check_complete_driver_preprocessing();
+    check_target_row_counts();
+    check_driver();
+    check_post_link_pie();
+    check_toolchain();
+    check_codegen_system_libraries();
+    check_parallel_codegen();
+    check_parallel_codegen_sanitizers();
+    check_compile_commands();
+}
+
+// The selected configurations' executables and their tree, which the checks of the build.sh tree compare.
+static void capture_outputs(void)
+{
+    char* output[] = { "./build.sh", "print-output", "--config", "Release", 0 };
+    char* output_debug[] = { "./build.sh", "print-output", "--config", "Debug", 0 };
+    char* output_develop[] = { "./build.sh", "print-output", "--config", "Develop", 0 };
+    capture_line(output, release, sizeof(release));
+    capture_line(output_debug, debug, sizeof(debug));
+    capture_line(output_develop, develop, sizeof(develop));
+    snprintf(tree, sizeof(tree), "%s", release);
+    *strrchr(tree, '/') = 0;
+    *strrchr(tree, '/') = 0;
+    snprintf(ninja_log, sizeof(ninja_log), "%s/.ninja_log", tree);
+}
+
+// A fresh tree, whose probes ignore hostile flags.
+static void check_fresh_tree(void)
+{
+    BUILD("clean");
+    check_ignored_flags();
+}
+
+// Release's executable, which check_develop and check_self_built compare with Develop's and use as the previous stage.
+// After check_configurations it is current, and this builds nothing.
+static void build_release(void)
+{
+    BUILD("build", "--config", "Release");
+}
+
+// The full run, in its order, and the item of build.yml's regressions row (drawn.yml's r1 to r3,
+// tools/ci/vector-draw.sh) that runs each step under --shard K/3: 0 for every item. An item runs its own steps in this
+// order, so every check runs once over the three, and a step that one before it set up keeps its item (#4618). In
+// merge-queue run 49324264206 the full run took 1,624 s on one runner: the fixtures 24 s; the fresh tree, clean --all,
+// the incremental checks (a fresh Release build, 370 s), the configurations, the failures, the presets and the
+// experiments 765 s; the Develop and self-built checks 498 s, after a Release build of their own; and the compiler in
+// parts, its own tree, 337 s.
+typedef struct RegressionStep RegressionStep;
+struct RegressionStep
+{
+    void (*run)(void);
+    uint32_t shard;
+};
+
+#define BUSTER_REGRESSION_SHARDS 3u
+
+static const RegressionStep regression_steps[] = {
+    { check_fixtures, 3 },
+    { capture_outputs, 0 },
+    { check_fresh_tree, 1 },
+    { check_clean_all, 1 },
+    { check_incremental, 1 },
+    { check_configurations, 1 },
+    { build_release, 2 },
+    { check_develop, 2 },
+    { check_self_built, 2 },
+    { check_failures, 1 },
+    { check_presets_and_prints, 1 },
+    { check_experiments, 1 },
+    { check_parallel_codegen_compiler, 3 },
+};
+#define BUSTER_REGRESSION_STEPS (sizeof(regression_steps) / sizeof(regression_steps[0]))
+
+// `K/N` for --shard: N the row's items, BUSTER_REGRESSION_SHARDS, and K one of them; 0 for anything else, in which a
+// shard that disagreed with the row's count would leave checks unrun or run them twice.
+static uint32_t parse_shard(const char* text)
+{
+    char* slash = 0;
+    char* end = 0;
+    const unsigned long shard = text[0] >= '1' && text[0] <= '9' ? strtoul(text, &slash, 10) : 0;
+    const bool divided = slash != 0 && slash[0] == '/' && slash[1] >= '1' && slash[1] <= '9';
+    const unsigned long shards = divided ? strtoul(slash + 1, &end, 10) : 0;
+    const bool valid = divided && end != 0 && end[0] == 0 && shards == BUSTER_REGRESSION_SHARDS && shard >= 1 && shard <= shards;
+    return valid ? (uint32_t)shard : 0;
+}
+
 int main(int argc, char** argv)
 {
     const bool flags_only = argc == 2 && strcmp(argv[1], "--flags-only") == 0;
@@ -4923,10 +5014,31 @@ int main(int argc, char** argv)
     const bool ownership_only = runtime_fixtures_only || ((argc == 2 || argc == 3) && strcmp(argv[1], "--ownership-only") == 0);
     const bool develop_only = argc == 2 && strcmp(argv[1], "--develop-only") == 0;
     const bool self_only = argc == 2 && strcmp(argv[1], "--self-built-only") == 0;
-    if (argc != 1 && !flags_only && !commands_only && !driver_only && !ownership_only && !codegen_only && !develop_only && !self_only)
+    const bool sharded = argc == 3 && strcmp(argv[1], "--shard") == 0;
+    const uint32_t shard = sharded ? parse_shard(argv[2]) : 0;
+    if (sharded && shard == 0)
     {
-        fail("usage: build-regression [--flags-only | --compile-commands-only | --driver-only | --parallel-codegen-only | --develop-only | --self-built-only | "
-             "--ownership-only [COMPILER] | --runtime-fixtures-only [COMPILER]]");
+        fail("--shard takes K/%u, K from 1 to %u, not %s", BUSTER_REGRESSION_SHARDS, BUSTER_REGRESSION_SHARDS, argv[2]);
+    }
+    if (argc != 1 && !flags_only && !commands_only && !driver_only && !ownership_only && !codegen_only && !develop_only && !self_only && !sharded)
+    {
+        fail("usage: build-regression [--shard K/%u | --flags-only | --compile-commands-only | --driver-only | --parallel-codegen-only | --develop-only | "
+             "--self-built-only | --ownership-only [COMPILER] | --runtime-fixtures-only [COMPILER]]",
+             BUSTER_REGRESSION_SHARDS);
+    }
+    // Every item owns a step, and no step names an item the row lacks.
+    uint32_t owned = 0;
+    for (uint32_t i = 0; i < BUSTER_REGRESSION_STEPS; i += 1)
+    {
+        if (regression_steps[i].shard > BUSTER_REGRESSION_SHARDS)
+        {
+            fail("step %u names item %u of %u", i, regression_steps[i].shard, BUSTER_REGRESSION_SHARDS);
+        }
+        owned |= regression_steps[i].shard != 0 ? 1u << (regression_steps[i].shard - 1) : 0;
+    }
+    if (owned != (1u << BUSTER_REGRESSION_SHARDS) - 1)
+    {
+        fail("an item of the %u runs no step", BUSTER_REGRESSION_SHARDS);
     }
     if (getcwd(root, sizeof(root)) == 0 || access("build.sh", X_OK) != 0)
     {
@@ -4941,71 +5053,56 @@ int main(int argc, char** argv)
     signal(SIGINT, on_signal);
     signal(SIGTERM, on_signal);
     align_toolchain();
-    if (argc == 1 || ownership_only)
+    if (argc == 1 || sharded)
+    {
+        for (uint32_t i = 0; i < BUSTER_REGRESSION_STEPS; i += 1)
+        {
+            if (shard == 0 || regression_steps[i].shard == 0 || regression_steps[i].shard == shard)
+            {
+                regression_steps[i].run();
+            }
+        }
+    }
+    if (ownership_only)
     {
         check_standalone_preprocessing();
         check_complete_driver_preprocessing();
         check_target_row_counts();
+        check_existing_ownership(argc == 3 ? argv[2] : 0, runtime_fixtures_only);
     }
-    if (argc == 1 || driver_only)
+    if (driver_only)
     {
         check_driver();
         check_post_link_pie();
         check_toolchain();
     }
-    if (ownership_only)
-    {
-        check_existing_ownership(argc == 3 ? argv[2] : 0, runtime_fixtures_only);
-    }
-    if (argc == 1 || codegen_only)
+    if (codegen_only)
     {
         check_codegen_system_libraries();
         check_parallel_codegen();
         check_parallel_codegen_sanitizers();
     }
-    if (!ownership_only && !driver_only && !flags_only && !codegen_only && !develop_only && !self_only)
+    if (commands_only)
     {
         check_compile_commands();
     }
-    if (!ownership_only && !driver_only && !commands_only && !codegen_only)
+    if (flags_only || develop_only || self_only)
     {
-        char* output[] = { "./build.sh", "print-output", "--config", "Release", 0 };
-        char* output_debug[] = { "./build.sh", "print-output", "--config", "Debug", 0 };
-        char* output_develop[] = { "./build.sh", "print-output", "--config", "Develop", 0 };
-        capture_line(output, release, sizeof(release));
-        capture_line(output_debug, debug, sizeof(debug));
-        capture_line(output_develop, develop, sizeof(develop));
-        snprintf(tree, sizeof(tree), "%s", release);
-        *strrchr(tree, '/') = 0;
-        *strrchr(tree, '/') = 0;
-        snprintf(ninja_log, sizeof(ninja_log), "%s/.ninja_log", tree);
+        capture_outputs();
     }
     if (develop_only)
     {
-        BUILD("build", "--config", "Release");
+        build_release();
         check_develop();
     }
     if (self_only)
     {
-        BUILD("build", "--config", "Release");
+        build_release();
         check_self_built();
     }
-    if (!ownership_only && !driver_only && !commands_only && !codegen_only && !develop_only && !self_only)
+    if (flags_only)
     {
-        BUILD("clean");
-        check_ignored_flags();
-        if (!flags_only)
-        {
-            check_clean_all();
-            check_incremental();
-            check_configurations();
-            check_develop();
-            check_self_built();
-            check_failures();
-            check_presets_and_prints();
-            check_experiments();
-            check_parallel_codegen_compiler();
-        }
+        check_fresh_tree();
     }
     char* remove[] = { "rm", "-rf", work, 0 };
     run(0, 0, remove);
