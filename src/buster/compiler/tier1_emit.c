@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
-// A bounded Tier 1 machine consumer: selected straight-line IR -> liveness -> required locations -> allocation ->
-// frame -> native records. Include after link.c, tier1_select.c, tier1_allocate.c, tier1_rematerialize.c, tier1_cfg.c,
-// tier1_liveness.c, tier1_frame.c and tier1_frame_emit.c. The existing uniform-register selector remains a separate fail-closed API.
+// Tier 1's machine consumer's entry and shared helpers: tier1_emit_function sends every selected function to the CFG
+// consumer (tier1_emit_cfg.c), whose records these helpers write; the straight-line consumer that once took phi-free
+// chains through the interval allocator alone was retired (#5002). Include after link.c, tier1_select.c,
+// tier1_allocate.c, tier1_rematerialize.c, tier1_cfg.c, tier1_liveness.c, tier1_frame.c and tier1_frame_emit.c. The
+// existing uniform-register selector remains a separate fail-closed API.
 //
 // Every selected input and definition requires a register at its machine phase. At an input phase, all evicted
 // register values are stored before any reload reuses those registers. Definition-phase evictions are stored before
@@ -161,12 +163,10 @@ static void tier1_emit_diagnose(const Tier1EmitOptions* options, Tier1EmitCause 
 typedef struct Tier1EmitPrepared Tier1EmitPrepared;
 struct Tier1EmitPrepared
 {
-    Tier1AllocationInput allocation;
     Tier1RematerializationInput recipes;
     // The recipes' values, which the CFG consumer completes after the frame's layout: a frame object's address's
     // displacement (tier1_emit_cfg_frame).
     uint64_t* recipe_values;
-    uint32_t* value_intervals;
     uint32_t* starts;
     uint32_t* ends;
     uint32_t* sizes;
@@ -176,16 +176,12 @@ struct Tier1EmitPrepared
     // A call whose aggregate register parts exceed the red zone's staging capacity reserves this many eightbytes in
     // the last frame object (#1450). Zero keeps the existing red-zone path. All calls reuse that object's maximum.
     uint32_t staging_slots;
-    // The straight-line consumer's nodes of fixed-register rules (tier1_select_fixed_registers), whose records take more
-    // than a node's share.
-    uint32_t fixed_count;
     // The general registers with a call-save row, and those with a slot column, which the frame's reservations before
-    // allocation count: the straight-line consumer's are the same, every caller-saved register where the function calls
-    // and the fixed registers' sequences' (tier1_emit_prepare). The CFG consumer's rows are those of its columns that a
-    // call or a fixed register's sequence saves, by the allocation (tier1_emit_cfg_saves; #177).
+    // allocation count: those of the CFG consumer's columns that a call or a fixed register's sequence saves, by the
+    // allocation (tier1_emit_cfg_saves; #177).
     uint32_t call_save_mask;
     uint32_t call_save_columns;
-    // The CFG consumer's: each node's class (null for the straight-line consumer, whose values are all general), the
+    // The CFG consumer's: each node's class, the
     // opmask registers whose masks a call saves in rows of their own after the general registers' (#179), and the
     // slots' columns for them, one per opmask register where the function has masks; and the same of the xmm registers
     // whose floating values a call saves (#141), in rows after the opmask registers', one column per xmm register where
@@ -313,7 +309,6 @@ typedef struct Tier1EmitResult Tier1EmitResult;
 struct Tier1EmitResult
 {
     Tier1SelectCode code;
-    Tier1Liveness liveness;
     Tier1EmitPrepared prepared;
     Tier1Allocation allocation;
     Tier1Frame frame;
@@ -364,10 +359,9 @@ struct Tier1EmitResult
     // where its code says otherwise; the certificate regenerates the same records from it.
     bool zero_upper;
     // #3826: the prediction is the CFG consumer's to make from its allocation (tier1_emit_cfg_upper_allocated), before
-    // its records, in place of `zero_upper`'s, which the straight-line consumer keeps: the values' types'.
+    // its records, in place of `zero_upper`'s: the values' types'.
     bool predict_upper;
-    // A function the straight-line consumer doesn't take goes through tier1_emit_cfg.c, which leaves `liveness` and
-    // `prepared.allocation` empty: its CFG's allocation problem (values numbered densely, value_nodes[v] their nodes,
+    // Every function goes through tier1_emit_cfg.c (#5002), which sets `general`: its CFG's allocation problem (values numbered densely, value_nodes[v] their nodes,
     // node_values the inverse, BUSTER_TIER1_CFG_NONE for a node without one), tier1_cfg's result, whose allocation
     // `allocation` is, and what its edges took: move records, stubs of split edges and jumps between blocks.
     bool general;
@@ -473,324 +467,11 @@ struct Tier1EmitTransitions
     uint8_t* registers;
     uint32_t owners[BUSTER_TIER1_EMIT_LOCATIONS];
     // The CFG consumer's proof that a value's slot holds it (#2784): each value's stamp of the run of blocks in which a
-    // transition last stored it there or reloaded it from there, and the current run's. Null in the straight-line consumer.
+    // transition last stored it there or reloaded it from there, and the current run's.
     uint32_t* slot_stamps;
     uint32_t stamp;
 };
 
-static Tier1EmitError tier1_emit_prepare(const Tier1SelectPlan* plan, const Tier1Liveness* liveness, const Tier1EmitOptions* options, Arena* output, Tier1EmitPrepared* result)
-{
-    const Tier1AllocationInput* source = &liveness->allocation;
-    const uint32_t count = plan->function->instruction_count;
-    const uint64_t uses = (uint64_t)source->use_count + source->count;
-    Tier1EmitError error = uses <= BUSTER_TIER1_ALLOCATE_MAX_USES ? TIER1_EMIT_OK : TIER1_EMIT_LIMIT;
-    Tier1EmitPrepared prepared = { .allocation = *source };
-    // A fixed-register sequence's registers (a division by a constant's reciprocal's rax and rdx) need call-save rows for
-    // the values that live past it in them, as calls' registers do.
-    uint32_t fixed_saves = 0;
-    for (uint32_t node = 0; node < count; node += 1)
-    {
-        if (plan->function->op[node] == IR_CALL)
-        {
-            prepared.call_count += 1;
-            const uint32_t arguments = plan->function->calls[plan->function->b[node]].argument_count;
-            prepared.call_abi.integer_registers = prepared.call_abi.integer_registers > arguments ? prepared.call_abi.integer_registers : arguments;
-        }
-        const uint32_t fixed = plan->covered[node] ? 0 : tier1_select_fixed_registers(plan->patterns[node].rule);
-        fixed_saves |= fixed;
-        prepared.fixed_count += fixed != 0;
-    }
-    prepared.call_abi.stack_alignment_log2 = BUSTER_ABI_STACK_ALIGNMENT_LOG2;
-    prepared.call_save_mask = (prepared.call_count != 0 ? options->register_mask : 0) | (fixed_saves & options->register_mask);
-    prepared.call_save_columns = prepared.call_save_mask;
-    prepared.slot_columns = count + (uint32_t)__builtin_popcount(prepared.call_save_mask);
-    uint32_t* allowed = 0;
-    uint32_t* offsets = 0;
-    uint32_t* positions = 0;
-    uint8_t* required = 0;
-    uint8_t* interval_remat = 0;
-    uint32_t* hints = 0;
-    uint8_t* register_hints = 0;
-    uint8_t* returned = 0;
-    uint8_t* operations = 0;
-    uint8_t* widths = 0;
-    uint8_t* flags = 0;
-    uint8_t* marks = 0;
-    uint64_t* values = 0;
-    uint16_t* costs = 0;
-    uint16_t* reload_costs = 0;
-    if (error == TIER1_EMIT_OK)
-    {
-        bool ok = true;
-        prepared.value_intervals = ir_allocate(output, count, 4, &ok);
-        prepared.starts = ir_allocate(output, prepared.slot_columns, 4, &ok);
-        prepared.ends = ir_allocate(output, prepared.slot_columns, 4, &ok);
-        prepared.sizes = ir_allocate(output, prepared.slot_columns, 4, &ok);
-        prepared.alignments = ir_allocate(output, prepared.slot_columns, 4, &ok);
-        allowed = ir_allocate(output, source->count, 4, &ok);
-        offsets = ir_allocate(output, (uint64_t)source->count + 1, 4, &ok);
-        positions = ir_allocate(output, uses, 4, &ok);
-        required = ir_allocate(output, uses, 1, &ok);
-        interval_remat = ir_allocate(output, source->count, 1, &ok);
-        hints = ir_allocate(output, (uint64_t)source->count + 1, 4, &ok);
-        register_hints = ir_allocate(output, (uint64_t)source->count + 1, 1, &ok);
-        returned = ir_allocate(output, (uint64_t)count + 1, 1, &ok);
-        operations = ir_allocate(output, count, 1, &ok);
-        widths = ir_allocate(output, count, 1, &ok);
-        flags = ir_allocate(output, count, 1, &ok);
-        marks = ir_allocate(output, count, 1, &ok);
-        values = ir_allocate(output, count, 8, &ok);
-        costs = ir_allocate(output, count, 2, &ok);
-        reload_costs = ir_allocate(output, count, 2, &ok);
-        if (!ok)
-        {
-            error = TIER1_EMIT_MEMORY;
-        }
-    }
-    if (error == TIER1_EMIT_OK)
-    {
-        for (uint32_t row = count; row < prepared.slot_columns; row += 1)
-        {
-            prepared.starts[row] = 0;
-            prepared.ends[row] = source->position_count;
-            prepared.sizes[row] = 8;
-            prepared.alignments[row] = 8;
-        }
-        for (uint32_t node = 0; node < count; node += 1)
-        {
-            prepared.value_intervals[node] = BUSTER_IR_NONE;
-            widths[node] = (uint8_t)tier1_select_storage_width(plan, node);
-            if (options->rematerialize && !plan->covered[node] && plan->patterns[node].rule == TIER1_RULE_CONSTANT)
-            {
-                operations[node] = BUSTER_TIER1_REMAT_INTEGER;
-                values[node] = plan->patterns[node].immediate;
-            }
-        }
-        prepared.recipes = (Tier1RematerializationInput){
-            .operations = operations,
-            .widths = widths,
-            .flags = flags,
-            .values = values,
-            .count = count,
-        };
-        prepared.recipe_values = values;
-        // The model's costs, where it has them, before the marks read them (tier1_rematerialization_model_costs).
-        const bool costed = tier1_rematerialization_model_costs(&prepared.recipes, X86_REGISTER_RSP, costs, reload_costs);
-        prepared.recipes.costs = costs;
-        prepared.recipes.reload_costs = reload_costs;
-        const bool marked = costed && tier1_rematerialization_marks(&prepared.recipes, marks);
-        if (!marked)
-        {
-            error = TIER1_EMIT_INVALID;
-        }
-        uint32_t use = 0;
-        for (uint32_t interval = 0; interval < source->count; interval += 1)
-        {
-            const uint32_t value = source->values[interval];
-            prepared.value_intervals[value] = interval;
-            prepared.starts[value] = source->starts[interval];
-            prepared.ends[value] = source->ends[interval];
-            prepared.sizes[value] = widths[value];
-            prepared.alignments[value] = widths[value];
-            interval_remat[interval] = marks[value];
-            offsets[interval] = use;
-            positions[use] = source->starts[interval];
-            required[use++] = 1;
-            for (uint32_t u = source->use_offsets[interval]; u < source->use_offsets[interval + 1]; u += 1)
-            {
-                positions[use] = source->use_positions[u];
-                required[use++] = 1;
-            }
-        }
-        offsets[source->count] = use;
-        // A two-address result takes its first operand's register where that operand's interval ends at its definition
-        // (#2685, tier1_select_ties), which leaves out the copy into the destination: the hinted allocator's value hints.
-        // A returned value takes none (tier1_select_returned).
-        tier1_select_returned(plan, returned);
-        bool tied = false;
-        for (uint32_t interval = 0; interval < source->count; interval += 1)
-        {
-            const uint32_t value = source->values[interval];
-            uint32_t ties[2] = { BUSTER_IR_NONE, BUSTER_IR_NONE };
-            if (returned[value] == 0)
-            {
-                tier1_select_ties(plan, value, &ties[0], &ties[1]);
-            }
-            hints[interval] = BUSTER_IR_NONE;
-            for (uint32_t k = 0; k < 2; k += 1)
-            {
-                const uint32_t tied = ties[k] < count ? prepared.value_intervals[ties[k]] : BUSTER_IR_NONE;
-                const bool ends = tied != BUSTER_IR_NONE && source->ends[tied] == source->starts[interval];
-                hints[interval] = hints[interval] == BUSTER_IR_NONE && ends ? ties[k] : hints[interval];
-            }
-            tied |= hints[interval] != BUSTER_IR_NONE;
-            register_hints[interval] = UINT8_MAX;
-        }
-        // A value whose interval ends at a call that reads it in a register takes that register where no tie names
-        // another (#2646, Tier1AllocationInput.register_hints), as the CFG consumer's do: the call's moves then move nothing
-        // for it. A value passed twice takes its first argument's.
-        bool named = false;
-        for (uint32_t node = 0; node < count; node += 1)
-        {
-            const bool call = tier1_select_function_call(plan->function, node);
-            const IrCall* called = call ? &plan->function->calls[plan->function->b[node]] : 0;
-            const uint32_t arguments = call ? called->argument_count + (plan->function->op[node] == IR_CALL_INDIRECT) : 0;
-            Tier1SelectPlaces places = { 0 };
-            for (uint32_t argument = 0; argument < arguments; argument += 1)
-            {
-                const Tier1SelectPlace place = argument < called->argument_count ? tier1_select_argument_place(plan->function, called, argument, &places) : (Tier1SelectPlace){ .kind = BUSTER_TIER1_PLACE_STACK };
-                const uint8_t reg = argument == called->argument_count ? tier1_select_callee_register(plan->function, called) :
-                                    place.kind == BUSTER_TIER1_PLACE_GENERAL ? tier1_select_parameter_registers[place.index] :
-                                    place.kind == BUSTER_TIER1_PLACE_VECTOR ? place.index : UINT8_MAX;
-                const uint32_t use = plan->effective_use_offsets[node] + argument;
-                const uint32_t value = use < plan->effective_use_offsets[node + 1] ? plan->effective_use_values[use] : BUSTER_IR_NONE;
-                const uint32_t interval = value < count ? prepared.value_intervals[value] : BUSTER_IR_NONE;
-                const bool ends = interval < source->count && source->values[interval] == value && source->ends[interval] == 2 * node + 1;
-                if (reg != UINT8_MAX && ends && register_hints[interval] == UINT8_MAX)
-                {
-                    register_hints[interval] = reg;
-                    named = true;
-                }
-            }
-        }
-        // The prospective spill set contains every selected definition. Its alignment determines frame-base
-        // reservations before allocation; reducing it to actual spills later cannot add a reservation.
-        const Tier1FrameRequest prospective = {
-            .slots = {
-                .start = prepared.starts,
-                .end = prepared.ends,
-                .size = prepared.sizes,
-                .alignment = prepared.alignments,
-                .indices = source->values,
-                .count = source->count,
-                .column_count = prepared.slot_columns,
-            },
-            .calls = &prepared.call_abi,
-            .call_count = prepared.call_count != 0,
-            .flags = tier1_emit_frame_flags(options, prepared.call_count != 0),
-        };
-        Tier1FrameRequirements requirements;
-        if (tier1_frame_requirements(&prospective, &requirements) != TIER1_FRAME_OK)
-        {
-            error = TIER1_EMIT_FRAME;
-        }
-        else
-        {
-            prepared.reserved_registers = requirements.reserved_registers | (1u << BUSTER_TIER1_SELECT_SCRATCH);
-            prepared.allocation.registers[0] = options->register_mask & ~prepared.reserved_registers;
-            for (uint32_t interval = 0; interval < source->count; interval += 1)
-            {
-                allowed[interval] = source->allowed_registers[interval] & prepared.allocation.registers[0];
-            }
-            prepared.allocation.allowed_registers = allowed;
-            prepared.allocation.use_offsets = offsets;
-            prepared.allocation.use_positions = positions;
-            prepared.allocation.use_required = required;
-            prepared.allocation.use_count = use;
-            prepared.allocation.rematerializable = interval_remat;
-            // Without a tie or a call's register, no hints: the allocator's copy without them is the cheaper.
-            prepared.allocation.hint_values = tied || named ? hints : 0;
-            prepared.allocation.register_hints = named ? register_hints : 0;
-        }
-    }
-    if (error == TIER1_EMIT_OK)
-    {
-        *result = prepared;
-    }
-    return error;
-}
-
-static Tier1EmitError tier1_emit_transitions(const Tier1EmitPrepared* prepared, const Tier1Allocation* allocation, Arena* scratch, Tier1EmitTransitions* result)
-{
-    const Tier1AllocationInput* input = &prepared->allocation;
-    Tier1EmitError error = TIER1_EMIT_OK;
-    Tier1EmitTransitions transitions = {0};
-    bool ok = true;
-    transitions.offsets = ir_allocate(scratch, (uint64_t)input->position_count + 1, 4, &ok);
-    transitions.fragments = ir_allocate(scratch, allocation->fragment_count, 4, &ok);
-    transitions.values = ir_allocate(scratch, allocation->fragment_count, 4, &ok);
-    transitions.registers = ir_allocate(scratch, input->value_count, 1, &ok);
-    uint32_t* cursors = ir_allocate(scratch, input->position_count, 4, &ok);
-    if (!ok)
-    {
-        error = TIER1_EMIT_MEMORY;
-    }
-    if (error == TIER1_EMIT_OK)
-    {
-        for (uint32_t location = 0; location < BUSTER_TIER1_EMIT_LOCATIONS; location += 1)
-        {
-            transitions.owners[location] = BUSTER_IR_NONE;
-        }
-        if (input->value_count != 0)
-        {
-            memset(transitions.registers, UINT8_MAX, input->value_count);
-        }
-    }
-    for (uint32_t interval = 0; error == TIER1_EMIT_OK && interval < input->count; interval += 1)
-    {
-        const uint32_t first = allocation->fragment_offsets[interval];
-        const uint32_t end = allocation->fragment_offsets[interval + 1];
-        const uint32_t value = input->values[interval];
-        if (first >= end || end > allocation->fragment_count || allocation->kinds[first] != BUSTER_TIER1_ALLOCATE_REGISTER)
-        {
-            error = TIER1_EMIT_ALLOCATION;
-        }
-        else
-        {
-            transitions.registers[value] = allocation->registers[first];
-        }
-        uint32_t position = input->starts[interval];
-        for (uint32_t f = first; error == TIER1_EMIT_OK && f < end; f += 1)
-        {
-            const uint32_t kind = allocation->kinds[f];
-            if (allocation->starts[f] != position || allocation->ends[f] <= position || allocation->ends[f] > input->ends[interval] || kind > BUSTER_TIER1_ALLOCATE_REMATERIALIZE)
-            {
-                error = TIER1_EMIT_ALLOCATION;
-            }
-            else if (kind == BUSTER_TIER1_ALLOCATE_REGISTER && !tier1_select_register_allowed(allocation->registers[f]))
-            {
-                error = TIER1_EMIT_ALLOCATION;
-            }
-            else if (f != first && kind == BUSTER_TIER1_ALLOCATE_REGISTER && (allocation->kinds[f - 1] == BUSTER_TIER1_ALLOCATE_REGISTER || (position & 1) != 0))
-            {
-                // A definition-phase reload could overwrite an already captured source. Required definitions and
-                // even input phases produced above do not create such a transition.
-                error = TIER1_EMIT_UNSUPPORTED;
-            }
-            else
-            {
-                transitions.values[f] = value;
-                if (f != first)
-                {
-                    transitions.offsets[position + 1] += 1;
-                }
-                position = allocation->ends[f];
-            }
-        }
-        if (error == TIER1_EMIT_OK && position != input->ends[interval])
-        {
-            error = TIER1_EMIT_ALLOCATION;
-        }
-    }
-    if (error == TIER1_EMIT_OK)
-    {
-        for (uint32_t position = 0; position < input->position_count; position += 1)
-        {
-            transitions.offsets[position + 1] += transitions.offsets[position];
-            cursors[position] = transitions.offsets[position];
-        }
-        for (uint32_t interval = 0; interval < input->count; interval += 1)
-        {
-            for (uint32_t f = allocation->fragment_offsets[interval] + 1; f < allocation->fragment_offsets[interval + 1]; f += 1)
-            {
-                const uint32_t position = allocation->starts[f];
-                transitions.fragments[cursors[position]++] = f;
-            }
-        }
-        *result = transitions;
-    }
-    return error;
-}
 
 // #939: where each record of the CFG consumer's comes from, for the certificate of its code (tier1_certificate_emitted.c):
 // its kind in the top 4 bits, and below them the node, edge or block it belongs to. Every record is marked after the step
@@ -1021,8 +702,8 @@ static X86Instruction tier1_emit_move(uint32_t source, uint32_t destination, uin
 
 // A node whose rule takes x86's fixed registers (tier1_select_fixed: a division or a shift by a register, a division by a
 // constant's reciprocal): the `saved` registers, which hold other values that live past it, stored in their call-save rows
-// before its records and loaded after them. Both consumers give those registers rows (tier1_emit_prepare, and
-// tier1_emit_cfg_problem) and say which values live past the node, each by its own liveness. Out of line: the consumers'
+// before its records and loaded after them. The CFG consumer gives those registers rows (tier1_emit_cfg_problem) and
+// says which values live past the node, by its liveness. Out of line: the consumers'
 // loops over every node take it for a few of a function's, and the long sequences beneath it stay out of those loops.
 static __attribute__((noinline)) Tier1EmitError tier1_emit_fixed(Tier1EmitResult* emitted, uint32_t node, uint32_t saved, const Tier1SelectHoles* holes, Tier1EmitBuffer* buffer)
 {
@@ -1050,10 +731,10 @@ static __attribute__((noinline)) Tier1EmitError tier1_emit_fixed(Tier1EmitResult
     return appended ? TIER1_EMIT_OK : !rows ? TIER1_EMIT_ALLOCATION : count == 0 ? TIER1_EMIT_INVALID : TIER1_EMIT_MEMORY;
 }
 
-// Both consumers' calls save the values that live past them in caller-saved registers, each register in its call-save
+// The consumer's calls save the values that live past them in caller-saved registers, each register in its call-save
 // row, and load them back where something needs them, not right after the call (#1116): a value live across a run of
-// calls that read none of it stays in its row, stored once and loaded once. Within straight-line code (the
-// straight-line consumer's function, a CFG block), `owed` are the registers whose values are in their rows and not in
+// calls that read none of it stays in its row, stored once and loaded once. Within straight-line code (a CFG block),
+// `owed` are the registers whose values are in their rows and not in
 // the registers, which the calls clobbered, and `rows` the value each row holds: its register's owner when a call stored
 // or kept it. A call doesn't store a register whose row holds its owner, unchanged since: within straight-line code an
 // SSA value's bits don't change, so the row still holds them. A CFG block may carry its sole earlier predecessor's
@@ -1145,25 +826,6 @@ static void tier1_emit_saved(Tier1EmitSaves* saves, const Tier1EmitTransitions* 
 static void tier1_emit_fixed_rows(Tier1EmitSaves* saves, uint32_t fixed)
 {
     _mm512_storeu_si512(saves->rows, _mm512_mask_mov_epi32(_mm512_loadu_si512(saves->rows), (__mmask16)fixed, _mm512_set1_epi32((int)BUSTER_IR_NONE)));
-}
-
-// The allocator has already split ordinary spills. Call preservation is local to a bounded machine-register set:
-// a surviving register is saved before argument shuffles and loaded back where something needs it (Tier1EmitSaves).
-// Keeping this separate from fixed interval constraints avoids banning caller registers over an entire live interval.
-// The registers a call at `node` saves: those holding values that live past it, here a value's interval end.
-static uint32_t tier1_emit_call_saved(const Tier1EmitResult* result, const Tier1EmitTransitions* transitions, uint32_t node)
-{
-    const uint32_t position = node * 2 + 1;
-    uint32_t saved = 0;
-    for (uint32_t reg = 0; reg < BUSTER_TIER1_EMIT_GENERAL_REGISTERS; reg += 1)
-    {
-        const uint32_t owner = transitions->owners[reg];
-        if (owner != BUSTER_IR_NONE && owner != node && result->prepared.ends[owner] > position && transitions->registers[owner] == reg)
-        {
-            saved |= 1u << reg;
-        }
-    }
-    return saved;
 }
 
 // The first of `count` positions in ascending order at or past `start`, by halving: `count` where there is none.
@@ -1277,32 +939,6 @@ static bool tier1_emit_fragment_saved(const Tier1Allocation* allocation, uint32_
     const uint32_t last = held ? saves->offsets[reg + 1] : 0;
     const bool across_fixed = held && first < last && tier1_emit_covers(saves->positions + first, saves->readers + first, last - first, start, end, own, node);
     return across_call || across_fixed;
-}
-
-// The straight-line consumer's call-save rows (#177): those of its columns, every caller-saved register where the function
-// calls, that some call or fixed register's sequence saves, by the allocation (tier1_emit_fragment_saved). The rest take
-// no row: in a function whose calls no value lives past, none.
-static Tier1EmitError tier1_emit_saves(const Tier1SelectPlan* plan, Arena* scratch, Tier1EmitResult* emitted)
-{
-    const Tier1Allocation* allocation = &emitted->allocation;
-    const Tier1AllocationInput* input = &emitted->prepared.allocation;
-    const uint32_t columns = emitted->prepared.call_save_columns;
-    const uint64_t mark = scratch->length;
-    Tier1EmitSavePositions saves;
-    const bool ok = tier1_emit_save_positions(plan, columns, 0, emitted->prepared.call_count, emitted->prepared.fixed_count, scratch, &saves);
-    uint32_t saved = 0;
-    // A register found saved isn't searched again (its fragments' columns left out), and once every column's is, nothing is.
-    for (uint32_t i = 0; ok && saves.positions != 0 && saved != columns && i < allocation->interval_count; i += 1)
-    {
-        const uint32_t own = 2 * input->values[i] + 1;
-        for (uint32_t f = allocation->fragment_offsets[i]; f < allocation->fragment_offsets[i + 1]; f += 1)
-        {
-            saved |= tier1_emit_fragment_saved(allocation, f, own, input->values[i], columns & ~saved, 0, &saves) ? 1u << allocation->registers[f] : 0;
-        }
-    }
-    emitted->prepared.call_save_mask = saved & columns;
-    arena_pop_to(scratch, mark);
-    return ok ? TIER1_EMIT_OK : TIER1_EMIT_MEMORY;
 }
 
 // A call's aggregate result object (#789): the frame object its into operand is the address of, as a base register and a
@@ -1742,277 +1378,6 @@ static uint8_t tier1_emit_unsigned_dword_memory_forms(const uint8_t* allowed_for
                      (x86_target_form_allowed(allowed_forms, X86_FORM_VCVTUSI2SD_X_X_RM32) << 1));
 }
 
-static Tier1EmitError tier1_emit_records(const Tier1SelectPlan* plan, const uint8_t* allowed_forms, bool sources, Arena* output, Arena* scratch, Tier1EmitResult* result, uint32_t* error_node)
-{
-    const uint8_t unsigned_dword_memory_forms = tier1_emit_unsigned_dword_memory_forms(allowed_forms);
-    const uint8_t unsigned_i64_float_forms = tier1_select_unsigned_qword_forms(allowed_forms);
-    const uint32_t count = plan->function->instruction_count;
-    // The nodes of fixed-register rules, whose sequences and saves take records past their share (tier1_emit_prepare's).
-    result->fixed_count = result->prepared.fixed_count;
-    const uint64_t capacity = (uint64_t)count * BUSTER_TIER1_SELECT_RECORDS_PER_NODE + (uint64_t)result->allocation.fragment_count * 2 + BUSTER_TIER1_FRAME_EMIT_RECORDS * 2 + (uint64_t)result->prepared.call_count * BUSTER_TIER1_EMIT_CALL_RECORDS +
-                              (uint64_t)result->fixed_count * BUSTER_TIER1_EMIT_FIXED_RECORDS;
-    const bool terminal_sink = count != 0 && plan->function->op[count - 1] == IR_BR;
-    const uint32_t branch_capacity = BUSTER_TIER1_FRAME_EMIT_BRANCHES * 2 + terminal_sink;
-    const uint64_t output_mark = output->length;
-    const uint64_t scratch_mark = scratch->length;
-    Tier1EmitError error = capacity <= UINT32_MAX ? TIER1_EMIT_OK : TIER1_EMIT_LIMIT;
-    Tier1SelectCode* code = &result->code;
-    Tier1EmitBuffer buffer = { .capacity = (uint32_t)capacity, .branch_capacity = branch_capacity };
-    Tier1EmitTransitions transitions = {0};
-    Tier1SelectRequests requests = { 0 };
-    if (error == TIER1_EMIT_OK)
-    {
-        bool ok = true;
-        code->records = ir_allocate(output, capacity, sizeof(X86Instruction), &ok);
-        code->cost_ids = ir_allocate(output, capacity, 1, &ok);
-        code->node_first = ir_allocate(output, (uint64_t)count + 1, 4, &ok);
-        code->branches = ir_allocate(output, branch_capacity, 4, &ok);
-        code->targets = ir_allocate(output, branch_capacity, 4, &ok);
-        result->origins = sources ? ir_allocate(output, capacity, 4, &ok) : NULL;
-        if (result->prepared.call_count != 0)
-        {
-            result->references = ir_allocate(output, result->prepared.call_count, sizeof(LinkReference), &ok);
-            result->reference_capacity = result->prepared.call_count;
-        }
-        // A straight-line chain returns once at most, at its end: its prologue's events and one epilogue's.
-        result->exits = ir_allocate(output, 1, 4, &ok);
-        result->exit_count = 0;
-        result->frame_events = ir_allocate(output, 2 * BUSTER_TIER1_FRAME_EMIT_EVENTS, sizeof(EmissionFrameEvent), &ok);
-        result->frame_event_count = 0;
-        if (!ok)
-        {
-            error = TIER1_EMIT_MEMORY;
-        }
-        else
-        {
-            buffer.records = code->records;
-            buffer.branches = code->branches;
-            buffer.targets = code->targets;
-            buffer.events = result->frame_events;
-            buffer.event_capacity = 2 * BUSTER_TIER1_FRAME_EMIT_EVENTS;
-            error = tier1_emit_transitions(&result->prepared, &result->allocation, scratch, &transitions);
-        }
-    }
-    if (error == TIER1_EMIT_OK && count != 0 && tier1_frame_emit(&result->frame, false, &buffer) != TIER1_FRAME_EMIT_OK)
-    {
-        error = TIER1_EMIT_FRAME;
-    }
-    result->body_record = buffer.count;
-    // The calls' saves (Tier1EmitSaves, #1116): the chain is straight-line code from its entry to its end.
-    Tier1EmitSaves saves;
-    tier1_emit_saves_reset(&saves);
-    for (uint32_t node = 0; error == TIER1_EMIT_OK && node < count; node += 1)
-    {
-        code->node_first[node] = buffer.count;
-        // The owed loads this node needs, first; a definition writes the register its interval starts in. A return's
-        // other owed values are dead.
-        const uint32_t op = plan->function->op[node];
-        const bool leaves = op == IR_RET || op == IR_UNREACHABLE;
-        if (saves.owed != 0)
-        {
-            // A by-value aggregate's parameter is computed at its node, as a frame object's address is (#789).
-            const bool selected = !plan->covered[node] && op != IR_PHI && !tier1_select_entry_parameter(plan->function, node);
-            const bool defines = !plan->covered[node] && op != IR_BR && op != IR_PARAM && op != IR_CALL && plan->function->type[node] != IR_VOID;
-            const uint32_t repaid = tier1_emit_owed(plan, &result->prepared, &result->allocation, &transitions, node, node * 2, defines ? transitions.registers[node] : UINT8_MAX, selected, node + 1 == count && !leaves, saves.owed);
-            error = repaid != 0 ? tier1_emit_repay(result, &saves, repaid, node * 2, &buffer) : error;
-        }
-        error = error == TIER1_EMIT_OK ? tier1_emit_phase(&result->prepared, &result->allocation, &result->frame, &transitions, node * 2, &buffer, result) : error;
-        Tier1SelectHoles holes = {0};
-        uint32_t argument_registers[BUSTER_ABI_INTEGER_ARGUMENTS] = {0};
-        const bool calls = plan->function->op[node] == IR_CALL;
-        if (error == TIER1_EMIT_OK && !plan->covered[node] && plan->function->op[node] != IR_BR)
-        {
-            const Tier1SelectPattern* pattern = &plan->patterns[node];
-            bool allocated = plan->function->type[node] == IR_VOID || tier1_select_register_allowed(transitions.registers[node]);
-            for (uint32_t p = 0; p < BUSTER_TIER1_SELECT_VALUES; p += 1)
-            {
-                const uint32_t value = pattern->values[p];
-                allocated &= value == BUSTER_IR_NONE || tier1_select_register_allowed(transitions.registers[value]);
-            }
-            if (plan->function->op[node] == IR_PARAM)
-            {
-                const Tier1SelectPlace place = tier1_select_parameter_place(plan->function, plan->function->a[node]);
-                allocated &= place.kind == BUSTER_TIER1_PLACE_GENERAL && transitions.registers[node] == tier1_select_parameter_registers[place.index];
-            }
-            if (calls)
-            {
-                const uint32_t first = plan->effective_use_offsets[node];
-                const uint32_t end = plan->effective_use_offsets[node + 1];
-                for (uint32_t use = first; use < end; use += 1)
-                {
-                    const uint32_t value = plan->effective_use_values[use];
-                    argument_registers[use - first] = transitions.registers[value];
-                    allocated &= tier1_select_register_allowed(transitions.registers[value]);
-                }
-            }
-            // A folded frame object or symbol (#2573) needs the frame's layout or a reference, which only the CFG consumer
-            // gives: tier1_emit_cfg_chain sends every function with a frame object's or a symbol's address to it, so a
-            // plan whose pattern has one here isn't one the selector made for this consumer.
-            if (pattern->stack_object != BUSTER_IR_NONE)
-            {
-                error = TIER1_EMIT_UNSUPPORTED;
-            }
-            else if (!allocated)
-            {
-                error = TIER1_EMIT_ALLOCATION;
-            }
-            else if (!calls)
-            {
-                holes = tier1_select_holes(plan, transitions.registers, node);
-                holes.unsigned_dword_memory_forms = unsigned_dword_memory_forms;
-                holes.unsigned_i64_float_forms = unsigned_i64_float_forms;
-            }
-        }
-        if (error == TIER1_EMIT_OK)
-        {
-            error = tier1_emit_phase(&result->prepared, &result->allocation, &result->frame, &transitions, node * 2 + 1, &buffer, result);
-        }
-        if (error == TIER1_EMIT_OK && calls)
-        {
-            const uint32_t saved = tier1_emit_call_saved(result, &transitions, node);
-            error = tier1_emit_call(plan, node, argument_registers, saved, tier1_emit_kept(&saves, &transitions, saved), transitions.registers[node], 0, &buffer, scratch, result);
-            tier1_emit_saved(&saves, &transitions, saved);
-        }
-        else if (error == TIER1_EMIT_OK && terminal_sink && node + 1 == count)
-        {
-            // Only the validated one-instruction final block reaches here. Keep the actual infinite loop if a
-            // preceding ordinary call returns; a helper's name is not proof that replacing the loop is legal.
-            if (buffer.branch_count == buffer.branch_capacity || !tier1_emit_append(&buffer, (X86Instruction){ .form = X86_FORM_JMP_REL8 }))
-            {
-                error = TIER1_EMIT_MEMORY;
-            }
-            else
-            {
-                buffer.branches[buffer.branch_count] = buffer.count - 1;
-                buffer.targets[buffer.branch_count] = code->node_first[node];
-                buffer.branch_count += 1;
-            }
-        }
-        else if (error == TIER1_EMIT_OK && !plan->covered[node] && tier1_select_fixed_registers(plan->patterns[node].rule) != 0)
-        {
-            // Its fixed registers' other values that live past it, as a call's (but the destination's, which no other
-            // value holds at the node's definition).
-            const uint32_t saved = tier1_emit_call_saved(result, &transitions, node) & tier1_select_fixed_registers(plan->patterns[node].rule) & ~(1u << holes.destination);
-            error = tier1_emit_fixed(result, node, saved, &holes, &buffer);
-            tier1_emit_fixed_rows(&saves, tier1_select_fixed_registers(plan->patterns[node].rule));
-        }
-        else if (error == TIER1_EMIT_OK && !plan->covered[node] && plan->function->op[node] != IR_BR)
-        {
-            const Tier1SelectRecords selected = tier1_select_expand(&holes);
-            const bool returns = plan->function->op[node] == IR_RET;
-            if (selected.overflowed || (returns && (selected.count == 0 || selected.records[selected.count - 1].form != X86_FORM_RET)))
-            {
-                error = TIER1_EMIT_INVALID;
-            }
-            // A return's epilogue goes before its ret, the last record, after any request's record.
-            const uint32_t first = buffer.count;
-            for (uint32_t r = 0; error == TIER1_EMIT_OK && r < selected.count; r += 1)
-            {
-                // A dirty function's upper state cleared before its epilogue (#2830), but where its result is live in a ymm
-                // or zmm register.
-                if (returns && r + 1 == selected.count && result->zero_upper && !tier1_select_result_wide(plan->function) &&
-                    !tier1_emit_append(&buffer, (X86Instruction){ .form = X86_FORM_VZEROUPPER }))
-                {
-                    error = TIER1_EMIT_MEMORY;
-                }
-                else if (returns && r + 1 == selected.count && tier1_frame_emit(&result->frame, true, &buffer) != TIER1_FRAME_EMIT_OK)
-                {
-                    error = TIER1_EMIT_FRAME;
-                }
-                else if (!tier1_emit_append(&buffer, selected.records[r]))
-                {
-                    error = TIER1_EMIT_MEMORY;
-                }
-            }
-            if (error == TIER1_EMIT_OK)
-            {
-                tier1_select_requests_add(&requests, &selected, first, buffer.records);
-            }
-            if (error == TIER1_EMIT_OK && returns && result->exit_count == 0)
-            {
-                result->exits[0] = buffer.count - 1;
-                result->exit_count = 1;
-            }
-            else if (error == TIER1_EMIT_OK && returns)
-            {
-                error = TIER1_EMIT_INVALID;
-            }
-        }
-        if (error == TIER1_EMIT_OK && !plan->covered[node] && plan->function->type[node] != IR_VOID)
-        {
-            transitions.owners[transitions.registers[node]] = node;
-        }
-        saves.owed = leaves ? 0 : saves.owed;
-        if (error != TIER1_EMIT_OK && error_node != 0)
-        {
-            *error_node = node;
-        }
-    }
-    // The chain's last node took every owed value back, or left the function.
-    error = saves.owed == 0 ? error : TIER1_EMIT_INVALID;
-    // The function's last immediates' forms, chosen before the records are checked.
-    if (error == TIER1_EMIT_OK)
-    {
-        tier1_select_requests_flush(&requests, buffer.records);
-    }
-    if (error == TIER1_EMIT_OK && x86_validate(buffer.records, buffer.count) != buffer.count)
-    {
-        error = TIER1_EMIT_INVALID;
-    }
-    for (uint32_t r = 0; error == TIER1_EMIT_OK && r < buffer.count; r += 1)
-    {
-        if (!x86_target_form_allowed(allowed_forms, buffer.records[r].form))
-        {
-            error = TIER1_EMIT_TARGET;
-        }
-        else
-        {
-            code->cost_ids[r] = x86_zen5_id(&buffer.records[r]);
-            code->unknown_costs += code->cost_ids[r] == 0;
-        }
-    }
-    if (error == TIER1_EMIT_OK)
-    {
-        code->count = buffer.count;
-        code->branch_count = buffer.branch_count;
-        result->frame_event_count = buffer.event_count;
-        code->node_first[count] = buffer.count;
-        code->error_node = BUSTER_IR_NONE;
-        code->arena_bytes = output->length - output_mark;
-        result->transition_scratch_bytes = scratch->length - scratch_mark;
-        if (sources)
-        {
-            // A straight chain has no edge stubs or entry copies: node_first already partitions its records.
-            // Populate once after emission so a compile without -g adds no work to the record-emission loops.
-            uint32_t* const origins = result->origins;
-            const uint32_t* const first = code->node_first;
-            for (uint32_t r = 0; r < result->body_record; r += 1)
-            {
-                origins[r] = tier1_origin(TIER1_ORIGIN_FRAME, 0);
-            }
-            for (uint32_t node = 0; node < count; node += 1)
-            {
-                for (uint32_t r = first[node]; r < first[node + 1]; r += 1)
-                {
-                    origins[r] = tier1_origin(TIER1_ORIGIN_NODE, node);
-                }
-            }
-            for (uint32_t e = 0; e < result->frame_event_count; e += 1)
-            {
-                const EmissionFrameEvent event = result->frame_events[e];
-                if (event.kind == EMISSION_FRAME_REMEMBER_STATE)
-                {
-                    for (uint32_t r = event.at.boundary; r < code->count; r += 1)
-                    {
-                        origins[r] = tier1_origin(TIER1_ORIGIN_FRAME, 1);
-                    }
-                }
-            }
-        }
-    }
-    return error;
-}
-
 // The bytes a native test's mapping needs past its code for `emitted`'s literals (#2744, tier1_emit_place_literals): a
 // slot of 64 bytes each, and the slack that aligns the first.
 static __attribute__((unused)) uint64_t tier1_emit_literal_bytes(const Tier1EmitResult* emitted)
@@ -2099,7 +1464,6 @@ static void tier1_emit_vex(const Tier1SelectPlan* plan, const uint8_t* allowed_f
 }
 
 #include "tier1_certificate_emitted.c"
-#include "tier1_debug_straight.c"
 
 static Tier1EmitError tier1_emit_function_pass(const Tier1SelectPlan* plan, const IrCfg* verified_cfg, const Tier1EmitOptions* options, const uint8_t* allowed_forms, Arena* output, Arena* scratch, Tier1EmitResult* result, uint32_t* error_node,
                                                bool zero_upper, bool predict_upper)
@@ -2129,131 +1493,17 @@ static Tier1EmitError tier1_emit_function_pass(const Tier1SelectPlan* plan, cons
             error = TIER1_EMIT_INVALID;
         }
     }
-    // A phi-free straight-line chain keeps this consumer; every other function goes through the CFG consumer.
-    bool chain = error == TIER1_EMIT_OK && tier1_emit_cfg_chain(plan);
-    if (error == TIER1_EMIT_OK && !chain)
+    if (error == TIER1_EMIT_OK)
     {
         error = tier1_emit_cfg_function(plan, verified_cfg, options, allowed_forms, output, scratch, &emitted, error_node);
-    }
-    if (error == TIER1_EMIT_OK && chain)
-    {
-        const Tier1LivenessError live = tier1_liveness_build_cfg(plan, verified_cfg, output, scratch, &emitted.liveness);
-        tier1_emit_diagnose(options, TIER1_EMIT_CAUSE_LIVENESS, live);
-        error = live == TIER1_LIVENESS_OK ? TIER1_EMIT_OK : live == TIER1_LIVENESS_MEMORY ? TIER1_EMIT_MEMORY : live == TIER1_LIVENESS_LIMIT ? TIER1_EMIT_LIMIT : live == TIER1_LIVENESS_UNSUPPORTED ? TIER1_EMIT_UNSUPPORTED : TIER1_EMIT_INVALID;
-    }
-    if (error == TIER1_EMIT_OK && chain)
-    {
-        error = tier1_emit_prepare(plan, &emitted.liveness, options, output, &emitted.prepared);
-    }
-    Tier1AllocationError allocated = TIER1_ALLOCATION_OK;
-    if (error == TIER1_EMIT_OK && chain)
-    {
-        allocated = tier1_allocate(&emitted.prepared.allocation, output, &emitted.allocation);
-        tier1_emit_diagnose(options, TIER1_EMIT_CAUSE_ALLOCATION, allocated);
-        error = allocated == TIER1_ALLOCATION_OK ? TIER1_EMIT_OK : allocated == TIER1_ALLOCATION_CAPACITY ? TIER1_EMIT_MEMORY : TIER1_EMIT_ALLOCATION;
-    }
-    // This consumer's allocation keeps each interval in the registers it allows and moves no value from one register to
-    // another (tier1_emit_transitions): a parameter bound to its incoming register, once evicted, reloads there alone,
-    // which fails where another operand of the same node holds that register (#141's 128-bit halves found it). The CFG
-    // consumer, whose allocation moves values between registers, takes such a function whole, from nothing this one made.
-    if (error == TIER1_EMIT_ALLOCATION && chain && allocated == TIER1_ALLOCATION_CONSTRAINT)
-    {
-        arena_pop_to(output, output_mark);
-        arena_pop_to(scratch, scratch_mark);
-        emitted = (Tier1EmitResult){ .zero_upper = zero_upper, .predict_upper = predict_upper };
-        if (options->diagnostic != NULL)
-        {
-            *options->diagnostic = (Tier1EmitDiagnostic){ 0 };
-        }
-        chain = false;
-        error = tier1_emit_cfg_function(plan, verified_cfg, options, allowed_forms, output, scratch, &emitted, error_node);
-    }
-    if (error == TIER1_EMIT_OK && chain && (options->certify || options->sources))
-    {
-        // The fragments' certificate (#939): a straight line has no edges, so the fragment checker is the whole proof of
-        // its allocation; its scratch on `scratch`, popped after.
-        const uint64_t mark = scratch->length;
-        const size_t size = tier1_interval_scratch_size(&emitted.prepared.allocation, &emitted.allocation);
-        void* buffer = size != 0 ? arena_push(scratch, size, 64) : 0;
-        Tier1IntervalReport report = { 0 };
-        const Tier1CertError certified = buffer == 0 ? TIER1_CERT_OK : tier1_allocation_certificate_check(&emitted.prepared.allocation, &emitted.allocation, buffer, size, &report);
-        tier1_emit_diagnose(options, TIER1_EMIT_CAUSE_CERTIFICATE, certified);
-        error = buffer == 0 || certified == TIER1_CERT_CAPACITY ? TIER1_EMIT_MEMORY : certified == TIER1_CERT_OK ? TIER1_EMIT_OK : TIER1_EMIT_CERTIFICATE;
-        emitted.certified = error == TIER1_EMIT_OK;
-        arena_pop_to(scratch, mark);
-    }
-    if (error == TIER1_EMIT_OK && chain)
-    {
-        error = tier1_emit_saves(plan, scratch, &emitted);
-    }
-    if (error == TIER1_EMIT_OK && chain)
-    {
-        const uint32_t spill_count = emitted.allocation.spill_count;
-        const uint32_t call_slots = (uint32_t)__builtin_popcount(emitted.prepared.call_save_mask);
-        const uint32_t* indices = emitted.allocation.spill_values;
-        if (call_slots != 0)
-        {
-            bool ok = true;
-            uint32_t* combined = ir_allocate(scratch, (uint64_t)spill_count + call_slots, 4, &ok);
-            if (!ok)
-            {
-                error = TIER1_EMIT_MEMORY;
-            }
-            else
-            {
-                if (spill_count != 0)
-                {
-                    memcpy(combined, indices, (uint64_t)spill_count * sizeof(*combined));
-                }
-                // Each row's column, its register's of the columns (#177).
-                uint32_t slot = spill_count;
-                for (uint32_t reg = 0; reg < BUSTER_TIER1_EMIT_GENERAL_REGISTERS; reg += 1)
-                {
-                    if (((emitted.prepared.call_save_mask >> reg) & 1) != 0)
-                    {
-                        combined[slot++] = plan->function->instruction_count + (uint32_t)__builtin_popcount(emitted.prepared.call_save_columns & ((1u << reg) - 1));
-                    }
-                }
-                indices = combined;
-            }
-        }
-        const Tier1FrameRequest request = {
-            .slots = {
-                .start = emitted.prepared.starts,
-                .end = emitted.prepared.ends,
-                .size = emitted.prepared.sizes,
-                .alignment = emitted.prepared.alignments,
-                .indices = indices,
-                .count = spill_count + call_slots,
-                .column_count = emitted.prepared.slot_columns,
-            },
-            .calls = &emitted.prepared.call_abi,
-            .call_count = emitted.prepared.call_count != 0,
-            .flags = tier1_emit_frame_flags(options, emitted.prepared.call_count != 0),
-        };
-        if (error == TIER1_EMIT_OK)
-        {
-            const Tier1FrameError framed = tier1_frame_plan(&request, output, scratch, &emitted.frame);
-            tier1_emit_diagnose(options, TIER1_EMIT_CAUSE_FRAME, framed);
-            error = framed == TIER1_FRAME_OK ? TIER1_EMIT_OK : framed == TIER1_FRAME_CAPACITY ? TIER1_EMIT_MEMORY : framed == TIER1_FRAME_OVERFLOW ? TIER1_EMIT_LIMIT : TIER1_EMIT_FRAME;
-        }
-    }
-    if (error == TIER1_EMIT_OK && chain)
-    {
-        error = tier1_emit_records(plan, allowed_forms, options->sources, output, scratch, &emitted, error_node);
     }
     if (error == TIER1_EMIT_OK)
     {
         tier1_emit_vex(plan, allowed_forms, &emitted.code);
     }
-    if (error == TIER1_EMIT_OK && chain && options->sources)
+    if (error == TIER1_EMIT_OK && (options->certify || options->sources))
     {
-        error = tier1_debug_straight(plan, options, output, &emitted);
-    }
-    if (error == TIER1_EMIT_OK && !chain && (options->certify || options->sources))
-    {
-        // Decode the final CFG consumer's code, including a straight-line allocation that fell back to this
-        // consumer. Debug definitions require the same independent proof even without --verify. Unsupported
+        // Decode the CFG consumer's code. Debug definitions require the same independent proof even without --verify. Unsupported
         // shapes retain their existing reason and publish no definition claims; a refusal remains transactional.
         bool room = true;
         Tier1DebugDefinition* definitions = options->sources ? ir_allocate(output, plan->function->instruction_count, sizeof(Tier1DebugDefinition), &room) : NULL;
@@ -2314,8 +1564,7 @@ static bool tier1_emit_upper_likely(const IrFunction* function)
 // mispredicted function pays a second emission (one emission of every function that names such a register cost main.c's
 // compile 5.7% at -march=znver5 on the 9700X). A function none of whose values is a 32- or 64-byte vector
 // (tier1_emit_upper_likely) is predicted clean; the CFG consumer predicts any other from its allocation, which keeps such
-// vectors above xmm15 where it can (#3826, tier1_emit_cfg_upper_allocated), and the straight-line consumer predicts it
-// dirty. Each pass, at a target with AVX, makes its legacy SSE records their VEX twins (tier1_emit_vex) before certifying
+// vectors above xmm15 where it can (#3826, tier1_emit_cfg_upper_allocated). Each pass, at a target with AVX, makes its legacy SSE records their VEX twins (tier1_emit_vex) before certifying
 // them.
 static __attribute__((unused)) Tier1EmitError tier1_emit_function_cfg(const Tier1SelectPlan* plan, const IrCfg* verified_cfg, const Tier1EmitOptions* options, const uint8_t* allowed_forms, Arena* output, Arena* scratch, Tier1EmitResult* result, uint32_t* error_node)
 {

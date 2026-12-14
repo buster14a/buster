@@ -53,6 +53,8 @@ struct LinkerOptions
     // resolve or not. Named (not only value) so link-foreign merges it with those spellings in argument order.
     bool refuse_shlib_undefined;
     bool shlib_undefined_given;
+    // --fatal-warnings / --no-fatal-warnings, last of them (#5035): a printed .gnu.warning fails the link.
+    bool fatal_warnings;
     // -z execstack / -z noexecstack, last of them: 0 unset (an input's request is refused), 1 an executable stack,
     // 2 a non-executable one (the option overrides any input's request) (#5031).
     uint32_t executable_stack;
@@ -381,6 +383,10 @@ static bool linker_options_parse(LinkerOptions* options, int count, char** argum
         {
             options->error = argument;
         }
+    }
+    else if (strcmp(argument, "--fatal-warnings") == 0 || strcmp(argument, "--no-fatal-warnings") == 0)
+    {
+        options->fatal_warnings = strcmp(argument, "--fatal-warnings") == 0;
     }
     else if (strcmp(argument, "--allow-multiple-definition") == 0)
     {

@@ -109,15 +109,6 @@ static uint8_t tier1_ties_register(const Tier1EmitResult* emitted, uint32_t node
             reg = (uint8_t)location;
         }
     }
-    else
-    {
-        Tier1AllocationLocation location;
-        const uint32_t interval = emitted->prepared.value_intervals[node];
-        if (interval != BUSTER_IR_NONE && tier1_allocation_location(&emitted->prepared.allocation, &emitted->allocation, interval, position, &location) && location.kind == BUSTER_TIER1_ALLOCATE_REGISTER)
-        {
-            reg = location.reg;
-        }
-    }
     return reg;
 }
 
@@ -136,8 +127,8 @@ static void tier1_ties_compile(Tier1EmitTest* test, bool branch, bool returned, 
     const Tier1EmitOptions options = { .register_mask = tier1_liveness_register_mask(), .rematerialize = true, .certify = true };
     Tier1EmitResult emitted;
     const Tier1EmitError error = planned ? tier1_emit_function(&plan, &options, test->allowed, &test->output, &test->scratch, &emitted, &node) : TIER1_EMIT_INVALID;
-    tier1_emit_test_expect(test, error == TIER1_EMIT_OK && emitted.general == branch, "the ties' fixture emits through its consumer");
-    if (error == TIER1_EMIT_OK && emitted.general == branch)
+    tier1_emit_test_expect(test, error == TIER1_EMIT_OK && emitted.general, "the ties' fixture emits through the CFG consumer");
+    if (error == TIER1_EMIT_OK && emitted.general)
     {
         // Node 2 is x (or h's p0 | p1) and node 4 y; the CFG consumer's positions are 2 past the straight line's where the
         // IR's entry has predecessors, which f's hasn't.
