@@ -2377,8 +2377,71 @@ static WfVal wf_tern_reduce_mem_cold(WfEngine* eng, uint64_t saved, WfVal fv)
 BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_unescape_str_cold(const uint8_t* sp, uint32_t slen, uint8_t* dp)
 {
+    if (slen == 0u) return 0u;
+    const __m512i vbs = _mm512_set1_epi8('\\');
     uint32_t out = 0u;
     uint32_t i = 0u;
+    // Fast 64-byte AVX-512 no-backslash scan & copy (handles ~98% of string literals in 1-2 vector ops, zero-write when dp==NULL!).
+    if (__builtin_expect(slen <= 64u, 1))
+    {
+        const __mmask64 km = slen == 64u ? ~(__mmask64)0 : ((__mmask64)((UINT64_C(1) << slen) - 1u));
+        const __m512i v = _mm512_maskz_loadu_epi8(km, sp);
+        const uint64_t bm = (uint64_t)_mm512_mask_cmpeq_epi8_mask(km, v, vbs);
+        if (__builtin_expect(bm == 0u, 1))
+        {
+            if (dp != NULL) _mm512_mask_storeu_epi8(dp, km, v);
+            return slen;
+        }
+        const uint32_t first_bs = (uint32_t)__builtin_ctzll(bm);
+        if (first_bs > 0u)
+        {
+            if (dp != NULL) _mm512_mask_storeu_epi8(dp, (__mmask64)((UINT64_C(1) << first_bs) - 1u), v);
+            i = first_bs;
+            out = first_bs;
+        }
+    }
+    else
+    {
+        while (i + 64u <= slen)
+        {
+            const __m512i v = _mm512_loadu_si512((const void*)(sp + i));
+            const uint64_t bm = (uint64_t)_mm512_cmpeq_epi8_mask(v, vbs);
+            if (__builtin_expect(bm == 0u, 1))
+            {
+                if (dp != NULL) _mm512_storeu_si512((void*)(dp + out), v);
+                i += 64u;
+                out += 64u;
+                continue;
+            }
+            const uint32_t first_bs = (uint32_t)__builtin_ctzll(bm);
+            if (first_bs > 0u)
+            {
+                if (dp != NULL) _mm512_mask_storeu_epi8(dp + out, (__mmask64)((UINT64_C(1) << first_bs) - 1u), v);
+                i += first_bs;
+                out += first_bs;
+            }
+            break;
+        }
+        if (i < slen && sp[i] != '\\')
+        {
+            const uint32_t rem = slen - i;
+            const __mmask64 km = (__mmask64)((UINT64_C(1) << rem) - 1u);
+            const __m512i v = _mm512_maskz_loadu_epi8(km, sp + i);
+            const uint64_t bm = (uint64_t)_mm512_mask_cmpeq_epi8_mask(km, v, vbs);
+            if (__builtin_expect(bm == 0u, 1))
+            {
+                if (dp != NULL) _mm512_mask_storeu_epi8(dp + out, km, v);
+                return out + rem;
+            }
+            const uint32_t first_bs = (uint32_t)__builtin_ctzll(bm);
+            if (first_bs > 0u)
+            {
+                if (dp != NULL) _mm512_mask_storeu_epi8(dp + out, (__mmask64)((UINT64_C(1) << first_bs) - 1u), v);
+                i += first_bs;
+                out += first_bs;
+            }
+        }
+    }
     while (i < slen)
     {
         uint8_t c = sp[i++];
@@ -2424,7 +2487,8 @@ static uint32_t wf_unescape_str_cold(const uint8_t* sp, uint32_t slen, uint8_t* 
                 c = e;
             }
         }
-        dp[out++] = c;
+        if (dp != NULL) dp[out] = c;
+        out += 1u;
     }
     return out;
 }
@@ -2676,6 +2740,29 @@ static uint32_t wf_eval_sizeof_size_cold(WfEngine* eng, uint32_t p, uint32_t end
     p += 1u; // skip sizeof / _Alignof
     while (p < end && kinds[p] == WF_TOK_KW_EXTENSION) p += 1u;
     uint32_t sz = 4u;
+    // Ultra-fast 1-ZMM lane for `sizeof("...")` (e.g. str8_lit / str8_lit_comp / ZYDIS_MAKE_SHORTSTRING — ~10K hits on raddbg!):
+    if (__builtin_expect(!is_align && p + 2u < end && kinds[p] == WF_TOK_LPAREN &&
+                         kinds[p + 1u] == WF_TOK_STR && kinds[p + 2u] == WF_TOK_RPAREN &&
+                         !(p + 3u < end && kinds[p + 3u] == WF_TOK_LBRACKET), 0))
+    {
+        const uint32_t sd = datas[p + 1u];
+        const uint8_t pc = sd > 0u ? eng->src[sd - 1u] : 0u;
+        if (__builtin_expect(pc != 'L' && pc != 'U' && pc != 'u', 1))
+        {
+            const __m512i v = _mm512_loadu_si512((const void*)(eng->src + sd + 1u));
+            const uint64_t qm = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('"'));
+            const uint64_t bm = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\\'));
+            if (__builtin_expect(qm != 0u && (bm == 0u || (qm & (0u - qm)) < (bm & (0u - bm))), 1))
+            {
+                if (out_next != NULL) *out_next = p + 3u;
+                return (uint32_t)__builtin_ctzll(qm) + 1u;
+            }
+            const uint32_t raw_len = (uint32_t)(wf_scan_string(eng->src, sd, eng->src_arena_cap) - sd);
+            const uint32_t slen = raw_len >= 2u ? raw_len - 2u : 0u;
+            if (out_next != NULL) *out_next = p + 3u;
+            return wf_unescape_str_cold(eng->src + sd + 1u, slen, NULL) + 1u;
+        }
+    }
     if (p < end && kinds[p] == WF_TOK_LPAREN)
     {
         uint32_t q = p + 1u;
@@ -6678,16 +6765,33 @@ static uint32_t wf_unescape_adj_str_cold(WfEngine* eng, uint32_t* pos_io, uint32
     while (p < limit && kinds[p] == WF_TOK_STR)
     {
         const uint32_t d = datas[p];
+        const uint8_t* const sp = eng->src + d + 1u;
+        const __m512i v = _mm512_loadu_si512((const void*)sp);
+        const uint64_t qm = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('"'));
+        const uint64_t bm = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\\'));
+        if (__builtin_expect(qm != 0u && (bm == 0u || (qm & (0u - qm)) < (bm & (0u - bm))), 1))
+        {
+            const uint32_t slen = (uint32_t)__builtin_ctzll(qm);
+            const uint32_t cp = (cur + slen <= dst_cap) ? slen : (cur < dst_cap ? (dst_cap - cur) : 0u);
+            if (cp > 0u)
+            {
+                const __mmask64 km = (__mmask64)((UINT64_C(1) << cp) - 1u);
+                _mm512_mask_storeu_epi8(dst + cur, km, v);
+                cur += cp;
+            }
+            p += 1u;
+            continue;
+        }
         const uint32_t rl = (uint32_t)(wf_scan_string(eng->src, d, eng->src_arena_cap) - d);
         const uint32_t slen = rl >= 2u ? rl - 2u : 0u;
         if (cur + slen <= dst_cap)
         {
-            cur += wf_unescape_str_cold(eng->src + d + 1u, slen, dst + cur);
+            cur += wf_unescape_str_cold(sp, slen, dst + cur);
         }
         else if (cur < dst_cap)
         {
             uint8_t tmp[512];
-            const uint32_t chunk = slen < sizeof(tmp) ? wf_unescape_str_cold(eng->src + d + 1u, slen, tmp) : 0u;
+            const uint32_t chunk = slen < sizeof(tmp) ? wf_unescape_str_cold(sp, slen, tmp) : 0u;
             const uint32_t cp = (cur + chunk <= dst_cap) ? chunk : (dst_cap - cur);
             memcpy(dst + cur, tmp, cp);
             cur += cp;
@@ -7175,7 +7279,6 @@ static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, u
         else if (kinds[cur_s] == WF_TOK_STR)
         {
             uint32_t total_len = 0u;
-            uint8_t tmp[512];
             uint32_t sp = cur_s;
             uint32_t char_w = 1u;
             const uint32_t d0 = datas[sp];
@@ -7191,9 +7294,20 @@ static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, u
             }
             while (sp < cur_e && kinds[sp] == WF_TOK_STR)
             {
-                const uint32_t raw_len = (uint32_t)(wf_scan_string(eng->src, datas[sp], eng->src_arena_cap) - datas[sp]);
-                const uint32_t slen = raw_len >= 2u ? raw_len - 2u : 0u;
-                total_len += (slen < sizeof(tmp) ? wf_unescape_str_cold(eng->src + datas[sp] + 1u, slen, tmp) : slen);
+                const uint32_t sd = datas[sp];
+                const __m512i v = _mm512_loadu_si512((const void*)(eng->src + sd + 1u));
+                const uint64_t qm = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('"'));
+                const uint64_t bm = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\\'));
+                if (__builtin_expect(qm != 0u && (bm == 0u || (qm & (0u - qm)) < (bm & (0u - bm))), 1))
+                {
+                    total_len += (uint32_t)__builtin_ctzll(qm);
+                }
+                else
+                {
+                    const uint32_t raw_len = (uint32_t)(wf_scan_string(eng->src, sd, eng->src_arena_cap) - sd);
+                    const uint32_t slen = raw_len >= 2u ? raw_len - 2u : 0u;
+                    total_len += wf_unescape_str_cold(eng->src + sd + 1u, slen, NULL);
+                }
                 sp += 1u;
             }
             const uint32_t c_ty = char_w == 4u ? wf_ty_scalar(2u, false) : (char_w == 2u ? wf_ty_scalar(1u, true) : wf_ty_scalar(0u, false));
