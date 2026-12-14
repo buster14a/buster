@@ -53,7 +53,6 @@ paired	150	c050	Capture the paired checker comparison
 checker-compare	420	c051	Compare check-expressions with the pull request's base over placements
 compiler	300	c052	Benchmark the C driver's source rows
 compiler	300	c053	Benchmark the C driver's source rows in isolation and after scalar work
-compiler	300	c054	Benchmark the deferred bodies' reader on frozen SQLite
 compiler	300	c055	Benchmark the functions' lanes on frozen SQLite
 compiler	300	c056	Benchmark the translation units' lanes
 compiler	300	c057	Attribute sqlite3.c's compile time to the compiler's stages, against tcc, clang -O0 and gcc -O0
@@ -62,14 +61,12 @@ compiler	300	c059	Benchmark the checker's binding handoff
 compiler	300	c060	Benchmark the checker's binding handoff in repeated processes, in isolation and after scalar work
 compiler	300	c061	Benchmark binding handoffs through parsing, checking and cleanup
 backend	420	c062	Benchmark the backend (Tier 0, branch sizing and encoding)
-backend	420	c063	Benchmark streaming on distinct physical cores
 backend	420	c064	Benchmark the backend on the frozen SQLite source's functions
 backend	420	c065	Benchmark the IR verifier and derived arrays
 backend	420	c066	Benchmark the IR verifier alone
 backend	420	c067	Benchmark typed-stream lowering through IR verification
 backend	420	c068	Benchmark the IR of the frozen SQLite source's functions
 backend	420	c069	Benchmark the IR lowering of the frozen SQLite source's functions alone
-backend	420	c070	Benchmark the allocation certificates of the frozen SQLite source's functions
 backend	420	c071	Benchmark the code certificates of the frozen SQLite source's functions
 programs	360	c072	Check out the pinned Lua scripts of Tier 1's program measurement
 programs	360	c073	Time speedtest1 and Lua's scripts by both tiers, clang -O0 and -O2 and tcc

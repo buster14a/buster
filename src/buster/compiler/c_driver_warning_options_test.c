@@ -264,10 +264,10 @@ static void cc_compat_warning_capabilities(CCCompatibilityTest* test)
         cc_compat_expect(test, stdin_written && run.status != 0 && run.errors != NULL && strstr(run.errors, "unsupported warning option '-Wshadow'") != NULL &&
                          strstr(run.errors, "source must not be checked") == NULL, "an unsupported warning request refuses stdin before source checking");
         cc_compat_release(&run);
-        const char* deferred[] = { "-fsyntax-only", "--lanes", "2", "--deferred-bodies", "-Wshadow", "warning-capabilities.c", NULL };
-        run = cc_compat_run(test, test->compiler, NULL, deferred);
+        const char* multi_lane[] = { "-fsyntax-only", "--lanes", "2", "-Wshadow", "warning-capabilities.c", NULL };
+        run = cc_compat_run(test, test->compiler, NULL, multi_lane);
         cc_compat_expect(test, run.status != 0 && run.errors != NULL && strstr(run.errors, "unsupported warning option '-Wshadow'") != NULL,
-                         "a deferred multi-lane command refuses an unsupported warning before scheduling");
+                         "a multi-lane command refuses an unsupported warning before scheduling");
         cc_compat_release(&run);
         const char* missing[] = { "-c", "-Wvla", "warning-capability-missing.c", "-o", "warning-capability-new.o", "-MD", NULL };
         run = cc_compat_run(test, test->compiler, NULL, missing);

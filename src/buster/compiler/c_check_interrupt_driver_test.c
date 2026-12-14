@@ -352,19 +352,13 @@ static void check_test_driver_interrupts(CheckTest* test, const char* clang, con
         char description[4096];
         snprintf(description, sizeof(description), "interrupt %u: clang's lines read", unit);
         check_test_expect(test, made && lines, description);
-        for (uint32_t mode = 0; lines && mode < 3; mode += 1)
+        for (uint32_t mode = 0; lines && mode < 2; mode += 1)
         {
             arguments[0] = (char*)executable;
             uint32_t at = count;
             if (mode == 1)
             {
                 arguments[at++] = "--scalar";
-            }
-            else if (mode == 2)
-            {
-                arguments[at++] = "--deferred-bodies";
-                arguments[at++] = "--lanes";
-                arguments[at++] = "2";
             }
             arguments[at] = NULL;
             char* actual = NULL;

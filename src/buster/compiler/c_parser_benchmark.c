@@ -794,7 +794,7 @@ int run_parser_benchmark(int argc, char** argv)
     if (valid && passed != 0 && path_count != 0)
     {
         passed[passed_count] = paths[0];
-        valid = pp_parse_options(passed_count + 1, passed, &options, &arena, &input_path, &output_path, &markers);
+        valid = pp_parse_options(passed_count + 1, passed, &options, &arena, &input_path, &output_path, &markers) && !options.scalar;
     }
     ParseBenchmark bench = { 0 };
     // At the files' own alignment, which calloc promises only to 16 bytes: clang's aligned stores into a member aligned

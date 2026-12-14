@@ -940,68 +940,6 @@ static uint32_t tier1_cfg_test_preference(const Tier1CfgInput* input, uint64_t* 
     return extra;
 }
 
-// `input` with a required use at each definition, a phi's aside, ahead of the value's other uses at that position: then a
-// definition needs a register and can be bound to one (tier1_cfg_test_preference). Real C's problems
-// (tier1_cfg_ir.c's) have no use at a definition. False where the arena is short.
-static bool tier1_cfg_test_definition_uses(const Tier1CfgInput* input, Arena* arena, Tier1CfgInput* result)
-{
-    const uint32_t values = input->value_count;
-    uint8_t* phi = arena_push(arena, (uint64_t)values + 1, 1);
-    uint32_t* offsets = arena_push_array(arena, (uint64_t)values + 1, sizeof(uint32_t), _Alignof(uint32_t));
-    uint32_t* positions = arena_push_array(arena, (uint64_t)input->use_count + values + 1, sizeof(uint32_t), _Alignof(uint32_t));
-    uint8_t* required = arena_push(arena, (uint64_t)input->use_count + values + 1, 1);
-    // The uses' registers (#2646) follow their uses; a definition's own use names none.
-    uint8_t* registers = input->use_registers != 0 ? arena_push(arena, (uint64_t)input->use_count + values + 1, 1) : 0;
-    const bool ready = phi != 0 && offsets != 0 && positions != 0 && required != 0 && (input->use_registers == 0 || registers != 0);
-    if (ready)
-    {
-        memset(phi, 0, (uint64_t)values + 1);
-        for (uint32_t k = 0; k < input->phi_count; k += 1)
-        {
-            phi[input->phi_values[k]] = 1;
-        }
-        uint32_t count = 0;
-        for (uint32_t v = 0; v < values; v += 1)
-        {
-            offsets[v] = count;
-            bool added = phi[v] != 0;
-            for (uint32_t u = input->use_offsets[v]; u <= input->use_offsets[v + 1]; u += 1)
-            {
-                const bool last = u == input->use_offsets[v + 1];
-                if (!added && (last || input->use_positions[u] >= input->definitions[v]))
-                {
-                    positions[count] = input->definitions[v];
-                    required[count] = 1;
-                    if (registers != 0)
-                    {
-                        registers[count] = UINT8_MAX;
-                    }
-                    count += 1;
-                    added = true;
-                }
-                if (!last)
-                {
-                    positions[count] = input->use_positions[u];
-                    required[count] = input->use_required != 0 ? input->use_required[u] : 0;
-                    if (registers != 0)
-                    {
-                        registers[count] = input->use_registers[u];
-                    }
-                    count += 1;
-                }
-            }
-        }
-        offsets[values] = count;
-        *result = *input;
-        result->use_offsets = offsets;
-        result->use_positions = positions;
-        result->use_required = required;
-        result->use_registers = registers;
-        result->use_count = count;
-    }
-    return ready;
-}
-
 // The column's set checks (tier1_cfg_column, tier1_cfg_input_valid's two conditions on a value's registers), value by
 // value for the first 48: over `plain`'s prepared intervals, the preferred problem's own column stands; a register
 // outside its class's added to one value's set is refused, and so is one value's definition bound to a register outside

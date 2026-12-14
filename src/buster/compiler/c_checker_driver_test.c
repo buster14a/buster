@@ -385,7 +385,7 @@ static int check_test_driver_clang_request(char* const* arguments, char** text, 
 // runs, as two children's do.
 static bool check_test_driver_timing_line(const char* line, size_t length)
 {
-    static const char* const markers[] = { "time-stage\t", "time-check\t", "time-process\t", "time-write\t", "selection-census-ticks\t" };
+    static const char* const markers[] = { "time-stage\t", "time-check\t", "time-process\t", "time-write\t" };
     static const char budget[] = "worker-budget\t";
     bool timing = length >= sizeof(budget) - 1 && memcmp(line, budget, sizeof(budget) - 1) == 0;
     for (uint32_t i = 0; !timing && i < BUSTER_ARRAY_LENGTH(markers); i += 1)
@@ -490,7 +490,7 @@ static void check_test_driver_compare_runs(char* const* arguments, int status, c
     bool reports = false;
     for (uint32_t i = 1; !reports && arguments[i] != NULL; i += 1)
     {
-        reports = strcmp(arguments[i], "--time-stages") == 0 || strcmp(arguments[i], "--lane-cpus") == 0 || strcmp(arguments[i], "--selection-census") == 0;
+        reports = strcmp(arguments[i], "--time-stages") == 0 || strcmp(arguments[i], "--lane-cpus") == 0;
     }
     const bool same_text = text != NULL && other_text != NULL &&
                            (strcmp(text, other_text) == 0 || (reports && check_test_driver_same_lines(text, other_text)));
@@ -711,7 +711,7 @@ static int check_test_driver_spawn(char* const* arguments, char** text)
 // Runs the driver (this process's run_check_command in a child, or `executable`, or with --in-process this process's)
 // on `source`, with -c into `object` or without one -fsyntax-only, and `extra`'s `extra_count` arguments (at most 8)
 // before the source: its first error, as clang's oracle reads one, and its warnings' count.
-static bool check_test_driver_run_with(const char* executable, const char* source, const char* object, bool scalar, bool dump_static, bool quiet, bool lazy,
+static bool check_test_driver_run_with(const char* executable, const char* source, const char* object, bool scalar, bool dump_static, bool quiet,
                                        const char* const* extra, uint32_t extra_count, CheckCorpusOracle* outcome, uint32_t* warnings)
 {
     *outcome = (CheckCorpusOracle){ 0 };
@@ -730,10 +730,6 @@ static bool check_test_driver_run_with(const char* executable, const char* sourc
     if (quiet)
     {
         arguments[count++] = "-w";
-    }
-    if (lazy)
-    {
-        arguments[count++] = "-flazy-system-headers";
     }
     arguments[count++] = "-std=gnu17";
     // Without an object, -fsyntax-only.
@@ -788,10 +784,10 @@ static bool check_test_driver_run_with(const char* executable, const char* sourc
     return ready;
 }
 
-static bool check_test_driver_run(const char* executable, const char* source, const char* object, bool scalar, bool dump_static, bool quiet, bool lazy,
+static bool check_test_driver_run(const char* executable, const char* source, const char* object, bool scalar, bool dump_static, bool quiet,
                                   CheckCorpusOracle* outcome, uint32_t* warnings)
 {
-    return check_test_driver_run_with(executable, source, object, scalar, dump_static, quiet, lazy, NULL, 0, outcome, warnings);
+    return check_test_driver_run_with(executable, source, object, scalar, dump_static, quiet, NULL, 0, outcome, warnings);
 }
 
 #if !((__has_feature(address_sanitizer) || __has_feature(thread_sanitizer) || __has_feature(memory_sanitizer)) && !defined(BUSTER_SANITIZER_RESOURCES)) && \
@@ -1704,323 +1700,6 @@ static void check_test_driver_static_label_input(CheckTest* test, const char* cl
 static void check_test_driver_static_label(CheckTest* test, const char* executable, const char* directory)
 {
     check_test_driver_programs(test, NULL, executable, directory, "static-label", "program.c\tpolicy.expected", check_test_driver_static_label_input);
-}
-
-// --selection-census (#2536's step 2.1): on a unit whose exact selection leaves out a function only a constant if's dead arm
-// calls (`arm`) and one only an association _Generic doesn't select names (`association`), and leaves out of its symbols
-// a string literal only sizeof reads and memcpy, a call of which the code computes, the report's three censuses, by both
-// paths: each a superset (no body misses a reference); the walk's selection keeps both functions, the scan's both and
-// the two symbols, the pruned scan's the association alone, by the writer's dropped arms and by its own (the pass before
-// the bodies' controls, #2536's step 2.2); then the ticks' line. A unit of overloads has no scan, one of one function the
-// same references everywhere, and one of constant arms tells the writer's dropped arms from the pass's: a constant
-// switch's dead case, which only the writer leaves out. Each object is the one without the option.
-static void check_test_driver_selection_census(CheckTest* test, const char* clang, const char* executable, const char* directory, const CheckDriverProgramInput* inputs)
-{
-    const char* program = check_test_driver_input_text(test, inputs + 0);
-    const char* overloads = check_test_driver_input_text(test, inputs + 1);
-    const char* plain = check_test_driver_input_text(test, inputs + 2);
-    // A constant switch's dead case, which the writer leaves out and the pass keeps, a constant if's dead else, which both
-    // leave out, and an if (0)'s arm that a goto enters, which both keep.
-    const char* arms = check_test_driver_input_text(test, inputs + 3);
-    // A builtin that only an unevaluated operand reaches (#2536's step 2.2c.3, part 2), which the candidates' pass lists and
-    // the bodies don't, with a helper the bodies' plan hasn't and the errno function its runtime preparation needs.
-    const char* unevaluated = check_test_driver_input_text(test, inputs + 4);
-    // Compound literals in a static local's initializer (#2536's step 2.2c.3, part 3), whose leaves the candidates' pass
-    // reaches and the references' walk, which takes static initializers as data, doesn't: its compound literals differ.
-    const char* static_compound = check_test_driver_input_text(test, inputs + 5);
-    // A constant switch's dead case that declares a local (#2536's step 2.2c.4, part 1): the writer leaves the case out and
-    // the pass keeps it, so that a lowering over the pass's ranges would place the local the writer's leave out.
-    const char* switch_local = check_test_driver_input_text(test, inputs + 6);
-    const char* const sources[] = { program, overloads, plain, arms, unevaluated, static_compound, switch_local };
-    static const char* const expected[][9] = {
-        {
-            "selection-census\tbodies\t5\tdropped\t1\tselected-bodies\t3\t",
-            "\twalk\tdiffering\t1\tunarmed\t0\tmissing\t0\tselection\tdifferent\textra-bodies\t2\textra-symbols\t2\t",
-            "\tscan\tdiffering\t1\tunarmed\t0\tmissing\t0\tselection\tdifferent\textra-bodies\t2\textra-symbols\t4\t",
-            "\tarms\tdiffering\t1\tunarmed\t0\tmissing\t0\tselection\tdifferent\textra-bodies\t1\textra-symbols\t1\t",
-            "\tpass\tdiffering\t1\tunarmed\t0\tmissing\t0\tselection\tdifferent\textra-bodies\t1\textra-symbols\t1\n",
-            "\nselection-census-ticks\treferences\t",
-            "\nselection-census-builtins\texact\t1\tcandidates\t1\textra\t0\tmissing\t0\thelpers\t0\tcandidate-helpers\t0\thelpers-same\t1\truntime-same\t1\n",
-            "\nselection-census-statements\tinitializers\t2\tcandidates\t2\tsame\t1\tcompounds\t0\tcandidates\t0\tsame\t1\tasms\t0\tcandidates\t0\tsame\t1\n",
-            "\nselection-census-ranges\twriter\t2\tpass\t2\tsame\t1\tlocals-same\t1\n",
-        },
-        {
-            "selection-census\tbodies\t3\tdropped\t0\tselected-bodies\t2\t",
-            "\twalk\tdiffering\t0\tunarmed\t0\tmissing\t0\tselection\tsame-references\t",
-            "\tscan\tdiffering\t0\tunarmed\t0\tmissing\t0\tselection\tnone\t",
-            "\tarms\tdiffering\t0\tunarmed\t0\tmissing\t0\tselection\tnone\textra-bodies\t0\textra-symbols\t0\t",
-            "\tpass\tdiffering\t0\tunarmed\t0\tmissing\t0\tselection\tnone\textra-bodies\t0\textra-symbols\t0\n",
-            "\nselection-census-ticks\treferences\t",
-            "\nselection-census-builtins\texact\t0\tcandidates\t0\textra\t0\tmissing\t0\thelpers\t0\tcandidate-helpers\t0\thelpers-same\t1\truntime-same\t1\n",
-            "\nselection-census-statements\tinitializers\t0\tcandidates\t0\tsame\t1\tcompounds\t0\tcandidates\t0\tsame\t1\tasms\t0\tcandidates\t0\tsame\t1\n",
-            "\nselection-census-ranges\twriter\t0\tpass\t0\tsame\t1\tlocals-same\t1\n",
-        },
-        {
-            "selection-census\tbodies\t1\tdropped\t0\tselected-bodies\t1\t",
-            "\twalk\tdiffering\t0\tunarmed\t0\tmissing\t0\tselection\tsame-references\t",
-            "\tscan\tdiffering\t0\tunarmed\t0\tmissing\t0\tselection\tsame-references\t",
-            "\tarms\tdiffering\t0\tunarmed\t0\tmissing\t0\tselection\tsame-references\textra-bodies\t0\textra-symbols\t0\t",
-            "\tpass\tdiffering\t0\tunarmed\t0\tmissing\t0\tselection\tsame-references\textra-bodies\t0\textra-symbols\t0\n",
-            "\nselection-census-ticks\treferences\t",
-            "\nselection-census-builtins\texact\t0\tcandidates\t0\textra\t0\tmissing\t0\thelpers\t0\tcandidate-helpers\t0\thelpers-same\t1\truntime-same\t1\n",
-            "\nselection-census-statements\tinitializers\t0\tcandidates\t0\tsame\t1\tcompounds\t0\tcandidates\t0\tsame\t1\tasms\t0\tcandidates\t0\tsame\t1\n",
-            "\nselection-census-ranges\twriter\t0\tpass\t0\tsame\t1\tlocals-same\t1\n",
-        },
-        {
-            "selection-census\tbodies\t5\tdropped\t1\tselected-bodies\t3\t",
-            "\twalk\tdiffering\t1\tunarmed\t0\tmissing\t0\tselection\tdifferent\textra-bodies\t2\textra-symbols\t2\t",
-            "\tscan\tdiffering\t1\tunarmed\t0\tmissing\t0\tselection\tdifferent\textra-bodies\t2\textra-symbols\t2\t",
-            "\tarms\tdiffering\t0\tunarmed\t0\tmissing\t0\tselection\tsame-references\textra-bodies\t0\textra-symbols\t0\t",
-            "\tpass\tdiffering\t1\tunarmed\t0\tmissing\t0\tselection\tdifferent\textra-bodies\t1\textra-symbols\t1\n",
-            "\nselection-census-ticks\treferences\t",
-            "\nselection-census-builtins\texact\t0\tcandidates\t0\textra\t0\tmissing\t0\thelpers\t0\tcandidate-helpers\t0\thelpers-same\t1\truntime-same\t1\n",
-            "\nselection-census-statements\tinitializers\t1\tcandidates\t1\tsame\t1\tcompounds\t0\tcandidates\t0\tsame\t1\tasms\t0\tcandidates\t0\tsame\t1\n",
-            "\nselection-census-ranges\twriter\t5\tpass\t2\tsame\t0\tlocals-same\t1\n",
-        },
-        {
-            "selection-census\tbodies\t1\tdropped\t0\tselected-bodies\t1\t",
-            "\twalk\tdiffering\t0\tunarmed\t0\tmissing\t0\tselection\tsame-references\t",
-            "\tscan\tdiffering\t0\tunarmed\t0\tmissing\t0\tselection\tsame-references\t",
-            "\tarms\tdiffering\t0\tunarmed\t0\tmissing\t0\tselection\tsame-references\textra-bodies\t0\textra-symbols\t0\t",
-            "\tpass\tdiffering\t0\tunarmed\t0\tmissing\t0\tselection\tsame-references\textra-bodies\t0\textra-symbols\t0\n",
-            "\nselection-census-ticks\treferences\t",
-            "\nselection-census-builtins\texact\t0\tcandidates\t1\textra\t1\tmissing\t0\thelpers\t0\tcandidate-helpers\t1\thelpers-same\t0\truntime-same\t0\n",
-            "\nselection-census-statements\tinitializers\t0\tcandidates\t0\tsame\t1\tcompounds\t0\tcandidates\t0\tsame\t1\tasms\t0\tcandidates\t0\tsame\t1\n",
-            "\nselection-census-ranges\twriter\t0\tpass\t0\tsame\t1\tlocals-same\t1\n",
-        },
-        {
-            "selection-census\tbodies\t1\tdropped\t0\tselected-bodies\t1\t",
-            "\twalk\tdiffering\t1\tunarmed\t1\tmissing\t0\tselection\tsame\textra-bodies\t0\textra-symbols\t0\t",
-            "\tscan\tdiffering\t1\tunarmed\t1\tmissing\t0\tselection\tsame\textra-bodies\t0\textra-symbols\t0\t",
-            "\tarms\tdiffering\t1\tunarmed\t1\tmissing\t0\tselection\tsame\textra-bodies\t0\textra-symbols\t0\t",
-            "\tpass\tdiffering\t1\tunarmed\t1\tmissing\t0\tselection\tsame\textra-bodies\t0\textra-symbols\t0\n",
-            "\nselection-census-ticks\treferences\t",
-            "\nselection-census-builtins\texact\t0\tcandidates\t0\textra\t0\tmissing\t0\thelpers\t0\tcandidate-helpers\t0\thelpers-same\t1\truntime-same\t1\n",
-            "\nselection-census-statements\tinitializers\t1\tcandidates\t1\tsame\t1\tcompounds\t1\tcandidates\t3\tsame\t0\tasms\t0\tcandidates\t0\tsame\t1\n",
-            "\nselection-census-ranges\twriter\t0\tpass\t0\tsame\t1\tlocals-same\t1\n",
-        },
-        {
-            "selection-census\tbodies\t1\tdropped\t1\tselected-bodies\t1\t",
-            "\twalk\tdiffering\t1\tunarmed\t0\tmissing\t0\tselection\tdifferent\textra-bodies\t0\textra-symbols\t1\t",
-            "\tscan\tdiffering\t1\tunarmed\t0\tmissing\t0\tselection\tdifferent\textra-bodies\t0\textra-symbols\t1\t",
-            "\tarms\tdiffering\t0\tunarmed\t0\tmissing\t0\tselection\tsame-references\textra-bodies\t0\textra-symbols\t0\t",
-            "\tpass\tdiffering\t1\tunarmed\t0\tmissing\t0\tselection\tdifferent\textra-bodies\t0\textra-symbols\t1\n",
-            "\nselection-census-ticks\treferences\t",
-            "\nselection-census-builtins\texact\t0\tcandidates\t0\textra\t0\tmissing\t0\thelpers\t0\tcandidate-helpers\t0\thelpers-same\t1\truntime-same\t1\n",
-            "\nselection-census-statements\tinitializers\t0\tcandidates\t0\tsame\t1\tcompounds\t0\tcandidates\t0\tsame\t1\tasms\t0\tcandidates\t0\tsame\t1\n",
-            "\nselection-census-ranges\twriter\t3\tpass\t0\tsame\t0\tlocals-same\t0\n",
-        },
-    };
-    static const char* const names[] = { "dead calls", "overloads", "one function", "constant arms", "an unevaluated builtin", "a static initializer's compound literals",
-                                          "a constant switch's local" };
-    char source[256];
-    char object[256];
-    char reference[256];
-    snprintf(source, sizeof(source), "%s/selection_census.c", directory);
-    snprintf(object, sizeof(object), "%s/selection_census.o", directory);
-    snprintf(reference, sizeof(reference), "%s/selection_census_reference.o", directory);
-    for (uint32_t s = 0; s < BUSTER_ARRAY_LENGTH(sources); s += 1)
-    {
-        const bool written = parse_test_write(source, sources[s], strlen(sources[s]));
-        check_test_expect(test, written, "the selection census's fixture is written");
-        for (uint32_t path = 0; written && path < 2; path += 1)
-        {
-            char* const census_vector[] = { (char*)executable, "--selection-census", "-w", "-c", "-o", object, source, NULL };
-            char* const census_scalar[] = { (char*)executable, "--selection-census", "--scalar", "-w", "-c", "-o", object, source, NULL };
-            char* const plain_vector[] = { (char*)executable, "-w", "-c", "-o", reference, source, NULL };
-            char* const plain_scalar[] = { (char*)executable, "--scalar", "-w", "-c", "-o", reference, source, NULL };
-            char* text = NULL;
-            const int status = check_test_driver_spawn(path == 0 ? census_vector : census_scalar, &text);
-            bool reported = status == 0 && text != NULL;
-            for (uint32_t e = 0; reported && e < BUSTER_ARRAY_LENGTH(expected[s]); e += 1)
-            {
-                reported = strstr(text, expected[s][e]) != NULL;
-            }
-            free(text);
-            text = NULL;
-            const int plain_status = check_test_driver_spawn(path == 0 ? plain_vector : plain_scalar, &text);
-            free(text);
-            char description[160];
-            snprintf(description, sizeof(description), "--selection-census on %s%s: its censuses, and the object without it", names[s], path == 0 ? "" : ", scalar");
-            check_test_expect(test, reported && plain_status == 0 && check_test_driver_same_files(object, reference), description);
-        }
-    }
-    unlink(source);
-    unlink(object);
-    unlink(reference);
-}
-
-// --provisional-selection (#2536's step 2.2b): -c's code numbered by the candidates' selection, its extra symbols left
-// out of the object as placeholders. On a unit whose extra symbols are an extern and a literal that only _Generic's other
-// association names, and one whose extra ones are static objects (by -g too): the selection serves, with its extra
-// symbols reported; on one whose candidates keep a body the exact selection doesn't (a function only _Generic's other
-// association names), the exact selection serves; on a plain one it serves without extras. By both paths, each object
-// the one without the option.
-static void check_test_driver_provisional_selection(CheckTest* test, const char* clang, const char* executable, const char* directory, const CheckDriverProgramInput* inputs)
-{
-    const char* externs = check_test_driver_input_text(test, inputs + 0);
-    const char* statics = check_test_driver_input_text(test, inputs + 1);
-    const char* body = check_test_driver_input_text(test, inputs + 2);
-    const char* plain = check_test_driver_input_text(test, inputs + 3);
-    // The candidates' builtins (#2536's step 2.2c.3, part 2): a helper that only an unevaluated operand reaches, which the
-    // candidates' pass takes and the bodies don't, so that their helpers differ; the same helper reached by a call too,
-    // whose plan is the bodies'; and a target("default") group, whose state the tail before the loop took over the
-    // candidates' references (#2536's step 2.2c.2), which the emission refused before check_program_target_states.
-    const char* unevaluated = check_test_driver_input_text(test, inputs + 4);
-    const char* evaluated = check_test_driver_input_text(test, inputs + 5);
-    // A static local's initializer's compound literals, which the candidates' pass reaches and the references don't, so that
-    // the pools' compound literals differ; and an asm statement, whose plan is the controls' (#2536's step 2.2c.3, part 3).
-    const char* static_compound = check_test_driver_input_text(test, inputs + 6);
-    const char* assembly = check_test_driver_input_text(test, inputs + 7);
-    // A constant switch's dead case that declares a local (#2536's step 2.2c.4, part 1), which the lowering over the pass's
-    // ranges would place: its frame would differ.
-    const char* switch_local = check_test_driver_input_text(test, inputs + 8);
-    const char* target = check_test_driver_input_text(test, inputs + 9);
-    const char* const sources[] = { externs, statics, statics, body, plain, unevaluated, evaluated, target, static_compound, assembly, switch_local };
-    static const bool debug[] = { false, false, true, false, false, false, false, false, false, false, false };
-    static const char* const expected[] = {
-        "provisional-selection\tused\t1\textra-symbols\t2\n",
-        "provisional-selection\tused\t1\textra-symbols\t1\n",
-        "provisional-selection\tused\t1\textra-symbols\t1\n",
-        "provisional-selection\tused\t0\textra-symbols\t0\n",
-        "provisional-selection\tused\t1\textra-symbols\t0\n",
-        "provisional-selection\tused\t0\textra-symbols\t0\n",
-        "provisional-selection\tused\t1\textra-symbols\t0\n",
-        "provisional-selection\tused\t0\textra-symbols\t0\n",
-        "provisional-selection\tused\t0\textra-symbols\t0\n",
-        "provisional-selection\tused\t1\textra-symbols\t0\n",
-        "provisional-selection\tused\t0\textra-symbols\t0\n",
-    };
-    static const char* const names[] = { "extern and literal extras", "static extras", "static extras by -g", "an extra body", "no extras", "an unevaluated helper",
-                                          "a helper reached twice", "a target group", "a static initializer's compound literals", "an asm statement",
-                                          "a constant switch's local" };
-    char source[256];
-    char object[256];
-    char reference[256];
-    snprintf(source, sizeof(source), "%s/provisional_selection.c", directory);
-    snprintf(object, sizeof(object), "%s/provisional_selection.o", directory);
-    snprintf(reference, sizeof(reference), "%s/provisional_selection_reference.o", directory);
-    for (uint32_t s = 0; s < BUSTER_ARRAY_LENGTH(sources); s += 1)
-    {
-        const bool written = parse_test_write(source, sources[s], strlen(sources[s]));
-        check_test_expect(test, written, "the provisional selection's fixture is written");
-        for (uint32_t path = 0; written && path < 2; path += 1)
-        {
-            const char* g = debug[s] ? "-g" : "-w";
-            const char* scalar = path == 0 ? "-w" : "--scalar";
-            char* const provisional[] = { (char*)executable, "--provisional-selection", (char*)scalar, (char*)g, "-c", "-o", object, source, NULL };
-            char* const exact[] = { (char*)executable, (char*)scalar, (char*)g, "-c", "-o", reference, source, NULL };
-            char* text = NULL;
-            const int status = check_test_driver_spawn(provisional, &text);
-            const bool reported = status == 0 && text != NULL && strstr(text, expected[s]) != NULL;
-            free(text);
-            text = NULL;
-            const int exact_status = check_test_driver_spawn(exact, &text);
-            free(text);
-            char description[160];
-            snprintf(description, sizeof(description), "--provisional-selection on %s%s: its report, and the object without it", names[s],
-                     path == 0 ? "" : ", scalar");
-            check_test_expect(test, reported && exact_status == 0 && check_test_driver_same_files(object, reference), description);
-        }
-    }
-    unlink(source);
-    unlink(object);
-    unlink(reference);
-}
-
-// `text` without the lines of --provisional-selection's and --windowed-loop's reports, in place.
-static void check_test_driver_drop_reports(char* text)
-{
-    char* write = text;
-    const char* read = text;
-    while (read != NULL && *read != 0)
-    {
-        const char* end = strchr(read, '\n');
-        const size_t length = end != NULL ? (size_t)(end - read) + 1 : strlen(read);
-        const bool report = strncmp(read, "provisional-selection\t", 22) == 0 || strncmp(read, "windowed-loop\t", 14) == 0;
-        if (!report)
-        {
-            memmove(write, read, length);
-            write += length;
-        }
-        read += length;
-    }
-    if (write != NULL)
-    {
-        *write = 0;
-    }
-}
-
-// --windowed-loop (#2536's step 2.2c.4, part 2): the provisional selection's code lowered as the program's loop runs, each
-// window's bodies' loop before its lowering, and the object after the tail, the diagnostics and the exact selection. At
-// W of 1, 2,048 and ∞ (--emit-window=0), each source's exit status, stderr (but the options' reports) and object are the
-// plain -c's, and its report says whether the windowed code served: a unit whose provisional selection doesn't serve (a
-// constant switch's local, #2536's step 2.2c.4, part 1) or whose emission refuses a body takes the exact selection's
-// emission after the loop, and a body's error stops the unit before either.
-static void check_test_driver_windowed_loop(CheckTest* test, const char* clang, const char* executable, const char* directory, const CheckDriverProgramInput* inputs)
-{
-    const char* plain = check_test_driver_input_text(test, inputs + 0);
-    const char* naked = check_test_driver_input_text(test, inputs + 1);
-    const char* switch_local = check_test_driver_input_text(test, inputs + 2);
-    const char* region = check_test_driver_input_text(test, inputs + 3);
-    const char* callee = check_test_driver_input_text(test, inputs + 4);
-    const char* error = check_test_driver_input_text(test, inputs + 5);
-    static const char refused[] = "float f(float* p) { return __atomic_fetch_add(p, 1.0f, __ATOMIC_SEQ_CST); }\n";
-    const char* const sources[] = { plain, naked, switch_local, region, callee, error, refused };
-    static const char* const expected[] = {
-        "windowed-loop\tserved\t1\n",
-        "windowed-loop\tserved\t1\n",
-        "windowed-loop\tserved\t0\n",
-        "windowed-loop\tserved\t1\n",
-        "windowed-loop\tserved\t1\n",
-        NULL,
-        "windowed-loop\tserved\t0\n",
-    };
-    static const char* const names[] = {
-        "plain bodies",
-        "a naked function",
-        "a constant switch's local",
-        "a statement expression's static",
-        "an inline callee",
-        "a body's error",
-        "a refused body",
-    };
-    static const char* const windows[] = { "--emit-window=1", "--emit-window=2048", "--emit-window=0" };
-    char source[256];
-    char object[256];
-    char reference[256];
-    snprintf(source, sizeof(source), "%s/windowed_loop.c", directory);
-    snprintf(object, sizeof(object), "%s/windowed_loop.o", directory);
-    snprintf(reference, sizeof(reference), "%s/windowed_loop_reference.o", directory);
-    for (uint32_t s = 0; s < BUSTER_ARRAY_LENGTH(sources); s += 1)
-    {
-        const bool written = parse_test_write(source, sources[s], strlen(sources[s]));
-        check_test_expect(test, written, "the windowed loop's fixture is written");
-        for (uint32_t w = 0; written && w < BUSTER_ARRAY_LENGTH(windows); w += 1)
-        {
-            unlink(object);
-            unlink(reference);
-            char* const windowed[] = { (char*)executable, "--windowed-loop", (char*)windows[w], "-w", "-c", "-o", object, source, NULL };
-            char* const exact[] = { (char*)executable, (char*)windows[w], "-w", "-c", "-o", reference, source, NULL };
-            char* text = NULL;
-            char* exact_text = NULL;
-            const int status = check_test_driver_spawn(windowed, &text);
-            const int exact_status = check_test_driver_spawn(exact, &exact_text);
-            const bool reported = text != NULL && (expected[s] != NULL ? strstr(text, expected[s]) != NULL : strstr(text, "windowed-loop\t") == NULL);
-            check_test_driver_drop_reports(text);
-            const bool same_text = text != NULL && exact_text != NULL && strcmp(text, exact_text) == 0;
-            const bool objects = access(object, F_OK) == 0 || access(reference, F_OK) == 0;
-            const bool same_object = objects ? check_test_driver_same_files(object, reference) : true;
-            free(text);
-            free(exact_text);
-            char description[160];
-            snprintf(description, sizeof(description), "--windowed-loop %s on %s: its report, and the status, stderr and object without it", windows[w], names[s]);
-            check_test_expect(test, reported && status == exact_status && same_text && same_object, description);
-        }
-    }
-    unlink(source);
-    unlink(object);
-    unlink(reference);
 }
 
 // --parse-tile=N (#2536): the parse by tiles of about N tokens (parse_vector_tiles). At tiles of a token (every
@@ -6087,9 +5766,6 @@ static bool check_test_driver_time_report(const char* text, double* stages)
     // (check_clock_read_walk) are each there once, adding up to no more than the walk.
     double parts[BUSTER_CHECK_CLOCK_WALK_PARTS + 2] = { 0 };
     valid = valid && walk >= 0 && strstr(text, "\ntime-check\texpressions\t") != NULL && check_clock_read_walk(text, parts);
-    // The graph run's memoized transitions' counts (#1050), each on a line of its own.
-    valid = valid && strstr(text, "\ntime-check\ttransition-hits\t") != NULL && strstr(text, "\ntime-check\ttransition-misses\t") != NULL &&
-            strstr(text, "\ntime-check\ttransition-folds\t") != NULL && strstr(text, "\ntime-check\ttransition-entries\t") != NULL;
     const double stage_error = sum > total ? sum - total : total - sum;
     // The preprocessor's rows add up to its stage, and the lowering's to its own.
     const double preprocess = stages[CHECK_STAGE_PREPROCESS];
@@ -6139,7 +5815,7 @@ static bool check_test_driver_clock_text(char* text, size_t capacity, bool syste
 static void check_test_driver_clock_printer(CheckTest* test)
 {
     bool printed = true;
-    for (uint32_t failed = 0; failed < 4; failed += 1)
+    for (uint32_t failed = 0; failed < 2; failed += 1)
     {
         CheckClock stage_clock;
         check_clock_start(&stage_clock);
@@ -6147,15 +5823,14 @@ static void check_test_driver_clock_printer(CheckTest* test)
         // one part in ten thousand, which the parts' ratios below allow.
         stage_clock.monotonic.tv_sec -= 1;
         stage_clock.last = stage_clock.start + 1000000000ull;
-        stage_clock.deferred_expression_parts = failed >= 2;
-        stage_clock.expression_ticks = failed >= 2 ? 50000000ull : 110000000ull;
+        stage_clock.expression_ticks = 110000000ull;
         for (uint32_t p = 0; p < BUSTER_CHECK_CLOCK_WALK_PARTS; p += 1)
         {
             stage_clock.expression_part_ticks[p] = 10000000ull * (p + 1);
         }
         stage_clock.expression_system_us = 1234;
         stage_clock.expression_faults = 5678;
-        stage_clock.expression_usage_failed = (failed & 1) != 0;
+        stage_clock.expression_usage_failed = failed != 0;
         FILE* stream = tmpfile();
         char text[32768] = { 0 };
         if (stream != NULL)
@@ -6167,13 +5842,13 @@ static void check_test_driver_clock_printer(CheckTest* test)
             fclose(stream);
         }
         double parts[BUSTER_CHECK_CLOCK_WALK_PARTS + 2] = { 0 };
-        bool valid = stream != NULL && check_clock_read_walk(text, parts) && parts[0] > 0 && check_clock_walk_work(text) == (failed >= 2);
+        bool valid = stream != NULL && check_clock_read_walk(text, parts) && parts[0] > 0 && !check_clock_walk_work(text);
         for (uint32_t p = 1; valid && p < BUSTER_CHECK_CLOCK_WALK_PARTS; p += 1)
         {
             const double ratio = parts[p] / parts[0];
             valid = ratio > (double)(p + 1) - 0.001 && ratio < (double)(p + 1) + 0.001;
         }
-        printed = printed && valid && ((failed & 1) != 0 ? parts[BUSTER_CHECK_CLOCK_WALK_PARTS] == -1 && parts[BUSTER_CHECK_CLOCK_WALK_PARTS + 1] == -1
+        printed = printed && valid && (failed != 0 ? parts[BUSTER_CHECK_CLOCK_WALK_PARTS] == -1 && parts[BUSTER_CHECK_CLOCK_WALK_PARTS + 1] == -1
                                                    : parts[BUSTER_CHECK_CLOCK_WALK_PARTS] == 1.234 && parts[BUSTER_CHECK_CLOCK_WALK_PARTS + 1] == 5678);
     }
     check_test_expect(test, printed, "--time-stages prints each of the walk's parts under its own name, and its usage in order or as unavailable");
@@ -6433,15 +6108,11 @@ static void check_test_driver_time_stages(CheckTest* test, const char* clang, co
     check_test_expect(test, timed_status == 0 && check_test_driver_same_files(plain, timed), "--time-stages -c writes the object -c writes");
     uint64_t expression_nodes = 0;
     uint64_t batch_nodes = 0;
-    uint64_t template_nodes = 0;
     const char* coverage = text != NULL ? strstr(text, "lowering-nodes\tevaluated=") : NULL;
-    const char* templates = coverage != NULL ? strstr(coverage, "\ttemplates=") : NULL;
-    const bool counted = coverage != NULL && sscanf(coverage, "lowering-nodes\tevaluated=%" SCNu64 "\tbatched=%" SCNu64, &expression_nodes, &batch_nodes) == 2 &&
-                         templates != NULL && sscanf(templates, "\ttemplates=%" SCNu64, &template_nodes) == 1;
-    // No compile takes the vector path's fragments (#624) or the node templates (#1048), on either host (CheckLowerWriter's
-    // `fragments` and `templates`): their counts are reported, and none of the expressions.
-    check_test_expect(test, counted && expression_nodes != 0 && batch_nodes == 0 && template_nodes == 0,
-                      "--time-stages reports evaluated expressions, and no fragments or templates");
+    const bool counted = coverage != NULL && sscanf(coverage, "lowering-nodes\tevaluated=%" SCNu64 "\tbatched=%" SCNu64, &expression_nodes, &batch_nodes) == 2;
+    // No compile takes the vector path's fragments (#624), on either host: their counts are reported, and none of the expressions.
+    check_test_expect(test, counted && expression_nodes != 0 && batch_nodes == 0,
+                      "--time-stages reports evaluated expressions, and no fragments");
     free(text);
     text = NULL;
     memset(stages, 0, sizeof(stages));
@@ -7561,8 +7232,8 @@ static void check_test_driver_named_declarations(CheckTest* test, const char* cl
         uint32_t ordinary_warnings = 0, scalar_warnings = 0;
         const bool wrote = parse_test_write(source, sources[rejected], strlen(sources[rejected]));
         const bool ran = wrote && check_corpus_clang_file(clang, options, BUSTER_ARRAY_LENGTH(options), source, &reference) &&
-                         check_test_driver_run(executable, source, ordinary, false, false, false, false, &compiled, &ordinary_warnings) &&
-                         check_test_driver_run(executable, source, general, true, false, false, false, &scalar, &scalar_warnings);
+                         check_test_driver_run(executable, source, ordinary, false, false, false, &compiled, &ordinary_warnings) &&
+                         check_test_driver_run(executable, source, general, true, false, false, &scalar, &scalar_warnings);
         const bool status = ran && reference.rejected == (rejected != 0) && compiled.rejected == reference.rejected && scalar.rejected == reference.rejected;
         const bool same = status && ordinary_warnings == scalar_warnings && (rejected == 0 ? check_test_driver_files_equal(general, ordinary) :
                           compiled.line == reference.line && compiled.column == reference.column && strcmp(compiled.message, scalar.message) == 0 &&
@@ -7575,192 +7246,11 @@ static void check_test_driver_named_declarations(CheckTest* test, const char* cl
     unlink(ordinary);
 }
 
-static void check_test_driver_lazy(CheckTest* test, const char* clang, const char* executable, const char* directory)
-{
-    const struct
-    {
-        const char* name;
-        const char* header;
-        const char* source;
-        bool rejected;
-        bool lazy_rejected;
-        const char* history_row;
-    } fixtures[] =
-    {
-        {
-            "unused system static semantic error is deferred only when requested",
-            "#pragma GCC system_header\nstatic int unused(void){return missing;}\n",
-            "#include \"lazy.h\"\nint f(void){return 3;}\n",
-            true,
-            false,
-        },
-        {
-            "referenced system static semantic error is always checked",
-            "#pragma GCC system_header\nstatic int used(void){return missing;}\n",
-            "#include \"lazy.h\"\nint f(void){return used();}\n",
-            true,
-            true,
-        },
-        {
-            "ordinary unused static semantic error is always checked",
-            "static int unused(void){return missing;}\n",
-            "#include \"lazy.h\"\nint f(void){return 3;}\n",
-            true,
-            true,
-        },
-        {
-            "opaque assembly keeps a grouped K&R system body checked",
-            "#pragma GCC system_header\nstatic int (unused(a))int a;{return missing;}\n",
-            "#include \"lazy.h\"\n__asm__(\"\");int f(void){return 3;}\n",
-            true,
-            true,
-        },
-        {
-            "unused system static syntax error is always parsed",
-            "#pragma GCC system_header\nstatic int unused(void){int x=; return 1;}\n",
-            "#include \"lazy.h\"\nint f(void){return 3;}\n",
-            true,
-            true,
-        },
-        {
-            "valid referenced and unreferenced header functions have equal objects",
-            "#pragma GCC system_header\nstatic int unused(void){return 99;}\nstatic int used(void){return 7;}\n",
-            "#include \"lazy.h\"\nint f(void){return used();}\n",
-            false,
-            false,
-        },
-        {
-            "a system macro expanded in user code retains the invalid body",
-            "#pragma GCC system_header\n#define DEF(name) static int name(void){return missing;}\n",
-            "#include \"lazy.h\"\nDEF(ordinary)\n",
-            true,
-            true,
-        },
-        {
-            "a user macro expanded in a system header can defer its body",
-            "#pragma GCC system_header\nDEF(hidden)\n",
-            "#define DEF(name) static int name(void){return missing;}\n#include \"lazy.h\"\nint f(void){return 3;}\n",
-            true,
-            false,
-            "\ntime-process\thistory-replays\t0\n",
-        },
-        {
-            "a system transition inside a macro argument uses the invocation's history",
-            "",
-            "#define DEF(x) static int hidden(void){return missing;}\n# 1 \"sys.h\" 3\nDEF(\n# 2 \"user.c\"\n0)\nint f(void){return 3;}\n",
-            true,
-            false,
-            "\ntime-process\thistory-replays\t1\n",
-        },
-        {
-            "a file-scope address retains a system body in both modes",
-            "#pragma GCC system_header\nstatic int used(void){return 7;}\nstatic int unused(void){return 99;}\n",
-            "#include \"lazy.h\"\nint (*pointer)(void)=used; int f(void){return 3;}\n",
-            false,
-            false,
-        },
-    };
-    char header[192];
-    char source[192];
-    char objects[2][192];
-    snprintf(header, sizeof(header), "%s/lazy.h", directory);
-    snprintf(source, sizeof(source), "%s/lazy.c", directory);
-    snprintf(objects[0], sizeof(objects[0]), "%s/eager.o", directory);
-    snprintf(objects[1], sizeof(objects[1]), "%s/lazy.o", directory);
-    const char* arguments[] = { "-std=gnu17" };
-    for (uint32_t fixture = 0; fixture < BUSTER_ARRAY_LENGTH(fixtures); fixture += 1)
-    {
-        CheckCorpusOracle oracle = { 0 };
-        const bool ready = parse_test_write(header, fixtures[fixture].header, strlen(fixtures[fixture].header)) &&
-                           parse_test_write(source, fixtures[fixture].source, strlen(fixtures[fixture].source)) &&
-                           check_corpus_clang_file(clang, arguments, BUSTER_ARRAY_LENGTH(arguments), source, &oracle);
-        check_test_expect(test, ready && oracle.rejected == fixtures[fixture].rejected, fixtures[fixture].name);
-        if (ready && executable != NULL && fixtures[fixture].history_row != NULL)
-        {
-            char* timed[] =
-            {
-                (char*)executable,
-                "-std=gnu17",
-                "-w",
-                "-flazy-system-headers",
-                "-fsyntax-only",
-                "--time-stages",
-                source,
-                NULL,
-            };
-            char* text = NULL;
-            const int status = check_test_driver_spawn(timed, &text);
-            check_test_expect(test, status == 0 && text != NULL && strstr(text, fixtures[fixture].history_row) != NULL, fixtures[fixture].name);
-            free(text);
-        }
-        const uint32_t routes = executable != NULL ? 4 : 2;
-        for (uint32_t route = 0; ready && route < routes; route += 1)
-        {
-            bool accepted[2] = { false, false };
-            for (uint32_t mode = 0; mode < 2; mode += 1)
-            {
-                unlink(objects[mode]);
-                CheckCorpusOracle checked = { 0 };
-                uint32_t warnings = 0;
-                const bool ran = check_test_driver_run(route >= 2 ? executable : NULL, source, objects[mode], (route & 1) != 0,
-                                                       false, false, mode != 0, &checked, &warnings);
-                const bool rejected = mode == 0 ? fixtures[fixture].rejected : fixtures[fixture].lazy_rejected;
-                check_test_expect(test, ran && checked.rejected == rejected, fixtures[fixture].name);
-                check_test_expect(test, rejected || access(objects[mode], R_OK) == 0, "accepted lazy-policy source publishes its object");
-                check_test_expect(test, !rejected || access(objects[mode], F_OK) != 0, "rejected lazy-policy source publishes no object");
-                accepted[mode] = ran && !checked.rejected;
-            }
-            if (!fixtures[fixture].rejected)
-            {
-                check_test_expect(test, accepted[0] && accepted[1] && check_test_driver_files_equal(objects[0], objects[1]),
-                                  "eager and lazy modes produce byte-identical valid objects");
-            }
-        }
-    }
-    // A unit past the statement heads' 8,192 tokens with a body masked (#2524): with whichever of the reader's paths a
-    // lazy mask leaves on (its coded walk's class actions, its packed declarations and its statement heads), the lazy
-    // object is still the eager one. That the class actions do run under a mask is c_check_lazy_test.c's to require.
-    static char generated[65536];
-    static const char* const masked_header = "#pragma GCC system_header\n"
-                                             "static int unused(int x) { int t = x * 2; while (t > 9) { t -= 3; } return t; }\n"
-                                             "static int used(int x) { return x + 1; }\n";
-    uint32_t length = (uint32_t)snprintf(generated, sizeof(generated), "#include \"lazy.h\"\n");
-    for (uint32_t k = 0; k < 200 && length + 512 < sizeof(generated); k += 1)
-    {
-        length += (uint32_t)snprintf(generated + length, sizeof(generated) - length,
-                                     "int f%u(int a, int* p)\n{\n    int s = used(a) + %u;\n    unsigned long n = 0;\n"
-                                     "    for (int i = 0; i < a; i += 1)\n    {\n        s += p[i] > s ? p[i] - 1 : -s;\n        n += (unsigned long)s;\n"
-                                     "        if (s == %u) { break; }\n    }\n    while (n > 7) { n >>= 1; }\n    return s + (int)n;\n}\n",
-                                     k, k, k * 3);
-    }
-    const bool masked_ready = parse_test_write(header, masked_header, strlen(masked_header)) && parse_test_write(source, generated, length);
-    check_test_expect(test, masked_ready, "the masked unit's fixture is written");
-    const uint32_t masked_routes = executable != NULL ? 4 : 2;
-    for (uint32_t route = 0; masked_ready && route < masked_routes; route += 1)
-    {
-        bool accepted[2] = { false, false };
-        for (uint32_t mode = 0; mode < 2; mode += 1)
-        {
-            unlink(objects[mode]);
-            CheckCorpusOracle checked = { 0 };
-            uint32_t warnings = 0;
-            const bool ran = check_test_driver_run(route >= 2 ? executable : NULL, source, objects[mode], (route & 1) != 0, false, false, mode != 0, &checked, &warnings);
-            accepted[mode] = ran && !checked.rejected && warnings == 0;
-        }
-        check_test_expect(test, accepted[0] && accepted[1] && check_test_driver_files_equal(objects[0], objects[1]),
-                          "a long unit with a masked body: eager and lazy modes produce byte-identical objects");
-    }
-    unlink(objects[0]);
-    unlink(objects[1]);
-    unlink(source);
-    unlink(header);
-}
-
 // Named universal character names (\N{...}, #1447), which clang reads as its extension in C: in an identifier, in #if's
 // character constants and in the checker's literals, each source clang accepts must be accepted by both paths and by
 // the default C route when `executable` is given, writing an object. Each names a character outside the basic set, which
 // C17 doesn't let a UCN name even in a literal.
-static void check_test_driver_named_ucns(CheckTest* test, const char* clang, const char* executable, const char* directory, bool lazy)
+static void check_test_driver_named_ucns(CheckTest* test, const char* clang, const char* executable, const char* directory)
 {
     static const struct
     {
@@ -7793,7 +7283,7 @@ static void check_test_driver_named_ucns(CheckTest* test, const char* clang, con
             unlink(object);
             CheckCorpusOracle checked = { 0 };
             uint32_t warnings = 0;
-            const bool ready = check_test_driver_run(route >= 2 ? executable : NULL, source, object, (route & 1) != 0, false, false, lazy, &checked, &warnings);
+            const bool ready = check_test_driver_run(route >= 2 ? executable : NULL, source, object, (route & 1) != 0, false, false, &checked, &warnings);
             snprintf(description, sizeof(description), "%s, %s %s: accepted (error at %u:%u)", fixtures[i].name, route >= 2 ? "default CLI" : "direct",
                      (route & 1) != 0 ? "scalar" : "vector", checked.line, checked.column);
             check_test_expect(test, ready && !checked.rejected, description);
@@ -8169,7 +7659,7 @@ static void check_test_driver_target_features(CheckTest* test, const char* clang
             uint32_t warnings = 0;
             const char* driver = route >= 2 ? executable : NULL;
             const bool scalar = (route & 1) != 0;
-            const bool ready = check_test_driver_run_with(driver, source, object, scalar, false, false, false, extra, BUSTER_ARRAY_LENGTH(extra), &checked, &warnings);
+            const bool ready = check_test_driver_run_with(driver, source, object, scalar, false, false, extra, BUSTER_ARRAY_LENGTH(extra), &checked, &warnings);
             const bool same = ready && checked.rejected == oracle.rejected &&
                               (!oracle.rejected || (checked.line == oracle.line && checked.column == oracle.column &&
                                                     (!fixtures[i].message || strcmp(checked.message, oracle.message) == 0)));
@@ -8181,7 +7671,7 @@ static void check_test_driver_target_features(CheckTest* test, const char* clang
                      scalar ? "scalar" : "vector");
             check_test_expect(test, !checked.rejected || access(object, F_OK) != 0, description);
             CheckCorpusOracle syntax = { 0 };
-            const bool syntax_ready = check_test_driver_run_with(driver, source, NULL, scalar, false, false, false, extra, BUSTER_ARRAY_LENGTH(extra), &syntax, &warnings);
+            const bool syntax_ready = check_test_driver_run_with(driver, source, NULL, scalar, false, false, extra, BUSTER_ARRAY_LENGTH(extra), &syntax, &warnings);
             snprintf(description, sizeof(description), "%s, %s %s: -fsyntax-only takes it, as clang's does", fixtures[i].name, route >= 2 ? "default CLI" : "direct",
                      scalar ? "scalar" : "vector");
             check_test_expect(test, syntax_ready && !syntax.rejected, description);
@@ -8603,7 +8093,7 @@ static void check_test_driver_target_feature_errors(CheckTest* test, const char*
 
 // #503: compare the production renderer, not just source locations sorted after the fact. Type errors are discovered
 // after adaptation; placement/conflicts must retain a complete diagnostic graph through the annotated statement.
-static void check_test_driver_loop_hints(CheckTest* test, const char* clang, const char* executable, const char* directory, bool lazy)
+static void check_test_driver_loop_hints(CheckTest* test, const char* clang, const char* executable, const char* directory)
 {
     static const struct
     {
@@ -8675,7 +8165,7 @@ static void check_test_driver_loop_hints(CheckTest* test, const char* clang, con
         {
             CheckCorpusOracle checked = { 0 };
             uint32_t warnings = 0;
-            const bool ran = check_test_driver_run(route >= 2 ? executable : NULL, source, object, (route & 1) != 0, false, true, lazy, &checked, &warnings);
+            const bool ran = check_test_driver_run(route >= 2 ? executable : NULL, source, object, (route & 1) != 0, false, true, &checked, &warnings);
             snprintf(description, sizeof(description), "%s, route %u: first error %u:%u, clang %u:%u", fixtures[i].name, route,
                      checked.line, checked.column, oracle.line, oracle.column);
             check_test_expect(test, ran && checked.rejected && checked.line == oracle.line && (fixtures[i].line_only || checked.column == oracle.column), description);
@@ -8690,7 +8180,7 @@ static void check_test_driver_loop_hints(CheckTest* test, const char* clang, con
 
 // Declaration specifiers that don't combine and numeric constants clang refuses (#1127): the first error's place and its
 // exact text are clang's, by every route, where the checker's own words were generic ("invalid or unsupported").
-static void check_test_driver_declspec_literals(CheckTest* test, const char* clang, const char* executable, const char* directory, bool lazy)
+static void check_test_driver_declspec_literals(CheckTest* test, const char* clang, const char* executable, const char* directory)
 {
     static const struct
     {
@@ -8750,7 +8240,7 @@ static void check_test_driver_declspec_literals(CheckTest* test, const char* cla
         {
             CheckCorpusOracle checked = { 0 };
             uint32_t warnings = 0;
-            const bool ran = check_test_driver_run(route >= 2 ? executable : NULL, source, object, (route & 1) != 0, false, true, lazy, &checked, &warnings);
+            const bool ran = check_test_driver_run(route >= 2 ? executable : NULL, source, object, (route & 1) != 0, false, true, &checked, &warnings);
             snprintf(description, sizeof(description), "%s, route %u: first error %u:%u \"%s\", clang %u:%u \"%s\"", fixtures[i].name, route, checked.line,
                      checked.column, checked.message, oracle.line, oracle.column, oracle.message);
             check_test_expect(test, ran && checked.rejected && checked.line == oracle.line && checked.column == oracle.column &&
@@ -9215,7 +8705,7 @@ static void check_test_driver_quad_literals(CheckTest* test, const char* clang, 
     {
         CheckCorpusOracle checked = { 0 };
         uint32_t warnings = 0;
-        const bool built = check_test_driver_run(route >= 2 ? executable : NULL, source, ours, (route & 1) != 0, false, true, false, &checked, &warnings) &&
+        const bool built = check_test_driver_run(route >= 2 ? executable : NULL, source, ours, (route & 1) != 0, false, true, &checked, &warnings) &&
                            !checked.rejected;
         char difference[512] = { 0 }, description[1024];
         const bool same = built && check_test_driver_same_sections(ours, theirs, ".quad_literals", true, difference, sizeof(difference));
@@ -9322,12 +8812,12 @@ static void check_test_driver_optimization_tier(CheckTest* test, const char* cla
             const char* driver = route != 0 ? executable : NULL;
             CheckCorpusOracle oracle = { 0 };
             uint32_t warnings = 0;
-            const bool base = check_test_driver_run_with(driver, source, baseline, scalar != 0, false, true, false, NULL, 0, &oracle, &warnings) &&
+            const bool base = check_test_driver_run_with(driver, source, baseline, scalar != 0, false, true, NULL, 0, &oracle, &warnings) &&
                               !oracle.rejected;
             char description[1024];
             snprintf(description, sizeof(description), "optimization tier: route %u scalar %u compiles Tier 0 baseline", route, scalar);
             check_test_expect(test, base, description);
-            const bool tier1 = base && check_test_driver_run_with(driver, source, control, scalar != 0, false, true, false, tier1_option, 1, &oracle, &warnings) &&
+            const bool tier1 = base && check_test_driver_run_with(driver, source, control, scalar != 0, false, true, tier1_option, 1, &oracle, &warnings) &&
                                !oracle.rejected;
             char mismatch[512] = { 0 };
             bool same = false;
@@ -9340,7 +8830,7 @@ static void check_test_driver_optimization_tier(CheckTest* test, const char* cla
             {
                 const char* const* options = levels[level] != NULL ? &levels[level] : NULL;
                 const uint32_t option_count = options != NULL ? 1u : 0u;
-                const bool built = check_test_driver_run_with(driver, source, candidate, scalar != 0, false, true, false, options, option_count, &oracle, &warnings) &&
+                const bool built = check_test_driver_run_with(driver, source, candidate, scalar != 0, false, true, options, option_count, &oracle, &warnings) &&
                                    !oracle.rejected;
                 same = false;
                 mismatch[0] = 0;
@@ -9360,9 +8850,9 @@ static void check_test_driver_optimization_tier(CheckTest* test, const char* cla
     {
         CheckCorpusOracle oracle = { 0 };
         uint32_t warnings = 0;
-        const bool base = check_test_driver_run_with(executable, source, baseline, false, false, true, false, NULL, 0, &oracle, &warnings) &&
+        const bool base = check_test_driver_run_with(executable, source, baseline, false, false, true, NULL, 0, &oracle, &warnings) &&
                           !oracle.rejected;
-        const bool tier1 = base && check_test_driver_run_with(executable, source, control, false, false, true, false, tier1_option, 1, &oracle, &warnings) &&
+        const bool tier1 = base && check_test_driver_run_with(executable, source, control, false, false, true, tier1_option, 1, &oracle, &warnings) &&
                            !oracle.rejected;
         char mismatch[512] = { 0 };
         bool same = false;
@@ -9398,7 +8888,7 @@ static void check_test_driver_optimization_tier(CheckTest* test, const char* cla
     unlink(source);
 }
 
-static void check_test_driver_section_pragmas(CheckTest* test, const char* clang, const char* executable, const char* directory, bool lazy)
+static void check_test_driver_section_pragmas(CheckTest* test, const char* clang, const char* executable, const char* directory)
 {
     static const char refused[] = "construct is not yet supported by the type checker";
     static const char placed[] = "unsupported: a definition under active '#pragma clang section' settings";
@@ -9544,7 +9034,7 @@ static void check_test_driver_section_pragmas(CheckTest* test, const char* clang
         {
             CheckCorpusOracle checked = { 0 };
             uint32_t warnings = 0;
-            const bool ran = check_test_driver_run(route >= 2 ? executable : NULL, source, NULL, (route & 1) != 0, false, true, lazy, &checked, &warnings);
+            const bool ran = check_test_driver_run(route >= 2 ? executable : NULL, source, NULL, (route & 1) != 0, false, true, &checked, &warnings);
             snprintf(description, sizeof(description), "%s, route %u: first error %u:%u '%s', clang %u:%u '%s'", fixtures[i].name, route, checked.line,
                      checked.column, checked.message, oracle.rejected ? oracle.line : 0, oracle.rejected ? oracle.column : 0, oracle.message);
             if (fixtures[i].refused_line != 0)
@@ -9560,7 +9050,7 @@ static void check_test_driver_section_pragmas(CheckTest* test, const char* clang
             if (ran && !oracle.rejected && fixtures[i].refused_line == 0)
             {
                 unlink(object);
-                const bool compiled = check_test_driver_run(route >= 2 ? executable : NULL, source, object, (route & 1) != 0, false, true, lazy, &checked, &warnings);
+                const bool compiled = check_test_driver_run(route >= 2 ? executable : NULL, source, object, (route & 1) != 0, false, true, &checked, &warnings);
                 snprintf(description, sizeof(description), "%s, route %u: -c's first error %u '%s', expected %u", fixtures[i].name, route, checked.line,
                          checked.message, fixtures[i].c_line);
                 check_test_expect(test, compiled && (fixtures[i].c_line != 0 ? checked.rejected && checked.line == fixtures[i].c_line &&
@@ -9606,7 +9096,7 @@ static void check_test_driver_section_pragmas(CheckTest* test, const char* clang
 // the checker refuses by name instead: an argument or an extra token that was a macro's name in the unit (clang reads
 // both expanded), and a missing argument, an error at the line's end. Then -c of the units clang takes writes the object:
 // the pragma's optnone changes nothing a Tier 0 compile emits.
-static void check_test_driver_optimize_pragmas(CheckTest* test, const char* clang, const char* executable, const char* directory, bool lazy)
+static void check_test_driver_optimize_pragmas(CheckTest* test, const char* clang, const char* executable, const char* directory)
 {
     static const char refused[] = "construct is not yet supported by the type checker";
     static const struct
@@ -9660,7 +9150,7 @@ static void check_test_driver_optimize_pragmas(CheckTest* test, const char* clan
         {
             CheckCorpusOracle checked = { 0 };
             uint32_t warnings = 0;
-            const bool ran = check_test_driver_run(route >= 2 ? executable : NULL, source, NULL, (route & 1) != 0, false, true, lazy, &checked, &warnings);
+            const bool ran = check_test_driver_run(route >= 2 ? executable : NULL, source, NULL, (route & 1) != 0, false, true, &checked, &warnings);
             snprintf(description, sizeof(description), "%s, route %u: first error %u:%u '%s', clang %u:%u '%s'", fixtures[i].name, route, checked.line,
                      checked.column, checked.message, oracle.rejected ? oracle.line : 0, oracle.rejected ? oracle.column : 0, oracle.message);
             if (fixtures[i].refused_line != 0)
@@ -9676,7 +9166,7 @@ static void check_test_driver_optimize_pragmas(CheckTest* test, const char* clan
             if (ran && !oracle.rejected && fixtures[i].refused_line == 0)
             {
                 unlink(object);
-                const bool compiled = check_test_driver_run(route >= 2 ? executable : NULL, source, object, (route & 1) != 0, false, true, lazy, &checked, &warnings);
+                const bool compiled = check_test_driver_run(route >= 2 ? executable : NULL, source, object, (route & 1) != 0, false, true, &checked, &warnings);
                 snprintf(description, sizeof(description), "%s, route %u: -c's first error %u '%s'", fixtures[i].name, route, checked.line, checked.message);
                 check_test_expect(test, compiled && !checked.rejected && access(object, F_OK) == 0, description);
             }
@@ -9710,8 +9200,6 @@ static void check_test_driver_optimize_pragmas(CheckTest* test, const char* clan
 #include "c_check_asm_label_auto_driver_test.c"
 #include "c_check_assert_const_driver_test.c"
 #include "c_check_assert_bool_driver_test.c"
-#include "c_check_node_bodies_driver_test.c"
-#include "c_check_node_gate_driver_test.c"
 #include "c_check_constant_logical_driver_test.c"
 #include "c_check_default_path_driver_test.c"
 #include "c_check_query_bool_driver_test.c"
@@ -9742,7 +9230,6 @@ static void check_test_driver_optimize_pragmas(CheckTest* test, const char* clan
 #include "c_check_enum_arithmetic_driver_test.c"
 #include "c_check_float_precision_driver_test.c"
 #include "c_check_vla_fold_driver_test.c"
-#include "c_check_branch_truth_driver_test.c"
 #include "c_check_for_loop_driver_test.c"
 #include "c_check_enum_cast_driver_test.c"
 #include "c_check_type_safety_driver_test.c"
@@ -9962,7 +9449,6 @@ static int run_checker_driver_tests(int argc, char** argv)
     // The bare form's executable is this process, as the spawn path already classifies it (check_test_driver_spawn_stream):
     // a NULL default flowed into sections' argv[0] and the child spawn's execvp(NULL, ...) (#4836's coredump loop).
     const char* executable = "/proc/self/exe";
-    bool lazy = false;
     bool sign_compare_only = false;
     bool common_warnings_only = false;
     // --missing-variable-only: #2222's file-scope definitions, prior extern declarations and source-policy fixtures.
@@ -10004,8 +9490,6 @@ static int run_checker_driver_tests(int argc, char** argv)
     bool assert_diagnostics_only = false;
     // --unused-comparison-only: discarded comparisons' assignment-note eligibility (#2906).
     bool unused_comparison_only = false;
-    // --branch-truth-only: the bit before a branch condition's fold against the fold (#1340).
-    bool branch_truth_only = false;
     // --float-precision-only: -Wimplicit-float-conversion's and -Wliteral-range's floating comparisons (#1875).
     bool float_precision_only = false;
     bool reach_filter_only = false;
@@ -10139,10 +9623,6 @@ static int run_checker_driver_tests(int argc, char** argv)
         {
             query_bool_only = true;
         }
-        else if (strcmp(argv[i], "--branch-truth-only") == 0)
-        {
-            branch_truth_only = true;
-        }
         else if (strcmp(argv[i], "--assert-diagnostics-only") == 0)
         {
             assert_diagnostics_only = true;
@@ -10207,10 +9687,6 @@ static int run_checker_driver_tests(int argc, char** argv)
         {
             correctness_edges_only = true;
         }
-        else if (strcmp(argv[i], "--lazy-system-headers") == 0)
-        {
-            lazy = true;
-        }
         else if (strcmp(argv[i], "--in-process") == 0)
         {
             check_driver_run_modes.in_process = true;
@@ -10247,11 +9723,11 @@ static int run_checker_driver_tests(int argc, char** argv)
                              (uint32_t)operand_diagnostics_only + (uint32_t)label_attributes_only + (uint32_t)attribute_recovery_only + (uint32_t)assert_bool_only +
                              (uint32_t)malformed_calls_only + (uint32_t)record_extensions_only + (uint32_t)auto_qualifiers_only + (uint32_t)query_bool_only +
                              (uint32_t)run_modes_only + (uint32_t)correctness_edges_only + (uint32_t)imaginary_bit_int_only + (uint32_t)unused_comparison_only + (uint32_t)assert_diagnostics_only +
-                             (uint32_t)float_precision_only + (uint32_t)reach_filter_only + (uint32_t)branch_truth_only +
+                             (uint32_t)float_precision_only + (uint32_t)reach_filter_only +
                              (uint32_t)constant_logical_only + (uint32_t)quiet_roots_only + (uint32_t)pic_only + (uint32_t)string_plus_only + (uint32_t)initializer_diagnostics_only +
                              (uint32_t)stack_protector_only + (uint32_t)cf_protection_only + (uint32_t)visibility_only +
                              (uint32_t)invalid_records_only + (uint32_t)format_matches_only + (uint32_t)hex_escape_recovery_only + (uint32_t)missing_variable_only;
-    options &= focuses <= 1 && (focuses == 0 || (!lazy && check_driver_part.count == 1));
+    options &= focuses <= 1 && (focuses == 0 || check_driver_part.count == 1);
     options = options && check_test_fixture_digests();
     // One focused section's alone: the others' gates take `focused` as --sign-compare-only's did.
     const bool focused = focuses != 0;
@@ -10266,18 +9742,13 @@ static int run_checker_driver_tests(int argc, char** argv)
     check_test_expect(&test, pp_test_clang_reference(), "clang reference: version comparison and mismatch reporting");
     // The process's oracle cache, set up before any check runs clang through it (oracle_cache.c, #542).
     OracleCache* oracle = oracle_cache();
-    // With --lazy-system-headers, only the checks that run the driver with -flazy-system-headers: the fixtures below,
-    // check_test_driver_lazy's system-header policy checks and the sections that take `lazy`, whose gates below have
-    // no `!lazy`. Every other check runs the same commands
-    // either way, so the eager command's run of them is the lazy one's too; repeating them took 90% of the lazy
-    // command's time. A section that comes to take `lazy` loses the `!lazy` of its gate.
     if (reach_filter_only)
     {
         // The reach filter's generated graphs alone (#1340), with their counts by operator.
         check_test_verbose_reach = true;
         check_test_common_reach_filter(&test);
     }
-    if (!focused && !lazy && check_test_driver_takes())
+    if (!focused && check_test_driver_takes())
     {
         check_test_driver_warning_order(&test);
         check_test_driver_unselected_roots(&test);
@@ -10766,7 +10237,7 @@ static int run_checker_driver_tests(int argc, char** argv)
     }
     if (temporary && uninitialized_only)
     {
-        check_test_driver_uninitialized(&test, clang, executable, directory, true);
+        check_test_driver_uninitialized(&test, clang, executable, directory);
     }
     if (temporary && cpu_dispatch_only)
     {
@@ -10869,10 +10340,6 @@ static int run_checker_driver_tests(int argc, char** argv)
     {
         check_test_driver_unused_comparisons(&test, clang, executable, directory);
     }
-    if (temporary && branch_truth_only)
-    {
-        check_test_driver_branch_truth(&test, clang, executable, directory);
-    }
     if (temporary && float_precision_only)
     {
         check_test_driver_float_precision(&test, clang, executable, directory);
@@ -10924,7 +10391,7 @@ static int run_checker_driver_tests(int argc, char** argv)
         check_test_driver_imaginary_bit_int(&test, clang, executable, directory);
     }
     const char* clang_arguments[] = { "-std=gnu17", "-w" };
-    if (temporary && !focused && !lazy && check_test_driver_takes())
+    if (temporary && !focused && check_test_driver_takes())
     {
         check_test_driver_deep(&test, clang, executable, directory);
     }
@@ -10951,7 +10418,7 @@ static int run_checker_driver_tests(int argc, char** argv)
                 const bool external = route % schedules >= 2;
                 const bool dump_static = route >= schedules;
                 const bool ready = check_test_driver_run(external ? executable : NULL, source, object, (route & 1) != 0, dump_static,
-                                                         fixtures[i].quiet, lazy, &checked, &warnings);
+                                                         fixtures[i].quiet, &checked, &warnings);
                 snprintf(description, sizeof(description), "%s, %s %s%s: error line %u, Clang %u", fixtures[i].name,
                          external ? "default CLI" : "direct", (route & 1) != 0 ? "scalar" : "vector", dump_static ? " with static dump" : "", checked.line, oracle.line);
                 check_test_expect(&test, ready && checked.rejected == oracle.rejected && checked.line == oracle.line, description);
@@ -10978,7 +10445,7 @@ static int run_checker_driver_tests(int argc, char** argv)
                 {
                     static const char preserved[] = "existing output remains intact";
                     const bool written = parse_test_write(object, preserved, sizeof(preserved));
-                    const bool rejected = written && check_test_driver_run(NULL, source, object, false, false, fixtures[i].quiet, lazy, &checked, &warnings) && checked.rejected;
+                    const bool rejected = written && check_test_driver_run(NULL, source, object, false, false, fixtures[i].quiet, &checked, &warnings) && checked.rejected;
                     FILE* prior = fopen(object, "rb");
                     char bytes[sizeof(preserved) + 1] = { 0 };
                     const size_t length = prior != NULL ? fread(bytes, 1, sizeof(bytes), prior) : 0;
@@ -10996,7 +10463,7 @@ static int run_checker_driver_tests(int argc, char** argv)
     }
     if (temporary && !focused)
     {
-        if (!lazy && check_test_driver_takes())
+        if (check_test_driver_takes())
         {
             check_test_driver_reservation_failure(&test);
             check_test_driver_epoch_refusal(&test);
@@ -11004,52 +10471,43 @@ static int run_checker_driver_tests(int argc, char** argv)
             check_test_driver_unwritable_object(&test, directory);
             check_test_driver_always_inline_link(&test, executable, directory);
         }
-        if (!lazy && check_test_driver_takes())
+        if (check_test_driver_takes())
         {
             check_test_driver_address_limit(&test, executable != NULL ? executable : "/proc/self/exe", directory);
         }
-        if (!lazy && check_test_driver_takes())
+        if (check_test_driver_takes())
         {
             check_test_driver_link_failure_messages(&test);
         }
-        if (!lazy)
-        {
-            check_test_driver_error_limits(&test, clang, executable, directory);
-        }
-        if (!lazy)
-        {
-            check_test_driver_recovery(&test, clang, executable, directory);
-        }
-        if (!lazy && check_test_driver_takes())
+        check_test_driver_error_limits(&test, clang, executable, directory);
+        check_test_driver_recovery(&test, clang, executable, directory);
+        if (check_test_driver_takes())
         {
             check_test_driver_cleanup_errors(&test, clang, executable, directory);
             check_test_driver_cleanup_alignment(&test, clang, executable, directory);
             check_test_driver_cleanup_chains(&test, clang, executable, directory);
         }
-        if (!lazy)
-        {
-            check_test_driver_warning_suite(&test, clang, executable, directory, "driver/warnings/cleanup-recovery", true);
-        }
-        if (!lazy && check_test_driver_takes_weighing(610))
+        check_test_driver_warning_suite(&test, clang, executable, directory, "driver/warnings/cleanup-recovery", true);
+        if (check_test_driver_takes_weighing(610))
         {
             check_test_driver_fp_contract(&test, clang, executable, directory);
         }
-        if (!lazy && check_test_driver_takes_weighing(280))
+        if (check_test_driver_takes_weighing(280))
         {
             check_test_driver_imaginary_bit_int(&test, clang, executable, directory);
         }
-        if (!lazy && check_test_driver_takes())
+        if (check_test_driver_takes())
         {
             check_test_driver_musttail_errors(&test, clang, executable, directory);
             check_test_driver_warning_catalog(&test, clang, executable, directory, "checker/musttail-recovery");
         }
-        if (!lazy && check_test_driver_takes_weighing(1200))
+        if (check_test_driver_takes_weighing(1200))
         {
             check_test_driver_warning_catalog(&test, clang, executable, directory, "checker/statement-attribute-recovery");
             check_test_driver_label_attributes(&test, clang, executable, directory);
             check_test_driver_unknown_attributes(&test, clang, executable, directory);
         }
-        if (!lazy && check_test_driver_takes_weighing(1100))
+        if (check_test_driver_takes_weighing(1100))
         {
             check_test_driver_resumed_declarations(&test, clang, executable, directory);
             check_test_driver_empty_declarations(&test, clang, executable, directory);
@@ -11057,37 +10515,34 @@ static int run_checker_driver_tests(int argc, char** argv)
             check_test_corpus_resumed_declarations(&test, clang, directory);
             check_test_driver_kr_recovery(&test, clang, executable, directory);
         }
-        if (!lazy && check_test_driver_takes())
+        if (check_test_driver_takes())
         {
             check_test_driver_lane_attributes(&test, clang, executable, directory);
         }
         // Long sweeps that deal their own fixtures and checks.
-        if (!lazy)
-        {
-            check_test_driver_invalid_records(&test, clang, executable, directory);
-            check_test_driver_format_matches(&test, clang, executable, directory);
-            check_test_driver_hex_escape_recovery(&test, clang, executable, directory);
-            check_test_driver_warning_suite(&test, clang, executable, directory, "checker/for-increment-recovery", true);
-            check_test_driver_semantic_recovery(&test, clang, executable, directory);
-            check_test_driver_statement_recovery(&test, clang, executable, directory);
-        }
-        if (!lazy && check_test_driver_takes_weighing(600))
+        check_test_driver_invalid_records(&test, clang, executable, directory);
+        check_test_driver_format_matches(&test, clang, executable, directory);
+        check_test_driver_hex_escape_recovery(&test, clang, executable, directory);
+        check_test_driver_warning_suite(&test, clang, executable, directory, "checker/for-increment-recovery", true);
+        check_test_driver_semantic_recovery(&test, clang, executable, directory);
+        check_test_driver_statement_recovery(&test, clang, executable, directory);
+        if (check_test_driver_takes_weighing(600))
         {
             check_test_driver_type_attribute_recovery(&test, clang, executable, directory);
         }
-        if (!lazy && check_test_driver_takes_weighing(2800))
+        if (check_test_driver_takes_weighing(2800))
         {
             check_test_driver_attribute_declarations(&test, clang, executable, directory);
         }
-        if (!lazy && check_test_driver_takes_weighing(240))
+        if (check_test_driver_takes_weighing(240))
         {
             check_test_driver_structural_recovery(&test, clang, executable, directory);
         }
-        if (!lazy && check_test_driver_takes_weighing(630))
+        if (check_test_driver_takes_weighing(630))
         {
             check_test_driver_repaired_view(&test, clang, executable, directory);
         }
-        if (!lazy && check_test_driver_takes_weighing(460))
+        if (check_test_driver_takes_weighing(460))
         {
             check_test_driver_generic_builtins(&test, clang, executable, directory);
             check_test_driver_availability(&test, clang, executable, directory);
@@ -11095,45 +10550,39 @@ static int run_checker_driver_tests(int argc, char** argv)
             check_test_driver_builtin_declarations(&test, clang, executable, directory);
             check_test_driver_counted_by(&test, clang, executable, directory);
         }
-        if (!lazy && check_test_driver_takes_weighing(210))
+        if (check_test_driver_takes_weighing(210))
         {
             check_test_driver_const(&test, clang, executable, directory);
         }
-        if (!lazy && check_test_driver_takes_weighing(470))
+        if (check_test_driver_takes_weighing(470))
         {
             check_test_driver_initializer_warnings(&test, clang, executable, directory);
             check_test_driver_initializer_fields(&test, clang, executable, directory);
         }
         // A long sweep that deals its own fixtures.
-        if (!lazy)
-        {
-            check_test_driver_default_warnings(&test, clang, executable, directory);
-            check_test_driver_expression_warnings(&test, clang, executable, directory);
-            check_test_driver_call_warnings(&test, clang, executable, directory);
-            check_test_driver_syntax_warnings(&test, clang, executable, directory);
-        }
-        if (!lazy && check_test_driver_takes())
+        check_test_driver_default_warnings(&test, clang, executable, directory);
+        check_test_driver_expression_warnings(&test, clang, executable, directory);
+        check_test_driver_call_warnings(&test, clang, executable, directory);
+        check_test_driver_syntax_warnings(&test, clang, executable, directory);
+        if (check_test_driver_takes())
         {
             if (executable != NULL)
             {
                 check_test_driver_redefinitions(&test, clang, executable, directory);
             }
         }
-        if (!lazy && check_test_driver_takes_weighing(840))
+        if (check_test_driver_takes_weighing(840))
         {
             check_test_driver_logical_unused(&test, clang, executable, directory);
         }
-        if (!lazy && check_test_driver_takes_weighing(660))
+        if (check_test_driver_takes_weighing(660))
         {
             check_test_driver_format_bitints(&test, clang, executable, directory);
         }
         // Long sweeps that deal their own fixtures.
-        if (!lazy)
-        {
-            check_test_driver_shift_counts(&test, clang, executable, directory);
-            check_test_driver_conditions(&test, clang, executable, directory);
-            check_test_driver_missing_variable(&test, clang, executable, directory);
-        }
+        check_test_driver_shift_counts(&test, clang, executable, directory);
+        check_test_driver_conditions(&test, clang, executable, directory);
+        check_test_driver_missing_variable(&test, clang, executable, directory);
         // Each of these checks is a unit of its own, of the weight it took on a 4-CPU Xeon VM (#3399). Grouped in two units,
         // the warnings' sweeps (one added with each warning) made one part the driver's longest by far, past parallel's
         // 600 s on the slowest hosted runners.
@@ -11252,7 +10701,7 @@ static int run_checker_driver_tests(int argc, char** argv)
                 .weight = 500,
             },
             {
-                .check = check_test_driver_assert_bool_and_node,
+                .check = check_test_driver_assert_bool,
                 .weight = 730,
             },
             {
@@ -11339,797 +10788,753 @@ static int run_checker_driver_tests(int argc, char** argv)
                 .check = check_test_driver_sizeof_array_decay,
                 .weight = 47,
             },
-            // The bit before a branch condition's fold (#1340), against the fold at every node.
-            {
-                .check = check_test_driver_branch_truth,
-                .weight = 600,
-            },
         };
-        for (uint32_t s = 0; !lazy && s < BUSTER_ARRAY_LENGTH(sweeps); s += 1)
+        for (uint32_t s = 0; s < BUSTER_ARRAY_LENGTH(sweeps); s += 1)
         {
             if (check_test_driver_takes_weighing(sweeps[s].weight))
             {
                 sweeps[s].check(&test, clang, executable, directory);
             }
         }
-        if (!lazy && check_test_driver_takes_weighing(1500))
+        if (check_test_driver_takes_weighing(1500))
         {
             check_test_driver_type_sugar(&test, clang, executable, directory);
         }
-        if (!lazy && check_test_driver_takes_weighing(290))
+        if (check_test_driver_takes_weighing(290))
         {
             check_test_driver_call_counts(&test, clang, executable, directory);
         }
-        if (!lazy && check_test_driver_takes())
-        {
-            check_test_driver_lazy_final_warnings(&test, clang, executable, directory);
-        }
-        if (!lazy && check_test_driver_takes())
+        if (check_test_driver_takes())
         {
             check_test_driver_reuse(&test, directory);
             check_test_preprocessor_failed_output(&test, directory);
         }
-        if (!lazy && check_test_driver_takes_weighing(580))
+        if (check_test_driver_takes_weighing(580))
         {
             check_test_driver_large_function(&test, clang, executable, directory);
             check_test_driver_large_asm(&test, clang, executable, directory);
         }
-        if (!lazy && check_test_driver_takes_weighing(220))
+        if (check_test_driver_takes_weighing(220))
         {
             check_test_packed_members(&test, clang, executable, directory);
         }
         if (check_test_driver_takes())
         {
-            if (!lazy)
-            {
-                check_test_driver_programs(&test, clang, executable, directory, "named-declarations", "valid-source.c\tinvalid-source.c", check_test_driver_named_declarations);
-            }
-            check_test_driver_lazy(&test, clang, executable, directory);
+            check_test_driver_programs(&test, clang, executable, directory, "named-declarations", "valid-source.c\tinvalid-source.c", check_test_driver_named_declarations);
         }
         if (check_test_driver_takes())
         {
-            check_test_driver_named_ucns(&test, clang, executable, directory, lazy);
-            if (!lazy)
-            {
-                check_test_driver_programs(&test, clang, executable, directory, "identifier-ucns", "source.c\tcontinuation.expected",
-                                           check_test_driver_identifier_ucns);
-            }
+            check_test_driver_named_ucns(&test, clang, executable, directory);
+            check_test_driver_programs(&test, clang, executable, directory, "identifier-ucns", "source.c\tcontinuation.expected",
+                                       check_test_driver_identifier_ucns);
         }
         if (check_test_driver_takes())
         {
-            check_test_driver_loop_hints(&test, clang, executable, directory, lazy);
+            check_test_driver_loop_hints(&test, clang, executable, directory);
         }
         if (check_test_driver_takes())
         {
-            check_test_driver_declspec_literals(&test, clang, executable, directory, lazy);
+            check_test_driver_declspec_literals(&test, clang, executable, directory);
         }
         if (check_test_driver_takes_weighing(210))
         {
-            check_test_driver_gnu_scopes(&test, clang, executable, directory, lazy);
+            check_test_driver_gnu_scopes(&test, clang, executable, directory);
         }
         if (check_test_driver_takes_weighing(340))
         {
-            check_test_driver_section_pragmas(&test, clang, executable, directory, lazy);
+            check_test_driver_section_pragmas(&test, clang, executable, directory);
         }
-        if (!lazy && check_test_driver_takes())
+        if (check_test_driver_takes())
         {
             check_test_driver_programs(&test, clang, executable, directory, "quad-literals", "code.c", check_test_driver_quad_literals);
         }
-        if (!lazy && check_test_driver_takes_weighing(1900))
+        if (check_test_driver_takes_weighing(1900))
         {
             check_test_driver_target_features(&test, clang, executable, directory);
         }
-        if (!lazy && check_test_driver_takes())
+        if (check_test_driver_takes())
         {
             check_test_driver_target_feature_errors(&test, clang, executable, directory);
         }
-        if (!lazy && check_test_driver_takes_weighing(560))
+        if (check_test_driver_takes_weighing(560))
         {
             check_test_driver_avx_abi(&test, clang, executable, directory);
         }
         if (check_test_driver_takes())
         {
-            check_test_driver_optimize_pragmas(&test, clang, executable, directory, lazy);
+            check_test_driver_optimize_pragmas(&test, clang, executable, directory);
         }
-        if (!lazy && check_test_driver_takes())
+        if (check_test_driver_takes())
         {
             check_test_driver_programs(&test, clang, executable, directory, "optimization-tier", "code.c", check_test_driver_optimization_tier);
         }
         if (executable != NULL)
         {
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_string_pool(&test, clang, executable, directory);
                 check_test_driver_weak_late(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_x87(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_target_gate(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes_weighing(890))
+            if (check_test_driver_takes_weighing(890))
             {
                 check_test_driver_ignored_pragmas(&test, clang, executable, directory);
                 check_test_driver_pack_includes(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_programs(&test, clang, executable, directory, "libraries", "program.c\tplain.c", check_test_driver_libraries);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_visibility(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_symbols(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_symbol_pragmas(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_weak_aliases(&test, clang, executable, directory);
             }
             // A long sweep that deals its own fixtures.
-            if (!lazy)
-            {
-                check_test_driver_weak_alias_diagnostics(&test, clang, executable, directory);
-            }
-            if (!lazy && check_test_driver_takes())
+            check_test_driver_weak_alias_diagnostics(&test, clang, executable, directory);
+            if (check_test_driver_takes())
             {
                 check_test_driver_weak_alias_common(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_asm_object_symbols(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes_weighing(450))
+            if (check_test_driver_takes_weighing(450))
             {
                 check_test_driver_asm_definitions(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_aliases(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_multiversion(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_retained(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_commons(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes_weighing(1600))
+            if (check_test_driver_takes_weighing(1600))
             {
                 check_test_driver_attribute_effects(&test, clang, executable, directory);
             }
             // A long sweep that deals its own units.
-            if (!lazy)
-            {
-                check_test_driver_attribute_arguments(&test, clang, executable, directory);
-            }
-            if (!lazy && check_test_driver_takes_weighing(710))
+            check_test_driver_attribute_arguments(&test, clang, executable, directory);
+            if (check_test_driver_takes_weighing(710))
             {
                 check_test_driver_unevaluated_strings(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes_weighing(400))
+            if (check_test_driver_takes_weighing(400))
             {
                 check_test_driver_attribute_order(&test, clang, executable, directory);
             }
             // A long sweep that deals its own units.
-            if (!lazy)
-            {
-                check_test_driver_checks_attributes(&test, clang, executable, directory);
-            }
-            if (!lazy && check_test_driver_takes_weighing(490))
+            check_test_driver_checks_attributes(&test, clang, executable, directory);
+            if (check_test_driver_takes_weighing(490))
             {
                 check_test_driver_type_safety(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes_weighing(270))
+            if (check_test_driver_takes_weighing(270))
             {
                 check_test_driver_objc_bridge(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes_weighing(220))
+            if (check_test_driver_takes_weighing(220))
             {
                 check_test_driver_swift_attributes(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes_weighing(410))
+            if (check_test_driver_takes_weighing(410))
             {
                 check_test_driver_swift_names(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes_weighing(250))
+            if (check_test_driver_takes_weighing(250))
             {
                 check_test_driver_cfi_salt(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes_weighing(250))
+            if (check_test_driver_takes_weighing(250))
             {
                 check_test_driver_objc_c23(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_patchable(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes_weighing(470))
+            if (check_test_driver_takes_weighing(470))
             {
                 check_test_driver_cpu_dispatch(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes_weighing(1400))
+            if (check_test_driver_takes_weighing(1400))
             {
                 check_test_driver_target_versions(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_parse_notes(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes_weighing(550))
+            if (check_test_driver_takes_weighing(550))
             {
                 check_test_driver_conventions(&test, clang, executable, directory);
                 check_test_driver_convention_diagnostics(&test, clang, executable, directory);
                 check_test_driver_preserving_frames(&test, clang, executable, directory);
                 check_test_driver_interrupt_handlers(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes_weighing(1300))
+            if (check_test_driver_takes_weighing(1300))
             {
                 check_test_driver_interrupts(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_asm_constraints(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_asm_clobbers(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_asm_sizes(&test, clang, executable, directory);
                 check_test_driver_asm_recovery(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_register_variables(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes_weighing(860))
+            if (check_test_driver_takes_weighing(860))
             {
                 check_test_driver_implicit(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_unknown_builtins(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_operand_errors(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes_weighing(230))
+            if (check_test_driver_takes_weighing(230))
             {
                 check_test_driver_conversion_errors(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes_weighing(360))
+            if (check_test_driver_takes_weighing(360))
             {
                 check_test_driver_common_warnings(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_programs(&test, clang, executable, directory, "inline-modes", "source-text.c\tdirect-source.c\tsame-conflict.c\theader-user.c\texternal-body.c", check_test_driver_inline_modes);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_programs(&test, clang, executable, directory, "late-attributes", "source-text.c", check_test_driver_late_attributes);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_programs(&test, clang, executable, directory, "alias-late-attributes", "source-text.c", check_test_driver_alias_late_attributes);
             }
             // An asm label after a definition (#2936): clang's warning at the label's string, noted at the definition, among
             // its declaration's other diagnostics, whole, in each policy, mode, lane request and reader.
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_warning_catalog(&test, clang, executable, directory, "checker/asm-label-after-definition");
             }
             // Conditions clang's CFG builder decides by its heuristics (#2990): the runtime warnings and -Wreturn-type fall-offs
             // it prunes, and its observer's tautological warnings, whole, in each policy, mode, lane request and reader.
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_warning_catalog(&test, clang, executable, directory, "checker/cfg-pruning");
             }
             // -Wreturn-type past calls (#1393): direct ones, ones through pointers by their callee's type, and the query
             // builtins, whole, in each policy, mode, lane request and reader.
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_warning_catalog(&test, clang, executable, directory, "checker/return-calls");
             }
             // Functions and variables an attribute uses (#3300): a constructor's or destructor's definition, and an alias's
             // or ifunc's target declared before it, which clang's -Wunused-function and -Wunused-variable never name.
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_warning_catalog(&test, clang, executable, directory, "checker/attribute-uses");
             }
             // A common warning at a system header's macro expanded in user code (#3338): suppressed by its expansion, as clang's
             // DiagnosticsEngine suppresses it, and dropped where the check's own isInSystemMacro test or a macro's body says
             // so, whole, in each policy, mode, lane request and reader.
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_warning_catalog(&test, clang, executable, directory, "checker/system-macros");
             }
             // Integers converted to floating types and floating promotions (#3339): -Wimplicit-const-int-float-conversion,
             // -Wimplicit-int-float-conversion and -Wdouble-promotion, whole, in each policy, mode, lane request and reader.
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_warning_catalog(&test, clang, executable, directory, "checker/int-float-conversions");
             }
             // A same-width constant given to a char element (#4529): quiet directly inside braces written in the source, and
             // warned in an elided brace's list, a multi-level designator's and a comma's value, as clang's
             // isSameWidthConstantConversion decides by its context's `{`, whole, in each policy, mode, lane request and reader.
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_warning_catalog(&test, clang, executable, directory, "checker/char-braces");
             }
             // A same-width constant to a signed target where no path reaches it (#4530): clang's plain Diag warns there,
             // where a wider constant's DiagRuntimeBehavior is quiet.
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_warning_catalog(&test, clang, executable, directory, "checker/width-unreached");
             }
             // A const object's read in an implicit conversion (#4584): clang folds its initializer's value; and a 0 unary +
             // made is no null pointer constant.
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_warning_catalog(&test, clang, executable, directory, "checker/const-conversion");
             }
             // A pointer's constant step past the last possible element (#4526): clang's -Warray-bounds of pointer arithmetic.
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_warning_catalog(&test, clang, executable, directory, "checker/pointer-bounds");
             }
             if (check_test_driver_takes_weighing(200))
             {
-                check_test_driver_kr_policy(&test, clang, executable, directory, lazy);
-                if (!lazy)
-                {
-                    check_test_driver_warning_catalog(&test, clang, executable, directory, "checker/non-prototype");
-                    check_test_driver_kr_merge_abi(&test, clang, executable, directory);
-                }
+                check_test_driver_kr_policy(&test, clang, executable, directory);
+                check_test_driver_warning_catalog(&test, clang, executable, directory, "checker/non-prototype");
+                check_test_driver_kr_merge_abi(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_returns(&test, clang, executable, directory);
             }
-            if (!lazy)
-            {
-                check_test_driver_return_calls(&test, clang, executable, directory);
-            }
-            if (!lazy)
-            {
-                check_test_driver_self_assign_macros(&test, clang, executable, directory);
-            }
-            if (!lazy)
-            {
-                check_test_driver_uninitialized(&test, clang, executable, directory, false);
-            }
-            if (!lazy && check_test_driver_takes_weighing(1400))
+            check_test_driver_return_calls(&test, clang, executable, directory);
+            check_test_driver_self_assign_macros(&test, clang, executable, directory);
+            check_test_driver_uninitialized(&test, clang, executable, directory);
+            if (check_test_driver_takes_weighing(1400))
             {
                 check_test_driver_fortify(&test, clang, executable, directory);
             }
             // An overload set where nothing expects a function pointer (#2935): an initialization's or an assignment's other
             // target, an operator's operand, a condition, a cast to void, whole, in each policy, mode, lane request and reader.
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_warning_catalog(&test, clang, executable, directory, "checker/overload-placeholders");
             }
-            if (!lazy)
-            {
-                check_test_driver_void_conditionals(&test, clang, executable, directory);
-            }
-            if (!lazy && check_test_driver_takes_weighing(970))
+            check_test_driver_void_conditionals(&test, clang, executable, directory);
+            if (check_test_driver_takes_weighing(970))
             {
                 check_test_driver_library(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_libgcc(&test, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_programs(&test, clang, executable, directory, "complex", "program.c", check_test_driver_complex);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_sockets(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_programs(&test, clang, executable, directory, "target-selection", "bmi2.c\tvectors.c", check_test_driver_target_selection);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_programs(&test, clang, executable, directory, "mmx", "program.c", check_test_driver_mmx);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_programs(&test, clang, executable, directory, "halves", "program.c", check_test_driver_halves);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_programs(&test, clang, executable, directory, "dump-struct", "program.c", check_test_driver_dump_struct);
                 check_test_driver_programs(&test, clang, executable, directory, "dump-struct-rest", "program.c", check_test_driver_dump_struct_rest);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_programs(&test, clang, executable, directory, "static-chain", "program.c", check_test_driver_static_chain);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_programs(&test, clang, executable, directory, "eh-return", "program.c", check_test_driver_eh_return);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_programs(&test, clang, executable, directory, "dead-vectors", "program.c", check_test_driver_dead_vectors);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_programs(&test, clang, executable, directory, "switch-tables", "program.c", check_test_driver_switch_tables);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_programs(&test, clang, executable, directory, "section-bounds", "program.c", check_test_driver_section_bounds);
                 check_test_driver_programs(&test, clang, executable, directory, "section-bounds-exact", "program.c\tmissing-program.c\texpected.expected", check_test_driver_section_bounds_exact);
                 check_test_driver_programs(&test, clang, executable, directory, "section-bounds-static", "program.c\trenamed.c", check_test_driver_section_bounds_static);
                 check_test_driver_programs(&test, clang, executable, directory, "section-bounds-align", "program.c\texpected.expected", check_test_driver_section_bounds_align);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_programs(&test, clang, executable, directory, "members", "swizzle.c\tarrow.c", check_test_driver_members);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_programs(&test, clang, executable, directory, "array-alignment", "program.c\tclear.c", check_test_driver_array_alignment);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_tier1_reproducible(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_tier1_rematerialization(&test, clang, executable, directory);
                 check_test_driver_tier1_frame(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_tier1_gvn(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_tier1_passes(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
-                check_test_driver_tier1_schedule(&test, clang, executable, directory);
-                check_test_driver_tier1_schedule_shuffles(&test, clang, executable, directory);
+                check_test_driver_tier1_sink_shuffles(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_tier1_divide(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_tier1_leaf(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_tier1_noreturn(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes_weighing(380))
+            if (check_test_driver_takes_weighing(380))
             {
                 check_test_driver_tier1_if_convert(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_tier1_labels(&test, clang, executable, directory);
                 check_test_driver_tier1_sweeps(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_tier1_value_tables(&test, clang, executable, directory);
                 check_test_driver_tier1_work(&test, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_tier1_variadic(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_tier1_masks(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_tier1_narrow(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_tier1_lifetimes(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_frame_pointer(&test, clang, executable, directory);
                 check_test_driver_asm_return(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes_weighing(320))
+            if (check_test_driver_takes_weighing(320))
             {
                 check_test_driver_stack_clash(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes_weighing(300))
+            if (check_test_driver_takes_weighing(300))
             {
                 check_test_driver_stack_protector(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes_weighing(200))
+            if (check_test_driver_takes_weighing(200))
             {
                 check_test_driver_cf_protection(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_tier1_scopes(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_tier1_stack(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_tier1_float(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_tier1_records(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_tier1_wide(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_tier1_int128(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_tier1_shapes(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_tier1_tls(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_tier1_segments(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_tier1_vectors(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_tier1_dynamic(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_tier1_twice(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_tier1_asm(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes_weighing(250))
+            if (check_test_driver_takes_weighing(250))
             {
                 check_test_driver_tier1_asm_masks(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_tier1_bmi(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes_weighing(250))
+            if (check_test_driver_takes_weighing(250))
             {
                 check_test_driver_tier1_bits(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_tier1_overflow(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_tier1_wide_results(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_tier1_results256(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_tier1_extremes(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_tier1_frame_address(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes_weighing(500))
+            if (check_test_driver_takes_weighing(500))
             {
                 check_test_driver_tier1_rows(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes_weighing(310))
+            if (check_test_driver_takes_weighing(310))
             {
                 check_test_driver_tier1_shared(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_tier1_wide_vectors(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_tier1_lanes(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_tier1_invalid(&test, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_tier1_sse(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes_weighing(340))
+            if (check_test_driver_takes_weighing(340))
             {
                 check_test_driver_tier1_vex(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes_weighing(280))
+            if (check_test_driver_takes_weighing(280))
             {
                 check_test_driver_tier1_avx(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes_weighing(280))
+            if (check_test_driver_takes_weighing(280))
             {
                 check_test_driver_tier1_carriers(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_tier1_half(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes_weighing(800))
+            if (check_test_driver_takes_weighing(800))
             {
                 check_test_driver_tier1_inline(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_tier1_unit_inline(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes_weighing(530))
+            if (check_test_driver_takes_weighing(530))
             {
                 check_test_driver_tier0_inline(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_tier0_inline_lanes(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes_weighing(660))
+            if (check_test_driver_takes_weighing(660))
             {
                 check_test_driver_fences(&test, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_counters(&test, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_helper_report(&test, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_asm_placed(&test, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_asm_unwind(&test, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_volatile_order(&test, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_volatile_initializers(&test, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_programs(&test, clang, executable, directory, "float-classify", "refused.c\taccepted.c", check_test_driver_float_classify);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_programs(&test, clang, executable, directory, "asm-symbols", "program.c\trefused.c", check_test_driver_asm_symbols);
                 check_test_driver_setjmp_held(&test, executable, directory);
                 check_test_driver_static_label(&test, executable, directory);
-                check_test_driver_programs(&test, clang, executable, directory, "selection-census", "program.c\toverloads.c\tplain.c\tarms.c\tunevaluated.c\tstatic-compound.c\tswitch-local.c", check_test_driver_selection_census);
-                check_test_driver_programs(&test, clang, executable, directory, "provisional-selection", "externs.c\tstatics.c\tbody.c\tplain.c\tunevaluated.c\tevaluated.c\tstatic-compound.c\tassembly.c\tswitch-local.c\ttarget.c", check_test_driver_provisional_selection);
-                check_test_driver_programs(&test, clang, executable, directory, "windowed-loop", "plain.c\tnaked.c\tswitch-local.c\tregion.c\tcallee.c\terror.c", check_test_driver_windowed_loop);
                 check_test_driver_programs(&test, clang, executable, directory, "parse-tiles", "names.c\told-style.c\tcut-short.c\terror.c", check_test_driver_parse_tiles);
                 check_test_driver_codegen_refusals(&test, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_programs(&test, clang, executable, directory, "cfstrings", "unit.c\tdriver.c\tdeclared.c\tunreferenced.c", check_test_driver_cfstrings);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_programs(&test, clang, executable, directory, "split-stack", "split.c\tbacktrace.c", check_test_driver_split_stack);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_damaged_snapshot(&test, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_dependency_identities(&test, directory);
                 check_test_dependency_admission(&test, directory);
                 check_test_driver_programs(&test, clang, executable, directory, "dependencies", "a-source.c\tb-source.c\tprogram.c\tdefines-b.c", check_test_driver_dependencies);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_programs(&test, clang, executable, directory, "unwinder-dependency", "helper-source.c\tprogram.c\tplain-source.c\tboth.c\tdefines.c", check_test_driver_unwinder_dependency);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_programs(&test, clang, executable, directory, "script-path", "c-source.c\tprogram.c", check_test_driver_script_path);
             }
-            if (!lazy && check_test_driver_takes_weighing(230))
+            if (check_test_driver_takes_weighing(230))
             {
                 check_test_driver_programs(&test, clang, executable, directory, "versions", "a-source.c\tprogram.c\tdefines-foo.c\textra-source.c", check_test_driver_versions);
                 check_test_driver_programs(&test, clang, executable, directory, "unversioned-libraries", "calls.c\tcalls-hidden.c\tunused.c\textra-source.c", check_test_driver_unversioned_libraries);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_programs(&test, clang, executable, directory, "option-values", "header-text.h\tforced-text.h\tprogram.c", check_test_driver_option_values);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_linker(&test, clang, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_programs(&test, clang, executable, directory, "identification", "program.c", check_test_driver_identification);
             }
-            if (!lazy && check_test_driver_takes_weighing(660))
+            if (check_test_driver_takes_weighing(660))
             {
                 check_test_expect(&test, driver_compatibility_tests(executable, clang) == 0, "CC dependency, stdin, probe and link-mode compatibility");
             }
-            if (!lazy && check_test_driver_takes_weighing(230))
+            if (check_test_driver_takes_weighing(230))
             {
                 check_test_expect(&test, driver_mixed_tests(executable, clang) == 0, "mixed C, assembly, object and archive driver");
             }
-            if (!lazy && check_test_driver_takes_weighing(320))
+            if (check_test_driver_takes_weighing(320))
             {
                 check_test_driver_programs(&test, clang, executable, directory, "unsupported-codegen", "source-text.c", check_test_driver_unsupported_codegen);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_hardening(&test, executable, directory);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_programs(&test, clang, executable, directory, "preprocess-action", "program.c\tconversion.c", check_test_driver_preprocess_action);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_programs(&test, clang, executable, directory, "layout-options", "program.c", check_test_driver_layout_options);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_programs(&test, clang, executable, directory, "link-layout-error", "source-text.c\tfar-text.c", check_test_driver_link_layout_error);
             }
-            if (!lazy && check_test_driver_takes())
+            if (check_test_driver_takes())
             {
                 check_test_driver_programs(&test, clang, executable, directory, "time-stages", "program.c\tonce-text.c\ttwice-text.c\tthp-program.c", check_test_driver_time_stages);
                 check_test_driver_warm_arenas(&test, executable, directory);
@@ -12137,12 +11542,12 @@ static int run_checker_driver_tests(int argc, char** argv)
             }
         }
     }
-    if (temporary && (run_modes_only || (!focused && !lazy && check_test_driver_takes())))
+    if (temporary && (run_modes_only || (!focused && check_test_driver_takes())))
     {
         check_test_driver_run_modes(&test, clang, directory);
         check_test_driver_oracle_status(&test);
     }
-    if (temporary && (correctness_edges_only || (!focused && !lazy && check_test_driver_takes())))
+    if (temporary && (correctness_edges_only || (!focused && check_test_driver_takes())))
     {
         check_test_driver_correctness_edges(&test, executable, directory);
     }

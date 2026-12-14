@@ -1079,17 +1079,17 @@ static int object_test_run_status(char* const* arguments, const char* output_pat
             run->spawn_error = posix_spawn_file_actions_addopen(&actions, 2, error_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
         }
         const bool ready = run->spawn_error == 0;
-        // A spawn starved of processes or memory by the commands running beside this one is retried briefly.
-        // Any other spawn error is not: ETXTBSY, for one, is a writer that still holds the program open (a linker
-        // that exited with its output open for writing, #5055), which a retry would hide. A started child's own
-        // exit, signal or timeout is never retried either; `run` says which ended the run.
+        // A spawn starved of processes or memory by the commands running beside this one is retried for about ten
+        // seconds. Any other spawn error is not: ETXTBSY, for one, is a writer that still holds the program open (a
+        // linker that exited with its output open for writing, #5055), which a retry would hide. A started child's
+        // own exit, signal or timeout is never retried either; `run` says which ended the run.
         bool spawned = false;
-        for (uint32_t attempt = 0; ready && !spawned && attempt < 50; attempt += 1)
+        for (uint32_t attempt = 0; ready && !spawned && attempt < 1000; attempt += 1)
         {
             const int error = posix_spawnp(&child, arguments[0], &actions, 0, arguments, environment);
             spawned = error == 0;
             run->spawn_error = error;
-            if (!spawned && (error == EAGAIN || error == ENOMEM || error == EINTR) && attempt + 1 < 50)
+            if (!spawned && (error == EAGAIN || error == ENOMEM || error == EINTR) && attempt + 1 < 1000)
             {
                 const struct timespec pause = {
                     .tv_sec = 0,
@@ -1099,7 +1099,7 @@ static int object_test_run_status(char* const* arguments, const char* output_pat
             }
             else if (!spawned)
             {
-                attempt = 50;
+                attempt = 1000;
             }
         }
         if (spawned)

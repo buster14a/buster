@@ -917,13 +917,6 @@ static inline __m512i link_hash_batch_tail_from(__m512i hash, __m512i word_count
     return link_hash_finish_vector(hash);
 }
 
-// Mixes remaining 64-byte chunks beyond byte 64 across up to `batch` active lanes without reading past lengths[lane].
-static __attribute__((unused)) inline __m512i link_hash_batch_tail(__m512i hash, __m512i word_counts, uint64_t max_words, const uint8_t* const* names,
-                                                                   const uint32_t* lengths, uint32_t batch)
-{
-    return link_hash_batch_tail_from(hash, word_counts, max_words, names, lengths, batch, BUSTER_LINK_HASH_BATCH, BUSTER_LINK_HASH_VECTOR_BYTES);
-}
-
 // Hashes up to `batch` names starting from preloaded chunk-0 `rows0` (and optional chunk-1 `rows1`) and continues past it when needed.
 static __m512i link_hash_batch_rows2(const __m512i* rows0, const __m512i* rows1, __m512i lengths, const uint8_t* const* names, const uint32_t* scalar_lengths, uint32_t batch)
 {

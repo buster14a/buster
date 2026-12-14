@@ -424,7 +424,7 @@ static void lane_test_expect(LaneTestTally* tally, bool condition, const char* w
     }
 }
 #endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_DRIVER || BUSTER_UNIT == BUSTER_UNIT_CHECKER
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_DRIVER
 // Lowercase hexadecimal digits from `text`, as /proc/self/smaps writes addresses. Returns the end of the digits.
 static const char* lane_test_parse_hex(const char* text, const char* end, uint64_t* value)
 {

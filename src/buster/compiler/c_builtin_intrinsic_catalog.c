@@ -291,63 +291,51 @@ static __attribute__((unused)) bool builtin_intrinsic_own_main_prototype_in_scop
 
 // Input/output slices are disjoint and bounded by count; zero count permits null. Positive count requires valid
 // naturally aligned slices. Per-name null or empty slices simply miss. The vector tail never reads inactive names.
-static __attribute__((unused)) void builtin_intrinsic_lookup_batch(const BuiltinIntrinsicName* inputs, const BuiltinIntrinsicInfo** outputs, uint32_t count, bool scalar)
+static __attribute__((unused)) void builtin_intrinsic_lookup_batch(const BuiltinIntrinsicName* inputs, const BuiltinIntrinsicInfo** outputs, uint32_t count)
 {
-    (void)scalar;
-
-    if (BUSTER_SCALAR_PATH(scalar))
+    for (uint32_t base = 0; base < count;)
     {
-        for (uint32_t i = 0; i < count; i += 1)
+        const uint32_t lanes = count - base < 8 ? count - base : 8;
+        int32_t upper_lanes[8] = { 0 };
+        const uint32_t candidates = builtin_intrinsic_filter_candidates(inputs + base, lanes, false);
+        for (uint32_t lane = 0; lane < lanes; lane += 1)
         {
-            outputs[i] = builtin_intrinsic_lookup(inputs[i].name, inputs[i].length);
+            outputs[base + lane] = 0;
+            upper_lanes[lane] = (candidates & (1u << lane)) != 0 ? BUSTER_BUILTIN_INTRINSIC_COUNT : 0;
         }
-    }
-    else
-    {
-        for (uint32_t base = 0; base < count;)
+        __m256i lower = _mm256_setzero_si256();
+        __m256i upper = _mm256_loadu_si256((const __m256i*)upper_lanes);
+        __m256i active = _mm256_cmpgt_epi32(upper, lower);
+        while (_mm256_movemask_epi8(active) != 0)
         {
-            const uint32_t lanes = count - base < 8 ? count - base : 8;
-            int32_t upper_lanes[8] = { 0 };
-            const uint32_t candidates = builtin_intrinsic_filter_candidates(inputs + base, lanes, false);
+            const __m256i middle = _mm256_add_epi32(lower, _mm256_srli_epi32(_mm256_sub_epi32(upper, lower), 1));
+            int32_t middle_lanes[8];
+            int32_t orders[8] = { 0 };
+            _mm256_storeu_si256((__m256i*)middle_lanes, middle);
+            const uint32_t mask = (uint32_t)_mm256_movemask_ps(_mm256_castsi256_ps(active));
             for (uint32_t lane = 0; lane < lanes; lane += 1)
             {
-                outputs[base + lane] = 0;
-                upper_lanes[lane] = (candidates & (1u << lane)) != 0 ? BUSTER_BUILTIN_INTRINSIC_COUNT : 0;
-            }
-            __m256i lower = _mm256_setzero_si256();
-            __m256i upper = _mm256_loadu_si256((const __m256i*)upper_lanes);
-            __m256i active = _mm256_cmpgt_epi32(upper, lower);
-            while (_mm256_movemask_epi8(active) != 0)
-            {
-                const __m256i middle = _mm256_add_epi32(lower, _mm256_srli_epi32(_mm256_sub_epi32(upper, lower), 1));
-                int32_t middle_lanes[8];
-                int32_t orders[8] = { 0 };
-                _mm256_storeu_si256((__m256i*)middle_lanes, middle);
-                const uint32_t mask = (uint32_t)_mm256_movemask_ps(_mm256_castsi256_ps(active));
-                for (uint32_t lane = 0; lane < lanes; lane += 1)
+                if ((mask & (1u << lane)) != 0)
                 {
-                    if ((mask & (1u << lane)) != 0)
+                    const BuiltinIntrinsicInfo* info = builtin_intrinsic_infos + middle_lanes[lane];
+                    orders[lane] = builtin_intrinsic_compare(inputs + base + lane, info);
+                    if (orders[lane] == 0)
                     {
-                        const BuiltinIntrinsicInfo* info = builtin_intrinsic_infos + middle_lanes[lane];
-                        orders[lane] = builtin_intrinsic_compare(inputs + base + lane, info);
-                        if (orders[lane] == 0)
-                        {
-                            outputs[base + lane] = info;
-                        }
+                        outputs[base + lane] = info;
                     }
                 }
-                const __m256i order = _mm256_loadu_si256((const __m256i*)orders);
-                const __m256i greater = _mm256_and_si256(active, _mm256_cmpgt_epi32(order, _mm256_setzero_si256()));
-                const __m256i less = _mm256_and_si256(active, _mm256_cmpgt_epi32(_mm256_setzero_si256(), order));
-                const __m256i next_lower = _mm256_blendv_epi8(lower, _mm256_add_epi32(middle, _mm256_set1_epi32(1)), greater);
-                const __m256i next_upper = _mm256_blendv_epi8(next_lower, middle, less);
-                // A match or an inactive lane closes its interval; unmatched lanes retain the opposite endpoint.
-                upper = _mm256_blendv_epi8(next_upper, upper, greater);
-                lower = next_lower;
-                active = _mm256_cmpgt_epi32(upper, lower);
             }
-            base += lanes;
+            const __m256i order = _mm256_loadu_si256((const __m256i*)orders);
+            const __m256i greater = _mm256_and_si256(active, _mm256_cmpgt_epi32(order, _mm256_setzero_si256()));
+            const __m256i less = _mm256_and_si256(active, _mm256_cmpgt_epi32(_mm256_setzero_si256(), order));
+            const __m256i next_lower = _mm256_blendv_epi8(lower, _mm256_add_epi32(middle, _mm256_set1_epi32(1)), greater);
+            const __m256i next_upper = _mm256_blendv_epi8(next_lower, middle, less);
+            // A match or an inactive lane closes its interval; unmatched lanes retain the opposite endpoint.
+            upper = _mm256_blendv_epi8(next_upper, upper, greater);
+            lower = next_lower;
+            active = _mm256_cmpgt_epi32(upper, lower);
         }
+        base += lanes;
     }
 }
 

@@ -45,7 +45,7 @@ since=$(setting CI_TIMINGS_SINCE - since)
 until=$(setting CI_TIMINGS_UNTIL - until)
 capacity=$(setting CI_TIMINGS_HOSTED_CAPACITY - capacity)
 capacity_source=$(setting CI_TIMINGS_CAPACITY_SOURCE - capacity_source)
-workflows=$(setting CI_TIMINGS_WORKFLOWS '9700x.yml build.yml build-pgo.yml selfhost.yml tier1-problem.yml publish-hosted-inputs.yml prepare-hosted-tools.yml nightly-backfill.yml ci-timings.yml vector-claim-race.yml hosted-inputs-drill.yml hotfix.yml rerun.yml' workflows)
+workflows=$(setting CI_TIMINGS_WORKFLOWS '9700x.yml build.yml build-pgo.yml selfhost.yml publish-hosted-inputs.yml prepare-hosted-tools.yml nightly-backfill.yml ci-timings.yml vector-claim-race.yml hosted-inputs-drill.yml hotfix.yml rerun.yml' workflows)
 for value in "$run_limit" "$log_limit" "$request_limit" "$time_limit" "$attempt_limit" "$snapshot"; do
     [[ "$value" =~ ^(0|[1-9][0-9]{0,11})$ ]] || { echo 'timings: invalid numeric collection bound' >&2; exit 1; }
 done
@@ -63,7 +63,7 @@ split=null
 [[ "$since" == - || "$until" == - || "$since" < "$until" ]] || { echo 'timings: since must precede until' >&2; exit 1; }
 for workflow in $workflows; do
     case "$workflow" in
-        9700x.yml|build.yml|build-pgo.yml|selfhost.yml|tier1-problem.yml|publish-hosted-inputs.yml|prepare-hosted-tools.yml|nightly-backfill.yml|ci-timings.yml|vector-claim-race.yml|hosted-inputs-drill.yml|hotfix.yml|rerun.yml) ;;
+        9700x.yml|build.yml|build-pgo.yml|selfhost.yml|publish-hosted-inputs.yml|prepare-hosted-tools.yml|nightly-backfill.yml|ci-timings.yml|vector-claim-race.yml|hosted-inputs-drill.yml|hotfix.yml|rerun.yml) ;;
         *) echo 'timings: unknown workflow in CI_TIMINGS_WORKFLOWS' >&2; exit 1 ;;
     esac
 done

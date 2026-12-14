@@ -190,7 +190,7 @@ static ForeignLinkResult foreign_gc_link_frame(ForeignGcFrame* frame, const Fore
     }
     else
     {
-        const ForeignUnwindResult parsed = foreign_unwind_prune(&frame->source, path, arena, &frame->parsed);
+        const ForeignUnwindResult parsed = foreign_unwind_prune(&frame->source, arena, &frame->parsed);
         if (parsed.error != FOREIGN_UNWIND_ERROR_NONE)
         {
             result = foreign_gc_link_failure(parsed.error == FOREIGN_UNWIND_ERROR_MEMORY ? FOREIGN_LINK_ERROR_MEMORY : FOREIGN_LINK_ERROR_UNSUPPORTED,
@@ -499,7 +499,7 @@ static ForeignLinkResult foreign_gc_link_plans(ForeignGcLinkState* state, const 
                 *frame->final = (ForeignLinkUnwind){ .section = frame->section };
                 ForeignUnwindInput source = frame->source;
                 source.sections = sections;
-                const ForeignUnwindResult pruned = foreign_unwind_prune(&source, path, arena, &frame->final->plan);
+                const ForeignUnwindResult pruned = foreign_unwind_prune(&source, arena, &frame->final->plan);
                 if (pruned.error != FOREIGN_UNWIND_ERROR_NONE)
                 {
                     result = foreign_gc_link_failure(pruned.error == FOREIGN_UNWIND_ERROR_MEMORY ? FOREIGN_LINK_ERROR_MEMORY : FOREIGN_LINK_ERROR_UNSUPPORTED,

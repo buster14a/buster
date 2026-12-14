@@ -22,7 +22,6 @@ typedef enum IrOptimizeTextPass
     IR_OPTIMIZE_TEXT_GVN,
     IR_OPTIMIZE_TEXT_LICM,
     IR_OPTIMIZE_TEXT_SROA,
-    IR_OPTIMIZE_TEXT_MEMORY,
     IR_OPTIMIZE_TEXT_UNROLL,
     // SROA with #3311's widening of a slot of mixed widths into its eightbytes (and `flagged`, which it needs).
     IR_OPTIMIZE_TEXT_SROA_WIDEN,
@@ -31,9 +30,6 @@ typedef enum IrOptimizeTextPass
     IR_OPTIMIZE_TEXT_GVN_PRESSURE,
     // SCCP, the identities and DCE, as the C driver's Tier 1 runs them (#3424).
     IR_OPTIMIZE_TEXT_IDENTITIES,
-    // SCCP, the identities, value numbering with memory and DCE (#2826): an address's chain reads each operand through
-    // the identities' forwards.
-    IR_OPTIMIZE_TEXT_MEMORY_IDENTITIES,
 } IrOptimizeTextPass;
 
 typedef struct IrOptimizeTextFixture IrOptimizeTextFixture;
@@ -58,17 +54,6 @@ static const IrOptimizeTextFixture ir_optimize_text_fixtures[] = {
     { .name = "sroa-lifetimes", .pass = IR_OPTIMIZE_TEXT_SROA, .effects = false },
     { .name = "fence-dce", .pass = IR_OPTIMIZE_TEXT_DCE, .effects = true },
     { .name = "fence-licm", .pass = IR_OPTIMIZE_TEXT_LICM, .effects = true },
-    { .name = "memory-forwarding", .pass = IR_OPTIMIZE_TEXT_MEMORY, .effects = true },
-    { .name = "memory-narrow", .pass = IR_OPTIMIZE_TEXT_MEMORY, .effects = true },
-    { .name = "memory-clobbers", .pass = IR_OPTIMIZE_TEXT_MEMORY, .effects = true },
-    { .name = "memory-private", .pass = IR_OPTIMIZE_TEXT_MEMORY, .effects = true },
-    { .name = "memory-blocks", .pass = IR_OPTIMIZE_TEXT_MEMORY, .effects = true },
-    { .name = "memory-addresses", .pass = IR_OPTIMIZE_TEXT_MEMORY, .effects = true },
-    { .name = "memory-volatile", .pass = IR_OPTIMIZE_TEXT_MEMORY, .effects = true },
-    { .name = "memory-symbols", .pass = IR_OPTIMIZE_TEXT_MEMORY, .effects = true },
-    { .name = "memory-stored", .pass = IR_OPTIMIZE_TEXT_MEMORY, .effects = true },
-    { .name = "memory-identities", .pass = IR_OPTIMIZE_TEXT_MEMORY_IDENTITIES, .effects = true },
-    { .name = "memory-unreachable", .pass = IR_OPTIMIZE_TEXT_MEMORY, .effects = true },
     { .name = "unroll-loops", .pass = IR_OPTIMIZE_TEXT_UNROLL, .effects = true },
     { .name = "sroa-widen", .pass = IR_OPTIMIZE_TEXT_SROA_WIDEN, .effects = false },
     // #2719: free values stay at their users unless a moving value reads them, a truth value stays, a costly value
@@ -197,19 +182,15 @@ static IrCheck ir_optimize_text_transform(const IrOptimizeTextFixture* fixture, 
     else
     {
         IrOptimizeOptions options = ir_optimize_options();
-        // Value numbering with memory (#2718) with dead-code removal, which takes the forwarded loads' address chains.
         options.passes = fixture->pass == IR_OPTIMIZE_TEXT_SCCP ? BUSTER_IR_OPTIMIZE_SCCP :
                          fixture->pass == IR_OPTIMIZE_TEXT_DCE ? BUSTER_IR_OPTIMIZE_DCE :
                          fixture->pass == IR_OPTIMIZE_TEXT_CFG ? BUSTER_IR_OPTIMIZE_CFG :
-                         fixture->pass == IR_OPTIMIZE_TEXT_MEMORY ? BUSTER_IR_OPTIMIZE_MEMORY | BUSTER_IR_OPTIMIZE_DCE :
                          fixture->pass == IR_OPTIMIZE_TEXT_IDENTITIES ? BUSTER_IR_OPTIMIZE_SCCP | BUSTER_IR_OPTIMIZE_IDENTITY | BUSTER_IR_OPTIMIZE_DCE :
-                         fixture->pass == IR_OPTIMIZE_TEXT_MEMORY_IDENTITIES ? BUSTER_IR_OPTIMIZE_SCCP | BUSTER_IR_OPTIMIZE_IDENTITY | BUSTER_IR_OPTIMIZE_MEMORY | BUSTER_IR_OPTIMIZE_DCE :
                                                                  BUSTER_IR_OPTIMIZE_SCCP | BUSTER_IR_OPTIMIZE_DCE | BUSTER_IR_OPTIMIZE_CFG;
         IrOptimizeResult pass = { 0 };
         check = ir_optimize(input, output, scratch, options, &pass);
         result = pass.function;
-        changed = fixture->pass == IR_OPTIMIZE_TEXT_MEMORY || fixture->pass == IR_OPTIMIZE_TEXT_MEMORY_IDENTITIES ? pass.forwarded_loads :
-                                                                                                                   (uint64_t)pass.folded + pass.removed_instructions + pass.removed_blocks;
+        changed = (uint64_t)pass.folded + pass.removed_instructions + pass.removed_blocks;
     }
     *function = result;
     *change = changed;
@@ -462,5 +443,3 @@ static __attribute__((unused)) int ir_optimize_text_print_fixtures(void)
 }
 
 #endif
-
-#include "ir_optimize_memory_test.c"

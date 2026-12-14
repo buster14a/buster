@@ -101,25 +101,11 @@ static uint64_t check_common_init_object(const CheckCommonInitFlow* flow, uint32
     return check_common_init_slot(flow, object);
 }
 
-// The objects a VALUE reads while they are still in `incoming`, and in `writes` those it writes. A plain value reads its
-// own lvalue unless that is not a read. A native window's summary (#2850) has no operand nodes: its rows are its
-// accesses in evaluation order, so a row's read after an earlier row's write of the same object is safe.
+// The objects a VALUE reads while they are still in `incoming`. A plain value reads its own lvalue unless that is not a read.
 static uint64_t check_common_init_value(const CheckCommonInitFlow* flow, uint32_t node, uint64_t incoming, uint64_t* writes)
 {
-    const CheckInput* input = flow->program->input;
-    const CheckInputWindowSummary* summary = check_input_window_summary(input, node);
-    uint64_t read = summary == NULL && flow->nonread[node] == 0 ? incoming & check_common_init_object(flow, node) : 0;
-    uint64_t write = 0;
-    for (uint32_t r = 0; summary != NULL && r < summary->count; r += 1)
-    {
-        const CheckInputWindowRow* row = input->window_rows + summary->first + r;
-        const bool access = (row->flags & (BUSTER_CHECK_WINDOW_READ | BUSTER_CHECK_WINDOW_WRITE)) != 0;
-        const uint64_t object = access ? check_common_init_slot(flow, row->value) : 0;
-        read |= (row->flags & BUSTER_CHECK_WINDOW_READ) != 0 ? object & incoming & ~write : 0;
-        write |= (row->flags & BUSTER_CHECK_WINDOW_WRITE) != 0 ? object : 0;
-    }
-    *writes = write;
-    return read;
+    *writes = 0;
+    return flow->nonread[node] == 0 ? incoming & check_common_init_object(flow, node) : 0;
 }
 
 static uint64_t check_common_init_fact(const CheckCommonInitFlow* flow, const uint64_t* facts, uint32_t node)

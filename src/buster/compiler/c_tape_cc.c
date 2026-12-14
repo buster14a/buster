@@ -15661,9 +15661,6 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
 
 // The whole unit compiled into `compiled`, its object's layout made. False where the unit leaves the path, the
 // reason at tape->bail.
-#ifdef BUSTER_TAPE_DEBUG_STATS
-static const TapeCC* tape_cc_debug_last;   // a harness's view of the tables' sizes after a compile
-#endif
 
 // A deferred body compiled (tape_cc_defer): its tokens, with the unit's end after them, read in place of the window's.
 static void tape_cc_deferred_compile(TapeCC* cc, const TapeDeferred* deferred)
@@ -17780,9 +17777,6 @@ static bool tape_cc_finish_unit(TapeCC* cc, Tape* tape, const CTapeRequest* requ
     {
         cc->bail = "debug information larger than the path's tables";
     }
-#endif
-#ifdef BUSTER_TAPE_DEBUG_STATS
-    tape_cc_debug_last = cc;
 #endif
     if (cc->bail == NULL && tape->bail != NULL)
     {

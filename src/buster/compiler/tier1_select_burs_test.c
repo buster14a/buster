@@ -665,7 +665,9 @@ static void tier1_select_test_burs_fixtures(Tier1SelectTest* test)
     // Frozen from the parent selector on the same verified IR, including the optimizer's canonical output fixtures. #4232
     // moved it: tests/ir/conversions.ir's uitofp.f32 of 0xdeadbeef, whose 32 significant bits f32 can't hold, is now the
     // register conversion alone, no longer a constant (with that constant exact, both selectors give the former value).
-    tier1_select_test_expect(test, check.choices == UINT64_C(0xaeab51b40c7dbf03), "the ordered candidates and selected encodings match the IR fixtures");
+    // #4997 moved it again: the retired memory pass's tests/ir/optimize/memory-*.ir fixtures left the set (0 mismatches,
+    // 0 uncovered and 0 missing rules before and after).
+    tier1_select_test_expect(test, check.choices == UINT64_C(0xa0788e1092a7c6e9), "the ordered candidates and selected encodings match the IR fixtures");
 
     // As the selection's own summary: on standard error where standard output carries the manifest (--manifest).
     fprintf(test->manifest ? stderr : stdout, "tier1 bottom-up rewrite: %u states, %u rules, at most %u representers in a position, a pool of %u entries; the IR fixtures: %" PRIu64 " functions, %" PRIu64 " nodes, %" PRIu64 " rules' candidates, %" PRIu64 " missing rules, %" PRIu64

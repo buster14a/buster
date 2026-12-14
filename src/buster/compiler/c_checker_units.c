@@ -2427,7 +2427,6 @@ static void check_units_lane_functions(const CheckUnitsRun* run, CheckUnitsLane*
         .tier0_inline_shapes = command->tier0_inline_shapes,
         .window_tokens = command->window_tokens,
         .poison_windows = command->poison_arenas,
-        .tier1_schedule = command->tier1_schedule,
         .tier1_sweeps = command->tier1_sweeps,
         .tier1_sweeps_debug = command->tier1_sweeps_debug,
         .tier1_passes = command->tier1_passes,
@@ -2438,7 +2437,6 @@ static void check_units_lane_functions(const CheckUnitsRun* run, CheckUnitsLane*
         .helper_reporting = command->helper_report != NULL,
         .units_lane = lane,
         .helper_forms = command->helper_forms,
-        .deferred_lowering = command->deferred_lowering,
     };
     lane->functions.arenas[0].scratch = columns;
 }
@@ -2656,7 +2654,7 @@ static void check_units_compile(CheckUnitsRun* run, CheckUnitsLane* lane, CheckU
             }
             check_attested_begin(lane->attested, false);
             unit->status = check_driver_unit(command, &options, unit->path, &lane->identifiers, &lane->pp, &lane->parser, &lane->arena, &lane->scratch, &lane->output,
-                                             &lane->functions, NULL, ticks, errors, command->link ? &unit->kept : NULL, true, &unit->dependency, &lane->kept, NULL, &unit->fatal);
+                                             &lane->functions, NULL, ticks, errors, command->link ? &unit->kept : NULL, true, &unit->dependency, &lane->kept, &unit->fatal);
             // A unit that skipped attested declarations where its reading may have depended on them (an error, a failure
             // of any stage, the typo corrector, an unlisted name: check_attested_after) is read again from its start with
             // nothing skipped, as it would be without them: its stream from its start, and its arenas as the next unit
@@ -2677,7 +2675,7 @@ static void check_units_compile(CheckUnitsRun* run, CheckUnitsLane* lane, CheckU
                 check_attested_begin(lane->attested, true);
                 unit->status = check_driver_unit(command, &options, unit->path, &lane->identifiers, &lane->pp, &lane->parser, &lane->arena, &lane->scratch,
                                                  &lane->output, &lane->functions, NULL, ticks, errors, command->link ? &unit->kept : NULL, true, &unit->dependency,
-                                                 &lane->kept, NULL, &unit->fatal);
+                                                 &lane->kept, &unit->fatal);
                 check_attested_begin(lane->attested, false);
             }
         }
@@ -2748,8 +2746,6 @@ static void check_units_compile(CheckUnitsRun* run, CheckUnitsLane* lane, CheckU
             __atomic_fetch_add(&report->machine_rows, unit_report->machine_rows, __ATOMIC_RELAXED);
             __atomic_fetch_add(&report->row_moves, unit_report->row_moves, __ATOMIC_RELAXED);
             __atomic_fetch_add(&report->inlined_calls, unit_report->inlined_calls, __ATOMIC_RELAXED);
-            __atomic_fetch_add(&report->schedule_blocks, unit_report->schedule_blocks, __ATOMIC_RELAXED);
-            __atomic_fetch_add(&report->schedule_moved, unit_report->schedule_moved, __ATOMIC_RELAXED);
             __atomic_fetch_add(&report->sunk, unit_report->sunk, __ATOMIC_RELAXED);
             __atomic_fetch_add(&report->folded, unit_report->folded, __ATOMIC_RELAXED);
             __atomic_fetch_add(&report->removed_instructions, unit_report->removed_instructions, __ATOMIC_RELAXED);
@@ -2770,10 +2766,6 @@ static void check_units_compile(CheckUnitsRun* run, CheckUnitsLane* lane, CheckU
             __atomic_fetch_add(&report->unroll_copies, unit_report->unroll_copies, __ATOMIC_RELAXED);
             __atomic_fetch_add(&report->unroll_reductions, unit_report->unroll_reductions, __ATOMIC_RELAXED);
             __atomic_fetch_add(&report->unroll_added, unit_report->unroll_added, __ATOMIC_RELAXED);
-            for (uint32_t k = 0; k < BUSTER_CHECK_TIER1_STORE_MOTION_COUNTS; k += 1)
-            {
-                __atomic_fetch_add(&report->store_motion[k], unit_report->store_motion[k], __ATOMIC_RELAXED);
-            }
             for (uint32_t k = 0; k < CHECK_TIER1_WORK_COUNT; k += 1)
             {
                 __atomic_fetch_add(&report->work[k], unit_report->work[k], __ATOMIC_RELAXED);

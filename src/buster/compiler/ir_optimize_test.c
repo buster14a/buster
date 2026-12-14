@@ -28,9 +28,6 @@ struct IrOptimizeTest
     uint64_t sink_digest;
     // test-ir-unroll's: every fixture's unrolled function and counts, with the default seed and shapes.
     uint64_t unroll_digest;
-    // Value numbering with memory's generated programs' and overflow fixture's results (ir_optimize_memory_test.c), in
-    // order, frozen where the pass's vector path and its scalar twin agreed: with the default seed, which generates them.
-    uint64_t memory_digest;
     // test-ir-licm's: every fixture's moved function and counts by LICM's per-loop walk (ir_licm_test_fold), in order,
     // frozen where the walk and its whole-function oracle agreed (#2979): with the default seed, which generates the chains.
     // Refrozen for #3479's merge of equal values moved to one preheader (ir_licm_merge): without it the result is the
@@ -48,7 +45,6 @@ struct IrOptimizeTest
 #define BUSTER_IR_OPTIMIZE_TEST_SINK_DIGEST UINT64_C(0x63f6c4e655e9e7c8)
 #define BUSTER_IR_OPTIMIZE_TEST_UNROLL_DIGEST UINT64_C(0x2973ec359d5b4b06)
 #define BUSTER_IR_OPTIMIZE_TEST_SEED UINT64_C(139)
-#define BUSTER_IR_OPTIMIZE_TEST_MEMORY_DIGEST UINT64_C(0x74c13bdafd078a9f)
 #define BUSTER_IR_OPTIMIZE_TEST_LICM_DIGEST UINT64_C(0x1634a695908084f9)
 #define BUSTER_IR_OPTIMIZE_TEST_GVN_DIGEST UINT64_C(0x1a6c715c7d33b026)
 #define BUSTER_IR_OPTIMIZE_TEST_OPTIMIZE_DIGEST UINT64_C(0x292b130a5600b0e5)
@@ -697,7 +693,8 @@ static void ir_optimize_test_compare(IrOptimizeTest* test, const IrFunction* f, 
             ir_optimize_test_expect(test, before.status != 4 && before.status == after.status && before.effects == after.effects && (before.status != 1 || before.value == after.value), "independent execution, effects and faults preserved");
         }
         ir_optimize_test_fold_function(&test->optimize_digest, &result.function);
-        const uint64_t counts[] = { result.folded, result.removed_instructions, result.removed_blocks, result.merged_blocks, result.forwarded_loads };
+        // Fifth slot holds 0 for the retired memory-forwarding count to preserve the frozen optimize_digest.
+        const uint64_t counts[] = { result.folded, result.removed_instructions, result.removed_blocks, result.merged_blocks, 0 };
         for (uint32_t k = 0; k < BUSTER_ARRAY_LENGTH(counts); k += 1)
         {
             ir_optimize_test_fold(&test->optimize_digest, counts[k]);
@@ -2023,8 +2020,6 @@ static void ir_optimize_test_ir(IrOptimizeTest* test)
 // #175's text-form pass fixtures, defined after the per-pass implementations in ir_optimize_text_test.c.
 static void ir_optimize_text_tests(IrOptimizeTest* test);
 static int ir_optimize_text_print_fixtures(void);
-// #2718's generated programs, defined in ir_optimize_memory_test.c, which ir_optimize_text_test.c includes for its parser.
-static void ir_optimize_memory_tests(IrOptimizeTest* test);
 
 #include "ir_optimize_simd_test.c"
 #include "ir_optimize_layout_test.c"
@@ -2035,8 +2030,6 @@ static void ir_optimize_memory_tests(IrOptimizeTest* test);
 #include "tier1_sink_ir_test.c"
 
 #if BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND)
-
-#include "tier1_schedule_ir_test.c"
 
 // A newly executable block can land on either side of the ring's wrap, with some of its
 // instructions already in the main or deferred queue. A second edge activates only leading phis.
@@ -2111,7 +2104,6 @@ static __attribute__((unused)) int run_ir_optimize_tests(int argc, char** argv)
         .if_convert_digest = BUSTER_IR_OPTIMIZE_TEST_DIGEST_BASIS,
         .thread_digest = BUSTER_IR_OPTIMIZE_TEST_DIGEST_BASIS,
         .sink_digest = BUSTER_IR_OPTIMIZE_TEST_DIGEST_BASIS,
-        .memory_digest = BUSTER_IR_OPTIMIZE_TEST_DIGEST_BASIS,
         .optimize_digest = BUSTER_IR_OPTIMIZE_TEST_DIGEST_BASIS,
     };
     bool arguments_valid = true;
@@ -2157,9 +2149,6 @@ static __attribute__((unused)) int run_ir_optimize_tests(int argc, char** argv)
         ir_if_convert_tests(&test);
         ir_thread_tests(&test);
         ir_switch_table_tests(&test);
-        tier1_schedule_ir_test_empty_segments(&test);
-        tier1_schedule_ir_test_segment(&test);
-        tier1_schedule_ir_test_extra_values(&test);
         tier1_sink_ir_tests(&test);
         const bool digests = test.if_convert_digest == BUSTER_IR_OPTIMIZE_TEST_IF_CONVERT_DIGEST && test.thread_digest == BUSTER_IR_OPTIMIZE_TEST_THREAD_DIGEST &&
                              test.sink_digest == BUSTER_IR_OPTIMIZE_TEST_SINK_DIGEST;
@@ -2170,14 +2159,8 @@ static __attribute__((unused)) int run_ir_optimize_tests(int argc, char** argv)
                     test.sink_digest);
         }
         ir_optimize_text_tests(&test);
-        ir_optimize_memory_tests(&test);
         if (seed == BUSTER_IR_OPTIMIZE_TEST_SEED)
         {
-            ir_optimize_test_expect(&test, test.memory_digest == BUSTER_IR_OPTIMIZE_TEST_MEMORY_DIGEST, "value numbering with memory's results have their frozen digest");
-            if (test.memory_digest != BUSTER_IR_OPTIMIZE_TEST_MEMORY_DIGEST)
-            {
-                fprintf(stderr, "ir-optimize: memory digest %#018" PRIx64 "\n", test.memory_digest);
-            }
             ir_optimize_test_expect(&test, test.optimize_digest == BUSTER_IR_OPTIMIZE_TEST_OPTIMIZE_DIGEST, "the verified optimizer's results have their frozen digest");
             if (test.optimize_digest != BUSTER_IR_OPTIMIZE_TEST_OPTIMIZE_DIGEST)
             {

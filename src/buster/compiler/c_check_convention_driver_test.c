@@ -365,7 +365,7 @@ static void check_test_driver_ocl_placement(CheckTest* test, const char* clang, 
 {
     static const char* const targets[] = { "-march=x86-64", "-march=x86-64-v4" };
     static const char* const roles[] = { "caller", "callee" };
-    static const char* const options[] = { NULL, "--scalar", "--node-bodies" };
+    static const char* const options[] = { NULL, "--scalar", "-O2" };
     static const char* const refused[] = {
         "struct Big { long a,b,c; };\n"
         "long __attribute__((intel_ocl_bicc)) f(struct Big);\n"
@@ -400,7 +400,7 @@ static void check_test_driver_ocl_placement(CheckTest* test, const char* clang, 
             {
                 char* text = NULL;
                 char* arguments[] = { (char*)executable, "--verify", "-std=gnu23", "-Wall", (char*)targets[t], "-c", path, "-o", objects[r][p + 1],
-                                      (char*)options[p], p == 2 ? "-O2" : NULL, NULL };
+                                      (char*)options[p], NULL };
                 const int status = check_test_driver_spawn(arguments, &text);
                 const bool equal = reference_status == 0 && status == 0 && expected != NULL && text != NULL && strcmp(expected, text) == 0;
                 char description[1024];

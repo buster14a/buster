@@ -56,10 +56,6 @@ static void check_test_driver_invalid_records(CheckTest* test, const char* clang
                     arguments[used++] = "--lanes";
                     arguments[used++] = route == 1 ? "1" : "3";
                 }
-                if (route == 2)
-                {
-                    arguments[used++] = "--deferred-bodies";
-                }
                 if (emission)
                 {
                     arguments[used++] = "-o";

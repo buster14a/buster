@@ -1606,11 +1606,6 @@ struct TapeCC
     } aligned_locals[BUSTER_TAPE_ALIGNED_LOCALS];
 };
 
-#ifdef BUSTER_TAPE_DEBUG_BAIL
-// A test harness's: the token the first bail was at.
-static uint32_t tape_cc_debug_bail_pos;
-#endif
-
 // A value's 16 bytes moved whole (see tape_expr_push_ident for why not by fields).
 static inline __attribute__((always_inline)) void tape_value_copy(TapeValue* to, const TapeValue* from)
 {
@@ -1624,9 +1619,6 @@ static __attribute__((noinline, cold)) void tape_cc_bail(TapeCC* cc, const char*
     if (cc->bail == NULL)
     {
         cc->bail = reason;
-#ifdef BUSTER_TAPE_DEBUG_BAIL
-        tape_cc_debug_bail_pos = cc->pos;
-#endif
     }
 }
 

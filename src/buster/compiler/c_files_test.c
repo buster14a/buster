@@ -886,7 +886,7 @@ static void files_test_remove_tree(const char* directory)
 // The tree's check: its units, on every lane count and with the ids in another order, and its exact counts. Its rounds
 // are small, so that lane 0 would prepare them alone: they are prepared on every lane instead, cut into parts (`split`
 // false) or one range per lane.
-static bool files_test_tree(const char* directory, const uint32_t* lanes, uint32_t lane_count, bool vectorized, bool split, uint64_t id_order)
+static bool files_test_tree(const char* directory, const uint32_t* lanes, uint32_t lane_count, bool split, uint64_t id_order)
 {
     char path[4200];
     bool result = true;
@@ -921,13 +921,12 @@ static bool files_test_tree(const char* directory, const uint32_t* lanes, uint32
     const char* includes[3] = { directories[0], directories[1], directories[2] };
     const char* systems[1] = { directories[3] };
     FilesTestWork work = {
-        .name = vectorized && split ? "tree, split once" : vectorized ? "tree" : split ? "tree, split once (scalar body scan)" : "tree (scalar body scan)",
+        .name = split ? "tree, split once" : "tree",
         .thresholds = true,
         .lane_bytes = 0,
         .split_bytes = split ? UINT64_MAX : 0,
         .options = {
             .language = { .standard = 2017, .gnu = true },
-            .scalar = !vectorized,
             .no_standard_includes = true,
             .include_directories = includes,
             .include_directory_count = 3,
@@ -2160,7 +2159,7 @@ static int run_files_tests(int argument_count, char** arguments)
         // Validate the corpus options before starting workers. pp_parse_options wants one input: give it the first
         // file, and use its options for every file.
         passed[passed_count] = (char*)files[0];
-        passed_all = pp_parse_options(passed_count + 1, passed, &options, &options_arena, &input, &output, &markers);
+        passed_all = pp_parse_options(passed_count + 1, passed, &options, &options_arena, &input, &output, &markers) && !options.scalar;
     }
     // The built-in short-read cases also use two and three lanes. Keep those workers and every requested lane alive
     // across the walks, so the existing scalar/corpus/determinism checks exercise command-owned thread reuse.
@@ -2182,9 +2181,9 @@ static int run_files_tests(int argument_count, char** arguments)
     {
         passed_all &= files_test_comparisons();
         passed_all &= files_test_sources(directory);
-        for (uint32_t way = 0; way < 4; way += 1)
+        for (uint32_t way = 0; way < 2; way += 1)
         {
-            passed_all &= files_test_tree(directory, lanes, lane_count, way < 2, (way & 1) != 0, id_order);
+            passed_all &= files_test_tree(directory, lanes, lane_count, way != 0, id_order);
             if (!keep)
             {
                 files_test_remove_tree(directory);
