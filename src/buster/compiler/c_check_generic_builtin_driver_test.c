@@ -155,8 +155,8 @@ static void check_test_driver_generic_builtins(CheckTest* test, const char* clan
         check_test_expect(test, made && (oracle == 0 || oracle == 1) && expected_valid && (oracle == 0) == (expected[0] == 0), description);
         for (uint32_t scalar = 0; made && scalar < 2; scalar += 1)
         {
-            char* checked[] = { (char*)(executable != NULL ? executable : "/proc/self/exe"), "-std=gnu17", "-fsyntax-only", scalar != 0 ? "--scalar" : source,
-                                scalar != 0 ? source : NULL, NULL };
+            char* checked[] = { (char*)(executable != NULL ? executable : "/proc/self/exe"), "-std=gnu17", "-fsyntax-only", source,
+                                NULL, NULL };
             char* text = NULL;
             const int status = check_test_driver_spawn(checked, &text);
             char actual[8192];
@@ -240,7 +240,7 @@ static void check_test_driver_availability(CheckTest* test, const char* clang, c
             {
                 const uint32_t last = options[o] != NULL ? 6 : 5;
                 arguments[0] = (char*)executable;
-                arguments[last] = scalar != 0 ? "--scalar" : NULL;
+                arguments[last] = NULL;
                 char* actual = NULL;
                 const int status = check_test_driver_spawn(arguments, &actual);
                 const bool same = actual != NULL && check_test_diagnostic_lines(actual, actual_lines, LINES) && strcmp(expected_lines, actual_lines) == 0;
@@ -322,7 +322,7 @@ static void check_test_driver_counted_diagnostics(CheckTest* test, const char* c
                 const bool saved = parse_test_write(object, sentinel, sizeof(sentinel) - 1);
                 check_test_expect(test, saved, "counted diagnostics existing output is installed");
                 arguments[0] = (char*)executable;
-                arguments[count] = scalar != 0 ? "--scalar" : NULL;
+                arguments[count] = NULL;
                 char* actual = NULL;
                 const int status = check_test_driver_spawn(arguments, &actual);
                 const bool same = actual != NULL && (status != 0) == (oracle != 0) && strcmp(actual, expected) == 0;
@@ -499,7 +499,7 @@ static void check_test_driver_counted_by(CheckTest* test, const char* clang, con
         for (uint32_t scalar = 0; lines && scalar < 2; scalar += 1)
         {
             arguments[0] = (char*)executable;
-            arguments[5] = scalar != 0 ? "--scalar" : NULL;
+            arguments[5] = NULL;
             char* actual = NULL;
             const int status = check_test_driver_spawn(arguments, &actual);
             const bool same = actual != NULL && check_test_diagnostic_lines(actual, actual_lines, LINES) && strcmp(expected_lines, actual_lines) == 0;
@@ -572,7 +572,7 @@ static void check_test_driver_builtin_declarations(CheckTest* test, const char* 
         for (uint32_t scalar = 0; lines && scalar < 2; scalar += 1)
         {
             arguments[0] = (char*)executable;
-            arguments[5] = scalar != 0 ? "--scalar" : NULL;
+            arguments[5] = NULL;
             char* actual = NULL;
             const int status = check_test_driver_spawn(arguments, &actual);
             const bool same = actual != NULL && check_test_diagnostic_lines(actual, actual_lines, LINES) && strcmp(expected_lines, actual_lines) == 0;
@@ -640,7 +640,7 @@ static void check_test_driver_cpu_supports(CheckTest* test, const char* clang, c
         {
             const uint32_t last = options[o] != NULL ? 6 : 5;
             arguments[0] = (char*)executable;
-            arguments[last] = scalar != 0 ? "--scalar" : NULL;
+            arguments[last] = NULL;
             char* actual = NULL;
             const int status = check_test_driver_spawn(arguments, &actual);
             const bool same = actual != NULL && check_test_diagnostic_lines(actual, actual_lines, LINES) && strcmp(expected_lines, actual_lines) == 0;

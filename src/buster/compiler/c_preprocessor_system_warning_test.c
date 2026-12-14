@@ -187,7 +187,7 @@ static bool pp_test_system_warnings(const char* directory, bool with_clang)
                 const PPOptions options =
                 {
                     .language = { .standard = 2017, .gnu = true },
-                    .scalar = (mode & 1) != 0,
+                    
                     .defer_history = (mode & 2) != 0,
                     .quiet = quiet,
                     .system_header_warnings = show != 0,

@@ -76,7 +76,7 @@ struct LoweringSourceFault
 // with `scalar` (the file's: CheckSource.scalar): whether it could,
 // with the counts in `way` and the reason in way->failure if not. `fault`, of stage EMIT or PUBLISH, fails that stage
 // as the tests inject it. Every arena is put back as it was.
-static bool lowering_source_run(LoweringSourceWay* way, const CheckProgram* full, const CheckDataPrepared* data, CLoweringMode mode, bool scalar,
+static bool lowering_source_run(LoweringSourceWay* way, const CheckProgram* full, const CheckDataPrepared* data, CLoweringMode mode,
                                 const Parser* parser, Preprocessor* pp, TypeTable* types, const char* file, Arena* output, Arena* scratch,
                                 Arena* code_output, Arena* bytes, LoweringSourceFault fault)
 {
@@ -91,7 +91,7 @@ static bool lowering_source_run(LoweringSourceWay* way, const CheckProgram* full
     way->unsupported = false;
     bool valid = check_program_select_mode(&selected, full, data, mode, false, output, scratch);
     way->failure = way->failure == NULL && !valid ? "the selection failed" : way->failure;
-    bool lowered = valid && check_program_emit(&code, &selected.program, parser, pp->table, selected.data.capacity, BUSTER_SCALAR_PATH(scalar), code_output,
+    bool lowered = valid && check_program_emit(&code, &selected.program, parser, pp->table, selected.data.capacity, code_output,
                                                bytes, scratch, NULL, NULL, false, false);
     if (lowered && fault.stage == LOWERING_SOURCE_STAGE_EMIT)
     {
@@ -196,7 +196,7 @@ static bool lowering_source_file(const char* file, char** options, uint32_t opti
     {
         // The warm-up, which also says whether this way lowers the file at all.
         const bool warm_fault = (fault.ways & (1u << way)) != 0 && (fault.stage == LOWERING_SOURCE_STAGE_EMIT || fault.stage == LOWERING_SOURCE_STAGE_PUBLISH);
-        lowered[way] = lowering_source_run(ways + way, program, data, way == 0 ? C_LOWERING_REACHABLE : C_LOWERING_ALL, source.scalar, parser, pp, &path->types, input,
+        lowered[way] = lowering_source_run(ways + way, program, data, way == 0 ? C_LOWERING_REACHABLE : C_LOWERING_ALL, parser, pp, &path->types, input,
                                            &path->output_arena, &path->scratch, &code_output, &bytes, warm_fault ? fault : (LoweringSourceFault){ 0 });
     }
     // Both ways warmed up, or every way that didn't was refused a feature by name, which only leaves the file out.
@@ -214,7 +214,7 @@ static bool lowering_source_file(const char* file, char** options, uint32_t opti
             const uint64_t begin = check_source_time();
             const bool timed_fault = fault.stage == LOWERING_SOURCE_STAGE_TIMED && pass + 1 == passes && way == 0;
             const LoweringSourceFault timed = { .stage = timed_fault ? LOWERING_SOURCE_STAGE_EMIT : LOWERING_SOURCE_STAGE_NONE, .unsupported = fault.unsupported };
-            const bool ran = lowering_source_run(run, program, data, way == 0 ? C_LOWERING_REACHABLE : C_LOWERING_ALL, source.scalar, parser, pp, &path->types, input,
+            const bool ran = lowering_source_run(run, program, data, way == 0 ? C_LOWERING_REACHABLE : C_LOWERING_ALL, parser, pp, &path->types, input,
                                                  &path->output_arena, &path->scratch, &code_output, &bytes, timed);
             ways[way].nanoseconds[pass] = check_source_time() - begin;
             measured = ran && run->functions == ways[way].functions && run->objects == ways[way].objects && run->object_bytes == ways[way].object_bytes;

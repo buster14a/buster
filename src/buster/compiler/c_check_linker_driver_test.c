@@ -13,7 +13,6 @@ static int check_test_driver_linker_command(const char* executable, const char* 
     arguments[count++] = (char*)executable;
     if (scalar)
     {
-        arguments[count++] = "--scalar";
     }
     arguments[count++] = "-o";
     arguments[count++] = (char*)output;

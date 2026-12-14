@@ -193,14 +193,10 @@ static bool ssa_source_native_one(const char* source, char** options, uint32_t o
         arguments[count++] = (char*)limits->compiler;
         for (uint32_t i = 0; i < option_count; i += 1)
         {
-            // A caller's --scalar may select preparation's oracle, but these builds must still exercise both paths.
-            if (strcmp(options[i], "--scalar") != 0)
+            arguments[count++] = options[i];
+            if (pp_option_takes_value(options[i]) && i + 1 < option_count)
             {
-                arguments[count++] = options[i];
-                if (pp_option_takes_value(options[i]) && i + 1 < option_count)
-                {
-                    arguments[count++] = options[++i];
-                }
+                arguments[count++] = options[++i];
             }
         }
         arguments[count++] = "--tier1";
@@ -209,7 +205,6 @@ static bool ssa_source_native_one(const char* source, char** options, uint32_t o
         arguments[count++] = "--verify";
         if (scalar)
         {
-            arguments[count++] = "--scalar";
         }
         arguments[count++] = (char*)source;
         arguments[count++] = "-o";

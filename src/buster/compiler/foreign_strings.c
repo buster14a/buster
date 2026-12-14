@@ -83,41 +83,31 @@ struct ForeignStrings
 };
 
 static __attribute__((unused)) ForeignStringsError foreign_strings_build(const ForeignStringInput* inputs, uint32_t input_count,
-                                                                        ForeignPath path, Arena* arena, ForeignStrings* output);
+                                                                        Arena* arena, ForeignStrings* output);
 static __attribute__((unused)) bool foreign_strings_offset(const ForeignStrings* strings, uint32_t input, uint64_t offset, uint32_t* mapped);
 
 // Zero-byte positions in this bounded block. The mask excludes inactive lanes even though a masked load zeros them.
-static uint64_t foreign_strings_zeros(const uint8_t* bytes, uint32_t count, uint8_t unit_log2, ForeignPath path)
+static uint64_t foreign_strings_zeros(const uint8_t* bytes, uint32_t count, uint8_t unit_log2)
 {
     const uint32_t units = count >> unit_log2;
     const uint64_t valid = units >= 64 ? ~0ull : (1ull << units) - 1;
     uint64_t zeros = 0;
-    if (path == FOREIGN_PATH_VECTOR && unit_log2 == 0)
+    if (unit_log2 == 0)
     {
         zeros = _mm512_mask_cmpeq_epi8_mask(valid, _mm512_maskz_loadu_epi8(valid, bytes), _mm512_setzero_si512());
     }
-    else if (path == FOREIGN_PATH_VECTOR && unit_log2 == 1)
+    else if (unit_log2 == 1)
     {
         zeros = _mm512_mask_cmpeq_epi16_mask((__mmask32)valid, _mm512_maskz_loadu_epi16((__mmask32)valid, bytes), _mm512_setzero_si512());
     }
-    else if (path == FOREIGN_PATH_VECTOR)
-    {
-        zeros = _mm512_mask_cmpeq_epi32_mask((__mmask16)valid, _mm512_maskz_loadu_epi32((__mmask16)valid, bytes), _mm512_setzero_si512());
-    }
     else
     {
-        #pragma clang loop vectorize(disable) interleave(disable)
-        for (uint32_t i = 0; i < units; i += 1)
-        {
-            uint32_t value = 0;
-            memcpy(&value, bytes + (i << unit_log2), 1u << unit_log2);
-            zeros |= value == 0 ? 1ull << i : 0;
-        }
+        zeros = _mm512_mask_cmpeq_epi32_mask((__mmask16)valid, _mm512_maskz_loadu_epi32((__mmask16)valid, bytes), _mm512_setzero_si512());
     }
     return zeros;
 }
 
-static ForeignStringsError foreign_strings_count(const ForeignStringInput* inputs, uint32_t input_count, ForeignPath path, uint32_t* count)
+static ForeignStringsError foreign_strings_count(const ForeignStringInput* inputs, uint32_t input_count, uint32_t* count)
 {
     ForeignStringsError error = FOREIGN_STRINGS_ERROR_NONE;
     uint64_t total = 0;
@@ -138,7 +128,7 @@ static ForeignStringsError foreign_strings_count(const ForeignStringInput* input
         for (uint64_t at = 0; error == FOREIGN_STRINGS_ERROR_NONE && at < input->size; at += 64)
         {
             const uint32_t left = input->size - (uint32_t)at;
-            total += (uint64_t)__builtin_popcountll(foreign_strings_zeros(input->bytes + at, left < 64 ? left : 64, input->unit_log2, path));
+            total += (uint64_t)__builtin_popcountll(foreign_strings_zeros(input->bytes + at, left < 64 ? left : 64, input->unit_log2));
             if (total >= UINT32_MAX)
             {
                 error = FOREIGN_STRINGS_ERROR_CAPACITY;
@@ -152,7 +142,7 @@ static ForeignStringsError foreign_strings_count(const ForeignStringInput* input
 // Fill the byte-pointer/length hash input columns and the consumer's ordered offset map in the same scan. The columns
 // and the section's fields are locals: under -fno-strict-aliasing each store through a column could otherwise make the
 // compiler reload them from `strings` and `inputs`, which it does wherever `strings` escapes the build (#3044).
-static void foreign_strings_entries(const ForeignStringInput* inputs, uint32_t input_count, ForeignPath path, ForeignStrings* strings,
+static void foreign_strings_entries(const ForeignStringInput* inputs, uint32_t input_count, ForeignStrings* strings,
                                     const uint8_t** pointers, uint32_t* sections)
 {
     uint32_t* const section_begin = strings->section_begin;
@@ -169,7 +159,7 @@ static void foreign_strings_entries(const ForeignStringInput* inputs, uint32_t i
         for (uint64_t at = 0; at < size; at += 64)
         {
             const uint32_t left = size - (uint32_t)at;
-            for (uint64_t zeros = foreign_strings_zeros(bytes + at, left < 64 ? left : 64, unit_log2, path); zeros != 0; zeros &= zeros - 1)
+            for (uint64_t zeros = foreign_strings_zeros(bytes + at, left < 64 ? left : 64, unit_log2); zeros != 0; zeros &= zeros - 1)
             {
                 const uint32_t end = (uint32_t)at + (((uint32_t)__builtin_ctzll(zeros) + 1) << unit_log2);
                 pointers[next] = bytes + begin;
@@ -1256,25 +1246,20 @@ static ForeignStringsError foreign_strings_intern(const ForeignStringInput* inpu
     return error;
 }
 
-static bool foreign_strings_path_valid(ForeignPath path)
-{
-    return path == FOREIGN_PATH_VECTOR || path == FOREIGN_PATH_EXACT;
-}
-
 // The final linker needs the pool only below its original byte count. Finish interning first: alignment can grow
 // the pool and offset overflow is an error even if the linker would discard it. An empty result reports no saving.
 // Without `suffixes` entries share whole entries only (no block heads): the consumer passes false when it refuses
 // every pool (foreign_strings_refused), so that it pays for no head it would discard (#3044).
-static ForeignStringsError foreign_strings_build_below(const ForeignStringInput* inputs, uint32_t input_count, ForeignPath path, Arena* arena, ForeignStrings* output, uint64_t limit,
+static ForeignStringsError foreign_strings_build_below(const ForeignStringInput* inputs, uint32_t input_count, Arena* arena, ForeignStrings* output, uint64_t limit,
                                                        bool suffixes)
 {
-    ForeignStringsError error = arena == 0 || output == 0 || (input_count != 0 && inputs == 0) || !foreign_strings_path_valid(path) ?
+    ForeignStringsError error = arena == 0 || output == 0 || (input_count != 0 && inputs == 0) ?
                                 FOREIGN_STRINGS_ERROR_INPUT : FOREIGN_STRINGS_ERROR_NONE;
     const uint64_t start = arena != 0 ? arena->length : 0;
     ForeignStrings strings = { .input_count = input_count };
     if (error == FOREIGN_STRINGS_ERROR_NONE)
     {
-        error = foreign_strings_count(inputs, input_count, path, &strings.count);
+        error = foreign_strings_count(inputs, input_count, &strings.count);
     }
     if (error == FOREIGN_STRINGS_ERROR_NONE)
     {
@@ -1308,19 +1293,8 @@ static ForeignStringsError foreign_strings_build_below(const ForeignStringInput*
     };
     if (error == FOREIGN_STRINGS_ERROR_NONE)
     {
-        foreign_strings_entries(inputs, input_count, path, &strings, pointers, sections);
-        if (path == FOREIGN_PATH_VECTOR)
-        {
-            link_hash_names(pointers, strings.lengths, strings.count, hashes);
-        }
-        else
-        {
-            #pragma clang loop vectorize(disable) interleave(disable)
-            for (uint32_t entry = 0; entry < strings.count; entry += 1)
-            {
-                hashes[entry] = link_hash(pointers[entry], strings.lengths[entry]);
-            }
-        }
+        foreign_strings_entries(inputs, input_count, &strings, pointers, sections);
+        link_hash_names(pointers, strings.lengths, strings.count, hashes);
         const uint64_t heads_mark = scratch.arena->length;
         error = !suffixes || foreign_strings_block_heads(inputs, &strings, pointers, sections, &blocks) ? FOREIGN_STRINGS_ERROR_NONE : FOREIGN_STRINGS_ERROR_MEMORY;
         // With no head written, all that the block heads pushed is dead, and the probe table takes its pages, which
@@ -1374,9 +1348,9 @@ static ForeignStringsError foreign_strings_build_below(const ForeignStringInput*
     return error;
 }
 
-static ForeignStringsError foreign_strings_build(const ForeignStringInput* inputs, uint32_t input_count, ForeignPath path, Arena* arena, ForeignStrings* output)
+static ForeignStringsError foreign_strings_build(const ForeignStringInput* inputs, uint32_t input_count, Arena* arena, ForeignStrings* output)
 {
-    return foreign_strings_build_below(inputs, input_count, path, arena, output, UINT64_MAX, true);
+    return foreign_strings_build_below(inputs, input_count, arena, output, UINT64_MAX, true);
 }
 
 static bool foreign_strings_entry(const ForeignStrings* strings, uint32_t input, uint64_t offset, uint32_t* entry)

@@ -21,8 +21,8 @@ static void builtin_intrinsic_catalog_test_filter(BuiltinIntrinsicCatalogTest* t
             expected[hash / 64] |= UINT64_C(1) << (hash % 64);
         }
         const uint32_t mask = (1u << count) - 1u;
-        builtin_intrinsic_catalog_test_expect(test, builtin_intrinsic_filter_candidates(names, count, true) == mask &&
-            builtin_intrinsic_filter_candidates(names, count, false) == mask, "every catalog name survives both filter twins, including plain libc names");
+        builtin_intrinsic_catalog_test_expect(test, builtin_intrinsic_filter_candidates(names, count) == mask,
+            "every catalog name survives the filter, including plain libc names");
         builtin_intrinsic_lookup_batch(names, outputs, count);
         for (uint32_t i = 0; i < count; i += 1)
         {
@@ -32,8 +32,7 @@ static void builtin_intrinsic_catalog_test_filter(BuiltinIntrinsicCatalogTest* t
     }
     builtin_intrinsic_catalog_test_expect(test, memcmp(expected, builtin_intrinsic_filter_bits, sizeof(expected)) == 0,
         "checked-in filter is the exact deterministic projection of the current catalog");
-    builtin_intrinsic_catalog_test_expect(test, builtin_intrinsic_filter_candidates(NULL, 0, true) == 0 &&
-        builtin_intrinsic_filter_candidates(NULL, 0, false) == 0, "zero-sized filter input permits null");
+    builtin_intrinsic_catalog_test_expect(test, builtin_intrinsic_filter_candidates(NULL, 0) == 0, "zero-sized filter input permits null");
     builtin_intrinsic_lookup_batch(NULL, NULL, 0);
     for (uint32_t i = 0; i < BUSTER_BUILTIN_INTRINSIC_COUNT; i += 1)
     {
@@ -47,7 +46,7 @@ static void builtin_intrinsic_catalog_test_filter(BuiltinIntrinsicCatalogTest* t
             const BuiltinIntrinsicInfo* result = info;
             const BuiltinIntrinsicInfo* oracle = builtin_intrinsic_lookup(name.name, name.length);
             builtin_intrinsic_lookup_batch(&name, &result, 1);
-            builtin_intrinsic_catalog_test_expect(test, builtin_intrinsic_filter_candidates(&name, 1, false) == 1 && result == oracle,
+            builtin_intrinsic_catalog_test_expect(test, builtin_intrinsic_filter_candidates(&name, 1) == 1 && result == oracle,
                 "middle-byte fingerprint collisions still undergo exact bounded-name lookup");
             collisions += oracle == NULL;
         }
@@ -67,16 +66,15 @@ static void builtin_intrinsic_catalog_test_filter(BuiltinIntrinsicCatalogTest* t
         }
         for (uint32_t count = 1; count <= 8; count += 1)
         {
-            const uint32_t scalar = builtin_intrinsic_filter_candidates(names, count, true);
-            const uint32_t vector = builtin_intrinsic_filter_candidates(names, count, false);
-            builtin_intrinsic_catalog_test_expect(test, scalar == vector && (vector >> count) == 0,
+            const uint32_t candidates = builtin_intrinsic_filter_candidates(names, count);
+            builtin_intrinsic_catalog_test_expect(test, (candidates >> count) == 0,
                 "filter masks agree for every partial batch with no inactive bits");
             builtin_intrinsic_lookup_batch(names, outputs, count);
             for (uint32_t i = 0; i < count; i += 1)
             {
                 builtin_intrinsic_catalog_test_expect(test, outputs[i] == builtin_intrinsic_lookup(names[i].name, names[i].length),
                     "ordinary misses retain exact scalar/vector lookup identity");
-                rejections += (vector & (1u << i)) == 0;
+                rejections += (candidates & (1u << i)) == 0;
             }
         }
     }
@@ -110,8 +108,8 @@ static void builtin_intrinsic_catalog_test_filter(BuiltinIntrinsicCatalogTest* t
                 for (uint32_t count = 1; count <= 8; count += 1)
                 {
                     const BuiltinIntrinsicInfo* outputs[8];
-                    builtin_intrinsic_catalog_test_expect(test, builtin_intrinsic_filter_candidates(inputs, count, true) ==
-                        builtin_intrinsic_filter_candidates(inputs, count, false), "bounded short names, empty protected slices and null names agree");
+                    builtin_intrinsic_catalog_test_expect(test, builtin_intrinsic_filter_candidates(inputs, count) >> count == 0,
+                        "bounded short names, empty protected slices and null names agree");
                     builtin_intrinsic_lookup_batch(inputs, outputs, count);
                     for (uint32_t i = 0; i < count; i += 1)
                     {

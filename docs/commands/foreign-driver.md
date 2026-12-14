@@ -38,9 +38,10 @@ requirements. [Command index](README.md).
   inputs' DWARF (`foreign_debug.c`), which `-S` and `-s` leave out. It takes
   GCC's `collect2` LTO plugin options (`-plugin` for `liblto_plugin.so` or
   `LLVMgold.so`, and `-plugin-opt=...`) when no input needs the plugin, and
-  refuses a direct object or loaded archive member with a `.gnu.lto_*` or
-  `.llvm.lto` section, or raw LLVM bitcode, by input, member and section
-  (#816). `--no-undefined`/`--no-allow-shlib-undefined` (the last against
+  refuses a direct object or loaded archive member that is a slim LTO object
+  (one defining `__gnu_lto_slim`), or raw LLVM bitcode, by input, member and
+  section (#816). A fat LTO object's ordinary sections link and its
+  `.gnu.lto_*`/`.llvm.lto` sections drop (#5032). `--no-undefined`/`--no-allow-shlib-undefined` (the last against
   `--allow-shlib-undefined`) turn on the needed libraries' reference and
   version check for executable kinds (#4954; the raw default stays
   unchecked, #4947), and `--dynamic-list FILE` exports its listed defined

@@ -387,12 +387,12 @@ static ForeignLinkResult foreign_unwind_dedup_link_external(ForeignUnwindDedupLi
 }
 
 static __attribute__((unused)) ForeignLinkResult foreign_unwind_dedup_link(ForeignUnwindDedupLink* output, const Foreign* foreign, const ForeignLink* input,
-                                                                         const ForeignGcRoots* roots, ForeignPath path, Arena* arena, Arena* name_arena)
+                                                                         const ForeignGcRoots* roots, Arena* arena, Arena* name_arena)
 {
     const uint64_t saved = arena != 0 ? arena->length : 0;
     const uint64_t saved_names = name_arena != 0 ? name_arena->length : 0;
     const bool arguments = output != 0 && foreign != 0 && input != 0 && roots != 0 && arena != 0 && name_arena != 0 &&
-                           &output->converted != input && (path == FOREIGN_PATH_EXACT || path == FOREIGN_PATH_VECTOR);
+                           &output->converted != input;
     ForeignLinkResult result = { .error = arguments ? FOREIGN_LINK_ERROR_NONE : FOREIGN_LINK_ERROR_INPUT };
     if (result.error == FOREIGN_LINK_ERROR_NONE && (!foreign->started || foreign->failure.error != FOREIGN_ERROR_NONE || input->names == 0 || input->objects == 0 ||
                                                   input->link.error != LINK_ERROR_NONE || input->link.atoms.count == 0 || input->link.symbols.count == 0 ||
@@ -482,7 +482,7 @@ static __attribute__((unused)) ForeignLinkResult foreign_unwind_dedup_link(Forei
     }
     if (result.error == FOREIGN_LINK_ERROR_NONE)
     {
-        result = foreign_gc_link_frames(&frames, foreign, input, path, scratch.arena);
+        result = foreign_gc_link_frames(&frames, foreign, input, scratch.arena);
     }
     if (result.error == FOREIGN_LINK_ERROR_NONE)
     {
@@ -490,7 +490,7 @@ static __attribute__((unused)) ForeignLinkResult foreign_unwind_dedup_link(Forei
         {
             current[atom] = frames.frames[atom] != 0 ? &frames.frames[atom]->current : 0;
         }
-        const ForeignUnwindResult planned = foreign_unwind_dedup_plan(&input->link, current, pins, section_symbols, path, arena, &built.plan);
+        const ForeignUnwindResult planned = foreign_unwind_dedup_plan(&input->link, current, pins, section_symbols, arena, &built.plan);
         result.error = planned.error == FOREIGN_UNWIND_ERROR_NONE ? FOREIGN_LINK_ERROR_NONE : planned.error == FOREIGN_UNWIND_ERROR_MEMORY ?
                        FOREIGN_LINK_ERROR_MEMORY : planned.error == FOREIGN_UNWIND_ERROR_UNSUPPORTED ? FOREIGN_LINK_ERROR_UNSUPPORTED : FOREIGN_LINK_ERROR_INPUT;
         result.import.offset = planned.offset;

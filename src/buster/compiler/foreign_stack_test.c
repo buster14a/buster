@@ -327,7 +327,7 @@ static void foreign_stack_test_case(ForeignTestTally* tally, const char* directo
         {
             const uint64_t iteration = arena->length;
             Foreign foreign;
-            foreign_run(&foreign, &command, path == 0 ? FOREIGN_PATH_EXACT : FOREIGN_PATH_VECTOR, foreign_test_lanes[l], 0);
+            foreign_run(&foreign, &command, foreign_test_lanes[l], 0);
             char detail[256];
             snprintf(detail, sizeof(detail), "%s, %s on %u lanes", fixture->name, path == 0 ? "exact" : "vector", foreign_test_lanes[l]);
             foreign_test_expect(tally, foreign.failure.error == FOREIGN_ERROR_NONE, "resolve stack fixture", detail);
@@ -456,7 +456,7 @@ static void foreign_stack_test_retry(ForeignTestTally* tally, const char* direct
         {
             const uint64_t iteration = arena->length;
             Foreign foreign;
-            foreign_run(&foreign, &command, path == 0 ? FOREIGN_PATH_EXACT : FOREIGN_PATH_VECTOR, foreign_test_lanes[l], 0);
+            foreign_run(&foreign, &command, foreign_test_lanes[l], 0);
             char detail[128];
             snprintf(detail, sizeof(detail), "invalid priority %s stack, %s on %u lanes", before ? "before" : "after",
                      path == 0 ? "exact" : "vector", foreign_test_lanes[l]);
@@ -483,7 +483,7 @@ static void foreign_stack_test_retry(ForeignTestTally* tally, const char* direct
                 {
                     // A reused output must be initialized even on the exact path.
                     objects[1].executable_stack_section = UINT32_MAX;
-                    const ImportResult imported = foreign_link_sections(&converted, input, 1, foreign.path, arena);
+                    const ImportResult imported = foreign_link_sections(&converted, input, 1, arena);
                     foreign_test_expect(tally, imported.error == IMPORT_ERROR_UNSUPPORTED && imported.section == priority &&
                                         imported.offset == input->elf.section_offset + (uint64_t)priority * sizeof(Elf64_Shdr) &&
                                         imported.type == SHT_INIT_ARRAY && imported.symbol == 0 && imported.relocation == 0,

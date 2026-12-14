@@ -188,21 +188,10 @@ static bool foreign_link_capacity(const Foreign* foreign, uint64_t bound_groups,
     for (uint32_t first = 0; first < foreign->names.count; first += 64)
     {
         const uint32_t count = foreign->names.count - first < 64 ? foreign->names.count - first : 64;
-        if (foreign->path == FOREIGN_PATH_VECTOR)
-        {
-            const __mmask64 mask = _bzhi_u64(~0ull, count);
-            const __m512i resolutions = _mm512_maskz_loadu_epi8(mask, foreign->names.resolution + first);
-            capacity->atoms += (uint32_t)__builtin_popcountll(_mm512_mask_cmpeq_epi8_mask(mask, resolutions, _mm512_set1_epi8(FOREIGN_RESOLUTION_COMMON)));
-            shared += (uint32_t)__builtin_popcountll(_mm512_mask_cmpeq_epi8_mask(mask, resolutions, _mm512_set1_epi8(FOREIGN_RESOLUTION_SHARED)));
-        }
-        else
-        {
-            for (uint32_t i = 0; i < count; i += 1)
-            {
-                capacity->atoms += foreign->names.resolution[first + i] == FOREIGN_RESOLUTION_COMMON ? 1 : 0;
-                shared += foreign->names.resolution[first + i] == FOREIGN_RESOLUTION_SHARED ? 1 : 0;
-            }
-        }
+        const __mmask64 mask = _bzhi_u64(~0ull, count);
+        const __m512i resolutions = _mm512_maskz_loadu_epi8(mask, foreign->names.resolution + first);
+        capacity->atoms += (uint32_t)__builtin_popcountll(_mm512_mask_cmpeq_epi8_mask(mask, resolutions, _mm512_set1_epi8(FOREIGN_RESOLUTION_COMMON)));
+        shared += (uint32_t)__builtin_popcountll(_mm512_mask_cmpeq_epi8_mask(mask, resolutions, _mm512_set1_epi8(FOREIGN_RESOLUTION_SHARED)));
     }
     *has_shared_names = shared != 0;
     // And _DYNAMIC (foreign_link_dynamic_symbol).
@@ -293,7 +282,7 @@ static uint32_t* foreign_link_order(const Foreign* foreign, Arena* arena)
 // An object's sections: an atom for each one with a class that the resolution kept. A section it discarded, a COMDAT
 // group's copy that lost, is checked as the others are and makes no atom, name or priority, so the atoms are dense in
 // section order with nothing to compact; a C++ link discards nearly every copy of an inline function's section.
-static ImportResult foreign_link_sections(ForeignLink* output, const ForeignObject* input, uint32_t id, ForeignPath path, Arena* arena)
+static ImportResult foreign_link_sections(ForeignLink* output, const ForeignObject* input, uint32_t id, Arena* arena)
 {
     ImportObject* object = &output->objects[id];
     Link* link = &output->link;
@@ -318,18 +307,15 @@ static ImportResult foreign_link_sections(ForeignLink* output, const ForeignObje
         const uint32_t first_atom = link->atoms.count;
         const uint32_t first_priority = link->priorities.count;
         bool vector = false;
-        // What the vector pass says of what it refuses, which the exact path says again.
+        // What the vector pass says of what it refuses, which the scalar pass says again.
         ImportResult refusal = { 0 };
-        if (path == FOREIGN_PATH_VECTOR)
+        vector = import_vector_sections(link, &input->elf, id, input->discarded, input->name_matches, input->classed_bits, input->sections_validated, object, 0, &refusal);
+        if (!vector)
         {
-            vector = import_vector_sections(link, &input->elf, id, input->discarded, input->name_matches, input->classed_bits, input->sections_validated, object, 0, &refusal);
-            if (!vector)
-            {
-                link->atoms.count = first_atom;
-                link->priorities.count = first_priority;
-                object->executable_stack_section = 0;
-                memset(object->section_atoms, 0, (uint64_t)object->section_count * sizeof(AtomId));
-            }
+            link->atoms.count = first_atom;
+            link->priorities.count = first_priority;
+            object->executable_stack_section = 0;
+            memset(object->section_atoms, 0, (uint64_t)object->section_count * sizeof(AtomId));
         }
         if (!vector)
         {
@@ -356,7 +342,7 @@ static void foreign_link_restore(Link* link, Arena* arena, ImportMark mark)
     arena_pop_to(arena, mark.arena);
 }
 
-static ImportResult foreign_link_locals(ForeignLink* output, const ForeignObject* input, uint32_t id, ForeignPath path, bool skip_local_hashes, Arena* arena)
+static ImportResult foreign_link_locals(ForeignLink* output, const ForeignObject* input, uint32_t id, bool skip_local_hashes, Arena* arena)
 {
     ImportSymbols symbols = input->symbols;
     symbols.count = input->first_global;
@@ -364,20 +350,17 @@ static ImportResult foreign_link_locals(ForeignLink* output, const ForeignObject
     ImportObject* object = &output->objects[id];
     ImportResult result = { 0 };
     bool vector = false;
-    if (path == FOREIGN_PATH_VECTOR)
+    // What the vector pass says of what it refuses, which the scalar pass says again.
+    ImportResult refusal = { 0 };
+    const ImportMark mark = import_mark(link, arena);
+    Scratch scratch = scratch_begin(arena);
+    vector = import_vector_symbols_mode(link, &input->elf, &symbols, id, BUSTER_LINK_SOURCE_FOREIGN_OBJECT, true, object, scratch.arena, &refusal, false,
+                                        skip_local_hashes);
+    scratch_end(scratch);
+    if (!vector)
     {
-        // What the vector pass says of what it refuses, which the exact path says again.
-        ImportResult refusal = { 0 };
-        const ImportMark mark = import_mark(link, arena);
-        Scratch scratch = scratch_begin(arena);
-        vector = import_vector_symbols_mode(link, &input->elf, &symbols, id, BUSTER_LINK_SOURCE_FOREIGN_OBJECT, true, object, scratch.arena, &refusal, false,
-                                            skip_local_hashes);
-        scratch_end(scratch);
-        if (!vector)
-        {
-            foreign_link_restore(link, arena, mark);
-            memset(object->symbols, 0, (uint64_t)symbols.count * sizeof(SymbolId));
-        }
+        foreign_link_restore(link, arena, mark);
+        memset(object->symbols, 0, (uint64_t)symbols.count * sizeof(SymbolId));
     }
     if (!vector)
     {
@@ -523,20 +506,10 @@ static bool foreign_link_undefined(const ForeignLink* output, const Foreign* for
                     {
                         const uint32_t n = (uint32_t)(count - first < BUSTER_IMPORT_BATCH ? count - first : BUSTER_IMPORT_BATCH);
                         uint64_t infos[BUSTER_IMPORT_BATCH];
-                        if (foreign->path == FOREIGN_PATH_VECTOR)
                         {
                             __m512i words[3];
                             import_load_records3(bytes.pointer + first * sizeof(Elf64_Rela), n, words);
                             import_store64(infos, words[1], n);
-                        }
-                        else
-                        {
-                            for (uint32_t lane = 0; lane < n; lane += 1)
-                            {
-                                Elf64_Rela relocation;
-                                memcpy(&relocation, bytes.pointer + (first + lane) * sizeof(Elf64_Rela), sizeof(relocation));
-                                infos[lane] = relocation.r_info;
-                            }
                         }
                         for (uint32_t lane = 0; lane < n; lane += 1)
                         {
@@ -924,14 +897,14 @@ static __attribute__((noinline)) bool foreign_link_relocations_unwind_entries(Im
     return import_fixup_pass_entries(pass, link, symbols, object, atom, entries, kinds, scratch, refusal);
 }
 
-static ImportResult foreign_link_relocations_range_checked(ForeignLink* output, const Foreign* foreign, uint32_t id, uint32_t reloc_begin, uint32_t reloc_end, ForeignPath path,
+static ImportResult foreign_link_relocations_range_checked(ForeignLink* output, const Foreign* foreign, uint32_t id, uint32_t reloc_begin, uint32_t reloc_end,
                                                             const ImportFixupCheck* check, bool* out_all_checked, Arena* arena)
 {
     const ForeignObject* input = &foreign->objects[id];
     Link* link = &output->link;
     ImportObject* object = &output->objects[id];
     ImportResult result = { 0 };
-    // What the vector pass says of what it refuses, which the exact path says again.
+    // What the vector pass says of what it refuses, which the scalar pass says again.
     ImportResult refusal = { 0 };
     const __m512i kinds = import_kind_table();
     ImportFixupCheck obj_check = { 0 };
@@ -944,7 +917,7 @@ static ImportResult foreign_link_relocations_range_checked(ForeignLink* output, 
     ImportFixupPass pass = import_fixup_pass_begin(link, &input->elf, &input->symbols, object);
     pass.unit = id;
     pass.check = active_check;
-    pass.all_checked = active_check != 0 && path != FOREIGN_PATH_EXACT;
+    pass.all_checked = active_check != 0;
     const bool has_unwind = output->unwind != 0;
     const bool need_unwind_refs = has_unwind && output->unwind_has_changed;
     Scratch scratch = scratch_begin(arena);
@@ -974,17 +947,17 @@ static ImportResult foreign_link_relocations_range_checked(ForeignLink* output, 
         if (result.error == IMPORT_ERROR_NONE)
         {
             bool taken = false;
-            if (unwind && path != FOREIGN_PATH_EXACT)
+            if (unwind)
             {
                 taken = foreign_link_relocations_unwind_entries(&pass, link, &input->symbols, object, atom, entries, kinds, scratch.arena, &refusal);
             }
-            else if (plain && path != FOREIGN_PATH_EXACT)
+            else if (plain)
             {
                 taken = import_fixup_pass_relocations(&pass, link, &input->elf, &input->symbols, section, object, kinds, scratch.arena, &refusal);
             }
             if (!taken)
             {
-                // The link's table has the pass's counts before the exact path adds to them, and the pass has the table's after.
+                // The link's table has the pass's counts before the scalar pass adds to them, and the pass has the table's after.
                 import_fixup_pass_end(&pass);
                 pass.all_checked = false;
                 if (unwind)
@@ -1010,10 +983,20 @@ static ImportResult foreign_link_relocations_range_checked(ForeignLink* output, 
     return result;
 }
 
-static __attribute__((unused)) ImportResult foreign_link_relocations_checked(ForeignLink* output, const Foreign* foreign, uint32_t id, ForeignPath path,
+static __attribute__((unused)) ImportResult foreign_link_relocations_range(ForeignLink* output, const Foreign* foreign, uint32_t id, uint32_t reloc_begin, uint32_t reloc_end, Arena* arena)
+{
+    return foreign_link_relocations_range_checked(output, foreign, id, reloc_begin, reloc_end, 0, 0, arena);
+}
+
+static __attribute__((unused)) ImportResult foreign_link_relocations_checked(ForeignLink* output, const Foreign* foreign, uint32_t id,
                                                                              const ImportFixupCheck* check, bool* out_all_checked, Arena* arena)
 {
-    return foreign_link_relocations_range_checked(output, foreign, id, 0, foreign->objects[id].relocation_count, path, check, out_all_checked, arena);
+    return foreign_link_relocations_range_checked(output, foreign, id, 0, foreign->objects[id].relocation_count, check, out_all_checked, arena);
+}
+
+static __attribute__((unused)) ImportResult foreign_link_relocations(ForeignLink* output, const Foreign* foreign, uint32_t id, Arena* arena)
+{
+    return foreign_link_relocations_range_checked(output, foreign, id, 0, foreign->objects[id].relocation_count, 0, 0, arena);
 }
 
 // Preserve the resolver's needed-library choices, including an unversioned as-needed DSO. Original ELF version
@@ -2720,7 +2703,7 @@ static void foreign_link_build_objects(ForeignLinkBuild* build)
     Arena* arena = build->arena;
     const uint32_t* order = build->order;
     ForeignLinkResult result = build->result;
-    const bool prefetch = foreign->path == FOREIGN_PATH_VECTOR;
+    const bool prefetch = true;
     for (uint32_t at = 0; result.error == FOREIGN_LINK_ERROR_NONE && at < foreign->object_count; at += 1)
     {
         if (prefetch && at + BUSTER_FOREIGN_LINK_PREFETCH < foreign->object_count)
@@ -2731,7 +2714,7 @@ static void foreign_link_build_objects(ForeignLinkBuild* build)
         const ForeignObject* input = &foreign->objects[id];
         if (id != 0 && input->library == 0)
         {
-            result.import = foreign_link_sections(output, input, id, foreign->path, arena);
+            result.import = foreign_link_sections(output, input, id, arena);
             const uint32_t stack_section = output->objects[id].executable_stack_section;
             const bool stack_refused = result.import.error == IMPORT_ERROR_NONE && stack_section != 0 && build->options.executable_stack == 0;
             if (stack_refused)
@@ -2749,7 +2732,7 @@ static void foreign_link_build_objects(ForeignLinkBuild* build)
             }
             if (result.import.error == IMPORT_ERROR_NONE)
             {
-                result.import = foreign_link_locals(output, input, id, foreign->path, build->options.skip_local_hashes, arena);
+                result.import = foreign_link_locals(output, input, id, build->options.skip_local_hashes, arena);
             }
             result.error = stack_refused ? FOREIGN_LINK_ERROR_EXEC_STACK :
                            result.import.error != IMPORT_ERROR_NONE ? FOREIGN_LINK_ERROR_IMPORT : FOREIGN_LINK_ERROR_NONE;
@@ -3253,7 +3236,7 @@ static ForeignLinkResult foreign_link_build_mode(ForeignLink* output, const Fore
         .options = options,
         .start = foreign_now(),
     };
-    if (foreign->path == FOREIGN_PATH_VECTOR && foreign->lanes > 1)
+    if (foreign->lanes > 1)
     {
         foreign_link_build_lanes(&build, foreign->lanes);
     }
@@ -3316,7 +3299,7 @@ static ForeignLinkResult foreign_link_build_mode(ForeignLink* output, const Fore
             {
                 build.result.error = FOREIGN_LINK_ERROR_MEMORY;
             }
-            else if (foreign->path == FOREIGN_PATH_VECTOR)
+            else
             {
                 const uint64_t qwords = ((uint64_t)output->link.symbols.count + 63) / 64;
                 const uint64_t words = qwords * 2;
@@ -3377,7 +3360,7 @@ static ForeignLinkResult foreign_link_build_mode(ForeignLink* output, const Fore
                     obj_check = &cached_check;
                 }
                 bool obj_checked = false;
-                build.result.import = foreign_link_relocations_checked(output, foreign, id, foreign->path, obj_check, &obj_checked, arena);
+                build.result.import = foreign_link_relocations_checked(output, foreign, id, obj_check, &obj_checked, arena);
                 build.result.error = build.result.import.error != IMPORT_ERROR_NONE ? FOREIGN_LINK_ERROR_IMPORT : FOREIGN_LINK_ERROR_NONE;
                 build.result.object = build.result.error != FOREIGN_LINK_ERROR_NONE ? id : 0;
                 all_checked = all_checked && obj_checked;
@@ -3494,6 +3477,23 @@ static ForeignLinkResult foreign_link_build_mode(ForeignLink* output, const Fore
                 if (named != 0 && !exists)
                 {
                     (void)link_add_symbol(&output->link, named, 0, 0, 0, BUSTER_LINK_SYMBOL_GLOBAL, BUSTER_LINK_SOURCE_ABSOLUTE);
+                }
+            }
+        }
+        // HIDDEN and PROVIDE_HIDDEN names (#5053) take hidden visibility on their symbols: local binding with it,
+        // as GNU ld writes hidden symbols among the locals.
+        for (uint32_t i = 0; i < output->script->hidden_count; i += 1)
+        {
+            const String8 name = output->script->hidden[i];
+            for (SymbolId s = 1; s < output->link.symbols.count; s += 1)
+            {
+                const NameId named = output->link.symbols.name[s];
+                if (named != 0 && output->link.names.length[named] == name.length &&
+                    memcmp(output->link.names.bytes[named], name.pointer, name.length) == 0)
+                {
+                    output->link.symbols.flags[s] =
+                        (uint8_t)((output->link.symbols.flags[s] & ~(BUSTER_LINK_SYMBOL_VISIBILITY | BUSTER_LINK_SYMBOL_BINDING)) | BUSTER_LINK_SYMBOL_LOCAL |
+                                  BUSTER_LINK_SYMBOL_HIDDEN);
                 }
             }
         }
