@@ -4387,6 +4387,27 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
         }
     }
     {
+        // --require-defined (#5034): a defined name links, an absent one is refused by name after the
+        // resolution, as GNU ld words it; --undefined-version is taken without effect.
+        char* defined_arguments[] = {
+            (char*)"-static",
+            files->objects[FOREIGN_DRIVER_TEST_START],
+            (char*)"--require-defined=_start",
+            (char*)"--undefined-version",
+        };
+        foreign_driver_test_invoke(tally, directory, "require_defined", "-o", defined_arguments, BUSTER_ARRAY_LENGTH(defined_arguments), true, 42, arena);
+        char* missing_arguments[] = {
+            (char*)"-static",
+            files->objects[FOREIGN_DRIVER_TEST_START],
+            (char*)"--require-defined",
+            (char*)"driver_nosuch",
+        };
+        const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "require_defined_missing", missing_arguments,
+                                                                  BUSTER_ARRAY_LENGTH(missing_arguments), arena);
+        foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "required symbol `driver_nosuch' not defined"),
+                            "--require-defined refuses an undefined name by name", diagnostic.pointer);
+    }
+    {
         // -Map/--cref (#5034): the map file carries the memory configuration, the output sections with
         // their input sections, and driver_pick's cross-reference lines (defined in FIRST, called by CALL).
         ForeignTestPath map_path;
@@ -5651,6 +5672,30 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
         const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "wrap_absent", unwrapped, BUSTER_ARRAY_LENGTH(unwrapped), arena);
         foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "undefined symbol: __real_driver_wrapped"),
                             "without --wrap the __real_ reference is undefined", diagnostic.pointer);
+    }
+    {
+        // --no-eh-frame-hdr (#5034): no .eh_frame_hdr section with it, one without; --eh-frame-hdr last wins.
+        char* plain[] = { files->objects[FOREIGN_DRIVER_TEST_START] };
+        const String8 with_hdr = foreign_driver_test_invoke(tally, directory, "eh_frame_hdr_default", "-o", plain, BUSTER_ARRAY_LENGTH(plain), true, 42, arena);
+        char* suppressed[] = {
+            (char*)"--no-eh-frame-hdr",
+            files->objects[FOREIGN_DRIVER_TEST_START],
+        };
+        const String8 without_hdr = foreign_driver_test_invoke(tally, directory, "eh_frame_hdr_suppressed", "-o", suppressed, BUSTER_ARRAY_LENGTH(suppressed), true, 42, arena);
+        char* restored[] = {
+            (char*)"--no-eh-frame-hdr",
+            (char*)"--eh-frame-hdr",
+            files->objects[FOREIGN_DRIVER_TEST_START],
+        };
+        const String8 restored_hdr = foreign_driver_test_invoke(tally, directory, "eh_frame_hdr_restored", "-o", restored, BUSTER_ARRAY_LENGTH(restored), true, 42, arena);
+        const ExecutableTestImage plain_image = executable_test_image_of(with_hdr, ET_EXEC);
+        const ExecutableTestImage suppressed_image = executable_test_image_of(without_hdr, ET_EXEC);
+        const ExecutableTestImage restored_image = executable_test_image_of(restored_hdr, ET_EXEC);
+        foreign_test_expect(tally,
+                            plain_image.valid && executable_test_section(&plain_image, ".eh_frame_hdr") != 0 &&
+                                suppressed_image.valid && executable_test_section(&suppressed_image, ".eh_frame_hdr") == 0 &&
+                                restored_image.valid && executable_test_section(&restored_image, ".eh_frame_hdr") != 0,
+                            "--no-eh-frame-hdr suppresses .eh_frame_hdr, --eh-frame-hdr last restores it", "eh_frame_hdr");
     }
     {
         // -b binary (#5034): the blob is embedded as a synthetic object whose _binary_ symbols carry its
