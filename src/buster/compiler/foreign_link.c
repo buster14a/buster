@@ -115,6 +115,7 @@ typedef struct ForeignLinkBounds ForeignLinkBounds;
 static bool foreign_link_bounded(const ForeignLinkBounds* plan, uint32_t name);
 static bool foreign_link_deferred(const ForeignLinkBounds* plan, uint32_t name);
 
+static const uint8_t* foreign_link_discarded_with_abi(const Foreign* foreign, const ForeignObject* input, Arena* arena);
 static __attribute__((unused)) ForeignLinkResult foreign_link_build(ForeignLink* output, const Foreign* foreign, Arena* arena, Arena* name_arena);
 static __attribute__((unused)) ForeignLinkResult foreign_link_build_dynamic(ForeignLink* output, const Foreign* foreign, Arena* arena, Arena* name_arena, String8 interpreter);
 // What the caller asks of a conversion: for a static link, the entry's name and the caller's word that the output's own
@@ -279,7 +280,7 @@ static uint32_t* foreign_link_order(const Foreign* foreign, Arena* arena)
 // An object's sections: an atom for each one with a class that the resolution kept. A section it discarded, a COMDAT
 // group's copy that lost, is checked as the others are and makes no atom, name or priority, so the atoms are dense in
 // section order with nothing to compact; a C++ link discards nearly every copy of an inline function's section.
-static ImportResult foreign_link_sections(ForeignLink* output, const ForeignObject* input, uint32_t id, Arena* arena)
+static ImportResult foreign_link_sections(ForeignLink* output, const Foreign* foreign, const ForeignObject* input, uint32_t id, Arena* arena)
 {
     ImportObject* object = &output->objects[id];
     Link* link = &output->link;
@@ -303,10 +304,11 @@ static ImportResult foreign_link_sections(ForeignLink* output, const ForeignObje
         memset(object->symbols, 0, (uint64_t)object->symbol_count * sizeof(SymbolId));
         const uint32_t first_atom = link->atoms.count;
         const uint32_t first_priority = link->priorities.count;
+        const uint8_t* const discarded = foreign_link_discarded_with_abi(foreign, input, arena);
         bool vector = false;
         // What the vector pass says of what it refuses, which the scalar pass says again.
         ImportResult refusal = { 0 };
-        vector = import_vector_sections(link, &input->elf, id, input->discarded, input->name_matches, input->classed_bits, input->sections_validated, object, 0, &refusal);
+        vector = import_vector_sections(link, &input->elf, id, discarded, input->name_matches, input->classed_bits, input->sections_validated, object, 0, &refusal);
         if (!vector)
         {
             link->atoms.count = first_atom;
@@ -316,7 +318,7 @@ static ImportResult foreign_link_sections(ForeignLink* output, const ForeignObje
         }
         if (!vector)
         {
-            result = import_sections(link, &input->elf, id, input->discarded, object);
+            result = import_sections(link, &input->elf, id, discarded, object);
         }
     }
     return result;
@@ -371,7 +373,7 @@ static ImportResult foreign_link_locals(ForeignLink* output, const ForeignObject
 // lane 0 placed. False where foreign_link_sections and foreign_link_locals would take the exact path or refuse the
 // object (an executable stack's request among them): the exact path pushes names from the link's one arena, which
 // lanes can't share, so the calling thread then takes every object in order, as it does without lanes.
-static __attribute__((unused)) bool foreign_link_object_vector(ForeignLink* output, const ForeignObject* input, uint32_t id, AtomId lane_atom_base,
+static __attribute__((unused)) bool foreign_link_object_vector(ForeignLink* output, const Foreign* foreign, const ForeignObject* input, uint32_t id, AtomId lane_atom_base,
                                                                bool skip_local_hashes)
 {
     ImportObject* object = &output->objects[id];
@@ -386,7 +388,7 @@ static __attribute__((unused)) bool foreign_link_object_vector(ForeignLink* outp
     Scratch scratch = scratch_begin(0);
     // What a pass says of what it refuses: the calling thread's read says it again.
     ImportResult refusal = { 0 };
-    bool result = import_vector_sections_mode(link, &input->elf, id, input->discarded, input->name_matches, input->classed_bits, input->sections_validated,
+    bool result = import_vector_sections_mode(link, &input->elf, id, foreign_link_discarded_with_abi(foreign, input, scratch.arena), input->name_matches, input->classed_bits, input->sections_validated,
                                               object, 0, &refusal, true, lane_atom_base);
     result = result && object->executable_stack_section == 0;
     result = result && import_vector_symbols_mode(link, &input->elf, &symbols, id, BUSTER_LINK_SOURCE_FOREIGN_OBJECT, true, object, scratch.arena, &refusal, true,
@@ -1093,8 +1095,9 @@ static ForeignLinkError foreign_link_libraries(ForeignLink* output, const Foreig
 // the same address (environ's _environ and __environ) are defined at the copy too and exported, as lld defines them
 // (its getSymbolsAt), so that a reference to any of them finds the one object. The copy is aligned as lld aligns it, by
 // the largest power of two that divides the definition's address, at most its section's alignment, and it is as large
-// as the largest of its names. A function reached that way would need a canonical PLT entry, and a definition of no
-// size can't be copied: both are refused, naming the symbol.
+// as the largest of its names. A function reached that way would need a canonical PLT entry instead: in a
+// position-dependent executable the writer makes one (#4950), elsewhere the function is refused, naming the
+// symbol, as is a definition of no size, which can't be copied.
 //
 // Classify 64 relocation kinds at a time, including the final partial block. A call
 // to an imported function uses its PLT entry. Other direct uses of imports need copies.
@@ -1297,7 +1300,7 @@ static bool foreign_link_define_copy(Link* link, SymbolId symbol, AtomId atom, u
     return result;
 }
 
-static ForeignLinkResult foreign_link_copies_marked(ForeignLink* output, const Foreign* foreign, Arena* arena, Arena* scratch_arena, const uint32_t* copied, uint64_t marked)
+static ForeignLinkResult foreign_link_copies_marked(ForeignLink* output, const Foreign* foreign, Arena* arena, Arena* scratch_arena, const uint32_t* copied, uint64_t marked, bool position_dependent)
 {
     ForeignLinkResult result = { 0 };
     Link* link = &output->link;
@@ -1351,10 +1354,18 @@ static ForeignLinkResult foreign_link_copies_marked(ForeignLink* output, const F
                                         (exports->flags[e] & BUSTER_LINK_SYMBOL_VISIBILITY) == BUSTER_LINK_SYMBOL_PROTECTED;
             const bool copyable = names->resolution[name] == FOREIGN_RESOLUTION_SHARED && exports->value != 0 && exports->size[e] != 0 &&
                                   (exports->flags[e] & BUSTER_LINK_SYMBOL_TYPE) != BUSTER_LINK_SYMBOL_FUNCTION && !protected_copy;
-            if (!copyable)
+            // A function a position-dependent executable reaches by its address takes a canonical PLT entry
+            // instead of a copy (#4950): the writer makes it, as it makes a call's stub.
+            const bool canonical = position_dependent && names->resolution[name] == FOREIGN_RESOLUTION_SHARED &&
+                                   (exports->flags[e] & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_FUNCTION;
+            if (!copyable && !canonical)
             {
                 result.error = protected_copy ? FOREIGN_LINK_ERROR_COPY_PROTECTED : FOREIGN_LINK_ERROR_UNSUPPORTED;
                 result.name = name + 1;
+                continue;
+            }
+            if (canonical)
+            {
                 continue;
             }
             const uint64_t value = exports->value[e];
@@ -1451,7 +1462,7 @@ static ForeignLinkResult foreign_link_copies_marked(ForeignLink* output, const F
     return result;
 }
 
-static ForeignLinkResult foreign_link_copies(ForeignLink* output, const Foreign* foreign, Arena* arena, bool has_shared_names)
+static ForeignLinkResult foreign_link_copies(ForeignLink* output, const Foreign* foreign, Arena* arena, bool has_shared_names, bool position_dependent)
 {
     ForeignLinkResult result = { 0 };
     Link* link = &output->link;
@@ -1470,7 +1481,7 @@ static ForeignLinkResult foreign_link_copies(ForeignLink* output, const Foreign*
     }
     if (result.error == FOREIGN_LINK_ERROR_NONE)
     {
-        result = foreign_link_copies_marked(output, foreign, arena, scratch.arena, copied, marked);
+        result = foreign_link_copies_marked(output, foreign, arena, scratch.arena, copied, marked, position_dependent);
     }
     scratch_end(scratch);
     return result;
@@ -2334,6 +2345,48 @@ static String8 foreign_link_abi_note(const Foreign* foreign)
     return result;
 }
 
+// The discarded bitset for `input`'s sections with the .note.ABI-tag ones marked (#5052) when the writer will
+// emit its own ABI note from the same inputs (foreign_link_abi_note): the input sections then make no atoms, so
+// the note reaches the output once (in the writer's section) instead of twice. The input's own bitset when there
+// is no such note or no such section. `arena` owns a supplement copy when one is made.
+static const uint8_t* foreign_link_discarded_with_abi(const Foreign* foreign, const ForeignObject* input, Arena* arena)
+{
+    const uint8_t* result = input->discarded;
+    if (foreign_link_abi_note(foreign).length != 0)
+    {
+        bool any = false;
+        for (uint32_t section = 1; section < input->elf.section_count && !any; section += 1)
+        {
+            const Elf64_Shdr header = import_section_header(&input->elf, section);
+            String8 name = { 0 };
+            any = import_section_name(&input->elf, &header, &name) && import_equal(name, ".note.ABI-tag");
+        }
+        if (any)
+        {
+            uint8_t* const copy = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, input->elf.section_count);
+            if (copy != 0)
+            {
+                memset(copy, 0, input->elf.section_count);
+                if (result != 0)
+                {
+                    memcpy(copy, result, input->elf.section_count);
+                }
+                for (uint32_t section = 1; section < input->elf.section_count; section += 1)
+                {
+                    const Elf64_Shdr header = import_section_header(&input->elf, section);
+                    String8 name = { 0 };
+                    if (import_section_name(&input->elf, &header, &name) && import_equal(name, ".note.ABI-tag"))
+                    {
+                        copy[section] = 1;
+                    }
+                }
+                result = copy;
+            }
+        }
+    }
+    return result;
+}
+
 // The link's symbol of a global name, or 0.
 static SymbolId foreign_link_symbol(const ForeignLink* output, const Foreign* foreign, const char* text)
 {
@@ -2409,7 +2462,7 @@ static void foreign_link_dynamic_unmark_copies(const ForeignLink* output, const 
 }
 
 static uint32_t foreign_link_dynamic_collect_range(const ForeignLink* output, const Foreign* foreign, const uint8_t* marked,
-                                                   uint64_t begin, uint64_t end, SymbolId* out_exports)
+                                                   uint64_t begin, uint64_t end, SymbolId* out_exports, const uint64_t* canonical)
 {
     const LinkSymbols* symbols = &output->link.symbols;
     uint32_t count = 0;
@@ -2419,7 +2472,9 @@ static uint32_t foreign_link_dynamic_collect_range(const ForeignLink* output, co
         if (marked[n] != 0)
         {
             const SymbolId symbol = output->names[n];
-            const bool defined = symbol != 0 && (symbols->atom[symbol] != 0 || symbols->source[symbol] == BUSTER_LINK_SOURCE_ABSOLUTE);
+            // A canonical PLT entry's symbol (#4950) is exported at its stub though it has no atom here.
+            const bool defined = symbol != 0 && (symbols->atom[symbol] != 0 || symbols->source[symbol] == BUSTER_LINK_SOURCE_ABSOLUTE ||
+                                                 (canonical != 0 && (canonical[symbol / 64] >> (symbol % 64) & 1) != 0));
             const uint8_t visibility = symbols->flags[symbol] & BUSTER_LINK_SYMBOL_VISIBILITY;
             if (defined && (visibility == BUSTER_LINK_SYMBOL_DEFAULT || visibility == BUSTER_LINK_SYMBOL_PROTECTED))
             {
@@ -2502,7 +2557,7 @@ static bool foreign_link_pattern_listed(const String8* patterns, uint32_t count,
     return result;
 }
 
-static ForeignLinkError foreign_link_dynamic_finish(ForeignLink* output, const Foreign* foreign, Arena* arena, ForeignLinkOptions options)
+static ForeignLinkError foreign_link_dynamic_finish(ForeignLink* output, const Foreign* foreign, Arena* arena, ForeignLinkOptions options, bool position_dependent)
 {
     Scratch scratch = scratch_begin(arena);
     uint8_t* marked = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint8_t, foreign->names.count);
@@ -2568,8 +2623,46 @@ static ForeignLinkError foreign_link_dynamic_finish(ForeignLink* output, const F
                 }
             }
         }
+        uint64_t* canonical = 0;
+        if (position_dependent)
+        {
+            // Canonical PLT entries (#4950): an imported function a PC32, PC64, ABS32 or ABS32S fixup reaches
+            // is exported at its stub, so however the library refers to it binds there too.
+            const uint64_t canonical_words = (output->link.symbols.count + 63) / 64;
+            canonical = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint64_t, canonical_words);
+            if (canonical != 0)
+            {
+                memset(canonical, 0, canonical_words * sizeof(uint64_t));
+                for (FixupId f = 1; f < output->link.fixups.count; f += 1)
+                {
+                    const uint8_t kind = output->link.fixups.kind[f] & BUSTER_LINK_FIXUP_KIND;
+                    const SymbolId target = output->link.fixups.target[f];
+                    if ((kind == BUSTER_LINK_FIXUP_PC32 || kind == BUSTER_LINK_FIXUP_PC64 || kind == BUSTER_LINK_FIXUP_ABS32 ||
+                         kind == BUSTER_LINK_FIXUP_ABS32S) &&
+                        output->link.symbols.source[target] == BUSTER_LINK_SOURCE_FOREIGN_SHARED &&
+                        (output->link.symbols.flags[target] & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_FUNCTION)
+                    {
+                        canonical[target / 64] |= 1ull << (target % 64);
+                    }
+                }
+                for (uint32_t n = 0; n < foreign->names.count; n += 1)
+                {
+                    const SymbolId symbol = output->names[n];
+                    if (foreign->names.resolution[n] == FOREIGN_RESOLUTION_SHARED &&
+                        (canonical[symbol / 64] >> (symbol % 64) & 1) != 0 && marked[n] == 0)
+                    {
+                        marked[n] = 1;
+                        marked_count += 1;
+                    }
+                }
+            }
+            else
+            {
+                result = FOREIGN_LINK_ERROR_MEMORY;
+            }
+        }
         foreign_link_dynamic_unmark_copies(output, foreign, marked);
-        const uint32_t count = marked_count != 0 ? foreign_link_dynamic_collect_range(output, foreign, marked, 0, foreign->names.count, exports) : 0;
+        const uint32_t count = marked_count != 0 ? foreign_link_dynamic_collect_range(output, foreign, marked, 0, foreign->names.count, exports, canonical) : 0;
         foreign_link_dynamic_apply(output, foreign, exports, versions, count);
     }
     scratch_end(scratch);
@@ -2711,7 +2804,7 @@ static void foreign_link_build_objects(ForeignLinkBuild* build)
         const ForeignObject* input = &foreign->objects[id];
         if (id != 0 && input->library == 0)
         {
-            result.import = foreign_link_sections(output, input, id, arena);
+            result.import = foreign_link_sections(output, foreign, input, id, arena);
             // A kept .preinit_array in a shared library is refused by input and section, as GNU ld refuses it
             // (#5027): a discarded copy (a losing COMDAT group) made no atom and does not refuse.
             uint32_t preinit_section = 0;
@@ -3207,7 +3300,7 @@ static void foreign_link_build_finish(ForeignLinkBuild* build)
 {
     if (build->result.error == FOREIGN_LINK_ERROR_NONE && runtime_kind_is_dynamic_executable(build->kind))
     {
-        build->result.error = foreign_link_dynamic_finish(build->output, build->foreign, build->arena, build->options);
+        build->result.error = foreign_link_dynamic_finish(build->output, build->foreign, build->arena, build->options, build->kind == RUNTIME_KIND_NO_PIE);
         // -no-pie's: an ET_EXEC at a fixed address, with a dynamic PIE's dynamic metadata (#1503).
         build->output->dynamic.position_dependent = build->kind == RUNTIME_KIND_NO_PIE;
     }
@@ -3389,11 +3482,11 @@ static ForeignLinkResult foreign_link_build_mode(ForeignLink* output, const Fore
             if (all_checked)
             {
                 const uint64_t marked = copied != 0 ? foreign_link_mark_copies_count(&output->link, copied) : 0;
-                build.result = foreign_link_copies_marked(output, foreign, arena, build.scratch.arena, copied, marked);
+                build.result = foreign_link_copies_marked(output, foreign, arena, build.scratch.arena, copied, marked, kind == RUNTIME_KIND_NO_PIE);
             }
             else
             {
-                build.result = foreign_link_copies(output, foreign, arena, build.has_shared_names);
+                build.result = foreign_link_copies(output, foreign, arena, build.has_shared_names, kind == RUNTIME_KIND_NO_PIE);
             }
         }
         foreign_link_build_end_after_copies(&build);
