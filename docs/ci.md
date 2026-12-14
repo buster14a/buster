@@ -387,7 +387,12 @@ four steps, three of them `tools/ci/hosted-product.sh`'s:
 
 - `build`: the pragma oracle, the clang server and
   `./build.sh --config Release --jobs "$(nproc)"`, with the build step's checks
-  of `build/compiler`. A native row's shards run this same command. The
+  of `build/compiler`. The oracles build beside the compiler, at the lowest
+  priority, rather than before it (#4617): they were the step's first 10 to
+  12 s on every builder, and they take the CPU the build leaves idle, as while
+  its last part or the link runs alone. They are not cached, as on the 9700X
+  (above), and the row's products come from no cache. Their log follows the
+  build's, and their failure fails the step first. A native row's shards run this same command. The
   server's build exits 77 where a toolchain can't give it one copy of LLVM (a
   distribution's shared LLVM without clang's archives). With another clang that
   is a notice and no server, and the driver's checks run the oracle clang as
