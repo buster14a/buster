@@ -107,7 +107,7 @@ struct CheckTestDeprecatedWalk
 static void check_test_deprecated_walk_read(CheckTestDeprecatedWalk* walk, const char* source, uint32_t length, bool scalar)
 {
     const PPOptions options = { .language = { .standard = 2023, .gnu = true }, .no_standard_includes = true };
-    const ParseOptions parse_options = { .tree_only = true, .scalar = scalar };
+    const ParseOptions parse_options = { .tree_only = true};
     walk->arena = arena_reserve(UINT64_C(1) << 28);
     walk->scratch = arena_reserve(UINT64_C(1) << 28);
     const bool ready = walk->arena.base != 0 && walk->scratch.base != 0 && intern_initialize(&walk->identifiers) &&

@@ -367,7 +367,7 @@ static void check_init_test_source_language(CheckTest* test, const char* source,
         Arena output = arena_reserve(UINT64_C(1) << 22);
         Arena bytes = arena_reserve(UINT64_C(1) << 22);
         Arena scratch = arena_reserve(UINT64_C(1) << 24);
-        const ParseOptions parse_options = { .scalar = path == 0 };
+        const ParseOptions parse_options = { };
         bool ready = check_test_types_open(&types) && parse_initialize(&parser, &parse_options, pp_options.language);
         ready = ready && parse_translation_unit(&parser, &pp) && parser.errors == 0 && parser.fatal == PARSE_MESSAGE_NONE;
         CheckInput input = { 0 };

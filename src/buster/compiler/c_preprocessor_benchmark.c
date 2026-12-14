@@ -946,7 +946,7 @@ int run_preprocessor_benchmark(int argc, char** argv)
         only &= 1;
     }
     const bool parsed = !tables && !defines && embed == 0 && valid && file_count != 0 && with_input != 0 && only != 0 &&
-                        pp_parse_options(passed_count + 1, with_input, &options, &arena, &input, &output, &markers) && !options.scalar;
+                        pp_parse_options(passed_count + 1, with_input, &options, &arena, &input, &output, &markers);
     // clang's arguments (pp_clang_arguments): ours but --predefines, with ours' search for --buster-headers, whose links
     // go in a directory of their own under $TMPDIR (or /tmp).
     char ours[PATH_MAX];

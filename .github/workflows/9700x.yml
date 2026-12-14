@@ -567,7 +567,8 @@ jobs:
       # A pull request's or a candidate's every hosted job waited for these fixtures' 22 s (#2658): the glue job, beside
       # the rows, runs them instead, and the required aggregate requires it to have passed.
       fixtures: ${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
-      parent-objects: ${{ github.event_name == 'merge_group' }}
+      # A pull request's plain builder reads the passing queue runs' compiler objects too, and publishes none (#4617).
+      parent-objects: ${{ github.event_name == 'merge_group' || github.event_name == 'pull_request' }}
 
   test:
     name: Tests on Ubuntu 26.04 (${{ matrix.host_arch }}, ${{ matrix.sanitizer }}, O${{ matrix.optimization }})
@@ -628,9 +629,10 @@ jobs:
       sqlite-stable: ${{ needs.changes.outputs.sqlite_stable == 'true' }}
 
   # The fuzz campaigns: libFuzzer with ASan, UBSan and leaks, each of the frontend, the ELF import's override and the
-  # crash-replay proof. Each builds the compiler for its runner's CPU and runs it, so they draw AVX-512 runners as one
-  # pool of 3 items, one a campaign (drawn.yml's `fuzz` row, which holds their steps; #2924). Its verdict is the job
-  # the merge queue's coverage credits (tools/ci/nightly.c), and a failed campaign fails this call as its job did.
+  # crash-replay proof. They build the compiler for the explicit vector target and run it, so they draw an AVX-512
+  # runner, one item that runs the three in one tree, each campaign's entry recompiling main.c alone (drawn.yml's
+  # `fuzz` row, which holds their steps; #2924, #4616). Its verdict is the job the merge queue's coverage credits
+  # (tools/ci/nightly.c), and a failed campaign fails this call as its job did.
   fuzz:
     name: libFuzzer (ASan + UBSan + leaks)
     needs: [changes, evidence, policy, prepare-hosted-tools]

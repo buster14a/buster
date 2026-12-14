@@ -296,40 +296,33 @@ static bool foreign_driver_pipeline_test(const char* directory, Arena* arena)
             const bool dedup = (state & 1) != 0;
             const bool strings = (state & 2) != 0;
             String8 reference = { 0 };
-            for (uint32_t path = 0; path < 2; path += 1)
+            for (uint32_t lane = 0; lane < BUSTER_ARRAY_LENGTH(foreign_test_lanes); lane += 1)
             {
-                for (uint32_t lane = 0; lane < BUSTER_ARRAY_LENGTH(foreign_test_lanes); lane += 1)
+                char name[80];
+                char lanes[16];
+                snprintf(name, sizeof(name), "pipeline_gc%u_state%u_lanes%u", gc, state, foreign_test_lanes[lane]);
+                snprintf(lanes, sizeof(lanes), "%u", foreign_test_lanes[lane]);
+                char* arguments[16];
+                uint32_t count = 0;
+                for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(objects); i += 1)
                 {
-                    char name[80];
-                    char lanes[16];
-                    snprintf(name, sizeof(name), "pipeline_gc%u_state%u_path%u_lanes%u", gc, state, path, foreign_test_lanes[lane]);
-                    snprintf(lanes, sizeof(lanes), "%u", foreign_test_lanes[lane]);
-                    char* arguments[16];
-                    uint32_t count = 0;
-                    for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(objects); i += 1)
-                    {
-                        arguments[count++] = objects[i];
-                    }
-                    arguments[count++] = (char*)(gc != 0 ? "--gc-sections" : "--no-gc-sections");
-                    arguments[count++] = (char*)(dedup ? "--dedup-unwind" : "--no-dedup-unwind");
-                    arguments[count++] = (char*)(strings ? "--merge-strings" : "--no-merge-strings");
-                    arguments[count++] = (char*)"--lanes";
-                    arguments[count++] = lanes;
-                    if (path != 0)
-                    {
-                        arguments[count++] = (char*)"--scalar";
-                    }
-                    const String8 bytes = foreign_driver_test_invoke(&tally, directory, name, "-o", arguments, count, true, 42, arena);
-                    const ForeignDriverPipelineImage inspected = foreign_driver_pipeline_image(&tally, bytes, gc != 0, dedup, strings, name);
-                    if (path == 0 && lane == 0)
-                    {
-                        reference = bytes;
-                        controls[gc][state] = inspected;
-                    }
-                    else
-                    {
-                        foreign_test_expect(&tally, foreign_driver_test_same(reference, bytes), "complete combined-state output agrees across paths and lane counts", name);
-                    }
+                    arguments[count++] = objects[i];
+                }
+                arguments[count++] = (char*)(gc != 0 ? "--gc-sections" : "--no-gc-sections");
+                arguments[count++] = (char*)(dedup ? "--dedup-unwind" : "--no-dedup-unwind");
+                arguments[count++] = (char*)(strings ? "--merge-strings" : "--no-merge-strings");
+                arguments[count++] = (char*)"--lanes";
+                arguments[count++] = lanes;
+                const String8 bytes = foreign_driver_test_invoke(&tally, directory, name, "-o", arguments, count, true, 42, arena);
+                const ForeignDriverPipelineImage inspected = foreign_driver_pipeline_image(&tally, bytes, gc != 0, dedup, strings, name);
+                if (lane == 0)
+                {
+                    reference = bytes;
+                    controls[gc][state] = inspected;
+                }
+                else
+                {
+                    foreign_test_expect(&tally, foreign_driver_test_same(reference, bytes), "complete combined-state output agrees across lane counts", name);
                 }
             }
         }

@@ -22,7 +22,7 @@ static bool pp_test_raw_forced_include_contexts(const char* directory)
             FILE* stream = open_memstream(&diagnostics, &diagnostics_length);
             const PPOptions options = {
                 .language = { .standard = 2017, .gnu = true },
-                .scalar = scalar != 0,
+                
                 .diagnostics = stream,
             };
             bool checked = stream != NULL && intern_initialize(&table) && pp_initialize(&pp, &options, &table);

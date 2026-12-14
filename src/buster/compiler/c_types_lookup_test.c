@@ -2,7 +2,7 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
 // test-types' check of the member lookup (#591, c_types.c's TypeLookup). type_lookup_member, which takes each record's
-// scan or index, must give what its scalar twin (type_lookup_member_scalar) gives, what the walk (type_lookup_walk) gives,
+// scan or index, must give what the walk (type_lookup_walk) gives,
 // and what an oracle of the test's own gives, which lists a record's named members depth first through its anonymous
 // members, every occurrence in order, and takes the first with the name: the member, its offset and the qualifiers its
 // access inherits. On:
@@ -164,23 +164,21 @@ static bool type_lookup_test_name(TypeTestTally* tally, const TypeTable* table, 
             expected_qualifiers = entries[i].qualifiers;
         }
     }
-    uint64_t offsets[4] = { UINT64_MAX, UINT64_MAX, UINT64_MAX, UINT64_MAX };
-    uint32_t qualifiers[3] = { UINT32_MAX, UINT32_MAX, UINT32_MAX };
+    uint64_t offsets[3] = { UINT64_MAX, UINT64_MAX, UINT64_MAX };
+    uint32_t qualifiers[2] = { UINT32_MAX, UINT32_MAX };
     const uint32_t fast = type_lookup_member(table, record, name, &offsets[0], &qualifiers[0]);
-    const uint32_t twin = type_lookup_member_scalar(table, record, name, &offsets[1], &qualifiers[1]);
-    const uint32_t walked = type_lookup_walk(table, record, name, &offsets[2], &qualifiers[2]);
-    const uint32_t found = type_find_member(table, record, name, &offsets[3]);
-    bool same = fast == expected && twin == expected && walked == expected && found == expected;
-    for (uint32_t path = 0; path < 4; path += 1)
+    const uint32_t walked = type_lookup_walk(table, record, name, &offsets[1], &qualifiers[1]);
+    const uint32_t found = type_find_member(table, record, name, &offsets[2]);
+    bool same = fast == expected && walked == expected && found == expected;
+    for (uint32_t path = 0; path < 3; path += 1)
     {
-        same = same && offsets[path] == expected_offset && (path == 3 || qualifiers[path] == expected_qualifiers);
+        same = same && offsets[path] == expected_offset && (path == 2 || qualifiers[path] == expected_qualifiers);
     }
     counts->found += expected != 0;
     counts->absent += expected == 0;
     char detail[320];
-    snprintf(detail, sizeof(detail), "record %#x, name %u: member %u, offset %" PRIu64 ", qualifiers %u expected; lookup %u (%" PRIu64 ", %u), twin %u (%" PRIu64 ", %u), walk %u (%" PRIu64 ", %u), find %u (%" PRIu64 ")",
-             record, name, expected, expected_offset, expected_qualifiers, fast, offsets[0], qualifiers[0], twin, offsets[1], qualifiers[1], walked, offsets[2],
-             qualifiers[2], found, offsets[3]);
+    snprintf(detail, sizeof(detail), "record %#x, name %u: member %u, offset %" PRIu64 ", qualifiers %u expected; lookup %u (%" PRIu64 ", %u), walk %u (%" PRIu64 ", %u), find %u (%" PRIu64 ")",
+             record, name, expected, expected_offset, expected_qualifiers, fast, offsets[0], qualifiers[0], walked, offsets[1], qualifiers[1], found, offsets[2]);
     return type_test_expect(tally, same, check, detail);
 }
 
@@ -512,16 +510,15 @@ static void type_lookup_test_shared(TypeTestTally* tally)
         // Both leaves, every level's own name, and names no union has.
         for (uint32_t name = 1; same && name <= 100 + BUSTER_TYPE_LOOKUP_TEST_LEVELS + 2; name += name == 3 ? 98 : 1)
         {
-            uint64_t offsets[3] = { 0 };
-            uint32_t qualifiers[3] = { 0 };
+            uint64_t offsets[2] = { 0 };
+            uint32_t qualifiers[2] = { 0 };
             const uint32_t fast = type_lookup_member(table, top, name, &offsets[0], &qualifiers[0]);
-            const uint32_t twin = type_lookup_member_scalar(table, top, name, &offsets[1], &qualifiers[1]);
-            const uint32_t walked = type_lookup_walk(table, top, name, &offsets[2], &qualifiers[2]);
+            const uint32_t walked = type_lookup_walk(table, top, name, &offsets[1], &qualifiers[1]);
             const bool present = (name >= 1 && name <= 2) || (name > 100 && name <= 100 + BUSTER_TYPE_LOOKUP_TEST_LEVELS);
-            same = fast == twin && fast == walked && (offsets[0] | offsets[1] | offsets[2]) == 0 && (qualifiers[0] | qualifiers[1] | qualifiers[2]) == 0 &&
+            same = fast == walked && (offsets[0] | offsets[1]) == 0 && (qualifiers[0] | qualifiers[1]) == 0 &&
                    (fast != 0) == present && (fast == 0 || table->members.name[fast] == name);
             char detail[96];
-            snprintf(detail, sizeof(detail), "name %u: lookup %u, twin %u, walk %u", name, fast, twin, walked);
+            snprintf(detail, sizeof(detail), "name %u: lookup %u, walk %u", name, fast, walked);
             type_test_expect(tally, same, check, detail);
         }
         type_test_expect_number(tally, table->lookup.count < 4096, check, "buckets for 64 levels, against 4096", table->lookup.count, 4096);

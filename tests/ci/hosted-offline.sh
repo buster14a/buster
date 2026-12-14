@@ -252,10 +252,11 @@ cat > "$work/bin/apt-get" << 'SH'
 #!/usr/bin/env bash
 set -euo pipefail
 printf '%s\n' "$*" >> "$FIXTURE/apt-requests"
-command='' simulate=false download_only=false no_download=false allow_downgrades=false archives='' lists='' arguments=()
+command='' simulate=false download_only=false no_download=false allow_downgrades=false archives='' lists='' config='' arguments=()
 while [ $# -gt 0 ]; do
     case "$1" in
         -o) case "$2" in Dir::Cache::archives=*) archives=${2#*=} ;; Dir::State::Lists=*) lists=${2#*=} ;; esac; shift ;;
+        -c) config=$2; shift ;;
         --simulate) simulate=true ;;
         --download-only) download_only=true ;;
         --no-download) no_download=true ;;
@@ -324,6 +325,8 @@ if [ "$download_only" = true ]; then
 fi
 # An install of .debs by path: no download, no package lists, and every dependency installed or among them.
 [ "$no_download" = true ] || { echo 'apt-get stand-in: a consumer install must not download' >&2; exit 100; }
+# Without the image's post-dpkg hooks (PackageKit's gdbus call and needrestart).
+[ -n "$config" ] && grep -Fxq '#clear DPkg::Post-Invoke;' "$config" || { echo "apt-get stand-in: an install that keeps the image's DPkg::Post-Invoke hooks" >&2; exit 100; }
 [ -d "$lists" ] && [ -z "$(find "$lists" -mindepth 1 ! -name partial -print -quit)" ] || { echo 'apt-get stand-in: package lists in use' >&2; exit 100; }
 declare -A versions=()
 for deb in "${arguments[@]}"; do

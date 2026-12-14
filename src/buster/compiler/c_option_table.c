@@ -61,7 +61,6 @@
     ENTRY(POISON_ARENAS, "--poison-arenas") \
     ENTRY(PREDEFINES, "--predefines") \
     ENTRY(ROOT_IMAGE_EQ, "--root-image=") \
-    ENTRY(SCALAR, "--scalar") \
     ENTRY(SHARED_PARTS, "--shared-parts") \
     ENTRY(TARGET_EQ, "--target=") \
     ENTRY(TIER0_INLINE_SHAPES, "--tier0-inline-shapes") \

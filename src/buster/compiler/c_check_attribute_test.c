@@ -356,7 +356,7 @@ static void check_test_attribute_fixture(CheckTest* test, const CheckAttributeFi
         Arena storage = arena_reserve(UINT64_C(1) << 20);
         Arena scratch = arena_reserve(UINT64_C(1) << 20);
         const PPOptions options = { .language = { .standard = 2023, .gnu = true }, .no_standard_includes = true };
-        const ParseOptions parse_options = { .scalar = variant == 0 };
+        const ParseOptions parse_options = { };
         bool ready = storage.base != 0 && scratch.base != 0 && intern_initialize(&identifiers) && pp_initialize(&pp, &options, &identifiers) &&
                      parse_initialize(&parser, &parse_options, options.language) && check_test_types_open(&types);
         ready = ready && pp_run_source(&pp, "attribute-test.c", (const uint8_t*)fixture->source, strlen(fixture->source)) && parse_translation_unit(&parser, &pp);

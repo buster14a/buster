@@ -2652,10 +2652,12 @@ static bool link_test_programs(uint64_t seed, uint32_t functions)
         {
             const uint32_t absolute = (1u << BUSTER_LINK_FIXUP_ABS32) | (1u << BUSTER_LINK_FIXUP_ABS32S);
             const uint32_t sizes = (1u << BUSTER_LINK_FIXUP_SIZE32) | (1u << BUSTER_LINK_FIXUP_SIZE64);
-            // The general- and local-dynamic kinds and the 64-bit TLS offsets, which only imported objects and the assembler
-            // have.
+            // The general- and local-dynamic kinds, the 64-bit TLS offsets and the medium and large PIC models' five
+            // kinds (#4948), which only imported objects and the assembler have.
             const uint32_t imported = (1u << BUSTER_LINK_FIXUP_TLSGD) | (1u << BUSTER_LINK_FIXUP_TLSLD) | (1u << BUSTER_LINK_FIXUP_DTPOFF32) |
-                                      (1u << BUSTER_LINK_FIXUP_TPOFF64) | (1u << BUSTER_LINK_FIXUP_DTPOFF64);
+                                      (1u << BUSTER_LINK_FIXUP_TPOFF64) | (1u << BUSTER_LINK_FIXUP_DTPOFF64) | (1u << BUSTER_LINK_FIXUP_GOTPC32) |
+                                      (1u << BUSTER_LINK_FIXUP_GOT64) | (1u << BUSTER_LINK_FIXUP_GOTPC64) | (1u << BUSTER_LINK_FIXUP_GOTOFF64) |
+                                      (1u << BUSTER_LINK_FIXUP_PLTOFF64);
             // A shared library has no local-exec access.
             const uint32_t local_exec = options[i].shared ? 1u << BUSTER_LINK_FIXUP_TPOFF32 : 0;
             const uint32_t expected =
@@ -2744,6 +2746,11 @@ static const char* const link_test_relocations[BUSTER_LINK_FIXUP_KINDS] = {
     [BUSTER_LINK_FIXUP_DTPOFF32] = "R_X86_64_DTPOFF32",
     [BUSTER_LINK_FIXUP_TPOFF64] = "R_X86_64_TPOFF64",
     [BUSTER_LINK_FIXUP_DTPOFF64] = "R_X86_64_DTPOFF64",
+    [BUSTER_LINK_FIXUP_GOTPC32] = "R_X86_64_GOTPC32",
+    [BUSTER_LINK_FIXUP_GOT64] = "R_X86_64_GOT64",
+    [BUSTER_LINK_FIXUP_GOTPC64] = "R_X86_64_GOTPC64",
+    [BUSTER_LINK_FIXUP_GOTOFF64] = "R_X86_64_GOTOFF64",
+    [BUSTER_LINK_FIXUP_PLTOFF64] = "R_X86_64_PLTOFF64",
 };
 
 // A symbol's name in the source: its own, or .Lsym_ and its id without one (a label that stays out of the object's

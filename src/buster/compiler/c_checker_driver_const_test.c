@@ -421,7 +421,7 @@ static void check_test_driver_const(CheckTest* test, const char* clang, const ch
             {
                 arguments[0] = (char*)(executable != NULL ? executable : "/proc/self/exe");
                 arguments[7] = objects[scalar];
-                arguments[count] = scalar != 0 ? "--scalar" : NULL;
+                arguments[count] = NULL;
                 arguments[count + 1] = NULL;
                 unlink(objects[scalar]);
                 char* actual = NULL;
