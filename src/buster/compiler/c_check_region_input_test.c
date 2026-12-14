@@ -20,7 +20,6 @@ static void check_test_region_proof(CheckTest* test, const char* source, const c
         Arena scratch = arena_reserve(1u << 26);
         CheckInput input = { 0 };
         CheckStream stream = { 0 };
-        parser.options.scalar = path == 0;
         const CheckOptions checking = { 0 };
         bool ready = output.base != NULL && scratch.base != NULL && check_test_types_open(&types) &&
                      check_input(&input, &parser, &pp, &types.table, &output, &scratch) &&

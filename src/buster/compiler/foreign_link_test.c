@@ -317,7 +317,7 @@ static void foreign_link_test_structure(ForeignTestTally* tally, const Foreign* 
     }
     foreign_test_expect(tally, discarded != 0, "fixture contains a discarded COMDAT section", 0);
     foreign_test_expect(tally, notes_after_discarded == 1 && identifiers_after_discarded == 1, "a note and an identifier section after a discarded COMDAT keep their names", 0);
-    foreign_test_expect(tally, (matched != 0) == (foreign->path == FOREIGN_PATH_VECTOR), "the vector header pass alone keeps the names' matches", 0);
+    foreign_test_expect(tally, matched != 0, "the header pass keeps the names' matches", 0);
     // The priorities' record 0 is none.
     foreign_test_expect(tally, prioritized == 2 && link->priorities.count == 3 && priorities_agree, "the kept arrays have the link's priorities, and the discarded copy's none", 0);
     foreign_test_expect(tally, pruned == 1 && frames == 3, "discarded COMDAT loses only its matching FDE", 0);
@@ -396,7 +396,7 @@ static void foreign_link_test_program(ForeignTestTally* tally, const char* direc
         for (uint32_t l = 0; l < BUSTER_ARRAY_LENGTH(foreign_test_lanes); l += 1)
         {
             Foreign foreign;
-            foreign_run(&foreign, &command, path == 0 ? FOREIGN_PATH_EXACT : FOREIGN_PATH_VECTOR, foreign_test_lanes[l], 0);
+            foreign_run(&foreign, &command, foreign_test_lanes[l], 0);
             foreign_test_expect(tally, foreign.failure.error == FOREIGN_ERROR_NONE, "resolve handoff fixture", 0);
             const uint64_t iteration = arena->length;
             Arena names = arena_reserve(1ull << 24);
@@ -490,7 +490,7 @@ static void foreign_link_test_failures(ForeignTestTally* tally, const char* dire
             if (ready)
             {
                 Foreign foreign;
-                foreign_run(&foreign, &command, path == 0 ? FOREIGN_PATH_EXACT : FOREIGN_PATH_VECTOR, 1, 0);
+                foreign_run(&foreign, &command, 1, 0);
                 Arena names = arena_reserve(1ull << 24);
                 ForeignLink converted = { 0 };
                 const ForeignLinkResult built = foreign_link_build(&converted, &foreign, arena, &names);
@@ -617,7 +617,7 @@ static bool foreign_link_test_generated(const char* directory, Arena* arena, con
                     };
                     Foreign foreign;
                     const uint64_t start = foreign_now();
-                    foreign_run(&foreign, &command, path == 0 ? FOREIGN_PATH_EXACT : FOREIGN_PATH_VECTOR, foreign_test_lanes[l], 0);
+                    foreign_run(&foreign, &command, foreign_test_lanes[l], 0);
                     const uint64_t resolved = foreign_now();
                     ForeignLink converted = { 0 };
                     const ForeignLinkResult built = foreign_link_build(&converted, &foreign, arena, &names);

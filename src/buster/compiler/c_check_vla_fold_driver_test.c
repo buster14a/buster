@@ -62,7 +62,6 @@ static void check_test_driver_vla_cast_runs(CheckTest* test, const char* clang, 
         uint32_t count = 1;
         if ((mode & 1) != 0)
         {
-            arguments[count++] = "--scalar";
         }
         if (mode >= 2)
         {

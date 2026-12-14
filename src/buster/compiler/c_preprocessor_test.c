@@ -5140,7 +5140,7 @@ static bool pp_test_null_character_warnings(const char* directory)
     static Preprocessor pp;
     for (uint32_t k = 0; result && k < 2; k += 1)
     {
-        const PPOptions options = { .language = { .standard = 2017, .gnu = true }, .scalar = k == 1, .quiet = true };
+        const PPOptions options = { .language = { .standard = 2017, .gnu = true }, .quiet = true };
         const bool ready = intern_initialize(&table) && pp_initialize(&pp, &options, &table);
         const bool ran = ready && pp_run(&pp, path);
         const uint32_t errors = ready ? pp.errors : 1;
@@ -5199,7 +5199,7 @@ static bool pp_test_expression_depth(const char* directory)
             static Preprocessor pp;
             for (uint32_t k = 0; result && k < 2; k += 1)
             {
-                const PPOptions options = { .language = { .standard = 2017, .gnu = true }, .scalar = k == 1, .quiet = true };
+                const PPOptions options = { .language = { .standard = 2017, .gnu = true }, .quiet = true };
                 const bool ready = intern_initialize(&table) && pp_initialize(&pp, &options, &table);
                 const bool ran = ready && pp_run(&pp, path);
                 const uint32_t errors = ready ? pp.errors : 1;
@@ -7031,7 +7031,6 @@ static bool pp_test_clang_command(const char* directory)
     char* passed[BUSTER_PP_TEST_COMMAND_DEFINITIONS + 4];
     int count = 0;
     passed[count++] = "--buster-headers";
-    passed[count++] = "--scalar";
     passed[count++] = "--clang-features";
     for (uint32_t i = 0; i < BUSTER_PP_TEST_COMMAND_DEFINITIONS; i += 1)
     {
@@ -7513,7 +7512,7 @@ static uint32_t pp_test_files(int passed_count, char** passed, int file_count, c
         memcpy(with_input, passed, (size_t)passed_count * sizeof(char*));
         with_input[passed_count] = files[0];
     }
-    ready = ready && pp_parse_options(passed_count + 1, with_input, &options, &arena, &input, &output, &markers) && !options.scalar;
+    ready = ready && pp_parse_options(passed_count + 1, with_input, &options, &arena, &input, &output, &markers);
     if (ready)
     {
         options.clang_features = true;

@@ -8,7 +8,7 @@ set -euo pipefail
 : "${BUSTER_HOSTED_RELEASES:?A verified hosted release handoff is required}"
 root=$1
 here=$(cd -- "$(dirname -- "$0")" && pwd)
-bash "$here/hosted-release.sh" verify "$BUSTER_HOSTED_RELEASES"
+bash "$here/hosted-release.sh" verify-once "$BUSTER_HOSTED_RELEASES"
 test ! -e "$root" && test ! -L "$root"
 mkdir -p -- "$(dirname -- "$root")"
 staging=$(mktemp -d "${root}.install.XXXXXXXX")

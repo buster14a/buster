@@ -60,7 +60,7 @@ static void emitted_test_large_fixed(EmittedTest* test)
             {
                 UnwindFunction frame = { 0 };
                 const char* reason = 0;
-                const CheckProgramStatus status = check_program_emit_frame(&emitted, layout.offsets, layout.length, true, scalar != 0, rows, &test->scratch, &frame, &reason);
+                const CheckProgramStatus status = check_program_emit_frame(&emitted, layout.offsets, layout.length, true, rows, &test->scratch, &frame, &reason);
                 emitted_test_expect(test, status == CHECK_PROGRAM_OK && reason == 0 && frame.open == 0 && frame.saved == saved && frame.frame_size == sizes[k],
                                     "the large frame lowers to its fixed descriptor with both verifier paths", id);
                 emitted_test_expect(test, status == CHECK_PROGRAM_OK && emitted_test_same_bytes(&fixed, &frame, false) && emitted_test_same_bytes(&fixed, &frame, true),
@@ -224,7 +224,6 @@ static void emitted_test_large_driver(EmittedTest* test)
             }
             if ((mode & 2) != 0)
             {
-                arguments[used++] = "--scalar";
             }
             if ((mode & 4) != 0)
             {

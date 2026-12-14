@@ -49,6 +49,18 @@ verify_directory()
         verify_file "$name" "$directory/$name" || { printf 'hosted-release: invalid/missing %s\n' "$name" >&2; return 1; }
     done
 }
+# What a verification saw (verify-once): the lock's SHA-256, then the directory's and each input's device, inode, type,
+# size and modification and change times, to the nanosecond. Replacing, rewriting, renaming or touching any of them, or
+# changing the lock, changes it; nothing but the kernel sets a change time.
+receipt()
+{
+    local directory=$1 name
+    sha256sum < "$lock" | cut -c 1-64
+    stat -c '%d %i %F %s %y %z %n' -- "$directory" || return 1
+    for name in "${names[@]}"; do
+        stat -c '%d %i %F %s %y %z %n' -- "$directory/$name" || return 1
+    done
+}
 download()
 {
     local name=$1 output=$2
@@ -183,6 +195,26 @@ case "$command" in
         [[ $# = 2 ]] || fail 'usage: verify DIRECTORY'
         verify_directory "$2"
         ;;
+    verify-once)
+        # verify, which the same VM's later steps skip while every input is the file it verified (#4617): the
+        # hosted-tools action verifies the 1.27 GB it restored, and setup-hosted.sh and install-hosted-tools.sh read the
+        # receipt it left beside the directory rather than hashing them twice more. Any difference, or no receipt (a
+        # standalone install), verifies in full again.
+        [[ $# = 2 && -n "$2" && "$2" != / ]] || fail 'usage: verify-once DIRECTORY'
+        directory=${2%/}
+        if [[ -f "$directory.verified" && ! -L "$directory.verified" && -d "$directory" && ! -L "$directory" ]] &&
+            receipt "$directory" 2> /dev/null | cmp -s - "$directory.verified"; then
+            log "verified=$directory earlier on this machine; every input is the file it verified"
+            exit 0
+        fi
+        rm -f -- "$directory.verified"
+        verify_directory "$directory" || exit 1
+        # Best effort: without a receipt, the next step verifies in full.
+        if temporary=$(mktemp "$directory.verified.XXXXXXXX" 2> /dev/null) && receipt "$directory" > "$temporary"; then
+            mv -- "$temporary" "$directory.verified"
+            temporary=''
+        fi
+        ;;
     prepare)
         [[ $# = 2 && -n "$2" && "$2" != / ]] || fail 'usage: prepare DIRECTORY'
         directory=$2
@@ -226,5 +258,5 @@ case "$command" in
         [[ $# = 2 ]] || fail 'usage: publish DIRECTORY'
         publish "$2"
         ;;
-    *) fail 'usage: hosted-release.sh version|digest COMPONENT | verify|prepare|publish DIRECTORY | get COMPONENT OUTPUT' ;;
+    *) fail 'usage: hosted-release.sh version|digest COMPONENT | verify|verify-once|prepare|publish DIRECTORY | get COMPONENT OUTPUT' ;;
 esac

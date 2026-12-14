@@ -8496,7 +8496,7 @@ static const CheckInitString* check_input_string(CheckInputReader* reader, uint3
             CheckStringLiteral literal = { 0 };
             if (valid)
             {
-                literal = check_literal_strings_by(parts, count, parser->language.standard >= 2023, BUSTER_SCALAR_PATH(parser->options.scalar), reader->pp->options.predefines.short_wchar, reader->arena);
+                literal = check_literal_strings_by(parts, count, parser->language.standard >= 2023, false, reader->pp->options.predefines.short_wchar, reader->arena);
                 reader->output->resource |= literal.resource;
                 valid = literal.valid;
                 // (Not a static assertion's message, an unevaluated string literal, whose escapes are the driver's:
@@ -22334,7 +22334,7 @@ static bool check_input_run(CheckInput* input, const Parser* parser, Preprocesso
     {
         // A masked body is never read, so the packed prefixes of the declarations that are read stand under one.
         .plain_declarations = fresh_output && complete_translation_unit && attested == NULL && parser->errors == 0 &&
-                              parser->recovered_types == NULL && !parser->options.scalar && pp->options.published_unused_only && !pp->options.predefines.debug &&
+                              parser->recovered_types == NULL && pp->options.published_unused_only && !pp->options.predefines.debug &&
                               !pp->options.predefines.debug_modules,
         .output = input,
         .parser = parser,

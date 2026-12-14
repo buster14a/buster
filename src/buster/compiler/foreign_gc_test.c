@@ -166,8 +166,8 @@ static void foreign_gc_test_compare(ForeignGcTest* test, const ForeignGcRoots* r
     const uint64_t saved_length = test->results.length;
     ForeignGc exact = { 0 };
     ForeignGc vector = { 0 };
-    const ForeignGcError exact_error = foreign_gc_mark(&test->link, roots, FOREIGN_PATH_EXACT, &test->results, &exact);
-    const ForeignGcError vector_error = foreign_gc_mark(&test->link, roots, FOREIGN_PATH_VECTOR, &test->results, &vector);
+    const ForeignGcError exact_error = foreign_gc_mark(&test->link, roots, &test->results, &exact);
+    const ForeignGcError vector_error = foreign_gc_mark(&test->link, roots, &test->results, &vector);
     foreign_test_expect(tally, exact_error == FOREIGN_GC_ERROR_NONE && vector_error == FOREIGN_GC_ERROR_NONE, "both marking paths succeed", 0);
     foreign_test_expect(tally, memcmp(&before, &test->link, sizeof(before)) == 0, "marking preserves Link", 0);
     if (exact_error == FOREIGN_GC_ERROR_NONE && vector_error == FOREIGN_GC_ERROR_NONE)
@@ -245,7 +245,7 @@ static void foreign_gc_test_roots(ForeignTestTally* tally)
         foreign_test_expect(tally, test.link.error == LINK_ERROR_NONE, "build valid roots fixture", 0);
         foreign_gc_test_compare(&test, &roots, tally);
         ForeignGc gc = { 0 };
-        if (foreign_gc_mark(&test.link, &roots, FOREIGN_PATH_VECTOR, &test.results, &gc) == FOREIGN_GC_ERROR_NONE)
+        if (foreign_gc_mark(&test.link, &roots, &test.results, &gc) == FOREIGN_GC_ERROR_NONE)
         {
             foreign_test_expect(tally, gc.kept.atoms == 11 && gc.kept.symbols == 17 && gc.kept.wide_addends == 1 && gc.kept.priorities == 2,
                                 "explicit roots and kept counts", 0);
@@ -309,7 +309,7 @@ static void foreign_gc_test_graphs(ForeignTestTally* tally)
             if (chain)
             {
                 ForeignGc gc = { 0 };
-                const ForeignGcError error = foreign_gc_mark(&test.link, &roots, FOREIGN_PATH_VECTOR, &test.results, &gc);
+                const ForeignGcError error = foreign_gc_mark(&test.link, &roots, &test.results, &gc);
                 foreign_test_expect(tally, error == FOREIGN_GC_ERROR_NONE && gc.rounds == count && gc.kept.atoms == count && gc.kept.fixups == count - 1,
                                     "deep graph has bounded iterative traversal", 0);
             }
@@ -318,13 +318,13 @@ static void foreign_gc_test_graphs(ForeignTestTally* tally)
     }
 }
 
-static void foreign_gc_test_failure(ForeignGcTest* test, const ForeignGcRoots* roots, ForeignGcError expected, ForeignPath path, ForeignTestTally* tally)
+static void foreign_gc_test_failure(ForeignGcTest* test, const ForeignGcRoots* roots, ForeignGcError expected, ForeignTestTally* tally)
 {
     ForeignGc result;
     memset(&result, 0xa5, sizeof(result));
     const ForeignGc before = result;
     const uint64_t length = test->results.length;
-    const ForeignGcError error = foreign_gc_mark(&test->link, roots, path, &test->results, &result);
+    const ForeignGcError error = foreign_gc_mark(&test->link, roots, &test->results, &result);
     foreign_test_expect(tally, error == expected, "failure returns expected error", 0);
     foreign_test_expect(tally, memcmp(&before, &result, sizeof(result)) == 0 && test->results.length == length, "failure preserves result and arena", 0);
 }
@@ -347,56 +347,52 @@ static void foreign_gc_test_errors(ForeignTestTally* tally)
             .entry = 1,
         };
         const SymbolId invalid = 0;
-        for (uint32_t path = FOREIGN_PATH_VECTOR; path <= FOREIGN_PATH_EXACT; path += 1)
-        {
-            roots.entry = test.link.symbols.count;
-            foreign_gc_test_failure(&test, &roots, FOREIGN_GC_ERROR_INPUT, (ForeignPath)path, tally);
-            roots.entry = 1;
-            roots.export_count = 1;
-            foreign_gc_test_failure(&test, &roots, FOREIGN_GC_ERROR_INPUT, (ForeignPath)path, tally);
-            roots.exports = &invalid;
-            foreign_gc_test_failure(&test, &roots, FOREIGN_GC_ERROR_INPUT, (ForeignPath)path, tally);
-            roots.export_count = 0;
-            roots.retained_count = 1;
-            roots.retained = &invalid;
-            foreign_gc_test_failure(&test, &roots, FOREIGN_GC_ERROR_INPUT, (ForeignPath)path, tally);
-            roots.retained_count = 0;
-            test.link.atoms.class[3] = BUSTER_LINK_CLASS_EH_FRAME;
-            foreign_gc_test_failure(&test, &roots, FOREIGN_GC_ERROR_UNWIND, (ForeignPath)path, tally);
-            test.link.atoms.size[3] = 0;
-            foreign_gc_test_compare(&test, &roots, tally);
-            test.link.atoms.size[3] = 16;
-            test.link.atoms.class[3] = BUSTER_LINK_CLASS_TEXT;
-            test.link.fixups.target[1] = test.link.symbols.count;
-            foreign_gc_test_failure(&test, &roots, FOREIGN_GC_ERROR_INPUT, (ForeignPath)path, tally);
-            test.link.fixups.target[1] = 2;
-            test.link.symbols.atom[2] = test.link.atoms.count;
-            foreign_gc_test_failure(&test, &roots, FOREIGN_GC_ERROR_INPUT, (ForeignPath)path, tally);
-            test.link.symbols.atom[2] = 2;
-            test.link.atoms.fixup_begin[2] = 1;
-            foreign_gc_test_failure(&test, &roots, FOREIGN_GC_ERROR_INPUT, (ForeignPath)path, tally);
-            test.link.atoms.fixup_begin[2] = 2;
-            test.link.atoms.fixup_count[2] = 0;
-            foreign_gc_test_failure(&test, &roots, FOREIGN_GC_ERROR_INPUT, (ForeignPath)path, tally);
-            test.link.atoms.fixup_count[2] = 1;
-            test.link.atoms.fixup_count[1] = UINT32_MAX;
-            foreign_gc_test_failure(&test, &roots, FOREIGN_GC_ERROR_INPUT, (ForeignPath)path, tally);
-            test.link.atoms.fixup_count[1] = 1;
-            test.link.atoms.class[0] = BUSTER_LINK_CLASS_INIT;
-            foreign_gc_test_failure(&test, &roots, FOREIGN_GC_ERROR_INPUT, (ForeignPath)path, tally);
-            test.link.atoms.class[0] = BUSTER_LINK_CLASS_NONE;
-        }
-        foreign_gc_test_failure(&test, &roots, FOREIGN_GC_ERROR_INPUT, (ForeignPath)99, tally);
+        roots.entry = test.link.symbols.count;
+        foreign_gc_test_failure(&test, &roots, FOREIGN_GC_ERROR_INPUT, tally);
+        roots.entry = 1;
+        roots.export_count = 1;
+        foreign_gc_test_failure(&test, &roots, FOREIGN_GC_ERROR_INPUT, tally);
+        roots.exports = &invalid;
+        foreign_gc_test_failure(&test, &roots, FOREIGN_GC_ERROR_INPUT, tally);
+        roots.export_count = 0;
+        roots.retained_count = 1;
+        roots.retained = &invalid;
+        foreign_gc_test_failure(&test, &roots, FOREIGN_GC_ERROR_INPUT, tally);
+        roots.retained_count = 0;
+        test.link.atoms.class[3] = BUSTER_LINK_CLASS_EH_FRAME;
+        foreign_gc_test_failure(&test, &roots, FOREIGN_GC_ERROR_UNWIND, tally);
+        test.link.atoms.size[3] = 0;
+        foreign_gc_test_compare(&test, &roots, tally);
+        test.link.atoms.size[3] = 16;
+        test.link.atoms.class[3] = BUSTER_LINK_CLASS_TEXT;
+        test.link.fixups.target[1] = test.link.symbols.count;
+        foreign_gc_test_failure(&test, &roots, FOREIGN_GC_ERROR_INPUT, tally);
+        test.link.fixups.target[1] = 2;
+        test.link.symbols.atom[2] = test.link.atoms.count;
+        foreign_gc_test_failure(&test, &roots, FOREIGN_GC_ERROR_INPUT, tally);
+        test.link.symbols.atom[2] = 2;
+        test.link.atoms.fixup_begin[2] = 1;
+        foreign_gc_test_failure(&test, &roots, FOREIGN_GC_ERROR_INPUT, tally);
+        test.link.atoms.fixup_begin[2] = 2;
+        test.link.atoms.fixup_count[2] = 0;
+        foreign_gc_test_failure(&test, &roots, FOREIGN_GC_ERROR_INPUT, tally);
+        test.link.atoms.fixup_count[2] = 1;
+        test.link.atoms.fixup_count[1] = UINT32_MAX;
+        foreign_gc_test_failure(&test, &roots, FOREIGN_GC_ERROR_INPUT, tally);
+        test.link.atoms.fixup_count[1] = 1;
+        test.link.atoms.class[0] = BUSTER_LINK_CLASS_INIT;
+        foreign_gc_test_failure(&test, &roots, FOREIGN_GC_ERROR_INPUT, tally);
+        test.link.atoms.class[0] = BUSTER_LINK_CLASS_NONE;
         const uint64_t capacity = test.results.capacity;
         // Three maps end at byte 44. The three 64-byte bitsets start at byte 64.
         for (uint64_t bytes = 0; bytes < 256; bytes += 1)
         {
             test.results.capacity = bytes;
-            foreign_gc_test_failure(&test, &roots, FOREIGN_GC_ERROR_MEMORY, FOREIGN_PATH_VECTOR, tally);
+            foreign_gc_test_failure(&test, &roots, FOREIGN_GC_ERROR_MEMORY, tally);
         }
         test.results.capacity = 256;
         ForeignGc gc = { 0 };
-        const ForeignGcError error = foreign_gc_mark(&test.link, &roots, FOREIGN_PATH_VECTOR, &test.results, &gc);
+        const ForeignGcError error = foreign_gc_mark(&test.link, &roots, &test.results, &gc);
         foreign_test_expect(tally, error == FOREIGN_GC_ERROR_NONE && test.results.length == 44 && gc.rounds == 2, "exact capacity keeps the maps after both rounds", 0);
         test.results.capacity = capacity;
     }
@@ -423,20 +419,20 @@ static void foreign_gc_test_guards(ForeignTestTally* tally)
                     foreign_gc_set(bits, id);
                 }
             }
-            const uint32_t exact_count = foreign_gc_map(bits, count, FOREIGN_PATH_EXACT, expected);
-            const uint32_t vector_count = foreign_gc_map(bits, count, FOREIGN_PATH_VECTOR, guarded);
+            const uint32_t exact_count = foreign_gc_map(bits, count, expected);
+            const uint32_t vector_count = foreign_gc_map(bits, count, guarded);
             foreign_test_expect(tally, exact_count == vector_count && memcmp(expected, guarded, count * sizeof(uint32_t)) == 0, "guarded map stores match", 0);
-            const uint32_t exact_roots = foreign_gc_queue(bits, count, FOREIGN_PATH_EXACT, expected);
+            const uint32_t exact_roots = foreign_gc_queue(bits, count, expected);
             uint32_t* root_guarded = (uint32_t*)(memory + page - exact_roots * sizeof(uint32_t));
-            const uint32_t vector_roots = foreign_gc_queue(bits, count, FOREIGN_PATH_VECTOR, root_guarded);
+            const uint32_t vector_roots = foreign_gc_queue(bits, count, root_guarded);
             foreign_test_expect(tally, exact_roots == vector_roots && memcmp(expected, root_guarded, exact_roots * sizeof(uint32_t)) == 0, "guarded queue stores match", 0);
             for (uint32_t id = 1; id < count; id += 1)
             {
                 foreign_gc_set(bits, id);
             }
-            const uint32_t full_roots = foreign_gc_queue(bits, count, FOREIGN_PATH_EXACT, expected);
+            const uint32_t full_roots = foreign_gc_queue(bits, count, expected);
             root_guarded = (uint32_t*)(memory + page - full_roots * sizeof(uint32_t));
-            const uint32_t full_vector = foreign_gc_queue(bits, count, FOREIGN_PATH_VECTOR, root_guarded);
+            const uint32_t full_vector = foreign_gc_queue(bits, count, root_guarded);
             foreign_test_expect(tally, full_roots == full_vector && memcmp(expected, root_guarded, full_roots * sizeof(uint32_t)) == 0, "guarded dense queue stores match", 0);
             uint8_t* classes = memory + page - count;
             for (uint32_t id = 0; id < count; id += 1)
@@ -448,8 +444,8 @@ static void foreign_gc_test_guards(ForeignTestTally* tally)
             link.atoms.count = count;
             uint64_t exact[8] __attribute__((aligned(64))) = { 0 };
             uint64_t vector[8] __attribute__((aligned(64))) = { 0 };
-            foreign_gc_root_classes(&link, FOREIGN_PATH_EXACT, exact);
-            foreign_gc_root_classes(&link, FOREIGN_PATH_VECTOR, vector);
+            foreign_gc_root_classes(&link, exact);
+            foreign_gc_root_classes(&link, vector);
             foreign_test_expect(tally, memcmp(exact, vector, sizeof(exact)) == 0, "guarded class loads match", 0);
         }
     }
@@ -481,40 +477,37 @@ static void foreign_gc_test_edges(ForeignTestTally* tally)
         const ForeignGcRoots roots = {
             .entry = 1,
         };
-        for (uint32_t path = FOREIGN_PATH_VECTOR; path <= FOREIGN_PATH_EXACT; path += 1)
+        ForeignGc gc = { 0 };
+        const ForeignGcError error = foreign_gc_mark_edges(&test.link, &roots, &edges, &test.results, &gc);
+        foreign_test_expect(tally, error == FOREIGN_GC_ERROR_NONE && gc.kept.atoms == 3 && gc.kept.symbols == 3 && gc.kept.fixups == 0 && gc.rounds == 3,
+                            "non-relocation cycle closes without manufactured fixups", 0);
+        for (uint32_t bad = 0; bad < 5; bad += 1)
         {
-            ForeignGc gc = { 0 };
-            const ForeignGcError error = foreign_gc_mark_edges(&test.link, &roots, &edges, (ForeignPath)path, &test.results, &gc);
-            foreign_test_expect(tally, error == FOREIGN_GC_ERROR_NONE && gc.kept.atoms == 3 && gc.kept.symbols == 3 && gc.kept.fixups == 0 && gc.rounds == 3,
-                                "non-relocation cycle closes without manufactured fixups", 0);
-            for (uint32_t bad = 0; bad < 5; bad += 1)
+            if (bad == 0)
             {
-                if (bad == 0)
-                {
-                    offsets[2] = 3;
-                }
-                else if (bad == 1)
-                {
-                    offsets[4] = 2;
-                }
-                else if (bad == 2 || bad == 3)
-                {
-                    targets[0] = bad == 2 ? 0 : test.link.atoms.count;
-                }
-                else
-                {
-                    edges.targets = 0;
-                }
-                const ForeignGc before = gc;
-                const uint64_t length = test.results.length;
-                const ForeignGcError refused = foreign_gc_mark_edges(&test.link, &roots, &edges, (ForeignPath)path, &test.results, &gc);
-                foreign_test_expect(tally, refused == FOREIGN_GC_ERROR_INPUT && memcmp(&before, &gc, sizeof(gc)) == 0 && test.results.length == length,
-                                    "malformed non-relocation edges fail atomically", 0);
-                offsets[2] = 1;
-                offsets[4] = 3;
-                targets[0] = 3;
-                edges.targets = targets;
+                offsets[2] = 3;
             }
+            else if (bad == 1)
+            {
+                offsets[4] = 2;
+            }
+            else if (bad == 2 || bad == 3)
+            {
+                targets[0] = bad == 2 ? 0 : test.link.atoms.count;
+            }
+            else
+            {
+                edges.targets = 0;
+            }
+            const ForeignGc before = gc;
+            const uint64_t length = test.results.length;
+            const ForeignGcError refused = foreign_gc_mark_edges(&test.link, &roots, &edges, &test.results, &gc);
+            foreign_test_expect(tally, refused == FOREIGN_GC_ERROR_INPUT && memcmp(&before, &gc, sizeof(gc)) == 0 && test.results.length == length,
+                                "malformed non-relocation edges fail atomically", 0);
+            offsets[2] = 1;
+            offsets[4] = 3;
+            targets[0] = 3;
+            edges.targets = targets;
         }
     }
     foreign_gc_test_release(&test);
