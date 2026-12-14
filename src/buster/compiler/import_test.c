@@ -3965,8 +3965,9 @@ static ImportTestFile import_test_names_last(const ImportTestFile* base, Arena* 
 #define BUSTER_IMPORT_TEST_OBJECT_MUTATIONS 20000
 // The digest of seed 1's reads: what the exact reader, a record at a time, gave for each before it went (#3453);
 // allocated notes read as rodata since (#4993), and mutations landing on R_X86_64_GOTOFF64/GOTPC32/GOT64/GOTPC64/
-// PLTOFF64 now read as fixups of the new kinds where the reader refused the type before (#4948).
-#define BUSTER_IMPORT_TEST_OBJECT_MUTATIONS_DIGEST 0x1591e3b47198c83dull
+// PLTOFF64 now read as fixups of the new kinds where the reader refused the type before (#4948), and group
+// sections without GRP_COMDAT read as groups (#5048).
+#define BUSTER_IMPORT_TEST_OBJECT_MUTATIONS_DIGEST 0x5ccfa06a0b888266ull
 // How many records of each table a changed object gets room for when import_object_capacity can't count them.
 #define BUSTER_IMPORT_TEST_OBJECT_ROOM 4096
 
