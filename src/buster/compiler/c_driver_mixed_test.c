@@ -524,7 +524,6 @@ static int driver_mixed_tests(const char* compiler, const char* clang)
         cc_mixed_versioned_archive(&test);
         cc_mixed_unsupported_sources(&test);
         cc_mixed_version_probe(&test);
-}
 
         cc_mixed_link_options(&test);
         cc_mixed_copy_relro(&test);
