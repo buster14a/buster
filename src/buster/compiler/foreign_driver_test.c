@@ -2886,6 +2886,26 @@ static bool foreign_driver_test_dynamic_exported(String8 bytes, const char* name
     return result;
 }
 
+// `name`'s visibility in `bytes`' .dynsym (STV_*), or UINT32_MAX when it is not exported there.
+static uint32_t foreign_driver_test_dynsym_visibility(String8 bytes, const char* name)
+{
+    ExecutableTestImage image = executable_test_image_of(bytes, ET_DYN);
+    const Elf64_Shdr* dynsym = image.valid ? executable_test_section(&image, ".dynsym") : 0;
+    const Elf64_Shdr* dynstr = image.valid ? executable_test_section(&image, ".dynstr") : 0;
+    const uint64_t count = dynsym != 0 && dynsym->sh_entsize == sizeof(Elf64_Sym) ? dynsym->sh_size / sizeof(Elf64_Sym) : 0;
+    uint32_t result = UINT32_MAX;
+    for (uint64_t i = 0; dynstr != 0 && i < count && result == UINT32_MAX; i += 1)
+    {
+        Elf64_Sym symbol;
+        memcpy(&symbol, bytes.pointer + dynsym->sh_offset + i * sizeof(symbol), sizeof(symbol));
+        if (symbol.st_name < dynstr->sh_size && strcmp(bytes.pointer + dynstr->sh_offset + symbol.st_name, name) == 0)
+        {
+            result = ELF64_ST_VISIBILITY(symbol.st_other);
+        }
+    }
+    return result;
+}
+
 // --dynamic-list exports its defined names in a dynamic executable's and a static PIE's .dynsym (QEMU's plugin
 // symbols, #4955), ignoring names the link doesn't define; -E/--export-dynamic exports every defined global
 // (#4973); a version node's name or an unreadable file is refused
@@ -3467,6 +3487,78 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
         const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "max_page_size_bad", arguments, BUSTER_ARRAY_LENGTH(arguments), arena);
         foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "unsupported linker option"),
                             "a malformed max-page-size is refused", diagnostic.pointer);
+    }
+    // Distribution defaults and identification probes (#5033): -O1 and --sort-common are hints GNU ld may
+    // ignore; -z pack-relative-relocs links (packing itself takes a needed library's GLIBC_ABI_DT_RELR).
+    {
+        char* arguments[] = {
+            (char*)"-O1",
+            (char*)"--sort-common",
+            files->objects[FOREIGN_DRIVER_TEST_START],
+        };
+        foreign_driver_test_invoke(tally, directory, "optimization_hints", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+        char* pack[] = {
+            (char*)"-pie",
+            (char*)"-dynamic-linker",
+            interpreter.pointer,
+            (char*)"-z",
+            (char*)"pack-relative-relocs",
+            files->objects[FOREIGN_DRIVER_TEST_START],
+        };
+        foreign_driver_test_invoke(tally, directory, "pack_relative_relocs", "-o", pack, BUSTER_ARRAY_LENGTH(pack), true, 42, arena);
+    }
+    {
+        // -Bsymbolic-functions/-Bsymbolic (#5033): the shared library's own function stays exported but is
+        // protected, so its references bind locally; -Bsymbolic also sets DF_SYMBOLIC.
+        static const char* const forms[] = { "-Bsymbolic-functions", "-Bsymbolic" };
+        for (uint32_t form = 0; form < BUSTER_ARRAY_LENGTH(forms); form += 1)
+        {
+            char name[64];
+            snprintf(name, sizeof(name), "symbolic_%u", form);
+            ForeignTestPath library;
+            ForeignTestPath output;
+            ForeignTestPath errors;
+            snprintf(library, sizeof(library), "%s/fdriver_%s.so", directory, name);
+            snprintf(output, sizeof(output), "%s/fdriver_%s.out", directory, name);
+            snprintf(errors, sizeof(errors), "%s/fdriver_%s.err", directory, name);
+            char* arguments[] = {
+                (char*)"/proc/self/exe",
+                (char*)"link-foreign",
+                (char*)"-shared",
+                (char*)forms[form],
+                (char*)"-o",
+                library,
+                files->objects[FOREIGN_DRIVER_TEST_FIRST],
+                0,
+            };
+            const bool linked = object_test_run(arguments, output, errors) == 0;
+            const String8 bytes = linked ? foreign_test_read(arena, library) : (String8){ 0 };
+            const DynamicTestImage image = dynamic_test_image(bytes);
+            uint64_t flags = 0;
+            const bool flagged = image.valid && dynamic_test_tag(&image, DT_FLAGS, &flags);
+            foreign_test_expect(tally,
+                                linked && foreign_driver_test_dynsym_visibility(bytes, "driver_pick") == STV_PROTECTED &&
+                                    (form == 0 ? !flagged : flagged && (flags & DF_SYMBOLIC) != 0),
+                                form == 0 ? "-Bsymbolic-functions protects the library's own function" : "-Bsymbolic protects it and sets DF_SYMBOLIC", name);
+        }
+    }
+    {
+        // -v/-V/--version (#5033): the version line and exit 0, no link.
+        static const char* const probes[] = { "-v", "-V", "--version" };
+        for (uint32_t form = 0; form < BUSTER_ARRAY_LENGTH(probes); form += 1)
+        {
+            char name[64];
+            snprintf(name, sizeof(name), "version_probe_%u", form);
+            ForeignTestPath output;
+            ForeignTestPath errors;
+            snprintf(output, sizeof(output), "%s/fdriver_%s.out", directory, name);
+            snprintf(errors, sizeof(errors), "%s/fdriver_%s.err", directory, name);
+            char* arguments[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)probes[form], 0 };
+            const int status = object_test_run(arguments, output, errors);
+            const String8 printed = foreign_test_read(arena, output);
+            foreign_test_expect(tally, status == 0 && printed.pointer != 0 && foreign_driver_test_contains(printed, "GNU ld-compatible"),
+                                "the version probe prints GNU ld-compatible and exits 0", name);
+        }
     }
     // A linker script (#4963): its layout, assignments and entry are honored for a static executable alone.
     ForeignTestPath script_path;

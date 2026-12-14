@@ -85,6 +85,10 @@ struct ForeignLink
     // The caller's linker script (ForeignLinkOptions.script), or null: its defined names are absolute here,
     // valued by the writer's scripted layout.
     const LinkerScript* script;
+    // -Bsymbolic's mode and -z pack-relative-relocs (ForeignLinkOptions'): foreign_link_decide_name and
+    // foreign_link_libraries read them (#5033).
+    uint32_t symbolic;
+    bool pack_relative_relocs;
     // The selected objects' debug sections, as parts of the inputs' bytes with their relocations (foreign_debug.c).
     ExecutableDebugSections debug;
     // Original library version index -> output version index, one table per ForeignLibrary; null for dropped DSOs.
@@ -142,6 +146,14 @@ struct ForeignLinkOptions
     bool strip_debug;
     bool concatenate_debug_strings;
     bool skip_local_hashes;
+    // -Bsymbolic-functions / -Bsymbolic-non-weak-functions / -Bsymbolic (#5033): 0 none, 1 functions,
+    // 2 non-weak functions, 3 every symbol: a shared library's own definitions of the matching kind are
+    // marked protected here, so the writer binds the library's references to them locally while they stay
+    // exported, as GNU ld binds them with -Bsymbolic (which also sets DF_SYMBOLIC, mode 3's).
+    uint32_t symbolic;
+    // -z pack-relative-relocs (#5033): RELATIVE relocations packed into DT_RELR where a needed library
+    // defines GLIBC_ABI_DT_RELR for the loader to take them.
+    bool pack_relative_relocs;
 };
 
 // `interpreter` is a dynamic PIE's alone. A shared library's soname is its caller's to set in the result's
@@ -609,6 +621,7 @@ static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide
     uint64_t size = 0;
     uint16_t version = 0;
     bool discarded_shared = false;
+    bool symbolic_bound = false;
     bool linker = false;
     bool bounded = false;
     bool relaxed = false;
@@ -667,6 +680,13 @@ static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide
         source = BUSTER_LINK_SOURCE_FOREIGN_OBJECT;
         const bool known = import_symbol_flags(&symbol, &flags);
         flags = unique ? (uint8_t)((flags & ~BUSTER_LINK_SYMBOL_BINDING) | BUSTER_LINK_SYMBOL_UNIQUE) : flags;
+        // -Bsymbolic (#5033): a shared library's own definition of the asked kind is protected below, so the
+        // writer binds the library's references to it locally while it stays exported, as GNU ld binds them.
+        if (kind == RUNTIME_KIND_SHARED && names->visibility[name] == STV_DEFAULT && output->symbolic != 0)
+        {
+            const uint8_t type = ELF64_ST_TYPE(winner.info);
+            symbolic_bound = output->symbolic == 3 || (type == STT_FUNC && (output->symbolic == 1 || ELF64_ST_BIND(winner.info) != STB_WEAK));
+        }
         if (!known)
         {
             result.error = FOREIGN_LINK_ERROR_UNSUPPORTED;
@@ -759,6 +779,7 @@ static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide
         flags = BUSTER_LINK_SYMBOL_WEAK;
     }
     const uint8_t visibility = linker                                         ? foreign_link_linker_visibility(names->bytes[name], names->length[name]) :
+                               symbolic_bound                                 ? STV_PROTECTED :
                                bounded && names->visibility[name] == STV_DEFAULT ? STV_PROTECTED :
                                                                                  names->visibility[name];
     flags = (uint8_t)((flags & ~BUSTER_LINK_SYMBOL_VISIBILITY) | visibility << BUSTER_LINK_SYMBOL_VISIBILITY_SHIFT);
@@ -1041,6 +1062,9 @@ static ForeignLinkError foreign_link_libraries(ForeignLink* output, const Foreig
     }
     uint32_t next_library = 0;
     uint32_t next_version = 0;
+    // A needed library's GLIBC_ABI_DT_RELR definition (#5033): with -z pack-relative-relocs, the output needs
+    // that version and its RELATIVE relocations are DT_RELR's, as the direct path's (dynamic.c) are.
+    uint16_t relr_version = 0;
     for (uint32_t l = 0; result == FOREIGN_LINK_ERROR_NONE && l < foreign->library_count; l += 1)
     {
         const ForeignLibrary* library = &foreign->libraries[l];
@@ -1077,6 +1101,10 @@ static ForeignLinkError foreign_link_libraries(ForeignLink* output, const Foreig
                             .library = next_library,
                         };
                         map[version->index] = index;
+                        if (version->name.length == 17 && memcmp(version->name.pointer, "GLIBC_ABI_DT_RELR", 17) == 0)
+                        {
+                            relr_version = index;
+                        }
                         next_version += 1;
                     }
                 }
@@ -1092,6 +1120,9 @@ static ForeignLinkError foreign_link_libraries(ForeignLink* output, const Foreig
             .library_count = library_count,
             .versions = versions,
             .version_count = next_version,
+            .relr_version = relr_version,
+            .relr = output->pack_relative_relocs && relr_version != 0,
+            .symbolic = output->symbolic == 3,
         };
     }
     return result;
@@ -2625,6 +2656,8 @@ static void foreign_link_build_start(ForeignLinkBuild* build)
     const RuntimeKind kind = build->kind;
     *output = (ForeignLink){ 0 };
     output->script = build->options.script;
+    output->symbolic = build->options.symbolic;
+    output->pack_relative_relocs = build->options.pack_relative_relocs;
     ForeignLinkResult result = { 0 };
     LinkCapacity capacity = { 0 };
     const bool executable = runtime_kind_is_dynamic_executable(kind);

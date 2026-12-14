@@ -667,6 +667,9 @@ struct ExecutableDynamic
     // Whether `-z now` was given: DT_BIND_NOW, DF_BIND_NOW and (in a PIE) DF_1_NOW, as GNU ld writes them (#4908).
     // The writer binds eagerly in any case (no lazy PLT), so this names the policy to the loader.
     bool bind_now;
+    // Whether `-Bsymbolic` was given: DF_SYMBOLIC in DT_FLAGS (#5033). The symbols it binds locally are the
+    // conversion's to mark (protected visibility there); this names the policy to the loader.
+    bool symbolic;
 };
 
 // What a static executable that links the C runtime (crt1.o, libc.a's members and the rest of the driver's group, which

@@ -59,6 +59,8 @@ struct ForeignDriver
     bool strip_debug;
     bool time;
     bool help;
+    // -v/-V/--version (#5033): print the version line and exit, as GNU ld's probes expect.
+    bool version;
     // Whether -e named the entry point: a shared library has none otherwise.
     bool entry_given;
     // --startup-applies-irelative: the output's own startup applies a static link's IRELATIVE relocations, which
@@ -587,6 +589,7 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
             {
                 driver->refuse_shlib_undefined = driver->linker.refuse_shlib_undefined;
             }
+            driver->version |= driver->linker.version;
             valid = driver->linker.error == NULL && !driver->linker.resource;
             // As with the input array above, a failed initial path-array reservation returns the usage diagnostic.
             if (!valid && (!driver->linker.resource || driver->linker.paths != NULL))
@@ -1603,6 +1606,8 @@ static int foreign_driver_link(ForeignDriverRun* run)
             .strip_debug = driver.strip_all || driver.strip_debug,
             .concatenate_debug_strings = driver.concatenate_debug_strings,
             .skip_local_hashes = !driver.gc && !driver.dedup_unwind,
+            .symbolic = driver.linker.symbolic,
+            .pack_relative_relocs = driver.linker.pack_relative_relocs,
         };
         ForeignLinkResult result = driver.gc ? foreign_link_build_for_gc(&converted, &foreign, &arena, &names, driver.kind, driver.interpreter, options) :
                                                foreign_link_build_kind(&converted, &foreign, &arena, &names, driver.kind, driver.interpreter, options);
@@ -1865,6 +1870,12 @@ static int run_foreign_link(int argc, char** argv)
     run.arena = arena_reserve(1ull << 36);
     run.names = arena_reserve(1ull << 34);
     run.succeeded = run.arena.base != 0 && run.names.base != 0 && foreign_driver_arguments(&run.driver, argc, argv, &run.arena);
+    if (run.driver.version)
+    {
+        // -v/-V/--version (#5033): the identification probes' line, and exit, as GNU ld's do.
+        printf("buster link-foreign (GNU ld-compatible, development build)\n");
+        return 0;
+    }
     if (!run.succeeded || run.driver.help)
     {
         foreign_driver_usage();

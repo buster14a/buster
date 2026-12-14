@@ -26,6 +26,13 @@ struct LinkerOptions
     uint32_t orphan_handling;
     bool old_dtags;
     bool bind_now;
+    // -v/-V/--version (#5033): print the version line and exit, as GNU ld's probes expect.
+    bool version;
+    // -z pack-relative-relocs / nopack-relative-relocs, last of them: RELATIVE relocations packed into DT_RELR.
+    bool pack_relative_relocs;
+    // -Bsymbolic-functions / -Bsymbolic-non-weak-functions / -Bsymbolic, last of them (#5033): 0 none,
+    // 1 functions, 2 non-weak functions, 3 every symbol (with DF_SYMBOLIC).
+    uint32_t symbolic;
     // -z defs / -z undefs, last of them: GNU ld's --no-undefined / --allow-shlib-undefined for needed libraries'
     // references. Named (not only value) so link-foreign merges it with those spellings in argument order.
     bool refuse_shlib_undefined;
@@ -158,6 +165,11 @@ static bool linker_options_parse(LinkerOptions* options, int count, char** argum
             options->refuse_shlib_undefined = strcmp(value, "defs") == 0;
             options->shlib_undefined_given = true;
         }
+        else if (strcmp(value, "pack-relative-relocs") == 0 || strcmp(value, "nopack-relative-relocs") == 0)
+        {
+            // RELATIVE relocations packed into DT_RELR instead of .rela.dyn entries (#5033), the last counts.
+            options->pack_relative_relocs = strcmp(value, "pack-relative-relocs") == 0;
+        }
         else if (strcmp(value, "relro") != 0 && strcmp(value, "noexecstack") != 0 && strcmp(value, "text") != 0)
         {
             options->error = argument;
@@ -167,6 +179,31 @@ static bool linker_options_parse(LinkerOptions* options, int count, char** argum
     else if (strcmp(argument, "--enable-new-dtags") == 0 || strcmp(argument, "--disable-new-dtags") == 0)
     {
         options->old_dtags = strcmp(argument, "--disable-new-dtags") == 0;
+    }
+    else if (strcmp(argument, "-v") == 0 || strcmp(argument, "-V") == 0 || strcmp(argument, "--version") == 0)
+    {
+        // The identification probes (libtool, Autoconf, Meson, CMake): the callers print the version line and
+        // exit before any link, as GNU ld's -v/--version do (#5033).
+        options->version = true;
+    }
+    else if (argument[0] == '-' && argument[1] == 'O' && (argument[2] == 0 || (argument[2] >= '0' && argument[2] <= '9' && argument[3] == 0)))
+    {
+        // -O<level>: GNU ld's link-time optimization hint, which it may ignore. Rust passes -Wl,-O1 on every
+        // optimized link (#5033).
+    }
+    else if (strcmp(argument, "--sort-common") == 0 || strcmp(argument, "--sort-common=ascending") == 0 ||
+             strcmp(argument, "--sort-common=descending") == 0 || strcmp(argument, "--no-sort-common") == 0)
+    {
+        // --sort-common: the commons' placement order (GNU ld's default sorts them). Layout only; the symbols
+        // and their sizes are the same either way, so the hint is accepted as it stands (#5033).
+    }
+    else if (strcmp(argument, "-Bsymbolic-functions") == 0 || strcmp(argument, "-Bsymbolic-non-weak-functions") == 0 ||
+             strcmp(argument, "-Bsymbolic") == 0)
+    {
+        // A shared library's own references to its definitions bind locally (#5033); the last spelling counts.
+        options->symbolic = strcmp(argument, "-Bsymbolic") == 0              ? 3 :
+                            strcmp(argument, "-Bsymbolic-functions") == 0 ? 1 :
+                                                                          2;
     }
     else if (strncmp(argument, "--build-id=", 11) == 0)
     {

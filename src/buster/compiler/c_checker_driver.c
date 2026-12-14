@@ -19887,10 +19887,19 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         libraries.linker.error = "-z";
         libraries.linker.error_value = "undefs";
     }
+    // -Wl,--version (and -Wl,-v/-V) (#5033): the linker identification probes print the version line and
+    // exit without linking, as GNU ld's --version does through a driver.
+    if (libraries.linker.version)
+    {
+        printf("buster link-foreign (GNU ld-compatible, development build)\n");
+        return 0;
+    }
     const bool linker_valid = linker_ready && linker_options_finish(&libraries.linker, &arena);
     // A shared library's link (#2101) is the mixed path's, whose foreign resolver and writer make one; it takes a runtime
     // search path as a dynamic executable's does.
     mixed_inputs = mixed_inputs || (link && runtime_kind == RUNTIME_KIND_SHARED);
+    // -Bsymbolic's local binding is the foreign conversion's (#5033); the direct path would ignore it.
+    mixed_inputs |= link && libraries.linker.symbolic != 0;
     const bool runtime_path_refused = link && linker_valid && libraries.linker.runpath.pointer != NULL && !runtime_kind_is_dynamic_executable(runtime_kind) &&
                                       runtime_kind != RUNTIME_KIND_SHARED;
     // Clang refuses -no-pie beside -static-pie in either order when it links ("cannot specify 'nopie' along with

@@ -2830,6 +2830,8 @@ struct ExecutableDynamicTotals
     uint64_t runpath_name;
     bool old_dtags;
     bool bind_now;
+    // Whether `-Bsymbolic` was given: DF_SYMBOLIC in DT_FLAGS (#5033).
+    bool symbolic;
     uint64_t got_relative;
     uint64_t got_symbolic;
     uint64_t got_tpoff;
@@ -5290,8 +5292,8 @@ static uint32_t executable_dynamic_entries(const ExecutableLayout* layout, const
         { .d_tag = totals->soname_name != 0 ? DT_SONAME : DT_NULL, .d_un.d_val = totals->soname_name },
         { .d_tag = totals->runpath_name != 0 ? (totals->old_dtags ? DT_RPATH : DT_RUNPATH) : DT_NULL, .d_un.d_val = totals->runpath_name },
         { .d_tag = totals->bind_now ? DT_BIND_NOW : DT_NULL, .d_un.d_val = 0 },
-        { .d_tag = totals->static_tls || totals->bind_now ? DT_FLAGS : DT_NULL,
-          .d_un.d_val = (totals->static_tls ? DF_STATIC_TLS : 0) | (totals->bind_now ? DF_BIND_NOW : 0) },
+        { .d_tag = totals->static_tls || totals->bind_now || totals->symbolic ? DT_FLAGS : DT_NULL,
+          .d_un.d_val = (totals->static_tls ? DF_STATIC_TLS : 0) | (totals->bind_now ? DF_BIND_NOW : 0) | (totals->symbolic ? DF_SYMBOLIC : 0) },
         { .d_tag = totals->pie ? DT_FLAGS_1 : DT_NULL, .d_un.d_val = DF_1_PIE | (totals->bind_now ? DF_1_NOW : 0) },
         { .d_tag = totals->shared ? DT_NULL : DT_DEBUG, .d_un.d_val = 0 },
         { .d_tag = relocations != 0 ? DT_RELA : DT_NULL, .d_un.d_ptr = rela },
@@ -5517,6 +5519,7 @@ static void executable_dynamic_totals(const Link* link, const ExecutableShared* 
     totals->runpath_name = dynamic->runpath.pointer != NULL ? runpath : 0;
     totals->old_dtags = dynamic->old_dtags;
     totals->bind_now = dynamic->bind_now;
+    totals->symbolic = dynamic->symbolic;
     totals->version_names = runpath + (dynamic->runpath.pointer != NULL ? dynamic->runpath.length + 1 : 0);
     totals->shared = dynamic->shared;
     totals->pie = shared->pie && !dynamic->shared;

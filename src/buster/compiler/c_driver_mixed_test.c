@@ -233,6 +233,24 @@ static void cc_mixed_unsupported_sources(CCCompatibilityTest* test)
     cc_mixed_refusal(test, "unsupported suffixes are refused after --", end_options, "unsupported input language for 'unsupported.cpp'");
 }
 
+// -Wl,--version through the C driver (#5033): the linker identification probes' line, exit 0, no link.
+static void cc_mixed_version_probe(CCCompatibilityTest* test)
+{
+    static const char* const probes[] = { "-Wl,--version", "-Wl,-v" };
+    for (uint32_t i = 0; i < sizeof(probes) / sizeof(probes[0]); i += 1)
+    {
+        const char* const arguments[] = { "main.c", probes[i], "-o", "program", NULL };
+        CCCompatibilityRun run = cc_compat_run(test, test->compiler, NULL, arguments);
+        cc_compat_expect(test, run.status == 0 && run.output != NULL && strstr(run.output, "GNU ld-compatible") != NULL,
+                         "driver -Wl,--version prints GNU ld-compatible and exits 0");
+        if (run.status != 0 || run.output == NULL || strstr(run.output, "GNU ld-compatible") == NULL)
+        {
+            fprintf(stderr, "  probe %s: status %d, output %s\n", probes[i], run.status, run.output != NULL ? run.output : "(missing)");
+        }
+        cc_compat_release(&run);
+    }
+}
+
 static int driver_mixed_tests(const char* compiler, const char* clang)
 {
     CCCompatibilityTest test = { .clang = clang != NULL ? clang : "clang" };
@@ -360,6 +378,7 @@ static int driver_mixed_tests(const char* compiler, const char* clang)
         cc_mixed_named_libraries(&test);
         cc_mixed_versioned_archive(&test);
         cc_mixed_unsupported_sources(&test);
+        cc_mixed_version_probe(&test);
         const char* const fatal_order[] = { "-c", "-Wfatal-errors", "fatal.S", "later.c", NULL };
         CCCompatibilityRun fatal = cc_compat_run(&test, test.compiler, NULL, fatal_order);
         cc_compat_expect(&test, fatal.status != 0 && fatal.errors != NULL && strstr(fatal.errors, "FIRST_ASSEMBLY_ERROR") != NULL &&

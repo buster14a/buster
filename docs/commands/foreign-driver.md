@@ -15,7 +15,12 @@ requirements. [Command index](README.md).
   `--allow-shlib-undefined` (#4977), whose `--sysroot` directory absolute
   linker-script members resolve under (#4983), whose `--version-script`
   global patterns export and local patterns hide (#4989), and whose `-z now` it emits as
-  `DT_BIND_NOW` with `DF_BIND_NOW` and, in a PIE, `DF_1_NOW` (#4908). It writes every kind (#394): static executables (with `libc.a` or
+  `DT_BIND_NOW` with `DF_BIND_NOW` and, in a PIE, `DF_1_NOW` (#4908), whose `-O<level>` and
+  `--sort-common` it takes as the hints they are, whose `-z pack-relative-relocs` packs RELATIVE
+  relocations into `DT_RELR` with its `GLIBC_ABI_DT_RELR` version need where a needed library
+  defines it, whose `-Bsymbolic-functions`/`-Bsymbolic-non-weak-functions`/`-Bsymbolic` protect a
+  shared library's own definitions so its references bind locally (`-Bsymbolic` also setting
+  `DF_SYMBOLIC`), and whose `-v`/`-V`/`--version` print the version line and exit (#5033). It writes every kind (#394): static executables (with `libc.a` or
   without libc, `-static`), static PIEs (`-static -pie`), dynamic PIEs (`-pie`),
   position-dependent dynamic executables (`-no-pie`, #1503: `ET_EXEC` at a
   fixed address with the interpreter; the last of `-pie` and `-no-pie` counts,
