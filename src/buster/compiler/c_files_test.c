@@ -2159,7 +2159,7 @@ static int run_files_tests(int argument_count, char** arguments)
         // Validate the corpus options before starting workers. pp_parse_options wants one input: give it the first
         // file, and use its options for every file.
         passed[passed_count] = (char*)files[0];
-        passed_all = pp_parse_options(passed_count + 1, passed, &options, &options_arena, &input, &output, &markers) && !options.scalar;
+        passed_all = pp_parse_options(passed_count + 1, passed, &options, &options_arena, &input, &output, &markers);
     }
     // The built-in short-read cases also use two and three lanes. Keep those workers and every requested lane alive
     // across the walks, so the existing scalar/corpus/determinism checks exercise command-owned thread reuse.

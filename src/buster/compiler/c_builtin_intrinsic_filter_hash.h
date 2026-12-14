@@ -34,7 +34,7 @@ static uint32_t builtin_intrinsic_filter_key(const char* name, uint32_t length)
     return key;
 }
 
-static uint32_t builtin_intrinsic_filter_hash(uint32_t key)
+static __attribute__((unused)) uint32_t builtin_intrinsic_filter_hash(uint32_t key)
 {
     const uint32_t mixed = (key ^ (key >> 16)) * UINT32_C(0x7feb352d);
     const uint32_t result = (mixed ^ (mixed >> 15)) & (BUSTER_BUILTIN_INTRINSIC_FILTER_BITS - 1u);

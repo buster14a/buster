@@ -477,7 +477,7 @@ apt_network()
 # simulation, which leaves the bundle as it is. Only the .debs that choose_debs selects go to apt; it sets `left`.
 offline_apt()
 {
-    local directory=$1 archives=$2 lists status=0
+    local directory=$1 archives=$2 lists quiet status=0
     shift 2
     choose_debs "$directory"
     if [ "${#selected[@]}" -eq 0 ]; then
@@ -485,12 +485,19 @@ offline_apt()
     else
         lists=$(mktemp -d)
         mkdir "$lists/partial"
+        # The image's DPkg::Post-Invoke hooks run after dpkg and change nothing a job reads: PackageKit's gdbus call,
+        # whose daemon doesn't answer within its --timeout 4 ("Error: Timeout was reached", 7 s of every hosted job's
+        # setup on 2026-12-14), and needrestart's, which then restarts the runner's services for the libc it upgraded.
+        # The image's other settings stay (#4617).
+        quiet=$(mktemp)
+        printf '#clear DPkg::Post-Invoke;\n' > "$quiet"
         # A pinned package moves to the bundle's version, down as well as up; nothing of the image's is removed for it.
-        sudo apt-get "$@" install --yes --no-install-recommends --no-download --allow-downgrades --no-remove \
+        sudo apt-get -c "$quiet" "$@" install --yes --no-install-recommends --no-download --allow-downgrades --no-remove \
             -o "Dir::State::Lists=$lists" -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= \
             -o "Dir::Cache::archives=$archives" "${selected[@]}" || status=$?
         # apt ran as root: it may leave root's files there.
         sudo rm -rf -- "$lists"
+        rm -f -- "$quiet"
     fi
     return "$status"
 }

@@ -74,7 +74,7 @@ static bool lower_source_open(LowerSource* source, const char* file, char** opti
     source->selected = (CheckProgramSelection){ 0 };
     source->valid = valid;
     source->preprocessed = valid && intern_initialize(&source->identifiers) && pp_initialize(&source->pp, &pp_options, &source->identifiers) && pp_run(&source->pp, input);
-    source->accepted = source->preprocessed && check_corpus_check_policy(&source->path, &source->parser, &source->pp, false, pp_options.quiet);
+    source->accepted = source->preprocessed && check_corpus_check_policy(&source->path, &source->parser, &source->pp, pp_options.quiet);
     source->exhausted = source->preprocessed && !source->accepted && source->path.resource;
     CheckCorpusPath* path = &source->path;
     bool prepared = source->accepted && check_data_prepare(&source->data, &path->input, &path->stream, &path->initializers, &path->types,

@@ -113,7 +113,6 @@ static void check_test_driver_sign_compare(CheckTest* test, const char* clang, c
                 }
                 if (route == 2)
                 {
-                    arguments[used++] = "--scalar";
                 }
                 arguments[used] = NULL;
                 unlink(object);

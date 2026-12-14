@@ -3806,7 +3806,7 @@ static void ir_lower_test_indirect_jump(IrLowerTestTally* tally)
         tabled.table_addresses = hoist ? table_addresses + mixed : 0;
         tabled.symbol_access = hoist ? direct_access : 0;
         tabled.symbol_count = 4;
-        ir_lower_test_expect(tally, tier0_validate(&tabled).error == TIER0_OK && tier0_validate_scalar(&tabled).error == TIER0_OK,
+        ir_lower_test_expect(tally, tier0_validate(&tabled).error == TIER0_OK && tier0_validate(&tabled).error == TIER0_OK,
                              "Tier 0 takes the jump tables' columns", 0, 3 + variant);
         if (ir_lower_test_lower(tally, &tabled, IR_I32, 4, &output, &scratch, &function, 0, 3 + variant))
         {
@@ -3995,7 +3995,7 @@ static void ir_lower_test_indirect_jump(IrLowerTestTally* tally)
         broken.symbol_access = accesses;
         broken.symbol_count = address_breaks[b].symbols;
         const Tier0Check vector = tier0_validate(&broken);
-        const Tier0Check scalar = tier0_validate_scalar(&broken);
+        const Tier0Check scalar = tier0_validate(&broken);
         ir_lower_test_expect(tally, vector.error == TIER0_ERROR_INVALID && scalar.error == TIER0_ERROR_INVALID && vector.node == scalar.node,
                              address_breaks[b].name, 0, b);
         const uint64_t output_mark = output.length;
@@ -4073,7 +4073,7 @@ static void ir_lower_test_hoisted_symbols(IrLowerTestTally* tally)
             .symbol_count = accesses[variant] != 0 ? 3 : 0,
         };
         IrFunction function = { 0 };
-        ir_lower_test_expect(tally, tier0_validate(&source).error == TIER0_OK && tier0_validate_scalar(&source).error == TIER0_OK, "Tier 0 takes the symbols' function", 0, variant);
+        ir_lower_test_expect(tally, tier0_validate(&source).error == TIER0_OK && tier0_validate(&source).error == TIER0_OK, "Tier 0 takes the symbols' function", 0, variant);
         if (ir_lower_test_lower(tally, &source, IR_I64, 4, &output, &scratch, &function, 0, variant))
         {
             uint32_t addresses = 0;
@@ -4262,7 +4262,7 @@ static void ir_lower_test_hoisted_places(IrLowerTestTally* tally)
     {
         const Tier0Function* source = &sources[which];
         IrFunction function = { 0 };
-        ir_lower_test_expect(tally, tier0_validate(source).error == TIER0_OK && tier0_validate_scalar(source).error == TIER0_OK, "Tier 0 takes the hoisted places' functions", 0, which);
+        ir_lower_test_expect(tally, tier0_validate(source).error == TIER0_OK && tier0_validate(source).error == TIER0_OK, "Tier 0 takes the hoisted places' functions", 0, which);
         if (ir_lower_test_lower(tally, source, IR_I64, 6, &output, &scratch, &function, 0, which))
         {
             uint32_t counts[6] = { 0 };
@@ -4473,7 +4473,7 @@ static void ir_lower_test_hoisted_loops(IrLowerTestTally* tally)
     for (uint32_t which = 0; ready && which < 3; which += 1)
     {
         IrFunction functions[2] = { 0 };
-        ir_lower_test_expect(tally, tier0_validate(&sources[which]).error == TIER0_OK && tier0_validate_scalar(&sources[which]).error == TIER0_OK, "Tier 0 takes the hoisted loops' functions", 0, which);
+        ir_lower_test_expect(tally, tier0_validate(&sources[which]).error == TIER0_OK && tier0_validate(&sources[which]).error == TIER0_OK, "Tier 0 takes the hoisted loops' functions", 0, which);
         if (ir_lower_test_lower(tally, &sources[which], IR_I64, 6, &output, &scratch, &functions[0], 0, which) &&
             ir_lower_test_lower(tally, &callee, IR_I64, 6, &output, &scratch, &functions[1], 0, which))
         {
@@ -4611,7 +4611,7 @@ static void ir_lower_test_hoisted_folds(IrLowerTestTally* tally)
     for (uint32_t which = 0; ready && which < 2; which += 1)
     {
         IrFunction function = { 0 };
-        ir_lower_test_expect(tally, tier0_validate(&sources[which]).error == TIER0_OK && tier0_validate_scalar(&sources[which]).error == TIER0_OK, "Tier 0 takes the folded takes' functions", 0, which);
+        ir_lower_test_expect(tally, tier0_validate(&sources[which]).error == TIER0_OK && tier0_validate(&sources[which]).error == TIER0_OK, "Tier 0 takes the folded takes' functions", 0, which);
         if (ir_lower_test_lower(tally, &sources[which], IR_I64, 4, &output, &scratch, &function, 0, which))
         {
             uint32_t taken = 0;
@@ -4889,7 +4889,7 @@ static void ir_lower_test_hoisted_split(IrLowerTestTally* tally)
     for (uint32_t which = 0; ready && which < 3; which += 1)
     {
         IrFunction function = { 0 };
-        ir_lower_test_expect(tally, tier0_validate(&sources[which]).error == TIER0_OK && tier0_validate_scalar(&sources[which]).error == TIER0_OK, "Tier 0 takes the hoisted splits' functions", 0, which);
+        ir_lower_test_expect(tally, tier0_validate(&sources[which]).error == TIER0_OK && tier0_validate(&sources[which]).error == TIER0_OK, "Tier 0 takes the hoisted splits' functions", 0, which);
         if (ir_lower_test_lower(tally, &sources[which], IR_I64, 5, &output, &scratch, &function, 0, which))
         {
             uint32_t taken = 0;

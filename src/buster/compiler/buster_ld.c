@@ -46,9 +46,7 @@
 #include "buster/compiler/object_writer.c"
 #include "buster/compiler/import.c"
 #include "buster/compiler/runtime.c"
-#include "buster/compiler/bind.c"
 #include "buster/compiler/executable.c"
-#include "buster/compiler/dynamic.c"
 #include "buster/compiler/inflate.c"
 #define BUSTER_LD_DAEMON 1
 #include "buster/compiler/foreign.c"

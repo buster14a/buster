@@ -70,7 +70,7 @@ static void check_test_program_task_stack(CheckTest* test)
                         .labels = labels[path],
                         .label_count = 1,
                         .token = 123,
-                        .scalar = path == 0,
+                        
                         .fragments = true,
                         .type_classes = type_classes,
                         .type_facts = type_facts,

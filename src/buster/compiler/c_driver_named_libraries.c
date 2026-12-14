@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
-// Choose the archive-capable route before compiling a C-only source command. DSO-only commands keep the direct
-// importer's version checks and runtime snapshot (#1470); this probe reads no source or archive member.
+// A C-only source command whose -l names an archive (or a relocatable object, or a static link's script) takes the
+// mixed inputs' route before compiling, each such library by the path found; one that names shared libraries alone
+// stays a C command's (#1470). Both routes are the foreign objects' link (#5001). This probe reads no source or
+// archive member.
 static bool check_driver_library_archive(const char* path, bool named_archive, bool static_only)
 {
     const int file = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOCTTY);
@@ -27,7 +29,7 @@ static bool check_driver_library_archive(const char* path, bool named_archive, b
     {
         close(file);
     }
-    // Empty archives add nothing and already work on the direct path. A selected .a can also be a GNU ld script
+    // Empty archives add nothing and keep the C command's route. A selected .a can also be a GNU ld script
     // naming archives (glibc's libm.a), which the foreign reader expands. Probe magic as well as the search's suffix:
     // -l:FILE can name an archive under any filename. A failed read stays with the ordinary importer's diagnostic.
     const uint32_t magic_length = sizeof(BUSTER_IMPORT_ARCHIVE_MAGIC) - 1;
@@ -35,9 +37,9 @@ static bool check_driver_library_archive(const char* path, bool named_archive, b
     const bool magic = used >= magic_length && memcmp(header, BUSTER_IMPORT_ARCHIVE_MAGIC, magic_length) == 0;
     const bool thin = used >= magic_length && memcmp(header, BUSTER_IMPORT_THIN_ARCHIVE_MAGIC, magic_length) == 0;
     const bool empty = magic && status.st_size == (off_t)magic_length;
-    // -l:FILE also takes a relocatable object, which GNU ld links and the direct path doesn't read; and a static link
+    // -l:FILE also takes a relocatable object, which GNU ld links; and a static link
     // takes a script whatever it names, as the foreign reader expands it. Only a shared library stays, which the
-    // direct path refuses in a static link (RUNTIME_ERROR_STATIC) as GNU ld and lld do.
+    // link refuses in a static link as GNU ld and lld do.
     const bool elf = used == sizeof(header) && memcmp(header, ELFMAG, SELFMAG) == 0;
     const uint16_t type = elf ? (uint16_t)(header[EI_NIDENT] | (header[EI_NIDENT + 1] << 8)) : 0;
     const bool relocatable = elf && type == ET_REL;

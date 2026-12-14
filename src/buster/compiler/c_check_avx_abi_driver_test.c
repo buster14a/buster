@@ -83,7 +83,7 @@ static void check_test_driver_avx_abi(CheckTest* test, const char* clang, const 
                 for (uint32_t path = 0; path < 2; path += 1)
                 {
                     char* const vector_arguments[] = { (char*)executable, "-std=gnu17", (char*)arches[a], (char*)options[o], "-c", "-o", object, source, NULL };
-                    char* const scalar_arguments[] = { (char*)executable, "--scalar", "-std=gnu17", (char*)arches[a], (char*)options[o], "-c", "-o", object, source,
+                    char* const scalar_arguments[] = { (char*)executable, "-std=gnu17", (char*)arches[a], (char*)options[o], "-c", "-o", object, source,
                                                        NULL };
                     char* ours_text = NULL;
                     const int ours_status = check_test_driver_spawn(path == 0 ? vector_arguments : scalar_arguments, &ours_text);

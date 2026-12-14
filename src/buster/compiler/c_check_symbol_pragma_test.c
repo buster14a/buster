@@ -18,7 +18,7 @@ static void check_test_symbol_pragma_history(CheckTest* test)
     check_test_expect(test, ready, "symbol pragma history fixture initializes");
     for (uint32_t schedule = 0; ready && schedule < 4; schedule += 1)
     {
-        const ParseOptions parse_options = { .scalar = (schedule & 1) != 0, .tree_only = (schedule & 2) != 0 };
+        const ParseOptions parse_options = { .tree_only = (schedule & 2) != 0 };
         const bool parsed = parse_initialize(&parser, &parse_options, options.language) && parse_translation_unit(&parser, &pp);
         check_test_expect(test, parsed && parser.tokens.pragma_count == 3, "symbol history retains all source coordinates");
         const uint64_t arena_capacity = arena.capacity;
@@ -132,7 +132,7 @@ static void check_test_symbol_pragmas(CheckTest* test)
             CheckTestTypes types = { 0 };
             Arena arena = arena_reserve(UINT64_C(1) << 24);
             Arena scratch = arena_reserve(UINT64_C(1) << 24);
-            const ParseOptions parse_options = { .scalar = (schedule & 1) != 0, .tree_only = (schedule & 2) != 0 };
+            const ParseOptions parse_options = { .tree_only = (schedule & 2) != 0 };
             const bool parsed = check_test_types_open(&types) && arena.base != NULL && scratch.base != NULL &&
                                 parse_initialize(&parser, &parse_options, options.language) && parse_translation_unit(&parser, &pp);
             CheckInput input = { 0 };

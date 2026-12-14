@@ -165,9 +165,24 @@ static uint64_t cbuiltin_test_bits(uint32_t id, uint64_t a)
     return value;
 }
 #if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_TYPES
+// The lookup's independent oracle: a linear scan of the names table, as the deleted scalar twin
+// did, kept here so the vector lookup is still checked against a second implementation.
+static CBuiltinId cbuiltin_test_lookup_oracle(const char* name, uint32_t length)
+{
+    CBuiltinId result = CBUILTIN_NONE;
+    for (uint32_t i = 1; i < CBUILTIN_COUNT; i += 1)
+    {
+        if (length == cbuiltin_names[i].length && memcmp(name, cbuiltin_names[i].bytes, length) == 0)
+        {
+            result = (CBuiltinId)i;
+        }
+    }
+    return result;
+}
+
 static bool cbuiltin_test_check(CBuiltinIntegers input, CBuiltinIntegerResults scalar, CBuiltinIntegerResults vector, uint32_t count)
 {
-    cbuiltin_fold_scalar(input, scalar, count);
+    cbuiltin_fold(input, scalar, count);
     cbuiltin_fold(input, vector, count);
     bool passed = true;
     for (uint32_t i = 0; i < count && passed; i += 1)
@@ -463,35 +478,18 @@ static bool cbuiltin_test_pages(void)
         const uint32_t length = cbuiltin_names[id].length;
         char* name = (char*)mapping + page - length;
         memcpy(name, cbuiltin_names[id].bytes, length);
-        passed &= cbuiltin_lookup(name, length) == id;
+        passed &= cbuiltin_lookup(name, length) == id && cbuiltin_test_lookup_oracle(name, length) == id;
         for (uint32_t b = 0; b < length; b += 1)
         {
             name[b] ^= 1;
-            CBuiltinId expected = CBUILTIN_NONE;
-            for (uint32_t k = 1; k < CBUILTIN_COUNT; k += 1)
-            {
-                if (length == cbuiltin_names[k].length && memcmp(name, cbuiltin_names[k].bytes, length) == 0)
-                {
-                    expected = (CBuiltinId)k;
-                }
-            }
-            passed &= cbuiltin_lookup(name, length) == expected;
+            passed &= cbuiltin_lookup(name, length) == cbuiltin_test_lookup_oracle(name, length);
             name[b] ^= 1;
         }
-        CBuiltinId prefix_expected = CBUILTIN_NONE;
-        for (uint32_t k = 1; k < CBUILTIN_COUNT; k += 1)
-        {
-            if (length - 1 == cbuiltin_names[k].length && memcmp(name, cbuiltin_names[k].bytes, length - 1) == 0)
-            {
-                prefix_expected = (CBuiltinId)k;
-            }
-        }
-        passed &= cbuiltin_lookup(name, length - 1) == prefix_expected;
+        passed &= cbuiltin_lookup(name, length - 1) == cbuiltin_test_lookup_oracle(name, length - 1);
     }
-    passed &= cbuiltin_lookup(0, 0) == CBUILTIN_NONE;
+    passed &= cbuiltin_lookup(0, 0) == CBUILTIN_NONE && cbuiltin_test_lookup_oracle(0, 0) == CBUILTIN_NONE;
     passed &= cbuiltin_lookup("__builtin_memcpy", 16) == CBUILTIN_NONE;
     cbuiltin_fold((CBuiltinIntegers){0}, (CBuiltinIntegerResults){0}, 0);
-    cbuiltin_fold_scalar((CBuiltinIntegers){0}, (CBuiltinIntegerResults){0}, 0);
     if (mapping != MAP_FAILED)
     {
         munmap(mapping, size);

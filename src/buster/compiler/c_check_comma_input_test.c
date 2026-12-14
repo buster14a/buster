@@ -111,7 +111,6 @@ static void check_test_expression_commas(CheckTest* test)
             bool same = fast == !fallback && memcmp(expected, actual, count) == 0 && expected[-1] == 0x6d && actual[-1] == 0x3b;
             for (uint32_t scalar = 0; scalar < 2; scalar += 1)
             {
-                parser.options.scalar = scalar != 0;
                 memset(actual, 0x5a, count);
                 check_input_expression_commas(&reader);
                 same &= memcmp(expected, actual, count) == 0 && actual[-1] == 0x3b;
