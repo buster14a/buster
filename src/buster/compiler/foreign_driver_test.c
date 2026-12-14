@@ -2773,8 +2773,6 @@ static void foreign_driver_test_exit(ForeignTestTally* tally, const char* direct
     }
 }
 
-// Whether `bytes`' PT_GNU_STACK carries PF_X.
-static bool foreign_driver_test_stack_executable(String8 bytes)
 // One-shot SHA-1/MD5 oracles for --build-id (#5044), independent of the writer's streaming digests.
 static void foreign_driver_test_sha1(const uint8_t* bytes, uint64_t length, uint8_t* output)
 {
@@ -2923,8 +2921,8 @@ static void foreign_driver_test_md5(const uint8_t* bytes, uint64_t length, uint8
     }
 }
 
-// The descriptor of `bytes`' build-id note, or 0 for none.
-static const uint8_t* foreign_driver_test_note_id(String8 bytes, uint32_t* descriptor)
+// Whether `bytes`' PT_GNU_STACK carries PF_X.
+static bool foreign_driver_test_stack_executable(String8 bytes)
 {
     ExecutableTestImage image = executable_test_image_of(bytes, ET_EXEC);
     if (!image.valid)
@@ -2933,6 +2931,20 @@ static const uint8_t* foreign_driver_test_note_id(String8 bytes, uint32_t* descr
     }
     const Elf64_Phdr* stack = image.valid ? executable_test_segment(&image, PT_GNU_STACK) : 0;
     return stack != 0 && (stack->p_flags & PF_X) != 0;
+}
+
+// The descriptor of `bytes`' build-id note, or 0 for none.
+static const uint8_t* foreign_driver_test_note_id(String8 bytes, uint32_t* descriptor)
+{
+    ExecutableTestImage image = executable_test_image_of(bytes, ET_EXEC);
+    if (!image.valid)
+    {
+        image = executable_test_image_of(bytes, ET_DYN);
+    }
+    const Elf64_Shdr* note = image.valid ? executable_test_section(&image, ".note.gnu.build-id") : 0;
+    const uint8_t* result = note != 0 && note->sh_size > sizeof(Elf64_Nhdr) + 4 ? (const uint8_t*)bytes.pointer + note->sh_offset + sizeof(Elf64_Nhdr) + 4 : 0;
+    *descriptor = result != 0 ? (uint32_t)(note->sh_size - sizeof(Elf64_Nhdr) - 4) : 0;
+    return result;
 }
 
 // -z execstack / -z noexecstack (#5031): an executable-stack input is refused by name without either, links with
@@ -2987,16 +2999,7 @@ static void foreign_driver_test_execstack(ForeignTestTally* tally, const char* d
         };
         const String8 linked = foreign_driver_test_invoke(tally, directory, "execstack_last_exec", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 44, arena);
         foreign_test_expect(tally, foreign_driver_test_stack_executable(linked), "-z execstack last wins over -z noexecstack", 0);
-{
-    ExecutableTestImage image = executable_test_image_of(bytes, ET_EXEC);
-    if (!image.valid)
-    {
-        image = executable_test_image_of(bytes, ET_DYN);
     }
-    const Elf64_Shdr* note = image.valid ? executable_test_section(&image, ".note.gnu.build-id") : 0;
-    const uint8_t* result = note != 0 && note->sh_size > sizeof(Elf64_Nhdr) + 4 ? (const uint8_t*)bytes.pointer + note->sh_offset + sizeof(Elf64_Nhdr) + 4 : 0;
-    *descriptor = result != 0 ? (uint32_t)(note->sh_size - sizeof(Elf64_Nhdr) - 4) : 0;
-    return result;
 }
 
 // --build-id styles (#5044): 0xHEX writes exactly those bytes, sha1/md5 digest the output with the descriptor
