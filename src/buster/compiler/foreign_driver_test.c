@@ -4746,7 +4746,6 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
         foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "unsupported linker option"),
                             "a malformed max-page-size is refused", diagnostic.pointer);
     }
-<<<<<<< HEAD
     // Distribution defaults and identification probes (#5033): -O1 and --sort-common are hints GNU ld may
     // ignore; -z pack-relative-relocs links (packing itself takes a needed library's GLIBC_ABI_DT_RELR).
     {
@@ -4774,102 +4773,6 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
         {
             char name[64];
             snprintf(name, sizeof(name), "symbolic_%u", form);
-=======
-    // #5034's second tranche: muldefs (the first definition wins), stack-size, separate-code, common-page-size,
-    // discard locals and exclude-libs, each as GNU ld does it.
-    {
-        char* refused[] = {
-            files->objects[FOREIGN_DRIVER_TEST_CALL],
-            files->objects[FOREIGN_DRIVER_TEST_FIRST],
-            files->objects[FOREIGN_DRIVER_TEST_SECOND],
-        };
-        foreign_driver_test_invoke(tally, directory, "muldefs_refused", "-o", refused, BUSTER_ARRAY_LENGTH(refused), false, 0, arena);
-        char* allowed[] = {
-            (char*)"--allow-multiple-definition",
-            files->objects[FOREIGN_DRIVER_TEST_CALL],
-            files->objects[FOREIGN_DRIVER_TEST_FIRST],
-            files->objects[FOREIGN_DRIVER_TEST_SECOND],
-        };
-        foreign_driver_test_invoke(tally, directory, "muldefs_allowed", "-o", allowed, BUSTER_ARRAY_LENGTH(allowed), true, 42, arena);
-        char* zallowed[] = {
-            (char*)"-z",
-            (char*)"muldefs",
-            files->objects[FOREIGN_DRIVER_TEST_CALL],
-            files->objects[FOREIGN_DRIVER_TEST_FIRST],
-            files->objects[FOREIGN_DRIVER_TEST_SECOND],
-        };
-        foreign_driver_test_invoke(tally, directory, "muldefs_z", "-o", zallowed, BUSTER_ARRAY_LENGTH(zallowed), true, 42, arena);
-    }
-    {
-        char* arguments[] = {
-            (char*)"-z",
-            (char*)"stack-size=8388608",
-            files->objects[FOREIGN_DRIVER_TEST_START],
-        };
-        const String8 bytes = foreign_driver_test_invoke(tally, directory, "stack_size", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
-        foreign_test_expect(tally, foreign_driver_test_stack_memsz(bytes) == 8388608, "stack-size sets PT_GNU_STACK's p_memsz", "stack_size");
-        char* bad[] = {
-            (char*)"-zstack-size=abc",
-            files->objects[FOREIGN_DRIVER_TEST_START],
-        };
-        const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "stack_size_bad", bad, BUSTER_ARRAY_LENGTH(bad), arena);
-        foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "unsupported linker option"),
-                            "a malformed stack-size is refused", diagnostic.pointer);
-    }
-    {
-        char* plain[] = { files->objects[FOREIGN_DRIVER_TEST_START] };
-        const String8 separate = foreign_driver_test_invoke(tally, directory, "separate_code", "-o", plain, BUSTER_ARRAY_LENGTH(plain), true, 42, arena);
-        uint64_t separate_offset = 0;
-        uint64_t separate_address = 0;
-        const bool have_separate = foreign_driver_test_load(separate, 1, &separate_offset, &separate_address);
-        char* compact[] = {
-            (char*)"-z",
-            (char*)"noseparate-code",
-            files->objects[FOREIGN_DRIVER_TEST_START],
-        };
-        const String8 noseparate = foreign_driver_test_invoke(tally, directory, "noseparate_code", "-o", compact, BUSTER_ARRAY_LENGTH(compact), true, 42, arena);
-        uint64_t compact_offset = 0;
-        uint64_t compact_address = 0;
-        const bool have_compact = foreign_driver_test_load(noseparate, 1, &compact_offset, &compact_address);
-        foreign_test_expect(tally, have_separate && have_compact && separate_offset >= 0x1000 && compact_offset < 0x1000 &&
-                                        compact_address == separate_address + (compact_offset & 0xfff),
-                            "noseparate-code compacts segment file offsets, keeping their addresses", "noseparate_code");
-        char* common[] = {
-            (char*)"-z",
-            (char*)"common-page-size=65536",
-            files->objects[FOREIGN_DRIVER_TEST_START],
-        };
-        const String8 common_bytes = foreign_driver_test_invoke(tally, directory, "common_page_size", "-o", common, BUSTER_ARRAY_LENGTH(common), true, 42, arena);
-        uint64_t common_offset = 0;
-        uint64_t common_address = 0;
-        const bool have_common = foreign_driver_test_load(common_bytes, 1, &common_offset, &common_address);
-        foreign_test_expect(tally, have_common && have_separate && common_address - separate_address >= 0x10000 - 0x1000,
-                            "common-page-size aligns segment transitions to the common page", "common_page_size");
-        char* bad[] = {
-            (char*)"-zcommon-page-size=4097",
-            files->objects[FOREIGN_DRIVER_TEST_START],
-        };
-        const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "common_page_size_bad", bad, BUSTER_ARRAY_LENGTH(bad), arena);
-        foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "unsupported linker option"),
-                            "a non-power-of-two common-page-size is refused", diagnostic.pointer);
-    }
-    {
-        char* arguments[] = {
-            (char*)"-x",
-            files->objects[FOREIGN_DRIVER_TEST_START],
-        };
-        const String8 bytes = foreign_driver_test_invoke(tally, directory, "discard_all", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
-        foreign_test_expect(tally, foreign_driver_test_no_locals(bytes), "discard-all leaves no local in the symbol table", "discard_all");
-    }
-    {
-        // --exclude-libs: the archive member's driver_pick is hidden in the shared library (by ALL and by its
-        // file name alike), while the caller's own _start stays exported; an unmatched name hides nothing.
-        static const char* const exclusions[] = { "--exclude-libs=ALL", "--exclude-libs=libfdriver_pick.a", "--exclude-libs=libfdriver_other.a" };
-        for (uint32_t form = 0; form < BUSTER_ARRAY_LENGTH(exclusions); form += 1)
-        {
-            char name[64];
-            snprintf(name, sizeof(name), "exclude_libs_%u", form);
->>>>>>> origin/main
             ForeignTestPath library;
             ForeignTestPath output;
             ForeignTestPath errors;
@@ -4880,23 +4783,14 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                 (char*)"/proc/self/exe",
                 (char*)"link-foreign",
                 (char*)"-shared",
-<<<<<<< HEAD
                 (char*)forms[form],
                 (char*)"-o",
                 library,
                 files->objects[FOREIGN_DRIVER_TEST_FIRST],
-=======
-                (char*)exclusions[form],
-                (char*)"-o",
-                library,
-                files->objects[FOREIGN_DRIVER_TEST_CALL],
-                files->first,
->>>>>>> origin/main
                 0,
             };
             const bool linked = object_test_run(arguments, output, errors) == 0;
             const String8 bytes = linked ? foreign_test_read(arena, library) : (String8){ 0 };
-<<<<<<< HEAD
             const DynamicTestImage image = dynamic_test_image(bytes);
             uint64_t flags = 0;
             const bool flagged = image.valid && dynamic_test_tag(&image, DT_FLAGS, &flags);
@@ -4922,11 +4816,66 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
             const String8 printed = foreign_test_read(arena, output);
             foreign_test_expect(tally, status == 0 && printed.pointer != 0 && foreign_driver_test_contains(printed, "GNU ld-compatible"),
                                 "the version probe prints GNU ld-compatible and exits 0", name);
-=======
-            const bool hidden = !foreign_driver_test_dynamic_exported(bytes, "driver_pick");
-            foreign_test_expect(tally, linked && (form == 2 ? !hidden : hidden) && foreign_driver_test_dynamic_exported(bytes, "_start"),
-                                form == 2 ? "an unmatched exclude-libs name hides nothing" : "exclude-libs hides the archive member's symbol", name);
->>>>>>> origin/main
+        }
+    }
+
+    {
+        // -b binary (#5034): the blob is embedded as a synthetic object whose _binary_ symbols carry its
+        // size absolute and its bounds in .data; an unknown format is refused by name.
+        ForeignTestPath blob;
+        snprintf(blob, sizeof(blob), "%s/fdriver_blob.bin", directory);
+        static const char blob_bytes[] = "AB\0\1hello";
+        const bool written = foreign_test_write(blob, blob_bytes, sizeof(blob_bytes) - 1);
+        foreign_test_expect(tally, written, "write binary-embed fixture", 0);
+        if (written)
+        {
+            ForeignTestPath library;
+            ForeignTestPath output;
+            ForeignTestPath errors;
+            snprintf(library, sizeof(library), "%s/fdriver_blob.so", directory);
+            snprintf(output, sizeof(output), "%s/fdriver_blob.out", directory);
+            snprintf(errors, sizeof(errors), "%s/fdriver_blob.err", directory);
+            char* arguments[] = {
+                (char*)"/proc/self/exe",
+                (char*)"link-foreign",
+                (char*)"-shared",
+                (char*)"-b",
+                (char*)"binary",
+                (char*)"-o",
+                library,
+                blob,
+                0,
+            };
+            const bool linked = object_test_run(arguments, output, errors) == 0;
+            const String8 bytes = linked ? foreign_test_read(arena, library) : (String8){ 0 };
+            const ExecutableTestImage image = executable_test_image_of(bytes, ET_DYN);
+            const Elf64_Shdr* dynsym = image.valid ? executable_test_section(&image, ".dynsym") : 0;
+            const Elf64_Shdr* dynstr = image.valid ? executable_test_section(&image, ".dynstr") : 0;
+            const uint64_t count = dynsym != 0 && dynsym->sh_entsize == sizeof(Elf64_Sym) ? dynsym->sh_size / sizeof(Elf64_Sym) : 0;
+            bool start = false;
+            bool size = false;
+            for (uint64_t i = 0; dynstr != 0 && i < count; i += 1)
+            {
+                Elf64_Sym symbol;
+                memcpy(&symbol, bytes.pointer + dynsym->sh_offset + i * sizeof(symbol), sizeof(symbol));
+                const char* text = symbol.st_name < dynstr->sh_size ? bytes.pointer + dynstr->sh_offset + symbol.st_name : "";
+                const uint64_t length = strlen(text);
+                const uint64_t start_suffix = strlen("_fdriver_blob_bin_start");
+                const uint64_t size_suffix = strlen("_fdriver_blob_bin_size");
+                start = start || (length >= start_suffix && strcmp(text + length - start_suffix, "_fdriver_blob_bin_start") == 0);
+                size = size || (length >= size_suffix && strcmp(text + length - size_suffix, "_fdriver_blob_bin_size") == 0 && symbol.st_shndx == SHN_ABS &&
+                                symbol.st_value == sizeof(blob_bytes) - 1);
+            }
+            foreign_test_expect(tally, linked && start && size,
+                                "-b binary embeds the blob with _binary_ start and absolute size symbols", "binary_embed");
+            char* bad[] = {
+                (char*)"-b",
+                (char*)"nosuchformat",
+                blob,
+            };
+            const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "binary_bad_format", bad, BUSTER_ARRAY_LENGTH(bad), arena);
+            foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "invalid input option: -b"),
+                                "an unknown -b format is refused by name", diagnostic.pointer);
         }
     }
 
