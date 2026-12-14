@@ -2618,10 +2618,9 @@ static __attribute__((unused)) ForeignLinkResult foreign_link_publish_orders(For
 // _dl_relocate_static_pie). Other static startup (a program without libc, whose own _start applies nothing) may have
 // no such code, and the kernel applies no relocations, where GNU ld and lld would write a program whose first call
 // faults: so for a static link every IFUNC a fixup reaches is found (`every`), and the conversion refuses it unless the
-// startup applies it (foreign_link_startup_applies, asked only then). A shared library can't take one the loader can't
-// bind as a dynamic symbol yet: one that isn't preemptible (local, or of hidden or protected visibility) needs an
-// IRELATIVE relocation, which the writer's shared mode doesn't write, while a preemptible one's GOT slot gets a GLOB_DAT
-// that the loader binds by calling its resolver, as it binds an IFUNC that another library defines. The first refused
+// startup applies it (foreign_link_startup_applies, asked only then). A shared library takes them all (#5026): the
+// writer stubs local and hidden IFUNCs with IRELATIVE slots the loader applies, and a preemptible one's GOT slot gets
+// a GLOB_DAT that the loader binds by calling its resolver, as it binds an IFUNC that another library defines. The first refused
 // IFUNC a fixup reaches is refused, by its name and object, rather than written as a plain function, which calls the
 // resolver; one that nothing reaches is written as it is. The refused IFUNCs are a bitset, 64 symbols' flags at a time,
 // and only a link with one tests the fixups' targets against it, 16 at a time.
@@ -2640,9 +2639,7 @@ static ForeignLinkResult foreign_link_refuse_ifuncs(const ForeignLink* output, c
         const __mmask64 lanes = _bzhi_u64(~0ull, symbols->count - first < 64 ? symbols->count - first : 64);
         const __m512i flags = _mm512_maskz_loadu_epi8(lanes, symbols->flags + first);
         const __m512i types = _mm512_and_si512(flags, _mm512_set1_epi8(BUSTER_LINK_SYMBOL_TYPE));
-        const uint64_t local = _mm512_mask_cmpeq_epi8_mask(lanes, _mm512_and_si512(flags, _mm512_set1_epi8(BUSTER_LINK_SYMBOL_BINDING)), _mm512_setzero_si512());
-        const uint64_t visible = _mm512_mask_cmpeq_epi8_mask(lanes, _mm512_and_si512(flags, _mm512_set1_epi8((char)BUSTER_LINK_SYMBOL_VISIBILITY)), _mm512_setzero_si512());
-        uint64_t mask = _mm512_mask_cmpeq_epi8_mask(lanes, types, _mm512_set1_epi8(BUSTER_LINK_SYMBOL_IFUNC)) & (every ? ~0ull : local | ~visible);
+        uint64_t mask = _mm512_mask_cmpeq_epi8_mask(lanes, types, _mm512_set1_epi8(BUSTER_LINK_SYMBOL_IFUNC)) & (every ? ~0ull : 0ull);
         for (uint64_t left = mask; left != 0; left &= left - 1)
         {
             const uint32_t bit = (uint32_t)__builtin_ctzll(left);
