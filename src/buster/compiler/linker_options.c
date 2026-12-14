@@ -44,6 +44,8 @@ struct LinkerOptions
     // -z nodelete/nodlopen/initfirst/interpose/origin's DT_FLAGS_1 bits, accumulated (#5034), and -z norelro.
     uint32_t flags_1;
     bool no_relro;
+    // -z notext: ABS64 fixups in text atoms take dynamic relocations instead of a refusal (#5034).
+    bool notext;
     // --eh-frame-hdr / --no-eh-frame-hdr, last of them: whether the writer emits .eh_frame_hdr (#5034).
     bool no_eh_frame_hdr;
     // --gc-sections/-no-gc-sections, -E/--export-dynamic and -s/-S as the C driver forwards them (#5039; the
@@ -314,6 +316,12 @@ static bool linker_options_parse(LinkerOptions* options, int count, char** argum
             // last of them. The needed-libraries check is --[no-]allow-shlib-undefined's alone.
             options->no_undefined = strcmp(value, "defs") == 0;
             options->no_undefined_given = true;
+        }
+        else if (strcmp(value, "notext") == 0 || strcmp(value, "text") == 0)
+        {
+            // -z notext: ABS64 fixups in text atoms take dynamic relocations (DT_TEXTREL) instead of a
+            // refusal (#5034); -z text restores the refusal, the default. The last counts.
+            options->notext = strcmp(value, "notext") == 0;
         }
         else if (strcmp(value, "execstack") == 0 || strcmp(value, "noexecstack") == 0)
         {
