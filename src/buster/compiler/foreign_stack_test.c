@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
-// Selected ET_REL inputs with an explicit executable-stack request must not reach the NX-only writer. Original
+// Selected ET_REL inputs with an explicit executable-stack request are refused unless -z execstack/-z noexecstack
+// was given (the conversion's options here leave it unset). Original
 // assembly fixtures check direct inputs, regular/thin archive selection and losing COMDAT code on both resolver
 // paths and 1/2/3/8 lanes. Grouped/excluded markers test our conservative refusal policy, not another linker's rule.
 // These are producer diagnostics and section-import checks; no executable, GC or external linker oracle is used.
@@ -365,7 +366,7 @@ static void foreign_stack_test_case(ForeignTestTally* tally, const char* directo
                 const ForeignLinkResult built = foreign_link_build(&converted, &foreign, arena, &names);
                 if (fixture->request != 0)
                 {
-                    foreign_test_expect(tally, built.error == FOREIGN_LINK_ERROR_IMPORT && built.import.error == IMPORT_ERROR_UNSUPPORTED,
+                    foreign_test_expect(tally, built.error == FOREIGN_LINK_ERROR_EXEC_STACK && built.import.error == IMPORT_ERROR_UNSUPPORTED,
                                         "refuse the selected executable-stack request", detail);
                     if (request_object != 0)
                     {
@@ -482,7 +483,7 @@ static void foreign_stack_test_retry(ForeignTestTally* tally, const char* direct
                 {
                     // A reused output must be initialized even on the exact path.
                     objects[1].executable_stack_section = UINT32_MAX;
-                    const ImportResult imported = foreign_link_sections(&converted, input, 1, arena);
+                    const ImportResult imported = foreign_link_sections(&converted, &foreign, input, 1, arena);
                     foreign_test_expect(tally, imported.error == IMPORT_ERROR_UNSUPPORTED && imported.section == priority &&
                                         imported.offset == input->elf.section_offset + (uint64_t)priority * sizeof(Elf64_Shdr) &&
                                         imported.type == SHT_INIT_ARRAY && imported.symbol == 0 && imported.relocation == 0,

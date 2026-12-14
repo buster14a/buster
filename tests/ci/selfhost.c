@@ -4,8 +4,48 @@
 #define main selfhost_main
 #include "../../tools/ci/selfhost.c"
 #undef main
+#include <dirent.h>
 #include <signal.h>
 #include <sys/prctl.h>
+
+// The smoke commands at once that the harness asks for, and their bound.
+#define BUSTER_SELFHOST_TEST_JOBS 4
+
+// A passing smoke command marks itself running for a moment and writes how many it saw running,
+// itself included: the gate runs them at once, never more than its jobs.
+static void mock_smoke_overlap(const char *label)
+{
+    if ((mkdir("smoke-running", 0700) != 0 && errno != EEXIST) || (mkdir("smoke-seen", 0700) != 0 && errno != EEXIST))
+    {
+        fail("cannot make the smoke overlap directories");
+    }
+    char *running = format_path("smoke-running/%s", label);
+    FILE *file = open_file(running, "wx");
+    close_file(file);
+    struct timespec pause = {0, 150000000};
+    nanosleep(&pause, NULL);
+    unsigned count = 0;
+    DIR *directory = opendir("smoke-running");
+    if (!directory)
+    {
+        fail("cannot list smoke-running");
+    }
+    for (struct dirent *entry = readdir(directory); entry; entry = readdir(directory))
+    {
+        count += entry->d_name[0] != '.';
+    }
+    closedir(directory);
+    char *seen = format_path("smoke-seen/%s", label);
+    file = open_file(seen, "wx");
+    fprintf(file, "%u\n", count);
+    close_file(file);
+    if (unlink(running) != 0)
+    {
+        fail("cannot unmark %s", running);
+    }
+    free(running);
+    free(seen);
+}
 
 static void mock_timeout_descendant(bool ignore_parent)
 {
@@ -117,7 +157,17 @@ static int mock(int argc, char **argv)
         {
             fail("smoke test did not use stage 2 or lost its argument");
         }
-        result = strcmp(fault, "smoke") == 0 ? 17 : 0;
+        if (strcmp(fault, "pass") == 0)
+        {
+            mock_smoke_overlap(argv[1]);
+        }
+        // A long command that the first failure must stop, and one that its deadline must.
+        if ((strcmp(fault, "smoke-fail-fast") == 0 && strcmp(argv[1], "test-lexer") == 0) || (strcmp(fault, "smoke-timeout") == 0 && strcmp(argv[1], "test-refinement") == 0))
+        {
+            alarm(60);
+            sleep(30);
+        }
+        result = strcmp(fault, "smoke") == 0 || (strcmp(fault, "smoke-fail-fast") == 0 && strcmp(argv[1], "test-ir") == 0) ? 17 : 0;
     }
     else
     {
@@ -331,6 +381,84 @@ static void verify_timeout_descendant(const char *directory)
     free(pid_path);
 }
 
+// The timing rows of a passing gate: sequence numbers from 0 in order, and the smoke commands in
+// the list's order, though they ran at once; and every smoke command saw another running, none
+// more than the jobs.
+static void verify_smoke(const char *directory)
+{
+    char *timings = format_path("%s/output with spaces/timings.tsv", directory);
+    FILE *file = open_file(timings, "r");
+    char row[1024];
+    unsigned rows = 0;
+    size_t smoke = 0;
+    bool header = fgets(row, sizeof(row), file) != NULL;
+    while (header && fgets(row, sizeof(row), file))
+    {
+        unsigned sequence = 0;
+        char phase[64] = "";
+        char label[512] = "";
+        if (sscanf(row, "%u\t%63[^\t]\t%511[^\t]", &sequence, phase, label) != 3 || sequence != rows)
+        {
+            fail("timing row %u out of order: %s", rows, row);
+        }
+        if (strcmp(phase, "smoke") == 0)
+        {
+            if (smoke >= BUSTER_SELFHOST_SMOKE || strcmp(label, selfhost_smoke[smoke]) != 0)
+            {
+                fail("smoke row %zu is %s, not the list's", smoke, label);
+            }
+            smoke++;
+        }
+        rows++;
+    }
+    close_file(file);
+    if (smoke != BUSTER_SELFHOST_SMOKE)
+    {
+        fail("%zu smoke rows, not %zu", smoke, BUSTER_SELFHOST_SMOKE);
+    }
+    unsigned most = 0;
+    for (size_t i = 0; i < BUSTER_SELFHOST_SMOKE; ++i)
+    {
+        char *seen = format_path("%s/smoke-seen/%s", directory, selfhost_smoke[i]);
+        file = open_file(seen, "r");
+        unsigned count = 0;
+        if (fscanf(file, "%u", &count) != 1 || count < 1 || count > BUSTER_SELFHOST_TEST_JOBS)
+        {
+            fail("%s saw %u smoke commands running, not 1 to %u", selfhost_smoke[i], count, BUSTER_SELFHOST_TEST_JOBS);
+        }
+        close_file(file);
+        most = count > most ? count : most;
+        free(seen);
+    }
+    if (most < 2)
+    {
+        fail("the smoke commands ran one at a time");
+    }
+    free(timings);
+}
+
+// A smoke command's timing row, which a failing gate records for every command it started.
+static void verify_smoke_status(const char *directory, const char *label, const char *status)
+{
+    char *timings = format_path("%s/output with spaces/timings.tsv", directory);
+    FILE *file = open_file(timings, "r");
+    char row[1024];
+    char *suffix = format_path("\t%s\n", status);
+    bool found = false;
+    while (fgets(row, sizeof(row), file))
+    {
+        char *code = strrchr(row, '\t');
+        found |= strstr(row, "\tsmoke\t") && strstr(row, label) && code && strcmp(code, suffix) == 0;
+    }
+    close_file(file);
+    if (!found)
+    {
+        fail("no smoke row for %s with status %s in %s", label, status, timings);
+    }
+    free(suffix);
+    free(timings);
+}
+
 int main(int argc, char **argv)
 {
     int result = 0;
@@ -379,6 +507,8 @@ int main(int argc, char **argv)
             "link",
             "missing-stage2",
             "smoke",
+            "smoke-fail-fast",
+            "smoke-timeout",
             "missing-probe",
             "missing-exe",
             "object-diff",
@@ -393,6 +523,7 @@ int main(int argc, char **argv)
             "inventory-drift",
             "inventory-comment",
             "bad-timeout",
+            "bad-jobs",
         };
         const char *const flags[] =
         {
@@ -425,7 +556,7 @@ int main(int argc, char **argv)
                 make_directory("tools");
                 make_directory("tools/ci");
                 FILE *inventory = open_file("tools/ci/correctness.tests", "w");
-                size_t smoke_count = sizeof(selfhost_smoke) / sizeof(selfhost_smoke[0]);
+                size_t smoke_count = BUSTER_SELFHOST_SMOKE;
                 const char *inventory_prefix = strcmp(fault, "inventory-comment") == 0 ? "# " : "";
                 for (size_t i = 0; i < smoke_count; ++i)
                 {
@@ -457,18 +588,41 @@ int main(int argc, char **argv)
                 {
                     make_directory("output with spaces");
                 }
-                char *arguments[] = {"selfhost", executable, "sources.argv", "flags.argv", "output with spaces", strncmp(fault, "timeout", 7) == 0 ? "1" : "10", NULL};
+                const bool short_deadline = strncmp(fault, "timeout", 7) == 0 || strcmp(fault, "smoke-timeout") == 0;
+                char jobs[16];
+                snprintf(jobs, sizeof(jobs), "%u", BUSTER_SELFHOST_TEST_JOBS);
+                char *arguments[] = {"selfhost", executable, "sources.argv", "flags.argv", "output with spaces", short_deadline ? "1" : strcmp(fault, "smoke-fail-fast") == 0 ? "20" : "10", jobs, NULL};
                 if (strcmp(fault, "bad-timeout") == 0)
                 {
                     arguments[5] = "0";
                 }
-                execl(executable, executable, "--gate", arguments[1], arguments[2], arguments[3], arguments[4], arguments[5], (char *)NULL);
+                if (strcmp(fault, "bad-jobs") == 0)
+                {
+                    arguments[6] = "0";
+                }
+                execl(executable, executable, "--gate", arguments[1], arguments[2], arguments[3], arguments[4], arguments[5], arguments[6], (char *)NULL);
                 _exit(99);
             }
+            const uint64_t started = now_ns();
             int status = wait_child(child);
+            const uint64_t elapsed = now_ns() - started;
             if (strncmp(fault, "timeout-descendant-", 19) == 0)
             {
                 verify_timeout_descendant(directory);
+            }
+            // The first failure stops a long command that would run 30 s, within its 20 s deadline.
+            if (strcmp(fault, "smoke-fail-fast") == 0)
+            {
+                verify_smoke_status(directory, "test-ir", "17");
+                verify_smoke_status(directory, "test-lexer", "137");
+                if (elapsed > 10000000000ull)
+                {
+                    fail("a failed smoke command didn't stop the others: %.1f s", (double)elapsed / 1e9);
+                }
+            }
+            if (strcmp(fault, "smoke-timeout") == 0)
+            {
+                verify_smoke_status(directory, "test-refinement", "124");
             }
             bool success = strcmp(fault, "pass") == 0;
             char *pass = format_path("%s/output with spaces/PASS", directory);
@@ -495,6 +649,7 @@ int main(int argc, char **argv)
                     fail("success case skipped commands: %u timing rows, expected 48", lines);
                 }
                 free(timings);
+                verify_smoke(directory);
             }
             printf("PASS harness case: %s\n", fault);
             free(directory);
