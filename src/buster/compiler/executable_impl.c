@@ -10384,6 +10384,24 @@ static bool executable_script_eval_call(ExecutableScriptLayout* layout, const Li
         }
         *out = dot;
     }
+    else if (linker_script_name_is(expr->name, "CONSTANT"))
+    {
+        // MAXPAGESIZE and COMMONPAGESIZE (#5053): the page size in effect (the parse checks the name).
+        *out = layout->options->max_page_size != 0 ? layout->options->max_page_size : 0x1000;
+    }
+    else if (linker_script_name_is(expr->name, "DEFINED"))
+    {
+        uint64_t ignored_value = 0;
+        const SymbolId symbol = executable_script_find_symbol(layout->link, expr->text);
+        *out = executable_script_value_get(layout, expr->text, &ignored_value) ||
+               (symbol != 0 && (layout->link->symbols.atom[symbol] != 0 || layout->link->symbols.source[symbol] == BUSTER_LINK_SOURCE_ABSOLUTE))
+                   ? 1 : 0;
+    }
+    else if (linker_script_name_is(expr->name, "SEGMENT_START"))
+    {
+        // No -Ttext-segment in this subset (#5053): always the default argument.
+        result = executable_script_eval(layout, expr->a, dot, depth + 1, out);
+    }
     else
     {
         uint64_t first = 0;
@@ -10429,6 +10447,10 @@ static bool executable_script_eval(ExecutableScriptLayout* layout, const LinkerS
     else if (expr->kind == BUSTER_LINKER_SCRIPT_EXPR_DOT)
     {
         *out = dot;
+    }
+    else if (expr->kind == BUSTER_LINKER_SCRIPT_EXPR_HEADERS)
+    {
+        *out = layout->headers_end;
     }
     else if (expr->kind == BUSTER_LINKER_SCRIPT_EXPR_SYMBOL)
     {
@@ -10830,6 +10852,11 @@ static bool executable_script_place_section(ExecutableScriptLayout* layout, uint
         {
             result = executable_script_assign(layout, content->name, content->plus, content->expr);
         }
+        else if (content->kind == BUSTER_LINKER_SCRIPT_CONTENT_PROVIDE)
+        {
+            result = content->conditional ? executable_script_provide(layout, content->name, content->expr) :
+                                            executable_script_assign(layout, content->name, false, content->expr);
+        }
         else if (content->kind == BUSTER_LINKER_SCRIPT_CONTENT_INPUT)
         {
             for (uint32_t a = 0; result && a < lists[i].count; a += 1)
@@ -10962,10 +10989,18 @@ static bool executable_script_expr_ready(ExecutableScriptLayout* layout, const L
         result = executable_script_expr_ready(layout, expr->a, depth + 1) && executable_script_expr_ready(layout, expr->b, depth + 1) &&
                  executable_script_expr_ready(layout, expr->c, depth + 1);
     }
+    else if (expr->kind == BUSTER_LINKER_SCRIPT_EXPR_HEADERS)
+    {
+        result = layout->headers_end != 0;
+    }
     else if (expr->kind == BUSTER_LINKER_SCRIPT_EXPR_CALL)
     {
-        if (linker_script_name_is(expr->name, "ADDR") || linker_script_name_is(expr->name, "SIZEOF") ||
-            linker_script_name_is(expr->name, "LOADADDR"))
+        if (linker_script_name_is(expr->name, "CONSTANT") || linker_script_name_is(expr->name, "DEFINED"))
+        {
+            result = true;
+        }
+        else if (linker_script_name_is(expr->name, "ADDR") || linker_script_name_is(expr->name, "SIZEOF") ||
+                 linker_script_name_is(expr->name, "LOADADDR"))
         {
             const uint32_t index = executable_script_section_index(layout, expr->text);
             result = index != UINT32_MAX && layout->sections[index].vma != UINT64_MAX;
@@ -11062,6 +11097,13 @@ static bool executable_script_walk(ExecutableScriptLayout* layout)
     uint32_t deferred_capacity = 0;
     uint32_t slot = 0;
     bool seen_sections = false;
+    // SIZEOF_HEADERS (#5053) reads before the segments pass computes the exact count: seed an upper bound (every
+    // PHDRS entry plus the writer's own program headers) so no assignment places a section over the headers; the
+    // segments pass recomputes the exact end for emission.
+    if (layout->headers_end == 0)
+    {
+        layout->headers_end = sizeof(Elf64_Ehdr) + (uint64_t)(script->phdr_count + 8) * sizeof(Elf64_Phdr);
+    }
     for (uint32_t i = 0; result && i < script->item_count; i += 1)
     {
         const LinkerScriptItem* item = &script->items[i];
@@ -11083,11 +11125,19 @@ static bool executable_script_walk(ExecutableScriptLayout* layout)
                 {
                     result = executable_script_assert(layout, stmt->expr);
                 }
-                else if (stmt->kind == BUSTER_LINKER_SCRIPT_STMT_ASSIGN || stmt->kind == BUSTER_LINKER_SCRIPT_STMT_ASSERT)
+                else if (stmt->kind == BUSTER_LINKER_SCRIPT_STMT_PROVIDE && executable_script_expr_ready(layout, stmt->expr, 0))
+                {
+                    result = stmt->conditional ? executable_script_provide(layout, stmt->name, stmt->expr) :
+                                                  executable_script_assign(layout, stmt->name, false, stmt->expr);
+                }
+                else if (stmt->kind == BUSTER_LINKER_SCRIPT_STMT_ASSIGN || stmt->kind == BUSTER_LINKER_SCRIPT_STMT_ASSERT ||
+                         stmt->kind == BUSTER_LINKER_SCRIPT_STMT_PROVIDE)
                 {
                     // A forward reference (phys_startup_64 before .text): evaluated after the sections.
                     const ExecutableScriptDeferred entry = {
-                        .kind = stmt->kind == BUSTER_LINKER_SCRIPT_STMT_ASSIGN ? 1 : 2,
+                        .kind = stmt->kind == BUSTER_LINKER_SCRIPT_STMT_ASSIGN || (stmt->kind == BUSTER_LINKER_SCRIPT_STMT_PROVIDE && !stmt->conditional)
+                                    ? 1
+                                    : stmt->kind == BUSTER_LINKER_SCRIPT_STMT_ASSERT ? 2 : 3,
                         .name = stmt->name,
                         .plus = stmt->plus,
                         .expr = stmt->expr,
@@ -11105,7 +11155,9 @@ static bool executable_script_walk(ExecutableScriptLayout* layout)
         else if (!seen_sections)
         {
             const ExecutableScriptDeferred entry = {
-                .kind = item->kind == BUSTER_LINKER_SCRIPT_ITEM_ASSIGN ? 1 : item->kind == BUSTER_LINKER_SCRIPT_ITEM_ASSERT ? 2 : 3,
+                .kind = item->kind == BUSTER_LINKER_SCRIPT_ITEM_ASSIGN || (item->kind == BUSTER_LINKER_SCRIPT_ITEM_PROVIDE && !item->conditional)
+                            ? 1
+                            : item->kind == BUSTER_LINKER_SCRIPT_ITEM_ASSERT ? 2 : 3,
                 .name = item->name,
                 .plus = item->plus,
                 .expr = item->expr,

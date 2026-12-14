@@ -3525,6 +3525,35 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                                 "a scripted SORT_BY_ALIGNMENT keeps input order on a tie", "scripted_sort");
         }
         {
+            // The default script's expressions (#5053): SIZEOF_HEADERS, SEGMENT_START, CONSTANT, DEFINED, and
+            // PROVIDE/HIDDEN at SECTIONS level and inside an output section.
+            ForeignTestPath expr_path;
+            snprintf(expr_path, sizeof(expr_path), "%s/fdriver_expr_script.lds", directory);
+            static const char expr_bytes[] =
+                "ENTRY(_start)\nSECTIONS { . = SEGMENT_START(\"text-segment\", 0x400000) + SIZEOF_HEADERS; .text : AT(0x400000) { _text = .; "
+                "PROVIDE(provided_in = .); *(.text) *(.text.start) } marker = 0x1234; PROVIDE(foo = .); HIDDEN(hidden_v = .); "
+                "_end_val = DEFINED(marker) ? marker : 0; _missing_val = DEFINED(nosuch_symbol) ? 1 : 7; . = ALIGN(CONSTANT(MAXPAGESIZE)); }\n";
+            foreign_test_expect(tally, foreign_test_write(expr_path, expr_bytes, sizeof(expr_bytes)), "write expression script fixture", 0);
+            char joined_expr[BUSTER_FOREIGN_TEST_PATH_BYTES + 32];
+            snprintf(joined_expr, sizeof(joined_expr), "--script=%s", expr_path);
+            char* arguments[] = {
+                files->objects[FOREIGN_DRIVER_TEST_START],
+                joined_expr,
+            };
+            const String8 bytes = foreign_driver_test_invoke(tally, directory, "scripted_exprs", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+            const ForeignDriverSymbolsTable table = foreign_driver_symbols_table(bytes);
+            Elf64_Sym end_val;
+            Elf64_Sym missing_val;
+            Elf64_Sym hidden_v;
+            Elf64_Sym text_sym;
+            foreign_test_expect(tally, table.valid && foreign_driver_symbols_find(&table, "_end_val", &end_val) == 1 && end_val.st_value == 0x1234 &&
+                                           foreign_driver_symbols_find(&table, "_missing_val", &missing_val) == 1 && missing_val.st_value == 7 &&
+                                           foreign_driver_symbols_find(&table, "hidden_v", &hidden_v) == 1 &&
+                                           hidden_v.st_other == STV_HIDDEN &&
+                                           foreign_driver_symbols_find(&table, "_text", &text_sym) == 1 && text_sym.st_value >= 0x400000 + 64,
+                                "SIZEOF_HEADERS/SEGMENT_START/DEFINED/HIDDEN in a default-script-shaped layout", "scripted_exprs");
+        }
+        {
             char* arguments[] = {
                 (char*)"-pie",
                 (char*)"-dynamic-linker",

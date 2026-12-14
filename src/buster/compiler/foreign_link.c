@@ -3486,6 +3486,23 @@ static ForeignLinkResult foreign_link_build_mode(ForeignLink* output, const Fore
                 }
             }
         }
+        // HIDDEN and PROVIDE_HIDDEN names (#5053) take hidden visibility on their symbols: local binding with it,
+        // as GNU ld writes hidden symbols among the locals.
+        for (uint32_t i = 0; i < output->script->hidden_count; i += 1)
+        {
+            const String8 name = output->script->hidden[i];
+            for (SymbolId s = 1; s < output->link.symbols.count; s += 1)
+            {
+                const NameId named = output->link.symbols.name[s];
+                if (named != 0 && output->link.names.length[named] == name.length &&
+                    memcmp(output->link.names.bytes[named], name.pointer, name.length) == 0)
+                {
+                    output->link.symbols.flags[s] =
+                        (uint8_t)((output->link.symbols.flags[s] & ~(BUSTER_LINK_SYMBOL_VISIBILITY | BUSTER_LINK_SYMBOL_BINDING)) | BUSTER_LINK_SYMBOL_LOCAL |
+                                  BUSTER_LINK_SYMBOL_HIDDEN);
+                }
+            }
+        }
     }
     uint64_t previous = build.start;
     for (uint32_t phase = 0; phase < FOREIGN_LINK_PHASES; phase += 1)
