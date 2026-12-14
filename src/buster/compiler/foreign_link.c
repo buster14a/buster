@@ -88,6 +88,10 @@ struct ForeignLink
     // --defsym's definitions (ForeignLinkOptions.defsyms): foreign_link_decide_name reads them (#5034).
     const ForeignDefsym* defsyms;
     uint32_t defsym_count;
+    // --allow-multiple-definition's and --exclude-libs' (ForeignLinkOptions'): foreign_link_decide_name reads them.
+    bool allow_multiple;
+    const String8* exclude_libs;
+    uint32_t exclude_lib_count;
     // --no-undefined's (ForeignLinkOptions.no_undefined): foreign_link_decide_name reads it (#5043).
     bool no_undefined;
     // The selected objects' debug sections, as parts of the inputs' bytes with their relocations (foreign_debug.c).
@@ -152,6 +156,12 @@ struct ForeignLinkOptions
     // own definition of the name, as GNU ld's does.
     const ForeignDefsym* defsyms;
     uint32_t defsym_count;
+    // --allow-multiple-definition / -z muldefs: the resolver's earliest strong definition wins where two meet.
+    bool allow_multiple;
+    // --exclude-libs' libraries, borrowed: a definition from a matching archive member is hidden in a
+    // shared library, so it is not exported.
+    const String8* exclude_libs;
+    uint32_t exclude_lib_count;
     // --no-undefined / -z defs (#5043): a shared library's own strong references to nothing are refused
     // here instead of left to the loader.
     bool no_undefined;
@@ -684,6 +694,30 @@ static bool foreign_link_crt_object(const Foreign* foreign, const ForeignNames* 
     return result;
 }
 
+// --exclude-libs: whether `object` is a member of an archive the caller excluded (by ALL, by the archive's
+// path or name as given, or by its file name), whose definitions a shared library then hides.
+static bool foreign_link_excluded(const Foreign* foreign, const ForeignLink* output, uint32_t object)
+{
+    bool excluded = false;
+    const uint32_t input = foreign->objects[object].input;
+    const ForeignInput* archive = input < foreign->input_count ? &foreign->inputs[input] : NULL;
+    if (archive != NULL && archive->kind == FOREIGN_KIND_ARCHIVE)
+    {
+        const char* slash = archive->path.pointer != NULL ? strrchr(archive->path.pointer, '/') : NULL;
+        const String8 base = slash != NULL ? (String8){ .pointer = (char*)(slash + 1), .length = archive->path.length - (uint32_t)(slash + 1 - archive->path.pointer) } :
+                                             archive->path;
+        for (uint32_t i = 0; !excluded && i < output->exclude_lib_count; i += 1)
+        {
+            const String8 lib = output->exclude_libs[i];
+            const bool same = (lib.length == archive->name.length && memcmp(lib.pointer, archive->name.pointer, lib.length) == 0) ||
+                              (lib.length == archive->path.length && memcmp(lib.pointer, archive->path.pointer, lib.length) == 0) ||
+                              (lib.length == base.length && memcmp(lib.pointer, base.pointer, lib.length) == 0);
+            excluded = same || (lib.length == 3 && memcmp(lib.pointer, "ALL", 3) == 0);
+        }
+    }
+    return excluded;
+}
+
 // The first regular object with a strong undefined reference to `name`, or 0: an undefined refusal names the
 // referencing input, as GNU ld's does (#5043). Cold (an error path only), so it scans the objects' globals.
 static uint32_t foreign_link_referrer(const Foreign* foreign, uint32_t name)
@@ -729,6 +763,7 @@ static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide
     uint64_t size = 0;
     uint16_t version = 0;
     bool discarded_shared = false;
+    bool hide = false;
     bool linker = false;
     bool bounded = false;
     bool relaxed = false;
@@ -746,7 +781,7 @@ static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide
         defsym_found = defsym->name.length == names->length[name] && memcmp(defsym->name.pointer, names->bytes[name], defsym->name.length) == 0;
         defsym_value = defsym_found ? defsym->value : defsym_value;
     }
-    if (names->definitions[name] > 1)
+    if (names->definitions[name] > 1 && !output->allow_multiple)
     {
         result.error = FOREIGN_LINK_ERROR_DUPLICATE;
     }
@@ -802,6 +837,13 @@ static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide
         source = BUSTER_LINK_SOURCE_FOREIGN_OBJECT;
         const bool known = import_symbol_flags(&symbol, &flags);
         flags = unique ? (uint8_t)((flags & ~BUSTER_LINK_SYMBOL_BINDING) | BUSTER_LINK_SYMBOL_UNIQUE) : flags;
+        // --exclude-libs: a shared library hides an excluded archive member's definition (its `hide` below),
+        // so it is not exported, as GNU ld and lld hide it. A hidden binding, not GNU ld's local one: the link
+        // check forbids another unit's reaching a local symbol, and the references stay.
+        if (kind == RUNTIME_KIND_SHARED && foreign_link_excluded(foreign, output, object_id))
+        {
+            hide = true;
+        }
         if (!known)
         {
             result.error = FOREIGN_LINK_ERROR_UNSUPPORTED;
@@ -904,6 +946,7 @@ static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide
         flags = BUSTER_LINK_SYMBOL_WEAK;
     }
     const uint8_t visibility = linker                                         ? foreign_link_linker_visibility(names->bytes[name], names->length[name]) :
+                               hide                                                                 ? STV_HIDDEN :
                                bounded && names->visibility[name] == STV_DEFAULT ? STV_PROTECTED :
                                                                                  names->visibility[name];
     flags = (uint8_t)((flags & ~BUSTER_LINK_SYMBOL_VISIBILITY) | visibility << BUSTER_LINK_SYMBOL_VISIBILITY_SHIFT);
@@ -2921,6 +2964,9 @@ static void foreign_link_build_start(ForeignLinkBuild* build)
     output->script = build->options.script;
     output->defsyms = build->options.defsyms;
     output->defsym_count = build->options.defsym_count;
+    output->allow_multiple = build->options.allow_multiple;
+    output->exclude_libs = build->options.exclude_libs;
+    output->exclude_lib_count = build->options.exclude_lib_count;
     output->no_undefined = build->options.no_undefined;
     ForeignLinkResult result = { 0 };
     LinkCapacity capacity = { 0 };

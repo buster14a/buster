@@ -22,14 +22,41 @@ struct LinkerOptions
     uint32_t link_path_count;
     // -z max-page-size=SIZE's value (0 for none): a scripted layout's PT_LOAD alignment.
     uint64_t max_page_size;
+    // -z common-page-size=SIZE's value (0 for none): the segment alignment a layout aligns segments to.
+    uint64_t common_page_size;
+    // -z stack-size=SIZE's value (0 for none): PT_GNU_STACK's p_memsz.
+    uint64_t stack_size;
+    // -z separate-code / noseparate-code, last of them: 0 unset (the separate layout), 1 separate, 2 noseparate.
+    uint32_t separate_code;
+    // -x/--discard-all, -X/--discard-locals, --discard-none, last of them: 0 the default (temporary .L locals
+    // dropped, as GNU ld's -X), 1 none (every local kept), 2 all (no local in the output symbol table).
+    uint32_t discard_locals;
+    // --allow-multiple-definition / -z muldefs: the first definition of a duplicated name wins, not an error.
+    bool allow_multiple;
+    // --exclude-libs' libraries, comma-split across every spelling given: archive members' definitions hidden
+    // (made local) in a shared library.
+    String8* exclude_libs;
+    uint32_t exclude_lib_count;
     // --orphan-handling's: 0 unset, 1 warn/place, 2 error. Only a scripted layout places orphans.
     uint32_t orphan_handling;
     bool old_dtags;
     bool bind_now;
+    // --gc-sections/-no-gc-sections, -E/--export-dynamic and -s/-S as the C driver forwards them (#5039; the
+    // raw link-foreign command takes these spellings itself and never reads these fields).
+    bool gc_sections;
+    bool export_dynamic;
+    bool strip_all;
+    bool strip_debug;
     // --no-allow-shlib-undefined / --allow-shlib-undefined, last of them: needed libraries' references must
     // resolve or not. Named (not only value) so link-foreign merges it with those spellings in argument order.
     bool refuse_shlib_undefined;
     bool shlib_undefined_given;
+    // --build-id's style (#5044), last of them: 0 the writer's own hash (bare --build-id too), 1 sha1, 2 md5,
+    // 3 uuid, 4 the 0xHEX bytes decoded into build_id. An unrecognized style warns (build_id_warn) and resets to 0.
+    uint32_t build_id_style;
+    uint8_t build_id[1024];
+    uint32_t build_id_length;
+    bool build_id_warn;
     // -z defs / --no-undefined and -z undefs undoing it, last of them: the link's own (regular object)
     // references must resolve, in -shared too (#5043). Separate from the needed-libraries check above.
     bool no_undefined;
@@ -39,6 +66,25 @@ struct LinkerOptions
     bool missing;
     bool resource;
 };
+
+// A -z size value: a plain or 0x number, K/M/G scaling it by 1024 at each step, nothing left over.
+static bool linker_options_size(const char* text, uint64_t* size)
+{
+    char* end = NULL;
+    const uint64_t value = strtoull(text, &end, 0);
+    uint64_t scale = 1;
+    if (end != NULL && (*end == 'K' || *end == 'M' || *end == 'G'))
+    {
+        scale = *end == 'K' ? 1024ull : *end == 'M' ? 1024ull * 1024 : 1024ull * 1024 * 1024;
+        end += 1;
+    }
+    const bool valid = end != NULL && end != text && *end == 0 && value <= UINT64_MAX / scale;
+    if (valid)
+    {
+        *size = value * scale;
+    }
+    return valid;
+}
 
 static bool linker_options_parse(LinkerOptions* options, int count, char** arguments, int* index, Arena* arena)
 {
@@ -151,6 +197,45 @@ static bool linker_options_parse(LinkerOptions* options, int count, char** argum
                 options->max_page_size = size * scale;
             }
         }
+        else if (strncmp(value, "common-page-size=", 17) == 0)
+        {
+            // -z common-page-size=SIZE: a power of two, as GNU ld refuses any other.
+            uint64_t size = 0;
+            if (linker_options_size(value + 17, &size) && size != 0 && (size & (size - 1)) == 0)
+            {
+                options->common_page_size = size;
+            }
+            else
+            {
+                options->error = argument;
+                options->error_value = joined ? NULL : value;
+            }
+        }
+        else if (strncmp(value, "stack-size=", 11) == 0)
+        {
+            uint64_t size = 0;
+            if (linker_options_size(value + 11, &size))
+            {
+                options->stack_size = size;
+            }
+            else
+            {
+                options->error = argument;
+                options->error_value = joined ? NULL : value;
+            }
+        }
+        else if (strcmp(value, "separate-code") == 0)
+        {
+            options->separate_code = 1;
+        }
+        else if (strcmp(value, "noseparate-code") == 0)
+        {
+            options->separate_code = 2;
+        }
+        else if (strcmp(value, "muldefs") == 0)
+        {
+            options->allow_multiple = true;
+        }
         else if (strcmp(value, "now") == 0)
         {
             // Emitted as DT_BIND_NOW with DF_BIND_NOW and (in a PIE) DF_1_NOW (#4908); the writer binds eagerly in
@@ -176,11 +261,54 @@ static bool linker_options_parse(LinkerOptions* options, int count, char** argum
     }
     else if (strncmp(argument, "--build-id=", 11) == 0)
     {
-        // --build-id=sha1 (and md5/uuid/0x...): a build-id note is always emitted. =none promises none: refused.
-        if (strcmp(argument + 11, "none") == 0)
+        // --build-id=STYLE (#5044): sha1/md5/uuid by name, 0xHEX the exact bytes (a ':' or '-' between digit pairs
+        // ignored, as GNU ld ignores them), =none refused as it promises no note. An unrecognized style (an odd
+        // or invalid 0x... among them) warns and keeps the writer's own hash, as GNU ld warns and ignores it.
+        const char* const style = argument + 11;
+        if (strcmp(style, "none") == 0)
         {
             options->error = argument;
         }
+        else if (strcmp(style, "sha1") == 0 || strcmp(style, "md5") == 0 || strcmp(style, "uuid") == 0)
+        {
+            options->build_id_style = strcmp(style, "sha1") == 0 ? 1 : strcmp(style, "md5") == 0 ? 2 : 3;
+            options->build_id_length = 0;
+        }
+        else
+        {
+            uint32_t decoded = 0;
+            bool valid = strncmp(style, "0x", 2) == 0;
+            const char* hex = style + 2;
+            uint32_t digit = 0;
+            uint32_t value = 0;
+            for (uint32_t i = 0; valid && hex[i] != 0; i += 1)
+            {
+                const char at = hex[i];
+                const uint32_t nibble = at >= '0' && at <= '9' ? (uint32_t)(at - '0') :
+                                        at >= 'a' && at <= 'f' ? (uint32_t)(at - 'a' + 10) :
+                                        at >= 'A' && at <= 'F' ? (uint32_t)(at - 'A' + 10) : 16;
+                valid = nibble < 16 || ((at == ':' || at == '-') && digit != 0);
+                if (nibble < 16)
+                {
+                    value = (value << 4) | nibble;
+                    digit += 1;
+                    if (digit % 2 == 0)
+                    {
+                        options->build_id[decoded] = options->build_id_length < sizeof(options->build_id) ? (uint8_t)value : 0;
+                        decoded += 1;
+                    }
+                }
+            }
+            valid = valid && digit != 0 && digit % 2 == 0 && decoded <= sizeof(options->build_id);
+            options->build_id_style = valid ? 4 : 0;
+            options->build_id_length = valid ? decoded : 0;
+            options->build_id_warn = !valid;
+        }
+    }
+    else if (strcmp(argument, "--build-id") == 0)
+    {
+        options->build_id_style = 0;
+        options->build_id_length = 0;
     }
     else if (strncmp(argument, "--orphan-handling=", 18) == 0)
     {
@@ -198,8 +326,61 @@ static bool linker_options_parse(LinkerOptions* options, int count, char** argum
             options->error = argument;
         }
     }
+    else if (strcmp(argument, "--allow-multiple-definition") == 0)
+    {
+        options->allow_multiple = true;
+    }
+    else if (strcmp(argument, "-x") == 0 || strcmp(argument, "--discard-all") == 0)
+    {
+        options->discard_locals = 2;
+    }
+    else if (strcmp(argument, "-X") == 0 || strcmp(argument, "--discard-locals") == 0)
+    {
+        // The default the selection already applies (only .L temporaries dropped); it undoes an earlier -x.
+        options->discard_locals = 0;
+    }
+    else if (strcmp(argument, "--discard-none") == 0)
+    {
+        options->discard_locals = 1;
+    }
+    else if (strcmp(argument, "--exclude-libs") == 0 || strncmp(argument, "--exclude-libs=", 15) == 0)
+    {
+        const char* value = argument[14] == '=' ? argument + 15 : *index + 1 < count ? arguments[++*index] : NULL;
+        if (options->exclude_libs == NULL && options->path_capacity != 0)
+        {
+            options->exclude_libs = BUSTER_ARENA_PUSH_ARRAY(arena, String8, options->path_capacity);
+        }
+        const char* at = value;
+        bool overflow = false;
+        while (at != NULL && at[0] != 0)
+        {
+            const char* comma = strchr(at, ',');
+            const char* end = comma != NULL ? comma : at + strlen(at);
+            if (end != at)
+            {
+                if (options->exclude_libs != NULL && options->exclude_lib_count < options->path_capacity)
+                {
+                    options->exclude_libs[options->exclude_lib_count++] = (String8){ .pointer = (char*)at, .length = (uint32_t)(end - at) };
+                }
+                else
+                {
+                    overflow = true;
+                }
+            }
+            at = comma != NULL ? comma + 1 : NULL;
+        }
+        if (value == NULL || value[0] == 0)
+        {
+            options->error = argument;
+            options->error_value = argument[14] == '=' ? argument + 15 : NULL;
+        }
+        else if (overflow)
+        {
+            options->resource = true;
+        }
+    }
     else if (strcmp(argument, "--build-id") == 0 || strcmp(argument, "--eh-frame-hdr") == 0 || strcmp(argument, "--hash-style=gnu") == 0 ||
-             strcmp(argument, "--fatal-warnings") == 0 || strcmp(argument, "--no-warn-rwx-segments") == 0 || strcmp(argument, "--discard-none") == 0)
+             strcmp(argument, "--fatal-warnings") == 0 || strcmp(argument, "--no-warn-rwx-segments") == 0)
     {
         // The writer always emits these. Its GOT is RELRO, its stack non-executable, and relocations into read-only
         // memory are refused: the -z keywords above (now recorded, for DT_BIND_NOW).
