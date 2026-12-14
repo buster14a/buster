@@ -4505,6 +4505,15 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
             (char*)"--fatal-warnings",
             (char*)"--no-warn-rwx-segments",
             (char*)"--discard-none",
+            (char*)"--verbose",
+            (char*)"-t",
+            (char*)"--print-gc-sections",
+            (char*)"--stats",
+            (char*)"--no-demangle",
+            (char*)"--warn-common",
+            (char*)"--warn-once",
+            (char*)"--reduce-memory-overheads",
+            (char*)"--no-copy-dt-needed-entries",
             (char*)"--orphan-handling=error",
         };
         foreign_driver_test_invoke(tally, directory, "kernel_options_accepted", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
