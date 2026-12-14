@@ -3312,8 +3312,8 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                             "an unreadable dynamic list is refused by path", diagnostic.pointer);
     }
     {
-        // --no-undefined alone (#5043): the PIE's own references resolve, and the needed library's missing
-        // one is left alone, as GNU ld leaves it without --no-allow-shlib-undefined.
+        // --no-undefined alone (#5043): the PIE's own references resolve, and with the needed-libraries
+        // check allowed off (on by default, #5015) its missing one is left alone.
         char* arguments[] = {
             (char*)"-pie",
             (char*)"-dynamic-linker",
@@ -3321,6 +3321,7 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
             files->objects[FOREIGN_DRIVER_TEST_START],
             poison,
             (char*)"--no-undefined",
+            (char*)"--allow-shlib-undefined",
         };
         foreign_driver_test_invoke(tally, directory, "no_undefined_poison_allowed", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
     }
@@ -3361,6 +3362,7 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
             poison,
             (char*)"-z",
             (char*)"defs",
+            (char*)"--allow-shlib-undefined",
         };
         foreign_driver_test_invoke(tally, directory, "z_defs_poison_allowed", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
         char* joined[] = {
@@ -3370,6 +3372,7 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
             files->objects[FOREIGN_DRIVER_TEST_START],
             poison,
             (char*)"-zdefs",
+            (char*)"--allow-shlib-undefined",
         };
         foreign_driver_test_invoke(tally, directory, "z_defs_joined_allowed", "-o", joined, BUSTER_ARRAY_LENGTH(joined), true, 42, arena);
         char* refused[] = {
@@ -3395,6 +3398,7 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
             (char*)"--no-undefined",
             (char*)"-z",
             (char*)"undefs",
+            (char*)"--allow-shlib-undefined",
         };
         foreign_driver_test_invoke(tally, directory, "z_undefs_allowed", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
     }
@@ -3456,8 +3460,8 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
         } allowed_forms[] = {
             { { NULL }, FOREIGN_DRIVER_TEST_DEAD, "a shared library's own unresolved reference links by default" },
             { { "-z", "defs", "-z", "undefs", NULL }, FOREIGN_DRIVER_TEST_DEAD, "-z undefs after -z defs leaves it to the loader" },
-            { { "-z", "defs", NULL }, FOREIGN_DRIVER_TEST_START, "a needed library's unresolved reference alone does not refuse under -z defs" },
-            { { "--no-undefined", NULL }, FOREIGN_DRIVER_TEST_START, "nor under --no-undefined" },
+            { { "-z", "defs", "--allow-shlib-undefined", NULL }, FOREIGN_DRIVER_TEST_START, "a needed library's unresolved reference alone does not refuse under -z defs" },
+            { { "--no-undefined", "--allow-shlib-undefined", NULL }, FOREIGN_DRIVER_TEST_START, "nor under --no-undefined" },
         };
         for (uint32_t form = 0; form < BUSTER_ARRAY_LENGTH(allowed_forms); form += 1)
         {
