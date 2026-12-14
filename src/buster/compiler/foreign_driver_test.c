@@ -2661,10 +2661,10 @@ static void foreign_driver_test_ctors(ForeignTestTally* tally, const char* direc
     }
     {
         char* arguments[] = {
-            (char*)"--scalar",
+            (char*)"--lanes=1",
             files->objects[FOREIGN_DRIVER_TEST_CTORS],
         };
-        foreign_driver_test_invoke(tally, directory, "ctors_scalar", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+        foreign_driver_test_invoke(tally, directory, "ctors_one_lane", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
     }
     {
         char* arguments[] = {
