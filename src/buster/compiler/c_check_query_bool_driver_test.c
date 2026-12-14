@@ -71,7 +71,6 @@ static void check_test_driver_query_bool_execution(CheckTest* test, const char* 
                 object,
                 route == 0 ? NULL : "--lanes",
                 route <= 2 ? "1" : "3",
-                route == 2 || route == 4 ? "--scalar" : NULL,
                 NULL,
             };
             char* output = NULL;

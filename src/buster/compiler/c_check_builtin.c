@@ -290,14 +290,7 @@ static void check_builtins(TypeTable* table, const CheckBuiltinAction* actions, 
                 .overflow = batch.overflows,
                 .status = batch.statuses,
             };
-            if (BUSTER_SCALAR_PATH(scalar))
-            {
-                cbuiltin_fold_scalar(input, output, lanes);
-            }
-            else
-            {
-                cbuiltin_fold(input, output, lanes);
-            }
+            cbuiltin_fold(input, output, lanes);
             for (uint32_t lane = 0; lane < lanes; lane += 1)
             {
                 if (batch.ids[lane] != CBUILTIN_NONE)

@@ -277,7 +277,7 @@ static bool pp_test_nested_arguments(void)
             static Preprocessor pp;
             const PPOptions options = {
                 .language = { .standard = 2017, .gnu = true },
-                .scalar = (mode & 1) != 0,
+                
                 .no_history = (mode & 2) != 0,
                 .quiet = true,
             };

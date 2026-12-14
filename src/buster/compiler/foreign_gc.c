@@ -80,9 +80,9 @@ struct ForeignGcEdges
     uint32_t count;
 };
 
-static __attribute__((unused)) ForeignGcError foreign_gc_mark(const Link* link, const ForeignGcRoots* roots, ForeignPath path, Arena* arena, ForeignGc* output);
+static __attribute__((unused)) ForeignGcError foreign_gc_mark(const Link* link, const ForeignGcRoots* roots, Arena* arena, ForeignGc* output);
 static __attribute__((unused)) ForeignGcError foreign_gc_mark_edges(const Link* link, const ForeignGcRoots* roots, const ForeignGcEdges* edges,
-                                                                  ForeignPath path, Arena* arena, ForeignGc* output);
+                                                                  Arena* arena, ForeignGc* output);
 
 static uint64_t foreign_gc_words(uint32_t count)
 {
@@ -192,104 +192,61 @@ static void foreign_gc_root_symbol(const Link* link, SymbolId symbol, uint64_t* 
     }
 }
 
-static void foreign_gc_root_classes(const Link* link, ForeignPath path, uint64_t* live)
+static void foreign_gc_root_classes(const Link* link, uint64_t* live)
 {
     const uint32_t count = link->atoms.count;
     uint32_t atom = 0;
-    if (path == FOREIGN_PATH_VECTOR)
+    while (atom < count)
     {
-        while (atom < count)
-        {
-            const uint32_t width = count - atom < 64 ? count - atom : 64;
-            const __mmask64 tail = width == 64 ? UINT64_MAX : (1ull << width) - 1;
-            const __m512i classes = _mm512_maskz_loadu_epi8(tail, link->atoms.class + atom);
-            const __mmask64 init = _mm512_cmpeq_epi8_mask(classes, _mm512_set1_epi8(BUSTER_LINK_CLASS_INIT));
-            const __mmask64 fini = _mm512_cmpeq_epi8_mask(classes, _mm512_set1_epi8(BUSTER_LINK_CLASS_FINI));
-            const __mmask64 init_array = _mm512_cmpeq_epi8_mask(classes, _mm512_set1_epi8(BUSTER_LINK_CLASS_INIT_ARRAY));
-            const __mmask64 fini_array = _mm512_cmpeq_epi8_mask(classes, _mm512_set1_epi8(BUSTER_LINK_CLASS_FINI_ARRAY));
-            const __mmask64 preinit_array = _mm512_cmpeq_epi8_mask(classes, _mm512_set1_epi8(BUSTER_LINK_CLASS_PREINIT_ARRAY));
-            live[atom / 64] |= (init | fini | init_array | fini_array | preinit_array) & tail;
-            atom += width;
-        }
-    }
-    else
-    {
-        for (atom = 1; atom < count; atom += 1)
-        {
-            const uint8_t class = link->atoms.class[atom];
-            if (class == BUSTER_LINK_CLASS_INIT || class == BUSTER_LINK_CLASS_FINI || link_class_is_array(class))
-            {
-                foreign_gc_set(live, atom);
-            }
-        }
+        const uint32_t width = count - atom < 64 ? count - atom : 64;
+        const __mmask64 tail = width == 64 ? UINT64_MAX : (1ull << width) - 1;
+        const __m512i classes = _mm512_maskz_loadu_epi8(tail, link->atoms.class + atom);
+        const __mmask64 init = _mm512_cmpeq_epi8_mask(classes, _mm512_set1_epi8(BUSTER_LINK_CLASS_INIT));
+        const __mmask64 fini = _mm512_cmpeq_epi8_mask(classes, _mm512_set1_epi8(BUSTER_LINK_CLASS_FINI));
+        const __mmask64 init_array = _mm512_cmpeq_epi8_mask(classes, _mm512_set1_epi8(BUSTER_LINK_CLASS_INIT_ARRAY));
+        const __mmask64 fini_array = _mm512_cmpeq_epi8_mask(classes, _mm512_set1_epi8(BUSTER_LINK_CLASS_FINI_ARRAY));
+        const __mmask64 preinit_array = _mm512_cmpeq_epi8_mask(classes, _mm512_set1_epi8(BUSTER_LINK_CLASS_PREINIT_ARRAY));
+        live[atom / 64] |= (init | fini | init_array | fini_array | preinit_array) & tail;
+        atom += width;
     }
 }
 
 // Compact the initial roots once. live has zero padding beyond count; queue needs popcount(live) writable u32 slots,
 // without padding. The mask on each packed store writes only the popcount of its source mask. The caller reserves
 // count slots for the walk's entire queue, but this kernel also permits an exactly sized output at a page edge.
-static uint32_t foreign_gc_queue(const uint64_t* live, uint32_t count, ForeignPath path, AtomId* queue)
+static uint32_t foreign_gc_queue(const uint64_t* live, uint32_t count, AtomId* queue)
 {
     uint32_t next = 0;
-    if (path == FOREIGN_PATH_VECTOR)
+    const __m512i ordinals = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+    for (uint64_t id = 0; id < count; id += BUSTER_FOREIGN_GC_VECTOR_IDS)
     {
-        const __m512i ordinals = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
-        for (uint64_t id = 0; id < count; id += BUSTER_FOREIGN_GC_VECTOR_IDS)
+        const uint32_t width = count - id < BUSTER_FOREIGN_GC_VECTOR_IDS ? (uint32_t)(count - id) : BUSTER_FOREIGN_GC_VECTOR_IDS;
+        const __mmask16 tail = (__mmask16)((1u << width) - 1);
+        const __mmask16 kept = (__mmask16)(live[id / 64] >> (id % 64)) & tail;
+        if (kept != 0)
         {
-            const uint32_t width = count - id < BUSTER_FOREIGN_GC_VECTOR_IDS ? (uint32_t)(count - id) : BUSTER_FOREIGN_GC_VECTOR_IDS;
-            const __mmask16 tail = (__mmask16)((1u << width) - 1);
-            const __mmask16 kept = (__mmask16)(live[id / 64] >> (id % 64)) & tail;
-            if (kept != 0)
-            {
-                const uint32_t added = (uint32_t)__builtin_popcount((uint32_t)kept);
-                const __m512i ids = _mm512_add_epi32(ordinals, _mm512_set1_epi32((int32_t)id));
-                const __m512i packed = _mm512_maskz_compress_epi32(kept, ids);
-                _mm512_mask_storeu_epi32(queue + next, (__mmask16)((1u << added) - 1), packed);
-                next += added;
-            }
-        }
-    }
-    else
-    {
-        const uint64_t words = ((uint64_t)count + 63) / 64;
-        for (uint64_t word = 0; word < words; word += 1)
-        {
-            uint64_t active = live[word];
-            while (active != 0)
-            {
-                queue[next] = (AtomId)(word * 64 + (uint32_t)__builtin_ctzll(active));
-                next += 1;
-                active &= active - 1;
-            }
+            const uint32_t added = (uint32_t)__builtin_popcount((uint32_t)kept);
+            const __m512i ids = _mm512_add_epi32(ordinals, _mm512_set1_epi32((int32_t)id));
+            const __m512i packed = _mm512_maskz_compress_epi32(kept, ids);
+            _mm512_mask_storeu_epi32(queue + next, (__mmask16)((1u << added) - 1), packed);
+            next += added;
         }
     }
     return next;
 }
 
-static uint32_t foreign_gc_map(const uint64_t* live, uint32_t count, ForeignPath path, uint32_t* map)
+static uint32_t foreign_gc_map(const uint64_t* live, uint32_t count, uint32_t* map)
 {
     uint32_t next = 0;
-    if (path == FOREIGN_PATH_VECTOR)
+    const __m512i ordinals = _mm512_setr_epi32(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16);
+    for (uint64_t id = 0; id < count; id += BUSTER_FOREIGN_GC_VECTOR_IDS)
     {
-        const __m512i ordinals = _mm512_setr_epi32(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16);
-        for (uint64_t id = 0; id < count; id += BUSTER_FOREIGN_GC_VECTOR_IDS)
-        {
-            const uint32_t width = count - id < BUSTER_FOREIGN_GC_VECTOR_IDS ? (uint32_t)(count - id) : BUSTER_FOREIGN_GC_VECTOR_IDS;
-            const __mmask16 tail = (__mmask16)((1u << width) - 1);
-            const __mmask16 kept = (__mmask16)(live[id / 64] >> (id % 64)) & tail;
-            const __m512i ids = _mm512_add_epi32(ordinals, _mm512_set1_epi32((int32_t)next));
-            _mm512_mask_storeu_epi32(map + id, tail, _mm512_maskz_expand_epi32(kept, ids));
-            next += (uint32_t)__builtin_popcount((uint32_t)kept);
-        }
-    }
-    else
-    {
-        for (uint32_t id = 0; id < count; id += 1)
-        {
-            const bool kept = foreign_gc_bit(live, id);
-            next += kept ? 1 : 0;
-            map[id] = kept ? next : 0;
-        }
+        const uint32_t width = count - id < BUSTER_FOREIGN_GC_VECTOR_IDS ? (uint32_t)(count - id) : BUSTER_FOREIGN_GC_VECTOR_IDS;
+        const __mmask16 tail = (__mmask16)((1u << width) - 1);
+        const __mmask16 kept = (__mmask16)(live[id / 64] >> (id % 64)) & tail;
+        const __m512i ids = _mm512_add_epi32(ordinals, _mm512_set1_epi32((int32_t)next));
+        _mm512_mask_storeu_epi32(map + id, tail, _mm512_maskz_expand_epi32(kept, ids));
+        next += (uint32_t)__builtin_popcount((uint32_t)kept);
     }
     return next;
 }
@@ -339,7 +296,7 @@ static void foreign_gc_walk(const Link* link, const ForeignGcEdges* edges, uint3
     }
 }
 
-static ForeignGcError foreign_gc_mark_edges(const Link* link, const ForeignGcRoots* roots, const ForeignGcEdges* edges, ForeignPath path, Arena* arena, ForeignGc* output)
+static ForeignGcError foreign_gc_mark_edges(const Link* link, const ForeignGcRoots* roots, const ForeignGcEdges* edges, Arena* arena, ForeignGc* output)
 {
     const uint64_t saved_length = arena->length;
     const bool tables = link->error == LINK_ERROR_NONE && link->names.count != 0 && link->atoms.count != 0 && link->symbols.count != 0 &&
@@ -350,7 +307,7 @@ static ForeignGcError foreign_gc_mark_edges(const Link* link, const ForeignGcRoo
                         link->atoms.bytes != 0 && link->atoms.fixup_begin != 0 && link->atoms.fixup_count != 0 && link->symbols.atom != 0 &&
                         link->fixups.offset != 0 && link->fixups.target != 0 && link->fixups.addend != 0 && link->fixups.kind != 0 && link->fixups.wide_addends != 0 &&
                         link->priorities.atom != 0;
-    ForeignGcError error = tables && (path == FOREIGN_PATH_VECTOR || path == FOREIGN_PATH_EXACT) &&
+    ForeignGcError error = tables &&
                            (roots->export_count == 0 || roots->exports != 0) && (roots->retained_count == 0 || roots->retained != 0) ?
                            FOREIGN_GC_ERROR_NONE : FOREIGN_GC_ERROR_INPUT;
     ForeignGc result = { 0 };
@@ -385,7 +342,7 @@ static ForeignGcError foreign_gc_mark_edges(const Link* link, const ForeignGcRoo
     if (error == FOREIGN_GC_ERROR_NONE)
     {
         memset(fixups, 0, fixup_words * sizeof(uint64_t));
-        foreign_gc_root_classes(link, path, live);
+        foreign_gc_root_classes(link, live);
         foreign_gc_root_symbol(link, roots->entry, live, symbols);
         for (uint32_t i = 0; i < roots->export_count; i += 1)
         {
@@ -395,7 +352,7 @@ static ForeignGcError foreign_gc_mark_edges(const Link* link, const ForeignGcRoo
         {
             foreign_gc_set(live, roots->retained[i]);
         }
-        const uint32_t count = foreign_gc_queue(live, link->atoms.count, path, result.atoms);
+        const uint32_t count = foreign_gc_queue(live, link->atoms.count, result.atoms);
         foreign_gc_walk(link, edges, count, live, symbols, fixups, &result);
         for (SymbolId symbol = 1; symbol < link->symbols.count; symbol += 1)
         {
@@ -406,9 +363,9 @@ static ForeignGcError foreign_gc_mark_edges(const Link* link, const ForeignGcRoo
             }
         }
         result.kept.names = link->names.count - 1;
-        result.kept.atoms = foreign_gc_map(live, link->atoms.count, path, result.atoms);
-        result.kept.symbols = foreign_gc_map(symbols, link->symbols.count, path, result.symbols);
-        result.kept.fixups = foreign_gc_map(fixups, link->fixups.count, path, result.fixups);
+        result.kept.atoms = foreign_gc_map(live, link->atoms.count, result.atoms);
+        result.kept.symbols = foreign_gc_map(symbols, link->symbols.count, result.symbols);
+        result.kept.fixups = foreign_gc_map(fixups, link->fixups.count, result.fixups);
         for (FixupId fixup = 1; fixup < link->fixups.count; fixup += 1)
         {
             result.kept.wide_addends += result.fixups[fixup] != 0 && (link->fixups.kind[fixup] & BUSTER_LINK_FIXUP_WIDE) != 0 ? 1 : 0;
@@ -423,7 +380,7 @@ static ForeignGcError foreign_gc_mark_edges(const Link* link, const ForeignGcRoo
     return error;
 }
 
-static ForeignGcError foreign_gc_mark(const Link* link, const ForeignGcRoots* roots, ForeignPath path, Arena* arena, ForeignGc* output)
+static ForeignGcError foreign_gc_mark(const Link* link, const ForeignGcRoots* roots, Arena* arena, ForeignGc* output)
 {
-    return foreign_gc_mark_edges(link, roots, 0, path, arena, output);
+    return foreign_gc_mark_edges(link, roots, 0, arena, output);
 }

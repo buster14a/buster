@@ -443,7 +443,6 @@ static bool check_test_stack_clash_build(const char* executable, const char* sou
     }
     if (scalar)
     {
-        arguments[count++] = "--scalar";
     }
     for (uint32_t o = 0; options != NULL && o < 3 && options[o] != NULL; o += 1)
     {

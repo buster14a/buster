@@ -552,11 +552,7 @@ static bool check_unwind_test_compile(const char* compiler, const char* source, 
         arguments[count] = (char*)"-c";
         count += 1;
     }
-    if (scalar)
-    {
-        arguments[count] = (char*)"--scalar";
-        count += 1;
-    }
+    (void)scalar;
     if (no_tape)
     {
         arguments[count] = (char*)"--no-tape";
@@ -949,8 +945,6 @@ static bool check_unwind_test_tier1_compile_debug(const char* source, const char
     count += tables ? 0 : 1;
     arguments[count] = object ? (char*)"-c" : 0;
     count += object ? 1 : 0;
-    arguments[count] = scalar ? (char*)"--scalar" : 0;
-    count += scalar ? 1 : 0;
     arguments[count] = lanes != 0 ? (char*)"--lanes" : 0;
     arguments[count + 1] = (char*)lanes;
     count += lanes != 0 ? 2 : 0;

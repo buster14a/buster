@@ -454,7 +454,7 @@ static void foreign_dynamic_test_case(ForeignTestTally* tally, const char* direc
             {
                 const uint64_t iteration = arena->length;
                 Foreign foreign;
-                foreign_run(&foreign, &command, path == 0 ? FOREIGN_PATH_EXACT : FOREIGN_PATH_VECTOR, foreign_test_lanes[l], 0);
+                foreign_run(&foreign, &command, foreign_test_lanes[l], 0);
                 Arena names = arena_reserve(1ull << 28);
                 if (fixture == 0 && l == 0 && foreign.failure.error == FOREIGN_ERROR_NONE)
                 {

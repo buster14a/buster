@@ -125,7 +125,7 @@ static bool cbuiltin_misc_lower_test_program(CBuiltinMiscLowerTestTally* tally, 
         cbuiltin_misc_lower_test_emit(stream, BUSTER_TYPED_CONST, BUSTER_TYPED_CLASS_U64, 0x73);
         cbuiltin_misc_lower_test_emit(stream, BUSTER_TYPED_DISCARD, BUSTER_TYPED_CLASS_U64, 0);
         cbuiltin_misc_lower_test_emit(stream, BUSTER_TYPED_CONST, BUSTER_TYPED_CLASS_U64, BUSTER_CBUILTIN_MISC_TEST_SENTINEL);
-        lowered[path] = path == 0 ? cbuiltin_misc_lower_scalar(&stream->buffer, &call) : cbuiltin_misc_lower(&stream->buffer, &call);
+        lowered[path] = cbuiltin_misc_lower(&stream->buffer, &call);
         result &= cbuiltin_misc_lower_test_expect(tally, lowered[path].error == CBUILTIN_LOWER_OK && lowered[path].first == 3, "append after live-stack prefix", item);
         if (lowered[path].result_class != BUSTER_TYPED_CLASS_VOID)
         {
@@ -555,7 +555,7 @@ static void cbuiltin_misc_lower_test_guards(CBuiltinMiscLowerTestTally* tally)
             const CBuiltinMiscLowerCall call = cbuiltin_misc_lower_test_call(id);
             CBuiltinMiscLowerTestStream stream;
             cbuiltin_misc_lower_test_stream(&stream, id);
-            const CBuiltinLowerResult expected = cbuiltin_misc_lower_scalar(&stream.buffer, &call);
+            const CBuiltinLowerResult expected = cbuiltin_misc_lower(&stream.buffer, &call);
             const bool bounded = expected.error == CBUILTIN_LOWER_OK && expected.count < BUSTER_CBUILTIN_MISC_TEST_PAGE / sizeof(uint64_t) - 2;
             if (cbuiltin_misc_lower_test_expect(tally, bounded, "recipe bound", p))
             {
@@ -608,7 +608,7 @@ static void cbuiltin_misc_lower_test_guards(CBuiltinMiscLowerTestTally* tally)
                         {
                             memcpy(snapshots[i], pages[i], BUSTER_CBUILTIN_MISC_TEST_PAGE);
                         }
-                        const CBuiltinLowerResult lowered = path == 0 ? cbuiltin_misc_lower_scalar(&buffer, &request) : cbuiltin_misc_lower(&buffer, &request);
+                        const CBuiltinLowerResult lowered = cbuiltin_misc_lower(&buffer, &request);
                         if (variant == 0)
                         {
                             bool valid = lowered.error == CBUILTIN_LOWER_OK && lowered.first == 2 && lowered.count == expected.count && buffer.count == entries && buffer.local_count == locals;
@@ -651,8 +651,8 @@ static void cbuiltin_misc_lower_test_guards(CBuiltinMiscLowerTestTally* tally)
     const CBuiltinMiscLowerTestStream snapshot = stream;
     for (uint32_t path = 0; path < 2; path += 1)
     {
-        const CBuiltinLowerResult null_buffer = path == 0 ? cbuiltin_misc_lower_scalar(0, &call) : cbuiltin_misc_lower(0, &call);
-        const CBuiltinLowerResult null_call = path == 0 ? cbuiltin_misc_lower_scalar(&stream.buffer, 0) : cbuiltin_misc_lower(&stream.buffer, 0);
+        const CBuiltinLowerResult null_buffer = cbuiltin_misc_lower(0, &call);
+        const CBuiltinLowerResult null_call = cbuiltin_misc_lower(&stream.buffer, 0);
         cbuiltin_misc_lower_test_expect(tally, null_buffer.error == CBUILTIN_LOWER_ARGUMENT && null_call.error == CBUILTIN_LOWER_ARGUMENT &&
             memcmp(&stream, &snapshot, sizeof(stream)) == 0, "null requests leave columns unchanged", path);
         static const CBuiltinId unsupported[] = { CBUILTIN_TRAP, CBUILTIN_UNREACHABLE };
@@ -660,7 +660,7 @@ static void cbuiltin_misc_lower_test_guards(CBuiltinMiscLowerTestTally* tally)
         {
             CBuiltinMiscLowerCall request = call;
             request.id = unsupported[i];
-            const CBuiltinLowerResult lowered = path == 0 ? cbuiltin_misc_lower_scalar(&stream.buffer, &request) : cbuiltin_misc_lower(&stream.buffer, &request);
+            const CBuiltinLowerResult lowered = cbuiltin_misc_lower(&stream.buffer, &request);
             cbuiltin_misc_lower_test_expect(tally, lowered.error == CBUILTIN_LOWER_UNSUPPORTED && memcmp(&stream, &snapshot, sizeof(stream)) == 0, "terminator operations refuse explicitly", path * 10 + i);
         }
         // The stack's and the frame's builtins: their arguments' counts (a size; no level, which the producer checked
@@ -682,7 +682,7 @@ static void cbuiltin_misc_lower_test_guards(CBuiltinMiscLowerTestTally* tally)
                 request.argument_count = count;
                 cbuiltin_misc_lower_test_stream(&stream, stack[i]);
                 const CBuiltinMiscLowerTestStream before = stream;
-                const CBuiltinLowerResult lowered = path == 0 ? cbuiltin_misc_lower_scalar(&stream.buffer, &request) : cbuiltin_misc_lower(&stream.buffer, &request);
+                const CBuiltinLowerResult lowered = cbuiltin_misc_lower(&stream.buffer, &request);
                 bool exact = valid ? lowered.error == CBUILTIN_LOWER_OK && lowered.first == 0 && lowered.count == expected_counts[i] &&
                                      lowered.result_class == BUSTER_TYPED_CLASS_U64 && lowered.temporary_count == 0 && stream.buffer.count == expected_counts[i]
                                    : lowered.error == CBUILTIN_LOWER_ARGUMENT && memcmp(&stream, &before, sizeof(stream)) == 0;
@@ -701,7 +701,7 @@ static void cbuiltin_misc_lower_test_guards(CBuiltinMiscLowerTestTally* tally)
                 request.argument_count = count;
                 cbuiltin_misc_lower_test_stream(&stream, request.id);
                 stream.local_classes[1] = BUSTER_TYPED_CLASS_I32;
-                const CBuiltinLowerResult lowered = path == 0 ? cbuiltin_misc_lower_scalar(&stream.buffer, &request) : cbuiltin_misc_lower(&stream.buffer, &request);
+                const CBuiltinLowerResult lowered = cbuiltin_misc_lower(&stream.buffer, &request);
                 cbuiltin_misc_lower_test_expect(tally, lowered.error == CBUILTIN_LOWER_OK && lowered.count == (id == 0 ? 1u : 0u) && lowered.temporary_count == 0, "optional checked hint arguments", path * 100 + id * 10 + count);
             }
         }

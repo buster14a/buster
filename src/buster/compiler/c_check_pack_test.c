@@ -95,7 +95,7 @@ static void check_test_pack_history(CheckTest* test, const CheckPackFixture* fix
             .no_standard_includes = true,
             .semantic_pragmas = true,
         };
-        const ParseOptions parse_options = { .scalar = variant == 0 };
+        const ParseOptions parse_options = { };
         bool ready = arena.base != 0 && scratch.base != 0 && intern_initialize(&identifiers) && pp_initialize(&pp, &options, &identifiers) &&
                      parse_initialize(&parser, &parse_options, options.language);
         ready = ready && pp_run_source(&pp, "packing.c", (const uint8_t*)fixture->source, (uint32_t)strlen(fixture->source)) && parse_translation_unit(&parser, &pp);

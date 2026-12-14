@@ -914,7 +914,7 @@ static void check_test_program_declaring(CheckTest* test)
             for (uint32_t path = 0; ready && path < 2; path += 1)
             {
                 const CheckInput input = { .initializer_begins = sparse_begins, .token_count = count };
-                const uint32_t got = check_init_declarations(&input, count, initialized, path == 0);
+                const uint32_t got = check_init_declarations(&input, count, initialized);
                 const bool same = got == begun && memcmp(initialized, expected, (uint64_t)begun * sizeof(uint32_t)) == 0;
                 all &= same;
                 checked += 1;
@@ -2240,7 +2240,7 @@ static void check_test_program_source_native_bounds(CheckTest* test, const char*
         Arena output = arena_reserve(plan_room);
         Arena bytes = arena_reserve(UINT64_C(1) << 22);
         Arena scratch = arena_reserve(plan_room);
-        const ParseOptions parse_options = { .scalar = path == 0 };
+        const ParseOptions parse_options = { };
         const CheckOptions options = { 0 };
         bool ready = input_arena.base != 0 && output.base != 0 && bytes.base != 0 && scratch.base != 0 && check_test_types_open(&types) &&
                      parse_initialize(&parser, &parse_options, pp_options.language) && parse_translation_unit(&parser, &pp) && parser.errors == 0;
@@ -2586,7 +2586,7 @@ static void check_test_program_source_native_bounds(CheckTest* test, const char*
         CheckProgramCode code = { 0 };
         CheckDataResult emission = { 0 };
         // Every atom in place, the aliases' and ifuncs' symbols at their definitions (#147; -c's check_program_sections).
-        const bool emitted = lowered && check_program_emit(&code, &program, &parser, &identifiers, data.capacity, path == 0, &output, &bytes, &scratch, NULL, NULL, false, true) &&
+        const bool emitted = lowered && check_program_emit(&code, &program, &parser, &identifiers, data.capacity, &output, &bytes, &scratch, NULL, NULL, false, true) &&
                              check_data_publish(&data, &types.table, &stream, program.object_symbols, program.object_count, &code.link, 0, &bytes, &scratch, &emission) &&
                              check_program_define_aliases(&code, &program);
         snprintf(description, sizeof(description), "%s: shared code/data Link emits through real ABI/Tier0/encoder consumers", name);
@@ -3134,7 +3134,7 @@ static void check_test_program_boundary_target(CheckTest* test, const char* sour
         Arena input_arena = arena_reserve(UINT64_C(1) << 26);
         Arena output = arena_reserve(UINT64_C(1) << 26);
         Arena scratch = arena_reserve(UINT64_C(1) << 26);
-        const ParseOptions parsing = { .scalar = path == 0 };
+        const ParseOptions parsing = { };
         const CheckOptions checking = { 0 };
         CheckInput input = { 0 };
         CheckStream stream = { 0 };
@@ -3235,7 +3235,7 @@ static void check_test_program_boundary_target(CheckTest* test, const char* sour
                                            empty.length == 17 && scratch.length == 0, "unit ABI/lowering exhaustion is atomic");
                     CheckProgramCode failed_code = { 0 };
                     const uint64_t emission_mark = output.length;
-                    const bool failed_code_ok = check_program_emit(&failed_code, &program, &parser, &identifiers, (LinkCapacity){ 0 }, path == 0,
+                    const bool failed_code_ok = check_program_emit(&failed_code, &program, &parser, &identifiers, (LinkCapacity){ 0 },
                                                                    &output, &empty, &scratch, NULL, NULL, false, true);
                     check_test_expect(test, !failed_code_ok && failed_code.status == CHECK_PROGRAM_RESOURCE && failed_code.link.symbols.count == 0 &&
                                            failed_code.lowered.functions == 0 && output.length == emission_mark && empty.length == 17 && scratch.length == 0,
@@ -3293,7 +3293,7 @@ static void check_test_program_tables(CheckTest* test, const char* source, const
         Arena input_arena = arena_reserve(UINT64_C(1) << 26);
         Arena output = arena_reserve(UINT64_C(1) << 26);
         Arena scratch = arena_reserve(UINT64_C(1) << 26);
-        const ParseOptions parsing = { .scalar = path == 0 };
+        const ParseOptions parsing = { };
         const CheckOptions checking = { 0 };
         CheckInput input = { 0 };
         CheckStream stream = { 0 };
@@ -3579,7 +3579,7 @@ static void check_test_program_sparse_switches(CheckTest* test)
                 .reachable = true,
                 .stack_head = 1,
                 .stack_count = 1,
-                .scalar = true,
+                
             };
             bool room = true;
 #define BUSTER_CHECK_TEST_SWITCH_COLUMN(field, element) writer.field = BUSTER_ARENA_PUSH_ARRAY(&scratch, element, capacity); room &= writer.field != NULL

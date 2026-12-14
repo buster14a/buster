@@ -65,7 +65,7 @@ static void check_test_driver_thread_arguments(CheckTest* test, const char* clan
         for (uint32_t scalar = 0; lines && scalar < 2; scalar += 1)
         {
             arguments[0] = (char*)executable;
-            arguments[6] = scalar != 0 ? "--scalar" : NULL;
+            arguments[6] = NULL;
             char* actual = NULL;
             const int status = check_test_driver_spawn(arguments, &actual);
             const bool same = actual != NULL && check_test_diagnostic_lines(actual, actual_lines, LINES) && strcmp(expected_lines, actual_lines) == 0;
@@ -251,7 +251,7 @@ static void check_test_driver_attribute_effects(CheckTest* test, const char* cla
         for (uint32_t scalar = 0; lines && scalar < 2; scalar += 1)
         {
             arguments[0] = (char*)executable;
-            arguments[5] = scalar != 0 ? "--scalar" : NULL;
+            arguments[5] = NULL;
             char* actual = NULL;
             const int status = check_test_driver_spawn(arguments, &actual);
             const bool same = actual != NULL && check_test_diagnostic_lines(actual, actual_lines, LINES) && strcmp(expected_lines, actual_lines) == 0;
@@ -296,7 +296,7 @@ static void check_test_driver_attribute_effects(CheckTest* test, const char* cla
         {
             snprintf(objects[p], sizeof(objects[p]), "%s/attribute-effects-%u-%u.o", directory, common, p);
             char* arguments[] = { (char*)(p == 0 ? clang : executable), "-std=gnu17", "-O0", "-w", common != 0 ? "-fcommon" : "-fno-common", "-c", path, "-o",
-                                  objects[p], p == 2 ? "--scalar" : NULL, NULL };
+                                  objects[p], NULL };
             const bool compiled = check_test_driver_spawn(arguments, &text) == 0;
             free(text);
             check_test_expect(test, compiled, "attribute effects: the unit compiles through clang and both checker paths");

@@ -77,7 +77,7 @@ static void check_input_sizeof_prepare(CheckInputReader* reader)
 {
     const Parser* parser = reader->parser;
     const uint32_t count = parser->tokens.count;
-    const bool scalar = BUSTER_SCALAR_PATH(parser->options.scalar);
+    const bool scalar = false;
     uint32_t covered_end = 0;
     reader->sizeof_capture = true;
     for (uint32_t first = 0; first < count && !reader->output->resource; first += 64)
