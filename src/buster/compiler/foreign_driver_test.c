@@ -110,6 +110,8 @@ static const ForeignDriverTestSource foreign_driver_test_sources[FOREIGN_DRIVER_
         .name = "fdriver_ifunc_lib_main",
         .text = ".section .text.start,\"ax\",@progbits\n.globl _start\n.type _start,@function\n_start:\n"
                 "call lib_entry\nmov %eax,%edi\nmov $60,%eax\nsyscall\n.size _start,.-_start\n"
+                ".section .note.GNU-stack,\"\",@progbits\n",
+    },
     // A group without GRP_COMDAT (buster#5048): the same signature in both objects below, so only its COMDAT-ness
     // (absent) can keep two such groups from being deduplicated against each other.
     [FOREIGN_DRIVER_TEST_GROUP_PLAIN_A] = {
