@@ -330,8 +330,11 @@ jobs:
           git worktree add --detach "$RUNNER_TEMP/count-base" HEAD^1
           bash tools/ci/compile-count.sh check "$RUNNER_TEMP/count-base" "$GITHUB_WORKSPACE" "$BUSTER_CORPUS" "$RUNNER_TEMP/compile-count"
 
+      # A merge group's vector configurations, the plain one's builder too (#4617), and a pull request's plain row, which
+      # reads the passing queue runs' objects and publishes none. Every item sets the launcher, which the product's
+      # identity covers; item 1 of each restores (tools/ci/parent-objects.sh).
       - name: Set up verified first-parent compiler objects
-        if: github.event_name == 'merge_group' && inputs.host_arch == 'vector' && env.BUSTER_SHARD != '' && env.BUSTER_SANITIZER != 'none'
+        if: (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && env.BUSTER_SANITIZER == 'none')) && inputs.host_arch == 'vector' && env.BUSTER_SHARD != ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash tools/ci/parent-objects.sh setup
@@ -482,7 +485,7 @@ jobs:
       - name: Check this product's compiler object records
         id: compiler-objects
         continue-on-error: true
-        if: env.BUSTER_PARENT_OBJECT_CACHE != '' && env.BUSTER_VECTOR_BUILDER == '1'
+        if: github.event_name == 'merge_group' && env.BUSTER_PARENT_OBJECT_CACHE != '' && env.BUSTER_VECTOR_BUILDER == '1'
         run: bash tools/ci/parent-objects.sh publish
 
       - name: Publish compiler objects for the next queue candidate
