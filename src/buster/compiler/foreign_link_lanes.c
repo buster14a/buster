@@ -1647,7 +1647,7 @@ static void foreign_link_lane(void* argument)
         state->bounds_copy_bytes = 0;
         if (build->result.error == FOREIGN_LINK_ERROR_NONE && build->bounds.group_count != 0)
         {
-            build->result = foreign_link_bounds_merge_prepare(build->output, &build->bounds, build->arena, build->scratch.arena,
+            build->result = foreign_link_bounds_merge_prepare(build->output, build->foreign, &build->bounds, build->arena, build->scratch.arena,
                                                               &state->bounds_merged, &state->bounds_bases, &state->bounds_min_old, &state->bounds_max_old,
                                                               &state->bounds_copies, &state->bounds_copy_count, &state->bounds_copy_bytes);
         }

@@ -47,7 +47,10 @@ requirements. [Command index](README.md).
   on, the last against `--allow-shlib-undefined`), and `--dynamic-list FILE` exports its listed defined
   names in a dynamic executable's and a static PIE's `.dynsym` (#4955);
   `-rpath-link DIRS` is searched first for DT_NEEDED names in that check,
-  as GNU ld searches them (#4958).
+  as GNU ld searches them (#4958). A non-alloc PROGBITS section carrying
+  defined symbols, or named as an identifier (`__llvm_covfun` and kin),
+  keeps its atoms with relocations resolved and is emitted as a named
+  section (#5069); identifier-named mergeable sections are not string-pooled.
   GC, literal pooling and CIE pooling are off by default; the debug
   sections' strings are merged by default (`--no-merge-debug-strings`). Its process
   leaves its inputs' mappings and its arenas to its exit, with the exit helper

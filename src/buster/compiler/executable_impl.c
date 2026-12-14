@@ -1526,7 +1526,8 @@ struct ExecutableSegmentLayout
 // PT_NOTE per note bucket with bytes but the one that continues the build ID's (executable_write_headers).
 #define BUSTER_EXECUTABLE_MAX_PROGRAM_HEADERS (12 + BUSTER_EXECUTABLE_ALIGNMENTS)
 // Section headers: the null one, the sections with bytes or memory, and .shstrtab.
-#define BUSTER_EXECUTABLE_MAX_SECTION_HEADERS (EXECUTABLE_SECTION_COUNT + 2)
+// The kinds, the null and .shstrtab, and identifier-named runs' headers (#5069, at most this many).
+#define BUSTER_EXECUTABLE_MAX_SECTION_HEADERS (EXECUTABLE_SECTION_COUNT + 2 + 256)
 
 // What every lane computes alike from the counts: where the sections, the segments and each bucket go.
 // Groups are numbered in encounter order so the stable layout is independent of hash collisions.
@@ -1539,6 +1540,9 @@ struct ExecutableSectionGroup
     AtomId last;
     uint8_t class;
     uint8_t alignment;
+    // An identifier-named section's run (#5069), not a note section's: symbol is 0 for both, so this
+    // tells them apart (the run takes its class's bucket, named after the section).
+    bool named_run;
 };
 
 typedef struct ExecutableSectionGroups ExecutableSectionGroups;
@@ -1664,9 +1668,10 @@ struct ExecutableCounts
 // checks below.
 static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts* counts, uint32_t lanes, uint64_t got_slots, bool dynamic, bool pie, bool crt,
                                bool runtime, const uint64_t* linker_bytes, const uint64_t* linker_alignments, const uint32_t* linker_pieces, const String8* note_names,
-                               uint64_t page_size)
+                               uint64_t page_size, const LinkAtoms* atoms, const ExecutableSectionGroups* bound_sections)
 {
     *layout = (ExecutableLayout){ 0 };
+    layout->bound_sections = bound_sections;
     memcpy(layout->note_names, note_names, sizeof(layout->note_names));
     layout->dynamic = dynamic;
     layout->pie = pie;
@@ -1973,13 +1978,36 @@ static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts*
         layout->section_header_count += present ? 1 : 0;
         layout->shstrtab_size += present ? executable_section_label(layout, section).length + 1 : 0;
     }
+    // Identifier-named runs (#5069) get their own section headers after the kinds': room for their names.
+    if (layout->bound_sections != 0)
+    {
+        for (uint32_t g = 0; g < layout->bound_sections->count; g += 1)
+        {
+            const ExecutableSectionGroup* group = &layout->bound_sections->groups[g];
+            if (!group->named_run)
+            {
+                continue;
+            }
+            uint64_t extent = 0;
+            for (AtomId member = group->first; member <= group->last; member += 1)
+            {
+                extent += atoms->size[member];
+            }
+            if (extent != 0)
+            {
+                layout->section_header_count += 1;
+                layout->shstrtab_size += layout->bound_sections->names[g].length + 1;
+            }
+        }
+    }
     layout->shstrtab_offset = offset;
     layout->section_headers_offset = executable_align(offset + layout->shstrtab_size, 8);
     layout->file_size = layout->section_headers_offset + layout->section_header_count * sizeof(Elf64_Shdr);
     layout->piece_count = piece + 2;
     layout->chunk_count = (layout->file_size + BUSTER_EXECUTABLE_CHUNK_BYTES - 1) / BUSTER_EXECUTABLE_CHUNK_BYTES;
     const bool image_fits = !overflow && layout->base <= BUSTER_EXECUTABLE_MAX_IMAGE_ADDRESS && layout->image_size <= BUSTER_EXECUTABLE_MAX_IMAGE_ADDRESS - layout->base;
-    const bool names_fit = layout->shstrtab_size <= BUSTER_EXECUTABLE_SHSTRTAB_BYTES;
+    const bool names_fit = layout->shstrtab_size <= BUSTER_EXECUTABLE_SHSTRTAB_BYTES &&
+                           layout->section_header_count <= BUSTER_EXECUTABLE_MAX_SECTION_HEADERS;
     layout->failure_cause = !image_fits ? EXECUTABLE_CAUSE_IMAGE_TOO_LARGE
                             : tls_fits  ? (names_fit ? EXECUTABLE_CAUSE_NONE : EXECUTABLE_CAUSE_SECTION_NAMES_TOO_LARGE)
                                         : EXECUTABLE_CAUSE_TLS_TOO_LARGE;
@@ -2042,7 +2070,7 @@ static Elf64_Phdr executable_program_header(const ExecutableLayout* layout, uint
 // PT_DYNAMIC, PT_GNU_RELRO, PT_GNU_EH_FRAME, PT_GNU_STACK (not executable) and PT_NOTE (the ABI note and the build ID's,
 // which follow each other). The note's hash stays zero until the build ID is known. `verneed_records` is
 // .gnu.version_r's count of entries, its sh_info.
-static void executable_write_headers(ExecutableHeaders* headers, const ExecutableLayout* layout, uint64_t entry, uint32_t verneed_records)
+static void executable_write_headers(ExecutableHeaders* headers, const ExecutableLayout* layout, const Link* link, uint64_t entry, uint32_t verneed_records)
 {
     memset(headers, 0, sizeof(*headers));
     const Elf64_Ehdr header = {
@@ -2196,6 +2224,45 @@ static void executable_write_headers(ExecutableHeaders* headers, const Executabl
                                                                        : 0,
                 .sh_addralign = placed->alignment,
                 .sh_entsize = executable_section_entry_bytes[section],
+            };
+            name += length + 1;
+            index += 1;
+        }
+    }
+    // Identifier-named runs' own section headers (#5069), overlapping their class sections' bytes.
+    if (layout->bound_sections != 0)
+    {
+        for (uint32_t g = 0; g < layout->bound_sections->count; g += 1)
+        {
+            const ExecutableSectionGroup* group = &layout->bound_sections->groups[g];
+            if (!group->named_run)
+            {
+                continue;
+            }
+            uint64_t extent = 0;
+            for (AtomId member = group->first; member <= group->last; member += 1)
+            {
+                extent += link->atoms.size[member];
+            }
+            if (extent == 0)
+            {
+                continue;
+            }
+            const String8 group_name = layout->bound_sections->names[g];
+            const uint32_t length = (uint32_t)group_name.length;
+            memcpy(headers->shstrtab + name, group_name.pointer, length);
+            headers->shstrtab[name + length] = 0;
+            const uint8_t kind = executable_class_section(group->class, layout->crt);
+            const uint64_t flags = executable_section_flags[kind];
+            headers->section_headers[index] = (Elf64_Shdr){
+                .sh_name = name,
+                .sh_type = executable_section_types[kind],
+                .sh_flags = flags,
+                .sh_addr = (flags & SHF_ALLOC) != 0 ? layout->base + link->atoms.address[group->first] : 0,
+                .sh_offset = link->atoms.address[group->first],
+                .sh_size = extent,
+                .sh_addralign = 1ull << group->alignment,
+                .sh_entsize = link->atoms.entsize[group->first],
             };
             name += length + 1;
             index += 1;
@@ -3610,7 +3677,15 @@ static bool executable_bound_sections(Link* link, bool crt, Arena* arena, Execut
     LinkAtoms* atoms = &link->atoms;
     const uint32_t notes = executable_note_atoms(atoms);
     const uint32_t bounds = executable_bound_symbols(link, NULL);
-    const uint64_t candidates = (uint64_t)bounds + notes;
+    // Identifier-named sections (#5069: __llvm_covfun and kin) are runs too, emitted under their names:
+    // room for a group per distinct name when any atom carries one.
+    bool has_identifier = false;
+    for (AtomId atom = 1; !has_identifier && atom < atoms->count; atom += 1)
+    {
+        const String8 named = atoms->section[atom];
+        has_identifier = named.length != 0 && atoms->size[atom] != 0 && named.pointer[0] != '.' && !executable_atom_is_note(atoms, atom);
+    }
+    const uint64_t candidates = (uint64_t)bounds + notes + (has_identifier ? atoms->count : 0);
     // The atoms SHF_LINK_ORDER orders (executable_link_order), which make the order below too.
     const uint32_t ordered = executable_ordered_atoms(link->order_links, atoms->count);
     ExecutableSectionGroups* sections = &shared->bound_sections;
@@ -3636,10 +3711,21 @@ static bool executable_bound_sections(Link* link, bool crt, Arena* arena, Execut
         {
             const String8 name = atoms->section[atom];
             const bool note = notes != 0 && executable_atom_is_note(atoms, atom);
-            // An ordinary atom with a .note spelling stays in its own class. Only identifier names can be bound.
+            // An ordinary atom with a .note spelling stays in its own class. Only identifier names can be bound:
+            // a __start_pointed one's by its symbol, any other named section's (#5069) as its own run.
+            const uint8_t atom_class = atoms->class[atom];
+            const bool identifier = has_identifier && !note && name.length != 0 && name.pointer[0] != '.' && atoms->size[atom] != 0 &&
+                                    atom_class != BUSTER_LINK_CLASS_NONE && atom_class < BUSTER_LINK_CLASS_COUNT &&
+                                    !executable_class_is_ordered(atom_class, crt) && atom_class != BUSTER_LINK_CLASS_INIT_ARRAY &&
+                                    atom_class != BUSTER_LINK_CLASS_FINI_ARRAY && atom_class != BUSTER_LINK_CLASS_STRINGS &&
+                                    !(atom_class == BUSTER_LINK_CLASS_BSS && executable_bss_oversized(atoms->size[atom]));
             const uint32_t id = note ? executable_section_group(sections, name, 0) :
+                                identifier ? executable_section_group(sections, name, 0) :
                                 bounds != 0 && name.length != 0 && name.pointer[0] != '.' ? *link_section_slot(&sections->index, name) : 0;
             group_of[atom] = id;
+            if (name.length >= 3 && memcmp(name.pointer, "fb_", 3) == 0)
+            {
+            }
             if (id != 0)
             {
                 ExecutableSectionGroup* group = &sections->groups[id - 1];
@@ -3649,14 +3735,16 @@ static bool executable_bound_sections(Link* link, bool crt, Arena* arena, Execut
                 group->first = group->first == 0 ? atom : group->first;
                 group->last = atom;
                 group->class = group->class == 0 ? class : group->class;
+                group->named_run = group->named_run || identifier;
                 group->alignment = log2 < BUSTER_EXECUTABLE_ALIGNMENTS && log2 > group->alignment ? (uint8_t)log2 : group->alignment;
-                runs |= group->first != atom || note;
+                runs |= group->first != atom || note || identifier;
                 // One run must fit one unordered bucket. Keep the first conflicting atom for the diagnostic.
                 const bool conflict = (known && class != group->class) || executable_class_is_ordered(class, crt) ||
                                       class == BUSTER_LINK_CLASS_INIT_ARRAY || class == BUSTER_LINK_CLASS_FINI_ARRAY ||
                                       (class == BUSTER_LINK_CLASS_BSS && executable_bss_oversized(atoms->size[atom]));
                 if (conflict && result->error == EXECUTABLE_ERROR_NONE)
                 {
+
                     result->error = EXECUTABLE_ERROR_UNSUPPORTED;
                     result->cause = EXECUTABLE_CAUSE_UNSUPPORTED_BOUND;
                     result->symbol = group->symbol;
@@ -3705,7 +3793,7 @@ static bool executable_bound_sections(Link* link, bool crt, Arena* arena, Execut
                 {
                     continue;
                 }
-                const bool is_note = group.symbol == 0;
+                const bool is_note = group.symbol == 0 && !group.named_run;
                 group_bucket[g] = is_note ? executable_note_bucket(group.alignment) : executable_bucket(group.class, group.alignment);
                 const uint32_t note = is_note ? executable_note_section(group.alignment) - EXECUTABLE_SECTION_NOTE : BUSTER_EXECUTABLE_ALIGNMENTS;
                 if (note < BUSTER_EXECUTABLE_ALIGNMENTS && shared->note_names[note].length == 0)
@@ -9862,13 +9950,16 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
         totals.linker_bytes[EXECUTABLE_SECTION_SYMTAB] = (1 + (uint64_t)selected.count) * sizeof(Elf64_Sym);
         totals.linker_bytes[EXECUTABLE_SECTION_STRTAB] = symbol_names;
     }
+    if (layout != 0)
+    {
+        layout->bound_sections = &shared->bound_sections;
+    }
     const bool laid_out =
         ok && executable_lay_out(layout, shared->counts, lanes, got_slots + totals.ifunc_stubs + 2 * totals.tlsgd_pairs + (totals.tlsld ? 2 : 0), dynamic,
                                  shared->pie, dynamic || runtime, runtime, totals.linker_bytes, totals.linker_alignments, totals.linker_pieces, shared->note_names,
-                                 options->max_page_size);
+                                 options->max_page_size, &link->atoms, &shared->bound_sections);
     if (laid_out)
     {
-        layout->bound_sections = &shared->bound_sections;
         executable_linker_values(layout);
         // The IFUNCs' stubs' slots, after the GOT kinds'.
         layout->stub_slot = shared->ifuncs ? got_slots + 1 : 0;
@@ -9936,7 +10027,7 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
     }
     if (ok && lane == 0)
     {
-        executable_write_headers(&shared->headers, layout, entry_atom != 0 ? link->atoms.address[entry_atom] + link->symbols.value[entry] : 0, (uint32_t)totals.verneed_files);
+        executable_write_headers(&shared->headers, layout, link, entry_atom != 0 ? link->atoms.address[entry_atom] + link->symbols.value[entry] : 0, (uint32_t)totals.verneed_files);
     }
     lane_sync();
     ok = ok && !executable_any_failed(shared, EXECUTABLE_PHASE_SYMBOLS, lanes);
