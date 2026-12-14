@@ -439,7 +439,7 @@ static void foreign_order_test_program(const char* directory, Arena* arena, Fore
                     SymbolId* ids = BUSTER_ARENA_PUSH_ARRAY(arena, SymbolId, converted.link.symbols.count);
                     ExecutableSymbols symbols = {
                         .ids = ids,
-                        .count = ids != 0 ? foreign_driver_symbols_vector(&converted.link, (Range64){ .begin = 1, .end = converted.link.symbols.count }, ids) : 0,
+                        .count = ids != 0 ? foreign_driver_symbols_vector(&converted.link, (Range64){ .begin = 1, .end = converted.link.symbols.count }, ids, 0) : 0,
                     };
                     ExecutableTestWrite write = {
                         .link = &converted.link,
