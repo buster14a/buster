@@ -79,7 +79,6 @@ static int check_test_undeclared_run(const char* source, const char* object, con
         int count = 0;
         if (scalar)
         {
-            arguments[count++] = "--scalar";
         }
         if (compile)
         {

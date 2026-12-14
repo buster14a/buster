@@ -95,8 +95,8 @@ static void check_test_driver_musttail_errors(CheckTest* test, const char* clang
         check_test_expect(test, made && (oracle == 0 || oracle == 1) && expected_valid && (oracle == 0) == (expected[0] == 0), description);
         for (uint32_t scalar = 0; made && scalar < 2; scalar += 1)
         {
-            char* checked[] = { (char*)(executable != NULL ? executable : "/proc/self/exe"), "-std=gnu17", "-fsyntax-only", scalar != 0 ? "--scalar" : source,
-                                scalar != 0 ? source : NULL, NULL };
+            char* checked[] = { (char*)(executable != NULL ? executable : "/proc/self/exe"), "-std=gnu17", "-fsyntax-only", source,
+                                NULL, NULL };
             char* text = NULL;
             const int status = check_test_driver_spawn(checked, &text);
             char actual[8192];

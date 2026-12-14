@@ -338,7 +338,7 @@ static void emitted_test_tier0_function(EmittedTest* test, const Tier0Function* 
     UnwindFunction resolved;
     for (uint32_t scalar = 0; valid && scalar < 2; scalar += 1)
     {
-        const bool lowered = emitted_unwind(&emitted, layout.offsets, layout.length, scalar != 0, rows, &resolved) == UNWIND_OK;
+        const bool lowered = emitted_unwind(&emitted, layout.offsets, layout.length, rows, &resolved) == UNWIND_OK;
         const bool same = r11 ? resolved.open == BUSTER_UNWIND_ROWS : emitted_unwind_same(&previous, &resolved, arena) == EMITTED_SAME && emitted_test_same_bytes(&previous, &resolved, true);
         emitted_test_expect(test, lowered && same, r11 ? "a probed frame's loop without a frame pointer resolves into a row program" : "the resolved frame events are the fixed reader's descriptor", id);
     }
@@ -620,7 +620,7 @@ static void emitted_test_tier0_preserving(EmittedTest* test)
                     valid = valid && emitted_test_expect(test, emitted.frame_status == EMITTED_FRAME_DESCRIBED, "Tier 0's adapter describes a preserving frame", id);
                     EmissionFrameRow* rows = valid && emitted.frame_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, EmissionFrameRow, emitted.frame_count) : 0;
                     UnwindFunction resolved;
-                    valid = valid && emitted_test_expect(test, rows != 0 && emitted_unwind(&emitted, layout.offsets, layout.length, false, rows, &resolved) == UNWIND_OK,
+                    valid = valid && emitted_test_expect(test, rows != 0 && emitted_unwind(&emitted, layout.offsets, layout.length, rows, &resolved) == UNWIND_OK,
                                                          "a preserving frame's events resolve", id);
                     valid = valid && emitted_test_expect(test, emitted_test_preserve_complete(&emitted, &code),
                                                          "a preserving frame describes every kept register at every boundary", id);
@@ -739,7 +739,7 @@ static void emitted_test_tier0_interrupt(EmittedTest* test)
                                                              "Tier 0's adapter describes an interrupt service routine's frame", id);
                         EmissionFrameRow* rows = valid && emitted.frame_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, EmissionFrameRow, emitted.frame_count) : 0;
                         UnwindFunction resolved;
-                        valid = valid && emitted_test_expect(test, rows != 0 && emitted_unwind(&emitted, layout.offsets, layout.length, false, rows, &resolved) == UNWIND_OK,
+                        valid = valid && emitted_test_expect(test, rows != 0 && emitted_unwind(&emitted, layout.offsets, layout.length, rows, &resolved) == UNWIND_OK,
                                                              "an interrupt service routine's events resolve", id);
                         valid = valid && emitted_test_expect(test, emitted_test_preserve_complete(&emitted, &code),
                                                              "an interrupt service routine describes every kept register at every boundary", id);
@@ -1161,7 +1161,7 @@ static void emitted_test_uncovered(EmittedTest* test, const char* directory)
     {
         char* arguments[12] = { "/proc/self/exe", "--lanes", "1", "--verify", "-c", "-march=znver5", "-o", object, source };
         uint32_t used = 9;
-        arguments[used] = path != 0 ? "--scalar" : 0;
+        arguments[used] = 0;
         used += path != 0;
         arguments[used] = 0;
         const bool compiled = object_test_run(arguments, "/dev/null", err) == 0;
@@ -1278,7 +1278,7 @@ static void emitted_test_tier1(EmittedTest* test)
                         }
                         EmissionFrameRow* rows = result.frame_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(&test->arena, EmissionFrameRow, result.frame_count) : 0;
                         UnwindFunction resolved;
-                        const bool lowered = emitted_unwind(&result, layout.offsets, layout.length, false, rows, &resolved) == UNWIND_OK;
+                        const bool lowered = emitted_unwind(&result, layout.offsets, layout.length, rows, &resolved) == UNWIND_OK;
                         emitted_test_expect(test, lowered, "a Tier 1 frame's events resolve into a descriptor", id);
                         uint32_t tails[4];
                         UnwindFunction previous;
@@ -1369,7 +1369,7 @@ static void emitted_test_native(EmittedTest* test, bool keep)
     EmissionFrameRow rows[BUSTER_ARRAY_LENGTH(code.events)];
     UnwindFunction unwind;
     valid = valid && emitted_verify_frames(&result, &test->arena).error == EMITTED_VERIFY_OK &&
-            emitted_unwind(&result, layout.offsets, layout.length, false, rows, &unwind) == UNWIND_OK && unwind.open == BUSTER_UNWIND_ROWS;
+            emitted_unwind(&result, layout.offsets, layout.length, rows, &unwind) == UNWIND_OK && unwind.open == BUSTER_UNWIND_ROWS;
     uint8_t frame_bytes[1024];
     uint32_t location = 0;
     UnwindOutput frames = { .bytes = frame_bytes, .capacity = sizeof(frame_bytes), .locations = &location, .location_capacity = 1 };

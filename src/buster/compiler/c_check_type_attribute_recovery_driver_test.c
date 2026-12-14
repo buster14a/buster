@@ -190,7 +190,6 @@ static void check_test_driver_type_attribute_recovery(CheckTest* test, const cha
                     uint32_t at = count;
                     if (mode == 1)
                     {
-                        arguments[at++] = "--scalar";
                     }
                     arguments[at] = NULL;
                     char* actual = NULL;
@@ -209,7 +208,7 @@ static void check_test_driver_type_attribute_recovery(CheckTest* test, const cha
         for (uint32_t scalar = 0; made && scalar < 2; scalar += 1)
         {
             unlink(object);
-            char* arguments[] = { (char*)executable, "-std=gnu17", "-c", source, "-o", object, scalar != 0 ? "--scalar" : NULL, NULL };
+            char* arguments[] = { (char*)executable, "-std=gnu17", "-c", source, "-o", object, NULL, NULL };
             char* text = NULL;
             const int status = check_test_driver_spawn(arguments, &text);
             const bool written = access(object, F_OK) == 0;

@@ -21,7 +21,7 @@ static uint32_t check_test_program_diagnostic(CheckTest* test, const char* sourc
         Arena input_arena = arena_reserve(UINT64_C(1) << 22);
         Arena stream_arena = arena_reserve(UINT64_C(1) << 22);
         Arena scratch = arena_reserve(UINT64_C(1) << 22);
-        const ParseOptions parse_options = { .scalar = path == 0 };
+        const ParseOptions parse_options = { };
         bool ready = check_test_types_open(&types) && parse_initialize(&parser, &parse_options, pp_options.language) &&
                      parse_translation_unit(&parser, &pp) && parser.errors == 0 && parser.fatal == PARSE_MESSAGE_NONE;
         CheckInput input = { 0 };

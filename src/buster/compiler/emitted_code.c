@@ -217,7 +217,7 @@ struct EmittedVerdict
 };
 
 static __attribute__((unused)) EmittedCode emitted_from_tier0(const Tier0Code* code, bool frames, bool sources, bool assembly, Arena* arena);
-static __attribute__((unused)) UnwindError emitted_unwind(const EmittedCode* code, const uint32_t* offsets, uint32_t length, bool scalar, EmissionFrameRow* rows,
+static __attribute__((unused)) UnwindError emitted_unwind(const EmittedCode* code, const uint32_t* offsets, uint32_t length, EmissionFrameRow* rows,
                                                           UnwindFunction* output);
 // Whether two descriptors are the same CFI (emitted_unwind_same).
 typedef enum EmittedSame
@@ -678,7 +678,7 @@ static EmittedCode emitted_from_tier0(const Tier0Code* code, bool frames, bool s
 // program over the rows, in `rows` (frame_count of them), which must outlive the descriptor. UNWIND_ERROR_INVALID for
 // events the protocol refuses, UNWIND_ERROR_UNSUPPORTED for rows the writer can't encode and UNWIND_ERROR_LIMIT past the
 // format's limits, leaving `output` alone.
-static UnwindError emitted_unwind(const EmittedCode* code, const uint32_t* offsets, uint32_t length, bool scalar, EmissionFrameRow* rows, UnwindFunction* output)
+static UnwindError emitted_unwind(const EmittedCode* code, const uint32_t* offsets, uint32_t length, EmissionFrameRow* rows, UnwindFunction* output)
 {
     const EmissionLayout layout = {
         .starts = offsets,
@@ -700,7 +700,7 @@ static UnwindError emitted_unwind(const EmittedCode* code, const uint32_t* offse
             .frame_capacity = code->frame_count,
         };
         EmissionResolved resolved;
-        const EmissionCheck check = emission_metadata_resolve(&metadata, &layout, &storage, scalar, &resolved);
+        const EmissionCheck check = emission_metadata_resolve(&metadata, &layout, &storage, &resolved);
         error = check.error == EMISSION_OK ? UNWIND_OK : UNWIND_ERROR_INVALID;
     }
     else if (error == UNWIND_OK)

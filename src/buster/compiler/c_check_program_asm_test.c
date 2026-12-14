@@ -42,7 +42,7 @@ static void check_test_program_asm_room(CheckTest* test)
         Arena input_arena = arena_reserve(UINT64_C(1) << 26);
         Arena output = arena_reserve(UINT64_C(1) << 26);
         Arena scratch = arena_reserve(UINT64_C(1) << 26);
-        const ParseOptions parsing = { .scalar = path == 0 };
+        const ParseOptions parsing = { };
         const CheckOptions checking = { 0 };
         CheckInput input = { 0 };
         CheckStream stream = { 0 };
@@ -136,7 +136,7 @@ static void check_test_program_asm_kinds(CheckTest* test)
         Arena input_arena = arena_reserve(UINT64_C(1) << 26);
         Arena output = arena_reserve(UINT64_C(1) << 26);
         Arena scratch = arena_reserve(UINT64_C(1) << 26);
-        const ParseOptions parsing = { .scalar = path == 0 };
+        const ParseOptions parsing = { };
         const CheckOptions checking = { 0 };
         CheckInput input = { 0 };
         CheckStream stream = { 0 };
@@ -242,7 +242,7 @@ static void check_test_program_asm_placement(CheckTest* test)
         Arena input_arena = arena_reserve(UINT64_C(1) << 26);
         Arena output = arena_reserve(UINT64_C(1) << 26);
         Arena scratch = arena_reserve(UINT64_C(1) << 26);
-        const ParseOptions parsing = { .scalar = path == 0 };
+        const ParseOptions parsing = { };
         const CheckOptions checking = { 0 };
         CheckInput input = { 0 };
         CheckStream stream = { 0 };

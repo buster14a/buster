@@ -71,7 +71,7 @@ static bool pp_test_eval_method_uses(const char* directory, bool with_clang)
                 .language = { .standard = 2017, .gnu = true },
                 .no_standard_includes = true,
                 .semantic_pragmas = mode != 3,
-                .scalar = mode == 0,
+                
                 .defer_history = mode == 2,
             };
             valid = pp_test_run(&runs[mode], &tables[mode], &options, path) && valid;
@@ -192,7 +192,7 @@ static bool pp_test_semantic_pragmas(const char* directory, bool with_clang)
                 .language = { .standard = 2017, .gnu = true },
                 .no_standard_includes = true,
                 .semantic_pragmas = true,
-                .scalar = mode == 0,
+                
             };
             ran[mode] = pp_test_run(&runs[mode], &tables[mode], &options, path);
         }

@@ -75,6 +75,7 @@ set(BUSTER_BAKE 1 CACHE STRING "0 leaves the backend's tables to be built when t
 set(BUSTER_PGO 0 CACHE STRING "1 builds Release with a profile of the compiler's own compiles (Release alone)")
 set(BUSTER_PGO_TRAIN "" CACHE FILEPATH "A bash script that trains BUSTER_PGO's profile in place of the default compiles")
 set(BUSTER_PGO_CORPUS "" CACHE PATH "With BUSTER_PGO=1, the frozen corpus (tools/ci/fetch-corpus.sh) whose sqlite3.c trains the tape path's profile")
+set(BUSTER_OMIT_BENCHMARKS 0 CACHE STRING "1 leaves the benchmark units a sanitizer tree leaves out of every configuration's executable (a -nobench tree)")
 set(BUSTER_PARALLEL_CODEGEN auto CACHE STRING "auto, 1 or 0: the two longest Release units' native code, and Develop's units, in parallel parts")
 set(BUSTER_DEVELOP_SOURCE_PIECES 1 CACHE BOOL "Compile the checker and backend in separate source pieces in Develop")
 set(BUSTER_CI_OBJECT_LAUNCHER "" CACHE FILEPATH "Verified first-parent object launcher for hosted sanitizer products")
@@ -299,12 +300,19 @@ endif()
 message(STATUS "buster: Develop configuration: ${buster_develop}, units in parts: ${buster_unit_parts}, Release in parts: ${buster_release_parts}")
 
 # The benchmark units a tree leaves out, which stand-ins replace (cmake/BusterDevelopAbsent.cmake): a sanitizer tree's
-# BUSTER_SANITIZER_ON_DEMAND in every configuration (#2639), else Develop's BUSTER_DEVELOP_ON_DEMAND in Develop alone.
+# BUSTER_SANITIZER_ON_DEMAND in every configuration (#2639), and a BUSTER_OMIT_BENCHMARKS=1 tree's the same (#4617),
+# else Develop's BUSTER_DEVELOP_ON_DEMAND in Develop alone. absent_tree: the tree leaves them out of every configuration.
 set(absent_reason "")
 set(absent_units "")
+set(absent_tree FALSE)
 if(NOT buster_sanitizer STREQUAL "none")
     set(absent_reason sanitizer)
     set(absent_units ${BUSTER_SANITIZER_ON_DEMAND})
+    set(absent_tree TRUE)
+elseif(buster_omit_benchmarks)
+    set(absent_reason omitted)
+    set(absent_units ${BUSTER_SANITIZER_ON_DEMAND})
+    set(absent_tree TRUE)
 elseif(buster_develop)
     set(absent_reason develop)
     set(absent_units ${BUSTER_DEVELOP_ON_DEMAND})
@@ -386,9 +394,9 @@ foreach(index IN LISTS order)
     get_filename_component(name "${source}" NAME_WE)
     get_filename_component(file "${source}" NAME)
     buster_source_pieces_enabled("${name}" source_pieces)
-    if(absent_reason STREQUAL "sanitizer" AND file IN_LIST absent_units)
-        # No object library in a sanitizer tree, and no object in its link (unit_names below): no configuration
-        # compiles the unit.
+    if(absent_tree AND file IN_LIST absent_units)
+        # No object library in a sanitizer or BUSTER_OMIT_BENCHMARKS tree, and no object in its link (unit_names
+        # below): no configuration compiles the unit.
         list(APPEND develop_absent_sources "${CMAKE_SOURCE_DIR}/${source}")
         continue()
     elseif(absent_reason STREQUAL "develop" AND file IN_LIST absent_units)
@@ -422,6 +430,12 @@ foreach(index IN LISTS order)
         set(unit_profile_use "${tape_profile_use}")
     endif()
     buster_unit_options(buster_${name} "${defines_group}" "${unit_profile_use}")
+    # A fuzzing build's entry (BUSTER_FUZZ_ENTRY) is the driver unit's alone, which includes it: switching the entry
+    # recompiles main.c and relinks, and no other unit's command changes (#4616).
+    if(name STREQUAL "main" AND buster_fuzz_entry_flags)
+        buster_shell_group(entry_group ${buster_fuzz_entry_flags})
+        target_compile_options(buster_${name} PRIVATE "${entry_group}")
+    endif()
     buster_codegen_split_unit("${name}" split)
     buster_unit_partitions("${name}" partitions)
     if(file IN_LIST buster_self_built AND NOT buster_release_parts)
@@ -441,14 +455,14 @@ foreach(index IN LISTS order)
     endif()
 endforeach()
 set(unit_names "")
-# The units the executable links: all but those a sanitizer tree leaves out (#2639). unit_names stays BUSTER_SOURCES'
-# names, index for index.
+# The units the executable links: all but those a sanitizer or BUSTER_OMIT_BENCHMARKS tree leaves out (#2639, #4617).
+# unit_names stays BUSTER_SOURCES' names, index for index.
 set(linked_names "")
 foreach(source IN LISTS BUSTER_SOURCES)
     get_filename_component(name "${source}" NAME_WE)
     get_filename_component(file "${source}" NAME)
     list(APPEND unit_names ${name})
-    if(NOT (absent_reason STREQUAL "sanitizer" AND file IN_LIST absent_units))
+    if(NOT (absent_tree AND file IN_LIST absent_units))
         list(APPEND linked_names ${name})
     endif()
 endforeach()
@@ -662,8 +676,8 @@ foreach(name IN LISTS linked_names)
     list(APPEND objects "${object}")
 endforeach()
 # The stand-ins for the benchmark units the tree leaves out (cmake/BusterDevelopAbsent.cmake): each of their run_*
-# entry points says which builds have its command. Develop's in Develop alone; a sanitizer tree's in every
-# configuration (#2639).
+# entry points says which builds have its command. Develop's in Develop alone; a sanitizer or BUSTER_OMIT_BENCHMARKS
+# tree's in every configuration (#2639, #4617).
 if(develop_absent_sources)
     set(absent "${CMAKE_BINARY_DIR}/$<CONFIG>/develop/absent.o")
     add_custom_command(OUTPUT "${absent}"
@@ -673,9 +687,9 @@ if(develop_absent_sources)
         COMMENT "Writing the stand-ins for the benchmark units the build leaves out"
         VERBATIM)
     # Joined to the last object, so that Release's and Debug's lists, the post-link step's argument among them, stay
-    # as they were rather than gain an empty element (in a tree that isn't a sanitizer's).
+    # as they were rather than gain an empty element (in a tree that leaves no unit out of every configuration).
     list(POP_BACK objects last)
-    if(absent_reason STREQUAL "sanitizer")
+    if(absent_tree)
         list(APPEND objects "${last}" "${absent}")
     else()
         list(APPEND objects "${last}$<$<CONFIG:Develop>:$<SEMICOLON>${CMAKE_BINARY_DIR}/Develop/develop/absent.o>")
@@ -829,7 +843,7 @@ set(call_graph "${CMAKE_BINARY_DIR}/call-graph")
 set(captures "")
 function(buster_capture source output)
     add_custom_command(OUTPUT "${output}"
-        COMMAND "${CMAKE_C_COMPILER}" -S -emit-llvm ${buster_optimization} -Xclang -disable-llvm-passes ${flags}
+        COMMAND "${CMAKE_C_COMPILER}" -S -emit-llvm ${buster_optimization} -Xclang -disable-llvm-passes ${flags} ${ARGN}
             "-fmacro-prefix-map=${CMAKE_SOURCE_DIR}/=" -fno-sanitize=all "${CMAKE_SOURCE_DIR}/${source}" -o "${output}"
             -MD -MF "${output}.d"
         DEPFILE "${output}.d"
@@ -842,7 +856,12 @@ buster_capture(src/buster/compiler/call_graph_capture/strong.c "${call_graph}/ca
 foreach(index IN LISTS order)
     list(GET BUSTER_SOURCES ${index} source)
     get_filename_component(name "${source}" NAME_WE)
-    buster_capture("${source}" "${call_graph}/${name}.ll")
+    # main.c with its unit's own definitions too: a fuzzing build's entry.
+    set(unit_flags "")
+    if(name STREQUAL "main")
+        set(unit_flags ${buster_fuzz_entry_flags})
+    endif()
+    buster_capture("${source}" "${call_graph}/${name}.ll" ${unit_flags})
 endforeach()
 add_custom_target(call-graph-ir DEPENDS ${captures})
 add_custom_target(check-call-graph
@@ -871,6 +890,7 @@ set(settings_environment
     "BUSTER_FUZZ_AVAILABLE=${BUSTER_FUZZ_AVAILABLE}"
     "BUSTER_FUZZ_ENTRY=${BUSTER_FUZZ_ENTRY}"
     "BUSTER_BAKE=${BUSTER_BAKE}"
+    "BUSTER_OMIT_BENCHMARKS=${BUSTER_OMIT_BENCHMARKS}"
     "BUSTER_PGO=${BUSTER_PGO}"
     "BUSTER_PGO_TRAIN=${BUSTER_PGO_TRAIN}"
     "BUSTER_PARALLEL_CODEGEN=${BUSTER_PARALLEL_CODEGEN}"

@@ -1312,7 +1312,6 @@ static __attribute__((unused)) void main_checker_consumer_interfaces(void)
     (void)&c_environment_build;
     (void)&c_environment_lookup_batch;
     (void)&c_environment_bodies;
-    (void)&cbuiltin_fold_scalar;
     (void)&cbuiltin_fold;
     (void)&lowering_symbols_read_file;
     (void)&lowering_symbols_compare;

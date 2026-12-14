@@ -232,7 +232,6 @@ void cc_compat_target_feature_emission(CCCompatibilityTest* test, const CCCompat
                 arguments[count++] = "-w";
                 if (mode == 2)
                 {
-                    arguments[count++] = "--scalar";
                 }
                 arguments[count++] = syntax != 0 ? "-fsyntax-only" : "-c";
                 arguments[count++] = "feature-entry.c";
