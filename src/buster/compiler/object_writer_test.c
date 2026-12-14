@@ -1060,14 +1060,14 @@ static int object_test_run_environment(char* const* arguments, const char* outpu
         const bool ready = posix_spawn_file_actions_addopen(&actions, 1, output_path, O_WRONLY | O_CREAT | O_TRUNC, 0644) == 0 &&
                            posix_spawn_file_actions_addopen(&actions, 2, error_path, O_WRONLY | O_CREAT | O_TRUNC, 0644) == 0;
         // A spawn starved of processes or memory by the commands running beside this one (a merge queue
-        // candidate failed way 5's identical-bytes run this way) is retried briefly; a started child's own
-        // exit, signal or timeout is never retried.
+        // candidate failed way 5's identical-bytes run this way, past 50 tries 10 ms apart) is retried for
+        // about ten seconds; a started child's own exit, signal or timeout is never retried.
         bool spawned = false;
-        for (uint32_t attempt = 0; ready && !spawned && attempt < 50; attempt += 1)
+        for (uint32_t attempt = 0; ready && !spawned && attempt < 1000; attempt += 1)
         {
             const int error = posix_spawnp(&child, arguments[0], &actions, 0, arguments, environment);
             spawned = error == 0;
-            if (!spawned && (error == EAGAIN || error == ENOMEM || error == EINTR) && attempt + 1 < 50)
+            if (!spawned && (error == EAGAIN || error == ENOMEM || error == EINTR) && attempt + 1 < 1000)
             {
                 const struct timespec pause = {
                     .tv_sec = 0,
@@ -1077,7 +1077,7 @@ static int object_test_run_environment(char* const* arguments, const char* outpu
             }
             else if (!spawned)
             {
-                attempt = 50;
+                attempt = 1000;
             }
         }
         if (spawned)

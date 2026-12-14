@@ -2262,8 +2262,31 @@ static void foreign_driver_test_threads(ForeignTestTally* tally, const char* dir
                  lanes_text.pointer != 0 ? (int)strcspn(lanes_text.pointer, "\n") : 0, lanes_text.pointer != 0 ? lanes_text.pointer : "", lanes);
         const bool ran = !on_large || large;
         foreign_test_expect(tally, !ran || (status == 0 && started), "link-foreign starts a thread per lane past the first, once for the command", detail);
-        foreign_test_expect(tally, !ran || (status == 0 && foreign_driver_test_run(directory, executable, output, errors, arena) == 42), "a link on the command's threads runs",
-                            executable);
+        int ran_status = -1;
+        if (ran && status == 0)
+        {
+            // A run starved of processes or memory by the commands beside this one (a merge-queue
+            // candidate failed way 5 this way while way 6's byte-identical output ran) is retried a few
+            // times; -1 (couldn't start, signal or timeout) and 127 (the loader could not start it) are
+            // the resource answers, and any other status is the program's own.
+            for (uint32_t attempt = 0; attempt < 5; attempt += 1)
+            {
+                ran_status = foreign_driver_test_run(directory, executable, output, errors, arena);
+                if (ran_status == 42 || (ran_status != -1 && ran_status != 127) || attempt + 1 == 5)
+                {
+                    break;
+                }
+                const struct timespec pause = {
+                    .tv_sec = 0,
+                    .tv_nsec = 250000000,
+                };
+                nanosleep(&pause, 0);
+            }
+        }
+        char run_detail[BUSTER_FOREIGN_TEST_PATH_BYTES + 32];
+        snprintf(run_detail, sizeof(run_detail), "%s: run status %d", executable, ran_status);
+        foreign_test_expect(tally, !ran || (status == 0 && ran_status == 42), "a link on the command's threads runs",
+                            run_detail);
         arena_pop_to(arena, saved);
         // Read after the pop: the large link's bytes stay below the next way's pushes.
         if (way == 5 && ran)
@@ -3017,6 +3040,50 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
         }
     }
     {
+        // A regular archive with no symbol index at all (#4946), the `ar rcS` spelling: the member's bytes are
+        // inline and mold's synthesized index finds driver_pick in it under lazy extraction, as <thin> above.
+        ForeignTestPath archive_path;
+        snprintf(archive_path, sizeof(archive_path), "%s/libfdnoidx.a", directory);
+        const String8 bytes = foreign_test_read(arena, files->objects[FOREIGN_DRIVER_TEST_FIRST]);
+        const bool padded = bytes.length % 2 != 0;
+        char* archive_bytes = bytes.length != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, char, 68 + bytes.length + (padded ? 1 : 0)) : 0;
+        bool written = archive_bytes != 0;
+        if (written)
+        {
+            memset(archive_bytes, ' ', 68 + bytes.length + (padded ? 1 : 0));
+            memcpy(archive_bytes, "!<arch>\n", 8);
+            char* header = archive_bytes + 8;
+            memcpy(header, "fdnoidx.o/", 10);
+            header[16] = '0';
+            header[28] = '0';
+            header[34] = '0';
+            memcpy(header + 40, "100644", 6);
+            char size[16];
+            const int used = snprintf(size, sizeof(size), "%llu", (unsigned long long)bytes.length);
+            memcpy(header + 48, size, (uint64_t)used);
+            header[58] = '`';
+            header[59] = '\n';
+            memcpy(archive_bytes + 68, bytes.pointer, bytes.length);
+            if (padded)
+            {
+                archive_bytes[68 + bytes.length] = '\n';
+            }
+            written = foreign_test_write(archive_path, archive_bytes, 68 + bytes.length + (padded ? 1 : 0));
+        }
+        foreign_test_expect(tally, written, "write regular no-index archive fixture", 0);
+        if (written)
+        {
+            char* arguments[] = {
+                (char*)"-pie",
+                (char*)"-dynamic-linker",
+                interpreter.pointer,
+                files->objects[FOREIGN_DRIVER_TEST_START],
+                archive_path,
+            };
+            foreign_driver_test_invoke(tally, directory, "unindexed_regular", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+        }
+    }
+    {
         // A regular object's versioned reference (#4949): foo@V1 undefined in ref.o binds libB's foo@@V1 in a
         // PIE, and in a shared library output carries the version need (libB on its rpath at run time).
         static const char verref_library_text[] =
@@ -3129,6 +3196,7 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
             }
         }
     }
+
     {
         // --version-script (#4989): with -E exporting both string globals, the script's global pattern keeps
         // driver_string_a exported and local:* hides driver_string_b; a malformed script and a missing file
