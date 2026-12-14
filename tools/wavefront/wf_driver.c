@@ -2617,6 +2617,10 @@ int main(int argc, char** argv)
         {
             eng.tile_target = (uint32_t)strtoul(argv[++i], NULL, 10);
         }
+        else if (strcmp(a, "--wf-pipe") == 0)
+        {
+            eng.pipe_mode = true;
+        }
         else if (strcmp(a, "--census") == 0)
         {
             do_census = true;

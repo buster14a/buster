@@ -1497,7 +1497,7 @@ static void wf_parse_asm_rename_cold(WfEngine* eng, uint32_t* pos_io, uint32_t l
         const uint32_t end_p = wf_find_rparen_depth(tile->rparen_mask, pdepths, p, limit, pd);
         if (ident_id != 0u && ident_id < BUSTER_WF_MAX_IDENTS)
         {
-            const uint32_t soff = eng->str_pool_used;
+            uint8_t abuf[1024];
             uint32_t total = 0u;
             while (p < end_p)
             {
@@ -1507,13 +1507,13 @@ static void wf_parse_asm_rename_cold(WfEngine* eng, uint32_t* pos_io, uint32_t l
                     const uint32_t tl = tile->tok_len[p];
                     const uint32_t rl = tl < 255u ? tl : (uint32_t)(wf_scan_string(eng->src, d, eng->src_arena_cap) - d);
                     const uint32_t slen = rl >= 2u ? rl - 2u : 0u;
-                    if (__builtin_expect(soff + total + slen + 2u <= eng->str_pool_cap, 1))
+                    if (__builtin_expect(total + slen + 2u <= sizeof(abuf), 1))
                     {
-                        total += wf_unescape_str_cold(eng->src + d + 1u, slen, eng->str_pool + soff + total);
+                        total += wf_unescape_str_cold(eng->src + d + 1u, slen, abuf + total);
                     }
                     else
                     {
-                        wf_fail_cold(eng, "string pool capacity exceeded");
+                        wf_fail_cold(eng, "asm rename string capacity exceeded");
                         break;
                     }
                 }
@@ -1521,10 +1521,30 @@ static void wf_parse_asm_rename_cold(WfEngine* eng, uint32_t* pos_io, uint32_t l
             }
             if (total > 0u)
             {
-                if (__builtin_expect(soff + total + 1u <= eng->str_pool_cap, 1))
+                uint32_t soff = 0u;
+                bool ok_s = false;
+                if (__builtin_expect(eng->pipe_active, 0))
                 {
+                    if (__builtin_expect(eng->asm_str_top >= eng->str_pool_cap + total + 1u, 1))
+                    {
+                        soff = eng->asm_str_top - (total + 1u);
+                        eng->asm_str_top = soff;
+                        ok_s = true;
+                    }
+                }
+                else
+                {
+                    if (__builtin_expect(eng->str_pool_used + total + 1u <= eng->str_pool_cap, 1))
+                    {
+                        soff = eng->str_pool_used;
+                        eng->str_pool_used = soff + total + 1u;
+                        ok_s = true;
+                    }
+                }
+                if (ok_s)
+                {
+                    memcpy(eng->str_pool + soff, abuf, total);
                     eng->str_pool[soff + total] = 0;
-                    eng->str_pool_used = soff + total + 1u;
                     wf_set_asm_off(eng, ident_id, soff);
                     eng->has_asm_renames = true;
                     const uint32_t si = eng->ident_sym_idx[ident_id];

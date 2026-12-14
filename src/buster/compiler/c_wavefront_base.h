@@ -12,7 +12,9 @@
 #include <elf.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <linux/futex.h>
 #include <nmmintrin.h>
+#include <pthread.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -1450,6 +1452,7 @@ struct WfEngine
     uint8_t* str_pool;
     uint32_t str_pool_used;
     uint32_t str_pool_cap;
+    uint32_t asm_str_top;
     uint32_t ident_count;
     uint32_t struct_count;
     uint32_t macro_count;
@@ -1627,6 +1630,8 @@ struct WfEngine
     const char* hdr_cache_dir;
     uint32_t warm_reset_count;
     uint32_t tile_target;
+    bool pipe_mode;
+    bool pipe_active;
     uint32_t cur_fn_body_start;
     struct WfCensus* census;
     struct WfRecorder* rec;

@@ -1023,7 +1023,7 @@ static bool wf_build_elf(WfEngine* eng)
             const uint32_t dst_idx = (s->bind == STB_LOCAL) ? lpos++ : gpos++;
             remap[i] = dst_idx;
             uint32_t st_name = 0u;
-            if (s->name_off != 0u && s->name_off < eng->str_pool_used)
+            if (s->name_off != 0u && (s->name_off < eng->str_pool_used || s->name_off >= eng->asm_str_top))
             {
                 const uint8_t* const nm = eng->str_pool + s->name_off;
                 const uint32_t nl = (uint32_t)strlen((const char*)nm) + 1u;
