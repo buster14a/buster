@@ -1675,13 +1675,10 @@ static int foreign_driver_link(ForeignDriverRun* run)
             .strip_debug = driver.strip_all || driver.strip_debug,
             .concatenate_debug_strings = driver.concatenate_debug_strings,
             .skip_local_hashes = !driver.gc && !driver.dedup_unwind,
-<<<<<<< HEAD
             .allow_multiple = driver.linker.allow_multiple,
             .exclude_libs = driver.linker.exclude_libs,
             .exclude_lib_count = driver.linker.exclude_lib_count,
-=======
             .no_undefined = driver.no_undefined,
->>>>>>> origin/main
         };
         ForeignLinkResult result = driver.gc ? foreign_link_build_for_gc(&converted, &foreign, &arena, &names, driver.kind, driver.interpreter, options) :
                                                foreign_link_build_kind(&converted, &foreign, &arena, &names, driver.kind, driver.interpreter, options);

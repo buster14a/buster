@@ -85,15 +85,12 @@ struct ForeignLink
     // The caller's linker script (ForeignLinkOptions.script), or null: its defined names are absolute here,
     // valued by the writer's scripted layout.
     const LinkerScript* script;
-<<<<<<< HEAD
     // --allow-multiple-definition's and --exclude-libs' (ForeignLinkOptions'): foreign_link_decide_name reads them.
     bool allow_multiple;
     const String8* exclude_libs;
     uint32_t exclude_lib_count;
-=======
     // --no-undefined's (ForeignLinkOptions.no_undefined): foreign_link_decide_name reads it (#5043).
     bool no_undefined;
->>>>>>> origin/main
     // The selected objects' debug sections, as parts of the inputs' bytes with their relocations (foreign_debug.c).
     ExecutableDebugSections debug;
     // Original library version index -> output version index, one table per ForeignLibrary; null for dropped DSOs.
@@ -152,18 +149,15 @@ struct ForeignLinkOptions
     bool strip_debug;
     bool concatenate_debug_strings;
     bool skip_local_hashes;
-<<<<<<< HEAD
     // --allow-multiple-definition / -z muldefs: the resolver's earliest strong definition wins where two meet.
     bool allow_multiple;
     // --exclude-libs' libraries, borrowed: a definition from a matching archive member is hidden in a
     // shared library, so it is not exported.
     const String8* exclude_libs;
     uint32_t exclude_lib_count;
-=======
     // --no-undefined / -z defs (#5043): a shared library's own strong references to nothing are refused
     // here instead of left to the loader.
     bool no_undefined;
->>>>>>> origin/main
 };
 
 // `interpreter` is a dynamic PIE's alone. A shared library's soname is its caller's to set in the result's
@@ -693,7 +687,6 @@ static bool foreign_link_crt_object(const Foreign* foreign, const ForeignNames* 
     return result;
 }
 
-<<<<<<< HEAD
 // --exclude-libs: whether `object` is a member of an archive the caller excluded (by ALL, by the archive's
 // path or name as given, or by its file name), whose definitions a shared library then hides.
 static bool foreign_link_excluded(const Foreign* foreign, const ForeignLink* output, uint32_t object)
@@ -716,7 +709,8 @@ static bool foreign_link_excluded(const Foreign* foreign, const ForeignLink* out
         }
     }
     return excluded;
-=======
+}
+
 // The first regular object with a strong undefined reference to `name`, or 0: an undefined refusal names the
 // referencing input, as GNU ld's does (#5043). Cold (an error path only), so it scans the objects' globals.
 static uint32_t foreign_link_referrer(const Foreign* foreign, uint32_t name)
@@ -743,7 +737,6 @@ static uint32_t foreign_link_referrer(const Foreign* foreign, uint32_t name)
         }
     }
     return result;
->>>>>>> origin/main
 }
 
 // The decision for name `name`, which reads the conversion so far and changes nothing (foreign_link_add_name acts on
@@ -2947,13 +2940,10 @@ static void foreign_link_build_start(ForeignLinkBuild* build)
     const RuntimeKind kind = build->kind;
     *output = (ForeignLink){ 0 };
     output->script = build->options.script;
-<<<<<<< HEAD
     output->allow_multiple = build->options.allow_multiple;
     output->exclude_libs = build->options.exclude_libs;
     output->exclude_lib_count = build->options.exclude_lib_count;
-=======
     output->no_undefined = build->options.no_undefined;
->>>>>>> origin/main
     ForeignLinkResult result = { 0 };
     LinkCapacity capacity = { 0 };
     const bool executable = runtime_kind_is_dynamic_executable(kind);
