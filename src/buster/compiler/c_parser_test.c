@@ -3204,7 +3204,7 @@ static uint32_t parse_test_check_unit(ParseTestUnits* units, const char* path, c
             {
                 Parser* tile = &units->parsers[2 + t];
                 failures += parse_test_tree_only(parser, tile, &pp, path, tiled[t]);
-                const bool counted = tile->statistics.tiles != 0 || tile->options.scalar || tile->tokens.count == 0 || tile->fatal != PARSE_MESSAGE_NONE;
+                const bool counted = tile->statistics.tiles != 0 || false || tile->tokens.count == 0 || tile->fatal != PARSE_MESSAGE_NONE;
                 if (!counted)
                 {
                     parse_test_report("%s: %s took no tile\n", path, tiled[t]);
@@ -5292,7 +5292,7 @@ static int run_parser_tests(int argument_count, char** arguments)
     const char* output;
     bool markers;
     rest[rest_count] = "placeholder.c";
-    valid = valid && pp_parse_options(rest_count + 1, rest, &options, &arena, &placeholder, &output, &markers) && !options.scalar;
+    valid = valid && pp_parse_options(rest_count + 1, rest, &options, &arena, &placeholder, &output, &markers);
     char standard[32];
     snprintf(standard, sizeof(standard), "-std=%s%u", options.language.gnu ? "gnu" : "c", options.language.standard % 100);
     clang_arguments[clang_argument_count] = standard;

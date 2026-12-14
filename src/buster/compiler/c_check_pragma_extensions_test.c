@@ -70,7 +70,7 @@ static void check_test_pragma_extension_history(CheckTest* test)
     check_test_expect(test, ready, "FP extension history fixture initializes");
     for (uint32_t schedule = 0; ready && schedule < 4; schedule += 1)
     {
-        const ParseOptions parse_options = { .scalar = (schedule & 1) != 0, .tree_only = (schedule & 2) != 0 };
+        const ParseOptions parse_options = { .tree_only = (schedule & 2) != 0 };
         const bool parsed = parse_initialize(&parser, &parse_options, options.language) && parse_translation_unit(&parser, &pp);
         const bool retained = parsed && parser.tokens.pragma_count == BUSTER_ARRAY_LENGTH(kinds);
         check_test_expect(test, retained, "all FP extension/STDC directives are retained on every parser schedule");
@@ -188,7 +188,7 @@ static void check_test_ms_pragma_history(CheckTest* test)
     check_test_expect(test, ready, "Microsoft layout source-state fixture initializes");
     for (uint32_t schedule = 0; ready && schedule < 4; schedule += 1)
     {
-        const ParseOptions parse_options = { .scalar = (schedule & 1) != 0, .tree_only = (schedule & 2) != 0 };
+        const ParseOptions parse_options = { .tree_only = (schedule & 2) != 0 };
         const bool parsed = parse_initialize(&parser, &parse_options, options.language) && parse_translation_unit(&parser, &pp);
         const bool retained = parsed && parser.tokens.pragma_count == BUSTER_ARRAY_LENGTH(states);
         check_test_expect(test, retained, "Microsoft layout directives survive every parser schedule");
@@ -430,7 +430,7 @@ static void check_test_pragma_extension_sources(CheckTest* test)
             CheckTestTypes types = { 0 };
             Arena arena = arena_reserve(UINT64_C(1) << 24);
             Arena scratch = arena_reserve(UINT64_C(1) << 24);
-            const ParseOptions parse_options = { .scalar = (schedule & 1) != 0, .tree_only = (schedule & 2) != 0 };
+            const ParseOptions parse_options = { .tree_only = (schedule & 2) != 0 };
             const bool parsed = check_test_types_open(&types) && arena.base != 0 && scratch.base != 0 &&
                                 parse_initialize(&parser, &parse_options, options.language) && parse_translation_unit(&parser, &pp);
             CheckInput input = { 0 };

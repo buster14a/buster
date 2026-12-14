@@ -4481,10 +4481,10 @@ static Tier0Check tier0_validate_entries(const Tier0Function* function)
     return check;
 }
 
-// tier0_validate and tier0_validate_scalar (`vector` false) of a function with segment overrides (#1447,
+// tier0_validate of a function with segment overrides (#1447,
 // Tier0Function.segments), out of line: its overrides (tier0_segments_strip), then its stripped copy on the path's own
 // passes.
-static __attribute__((noinline)) Tier0Check tier0_validate_segments(const Tier0Function* function, bool vector)
+static __attribute__((noinline)) Tier0Check tier0_validate_segments(const Tier0Function* function)
 {
     Tier0Check check;
     memset(&check, 0, sizeof(check));
@@ -4502,7 +4502,7 @@ static __attribute__((noinline)) Tier0Check tier0_validate_segments(const Tier0F
         stripped.values = values;
         stripped.segments = false;
         stripped.volatiles = false;
-        check = vector ? tier0_validate_entries(&stripped) : tier0_validate_scalar_entries(&stripped);
+        check = tier0_validate_entries(&stripped);
     }
     scratch_end(scratch);
     return check;
@@ -4510,12 +4510,7 @@ static __attribute__((noinline)) Tier0Check tier0_validate_segments(const Tier0F
 
 static Tier0Check tier0_validate(const Tier0Function* function)
 {
-    return __builtin_expect(function->segments || function->volatiles, 0) ? tier0_validate_segments(function, true) : tier0_validate_entries(function);
-}
-
-static Tier0Check tier0_validate_scalar(const Tier0Function* function)
-{
-    return __builtin_expect(function->segments || function->volatiles, 0) ? tier0_validate_segments(function, false) : tier0_validate_scalar_entries(function);
+    return __builtin_expect(function->segments || function->volatiles, 0) ? tier0_validate_segments(function) : tier0_validate_entries(function);
 }
 
 #endif
