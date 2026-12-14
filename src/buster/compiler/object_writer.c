@@ -618,7 +618,9 @@ static bool object_prepare(ObjectUnits* units, const Link* link, uint32_t count,
         unique |= _mm512_mask_cmpeq_epi8_mask(valid, bindings, _mm512_set1_epi8(BUSTER_LINK_SYMBOL_UNIQUE));
         common |= _mm512_mask_cmpeq_epi8_mask(valid, types, _mm512_set1_epi8(BUSTER_LINK_SYMBOL_COMMON));
     }
-    prepared = prepared && absolute == 0;
+    // An absolute symbol belongs to no unit: a link of one unit (an assembler's object, #5042) writes its
+    // absolutes into that unit's object as SHN_ABS; a multi-unit link keeps refusing them.
+    prepared = prepared && (absolute == 0 || unit_count == 1);
     ObjectUnits result = {
         .count = count,
     };
@@ -717,6 +719,11 @@ static bool object_prepare(ObjectUnits* units, const Link* link, uint32_t count,
                 const bool local = (symbols->flags[symbol] & BUSTER_LINK_SYMBOL_BINDING) == BUSTER_LINK_SYMBOL_LOCAL;
                 result.symbol_begin[2 * (uint64_t)atoms->unit[atom] + (local ? 0 : 1) + 1] += 1;
             }
+            else if (symbols->source[symbol] == BUSTER_LINK_SOURCE_ABSOLUTE && unit_count == 1)
+            {
+                const bool local = (symbols->flags[symbol] & BUSTER_LINK_SYMBOL_BINDING) == BUSTER_LINK_SYMBOL_LOCAL;
+                result.symbol_begin[(local ? 0 : 1) + 1] += 1;
+            }
         }
         for (uint64_t key = 0; key < 2 * unit_count; key += 1)
         {
@@ -750,6 +757,26 @@ static bool object_prepare(ObjectUnits* units, const Link* link, uint32_t count,
                 if (atoms->class[atom] == BUSTER_LINK_CLASS_TEXT && symbols->value[symbol] == 0 && name != 0 && result.atom_name[atom] == 0)
                 {
                     result.atom_name[atom] = name;
+                }
+            }
+            else if (symbols->source[symbol] == BUSTER_LINK_SOURCE_ABSOLUTE && unit_count == 1)
+            {
+                // The one unit's absolutes (#5042): placed with unit 0's symbols, name bytes counted there.
+                const bool local = (symbols->flags[symbol] & BUSTER_LINK_SYMBOL_BINDING) == BUSTER_LINK_SYMBOL_LOCAL;
+                const uint64_t key = local ? 0 : 1;
+                const uint32_t place = cursors[key] - result.symbol_begin[key];
+                const uint32_t code = (local ? BUSTER_OBJECT_SYMBOL_LOCAL : BUSTER_OBJECT_SYMBOL_GLOBAL) | place;
+                result.symbols[cursors[key]] = symbol;
+                result.symbol_info[symbol] = code;
+                cursors[key] += 1;
+                if (name != 0)
+                {
+                    result.unit_name_bytes[0] += result.symbol_name_bytes[symbol];
+                }
+                else if (local)
+                {
+                    result.unit_name_bytes[0] += BUSTER_OBJECT_LOCAL_LABEL_BYTES + object_decimal_digits(unnamed[0]) + 1;
+                    unnamed[0] += 1;
                 }
             }
         }
@@ -2314,18 +2341,19 @@ static void object_fill_symbols(const ObjectBuilder* builder, uint8_t* bytes)
         const AtomId atom = symbol_atoms[symbol];
         const uint8_t flags = symbol_flags[symbol];
         // A common symbol is SHN_COMMON's, its value its atom's alignment, as GNU as writes .comm's (object_prepare
-        // places no section of its atom).
+        // places no section of its atom). An absolute symbol is SHN_ABS's, its value itself (#5042).
         const bool common = (flags & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_COMMON;
-        const uint32_t section = common ? SHN_COMMON : sections[atom_section[atom]].index;
+        const bool absolute = link->symbols.source[symbol] == BUSTER_LINK_SOURCE_ABSOLUTE;
+        const uint32_t section = common ? SHN_COMMON : absolute ? SHN_ABS : sections[atom_section[atom]].index;
         *entry = (Elf64_Sym){
             .st_name = name_bytes_with_nul != 0 || labelled ? (uint32_t)name : 0,
             .st_info = link_symbol_elf_info(flags),
             .st_other = flags >> BUSTER_LINK_SYMBOL_VISIBILITY_SHIFT,
-            .st_shndx = (uint16_t)(common ? SHN_COMMON : object_symbol_section_index(section)),
-            .st_value = common ? UINT64_C(1) << link->atoms.alignment_log2[atom] : atom_offset[atom] + symbol_values[symbol],
+            .st_shndx = (uint16_t)(common ? SHN_COMMON : absolute ? SHN_ABS : object_symbol_section_index(section)),
+            .st_value = common ? UINT64_C(1) << link->atoms.alignment_log2[atom] : absolute ? symbol_values[symbol] : atom_offset[atom] + symbol_values[symbol],
             .st_size = elf_sizes != 0 ? elf_sizes[symbol] : symbol_sizes[symbol],
         };
-        if (extended != 0 && !common && section >= SHN_LORESERVE)
+        if (extended != 0 && !common && !absolute && section >= SHN_LORESERVE)
         {
             extended[entry - entries] = section;
         }

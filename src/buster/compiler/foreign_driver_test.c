@@ -47,6 +47,7 @@ typedef enum ForeignDriverTestFixture
     FOREIGN_DRIVER_TEST_SCRIPT_SORT,
     FOREIGN_DRIVER_TEST_NOTE,
     FOREIGN_DRIVER_TEST_PREINIT,
+    FOREIGN_DRIVER_TEST_CTORS,
     FOREIGN_DRIVER_TEST_SMALLRELOC,
     FOREIGN_DRIVER_TEST_SMALLRELOC_END,
     FOREIGN_DRIVER_TEST_SMALLRELOC_OVERFLOW,
@@ -101,6 +102,34 @@ static const ForeignDriverTestSource foreign_driver_test_sources[FOREIGN_DRIVER_
                 "movq $1,pre_var(%rip)\nret\n.size pre_fn,.-pre_fn\n"
                 ".section .preinit_array,\"aw\",@preinit_array\n.quad pre_fn\n"
                 ".data\n.globl pre_var\npre_var:\n.quad 0\n"
+    // Legacy .ctors/.dtors (#5028): _start walks both arrays (crt-free, as the preinit fixture does) and exits 42
+    // only for GNU ld's order: .ctors.65535 first, then .init_array.00099, then the plain .ctors entries reversed
+    // ("PIBA"), and the .dtors entries reversed after them ("yx").
+    [FOREIGN_DRIVER_TEST_CTORS] = {
+        .name = "fdriver_ctors",
+        .text = ".section .text.start,\"ax\",@progbits\n.globl _start\n.type _start,@function\n_start:\n"
+                "lea __init_array_start(%rip),%rbx\nlea __init_array_end(%rip),%rcx\n"
+                "1:\ncmp %rcx,%rbx\njae 2f\ncall *(%rbx)\nadd $8,%rbx\njmp 1b\n"
+                "2:\nlea __fini_array_start(%rip),%rbx\nlea __fini_array_end(%rip),%rcx\n"
+                "3:\ncmp %rcx,%rbx\njae 4f\ncall *(%rbx)\nadd $8,%rbx\njmp 3b\n"
+                "4:\nlea buf(%rip),%rsi\nlea expect(%rip),%rdi\nmov $6,%ecx\n"
+                "5:\ntest %ecx,%ecx\njz 6f\nmov (%rsi),%al\ncmp %al,(%rdi)\njne 7f\ninc %rsi\ninc %rdi\ndec %ecx\njmp 5b\n"
+                "6:\nmov $42,%edi\njmp 8f\n"
+                "7:\nmov $1,%edi\n"
+                "8:\nmov $60,%eax\nsyscall\n.size _start,.-_start\n"
+                ".section .text.ctors_fns,\"ax\",@progbits\n"
+                "fnP:\nmovb $80,%al\njmp fn_out\n"
+                "fnI:\nmovb $73,%al\njmp fn_out\n"
+                "fnA:\nmovb $65,%al\njmp fn_out\n"
+                "fnB:\nmovb $66,%al\njmp fn_out\n"
+                "fnX:\nmovb $120,%al\njmp fn_out\n"
+                "fnY:\nmovb $121,%al\n"
+                "fn_out:\nlea buf(%rip),%r8\nmov pos(%rip),%r9\nmov %al,(%r8,%r9)\nincq pos(%rip)\nret\n"
+                ".section .ctors.65535,\"aw\",@progbits\n.quad fnP\n"
+                ".section .init_array.00099,\"aw\",@init_array\n.quad fnI\n"
+                ".section .ctors,\"aw\",@progbits\n.quad fnA\n.quad fnB\n"
+                ".section .dtors,\"aw\",@progbits\n.quad fnX\n.quad fnY\n"
+                ".data\nbuf:\n.space 8\npos:\n.quad 0\nexpect:\n.ascii \"PIBAyx\"\n"
                 ".section .note.GNU-stack,\"\",@progbits\n",
     },
     // The small-field and GOT32 relocations (#5030): _start exits 42 only if every field holds its value.
@@ -2728,6 +2757,32 @@ static void foreign_driver_test_preinit(ForeignTestTally* tally, const char* dir
     }
 }
 
+// Legacy .ctors/.dtors (#5028): GNU ld's order (prioritized groups first, plain entries reversed) in static and
+// PIE kinds, on the vector and exact paths alike.
+static void foreign_driver_test_ctors(ForeignTestTally* tally, const char* directory, ForeignDriverTestFiles* files, Arena* arena)
+{
+    {
+        char* arguments[] = {
+            files->objects[FOREIGN_DRIVER_TEST_CTORS],
+        };
+        foreign_driver_test_invoke(tally, directory, "ctors_static", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+    }
+    {
+        char* arguments[] = {
+            (char*)"--lanes=1",
+            files->objects[FOREIGN_DRIVER_TEST_CTORS],
+        };
+        foreign_driver_test_invoke(tally, directory, "ctors_one_lane", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+    }
+    {
+        char* arguments[] = {
+            (char*)"-pie",
+            files->objects[FOREIGN_DRIVER_TEST_CTORS],
+        };
+        foreign_driver_test_invoke(tally, directory, "ctors_pie", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+    }
+}
+
 // The small-field and GOT32 relocations (#5030): applied in static and PIE kinds, refused where GNU ld refuses.
 static void foreign_driver_test_smallreloc(ForeignTestTally* tally, const char* directory, ForeignDriverTestFiles* files, Arena* arena)
 {
@@ -5014,6 +5069,7 @@ static bool foreign_driver_test(const char* directory, Arena* arena, bool cross_
         foreign_driver_test_strings(&tally, directory, &files, arena);
         foreign_driver_test_dynamic(&tally, directory, &files, arena, system, runtime.loader_path);
         foreign_driver_test_preinit(&tally, directory, &files, arena);
+        foreign_driver_test_ctors(&tally, directory, &files, arena);
         foreign_driver_test_smallreloc(&tally, directory, &files, arena);
         foreign_driver_test_max_page(&tally, directory, &files, arena);
         foreign_driver_test_abi_tag(&tally, directory, &files, arena);
