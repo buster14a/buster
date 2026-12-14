@@ -34,11 +34,20 @@ static inline __attribute__((always_inline)) WfVal wf_lower_expr_slice_ex(WfEngi
 BUSTER_WF_PRESERVE_COLD
 static void wf_emit_movabs_i64_cold(WfEngine* eng, uint8_t reg, uint64_t val)
 {
-    uint8_t b[10];
-    b[0] = (uint8_t)(0x48u | ((reg >> 3) & 1u));
-    b[1] = (uint8_t)(0xB8u | (reg & 7u));
-    memcpy(b + 2, &val, 8u);
-    wf_emit_raw_cold(eng, b, 10u);
+    const uint32_t w0 = (uint32_t)(0x48u | ((reg >> 3) & 1u)) |
+                        ((uint32_t)(0xB8u | (reg & 7u)) << 8) |
+                        ((uint32_t)(val & 0xFFFFu) << 16);
+    const uint32_t w1 = (uint32_t)(val >> 16);
+    const uint32_t w2 = (uint32_t)(val >> 48);
+    const uint32_t mc = eng->mop_count;
+    wf_store_mop32(eng, mc, (4u << 16) | (BUSTER_WF_MOP_FLAG_RAW << 20), w0);
+    wf_store_mop32(eng, mc + 1u, (4u << 16) | (BUSTER_WF_MOP_FLAG_RAW << 20), w1);
+    wf_store_mop32(eng, mc + 2u, (2u << 16) | (BUSTER_WF_MOP_FLAG_RAW << 20), w2);
+    eng->mop_count = mc + 3u;
+    if (__builtin_expect(mc + 3u >= BUSTER_WF_MOP_FLUSH_AT, 0))
+    {
+        wf_encode_flush(eng);
+    }
 }
 
 BUSTER_WF_PRESERVE_COLD
@@ -166,15 +175,20 @@ static void wf_emit_ldouble_copy_cold(WfEngine* eng, uint8_t dst_base, int32_t d
 BUSTER_WF_PRESERVE_COLD
 static void wf_emit_xmm_mov_gp_cold(WfEngine* eng, bool is_to_xmm, bool is_f64, uint8_t xmm, uint8_t gp)
 {
-    uint8_t b[6];
-    uint32_t n = 0u;
-    b[n++] = 0x66u;
     const uint8_t rex = (uint8_t)(0x40u | (is_f64 ? 8u : 0u) | (((xmm >> 3) & 1u) << 2) | ((gp >> 3) & 1u));
-    if (rex != 0x40u) b[n++] = rex;
-    b[n++] = 0x0Fu;
-    b[n++] = is_to_xmm ? 0x6Eu : 0x7Eu;
-    b[n++] = (uint8_t)(0xC0u | ((xmm & 7u) << 3) | (gp & 7u));
-    wf_emit_raw_cold(eng, b, n);
+    const uint32_t opc = is_to_xmm ? 0x6Eu : 0x7Eu;
+    const uint32_t modrm = (uint32_t)(0xC0u | ((xmm & 7u) << 3) | (gp & 7u));
+    if (rex != 0x40u)
+    {
+        const uint64_t w = UINT64_C(0x66) | ((uint64_t)rex << 8) | (UINT64_C(0x0F) << 16) |
+                           ((uint64_t)opc << 24) | ((uint64_t)modrm << 32);
+        wf_emit_raw_u64(eng, w, 5u);
+    }
+    else
+    {
+        const uint32_t w = 0x66u | (0x0Fu << 8) | (opc << 16) | (modrm << 24);
+        wf_emit_raw_u32(eng, w, 4u);
+    }
 }
 
 BUSTER_WF_PRESERVE_COLD
@@ -203,8 +217,8 @@ static void wf_emit_fp_arith_cold(WfEngine* eng, uint8_t tok_op, bool is_f64, ui
     if (tok_op == WF_TOK_MINUS || tok_op == WF_TOK_SUB_ASSIGN) op = 0x5Cu;
     else if (tok_op == WF_TOK_STAR || tok_op == WF_TOK_MUL_ASSIGN) op = 0x59u;
     else if (tok_op == WF_TOK_SLASH || tok_op == WF_TOK_DIV_ASSIGN) op = 0x5Eu;
-    const uint8_t insn[4] = { is_f64 ? 0xF2u : 0xF3u, 0x0Fu, op, 0xC1u };
-    wf_emit_raw_cold(eng, insn, 4u);
+    const uint32_t insn = (uint32_t)(is_f64 ? 0xF2u : 0xF3u) | (0x0Fu << 8) | ((uint32_t)op << 16) | (0xC1u << 24);
+    wf_emit_raw_u32(eng, insn, 4u);
     wf_emit_xmm_mov_gp_cold(eng, false, is_f64, 0u, dst_gp);
 }
 
@@ -1483,7 +1497,7 @@ static void wf_parse_asm_rename_cold(WfEngine* eng, uint32_t* pos_io, uint32_t l
         const uint32_t end_p = wf_find_rparen_depth(tile->rparen_mask, pdepths, p, limit, pd);
         if (ident_id != 0u && ident_id < BUSTER_WF_MAX_IDENTS)
         {
-            const uint32_t soff = eng->str_pool_used;
+            uint8_t abuf[1024];
             uint32_t total = 0u;
             while (p < end_p)
             {
@@ -1493,13 +1507,13 @@ static void wf_parse_asm_rename_cold(WfEngine* eng, uint32_t* pos_io, uint32_t l
                     const uint32_t tl = tile->tok_len[p];
                     const uint32_t rl = tl < 255u ? tl : (uint32_t)(wf_scan_string(eng->src, d, eng->src_arena_cap) - d);
                     const uint32_t slen = rl >= 2u ? rl - 2u : 0u;
-                    if (__builtin_expect(soff + total + slen + 2u <= eng->str_pool_cap, 1))
+                    if (__builtin_expect(total + slen + 2u <= sizeof(abuf), 1))
                     {
-                        total += wf_unescape_str_cold(eng->src + d + 1u, slen, eng->str_pool + soff + total);
+                        total += wf_unescape_str_cold(eng->src + d + 1u, slen, abuf + total);
                     }
                     else
                     {
-                        wf_fail_cold(eng, "string pool capacity exceeded");
+                        wf_fail_cold(eng, "asm rename string capacity exceeded");
                         break;
                     }
                 }
@@ -1507,10 +1521,30 @@ static void wf_parse_asm_rename_cold(WfEngine* eng, uint32_t* pos_io, uint32_t l
             }
             if (total > 0u)
             {
-                if (__builtin_expect(soff + total + 1u <= eng->str_pool_cap, 1))
+                uint32_t soff = 0u;
+                bool ok_s = false;
+                if (__builtin_expect(eng->pipe_active, 0))
                 {
+                    if (__builtin_expect(eng->asm_str_top >= eng->str_pool_cap + total + 1u, 1))
+                    {
+                        soff = eng->asm_str_top - (total + 1u);
+                        eng->asm_str_top = soff;
+                        ok_s = true;
+                    }
+                }
+                else
+                {
+                    if (__builtin_expect(eng->str_pool_used + total + 1u <= eng->str_pool_cap, 1))
+                    {
+                        soff = eng->str_pool_used;
+                        eng->str_pool_used = soff + total + 1u;
+                        ok_s = true;
+                    }
+                }
+                if (ok_s)
+                {
+                    memcpy(eng->str_pool + soff, abuf, total);
                     eng->str_pool[soff + total] = 0;
-                    eng->str_pool_used = soff + total + 1u;
                     wf_set_asm_off(eng, ident_id, soff);
                     eng->has_asm_renames = true;
                     const uint32_t si = eng->ident_sym_idx[ident_id];

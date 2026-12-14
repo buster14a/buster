@@ -191,6 +191,8 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         WfSlab* const s = &eng->slab;
         WfSlab* const ws = use_work_huge ? &eng->work_slab : s;
         WfSlab* const aux_s = aux_in_hot ? hs : s;
+        WfSlab* const med_s = is_medium ? hs : s;
+        WfSlab* const med_ws = use_work_huge ? ws : med_s;
         eng->t1s_sets = (WfT1Set8*)wf_slab_alloc(hs, t1s_bytes, 64u);
         eng->t1s_shift = t1s_shift;
         eng->t1s_mask = t1s_nsets - 1u;
@@ -208,24 +210,22 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         eng->t1_heap_bytes = 0u;
         eng->id_lazy_mode = 0u;
         eng->member_l1 = (WfMemberCache*)wf_slab_alloc(aux_s, (uint64_t)BUSTER_WF_MEMB_L1_SIZE * sizeof(WfMemberCache), 64u);
-        eng->l2_idents = (WfL2Set*)wf_slab_alloc(is_unity ? hs : s, (uint64_t)BUSTER_WF_L2_SETS * sizeof(WfL2Set), 64u);
+        eng->l2_idents = (WfL2Set*)wf_slab_alloc((is_unity || is_medium) ? hs : s, (uint64_t)BUSTER_WF_L2_SETS * sizeof(WfL2Set), 64u);
         eng->members = (WfMemberSet*)wf_slab_alloc(aux_s, (uint64_t)BUSTER_WF_MEMB_SETS * sizeof(WfMemberSet), 64u);
         eng->vfs_ht = (uint16_t*)wf_slab_alloc(aux_s, (uint64_t)BUSTER_WF_VFS_HT_SIZE * sizeof(uint16_t), 64u);
         eng->label_off = (uint32_t*)wf_slab_alloc(aux_s, (uint64_t)(BUSTER_WF_MAX_LABELS + 1u) * sizeof(uint32_t), 64u);
 #if BUSTER_WF_CHECK_LABELS
         if (eng->label_off != NULL) memset(eng->label_off, 0xff, (size_t)(BUSTER_WF_MAX_LABELS + 1u) * sizeof(uint32_t));
 #endif
-        eng->hot_slab.persistent_end = eng->hot_slab.used;
-
-        eng->t1_long = (WfT1LongEntry*)wf_slab_alloc(ws, (uint64_t)BUSTER_WF_T1L_SIZE * sizeof(WfT1LongEntry), 64u);
-        eng->hdr_cache = (WfHdrCacheEntry*)wf_slab_alloc(ws, (uint64_t)BUSTER_WF_MAX_HDR_CACHE * sizeof(WfHdrCacheEntry), 64u);
-        eng->switch_cases = (WfSwitchCase*)wf_slab_alloc(ws, 2048u * sizeof(WfSwitchCase), 64u);
+        eng->t1_long = (WfT1LongEntry*)wf_slab_alloc(med_ws, (uint64_t)BUSTER_WF_T1L_SIZE * sizeof(WfT1LongEntry), 64u);
+        eng->hdr_cache = (WfHdrCacheEntry*)wf_slab_alloc(med_ws, (uint64_t)BUSTER_WF_MAX_HDR_CACHE * sizeof(WfHdrCacheEntry), 64u);
+        eng->switch_cases = (WfSwitchCase*)wf_slab_alloc(med_ws, 2048u * sizeof(WfSwitchCase), 64u);
         eng->tile = (WfTile*)wf_slab_alloc(ws, sizeof(WfTile), 64u);
         if (use_work_huge) eng->work_slab.persistent_end = eng->work_slab.used;
         eng->fn_sigs = (WfFnSig*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_FN_SIGS * sizeof(WfFnSig), 64u);
 
         eng->structs = (WfStructInfo*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_STRUCTS * sizeof(WfStructInfo), 64u);
-        eng->arr_info = (WfArrayInfo*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_ARRAYS * sizeof(WfArrayInfo), 64u);
+        eng->arr_info = (WfArrayInfo*)wf_slab_alloc(med_s, (uint64_t)BUSTER_WF_MAX_ARRAYS * sizeof(WfArrayInfo), 64u);
         eng->f64_pool = (uint64_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_F64_POOL * sizeof(uint64_t), 64u);
         eng->f64_is_f32 = (uint8_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_F64_POOL * sizeof(uint8_t), 64u);
         eng->macro_def_hash = (uint64_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_MACROS * sizeof(uint64_t), 64u);
@@ -236,7 +236,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         eng->tag_struct_id = (uint32_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_IDENTS * sizeof(uint32_t), 64u);
         eng->macro_of_ident = (uint16_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_IDENTS * sizeof(uint16_t), 64u);
         eng->ident_mac_ver = (uint32_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_IDENTS * sizeof(uint32_t), 64u);
-        eng->pp_plan_dep_bits = (uint64_t*)wf_slab_alloc(s, (uint64_t)(BUSTER_WF_MAX_IDENTS / 64u) * sizeof(uint64_t), 64u);
+        eng->pp_plan_dep_bits = (uint64_t*)wf_slab_alloc(med_s, (uint64_t)(BUSTER_WF_MAX_IDENTS / 64u) * sizeof(uint64_t), 64u);
         eng->binds = (WfBind*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_IDENTS * sizeof(WfBind), 64u);
         eng->patches = (WfBranchPatch*)wf_slab_alloc(s, (uint64_t)(BUSTER_WF_MAX_PATCHES + 16u) * sizeof(WfBranchPatch), 64u);
         eng->syms = (WfObjSym*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_SYMS * sizeof(WfObjSym), 64u);
@@ -249,8 +249,9 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         eng->i64_type = (uint32_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_I64_POOL * sizeof(uint32_t), 64u);
         eng->i64_is_ll = (uint8_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_I64_POOL * sizeof(uint8_t), 64u);
         eng->ident_asm_off = (uint32_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_IDENTS * sizeof(uint32_t), 64u);
-        eng->str_pool_cap = 8u << 20;
-        eng->str_pool = (uint8_t*)wf_slab_alloc(s, eng->str_pool_cap, 64u);
+        eng->str_pool_cap = 7u << 20;
+        eng->asm_str_top = (8u << 20) - 64u;
+        eng->str_pool = (uint8_t*)wf_slab_alloc(s, 8u << 20, 64u);
 
         eng->pp_tok_cap = 1048576u;
         eng->pp_tok_kind = (uint8_t*)wf_slab_alloc(s, (uint64_t)eng->pp_tok_cap * sizeof(uint8_t), 64u);
@@ -303,13 +304,14 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         eng->lazy_tok_d = (uint32_t*)wf_slab_alloc(s, (uint64_t)eng->lazy_tok_cap * sizeof(uint32_t), 64u);
         eng->lazy_tile = (WfTile*)wf_slab_alloc(s, sizeof(WfTile), 64u);
         eng->lazy_saved_locals = (WfBind*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_UNDO * sizeof(WfBind), 64u);
-        eng->arr_ht = (uint16_t*)wf_slab_alloc(s, 4096u * sizeof(uint16_t), 64u);
-        eng->arr_ht_slots = (uint16_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_ARRAYS * sizeof(uint16_t), 64u);
-        eng->sym_dirty_ids = (uint32_t*)wf_slab_alloc(s, 2048u * sizeof(uint32_t), 64u);
-        eng->tag_dirty_ids = (uint32_t*)wf_slab_alloc(s, 1024u * sizeof(uint32_t), 64u);
-        eng->bind_dirty_ids = (uint32_t*)wf_slab_alloc(s, 4096u * sizeof(uint32_t), 64u);
-        eng->ty_extra_dirty_ids = (uint32_t*)wf_slab_alloc(s, 4096u * sizeof(uint32_t), 64u);
-        eng->asm_dirty_ids = (uint32_t*)wf_slab_alloc(s, 1024u * sizeof(uint32_t), 64u);
+        eng->arr_ht = (uint16_t*)wf_slab_alloc(med_s, 4096u * sizeof(uint16_t), 64u);
+        eng->arr_ht_slots = (uint16_t*)wf_slab_alloc(med_s, (uint64_t)BUSTER_WF_MAX_ARRAYS * sizeof(uint16_t), 64u);
+        eng->sym_dirty_ids = (uint32_t*)wf_slab_alloc(med_s, 2048u * sizeof(uint32_t), 64u);
+        eng->tag_dirty_ids = (uint32_t*)wf_slab_alloc(med_s, 1024u * sizeof(uint32_t), 64u);
+        eng->bind_dirty_ids = (uint32_t*)wf_slab_alloc(med_s, 4096u * sizeof(uint32_t), 64u);
+        eng->ty_extra_dirty_ids = (uint32_t*)wf_slab_alloc(med_s, 4096u * sizeof(uint32_t), 64u);
+        eng->asm_dirty_ids = (uint32_t*)wf_slab_alloc(med_s, 1024u * sizeof(uint32_t), 64u);
+        eng->hot_slab.persistent_end = eng->hot_slab.used;
         if (eng->lazy_tile != NULL)
         {
             eng->lazy_tile->kind = eng->lazy_tile->kind_buf0;
@@ -353,10 +355,11 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
             const uintptr_t aligned = ((uintptr_t)sa + BUSTER_WF_HUGE_PAGE - 1u) & ~(uintptr_t)(BUSTER_WF_HUGE_PAGE - 1u);
             eng->src_arena_raw = (uint8_t*)sa;
             eng->src_arena = (uint8_t*)aligned;
+            eng->src_map_limit = (uint32_t)eng->src_arena_cap;
             (void)madvise(eng->src_arena, eng->src_arena_cap, MADV_NOHUGEPAGE);
             if (is_unity)
             {
-                (void)madvise(eng->src_arena + BUSTER_WF_VFS_ARENA_BASE, UINT64_C(32) << 20, MADV_HUGEPAGE);
+                (void)madvise(eng->src_arena + BUSTER_WF_VFS_ARENA_BASE, UINT64_C(8) << 20, MADV_HUGEPAGE);
             }
         }
         else
@@ -438,6 +441,46 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
                 eng->vfs_hole_start = data_off;
                 eng->vfs_hole_end = data_off + tsz * 4u + 704u;
             }
+            if (is_medium)
+            {
+                // Batch-populate compact active 4 KB read-before-write prefixes for medium units (#5059):
+                const uintptr_t pgm = ~(uintptr_t)4095u;
+                (void)madvise((void*)((uintptr_t)eng->binds & pgm), 16384u, BUSTER_WF_MADV_POPULATE_WRITE);
+                (void)madvise((void*)((uintptr_t)eng->ident_str_off & pgm), 8192u, BUSTER_WF_MADV_POPULATE_WRITE);
+                (void)madvise((void*)((uintptr_t)eng->ident_str_len & pgm), 4096u, BUSTER_WF_MADV_POPULATE_WRITE);
+                (void)madvise((void*)((uintptr_t)eng->ident_sym_idx & pgm), 8192u, BUSTER_WF_MADV_POPULATE_WRITE);
+                (void)madvise((void*)((uintptr_t)eng->tag_struct_id & pgm), 8192u, BUSTER_WF_MADV_POPULATE_WRITE);
+                (void)madvise((void*)((uintptr_t)eng->macro_of_ident & pgm), 4096u, BUSTER_WF_MADV_POPULATE_WRITE);
+                (void)madvise((void*)((uintptr_t)eng->ident_mac_ver & pgm), 8192u, BUSTER_WF_MADV_POPULATE_WRITE);
+                (void)madvise((void*)((uintptr_t)eng->ident_asm_off & pgm), 8192u, BUSTER_WF_MADV_POPULATE_WRITE);
+                (void)madvise((void*)((uintptr_t)eng->ident_ty_extra & pgm), 4096u, BUSTER_WF_MADV_POPULATE_WRITE);
+                (void)madvise((void*)((uintptr_t)eng->macros & pgm), 32768u, BUSTER_WF_MADV_POPULATE_WRITE);
+                (void)madvise((void*)((uintptr_t)eng->mac_fast & pgm), 8192u, BUSTER_WF_MADV_POPULATE_WRITE);
+                (void)madvise((void*)((uintptr_t)eng->str_pool & pgm), 24576u, BUSTER_WF_MADV_POPULATE_WRITE);
+            }
+            else if (is_unity)
+            {
+                const uintptr_t pgm = ~(uintptr_t)4095u;
+                (void)madvise((void*)((uintptr_t)eng->fn_sigs & pgm), 24576u, BUSTER_WF_MADV_POPULATE_WRITE);
+                (void)madvise((void*)((uintptr_t)eng->binds & pgm), 139264u, BUSTER_WF_MADV_POPULATE_WRITE);
+                (void)madvise((void*)((uintptr_t)eng->ident_str_off & pgm), 69632u, BUSTER_WF_MADV_POPULATE_WRITE);
+                (void)madvise((void*)((uintptr_t)eng->ident_str_len & pgm), 36864u, BUSTER_WF_MADV_POPULATE_WRITE);
+                (void)madvise((void*)((uintptr_t)eng->ident_sym_idx & pgm), 69632u, BUSTER_WF_MADV_POPULATE_WRITE);
+                (void)madvise((void*)((uintptr_t)eng->tag_struct_id & pgm), 69632u, BUSTER_WF_MADV_POPULATE_WRITE);
+                (void)madvise((void*)((uintptr_t)eng->macro_of_ident & pgm), 36864u, BUSTER_WF_MADV_POPULATE_WRITE);
+                (void)madvise((void*)((uintptr_t)eng->macros & pgm), 262144u, BUSTER_WF_MADV_POPULATE_WRITE);
+                (void)madvise((void*)((uintptr_t)eng->mac_fast & pgm), 40960u, BUSTER_WF_MADV_POPULATE_WRITE);
+                (void)madvise((void*)((uintptr_t)eng->str_pool & pgm), 229376u, BUSTER_WF_MADV_POPULATE_WRITE);
+                (void)madvise((void*)((uintptr_t)eng->relocs & pgm), 262144u, BUSTER_WF_MADV_POPULATE_WRITE);
+                (void)madvise((void*)((uintptr_t)eng->syms & pgm), 45056u, BUSTER_WF_MADV_POPULATE_WRITE);
+                (void)madvise((void*)((uintptr_t)eng->struct_fields & pgm), 45056u, BUSTER_WF_MADV_POPULATE_WRITE);
+                (void)madvise((void*)((uintptr_t)eng->ident_mac_ver & pgm), 69632u, BUSTER_WF_MADV_POPULATE_WRITE);
+                (void)madvise((void*)((uintptr_t)eng->ident_asm_off & pgm), 65536u, BUSTER_WF_MADV_POPULATE_WRITE);
+                (void)madvise((void*)((uintptr_t)eng->ident_ty_extra & pgm), 20480u, BUSTER_WF_MADV_POPULATE_WRITE);
+                (void)madvise((void*)((uintptr_t)eng->arr_ht & pgm), 8192u, BUSTER_WF_MADV_POPULATE_WRITE);
+                (void)madvise((void*)((uintptr_t)eng->tile->buf1_kind & pgm), 61440u, BUSTER_WF_MADV_POPULATE_WRITE);
+                (void)madvise((void*)((uintptr_t)eng->tile->buf1_tok_len & pgm), 61440u, BUSTER_WF_MADV_POPULATE_WRITE);
+            }
 #endif
             eng->t1_gen = 1u;
             eng->str_pool[0] = 0;
@@ -446,7 +489,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
             eng->pp_macro_gen = 1u;
             eng->cond_active_cidx = 255u;
 #ifndef BUSTER_WF_NO_BAKED_PREDEFS
-            if (is_small) wf_restore_baked_small_cold(eng);
+            if (is_small || is_medium) wf_restore_baked_small_cold(eng);
             else wf_restore_baked_base_cold(eng);
 #else
             wf_seed_keywords(eng);
@@ -893,6 +936,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
         }
         eng->asm_dirty_count = 0u;
         eng->has_asm_renames = false;
+    eng->asm_str_top = (8u << 20) - 64u;
     }
     if (!eng->failed && eng->ty_extra_dirty_count <= 4096u)
     {
@@ -1425,6 +1469,12 @@ static void wf_prepare_unit_cold(WfEngine* eng)
                 eng->vfs_used = eng->vfs_floor;
                 memset(eng->vfs_ht, 0, (size_t)BUSTER_WF_VFS_HT_SIZE * sizeof(uint16_t));
             }
+            if (eng->src_arena != NULL && eng->src_map_limit < (uint32_t)eng->src_arena_cap)
+            {
+                (void)mmap(eng->src_arena + eng->src_map_limit, (size_t)(eng->src_arena_cap - eng->src_map_limit),
+                           PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE, -1, 0);
+                eng->src_map_limit = (uint32_t)eng->src_arena_cap;
+            }
             eng->vfs_inc_hash = vh;
             wf_hdr_pool_reset_cold(eng);
             if (eng->predef_snap != NULL && eng->predef_snap->valid)
@@ -1631,6 +1681,628 @@ static bool wf_run_frontend_only(WfEngine* eng, bool timed)
 BUSTER_WF_COLD static void wf_rec_unit_finalize_cold(WfEngine* eng);
 #endif
 
+// ---------------------------------------------------------------------------
+// Optional 2-thread tile pipeline (--wf-pipe, #5066):
+// Tile 0 runs on the main thread (single-tile TUs never spawn a thread).
+// For multi-tile TUs on >= 2 CPUs, a dedicated frontend thread runs
+// LEX + INTERN + PP ahead of the main backend thread through a 4-slot ring.
+// ---------------------------------------------------------------------------
+
+#define BUSTER_WF_PIPE_SLOTS 4u
+#define BUSTER_WF_PIPE_SPINS 128u
+
+typedef struct WfPipeSlot WfPipeSlot;
+struct WfPipeSlot
+{
+    uint8_t* kind;
+    uint8_t* tok_len;
+    uint32_t* data;
+    uint32_t count;
+    uint32_t i64_count;
+    uint32_t f64_count;
+    uint32_t main_ident_id;
+    uint32_t ident_count;
+    bool saw_float;
+    bool has_amp;
+    bool failed;
+    bool last;
+    const char* fail_reason;
+};
+
+typedef struct WfPipe WfPipe;
+struct WfPipe
+{
+    _Alignas(128) uint32_t published;
+    _Alignas(128) uint32_t consumed;
+    _Alignas(128) uint32_t be_abort;
+    uint32_t chunk_target;
+    uint32_t init_defer_n;
+    bool timed;
+    WfPipeSlot slots[BUSTER_WF_PIPE_SLOTS];
+    uint8_t* fe_alt_kind;
+    uint8_t* fe_alt_tok_len;
+    uint32_t* fe_alt_data;
+    WfEngine fe_eng;
+    WfTile fe_tile;
+    uint8_t slot_kind[BUSTER_WF_PIPE_SLOTS][BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
+    uint8_t slot_tok_len[BUSTER_WF_PIPE_SLOTS][BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
+    uint32_t slot_data[BUSTER_WF_PIPE_SLOTS][BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
+};
+
+static inline void wf_pipe_wait_for(uint32_t* word, uint32_t need)
+{
+    for (uint32_t spin = 0u; spin < BUSTER_WF_PIPE_SPINS; spin += 1u)
+    {
+        const uint32_t v = __atomic_load_n(word, __ATOMIC_ACQUIRE);
+        if ((v >> 1) >= need) return;
+        _mm_pause();
+    }
+    for (;;)
+    {
+        uint32_t v = __atomic_load_n(word, __ATOMIC_ACQUIRE);
+        if ((v >> 1) >= need) return;
+        if ((v & 1u) == 0u)
+        {
+            if (!__atomic_compare_exchange_n(word, &v, v | 1u, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+            {
+                continue;
+            }
+            v |= 1u;
+        }
+        (void)syscall(SYS_futex, word, FUTEX_WAIT_PRIVATE, v, NULL, NULL, 0);
+    }
+}
+
+static inline void wf_pipe_advance(uint32_t* word, uint32_t next_count)
+{
+    const uint32_t old = __atomic_exchange_n(word, next_count << 1, __ATOMIC_RELEASE);
+    if (__builtin_expect((old & 1u) != 0u, 0))
+    {
+        (void)syscall(SYS_futex, word, FUTEX_WAKE_PRIVATE, 1, NULL, NULL, 0);
+    }
+}
+
+static inline void wf_pipe_pad_arenas(WfEngine* fe)
+{
+    // >=64B gap + 64B cache-line alignment between consecutive published tiles (zero false sharing & TSan-safe 64B SIMD reads).
+    const uint32_t sa = (fe->src_arena_used + 127u) & ~63u;
+    if (sa <= fe->src_map_limit) fe->src_arena_used = sa;
+    const uint32_t rb = (fe->raw_byte_buf_used + 127u) & ~63u;
+    if (rb <= fe->raw_byte_buf_cap) fe->raw_byte_buf_used = rb;
+}
+
+static bool wf_pipe_has_two_cpus(void)
+{
+    uint64_t bits[16];
+    memset(bits, 0, sizeof(bits));
+    const long n = syscall(SYS_sched_getaffinity, 0, (size_t)sizeof(bits), bits);
+    if (n <= 0) return false;
+    uint32_t cnt = 0u;
+    const uint32_t words = (uint32_t)((size_t)n / sizeof(uint64_t));
+    for (uint32_t i = 0u; i < words && i < 16u; i += 1u)
+    {
+        cnt += (uint32_t)__builtin_popcountll(bits[i]);
+    }
+    return cnt >= 2u;
+}
+
+BUSTER_WF_COLD
+static void* wf_pipe_fe_thread(void* arg)
+{
+    WfPipe* const pipe = (WfPipe*)arg;
+    WfEngine* const fe = &pipe->fe_eng;
+    WfTile* const tile = &pipe->fe_tile;
+    const uint32_t cur_target = pipe->chunk_target;
+    const uint32_t defer_cap = BUSTER_WF_TILE_MAX - 4096u;
+    const bool timed = pipe->timed;
+
+    uint32_t seq = 0u;
+    uint32_t carry_defer_n = pipe->init_defer_n;
+    for (;;)
+    {
+        if (seq >= BUSTER_WF_PIPE_SLOTS)
+        {
+            wf_pipe_wait_for(&pipe->consumed, seq + 1u - BUSTER_WF_PIPE_SLOTS);
+        }
+        if (__atomic_load_n(&pipe->be_abort, __ATOMIC_ACQUIRE) != 0u) break;
+
+        WfPipeSlot* const s = &pipe->slots[seq & (BUSTER_WF_PIPE_SLOTS - 1u)];
+        tile->kind = s->kind;
+        tile->tok_len = s->tok_len;
+        tile->data = s->data;
+        tile->alt_kind = pipe->fe_alt_kind;
+        tile->alt_tok_len = pipe->fe_alt_tok_len;
+        tile->alt_data = pipe->fe_alt_data;
+        tile->saw_float = false;
+        tile->has_amp = false;
+
+        uint32_t fill = 0u;
+        uint32_t pending_exp = 0u;
+        if (carry_defer_n > 0u)
+        {
+            for (uint32_t di = 0u; di < carry_defer_n; di += 1u)
+            {
+                tile->kind[di] = fe->pp_work_out[di].kind;
+                tile->tok_len[di] = fe->pp_work_out[di].len;
+                tile->data[di] = fe->pp_work_out[di].data;
+            }
+            fill = carry_defer_n;
+            pending_exp = 0u;
+            fe->pp_deferred_macro = true;
+            fe->pp_deferred_pos = 0u;
+            carry_defer_n = 0u;
+        }
+        else
+        {
+            fe->pp_deferred_macro = false;
+            fe->pp_deferred_pos = 0u;
+            tile->dyn_line_count = 0u;
+        }
+
+        while (!fe->failed)
+        {
+            if (fe->pp_spill_head < fe->pp_spill_tail)
+            {
+                const uint32_t cap = fe->pp_deferred_macro ? defer_cap : cur_target;
+                if (fill >= cap) break;
+                fill = wf_drain_pp_spill(fe, fill, cap, &pending_exp);
+                if (fe->pp_spill_head < fe->pp_spill_tail) break;
+            }
+            while (fe->lex_pos >= (uint64_t)fe->cur_src_end && fe->inc_depth > 0u && fe->inc_cont[fe->inc_depth].var_plus1 == 0u)
+            {
+                (void)wf_pp_pop_include_cold(fe);
+            }
+            const bool at_eof = (fe->lex_pos >= (uint64_t)fe->cur_src_end && fe->inc_depth == 0u);
+            if (at_eof) break;
+            if (!fe->pp_deferred_macro && fill >= cur_target) break;
+            if (fill >= defer_cap) break;
+
+            const uint32_t lex_cap = fe->pp_deferred_macro ? defer_cap : cur_target;
+            const uint64_t t0 = timed ? wf_now_ns() : 0u;
+            const uint32_t n = wf_lex_tile(fe, fill, lex_cap);
+            const uint64_t t1 = timed ? wf_now_ns() : 0u;
+            if (timed) fe->stats.lex_ns += t1 - t0;
+
+            if (n > fill)
+            {
+                wf_intern_tile(fe, fill);
+                const uint64_t t2 = timed ? wf_now_ns() : 0u;
+                if (timed) fe->stats.intern_ns += t2 - t1;
+
+                const bool chunk_eof = (fe->lex_pos >= (uint64_t)fe->cur_src_end && fe->inc_depth == 0u);
+                fill = wf_pp_expand_tile(fe, pending_exp, chunk_eof);
+                const uint64_t t2b = timed ? wf_now_ns() : 0u;
+                if (timed) fe->stats.pp_ns += t2b - t2;
+
+                if (fe->pp_deferred_macro)
+                {
+                    pending_exp = fe->pp_deferred_pos;
+                }
+                else
+                {
+                    pending_exp = fill;
+                    tile->dyn_line_count = 0u;
+                }
+            }
+            else if (fe->lex_stopped_at_dir)
+            {
+                break;
+            }
+        }
+
+        if (!fe->failed)
+        {
+            while (fe->lex_pos >= (uint64_t)fe->cur_src_end && fe->inc_depth > 0u && fe->inc_cont[fe->inc_depth].var_plus1 == 0u)
+            {
+                (void)wf_pp_pop_include_cold(fe);
+            }
+        }
+        const bool true_eof = !fe->failed && (fe->pp_spill_head == fe->pp_spill_tail) &&
+                              (fe->lex_pos >= (uint64_t)fe->cur_src_end && fe->inc_depth == 0u);
+
+        if (true_eof && fe->pp_deferred_macro && pending_exp < fill)
+        {
+            const uint64_t t0 = timed ? wf_now_ns() : 0u;
+            tile->count = fill;
+            fill = wf_pp_expand_tile(fe, pending_exp, true);
+            if (timed) fe->stats.pp_ns += wf_now_ns() - t0;
+            pending_exp = fill;
+            tile->dyn_line_count = 0u;
+        }
+
+        const bool has_defer = !fe->failed && fe->pp_deferred_macro && fe->pp_deferred_pos < fill;
+        const uint32_t lower_end = has_defer ? fe->pp_deferred_pos : fill;
+        const uint32_t defer_n = fill - lower_end;
+
+        if (!fe->failed && fill > 0u && lower_end == 0u && !true_eof)
+        {
+            wf_fail_cold(fe, "deferred macro invocation exceeds tile capacity");
+        }
+        if (!fe->failed && defer_n > 0u)
+        {
+            for (uint32_t di = 0u; di < defer_n; di += 1u)
+            {
+                fe->pp_work_out[di].kind = tile->kind[lower_end + di];
+                fe->pp_work_out[di].len = tile->tok_len[lower_end + di];
+                fe->pp_work_out[di].data = tile->data[lower_end + di];
+            }
+            if (tile->dyn_line_count > 0u)
+            {
+                uint32_t dw = 0u;
+                for (uint32_t dk = 0u; dk < tile->dyn_line_count; dk += 1u)
+                {
+                    if (tile->dyn_line_idx[dk] >= lower_end)
+                    {
+                        tile->dyn_line_idx[dw] = tile->dyn_line_idx[dk] - lower_end;
+                        tile->dyn_line_off[dw] = tile->dyn_line_off[dk];
+                        dw += 1u;
+                    }
+                }
+                tile->dyn_line_count = dw;
+            }
+            carry_defer_n = defer_n;
+        }
+        else if (!fe->failed)
+        {
+            tile->dyn_line_count = 0u;
+        }
+
+        // If Phase 2 swapped tile->kind <-> tile->alt_kind, swap pointers zero-copy!
+        if (tile->kind != s->kind)
+        {
+            s->kind = tile->kind;
+            s->tok_len = tile->tok_len;
+            s->data = tile->data;
+            pipe->fe_alt_kind = tile->alt_kind;
+            pipe->fe_alt_tok_len = tile->alt_tok_len;
+            pipe->fe_alt_data = tile->alt_data;
+        }
+        if (!fe->failed)
+        {
+            memset(s->kind + lower_end, 0, BUSTER_WF_TILE_PAD);
+        }
+        wf_pipe_pad_arenas(fe);
+
+        const bool is_last = fe->failed || (true_eof && !has_defer);
+        s->count = fe->failed ? 0u : lower_end;
+        s->saw_float = tile->saw_float;
+        s->has_amp = tile->has_amp;
+        s->i64_count = fe->i64_count;
+        s->f64_count = fe->f64_count;
+        s->main_ident_id = fe->main_ident_id;
+        s->ident_count = fe->ident_count;
+        s->failed = fe->failed;
+        s->fail_reason = fe->fail_reason;
+        s->last = is_last;
+
+        seq += 1u;
+        wf_pipe_advance(&pipe->published, seq);
+        if (is_last) break;
+    }
+    return NULL;
+}
+
+BUSTER_WF_COLD
+static void wf_pipe_sync_fe_back(WfEngine* eng, const WfEngine* fe)
+{
+    eng->t1s_sets = fe->t1s_sets;
+    eng->t1s_shift = fe->t1s_shift;
+    eng->t1s_mask = fe->t1s_mask;
+    eng->t1s_used = fe->t1s_used;
+    eng->t1s_grow_limit = fe->t1s_grow_limit;
+    eng->t1s_heap = fe->t1s_heap;
+    eng->t1s_heap_bytes = fe->t1s_heap_bytes;
+    eng->t1s_dirty_count = 2049u;
+    eng->t1_sets = fe->t1_sets;
+    eng->t1_shift = fe->t1_shift;
+    eng->t1_mask = fe->t1_mask;
+    eng->t1_used = fe->t1_used;
+    eng->t1_grow_limit = fe->t1_grow_limit;
+    eng->t1_heap = fe->t1_heap;
+    eng->t1_heap_bytes = fe->t1_heap_bytes;
+    eng->t1_gen = fe->t1_gen;
+    eng->l2_dirty_count = 4097u;
+    eng->ident_count = fe->ident_count;
+    eng->str_pool_used = fe->str_pool_used;
+    eng->main_ident_id = fe->main_ident_id;
+    eng->macro_count = fe->macro_count;
+    eng->has_macros = fe->has_macros;
+    eng->has_defines = fe->has_defines;
+    eng->i64_count = fe->i64_count;
+    eng->f64_count = fe->f64_count;
+    eng->raw_bytes_count = fe->raw_bytes_count;
+    eng->raw_byte_buf_used = fe->raw_byte_buf_used;
+    eng->src_arena_used = fe->src_arena_used;
+    eng->src_map_limit = fe->src_map_limit;
+    eng->vfs_count = fe->vfs_count;
+    eng->pp_tok_used = fe->pp_tok_used;
+    eng->pp_param_used = fe->pp_param_used;
+    eng->pp_hs_used = fe->pp_hs_used;
+    eng->pp_flat_dep_used = fe->pp_flat_dep_used;
+    eng->pp_plan_dep_used = fe->pp_plan_dep_used;
+    eng->pp_macro_gen = fe->pp_macro_gen;
+    eng->pp_counter = fe->pp_counter;
+    eng->pp_has_line_macros = fe->pp_has_line_macros;
+    eng->pp_dyn_unit_bound = fe->pp_dyn_unit_bound;
+    eng->pp_baked_lazy = fe->pp_baked_lazy;
+    eng->inc_depth = fe->inc_depth;
+    eng->lex_pos = fe->lex_pos;
+    eng->cur_src_start = fe->cur_src_start;
+    eng->cur_src_end = fe->cur_src_end;
+    memcpy(eng->is_macro_bits, fe->is_macro_bits, sizeof(eng->is_macro_bits));
+    memcpy(eng->is_defined_bits, fe->is_defined_bits, sizeof(eng->is_defined_bits));
+    memcpy(eng->defined_bloom, fe->defined_bloom, sizeof(eng->defined_bloom));
+    eng->stats.l1_hits = fe->stats.l1_hits;
+    eng->stats.total_idents = fe->stats.total_idents;
+    eng->stats.lex_ns = fe->stats.lex_ns;
+    eng->stats.intern_ns = fe->stats.intern_ns;
+    eng->stats.pp_ns = fe->stats.pp_ns;
+    if (!eng->failed && fe->failed)
+    {
+        eng->failed = true;
+        eng->fail_reason = fe->fail_reason;
+    }
+}
+
+BUSTER_WF_COLD
+static bool wf_compile_memory_pipe_cold(
+    WfEngine* eng, uint32_t rem_lower, uint32_t lower_end, uint32_t defer_n, bool timed)
+{
+    const size_t pipe_bytes = (sizeof(WfPipe) + 4095u) & ~(size_t)4095u;
+    WfPipe* const pipe = (WfPipe*)mmap(NULL, pipe_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (pipe == MAP_FAILED) return false;
+
+    pipe->published = 0u;
+    pipe->consumed = 0u;
+    pipe->be_abort = 0u;
+    const uint32_t pipe_target = eng->tile_target != 0u ? eng->tile_target : 24576u;
+    pipe->chunk_target = pipe_target;
+    pipe->init_defer_n = defer_n;
+    pipe->timed = timed;
+    for (uint32_t i = 0u; i < BUSTER_WF_PIPE_SLOTS; i += 1u)
+    {
+        pipe->slots[i].kind = pipe->slot_kind[i];
+        pipe->slots[i].tok_len = pipe->slot_tok_len[i];
+        pipe->slots[i].data = pipe->slot_data[i];
+    }
+    pipe->fe_alt_kind = pipe->fe_tile.kind_buf0;
+    pipe->fe_alt_tok_len = pipe->fe_tile.tok_len_buf0;
+    pipe->fe_alt_data = pipe->fe_tile.data_buf0;
+
+    pipe->fe_eng = *eng;
+    pipe->fe_eng.tile = &pipe->fe_tile;
+    if (defer_n > 0u && eng->tile->dyn_line_count > 0u)
+    {
+        uint32_t dw = 0u;
+        for (uint32_t dk = 0u; dk < eng->tile->dyn_line_count; dk += 1u)
+        {
+            if (eng->tile->dyn_line_idx[dk] >= lower_end)
+            {
+                pipe->fe_tile.dyn_line_idx[dw] = eng->tile->dyn_line_idx[dk] - lower_end;
+                pipe->fe_tile.dyn_line_off[dw] = eng->tile->dyn_line_off[dk];
+                dw += 1u;
+            }
+        }
+        pipe->fe_tile.dyn_line_count = dw;
+    }
+    wf_pipe_pad_arenas(&pipe->fe_eng);
+
+    pthread_t fe_tid;
+    if (pthread_create(&fe_tid, NULL, wf_pipe_fe_thread, pipe) != 0)
+    {
+        (void)munmap(pipe, pipe_bytes);
+        return false;
+    }
+    eng->pipe_active = true;
+
+    WfTile* const tile = eng->tile;
+    uint8_t* const be_k = tile->kind;
+    uint8_t* const be_l = tile->tok_len;
+    uint32_t* const be_d = tile->data;
+    const uint32_t defer_cap = BUSTER_WF_TILE_MAX - 4096u;
+    uint32_t be_fill = rem_lower;
+    uint32_t cur_target = pipe_target;
+    uint32_t be_seq = 0u;
+    uint32_t slot_off = 0u;
+    bool fe_done = false;
+
+    while (!eng->failed)
+    {
+        // Zero-copy fast path: when Backend has no leftover tokens, lower published slot directly in-place!
+        if (be_fill == 0u && !fe_done && slot_off == 0u)
+        {
+            wf_pipe_wait_for(&pipe->published, be_seq + 1u);
+            WfPipeSlot* const s = &pipe->slots[be_seq & (BUSTER_WF_PIPE_SLOTS - 1u)];
+            eng->i64_count = s->i64_count;
+            eng->f64_count = s->f64_count;
+            eng->main_ident_id = s->main_ident_id;
+            eng->ident_count = s->ident_count;
+            if (s->failed)
+            {
+                eng->failed = true;
+                eng->fail_reason = s->fail_reason;
+                fe_done = true;
+                be_seq += 1u;
+                wf_pipe_advance(&pipe->consumed, be_seq);
+                break;
+            }
+            if (s->count == 0u)
+            {
+                const bool was_last = s->last;
+                be_seq += 1u;
+                wf_pipe_advance(&pipe->consumed, be_seq);
+                if (was_last) { fe_done = true; break; }
+                continue;
+            }
+            if (s->count >= pipe->chunk_target || s->last)
+            {
+                tile->kind = s->kind;
+                tile->tok_len = s->tok_len;
+                tile->data = s->data;
+                tile->count = s->count;
+                tile->saw_float = s->saw_float;
+                tile->has_amp = s->has_amp;
+                const uint64_t t2 = timed ? wf_now_ns() : 0u;
+                eng->carry_brace = 0u;
+                eng->carry_paren = 0u;
+                wf_structure_tile(eng);
+                const uint64_t t3 = timed ? wf_now_ns() : 0u;
+                const uint32_t consumed = wf_lower_tile(eng, s->last);
+                const uint64_t t4 = timed ? wf_now_ns() : 0u;
+                if (timed) { eng->stats.struct_ns += t3 - t2; eng->stats.lower_ns += t4 - t3; }
+
+                const uint32_t scnt = s->count;
+                const bool was_last = s->last;
+                const bool had_flt = s->saw_float;
+                const bool had_amp = s->has_amp;
+                if (consumed < scnt)
+                {
+                    if (consumed == 0u && was_last)
+                    {
+                        eng->eof_unconsumed = scnt;
+                    }
+                    else
+                    {
+                        const uint32_t rem = scnt - consumed;
+                        memcpy(be_k, s->kind + consumed, rem);
+                        memcpy(be_l, s->tok_len + consumed, rem);
+                        memcpy(be_d, s->data + consumed, (size_t)rem * sizeof(uint32_t));
+                        be_fill = rem;
+                        tile->saw_float = had_flt;
+                        tile->has_amp = had_amp;
+                        if (consumed == 0u)
+                        {
+                            cur_target = (be_fill + 16384u < defer_cap) ? (be_fill + 16384u) : defer_cap;
+                        }
+                        else
+                        {
+                            cur_target = pipe_target;
+                        }
+                    }
+                }
+                else
+                {
+                    cur_target = pipe_target;
+                }
+                tile->kind = be_k;
+                tile->tok_len = be_l;
+                tile->data = be_d;
+                be_seq += 1u;
+                wf_pipe_advance(&pipe->consumed, be_seq);
+                if (was_last) { fe_done = true; break; }
+                continue;
+            }
+        }
+
+        // General path: append published tokens into Backend's own tile buffer until cur_target / EOF.
+        tile->kind = be_k;
+        tile->tok_len = be_l;
+        tile->data = be_d;
+        while (!fe_done && be_fill < cur_target && be_fill < defer_cap)
+        {
+            wf_pipe_wait_for(&pipe->published, be_seq + 1u);
+            WfPipeSlot* const s = &pipe->slots[be_seq & (BUSTER_WF_PIPE_SLOTS - 1u)];
+            eng->i64_count = s->i64_count;
+            eng->f64_count = s->f64_count;
+            eng->main_ident_id = s->main_ident_id;
+            eng->ident_count = s->ident_count;
+            if (s->failed)
+            {
+                eng->failed = true;
+                eng->fail_reason = s->fail_reason;
+                fe_done = true;
+                be_seq += 1u;
+                wf_pipe_advance(&pipe->consumed, be_seq);
+                break;
+            }
+            const uint32_t avail = s->count - slot_off;
+            const uint32_t room = defer_cap - be_fill;
+            const uint32_t take = avail < room ? avail : room;
+            if (take > 0u)
+            {
+                memcpy(be_k + be_fill, s->kind + slot_off, take);
+                memcpy(be_l + be_fill, s->tok_len + slot_off, take);
+                memcpy(be_d + be_fill, s->data + slot_off, (size_t)take * sizeof(uint32_t));
+                be_fill += take;
+                slot_off += take;
+                tile->saw_float |= s->saw_float;
+                tile->has_amp |= s->has_amp;
+            }
+            if (slot_off == s->count)
+            {
+                const bool was_last = s->last;
+                slot_off = 0u;
+                be_seq += 1u;
+                wf_pipe_advance(&pipe->consumed, be_seq);
+                if (was_last) { fe_done = true; break; }
+            }
+        }
+        if (eng->failed) break;
+        if (be_fill == 0u)
+        {
+            if (fe_done) break;
+            continue;
+        }
+
+        const uint64_t t2 = timed ? wf_now_ns() : 0u;
+        tile->count = be_fill;
+        memset(be_k + be_fill, 0, BUSTER_WF_TILE_PAD);
+        eng->carry_brace = 0u;
+        eng->carry_paren = 0u;
+        wf_structure_tile(eng);
+        const uint64_t t3 = timed ? wf_now_ns() : 0u;
+        const uint32_t consumed = wf_lower_tile(eng, fe_done && slot_off == 0u);
+        const uint64_t t4 = timed ? wf_now_ns() : 0u;
+        if (timed) { eng->stats.struct_ns += t3 - t2; eng->stats.lower_ns += t4 - t3; }
+
+        if (consumed < be_fill)
+        {
+            if (consumed == 0u)
+            {
+                if (fe_done && slot_off == 0u)
+                {
+                    eng->eof_unconsumed = be_fill;
+                    break;
+                }
+                if (be_fill < defer_cap)
+                {
+                    cur_target = (be_fill + 16384u < defer_cap) ? (be_fill + 16384u) : defer_cap;
+                    continue;
+                }
+                wf_fail_cold(eng, "top-level item exceeds tile capacity");
+                break;
+            }
+            cur_target = pipe_target;
+            const uint32_t rem = be_fill - consumed;
+            memmove(be_k, be_k + consumed, rem);
+            memmove(be_l, be_l + consumed, rem);
+            memmove(be_d, be_d + consumed, (size_t)rem * sizeof(uint32_t));
+            be_fill = rem;
+        }
+        else
+        {
+            cur_target = pipe_target;
+            be_fill = 0u;
+            tile->saw_float = false;
+            tile->has_amp = false;
+        }
+    }
+
+    tile->kind = be_k;
+    tile->tok_len = be_l;
+    tile->data = be_d;
+    if (!fe_done)
+    {
+        __atomic_store_n(&pipe->be_abort, 1u, __ATOMIC_RELEASE);
+        wf_pipe_advance(&pipe->consumed, be_seq + BUSTER_WF_PIPE_SLOTS + 1u);
+    }
+    (void)pthread_join(fe_tid, NULL);
+    eng->pipe_active = false;
+    wf_pipe_sync_fe_back(eng, &pipe->fe_eng);
+    (void)munmap(pipe, pipe_bytes);
+    return true;
+}
+
 // Run the full end-to-end Stages 1-5 pipeline from eng->src into eng->elf_out!
 static bool wf_compile_memory(WfEngine* eng, bool timed)
 {
@@ -1641,9 +2313,10 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
     // lowering stages, and every switch costs the body stage its warm front-end state. Against 24,576, it compiles
     // sqlite3.c 1.2% faster cold (mean of three code placements), shell.c 0.8% and RAD's raddbg_main.c 0.5%. Lua's
     // one-process batch loses 0.3 to 0.6% (#4961, measured on the 9700X).
-    const uint32_t base_target = eng->tile_target != 0u ? eng->tile_target : 49152u;
+    const uint32_t base_target = eng->tile_target != 0u ? eng->tile_target : (eng->pipe_mode ? 16384u : 49152u);
     uint32_t cur_target = base_target;
     const uint32_t defer_cap = BUSTER_WF_TILE_MAX - 4096u;
+    bool pipe_checked = false;
 
     while (!eng->failed)
     {
@@ -1857,6 +2530,18 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
                 memmove(tile->tok_len, tile->tok_len + consumed, rem_lower);
                 memmove(tile->data, tile->data + consumed, (size_t)rem_lower * sizeof(uint32_t));
             }
+            if (__builtin_expect(eng->pipe_mode && !pipe_checked, 0))
+            {
+                pipe_checked = true;
+                if (!eng->failed && !true_eof && !eng->batch_mode && !eng->hdr_cache_enabled && !eng->hdr_rec_active
+#if BUSTER_WF_ENABLE_TRACE
+                    && eng->census == NULL && eng->perf_stages == NULL && eng->trace_on == 0u
+#endif
+                    && wf_pipe_has_two_cpus() && wf_compile_memory_pipe_cold(eng, rem_lower, lower_end, defer_n, timed))
+                {
+                    break;
+                }
+            }
             for (uint32_t di = 0u; di < defer_n; di += 1u)
             {
                 tile->kind[rem_lower + di] = eng->pp_work_out[di].kind;
@@ -1894,6 +2579,18 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
             eng->pp_deferred_macro = false;
             eng->pp_deferred_pos = 0u;
             tile->dyn_line_count = 0u;
+            if (__builtin_expect(eng->pipe_mode && !pipe_checked, 0))
+            {
+                pipe_checked = true;
+                if (!eng->failed && !true_eof && !eng->batch_mode && !eng->hdr_cache_enabled && !eng->hdr_rec_active
+#if BUSTER_WF_ENABLE_TRACE
+                    && eng->census == NULL && eng->perf_stages == NULL && eng->trace_on == 0u
+#endif
+                    && wf_pipe_has_two_cpus() && wf_compile_memory_pipe_cold(eng, 0u, 0u, 0u, timed))
+                {
+                    break;
+                }
+            }
         }
     }
 

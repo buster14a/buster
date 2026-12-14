@@ -619,6 +619,42 @@ static inline void wf_emit_mop(WfEngine* eng, uint64_t mop)
     }
 }
 
+// Zero-flush inline fixed-width raw word emitters (SSE2 FP, movabs, rep movsb, x87, etc.) -> zero memcpy/memmove calls!
+static inline __attribute__((always_inline)) void wf_emit_raw_u32(WfEngine* eng, uint32_t w, uint32_t n)
+{
+    const uint32_t mc = eng->mop_count;
+    wf_store_mop32(eng, mc, (n << 16) | (BUSTER_WF_MOP_FLAG_RAW << 20), w);
+    eng->mop_count = mc + 1u;
+    if (__builtin_expect(mc + 1u >= BUSTER_WF_MOP_FLUSH_AT, 0))
+    {
+        wf_encode_flush(eng);
+    }
+}
+
+static inline __attribute__((always_inline)) void wf_emit_raw_u64(WfEngine* eng, uint64_t w, uint32_t n)
+{
+    const uint32_t mc = eng->mop_count;
+    if (n <= 4u)
+    {
+        wf_store_mop32(eng, mc, (n << 16) | (BUSTER_WF_MOP_FLAG_RAW << 20), (uint32_t)w);
+        eng->mop_count = mc + 1u;
+        if (__builtin_expect(mc + 1u >= BUSTER_WF_MOP_FLUSH_AT, 0))
+        {
+            wf_encode_flush(eng);
+        }
+    }
+    else
+    {
+        wf_store_mop32(eng, mc, (4u << 16) | (BUSTER_WF_MOP_FLAG_RAW << 20), (uint32_t)w);
+        wf_store_mop32(eng, mc + 1u, ((n - 4u) << 16) | (BUSTER_WF_MOP_FLAG_RAW << 20), (uint32_t)(w >> 32));
+        eng->mop_count = mc + 2u;
+        if (__builtin_expect(mc + 2u >= BUSTER_WF_MOP_FLUSH_AT, 0))
+        {
+            wf_encode_flush(eng);
+        }
+    }
+}
+
 // Zero-flush inline raw emitter (movabs, SSE2 FP, rep movsb, x87, etc.) -> preserves full 1024-mop AVX-512 batching!
 BUSTER_WF_PRESERVE_WARM
 static void wf_emit_raw_cold(WfEngine* eng, const uint8_t* bytes, uint32_t n)
@@ -631,13 +667,20 @@ static void wf_emit_raw_cold(WfEngine* eng, const uint8_t* bytes, uint32_t n)
     }
     uint32_t mc = eng->mop_count;
     uint32_t i = 0u;
-    while (i < n)
+    while (i + 4u <= n)
     {
-        const uint32_t chunk = (n - i >= 4u) ? 4u : (n - i);
-        uint32_t w = 0u;
-        memcpy(&w, bytes + i, chunk);
-        wf_store_mop32(eng, mc++, (chunk << 16) | (BUSTER_WF_MOP_FLAG_RAW << 20), w);
-        i += chunk;
+        uint32_t w;
+        memcpy(&w, bytes + i, 4u);
+        wf_store_mop32(eng, mc++, (4u << 16) | (BUSTER_WF_MOP_FLAG_RAW << 20), w);
+        i += 4u;
+    }
+    const uint32_t rem = n - i;
+    if (rem != 0u)
+    {
+        uint32_t w = (uint32_t)bytes[i];
+        if (rem >= 2u) w |= (uint32_t)bytes[i + 1u] << 8;
+        if (rem == 3u) w |= (uint32_t)bytes[i + 2u] << 16;
+        wf_store_mop32(eng, mc++, (rem << 16) | (BUSTER_WF_MOP_FLAG_RAW << 20), w);
     }
     eng->mop_count = mc;
     wf_maybe_flush_mops(eng);
@@ -980,7 +1023,7 @@ static bool wf_build_elf(WfEngine* eng)
             const uint32_t dst_idx = (s->bind == STB_LOCAL) ? lpos++ : gpos++;
             remap[i] = dst_idx;
             uint32_t st_name = 0u;
-            if (s->name_off != 0u && s->name_off < eng->str_pool_used)
+            if (s->name_off != 0u && (s->name_off < eng->str_pool_used || s->name_off >= eng->asm_str_top))
             {
                 const uint8_t* const nm = eng->str_pool + s->name_off;
                 const uint32_t nl = (uint32_t)strlen((const char*)nm) + 1u;
