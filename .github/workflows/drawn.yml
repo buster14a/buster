@@ -122,13 +122,13 @@ jobs:
           settings=()
           case "$BUSTER_DRAW_ROW" in
               bootstrap)
-                  settings=(BUSTER_HOST_ARCH=native BUSTER_DEBUG_INFO=0 BUSTER_SANITIZER=none BUSTER_FUZZ_AVAILABLE=0 BUSTER_FUZZ_ENTRY= BUSTER_BUILD_DEFINES=)
+                  settings=(BUSTER_HOST_ARCH=native BUSTER_DEBUG_INFO=0 BUSTER_SANITIZER=none BUSTER_FUZZ_AVAILABLE=0 BUSTER_FUZZ_ENTRY= BUSTER_BUILD_DEFINES= BUSTER_OMIT_BENCHMARKS=1)
                   ;;
               fuzz)
                   settings=(BUSTER_HOST_ARCH=vector BUSTER_SANITIZER=address BUSTER_FUZZ_AVAILABLE=1 BUSTER_LINKER=lld)
                   ;;
               sqlite-full)
-                  settings=(BUSTER_HOST_ARCH=native BUSTER_SANITIZER=none BUSTER_SANITIZER_OPTIMIZATION=3 BUSTER_LINKER=auto BUSTER_DEBUG_INFO=0)
+                  settings=(BUSTER_HOST_ARCH=native BUSTER_SANITIZER=none BUSTER_SANITIZER_OPTIMIZATION=3 BUSTER_LINKER=auto BUSTER_DEBUG_INFO=0 BUSTER_OMIT_BENCHMARKS=1)
                   ;;
           esac
           if [ "${#settings[@]}" -gt 0 ]; then

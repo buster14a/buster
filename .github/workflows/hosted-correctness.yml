@@ -53,6 +53,11 @@ env:
   # Nothing here reads the executable's debug information, which takes a fifth of the build's time; the inventory's own
   # build.sh calls (check-call-graph) configure and build in the checkout's tree.
   BUSTER_DEBUG_INFO: '0'
+  # The benchmark units leave every row's executable, as they always left a sanitizer build's (#2639): nothing these rows
+  # run calls their commands (BUSTER_OMIT_BENCHMARKS, #4617; docs/commands/build.md, "Develop"). benchmark-lexer's
+  # unit stays for "Confirm the vector kernels run on this CPU", and test-preprocessor and test-executable take the
+  # others' stand-ins. A plain row's builder compiles 23 units fewer, and the SQLite comparison's base build too.
+  BUSTER_OMIT_BENCHMARKS: '1'
   # The prepared offline inputs' handoff, which a feedback record names so that its replay prefers them (#1427).
   BUSTER_FEEDBACK_HOSTED_TOOLS: ${{ inputs.hosted-tools }}
   # The vector row's configurations (#2033): its sanitizers, `none` on a pull request and all four on the runs that run
