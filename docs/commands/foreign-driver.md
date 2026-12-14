@@ -67,7 +67,10 @@ requirements. [Command index](README.md).
   on, the last against `--allow-shlib-undefined`), and `--dynamic-list FILE` exports its listed defined
   names in a dynamic executable's and a static PIE's `.dynsym` (#4955);
   `-rpath-link DIRS` is searched first for DT_NEEDED names in that check,
-  as GNU ld searches them (#4958).
+  as GNU ld searches them (#4958). In a `-T` script, a section whose `AT`
+  breaks the LMA delta of the sections before it starts its own `PT_LOAD`
+  with `p_paddr` its LMA and a VMA-congruent file offset, and keeps its
+  flags (#5054).
   GC, literal pooling and CIE pooling are off by default; the debug
   sections' strings are merged by default (`--no-merge-debug-strings`). Its process
   leaves its inputs' mappings and its arenas to its exit, with the exit helper

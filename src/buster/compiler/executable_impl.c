@@ -11406,8 +11406,8 @@ static bool executable_script_place_section(ExecutableScriptLayout* layout, uint
     if (result)
     {
         out->size = layout->dot - vma;
-        out->flags = out->piece_count != 0 ? flags : (section->address != NULL && vma == 0 ? 0 : SHF_ALLOC);
-        out->alloc = out->piece_count != 0 ? (flags & SHF_ALLOC) != 0
+        out->flags = out->piece_count != 0 ? flags | (has_data ? SHF_ALLOC : 0) : (section->address != NULL && vma == 0 ? 0 : SHF_ALLOC);
+        out->alloc = out->piece_count != 0 ? (flags & SHF_ALLOC) != 0 || has_data
                                            : section->address == NULL || vma != 0;
         if (section->info)
         {
@@ -12118,11 +12118,14 @@ static bool executable_script_segments(ExecutableScriptLayout* layout)
         if (result && !has_load)
         {
             // The preceding load segment by address, gap or not, as GNU ld assigns unassigned sections to the
-            // segment their address continues (the flags need not match: .init.text joins the RW data segment).
+            // segment their address continues (the flags need not match: .init.text joins the RW data segment),
+            // when the section's LMA continues that segment's LMA by the same delta: a section whose AT breaks
+            // the delta starts its own load segment (#5054), its file offset following its VMA, not its LMA.
             uint32_t best = UINT32_MAX;
             for (uint32_t s = 0; s < layout->segment_count; s += 1)
             {
                 if (layout->segments[s].type == PT_LOAD && layout->segments[s].vaddr != UINT64_MAX && layout->segments[s].vaddr <= section->vma &&
+                    (int64_t)(section->lma - section->vma) == (int64_t)(layout->segments[s].paddr - layout->segments[s].vaddr) &&
                     (best == UINT32_MAX || layout->segments[s].vaddr > layout->segments[best].vaddr))
                 {
                     best = s;
@@ -12207,7 +12210,7 @@ static bool executable_script_segments(ExecutableScriptLayout* layout)
     {
         const uint32_t segment = order[i];
         uint32_t j = i;
-        while (j > 0 && layout->segments[order[j - 1]].paddr > layout->segments[segment].paddr)
+        while (j > 0 && layout->segments[order[j - 1]].vaddr > layout->segments[segment].vaddr)
         {
             order[j] = order[j - 1];
             j -= 1;
@@ -12223,8 +12226,11 @@ static bool executable_script_segments(ExecutableScriptLayout* layout)
         result = executable_script_align_up(offset, segment->align, &offset);
         if (result)
         {
-            const uint64_t delta = (segment->vaddr % segment->align + segment->align - offset % segment->align) % segment->align;
-            offset += delta;
+            // The smallest offset at or after the cursor congruent to the segment's VMA (#5054): a segment
+            // starting mid-page after its predecessor stays in that page's file image, as GNU ld lays it out,
+            // rather than padding to the next page (which would put a second image of the page in the file).
+            const uint64_t want = segment->vaddr % segment->align;
+            offset = cursor + (want + segment->align - cursor % segment->align) % segment->align;
             segment->offset = offset;
             uint64_t filesz_end = offset;
             for (uint32_t i = 0; i < layout->section_count; i += 1)

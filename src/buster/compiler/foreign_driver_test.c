@@ -45,6 +45,7 @@ typedef enum ForeignDriverTestFixture
     FOREIGN_DRIVER_TEST_LTO_FAT,
     FOREIGN_DRIVER_TEST_LTO_FAT_FUNCTION,
     FOREIGN_DRIVER_TEST_SCRIPT_SORT,
+    FOREIGN_DRIVER_TEST_AT_LMA,
     FOREIGN_DRIVER_TEST_NOTE,
     FOREIGN_DRIVER_TEST_WRAP_MAIN,
     FOREIGN_DRIVER_TEST_WRAP_LIB,
@@ -90,6 +91,15 @@ static const ForeignDriverTestSource foreign_driver_test_sources[FOREIGN_DRIVER_
                 "mov $42,%edi\nmov $60,%eax\nsyscall\n.size _start,.-_start\n"
                 ".section .hot.b,\"aw\",@progbits\n.p2align 3\n.globl hot_b\nhot_b:\n.quad 1\n"
                 ".section .hot.a,\"aw\",@progbits\n.p2align 3\n.globl hot_a\nhot_a:\n.quad 2\n"
+                ".section .note.GNU-stack,\"\",@progbits\n",
+    },
+    // A script AT(LMA) probe (#5054): _start exits 42 iff its data byte is 65 and its bss byte 0.
+    [FOREIGN_DRIVER_TEST_AT_LMA] = {
+        .name = "fdriver_at_lma",
+        .text = ".data\n.globl at_data\nat_data:\n.byte 65\n.bss\n.globl at_bss\nat_bss:\n.zero 1\n"
+                ".section .text.start,\"ax\",@progbits\n.globl _start\n.type _start,@function\n_start:\n"
+                "cmpb $65,at_data(%rip)\njne 1f\ncmpb $0,at_bss(%rip)\njne 1f\nmov $42,%edi\njmp 2f\n"
+                "1:\nmov $19,%edi\n2:\nmov $60,%eax\nsyscall\n.size _start,.-_start\n"
                 ".section .note.GNU-stack,\"\",@progbits\n",
     },
     // An allocated note's defined global (#4993): _start exits 42 iff its address resolves and reads back.
@@ -3990,6 +4000,43 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
             arguments[count] = NULL;
             const bool linked = object_test_run(arguments, output, errors) == 0;
             foreign_test_expect(tally, linked, allowed_forms[form].verdict, name);
+        }
+    }
+    {
+        // A script section at AT(0x900000) (#5054): its own PT_LOAD with p_paddr the LMA, file offset by
+        // its VMA, flags kept, and the program's data and bss intact (42).
+        ForeignTestPath at_script;
+        snprintf(at_script, sizeof(at_script), "%s/fdriver_at.ld", directory);
+        static const char at_bytes[] =
+            "ENTRY(_start)\nSECTIONS {\n  . = 0x400000;\n  .text : { *(.text .text.*) }\n"
+            "  . = ALIGN(0x1000);\n  .data : { *(.data .data.*) }\n  .bss : { *(.bss .bss.*) }\n"
+            "  .lma : AT(0x900000) { LONG(1) }\n}\n";
+        const bool written = foreign_test_write(at_script, at_bytes, sizeof(at_bytes) - 1);
+        foreign_test_expect(tally, written, "write AT script fixture", 0);
+        if (written)
+        {
+            char* arguments[] = {
+                (char*)"-static",
+                (char*)"-T",
+                at_script,
+                files->objects[FOREIGN_DRIVER_TEST_AT_LMA],
+            };
+            const String8 bytes = foreign_driver_test_invoke(tally, directory, "at_lma", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+            bool placed = false;
+            if (bytes.pointer != 0 && bytes.length >= sizeof(Elf64_Ehdr))
+            {
+                Elf64_Ehdr header;
+                memcpy(&header, bytes.pointer, sizeof(header));
+                placed = memcmp(header.e_ident, ELFMAG, SELFMAG) == 0 &&
+                         header.e_phoff + (uint64_t)header.e_phnum * sizeof(Elf64_Phdr) <= bytes.length;
+                for (uint32_t p = 0; placed && p < header.e_phnum; p += 1)
+                {
+                    Elf64_Phdr program;
+                    memcpy(&program, bytes.pointer + header.e_phoff + (uint64_t)p * sizeof(program), sizeof(program));
+                    placed = program.p_type != PT_LOAD || program.p_paddr != 0x900000 || (program.p_filesz <= program.p_memsz && program.p_offset % 0x1000 == program.p_vaddr % 0x1000);
+                }
+            }
+            foreign_test_expect(tally, placed, "the AT section is its own load segment at the LMA, file offset by its VMA", "at_lma");
         }
     }
     {
