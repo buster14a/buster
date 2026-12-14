@@ -1724,6 +1724,7 @@ struct WfEngine
     uint32_t vfs_floor;
     uint32_t vfs_hole_start;
     uint32_t vfs_hole_end;
+    uint64_t vfs_inc_print;
 };
 
 static inline void wf_set_ident_sym_idx(WfEngine* eng, uint32_t id, uint32_t sym_idx)
