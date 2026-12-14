@@ -800,6 +800,29 @@ started as the one before ended, took 217.5 ms by `--time` (their resolution
 build releases as before, for its leak check, and `BUSTER_EXIT_HELPER=0`
 keeps the helper from starting.
 
+Its output is not left to the exit (#5055). A link on several lanes of an
+output of 4 MB or more writes it through a `MAP_SHARED` mapping, whose
+reference to the file, opened for writing, keeps the output open for writing
+until the mapping goes: an exec of the output fails with `ETXTBSY` until
+then. Whoever drops the last reference to the address space tears it down,
+which can be after the caller's wait has returned: a reader of the
+process's `/proc/PID/stat` as it exits, the exit helper, or the kernel's
+worker where it takes the teardown. Running each output at once after its
+link, with one thread reading the linker's `/proc/PID/stat` through its
+life, failed 37 of 5,000 runs of the large driver fixture's 3-lane link with
+`ETXTBSY` (each for 0.5 to 3.6 ms) while the output was left mapped, and
+none on one lane, which writes the output with `pwritev`. The merge-queue
+candidates of 2026-12-12 and 2026-12-14 that failed the driver test's run of
+that link, its link and its bytes right, fit this; their logs recorded no
+errno. So the writer unmaps the output before it closes it, on every
+link, the lanes first dropping its pages in parallel, each its 2 MB blocks
+(`executable_close`), and a build that runs what it has just linked, as a
+configure check or a test does, finds the output closed once `link-foreign`
+has exited. The driver test links its threads links traced and runs each
+program from the command's exit as well, stopped with ptrace before the
+address space goes (`foreign_driver_test_link_traced`), where an output
+still held open for writing fails every time.
+
 Its arenas take huge pages unadvised where the host gives them to every
 mapping (`arena_pages_unadvised`, as a compile's do, #1213). On the 9700X,
 whose `enabled` is `always` and `defrag` `madvise`, a fault of an advised

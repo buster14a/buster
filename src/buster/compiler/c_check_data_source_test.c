@@ -191,7 +191,7 @@ static void check_test_data_source(CheckTest* test, const CheckDataSourceFixture
         Arena bytes = arena_reserve(UINT64_C(1) << 20);
         Arena scratch = arena_reserve(UINT64_C(1) << 24);
         const ParseOptions parse_options = {
-            .scalar = path == 0,
+            
             .extension_metadata = true,
         };
         bool ready = check_test_types_open(&types) && parse_initialize(&parser, &parse_options, pp_options.language) && input_arena.base != 0 && stream_arena.base != 0 && output.base != 0 && bytes.base != 0 && scratch.base != 0;

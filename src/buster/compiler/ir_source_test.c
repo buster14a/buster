@@ -36,11 +36,6 @@
 #include "ir_source_roundtrip.c"
 #include "ir_source_dominators.c"
 #endif
-#include "ir_dataflow.c"
-#if BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND)
-#include "ir_dataflow_test.c"
-#include "ir_dataflow_benchmark.c"
-#endif
 
 // ir_source_prepare's linkage (main.c's BUSTER_IR_SOURCE_ENTRY): main.c's units compile it in the checker's, its home,
 // whose check and emission it runs. The backend's IR commands (#784) read its declaration and call that home; a unit
@@ -136,7 +131,7 @@ BUSTER_IR_SOURCE_ENTRY void ir_source_prepare(IrSourceFile* result, const char* 
     Arena bytes = arena_reserve(UINT64_C(1) << 34);
     CheckProgramCode code = { .status = CHECK_PROGRAM_RESOURCE, .token = BUSTER_CHECK_NONE };
     const bool emitted = chosen && bytes.base != 0 && check_program_emit(&code, &selected->program, parser, identifiers, selected->data.capacity,
-                                                                         BUSTER_SCALAR_PATH(source.scalar), lowered, &bytes, &path->scratch, NULL, NULL, false,
+                                                                         lowered, &bytes, &path->scratch, NULL, NULL, false,
                                                                          false);
     const bool refused = chosen && !emitted && code.status == CHECK_PROGRAM_UNSUPPORTED;
     uint8_t* defined = 0;
@@ -330,11 +325,6 @@ struct IrSourceTotals
     uint64_t dominator_forms;
     uint64_t dominator_checks;
     uint64_t dominator_failed;
-    // Every accepted source form, not a selected subset of operations or functions.
-    uint64_t dataflow_forms;
-    uint64_t dataflow_failed;
-    uint64_t dataflow_checks;
-    uint64_t dataflow_benchmark_failed;
     // Forms whose use lists were checked against their definition (#1634), and forms whose lists failed it.
     uint64_t uses_forms;
     uint64_t uses_failed;
@@ -394,7 +384,7 @@ static bool ir_source_uses_check(const IrFunction* function, Arena* arena, Arena
 // per function that fails. `print` names a function to print the IR of, or is null.
 // Each lowering goes into its own arena and each promotion into another, which mustn't hold its input (ssa_ir.c).
 static void ir_source_check(IrSourceTotals* totals, const IrSourceFile* file, const char* name, const char* print, bool allow_simd, bool dominators, FILE* graphs, Arena* output,
-                            Arena* promoted_output, Arena* text_output, Arena* scratch, bool benchmark_dataflow, Tier0BenchmarkCounters counters)
+                            Arena* promoted_output, Arena* text_output, Arena* scratch)
 {
     uint64_t entries = 0;
     uint64_t instructions = 0;
@@ -465,26 +455,6 @@ static void ir_source_check(IrSourceTotals* totals, const IrSourceFile* file, co
                 }
             }
         }
-        bool dataflow_valid = true;
-        for (uint32_t form = 0; lowered && form < (promotes ? BUSTER_ARRAY_LENGTH(forms) : 1u); form += 1)
-        {
-            IrDataflowTests checks = { 0 };
-            const bool checked = ir_dataflow_test_function(forms[form], text_output, scratch, false, &checks);
-            totals->dataflow_forms += 1;
-            totals->dataflow_failed += !checked;
-            totals->dataflow_checks += checks.checks;
-            dataflow_valid = dataflow_valid && checked;
-            if (!checked)
-            {
-                printf("ir-source: file=%s function=%s form=%s dataflow_failed=%" PRIu64 "\n", name, source->name, form_names[form], checks.failures);
-            }
-            if (benchmark_dataflow && checked)
-            {
-                const bool measured = ir_dataflow_benchmark_function(forms[form], name, (const char*)source->name, form_names[form], text_output, scratch, counters);
-                totals->dataflow_benchmark_failed += !measured;
-                dataflow_valid = dataflow_valid && measured;
-            }
-        }
         bool uses_valid = true;
         for (uint32_t form = 0; lowered && form < (promotes ? BUSTER_ARRAY_LENGTH(forms) : 1u); form += 1)
         {
@@ -497,7 +467,7 @@ static void ir_source_check(IrSourceTotals* totals, const IrSourceFile* file, co
                 printf("ir-source: file=%s function=%s form=%s uses_failed\n", name, source->name, form_names[form]);
             }
         }
-        failures += !promotes || !text_valid || !dominators_valid || !dataflow_valid || !uses_valid;
+        failures += !promotes || !text_valid || !dominators_valid || !uses_valid;
         if (!promotes)
         {
             const IrCheck first = vector_check.error != IR_OK ? vector_check : promotion;
@@ -581,9 +551,6 @@ static int ir_source_tests_command(int count, char** arguments)
     bool simd = false;
     const char* graph_name = 0;
     bool dominators = false;
-    bool dataflow_self_test = false;
-    bool benchmark_dataflow = false;
-    Tier0BenchmarkCounters counters = { .cycles = -1, .instructions = -1, .throttle = -1 };
     char** options = calloc((size_t)count + 1, sizeof(char*));
     char** files = calloc((size_t)count + 1, sizeof(char*));
     uint32_t option_count = 0;
@@ -610,14 +577,6 @@ static int ir_source_tests_command(int count, char** arguments)
             graph_name = valid ? arguments[++i] : 0;
             dominators = true;
         }
-        else if (strcmp(arguments[i], "--dataflow-self-test") == 0)
-        {
-            dataflow_self_test = true;
-        }
-        else if (strcmp(arguments[i], "--dataflow-benchmark") == 0)
-        {
-            benchmark_dataflow = true;
-        }
         else if (arguments[i][0] != '-')
         {
             files[file_count++] = arguments[i];
@@ -634,17 +593,7 @@ static int ir_source_tests_command(int count, char** arguments)
             }
         }
     }
-    valid = valid && (dataflow_self_test ? file_count == 0 && option_count == 0 && print == NULL && !benchmark_dataflow && !simd : file_count != 0);
-    if (valid && benchmark_dataflow)
-    {
-        counters.cycles = tier0_benchmark_counter(PERF_TYPE_HARDWARE, PERF_COUNT_HW_CPU_CYCLES);
-        counters.instructions = tier0_benchmark_counter(PERF_TYPE_HARDWARE, PERF_COUNT_HW_INSTRUCTIONS);
-        valid = counters.cycles >= 0 && counters.instructions >= 0;
-        if (!valid)
-        {
-            fprintf(stderr, "ir-dataflow-benchmark: hardware cycles and instructions counters are required\n");
-        }
-    }
+    valid = valid && file_count != 0;
     Arena lowered = arena_reserve(UINT64_C(1) << 36);
     Arena arena = arena_reserve(UINT64_C(1) << 32);
     Arena output = arena_reserve(UINT64_C(1) << 34);
@@ -669,10 +618,9 @@ static int ir_source_tests_command(int count, char** arguments)
     valid = valid && graph_valid;
     IrSourceTotals totals = { 0 };
     const bool dominator_oracle = !dominators || (valid && ir_source_dominator_tests(&arena, &text_output, &scratch));
-    const bool dataflow_oracle = valid && (!dataflow_self_test || ir_dataflow_tests(&arena, &text_output, &scratch));
-    const bool text_oracle = valid && (dataflow_self_test || ir_source_text_tests(&arena, &output, &twin_output, &text_output, &scratch));
-    const bool exhausted = valid && (dataflow_self_test || ir_source_exhausted(files[0], options, option_count, &lowered, &arena));
-    if (valid && !dataflow_self_test)
+    const bool text_oracle = valid && ir_source_text_tests(&arena, &output, &twin_output, &text_output, &scratch);
+    const bool exhausted = valid && ir_source_exhausted(files[0], options, option_count, &lowered, &arena);
+    if (valid)
     {
         printf("ir-source: a preparation without memory for its state %s\n", exhausted ? "fails, as it should" : "doesn't fail as it should");
     }
@@ -682,7 +630,7 @@ static int ir_source_tests_command(int count, char** arguments)
         ir_source_prepare(&file, files[i], options, option_count, &lowered, &arena, false, false);
         if (file.status == IR_SOURCE_PREPARED)
         {
-            ir_source_check(&totals, &file, files[i], print, simd, dominators, graphs, &output, &promoted, &text_output, &scratch, benchmark_dataflow, counters);
+            ir_source_check(&totals, &file, files[i], print, simd, dominators, graphs, &output, &promoted, &text_output, &scratch);
         }
         else
         {
@@ -699,21 +647,18 @@ static int ir_source_tests_command(int count, char** arguments)
         printf("ir-source: totals files=%" PRIu64 " left_out=%" PRIu64 " failed=%" PRIu64 " functions=%" PRIu64 " entries=%" PRIu64 " tokens=%" PRIu64
                " instructions=%" PRIu64 " bytes=%" PRIu64 " (%.2f per token) promoted_instructions=%" PRIu64 " promoted_bytes=%" PRIu64
                " refused=%" PRIu64 " unpromoted=%" PRIu64 " simd_promoted=%" PRIu64 " text_forms=%" PRIu64 " text_failed=%" PRIu64
-               " dataflow_forms=%" PRIu64 " dataflow_failed=%" PRIu64 " dataflow_checks=%" PRIu64 " dataflow_benchmark_failed=%" PRIu64
                " uses_forms=%" PRIu64 " uses_failed=%" PRIu64 "\n",
                totals.files, totals.left_out, totals.failed_files, totals.functions, totals.entries, totals.tokens, totals.instructions, totals.bytes,
                totals.tokens != 0 ? (double)totals.bytes / (double)totals.tokens : 0.0, totals.promoted_instructions, totals.promoted_bytes, totals.refused,
-               totals.unpromoted, totals.simd_promoted, totals.text_forms, totals.text_failed, totals.dataflow_forms,
-               totals.dataflow_failed, totals.dataflow_checks, totals.dataflow_benchmark_failed, totals.uses_forms, totals.uses_failed);
+               totals.unpromoted, totals.simd_promoted, totals.text_forms, totals.text_failed, totals.uses_forms, totals.uses_failed);
     }
     else
     {
-        fprintf(stderr, "usage: compiler test-ir-source [--simd] [--print NAME] [--dominators] [--dominators-cfg NEW_FILE] [--dataflow-benchmark] [preprocessor options] file... | --dataflow-self-test\n");
+        fprintf(stderr, "usage: compiler test-ir-source [--simd] [--print NAME] [--dominators] [--dominators-cfg NEW_FILE] [preprocessor options] file...\n");
     }
-    bool passed = valid && exhausted && text_oracle && dominator_oracle && dataflow_oracle && (!simd || (totals.simd_promoted != 0 && totals.left_out == 0)) &&
+    bool passed = valid && exhausted && text_oracle && dominator_oracle && (!simd || (totals.simd_promoted != 0 && totals.left_out == 0)) &&
                   totals.text_failed == 0 && totals.failed_files == 0 && totals.refused == 0 && totals.unpromoted == 0 &&
-                  totals.dataflow_failed == 0 && totals.dataflow_benchmark_failed == 0 && totals.uses_failed == 0 && (dataflow_self_test || totals.functions != 0) &&
-                  (!benchmark_dataflow || totals.left_out == 0);
+                  totals.uses_failed == 0 && totals.functions != 0;
     if (dominators)
     {
         passed = passed && totals.left_out == 0 && totals.dominator_failed == 0 && totals.dominator_forms == BUSTER_DOMINATOR_EXPORT_FORMS * totals.functions;
@@ -738,18 +683,6 @@ static int ir_source_tests_command(int count, char** arguments)
         {
             fprintf(stderr, "ir-source: cannot remove incomplete CFG export: %s\n", graph_name);
         }
-    }
-    if (benchmark_dataflow)
-    {
-        printf("ir-dataflow-benchmark: qualified=%u forms=%" PRIu64 " left_out=%" PRIu64 "\n", passed, totals.dataflow_forms, totals.left_out);
-    }
-    if (counters.cycles >= 0)
-    {
-        close(counters.cycles);
-    }
-    if (counters.instructions >= 0)
-    {
-        close(counters.instructions);
     }
     arena_release(&scratch);
     arena_release(&text_output);

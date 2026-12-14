@@ -162,7 +162,7 @@ static CheckOverloadResult check_graph_overload_call(TypeTable* types, const Che
     CheckOverloadResult selected = check_overload_result(CHECK_OVERLOAD_FULL);
     if ((!pending || arguments != 0) && (!conditioned || nonnull != 0))
     {
-        selected = check_overload_call_with(types, action, graph->overload_candidates, graph->overload_candidate_count, head, scratch, false,
+        selected = check_overload_call_with(types, action, graph->overload_candidates, graph->overload_candidate_count, head, scratch,
                                             result, arguments, &stream->statistics.scratch_bytes, &graph->conditions, nonnull);
         for (uint32_t i = 0; arguments != 0 && i < action->argument_count; i += 1)
         {

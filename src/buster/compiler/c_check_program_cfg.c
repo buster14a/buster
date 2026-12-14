@@ -820,10 +820,6 @@ static uint8_t check_cfg_leaf(const CheckProgram* program, uint32_t context, uin
     return result;
 }
 
-// The steps the walks below have taken on this thread (each turn of check_cfg_try_memo's and check_cfg_branches' loops),
-// which --branch-truth-census reads around its memo's questions (check_driver_branch_truth_census).
-static _Thread_local uint64_t check_cfg_walk_steps;
-
 // The unobserved walks' memo (#4414), a byte a node that its caller owns, zeroed, for as long as the program's columns
 // stand. A logical operator's own walk goes BUSTER_CHECK_CFG_DEPTH levels down its left spine, and the branches' walk
 // asks that of each level's operator again, so a left-associative chain of comparisons (`a == 0 || a == 1 || ...`),
@@ -944,7 +940,6 @@ static uint8_t check_cfg_try_memo(const CheckProgram* program, uint32_t context,
     uint8_t result = hit ? (uint8_t)(known - 1) : BUSTER_CHECK_CFG_UNKNOWN;
     while (top != 0)
     {
-        check_cfg_walk_steps += 1;
         const uint32_t frame = top - 1;
         const uint32_t at = nodes[frame];
         const bool either = at < graph->count && graph->ops[at] == CHECK_OP_LOGICAL_OR;
@@ -1081,7 +1076,6 @@ static uint8_t check_cfg_branches(const CheckProgram* program, uint32_t context,
     bool returned = false;
     while (top != 0)
     {
-        check_cfg_walk_steps += 1;
         const uint32_t frame = top - 1;
         const uint32_t at = nodes[frame];
         const bool either = graph->ops[at] == CHECK_OP_LOGICAL_OR;
@@ -1800,11 +1794,6 @@ static bool check_program_branch_fold_memo(const CheckProgram* program, uint32_t
     }
     *truth = branches == 1;
     return branches == 1 || branches == 2;
-}
-
-static bool check_program_branch_fold(const CheckProgram* program, uint32_t node, uint32_t condition, bool* truth)
-{
-    return check_program_branch_fold_memo(program, node, condition, NULL, truth);
 }
 
 // check_program_branch_truth with a memo of the walks' answers (check_cfg_try_memo), which a caller that asks many

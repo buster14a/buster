@@ -442,10 +442,6 @@ static bool check_input_auto_nullability(CheckInputReader* reader, const CheckIn
             {
                 reader->linked_declarations[name] = 0;
                 reader->linked_types[name] = 0;
-                if (reader->deferred != 0)
-                {
-                    check_deferred_linked(reader, name, declaration);
-                }
             }
             if (invalid_initializer || !type_is_complete(reader->types, *deduced))
             {
@@ -682,10 +678,6 @@ static __attribute__((noinline)) TypeId check_input_auto_type_finish(CheckInputR
                 {
                     const uint32_t name = parser->tokens.names[declaration];
                     reader->linked_types[name] = result;
-                    if (reader->deferred != 0)
-                    {
-                        check_deferred_linked(reader, name, declaration);
-                    }
                 }
             }
         }
@@ -837,10 +829,6 @@ static __attribute__((noinline)) TypeId check_input_auto_type_finish(CheckInputR
             {
                 const uint32_t name = parser->tokens.names[declaration];
                 reader->linked_types[name] = result;
-                if (reader->deferred != 0)
-                {
-                    check_deferred_linked(reader, name, declaration);
-                }
             }
         }
     }
@@ -981,10 +969,6 @@ static __attribute__((noinline)) bool check_input_constexpr_finish(CheckInputRea
         {
             const uint32_t name = parser->tokens.names[declaration];
             reader->linked_types[name] = qualified;
-            if (reader->deferred != 0)
-            {
-                check_deferred_linked(reader, name, declaration);
-            }
         }
     }
     const uint8_t kind = valid ? type_kind(types, type_strip_aligned(types, qualified)) : BUSTER_TYPE_KIND_VOID;
@@ -1378,10 +1362,6 @@ static bool check_input_initializer_finish(CheckInputReader* reader, uint32_t de
             if (check_input_linkage(reader->declaration_bits, declaration) != 0)
             {
                 reader->linked_types[name] = type;
-                if (reader->deferred != 0)
-                {
-                    check_deferred_linked(reader, name, declaration);
-                }
             }
         }
     }

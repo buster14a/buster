@@ -3031,7 +3031,8 @@ static void tier0_generate_function(Tier0Program* program, uint32_t index, uint6
 // The program of a seed: its globals (scalars of every class, and arrays), then its functions, the entry last, into
 // columns from `arena` (sized from the options), and its C text with every name prefixed by `prefix`. Returns false if
 // something didn't fit, which a larger arena fixes.
-static bool tier0_generate_program(Tier0Program* program, Arena* arena, uint64_t seed, Tier0ProgramOptions options, const char* prefix)
+// Unused in the complete driver since streaming.c went: the backend unit's tests and benchmarks call it.
+__attribute__((unused)) static bool tier0_generate_program(Tier0Program* program, Arena* arena, uint64_t seed, Tier0ProgramOptions options, const char* prefix)
 {
     memset(program, 0, sizeof(*program));
     if (options.entry_repetitions > BUSTER_TIER0_GENERATE_ENTRY_REPETITIONS)
@@ -3308,7 +3309,7 @@ struct Tier0Functions
     AbiLocation* hidden_parameters;
 };
 
-static bool tier0_program_functions(const Tier0Program* program, const Tier0Tables* tables, Arena* arena, Tier0Functions* functions)
+__attribute__((unused)) static bool tier0_program_functions(const Tier0Program* program, const Tier0Tables* tables, Arena* arena, Tier0Functions* functions)
 {
     const uint32_t function_count = program->function_count;
     const uint32_t signatures = function_count + program->call_count;

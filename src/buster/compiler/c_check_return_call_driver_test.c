@@ -91,7 +91,7 @@ static void check_test_driver_return_calls(CheckTest* test, const char* clang, c
             check_test_expect(test, made, "return-call fixture is written");
             const uint32_t expected = policy >= 2 ? 0 : cases[c].warnings;
             const uint32_t reference = policy >= 2 ? 0 : cases[c].clang_warnings;
-            for (uint32_t route = 0; made && route < 4; route += 1)
+            for (uint32_t route = 0; made && route < 3; route += 1)
             {
                 char* arguments[14] = { (char*)(route == 0 ? clang : executable != NULL ? executable : "/proc/self/exe"),
                                         "-std=gnu17", "-fsyntax-only", "-fno-caret-diagnostics", path };
@@ -102,15 +102,6 @@ static void check_test_driver_return_calls(CheckTest* test, const char* clang, c
                 }
                 if (route == 2)
                 {
-                    arguments[used++] = "--scalar";
-                }
-                else if (route == 3)
-                {
-                    arguments[used++] = "--deferred-bodies";
-                    arguments[used++] = "--lanes";
-                    arguments[used++] = "2";
-                    arguments[used++] = "--worker-budget";
-                    arguments[used++] = "2";
                 }
                 char* text = NULL;
                 const int status = check_test_driver_spawn(arguments, &text);

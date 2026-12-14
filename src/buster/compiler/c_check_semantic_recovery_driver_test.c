@@ -97,17 +97,16 @@ static void check_test_driver_attribute_recovery(CheckTest* test, const char* cl
                 for (uint32_t mode = 0; lines && mode < 3; mode += 1)
                 {
                     arguments[0] = (char*)executable;
-                    arguments[7] = mode == 1 ? "--scalar" : NULL;
+                    arguments[7] = NULL;
                     bool preserved = true;
                     if (mode == 2)
                     {
                         arguments[2] = "-c";
-                        arguments[7] = "--deferred-bodies";
-                        arguments[8] = "--lanes";
-                        arguments[9] = "2";
-                        arguments[10] = "-o";
-                        arguments[11] = object;
-                        arguments[12] = NULL;
+                        arguments[7] = "--lanes";
+                        arguments[8] = "2";
+                        arguments[9] = "-o";
+                        arguments[10] = object;
+                        arguments[11] = NULL;
                         preserved = parse_test_write(object, sentinel, sizeof(sentinel) - 1);
                     }
                     char* actual = NULL;
@@ -153,8 +152,8 @@ static void check_test_driver_attribute_recovery(CheckTest* test, const char* cl
 #include "c_check_suppress_recovery_driver_test.c"
 // #2449: a repeated function definition with an alias retains both declaration and body conflicts around the
 // alias handler's error. Original runtime cases include the neighbouring valid and one-error forms, late attributes,
-// C23 spelling and macros. Every rejected compile preserves an existing output, through either reader and deferred
-// bodies, while the valid alias still compiles.
+// C23 spelling and macros. Every rejected compile preserves an existing output, through either reader and multiple
+// lanes, while the valid alias still compiles.
 static void check_test_driver_alias_redefinition(CheckTest* test, const char* clang, const char* executable, const char* directory)
 {
     char source[PATH_MAX];
@@ -192,11 +191,9 @@ static void check_test_driver_alias_redefinition(CheckTest* test, const char* cl
                     uint32_t count = 7;
                     if (mode == 1 || mode == 3)
                     {
-                        actual_arguments[count++] = "--scalar";
                     }
                     if (mode >= 4)
                     {
-                        actual_arguments[count++] = "--deferred-bodies";
                         actual_arguments[count++] = "--lanes";
                         actual_arguments[count++] = mode == 4 ? "1" : "3";
                     }
@@ -323,6 +320,15 @@ static void check_test_driver_semantic_recovery(CheckTest* test, const char* cla
         "__attribute__((constructor(\"x\"))) void a9(void);\n__attribute__((visibility(1))) int a10;\nvoid u(void) { a5(1); a6(2); }\n",
         // An enumerator's attribute of no enumerator's subject.
         "enum G { G0 __attribute__((mode(SI))), G1 __attribute__((mode(SI))) };\n",
+        // Invalid _BitInt widths and _Atomic operands (#4855, #4856): clang's messages at the specifiers, later
+        // declarations still checked.
+        "unsigned _BitInt(0) a;\n"
+        "_BitInt(1) b;\n"
+        "unsigned _BitInt(8388609) c;\n"
+        "_Atomic(void) d;\n"
+        "_Atomic(int[3]) e;\n"
+        "_Atomic(unsigned _BitInt(3)) f;\n"
+        "int ok(void) { return 1; }\n",
         // Phase 2: a redeclaration that conflicts with the visible declaration is dropped, its name's later uses finding
         // the earlier one, with clang's wording and note for each kind of conflict.
         "int a;\nfloat a;\nint b = 1;\ndouble b = 2;\nextern int c;\nextern float c;\nextern int d;\nfloat d;\n"
@@ -1597,13 +1603,11 @@ static void check_test_driver_semantic_recovery(CheckTest* test, const char* cla
                     char** spawned = arguments;
                     if (mode == 1)
                     {
-                        arguments[at++] = "--scalar";
                         arguments[at] = NULL;
                     }
                     else if (mode_lanes[mode] != NULL)
                     {
                         at = compile_count;
-                        compile[at++] = "--deferred-bodies";
                         compile[at++] = "--lanes";
                         compile[at++] = (char*)mode_lanes[mode];
                         compile[at] = NULL;
@@ -1639,7 +1643,7 @@ static void check_test_driver_semantic_recovery(CheckTest* test, const char* cla
         for (uint32_t scalar = 0; made && scalar < 2; scalar += 1)
         {
             unlink(object);
-            char* arguments[] = { (char*)executable, "-std=gnu17", "-c", source, "-o", object, scalar != 0 ? "--scalar" : NULL, NULL };
+            char* arguments[] = { (char*)executable, "-std=gnu17", "-c", source, "-o", object, NULL, NULL };
             char* text = NULL;
             const int status = check_test_driver_spawn(arguments, &text);
             const bool written = access(object, F_OK) == 0;

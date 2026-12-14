@@ -534,17 +534,15 @@ static void check_test_target_versions_diagnostics(CheckTest* test, const char* 
         char description[4096];
         snprintf(description, sizeof(description), "target versions %u: clang's lines read", unit);
         check_test_expect(test, made && lines, description);
-        // The vector path, the scalar one, and the vector one with the bodies deferred (a unit with a multiversioned
-        // function is read in source order all the same).
-        for (uint32_t scalar = 0; lines && scalar < 3; scalar += 1)
+        for (uint32_t scalar = 0; lines && scalar < 2; scalar += 1)
         {
             arguments[0] = (char*)executable;
-            arguments[option != NULL ? 6 : 5] = scalar == 1 ? "--scalar" : scalar == 2 ? "--deferred-bodies" : NULL;
+            arguments[option != NULL ? 6 : 5] = NULL;
             char* actual = NULL;
             const int status = check_test_driver_spawn(arguments, &actual);
             const bool same = actual != NULL && check_test_diagnostic_lines(actual, actual_lines, LINES) && strcmp(expected_lines, actual_lines) == 0;
             snprintf(description, sizeof(description), "target versions %u (%s%s%s), %s: status %d (clang %d), lines\n%s(clang\n%s)", unit,
-                     option != NULL ? option : "", option != NULL ? " " : "", text, scalar == 1 ? "scalar" : scalar == 2 ? "deferred" : "vector", status, oracle, actual_lines, expected_lines);
+                     option != NULL ? option : "", option != NULL ? " " : "", text, scalar == 1 ? "scalar" : "vector", status, oracle, actual_lines, expected_lines);
             check_test_expect(test, same && (status != 0) == (oracle != 0), description);
             free(actual);
         }
@@ -817,7 +815,7 @@ static void check_test_target_versions_objects(CheckTest* test, const char* clan
         }
         else
         {
-            char* arguments[] = { (char*)executable, "-std=gnu17", "-O0", "-w", "-g", "-c", together, "-o", debug_object, p == 3 ? "--scalar" : NULL, NULL };
+            char* arguments[] = { (char*)executable, "-std=gnu17", "-O0", "-w", "-g", "-c", together, "-o", debug_object, NULL };
             char* output = NULL;
             const bool compiled = check_test_driver_spawn(arguments, &output) == 0;
             free(output);
@@ -956,7 +954,7 @@ static void check_test_target_versions_models(CheckTest* test, const char* clang
             snprintf(object, sizeof(object), "%s/target-model-%u.o", directory, b);
             snprintf(built, sizeof(built), "%s/target-model-%u", directory, b);
             char* arguments[20] = { (char*)(b == 0 ? clang : executable), "-std=gnu17", "-O0", "-w", "-c", defines[0], defines[1], defines[2], defines[3], defines[4],
-                                    defines[5], defines[6], path, "-o", object, b == 2 ? "--scalar" : NULL, NULL };
+                                    defines[5], defines[6], path, "-o", object, NULL };
             char* text = NULL;
             unlink(object);
             const bool compiled = check_test_driver_spawn(arguments, &text) == 0;

@@ -39,26 +39,6 @@ static bool tier1_select_initialized(void);
 #include <sys/stat.h>
 #include <unistd.h>
 
-// The node machine's transition table (#2524, c_check_node_machine_type.c), the checker unit's alone; another unit's bake
-// has none to build.
-static bool bake_node_machine_initialize(void)
-{
-#if BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER)
-    return node_machine_tables_initialize();
-#else
-    return true;
-#endif
-}
-
-static bool bake_node_machine_ready(void)
-{
-#if BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER)
-    return node_machine_tables_ready;
-#else
-    return true;
-#endif
-}
-
 #define BUSTER_BAKE_PAGE 4096
 #define BUSTER_BAKE_REPORTED 16
 #define BUSTER_BAKE_RANGES 16
@@ -322,7 +302,7 @@ static bool bake_build(const BakeImage* image)
     {
         memset(__start_buster_baked, 0, bake_section_size());
         const bool built = x86_encoder_initialize() && x86_semantics_initialize() && x86_zen5_initialize() && tier0_initialize() && unwind_initialize() &&
-                           tier1_select_initialize() && parse_tables_initialize() && check_lower_runtime_names_initialize() && bake_node_machine_initialize() &&
+                           tier1_select_initialize() && parse_tables_initialize() && check_lower_runtime_names_initialize() &&
                            check_asm_index_initialize() && builtin_intrinsic_table_initialize() && x86_disassembler_initialize() &&
                            assembly_forms_initialize();
         const uint64_t changed = outside_checked ? bake_hashes(image, NULL, before) : 0;
@@ -624,12 +604,11 @@ static int run_baked_tables_test(int argc, char** argv)
     // without build.sh), which builds the tables when it runs.
     const bool tier1_ready = tier1_select_initialized();
     const bool parser_ready = parse_tables_initialized();
-    const bool machine_ready = bake_node_machine_ready();
     const bool initialized = result == 0 && (x86_encoder_initialized || x86_semantics_initialized || x86_zen5_initialized || tier0_initialized ||
-                                             unwind_ready || tier1_ready || parser_ready || check_lower_runtime_names_ready || machine_ready ||
+                                             unwind_ready || tier1_ready || parser_ready || check_lower_runtime_names_ready ||
                                              check_asm_index_ready || builtin_intrinsic_table_ready || x86_decode_initialized || assembly_forms_ready);
     const bool complete = initialized && x86_encoder_initialized && x86_semantics_initialized && x86_zen5_initialized && tier0_initialized &&
-                          unwind_ready && tier1_ready && parser_ready && check_lower_runtime_names_ready && machine_ready && check_asm_index_ready &&
+                          unwind_ready && tier1_ready && parser_ready && check_lower_runtime_names_ready && check_asm_index_ready &&
                           builtin_intrinsic_table_ready && x86_decode_initialized && assembly_forms_ready;
     uint8_t* first = result == 0 ? malloc(bake_section_size()) : NULL;
     if (argc != 1 && !verify_pie)

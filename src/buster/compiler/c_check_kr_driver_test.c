@@ -32,7 +32,7 @@ static void check_test_kr_sequence(const char* text, char* sequence, uint32_t ca
     sequence[used] = 0;
 }
 
-static void check_test_driver_kr_policy(CheckTest* test, const char* clang, const char* executable, const char* directory, bool lazy)
+static void check_test_driver_kr_policy(CheckTest* test, const char* clang, const char* executable, const char* directory)
 {
     static const char definition[] = "int f(a)int a;{return a;}\n";
     static const char atomic_definition[] = "int f(a,b,c,p)_Atomic(short) a;_Atomic(unsigned char) b;_Atomic(float) c;_Atomic(int*) p;"
@@ -170,16 +170,12 @@ static void check_test_driver_kr_policy(CheckTest* test, const char* clang, cons
                               check_test_implicit_count(expected, ": error:") == cases[c].errors &&
                               (cases[c].warnings + cases[c].errors == 0 || deprecated || arity_warning),
                               "Clang establishes the independent K&R policy status and exact counts");
-            if (lazy)
-            {
-                arguments[count++] = "-flazy-system-headers";
-            }
             for (uint32_t scalar = 0; scalar < 2; scalar += 1)
             {
                 char* actual = NULL;
                 arguments[0] = (char*)executable;
                 arguments[6] = objects[scalar];
-                arguments[count] = scalar == 0 ? "--scalar" : NULL;
+                arguments[count] = NULL;
                 arguments[count + 1] = NULL;
                 unlink(objects[scalar]);
                 const int status = check_test_driver_spawn(arguments, &actual);
@@ -246,7 +242,7 @@ static void check_test_driver_kr_merge_abi(CheckTest* test, const char* clang, c
     check_test_expect(test, valid, "Clang establishes the merged K&R definitions' results");
     for (uint32_t scalar = 0; valid && scalar < 2; scalar += 1)
     {
-        char* ours[] = { (char*)executable, "-std=gnu17", "-w", "-c", sources[0], "-o", objects[0], scalar == 0 ? "--scalar" : NULL, NULL };
+        char* ours[] = { (char*)executable, "-std=gnu17", "-w", "-c", sources[0], "-o", objects[0], NULL };
         char* theirs[] = { (char*)clang, "-std=gnu17", "-w", "-c", sources[1], "-o", objects[1], NULL };
         char* link[] = { (char*)clang, objects[0], objects[1], "-o", program, NULL };
         bool ran = object_test_run(ours, out, err) == 0 && object_test_run(theirs, out, err) == 0 && object_test_run(link, out, err) == 0 &&

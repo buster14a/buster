@@ -36,20 +36,13 @@ static void check_test_driver_symbol_pragmas(CheckTest* test, const char* clang,
     snprintf(program, sizeof(program), "%s/symbol-pragmas", directory);
     const bool written = parse_test_write(path, source, sizeof(source) - 1);
     check_test_expect(test, written, "symbol pragma link fixture is written");
-    for (uint32_t pass = 0; written && pass < 5; pass += 1)
+    for (uint32_t pass = 0; written && pass < 3; pass += 1)
     {
-        const bool scalar = pass == 2 || pass == 4;
-        const bool lazy = pass >= 3;
         char* diagnostics = NULL;
         char* arguments[] = { (char*)(pass == 0 ? clang : executable), "-std=gnu17", "-O0", "-c", path, "-o", object,
-                              lazy ? "-flazy-system-headers" : "-fno-lazy-system-headers", scalar ? "--scalar" : NULL, NULL };
-        // Clang has no lazy-system-headers driver option.
-        if (pass == 0)
-        {
-            arguments[7] = NULL;
-        }
+                              NULL, NULL };
         const bool compiled = check_test_driver_spawn(arguments, &diagnostics) == 0;
-        check_test_expect(test, compiled, "symbol pragmas compile through Clang and scalar/vector eager/lazy paths");
+        check_test_expect(test, compiled, "symbol pragmas compile through Clang and scalar/vector paths");
         if (!compiled)
         {
             fprintf(stderr, "symbol pragma pass %u: %s\n", pass, diagnostics != NULL ? diagnostics : "");
@@ -84,49 +77,6 @@ static void check_test_driver_symbol_pragmas(CheckTest* test, const char* clang,
             free(diagnostics);
         }
     }
-    // A real unreferenced system-header body must be selected out in the lazy route. An unrelated skipped body
-    // must not suppress file-scope pragma metadata; a skipped earlier spelling of the same name must fail closed.
-    char header[512];
-    snprintf(header, sizeof(header), "%s/symbol-lazy.h", directory);
-    static const char unrelated_header[] = "#pragma GCC system_header\nstatic inline int unused_system(void){return 7;}\n";
-    static const char unrelated_source[] = "#include \"symbol-lazy.h\"\n#pragma weak lazy_weak\n#pragma redefine_extname lazy_name lazy_export\nint lazy_weak(void){return 3;}\nint lazy_name=4;\n";
-    bool prepared = parse_test_write(header, unrelated_header, sizeof(unrelated_header) - 1) &&
-                    parse_test_write(path, unrelated_source, sizeof(unrelated_source) - 1);
-    check_test_expect(test, prepared, "unrelated lazy symbol pragma fixture is written");
-    for (uint32_t pass = 0; prepared && pass < 3; pass += 1)
-    {
-        unlink(object);
-        char* diagnostics = NULL;
-        char* arguments[] = { (char*)executable, "-std=gnu17", "-c", path, "-o", object,
-                              pass == 0 ? "-fno-lazy-system-headers" : "-flazy-system-headers", pass == 2 ? "--scalar" : NULL, NULL };
-        const bool compiled = check_test_driver_spawn(arguments, &diagnostics) == 0;
-        uint16_t weak = UINT16_MAX;
-        uint16_t renamed = UINT16_MAX;
-        uint16_t stale = UINT16_MAX;
-        check_test_expect(test, compiled && check_test_visibility_symbol(object, "lazy_weak", &weak) && weak == (uint16_t)(STB_WEAK << 8) &&
-                                check_test_visibility_symbol(object, "lazy_export", &renamed) && renamed == (uint16_t)(STB_GLOBAL << 8) &&
-                                !check_test_visibility_symbol(object, "lazy_name", &stale),
-                          "symbol pragmas survive an unrelated deferred system-header body");
-        if (!compiled)
-        {
-            fprintf(stderr, "symbol pragma lazy pass %u: %s\n", pass, diagnostics != NULL ? diagnostics : "");
-        }
-        free(diagnostics);
-    }
-    static const char hidden_header[] = "#pragma GCC system_header\nstatic inline int unused_system(void){return late_f;}\n";
-    static const char hidden_source[] = "extern int late_f;\n#include \"symbol-lazy.h\"\n#pragma weak late_f\n";
-    prepared = parse_test_write(header, hidden_header, sizeof(hidden_header) - 1) && parse_test_write(path, hidden_source, sizeof(hidden_source) - 1);
-    for (uint32_t scalar = 0; prepared && scalar < 2; scalar += 1)
-    {
-        char* diagnostics = NULL;
-        char* arguments[] = { (char*)executable, "-std=gnu17", "-c", path, "-o", object, "-flazy-system-headers", scalar ? "--scalar" : NULL, NULL };
-        const int status = check_test_driver_spawn(arguments, &diagnostics);
-        check_test_expect(test, status == 1 && diagnostics != NULL && strstr(diagnostics, "unsupported semantic") != NULL,
-                          "a hidden earlier spelling of the pragma name fails closed in lazy mode");
-        free(diagnostics);
-    }
-    check_test_expect(test, prepared, "lazy symbol pragma fixtures are written");
-    unlink(header);
     unlink(path);
     unlink(partner);
     unlink(object);
@@ -199,7 +149,7 @@ static void check_test_driver_weak_alias_diagnostic_suite(CheckTest* test, const
                 for (uint32_t mode = 0; lines[0] && lines[1] && mode < 6; mode += 1)
                 {
                     const bool emitting = mode >= 2;
-                    const bool deferred = mode >= 4;
+                    const bool laned = mode >= 4;
                     const uint32_t action = emitting ? 1 : 0;
                     const bool rejected = fixture->rejected && (!codegen || emitting);
                     char* actual = NULL;
@@ -208,16 +158,14 @@ static void check_test_driver_weak_alias_diagnostic_suite(CheckTest* test, const
                     uint32_t count = 6;
                     if (mode == 1 || mode == 3)
                     {
-                        arguments[count++] = "--scalar";
                     }
                     if (emitting)
                     {
                         arguments[count++] = "-o";
                         arguments[count++] = object;
                     }
-                    if (deferred)
+                    if (laned)
                     {
-                        arguments[count++] = "--deferred-bodies";
                         arguments[count++] = "--lanes";
                         arguments[count++] = mode == 4 ? "1" : "3";
                     }
@@ -347,11 +295,9 @@ static void check_test_driver_weak_alias_common(CheckTest* test, const char* cla
                 uint32_t count = 9;
                 if ((mode & 1u) != 0)
                 {
-                    arguments[count++] = "--scalar";
                 }
                 if (mode >= 2)
                 {
-                    arguments[count++] = "--deferred-bodies";
                     arguments[count++] = "--lanes";
                     arguments[count++] = mode < 4 ? "1" : "3";
                 }
@@ -411,8 +357,7 @@ static void check_test_driver_weak_alias_common(CheckTest* test, const char* cla
 // objects must be the same bytes, linked and run as clang's object: the shapes whose A the unit declares, and clang's
 // clones of T's declaration (an A never declared, of a function or a variable, a static, a T defined later; an A declared
 // before the pragma, never named, of another kind, type, thread-local storage or with a section); an A that is an alias
-// already, which keeps its own; and the warning for a T never declared, line for line clang's. Deferred runs must retain
-// each target and publish its alias exactly as the eager reader does.
+// already, which keeps its own; and the warning for a T never declared, line for line clang's.
 static void check_test_driver_weak_aliases(CheckTest* test, const char* clang, const char* executable, const char* directory)
 {
     static const char source[] =
@@ -431,7 +376,7 @@ static void check_test_driver_weak_aliases(CheckTest* test, const char* clang, c
         "t", "w_storage", "s", "a", "v", "ps", "b", "c", "later", "main", "u1", "u2", "u3", "u4", "k1", "k2", "k3", "k4", "k5", "k6", "st", "other", "tls_t",
     };
     char path[512];
-    static const char* const modes[] = { "clang", "vector", "scalar", "deferred-one-lane", "deferred-three-lanes", "debug" };
+    static const char* const modes[] = { "clang", "vector", "scalar", "one-lane", "three-lanes", "debug" };
     char objects[BUSTER_ARRAY_LENGTH(modes)][512] = { { 0 } };
     char programs[BUSTER_ARRAY_LENGTH(modes)][512] = { { 0 } };
     char captured[BUSTER_ARRAY_LENGTH(modes)][256] = { { 0 } };
@@ -446,10 +391,10 @@ static void check_test_driver_weak_aliases(CheckTest* test, const char* clang, c
         snprintf(objects[p], sizeof(objects[p]), "%s/weak-aliases-%u.o", directory, p);
         snprintf(programs[p], sizeof(programs[p]), "%s/weak-aliases-%u", directory, p);
         char* text = NULL;
-        const bool deferred = p == 3 || p == 4;
+        const bool laned = p == 3 || p == 4;
         char* arguments[] = { (char*)(p == 0 ? clang : executable), "-std=gnu17", "-O0", "-c", path, "-o", objects[p],
-                              deferred ? "--deferred-bodies" : p == 2 ? "--scalar" : p == 5 ? "-g" : NULL,
-                              deferred ? "--lanes" : NULL, p == 3 ? "1" : p == 4 ? "3" : NULL, NULL };
+                              laned ? "--lanes" : p == 5 ? "-g" : NULL,
+                              p == 3 ? "1" : p == 4 ? "3" : NULL, NULL };
         const bool compiled = check_test_driver_spawn(arguments, &text) == 0;
         check_test_expect(test, compiled, "weak alias pragmas compile through clang and every checker path");
         if (!compiled)
@@ -499,7 +444,7 @@ static void check_test_driver_weak_aliases(CheckTest* test, const char* clang, c
     for (uint32_t p = 0; shape && p < 2; p += 1)
     {
         char* ours = NULL;
-        char* arguments[] = { (char*)executable, "-std=gnu17", "-fsyntax-only", path, p == 1 ? "--scalar" : NULL, NULL };
+        char* arguments[] = { (char*)executable, "-std=gnu17", "-fsyntax-only", path, NULL };
         const int status = check_test_driver_spawn(arguments, &ours);
         check_test_expect(test, status == clang_status && ours != NULL && theirs != NULL && strstr(ours, "warning: weak identifier 'undeclared_target' never declared") != NULL &&
                                 strstr(theirs, "1:14: warning: weak identifier 'undeclared_target' never declared") != NULL && strstr(ours, "1:14:") != NULL,

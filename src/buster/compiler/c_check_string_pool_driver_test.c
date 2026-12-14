@@ -52,7 +52,6 @@ static void check_test_driver_selected_initializer_pool(CheckTest* test, const c
         uint32_t count = 1;
         if (scalar)
         {
-            arguments[count++] = "--scalar";
         }
         if (all)
         {
@@ -189,7 +188,6 @@ static void check_test_driver_string_pool(CheckTest* test, const char* clang, co
         uint32_t count = 1;
         if (scalar)
         {
-            arguments[count++] = "--scalar";
         }
         if (tier1)
         {

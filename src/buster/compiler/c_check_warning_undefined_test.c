@@ -145,7 +145,6 @@ static void check_test_warning_undefined(CheckTest* test)
         const uint32_t wanted = (fixture->names[0] != NULL) + (fixture->names[1] != NULL);
         for (uint32_t mode = 0; mode < 4; mode += 1)
         {
-            const uint32_t scalar = mode & 1;
             static InternTable identifiers;
             static Preprocessor pp;
             static Parser parser;
@@ -156,7 +155,7 @@ static void check_test_warning_undefined(CheckTest* test)
             Arena scratch = arena_reserve(UINT64_C(1) << 26);
             const PPOptions preprocessing = { .language = { .standard = 2017, .gnu = true }, .semantic_pragmas = true,
                                               .no_standard_includes = true, .quiet = true };
-            const ParseOptions parsing = { .extension_metadata = true, .scalar = scalar != 0, .tree_only = mode >= 2 };
+            const ParseOptions parsing = { .extension_metadata = true, .tree_only = mode >= 2 };
             const CheckOptions checking = { .verify = true };
             CheckInput input = { 0 };
             CheckStream stream = { 0 };

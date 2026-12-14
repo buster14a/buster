@@ -1096,13 +1096,7 @@ static IrCheck ssa_ir_promote(const IrFunction* input, Arena* output, Arena* scr
     return ssa_ir_promote_path(input, output, scratch, result, 0, false, 0, true);
 }
 
-// ssa_ir_promote's, of a function a full verification has passed since its last change (#1379).
-static __attribute__((unused)) IrCheck ssa_ir_promote_verified_input(const IrFunction* input, Arena* output, Arena* scratch, IrFunction* result)
-{
-    return ssa_ir_promote_path(input, output, scratch, result, 0, true, 0, true);
-}
-
-// ssa_ir_promote's or ssa_ir_promote_verified_input's (`input_verified`), with the result's CFG in `output` too, which
+// ssa_ir_promote's (`input_verified` when a full verification passed since the last change), with the result's CFG in `output` too, which
 // the output's verification built: `graph` (or null) is the promoted function's while it is unchanged (#1379). Without
 // `check_output` the output isn't verified, and its graph is built unchecked.
 static __attribute__((unused)) IrCheck ssa_ir_promote_graph(const IrFunction* input, bool input_verified, Arena* output, Arena* scratch, IrFunction* result, IrCfg* graph,

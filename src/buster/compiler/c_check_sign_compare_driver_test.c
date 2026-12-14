@@ -97,7 +97,7 @@ static void check_test_driver_sign_compare(CheckTest* test, const char* clang, c
             const int expected_status = errors != 0 ? 1 : 0;
             char reference[8192] = { 0 };
             bool reference_fits = false;
-            for (uint32_t route = 0; written && route < 4; route += 1)
+            for (uint32_t route = 0; written && route < 3; route += 1)
             {
                 char* arguments[24] = { (char*)(route == 0 ? clang : executable != NULL ? executable : "/proc/self/exe"),
                                         "-std=gnu17", "-c", "-fno-caret-diagnostics", "-fno-color-diagnostics",
@@ -113,16 +113,6 @@ static void check_test_driver_sign_compare(CheckTest* test, const char* clang, c
                 }
                 if (route == 2)
                 {
-                    arguments[used++] = "--scalar";
-                }
-                else if (route == 3)
-                {
-                    arguments[used++] = "--deferred-bodies";
-                    arguments[used++] = "--lanes";
-                    arguments[used++] = "2";
-                    arguments[used++] = "--worker-budget";
-                    arguments[used++] = "2";
-                    arguments[used++] = "--time-stages";
                 }
                 arguments[used] = NULL;
                 unlink(object);
@@ -137,18 +127,16 @@ static void check_test_driver_sign_compare(CheckTest* test, const char* clang, c
                     memcpy(reference, lines, strlen(lines) + 1);
                 }
                 const bool same = route == 0 || (reference_fits && strcmp(reference, lines) == 0);
-                const bool deferred = route != 3 || (text != NULL && strstr(text, "time-check\tdeferred-lanes\t2\n") != NULL &&
-                                                     strstr(text, "time-check\tdeferred-merged\tyes\n") != NULL);
                 const bool good = fit && text != NULL && status == expected_status && counts.warnings == warnings &&
-                                  counts.errors == errors && counts.fatal == 0 && counts.notes == 0 && same && deferred &&
+                                  counts.errors == errors && counts.fatal == 0 && counts.notes == 0 && same &&
                                   (access(object, F_OK) == 0) == (status == 0);
                 snprintf(description, sizeof(description), "sign compare %s policy=%u route=%u: independent counts, status, admission and Clang lines",
                          cases[c].name, policy, route);
                 check_test_expect(test, good, description);
                 if (!good)
                 {
-                    fprintf(stderr, "  status %d expected %d; warnings %u expected %u; errors %u expected %u; notes %u; deferred %u\nClang lines:\n%s\nActual output:\n%s\n",
-                            status, expected_status, counts.warnings, warnings, counts.errors, errors, counts.notes, deferred,
+                    fprintf(stderr, "  status %d expected %d; warnings %u expected %u; errors %u expected %u; notes %u\nClang lines:\n%s\nActual output:\n%s\n",
+                            status, expected_status, counts.warnings, warnings, counts.errors, errors, counts.notes,
                             reference, text != NULL ? text : "(missing)");
                 }
                 free(text);

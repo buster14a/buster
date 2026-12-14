@@ -578,7 +578,7 @@ static void check_test_asm_capacity(CheckTest* test)
     CheckCorpusPath path = { 0 };
     bool ready = intern_initialize(&identifiers) && pp_initialize(&pp, &options, &identifiers) &&
                  pp_run_source(&pp, "asm-capacity.c", (const uint8_t*)source, sizeof(source) - 1) &&
-                 check_corpus_check(&path, &parser, &pp, false);
+                 check_corpus_check(&path, &parser, &pp);
     check_test_expect(test, ready, "typed assembly capacity source is accepted");
     Arena output = arena_reserve(UINT64_C(1) << 20);
     Arena scratch = arena_reserve(UINT64_C(1) << 20);
@@ -661,7 +661,7 @@ static void check_test_asm_empty_column(CheckTest* test)
             CheckCorpusPath path = { 0 };
             const bool ready = intern_initialize(&identifiers) && pp_initialize(&pp, &options, &identifiers) &&
                                pp_run_source(&pp, "asm-column.c", (const uint8_t*)sources[source], strlen(sources[source])) &&
-                               check_corpus_check(&path, &parser, &pp, scalar != 0);
+                               check_corpus_check(&path, &parser, &pp);
             check_test_expect(test, ready, "empty and populated asm token-column sources are accepted");
             if (ready)
             {
@@ -725,7 +725,7 @@ static bool check_test_asm_fixture(CheckTest* test, CheckCorpusTally* tally, con
             CheckCorpusPath result = { 0 };
             const bool prepared = intern_initialize(&identifiers) && pp_initialize(&pp, &options, &identifiers) &&
                                   pp_run_source(&pp, path, (const uint8_t*)source->source, strlen(source->source));
-            const bool accepted = prepared && check_corpus_check(&result, &parser, &pp, variant == 0);
+            const bool accepted = prepared && check_corpus_check(&result, &parser, &pp);
             const bool exact = prepared && !accepted && !result.resource && result.line == oracle.line && result.column == oracle.column &&
                                strcmp(result.message, oracle.message) == 0;
             check_test_expect(test, exact, source->name);
@@ -756,7 +756,7 @@ static void check_test_asm_label_metadata(CheckTest* test)
     CheckCorpusPath path = { 0 };
     const bool ready = intern_initialize(&identifiers) && pp_initialize(&pp, &options, &identifiers) &&
                        pp_run_source(&pp, "asm-label-metadata.c", (const uint8_t*)source, sizeof(source) - 1) &&
-                       check_corpus_check(&path, &parser, &pp, false);
+                       check_corpus_check(&path, &parser, &pp);
     check_test_expect(test, ready, "late labels after actual definitions preserve Clang acceptance");
     if (ready)
     {

@@ -90,7 +90,7 @@ static void cc_warning_option_run(CCCompatibilityTest* test, const char* name, c
         }
         for (uint32_t scalar = 0; scalar < (action == 0 ? 1u : 2u); scalar += 1)
         {
-            arguments[count] = scalar != 0 ? "--scalar" : NULL;
+            arguments[count] = NULL;
             arguments[count + 1] = NULL;
             // Only Clang needs the first two rendering switches. Buster already emits plain diagnostics without
             // option suffixes, and its C driver deliberately rejects unimplemented -f options.
@@ -264,10 +264,10 @@ static void cc_compat_warning_capabilities(CCCompatibilityTest* test)
         cc_compat_expect(test, stdin_written && run.status != 0 && run.errors != NULL && strstr(run.errors, "unsupported warning option '-Wshadow'") != NULL &&
                          strstr(run.errors, "source must not be checked") == NULL, "an unsupported warning request refuses stdin before source checking");
         cc_compat_release(&run);
-        const char* deferred[] = { "-fsyntax-only", "--lanes", "2", "--deferred-bodies", "-Wshadow", "warning-capabilities.c", NULL };
-        run = cc_compat_run(test, test->compiler, NULL, deferred);
+        const char* multi_lane[] = { "-fsyntax-only", "--lanes", "2", "-Wshadow", "warning-capabilities.c", NULL };
+        run = cc_compat_run(test, test->compiler, NULL, multi_lane);
         cc_compat_expect(test, run.status != 0 && run.errors != NULL && strstr(run.errors, "unsupported warning option '-Wshadow'") != NULL,
-                         "a deferred multi-lane command refuses an unsupported warning before scheduling");
+                         "a multi-lane command refuses an unsupported warning before scheduling");
         cc_compat_release(&run);
         const char* missing[] = { "-c", "-Wvla", "warning-capability-missing.c", "-o", "warning-capability-new.o", "-MD", NULL };
         run = cc_compat_run(test, test->compiler, NULL, missing);
@@ -713,7 +713,7 @@ static void cc_compat_warning_options(CCCompatibilityTest* test)
         cc_warning_option_run(test, "option operand", operand, NULL, 0, 0, false);
         for (uint32_t scalar = 0; scalar < 2; scalar += 1)
         {
-            const char* after_dash[] = { "-fsyntax-only", "-Werror", "-x", "c", scalar != 0 ? "--scalar" : "-pipe", "--", "-Wbuster-unknown-1467", NULL };
+            const char* after_dash[] = { "-fsyntax-only", "-Werror", "-x", "c", "-pipe", "--", "-Wbuster-unknown-1467", NULL };
             CCCompatibilityRun path = cc_compat_run(test, test->compiler, NULL, after_dash);
             cc_compat_expect(test, dash_file && path.status == 0 && path.errors != NULL && path.errors[0] == 0,
                              "a post-double-dash input is not an unknown warning option");
@@ -721,7 +721,7 @@ static void cc_compat_warning_options(CCCompatibilityTest* test)
             // An unknown-warning error cannot overwrite a previously published object or dependency file.
             const bool kept = cc_compat_write(test, "warning-options.o", "previous object\n") && cc_compat_write(test, "warning-options.d", "previous dependencies\n");
             const char* compile[] = { "-c", "-MD", "-Werror=unknown-warning-option", "-Wbuster-unknown-1467", "warning-options.c",
-                                      "-o", "warning-options.o", scalar != 0 ? "--scalar" : "-pipe", NULL };
+                                      "-o", "warning-options.o", "-pipe", NULL };
             CCCompatibilityRun failed = cc_compat_run(test, test->compiler, NULL, compile);
             char* object = cc_compat_read(test, "warning-options.o");
             char* dependency = cc_compat_read(test, "warning-options.d");

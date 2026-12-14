@@ -115,7 +115,7 @@ nothing, since the queue tested it before it landed.
   - the `native` plain row (#2032; the `x86-64` rows are gone with the scalar
     host, #2924);
   - the vector pool;
-  - the three fuzz campaigns.
+  - the three fuzz campaigns, in one drawn job (#4616).
 
   It takes its own run-id concurrency group. Like a pull request's run, it
   stops at its first failure (the owner's choice on 2026-11-12):
@@ -123,7 +123,8 @@ nothing, since the queue tested it before it landed.
     preparation. Preparation can start as soon as the selector and evidence
     jobs admit hosted work;
   - its rows, shards, vector draws and the fuzz campaigns' draws fail fast,
-    each within its own matrix;
+    each within its own matrix, and the fuzz job stops at its first failed
+    campaign;
   - each shard stops at its first failing command (`parallel --fail-fast`,
     #2703), as a pull request's does;
   - once its test rows or fuzz campaigns have failed, `stop-tests` or
@@ -368,8 +369,11 @@ but no longer repeats the full suite on every candidate. Diagnostic
 builds default to `-O3`, frames and line information, with fatal symbolized detector
 proofs and child-report auditing. `BUSTER_FUZZ_AVAILABLE=1` adds in-process
 coverage and the `--fuzz` driver override; `BUSTER_FUZZ_ENTRY=FILE.c` replaces
-its byte-input callback. Hosted frontend, ELF and crash/replay campaigns gate
-the same runs. The hosted matrix runs at `-O3` throughout;
+its byte-input callback, a definition of `main.c`'s unit alone, so that
+switching it recompiles that unit and relinks (#4616). Hosted frontend, ELF and
+crash/replay campaigns gate the same runs, in order in one drawn job's tree for
+the explicit vector target; each later campaign's build must compile `main.c`
+alone, and only a failed run uploads the executables. The hosted matrix runs at `-O3` throughout;
 `BUSTER_SANITIZER_OPTIMIZATION=1|2|3` remains available for explicit diagnostic builds.
 See `docs/ci.md` for usage and the precise coverage boundaries.
 After all the hosted variants and fuzz jobs a run has pass on the same triggering revision, Benchpress

@@ -1093,7 +1093,7 @@ static bool check_input_literal_table_prepare(CheckInputReader* reader, uint32_t
     // A block-scope static (#1383) has a file-scope table's grammar and payload; its object keeps its block-scope name and
     // no linkage. Only the source-order reader takes it: the tables are kept in declaration order for the initializers'
     // merge (check_initializers), which a deferred unit's lanes, whose tables aren't the top level's, would break.
-    const bool block_static = reader->function_body != BUSTER_CHECK_NONE && reader->deferred == NULL && !reader->lane &&
+    const bool block_static = reader->function_body != BUSTER_CHECK_NONE && !reader->lane &&
                               check_input_bit(input->declaration_bits, declaration, BUSTER_CHECK_BITS_STATIC) &&
                               !check_input_bit(input->declaration_bits, declaration, BUSTER_CHECK_BITS_THREAD_LOCAL);
     bool eligible = !reader->literal_tables_disabled && (reader->function_body == BUSTER_CHECK_NONE || block_static) &&

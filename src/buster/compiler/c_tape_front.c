@@ -1001,46 +1001,6 @@ static void front_hrec_read_exist_str(TapeFront* F, const uint8_t* name, uint32_
 static void front_hrec_note_consumed(TapeFront* F, const FrontTok* tok);
 #endif
 
-// A measuring build's clock (BUSTER_FRONT_CLOCK): the time-stamp counter's ticks by what the front is doing, each
-// tick charged to the innermost activity.
-#define BUSTER_FRONT_CLOCK_OTHER 0u
-#define BUSTER_FRONT_CLOCK_LEX 1u
-#define BUSTER_FRONT_CLOCK_RESOLVE 2u
-#define BUSTER_FRONT_CLOCK_ENGINE 3u
-#define BUSTER_FRONT_CLOCK_DEFINE 4u
-#define BUSTER_FRONT_CLOCK_CONDITION 5u
-#define BUSTER_FRONT_CLOCK_SKIP 6u
-#define BUSTER_FRONT_CLOCK_INCLUDE 7u
-#define BUSTER_FRONT_CLOCK_DIRECTIVE 8u
-#define BUSTER_FRONT_CLOCK_COUNT 9u
-#ifdef BUSTER_FRONT_CLOCK
-static uint64_t front_clock_ticks[BUSTER_FRONT_CLOCK_COUNT];
-static uint64_t front_clock_last;
-static uint32_t front_clock_current;
-static inline uint32_t front_clock(uint32_t activity)
-{
-    const uint64_t now = __rdtsc();
-    const uint32_t before = front_clock_current;
-    front_clock_ticks[before] += now - front_clock_last;
-    front_clock_last = now;
-    front_clock_current = activity;
-    return before;
-}
-#else
-static inline uint32_t front_clock(uint32_t activity)
-{
-    (void)activity;
-    return 0;
-}
-#endif
-
-#ifdef BUSTER_FRONT_CENSUS
-static uint64_t front_counts[40];
-#define BUSTER_FRONT_COUNT(i, n) (front_counts[i] += (n))
-#else
-#define BUSTER_FRONT_COUNT(i, n) ((void)0)
-#endif
-
 static inline TapeFront* tape_front_of(Tape* tape)
 {
     return (TapeFront*)tape->front;
@@ -1058,18 +1018,6 @@ static __attribute__((noinline, cold)) void front_bail(TapeFront* F, const char*
     else if (!F->bailed)
     {
         F->bailed = true;
-#ifdef BUSTER_FRONT_DEBUG
-        // A debugging build says where: the file being read and the text at its cursor.
-        if (F->file_depth != 0)
-        {
-            const FrontFile* const file = F->files + (F->file_depth - 1u);
-            const uint8_t* line_start = file->cursor.cur;
-            uint32_t line = 1;
-            for (const uint8_t* r = file->cursor.start; r < file->cursor.cur; r += 1) { line += *r == '\n'; }
-            while (line_start > file->cursor.start && line_start[-1] != '\n') { line_start -= 1; }
-            fprintf(stderr, "front_bail: %s\n  at %s:%u (the cursor's line): %.160s\n", reason, (const char*)(F->names + F->infos[file->info].path), line, (const char*)line_start);
-        }
-#endif
         if (F->tape->bail == NULL)
         {
             F->tape->bail = reason;
@@ -3206,7 +3154,6 @@ static __attribute__((noinline, aligned(64))) void front_lex_plain(const TapeFro
             const uint32_t next_line_bit = (uint32_t)(line_comment >> 63) << 4;
             if (__builtin_expect((ident_all | punct_all | (uint64_t)(carry & 0x303u)) == 0, 0))
             {
-                BUSTER_FRONT_COUNT(0, 1);
                 carry = (carry & 8u) | ((uint32_t)(line_ends != 0) << 3) | next_line_bit;
                 at += 64;
                 v = v_next;
@@ -3281,8 +3228,6 @@ static __attribute__((noinline, aligned(64))) void front_lex_plain(const TapeFro
                     count += tok_n;
                     name_out += names_new;
                     number_out += numbers_new;
-                    BUSTER_FRONT_COUNT(0, 1);
-                    BUSTER_FRONT_COUNT(2, tok_n);
                     const uint32_t next_cover = (uint32_t)((pairs >> 63) | ((triples >> 62) & 1u)) + (uint32_t)(triples >> 63);
                     carry = (uint32_t)(ident_all >> 63) |
                             ((uint32_t)number_carry << 1) |
@@ -3686,7 +3631,6 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
     bool masked = true;   // comments are a mask; false for the one block after their bits weren't plain
     FrontStop stop = FRONT_STOP_BUDGET;
     bool running = true;
-    BUSTER_FRONT_COUNT(line_mode ? 16 : 15, 1);
     while (running)
     {
         if (!line_mode && count < budget && !F->bailed && (carry.in_comment | carry.comment_off | carry.comment_edge) == 0)
@@ -3735,7 +3679,6 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
         }
         if (count >= budget || F->bailed)
         {
-            BUSTER_FRONT_COUNT(22, 1);
             // The budget: the call ends at a token's edge.
             if ((carry.in_comment | carry.line_comment | carry.word | carry.cover) != 0 && !F->bailed)
             {
@@ -3774,7 +3717,6 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
             if (carry.in_comment != 0 && (closes_all | carry.comment_off | spliced_stars) == 0)
             {
                 // Inside a comment that doesn't end in this block: scan forward at 64B/step until `*/`, `*\`, or end.
-                BUSTER_FRONT_COUNT(6, 1);
                 carry.comment_edge = 0;
                 p += 64;
                 while (p < end)
@@ -3796,7 +3738,6 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
                             break;
                         }
                     }
-                    BUSTER_FRONT_COUNT(6, 1);
                     p += 64;
                 }
                 if (p >= end && carry.in_comment != 0)
@@ -3912,7 +3853,6 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
                     // from the last block): the block again from a token's edge, each comment an event.
                     FrontCarry settled = carry;
                     const uint8_t* const at = front_lex_settle(F, p, end, &settled, &name_count, &number_count);
-                    BUSTER_FRONT_COUNT(8, 1);
                     carry = settled;
                     p = at != NULL ? at : p;
                     masked = false;
@@ -3944,9 +3884,6 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
                     records[record_count] = (FrontRecord){ .starts = starts, .text = base, .first = count };
                     record_count += starts != 0;
                     count += (uint32_t)_mm_popcnt_u64(starts);
-                    BUSTER_FRONT_COUNT(line_mode ? 1 : 0, 1);
-                    BUSTER_FRONT_COUNT(line_mode ? 3 : 2, (uint64_t)_mm_popcnt_u64(starts));
-                    BUSTER_FRONT_COUNT(7, limit != 64u);
                     masked = true;
                     if (limit == 64u)
                     {
@@ -3967,7 +3904,6 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
                         const uint8_t* const q = p + limit;
                         const uint8_t byte = *q;
                         const uint64_t fresh_here = (firsts >> limit) & 1u;
-                        BUSTER_FRONT_COUNT(((number_more >> limit) & 1u) != 0 ? 9 : byte == '/' ? 10 : byte == '"' || byte == '\'' ? 11 : byte == '\\' ? 12 : byte == '#' ? 13 : 14, 1);
                         memset(&carry, 0, sizeof(carry));
                         if (((number_more >> limit) & 1u) != 0)
                         {
@@ -4154,8 +4090,6 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
             p2_bases = _mm512_add_epi32(p2_bases, p2_step64);
         }
     }
-    BUSTER_FRONT_COUNT(4, name_tokens);
-    BUSTER_FRONT_COUNT(5, number_tokens);
     const bool inline_hits = !line_mode && (front_kinds_or & 0x80u) == 0 && sink->hits != NULL;
     const uint32_t saved_hit_count = sink->hit_count;
     if (!F->bailed && name_tokens * 2u == name_count)
@@ -4284,9 +4218,7 @@ static __attribute__((noinline, cold)) FrontStop front_lex_rare(TapeFront* F, Fr
 // the rare way.
 static __attribute__((noinline)) FrontStop front_lex_text_into(TapeFront* F, FrontSink* sink, FrontCursor* cursor, uint32_t budget)
 {
-    const uint32_t clock = front_clock(BUSTER_FRONT_CLOCK_LEX);
     const FrontStop stop = sink->capacity + BUSTER_FRONT_SLACK <= F->word_bound ? front_lex_core(F, sink, cursor, false, budget) : front_lex_rare(F, sink, cursor, false, budget);
-    (void)front_clock(clock);
     return stop;
 }
 
@@ -6101,7 +6033,6 @@ static bool front_macro_read_simple(TapeFront* F, uint32_t m, const FrontCursor*
 // leaves again (a trial's ends, and the use outside it leaves).
 static __attribute__((noinline, cold)) void front_macro_read(TapeFront* F, uint32_t m)
 {
-    const uint32_t clock = front_clock(BUSTER_FRONT_CLOCK_DEFINE);
     front_snap_note_macro_mutated(F, m);
     const FrontFileInfo* const info = F->infos + F->macros[m].parameters;
     FrontCursor cursor = { .cur = F->text + F->macros[m].body, .end = F->text + info->text + info->text_length, .start = F->text + info->text };
@@ -6118,7 +6049,6 @@ static __attribute__((noinline, cold)) void front_macro_read(TapeFront* F, uint3
             front_bail(F, "a macro's #define line the front can't read again");
         }
     }
-    (void)front_clock(clock);
 }
 
 // The macro named `id` where its body is wanted (to expand it, to plan it, to compare a redefinition with it): a lazy
@@ -7988,9 +7918,6 @@ static bool front_frame_push(TapeFront* F, uint32_t m, const FrontTok* name, uin
     return ok;
 }
 
-#ifdef BUSTER_FRONT_CENSUS
-static uint32_t front_census[65536];
-#endif
 
 // Whether an object-like macro's first use this epoch is the engine's, with nothing kept yet (BUSTER_FRONT_CACHE_SEEN):
 // its body invokes a function-like macro, an expansion the engine makes from plans where it reads the list, and none of
@@ -8090,9 +8017,6 @@ static void front_engine_name(TapeFront* F, FrontTok* tok, uint32_t m)
         front_slot_mark_dirty(F, cslot);
         cslot->flags |= BUSTER_FRONT_SLOT_CACHED;
     }
-#ifdef BUSTER_FRONT_CENSUS
-    front_census[m < 65536u ? m : 0] += 1;
-#endif
     if ((macro->flags & BUSTER_FRONT_MACRO_DISABLED) != 0)
     {
         tok->flags |= BUSTER_FRONT_TOK_NOEXPAND;
@@ -8371,7 +8295,6 @@ static bool front_collect_range(TapeFront* F, FrontFrame* frame, uint32_t parame
 
 static FrontEngineStatus front_engine(TapeFront* F)
 {
-    const uint32_t clock = front_clock(BUSTER_FRONT_CLOCK_ENGINE);
     FrontEngineStatus status = FRONT_ENGINE_DONE;
     bool running = true;
     while (running && !F->bailed)
@@ -8709,7 +8632,6 @@ static FrontEngineStatus front_engine(TapeFront* F)
             }
         }
     }
-    (void)front_clock(clock);
     return status;
 }
 
@@ -9998,7 +9920,6 @@ static __attribute__((noinline)) bool front_condition_tokens(TapeFront* F, Front
 // #if's and #elif's condition, from the cursor (after the directive's name) to the line's end.
 static bool front_condition(TapeFront* F, FrontCursor* cursor, uint32_t directive_text)
 {
-    const uint32_t clock = front_clock(BUSTER_FRONT_CLOCK_CONDITION);
     bool value = false;
     // Once a name is poisoned the line is lexed whole, for front_poison_scan to see its names.
     const bool fast_simple = F->poison_count == 0;
@@ -10019,7 +9940,6 @@ static bool front_condition(TapeFront* F, FrontCursor* cursor, uint32_t directiv
             front_line_expand_end(F, &run);
         }
     }
-    (void)front_clock(clock);
     return value;
 }
 
@@ -10692,9 +10612,7 @@ static __attribute__((noinline)) FrontSkipStop front_skip_scan(TapeFront* F, Fro
     const __m512i byte_u = _mm512_set1_epi8('u');
     const __m512i byte_n = _mm512_set1_epi8('N');
     const bool raw_strings = F->request->raw_strings != 0;
-    const uint32_t clock = front_clock(BUSTER_FRONT_CLOCK_SKIP);
     const uint8_t* q = cursor->cur;
-    const uint8_t* const skip_from = q;
     uint64_t else_bits = *else_bits_io;
     uint32_t depth = 0;
     bool skipping = true;
@@ -10730,8 +10648,6 @@ static __attribute__((noinline)) FrontSkipStop front_skip_scan(TapeFront* F, Fro
                 const uint8_t* const mark = front_skip_mark(F, cursor, q + 64, raw_strings);
                 const uint8_t* const line = mark < end ? front_skip_line(cursor->start, q, mark) : NULL;
                 hold = mark < end ? mark : end;
-                BUSTER_FRONT_COUNT(line != NULL ? 31 : 32, 1);
-                BUSTER_FRONT_COUNT(33, (uint64_t)(mark - q) >> 6);
                 if (line != NULL)
                 {
                     q = line;
@@ -10750,7 +10666,6 @@ static __attribute__((noinline)) FrontSkipStop front_skip_scan(TapeFront* F, Fro
                 const uint64_t closes_all = star & next_slash & ~carry.comment_edge;
                 // (A `*` before a backslash may close a comment through a line splice: scalar code's.)
                 const uint64_t spliced_stars = star & _mm512_cmpeq_epi8_mask(v1, byte_backslash);
-                BUSTER_FRONT_COUNT(19, 1);
                 // What a block must have for the scan to care: a `#`, a quote, a backslash, a comment's edge, a `//`, a
                 // digraph's `%`.
                 // (An `R` before a quote, which a raw string may start with: also where the quote is the next block's first byte.)
@@ -10852,7 +10767,6 @@ static __attribute__((noinline)) FrontSkipStop front_skip_scan(TapeFront* F, Fro
                 {
                     const uint8_t* const at = q + _tzcnt_u64(lines);
                     lines &= lines - 1u;
-                    BUSTER_FRONT_COUNT(21, 1);
                     // Only a conditional's directive matters here, and its name starts with `i` or `e` (or after a
                     // splice): most of a skipped group's directives are #define, passed at their first letter.
                     const uint8_t* word = at + 1;
@@ -10987,7 +10901,6 @@ static __attribute__((noinline)) FrontSkipStop front_skip_scan(TapeFront* F, Fro
                     const bool within = !inside && (((spliced_stars & comment & ~opens) >> limit) & 1u) != 0;
                     // (The `*` of the comment's own `/*` closes nothing.)
                     const uint32_t own_star = (uint32_t)((((opens << 1) | carry.comment_edge) >> limit) & 1u);
-                    BUSTER_FRONT_COUNT(20, 1);
                     memset(&carry, 0, sizeof(carry));
                     carry.danger = 1;
                     q = at + 1;
@@ -11077,10 +10990,6 @@ static __attribute__((noinline)) FrontSkipStop front_skip_scan(TapeFront* F, Fro
     }
     cursor->cur = q;
     *else_bits_io = else_bits;
-    BUSTER_FRONT_COUNT(23, (uint64_t)(q - skip_from));
-    BUSTER_FRONT_COUNT(24, 1);
-    (void)skip_from;
-    (void)front_clock(clock);
     return stop;
 }
 
@@ -12002,7 +11911,6 @@ static __attribute__((noinline)) void front_directive(TapeFront* F, bool inside)
     const uint8_t* const at = cursor->cur;
     const uint8_t* after = at;
     FrontDirective directive = front_directive_name(at, &after);
-    const uint32_t clock = front_clock(directive == FRONT_DIRECTIVE_DEFINE ? BUSTER_FRONT_CLOCK_DEFINE : directive == FRONT_DIRECTIVE_INCLUDE || directive == FRONT_DIRECTIVE_INCLUDE_NEXT ? BUSTER_FRONT_CLOCK_INCLUDE : BUSTER_FRONT_CLOCK_DIRECTIVE);
     cursor->cur = after;
     // An include guard: #ifndef as the file's first directive, nothing before it and nothing after its #endif.
     const uint8_t prev_guard_state = file->guard_state;
@@ -12293,7 +12201,6 @@ static __attribute__((noinline)) void front_directive(TapeFront* F, bool inside)
             break;
         }
     }
-    (void)front_clock(clock);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -19247,7 +19154,6 @@ static __attribute__((noinline)) void front_macro_plan(TapeFront* F, uint32_t m)
         F->macros[m].cache_met = F->trial_met;
         F->cache_count = at + count;
     }
-    BUSTER_FRONT_COUNT(F->macros[m].cache_count != UINT32_MAX ? 27 : 28, 1);
     front_trial_end(F, &saved);
 }
 
@@ -19370,7 +19276,6 @@ static inline __attribute__((always_inline)) bool front_plan_use_plain(TapeFront
         out += length - from;
         *count = out;
     }
-    BUSTER_FRONT_COUNT(done ? 29 : 30, 1);
     return done;
 }
 
@@ -19633,7 +19538,6 @@ static bool front_plan_use(TapeFront* F, uint32_t m, const uint32_t* starts, con
         tape->count = out;
         F->raw_pos = close + 1u;
     }
-    BUSTER_FRONT_COUNT(done ? 29 : 30, 1);
     return done;
 }
 
@@ -20238,8 +20142,6 @@ static inline __attribute__((always_inline)) bool front_expand_fast(TapeFront* F
             }
             else if (F->macros[m].used == 0)
             {
-                BUSTER_FRONT_COUNT(25, j - at - 2u);
-                BUSTER_FRONT_COUNT(26, 1);
                 if (front_macro_isolated(F, m) && front_tape_room(F, *tape_count, F->macros[m].cache_count))
                 {
                     Tape* const tape = F->tape;
@@ -20328,7 +20230,6 @@ static void front_expand_hit(TapeFront* F)
 // The raw segment into the tape: the tokens between two macros' names as they are, each macro expanded.
 static inline __attribute__((always_inline)) void front_resolve(TapeFront* F)
 {
-    const uint32_t clock = front_clock(BUSTER_FRONT_CLOCK_RESOLVE);
     const uint32_t start_pos = F->raw_start_pos;
     F->raw_start_pos = 0;
     F->raw_hits_prev = F->raw.hit_count != 0 ? 1u : 0u;
@@ -20445,7 +20346,6 @@ static inline __attribute__((always_inline)) void front_resolve(TapeFront* F)
     F->raw.hit_count = 0;
     F->raw_pos = 0;
     F->raw_dry = false;
-    (void)front_clock(clock);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

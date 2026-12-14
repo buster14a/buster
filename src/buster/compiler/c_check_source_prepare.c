@@ -58,9 +58,6 @@ struct CheckSourceRequest
     // The client emits code as -c does: the request's code generation refusals apply as they do to -c's object (-fPIC
     // among them, which a link's executable takes, #2101).
     bool emits;
-    // --scalar's override: the preprocessor's, the checker's, the data's and the selection's scalar twins, and the
-    // program's scalar path. `--scalar` among the options asks for it too, as the driver's does (CheckSource.scalar).
-    bool scalar;
     // The blocks' objects' lifetimes in the checked program (CheckProgramOptions.lifetimes), as the driver's --tier1 asks
     // for them (#177), for a client whose IR carries them as lifetime markers (ir_source_prepare's, #141).
     bool lifetimes;
@@ -96,10 +93,6 @@ struct CheckSource
     CheckProgramSelection selected;
     CheckSourceStage stage;
     uint32_t target_feature_errors;
-    // The scalar path the file was prepared by: the request's override or `--scalar` among its options, both set in
-    // PPOptions.scalar, which the preprocessor's twins read, so that every stage, and the client's emission after them,
-    // takes the same path, as the driver's -c --scalar does.
-    bool scalar;
 };
 
 // Prepares `file` read with `options` (-E's, `option_count` of them) as `request` asks into `*source`, which
@@ -118,19 +111,14 @@ static bool check_source_prepare(CheckSource* source, const char* file, char** o
     Preprocessor* pp = source->pp;
     Parser* parser = source->parser;
     CheckCorpusPath* path = &source->path;
-    // The request's override reaches the preprocessor's twins as --scalar among the options does, so the configuration
-    // every stage reads, and the receipt's digest, names the path the file takes; a refused request's stays zero.
-    source->options.scalar = requested && (request.scalar || source->options.scalar);
-    source->scalar = source->options.scalar;
-    const bool scalar = source->scalar;
     const bool preprocessed = requested && intern_initialize(source->identifiers) && pp_initialize(pp, &source->options, source->identifiers) && pp_run_input(pp, source->input);
-    bool accepted = preprocessed && check_corpus_check_policy(path, parser, pp, scalar, source->options.quiet);
+    bool accepted = preprocessed && check_corpus_check_policy(path, parser, pp, source->options.quiet);
     if (accepted && request.fault == CHECK_SOURCE_CHECK)
     {
         accepted = false;
         path->resource = true;
     }
-    bool prepared = accepted && check_data_prepare(&source->data, &path->input, &path->stream, &path->initializers, &path->types, parser->options.scalar,
+    bool prepared = accepted && check_data_prepare(&source->data, &path->input, &path->stream, &path->initializers, &path->types,
                                                    &path->output_arena, &path->scratch);
     // A client that emits code passes the prepared data's declarations, as -c and a link pass theirs.
     const CheckProgramOptions program_options = prepared ? check_request_program_options(pp, (CheckProgramOptions){
@@ -139,7 +127,6 @@ static bool check_source_prepare(CheckSource* source, const char* file, char** o
         .prepared_data = request.emits ? &source->data : NULL,
         .initializer_references = source->data.references,
         .initializer_reference_count = source->data.reference_count,
-        .scalar = scalar,
         .lifetimes = request.lifetimes,
         .asm_helpers = request.asm_helpers,
         // -c's code, -fPIC's with it (#2101).
@@ -152,7 +139,7 @@ static bool check_source_prepare(CheckSource* source, const char* file, char** o
         source->program.status = request.fault_unsupported ? CHECK_PROGRAM_UNSUPPORTED : CHECK_PROGRAM_RESOURCE;
     }
     const bool selected = prepared && (!request.select || check_program_select_mode(&source->selected, &source->program, &source->data, C_LOWERING_REACHABLE,
-                                                                                   scalar, false, &path->output_arena, &path->scratch));
+                                                                                   false, &path->output_arena, &path->scratch));
     // -c's check of the selected definitions' target features (the driver's check_driver_target_features), its errors
     // counted rather than printed; its output popped, as the driver pops it.
     const uint64_t mark = path->output_arena.length;
@@ -199,7 +186,7 @@ static bool check_source_receipt(const CheckSource* source, const char* override
 {
     const bool known = source->stage != CHECK_SOURCE_OPTIONS && source->stage != CHECK_SOURCE_PREPROCESS;
     char text[BUSTER_CHECK_REQUEST_RECEIPT_BYTES / 2];
-    snprintf(text, sizeof(text), "path:%s%s%s", source->scalar ? "scalar" : "vector", overrides != NULL ? "," : "", overrides != NULL ? overrides : "");
+    snprintf(text, sizeof(text), "path:%s%s%s", "vector", overrides != NULL ? "," : "", overrides != NULL ? overrides : "");
     *receipt = known ? check_request_receipt(source->pp, text) : (CheckRequestReceipt){ 0 };
     return known;
 }

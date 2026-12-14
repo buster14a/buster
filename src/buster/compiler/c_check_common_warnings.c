@@ -286,20 +286,6 @@ static void check_common_publish(const Parser* parser, Preprocessor* pp, uint32_
                                  uint32_t id, CheckWarningSeverity severity, const char* message, const CheckCommonNote* notes, uint32_t note_count,
                                  Arena* scratch)
 {
-#if BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER)
-    // #2850's producer against the diagnostics (BUSTER_TEST_NODE_BODIES_LOG): a common warning's token and its notes'.
-    if (__builtin_expect(node_bodies_checking, 0) && token < parser->tokens.count)
-    {
-        node_bodies_check_token(parse_origin(parser, token), "a-common-warning", message);
-    }
-    for (uint32_t n = 0; __builtin_expect(node_bodies_checking, 0) && n < note_count; n += 1)
-    {
-        if (notes[n].token < parser->tokens.count)
-        {
-            node_bodies_check_token(parse_origin(parser, notes[n].token), "a-common-warning's-note", notes[n].message);
-        }
-    }
-#endif
     const char* option = id < BUSTER_ARRAY_LENGTH(check_warning_descriptions) ? check_warning_descriptions[id].option : NULL;
     const bool error = severity >= CHECK_WARNING_ERROR;
     // (An error by default names its group alone, as clang's does.)
@@ -15277,7 +15263,7 @@ static bool check_common_unreachable(const CheckProgram* program, const CheckGra
     bool valid = check_common_body_regions(program, &regions, scratch);
     // What surely doesn't return, which ends its edge (#4743). The facts read the program but write it only where a
     // builtin's arguments are malformed, which a checked program that reached its warnings never has.
-    regions.stops = valid && program->status == CHECK_PROGRAM_OK ? check_program_return_facts((CheckProgram*)program, scratch, NULL, false) : NULL;
+    regions.stops = valid && program->status == CHECK_PROGRAM_OK ? check_program_return_facts((CheckProgram*)program, scratch, NULL) : NULL;
     for (uint32_t b = 0; valid && b < program->body_count; b += 1)
     {
         const CheckProgramBody* body = program->bodies + b;
@@ -15440,8 +15426,8 @@ struct CheckCommonSelectionWork
 // positive depth changes is linear in their count (parse_brackets_* and parse_secondary_*); 2 * count also covers the
 // closer's depth adjustment. Check that bound before the index fills an entry for each newly entered depth. Synthetic
 // trees with arbitrary depths retain the exact walk, rather than allocating by an unchecked depth or filling gaps
-// quadratically. The vector path checks 16 depths at a time; the scalar twin checks every adjacent pair.
-static bool check_common_chosen_depths(const Parser* parser, bool vector, uint32_t* maximum, uint64_t* visited)
+// quadratically. The pass checks 16 depths at a time.
+static bool check_common_chosen_depths(const Parser* parser, uint32_t* maximum, uint64_t* visited)
 {
     const uint32_t count = parser->tokens.count;
     const uint32_t* const depths = parser->tree.depths;
@@ -15452,29 +15438,16 @@ static bool check_common_chosen_depths(const Parser* parser, bool vector, uint32
     for (uint32_t first = 0; bounded && first < count;)
     {
         const uint32_t live = count - first < 16 ? count - first : 16;
-        if (BUSTER_VECTOR_PATH(vector))
-        {
-            const __mmask16 lanes = (__mmask16)((1u << live) - 1);
-            const __m512i values = _mm512_maskz_loadu_epi32(lanes, depths + first);
-            const __m512i before = _mm512_alignr_epi32(values, _mm512_set1_epi32((int)previous), 15);
-            const __mmask16 rising = _mm512_mask_cmpgt_epu32_mask(lanes, values, before);
-            const __m512i increments = _mm512_maskz_sub_epi32(rising, values, before);
-            const uint32_t high = _mm512_reduce_max_epu32(values);
-            highest = high > highest ? high : highest;
-            rises += (uint64_t)_mm512_reduce_add_epi64(_mm512_cvtepu32_epi64(_mm512_castsi512_si256(increments)));
-            rises += (uint64_t)_mm512_reduce_add_epi64(_mm512_cvtepu32_epi64(_mm512_extracti64x4_epi64(increments, 1)));
-            previous = depths[first + live - 1];
-        }
-        else
-        {
-            for (uint32_t lane = 0; lane < live; lane += 1)
-            {
-                const uint32_t depth = depths[first + lane];
-                highest = depth > highest ? depth : highest;
-                rises += depth > previous ? depth - previous : 0;
-                previous = depth;
-            }
-        }
+        const __mmask16 lanes = (__mmask16)((1u << live) - 1);
+        const __m512i values = _mm512_maskz_loadu_epi32(lanes, depths + first);
+        const __m512i before = _mm512_alignr_epi32(values, _mm512_set1_epi32((int)previous), 15);
+        const __mmask16 rising = _mm512_mask_cmpgt_epu32_mask(lanes, values, before);
+        const __m512i increments = _mm512_maskz_sub_epi32(rising, values, before);
+        const uint32_t high = _mm512_reduce_max_epu32(values);
+        highest = high > highest ? high : highest;
+        rises += (uint64_t)_mm512_reduce_add_epi64(_mm512_cvtepu32_epi64(_mm512_castsi512_si256(increments)));
+        rises += (uint64_t)_mm512_reduce_add_epi64(_mm512_cvtepu32_epi64(_mm512_extracti64x4_epi64(increments, 1)));
+        previous = depths[first + live - 1];
         bounded = highest <= count && rises <= (uint64_t)count * 2;
         first += live;
         *visited += live;
@@ -15490,7 +15463,7 @@ static bool check_common_chosen_depths(const Parser* parser, bool vector, uint32
 // depth + 1, even when a test's chosen token is unrelated to that selection. This preserves the walk's exact meaning.
 // Selections live below this helper's scratch mark and do not overlap the immutable graph or parser columns.
 static bool check_common_chosen_spans(const CheckGraph* graph, const Parser* parser, CheckCommonSelection* selections, uint32_t selection_count,
-                                      bool vector, Arena* scratch, CheckCommonSelectionWork* work)
+                                      Arena* scratch, CheckCommonSelectionWork* work)
 {
     const uint32_t count = parser->tokens.count;
     uint64_t visited = 0;
@@ -15505,7 +15478,7 @@ static bool check_common_chosen_spans(const CheckGraph* graph, const Parser* par
         completed += 1;
     }
     uint32_t maximum = 0;
-    const bool indexed = completed < selection_count && check_common_chosen_depths(parser, vector, &maximum, &indexed_work);
+    const bool indexed = completed < selection_count && check_common_chosen_depths(parser, &maximum, &indexed_work);
     bool valid = true;
     if (completed < selection_count && !indexed)
     {
@@ -15563,18 +15536,15 @@ static bool check_common_chosen_spans(const CheckGraph* graph, const Parser* par
             {
                 const uint32_t live = through - first < 16 ? through - first : 16;
                 const uint32_t lanes = (1u << live) - 1;
-                uint32_t pending = lanes;
-                if (BUSTER_VECTOR_PATH(vector))
+                uint32_t pending;
+                const __m512i values = _mm512_maskz_loadu_epi32((__mmask16)lanes, depths + first);
+                const __m512i before = _mm512_alignr_epi32(values, _mm512_set1_epi32((int)previous), 15);
+                const __m512i codes = _mm512_maskz_loadu_epi8((__mmask64)lanes, kinds + first);
+                pending = _mm512_mask_cmpneq_epu32_mask((__mmask16)lanes, values, before) |
+                          (uint32_t)_mm512_mask_cmpeq_epi8_mask((__mmask64)lanes, codes, _mm512_set1_epi8((char)PARSE_KIND_COMMA));
+                for (uint32_t q = query; q < queries && (uint32_t)(sorted[q] >> 32) < first + live; q += 1)
                 {
-                    const __m512i values = _mm512_maskz_loadu_epi32((__mmask16)lanes, depths + first);
-                    const __m512i before = _mm512_alignr_epi32(values, _mm512_set1_epi32((int)previous), 15);
-                    const __m512i codes = _mm512_maskz_loadu_epi8((__mmask64)lanes, kinds + first);
-                    pending = _mm512_mask_cmpneq_epu32_mask((__mmask16)lanes, values, before) |
-                              (uint32_t)_mm512_mask_cmpeq_epi8_mask((__mmask64)lanes, codes, _mm512_set1_epi8((char)PARSE_KIND_COMMA));
-                    for (uint32_t q = query; q < queries && (uint32_t)(sorted[q] >> 32) < first + live; q += 1)
-                    {
-                        pending |= 1u << ((uint32_t)(sorted[q] >> 32) - first);
-                    }
+                    pending |= 1u << ((uint32_t)(sorted[q] >> 32) - first);
                 }
                 while (pending != 0)
                 {
@@ -15595,17 +15565,7 @@ static bool check_common_chosen_spans(const CheckGraph* graph, const Parser* par
                     for (uint32_t level = previous; level < depth;)
                     {
                         const uint32_t fill = depth - level < 16 ? depth - level : 16;
-                        if (BUSTER_VECTOR_PATH(vector))
-                        {
-                            _mm512_mask_storeu_epi32(positions + level + 1, (__mmask16)((1u << fill) - 1), _mm512_set1_epi32((int)at));
-                        }
-                        else
-                        {
-                            for (uint32_t d = 1; d <= fill; d += 1)
-                            {
-                                positions[level + d] = at;
-                            }
-                        }
+                        _mm512_mask_storeu_epi32(positions + level + 1, (__mmask16)((1u << fill) - 1), _mm512_set1_epi32((int)at));
                         level += fill;
                         indexed_work += fill;
                     }
@@ -15626,15 +15586,12 @@ static bool check_common_chosen_spans(const CheckGraph* graph, const Parser* par
                 const uint32_t first = end > 64 ? end - 64 : 0;
                 const uint32_t live = end - first;
                 const uint64_t lanes = live == 64 ? UINT64_MAX : (UINT64_C(1) << live) - 1;
-                uint64_t pending = lanes;
-                if (BUSTER_VECTOR_PATH(vector))
+                uint64_t pending;
+                const __m512i codes = _mm512_maskz_loadu_epi8((__mmask64)lanes, kinds + first);
+                pending = _mm512_mask_cmpeq_epi8_mask((__mmask64)lanes, codes, _mm512_set1_epi8((char)PARSE_KIND_COMMA));
+                for (uint32_t q = query; q != 0 && (uint32_t)(sorted[q - 1] >> 32) >= first; q -= 1)
                 {
-                    const __m512i codes = _mm512_maskz_loadu_epi8((__mmask64)lanes, kinds + first);
-                    pending = _mm512_mask_cmpeq_epi8_mask((__mmask64)lanes, codes, _mm512_set1_epi8((char)PARSE_KIND_COMMA));
-                    for (uint32_t q = query; q != 0 && (uint32_t)(sorted[q - 1] >> 32) >= first; q -= 1)
-                    {
-                        pending |= UINT64_C(1) << ((uint32_t)(sorted[q - 1] >> 32) - first);
-                    }
+                    pending |= UINT64_C(1) << ((uint32_t)(sorted[q - 1] >> 32) - first);
                 }
                 while (pending != 0)
                 {
@@ -15763,7 +15720,6 @@ static bool check_common_unselected_roots_indexed(const CheckGraph* graph, const
     const uint32_t* const operands = graph->operand0;
     const uint8_t* const kinds = parser->tokens.kinds;
     const uint32_t* const parents = parser->tree.parents;
-    const bool vector = !BUSTER_SCALAR_PATH(parser->options.scalar);
     const uint64_t mark = scratch->length;
     static const CheckOp selects[] = { CHECK_OP_SELECT };
     const CheckCommonOps set = check_common_ops(selects, BUSTER_ARRAY_LENGTH(selects));
@@ -15863,7 +15819,7 @@ static bool check_common_unselected_roots_indexed(const CheckGraph* graph, const
                 matched += 1;
             }
         }
-        valid = valid && check_common_chosen_spans(graph, parser, records, matched, vector, scratch, NULL);
+        valid = valid && check_common_chosen_spans(graph, parser, records, matched, scratch, NULL);
         uint32_t pieces = 0;
         for (uint32_t i = 0; valid && i < matched; i += 1)
         {
@@ -16964,27 +16920,6 @@ static bool check_common_sizeof_operand(const uint8_t* roles, const uint32_t* pa
     return answer == 2;
 }
 
-// The source of the first matching access to this declaration inside a compressed expression. Rows
-// retain their evaluation order, including multiple reads of the same declaration. Other graph nodes supply their own token.
-static uint32_t check_common_window_event_token(const CheckInput* input, uint32_t node, uint32_t object, uint8_t event)
-{
-    const CheckInputWindowSummary* summary = check_input_window_summary(input, node);
-    uint32_t token = input->graph.tokens[node];
-    if (summary != NULL)
-    {
-        token = BUSTER_CHECK_NONE;
-        for (uint32_t i = 0; i < summary->count && token == BUSTER_CHECK_NONE; i += 1)
-        {
-            const CheckInputWindowRow* row = input->window_rows + summary->first + i;
-            if ((row->flags & event) != 0 && row->value == object)
-            {
-                token = row->token + row->event_offset;
-            }
-        }
-    }
-    return token;
-}
-
 #include "c_check_uninitialized_flow.c"
 
 static void check_common_uninitialized(const Parser* parser, Preprocessor* pp, const CheckInput* input, const CheckStream* stream,
@@ -17274,35 +17209,6 @@ static void check_common_uninitialized(const Parser* parser, Preprocessor* pp, c
             }
             if (op == CHECK_OP_VALUE)
             {
-                const CheckInputWindowSummary* summary = check_input_window_summary(input, node);
-                if (summary != NULL)
-                {
-                    // A retained assignment has distinct read and written objects. The summary node is their
-                    // graph order; reachability gates the analysis while the syntactic accesses always count.
-                    for (uint32_t r = 0; r < summary->count; r += 1)
-                    {
-                        const CheckInputWindowRow* row = input->window_rows + summary->first + r;
-                        const uint32_t declaration = (uint32_t)row->value - 1;
-                        if ((row->flags & BUSTER_CHECK_WINDOW_READ) != 0 && declaration < count)
-                        {
-                            if (evaluated[node] != 0 && node < first_read[declaration])
-                            {
-                                first_read[declaration] = node;
-                            }
-                            first_use_read[declaration] = node < first_use_read[declaration] ? node : first_use_read[declaration];
-                        }
-                        if ((row->flags & BUSTER_CHECK_WINDOW_WRITE) != 0 && declaration < count)
-                        {
-                            written[declaration] = 1;
-                            statement_write[declaration] = 1;
-                            if (evaluated[node] != 0 && node < first_write[declaration])
-                            {
-                                first_write[declaration] = node;
-                            }
-                        }
-                    }
-                    continue;
-                }
                 const uint32_t object = check_stream_object(stream, node);
                 const uint32_t declaration = object != 0 ? object - 1 : BUSTER_CHECK_NONE;
                 if (declaration < count && check_stream_category(stream, node) == CHECK_LVALUE)
@@ -17348,7 +17254,7 @@ static void check_common_uninitialized(const Parser* parser, Preprocessor* pp, c
             const uint32_t name = parser->tokens.names[declaration];
             const uint32_t initializer_begin = check_common_sparse_get(input->initializer_begins, declaration);
             const uint32_t initializer_end = check_common_sparse_get(input->initializer_ends, declaration);
-            uint32_t read_token = first_read[declaration] != BUSTER_CHECK_NONE ? check_common_window_event_token(input, first_read[declaration], declaration + 1, BUSTER_CHECK_WINDOW_READ) : BUSTER_CHECK_NONE;
+            uint32_t read_token = first_read[declaration] != BUSTER_CHECK_NONE ? graph->tokens[first_read[declaration]] : BUSTER_CHECK_NONE;
             // A lone identifier in a brace initializer (`int x = { x };`) is a self-read the graph's value column does
             // not retain; the declaration's own token range finds it. An expression initializer's reads are the
             // graph's, so only a braced range is scanned, and not through a sizeof operand.
@@ -17439,11 +17345,9 @@ static void check_common_uninitialized(const Parser* parser, Preprocessor* pp, c
                     bool later = false;
                     for (uint32_t node = 0; !later && node < graph->count; node += 1)
                     {
-                        const CheckInputWindowSummary* summary = check_input_window_summary(input, node);
                         const uint32_t object = graph->ops[node] == CHECK_OP_VALUE && check_stream_category(stream, node) == CHECK_LVALUE ?
                                                 check_stream_object(stream, node) : 0;
-                        const uint32_t token = summary != NULL ? check_common_window_event_token(input, node, declaration + 1, BUSTER_CHECK_WINDOW_READ) :
-                                               object == declaration + 1 ? graph->tokens[node] : BUSTER_CHECK_NONE;
+                        const uint32_t token = object == declaration + 1 ? graph->tokens[node] : BUSTER_CHECK_NONE;
                         later = evaluated[node] != 0 && nonread[node] == 0 && token < parser->tokens.count && (token < self_begin || token >= self_end);
                     }
                     self_bare_alone = !later;
@@ -17459,10 +17363,6 @@ static void check_common_uninitialized(const Parser* parser, Preprocessor* pp, c
                 braced_written = (graph->ops[node] == CHECK_OP_ASSIGN || check_common_write_op(graph->ops[node])) &&
                                  target < graph->count && check_stream_category(stream, target) == CHECK_LVALUE &&
                                  check_stream_object(stream, target) == declaration + 1;
-                if (!braced_written && check_input_window_summary(input, node) != NULL)
-                {
-                    braced_written = check_common_window_event_token(input, node, declaration + 1, BUSTER_CHECK_WINDOW_WRITE) < count;
-                }
             }
             // A body clang ends after the unit's first error gets no CFG analysis (check_common_flush), and so no
             // -Wuninitialized.
@@ -17753,12 +17653,6 @@ static bool check_common_loop_changes(const Parser* parser, const CheckInput* in
         result = type_kind_is_array(check_action_kind(types, check_stream_type(stream, node))) || op == CHECK_OP_ADDRESS ||
                  (target && (op == CHECK_OP_ASSIGN || op == CHECK_OP_MEMBER || (op >= CHECK_OP_PRE_INCREMENT && op <= CHECK_OP_POST_DECREMENT) ||
                              (op >= CHECK_OP_ADD_ASSIGN && op <= CHECK_OP_BIT_XOR_ASSIGN)));
-        const CheckInputWindowSummary* summary = check_input_window_summary(input, node);
-        for (uint32_t i = 0; !result && summary != NULL && i < summary->count; i += 1)
-        {
-            const CheckInputWindowRow* row = input->window_rows + summary->first + i;
-            result = (row->flags & BUSTER_CHECK_WINDOW_WRITE) != 0 && row->token + row->event_offset == token;
-        }
         // (Only a change asks for the climb.)
         result = result && check_common_loop_reached(parser, input, parents, token, close);
     }
