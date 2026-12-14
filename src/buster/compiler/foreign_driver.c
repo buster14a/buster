@@ -140,7 +140,7 @@ static void foreign_driver_usage(void)
                     "the plugin; a slim LTO object (one defining __gnu_lto_slim) or LLVM bitcode is refused by name, and a\n"
                     "fat object's ordinary sections link, its .gnu.lto_* or .llvm.lto sections dropped.\n"
                     "-z execstack gives PT_GNU_STACK PF_X (an input requesting an executable stack is otherwise refused by\n"
-                    "name); -z noexecstack overrides such a request. The last of them counts.\n
+                    "name); -z noexecstack overrides such a request. The last of them counts.\n"
                     "--time reports each stage's time on standard error.\n");
 }
 
