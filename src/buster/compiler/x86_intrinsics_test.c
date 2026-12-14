@@ -3317,7 +3317,7 @@ static int run_x86_intrinsic_tests(int argc, char** argv)
     };
     for (uint32_t i = 0; i < 3; i += 1)
     {
-        uint32_t count = i == 1 ? 2 : 3;
+        uint32_t count = i == 0 ? 3 : 2;
         for (uint32_t k = 0; k < option_count; k += 1)
         {
             compiles[i][count++] = options[k];

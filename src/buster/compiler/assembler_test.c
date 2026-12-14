@@ -1919,7 +1919,7 @@ static int run_assembler_tests(int count, char** arguments)
     AsmTest test =
         {
             .index = BUSTER_ARENA_PUSH_ARRAY(&arena, X86MatchIndex, 1),
-            
+            .scalar = arena_reserve(1ull << 30),
             .vector = arena_reserve(1ull << 30),
     };
     valid = valid && test.index != 0 && x86_encoder_initialize() && x86_semantics_initialize();
