@@ -957,6 +957,7 @@ struct WfStructInfo
     bool complete;
     bool is_vector;
     bool has_lazy;
+    bool has_overlap;
 };
 _Static_assert(sizeof(WfStructInfo) == 24u, "WfStructInfo must stay 24 bytes to match wf_baked_struct1_raw");
 
@@ -1648,6 +1649,7 @@ struct WfEngine
     bool pp_has_line_macros;
     bool pp_baked_lazy;
     bool small_unit;
+    bool is_unity;
     struct WfRawBytes* raw_bytes;
     uint32_t raw_bytes_count;
     uint32_t raw_bytes_cap;
@@ -1684,6 +1686,7 @@ struct WfEngine
     uint32_t ty_extra_dirty_count;
     uint32_t* asm_dirty_ids;
     uint32_t asm_dirty_count;
+    uint64_t member_l1_dirty[BUSTER_WF_MEMB_L1_SIZE / 64u];
 #define BUSTER_WF_CH_MAX 16u
 #define BUSTER_WF_CH_ITEMS_MAX 256u
 #define BUSTER_WF_CH_CONDS_MAX 256u
@@ -1747,12 +1750,18 @@ static inline void wf_set_bind(WfEngine* eng, uint32_t id, WfBind val)
     eng->binds[id] = val;
 }
 
+BUSTER_WF_COLD
+static void wf_mark_ty_extra_dirty_cold(WfEngine* eng, uint32_t id)
+{
+    if (eng->ty_extra_dirty_count < 4096u) eng->ty_extra_dirty_ids[eng->ty_extra_dirty_count++] = id;
+    else eng->ty_extra_dirty_count = 4097u;
+}
+
 static inline void wf_set_ty_extra(WfEngine* eng, uint32_t id, uint8_t val)
 {
-    if (eng->ident_ty_extra[id] == 0u && val != 0u)
+    if (__builtin_expect(val != 0u && eng->ident_ty_extra[id] == 0u, 0))
     {
-        if (eng->ty_extra_dirty_count < 4096u) eng->ty_extra_dirty_ids[eng->ty_extra_dirty_count++] = id;
-        else eng->ty_extra_dirty_count = 4097u;
+        wf_mark_ty_extra_dirty_cold(eng, id);
     }
     eng->ident_ty_extra[id] = val;
 }

@@ -161,19 +161,19 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
     const bool is_large_single = (init_flags & BUSTER_WF_INIT_LARGE_SINGLE) != 0u;
     const bool is_unity = (init_flags & BUSTER_WF_INIT_UNITY) != 0u;
     eng->small_unit = is_small;
+    eng->is_unity = is_unity;
     const uint32_t t1s_shift = is_small ? 10u : (is_medium ? 11u : (is_unity ? 13u : BUSTER_WF_T1S_DEFAULT_SHIFT));
     const uint32_t t1s_nsets = 1u << t1s_shift;
     const uint64_t t1s_bytes = (uint64_t)t1s_nsets * sizeof(WfT1Set8);
-    const uint32_t t1_shift = is_small ? 9u : (is_medium ? 11u : (is_unity ? 15u : BUSTER_WF_T1_DEFAULT_SHIFT));
+    const uint32_t t1_shift = is_small ? 9u : (is_medium ? 11u : (is_unity ? 16u : BUSTER_WF_T1_DEFAULT_SHIFT));
     const uint32_t t1_nsets = 1u << t1_shift;
     const uint64_t t1_bytes = (uint64_t)t1_nsets * sizeof(WfT1Set);
     const uint64_t t1_total_bytes = t1s_bytes + t1_bytes;
-    // Keep hot_slab at EXACTLY 1 single 2 MB THP (or 4 MB THP for unity builds with 64K-slot T1M):
+    // Keep hot_slab at EXACTLY 1 single 2 MB THP (or 6 MB THP for unity builds with 131K-slot T1M + aux tables):
     // T1S (256 KB) + T1M (1024 KB) + member_l1 (16 KB) + members (512 KB) + vfs_ht (32 KB) + label_off (128 KB) = 1968 KB <= 2 MB!
-    // l2_idents (256 KB) does not fit and lives in the 4 KB slab; a large single unit moves it into the header text's
-    // huge page (see the populates below).
-    const bool aux_in_hot = (t1_total_bytes <= (UINT64_C(1310720)));
-    const uint64_t hot_slab_bytes = t1_total_bytes > BUSTER_WF_HUGE_PAGE ? t1_total_bytes : BUSTER_WF_HUGE_PAGE;
+    // Unity builds: T1S (512 KB) + T1M (4096 KB) + member_l1 + members + vfs_ht + label_off + l2_idents = 5552 KB <= 6 MB!
+    const bool aux_in_hot = (t1_total_bytes <= (UINT64_C(1310720))) || is_unity;
+    const uint64_t hot_slab_bytes = is_unity ? (BUSTER_WF_HUGE_PAGE * 3u) : (t1_total_bytes > BUSTER_WF_HUGE_PAGE ? t1_total_bytes : BUSTER_WF_HUGE_PAGE);
     const bool use_work_huge = (!is_small && !is_medium);
     bool ok = wf_slab_init_ex(&eng->hot_slab, hot_slab_bytes, !is_small) &&
               wf_slab_init_ex(&eng->slab, slab_bytes, false) &&
@@ -208,7 +208,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         eng->t1_heap_bytes = 0u;
         eng->id_lazy_mode = 0u;
         eng->member_l1 = (WfMemberCache*)wf_slab_alloc(aux_s, (uint64_t)BUSTER_WF_MEMB_L1_SIZE * sizeof(WfMemberCache), 64u);
-        eng->l2_idents = (WfL2Set*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_L2_SETS * sizeof(WfL2Set), 64u);
+        eng->l2_idents = (WfL2Set*)wf_slab_alloc(is_unity ? hs : s, (uint64_t)BUSTER_WF_L2_SETS * sizeof(WfL2Set), 64u);
         eng->members = (WfMemberSet*)wf_slab_alloc(aux_s, (uint64_t)BUSTER_WF_MEMB_SETS * sizeof(WfMemberSet), 64u);
         eng->vfs_ht = (uint16_t*)wf_slab_alloc(aux_s, (uint64_t)BUSTER_WF_VFS_HT_SIZE * sizeof(uint16_t), 64u);
         eng->label_off = (uint32_t*)wf_slab_alloc(aux_s, (uint64_t)(BUSTER_WF_MAX_LABELS + 1u) * sizeof(uint32_t), 64u);
@@ -824,7 +824,22 @@ static void wf_engine_reset_warm(WfEngine* eng)
     }
     if (eng->struct_field_count != 0u || eng->memb_dirty_count != 0u)
     {
-        memset(eng->member_l1, 0, (size_t)BUSTER_WF_MEMB_L1_SIZE * sizeof(WfMemberCache));
+        WfMemberCache* const ml1 = eng->member_l1;
+        uint64_t* const md = eng->member_l1_dirty;
+        for (uint32_t w = 0u; w < (BUSTER_WF_MEMB_L1_SIZE / 64u); w += 1u)
+        {
+            uint64_t bits = md[w];
+            if (bits != 0u)
+            {
+                md[w] = 0u;
+                const uint32_t base = w << 6;
+                while (bits != 0u)
+                {
+                    ml1[base + (uint32_t)__builtin_ctzll(bits)].full_key = 0u;
+                    bits &= bits - 1u;
+                }
+            }
+        }
         if (eng->memb_dirty_count <= 2048u)
         {
             WfMemberSet* const ms = eng->members;
@@ -1436,7 +1451,7 @@ static void wf_prepare_unit_cold(WfEngine* eng)
         eng->batch_ident_persist = true;
         eng->batch_ident_epoch += 1u;
     }
-    if (eng->id_lazy_mode != 0u && (eng->batch_mode || eng->src_len >= 16384u))
+    if (eng->id_lazy_mode != 0u && (eng->batch_mode || eng->is_unity || eng->src_len >= 16384u))
     {
         if (eng->pp_baked_lazy) wf_materialize_baked_pp_cold(eng);
         wf_populate_t1_l2_from_pool_cold(eng, eng->ident_count);

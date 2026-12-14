@@ -4279,15 +4279,22 @@ static uint32_t wf_pp_expand_stream_cold(
             const WfMacro* const m = &eng->macros[eng->macro_of_ident[fr->macro_id]];
             const uint32_t bstart = m->tok_start;
             const uint32_t bcount = m->tok_count;
+            const uint8_t* const bks = eng->pp_tok_kind + bstart;
+            const uint8_t* const bls = eng->pp_tok_len + bstart;
+            const uint8_t* const bfls = eng->pp_tok_flags + bstart;
+            const uint32_t* const bds = eng->pp_tok_data + bstart;
+            const uint64_t* const mac_bits = eng->is_macro_bits;
+            const uint32_t inv_soff = fr->inv_src_off;
+            uint32_t cur_bi = fr->cur_body_i;
+            uint32_t su = scr_used;
             bool paused_for_prescan = false;
 
-            while (fr->cur_body_i < bcount)
+            while (cur_bi < bcount)
             {
-                const uint32_t bi = fr->cur_body_i++;
-                const uint32_t ti = bstart + bi;
-                const uint8_t tk = eng->pp_tok_kind[ti];
-                const uint8_t tfl = eng->pp_tok_flags[ti];
-                const uint32_t td = eng->pp_tok_data[ti];
+                const uint32_t bi = cur_bi++;
+                const uint8_t tk = bks[bi];
+                const uint8_t tfl = bfls[bi];
+                const uint32_t td = bds[bi];
 
                 if (tk == WF_TOK_PP_PARAM)
                 {
@@ -4297,45 +4304,45 @@ static uint32_t wf_pp_expand_stream_cold(
 
                     if ((tfl & BUSTER_WF_PP_PARAM_STR) != 0u)
                     {
-                        if (scr_used < scr_cap)
+                        if (su < scr_cap)
                         {
-                            scratch[scr_used++] = wf_pp_stringify_cold(eng, scratch + as, al, fr->inv_src_off, tfl & BUSTER_WF_PP_SPACE);
+                            scratch[su++] = wf_pp_stringify_cold(eng, scratch + as, al, inv_soff, tfl & BUSTER_WF_PP_SPACE);
                         }
                     }
                     else if ((tfl & BUSTER_WF_PP_PARAM_RAW) != 0u)
                     {
                         const bool is_gnu_va_comma = (m->flags & BUSTER_WF_MAC_VARIADIC) != 0u &&
                                                      pi == (uint32_t)m->param_count - 1u &&
-                                                     scr_used >= fr->subst_base + 2u &&
-                                                     scratch[scr_used - 1u].kind == WF_TOK_PP_PASTE &&
-                                                     scratch[scr_used - 2u].kind == WF_TOK_COMMA;
+                                                     su >= fr->subst_base + 2u &&
+                                                     scratch[su - 1u].kind == WF_TOK_PP_PASTE &&
+                                                     scratch[su - 2u].kind == WF_TOK_COMMA;
                         if (al == 0u)
                         {
                             // GNU `, ## __VA_ARGS__` comma elision:
                             if (is_gnu_va_comma)
                             {
-                                scr_used -= 2u;
+                                su -= 2u;
                             }
-                            else if (scr_used < scr_cap)
+                            else if (su < scr_cap)
                             {
-                                WfPpTok pm = { .kind = WF_TOK_PP_PLACEMARKER, .len = 0u, .flags = tfl & BUSTER_WF_PP_SPACE, .hs_len = 0u, .data = 0u, .src_off = fr->inv_src_off, .hs_off = 0u };
-                                scratch[scr_used++] = pm;
+                                WfPpTok pm = { .kind = WF_TOK_PP_PLACEMARKER, .len = 0u, .flags = tfl & BUSTER_WF_PP_SPACE, .hs_len = 0u, .data = 0u, .src_off = inv_soff, .hs_off = 0u };
+                                scratch[su++] = pm;
                             }
                             continue;
                         }
                         if (is_gnu_va_comma)
                         {
                             // Non-empty GNU `, ## __VA_ARGS__`: discard `##`, keep `,`, and prescan unless followed by `##`!
-                            scr_used -= 1u;
-                            const bool followed_by_paste = (fr->cur_body_i < m->tok_count &&
-                                                            eng->pp_tok_kind[m->tok_start + fr->cur_body_i] == WF_TOK_PP_PASTE);
+                            su -= 1u;
+                            const bool followed_by_paste = (cur_bi < bcount && bks[cur_bi] == WF_TOK_PP_PASTE);
                             if (!followed_by_paste) goto wf_pp_prescan_param;
                         }
-                        for (uint32_t k = 0u; k < al && scr_used < scr_cap; k += 1u)
+                        const uint32_t cp = (su + al <= scr_cap) ? al : (scr_cap - su);
+                        if (cp > 0u)
                         {
-                            WfPpTok at = scratch[as + k];
-                            if (k == 0u) at.flags = (uint8_t)((at.flags & ~BUSTER_WF_PP_SPACE) | (tfl & BUSTER_WF_PP_SPACE));
-                            scratch[scr_used++] = at;
+                            memcpy(scratch + su, scratch + as, (size_t)cp * sizeof(WfPpTok));
+                            scratch[su].flags = (uint8_t)((scratch[su].flags & ~BUSTER_WF_PP_SPACE) | (tfl & BUSTER_WF_PP_SPACE));
+                            su += cp;
                         }
                     }
                     else
@@ -4351,11 +4358,12 @@ static uint32_t wf_pp_expand_stream_cold(
                             }
                             if (!has_mac || fp + 1u >= 16u)
                             {
-                                for (uint32_t k = 0u; k < al && scr_used < scr_cap; k += 1u)
+                                const uint32_t cp = (su + al <= scr_cap) ? al : (scr_cap - su);
+                                if (cp > 0u)
                                 {
-                                    WfPpTok at = scratch[as + k];
-                                    if (k == 0u) at.flags = (uint8_t)((at.flags & ~BUSTER_WF_PP_SPACE) | (tfl & BUSTER_WF_PP_SPACE));
-                                    scratch[scr_used++] = at;
+                                    memcpy(scratch + su, scratch + as, (size_t)cp * sizeof(WfPpTok));
+                                    scratch[su].flags = (uint8_t)((scratch[su].flags & ~BUSTER_WF_PP_SPACE) | (tfl & BUSTER_WF_PP_SPACE));
+                                    su += cp;
                                 }
                             }
                             else
@@ -4371,7 +4379,7 @@ static uint32_t wf_pp_expand_stream_cold(
                                     fp += 1u;
                                     frames[fp].in_base = child_in_base;
                                     frames[fp].in_sp = child_in_base + al;
-                                    frames[fp].out_base = scr_used;
+                                    frames[fp].out_base = su;
                                     frames[fp].out_cnt = 0u;
                                     frames[fp].subst_base = 0u;
                                     frames[fp].macro_id = 0u;
@@ -4393,29 +4401,29 @@ static uint32_t wf_pp_expand_stream_cold(
                 }
 
                 // Non-param body token (including WF_TOK_PP_PASTE):
-                if (scr_used < scr_cap)
+                if (__builtin_expect(su < scr_cap, 1))
                 {
                     uint8_t out_k = tk;
                     if (tk == WF_TOK_IDENT || (tk >= WF_TOK_KW_FIRST && tk <= WF_TOK_KW_LAST))
                     {
-                        if (td != 0u && td < BUSTER_WF_MAX_IDENTS &&
-                            (((eng->is_macro_bits[td >> 6] >> (td & 63u)) & 1u) != 0u))
+                        if (td < BUSTER_WF_MAX_IDENTS && (((mac_bits[td >> 6] >> (td & 63u)) & 1u) != 0u))
                         {
                             out_k = WF_TOK_MACRO_IDENT;
                         }
                     }
-                    WfPpTok bt = {
+                    scratch[su++] = (WfPpTok){
                         .kind = out_k,
-                        .len = eng->pp_tok_len[ti],
+                        .len = bls[bi],
                         .flags = (uint8_t)(tfl & BUSTER_WF_PP_SPACE),
                         .hs_len = 0u,
                         .data = td,
-                        .src_off = fr->inv_src_off,
+                        .src_off = inv_soff,
                         .hs_off = 0u,
                     };
-                    scratch[scr_used++] = bt;
                 }
             }
+            fr->cur_body_i = cur_bi;
+            scr_used = su;
 
             if (paused_for_prescan) continue;
 

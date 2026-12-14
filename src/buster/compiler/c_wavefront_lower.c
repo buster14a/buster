@@ -541,9 +541,11 @@ static void wf_member_insert(WfEngine* eng, uint32_t struct_id, uint32_t field_i
 {
     const uint32_t fkey = ((struct_id & 0x1fffu) << 19) | (field_id & 0x7ffffu);
     const uint32_t h = fkey * UINT32_C(0x9e3779b1);
-    WfMemberCache* const l1 = eng->member_l1 + (h >> (32u - BUSTER_WF_MEMB_L1_SHIFT));
+    const uint32_t l1_idx = h >> (32u - BUSTER_WF_MEMB_L1_SHIFT);
+    WfMemberCache* const l1 = eng->member_l1 + l1_idx;
     l1->full_key = fkey;
     l1->packed_val = wf_val_pack(0u, BUSTER_WF_VAL_LVAL, field_type, (int32_t)byte_off);
+    eng->member_l1_dirty[l1_idx >> 6] |= UINT64_C(1) << (l1_idx & 63u);
 
     if (__builtin_expect(struct_id < BUSTER_WF_MAX_STRUCTS && eng->struct_field_count + 1u < eng->struct_field_cap, 1))
     {
@@ -563,6 +565,7 @@ static void wf_member_insert(WfEngine* eng, uint32_t struct_id, uint32_t field_i
         }
         else
         {
+            if (byte_off <= eng->struct_fields[si->last_field].byte_off) si->has_overlap = true;
             eng->struct_fields[si->last_field].next_field = fi;
             si->last_field = fi;
         }
@@ -600,9 +603,11 @@ static void wf_member_update_cold(WfEngine* eng, uint32_t struct_id, uint32_t fi
 {
     const uint32_t fkey = ((struct_id & 0x1fffu) << 19) | (field_id & 0x7ffffu);
     const uint32_t h = fkey * UINT32_C(0x9e3779b1);
-    WfMemberCache* const l1 = eng->member_l1 + (h >> (32u - BUSTER_WF_MEMB_L1_SHIFT));
+    const uint32_t l1_idx = h >> (32u - BUSTER_WF_MEMB_L1_SHIFT);
+    WfMemberCache* const l1 = eng->member_l1 + l1_idx;
     l1->full_key = fkey;
     l1->packed_val = wf_val_pack(0u, BUSTER_WF_VAL_LVAL, field_type, (int32_t)byte_off);
+    eng->member_l1_dirty[l1_idx >> 6] |= UINT64_C(1) << (l1_idx & 63u);
     uint32_t idx = h >> (32u - BUSTER_WF_MEMB_SHIFT);
     for (uint32_t p = 0u; p < BUSTER_WF_MEMB_SETS; p += 1u)
     {
@@ -656,9 +661,11 @@ static WfVal wf_member_lookup_l2(WfEngine* eng, uint32_t fkey)
         {
             const uint32_t w = (uint32_t)__builtin_ctz(eq);
             const WfVal pv = wf_val_pack(0u, BUSTER_WF_VAL_LVAL, set->field_type[w], (int32_t)set->byte_off[w]);
-            WfMemberCache* const l1 = eng->member_l1 + (h >> (32u - BUSTER_WF_MEMB_L1_SHIFT));
+            const uint32_t l1_idx = h >> (32u - BUSTER_WF_MEMB_L1_SHIFT);
+            WfMemberCache* const l1 = eng->member_l1 + l1_idx;
             l1->full_key = fkey;
             l1->packed_val = pv;
+            eng->member_l1_dirty[l1_idx >> 6] |= UINT64_C(1) << (l1_idx & 63u);
             return pv;
         }
         if (_mm_cmpeq_epi32_mask(keys, _mm_setzero_si128()) != 0)
@@ -7695,7 +7702,16 @@ static inline __attribute__((always_inline)) void wf_store_global_int_inline(
         const uint32_t boff = wf_ty_bf_off(target_ty);
         const uint32_t bw = wf_ty_bf_width(target_ty);
         const uint64_t mask = (bw >= 64u) ? ~UINT64_C(0) : ((UINT64_C(1) << bw) - 1u);
-        if (__builtin_expect(data_off + ubytes <= eng->data_cap, 1))
+        if (__builtin_expect(data_off + 8u <= eng->data_cap, 1))
+        {
+            uint8_t* const dp = eng->data_sec + data_off;
+            uint64_t cur64;
+            memcpy(&cur64, dp, 8u);
+            const uint64_t m64 = mask << boff;
+            cur64 = (cur64 & ~m64) | (((uint64_t)val << boff) & m64);
+            memcpy(dp, &cur64, 8u);
+        }
+        else if (data_off + ubytes <= eng->data_cap)
         {
             uint8_t* const dp = eng->data_sec + data_off;
             if (sl == 0u)
@@ -7711,21 +7727,13 @@ static inline __attribute__((always_inline)) void wf_store_global_int_inline(
                 cur16 = (uint16_t)((cur16 & (uint16_t)~m16) | ((uint16_t)((uint64_t)val << boff) & m16));
                 memcpy(dp, &cur16, 2u);
             }
-            else if (sl == 2u)
+            else
             {
                 uint32_t cur32;
                 memcpy(&cur32, dp, 4u);
                 const uint32_t m32 = (uint32_t)(mask << boff);
                 cur32 = (cur32 & ~m32) | ((uint32_t)((uint64_t)val << boff) & m32);
                 memcpy(dp, &cur32, 4u);
-            }
-            else
-            {
-                uint64_t cur64;
-                memcpy(&cur64, dp, 8u);
-                const uint64_t m64 = mask << boff;
-                cur64 = (cur64 & ~m64) | (((uint64_t)val << boff) & m64);
-                memcpy(dp, &cur64, 8u);
             }
         }
         else
@@ -8785,6 +8793,8 @@ static uint32_t wf_init_global_step_cold(
                 const bool st_zeroed = !root_unbounded || (sp > 1u && (st_base - data_off) + wf_type_byte_size(eng, fr->ty) <= written);
                 if (__builtin_expect(st_zeroed, 1))
                 {
+                    const uint32_t st_sid = (fr->ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
+                    const bool st_has_overlap = st_sid <= eng->struct_count && eng->structs[st_sid].has_overlap;
                     uint32_t fi = fr->cur_fi;
                     uint32_t max_end = 0u;
                     while (fi != 0u && p < stop_at)
@@ -8807,11 +8817,8 @@ static uint32_t wf_init_global_step_cold(
                         const uint32_t eoff = (foff - data_off) + (1u << wf_ty_size_log2(fty));
                         if (eoff > max_end) max_end = eoff;
                         uint32_t nxt = f.next_field;
-                        const uint32_t need_union_skip =
-                            (uint32_t)(nxt != 0u) &
-                            (uint32_t)(eng->struct_fields[nxt].byte_off <= f.byte_off) &
-                            (uint32_t)(!wf_ty_is_bitfield(fty));
-                        if (__builtin_expect(need_union_skip != 0u, 0))
+                        if (__builtin_expect(st_has_overlap && nxt != 0u && !wf_ty_is_bitfield(fty) &&
+                                             eng->struct_fields[nxt].byte_off <= f.byte_off, 0))
                         {
                             if (wf_type_byte_size(eng, fty) > 0u)
                             {
