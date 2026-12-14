@@ -2320,16 +2320,26 @@ static const WfHdrVariant* wf_hdr_try_match_cold(WfEngine* eng, uint64_t dev, ui
             if (!match) continue;
             if (eng->has_macros)
             {
-                const WfHdrSym* const syms = pool->syms + v->sym_start;
-                for (uint32_t si = 0u; si < sym_n; si += 1u)
+                const WfHdrSym* const restrict syms = pool->syms + v->sym_start;
+                uint64_t bad = 0u;
+                uint32_t si = 0u;
+                for (; si + 4u <= sym_n; si += 4u)
                 {
-                    const WfHdrSym* const s = &syms[si];
-                    if (s->must_not_be_macro != 0u)
-                    {
-                        const uint32_t id = s->batch_id;
-                        if (((mac_bits[id >> 6] >> (id & 63u)) & 1u) != 0u) { match = false; break; }
-                    }
+                    const uint32_t i0 = syms[si].must_not_be_macro ? syms[si].batch_id : 0u;
+                    const uint32_t i1 = syms[si + 1u].must_not_be_macro ? syms[si + 1u].batch_id : 0u;
+                    const uint32_t i2 = syms[si + 2u].must_not_be_macro ? syms[si + 2u].batch_id : 0u;
+                    const uint32_t i3 = syms[si + 3u].must_not_be_macro ? syms[si + 3u].batch_id : 0u;
+                    bad |= ((mac_bits[i0 >> 6] >> (i0 & 63u)) |
+                            (mac_bits[i1 >> 6] >> (i1 & 63u)) |
+                            (mac_bits[i2 >> 6] >> (i2 & 63u)) |
+                            (mac_bits[i3 >> 6] >> (i3 & 63u))) & 1u;
                 }
+                for (; si < sym_n; si += 1u)
+                {
+                    const uint32_t id = syms[si].must_not_be_macro ? syms[si].batch_id : 0u;
+                    bad |= (mac_bits[id >> 6] >> (id & 63u)) & 1u;
+                }
+                if (bad != 0u) match = false;
             }
             if (match) return v;
             continue;
@@ -2532,12 +2542,110 @@ static uint32_t wf_hdr_replay_seg_cold(WfEngine* eng, const WfHdrVariant* v, uin
     uint64_t* const restrict def_hash_tbl = eng->macro_def_hash;
     uint32_t* const restrict pdep_tbl = eng->macro_pdep;
     uint32_t* const restrict mac_ver = eng->ident_mac_ver;
+    uint64_t* const restrict imb = eng->is_macro_bits;
+    uint64_t* const restrict idb = eng->is_defined_bits;
+    uint64_t* const restrict bloom = eng->defined_bloom;
     const bool has_pdep = (eng->pp_plan_dep_used != 0u);
     bool has_def = eng->has_defines;
     bool any_def = false;
     uint32_t mac_cnt = eng->macro_count;
     const uint32_t nmac = sg.mac_b;
-    for (uint32_t mi = sg.mac_a; mi < nmac; mi += 1u)
+    uint32_t mi = sg.mac_a;
+    // Dedicated zero-branch-bloat fast_id batch replay loop (~95% of header replays in musl/lua batches!).
+    if (__builtin_expect(fast_id && !parent_rec && !eng->pp_has_line_macros && !has_pdep &&
+                         (nmac > mi) && (mac_cnt + (nmac - mi) < BUSTER_WF_MAX_MACROS), 1))
+    {
+        for (; mi < nmac; mi += 1u)
+        {
+            if (mi + 8u < nmac)
+            {
+                const WfHdrMacEff* const pm = &macs[mi + 8u];
+                const uint32_t pid = pm->batch_id;
+                if (pid < BUSTER_WF_MAX_IDENTS)
+                {
+                    _mm_prefetch((const char*)(mac_of_id + pid), _MM_HINT_T0);
+                    _mm_prefetch((const char*)(mac_ver + pid), _MM_HINT_T0);
+                }
+                _mm_prefetch((const char*)(bloom + (pm->hash & 511u)), _MM_HINT_T0);
+            }
+            const WfHdrMacEff* const me = &macs[mi];
+            const uint8_t ek = me->eff_kind;
+            const uint32_t id = me->batch_id;
+            if (__builtin_expect(ek == 0u, 0))
+            {
+                if (has_def && id != 0u && (((idb[id >> 6] >> (id & 63u)) & 1u) != 0u))
+                {
+                    eng->macro_count = mac_cnt;
+                    wf_pp_undef_id(eng, id);
+                }
+                continue;
+            }
+            if (__builtin_expect(id == 0u || id >= BUSTER_WF_MAX_IDENTS, 0)) break;
+            uint32_t mid = mac_of_id[id];
+            if (mid == 0u)
+            {
+                mid = ++mac_cnt;
+                mac_of_id[id] = (uint16_t)mid;
+                mac_id_tbl[mid] = id;
+            }
+            uint64_t mf64 = 0u;
+            if (ek == 2u)
+            {
+                const uint8_t vk = (uint8_t)me->val_a;
+                const uint32_t vd = me->val_b;
+                const uint32_t ap = (uint32_t)((wf_always_plain_bits[vk >> 6] >> (vk & 63u)) & 1u);
+                const uint8_t fl = (uint8_t)((vk == WF_TOK_INT ? BUSTER_WF_MAC_HAS_INT : 0u) | (ap ? BUSTER_WF_MAC_ALWAYS_PLAIN : 0u));
+                mac_tbl[mid] = (WfMacro){
+                    .ident_id = id,
+                    .mac_kind = WF_MAC_SINGLE,
+                    .single_kind = vk,
+                    .flags = fl,
+                    .single_data = vd,
+                    .single_len = 4u,
+                    .const_int_val = vk == WF_TOK_INT ? (int64_t)(int32_t)vd : 0,
+                };
+                mf64 = (uint64_t)(3u - ap) | ((uint64_t)vk << 8) | (UINT64_C(4) << 16) | ((uint64_t)vd << 32);
+            }
+            else if (ek == 1u)
+            {
+                mac_tbl[mid] = (WfMacro){
+                    .ident_id = id,
+                    .mac_kind = WF_MAC_EMPTY,
+                    .flags = BUSTER_WF_MAC_ALWAYS_PLAIN,
+                };
+                mf64 = 1u;
+            }
+            else
+            {
+                mac_tbl[mid] = (WfMacro){
+                    .ident_id = id,
+                    .mac_kind = WF_MAC_LAZY,
+                    .tok_start = me->val_a,
+                    .tok_count = me->val_b,
+                };
+                if (__builtin_expect(me->val_b > 2048u, 0))
+                {
+                    eng->macro_count = mac_cnt;
+                    wf_pp_parse_macro_body_cold(eng, mid, true);
+                    wf_pp_sync_mac_fast(eng, mid, &mac_tbl[mid]);
+                    goto wf_hdr_fast_mf_done;
+                }
+            }
+            memcpy(&mf_tbl[mid], &mf64, sizeof(mf64));
+        wf_hdr_fast_mf_done:;
+            const uint32_t h = me->hash;
+            def_hash_tbl[mid] = me->def_hash;
+            pdep_tbl[mid] = 0u;
+            const uint64_t id_bit = UINT64_C(1) << (id & 63u);
+            imb[id >> 6] |= id_bit;
+            idb[id >> 6] |= id_bit;
+            bloom[wf_bloom_word(h)] |= wf_bloom_mask(h);
+            mac_ver[id] += 1u;
+            has_def = true;
+            any_def = true;
+        }
+    }
+    for (; mi < nmac; mi += 1u)
     {
         if (mi + 4u < nmac)
         {
@@ -2837,8 +2945,22 @@ static uint32_t wf_hdr_replay_seg_cold(WfEngine* eng, const WfHdrVariant* v, uin
         if (fit > 0u)
         {
             uint32_t* const td = tile->data + fill;
-            memcpy(tile->kind + fill, rk, fit);
-            memcpy(td, rd, (size_t)fit * sizeof(uint32_t));
+            if (fit <= 64u)
+            {
+                const __mmask64 km = fit == 64u ? ~(__mmask64)0 : ((__mmask64)((UINT64_C(1) << fit) - 1u));
+                _mm512_storeu_si512((void*)(tile->kind + fill), _mm512_maskz_loadu_epi8(km, rk));
+                for (uint32_t ci = 0u; ci < fit; ci += 16u)
+                {
+                    const uint32_t cr = fit - ci;
+                    const __mmask16 dm = cr >= 16u ? ~(__mmask16)0 : (__mmask16)((1u << cr) - 1u);
+                    _mm512_storeu_si512((void*)(td + ci), _mm512_maskz_loadu_epi32(dm, rd + ci));
+                }
+            }
+            else
+            {
+                memcpy(tile->kind + fill, rk, fit);
+                memcpy(td, rd, (size_t)fit * sizeof(uint32_t));
+            }
             const bool has_i64 = v->i64_count != 0u;
             const bool has_f64 = v->has_float != 0u;
             if (__builtin_expect(!tok_batch_ok || has_i64 || has_f64, 0))
@@ -2974,13 +3096,43 @@ static bool wf_hdr_seg_ok_cold(const WfEngine* eng, const WfHdrVariant* v, uint3
             }
         }
     }
-    for (uint32_t si = sg.sym_a; ok && si < sg.sym_b; si += 1u)
+    if (ok && eng->has_macros)
     {
-        const WfHdrSym* const sy = &pool->syms[v->sym_start + si];
-        if (sy->must_not_be_macro != 0u)
+        if (__builtin_expect(fast_id, 1))
         {
-            const uint32_t id = fast_id ? sy->batch_id : wf_lookup_ident_ro_len_hash(eng, pool->strs + sy->name_off, sy->name_len, sy->hash);
-            ok = id == 0u || (((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) == 0u);
+            const WfHdrSym* const restrict syms = pool->syms + v->sym_start;
+            const uint64_t* const restrict mac_bits = eng->is_macro_bits;
+            uint64_t bad = 0u;
+            uint32_t si = sg.sym_a;
+            for (; si + 4u <= sg.sym_b; si += 4u)
+            {
+                const uint32_t i0 = syms[si].must_not_be_macro ? syms[si].batch_id : 0u;
+                const uint32_t i1 = syms[si + 1u].must_not_be_macro ? syms[si + 1u].batch_id : 0u;
+                const uint32_t i2 = syms[si + 2u].must_not_be_macro ? syms[si + 2u].batch_id : 0u;
+                const uint32_t i3 = syms[si + 3u].must_not_be_macro ? syms[si + 3u].batch_id : 0u;
+                bad |= ((mac_bits[i0 >> 6] >> (i0 & 63u)) |
+                        (mac_bits[i1 >> 6] >> (i1 & 63u)) |
+                        (mac_bits[i2 >> 6] >> (i2 & 63u)) |
+                        (mac_bits[i3 >> 6] >> (i3 & 63u))) & 1u;
+            }
+            for (; si < sg.sym_b; si += 1u)
+            {
+                const uint32_t id = syms[si].must_not_be_macro ? syms[si].batch_id : 0u;
+                bad |= (mac_bits[id >> 6] >> (id & 63u)) & 1u;
+            }
+            if (bad != 0u) ok = false;
+        }
+        else
+        {
+            for (uint32_t si = sg.sym_a; ok && si < sg.sym_b; si += 1u)
+            {
+                const WfHdrSym* const sy = &pool->syms[v->sym_start + si];
+                if (sy->must_not_be_macro != 0u)
+                {
+                    const uint32_t id = wf_lookup_ident_ro_len_hash(eng, pool->strs + sy->name_off, sy->name_len, sy->hash);
+                    ok = id == 0u || (((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) == 0u);
+                }
+            }
         }
     }
     return ok;
@@ -5833,13 +5985,35 @@ struct wf_linux_dirent64
 
 static inline uint32_t wf_pp_hash_name(const char* s, uint32_t len)
 {
-    uint32_t h = UINT32_C(2166136261);
-    for (uint32_t i = 0u; i < len; i += 1u)
+    if (__builtin_expect(len <= 64u, 1))
     {
-        h ^= (uint8_t)s[i];
-        h *= UINT32_C(16777619);
+        const __mmask64 km = len == 64u ? ~(__mmask64)0 : ((__mmask64)((UINT64_C(1) << len) - 1u));
+        return wf_t1l_hash_zmm(_mm512_maskz_loadu_epi8(km, (const uint8_t*)s));
     }
-    return h;
+    if (__builtin_expect(len <= 128u, 1))
+    {
+        const __m512i k1 = _mm512_set_epi64(
+            (long long)UINT64_C(0x6c62272e07bb0142), (long long)UINT64_C(0x62b821756295c58d),
+            (long long)UINT64_C(0x517cc1b727220a95), (long long)UINT64_C(0x9e3779b97f4a7c15),
+            (long long)UINT64_C(0x94d049bb133111eb), (long long)UINT64_C(0xbf58476d1ce4e5b9),
+            (long long)UINT64_C(0x2545f4914f6cdd1d), (long long)UINT64_C(0x9e3779b185ebca87));
+        const __m512i k2 = _mm512_set_epi64(
+            (long long)UINT64_C(0x94d049bb133111eb), (long long)UINT64_C(0xbf58476d1ce4e5b9),
+            (long long)UINT64_C(0x2545f4914f6cdd1d), (long long)UINT64_C(0x9e3779b185ebca87),
+            (long long)UINT64_C(0x6c62272e07bb0142), (long long)UINT64_C(0x62b821756295c58d),
+            (long long)UINT64_C(0x517cc1b727220a95), (long long)UINT64_C(0x9e3779b97f4a7c15));
+        const __m512i v0 = _mm512_loadu_si512((const void*)s);
+        const uint32_t rem = len - 64u;
+        const __mmask64 km = rem == 64u ? ~(__mmask64)0 : ((__mmask64)((UINT64_C(1) << rem) - 1u));
+        const __m512i v1 = _mm512_maskz_loadu_epi8(km, (const uint8_t*)s + 64u);
+        const __m512i r = _mm512_xor_si512(_mm512_aesenc_epi128(_mm512_xor_si512(v0, k1), k1),
+                                           _mm512_aesenc_epi128(_mm512_xor_si512(v1, k2), k2));
+        const __m256i m2 = _mm256_xor_si256(_mm512_castsi512_si256(r), _mm512_extracti64x4_epi64(r, 1));
+        const __m128i m1 = _mm_xor_si128(_mm256_castsi256_si128(m2), _mm256_extracti128_si256(m2, 1));
+        const __m128i h2 = _mm_aesenc_si128(m1, _mm512_castsi512_si128(k1));
+        return wf_h64_to_l2((uint64_t)_mm_cvtsi128_si64(h2));
+    }
+    return wf_hash_gt64_cold((const uint8_t*)s, len);
 }
 
 static inline void wf_pp_dir_bloom_add(uint64_t bloom[16], const char* s, uint32_t len)
