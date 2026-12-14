@@ -44,6 +44,8 @@ typedef enum ForeignDriverTestFixture
     FOREIGN_DRIVER_TEST_LTO_CALL,
     FOREIGN_DRIVER_TEST_SCRIPT_SORT,
     FOREIGN_DRIVER_TEST_NOTE,
+    FOREIGN_DRIVER_TEST_IFUNC_LIB,
+    FOREIGN_DRIVER_TEST_IFUNC_LIB_MAIN,
     FOREIGN_DRIVER_TEST_FIXTURES,
 } ForeignDriverTestFixture;
 
@@ -79,6 +81,25 @@ static const ForeignDriverTestSource foreign_driver_test_sources[FOREIGN_DRIVER_
                 ".section .note.GNU-stack,\"\",@progbits\n",
     },
     // An allocated note's defined global (#4993): _start exits 42 iff its address resolves and reads back.
+    // A shared library whose entry calls a local and a hidden IFUNC (#5026): each resolver returns its real
+    // function (21), so lib_entry returns 42 through the IRELATIVE slots.
+    [FOREIGN_DRIVER_TEST_IFUNC_LIB] = {
+        .name = "fdriver_ifunc_lib",
+        .text = ".text\n.globl lib_entry\n.type lib_entry,@function\nlib_entry:\n"
+                "call local_ifunc\nmov %eax,%ecx\ncall hidden_ifunc\nadd %ecx,%eax\nret\n.size lib_entry,.-lib_entry\n"
+                ".type local_ifunc,@gnu_indirect_function\nlocal_ifunc:\nlea real1(%rip),%rax\nret\n"
+                "real1:\nmov $21,%eax\nret\n"
+                ".hidden hidden_ifunc\n.type hidden_ifunc,@gnu_indirect_function\nhidden_ifunc:\nlea real2(%rip),%rax\nret\n"
+                "real2:\nmov $21,%eax\nret\n"
+                ".section .note.GNU-stack,\"\",@progbits\n",
+    },
+    // A caller of the library's entry.
+    [FOREIGN_DRIVER_TEST_IFUNC_LIB_MAIN] = {
+        .name = "fdriver_ifunc_lib_main",
+        .text = ".section .text.start,\"ax\",@progbits\n.globl _start\n.type _start,@function\n_start:\n"
+                "call lib_entry\nmov %eax,%edi\nmov $60,%eax\nsyscall\n.size _start,.-_start\n"
+                ".section .note.GNU-stack,\"\",@progbits\n",
+    },
     [FOREIGN_DRIVER_TEST_NOTE] = {
         .name = "fdriver_note",
         .text = ".section .text.start,\"ax\",@progbits\n.globl _start\n.type _start,@function\n_start:\n"
@@ -2621,6 +2642,39 @@ static void foreign_driver_test_exit(ForeignTestTally* tally, const char* direct
     }
 }
 
+// Local and hidden IFUNCs in a shared library (#5026): stubs with IRELATIVE slots the loader applies, at every
+// lane count the conversion is driven with here (default and 3).
+static void foreign_driver_test_shared_ifunc(ForeignTestTally* tally, const char* directory, ForeignDriverTestFiles* files, Arena* arena)
+{
+    ForeignTestPath library;
+    ForeignTestPath output;
+    ForeignTestPath errors;
+    snprintf(library, sizeof(library), "%s/fdriver_ifunc_lib.so", directory);
+    snprintf(output, sizeof(output), "%s/fdriver_ifunc_lib.out", directory);
+    snprintf(errors, sizeof(errors), "%s/fdriver_ifunc_lib.err", directory);
+    char* build[] = {
+        (char*)"/proc/self/exe",
+        (char*)"link-foreign",
+        (char*)"-shared",
+        files->objects[FOREIGN_DRIVER_TEST_IFUNC_LIB],
+        (char*)"-o",
+        library,
+        0,
+    };
+    foreign_test_expect(tally, object_test_run(build, output, errors) == 0, "link a shared library with local and hidden IFUNCs", 0);
+    for (uint32_t lanes = 0; lanes < 2; lanes += 1)
+    {
+        char* arguments[] = {
+            (char*)"-pie",
+            (char*)"--lanes",
+            lanes == 0 ? (char*)"1" : (char*)"3",
+            files->objects[FOREIGN_DRIVER_TEST_IFUNC_LIB_MAIN],
+            library,
+        };
+        foreign_driver_test_invoke(tally, directory, lanes == 0 ? "shared_ifunc_1" : "shared_ifunc_3", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+    }
+}
+
 // GCC's collect2 and LLVM's drivers pass LTO plugin options to the linker. They are taken and ignored when no input
 // needs the plugin; an object or loaded archive member that does is refused by input, member and section.
 static void foreign_driver_test_plugin(ForeignTestTally* tally, const char* directory, ForeignDriverTestFiles* files, Arena* arena)
@@ -3801,6 +3855,7 @@ static bool foreign_driver_test(const char* directory, Arena* arena, bool cross_
         foreign_driver_test_exit(&tally, directory, &files, arena);
         foreign_driver_test_strings(&tally, directory, &files, arena);
         foreign_driver_test_dynamic(&tally, directory, &files, arena, system, runtime.loader_path);
+        foreign_driver_test_shared_ifunc(&tally, directory, &files, arena);
         foreign_driver_test_plugin(&tally, directory, &files, arena);
         foreign_driver_test_link_options(&tally, directory, &files, arena, runtime.loader_path);
         foreign_driver_test_tls_definition(&tally, directory, &files, arena, cross_check, runtime.loader_path, system);
