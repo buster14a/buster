@@ -126,6 +126,282 @@ struct ForeignDriverWrite
 #define BUSTER_FOREIGN_DRIVER_STANDALONE 0
 #endif
 
+// Appends one name to the dynamic list's names (--dynamic-list's and --export-dynamic-symbol's alike, #5051).
+static bool foreign_driver_add_dynamic_name(ForeignDriver* driver, String8 name, Arena* arena)
+{
+    bool result = true;
+    if (driver->dynamic_list_count == driver->dynamic_list_capacity)
+    {
+        const uint32_t capacity = driver->dynamic_list_capacity != 0 ? driver->dynamic_list_capacity * 2 : 16;
+        String8* grown = BUSTER_ARENA_PUSH_ARRAY(arena, String8, capacity);
+        result = grown != 0;
+        if (result)
+        {
+            if (driver->dynamic_list_count != 0)
+            {
+                memcpy(grown, driver->dynamic_list, (uint64_t)driver->dynamic_list_count * sizeof(String8));
+            }
+            driver->dynamic_list = grown;
+            driver->dynamic_list_capacity = capacity;
+        }
+    }
+    if (result)
+    {
+        driver->dynamic_list[driver->dynamic_list_count++] = name;
+    }
+    return result;
+}
+
+static bool foreign_driver_dynamic_list(ForeignDriver* driver, const char* path, Arena* arena)
+{
+    bool result = false;
+    bool syntax = false;
+    bool resource = false;
+    char* content = 0;
+    uint64_t length = 0;
+    const bool read = foreign_driver_read_list_file(path, arena, &content, &length);
+    if (read)
+    {
+        uint64_t at = 0;
+        result = foreign_driver_list_skip(content, length, &at);
+        syntax = syntax || !result;
+        while (result && at < length && !resource)
+        {
+            result = content[at] == '{';
+            syntax = syntax || !result;
+            at += result ? 1 : 0;
+            bool closed = false;
+            while (result && !closed && !resource)
+            {
+                result = foreign_driver_list_skip(content, length, &at);
+                syntax = syntax || !result;
+                if (result && at < length && content[at] == '}')
+                {
+                    at += 1;
+                    closed = true;
+                }
+                else if (result && at < length)
+                {
+                    const uint64_t begin = at;
+                    while (at < length && content[at] != ' ' && content[at] != '\t' && content[at] != '\n' && content[at] != '\r' &&
+                           content[at] != ';' && content[at] != '{' && content[at] != '}')
+                    {
+                        at += 1;
+                    }
+                    uint64_t end = begin;
+                    while (end < at && content[end] != '@')
+                    {
+                        end += 1;
+                    }
+                    result = end > begin && foreign_driver_list_skip(content, length, &at);
+                    syntax = syntax || !result;
+                    result = result && at < length && content[at] == ';';
+                    syntax = syntax || !result;
+                    at += result ? 1 : 0;
+                    result = result && foreign_driver_add_dynamic_name(driver,
+                                                                       (String8){
+                                                                           .pointer = content + begin,
+                                                                           .length = end - begin,
+                                                                       },
+                                                                       arena);
+                    resource = resource || !result;
+                }
+                else
+                {
+                    result = false;
+                    syntax = true;
+                }
+            }
+            if (result)
+            {
+                result = foreign_driver_list_skip(content, length, &at);
+                syntax = syntax || !result;
+                if (result && at < length && content[at] == ';')
+                {
+                    at += 1;
+                }
+                result = result && foreign_driver_list_skip(content, length, &at);
+                syntax = syntax || !result;
+            }
+        }
+    }
+    if (syntax)
+    {
+        fprintf(stderr, "link-foreign: %s: syntax error in dynamic list\n", path);
+    }
+    else if (resource)
+    {
+        fprintf(stderr, "link-foreign: error: dynamic list '%s' exceeds available memory\n", path);
+    }
+    else if (!read)
+    {
+        fprintf(stderr, "link-foreign: cannot read dynamic list '%s'\n", path);
+    }
+    return result;
+}
+
+// Skips blanks, /* */ comments and #-to-end-of-line comments in a version script, then one token: false
+// when a comment never ends or the input ends inside the token's readers' account. Tokens are runs excluding
+// blanks and the punctuation ; { } (so patterns keep their * ? [ ] and global:/local: their colon).
+static bool foreign_driver_version_skip(const char* content, uint64_t length, uint64_t* at)
+{
+    bool result = true;
+    bool more = true;
+    while (result && more)
+    {
+        more = false;
+        while (*at < length && (content[*at] == ' ' || content[*at] == '\t' || content[*at] == '\n' || content[*at] == '\r'))
+        {
+            *at += 1;
+        }
+        if (*at + 1 < length && content[*at] == '/' && content[*at + 1] == '*')
+        {
+            const char* const end = strstr(content + *at + 2, "*/");
+            result = end != 0;
+            *at = result ? (uint64_t)(end - content) + 2 : *at;
+            more = result;
+        }
+        else if (*at < length && content[*at] == '#')
+        {
+            while (*at < length && content[*at] != '\n')
+            {
+                *at += 1;
+            }
+            more = true;
+        }
+    }
+    return result;
+}
+
+static bool foreign_driver_version_append(String8** patterns, uint32_t* count, uint32_t* capacity, String8 text, Arena* arena)
+{
+    bool result = true;
+    if (*count == *capacity)
+    {
+        const uint32_t capacity_next = *capacity != 0 ? *capacity * 2 : 16;
+        String8* grown = BUSTER_ARENA_PUSH_ARRAY(arena, String8, capacity_next);
+        result = grown != 0;
+        if (result && *count != 0)
+        {
+            memcpy(grown, *patterns, (uint64_t)*count * sizeof(String8));
+        }
+        *patterns = result ? grown : *patterns;
+        *capacity = result ? capacity_next : *capacity;
+    }
+    if (result)
+    {
+        (*patterns)[(*count)++] = text;
+    }
+    return result;
+}
+
+// One --version-script file's global:/local: patterns appended to the driver's (#4989): blocks of
+// `[version] { (global:|local:) pattern; ... };` as GNU ld's grammar takes them, across every script given.
+// A version name is accepted and dropped (its globals export unversioned here, as --dynamic-list's names do);
+// a pattern with no keyword, a missing ';' or an unclosed block is a syntax error by path.
+static bool foreign_driver_version_script(ForeignDriver* driver, const char* path, Arena* arena)
+{
+    bool result = false;
+    bool syntax = false;
+    bool resource = false;
+    char* content = 0;
+    uint64_t length = 0;
+    const bool read = foreign_driver_read_list_file(path, arena, &content, &length);
+    if (read)
+    {
+        result = true;
+        uint64_t at = 0;
+        uint32_t mode = 0;
+        bool blocked = false;
+        while (result && !resource)
+        {
+            result = foreign_driver_version_skip(content, length, &at);
+            syntax = syntax || !result;
+            if (!result || at >= length)
+            {
+                break;
+            }
+            const uint64_t begin = at;
+            if (content[at] == ';' || content[at] == '{' || content[at] == '}')
+            {
+                at += 1;
+            }
+            else
+            {
+                while (at < length && content[at] != ' ' && content[at] != '\t' && content[at] != '\n' && content[at] != '\r' &&
+                       content[at] != ';' && content[at] != '{' && content[at] != '}')
+                {
+                    at += 1;
+                }
+            }
+            const String8 token = { .pointer = content + begin, .length = at - begin };
+            if (token.length == 1 && token.pointer[0] == '{')
+            {
+                result = !blocked;
+                blocked = true;
+                mode = 0;
+            }
+            else if (token.length == 1 && token.pointer[0] == '}')
+            {
+                result = blocked;
+                blocked = false;
+                mode = 0;
+                result = result && foreign_driver_version_skip(content, length, &at);
+                if (result && at < length && content[at] == ';')
+                {
+                    at += 1;
+                }
+            }
+            else if (token.length == 7 && memcmp(token.pointer, "global:", 7) == 0)
+            {
+                result = blocked;
+                mode = 1;
+            }
+            else if (token.length == 6 && memcmp(token.pointer, "local:", 6) == 0)
+            {
+                result = blocked;
+                mode = 2;
+            }
+            else if (blocked && mode != 0)
+            {
+                result = foreign_driver_version_skip(content, length, &at);
+                result = result && at < length && content[at] == ';';
+                if (result)
+                {
+                    at += 1;
+                    String8** patterns = mode == 1 ? &driver->version_globals : &driver->version_locals;
+                    uint32_t* count = mode == 1 ? &driver->version_global_count : &driver->version_local_count;
+                    uint32_t* capacity = mode == 1 ? &driver->version_global_capacity : &driver->version_local_capacity;
+                    resource = !foreign_driver_version_append(patterns, count, capacity, token, arena);
+                    result = !resource;
+                }
+            }
+            else
+            {
+                // A version node's name before its '{' (the only word outside a block).
+                result = !blocked && token.length != 0;
+                mode = 0;
+            }
+            syntax = syntax || !result;
+        }
+        result = result && !blocked && !resource;
+        syntax = syntax || blocked;
+    }
+    if (syntax)
+    {
+        fprintf(stderr, "link-foreign: %s: syntax error in version script\n", path);
+    }
+    else if (resource)
+    {
+        fprintf(stderr, "link-foreign: error: version script '%s' exceeds available memory\n", path);
+    }
+    else if (!read)
+    {
+        fprintf(stderr, "link-foreign: cannot read version script '%s'\n", path);
+    }
+    return result;
+}
+
 #if BUSTER_FOREIGN_DRIVER_STANDALONE
 static void foreign_driver_usage(void)
 {
