@@ -11,7 +11,8 @@ requirements. [Command index](README.md).
   startup objects and libraries in order, as GCC's driver hands them to GNU ld,
   whose `--eh-frame-hdr`, `--hash-style=gnu`, `-m elf_x86_64`
   and `-z relro`/`noexecstack`/`text` it takes as what its output is
-  already, whose `--build-id` styles it honors (`sha1` 20 bytes, `md5`/`uuid`
+  already, whose `-z execstack`/`noexecstack` (last of them) set `PT_GNU_STACK`'s
+  `PF_X` and govern executable-stack inputs (#5031), whose `--build-id` styles it honors (`sha1` 20 bytes, `md5`/`uuid`
   16, `0xHEX` exactly those bytes; an unrecognized style warns and keeps its
   own hash, #5044; bare `--build-id` keeps its own hash over the chunks),
   whose `-z defs`/`undefs` and `--no-undefined` refuse the link's own unresolved references
