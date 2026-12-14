@@ -1447,7 +1447,7 @@ static const OwnershipException ownership_exceptions[] = {
     { "src/buster/compiler/debug_benchmark.c", "main_unit_backend.c main_unit_link.c", "clock for backend unwind benchmark; benchmark body belongs to LINK", UINT64_C(0xd1c4a3865125e233) },
     { "src/buster/compiler/debug_executable_test.c", "main_unit_link.c main_unit_backend.c", "native debug executable writer for LINK and unwind fixtures", UINT64_C(0xb6a583e06b40bc74) },
     { "src/buster/compiler/debug_test.c", "main_unit_link.c main_unit_backend.c main_unit_checker.c", "debug object reader/comparison for LINK, unwind and checker fixtures", UINT64_C(0x89b342760d579483) },
-    { "src/buster/compiler/dynamic_image_test.c", "main_unit_executable.c main_unit_checker.c", "dynamic image readers for foreign and checker linker tests", UINT64_C(0x0000000000000000) },
+    { "src/buster/compiler/dynamic_image_test.c", "main_unit_executable.c main_unit_checker.c", "dynamic image readers for foreign and checker linker tests", UINT64_C(0xd559a4b1cd844d9c) },
     { "src/buster/compiler/executable_test.c", "main_unit_link.c main_unit_executable.c main_unit_assembler.c main_unit_backend.c main_unit_checker.c", "native assembly, execution and value-check helpers for these five families", UINT64_C(0xf8a9668ff8e72f93) },
     { "src/buster/compiler/lane_test.c", "main.c main_unit_checker.c main_unit_executable.c", "CPU topology for driver, checker lanes and foreign process tests", UINT64_C(0xe60c393f110c135b) },
     { "src/buster/compiler/link_order_test.c", "main_unit_link.c main_unit_executable.c", "link permutation helper used by link and writer fixtures", UINT64_C(0xe1808f7c37e1295e) },

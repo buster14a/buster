@@ -8057,11 +8057,13 @@ static void check_test_driver_tier1_inline(CheckTest* test, const char* clang, c
         uint64_t internal = UINT64_MAX;
         const bool reported = built && check_test_tier1_field(text, "inlined", &inlined) && check_test_tier1_field(text, "internal_failures", &internal);
         free(text);
-        // 37: the straight-line wrappers' and the struct helper's calls are 26, which the straight-line splice alone took
-        // (main before #2541), the always_inline helpers with control flow's are 8, and the small class's 3: bounce in
-        // tally's summary, and tally and bounce in small.
+        // 37 in a unit that keeps every function: the straight-line wrappers' and the struct helper's calls are 26, which
+        // the straight-line splice alone took (main before #2541), the always_inline helpers with control flow's are 8,
+        // and the small class's 3: bounce in tally's summary, and tally and bounce in small. The executable is the link of
+        // the unit's object (#5001), which leaves out the 29 functions expanded at every call, and so the 8 calls inside
+        // them: 29.
         snprintf(message, sizeof(message), "--tier1 %s the wrappers', the struct helper's, the control flow helpers' and the small ones' calls (build %u)", inlining ? "inlines" : "keeps", build);
-        check_test_expect(test, reported && internal == 0 && (inlining ? inlined >= 37 : inlined == 0), message);
+        check_test_expect(test, reported && internal == 0 && (inlining ? inlined >= 29 : inlined == 0), message);
         char actual[256] = { 0 };
         snprintf(message, sizeof(message), "the inlining fixture by --tier1 runs as clang -O0's build does (build %u)", build);
         check_test_expect(test, built && (!host || (check_test_driver_capture(program, actual, sizeof(actual)) && strcmp(actual, expected) == 0)), message);
