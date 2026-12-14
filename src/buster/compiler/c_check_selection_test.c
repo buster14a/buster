@@ -26,7 +26,7 @@ static void check_test_selection_roots(CheckTest* test)
     check_test_expect(test, ready, "selection root oracle initialization");
     for (uint32_t scalar = 0; ready && scalar < 2; scalar += 1)
     {
-        const ParseOptions parse_options = { .scalar = scalar != 0, .sizes = true };
+        const ParseOptions parse_options = { .sizes = true };
         const bool parsed = parse_initialize(&parser, &parse_options, options.language) && parse_translation_unit(&parser, &pp);
         check_test_expect(test, parsed, "selection root oracle parsing");
         const uint32_t count = parser.tokens.count;

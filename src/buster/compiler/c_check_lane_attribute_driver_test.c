@@ -81,8 +81,8 @@ static void check_test_driver_lane_attributes(CheckTest* test, const char* clang
         static const char* const lanes[] = { "1", "2" };
         for (uint32_t run = 0; lines && run < 2 + BUSTER_ARRAY_LENGTH(lanes); run += 1)
         {
-            char* syntax[] = { (char*)executable, "-std=gnu17", "-fsyntax-only", source, run == 1 ? "--scalar" : NULL, NULL };
-            char* compile[] = { (char*)executable, "-std=gnu17", "-c", "-o", object, "--lanes",
+            char* syntax[] = { (char*)executable, "-std=gnu17", "-fsyntax-only", source, NULL };
+            char* compile[] = { (char*)executable, "-std=gnu17", "-c", "-o", object, "--time-stages", "--lanes",
                                 (char*)(run >= 2 ? lanes[run - 2] : "1"), source, NULL };
             char* actual = NULL;
             const int status = check_test_driver_spawn(run < 2 ? syntax : compile, &actual);

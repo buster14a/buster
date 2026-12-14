@@ -390,6 +390,24 @@ function(buster_settings_normalize)
         set(bake 0)
     endif()
 
+    # BUSTER_OMIT_BENCHMARKS=1 (#4617): an uninstrumented tree that leaves BUSTER_SANITIZER_ON_DEMAND's benchmark units
+    # out of every configuration's executable, as a sanitizer tree does, for builds whose runs call none of their
+    # commands (the hosted rows'). A tree of its own (-nobench), so that switching it rebuilds neither. A sanitizer tree
+    # leaves them out already, and is the same tree either way; BUSTER_PGO's production executable keeps them.
+    set(omit_benchmarks "${BUSTER_OMIT_BENCHMARKS}")
+    if(omit_benchmarks STREQUAL "")
+        set(omit_benchmarks 0)
+    endif()
+    if(NOT omit_benchmarks MATCHES "^(0|1)$")
+        buster_settings_fail("BUSTER_OMIT_BENCHMARKS must be 0 or 1")
+    endif()
+    if(omit_benchmarks AND pgo)
+        buster_settings_fail("BUSTER_OMIT_BENCHMARKS leaves out benchmark units that BUSTER_PGO's production executable keeps")
+    endif()
+    if(NOT sanitizer STREQUAL "none")
+        set(omit_benchmarks 0)
+    endif()
+
     set(variant "${arch}")
     if(NOT sanitizer STREQUAL "none")
         string(APPEND variant "-${sanitizer}-O${optimization}")
@@ -406,6 +424,9 @@ function(buster_settings_normalize)
     endif()
     if(release_parts)
         string(APPEND variant "-parts")
+    endif()
+    if(omit_benchmarks)
+        string(APPEND variant "-nobench")
     endif()
     if(NOT buster_sysroot STREQUAL "")
         string(SHA256 root_id "${buster_sysroot}\n${buster_gcc_toolchain}")
@@ -426,6 +447,7 @@ function(buster_settings_normalize)
     set(buster_debug_info ${debug_info} PARENT_SCOPE)
     set(buster_defines ${defines} PARENT_SCOPE)
     set(buster_bake ${bake} PARENT_SCOPE)
+    set(buster_omit_benchmarks ${omit_benchmarks} PARENT_SCOPE)
     set(buster_pgo ${pgo} PARENT_SCOPE)
     set(buster_pgo_train "${pgo_train}" PARENT_SCOPE)
     set(buster_pgo_corpus "${pgo_corpus}" PARENT_SCOPE)
@@ -445,6 +467,7 @@ endfunction()
 #   buster_sanitizer_flags  what a sanitizer build adds to every unit and to the link
 #   buster_link_mode        -no-pie (with -static from buster_settings_linker), or -pie for TSan and MSan
 #   buster_fuzz_libraries   what a fuzzing build links after the objects
+#   buster_fuzz_entry_flags what a fuzzing build's main.c adds to the flags: its entry's definition (BUSTER_FUZZ_ENTRY)
 # buster_settings_normalize must have run.
 function(buster_settings_tools clang)
     # The stack-protector policy is pinned (#916): a distribution's Clang may default to -fstack-protector-strong
@@ -549,8 +572,11 @@ function(buster_settings_tools clang)
     endif()
 
     # Fuzzing is opt-in. Its entry source defines buster_fuzz_test_input and is included where the compiler's normal
-    # entry point has access to its modules.
+    # entry point has access to its modules: main.c's driver unit, whose definition of it (buster_fuzz_entry_flags)
+    # CMakeLists.txt adds to that unit alone, so that every other unit's flags are the same for every entry and
+    # switching the entry in a tree recompiles main.c and relinks (#4616).
     set(fuzz_libraries "")
+    set(fuzz_entry_flags "")
     if(buster_fuzz)
         # Clang's per-target runtime directory holds it (the official releases' only layout); older layouts name the
         # architecture in the file.
@@ -563,7 +589,8 @@ function(buster_settings_tools clang)
         if(NOT IS_ABSOLUTE "${runtime}" OR NOT EXISTS "${runtime}")
             buster_settings_fail("Clang libFuzzer no-main runtime is missing")
         endif()
-        list(APPEND flags -fsanitize=fuzzer-no-link -DBUSTER_FUZZ_AVAILABLE=1 "-DBUSTER_FUZZ_ENTRY=\"${buster_fuzz_entry}\"")
+        list(APPEND flags -fsanitize=fuzzer-no-link -DBUSTER_FUZZ_AVAILABLE=1)
+        set(fuzz_entry_flags "-DBUSTER_FUZZ_ENTRY=\"${buster_fuzz_entry}\"")
         set(fuzz_libraries "${runtime}" -lstdc++ -pthread)
     endif()
 
@@ -583,6 +610,7 @@ function(buster_settings_tools clang)
     set(buster_sanitizer_flags ${sanitizer_flags} PARENT_SCOPE)
     set(buster_link_mode ${link_mode} PARENT_SCOPE)
     set(buster_fuzz_libraries ${fuzz_libraries} PARENT_SCOPE)
+    set(buster_fuzz_entry_flags ${fuzz_entry_flags} PARENT_SCOPE)
 endfunction()
 
 # The Debug configuration's debug information and optimization, in place of the Release configuration's. Debug keeps
@@ -623,11 +651,12 @@ set(BUSTER_DEVELOP_ON_DEMAND
     x86_semantics_benchmark.c tier0_benchmark.c
     c_preprocessor_benchmark.c)
 
-# The units a sanitizer tree leaves out of every configuration's executable (#2639): Develop's on-demand units but
-# c_lexer_benchmark.c, whose benchmark-lexer is each vector item's evidence that its CPU runs the vector kernels, in the
-# sanitizer configurations too (hosted-correctness.yml, "Confirm the vector kernels run on this CPU"). The correctness
-# inventory runs none of the others' commands, and on the hosted runners they were 29% of a vector or native sanitizer
-# build's unit time (387.4 of 1,324.0 s with 4 jobs), which the vector rows' builders and the fuzz jobs wait for.
+# The units a sanitizer tree leaves out of every configuration's executable (#2639), and a BUSTER_OMIT_BENCHMARKS=1
+# tree too (#4617): Develop's on-demand units but c_lexer_benchmark.c, whose benchmark-lexer is each vector item's
+# evidence that its CPU runs the vector kernels, in the sanitizer configurations too (hosted-correctness.yml, "Confirm
+# the vector kernels run on this CPU"). The correctness inventory runs none of the others' commands, and on the hosted
+# runners they were 29% of a vector or native sanitizer build's unit time (387.4 of 1,324.0 s with 4 jobs), which the
+# vector rows' builders and the fuzz jobs wait for.
 set(BUSTER_SANITIZER_ON_DEMAND ${BUSTER_DEVELOP_ON_DEMAND})
 list(REMOVE_ITEM BUSTER_SANITIZER_ON_DEMAND c_lexer_benchmark.c)
 

@@ -38,10 +38,9 @@ static void check_test_driver_symbol_pragmas(CheckTest* test, const char* clang,
     check_test_expect(test, written, "symbol pragma link fixture is written");
     for (uint32_t pass = 0; written && pass < 3; pass += 1)
     {
-        const bool scalar = pass == 2;
         char* diagnostics = NULL;
         char* arguments[] = { (char*)(pass == 0 ? clang : executable), "-std=gnu17", "-O0", "-c", path, "-o", object,
-                              scalar ? "--scalar" : NULL, NULL };
+                              NULL, NULL };
         const bool compiled = check_test_driver_spawn(arguments, &diagnostics) == 0;
         check_test_expect(test, compiled, "symbol pragmas compile through Clang and scalar/vector paths");
         if (!compiled)
@@ -159,7 +158,6 @@ static void check_test_driver_weak_alias_diagnostic_suite(CheckTest* test, const
                     uint32_t count = 6;
                     if (mode == 1 || mode == 3)
                     {
-                        arguments[count++] = "--scalar";
                     }
                     if (emitting)
                     {
@@ -297,7 +295,6 @@ static void check_test_driver_weak_alias_common(CheckTest* test, const char* cla
                 uint32_t count = 9;
                 if ((mode & 1u) != 0)
                 {
-                    arguments[count++] = "--scalar";
                 }
                 if (mode >= 2)
                 {
@@ -396,7 +393,7 @@ static void check_test_driver_weak_aliases(CheckTest* test, const char* clang, c
         char* text = NULL;
         const bool laned = p == 3 || p == 4;
         char* arguments[] = { (char*)(p == 0 ? clang : executable), "-std=gnu17", "-O0", "-c", path, "-o", objects[p],
-                              laned ? "--lanes" : p == 2 ? "--scalar" : p == 5 ? "-g" : NULL,
+                              laned ? "--lanes" : p == 5 ? "-g" : NULL,
                               p == 3 ? "1" : p == 4 ? "3" : NULL, NULL };
         const bool compiled = check_test_driver_spawn(arguments, &text) == 0;
         check_test_expect(test, compiled, "weak alias pragmas compile through clang and every checker path");
@@ -447,7 +444,7 @@ static void check_test_driver_weak_aliases(CheckTest* test, const char* clang, c
     for (uint32_t p = 0; shape && p < 2; p += 1)
     {
         char* ours = NULL;
-        char* arguments[] = { (char*)executable, "-std=gnu17", "-fsyntax-only", path, p == 1 ? "--scalar" : NULL, NULL };
+        char* arguments[] = { (char*)executable, "-std=gnu17", "-fsyntax-only", path, NULL };
         const int status = check_test_driver_spawn(arguments, &ours);
         check_test_expect(test, status == clang_status && ours != NULL && theirs != NULL && strstr(ours, "warning: weak identifier 'undeclared_target' never declared") != NULL &&
                                 strstr(theirs, "1:14: warning: weak identifier 'undeclared_target' never declared") != NULL && strstr(ours, "1:14:") != NULL,

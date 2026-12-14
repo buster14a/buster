@@ -54,27 +54,15 @@ typedef struct ForeignStringsBenchmarkVariant ForeignStringsBenchmarkVariant;
 struct ForeignStringsBenchmarkVariant
 {
     const char* name;
-    ForeignPath path;
     bool merge;
 };
 
 static const ForeignStringsBenchmarkVariant foreign_strings_benchmark_variants[] = {
     {
-        .name = "nomerge-exact",
-        .path = FOREIGN_PATH_EXACT,
-    },
-    {
-        .name = "merge-exact",
-        .path = FOREIGN_PATH_EXACT,
-        .merge = true,
-    },
-    {
         .name = "nomerge-vector",
-        .path = FOREIGN_PATH_VECTOR,
     },
     {
         .name = "merge-vector",
-        .path = FOREIGN_PATH_VECTOR,
         .merge = true,
     },
 };
@@ -373,7 +361,7 @@ static bool foreign_strings_benchmark_case(const char* directory, uint32_t count
             const uint64_t start_ticks = foreign_strings_benchmark_ticks();
             const uint64_t start = foreign_now();
             names = arena_reserve(1ull << 30);
-            foreign_run(&foreign, &input.command, variant->path, 1, 0);
+            foreign_run(&foreign, &input.command, 1, 0);
             const uint64_t resolved = foreign_now();
             const ForeignLinkResult built = foreign_link_build(&converted, &foreign, arena, &names);
             const uint64_t converted_at = foreign_now();

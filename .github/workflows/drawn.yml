@@ -10,10 +10,10 @@ name: Drawn AVX-512 job
 # item: an item without a holder after the last fails it as incomplete, not as a test failure.
 #
 # The job is its caller's `row` input, a row of tools/ci/vector-draw.sh's table, whose name is its records' and its
-# jobs': `regressions` (build.yml's), `bootstrap` (selfhost.yml's), `fuzz`
-# (9700x.yml's three campaigns, one item each) and `sqlite-full` (hosted-correctness.yml's native plain row's). Each
-# job's steps below run on its own row alone, as they ran in its own workflow before; its settings are set once the item
-# is taken. A caller grants `actions: read`, which the draws' job reads need.
+# jobs': `regressions` (build.yml's), `bootstrap` (selfhost.yml's), `fuzz` (9700x.yml's three campaigns, one item that
+# runs them in one tree) and `sqlite-full` (hosted-correctness.yml's native plain row's). Each job's steps below run on
+# its own row alone, as they ran in its own workflow before; its settings are set once the item is taken. A caller
+# grants `actions: read`, which the draws' job reads need.
 on:
   workflow_call:
     inputs:
@@ -47,8 +47,8 @@ jobs:
     strategy:
       fail-fast: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
       matrix:
-        # 3 candidates per item: 9 for the fuzz campaigns' 3, 3 for every other job's 1. The collector refuses fewer.
-        candidate: ${{ fromJSON(inputs.row == 'fuzz' && '[1, 2, 3, 4, 5, 6, 7, 8, 9]' || '[1, 2, 3]') }}
+        # 3 candidates for the job's one item (the fuzz campaigns' too, since #4616). The collector refuses fewer.
+        candidate: [1, 2, 3]
     defaults:
       run:
         shell: bash
@@ -112,8 +112,8 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      # The settings each job's own workflow gave it, now its item's. A fuzz campaign is its item's shard: 1 the
-      # frontend, 2 the ELF import's override, 3 the crash-replay proof.
+      # The settings each job's own workflow gave it, now its item's. The fuzz campaigns' entries are their own build
+      # steps' (BUSTER_FUZZ_ENTRY), in the one tree these settings name.
       - name: Set the drawn job's settings
         if: env.BUSTER_SHARD != ''
         run: |
@@ -122,16 +122,13 @@ jobs:
           settings=()
           case "$BUSTER_DRAW_ROW" in
               bootstrap)
-                  settings=(BUSTER_HOST_ARCH=native BUSTER_DEBUG_INFO=0 BUSTER_SANITIZER=none BUSTER_FUZZ_AVAILABLE=0 BUSTER_FUZZ_ENTRY= BUSTER_BUILD_DEFINES=)
+                  settings=(BUSTER_HOST_ARCH=native BUSTER_DEBUG_INFO=0 BUSTER_SANITIZER=none BUSTER_FUZZ_AVAILABLE=0 BUSTER_FUZZ_ENTRY= BUSTER_BUILD_DEFINES= BUSTER_OMIT_BENCHMARKS=1)
                   ;;
               fuzz)
-                  entries=(frontend elf-override crash-replay-proof)
-                  sources=(src/buster/compiler/fuzz.c tests/fuzz/entry_override.c tests/fuzz/entry_probe.c)
-                  settings=(BUSTER_HOST_ARCH=native BUSTER_SANITIZER=address BUSTER_FUZZ_AVAILABLE=1 "BUSTER_FUZZ_ENTRY=${sources[BUSTER_SHARD - 1]}"
-                      BUSTER_LINKER=lld "BUSTER_FUZZ_CAMPAIGN=${entries[BUSTER_SHARD - 1]}")
+                  settings=(BUSTER_HOST_ARCH=vector BUSTER_SANITIZER=address BUSTER_FUZZ_AVAILABLE=1 BUSTER_LINKER=lld)
                   ;;
               sqlite-full)
-                  settings=(BUSTER_HOST_ARCH=native BUSTER_SANITIZER=none BUSTER_SANITIZER_OPTIMIZATION=3 BUSTER_LINKER=auto BUSTER_DEBUG_INFO=0)
+                  settings=(BUSTER_HOST_ARCH=native BUSTER_SANITIZER=none BUSTER_SANITIZER_OPTIMIZATION=3 BUSTER_LINKER=auto BUSTER_DEBUG_INFO=0 BUSTER_OMIT_BENCHMARKS=1)
                   ;;
           esac
           if [ "${#settings[@]}" -gt 0 ]; then
@@ -246,7 +243,13 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-      # --- The fuzz campaigns (9700x.yml): libFuzzer with ASan, UBSan and leaks, one campaign an item ---
+      # --- The fuzz campaigns (9700x.yml): libFuzzer with ASan, UBSan and leaks ---
+      # One item runs the three campaigns in one tree (#4616), each on its own entry (BUSTER_FUZZ_ENTRY), which is
+      # main.c's alone: the frontend's build makes the tree, and each later campaign's recompiles main.c and relinks.
+      # A campaign's inputs, crashes and logs are its own, in RUNNER_TEMP/fuzz-CAMPAIGN. A pull request's or merge-queue
+      # candidate's job stops at its first failed campaign, as its draws fail fast; any other run's later campaign runs
+      # once the tree is built, though an earlier campaign failed, so that it fuzzes every campaign. A failed campaign
+      # keeps the executable it ran (CAMPAIGN/compiler), which the next build replaces.
       # Before the build, as in the sanitizer rows (#2060). It never fails the job.
       - name: Report sanitizer host kernel, CPU, seccomp and ptrace state
         if: env.BUSTER_SHARD != '' && inputs.row == 'fuzz'
@@ -259,56 +262,97 @@ jobs:
           bash tools/ci/sanitizers.sh configure "$RUNNER_TEMP/sanitizer-reports"
           bash tools/ci/sanitizers.sh probe "$RUNNER_TEMP/sanitizer-probes"
 
-      - name: Build the selected coverage-instrumented entry and check ordinary dispatch
+      - name: Build the frontend campaign's entry and check ordinary dispatch
+        id: fuzz-build-frontend
         if: env.BUSTER_SHARD != '' && inputs.row == 'fuzz'
-        run: |
-          ./build.sh --config Release
+        env:
+          BUSTER_FUZZ_CAMPAIGN: frontend
+          BUSTER_FUZZ_ENTRY: src/buster/compiler/fuzz.c
+        run: &fuzz-build |
+          campaign="$RUNNER_TEMP/fuzz-$BUSTER_FUZZ_CAMPAIGN"
+          mkdir -p "$campaign"
+          ./build.sh --config Release 2>&1 | tee "$campaign/build.log"
           compiler=$(./build.sh print-output --config Release)
+          trap 'cp -- "$compiler" "$campaign/compiler"' ERR
           test build/compiler -ef "$compiler"
           printf 'BUSTER_COMPILER=%s\n' "$compiler" >> "$GITHUB_ENV"
           "$compiler" -fsyntax-only tests/fuzz/corpus/basic.c
+          # A later campaign's entry is main.c's alone: its build recompiles that unit and relinks, or the job's budget
+          # would pay for the whole tree again.
+          if [ "$BUSTER_FUZZ_CAMPAIGN" != frontend ] && ! grep -Eq '^build\.sh: Release: 1 units compiled, ' "$campaign/build.log"; then
+              printf '%s\n' "::error::switching the fuzz entry to $BUSTER_FUZZ_ENTRY compiled more than main.c's unit (#4616)"
+              exit 1
+          fi
 
-      - name: Fuzz the compiler with retained seeds and deterministic mutation seed
-        if: env.BUSTER_SHARD != '' && inputs.row == 'fuzz' && env.BUSTER_FUZZ_CAMPAIGN != 'crash-replay-proof'
-        run: |
-          mkdir -p "$RUNNER_TEMP/fuzz-corpus" "$RUNNER_TEMP/fuzz-artifacts"
-          cp tests/fuzz/corpus/* "$RUNNER_TEMP/fuzz-corpus/"
-          clang -c -march=x86-64 tests/fuzz/corpus/basic.c -o "$RUNNER_TEMP/fuzz-corpus/object.elf"
-          clang -shared -fPIC tests/fuzz/corpus/basic.c -o "$RUNNER_TEMP/fuzz-corpus/shared.elf"
+      - name: Fuzz the frontend with retained seeds and deterministic mutation seed
+        if: env.BUSTER_SHARD != '' && inputs.row == 'fuzz'
+        env:
+          BUSTER_FUZZ_CAMPAIGN: frontend
+        run: &fuzz-run |
+          campaign="$RUNNER_TEMP/fuzz-$BUSTER_FUZZ_CAMPAIGN"
+          trap 'cp -- "$BUSTER_COMPILER" "$campaign/compiler"' ERR
+          mkdir -p "$campaign/corpus" "$campaign/artifacts"
+          cp tests/fuzz/corpus/* "$campaign/corpus/"
+          clang -c -march=x86-64 tests/fuzz/corpus/basic.c -o "$campaign/corpus/object.elf"
+          clang -shared -fPIC tests/fuzz/corpus/basic.c -o "$campaign/corpus/shared.elf"
           runs=10000
           if [ "$GITHUB_EVENT_NAME" = schedule ] || [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then runs=100000; fi
           "$BUSTER_COMPILER" --fuzz -seed=133 -runs="$runs" -max_len=4096 -timeout=10 -rss_limit_mb=4096 \
-            -dict=tests/fuzz/c.dict -artifact_prefix="$RUNNER_TEMP/fuzz-artifacts/" \
-            "$RUNNER_TEMP/fuzz-corpus" 2>&1 | tee "$RUNNER_TEMP/fuzzer.log"
+            -dict=tests/fuzz/c.dict -artifact_prefix="$campaign/artifacts/" \
+            "$campaign/corpus" 2>&1 | tee "$campaign/fuzzer.log"
           if [ "$BUSTER_FUZZ_CAMPAIGN" = elf-override ]; then
-            grep -Fq 'Buster fuzz entry: ELF import' "$RUNNER_TEMP/fuzzer.log"
+              grep -Fq 'Buster fuzz entry: ELF import' "$campaign/fuzzer.log"
           fi
 
+      - name: Build the ELF import's override's entry and check ordinary dispatch
+        id: fuzz-build-elf-override
+        if: ${{ !cancelled() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz' && steps.fuzz-build-frontend.outcome == 'success' && (success() || (github.event_name != 'pull_request' && github.event_name != 'merge_group')) }}
+        env:
+          BUSTER_FUZZ_CAMPAIGN: elf-override
+          BUSTER_FUZZ_ENTRY: tests/fuzz/entry_override.c
+        run: *fuzz-build
+
+      - name: Fuzz the ELF import's override with retained seeds and deterministic mutation seed
+        if: ${{ !cancelled() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz' && steps.fuzz-build-elf-override.outcome == 'success' }}
+        env:
+          BUSTER_FUZZ_CAMPAIGN: elf-override
+        run: *fuzz-run
+
+      - name: Build the crash-replay proof's planted entry and check ordinary dispatch
+        id: fuzz-build-crash-replay-proof
+        if: ${{ !cancelled() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz' && steps.fuzz-build-frontend.outcome == 'success' && (success() || (github.event_name != 'pull_request' && github.event_name != 'merge_group')) }}
+        env:
+          BUSTER_FUZZ_CAMPAIGN: crash-replay-proof
+          BUSTER_FUZZ_ENTRY: tests/fuzz/entry_probe.c
+        run: *fuzz-build
+
       - name: Prove entry override, crash preservation and exact-input replay
-        if: env.BUSTER_SHARD != '' && inputs.row == 'fuzz' && env.BUSTER_FUZZ_CAMPAIGN == 'crash-replay-proof'
+        if: ${{ !cancelled() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz' && steps.fuzz-build-crash-replay-proof.outcome == 'success' }}
         run: |
-          mkdir -p "$RUNNER_TEMP/fuzz-corpus" "$RUNNER_TEMP/fuzz-artifacts" "$RUNNER_TEMP/fuzz-replay" "$RUNNER_TEMP/fuzz-planted"
-          printf %s BUSTER_FUZZ_ENTRY_PROBE > "$RUNNER_TEMP/fuzz-corpus/trigger"
+          campaign="$RUNNER_TEMP/fuzz-crash-replay-proof"
+          trap 'cp -- "$BUSTER_COMPILER" "$campaign/compiler"' ERR
+          mkdir -p "$campaign/corpus" "$campaign/artifacts" "$campaign/replay" "$campaign/planted"
+          printf %s BUSTER_FUZZ_ENTRY_PROBE > "$campaign/corpus/trigger"
           # The planted abort's stack traces go to reports of their own, each of which must be the probe's; the
           # audit below still rejects any other diagnostic. configure writes log_path last, and the combined runtime
           # takes it from whichever of these options it parses last.
-          planted() { env "ASAN_OPTIONS=${ASAN_OPTIONS%log_path=*}log_path=$RUNNER_TEMP/fuzz-planted/report" \
-              "UBSAN_OPTIONS=${UBSAN_OPTIONS%log_path=*}log_path=$RUNNER_TEMP/fuzz-planted/report" \
-              "LSAN_OPTIONS=${LSAN_OPTIONS%log_path=*}log_path=$RUNNER_TEMP/fuzz-planted/report" "$@"; }
+          planted() { env "ASAN_OPTIONS=${ASAN_OPTIONS%log_path=*}log_path=$campaign/planted/report" \
+              "UBSAN_OPTIONS=${UBSAN_OPTIONS%log_path=*}log_path=$campaign/planted/report" \
+              "LSAN_OPTIONS=${LSAN_OPTIONS%log_path=*}log_path=$campaign/planted/report" "$@"; }
           status=0
-          planted "$BUSTER_COMPILER" --fuzz -seed=133 -runs=2 -artifact_prefix="$RUNNER_TEMP/fuzz-artifacts/" \
-            "$RUNNER_TEMP/fuzz-corpus" > "$RUNNER_TEMP/fuzzer.log" 2>&1 || status=$?
+          planted "$BUSTER_COMPILER" --fuzz -seed=133 -runs=2 -artifact_prefix="$campaign/artifacts/" \
+            "$campaign/corpus" > "$campaign/fuzzer.log" 2>&1 || status=$?
           test "$status" -eq 77
-          grep -Fq 'libFuzzer: deadly signal' "$RUNNER_TEMP/fuzzer.log"
-          artifacts=("$RUNNER_TEMP/fuzz-artifacts/"crash-*)
+          grep -Fq 'libFuzzer: deadly signal' "$campaign/fuzzer.log"
+          artifacts=("$campaign/artifacts/"crash-*)
           test "${#artifacts[@]}" -eq 1
-          cmp "$RUNNER_TEMP/fuzz-corpus/trigger" "${artifacts[0]}"
+          cmp "$campaign/corpus/trigger" "${artifacts[0]}"
           status=0
-          planted "$BUSTER_COMPILER" --fuzz -runs=1 -artifact_prefix="$RUNNER_TEMP/fuzz-replay/" \
-            "${artifacts[0]}" > "$RUNNER_TEMP/fuzzer-replay.log" 2>&1 || status=$?
+          planted "$BUSTER_COMPILER" --fuzz -runs=1 -artifact_prefix="$campaign/replay/" \
+            "${artifacts[0]}" > "$campaign/fuzzer-replay.log" 2>&1 || status=$?
           test "$status" -eq 77
-          grep -Fq 'libFuzzer: deadly signal' "$RUNNER_TEMP/fuzzer-replay.log"
-          reports=("$RUNNER_TEMP/fuzz-planted/"report.*)
+          grep -Fq 'libFuzzer: deadly signal' "$campaign/fuzzer-replay.log"
+          reports=("$campaign/planted/"report.*)
           test "${#reports[@]}" -eq 2
           for report in "${reports[@]}"; do
               grep -Fq 'in buster_fuzz_test_input' "$report"
@@ -319,25 +363,40 @@ jobs:
         if: ${{ !cancelled() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz' }}
         run: bash tools/ci/sanitizers.sh audit "$RUNNER_TEMP/sanitizer-reports"
 
-      - name: Preserve corpus, crash inputs, reports and the matching executable
+      # What every run keeps: each campaign's inputs, crashes, logs and build log, and the reports and detector proofs.
+      - name: Preserve every campaign's corpus, crash inputs, logs and reports
         if: always() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: libfuzzer-${{ env.BUSTER_FUZZ_CAMPAIGN }}-${{ github.run_attempt }}
+          name: libfuzzer-${{ github.run_attempt }}
           path: |
-            ${{ runner.temp }}/fuzz-corpus
-            ${{ runner.temp }}/fuzz-artifacts
-            ${{ runner.temp }}/fuzz-replay
-            ${{ runner.temp }}/fuzz-planted
-            ${{ runner.temp }}/fuzzer*.log
+            ${{ runner.temp }}/fuzz-frontend
+            ${{ runner.temp }}/fuzz-elf-override
+            ${{ runner.temp }}/fuzz-crash-replay-proof
+            !${{ runner.temp }}/fuzz-*/compiler
             ${{ runner.temp }}/sanitizer-reports
             ${{ runner.temp }}/sanitizer-probes
-            build/compiler
-            build/compile_commands.json
             LICENSE
             THIRD_PARTY_NOTICES.md
             LICENSES/
           if-no-files-found: error
+          retention-days: 14
+
+      # And a failed run's executables, about 115 MB each, which a passing run doesn't need: the tree's last, and each
+      # failed campaign's own; with the compile commands they were built with but for main.c's entry.
+      - name: Preserve the failed run's executables and compile commands
+        if: failure() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: libfuzzer-executables-${{ github.run_attempt }}
+          path: |
+            build/compiler
+            build/compile_commands.json
+            ${{ runner.temp }}/fuzz-*/compiler
+            LICENSE
+            THIRD_PARTY_NOTICES.md
+            LICENSES/
+          if-no-files-found: warn
           retention-days: 14
 
       # --- SQLite's whole Tcl test suite (#146; hosted-correctness.yml's native plain row) ---
@@ -415,7 +474,7 @@ jobs:
         shell: bash
     env:
       BUSTER_DRAW_LEVEL: '1'
-      BUSTER_DRAW_CANDIDATES: ${{ inputs.row == 'fuzz' && '9' || '3' }}
+      BUSTER_DRAW_CANDIDATES: '3'
       BUSTER_DRAW_NEXT: '4'
     steps: &collect-steps
       - name: Fetch the vector draw's script from this commit
