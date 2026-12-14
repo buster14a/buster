@@ -102,6 +102,8 @@ static const ForeignDriverTestSource foreign_driver_test_sources[FOREIGN_DRIVER_
                 "movq $1,pre_var(%rip)\nret\n.size pre_fn,.-pre_fn\n"
                 ".section .preinit_array,\"aw\",@preinit_array\n.quad pre_fn\n"
                 ".data\n.globl pre_var\npre_var:\n.quad 0\n"
+                ".section .note.GNU-stack,\"\",@progbits\n",
+    },
     // Legacy .ctors/.dtors (#5028): _start walks both arrays (crt-free, as the preinit fixture does) and exits 42
     // only for GNU ld's order: .ctors.65535 first, then .init_array.00099, then the plain .ctors entries reversed
     // ("PIBA"), and the .dtors entries reversed after them ("yx").
