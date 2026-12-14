@@ -53,7 +53,6 @@
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
-#include <execinfo.h>
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The tally
@@ -3734,6 +3733,8 @@ static bool foreign_test_versioned_driver(bool cross_check, const char* director
 }
 
 // TEMPORARY segfault probe (#5007): print the crashing stack to stderr for the hosted suite log.
+int backtrace(void** buffer, int size);
+void backtrace_symbols_fd(void* const* buffer, int size, int fd);
 static void foreign_test_segv_probe(int signal)
 {
     void* frames[48];
