@@ -2746,6 +2746,11 @@ static const char* const link_test_relocations[BUSTER_LINK_FIXUP_KINDS] = {
     [BUSTER_LINK_FIXUP_DTPOFF32] = "R_X86_64_DTPOFF32",
     [BUSTER_LINK_FIXUP_TPOFF64] = "R_X86_64_TPOFF64",
     [BUSTER_LINK_FIXUP_DTPOFF64] = "R_X86_64_DTPOFF64",
+    [BUSTER_LINK_FIXUP_GOTPC32] = "R_X86_64_GOTPC32",
+    [BUSTER_LINK_FIXUP_GOT64] = "R_X86_64_GOT64",
+    [BUSTER_LINK_FIXUP_GOTPC64] = "R_X86_64_GOTPC64",
+    [BUSTER_LINK_FIXUP_GOTOFF64] = "R_X86_64_GOTOFF64",
+    [BUSTER_LINK_FIXUP_PLTOFF64] = "R_X86_64_PLTOFF64",
 };
 
 // A symbol's name in the source: its own, or .Lsym_ and its id without one (a label that stays out of the object's
