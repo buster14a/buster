@@ -16,7 +16,8 @@ requirements. [Command index](README.md).
   linker-script members resolve under (#4983), whose `--version-script`
   global patterns export and local patterns hide (#4989), whose named
   version nodes write `.gnu.version_d` with each export at its node's
-  version (#5025; `.symver` definitions are a further step), and whose `-z now` it emits as
+  version, and whose `.symver` definitions (`name@VER` hidden, `name@@VER`
+  default) export as alias symbols at their versions (#5025), and whose `-z now` it emits as
   `DT_BIND_NOW` with `DF_BIND_NOW` and, in a PIE, `DF_1_NOW` (#4908). It writes every kind (#394): static executables (with `libc.a` or
   without libc, `-static`), static PIEs (`-static -pie`), dynamic PIEs (`-pie`),
   position-dependent dynamic executables (`-no-pie`, #1503: `ET_EXEC` at a
