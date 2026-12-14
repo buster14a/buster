@@ -46,14 +46,11 @@ typedef enum ForeignDriverTestFixture
     FOREIGN_DRIVER_TEST_LTO_FAT_FUNCTION,
     FOREIGN_DRIVER_TEST_SCRIPT_SORT,
     FOREIGN_DRIVER_TEST_NOTE,
-<<<<<<< HEAD
     FOREIGN_DRIVER_TEST_SMALLRELOC,
     FOREIGN_DRIVER_TEST_SMALLRELOC_END,
     FOREIGN_DRIVER_TEST_SMALLRELOC_OVERFLOW,
     FOREIGN_DRIVER_TEST_SMALLRELOC_MOVABLE,
-=======
     FOREIGN_DRIVER_TEST_ABI_TAG,
->>>>>>> origin/main
     FOREIGN_DRIVER_TEST_FIXTURES,
 } ForeignDriverTestFixture;
 
@@ -89,7 +86,6 @@ static const ForeignDriverTestSource foreign_driver_test_sources[FOREIGN_DRIVER_
                 ".section .note.GNU-stack,\"\",@progbits\n",
     },
     // An allocated note's defined global (#4993): _start exits 42 iff its address resolves and reads back.
-<<<<<<< HEAD
     // The small-field and GOT32 relocations (#5030): _start exits 42 only if every field holds its value.
     [FOREIGN_DRIVER_TEST_SMALLRELOC] = {
         .name = "fdriver_smallreloc",
@@ -125,7 +121,6 @@ static const ForeignDriverTestSource foreign_driver_test_sources[FOREIGN_DRIVER_
         .name = "fdriver_smallreloc_overflow",
         .text = ".data\n.byte smallreloc_big\n.section .note.GNU-stack,\"\",@progbits\n",
     },
-=======
     // One .note.ABI-tag input section (#5052): the writer repeats it in its own section, so the input's must not
     // also reach the output.
     [FOREIGN_DRIVER_TEST_ABI_TAG] = {
@@ -133,7 +128,6 @@ static const ForeignDriverTestSource foreign_driver_test_sources[FOREIGN_DRIVER_
         .text = ".section .note.ABI-tag,\"a\",@note\n.long 4\n.long 16\n.long 1\n.asciz \"GNU\"\n.long 0\n.long 2\n.long 0\n.long 0\n"
                 ".section .note.GNU-stack,\"\",@progbits\n",
     },
->>>>>>> origin/main
     [FOREIGN_DRIVER_TEST_NOTE] = {
         .name = "fdriver_note",
         .text = ".section .text.start,\"ax\",@progbits\n.globl _start\n.type _start,@function\n_start:\n"
