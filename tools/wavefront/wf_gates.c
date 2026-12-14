@@ -257,7 +257,8 @@ static bool wf_gate_build(const WfGateCfg* cfg)
 
     char* argv_cc[] = {
         (char*)cfg->clang_bin, "-O3", "-march=znver5", "-fno-strict-aliasing",
-        "-Wall", "-Wextra", "-Werror", "-static", src_inc, cc_c, "-o", (char*)cfg->wf_cc_bin, NULL,
+        "-Wall", "-Wextra", "-Werror", "-static", "-Wl,--wrap=__register_frame_info", "-Wl,--wrap=__deregister_frame_info",
+        src_inc, cc_c, "-o", (char*)cfg->wf_cc_bin, NULL,
     };
     if (wf_run_proc(argv_cc, cfg->repo, NULL, log, log, NULL, 0u, 180u) != 0)
     {
@@ -290,13 +291,53 @@ static bool wf_gate_self(const WfGateCfg* cfg)
     snprintf(log, sizeof(log), "%s/self.log", cfg->tmp_dir);
     char* argv[] = { (char*)cfg->wf_bin, "--test", NULL };
     const int rc = wf_run_proc(argv, cfg->tmp_dir, NULL, log, log, NULL, 0u, 120u);
-    if (rc != 0)
+    bool ok = rc == 0;
+    if (!ok)
     {
         fprintf(stderr, "[self] FAIL: --test exited %d:\n", rc);
         wf_print_file_tail(log, 4096u);
-        return false;
     }
-    return true;
+    if (ok)
+    {
+        // The batch preamble pool's fixtures: counts asserted, pooled batches against plain ones, and each unit alone.
+        char script[PATH_MAX];
+        char plog[PATH_MAX];
+        snprintf(script, sizeof(script), "%s/tests/wavefront/preamble/check.sh", cfg->repo);
+        snprintf(plog, sizeof(plog), "%s/self-preamble.log", cfg->tmp_dir);
+        char* pargv[] = { "/bin/sh", script, (char*)cfg->wf_bin, (char*)cfg->wf_cc_bin, NULL };
+        const int prc = wf_run_proc(pargv, cfg->tmp_dir, NULL, plog, plog, NULL, 0u, 120u);
+        ok = prc == 0;
+        if (ok)
+        {
+            printf("  [self] --test, and the preamble pool's fixtures (counts, three orders, each unit alone) PASS\n");
+        }
+        else
+        {
+            fprintf(stderr, "[self] FAIL: tests/wavefront/preamble/check.sh exited %d:\n", prc);
+            wf_print_file_tail(plog, 4096u);
+        }
+    }
+    if (ok)
+    {
+        // Value fixtures: split floating literals, conditional arms' conversions, and literals across tile targets.
+        char script[PATH_MAX];
+        char vlog[PATH_MAX];
+        snprintf(script, sizeof(script), "%s/tests/wavefront/values/check.sh", cfg->repo);
+        snprintf(vlog, sizeof(vlog), "%s/self-values.log", cfg->tmp_dir);
+        char* vargv[] = { "/bin/sh", script, (char*)cfg->wf_cc_bin, (char*)cfg->clang_bin, NULL };
+        const int vrc = wf_run_proc(vargv, cfg->tmp_dir, NULL, vlog, vlog, NULL, 0u, 120u);
+        ok = vrc == 0;
+        if (ok)
+        {
+            printf("  [self] value fixtures (literals, conditional arms, 65 tile targets) PASS against clang\n");
+        }
+        else
+        {
+            fprintf(stderr, "[self] FAIL: tests/wavefront/values/check.sh exited %d:\n", vrc);
+            wf_print_file_tail(vlog, 4096u);
+        }
+    }
+    return ok;
 }
 
 // ---------------------------------------------------------------------------

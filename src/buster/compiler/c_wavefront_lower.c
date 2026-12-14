@@ -4837,6 +4837,96 @@ static WfVal wf_eval_stmt_expr_cold(WfEngine* eng, uint32_t p, uint32_t end, uin
 BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_get_goto_label_cold(WfEngine* eng, uint32_t ident_id);
 
+// An operand of the usual arithmetic conversions: an integer or floating scalar (long double arms are in memory).
+static inline bool wf_ty_is_arith(uint32_t t)
+{
+    return (t & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY)) == 0u && !wf_ty_is_i128(t);
+}
+
+// Whether converting an arithmetic value of type `src` to `dst`, the common type of a conditional's arms, changes
+// its register bits. Integers narrower than 64 bits are already extended to 32 bits in their register.
+static inline bool wf_cond_arm_converts(uint32_t src, uint32_t dst)
+{
+    const uint32_t s = wf_ty_strip_bitfield(src);
+    bool converts = false;
+    if (wf_ty_is_float(dst))
+    {
+        converts = (s & (BUSTER_WF_TY_FLOAT | 3u)) != (dst & (BUSTER_WF_TY_FLOAT | 3u));
+    }
+    else
+    {
+        converts = (dst & 3u) == 3u && (s & 3u) < 3u;
+    }
+    return converts;
+}
+
+// The join of `c ? a : b` (C17 6.5.15p5) when neither arm is passed by address (wf_tern_reduce_mem_cold takes
+// those). `saved` holds the join label, the true arm's type, whether it is a non-negative constant (bit 4) and the
+// result register the true arm reached the label with. Arithmetic arms take their common type: the false arm
+// converts here, and the true arm converts in a stub placed at its label, which the false arm jumps over.
+BUSTER_WF_PRESERVE_COLD
+static WfVal wf_lower_cond_join_cold(WfEngine* eng, uint64_t saved, WfVal fv)
+{
+    const uint32_t lbl_end = (uint32_t)(saved >> 32);
+    const uint8_t treg = (uint8_t)(saved & 15u);
+    const uint32_t tty = wf_ty_strip_bitfield((uint32_t)((saved >> 8) & BUSTER_WF_TY_MASK));
+    const uint32_t fty = wf_ty_strip_bitfield(wf_val_type(fv));
+    const uint32_t rty = wf_ty_common(tty, fty);
+    bool t_converts = false;
+    if (wf_ty_is_arith(tty) && wf_ty_is_arith(fty))
+    {
+        const WfVal cv = wf_cond_arm_converts(fty, rty) ? wf_emit_cast_cold(eng, fv, rty, treg) : fv;
+        wf_emit_load_lval(eng, cv, treg);
+        const bool t_nonneg_imm = (saved & 0x10u) != 0u;
+        t_converts = wf_cond_arm_converts(tty, rty) && !(t_nonneg_imm && !wf_ty_is_float(rty));
+    }
+    else
+    {
+        wf_emit_load_lval(eng, fv, treg);
+    }
+    if (t_converts)
+    {
+        const uint32_t lbl_join = eng->label_count++;
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_JMP_REL32, 2u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)lbl_join));
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)lbl_end));
+        wf_emit_load_lval(eng, wf_emit_cast_cold(eng, wf_val_pack(treg, 0u, tty, 0), rty, treg), treg);
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)lbl_join));
+    }
+    else
+    {
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)lbl_end));
+    }
+    return wf_val_pack(treg, 0u, rty, 0);
+}
+
+// GNU `a ?: b` is `a ? a : b` with `a` evaluated once: `a` stays in `rreg` as the result, and a nonzero `a` jumps to
+// the join. Returns the join state the colon of `a ? a : b` would have saved.
+BUSTER_WF_PRESERVE_COLD
+static uint64_t wf_lower_cond_gnu_cold(WfEngine* eng, WfVal cond, uint8_t rreg)
+{
+    const uint32_t lbl_end = eng->label_count++;
+    const uint32_t cty = wf_ty_strip_bitfield(wf_val_type(cond));
+    if (wf_ty_is_ldouble(cty) || (!wf_ty_is_arith(cty) && (cty & BUSTER_WF_TY_PTR_MASK) == 0u))
+    {
+        wf_fail_cold(eng, "GNU ?: with an omitted operand needs an integer, floating or pointer condition");
+    }
+    wf_emit_load_lval(eng, cond, rreg);
+    if (wf_ty_is_float(cty))
+    {
+        // Nonzero unless +0.0 or -0.0: the bits shifted left by one (NaN stays nonzero, as a condition must).
+        const uint32_t fsz = wf_ty_is_f64(cty) ? 3u : 2u;
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RR, fsz, WF_REG_R11, rreg, 0u, 0u, 0));
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_ADD_RR, fsz, WF_REG_R11, WF_REG_R11, 0u, 0u, 0));
+    }
+    else
+    {
+        const uint32_t csz = wf_ty_size_log2(cty) < 2u ? 2u : wf_ty_size_log2(cty);
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_TEST_RR, csz, rreg, rreg, 0u, 0u, 0));
+    }
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_JCC_REL32, 2u, 0u, 0u, WF_CC_NE, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)lbl_end));
+    return ((uint64_t)lbl_end << 32) | ((uint64_t)(cty & BUSTER_WF_TY_MASK) << 8) | (uint64_t)rreg;
+}
+
 BUSTER_WF_PRESERVE_COLD_OZ
 static WfVal wf_lower_expr_nested_run(
     WfEngine* eng, uint32_t p, uint32_t end, uint8_t dst_reg, uint32_t outer_live,
@@ -5280,26 +5370,14 @@ static WfVal wf_lower_expr_nested_run(
                 }
                 else if (sc == 4u)
                 {
-                    const uint32_t lbl_end = (uint32_t)(saved >> 32);
-                    const uint8_t treg = (uint8_t)(saved & 15u);
                     const uint32_t tty = (uint32_t)((saved >> 8) & BUSTER_WF_TY_MASK);
-                    const uint32_t fty = wf_val_type(vtop);
-                    if (__builtin_expect(wf_ty_tern_in_memory(tty) || wf_ty_tern_in_memory(fty), 0))
+                    if (__builtin_expect(wf_ty_tern_in_memory(tty) || wf_ty_tern_in_memory(wf_val_type(vtop)), 0))
                     {
                         vtop = wf_tern_reduce_mem_cold(eng, saved, vtop);
                     }
                     else
                     {
-                        if (wf_ty_is_float(tty) && !wf_ty_is_float(fty))
-                        {
-                            vtop = wf_emit_cast_cold(eng, vtop, tty, treg);
-                        }
-                        else
-                        {
-                            wf_emit_load_lval(eng, vtop, treg);
-                        }
-                        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)lbl_end));
-                        vtop = wf_val_pack(treg, 0u, wf_ty_common(tty, fty), 0);
+                        vtop = wf_lower_cond_join_cold(eng, saved, vtop);
                     }
                 }
                 mc = eng->mop_count;
@@ -5338,6 +5416,17 @@ static WfVal wf_lower_expr_nested_run(
                 sc_meta[vsp] = (uint64_t)lbl_sc;
                 ef->vstack[vsp++] = wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), 0);
                 ef->ostack[osp++] = push_op & ~UINT32_C(0x8000);
+                continue;
+            }
+            if (sc_kind == 3u && p < end && tile->kind[p] == WF_TOK_COLON)
+            {
+                // GNU `a ?: b`: set up the join as the colon of `a ? a : b` would (same result register choice).
+                const uint8_t rreg = (osp == 0u && rel_d_hi == 0u) ? dst_reg : sreg[vsp];
+                sc_meta[vsp] = wf_lower_cond_gnu_cold(eng, vtop, rreg);
+                mc = eng->mop_count;
+                ef->vstack[vsp++] = wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), 0);
+                ef->ostack[osp++] = rel_d_hi | (3u << 16) | 0x84u;
+                p += 1u;
                 continue;
             }
             if (sc_kind == 3u)
@@ -5394,7 +5483,9 @@ static WfVal wf_lower_expr_nested_run(
                     wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_JMP_REL32, 2u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)lbl_end));
                     wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)lbl_false));
                     mc = eng->mop_count;
-                    sc_meta[vsp - 1u] = ((uint64_t)lbl_end << 32) | ((uint64_t)(wf_val_type(vtop) & BUSTER_WF_TY_MASK) << 8) | (uint64_t)treg;
+                    // Bit 4: a non-negative constant true arm, already right when zero-extended to 64 bits.
+                    const uint64_t t_nonneg_imm = (wf_val_is_imm(vtop) && wf_val_disp(vtop) >= 0) ? 0x10u : 0u;
+                    sc_meta[vsp - 1u] = ((uint64_t)lbl_end << 32) | ((uint64_t)(wf_val_type(vtop) & BUSTER_WF_TY_MASK) << 8) | t_nonneg_imm | (uint64_t)treg;
                     ef->vstack[vsp - 1u] = wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), 0);
                     ef->ostack[osp - 1u] = rel_d_hi | (3u << 16) | 0x84u;
                 }
@@ -9729,14 +9820,28 @@ static uint32_t wf_scan_addr_taken_cold(const WfTile* tile, uint32_t body_start,
                                      pk == WF_TOK_RBRACKET || pk == WF_TOK_INC || pk == WF_TOK_DEC);
             if (!is_bin_amp)
             {
+                // `&x...` and `&(x...` mark x as before. Behind two or more `(` (`&((x))`, a macro-wrapped
+                // `&(M(x))`), x is marked when the `)`s right after it close every `(` and no `->` or `[`
+                // follows them: the operand is then x itself. `&((base + i))->f`, `&((t)->a[i])` and a
+                // binary `(s) & ((n) - 1)` name no local. Missing a mark leaves x in a register and is wrong
+                // code; an extra one costs a frame slot.
                 uint32_t aid = 0u;
-                if (kinds[ai + 1u] == WF_TOK_IDENT)
+                uint32_t q = ai + 1u;
+                while (q < body_end && kinds[q] == WF_TOK_LPAREN) q += 1u;
+                if (q < body_end && kinds[q] == WF_TOK_IDENT)
                 {
-                    aid = datas[ai + 1u];
-                }
-                else if (kinds[ai + 1u] == WF_TOK_LPAREN && ai + 2u < body_end && kinds[ai + 2u] == WF_TOK_IDENT)
-                {
-                    aid = datas[ai + 2u];
+                    if (q - (ai + 1u) <= 1u)
+                    {
+                        aid = datas[q];
+                    }
+                    else
+                    {
+                        uint32_t r = q + 1u;
+                        while (r < body_end && kinds[r] == WF_TOK_RPAREN) r += 1u;
+                        const bool closes = (r - (q + 1u)) >= (q - (ai + 1u));
+                        const bool pointee = r < body_end && (kinds[r] == WF_TOK_ARROW || kinds[r] == WF_TOK_LBRACKET);
+                        if (closes && !pointee) aid = datas[q];
+                    }
                 }
                 if (aid != 0u && !wf_is_addr_taken(addr_taken_ids, nat, aid))
                 {
@@ -12193,6 +12298,82 @@ static uint32_t wf_try_begin_stream_init_cold(WfEngine* eng, uint32_t count)
     return wf_stream_init_continue_cold(eng, p, false);
 }
 
+// A pointer parameter with a plain base, `[const] (T | void | char | int | unsigned char) *... [name]` before `,` or `)`,
+// with const, restrict or volatile among the stars, gets the type and last_ty_extra wf_parse_type gives it, without the
+// general specifier loop. On sqlite3.c these are most of the parameters the shorter forms below miss (#4961).
+static inline __attribute__((always_inline)) bool wf_try_ptr_param(WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t p,
+                                                                   uint32_t* out_next, uint32_t* out_ty, uint32_t* out_id)
+{
+    uint32_t q = p;
+    const bool base_const = kinds[q] == WF_TOK_KW_CONST;
+    if (base_const) q += 1u;
+    const uint8_t k = kinds[q];
+    uint32_t ty = 0u;
+    uint8_t td_ex = 0u;
+    bool ok = true;
+    if (k == WF_TOK_KW_VOID)
+    {
+        ty = wf_ty_void();
+        q += 1u;
+    }
+    else if (k == WF_TOK_KW_CHAR)
+    {
+        ty = wf_ty_scalar(0u, false);
+        q += 1u;
+    }
+    else if (k == WF_TOK_KW_INT)
+    {
+        ty = wf_ty_scalar(2u, false);
+        q += 1u;
+    }
+    else if (k == WF_TOK_KW_UNSIGNED && kinds[q + 1u] == WF_TOK_KW_CHAR)
+    {
+        ty = wf_ty_scalar(0u, true);
+        q += 2u;
+    }
+    else if (k == WF_TOK_IDENT && wf_bind_sym_kind(eng->binds[datas[q]]) == WF_SYM_TYPEDEF)
+    {
+        ty = wf_val_type(eng->binds[datas[q]]);
+        td_ex = eng->ident_ty_extra[datas[q]];
+        q += 1u;
+    }
+    else
+    {
+        ok = false;
+    }
+    bool top_const = base_const || (td_ex & 8u) != 0u;
+    bool ptr_const = (td_ex & 1u) != 0u;
+    uint32_t stars = 0u;
+    while (ok && (kinds[q] == WF_TOK_STAR || kinds[q] == WF_TOK_KW_CONST || kinds[q] == WF_TOK_KW_RESTRICT ||
+                  kinds[q] == WF_TOK_KW_VOLATILE))
+    {
+        if (kinds[q] == WF_TOK_STAR)
+        {
+            ptr_const = top_const;
+            top_const = false;
+            ty = wf_ty_ptr(ty, 0u);
+            stars += 1u;
+        }
+        else if (kinds[q] == WF_TOK_KW_CONST)
+        {
+            top_const = true;
+        }
+        q += 1u;
+    }
+    // A prototype may leave the parameter unnamed: its id is then 0, as in the general path.
+    const bool named = kinds[q] == WF_TOK_IDENT;
+    const uint32_t end = named ? q + 1u : q;
+    ok = ok && stars != 0u && (kinds[end] == WF_TOK_COMMA || kinds[end] == WF_TOK_RPAREN);
+    if (ok)
+    {
+        eng->last_ty_extra = (uint8_t)((ptr_const ? 1u : 0u) | (td_ex & 6u) | (top_const ? 8u : 0u));
+        *out_ty = (ty & BUSTER_WF_TY_ARRAY) != 0u ? wf_ty_decay_array(eng, ty) : ty;
+        *out_id = named ? datas[q] : 0u;
+        *out_next = end;
+    }
+    return ok;
+}
+
 BUSTER_WF_WARM
 static uint32_t wf_parse_fn_params_cold(
     WfEngine* eng, uint32_t p, uint32_t count, uint32_t base_ty,
@@ -12217,6 +12398,9 @@ static uint32_t wf_parse_fn_params_cold(
     {
         const uint32_t old_pp = p;
         const uint8_t pk0 = kinds[p];
+        uint32_t fp_next = 0u;
+        uint32_t fp_ty = 0u;
+        uint32_t fp_id = 0u;
         if (pk0 == WF_TOK_RPAREN)
         {
             if (nparams == 0u && p + 1u < count && kinds[p + 1u] == WF_TOK_SEMI)
@@ -12291,6 +12475,27 @@ static uint32_t wf_parse_fn_params_cold(
             }
         }
         else if (pk0 == WF_TOK_KW_VOID && pk1 == WF_TOK_RPAREN) { p += 2u; break; }
+        else if (wf_try_ptr_param(eng, kinds, datas, p, &fp_next, &fp_ty, &fp_id))
+        {
+            // A pointer: never special, no signature record, and 64 bits wide.
+            if (nparams < BUSTER_WF_MAX_PARAMS)
+            {
+                param_ids_ext[nparams] = fp_id;
+                param_types_ext[nparams] = fp_ty;
+                if (nparams < 6u)
+                {
+                    param_ids[nparams] = fp_id;
+                    param_types[nparams] = fp_ty;
+                    if (wf_ty_size_log2(fp_ty) == 3u) p64_mask |= UINT32_C(1) << nparams;
+                }
+                nparams += 1u;
+            }
+            else
+            {
+                wf_fail_cold(eng, "function parameter count exceeds BUSTER_WF_MAX_PARAMS");
+            }
+            p = fp_next;
+        }
         else if (pk0 == WF_TOK_DOT && p + 2u < count && pk1 == WF_TOK_DOT && kinds[p + 2u] == WF_TOK_DOT)
         {
             is_variadic = true;

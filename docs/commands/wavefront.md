@@ -14,9 +14,13 @@ Standalone single-threaded Zen 5 AVX-512 C17 compiler engine (`src/buster/compil
 
 ```sh
 clang -O3 -g -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror -Isrc tools/wavefront/wf_driver.c -o build/buster-wf -lm
-clang -O3 -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror -static -Isrc tools/wavefront/wf_cc.c -o build/buster-wf-cc
+clang -O3 -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Isrc tools/wavefront/wf_cc.c -o build/buster-wf-cc
 clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_gates.c -o build/wf_gates
 ```
+
+The two `--wrap` flags send crtbegin's start-up registration of `.eh_frame` to no-op functions in `wf_cc.c`;
+without them libgcc classifies every FDE in each process (about 180 K instructions, 6 to 9 µs, #4961). Objects do
+not change.
 
 ## M0 instrumentation and verification commands
 
@@ -30,7 +34,27 @@ clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_gates.c -o build/wf_gates
   ./build/buster-wf --test
   ```
 - **Tile-size invariance (`--tile-target <N>`):**
-  Both `buster-wf` and `buster-wf-cc` accept `--tile-target <N>` (default `24576`). Every tile target (`4096`, `24576`, `49152`) must emit bit-identical `.o` objects.
+  Both `buster-wf` and `buster-wf-cc` accept `--tile-target <N>` (default `49152`). Every tile target (`4096`, `24576`, `49152`) must emit bit-identical `.o` objects.
+  The default is a measured trade-off between the stage switches each tile causes and the tile's working set. Against
+  `24576`, with the same binary and the flag set at run time:
+  - cold `sqlite3.c` is 1.2% faster (mean over three code placements), `shell.c` 0.8% and RAD's `raddbg_main.c` 0.5%;
+  - Lua's one-process batch is 0.3 to 0.6% slower;
+  - musl's and c-testsuite's batches are unchanged, since their units fit in one tile either way.
+- **Value fixtures (`tests/wavefront/values/`, run by the `self` gate):** each unit is built by `buster-wf-cc`
+  and by clang, linked with the same clang-built harness, and must print clang's values.
+  - `literals.c`: floating literals the lexer splits into pieces, in plain use, both conditional arms, a macro
+    and arithmetic. A signed exponent without a `.` (`1e-3f`, `0x1p-120L`, `12e-3f`) lexes as `1e` `-` `3f`,
+    and intern parses the pieces in length buckets, so either piece may be parsed first.
+  - `holes.c`: such literals in a unit with no macro use and no `1.5`-style literal, where the joined
+    pieces' holes are the only reason to compact the tile.
+  - `cond.c`: conditional arms of different types take their usual arithmetic conversions (both arms,
+    nested, at spill depth); pointer, struct, `__int128` and long double arms; GNU `a ?: b`.
+  - `tiles.c`: literals of up to five pieces at every column, at every tile target from 16 to 80. A lexing
+    round must not end inside a literal, and each object must equal the default target's.
+
+  ```sh
+  tests/wavefront/values/check.sh build/buster-wf-cc
+  ```
 - **Non-multiplexed per-stage hardware counters (`--perf-stages`):**
   ```sh
   taskset -c 2 ./build/buster-wf --perf-stages 5 /path/to/unit.c /dev/shm/out.o [flags...]
@@ -44,6 +68,127 @@ clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_gates.c -o build/wf_gates
   ./build/buster-wf --census --census-json /dev/shm/census.json --record /dev/shm/trace.wfr --no-write -c [flags...] input.c ...
   ```
   Counts all nine M0 categories (statements by kind/length and `<= 64`-token slice coverage, records by operator/form/type class and cold rate, calls by arity and argument forms, member accesses and offsets/bit-fields, macro stops by plan kind, directive lines and skipped groups, file-scope declarations vs used symbols, locals/shadows per function, body tokens, and C17/GNU idioms) and writes a binary `WFR1` recording for M1 kernel prototyping in `tools/wavefront/wf_kernels.c`.
+
+## Timing and code placement (`wf_bench`, `wf_pad.c`)
+
+- **`wf_bench`** (`tools/wavefront/wf_bench.c`) pins itself once to `--cpu N` (default 2). It times
+  fresh processes with `posix_spawn` and `wait4`, so no launcher sits inside the timer.
+  - It reports the SMT sibling's busy share over the timed window and fails above `--sibling-max`
+    (default 2%). On the 9700X the sibling of CPU 2 is offline, and it says so.
+  - The untimed warm-up run is printed as `first`. `--raw FILE` keeps every sample in run order.
+  - `--perf-reps K` reads `perf stat -j` by key and rejects a running share that is not finite, is
+    above 100 or under 99.5%, and any zero event runtime. `--self-test` checks the reader (7 cases).
+  - `--perproc-list FILE` times one command a line; with `--perf-reps` the whole list is counted
+    through `--run-list-once`.
+  - `--pair -- LABEL cmd... ::: LABEL cmd...` interleaves builds round by round, starting each
+    round one slot later, and prints per-round ratios against the first.
+
+  ```sh
+  build/wf_bench --reps 31 --bytes 9507037 --raw pair.raw --pair -- base build/a/buster-wf-cc -c -w -Idir dir/sqlite3.c -o /dev/shm/a.o ::: head build/b/buster-wf-cc -c -w -Idir dir/sqlite3.c -o /dev/shm/b.o
+  ```
+- **Code placement** (`tools/wavefront/wf_pad.c`). Link it before the driver so that its `.text`
+  precedes the compiler's; `WF_PAD_BYTES` then moves every function after it. Save `nm` of the hot
+  symbols with each result.
+
+  ```sh
+  clang -O3 -march=znver5 -fno-strict-aliasing -Isrc -c tools/wavefront/wf_cc.c -o build/wf_cc.o
+  clang -O2 -c -DWF_PAD_BYTES=1040 tools/wavefront/wf_pad.c -o build/pad.o
+  clang -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info build/pad.o build/wf_cc.o -o build/buster-wf-cc
+  ```
+
+  A pad in a named section of the same unit lands after its functions and moves nothing. The hot
+  back end (`.text.wf_hot_be`) starts 4096-aligned, so a pad moves only the front end. Use at least
+  three placements per arm. A difference smaller than an arm's own placement spread (up to 2% on
+  `sqlite3.c`) is decided on `--perf-stages` cycles and instructions, with an untouched stage as the
+  control.
+
+## Batch preamble pool (#4961 M2.6c)
+
+In a multi-input run, a unit's leading block of `#include` lines is compiled once and its state is
+written back for later units with the same block (`wf_compile_unit_pooled` in `c_wavefront.c`).
+
+- **The key** is the block's canonical form: its `#include` lines in order, with comments and spacing
+  ignored, plus the unit's directory when any include is quoted, and the configuration (`-D`, `-U`,
+  `-I`, `-std`, `-nostdinc`). A key is seen once, then captured on its second sight: the block alone
+  is compiled under the unit's path, its state is stored as records, and that unit and every later
+  one with the key restores them and lexes from its own block's end.
+- **Records** hold what differs from the state reset leaves: dense table prefixes, engine fields,
+  member sets, source-arena bytes, and sparse identifier-indexed entries. Tables are resolved when a
+  record is written back. Records and signatures are numbered from 1, so their prefixes include the
+  last entry.
+  - Reset restores the predefined macros and the predefine snapshot's part of the token, parameter
+    and literal pools. Those tables are recorded past the snapshot's part, plus the 8-byte words of
+    that part that differ from the snapshot. A predefined macro's entry changes when its plan is
+    cached or it is redefined; the pools only grow within a unit, so their words never differ.
+  - The `#define` bloom is diffed against the snapshot's. The array dedup table is rebuilt from the
+    arrays' slots, since reset leaves only array 1 in it. A conditional header's state is recorded
+    only for the rows `cond_ran_mask` sets.
+  - A sparse list that would not be smaller than its table is written dense.
+  - musl's most used entry fell from 85,968 bytes to 58,400 with these, and `syn_headers_200`'s from
+    207,776 to 182,272. On the 9700X musl's batch ran 0.25% to 1.0% faster than with the old records and
+    `syn_headers_200` 2.2% to 3.5%. User cycles stayed flat; the kernel zeroed fewer store pages
+    ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-4961-records-2026-12-13)).
+- **Refused**, and compiled as before:
+  - a block that emits bytes, relocations or aliases;
+  - one that leaves function or preprocessor state, or ends inside an item;
+  - one that defines a macro using `__LINE__` outright, or expands `__DATE__`, `__TIME__` or
+    `__BASE_FILE__`;
+  - any block under `-include`.
+
+  The census and the recorder turn the pool off.
+- **Flags** for `buster-wf-cc` and the `-c` form of `buster-wf`:
+  - `--no-preamble-pool`;
+  - `--preamble-stats`, which prints restores, captures, refusals by reason and first sights;
+  - `--preamble-trace` (`buster-wf-cc` only), one line a unit.
+- **Header replay variants** (`c_wavefront_pp.c`, batches only):
+  - A header records at most 4 replay variants.
+  - Recordings are compositional. A recording keeps each `#include` in its header's own text as an include point:
+    the directive, the line after it and the `#if` levels open there. The child's tokens, definitions and
+    dependencies stay out of the variant, and its segments' dependencies are recorded again after each point.
+  - A replay applies the first segment, then pushes a continuation frame: an empty range with the header's path
+    and directory.
+  - When the frame comes back to the top of the include stack, it runs the next `#include` again through the usual
+    handler (guard, replay, conditional header or full processing). Then it checks the following segment's
+    dependencies against the state the child left, and replays it.
+  - When a segment does not hold, the frame becomes the header's own frame again at the line after the include, with
+    its `#if` levels restored, and the lexer goes on with the header's text.
+  - On musl's 1,336-unit batch this is 20% faster in the given order and 15% shuffled, and Lua's and c-testsuite's
+    batches are 3% faster. `--no-hdr-compose` (`buster-wf-cc`) records flat variants as before.
+  - The opt-in `--hdr-cache` keeps flat recordings, since it saves variants to disk.
+- **`--bench-restore ROUNDS [--reps N] [flags] -- units...`** (`buster-wf`) checks and times the pool:
+  - plain and pooled batches in given, reverse and shuffled order against a plain reference, with
+    the plain batches showing what order dependence the engine has without the pool;
+  - a diff of the engine struct after a block's compile against reset plus restore;
+  - the most used entry's reset plus restore, and its record bytes by table;
+  - both batches end to end.
+- **Fixtures**: `tests/wavefront/preamble`, run by `wf_gates`' `self` gate through `check.sh`. It
+  asserts the pool's counts after the first pooled batch (`--expect 12,5,5`), compares pooled and
+  plain batches in three orders, and compares each unit alone with the production driver's pooled
+  batch.
+  - **Refusals reached:**
+    - `__BASE_FILE__` (`b_*`, unit names of different lengths);
+    - an item that ends in the unit (`s_*`);
+    - emitted bytes (`t_*`);
+    - a `__LINE__` macro defined while the block's header is parsed fresh (`r_*`, whose header the
+      replay recorder gives up on);
+    - a `__LINE__` macro the header expands at file scope (`e_*`).
+  - **Restored:**
+    - `a_*` and `big_1.c`: laid-out records, signatures, an asm rename, `#pragma pack`, `__COUNTER__`
+      and `__FILE__`, and a unit past 64 KB;
+    - `l_*`: a `__LINE__` macro the header replay defines lazily, used twice on different lines, with
+      a plain unit (`m_mid.c`) defining its own `__LINE__` macro in between;
+    - `f_*`: an assert-shaped macro with `__FILE__` and `__LINE__`;
+    - `d_*`: a predefined macro redefined in the block, whose changed words the restore must write
+      back (dropping them from the record makes `d_2.c` and `d_3.c` differ);
+    - `c_*`: a block that ends inside a conditional header's run, so `cond_ran_mask` is set at the
+      capture. This only exercises the path: a header's rows read the same in every run of a batch,
+      so a missed row changes no object.
+  - **Not reached by a fixture:** relocations and aliases, left function or preprocessor state, and
+    a full store. `-include` turns the pool off.
+
+  ```sh
+  tests/wavefront/preamble/check.sh build/buster-wf build/buster-wf-cc
+  ```
 
 ## Label check (`BUSTER_WF_CHECK_LABELS`)
 

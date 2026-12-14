@@ -4,7 +4,12 @@
 //   - Pins ONCE to the target CPU (default CPU 2) via sched_setaffinity; verifies SMT sibling idle.
 //   - Times fresh compiler processes directly via posix_spawn + wait4 (ZERO launcher inside timer).
 //   - Parses `perf stat -j` by JSON key name ("pcnt-running", "counter-value", "event") across both
-//     single-sample and repeated (-r N) outputs, rejecting missing events or pcnt-running < 99.5%.
+//     single-sample and repeated (-r N) outputs, rejecting missing events, zero event runtime, and any
+//     running share that is not finite or lies outside [99.5, 100].
+//   - Reports the SMT sibling's busy share over the timed window (from /proc/stat) and rejects a run
+//     where it exceeds --sibling-max (default 2%).
+//   - Keeps every sample in run order (--raw FILE) and labels the untimed warm-up run "first".
+//   - --pair: interleaves several commands round by round (rotating the start slot) for paired comparisons.
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -70,7 +75,7 @@ static int wfb_cmp_long(const void* a, const void* b)
     return (va < vb) ? -1 : (va > vb ? 1 : 0);
 }
 
-static bool wfb_pin_cpu(int cpu, char* sib_info, size_t sib_cap)
+static bool wfb_pin_cpu(int cpu, char* sib_info, size_t sib_cap, int* sibling)
 {
     cpu_set_t set;
     CPU_ZERO(&set);
@@ -80,6 +85,8 @@ static bool wfb_pin_cpu(int cpu, char* sib_info, size_t sib_cap)
         perror("sched_setaffinity");
         return false;
     }
+    *sibling = -1;
+    snprintf(sib_info, sib_cap, "unknown");
     char path[128];
     snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%d/topology/thread_siblings_list", cpu);
     FILE* f = fopen(path, "r");
@@ -89,12 +96,80 @@ static bool wfb_pin_cpu(int cpu, char* sib_info, size_t sib_cap)
         {
             size_t n = strlen(sib_info);
             while (n > 0u && (sib_info[n - 1u] == '\n' || sib_info[n - 1u] == '\r')) sib_info[--n] = '\0';
+            // "2,10" or "2-3": the sibling is the listed CPU that is not `cpu`.
+            const char* q = sib_info;
+            while (*q != '\0')
+            {
+                char* end = NULL;
+                const long v = strtol(q, &end, 10);
+                if (end == q) break;
+                if (v != cpu) *sibling = (int)v;
+                q = (*end == ',' || *end == '-') ? end + 1 : end;
+            }
         }
-        else snprintf(sib_info, sib_cap, "unknown");
         fclose(f);
     }
-    else snprintf(sib_info, sib_cap, "unknown");
     return true;
+}
+
+// Busy and total jiffies of one CPU from /proc/stat (user nice system idle iowait irq softirq steal).
+static bool wfb_cpu_jiffies(int cpu, uint64_t* busy, uint64_t* total)
+{
+    bool found = false;
+    *busy = 0u;
+    *total = 0u;
+    FILE* f = fopen("/proc/stat", "r");
+    if (f != NULL)
+    {
+        char line[512];
+        char want[32];
+        snprintf(want, sizeof(want), "cpu%d ", cpu);
+        while (!found && fgets(line, sizeof(line), f) != NULL)
+        {
+            if (strncmp(line, want, strlen(want)) == 0)
+            {
+                unsigned long long v[8] = { 0 };
+                const int n = sscanf(line + strlen(want), "%llu %llu %llu %llu %llu %llu %llu %llu",
+                                     &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &v[7]);
+                if (n >= 4)
+                {
+                    for (int i = 0; i < 8; i += 1) *total += v[i];
+                    *busy = *total - v[3] - v[4];
+                    found = true;
+                }
+            }
+        }
+        fclose(f);
+    }
+    return found;
+}
+
+typedef struct WfbSibling WfbSibling;
+struct WfbSibling
+{
+    int cpu;
+    uint64_t busy0;
+    uint64_t total0;
+};
+
+static void wfb_sibling_begin(WfbSibling* s, int cpu)
+{
+    s->cpu = cpu;
+    s->busy0 = 0u;
+    s->total0 = 0u;
+    if (cpu >= 0) (void)wfb_cpu_jiffies(cpu, &s->busy0, &s->total0);
+}
+
+// The sibling's busy share since wfb_sibling_begin, in percent (-1 if unknown).
+static double wfb_sibling_end(const WfbSibling* s)
+{
+    double pct = -1.0;
+    uint64_t busy1 = 0u, total1 = 0u;
+    if (s->cpu >= 0 && wfb_cpu_jiffies(s->cpu, &busy1, &total1) && total1 > s->total0)
+    {
+        pct = 100.0 * (double)(busy1 - s->busy0) / (double)(total1 - s->total0);
+    }
+    return pct;
 }
 
 // Extract a JSON string value for key `"key"` on a single JSON line.
@@ -187,6 +262,19 @@ static WfbPerfPass wfb_parse_perf_json(const char* text, const char* expected_cs
                     {
                         res.ok = false;
                         snprintf(res.err, sizeof(res.err), "missing pcnt-running for event '%s'", ev_name);
+                        return res;
+                    }
+                    double runtime = 0.0;
+                    if (!wfb_json_get_num(buf, "event-runtime", &runtime) || !(runtime > 0.0))
+                    {
+                        res.ok = false;
+                        snprintf(res.err, sizeof(res.err), "missing or zero event-runtime for event '%s'", ev_name);
+                        return res;
+                    }
+                    if (!isfinite(pcnt) || !isfinite(val) || pcnt > 100.000001)
+                    {
+                        res.ok = false;
+                        snprintf(res.err, sizeof(res.err), "event '%s': invalid running share %g", ev_name, pcnt);
                         return res;
                     }
                     res.ev[i].value = val;
@@ -466,8 +554,125 @@ static int wfb_self_test(void)
         fprintf(stderr, "FAIL self-test 4 (must reject <not supported> / missing event)\n");
         return 1;
     }
-    printf("wf_bench --self-test: 4/4 PASS (single=100.00%%, repeat=99.85%%, mux=REJECTED, missing=REJECTED)\n");
+    const char* ns_json =
+        "{\"counter-value\" : \"56100000.000000\", \"unit\" : \"\", \"event\" : \"cycles:u\", \"event-runtime\" : 11835881, \"pcnt-running\" : 11835881.00}\n"
+        "{\"counter-value\" : \"7310000.000000\", \"unit\" : \"\", \"event\" : \"cycles:k\", \"event-runtime\" : 11835881, \"pcnt-running\" : 100.00}\n"
+        "{\"counter-value\" : \"113400000.000000\", \"unit\" : \"\", \"event\" : \"instructions:u\", \"event-runtime\" : 11835881, \"pcnt-running\" : 100.00}\n"
+        "{\"counter-value\" : \"870000.000000\", \"unit\" : \"\", \"event\" : \"branch-misses:u\", \"event-runtime\" : 11835881, \"pcnt-running\" : 100.00}\n";
+    const char* nan_json =
+        "{\"counter-value\" : \"56100000.000000\", \"unit\" : \"\", \"event\" : \"cycles:u\", \"event-runtime\" : 11400000, \"pcnt-running\" : \"NaN\"}\n"
+        "{\"counter-value\" : \"7310000.000000\", \"unit\" : \"\", \"event\" : \"cycles:k\", \"event-runtime\" : 11400000, \"pcnt-running\" : 100.00}\n"
+        "{\"counter-value\" : \"113400000.000000\", \"unit\" : \"\", \"event\" : \"instructions:u\", \"event-runtime\" : 11400000, \"pcnt-running\" : 100.00}\n"
+        "{\"counter-value\" : \"870000.000000\", \"unit\" : \"\", \"event\" : \"branch-misses:u\", \"event-runtime\" : 11400000, \"pcnt-running\" : 100.00}\n";
+    const char* zero_json =
+        "{\"counter-value\" : \"56100000.000000\", \"unit\" : \"\", \"event\" : \"cycles:u\", \"event-runtime\" : 0, \"pcnt-running\" : 100.00}\n"
+        "{\"counter-value\" : \"7310000.000000\", \"unit\" : \"\", \"event\" : \"cycles:k\", \"event-runtime\" : 11400000, \"pcnt-running\" : 100.00}\n"
+        "{\"counter-value\" : \"113400000.000000\", \"unit\" : \"\", \"event\" : \"instructions:u\", \"event-runtime\" : 11400000, \"pcnt-running\" : 100.00}\n"
+        "{\"counter-value\" : \"870000.000000\", \"unit\" : \"\", \"event\" : \"branch-misses:u\", \"event-runtime\" : 11400000, \"pcnt-running\" : 100.00}\n";
+    const char* const bad[3] = { ns_json, nan_json, zero_json };
+    const char* const bad_name[3] = { "a running time read as a share", "a NaN share", "zero event runtime" };
+    for (uint32_t i = 0u; i < 3u; i += 1u)
+    {
+        WfbPerfPass pb = wfb_parse_perf_json(bad[i], evs, 99.5);
+        if (pb.ok)
+        {
+            fprintf(stderr, "FAIL self-test %u (must reject %s)\n", 5u + i, bad_name[i]);
+            return 1;
+        }
+    }
+    printf("wf_bench --self-test: 7/7 PASS (single=100.00%%, repeat=99.85%%, mux, missing, ns-as-share, NaN, zero runtime REJECTED)\n");
     return 0;
+}
+
+static int wfb_cmp_double(const void* a, const void* b)
+{
+    const double va = *(const double*)a, vb = *(const double*)b;
+    return (va < vb) ? -1 : (va > vb ? 1 : 0);
+}
+
+static double wfb_median_u64(const uint64_t* v, int n)
+{
+    uint64_t tmp[4096];
+    const int m = n < 4096 ? n : 4096;
+    memcpy(tmp, v, (size_t)m * sizeof(uint64_t));
+    qsort(tmp, (size_t)m, sizeof(uint64_t), wfb_cmp_u64);
+    return (m % 2 == 1) ? (double)tmp[m / 2] : 0.5 * ((double)tmp[m / 2 - 1] + (double)tmp[m / 2]);
+}
+
+static bool wfb_sibling_ok(double pct, double max_pct, int sibling)
+{
+    bool ok = true;
+    if (sibling >= 0 && pct > max_pct)
+    {
+        fprintf(stderr, "wf_bench: REJECTED: SMT sibling cpu%d was %.2f%% busy during the timed window (max %.2f%%)\n", sibling, pct, max_pct);
+        ok = false;
+    }
+    return ok;
+}
+
+#define WFB_MAX_VARIANTS 8
+#define WFB_MAX_REPS 1024
+
+// --pair: variants separated by ":::" after "--", each "LABEL cmd args...". Each round starts one
+// slot later (A B C, B C A, C A B, ...), so every variant runs in every slot and none follows itself
+// more than another; every sample is printed in run order, then medians and per-round ratios of
+// each variant against the first.
+static int wfb_pair_main(char** groups, int ngroups_args, int reps, uint64_t src_bytes, FILE* raw, int sibling, double sib_max)
+{
+    char** var_argv[WFB_MAX_VARIANTS];
+    const char* var_label[WFB_MAX_VARIANTS];
+    int nv = 0;
+    int i = 0;
+    while (i < ngroups_args && nv < WFB_MAX_VARIANTS)
+    {
+        var_label[nv] = groups[i];
+        var_argv[nv] = groups + i + 1;
+        int j = i + 1;
+        while (j < ngroups_args && strcmp(groups[j], ":::") != 0) j += 1;
+        groups[j < ngroups_args ? j : ngroups_args] = NULL;
+        nv += 1;
+        i = j + 1;
+    }
+    if (nv < 1 || reps < 1) return 2;
+    static uint64_t walls[WFB_MAX_VARIANTS][WFB_MAX_REPS];
+    for (int v = 0; v < nv; v += 1)
+    {
+        WfbRun first;
+        if (!wfb_spawn_wait4(var_argv[v], &first)) return 1;
+        fprintf(raw, "first label=%s wall_ns=%llu faults=%ld\n", var_label[v], (unsigned long long)first.wall_ns, first.faults);
+    }
+    WfbSibling sw;
+    wfb_sibling_begin(&sw, sibling);
+    for (int r = 0; r < reps; r += 1)
+    {
+        for (int k = 0; k < nv; k += 1)
+        {
+            const int v = (r + k) % nv;
+            WfbRun cur;
+            if (!wfb_spawn_wait4(var_argv[v], &cur)) return 1;
+            walls[v][r] = cur.wall_ns;
+            fprintf(raw, "sample round=%d slot=%d label=%s wall_ns=%llu faults=%ld rss_kb=%ld\n", r, k, var_label[v],
+                    (unsigned long long)cur.wall_ns, cur.faults, cur.maxrss_kb);
+        }
+    }
+    const double sib_pct = wfb_sibling_end(&sw);
+    if (sibling >= 0) printf("pair | rounds=%d | sibling cpu%d busy %.2f%%\n", reps, sibling, sib_pct);
+    else printf("pair | rounds=%d | no SMT sibling online\n", reps);
+    for (int v = 0; v < nv; v += 1)
+    {
+        const double med = wfb_median_u64(walls[v], reps) * 1e-6;
+        printf("  %-24s med=%8.3f ms", var_label[v], med);
+        if (src_bytes > 0u) printf(" (%5.3f GB/s)", (double)src_bytes / (med * 1e6));
+        if (v > 0)
+        {
+            double ratio[WFB_MAX_REPS];
+            for (int r = 0; r < reps; r += 1) ratio[r] = (double)walls[v][r] / (double)walls[0][r];
+            qsort(ratio, (size_t)reps, sizeof(double), wfb_cmp_double);
+            printf(" | per-round ratio to %s: median %.4f (quartiles %.4f %.4f)", var_label[0], ratio[reps / 2], ratio[reps / 4], ratio[(3 * reps) / 4]);
+        }
+        printf("\n");
+    }
+    return wfb_sibling_ok(sib_pct, sib_max, sibling) ? 0 : 3;
 }
 
 int main(int argc, char** argv)
@@ -476,10 +681,14 @@ int main(int argc, char** argv)
     int reps = 11;
     int perf_reps = 0;
     uint64_t src_bytes = 0u;
+    double sib_max = 2.0;
+    bool pair = false;
     const char* label = "run";
     const char* cwd = NULL;
     const char* list_path = NULL;
+    const char* run_list_once = NULL;
     const char* perf_raw_path = NULL;
+    const char* raw_path = NULL;
     int cmd_idx = -1;
 
     for (int i = 1; i < argc; i += 1)
@@ -492,80 +701,108 @@ int main(int argc, char** argv)
         else if (strcmp(argv[i], "--label") == 0 && i + 1 < argc) label = argv[++i];
         else if (strcmp(argv[i], "-C") == 0 && i + 1 < argc) cwd = argv[++i];
         else if (strcmp(argv[i], "--perproc-list") == 0 && i + 1 < argc) list_path = argv[++i];
+        else if (strcmp(argv[i], "--run-list-once") == 0 && i + 1 < argc) run_list_once = argv[++i];
         else if (strcmp(argv[i], "--perf-raw") == 0 && i + 1 < argc) perf_raw_path = argv[++i];
+        else if (strcmp(argv[i], "--raw") == 0 && i + 1 < argc) raw_path = argv[++i];
+        else if (strcmp(argv[i], "--sibling-max") == 0 && i + 1 < argc) sib_max = atof(argv[++i]);
+        else if (strcmp(argv[i], "--pair") == 0) pair = true;
         else if (strcmp(argv[i], "--") == 0) { cmd_idx = i + 1; break; }
     }
     if (reps < 1) reps = 1;
-    if (reps > 1024) reps = 1024;
-
-    char sib[64];
-    if (!wfb_pin_cpu(cpu, sib, sizeof(sib))) return 1;
+    if (reps > WFB_MAX_REPS) reps = WFB_MAX_REPS;
     if (cwd != NULL && chdir(cwd) != 0) { perror("chdir"); return 1; }
 
+    // Internal: run a command list once, unpinned and untimed (the child of list mode's perf stat).
+    if (run_list_once != NULL)
+    {
+        WfbCmdList once;
+        WfbRun r;
+        return (wfb_load_cmd_list(run_list_once, &once) && wfb_run_list_once(&once, &r)) ? 0 : 1;
+    }
+
+    char sib[64];
+    int sibling = -1;
+    if (!wfb_pin_cpu(cpu, sib, sizeof(sib), &sibling)) return 1;
+    FILE* raw = stdout;
+    if (raw_path != NULL)
+    {
+        raw = fopen(raw_path, "w");
+        if (raw == NULL) { perror("fopen raw"); return 1; }
+    }
+
+    if (pair)
+    {
+        if (cmd_idx < 0 || cmd_idx >= argc) return 2;
+        const int rc = wfb_pair_main(argv + cmd_idx, argc - cmd_idx, reps, src_bytes, raw, sibling, sib_max);
+        if (raw != stdout) fclose(raw);
+        return rc;
+    }
+
+    const char* const ev_core = "task-clock,cycles:u,cycles:k,instructions:u,branch-misses:u,page-faults";
+    uint64_t walls[WFB_MAX_REPS];
+    long faults[WFB_MAX_REPS], rss[WFB_MAX_REPS];
+    WfbRun first_r;
+    char** cmd = NULL;
+    WfbCmdList list;
     if (list_path != NULL)
     {
-        WfbCmdList list;
         if (!wfb_load_cmd_list(list_path, &list)) return 1;
-        WfbRun idle_r;
-        if (!wfb_run_list_once(&list, &idle_r)) return 1;
-        uint64_t walls[1024];
-        long faults[1024], rss[1024];
-        for (int r = 0; r < reps; r += 1)
-        {
-            WfbRun cur;
-            if (!wfb_run_list_once(&list, &cur)) return 1;
-            walls[r] = cur.wall_ns; faults[r] = cur.faults; rss[r] = cur.maxrss_kb;
-        }
-        qsort(walls, (size_t)reps, sizeof(uint64_t), wfb_cmp_u64);
-        qsort(faults, (size_t)reps, sizeof(long), wfb_cmp_long);
-        qsort(rss, (size_t)reps, sizeof(long), wfb_cmp_long);
-        const double med_ms = (double)walls[reps / 2] * 1e-6;
-        printf("%-26s | cpu=%d(sib=%s) | units=%4u | idle0=%7.3f ms | med=%7.3f ms (min=%7.3f max=%7.3f) | flt=%6ld | rss=%6ld KB\n",
-            label, cpu, sib, list.count, (double)idle_r.wall_ns * 1e-6, med_ms,
-            (double)walls[0] * 1e-6, (double)walls[reps - 1] * 1e-6, faults[reps / 2], rss[reps / 2]);
-        return 0;
+        if (!wfb_run_list_once(&list, &first_r)) return 1;
     }
-
-    if (cmd_idx < 0 || cmd_idx >= argc)
+    else
     {
-        fprintf(stderr, "usage: wf_bench [--self-test] [--cpu N] [--reps N] [--perf-reps K] [--bytes B] [--label S] [-C dir] [--perproc-list file | -- cmd...]\n");
-        return 2;
+        if (cmd_idx < 0 || cmd_idx >= argc)
+        {
+            fprintf(stderr, "usage: wf_bench [--self-test] [--cpu N] [--reps N] [--perf-reps K] [--bytes B] [--label S] [-C dir] [--raw FILE] [--sibling-max PCT] [--perproc-list file | -- cmd... | --pair -- LABEL cmd... ::: LABEL cmd...]\n");
+            return 2;
+        }
+        cmd = argv + cmd_idx;
+        if (!wfb_spawn_wait4(cmd, &first_r)) return 1;
     }
-
-    char** cmd = argv + cmd_idx;
-    WfbRun idle_r;
-    if (!wfb_spawn_wait4(cmd, &idle_r)) return 1;
-    uint64_t walls[1024];
-    long faults[1024], rss[1024];
+    WfbSibling sw;
+    wfb_sibling_begin(&sw, sibling);
     for (int r = 0; r < reps; r += 1)
     {
         WfbRun cur;
-        if (!wfb_spawn_wait4(cmd, &cur)) return 1;
+        const bool ok = (list_path != NULL) ? wfb_run_list_once(&list, &cur) : wfb_spawn_wait4(cmd, &cur);
+        if (!ok) return 1;
         walls[r] = cur.wall_ns; faults[r] = cur.faults; rss[r] = cur.maxrss_kb;
+        if (raw_path != NULL) fprintf(raw, "sample round=%d label=%s wall_ns=%llu faults=%ld rss_kb=%ld\n", r, label, (unsigned long long)cur.wall_ns, cur.faults, cur.maxrss_kb);
     }
-    qsort(walls, (size_t)reps, sizeof(uint64_t), wfb_cmp_u64);
+    const double sib_pct = wfb_sibling_end(&sw);
+    uint64_t sorted[WFB_MAX_REPS];
+    memcpy(sorted, walls, (size_t)reps * sizeof(uint64_t));
+    qsort(sorted, (size_t)reps, sizeof(uint64_t), wfb_cmp_u64);
     qsort(faults, (size_t)reps, sizeof(long), wfb_cmp_long);
     qsort(rss, (size_t)reps, sizeof(long), wfb_cmp_long);
-    const double med_ms = (double)walls[reps / 2] * 1e-6;
+    const double med_ms = wfb_median_u64(walls, reps) * 1e-6;
     const double gbs = (src_bytes > 0u && med_ms > 0.0) ? ((double)src_bytes / (med_ms * 1e6)) : 0.0;
 
-    printf("%-26s | cpu=%d(sib=%s) | idle0=%7.3f ms | med=%7.3f ms (min=%7.3f max=%7.3f)",
-        label, cpu, sib, (double)idle_r.wall_ns * 1e-6, med_ms,
-        (double)walls[0] * 1e-6, (double)walls[reps - 1] * 1e-6);
-    if (src_bytes > 0u) printf(" | %5.2f GB/s", gbs);
+    if (sibling >= 0) printf("%-26s | cpu=%d(sib=%s, busy %.2f%%)", label, cpu, sib, sib_pct);
+    else printf("%-26s | cpu=%d(no SMT sibling online)", label, cpu);
+    if (list_path != NULL) printf(" | units=%4u", list.count);
+    printf(" | first=%7.3f ms | med=%7.3f ms (min=%7.3f max=%7.3f)", (double)first_r.wall_ns * 1e-6, med_ms,
+           (double)sorted[0] * 1e-6, (double)sorted[reps - 1] * 1e-6);
+    if (src_bytes > 0u) printf(" | %5.3f GB/s", gbs);
     printf(" | flt=%5ld | rss=%6ld KB", faults[reps / 2], rss[reps / 2]);
 
     if (perf_reps > 0)
     {
-        const char* ev_core = "task-clock,cycles:u,cycles:k,instructions:u,branch-misses:u,page-faults";
+        // List mode counts the whole list through this binary's --run-list-once (perf follows children).
+        char self_path[4096];
+        const ssize_t sl = readlink("/proc/self/exe", self_path, sizeof(self_path) - 1u);
+        if (sl > 0) self_path[sl] = '\0';
+        char* list_cmd[] = { self_path, (char*)"--run-list-once", (char*)list_path, NULL };
+        char** pcmd = (list_path != NULL) ? list_cmd : cmd;
         WfbPerfPass pcore;
-        char* raw = NULL;
-        if (!wfb_run_perf_stat(cmd, ev_core, perf_reps, &pcore, perf_raw_path != NULL ? &raw : NULL)) return 1;
-        if (perf_raw_path != NULL && raw != NULL)
+        char* praw = NULL;
+        if (list_path != NULL && sl <= 0) return 1;
+        if (!wfb_run_perf_stat(pcmd, ev_core, perf_reps, &pcore, perf_raw_path != NULL ? &praw : NULL)) return 1;
+        if (perf_raw_path != NULL && praw != NULL)
         {
             FILE* rf = fopen(perf_raw_path, "w");
-            if (rf != NULL) { fputs(raw, rf); fclose(rf); }
-            free(raw);
+            if (rf != NULL) { fputs(praw, rf); fclose(rf); }
+            free(praw);
         }
         const double cu = wfb_perf_find(&pcore, "cycles:u");
         const double ck = wfb_perf_find(&pcore, "cycles:k");
@@ -575,5 +812,6 @@ int main(int argc, char** argv)
             cu * 1e-6, ck * 1e-6, ins * 1e-6, cu > 0.0 ? ins / cu : 0.0, bm * 1e-3, pcore.min_pcnt);
     }
     printf("\n");
-    return 0;
+    if (raw != stdout) fclose(raw);
+    return wfb_sibling_ok(sib_pct, sib_max, sibling) ? 0 : 3;
 }

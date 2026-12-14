@@ -240,12 +240,27 @@ static int wf_run_oracle_test(void)
         "    for (int i = 0; i < 8; i += 1) { s += ptr[i]; }\n"
         "    return s + helper6(a, b, arr[2], arr[3], arr[4], arr[5]);\n"
         "}\n"
+        "static void wf_set_to(int* p, int v) { *p = v; }\n"
+        "#define WF_LVALUE(v) (v)\n"
+        "int address_of_parens(int n) {\n"
+        "    int x = 1;\n"
+        "    int* p = &((x));\n"
+        "    *p = n;\n"
+        "    int y = 3;\n"
+        "    wf_set_to(&(WF_LVALUE(y)), 2);\n"
+        "    int z = 5;\n"
+        "    wf_set_to(&*&z, 4);\n"
+        "    int w = 6;\n"
+        "    wf_set_to(&(((w))), 8);\n"
+        "    return x * 1000 + y * 100 + z * 10 + w;\n"
+        "}\n"
         "int wf_test_main(void) {\n"
         "    int a = arith_precedence(19, 5, 7);\n"
         "    int b = loops_and_structs(15);\n"
         "    int c = pointers_and_calls(3, 11);\n"
         "    int d = helper6(100, 30, 10, 4, 5, 2);\n"
-        "    return a ^ (b * 3) ^ (c * 5) ^ d;\n"
+        "    int e = address_of_parens(7);\n"
+        "    return a ^ (b * 3) ^ (c * 5) ^ d ^ (e * 7);\n"
         "}\n";
 
     static const char harness_src[] =
@@ -1748,11 +1763,471 @@ static int wf_run_perf_stages_cmd(int argc, char** argv)
     _exit(0);
 }
 
+// ---------------------------------------------------------------------------
+// --bench-restore (#4961 M2.6c): checks and times the batch preamble pool (c_wavefront.c).
+//
+// Compiles the units as a plain batch (pool off) for reference objects, then checks that pooled batches write the
+// same objects: a cold pool in the given order, a warm pool in reverse order, a cold pool in a shuffled order, and
+// units alternating between plain and pooled. Then diffs the engine struct after a preamble compile against reset
+// plus restore, times reset plus restore of the most used entry, and times plain against pooled batches.
+// ---------------------------------------------------------------------------
+static uint32_t wf_br_compare(const uint8_t* const* ref, const uint32_t* ref_len, uint32_t u, const char* label, const char* path)
+{
+    uint32_t bad = 0u;
+    if (eng.elf_out_size != ref_len[u] || memcmp(eng.elf_out, ref[u], ref_len[u]) != 0)
+    {
+        bad = 1u;
+        fprintf(stderr, "%s: object differs: %s (%u vs %u bytes)\n", label, path, eng.elf_out_size, ref_len[u]);
+    }
+    return bad;
+}
+
+static bool wf_br_batch(const char* const* units, const uint32_t* order, uint32_t n, uint32_t mode, const uint8_t* const* ref,
+                        const uint32_t* ref_len, const char* label, uint32_t* bad)
+{
+    // mode 0: pool off; 1: pool on; 2: alternate, starting with the pool on.
+    bool ok = true;
+    for (uint32_t k = 0u; ok && k < n; k += 1u)
+    {
+        const uint32_t u = order[k];
+        wf_engine_reset_warm(&eng);
+        eng.pre_pool_off = mode == 0u || (mode == 2u && (k & 1u) != 0u);
+        ok = wf_compile_unit_pooled(&eng, units[u], false);
+        if (!ok)
+        {
+            fprintf(stderr, "%s: compile failed on %s: %s\n", label, units[u], eng.fail_reason != NULL ? eng.fail_reason : "?");
+        }
+        else if (ref != NULL)
+        {
+            *bad += wf_br_compare(ref, ref_len, u, label, units[u]);
+        }
+    }
+    eng.pre_pool_off = false;
+    return ok;
+}
+
+static void wf_br_struct_diff(const char* path)
+{
+    WfPrePool* const pool = eng.pre_pool;
+    bool quoted = false;
+    uint8_t block[BUSTER_WF_PRE_MAX_BLOCK];
+    uint32_t blen = 0u;
+    wf_engine_reset_warm(&eng);
+    const bool rd = wf_read_source_into_slab(&eng, path);
+    const uint32_t skip = rd ? wf_pre_block_scan(eng.src, eng.src_len, block, &blen, &quoted) : 0u;
+    const WfPreEntry* ent = NULL;
+    for (uint32_t i = 0u; pool != NULL && skip != 0u && ent == NULL && i < pool->entry_count; i += 1u)
+    {
+        const WfPreEntry* const e = &pool->entries[i];
+        if (e->state == BUSTER_WF_PRE_READY && e->block_len == blen && memcmp(pool->store + e->block_off, block, blen) == 0) ent = e;
+    }
+    if (ent != NULL)
+    {
+        WfEngine* const s1 = malloc(sizeof(WfEngine));
+        WfEngine* const s2 = malloc(sizeof(WfEngine));
+        wf_engine_reset_warm(&eng);
+        (void)wf_load_source_buf_into_slab(&eng, path, block, blen);
+        eng.src_arena_used = BUSTER_WF_PRE_SRC_BASE;
+        eng.pre_pool_off = true;
+        (void)wf_compile_memory(&eng, false);
+        memcpy(s1, &eng, sizeof(WfEngine));
+        wf_engine_reset_warm(&eng);
+        (void)wf_load_source_buf_into_slab(&eng, path, block, blen);
+        wf_pre_restore_cold(&eng, pool, ent);
+        memcpy(s2, &eng, sizeof(WfEngine));
+        eng.pre_pool_off = false;
+        const uint8_t* const a = (const uint8_t*)s1;
+        const uint8_t* const b = (const uint8_t*)s2;
+        size_t i = 0u;
+        uint32_t ranges = 0u;
+        printf("struct diff after a preamble compile against reset+restore (offset:length, sizeof(WfEngine)=%zu):", sizeof(WfEngine));
+        while (i < sizeof(WfEngine))
+        {
+            if (a[i] != b[i])
+            {
+                size_t j = i;
+                size_t last = i;
+                while (j < sizeof(WfEngine) && j - last < 8u)
+                {
+                    if (a[j] != b[j]) last = j;
+                    j += 1u;
+                }
+                printf(" %zu:%zu", i, last - i + 1u);
+                ranges += 1u;
+                i = last + 1u;
+            }
+            else
+            {
+                i += 1u;
+            }
+        }
+        printf("\nstruct diff: %u ranges\n", ranges);
+        free(s1);
+        free(s2);
+    }
+}
+
+// Table names for the record report, by WF_PT_* number.
+static const char* const wf_br_table_names[WF_PT_COUNT] = {
+    [WF_PT_MACROS] = "macros",
+    [WF_PT_MAC_FAST] = "mac_fast",
+    [WF_PT_MACRO_DEF_HASH] = "macro_def_hash",
+    [WF_PT_MACRO_FLAT_DEP] = "macro_flat_dep",
+    [WF_PT_MACRO_PDEP] = "macro_pdep",
+    [WF_PT_PP_TOK_KIND] = "pp_tok_kind",
+    [WF_PT_PP_TOK_LEN] = "pp_tok_len",
+    [WF_PT_PP_TOK_FLAGS] = "pp_tok_flags",
+    [WF_PT_PP_TOK_DATA] = "pp_tok_data",
+    [WF_PT_PP_PARAM_IDS] = "pp_param_ids",
+    [WF_PT_PP_HS_POOL] = "pp_hs_pool",
+    [WF_PT_PP_FLAT_DEPS] = "pp_flat_deps",
+    [WF_PT_PP_PLAN_DEPS] = "pp_plan_deps",
+    [WF_PT_I64_POOL] = "i64_pool",
+    [WF_PT_I64_TYPE] = "i64_type",
+    [WF_PT_I64_IS_LL] = "i64_is_ll",
+    [WF_PT_F64_POOL] = "f64_pool",
+    [WF_PT_F64_IS_F32] = "f64_is_f32",
+    [WF_PT_STRUCTS] = "structs",
+    [WF_PT_LAZY_STRUCTS] = "lazy_structs",
+    [WF_PT_STRUCT_FIELDS] = "struct_fields",
+    [WF_PT_ARR_INFO] = "arr_info",
+    [WF_PT_ARR_HT_SLOTS] = "arr_ht_slots",
+    [WF_PT_FN_SIGS] = "fn_sigs",
+    [WF_PT_FN_SIG_EXT] = "fn_sig_ext",
+    [WF_PT_LAZY_PROTOS] = "lazy_protos",
+    [WF_PT_LAZY_TOK_K] = "lazy_tok_k",
+    [WF_PT_LAZY_TOK_D] = "lazy_tok_d",
+    [WF_PT_INL_DEFS] = "inl_defs",
+    [WF_PT_INL_PARAM_IDS] = "inl_param_ids",
+    [WF_PT_INL_PARAM_TYPES] = "inl_param_types",
+    [WF_PT_INL_KIND] = "inl_kind",
+    [WF_PT_INL_LEN] = "inl_len",
+    [WF_PT_INL_DATA] = "inl_data",
+    [WF_PT_HDR_CACHE] = "hdr_cache",
+    [WF_PT_SYM_DIRTY] = "sym_dirty",
+    [WF_PT_TAG_DIRTY] = "tag_dirty",
+    [WF_PT_SYMS] = "syms",
+    [WF_PT_DEFINED_BLOOM] = "defined_bloom",
+    [WF_PT_BINDS] = "binds",
+    [WF_PT_TY_EXTRA] = "ident_ty_extra",
+    [WF_PT_TAG_STRUCT] = "tag_struct_id",
+    [WF_PT_SYM_IDX] = "ident_sym_idx",
+    [WF_PT_ASM_OFF] = "ident_asm_off",
+    [WF_PT_MAC_OF_IDENT] = "macro_of_ident",
+    [WF_PT_MAC_VER] = "macro_versions",
+    [WF_PT_FN_PROTO] = "fn_proto_idx",
+    [WF_PT_IS_MACRO_BITS] = "is_macro_bits",
+    [WF_PT_IS_DEFINED_BITS] = "is_defined_bits",
+    [WF_PT_PLAN_DEP_BITS] = "plan_dep_bits",
+};
+
+typedef struct WfBrField WfBrField;
+struct WfBrField
+{
+    const char* name;
+    uint32_t off;
+    uint32_t size;
+};
+
+// An entry's record bytes: the whole entry, then the payload by record kind, by table (dense and sparse) and by the
+// larger engine fields, so that two builds' records can be compared table by table.
+static void wf_br_record_bytes(const WfPrePool* pool, const WfPreEntry* ent)
+{
+    const WfBrField fields[] = {
+        {
+            .name = "defined_bloom",
+            .off = (uint32_t)offsetof(WfEngine, defined_bloom),
+            .size = (uint32_t)sizeof(eng.defined_bloom),
+        },
+        {
+            .name = "cond_ran_du_hash",
+            .off = (uint32_t)offsetof(WfEngine, cond_ran_du_hash),
+            .size = (uint32_t)sizeof(eng.cond_ran_du_hash),
+        },
+        {
+            .name = "cond_ran_du_def_mask",
+            .off = (uint32_t)offsetof(WfEngine, cond_ran_du_def_mask),
+            .size = (uint32_t)sizeof(eng.cond_ran_du_def_mask),
+        },
+        {
+            .name = "memb_dirty_sets",
+            .off = (uint32_t)offsetof(WfEngine, memb_dirty_sets),
+            .size = (uint32_t)sizeof(eng.memb_dirty_sets),
+        },
+        {
+            .name = "vec_type_cache",
+            .off = (uint32_t)offsetof(WfEngine, vec_type_cache),
+            .size = (uint32_t)sizeof(eng.vec_type_cache),
+        },
+    };
+    const uint32_t nfields = (uint32_t)(sizeof(fields) / sizeof(fields[0]));
+    uint32_t dense[WF_PT_COUNT] = { 0 };
+    uint32_t sparse[WF_PT_COUNT] = { 0 };
+    uint32_t by_field[sizeof(fields) / sizeof(fields[0])] = { 0 };
+    uint32_t by_kind[8] = { 0 };
+    uint32_t records = 0u;
+    uint32_t payload = 0u;
+    const uint8_t* p = pool->store + ent->snap_off;
+    const uint8_t* const end = p + ent->snap_len;
+    while (p < end)
+    {
+        const WfPreRec* const r = (const WfPreRec*)p;
+        const uint32_t tab = r->tab < WF_PT_COUNT ? r->tab : 0u;
+        if (r->kind == WF_PRE_K_SPARSE)
+        {
+            sparse[tab] += r->len;
+        }
+        else if (r->kind != WF_PRE_K_FIELD && r->kind != WF_PRE_K_SET && r->kind != WF_PRE_K_SRC)
+        {
+            dense[tab] += r->len;
+        }
+        else if (r->kind == WF_PRE_K_FIELD)
+        {
+            for (uint32_t f = 0u; f < nfields; f += 1u)
+            {
+                if (r->arg >= fields[f].off && r->arg < fields[f].off + fields[f].size) by_field[f] += r->len;
+            }
+        }
+        by_kind[r->kind & 7u] += r->len;
+        records += 1u;
+        payload += r->len;
+        p = (const uint8_t*)(r + 1) + ((r->len + 15u) & ~15u);
+    }
+    printf("record bytes: %u in %u records, payload %u (tables %u, fields %u, sparse %u, member sets %u, source %u)\n", ent->snap_len, records,
+           payload, by_kind[WF_PRE_K_TABLE] + by_kind[WF_PRE_K_ARR], by_kind[WF_PRE_K_FIELD], by_kind[WF_PRE_K_SPARSE], by_kind[WF_PRE_K_SET],
+           by_kind[WF_PRE_K_SRC]);
+    printf("record tables (dense+sparse payload):");
+    for (uint32_t t = 0u; t < WF_PT_COUNT; t += 1u)
+    {
+        if (dense[t] + sparse[t] != 0u)
+        {
+            printf(" %s=%u+%u", wf_br_table_names[t] != NULL ? wf_br_table_names[t] : "?", dense[t], sparse[t]);
+        }
+    }
+    printf("\nrecord fields:");
+    for (uint32_t f = 0u; f < nfields; f += 1u)
+    {
+        printf(" %s=%u", fields[f].name, by_field[f]);
+    }
+    printf("\n");
+}
+
+static int wf_bench_restore_cmd(int argc, char** argv)
+{
+    const uint32_t rounds = (uint32_t)strtoul(argv[2], NULL, 10);
+    if (!wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES)) return 1;
+    static const char* files[4096];
+    uint32_t file_count = 0u;
+    uint32_t reps = 20u;
+    bool after_sep = false;
+    bool expect = false;
+    uint32_t expect_restored = 0u;
+    uint32_t expect_captured = 0u;
+    uint32_t expect_refused = 0u;
+    for (int i = 3; i < argc; i += 1)
+    {
+        const char* const a = argv[i];
+        if (!after_sep && strcmp(a, "--") == 0)
+        {
+            after_sep = true;
+        }
+        else if (after_sep)
+        {
+            if (file_count < 4096u) files[file_count++] = a;
+        }
+        else if (strcmp(a, "--reps") == 0 && i + 1 < argc)
+        {
+            reps = (uint32_t)strtoul(argv[++i], NULL, 10);
+        }
+        else if (strcmp(a, "--expect") == 0 && i + 1 < argc)
+        {
+            // restored,captured,refused after the first pooled batch
+            expect = sscanf(argv[++i], "%u,%u,%u", &expect_restored, &expect_captured, &expect_refused) == 3;
+        }
+        else if (strncmp(a, "-I", 2u) == 0)
+        {
+            const char* dir = a[2] != '\0' ? (a + 2) : (i + 1 < argc ? argv[++i] : NULL);
+            if (dir != NULL && eng.inc_dir_count < BUSTER_WF_MAX_INC_DIRS) eng.inc_dirs[eng.inc_dir_count++] = dir;
+        }
+        else if ((strcmp(a, "-isystem") == 0 || strcmp(a, "-iquote") == 0) && i + 1 < argc)
+        {
+            if (eng.inc_dir_count < BUSTER_WF_MAX_INC_DIRS) eng.inc_dirs[eng.inc_dir_count++] = argv[++i];
+        }
+        else if (strncmp(a, "-D", 2u) == 0)
+        {
+            const char* def = a[2] != '\0' ? (a + 2) : (i + 1 < argc ? argv[++i] : NULL);
+            if (def != NULL && eng.cli_define_count < BUSTER_WF_MAX_CLI_DEFS) eng.cli_defines[eng.cli_define_count++] = def;
+        }
+        else if (strncmp(a, "-U", 2u) == 0)
+        {
+            const char* ud = a[2] != '\0' ? (a + 2) : (i + 1 < argc ? argv[++i] : NULL);
+            if (ud != NULL && eng.cli_undef_count < 64u) eng.cli_undefs[eng.cli_undef_count++] = ud;
+        }
+        else if (strcmp(a, "-include") == 0 && i + 1 < argc)
+        {
+            if (eng.cli_include_count < 16u) eng.cli_includes[eng.cli_include_count++] = argv[++i];
+        }
+        else if (strcmp(a, "-nostdinc") == 0)
+        {
+            eng.pp_nostdinc = true;
+        }
+        else if (strncmp(a, "-std=c", 6u) == 0)
+        {
+            eng.pp_strict_ansi = true;
+        }
+    }
+    if (file_count < 2u || rounds == 0u || reps == 0u)
+    {
+        fprintf(stderr, "usage: --bench-restore ROUNDS [--reps N] [-I dir] [-D def] ... -- unit.c...\n");
+        return 2;
+    }
+    eng.batch_mode = true;
+    eng.hdr_cache_dir = NULL;
+    eng.hdr_cache_enabled = false;
+    uint32_t* const order = malloc(file_count * sizeof(uint32_t));
+    uint8_t** const ref = calloc(file_count, sizeof(uint8_t*));
+    uint32_t* const ref_len = calloc(file_count, sizeof(uint32_t));
+    for (uint32_t u = 0u; u < file_count; u += 1u) order[u] = u;
+
+    // Reference objects: a plain batch.
+    bool ok = true;
+    for (uint32_t u = 0u; ok && u < file_count; u += 1u)
+    {
+        if (u != 0u) wf_engine_reset_warm(&eng);
+        eng.pre_pool_off = true;
+        ok = wf_compile_unit_pooled(&eng, files[u], false);
+        if (ok)
+        {
+            ref[u] = malloc(eng.elf_out_size);
+            memcpy(ref[u], eng.elf_out, eng.elf_out_size);
+            ref_len[u] = eng.elf_out_size;
+        }
+        else
+        {
+            fprintf(stderr, "reference compile failed on %s: %s\n", files[u], eng.fail_reason != NULL ? eng.fail_reason : "?");
+        }
+    }
+    eng.pre_pool_off = false;
+    uint32_t bad = 0u;
+    const uint8_t* const* const cref = (const uint8_t* const*)ref;
+    if (ok)
+    {
+        ok = wf_br_batch(files, order, file_count, 1u, cref, ref_len, "pooled, cold, given order", &bad);
+        printf("after the first pooled batch: ");
+        fflush(stdout);
+        wf_pre_pool_report(&eng, stdout);
+        const WfPrePool* const p0 = eng.pre_pool;
+        if (expect && (p0 == NULL || p0->restored != expect_restored || p0->captured != expect_captured || p0->refused != expect_refused))
+        {
+            fprintf(stderr, "expected restored=%u captured=%u refused=%u after the first pooled batch\n", expect_restored, expect_captured,
+                    expect_refused);
+            ok = false;
+        }
+    }
+    uint32_t plain_bad = 0u;
+    if (ok)
+    {
+        // The plain path in the same orders, so an order dependence the engine has without the pool reads as such.
+        for (uint32_t k = 0u; k < file_count; k += 1u) order[k] = file_count - 1u - k;
+        ok = wf_br_batch(files, order, file_count, 0u, cref, ref_len, "plain, reverse order", &plain_bad);
+    }
+    if (ok)
+    {
+        for (uint32_t k = 0u; k < file_count; k += 1u) order[k] = file_count - 1u - k;
+        ok = wf_br_batch(files, order, file_count, 1u, cref, ref_len, "pooled, warm, reverse order", &bad);
+    }
+    if (ok)
+    {
+        uint64_t x = UINT64_C(0x9e3779b97f4a7c15);
+        for (uint32_t k = 0u; k < file_count; k += 1u) order[k] = k;
+        for (uint32_t k = file_count - 1u; k > 0u; k -= 1u)
+        {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            const uint32_t j = (uint32_t)(x % (uint64_t)(k + 1u));
+            const uint32_t t = order[k];
+            order[k] = order[j];
+            order[j] = t;
+        }
+        ok = wf_br_batch(files, order, file_count, 0u, cref, ref_len, "plain, shuffled order", &plain_bad);
+        wf_pre_pool_clear_cold(eng.pre_pool);
+        ok = ok && wf_br_batch(files, order, file_count, 1u, cref, ref_len, "pooled, cold, shuffled order", &bad);
+    }
+    if (ok)
+    {
+        for (uint32_t k = 0u; k < file_count; k += 1u) order[k] = k;
+        ok = wf_br_batch(files, order, file_count, 2u, cref, ref_len, "alternating plain and pooled", &bad);
+    }
+    printf("check: %s, %u object differences over four pooled batches of %u units; %u over two plain batches in the same orders\n",
+           ok ? "all compiled" : "a compile failed", bad, file_count, plain_bad);
+    wf_pre_pool_report(&eng, stdout);
+    fflush(stdout);
+    if (!ok) _exit(1);
+
+    wf_br_struct_diff(files[file_count > 1u ? 1u : 0u]);
+
+    // Kernel: reset plus restore of the most used entry.
+    const WfPrePool* const pool = eng.pre_pool;
+    const WfPreEntry* best = NULL;
+    for (uint32_t i = 0u; pool != NULL && i < pool->entry_count; i += 1u)
+    {
+        const WfPreEntry* const e = &pool->entries[i];
+        if (e->state == BUSTER_WF_PRE_READY && (best == NULL || e->hits > best->hits)) best = e;
+    }
+    if (best != NULL)
+    {
+        uint64_t t0 = wf_now_ns();
+        for (uint32_t r = 0u; r < rounds; r += 1u)
+        {
+            wf_engine_reset_warm(&eng);
+            wf_pre_restore_cold(&eng, pool, best);
+        }
+        uint64_t t1 = wf_now_ns();
+        const double ns_rr = (double)(t1 - t0) / (double)rounds;
+        wf_engine_reset_warm(&eng);
+        t0 = wf_now_ns();
+        for (uint32_t r = 0u; r < rounds; r += 1u) wf_engine_reset_warm(&eng);
+        t1 = wf_now_ns();
+        const double ns_r = (double)(t1 - t0) / (double)rounds;
+        printf("kernel (%u rounds, entry with %u hits, %u record bytes): reset+restore %.3f us, reset alone %.3f us\n", rounds, best->hits,
+               best->snap_len, ns_rr / 1e3, ns_r / 1e3);
+        wf_br_record_bytes(pool, best);
+    }
+
+    // Batches end to end, in process: pool off against pool on (warm pool), interleaved, best of reps.
+    for (uint32_t k = 0u; k < file_count; k += 1u) order[k] = k;
+    uint64_t best_t[2] = { UINT64_MAX, UINT64_MAX };
+    uint64_t sum_t[2] = { 0u, 0u };
+    for (uint32_t k = 0u; ok && k < reps; k += 1u)
+    {
+        for (uint32_t arm = 0u; ok && arm < 2u; arm += 1u)
+        {
+            const uint32_t pooled = (k + arm) & 1u;
+            const uint64_t b0 = wf_now_ns();
+            ok = wf_br_batch(files, order, file_count, pooled, NULL, NULL, "timed", &bad);
+            const uint64_t b1 = wf_now_ns() - b0;
+            sum_t[pooled] += b1;
+            if (b1 < best_t[pooled]) best_t[pooled] = b1;
+        }
+    }
+    printf("batch of %u units (%u reps each, interleaved): pool off best %.3f ms mean %.3f ms; pool on best %.3f ms mean %.3f ms\n",
+           file_count, reps, (double)best_t[0] / 1e6, (double)sum_t[0] / (double)reps / 1e6, (double)best_t[1] / 1e6,
+           (double)sum_t[1] / (double)reps / 1e6);
+    fflush(stdout);
+    _exit(ok && bad == 0u ? 0 : 3);
+}
+
 int main(int argc, char** argv)
 {
     if (argc >= 2 && strcmp(argv[1], "--perf-stages") == 0)
     {
         return wf_run_perf_stages_cmd(argc, argv);
+    }
+
+    if (argc >= 4 && strcmp(argv[1], "--bench-restore") == 0)
+    {
+        return wf_bench_restore_cmd(argc, argv);
     }
 
     if (argc >= 3 && strcmp(argv[1], "--dump-baked-predefs") == 0)
@@ -1995,6 +2470,7 @@ int main(int argc, char** argv)
                     continue;
                 }
                 if (strcmp(a, "--no-hdr-cache") == 0) { eng.hdr_cache_dir = NULL; eng.hdr_cache_enabled = false; continue; }
+                if (strcmp(a, "--no-preamble-pool") == 0) { eng.pre_pool_off = true; continue; }
                 if (strcmp(a, "-nostdinc") == 0) { eng.pp_nostdinc = true; continue; }
                 if (strncmp(a, "-I", 2u) == 0)
                 {
@@ -2037,7 +2513,7 @@ int main(int argc, char** argv)
         for (uint32_t fi = 0u; fi < file_count; fi += 1u)
         {
             if (fi != 0u) wf_engine_reset_warm(&eng);
-            if (!wf_read_source_into_slab(&eng, files[fi]) || !wf_compile_memory(&eng, false))
+            if (!wf_compile_unit_pooled(&eng, files[fi], false))
             {
                 fprintf(stderr, "batch warmup failed on %s: %s\n", files[fi], eng.fail_reason != NULL ? eng.fail_reason : "io");
                 return 1;
@@ -2058,13 +2534,11 @@ int main(int argc, char** argv)
         for (uint32_t r = 0u; r < reps; r += 1u)
         {
             wf_hdr_pool_reset_cold(&eng);
+            if (eng.pre_pool != NULL) wf_pre_pool_clear_cold(eng.pre_pool);
             for (uint32_t fi = 0u; fi < file_count; fi += 1u)
             {
                 wf_engine_reset_warm(&eng);
-                const uint64_t tr0 = wf_now_ns();
-                const bool rd = wf_read_source_into_slab(&eng, files[fi]);
-                const uint64_t tr1 = wf_now_ns();
-                const bool ok = rd && wf_compile_memory(&eng, true);
+                const bool ok = wf_compile_unit_pooled(&eng, files[fi], true);
                 const uint64_t tw0 = wf_now_ns();
                 bool wr = ok;
                 if (wr && out_dir != NULL)
@@ -2082,7 +2556,7 @@ int main(int argc, char** argv)
                     fprintf(stderr, "batch failed on %s: %s\n", files[fi], eng.fail_reason != NULL ? eng.fail_reason : "io");
                     return 1;
                 }
-                sum.io_read_ns += tr1 - tr0;
+                sum.io_read_ns += eng.stats.io_read_ns;
                 sum.lex_ns += eng.stats.lex_ns;
                 sum.intern_ns += eng.stats.intern_ns;
                 sum.pp_ns += eng.stats.pp_ns;
@@ -2102,6 +2576,7 @@ int main(int argc, char** argv)
         char lbl[96];
         snprintf(lbl, sizeof(lbl), "bench-batch (%u units, %u reps)", file_count, reps);
         wf_print_stage_report(lbl, total_src_bytes, &sum, t1 - t0, reps);
+        wf_pre_pool_report(&eng, stdout);
         fflush(stdout);
         _exit(0);
     }
@@ -2118,6 +2593,8 @@ int main(int argc, char** argv)
     const char* out_path = NULL;
     bool do_census = false;
     bool no_write = false;
+    bool preamble_pool = true;
+    bool preamble_stats = false;
     const char* census_json_path = NULL;
     const char* record_path = NULL;
     for (int i = 1; i < argc; i += 1)
@@ -2156,6 +2633,14 @@ int main(int argc, char** argv)
         else if (strcmp(a, "--no-write") == 0)
         {
             no_write = true;
+        }
+        else if (strcmp(a, "--no-preamble-pool") == 0)
+        {
+            preamble_pool = false;
+        }
+        else if (strcmp(a, "--preamble-stats") == 0)
+        {
+            preamble_stats = true;
         }
         else if (strcmp(a, "--hdr-cache") == 0 && i + 1 < argc)
         {
@@ -2216,6 +2701,8 @@ int main(int argc, char** argv)
         return 1;
     }
     eng.batch_mode = in_count > 1u;
+    // The census and the recorder observe header processing, which a restored unit skips.
+    eng.pre_pool_off = !preamble_pool || do_census || record_path != NULL;
     if (do_census)
     {
         memset(&g_census, 0, sizeof(g_census));
@@ -2241,8 +2728,7 @@ int main(int argc, char** argv)
             snprintf(obuf, sizeof(obuf), "%.*s.o", (int)blen, base);
             dst_o = obuf;
         }
-        if (!wf_read_source_into_slab(&eng, in_files[fi]) ||
-            !wf_compile_memory(&eng, false) ||
+        if (!wf_compile_unit_pooled(&eng, in_files[fi], false) ||
             (!no_write && !wf_write_elf_file(&eng, dst_o)))
         {
             fprintf(stderr, "fatal error: wavefront compile failed (%s): %s\n", in_files[fi],
@@ -2251,6 +2737,7 @@ int main(int argc, char** argv)
             return 1;
         }
     }
+    if (preamble_stats) wf_pre_pool_report(&eng, stderr);
     if (do_census)
     {
         wf_print_census_report(&g_census);

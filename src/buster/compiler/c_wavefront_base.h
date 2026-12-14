@@ -1076,6 +1076,19 @@ struct WfIncFrame
     int32_t hdr_idx;
 };
 
+// A continuation frame (#4961): an include frame with an empty range that stands for a header whose replay is part
+// way through. Its next segment is replayed when the frame comes back to the top of the include stack.
+typedef struct WfHdrCont WfHdrCont;
+struct WfHdrCont
+{
+    uint32_t var_plus1; // 0: the frame at this depth is not a continuation
+    uint32_t next_ip;   // include points already performed
+    int32_t hdr_idx;    // the header's own hdr_cache entry, for resuming it from source
+    uint32_t if_base;   // pp_if_depth when the header's replay started
+    uint32_t i64_base;  // where the variant's literals were copied
+    uint32_t f64_base;
+};
+
 typedef struct WfHdrCacheEntry WfHdrCacheEntry;
 struct WfHdrCacheEntry
 {
@@ -1604,6 +1617,7 @@ struct WfEngine
     struct WfHdrReplayPool* hdr_pool;
     struct WfHdrRecorder* hdr_rec;
     const struct WfHdrVariant* hdr_replay_var;
+    WfHdrCont inc_cont[BUSTER_WF_MAX_INC_DEPTH];
     const char* hdr_cache_dir;
     uint32_t warm_reset_count;
     uint32_t tile_target;
@@ -1626,6 +1640,7 @@ struct WfEngine
     bool hdr_rec_active;
     bool batch_mode;
     bool hdr_cache_enabled;
+    bool hdr_compose;
     bool pp_has_line_macros;
     bool pp_baked_lazy;
     bool small_unit;
@@ -1671,6 +1686,25 @@ struct WfEngine
     uint8_t cond_active_inc_depth;
     uint16_t cond_ran_du_def_mask[BUSTER_WF_CH_MAX];
     uint64_t cond_ran_du_hash[BUSTER_WF_CH_MAX][BUSTER_WF_CH_DU_MAX];
+
+    // #4961 M2.6c: batch preamble pool. A restored unit's lexing starts pre_skip bytes in; eof_unconsumed counts
+    // tokens a unit's end dropped; pp_dyn_unit_bound is set when __DATE__, __TIME__ or __BASE_FILE__ was expanded.
+    struct WfPrePool* pre_pool;
+    uint32_t pre_skip;
+    uint32_t eof_unconsumed;
+    bool pp_dyn_unit_bound;
+    bool pre_pool_off;
+    bool pre_trace;
+    // A batch opens its sources through these cached directory descriptors (#4961): see wf_open_source_cold.
+    uint32_t src_dir_next;
+    int src_dir_fd[8];
+    uint16_t src_dir_len[8];
+    char src_dir_path[8][256];
+    // Header text starts at vfs_floor in the header arena and skips [vfs_hole_start, vfs_hole_end): a large single
+    // unit keeps the identifier hash table and the tile's second buffers there (#4961, see wf_engine_init_ex).
+    uint32_t vfs_floor;
+    uint32_t vfs_hole_start;
+    uint32_t vfs_hole_end;
 };
 
 static inline void wf_set_ident_sym_idx(WfEngine* eng, uint32_t id, uint32_t sym_idx)
@@ -1860,6 +1894,29 @@ struct WfPredefSnap
 #define BUSTER_WF_HR_REC_MAX_MACS 4096u
 #define BUSTER_WF_HR_REC_MAX_LDEFS 4096u
 #define BUSTER_WF_HR_REC_MAX_LITS 512u
+#define BUSTER_WF_HR_REC_MAX_IPS 64u
+#define BUSTER_WF_HR_MAX_IPS 32768u
+#define BUSTER_WF_HR_IP_IF_SNAP 8u
+
+// #4961 compositional replay: a recording keeps each #include in its header's own text as an include point instead
+// of the child's tokens, so its variant does not depend on its children's state. At replay the directive is run
+// again from a continuation frame, and each segment after it is checked against the macro state the child left.
+typedef struct WfHdrIncPoint WfHdrIncPoint;
+struct WfHdrIncPoint
+{
+    uint32_t q;        // the directive's argument and the end of its line, in the shared source arena
+    uint32_t next;
+    uint32_t line_off; // the frame's line anchor at the directive, for resuming the header from source
+    int32_t line_num;
+    uint32_t tok_end;  // the recording's counts before the include: its segment's ends
+    uint32_t mac_end;
+    uint32_t dep_end;
+    uint32_t sym_end;
+    uint8_t is_next;
+    uint8_t rel_if_depth;
+    uint8_t if_snap[BUSTER_WF_HR_IP_IF_SNAP];
+    uint8_t pad[2];
+};
 
 typedef struct WfHdrDep WfHdrDep;
 struct WfHdrDep
@@ -1950,6 +2007,8 @@ struct WfHdrVariant
     uint16_t next_var; // 0 = end, else (index + 1)
     uint8_t has_float;
     uint8_t used_inc_next;
+    uint32_t ip_start;
+    uint32_t ip_count;
 };
 
 typedef struct WfHdrInoSlot WfHdrInoSlot;
@@ -2033,6 +2092,10 @@ struct WfHdrRecorder
     WfHdrI64Lit i64s[BUSTER_WF_HR_REC_MAX_LITS];
     WfHdrF64Lit f64s[BUSTER_WF_HR_REC_MAX_LITS];
     uint32_t str_rec_start;
+    bool compose;
+    uint32_t suspend_depth; // non-zero while a child of the header runs: its frame's depth
+    uint32_t ip_count;
+    WfHdrIncPoint ips[BUSTER_WF_HR_REC_MAX_IPS];
 };
 
 typedef struct WfHdrStatOk WfHdrStatOk;
@@ -2061,6 +2124,7 @@ struct WfHdrReplayPool
     uint32_t str_used;
     uint32_t rec_depth;
     uint32_t cond_count;
+    uint32_t ip_used;
     WfHdrStatOk stat_ok[BUSTER_WF_HR_STAT_CACHE];
     WfHdrInoSlot ino_ht[BUSTER_WF_HR_INO_HT];
     WfHdrVariant vars[BUSTER_WF_HR_MAX_VARS];
@@ -2074,8 +2138,79 @@ struct WfHdrReplayPool
     WfHdrGuardEff hdrs[BUSTER_WF_HR_MAX_HDR_EFFS];
     WfHdrI64Lit i64s[BUSTER_WF_HR_MAX_I64];
     WfHdrF64Lit f64s[BUSTER_WF_HR_MAX_F64];
+    WfHdrIncPoint ips[BUSTER_WF_HR_MAX_IPS];
     uint8_t strs[BUSTER_WF_HR_STR_CAP];
     WfHdrRecorder rec_stack[BUSTER_WF_HR_REC_STACK];
+};
+
+// #4961 M2.6c: batch preamble pool. A unit's leading block of #include lines is compiled once, in its canonical form,
+// as a pseudo-unit under the unit's path. The per-unit state it leaves is stored as records and written back for every
+// later unit whose block has the same includes (and directory, when one is quoted), which then lexes from its block's
+// end. Each record holds only what differs from the state reset leaves: dense table prefixes, or for a table reset
+// restores from the predefine snapshot its part past the snapshot's plus the 8-byte words of the snapshot's part that
+// changed; engine fields; sparse identifier-indexed entries; member sets; array slots; source-arena bytes.
+#define BUSTER_WF_PRE_MAX_ENTRIES 512u
+#define BUSTER_WF_PRE_STORE_BYTES (UINT64_C(256) << 20)
+#define BUSTER_WF_PRE_SRC_BASE (UINT32_C(48) << 20)
+#define BUSTER_WF_PRE_MAX_BLOCK 8192u
+#define BUSTER_WF_PRE_SCAN_BYTES 32768u
+#define BUSTER_WF_PRE_SEEN 1u
+#define BUSTER_WF_PRE_READY 2u
+#define BUSTER_WF_PRE_REFUSED 3u
+#define BUSTER_WF_PRE_MAX_REASONS 16u
+
+// One record: this header, then its payload padded to 16 bytes. arg is, by kind: the byte offset a table's bytes go
+// to, the engine offset of a field, the pair count of a sparse list, a member set's index, a source-arena offset, or
+// the array count whose hash slots the restore puts back.
+typedef struct WfPreRec WfPreRec;
+struct WfPreRec
+{
+    uint8_t kind;
+    uint8_t tab;
+    uint16_t elem;
+    uint32_t len;
+    uint32_t arg;
+    uint32_t pad;
+};
+_Static_assert(sizeof(WfPreRec) == 16u, "WfPreRec must be 16 bytes");
+
+typedef struct WfPreEntry WfPreEntry;
+struct WfPreEntry
+{
+    uint64_t key;
+    uint64_t block_off;
+    uint64_t dir_off;
+    uint64_t snap_off;
+    uint32_t snap_len;
+    uint32_t block_len;
+    uint32_t dir_len;
+    uint32_t epoch;
+    uint32_t src_hwm;
+    uint32_t hits;
+    uint8_t state;
+};
+
+typedef struct WfPrePool WfPrePool;
+struct WfPrePool
+{
+    uint8_t* store;
+    uint8_t* scratch;
+    uint64_t store_used;
+    uint64_t config;
+    uint64_t config_print;
+    uint32_t entry_count;
+    uint32_t restored;
+    uint32_t captured;
+    uint32_t refused;
+    uint32_t first_sight;
+    uint32_t no_block;
+    uint32_t full;
+    uint32_t stale;
+    uint32_t far_source;
+    uint32_t reason_count;
+    const char* reasons[BUSTER_WF_PRE_MAX_REASONS];
+    uint32_t reason_hits[BUSTER_WF_PRE_MAX_REASONS];
+    WfPreEntry entries[BUSTER_WF_PRE_MAX_ENTRIES];
 };
 
 typedef struct WfDeferredInline WfDeferredInline;
