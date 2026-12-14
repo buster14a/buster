@@ -3305,6 +3305,81 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
         }
     }
     {
+        // A canonical PLT entry (#4950): a -no-pie executable that takes an imported function's address by a
+        // PC32 fixup links it at a PLT entry the executable exports, so the library's own reference to the
+        // function (through its GOT) binds to the same address.
+        static const char canonical_library_text[] =
+            ".text\n"
+            ".globl fdriver_canonical_fn\n"
+            ".type fdriver_canonical_fn,@function\n"
+            "fdriver_canonical_fn:\n"
+            "mov $1, %eax\n"
+            "ret\n"
+            ".globl fdriver_canonical_addr\n"
+            ".type fdriver_canonical_addr,@function\n"
+            "fdriver_canonical_addr:\n"
+            "mov fdriver_canonical_fn@GOTPCREL(%rip), %rax\n"
+            "ret\n"
+            ".section .note.GNU-stack,\"\",@progbits\n";
+        static const char canonical_main_text[] =
+            ".text\n"
+            ".globl _start\n"
+            ".type _start,@function\n"
+            "_start:\n"
+            "lea fdriver_canonical_fn(%rip), %rbx\n"
+            "call fdriver_canonical_addr@PLT\n"
+            "cmp %rbx, %rax\n"
+            "jne .Lbad\n"
+            "mov $42, %edi\n"
+            "mov $60, %eax\n"
+            "syscall\n"
+            ".Lbad:\n"
+            "mov $5, %edi\n"
+            "mov $60, %eax\n"
+            "syscall\n"
+            ".section .note.GNU-stack,\"\",@progbits\n";
+        ForeignTestPath canonical_library_source;
+        ForeignTestPath canonical_library_object;
+        ForeignTestPath canonical_library;
+        ForeignTestPath canonical_main_source;
+        ForeignTestPath canonical_main_object;
+        ForeignTestPath canonical_output;
+        ForeignTestPath canonical_errors;
+        snprintf(canonical_library_source, sizeof(canonical_library_source), "%s/fdriver_canonical_lib.S", directory);
+        snprintf(canonical_library_object, sizeof(canonical_library_object), "%s/fdriver_canonical_lib.o", directory);
+        snprintf(canonical_library, sizeof(canonical_library), "%s/libfdriver_canonical.so", directory);
+        snprintf(canonical_main_source, sizeof(canonical_main_source), "%s/fdriver_canonical_main.S", directory);
+        snprintf(canonical_main_object, sizeof(canonical_main_object), "%s/fdriver_canonical_main.o", directory);
+        snprintf(canonical_output, sizeof(canonical_output), "%s/fdriver_canonical_compile.out", directory);
+        snprintf(canonical_errors, sizeof(canonical_errors), "%s/fdriver_canonical_compile.err", directory);
+        char* canonical_assemble_library[] = { (char*)BUSTER_TEST_CC, "-c", "-fPIC", canonical_library_source, "-o", canonical_library_object, 0 };
+        char* canonical_link_library[] = { (char*)BUSTER_TEST_CC, "-shared", "-nostdlib", "-Wl,-soname,libfdriver_canonical.so",
+                                           canonical_library_object, "-o", canonical_library, 0 };
+        char* canonical_assemble_main[] = { (char*)BUSTER_TEST_CC, "-c", canonical_main_source, "-o", canonical_main_object, 0 };
+        const bool canonical_made = foreign_test_write(canonical_library_source, canonical_library_text, strlen(canonical_library_text)) &&
+                                    foreign_test_write(canonical_main_source, canonical_main_text, strlen(canonical_main_text)) &&
+                                    object_test_run(canonical_assemble_library, canonical_output, canonical_errors) == 0 &&
+                                    object_test_run(canonical_link_library, canonical_output, canonical_errors) == 0 &&
+                                    object_test_run(canonical_assemble_main, canonical_output, canonical_errors) == 0;
+        foreign_test_expect(tally, canonical_made, "assemble canonical-PLT fixtures", 0);
+        if (canonical_made)
+        {
+            char* arguments[] = {
+                (char*)"-no-pie",
+                (char*)"-dynamic-linker",
+                interpreter.pointer,
+                (char*)"-rpath",
+                (char*)"$ORIGIN",
+                canonical_main_object,
+                (char*)"-L",
+                (char*)directory,
+                (char*)"-l",
+                (char*)"fdriver_canonical",
+            };
+            foreign_driver_test_invoke(tally, directory, "canonical_plt", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+        }
+    }
+    {
         // The medium and large PIC models' relocations (#4948): GOTPC32 and GOTPC64 against
         // _GLOBAL_OFFSET_TABLE_ (the GOT's base, slot offset 0), GOT64 slot addresses, GOTOFF64 offsets from
         // the base and a PLTOFF64 through the base, in the shapes gcc's medium and large output assembles to.
