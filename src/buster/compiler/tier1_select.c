@@ -9942,23 +9942,6 @@ static inline __attribute__((always_inline)) void tier1_select_ties(const Tier1S
               blend_compare ? pattern->values[3] : BUSTER_IR_NONE;
 }
 
-// Marks each node whose value a return reads in `returned` (one byte per node, cleared here). Such a value takes no tie
-// (tier1_select_ties): the return wants it in rax, where the lowest free register, which it takes without one, often
-// is; memsys5Size's product, whose operands both end at its imul, took the first one's rcx and was copied into eax.
-static void tier1_select_returned(const Tier1SelectPlan* plan, uint8_t* returned)
-{
-    const uint32_t count = plan->function->instruction_count;
-    memset(returned, 0, count);
-    for (uint32_t node = 0; node < count; node += 1)
-    {
-        const uint32_t value = plan->patterns[node].values[0];
-        if (plan->covered[node] == 0 && plan->patterns[node].rule == TIER1_RULE_RETURN && value < count)
-        {
-            returned[value] = 1;
-        }
-    }
-}
-
 static Tier1SelectHoles tier1_select_holes(const Tier1SelectPlan* plan, const uint8_t* registers, uint32_t node)
 {
     const Tier1SelectPattern* pattern = &plan->patterns[node];
