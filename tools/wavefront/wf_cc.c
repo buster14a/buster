@@ -26,23 +26,50 @@ void* __wrap___deregister_frame_info(const void* begin)
 }
 static uint8_t wf_cc_prebuf[65536u + BUSTER_WF_SRC_PAD];
 
-static bool wf_cc_has_include_hint(const uint8_t* text, uint64_t size)
+// Scan leading source buffer in 64B AVX-512 steps:
+//   0 = no #include (SMALL_UNIT), 1 = header #include (MEDIUM_UNIT), 2 = unity build (>=3 `#include "... .c"` lines).
+static uint32_t wf_cc_scan_unit_hint(const uint8_t* text, uint64_t size)
 {
     const __m512i vi = _mm512_set1_epi8('i');
     const __m512i vn = _mm512_set1_epi8('n');
     const __m512i vc = _mm512_set1_epi8('c');
     const __m512i vl = _mm512_set1_epi8('l');
+    const __m512i vdot = _mm512_set1_epi8('.');
+    const __m512i vq = _mm512_set1_epi8('"');
+    bool has_inc = false;
+    uint32_t c_incs = 0u;
     for (uint64_t at = 0u; at < size; at += 64u)
     {
         const __m512i b0 = _mm512_loadu_si512((const void*)(text + at));
         const __m512i b1 = _mm512_loadu_si512((const void*)(text + at + 1u));
         const __m512i b2 = _mm512_loadu_si512((const void*)(text + at + 2u));
         const __m512i b3 = _mm512_loadu_si512((const void*)(text + at + 3u));
-        const uint64_t m = (uint64_t)(_mm512_cmpeq_epi8_mask(b0, vi) & _mm512_cmpeq_epi8_mask(b1, vn) &
-                                      _mm512_cmpeq_epi8_mask(b2, vc) & _mm512_cmpeq_epi8_mask(b3, vl));
-        if (m != 0u) return true;
+        const uint64_t m_inc = (uint64_t)(_mm512_cmpeq_epi8_mask(b0, vi) & _mm512_cmpeq_epi8_mask(b1, vn) &
+                                          _mm512_cmpeq_epi8_mask(b2, vc) & _mm512_cmpeq_epi8_mask(b3, vl));
+        if (m_inc != 0u) has_inc = true;
+        uint64_t m_cdot = (uint64_t)(_mm512_cmpeq_epi8_mask(b0, vdot) & _mm512_cmpeq_epi8_mask(b1, vc) &
+                                     _mm512_cmpeq_epi8_mask(b2, vq));
+        while (m_cdot != 0u)
+        {
+            const uint64_t pos = at + (uint32_t)__builtin_ctzll(m_cdot);
+            m_cdot &= m_cdot - 1u;
+            // Verify `#include` appears on the same line before `.c"`!
+            uint64_t ls = pos;
+            while (ls > 0u && text[ls - 1u] != '\n' && pos - ls < 96u) ls -= 1u;
+            while (ls < pos && (text[ls] == ' ' || text[ls] == '\t')) ls += 1u;
+            if (ls < pos && text[ls] == '#')
+            {
+                ls += 1u;
+                while (ls < pos && (text[ls] == ' ' || text[ls] == '\t')) ls += 1u;
+                if (ls + 7u < pos && memcmp(text + ls, "include", 7u) == 0)
+                {
+                    c_incs += 1u;
+                    if (c_incs >= 3u) return 2u;
+                }
+            }
+        }
     }
-    return false;
+    return has_inc ? 1u : 0u;
 }
 
 int main(int argc, char** argv)
@@ -199,7 +226,12 @@ int main(int argc, char** argv)
             }
             memset(wf_cc_prebuf + single_sz, 0, BUSTER_WF_SRC_PAD);
             have_prebuf = true;
-            if (cli_include_count == 0u && !wf_cc_has_include_hint(wf_cc_prebuf, single_sz))
+            const uint32_t hint = wf_cc_scan_unit_hint(wf_cc_prebuf, single_sz);
+            if (hint == 2u)
+            {
+                init_flags |= BUSTER_WF_INIT_UNITY;
+            }
+            else if (cli_include_count == 0u && hint == 0u)
             {
                 init_flags |= BUSTER_WF_INIT_SMALL_UNIT;
             }
@@ -210,7 +242,23 @@ int main(int argc, char** argv)
         }
         else
         {
-            init_flags |= BUSTER_WF_INIT_LARGE_SINGLE;
+            // Peek first 8 KB of medium-large (<1 MB) single files to detect giant unity builds (e.g. RAD linker/lnk.c)!
+            if (single_sz < 1048576u)
+            {
+                const ssize_t pr = pread(single_fd, wf_cc_prebuf, 8192u, 0);
+                if (pr > 0)
+                {
+                    memset(wf_cc_prebuf + (uint64_t)pr, 0, BUSTER_WF_SRC_PAD);
+                    if (wf_cc_scan_unit_hint(wf_cc_prebuf, (uint64_t)pr) == 2u)
+                    {
+                        init_flags |= BUSTER_WF_INIT_UNITY;
+                    }
+                }
+            }
+            if ((init_flags & BUSTER_WF_INIT_UNITY) == 0u)
+            {
+                init_flags |= BUSTER_WF_INIT_LARGE_SINGLE;
+            }
         }
     }
 

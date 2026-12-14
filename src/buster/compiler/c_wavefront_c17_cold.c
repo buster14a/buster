@@ -2807,7 +2807,7 @@ static bool wf_eval_extra_builtin_cold(
     return false;
 }
 
-BUSTER_WF_PRESERVE_WARM
+BUSTER_WF_WARM
 static WfVal wf_emit_call_full_cold(
     WfEngine* eng, uint32_t fn_id, uint32_t lparen_pos, uint32_t rparen_pos,
     uint8_t dst_reg, uint32_t outer_live, WfVal indirect_callee, bool is_indirect)

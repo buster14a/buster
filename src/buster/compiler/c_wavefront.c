@@ -159,15 +159,16 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
     const bool is_small = (init_flags & BUSTER_WF_INIT_SMALL_UNIT) != 0u;
     const bool is_medium = (init_flags & BUSTER_WF_INIT_MEDIUM_UNIT) != 0u;
     const bool is_large_single = (init_flags & BUSTER_WF_INIT_LARGE_SINGLE) != 0u;
+    const bool is_unity = (init_flags & BUSTER_WF_INIT_UNITY) != 0u;
     eng->small_unit = is_small;
-    const uint32_t t1s_shift = is_small ? 10u : (is_medium ? 11u : BUSTER_WF_T1S_DEFAULT_SHIFT);
+    const uint32_t t1s_shift = is_small ? 10u : (is_medium ? 11u : (is_unity ? 13u : BUSTER_WF_T1S_DEFAULT_SHIFT));
     const uint32_t t1s_nsets = 1u << t1s_shift;
     const uint64_t t1s_bytes = (uint64_t)t1s_nsets * sizeof(WfT1Set8);
-    const uint32_t t1_shift = is_small ? 9u : (is_medium ? 11u : BUSTER_WF_T1_DEFAULT_SHIFT);
+    const uint32_t t1_shift = is_small ? 9u : (is_medium ? 11u : (is_unity ? 15u : BUSTER_WF_T1_DEFAULT_SHIFT));
     const uint32_t t1_nsets = 1u << t1_shift;
     const uint64_t t1_bytes = (uint64_t)t1_nsets * sizeof(WfT1Set);
     const uint64_t t1_total_bytes = t1s_bytes + t1_bytes;
-    // Keep hot_slab at EXACTLY 1 single 2 MB THP:
+    // Keep hot_slab at EXACTLY 1 single 2 MB THP (or 4 MB THP for unity builds with 64K-slot T1M):
     // T1S (256 KB) + T1M (1024 KB) + member_l1 (16 KB) + members (512 KB) + vfs_ht (32 KB) + label_off (128 KB) = 1968 KB <= 2 MB!
     // l2_idents (256 KB) does not fit and lives in the 4 KB slab; a large single unit moves it into the header text's
     // huge page (see the populates below).
@@ -325,7 +326,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         eng->elf_out = (uint8_t*)wf_slab_alloc(s, eng->elf_out_cap, elf_huge ? BUSTER_WF_HUGE_PAGE : 4096u);
         if (eng->elf_out != NULL && elf_huge)
         {
-            (void)madvise(eng->elf_out, is_large_single ? BUSTER_WF_HUGE_PAGE : eng->elf_out_cap, MADV_HUGEPAGE);
+            (void)madvise(eng->elf_out, is_large_single ? BUSTER_WF_HUGE_PAGE : (is_unity ? (UINT64_C(24) << 20) : eng->elf_out_cap), MADV_HUGEPAGE);
         }
         eng->text = eng->elf_out != NULL ? (eng->elf_out + 64u) : NULL;
         eng->text_cap = 24u << 20;
@@ -350,6 +351,10 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
             eng->src_arena_raw = (uint8_t*)sa;
             eng->src_arena = (uint8_t*)aligned;
             (void)madvise(eng->src_arena, eng->src_arena_cap, MADV_NOHUGEPAGE);
+            if (is_unity)
+            {
+                (void)madvise(eng->src_arena + BUSTER_WF_VFS_ARENA_BASE, UINT64_C(32) << 20, MADV_HUGEPAGE);
+            }
         }
         else
         {
@@ -384,7 +389,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         if (ok)
         {
 #if BUSTER_WF_M21_MODE == 2 || BUSTER_WF_M21_MODE == 3
-            if (is_large_single)
+            if (is_large_single && !is_unity)
             {
                 // Batch-populate the dense active 4 KB slices and give the header VFS arena a 2 MB THP. The sizes are the
                 // pages sqlite3.c touches with the populate off (#4961): a populated page costs about half a fault.

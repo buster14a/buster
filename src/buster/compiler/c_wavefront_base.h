@@ -98,9 +98,9 @@
 #define BUSTER_WF_MEMB_SETS (1u << BUSTER_WF_MEMB_SHIFT)
 #define BUSTER_WF_MEMB_MASK (BUSTER_WF_MEMB_SETS - 1u)
 
-// Pinned 16 KB L1D MicroOp ring (2048 * 8 B = 16,384 B).
-#define BUSTER_WF_MOP_RING_CAP 2048u
-#define BUSTER_WF_MOP_FLUSH_AT 1024u
+// L2-resident 64 KB AoS MicroOp ring (8192 * 8 B = 65,536 B): eliminates mid-body ENCODE flushes & halves emitter stores!
+#define BUSTER_WF_MOP_RING_CAP 8192u
+#define BUSTER_WF_MOP_FLUSH_AT 6144u
 #define BUSTER_WF_MAX_FN_FIXUPS 512u
 
 #define BUSTER_WF_MAX_IDENTS 131072u
@@ -1150,7 +1150,10 @@ struct WfTile
     uint64_t top_end_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
     uint64_t amp_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
     uint64_t comma_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
+    uint64_t comma_p0_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
+    uint64_t comma_p1_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
     uint64_t rparen_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
+    uint64_t rparen_p0_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
     uint8_t* kind;
     uint8_t* tok_len;
     uint32_t* data;
@@ -1337,11 +1340,11 @@ struct WfEngine
     int32_t fn_next_slot;
     WfT1Set* t1_sets;
 
-    // Pinned 16 KB L1D SoA MicroOp ring starting at offset +0x40 (1-byte disp8!) + L1D expr/control frames
-    uint32_t mop_lo[BUSTER_WF_MOP_RING_CAP + 16u] __attribute__((aligned(64)));
-    uint32_t mop_hi[BUSTER_WF_MOP_RING_CAP + 16u] __attribute__((aligned(64)));
+    // 64 KB AoS MicroOp ring starting at offset +0x40 (1-byte disp8, single 8-byte store per micro-op!) + L1D expr/control frames
+    uint64_t mops[BUSTER_WF_MOP_RING_CAP + 16u] __attribute__((aligned(64)));
 #define BUSTER_WF_MAX_EXPR_DEPTH 32u
     WfExprFrame expr_frames[BUSTER_WF_MAX_EXPR_DEPTH] __attribute__((aligned(64)));
+    uint64_t fn_at_bloom;
     uint32_t addr_taken_ids[64];
     uint32_t param_ids[6];
     uint32_t param_types[6];
@@ -1380,6 +1383,7 @@ struct WfEngine
     uint32_t switch_case_count;
     WfSwitchFrame switch_stack[16];
     uint32_t switch_depth;
+    uint64_t expr_sc_meta[BUSTER_WF_MAX_EXPR_DEPTH][32];
     uint32_t param_ids_ext[BUSTER_WF_MAX_PARAMS];
     uint32_t param_types_ext[BUSTER_WF_MAX_PARAMS];
     bool fn_is_variadic;
@@ -1810,6 +1814,7 @@ static inline __attribute__((always_inline)) void wf_pp_bump_macro_ver(WfEngine*
 #define BUSTER_WF_INIT_SMALL_UNIT 2u
 #define BUSTER_WF_INIT_MEDIUM_UNIT 4u
 #define BUSTER_WF_INIT_LARGE_SINGLE 8u
+#define BUSTER_WF_INIT_UNITY 16u
 
 BUSTER_WF_COLD static void wf_materialize_baked_pp_cold(WfEngine* eng);
 
