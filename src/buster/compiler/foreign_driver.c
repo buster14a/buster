@@ -243,6 +243,32 @@ static bool foreign_driver_read_list_file(const char* path, Arena* arena, char**
     return read;
 }
 
+// Appends one name to the dynamic list's names (--dynamic-list's and --export-dynamic-symbol's alike, #5051).
+static bool foreign_driver_add_dynamic_name(ForeignDriver* driver, String8 name, Arena* arena)
+{
+    bool result = true;
+    if (driver->dynamic_list_count == driver->dynamic_list_capacity)
+    {
+        const uint32_t capacity = driver->dynamic_list_capacity != 0 ? driver->dynamic_list_capacity * 2 : 16;
+        String8* grown = BUSTER_ARENA_PUSH_ARRAY(arena, String8, capacity);
+        result = grown != 0;
+        if (result)
+        {
+            if (driver->dynamic_list_count != 0)
+            {
+                memcpy(grown, driver->dynamic_list, (uint64_t)driver->dynamic_list_count * sizeof(String8));
+            }
+            driver->dynamic_list = grown;
+            driver->dynamic_list_capacity = capacity;
+        }
+    }
+    if (result)
+    {
+        driver->dynamic_list[driver->dynamic_list_count++] = name;
+    }
+    return result;
+}
+
 static bool foreign_driver_dynamic_list(ForeignDriver* driver, const char* path, Arena* arena)
 {
     bool result = false;
@@ -289,29 +315,13 @@ static bool foreign_driver_dynamic_list(ForeignDriver* driver, const char* path,
                     result = result && at < length && content[at] == ';';
                     syntax = syntax || !result;
                     at += result ? 1 : 0;
-                    if (result && driver->dynamic_list_count == driver->dynamic_list_capacity)
-                    {
-                        const uint32_t capacity = driver->dynamic_list_capacity != 0 ? driver->dynamic_list_capacity * 2 : 16;
-                        String8* grown = BUSTER_ARENA_PUSH_ARRAY(arena, String8, capacity);
-                        resource = grown == 0;
-                        result = !resource;
-                        if (result)
-                        {
-                            if (driver->dynamic_list_count != 0)
-                            {
-                                memcpy(grown, driver->dynamic_list, (uint64_t)driver->dynamic_list_count * sizeof(String8));
-                            }
-                            driver->dynamic_list = grown;
-                            driver->dynamic_list_capacity = capacity;
-                        }
-                    }
-                    if (result)
-                    {
-                        driver->dynamic_list[driver->dynamic_list_count++] = (String8){
-                            .pointer = content + begin,
-                            .length = end - begin,
-                        };
-                    }
+                    result = result && foreign_driver_add_dynamic_name(driver,
+                                                                       (String8){
+                                                                           .pointer = content + begin,
+                                                                           .length = end - begin,
+                                                                       },
+                                                                       arena);
+                    resource = resource || !result;
                 }
                 else
                 {
@@ -688,6 +698,37 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
         else if (strcmp(argument, "--export-dynamic") == 0 || strcmp(argument, "-E") == 0)
         {
             driver->export_dynamic = true;
+        }
+        else if (strcmp(argument, "--export-dynamic-symbol") == 0 || strcmp(argument, "-export-dynamic-symbol") == 0 ||
+                 foreign_starts_with(argument, "--export-dynamic-symbol=") || foreign_starts_with(argument, "-export-dynamic-symbol="))
+        {
+            // One named symbol exported as --dynamic-list exports it (#5051; Go's cgo link passes three per link).
+            const char* equals = strchr(argument, '=');
+            const char* value = equals != 0 ? equals + 1 : i + 1 < argc ? argv[++i] : 0;
+            valid = value != 0 && value[0] != 0;
+            if (valid)
+            {
+                valid = foreign_driver_add_dynamic_name(driver, foreign_string(value), arena);
+            }
+            if (!valid)
+            {
+                fprintf(stderr, "link-foreign: invalid or missing value for %s\n", argument);
+            }
+        }
+        else if (strcmp(argument, "--export-dynamic-symbol-list") == 0 || strcmp(argument, "-export-dynamic-symbol-list") == 0 ||
+                 foreign_starts_with(argument, "--export-dynamic-symbol-list=") || foreign_starts_with(argument, "-export-dynamic-symbol-list="))
+        {
+            const char* equals = strchr(argument, '=');
+            const char* value = equals != 0 ? equals + 1 : i + 1 < argc ? argv[++i] : 0;
+            valid = value != 0 && value[0] != 0;
+            if (valid)
+            {
+                valid = foreign_driver_dynamic_list(driver, value, arena);
+            }
+            if (!valid)
+            {
+                fprintf(stderr, "link-foreign: invalid or missing value for %s\n", argument);
+            }
         }
         else if (strcmp(argument, "--sysroot") == 0 || foreign_starts_with(argument, "--sysroot="))
         {
