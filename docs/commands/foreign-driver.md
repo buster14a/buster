@@ -9,9 +9,12 @@ requirements. [Command index](README.md).
 - `src/buster/compiler/foreign_driver.c` supplies `link-foreign`, a raw input
   command using the built-in resolver/converter/writer. The caller supplies
   startup objects and libraries in order, as GCC's driver hands them to GNU ld,
-  whose `--build-id`, `--eh-frame-hdr`, `--hash-style=gnu`, `-m elf_x86_64`
+  whose `--eh-frame-hdr`, `--hash-style=gnu`, `-m elf_x86_64`
   and `-z relro`/`noexecstack`/`text` it takes as what its output is
-  already, whose `-z defs`/`undefs` and `--no-undefined` refuse the link's own unresolved references
+  already, whose `--build-id` styles it honors (`sha1` 20 bytes, `md5`/`uuid`
+  16, `0xHEX` exactly those bytes; an unrecognized style warns and keeps its
+  own hash, #5044; bare `--build-id` keeps its own hash over the chunks),
+  whose `-z defs`/`undefs` and `--no-undefined` refuse the link's own unresolved references
   (in `-shared` too, naming the symbol and its object) and whose `--no-allow-shlib-undefined` alone checks
   needed libraries' references (#5043, splitting #4977's merged check), whose `--sysroot` directory absolute
   linker-script members resolve under (#4983), whose `--version-script`
