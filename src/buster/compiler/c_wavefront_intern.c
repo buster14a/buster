@@ -1682,7 +1682,7 @@ static void wf_seed_keywords(WfEngine* eng)
         static const char va_name[] = "__builtin_va_list";
         const uint32_t vlen = (uint32_t)sizeof(va_name) - 1u;
         const uint32_t vid = wf_intern_one(eng, (const uint8_t*)va_name, vlen, NULL);
-        eng->binds[vid] = wf_bind_sym(WF_SYM_TYPEDEF, eng->va_list_type);
+        wf_set_bind(eng, vid, wf_bind_sym(WF_SYM_TYPEDEF, eng->va_list_type));
     }
     // Pre-register GNU/Clang x86-64 built-in 128-bit integer typedefs.
     {
@@ -1694,7 +1694,7 @@ static void wf_seed_keywords(WfEngine* eng)
         {
             const uint32_t ilen = (uint32_t)strlen(i128_defs[i].name);
             const uint32_t iid = wf_intern_one(eng, (const uint8_t*)i128_defs[i].name, ilen, NULL);
-            eng->binds[iid] = wf_bind_sym(WF_SYM_TYPEDEF, wf_ty_i128(i128_defs[i].is_uns));
+            wf_set_bind(eng, iid, wf_bind_sym(WF_SYM_TYPEDEF, wf_ty_i128(i128_defs[i].is_uns)));
         }
     }
 }

@@ -1678,6 +1678,12 @@ struct WfEngine
     uint32_t sym_dirty_count;
     uint32_t* tag_dirty_ids;
     uint32_t tag_dirty_count;
+    uint32_t* bind_dirty_ids;
+    uint32_t bind_dirty_count;
+    uint32_t* ty_extra_dirty_ids;
+    uint32_t ty_extra_dirty_count;
+    uint32_t* asm_dirty_ids;
+    uint32_t asm_dirty_count;
 #define BUSTER_WF_CH_MAX 16u
 #define BUSTER_WF_CH_ITEMS_MAX 256u
 #define BUSTER_WF_CH_CONDS_MAX 256u
@@ -1729,6 +1735,36 @@ static inline void wf_set_tag_struct_id(WfEngine* eng, uint32_t tid, uint32_t va
         else eng->tag_dirty_count = 1025u;
     }
     eng->tag_struct_id[tid] = val;
+}
+
+static inline void wf_set_bind(WfEngine* eng, uint32_t id, WfBind val)
+{
+    if (eng->binds[id] == 0u && val != 0u)
+    {
+        if (eng->bind_dirty_count < 4096u) eng->bind_dirty_ids[eng->bind_dirty_count++] = id;
+        else eng->bind_dirty_count = 4097u;
+    }
+    eng->binds[id] = val;
+}
+
+static inline void wf_set_ty_extra(WfEngine* eng, uint32_t id, uint8_t val)
+{
+    if (eng->ident_ty_extra[id] == 0u && val != 0u)
+    {
+        if (eng->ty_extra_dirty_count < 4096u) eng->ty_extra_dirty_ids[eng->ty_extra_dirty_count++] = id;
+        else eng->ty_extra_dirty_count = 4097u;
+    }
+    eng->ident_ty_extra[id] = val;
+}
+
+static inline void wf_set_asm_off(WfEngine* eng, uint32_t id, uint32_t off)
+{
+    if (eng->ident_asm_off[id] == 0u && off != 0u)
+    {
+        if (eng->asm_dirty_count < 1024u) eng->asm_dirty_ids[eng->asm_dirty_count++] = id;
+        else eng->asm_dirty_count = 1025u;
+    }
+    eng->ident_asm_off[id] = off;
 }
 
 typedef struct WfLazyStruct WfLazyStruct;
@@ -2014,6 +2050,7 @@ struct WfHdrVariant
     uint8_t used_inc_next;
     uint32_t ip_start;
     uint32_t ip_count;
+    uint32_t batch_tok_epoch;
 };
 
 typedef struct WfHdrInoSlot WfHdrInoSlot;
@@ -2137,6 +2174,7 @@ struct WfHdrReplayPool
     uint8_t tok_kind[BUSTER_WF_HR_MAX_TOKS] __attribute__((aligned(64)));
     uint8_t tok_len[BUSTER_WF_HR_MAX_TOKS] __attribute__((aligned(64)));
     uint32_t tok_data[BUSTER_WF_HR_MAX_TOKS] __attribute__((aligned(64)));
+    uint32_t tok_data_batch[BUSTER_WF_HR_MAX_TOKS] __attribute__((aligned(64)));
     WfHdrDep deps[BUSTER_WF_HR_MAX_DEPS];
     WfHdrSym syms[BUSTER_WF_HR_MAX_SYMS];
     WfHdrMacEff macs[BUSTER_WF_HR_MAX_MAC_EFFS];

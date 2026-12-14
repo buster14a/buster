@@ -1492,7 +1492,7 @@ static void wf_parse_asm_rename_cold(WfEngine* eng, uint32_t* pos_io, uint32_t l
                 {
                     eng->str_pool[soff + total] = 0;
                     eng->str_pool_used = soff + total + 1u;
-                    eng->ident_asm_off[ident_id] = soff;
+                    wf_set_asm_off(eng, ident_id, soff);
                     eng->has_asm_renames = true;
                     const uint32_t si = eng->ident_sym_idx[ident_id];
                     if (si != 0u) eng->syms[si].name_off = soff;

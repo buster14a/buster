@@ -307,6 +307,9 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         eng->arr_ht_slots = (uint16_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_ARRAYS * sizeof(uint16_t), 64u);
         eng->sym_dirty_ids = (uint32_t*)wf_slab_alloc(s, 2048u * sizeof(uint32_t), 64u);
         eng->tag_dirty_ids = (uint32_t*)wf_slab_alloc(s, 1024u * sizeof(uint32_t), 64u);
+        eng->bind_dirty_ids = (uint32_t*)wf_slab_alloc(s, 4096u * sizeof(uint32_t), 64u);
+        eng->ty_extra_dirty_ids = (uint32_t*)wf_slab_alloc(s, 4096u * sizeof(uint32_t), 64u);
+        eng->asm_dirty_ids = (uint32_t*)wf_slab_alloc(s, 1024u * sizeof(uint32_t), 64u);
         if (eng->lazy_tile != NULL)
         {
             eng->lazy_tile->kind = eng->lazy_tile->kind_buf0;
@@ -382,6 +385,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
              eng->lazy_tok_k != NULL && eng->lazy_tok_d != NULL && eng->lazy_tile != NULL &&
              eng->lazy_saved_locals != NULL && eng->arr_ht != NULL && eng->arr_ht_slots != NULL &&
              eng->sym_dirty_ids != NULL && eng->tag_dirty_ids != NULL &&
+             eng->bind_dirty_ids != NULL && eng->ty_extra_dirty_ids != NULL && eng->asm_dirty_ids != NULL &&
              eng->syms != NULL && eng->sym_remap != NULL && eng->relocs != NULL && eng->data_relocs != NULL &&
              eng->vfs_entries != NULL && eng->vfs_ht != NULL && eng->predef_snap != NULL &&
              eng->inl_defs != NULL && eng->inl_param_ids != NULL && eng->inl_data != NULL &&
@@ -722,14 +726,30 @@ static void wf_engine_reset_warm(WfEngine* eng)
                     }
                 }
             }
-            for (uint32_t m = 1u; m <= old_mac_cnt; m += 1u)
+            if (!eng->failed && old_mac_cnt <= 2048u)
             {
-                const uint32_t mid_id = eng->macros[m].ident_id;
-                if (mid_id == 0u || mid_id >= BUSTER_WF_MAX_IDENTS) continue;
-                eng->macro_of_ident[mid_id] = 0u;
-                eng->ident_mac_ver[mid_id] = 0u;
+                for (uint32_t m = 1u; m <= old_mac_cnt; m += 1u)
+                {
+                    const uint32_t mid_id = eng->macros[m].ident_id;
+                    if (mid_id == 0u || mid_id >= BUSTER_WF_MAX_IDENTS) continue;
+                    eng->macro_of_ident[mid_id] = 0u;
+                    eng->ident_mac_ver[mid_id] = 0u;
+                    eng->is_macro_bits[mid_id >> 6] = 0u;
+                    eng->is_defined_bits[mid_id >> 6] = 0u;
+                }
             }
-            memset(eng->is_macro_bits, 0, bit_words);
+            else
+            {
+                for (uint32_t m = 1u; m <= old_mac_cnt; m += 1u)
+                {
+                    const uint32_t mid_id = eng->macros[m].ident_id;
+                    if (mid_id == 0u || mid_id >= BUSTER_WF_MAX_IDENTS) continue;
+                    eng->macro_of_ident[mid_id] = 0u;
+                    eng->ident_mac_ver[mid_id] = 0u;
+                }
+                memset(eng->is_macro_bits, 0, bit_words);
+                if (eng->has_defines) memset(eng->is_defined_bits, 0, bit_words);
+            }
             memset(eng->mac_fast, 0, (size_t)(old_mac_cnt + 1u) * sizeof(WfMacFast));
             memset(eng->macro_pdep, 0, (size_t)(old_mac_cnt + 1u) * sizeof(uint32_t));
             if (eng->pp_plan_dep_used != 0u)
@@ -737,7 +757,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
                 memset(eng->pp_plan_dep_bits, 0, bit_words);
             }
         }
-        if (eng->has_defines)
+        else if (eng->has_defines)
         {
             memset(eng->is_defined_bits, 0, bit_words);
         }
@@ -820,7 +840,18 @@ static void wf_engine_reset_warm(WfEngine* eng)
         }
         eng->memb_dirty_count = 0u;
     }
-    memset(eng->binds, 0, (size_t)nclear * sizeof(WfBind));
+    if (!eng->failed && eng->bind_dirty_count <= 4096u)
+    {
+        WfBind* const bs = eng->binds;
+        const uint32_t nb = eng->bind_dirty_count;
+        const uint32_t* const bids = eng->bind_dirty_ids;
+        for (uint32_t i = 0u; i < nb; i += 1u) bs[bids[i]] = 0u;
+    }
+    else
+    {
+        memset(eng->binds, 0, (size_t)nclear * sizeof(WfBind));
+    }
+    eng->bind_dirty_count = 0u;
     if (eng->sym_dirty_count <= 2048u)
     {
         uint32_t* const isi = eng->ident_sym_idx;
@@ -834,10 +865,32 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->sym_dirty_count = 0u;
     if (eng->has_asm_renames)
     {
-        memset(eng->ident_asm_off, 0, (size_t)nclear * sizeof(uint32_t));
+        if (!eng->failed && eng->asm_dirty_count <= 1024u)
+        {
+            uint32_t* const iao = eng->ident_asm_off;
+            const uint32_t na = eng->asm_dirty_count;
+            const uint32_t* const aids = eng->asm_dirty_ids;
+            for (uint32_t i = 0u; i < na; i += 1u) iao[aids[i]] = 0u;
+        }
+        else
+        {
+            memset(eng->ident_asm_off, 0, (size_t)nclear * sizeof(uint32_t));
+        }
+        eng->asm_dirty_count = 0u;
         eng->has_asm_renames = false;
     }
-    memset(eng->ident_ty_extra, 0, (size_t)nclear * sizeof(uint8_t));
+    if (!eng->failed && eng->ty_extra_dirty_count <= 4096u)
+    {
+        uint8_t* const te = eng->ident_ty_extra;
+        const uint32_t nte = eng->ty_extra_dirty_count;
+        const uint32_t* const tids = eng->ty_extra_dirty_ids;
+        for (uint32_t i = 0u; i < nte; i += 1u) te[tids[i]] = 0u;
+    }
+    else
+    {
+        memset(eng->ident_ty_extra, 0, (size_t)nclear * sizeof(uint8_t));
+    }
+    eng->ty_extra_dirty_count = 0u;
     if (eng->tag_dirty_count <= 1024u)
     {
         uint32_t* const tsi = eng->tag_struct_id;
@@ -2545,7 +2598,14 @@ static void wf_pre_restore_cold(WfEngine* eng, const WfPrePool* pool, const WfPr
             const uint8_t* const vals = pay + (((n * 4u) + 7u) & ~7u);
             if (r->elem == 1u)
             {
-                for (uint32_t i = 0u; i < n; i += 1u) base[ids[i]] = vals[i];
+                if (r->tab == WF_PT_TY_EXTRA)
+                {
+                    for (uint32_t i = 0u; i < n; i += 1u) wf_set_ty_extra(eng, ids[i], vals[i]);
+                }
+                else
+                {
+                    for (uint32_t i = 0u; i < n; i += 1u) base[ids[i]] = vals[i];
+                }
             }
             else if (r->elem == 2u)
             {
@@ -2557,13 +2617,27 @@ static void wf_pre_restore_cold(WfEngine* eng, const WfPrePool* pool, const WfPr
             {
                 uint32_t* const b = (uint32_t*)base;
                 const uint32_t* const v = (const uint32_t*)vals;
-                for (uint32_t i = 0u; i < n; i += 1u) b[ids[i]] = v[i];
+                if (r->tab == WF_PT_ASM_OFF)
+                {
+                    for (uint32_t i = 0u; i < n; i += 1u) wf_set_asm_off(eng, ids[i], v[i]);
+                }
+                else
+                {
+                    for (uint32_t i = 0u; i < n; i += 1u) b[ids[i]] = v[i];
+                }
             }
             else
             {
                 uint64_t* const b = (uint64_t*)base;
                 const uint64_t* const v = (const uint64_t*)vals;
-                for (uint32_t i = 0u; i < n; i += 1u) b[ids[i]] = v[i];
+                if (r->tab == WF_PT_BINDS)
+                {
+                    for (uint32_t i = 0u; i < n; i += 1u) wf_set_bind(eng, ids[i], v[i]);
+                }
+                else
+                {
+                    for (uint32_t i = 0u; i < n; i += 1u) b[ids[i]] = v[i];
+                }
             }
         }
         else if (r->kind == WF_PRE_K_SET)

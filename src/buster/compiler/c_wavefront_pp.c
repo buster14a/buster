@@ -2111,6 +2111,7 @@ static void wf_hdr_rec_finish_cold(WfEngine* eng)
                 v->used_kw_mask[0] = rec->used_kw_mask[0];
                 v->used_kw_mask[1] = rec->used_kw_mask[1];
                 v->dir_idx = rec->dir_idx;
+                v->batch_tok_epoch = 0u;
                 v->tok_start = pool->tok_used;
                 v->tok_count = rec->tok_count;
                 if (rec->tok_count > 0u)
@@ -2448,43 +2449,79 @@ BUSTER_WF_WARM_FE
 static uint32_t wf_hdr_replay_seg_cold(WfEngine* eng, const WfHdrVariant* v, uint32_t fill, uint32_t seg,
                                        uint32_t* io_i64_base, uint32_t* io_f64_base)
 {
-    const WfHdrReplayPool* const pool = eng->hdr_pool;
+    WfHdrReplayPool* const pool = eng->hdr_pool;
     WfTile* const tile = eng->tile;
     const bool parent_rec = eng->hdr_rec_active;
     eng->hdr_rec_active = false;
     const bool fast_id = eng->batch_ident_persist && v->batch_epoch != 0u && v->batch_epoch == eng->batch_ident_epoch;
     const WfHdrSeg sg = wf_hdr_seg_bounds(pool, v, seg);
 
-    // 1. Intern unique symbols (M2.6a fast path: direct permanent batch_id, zero T1/L2 lookups!):
-    uint32_t remap[BUSTER_WF_HR_REC_MAX_SYMS];
     const WfHdrSym* const syms = pool->syms + v->sym_start;
     const uint32_t nsym = sg.sym_b;
-    if (__builtin_expect(fast_id, 1))
+    // Lazily bake permanent batch_id token data ONCE per variant epoch -> zero per-token remap scatter on all subsequent replays!
+    if (__builtin_expect(fast_id && v->tok_count > 0u && v->batch_tok_epoch != eng->batch_ident_epoch, 0))
     {
-        for (uint32_t si = sg.sym_a; si < nsym; si += 1u) remap[si] = syms[si].batch_id;
-    }
-    else
-    {
-        for (uint32_t si = sg.sym_a; si < nsym; si += 1u)
+        WfHdrVariant* const vm = &pool->vars[(uint32_t)(v - pool->vars)];
+        const uint8_t* const vk_all = pool->tok_kind + v->tok_start;
+        const uint32_t* const vd_all = pool->tok_data + v->tok_start;
+        uint32_t* const vdb_all = pool->tok_data_batch + v->tok_start;
+        const uint32_t vt_cnt = v->tok_count;
+        memcpy(vdb_all, vd_all, (size_t)vt_cnt * sizeof(uint32_t));
+        const __m512i v_id_bake = _mm512_set1_epi8((char)WF_TOK_IDENT);
+        for (uint32_t bi = 0u; bi < vt_cnt; bi += 64u)
         {
-            if (si + 8u < nsym)
+            __m512i vk_b;
+            if (bi + 64u <= vt_cnt)
             {
-                const WfHdrSym* const ps = &syms[si + 8u];
-                if (ps->name_len <= 8u)
-                {
-                    _mm_prefetch((const char*)(eng->t1s_sets + ((ps->hash >> (32u - eng->t1s_shift)) & eng->t1s_mask)), _MM_HINT_T0);
-                }
-                else if (ps->name_len <= 24u)
-                {
-                    _mm_prefetch((const char*)(eng->t1_sets + (ps->hash & eng->t1_mask)), _MM_HINT_T0);
-                }
-                else
-                {
-                    _mm_prefetch((const char*)(eng->l2_idents + (ps->hash & BUSTER_WF_L2_MASK)), _MM_HINT_T0);
-                }
+                vk_b = _mm512_loadu_si512((const void*)(vk_all + bi));
             }
-            const WfHdrSym* const s = &syms[si];
-            remap[si] = wf_intern_len_hash(eng, pool->strs + s->name_off, s->name_len, s->hash);
+            else
+            {
+                vk_b = _mm512_maskz_loadu_epi8((__mmask64)((UINT64_C(1) << (vt_cnt - bi)) - 1u), (const void*)(vk_all + bi));
+            }
+            uint64_t m_id = (uint64_t)_mm512_cmpeq_epi8_mask(vk_b, v_id_bake);
+            while (m_id != 0u)
+            {
+                const uint32_t b = (uint32_t)__builtin_ctzll(m_id);
+                m_id &= m_id - 1u;
+                vdb_all[bi + b] = syms[vd_all[bi + b]].batch_id;
+            }
+        }
+        vm->batch_tok_epoch = eng->batch_ident_epoch;
+    }
+    const bool tok_batch_ok = fast_id && (v->tok_count == 0u || v->batch_tok_epoch == eng->batch_ident_epoch);
+
+    // 1. Intern unique symbols (skipped completely when tok_batch_ok && !parent_rec!).
+    uint32_t remap[BUSTER_WF_HR_REC_MAX_SYMS];
+    if (__builtin_expect(!tok_batch_ok || parent_rec, 0))
+    {
+        if (__builtin_expect(fast_id, 1))
+        {
+            for (uint32_t si = sg.sym_a; si < nsym; si += 1u) remap[si] = syms[si].batch_id;
+        }
+        else
+        {
+            for (uint32_t si = sg.sym_a; si < nsym; si += 1u)
+            {
+                if (si + 8u < nsym)
+                {
+                    const WfHdrSym* const ps = &syms[si + 8u];
+                    if (ps->name_len <= 8u)
+                    {
+                        _mm_prefetch((const char*)(eng->t1s_sets + ((ps->hash >> (32u - eng->t1s_shift)) & eng->t1s_mask)), _MM_HINT_T0);
+                    }
+                    else if (ps->name_len <= 24u)
+                    {
+                        _mm_prefetch((const char*)(eng->t1_sets + (ps->hash & eng->t1_mask)), _MM_HINT_T0);
+                    }
+                    else
+                    {
+                        _mm_prefetch((const char*)(eng->l2_idents + (ps->hash & BUSTER_WF_L2_MASK)), _MM_HINT_T0);
+                    }
+                }
+                const WfHdrSym* const s = &syms[si];
+                remap[si] = wf_intern_len_hash(eng, pool->strs + s->name_off, s->name_len, s->hash);
+            }
         }
     }
 
@@ -2741,7 +2778,7 @@ static uint32_t wf_hdr_replay_seg_cold(WfEngine* eng, const WfHdrVariant* v, uin
     }
     if (v->has_float != 0u) tile->saw_float = true;
 
-    // 5. Blast post-PP tokens directly into WfTile using 64-wide AVX-512 filtering (spill excess cleanly into eng->pp_spill!):
+    // 5. Blast post-PP tokens directly into WfTile (pure 3x memcpy when tok_batch_ok && !has_i64 && !has_f64!).
     const uint32_t nt = sg.tok_b - sg.tok_a;
     const uint32_t max_tile = BUSTER_WF_TILE_MAX - 64u;
     const uint32_t avail = max_tile > fill ? (max_tile - fill) : 0u;
@@ -2750,59 +2787,65 @@ static uint32_t wf_hdr_replay_seg_cold(WfEngine* eng, const WfHdrVariant* v, uin
     {
         const uint8_t* const rk = pool->tok_kind + v->tok_start + sg.tok_a;
         const uint8_t* const rl = pool->tok_len + v->tok_start + sg.tok_a;
-        const uint32_t* const rd = pool->tok_data + v->tok_start + sg.tok_a;
+        const uint32_t* const rd = (tok_batch_ok ? pool->tok_data_batch : pool->tok_data) + v->tok_start + sg.tok_a;
         if (fit > 0u)
         {
             uint32_t* const td = tile->data + fill;
             memcpy(tile->kind + fill, rk, fit);
             memcpy(tile->tok_len + fill, rl, fit);
             memcpy(td, rd, (size_t)fit * sizeof(uint32_t));
-            const __m512i v_ident = _mm512_set1_epi8((char)WF_TOK_IDENT);
-            const __m512i v_i64 = _mm512_set1_epi8((char)WF_TOK_INT64);
-            const __m512i v_f64 = _mm512_set1_epi8((char)WF_TOK_FLOAT);
             const bool has_i64 = v->i64_count != 0u;
             const bool has_f64 = v->has_float != 0u;
-            uint32_t i = 0u;
-            while (i < fit)
+            if (__builtin_expect(!tok_batch_ok || has_i64 || has_f64, 0))
             {
-                __m512i vk;
-                if (i + 64u <= fit)
+                const __m512i v_ident = _mm512_set1_epi8((char)WF_TOK_IDENT);
+                const __m512i v_i64 = _mm512_set1_epi8((char)WF_TOK_INT64);
+                const __m512i v_f64 = _mm512_set1_epi8((char)WF_TOK_FLOAT);
+                uint32_t i = 0u;
+                while (i < fit)
                 {
-                    vk = _mm512_loadu_si512((const void*)(rk + i));
-                }
-                else
-                {
-                    const __mmask64 tail_m = (UINT64_C(1) << (fit - i)) - 1u;
-                    vk = _mm512_maskz_loadu_epi8(tail_m, (const void*)(rk + i));
-                }
-                uint64_t m_id = (uint64_t)_mm512_cmpeq_epi8_mask(vk, v_ident);
-                while (m_id != 0u)
-                {
-                    const uint32_t b = (uint32_t)__builtin_ctzll(m_id);
-                    m_id &= m_id - 1u;
-                    td[i + b] = remap[rd[i + b]];
-                }
-                if (__builtin_expect(has_i64, 0))
-                {
-                    uint64_t m_i64 = (uint64_t)_mm512_cmpeq_epi8_mask(vk, v_i64);
-                    while (m_i64 != 0u)
+                    __m512i vk;
+                    if (i + 64u <= fit)
                     {
-                        const uint32_t b = (uint32_t)__builtin_ctzll(m_i64);
-                        m_i64 &= m_i64 - 1u;
-                        td[i + b] = i64_base + rd[i + b];
+                        vk = _mm512_loadu_si512((const void*)(rk + i));
                     }
-                }
-                if (__builtin_expect(has_f64, 0))
-                {
-                    uint64_t m_f64 = (uint64_t)_mm512_cmpeq_epi8_mask(vk, v_f64);
-                    while (m_f64 != 0u)
+                    else
                     {
-                        const uint32_t b = (uint32_t)__builtin_ctzll(m_f64);
-                        m_f64 &= m_f64 - 1u;
-                        td[i + b] = f64_base + rd[i + b];
+                        const __mmask64 tail_m = (UINT64_C(1) << (fit - i)) - 1u;
+                        vk = _mm512_maskz_loadu_epi8(tail_m, (const void*)(rk + i));
                     }
+                    if (!tok_batch_ok)
+                    {
+                        uint64_t m_id = (uint64_t)_mm512_cmpeq_epi8_mask(vk, v_ident);
+                        while (m_id != 0u)
+                        {
+                            const uint32_t b = (uint32_t)__builtin_ctzll(m_id);
+                            m_id &= m_id - 1u;
+                            td[i + b] = remap[rd[i + b]];
+                        }
+                    }
+                    if (__builtin_expect(has_i64, 0))
+                    {
+                        uint64_t m_i64 = (uint64_t)_mm512_cmpeq_epi8_mask(vk, v_i64);
+                        while (m_i64 != 0u)
+                        {
+                            const uint32_t b = (uint32_t)__builtin_ctzll(m_i64);
+                            m_i64 &= m_i64 - 1u;
+                            td[i + b] = i64_base + rd[i + b];
+                        }
+                    }
+                    if (__builtin_expect(has_f64, 0))
+                    {
+                        uint64_t m_f64 = (uint64_t)_mm512_cmpeq_epi8_mask(vk, v_f64);
+                        while (m_f64 != 0u)
+                        {
+                            const uint32_t b = (uint32_t)__builtin_ctzll(m_f64);
+                            m_f64 &= m_f64 - 1u;
+                            td[i + b] = f64_base + rd[i + b];
+                        }
+                    }
+                    i += 64u;
                 }
-                i += 64u;
             }
         }
         if (__builtin_expect(nt > fit, 0))
@@ -2811,7 +2854,7 @@ static uint32_t wf_hdr_replay_seg_cold(WfEngine* eng, const WfHdrVariant* v, uin
             {
                 const uint8_t k = rk[i];
                 uint32_t d = rd[i];
-                if (k == WF_TOK_IDENT) d = remap[d];
+                if (!tok_batch_ok && k == WF_TOK_IDENT) d = remap[d];
                 else if (__builtin_expect(k == WF_TOK_INT64, 0)) d = i64_base + d;
                 else if (__builtin_expect(k == WF_TOK_FLOAT, 0)) d = f64_base + d;
                 if (eng->pp_spill_tail < eng->pp_spill_cap)
