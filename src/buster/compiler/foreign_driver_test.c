@@ -7,6 +7,9 @@
 // The output starts as a sentinel, so both successful replacement and failure preservation are observable. Archive
 // winners, scoped input options, GC, string pooling and dynamic dependencies are checked in the resulting programs.
 
+// foreign_driver_test_link_traced's, which stops a link at its exit.
+#include <sys/ptrace.h>
+
 #define BUSTER_FOREIGN_DRIVER_TEST_ARGUMENTS 64
 
 typedef enum ForeignDriverTestFixture
