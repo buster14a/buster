@@ -212,6 +212,8 @@
 #define BUSTER_EXECUTABLE_BASE 0x400000ull
 #define BUSTER_EXECUTABLE_PAGE_BYTES 4096ull
 #define BUSTER_EXECUTABLE_PAGE_LOG2 12
+// The largest atom alignment the layout buckets (#5029): 2 MiB, past a page's 4096.
+#define BUSTER_EXECUTABLE_MAX_ALIGNMENT_LOG2 21
 // The image's end, as an address: every image offset and PC-relative value fits in int32 below it.
 #define BUSTER_EXECUTABLE_MAX_ADDRESS (1ull << 31)
 // The image's largest end, as an address. A zero-fill atom may extend the image past the 32-bit reference reach above,
@@ -707,6 +709,9 @@ struct ExecutableOptions
     const ExecutableSymbols* symbols;
     // A linker script's layout (linker_script.c), or null for the fixed class layout: a static executable's alone.
     const LinkerScript* script;
+    // Foreign links keep their input sections in link order (#5049): each named section's atoms are one
+    // bound run, as a __start_ reference bounds one. The direct path keeps its alignment buckets.
+    bool link_order;
     // -z max-page-size's value (0 to keep the layout's own alignment): a scripted layout's PT_LOAD alignment.
     uint64_t max_page_size;
     // --orphan-handling's: 0 unset, 1 warn/place, 2 error. Only a scripted layout places orphans.

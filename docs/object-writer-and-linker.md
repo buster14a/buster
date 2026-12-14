@@ -2006,7 +2006,10 @@ writes them from the representation, at GNU ld's fixed base, 0x400000:
   prefix sums of their padded sizes, largest alignment first. Functions are at
   least 16-byte aligned and padded to 16 with `int3`. The init and fini arrays
   keep id order, as whole 8-byte entries. Atoms aligned past a page are
-  refused for now. Before the count, the atoms of each input section a
+  refused for now. A foreign link (`ExecutableOptions.link_order`, #5049)
+  instead makes every named input section one such run, so its sections keep
+  link order within their output section as GNU ld and lld place them;
+  classes whose order is semantic stay bucketed. Before the count, the atoms of each input section a
   `__start_NAME`/`__stop_NAME` bound names are made one run at their bucket's
   end (`executable_bound_sections`): the bucket the run takes is its largest
   member alignment's, each member keeps its own alignment and real size — the
