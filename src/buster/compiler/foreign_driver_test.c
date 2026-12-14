@@ -97,6 +97,8 @@ static const ForeignDriverTestSource foreign_driver_test_sources[FOREIGN_DRIVER_
                 "movq $1,pre_var(%rip)\nret\n.size pre_fn,.-pre_fn\n"
                 ".section .preinit_array,\"aw\",@preinit_array\n.quad pre_fn\n"
                 ".data\n.globl pre_var\npre_var:\n.quad 0\n"
+                ".section .note.GNU-stack,\"\",@progbits\n",
+    },
     // One .note.ABI-tag input section (#5052): the writer repeats it in its own section, so the input's must not
     // also reach the output.
     [FOREIGN_DRIVER_TEST_ABI_TAG] = {
