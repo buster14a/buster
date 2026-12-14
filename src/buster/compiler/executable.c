@@ -713,6 +713,9 @@ struct ExecutableOptions
     const LinkerScript* script;
     // -z max-page-size's value (0 to keep the layout's own alignment): a scripted layout's PT_LOAD alignment.
     uint64_t max_page_size;
+    // -z execstack: PT_GNU_STACK gains PF_X (the stack is executable, for trampolines a nested function needs);
+    // without it the segment is PF_R|PF_W (#5031).
+    bool executable_stack;
     // -z common-page-size's value (0 for none): when above the page size, the fixed layout aligns segment
     // transitions to it instead of one page, as GNU ld's does (PT_LOAD p_align stays one page).
     uint64_t common_page_size;

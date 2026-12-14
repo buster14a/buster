@@ -43,6 +43,9 @@ typedef enum ForeignLinkError
     // A kept .preinit_array in a shared library: GNU ld refuses it ("DT_PREINIT_ARRAY in shared object"), since a
     // shared object's preinitializers have no defined order to run in (#5027).
     FOREIGN_LINK_ERROR_PREINIT,
+    // A selected input requests an executable stack (.note.GNU-stack with SHF_EXECINSTR) and -z execstack wasn't
+    // given: refused by input and section, as lld refuses it (#5031).
+    FOREIGN_LINK_ERROR_EXEC_STACK,
 } ForeignLinkError;
 
 typedef struct ForeignLinkResult ForeignLinkResult;
@@ -152,6 +155,9 @@ struct ForeignLinkOptions
     bool strip_debug;
     bool concatenate_debug_strings;
     bool skip_local_hashes;
+    // -z execstack / -z noexecstack, last of them: 0 unset (a selected input's executable-stack request is
+    // refused), 1 the stack is executable, 2 it is not (the option overrides the request) (#5031).
+    uint32_t executable_stack;
     // --allow-multiple-definition / -z muldefs: the resolver's earliest strong definition wins where two meet.
     bool allow_multiple;
     // --exclude-libs' libraries, borrowed: a definition from a matching archive member is hidden in a
@@ -3067,11 +3073,15 @@ static void foreign_link_build_objects(ForeignLinkBuild* build)
                 result.import.type = header.sh_type;
             }
             const uint32_t stack_section = output->objects[id].executable_stack_section;
-            if (result.import.error == IMPORT_ERROR_NONE && stack_section != 0)
+            const bool stack_refused = result.import.error == IMPORT_ERROR_NONE && stack_section != 0 && build->options.executable_stack == 0;
+            if (stack_refused)
             {
-                // The writer always emits an NX stack. A selected object's explicit request survives removal of
-                // its code. Conservatively include a marker itself discarded by COMDAT or SHF_EXCLUDE as well;
-                // that edge is our refusal policy, not a claim that every other linker makes the same choice.
+                // The writer's stack is NX unless -z execstack was given, so a selected object's explicit request
+                // is refused by input and section, as lld refuses it. The request survives removal of its code:
+                // conservatively include a marker itself discarded by COMDAT or SHF_EXCLUDE as well; that edge is
+                // our refusal policy, not a claim that every other linker makes the same choice (#5031). With
+                // -z noexecstack the option overrides the request instead, and with -z execstack the writer emits
+                // an executable stack.
                 const Elf64_Shdr header = import_section_header(&input->elf, stack_section);
                 result.import = import_fail(IMPORT_ERROR_UNSUPPORTED, input->elf.section_offset + (uint64_t)stack_section * sizeof(Elf64_Shdr));
                 result.import.section = stack_section;
@@ -3082,6 +3092,7 @@ static void foreign_link_build_objects(ForeignLinkBuild* build)
                 result.import = foreign_link_locals(output, input, id, build->options.skip_local_hashes, arena);
             }
             result.error = preinit_section != 0 ? FOREIGN_LINK_ERROR_PREINIT :
+                           stack_refused ? FOREIGN_LINK_ERROR_EXEC_STACK :
                            result.import.error != IMPORT_ERROR_NONE ? FOREIGN_LINK_ERROR_IMPORT : FOREIGN_LINK_ERROR_NONE;
             result.object = result.error != FOREIGN_LINK_ERROR_NONE ? id : 0;
         }
