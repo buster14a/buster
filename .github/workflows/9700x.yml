@@ -628,9 +628,10 @@ jobs:
       sqlite-stable: ${{ needs.changes.outputs.sqlite_stable == 'true' }}
 
   # The fuzz campaigns: libFuzzer with ASan, UBSan and leaks, each of the frontend, the ELF import's override and the
-  # crash-replay proof. Each builds the compiler for its runner's CPU and runs it, so they draw AVX-512 runners as one
-  # pool of 3 items, one a campaign (drawn.yml's `fuzz` row, which holds their steps; #2924). Its verdict is the job
-  # the merge queue's coverage credits (tools/ci/nightly.c), and a failed campaign fails this call as its job did.
+  # crash-replay proof. They build the compiler for the explicit vector target and run it, so they draw an AVX-512
+  # runner, one item that runs the three in one tree, each campaign's entry recompiling main.c alone (drawn.yml's
+  # `fuzz` row, which holds their steps; #2924, #4616). Its verdict is the job the merge queue's coverage credits
+  # (tools/ci/nightly.c), and a failed campaign fails this call as its job did.
   fuzz:
     name: libFuzzer (ASan + UBSan + leaks)
     needs: [changes, evidence, policy, prepare-hosted-tools]
