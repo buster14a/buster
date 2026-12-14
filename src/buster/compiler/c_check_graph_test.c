@@ -929,9 +929,7 @@ static CheckValue check_test_leaf_draw(CheckTest* test)
 
 // The graph's leaves as records and rows (#628) against dense leaves, their twin and oracle. Random values are written once,
 // as the reader writes a leaf, over storage a write left dirty, then a quarter are written again (check_graph_update_leaf),
-// and every leaf must read back the same whole and by its fields, with at most a row a leaf. Then a lane's part of leaves,
-// written in its own range of the graph's, is appended after the graph's own as the deferred reader's merge appends it
-// (check_deferred_expression_leaves), its rows renumbered after the graph's.
+// and every leaf must read back the same whole and by its fields, with at most a row a leaf.
 static void check_test_leaf_records(CheckTest* test)
 {
     enum
@@ -948,18 +946,13 @@ static void check_test_leaf_records(CheckTest* test)
     }
     uint32_t differences = 0;
     uint64_t rows = 0;
-    uint64_t merged_rows = 0;
     for (uint32_t round = 0; round < 400; round += 1)
     {
         memset(records, 0xa5, sizeof(records));
         memset(payloads, 0x5a, sizeof(payloads));
         CheckGraph compact = { .leaf_records = records, .leaf_payloads = payloads, .leaf_payload_capacity = CAPACITY, .leaf_slots = slots };
         CheckGraph oracle = { .dense_leaves = dense, .leaf_slots = slots };
-        // The graph's own leaves, then a part's at an offset past them, which the merge moves down to follow them.
-        const uint32_t own = check_test_random(test) % (CAPACITY / 2 + 1);
-        const uint32_t offset = own + check_test_random(test) % (CAPACITY / 2 - own / 2 + 1);
-        const uint32_t room = CAPACITY - offset;
-        const uint32_t added = room != 0 ? check_test_random(test) % (room + 1) : 0;
+        const uint32_t own = check_test_random(test) % (CAPACITY + 1);
         for (uint32_t slot = 0; slot < own; slot += 1)
         {
             const CheckValue value = check_test_leaf_draw(test);
@@ -977,32 +970,9 @@ static void check_test_leaf_records(CheckTest* test)
             check_graph_update_leaf(&compact, node, &value);
             check_graph_update_leaf(&oracle, node, &value);
         }
-        CheckGraph part = {
-            .leaf_records = records + offset,
-            .leaf_payloads = payloads + offset,
-            .leaf_payload_capacity = room,
-            .leaf_count = added,
-        };
-        CheckValue appended[CAPACITY];
-        for (uint32_t slot = 0; slot < added; slot += 1)
-        {
-            appended[slot] = check_test_leaf_draw(test);
-            check_graph_set_leaf_at(&part, slot, &appended[slot]);
-        }
-        differences += compact.leaf_payload_count > own || part.leaf_payload_count > added;
-        rows += compact.leaf_payload_count + part.leaf_payload_count;
-        merged_rows += compact.leaf_payload_count != 0 && part.leaf_payload_count != 0;
-        check_deferred_expression_leaves(&compact, &part, own);
-        for (uint32_t slot = 0; slot < added; slot += 1)
-        {
-            check_graph_set_leaf_at(&oracle, own + slot, &appended[slot]);
-        }
-        compact.leaf_count = own + added;
-        compact.count = own + added;
-        oracle.leaf_count = own + added;
-        oracle.count = own + added;
-        differences += compact.leaf_payload_count > own + added;
-        for (uint32_t node = 0; node < own + added; node += 1)
+        differences += compact.leaf_payload_count > own;
+        rows += compact.leaf_payload_count;
+        for (uint32_t node = 0; node < own; node += 1)
         {
             const CheckValue a = check_graph_leaf_value(&compact, node);
             const CheckValue b = check_graph_leaf_value(&oracle, node);
@@ -1011,7 +981,7 @@ static void check_test_leaf_records(CheckTest* test)
                            check_graph_leaf_object(&compact, node) != b.object || check_graph_leaf_overload_head(&compact, node) != b.overload_head;
         }
     }
-    check_test_expect(test, differences == 0 && rows != 0 && merged_rows != 0, "graph leaf records and rows read back as their dense twin's, merged too");
+    check_test_expect(test, differences == 0 && rows != 0, "graph leaf records and rows read back as their dense twin's");
 }
 
 // Both validators on a graph's leaf rows (#628, #1562's review): sixteen leaves, a block of the vector path's, each with a

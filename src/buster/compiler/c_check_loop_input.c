@@ -593,7 +593,7 @@ static bool check_input_loop_pragmas(CheckInputReader* reader, uint8_t* handled,
             uint8_t state = clang ? check_input_loop_options(reader, source + 4, end, &hints, &message, &at) :
                             check_input_loop_unroll(reader, source + (gcc ? 4 : 3), end, category, word, unroll || jam || gcc, &hints, &message, &at, pragma_kind);
             messages[pragma] = state >= 3 ? message : 0;
-            const bool active = reader->output->deferred_tokens == 0 || reader->deferred != 0 || reader->output->deferred_tokens[token] == 0;
+            const bool active = reader->output->deferred_tokens == 0 || reader->output->deferred_tokens[token] == 0;
             // At file scope the diagnostic names the source pragma; a placement report uses clang's normalized name,
             // where GCC unroll is unroll, and the annotated statement's first token as its source.
             const char* source_name = gcc ? "GCC unroll" : check_loop_pragma_names[pragma_kind];

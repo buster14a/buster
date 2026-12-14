@@ -170,13 +170,6 @@ that occurs after the initial global symbols have been created.
 - `test-c-testsuite`: the scalar twins' compile of each program runs with
   `--id-order` (the Nth test's from 153 on) and must write the vector path's
   executable, or its diagnostics, byte for byte.
-- `test-checker-deferred`: #113's deferred reader, which reads function bodies
-  on lanes. Every fixture runs again with the IDs in another order, on 8 lanes
-  through each binding resolution: the scalar path, the vector path and the
-  deferred reader must still give the same results, column by column, and the
-  reader must merge each fixture as before. `test-checker-corpus --id-order N`
-  checks a corpus so, which the workflow does for c-testsuite's programs with
-  `--deferred 8`.
 - `test-check-units`: #152's multi-file driver. Generated programs' objects
   and executables at 1/2/3/8 lanes, by each kernel path, must match their
   one-lane or standalone bytes; debug sections and unwind tables are included.

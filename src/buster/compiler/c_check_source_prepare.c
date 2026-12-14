@@ -130,7 +130,7 @@ static bool check_source_prepare(CheckSource* source, const char* file, char** o
         accepted = false;
         path->resource = true;
     }
-    bool prepared = accepted && check_data_prepare(&source->data, &path->input, &path->stream, &path->initializers, &path->types, parser->options.scalar,
+    bool prepared = accepted && check_data_prepare(&source->data, &path->input, &path->stream, &path->initializers, &path->types,
                                                    &path->output_arena, &path->scratch);
     // A client that emits code passes the prepared data's declarations, as -c and a link pass theirs.
     const CheckProgramOptions program_options = prepared ? check_request_program_options(pp, (CheckProgramOptions){
@@ -139,7 +139,6 @@ static bool check_source_prepare(CheckSource* source, const char* file, char** o
         .prepared_data = request.emits ? &source->data : NULL,
         .initializer_references = source->data.references,
         .initializer_reference_count = source->data.reference_count,
-        .scalar = scalar,
         .lifetimes = request.lifetimes,
         .asm_helpers = request.asm_helpers,
         // -c's code, -fPIC's with it (#2101).
@@ -152,7 +151,7 @@ static bool check_source_prepare(CheckSource* source, const char* file, char** o
         source->program.status = request.fault_unsupported ? CHECK_PROGRAM_UNSUPPORTED : CHECK_PROGRAM_RESOURCE;
     }
     const bool selected = prepared && (!request.select || check_program_select_mode(&source->selected, &source->program, &source->data, C_LOWERING_REACHABLE,
-                                                                                   scalar, false, &path->output_arena, &path->scratch));
+                                                                                   false, &path->output_arena, &path->scratch));
     // -c's check of the selected definitions' target features (the driver's check_driver_target_features), its errors
     // counted rather than printed; its output popped, as the driver pops it.
     const uint64_t mark = path->output_arena.length;

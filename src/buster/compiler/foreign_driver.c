@@ -109,6 +109,15 @@ struct ForeignDriverWrite
     bool succeeded;
 };
 
+#if !defined(BUSTER_UNIT)
+#define BUSTER_FOREIGN_DRIVER_STANDALONE 1
+#elif BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE)
+#define BUSTER_FOREIGN_DRIVER_STANDALONE 1
+#else
+#define BUSTER_FOREIGN_DRIVER_STANDALONE 0
+#endif
+
+#if BUSTER_FOREIGN_DRIVER_STANDALONE
 static void foreign_driver_usage(void)
 {
     fprintf(stderr, "usage: link-foreign [-o OUTPUT] [-e ENTRY] [-static] [-pie|-no-pie] [-shared] [-soname NAME] [--dynamic-linker PATH]\n"
@@ -926,6 +935,7 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
     }
     return valid;
 }
+#endif
 
 static SymbolId foreign_driver_entry(const ForeignDriver* driver, const Foreign* foreign, const ForeignLink* converted)
 {
@@ -1218,6 +1228,7 @@ static uint32_t foreign_driver_lanes(uint64_t bytes, uint32_t most)
 // scheduler has set aside: on the 9700X, eight lanes on one CPU took a hello world's link from 0.6 ms to 342 ms, each
 // pass of the conversion about 28 ms of it (#87). The command runs at most a lane per CPU, and without --lanes one per
 // core (BUSTER_LANE_SESSION_PER_CORE).
+#if BUSTER_FOREIGN_DRIVER_STANDALONE
 static uint32_t foreign_driver_cpus(void)
 {
     uint64_t mask[16] = { 0 };
@@ -1229,6 +1240,7 @@ static uint32_t foreign_driver_cpus(void)
     }
     return count != 0 ? count : 1;
 }
+#endif
 
 static uint64_t foreign_driver_now(void)
 {
@@ -1408,6 +1420,7 @@ static const char* foreign_driver_executable_cause_name(ExecutableCause cause)
     return (uint32_t)cause < BUSTER_ARRAY_LENGTH(names) ? names[cause] : "unknown cause";
 }
 
+#if BUSTER_FOREIGN_DRIVER_STANDALONE
 static void foreign_driver_thp_begin(uint32_t lanes, bool* changed, int* previous)
 {
     *changed = false;
@@ -1430,6 +1443,7 @@ static void foreign_driver_thp_end(bool changed, int previous)
         prctl(PR_SET_THP_DISABLE, previous, 0, 0, 0);
     }
 }
+#endif
 
 static int foreign_driver_link(ForeignDriverRun* run)
 {
@@ -1844,6 +1858,7 @@ static void foreign_driver_flow(void* argument)
 // so links whose objects pay for one lane run with zero worker threads; otherwise its session (#905), of as many lanes
 // as it will take (at most one per core of its CPUs without --lanes), which stay parked for the process's exit. A
 // session whose threads can't start runs the link on one lane, --lanes or not; --time reports the lanes it ran on.
+#if BUSTER_FOREIGN_DRIVER_STANDALONE
 static int run_foreign_link(int argc, char** argv)
 {
     ForeignDriverRun run = { .begin = foreign_driver_now(), .terminal = true, .result = 1 };
@@ -1902,3 +1917,4 @@ static int run_foreign_link(int argc, char** argv)
     }
     return run.result;
 }
+#endif

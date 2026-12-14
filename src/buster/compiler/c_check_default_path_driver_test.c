@@ -24,6 +24,35 @@ static const char check_driver_default_path_unit[] =
     "    return r;\n"
     "}\n";
 
+static bool check_test_driver_default_path_same(const char* left, const char* right)
+{
+    FILE* a = fopen(left, "rb");
+    FILE* b = fopen(right, "rb");
+    bool same = a != NULL && b != NULL;
+    uint64_t total = 0;
+    while (same)
+    {
+        char first[4096];
+        char second[4096];
+        const size_t read = fread(first, 1, sizeof(first), a);
+        same = fread(second, 1, sizeof(second), b) == read && memcmp(first, second, read) == 0;
+        total += read;
+        if (read < sizeof(first))
+        {
+            break;
+        }
+    }
+    if (a != NULL)
+    {
+        fclose(a);
+    }
+    if (b != NULL)
+    {
+        fclose(b);
+    }
+    return same && total != 0;
+}
+
 static void check_test_driver_default_path(CheckTest* test, const char* clang, const char* executable, const char* directory)
 {
     (void)clang;
@@ -53,7 +82,7 @@ static void check_test_driver_default_path(CheckTest* test, const char* clang, c
     const bool once = warned != NULL && strstr(warned + 1, "use of logical '&&' with constant operand") == NULL && strstr(plain_text, "default-path.c:9:") != NULL;
     check_test_expect(test, plain_status == 0 && once, "default-path: a right operand that is a constant neither 0 nor 1 is warned of, and no other");
     // The same object and the same diagnostics with the switch: it changes no answer.
-    const bool same = plain_status == 0 && checked_status == 0 && check_test_driver_node_bodies_same(plain, checked) && plain_text != NULL && checked_text != NULL &&
+    const bool same = plain_status == 0 && checked_status == 0 && check_test_driver_default_path_same(plain, checked) && plain_text != NULL && checked_text != NULL &&
                       strcmp(plain_text, checked_text) == 0;
     check_test_expect(test, same, "default-path: with the test's switch the object and the diagnostics are the same");
     // The line: three operands not replayed, none of them an event's and none a type's maker.

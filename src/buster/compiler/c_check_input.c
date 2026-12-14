@@ -1123,31 +1123,6 @@ struct CheckInputMusttail
 
 #include "c_check_noderef_types.c"
 
-// The reader publishes complete native rows and one range per summary graph node. Local object numbers
-// remain unit-relative until lowering. A row with a source access also carries its identifier's token offset.
-#define BUSTER_CHECK_WINDOW_LOCAL 0x01u
-#define BUSTER_CHECK_WINDOW_READ 0x02u
-#define BUSTER_CHECK_WINDOW_WRITE 0x04u
-
-typedef struct CheckInputWindowRow CheckInputWindowRow;
-struct CheckInputWindowRow
-{
-    uint64_t value;
-    uint32_t token;
-    uint8_t kind;
-    uint8_t class;
-    uint8_t flags;
-    int8_t event_offset;
-};
-
-typedef struct CheckInputWindowSummary CheckInputWindowSummary;
-struct CheckInputWindowSummary
-{
-    uint32_t node;
-    uint32_t first;
-    uint32_t count;
-};
-
 // A program's reference visibility encodes the ELF STV_ value plus one, or zero when no reference decides it.
 #define BUSTER_CHECK_PRIVATE_REFERENCE_GIVEN 0x07u
 // CheckInput.private_visibility tracks __private_extern__ storage separately from attribute and pragma visibility.
@@ -1182,7 +1157,8 @@ struct CheckInput
     // The evaluated calls of each statement with call-sensitive attributes, ordered by statement token (#1844).
     CheckInputStatementCalls* statement_calls;
     uint32_t statement_call_count;
-    CheckEnvironment environment;
+    // Retained binding events for binding tests and benchmarks; null in ordinary compiles.
+    const CBindings* retained_bindings;
     CheckInputDiagnosticPragmas* diagnostic_pragmas;
     CheckInputNonnullPragmas* nonnull_pragmas;
     CheckInputPackPragmas* pack_pragmas;
@@ -1536,13 +1512,6 @@ struct CheckInput
     uint32_t expression_numbering_nodes;
     uint32_t expression_numbering_checked;
     uint32_t expression_numbering_mismatches;
-    // Under PPOptions.node_front alone, the node machine's front's report (c_check_node_machine_front.c, #2524): null in
-    // every other run.
-    struct NodeFrontShadow* node_front;
-    // --node-bodies (#2850): the mask in `deferred_tokens` is the producer's. A masked body is still the unit's: the
-    // program keeps it with no control of its own, and the lowering writes its function from what `node_front` keeps of
-    // it (its controls, each control's root's tape and what is beside it).
-    bool node_bodies;
     // The default path's rule against what it replaces (#2850), where a test asks (BUSTER_TEST_DEFAULT_PATH_LOG): the
     // command's counts (CHECK_DEFAULT_PATH_*), which the unit's pass adds to. Null in every other run.
     uint64_t* default_path_counts;
@@ -1562,10 +1531,6 @@ struct CheckInput
     // in source order.
     uint32_t walk_end;
     bool diagnostic_graph;
-    // Whether the reader's arena of rare columns was base pages throughout, as where more than one lane reads the deferred
-    // bodies of a large unit (check_input_sparse_arena, #764, #847): the tests require it of those readings and of no
-    // other.
-    bool rare_columns_shared;
     // Whether a function's declaration has a cpu_specific or cpu_dispatch attribute (#1447): only then does the program
     // look for those functions' versions (c_check_program_cpu_dispatch.c).
     bool cpu_dispatch;
@@ -1595,24 +1560,7 @@ struct CheckInput
     uint32_t* sugar_nodes;
     uint32_t sugar_mask;
     uint32_t sugar_entries;
-    // A summary is a VALUE at its return token, whose members column is its tape entry's one-based index.
-    CheckInputWindowSummary* window_summaries;
-    CheckInputWindowRow* window_rows;
-    uint32_t window_row_count;
-    uint32_t window_row_capacity;
-    uint32_t window_capacity;
-    uint32_t window_count;
-    uint32_t window_nodes;
-    uint32_t integer_window_count;
-    uint32_t integer_window_removed;
 };
-
-// The summary owned by this VALUE. The reciprocal link distinguishes the other uses of the members column.
-static inline __attribute__((unused)) const CheckInputWindowSummary* check_input_window_summary(const CheckInput* input, uint32_t node)
-{
-    const uint32_t slot = input->window_count != 0 && input->graph.ops[node] == CHECK_OP_VALUE ? input->graph.members[node] : 0;
-    return slot != 0 && slot <= input->window_count && input->window_summaries[slot - 1].node == node ? input->window_summaries + slot - 1 : NULL;
-}
 
 static __attribute__((unused)) uint32_t check_input_target_candidate(const CheckInput* input, uint32_t token)
 {
@@ -2114,18 +2062,72 @@ struct CheckInputOffsetofRecord
     bool full;
 };
 typedef struct CheckTypo CheckTypo;
-// #113's deferred bodies (c_check_deferred.c, included after this file): the top level's walk records where it
-// skips each body, and the bodies are read and merged before the walk's later phases.
-typedef struct CheckDeferred CheckDeferred;
-static void check_deferred_cut(CheckInputReader* reader, uint32_t opening);
-static void check_deferred_bodies(CheckDeferred* deferred, CheckInputReader* reader);
-// Whether the deferred reader's rule gives the bodies more than one lane, which write their entries of the token columns
-// at once (#764).
-static bool check_deferred_shared(const CheckDeferred* deferred);
-// The top level's updates of a name's linked declaration and type, by position, from which a lane takes the state at its
-// body's opening.
-static void check_deferred_linked(CheckInputReader* reader, uint32_t name, uint32_t position);
-static void check_deferred_note_scan(CheckInputReader* reader);
+// Body selection mask bytes: 1 marks a complete function body, 2 marks a skipped header run ending at its opening brace.
+#define BUSTER_CHECK_LAZY_MASK_BODY UINT8_C(1)
+#define BUSTER_CHECK_LAZY_MASK_HEADER UINT8_C(2)
+
+// This checks shape, not eligibility. Any nonzero run must include both braces of a complete function, and may
+// start with a run of header bytes that ends at that body's opening.
+static __attribute__((unused)) bool check_lazy_mask_valid(const Parser* parser, const uint8_t* mask)
+{
+    bool valid = parser != 0;
+    if (valid && mask != 0)
+    {
+        const uint32_t count = parser->tokens.count;
+        valid = mask[count] == 0 && parser->tree.roles != 0 && parser->tree.parents != 0;
+        for (uint32_t token = 0; valid && token < count; token += 1)
+        {
+            while (valid && mask[token] == BUSTER_CHECK_LAZY_MASK_HEADER)
+            {
+                token += 1;
+                valid = token < count && (mask[token] == BUSTER_CHECK_LAZY_MASK_HEADER || mask[token] == BUSTER_CHECK_LAZY_MASK_BODY);
+            }
+            if (valid && mask[token] != 0)
+            {
+                const uint32_t close = parser->tree.parents[token];
+                valid = mask[token] == BUSTER_CHECK_LAZY_MASK_BODY && parser->tree.roles[token] == PARSE_ROLE_OPEN_BODY && close > token && close < count &&
+                        parser->tree.roles[close] == PARSE_ROLE_CLOSE_BODY;
+                for (uint32_t inside = token; valid && inside <= close; inside += 1)
+                {
+                    valid = mask[inside] == 1;
+                }
+                token = valid ? close : token;
+            }
+        }
+    }
+    return valid;
+}
+
+// Expansion location, including argument forwarding and generated tokens, determines where a definition was
+// written. `origin` is the output token's (pp_history_at's). Returns 0 when its history doesn't lead to a location.
+static uint32_t check_lazy_expansion_location(const Preprocessor* pp, uint32_t token, uint32_t origin)
+{
+    return pp_expansion_location(pp, token, origin);
+}
+
+static __attribute__((unused)) bool check_lazy_system(const Preprocessor* pp, uint32_t token)
+{
+    bool system = false;
+    const uint32_t location = check_lazy_expansion_location(pp, token, pp_history_at(pp, token));
+    const uint32_t range = location != 0 ? pp_find_range(pp, location) : BUSTER_PP_NONE;
+    if (range != BUSTER_PP_NONE && range < pp->range_count)
+    {
+        const PPRange* source = pp->ranges + range;
+        uint8_t classification = source->system;
+        uint32_t note = source->first_line_directive;
+        for (uint32_t steps = 0; note != BUSTER_PP_NONE && note < pp->line_directive_count && steps < pp->line_directive_count; steps += 1)
+        {
+            const PPLineDirective* directive = pp->line_directives + note;
+            if (directive->location <= location)
+            {
+                classification = directive->system;
+            }
+            note = directive->next_in_range;
+        }
+        system = classification == BUSTER_PP_SYSTEM_FILE || classification == BUSTER_PP_EXTERN_C_FILE;
+    }
+    return system;
+}
 typedef struct CheckInputVarargs CheckInputVarargs;
 typedef struct CheckInputSpecifierJob CheckInputSpecifierJob;
 typedef struct CheckTagRun CheckTagRun;
@@ -2870,7 +2872,6 @@ struct CheckInputReader
     // source order can merge, and the unit is read in source order instead; lane_reason says what, first.
     uint32_t position;
     uint32_t predefined_positions[BUSTER_PARSE_PREDECLARED_TYPEDEFS];
-    CheckDeferred* deferred;
     const char* lane_reason;
     // A lane's first tag of its own: the top level's are below it.
     uint32_t lane_tags;
@@ -5437,12 +5438,6 @@ static TypeId check_input_predefined_type(CheckInputReader* reader, uint32_t nam
             result = reader->predefined_types[i];
             if (result == 0)
             {
-                // A deferred body's table marks the tags of its predefined types, which the replay keeps once.
-                TypeChanges* changes = reader->types->changes;
-                if (changes != 0)
-                {
-                    changes->predefined = i + 1;
-                }
                 if (i == 0 || i == 1)
                 {
                     result = i == 0 ? BUSTER_TYPE_INT128 : BUSTER_TYPE_UINT128;
@@ -5470,10 +5465,6 @@ static TypeId check_input_predefined_type(CheckInputReader* reader, uint32_t nam
                     }
                     const TypeRecordAttributes attributes = { 0 };
                     result = record != 0 && int_pointer != 0 && char_pointer != 0 && type_complete_record(reader->types, record, members, 4, attributes) ? record : 0;
-                }
-                if (changes != 0)
-                {
-                    changes->predefined = 0;
                 }
                 reader->predefined_types[i] = check_input_type_result(reader, result);
                 reader->predefined_positions[i] = reader->position;
@@ -6966,7 +6957,7 @@ static void check_input_type_typo(CheckInputReader* reader, uint32_t token, bool
     const uint32_t source = parse_source_index(&reader->parser->tokens, token);
     const bool spelled = output != NULL && source < output->count && output->kinds[source] == C_TOKEN_RAW_IDENTIFIER;
     const uint32_t name = spelled ? output->values[source] : 0;
-    if (spelled && !reader->lane && reader->deferred == NULL && !reader->output->resource)
+    if (spelled && !reader->lane && !reader->output->resource)
     {
         check_typo_parameter(reader, token, name, fixit);
     }
@@ -13639,12 +13630,9 @@ static void check_input_invalid_declare(CheckInputReader* reader, uint32_t token
     }
 }
 
-// The visit bit and its list head describe the same source point. In a single reader the count pass
-// starts every token with only its syntax bit. Deferred readers retain the initialized heads across
-// their body boundaries, where one reader may already have reused a visit byte for expressions.
 static uint32_t check_input_list_head(const CheckInputReader* reader, const uint32_t* heads, uint32_t point, uint8_t reason)
 {
-    return reader->deferred != NULL || (reader->visits[point] & reason) != 0 ? heads[point] : BUSTER_CHECK_NONE;
+    return (reader->visits[point] & reason) != 0 ? heads[point] : BUSTER_CHECK_NONE;
 }
 
 static void check_input_schedule(CheckInputReader* reader, uint32_t token, uint32_t point, TypeId type, CBindingKind kind)
@@ -17663,10 +17651,6 @@ static void check_input_bind_checked(CheckInputReader* reader, uint32_t token, u
             reader->late_attribute_masks[reader->objects[token]] |= check_input_attribute_late_mask(check_input_attributes_at(reader->output, token), reader->output->function_flags[token]);
             check_input_attribute_after_kinds(reader, check_input_attributes_at(reader->output, token), reader->late_attribute_kinds + 2 * (uint64_t)reader->objects[token]);
         }
-        if (reader->deferred != 0)
-        {
-            check_deferred_linked(reader, name, token);
-        }
     }
     // A version's (#2362), which the linked block above leaves out: a later redeclaration of its version is checked against
     // its attributes as any other function's, once the masks exist.
@@ -18499,7 +18483,7 @@ static inline __attribute__((always_inline)) void check_input_resolve_name(Check
                 // This name's recovery completes after the operand (#2250). Attribute handlers also use the message,
                 // but set their own completion/suborder; giving those token+1 would put their follow-on error first.
                 reader->output->reports[before].completion = parser->tokens.kinds[i] == PARSE_KIND_IDENTIFIER && role == PARSE_ROLE_OPERAND ? i + 1u : 0;
-                if (!reader->lane && reader->deferred == NULL)
+                if (!reader->lane)
                 {
                     check_input_recover_reports(reader, before);
                 }
@@ -18566,7 +18550,7 @@ static inline __attribute__((always_inline)) void check_input_resolve_name(Check
                 }
             }
             else if (role == PARSE_ROLE_OPERAND && i < reader->array_inference_end && i >= reader->array_inference_quiet_end &&
-                     !reader->lane && reader->deferred == NULL &&
+                     !reader->lane &&
                      !check_typo_initializer_may_correct(reader, i))
             {
                 reader->array_inference_missing = i + 1;
@@ -18658,7 +18642,6 @@ static void check_input_resolve_range(CheckInputReader* reader, uint32_t begin, 
             break;
         }
         reader->position = i;
-        type_changes_at(reader->types, i);
         // Every test below precedes the declaration step, the only step that marks the token's own visit; so the mark is
         // read once and tested for each reason (#889).
         uint8_t mark = reader->visits[i];
@@ -18717,7 +18700,6 @@ static void check_input_resolve_range(CheckInputReader* reader, uint32_t begin, 
             check_input_declaration(reader, reader->tag_run->owner);
             continue;
         }
-        // Only the deferred bodies' unit has them (-flazy-system-headers).
         if (__builtin_expect(reader->output->deferred_tokens != 0, 0) && reader->output->deferred_tokens[i] != 0)
         {
             // A skipped definition's header (#3307), which nothing read names: past it to its body's opening, whose
@@ -18734,10 +18716,6 @@ static void check_input_resolve_range(CheckInputReader* reader, uint32_t begin, 
                  token = reader->activation_next[token])
             {
                 check_input_bind(reader, token, i);
-            }
-            if (reader->deferred != 0)
-            {
-                check_deferred_cut(reader, i);
             }
             i = parser->tree.parents[i];
             continue;
@@ -20816,9 +20794,6 @@ static void check_input_expression_visit(CheckInputReader* reader, uint32_t toke
 // The walk over the tokens in postorder that builds the expression graph, the coded walk (check_input_expressions_coded):
 // it visits only the tokens it acts at, whose first values their classes wrote (check_input_expression_classes), and
 // acts at most of them by their classes, testing the sparse columns only of tokens their classes say have an entry.
-static bool check_deferred_expressions(CheckDeferred* deferred, CheckInputReader* reader);
-static void check_deferred_give_back(CheckDeferred* deferred);
-
 static void check_input_expressions(CheckInputReader* reader)
 {
     // The tokens the walk visits: those it acts at.
@@ -20827,14 +20802,7 @@ static void check_input_expressions(CheckInputReader* reader)
     const uint64_t classed = __rdtsc();
     reader->output->expression_part_ticks[BUSTER_CHECK_EXPRESSION_PART_CLASSES] = classed - start;
     reader->output->expression_visits = acts;
-    if (reader->deferred == NULL || !check_deferred_expressions(reader->deferred, reader))
-    {
-        if (reader->deferred != NULL)
-        {
-            check_deferred_give_back(reader->deferred);
-        }
-        check_input_expressions_coded(reader);
-    }
+    check_input_expressions_coded(reader);
 }
 
 // The tentative object's first declaration orders its end-of-unit diagnostics, including a recovery reread's.
@@ -21397,17 +21365,16 @@ static uint32_t check_input_builtin_capacity(const CheckInputReader* reader, con
 
 // The constant context a token opens, if any: a static object's initializer, a static assertion's condition or a case
 // label's value.
-static void check_input_constant_context(CheckInputReader* reader, uint32_t token, uint32_t* assertion_end)
+static void check_input_constant_context(CheckInputReader* reader, uint32_t token)
 {
     const Parser* parser = reader->parser;
     const CheckInput* input = reader->output;
     const uint32_t count = parser->tokens.count;
-    const uint8_t context = 1u | (token < *assertion_end ? BUSTER_CHECK_CONSTANT_ASSERTION_CONTEXT : 0u);
     const uint32_t begin = check_sparse_get(input->initializer_begins, token);
     const uint32_t end = check_sparse_get(input->initializer_ends, token);
     if (check_input_bit(input->declaration_bits, token, BUSTER_CHECK_BITS_STATIC) && begin < end && end <= count)
     {
-        memset(reader->constant_contexts + begin, context, end - begin);
+        memset(reader->constant_contexts + begin, 1, end - begin);
     }
     if (parser->tokens.kinds[token] == PARSE_KIND_STATIC_ASSERT && token + 1 < count)
     {
@@ -21415,14 +21382,7 @@ static void check_input_constant_context(CheckInputReader* reader, uint32_t toke
         if (close > token + 1 && close < count)
         {
             const uint32_t separator = check_constant_punctuation(parser, token + 2, close, PARSE_KIND_COMMA);
-            // A failed assertion describes its written operand graph, even for a comparison below a comma.
-            // Tell the window reader to leave that graph in place. Nested case and initializer contexts keep the mark.
-            if (reader->pp->options.node_window_constants && separator > *assertion_end)
-            {
-                *assertion_end = separator;
-            }
-            const uint8_t assertion = 1u | (token < *assertion_end ? BUSTER_CHECK_CONSTANT_ASSERTION_CONTEXT : 0u);
-            memset(reader->constant_contexts + token + 2, assertion, separator - token - 2);
+            memset(reader->constant_contexts + token + 2, 1, separator - token - 2);
             // Clang parses this whole condition as constant-evaluated, including static-selection arms that the
             // evaluated graph does not retain as operands. Their runtime shift-count diagnostics are not queued.
             check_input_warning_suppress(reader, token + 2, separator, CHECK_WARNING_SHIFT_COUNT_NEGATIVE | CHECK_WARNING_SHIFT_COUNT_OVERFLOW);
@@ -21447,7 +21407,7 @@ static void check_input_constant_context(CheckInputReader* reader, uint32_t toke
         const uint32_t close = parser->tree.parents[token];
         if (close > token && close < count)
         {
-            memset(reader->constant_contexts + token + 1, context, close - token - 1);
+            memset(reader->constant_contexts + token + 1, 1, close - token - 1);
             check_input_warning_suppress(reader, token + 1, close, CHECK_WARNING_SHIFT_COUNT_NEGATIVE | CHECK_WARNING_SHIFT_COUNT_OVERFLOW);
         }
     }
@@ -21460,7 +21420,6 @@ static void check_input_constant_contexts_range(CheckInputReader* reader, uint32
 {
     const Parser* parser = reader->parser;
     const bool labels = parser->language.standard < 2023;
-    uint32_t assertion_end = 0;
     for (uint32_t first = begin; first < end; first += 64)
     {
         uint64_t selected = check_input_scan_bit(reader->output->declaration_bits, first, end, BUSTER_CHECK_BITS_STATIC) |
@@ -21468,7 +21427,7 @@ static void check_input_constant_contexts_range(CheckInputReader* reader, uint32
                             check_input_scan_equal(parser->tokens.kinds, first, end, PARSE_KIND_CASE);
         for (; selected != 0; selected &= selected - 1)
         {
-            check_input_constant_context(reader, first + (uint32_t)__builtin_ctzll(selected), &assertion_end);
+            check_input_constant_context(reader, first + (uint32_t)__builtin_ctzll(selected));
         }
         // A label, case or default at a compound statement's end before C23 (#4744), and a _Static_assert after one
         // (the walk's declaration step never sees the latter): the walk jumps over such a colon with its statement,
@@ -21524,8 +21483,6 @@ static void check_input_constant_contexts(CheckInputReader* reader)
         memset(reader->warning_index, 0xff, (uint64_t)reader->warning_index_base * 2 * sizeof(uint16_t));
     }
 }
-
-static bool check_deferred_constant_contexts(CheckDeferred* deferred, CheckInputReader* reader);
 
 // The groups of names check_input_count_tokens counts the tokens of.
 typedef enum CheckInputCountGroup
@@ -21756,11 +21713,6 @@ static void check_input_output_none(CheckInput* input, CheckInputReader* reader,
     if (reader->selected_tokens != NULL)
     {
         memset(reader->selected_tokens, 0xff, bytes);
-    }
-    if (reader->deferred != NULL)
-    {
-        memset(reader->initializer_finish_heads, 0xff, bytes);
-        memset(reader->activate, 0xff, bytes);
     }
     memset(reader->first_value, 0xff, bytes);
 }
@@ -22049,9 +22001,56 @@ static void check_input_skip(CheckInputReader* reader, const uint64_t* skips, ui
     }
 }
 
+// Retain a read-only copy of the reader's binding event stream in `arena` for binding tests and benchmarks.
+static bool check_input_retain_bindings(const CBindings** retained, const Parser* parser, const CBindings* source, Arena* arena)
+{
+    *retained = NULL;
+    const uint64_t mark = arena->length;
+    const uint32_t count = source->count;
+    bool valid = source->valid && count <= source->capacity && count != UINT32_MAX && parser->errors == 0 && parser->fatal == PARSE_MESSAGE_NONE;
+    CBindings* bindings = valid ? BUSTER_ARENA_PUSH_ARRAY(arena, CBindings, 1) : NULL;
+    valid = valid && bindings != NULL;
+    if (valid)
+    {
+        *bindings = (CBindings){
+            .name_capacity = source->name_capacity,
+            .capacity = count,
+            .count = count,
+            .valid = true,
+        };
+    }
+#define BUSTER_CHECK_RETAIN_BINDING(field, type) \
+    if (valid && count != 0) \
+    { \
+        bindings->field = arena_push_array(arena, count, sizeof(type), 64); \
+        valid = bindings->field != NULL; \
+        if (valid) \
+        { \
+            memcpy(bindings->field, source->field, (uint64_t)count * sizeof(type)); \
+        } \
+    }
+    BUSTER_CHECK_RETAIN_BINDING(key, uint32_t);
+    BUSTER_CHECK_RETAIN_BINDING(declaration, uint32_t);
+    BUSTER_CHECK_RETAIN_BINDING(point, uint32_t);
+    BUSTER_CHECK_RETAIN_BINDING(end, uint32_t);
+    BUSTER_CHECK_RETAIN_BINDING(depth, uint32_t);
+    BUSTER_CHECK_RETAIN_BINDING(operation, uint8_t);
+    BUSTER_CHECK_RETAIN_BINDING(kind, uint8_t);
+#undef BUSTER_CHECK_RETAIN_BINDING
+    if (valid)
+    {
+        *retained = bindings;
+    }
+    else
+    {
+        arena_pop_to(arena, mark);
+    }
+    return valid;
+}
+
 static bool check_input_run(CheckInput* input, const Parser* parser, Preprocessor* pp, TypeTable* types, Arena* arena, Arena* scratch,
                             bool complete_translation_unit, uint32_t original_end, const uint8_t* deferred_tokens, CheckInputBindingMode binding_mode,
-                            CheckDeferred* deferred, bool environment, bool literal_tables, bool fresh_output, CheckAttested* attested)
+                            bool retain_bindings, bool literal_tables, bool fresh_output, CheckAttested* attested)
 {
     // The output columns whose empty value is zero need no clearing where `arena`'s bytes past its length are as the kernel
     // mapped them (arena_untouched), which a caller that knows no copy of the arena pushed past its length says with
@@ -22134,10 +22133,10 @@ static bool check_input_run(CheckInput* input, const Parser* parser, Preprocesso
     const uint64_t graph_capacity = (uint64_t)count + (uint64_t)input->vla_capacity * 8 + (uint64_t)counts.size_queries * 4 + 1;
     CheckInputReader reader =
     {
-        // A lazy mask's bodies are never read, so the packed prefixes of the declarations that are read stand under one.
-        .plain_declarations = fresh_output && complete_translation_unit && deferred == NULL && attested == NULL && parser->errors == 0 &&
+        // A masked body is never read, so the packed prefixes of the declarations that are read stand under one.
+        .plain_declarations = fresh_output && complete_translation_unit && attested == NULL && parser->errors == 0 &&
                               parser->recovered_types == NULL && !parser->options.scalar && pp->options.published_unused_only && !pp->options.predefines.debug &&
-                              !pp->options.predefines.debug_modules && !pp->options.node_window && !pp->options.node_window_constants,
+                              !pp->options.predefines.debug_modules,
         .output = input,
         .parser = parser,
         .pp = pp,
@@ -22171,7 +22170,6 @@ static bool check_input_run(CheckInput* input, const Parser* parser, Preprocesso
         .expression_limit = count,
         .section_record_from = BUSTER_CHECK_NONE,
         .fragment_end = original_end,
-        .deferred = deferred,
         .syntax = syntax,
         .visits = visits,
         .skips = attested != NULL ? check_attested_skips(attested) : NULL,
@@ -22240,13 +22238,12 @@ static bool check_input_run(CheckInput* input, const Parser* parser, Preprocesso
     BUSTER_CHECK_OUTPUT_ARRAY(strings, CheckInitString);
 #undef BUSTER_CHECK_OUTPUT_ARRAY
     // The columns few tokens have an entry in, sparse (c_check_sparse.c, #628): their directories, which a fresh arena
-    // holds zero, and their blocks' pool, of which they take as many pages as their entries' blocks. The deferred reader's
-    // lanes write them at once.
+    // holds zero, and their blocks' pool, of which they take as many pages as their entries' blocks.
     CheckSparseColumn sparse_columns[14] = { 0 };
     const uint32_t column_count = counts.groups[CHECK_INPUT_COUNT_SELECTIONS] != 0 ? 14 : 13;
     CheckSparseWide wide_columns[2] = { 0 };
     const bool noderef = intern_find(pp->table, (const uint8_t*)"noderef", 7) != 0 || intern_find(pp->table, (const uint8_t*)"__noderef__", 11) != 0;
-    valid = valid && check_sparse_reserve_wide(arena, &input->sparse_pool, sparse_columns, column_count, wide_columns, noderef ? 2 : 1, count, output_zero, deferred != 0);
+    valid = valid && check_sparse_reserve_wide(arena, &input->sparse_pool, sparse_columns, column_count, wide_columns, noderef ? 2 : 1, count, output_zero, false);
     input->attributes = wide_columns[0];
     input->noderef_types = wide_columns[1];
     input->initializer_nodes = sparse_columns[0];
@@ -22290,7 +22287,7 @@ static bool check_input_run(CheckInput* input, const Parser* parser, Preprocesso
                                        fp_contract == BUSTER_PREDEFINES_CONTRACT_FAST ? BUSTER_CHECK_FP_CONTRACT_FAST : 0;
     input->graph.recorded_pure = valid ? recorded_pure : NULL;
     input->graph.extensions = check_input_expression_extensions(parser);
-    if (pp->options.statement_controls && valid && (fresh_output || pp->options.statement_controls_anywhere) && complete_translation_unit && deferred == NULL &&
+    if (pp->options.statement_controls && valid && (fresh_output || pp->options.statement_controls_anywhere) && complete_translation_unit &&
         attested == NULL && count >= 8192)
     {
         const uint64_t words = (graph_capacity + 63) / 64;
@@ -22394,7 +22391,7 @@ static bool check_input_run(CheckInput* input, const Parser* parser, Preprocesso
     // arena is base pages throughout (check_input_sparse_arena, #764, #847). A reading in source order has it all in base
     // pages, where its vector path reads a rare column only where a write claimed it (BUSTER_CHECK_RARE): the memos a walk
     // reads before it writes them use sparse blocks in that reading (#1167).
-#define BUSTER_CHECK_SPARSE_SMALL_COLUMNS(X, MEMO) \
+#define BUSTER_CHECK_SPARSE_SMALL_COLUMNS(X) \
     X(scope_marks, uint32_t) \
     X(scope_ends, uint32_t) \
     X(scope_openings, uint32_t) \
@@ -22403,7 +22400,6 @@ static bool check_input_run(CheckInput* input, const Parser* parser, Preprocesso
     X(vararg_calls, uint32_t) \
     X(designator_tokens, uint32_t) \
     X(vla_ends, uint32_t) \
-    MEMO(declaration_specifiers) \
     X(declaration_deduced, TypeId) \
     X(declaration_deduced_first, uint32_t) \
     X(initializer_finish_next, uint32_t) \
@@ -22411,13 +22407,11 @@ static bool check_input_run(CheckInput* input, const Parser* parser, Preprocesso
     X(designator_ranges, uint32_t) \
     X(selection_types, TypeId) \
     X(vla_bounds, uint32_t) \
-    X(parameter_declaration_next, uint32_t) \
-    MEMO(tag_ends)
-#define BUSTER_CHECK_SPARSE_COLUMNS(X, MEMO) \
+    X(parameter_declaration_next, uint32_t)
+#define BUSTER_CHECK_SPARSE_COLUMNS(X) \
     X(specifier_jobs, CheckInputSpecifierJob*) \
     X(specifier_finishes, CheckInputSpecifierJob*) \
     X(attribute_bases, CheckInputAttributes*) \
-    MEMO(declaration_bases) \
     X(declaration_storage, uint32_t) \
     X(declaration_flags, uint8_t) \
     X(declaration_abis, uint8_t) \
@@ -22429,29 +22423,23 @@ static bool check_input_run(CheckInput* input, const Parser* parser, Preprocesso
     X(builtin_type_ends, uint32_t) \
     X(vararg_types, uint32_t) \
     X(vla_scope_ends, uint32_t) \
-    MEMO(sizeof_types) \
-    MEMO(tag_types) \
     X(parameter_arrays, uint64_t) \
     X(parameter_shapes, uint8_t) \
     X(warning_suppressed, uint8_t)
 #define BUSTER_CHECK_SPARSE_BYTES(field, type) + ((uint64_t)count + 1) * sizeof(type) + 63
-#define BUSTER_CHECK_MEMO_BYTES(field) + (deferred != NULL ? ((uint64_t)count + 1) * sizeof(uint32_t) + 63 : 0)
-    const uint64_t memo_bytes = deferred == NULL ? check_sparse_bytes(count, 1, 2) : 0;
+    const uint64_t memo_bytes = check_sparse_bytes(count, 1, 2);
     const uint64_t binding_bytes = c_bindings_bytes(pp->table->count, count * 4 + 1);
-    const uint64_t linkage_bytes = deferred == NULL ? (uint64_t)pp->table->count * sizeof(uint32_t) + 63 : 0;
+    const uint64_t linkage_bytes = (uint64_t)pp->table->count * sizeof(uint32_t) + 63;
     const uint64_t mark_words = ((uint64_t)count + 64) / 64;
-    const uint64_t sparse_small = ((0 BUSTER_CHECK_SPARSE_SMALL_COLUMNS(BUSTER_CHECK_SPARSE_BYTES, BUSTER_CHECK_MEMO_BYTES)) + mark_words * sizeof(uint64_t) + 63 + binding_bytes + linkage_bytes +
+    const uint64_t sparse_small = ((0 BUSTER_CHECK_SPARSE_SMALL_COLUMNS(BUSTER_CHECK_SPARSE_BYTES)) + mark_words * sizeof(uint64_t) + 63 + binding_bytes + linkage_bytes +
                                    BUSTER_ARENA_PAGE_BYTES - 1) & ~(BUSTER_ARENA_PAGE_BYTES - 1);
-    const uint64_t sparse_bytes = sparse_small + memo_bytes + (0 BUSTER_CHECK_SPARSE_COLUMNS(BUSTER_CHECK_SPARSE_BYTES, BUSTER_CHECK_MEMO_BYTES));
+    const uint64_t sparse_bytes = sparse_small + memo_bytes + (0 BUSTER_CHECK_SPARSE_COLUMNS(BUSTER_CHECK_SPARSE_BYTES));
 #undef BUSTER_CHECK_SPARSE_BYTES
-#undef BUSTER_CHECK_MEMO_BYTES
-    input->rare_columns_shared = deferred != 0 && check_deferred_shared(deferred);
     // A reading in source order's token columns are base pages too, which only its writes fault in: its vector path reads
     // none that no write claimed (BUSTER_CHECK_RARE, #628).
-    Arena sparse = valid ? check_input_sparse_arena(sparse_bytes, sparse_small, input->rare_columns_shared || deferred == 0) : (Arena){ 0 };
+    Arena sparse = valid ? check_input_sparse_arena(sparse_bytes, sparse_small, true) : (Arena){ 0 };
 #define BUSTER_CHECK_SPARSE_ARRAY(field, type) reader.field = valid ? arena_push_array(&sparse, (uint64_t)count + 1, sizeof(type), 64) : 0; valid &= reader.field != 0;
-#define BUSTER_CHECK_MEMO_ARRAY(field) if (deferred != NULL) { BUSTER_CHECK_SPARSE_ARRAY(field.dense, uint32_t) }
-    BUSTER_CHECK_SPARSE_SMALL_COLUMNS(BUSTER_CHECK_SPARSE_ARRAY, BUSTER_CHECK_MEMO_ARRAY)
+    BUSTER_CHECK_SPARSE_SMALL_COLUMNS(BUSTER_CHECK_SPARSE_ARRAY)
     reader.sparse_marks = valid ? arena_push_array(&sparse, mark_words, sizeof(uint64_t), 64) : 0;
     valid &= reader.sparse_marks != 0;
     // The binding table in the base pages too (#628): each of its event columns has room for four events a token, of
@@ -22462,18 +22450,17 @@ static bool check_input_run(CheckInput* input, const Parser* parser, Preprocesso
     valid = valid && c_bindings_initialize_zeroed(&reader.bindings, &sparse, pp->table->count, count * 4 + 1, arena_untouched(&sparse));
     // The sparse arena is new and belongs only to this reading. Each entry stays zero until its
     // first internal_linkage query. Ordinary declarations and identifier uses touch no page of it.
-    if (valid && deferred == NULL)
+    if (valid)
     {
         reader.internal_linkage_roots = BUSTER_ARENA_PUSH_ARRAY(&sparse, uint32_t, pp->table->count);
         valid = reader.internal_linkage_roots != NULL;
     }
-    BUSTER_CHECK_SPARSE_COLUMNS(BUSTER_CHECK_SPARSE_ARRAY, BUSTER_CHECK_MEMO_ARRAY)
-#undef BUSTER_CHECK_MEMO_ARRAY
+    BUSTER_CHECK_SPARSE_COLUMNS(BUSTER_CHECK_SPARSE_ARRAY)
 #undef BUSTER_CHECK_SPARSE_ARRAY
     // The source-order reader owns these views until the rare arena is released. Clear the three
     // directories up front so a later store avoids a second fault on a shared zero page.
     CheckInputMemoBlocks operand = { .width = 1 }, tags[2], declarations[2];
-    if (valid && deferred == NULL)
+    if (valid)
     {
         CheckSparseWide pairs[2];
         valid = check_sparse_reserve_wide(&sparse, &reader.memo_pool, &operand.column, 1, pairs, 2, count, false, false);
@@ -22488,10 +22475,10 @@ static bool check_input_run(CheckInput* input, const Parser* parser, Preprocesso
             reader.declaration_specifiers.sparse = &declarations[1];
         }
     }
-    // The huge pages' token columns, which a lane claims a region of before it writes there (check_input_rare_claim).
+    // The rare token columns, which the reader claims a region of before writing (check_input_rare_claim).
     reader.rare_begin = valid ? (uint8_t*)reader.specifier_jobs : 0;
     reader.rare_end = valid ? (uint8_t*)(reader.warning_suppressed + count + 1) : 0;
-    if (valid && deferred == 0)
+    if (valid)
     {
         const uint64_t granules = ((uintptr_t)(reader.rare_end - 1) >> BUSTER_CHECK_RARE_GRANULE_SHIFT) - ((uintptr_t)reader.rare_begin >> BUSTER_CHECK_RARE_GRANULE_SHIFT) + 1;
         reader.rare_marks = BUSTER_ARENA_PUSH_ARRAY(scratch, uint64_t, (granules + 63) / 64);
@@ -22590,9 +22577,9 @@ static bool check_input_run(CheckInput* input, const Parser* parser, Preprocesso
         }
         memset(reader.conditions, 0, (uint64_t)count + 1);
         memset(reader.constant_contexts, 0, (uint64_t)count + 1);
-        if (input->deferred_tokens != 0 && deferred == 0)
+        if (input->deferred_tokens != 0)
         {
-            // A lazily deferred body is ignored by every phase; #113's deferred bodies are read later instead.
+            // A masked body is ignored by every phase.
             memcpy(reader.ignored, input->deferred_tokens, (uint64_t)count + 1);
         }
         else
@@ -22692,7 +22679,7 @@ static bool check_input_run(CheckInput* input, const Parser* parser, Preprocesso
                         handled[pragma] = 1;
                     }
                     if ((handled[pragma] == 0 || handled[pragma] >= 3) &&
-                        (input->deferred_tokens == 0 || deferred != 0 || input->deferred_tokens[position] == 0))
+                        (input->deferred_tokens == 0 || input->deferred_tokens[position] == 0))
                     {
                         reader.resolve_limit = parser->tokens.pragma_positions[pragma];
                         reader.resolve_pragma = pragma;
@@ -22771,16 +22758,6 @@ static bool check_input_run(CheckInput* input, const Parser* parser, Preprocesso
                     check_input_skip(&reader, reader.skips, count);
                 }
                 check_input_resolve_range(&reader, 0, count);
-            }
-            if (deferred != 0)
-            {
-                // The bodies, read apart and merged into the reader's state, where source order would have read them;
-                // or the unit is for source order (check_input_deferred), and nothing more is done here. The phases
-                // after the walk run on the merge's table, which source order's walk would have made.
-                check_deferred_bodies(deferred, &reader);
-                types = reader.types;
-                // Lanes may have appended warnings after a top-level range last summarized their shared columns.
-                reader.warning_index_ready = false;
             }
             if (input->sections != 0 || reader.section_event_count != 0)
             {
@@ -22930,10 +22907,7 @@ static bool check_input_run(CheckInput* input, const Parser* parser, Preprocesso
                     input->graph.x86_calls = arena_push_array(arena, input->graph.x86_capacity, sizeof(CheckX86Call), _Alignof(CheckX86Call));
                     input->resource |= input->graph.x86_calls == 0;
                 }
-                if (deferred == NULL || !check_deferred_constant_contexts(deferred, &reader))
-                {
-                    check_input_constant_contexts(&reader);
-                }
+                check_input_constant_contexts(&reader);
                 if (check_input_region_initialize(&reader))
                 {
                     if (counts.size_queries != 0)
@@ -23019,9 +22993,9 @@ static bool check_input_run(CheckInput* input, const Parser* parser, Preprocesso
         {
             check_attested_events(attested, pp, &reader.bindings, reader.tag_completions, types, count);
         }
-        if (valid && environment)
+        if (valid && retain_bindings)
         {
-            valid = check_environment_publish(&input->environment, parser, &reader.bindings, input->declared_types, types, reader.tag_completions, arena, scratch);
+            valid = check_input_retain_bindings(&input->retained_bindings, parser, &reader.bindings, arena);
             input->resource |= !valid;
         }
         if (valid)
@@ -23053,13 +23027,13 @@ static bool check_input_run(CheckInput* input, const Parser* parser, Preprocesso
 
 static bool check_input(CheckInput* input, const Parser* parser, Preprocessor* pp, TypeTable* types, Arena* arena, Arena* scratch)
 {
-    return check_input_run(input, parser, pp, types, arena, scratch, true, parser->tokens.count, 0, CHECK_INPUT_BINDINGS_DEFAULT, 0, true, true, false, NULL);
+    return check_input_run(input, parser, pp, types, arena, scratch, true, parser->tokens.count, 0, CHECK_INPUT_BINDINGS_DEFAULT, true, true, false, NULL);
 }
 
 // Exact source oracle for the compact literal-table producer: retain ordinary per-expression checking/planning.
 static __attribute__((unused)) bool check_input_tables_reference(CheckInput* input, const Parser* parser, Preprocessor* pp, TypeTable* types, Arena* arena, Arena* scratch)
 {
-    return check_input_run(input, parser, pp, types, arena, scratch, true, parser->tokens.count, 0, CHECK_INPUT_BINDINGS_DEFAULT, 0, true, false, false, NULL);
+    return check_input_run(input, parser, pp, types, arena, scratch, true, parser->tokens.count, 0, CHECK_INPUT_BINDINGS_DEFAULT, true, false, false, NULL);
 }
 
 // check_input with another binding handoff (#336), for the tests and benchmark-checker-bindings: every mode must
@@ -23067,7 +23041,7 @@ static __attribute__((unused)) bool check_input_tables_reference(CheckInput* inp
 static __attribute__((unused)) bool check_input_bindings_mode(CheckInput* input, const Parser* parser, Preprocessor* pp, TypeTable* types,
                                                               Arena* arena, Arena* scratch, CheckInputBindingMode binding_mode)
 {
-    return check_input_run(input, parser, pp, types, arena, scratch, true, parser->tokens.count, 0, binding_mode, 0, true, true, false, NULL);
+    return check_input_run(input, parser, pp, types, arena, scratch, true, parser->tokens.count, 0, binding_mode, true, true, false, NULL);
 }
 
 // The selection owner validates nonoverlapping complete [OPEN_BODY, CLOSE_BODY + 1) masks. All source syntax,
@@ -23076,14 +23050,14 @@ static __attribute__((unused)) bool check_input_bindings_mode(CheckInput* input,
 static __attribute__((unused)) bool check_input_selected(CheckInput* input, const Parser* parser, Preprocessor* pp, TypeTable* types,
                                                        Arena* arena, Arena* scratch, const uint8_t* deferred_tokens)
 {
-    return check_input_run(input, parser, pp, types, arena, scratch, true, parser->tokens.count, deferred_tokens, CHECK_INPUT_BINDINGS_DEFAULT, 0, true, true, false, NULL);
+    return check_input_run(input, parser, pp, types, arena, scratch, true, parser->tokens.count, deferred_tokens, CHECK_INPUT_BINDINGS_DEFAULT, true, true, false, NULL);
 }
 
 // A complete syntactic prefix may still acquire later tentative definitions. This entry point is only for
 // selecting an earlier semantic diagnostic when the full parser has already rejected the translation unit.
 static bool check_input_prefix(CheckInput* input, const Parser* parser, Preprocessor* pp, TypeTable* types, Arena* arena, Arena* scratch)
 {
-    return check_input_run(input, parser, pp, types, arena, scratch, false, parser->tokens.count, 0, CHECK_INPUT_BINDINGS_DEFAULT, 0, true, true, false, NULL);
+    return check_input_run(input, parser, pp, types, arena, scratch, false, parser->tokens.count, 0, CHECK_INPUT_BINDINGS_DEFAULT, true, true, false, NULL);
 }
 
 // The C driver's reader (run_check_command): check_input, check_input_prefix, check_input_fragment or check_input_selected
@@ -23092,7 +23066,7 @@ static bool check_input_prefix(CheckInput* input, const Parser* parser, Preproce
 static bool check_input_compile(CheckInput* input, const Parser* parser, Preprocessor* pp, TypeTable* types, Arena* arena, Arena* scratch,
                                 bool complete_translation_unit, uint32_t original_end, const uint8_t* deferred_tokens)
 {
-    return check_input_run(input, parser, pp, types, arena, scratch, complete_translation_unit, original_end, deferred_tokens, CHECK_INPUT_BINDINGS_DEFAULT, 0,
+    return check_input_run(input, parser, pp, types, arena, scratch, complete_translation_unit, original_end, deferred_tokens, CHECK_INPUT_BINDINGS_DEFAULT,
                            false, true, true, NULL);
 }
 
@@ -23101,5 +23075,5 @@ static bool check_input_compile(CheckInput* input, const Parser* parser, Preproc
 static __attribute__((unused)) bool check_input_fragment(CheckInput* input, const Parser* parser, Preprocessor* pp, TypeTable* types, Arena* arena, Arena* scratch,
                                  uint32_t original_end)
 {
-    return check_input_run(input, parser, pp, types, arena, scratch, false, original_end, 0, CHECK_INPUT_BINDINGS_DEFAULT, 0, true, true, false, NULL);
+    return check_input_run(input, parser, pp, types, arena, scratch, false, original_end, 0, CHECK_INPUT_BINDINGS_DEFAULT, true, true, false, NULL);
 }

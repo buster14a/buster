@@ -431,7 +431,6 @@ typedef struct CheckDebugTier1ValuesVariant CheckDebugTier1ValuesVariant;
 struct CheckDebugTier1ValuesVariant
 {
     const char* name;
-    const char* schedule;
     bool scalar;
     bool frame_pointer;
     bool no_rematerialize;
@@ -463,8 +462,6 @@ static bool check_debug_tier1_values_compile(CheckDebugTestTally* tally, const c
     count += variant->frame_pointer;
     arguments[count] = variant->no_rematerialize ? (char*)"--tier1-no-rematerialize" : NULL;
     count += variant->no_rematerialize;
-    arguments[count] = (char*)variant->schedule;
-    count += variant->schedule != NULL;
     arguments[count++] = (char*)"-o";
     arguments[count++] = (char*)output;
     arguments[count++] = (char*)source;
@@ -599,8 +596,6 @@ static void check_debug_tier1_values_test(CheckDebugTestTally* tally, const char
     static const CheckDebugTier1ValuesVariant variants[] = {
         { .name = "default" },
         { .name = "scalar", .scalar = true },
-        { .name = "pre", .schedule = "--tier1-schedule=pre" },
-        { .name = "post", .schedule = "--tier1-schedule=post" },
         { .name = "frame-pointer", .frame_pointer = true },
         { .name = "no-rematerialize", .no_rematerialize = true },
     };

@@ -470,7 +470,7 @@ static bool check_test_intrinsic_operand(const CheckInputReader* reader, uint32_
     const uint8_t* deferred_tokens = reader->output->deferred_tokens;
     const bool skipped = reader->skips != NULL && (reader->skips[token / 64] >> (token % 64) & 1) != 0;
     return parser->tokens.kinds[token] == PARSE_KIND_IDENTIFIER && parser->tree.roles[token] == PARSE_ROLE_OPERAND &&
-           (deferred_tokens == 0 || reader->deferred != 0 || !deferred_tokens[token]) && !skipped;
+           (deferred_tokens == 0 || !deferred_tokens[token]) && !skipped;
 }
 
 // Runs `unit` on `table` (its spellings interned there first) by one path, and checks it against the oracle.

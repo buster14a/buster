@@ -239,24 +239,6 @@ struct CheckClock
     bool expression_usage_failed;
     // Within the lowering's stage, its phases' TSC ticks (by CheckClockLower), which the report gives as `lower.*` rows.
     uint64_t lower_ticks[CHECK_CLOCK_LOWER_COUNT];
-    // Within `check-expressions`, the graph run's memoized transitions (#1050, CheckStatistics' transition counts): the nodes
-    // an earlier node's answer completed, those probed and not found, and those an operand's payload sent to their actions
-    // (most often a constant to fold), with the table's entries; each a `time-check transitions` line.
-    uint64_t transition_hits;
-    uint64_t transition_misses;
-    uint64_t transition_folds;
-    uint64_t transition_entries;
-    // The checker's deferred bodies (#151, check_input_deferred_compile): whether the unit's reading read them apart, the
-    // lanes its bodies took, and why the unit went to source order instead (null for none); `time-check deferred-*` lines.
-    bool deferred;
-    uint32_t deferred_lanes;
-    uint64_t deferred_expression_parts;
-    uint64_t deferred_expression_parallel_tokens;
-    uint64_t deferred_expression_serial_tokens;
-    uint64_t deferred_expression_worker_mask;
-    bool deferred_expression_retry;
-    uint64_t deferred_expression_ticks[4];
-    const char* deferred_reason;
     // The preprocessed tokens (the preprocessor's output, its end of file among them): the compile's unit of work, which
     // measure-compile divides each stage's cycles by (#146); `time-process tokens`. The calling thread's unit's; 0 for
     // several source files, whose units run on the lanes in one stage (c_checker_units.c).
@@ -451,8 +433,7 @@ static void check_clock_report(const CheckClock* stage_clock, const uint64_t* pp
     for (uint32_t p = 0; p < BUSTER_CHECK_CLOCK_WALK_PARTS; p += 1)
     {
         const double part = (double)stage_clock->expression_part_ticks[p] / ticks_per_millisecond;
-        const bool parallel = stage_clock->deferred_expression_parts != 0 && !stage_clock->deferred_expression_retry;
-        fprintf(stream, "time-check\texpressions.%s%s\t%.3f\t%.1f\n", parallel ? "work." : "", check_clock_walk_parts[p], part, total > 0 ? part * 100.0 / total : 0.0);
+        fprintf(stream, "time-check\texpressions.%s\t%.3f\t%.1f\n", check_clock_walk_parts[p], part, total > 0 ? part * 100.0 / total : 0.0);
     }
     if (stage_clock->expression_usage_failed)
     {
@@ -462,25 +443,6 @@ static void check_clock_report(const CheckClock* stage_clock, const uint64_t* pp
     {
         fprintf(stream, "time-check\texpressions.usage\t%.3f\t%llu\n", (double)stage_clock->expression_system_us / 1e3,
                 (unsigned long long)stage_clock->expression_faults);
-    }
-    fprintf(stream, "time-check\ttransition-hits\t%llu\n", (unsigned long long)stage_clock->transition_hits);
-    fprintf(stream, "time-check\ttransition-misses\t%llu\n", (unsigned long long)stage_clock->transition_misses);
-    fprintf(stream, "time-check\ttransition-folds\t%llu\n", (unsigned long long)stage_clock->transition_folds);
-    fprintf(stream, "time-check\ttransition-entries\t%llu\n", (unsigned long long)stage_clock->transition_entries);
-    if (stage_clock->deferred)
-    {
-        fprintf(stream, "time-check\tdeferred-lanes\t%u\n", stage_clock->deferred_lanes);
-        fprintf(stream, "time-check\tdeferred-merged\t%s\n", stage_clock->deferred_reason == NULL ? "yes" : stage_clock->deferred_reason);
-        fprintf(stream, "time-check\tdeferred-expression-parts\t%" PRIu64 "\n", stage_clock->deferred_expression_parts);
-        fprintf(stream, "time-check\tdeferred-expression-parallel-tokens\t%" PRIu64 "\n", stage_clock->deferred_expression_parallel_tokens);
-        fprintf(stream, "time-check\tdeferred-expression-serial-tokens\t%" PRIu64 "\n", stage_clock->deferred_expression_serial_tokens);
-        fprintf(stream, "time-check\tdeferred-expression-workers\t%u\n", (uint32_t)__builtin_popcountll(stage_clock->deferred_expression_worker_mask));
-        fprintf(stream, "time-check\tdeferred-expression-retry\t%s\n", stage_clock->deferred_expression_retry ? "yes" : "no");
-        const char* const phases[] = { "plan", "round", "serial", "publish" };
-        for (uint32_t p = 0; p < BUSTER_ARRAY_LENGTH(phases); p += 1)
-        {
-            fprintf(stream, "time-check\tdeferred-expression.%s\t%.3f\n", phases[p], (double)stage_clock->deferred_expression_ticks[p] / ticks_per_millisecond);
-        }
     }
     for (uint32_t p = 0; stage_clock->wrote && p < BUSTER_CHECK_CLOCK_WRITE_PHASES; p += 1)
     {

@@ -319,16 +319,13 @@ static uint32_t refine_oracle_key(const uint8_t* source, uint64_t length, uint32
 typedef struct RefineTestState RefineTestState;
 struct RefineTestState
 {
-    InternTable scalar_table;
     InternTable variant_tables[REFINE_VARIANT_COUNT];
     RefineOracle oracle;
-    // The lexer's output, kept for the oracle, and each path's values and leading-space words.
+    // The lexer's output, kept for the oracle, and each variant's values and leading-space words.
     uint8_t* kinds;
     uint32_t* starts;
     uint32_t* ends;
-    uint32_t* scalar_values;
     uint32_t* variant_values[REFINE_VARIANT_COUNT];
-    uint64_t* scalar_space;
     uint64_t* variant_space[REFINE_VARIANT_COUNT];
     uint8_t* key_buffers;
     uint64_t capacity;
@@ -345,14 +342,12 @@ static bool refine_test_reserve(RefineTestState* state, uint64_t length)
     {
         arena_release(&state->arena);
         const uint64_t tokens = BUSTER_C_TOKENIZER_CAPACITY(length);
-        state->arena = arena_reserve(tokens * (13 + 4 * (REFINE_VARIANT_COUNT + 1)) + (REFINE_VARIANT_COUNT + 1) * (tokens / 64 + 2) * 8 + 2 * length + 4096);
+        state->arena = arena_reserve(tokens * (13 + 4 * REFINE_VARIANT_COUNT) + REFINE_VARIANT_COUNT * (tokens / 64 + 2) * 8 + 2 * length + 4096);
         state->kinds = arena_push(&state->arena, tokens, 64);
         state->starts = arena_push_array(&state->arena, tokens, sizeof(uint32_t), 64);
         state->ends = arena_push_array(&state->arena, tokens, sizeof(uint32_t), 64);
-        state->scalar_values = arena_push_array(&state->arena, tokens, sizeof(uint32_t), 64);
-        state->scalar_space = arena_push_array(&state->arena, tokens / 64 + 1, sizeof(uint64_t), 64);
         state->key_buffers = arena_push(&state->arena, 2 * length + 2, 64);
-        result = state->kinds != 0 && state->starts != 0 && state->ends != 0 && state->scalar_values != 0 && state->scalar_space != 0 && state->key_buffers != 0;
+        result = state->kinds != 0 && state->starts != 0 && state->ends != 0 && state->key_buffers != 0;
         for (uint32_t variant = 0; variant < REFINE_VARIANT_COUNT; variant += 1)
         {
             state->variant_values[variant] = arena_push_array(&state->arena, tokens, sizeof(uint32_t), 64);
@@ -383,11 +378,10 @@ static void refine_test_print_token(const uint8_t* source, const RefineTestState
     printf("\"");
 }
 
-// Lexes `source` and refines it with the scalar path into separate values and with every variant of the vectorized
-// path, each with a table of its own, by turns in place (in a copy of the ends, as the preprocessor does) and into
-// separate values, and compares them all with the oracle. Every token goes through the oracle even after a difference,
-// so that its table stays in step with the others for the next inputs. Returns false (and prints the first difference,
-// if `name` isn't null) if they differ.
+// Lexes `source` and refines it with every variant of the vectorized path, each with a table of its own, by turns in
+// place (in a copy of the ends, as the preprocessor does) and into separate values, and compares them all with the
+// oracle. Every token goes through the oracle even after a difference, so that its table stays in step with the others
+// for the next inputs. Returns false (and prints the first difference, if `name` isn't null) if they differ.
 static bool refine_test_compare(RefineTestState* state, const uint8_t* source, uint64_t length, uint32_t flags, const char* name)
 {
     bool result = refine_test_reserve(state, length);
@@ -398,8 +392,6 @@ static bool refine_test_compare(RefineTestState* state, const uint8_t* source, u
         const uint64_t token_count = (uint64_t)count;
         const bool trigraphs = (flags & C_TOKENIZER_TRIGRAPHS) != 0;
         state->comparisons += 1;
-        result = refine_tokens_scalar(&state->scalar_table, source, length, state->kinds, state->starts, state->ends, token_count, state->scalar_values,
-                                      state->scalar_space, flags);
         for (uint32_t variant = 0; variant < REFINE_VARIANT_COUNT; variant += 1)
         {
             const uint32_t* ends = state->ends;
@@ -428,7 +420,7 @@ static bool refine_test_compare(RefineTestState* state, const uint8_t* source, u
                 const uint32_t key_length = refine_oracle_key(source, length, start, end, trigraphs, state->key_buffers, state->key_buffers + length + 1);
                 expected_value = refine_oracle_intern(&state->oracle, state->key_buffers + length + 1, key_length);
             }
-            bool same = state->scalar_values[i] == expected_value && ((state->scalar_space[i / 64] >> (i % 64)) & 1) == expected_space;
+            bool same = true;
             for (uint32_t variant = 0; variant < REFINE_VARIANT_COUNT; variant += 1)
             {
                 same &= state->variant_values[variant][i] == expected_value && ((state->variant_space[variant][i / 64] >> (i % 64)) & 1) == expected_space;
@@ -437,8 +429,7 @@ static bool refine_test_compare(RefineTestState* state, const uint8_t* source, u
             {
                 printf("%s: ", name);
                 refine_test_print_token(source, state, i);
-                printf(": value %u, leading space %d; scalar %u %d", expected_value, expected_space, state->scalar_values[i],
-                       (int)((state->scalar_space[i / 64] >> (i % 64)) & 1));
+                printf(": value %u, leading space %d", expected_value, expected_space);
                 for (uint32_t variant = 0; variant < REFINE_VARIANT_COUNT; variant += 1)
                 {
                     printf("; %s %u %d", refine_variant_names[variant], state->variant_values[variant][i],
@@ -450,18 +441,19 @@ static bool refine_test_compare(RefineTestState* state, const uint8_t* source, u
             result &= same;
         }
         // The words' bits past the last token are zero on every path.
-        bool same_counts = state->scalar_table.count == state->oracle.count;
+        bool same_counts = true;
         for (uint32_t variant = 0; variant < REFINE_VARIANT_COUNT; variant += 1)
         {
             if (token_count % 64 != 0)
             {
-                result &= state->scalar_space[token_count / 64] == state->variant_space[variant][token_count / 64];
+                result &= (state->variant_space[variant][token_count / 64] >> (token_count % 64)) == 0;
             }
             same_counts &= state->variant_tables[variant].count == state->oracle.count;
         }
         if (fits && !same_counts && name != 0)
         {
-            printf("%s: %lu tokens; ids in use: scalar %u, oracle %u\n", name, (unsigned long)token_count, state->scalar_table.count, state->oracle.count);
+            printf("%s: %lu tokens; ids in use: %s %u, oracle %u\n", name, (unsigned long)token_count, refine_variant_names[0], state->variant_tables[0].count,
+                   state->oracle.count);
         }
         result &= same_counts;
     }
@@ -1042,11 +1034,11 @@ static bool refine_check_fixtures(RefineTestState* state)
             passed = refine_test_compare(state, buffer + misalignment, length, fixture->flags, name);
             if (passed && fixture->token >= 0)
             {
-                passed = ((state->scalar_space[fixture->token / 64] >> (fixture->token % 64)) & 1) == fixture->leading_space;
+                passed = ((state->variant_space[0][fixture->token / 64] >> (fixture->token % 64)) & 1) == fixture->leading_space;
             }
             if (passed && fixture->same_a >= 0)
             {
-                passed = (state->scalar_values[fixture->same_a] == state->scalar_values[fixture->same_b]) != fixture->apart &&
+                passed = (state->variant_values[0][fixture->same_a] == state->variant_values[0][fixture->same_b]) != fixture->apart &&
                          (state->kinds[fixture->same_a] & 0x7F) == C_TOKEN_RAW_IDENTIFIER && (state->kinds[fixture->same_b] & 0x7F) == C_TOKEN_RAW_IDENTIFIER;
             }
             if (!passed)
@@ -1131,7 +1123,7 @@ static bool refine_check_spellings(RefineTestState* state, uint64_t misalignment
                 snprintf(name, sizeof(name), "spelling of %u bytes with insert %u at %u", length, insert, position);
                 bool passed = refine_test_compare(state, out, input_length, flags, failures < BUSTER_REFINE_TEST_REPORTED ? name : 0);
                 const uint64_t token_count = (uint64_t)c_tokenize(out, input_length, state->kinds, state->starts, state->ends, flags);
-                passed = passed && token_count == 2 && (state->kinds[0] & 0x7F) == C_TOKEN_RAW_IDENTIFIER && state->scalar_values[0] == state->scalar_values[1];
+                passed = passed && token_count == 2 && (state->kinds[0] & 0x7F) == C_TOKEN_RAW_IDENTIFIER && state->variant_values[0][0] == state->variant_values[0][1];
                 if (!passed && failures < BUSTER_REFINE_TEST_REPORTED)
                 {
                     printf("%s: not one identifier\n", name);
@@ -1539,14 +1531,14 @@ static bool refine_check_batch_growth(void)
     for (uint32_t case_index = 0; case_index < BUSTER_ARRAY_LENGTH(remaining); case_index += 1)
     {
         RefineTestState state = { 0 };
-        bool passed = intern_initialize_with(&state.scalar_table, 256) && refine_oracle_initialize(&state.oracle);
+        bool passed = refine_oracle_initialize(&state.oracle);
         for (uint32_t variant = 0; passed && variant < REFINE_VARIANT_COUNT; variant += 1)
         {
             passed = intern_initialize_with(&state.variant_tables[variant], 256);
         }
         if (passed)
         {
-            const uint32_t padding = state.scalar_table.capacity - state.scalar_table.count - remaining[case_index];
+            const uint32_t padding = state.variant_tables[0].capacity - state.variant_tables[0].count - remaining[case_index];
             uint64_t length = 0;
             for (uint32_t i = 0; i < padding; i += 1)
             {
@@ -1560,14 +1552,13 @@ static bool refine_check_batch_growth(void)
             }
             passed &= refine_test_compare(&state, source, length, 0, "pipelined growth");
             passed &= refine_test_compare(&state, source, length, 0, "pipelined growth repeated");
-            passed &= state.scalar_table.bucket_mask > 255;
-            for (uint32_t variant = 0; variant < REFINE_VARIANT_COUNT; variant += 1)
+            passed &= state.variant_tables[0].bucket_mask > 255;
+            for (uint32_t variant = 1; variant < REFINE_VARIANT_COUNT; variant += 1)
             {
-                passed &= state.variant_tables[variant].bucket_mask == state.scalar_table.bucket_mask;
+                passed &= state.variant_tables[variant].bucket_mask == state.variant_tables[0].bucket_mask;
             }
         }
         failures += !passed;
-        intern_release(&state.scalar_table);
         for (uint32_t variant = 0; variant < REFINE_VARIANT_COUNT; variant += 1)
         {
             intern_release(&state.variant_tables[variant]);
@@ -1628,7 +1619,7 @@ static int run_refinement_tests(int argument_count, char** arguments)
     {
         fprintf(stderr, "usage: test-refinement [--count N] [--seed N] [path...]\n");
     }
-    else if (!intern_initialize(&state.scalar_table) || !refine_oracle_initialize(&state.oracle))
+    else if (!refine_oracle_initialize(&state.oracle))
     {
         fprintf(stderr, "test-refinement: can't reserve memory\n");
     }
@@ -1643,7 +1634,7 @@ static int run_refinement_tests(int argument_count, char** arguments)
         passed &= refine_check_long_hashes(&random);
         passed &= refine_check_aligned_flips(&random);
         passed &= refine_check_fold_mixing();
-        passed &= refine_check_names(&state.scalar_table);
+        passed &= refine_check_names(&state.variant_tables[0]);
         passed &= refine_check_table(&random);
         passed &= refine_check_batch_growth();
         passed &= refine_check_fixtures(&state);

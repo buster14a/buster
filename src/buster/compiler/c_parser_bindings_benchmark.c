@@ -313,7 +313,7 @@ static int run_parser_bindings_benchmark(int argc, char** argv)
     if (valid)
     {
         arguments.options[arguments.option_count] = arguments.inputs[0];
-        valid = pp_parse_options(arguments.option_count + 1, arguments.options, &options, &arena, &input, &output, &markers);
+        valid = pp_parse_options(arguments.option_count + 1, arguments.options, &options, &arena, &input, &output, &markers) && !options.scalar;
     }
     if (!valid)
     {

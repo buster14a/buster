@@ -8302,15 +8302,6 @@ static void executable_debug_chunk_from(const ExecutableDebugPatch* patch, const
     }
 }
 
-// The relocations of the producer's debug sections' parts whose fields have bytes in [begin, end) of the file, applied
-// to the chunk's staged bytes, or without them (an output written in order) to the pieces' own, the writer's copies
-// (executable_debug_copies).
-static __attribute__((unused)) void executable_debug_chunk(const ExecutableDebugPatch* patch, const ExecutablePiece* pieces, uint64_t piece_count, uint64_t begin, uint64_t end,
-                                                           uint8_t* staged, ExecutableLaneError* error)
-{
-    executable_debug_chunk_from(patch, pieces, piece_count, executable_piece_after(pieces, piece_count, begin), 0, 0, begin, end, staged, error);
-}
-
 // Lane 0, for an output written in order, whose chunks are patched in place before any is written: a copy from `arena`
 // of each part, which its piece's bytes then are, so that the relocations are applied to bytes that are the writer's
 // own, and no part is written from bytes that an atom's patch in place has changed (an input whose sections share

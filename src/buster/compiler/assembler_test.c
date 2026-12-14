@@ -1765,21 +1765,17 @@ static void asm_test_preprocessed(AsmTest* test, const char* directory)
         okay = length < capacity && object_write_file(input, (const uint8_t*)text, length) == OBJECT_ERROR_NONE;
     }
     static const uint8_t expected[] = {0xb8, 0x07, 0x00, 0x00, 0x00, 0xc3};
-    for (uint32_t vectorized = 0; vectorized < 2; vectorized += 1)
-    {
-        char* arguments[] = {input};
-        PPOptions options = {0};
-        const char* path = 0;
-        const char* output = 0;
-        bool markers = false;
-        String8 source = {0};
-        bool assembled = okay && pp_parse_options(1, arguments, &options, &files, &path, &output, &markers);
-        options.scalar = vectorized == 0;
-        assembled = assembled && asm_preprocess_file(input, options, &files, &source);
-        const AsmResult result = assembled ? asm_assemble(source, test->index, (AsmOptions){0}, &files) : (AsmResult){.error = "preprocessing failed"};
-        assembled = result.error == 0 && result.link.atoms.count == 2 && result.link.atoms.size[1] == sizeof(expected) && memcmp(result.link.atoms.bytes[1], expected, sizeof(expected)) == 0;
-        asm_test_check(test, assembled, ".S pastes and '$' splits as assembler-with-cpp has them", result.error);
-    }
+    char* arguments[] = {input};
+    PPOptions options = {0};
+    const char* path = 0;
+    const char* output = 0;
+    bool markers = false;
+    String8 source = {0};
+    bool assembled = okay && pp_parse_options(1, arguments, &options, &files, &path, &output, &markers);
+    assembled = assembled && asm_preprocess_file(input, options, &files, &source);
+    const AsmResult result = assembled ? asm_assemble(source, test->index, (AsmOptions){0}, &files) : (AsmResult){.error = "preprocessing failed"};
+    assembled = result.error == 0 && result.link.atoms.count == 2 && result.link.atoms.size[1] == sizeof(expected) && memcmp(result.link.atoms.bytes[1], expected, sizeof(expected)) == 0;
+    asm_test_check(test, assembled, ".S pastes and '$' splits as assembler-with-cpp has them", result.error);
     unlink(input);
     arena_release(&files);
 }
