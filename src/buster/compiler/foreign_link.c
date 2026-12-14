@@ -2471,7 +2471,43 @@ static void foreign_link_dynamic_apply(ForeignLink* output, const Foreign* forei
     output->dynamic.tls_get_addr = foreign_link_symbol(output, foreign, "__tls_get_addr");
 }
 
-// One --version-script pattern (`*` any run, `?` one byte) against a name, as GNU ld's script matcher takes them.
+// One [...] item of a pattern at `*at` (advanced past the ']') against a name byte, as GNU ld's script matcher
+// takes them (#5038): ranges a-z, a leading '!' or '^' negating, a leading ']' literal. False when the class
+// does not close or the byte is outside it.
+static bool foreign_link_class_match(const String8* pattern, uint32_t* at, uint8_t byte)
+{
+    uint32_t p = *at + 1;
+    bool negate = false;
+    if (p < pattern->length && (pattern->pointer[p] == '!' || pattern->pointer[p] == '^'))
+    {
+        negate = true;
+        p += 1;
+    }
+    bool matched = false;
+    bool first = true;
+    while (p < pattern->length && (first || pattern->pointer[p] != ']'))
+    {
+        first = false;
+        const uint8_t lo = pattern->pointer[p];
+        p += 1;
+        if (p + 1 < pattern->length && pattern->pointer[p] == '-' && pattern->pointer[p + 1] != ']')
+        {
+            const uint8_t hi = pattern->pointer[p + 1];
+            p += 2;
+            matched = matched || (byte >= lo && byte <= hi);
+        }
+        else
+        {
+            matched = matched || byte == lo;
+        }
+    }
+    const bool closed = p < pattern->length;
+    *at = closed && matched != negate ? p + 1 : *at;
+    return closed && matched != negate;
+}
+
+// One --version-script pattern (`*` any run, `?` one byte, `[...]` one byte from a class) against a name, as
+// GNU ld's script matcher takes them.
 static bool foreign_link_pattern_match(const uint8_t* name, uint32_t length, const String8* pattern)
 {
     uint32_t at = 0;
@@ -2485,6 +2521,10 @@ static bool foreign_link_pattern_match(const uint8_t* name, uint32_t length, con
             starred = p;
             retry = at;
             p += 1;
+        }
+        else if (p < pattern->length && pattern->pointer[p] == '[' && at < length && foreign_link_class_match(pattern, &p, name[at]))
+        {
+            at += 1;
         }
         else if (p < pattern->length && at < length && (pattern->pointer[p] == '?' || pattern->pointer[p] == name[at]))
         {
@@ -2504,6 +2544,45 @@ static bool foreign_link_pattern_match(const uint8_t* name, uint32_t length, con
         }
     }
     return result;
+}
+
+// How specific a matching pattern is for `name` (#5038): 0 no match, 1 a bare `*`, 2 a wildcard, 3 exact.
+static uint32_t foreign_link_pattern_specificity(const String8* patterns, uint32_t count, const uint8_t* name, uint32_t length)
+{
+    uint32_t result = 0;
+    for (uint32_t i = 0; i < count; i += 1)
+    {
+        if (!foreign_link_pattern_match(name, length, &patterns[i]))
+        {
+            continue;
+        }
+        uint32_t specificity = 3;
+        if (patterns[i].length == 1 && patterns[i].pointer[0] == '*')
+        {
+            specificity = 1;
+        }
+        else
+        {
+            for (uint32_t j = 0; j < patterns[i].length; j += 1)
+            {
+                const uint8_t at = patterns[i].pointer[j];
+                specificity = at == '*' || at == '?' || at == '[' ? 2 : specificity;
+            }
+        }
+        result = specificity > result ? specificity : result;
+    }
+    return result;
+}
+
+// Which of two pattern lists decides `name` (#5038): exact beats wildcard beats `*`, global breaks a tie.
+// Returns false when neither list matches.
+static bool foreign_link_pattern_decides(const String8* globals, uint32_t global_count, const String8* locals, uint32_t local_count, const uint8_t* name,
+                                         uint32_t length, bool* is_global)
+{
+    const uint32_t global = foreign_link_pattern_specificity(globals, global_count, name, length);
+    const uint32_t local = foreign_link_pattern_specificity(locals, local_count, name, length);
+    *is_global = global >= local;
+    return global != 0 || local != 0;
 }
 
 static bool foreign_link_pattern_listed(const String8* patterns, uint32_t count, const uint8_t* name, uint32_t length)
@@ -2537,15 +2616,12 @@ static ForeignLinkError foreign_link_dynamic_finish(ForeignLink* output, const F
                                                   0, library->library.exports.count, 0, library->library.references.count);
             }
         }
-        // --dynamic-list's names are exported too, where the link defines them (collect filters the rest).
-        for (uint32_t n = 0; n < options.dynamic_list_count; n += 1)
+        // --dynamic-list's patterns are exported too, where the link defines them (collect filters the rest), #5038.
+        for (uint32_t n = 0; n < foreign->names.count; n += 1)
         {
-            const String8 text = options.dynamic_list[n];
-            const uint32_t name = foreign_find_name(foreign, (const uint8_t*)text.pointer, (uint32_t)text.length,
-                                                    link_hash((const uint8_t*)text.pointer, text.length));
-            if (name != 0 && marked[name - 1] == 0)
+            if (marked[n] == 0 && foreign_link_pattern_listed(options.dynamic_list, options.dynamic_list_count, foreign->names.bytes[n], foreign->names.length[n]))
             {
-                marked[name - 1] = 1;
+                marked[n] = 1;
                 marked_count += 1;
             }
         }
@@ -2566,19 +2642,26 @@ static ForeignLinkError foreign_link_dynamic_finish(ForeignLink* output, const F
         }
         if (options.version_global_count != 0 || options.version_local_count != 0)
         {
-            // --version-script (#4989), as GNU ld: a global pattern exports (even over a local one), a local
-            // pattern alone hides; unlisted names keep the marks above.
+            // --version-script (#4989, #5038): the more specific list decides (exact over wildcard over `*`);
+            // unlisted names keep the marks above.
             for (uint32_t n = 0; n < foreign->names.count; n += 1)
             {
                 const uint8_t* const bytes = foreign->names.bytes[n];
                 const uint32_t length = foreign->names.length[n];
-                if (foreign_link_pattern_listed(options.version_globals, options.version_global_count, bytes, length))
+                bool global = false;
+                if (foreign_link_pattern_decides(options.version_globals, options.version_global_count, options.version_locals,
+                                                 options.version_local_count, bytes, length, &global))
                 {
-                    marked[n] = 1;
-                }
-                else if (foreign_link_pattern_listed(options.version_locals, options.version_local_count, bytes, length))
-                {
-                    marked[n] = 0;
+                    if (global && marked[n] == 0)
+                    {
+                        marked[n] = 1;
+                        marked_count += 1;
+                    }
+                    else if (!global && marked[n] != 0)
+                    {
+                        marked[n] = 0;
+                        marked_count -= 1;
+                    }
                 }
             }
         }
@@ -3123,15 +3206,9 @@ static ForeignLinkError foreign_link_static_finish(ForeignLink* output, const Fo
             if (result == FOREIGN_LINK_ERROR_NONE)
             {
                 memset(listed, 0, foreign->names.count);
-                for (uint32_t n = 0; n < options.dynamic_list_count; n += 1)
+                for (uint32_t n = 0; n < foreign->names.count; n += 1)
                 {
-                    const String8 text = options.dynamic_list[n];
-                    const uint32_t id = foreign_find_name(foreign, (const uint8_t*)text.pointer, (uint32_t)text.length,
-                                                          link_hash((const uint8_t*)text.pointer, text.length));
-                    if (id != 0)
-                    {
-                        listed[id - 1] = 1;
-                    }
+                    listed[n] = foreign_link_pattern_listed(options.dynamic_list, options.dynamic_list_count, foreign->names.bytes[n], foreign->names.length[n]) ? 1 : 0;
                 }
                 uint32_t count = 0;
                 for (uint32_t at = 0; at < foreign->names.count; at += 1)
@@ -3143,9 +3220,10 @@ static ForeignLinkError foreign_link_static_finish(ForeignLink* output, const Fo
                     const bool defined = symbol != 0 && (symbols->atom[symbol] != 0 || symbols->source[symbol] == BUSTER_LINK_SOURCE_ABSOLUTE);
                     const bool global = (flags & BUSTER_LINK_SYMBOL_BINDING) != BUSTER_LINK_SYMBOL_LOCAL;
                     const bool scripted = options.version_global_count != 0 || options.version_local_count != 0;
-                    const bool kept = !scripted ||
-                                      foreign_link_pattern_listed(options.version_globals, options.version_global_count, foreign->names.bytes[n], foreign->names.length[n]) ||
-                                      !foreign_link_pattern_listed(options.version_locals, options.version_local_count, foreign->names.bytes[n], foreign->names.length[n]);
+                    bool decided_global = false;
+                    const bool decided = foreign_link_pattern_decides(options.version_globals, options.version_global_count, options.version_locals,
+                                                                      options.version_local_count, foreign->names.bytes[n], foreign->names.length[n], &decided_global);
+                    const bool kept = !scripted || !decided || decided_global;
                     if (((listed[n] != 0 || options.export_dynamic) || (scripted && options.version_global_count != 0)) && kept && defined && global &&
                         (visibility == BUSTER_LINK_SYMBOL_DEFAULT || visibility == BUSTER_LINK_SYMBOL_PROTECTED))
                     {
@@ -3178,9 +3256,10 @@ static ForeignLinkError foreign_link_shared_finish(ForeignLink* output, const Fo
         const bool defined = symbol != 0 && (symbols->atom[symbol] != 0 || symbols->source[symbol] == BUSTER_LINK_SOURCE_ABSOLUTE);
         const bool global = (flags & BUSTER_LINK_SYMBOL_BINDING) != BUSTER_LINK_SYMBOL_LOCAL;
         const bool scripted = options.version_global_count != 0 || options.version_local_count != 0;
-        const bool kept = !scripted ||
-                          foreign_link_pattern_listed(options.version_globals, options.version_global_count, foreign->names.bytes[n], foreign->names.length[n]) ||
-                          !foreign_link_pattern_listed(options.version_locals, options.version_local_count, foreign->names.bytes[n], foreign->names.length[n]);
+        bool decided_global = false;
+        const bool decided = foreign_link_pattern_decides(options.version_globals, options.version_global_count, options.version_locals,
+                                                          options.version_local_count, foreign->names.bytes[n], foreign->names.length[n], &decided_global);
+        const bool kept = !scripted || !decided || decided_global;
         if (kept && defined && global && (visibility == BUSTER_LINK_SYMBOL_DEFAULT || visibility == BUSTER_LINK_SYMBOL_PROTECTED))
         {
             exports[count] = symbol;
