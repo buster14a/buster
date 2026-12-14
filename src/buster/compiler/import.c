@@ -18,12 +18,14 @@
 //     bytes, which the caller keeps for as long as the link and lets the link write: an executable patches atoms in
 //     place. Unallocated sections, notes and .sframe are dropped: GCC 16's crt objects have an .sframe, which lld copies
 //     and GNU ld merges, and which the representation has no class for (libc.a's .gnu.warning.* and .note.stapsdt go
-//     too). An init or fini array's .init_array.N or .fini_array.N gets priority N (link_add_priority). SHT_REL and
-//     SHT_PREINIT_ARRAY sections, and .ctors and .dtors, which linkers would move into the arrays reversed, are
-//     unsupported.
-//   - COMDAT groups (libc.a's DW.ref.__gcc_personality_v0 and .stapsdt.base): each becomes an ImportGroup with its
-//     sections, which are imported as any others; the caller keeps the first group of each signature and discards the
-//     rest. A group without GRP_COMDAT, and a section with SHF_GROUP in no group or in two, are unsupported.
+//     too). An init or fini array's .init_array.N or .fini_array.N gets priority N (link_add_priority), as a
+//     legacy .ctors.N/.dtors.N gets 65535-N in its array class (#5028; the conversion reverses their entries).
+//     SHT_REL and SHT_PREINIT_ARRAY sections are unsupported.
+//   - Groups (libc.a's DW.ref.__gcc_personality_v0 and .stapsdt.base are COMDAT): each becomes an ImportGroup with
+//     its sections, which are imported as any others; the caller keeps the first COMDAT group of each signature
+//     and discards the rest, while a group without GRP_COMDAT (clang's profile-instrumentation groups) is never
+//     deduplicated, its signature irrelevant (buster#5048). A section with SHF_GROUP in no group or in two, and a
+//     group with flags other than GRP_COMDAT or none, are unsupported.
 //   - Symbols: each one defined in an atom becomes a symbol of the given source there, with its name, value, size,
 //     type (an IFUNC's among them), binding and visibility; each absolute one (SHN_ABS), a symbol of source ABSOLUTE
 //     with its value and without an atom; each undefined one, a symbol of source NONE without an atom; and each section
@@ -123,15 +125,17 @@ struct ImportResult
     uint64_t offset;
 };
 
-// A COMDAT group (SHT_GROUP with GRP_COMDAT): its signature, the name of its symbol (or for a section symbol, of the
-// section), and its sections, `count` indices from `first` in ImportObject.group_sections. A link keeps one group of a
-// signature, the first, and discards its sections in the others.
+// A group (SHT_GROUP): its signature, the name of its symbol (or for a section symbol, of the section), `comdat`
+// when its flags are GRP_COMDAT, and its sections, `count` indices from `first` in ImportObject.group_sections. A
+// link keeps one COMDAT group of a signature, the first, and discards its sections in the others; a group without
+// GRP_COMDAT is kept whole and never deduplicated against another's.
 typedef struct ImportGroup ImportGroup;
 struct ImportGroup
 {
     String8 signature;
     uint32_t first;
     uint32_t count;
+    bool comdat;
 };
 
 // What import_object made of an object's sections and symbols, by their indices in the file: the atom each section
@@ -691,8 +695,7 @@ static uint8_t import_section_class(const Elf64_Shdr* header, String8 name, bool
     {
         result = BUSTER_LINK_CLASS_NONE;
     }
-    else if (type == SHT_REL || type == SHT_PREINIT_ARRAY || import_section_family(name, import_section_patterns[IMPORT_PATTERN_CTORS]) ||
-        import_section_family(name, import_section_patterns[IMPORT_PATTERN_DTORS]))
+    else if (type == SHT_REL || type == SHT_PREINIT_ARRAY)
     {
         *supported = false;
     }
@@ -714,6 +717,20 @@ static uint8_t import_section_class(const Elf64_Shdr* header, String8 name, bool
     {
         result = BUSTER_LINK_CLASS_EH_FRAME;
     }
+    // Legacy .ctors/.dtors (#5028): GNU ld's default script puts them in .init_array/.fini_array, .ctors.N sorting
+    // as priority 65535-N by SORT_BY_INIT_PRIORITY. The conversion reverses their entries (foreign_link.c).
+    else if ((type == SHT_PROGBITS || type == SHT_INIT_ARRAY) && import_section_family(name, import_section_patterns[IMPORT_PATTERN_CTORS]))
+    {
+        *supported = import_array_priority(name, import_section_patterns[IMPORT_PATTERN_CTORS], priority);
+        *priority = *priority == BUSTER_IMPORT_NO_PRIORITY ? *priority : UINT16_MAX - *priority;
+        result = BUSTER_LINK_CLASS_INIT_ARRAY;
+    }
+    else if ((type == SHT_PROGBITS || type == SHT_FINI_ARRAY) && import_section_family(name, import_section_patterns[IMPORT_PATTERN_DTORS]))
+    {
+        *supported = import_array_priority(name, import_section_patterns[IMPORT_PATTERN_DTORS], priority);
+        *priority = *priority == BUSTER_IMPORT_NO_PRIORITY ? *priority : UINT16_MAX - *priority;
+        result = BUSTER_LINK_CLASS_FINI_ARRAY;
+    }
     else if (type == SHT_INIT_ARRAY)
     {
         *supported = import_array_priority(name, import_section_patterns[IMPORT_PATTERN_INIT_ARRAY], priority);
@@ -730,6 +747,12 @@ static uint8_t import_section_class(const Elf64_Shdr* header, String8 name, bool
     }
     else if ((flags & SHF_EXECINSTR) != 0)
     {
+        // A writable and executable section ("awx", #5022) is refused rather than placed where its write
+        // flag is lost, as an executable stack is: no output section here is both.
+        if ((flags & SHF_WRITE) != 0)
+        {
+            *supported = false;
+        }
         const bool init = import_equal(name, import_section_patterns[IMPORT_PATTERN_INIT]);
         const bool fini = import_equal(name, import_section_patterns[IMPORT_PATTERN_FINI]);
         result = init ? BUSTER_LINK_CLASS_INIT : fini ? BUSTER_LINK_CLASS_FINI : BUSTER_LINK_CLASS_TEXT;
@@ -1197,8 +1220,8 @@ static __attribute__((unused)) ImportResult import_relocations(Link* link, const
     return result;
 }
 
-// Reads the object's COMDAT groups into object->groups and group_sections, in section order (see the orientation
-// comment): each SHT_GROUP section's flag word, which must be GRP_COMDAT alone; its sections, each within the table,
+// Reads the object's groups into object->groups and group_sections, in section order (see the orientation
+// comment): each SHT_GROUP section's flag word, which must be GRP_COMDAT or none; its sections, each within the table,
 // with SHF_GROUP and in no other group; and its signature, the name of its symbol (sh_info, in the symbol table sh_link
 // names), or for a section symbol, the section's. Every section with SHF_GROUP must be in a group. Both paths read the
 // groups this way: an object has a few.
@@ -1263,7 +1286,7 @@ static ImportResult import_object_groups(const ImportElf* elf, const ImportSymbo
             {
                 result = import_fail(IMPORT_ERROR_BOUNDS, header_offset);
             }
-            else if (flags != GRP_COMDAT)
+            else if (flags != GRP_COMDAT && flags != 0)
             {
                 result = import_fail(IMPORT_ERROR_UNSUPPORTED, header_offset);
                 result.type = header.sh_type;
@@ -1275,6 +1298,7 @@ static ImportResult import_object_groups(const ImportElf* elf, const ImportSymbo
                     .signature = signature,
                     .first = placed,
                     .count = 0,
+                    .comdat = flags == GRP_COMDAT,
                 };
                 object->group_count += 1;
             }
@@ -1428,7 +1452,7 @@ static __attribute__((unused)) ImportResult import_vector_groups_cached(const Im
         {
             result = import_fail(IMPORT_ERROR_BOUNDS, header_offset);
         }
-        else if (flags != GRP_COMDAT)
+        else if (flags != GRP_COMDAT && flags != 0)
         {
             result = import_fail(IMPORT_ERROR_UNSUPPORTED, header_offset);
             result.type = header.sh_type;
@@ -1440,6 +1464,7 @@ static __attribute__((unused)) ImportResult import_vector_groups_cached(const Im
                 .signature = signature,
                 .first = placed,
                 .count = 0,
+                .comdat = flags == GRP_COMDAT,
             };
             if (out_hashes != 0 && cached_hash)
             {
@@ -2110,8 +2135,9 @@ static bool import_vector_sections_mode(Link* link, const ImportElf* elf, uint32
             const uint32_t contents = import_lanes_equal(type, SHT_PROGBITS) | nobits | init_array | fini_array | unwind | import_lanes_equal(type, SHT_NOTE);
             group = import_lanes_equal(type, SHT_GROUP);
             const uint32_t excluded = import_lanes_have(flags, SHF_EXCLUDE);
-            unsupported = ~excluded & (import_lanes_equal(type, SHT_REL) | import_lanes_equal(type, SHT_PREINIT_ARRAY) | matches[IMPORT_PATTERN_CTORS] |
-                                       matches[IMPORT_PATTERN_CTORS_DOT] | matches[IMPORT_PATTERN_DTORS] | matches[IMPORT_PATTERN_DTORS_DOT]);
+            unsupported = ~excluded & (import_lanes_equal(type, SHT_REL) | import_lanes_equal(type, SHT_PREINIT_ARRAY) |
+                                       // A writable+executable section is refused, as the exact pass refuses it (#5022).
+                                       (import_lanes_have(flags, SHF_ALLOC) & import_lanes_have(flags, SHF_WRITE) & import_lanes_have(flags, SHF_EXECINSTR) & contents));
             const uint32_t dropped = excluded | ~import_lanes_have(flags, SHF_ALLOC) | group | import_lanes_equal(type, BUSTER_IMPORT_SHT_GNU_SFRAME) |
                                      matches[IMPORT_PATTERN_SFRAME];
             // import_section_class's order: each mask takes its lanes from what the ones before it left.
@@ -2122,10 +2148,16 @@ static bool import_vector_sections_mode(Link* link, const ImportElf* elf, uint32
         }
         const uint32_t eh_frame = left & (unwind | matches[IMPORT_PATTERN_EH_FRAME]);
         left &= ~eh_frame;
-        const uint32_t init_arrays = left & init_array;
-        left &= ~init_arrays;
-        const uint32_t fini_arrays = left & fini_array;
-        left &= ~fini_arrays;
+        // Legacy .ctors/.dtors (#5028) in the array classes, as the exact path classes them.
+        const uint32_t progbits = import_lanes_equal(type, SHT_PROGBITS);
+        const uint32_t ctors_init = left & (matches[IMPORT_PATTERN_CTORS] | matches[IMPORT_PATTERN_CTORS_DOT]) & (progbits | init_array);
+        left &= ~ctors_init;
+        const uint32_t dtors_fini = left & (matches[IMPORT_PATTERN_DTORS] | matches[IMPORT_PATTERN_DTORS_DOT]) & (progbits | fini_array);
+        left &= ~dtors_fini;
+        const uint32_t init_arrays = (left & init_array) | ctors_init;
+        left &= ~init_array;
+        const uint32_t fini_arrays = (left & fini_array) | dtors_fini;
+        left &= ~fini_array;
         const uint32_t tls = left & import_lanes_have(flags, SHF_TLS);
         left &= ~tls;
         const uint32_t code = left & import_lanes_have(flags, SHF_EXECINSTR);
@@ -2163,15 +2195,25 @@ static bool import_vector_sections_mode(Link* link, const ImportElf* elf, uint32
             // An init or fini array named other than .init_array and .fini_array has a priority, its name's number, read a
             // section at a time: an object has a few. A name that isn't a priority's is unsupported, as a type without a
             // class is.
-            prioritized = active & named & ((init_arrays & ~matches[IMPORT_PATTERN_INIT_ARRAY]) | (fini_arrays & ~matches[IMPORT_PATTERN_FINI_ARRAY]));
+            prioritized = active & named & ((init_arrays & ~matches[IMPORT_PATTERN_INIT_ARRAY]) | (fini_arrays & ~matches[IMPORT_PATTERN_FINI_ARRAY])) &
+                          ~(matches[IMPORT_PATTERN_CTORS] | matches[IMPORT_PATTERN_DTORS]);
             uint32_t numberless = 0;
             for (uint32_t rare = prioritized; rare != 0; rare &= rare - 1)
             {
                 const uint32_t lane = (uint32_t)__builtin_ctz(rare);
                 const Elf64_Shdr header = import_section_header(elf, first + lane);
-                const char* base = (init_arrays >> lane & 1) != 0 ? import_section_patterns[IMPORT_PATTERN_INIT_ARRAY] : import_section_patterns[IMPORT_PATTERN_FINI_ARRAY];
+                const bool ctor = (ctors_init >> lane & 1) != 0;
+                const bool dtor = (dtors_fini >> lane & 1) != 0;
+                const char* base = ctor ? import_section_patterns[IMPORT_PATTERN_CTORS] :
+                                   dtor ? import_section_patterns[IMPORT_PATTERN_DTORS] :
+                                   (init_arrays >> lane & 1) != 0 ? import_section_patterns[IMPORT_PATTERN_INIT_ARRAY] :
+                                                                   import_section_patterns[IMPORT_PATTERN_FINI_ARRAY];
                 String8 name = { 0 };
                 const bool numbered = import_section_name(elf, &header, &name) && import_array_priority(name, base, &priorities[lane]);
+                if (numbered && (ctor || dtor) && priorities[lane] != BUSTER_IMPORT_NO_PRIORITY)
+                {
+                    priorities[lane] = UINT16_MAX - priorities[lane];
+                }
                 numberless |= numbered ? 0 : 1u << lane;
             }
             classless = active & (unsupported | no_contents | read_only_nobits | mismatched | numberless);

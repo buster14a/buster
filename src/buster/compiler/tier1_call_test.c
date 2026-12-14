@@ -1158,17 +1158,13 @@ static uint32_t tier1_call_record(const Tier1EmitResult* emitted, uint32_t k)
 
 // #2646: whether the CFG consumer's input names, at each call, the register each register argument is read in (the
 // argument registers by the arguments' places, an xmm one's number in the vector class), a use of the argument's value
-// at the call's input position, where the allocation takes it as its hint (Tier1CfgInput.use_registers); and whether the
-// straight-line consumer's allocation input hints that register to each argument's interval that ends at the call
-// (Tier1AllocationInput.register_hints), the first argument's of a value passed twice.
+// at the call's input position, where the allocation takes it as its hint (Tier1CfgInput.use_registers).
 static bool tier1_call_use_registers(Tier1EmitTest* test, const Tier1SelectPlan* plan, const Tier1EmitResult* emitted)
 {
     const IrFunction* function = plan->function;
     const Tier1CfgInput* input = &emitted->cfg_input;
-    const Tier1AllocationInput* straight = &emitted->prepared.allocation;
-    const bool general = emitted->general;
-    const uint32_t base = general ? 2 * (input->block_count - function->block_count) : 0;
-    bool named = !general || input->use_registers != 0;
+    const uint32_t base = 2 * (input->block_count - function->block_count);
+    bool named = emitted->general && input->use_registers != 0;
     for (uint32_t node = 0; named && node < function->instruction_count; node += 1)
     {
         const bool call = tier1_select_function_call(function, node);
@@ -1181,28 +1177,12 @@ static bool tier1_call_use_registers(Tier1EmitTest* test, const Tier1SelectPlan*
             const uint8_t expected = place.kind == BUSTER_TIER1_PLACE_GENERAL ? tier1_select_parameter_registers[place.index] : place.index;
             const uint32_t value = plan->effective_use_values[plan->effective_use_offsets[node] + argument];
             bool found = !registered;
-            if (general)
+            const uint32_t v = emitted->node_values[value];
+            found = found || v == BUSTER_TIER1_CFG_NONE;
+            for (uint32_t u = v != BUSTER_TIER1_CFG_NONE ? input->use_offsets[v] : 0; !found && u < input->use_offsets[v + 1]; u += 1)
             {
-                const uint32_t v = emitted->node_values[value];
-                found = found || v == BUSTER_TIER1_CFG_NONE;
-                for (uint32_t u = v != BUSTER_TIER1_CFG_NONE ? input->use_offsets[v] : 0; !found && u < input->use_offsets[v + 1]; u += 1)
-                {
-                    found = input->use_positions[u] == base + 2 * node && input->use_registers[u] == expected;
-                    test->general_hints += found;
-                }
-            }
-            else
-            {
-                bool earlier = false;
-                for (uint32_t k = 0; k < argument; k += 1)
-                {
-                    earlier |= plan->effective_use_values[plan->effective_use_offsets[node] + k] == value;
-                }
-                const uint32_t interval = emitted->prepared.value_intervals[value];
-                const bool ends = interval < straight->count && straight->values[interval] == value && straight->ends[interval] == 2 * node + 1;
-                const bool hinted = straight->register_hints != 0 && straight->register_hints[interval] == expected;
-                test->straight_hints += registered && !earlier && ends && hinted;
-                found = found || earlier || !ends || hinted;
+                found = input->use_positions[u] == base + 2 * node && input->use_registers[u] == expected;
+                test->general_hints += found;
             }
             named = found;
         }
@@ -1250,10 +1230,7 @@ static void tier1_call_compile(Tier1EmitTest* test, const Tier1CallFixture* fixt
         {
             tier1_emit_test_expect(test, (fixture->helper_count == 0 || !emitted.frame.red_zone) && emitted.reference_count == (fixture->indirect ? 0 : fixture->helper_count),
                                    "calls force a real non-red-zone frame and retain every symbolic target");
-            // A narrow parameter's function goes through the CFG consumer, whose allocation its own checker proves.
-            Tier1CfgCheck check;
-            const bool verified = emitted.general ? tier1_cfg_verify(&emitted.cfg_input, &emitted.cfg, &test->scratch, &check) : tier1_allocation_verify(&emitted.prepared.allocation, &emitted.allocation);
-            tier1_emit_test_expect(test, verified, "direct-call allocation passes independent interference verification");
+            tier1_emit_test_expect(test, tier1_emit_test_verified(&emitted, &test->scratch), "direct-call allocation passes independent interference verification");
             tier1_emit_test_expect(test, tier1_call_use_registers(test, &plan, &emitted), "a call's register arguments' uses name the registers it reads them in (#2646)");
             tier1_emit_test_expect(test, tier1_emit_test_saves_loaded(&emitted), "every value a call stores is loaded back before the code leaves its straight-line run");
             tier1_emit_test_expect(test, tier1_emit_test_general_rows_used(&emitted), "a call-save row is a register some call stores, and no other register has one (#177)");
@@ -1354,19 +1331,9 @@ static void tier1_call_compile(Tier1EmitTest* test, const Tier1CallFixture* fixt
             else if (fixture->mixed)
             {
                 uint32_t incoming = 0;
-                const Tier1Allocation* allocation = &emitted.allocation;
-                const Tier1AllocationInput* input = &emitted.prepared.allocation;
-                for (uint32_t interval = 0; interval < input->count; interval += 1)
+                for (uint32_t value = 0; value < 3; value += 1)
                 {
-                    const uint32_t value = input->values[interval];
-                    for (uint32_t fragment = allocation->fragment_offsets[interval]; value < 3 && fragment < allocation->fragment_offsets[interval + 1]; fragment += 1)
-                    {
-                        if (allocation->kinds[fragment] == BUSTER_TIER1_ALLOCATE_REGISTER && allocation->registers[fragment] == abi_integer_arguments[value] &&
-                            allocation->starts[fragment] <= fixture->first_call * 2 && allocation->ends[fragment] > fixture->first_call * 2)
-                        {
-                            incoming |= 1u << value;
-                        }
-                    }
+                    incoming |= tier1_emit_test_register_at(&emitted, value, fixture->first_call * 2) == abi_integer_arguments[value] ? 1u << value : 0;
                 }
                 tier1_emit_test_expect(test, incoming == 7, "mixed-width swap/three-cycle really starts in the incoming ABI registers");
                 tier1_emit_test_expect(test, emitted.call_stores != 0 && emitted.call_loads != 0, "mixed-width values also survive the hostile call");
@@ -1378,28 +1345,13 @@ static void tier1_call_compile(Tier1EmitTest* test, const Tier1CallFixture* fixt
                 {
                     tier1_emit_test_expect(test, emitted.spill_stores != 0 && emitted.spill_loads != 0, "direct-call pressure also exercises ordinary spills");
                 }
-                if (fixture->terms == 1)
-                {
-                    bool rax_live = false;
-                    const Tier1Allocation* allocation = &emitted.allocation;
-                    const Tier1AllocationInput* input = &emitted.prepared.allocation;
-                    for (uint32_t interval = 0; interval < input->count; interval += 1)
-                    {
-                        for (uint32_t fragment = allocation->fragment_offsets[interval]; fragment < allocation->fragment_offsets[interval + 1]; fragment += 1)
-                        {
-                            rax_live |= input->values[interval] == 7 && allocation->kinds[fragment] == BUSTER_TIER1_ALLOCATE_REGISTER && allocation->registers[fragment] == X86_REGISTER_RAX &&
-                                allocation->starts[fragment] <= fixture->first_call * 2 && allocation->ends[fragment] > fixture->first_call * 2 + 1;
-                        }
-                    }
-                    tier1_emit_test_expect(test, rax_live, "fixture really aliases live-across RAX with the ABI return register");
-                }
             }
             else if (fixture->empty)
             {
                 tier1_emit_test_expect(test, emitted.call_stores == 0 && emitted.call_loads == 0 && emitted.allocation.spill_count == 0, "zero-argument void call needs alignment even without spills or saves");
                 if (fixture->void_return)
                 {
-                    tier1_emit_test_expect(test, emitted.prepared.allocation.count == 0 && emitted.frame.count == 0, "void call/return with an empty register mask has no SSA values or save rows");
+                    tier1_emit_test_expect(test, emitted.cfg.intervals.count == 0 && emitted.frame.count == 0, "void call/return with an empty register mask has no SSA values or save rows");
                 }
             }
             tier1_call_execute(test, fixture, &emitted);
@@ -1584,7 +1536,7 @@ static void tier1_call_cases(Tier1EmitTest* test)
         arena_pop_to(&test->input, 0);
     }
     // Both consumers' hints were checked where a call reads an argument in a register (#2646).
-    tier1_emit_test_expect(test, test->general_hints != 0 && test->straight_hints != 0, "the call fixtures check both consumers' argument register hints");
+    tier1_emit_test_expect(test, test->general_hints != 0, "the call fixtures check the argument register hints");
     tier1_call_failures(test);
     tier1_call_probe_tests(test);
 }

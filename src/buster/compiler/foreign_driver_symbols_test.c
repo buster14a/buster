@@ -181,9 +181,9 @@ static void foreign_driver_symbols_guarded(ForeignTestTally* tally)
                     }
                 }
                 SymbolId* ids = (SymbolId*)(memory + 5 * page) - count;
-                bool same = foreign_driver_symbols_vector(&link, range, 0) == count;
+                bool same = foreign_driver_symbols_vector(&link, range, 0, 0) == count;
                 memset(ids, 0xcc, count * sizeof(SymbolId));
-                const uint32_t filled = foreign_driver_symbols_vector(&link, range, ids);
+                const uint32_t filled = foreign_driver_symbols_vector(&link, range, ids, 0);
                 same = filled == count && memcmp(ids, expected, count * sizeof(SymbolId)) == 0;
                 foreign_test_expect(tally, same, "guarded counts and compact ordered IDs without temporaries", 0);
             }

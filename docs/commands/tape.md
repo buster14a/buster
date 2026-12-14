@@ -1283,6 +1283,29 @@ Run a few seeds after a change to the generator's values, registers or
 calls: its second form found the evictions `test-tape`'s case is for on its
 first seed, after every other check had passed.
 
+## Legacy SSE and the upper vector state (#5118)
+
+The path writes AVX-512 code that leaves the upper halves of ymm0 to ymm15
+dirty, and nothing before a later SSE instruction clears them. On Sapphire,
+Emerald and Granite Rapids each legacy (non-VEX) SSE instruction then costs
+about 100 cycles: 37 ns against 0.16 ns on an Emerald Rapids VM, even a
+register move. So where the function's target has AVX (`function_features`,
+which honours a `target` attribute), the path's 16-byte moves are VEX's
+`vmovdqu`, not `movdqu`: `tape_cc_move16`, through `tape_x_head`'s
+`BUSTER_TAPE_X_VEX`. That covers a record's copy (`tape_cc_copy_record`) and a
+16-byte vector's move (`tape_v_move`). Without AVX the encoding stays legacy.
+
+With CI's flags, the self-host's stage 2 smoke (`selfhost.yml`, 14 commands)
+on that VM went from 703.8 s to 119.0 s: test-lexer 302.6 to 43.4 s and
+test-baked-tables 89.3 to 9.4 s. `test-tape`'s `tape_test_vex_moves` counts
+both encodings in a copy and a move compiled for `x86-64` and `x86-64-v3`, and
+in a `target("avx")` function.
+
+Other legacy SSE the path writes isn't converted: `tape_v_encoding`'s other
+16-byte operations, and scalar floating code (`movsd`, `addsd`, conversions).
+None of it was hot in the self-host's profiles.
+[The measurements](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/selfhost-intel-legacy-sse-2026-12-14).
+
 ## Measuring
 
 Timings come from the 9700X under the lock, from a Release build, as

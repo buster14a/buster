@@ -694,29 +694,39 @@ cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/costs.c -o b
 build/costs --self-test --root .
 ```
 
-The five active tables were recollected on 30 November 2026 from all 60 suite
-logs of passing merge candidates 46336941182, 46336942997 and 46339686081, the
-first three with #3765, whose in-process compiles share their arenas and whose
-direct path's comparison runs in workers (#2658): their costs fell by half or
-more (TSan's driver parts 4,448 to 2,321, its comparison 1,032 to 143). Every
-heading has three samples in each active row. With the vector draw's items on
-the fastest qualifying CPUs, the slowest CPU the sanitizer rows drew is an EPYC
-9V74, so these tables' seconds are a 9V74's. Timed by the new tables, the deal
-by the 29 November tables and the new deal, both in the run order, gave the
-longest shards:
+The five active tables were recollected on 14 December 2026 (#4618) from all
+140 suite logs of the seven passing merge candidates from 49279099569 to
+49324264206. Every heading has seven samples in each row. The 30 November
+tables' costs had gone stale: `test-checker-asm` under ASan still cost 863.5 s,
+though it took 16.9 to 20.9 s in every one of the seven runs. The deal gave it
+`a2` alone, which ran that one command, while `a3` ran 852 to 1,034 s. The
+tables' seconds are now an 8370C's, the slowest CPU drawn. `costs refresh`
+then dropped the four headings #5001 deleted (the static and dynamic
+executables, the runtime snapshot, binding). The longest shard with 4 shards,
+the 30 November tables' deal against the new tables' deal, both timed by the
+new costs:
 
 | Row | Old deal | New deal |
 | --- | ---: | ---: |
-| `vector` plain | 240.0 | 237.0 |
-| `vector` ASan | 620.9 | 548.4 |
-| `vector` TSan | 909.2 | 847.3 |
-| `vector` MSan | 726.8 | 655.3 |
-| `native` plain | 389.9 | 379.6 |
+| `vector` plain | 661.9 | 420.1 |
+| `vector` ASan | 1,339.0 | 853.6 |
+| `vector` TSan | 1,869.8 | 1,176.4 |
+| `vector` MSan | 1,258.2 | 895.3 |
+| `native` plain | 801.0 | 634.5 |
 
-These are schedule predictions, not a candidate's measured time. The
-[record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/ci-costs-2658-2026-11-30)
-has the logs and the plans. The run order and the 29 November collect are in
-[its own record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/ci-run-order-2658-2026-11-29).
+These are schedule predictions, not a candidate's measured time. The tables'
+90th percentiles read about a sixth longer than the runs: TSan's old deal
+predicted 1,167 s on a 9V45 (0.65 of an 8370C) before that refresh, and its
+longest shard measured 924 to 1,076 s. The shard counts stayed 4. Each configuration's shards 2 to 4
+wait for item 1's product, so an item more costs 4 to 8 runner-minutes for the
+wait and its setup. With the new deal, MSan, whose suites start 413 to 564 s in,
+should end the sanitizer rows within about 100 s of the others. A fifth plain
+item would take 55 to 65 s off a pull request, the 420.1 s plan falling to
+337.8 s, for about 5 runner-minutes more, an eighth of its 45. The
+[record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/ci-costs-4618-2026-12-14)
+has the logs, every row's plans for 2 to 8 shards, and each item's timeline.
+The 30 November collect is in
+[its own record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/ci-costs-2658-2026-11-30).
 
 - **What a cost is.** A command's time times the CPUs it held (its heading's
   `[N CPUs]`, at most the runner's 4), in seconds: `parallel`'s unit. A
