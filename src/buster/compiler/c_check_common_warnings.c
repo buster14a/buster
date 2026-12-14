@@ -15536,7 +15536,7 @@ static bool check_common_chosen_spans(const CheckGraph* graph, const Parser* par
             {
                 const uint32_t live = through - first < 16 ? through - first : 16;
                 const uint32_t lanes = (1u << live) - 1;
-                uint32_t pending = lanes;
+                uint32_t pending;
                 const __m512i values = _mm512_maskz_loadu_epi32((__mmask16)lanes, depths + first);
                 const __m512i before = _mm512_alignr_epi32(values, _mm512_set1_epi32((int)previous), 15);
                 const __m512i codes = _mm512_maskz_loadu_epi8((__mmask64)lanes, kinds + first);
@@ -15586,7 +15586,7 @@ static bool check_common_chosen_spans(const CheckGraph* graph, const Parser* par
                 const uint32_t first = end > 64 ? end - 64 : 0;
                 const uint32_t live = end - first;
                 const uint64_t lanes = live == 64 ? UINT64_MAX : (UINT64_C(1) << live) - 1;
-                uint64_t pending = lanes;
+                uint64_t pending;
                 const __m512i codes = _mm512_maskz_loadu_epi8((__mmask64)lanes, kinds + first);
                 pending = _mm512_mask_cmpeq_epi8_mask((__mmask64)lanes, codes, _mm512_set1_epi8((char)PARSE_KIND_COMMA));
                 for (uint32_t q = query; q != 0 && (uint32_t)(sorted[q - 1] >> 32) >= first; q -= 1)
