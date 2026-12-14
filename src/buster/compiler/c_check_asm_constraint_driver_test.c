@@ -33,7 +33,7 @@ static void check_test_driver_asm_units(CheckTest* test, const char* clang, cons
         for (uint32_t mode = 0; lines && mode < 2; mode += 1)
         {
             arguments[0] = (char*)executable;
-            arguments[5] = mode == 1 ? "--scalar" : NULL;
+            arguments[5] = NULL;
             arguments[6] = NULL;
             char* actual = NULL;
             const int status = check_test_driver_spawn(arguments, &actual);

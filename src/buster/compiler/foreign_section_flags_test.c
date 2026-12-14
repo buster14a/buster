@@ -228,7 +228,7 @@ static void foreign_section_flags_test_case(ForeignTestTally* tally, const char*
         for (uint32_t l = 0; l < BUSTER_ARRAY_LENGTH(foreign_test_lanes); l += 1)
         {
             Foreign foreign;
-            foreign_run(&foreign, &command, path == 0 ? FOREIGN_PATH_EXACT : FOREIGN_PATH_VECTOR, foreign_test_lanes[l], 0);
+            foreign_run(&foreign, &command, foreign_test_lanes[l], 0);
             const bool resolved = foreign.failure.error == FOREIGN_ERROR_NONE && foreign.object_count == fixture->objects;
             foreign_test_expect(tally, resolved, "resolve excluded definitions without inventing references", fixture->name);
             for (uint32_t mode = 0; resolved && mode < 3; mode += 1)

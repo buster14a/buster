@@ -102,7 +102,6 @@ static void check_test_driver_return_calls(CheckTest* test, const char* clang, c
                 }
                 if (route == 2)
                 {
-                    arguments[used++] = "--scalar";
                 }
                 char* text = NULL;
                 const int status = check_test_driver_spawn(arguments, &text);

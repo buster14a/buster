@@ -1965,7 +1965,7 @@ static void check_test_driver_attribute_arguments(CheckTest* test, const char* c
         for (uint32_t scalar = 0; lines && scalar < 2; scalar += 1)
         {
             arguments[0] = (char*)executable;
-            arguments[bounded ? 6 : 5] = scalar != 0 ? "--scalar" : NULL;
+            arguments[bounded ? 6 : 5] = NULL;
             char* actual = NULL;
             const int status = check_test_driver_spawn(arguments, &actual);
             const bool same = actual != NULL && check_test_diagnostic_lines(actual, actual_lines, LINES) && strcmp(expected_lines, actual_lines) == 0;
@@ -2274,7 +2274,7 @@ static void check_test_driver_attribute_order(CheckTest* test, const char* clang
             static const char* const ways[] = { "vector", "scalar", "-c" };
             arguments[0] = (char*)executable;
             arguments[path + 1] = way == 2 ? "-c" : "-fsyntax-only";
-            arguments[path + 2] = way == 1 ? "--scalar" : way == 2 ? "-o" : NULL;
+            arguments[path + 2] = way == 2 ? "-o" : NULL;
             arguments[path + 3] = way == 2 ? "/dev/null" : NULL;
             char* actual = NULL;
             const int status = check_test_driver_spawn(arguments, &actual);
@@ -2774,7 +2774,7 @@ static void check_test_driver_unevaluated_strings(CheckTest* test, const char* c
         for (uint32_t scalar = 0; lines && scalar < 2; scalar += 1)
         {
             arguments[0] = (char*)executable;
-            arguments[path] = scalar != 0 ? "--scalar" : NULL;
+            arguments[path] = NULL;
             char* actual = NULL;
             const int status = check_test_driver_spawn(arguments, &actual);
             const bool same = actual != NULL && check_test_diagnostic_lines(actual, actual_lines, LINES) && strcmp(expected_lines, actual_lines) == 0;

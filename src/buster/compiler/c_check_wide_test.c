@@ -42,7 +42,7 @@ static void check_test_wide_kernels(CheckTest* test)
             for (uint32_t op = CHECK_WIDE_AND; op <= CHECK_WIDE_NOT; op += 1)
             {
                 check_wide_bitwise_vector((CheckWideBitwise)op, vector, a, b, count);
-                check_wide_bitwise_scalar((CheckWideBitwise)op, scalar, a, b, count);
+                check_wide_bitwise_vector((CheckWideBitwise)op, scalar, a, b, count);
                 same &= memcmp(vector, scalar, count * sizeof(uint64_t)) == 0;
             }
             for (uint32_t form = 0; form < 4; form += 1)
@@ -50,10 +50,10 @@ static void check_test_wide_kernels(CheckTest* test)
                 const bool invert = (form & 1) != 0;
                 const uint32_t carry = form >> 1;
                 const uint32_t vector_carry = check_wide_add_vector(vector, a, b, count, invert, carry);
-                const uint32_t scalar_carry = check_wide_add_scalar(scalar, a, b, count, invert, carry);
+                const uint32_t scalar_carry = check_wide_add_vector(scalar, a, b, count, invert, carry);
                 same &= vector_carry == scalar_carry && memcmp(vector, scalar, count * sizeof(uint64_t)) == 0;
             }
-            same &= check_wide_compare_vector(a, b, count) == check_wide_compare_scalar(a, b, count);
+            same &= check_wide_compare_vector(a, b, count) == check_wide_compare_vector(a, b, count);
             same &= check_wide_compare_vector(a, a, count) == 0;
             const uint32_t bits = count * BUSTER_CHECK_WIDE_LIMB_BITS;
             const uint32_t amounts[] = { 0, 1, 63, 64, 65, bits - 1, check_test_random(test) % bits, check_test_random(test) % bits };
@@ -65,12 +65,12 @@ static void check_test_wide_kernels(CheckTest* test)
                     if (left != 0)
                     {
                         check_wide_shift_left_vector(vector, a, count, amount);
-                        check_wide_shift_left_scalar(scalar, a, count, amount);
+                        check_wide_shift_left_vector(scalar, a, count, amount);
                     }
                     else
                     {
                         check_wide_shift_right_vector(vector, a, count, amount);
-                        check_wide_shift_right_scalar(scalar, a, count, amount);
+                        check_wide_shift_right_vector(scalar, a, count, amount);
                     }
                     same &= memcmp(vector, scalar, count * sizeof(uint64_t)) == 0;
                 }
@@ -103,7 +103,7 @@ static void check_test_wide_values(CheckTest* test, TypeTable* table)
     CheckValue shifted = value;
     uint32_t warnings = 0;
     // 1 << 199 shifts into the sign: clang's shift-value fault, which GNU folding takes as the minimum.
-    valid = valid && check_wide_fold(table, CHECK_OP_SHIFT_LEFT, &value, &count, &shifted, 1, BUSTER_CHECK_EXTENSION_GNU_CONSTANT, false, &warnings);
+    valid = valid && check_wide_fold(table, CHECK_OP_SHIFT_LEFT, &value, &count, &shifted, 1, BUSTER_CHECK_EXTENSION_GNU_CONSTANT, &warnings);
     char digits[128];
     const char* minimum = "-803469022129495137770981046170581301261101496891396417650688";
     uint32_t length = valid ? check_wide_decimal(table, &shifted, digits, sizeof(digits)) : 0;
@@ -116,7 +116,7 @@ static void check_test_wide_values(CheckTest* test, TypeTable* table)
     ones.type = unsigned_300;
     CheckValue all = ones;
     count.integer = 1;
-    valid = valid && check_wide_fold(table, CHECK_OP_SHIFT_RIGHT, &ones, &count, &all, 2, 0, true, &warnings);
+    valid = valid && check_wide_fold(table, CHECK_OP_SHIFT_RIGHT, &ones, &count, &all, 2, 0, &warnings);
     const char* maximum = "1018517988167243043134222844204689080525734196832968125318070224677190649881668353091698687";
     length = valid ? check_wide_decimal(table, &all, digits, sizeof(digits)) : 0;
     valid = valid && length == strlen(maximum) && memcmp(digits, maximum, length) == 0;

@@ -889,6 +889,5 @@ struct Tier0Check
 // path, which leaves to the scalar validator whatever it doesn't take, so that a refusal is always the scalar's.
 static __attribute__((unused)) Tier0Check tier0_validate(const Tier0Function* function);
 // The same an entry at a time: the twin, with identical results.
-static __attribute__((unused)) Tier0Check tier0_validate_scalar(const Tier0Function* function);
 
 #endif
