@@ -100,6 +100,7 @@ static const char* linker_options_single_dash(const char* argument, Arena* arena
         }
     }
     return result;
+}
 // A -z size value: a plain or 0x number, K/M/G scaling it by 1024 at each step, nothing left over.
 static bool linker_options_size(const char* text, uint64_t* size)
 {
