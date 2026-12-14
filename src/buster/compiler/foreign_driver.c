@@ -1376,7 +1376,8 @@ struct ForeignDriverRun
     // A command whose process exits once the link is done (link-foreign's, #4273): the link leaves its inputs' mappings
     // and its arenas to the process's exit, which tears the address space down once (a kworker, or the exit helper of
     // a process without lanes, #1444) rather than unmap them first while the caller waits. Never in a sanitizer build,
-    // whose leak check reads what the link kept.
+    // whose leak check reads what the link kept. Its output's mapping is not left: the writer unmaps it before it closes
+    // the output (executable_close, #5055).
     bool terminal;
     int result;
     LaneFlow* flow_override;
@@ -1740,7 +1741,6 @@ static int foreign_driver_link(ForeignDriverRun* run)
                 .stage = true,
                 .slot_sizes = slot_sizes,
                 .capture = run->capture,
-                .terminal = run->terminal && !run->capture_state && !BUSTER_SANITIZER_RESOURCES,
                 .names_nul_free = names_nul_free,
             },
             .strip_all = driver.strip_all,

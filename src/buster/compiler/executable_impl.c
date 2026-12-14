@@ -579,9 +579,10 @@ struct ExecutableFile
     // The output's size and mode when it existed and is written in place.
     uint64_t old_size;
     uint32_t old_mode;
+    // A MAP_SHARED writable mapping of the whole output (a multi-lane link's, ExecutableShared.mapped_output), which
+    // executable_close unmaps: until then it holds the output open for writing, as its descriptor does.
     uint8_t* mapped;
     uint64_t mapped_size;
-    bool keep_mapping;
     char path[BUSTER_EXECUTABLE_PATH_BYTES];
     char written_path[BUSTER_EXECUTABLE_PATH_BYTES + BUSTER_EXECUTABLE_TEMPORARY_NAME_BYTES];
 };
@@ -710,19 +711,23 @@ static bool executable_open(ExecutableFile* file, String8 path, bool replace, Ex
     return opened;
 }
 
-// Finishes the output: unmaps any shared output mapping first unless a kept terminal output will exit immediately,
-// then in place sets its size and mode if they changed; then closes it and, for a file written beside the output,
-// renames it over the output. If the link failed (`keep` false), removes what was written instead, but for a file of
-// another type, which was the user's. Returns whether it all succeeded.
+// Finishes the output: unmaps any shared output mapping first, then in place sets its size and mode if they changed;
+// then closes it and, for a file written beside the output, renames it over the output. If the link failed (`keep`
+// false), removes what was written instead, but for a file of another type, which was the user's. Returns whether it
+// all succeeded.
+//
+// The mapping goes here even in a process that exits next (link-foreign's, #4273), which leaves its inputs' mappings to
+// the exit: its reference to the file, opened for writing, keeps the output open for writing, so that an exec of the
+// output fails with ETXTBSY until the address space is torn down (#5055). That can be after the linker's parent has
+// seen it exit: whoever holds the last reference to the address space tears it down, such as a reader of the
+// process's /proc/PID/stat as it exits, the exit helper (#1444) or the kernel's worker where it takes the teardown. A
+// build that runs what it has just linked, as a configure check or a test does, must find the output closed.
 static bool executable_close(ExecutableFile* file, uint64_t size, bool keep, ExecutableResult* result)
 {
     bool kept = keep;
     if (file->mapped != 0)
     {
-        if (!(kept && file->keep_mapping))
-        {
-            munmap(file->mapped, file->mapped_size);
-        }
+        munmap(file->mapped, file->mapped_size);
         file->mapped = 0;
         file->mapped_size = 0;
     }
@@ -9780,13 +9785,14 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
         .zero_abs64 = shared != 0 && shared->scope == BUSTER_EXECUTABLE_SCOPE_IMPORTS && !shared->pie ? shared->dynamic_bits : 0,
         .checked = !proven,
     };
-    const bool keep_mapping = options->terminal && !BUSTER_SANITIZER_RESOURCES;
     if (ok)
     {
         executable_chunks(link, shared, layout, &patch, sequential ? -1 : descriptor, options, lane, lanes);
     }
     lane_sync();
-    if (ok && !keep_mapping && lanes > 1 && shared->mapped_output != 0 && layout->file_size >= BUSTER_EXECUTABLE_MAP_MIN_BYTES)
+    // The lanes drop the shared output mapping's pages in parallel, each its 2 MB blocks, so that lane 0's munmap in
+    // executable_close, which no link leaves to its process's exit (#5055), has only the mapping itself left to remove.
+    if (ok && lanes > 1 && shared->mapped_output != 0 && layout->file_size >= BUSTER_EXECUTABLE_MAP_MIN_BYTES)
     {
         const uint64_t mb2_blocks = layout->file_size >> 21;
         const Range64 drop = lane_range(mb2_blocks);
@@ -9861,11 +9867,7 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
             executable_hash_end(&hash, build_id);
             memcpy(result->build_id, build_id, BUSTER_EXECUTABLE_BUILD_ID_BYTES);
             const uint64_t build_id_offset = layout->sections[EXECUTABLE_SECTION_BUILD_ID].offset + sizeof(Elf64_Nhdr) + 4;
-            if (file->mapped != 0 && keep_mapping)
-            {
-                memcpy(file->mapped + build_id_offset, build_id, BUSTER_EXECUTABLE_BUILD_ID_BYTES);
-            }
-            else if (file->mapped != 0)
+            if (file->mapped != 0)
             {
                 const struct iovec piece = {
                     .iov_base = build_id,
@@ -9897,7 +9899,6 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
         if (opened)
         {
             result->write = file->write;
-            file->keep_mapping = keep_mapping;
             succeeded = executable_close(file, layout->file_size, written, result) && written;
             if (succeeded && options->capture != 0)
             {

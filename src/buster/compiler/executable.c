@@ -729,8 +729,6 @@ struct ExecutableOptions
     // padding on PROGBITS/NOBITS atoms, and optional capture destination for the emitted layout, hashes, and patch state.
     const uint64_t* slot_sizes;
     struct ExecutableCapture* capture;
-    // One-shot terminal CLI process exits immediately after linking; skips MADV_DONTNEED and munmap on mapped outputs.
-    bool terminal;
     // Caller guarantees every name in link->names has no interior NUL bytes within its declared length.
     bool names_nul_free;
 };
