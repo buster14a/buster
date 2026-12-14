@@ -260,7 +260,6 @@ typedef uint32_t FixupId;
 #define BUSTER_LINK_FIXUP_PC16 27
 #define BUSTER_LINK_FIXUP_GOT32 28
 #define BUSTER_LINK_FIXUP_KINDS 29
-#define BUSTER_LINK_FIXUP_KINDS 24
 // A fixup's kind is its BUSTER_LINK_FIXUP_KIND bits, and BUSTER_LINK_FIXUP_WIDE says its addend is in the side table.
 #define BUSTER_LINK_FIXUP_KIND 0x7f
 #define BUSTER_LINK_FIXUP_WIDE 0x80
