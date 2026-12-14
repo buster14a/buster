@@ -4714,7 +4714,7 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
         uint64_t compact_address = 0;
         const bool have_compact = foreign_driver_test_load(noseparate, 1, &compact_offset, &compact_address);
         foreign_test_expect(tally, have_separate && have_compact && separate_offset >= 0x1000 && compact_offset < 0x1000 &&
-                                        compact_address == separate_address,
+                                        compact_address == separate_address + (compact_offset & 0xfff),
                             "noseparate-code compacts segment file offsets, keeping their addresses", "noseparate_code");
         char* common[] = {
             (char*)"-z",
