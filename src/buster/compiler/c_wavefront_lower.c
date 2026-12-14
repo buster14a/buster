@@ -10664,40 +10664,16 @@ static uint64_t wf_lower_stmt_other_cold(WfEngine* eng, uint32_t p, uint32_t ctr
     const uint32_t body_end = eng->fn_body_end;
     const uint8_t k = kinds[p];
 
-    // Fast skip for side-effect-free `(void)0;`, `((void)(0));` (glibc NDEBUG assert), `(void)local;` (UNUSED_PARAMETER):
+    // Fast skip for rare side-effect-free `((void)(local));` (literal `((void)(0));`, `((void)0);`, `(void)x;`, `(void)(x);` are handled inline):
     if (__builtin_expect(k == WF_TOK_LPAREN, 0))
     {
-        uint32_t next_p = 0u;
         if (p + 8u < body_end && kinds[p + 1u] == WF_TOK_LPAREN && kinds[p + 2u] == WF_TOK_KW_VOID &&
             kinds[p + 3u] == WF_TOK_RPAREN && kinds[p + 4u] == WF_TOK_LPAREN &&
-            kinds[p + 6u] == WF_TOK_RPAREN && kinds[p + 7u] == WF_TOK_RPAREN && kinds[p + 8u] == WF_TOK_SEMI)
+            kinds[p + 5u] == WF_TOK_IDENT && kinds[p + 6u] == WF_TOK_RPAREN &&
+            kinds[p + 7u] == WF_TOK_RPAREN && kinds[p + 8u] == WF_TOK_SEMI &&
+            wf_bind_is_fast(eng->binds[datas[p + 5u]]))
         {
-            const uint8_t vk = kinds[p + 5u];
-            if (vk == WF_TOK_INT || (vk == WF_TOK_IDENT && wf_bind_is_fast(eng->binds[datas[p + 5u]])))
-            {
-                next_p = p + 9u;
-            }
-        }
-        else if (p + 4u < body_end && kinds[p + 1u] == WF_TOK_KW_VOID && kinds[p + 2u] == WF_TOK_RPAREN)
-        {
-            const uint8_t vk = kinds[p + 3u];
-            if (kinds[p + 4u] == WF_TOK_SEMI &&
-                (vk == WF_TOK_INT || (vk == WF_TOK_IDENT && wf_bind_is_fast(eng->binds[datas[p + 3u]]))))
-            {
-                next_p = p + 5u;
-            }
-            else if (p + 6u < body_end && vk == WF_TOK_LPAREN && kinds[p + 5u] == WF_TOK_RPAREN && kinds[p + 6u] == WF_TOK_SEMI)
-            {
-                const uint8_t ik = kinds[p + 4u];
-                if (ik == WF_TOK_INT || (ik == WF_TOK_IDENT && wf_bind_is_fast(eng->binds[datas[p + 4u]])))
-                {
-                    next_p = p + 7u;
-                }
-            }
-        }
-        if (next_p != 0u)
-        {
-            p = next_p;
+            p += 9u;
             const uint32_t top_bd = ctrl_sp > 0u ? (uint32_t)ctrl[ctrl_sp - 1u].target_bdepth : 0u;
             if (__builtin_expect(top_bd == 255u, 0))
             {
@@ -11476,28 +11452,39 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
         {
             p += 1u;
         }
-        else if (k == WF_TOK_LPAREN && p + 4u < body_end)
+        else if (k == WF_TOK_LPAREN)
         {
+            // Load tokens [p+1..p+8] (always within tile->kind's 64-byte tail pad) so 9-token `((void)(0));` is one 64-bit compare:
             uint64_t sig8 = 0u;
-            memcpy(&sig8, kinds + p, 8u);
-            const uint64_t pat_vv0 = (uint64_t)WF_TOK_LPAREN | ((uint64_t)WF_TOK_LPAREN << 8) | ((uint64_t)WF_TOK_KW_VOID << 16) |
-                                     ((uint64_t)WF_TOK_RPAREN << 24) | ((uint64_t)WF_TOK_INT << 32) | ((uint64_t)WF_TOK_RPAREN << 40) |
-                                     ((uint64_t)WF_TOK_SEMI << 48);
-            const uint64_t pat_v5 = (uint64_t)WF_TOK_LPAREN | ((uint64_t)WF_TOK_KW_VOID << 8) | ((uint64_t)WF_TOK_RPAREN << 16) |
-                                    ((uint64_t)WF_TOK_SEMI << 32);
-            const uint64_t pat_vp7 = (uint64_t)WF_TOK_LPAREN | ((uint64_t)WF_TOK_KW_VOID << 8) | ((uint64_t)WF_TOK_RPAREN << 16) |
-                                     ((uint64_t)WF_TOK_LPAREN << 24) | ((uint64_t)WF_TOK_RPAREN << 40) | ((uint64_t)WF_TOK_SEMI << 48);
-            if (p + 6u < body_end && (sig8 & UINT64_C(0x00ffffffffffffff)) == pat_vv0)
+            memcpy(&sig8, kinds + p + 1u, 8u);
+            const uint64_t pat_vv0_9 = (uint64_t)WF_TOK_LPAREN | ((uint64_t)WF_TOK_KW_VOID << 8) |
+                                       ((uint64_t)WF_TOK_RPAREN << 16) | ((uint64_t)WF_TOK_LPAREN << 24) |
+                                       ((uint64_t)WF_TOK_INT << 32) | ((uint64_t)WF_TOK_RPAREN << 40) |
+                                       ((uint64_t)WF_TOK_RPAREN << 48) | ((uint64_t)WF_TOK_SEMI << 56);
+            const uint64_t pat_vv0 = (uint64_t)WF_TOK_LPAREN | ((uint64_t)WF_TOK_KW_VOID << 8) |
+                                     ((uint64_t)WF_TOK_RPAREN << 16) | ((uint64_t)WF_TOK_INT << 24) |
+                                     ((uint64_t)WF_TOK_RPAREN << 32) | ((uint64_t)WF_TOK_SEMI << 40);
+            const uint32_t pat_v5 = (uint32_t)WF_TOK_KW_VOID | ((uint32_t)WF_TOK_RPAREN << 8) | ((uint32_t)WF_TOK_SEMI << 24);
+            const uint64_t pat_vp7 = (uint64_t)WF_TOK_KW_VOID | ((uint64_t)WF_TOK_RPAREN << 8) |
+                                     ((uint64_t)WF_TOK_LPAREN << 16) | ((uint64_t)WF_TOK_RPAREN << 32) |
+                                     ((uint64_t)WF_TOK_SEMI << 40);
+            if (__builtin_expect(sig8 == pat_vv0_9 && p + 8u < body_end, 1))
+            {
+                p += 9u;
+            }
+            else if (p + 6u < body_end && (sig8 & UINT64_C(0x0000ffffffffffff)) == pat_vv0)
             {
                 p += 7u;
             }
-            else if ((sig8 & UINT64_C(0x000000ff00ffffff)) == pat_v5 &&
-                     (kinds[p + 3u] == WF_TOK_INT || (kinds[p + 3u] == WF_TOK_IDENT && wf_bind_is_fast(eng->binds[datas[p + 3u]]))))
+            else if (p + 4u < body_end && ((uint32_t)sig8 & UINT32_C(0xff00ffff)) == pat_v5 &&
+                     ((uint8_t)(sig8 >> 16) == WF_TOK_INT ||
+                      ((uint8_t)(sig8 >> 16) == WF_TOK_IDENT && wf_bind_is_fast(eng->binds[datas[p + 3u]]))))
             {
                 p += 5u;
             }
-            else if (p + 6u < body_end && (sig8 & UINT64_C(0x00ffff00ffffffff)) == pat_vp7 &&
-                     (kinds[p + 4u] == WF_TOK_INT || (kinds[p + 4u] == WF_TOK_IDENT && wf_bind_is_fast(eng->binds[datas[p + 4u]]))))
+            else if (p + 6u < body_end && (sig8 & UINT64_C(0x0000ffff00ffffff)) == pat_vp7 &&
+                     ((uint8_t)(sig8 >> 24) == WF_TOK_INT ||
+                      ((uint8_t)(sig8 >> 24) == WF_TOK_IDENT && wf_bind_is_fast(eng->binds[datas[p + 4u]]))))
             {
                 p += 7u;
             }
