@@ -357,8 +357,11 @@ preservation uploads—are non-fatal (`continue-on-error: true`) and bounded to 
 transient artifact-finalizer outage falls back to local code generation or preserves a passing
 shard's evidence instead of failing the row.
 
-On the first attempt, a vector sanitizer owner and the address and memory checker helpers can reuse compiler
-objects from the nearest passing commit within eight first-parent links. Preparation checks each SHA in order
+On the first attempt, a vector sanitizer owner, the plain configuration's builder and the address and memory
+checker helpers can reuse compiler objects from the nearest passing commit within eight first-parent links. A pull
+request's plain builder reads them too, from the first-parent ancestry of its merge with its base, and publishes
+none: only a passing merge group's records reach a later candidate or pull request (#4617). Its plain
+configuration's other items set the same launcher, which the product's identity covers. Preparation checks each SHA in order
 for a completed successful merge-group run in this repository's queue workflow. Each builder starts at its own
 checkout and verifies the Git object hash of every intervening commit before following its first parent.
 It then verifies the artifact's run, SHA, row, attempt and GitHub archive digest. If there is no passing source
@@ -387,7 +390,12 @@ four steps, three of them `tools/ci/hosted-product.sh`'s:
 
 - `build`: the pragma oracle, the clang server and
   `./build.sh --config Release --jobs "$(nproc)"`, with the build step's checks
-  of `build/compiler`. A native row's shards run this same command. The
+  of `build/compiler`. The oracles build beside the compiler, at the lowest
+  priority, rather than before it (#4617): they were the step's first 10 to
+  12 s on every builder, and they take the CPU the build leaves idle, as while
+  its last part or the link runs alone. They are not cached, as on the 9700X
+  (above), and the row's products come from no cache. Their log follows the
+  build's, and their failure fails the step first. A native row's shards run this same command. The
   server's build exits 77 where a toolchain can't give it one copy of LLVM (a
   distribution's shared LLVM without clang's archives). With another clang that
   is a notice and no server, and the driver's checks run the oracle clang as
@@ -557,18 +565,20 @@ through one reusable workflow, `.github/workflows/drawn.yml`, whose `row` input
 names the job: `regressions` (`build.yml`'s build regressions, whose post-link
 bake runs the compiler), `bootstrap` (`selfhost.yml`'s), `tier1-problem`
 (`tier1-problem.yml`'s, which compiles the allocator's sources with
-`-march=native`), `fuzz` (`9700x.yml`'s three campaigns, one pool of 3 items, an
-item a campaign: `f1` the frontend, `f2` the ELF override, `f3` the crash-replay
-proof) and `sqlite-full` (the native plain row's SQLite suite). The row is a
+`-march=native`), `fuzz` (`9700x.yml`'s three campaigns, one item, `f1`, that
+runs the frontend, the ELF override and the crash-replay proof in one tree; see
+"In-process coverage-guided fuzzing") and `sqlite-full` (the native plain row's
+SQLite suite). The row is a
 row of `vector-draw.sh`'s table (`BUSTER_DRAW_ROW`), which gives its
 configuration and items; its artifacts, REST ledgers and job names are the
 row's (`fuzz-ATTEMPT-...`, `Vector draw 1, candidate 2 (fuzz)`), so they never
-meet a hosted row's or another job's. The draws are the rows': 3 candidates per
-item first (3, or 9 for the fuzz campaigns), then 4, 5 and 5 per item still
-missing, a collector each, and a verdict, `Vector row verdict (ROW)`, which is
-the job's credit. Its item sets no sanitizer: each job's own settings (the
-self-host bootstrap's, the campaigns' `address` and entry) are set once the
-item is taken, its steps run only for the candidate that holds it, and its
+meet a hosted row's or another job's. The draws are the rows': 3 candidates for
+the job's one item first, then 4, 5 and 5 while it is missing, a collector each,
+and a verdict, `Vector row verdict (ROW)`, which is the job's credit. Its item
+sets no sanitizer: each job's own settings (the self-host bootstrap's, the
+campaigns' `address` for the explicit vector target, each campaign's entry its
+build step's) are set once the item is taken, its steps run only for the
+candidate that holds it, and its
 evidence is the probe's CPU and its steps' pass, with no product or kernels'
 run. A job without a qualifying CPU after the last draw fails as incomplete,
 where before #2924 the self-host bootstrap skipped itself on such a runner and
@@ -768,14 +778,16 @@ The daily/full pool's twelve product consumers raise its first-attempt bound
 to 34. The native row (#2924), which runs outside pull requests, has no product
 consumers: its four collectors and two quota samples make at most 10, under its
 16-request bound (the formula's, which counts three product consumers). A drawn
-AVX-512 job (`drawn.yml`) has none either: at most 10, the fuzz campaigns'
-bound 14. So a pull request that runs the build regressions, the self-host
-bootstrap and Tier 1's problem interchange beside its vector row adds at most
-30, and a merge-queue candidate that calls all three and runs the campaigns
-beside its two rows uses at most 88 requests for the draws (34 + 10 + 14 + 30).
-The optional first-parent object handoff adds at most nine on the first attempt, bringing the candidate total
-to 97. Preparation looks up one completed queue run and up to three named row artifacts. Each of the five
-eligible builders downloads one archive at most. A miss takes the cold build path without polling. Job lists larger than their allowance remain unknown; they do not
+AVX-512 job (`drawn.yml`) has none either: at most 10, its bound, the fuzz
+campaigns' too since their one item (#4616; 14 for their three). So a pull
+request that runs the build regressions, the self-host bootstrap and Tier 1's
+problem interchange beside its vector row adds at most 30, and a merge-queue
+candidate that calls all three and runs the campaigns beside its two rows uses
+at most 84 requests for the draws (34 + 10 + 10 + 30).
+The optional first-parent object handoff adds at most eleven on the first attempt, bringing the candidate total
+to 99. Preparation looks up one completed queue run and up to four named row artifacts. Each of the six
+eligible builders downloads one archive at most. A pull request's adds three: one queue run, the plain row's
+artifact and its builder's download. A miss takes the cold build path without polling. Job lists larger than their allowance remain unknown; they do not
 extend the budget or permit a partial list to establish that a job is absent.
 
 Failed-job and full reruns need additional job identity reads: the jobs API
@@ -1155,8 +1167,8 @@ on 2026-11-10). It works like this:
   - Its tests and fuzz campaigns don't start when the policy job fails.
   - Its first failing row cancels the other rows, and within a row its first
     failing shard or vector draw cancels the rest.
-  - Its first failing fuzz campaign cancels the other candidates of its draw
-    (`drawn.yml`'s draws fail fast), and with them the campaigns they hold.
+  - Its first failing fuzz campaign stops the fuzz job, which runs the
+    campaigns in order (#4616; `drawn.yml`'s draws fail fast too).
   - Within a shard, its first failing command stops the shard (`parallel
     --fail-fast`, #2703): nothing more starts, and the commands beside it are
     killed.
@@ -1218,8 +1230,8 @@ on 2026-11-10). It works like this:
     sharded row (a `native` sanitizer row, an `x86-64` row, a native row's
     shard) counts for nothing either way (#2032, #2924). It also requires the
     vector pool's verdict and the fuzz campaigns' verdict (`libFuzzer (ASan +
-    UBSan + leaks) / Vector row verdict (fuzz)`, which requires each campaign's
-    pass) to have completed successfully, each exactly once.
+    UBSan + leaks) / Vector row verdict (fuzz)`, which requires its one item's
+    pass, every campaign's) to have completed successfully, each exactly once.
   - Each auxiliary workflow the selector named must have run at least one job,
     and every job it ran must have succeeded, but the skipped jobs of its drawn
     job's draws (`Vector draw ...`, the later draws when an earlier one held
@@ -2120,16 +2132,26 @@ BUSTER_FUZZ_AVAILABLE=1 BUSTER_FUZZ_ENTRY=tests/fuzz/entry_override.c ./build.sh
 ```
 
 The file is included in the driver unit after the module interfaces, so it can
-call their APIs directly. The shipped override exercises the ELF object/shared
-header reader. It is an actual replacement for the default frontend callback.
-Do not retain borrowed input pointers after the callback returns.
+call their APIs directly. Its definition is that unit's alone (#4616): every
+other unit's command is the same for every entry, so one fuzzing tree serves
+them all, and switching `BUSTER_FUZZ_ENTRY` recompiles `main.c` and relinks.
+The shipped override exercises the ELF object/shared header reader. It is an
+actual replacement for the default frontend callback. Do not retain borrowed
+input pointers after the callback returns.
 
 Hosted CI runs bounded frontend and ELF campaigns with seed 133, original C
 seeds and newly compiled original ELF fixtures. Merge-queue candidates (main
 pushes before the queue) run 10,000 inputs per campaign; scheduled/manual runs use 100,000. A third, deliberately
 crashing entry proves the override, saved crash bytes and exact-input replay.
-All three jobs retain their corpora, crash inputs, logs, compile commands and
-matching executable, and on those runs must pass before hardware qualification can start.
+One drawn job runs the three campaigns in order in one tree for the explicit
+vector target (#4616): the frontend's build makes the tree, and each later
+campaign's build must compile `main.c` alone, or the step fails. A later
+campaign runs once the tree is built, even after an earlier campaign failed.
+Every run keeps each campaign's corpus, crash inputs, fuzzer and build logs
+(`RUNNER_TEMP/fuzz-CAMPAIGN`) and the sanitizer reports and detector proofs; a
+failed run alone keeps the executables, about 115 MB each (the tree's last and
+each failed campaign's own), with the compile commands. The campaigns must pass
+on those runs before hardware qualification can start.
 
 ## Hosted toolchain delivery
 

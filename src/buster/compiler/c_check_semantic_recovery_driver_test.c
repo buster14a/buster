@@ -97,7 +97,7 @@ static void check_test_driver_attribute_recovery(CheckTest* test, const char* cl
                 for (uint32_t mode = 0; lines && mode < 3; mode += 1)
                 {
                     arguments[0] = (char*)executable;
-                    arguments[7] = mode == 1 ? "--scalar" : NULL;
+                    arguments[7] = NULL;
                     bool preserved = true;
                     if (mode == 2)
                     {
@@ -191,7 +191,6 @@ static void check_test_driver_alias_redefinition(CheckTest* test, const char* cl
                     uint32_t count = 7;
                     if (mode == 1 || mode == 3)
                     {
-                        actual_arguments[count++] = "--scalar";
                     }
                     if (mode >= 4)
                     {
@@ -1604,7 +1603,6 @@ static void check_test_driver_semantic_recovery(CheckTest* test, const char* cla
                     char** spawned = arguments;
                     if (mode == 1)
                     {
-                        arguments[at++] = "--scalar";
                         arguments[at] = NULL;
                     }
                     else if (mode_lanes[mode] != NULL)
@@ -1645,7 +1643,7 @@ static void check_test_driver_semantic_recovery(CheckTest* test, const char* cla
         for (uint32_t scalar = 0; made && scalar < 2; scalar += 1)
         {
             unlink(object);
-            char* arguments[] = { (char*)executable, "-std=gnu17", "-c", source, "-o", object, scalar != 0 ? "--scalar" : NULL, NULL };
+            char* arguments[] = { (char*)executable, "-std=gnu17", "-c", source, "-o", object, NULL, NULL };
             char* text = NULL;
             const int status = check_test_driver_spawn(arguments, &text);
             const bool written = access(object, F_OK) == 0;

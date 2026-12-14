@@ -136,7 +136,6 @@ static void cc_mixed_versioned_archive(CCCompatibilityTest* test)
                 arguments[count++] = lanes == 0 ? "1" : "3";
                 if (scalar != 0)
                 {
-                    arguments[count++] = "--scalar";
                 }
                 arguments[count] = NULL;
                 cc_mixed_command(test, cases[c].name, arguments, NULL, true);
@@ -328,7 +327,7 @@ static int driver_mixed_tests(const char* compiler, const char* clang)
             { "main.c", "answer.s", "-o", "program" },
             { "main.c", "answer.S", "-DBASE=40", "-o", "program" },
             { "main.c", "answer.S", "extra.S", "-DBASE=40", "--lanes", "4", "-o", "program" },
-            { "main.c", "answer.s", "--scalar", "--lanes", "1", "-o", "program" },
+            { "main.c", "answer.s", "--lanes", "1", "-o", "program" },
             { "main.c", "answer.s", "--lanes", "4", "--worker-budget", "1", "-o", "program" },
             { "main.c", "answer.s", "--lanes", "4", "--worker-budget", "2", "-o", "program" },
             { "main.c", "answer.s", "-g", "-o", "program" },

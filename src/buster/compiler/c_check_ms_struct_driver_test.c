@@ -40,7 +40,7 @@ static void check_test_driver_ms_diagnostics(CheckTest* test, const char* clang,
             for (uint32_t scalar = 0; scalar < 2; scalar += 1)
             {
                 arguments[0] = (char*)executable;
-                arguments[mode != 0 ? 6 : 5] = scalar != 0 ? "--scalar" : NULL;
+                arguments[mode != 0 ? 6 : 5] = NULL;
                 char* actual = NULL;
                 const int result = check_test_driver_spawn(arguments, &actual);
                 const uint64_t length = expected != NULL ? strcspn(expected, "\n") : 0;
@@ -66,7 +66,7 @@ static void check_test_driver_ms_diagnostics(CheckTest* test, const char* clang,
     for (uint32_t scalar = 0; written && scalar < 2; scalar += 1)
     {
         const bool seeded = parse_test_write(object, "preserve", 8);
-        char* arguments[] = { (char*)executable, "-std=gnu17", "-w", "-c", path, "-o", object, scalar != 0 ? "--scalar" : NULL, NULL };
+        char* arguments[] = { (char*)executable, "-std=gnu17", "-w", "-c", path, "-o", object, NULL, NULL };
         char* text = NULL;
         const int status = seeded ? check_test_driver_spawn(arguments, &text) : 0;
         check_test_expect(test, status != 0 && text != NULL && strstr(text, "ms_struct bit-field storage with non-power-of-two size is not supported") != NULL &&
@@ -149,7 +149,7 @@ static void check_test_driver_ms_abi(CheckTest* test, const char* clang, const c
             {
                 snprintf(objects[producer][part], sizeof(objects[producer][part]), "%s/ms-struct-%u-%u.o", directory, producer, part);
                 char* arguments[] = { (char*)(producer == 0 ? clang : executable), "-std=gnu17", tier != 0 ? "-O2" : "-O0", "-c", sources[part], "-o",
-                                      objects[producer][part], producer == 2 ? "--scalar" : NULL, NULL };
+                                      objects[producer][part], NULL };
                 char* text = NULL;
                 compiled[producer][part] = check_test_driver_spawn(arguments, &text) == 0;
                 check_test_expect(test, compiled[producer][part], "Microsoft record definitions and fixed layout assertions compile");

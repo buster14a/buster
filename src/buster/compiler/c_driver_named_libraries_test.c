@@ -279,7 +279,8 @@ static void cc_mixed_shadowed_names(CCCompatibilityTest* test)
                                   "./libpz4194.so", "-Wl,--no-as-needed", "-Wl,-rpath,$ORIGIN", "-MMD", "-MF", "keep.d", "-o", "program", NULL };
     cc_mixed_refusal(test, "a library's reference after an eclipsed library doesn't need it", after, "undefined reference to 'sp4194'");
     const char* const shared[] = { "named-main.c", "-static", "-L.", "-l:libnoname1470.so", "-MMD", "-MF", "keep.d", "-o", "program", NULL };
-    cc_mixed_refusal(test, "a static link refuses a shared library -l:<file> names", shared, "static output cannot use");
+    // As GNU ld words it: the link of a C unit alone is the foreign objects' too (#5001).
+    cc_mixed_refusal(test, "a static link refuses a shared library -l:<file> names", shared, "attempted static link of dynamic object");
     // A script -l:<file> names in a static link: an archive is linked, and a shared library refused, needed or not, as
     // GNU ld and lld refuse a static link of a dynamic object.
     const bool scripts = cc_compat_write(test, "libstatic4197.so", "GROUP ( libchoice1470.a )\n") &&
@@ -1894,7 +1895,7 @@ static void cc_mixed_named_libraries(CCCompatibilityTest* test)
         { "main.c", "-L.", "-larchiveonly1470", "-o", "program", NULL },
         { "main.c", "-L", ".", "-l", "archiveonly1470", "-o", "program", NULL },
         { "main.c", "-L.", "-l:libanswer.a", "-o", "program", NULL },
-        { "main.c", "-L.", "-larchiveonly1470", "--scalar", "--lanes", "1", "-o", "program", NULL },
+        { "main.c", "-L.", "-larchiveonly1470", "--lanes", "1", "-o", "program", NULL },
         { "main.c", "-lhead1470", "named-extra.c", "-ltail1470", "-L.", "--lanes", "4", "--worker-budget", "2", "-o", "program", NULL },
         { "main.c", "-L.", "-lhead1470", "-ltail1470", "-g", "-o", "program", NULL },
         { "named-main.c", "-L.", "-lfirst1470", "-lsecond1470", "-o", "program", NULL },
@@ -1908,7 +1909,7 @@ static void cc_mixed_named_libraries(CCCompatibilityTest* test)
         { "named-main.c", "-DEXPECTED=17", "-static", "-L.", "-lscript2548", "-o", "program", NULL },
         { "named-main.c", "-DEXPECTED=17", "-L.", "-lscript2548", "-static", "-o", "program", NULL },
         { "named-main.c", "-DEXPECTED=17", "-static-pie", "-L.", "-lscript2548", "-o", "program", NULL },
-        { "named-main.c", "-DEXPECTED=17", "-L.", "-l:libscript2548.a", "--scalar", "--lanes", "1", "-o", "program", NULL },
+        { "named-main.c", "-DEXPECTED=17", "-L.", "-l:libscript2548.a", "--lanes", "1", "-o", "program", NULL },
         { "named-main.c", "-DEXPECTED=17", "-static", "-L.", "-lshort2548", "-o", "program", NULL },
         { "named-main.c", "-DEXPECTED=17", "-L.", "-l:libchoice1470.a", "-o", "program", NULL },
         { "main.c", "-L.", "-l:named-renamed.data", "-o", "program", NULL },

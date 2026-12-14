@@ -123,7 +123,7 @@ static void check_test_program_fences(CheckTest* test, const char* clang)
         Arena output = arena_reserve(UINT64_C(1) << 26);
         Arena bytes = arena_reserve(UINT64_C(1) << 22);
         Arena scratch = arena_reserve(UINT64_C(1) << 26);
-        const ParseOptions parsing = { .scalar = path == 0 };
+        const ParseOptions parsing = { };
         const CheckOptions checking = { 0 };
         CheckInput input = { 0 };
         CheckStream stream = { 0 };
@@ -139,7 +139,7 @@ static void check_test_program_fences(CheckTest* test, const char* clang)
                      check_asms_run(&asms, &input, &stream, &types.table, &input_arena, &scratch);
         const CheckProgramOptions options = { .initializers = &plans, .asms = &asms, .identifiers = &identifiers };
         ready = ready && check_program(&program, &parser, &input, &stream, &types.table, options, &input_arena, &scratch) &&
-                check_program_emit(&code, &program, &parser, &identifiers, (LinkCapacity){ 0 }, path == 0, &output, &bytes, &scratch, NULL, NULL, false, true);
+                check_program_emit(&code, &program, &parser, &identifiers, (LinkCapacity){ 0 }, &output, &bytes, &scratch, NULL, false, true);
         const char* const way = path == 0 ? "scalar" : "vector";
         char description[192];
         snprintf(description, sizeof(description), "fences: the functions lower by the %s path", way);
