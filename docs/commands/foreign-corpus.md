@@ -6,7 +6,7 @@ requirements. [Command index](README.md).
 
 ## Foreign corpus test
 
-`./build/compiler test-foreign-corpus [--sqlite DIR] [--lua DIR] [--self DIR]
+`./build/compiler test-foreign-corpus [--sqlite DIR] [--lua DIR] [--self DIR] [--llvm DIR]
 [--compilers LIST] [--linkers LIST] [--directory PATH] [--keep]` is #86's
 differential test of `link-foreign`, and #394's. Each program of its corpus is
 compiled by each compiler of `--compilers` (gcc and clang) at -O2, their
@@ -63,9 +63,18 @@ relocate it relative to the IFUNC's stub (each such row of mold's must be one
 of `link-foreign`'s stub pointers, one for one, by the IFUNC's resolver);
 lld leaves an `R_X86_64_64` to a library's data that it scanned before the
 reference that copies it symbolic, gives a function that code both calls and
-loads from the GOT a second slot, and writes an IFUNC whose address is taken
-as a function of no size at its stub; both keep the symbols of `libc.a`'s
-`.gnu.warning` sections, which `link-foreign` leaves out with them. Any other
+loads from the GOT a second slot, writes an IFUNC whose address is taken
+as a function of no size at its stub, relaxes a GOT load of a name the output
+defines to its address where `link-foreign` and GNU ld keep the slot, and
+binds a vague-linkage definition's references symbolic where `link-foreign`
+binds one locally; both keep the symbols of `libc.a`'s
+`.gnu.warning` sections, which `link-foreign` leaves out with them. A weak
+definition whose copies in the inputs differ in size (a header instantiation
+compiled differently in different members) is kept from another input than
+another linker keeps it from, and a member extracted for a vague-linkage name
+another loaded member also defines — by mold in one archive's index order, by
+`link-foreign` in another's — brings definitions the other linkers leave out;
+both are counted as documented. Any other
 row one side has alone fails the test, and the first 12 are printed.
 
 The corpus is two original programs, always: C, of three translation units
@@ -75,7 +84,16 @@ destructors, a weak reference, a `__start_`/`__stop_` registry and two
 IFUNCs (an `ifunc` attribute's and `target_clones`'), called, loaded from the
 GOT and pointed to from data, whose pointers must compare equal; and C++,
 of two translation units, with iostream, exceptions across them, RTTI,
-templates in COMDAT groups, inline variables and a thread. With `--sqlite DIR`
+templates in COMDAT groups, inline variables and a thread. With `--llvm DIR`
+(an LLVM installation prefix, its `include/` and `lib/` beside `bin/`), three
+more, compiled by clang alone: `llvm`, an original C++ fixture that parses,
+verifies and reassociates IR, writes and rereads bitcode, emits an object file
+with the native target machine, reads it back and JIT-compiles a function with
+MCJIT, linked against the shared `libLLVM` (the static kinds left out: no
+archive of the whole of libLLVM is shipped beside it); `llvm-clang`, the same
+shape over libclang's C API (`-lclang`), likewise dynamic kinds only; and
+`llvm-support`, over `libLLVMSupport.a` and `libLLVMDemangle.a` alone (JSON,
+memory buffers, paths and demangling), linked in every kind. With `--sqlite DIR`
 the SQLite amalgamation's shell (`sqlite3.c` and `shell.c`), with `--lua DIR`
 Lua's interpreter (its library as an archive) and with `--self DIR` this
 repository's compiler, built by clang alone, join it, each with runs of its

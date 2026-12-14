@@ -33,11 +33,6 @@ requirements. [Command index](README.md).
   `--discard-none` keeps even those, and `--exclude-libs=LIBS` (`ALL`
   included) hides a matching archive member's definitions in a shared
   library (#5034). It writes every kind (#394): static executables (with `libc.a` or
-=======
-  `DT_BIND_NOW` with `DF_BIND_NOW` and, in a PIE, `DF_1_NOW` (#4908), and whose `-b binary` embeds each
-  following input as a synthetic object with `_binary_<mangled name>_start`/`_end`/`_size` symbols (#5034).
-  It writes every kind (#394): static executables (with `libc.a` or
->>>>>>> origin/main
   without libc, `-static`), static PIEs (`-static -pie`), dynamic PIEs (`-pie`),
   position-dependent dynamic executables (`-no-pie`, #1503: `ET_EXEC` at a
   fixed address with the interpreter; the last of `-pie` and `-no-pie` counts,
@@ -68,7 +63,11 @@ requirements. [Command index](README.md).
   on, the last against `--allow-shlib-undefined`), and `--dynamic-list FILE` exports its listed defined
   names in a dynamic executable's and a static PIE's `.dynsym` (#4955);
   `-rpath-link DIRS` is searched first for DT_NEEDED names in that check,
-  as GNU ld searches them (#4958). In a `-T` script, a section whose `AT`
+  as GNU ld searches them (#4958). `-Map FILE`, `--print-map` and `--cref`
+  write GNU ld's map after a successful link (#5034): memory configuration,
+  output sections with their input sections, discarded input sections, and
+  the cross-reference table with `--cref`; the format is an approximation of
+  GNU ld's, for diagnostics. In a `-T` script, a section whose `AT`
   breaks the LMA delta of the sections before it starts its own `PT_LOAD`
   with `p_paddr` its LMA and a VMA-congruent file offset, and keeps its
   flags (#5054).
