@@ -44,6 +44,8 @@ typedef enum ForeignDriverTestFixture
     FOREIGN_DRIVER_TEST_LTO_CALL,
     FOREIGN_DRIVER_TEST_SCRIPT_SORT,
     FOREIGN_DRIVER_TEST_NOTE,
+    FOREIGN_DRIVER_TEST_WRAP_MAIN,
+    FOREIGN_DRIVER_TEST_WRAP_LIB,
     FOREIGN_DRIVER_TEST_FIXTURES,
 } ForeignDriverTestFixture;
 
@@ -84,6 +86,20 @@ static const ForeignDriverTestSource foreign_driver_test_sources[FOREIGN_DRIVER_
         .text = ".section .text.start,\"ax\",@progbits\n.globl _start\n.type _start,@function\n_start:\n"
                 "mov $1,%edi\nlea driver_note(%rip),%rax\ntest %rax,%rax\nje 1f\nmov 4(%rax),%edi\n1:\nmov $60,%eax\nsyscall\n.size _start,.-_start\n"
                 ".section .note.fdriver,\"a\",@note\n.globl driver_note\ndriver_note:\n.long 1\n.long 42\n.section .note.GNU-stack,\"\",@progbits\n",
+    },
+    // --wrap's pair (#5034): _start exits with wrap(value) + value, the wrapper adding 100 to the real one.
+    [FOREIGN_DRIVER_TEST_WRAP_MAIN] = {
+        .name = "fdriver_wrap_main",
+        .text = ".section .text.start,\"ax\",@progbits\n.globl _start\n.type _start,@function\n_start:\n"
+                "call driver_wrapped\nmov %eax,%ebx\ncall __real_driver_wrapped\nadd %ebx,%eax\nmov %eax,%edi\nmov $60,%eax\nsyscall\n"
+                ".section .note.GNU-stack,\"\",@progbits\n",
+    },
+    [FOREIGN_DRIVER_TEST_WRAP_LIB] = {
+        .name = "fdriver_wrap_lib",
+        .text = ".text\n.globl driver_wrapped\n.type driver_wrapped,@function\ndriver_wrapped:\nmov $10,%eax\nret\n"
+                ".globl __wrap_driver_wrapped\n.type __wrap_driver_wrapped,@function\n__wrap_driver_wrapped:\n"
+                "push %rbx\ncall __real_driver_wrapped\nadd $100,%eax\npop %rbx\nret\n"
+                ".section .note.GNU-stack,\"\",@progbits\n",
     },
     [FOREIGN_DRIVER_TEST_DEAD] = {
         .name = "fdriver_dead",
@@ -3467,6 +3483,31 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
         const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "max_page_size_bad", arguments, BUSTER_ARRAY_LENGTH(arguments), arena);
         foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "unsupported linker option"),
                             "a malformed max-page-size is refused", diagnostic.pointer);
+    }
+    {
+        // --wrap (#5034): references to the wrapped name go to its wrapper, __real_ ones to the name itself
+        // (exit 110 + 10); without the wrap the __real_ reference is simply undefined.
+        char* arguments[] = {
+            (char*)"--wrap=driver_wrapped",
+            files->objects[FOREIGN_DRIVER_TEST_WRAP_MAIN],
+            files->objects[FOREIGN_DRIVER_TEST_WRAP_LIB],
+        };
+        foreign_driver_test_invoke(tally, directory, "wrap", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 120, arena);
+        char* separated[] = {
+            (char*)"--wrap",
+            (char*)"driver_wrapped",
+            (char*)"--scalar",
+            files->objects[FOREIGN_DRIVER_TEST_WRAP_MAIN],
+            files->objects[FOREIGN_DRIVER_TEST_WRAP_LIB],
+        };
+        foreign_driver_test_invoke(tally, directory, "wrap_separate_scalar", "-o", separated, BUSTER_ARRAY_LENGTH(separated), true, 120, arena);
+        char* unwrapped[] = {
+            files->objects[FOREIGN_DRIVER_TEST_WRAP_MAIN],
+            files->objects[FOREIGN_DRIVER_TEST_WRAP_LIB],
+        };
+        const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "wrap_absent", unwrapped, BUSTER_ARRAY_LENGTH(unwrapped), arena);
+        foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "undefined symbol: __real_driver_wrapped"),
+                            "without --wrap the __real_ reference is undefined", diagnostic.pointer);
     }
     // A linker script (#4963): its layout, assignments and entry are honored for a static executable alone.
     ForeignTestPath script_path;

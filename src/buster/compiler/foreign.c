@@ -262,6 +262,10 @@ struct ForeignCommand
     // --sysroot's directory (#4983): a linker script's absolute member paths resolve under it, as GNU ld
     // prepends the sysroot to them; empty for none (the paths are the host's, as written).
     String8 sysroot;
+    // --wrap's symbols (#5034): an undefined reference to one resolves to __wrap_<name>, and to
+    // __real_<name> resolves to the name itself (foreign_wrap_name).
+    String8* wrap;
+    uint32_t wrap_count;
 };
 
 // A file by its identity (st_dev and st_ino), or 0 and 0 for none.
@@ -3498,6 +3502,48 @@ static ForeignClass foreign_class(uint8_t info, uint32_t section)
     return result;
 }
 
+// --wrap's renamed reference (#5034): the name an undefined reference to `base` (length bytes, its version
+// suffix already cut) resolves to under the command's wrap list: __wrap_<base> for a wrapped name (copied
+// into `names`), the suffix of __real_<wrapped> for the real one's, else the base itself. 0 when the copy
+// has no room. *out_length is the effective name's length.
+static const uint8_t* foreign_wrap_name(const ForeignCommand* command, const ForeignObject* object, const uint8_t* base, uint32_t length, uint32_t section,
+                                        Arena* names, uint32_t* out_length)
+{
+    const uint8_t* result = base;
+    *out_length = length;
+    if (object->library == 0 && section == SHN_UNDEF)
+    {
+        for (uint32_t i = 0; i < command->wrap_count; i += 1)
+        {
+            const String8 wrapped = command->wrap[i];
+            if (wrapped.length == length && memcmp(base, wrapped.pointer, length) == 0)
+            {
+                uint8_t* copy = arena_push(names, 7 + length + 1, 1);
+                if (copy == 0)
+                {
+                    result = 0;
+                }
+                else
+                {
+                    memcpy(copy, "__wrap_", 7);
+                    memcpy(copy + 7, base, length);
+                    copy[7 + length] = 0;
+                    result = copy;
+                    *out_length = 7 + length;
+                }
+                break;
+            }
+            if (length > 7 && memcmp(base, "__real_", 7) == 0 && wrapped.length == length - 7 && memcmp(base + 7, wrapped.pointer, length - 7) == 0)
+            {
+                result = base + 7;
+                *out_length = length - 7;
+                break;
+            }
+        }
+    }
+    return result;
+}
+
 // Reads global symbol `index` of `object` into the round's columns at `at`, a symbol at a time, its name copied into
 // `names`: false, with *failure, if it is malformed or not linked here. The checks, each with the place it reports:
 //   - its name within the string table, NUL-terminated, and not empty (IMPORT_ERROR_BOUNDS);
@@ -3509,7 +3555,8 @@ static ForeignClass foreign_class(uint8_t info, uint32_t section)
 //     extended indices (IMPORT_ERROR_BOUNDS; another reserved index is unsupported);
 //   - a common symbol global, with an alignment (its st_value) that is a power of two (IMPORT_ERROR_BOUNDS); an
 //     undefined one not GNU_UNIQUE (unsupported).
-static bool foreign_symbol_exact(const ForeignObject* object, uint32_t index, uint32_t at, ForeignSymbols* symbols, Arena* names, ImportResult* failure)
+static bool foreign_symbol_exact(const ForeignCommand* command, const ForeignObject* object, uint32_t index, uint32_t at, ForeignSymbols* symbols, Arena* names,
+                                 ImportResult* failure)
 {
     const ImportSymbols* table = &object->symbols;
     const Elf64_Sym symbol = import_symbol(table, index);
@@ -3551,14 +3598,20 @@ static bool foreign_symbol_exact(const ForeignObject* object, uint32_t index, ui
         // copy past the base length, where the probe reads it back; the hash and length are the base's.
         const uint8_t* version_at = (const uint8_t*)memchr(name.pointer, '@', name.length);
         const size_t base_length = version_at != 0 && version_at != (const uint8_t*)name.pointer ? (size_t)(version_at - (const uint8_t*)name.pointer) : name.length;
-        symbols->length[at] = (uint32_t)base_length;
-        symbols->hash[at] = link_hash((const uint8_t*)name.pointer, base_length);
+        // --wrap renames an undefined reference before its hash and length are taken (#5034): the copy here
+        // is the name's home, so a __real_ suffix points into it and a __wrap_ prefix is a second copy.
+        uint32_t effective_length = (uint32_t)base_length;
+        const uint8_t* effective = copy != 0 ? foreign_wrap_name(command, object, copy, (uint32_t)base_length, section, names, &effective_length) : 0;
+        *failure = effective == 0 && copy != 0 ? import_fail(IMPORT_ERROR_MEMORY, offset) : *failure;
+        symbols->name[at] = effective;
+        symbols->length[at] = effective_length;
+        symbols->hash[at] = effective != 0 ? link_hash(effective, effective_length) : 0;
         const bool excluded = object->excluded_section != 0 && !reserved && section != SHN_UNDEF &&
                               (import_section_header(&object->elf, section).sh_flags & SHF_EXCLUDE) != 0;
         symbols->section[at] = excluded ? BUSTER_FOREIGN_SECTION_EXCLUDED : reserved ? BUSTER_FOREIGN_SECTION_RESERVED | section : section;
         symbols->info[at] = symbol.st_info;
         symbols->other[at] = symbol.st_other;
-        result = copy != 0;
+        result = effective != 0;
     }
     failure->symbol = result ? 0 : index;
     return result;
@@ -3609,9 +3662,9 @@ static __attribute__((noinline)) ImportResult foreign_symbols_refusal(const Fore
 // hashed eight at a time and copied, one push from `names_arena` per batch, each row's bytes with its NUL in one masked
 // store. False, with *failure as foreign_symbol_exact has it (written then alone), at the first batch with a symbol
 // that is malformed or not linked here.
-static bool foreign_symbols_vector(const ForeignObject* object, uint32_t first, uint32_t count, uint32_t at, ForeignSymbols* symbols, Arena* names_arena, ImportResult* failure)
+static bool foreign_symbols_vector(const ForeignCommand* command, const ForeignObject* object, uint32_t first, uint32_t count, uint32_t at, ForeignSymbols* symbols,
+                                   Arena* names_arena, ImportResult* failure)
 {
-    (void)names_arena;
     const ImportSymbols* table = &object->symbols;
     // A name is a string of the table up to its last NUL, which is all of a table that ends with one: an offset below
     // that starts a name, so borrowed pointers into the mapped input stay valid and NUL-terminated through release.
@@ -3913,6 +3966,23 @@ static bool foreign_symbols_vector(const ForeignObject* object, uint32_t first, 
                     symbols->length[place + k] = (uint32_t)(version_at - base);
                     symbols->hash[place + k] = link_hash(base, symbols->length[place + k]);
                 }
+                // --wrap renames an undefined reference, as the exact path's does (#5034): a __wrap_ copy
+                // into the names arena, a __real_ suffix into the borrowed string.
+                if (symbols->section[place + k] == SHN_UNDEF && command->wrap_count != 0)
+                {
+                    uint32_t effective_length = symbols->length[place + k];
+                    const uint8_t* effective = foreign_wrap_name(command, object, symbols->name[place + k], effective_length, SHN_UNDEF, names_arena, &effective_length);
+                    if (effective == 0)
+                    {
+                        *failure = import_fail(IMPORT_ERROR_MEMORY,
+                                               (uint64_t)(table->entries.pointer - object->elf.bytes.pointer) + (uint64_t)(index + k) * sizeof(Elf64_Sym));
+                        failure->symbol = index + k;
+                        return false;
+                    }
+                    symbols->name[place + k] = effective;
+                    symbols->length[place + k] = effective_length;
+                    symbols->hash[place + k] = link_hash(effective, effective_length);
+                }
             }
             stored += n;
         }
@@ -3987,13 +4057,13 @@ static void foreign_fill_symbols(Foreign* foreign, ForeignRound* round, uint64_t
             ImportResult read;
             if (foreign->path == FOREIGN_PATH_VECTOR)
             {
-                failed = !foreign_symbols_vector(object, index, count, (uint32_t)place, &round->symbols, &lane->arena, &read);
+                failed = !foreign_symbols_vector(foreign->command, object, index, count, (uint32_t)place, &round->symbols, &lane->arena, &read);
             }
             else
             {
                 for (uint32_t k = 0; !failed && k < count; k += 1)
                 {
-                    failed = !foreign_symbol_exact(object, index + k, (uint32_t)place + k, &round->symbols, &lane->arena, &read);
+                    failed = !foreign_symbol_exact(foreign->command, object, index + k, (uint32_t)place + k, &round->symbols, &lane->arena, &read);
                 }
             }
             if (failed)

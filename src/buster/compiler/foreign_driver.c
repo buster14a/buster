@@ -67,6 +67,10 @@ struct ForeignDriver
     // --no-undefined / --no-allow-shlib-undefined and -z defs / -z undefs, last of them across spellings: needed
     // libraries' strong references and version needs are checked (#4954), as the mixed source driver's links check them.
     bool refuse_shlib_undefined;
+    // --wrap's symbols (#5034), in the order given; the command's own list once arguments are read.
+    String8* wrap;
+    uint32_t wrap_count;
+    uint32_t wrap_capacity;
     // --dynamic-list's names, in file order across every list given.
     String8* dynamic_list;
     uint32_t dynamic_list_count;
@@ -710,6 +714,37 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
                 fprintf(stderr, "link-foreign: invalid or missing value for %s\n", argument);
             }
         }
+        else if (strcmp(argument, "--wrap") == 0 || foreign_starts_with(argument, "--wrap="))
+        {
+            // --wrap=SYM (#5034): collected here, handed to the command once its arguments are read (the
+            // resolver renames undefined references to it, foreign_wrap_name).
+            const char* equals = strchr(argument, '=');
+            const char* value = equals != 0 ? equals + 1 : i + 1 < argc ? argv[++i] : 0;
+            valid = value != 0 && value[0] != 0;
+            if (valid && driver->wrap_count == driver->wrap_capacity)
+            {
+                const uint32_t capacity = driver->wrap_capacity != 0 ? driver->wrap_capacity * 2 : 8;
+                String8* grown = BUSTER_ARENA_PUSH_ARRAY(arena, String8, capacity);
+                valid = grown != 0;
+                if (valid)
+                {
+                    if (driver->wrap_count != 0)
+                    {
+                        memcpy(grown, driver->wrap, (uint64_t)driver->wrap_count * sizeof(String8));
+                    }
+                    driver->wrap = grown;
+                    driver->wrap_capacity = capacity;
+                }
+            }
+            if (valid)
+            {
+                driver->wrap[driver->wrap_count++] = (String8){ .pointer = (char*)value, .length = strlen(value) };
+            }
+            else
+            {
+                fprintf(stderr, "link-foreign: invalid or missing value for %s\n", argument);
+            }
+        }
         else if (strcmp(argument, "--dynamic-list") == 0 || foreign_starts_with(argument, "--dynamic-list="))
         {
             const char* equals = strchr(argument, '=');
@@ -909,6 +944,8 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
         inputs[0] = runtime_kind_is_static(driver->kind) ? (char*)"-Bstatic" : (char*)"-Bdynamic";
         const ForeignFailure failure = foreign_arguments(&driver->command, (int)count, inputs, arena);
         driver->command.sysroot = driver->sysroot;
+        driver->command.wrap = driver->wrap;
+        driver->command.wrap_count = driver->wrap_count;
         valid = failure.error == FOREIGN_ERROR_NONE && driver->command.argument_count != 0 && driver->entry.length <= UINT32_MAX;
         if (valid && driver->refuse_shlib_undefined)
         {
