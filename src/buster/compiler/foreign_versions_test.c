@@ -567,7 +567,7 @@ static void foreign_versions_test_unversioned(const char* directory, Arena* aren
             for (uint32_t l = 0; l < BUSTER_ARRAY_LENGTH(foreign_test_lanes); l += 1)
             {
                 Foreign foreign;
-                foreign_run(&foreign, &command, path == 0 ? FOREIGN_PATH_EXACT : FOREIGN_PATH_VECTOR, foreign_test_lanes[l], 0);
+                foreign_run(&foreign, &command, foreign_test_lanes[l], 0);
                 const ForeignVersionsTestOutcome outcome = foreign_versions_test_outcome(&foreign);
                 foreign_release(&foreign);
                 const bool failed = cases[k].error != FOREIGN_ERROR_NONE;
@@ -664,7 +664,7 @@ static bool foreign_versions_test(const char* directory, Arena* arena)
             for (uint32_t l = 0; l < BUSTER_ARRAY_LENGTH(foreign_test_lanes); l += 1)
             {
                 Foreign foreign;
-                foreign_run(&foreign, &command, path == 0 ? FOREIGN_PATH_EXACT : FOREIGN_PATH_VECTOR, foreign_test_lanes[l], 0);
+                foreign_run(&foreign, &command, foreign_test_lanes[l], 0);
                 const ForeignVersionsTestOutcome outcome = foreign_versions_test_outcome(&foreign);
                 foreign_release(&foreign);
                 const bool failed = cases[k].error != FOREIGN_ERROR_NONE;

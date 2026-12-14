@@ -173,7 +173,6 @@ static void check_test_driver_recovery(CheckTest* test, const char* clang, const
                         uint32_t used = 2;
                         if ((route & 1) != 0)
                         {
-                            checked[used++] = "--scalar";
                         }
                         checked[used++] = route < 2 ? "-fsyntax-only" : "-c";
                         if (route >= 2)
@@ -257,7 +256,6 @@ static void check_test_driver_recovery(CheckTest* test, const char* clang, const
                     used = 2;
                     if ((route & 1) != 0)
                     {
-                        checked[used++] = "--scalar";
                     }
                     checked[used++] = route < 2 ? "-fsyntax-only" : "-c";
                     if (route >= 2)
@@ -349,7 +347,6 @@ static void check_test_driver_recovery(CheckTest* test, const char* clang, const
                     used = 2;
                     if ((route & 1) != 0)
                     {
-                        checked[used++] = "--scalar";
                     }
                     checked[used++] = route < 2 ? "-fsyntax-only" : "-c";
                     checked[used++] = "-o";

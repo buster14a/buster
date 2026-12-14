@@ -5977,7 +5977,6 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                                       CheckCommonShiftWarnings* shifts, bool construction, uint32_t from, Arena* scratch)
 {
     const uint64_t mark = scratch->length;
-    const bool scalar = parser->options.scalar;
     const uint32_t count = parser->tokens.count;
     CheckWarningSpelling spell = { 0 };
     // Whether signed overflow is defined (-fwrapv, or -fno-strict-overflow without -fno-wrapv), as the predefines read it.
@@ -6121,7 +6120,7 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
         uint32_t warning_total = 0;
         for (uint32_t first = 0; show_warnings && node_warnings != 0 && first < nodes; first += 16)
         {
-            const uint32_t lanes = scalar ? (uint32_t)check_input_scan_all(first, nodes) & 0xffff : check_input_scan_nonzero32(stream->warnings, first, nodes);
+            const uint32_t lanes = check_input_scan_nonzero32(stream->warnings, first, nodes);
             for (uint32_t selected = lanes; selected != 0; selected &= selected - 1)
             {
                 const uint32_t node = first + (uint32_t)__builtin_ctz(selected);
@@ -6226,7 +6225,7 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
         }
         for (uint32_t first = 0; show_warnings && constant_warnings != 0 && input->constant_warnings != NULL && first < scanned; first += 64)
         {
-            const uint64_t lanes = scalar ? check_input_scan_all(first, scanned) : check_input_scan_nonzero(input->constant_warnings, first, scanned);
+            const uint64_t lanes = check_input_scan_nonzero(input->constant_warnings, first, scanned);
             for (uint64_t selected = lanes; selected != 0; selected &= selected - 1)
             {
                 const uint32_t token = first + (uint32_t)__builtin_ctzll(selected);
@@ -11440,7 +11439,7 @@ static CheckDriverRound check_driver_rejected_read(const Parser* unit, const Par
                                                    const uint32_t* errors, uint32_t error_count,
                                                    const CBodyRange* ranges, uint32_t body_count, const uint8_t* bodies, uint8_t* mask, const uint8_t* edits,
                                                    const uint8_t* casts, const uint8_t* incomplete, const uint8_t* skipped, const uint32_t* owners,
-                                                   bool whole, uint32_t unread_literals, bool scalar, bool return_warning,
+                                                   bool whole, uint32_t unread_literals, bool return_warning,
                                                    CheckWarningSeverity return_baseline,
                                                    uint64_t parse_error, CheckCommonShiftWarnings* shifts,
                                                    const CheckWarningEvents* first, const CheckWarningEvents* first_graph, uint32_t stop,
@@ -11997,7 +11996,7 @@ static CheckDriverRound check_driver_rejected_read(const Parser* unit, const Par
 static void check_driver_rejected_common(const Parser* unit, const Parser* original, Preprocessor* pp, const CheckInput* first_input, const TypeTable* first_types,
                                          const CheckDriverDiagnostic* extra, uint32_t extra_count,
                                          const uint32_t* errors, uint32_t error_count, const CheckDriverConversionSite* sites, uint32_t site_count,
-                                         const uint8_t* nonconstant, bool scalar, bool return_warning,
+                                         const uint8_t* nonconstant, bool return_warning,
                                          CheckWarningSeverity return_baseline, uint64_t parse_error,
                                          CheckCommonShiftWarnings* shifts, const CheckWarningEvents* first, const CheckWarningEvents* first_graph,
                                          uint32_t stop, uint32_t unread_literals, uint32_t publication_end, Arena* arena, Arena* scratch)
@@ -12367,7 +12366,6 @@ static void check_driver_rejected_common(const Parser* unit, const Parser* origi
         ready = ready && (whole_declaration_fallback || operands || rejected_initializers);
         round = ready && edited ? check_driver_rejected_read(unit, original, pp, first_input, known, known_count, ranges, body_count, bodies, mask, edits, casts, incomplete,
                                                              skipped, owners, false, whole_declaration_fallback ? count : unread_literals,
-                                                             scalar,
                                                              return_warning, return_baseline, parse_error, shifts, first, first_graph, stop, publication_end, fresh,
                                                              fresh_capacity, &added, &quiet, arena, scratch) :
                                   CHECK_DRIVER_ROUND_FAILED;
@@ -12380,7 +12378,7 @@ static void check_driver_rejected_common(const Parser* unit, const Parser* origi
             }
             added = 0;
             round = check_driver_rejected_read(unit, original, pp, first_input, known, known_count, ranges, body_count, bodies, mask, edits, casts, incomplete, skipped, owners,
-                                               false, count, scalar,
+                                               false, count,
                                                return_warning, return_baseline, parse_error, shifts, first, first_graph, stop, publication_end, fresh, fresh_capacity, &added,
                                                &quiet, arena, scratch);
         }
@@ -12413,7 +12411,6 @@ static void check_driver_rejected_common(const Parser* unit, const Parser* origi
         {
             round = check_driver_rejected_read(unit, original, pp, first_input, known, known_count, ranges, body_count, bodies, fallback, fallback_view, NULL, NULL, NULL, NULL,
                                                whole, count,
-                                               scalar,
                                                return_warning, return_baseline, parse_error, shifts, first, first_graph, stop, publication_end, fresh, fresh_capacity,
                                                &added, &quiet, arena, scratch);
         }
@@ -13388,7 +13385,7 @@ struct CheckDriverCode
 // The code half of check_driver_object (#2536's step 2.2c.4, part 2): the emission of `program`'s code, its static data's
 // room `data_capacity`, into `state`, which reports nothing.
 static void check_driver_object_code(CheckDriverCode* state, const CheckProgram* program, LinkCapacity data_capacity, const Parser* parser, Preprocessor* pp,
-                                     bool scalar, bool verify, bool debug, bool unwind, CheckProgramLanes* lanes, Arena* scratch, CheckClock* stage_clock,
+                                     bool verify, bool debug, bool unwind, CheckProgramLanes* lanes, Arena* scratch, CheckClock* stage_clock,
                                      CheckUnitsKept* kept, bool foreign)
 {
     *state = (CheckDriverCode){
@@ -13399,7 +13396,7 @@ static void check_driver_object_code(CheckDriverCode* state, const CheckProgram*
     };
     check_clock_mark(stage_clock, CHECK_STAGE_EMIT_SETUP);
     state->valid = state->output.base != 0 && state->bytes.base != 0 &&
-                   check_program_emit_timed(&state->code, program, parser, pp->table, data_capacity, BUSTER_SCALAR_PATH(scalar), &state->output, &state->bytes, scratch,
+                   check_program_emit_timed(&state->code, program, parser, pp->table, data_capacity, &state->output, &state->bytes, scratch,
                                             NULL, kept != NULL && !foreign, debug ? &state->rows : NULL, unwind, verify, lanes, stage_clock);
 }
 
@@ -13534,11 +13531,11 @@ static bool check_driver_object_finish(CheckDriverCode* state, const CheckProgra
 
 static bool check_driver_object(const CheckProgram* program, const CheckDataPrepared* data, const Parser* parser,
                                  Preprocessor* pp, TypeTable* types, const char* source_path, const char* output_path,
-                                 bool scalar, bool verify, bool dump_static, bool debug, bool unwind, CheckProgramLanes* lanes, Arena* scratch,
+                                 bool verify, bool dump_static, bool debug, bool unwind, CheckProgramLanes* lanes, Arena* scratch,
                                  CheckClock* stage_clock, FILE* errors, CheckUnitsKept* kept, bool foreign, bool* fatal)
 {
     CheckDriverCode state;
-    check_driver_object_code(&state, program, data->capacity, parser, pp, scalar, verify, debug, unwind, lanes, scratch, stage_clock, kept, foreign);
+    check_driver_object_code(&state, program, data->capacity, parser, pp, verify, debug, unwind, lanes, scratch, stage_clock, kept, foreign);
     return check_driver_object_finish(&state, program, data, parser, pp, types, source_path, output_path, dump_static, debug, lanes, scratch, stage_clock,
                                       errors, kept, foreign, fatal);
 }
@@ -14059,12 +14056,10 @@ static bool check_units_system_declared(const CheckUnitsUnit* units, uint32_t co
 // `types`, and the executable is written on `lanes`' count of lanes; with `debug`, its DWARF is their units', one each,
 // which the merge joins (#779).
 static bool check_driver_executable(const CheckProgram* program, const CheckDataPrepared* data, const Parser* parser,
-                                     Preprocessor* pp, TypeTable* types, const char* output_path, bool scalar, bool verify, bool debug,
+                                     Preprocessor* pp, TypeTable* types, const char* output_path, bool verify, bool debug,
                                      bool unwind, const CheckDriverLibraries* libraries, CheckProgramLanes* lanes, Arena* storage, Arena* scratch, CheckClock* stage_clock,
                                      const CheckUnitsUnit* units, uint32_t unit_count, RuntimeKind runtime_kind)
 {
-    (void)scalar;
-
     char cache[PATH_MAX];
     const bool cached = snapshot_directory(cache, sizeof(cache));
     bool valid = false;
@@ -14129,7 +14124,7 @@ static bool check_driver_executable(const CheckProgram* program, const CheckData
         const bool emitted = !valid || (merge_lanes > 1   ? check_units_merge_lanes(&code.link, units, unit_count, &binding, debug ? &dwarf.attach : NULL, output, &bytes,
                                                                                     scratch, merge_lanes, lanes->units_flow, &merge_lease) :
                                         units != NULL     ? check_units_merge(&code.link, units, unit_count, &binding, debug ? &dwarf.attach : NULL, output, &bytes, scratch) :
-                                                            check_program_emit_timed(&code, program, parser, pp->table, data->capacity, BUSTER_SCALAR_PATH(scalar), output,
+                                                            check_program_emit_timed(&code, program, parser, pp->table, data->capacity, output,
                                                                                      &bytes, scratch, &binding, false, debug ? &rows : NULL, unwind, verify, lanes, stage_clock));
         check_units_slots_back(lanes->units_flow, &merge_lease);
         if (units != NULL)
@@ -14343,6 +14338,7 @@ static bool check_driver_executable(const CheckProgram* program, const CheckData
                     .runtime = runtime_kind == RUNTIME_KIND_STATIC || runtime_kind == RUNTIME_KIND_STATIC_PIE ? &static_inputs : NULL,
                     .debug = debug ? &dwarf.attach : NULL,
                     .symbols = selected != NULL ? &symbols : NULL,
+                    .max_page_size = libraries->linker.max_page_size,
                     .workspace = bind.borrow && runtime_kind_is_static(runtime_kind) ? output : NULL,
                     .borrowed = bind.borrow ? runtime.snapshot : NULL,
                     .borrowed_bytes = bind.borrow ? runtime.snapshot_bytes : 0,
@@ -14515,8 +14511,7 @@ typedef struct CheckDriverCommand CheckDriverCommand;
 // --attested=MODE (#2531, docs/attested-declarations.md): `on`, the default, skips the file-scope declarations that a
 // lane's earlier units read silently and purely and that the unit's own code doesn't reach; `verify` reads them, and
 // fails the unit where one's reading isn't what the lane's memo attests; `off` runs none of the passes. A command of one
-// source file has no memo and runs none, and --scalar is `off`: its reader, which reads every declaration, is the skip's
-// oracle.
+// source file has no memo and runs none.
 typedef enum CheckAttestedMode
 {
     CHECK_ATTESTED_MODE_ON,
@@ -14552,8 +14547,7 @@ struct CheckDriverCommand
     // #2850's default path's rule against what it replaces, where a test asks (BUSTER_TEST_DEFAULT_PATH_LOG): the
     // command's counts, which each unit's pass adds to (CheckInput.default_path_counts). Null in every other run.
     uint64_t* default_path_counts;
-    // --scalar, --verify, --dump-typed, --dump-static, -w and --lower-all.
-    bool scalar;
+    // --verify, --dump-typed, --dump-static, -w and --lower-all.
     bool verify;
     bool dump;
     bool dump_static;
@@ -15778,7 +15772,6 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
     // #2531's attested declarations: the lane's state where the unit is one of a command's several (none for the census's).
     CheckAttested* const attested = check_driver_attested != NULL || lanes == NULL ? NULL :
                                     lanes->units_lane != NULL ? check_units_attested(lanes->units_lane) : lanes->attested;
-    const bool scalar = command->scalar;
     const bool verify = command->verify;
     const bool dump = command->dump;
     const bool dump_static = command->dump_static;
@@ -15796,7 +15789,7 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
     const char* output = command->output;
     // The parse's temporaries in the checker's scratch, whose reader then takes their pages again (#528), and the tree
     // alone: the reader derives the traversal it reads into those pages (check_input_run).
-    const ParseOptions parser_options = { .scalar = scalar, .tree_only = true, .tile_tokens = command->parse_tile_tokens, .scratch = scratch };
+    const ParseOptions parser_options = { .tree_only = true, .tile_tokens = command->parse_tile_tokens, .scratch = scratch };
     bool ready = identifiers != NULL && (!id_ordered || check_driver_id_order(identifiers, options, path, id_order));
     // A preprocessor that refused to start on its own fatal error (an invalid SOURCE_DATE_EPOCH, #2996) has printed it;
     // the unit ends with that error alone, not with a memory failure that didn't happen.
@@ -16891,7 +16884,7 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
                             check_common_view = repairing ? check_driver_common_view(&repair, recovered) :
                                                 (CheckCommonView){ .original = recovered, .count = tokens };
                             check_driver_rejected_common(checking, recovered, pp, &input, &types, additional, additional_count,
-                                                         error_tokens, error_count, sites, site_count, nonconstant, scalar,
+                                                         error_tokens, error_count, sites, site_count, nonconstant,
                                                          return_warning, baseline, parse_error,
                                                          &shift_warnings,
                                                          &input.warning_events, &stream.warning_events,
@@ -16973,7 +16966,7 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
                         if (selection && result == 0)
                         {
                             const char* object_path = output != 0 ? output : check_driver_object_name(arena, path, command->assembly ? ".s" : ".o");
-                            result = object_path != 0 && check_driver_object(&selected.program, &selected.data, checking, pp, &types, path, object_path, scalar, verify,
+                            result = object_path != 0 && check_driver_object(&selected.program, &selected.data, checking, pp, &types, path, object_path, verify,
                                                                              dump_static, source_rows, unwind_tables, lanes, scratch, stage_clock, errors, kept,
                                                                              command->mixed_inputs, &driver_fatal) ? 0 : 1;
                         }
@@ -16996,7 +16989,7 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
                         }
                         if (selection && result == 0)
                         {
-                            result = check_driver_executable(&selected.program, &selected.data, checking, pp, &types, output != 0 ? output : "a.out", scalar, verify,
+                            result = check_driver_executable(&selected.program, &selected.data, checking, pp, &types, output != 0 ? output : "a.out", verify,
                                                              source_rows, unwind_tables, command->libraries, lanes, output_arena, scratch, stage_clock, NULL, 0, command->runtime_kind) ? 0 : 1;
                         }
                         else if (!selection)
@@ -19384,7 +19377,6 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
             assembly_intel = true;
             continue;
         }
-        scalar |= match.exact == C_OPTION_SCALAR;
         quiet |= match.exact == C_OPTION_W;
         // An option that takes the next argument as its value (pp_option_takes_value: pp_parse_options' and
         // c_predefines.c's) passes on with it, unread: `-o -lresult` writes -lresult, as clang's driver takes it.
@@ -20199,11 +20191,11 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     uint64_t pp_ticks[PP_PHASE_COUNT] = { 0 };
     // The expansion history is recorded only when something asks for it (PPOptions.defer_history): a diagnostic, and the
     // system-header judgment of a unit whose runs can't make it (check_input_system_tokens).
-    // Record history up front for --scalar and debug line rows.
+    // Record history up front for debug line rows.
     const bool source_rows = parsed && (link || emit_object) && (options.predefines.debug || options.predefines.debug_modules);
     // The functions' unwind tables, as clang has them: by default, unless freestanding or an option turns them off.
     const bool unwind_tables = parsed && predefines_unwind_tables(&options.predefines, options.freestanding);
-    options.defer_history = !scalar && !source_rows;
+    options.defer_history = !source_rows;
     // (-g skips too: a unit's DWARF describes what its definitions reach, check_debug_value_roots, which a skipped
     // declaration is not.)
     const uint8_t command_attested = (uint8_t)(scalar ? CHECK_ATTESTED_MODE_OFF : attested);
@@ -20219,7 +20211,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     options.diagnose_error_attributes = emit_object || link;
     options.recover_identifier_ucns = !options.assembly;
     options.published_unused_only = (emit_object || link) && !dump && !dump_static && attested_memo == NULL && attested != CHECK_ATTESTED_MODE_VERIFY;
-    options.statement_controls = (emit_object || link) && !scalar && !dump && !dump_static && !source_rows;
+    options.statement_controls = (emit_object || link) && !dump && !dump_static && !source_rows;
     // #2850's default path's rule against what it replaces, where a test asks: the command's counts, and a line of them
     // in the test's file at the command's end (CheckDefaultPathCount's names say what each is).
     uint64_t default_path_counts[CHECK_DEFAULT_PATH_COUNTS] = { 0 };
@@ -20229,7 +20221,6 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     CheckDriverCommand command = {
         .options = options,
         .default_path_counts = default_path_checked ? default_path_counts : NULL,
-        .scalar = scalar,
         .verify = verify,
         .dump = dump,
         .dump_static = dump_static,
@@ -20317,7 +20308,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     }
     else if (!parsed)
     {
-        fprintf(stderr, "usage: compiler [check] [--scalar] [--verify] [--dump-typed] [--dump-static] [--attested=on|verify|off] [--attested-memo=DIRECTORY] [--root-image=on|off] [--lower-all] [--poison-arenas] [--shared-parts] [--units-memory=BYTES] [--lanes N] [--lane-cpus LIST] "
+        fprintf(stderr, "usage: compiler [check] [--verify] [--dump-typed] [--dump-static] [--attested=on|verify|off] [--attested-memo=DIRECTORY] [--root-image=on|off] [--lower-all] [--poison-arenas] [--shared-parts] [--units-memory=BYTES] [--lanes N] [--lane-cpus LIST] "
                         "[--worker-budget N] [--time-stages] [--id-order N] [--tier1 [--tier1-strict] [--tier1-report] [--tier1-refusals] [--tier1-function-sizes] [--tier1-work] [--tier1-function-work] [--tier1-no-rematerialize] [--tier1-gvn] [--tier1-no-lifetimes] [--tier1-sweeps=none|back] [--tier1-passes=LIST]] [--helper-report] [--helper-forms=LIST] [-fsyntax-only | -c | -S] [-o file] [-lNAME] [-LDIR] [preprocessor options] file.c...\n");
         fprintf(stderr, "note: -O flags set preprocessor optimization macros but do not select Tier 1; Tier 0 is the default, and --tier1 opts into Tier 1 (with per-function Tier 0 fallback)\n");
     }
@@ -20383,7 +20374,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
             (emit_object || link) && !(emit_assembly && assembly_intel) && !no_tape &&
             getenv("BUSTER_NO_TAPE") == NULL && check_driver_tape_epoch(&tape_epoch) >= 0 &&
             (!link || output == NULL || strcmp(output, "-") != 0) &&
-            !scalar && !verify && !dump && !dump_static &&
+            !verify && !dump && !dump_static &&
             !lanes->tier1 && !default_path_checked &&
             attested_memo == NULL && command_attested != CHECK_ATTESTED_MODE_VERIFY &&
             !options.no_external_files && !options.verbose &&

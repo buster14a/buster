@@ -1139,7 +1139,7 @@ static NightlyHosted nightly_hosted(const NightlyFacts* facts, const char* commi
 
 // --- A merge-queue candidate's coverage, job by job (#1430) ---
 
-// The fuzz campaigns' verdict (9700x.yml's fuzz job, a call of drawn.yml whose items the campaigns are, since #2924) and
+// The fuzz campaigns' verdict (9700x.yml's fuzz job, a call of drawn.yml since #2924, whose one item runs them, #4616) and
 // the vector pool's configurations (the test job's one call of the row workflow for the vector row, where the sanitizer
 // rows run).
 #define BUSTER_NIGHTLY_FUZZ_VERDICT "libFuzzer (ASan + UBSan + leaks) / Vector row verdict (fuzz)"

@@ -85,7 +85,7 @@ static bool pp_test_history_case(const PPHistoryCase* test, const char* director
                 .standard = 2017,
                 .gnu = true,
             },
-            .scalar = mode != 0,
+            
             .include_directories = includes,
             .include_directory_count = 1,
             .diagnostics = stream,
@@ -578,7 +578,7 @@ static bool pp_test_history_publication(void)
             const PPOptions options =
             {
                 .language = { .standard = 2017, .gnu = true },
-                .scalar = scalar != 0,
+                
                 .defer_history = true,
                 .quiet = true,
                 .error_limit = 1,
@@ -654,7 +654,7 @@ static uint32_t pp_test_diagnostic_note_includes(void)
             FILE* diagnostics = tmpfile();
             const PPOptions options = {
                 .language = { .standard = 2017, .gnu = true },
-                .scalar = scalar != 0,
+                
                 .diagnostics = diagnostics,
                 .no_standard_includes = true,
                 .collect_diagnostics = collect != 0,
@@ -818,7 +818,7 @@ static bool pp_test_diagnostic_collection(void)
             FILE* diagnostics = tmpfile();
             const PPOptions options = {
                 .language = { .standard = 2017, .gnu = true },
-                .scalar = scalar != 0,
+                
                 .defer_history = (mode & 1) != 0,
                 .quiet = (mode & 2) != 0,
                 .error_limit = 1,
@@ -866,7 +866,7 @@ static bool pp_test_diagnostic_collection(void)
             FILE* diagnostics = tmpfile();
             const PPOptions options = {
                 .language = { .standard = 2017, .gnu = true },
-                .scalar = scalar != 0,
+                
                 .error_limit = 1,
                 .diagnostics = diagnostics,
                 .no_standard_includes = true,
@@ -920,7 +920,7 @@ static bool pp_test_diagnostic_collection(void)
             FILE* diagnostics = tmpfile();
             const PPOptions options = {
                 .language = { .standard = 2017, .gnu = true },
-                .scalar = scalar != 0,
+                
                 .diagnostics = diagnostics,
                 .no_standard_includes = true,
                 .collect_diagnostics = true,
@@ -969,7 +969,7 @@ static bool pp_test_diagnostic_collection(void)
             FILE* diagnostics = tmpfile();
             const PPOptions options = {
                 .language = { .standard = 2017, .gnu = true },
-                .scalar = scalar != 0,
+                
                 .defer_history = true,
                 .quiet = true,
                 .diagnostics = diagnostics,

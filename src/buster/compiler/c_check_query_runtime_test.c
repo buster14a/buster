@@ -33,7 +33,7 @@ static void check_test_query_source(CheckTest* test, const CheckQueryFixture* fi
         Arena storage = arena_reserve(UINT64_C(1) << 21);
         Arena output = arena_reserve(UINT64_C(1) << 20);
         Arena scratch = arena_reserve(UINT64_C(1) << 21);
-        const ParseOptions parse_options = { .scalar = path == 0 };
+        const ParseOptions parse_options = { };
         const CheckOptions options = { .batch_size = (index % BUSTER_CHECK_BATCH) + 1 };
         bool ready = parse_initialize(&parser, &parse_options, pp_options.language) && parse_translation_unit(&parser, &pp) && check_test_types_open(&types);
         CheckInputReport reports[16];
@@ -152,7 +152,7 @@ static void check_test_query_replay(CheckTest* test)
             Arena storage = arena_reserve(UINT64_C(1) << 21);
             Arena outputs[2] = { arena_reserve(UINT64_C(1) << 20), arena_reserve(UINT64_C(1) << 20) };
             Arena scratch = arena_reserve(UINT64_C(1) << 21);
-            const ParseOptions parse_options = { .scalar = path == 0 };
+            const ParseOptions parse_options = { };
             bool ready = parse_initialize(&parser, &parse_options, pp_options.language) && parse_translation_unit(&parser, &pp) && check_test_types_open(&types);
             CheckInputReport reports[16];
             CheckInput input = { .reports = reports, .report_capacity = BUSTER_ARRAY_LENGTH(reports) };
@@ -219,7 +219,7 @@ static void check_test_query_trap_operand(CheckTest* test)
         Arena storage = arena_reserve(UINT64_C(1) << 21);
         Arena output = arena_reserve(UINT64_C(1) << 20);
         Arena scratch = arena_reserve(UINT64_C(1) << 21);
-        const ParseOptions parse_options = { .scalar = path == 0 };
+        const ParseOptions parse_options = { };
         const CheckOptions options = { 0 };
         bool ready = parse_initialize(&parser, &parse_options, pp_options.language) && parse_translation_unit(&parser, &pp) && check_test_types_open(&types);
         CheckInputReport reports[16];

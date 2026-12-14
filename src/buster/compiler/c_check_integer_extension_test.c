@@ -80,7 +80,7 @@ static void check_test_sizeof_warning_rows(CheckTest* test)
             Arena output = arena_reserve(UINT64_C(1) << 24);
             Arena scratch = arena_reserve(UINT64_C(1) << 24);
             const PPOptions options = { .language = { .standard = 2017, .gnu = true }, .no_standard_includes = true };
-            const ParseOptions parsing = { .scalar = path == 0 };
+            const ParseOptions parsing = { };
             const char* source = fixtures[fixture].source;
             bool ready = output.base != NULL && scratch.base != NULL && intern_initialize(&identifiers) &&
                          pp_initialize(&pp, &options, &identifiers) && parse_initialize(&parser, &parsing, options.language) &&
@@ -207,7 +207,7 @@ static void check_test_integer_source_warnings(CheckTest* test, const char* clan
             static Preprocessor pp;
             static Parser parser;
             const PPOptions options = { .language = { .standard = 2017, .gnu = true }, .no_standard_includes = true };
-            const ParseOptions parse_options = { .scalar = path == 0 };
+            const ParseOptions parse_options = { };
             CheckTestTypes types = { 0 };
             Arena storage = arena_reserve(UINT64_C(1) << 24);
             Arena scratch = arena_reserve(UINT64_C(1) << 24);

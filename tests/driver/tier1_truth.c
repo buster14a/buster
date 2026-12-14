@@ -357,7 +357,7 @@ int main(int argc, char** argv)
         unlink(subject);
         unlink(program);
         unlink(assembly);
-        char* compile[] = { argv[1], "--tier1", "--tier1-strict", "--verify", "--lanes", "1", "--tier1-report", "-std=c17", "-DBUSTER_TIER1_TRUTH_SUBJECT", "-c", source, "-o", subject, scalar ? "--scalar" : NULL, NULL };
+        char* compile[] = { argv[1], "--tier1", "--tier1-strict", "--verify", "--lanes", "1", "--tier1-report", "-std=c17", "-DBUSTER_TIER1_TRUTH_SUBJECT", "-c", source, "-o", subject, NULL, NULL };
         char* link[] = { argv[2], oracle, subject, "-o", program, NULL };
         char* execute[] = { program, NULL };
         char* disassemble[] = { "objdump", "-d", "--no-show-raw-insn", subject, NULL };

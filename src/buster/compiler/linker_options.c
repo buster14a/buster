@@ -141,8 +141,10 @@ static bool linker_options_parse(LinkerOptions* options, int count, char** argum
                 scale = *end == 'K' ? 1024ull : *end == 'M' ? 1024ull * 1024 : 1024ull * 1024 * 1024;
                 end += 1;
             }
-            if (end == text || end == NULL || *end != 0 || size > UINT64_MAX / scale)
+            if (end == text || end == NULL || *end != 0 || size > UINT64_MAX / scale || size * scale < 4096 ||
+                (size * scale & (size * scale - 1)) != 0)
             {
+                // Not a power of two of at least a page: refused, as GNU ld refuses it (#5045).
                 options->error = argument;
                 options->error_value = joined ? NULL : value;
             }

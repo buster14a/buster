@@ -304,7 +304,7 @@ static __attribute__((no_sanitize("function"))) void cbuiltin_lower_test_case(CB
     CBuiltinLowerTestStream vector_stream;
     cbuiltin_lower_test_stream(&scalar_stream, &call);
     cbuiltin_lower_test_stream(&vector_stream, &call);
-    const CBuiltinLowerResult scalar_lowered = cbuiltin_lower_scalar(&scalar_stream.buffer, &call);
+    const CBuiltinLowerResult scalar_lowered = cbuiltin_lower(&scalar_stream.buffer, &call);
     const CBuiltinLowerResult vector_lowered = cbuiltin_lower(&vector_stream.buffer, &call);
     bool ok = cbuiltin_lower_test_expect(tally, scalar_lowered.error == CBUILTIN_LOWER_OK && memcmp(&scalar_lowered, &vector_lowered, sizeof(scalar_lowered)) == 0,
                                          "lower results", call.id, call.result_type);
@@ -638,7 +638,7 @@ static __attribute__((no_sanitize("function"))) void cbuiltin_lower_test_wide_ca
         placed.a = 3;
         placed.b = 4;
         placed.destination = 2;
-        lowered[path] = path == 0 ? cbuiltin_lower_scalar(&stream->buffer, &placed) : cbuiltin_lower(&stream->buffer, &placed);
+        lowered[path] = cbuiltin_lower(&stream->buffer, &placed);
     }
     bool ok = cbuiltin_lower_test_expect(tally, lowered[0].error == CBUILTIN_LOWER_OK && memcmp(&lowered[0], &lowered[1], sizeof(lowered[0])) == 0,
                                          "wide lower results", call.id, call.result_type);
@@ -783,7 +783,7 @@ static void cbuiltin_lower_test_guards(CBuiltinLowerTestTally* tally)
     };
     CBuiltinLowerTestStream stream;
     cbuiltin_lower_test_stream(&stream, &call);
-    const CBuiltinLowerResult expected = cbuiltin_lower_scalar(&stream.buffer, &call);
+    const CBuiltinLowerResult expected = cbuiltin_lower(&stream.buffer, &call);
     cbuiltin_lower_test_expect(tally, expected.error == CBUILTIN_LOWER_OK, "guard recipe", call.id, 0);
     uint8_t* pages[5];
     bool mapped = true;
@@ -895,7 +895,7 @@ static void cbuiltin_lower_test_wide_refusals(CBuiltinLowerTestTally* tally)
                 }
                 stream.buffer.count = 2;
                 const CBuiltinLowerTestStream before = stream;
-                const CBuiltinLowerResult lowered = path == 0 ? cbuiltin_lower_scalar(&stream.buffer, &call) : cbuiltin_lower(&stream.buffer, &call);
+                const CBuiltinLowerResult lowered = cbuiltin_lower(&stream.buffer, &call);
                 const bool untouched = memcmp(stream.kinds, before.kinds, sizeof(stream.kinds)) == 0 && memcmp(stream.classes, before.classes, sizeof(stream.classes)) == 0 &&
                                        memcmp(stream.values, before.values, sizeof(stream.values)) == 0 &&
                                        memcmp(stream.local_classes, before.local_classes, sizeof(stream.local_classes)) == 0 &&
@@ -945,8 +945,8 @@ static void cbuiltin_lower_test_scratch(CBuiltinLowerTestTally* tally)
                 memcpy(pooled.local_flags, fresh.local_flags, 3);
                 pooled.buffer.count = 0;
                 const uint32_t before = pooled.buffer.local_count;
-                const CBuiltinLowerResult expected = cbuiltin_lower_scalar(&fresh.buffer, &call);
-                const CBuiltinLowerResult result = path == 0 ? cbuiltin_lower_scalar(&pooled.buffer, &call) : cbuiltin_lower(&pooled.buffer, &call);
+                const CBuiltinLowerResult expected = cbuiltin_lower(&fresh.buffer, &call);
+                const CBuiltinLowerResult result = cbuiltin_lower(&pooled.buffer, &call);
                 bool same = expected.error == CBUILTIN_LOWER_OK && result.error == CBUILTIN_LOWER_OK && result.count == expected.count &&
                             result.result_class == expected.result_class && pooled.buffer.local_count == before + result.temporary_count;
                 for (uint32_t i = 0; same && i < result.count; i += 1)
@@ -1000,7 +1000,7 @@ static void cbuiltin_lower_test_scratch(CBuiltinLowerTestTally* tally)
         memset(partial.local_classes + 3, BUSTER_TYPED_CLASS_U64, 3);
         const CBuiltinLowerTestStream partial_before = partial;
         const CBuiltinLowerScratch small_before = small;
-        const CBuiltinLowerResult refused = path == 0 ? cbuiltin_lower_scalar(&partial.buffer, &widest) : cbuiltin_lower(&partial.buffer, &widest);
+        const CBuiltinLowerResult refused = cbuiltin_lower(&partial.buffer, &widest);
         cbuiltin_lower_test_expect(tally, refused.error == CBUILTIN_LOWER_CAPACITY && refused.limit == CBUILTIN_LOWER_LIMIT_LOCALS &&
                                          memcmp(&partial, &partial_before, sizeof(partial)) == 0 && memcmp(&small, &small_before, sizeof(small)) == 0,
                                    "partially populated pool grows transactionally with one local missing", call.id, path);
@@ -1023,7 +1023,7 @@ static void cbuiltin_lower_test_scratch(CBuiltinLowerTestTally* tally)
             pooled.buffer.scratch = &changed;
             const CBuiltinLowerScratch pool_before = changed;
             const CBuiltinLowerTestStream bytes_before = pooled;
-            result = path == 0 ? cbuiltin_lower_scalar(&pooled.buffer, &call) : cbuiltin_lower(&pooled.buffer, &call);
+            result = cbuiltin_lower(&pooled.buffer, &call);
             const CBuiltinLowerLimit limit = failure == 0 ? CBUILTIN_LOWER_LIMIT_ENTRIES : CBUILTIN_LOWER_LIMIT_LOCALS;
             cbuiltin_lower_test_expect(tally, result.error == (failure < 2 ? CBUILTIN_LOWER_CAPACITY : CBUILTIN_LOWER_ARGUMENT) &&
                                              (failure >= 2 || result.limit == limit) && memcmp(&pooled, &bytes_before, sizeof(pooled)) == 0 &&

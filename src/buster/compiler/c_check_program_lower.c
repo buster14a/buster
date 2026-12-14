@@ -11762,7 +11762,7 @@ static void check_lower_builtin_emit(CheckLowerWriter* writer, CheckLowerTask ta
     }
     else if (!check_lower_overflow_row(writer, call, task.type))
     {
-        const CBuiltinLowerResult result = BUSTER_SCALAR_PATH(writer->scalar) ? cbuiltin_lower_scalar(&buffer, call) : cbuiltin_lower(&buffer, call);
+        const CBuiltinLowerResult result = cbuiltin_lower(&buffer, call);
         check_lower_builtin_finish(writer, &buffer, result, task.type);
     }
     writer->builtin_depth -= 1;
@@ -11910,7 +11910,7 @@ static void check_lower_varargs_emit(CheckLowerWriter* writer, CheckLowerTask ta
         .local_capacity = writer->local_capacity < BUSTER_TIER0_MAX_LOCALS ? writer->local_capacity : BUSTER_TIER0_MAX_LOCALS,
     };
     const CBuiltinVaLowerCall* call = writer->varargs + task.node;
-    const CBuiltinLowerResult result = BUSTER_SCALAR_PATH(writer->scalar) ? cbuiltin_varargs_lower_scalar(&buffer, call) : cbuiltin_varargs_lower(&buffer, call);
+    const CBuiltinLowerResult result = cbuiltin_varargs_lower(&buffer, call);
     // A half-precision va_arg's result is its bits, the recipe's U16 (check_lower_varargs_prepare), which is a U16's.
     check_lower_builtin_finish(writer, &buffer, result, check_lower_half_of(writer, task.type) != CHECK_HALF_NONE ? BUSTER_TYPE_USHORT : task.type);
 }
@@ -13754,7 +13754,7 @@ static void check_lower_miscellaneous_emit(CheckLowerWriter* writer, CheckLowerT
     {
         buffer.count = writer->count;
         buffer.local_count = writer->local_count;
-        const CBuiltinLowerResult result = BUSTER_SCALAR_PATH(writer->scalar) ? cbuiltin_misc_lower_scalar(&buffer, &call) : cbuiltin_misc_lower(&buffer, &call);
+        const CBuiltinLowerResult result = cbuiltin_misc_lower(&buffer, &call);
         check_lower_builtin_finish(writer, &buffer, result, task.type);
     }
 }
@@ -13767,7 +13767,7 @@ static void check_lower_floating_recipe(CheckLowerWriter* writer, const CBuiltin
         .local_classes = writer->local_classes, .local_flags = writer->local_flags, .local_count = writer->local_count,
         .local_capacity = writer->local_capacity < BUSTER_TIER0_MAX_LOCALS ? writer->local_capacity : BUSTER_TIER0_MAX_LOCALS,
     };
-    const CBuiltinLowerResult result = BUSTER_SCALAR_PATH(writer->scalar) ? cbuiltin_float_lower_scalar(&buffer, call) : cbuiltin_float_lower(&buffer, call);
+    const CBuiltinLowerResult result = cbuiltin_float_lower(&buffer, call);
     check_lower_builtin_finish(writer, &buffer, result, type);
 }
 
@@ -22852,7 +22852,7 @@ static bool check_lower_prepare(CheckLowerShared* shared, CheckProgramLowered* l
     (void)scalar;
 
     *lowered = (CheckProgramLowered){ .token = BUSTER_CHECK_NONE };
-    *shared = (CheckLowerShared){ .program = program, .lowered = lowered, .scalar = BUSTER_SCALAR_PATH(scalar) };
+    *shared = (CheckLowerShared){ .program = program, .lowered = lowered, .scalar = false };
     const CheckInput* input = program->input;
     const TypeTable* types = program->types;
     const uint32_t count = input != 0 ? input->token_count : 0;
@@ -23301,7 +23301,7 @@ static bool check_lower_writer_begin(CheckLowerWriter* writer, CheckLowerAbi* ab
         .lifetime_room = lifetime_room,
         .capacity = capacity,
         .local_capacity = local_capacity,
-        .scalar = BUSTER_SCALAR_PATH(shared->scalar),
+        .scalar = false,
         .sources = sources,
         .x87_constant_capacity = shared->x87_constant_capacity,
         .atomic_room = shared->atomic_capacity + 1,
@@ -24957,7 +24957,7 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
             Tier0Check check = { .error = TIER0_OK };
             if (status->status == CHECK_PROGRAM_OK)
             {
-                check = shared->scalar ? tier0_validate_scalar(function) : tier0_validate(function);
+                check = tier0_validate(function);
             }
             if (check.error != TIER0_OK)
             {
@@ -25154,7 +25154,7 @@ static inline __attribute__((always_inline)) bool check_program_lower_body(Check
     CheckLowerAbi abi;
     CheckProgramLowered status;
     CheckLowerPart part = { .first = 0, .end = program->body_count };
-    bool valid = check_lower_prepare(&shared, lowered, program, BUSTER_SCALAR_PATH(scalar), sources, false, output, scratch);
+    bool valid = check_lower_prepare(&shared, lowered, program, false, sources, false, output, scratch);
     if (valid && !check_lower_writer_begin(&writer, &abi, &status, &shared, sources, scratch))
     {
         lowered->status = CHECK_PROGRAM_RESOURCE;
@@ -25189,7 +25189,7 @@ static bool check_program_lower(CheckProgramLowered* lowered, const CheckProgram
 {
     (void)scalar;
 
-    return check_program_lower_body(lowered, program, BUSTER_SCALAR_PATH(scalar), false, output, scratch);
+    return check_program_lower_body(lowered, program, false, false, output, scratch);
 }
 
 // The lowering with each function's entries' source tokens (CheckProgramLowered.entry_tokens), for -g's rows: a copy of
@@ -25199,6 +25199,6 @@ static __attribute__((noinline)) bool check_program_lower_sources(CheckProgramLo
 {
     (void)scalar;
 
-    return check_program_lower_body(lowered, program, BUSTER_SCALAR_PATH(scalar), true, output, scratch);
+    return check_program_lower_body(lowered, program, false, true, output, scratch);
 }
 

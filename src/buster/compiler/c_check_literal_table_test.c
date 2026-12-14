@@ -105,7 +105,7 @@ static void check_test_literal_table_case(CheckTest* test, const char* source, b
         CheckStream stream = { 0 };
         CheckInitializers plans = { 0 };
         const PPOptions preprocessing = { .language = { .standard = 2017, .gnu = true }, .no_standard_includes = true };
-        const ParseOptions parsing = { .scalar = path == 1 };
+        const ParseOptions parsing = { };
         const CheckOptions checking = { 0 };
         bool ready = output.base != NULL && scratch.base != NULL && intern_initialize(&identifiers) &&
                      pp_initialize(&pp, &preprocessing, &identifiers) && parse_initialize(&parser, &parsing, preprocessing.language) &&
@@ -601,7 +601,6 @@ static void check_test_literal_table_contract(CheckTest* test, const char* eleme
         CheckInputReader reader = { .parser = &parser, .pp = &pp, .types = &types.table, .output = &input, .scratch = &scratch };
         for (uint32_t path = 0; path < 2; path += 1)
         {
-            parser.options.scalar = path != 0;
             if (records)
             {
                 const CheckInputLiteralTable* table = input.literal_tables;
@@ -661,7 +660,6 @@ static void check_test_literal_table_contract(CheckTest* test, const char* eleme
                 }
             }
         }
-        parser.options.scalar = false;
         const uint64_t scratch_mark = scratch.length;
         uint32_t* declarations = BUSTER_ARENA_PUSH_ARRAY(&scratch, uint32_t, (uint64_t)parser.tokens.count + 1);
         uint8_t* ignored = declarations != NULL ? BUSTER_ARENA_PUSH_ARRAY(&scratch, uint8_t, (uint64_t)parser.tokens.count + 1) : NULL;
@@ -785,7 +783,7 @@ static void check_test_literal_table_order(CheckTest* test)
         CheckStream stream = { 0 };
         CheckInitializers plans = { 0 };
         const PPOptions preprocessing = { .language = { .standard = 2017, .gnu = true }, .no_standard_includes = true };
-        const ParseOptions parsing = { .scalar = path == 1 };
+        const ParseOptions parsing = { };
         const CheckOptions checking = { 0 };
         bool valid = output.base != NULL && scratch.base != NULL && intern_initialize(&identifiers) &&
                      pp_initialize(&pp, &preprocessing, &identifiers) && parse_initialize(&parser, &parsing, preprocessing.language) &&

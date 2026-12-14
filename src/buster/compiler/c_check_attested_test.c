@@ -563,9 +563,6 @@ static __attribute__((noinline)) void check_test_attested_compile(CheckTest* tes
                                     check_units_attested_last[CHECK_ATTESTED_SUMMARY_SKIPPED] != 0,
                           "-g skips attested declarations, and its objects (their DWARF) are --attested=off's");
         check_attested_test_compiled_remove(directory, "on", units);
-        const char* scalar[] = { "-nostdinc", "-std=gnu17", "--scalar", "--lanes", "1", "-c" };
-        const bool scalar_on = written && check_attested_test_compile(directory, "on", "on", scalar, BUSTER_ARRAY_LENGTH(scalar), units - 2, 0);
-        check_test_expect(test, scalar_on && check_units_attested_last[CHECK_ATTESTED_SUMMARY_UNITS] == 0, "--scalar runs no attested declarations' passes");
         check_attested_test_compiled_remove(directory, "off", units);
         check_attested_test_compiled_remove(directory, "on", units);
     }
@@ -1598,7 +1595,7 @@ static __attribute__((noinline)) void check_test_attested(CheckTest* test)
     // The main fixture by the scalar path (--scalar's parser and reader, the twins): the same outcomes.
     {
         CheckAttested census = { .passes = 1, .twins = true, .records = records, .record_capacity = 1024 };
-        const char* options[] = { "-nostdinc", "-std=gnu17", "--scalar", "-c" };
+        const char* options[] = { "-nostdinc", "-std=gnu17", "-c" };
         const bool ran = written && records != NULL && check_attested_test_command(&census, directory, "#include \"h.h\"\n", check_attested_test_units,
                                                                                   "#include \"late.h\"\n", 4, options, BUSTER_ARRAY_LENGTH(options), 1);
         check_test_expect(test, ran && check_attested_test_lines(&census, "h.h", check_attested_test_header, 0xf) &&
