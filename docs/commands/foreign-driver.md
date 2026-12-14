@@ -46,7 +46,11 @@ requirements. [Command index](README.md).
   unchecked, #4947), and `--dynamic-list FILE` exports its listed defined
   names in a dynamic executable's and a static PIE's `.dynsym` (#4955);
   `-rpath-link DIRS` is searched first for DT_NEEDED names in that check,
-  as GNU ld searches them (#4958).
+  as GNU ld searches them (#4958). `--require-defined=SYM` forces SYM's
+  reference like `-u` and refuses the link after the resolution when SYM
+  stands undefined (`required symbol 'SYM' not defined`, as GNU ld words
+  it); `--undefined-version` is taken without effect and
+  `--no-undefined-version` turns the needed libraries' check on (#5034).
   GC, literal pooling and CIE pooling are off by default; the debug
   sections' strings are merged by default (`--no-merge-debug-strings`). Its process
   leaves its inputs' mappings and its arenas to its exit, with the exit helper
