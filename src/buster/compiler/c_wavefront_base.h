@@ -1505,6 +1505,7 @@ struct WfEngine
     uint8_t* src_arena;
     uint64_t src_arena_cap;
     uint32_t src_arena_used;
+    uint32_t src_map_limit;
     uint32_t cur_src_start;
     uint32_t cur_src_end;
     uint32_t lex_start_count;

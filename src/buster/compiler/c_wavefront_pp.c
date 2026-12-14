@@ -48,7 +48,7 @@ static uint32_t wf_vfs_arena_alloc_cold(WfEngine* eng, uint32_t bytes, uint32_t 
         rel = (eng->vfs_hole_end + mask) & ~mask;
     }
     const uint64_t abs_off = (uint64_t)BUSTER_WF_VFS_ARENA_BASE + (uint64_t)rel;
-    if (abs_off + (uint64_t)bytes + 256u > eng->src_arena_cap)
+    if (abs_off + (uint64_t)bytes + 256u > (uint64_t)eng->src_map_limit)
     {
         return 0u;
     }
@@ -7001,20 +7001,45 @@ static uint64_t wf_pp_push_fd_cold(WfEngine* eng, int fd, const char* full_path,
     if (!reused_vfs)
     {
         const uint32_t fsz = (uint32_t)st.st_size;
-        start = wf_vfs_arena_alloc_cold(eng, fsz + BUSTER_WF_SRC_PAD, 64u);
-        if (start == 0u)
+        bool mapped_inc = false;
+        if (!eng->batch_mode && !eng->hdr_cache_enabled && S_ISREG(st.st_mode) &&
+            fsz >= 65536u && fsz < (UINT32_C(64) << 20))
         {
-            start = wf_src_arena_alloc_cold(eng, fsz + BUSTER_WF_SRC_PAD);
+            const uint32_t map_len = (fsz + 4095u) & ~4095u;
+            const uint32_t reserve = map_len + 4096u;
+            const uint32_t vfs_hi = eng->vfs_used > eng->vfs_hole_end ? eng->vfs_used : eng->vfs_hole_end;
+            const uint32_t vfs_top = BUSTER_WF_VFS_ARENA_BASE + vfs_hi;
+            if (eng->src_map_limit >= vfs_top + reserve + 65536u)
+            {
+                const uint32_t at = (eng->src_map_limit - reserve) & ~4095u;
+                void* const m = mmap(eng->src_arena + at, (size_t)fsz, PROT_READ, MAP_PRIVATE | MAP_FIXED, fd, 0);
+                if (m != MAP_FAILED)
+                {
+                    eng->src_map_limit = at;
+                    start = at;
+                    got = fsz;
+                    mapped_inc = true;
+                    (void)close(fd);
+                }
+            }
         }
-        if (eng->failed) { (void)close(fd); return resume_pos; }
-        while (got < fsz)
+        if (!mapped_inc)
         {
-            const ssize_t r = read(fd, eng->src_arena + start + got, (size_t)(fsz - got));
-            if (r <= 0) break;
-            got += (uint32_t)r;
+            start = wf_vfs_arena_alloc_cold(eng, fsz + BUSTER_WF_SRC_PAD, 64u);
+            if (start == 0u)
+            {
+                start = wf_src_arena_alloc_cold(eng, fsz + BUSTER_WF_SRC_PAD);
+            }
+            if (eng->failed) { (void)close(fd); return resume_pos; }
+            while (got < fsz)
+            {
+                const ssize_t r = read(fd, eng->src_arena + start + got, (size_t)(fsz - got));
+                if (r <= 0) break;
+                got += (uint32_t)r;
+            }
+            (void)close(fd);
+            memset(eng->src_arena + start + got, 0, BUSTER_WF_SRC_PAD);
         }
-        (void)close(fd);
-        memset(eng->src_arena + start + got, 0, BUSTER_WF_SRC_PAD);
 
         plen = (uint32_t)strlen(full_path);
         poff = start >= BUSTER_WF_VFS_ARENA_BASE

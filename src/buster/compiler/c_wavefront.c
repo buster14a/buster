@@ -353,10 +353,11 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
             const uintptr_t aligned = ((uintptr_t)sa + BUSTER_WF_HUGE_PAGE - 1u) & ~(uintptr_t)(BUSTER_WF_HUGE_PAGE - 1u);
             eng->src_arena_raw = (uint8_t*)sa;
             eng->src_arena = (uint8_t*)aligned;
+            eng->src_map_limit = (uint32_t)eng->src_arena_cap;
             (void)madvise(eng->src_arena, eng->src_arena_cap, MADV_NOHUGEPAGE);
             if (is_unity)
             {
-                (void)madvise(eng->src_arena + BUSTER_WF_VFS_ARENA_BASE, UINT64_C(32) << 20, MADV_HUGEPAGE);
+                (void)madvise(eng->src_arena + BUSTER_WF_VFS_ARENA_BASE, UINT64_C(8) << 20, MADV_HUGEPAGE);
             }
         }
         else
@@ -1424,6 +1425,12 @@ static void wf_prepare_unit_cold(WfEngine* eng)
                 eng->vfs_count = 0u;
                 eng->vfs_used = eng->vfs_floor;
                 memset(eng->vfs_ht, 0, (size_t)BUSTER_WF_VFS_HT_SIZE * sizeof(uint16_t));
+            }
+            if (eng->src_arena != NULL && eng->src_map_limit < (uint32_t)eng->src_arena_cap)
+            {
+                (void)mmap(eng->src_arena + eng->src_map_limit, (size_t)(eng->src_arena_cap - eng->src_map_limit),
+                           PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE, -1, 0);
+                eng->src_map_limit = (uint32_t)eng->src_arena_cap;
             }
             eng->vfs_inc_hash = vh;
             wf_hdr_pool_reset_cold(eng);
