@@ -46,7 +46,11 @@ requirements. [Command index](README.md).
   unchecked, #4947), and `--dynamic-list FILE` exports its listed defined
   names in a dynamic executable's and a static PIE's `.dynsym` (#4955);
   `-rpath-link DIRS` is searched first for DT_NEEDED names in that check,
-  as GNU ld searches them (#4958).
+  as GNU ld searches them (#4958). `-Map FILE`, `--print-map` and `--cref`
+  write GNU ld's map after a successful link (#5034): memory configuration,
+  output sections with their input sections, discarded input sections, and
+  the cross-reference table with `--cref`; the format is an approximation of
+  GNU ld's, for diagnostics.
   GC, literal pooling and CIE pooling are off by default; the debug
   sections' strings are merged by default (`--no-merge-debug-strings`). Its process
   leaves its inputs' mappings and its arenas to its exit, with the exit helper
