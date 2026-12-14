@@ -232,6 +232,36 @@ static void cc_mixed_unsupported_sources(CCCompatibilityTest* test)
     cc_mixed_refusal(test, "unsupported suffixes are refused after --", end_options, "unsupported input language for 'unsupported.cpp'");
 }
 
+// A copy relocation of read-only data lands in RELRO (#5040): reading it and writing the writable copy
+// works, writing the read-only copy faults under the loader's RELRO protection.
+static void cc_mixed_copy_relro(CCCompatibilityTest* test)
+{
+    const bool files = cc_compat_write(test, "copyro_lib.c", "const int driver_ro_copy = 77;\nint driver_rw_copy = 3;\n") &&
+                       cc_compat_write(test, "copyro_main.c",
+                                       "extern const int driver_ro_copy;\nextern int driver_rw_copy;\n"
+                                       "int main(void) { if (driver_ro_copy != 77 || driver_rw_copy != 3) return 1; driver_rw_copy = 9; return driver_rw_copy != 9; }\n") &&
+                       cc_compat_write(test, "copyro_write.c",
+                                       "extern const int driver_ro_copy;\nint main(void) { *(volatile int*)&driver_ro_copy = 5; return 0; }\n");
+    cc_compat_expect(test, files, "write copy-relro fixtures");
+    if (!files)
+    {
+        return;
+    }
+    const char* const build_library[] = { "-shared", "-fPIC", "copyro_lib.c", "-o", "libcopyro.so", NULL };
+    CCCompatibilityRun library = cc_compat_run(test, test->clang, NULL, build_library);
+    cc_compat_expect(test, library.status == 0, "build the copy-relro library with clang");
+    cc_compat_release(&library);
+    char rpath[1024];
+    snprintf(rpath, sizeof(rpath), "-Wl,-rpath,%s", test->directory);
+    const char* const read_write[] = { "copyro_main.c", "-no-pie", "-L.", "-lcopyro", rpath, "-o", "program", NULL };
+    cc_mixed_command(test, "read the read-only copy and write the writable one", read_write, NULL, true);
+    const char* const write_ro[] = { "copyro_write.c", "-no-pie", "-L.", "-lcopyro", rpath, "-o", "program", NULL };
+    cc_mixed_command(test, "link the read-only copy write", write_ro, NULL, false);
+    CCCompatibilityRun run = cc_compat_run(test, "./program", NULL, (const char* const[]){ NULL });
+    cc_compat_expect(test, run.status == -1, "writing the read-only copy faults under RELRO");
+    cc_compat_release(&run);
+}
+
 static int driver_mixed_tests(const char* compiler, const char* clang)
 {
     CCCompatibilityTest test = { .clang = clang != NULL ? clang : "clang" };
@@ -359,6 +389,7 @@ static int driver_mixed_tests(const char* compiler, const char* clang)
         cc_mixed_named_libraries(&test);
         cc_mixed_versioned_archive(&test);
         cc_mixed_unsupported_sources(&test);
+        cc_mixed_copy_relro(&test);
         const char* const fatal_order[] = { "-c", "-Wfatal-errors", "fatal.S", "later.c", NULL };
         CCCompatibilityRun fatal = cc_compat_run(&test, test.compiler, NULL, fatal_order);
         cc_compat_expect(&test, fatal.status != 0 && fatal.errors != NULL && strstr(fatal.errors, "FIRST_ASSEMBLY_ERROR") != NULL &&
