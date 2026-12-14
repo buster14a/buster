@@ -467,7 +467,6 @@ static void check_standalone_preprocessing(void)
         { "src/buster/compiler/x86_64_encoder_test.c", "run_x86_encoder_tests(" },
         { "src/buster/compiler/x86_intrinsics_test.c", "run_x86_intrinsic_tests(" },
         { "src/buster/compiler/x86_semantics_test.c", "run_x86_semantics_tests(" },
-        { "src/buster/compiler/bind_test.c", "run_bind_tests(" },
         { "src/buster/compiler/import_test.c", "run_import_tests(" },
         { "src/buster/compiler/link_test.c", "run_link_tests(" },
         { "src/buster/compiler/link_order_test.c", "link_test_permute_names(" },
@@ -475,9 +474,6 @@ static void check_standalone_preprocessing(void)
         { "src/buster/compiler/debug_test.c", "run_debug_tests(" },
         { "src/buster/compiler/debug_executable_test.c", "debug_test_native_write(" },
         { "src/buster/compiler/executable_test.c", "run_executable_tests(" },
-        { "src/buster/compiler/dynamic_test.c", "run_dynamic_tests(" },
-        { "src/buster/compiler/static_test.c", "run_static_tests(" },
-        { "src/buster/compiler/snapshot_test.c", "run_snapshot_tests(" },
         { "src/buster/compiler/foreign_test.c", "run_foreign_tests(" },
         { "src/buster/compiler/tier0_test.c", "run_tier0_tests(" },
         { "src/buster/compiler/tier1_select_source_benchmark.c", "run_tier1_select_source_benchmark(" },
@@ -1444,8 +1440,6 @@ static const OwnershipException ownership_exceptions[] = {
     { "src/buster/compiler/tier1_select_test.c", "main_unit_backend.c main_unit_checker.c", "selection equality helper for backend and certificate checks", UINT64_C(0x71c71f12f96e31e5) },
     { "src/buster/compiler/tier1_select_burs_test.c", "main_unit_backend.c main_unit_checker.c", "BURS verification for backend and checker certificate benchmarks", UINT64_C(0x500732a310c2a0a4) },
     { "src/buster/compiler/tier1_select_source_benchmark.c", "main_unit_backend.c main_unit_checker.c", "source selection runner reused by checker certificate benchmarks", UINT64_C(0x6b62df0759724469) },
-    // #2546 removes the shared bind_test_kept_pattern with Bind.symbols; replacement remap tests stay LINK-private.
-    { "src/buster/compiler/bind_test.c", "main_unit_link.c main_unit_dynamic.c main_unit_executable.c", "bound-program builders for link, dynamic and executable fixtures", UINT64_C(0xcd3cc2d9671e8782) },
     { "src/buster/compiler/branch_sizing_test.c", "main.c main_unit_x86.c", "process runner for driver semantics and x86 branch checks", UINT64_C(0x08ec91d539e1427a) },
     { "src/buster/compiler/c_builtin_test.c", "main_unit_types.c main_unit_check_builtins.c", "integer oracle for builtin actions and builtin type tests", UINT64_C(0x0a6a824fedab403e) },
     { "src/buster/compiler/c_types_test.c", "main_unit_types.c main_unit_frontend.c main_unit_backend.c main_unit_checker.c", "type/table builders and comparisons for parser, ABI and lowering fixtures", UINT64_C(0x2501d3624d2bce75) },
@@ -1453,17 +1447,13 @@ static const OwnershipException ownership_exceptions[] = {
     { "src/buster/compiler/debug_benchmark.c", "main_unit_backend.c main_unit_link.c", "clock for backend unwind benchmark; benchmark body belongs to LINK", UINT64_C(0xd1c4a3865125e233) },
     { "src/buster/compiler/debug_executable_test.c", "main_unit_link.c main_unit_backend.c", "native debug executable writer for LINK and unwind fixtures", UINT64_C(0xb6a583e06b40bc74) },
     { "src/buster/compiler/debug_test.c", "main_unit_link.c main_unit_backend.c main_unit_checker.c", "debug object reader/comparison for LINK, unwind and checker fixtures", UINT64_C(0x89b342760d579483) },
-    { "src/buster/compiler/dynamic_test.c", "main_unit_dynamic.c main_unit_executable.c main_unit_checker.c", "dynamic writer inputs for dynamic, executable and checker debug tests", UINT64_C(0xf630cc963cd99836) },
-    { "src/buster/compiler/executable_test.c", "main_unit_link.c main_unit_executable.c main_unit_dynamic.c main_unit_assembler.c main_unit_backend.c main_unit_checker.c", "native assembly, execution and value-check helpers for these six families", UINT64_C(0xf8a9668ff8e72f93) },
-    { "src/buster/compiler/import_test.c", "main_unit_link.c main_unit_dynamic.c main_unit_executable.c", "object/import builders used by link and ELF writer fixtures", UINT64_C(0xb039b322d82e442c) },
+    { "src/buster/compiler/dynamic_image_test.c", "main_unit_executable.c main_unit_checker.c", "dynamic image readers for foreign and checker linker tests", UINT64_C(0xd559a4b1cd844d9c) },
+    { "src/buster/compiler/executable_test.c", "main_unit_link.c main_unit_executable.c main_unit_assembler.c main_unit_backend.c main_unit_checker.c", "native assembly, execution and value-check helpers for these five families", UINT64_C(0xfd5c518ced4e96c2) },
     { "src/buster/compiler/lane_test.c", "main.c main_unit_checker.c main_unit_executable.c", "CPU topology for driver, checker lanes and foreign process tests", UINT64_C(0xe60c393f110c135b) },
-    { "src/buster/compiler/link_order_test.c", "main_unit_link.c main_unit_dynamic.c main_unit_executable.c", "link permutation helper used by link and writer fixtures", UINT64_C(0xe1808f7c37e1295e) },
-    { "src/buster/compiler/link_test.c", "main_unit_link.c main_unit_dynamic.c main_unit_executable.c", "linked-program inputs for link and both ELF writers", UINT64_C(0xfe3eb21c41538ca2) },
+    { "src/buster/compiler/link_order_test.c", "main_unit_link.c main_unit_executable.c", "link permutation helper used by link and writer fixtures", UINT64_C(0x716ba15bc945379e) },
+    { "src/buster/compiler/link_test.c", "main_unit_link.c main_unit_executable.c", "linked-program inputs for link and the ELF writer", UINT64_C(0x5dc90b6e59107bff) },
     // The section-anchor helper shares the existing section comparator's ASSEMBLER/LINK guard.
-    { "src/buster/compiler/object_writer_test.c", ownership_main_units, "object metadata types and helpers used by shared symbol/source readers, and the shared program runner with how a run ended (ObjectTestRun, #5055)", UINT64_C(0x541969eb6c3413e5) },
-    // Packet ownership removes the obsolete shared region-mark and hashed-column helpers; the two consumers are unchanged.
-    { "src/buster/compiler/snapshot_test.c", "main_unit_executable.c main_unit_checker.c", "executable patch checks shared with checker debug tests", UINT64_C(0xa173b02707a5b7d1) },
-    { "src/buster/compiler/static_test.c", "main_unit_executable.c main_unit_dynamic.c", "static executable writer shared by executable and dynamic tests", UINT64_C(0xe0e54572562aaf20) },
+    { "src/buster/compiler/object_writer_test.c", ownership_main_units, "object metadata types and helpers used by shared symbol/source readers, and the shared program runner with how a run ended (ObjectTestRun, #5055)", UINT64_C(0x2597bc541fa9254f) },
     { "src/buster/compiler/tier0_benchmark_measure.c", "main_unit_backend.c main_unit_checker.c", "counter utilities for backend IR and checker source benchmarks", UINT64_C(0x19f550c607e8538c) },
     { "src/buster/compiler/x86_64_encoder_test.c", "main.c main_unit_x86.c main_unit_frontend.c main_unit_assembler.c main_unit_link.c main_unit_backend.c", "encoding/execute helpers for these six test families", UINT64_C(0xc4d128a61e85c6d3) },
     { "src/buster/compiler/x86_intrinsics_test.c", "main_unit_checker.c main_unit_x86.c", "object reading and instruction decoding for checker AMX and intrinsic tests", UINT64_C(0x83a1dc58c44b290a) },
@@ -2433,13 +2423,10 @@ static void check_incremental(void)
         { "src/buster/compiler/c_lexer_test.c", "main.c " },
         { "src/buster/compiler/lane_test.c", "main.c main_unit_checker.c main_unit_executable.c " },
         { "src/buster/compiler/branch_sizing_test.c", "main.c main_unit_x86.c " },
-        { "src/buster/compiler/runtime_library_search_test.c", "main_unit_link.c " },
         { "src/buster/compiler/executable_symbols_test.c", "main_unit_executable.c " },
         { "src/buster/compiler/object_debug_test.c", "main_unit_link.c " },
-        { "src/buster/compiler/dynamic_libraries_test.c", "main_unit_dynamic.c " },
-        { "src/buster/compiler/dynamic_bounds_test.c", "main_unit_dynamic.c " },
         { "src/buster/compiler/debug_executable_test.c", "main_unit_backend.c main_unit_link.c " },
-        { "src/buster/compiler/import_test.c", "main_unit_dynamic.c main_unit_executable.c main_unit_link.c " },
+        { "src/buster/compiler/import_test.c", "main_unit_link.c " },
         { "src/buster/compiler/x86_64_encoder_test.c", "main.c main_unit_assembler.c main_unit_backend.c main_unit_frontend.c main_unit_link.c main_unit_x86.c " },
     };
     for (uint32_t i = 0; i < sizeof(files) / sizeof(files[0]); i += 1)
@@ -2480,7 +2467,7 @@ static void check_incremental(void)
         {
             checked_owners = "main_unit_frontend.c ";
         }
-        static const char executable_owners[] = "executable_benchmark.c link_benchmark.c main_unit_dynamic.c main_unit_executable.c snapshot_benchmark.c ";
+        static const char executable_owners[] = "executable_benchmark.c link_benchmark.c main_unit_dynamic.c main_unit_executable.c ";
         if (strcmp(source, "src/buster/compiler/executable_impl.c") == 0 && strcmp(expected, executable_owners) == 0)
         {
             checked_owners = "main_unit_dynamic.c main_unit_executable.c ";

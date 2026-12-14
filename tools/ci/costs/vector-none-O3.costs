@@ -34,13 +34,10 @@
 #: peak 154 Test the foreign inputs [2 CPUs]
 #: peak 1101 Check the no-recursion rule on the call graph [8 CPUs]
 #: peak 181 Test the calling convention [8 CPUs]
-#: peak 569 Test the static executables with libc [8 CPUs]
 #: peak 115 Test the functions' lanes [2 CPUs]
-#: peak 549 Test the dynamic PIEs [8 CPUs]
 #: peak 154 Test the foreign linker against lld and mold [2 CPUs]
 #: peak 140 Test the per-file jobs [2 CPUs]
 #: peak 659 Test the per-file jobs on the frozen C library corpus, flat [3 CPUs]
-#: peak 123 Test the runtime snapshot [2 CPUs]
 #: peak 20 Test the floors' shared-libc input
 #: peak 143 Test the per-file jobs on the frozen sqlite3.c [2 CPUs]
 #: peak 355 Test SQLite's shell by both tiers against clang's [2 CPUs]
@@ -149,7 +146,6 @@
 #: peak 24 Test the assembly sink against GNU as
 #: peak 26 Assemble a .s and a .S file that -c comes before
 #: peak 25 Test generated-code ISA selection and native records
-#: peak 53 Test binding
 #: peak 32 Test the corpus oracle's accounting and process failures
 #: peak 23 Test shared IR local promotion and typed-stream semantics
 #: peak 62 Test Tier 1 selection, liveness and native fragments
@@ -203,13 +199,10 @@
 77.4 Test the foreign inputs [2 CPUs]
 135.4 Check the no-recursion rule on the call graph [8 CPUs]
 161.0 Test the calling convention [8 CPUs]
-63.6 Test the static executables with libc [8 CPUs]
 58.5 Test the functions' lanes [2 CPUs]
-66.6 Test the dynamic PIEs [8 CPUs]
 16.4 Test the foreign linker against lld and mold [2 CPUs]
 11.3 Test the per-file jobs [2 CPUs]
 17.3 Test the per-file jobs on the frozen C library corpus, flat [3 CPUs]
-6.2 Test the runtime snapshot [2 CPUs]
 0.0 Test the floors' shared-libc input
 5.4 Test the per-file jobs on the frozen sqlite3.c [2 CPUs]
 41.5 Test SQLite's shell by both tiers against clang's [2 CPUs]
@@ -318,7 +311,6 @@
 6.1 Test the assembly sink against GNU as
 0.2 Assemble a .s and a .S file that -c comes before
 2.6 Test generated-code ISA selection and native records
-7.6 Test binding
 7.6 Test the corpus oracle's accounting and process failures
 3.5 Test shared IR local promotion and typed-stream semantics
 22.5 Test Tier 1 selection, liveness and native fragments

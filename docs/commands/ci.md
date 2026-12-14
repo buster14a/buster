@@ -700,27 +700,29 @@ The five active tables were recollected on 14 December 2026 (#4618) from all
 tables' costs had gone stale: `test-checker-asm` under ASan still cost 863.5 s,
 though it took 16.9 to 20.9 s in every one of the seven runs. The deal gave it
 `a2` alone, which ran that one command, while `a3` ran 852 to 1,034 s. The
-tables' seconds are now an 8370C's, the slowest CPU drawn. The longest shard
-with 4 shards, the 30 November tables' deal against the new tables' deal, both
-timed by the new costs:
+tables' seconds are now an 8370C's, the slowest CPU drawn. `costs refresh`
+then dropped the four headings #5001 deleted (the static and dynamic
+executables, the runtime snapshot, binding). The longest shard with 4 shards,
+the 30 November tables' deal against the new tables' deal, both timed by the
+new costs:
 
 | Row | Old deal | New deal |
 | --- | ---: | ---: |
-| `vector` plain | 669.0 | 429.1 |
-| `vector` ASan | 1,422.2 | 865.2 |
-| `vector` TSan | 1,795.2 | 1,233.4 |
-| `vector` MSan | 1,346.0 | 907.7 |
-| `native` plain | 847.4 | 646.4 |
+| `vector` plain | 661.9 | 420.1 |
+| `vector` ASan | 1,339.0 | 853.6 |
+| `vector` TSan | 1,869.8 | 1,176.4 |
+| `vector` MSan | 1,258.2 | 895.3 |
+| `native` plain | 801.0 | 634.5 |
 
 These are schedule predictions, not a candidate's measured time. The tables'
 90th percentiles read about a sixth longer than the runs: TSan's old deal
-predicts 1,167 s on a 9V45 (0.65 of an 8370C), and its longest shard measured
-924 to 1,076 s. The shard counts stayed 4. Each configuration's shards 2 to 4
+predicted 1,167 s on a 9V45 (0.65 of an 8370C) before that refresh, and its
+longest shard measured 924 to 1,076 s. The shard counts stayed 4. Each configuration's shards 2 to 4
 wait for item 1's product, so an item more costs 4 to 8 runner-minutes for the
 wait and its setup. With the new deal, MSan, whose suites start 413 to 564 s in,
 should end the sanitizer rows within about 100 s of the others. A fifth plain
-item would take 55 to 65 s off a pull request, the 429.1 s plan falling to
-345.0 s, for about 5 runner-minutes more, an eighth of its 45. The
+item would take 55 to 65 s off a pull request, the 420.1 s plan falling to
+337.8 s, for about 5 runner-minutes more, an eighth of its 45. The
 [record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/ci-costs-4618-2026-12-14)
 has the logs, every row's plans for 2 to 8 shards, and each item's timeline.
 The 30 November collect is in

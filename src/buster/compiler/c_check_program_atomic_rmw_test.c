@@ -148,7 +148,7 @@ static void check_test_program_atomic_rmws(CheckTest* test, const char* clang)
         // again: the emission's own is its scratch's, which the compilations below reuse.
         uint8_t* defined = 0;
         ready = ready && check_program(&program, &parser, &input, &stream, &types.table, options, &input_arena, &scratch) &&
-                check_program_emit(&code, &program, &parser, &identifiers, (LinkCapacity){ 0 }, &output, &bytes, &scratch, NULL, NULL, false, true) &&
+                check_program_emit(&code, &program, &parser, &identifiers, (LinkCapacity){ 0 }, &output, &bytes, &scratch, NULL, false, true) &&
                 check_program_access(&code, &program, &output, &scratch, &defined);
         const char* const way = path == 0 ? "scalar" : "vector";
         char description[256];

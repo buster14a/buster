@@ -478,11 +478,7 @@ static const ChangesBenchmark changes_benchmarks[] = {
                    "c_lowering[a-z0-9_]*|c_parser[a-z0-9_]*|c_predefines[a-z0-9_]*|c_preprocessor[a-z0-9_]*|c_refine|"
                    "c_types|c_types_transparent|c_types_sugar|preprocessor_fuzz[a-z0-9_]*|tier0[a-z0-9_]*|typed_stream|calling_convention(_builtins)?|"
                    "branch_sizing|unwind[a-z0-9_]*|debug|link|lane|x86_64_encoder|x86_semantics|x86_target[a-z0-9_]*|"
-                   "x86_match|assembler[a-z0-9_]*|object_writer|bind|import|runtime",
-    },
-    {
-        .name = "bind",
-        .unit = "bind_benchmark.c",
+                   "x86_match|assembler[a-z0-9_]*|object_writer|import|runtime",
     },
     {
         .name = "branch-sizing",
@@ -498,7 +494,7 @@ static const ChangesBenchmark changes_benchmarks[] = {
                    "c_lowering|c_parser[a-z0-9_]*|c_predefines[a-z0-9_]*|c_preprocessor[a-z0-9_]*|c_refine|c_types|"
                    "c_types_transparent|c_types_sugar|branch_sizing|calling_convention(_builtins)?|debug|foreign_test|lane|link|object_writer|"
                    "object_writer_test|tier0|typed_stream|unwind[a-z0-9_]*|x86_64_encoder|x86_semantics|x86_target[a-z0-9_]*|"
-                   "x86_match|assembler[a-z0-9_]*|bind|import|runtime",
+                   "x86_match|assembler[a-z0-9_]*|import|runtime",
     },
     {
         .name = "check-lanes",
@@ -506,7 +502,7 @@ static const ChangesBenchmark changes_benchmarks[] = {
                    "c_lowering[a-z0-9_]*|c_parser[a-z0-9_]*|c_predefines[a-z0-9_]*|c_preprocessor[a-z0-9_]*|c_refine|"
                    "c_types|c_types_transparent|c_types_sugar|preprocessor_fuzz[a-z0-9_]*|tier0[a-z0-9_]*|typed_stream|calling_convention(_builtins)?|"
                    "branch_sizing|unwind[a-z0-9_]*|debug|link|object_writer|import|lane|x86_64_encoder|x86_semantics|"
-                   "x86_target[a-z0-9_]*|x86_match|assembler[a-z0-9_]*|bind|runtime",
+                   "x86_target[a-z0-9_]*|x86_match|assembler[a-z0-9_]*|runtime",
     },
     {
         .name = "check-units",
@@ -514,7 +510,7 @@ static const ChangesBenchmark changes_benchmarks[] = {
                    "c_lowering[a-z0-9_]*|c_parser[a-z0-9_]*|c_predefines[a-z0-9_]*|c_preprocessor[a-z0-9_]*|c_refine|"
                    "c_types|c_types_transparent|c_types_sugar|preprocessor_fuzz[a-z0-9_]*|tier0[a-z0-9_]*|typed_stream|calling_convention(_builtins)?|"
                    "branch_sizing|unwind[a-z0-9_]*|debug|link|object_writer|import|lane|x86_64_encoder|x86_semantics|"
-                   "x86_target[a-z0-9_]*|x86_match|assembler[a-z0-9_]*|bind|runtime|profile",
+                   "x86_target[a-z0-9_]*|x86_match|assembler[a-z0-9_]*|runtime|profile",
     },
     {
         .name = "checker",
@@ -524,15 +520,15 @@ static const ChangesBenchmark changes_benchmarks[] = {
         .name = "checker-bindings",
         .sources = "c_check[a-z0-9_]*|c_builtin[a-z0-9_]*|c_bindings|c_environment|c_gnu|c_intern|c_lexer[a-z0-9_]*|"
                    "c_lowering|c_parser[a-z0-9_]*|c_predefines[a-z0-9_]*|c_preprocessor[a-z0-9_]*|c_refine|c_types|"
-                   "c_types_transparent|c_types_sugar|preprocessor_fuzz[a-z0-9_]*|bind|dynamic|executable(_impl)?|import|lane|link|"
-                   "object_writer|runtime|snapshot|x86_64_encoder|x86_target",
+                   "c_types_transparent|c_types_sugar|preprocessor_fuzz[a-z0-9_]*|executable(_impl)?|import|lane|link|"
+                   "object_writer|runtime|x86_64_encoder|x86_target",
     },
     {
         .name = "checker-source",
         .sources = "c_check[a-z0-9_]*|c_builtin[a-z0-9_]*|c_bindings|c_environment|c_gnu|c_intern|c_lexer[a-z0-9_]*|"
                    "c_lowering|c_parser[a-z0-9_]*|c_predefines[a-z0-9_]*|c_preprocessor[a-z0-9_]*|c_refine|c_types|"
-                   "c_types_transparent|c_types_sugar|preprocessor_fuzz[a-z0-9_]*|bind|dynamic|executable(_impl)?|import|lane|link|"
-                   "object_writer|runtime|snapshot|x86_64_encoder|x86_target",
+                   "c_types_transparent|c_types_sugar|preprocessor_fuzz[a-z0-9_]*|executable(_impl)?|import|lane|link|"
+                   "object_writer|runtime|x86_64_encoder|x86_target",
     },
     {
         .name = "dataflow",
@@ -564,7 +560,7 @@ static const ChangesBenchmark changes_benchmarks[] = {
     },
     {
         .name = "foreign-strings",
-        .sources = "foreign[a-z0-9_]*|bind[a-z0-9_]*|dynamic[a-z0-9_]*|executable[a-z0-9_]*|import[a-z0-9_]*|"
+        .sources = "foreign[a-z0-9_]*|dynamic[a-z0-9_]*|executable[a-z0-9_]*|import[a-z0-9_]*|"
                    "link[a-z0-9_]*|object_writer[a-z0-9_]*|runtime|c_lexer[a-z0-9_]*|lane|x86_64_encoder[a-z0-9_]*|"
                    "inflate",
     },
@@ -602,7 +598,7 @@ static const ChangesBenchmark changes_benchmarks[] = {
                    "c_bindings|c_environment|c_gnu|c_intern|c_lexer[a-z0-9_]*|c_lowering[a-z0-9_]*|c_parser[a-z0-9_]*|"
                    "c_predefines[a-z0-9_]*|c_preprocessor[a-z0-9_]*|c_refine|c_types|c_types_transparent|c_types_sugar|preprocessor_fuzz[a-z0-9_]*|"
                    "tier0[a-z0-9_]*|typed_stream|calling_convention|branch_sizing|unwind[a-z0-9_]*|debug|link|lane|x86_64_encoder|"
-                   "x86_semantics|x86_target[a-z0-9_]*|x86_match|assembler[a-z0-9_]*|object_writer|bind|import|runtime",
+                   "x86_semantics|x86_target[a-z0-9_]*|x86_match|assembler[a-z0-9_]*|object_writer|import|runtime",
     },
     {
         .name = "lanes",
@@ -626,7 +622,7 @@ static const ChangesBenchmark changes_benchmarks[] = {
                    "c_lowering[a-z0-9_]*|c_parser[a-z0-9_]*|c_predefines[a-z0-9_]*|c_preprocessor[a-z0-9_]*|c_refine|"
                    "c_types|c_types_transparent|c_types_sugar|preprocessor_fuzz[a-z0-9_]*|tier0[a-z0-9_]*|typed_stream|calling_convention(_builtins)?|"
                    "branch_sizing|unwind[a-z0-9_]*|debug|link|object_writer|import|lane|x86_64_encoder|x86_semantics|"
-                   "x86_target[a-z0-9_]*|x86_match|assembler[a-z0-9_]*|bind|runtime",
+                   "x86_target[a-z0-9_]*|x86_match|assembler[a-z0-9_]*|runtime",
     },
     {
         // #179's measure-mask-spills: its programs (the encoder's records), the Zen 5 harness's counters and the
@@ -661,10 +657,6 @@ static const ChangesBenchmark changes_benchmarks[] = {
         .unit = "c_refine_benchmark.c",
     },
     {
-        .name = "snapshot",
-        .unit = "snapshot_benchmark.c",
-    },
-    {
         .name = "ssa",
         .sources = "dataflow|dominators|lane|ssa|ssa_benchmark|ssa_program",
     },
@@ -679,7 +671,7 @@ static const ChangesBenchmark changes_benchmarks[] = {
                    "c_lexer[a-z0-9_]*|c_lowering[a-z0-9_]*|c_parser[a-z0-9_]*|c_predefines[a-z0-9_]*|c_preprocessor[a-z0-9_]*|c_refine|c_types|"
                    "c_types_transparent|c_types_sugar|preprocessor_fuzz[a-z0-9_]*|tier0[a-z0-9_]*|typed_stream|calling_convention|branch_sizing|unwind[a-z0-9_]*|"
                    "debug|link|lane|x86_64_encoder|x86_semantics|x86_target[a-z0-9_]*|x86_match|assembler[a-z0-9_]*|object_writer|"
-                   "bind|import|runtime",
+                   "import|runtime",
     },
     {
         .name = "types",
@@ -2325,7 +2317,7 @@ static const ChangesFixture changes_fixtures[] = {
         .name = "the executable implementation keeps writer and transitive consumer measurements",
         .files = "src/buster/compiler/executable_impl.c",
         .outputs_true = "code",
-        .measured = "executable snapshot link foreign-strings checker-source checker-bindings",
+        .measured = "executable link foreign-strings checker-source checker-bindings",
         .unmeasured = "lexer preprocessor parser",
     },
     {
@@ -2476,11 +2468,6 @@ static const ChangesFixture changes_fixtures[] = {
     {
         .name = "the emission's inline assembly",
         .files = "src/buster/compiler/assembler_words.c",
-        .measured = "backend-source check-lanes lowering-source check-debug",
-    },
-    {
-        .name = "the emission's link room",
-        .files = "src/buster/compiler/bind.c",
         .measured = "backend-source check-lanes lowering-source check-debug",
     },
     {
@@ -3830,7 +3817,7 @@ static bool changes_campaign_policy(Text workflow, Text inventory)
         assigned += strstr(text_terminated(steps.items[i].body), "          BUSTER_CAMPAIGN_CASE:") != NULL ? 1 : 0;
     }
     // The full inventory is deliberately explicit: adding or removing a case updates this contract and its review.
-    valid = valid && cases == 75 && assigned == cases && groups.count == 10;
+    valid = valid && cases == 73 && assigned == cases && groups.count == 10;
     return valid;
 }
 

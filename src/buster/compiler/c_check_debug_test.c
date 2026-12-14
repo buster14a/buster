@@ -506,7 +506,7 @@ static void check_debug_test_compile(CheckDebugTestUnit* unit, Preprocessor* pp,
     ready = ready && check_program(&unit->program, parser, &unit->input, &unit->stream, &unit->types, program_options, &unit->output, &unit->scratch) &&
             check_program_select(&unit->selected, &unit->program, &unit->data, &unit->output, &unit->scratch) &&
             check_program_emit(&unit->code, &unit->selected.program, parser, identifiers, unit->selected.data.capacity, &unit->output, &unit->bytes,
-                               &unit->scratch, NULL, &unit->rows, false, true);
+                               &unit->scratch, &unit->rows, false, true);
     unit->ready = ready;
 }
 
