@@ -15,7 +15,8 @@ requirements. [Command index](README.md).
   (in `-shared` too, naming the symbol and its object) and whose `--no-allow-shlib-undefined` alone checks
   needed libraries' references (#5043, splitting #4977's merged check), whose `--sysroot` directory absolute
   linker-script members resolve under (#4983), whose `--version-script`
-  global patterns export and local patterns hide (#4989), and whose `-z now` it emits as
+  global patterns export and local patterns hide (#4989), whose `--wrap=SYM` sends undefined references
+  to `__wrap_SYM` and `__real_SYM` ones to `SYM` itself (#5034), and whose `-z now` it emits as
   `DT_BIND_NOW` with `DF_BIND_NOW` and, in a PIE, `DF_1_NOW` (#4908), and whose `-b binary` embeds each
   following input as a synthetic object with `_binary_<mangled name>_start`/`_end`/`_size` symbols (#5034),
   whose `--allow-multiple-definition`/`-z muldefs` let the first definition win,
