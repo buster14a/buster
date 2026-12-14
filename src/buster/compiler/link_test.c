@@ -2659,9 +2659,8 @@ static bool link_test_programs(uint64_t seed, uint32_t functions)
                                       (1u << BUSTER_LINK_FIXUP_TPOFF64) | (1u << BUSTER_LINK_FIXUP_DTPOFF64) | (1u << BUSTER_LINK_FIXUP_GOTPC32) |
                                       (1u << BUSTER_LINK_FIXUP_GOT64) | (1u << BUSTER_LINK_FIXUP_GOTPC64) | (1u << BUSTER_LINK_FIXUP_GOTOFF64) |
                                       (1u << BUSTER_LINK_FIXUP_PLTOFF64) | (1u << BUSTER_LINK_FIXUP_ABS8) | (1u << BUSTER_LINK_FIXUP_ABS16) |
-                                      (1u << BUSTER_LINK_FIXUP_PC8) | (1u << BUSTER_LINK_FIXUP_PC16) | (1u << BUSTER_LINK_FIXUP_GOT32);
-                                      (1u << BUSTER_LINK_FIXUP_PLTOFF64) | (1u << BUSTER_LINK_FIXUP_GOTPC32_TLSDESC) |
-                                      (1u << BUSTER_LINK_FIXUP_TLSDESC_CALL);
+                                      (1u << BUSTER_LINK_FIXUP_PC8) | (1u << BUSTER_LINK_FIXUP_PC16) | (1u << BUSTER_LINK_FIXUP_GOT32) |
+                                      (1u << BUSTER_LINK_FIXUP_GOTPC32_TLSDESC) | (1u << BUSTER_LINK_FIXUP_TLSDESC_CALL);
             // A shared library has no local-exec access.
             const uint32_t local_exec = options[i].shared ? 1u << BUSTER_LINK_FIXUP_TPOFF32 : 0;
             const uint32_t expected =

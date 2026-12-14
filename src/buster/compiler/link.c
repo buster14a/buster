@@ -471,6 +471,9 @@ static const LinkFixupKind link_fixup_kinds[BUSTER_LINK_FIXUP_KINDS] = {
     [BUSTER_LINK_FIXUP_GOT32] = {
         .name = "got32",
         .width = 4,
+        .pc_relative = false,
+        .fields = 0,
+    },
     // The gnu2 TLS descriptor access: GOTPC32_TLSDESC's field reaches the symbol's descriptor pair (as
     // TLSGD's does), and TLSDESC_CALL marks the access's call with no field of its own (#4944).
     [BUSTER_LINK_FIXUP_GOTPC32_TLSDESC] = {
