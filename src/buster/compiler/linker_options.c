@@ -26,6 +26,9 @@ struct LinkerOptions
     uint32_t orphan_handling;
     bool old_dtags;
     bool bind_now;
+    // -z nodelete/nodlopen/initfirst/interpose/origin's DT_FLAGS_1 bits, accumulated (#5034), and -z norelro.
+    uint32_t flags_1;
+    bool no_relro;
     // -z defs / -z undefs, last of them: GNU ld's --no-undefined / --allow-shlib-undefined for needed libraries'
     // references. Named (not only value) so link-foreign merges it with those spellings in argument order.
     bool refuse_shlib_undefined;
@@ -151,6 +154,21 @@ static bool linker_options_parse(LinkerOptions* options, int count, char** argum
             // any case, so this names the policy to the loader.
             options->bind_now = true;
         }
+        else if (strcmp(value, "lazy") == 0)
+        {
+            options->bind_now = false;
+        }
+        else if (strcmp(value, "nodelete") == 0 || strcmp(value, "nodlopen") == 0 || strcmp(value, "initfirst") == 0 ||
+                 strcmp(value, "interpose") == 0 || strcmp(value, "origin") == 0)
+        {
+            // DT_FLAGS_1's bits (#5034), as elf.h numbers them.
+            options->flags_1 |= strcmp(value, "nodelete") == 0 ? 0x8u : strcmp(value, "nodlopen") == 0 ? 0x40u : strcmp(value, "initfirst") == 0 ? 0x20u :
+                                strcmp(value, "interpose") == 0 ? 0x400u : 0x80u;
+        }
+        else if (strcmp(value, "norelro") == 0)
+        {
+            options->no_relro = true;
+        }
         else if (strcmp(value, "defs") == 0 || strcmp(value, "undefs") == 0)
         {
             // GNU ld's --no-undefined / --allow-shlib-undefined (#4977): whether needed libraries' references
@@ -193,7 +211,12 @@ static bool linker_options_parse(LinkerOptions* options, int count, char** argum
         }
     }
     else if (strcmp(argument, "--build-id") == 0 || strcmp(argument, "--eh-frame-hdr") == 0 || strcmp(argument, "--hash-style=gnu") == 0 ||
-             strcmp(argument, "--fatal-warnings") == 0 || strcmp(argument, "--no-warn-rwx-segments") == 0 || strcmp(argument, "--discard-none") == 0)
+             strcmp(argument, "--fatal-warnings") == 0 || strcmp(argument, "--no-warn-rwx-segments") == 0 || strcmp(argument, "--discard-none") == 0 ||
+             // Diagnostics only (#5034): accepted without effect; the output needs no corresponding change.
+             strcmp(argument, "--verbose") == 0 || strcmp(argument, "--trace") == 0 || strcmp(argument, "-t") == 0 ||
+             strcmp(argument, "--print-gc-sections") == 0 || strcmp(argument, "--stats") == 0 || strcmp(argument, "--demangle") == 0 ||
+             strcmp(argument, "--no-demangle") == 0 || strcmp(argument, "--warn-common") == 0 || strcmp(argument, "--warn-once") == 0 ||
+             strcmp(argument, "--reduce-memory-overheads") == 0 || strcmp(argument, "--no-copy-dt-needed-entries") == 0)
     {
         // The writer always emits these. Its GOT is RELRO, its stack non-executable, and relocations into read-only
         // memory are refused: the -z keywords above (now recorded, for DT_BIND_NOW).

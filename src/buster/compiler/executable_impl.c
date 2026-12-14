@@ -1601,7 +1601,8 @@ struct ExecutableCounts
 // and an oversized .bss atom at most BUSTER_EXECUTABLE_MAX_ZERO_FILL_BYTES, so no sum of their sizes wraps without the
 // checks below.
 static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts* counts, uint32_t lanes, uint64_t got_slots, bool dynamic, bool pie, bool crt,
-                               bool runtime, const uint64_t* linker_bytes, const uint64_t* linker_alignments, const uint32_t* linker_pieces, const String8* note_names)
+                               bool runtime, const uint64_t* linker_bytes, const uint64_t* linker_alignments, const uint32_t* linker_pieces, const String8* note_names,
+                               bool no_relro)
 {
     *layout = (ExecutableLayout){ 0 };
     memcpy(layout->note_names, note_names, sizeof(layout->note_names));
@@ -1722,11 +1723,11 @@ static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts*
     layout->has_segment[EXECUTABLE_SEGMENT_RX] = section_bytes[EXECUTABLE_SECTION_TEXT] + section_bytes[EXECUTABLE_SECTION_INIT] + section_bytes[EXECUTABLE_SECTION_FINI] +
                                                      section_bytes[EXECUTABLE_SECTION_PLT_GOT] !=
                                                  0;
-    layout->has_segment[EXECUTABLE_SEGMENT_RELRO] = section_bytes[EXECUTABLE_SECTION_TDATA] + section_bytes[EXECUTABLE_SECTION_INIT_ARRAY] +
-                                                        section_bytes[EXECUTABLE_SECTION_FINI_ARRAY] + section_bytes[EXECUTABLE_SECTION_DATA_RELRO] +
-                                                        section_bytes[EXECUTABLE_SECTION_DYNAMIC] + section_bytes[EXECUTABLE_SECTION_GOT] !=
-                                                    0;
-    layout->has_segment[EXECUTABLE_SEGMENT_RW] = section_bytes[EXECUTABLE_SECTION_DATA] + section_bytes[EXECUTABLE_SECTION_BSS] != 0;
+    const bool relro_bytes = section_bytes[EXECUTABLE_SECTION_TDATA] + section_bytes[EXECUTABLE_SECTION_INIT_ARRAY] +
+                             section_bytes[EXECUTABLE_SECTION_FINI_ARRAY] + section_bytes[EXECUTABLE_SECTION_DATA_RELRO] +
+                             section_bytes[EXECUTABLE_SECTION_DYNAMIC] + section_bytes[EXECUTABLE_SECTION_GOT] != 0;
+    layout->has_segment[EXECUTABLE_SEGMENT_RELRO] = !no_relro && relro_bytes;
+    layout->has_segment[EXECUTABLE_SEGMENT_RW] = section_bytes[EXECUTABLE_SECTION_DATA] + section_bytes[EXECUTABLE_SECTION_BSS] != 0 || (no_relro && relro_bytes);
     layout->program_headers = 4 + note_headers + (has_tls ? 1 : 0) + (layout->has_segment[EXECUTABLE_SEGMENT_RELRO] ? 1 : 0) + (dynamic ? 1 : 0) +
                               (section_bytes[EXECUTABLE_SECTION_INTERP] != 0 ? 1 : 0) + (section_bytes[EXECUTABLE_SECTION_EH_FRAME_HDR] != 0 ? 1 : 0);
     for (uint32_t segment = EXECUTABLE_SEGMENT_RX; segment < EXECUTABLE_SEGMENTS; segment += 1)
@@ -1754,6 +1755,11 @@ static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts*
             previous->file_size = offset - previous->offset;
             previous->memory_size = address - previous->address;
             segment += 1;
+            if (no_relro && segment == EXECUTABLE_SEGMENT_RELRO)
+            {
+                // -z norelro (#5034): the RELRO span rides in the RW segment instead.
+                segment += 1;
+            }
             address = executable_align(address, BUSTER_EXECUTABLE_PAGE_BYTES) + (offset & (BUSTER_EXECUTABLE_PAGE_BYTES - 1));
             // Keep one mapping base for every loaded segment. perf/libdw identifies a module by map.start-pgoff;
             // compact file offsets with distinct virtual pages make it report overlapping modules while unwinding.
@@ -2830,6 +2836,7 @@ struct ExecutableDynamicTotals
     uint64_t runpath_name;
     bool old_dtags;
     bool bind_now;
+    uint32_t flags_1;
     uint64_t got_relative;
     uint64_t got_symbolic;
     uint64_t got_tpoff;
@@ -5292,7 +5299,7 @@ static uint32_t executable_dynamic_entries(const ExecutableLayout* layout, const
         { .d_tag = totals->bind_now ? DT_BIND_NOW : DT_NULL, .d_un.d_val = 0 },
         { .d_tag = totals->static_tls || totals->bind_now ? DT_FLAGS : DT_NULL,
           .d_un.d_val = (totals->static_tls ? DF_STATIC_TLS : 0) | (totals->bind_now ? DF_BIND_NOW : 0) },
-        { .d_tag = totals->pie ? DT_FLAGS_1 : DT_NULL, .d_un.d_val = DF_1_PIE | (totals->bind_now ? DF_1_NOW : 0) },
+        { .d_tag = totals->flags_1 != 0 ? DT_FLAGS_1 : DT_NULL, .d_un.d_val = totals->flags_1 },
         { .d_tag = totals->shared ? DT_NULL : DT_DEBUG, .d_un.d_val = 0 },
         { .d_tag = relocations != 0 ? DT_RELA : DT_NULL, .d_un.d_ptr = rela },
         { .d_tag = relocations != 0 ? DT_RELASZ : DT_NULL, .d_un.d_val = relocations * sizeof(Elf64_Rela) },
@@ -5520,6 +5527,7 @@ static void executable_dynamic_totals(const Link* link, const ExecutableShared* 
     totals->version_names = runpath + (dynamic->runpath.pointer != NULL ? dynamic->runpath.length + 1 : 0);
     totals->shared = dynamic->shared;
     totals->pie = shared->pie && !dynamic->shared;
+    totals->flags_1 = (totals->pie ? DF_1_PIE : 0) | (totals->pie && totals->bind_now ? DF_1_NOW : 0) | dynamic->flags_1;
     totals->buckets = executable_gnu_hash_buckets(totals->exports);
     uint64_t words = 1;
     while (totals->exports != 0 && words <= totals->exports * 12 / 64)
@@ -9597,7 +9605,7 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
     }
     const bool laid_out =
         ok && executable_lay_out(layout, shared->counts, lanes, got_slots + totals.ifunc_stubs + 2 * totals.tlsgd_pairs + (totals.tlsld ? 2 : 0), dynamic,
-                                 shared->pie, dynamic || runtime, runtime, totals.linker_bytes, totals.linker_alignments, totals.linker_pieces, shared->note_names);
+                                 shared->pie, dynamic || runtime, runtime, totals.linker_bytes, totals.linker_alignments, totals.linker_pieces, shared->note_names, options->no_relro);
     if (laid_out)
     {
         layout->bound_sections = &shared->bound_sections;

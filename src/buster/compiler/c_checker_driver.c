@@ -14280,6 +14280,7 @@ static bool check_driver_executable(const CheckProgram* program, const CheckData
         dynamic.runpath = libraries->linker.runpath;
         dynamic.old_dtags = libraries->linker.old_dtags;
         dynamic.bind_now = libraries->linker.bind_now;
+        dynamic.flags_1 = libraries->linker.flags_1;
         SymbolId entry = valid ? dynamic_global(&runtime, &bind, "_start") : 0;
         if (valid && libraries->linker.entry.pointer != NULL)
         {
@@ -14332,6 +14333,7 @@ static bool check_driver_executable(const CheckProgram* program, const CheckData
                     .runtime = runtime_kind == RUNTIME_KIND_STATIC || runtime_kind == RUNTIME_KIND_STATIC_PIE ? &static_inputs : NULL,
                     .debug = debug ? &dwarf.attach : NULL,
                     .symbols = selected != NULL ? &symbols : NULL,
+                    .no_relro = libraries->linker.no_relro,
                     .workspace = bind.borrow && runtime_kind_is_static(runtime_kind) ? output : NULL,
                     .borrowed = bind.borrow ? runtime.snapshot : NULL,
                     .borrowed_bytes = bind.borrow ? runtime.snapshot_bytes : 0,
