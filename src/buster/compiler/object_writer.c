@@ -457,6 +457,8 @@ static const uint32_t object_relocation_types[BUSTER_LINK_FIXUP_KINDS] = {
     [BUSTER_LINK_FIXUP_PC8] = R_X86_64_PC8,
     [BUSTER_LINK_FIXUP_PC16] = R_X86_64_PC16,
     [BUSTER_LINK_FIXUP_GOT32] = R_X86_64_GOT32,
+    [BUSTER_LINK_FIXUP_GOTPC32_TLSDESC] = R_X86_64_GOTPC32_TLSDESC,
+    [BUSTER_LINK_FIXUP_TLSDESC_CALL] = R_X86_64_TLSDESC_CALL,
 };
 
 // GNU .reloc's names for the same symbolic fixups. The assembly sink uses this escape where an ordinary data
@@ -491,6 +493,8 @@ static const char* const object_relocation_names[BUSTER_LINK_FIXUP_KINDS] = {
     [BUSTER_LINK_FIXUP_PC8] = "R_X86_64_PC8",
     [BUSTER_LINK_FIXUP_PC16] = "R_X86_64_PC16",
     [BUSTER_LINK_FIXUP_GOT32] = "R_X86_64_GOT32",
+    [BUSTER_LINK_FIXUP_GOTPC32_TLSDESC] = "R_X86_64_GOTPC32_TLSDESC",
+    [BUSTER_LINK_FIXUP_TLSDESC_CALL] = "R_X86_64_TLSDESC_CALL",
 };
 
 // The prefix of a relocation section's name: ".rela" and its section's, which .shstrtab shares.

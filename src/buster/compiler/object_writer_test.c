@@ -277,6 +277,8 @@ static const uint32_t object_test_relocation_types[BUSTER_LINK_FIXUP_KINDS] = {
     [BUSTER_LINK_FIXUP_PC8] = R_X86_64_PC8,
     [BUSTER_LINK_FIXUP_PC16] = R_X86_64_PC16,
     [BUSTER_LINK_FIXUP_GOT32] = R_X86_64_GOT32,
+    [BUSTER_LINK_FIXUP_GOTPC32_TLSDESC] = R_X86_64_GOTPC32_TLSDESC,
+    [BUSTER_LINK_FIXUP_TLSDESC_CALL] = R_X86_64_TLSDESC_CALL,
 };
 
 #define BUSTER_OBJECT_TEST_INT3 0xcc
@@ -315,6 +317,7 @@ static uint64_t object_test_relocation_width(uint32_t type)
         case R_X86_64_DTPOFF32:
         case R_X86_64_GOTPC32:
         case R_X86_64_GOT32:
+        case R_X86_64_GOTPC32_TLSDESC:
         {
             result = 4;
         } break;

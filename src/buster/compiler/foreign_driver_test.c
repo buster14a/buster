@@ -3486,6 +3486,70 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
         }
     }
     {
+        // gnu2 TLS descriptors (#4944): a -mtls-dialect=gnu2 object links and runs in a PIE through its
+        // descriptor pair, links -shared, and is refused in a static link (no loader processes its pairs).
+        static const char tlsdesc_source_text[] =
+            "__thread int fdriver_tlsdesc_var = 7;\n"
+            "int fdriver_tlsdesc_get(void) { return fdriver_tlsdesc_var; }\n";
+        static const char tlsdesc_main_text[] =
+            ".text\n"
+            ".globl _start\n"
+            ".type _start,@function\n"
+            "_start:\n"
+            "call fdriver_tlsdesc_get@PLT\n"
+            "cmp $7, %eax\n"
+            "jne .Lbad\n"
+            "mov $42, %edi\n"
+            "mov $60, %eax\n"
+            "syscall\n"
+            ".Lbad:\n"
+            "mov $5, %edi\n"
+            "mov $60, %eax\n"
+            "syscall\n"
+            ".section .note.GNU-stack,\"\",@progbits\n";
+        ForeignTestPath tlsdesc_source;
+        ForeignTestPath tlsdesc_object;
+        ForeignTestPath tlsdesc_main_source;
+        ForeignTestPath tlsdesc_main_object;
+        ForeignTestPath tlsdesc_output;
+        ForeignTestPath tlsdesc_errors;
+        snprintf(tlsdesc_source, sizeof(tlsdesc_source), "%s/fdriver_tlsdesc.c", directory);
+        snprintf(tlsdesc_object, sizeof(tlsdesc_object), "%s/fdriver_tlsdesc.o", directory);
+        snprintf(tlsdesc_main_source, sizeof(tlsdesc_main_source), "%s/fdriver_tlsdesc_main.S", directory);
+        snprintf(tlsdesc_main_object, sizeof(tlsdesc_main_object), "%s/fdriver_tlsdesc_main.o", directory);
+        snprintf(tlsdesc_output, sizeof(tlsdesc_output), "%s/fdriver_tlsdesc_compile.out", directory);
+        snprintf(tlsdesc_errors, sizeof(tlsdesc_errors), "%s/fdriver_tlsdesc_compile.err", directory);
+        char* tlsdesc_assemble[] = { (char*)BUSTER_TEST_CC, "-c", "-fPIC", "-mtls-dialect=gnu2", tlsdesc_source, "-o", tlsdesc_object, 0 };
+        char* tlsdesc_assemble_main[] = { (char*)BUSTER_TEST_CC, "-c", tlsdesc_main_source, "-o", tlsdesc_main_object, 0 };
+        const bool tlsdesc_made = foreign_test_write(tlsdesc_source, tlsdesc_source_text, strlen(tlsdesc_source_text)) &&
+                                  foreign_test_write(tlsdesc_main_source, tlsdesc_main_text, strlen(tlsdesc_main_text)) &&
+                                  object_test_run(tlsdesc_assemble, tlsdesc_output, tlsdesc_errors) == 0 &&
+                                  object_test_run(tlsdesc_assemble_main, tlsdesc_output, tlsdesc_errors) == 0;
+        foreign_test_expect(tally, tlsdesc_made, "assemble gnu2 TLS fixtures", 0);
+        if (tlsdesc_made)
+        {
+            char* pie_arguments[] = {
+                (char*)"-pie",
+                (char*)"-dynamic-linker",
+                interpreter.pointer,
+                tlsdesc_main_object,
+                tlsdesc_object,
+            };
+            foreign_driver_test_invoke(tally, directory, "tlsdesc_pie", "-o", pie_arguments, BUSTER_ARRAY_LENGTH(pie_arguments), true, 42, arena);
+            char* static_arguments[] = {
+                (char*)"-static",
+                tlsdesc_main_object,
+                tlsdesc_object,
+            };
+            foreign_driver_test_invoke(tally, directory, "tlsdesc_static_refused", "-o", static_arguments, BUSTER_ARRAY_LENGTH(static_arguments), false, 0, arena);
+            ForeignTestPath tlsdesc_library;
+            snprintf(tlsdesc_library, sizeof(tlsdesc_library), "%s/libfdriver_tlsdesc.so", directory);
+            char* shared_arguments[] = { (char*)"/proc/self/exe", "link-foreign", "-shared", "-o", tlsdesc_library, tlsdesc_object, 0 };
+            const bool shared_linked = object_test_run(shared_arguments, tlsdesc_output, tlsdesc_errors) == 0;
+            foreign_test_expect(tally, shared_linked, "driver links a gnu2 shared library", 0);
+        }
+    }
+    {
         // Needed libraries' unsatisfiable references (#4947): an executable link refuses by default, as GNU ld
         // does, with --allow-shlib-undefined lifting the refusal and -shared output unchecked either way. A
         // library whose wrap calls a symbol nothing defines, and a main that references wrap only by address
