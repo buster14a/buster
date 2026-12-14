@@ -4479,17 +4479,20 @@ vector kernels go. Steps 4–6 are graph walks bound by memory latency.
 
 #### Explicit executable-stack requests in foreign objects
 
-The executable writer emits a non-executable `PT_GNU_STACK`. Foreign
-conversion therefore refuses a selected ET_REL object whose exact
-`.note.GNU-stack` section has `SHF_EXECINSTR`; it does not silently discard
-the request or enable an executable stack for the whole output.
+The executable writer emits a non-executable `PT_GNU_STACK` unless
+`-z execstack` was given (then it carries `PF_X`). Foreign conversion therefore
+refuses a selected ET_REL object whose exact `.note.GNU-stack` section has
+`SHF_EXECINSTR` when neither `-z execstack` nor `-z noexecstack` was given;
+`-z noexecstack` overrides the request (#5031). It does not silently discard
+the request.
 
 The existing scalar and vector section-import passes preserve the first
 requesting section index in `ImportObject.executable_stack_section`, including
 non-ALLOC notes whose bytes do not become atoms. Conversion checks that
 metadata before importing the object's local symbols. The refusal is
-`FOREIGN_LINK_ERROR_IMPORT` with `IMPORT_ERROR_UNSUPPORTED`, identifying the
-original object, section, section-header offset and type. Scalar retry clears
+`FOREIGN_LINK_ERROR_EXEC_STACK` (with `IMPORT_ERROR_UNSUPPORTED` detail),
+identifying the original object, section, section-header offset and type; the
+driver prints the input and points at `-z execstack`. Scalar retry clears
 the metadata before rebuilding it.
 
 Selection is at the object boundary. Direct inputs and extracted regular or

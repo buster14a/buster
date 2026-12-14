@@ -488,6 +488,8 @@ static void foreign_driver_usage(void)
                     "-plugin PATH (GCC's liblto_plugin.so or LLVM's LLVMgold.so) and -plugin-opt=... are taken when no input needs\n"
                     "the plugin; a slim LTO object (one defining __gnu_lto_slim) or LLVM bitcode is refused by name, and a\n"
                     "fat object's ordinary sections link, its .gnu.lto_* or .llvm.lto sections dropped.\n"
+                    "-z execstack gives PT_GNU_STACK PF_X (an input requesting an executable stack is otherwise refused by\n"
+                    "name); -z noexecstack overrides such a request. The last of them counts.\n"
                     "--time reports each stage's time on standard error.\n");
 }
 
@@ -1175,6 +1177,24 @@ static void foreign_driver_undefined_error(const ForeignDriver* driver, const ui
 
 static void foreign_driver_conversion_error(const Foreign* foreign, ForeignLinkResult result, RuntimeKind kind)
 {
+    // lld's refusal of an executable-stack input without -z execstack (#5031), naming the input (and member).
+    if (result.error == FOREIGN_LINK_ERROR_EXEC_STACK && result.object != 0 && result.object < foreign->object_count)
+    {
+        const ForeignObject* object = &foreign->objects[result.object];
+        const String8 path = object->input < foreign->input_count ? foreign->inputs[object->input].path : (String8){ 0 };
+        fprintf(stderr, "link-foreign: %.*s", (int)path.length, path.pointer);
+        if (object->member != 0 && foreign->inputs[object->input].kind == FOREIGN_KIND_ARCHIVE && foreign->inputs[object->input].item < foreign->archive_count)
+        {
+            const ForeignArchive* archive = &foreign->archives[foreign->inputs[object->input].item];
+            if (object->member - 1 < archive->member_count)
+            {
+                const String8 member = archive->members[object->member - 1].name;
+                fprintf(stderr, "(%.*s)", (int)member.length, member.pointer);
+            }
+        }
+        fprintf(stderr, ": requires an executable stack, but -z execstack is not specified\n");
+        return;
+    }
     // GNU ld's refusal of a copy relocation against a protected definition (#4905), naming its library.
     if (result.error == FOREIGN_LINK_ERROR_COPY_PROTECTED && result.name != 0 && result.name <= foreign->names.count)
     {
@@ -1219,6 +1239,7 @@ static void foreign_driver_conversion_error(const Foreign* foreign, ForeignLinkR
             "an SHF_LINK_ORDER section that can't be ordered: its sh_link section isn't in the output, or sections without the flag share its "
             "__start_/__stop_ name",
             "a copy relocation against a protected symbol (which GNU ld refuses as non-copyable)",
+            "an input that requires an executable stack, but -z execstack is not specified",
         };
         // An IFUNC's refusal says why for the kind (foreign_link_refuse_ifuncs).
         const char* ifunc = runtime_kind_is_static(kind) ? "an IFUNC whose IRELATIVE relocation nothing applies: the entry isn't glibc's startup (the system's "
@@ -1809,6 +1830,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
             .strip_debug = driver.strip_all || driver.strip_debug,
             .concatenate_debug_strings = driver.concatenate_debug_strings,
             .skip_local_hashes = !driver.gc && !driver.dedup_unwind,
+            .executable_stack = driver.linker.executable_stack,
             .allow_multiple = driver.linker.allow_multiple,
             .exclude_libs = driver.linker.exclude_libs,
             .exclude_lib_count = driver.linker.exclude_lib_count,
@@ -1945,6 +1967,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
                 .debug_sections = debug ? &converted.debug : 0,
                 .script = driver.script,
                 .max_page_size = driver.linker.max_page_size,
+                .executable_stack = driver.linker.executable_stack == 1,
                 .build_id_style = driver.linker.build_id_style,
                 .build_id = driver.linker.build_id,
                 .build_id_length = driver.linker.build_id_length,

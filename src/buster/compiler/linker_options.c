@@ -51,6 +51,9 @@ struct LinkerOptions
     // resolve or not. Named (not only value) so link-foreign merges it with those spellings in argument order.
     bool refuse_shlib_undefined;
     bool shlib_undefined_given;
+    // -z execstack / -z noexecstack, last of them: 0 unset (an input's request is refused), 1 an executable stack,
+    // 2 a non-executable one (the option overrides any input's request) (#5031).
+    uint32_t executable_stack;
     // --build-id's style (#5044), last of them: 0 the writer's own hash (bare --build-id too), 1 sha1, 2 md5,
     // 3 uuid, 4 the 0xHEX bytes decoded into build_id. An unrecognized style warns (build_id_warn) and resets to 0.
     uint32_t build_id_style;
@@ -249,7 +252,11 @@ static bool linker_options_parse(LinkerOptions* options, int count, char** argum
             options->no_undefined = strcmp(value, "defs") == 0;
             options->no_undefined_given = true;
         }
-        else if (strcmp(value, "relro") != 0 && strcmp(value, "noexecstack") != 0 && strcmp(value, "text") != 0)
+        else if (strcmp(value, "execstack") == 0 || strcmp(value, "noexecstack") == 0)
+        {
+            options->executable_stack = strcmp(value, "execstack") == 0 ? 1 : 2;
+        }
+        else if (strcmp(value, "relro") != 0 && strcmp(value, "text") != 0)
         {
             options->error = argument;
             options->error_value = joined ? NULL : value;
