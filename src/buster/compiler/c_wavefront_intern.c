@@ -2958,9 +2958,8 @@ static void wf_intern_mark_batch_macros_cold(WfEngine* eng, uint32_t start_count
     while (i < count)
     {
         const uint32_t rem = count - i;
-        const bool full = (rem >= 64u);
-        const __mmask64 rm = full ? ~(__mmask64)0 : ((UINT64_C(1) << rem) - 1u);
-        const __m512i vk = full ? _mm512_loadu_si512((const void*)(kinds + i)) : _mm512_maskz_loadu_epi8(rm, kinds + i);
+        const __mmask64 rm = rem >= 64u ? ~(__mmask64)0 : ((UINT64_C(1) << rem) - 1u);
+        const __m512i vk = _mm512_loadu_si512((const void*)(kinds + i));
         uint64_t m = (uint64_t)_mm512_mask_cmpeq_epi8_mask(rm, vk, v_id);
         if (__builtin_expect(kw_mac, 0))
         {
@@ -2974,43 +2973,36 @@ static void wf_intern_mark_batch_macros_cold(WfEngine* eng, uint32_t start_count
             {
                 const __m512i ids = _mm512_loadu_si512((const void*)(datas + i));
                 const __m512i w = _mm512_mask_i32gather_epi32(v_zero, km0, _mm512_srli_epi32(ids, 5), mac_bits32, 4);
-                hit64 |= (uint64_t)(uint16_t)_mm512_mask_test_epi32_mask(km0, _mm512_srlv_epi32(w, _mm512_and_si512(ids, v_31)), v_one);
+                const __m512i bit = _mm512_sllv_epi32(v_one, _mm512_and_si512(ids, v_31));
+                hit64 |= (uint64_t)(uint16_t)_mm512_mask_test_epi32_mask(km0, w, bit);
             }
             const __mmask16 km1 = (__mmask16)(m >> 16);
             if (km1 != 0u)
             {
                 const __m512i ids = _mm512_loadu_si512((const void*)(datas + i + 16u));
                 const __m512i w = _mm512_mask_i32gather_epi32(v_zero, km1, _mm512_srli_epi32(ids, 5), mac_bits32, 4);
-                hit64 |= (uint64_t)(uint16_t)_mm512_mask_test_epi32_mask(km1, _mm512_srlv_epi32(w, _mm512_and_si512(ids, v_31)), v_one) << 16;
+                const __m512i bit = _mm512_sllv_epi32(v_one, _mm512_and_si512(ids, v_31));
+                hit64 |= (uint64_t)(uint16_t)_mm512_mask_test_epi32_mask(km1, w, bit) << 16;
             }
             const __mmask16 km2 = (__mmask16)(m >> 32);
             if (km2 != 0u)
             {
                 const __m512i ids = _mm512_loadu_si512((const void*)(datas + i + 32u));
                 const __m512i w = _mm512_mask_i32gather_epi32(v_zero, km2, _mm512_srli_epi32(ids, 5), mac_bits32, 4);
-                hit64 |= (uint64_t)(uint16_t)_mm512_mask_test_epi32_mask(km2, _mm512_srlv_epi32(w, _mm512_and_si512(ids, v_31)), v_one) << 32;
+                const __m512i bit = _mm512_sllv_epi32(v_one, _mm512_and_si512(ids, v_31));
+                hit64 |= (uint64_t)(uint16_t)_mm512_mask_test_epi32_mask(km2, w, bit) << 32;
             }
             const __mmask16 km3 = (__mmask16)(m >> 48);
             if (km3 != 0u)
             {
                 const __m512i ids = _mm512_loadu_si512((const void*)(datas + i + 48u));
                 const __m512i w = _mm512_mask_i32gather_epi32(v_zero, km3, _mm512_srli_epi32(ids, 5), mac_bits32, 4);
-                hit64 |= (uint64_t)(uint16_t)_mm512_mask_test_epi32_mask(km3, _mm512_srlv_epi32(w, _mm512_and_si512(ids, v_31)), v_one) << 48;
+                const __m512i bit = _mm512_sllv_epi32(v_one, _mm512_and_si512(ids, v_31));
+                hit64 |= (uint64_t)(uint16_t)_mm512_mask_test_epi32_mask(km3, w, bit) << 48;
             }
             if (__builtin_expect(hit64 != 0u, 0))
             {
-                if (__builtin_expect(full, 1))
-                {
-                    _mm512_storeu_si512((void*)(kinds + i), _mm512_mask_mov_epi8(vk, (__mmask64)hit64, v_mac64));
-                }
-                else
-                {
-                    while (hit64 != 0u)
-                    {
-                        kinds[i + (uint32_t)__builtin_ctzll(hit64)] = WF_TOK_MACRO_IDENT;
-                        hit64 &= hit64 - 1u;
-                    }
-                }
+                _mm512_storeu_si512((void*)(kinds + i), _mm512_mask_mov_epi8(vk, (__mmask64)hit64, v_mac64));
             }
         }
         i += 64u;

@@ -2531,9 +2531,6 @@ static uint32_t wf_hdr_replay_seg_cold(WfEngine* eng, const WfHdrVariant* v, uin
     uint32_t* const restrict mac_id_tbl = eng->macro_ident_id;
     uint64_t* const restrict def_hash_tbl = eng->macro_def_hash;
     uint32_t* const restrict pdep_tbl = eng->macro_pdep;
-    uint64_t* const restrict is_mac = eng->is_macro_bits;
-    uint64_t* const restrict is_def = eng->is_defined_bits;
-    uint64_t* const restrict bloom = eng->defined_bloom;
     uint32_t* const restrict mac_ver = eng->ident_mac_ver;
     const bool has_pdep = (eng->pp_plan_dep_used != 0u);
     bool has_def = eng->has_defines;
@@ -2582,7 +2579,7 @@ static uint32_t wf_hdr_replay_seg_cold(WfEngine* eng, const WfHdrVariant* v, uin
                 {
                     const uint32_t id = me->batch_id;
                     if (id >= 1u && id < 128u) child_ldef_kw[id >> 6] |= UINT64_C(1) << (id & 63u);
-                    if (id != 0u && (((is_def[id >> 6] >> (id & 63u)) & 1u) != 0u))
+                    if (id != 0u && (((eng->is_defined_bits[id >> 6] >> (id & 63u)) & 1u) != 0u))
                     {
                         eng->macro_count = mac_cnt;
                         wf_pp_undef_id(eng, id);
@@ -2591,11 +2588,11 @@ static uint32_t wf_hdr_replay_seg_cold(WfEngine* eng, const WfHdrVariant* v, uin
                 else
                 {
                     const uint64_t bm = wf_bloom_mask(h);
-                    if ((bloom[wf_bloom_word(h)] & bm) == bm)
+                    if ((eng->defined_bloom[wf_bloom_word(h)] & bm) == bm)
                     {
                         const uint32_t id = wf_lookup_ident_ro_len_hash(eng, pool->strs + me->name_off, me->name_len, h);
                         if (id >= 1u && id < 128u) child_ldef_kw[id >> 6] |= UINT64_C(1) << (id & 63u);
-                        if (id != 0u && (((is_def[id >> 6] >> (id & 63u)) & 1u) != 0u))
+                        if (id != 0u && (((eng->is_defined_bits[id >> 6] >> (id & 63u)) & 1u) != 0u))
                         {
                             eng->macro_count = mac_cnt;
                             wf_pp_undef_id(eng, id);
@@ -2605,7 +2602,7 @@ static uint32_t wf_hdr_replay_seg_cold(WfEngine* eng, const WfHdrVariant* v, uin
             }
             continue;
         }
-        const uint32_t prev_id_cnt = eng->ident_count;
+        uint32_t prev_id_cnt = 0u;
         WfT1Entry* t1e = NULL;
         uint64_t k8 = 0u;
         uint32_t id = 0u;
@@ -2615,6 +2612,7 @@ static uint32_t wf_hdr_replay_seg_cold(WfEngine* eng, const WfHdrVariant* v, uin
         }
         else
         {
+            prev_id_cnt = eng->ident_count;
             const uint8_t* const nm = pool->strs + me->name_off;
             const uint32_t nl = me->name_len;
             if (nl >= 1u && nl <= 8u)
@@ -2695,9 +2693,9 @@ static uint32_t wf_hdr_replay_seg_cold(WfEngine* eng, const WfHdrVariant* v, uin
         def_hash_tbl[mid] = me->def_hash;
         pdep_tbl[mid] = 0u;
         const uint64_t id_bit = UINT64_C(1) << (id & 63u);
-        is_mac[id >> 6] |= id_bit;
-        is_def[id >> 6] |= id_bit;
-        bloom[wf_bloom_word(h)] |= wf_bloom_mask(h);
+        eng->is_macro_bits[id >> 6] |= id_bit;
+        eng->is_defined_bits[id >> 6] |= id_bit;
+        eng->defined_bloom[wf_bloom_word(h)] |= wf_bloom_mask(h);
         has_def = true;
         any_def = true;
         if (__builtin_expect(!fast_id || me->batch_id == 0u, 0))
@@ -6830,26 +6828,35 @@ static bool wf_cond_hdr_try_cold(
 
     if (__builtin_expect(!eng->hdr_rec_active, 1))
     {
-        // 8-wide AVX-512 bitset gather over is_defined_bits (branch-free when all 8 pos_ids are undefined!).
+        // 8-wide AVX-512 bitset gather over is_defined_bits for BOTH pos_id AND neg_id (skips already-defined blocks branch-free!).
+        const __m256i v_z256 = _mm256_setzero_si256();
+        const __m512i v_z512 = _mm512_setzero_si512();
+        const __m512i v_one64 = _mm512_set1_epi64(1);
+        const __m512i v_63_64 = _mm512_set1_epi64(63);
         for (uint32_t bi = 0u; bi < ccount; bi += 8u)
         {
             const __m256i vw = _mm256_loadu_si256((const void*)(ch->pos_word + bi));
             const __m512i vb = _mm512_i32gather_epi64(vw, (const void*)def_bits, 8);
             const __m512i vm = _mm512_load_si512((const void*)(ch->pos_bit + bi));
             uint32_t hit = (uint32_t)_mm512_test_epi64_mask(vb, vm);
-            while (hit != 0u)
+            if (hit != 0u)
             {
-                const uint32_t idx = bi + (uint32_t)__builtin_ctz(hit);
-                hit &= hit - 1u;
-                if (idx < ccount)
+                if (bi + 8u > ccount) hit &= (1u << (ccount - bi)) - 1u;
+                const __m256i v_nid = _mm256_loadu_si256((const void*)(ch->neg_id + bi));
+                const __mmask8 km_neg = _mm256_mask_cmpneq_epi32_mask((__mmask8)hit, v_nid, v_z256);
+                if (km_neg != 0u)
                 {
-                    const uint32_t nid = ch->neg_id[idx];
-                    if (nid == 0u || (((def_bits[nid >> 6] >> (nid & 63u)) & 1u) == 0u))
-                    {
-                        const uint32_t islot = ch->item_slot[idx];
-                        active_items[islot >> 6] |= UINT64_C(1) << (islot & 63u);
-                        any_cond = true;
-                    }
+                    const __m512i v_nb = _mm512_mask_i32gather_epi64(v_z512, km_neg, _mm256_srli_epi32(v_nid, 6), (const void*)def_bits, 8);
+                    const __m512i v_nbit = _mm512_sllv_epi64(v_one64, _mm512_and_si512(_mm512_cvtepu32_epi64(v_nid), v_63_64));
+                    hit &= ~(uint32_t)_mm512_mask_test_epi64_mask(km_neg, v_nb, v_nbit);
+                }
+                while (hit != 0u)
+                {
+                    const uint32_t idx = bi + (uint32_t)__builtin_ctz(hit);
+                    hit &= hit - 1u;
+                    const uint32_t islot = ch->item_slot[idx];
+                    active_items[islot >> 6] |= UINT64_C(1) << (islot & 63u);
+                    any_cond = true;
                 }
             }
         }
@@ -13086,6 +13093,7 @@ static uint32_t wf_pp_expand_tile_phase2_cold(
 
     uint32_t out_n = split_w;
     uint32_t in_i = r_in;
+    bool spilled = false;
 
     while (in_i < count)
     {
@@ -13102,36 +13110,37 @@ static uint32_t wf_pp_expand_tile_phase2_cold(
                 const uint32_t stop = cur + off;
                 mid = (uint32_t)mac_of_id[datas[stop]];
                 _mm_prefetch((const char*)&mac_fast[mid], _MM_HINT_T0);
-                if (off > 0u)
+                // Branch-free overwriting copy even when off==0 (zero unpredictable `if (off > 0u)` branch!):
+                if (__builtin_expect(!spilled && out_n + off <= out_cap, 1))
                 {
-                    if (__builtin_expect(!st.spilled && out_n + off <= out_cap, 1))
+                    _mm512_storeu_si512((void*)(out_k + out_n), vk);
+                    _mm512_storeu_si512((void*)(out_d + out_n), _mm512_loadu_si512((const void*)(datas + cur)));
+                    if (off > 16u)
                     {
-                        _mm512_storeu_si512((void*)(out_k + out_n), vk);
-                        _mm512_storeu_si512((void*)(out_d + out_n), _mm512_loadu_si512((const void*)(datas + cur)));
-                        if (off > 16u)
+                        _mm512_storeu_si512((void*)(out_d + out_n + 16u), _mm512_loadu_si512((const void*)(datas + cur + 16u)));
+                        if (off > 32u)
                         {
-                            _mm512_storeu_si512((void*)(out_d + out_n + 16u), _mm512_loadu_si512((const void*)(datas + cur + 16u)));
-                            if (off > 32u)
+                            _mm512_storeu_si512((void*)(out_d + out_n + 32u), _mm512_loadu_si512((const void*)(datas + cur + 32u)));
+                            if (off > 48u)
                             {
-                                _mm512_storeu_si512((void*)(out_d + out_n + 32u), _mm512_loadu_si512((const void*)(datas + cur + 32u)));
-                                if (off > 48u)
-                                {
-                                    _mm512_storeu_si512((void*)(out_d + out_n + 48u), _mm512_loadu_si512((const void*)(datas + cur + 48u)));
-                                }
+                                _mm512_storeu_si512((void*)(out_d + out_n + 48u), _mm512_loadu_si512((const void*)(datas + cur + 48u)));
                             }
                         }
-                        out_n += off;
                     }
-                    else
-                    {
-                        wf_pp_emit_or_spill_soa_cold(eng, out_k, out_d, &out_n, max_tile, &st.spilled,
-                                                     kinds + cur, datas + cur, off);
-                    }
+                    out_n += off;
+                }
+                else if (off > 0u)
+                {
+                    uint32_t ton = out_n;
+                    bool tsp = spilled;
+                    wf_pp_emit_or_spill_soa_cold(eng, out_k, out_d, &ton, max_tile, &tsp, kinds + cur, datas + cur, off);
+                    out_n = ton;
+                    spilled = tsp;
                 }
                 in_i = stop;
                 goto wf_p2_have_stop;
             }
-            if (__builtin_expect(!st.spilled && out_n + 64u <= out_cap, 1))
+            if (__builtin_expect(!spilled && out_n + 64u <= out_cap, 1))
             {
                 _mm512_storeu_si512((void*)(out_k + out_n), vk);
                 _mm512_storeu_si512((void*)(out_d + out_n), _mm512_loadu_si512((const void*)(datas + cur)));
@@ -13142,8 +13151,11 @@ static uint32_t wf_pp_expand_tile_phase2_cold(
             }
             else
             {
-                wf_pp_emit_or_spill_soa_cold(eng, out_k, out_d, &out_n, max_tile, &st.spilled,
-                                             kinds + cur, datas + cur, 64u);
+                uint32_t ton = out_n;
+                bool tsp = spilled;
+                wf_pp_emit_or_spill_soa_cold(eng, out_k, out_d, &ton, max_tile, &tsp, kinds + cur, datas + cur, 64u);
+                out_n = ton;
+                spilled = tsp;
             }
             cur += 64u;
         }
@@ -13160,36 +13172,42 @@ static uint32_t wf_pp_expand_tile_phase2_cold(
                 mid = (uint32_t)mac_of_id[datas[stop]];
                 if (off > 0u)
                 {
-                    if (__builtin_expect(!st.spilled && out_n + off <= out_cap, 1))
+                    if (__builtin_expect(!spilled && out_n + off <= out_cap, 1))
                     {
                         wf_soa_copy_le16_or_large(out_k + out_n, out_d + out_n, kinds + cur, datas + cur, off);
                         out_n += off;
                     }
                     else
                     {
-                        wf_pp_emit_or_spill_soa_cold(eng, out_k, out_d, &out_n, max_tile, &st.spilled,
-                                                     kinds + cur, datas + cur, off);
+                        uint32_t ton = out_n;
+                        bool tsp = spilled;
+                        wf_pp_emit_or_spill_soa_cold(eng, out_k, out_d, &ton, max_tile, &tsp, kinds + cur, datas + cur, off);
+                        out_n = ton;
+                        spilled = tsp;
                     }
                 }
                 in_i = stop;
                 goto wf_p2_have_stop;
             }
-            if (__builtin_expect(!st.spilled && out_n + rem <= out_cap, 1))
+            if (__builtin_expect(!spilled && out_n + rem <= out_cap, 1))
             {
                 wf_soa_copy_le16_or_large(out_k + out_n, out_d + out_n, kinds + cur, datas + cur, rem);
                 out_n += rem;
             }
             else
             {
-                wf_pp_emit_or_spill_soa_cold(eng, out_k, out_d, &out_n, max_tile, &st.spilled,
-                                             kinds + cur, datas + cur, rem);
+                uint32_t ton = out_n;
+                bool tsp = spilled;
+                wf_pp_emit_or_spill_soa_cold(eng, out_k, out_d, &ton, max_tile, &tsp, kinds + cur, datas + cur, rem);
+                out_n = ton;
+                spilled = tsp;
             }
         }
         in_i = count;
         break;
 
     wf_p2_have_stop:;
-        if (__builtin_expect(!rec_mode && !st.spilled, 1))
+        if (__builtin_expect(!rec_mode && !spilled, 1))
         {
             uint64_t mf64;
             memcpy(&mf64, &mac_fast[mid], sizeof(mf64));
@@ -13306,11 +13324,14 @@ static uint32_t wf_pp_expand_tile_phase2_cold(
         }
 
         st.out_n = out_n;
+        st.spilled = spilled;
         const uint32_t next_i = wf_pp_phase2_slow_stop_cold(eng, &st, mid, in_i);
         out_n = st.out_n;
+        spilled = st.spilled;
         if (__builtin_expect(next_i == UINT32_MAX, 0)) break;
         in_i = next_i;
     }
+    st.spilled = spilled;
 
     uint32_t raw_def_n = 0u;
     if (st.defer_raw && st.defer_raw_pos < count)

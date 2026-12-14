@@ -8476,26 +8476,13 @@ static uint32_t wf_init_flat_struct_array_avx512(
     if (eng->data_reloc_count != 0u && start_byte <= eng->data_reloc_max_off) return p;
     const uint32_t max_cap_el = (eng->data_cap - base_off) / stride;
     const uint32_t max_lim = (fr->count != 0u && fr->count < max_cap_el) ? fr->count : max_cap_el;
-    if (idx >= max_lim) return p;
+    if (idx + 3u >= max_lim) return p;
 
-    // Build compact AVX-512 vertical bit-packing plan for up to 48 scalar/bitfield fields in <=32B struct:
-    uint64_t raw_mask[6][8] __attribute__((aligned(64)));
-    uint64_t lo_sh[6][8] __attribute__((aligned(64)));
-    uint64_t hi_sh[6][8] __attribute__((aligned(64)));
-    uint8_t lo_wmask[6][4];
-    uint8_t hi_wmask[6][4];
-    bool has_hi[6];
+    // Validate fields FIRST with zero stack memset (instant bailout on pointer/nested/string structs!):
     uint64_t f_mask[48];
     uint8_t f_w[48];
     uint8_t f_sh[48];
     uint8_t f_hi_sh[48];
-    memset(raw_mask, 0, sizeof(raw_mask));
-    memset(lo_sh, 0, sizeof(lo_sh));
-    memset(hi_sh, 0, sizeof(hi_sh));
-    memset(lo_wmask, 0, sizeof(lo_wmask));
-    memset(hi_wmask, 0, sizeof(hi_wmask));
-    memset(has_hi, 0, sizeof(has_hi));
-
     uint32_t nf = 0u;
     uint32_t prev_end_bit = 0u;
     for (uint32_t fi = si->first_field; fi != 0u; fi = eng->struct_fields[fi].next_field)
@@ -8525,31 +8512,46 @@ static uint32_t wf_init_flat_struct_array_avx512(
         prev_end_bit = bit_pos + bw;
         const uint32_t w = bit_pos >> 6;
         const uint32_t sh = bit_pos & 63u;
-        const uint32_t g = nf >> 3;
-        const uint32_t l = nf & 7u;
-        const uint64_t rm = (bw >= 64u) ? ~UINT64_C(0) : ((UINT64_C(1) << bw) - 1u);
-        raw_mask[g][l] = rm;
-        lo_sh[g][l] = (uint64_t)sh;
-        lo_wmask[g][w] |= (uint8_t)(1u << l);
-        f_mask[nf] = rm;
+        f_mask[nf] = (bw >= 64u) ? ~UINT64_C(0) : ((UINT64_C(1) << bw) - 1u);
         f_w[nf] = (uint8_t)w;
         f_sh[nf] = (uint8_t)sh;
-        if (sh + bw > 64u)
-        {
-            const uint32_t hsh = 64u - sh;
-            hi_sh[g][l] = (uint64_t)hsh;
-            hi_wmask[g][w + 1u] |= (uint8_t)(1u << l);
-            has_hi[g] = true;
-            f_hi_sh[nf] = (uint8_t)hsh;
-        }
-        else
-        {
-            f_hi_sh[nf] = 0u;
-        }
+        f_hi_sh[nf] = (sh + bw > 64u) ? (uint8_t)(64u - sh) : 0u;
         nf += 1u;
     }
     if (nf == 0u) return p;
+    const uint32_t ng = (nf + 7u) >> 3;
     const uint32_t row_toks = 2u * nf + 1u;
+
+    // Build compact AVX-512 vertical bit-packing plan ONLY for the `ng` active groups:
+    uint64_t raw_mask[6][8] __attribute__((aligned(64)));
+    uint64_t lo_sh[6][8] __attribute__((aligned(64)));
+    uint64_t hi_sh[6][8] __attribute__((aligned(64)));
+    uint8_t lo_wmask[6][4];
+    uint8_t hi_wmask[6][4];
+    bool has_hi[6];
+    memset(raw_mask, 0, (size_t)ng * sizeof(raw_mask[0]));
+    memset(lo_sh, 0, (size_t)ng * sizeof(lo_sh[0]));
+    memset(lo_wmask, 0, (size_t)ng * sizeof(lo_wmask[0]));
+    memset(hi_wmask, 0, (size_t)ng * sizeof(hi_wmask[0]));
+    memset(has_hi, 0, (size_t)ng * sizeof(has_hi[0]));
+    for (uint32_t f = 0u; f < nf; f += 1u)
+    {
+        const uint32_t g = f >> 3;
+        const uint32_t l = f & 7u;
+        raw_mask[g][l] = f_mask[f];
+        lo_sh[g][l] = (uint64_t)f_sh[f];
+        lo_wmask[g][f_w[f]] |= (uint8_t)(1u << l);
+        if (__builtin_expect(f_hi_sh[f] != 0u, 0))
+        {
+            if (!has_hi[g])
+            {
+                memset(hi_sh[g], 0, sizeof(hi_sh[0]));
+                has_hi[g] = true;
+            }
+            hi_sh[g][l] = (uint64_t)f_hi_sh[f];
+            hi_wmask[g][f_w[f] + 1u] |= (uint8_t)(1u << l);
+        }
+    }
 
     uint8_t sep_pat[128] __attribute__((aligned(64)));
     memset(sep_pat, 0, sizeof(sep_pat));
@@ -8571,7 +8573,6 @@ static uint32_t wf_init_flat_struct_array_avx512(
     const __mmask64 km_val1 = (__mmask64)(UINT64_C(0xaaaaaaaaaaaaaaaa) & m1);
     const __m512i v_sep1 = _mm512_load_si512((const void*)(sep_pat + 64u));
 
-    const uint32_t ng = (nf + 7u) >> 3;
     const uint32_t nwords = (stride + 7u) >> 3;
     const __m512i v_ident8 = _mm512_set1_epi8((char)WF_TOK_IDENT);
     const __m512i v_int8 = _mm512_set1_epi8((char)WF_TOK_INT);
