@@ -46,6 +46,12 @@ typedef enum ForeignDriverTestFixture
     FOREIGN_DRIVER_TEST_LTO_FAT_FUNCTION,
     FOREIGN_DRIVER_TEST_SCRIPT_SORT,
     FOREIGN_DRIVER_TEST_NOTE,
+    FOREIGN_DRIVER_TEST_TLSDEF,
+    FOREIGN_DRIVER_TEST_TLSREF_PLAIN,
+    FOREIGN_DRIVER_TEST_PLAINDEF,
+    FOREIGN_DRIVER_TEST_TLSREF,
+    FOREIGN_DRIVER_TEST_COMDAT_ONE,
+    FOREIGN_DRIVER_TEST_COMDAT_TWO,
     FOREIGN_DRIVER_TEST_FIXTURES,
 } ForeignDriverTestFixture;
 
@@ -86,6 +92,38 @@ static const ForeignDriverTestSource foreign_driver_test_sources[FOREIGN_DRIVER_
         .text = ".section .text.start,\"ax\",@progbits\n.globl _start\n.type _start,@function\n_start:\n"
                 "mov $1,%edi\nlea driver_note(%rip),%rax\ntest %rax,%rax\nje 1f\nmov 4(%rax),%edi\n1:\nmov $60,%eax\nsyscall\n.size _start,.-_start\n"
                 ".section .note.fdriver,\"a\",@note\n.globl driver_note\ndriver_note:\n.long 1\n.long 42\n.section .note.GNU-stack,\"\",@progbits\n",
+    },
+    // The TLS mismatch and discarded-COMDAT pairs (#5037): a TLS definition and its plain reference, a plain
+    // definition and its TLS reference, and a COMDAT group whose second copy a kept section references.
+    [FOREIGN_DRIVER_TEST_TLSDEF] = {
+        .name = "fdriver_tlsdef",
+        .text = ".section .tbss,\"awT\",@nobits\n.globl driver_tlsvar\ndriver_tlsvar:\n.zero 4\n.section .note.GNU-stack,\"\",@progbits\n",
+    },
+    [FOREIGN_DRIVER_TEST_TLSREF_PLAIN] = {
+        .name = "fdriver_tlsref_plain",
+        .text = ".section .text.start,\"ax\",@progbits\n.globl _start\n.type _start,@function\n_start:\n"
+                "movl driver_tlsvar(%rip),%eax\nmov $60,%eax\nxor %edi,%edi\nsyscall\n.section .note.GNU-stack,\"\",@progbits\n",
+    },
+    [FOREIGN_DRIVER_TEST_PLAINDEF] = {
+        .name = "fdriver_plaindef",
+        .text = ".section .data\n.globl driver_plainvar\ndriver_plainvar:\n.long 0\n.section .note.GNU-stack,\"\",@progbits\n",
+    },
+    [FOREIGN_DRIVER_TEST_TLSREF] = {
+        .name = "fdriver_tlsref",
+        .text = ".section .text.start,\"ax\",@progbits\n.globl _start\n.type _start,@function\n_start:\n"
+                "movq driver_plainvar@gottpoff(%rip),%rax\nmov $60,%eax\nxor %edi,%edi\nsyscall\n.section .note.GNU-stack,\"\",@progbits\n",
+    },
+    [FOREIGN_DRIVER_TEST_COMDAT_ONE] = {
+        .name = "fdriver_comdat_one",
+        .text = ".section .text.driver_dup,\"axG\",@progbits,driver_dup,comdat\n.globl driver_dup\ndriver_dup:\nret\n"
+                ".section .text.start,\"ax\",@progbits\n.globl _start\n.type _start,@function\n_start:\ncall driver_dup\nmov $60,%eax\nxor %edi,%edi\nsyscall\n"
+                ".section .note.GNU-stack,\"\",@progbits\n",
+    },
+    [FOREIGN_DRIVER_TEST_COMDAT_TWO] = {
+        .name = "fdriver_comdat_two",
+        .text = ".section .text.driver_dup,\"axG\",@progbits,driver_dup,comdat\n.globl driver_dup\ndriver_dup:\nret\ndriver_helper:\nret\n"
+                ".section .text,\"ax\",@progbits\n.globl driver_use_helper\n.type driver_use_helper,@function\ndriver_use_helper:\ncall driver_helper\nret\n"
+                ".section .note.GNU-stack,\"\",@progbits\n",
     },
     [FOREIGN_DRIVER_TEST_DEAD] = {
         .name = "fdriver_dead",
@@ -3661,6 +3699,43 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
         const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "max_page_size_bad", arguments, BUSTER_ARRAY_LENGTH(arguments), arena);
         foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "unsupported linker option"),
                             "a malformed max-page-size is refused", diagnostic.pointer);
+    }
+    {
+        // #5037's diagnostics: a TLS mismatch names the symbol, both inputs and the defining section; a
+        // reference into a discarded COMDAT section names the symbol, the referencing section and input,
+        // and the discarded section.
+        char* tls_def[] = {
+            (char*)"-static",
+            files->objects[FOREIGN_DRIVER_TEST_TLSREF_PLAIN],
+            files->objects[FOREIGN_DRIVER_TEST_TLSDEF],
+        };
+        const String8 tls_diagnostic = foreign_driver_test_diagnostic(tally, directory, "tls_definition_mismatch", tls_def, BUSTER_ARRAY_LENGTH(tls_def), arena);
+        foreign_test_expect(tally, foreign_driver_test_contains(tls_diagnostic, "driver_tlsvar: TLS definition in ") &&
+                                        foreign_driver_test_contains(tls_diagnostic, "section .tbss") &&
+                                        foreign_driver_test_contains(tls_diagnostic, "mismatches non-TLS reference in ") &&
+                                        foreign_driver_test_contains(tls_diagnostic, files->objects[FOREIGN_DRIVER_TEST_TLSREF_PLAIN]),
+                            "a TLS definition referenced non-TLS-ly is refused by name", tls_diagnostic.pointer);
+        char* tls_ref[] = {
+            (char*)"-static",
+            files->objects[FOREIGN_DRIVER_TEST_TLSREF],
+            files->objects[FOREIGN_DRIVER_TEST_PLAINDEF],
+        };
+        const String8 ref_diagnostic = foreign_driver_test_diagnostic(tally, directory, "tls_reference_mismatch", tls_ref, BUSTER_ARRAY_LENGTH(tls_ref), arena);
+        foreign_test_expect(tally, foreign_driver_test_contains(ref_diagnostic, "driver_plainvar: TLS reference in ") &&
+                                        foreign_driver_test_contains(ref_diagnostic, "mismatches non-TLS definition in ") &&
+                                        foreign_driver_test_contains(ref_diagnostic, "section .data"),
+                            "a plain definition referenced TLS-ly is refused by name", ref_diagnostic.pointer);
+        char* comdat[] = {
+            (char*)"-static",
+            files->objects[FOREIGN_DRIVER_TEST_COMDAT_ONE],
+            files->objects[FOREIGN_DRIVER_TEST_COMDAT_TWO],
+        };
+        const String8 comdat_diagnostic = foreign_driver_test_diagnostic(tally, directory, "discarded_comdat_reference", comdat, BUSTER_ARRAY_LENGTH(comdat), arena);
+        foreign_test_expect(tally, foreign_driver_test_contains(comdat_diagnostic, "driver_helper") &&
+                                        foreign_driver_test_contains(comdat_diagnostic, "discarded section .text.driver_dup") &&
+                                        foreign_driver_test_contains(comdat_diagnostic, "referenced in section .text") &&
+                                        foreign_driver_test_contains(comdat_diagnostic, files->objects[FOREIGN_DRIVER_TEST_COMDAT_TWO]),
+                            "a reference into a discarded COMDAT section is refused by name", comdat_diagnostic.pointer);
     }
     // A linker script (#4963): its layout, assignments and entry are honored for a static executable alone.
     ForeignTestPath script_path;

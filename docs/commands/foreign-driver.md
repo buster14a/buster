@@ -14,7 +14,10 @@ requirements. [Command index](README.md).
   already, whose `-z defs`/`undefs` it takes as `--no-undefined`/
   `--allow-shlib-undefined` (#4977), whose `--sysroot` directory absolute
   linker-script members resolve under (#4983), whose `--version-script`
-  global patterns export and local patterns hide (#4989), and whose `-z now` it emits as
+  global patterns export and local patterns hide (#4989), whose refusals name their causes — a TLS
+  mismatch by symbol, both inputs and the defining section; a discarded-COMDAT reference by symbol,
+  referencing section and the discarded section; other relocations by section name and offset (#5037) —
+  and whose `-z now` it emits as
   `DT_BIND_NOW` with `DF_BIND_NOW` and, in a PIE, `DF_1_NOW` (#4908). It writes every kind (#394): static executables (with `libc.a` or
   without libc, `-static`), static PIEs (`-static -pie`), dynamic PIEs (`-pie`),
   position-dependent dynamic executables (`-no-pie`, #1503: `ET_EXEC` at a

@@ -40,6 +40,11 @@ typedef enum ForeignLinkError
     // A copy relocation against a protected definition: GNU ld refuses it ("copy relocation against non-copyable
     // protected symbol"), since the copy would diverge from the library's own (foreign_link_copies_marked, #4905).
     FOREIGN_LINK_ERROR_COPY_PROTECTED,
+    // A TLS definition referenced non-TLS-ly, or the reverse (#5037): the name, the referencing object and
+    // the defining object and its section say which symbols mismatch.
+    FOREIGN_LINK_ERROR_TLS_MISMATCH,
+    // A retained relocation against a symbol in a discarded (COMDAT) section (#5037).
+    FOREIGN_LINK_ERROR_DISCARDED_REFERENCE,
 } ForeignLinkError;
 
 typedef struct ForeignLinkResult ForeignLinkResult;
@@ -50,6 +55,18 @@ struct ForeignLinkResult
     // ForeignNames index plus one, or zero when the failure is not about a global name.
     uint32_t name;
     ImportResult import;
+    // A TLS mismatch's defining object and section (#5037), for its report; tls_definition says which side is TLS.
+    uint32_t definition;
+    String8 definition_section;
+    bool tls_definition;
+    // A discarded-section reference's discarded section and the referencing place (#5037): the section
+    // named and the relocation's r_offset within it, for the location the report prints.
+    String8 discarded_section;
+    // A discarded-reference symbol's own name when the conversion's table has none for it (a local) (#5037).
+    String8 symbol_name;
+    String8 place_section;
+    uint64_t place_offset;
+    bool has_place;
 };
 
 // The conversion's phases, which link-foreign's --time reports, each from the end of the one before to its own on the
@@ -540,6 +557,10 @@ struct ForeignLinkName
     uint8_t common_alignment;
     bool kept;
     ForeignLinkError error;
+    // A TLS mismatch's defining object and section (#5037), carried to the result.
+    uint32_t definition;
+    String8 definition_section;
+    bool tls_definition;
 };
 
 // Whether the object defining `name` is a crt startup object (its input's basename names one: Scrt1.o, crt1.o,
@@ -560,6 +581,48 @@ static bool foreign_link_crt_object(const Foreign* foreign, const ForeignNames* 
         for (uint32_t i = 0; !result && i + 4 <= length; i += 1)
         {
             result = memcmp(base + i, "crt1", 4) == 0;
+        }
+    }
+    return result;
+}
+
+// Object `object`'s section `section`'s name, or empty: a refusal's report names sections, not indices.
+static String8 foreign_link_section_name(const Foreign* foreign, uint32_t object, uint32_t section)
+{
+    String8 result = { 0 };
+    const ForeignObject* holder = &foreign->objects[object];
+    if (object != 0 && section < holder->elf.section_count)
+    {
+        const Elf64_Shdr header = import_section_header(&holder->elf, section);
+        import_section_name(&holder->elf, &header, &result);
+    }
+    return result;
+}
+
+// The first regular object with an undefined reference to `name` of the asked TLS-ness, or 0 (#5037's
+// mismatch report, cold like the undefined referrer scan): want_tls for a TLS reference, else a non-TLS one.
+static uint32_t foreign_link_tls_referrer(const Foreign* foreign, uint32_t name, bool want_tls)
+{
+    const ForeignNames* names = &foreign->names;
+    uint32_t result = 0;
+    for (uint32_t o = 1; result == 0 && o < foreign->object_count; o += 1)
+    {
+        const ForeignObject* holder = &foreign->objects[o];
+        if (holder->library == 0)
+        {
+            for (uint32_t s = holder->first_global; result == 0 && s < holder->first_global + holder->global_count; s += 1)
+            {
+                const Elf64_Sym symbol = import_symbol(&holder->symbols, s);
+                if (symbol.st_shndx == SHN_UNDEF && symbol.st_name < holder->symbols.names.length &&
+                    (ELF64_ST_TYPE(symbol.st_info) == STT_TLS) == want_tls)
+                {
+                    const char* const text = holder->symbols.names.pointer + symbol.st_name;
+                    if (memcmp(text, names->bytes[name], names->length[name]) == 0 && (text[names->length[name]] == 0 || text[names->length[name]] == '@'))
+                    {
+                        result = o;
+                    }
+                }
+            }
         }
     }
     return result;
@@ -618,7 +681,24 @@ static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide
     else if (defined)
     {
         const ForeignWinnerMeta winner = names->winner[name];
-        object_id = winner.object;
+        // A TLS mismatch (#5037): a TLS definition a regular object references non-TLS-ly, or a plain one
+        // referenced TLS-ly (the name flag's bit). Reported here, where the winner is known, with both
+        // objects and the defining section; link_check would catch it unnamed.
+        const bool winner_tls = ELF64_ST_TYPE(winner.info) == STT_TLS;
+        const bool tls_ref = (names->flags[name] & BUSTER_FOREIGN_NAME_TLS_REFERENCED) != 0;
+        if (winner_tls || tls_ref)
+        {
+            const uint32_t referrer = foreign_link_tls_referrer(foreign, name, !winner_tls);
+            if (referrer != 0)
+            {
+                result.error = FOREIGN_LINK_ERROR_TLS_MISMATCH;
+                result.definition = winner.object;
+                result.definition_section = foreign_link_section_name(foreign, winner.object, winner.section);
+                result.tls_definition = winner_tls;
+                object_id = referrer;
+            }
+        }
+        object_id = result.error == FOREIGN_LINK_ERROR_TLS_MISMATCH ? object_id : winner.object;
         const uint32_t section = winner.section;
         Elf64_Sym symbol = {
             .st_info = winner.info,
@@ -875,6 +955,9 @@ static ForeignLinkResult foreign_link_names(ForeignLink* output, const Foreign* 
         {
             result.name = name + 1;
             result.object = decision.object;
+            result.definition = decision.definition;
+            result.definition_section = decision.definition_section;
+            result.tls_definition = decision.tls_definition;
         }
     }
     if (untyped != 0)
@@ -882,6 +965,68 @@ static ForeignLinkResult foreign_link_names(ForeignLink* output, const Foreign* 
         *untyped = found_untyped;
     }
     return result;
+}
+
+// Fills a relocations failure's report (#5037): the referencing place (its section named, the relocation's
+// r_offset within it) always, and the discarded-section refusal when the failing symbol's section was
+// discarded (its section named, the symbol's name where it has one)..
+// The conversion's objects: `id` is the referencing object.
+static void foreign_link_describe_relocation_failure(ForeignLinkResult* result, const ForeignLink* output, const Foreign* foreign, uint32_t id)
+{
+    const ForeignObject* holder = &foreign->objects[id];
+    const ImportResult* import = &result->import;
+    result->object = id;
+    // The failure's section is a relocation section: the referenced place is its target (sh_info).
+    uint32_t place = import->section;
+    if (place < holder->elf.section_count)
+    {
+        const Elf64_Shdr header = import_section_header(&holder->elf, place);
+        if (header.sh_type == SHT_RELA || header.sh_type == SHT_REL)
+        {
+            place = header.sh_info;
+        }
+    }
+    result->place_section = foreign_link_section_name(foreign, id, place);
+    result->has_place = result->place_section.length != 0;
+    int64_t rela_addend = 0;
+    if (import->offset + sizeof(Elf64_Rela) <= holder->elf.bytes.length)
+    {
+        Elf64_Rela rela;
+        memcpy(&rela, holder->elf.bytes.pointer + import->offset, sizeof(rela));
+        result->place_offset = rela.r_offset;
+        rela_addend = rela.r_addend;
+    }
+    const Elf64_Sym symbol = import->symbol < holder->symbols.count ? import_symbol(&holder->symbols, import->symbol) : (Elf64_Sym){ 0 };
+    if (symbol.st_shndx != SHN_UNDEF && symbol.st_shndx < SHN_LORESERVE && symbol.st_shndx < holder->elf.section_count && holder->discarded != 0 &&
+        holder->discarded[symbol.st_shndx] != 0)
+    {
+        result->error = FOREIGN_LINK_ERROR_DISCARDED_REFERENCE;
+        result->definition = id;
+        result->discarded_section = foreign_link_section_name(foreign, id, symbol.st_shndx);
+        const SymbolId link_symbol = import->symbol < output->objects[id].symbol_count ? output->objects[id].symbols[import->symbol] : 0;
+        result->name = link_symbol != 0 && output->link.symbols.name[link_symbol] != 0 ? output->link.symbols.name[link_symbol] + 1 : 0;
+        if (result->name == 0 && symbol.st_name != 0 && symbol.st_name < holder->symbols.names.length)
+        {
+            // A discarded section's locals were never imported: carry the symbol's own name text.
+            const char* const text = holder->symbols.names.pointer + symbol.st_name;
+            result->symbol_name = (String8){ .pointer = (char*)text, .length = strcspn(text, "@") };
+        }
+        else if (result->name == 0 && result->symbol_name.length == 0 && ELF64_ST_TYPE(symbol.st_info) == STT_SECTION)
+        {
+            // A section-symbol reference (a local helper, as gas writes it): the named symbol at the
+            // addend's place in the discarded section (PC32's -4 included among the candidates).
+            for (uint32_t s = 0; result->symbol_name.length == 0 && s < holder->symbols.count; s += 1)
+            {
+                const Elf64_Sym candidate = import_symbol(&holder->symbols, s);
+                if (candidate.st_shndx == symbol.st_shndx && candidate.st_name != 0 && candidate.st_name < holder->symbols.names.length &&
+                    (candidate.st_value == (uint64_t)rela_addend || candidate.st_value == (uint64_t)rela_addend + 4))
+                {
+                    const char* const text = holder->symbols.names.pointer + candidate.st_name;
+                    result->symbol_name = (String8){ .pointer = (char*)text, .length = strcspn(text, "@") };
+                }
+            }
+        }
+    }
 }
 
 static __attribute__((noinline)) bool foreign_link_relocations_unwind_entries(ImportFixupPass* pass, Link* link, const ImportSymbols* symbols,
@@ -3205,6 +3350,12 @@ static void foreign_link_build_debug(ForeignLinkBuild* build)
     if (build->result.error == FOREIGN_LINK_ERROR_NONE && !build->options.strip_debug)
     {
         build->result = foreign_debug_build(build->output, build->foreign, build->order, !build->options.concatenate_debug_strings, build->arena);
+        if (build->result.error != FOREIGN_LINK_ERROR_NONE && build->result.object != 0)
+        {
+            // The debug failure's place is its section by name (#5037); it has no offset within it to print.
+            foreign_link_describe_relocation_failure(&build->result, build->output, build->foreign, build->result.object);
+            build->result.place_offset = 0;
+        }
     }
     scratch_end(build->scratch);
 }
@@ -3352,6 +3503,10 @@ static ForeignLinkResult foreign_link_build_mode(ForeignLink* output, const Fore
                 build.result.import = foreign_link_relocations_checked(output, foreign, id, obj_check, &obj_checked, arena);
                 build.result.error = build.result.import.error != IMPORT_ERROR_NONE ? FOREIGN_LINK_ERROR_IMPORT : FOREIGN_LINK_ERROR_NONE;
                 build.result.object = build.result.error != FOREIGN_LINK_ERROR_NONE ? id : 0;
+                if (build.result.error != FOREIGN_LINK_ERROR_NONE)
+                {
+                    foreign_link_describe_relocation_failure(&build.result, output, foreign, id);
+                }
                 all_checked = all_checked && obj_checked;
             }
         }
