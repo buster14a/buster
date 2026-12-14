@@ -894,6 +894,8 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
             else
             {
                 fprintf(stderr, "link-foreign: unsupported --defsym '%s': only SYMBOL=number is taken\n", text != NULL ? text : "");
+            }
+        }
         else if (strcmp(argument, "--wrap") == 0 || foreign_starts_with(argument, "--wrap="))
         {
             // --wrap=SYM (#5034): collected here, handed to the command once its arguments are read (the
