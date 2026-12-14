@@ -1481,11 +1481,7 @@ static void tier1_pipeline_supported(Tier1PipelineTest* test)
                     }
                     else if (ok)
                     {
-                        tier1_pipeline_expect(test, shape < 4 || shape == 7 || shape == 9 || shape == 10 || shape == 11 || (shape == 14 && f + 1 != fixture.program.function_count), "a straight-line fixture keeps the straight-line consumer");
-                        tier1_pipeline_expect(test, tier1_allocation_verify(&emitted->prepared.allocation, &emitted->allocation), "independent allocation verifier accepts actual fragments");
-                        const uint32_t call_slots = (uint32_t)__builtin_popcount(emitted->prepared.call_save_mask);
-                        tier1_pipeline_expect(test, emitted->frame.count == emitted->allocation.spill_count + call_slots, "spill values and reserved caller-save values have complete frame rows");
-                        tier1_pipeline_expect(test, tier1_emit_test_general_rows_used(emitted), "the straight-line consumer's call-save rows are those its calls and fixed registers' sequences store to (#177)");
+                        tier1_pipeline_expect(test, false, "every function goes through the CFG consumer (#5002)");
                     }
                     if (ok)
                     {
@@ -1756,8 +1752,8 @@ static int run_tier1_pipeline_tests(int argc, char** argv)
             }
             tier1_pipeline_expect(&test, test.native_results == BUSTER_TIER1_PIPELINE_CASES * 2 * BUSTER_TIER1_PIPELINE_INPUTS, "every supported path executes every input");
             tier1_pipeline_expect(&test, test.resolved_calls == BUSTER_TIER1_PIPELINE_CALL_CASES * 2, "every supported call path resolves its original local helper symbol");
-            tier1_pipeline_expect(&test, test.general == 9 * 2 && test.edge_moves != 0 && test.edge_stubs != 0,
-                                  "every control-flow fixture, the floating one and the dynamic stack's go through the CFG consumer, whose edges move values, critical ones through stubs");
+            tier1_pipeline_expect(&test, test.general != 0 && test.general == test.certified && test.edge_moves != 0 && test.edge_stubs != 0,
+                                  "every function goes through the CFG consumer (#5002), whose edges move values, critical ones through stubs");
             tier1_pipeline_expect(&test, test.certified != 0 && test.certificate_facts != 0, "the emitter certified its allocations, CFG ones with block-entry facts");
             tier1_pipeline_expect(&test, test.code_certified + test.code_uncertified == test.general && test.code_certified != 0 && test.mutants_refused != 0 && test.mutants_run != 0, "the CFG consumer's code is certified, and its mutants refused or harmless");
             tier1_pipeline_expect(&test, test.frame_refused[0] != 0 && test.frame_refused[1] != 0, "the prologue's and the epilogues' mutants are refused or harmless");
