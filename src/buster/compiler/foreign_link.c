@@ -85,6 +85,8 @@ struct ForeignLink
     // The caller's linker script (ForeignLinkOptions.script), or null: its defined names are absolute here,
     // valued by the writer's scripted layout.
     const LinkerScript* script;
+    // --no-undefined's (ForeignLinkOptions.no_undefined): foreign_link_decide_name reads it (#5043).
+    bool no_undefined;
     // The selected objects' debug sections, as parts of the inputs' bytes with their relocations (foreign_debug.c).
     ExecutableDebugSections debug;
     // Original library version index -> output version index, one table per ForeignLibrary; null for dropped DSOs.
@@ -143,6 +145,9 @@ struct ForeignLinkOptions
     bool strip_debug;
     bool concatenate_debug_strings;
     bool skip_local_hashes;
+    // --no-undefined / -z defs (#5043): a shared library's own strong references to nothing are refused
+    // here instead of left to the loader.
+    bool no_undefined;
 };
 
 // `interpreter` is a dynamic PIE's alone. A shared library's soname is its caller's to set in the result's
@@ -567,6 +572,34 @@ static bool foreign_link_crt_object(const Foreign* foreign, const ForeignNames* 
     return result;
 }
 
+// The first regular object with a strong undefined reference to `name`, or 0: an undefined refusal names the
+// referencing input, as GNU ld's does (#5043). Cold (an error path only), so it scans the objects' globals.
+static uint32_t foreign_link_referrer(const Foreign* foreign, uint32_t name)
+{
+    const ForeignNames* names = &foreign->names;
+    uint32_t result = 0;
+    for (uint32_t o = 1; result == 0 && o < foreign->object_count; o += 1)
+    {
+        const ForeignObject* holder = &foreign->objects[o];
+        if (holder->library == 0)
+        {
+            for (uint32_t s = holder->first_global; result == 0 && s < holder->first_global + holder->global_count; s += 1)
+            {
+                const Elf64_Sym symbol = import_symbol(&holder->symbols, s);
+                if (symbol.st_shndx == SHN_UNDEF && ELF64_ST_BIND(symbol.st_info) != STB_WEAK && symbol.st_name < holder->symbols.names.length)
+                {
+                    const char* const text = holder->symbols.names.pointer + symbol.st_name;
+                    if (strlen(text) == names->length[name] && memcmp(text, names->bytes[name], names->length[name]) == 0)
+                    {
+                        result = o;
+                    }
+                }
+            }
+        }
+    }
+    return result;
+}
+
 // The decision for name `name`, which reads the conversion so far and changes nothing (foreign_link_add_name acts on
 // it): the same on any lane.
 static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide_name(const ForeignLink* output, const Foreign* foreign, const uint8_t* required,
@@ -725,9 +758,14 @@ static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide
     else if (resolution == FOREIGN_RESOLUTION_UNDEFINED && required != 0 && required[name] != 0 && (names->flags[name] & BUSTER_FOREIGN_NAME_REGULAR_REFERENCED) != 0)
     {
         // A shared library leaves a strong reference of default visibility to nothing for the loader to bind, as lld's
-        // -shared does (its -z undefs); one of another visibility can't bind outside the library, and lld refuses it.
-        const bool loader = kind == RUNTIME_KIND_SHARED && names->visibility[name] == STV_DEFAULT;
+        // -shared does (its -z undefs), unless --no-undefined/-z defs refuses the link's own references (#5043);
+        // one of another visibility can't bind outside the library, and lld refuses it.
+        const bool loader = kind == RUNTIME_KIND_SHARED && names->visibility[name] == STV_DEFAULT && !output->no_undefined;
         result.error = defer_undefined || loader ? FOREIGN_LINK_ERROR_NONE : FOREIGN_LINK_ERROR_UNDEFINED;
+        if (result.error == FOREIGN_LINK_ERROR_UNDEFINED)
+        {
+            object_id = foreign_link_referrer(foreign, name);
+        }
     }
     else
     {
@@ -2701,6 +2739,7 @@ static void foreign_link_build_start(ForeignLinkBuild* build)
     const RuntimeKind kind = build->kind;
     *output = (ForeignLink){ 0 };
     output->script = build->options.script;
+    output->no_undefined = build->options.no_undefined;
     ForeignLinkResult result = { 0 };
     LinkCapacity capacity = { 0 };
     const bool executable = runtime_kind_is_dynamic_executable(kind);

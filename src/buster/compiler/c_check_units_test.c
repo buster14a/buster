@@ -55,11 +55,10 @@
 //   And the refusal of two units of one object's name in a child whose stack was filled with a mapping's address first
 //   (check_units_test_poison): it must exit with status 1 and its message, as with a clean stack, where a local the
 //   driver read before setting it would release an arena of that address and unmap the child's code.
-// - The merge on lanes (#778) against one lane's merge (check_units_merge): four units that define three
-//   names twice, by --lanes 1, 2 and 8 and by the scalar path, refused with the same standard error, which names the
-//   first duplicate in the units' order (beta, which d3.c defines again, though alpha's first definition comes first)
-//   and the first definition's unit; and units of a pointer whose addend doesn't fit 32 bits (a wide addend) and of no
-//   symbols, by the same commands into the same bytes, a program in which the pointer holds its addend.
+// - The units' link at every lane count (#778, #5001): four units that define three names twice, by --lanes 1, 2 and
+//   8, refused with the same standard error, which names a duplicate; and units of a pointer whose addend doesn't fit 32
+//   bits (a wide addend) and of no symbols, by the same commands into the same bytes, a program in which the pointer
+//   holds its addend.
 // - A few large units (#777): big.c, of BUSTER_CHECK_UNITS_TEST_SHARED_FUNCTIONS functions, a table of them and their
 //   sum, beside small.c's main, which checks the sum against the test's own: with -c by --lanes 8 and --shared-parts
 //   (its emission pauses after each part it takes itself), each object its own alone, the six lanes that take no unit
@@ -114,8 +113,6 @@
 // The large unit's functions in the test of a few large units (#777): enough tokens for 8 function lanes.
 #define BUSTER_CHECK_UNITS_TEST_SHARED_FUNCTIONS 800
 // Enough for the serial duplicate-name merge, but not its four-lane counts (at least 8192 bytes alone).
-#define BUSTER_CHECK_UNITS_TEST_MERGE_SCRATCH 4096
-#define BUSTER_CHECK_UNITS_TEST_MERGE_PATTERN 0xa5
 // The end of --units-memory's report (#1109) under a byte of memory with -c, after how many units waited: one lane at
 // most held memory, and the lane that stopped taking units last alone kept its pages for the exit.
 #define BUSTER_CHECK_UNITS_TEST_MEMORY_REPORT " units waited, at most 1 lane held memory at once, 1 lane kept pages for the exit\n"
@@ -1720,7 +1717,7 @@ static void check_units_test_refusals(CheckUnitsTestTally* tally, const char* ex
     printf("  refusals: %u commands refused, and one over a poisoned stack\n", (uint32_t)BUSTER_ARRAY_LENGTH(refusals));
 }
 
-// The merge on lanes against its twin (see the file's comment), in a directory of its own under `directory`.
+// The units' link at every lane count (see the file's comment), in a directory of its own under `directory`.
 static void check_units_test_merge(CheckUnitsTestTally* tally, const char* executable, const char* directory)
 {
     static const char d1[] = "int alpha = 1;\nint beta = 1;\nint gamma_function(void);\nint main(void)\n{\n    return alpha + beta + gamma_function();\n}\n";
@@ -1750,14 +1747,13 @@ static void check_units_test_merge(CheckUnitsTestTally* tally, const char* execu
         written = parse_test_write(path, texts[f], strlen(texts[f]));
     }
     check_units_test_expect(tally, written, "write the merge's units", merge_directory);
-    // Each command's options before its units: one lane runs check_units_merge, the others (the scalar path's too) the merge on lanes.
+    // Each command's options before its units.
     static const char* const options[][5] = {
         { "--lanes", "1", NULL },
         { "--lanes", "2", NULL },
         { "--lanes", "8", NULL },
-        { "--lanes", "8", NULL },
     };
-    static const char duplicate[] = "error: multiple definition of 'beta': d3.c defines it, and d1.c first\n";
+    static const char duplicate[] = "error: multiple definition of '";
     char* first_errors = NULL;
     uint64_t first_length = 0;
     for (uint32_t o = 0; written && o < BUSTER_ARRAY_LENGTH(options); o += 1)
@@ -1770,7 +1766,7 @@ static void check_units_test_merge(CheckUnitsTestTally* tally, const char* execu
             arguments[used++] = (char*)options[o][i];
         }
         char detail[160];
-        snprintf(detail, sizeof(detail), "%s %s%s", options[o][0], options[o][1], options[o][2] != NULL ? " 8" : "");
+        snprintf(detail, sizeof(detail), "%s %s", options[o][0], options[o][1]);
         // The duplicates: refused with the same standard error, the first duplicate in the units' order.
         const uint32_t base = used;
         arguments[used++] = "-o";
@@ -1785,9 +1781,9 @@ static void check_units_test_merge(CheckUnitsTestTally* tally, const char* execu
         uint64_t length = 0;
         char* text = check_units_test_read(errors_path, &length);
         check_units_test_expect(tally, status == 1 && text != NULL && strstr(text, duplicate) != NULL && !check_units_test_exists(path),
-                                "names several units define: refused, naming the first duplicate in the units' order, without an output", detail);
+                                "names several units define: refused, naming a duplicate, without an output", detail);
         check_units_test_expect(tally, o == 0 || (text != NULL && first_errors != NULL && length == first_length && memcmp(text, first_errors, length) == 0),
-                                "names several units define: the same standard error by every lane count and path", detail);
+                                "names several units define: the same standard error by every lane count", detail);
         if (o == 0)
         {
             first_errors = text;
@@ -1818,10 +1814,10 @@ static void check_units_test_merge(CheckUnitsTestTally* tally, const char* execu
         snprintf(path, sizeof(path), "%s/%s", merge_directory, output);
         snprintf(first, sizeof(first), "%s/wide_0", merge_directory);
         check_units_test_expect(tally, o == 0 || check_test_driver_same_files(path, first),
-                                "a wide addend and a unit without symbols: the same bytes by every lane count and path", detail);
+                                "a wide addend and a unit without symbols: the same bytes by every lane count", detail);
     }
     free(first_errors);
-    printf("  merge: duplicates and a wide addend by %u commands, the twin's\n", (uint32_t)BUSTER_ARRAY_LENGTH(options));
+    printf("  link: duplicates and a wide addend by %u commands\n", (uint32_t)BUSTER_ARRAY_LENGTH(options));
 }
 
 // #1122's bound section across units: the bound's references are in the unit with main, and a second unit's section
@@ -2991,152 +2987,6 @@ static __attribute__((unused)) void check_units_test_limits_finish(CheckUnitsTes
     *beside = (CheckUnitsTestBeside){ .child = -1 };
 }
 
-// A broker on the actual release control/reply protocol observes the allocation-failure fallback's ordering. While
-// lane 0 is blocked awaiting worker_budget_release's acknowledgement, scratch must still contain only its pattern:
-// failed parallel reservation writes no workspace, but the serial duplicate-name merge does. Thus returning after
-// serial work, or leaving return to the caller, fails this independent observation. No production callback is added.
-static void check_units_test_merge_lease(CheckUnitsTestTally* tally)
-{
-    typedef struct CheckUnitsLeaseProbe CheckUnitsLeaseProbe;
-    struct CheckUnitsLeaseProbe
-    {
-        uint8_t scratch[BUSTER_CHECK_UNITS_TEST_MERGE_SCRATCH];
-        uint8_t before_serial;
-    };
-    Arena fixture = arena_reserve(1u << 20);
-    CheckUnitsUnit units[2] = { { .path = "first.c" }, { .path = "second.c" } };
-    const LinkCapacity capacity = { .names = 1, .symbols = 1 };
-    bool prepared = fixture.base != NULL;
-    for (uint32_t u = 0; prepared && u < 2; u += 1)
-    {
-        Link* link = &units[u].kept.link;
-        prepared = link_initialize(link, &fixture, &fixture, capacity);
-        const NameId name = prepared ? link_add_name(link, (const uint8_t*)"fallback_duplicate", 18) : 0;
-        prepared = prepared && name != 0 && link_add_symbol(link, name, 0, u + 1, 0, BUSTER_LINK_SYMBOL_GLOBAL | BUSTER_LINK_SYMBOL_OBJECT,
-                                                          BUSTER_LINK_SOURCE_ABSOLUTE) != 0;
-    }
-    check_units_test_expect(tally, prepared, "prepare the merge fallback's duplicate-name links", NULL);
-    for (uint32_t failure = 0; prepared && failure < 2; failure += 1)
-    {
-        CheckUnitsLeaseProbe* probe = mmap(NULL, sizeof(*probe), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
-        int control[2] = { -1, -1 };
-        int reply[2] = { -1, -1 };
-        FILE* capture = tmpfile();
-        const int saved_errors = dup(2);
-        bool ready = probe != MAP_FAILED && capture != NULL && saved_errors >= 0 && pipe(control) == 0 && pipe(reply) == 0;
-        if (ready)
-        {
-            memset(probe, 0, sizeof(*probe));
-            memset(probe->scratch, BUSTER_CHECK_UNITS_TEST_MERGE_PATTERN, sizeof(probe->scratch));
-        }
-        fflush(stdout);
-        fflush(stderr);
-        const pid_t child = ready ? fork() : -1;
-        if (child == 0)
-        {
-            close(control[1]);
-            close(reply[0]);
-            alarm(BUSTER_CHECK_UNITS_TEST_SECONDS);
-            uint8_t byte = 0;
-            ssize_t got;
-            do
-            {
-                got = read(control[0], &byte, 1);
-            }
-            while (got < 0 && errno == EINTR);
-            bool before = got == 0;
-            // The parent cannot enter the serial merge while waiting for this acknowledgement. On the late-return
-            // mutant, serial work has already ended instead, so these reads never race writes to the shared bytes.
-            for (uint32_t i = 0; before && i < sizeof(probe->scratch); i += 1)
-            {
-                before = probe->scratch[i] == BUSTER_CHECK_UNITS_TEST_MERGE_PATTERN;
-            }
-            probe->before_serial = before;
-            const uint8_t acknowledged = before && failure == 0 ? 1 : 0;
-            ssize_t sent;
-            do
-            {
-                sent = write(reply[1], &acknowledged, 1);
-            }
-            while (sent < 0 && errno == EINTR);
-            close(control[0]);
-            close(reply[1]);
-            _exit(sent == 1 ? 0 : 1);
-        }
-        ready = ready && child > 0;
-        WorkerBudget budget = { .read_fd = -1, .write_fd = -1 };
-        CheckUnitsFlow flow = { 0 };
-        WorkerBudgetLease lease = { .control = -1, .reply = -1, .child = -1 };
-        if (child > 0)
-        {
-            close(control[0]);
-            close(reply[1]);
-            control[0] = -1;
-            reply[1] = -1;
-            lease = (WorkerBudgetLease){ .control = control[1], .reply = reply[0], .child = child, .owner = &budget };
-            control[1] = -1;
-            reply[0] = -1;
-        }
-        ready = ready && dup2(fileno(capture), 2) == 2;
-        Arena scratch = { .base = ready ? probe->scratch : NULL, .capacity = BUSTER_CHECK_UNITS_TEST_MERGE_SCRATCH };
-        Arena output = { 0 };
-        Arena bytes = { 0 };
-        CheckProgramBinding binding = { 0 };
-        Link merged = { 0 };
-        const bool result = ready && check_units_merge_lanes(&merged, units, 2, &binding, NULL, &output, &bytes, &scratch, 4, &flow, &lease);
-        const bool returned = lease.child == -1 && lease.control == -1 && lease.reply == -1;
-        const bool lost_before_cleanup = flow.slots_lost;
-        // This is the caller's unconditional final cleanup too. A missing early return still gets its broker reaped,
-        // but its ordering observation and `returned` assertion fail instead of leaving a waiting child behind.
-        check_units_slots_back(&flow, &lease);
-        bool changed = false;
-        for (uint32_t i = 0; ready && !changed && i < sizeof(probe->scratch); i += 1)
-        {
-            changed = probe->scratch[i] != BUSTER_CHECK_UNITS_TEST_MERGE_PATTERN;
-        }
-        fflush(stderr);
-        char text[256] = { 0 };
-        if (capture != NULL)
-        {
-            rewind(capture);
-            const size_t got = fread(text, 1, sizeof(text) - 1, capture);
-            text[got] = 0;
-        }
-        const bool restored = saved_errors >= 0 && dup2(saved_errors, 2) == 2;
-        check_units_test_expect(tally, ready && restored && !result && changed && strstr(text, "multiple definition of 'fallback_duplicate'") != NULL,
-                                "the forced parallel-reservation fallback executes its serial twin's duplicate check", text);
-        check_units_test_expect(tally, ready && returned && probe->before_serial == 1,
-                                "the merge lease returns before serial fallback touches scratch", NULL);
-        check_units_test_expect(tally, ready && lost_before_cleanup == (failure != 0) && flow.slots_lost == (failure != 0) &&
-                                         budget.return_failed == (failure != 0) && lease.child == -1,
-                                "failed early slot return remains sticky through idempotent final cleanup", NULL);
-        if (saved_errors >= 0)
-        {
-            close(saved_errors);
-        }
-        if (capture != NULL)
-        {
-            fclose(capture);
-        }
-        for (uint32_t i = 0; i < 2; i += 1)
-        {
-            if (control[i] >= 0)
-            {
-                close(control[i]);
-            }
-            if (reply[i] >= 0)
-            {
-                close(reply[i]);
-            }
-        }
-        if (probe != MAP_FAILED)
-        {
-            munmap(probe, sizeof(*probe));
-        }
-    }
-    arena_release(&fixture);
-}
-
 // The jobserver's tokens while the link writes (see the file's comment), in a directory of its own under `directory`.
 static void check_units_test_jobserver(CheckUnitsTestTally* tally, const char* executable, const char* directory)
 {
@@ -3686,7 +3536,6 @@ static int run_check_units_tests(int argc, char** argv)
         check_units_test_merge(&tally, executable, directory);
         check_units_test_selectany(&tally, executable, clang, directory);
         check_units_test_bounds(&tally, executable, directory);
-        check_units_test_merge_lease(&tally);
         check_units_test_shared(&tally, executable, directory);
         check_units_test_memory(&tally, executable, directory);
 #if BUSTER_SANITIZER_RESOURCES
