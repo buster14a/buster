@@ -675,6 +675,7 @@ static bool foreign_link_crt_object(const Foreign* foreign, const ForeignNames* 
 }
 
 static bool foreign_link_pattern_listed(const String8* patterns, uint32_t count, const uint8_t* name, uint32_t length);
+static bool foreign_link_pattern_match(const uint8_t* name, uint32_t length, const String8* pattern);
 
 // The decision for name `name`, which reads the conversion so far and changes nothing (foreign_link_add_name acts on
 // it): the same on any lane.
@@ -854,14 +855,27 @@ static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide
     if (version == 0 && defined && output->version_node_count != 0 &&
         (kind == RUNTIME_KIND_SHARED || runtime_kind_is_dynamic_executable(kind)))
     {
-        // A version script node's globals give the definition its version (#5025): the first matching node.
-        for (uint32_t node = 0; node < output->version_node_count; node += 1)
+        // A version script node's globals give the definition its version (#5025): an exact pattern beats a
+        // wildcard one across nodes (GNU ld's rule), first matching node within each kind.
+        for (uint32_t pass = 0; version == 0 && pass < 2; pass += 1)
         {
-            if (foreign_link_pattern_listed(output->version_nodes[node].globals, output->version_nodes[node].global_count,
-                                            names->bytes[name], names->length[name]))
+            for (uint32_t node = 0; version == 0 && node < output->version_node_count; node += 1)
             {
-                version = (uint16_t)(node + 2);
-                break;
+                const ForeignVersionNode* const version_node = &output->version_nodes[node];
+                for (uint32_t pat = 0; pat < version_node->global_count; pat += 1)
+                {
+                    const String8* const pattern = &version_node->globals[pat];
+                    bool exact = true;
+                    for (uint32_t at = 0; at < pattern->length; at += 1)
+                    {
+                        exact = exact && pattern->pointer[at] != '*' && pattern->pointer[at] != '?' && pattern->pointer[at] != '[';
+                    }
+                    if ((pass == 0) == exact && foreign_link_pattern_match(names->bytes[name], names->length[name], pattern))
+                    {
+                        version = (uint16_t)(node + 2);
+                        break;
+                    }
+                }
             }
         }
     }
@@ -2735,6 +2749,50 @@ static void foreign_link_dynamic_apply(ForeignLink* output, const Foreign* forei
 }
 
 // One --version-script pattern (`*` any run, `?` one byte) against a name, as GNU ld's script matcher takes them.
+// A pattern's character class at `p` ([abc], [a-z], [!...], a ']' first a member): its matching index past
+// the ']' and whether `c` is in it, or -1 when there is no terminated class there ('[' is then a literal).
+static int64_t foreign_link_pattern_class(const String8* pattern, uint32_t p, uint8_t c, uint32_t* past)
+{
+    int64_t result = -1;
+    uint32_t r = p + 1;
+    bool negated = false;
+    bool hit = false;
+    bool closed = false;
+    if (r < pattern->length && pattern->pointer[r] == '!')
+    {
+        negated = true;
+        r += 1;
+    }
+    if (r < pattern->length && pattern->pointer[r] == ']')
+    {
+        hit = c == ']';
+        r += 1;
+    }
+    while (r < pattern->length && pattern->pointer[r] != ']')
+    {
+        if (r + 2 < pattern->length && pattern->pointer[r + 1] == '-' && pattern->pointer[r + 2] != ']')
+        {
+            hit = hit || (c >= (uint8_t)pattern->pointer[r] && c <= (uint8_t)pattern->pointer[r + 2]);
+            r += 3;
+        }
+        else
+        {
+            hit = hit || c == (uint8_t)pattern->pointer[r];
+            r += 1;
+        }
+    }
+    if (r < pattern->length && pattern->pointer[r] == ']')
+    {
+        closed = true;
+        *past = r + 1;
+    }
+    if (closed)
+    {
+        result = hit != negated ? 1 : 0;
+    }
+    return result;
+}
+
 static bool foreign_link_pattern_match(const uint8_t* name, uint32_t length, const String8* pattern)
 {
     uint32_t at = 0;
@@ -2743,11 +2801,18 @@ static bool foreign_link_pattern_match(const uint8_t* name, uint32_t length, con
     bool result = false;
     for (uint32_t p = 0;;)
     {
+        uint32_t class_past = 0;
+        const int64_t class_hit = p < pattern->length && pattern->pointer[p] == '[' && at < length ? foreign_link_pattern_class(pattern, p, name[at], &class_past) : -1;
         if (p < pattern->length && pattern->pointer[p] == '*')
         {
             starred = p;
             retry = at;
             p += 1;
+        }
+        else if (class_hit == 1)
+        {
+            p = class_past;
+            at += 1;
         }
         else if (p < pattern->length && at < length && (pattern->pointer[p] == '?' || pattern->pointer[p] == name[at]))
         {
