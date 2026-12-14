@@ -911,7 +911,8 @@ static bool link_test_rules(void)
     link_test_expect(&tally, sized != 0 && link_add_fixup(&link, sized, 0, BUSTER_LINK_FIXUP_SIZE64, variable, 0) != 0 && link_test_check(&link, &mismatches) == LINK_ERROR_NONE,
                      "a TLS symbol's size", 0);
     // A shared library's symbols: a function, the object `foreign`, and a TLS variable. The GOT kinds reach each, ABS64
-    // the function and the object, and CALL the function; no other kind reaches one.
+    // the function and the object, CALL the function, and PC32 a function through its canonical PLT entry (#4950);
+    // no other kind reaches one.
     const SymbolId shared_function = link_add_symbol(&link, name, 0, 0, 0, BUSTER_LINK_SYMBOL_GLOBAL | BUSTER_LINK_SYMBOL_FUNCTION, BUSTER_LINK_SOURCE_RUNTIME_SHARED);
     const SymbolId shared_tls = link_add_symbol(&link, name, 0, 0, 0, tls, BUSTER_LINK_SOURCE_RUNTIME_SHARED);
     link_test_expect(&tally, shared_function != 0 && shared_tls != 0, "a shared library's function and TLS variable", 0);
@@ -961,8 +962,8 @@ static bool link_test_rules(void)
         {
             BUSTER_LINK_FIXUP_PC32,
             shared_function,
-            false,
-            "a shared library's function by PC32",
+            true,
+            "a shared library's function by PC32 through a canonical PLT entry",
         },
         {
             BUSTER_LINK_FIXUP_CALL,
