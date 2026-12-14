@@ -40,6 +40,12 @@ not change.
   - cold `sqlite3.c` is 1.2% faster (mean over three code placements), `shell.c` 0.8% and RAD's `raddbg_main.c` 0.5%;
   - Lua's one-process batch is 0.3 to 0.6% slower;
   - musl's and c-testsuite's batches are unchanged, since their units fit in one tile either way.
+- **Optional 2-thread tile pipeline (`--wf-pipe`, [#5066](https://github.com/buster14a/buster/issues/5066)):**
+  Both `buster-wf` and `buster-wf-cc` accept `--wf-pipe` (off by default). Tile 0 runs on the main thread
+  (16,384-token default target under `--wf-pipe`) so single-tile units never spawn a thread. Multi-tile
+  units with `>= 2` CPUs run a dedicated frontend thread (`LEX + INTERN + PP`) ahead of the main backend
+  thread (`STRUCT + LOWER + ENCODE`) through a 4-slot zero-copy ring (`128`-spin + futex wait), emitting
+  bit-identical `.o` objects.
 - **Value fixtures (`tests/wavefront/values/`, run by the `self` gate):** each unit is built by `buster-wf-cc`
   and by clang, linked with the same clang-built harness, and must print clang's values.
   - `literals.c`: floating literals the lexer splits into pieces, in plain use, both conditional arms, a macro
