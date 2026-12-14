@@ -1045,6 +1045,7 @@ struct WfMacro
 #define BUSTER_WF_CF_FLT 1u
 #define BUSTER_WF_CF_DYN 2u
 #define BUSTER_WF_CF_PASTE 4u
+#define BUSTER_WF_CF_STR 8u
 
 typedef struct WfPpTok WfPpTok;
 struct WfPpTok

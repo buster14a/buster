@@ -4507,7 +4507,12 @@ static uint32_t wf_pp_expand_stream_cold(
                 if (__builtin_expect(su < scr_cap, 1))
                 {
                     uint8_t out_k = tk;
-                    if (tk == WF_TOK_IDENT || (__builtin_expect(kw_mac, 0) && tk >= WF_TOK_KW_FIRST && tk <= WF_TOK_KW_LAST))
+                    if (__builtin_expect(!kw_mac, 1))
+                    {
+                        const uint32_t safe_id = (tk == WF_TOK_IDENT && td < BUSTER_WF_MAX_IDENTS) ? td : 0u;
+                        if (((mac_bits[safe_id >> 6] >> (safe_id & 63u)) & 1u) != 0u) out_k = WF_TOK_MACRO_IDENT;
+                    }
+                    else if (tk == WF_TOK_IDENT || (tk >= WF_TOK_KW_FIRST && tk <= WF_TOK_KW_LAST))
                     {
                         if (td < BUSTER_WF_MAX_IDENTS && (((mac_bits[td >> 6] >> (td & 63u)) & 1u) != 0u))
                         {
@@ -4610,33 +4615,23 @@ static uint32_t wf_pp_expand_stream_cold(
                     }
                 }
                 const __m128i v_clear_hs = _mm_setr_epi32(0x00ffffff, -1, -1, 0);
+                const __m128i v_fr_hs = _mm_setr_epi32((int)((uint32_t)fr->hs_len << 24), 0, 0, (int)fr->hs_off);
                 uint32_t sp_w = fr->in_sp;
+                const uint32_t push_n = (sp_w + sub_cnt <= stk_cap) ? sub_cnt : (sp_w < stk_cap ? (stk_cap - sp_w) : 0u);
                 uint32_t last_in_off = UINT32_MAX;
                 uint8_t last_in_len = 0u;
                 uint32_t last_u_off = 0u;
                 uint8_t last_u_len = 0u;
-                for (uint32_t k = 0u; k < sub_cnt; k += 1u)
+                for (uint32_t k = 0u; k < push_n; k += 1u)
                 {
                     const WfPpTok* const src_t = &scratch[sb + sub_cnt - 1u - k];
+                    const uint8_t shl = src_t->hs_len;
                     const uint8_t sk = src_t->kind;
-                    if (__builtin_expect(sk != WF_TOK_MACRO_IDENT && sk != WF_TOK_RPAREN, 1))
+                    if (__builtin_expect(shl == 0u || (sk != WF_TOK_MACRO_IDENT && sk != WF_TOK_RPAREN), 1))
                     {
-                        if (__builtin_expect(sp_w < stk_cap, 1))
-                        {
-                            _mm_storeu_si128((__m128i*)(stk + sp_w), _mm_and_si128(_mm_loadu_si128((const __m128i*)src_t), v_clear_hs));
-                            sp_w += 1u;
-                        }
-                        continue;
-                    }
-                    if (__builtin_expect(src_t->hs_len == 0u, 1))
-                    {
-                        if (__builtin_expect(sp_w < stk_cap, 1))
-                        {
-                            __m128i vt = _mm_and_si128(_mm_loadu_si128((const __m128i*)src_t), v_clear_hs);
-                            vt = _mm_or_si128(vt, _mm_setr_epi32((int)((uint32_t)fr->hs_len << 24), 0, 0, (int)fr->hs_off));
-                            _mm_storeu_si128((__m128i*)(stk + sp_w), vt);
-                            sp_w += 1u;
-                        }
+                        const __m128i vt = _mm_and_si128(_mm_loadu_si128((const __m128i*)src_t), v_clear_hs);
+                        _mm_storeu_si128((__m128i*)(stk + sp_w), _mm_or_si128(vt, v_fr_hs));
+                        sp_w += 1u;
                         continue;
                     }
                     WfPpTok st;
@@ -4661,11 +4656,8 @@ static uint32_t wf_pp_expand_stream_cold(
                             st.hs_len = nlen;
                         }
                     }
-                    if (sp_w < stk_cap)
-                    {
-                        _mm_storeu_si128((__m128i*)(stk + sp_w), _mm_loadu_si128((const __m128i*)&st));
-                        sp_w += 1u;
-                    }
+                    _mm_storeu_si128((__m128i*)(stk + sp_w), _mm_loadu_si128((const __m128i*)&st));
+                    sp_w += 1u;
                 }
                 fr->in_sp = sp_w;
             }
@@ -10463,6 +10455,7 @@ static bool wf_pp_try_flatten_func_cold(WfEngine* eng, WfMacro* mac, uint32_t ma
     uint32_t fixed_need = 0u;
     uint32_t param_uses = 0u;
     bool has_flt = false;
+    bool has_str = false;
     bool actual_rt_paste = false;
     for (uint32_t i = 0u; i < n; i += 1u)
     {
@@ -10480,7 +10473,7 @@ static bool wf_pp_try_flatten_func_cold(WfEngine* eng, WfMacro* mac, uint32_t ma
         }
         else if (bk == WF_TOK_PP_PARAM)
         {
-            if ((cur[i].flags & BUSTER_WF_PP_PARAM_STR) != 0u) fixed_need += 1u;
+            if ((cur[i].flags & BUSTER_WF_PP_PARAM_STR) != 0u) { has_str = true; fixed_need += 1u; }
             else param_uses += 1u;
         }
         else
@@ -10530,7 +10523,8 @@ static bool wf_pp_try_flatten_func_cold(WfEngine* eng, WfMacro* mac, uint32_t ma
     mac->cached_need = (uint16_t)fixed_need;
     mac->cached_has_flt = (uint8_t)((has_flt ? BUSTER_WF_CF_FLT : 0u) |
                                     (has_dyn ? BUSTER_WF_CF_DYN : 0u) |
-                                    (actual_rt_paste ? BUSTER_WF_CF_PASTE : 0u));
+                                    (actual_rt_paste ? BUSTER_WF_CF_PASTE : 0u) |
+                                    (has_str ? BUSTER_WF_CF_STR : 0u));
     mac->cached_pad = (uint8_t)param_uses;
     return true;
 }
@@ -10607,6 +10601,7 @@ static void wf_pp_classify_func_d2_cold(WfEngine* eng, WfMacro* mac, uint32_t ma
     bool has_sub = false;
     bool has_dyn = false;
     bool has_flt = false;
+    bool has_str = false;
     uint32_t fixed_need = 0u;
     uint32_t param_uses = 0u;
     uint32_t pdeps[128];
@@ -10625,6 +10620,7 @@ static void wf_pp_classify_func_d2_cold(WfEngine* eng, WfMacro* mac, uint32_t ma
             }
             if ((bfls[bi] & BUSTER_WF_PP_PARAM_STR) != 0u)
             {
+                has_str = true;
                 fixed_need += 1u;
             }
             else
@@ -10691,7 +10687,9 @@ static void wf_pp_classify_func_d2_cold(WfEngine* eng, WfMacro* mac, uint32_t ma
     mac->cached_gen = mac_gen;
     mac->cached_mode = has_sub ? 2u : 1u;
     mac->cached_need = (uint16_t)fixed_need;
-    mac->cached_has_flt = (uint8_t)((has_flt ? BUSTER_WF_CF_FLT : 0u) | (has_dyn ? BUSTER_WF_CF_DYN : 0u));
+    mac->cached_has_flt = (uint8_t)((has_flt ? BUSTER_WF_CF_FLT : 0u) |
+                                    (has_dyn ? BUSTER_WF_CF_DYN : 0u) |
+                                    (has_str ? BUSTER_WF_CF_STR : 0u));
     mac->cached_pad = (uint8_t)(param_uses < 255u ? param_uses : 255u);
 }
 
@@ -10855,45 +10853,57 @@ static uint32_t wf_pp_expand_tile_slow_cold(WfEngine* eng, uint32_t start_count,
 
             if (pm != 0u)
             {
-                if (split_w == r_in && stop_b < 64u && pm == ((UINT64_C(1) << stop_b) - 1u))
+                if (stop_b <= 8u && pm == ((UINT64_C(1) << stop_b) - 1u))
+                {
+                    if (split_w < r_in)
+                    {
+                        for (uint32_t ci = 0u; ci < stop_b; ci += 1u)
+                        {
+                            kinds[split_w + ci] = kinds[r_in + ci];
+                            datas[split_w + ci] = datas[r_in + ci];
+                        }
+                    }
+                    split_w += stop_b;
+                }
+                else if (split_w == r_in && stop_b < 64u && pm == ((UINT64_C(1) << stop_b) - 1u))
                 {
                     split_w += stop_b;
                 }
                 else
                 {
-                    // Register VPCOMPRESSB_Z + 4x VPCOMPRESSD_Z; UNMASKED ZMM stores whenever safe (eliminates Zen 5 masked-store stalls!)
+                    // Register VPCOMPRESSB_Z + lazy quarter VPCOMPRESSD_Z; UNMASKED ZMM stores whenever safe!
                     const __m512i vk = _mm512_loadu_si512((const void*)(kinds + r_in));
-                    const __m512i vd0 = _mm512_loadu_si512((const void*)(datas + r_in));
-                    const __m512i vd1 = _mm512_loadu_si512((const void*)(datas + r_in + 16u));
-                    const __m512i vd2 = _mm512_loadu_si512((const void*)(datas + r_in + 32u));
-                    const __m512i vd3 = _mm512_loadu_si512((const void*)(datas + r_in + 48u));
                     const uint32_t nkeep = (uint32_t)__builtin_popcountll(pm);
                     const __m512i ck = _mm512_maskz_compress_epi8((__mmask64)pm, vk);
+                    const __mmask16 qm0 = (__mmask16)pm;
+                    const __mmask16 qm1 = (__mmask16)(pm >> 16);
+                    const __mmask16 qm2 = (__mmask16)(pm >> 32);
+                    const __mmask16 qm3 = (__mmask16)(pm >> 48);
                     if (__builtin_expect(stop_b == 64u || split_w + 64u <= r_in + stop_b, 1))
                     {
                         _mm512_storeu_si512((void*)(kinds + split_w), ck);
                         uint32_t wp = split_w;
-                        const __mmask16 qm0 = (__mmask16)pm;
                         if (qm0 != 0u)
                         {
+                            const __m512i vd0 = _mm512_loadu_si512((const void*)(datas + r_in));
                             _mm512_storeu_si512((void*)(datas + wp), _mm512_maskz_compress_epi32(qm0, vd0));
                             wp += (uint32_t)__builtin_popcount((uint32_t)qm0);
                         }
-                        const __mmask16 qm1 = (__mmask16)(pm >> 16);
                         if (qm1 != 0u)
                         {
+                            const __m512i vd1 = _mm512_loadu_si512((const void*)(datas + r_in + 16u));
                             _mm512_storeu_si512((void*)(datas + wp), _mm512_maskz_compress_epi32(qm1, vd1));
                             wp += (uint32_t)__builtin_popcount((uint32_t)qm1);
                         }
-                        const __mmask16 qm2 = (__mmask16)(pm >> 32);
                         if (qm2 != 0u)
                         {
+                            const __m512i vd2 = _mm512_loadu_si512((const void*)(datas + r_in + 32u));
                             _mm512_storeu_si512((void*)(datas + wp), _mm512_maskz_compress_epi32(qm2, vd2));
                             wp += (uint32_t)__builtin_popcount((uint32_t)qm2);
                         }
-                        const __mmask16 qm3 = (__mmask16)(pm >> 48);
                         if (qm3 != 0u)
                         {
+                            const __m512i vd3 = _mm512_loadu_si512((const void*)(datas + r_in + 48u));
                             _mm512_storeu_si512((void*)(datas + wp), _mm512_maskz_compress_epi32(qm3, vd3));
                         }
                     }
@@ -10902,30 +10912,30 @@ static uint32_t wf_pp_expand_tile_slow_cold(WfEngine* eng, uint32_t start_count,
                         const __mmask64 km_all = nkeep == 64u ? ~(__mmask64)0 : ((__mmask64)((UINT64_C(1) << nkeep) - 1u));
                         _mm512_mask_storeu_epi8(kinds + split_w, km_all, ck);
                         uint32_t wp = split_w;
-                        const __mmask16 qm0 = (__mmask16)pm;
                         if (qm0 != 0u)
                         {
+                            const __m512i vd0 = _mm512_loadu_si512((const void*)(datas + r_in));
                             const uint32_t qc = (uint32_t)__builtin_popcount((uint32_t)qm0);
                             _mm512_mask_storeu_epi32(datas + wp, (__mmask16)((1u << qc) - 1u), _mm512_maskz_compress_epi32(qm0, vd0));
                             wp += qc;
                         }
-                        const __mmask16 qm1 = (__mmask16)(pm >> 16);
                         if (qm1 != 0u)
                         {
+                            const __m512i vd1 = _mm512_loadu_si512((const void*)(datas + r_in + 16u));
                             const uint32_t qc = (uint32_t)__builtin_popcount((uint32_t)qm1);
                             _mm512_mask_storeu_epi32(datas + wp, (__mmask16)((1u << qc) - 1u), _mm512_maskz_compress_epi32(qm1, vd1));
                             wp += qc;
                         }
-                        const __mmask16 qm2 = (__mmask16)(pm >> 32);
                         if (qm2 != 0u)
                         {
+                            const __m512i vd2 = _mm512_loadu_si512((const void*)(datas + r_in + 32u));
                             const uint32_t qc = (uint32_t)__builtin_popcount((uint32_t)qm2);
                             _mm512_mask_storeu_epi32(datas + wp, (__mmask16)((1u << qc) - 1u), _mm512_maskz_compress_epi32(qm2, vd2));
                             wp += qc;
                         }
-                        const __mmask16 qm3 = (__mmask16)(pm >> 48);
                         if (qm3 != 0u)
                         {
+                            const __m512i vd3 = _mm512_loadu_si512((const void*)(datas + r_in + 48u));
                             const uint32_t qc = (uint32_t)__builtin_popcount((uint32_t)qm3);
                             _mm512_mask_storeu_epi32(datas + wp, (__mmask16)((1u << qc) - 1u), _mm512_maskz_compress_epi32(qm3, vd3));
                         }
@@ -10957,7 +10967,7 @@ static uint32_t wf_pp_expand_tile_slow_cold(WfEngine* eng, uint32_t start_count,
                                 wf_soa_copy(kinds + split_w, datas + split_w,
                                             eng->pp_tok_kind + bs, eng->pp_tok_data + bs, bn);
                                 wf_census_mac_stop(eng, WF_CMAC_FUNC_D1B, bn);
-                                if (sm->cached_has_flt != 0u) tile->saw_float = true;
+                                if ((sm->cached_has_flt & BUSTER_WF_CF_FLT) != 0u) tile->saw_float = true;
                                 split_w += bn;
                                 r_in = after;
                                 continue;
@@ -10973,28 +10983,103 @@ static uint32_t wf_pp_expand_tile_slow_cold(WfEngine* eng, uint32_t start_count,
                         if (sm->cached_mode == 1u || sm->cached_mode == 4u ||
                             ((sm->cached_mode == 7u || sm->cached_mode == 8u) && (sm->cached_has_flt & BUSTER_WF_CF_DYN) == 0u))
                         {
-                            // Register-only burst lane for back-to-back 1-token-arg shrinking macros (e.g. M(a) M(b) M(c)):
+                            // Register-only burst lane for back-to-back 1-token-arg shrinking macros (e.g. ZYDIS_NOTMIN(a) ZYDIS_NOTMIN(b)):
                             if (sm->cached_mode == 1u && sm->tok_count <= 4u && sm->cached_pad == 1u &&
+                                (sm->cached_has_flt & BUSTER_WF_CF_STR) == 0u &&
                                 r_in + 3u < count && kinds[r_in + 3u] == WF_TOK_RPAREN)
                             {
                                 const uint32_t bs = sm->tok_start;
                                 const uint32_t bn = sm->tok_count;
                                 const uint8_t* const bks = eng->pp_tok_kind + bs;
-                                const uint8_t* const bfls = eng->pp_tok_flags + bs;
                                 const uint32_t* const bds = eng->pp_tok_data + bs;
-                                bool str_ok = true;
-                                for (uint32_t bi = 0u; bi < bn; bi += 1u)
+                                const uint32_t sm_id = sm->ident_id;
+                                const uint32_t start_r = r_in;
+                                if (__builtin_expect(bn == 2u && bks[0] != WF_TOK_PP_PARAM && bks[1] == WF_TOK_PP_PARAM, 1))
                                 {
-                                    if (bks[bi] == WF_TOK_PP_PARAM && (bfls[bi] & BUSTER_WF_PP_PARAM_STR) != 0u)
+                                    // Specialized 2-token `(prefix, param)` gap-tolerant burst (e.g. `#define ZYDIS_NOTMIN(x) , x`):
+                                    // Bridges up to 8 plain/single-macro gap tokens (`, 0, 0`, `, ZYAN_FALSE`, `}, { MNEM`)
+                                    // so an entire table stays in-register without re-entering the 64B compactor!
+                                    const uint8_t b0k = bks[0];
+                                    const uint32_t b0d = bds[0];
+                                    const uint16_t* const mac_of_id = eng->macro_of_ident;
+                                    const bool b_flt = (sm->cached_has_flt & BUSTER_WF_CF_FLT) != 0u;
+                                    uint32_t gap = 0u;
+                                    while (r_in < count)
                                     {
-                                        str_ok = false;
-                                        break;
+                                        const uint8_t rk = kinds[r_in];
+                                        if (rk == WF_TOK_MACRO_IDENT)
+                                        {
+                                            const uint32_t rd = datas[r_in];
+                                            if (rd == sm_id)
+                                            {
+                                                if (r_in + 3u >= count || kinds[r_in + 1u] != WF_TOK_LPAREN ||
+                                                    kinds[r_in + 3u] != WF_TOK_RPAREN || split_w + 2u > r_in + 4u) break;
+                                                uint8_t ak0 = kinds[r_in + 2u];
+                                                if (ak0 == WF_TOK_LPAREN || ak0 == WF_TOK_RPAREN || ak0 == WF_TOK_COMMA) break;
+                                                uint32_t ad0 = datas[r_in + 2u];
+                                                bool emit_arg = true;
+                                                if (ak0 == WF_TOK_MACRO_IDENT)
+                                                {
+                                                    const uint32_t amid = mac_of_id[ad0];
+                                                    const WfMacro* const am = amid != 0u ? wf_pp_get_macro(eng, amid) : NULL;
+                                                    const WfMacro* const term = (am != NULL && am->mac_kind <= WF_MAC_SINGLE) ? wf_pp_resolve_single_fast(eng, am) : NULL;
+                                                    if (term == NULL) break;
+                                                    if (term->mac_kind == WF_MAC_EMPTY) emit_arg = false;
+                                                    else
+                                                    {
+                                                        ak0 = term->single_kind;
+                                                        ad0 = term->single_data;
+                                                        if (__builtin_expect(ak0 == WF_TOK_FLOAT, 0)) tile->saw_float = true;
+                                                    }
+                                                }
+                                                kinds[split_w] = b0k;
+                                                datas[split_w] = b0d;
+                                                split_w += 1u;
+                                                if (__builtin_expect(emit_arg, 1))
+                                                {
+                                                    kinds[split_w] = ak0;
+                                                    datas[split_w] = ad0;
+                                                    split_w += 1u;
+                                                }
+                                                wf_census_mac_stop(eng, WF_CMAC_FUNC_1P_BURST, emit_arg ? 2u : 1u);
+                                                if (__builtin_expect(b_flt, 0)) tile->saw_float = true;
+                                                r_in += 4u;
+                                                gap = 0u;
+                                                continue;
+                                            }
+                                            if (gap >= 8u) break;
+                                            const uint32_t gmid = mac_of_id[rd];
+                                            if (gmid == 0u) break;
+                                            const WfMacro* const gm = wf_pp_get_macro(eng, gmid);
+                                            const WfMacro* const gterm = (gm->mac_kind <= WF_MAC_SINGLE) ? wf_pp_resolve_single_fast(eng, gm) : NULL;
+                                            if (gterm == NULL) break;
+                                            if (gterm->mac_kind == WF_MAC_EMPTY)
+                                            {
+                                                wf_census_mac_stop(eng, WF_CMAC_EMPTY, 0u);
+                                            }
+                                            else
+                                            {
+                                                wf_census_mac_stop(eng, WF_CMAC_SINGLE, 1u);
+                                                kinds[split_w] = gterm->single_kind;
+                                                datas[split_w] = gterm->single_data;
+                                                if (__builtin_expect(gterm->single_kind == WF_TOK_FLOAT, 0)) tile->saw_float = true;
+                                                split_w += 1u;
+                                            }
+                                            r_in += 1u;
+                                            gap += 1u;
+                                            continue;
+                                        }
+                                        if (gap >= 8u) break;
+                                        kinds[split_w] = rk;
+                                        datas[split_w] = datas[r_in];
+                                        split_w += 1u;
+                                        r_in += 1u;
+                                        gap += 1u;
                                     }
+                                    if (r_in != start_r) continue;
                                 }
-                                if (str_ok)
+                                else
                                 {
-                                    const uint32_t sm_id = sm->ident_id;
-                                    const uint32_t start_r = r_in;
                                     while (r_in + 3u < count && kinds[r_in] == WF_TOK_MACRO_IDENT && datas[r_in] == sm_id &&
                                            kinds[r_in + 1u] == WF_TOK_LPAREN && kinds[r_in + 3u] == WF_TOK_RPAREN &&
                                            split_w + bn <= r_in + 4u)
@@ -12348,6 +12433,100 @@ static __attribute__((noinline)) uint32_t wf_pp_phase2_slow_stop_cold(
     }
 
     WfMacro* const mac = wf_pp_get_macro(eng, mid);
+
+    // Ultra-fast lane for >70% of p2_slow_stop calls: 1- or 2-param non-variadic cm==1/7/8 macro with 1-token args & tbn<=32!
+    // Hits ZYDIS_DEFINITION, ZYDIS_FILTER, str8_lit_comp, str8_lit, ZYDIS_MAKE_SHORTSTRING, s, scratch_end, OffsetOf, ALWAYS...
+    if (__builtin_expect(mac->mac_kind == WF_MAC_FUNC && !spilled && in_i + 3u < count && kinds[in_i + 1u] == WF_TOK_LPAREN &&
+                         (mac->flags & BUSTER_WF_MAC_VARIADIC) == 0u &&
+                         (mac->cached_has_flt & (BUSTER_WF_CF_DYN | BUSTER_WF_CF_STR)) == 0u, 1))
+    {
+        const uint8_t cm = mac->cached_mode;
+        const uint32_t np = mac->param_count;
+        if (__builtin_expect((cm == 1u || cm == 7u || cm == 8u) && (np == 1u || np == 2u) &&
+                             wf_pp_plan_valid(eng, mid, mac, mac_gen), 1))
+        {
+            const uint32_t tbs = (cm >= 7u) ? mac->param_start : mac->tok_start;
+            const uint32_t tbn = (cm >= 7u) ? ((uint32_t)mac->cached_need + (uint32_t)mac->cached_pad) : mac->tok_count;
+            if (__builtin_expect(tbn > 0u && tbn <= 32u && out_n + tbn <= out_cap && tbs + 32u <= eng->pp_tok_cap, 1))
+            {
+                bool fast_ok = false;
+                uint8_t ak[2];
+                uint32_t ad[2];
+                uint32_t next_i = 0u;
+                if (np == 1u)
+                {
+                    if (__builtin_expect(kinds[in_i + 3u] == WF_TOK_RPAREN, 1))
+                    {
+                        const uint8_t k0 = kinds[in_i + 2u];
+                        if (__builtin_expect(k0 != WF_TOK_LPAREN && k0 != WF_TOK_RPAREN && k0 != WF_TOK_COMMA && k0 != WF_TOK_MACRO_IDENT, 1))
+                        {
+                            ak[0] = k0;
+                            ad[0] = datas[in_i + 2u];
+                            next_i = in_i + 4u;
+                            fast_ok = true;
+                        }
+                    }
+                }
+                else if (__builtin_expect(in_i + 5u < count && kinds[in_i + 3u] == WF_TOK_COMMA && kinds[in_i + 5u] == WF_TOK_RPAREN, 1))
+                {
+                    const uint8_t k0 = kinds[in_i + 2u];
+                    const uint8_t k1 = kinds[in_i + 4u];
+                    if (__builtin_expect(k0 != WF_TOK_LPAREN && k0 != WF_TOK_RPAREN && k0 != WF_TOK_COMMA && k0 != WF_TOK_MACRO_IDENT &&
+                                         k1 != WF_TOK_LPAREN && k1 != WF_TOK_RPAREN && k1 != WF_TOK_COMMA && k1 != WF_TOK_MACRO_IDENT, 1))
+                    {
+                        ak[0] = k0;
+                        ad[0] = datas[in_i + 2u];
+                        ak[1] = k1;
+                        ad[1] = datas[in_i + 4u];
+                        next_i = in_i + 6u;
+                        fast_ok = true;
+                    }
+                }
+                if (__builtin_expect(fast_ok, 1))
+                {
+                    if (cm >= 7u) wf_pp_replay_flat_deps(eng, mid);
+                    const uint8_t* const bks = eng->pp_tok_kind + tbs;
+                    const uint32_t* const bds = eng->pp_tok_data + tbs;
+                    uint32_t pm = 0u;
+                    if (tbn <= 16u)
+                    {
+                        const __m128i vk = _mm_loadu_si128((const __m128i*)bks);
+                        _mm_storeu_si128((__m128i*)(out_k + out_n), vk);
+                        _mm512_storeu_si512((void*)(out_d + out_n), _mm512_loadu_si512((const void*)bds));
+                        pm = (uint32_t)_mm_cmpeq_epi8_mask(vk, _mm_set1_epi8((char)WF_TOK_PP_PARAM));
+                    }
+                    else
+                    {
+                        const __m256i vk = _mm256_loadu_si256((const __m256i*)bks);
+                        _mm256_storeu_si256((__m256i*)(out_k + out_n), vk);
+                        _mm512_storeu_si512((void*)(out_d + out_n), _mm512_loadu_si512((const void*)bds));
+                        _mm512_storeu_si512((void*)(out_d + out_n + 16u), _mm512_loadu_si512((const void*)(bds + 16u)));
+                        pm = (uint32_t)_mm256_cmpeq_epi8_mask(vk, _mm256_set1_epi8((char)WF_TOK_PP_PARAM));
+                    }
+                    pm &= (tbn == 32u) ? ~0u : ((1u << tbn) - 1u);
+                    while (pm != 0u)
+                    {
+                        const uint32_t k = (uint32_t)__builtin_ctz(pm);
+                        pm &= pm - 1u;
+                        const uint32_t pi = bds[k];
+                        out_k[out_n + k] = ak[pi];
+                        out_d[out_n + k] = ad[pi];
+                    }
+                    if (__builtin_expect((mac->cached_has_flt & BUSTER_WF_CF_FLT) != 0u ||
+                                         ak[0] == WF_TOK_FLOAT || (np == 2u && ak[1] == WF_TOK_FLOAT), 0))
+                    {
+                        tile->saw_float = true;
+                    }
+                    const uint32_t pkind = cm == 7u ? WF_CMAC_FUNC_D2_FLAT7
+                                         : (cm == 8u ? WF_CMAC_FUNC_D2_FLAT8 : WF_CMAC_FUNC_D2_PLAIN);
+                    wf_census_mac_stop(eng, pkind, tbn);
+                    st->out_n = out_n + tbn;
+                    st->spilled = false;
+                    return next_i;
+                }
+            }
+        }
+    }
 
     // Fast Case A+B: WF_MAC_EMPTY (1) + plain/chained WF_MAC_SINGLE (2):
     if (mac->mac_kind <= WF_MAC_SINGLE)
