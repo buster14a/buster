@@ -587,6 +587,11 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
             {
                 driver->refuse_shlib_undefined = driver->linker.refuse_shlib_undefined;
             }
+            if (driver->linker.build_id_warn)
+            {
+                driver->linker.build_id_warn = false;
+                fprintf(stderr, "link-foreign: warning: unrecognized --build-id style ignored\n");
+            }
             valid = driver->linker.error == NULL && !driver->linker.resource;
             // As with the input array above, a failed initial path-array reservation returns the usage diagnostic.
             if (!valid && (!driver->linker.resource || driver->linker.paths != NULL))
@@ -1735,6 +1740,9 @@ static int foreign_driver_link(ForeignDriverRun* run)
                 .debug_sections = debug ? &converted.debug : 0,
                 .script = driver.script,
                 .max_page_size = driver.linker.max_page_size,
+                .build_id_style = driver.linker.build_id_style,
+                .build_id = driver.linker.build_id,
+                .build_id_length = driver.linker.build_id_length,
                 .orphan_handling = driver.linker.orphan_handling,
                 // The atoms' bytes are the inputs' private mappings: staged, a chunk is patched in a lane's buffer
                 // rather than in pages that each write would copy.

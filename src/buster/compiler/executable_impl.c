@@ -1601,7 +1601,8 @@ struct ExecutableCounts
 // and an oversized .bss atom at most BUSTER_EXECUTABLE_MAX_ZERO_FILL_BYTES, so no sum of their sizes wraps without the
 // checks below.
 static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts* counts, uint32_t lanes, uint64_t got_slots, bool dynamic, bool pie, bool crt,
-                               bool runtime, const uint64_t* linker_bytes, const uint64_t* linker_alignments, const uint32_t* linker_pieces, const String8* note_names)
+                               bool runtime, const uint64_t* linker_bytes, const uint64_t* linker_alignments, const uint32_t* linker_pieces, const String8* note_names,
+                               uint32_t build_id_bytes)
 {
     *layout = (ExecutableLayout){ 0 };
     memcpy(layout->note_names, note_names, sizeof(layout->note_names));
@@ -1645,7 +1646,7 @@ static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts*
         section_bytes[section] = linker_bytes != 0 ? linker_bytes[section] : 0;
         section_alignment[section] = section_bytes[section] != 0 && executable_linker_alignment[section] != 0 ? executable_linker_alignment[section] : 1;
     }
-    section_bytes[EXECUTABLE_SECTION_BUILD_ID] = BUSTER_EXECUTABLE_NOTE_BYTES;
+    section_bytes[EXECUTABLE_SECTION_BUILD_ID] = sizeof(Elf64_Nhdr) + 4 + build_id_bytes;
     section_alignment[EXECUTABLE_SECTION_BUILD_ID] = 4;
     section_bytes[EXECUTABLE_SECTION_GOT] = got_slots != 0 ? 8 * (got_slots + 1) : 0;
     section_alignment[EXECUTABLE_SECTION_GOT] = 8;
@@ -1950,7 +1951,7 @@ typedef struct ExecutableHeaders ExecutableHeaders;
 struct ExecutableHeaders
 {
     uint8_t headers[sizeof(Elf64_Ehdr) + BUSTER_EXECUTABLE_MAX_PROGRAM_HEADERS * sizeof(Elf64_Phdr)];
-    uint8_t note[BUSTER_EXECUTABLE_NOTE_BYTES];
+    uint8_t note[BUSTER_EXECUTABLE_NOTE_MAX_BYTES];
     char shstrtab[BUSTER_EXECUTABLE_SHSTRTAB_BYTES];
     Elf64_Shdr section_headers[BUSTER_EXECUTABLE_MAX_SECTION_HEADERS];
 };
@@ -2092,7 +2093,7 @@ static void executable_write_headers(ExecutableHeaders* headers, const Executabl
 
     const Elf64_Nhdr note_header = {
         .n_namesz = 4,
-        .n_descsz = BUSTER_EXECUTABLE_BUILD_ID_BYTES,
+        .n_descsz = (uint32_t)(layout->sections[EXECUTABLE_SECTION_BUILD_ID].size - sizeof(Elf64_Nhdr) - 4),
         .n_type = NT_GNU_BUILD_ID,
     };
     memcpy(headers->note, &note_header, sizeof(note_header));
@@ -7141,7 +7142,7 @@ static void executable_capture_write(const Link* link, const ExecutableOptions* 
         capture->scope_imports = shared->scope == BUSTER_EXECUTABLE_SCOPE_IMPORTS;
         capture->checked = checked;
         capture->crt = layout->crt;
-        capture->has_build_id = layout->sections[EXECUTABLE_SECTION_BUILD_ID].size >= sizeof(Elf64_Nhdr) + 4 + BUSTER_EXECUTABLE_BUILD_ID_BYTES;
+        capture->has_build_id = layout->sections[EXECUTABLE_SECTION_BUILD_ID].size > sizeof(Elf64_Nhdr) + 4;
         capture->has_tls = layout->tls_size != 0;
         capture->section_count = EXECUTABLE_SECTION_COUNT;
         capture->section_header_count = layout->section_header_count;
@@ -9366,6 +9367,169 @@ static void executable_debug_sections(const Link* link, const ExecutableLayout* 
     }
 }
 
+// The --build-id=sha1/=md5 digest (#5044): over the whole output with the descriptor zeroed. A sequential output
+// (a FIFO) is digested from its pieces before they are written -- its chunks were patched in place, so the pieces
+// hold final bytes, in file order, with .text gaps as the int3 fill they will read as. A mapped or pwritten output
+// is already complete at finalization, so it is digested from the mapping or the file. GNU ld hashes only the
+// normative parts instead (its ids therefore differ from these even on identical bytes, and ours differ from its
+// anyway).
+static inline void executable_digest_feed(uint32_t style, ExecutableSha1* sha1, ExecutableMd5* md5, const uint8_t* bytes, uint64_t length)
+{
+    if (style == 1)
+    {
+        executable_sha1_bytes(sha1, bytes, length);
+    }
+    else
+    {
+        executable_md5_bytes(md5, bytes, length);
+    }
+}
+
+static inline void executable_digest_begin(uint32_t style, ExecutableSha1* sha1, ExecutableMd5* md5, uint8_t* output)
+{
+    if (style == 1)
+    {
+        executable_sha1_begin(sha1);
+    }
+    else
+    {
+        executable_md5_begin(md5);
+    }
+}
+
+static inline void executable_digest_end(uint32_t style, ExecutableSha1* sha1, ExecutableMd5* md5, uint8_t* output)
+{
+    if (style == 1)
+    {
+        executable_sha1_end(sha1, output);
+    }
+    else
+    {
+        executable_md5_end(md5, output);
+    }
+}
+
+static void executable_build_id_digest_pieces(const ExecutableLayout* layout, const ExecutableShared* shared, uint32_t style, uint8_t* output)
+{
+    static const uint8_t zeros[4096] = { 0 };
+    static const uint8_t fills[4096] = { [0 ... 4095] = BUSTER_EXECUTABLE_INT3 };
+    const ExecutableSectionLayout* text = &layout->sections[EXECUTABLE_SECTION_TEXT];
+    const uint64_t descriptor = layout->sections[EXECUTABLE_SECTION_BUILD_ID].offset + sizeof(Elf64_Nhdr) + 4;
+    const uint64_t descriptor_end = layout->sections[EXECUTABLE_SECTION_BUILD_ID].offset + layout->sections[EXECUTABLE_SECTION_BUILD_ID].size;
+    ExecutableSha1 sha1;
+    ExecutableMd5 md5;
+    executable_digest_begin(style, &sha1, &md5, output);
+    uint64_t cursor = 0;
+    for (uint64_t piece = 0; piece < layout->piece_count; piece += 1)
+    {
+        const ExecutablePiece* const placed = &shared->pieces[piece];
+        while (cursor < placed->offset)
+        {
+            const uint8_t* const fill = cursor >= text->offset && cursor < text->offset + text->size ? fills : zeros;
+            const uint64_t take = placed->offset - cursor < sizeof(zeros) ? placed->offset - cursor : sizeof(zeros);
+            executable_digest_feed(style, &sha1, &md5, fill, take);
+            cursor += take;
+        }
+        uint64_t at = 0;
+        while (at < placed->size)
+        {
+            const uint64_t offset = placed->offset + at;
+            uint64_t take = placed->size - at;
+            const uint8_t* bytes = placed->bytes + at;
+            if (offset < descriptor_end && offset + take > descriptor)
+            {
+                if (offset < descriptor)
+                {
+                    take = descriptor - offset;
+                }
+                else
+                {
+                    bytes = zeros;
+                    const uint64_t room = descriptor_end - offset;
+                    take = take < room ? take : room;
+                }
+            }
+            executable_digest_feed(style, &sha1, &md5, bytes, take);
+            at += take;
+            cursor = offset + take;
+        }
+    }
+    while (cursor < layout->file_size)
+    {
+        const uint8_t* const fill = cursor >= text->offset && cursor < text->offset + text->size ? fills : zeros;
+        const uint64_t take = layout->file_size - cursor < sizeof(zeros) ? layout->file_size - cursor : sizeof(zeros);
+        executable_digest_feed(style, &sha1, &md5, fill, take);
+        cursor += take;
+    }
+    executable_digest_end(style, &sha1, &md5, output);
+}
+
+// The digest over `bytes` bytes of which [descriptor, descriptor_end) reads as zeros: three segments.
+static void executable_build_id_digest_span(const uint8_t* bytes, uint64_t length, uint64_t descriptor, uint64_t descriptor_end, uint32_t style, uint8_t* output)
+{
+    static const uint8_t zeros[4096] = { 0 };
+    ExecutableSha1 sha1;
+    ExecutableMd5 md5;
+    executable_digest_begin(style, &sha1, &md5, output);
+    const uint64_t head = descriptor < length ? descriptor : length;
+    executable_digest_feed(style, &sha1, &md5, bytes, head);
+    uint64_t at = head;
+    while (at < descriptor_end && at < length)
+    {
+        const uint64_t take = descriptor_end - at < sizeof(zeros) ? descriptor_end - at : sizeof(zeros);
+        executable_digest_feed(style, &sha1, &md5, zeros, take);
+        at += take;
+    }
+    if (length > descriptor_end)
+    {
+        executable_digest_feed(style, &sha1, &md5, bytes + descriptor_end, length - descriptor_end);
+    }
+    executable_digest_end(style, &sha1, &md5, output);
+}
+
+static void executable_build_id_digest_file(int file, uint64_t file_size, uint64_t descriptor, uint64_t descriptor_end, uint32_t style, uint8_t* output)
+{
+    uint8_t buffer[8192];
+    ExecutableSha1 sha1;
+    ExecutableMd5 md5;
+    executable_digest_begin(style, &sha1, &md5, output);
+    uint64_t at = 0;
+    while (at < file_size)
+    {
+        const uint64_t wanted = file_size - at < sizeof(buffer) ? file_size - at : sizeof(buffer);
+        const ssize_t took = pread(file, buffer, wanted, (off_t)at);
+        if (took <= 0)
+        {
+            break;
+        }
+        uint64_t done = 0;
+        while (done < (uint64_t)took)
+        {
+            const uint64_t offset = at + done;
+            uint64_t take = (uint64_t)took - done;
+            const uint8_t* bytes = buffer + done;
+            static const uint8_t zeros[8192] = { 0 };
+            if (offset < descriptor_end && offset + take > descriptor)
+            {
+                if (offset < descriptor)
+                {
+                    take = descriptor - offset;
+                }
+                else
+                {
+                    bytes = zeros;
+                    const uint64_t room = descriptor_end - offset;
+                    take = take < room ? take : room;
+                }
+            }
+            executable_digest_feed(style, &sha1, &md5, bytes, take);
+            done += take;
+        }
+        at += (uint64_t)took;
+    }
+    executable_digest_end(style, &sha1, &md5, output);
+}
+
 BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* options, ExecutableResult* result, bool plain_static)
 {
     const ExecutableSymbols selected = executable_symbol_list(options);
@@ -9597,7 +9761,8 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
     }
     const bool laid_out =
         ok && executable_lay_out(layout, shared->counts, lanes, got_slots + totals.ifunc_stubs + 2 * totals.tlsgd_pairs + (totals.tlsld ? 2 : 0), dynamic,
-                                 shared->pie, dynamic || runtime, runtime, totals.linker_bytes, totals.linker_alignments, totals.linker_pieces, shared->note_names);
+                                 shared->pie, dynamic || runtime, runtime, totals.linker_bytes, totals.linker_alignments, totals.linker_pieces, shared->note_names,
+                                 options->build_id_style == 1 ? 20 : options->build_id_style == 4 && options->build_id_length != 0 ? options->build_id_length : BUSTER_EXECUTABLE_BUILD_ID_BYTES);
     if (laid_out)
     {
         layout->bound_sections = &shared->bound_sections;
@@ -9905,18 +10070,65 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
         bool written = patched && result->error == EXECUTABLE_ERROR_NONE;
         if (written)
         {
-            ExecutableHash hash;
-            executable_hash_begin(&hash);
-            executable_hash_bytes(&hash, shared->hashes, BUSTER_EXECUTABLE_BUILD_ID_BYTES * layout->chunk_count);
             uint8_t* build_id = shared->headers.note + sizeof(Elf64_Nhdr) + 4;
-            executable_hash_end(&hash, build_id);
-            memcpy(result->build_id, build_id, BUSTER_EXECUTABLE_BUILD_ID_BYTES);
+            const uint64_t descriptor_bytes = layout->sections[EXECUTABLE_SECTION_BUILD_ID].size - sizeof(Elf64_Nhdr) - 4;
+            if (options->build_id_style == 1 || options->build_id_style == 2)
+            {
+                const uint64_t descriptor = layout->sections[EXECUTABLE_SECTION_BUILD_ID].offset + sizeof(Elf64_Nhdr) + 4;
+                const uint64_t descriptor_end = descriptor + descriptor_bytes;
+                if (sequential)
+                {
+                    executable_build_id_digest_pieces(layout, shared, options->build_id_style, build_id);
+                }
+                else if (file->mapped != 0)
+                {
+                    executable_build_id_digest_span(file->mapped, layout->file_size, descriptor, descriptor_end, options->build_id_style, build_id);
+                }
+                else
+                {
+                    executable_build_id_digest_file(file->descriptor, layout->file_size, descriptor, descriptor_end, options->build_id_style, build_id);
+                }
+            }
+            else if (options->build_id_style == 4 && options->build_id != 0)
+            {
+                memcpy(build_id, options->build_id, descriptor_bytes < options->build_id_length ? descriptor_bytes : options->build_id_length);
+            }
+            else if (options->build_id_style == 3)
+            {
+                // uuid: random bytes, as GNU ld's; an unreadable /dev/urandom falls back to the own hash below.
+                const int random = open("/dev/urandom", O_RDONLY);
+                uint64_t got = 0;
+                while (random >= 0 && got < descriptor_bytes)
+                {
+                    const ssize_t took = read(random, build_id + got, descriptor_bytes - got);
+                    got = took > 0 ? got + (uint64_t)took : descriptor_bytes;
+                }
+                if (random >= 0)
+                {
+                    close(random);
+                }
+                if (got < descriptor_bytes)
+                {
+                    ExecutableHash hash;
+                    executable_hash_begin(&hash);
+                    executable_hash_bytes(&hash, shared->hashes, BUSTER_EXECUTABLE_BUILD_ID_BYTES * layout->chunk_count);
+                    executable_hash_end(&hash, build_id);
+                }
+            }
+            else
+            {
+                ExecutableHash hash;
+                executable_hash_begin(&hash);
+                executable_hash_bytes(&hash, shared->hashes, BUSTER_EXECUTABLE_BUILD_ID_BYTES * layout->chunk_count);
+                executable_hash_end(&hash, build_id);
+            }
+            memcpy(result->build_id, build_id, descriptor_bytes < BUSTER_EXECUTABLE_BUILD_ID_BYTES ? descriptor_bytes : BUSTER_EXECUTABLE_BUILD_ID_BYTES);
             const uint64_t build_id_offset = layout->sections[EXECUTABLE_SECTION_BUILD_ID].offset + sizeof(Elf64_Nhdr) + 4;
             if (file->mapped != 0)
             {
                 const struct iovec piece = {
                     .iov_base = build_id,
-                    .iov_len = BUSTER_EXECUTABLE_BUILD_ID_BYTES,
+                    .iov_len = descriptor_bytes,
                 };
                 const int error = executable_write_all(file->descriptor, &piece, 1, build_id_offset, false);
                 written = error == 0;
@@ -9929,7 +10141,7 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
             {
                 const struct iovec piece = {
                     .iov_base = build_id,
-                    .iov_len = BUSTER_EXECUTABLE_BUILD_ID_BYTES,
+                    .iov_len = descriptor_bytes,
                 };
                 // An output written in order gets every chunk now, the note's hash in place; another, the hash alone.
                 const int error = sequential ? executable_write_in_order(file->descriptor, layout, shared)

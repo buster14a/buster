@@ -14332,6 +14332,9 @@ static bool check_driver_executable(const CheckProgram* program, const CheckData
                     .runtime = runtime_kind == RUNTIME_KIND_STATIC || runtime_kind == RUNTIME_KIND_STATIC_PIE ? &static_inputs : NULL,
                     .debug = debug ? &dwarf.attach : NULL,
                     .symbols = selected != NULL ? &symbols : NULL,
+                    .build_id_style = libraries->linker.build_id_style,
+                    .build_id = libraries->linker.build_id,
+                    .build_id_length = libraries->linker.build_id_length,
                     .workspace = bind.borrow && runtime_kind_is_static(runtime_kind) ? output : NULL,
                     .borrowed = bind.borrow ? runtime.snapshot : NULL,
                     .borrowed_bytes = bind.borrow ? runtime.snapshot_bytes : 0,
@@ -19818,6 +19821,11 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         else if (linker_options_parse(&libraries.linker, linker_count, linker_arguments, &i, &arena))
         {
             // Shared output options.
+            if (libraries.linker.build_id_warn)
+            {
+                libraries.linker.build_id_warn = false;
+                fprintf(stderr, "warning: unrecognized --build-id style ignored\n");
+            }
         }
         else if (runtime_kind == RUNTIME_KIND_SHARED && (strcmp(argument, "-soname") == 0 || strcmp(argument, "-h") == 0 ||
                                                         strncmp(argument, "-soname=", 8) == 0 || strncmp(argument, "--soname=", 9) == 0))
