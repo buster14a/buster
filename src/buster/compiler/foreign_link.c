@@ -131,6 +131,8 @@ struct ForeignLink
     uint32_t exclude_lib_count;
     // --no-undefined's (ForeignLinkOptions.no_undefined): foreign_link_decide_name reads it (#5043).
     bool no_undefined;
+    // -z nocopyreloc (ForeignLinkOptions', mirrored at build start).
+    bool no_copy_reloc;
     // The selected objects' debug sections, as parts of the inputs' bytes with their relocations (foreign_debug.c).
     ExecutableDebugSections debug;
     // Original library version index -> output version index, one table per ForeignLibrary; null for dropped DSOs.
@@ -226,6 +228,10 @@ struct ForeignLinkOptions
     // -r: a partial link's conversion (undefined references deferred, IFUNCs and dynamic symbols carried, no
     // entry required); the caller writes the merged object itself (foreign_relink.c).
     bool relink;
+    // --allow-multiple-definition / -z muldefs: the first definition wins, silently.
+    bool allow_multiple;
+    // -z nocopyreloc: a reference needing a copy relocation is refused instead of satisfied by one.
+    bool no_copy_reloc;
 };
 
 // `interpreter` is a dynamic PIE's alone. A shared library's soname is its caller's to set in the result's
@@ -1905,6 +1911,32 @@ static bool foreign_link_define_copy(Link* link, SymbolId symbol, AtomId atom, u
 static ForeignLinkResult foreign_link_copies_marked(ForeignLink* output, const Foreign* foreign, Arena* arena, Arena* scratch_arena, const uint32_t* copied, uint64_t marked, bool position_dependent)
 {
     ForeignLinkResult result = { 0 };
+    if (output->no_copy_reloc && marked != 0)
+    {
+        // -z nocopyreloc: the first marked symbol is refused by name instead of satisfied by a copy.
+        result.error = FOREIGN_LINK_ERROR_UNSUPPORTED;
+        for (SymbolId symbol = 1; result.name == 0 && symbol < output->link.symbols.count; symbol += 1)
+        {
+            if ((copied[symbol / 32] >> (symbol % 32) & 1) != 0)
+            {
+                const uint32_t copy_name = output->link.symbols.name[symbol];
+                result.name = foreign_find_name(foreign, output->link.names.bytes[copy_name], output->link.names.length[copy_name],
+                                                output->link.names.hash[copy_name]);
+                for (AtomId atom = 1; result.object == 0 && atom < output->link.atoms.count; atom += 1)
+                {
+                    const uint32_t begin = output->link.atoms.fixup_begin[atom];
+                    for (uint32_t at = 0; at < output->link.atoms.fixup_count[atom]; at += 1)
+                    {
+                        if (output->link.fixups.target[begin + at] == symbol)
+                        {
+                            result.object = output->link.atoms.unit[atom];
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
     Link* link = &output->link;
     ForeignLinkCopy* copies = marked != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch_arena, ForeignLinkCopy, marked) : 0;
     output->copies = marked != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, SymbolId, marked) : 0;
@@ -3447,6 +3479,7 @@ static void foreign_link_build_start(ForeignLinkBuild* build)
     output->exclude_libs = build->options.exclude_libs;
     output->exclude_lib_count = build->options.exclude_lib_count;
     output->no_undefined = build->options.no_undefined;
+    output->no_copy_reloc = build->options.no_copy_reloc;
     ForeignLinkResult result = { 0 };
     LinkCapacity capacity = { 0 };
     const bool executable = runtime_kind_is_dynamic_executable(kind);

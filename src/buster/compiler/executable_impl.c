@@ -3229,6 +3229,7 @@ struct ExecutableShared
     bool ifuncs;
     // --hash-style (ExecutableOptions.hash_style): which hash tables .dynamic names.
     uint8_t hash_style;
+    bool no_eh_frame_hdr;
     uint8_t scope;
     // Whether the image is position independent (ExecutableLayout.pie): a dynamic image's but a position-dependent
     // executable's (ExecutableDynamic.position_dependent), whose RELATIVE symbols, the image's, need no relocation:
@@ -7711,6 +7712,7 @@ static ExecutableShared* executable_allocate(Arena* arena, const Link* link, uin
         // A shared library takes IFUNCs too (#5026): stubs and IRELATIVE slots, the loader applying the latter.
         shared->ifuncs = shared->runtime || dynamic != 0;
         shared->hash_style = options->hash_style;
+        shared->no_eh_frame_hdr = options->no_eh_frame_hdr;
         shared->debug_sections = options->debug_sections;
         shared->crt = dynamic != 0 || shared->runtime;
         shared->slot_sizes = options->slot_sizes;
