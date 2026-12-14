@@ -3,9 +3,8 @@
 //
 // Independent, bounded native tests of the byte/word IR contract. Include after tier1_emit_test.c's helpers and
 // invoke tier1_narrow_tests. Original IR fixtures are not C-source acceptance. Expected semantic values are frozen
-// before selection. Both encoder outputs execute unmodified; a second copy observes whole registers immediately
-// after narrow definitions, so a later extension cannot hide noncanonical bits. These test-only probes use reserved
-// R11 and MOV exclusively, preserving allocated registers, flags and stack layout. Guard pages and complete data-page
+// before selection. The encoder's output executes unmodified. (The straight-line consumer's copy that also observed
+// whole registers right after narrow definitions went with that consumer, #5002.) Guard pages and complete data-page
 // comparisons check exact-width memory accesses. The child unblocks its alarm; the parent independently enforces
 // a monotonic deadline and bounded kill/reap cleanup for native faults and hangs in this fixed suite.
 
@@ -355,26 +354,7 @@ static bool tier1_narrow_expected(const Tier1NarrowFixture* fixture, Tier1Narrow
     return ready;
 }
 
-static uint32_t tier1_narrow_register(const Tier1EmitResult* emitted, uint32_t value)
-{
-    const Tier1AllocationInput* input = &emitted->prepared.allocation;
-    const Tier1Allocation* allocation = &emitted->allocation;
-    const uint32_t position = value * 2 + 1;
-    uint32_t reg = UINT32_MAX;
-    for (uint32_t interval = 0; interval < input->count; interval += 1)
-    {
-        for (uint32_t fragment = allocation->fragment_offsets[interval]; input->values[interval] == value && fragment < allocation->fragment_offsets[interval + 1]; fragment += 1)
-        {
-            if (allocation->starts[fragment] <= position && allocation->ends[fragment] > position && allocation->kinds[fragment] == BUSTER_TIER1_ALLOCATE_REGISTER)
-            {
-                reg = allocation->registers[fragment];
-            }
-        }
-    }
-    return reg;
-}
-
-static bool tier1_narrow_records(const Tier1SelectPlan* plan, const Tier1EmitResult* emitted, uint64_t* observed, bool probes, X86Instruction* records, uint32_t* count)
+static bool tier1_narrow_records(const Tier1SelectPlan* plan, const Tier1EmitResult* emitted, X86Instruction* records, uint32_t* count)
 {
     const IrFunction* function = plan->function;
     bool ready = emitted->code.branch_count == 0 && emitted->reference_count == 0;
@@ -384,21 +364,6 @@ static bool tier1_narrow_records(const Tier1SelectPlan* plan, const Tier1EmitRes
     {
         while (node < function->instruction_count && emitted->code.node_first[node + 1] == record)
         {
-            // Issue #981: every rule making a narrow value leaves zeros past its width in the whole 64-bit
-            // register. Probe I1 as well as I8/I16 so a later copy/extension cannot hide noncanonical bits.
-            if (probes && !plan->covered[node] && (function->type[node] == IR_I1 || function->type[node] == IR_I8 || function->type[node] == IR_I16))
-            {
-                const uint32_t reg = tier1_narrow_register(emitted, node);
-                ready = ready && reg < 16 && reg != X86_REGISTER_R11;
-                const uint64_t address = (uintptr_t)&observed[node];
-                records[written++] = (X86Instruction){
-                    .form = X86_FORM_MOV_R64_IMM64,
-                    .rm = X86_REGISTER_R11,
-                    .immediate = (int32_t)address,
-                    .displacement = (int32_t)(address >> 32),
-                };
-                records[written++] = tier1_frame_emit_memory(X86_FORM_MOV_RM64_R64, (uint8_t)reg, X86_REGISTER_R11, 0);
-            }
             node += 1;
         }
         if (record < emitted->code.count)
@@ -416,17 +381,16 @@ static void tier1_narrow_execute(Tier1EmitTest* test, const Tier1NarrowFixture* 
     const uint64_t page = queried_page > 0 ? (uint64_t)queried_page : 4096;
     uint8_t* guard = mmap(0, page * 3, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     uint8_t* page_expected = malloc(page);
-    const uint32_t record_capacity = emitted->code.count + fixture->nodes * 2;
+    const uint32_t record_capacity = emitted->code.count + 1;
     X86Instruction* records = malloc((uint64_t)record_capacity * sizeof(*records));
     bool ready = guard != MAP_FAILED && page_expected != 0 && records != 0;
     ready = ready && mprotect(guard + page, page, PROT_READ | PROT_WRITE) == 0;
     tier1_emit_test_expect(test, ready, "narrow memory has inaccessible neighbors and an independent expected page");
-    uint64_t observed[BUSTER_TIER1_NARROW_NODES];
-    for (uint32_t probes = 0; ready && probes < 2; probes += 1)
+    if (ready)
     {
         uint32_t count = 0;
-        bool encoded = tier1_narrow_records(plan, emitted, observed, probes != 0, records, &count);
-        tier1_emit_test_expect(test, encoded, "canonical-register probes preserve straight-line records and use reserved R11 only");
+        bool encoded = tier1_narrow_records(plan, emitted, records, &count);
+        tier1_emit_test_expect(test, encoded, "the narrow code has no branch and no reference");
         const uint64_t capacity = BUSTER_X86_ENCODER_CAPACITY(count);
         const uint64_t mapping_bytes = (capacity + page - 1) / page * page;
         uint8_t* native = mmap(0, mapping_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -451,7 +415,6 @@ static void tier1_narrow_execute(Tier1EmitTest* test, const Tier1NarrowFixture* 
                 {
                     memset(data, 0xa7, page);
                     memset(page_expected, 0xa7, page);
-                    memset(observed, 0xcc, sizeof(observed));
                     for (uint32_t byte = 0; byte < fixture->memory_bytes; byte += 1)
                     {
                         data[offset + byte] = (uint8_t)(expected->initial[sample] >> (byte * 8));
@@ -460,13 +423,6 @@ static void tier1_narrow_execute(Tier1EmitTest* test, const Tier1NarrowFixture* 
                     const uint64_t actual = tier1_emit_test_call(native, (uintptr_t)(data + offset), expected->input[sample]);
                     tier1_emit_test_expect(test, actual == expected->result[sample], "native narrow result has the independent exact canonical 32/64-bit value");
                     tier1_emit_test_expect(test, memcmp(data, page_expected, page) == 0, "narrow memory value and every adjacent byte match the frozen oracle");
-                    for (uint32_t node = 0; probes && node < fixture->nodes; node += 1)
-                    {
-                        if (!plan->covered[node] && (fixture->function.type[node] == IR_I1 || fixture->function.type[node] == IR_I8 || fixture->function.type[node] == IR_I16))
-                        {
-                            tier1_emit_test_expect(test, observed[node] == expected->values[sample][node], "narrow producer/reload COPY holds zero-extended canonical bits before a later conversion");
-                        }
-                    }
                 }
             }
         }
@@ -521,7 +477,7 @@ static void tier1_narrow_compile(Tier1EmitTest* test, Tier1NarrowFixture* fixtur
                 }
                 if (error == TIER1_EMIT_OK)
                 {
-                    tier1_emit_test_expect(test, tier1_allocation_verify(&emitted.prepared.allocation, &emitted.allocation), "narrow allocation passes independent interference checks");
+                    tier1_emit_test_expect(test, tier1_emit_test_verified(&emitted, &test->scratch), "narrow allocation passes independent interference checks");
                     if (fixture->kind == TIER1_NARROW_PRESSURE || fixture->kind == TIER1_NARROW_CONSTANT_PRESSURE)
                     {
                         uint32_t narrow_spills = 0;
@@ -540,12 +496,12 @@ static void tier1_narrow_compile(Tier1EmitTest* test, Tier1NarrowFixture* fixtur
                         }
                         if (fixture->kind == TIER1_NARROW_CONSTANT_PRESSURE && remat != 0)
                         {
-                            const Tier1AllocationInput* input = &emitted.prepared.allocation;
+                            const Tier1AllocationInput* input = &emitted.cfg.intervals;
                             const Tier1Allocation* allocation = &emitted.allocation;
                             uint32_t narrow_remats = 0;
                             for (uint32_t interval = 0; interval < input->count; interval += 1)
                             {
-                                const uint32_t value = input->values[interval];
+                                const uint32_t value = emitted.value_nodes[input->values[interval]];
                                 for (uint32_t fragment = allocation->fragment_offsets[interval]; fragment < allocation->fragment_offsets[interval + 1]; fragment += 1)
                                 {
                                     narrow_remats += fixture->function.type[value] == fixture->narrow && fixture->function.op[value] == IR_CONST && allocation->kinds[fragment] == BUSTER_TIER1_ALLOCATE_REMATERIALIZE;
