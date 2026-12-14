@@ -400,7 +400,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
 ./build/compiler test-tape --cross-check
 ```
 
-- **Programs.** 333 small programs, each a `long run(long)`, are compiled by
+- **Programs.** 335 small programs, each a `long run(long)`, are compiled by
   the path with no predefined macros and no search directories, loaded in the
   test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
   `PC32` and `PLT32` relocations applied, the code's pages made executable)
@@ -430,6 +430,10 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   constants and in a static initializer; and hints' operands read without
   their code, so that `__builtin_assume(++i)` under `-w` leaves `i` as it
   was and `__builtin_expect`'s second argument runs nothing.
+  Two are #4246's (`tests/tape/int128/overflow.c` and `shift128.c`): the generic overflow builtins with a
+  128-bit operand or result beside narrower results and operands of the other signedness, and a typed builtin's
+  constant 128-bit operand; and shifts by a 128-bit count, of 128-bit operands by runtime and constant counts, of
+  narrower integers by runtime and constant 128-bit counts, and the compound forms.
   Six are #4294's: three compare-exchanges whose expected object is the compared object (a success leaves
   the desired value, and the failed-only store must not restore the old one), of one byte, of 8 bytes and of
   16 bytes through `cmpxchg16b`, which give 51 for 81 without the fix; and three that pin the failure's
@@ -2538,8 +2542,8 @@ is one test where the code is hot, without a branch inside, and a cold function 
   place, as a pointer's 128-bit index is. `++` and `--` of an object
   reached through registers, and its old value, are copies in the frame; a conditional's 128-bit arms are objects
   whose addresses join, the second converted to the type both make (a 128-bit second arm beside a narrower first one
-  leaves). Leaves: a `switch` on a 128-bit value, a bit-field of a 128-bit type, the overflow builtins, a shift of a
-  narrower integer by a constant 128-bit count, and the typed stream (#4191) of a division or conversion.
+  leaves). Leaves: a `switch` on a 128-bit value, a bit-field of a 128-bit type, a typed overflow builtin's runtime
+  128-bit operand, and the typed stream (#4191) of a division or conversion.
   `tests/tape/selfhost/wide-values.c` runs (#4252), and `tests/tape/linked/wide-*.c` crosses each side with clang's
   at -O0 and -O2.
 - **`__float128`** (#4246, `c_tape_f128.c`): the class `TAPE_CLASS_F128`, 16 bytes aligned to 16. A value is an object or
