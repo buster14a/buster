@@ -39,7 +39,13 @@ No credentials or installed executables are cached.
 The cache key includes the exact lock-file identity and the platform/schema,
 not the Buster revision, shard, sanitizer or optimization mode. Original input
 archives are cached; recipe changes do not make those bytes stale. Restored
-bytes are verified even on an exact key hit. There are no broad restore keys,
+bytes are verified even on an exact key hit, once per runner: the action's
+`hosted-release.sh verify-once` leaves a receipt beside the directory (the
+lock's SHA-256 and each input's device, inode, size and modification and change
+times, to the nanosecond), and `setup-hosted.sh` and `install-hosted-tools.sh`,
+which used to hash the same 1.27 GB twice more, about a second each, take it
+while every input is the file it verified (#4617). Any difference, or no
+receipt (a standalone install), verifies in full again. There are no broad restore keys,
 and a version string or `.complete` file never authenticates an input. PRs can
 read eligible main caches but cannot publish to the trusted default-branch
 cache through this workflow. GitHub's branch and fork access restrictions still
