@@ -102,6 +102,8 @@ static const ForeignDriverTestSource foreign_driver_test_sources[FOREIGN_DRIVER_
         .name = "fdriver_warning_caller",
         .text = ".section .text.start,\"ax\",@progbits\n.globl _start\n.type _start,@function\n_start:\n"
                 "call myfn\nmov $42,%edi\nmov $60,%eax\nsyscall\n.size _start,.-_start\n"
+                ".section .note.GNU-stack,\"\",@progbits\n",
+    },
     // Legacy .ctors/.dtors (#5028): _start walks both arrays (crt-free, as the preinit fixture does) and exits 42
     // only for GNU ld's order: .ctors.65535 first, then .init_array.00099, then the plain .ctors entries reversed
     // ("PIBA"), and the .dtors entries reversed after them ("yx").
