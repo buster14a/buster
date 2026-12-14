@@ -4407,11 +4407,11 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
         char* separated[] = {
             (char*)"--wrap",
             (char*)"driver_wrapped",
-            (char*)"--scalar",
+            (char*)"--lanes=1",
             files->objects[FOREIGN_DRIVER_TEST_WRAP_MAIN],
             files->objects[FOREIGN_DRIVER_TEST_WRAP_LIB],
         };
-        foreign_driver_test_invoke(tally, directory, "wrap_separate_scalar", "-o", separated, BUSTER_ARRAY_LENGTH(separated), true, 120, arena);
+        foreign_driver_test_invoke(tally, directory, "wrap_separate_one_lane", "-o", separated, BUSTER_ARRAY_LENGTH(separated), true, 120, arena);
         char* unwrapped[] = {
             files->objects[FOREIGN_DRIVER_TEST_WRAP_MAIN],
             files->objects[FOREIGN_DRIVER_TEST_WRAP_LIB],
