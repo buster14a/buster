@@ -4935,13 +4935,14 @@ static void check_test_driver_tier1_asm(CheckTest* test, const char* clang, cons
             CheckTestTier1Build build;
             const bool compiled = check_test_tier1_build(executable, unit, "", program, rematerialize != 0, path != 0, false, false, NULL, &build);
             check_test_expect(test, compiled, "the asm bodies' fixture compiles by --tier1, every function Tier 1's");
-            // --verify certifies the code of every function with an asm body (#1839, tier1_cert_emitted_asm) that the
-            // executable's object keeps (the functions Tier 1 expanded at every call are left out, #5001): only the x87's
-            // long doubles' (tier1_sqrtl's, tier1_fmodl's and main's) are left uncertified.
+            // --verify certifies the code of every function (#1839, tier1_cert_emitted_asm) that the executable's
+            // object keeps (the functions Tier 1 expanded at every call are left out, #5001), the phi-free ones too since
+            // the straight-line consumer, which had no code certificate, was retired (#5002): only the x87's long
+            // doubles' (tier1_sqrtl's, tier1_fmodl's and main's) are left uncertified.
             char message[256];
             snprintf(message, sizeof(message), "the asm bodies' fixture's code is certified but the long doubles' functions' (%" PRIu64 " certified, %" PRIu64 " not)", build.code_certified,
                      build.code_uncertified);
-            check_test_expect(test, compiled && build.code_certified == 5 && build.code_uncertified == 3, message);
+            check_test_expect(test, compiled && build.code_certified == 6 && build.code_uncertified == 3, message);
             char actual[4096] = { 0 };
             check_test_expect(test, compiled && check_test_driver_capture(program, actual, sizeof(actual)) && strcmp(actual, expected) == 0,
                               "Tier 1's asm bodies print clang -O0's build's output");

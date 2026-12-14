@@ -563,7 +563,8 @@ coverage read it, as they read an older run's native shards.
 for its runner's CPU, or runs code built for it, draws its runner the same way,
 through one reusable workflow, `.github/workflows/drawn.yml`, whose `row` input
 names the job: `regressions` (`build.yml`'s build regressions, whose post-link
-bake runs the compiler), `bootstrap` (`selfhost.yml`'s), `tier1-problem`
+bake runs the compiler; three items, `r1` to `r3`, each running its shard of
+`build_regression.c`'s checks, #4618), `bootstrap` (`selfhost.yml`'s), `tier1-problem`
 (`tier1-problem.yml`'s, which compiles the allocator's sources with
 `-march=native`), `fuzz` (`9700x.yml`'s three campaigns, one item, `f1`, that
 runs the frontend, the ELF override and the crash-replay proof in one tree; see
@@ -572,8 +573,9 @@ SQLite suite). The row is a
 row of `vector-draw.sh`'s table (`BUSTER_DRAW_ROW`), which gives its
 configuration and items; its artifacts, REST ledgers and job names are the
 row's (`fuzz-ATTEMPT-...`, `Vector draw 1, candidate 2 (fuzz)`), so they never
-meet a hosted row's or another job's. The draws are the rows': 3 candidates for
-the job's one item first, then 4, 5 and 5 while it is missing, a collector each,
+meet a hosted row's or another job's. The draws are the rows': 3 candidates per
+item first (the regressions' 9, every other job's 3 for its one item), then 4,
+5 and 5 per item while one is missing, a collector each,
 and a verdict, `Vector row verdict (ROW)`, which is the job's credit. Its item
 sets no sanitizer: each job's own settings (the self-host bootstrap's, the
 campaigns' `address` for the explicit vector target, each campaign's entry its
@@ -778,14 +780,15 @@ The daily/full pool's twelve product consumers raise its first-attempt bound
 to 34. The native row (#2924), which runs outside pull requests, has no product
 consumers: its four collectors and two quota samples make at most 10, under its
 16-request bound (the formula's, which counts three product consumers). A drawn
-AVX-512 job (`drawn.yml`) has none either: at most 10, its bound, the fuzz
-campaigns' too since their one item (#4616; 14 for their three). So a pull
-request that runs the build regressions, the self-host bootstrap and Tier 1's
-problem interchange beside its vector row adds at most 30, and a merge-queue
-candidate that calls all three and runs the campaigns beside its two rows uses
-at most 84 requests for the draws (34 + 10 + 10 + 30).
+AVX-512 job (`drawn.yml`) has none either: at most 10 for one item, the fuzz
+campaigns' bound since their one item (#4616), and 14 for three, the build
+regressions' since their shards (#4618). So a pull request that runs the build
+regressions, the self-host bootstrap and Tier 1's problem interchange beside
+its vector row adds at most 34, and a merge-queue candidate that calls all
+three and runs the campaigns beside its two rows uses at most 88 requests for
+the draws (34 + 10 + 10 + 34).
 The optional first-parent object handoff adds at most eleven on the first attempt, bringing the candidate total
-to 99. Preparation looks up one completed queue run and up to four named row artifacts. Each of the six
+to 103. Preparation looks up one completed queue run and up to four named row artifacts. Each of the six
 eligible builders downloads one archive at most. A pull request's adds three: one queue run, the plain row's
 artifact and its builder's download. A miss takes the cold build path without polling. Job lists larger than their allowance remain unknown; they do not
 extend the budget or permit a partial list to establish that a job is absent.

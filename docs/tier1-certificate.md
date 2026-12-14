@@ -365,8 +365,9 @@ evidence is still required before selecting a production fast-path policy.
   refused certificate fails the run.
 - **The emitter** checks each allocation before emitting from it when
   `Tier1EmitOptions.certify` asks: the CFG consumer's final allocation by
-  `tier1_certificate_cfg_check`, the straight-line consumer's fragments by the
-  fragment checker. A refusal is `TIER1_EMIT_CERTIFICATE`, and
+  `tier1_certificate_cfg_check` (the fragment checker, which took the retired
+  straight-line consumer's fragments, now checks only `test-tier1-allocation`'s
+  interval allocations, #5002). A refusal is `TIER1_EMIT_CERTIFICATE`, and
   `Tier1EmitResult.certified` says it passed.
   - Every emitter test sets the flag: `test-tier1-emit`, `test-tier1-pipeline`,
     `test-tier1-masks` and the call, division, label, narrow, terminal,
@@ -804,8 +805,7 @@ indirect jump to several labels, a call's stack arguments or a stack
 parameter where the frame base register isn't rsp's (or the incoming area's),
 an entry block that is a loop's, and a machine row of an implicit register or
 an uncovered form. The allocation's certificate still covers
-them, and the straight-line consumer's functions keep the interval
-certificate. Canonical 32-bit storage (a 4-byte value's upper half zero) is the
+them. Canonical 32-bit storage (a 4-byte value's upper half zero) is the
 selection's contract and isn't checked: a 4-byte value is its low 4 bytes.
 
 **Tests.** The emitter's tests, the mask tests and the pipeline test run it on

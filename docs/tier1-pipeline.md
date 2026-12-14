@@ -188,12 +188,14 @@ slot's address, the straight-line emitter's calls) and the C driver's
 (`test-check-lanes --tier1-outcomes`, whose mixed fixture's long double Tier 1
 refuses, as [the outcomes guide](tier1-outcomes.md) says).
 
-The straight-line consumer takes one block or a physical straight-line chain
-whose intermediate terminators branch to the next block and whose final block
-returns, ends in explicit unreachable, or contains only a branch to itself. The
-terminal consumer tests exercise these last two forms separately; they preserve
-a real self-loop even when a preceding helper unexpectedly returns. Every other
-function goes through the CFG consumer (`tier1_emit_cfg.c`, #140): its plan
+Every function goes through the CFG consumer (`tier1_emit_cfg.c`, #140); the
+straight-line consumer, which took phi-free physical chains through the interval
+allocator alone, was retired by #5002 after the 9700X measured its removal
+neutral (speedtest1 and Lua's scripts within 0.1% in cycles, Tier 1's code a
+few hundred bytes smaller, `sqlite3.c`'s compile unchanged). The terminal tests
+still exercise a final block that ends in explicit unreachable or contains only
+a branch to itself, and preserve a real self-loop even when a preceding helper
+unexpectedly returns. The CFG consumer's plan
 becomes `tier1_cfg.c`'s problem (each node's effective uses, its definition's
 required register, phis at their blocks' starts, parameters at entry), and its
 records take each edge's moves before the predecessor's jump, at the

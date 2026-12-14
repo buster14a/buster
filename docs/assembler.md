@@ -341,7 +341,7 @@ Directives:
 | --- | --- |
 | Sections | `.text`, `.data`, `.bss`, named `.section` with `a/w/x/M/S/T/R/G` flags or linked-order `"awo"`, `@progbits`/`@nobits`/`@note`/`@init_array`/`@fini_array`, merge entry sizes (merged strings of 1-, 2- and 4-byte characters), optional `unique,ID`; `.pushsection`/`.popsection` and `.previous` switch and return |
 | Symbols | `.globl`/`.global`, `.local`, `.weak`, `.hidden`, `.protected`, `.internal`, `.type` (`function/object/tls_object/notype/gnu_indirect_function/gnu_unique_object`, prefixed by `@` or `%`), `.size`; `.comm` and `.lcomm` (below) |
-| Constants | `.equ`/`.set` (absolute and defined before use, and either may reassign; or a symbol plus a constant, below), `.equiv` (rejects redefinition) |
+| Constants | `.equ`/`.set` (absolute, used before or after its definition, and either may reassign; or a symbol plus a constant, below), `.equiv` (rejects redefinition) |
 | Data | `.byte`, `.word`/`.short`/`.value`, `.long`/`.int`, `.quad`, `.uleb128`, `.sleb128`, `.ascii`, `.asciz`/`.string`, `.base64` (GNU as 2.43's, which GCC 15 writes for string literals: groups of four characters, `=` padding the last), `.zero`, `.skip`/`.space` (each with an optional fill byte: clang writes `.zero 16,63`) |
 | Explicit relocations | `.reloc ., R_X86_64_KIND, symbol+addend`, for the link representation's named relocation kinds, followed by a zero field of the required width |
 | Alignment | `.align`/`.balign` with power-of-two byte alignment, `.p2align`; optional byte fill and maximum skip (0 is none); `.nops` writes NOPs of a given length |
@@ -362,8 +362,10 @@ than 4 bytes and other ELF section types (`@preinit_array` among them) are
 diagnosed. Strings of 2- and 4-byte characters
 (GCC's wide literals, `.rodata.str4.4,"aMS",@progbits,4`) are read-only data
 atoms, as the importer classes them, whose sections keep their merge flags and
-entry sizes (#1115). Exported absolute symbols and forward constants are
-diagnosed; the shared object writer currently lacks the former's unit ownership.
+entry sizes (#1115). Exported absolute symbols (with an explicit binding,
+a visibility or a `.size`) are written as `SHN_ABS` symbols of their binding and visibility, and a constant
+used before its `.set`/`.equ` folds to its value at match and resolve time (#5042); absolute symbols in a
+section group are diagnosed.
 
 The `G` flag takes a group signature after the section type (and after the entry
 size for `M`): `.section .debug_macro,"G",@progbits,signature,comdat`. The
