@@ -78,6 +78,9 @@ struct ForeignDriver
     String8* version_locals;
     uint32_t version_local_count;
     uint32_t version_local_capacity;
+    // Whether any --version-script named a version node (#5025): refused for -shared until
+    // .gnu.version_d emission exists, rather than linking the exports unversioned.
+    bool version_named;
     // -E/--export-dynamic: export every global a regular object defines (#4973).
     bool export_dynamic;
     // --sysroot's directory (#4983): absolute linker-script members resolve under it.
@@ -497,6 +500,7 @@ static bool foreign_driver_version_script(ForeignDriver* driver, const char* pat
             {
                 // A version node's name before its '{' (the only word outside a block).
                 result = !blocked && token.length != 0;
+                driver->version_named = driver->version_named || result;
                 mode = 0;
             }
             syntax = syntax || !result;
@@ -916,6 +920,11 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
     {
         driver->entry = driver->linker.entry;
         driver->entry_given = true;
+    }
+    if (valid && shared && driver->version_named)
+    {
+        fprintf(stderr, "link-foreign: a version script with named version nodes needs symbol version definitions (.gnu.version_d), which link-foreign does not write yet (#5025)\n");
+        valid = false;
     }
     driver->kind = shared                    ? RUNTIME_KIND_SHARED
                    : pie && static_link      ? RUNTIME_KIND_STATIC_PIE
@@ -1578,6 +1587,39 @@ static int foreign_driver_link(ForeignDriverRun* run)
     {
         foreign_run_lanes(&foreign, lanes, 0);
         succeeded = foreign.failure.error == FOREIGN_ERROR_NONE;
+        bool versioned_refused = false;
+        if (succeeded)
+        {
+            // A defined name@VER / name@@VER is a versioned definition (#5025): refused by name rather
+            // than exported unversioned (or dropped), as a named version node above is. The resolver
+            // canonicalizes foo@VER to foo (#4949), so the objects' own symbol tables are scanned.
+            for (uint32_t id = 1; succeeded && id < foreign.object_count; id += 1)
+            {
+                const ForeignObject* object = &foreign.objects[id];
+                if (object->library != 0)
+                {
+                    continue;
+                }
+                for (uint32_t sym = object->first_global; succeeded && sym < object->symbols.count; sym += 1)
+                {
+                    const Elf64_Sym symbol = import_symbol(&object->symbols, sym);
+                    String8 sym_name = { 0 };
+                    if (symbol.st_shndx == SHN_UNDEF || !import_string(object->symbols.names, symbol.st_name, &sym_name) ||
+                        memchr(sym_name.pointer, '@', sym_name.length) == 0)
+                    {
+                        continue;
+                    }
+                    if (!driver.quiet)
+                    {
+                        const String8 path = foreign.inputs[object->input].path;
+                        fprintf(stderr, "link-foreign: unsupported input: versioned definition %.*s in %.*s, whose version (.gnu.version_d) link-foreign does not write yet (#5025)\n",
+                                (int)sym_name.length, sym_name.pointer, (int)path.length, path.pointer);
+                    }
+                    succeeded = false;
+                    versioned_refused = true;
+                }
+            }
+        }
         const bool versions = foreign.failure.error == FOREIGN_ERROR_LIBRARY_UNDEFINED || foreign.failure.error == FOREIGN_ERROR_LIBRARY_VERSION;
         const ForeignInput* const failed = foreign.failure.input < foreign.input_count ? &foreign.inputs[foreign.failure.input] : NULL;
         // The C driver's link says of a -l no directory has what GNU ld says (ForeignDriver.c_driver).
@@ -1591,7 +1633,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
         {
             fprintf(stderr, "error: cannot find -l%.*s\n", (int)failed->name.length, failed->name.pointer);
         }
-        else if (!succeeded && !driver.quiet)
+        else if (!succeeded && !versioned_refused && !driver.quiet)
         {
             static const char* const messages[] = {
                 "none",

@@ -45,6 +45,7 @@ typedef enum ForeignDriverTestFixture
     FOREIGN_DRIVER_TEST_LTO_FAT,
     FOREIGN_DRIVER_TEST_LTO_FAT_FUNCTION,
     FOREIGN_DRIVER_TEST_SCRIPT_SORT,
+    FOREIGN_DRIVER_TEST_VERSIONED_DEF,
     FOREIGN_DRIVER_TEST_NOTE,
     FOREIGN_DRIVER_TEST_SMALLRELOC,
     FOREIGN_DRIVER_TEST_SMALLRELOC_END,
@@ -83,6 +84,13 @@ static const ForeignDriverTestSource foreign_driver_test_sources[FOREIGN_DRIVER_
                 "mov $42,%edi\nmov $60,%eax\nsyscall\n.size _start,.-_start\n"
                 ".section .hot.b,\"aw\",@progbits\n.p2align 3\n.globl hot_b\nhot_b:\n.quad 1\n"
                 ".section .hot.a,\"aw\",@progbits\n.p2align 3\n.globl hot_a\nhot_a:\n.quad 2\n"
+                ".section .note.GNU-stack,\"\",@progbits\n",
+    },
+    // A .symver versioned definition (#5025): refused by name until .gnu.version_d emission exists.
+    [FOREIGN_DRIVER_TEST_VERSIONED_DEF] = {
+        .name = "fdriver_versioned_def",
+        .text = ".text\n.globl driver_pick_old\n.type driver_pick_old,@function\ndriver_pick_old:\nmov $10,%eax\nret\n"
+                ".size driver_pick_old,.-driver_pick_old\n.symver driver_pick_old,driver_pick@VER_1\n"
                 ".section .note.GNU-stack,\"\",@progbits\n",
     },
     // An allocated note's defined global (#4993): _start exits 42 iff its address resolves and reads back.
@@ -3409,6 +3417,36 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
         foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "undefined reference to 'driver_missing'") &&
                                         foreign_driver_test_contains(diagnostic, poison),
                             "-z defs after -z undefs refuses again (last wins)", diagnostic.pointer);
+    }
+    {
+        // Named version nodes and .symver definitions are refused by name (#5025), never linked into an
+        // unversioned library; unnamed patterns still localize.
+        ForeignTestPath named_script;
+        snprintf(named_script, sizeof(named_script), "%s/fdriver_named_version.ld", directory);
+        const bool written = foreign_test_write(named_script, "VER_1 { };\nVER_2 { global: driver_pick; } VER_1;\n", 49);
+        foreign_test_expect(tally, written, "write named version script fixture", 0);
+        if (written)
+        {
+            char* named_arguments[] = {
+                (char*)"-shared",
+                files->objects[FOREIGN_DRIVER_TEST_FIRST],
+                (char*)"--version-script",
+                named_script,
+            };
+            const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "named_version_nodes", named_arguments,
+                                                                      BUSTER_ARRAY_LENGTH(named_arguments), arena);
+            foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "named version nodes needs symbol version definitions"),
+                                "a named version node is refused for -shared", diagnostic.pointer);
+        }
+        char* symver_arguments[] = {
+            (char*)"-shared",
+            files->objects[FOREIGN_DRIVER_TEST_VERSIONED_DEF],
+        };
+        const String8 symver_diagnostic = foreign_driver_test_diagnostic(tally, directory, "versioned_definition", symver_arguments,
+                                                                         BUSTER_ARRAY_LENGTH(symver_arguments), arena);
+        foreign_test_expect(tally, foreign_driver_test_contains(symver_diagnostic, "versioned definition driver_pick@VER_1 in") &&
+                                         foreign_driver_test_contains(symver_diagnostic, "fdriver_versioned_def"),
+                            "a .symver definition is refused naming the symbol and its input", symver_diagnostic.pointer);
     }
     {
         // --sysroot (#4983): a script's absolute member resolves under the sysroot directory, which here is
