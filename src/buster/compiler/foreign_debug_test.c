@@ -493,6 +493,116 @@ static void foreign_debug_test_variant(ForeignTestTally* tally, const char* dire
     arena_pop_to(arena, mark);
 }
 
+// --emit-relocs: the dbg fixtures linked with it keep .rela.text and .rela.debug_info over the output's symbols
+// (offsets sorted and in their sections, section symbols in .symtab); without it, neither.
+static void foreign_debug_test_emit_relocs(ForeignTestTally* tally, const char* directory, ForeignTestSystem* system, Arena* arena)
+{
+    const uint64_t mark = arena->length;
+    for (uint32_t with = 0; with < 2; with += 1)
+    {
+        ForeignTestLine* line = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignTestLine, 1);
+        ForeignTestPath output;
+        ForeignTestPath errors;
+        snprintf(output, sizeof(output), "%s/emit-relocs%u", directory, with);
+        snprintf(errors, sizeof(errors), "%s.err", output);
+        char** arguments = BUSTER_ARENA_PUSH_ARRAY(arena, char*, BUSTER_FOREIGN_TEST_MAX_ARGUMENTS + 16);
+        uint32_t count = 0;
+        if (line != 0 && arguments != 0)
+        {
+            *line = (ForeignTestLine){ 0 };
+            foreign_test_pie_begin(line, system);
+            foreign_test_add(line, foreign_test_path(directory, "gcc-O2-dbg_main.c.o", arena), true, true);
+            foreign_test_add(line, foreign_test_path(directory, "gcc-O2-dbg_sum.c.o", arena), true, true);
+            foreign_test_pie_end(line, system);
+            static const char* const head[] = { "/proc/self/exe", "link-foreign", "-pie", "--dynamic-linker", "/lib64/ld-linux-x86-64.so.2", "-o" };
+            for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(head); i += 1)
+            {
+                arguments[count++] = (char*)head[i];
+            }
+            arguments[count++] = output;
+            if (with != 0)
+            {
+                arguments[count++] = (char*)"--emit-relocs";
+            }
+            for (uint32_t i = 0; i < line->our_count; i += 1)
+            {
+                arguments[count++] = line->ours[i];
+            }
+            arguments[count] = 0;
+        }
+        const int status = arguments != 0 ? object_test_run(arguments, "/dev/null", errors) : 0;
+        const String8 bytes = foreign_test_read(arena, output);
+        ImportElf elf;
+        bool checked = status == 0 && bytes.pointer != 0 && import_elf(&elf, bytes, ET_DYN).error == IMPORT_ERROR_NONE;
+        bool have_text_rela = false;
+        bool have_debug_rela = false;
+        bool ordered = true;
+        bool in_range = true;
+        bool symbols_ok = true;
+        bool section_symbols = false;
+        uint64_t symtab_count = 0;
+        uint64_t text_addr = 0;
+        uint64_t text_size = 0;
+        uint64_t debug_size = 0;
+        for (uint32_t s = 1; checked && s < elf.section_count; s += 1)
+        {
+            const Elf64_Shdr header = import_section_header(&elf, s);
+            const char* name = header.sh_name < elf.section_names.length ? elf.section_names.pointer + header.sh_name : "";
+            if (strcmp(name, ".text") == 0)
+            {
+                text_addr = header.sh_addr;
+                text_size = header.sh_size;
+            }
+            else if (strcmp(name, ".debug_info") == 0)
+            {
+                debug_size = header.sh_size;
+            }
+            else if (header.sh_type == SHT_SYMTAB)
+            {
+                symtab_count = header.sh_size / sizeof(Elf64_Sym);
+                const String8 symbols = import_section_bytes(&elf, &header);
+                for (uint64_t at = 0; at < symtab_count; at += 1)
+                {
+                    Elf64_Sym symbol;
+                    memcpy(&symbol, symbols.pointer + at * sizeof(Elf64_Sym), sizeof(symbol));
+                    section_symbols = section_symbols || ELF64_ST_TYPE(symbol.st_info) == STT_SECTION;
+                }
+            }
+        }
+        for (uint32_t s = 1; checked && s < elf.section_count; s += 1)
+        {
+            const Elf64_Shdr header = import_section_header(&elf, s);
+            const char* name = header.sh_name < elf.section_names.length ? elf.section_names.pointer + header.sh_name : "";
+            const bool text_rela = strcmp(name, ".rela.text") == 0;
+            const bool debug_rela = strcmp(name, ".rela.debug_info") == 0;
+            if ((text_rela || debug_rela) && header.sh_type == SHT_RELA)
+            {
+                have_text_rela = have_text_rela || text_rela;
+                have_debug_rela = have_debug_rela || debug_rela;
+                const String8 entries = import_section_bytes(&elf, &header);
+                const uint64_t entries_count = header.sh_size / sizeof(Elf64_Rela);
+                ordered = ordered && entries_count != 0;
+                uint64_t previous = 0;
+                for (uint64_t at = 0; at < entries_count; at += 1)
+                {
+                    Elf64_Rela relocation;
+                    memcpy(&relocation, entries.pointer + at * sizeof(Elf64_Rela), sizeof(relocation));
+                    ordered = ordered && (at == 0 || relocation.r_offset > previous);
+                    previous = relocation.r_offset;
+                    symbols_ok = symbols_ok && ELF64_R_SYM(relocation.r_info) < symtab_count && ELF64_R_TYPE(relocation.r_info) != R_X86_64_NONE;
+                    in_range = in_range &&
+                               (text_rela ? relocation.r_offset >= text_addr && text_size >= relocation.r_offset - text_addr : relocation.r_offset < debug_size);
+                }
+            }
+        }
+        foreign_test_expect(tally, checked && (with == 0 ? !have_text_rela && !have_debug_rela : have_text_rela && have_debug_rela && ordered && in_range && symbols_ok && section_symbols),
+                            with != 0 ? "--emit-relocs keeps sorted .rela.text/.rela.debug_info over output symbols, with section symbols" :
+                                        "without --emit-relocs no .rela.text",
+                            errors);
+    }
+    arena_pop_to(arena, mark);
+}
+
 // A zstd-compressed debug section (objcopy's, where binutils has it) that a link now decompresses, and a zlib
 // stream with a byte changed in its middle that a link refuses, naming it.
 static void foreign_debug_test_refusals(ForeignTestTally* tally, const char* directory, ForeignTestSystem* system, Arena* arena)
@@ -2833,6 +2943,7 @@ static bool foreign_debug_test(const char* directory, Arena* arena, bool cross_c
     if (written)
     {
         foreign_debug_test_refusals(&tally, directory, system, arena);
+        foreign_debug_test_emit_relocs(&tally, directory, system, arena);
         foreign_debug_test_sections(&tally, directory, system, cross_check, arena);
         foreign_debug_test_names(&tally, directory, system, cross_check, arena);
         foreign_debug_test_offsets(&tally, directory, system, cross_check, arena);

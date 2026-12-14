@@ -1166,6 +1166,14 @@ static ImportResult import_relocation_entries(Link* link, const ImportSymbols* s
                     result = import_fail(IMPORT_ERROR_LINK, entry_offset);
                     result.type = type;
                 }
+                else
+                {
+                    // The input's own type, for --emit-relocs to write back (link.c's elf_type column).
+                    if (link->fixups.elf_type != 0)
+                    {
+                        link->fixups.elf_type[link->fixups.count - 1] = type;
+                    }
+                }
                 result.relocation = result.error != IMPORT_ERROR_NONE ? sorted[i] : 0;
             }
         }
@@ -3087,6 +3095,9 @@ struct ImportFixupColumns
     SymbolId* target;
     int32_t* addend;
     uint8_t* kind;
+    // The input entry's ELF type per fixup (0 for R_X86_64_NONE's skipped slots never stored): --emit-relocs'
+    // provenance column in the link's table.
+    uint32_t* elf_type;
     int64_t* wide_addends;
     uint32_t wide_base;
 };
@@ -3469,6 +3480,7 @@ static __attribute__((noinline)) void import_vector_fixups_tail(const ImportFixu
     __m512i ends = end;
     __m512i addends = words[2];
     __m512i kept_kinds = fixup_kind;
+    __m512i kept_types = type;
     __m256i kept_targets = target;
     if (fixup_count != n)
     {
@@ -3476,6 +3488,7 @@ static __attribute__((noinline)) void import_vector_fixups_tail(const ImportFixu
         ends = _mm512_maskz_compress_epi64(kept, end);
         addends = _mm512_maskz_compress_epi64(kept, words[2]);
         kept_kinds = _mm512_maskz_compress_epi64(kept, fixup_kind);
+        kept_types = _mm512_maskz_compress_epi64(kept, type);
         kept_targets = _mm256_maskz_compress_epi32(kept, target);
     }
     const __mmask8 stored = (__mmask8)import_lane_mask(fixup_count);
@@ -3498,6 +3511,10 @@ static __attribute__((noinline)) void import_vector_fixups_tail(const ImportFixu
         result->wide += wide_count;
     }
     _mm256_mask_storeu_epi32(columns->offset + result->added, stored, _mm512_cvtepi64_epi32(fields));
+    if (columns->elf_type != 0)
+    {
+        _mm256_mask_storeu_epi32(columns->elf_type + result->added, stored, _mm512_cvtepi64_epi32(kept_types));
+    }
     _mm256_mask_storeu_epi32(columns->target + result->added, stored, kept_targets);
     _mm256_mask_storeu_epi32(columns->addend + result->added, stored, _mm512_cvtepi64_epi32(field_addends));
     _mm_mask_storeu_epi8(columns->kind + result->added, stored, _mm512_cvtepi64_epi8(kind_bytes));
@@ -3526,6 +3543,7 @@ static inline __attribute__((always_inline)) ImportVectorFixups import_vector_fi
     SymbolId* targets = columns->target;
     int32_t* addend_column = columns->addend;
     uint8_t* kinds_column = columns->kind;
+    uint32_t* elf_types = columns->elf_type;
     int64_t* wide_addends = columns->wide_addends;
     const __m512i wide_base = _mm512_set1_epi64(columns->wide_base);
     uint64_t first = 0;
@@ -3601,6 +3619,7 @@ static inline __attribute__((always_inline)) ImportVectorFixups import_vector_fi
         __m512i ends = end;
         __m512i addends = words[2];
         __m512i kept_kinds = fixup_kind;
+        __m512i kept_types = type;
         __m256i kept_targets = target;
         __m512i batch_end = end;
         uint32_t fixup_count = BUSTER_IMPORT_BATCH;
@@ -3614,6 +3633,7 @@ static inline __attribute__((always_inline)) ImportVectorFixups import_vector_fi
             ends = _mm512_maskz_compress_epi64(kept, end);
             addends = _mm512_maskz_compress_epi64(kept, words[2]);
             kept_kinds = _mm512_maskz_compress_epi64(kept, fixup_kind);
+            kept_types = _mm512_maskz_compress_epi64(kept, type);
             kept_targets = _mm256_maskz_compress_epi32(kept, target);
             // The last fixup's end, in the last lane: the last batch's still, of a batch without a fixup.
             batch_end = _mm512_mask_permutexvar_epi64(last_end, fixup_count != 0 ? 0xff : 0, _mm512_set1_epi64((long long)fixup_count - 1), ends);
@@ -3642,6 +3662,10 @@ static inline __attribute__((always_inline)) ImportVectorFixups import_vector_fi
         if (__builtin_expect(all_kept, 1))
         {
             _mm256_storeu_si256((__m256i*)(void*)(offsets + result.added), _mm512_cvtepi64_epi32(fields));
+            if (elf_types != 0)
+            {
+                _mm256_storeu_si256((__m256i*)(void*)(elf_types + result.added), _mm512_cvtepi64_epi32(kept_types));
+            }
             _mm256_storeu_si256((__m256i*)(void*)(targets + result.added), kept_targets);
             _mm256_storeu_si256((__m256i*)(void*)(addend_column + result.added), _mm512_cvtepi64_epi32(field_addends));
             const uint64_t kind8 = (uint64_t)_mm_cvtsi128_si64(_mm512_cvtepi64_epi8(kind_bytes));
@@ -3651,6 +3675,10 @@ static inline __attribute__((always_inline)) ImportVectorFixups import_vector_fi
         else
         {
             _mm256_mask_storeu_epi32(offsets + result.added, stored, _mm512_cvtepi64_epi32(fields));
+            if (elf_types != 0)
+            {
+                _mm256_mask_storeu_epi32(elf_types + result.added, stored, _mm512_cvtepi64_epi32(kept_types));
+            }
             _mm256_mask_storeu_epi32(targets + result.added, stored, kept_targets);
             _mm256_mask_storeu_epi32(addend_column + result.added, stored, _mm512_cvtepi64_epi32(field_addends));
             _mm_mask_storeu_epi8(kinds_column + result.added, stored, _mm512_cvtepi64_epi8(kind_bytes));
@@ -3890,6 +3918,7 @@ static bool import_vector_relocation_entries(Link* link, const ImportSymbols* sy
             .target = fixups->target + begin,
             .addend = fixups->addend + begin,
             .kind = fixups->kind + begin,
+            .elf_type = fixups->elf_type != 0 ? fixups->elf_type + begin : 0,
             .wide_addends = fixups->wide_addends + fixups->wide_count,
             .wide_base = fixups->wide_count,
         };
@@ -3900,8 +3929,9 @@ static bool import_vector_relocation_entries(Link* link, const ImportSymbols* sy
             columns.target = BUSTER_ARENA_PUSH_ARRAY(scratch, SymbolId, count);
             columns.addend = BUSTER_ARENA_PUSH_ARRAY(scratch, int32_t, count);
             columns.kind = BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, count);
+            columns.elf_type = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, count);
             columns.wide_addends = BUSTER_ARENA_PUSH_ARRAY(scratch, int64_t, count);
-            pushed = columns.offset != 0 && columns.target != 0 && columns.addend != 0 && columns.kind != 0 && columns.wide_addends != 0;
+            pushed = columns.offset != 0 && columns.target != 0 && columns.addend != 0 && columns.kind != 0 && columns.elf_type != 0 && columns.wide_addends != 0;
         }
         const bool unit_ok = check == 0 || atoms->unit[atom] == unit;
         const ImportFixupCheck* row_check = unit_ok ? check : 0;
@@ -3942,6 +3972,10 @@ static bool import_vector_relocation_entries(Link* link, const ImportSymbols* sy
             memcpy(fixups->target + begin, columns.target, (uint64_t)added * sizeof(*columns.target));
             memcpy(fixups->addend + begin, columns.addend, (uint64_t)added * sizeof(*columns.addend));
             memcpy(fixups->kind + begin, columns.kind, (uint64_t)added * sizeof(*columns.kind));
+            if (fixups->elf_type != 0 && columns.elf_type != 0)
+            {
+                memcpy(fixups->elf_type + begin, columns.elf_type, (uint64_t)added * sizeof(*columns.elf_type));
+            }
             memcpy(fixups->wide_addends + fixups->wide_count, columns.wide_addends, (uint64_t)pass.wide * sizeof(*columns.wide_addends));
         }
         if (taken && added != 0)
@@ -4022,6 +4056,7 @@ struct ImportFixupPass
     SymbolId* targets;
     int32_t* addends;
     uint8_t* kinds;
+    uint32_t* elf_types;
     int64_t* wide_addends;
     const uint64_t* atom_sizes;
     uint8_t* const* atom_bytes;
@@ -4054,6 +4089,7 @@ static inline __attribute__((always_inline)) ImportFixupPass import_fixup_pass_b
         .targets = fixups->target,
         .addends = fixups->addend,
         .kinds = fixups->kind,
+        .elf_types = fixups->elf_type,
         .wide_addends = fixups->wide_addends,
         .atom_sizes = link->atoms.size,
         .atom_bytes = link->atoms.bytes,
@@ -4102,6 +4138,7 @@ static inline __attribute__((always_inline)) bool import_fixup_pass_section(Impo
             .target = pass->targets + pass->next,
             .addend = pass->addends + pass->next,
             .kind = pass->kinds + pass->next,
+            .elf_type = pass->elf_types != 0 ? pass->elf_types + pass->next : 0,
             .wide_addends = pass->wide_addends + pass->wide_next,
             .wide_base = pass->wide_next,
         };

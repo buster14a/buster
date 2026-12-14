@@ -26,6 +26,8 @@ struct LinkerOptions
     uint32_t orphan_handling;
     bool old_dtags;
     bool bind_now;
+    // --emit-relocs: keep the inputs' relocations in the output (.rela.* sections rewritten against the output).
+    bool emit_relocs;
     // -z defs / -z undefs, last of them: GNU ld's --no-undefined / --allow-shlib-undefined for needed libraries'
     // references. Named (not only value) so link-foreign merges it with those spellings in argument order.
     bool refuse_shlib_undefined;
@@ -165,6 +167,10 @@ static bool linker_options_parse(LinkerOptions* options, int count, char** argum
             options->error = argument;
             options->error_value = joined ? NULL : value;
         }
+    }
+    else if (strcmp(argument, "--emit-relocs") == 0)
+    {
+        options->emit_relocs = true;
     }
     else if (strcmp(argument, "--enable-new-dtags") == 0 || strcmp(argument, "--disable-new-dtags") == 0)
     {
