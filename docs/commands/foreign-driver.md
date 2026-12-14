@@ -10,8 +10,9 @@ requirements. [Command index](README.md).
   command using the built-in resolver/converter/writer. The caller supplies
   startup objects and libraries in order, as GCC's driver hands them to GNU ld,
   whose `--build-id`, `--eh-frame-hdr`, `--hash-style=gnu`, `-m elf_x86_64`
-  and `-z relro`/`noexecstack`/`text` it takes as what its output is
-  already, whose `-z defs`/`undefs` it takes as `--no-undefined`/
+  and `-z relro`/`text` it takes as what its output is
+  already, whose `-z execstack`/`noexecstack` (last of them) set `PT_GNU_STACK`'s
+  `PF_X` and govern executable-stack inputs (#5031), whose `-z defs`/`undefs` it takes as `--no-undefined`/
   `--allow-shlib-undefined` (#4977), whose `--sysroot` directory absolute
   linker-script members resolve under (#4983), whose `--version-script`
   global patterns export and local patterns hide (#4989), and whose `-z now` it emits as

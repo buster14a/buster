@@ -30,6 +30,9 @@ struct LinkerOptions
     // references. Named (not only value) so link-foreign merges it with those spellings in argument order.
     bool refuse_shlib_undefined;
     bool shlib_undefined_given;
+    // -z execstack / -z noexecstack, last of them: 0 unset (an input's request is refused), 1 an executable stack,
+    // 2 a non-executable one (the option overrides any input's request) (#5031).
+    uint32_t executable_stack;
     const char* error;
     const char* error_value;
     bool missing;
@@ -158,7 +161,11 @@ static bool linker_options_parse(LinkerOptions* options, int count, char** argum
             options->refuse_shlib_undefined = strcmp(value, "defs") == 0;
             options->shlib_undefined_given = true;
         }
-        else if (strcmp(value, "relro") != 0 && strcmp(value, "noexecstack") != 0 && strcmp(value, "text") != 0)
+        else if (strcmp(value, "execstack") == 0 || strcmp(value, "noexecstack") == 0)
+        {
+            options->executable_stack = strcmp(value, "execstack") == 0 ? 1 : 2;
+        }
+        else if (strcmp(value, "relro") != 0 && strcmp(value, "text") != 0)
         {
             options->error = argument;
             options->error_value = joined ? NULL : value;

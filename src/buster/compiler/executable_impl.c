@@ -1508,6 +1508,8 @@ struct ExecutableLayout
     bool crt;
     bool runtime;
     bool has_notes;
+    // -z execstack: PT_GNU_STACK carries PF_X (#5031), set by the caller from its options.
+    bool executable_stack;
     uint64_t base;
     ExecutableSectionLayout sections[EXECUTABLE_SECTION_COUNT];
     // Each section's index among the section headers, 0 for one without bytes or memory.
@@ -1972,7 +1974,7 @@ static Elf64_Phdr executable_program_header(const ExecutableLayout* layout, uint
 }
 
 // The headers, in lld's order of program headers: PT_PHDR, a dynamic PIE's PT_INTERP, the PT_LOADs, PT_TLS, a PIE's
-// PT_DYNAMIC, PT_GNU_RELRO, PT_GNU_EH_FRAME, PT_GNU_STACK (not executable) and PT_NOTE (the ABI note and the build ID's,
+// PT_DYNAMIC, PT_GNU_RELRO, PT_GNU_EH_FRAME, PT_GNU_STACK (executable only under -z execstack) and PT_NOTE (the ABI note and the build ID's,
 // which follow each other). The note's hash stays zero until the build ID is known. `verneed_records` is
 // .gnu.version_r's count of entries, its sh_info.
 static void executable_write_headers(ExecutableHeaders* headers, const ExecutableLayout* layout, uint64_t entry, uint32_t verneed_records)
@@ -2058,7 +2060,7 @@ static void executable_write_headers(ExecutableHeaders* headers, const Executabl
     }
     program[count] = (Elf64_Phdr){
         .p_type = PT_GNU_STACK,
-        .p_flags = PF_R | PF_W,
+        .p_flags = (uint32_t)(PF_R | PF_W | (layout->executable_stack ? PF_X : 0)),
     };
     count += 1;
     // The ABI note, when there is one, ends where the build ID's begins: both are 4-aligned and their sizes multiples of 4.
@@ -9600,6 +9602,7 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
                                  shared->pie, dynamic || runtime, runtime, totals.linker_bytes, totals.linker_alignments, totals.linker_pieces, shared->note_names);
     if (laid_out)
     {
+        layout->executable_stack = options->executable_stack;
         layout->bound_sections = &shared->bound_sections;
         executable_linker_values(layout);
         // The IFUNCs' stubs' slots, after the GOT kinds'.

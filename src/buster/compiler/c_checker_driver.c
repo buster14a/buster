@@ -14332,6 +14332,7 @@ static bool check_driver_executable(const CheckProgram* program, const CheckData
                     .runtime = runtime_kind == RUNTIME_KIND_STATIC || runtime_kind == RUNTIME_KIND_STATIC_PIE ? &static_inputs : NULL,
                     .debug = debug ? &dwarf.attach : NULL,
                     .symbols = selected != NULL ? &symbols : NULL,
+                    .executable_stack = libraries->linker.executable_stack == 1,
                     .workspace = bind.borrow && runtime_kind_is_static(runtime_kind) ? output : NULL,
                     .borrowed = bind.borrow ? runtime.snapshot : NULL,
                     .borrowed_bytes = bind.borrow ? runtime.snapshot_bytes : 0,

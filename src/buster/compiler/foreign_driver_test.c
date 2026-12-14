@@ -44,6 +44,8 @@ typedef enum ForeignDriverTestFixture
     FOREIGN_DRIVER_TEST_LTO_CALL,
     FOREIGN_DRIVER_TEST_SCRIPT_SORT,
     FOREIGN_DRIVER_TEST_NOTE,
+    FOREIGN_DRIVER_TEST_EXECSTACK,
+    FOREIGN_DRIVER_TEST_EXECSTACK_PLAIN,
     FOREIGN_DRIVER_TEST_FIXTURES,
 } ForeignDriverTestFixture;
 
@@ -79,6 +81,22 @@ static const ForeignDriverTestSource foreign_driver_test_sources[FOREIGN_DRIVER_
                 ".section .note.GNU-stack,\"\",@progbits\n",
     },
     // An allocated note's defined global (#4993): _start exits 42 iff its address resolves and reads back.
+    // An executable-stack request (SHF_EXECINSTR .note.GNU-stack, #5031) whose _start runs code written on the
+    // stack, as a nested function's trampoline does: exits 43 only with an executable stack.
+    [FOREIGN_DRIVER_TEST_EXECSTACK] = {
+        .name = "fdriver_execstack",
+        .text = ".section .text.start,\"ax\",@progbits\n.globl _start\n.type _start,@function\n_start:\n"
+                "sub $64,%rsp\nmov %rsp,%rax\nmovb $0xb8,(%rax)\nmovl $43,1(%rax)\nmovb $0xc3,5(%rax)\ncall *%rsp\n"
+                "mov %eax,%edi\nmov $60,%eax\nsyscall\n.size _start,.-_start\n"
+                ".section .note.GNU-stack,\"x\",@progbits\n",
+    },
+    // The same request over a plain exit, for the -z spellings that link without running stack code.
+    [FOREIGN_DRIVER_TEST_EXECSTACK_PLAIN] = {
+        .name = "fdriver_execstack_plain",
+        .text = ".section .text.start,\"ax\",@progbits\n.globl _start\n.type _start,@function\n_start:\n"
+                "mov $44,%edi\nmov $60,%eax\nsyscall\n.size _start,.-_start\n"
+                ".section .note.GNU-stack,\"x\",@progbits\n",
+    },
     [FOREIGN_DRIVER_TEST_NOTE] = {
         .name = "fdriver_note",
         .text = ".section .text.start,\"ax\",@progbits\n.globl _start\n.type _start,@function\n_start:\n"
@@ -2621,6 +2639,73 @@ static void foreign_driver_test_exit(ForeignTestTally* tally, const char* direct
     }
 }
 
+// Whether `bytes`' PT_GNU_STACK carries PF_X.
+static bool foreign_driver_test_stack_executable(String8 bytes)
+{
+    ExecutableTestImage image = executable_test_image_of(bytes, ET_EXEC);
+    if (!image.valid)
+    {
+        image = executable_test_image_of(bytes, ET_DYN);
+    }
+    const Elf64_Phdr* stack = image.valid ? executable_test_segment(&image, PT_GNU_STACK) : 0;
+    return stack != 0 && (stack->p_flags & PF_X) != 0;
+}
+
+// -z execstack / -z noexecstack (#5031): an executable-stack input is refused by name without either, links with
+// PF_X under execstack (last of the two counts), and links NX under noexecstack, overriding the request.
+static void foreign_driver_test_execstack(ForeignTestTally* tally, const char* directory, ForeignDriverTestFiles* files, Arena* arena)
+{
+    {
+        char* arguments[] = {
+            (char*)"-z",
+            (char*)"execstack",
+            files->objects[FOREIGN_DRIVER_TEST_EXECSTACK],
+        };
+        const String8 linked = foreign_driver_test_invoke(tally, directory, "execstack", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 43, arena);
+        foreign_test_expect(tally, foreign_driver_test_stack_executable(linked), "-z execstack's PT_GNU_STACK is executable and its trampoline ran", 0);
+    }
+    {
+        char* arguments[] = {
+            files->objects[FOREIGN_DRIVER_TEST_EXECSTACK_PLAIN],
+        };
+        const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "execstack_refused", arguments, BUSTER_ARRAY_LENGTH(arguments), arena);
+        foreign_test_expect(tally,
+                            foreign_driver_test_contains(diagnostic, "requires an executable stack, but -z execstack is not specified") &&
+                                foreign_driver_test_contains(diagnostic, files->objects[FOREIGN_DRIVER_TEST_EXECSTACK_PLAIN]),
+                            "an executable-stack input is refused by input, pointing at -z execstack", diagnostic.pointer);
+    }
+    {
+        char* arguments[] = {
+            (char*)"-znoexecstack",
+            files->objects[FOREIGN_DRIVER_TEST_EXECSTACK_PLAIN],
+        };
+        const String8 linked = foreign_driver_test_invoke(tally, directory, "noexecstack", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 44, arena);
+        foreign_test_expect(tally, !foreign_driver_test_stack_executable(linked), "-z noexecstack overrides the request and stays NX", 0);
+    }
+    {
+        char* arguments[] = {
+            (char*)"-z",
+            (char*)"execstack",
+            (char*)"-z",
+            (char*)"noexecstack",
+            files->objects[FOREIGN_DRIVER_TEST_EXECSTACK_PLAIN],
+        };
+        const String8 linked = foreign_driver_test_invoke(tally, directory, "execstack_last_noexec", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 44, arena);
+        foreign_test_expect(tally, !foreign_driver_test_stack_executable(linked), "-z noexecstack last wins over -z execstack", 0);
+    }
+    {
+        char* arguments[] = {
+            (char*)"-z",
+            (char*)"noexecstack",
+            (char*)"-z",
+            (char*)"execstack",
+            files->objects[FOREIGN_DRIVER_TEST_EXECSTACK_PLAIN],
+        };
+        const String8 linked = foreign_driver_test_invoke(tally, directory, "execstack_last_exec", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 44, arena);
+        foreign_test_expect(tally, foreign_driver_test_stack_executable(linked), "-z execstack last wins over -z noexecstack", 0);
+    }
+}
+
 // GCC's collect2 and LLVM's drivers pass LTO plugin options to the linker. They are taken and ignored when no input
 // needs the plugin; an object or loaded archive member that does is refused by input, member and section.
 static void foreign_driver_test_plugin(ForeignTestTally* tally, const char* directory, ForeignDriverTestFiles* files, Arena* arena)
@@ -3801,6 +3886,7 @@ static bool foreign_driver_test(const char* directory, Arena* arena, bool cross_
         foreign_driver_test_exit(&tally, directory, &files, arena);
         foreign_driver_test_strings(&tally, directory, &files, arena);
         foreign_driver_test_dynamic(&tally, directory, &files, arena, system, runtime.loader_path);
+        foreign_driver_test_execstack(&tally, directory, &files, arena);
         foreign_driver_test_plugin(&tally, directory, &files, arena);
         foreign_driver_test_link_options(&tally, directory, &files, arena, runtime.loader_path);
         foreign_driver_test_tls_definition(&tally, directory, &files, arena, cross_check, runtime.loader_path, system);

@@ -705,6 +705,9 @@ struct ExecutableOptions
     const LinkerScript* script;
     // -z max-page-size's value (0 to keep the layout's own alignment): a scripted layout's PT_LOAD alignment.
     uint64_t max_page_size;
+    // -z execstack: PT_GNU_STACK gains PF_X (the stack is executable, for trampolines a nested function needs);
+    // without it the segment is PF_R|PF_W (#5031).
+    bool executable_stack;
     // --orphan-handling's: 0 unset, 1 warn/place, 2 error. Only a scripted layout places orphans.
     uint32_t orphan_handling;
     // For a link whose atoms' bytes are borrowed from files mapped privately (link-foreign's): each chunk is copied into

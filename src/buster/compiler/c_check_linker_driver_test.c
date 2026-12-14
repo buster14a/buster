@@ -138,7 +138,6 @@ static void check_test_driver_linker(CheckTest* test, const char* clang, const c
         { { "-Wl,--gc-sections" }, "unsupported linker option '--gc-sections'" },
         { { "-Wl,--build-id=none" }, "unsupported linker option '--build-id=none'" },
         { { "-Wl,-z,lazy" }, "unsupported linker option '-z lazy'" },
-        { { "-Wl,-z,execstack" }, "unsupported linker option '-z execstack'" },
         { { "-Wl,-z,norelro" }, "unsupported linker option '-z norelro'" },
         { { "-Xlinker", "-E" }, "unsupported linker option '-E'" },
         { { "-Xlinker", "-c" }, "unsupported linker option '-c'" },
@@ -184,7 +183,7 @@ static void check_test_driver_linker(CheckTest* test, const char* clang, const c
     }
     // Every accepted fixed-output flag is exercised individually, rather than hidden behind another parse failure.
     static const char* const defaults[] = { "-Wl,--build-id", "-Wl,--eh-frame-hdr", "-Wl,--hash-style=gnu", "-Wl,-z,now",
-                                           "-Wl,-z,relro", "-Wl,-z,noexecstack", "-Wl,-z,text", "-Wl,-znow" };
+                                           "-Wl,-z,relro", "-Wl,-z,noexecstack", "-Wl,-z,execstack", "-Wl,-z,text", "-Wl,-znow" };
     for (uint32_t d = 0; written && d < BUSTER_ARRAY_LENGTH(defaults); d += 1)
     {
         char* text = NULL;
