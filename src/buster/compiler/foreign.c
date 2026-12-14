@@ -237,7 +237,8 @@ struct ForeignCommand
     // failure comes meanwhile. 0 for none.
     uint32_t slow_lane;
     // Whether shared libraries' references and version needs are checked as the direct path checks its -l libraries'
-    // (#1590, #2910), as the source driver's mixed links ask. link-foreign keeps its raw-link contract.
+    // (#1590, #2910). The source driver's mixed links and link-foreign ask (the raw driver by default, #4947);
+    // --allow-shlib-undefined turns it off there.
     bool library_versions;
     // Whether a shared library opened under -Bstatic is refused, needed or not (FOREIGN_ERROR_STATIC), as GNU ld and
     // lld refuse it, as the source driver's mixed links ask: their -Bstatic is the user's -static. link-foreign starts
@@ -246,6 +247,9 @@ struct ForeignCommand
     // With library_versions: whether the output is a shared library (-shared), whose libraries' references GNU ld leaves
     // to the loader where the link has a provider for them that it doesn't load (foreign_check_versions).
     bool output_shared;
+    // With library_versions: --no-allow-shlib-undefined (#5043): needed libraries' references are checked even
+    // for a shared output, as GNU ld checks them then.
+    bool refuse_shlib_undefined;
     // With library_versions: -rpath's directories, joined by ':', where GNU ld's DT_NEEDED search looks
     // (foreign_search_offline, #4325); empty for none.
     String8 runpath;
@@ -7006,7 +7010,8 @@ static void foreign_check_versions(Foreign* foreign, ForeignLane* lane)
             }
         }
     }
-    const bool checked = !foreign->command->output_shared;
+    // A shared output's libraries are left to the loader unless --no-allow-shlib-undefined checks them (#5043).
+    const bool checked = !foreign->command->output_shared || foreign->command->refuse_shlib_undefined;
     if (loaded != 0 && reached != 0 && checked)
     {
         foreign_search_offline(foreign, reached, lane);
