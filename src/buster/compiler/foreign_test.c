@@ -53,6 +53,7 @@
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <execinfo.h>
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The tally
@@ -3732,8 +3733,19 @@ static bool foreign_test_versioned_driver(bool cross_check, const char* director
     return foreign_test_report(&tally);
 }
 
+// TEMPORARY segfault probe (#5007): print the crashing stack to stderr for the hosted suite log.
+static void foreign_test_segv_probe(int signal)
+{
+    void* frames[48];
+    const int count = backtrace(frames, (int)(sizeof(frames) / sizeof(frames[0])));
+    (void)!write(2, "SEGVPROBE\n", 10);
+    backtrace_symbols_fd(frames, count, 2);
+    _exit(128 + signal);
+}
+
 static int run_foreign_tests(int argc, char** argv)
 {
+    signal(SIGSEGV, foreign_test_segv_probe);
     uint64_t seed = 1;
     uint32_t functions = 2000;
     bool cross_check = false;
