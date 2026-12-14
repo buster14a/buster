@@ -454,7 +454,7 @@ static bool check_program_alias_chains(CheckProgram* program, CheckProgramAlias*
 // object's are in token order), into `output`; their names resolved and their chains followed; and each alias's and
 // ifunc's object `needed`, as clang emits every one of them. A weakref without a target (which clang refuses: "must also
 // have an alias attribute") has the error UNDEFINED. Returns false where there was no room.
-static bool check_program_aliases(CheckProgram* program, CheckProgramTargetEvents* events, uint8_t* needed, bool scalar, Arena* output, Arena* scratch)
+static bool check_program_aliases(CheckProgram* program, CheckProgramTargetEvents* events, uint8_t* needed, Arena* output, Arena* scratch)
 {
     const CheckInput* input = program->input;
     const uint64_t mark = scratch->length;
@@ -569,7 +569,7 @@ static uint32_t check_program_label_member(const uint32_t* groups, uint32_t coun
 // Cost: nothing in a unit without asm labels with linkage. With them (glibc's headers' redirections), each labelled
 // object is sorted once by object and by its label's hash; the unit's declarations are scanned, 64 tokens at a time,
 // only where a label is also an identifier of the unit or names two objects, which glibc's redirections rarely are.
-static bool check_program_label_merges(CheckProgram* program, const CheckProgramTargetEvents* events, bool scalar, Arena* output, Arena* scratch)
+static bool check_program_label_merges(CheckProgram* program, const CheckProgramTargetEvents* events, Arena* output, Arena* scratch)
 {
     const CheckInput* input = program->input;
     const Parser* parser = program->parser;

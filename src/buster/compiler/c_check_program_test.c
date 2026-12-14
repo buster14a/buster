@@ -258,7 +258,7 @@ static uint32_t check_test_program_openings_definition(const CheckInput* input, 
     for (uint32_t token = 0; token < input->token_count; token += 1)
     {
         if (check_sparse_get(input->body_declarations, token) != BUSTER_CHECK_NONE &&
-            (input->deferred_tokens == NULL || input->deferred_tokens[token] == 0 || input->node_bodies))
+            (input->deferred_tokens == NULL || input->deferred_tokens[token] == 0))
         {
             openings[count++] = token;
         }
@@ -792,10 +792,8 @@ static void check_test_program_source(CheckTest* test, const char* source, const
 static bool check_test_program_function(const Tier0Function* a, const Tier0Function* b);
 // The program fixtures whose lowering the source rows' lowering compared.
 static uint32_t check_test_program_expansions;
-static void check_test_constant_conversion_lowered(CheckTest* test, const char* name, const CheckProgramLowered lowered[2], const CheckProgram* program, Arena* output,
-                                                   Arena* scratch);
-static void check_test_branch_condition_lowered(CheckTest* test, const char* name, const CheckProgramLowered lowered[2], const CheckProgram* program, Arena* output,
-                                                Arena* scratch);
+static void check_test_constant_conversion_lowered(CheckTest* test, const char* name, const CheckProgramLowered lowered[2], Arena* scratch);
+static void check_test_branch_condition_lowered(CheckTest* test, const char* name, const CheckProgramLowered lowered[2]);
 
 // The bodies fixture's columns, and those of a unit of many small bodies, each with a switch, its own labels of one name,
 // a goto back, and an empty body and a label alone among them; then the bodies fixture compiled and run against clang.
@@ -2268,7 +2266,6 @@ static void check_test_program_source_native_bounds(CheckTest* test, const char*
             .identifiers = &identifiers,
             .initializer_references = data.references,
             .initializer_reference_count = data.reference_count,
-            
             .return_flow_work = &return_flow_work,
             .region_target_work = &region_target_work,
             .statement_walk_work = &statement_walk_work,
@@ -2318,7 +2315,7 @@ static void check_test_program_source_native_bounds(CheckTest* test, const char*
             // node's must be the definition's, check_program_return_node at every node in order.
             const uint64_t facts_mark = scratch.length;
             const uint8_t* exact = check_test_return_facts_definition(&program, &scratch);
-            const uint8_t* sparse = check_program_return_facts(&program, &scratch, NULL, false);
+            const uint8_t* sparse = check_program_return_facts(&program, &scratch, NULL);
             snprintf(description, sizeof(description), "%s: the return facts' walk gives every node the definition's facts", name);
             check_test_expect(test, input.graph.count == 0 || (exact != NULL && sparse != NULL && memcmp(exact, sparse, input.graph.count) == 0), description);
             CheckReturnFacts cached = { 0 };
@@ -2511,24 +2508,16 @@ static void check_test_program_source_native_bounds(CheckTest* test, const char*
                 check_test_expect(test, divides == 0 && shifts != 0 && masks != 0 && (!signed_powers || dups != 0),
                                   signed_powers ? "signed constant powers of two and pointer differences lower without division on both paths"
                                                 : "unsigned constant powers of two lower to shifts/masks on both paths without division");
-                CheckProgramLowered templated = { 0 };
-                bool same = check_program_lower_templates(&templated, &program, true, &output, &scratch) && templated.count == lower[0].count &&
-                            templated.template_mismatches == 0;
-                for (uint32_t b = 0; same && b < templated.count; b += 1)
-                {
-                    same = check_test_program_function(templated.functions + b, lower[0].functions + b);
-                }
-                check_test_expect(test, same, "experimental node templates retain the exact power-of-two task stream");
             }
-            // #2678's fixtures: their constants' conversions folded, on both lowerings and by the node templates.
+            // #2678's fixtures: their constants' conversions folded.
             if (strcmp(name, "constant-conversions") == 0 || strcmp(name, "constant-conversion-code") == 0 || strcmp(name, "constant-conversion-controls") == 0)
             {
-                check_test_constant_conversion_lowered(test, name, lower, &program, &output, &scratch);
+                check_test_constant_conversion_lowered(test, name, lower, &scratch);
             }
-            // #2883's fixtures: their conditions' `&&` and `||` written as branches, on both lowerings and by the node templates.
+            // #2883's fixtures: their conditions' `&&` and `||` written as branches.
             if (strncmp(name, "branch-condition-", sizeof("branch-condition-") - 1) == 0)
             {
-                check_test_branch_condition_lowered(test, name, lower, &program, &output, &scratch);
+                check_test_branch_condition_lowered(test, name, lower);
             }
             for (uint32_t p = 0; p < 2; p += 1)
             {
@@ -2852,17 +2841,6 @@ static void check_test_program_initializer_facts(CheckTest* test)
         }
         check_test_expect(test, pooled && scratch.length == 0,
                           "initializer pools follow selected body controls, including shared clone controls");
-        const uint32_t listed[] = { 10, 11, 11, COUNT };
-        program.initialize_list = listed;
-        program.initialize_list_count = 4;
-        pools = (CheckLowerInitializers){ 0 };
-        pooled = check_lower_init_pools(&pools, &program, facts, types.table.types.count, &output, &scratch) && pools.count == 2;
-        for (uint32_t i = 0; pooled && i < COUNT; i += 1)
-        {
-            pooled = pools.first[i + 1] - pools.first[i] == (i == 10 || i == 11);
-        }
-        check_test_expect(test, pooled && scratch.length == 0,
-                          "a provisional initializer list replaces body controls and deduplicates its plans");
         scratch.capacity = 65536;
     }
     arena_release(&scratch);
@@ -3177,7 +3155,7 @@ static void check_test_program_boundary_target(CheckTest* test, const char* sour
         }
         if (ready)
         {
-            const CheckProgramOptions options = { .initializers = &plans, .asms = &asms, .identifiers = &identifiers, 
+            const CheckProgramOptions options = { .initializers = &plans, .asms = &asms, .identifiers = &identifiers,
                                                   .target = pp_options.target, .predefines = &predefines };
             CheckProgram program = { 0 };
             const bool built = check_program(&program, &parser, &input, &stream, &types.table, options, &output, &scratch);
@@ -3209,7 +3187,7 @@ static void check_test_program_boundary_target(CheckTest* test, const char* sour
                     const uint64_t scratch_mark = scratch.length;
                     CheckLowerShared shared = { 0 };
                     CheckProgramLowered prepared = { 0 };
-                    const bool prepared_ok = check_lower_prepare(&shared, &prepared, &program, path == 0, false, false, false, &output, &scratch);
+                    const bool prepared_ok = check_lower_prepare(&shared, &prepared, &program, path == 0, false, false, &output, &scratch);
                     if (program.body_count == 0)
                     {
                         check_test_expect(test, prepared_ok && shared.table.capacity == 0 && shared.table.rows == 0,
@@ -3329,7 +3307,7 @@ static void check_test_program_tables(CheckTest* test, const char* source, const
                            check_graph_run(&types.table, &input.graph, &input_arena, &scratch, &checking, &stream) && stream.report_count == 0 &&
                            check_initializers_run(&plans, &input, &stream, &parser, &types.table, &input_arena, &scratch) &&
                            check_asms_run(&asms, &input, &stream, &types.table, &input_arena, &scratch);
-        const CheckProgramOptions options = { .initializers = &plans, .asms = &asms, .identifiers = &identifiers};
+        const CheckProgramOptions options = { .initializers = &plans, .asms = &asms, .identifiers = &identifiers };
         const bool lowered_ok = ready && check_program(&program, &parser, &input, &stream, &types.table, options, &output, &scratch) &&
                                 check_program_lower(&lowered, &program, path == 0, &output, &scratch);
         char description[256];
@@ -4012,7 +3990,7 @@ static void check_test_program_return_marks(CheckTest* test)
         {
             const bool size = path >= 2;
             members[1] = size ? CBUILTIN_OBJECT_SIZE : CBUILTIN_CONSTANT_P;
-            const uint8_t* query_facts = check_program_return_facts(&program, &scratch, NULL, (path & 1) == 0);
+            const uint8_t* query_facts = check_program_return_facts(&program, &scratch, NULL);
             check_test_expect(test, query_facts != NULL && query_facts[0] == BUSTER_CHECK_RETURN_STOPS &&
                                    query_facts[1] == (size ? 0 : BUSTER_CHECK_RETURN_STOPS),
                               "a query returns: constant_p's terminating operand ends the path, object_size's is left out");

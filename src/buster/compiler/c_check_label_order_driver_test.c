@@ -57,7 +57,6 @@ static void check_test_driver_label_order(CheckTest* test, const char* clang, co
                     }
                     if (mode >= 4)
                     {
-                        arguments[count++] = "--deferred-bodies";
                         arguments[count++] = "--lanes";
                         arguments[count++] = mode == 4 ? "1" : "3";
                     }

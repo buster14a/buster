@@ -439,7 +439,6 @@ static void check_test_request_program_options(CheckTest* test)
             .initializers = &initializers,
             .initializer_references = references,
             .initializer_reference_count = 1,
-            
             .lifetimes = true,
             .unselected_operands = true,
             .target = { .features = UINT64_MAX },

@@ -32,7 +32,7 @@ static void check_test_kr_sequence(const char* text, char* sequence, uint32_t ca
     sequence[used] = 0;
 }
 
-static void check_test_driver_kr_policy(CheckTest* test, const char* clang, const char* executable, const char* directory, bool lazy)
+static void check_test_driver_kr_policy(CheckTest* test, const char* clang, const char* executable, const char* directory)
 {
     static const char definition[] = "int f(a)int a;{return a;}\n";
     static const char atomic_definition[] = "int f(a,b,c,p)_Atomic(short) a;_Atomic(unsigned char) b;_Atomic(float) c;_Atomic(int*) p;"
@@ -170,10 +170,6 @@ static void check_test_driver_kr_policy(CheckTest* test, const char* clang, cons
                               check_test_implicit_count(expected, ": error:") == cases[c].errors &&
                               (cases[c].warnings + cases[c].errors == 0 || deprecated || arity_warning),
                               "Clang establishes the independent K&R policy status and exact counts");
-            if (lazy)
-            {
-                arguments[count++] = "-flazy-system-headers";
-            }
             for (uint32_t scalar = 0; scalar < 2; scalar += 1)
             {
                 char* actual = NULL;

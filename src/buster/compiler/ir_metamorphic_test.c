@@ -153,7 +153,7 @@ static bool ir_meta_resource_contracts(IrMetaTally* tally, const IrFunction* fun
     memset(&unpublished, 0x5a, sizeof(unpublished));
     const IrFunction unchanged = unpublished;
     bool changed = false;
-    const IrMetaFailure rebuilt = ir_meta_transform(function, 0, false, arenas + 1, arenas + 3, &unpublished, &changed);
+    const IrMetaFailure rebuilt = ir_meta_transform(function, 0, arenas + 1, arenas + 3, &unpublished, &changed);
     valid = ir_meta_expect(tally, rebuilt == IR_META_RESOURCE && memcmp(&unpublished, &unchanged, sizeof(unpublished)) == 0 &&
                           arenas[1].length == 16 && arenas[3].length == 16,
                           "source-verifier exhaustion remains resource failure during rebuilding") && valid;
@@ -207,7 +207,6 @@ static IrMetaFailure ir_meta_contracts(IrMetaTally* tally, Arena* source, Arena*
     {
         uint32_t map[33];
         uint32_t vector[35];
-        uint32_t scalar[35];
         uint8_t masks[33];
         for (uint32_t i = 0; i < 33; i += 1)
         {
@@ -217,16 +216,14 @@ static IrMetaFailure ir_meta_contracts(IrMetaTally* tally, Arena* source, Arena*
         for (uint32_t i = 0; i < 35; i += 1)
         {
             vector[i] = i < count && masks[i] != 0 ? i : UINT32_MAX;
-            scalar[i] = vector[i];
         }
-        ir_meta_remap_column(vector, masks, 1, count, map, false);
-        ir_meta_remap_column(scalar, masks, 1, count, map, true);
-        bool exact = memcmp(vector, scalar, sizeof(vector)) == 0;
+        ir_meta_remap_column(vector, masks, 1, count, map);
+        bool exact = true;
         for (uint32_t i = 0; exact && i < 35; i += 1)
         {
             exact = vector[i] == (i < count && masks[i] != 0 ? 32 - i : UINT32_MAX);
         }
-        valid = ir_meta_expect(tally, exact, "scalar/vector masked ID remapping preserves logical tails and inactive indices") && valid;
+        valid = ir_meta_expect(tally, exact, "masked ID remapping preserves logical tails and inactive indices") && valid;
     }
     const long page = sysconf(_SC_PAGESIZE);
     void* mapping = page > 0 ? mmap(NULL, (uint64_t)page * 7, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) : MAP_FAILED;
@@ -253,7 +250,7 @@ static IrMetaFailure ir_meta_contracts(IrMetaTally* tally, Arena* source, Arena*
             column[i] = masks[i] != 0 ? i : UINT32_MAX;
             expected[i] = masks[i] != 0 ? 32 - i : UINT32_MAX;
         }
-        ir_meta_remap_column(column, masks, 1, count, map, false);
+        ir_meta_remap_column(column, masks, 1, count, map);
         const bool exact = count == 0 || memcmp(column, expected, (uint64_t)count * 4) == 0;
         valid = ir_meta_expect(tally, exact, "masked loads/gathers/stores never cross inaccessible logical tails") && valid;
     }
@@ -271,7 +268,7 @@ static IrMetaFailure ir_meta_contracts(IrMetaTally* tally, Arena* source, Arena*
     {
         bool changed = false;
         IrFunction bad = { 0 };
-        ready = ir_meta_transform(&function, 0, false, output, scratch, &bad, &changed) == IR_META_OK;
+        ready = ir_meta_transform(&function, 0, output, scratch, &bad, &changed) == IR_META_OK;
         valid = ir_meta_expect(tally, ready && !changed, "identity rebuilding preserves a verified function") && valid;
         if (ready)
         {
@@ -305,7 +302,7 @@ static IrMetaFailure ir_meta_contracts(IrMetaTally* tally, Arena* source, Arena*
             IrFunction unpublished;
             memset(&unpublished, 0x5a, sizeof(unpublished));
             const IrFunction untouched = unpublished;
-            const IrMetaFailure built = ir_meta_transform(&function, 3, true, &tiny, scratch, &unpublished, &changed);
+            const IrMetaFailure built = ir_meta_transform(&function, 3, &tiny, scratch, &unpublished, &changed);
             valid = ir_meta_expect(tally, built == IR_META_RESOURCE && tiny.length == tiny_mark && memcmp(&unpublished, &untouched, sizeof(unpublished)) == 0 &&
                                   scratch->length == scratch_mark, "failed rebuilding leaves arenas and the unpublished view unchanged") && valid;
             valid = ir_meta_artifact_contracts(tally, &function, scratch, &resource) && valid;

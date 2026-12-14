@@ -91,7 +91,6 @@ static void check_test_driver_repaired_view(CheckTest* test, const char* clang, 
                     else if (mode_lanes[mode] != NULL)
                     {
                         at = compile_count;
-                        compile[at++] = "--deferred-bodies";
                         compile[at++] = "--lanes";
                         compile[at++] = (char*)mode_lanes[mode];
                         compile[at] = NULL;

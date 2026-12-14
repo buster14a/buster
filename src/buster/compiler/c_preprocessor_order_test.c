@@ -43,7 +43,6 @@ struct PPOrderTest
     PPOrderOutput* outputs;
     uint64_t seed;
     bool reverse;
-    bool scalar;
 };
 
 static void pp_order_release(PPOrderOutput* output)
@@ -222,10 +221,9 @@ static bool pp_test_id_order(const char* directory, uint64_t seed)
     test.reference = reference;
     test.outputs = outputs;
     test.seed = seed;
-    for (uint32_t mode = 0; result && mode < 4; mode += 1)
+    for (uint32_t mode = 0; result && mode < 2; mode += 1)
     {
-        test.scalar = mode >= 2;
-        test.reverse = (mode & 1) != 0;
+        test.reverse = mode != 0;
         for (uint32_t c = 0; result && c < BUSTER_ARRAY_LENGTH(counts); c += 1)
         {
             result = lane_run(counts[c], pp_order_lane, &test, 0);

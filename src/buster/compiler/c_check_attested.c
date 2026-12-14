@@ -115,16 +115,6 @@ typedef enum CheckAttestedPass
     CHECK_ATTESTED_PASSES,
 } CheckAttestedPass;
 
-static const char* const check_attested_pass_names[CHECK_ATTESTED_PASSES] =
-{
-    "lists",
-    "own-hashes",
-    "literals",
-    "chain",
-    "reach",
-    "marks",
-};
-
 // What became of a declaration, the first that holds in this order.
 typedef enum CheckAttestedOutcome
 {
@@ -2851,7 +2841,7 @@ static bool check_attested_input(CheckAttested* census, CheckInput* input, const
     }
     census->events_checked = false;
     census->reading = parser;
-    return check_input_run(input, parser, pp, types, arena, scratch, complete_translation_unit, original_end, deferred_tokens, CHECK_INPUT_BINDINGS_DEFAULT, 0, false, true,
+    return check_input_run(input, parser, pp, types, arena, scratch, complete_translation_unit, original_end, deferred_tokens, CHECK_INPUT_BINDINGS_DEFAULT, false, true,
                            true, census);
 }
 
@@ -3773,7 +3763,7 @@ static bool check_attested_read(CheckAttested* attested, CheckInput* input, cons
     const Parser* const read = attested->viewing ? &attested->view : parser;
     attested->reading = read;
     return check_input_run(input, read, pp, types, arena, scratch, complete_translation_unit, attested->viewing ? read->tokens.count : original_end, deferred_tokens,
-                           CHECK_INPUT_BINDINGS_DEFAULT, 0, false, true, true, attested);
+                           CHECK_INPUT_BINDINGS_DEFAULT, false, true, true, attested);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -4485,80 +4475,6 @@ static void check_attested_after(CheckAttested* census, const Parser* parser, Pr
     arena_pop_to(&census->unit_arena, mark);
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// The report and the command.
-
-static double check_attested_share(uint64_t part, uint64_t whole)
-{
-    return whole != 0 ? 100.0 * (double)part / (double)whole : 0.0;
-}
-
-static void check_attested_report(const CheckAttested* census)
-{
-    const uint64_t definitions = census->outcome_tokens[CHECK_ATTESTED_DEFINITION_ROOT];
-    const uint64_t outside = census->declaration_tokens - definitions;
-    const uint64_t skipped = census->outcome_tokens[CHECK_ATTESTED_SKIPPED];
-    printf("attested: units=%" PRIu64 " failed=%" PRIu64 " without-passes=%" PRIu64 " with-unplaced-diagnostics=%" PRIu64 " tokens=%" PRIu64 " failed-tokens=%" PRIu64 "\n",
-           census->units_observed, census->units_failed, census->units_without_passes, census->units_unplaced, census->tokens, census->failed_tokens);
-    printf("attested: declarations=%" PRIu64 " tokens=%" PRIu64 " outside-definitions=%" PRIu64 " memo=%" PRIu64 "\n", census->declarations, census->declaration_tokens, outside,
-           census->memo_count);
-    printf("attested: skippable declarations=%" PRIu64 " tokens=%" PRIu64 " (%.2f%% of the tokens outside definitions, %.2f%% of all)\n",
-           census->outcome_declarations[CHECK_ATTESTED_SKIPPED], skipped, check_attested_share(skipped, outside), check_attested_share(skipped, census->tokens));
-    for (uint32_t o = 0; o < CHECK_ATTESTED_OUTCOMES; o += 1)
-    {
-        printf("attested: outcome=%s declarations=%" PRIu64 " tokens=%" PRIu64 " (%.2f%% of the tokens outside definitions)\n", check_attested_outcome_names[o],
-               census->outcome_declarations[o], census->outcome_tokens[o], o == CHECK_ATTESTED_DEFINITION_ROOT ? 0.0 : check_attested_share(census->outcome_tokens[o], outside));
-    }
-    printf("attested: hits=%" PRIu64 " tokens=%" PRIu64 " contradictions=%" PRIu64 " tokens=%" PRIu64 "\n", census->hits_total, census->hit_tokens, census->contradictions,
-           census->contradiction_tokens);
-    printf("attested: events declares=%" PRIu64 " unlisted=%" PRIu64 " completions-unlisted=%" PRIu64 " uses=%" PRIu64 " unlisted-uses=%" PRIu64 "\n", census->declare_events,
-           census->unlisted_declares, census->unlisted_completions, census->use_events, census->unlisted_uses);
-    printf("attested: diagnostics=%" PRIu64 " unplaced=%" PRIu64 "\n", census->diagnostics, census->unplaced_diagnostics);
-    printf("attested: completions=%" PRIu64 " names=%" PRIu64 " listers=%" PRIu64 " (of every run of the passes)\n", census->completions, census->completion_names,
-           census->listers);
-    if (census->twins)
-    {
-        printf("attested: twins differences=%" PRIu64 "\n", census->twin_differences);
-    }
-    printf("attested: literals=%" PRIu64 " spelled=%" PRIu64 " range-searches=%" PRIu64 " (of every run of the passes)\n", census->literal_count, census->spelled_literals,
-           census->range_searches);
-    printf("attested: lists cached=%" PRIu64 " made=%" PRIu64 " kept=%" PRIu64 " pool-entries=%" PRIu64 " (of every run of the passes)\n", census->list_hits, census->list_misses,
-           census->list_count, census->list_pool_length);
-    printf("attested: trees cached=%" PRIu64 " made=%" PRIu64 " kept=%" PRIu64 " pool-words=%" PRIu64 " mismatches=%" PRIu64 "\n", census->tree_hits, census->tree_made,
-           census->tree_kept, census->tree_pool_length, census->tree_mismatches);
-    uint64_t all = 0;
-    uint64_t first_all = 0;
-    uint64_t ticks = 0;
-    const double tokens = census->pass_tokens != 0 ? (double)census->pass_tokens : 1.0;
-    for (uint32_t p = 0; p < CHECK_ATTESTED_PASSES; p += 1)
-    {
-        printf("attested: pass=%s cycles=%" PRIu64 " per-token=%.2f first-run=%.2f ticks-per-token=%.2f branch-misses-per-token=%.3f first-run=%.3f "
-               "l1d-misses-per-token=%.3f first-run=%.3f\n",
-               check_attested_pass_names[p], census->pass_cycles[p], (double)census->pass_cycles[p] / tokens, (double)census->first_cycles[p] / tokens,
-               (double)census->pass_ticks[p] / tokens, (double)census->least_events[p][CHECK_ATTESTED_BRANCH_MISSES] / tokens,
-               (double)census->first_events[p][CHECK_ATTESTED_BRANCH_MISSES] / tokens, (double)census->least_events[p][CHECK_ATTESTED_DATA_MISSES] / tokens,
-               (double)census->first_events[p][CHECK_ATTESTED_DATA_MISSES] / tokens);
-        all += census->pass_cycles[p];
-        first_all += census->first_cycles[p];
-        ticks += census->pass_ticks[p];
-    }
-    printf("attested: passes cycles=%" PRIu64 " tokens=%" PRIu64 " per-token=%.2f first-run=%.2f ticks-per-token=%.2f counted=%s runs=%u\n", all, census->pass_tokens,
-           (double)all / tokens, (double)first_all / tokens, (double)ticks / tokens, census->counted ? "yes" : "no", census->passes);
-}
-
-static bool check_attested_number(const char* text, uint32_t* result)
-{
-    uint64_t value = 0;
-    bool valid = text != NULL && *text != 0;
-    for (const char* c = text; valid && *c != 0; c += 1)
-    {
-        valid = *c >= '0' && *c <= '9' && value <= 1000000;
-        value = value * 10 + (uint64_t)(*c - '0');
-    }
-    *result = (uint32_t)value;
-    return valid && value <= 1000000;
-}
-
 static bool check_attested_open(CheckAttested* census)
 {
     for (uint32_t c = 0; c < CHECK_ATTESTED_COUNTERS; c += 1)
@@ -4636,11 +4552,8 @@ static void check_attested_close(CheckAttested* census)
     arena_release(&census->tree_pool_arena);
 }
 
-// The command of `count` arguments (compile options and files) run as `--lanes 1` runs it, with `census` beside it, and
-// its report on stdout after the units' diagnostics, but where `quiet`: the command's status, 1 where it failed, the
-// census ran out of room or observed no unit. The arguments may not set the lanes, which are the census's: one, whose
-// units share the memo, as the design's lane does.
-static int check_attested_run(CheckAttested* census, int count, char** arguments, bool quiet)
+// Runs `count` compile arguments on one lane with `census` observing each unit, for c_check_attested_test.c.
+static __attribute__((unused)) int check_attested_run(CheckAttested* census, int count, char** arguments)
 {
     char** forwarded = calloc((size_t)count + 3, sizeof(char*));
     bool valid = forwarded != NULL && count != 0;
@@ -4648,8 +4561,7 @@ static int check_attested_run(CheckAttested* census, int count, char** arguments
     {
         const char* argument = arguments[i];
         valid = strcmp(argument, "--lanes") != 0 && strncmp(argument, "--lanes=", 8) != 0 && strcmp(argument, "--lane-cpus") != 0 &&
-                strncmp(argument, "--lane-cpus=", 12) != 0 && strcmp(argument, "--worker-budget") != 0 && strncmp(argument, "--worker-budget=", 16) != 0 &&
-                strcmp(argument, "--deferred-bodies") != 0;
+                strncmp(argument, "--lane-cpus=", 12) != 0 && strcmp(argument, "--worker-budget") != 0 && strncmp(argument, "--worker-budget=", 16) != 0;
         forwarded[i] = arguments[i];
     }
     int result = 1;
@@ -4663,10 +4575,6 @@ static int check_attested_run(CheckAttested* census, int count, char** arguments
         result = run_check_command_mode(count + 2, forwarded, true, true);
         check_driver_attested = NULL;
         fflush(stderr);
-        if (!quiet)
-        {
-            check_attested_report(census);
-        }
         fflush(stdout);
         result = result == 0 && !census->failed && census->units_observed != 0 && census->twin_differences == 0 ? 0 : 1;
     }
@@ -4676,36 +4584,6 @@ static int check_attested_run(CheckAttested* census, int count, char** arguments
     }
     free(forwarded);
     return valid ? result : 2;
-}
-
-// measure-attested [--list N] [--passes N] [compile options] file...: the census's options, then check_attested_run.
-static __attribute__((unused)) int run_attested_census(int count, char** arguments)
-{
-    CheckAttested census = { .passes = 1 };
-    int first = 0;
-    bool valid = true;
-    bool options = true;
-    while (valid && options && first < count)
-    {
-        const char* argument = arguments[first];
-        options = strcmp(argument, "--list") == 0 || strcmp(argument, "--passes") == 0 || strcmp(argument, "--twins") == 0;
-        census.twins |= strcmp(argument, "--twins") == 0;
-        if (strcmp(argument, "--list") == 0)
-        {
-            valid = first + 1 < count && check_attested_number(arguments[first + 1], &census.list);
-        }
-        else if (strcmp(argument, "--passes") == 0)
-        {
-            valid = first + 1 < count && check_attested_number(arguments[first + 1], &census.passes) && census.passes != 0 && census.passes <= 100;
-        }
-        first += !options ? 0 : strcmp(argument, "--twins") == 0 ? 1 : 2;
-    }
-    const int status = valid ? check_attested_run(&census, count - first, arguments + first, false) : 2;
-    if (status == 2)
-    {
-        fprintf(stderr, "usage: compiler measure-attested [--list N] [--passes N] [--twins] [compile options] file...\n");
-    }
-    return status == 0 ? 0 : 1;
 }
 
 #endif

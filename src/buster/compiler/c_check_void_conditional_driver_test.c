@@ -78,7 +78,7 @@ static void check_test_driver_void_conditionals(CheckTest* test, const char* cla
             char reference[4096] = { 0 };
             int oracle = -1;
             bool reference_fits = false;
-            for (uint32_t route = 0; written && route < 4; route += 1)
+            for (uint32_t route = 0; written && route < 3; route += 1)
             {
                 char* arguments[18] = { (char*)(route == 0 ? clang : executable != NULL ? executable : "/proc/self/exe"),
                                         "-std=gnu17", "-fsyntax-only", "-fno-caret-diagnostics", "-fno-color-diagnostics",
@@ -90,14 +90,6 @@ static void check_test_driver_void_conditionals(CheckTest* test, const char* cla
                 }
                 if (route == 2)
                 {
-                }
-                else if (route == 3)
-                {
-                    arguments[used++] = "--deferred-bodies";
-                    arguments[used++] = "--lanes";
-                    arguments[used++] = "2";
-                    arguments[used++] = "--worker-budget";
-                    arguments[used++] = "2";
                 }
                 arguments[used] = NULL;
                 char* text = NULL;

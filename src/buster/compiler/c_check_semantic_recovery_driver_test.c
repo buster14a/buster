@@ -102,12 +102,11 @@ static void check_test_driver_attribute_recovery(CheckTest* test, const char* cl
                     if (mode == 2)
                     {
                         arguments[2] = "-c";
-                        arguments[7] = "--deferred-bodies";
-                        arguments[8] = "--lanes";
-                        arguments[9] = "2";
-                        arguments[10] = "-o";
-                        arguments[11] = object;
-                        arguments[12] = NULL;
+                        arguments[7] = "--lanes";
+                        arguments[8] = "2";
+                        arguments[9] = "-o";
+                        arguments[10] = object;
+                        arguments[11] = NULL;
                         preserved = parse_test_write(object, sentinel, sizeof(sentinel) - 1);
                     }
                     char* actual = NULL;
@@ -153,8 +152,8 @@ static void check_test_driver_attribute_recovery(CheckTest* test, const char* cl
 #include "c_check_suppress_recovery_driver_test.c"
 // #2449: a repeated function definition with an alias retains both declaration and body conflicts around the
 // alias handler's error. Original runtime cases include the neighbouring valid and one-error forms, late attributes,
-// C23 spelling and macros. Every rejected compile preserves an existing output, through either reader and deferred
-// bodies, while the valid alias still compiles.
+// C23 spelling and macros. Every rejected compile preserves an existing output, through either reader and multiple
+// lanes, while the valid alias still compiles.
 static void check_test_driver_alias_redefinition(CheckTest* test, const char* clang, const char* executable, const char* directory)
 {
     char source[PATH_MAX];
@@ -195,7 +194,6 @@ static void check_test_driver_alias_redefinition(CheckTest* test, const char* cl
                     }
                     if (mode >= 4)
                     {
-                        actual_arguments[count++] = "--deferred-bodies";
                         actual_arguments[count++] = "--lanes";
                         actual_arguments[count++] = mode == 4 ? "1" : "3";
                     }
@@ -1601,7 +1599,6 @@ static void check_test_driver_semantic_recovery(CheckTest* test, const char* cla
                     else if (mode_lanes[mode] != NULL)
                     {
                         at = compile_count;
-                        compile[at++] = "--deferred-bodies";
                         compile[at++] = "--lanes";
                         compile[at++] = (char*)mode_lanes[mode];
                         compile[at] = NULL;

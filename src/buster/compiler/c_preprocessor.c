@@ -400,26 +400,6 @@ struct PPOptions
     // #1038's stages 2 and 4), timed and checked against the walk's graph. benchmark-checker-bindings sets it with
     // expression_timing.
     bool expression_numbering;
-    // --node-window takes eligible full expressions before the coded walk.
-    bool node_window;
-    // --node-window-assignments also considers discarded local assignments.
-    bool node_window_assignments;
-    bool node_window_constants;
-    // The node machine's front in the shadow (c_check_node_machine_front.c, #2524): its records made beside the coded
-    // walk's nodes and compared with them (CheckInput.node_front). 1: after the walk acted at a chunk; 2: before it, where
-    // the machine would run; with 4, the lean front; with 8, its arrays touched beforehand (BUSTER_NODE_FRONT_*). Off in
-    // every compile; measure-node-machine --shadow sets it for --front, --front-first, --front-lean and --front-warm.
-    uint8_t node_front;
-    // What else runs at reader time on the front's expressions, in the shadow (BUSTER_NODE_READER_*,
-    // c_check_node_machine_reader.c): 1, the census's set and silence tests after T; 2, T's rows and rules checked against
-    // the action there. Off in every compile; measure-node-machine --shadow sets it for --front-tests and, with --verify,
-    // for the check.
-    uint32_t node_reader;
-    // --node-bodies under a test's switch (BUSTER_TEST_NODE_BODIES=N:K): of the bodies the producer takes, the compile
-    // takes those whose place among them, modulo `node_bodies_modulus`, is `node_bodies_residue`; every one where the
-    // modulus is 0.
-    uint32_t node_bodies_modulus;
-    uint32_t node_bodies_residue;
     // Keep where the expansions that can start a line start in the output (PPExpansionStart), which -E's line markers
     // need to place them: the printer can't print markers for a run without them.
     bool expansion_starts;

@@ -2375,79 +2375,11 @@ static bool check_test_tier1_quoted(char* out, size_t size, const char* path)
     return true;
 }
 
-// --tier1-schedule (#172): the rematerialization fixture, its loops' loads, stores, multiplications and flags, compiled by
-// each path with each scheduling variant. --verify (always the builds') checks every scheduled block against the scalar
-// reference (tier1_schedule_verify after allocation, tier1_schedule_ir_verify before selection); each executable must print
-// clang's build's output, and the report must say records or instructions moved, which a dropped option would not. The
-// postallocation variant only permutes records, so its record count is the plain build's.
-static void check_test_driver_tier1_schedule(CheckTest* test, const char* clang, const char* executable, const char* directory)
-{
-    char source[512];
-    char reference[512];
-    snprintf(source, sizeof(source), "%s/tier1-schedule.c", directory);
-    snprintf(reference, sizeof(reference), "%s/tier1-schedule-clang", directory);
-    const bool written = parse_test_write(source, check_test_tier1_remat_source, sizeof(check_test_tier1_remat_source) - 1);
-    char* clang_arguments[] = { (char*)clang, "-O0", "-o", reference, source, NULL };
-    char* clang_text = NULL;
-    const bool referenced = written && check_test_driver_spawn(clang_arguments, &clang_text) == 0;
-    free(clang_text);
-    char expected[256] = { 0 };
-    const bool ran = referenced && check_test_driver_capture(reference, expected, sizeof(expected)) && expected[0] != 0;
-    check_test_expect(test, ran, "clang's build of the scheduling fixture runs");
-    static const char* const variants[3] = { NULL, "--tier1-schedule=post", "--tier1-schedule=pre" };
-    for (uint32_t path = 0; ran && path < 2; path += 1)
-    {
-        uint64_t records[3] = { 0 };
-        uint64_t moved[3] = { 0 };
-        for (uint32_t v = 0; v < 3; v += 1)
-        {
-            char output[512];
-            snprintf(output, sizeof(output), "%s/tier1-schedule-%u-%u", directory, path, v);
-            char* arguments[12] = { (char*)executable, "--tier1", "--tier1-report", "--verify" };
-            uint32_t count = 4;
-            if (variants[v] != NULL)
-            {
-                arguments[count++] = (char*)variants[v];
-            }
-            if (path != 0)
-            {
-            }
-            arguments[count++] = "-o";
-            arguments[count++] = output;
-            arguments[count++] = source;
-            arguments[count] = NULL;
-            char* text = NULL;
-            const int status = check_test_driver_spawn(arguments, &text);
-            const bool reported = check_test_tier1_field(text, "records", &records[v]) && check_test_tier1_field(text, "schedule_moved", &moved[v]);
-            uint64_t internal = 1;
-            const bool clean = check_test_tier1_field(text, "internal_failures", &internal) && internal == 0;
-            if (status != 0 && text != NULL)
-            {
-                fprintf(stderr, "%s", text);
-            }
-            free(text);
-            check_test_expect(test, status == 0 && reported && clean, "each scheduling variant compiles the fixture, every block passing its reference");
-            char actual[256] = { 0 };
-            check_test_expect(test, status == 0 && check_test_driver_capture(output, actual, sizeof(actual)) && strcmp(actual, expected) == 0,
-                              "each scheduling variant's executable prints clang's build's output");
-            unlink(output);
-        }
-        check_test_expect(test, moved[0] == 0 && moved[1] != 0 && moved[2] != 0, "both variants reach Tier 1 and move its code, none without the option");
-        check_test_expect(test, records[1] == records[0], "the postallocation variant permutes records alone");
-        printf("  Tier 1's scheduling, %s path: %" PRIu64 " records, %" PRIu64 " moved after allocation, %" PRIu64 " IR instructions moved before (%" PRIu64 " records)\n",
-               path == 0 ? "vector" : "scalar", records[0], moved[1], moved[2], records[2]);
-    }
-    unlink(source);
-    unlink(reference);
-}
-
 // #4231's fixture: values a vector instruction keeps in the IR's extra array past its direct operands, which the
-// preallocation scheduler and the operand sink move. A vpermi2b's table (#4231's perm.c: a ^ b, which the pre scheduler
-// places after the index's sums) and a scatter's stored row and its mask (placed after the product), and a loop of each
+// operand sink moves. A vpermi2b's table (#4231's perm.c) and a scatter's stored row and its mask, and a loop of each
 // (sink.c: the pointer's increment sinks past the load of the table, or of the row with the mask computed between them).
-// Both passes renamed a, b, c, phis' incomings and calls' arguments alone, so that such a value kept its old number: the
-// pre scheduler's shuffle read another vector, and the sink's loop failed the optimizer's verification (an operand of
-// another type).
+// The pass previously renamed a, b, c, phis' incomings and calls' arguments alone, so that such a value kept its old
+// number and the sink's loop failed the optimizer's verification (an operand of another type).
 static const char check_test_tier1_shuffles_source[] =
     "#include <stdio.h>\n"
     "typedef char V __attribute__((vector_size(16)));\n"
@@ -2547,11 +2479,10 @@ static const char check_test_tier1_shuffles_source[] =
     "    return 0;\n"
     "}\n";
 
-// The shuffles' fixture compiled for x86-64-v4 with VBMI by each scheduling variant under --verify, by the default path
-// (the passes are the IR's, after the checker's paths agree): each executable must print clang's build's, with no
-// internal failure and no function left to Tier 0; without the pre scheduler the sink must move the loops' increments,
-// and the pre scheduler must move instructions.
-static void check_test_driver_tier1_schedule_shuffles(CheckTest* test, const char* clang, const char* executable, const char* directory)
+// The shuffles' fixture compiled for x86-64-v4 with VBMI under --verify: the executable must print clang's build's
+// output, with no internal failure and no function left to Tier 0, and the operand sink must move both loops'
+// increments past instructions keeping values in extra.
+static void check_test_driver_tier1_sink_shuffles(CheckTest* test, const char* clang, const char* executable, const char* directory)
 {
     char source[512];
     char reference[512];
@@ -2565,26 +2496,15 @@ static void check_test_driver_tier1_schedule_shuffles(CheckTest* test, const cha
     char expected[256] = { 0 };
     const bool ran = referenced && check_test_driver_capture(reference, expected, sizeof(expected)) && expected[0] != 0;
     check_test_expect(test, ran, "clang's build of the shuffles' fixture runs");
-    static const char* const variants[3] = { NULL, "--tier1-schedule=post", "--tier1-schedule=pre" };
-    uint64_t moved[3] = { 0 };
-    uint64_t sunk[3] = { 0 };
-    for (uint32_t v = 0; ran && v < 3; v += 1)
+    uint64_t sunk = 0;
+    if (ran)
     {
         char output[512];
-        snprintf(output, sizeof(output), "%s/tier1-shuffles-%u", directory, v);
-        char* arguments[12] = { (char*)executable, "--tier1", "--tier1-report", "--verify", "-march=x86-64-v4", "-mavx512vbmi" };
-        uint32_t count = 6;
-        if (variants[v] != NULL)
-        {
-            arguments[count++] = (char*)variants[v];
-        }
-        arguments[count++] = "-o";
-        arguments[count++] = output;
-        arguments[count++] = source;
-        arguments[count] = NULL;
+        snprintf(output, sizeof(output), "%s/tier1-shuffles", directory);
+        char* arguments[] = { (char*)executable, "--tier1", "--tier1-report", "--verify", "-march=x86-64-v4", "-mavx512vbmi", "-o", output, source, NULL };
         char* text = NULL;
         const int status = check_test_driver_spawn(arguments, &text);
-        const bool reported = check_test_tier1_field(text, "schedule_moved", &moved[v]) && check_test_tier1_field(text, "sunk", &sunk[v]);
+        const bool reported = check_test_tier1_field(text, "sunk", &sunk);
         uint64_t internal = 1;
         uint64_t fallbacks = 1;
         const bool clean = check_test_tier1_field(text, "internal_failures", &internal) && internal == 0 && check_test_tier1_field(text, "fallbacks", &fallbacks) && fallbacks == 0;
@@ -2593,16 +2513,15 @@ static void check_test_driver_tier1_schedule_shuffles(CheckTest* test, const cha
             fprintf(stderr, "%s", text);
         }
         free(text);
-        check_test_expect(test, status == 0 && reported && clean, "each scheduling variant compiles the shuffles by Tier 1, every block passing its reference");
+        check_test_expect(test, status == 0 && reported && clean, "Tier 1 compiles the shuffles fixture with operand sinking passing its reference");
         char actual[256] = { 0 };
         check_test_expect(test, status == 0 && check_test_driver_capture(output, actual, sizeof(actual)) && strcmp(actual, expected) == 0,
-                          "each scheduling variant's shuffles print clang's build's output");
+                          "Tier 1's shuffles print clang's build's output");
         unlink(output);
     }
     // Both loops (the permute's and the scatter's) sink their increment past an instruction keeping values in extra.
-    check_test_expect(test, !ran || (sunk[0] >= 2 && moved[2] != 0), "the sink moves both loops' increments, and the pre scheduler moves instructions");
-    printf("  Tier 1's scheduling of the shuffles: %" PRIu64 " expressions sunk, %" PRIu64 " moved after allocation, %" PRIu64 " IR instructions moved before\n", sunk[0], moved[1],
-           moved[2]);
+    check_test_expect(test, !ran || sunk >= 2, "the sink moves both loops' increments");
+    printf("  Tier 1's operand sink on shuffles: %" PRIu64 " expressions sunk\n", sunk);
     unlink(source);
     unlink(reference);
 }
@@ -2774,7 +2693,7 @@ static const char check_test_tier1_passes_source[] =
     "    return 0;\n"
     "}\n";
 
-// The report's counters of #139's passes (CheckTier1Counts' folded to loads_forwarded, and the inlining's).
+// The report's counters of #139's passes (CheckTier1Counts' folded to gvn_removed, and the inlining's).
 typedef struct CheckTestTier1Passes CheckTestTier1Passes;
 struct CheckTestTier1Passes
 {
@@ -2786,7 +2705,6 @@ struct CheckTestTier1Passes
     uint64_t licm_moved;
     uint64_t sroa_split;
     uint64_t gvn_removed;
-    uint64_t loads_forwarded;
     // --tier1-passes=+unroll's unrolled loops (#2755), from the report's tier1-unroll line, 0 where it has none.
     uint64_t unrolled;
 };
@@ -2829,8 +2747,7 @@ static bool check_test_tier1_passes_build(const char* executable, const char* so
                           check_test_tier1_field(text, "removed_instructions", &counters->removed_instructions) &&
                           check_test_tier1_field(text, "removed_blocks", &counters->removed_blocks) && check_test_tier1_field(text, "merged_blocks", &counters->merged_blocks) &&
                           check_test_tier1_field(text, "licm_moved", &counters->licm_moved) &&
-                          check_test_tier1_field(text, "sroa_split", &counters->sroa_split) && check_test_tier1_field(text, "gvn_removed", &counters->gvn_removed) &&
-                          check_test_tier1_field(text, "loads_forwarded", &counters->loads_forwarded);
+                          check_test_tier1_field(text, "sroa_split", &counters->sroa_split) && check_test_tier1_field(text, "gvn_removed", &counters->gvn_removed);
     counters->unrolled = check_test_tier1_unroll_field(text, "unrolled");
     const bool taken = check_test_tier1_taken(text, &every, 1);
     if (status != 0 && text != NULL)
@@ -2863,7 +2780,7 @@ static void check_test_driver_tier1_passes(CheckTest* test, const char* clang, c
     static const char* const variants[] = {
         "--tier1-passes=-sccp", "--tier1-passes=-dce", "--tier1-passes=-cfg", "--tier1-passes=+licm", "--tier1-passes=+sroa",
         "--tier1-passes=+gvn", "--tier1-passes=-inline", "--tier1-passes=+all", "--tier1-passes=-all", "--tier1-passes=-merge", "--tier1-passes=+unroll",
-        "--tier1-passes=+memory", "--tier1-passes=-hoist", "--tier1-passes=+numbering",
+        "--tier1-passes=-hoist", "--tier1-passes=+numbering",
     };
     for (uint32_t path = 0; ran && path < 2; path += 1)
     {
@@ -2874,12 +2791,11 @@ static void check_test_driver_tier1_passes(CheckTest* test, const char* clang, c
         char actual[256] = { 0 };
         check_test_expect(test, plain_built && check_test_driver_capture(output, actual, sizeof(actual)) && strcmp(actual, expected) == 0,
                           "the passes fixture's default --tier1 build prints clang's build's output, every function Tier 1's");
-        // By default every pass of the pipeline but SROA, the solver and value numbering with memory does something; LICM
+        // By default every pass of the pipeline but SROA, the solver and the unroller does something; LICM
         // under #2719's pressure policy (hoist) moves the fixture's invariant product.
         check_test_expect(test, plain_built && plain.inlined != 0 && plain.folded != 0 && plain.removed_instructions != 0 && plain.removed_blocks != 0 &&
-                                    plain.merged_blocks != 0 && plain.licm_moved != 0 && plain.sroa_split == 0 && plain.gvn_removed == 0 && plain.unrolled == 0 &&
-                                    plain.loads_forwarded == 0,
-                          "the default pipeline inlines, folds, removes, merges and hoists, and runs neither SROA, the solver, the unroller nor value numbering with memory");
+                                    plain.merged_blocks != 0 && plain.licm_moved != 0 && plain.sroa_split == 0 && plain.gvn_removed == 0 && plain.unrolled == 0,
+                          "the default pipeline inlines, folds, removes, merges and hoists, and runs neither SROA, the solver nor the unroller");
         printf("  Tier 1's passes, %s path: inlined %" PRIu64 ", folded %" PRIu64 ", removed %" PRIu64 " instructions and %" PRIu64 " blocks (%" PRIu64 " merged) by default\n",
                path == 0 ? "vector" : "scalar", plain.inlined, plain.folded, plain.removed_instructions, plain.removed_blocks, plain.merged_blocks);
         for (uint32_t v = 0; plain_built && v < BUSTER_ARRAY_LENGTH(variants); v += 1)
@@ -2896,22 +2812,21 @@ static void check_test_driver_tier1_passes(CheckTest* test, const char* clang, c
                                  v == 5   ? with.gvn_removed != 0 :
                                  v == 6   ? with.inlined == 0 :
                                  v == 7   ? with.inlined != 0 && with.folded != 0 && with.merged_blocks != 0 && with.licm_moved != 0 && with.sroa_split != 0 &&
-                                            with.gvn_removed != 0 && with.unrolled != 0 && with.loads_forwarded != 0 :
+                                            with.gvn_removed != 0 && with.unrolled != 0 :
                                  v == 8   ? with.inlined == 0 && with.folded == 0 && with.removed_instructions < plain.removed_instructions && with.merged_blocks == 0 &&
-                                            with.licm_moved == 0 && with.sroa_split == 0 && with.gvn_removed == 0 && with.unrolled == 0 && with.loads_forwarded == 0 :
+                                            with.licm_moved == 0 && with.sroa_split == 0 && with.gvn_removed == 0 && with.unrolled == 0 :
                                  v == 9   ? with.merged_blocks == 0 && with.removed_blocks < plain.removed_blocks :
                                  v == 10  ? with.unrolled != 0 :
-                                 v == 11  ? with.loads_forwarded != 0 :
-                                 v == 12  ? with.licm_moved == 0 :
+                                 v == 11  ? with.licm_moved == 0 :
                                             with.gvn_removed != 0;
             check_test_expect(test, same, variants[v]);
             check_test_expect(test, built && reached, variants[v]);
             if (!(built && reached))
             {
                 printf("  %s, %s path: inlined %" PRIu64 " folded %" PRIu64 " removed %" PRIu64 "/%" PRIu64 " merged %" PRIu64 " licm %" PRIu64 " sroa %" PRIu64 " gvn %" PRIu64
-                       " unrolled %" PRIu64 " forwarded %" PRIu64 "\n",
+                       " unrolled %" PRIu64 "\n",
                        variants[v], path == 0 ? "vector" : "scalar", with.inlined, with.folded, with.removed_instructions, with.removed_blocks, with.merged_blocks,
-                       with.licm_moved, with.sroa_split, with.gvn_removed, with.unrolled, with.loads_forwarded);
+                       with.licm_moved, with.sroa_split, with.gvn_removed, with.unrolled);
             }
         }
         unlink(output);
@@ -4729,7 +4644,6 @@ static void check_test_driver_tier1_asm_control(CheckTest* test, const char* cla
     static const char* const options[] = {
         "--tier1-strict",
         "--tier1-strict",
-        "--tier1-schedule=post",
         "--tier1-passes=+unroll",
     };
     char source[PATH_MAX];
@@ -4889,7 +4803,7 @@ static void check_test_driver_tier1_asm_units(CheckTest* test, const char* clang
 // #2144's register results, including several in one body and mixed GPR/XMM classes, run at both tiers against
 // Clang. Simple kernels must have no frame traffic; the pressure kernel must spill, exercising the same result
 // transfer while other values live in spill slots. Both always_inline wrappers are spliced twice into their caller,
-// including one whose last result is immediately returned, with the pre- and postallocation schedulers as well.
+// including one whose last result is immediately returned.
 static void check_test_driver_tier1_asm_results(CheckTest* test, const char* clang, const char* executable, const char* directory)
 {
     char source[512];
@@ -4915,13 +4829,10 @@ static void check_test_driver_tier1_asm_results(CheckTest* test, const char* cla
     static const struct {
         bool tier1;
         bool rematerialize;
-        const char* schedule;
     } variants[] = {
-        { false, false, NULL },
-        { true, false, NULL },
-        { true, true, NULL },
-        { true, true, "--tier1-schedule=post" },
-        { true, true, "--tier1-schedule=pre" },
+        { false, false },
+        { true, false },
+        { true, true },
     };
     for (uint32_t v = 0; ran && v < BUSTER_ARRAY_LENGTH(variants); v += 1)
     {
@@ -4929,7 +4840,7 @@ static void check_test_driver_tier1_asm_results(CheckTest* test, const char* cla
         if (variants[v].tier1)
         {
             CheckTestTier1Build build;
-            compiled = check_test_tier1_build(executable, source, "", program, variants[v].rematerialize, false, false, false, variants[v].schedule, &build);
+            compiled = check_test_tier1_build(executable, source, "", program, variants[v].rematerialize, false, false, false, NULL, &build);
             // Twelve required functions (the eleven noinline kernels and main), plus any separately emitted
             // always_inline bodies: every emitted function has to receive the code certificate.
             check_test_expect(test, compiled && build.code_certified >= 12 && build.code_uncertified == 0,
@@ -4948,8 +4859,8 @@ static void check_test_driver_tier1_asm_results(CheckTest* test, const char* cla
         }
         char actual[4096] = { 0 };
         char message[256];
-        snprintf(message, sizeof(message), "asm register results: Tier %u, rematerialize %u, schedule %s agrees with Clang", variants[v].tier1 ? 1u : 0u,
-                 variants[v].rematerialize ? 1u : 0u, variants[v].schedule != NULL ? variants[v].schedule : "none");
+        snprintf(message, sizeof(message), "asm register results: Tier %u, rematerialize %u agrees with Clang", variants[v].tier1 ? 1u : 0u,
+                 variants[v].rematerialize ? 1u : 0u);
         check_test_expect(test, compiled && check_test_driver_capture(program, actual, sizeof(actual)) && strcmp(actual, expected) == 0, message);
         unlink(program);
     }

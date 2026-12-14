@@ -169,19 +169,12 @@ static void check_test_driver_noderef(CheckTest* test, const char* clang, const 
                 char description[4096];
                 snprintf(description, sizeof(description), "noderef %u: clang's diagnostic lines read", unit);
                 check_test_expect(test, lines, description);
-                for (uint32_t mode = 0; lines && mode < (errors != 0 ? 1u : 3u); mode += 1)
+                for (uint32_t mode = 0; lines && mode < (errors != 0 ? 1u : 2u); mode += 1)
                 {
                     arguments[0] = (char*)executable;
                     uint32_t count = errors != 0 ? 7 : 6;
                     if (mode == 1)
                     {
-                    }
-                    else if (mode == 2)
-                    {
-                        arguments[count++] = "--deferred-bodies";
-                        arguments[count++] = "--lanes";
-                        arguments[count++] = "2";
-                        arguments[count++] = "--poison-arenas";
                     }
                     arguments[count] = NULL;
                     char* actual = NULL;

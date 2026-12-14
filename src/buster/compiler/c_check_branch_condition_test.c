@@ -59,8 +59,7 @@ static void check_test_branch_condition_count(const Tier0Function* function, uin
 // in its run against clang alone. "branch-condition-absolute" (#3028): each of its first
 // BUSTER_CHECK_TEST_BRANCH_ABSOLUTE_LOADED functions has a load, its condition's lvalue's, and the next
 // BUSTER_CHECK_TEST_BRANCH_ABSOLUTE_KNOWN have none.
-static void check_test_branch_condition_lowered(CheckTest* test, const char* name, const CheckProgramLowered lowered[2], const CheckProgram* program, Arena* output,
-                                                Arena* scratch)
+static void check_test_branch_condition_lowered(CheckTest* test, const char* name, const CheckProgramLowered lowered[2])
 {
     const bool shapes = strcmp(name, "branch-condition-shapes") == 0;
     char description[256];
@@ -146,14 +145,6 @@ static void check_test_branch_condition_lowered(CheckTest* test, const char* nam
             }
         }
     }
-    CheckProgramLowered templated = { 0 };
-    bool same = check_program_lower_templates(&templated, program, true, output, scratch) && templated.count == lowered[0].count && templated.template_mismatches == 0;
-    for (uint32_t b = 0; same && b < templated.count; b += 1)
-    {
-        same = check_test_program_function(templated.functions + b, lowered[0].functions + b);
-    }
-    snprintf(description, sizeof(description), "%s: the node templates write the conditions' branches as the tasks do", name);
-    check_test_expect(test, same, description);
 }
 
 // The fixtures are runtime data (#2053): tests/checker/branch-conditions, programs that check_test_program_source

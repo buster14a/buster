@@ -184,18 +184,12 @@ static void check_test_driver_type_attribute_recovery(CheckTest* test, const cha
                 const int oracle = check_test_driver_spawn(arguments, &expected);
                 const bool lines = expected != NULL && check_test_diagnostic_lines(expected, expected_lines, LINES);
                 check_test_expect(test, lines && oracle != 0, "type attribute recovery: clang rejects the fixture and its lines are read");
-                for (uint32_t mode = 0; lines && mode < 3; mode += 1)
+                for (uint32_t mode = 0; lines && mode < 2; mode += 1)
                 {
                     arguments[0] = (char*)executable;
                     uint32_t at = count;
                     if (mode == 1)
                     {
-                    }
-                    else if (mode == 2)
-                    {
-                        arguments[at++] = "--deferred-bodies";
-                        arguments[at++] = "--lanes";
-                        arguments[at++] = "2";
                     }
                     arguments[at] = NULL;
                     char* actual = NULL;

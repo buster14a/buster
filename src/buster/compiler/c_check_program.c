@@ -266,8 +266,6 @@ struct CheckProgramOptions
     // A void function can also fall off despite its noreturn declaration. Its warning group is independent of
     // -Wreturn-type, so turning the latter off must not remove this analysis.
     bool noreturn_warnings;
-    // Make the conditions' bits (CheckProgram.decidable) though neither walk above runs: --branch-truth-census' reader.
-    bool branch_truths;
     // Also references in the operands of &&, || and ?: that a constant condition never evaluates, which no emission
     // needs: test-checker-corpus --symbols' model of the references clang -O0's code has (#129). An if whose condition
     // is a constant leaves its dead arm out whatever this says (CheckProgram.dropped_ranges).
@@ -286,14 +284,6 @@ struct CheckProgramOptions
     // And the tokens check_control_enterable passes (#2995): its walks' steps, its scans' tokens and the subtree facts'
     // nodes, which the facts keep at about one a token where statements nest deep.
     uint64_t* enterable_work;
-    // The selection census (#2536's step 2.1, --selection-census): each body's candidates' references besides its own, by
-    // a walk from every expression root of the body and by scans of the graph's VALUE nodes (check_program_census_walk and
-    // _scan), into CheckProgram's census_walk, census_scan and census_arms.
-    bool selection_census;
-    // The candidates' pass alone (#2536's step 2.2b, --provisional-selection): CheckProgram.census_pass, for a
-    // provisional selection the emission numbers its symbols by (check_driver_provisional_select), without the other
-    // censuses.
-    bool candidates;
     // The generated code's instruction set (x86_target.c's X86Target, the preprocessor's from -march and the -m flags):
     // which vector types the lowering takes, how wide a vector register the convention passes them in, and which
     // instructions its rows use. Zero is x86-64 baseline.
@@ -521,22 +511,6 @@ struct CheckProgramTargetVersion
     uint32_t declaration;
 };
 
-// One census's candidates' references (#2536's step 2.1, check_program_census_walk's or _scan's): each body's, sorted, from
-// first[body], counts[body] of them; the bodies whose candidates' references aren't their own (differing), those of them
-// without a dropped arm (unarmed) and those whose candidates miss one of their own (missing: none, for the superset the
-// candidates must be); and the census's TSC ticks.
-typedef struct CheckProgramCensus CheckProgramCensus;
-struct CheckProgramCensus
-{
-    uint32_t* references;
-    uint32_t* first;
-    uint32_t* counts;
-    uint32_t differing;
-    uint32_t unarmed;
-    uint32_t missing;
-    uint64_t ticks;
-};
-
 typedef struct CheckProgram CheckProgram;
 struct CheckProgram
 {
@@ -562,20 +536,6 @@ struct CheckProgram
     // and no code emits the block-scope statics it declares (check_program_select_mode). Null in a unit without regions.
     uint8_t* region_reached;
     uint32_t* references;
-    // With CheckProgramOptions.selection_census (#2536's step 2.1), the candidates' references by the walk's census and by
-    // the scan's (check_program_census_walk and _scan), the bodies with a dropped arm, and the TSC ticks of the references
-    // pass (check_program's per-body check_program_references and its sort), which the censuses' ticks are set against.
-    // Zero without the option; the scans' are zero where they have none.
-    CheckProgramCensus census_walk;
-    CheckProgramCensus census_scan;
-    // The scan's without the writer's dropped arms (check_program_census_left_out) and the operands the walk leaves out.
-    CheckProgramCensus census_arms;
-    // The same as the pass before the bodies' controls finds it (#2536's step 2.2): its own constant ifs
-    // (check_program_constant_arms, census_pass_arms ranges of them), not the writer's.
-    CheckProgramCensus census_pass;
-    uint32_t census_pass_arms;
-    uint32_t census_dropped_bodies;
-    uint64_t census_references_ticks;
     // The objects static data's initializers refer to (CheckProgramOptions.initializer_references, borrowed): what keeps
     // a function whose calls --tier1 expanded (#2541 step 2, check_tier1_inline_rooted).
     const uint32_t* initializer_references;
@@ -825,40 +785,6 @@ struct CheckProgram
     uint32_t* lifetime_next;
     // The lifetime events the lowering makes of the controls at most: one per local of each LIFETIME control's block.
     uint32_t lifetime_event_count;
-    // The rooms the setup reserves for the controls and the chains' stops (check_program_begin), which bound their counts
-    // before the loop has written them: a lowering that reads no control total takes them (CheckLowerShared.deferred).
-    // Last, as every field this change adds to a structure, so that no other field's offset moves.
-    uint32_t control_capacity;
-    uint32_t chain_stop_capacity;
-    // The builtin nodes the candidates' pass reaches (#2536's step 2.2c.3, part 2: check_program_census_builtins), in node
-    // order: a superset of the bodies' own (CheckProgram.builtin_nodes) that needs no body's controls; null without the
-    // pass.
-    uint32_t* census_pass_builtins;
-    uint32_t census_pass_builtin_count;
-    // The initializers' plans and the asm statements the candidates' pass reaches (#2536's step 2.2c.3, part 3:
-    // check_program_census_statements), in token order, by index: a superset of the bodies' INITIALIZE and ASM controls'
-    // targets that needs no body's controls; null without the pass.
-    uint32_t* census_pass_initializers;
-    uint32_t census_pass_initializer_count;
-    uint32_t* census_pass_asms;
-    uint32_t census_pass_asm_count;
-    // The lists the lowering's pools and asm plan take in the controls' place, where they aren't null (#2536's step
-    // 2.2c.3, part 3, a provisional selection's: check_driver_provisional_check): the plans whose INITIALIZE controls
-    // the bodies would have (check_lower_init_pools) and the asm statements whose ASM controls they would have, in
-    // token order (check_program_asm_plan, check_program_asm_sequence). The compound literals' plans are
-    // compound_initializers'.
-    const uint32_t* initialize_list;
-    uint32_t initialize_list_count;
-    const uint32_t* asm_list;
-    uint32_t asm_list_count;
-    // Whether a target group's state (CheckProgramTargetGroup.resolved) over the candidates' references, which the tail
-    // before the loop takes (--provisional-selection, #2536's step 2.2c.2), differs from the one over the bodies' own,
-    // which check_program_finish makes again: a window's lowering would have taken the first.
-    bool target_states_differ;
-    // The candidates' pass's left-out ranges (check_program_constant_arms), census_pass_arms of them, sorted and
-    // joined, as the writer's dropped_ranges, kept with the pass: the ranges a selection made before the loop and its
-    // lowering's locals take (--provisional-selection, #2536's step 2.2c.4, part 1).
-    uint64_t* census_pass_ranges;
 };
 
 #define BUSTER_CHECK_PROGRAM_TARGET_VERSIONS UINT32_MAX
@@ -1126,9 +1052,6 @@ struct CheckProgramTargetEvents
     uint64_t* label_keys;
     uint32_t label_count;
     uint32_t label_capacity;
-    // The bodies' references the target groups read (check_program_target_referenced) when the tail runs before the loop
-    // has written CheckProgram.references (#2536's step 2.2c.2): the candidates' (CheckProgram.census_pass); null after.
-    const CheckProgramCensus* census;
 };
 
 // clang's cpu_specific and cpu_dispatch multiversioning (#1447), defined in c_check_program_cpu_dispatch.c.
@@ -1136,7 +1059,7 @@ static bool check_program_cpu_groups(CheckProgram* program, const CheckProgramTa
 static void check_program_cpu_needed(const CheckProgram* program, uint8_t* needed);
 // GNU's weak attribute and `#pragma weak` after a use (#1849, CheckProgram.weak_late_keys), in
 // c_check_program_symbol_pragma.c.
-static bool check_program_weak_late(CheckProgram* program, const CheckProgramTargetEvents* events, bool scalar, Arena* output, Arena* scratch);
+static bool check_program_weak_late(CheckProgram* program, const CheckProgramTargetEvents* events, Arena* output, Arena* scratch);
 // Late transparent unions' code-generation points, defined after the emission walk in c_check_program_select.c.
 static bool check_program_abi_emission(CheckProgram* program, const CheckDataPrepared* data, Arena* output, Arena* scratch);
 static bool check_program_cpu_number(CheckProgram* program, Arena* output);
@@ -1147,7 +1070,6 @@ static SymbolId check_program_target_body_symbol(const CheckProgram* program, ui
 // Multiversioning by target strings (#1838), defined in c_check_program_target_versions.c.
 static bool check_program_target_groups(CheckProgram* program, const CheckProgramTargetEvents* events, const uint32_t* initializer_references,
                                         uint32_t initializer_reference_count, Arena* output);
-static void check_program_target_states(CheckProgram* program, const uint32_t* initializer_references, uint32_t initializer_reference_count);
 static void check_program_target_needed(const CheckProgram* program, uint8_t* needed);
 static bool check_program_target_number(CheckProgram* program, Arena* output);
 static bool check_program_target_copies(CheckProgram* program, const PredefinesOptions* predefines, Arena* output);
@@ -4267,20 +4189,6 @@ static inline __attribute__((always_inline)) uint32_t check_program_call_compute
     return marked ? check_program_call_marked(program, node, target) : BUSTER_CBUILTIN_LIBRARY_PLAIN_FOLDS;
 }
 
-// Whether a call has a plain library builtin's semantics of its own, which the node machine and its census leave to the
-// pipeline: the reader marked it (BUSTER_CHECK_LIBRARY_CALL), and its row folds (where its arguments are constants) or
-// the code computes it (check_program_call_computed). Any other marked call, a memcpy of a size that is no small constant,
-// is an ordinary call of its declaration. The checker unit's alone call it (c_check_node_machine_type.c,
-// c_check_node_census.c).
-static __attribute__((unused)) bool check_program_call_library(const CheckProgram* program, uint32_t node)
-{
-    const uint32_t member = program->input->graph.members[node];
-    const uint32_t index = member & ~BUSTER_CHECK_LIBRARY_CALL;
-    const bool marked = (member & BUSTER_CHECK_LIBRARY_CALL) != 0 && index < BUSTER_CBUILTIN_LIBRARY_PLAIN_FOLDS;
-    return marked && (cbuiltin_library_plain_folds[index].fold != CBUILTIN_LIBRARY_FOLD_NONE ||
-                      check_program_call_computed(program, node, NULL) != BUSTER_CBUILTIN_LIBRARY_PLAIN_FOLDS);
-}
-
 static uint32_t check_program_references(CheckProgram* program, const CheckControl* controls, uint32_t count, uint32_t epoch,
                                          uint32_t* seen, uint32_t* nodes, uint32_t* stack, uint64_t* references, uint8_t* needed)
 {
@@ -4522,8 +4430,7 @@ static void check_program_addressed(const Parser* parser, const CheckInput* inpu
 static uint32_t check_program_openings(const CheckInput* input, uint32_t* openings)
 {
     uint32_t count = check_sparse_entries(input->body_declarations, 0, input->token_count, openings);
-    // (--node-bodies: a body its producer took is masked and still the program's, CheckInput.node_bodies.)
-    if (input->deferred_tokens != NULL && !input->node_bodies)
+    if (input->deferred_tokens != NULL)
     {
         uint32_t kept = 0;
         for (uint32_t i = 0; i < count; i += 1)
@@ -5134,7 +5041,7 @@ static bool check_program_targets(CheckProgram* program, const CheckProgramOptio
 // object with the bindings' radix sort (c_bindings_sort). A late symbol rename also needs the callee keys for the
 // shared emission walk's noreturn decisions. Other units without a target attribute keep none. Returns false if
 // there was no room.
-__attribute__((noinline)) static bool check_program_attribute_keys(CheckProgram* program, const CheckProgramTargetEvents* events, bool scalar, Arena* output, Arena* scratch)
+__attribute__((noinline)) static bool check_program_attribute_keys(CheckProgram* program, const CheckProgramTargetEvents* events, Arena* output, Arena* scratch)
 {
     const uint64_t total = (uint64_t)events->count + events->callee_count;
     bool valid = events->room && total <= UINT32_MAX;
@@ -5181,7 +5088,7 @@ __attribute__((noinline)) static bool check_program_attribute_keys(CheckProgram*
 // The patchable_function_entry declarations' keys (#1447, CheckProgram.patchable_keys), in `output`, where the unit has
 // one: in token order as the scan found them, sorted stably by object with the bindings' radix sort (c_bindings_sort), so
 // that each object's are in token order. Returns false if there was no room.
-__attribute__((noinline)) static bool check_program_patchable_keys(CheckProgram* program, const CheckProgramTargetEvents* events, bool scalar, Arena* output, Arena* scratch)
+__attribute__((noinline)) static bool check_program_patchable_keys(CheckProgram* program, const CheckProgramTargetEvents* events, Arena* output, Arena* scratch)
 {
     const uint32_t total = events->patchable_count;
     bool valid = events->room;
@@ -5295,1098 +5202,6 @@ static uint64_t check_program_cleanup_room(const Parser* parser, const CheckInpu
     return room;
 }
 
-// A census's body `b` (#2536's step 2.1): its candidates' references, `found` of them in `sorted`'s high halves, kept as
-// census->references' run from census->first[b], each body's pushed after the one before into `output`, which nothing
-// else takes meanwhile. False if there's no room.
-static bool check_program_census_store(CheckProgramCensus* census, uint32_t b, const uint64_t* sorted, uint32_t found, uint32_t* total, Arena* output)
-{
-    uint32_t* kept = found != 0 ? BUSTER_ARENA_PUSH_ARRAY(output, uint32_t, found) : NULL;
-    const bool valid = found == 0 || kept != NULL;
-    if (valid)
-    {
-        census->references = census->references == NULL ? kept : census->references;
-        census->first[b] = *total;
-        census->counts[b] = found;
-        for (uint32_t r = 0; r < found; r += 1)
-        {
-            kept[r] = (uint32_t)(sorted[r] >> 32);
-        }
-        *total += found;
-    }
-    return valid;
-}
-
-// Whether body `b` has an arm of a constant `if` that its controls leave out: one of the writer's `dropped` ranges,
-// `dropped_count` of them, each's first token in its key's high half, inside the body's braces.
-static bool check_program_census_armed(const CheckProgram* program, const Parser* parser, uint32_t b, const uint64_t* dropped, uint32_t dropped_count)
-{
-    const CheckProgramBody* body = program->bodies + b;
-    const uint32_t closing = parser->tree.parents[body->opening];
-    bool arm = false;
-    for (uint32_t d = 0; d < dropped_count; d += 1)
-    {
-        const uint32_t first = (uint32_t)(dropped[d] >> 32);
-        arm = arm || (first > body->opening && first < closing);
-    }
-    return arm;
-}
-
-// A census's comparison with the bodies' own references (CheckProgram.references; both sorted), by one merge a body: a
-// body counts as differing if they aren't the same, as unarmed if so without a dropped arm (check_program_census_armed),
-// and as missing if the candidates leave out one of its own.
-static void check_program_census_compare(const CheckProgram* program, const Parser* parser, CheckProgramCensus* census, const uint64_t* dropped,
-                                         uint32_t dropped_count)
-{
-    for (uint32_t b = 0; census->first != NULL && b < program->body_count; b += 1)
-    {
-        const CheckProgramBody* body = program->bodies + b;
-        const uint32_t* kept = census->references + census->first[b];
-        const uint32_t found = census->counts[b];
-        uint32_t extra = 0;
-        uint32_t missing = 0;
-        uint32_t e = 0;
-        for (uint32_t r = 0; r < found; r += 1)
-        {
-            while (e < body->reference_count && program->references[body->reference_first + e] < kept[r])
-            {
-                missing += 1;
-                e += 1;
-            }
-            const bool matched = e < body->reference_count && program->references[body->reference_first + e] == kept[r];
-            extra += matched ? 0 : 1;
-            e += matched ? 1 : 0;
-        }
-        missing += body->reference_count - e;
-        const bool same = extra == 0 && missing == 0;
-        census->differing += same ? 0 : 1;
-        census->unarmed += !same && !check_program_census_armed(program, parser, b, dropped, dropped_count) ? 1 : 0;
-        census->missing += missing != 0 ? 1 : 0;
-    }
-}
-
-// The walk's census (#2536's step 2.1, docs/all-core-path.md's "Step 2: the selection after the windows"): each body's
-// candidates' references by check_program_references' walk started from every expression root of the body (a node of its
-// tokens, its declaration's to its closing brace's, that no node takes as an operand; token_first and node_next list
-// them), from its automatic objects' initializer plans (`plan_first`'s lists) and from its cleanups, rather than from the
-// controls it reaches. So a body's candidates' references are its own and those of the arms of a constant `if` its
-// controls leave out, and of the operands no node takes once the checker has folded the node that did (`sizeof
-// "literal"`, `_Generic`'s other associations). A static declaration's initializer is its object's data, which the
-// selection reaches through the object: its plan's nodes and the nodes over them are no body's roots. Into
-// program->census_walk, its runs in `output`. The walk's marks in `seen` and `nodes` take epochs past the bodies', its
-// `needed` column is its own, and what it writes besides its references (CheckProgram.region_reached,
-// compound_initializers, the status) is put back. False if there's no room.
-static bool check_program_census_walk(CheckProgram* program, const Parser* parser, const uint32_t* token_first, const uint32_t* node_next, const uint32_t* plan_first,
-                                      const uint64_t* planned, const uint32_t* plan_next, uint32_t* seen,
-                                      uint32_t* nodes, uint32_t* stack, uint64_t* reference_items, uint64_t* reference_sort, Arena* output,
-                                      Arena* scratch)
-{
-    const CheckInput* input = program->input;
-    const CheckGraph* graph = &input->graph;
-    const uint32_t count = input->token_count;
-    const uint32_t node_count = graph->count;
-    const uint32_t plans = program->initializers != NULL ? program->initializers->count : 0;
-    const uint64_t temporary = scratch->length;
-    CheckProgramCensus* census = &program->census_walk;
-    uint8_t* operand = BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, (uint64_t)node_count + 1);
-    uint8_t* data_nodes = BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, (uint64_t)node_count + 1);
-    uint8_t* needed = BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, (uint64_t)count + 1);
-    CheckControl* roots = BUSTER_ARENA_PUSH_ARRAY(scratch, CheckControl, (uint64_t)node_count + plans + input->cleanup_count + 1);
-    uint8_t* region_reached = program->region_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, program->region_count) : NULL;
-    uint8_t* compound = program->compound_initializers != NULL && plans != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, plans) : NULL;
-    census->first = BUSTER_ARENA_PUSH_ARRAY(output, uint32_t, (uint64_t)program->body_count + 1);
-    census->counts = BUSTER_ARENA_PUSH_ARRAY(output, uint32_t, (uint64_t)program->body_count + 1);
-    bool valid = operand != NULL && data_nodes != NULL && needed != NULL && roots != NULL && (program->region_count == 0 || region_reached != NULL) &&
-                 (program->compound_initializers == NULL || plans == 0 || compound != NULL) && census->first != NULL && census->counts != NULL;
-    const CheckProgramStatus status = program->status;
-    const uint32_t token = program->token;
-    if (valid)
-    {
-        memset(operand, 0, (uint64_t)node_count + 1);
-        memset(data_nodes, 0, (uint64_t)node_count + 1);
-        memset(needed, 0, (uint64_t)count + 1);
-        for (uint32_t plan = 0; plan < plans; plan += 1)
-        {
-            const uint32_t declaration = program->initializers->declaration_tokens[plan];
-            const CheckInitializer* initializer = program->initializers->plans + plan;
-            for (uint32_t part = 0; declaration < count && check_input_bit(input->declaration_bits, declaration, BUSTER_CHECK_BITS_STATIC) && part < initializer->count;
-                 part += 1)
-            {
-                const uint32_t node = initializer->parts[part].node;
-                data_nodes[node < node_count ? node : node_count] = 1;
-            }
-        }
-        data_nodes[node_count] = 0;
-        // Operands come before the nodes that take them, so one pass marks the operands and carries the data's mark up.
-        for (uint32_t node = 0; node < node_count; node += 1)
-        {
-            const uint32_t a = graph->operand0[node] < node_count ? graph->operand0[node] : node_count;
-            const uint32_t c = graph->operand1[node] < node_count ? graph->operand1[node] : node_count;
-            const uint32_t d = graph->operand2[node] < node_count ? graph->operand2[node] : node_count;
-            operand[a] = 1;
-            operand[c] = 1;
-            operand[d] = 1;
-            data_nodes[node] |= data_nodes[a] | data_nodes[c] | data_nodes[d];
-        }
-        for (uint32_t node = 0; node < node_count; node += 1)
-        {
-            operand[node] |= data_nodes[node];
-        }
-        if (region_reached != NULL)
-        {
-            memcpy(region_reached, program->region_reached, program->region_count);
-        }
-        if (compound != NULL)
-        {
-            memcpy(compound, program->compound_initializers, plans);
-        }
-    }
-    uint32_t total = 0;
-    for (uint32_t b = 0; valid && b < program->body_count; b += 1)
-    {
-        const CheckProgramBody* body = program->bodies + b;
-        const uint32_t closing = parser->tree.parents[body->opening];
-        uint32_t root_count = 0;
-        for (uint32_t t = body->declaration; t <= closing && t < count; t += 1)
-        {
-            for (uint32_t node = token_first[t]; node < node_count; node = node_next[node])
-            {
-                if (operand[node] == 0)
-                {
-                    roots[root_count++] = (CheckControl){ .node = node, .token = t, .target = 0, .kind = CHECK_CONTROL_EVALUATE };
-                }
-            }
-            if (check_program_bit(planned, t))
-            {
-                for (uint32_t plan = plan_first[t]; plan < plans; plan = plan_next[plan])
-                {
-                    const uint32_t declaration = program->initializers->declaration_tokens[plan];
-                    if (declaration < count && !check_input_bit(input->declaration_bits, declaration, BUSTER_CHECK_BITS_STATIC))
-                    {
-                        roots[root_count++] = (CheckControl){ .node = BUSTER_CHECK_NONE, .token = t, .target = plan, .kind = CHECK_CONTROL_INITIALIZE };
-                    }
-                }
-            }
-        }
-        for (uint32_t r = 0; r < body->cleanup_count; r += 1)
-        {
-            roots[root_count++] = (CheckControl){ .node = BUSTER_CHECK_NONE, .token = 0, .target = body->cleanup_first + r, .kind = CHECK_CONTROL_CLEANUP };
-        }
-        const uint32_t epoch = program->body_count + 1 + b;
-        const uint32_t found = check_program_references(program, roots, root_count, epoch, seen, nodes, stack, reference_items, needed);
-        uint32_t varying = 0;
-        for (uint32_t r = 1; r < found; r += 1)
-        {
-            varying |= (uint32_t)((reference_items[0] ^ reference_items[r]) >> 32);
-        }
-        const uint64_t* sorted = c_bindings_sort(reference_items, reference_sort, found, varying);
-        valid = check_program_census_store(census, b, sorted, found, &total, output);
-    }
-    if (region_reached != NULL)
-    {
-        memcpy(program->region_reached, region_reached, program->region_count);
-    }
-    if (compound != NULL)
-    {
-        memcpy(program->compound_initializers, compound, plans);
-    }
-    program->status = status;
-    program->token = token;
-    arena_pop_to(scratch, temporary);
-    return valid;
-}
-
-// Whether token `t` is in one of `arms`, `arm_count` token ranges sorted and apart, each's first token in its key's high
-// half and its last in its low half: a binary search for the last range that starts at or before it.
-static bool check_program_census_left_out(const uint64_t* arms, uint32_t arm_count, uint32_t t)
-{
-    uint32_t low = 0;
-    uint32_t high = arm_count;
-    while (low < high)
-    {
-        const uint32_t middle = low + (high - low) / 2;
-        const bool before = (uint32_t)(arms[middle] >> 32) <= t;
-        low = before ? middle + 1 : low;
-        high = before ? high : middle;
-    }
-    return low != 0 && t <= (uint32_t)arms[low - 1];
-}
-
-// The graph's 64-node chunks that hold a node of a body (bit k of `touched` for nodes 64k to 64k + 63; the last, partial
-// chunk's always): a chunk whose tokens' least to greatest meet one of the bodies `declarations` to `closings` (each's
-// declaration to its closing brace, `body_count` of them, sorted and apart), the last that starts at or before the
-// greatest, which a cursor finds as the chunks go. A chunk with a token past the unit's (none of a body's) counts. No
-// other chunk has a node that names a body's object, takes a body's operand or holds a body's condition, so the pass's
-// scans skip them: on main.c, whose unit has the compiler's tables, more than half its nodes. Four vectors' least and
-// greatest lane by lane, then one reduction of each.
-static void check_program_census_touched(const CheckProgram* program, const uint32_t* declarations, const uint32_t* closings, uint32_t body_count, uint64_t* touched)
-{
-    const CheckGraph* graph = &program->input->graph;
-    const uint32_t chunks = graph->count / 64;
-    const uint32_t count = program->input->token_count;
-    memset(touched, 0, ((uint64_t)chunks / 64 + 1) * sizeof(uint64_t));
-    uint32_t at = 0;
-    for (uint32_t k = 0; k < chunks; k += 1)
-    {
-        const uint32_t* tokens = graph->tokens + (uint64_t)k * 64;
-        const __m512i first = _mm512_loadu_si512(tokens);
-        const __m512i second = _mm512_loadu_si512(tokens + 16);
-        const __m512i third = _mm512_loadu_si512(tokens + 32);
-        const __m512i fourth = _mm512_loadu_si512(tokens + 48);
-        const __m512i least = _mm512_min_epu32(_mm512_min_epu32(first, second), _mm512_min_epu32(third, fourth));
-        const __m512i greatest = _mm512_max_epu32(_mm512_max_epu32(first, second), _mm512_max_epu32(third, fourth));
-        const bool past = _mm512_cmpge_epu32_mask(greatest, _mm512_set1_epi32((int)count)) != 0;
-        const uint32_t low = _mm512_reduce_min_epu32(least);
-        const uint32_t high = _mm512_reduce_max_epu32(greatest);
-        while (!past && at + 1 < body_count && declarations[at + 1] <= high)
-        {
-            at += 1;
-        }
-        while (!past && at > 0 && declarations[at] > high)
-        {
-            at -= 1;
-        }
-        const bool hit = past || (at < body_count && declarations[at] <= high && low <= closings[at]);
-        touched[k / 64] |= (uint64_t)hit << (k % 64);
-    }
-    touched[chunks / 64] |= UINT64_C(1) << (chunks % 64);
-}
-
-// The first 16-node block from node `block` on, before `end`, that is in a chunk `touched` marks
-// (check_program_census_touched), else `end`; `block` itself without it, or from `end` on. The search reads the marks'
-// words, a word for 4,096 nodes, so a run of chunks outside the bodies costs a word, not its blocks' iterations.
-static inline uint64_t check_program_census_next(const uint64_t* touched, uint64_t block, uint64_t end)
-{
-    uint64_t next = block;
-    if (touched != NULL && block < end)
-    {
-        const uint64_t last = (end - 1) / 4096;
-        uint64_t word = block / 4096;
-        uint64_t bits = touched[word] & (~UINT64_C(0) << ((block / 64) % 64));
-        while (bits == 0 && word < last)
-        {
-            word += 1;
-            bits = touched[word];
-        }
-        const uint64_t chunk = bits != 0 ? (word * 64 + (uint64_t)__builtin_ctzll(bits)) * 64 : end;
-        next = chunk > block ? chunk : block;
-        next = next < end ? next : end;
-    }
-    return next;
-}
-
-// Whether one of `arms`, `arm_count` token ranges as check_program_census_left_out takes them, meets tokens `low` to
-// `high`: the last range that starts at or before `high` ends at or after `low`.
-static bool check_program_census_meets(const uint64_t* arms, uint32_t arm_count, uint32_t low, uint32_t high)
-{
-    uint32_t first = 0;
-    uint32_t end = arm_count;
-    while (first < end)
-    {
-        const uint32_t middle = first + (end - first) / 2;
-        const bool before = (uint32_t)(arms[middle] >> 32) <= high;
-        first = before ? middle + 1 : first;
-        end = before ? end : middle;
-    }
-    return first != 0 && low <= (uint32_t)arms[first - 1];
-}
-
-// Whether node `node` has its mark in `dead`, a bit a node (check_program_census_prune).
-static inline bool check_program_census_dead(const uint64_t* dead, uint32_t node)
-{
-    return ((dead[node / 64] >> (node % 64)) & 1) != 0;
-}
-
-// The pruned scan's marks (check_program_census_scan): the operands that `node` leaves out, as check_program_references
-// does (all of sizeof's and _Alignof's, the one a constant condition of &&, || or ?: skips, a computed call's callee), and
-// every node below them, in `dead` (a bit a node), by a walk on `stack` (room for every node: a node is pushed once, as
-// it's marked).
-static void check_program_census_prune(const CheckProgram* program, uint32_t node, uint64_t* dead, uint32_t* stack)
-{
-    const CheckGraph* graph = &program->input->graph;
-    const CheckOp op = graph->ops[node];
-    const uint32_t operands[] = { graph->operand0[node], graph->operand1[node], graph->operand2[node] };
-    bool drop[] = { false, false, false };
-    bool truth = false;
-    if (op == CHECK_OP_SIZEOF || op == CHECK_OP_ALIGNOF)
-    {
-        drop[0] = true;
-        drop[1] = true;
-        drop[2] = true;
-    }
-    else if (op == CHECK_OP_CALL)
-    {
-        drop[0] = check_program_call_computed(program, node, NULL) != BUSTER_CBUILTIN_LIBRARY_PLAIN_FOLDS;
-    }
-    else if (!program->unselected_operands && operands[0] < graph->count)
-    {
-        const CheckEmissionTruth known = check_program_emission_truth(program, node, operands[0], &truth);
-        if (known != CHECK_EMISSION_UNKNOWN)
-        {
-            const uint32_t dropped = op == CHECK_OP_CONDITIONAL ? (truth ? 2 : 1) : 1;
-            drop[dropped] = op == CHECK_OP_CONDITIONAL || (op == CHECK_OP_LOGICAL_AND && !truth) || (op == CHECK_OP_LOGICAL_OR && truth);
-            drop[0] = known == CHECK_EMISSION_INITIALIZER && !(op == CHECK_OP_CONDITIONAL && truth && operands[0] == operands[1]);
-        }
-    }
-    uint32_t depth = 0;
-    for (uint32_t k = 0; k < BUSTER_ARRAY_LENGTH(operands); k += 1)
-    {
-        if (drop[k] && operands[k] < graph->count && !check_program_census_dead(dead, operands[k]))
-        {
-            dead[operands[k] / 64] |= UINT64_C(1) << (operands[k] % 64);
-            stack[depth++] = operands[k];
-        }
-    }
-    while (depth != 0)
-    {
-        const uint32_t at = stack[--depth];
-        const uint32_t below[] = { graph->operand0[at], graph->operand1[at], graph->operand2[at] };
-        for (uint32_t k = 0; k < BUSTER_ARRAY_LENGTH(below); k += 1)
-        {
-            if (below[k] < graph->count && !check_program_census_dead(dead, below[k]))
-            {
-                dead[below[k] / 64] |= UINT64_C(1) << (below[k] % 64);
-                stack[depth++] = below[k];
-            }
-        }
-        for (uint32_t a = 0; check_graph_has_arguments(graph->ops[at]) && a < graph->argument_counts[at]; a += 1)
-        {
-            const uint32_t argument = graph->argument_nodes[graph->argument_offsets[at] + a];
-            if (!check_program_census_dead(dead, argument))
-            {
-                dead[argument / 64] |= UINT64_C(1) << (argument % 64);
-                stack[depth++] = argument;
-            }
-        }
-    }
-}
-
-// The cleanups of the body between `opening` and `closing`, as check_control_begin finds them: the first of its records
-// (CheckInput.cleanups, in declaration order) in *first and how many in *count.
-static void check_program_body_cleanups(const CheckInput* input, uint32_t opening, uint32_t closing, uint32_t* first, uint32_t* count)
-{
-    const CheckInputCleanup* cleanups = input->cleanups;
-    uint32_t low = 0;
-    uint32_t high = input->cleanup_count;
-    while (low < high)
-    {
-        const uint32_t middle = low + (high - low) / 2;
-        low = cleanups[middle].declaration < opening ? middle + 1 : low;
-        high = cleanups[middle].declaration < opening ? high : middle;
-    }
-    uint32_t end = low;
-    while (end < input->cleanup_count && cleanups[end].declaration < closing)
-    {
-        end += 1;
-    }
-    *first = low;
-    *count = end - low;
-}
-
-// The scan's vector path gathers a leaf's flags and object as one qword.
-_Static_assert(offsetof(CheckGraphLeaf, object) == offsetof(CheckGraphLeaf, flags) + sizeof(uint32_t), "a leaf's object follows its flags");
-
-// A live leaf `node` of the scan that names `object`, an automatic compound literal's (#2536's step 2.2c.3, part 3): its plan
-// marked in `marks` where a body holds the node's token and no range of `arms` holds it, as the references pass marks
-// CheckProgram.compound_initializers for the leaves its walk reaches. Its own cursor over the bodies, *b; such leaves are
-// few.
-static void check_program_census_compound(const CheckProgram* program, const uint32_t* declarations, const uint32_t* closings, uint32_t body_count,
-                                          const uint64_t* arms, uint32_t arm_count, uint32_t node, uint32_t object, uint32_t* b, uint8_t* marks)
-{
-    const uint32_t t = program->input->graph.tokens[node];
-    uint32_t at = *b;
-    while (at + 1 < body_count && declarations[at + 1] <= t)
-    {
-        at += 1;
-    }
-    while (at > 0 && declarations[at] > t)
-    {
-        at -= 1;
-    }
-    const bool inside = at < body_count && declarations[at] <= t && t <= closings[at] && !check_program_census_left_out(arms, arm_count, t);
-    const uint32_t plan = inside && program->initializers != NULL ? check_initializers_plan_index(program->initializers, object - 1) : 0;
-    if (plan != 0 && plan <= program->initializers->count)
-    {
-        marks[plan - 1] = 1;
-    }
-    *b = at;
-}
-
-// One VALUE node of the scan (check_program_census_scan): where its object has static storage, the node isn't `dead` and
-// no range of `arms` holds its token, the object's pair with the body whose tokens hold the node (a declaration's to its
-// closing brace's: `declarations` and `closings`, body_count of them), the cursor *b moved to that body.
-static inline __attribute__((always_inline)) void check_program_census_leaf(const CheckProgram* program, const uint32_t* declarations, const uint32_t* closings,
-                                                                           uint32_t body_count, const uint64_t* dead, const uint64_t* arms, uint32_t arm_count,
-                                                                           uint32_t node, uint32_t* b, uint64_t* pairs, uint32_t* pair_count, uint32_t* starts,
-                                                                           uint32_t* compounds, uint32_t* compound_count)
-{
-    const CheckInput* input = program->input;
-    const CheckGraph* graph = &input->graph;
-    const uint32_t object = check_graph_leaf_object(graph, node);
-    // With `compounds`, a live leaf that names an automatic compound literal, kept for check_program_census_compound.
-    const bool compound = compounds != NULL && object != 0 && object < program->object_count && (dead == NULL || !check_program_census_dead(dead, node)) &&
-                          (input->declaration_bits[object - 1] & (BUSTER_CHECK_BITS_COMPOUND | BUSTER_CHECK_BITS_STATIC)) == BUSTER_CHECK_BITS_COMPOUND;
-    if (compounds != NULL)
-    {
-        compounds[*compound_count] = node;
-        *compound_count += compound ? 1 : 0;
-    }
-    const bool fixed = object != 0 && object < program->object_count && (dead == NULL || !check_program_census_dead(dead, node)) &&
-                       ((check_graph_leaf_flags(graph, node) & BUSTER_CHECK_STATIC_OBJECT) != 0 ||
-                        check_input_bit(input->declaration_bits, object - 1, BUSTER_CHECK_BITS_STATIC));
-    const uint32_t t = graph->tokens[node];
-    uint32_t at = *b;
-    while (fixed && at + 1 < body_count && declarations[at + 1] <= t)
-    {
-        at += 1;
-    }
-    while (fixed && at > 0 && declarations[at] > t)
-    {
-        at -= 1;
-    }
-    const bool inside = fixed && at < body_count && declarations[at] <= t && t <= closings[at] && !check_program_census_left_out(arms, arm_count, t);
-    pairs[*pair_count] = (uint64_t)at << 32 | object;
-    *pair_count += inside ? 1 : 0;
-    starts[at < body_count ? at : body_count] += inside ? 1 : 0;
-    *b = at;
-}
-
-// The builtin nodes the candidates' pass reaches (#2536's step 2.2c.3, part 2): every builtin node (check_program_builtin_op)
-// whose token one of the bodies holds (a declaration's to its closing brace's: `declarations` and `closings`, body_count
-// of them), but not one of `dead`'s (an operand the references' walk leaves out, check_program_census_prune) or one that
-// a range of `arms` holds (a constant if's dropped arm): the builtins the bodies' references would list
-// (CheckProgram.builtin_nodes) and those the walk reaches no other way, in node order, into
-// CheckProgram.census_pass_builtins from `output`. With AVX-512 the ops of `touched`'s chunks 16 at a time, few of them
-// builtins, each of which takes the scalar test of its body; the rest one node at a time. False if
-// there's no room.
-static bool check_program_census_builtins(CheckProgram* program, const uint32_t* declarations, const uint32_t* closings, uint32_t body_count, const uint64_t* dead,
-                                          const uint64_t* arms, uint32_t arm_count, const uint64_t* touched, Arena* output, Arena* scratch)
-{
-    const CheckGraph* graph = &program->input->graph;
-    const uint32_t node_count = graph->count;
-    const uint64_t temporary = scratch->length;
-    uint32_t* found = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)node_count + 1);
-    uint32_t count = 0;
-    uint32_t at = 0;
-    const uint64_t limit = found == NULL ? 0 : node_count & ~UINT32_C(15);
-    uint64_t node = check_program_census_next(touched, 0, limit);
-    for (; node < limit; node = check_program_census_next(touched, node + 16, limit))
-    {
-        const __m512i ops = _mm512_loadu_si512(graph->ops + node);
-        __mmask16 candidates = _mm512_cmpge_epu32_mask(ops, _mm512_set1_epi32(CHECK_OP_BUILTIN_UNARY));
-        candidates &= dead != NULL ? (__mmask16)~(dead[node / 64] >> (node % 64)) : (__mmask16)0xffff;
-        for (uint32_t lanes = candidates; lanes != 0; lanes &= lanes - 1)
-        {
-            const uint32_t n = (uint32_t)node + (uint32_t)__builtin_ctz(lanes);
-            const uint32_t t = graph->tokens[n];
-            while (at + 1 < body_count && declarations[at + 1] <= t)
-            {
-                at += 1;
-            }
-            while (at > 0 && declarations[at] > t)
-            {
-                at -= 1;
-            }
-            const bool inside = at < body_count && declarations[at] <= t && t <= closings[at] && !check_program_census_left_out(arms, arm_count, t);
-            found[count] = n;
-            count += check_program_builtin_op(graph->ops[n]) && inside ? 1 : 0;
-        }
-    }
-    for (node = limit; found != NULL && node < node_count; node += 1)
-    {
-        const uint32_t t = graph->tokens[node];
-        while (at + 1 < body_count && declarations[at + 1] <= t)
-        {
-            at += 1;
-        }
-        while (at > 0 && declarations[at] > t)
-        {
-            at -= 1;
-        }
-        const bool inside = at < body_count && declarations[at] <= t && t <= closings[at] && !check_program_census_left_out(arms, arm_count, t);
-        const bool alive = dead == NULL || !check_program_census_dead(dead, (uint32_t)node);
-        found[count] = (uint32_t)node;
-        count += check_program_builtin_op(graph->ops[node]) && alive && inside ? 1 : 0;
-    }
-    program->census_pass_builtins = found != NULL && count != 0 ? BUSTER_ARENA_PUSH_ARRAY(output, uint32_t, count) : NULL;
-    program->census_pass_builtin_count = program->census_pass_builtins != NULL ? count : 0;
-    const bool valid = found != NULL && (count == 0 || program->census_pass_builtins != NULL);
-    if (program->census_pass_builtins != NULL)
-    {
-        memcpy(program->census_pass_builtins, found, (uint64_t)count * sizeof(uint32_t));
-    }
-    arena_pop_to(scratch, temporary);
-    return valid;
-}
-
-// The initializers' plans and the asm statements the candidates' pass reaches (#2536's step 2.2c.3, part 3): each plan of a
-// local declaration (CheckInitializers.declaration_tokens, not of static storage) and each asm statement of a body
-// (CheckInputAsm.statement) whose token one of the bodies holds (`declarations` to `closings`, body_count of them) and no
-// range of `arms` holds, and each automatic compound literal's plan that `marks` has (check_program_census_compound: a live
-// leaf names it), by index in token order, into CheckProgram.census_pass_initializers and census_pass_asms from `output`:
-// the targets of the INITIALIZE and ASM controls the bodies' writer would make and the compound literals their references
-// reach, which the lowering's pools and asm plan read. A pass over the plans' and the statements' tokens in token order, a
-// merge with the bodies and the arms (below), the asm statements, a unit's few, by the bodies alone. False if there's no
-// room.
-static bool check_program_census_statements(CheckProgram* program, const uint32_t* declarations, const uint32_t* closings, uint32_t body_count, const uint64_t* arms,
-                                            uint32_t arm_count, const uint8_t* marks, Arena* output)
-{
-    const CheckInput* input = program->input;
-    const CheckInitializers* initializers = program->initializers;
-    const uint32_t plan_count = initializers != NULL && initializers->declaration_tokens != NULL ? initializers->count : 0;
-    const uint32_t asm_count = input->asm_statements != NULL ? input->asm_count : 0;
-    program->census_pass_initializers = plan_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(output, uint32_t, plan_count) : NULL;
-    program->census_pass_asms = asm_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(output, uint32_t, asm_count) : NULL;
-    const bool valid = (plan_count == 0 || program->census_pass_initializers != NULL) && (asm_count == 0 || program->census_pass_asms != NULL);
-    uint32_t count = 0;
-    uint32_t at = 0;
-    uint32_t arm = 0;
-    // The plans' tokens ascend, as the bodies' and the dropped arms' do, so the plans are a merge of the three: a cursor over
-    // the bodies and one over the arms (those that start at or before the plan's token), each only moving on. It stays
-    // scalar: a body's plans are few (2.5 on main.c, 1.5 on sqlite3.c), so 16 plans at a time met several bodies nearly
-    // every time and fell back to a plan at a time, where the arms' binary search, which this cursor replaces, cost main.c's
-    // pass 0.2 ms on the 9700X.
-    for (uint32_t i = 0; valid && i < plan_count; i += 1)
-    {
-        const uint32_t t = initializers->declaration_tokens[i];
-        while (at + 1 < body_count && declarations[at + 1] <= t)
-        {
-            at += 1;
-        }
-        while (arm < arm_count && (uint32_t)(arms[arm] >> 32) <= t)
-        {
-            arm += 1;
-        }
-        const bool known = t < input->token_count;
-        const uint8_t bits = known ? input->declaration_bits[t] : 0;
-        const bool compound = (bits & BUSTER_CHECK_BITS_COMPOUND) != 0;
-        const bool inside = known && at < body_count && declarations[at] <= t && t <= closings[at] && !(arm != 0 && t <= (uint32_t)arms[arm - 1]) &&
-                            (bits & BUSTER_CHECK_BITS_STATIC) == 0;
-        program->census_pass_initializers[count] = i;
-        count += compound ? (marks != NULL && marks[i] != 0 ? 1 : 0) : inside ? 1 : 0;
-    }
-    program->census_pass_initializer_count = valid ? count : 0;
-    count = 0;
-    at = 0;
-    for (uint32_t a = 0; valid && a < asm_count; a += 1)
-    {
-        const CheckInputAsm* assembly = input->asm_statements + a;
-        const uint32_t t = assembly->statement;
-        while (at + 1 < body_count && declarations[at + 1] <= t)
-        {
-            at += 1;
-        }
-        while (at > 0 && declarations[at] > t)
-        {
-            at -= 1;
-        }
-        const bool inside = assembly->body != BUSTER_CHECK_NONE && at < body_count && declarations[at] <= t && t <= closings[at] &&
-                            !check_program_census_left_out(arms, arm_count, t);
-        program->census_pass_asms[count] = a;
-        count += inside ? 1 : 0;
-    }
-    program->census_pass_asm_count = valid ? count : 0;
-    return valid;
-}
-
-// The scan's census (#2536's step 2.1): each body's candidates' references by one pass over the graph's VALUE nodes
-// rather than a walk: every one of the body's tokens (its declaration's to its closing brace's) that names an object of
-// static storage, as check_program_references' leaves do, whatever control evaluates it or doesn't, and its cleanups'
-// functions. The bodies are the ones `openings` opens, `body_count` of them, so the scan needs no body's controls. Node
-// order is token order but for an expression's operands, so one cursor finds each node's body. A body's candidates are
-// its walk's and what an operand of sizeof, typeof or _Alignof, a computed call's callee and a static local's initializer
-// name. A unit with overloads or CFStrings, whose references come from what no VALUE node names, has none: the walk's
-// census stands for it. With `arms` (check_program_census_left_out's ranges), it leaves out their tokens' nodes, and with
-// `prune` the operands the walk leaves out: of sizeof and _Alignof, a constant condition's, a computed call's callee. Into
-// `census`, its runs in `output`. With AVX-512 the scans take 16 nodes at a time and, given `touched`
-// (check_program_census_touched), only its chunks; the rest one at a time. False if there's no room.
-static bool check_program_census_scan(CheckProgram* program, CheckProgramCensus* census, const Parser* parser, const uint32_t* openings, uint32_t body_count,
-                                      const uint64_t* arms, uint32_t arm_count, bool prune, bool builtins, const uint64_t* touched, uint64_t* reference_items,
-                                      uint64_t* reference_sort, Arena* output, Arena* scratch)
-{
-    const CheckInput* input = program->input;
-    const CheckGraph* graph = &input->graph;
-    const uint32_t node_count = graph->count;
-    const uint64_t temporary = scratch->length;
-    // A pair a VALUE node at most, each a leaf (CheckGraph.leaf_count), and room for a block's 16 stored whole.
-    const uint64_t leaves = (uint64_t)graph->leaf_count + 1;
-    uint64_t* pairs = BUSTER_ARENA_PUSH_ARRAY(scratch, uint64_t, leaves + 16);
-    uint32_t* starts = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)body_count + 1);
-    uint32_t* objects = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, leaves);
-    uint32_t* declarations = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)body_count + 1);
-    uint32_t* closings = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)body_count + 1);
-    census->first = BUSTER_ARENA_PUSH_ARRAY(output, uint32_t, (uint64_t)body_count + 1);
-    census->counts = BUSTER_ARENA_PUSH_ARRAY(output, uint32_t, (uint64_t)body_count + 1);
-    // The dead marks, a bit a node: an eighth of a byte column's pages, each a fault in a fresh scratch.
-    const uint64_t dead_words = (uint64_t)node_count / 64 + 1;
-    uint64_t* dead = prune ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint64_t, dead_words) : NULL;
-    uint32_t* walk = prune ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)node_count + 1) : NULL;
-    bool valid = pairs != NULL && starts != NULL && objects != NULL && declarations != NULL && closings != NULL && census->first != NULL && census->counts != NULL &&
-                 (!prune || (dead != NULL && walk != NULL));
-    uint32_t pair_count = 0;
-    uint32_t b = 0;
-    for (uint32_t k = 0; valid && k < body_count; k += 1)
-    {
-        declarations[k] = check_sparse_get(input->body_declarations, openings[k]);
-        closings[k] = parser->tree.parents[openings[k]];
-    }
-    if (valid && prune)
-    {
-        // The operands check_program_references leaves out and every node below them: the nodes that leave operands out
-        // are few (sizeof, _Alignof, &&, || and ?: of a constant condition, a computed call), so a scan of the ops finds
-        // them, 16 at a time with AVX-512, and a walk from each of their left-out operands marks its nodes. A label in a
-        // left-out operand, for which the walk keeps it, isn't looked for: the census's missing references would say so.
-        memset(dead, 0, dead_words * sizeof(uint64_t));
-        // Of the calls, only one the reader marked (BUSTER_CHECK_LIBRARY_CALL in its member) can be computed. Of &&, || and
-        // ?:, a checked constant, builtin query or const initializer can decide the condition. Gather the kinds and
-        // operators of 16 conditions together. Where a unit has initializer receipts, a computed integer condition
-        // can also be decided by its operands. The marks are a union, in any order.
-        const CheckStream* stream = program->stream;
-        uint32_t pending[128 + 16];
-        uint32_t pending_count = 0;
-        const __m512i lane = _mm512_set_epi32(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
-        const __m512i zero = _mm512_setzero_si512();
-        // A gather's index is signed: past 2^31 nodes, the scalar loop takes them all.
-        const uint32_t scanned = node_count >= (UINT32_C(1) << 31) ? 0 : node_count & ~UINT32_C(15);
-        // The last block, `scanned`, scans nothing and takes what is pending.
-        for (uint64_t block = check_program_census_next(touched, 0, scanned); node_count < (UINT32_C(1) << 31) && block <= scanned;
-             block = check_program_census_next(touched, block + 16, scanned))
-        {
-            const bool scanning = block < scanned;
-            const __m512i ops = scanning ? _mm512_loadu_si512(graph->ops + block) : zero;
-            const __mmask16 marked =
-                scanning ? _mm512_test_epi32_mask(_mm512_loadu_si512(graph->members + block), _mm512_set1_epi32((int)BUSTER_CHECK_LIBRARY_CALL)) : (__mmask16)0;
-            const __mmask16 always = scanning ? _mm512_cmpeq_epi32_mask(ops, _mm512_set1_epi32(CHECK_OP_SIZEOF)) |
-                                                    _mm512_cmpeq_epi32_mask(ops, _mm512_set1_epi32(CHECK_OP_ALIGNOF)) |
-                                                    (marked & _mm512_cmpeq_epi32_mask(ops, _mm512_set1_epi32(CHECK_OP_CALL))) :
-                                                (__mmask16)0;
-            const __mmask16 conditional = scanning && !program->unselected_operands ? _mm512_cmpeq_epi32_mask(ops, _mm512_set1_epi32(CHECK_OP_LOGICAL_AND)) |
-                                                                                          _mm512_cmpeq_epi32_mask(ops, _mm512_set1_epi32(CHECK_OP_LOGICAL_OR)) |
-                                                                                          _mm512_cmpeq_epi32_mask(ops, _mm512_set1_epi32(CHECK_OP_CONDITIONAL)) :
-                                                                                      (__mmask16)0;
-            for (uint32_t lanes = always; lanes != 0; lanes &= lanes - 1)
-            {
-                check_program_census_prune(program, (uint32_t)block + (uint32_t)__builtin_ctz(lanes), dead, walk);
-            }
-            _mm512_mask_compressstoreu_epi32(pending + pending_count, conditional, _mm512_add_epi32(_mm512_set1_epi32((int)block), lane));
-            pending_count += (uint32_t)__builtin_popcount(conditional);
-            uint32_t ready = pending_count >= 128 ? pending_count & ~UINT32_C(15) : 0;
-            ready = block < scanned ? ready : pending_count;
-            for (uint32_t i = 0; i < ready; i += 16)
-            {
-                const __mmask16 present = (__mmask16)(ready - i >= 16 ? 0xffff : (1u << (ready - i)) - 1);
-                const __m512i nodes = _mm512_maskz_loadu_epi32(present, pending + i);
-                const __m512i conditions = _mm512_mask_i32gather_epi32(zero, present, nodes, graph->operand0, 4);
-                const __mmask16 inside = present & _mm512_cmplt_epu32_mask(conditions, _mm512_set1_epi32((int)node_count));
-                const __mmask16 safe =
-                    stream->dense_values == NULL && node_count >= 4 ? inside & _mm512_cmplt_epu32_mask(conditions, _mm512_set1_epi32((int)(node_count - 3))) : 0;
-                const __m512i kinds = _mm512_and_si512(_mm512_mask_i32gather_epi32(zero, safe, conditions, stream->value_constants, 1), _mm512_set1_epi32(0xff));
-                const __m512i operations = _mm512_mask_i32gather_epi32(zero, inside, conditions, graph->ops, 4);
-                const __mmask16 constant = _mm512_cmpneq_epi32_mask(kinds, _mm512_set1_epi32(CHECK_CONSTANT_NONE));
-                const __mmask16 query = _mm512_cmpeq_epi32_mask(operations, _mm512_set1_epi32(CHECK_OP_BUILTIN_QUERY));
-                const __mmask16 initializers = graph->const_values != NULL && (graph->const_values->count != 0 || graph->const_values->prefix != NULL) ? inside : 0;
-                for (uint32_t lanes = inside & ((safe & constant) | (__mmask16)~safe | query | initializers); lanes != 0; lanes &= lanes - 1)
-                {
-                    check_program_census_prune(program, pending[i + (uint32_t)__builtin_ctz(lanes)], dead, walk);
-                }
-            }
-            memmove(pending, pending + ready, (pending_count - ready) * sizeof(uint32_t));
-            pending_count -= ready;
-        }
-        uint32_t node = scanned;
-        for (; node < node_count; node += 1)
-        {
-            const CheckOp op = graph->ops[node];
-            if (op == CHECK_OP_SIZEOF || op == CHECK_OP_ALIGNOF || op == CHECK_OP_LOGICAL_AND || op == CHECK_OP_LOGICAL_OR || op == CHECK_OP_CONDITIONAL || op == CHECK_OP_CALL)
-            {
-                check_program_census_prune(program, node, dead, walk);
-            }
-        }
-        dead[node_count / 64] &= ~(UINT64_C(1) << (node_count % 64));
-    }
-    // With `builtins`, the builtin nodes the pass reaches too (check_program_census_builtins), and the automatic compound
-    // literals its live leaves name, a mark a plan (check_program_census_compound), for its initializers' list after the
-    // leaves (check_program_census_statements).
-    valid = valid && (!builtins || check_program_census_builtins(program, declarations, closings, body_count, dead, arms, arm_count, touched, output, scratch));
-    const uint32_t plan_count = builtins && program->initializers != NULL ? program->initializers->count : 0;
-    uint8_t* marks = valid && plan_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, plan_count) : NULL;
-    valid = valid && (plan_count == 0 || marks != NULL);
-    if (marks != NULL)
-    {
-        memset(marks, 0, plan_count);
-    }
-    // The leaves that name automatic compound literals, a leaf at most each and a block's 16 stored whole.
-    uint32_t* compounds = marks != NULL ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)graph->leaf_count + 17) : NULL;
-    valid = valid && (marks == NULL || compounds != NULL);
-    uint32_t compound_count = 0;
-    if (valid)
-    {
-        memset(starts, 0, ((uint64_t)body_count + 1) * sizeof(uint32_t));
-        uint32_t node = 0;
-        // 16 nodes at a time with AVX-512: their leaves' objects and flags gathered from the records, their dead marks, and
-        // the static bit (CheckInput.declaration_bits, a byte a token and one past) of the objects the flags don't mark; only
-        // the leaves of static objects, few, take the scalar step that finds their body. An object within 3 tokens of the
-        // end, whose bit a dword gather would read past, takes it too; so does every leaf of a graph whose values are dense.
-        const uint32_t count = input->token_count;
-        const bool gathered = graph->dense_leaves == NULL && graph->leaf_count < (UINT32_C(1) << 26) && count >= 4;
-        const __m512i zero = _mm512_setzero_si512();
-        const uint64_t limit = node_count & ~UINT32_C(15);
-        for (node = gathered ? (uint32_t)check_program_census_next(touched, 0, limit) : node; gathered && node < limit;
-             node = (uint32_t)check_program_census_next(touched, (uint64_t)node + 16, limit))
-        {
-            const __m512i slots = _mm512_loadu_si512(graph->leaf_slots + node);
-            const __mmask16 leaves = _mm512_cmpneq_epi32_mask(slots, _mm512_set1_epi32((int)BUSTER_CHECK_NONE));
-            // Each record's flags and object, adjacent, as one qword: 8 lanes a gather, then the halves apart.
-            const __m512i offsets = _mm512_add_epi32(_mm512_mullo_epi32(slots, _mm512_set1_epi32((int)sizeof(CheckGraphLeaf))),
-                                                     _mm512_set1_epi32((int)offsetof(CheckGraphLeaf, flags)));
-            const __m512i low = _mm512_mask_i32gather_epi64(zero, (__mmask8)leaves, _mm512_castsi512_si256(offsets), graph->leaf_records, 1);
-            const __m512i high = _mm512_mask_i32gather_epi64(zero, (__mmask8)(leaves >> 8), _mm512_extracti64x4_epi64(offsets, 1), graph->leaf_records, 1);
-            const __m512i flags = _mm512_permutex2var_epi32(low, _mm512_set_epi32(30, 28, 26, 24, 22, 20, 18, 16, 14, 12, 10, 8, 6, 4, 2, 0), high);
-            const __m512i objects = _mm512_permutex2var_epi32(low, _mm512_set_epi32(31, 29, 27, 25, 23, 21, 19, 17, 15, 13, 11, 9, 7, 5, 3, 1), high);
-            __mmask16 named = leaves & _mm512_cmpneq_epi32_mask(objects, zero) & _mm512_cmplt_epu32_mask(objects, _mm512_set1_epi32((int)program->object_count));
-            // The block's 16 dead marks, one aligned piece of a word.
-            named &= dead != NULL ? (__mmask16)~(dead[node / 64] >> (node % 64)) : (__mmask16)0xffff;
-            const __mmask16 flagged = named & _mm512_test_epi32_mask(flags, _mm512_set1_epi32(BUSTER_CHECK_STATIC_OBJECT));
-            const __mmask16 asked = named & (__mmask16)~flagged & _mm512_cmple_epu32_mask(objects, _mm512_set1_epi32((int)(count - 3)));
-            const __m512i bits = _mm512_mask_i32gather_epi32(zero, asked, _mm512_sub_epi32(objects, _mm512_set1_epi32(1)), input->declaration_bits, 1);
-            const __mmask16 fixed = flagged | (asked & _mm512_test_epi32_mask(bits, _mm512_set1_epi32(BUSTER_CHECK_BITS_STATIC)));
-            const __mmask16 near_end = named & (__mmask16)~flagged & (__mmask16)~asked;
-            // With `compounds`, the leaves that name automatic compound literals, by the same bits: their nodes compressed into it,
-            // for check_program_census_compound after the scan, which calls nothing in this loop.
-            const __mmask16 compound = compounds != NULL ? asked & _mm512_cmpeq_epi32_mask(_mm512_and_si512(bits, _mm512_set1_epi32(BUSTER_CHECK_BITS_COMPOUND | BUSTER_CHECK_BITS_STATIC)),
-                                                                                          _mm512_set1_epi32(BUSTER_CHECK_BITS_COMPOUND)) :
-                                                           (__mmask16)0;
-            if (compound != 0)
-            {
-                _mm512_mask_compressstoreu_epi32(compounds + compound_count, compound,
-                                                 _mm512_add_epi32(_mm512_set1_epi32((int)node), _mm512_set_epi32(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0)));
-                compound_count += (uint32_t)__builtin_popcount(compound);
-            }
-            // Where the static leaves' tokens all lie in one body, the cursor's once moved to the first of them, and no
-            // left-out range meets them, their pairs are that body's: two stores of 8, compressed in lane order, as the
-            // scalar steps would write them. Otherwise each takes its scalar step.
-            const __m512i tokens = _mm512_maskz_loadu_epi32(fixed, graph->tokens + node);
-            const uint32_t first_token = _mm512_reduce_min_epu32(_mm512_mask_blend_epi32(fixed, _mm512_set1_epi32(-1), tokens));
-            const uint32_t last_token = _mm512_reduce_max_epu32(tokens);
-            uint32_t at = b;
-            while (fixed != 0 && at + 1 < body_count && declarations[at + 1] <= first_token)
-            {
-                at += 1;
-            }
-            while (fixed != 0 && at > 0 && declarations[at] > first_token)
-            {
-                at -= 1;
-            }
-            const bool one = fixed != 0 && at < body_count && declarations[at] <= first_token && last_token <= closings[at] && (at + 1 >= body_count || declarations[at + 1] > last_token) &&
-                             !check_program_census_meets(arms, arm_count, first_token, last_token);
-            if (one)
-            {
-                const __m512i packed = _mm512_maskz_compress_epi32(fixed, objects);
-                const __m512i body = _mm512_set1_epi64((int64_t)((uint64_t)at << 32));
-                _mm512_storeu_si512(pairs + pair_count, _mm512_or_si512(_mm512_cvtepu32_epi64(_mm512_castsi512_si256(packed)), body));
-                _mm512_storeu_si512(pairs + pair_count + 8, _mm512_or_si512(_mm512_cvtepu32_epi64(_mm512_extracti64x4_epi64(packed, 1)), body));
-                pair_count += (uint32_t)__builtin_popcount(fixed);
-                starts[at] += (uint32_t)__builtin_popcount(fixed);
-                b = at;
-            }
-            for (uint32_t lanes = (one ? 0 : fixed) | near_end; lanes != 0; lanes &= lanes - 1)
-            {
-                const uint32_t lane = (uint32_t)__builtin_ctz(lanes);
-                // (A near-end leaf's compound literal is its scalar step's; the vector lanes' are above.)
-                check_program_census_leaf(program, declarations, closings, body_count, dead, arms, arm_count, node + lane, &b, pairs, &pair_count, starts,
-                                          (near_end >> lane & 1) != 0 ? compounds : NULL, &compound_count);
-            }
-        }
-        for (; node_count - node >= 16; node += 16)
-        {
-            const __mmask16 leaves = _mm512_cmpneq_epi32_mask(_mm512_loadu_si512(graph->leaf_slots + node), _mm512_set1_epi32((int)BUSTER_CHECK_NONE));
-            for (uint32_t lanes = leaves; lanes != 0; lanes &= lanes - 1)
-            {
-                check_program_census_leaf(program, declarations, closings, body_count, dead, arms, arm_count, node + (uint32_t)__builtin_ctz(lanes), &b, pairs,
-                                          &pair_count, starts, compounds, &compound_count);
-            }
-        }
-        for (; node < node_count; node += 1)
-        {
-            if (graph->leaf_slots[node] != BUSTER_CHECK_NONE)
-            {
-                check_program_census_leaf(program, declarations, closings, body_count, dead, arms, arm_count, node, &b, pairs, &pair_count, starts, compounds,
-                                          &compound_count);
-            }
-        }
-        // The compound literals' plans the kept leaves name (check_program_census_compound), then the statements' lists.
-        uint32_t compound_body = 0;
-        for (uint32_t k = 0; k < compound_count; k += 1)
-        {
-            const uint32_t leaf = compounds[k];
-            check_program_census_compound(program, declarations, closings, body_count, arms, arm_count, leaf, check_graph_leaf_object(graph, leaf), &compound_body, marks);
-        }
-        valid = !builtins || check_program_census_statements(program, declarations, closings, body_count, arms, arm_count, marks, output);
-        // Each body's objects together, in node order: the counts' exclusive prefix sums, then one scatter.
-        uint32_t sum = 0;
-        for (uint32_t k = 0; k < body_count; k += 1)
-        {
-            const uint32_t here = starts[k];
-            starts[k] = sum;
-            census->first[k] = sum;
-            sum += here;
-        }
-        for (uint32_t p = 0; p < pair_count; p += 1)
-        {
-            objects[starts[pairs[p] >> 32]++] = (uint32_t)pairs[p];
-        }
-    }
-    uint32_t total = 0;
-    for (uint32_t k = 0; valid && k < body_count; k += 1)
-    {
-        // The body's objects, repeated as often as its leaves name them, and its cleanups' functions; sorted, then each
-        // kept once. No object-sized column of marks is read, whose entries are cache misses on a large unit.
-        uint32_t found = 0;
-        for (uint32_t p = census->first[k]; p < starts[k]; p += 1)
-        {
-            reference_items[found++] = (uint64_t)objects[p] << 32;
-        }
-        uint32_t cleanup_first = 0;
-        uint32_t cleanup_count = 0;
-        check_program_body_cleanups(input, openings[k], closings[k], &cleanup_first, &cleanup_count);
-        for (uint32_t r = 0; r < cleanup_count; r += 1)
-        {
-            const uint32_t function = input->cleanups[cleanup_first + r].function;
-            const uint32_t object = function < input->token_count ? input->objects[function] : 0;
-            reference_items[found] = (uint64_t)object << 32;
-            found += object != 0 && object < program->object_count ? 1 : 0;
-        }
-        // A body's list is short (six on sqlite3.c's average), where an insertion sort takes far less than a radix sort's
-        // histograms; a long one takes the radix sort.
-        uint64_t* sorted = reference_items;
-        if (found <= 32)
-        {
-            for (uint32_t r = 1; r < found; r += 1)
-            {
-                const uint64_t item = reference_items[r];
-                uint32_t at = r;
-                while (at > 0 && reference_items[at - 1] > item)
-                {
-                    reference_items[at] = reference_items[at - 1];
-                    at -= 1;
-                }
-                reference_items[at] = item;
-            }
-        }
-        else
-        {
-            uint32_t varying = 0;
-            for (uint32_t r = 1; r < found; r += 1)
-            {
-                varying |= (uint32_t)((reference_items[0] ^ reference_items[r]) >> 32);
-            }
-            sorted = c_bindings_sort(reference_items, reference_sort, found, varying);
-        }
-        uint32_t kept = 0;
-        for (uint32_t r = 0; r < found; r += 1)
-        {
-            const bool fresh = kept == 0 || sorted[kept - 1] != sorted[r];
-            sorted[kept] = sorted[r];
-            kept += fresh ? 1 : 0;
-        }
-        valid = check_program_census_store(census, k, sorted, kept, &total, output);
-    }
-    arena_pop_to(scratch, temporary);
-    return valid;
-}
-
-// The if keyword whose condition is CHECK_OP_CONDITION node `node` and whose writer could fold it (check_control_fold_truth):
-// a condition that is a constant rvalue of an integer type, or a statement expression. An object's lvalue, whose address
-// is constant, is no such question. The keyword is the one token before the condition's closing parenthesis (the node's
-// token) whose parent the parenthesis is. BUSTER_CHECK_NONE for any other condition.
-static uint32_t check_program_constant_if(const CheckProgram* program, const Parser* parser, uint32_t node)
-{
-    const CheckInput* input = program->input;
-    const CheckGraph* graph = &input->graph;
-    const uint32_t expression = graph->operand0[node];
-    // The value's columns, not the whole value: most constant conditions are lvalues of static objects, which ask no more.
-    const bool constant = expression < graph->count && check_stream_constant_kind(program->stream, expression) != CHECK_CONSTANT_NONE;
-    const bool rvalue = constant && check_stream_category(program->stream, expression) == CHECK_RVALUE;
-    uint32_t width = 0;
-    bool sign = false;
-    const bool asked = expression < graph->count && ((rvalue && check_action_integer_type(program->types, check_stream_type(program->stream, expression), &width, &sign)) ||
-                                                     graph->ops[expression] == CHECK_OP_STATEMENT_VALUE);
-    const uint32_t close = graph->tokens[node];
-    uint32_t keyword = BUSTER_CHECK_NONE;
-    for (uint32_t t = close; asked && keyword == BUSTER_CHECK_NONE && t-- > 0 && close < input->token_count && parser->tree.roles[close] == PARSE_ROLE_CLOSE_CONDITION;)
-    {
-        keyword = parser->tree.parents[t] == close && parser->tree.roles[t] == PARSE_ROLE_LEAF_RIGHT ? t : keyword;
-    }
-    return keyword < input->token_count && parser->tokens.kinds[keyword] == PARSE_KIND_IF ? keyword : BUSTER_CHECK_NONE;
-}
-
-// The left-out tokens of the constant ifs (#2536's step 2.2), as the bodies' controls (check_control_statement's if) leave
-// them out, found before any body's controls are built. An if whose condition could fold (check_program_constant_if,
-// asked of every CHECK_OP_CONDITION node: a scan of the ops, 16 at a time with AVX-512) is the writer's question, which only
-// such a body asks. That body's children and cleanups are set up as its build sets them (check_control_children, which the
-// build makes again, and check_program_body_cleanups), then each such if takes the writer's own test
-// (check_control_fold_truth, labeled, enterable) and, where it folds, leaves out its condition's tokens and its skipped
-// arm's extent. An if the writer never reaches lies in a range it leaves out itself, so these ranges are among the
-// writer's (constant switches' aside, which this keeps). Into *found, in `scratch`, sorted and joined where one holds
-// another; their count (0 where there's no room). Calls `writer` before its first body, whose label count it leaves as it
-// found it.
-static uint32_t check_program_constant_arms(CheckControlWriter* writer, const uint32_t* openings, uint32_t body_count, const uint64_t* touched, uint64_t** found,
-                                            Arena* scratch)
-{
-    const Parser* parser = writer->parser;
-    const CheckProgram* program = writer->program;
-    const CheckInput* input = program->input;
-    const CheckGraph* graph = &input->graph;
-    const uint32_t node_count = graph->count;
-    const uint8_t* roles = parser->tree.roles;
-    const uint32_t* parents = parser->tree.parents;
-    // The ifs' keys, few, each pushed after the one before (nothing else takes `scratch` meanwhile).
-    uint64_t* keys = NULL;
-    uint32_t key_count = 0;
-    bool room = true;
-    uint32_t node = 0;
-    // With AVX-512 the conditions' nodes, compressed into `pending` as the scan of the ops finds them, take the cheap part
-    // of the test 16 at a time: their expressions, gathered, then each's op and its constant kind and category (byte
-    // columns, read as dwords where 3 bytes past are the column's). Only an expression that is a constant rvalue, a
-    // statement expression, a dense stream's or one near the column's end takes check_program_constant_if, whose test it is.
-    const CheckStream* stream = program->stream;
-    uint32_t pending[128 + 16];
-    uint32_t pending_count = 0;
-    const __m512i lane = _mm512_set_epi32(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
-    const __m512i zero = _mm512_setzero_si512();
-    // A gather's index is signed: past 2^31 nodes, the scalar loop takes them all.
-    const uint32_t scanned = node_count >= (UINT32_C(1) << 31) ? 0 : node_count & ~UINT32_C(15);
-    // The last block, `scanned`, scans nothing and takes what is pending.
-    for (uint64_t block = check_program_census_next(touched, 0, scanned); node_count < (UINT32_C(1) << 31) && block <= scanned;
-         block = check_program_census_next(touched, block + 16, scanned))
-    {
-        const __mmask16 conditions = block < scanned ?
-                                         _mm512_cmpeq_epi32_mask(_mm512_loadu_si512(graph->ops + block), _mm512_set1_epi32(CHECK_OP_CONDITION)) :
-                                         (__mmask16)0;
-        _mm512_mask_compressstoreu_epi32(pending + pending_count, conditions, _mm512_add_epi32(_mm512_set1_epi32((int)block), lane));
-        pending_count += (uint32_t)__builtin_popcount(conditions);
-        uint32_t ready = pending_count >= 128 ? pending_count & ~UINT32_C(15) : 0;
-        ready = block == scanned ? pending_count : ready;
-        for (uint32_t i = 0; i < ready; i += 16)
-        {
-            const __mmask16 present = (__mmask16)(ready - i >= 16 ? 0xffff : (1u << (ready - i)) - 1);
-            const __m512i nodes = _mm512_maskz_loadu_epi32(present, pending + i);
-            const __m512i expressions = _mm512_mask_i32gather_epi32(zero, present, nodes, graph->operand0, 4);
-            const __mmask16 inside = present & _mm512_cmplt_epu32_mask(expressions, _mm512_set1_epi32((int)node_count));
-            const __mmask16 safe =
-                stream->dense_values == NULL && node_count >= 4 ? inside & _mm512_cmplt_epu32_mask(expressions, _mm512_set1_epi32((int)(node_count - 3))) : 0;
-            const __m512i kinds = _mm512_and_si512(_mm512_mask_i32gather_epi32(zero, safe, expressions, stream->value_constants, 1), _mm512_set1_epi32(0xff));
-            const __m512i categories = _mm512_and_si512(_mm512_mask_i32gather_epi32(zero, safe, expressions, stream->value_categories, 1), _mm512_set1_epi32(0xff));
-            const __m512i operations = _mm512_mask_i32gather_epi32(zero, inside, expressions, graph->ops, 4);
-            const __mmask16 constant = _mm512_cmpneq_epi32_mask(kinds, _mm512_set1_epi32(CHECK_CONSTANT_NONE)) &
-                                       _mm512_cmpeq_epi32_mask(categories, _mm512_set1_epi32(CHECK_RVALUE));
-            const __mmask16 statement = _mm512_cmpeq_epi32_mask(operations, _mm512_set1_epi32(CHECK_OP_STATEMENT_VALUE));
-            const __mmask16 asked = inside & ((safe & constant) | (__mmask16)~safe | statement);
-            for (uint32_t lanes = asked; lanes != 0; lanes &= lanes - 1)
-            {
-                const uint32_t keyword = check_program_constant_if(program, parser, pending[i + (uint32_t)__builtin_ctz(lanes)]);
-                uint64_t* key = keyword != BUSTER_CHECK_NONE ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint64_t, 1) : NULL;
-                room = room && (keyword == BUSTER_CHECK_NONE || key != NULL);
-                if (key != NULL)
-                {
-                    *key = (uint64_t)keyword << 32;
-                    keys = keys == NULL ? key : keys;
-                    key_count += 1;
-                }
-            }
-        }
-        memmove(pending, pending + ready, (pending_count - ready) * sizeof(uint32_t));
-        pending_count -= ready;
-    }
-    node = scanned;
-    for (; node < node_count; node += 1)
-    {
-        const uint32_t keyword = graph->ops[node] == CHECK_OP_CONDITION ? check_program_constant_if(program, parser, node) : BUSTER_CHECK_NONE;
-        uint64_t* key = keyword != BUSTER_CHECK_NONE ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint64_t, 1) : NULL;
-        room = room && (keyword == BUSTER_CHECK_NONE || key != NULL);
-        if (key != NULL)
-        {
-            *key = (uint64_t)keyword << 32;
-            keys = keys == NULL ? key : keys;
-            key_count += 1;
-        }
-    }
-    // Two ranges an if, and a sort's room for them.
-    uint64_t* arms = room && key_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint64_t, 2 * (uint64_t)key_count) : NULL;
-    uint64_t* sort = arms != NULL ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint64_t, 2 * (uint64_t)key_count) : NULL;
-    key_count = sort != NULL ? key_count : 0;
-    // The ifs in token order, so that each body's set-up is made once.
-    uint32_t varying = 0;
-    for (uint32_t i = 1; i < key_count; i += 1)
-    {
-        varying |= (uint32_t)((keys[0] ^ keys[i]) >> 32);
-    }
-    const uint64_t* ordered = c_bindings_sort(keys, sort, key_count, varying);
-    uint32_t arm_count = 0;
-    uint32_t b = 0;
-    uint32_t prepared = BUSTER_CHECK_NONE;
-    for (uint32_t i = 0; i < key_count; i += 1)
-    {
-        const uint32_t keyword = (uint32_t)(ordered[i] >> 32);
-        const uint32_t close = parents[keyword];
-        while (b + 1 < body_count && openings[b + 1] < keyword)
-        {
-            b += 1;
-        }
-        const bool inside = b < body_count && openings[b] < keyword && keyword < parents[openings[b]];
-        if (inside && prepared != b)
-        {
-            const uint32_t labels = writer->label_count;
-            writer->label_count = 0;
-            check_control_children(writer, openings[b], parents[openings[b]]);
-            writer->label_count = labels;
-            check_program_body_cleanups(input, openings[b], parents[openings[b]], &writer->cleanup_first, &writer->cleanup_count);
-            prepared = b;
-        }
-        uint32_t body = BUSTER_CHECK_NONE;
-        uint32_t alternate = BUSTER_CHECK_NONE;
-        for (uint32_t child = inside ? writer->first[close] : BUSTER_CHECK_NONE; child != BUSTER_CHECK_NONE; child = writer->next[child])
-        {
-            alternate = child > close && roles[child] == PARSE_ROLE_ELSE ? child : alternate;
-            body = child > close && roles[child] != PARSE_ROLE_ELSE ? child : body;
-        }
-        const uint32_t condition = input->token_nodes[close];
-        const uint32_t expression = condition < node_count && graph->ops[condition] == CHECK_OP_CONDITION ? graph->operand0[condition] : condition;
-        bool truth = false;
-        const bool folded = inside && body != BUSTER_CHECK_NONE && check_control_fold_truth(writer, expression, &truth) &&
-                            !check_control_labeled(writer, keyword + 1, close) && !check_control_enterable(writer, truth ? alternate : body);
-        const uint32_t skipped = truth ? alternate : body;
-        if (folded)
-        {
-            arms[arm_count++] = ((uint64_t)(keyword + 1) << 32) | close;
-        }
-        if (folded && skipped != BUSTER_CHECK_NONE)
-        {
-            uint32_t low = 0;
-            uint32_t high = 0;
-            check_control_extent(writer, skipped, &low, &high);
-            arms[arm_count++] = ((uint64_t)low << 32) | high;
-        }
-    }
-    // Sorted by first token, then joined: a range another holds goes, as check_program_census_left_out takes them apart.
-    varying = 0;
-    for (uint32_t i = 1; i < arm_count; i += 1)
-    {
-        varying |= (uint32_t)((arms[0] ^ arms[i]) >> 32);
-    }
-    const uint64_t* sorted = c_bindings_sort(arms, sort, arm_count, varying);
-    uint32_t joined = 0;
-    for (uint32_t i = 0; i < arm_count; i += 1)
-    {
-        const uint32_t high = (uint32_t)sorted[i];
-        const uint32_t before = joined != 0 ? (uint32_t)arms[joined - 1] : 0;
-        const bool held = joined != 0 && (uint32_t)(sorted[i] >> 32) <= before;
-        arms[held ? joined - 1 : joined] = held ? (arms[joined - 1] & ~(uint64_t)UINT32_MAX) | (high > before ? high : before) : sorted[i];
-        joined += held ? 0 : 1;
-    }
-    *found = arms;
-    return joined;
-}
-
 // The state check_program keeps between its parts (#2536's step 2.2c.1): its setup's columns, the writer, the loop's
 // place and the tail's inputs, so that its bodies' loop can run a range of bodies at a time.
 typedef struct CheckProgramRun CheckProgramRun;
@@ -6413,11 +5228,6 @@ struct CheckProgramRun
     uint64_t* reference_items;
     uint64_t* reference_sort;
     uint8_t* needed;
-    uint32_t* token_first;
-    uint32_t* node_next;
-    uint32_t* plan_first;
-    uint64_t* planned;
-    uint32_t* plan_next;
     uint64_t* dropped_ranges;
     CheckControl* entries;
     uint64_t mark;
@@ -6427,12 +5237,6 @@ struct CheckProgramRun
     uint32_t next_body;
     uint32_t reference_count;
     bool valid;
-    // Whether the tail's part over the needed marks ran before the loop (check_program_symbols), and its answer.
-    bool symbols;
-    bool symbols_valid;
-    // Whether the tail leaves the setup's columns on the scratch (#2536's step 2.2c.4, part 2): under --windowed-loop the
-    // emission's code, which ran with the loop, is on the scratch above them until its object is written.
-    bool keep_scratch;
 };
 
 // check_program's first part (#2536's step 2.2c.1): the program's setup, its columns and the writer, and the candidates'
@@ -6498,7 +5302,7 @@ static bool check_program_begin(CheckProgramRun* run, CheckProgram* program, con
     // warnings (-w) asks none and pays for no bits; a reader it still runs finds none and asks every fold, as before
     // the bits existed. They are made here, whole, before any reader and any lane exists, and never after: no reader
     // sees them half made, and none makes them.
-    const bool asked = options.return_warnings || options.noreturn_warnings || options.branch_truths;
+    const bool asked = options.return_warnings || options.noreturn_warnings;
     program->decidable = valid && asked ? check_cfg_decidable(program, output, scratch) : NULL;
     uint32_t exit_capacity = 0;
     const uint64_t cleanup_room = valid ? check_program_cleanup_room(parser, input, &exit_capacity) : 0;
@@ -6532,8 +5336,8 @@ static bool check_program_begin(CheckProgramRun* run, CheckProgram* program, con
     uint32_t* last = valid ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)count + 1) : 0;
     uint32_t* next = valid ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)count + 1) : 0;
     uint32_t* previous = valid ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)count + 1) : 0;
-    // The selection census enumerates every token. A VLA can ask for graph nodes at a function opening.
-    const bool indexed = input->statement_heads == NULL || input->vla_count != 0 || input->report_count != 0 || options.selection_census;
+    // A VLA can ask for graph nodes at a function opening.
+    const bool indexed = input->statement_heads == NULL || input->vla_count != 0 || input->report_count != 0;
     uint32_t* token_first = valid && indexed ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)count + 1) : 0;
     uint32_t* node_next = valid && indexed ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)node_count + 1) : 0;
     // Discarded initializer roots ask for their declarations' storage duration only when no initializer plan covers them.
@@ -6574,11 +5378,9 @@ static bool check_program_begin(CheckProgramRun* run, CheckProgram* program, con
     uint32_t* stack = valid ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)node_count * (regions ? 2 : 1) + 2) : 0;
     uint32_t* nodes = valid ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)node_count + 1) : 0;
     uint32_t* seen = valid ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)count + 1) : 0;
-    // A body's references: its nodes', and its cleanups' functions. (--node-bodies: a body the producer took has no node,
-    // and its references are its kept tapes' entries' and calls' at most.)
-    const uint64_t taken_references = valid && input->node_bodies ? input->node_front->alone_types->tape_count + input->node_front->alone_types->side_call_count : 0;
-    uint64_t* reference_items = valid ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint64_t, (uint64_t)node_count + input->cleanup_count + 1 + taken_references) : 0;
-    uint64_t* reference_sort = valid ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint64_t, (uint64_t)node_count + input->cleanup_count + 1 + taken_references) : 0;
+    // A body's references: its nodes', and its cleanups' functions.
+    uint64_t* reference_items = valid ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint64_t, (uint64_t)node_count + input->cleanup_count + 1) : 0;
+    uint64_t* reference_sort = valid ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint64_t, (uint64_t)node_count + input->cleanup_count + 1) : 0;
     uint32_t* cleanup_parents = valid && input->cleanup_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, input->cleanup_count) : 0;
     uint32_t* cleanup_tops = valid && input->cleanup_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, input->cleanup_count) : 0;
     uint32_t* cleanup_scope_last = valid && input->cleanup_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)count + 1) : 0;
@@ -6945,50 +5747,6 @@ static bool check_program_begin(CheckProgramRun* run, CheckProgram* program, con
     valid = valid && check_program_labelled_objects(program, output);
     // The functions' minsize and target attributes, which a computed memmove's test reads there too (#1373).
     valid = valid && check_program_move_objects(program, &options, output);
-    // The candidates as the pass before the bodies' controls finds them (#2536's step 2.2, census_pass): the constant ifs'
-    // left-out tokens (check_program_constant_arms), then the pruned scan without them, timed together.
-    if (valid && (options.selection_census || options.candidates) && program->status == CHECK_PROGRAM_OK)
-    {
-        const uint64_t pass_start = __rdtsc();
-        const uint64_t mark = scratch->length;
-        const bool scanned = stream->overload_count == 0 && stream->overload_address_count == 0 && program->cfstring_count == 0;
-        // The graph's blocks that hold a body's node (check_program_census_touched), which both scans keep to with AVX-512.
-        // Only where the bodies' tokens are at most three quarters of the unit's: the marking reads every node's token,
-        // which a unit of bodies (sqlite3.c's are 98.6% of its nodes) pays without a node to skip.
-        const bool blocked = scanned && body_count != 0;
-        uint32_t* bounds = blocked ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, 2 * (uint64_t)body_count) : NULL;
-        valid = valid && (!blocked || bounds != NULL);
-        uint64_t covered = 0;
-        for (uint32_t k = 0; valid && blocked && k < body_count; k += 1)
-        {
-            bounds[k] = check_sparse_get(input->body_declarations, openings[k]);
-            bounds[body_count + k] = parser->tree.parents[openings[k]];
-            covered += bounds[body_count + k] >= bounds[k] ? (uint64_t)bounds[body_count + k] - bounds[k] + 1 : 0;
-        }
-        const bool sparse = valid && blocked && covered * 4 <= (uint64_t)input->token_count * 3;
-        uint64_t* touched = sparse ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint64_t, (uint64_t)node_count / 4096 + 1) : NULL;
-        valid = valid && (!sparse || touched != NULL);
-        if (valid && sparse)
-        {
-            check_program_census_touched(program, bounds, bounds + body_count, body_count, touched);
-        }
-        uint64_t* arms = NULL;
-        const uint32_t arm_count = valid && scanned ? check_program_constant_arms(&writer, openings, body_count, touched, &arms, scratch) : 0;
-        valid = valid && (!scanned || check_program_census_scan(program, &program->census_pass, parser, openings, body_count, arms, arm_count, true, true, touched,
-                                                                reference_items, reference_sort, output, scratch));
-        program->census_pass.ticks = scanned ? __rdtsc() - pass_start : 0;
-        program->census_pass_arms = arm_count;
-        // Kept for a selection before the loop (check_driver_provisional_select) and the census's comparison with the
-        // writer's.
-        uint64_t* ranges = valid && arm_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(output, uint64_t, arm_count) : NULL;
-        valid = valid && (arm_count == 0 || ranges != NULL);
-        if (ranges != NULL)
-        {
-            memcpy(ranges, arms, (uint64_t)arm_count * sizeof(uint64_t));
-        }
-        program->census_pass_ranges = ranges;
-        arena_pop_to(scratch, mark);
-    }
     *run = (CheckProgramRun){
         .program = program,
         .parser = parser,
@@ -7009,11 +5767,6 @@ static bool check_program_begin(CheckProgramRun* run, CheckProgram* program, con
         .reference_items = reference_items,
         .reference_sort = reference_sort,
         .needed = needed,
-        .token_first = token_first,
-        .node_next = node_next,
-        .plan_first = plan_first,
-        .planned = planned,
-        .plan_next = plan_next,
         .dropped_ranges = dropped_ranges,
         .entries = entries,
         .mark = mark,
@@ -7024,62 +5777,9 @@ static bool check_program_begin(CheckProgramRun* run, CheckProgram* program, con
     };
     run->extents.body = BUSTER_CHECK_NONE;
     run->writer.extents = &run->extents;
-    // The rooms the loop writes in, for a lowering that reads no control total (CheckProgram.control_capacity), from the
-    // run's writer, after the setup's passes.
-    program->control_capacity = run->writer.capacity;
-    program->chain_stop_capacity = run->writer.exit_capacity;
     return valid;
 }
 
-// The root (a node of the kept columns', NodeFrontTypes) of the expression of a taken body's control at `token`:
-// UINT32_MAX for a control without one.
-static inline __attribute__((unused)) uint32_t node_bodies_control_root(const NodeFrontShadow* supply, const NodeTwinControl* control)
-{
-    const bool rooted = control->valued || control->kind == CHECK_CONTROL_INITIALIZE;
-    const uint32_t found = rooted ? supply->alone_control_roots[control->token] : 0;
-    return found != 0 && found != UINT32_MAX ? found - 1 : UINT32_MAX;
-}
-
-// --node-bodies (#2850): the references of the body at `slot` of the producer's verdicts (node_bodies_slot), which the
-// compile takes: the objects its kept tapes name, a global's entry's and a direct call's callee's, each once, marked
-// needed and kept as check_program_references keeps a checked body's (`epoch` its stamp in `seen`). How many.
-static uint32_t check_program_taken_references(CheckProgram* program, uint32_t slot, uint32_t epoch, uint32_t* seen, uint64_t* references, uint8_t* needed)
-{
-    const NodeFrontShadow* supply = program->input->node_front;
-    const NodeFrontTypes* kept = supply->alone_types;
-    uint32_t reference_count = 0;
-    for (uint32_t c = 0; c < supply->produced_counts[slot]; c += 1)
-    {
-        const uint32_t root = node_bodies_control_root(supply, supply->produced_controls + supply->produced_firsts[slot] + c);
-        if (root == UINT32_MAX)
-        {
-            continue;
-        }
-        const uint64_t first = kept->tape_firsts[root];
-        const uint32_t entries = kept->tape_counts[root] != UINT32_MAX ? kept->tape_counts[root] : 0;
-        const uint32_t calls = kept->side_call_counts[root];
-        for (uint32_t i = 0; i < entries + calls; i += 1)
-        {
-            const uint8_t kind = i < entries ? kept->tape_kinds[first + i] : BUSTER_TYPED_GLOBAL;
-            const bool global = kind == BUSTER_TYPED_GLOBAL || kind == BUSTER_TYPED_GLOBAL_ADDRESS || kind == BUSTER_TYPED_STORE_GLOBAL || kind == BUSTER_TYPED_SET_GLOBAL;
-            const uint64_t object = i < entries ? kept->tape_values[first + i] : kept->side_call_targets[kept->side_call_firsts[root] + (i - entries)];
-            if (global && object != 0 && object < program->object_count && seen[object] != epoch)
-            {
-                seen[object] = epoch;
-                needed[object] = 1;
-                references[reference_count++] = object << 32;
-            }
-            else if (global && object >= program->object_count)
-            {
-                check_program_fail(program, CHECK_PROGRAM_INVALID, supply->alone_body_openings[slot]);
-            }
-        }
-    }
-    return reference_count;
-}
-
-// check_program's loop (#2536's step 2.2c.1): the bodies from the run's next to `end`, each's controls, return flow,
-// chains and references, in token order, as the loop over them all would make them.
 static void check_program_bodies(CheckProgramRun* run, uint32_t end)
 {
     CheckProgram* program = run->program;
@@ -7106,30 +5806,6 @@ static void check_program_bodies(CheckProgramRun* run, uint32_t end)
         const uint32_t exit_start = writer->exit_count;
         writer->body = b;
         CheckProgramBody* body = &program->bodies[b];
-        const uint32_t taken = __builtin_expect(program->input->node_bodies, 0) ? node_bodies_slot(program->input, token) : UINT32_MAX;
-        const uint64_t references_start = options->selection_census ? __rdtsc() : 0;
-        if (taken == UINT32_MAX && program->input->node_bodies && program->input->deferred_tokens[token] != 0)
-        {
-            // (A masked body is one of the producer's: it has a place among its verdicts.)
-            check_program_fail(program, CHECK_PROGRAM_INVALID, token);
-        }
-        else if (taken != UINT32_MAX)
-        {
-            // --node-bodies (#2850): a body the producer took before the reader's walk has no control here, and its return
-            // flow is proved silent there; its references are the objects its kept tapes name, which the symbols'
-            // numbering and the selection read as they read a checked body's.
-            body->first = start;
-            body->count = 0;
-            body->entry_count = 0;
-            body->reference_first = reference_count;
-            body->label_first = label_first;
-            body->label_count = 0;
-            body->cleanup_first = writer->cleanup_first;
-            body->cleanup_count = 0;
-            body->reference_count = check_program_taken_references(program, taken, b + 1, seen, reference_items, needed);
-        }
-        else
-        {
         check_control_build(writer, token);
         // Its source labels' places, from their numbers, before check_program_return_flow takes the writer's labels.
         for (uint32_t l = label_first; l < writer->label_position_count; l += 1)
@@ -7153,7 +5829,6 @@ static void check_program_bodies(CheckProgramRun* run, uint32_t end)
             check_program_chains(writer, body, exit_start, scratch);
         }
         body->reference_count = check_program_references(program, entries + start, body->entry_count, b + 1, seen, nodes, stack, reference_items, needed);
-        }
         if (body->reference_count > UINT32_MAX - reference_count)
         {
             check_program_fail(program, CHECK_PROGRAM_RESOURCE, token);
@@ -7185,21 +5860,12 @@ static void check_program_bodies(CheckProgramRun* run, uint32_t end)
                 }
             }
             reference_count += body->reference_count;
-            program->census_references_ticks += options->selection_census ? __rdtsc() - references_start : 0;
         }
     }
     run->reference_count = reference_count;
     run->next_body = last > run->next_body ? last : run->next_body;
 }
 
-// check_program's tail (#2536's step 2.2c.1): after the bodies' loop, the builtins, the censuses, the controls' copy, the
-// static objects, aliases and symbols, the targets' checks, and the failure's or the success's last word. Whether the
-// program is valid.
-// The tail's part over the needed marks (#2536's step 2.2c.2): the static objects, the roots, the groups, the aliases and
-// asm labels, the symbols' numbering, the late weak declarations, the targets and the attributes' and patchable entries'
-// keys, given `valid`. Of the bodies it reads their own fields alone (CheckProgramBody's declaration and object), which
-// the setup writes, and it neither reads nor writes the loop's columns: it can run before the loop, as
-// --provisional-selection runs it over the candidates' marks. Whether all went.
 static bool check_program_symbols(CheckProgramRun* run, uint8_t* needed, bool valid)
 {
     CheckProgram* program = run->program;
@@ -7242,21 +5908,21 @@ static bool check_program_symbols(CheckProgramRun* run, uint8_t* needed, bool va
         // GNU's alias, ifunc and weakref attributes (#147): the unit's entries, whose aliases' and ifuncs' objects are
         // needed, and whose referenced weakrefs take their targets' symbols as the symbols are numbered.
         const bool aliased = grouped && (events->alias_count == 0 ||
-                                         check_program_aliases(program, events, needed, false, output, scratch));
+                                         check_program_aliases(program, events, needed, output, scratch));
         // Asm labels naming another object's symbol (#1979), whose objects take that symbol as the symbols are numbered.
-        const bool labelled = aliased && (events->label_count == 0 || check_program_label_merges(program, events, false, output, scratch));
+        const bool labelled = aliased && (events->label_count == 0 || check_program_label_merges(program, events, output, scratch));
         valid = naked_room && labelled && check_program_alias_number(program, needed, program->alias_states, output);
     }
-    valid = valid && (events->weak_count == 0 || check_program_weak_late(program, events, false, output, scratch));
+    valid = valid && (events->weak_count == 0 || check_program_weak_late(program, events, output, scratch));
     if (valid && program->status == CHECK_PROGRAM_OK && !check_program_targets(program, &options, events, output, scratch))
     {
         program->status = CHECK_PROGRAM_RESOURCE;
     }
-    if (valid && program->status == CHECK_PROGRAM_OK && !check_program_attribute_keys(program, events, false, output, scratch))
+    if (valid && program->status == CHECK_PROGRAM_OK && !check_program_attribute_keys(program, events, output, scratch))
     {
         program->status = CHECK_PROGRAM_RESOURCE;
     }
-    if (valid && program->status == CHECK_PROGRAM_OK && !check_program_patchable_keys(program, events, false, output, scratch))
+    if (valid && program->status == CHECK_PROGRAM_OK && !check_program_patchable_keys(program, events, output, scratch))
     {
         program->status = CHECK_PROGRAM_RESOURCE;
     }
@@ -7273,18 +5939,8 @@ static bool check_program_finish(CheckProgramRun* run)
     Arena* output = run->output;
     Arena* scratch = run->scratch;
     Arena controls = run->controls;
-    const uint32_t* openings = run->openings;
-    uint32_t* seen = run->seen;
     uint32_t* nodes = run->nodes;
-    uint32_t* stack = run->stack;
-    uint64_t* reference_items = run->reference_items;
-    uint64_t* reference_sort = run->reference_sort;
     uint8_t* needed = run->needed;
-    uint32_t* token_first = run->token_first;
-    uint32_t* node_next = run->node_next;
-    uint32_t* plan_first = run->plan_first;
-    uint64_t* planned = run->planned;
-    uint32_t* plan_next = run->plan_next;
     uint64_t* dropped_ranges = run->dropped_ranges;
     CheckControl* entries = run->entries;
     const uint64_t mark = run->mark;
@@ -7303,49 +5959,6 @@ static bool check_program_finish(CheckProgramRun* run)
     if (valid && program->builtin_count != 0)
     {
         check_program_builtins(&input->graph, nodes, program->builtin_nodes);
-    }
-    // The selection census (#2536's step 2.1), past the builtins' count, which reads the references' marks.
-    if (valid && options.selection_census && program->status == CHECK_PROGRAM_OK)
-    {
-        const uint64_t walk_start = __rdtsc();
-        valid = check_program_census_walk(program, parser, token_first, node_next, plan_first, planned, plan_next, seen, nodes, stack, reference_items, reference_sort,
-                                          output, scratch);
-        program->census_walk.ticks = __rdtsc() - walk_start;
-        const uint64_t scan_start = __rdtsc();
-        const bool scanned = stream->overload_count == 0 && stream->overload_address_count == 0 && program->cfstring_count == 0;
-        valid = valid && (!scanned || check_program_census_scan(program, &program->census_scan, parser, openings, program->body_count, NULL, 0, false, false, NULL,
-                                                                reference_items, reference_sort, output, scratch));
-        program->census_scan.ticks = scanned ? __rdtsc() - scan_start : 0;
-        // The scan without the writer's dropped arms and conditions, sorted, and the operands the walk leaves out: the
-        // candidates of a pass before the windows that finds every constant if and switch the writer does. Its ticks don't
-        // count the finding.
-        const uint32_t arm_count = writer.dropped_range_count;
-        uint64_t* arm_keys = valid && arm_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint64_t, 2 * (uint64_t)arm_count) : NULL;
-        valid = valid && (arm_count == 0 || arm_keys != NULL);
-        const uint64_t* arms = NULL;
-        if (valid && arm_count != 0)
-        {
-            uint32_t varying = 0;
-            memcpy(arm_keys, writer.dropped_ranges, arm_count * sizeof(uint64_t));
-            for (uint32_t i = 1; i < arm_count; i += 1)
-            {
-                varying |= (uint32_t)((arm_keys[0] ^ arm_keys[i]) >> 32);
-            }
-            arms = c_bindings_sort(arm_keys, arm_keys + arm_count, arm_count, varying);
-        }
-        const uint64_t arms_start = __rdtsc();
-        valid = valid && (!scanned || check_program_census_scan(program, &program->census_arms, parser, openings, program->body_count, arms, arm_count, true, false, NULL,
-                                                                reference_items, reference_sort, output, scratch));
-        program->census_arms.ticks = scanned ? __rdtsc() - arms_start : 0;
-        CheckProgramCensus* censuses[] = { &program->census_walk, &program->census_scan, &program->census_arms, &program->census_pass };
-        for (uint32_t c = 0; valid && c < BUSTER_ARRAY_LENGTH(censuses); c += 1)
-        {
-            check_program_census_compare(program, parser, censuses[c], writer.dropped_ranges, writer.dropped_range_count);
-        }
-        for (uint32_t b = 0; valid && b < program->body_count; b += 1)
-        {
-            program->census_dropped_bodies += check_program_census_armed(program, parser, b, writer.dropped_ranges, writer.dropped_range_count) ? 1 : 0;
-        }
     }
     program->controls = valid && writer.count != 0 ? BUSTER_ARENA_PUSH_ARRAY(output, CheckControl, writer.count) : 0;
     program->label_positions = valid && writer.label_position_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(output, uint32_t, writer.label_position_count) : 0;
@@ -7397,13 +6010,7 @@ static bool check_program_finish(CheckProgramRun* run)
             check_program_fail(program, CHECK_PROGRAM_RESOURCE, BUSTER_CHECK_NONE);
         }
     }
-    // The tail's part over the needed marks, unless it ran before the loop over the candidates' (check_program): then the
-    // target groups' states again, over the bodies' own references.
-    if (run->symbols && valid && run->symbols_valid && program->status == CHECK_PROGRAM_OK)
-    {
-        check_program_target_states(program, options.initializer_references, options.initializer_reference_count);
-    }
-    valid = run->symbols ? valid && run->symbols_valid : check_program_symbols(run, needed, valid);
+    valid = check_program_symbols(run, needed, valid);
     if (valid && program->status == CHECK_PROGRAM_OK && !check_program_x86_diagnostics(program, stream, scratch))
     {
         program->status = CHECK_PROGRAM_RESOURCE;
@@ -7426,62 +6033,19 @@ static bool check_program_finish(CheckProgramRun* run)
     {
         program->output_bytes = output->length - mark;
     }
-    if (!run->keep_scratch)
-    {
-        arena_pop_to(scratch, temporary);
-    }
+    arena_pop_to(scratch, temporary);
     arena_release(&run->return_facts.storage);
     arena_release(&run->extents.arena);
     arena_release(&controls);
     return valid;
 }
 
-// check_program's parts before its loop (#2536's step 2.2c.4, part 1): its setup and its pass (check_program_begin),
-// then, with the candidates (--provisional-selection), the tail's part over their needed marks. A caller may make a
-// selection before the loop (check_driver_provisional_select), then run the loop (check_program_loop) and the tail
-// (check_program_finish), as check_program does.
-static void check_program_start(CheckProgramRun* run, CheckProgram* program, const Parser* parser, const CheckInput* input, CheckStream* stream,
-                                const TypeTable* types, CheckProgramOptions options, Arena* output, Arena* scratch)
-{
-    check_program_begin(run, program, parser, input, stream, types, options, output, scratch);
-    // With the candidates (#2536's step 2.2c.2), the tail's part over the needed marks first, over the candidates'
-    // references, which hold the exact ones: as the windows will need it before the loop. The selection makes its
-    // symbols and the weakrefs' states again from its own references, so the objects are the same; the target groups'
-    // states, which the selection takes from the program, check_program_finish makes again
-    // (check_program_target_states).
-    if (options.candidates && run->valid && program->status == CHECK_PROGRAM_OK && program->census_pass.first != NULL)
-    {
-        uint64_t total = 0;
-        for (uint32_t b = 0; b < run->body_count; b += 1)
-        {
-            total += program->census_pass.counts[b];
-        }
-        for (uint64_t r = 0; r < total; r += 1)
-        {
-            run->needed[program->census_pass.references[r]] = 1;
-        }
-        run->target_events.census = &program->census_pass;
-        run->symbols_valid = check_program_symbols(run, run->needed, true);
-        run->target_events.census = NULL;
-        run->symbols = true;
-    }
-}
-
-// check_program's loop over every body, a body at a time, as the windows will run it a window's bodies at a time.
-static void check_program_loop(CheckProgramRun* run)
-{
-    for (uint32_t b = 0; b < run->body_count; b += 1)
-    {
-        check_program_bodies(run, b + 1);
-    }
-}
-
 static bool check_program(CheckProgram* program, const Parser* parser, const CheckInput* input, CheckStream* stream,
                           const TypeTable* types, CheckProgramOptions options, Arena* output, Arena* scratch)
 {
     CheckProgramRun run;
-    check_program_start(&run, program, parser, input, stream, types, options, output, scratch);
-    check_program_loop(&run);
+    check_program_begin(&run, program, parser, input, stream, types, options, output, scratch);
+    check_program_bodies(&run, run.body_count);
     return check_program_finish(&run);
 }
 

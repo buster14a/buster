@@ -245,20 +245,18 @@ static void c_environment_test_types(CEnvironmentTest* test)
         {
             TypeId* types = (TypeId*)(guarded + 4096 - count * 4);
             uint32_t* points = (uint32_t*)(guarded + 8192 + 4096 - count * 4);
-            uint8_t* scalar = guarded + 2 * 8192 + 4096 - count;
             uint8_t* vector = guarded + 3 * 8192 + 4096 - count;
             for (uint32_t i = 0; i < count; i += 1)
             {
                 types[i] = kinds[i % 10];
                 points[i] = (i % 65);
-                scalar[i] = vector[i] = 0xa5;
+                vector[i] = 0xa5;
             }
-            c_environment_types_scalar(table, completions, 513, types, points, count, scalar);
             c_environment_types(table, completions, 513, types, points, count, vector);
             for (uint32_t i = 0; i < count; i += 1)
             {
                 const bool expected = required[i % 10] != UINT32_MAX && required[i % 10] <= points[i];
-                c_environment_test_check(test, vector[i] == expected && scalar[i] == expected, "completion scalar/vector/expected mismatch");
+                c_environment_test_check(test, vector[i] == expected, "completion vector/expected mismatch");
             }
         }
         if (guarded != MAP_FAILED)
@@ -473,11 +471,9 @@ static void c_environment_test_source(CEnvironmentTest* test, Arena* arena, Aren
                             completions[i] = UINT32_MAX;
                         }
                         completions[world.table.types.index[record >> BUSTER_TYPE_INDEX_SHIFT]] = completion;
-                        uint8_t scalar_result = 1;
                         uint8_t vector_result = 1;
-                        c_environment_types_scalar(&world.table, completions, 17, &record, &use, 1, &scalar_result);
                         c_environment_types(&world.table, completions, 17, &record, &use, 1, &vector_result);
-                        c_environment_test_check(test, scalar_result == (fixture == 2) && vector_result == (fixture == 2), "source completion point or operand cutoff");
+                        c_environment_test_check(test, vector_result == (fixture == 2), "source completion point or operand cutoff");
                     }
                     type_test_table_close(&world);
                 }

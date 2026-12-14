@@ -128,9 +128,8 @@ static void check_test_driver_fatal_recovery(CheckTest* test, const char* clang,
                 const bool fatal = policy == 0 || policy == 2 || policy == 3 || policy == 4;
                 check_test_expect(test, oracle == 1 && expected != NULL && (!fatal || (counts.warnings == fixtures[fixture].warnings && counts.errors == 1 && counts.fatal == 1 && !counts.after_fatal)),
                                   "fatal recovery: Clang retains the warnings before its first fatal error");
-                // Ordinary syntax and object checks, plus deferred bodies on one and three lanes. A rejected unit
-                // must never create an object, even when the publication budget masks all bodies after the first.
-                for (uint32_t route = 0; route < 4; route += 1)
+                // Ordinary syntax and object checks. A rejected unit must never create an object.
+                for (uint32_t route = 0; route < 2; route += 1)
                 {
                     char* checked[24] = { (char*)(executable != NULL ? executable : "/proc/self/exe"), (char*)standards[standard], "-Wall", "-Wextra", "-fno-caret-diagnostics", "-fno-color-diagnostics" };
                     uint32_t used = 6;
@@ -147,12 +146,6 @@ static void check_test_driver_fatal_recovery(CheckTest* test, const char* clang,
                     {
                         checked[used++] = "-o";
                         checked[used++] = object;
-                    }
-                    if (route >= 2)
-                    {
-                        checked[used++] = "--deferred-bodies";
-                        checked[used++] = "--lanes";
-                        checked[used++] = route == 2 ? "1" : "3";
                     }
                     unlink(object);
                     char* actual = NULL;

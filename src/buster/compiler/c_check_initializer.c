@@ -4174,17 +4174,6 @@ static bool check_initializer_run(TypeTable* types, const Parser* parser, const 
                                   static_storage, false, false, output, scratch, result, NULL);
 }
 
-// Clang's ordinary C language modes diagnose excess elements as warnings. Their expressions remain in the
-// checked graph, but source-compatible plans omit them. Direct consumers can request the strict API above.
-static __attribute__((unused)) bool check_initializer_source(TypeTable* types, const Parser* parser, const uint32_t* token_nodes,
-                                     const CheckStream* stream, const CheckInitString* strings, uint32_t string_count, CheckSparseColumn string_ids,
-                                     TypeId type, uint32_t begin, uint32_t end, bool static_storage,
-                                     Arena* output, Arena* scratch, CheckInitializer* result)
-{
-    return check_initializer_plan(types, parser, token_nodes, stream, strings, string_count, string_ids, type, begin, end,
-                                  static_storage, false, true, output, scratch, result, NULL);
-}
-
 static bool check_initializer_infer_array(TypeTable* types, const Parser* parser, const InternTable* identifiers, TypeId type, uint32_t begin,
                                           uint32_t end, const uint64_t* designator_indices, const uint8_t* designator_valid,
                                           const TypeId* expression_types, const TypeId* cast_types, Arena* scratch, TypeId* completed,

@@ -387,18 +387,6 @@ typedef struct CheckVectorMember CheckVectorMember;
 typedef struct CheckVectorCall CheckVectorCall;
 struct CheckConstValues;
 
-// What an action read of its source position (#1050): each tag whose completion it asked about, with the answer (bit i of
-// `answers`, tag i complete there), for a memoized transition (c_check_transitions.c) to ask again at another node.
-// `unknown` marks a read the guards can't hold: more tags than they have room for, or a transparent union's activation.
-#define BUSTER_CHECK_ACTION_GUARDS 4u
-typedef struct CheckActionGuards CheckActionGuards;
-struct CheckActionGuards
-{
-    uint32_t tags[BUSTER_CHECK_ACTION_GUARDS];
-    uint32_t count;
-    uint32_t answers;
-    bool unknown;
-};
 struct CheckAction
 {
     CheckOp op;
@@ -421,9 +409,6 @@ struct CheckAction
         const CheckVectorMember* vector_member;
         const CheckVectorCall* vector_members;
     };
-    // Optional: where the action records the answers it read of the source position, which only the checker's memoized
-    // transitions ask for (c_check_transitions.c). Null records nothing.
-    CheckActionGuards* guards;
 };
 
 typedef struct CheckActionResult CheckActionResult;
@@ -478,57 +463,9 @@ static bool check_action_runtime_size(const TypeTable* table, TypeId type)
     return runtime;
 }
 
-// Records that the action read tag `tag`'s completion at its source position, and the answer (CheckAction.guards).
-static void check_action_guard(const CheckAction* action, uint32_t tag, bool complete)
-{
-    CheckActionGuards* guards = action->guards;
-    if (guards != NULL)
-    {
-        bool found = false;
-        for (uint32_t i = 0; i < guards->count; i += 1)
-        {
-            found |= guards->tags[i] == tag;
-        }
-        const bool room = guards->count < BUSTER_CHECK_ACTION_GUARDS;
-        if (!found && room)
-        {
-            guards->tags[guards->count] = tag;
-            guards->answers |= (uint32_t)complete << guards->count;
-            guards->count += 1;
-        }
-        guards->unknown |= !found && !room;
-    }
-}
-
-// Records that the action read a transparent union's activation at its source position, which no guard holds.
-static void check_action_guard_unknown(const CheckAction* action)
-{
-    if (action->guards != NULL && action->context.transparent_unions != NULL)
-    {
-        action->guards->unknown = true;
-    }
-}
-
 static bool check_action_source_complete(const TypeTable* table, TypeId type, const CheckAction* action)
 {
-    const bool complete = check_context_source_complete(table, type, &action->context);
-    // The memoized transitions' guard (CheckAction.guards): the nominal tag whose completion at the source position
-    // check_context_source_complete read, and its answer. A tag past the history is incomplete wherever the action is.
-    if (action->guards != NULL && action->context.tag_completions != NULL && type_is_complete(table, type))
-    {
-        TypeId base = type_strip_aligned(table, type);
-        while (type_kind_is_array(type_kind(table, base)))
-        {
-            base = type_strip_aligned(table, type_element(table, base));
-        }
-        const uint8_t kind = type_kind(table, base);
-        const uint32_t tag = table->types.index[type_index(base)];
-        if ((kind == BUSTER_TYPE_KIND_STRUCT || kind == BUSTER_TYPE_KIND_UNION || kind == BUSTER_TYPE_KIND_ENUM) && tag < action->context.tag_completion_count)
-        {
-            check_action_guard(action, tag, complete);
-        }
-    }
-    return complete;
+    return check_context_source_complete(table, type, &action->context);
 }
 
 // An enumeration's type is rare among the operands (#1175).
@@ -1325,7 +1262,6 @@ static bool check_action_compatible(const TypeTable* table, TypeId left, TypeId 
 
 static bool check_action_compatible_at(const TypeTable* table, TypeId left, TypeId right, const CheckAction* action, CheckActionResult* result)
 {
-    check_action_guard_unknown(action);
     const TypeAnswer answer = left == right ? TYPE_ANSWER_YES :
                               type_compatible_at(table, left, right, action->context.transparent_unions, action->context.tag_completion_count, action->context.source_position);
     if (answer == TYPE_ANSWER_FULL)
@@ -3304,7 +3240,6 @@ static TypeId check_action_transparent_parameter(const TypeTable* table, TypeId 
     {
         const uint32_t index = type_index(type_strip_aligned(table, destination));
         const uint32_t tag = table->types.index[index];
-        check_action_guard_unknown(action);
         const bool active = action->context.transparent_unions == NULL ||
                             (tag < action->context.tag_completion_count && action->context.transparent_unions[tag] != 0 &&
                              action->context.transparent_unions[tag] <= action->context.source_position);

@@ -795,13 +795,9 @@ static __attribute__((noinline)) void type_benchmark_conversion(TypeTable* table
 {
     if (variant == 0)
     {
-        type_usual_arithmetic_codes_scalar(pairs->left, pairs->right, pairs->count, pairs->results);
-    }
-    else if (variant == 1)
-    {
         type_usual_arithmetic_codes(pairs->left, pairs->right, pairs->count, pairs->results);
     }
-    else if (variant == 2)
+    else if (variant == 1)
     {
         type_usual_arithmetic_codes_pairs(pairs->left, pairs->right, pairs->count, pairs->results);
     }
@@ -818,16 +814,9 @@ static __attribute__((noinline)) void type_benchmark_conversion(TypeTable* table
     }
 }
 
-static __attribute__((noinline)) void type_benchmark_promotion(TypeBenchmarkPairs* pairs, uint32_t variant)
+static __attribute__((noinline)) void type_benchmark_promotion(TypeBenchmarkPairs* pairs)
 {
-    if (variant == 0)
-    {
-        type_promote_codes_scalar(pairs->left, pairs->count, pairs->results);
-    }
-    else
-    {
-        type_promote_codes(pairs->left, pairs->count, pairs->results);
-    }
+    type_promote_codes(pairs->left, pairs->count, pairs->results);
 }
 
 static bool type_benchmark_conversions(uint64_t seed, uint32_t count, TypeBenchmarkCounters counters)
@@ -848,8 +837,7 @@ static bool type_benchmark_conversions(uint64_t seed, uint32_t count, TypeBenchm
     bool valid = pairs.left != 0 && pairs.right != 0 && pairs.results != 0 && pairs.left_types != 0 && pairs.right_types != 0 && pairs.type_results != 0 && expected != 0 &&
                  expected_types != 0 && type_benchmark_open(&table, 4096);
     static TypeBenchmarkSamples samples;
-    const char* names[5] = {
-        "scalar",
+    const char* names[4] = {
         "vpermb",
         "vpermi2b",
         "types-scalar",
@@ -875,14 +863,11 @@ static bool type_benchmark_conversions(uint64_t seed, uint32_t count, TypeBenchm
         }
         type_benchmark_conversion(&table.table, &pairs, 0);
         memcpy(expected, pairs.results, count);
-        for (uint32_t v = 1; valid && v < 3; v += 1)
-        {
-            type_benchmark_conversion(&table.table, &pairs, v);
-            valid = memcmp(expected, pairs.results, count) == 0;
-        }
-        type_benchmark_conversion(&table.table, &pairs, 3);
+        type_benchmark_conversion(&table.table, &pairs, 1);
+        valid = memcmp(expected, pairs.results, count) == 0;
+        type_benchmark_conversion(&table.table, &pairs, 2);
         memcpy(expected_types, pairs.type_results, count * sizeof(TypeId));
-        type_benchmark_conversion(&table.table, &pairs, 4);
+        type_benchmark_conversion(&table.table, &pairs, 3);
         valid = valid && memcmp(expected_types, pairs.type_results, count * sizeof(TypeId)) == 0;
         uint64_t repeats = 1;
         for (bool calibrated = false; valid && !calibrated; repeats *= 2)
@@ -890,15 +875,15 @@ static bool type_benchmark_conversions(uint64_t seed, uint32_t count, TypeBenchm
             const uint64_t begin = type_benchmark_now();
             for (uint64_t r = 0; r < repeats; r += 1)
             {
-                type_benchmark_conversion(&table.table, &pairs, 1);
+                type_benchmark_conversion(&table.table, &pairs, 0);
             }
             calibrated = type_benchmark_now() - begin >= BUSTER_TYPE_BENCHMARK_SAMPLE_NS / 8 || repeats >= BUSTER_TYPE_BENCHMARK_MAX_REPEATS;
         }
         for (uint32_t pass = 0; valid && pass < BUSTER_TYPE_BENCHMARK_PASSES; pass += 1)
         {
-            for (uint32_t turn = 0; turn < 5; turn += 1)
+            for (uint32_t turn = 0; turn < 4; turn += 1)
             {
-                const uint32_t variant = (pass + turn) % 5;
+                const uint32_t variant = (pass + turn) % 4;
                 // The vector kernels are far faster: each variant runs until its sample is long enough.
                 uint64_t runs = 0;
                 uint64_t elapsed = 0;
@@ -921,38 +906,33 @@ static bool type_benchmark_conversions(uint64_t seed, uint32_t count, TypeBenchm
         if (valid)
         {
             printf("conversions: %u pairs of operands' codes (and TypeIds, a quarter of the unsigned ints as an enum)\n", count);
-            type_benchmark_print("conversions", names, 5, &samples, "pair");
+            type_benchmark_print("conversions", names, 4, &samples, "pair");
         }
         for (uint32_t pass = 0; valid && pass < BUSTER_TYPE_BENCHMARK_PASSES; pass += 1)
         {
-            for (uint32_t turn = 0; turn < 2; turn += 1)
+            uint64_t runs = 0;
+            uint64_t elapsed = 0;
+            const uint64_t cycles = type_benchmark_count(counters.cycles);
+            const uint64_t instructions = type_benchmark_count(counters.instructions);
+            const uint64_t begin = type_benchmark_now();
+            while (elapsed < BUSTER_TYPE_BENCHMARK_SAMPLE_NS && runs < repeats * 64)
             {
-                const uint32_t variant = (pass + turn) % 2;
-                uint64_t runs = 0;
-                uint64_t elapsed = 0;
-                const uint64_t cycles = type_benchmark_count(counters.cycles);
-                const uint64_t instructions = type_benchmark_count(counters.instructions);
-                const uint64_t begin = type_benchmark_now();
-                while (elapsed < BUSTER_TYPE_BENCHMARK_SAMPLE_NS && runs < repeats * 64)
-                {
-                    type_benchmark_promotion(&pairs, variant);
-                    __asm__ volatile("" : : "r"(pairs.results) : "memory");
-                    runs += 1;
-                    elapsed = type_benchmark_now() - begin;
-                }
-                const double items = (double)runs * count;
-                samples.nanoseconds[variant][pass] = (double)elapsed / items;
-                samples.cycles[variant][pass] = (double)(type_benchmark_count(counters.cycles) - cycles) / items;
-                samples.instructions[variant][pass] = (double)(type_benchmark_count(counters.instructions) - instructions) / items;
+                type_benchmark_promotion(&pairs);
+                __asm__ volatile("" : : "r"(pairs.results) : "memory");
+                runs += 1;
+                elapsed = type_benchmark_now() - begin;
             }
+            const double items = (double)runs * count;
+            samples.nanoseconds[0][pass] = (double)elapsed / items;
+            samples.cycles[0][pass] = (double)(type_benchmark_count(counters.cycles) - cycles) / items;
+            samples.instructions[0][pass] = (double)(type_benchmark_count(counters.instructions) - instructions) / items;
         }
         if (valid)
         {
-            const char* promotion_names[2] = {
-                "scalar",
+            const char* promotion_names[1] = {
                 "vpermb",
             };
-            type_benchmark_print("promotions", promotion_names, 2, &samples, "code");
+            type_benchmark_print("promotions", promotion_names, 1, &samples, "code");
         }
         type_benchmark_close(&table);
     }

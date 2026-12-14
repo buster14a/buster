@@ -494,7 +494,6 @@ static bool check_test_program_atomic_lowered(CheckTest* test, const char* sourc
             .identifiers = &identifiers,
             .initializer_references = data.references,
             .initializer_reference_count = data.reference_count,
-            
         };
         ready = ready && check_program(&program, &parser, &input, &stream, &types.table, program_options, &input_arena, &scratch);
         CheckProgramLowered lowered = { 0 };

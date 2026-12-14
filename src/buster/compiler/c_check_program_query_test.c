@@ -41,7 +41,6 @@ static void check_test_program_queries(CheckTest* test, const char* clang)
             .initializers = &initializers,
             .asms = &asms,
             .identifiers = &identifiers,
-            
         };
         ready = ready && check_program(&program, &parser, &input, &stream, &types.table, options, &storage, &scratch) && stream.query_count == 1;
         check_test_expect(test, ready, "source proof and query plan reach the actual program consumer");

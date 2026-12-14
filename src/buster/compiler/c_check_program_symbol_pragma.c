@@ -295,7 +295,7 @@ static bool check_program_symbol_bodies(CheckProgram* program, CheckProgramUses*
 // attribute at the declaration's name, check_input_symbol_attribute) at the declaration or the earliest such pragma,
 // whichever is later, as clang adds it to the declaration that was the latest at the pragma. Every reference to
 // another object sees one of its weak declarations, as clang's do. Returns false without room.
-static bool check_program_weak_late(CheckProgram* program, const CheckProgramTargetEvents* events, bool scalar, Arena* output, Arena* scratch)
+static bool check_program_weak_late(CheckProgram* program, const CheckProgramTargetEvents* events, Arena* output, Arena* scratch)
 {
     const uint64_t temporary = scratch->length;
     const CheckInput* input = program->input;

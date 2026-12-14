@@ -555,10 +555,8 @@ static bool check_mutation_read(CheckMutationUnit* unit, const char* name, const
     unit->parser = parser;
     bool valid = unit->length < UINT32_MAX / 2 && intern_initialize(identifiers) && pp_initialize(pp, plain, identifiers) &&
                  pp_run_source(pp, name, (const uint8_t*)unit->text, (uint32_t)unit->length) && pp->errors == 0;
-    const ParseOptions scalar =
-    {
-    };
-    valid = valid && parse_initialize(parser, &scalar, plain->language) && parse_translation_unit(parser, pp) && parser->errors == 0 &&
+    const ParseOptions parse_options = { 0 };
+    valid = valid && parse_initialize(parser, &parse_options, plain->language) && parse_translation_unit(parser, pp) && parser->errors == 0 &&
             parser->fatal == PARSE_MESSAGE_NONE && parser->postorder != NULL;
     unit->count = valid ? parser->tokens.count : 0;
     // The text's own tokens, whose starts the parser tokens' locations are.

@@ -501,12 +501,12 @@ static void check_test_driver_fortify(CheckTest* test, const char* clang, const 
         for (uint32_t level = 2; written && level <= 3; level += 1)
         {
             int expected = header_cases[c].result;
-            // Clang; buster with lazy and with eager system headers, each with and without --scalar; and buster --tier1.
-            for (uint32_t path = header_cases[c].clang_by_version ? 1 : 0; path < 6; path += 1)
+            // Clang; buster with and without --scalar; and buster --tier1.
+            for (uint32_t path = header_cases[c].clang_by_version ? 1 : 0; path < 4; path += 1)
             {
                 char* text = NULL;
                 char* arguments[] = { (char*)(path == 0 ? clang : executable), "-O2", level == 2 ? "-D_FORTIFY_SOURCE=2" : "-D_FORTIFY_SOURCE=3",
-                                      source, "-o", header_cases[c].system_link ? object : binary, path == 0 ? "-Wno-unused-parameter" : path >= 3 ? "-fno-lazy-system-headers" : "-flazy-system-headers",
+                                      source, "-o", header_cases[c].system_link ? object : binary, "-Wno-unused-parameter",
                                       path == 1 || path == 5 ? "--tier1" : "-Wno-unused-parameter", header_cases[c].system_link ? "-c" : NULL, NULL };
                 unlink(binary);
                 unlink(object);

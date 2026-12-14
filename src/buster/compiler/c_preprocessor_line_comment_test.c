@@ -266,7 +266,7 @@ static bool pp_test_line_comment_warnings(const char* directory)
         {
             option_count += 1;
         }
-        for (uint32_t mode = 0; written && mode < 8; mode += 1)
+        for (uint32_t mode = 0; written && mode < 4; mode += 1)
         {
             static InternTable table;
             static Preprocessor pp;
@@ -278,7 +278,7 @@ static bool pp_test_line_comment_warnings(const char* directory)
                 .quiet = true,
                 .no_standard_includes = true,
                 .semantic_pragmas = true,
-                .window_bytes = (mode & 4) != 0 ? 24 : 0,
+                .window_bytes = (mode & 2) != 0 ? 24 : 0,
                 .suppress_warnings = test->suppress,
                 .semantic_warning_options = test->options,
                 .semantic_warning_option_count = option_count,

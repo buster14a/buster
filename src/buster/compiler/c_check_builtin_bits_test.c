@@ -875,23 +875,20 @@ static void check_builtin_bits_test_constraints(CheckBuiltinBitsTest* test, Type
     const CheckBuiltinMiscResult result = check_builtin_bits_test_action(table, CBUILTIN_STDC_ROTATE_RIGHT, wide_count, 2);
     check_builtin_bits_test_expect(test, result.action.diagnostic == CHECK_DIAG_NONE && result.action.value.constant_kind == CHECK_CONSTANT_NONE,
                                    "a runtime rotation's count past 128 bits is a runtime action");
-    // The set bits of limbs, vpopcntq's and its scalar twin's, at every count around the vector's 8.
+    // The set bits of limbs, vpopcntq's, at every count around the vector's 8.
     uint64_t limbs[40];
     bool same = true;
     for (uint32_t count = 1; count <= BUSTER_ARRAY_LENGTH(limbs); count += 1)
     {
-        for (uint32_t i = 0; i < count; i += 1)
-        {
-            limbs[i] = check_builtin_bits_test_random(test);
-        }
         uint32_t expected = 0;
         for (uint32_t i = 0; i < count; i += 1)
         {
+            limbs[i] = check_builtin_bits_test_random(test);
             expected += (uint32_t)__builtin_popcountll(limbs[i]);
         }
         same &= check_builtin_bits_popcount_vector(limbs, count) == expected;
     }
-    check_builtin_bits_test_expect(test, same, "the set bits of limbs match a per-limb count");
+    check_builtin_bits_test_expect(test, same, "the set bits of limbs match the sum of each limb's popcount");
     const CheckValue fixed_refused = { .type = type_pointer(table, BUSTER_TYPE_UINT), .category = CHECK_RVALUE };
     const CBuiltinId fixed[] = { CBUILTIN_BITREVERSE32, CBUILTIN_CLRSBL, CBUILTIN_CTZS };
     for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(fixed); i += 1)

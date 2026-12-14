@@ -286,20 +286,6 @@ static void check_common_publish(const Parser* parser, Preprocessor* pp, uint32_
                                  uint32_t id, CheckWarningSeverity severity, const char* message, const CheckCommonNote* notes, uint32_t note_count,
                                  Arena* scratch)
 {
-#if BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER)
-    // #2850's producer against the diagnostics (BUSTER_TEST_NODE_BODIES_LOG): a common warning's token and its notes'.
-    if (__builtin_expect(node_bodies_checking, 0) && token < parser->tokens.count)
-    {
-        node_bodies_check_token(parse_origin(parser, token), "a-common-warning", message);
-    }
-    for (uint32_t n = 0; __builtin_expect(node_bodies_checking, 0) && n < note_count; n += 1)
-    {
-        if (notes[n].token < parser->tokens.count)
-        {
-            node_bodies_check_token(parse_origin(parser, notes[n].token), "a-common-warning's-note", notes[n].message);
-        }
-    }
-#endif
     const char* option = id < BUSTER_ARRAY_LENGTH(check_warning_descriptions) ? check_warning_descriptions[id].option : NULL;
     const bool error = severity >= CHECK_WARNING_ERROR;
     // (An error by default names its group alone, as clang's does.)
@@ -15277,7 +15263,7 @@ static bool check_common_unreachable(const CheckProgram* program, const CheckGra
     bool valid = check_common_body_regions(program, &regions, scratch);
     // What surely doesn't return, which ends its edge (#4743). The facts read the program but write it only where a
     // builtin's arguments are malformed, which a checked program that reached its warnings never has.
-    regions.stops = valid && program->status == CHECK_PROGRAM_OK ? check_program_return_facts((CheckProgram*)program, scratch, NULL, false) : NULL;
+    regions.stops = valid && program->status == CHECK_PROGRAM_OK ? check_program_return_facts((CheckProgram*)program, scratch, NULL) : NULL;
     for (uint32_t b = 0; valid && b < program->body_count; b += 1)
     {
         const CheckProgramBody* body = program->bodies + b;
@@ -16934,27 +16920,6 @@ static bool check_common_sizeof_operand(const uint8_t* roles, const uint32_t* pa
     return answer == 2;
 }
 
-// The source of the first matching access to this declaration inside a compressed expression. Rows
-// retain their evaluation order, including multiple reads of the same declaration. Other graph nodes supply their own token.
-static uint32_t check_common_window_event_token(const CheckInput* input, uint32_t node, uint32_t object, uint8_t event)
-{
-    const CheckInputWindowSummary* summary = check_input_window_summary(input, node);
-    uint32_t token = input->graph.tokens[node];
-    if (summary != NULL)
-    {
-        token = BUSTER_CHECK_NONE;
-        for (uint32_t i = 0; i < summary->count && token == BUSTER_CHECK_NONE; i += 1)
-        {
-            const CheckInputWindowRow* row = input->window_rows + summary->first + i;
-            if ((row->flags & event) != 0 && row->value == object)
-            {
-                token = row->token + row->event_offset;
-            }
-        }
-    }
-    return token;
-}
-
 #include "c_check_uninitialized_flow.c"
 
 static void check_common_uninitialized(const Parser* parser, Preprocessor* pp, const CheckInput* input, const CheckStream* stream,
@@ -17244,35 +17209,6 @@ static void check_common_uninitialized(const Parser* parser, Preprocessor* pp, c
             }
             if (op == CHECK_OP_VALUE)
             {
-                const CheckInputWindowSummary* summary = check_input_window_summary(input, node);
-                if (summary != NULL)
-                {
-                    // A retained assignment has distinct read and written objects. The summary node is their
-                    // graph order; reachability gates the analysis while the syntactic accesses always count.
-                    for (uint32_t r = 0; r < summary->count; r += 1)
-                    {
-                        const CheckInputWindowRow* row = input->window_rows + summary->first + r;
-                        const uint32_t declaration = (uint32_t)row->value - 1;
-                        if ((row->flags & BUSTER_CHECK_WINDOW_READ) != 0 && declaration < count)
-                        {
-                            if (evaluated[node] != 0 && node < first_read[declaration])
-                            {
-                                first_read[declaration] = node;
-                            }
-                            first_use_read[declaration] = node < first_use_read[declaration] ? node : first_use_read[declaration];
-                        }
-                        if ((row->flags & BUSTER_CHECK_WINDOW_WRITE) != 0 && declaration < count)
-                        {
-                            written[declaration] = 1;
-                            statement_write[declaration] = 1;
-                            if (evaluated[node] != 0 && node < first_write[declaration])
-                            {
-                                first_write[declaration] = node;
-                            }
-                        }
-                    }
-                    continue;
-                }
                 const uint32_t object = check_stream_object(stream, node);
                 const uint32_t declaration = object != 0 ? object - 1 : BUSTER_CHECK_NONE;
                 if (declaration < count && check_stream_category(stream, node) == CHECK_LVALUE)
@@ -17318,7 +17254,7 @@ static void check_common_uninitialized(const Parser* parser, Preprocessor* pp, c
             const uint32_t name = parser->tokens.names[declaration];
             const uint32_t initializer_begin = check_common_sparse_get(input->initializer_begins, declaration);
             const uint32_t initializer_end = check_common_sparse_get(input->initializer_ends, declaration);
-            uint32_t read_token = first_read[declaration] != BUSTER_CHECK_NONE ? check_common_window_event_token(input, first_read[declaration], declaration + 1, BUSTER_CHECK_WINDOW_READ) : BUSTER_CHECK_NONE;
+            uint32_t read_token = first_read[declaration] != BUSTER_CHECK_NONE ? graph->tokens[first_read[declaration]] : BUSTER_CHECK_NONE;
             // A lone identifier in a brace initializer (`int x = { x };`) is a self-read the graph's value column does
             // not retain; the declaration's own token range finds it. An expression initializer's reads are the
             // graph's, so only a braced range is scanned, and not through a sizeof operand.
@@ -17409,11 +17345,9 @@ static void check_common_uninitialized(const Parser* parser, Preprocessor* pp, c
                     bool later = false;
                     for (uint32_t node = 0; !later && node < graph->count; node += 1)
                     {
-                        const CheckInputWindowSummary* summary = check_input_window_summary(input, node);
                         const uint32_t object = graph->ops[node] == CHECK_OP_VALUE && check_stream_category(stream, node) == CHECK_LVALUE ?
                                                 check_stream_object(stream, node) : 0;
-                        const uint32_t token = summary != NULL ? check_common_window_event_token(input, node, declaration + 1, BUSTER_CHECK_WINDOW_READ) :
-                                               object == declaration + 1 ? graph->tokens[node] : BUSTER_CHECK_NONE;
+                        const uint32_t token = object == declaration + 1 ? graph->tokens[node] : BUSTER_CHECK_NONE;
                         later = evaluated[node] != 0 && nonread[node] == 0 && token < parser->tokens.count && (token < self_begin || token >= self_end);
                     }
                     self_bare_alone = !later;
@@ -17429,10 +17363,6 @@ static void check_common_uninitialized(const Parser* parser, Preprocessor* pp, c
                 braced_written = (graph->ops[node] == CHECK_OP_ASSIGN || check_common_write_op(graph->ops[node])) &&
                                  target < graph->count && check_stream_category(stream, target) == CHECK_LVALUE &&
                                  check_stream_object(stream, target) == declaration + 1;
-                if (!braced_written && check_input_window_summary(input, node) != NULL)
-                {
-                    braced_written = check_common_window_event_token(input, node, declaration + 1, BUSTER_CHECK_WINDOW_WRITE) < count;
-                }
             }
             // A body clang ends after the unit's first error gets no CFG analysis (check_common_flush), and so no
             // -Wuninitialized.
@@ -17723,12 +17653,6 @@ static bool check_common_loop_changes(const Parser* parser, const CheckInput* in
         result = type_kind_is_array(check_action_kind(types, check_stream_type(stream, node))) || op == CHECK_OP_ADDRESS ||
                  (target && (op == CHECK_OP_ASSIGN || op == CHECK_OP_MEMBER || (op >= CHECK_OP_PRE_INCREMENT && op <= CHECK_OP_POST_DECREMENT) ||
                              (op >= CHECK_OP_ADD_ASSIGN && op <= CHECK_OP_BIT_XOR_ASSIGN)));
-        const CheckInputWindowSummary* summary = check_input_window_summary(input, node);
-        for (uint32_t i = 0; !result && summary != NULL && i < summary->count; i += 1)
-        {
-            const CheckInputWindowRow* row = input->window_rows + summary->first + i;
-            result = (row->flags & BUSTER_CHECK_WINDOW_WRITE) != 0 && row->token + row->event_offset == token;
-        }
         // (Only a change asks for the climb.)
         result = result && check_common_loop_reached(parser, input, parents, token, close);
     }

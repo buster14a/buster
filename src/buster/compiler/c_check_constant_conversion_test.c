@@ -93,8 +93,7 @@ static bool check_test_constant_conversion_kept(const Tier0Function* function, u
 // code (check_test_constant_conversion_code); "constant-conversion-controls" keeps the conversions that round: 16777217
 // and 4294967295 to float, 2^53 + 1 and 2^64 - 1 to double. Conditional joins that can round keep their conversion too;
 // #2842's exact floating arms and logical truths are in the folding fixture.
-static void check_test_constant_conversion_lowered(CheckTest* test, const char* name, const CheckProgramLowered lowered[2], const CheckProgram* program, Arena* output,
-                                                   Arena* scratch)
+static void check_test_constant_conversion_lowered(CheckTest* test, const char* name, const CheckProgramLowered lowered[2], Arena* scratch)
 {
     const bool code = strcmp(name, "constant-conversion-code") == 0;
     const bool controls = strcmp(name, "constant-conversion-controls") == 0;
@@ -146,14 +145,6 @@ static void check_test_constant_conversion_lowered(CheckTest* test, const char* 
             check_test_expect(test, pairs == 0 && float_two && double_one && double_two && float_three && double_three && bool_one, description);
         }
     }
-    CheckProgramLowered templated = { 0 };
-    bool same = check_program_lower_templates(&templated, program, true, output, scratch) && templated.count == lowered[0].count && templated.template_mismatches == 0;
-    for (uint32_t b = 0; same && b < templated.count; b += 1)
-    {
-        same = check_test_program_function(templated.functions + b, lowered[0].functions + b);
-    }
-    snprintf(description, sizeof(description), "%s: the node templates fold the constants' conversions as the tasks do", name);
-    check_test_expect(test, same, description);
 }
 
 // The fixtures are runtime data (#2053): tests/checker/constant-conversions, three programs that check_test_program_source

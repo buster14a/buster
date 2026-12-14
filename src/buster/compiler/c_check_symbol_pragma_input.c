@@ -582,33 +582,6 @@ static bool check_input_symbol_early_function_clone(const CheckInput* input, Che
     return early;
 }
 
-// Deferred lanes share the immutable top level. Only a function lookup set, which needs selection, needs the
-// overload reader's source-order fallback; weak object aliases keep their ordinary deferred reading schedule.
-static bool check_input_symbol_overload_needed(CheckInputReader* reader)
-{
-    CheckInput* input = reader->output;
-    const CheckInputSymbolPragmas* history = input->symbol_pragmas;
-    bool needed = false;
-    for (uint32_t i = 0; !needed && history != NULL && i < history->count; i += 1)
-    {
-        const CheckInputSymbolPragma* record = history->records + i;
-        const bool eligible = record->supported && record->warning == CHECK_SYMBOL_WARNING_NONE && record->kind == CHECK_SYMBOL_PRAGMA_ALIAS;
-        const CheckInputSymbolClone clone = eligible ? check_input_symbol_clone(reader, record, input->token_count) :
-                                            (CheckInputSymbolClone){ .target = BUSTER_CHECK_NONE, .previous = BUSTER_CHECK_NONE, .next = BUSTER_CHECK_NONE };
-        const bool early = check_input_symbol_early_function_clone(input, clone);
-        // A second early function clone of a name (records are few: the quadratic search is theirs alone).
-        for (uint32_t j = 0; early && !needed && j < i; j += 1)
-        {
-            const CheckInputSymbolPragma* other = history->records + j;
-            const bool same = other->supported && other->warning == CHECK_SYMBOL_WARNING_NONE && other->kind == CHECK_SYMBOL_PRAGMA_ALIAS &&
-                              other->name == record->name;
-            needed = same && check_input_symbol_early_function_clone(input, check_input_symbol_clone(reader, other, input->token_count));
-        }
-        needed |= check_input_symbol_function_clone(input, clone);
-    }
-    return needed;
-}
-
 // A lazy overload table may be created by a sizeof/typeof constant query, whose scratch allocation is temporary.
 // Keep that index in the output arena. Earlier ordinary declarations need just their original candidate; the
 // lexical index continues to contain real declarations, never the unchecked pragma clones. `previous` is the candidate

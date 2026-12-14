@@ -10,7 +10,7 @@ name: Drawn AVX-512 job
 # item: an item without a holder after the last fails it as incomplete, not as a test failure.
 #
 # The job is its caller's `row` input, a row of tools/ci/vector-draw.sh's table, whose name is its records' and its
-# jobs': `regressions` (build.yml's), `bootstrap` (selfhost.yml's), `tier1-problem` (tier1-problem.yml's), `fuzz`
+# jobs': `regressions` (build.yml's), `bootstrap` (selfhost.yml's), `fuzz`
 # (9700x.yml's three campaigns, one item each) and `sqlite-full` (hosted-correctness.yml's native plain row's). Each
 # job's steps below run on its own row alone, as they ran in its own workflow before; its settings are set once the item
 # is taken. A caller grants `actions: read`, which the draws' job reads need.
@@ -18,7 +18,7 @@ on:
   workflow_call:
     inputs:
       row:
-        description: The job, a row of tools/ci/vector-draw.sh's table (regressions, bootstrap, tier1-problem, fuzz or sqlite-full)
+        description: The job, a row of tools/ci/vector-draw.sh's table (regressions, bootstrap, fuzz or sqlite-full)
         type: string
         required: true
       hosted-tools:
@@ -39,7 +39,7 @@ jobs:
     if: ${{ !cancelled() }}
     runs-on: ubuntu-26.04
     # Each job's own budget, as its workflow gave it, and 5 minutes for its draw.
-    timeout-minutes: ${{ fromJSON('{"regressions":50,"bootstrap":125,"tier1-problem":20,"fuzz":50,"sqlite-full":145}')[inputs.row] }}
+    timeout-minutes: ${{ fromJSON('{"regressions":50,"bootstrap":125,"fuzz":50,"sqlite-full":145}')[inputs.row] }}
     # The runtime artifact service carries assignments. Bounded REST reads resolve rerun job identities.
     permissions:
       contents: read
@@ -118,7 +118,7 @@ jobs:
         if: env.BUSTER_SHARD != ''
         run: |
           test "$BUSTER_DRAW_CONFIGURATION" = "$(case "$BUSTER_DRAW_ROW" in regressions) echo regressions ;; bootstrap) echo bootstrap ;;
-              tier1-problem) echo problem ;; fuzz) echo fuzz ;; sqlite-full) echo sqlite ;; esac)"
+              fuzz) echo fuzz ;; sqlite-full) echo sqlite ;; esac)"
           settings=()
           case "$BUSTER_DRAW_ROW" in
               bootstrap)
@@ -146,15 +146,15 @@ jobs:
           persist-credentials: false
 
       # The build's regressions' job is its workflow's only acquisition: verified cache, then the pinned mirror, then
-      # upstream. Tier 1's problem interchange builds with the image's clang.
+      # upstream.
       - name: Restore verified hosted release inputs
-        if: env.BUSTER_SHARD != '' && inputs.row != 'tier1-problem'
+        if: env.BUSTER_SHARD != ''
         uses: ./.github/actions/hosted-tools
         with:
           artifact-name: ${{ inputs.hosted-tools }}
 
       - name: Install official Clang 23.1.4 and test tools
-        if: env.BUSTER_SHARD != '' && inputs.row != 'tier1-problem'
+        if: env.BUSTER_SHARD != ''
         run: bash tools/ci/setup-hosted.sh
 
       # --- The build's regressions (build.yml) ---
@@ -245,44 +245,6 @@ jobs:
             LICENSES/
           if-no-files-found: warn
           retention-days: 14
-
-      # --- Tier 1's machine-problem interchange (tier1-problem.yml): correctness only, no Zen 5 performance claims ---
-      - name: Report the hosted compiler
-        if: env.BUSTER_SHARD != '' && inputs.row == 'tier1-problem'
-        run: clang --version
-
-      - name: Round trips, refusals and the real allocator
-        if: env.BUSTER_SHARD != '' && inputs.row == 'tier1-problem'
-        run: |
-          clang -std=c17 -O2 -g -march=native -Wall -Wextra -Werror -Wno-unused-function -Wno-psabi -fno-strict-aliasing -fwrapv -funsigned-char -pthread -DBUSTER_TP_INTEGRATION tests/tier1-problem/test.c -o "$RUNNER_TEMP/tier1-problem"
-          "$RUNNER_TEMP/tier1-problem"
-
-      - name: Address and undefined-behavior sanitizers
-        if: env.BUSTER_SHARD != '' && inputs.row == 'tier1-problem'
-        env:
-          ASAN_OPTIONS: detect_leaks=1:abort_on_error=1
-          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
-        run: |
-          clang -std=c17 -O1 -g -march=native -Wall -Wextra -Werror -Wno-unused-function -Wno-psabi -fno-strict-aliasing -fwrapv -funsigned-char -pthread -DBUSTER_TP_INTEGRATION -fsanitize=address,undefined -fno-sanitize-recover=all tests/tier1-problem/test.c -o "$RUNNER_TEMP/tier1-problem-sanitize"
-          "$RUNNER_TEMP/tier1-problem-sanitize"
-
-      - name: Report buster's certified allocations of the seed imports
-        if: env.BUSTER_SHARD != '' && inputs.row == 'tier1-problem'
-        run: |
-          clang -std=c17 -O2 -Wall -Wextra -Werror -Wno-unused-function tests/tier1-problem/seed.c -o "$RUNNER_TEMP/tier1-problem-seed"
-          mkdir "$RUNNER_TEMP/problem-corpus"
-          for kind in straight cfg form; do "$RUNNER_TEMP/tier1-problem-seed" "$kind" > "$RUNNER_TEMP/problem-corpus/$kind"; done
-          clang -std=c17 -O2 -g -march=native -Wall -Wextra -Werror -Wno-unused-function -Wno-psabi -fno-strict-aliasing -fwrapv -funsigned-char -pthread tests/tier1-problem/report.c -o "$RUNNER_TEMP/tier1-problem-report"
-          # The straight-line seed's allocation is reported past its certificate; the others' refusals by reason.
-          "$RUNNER_TEMP/tier1-problem-report" "$RUNNER_TEMP/problem-corpus/straight" "$RUNNER_TEMP/problem-corpus/cfg" "$RUNNER_TEMP/problem-corpus/form" | tee "$RUNNER_TEMP/problem-report.txt"
-          grep -q $'\tok\t.*\tcertified=1$' "$RUNNER_TEMP/problem-report.txt"
-          grep -q $'^tier1-problem-report: functions=3\taccepted=1\trejected=2\tphi=1\tform=1$' "$RUNNER_TEMP/problem-report.txt"
-
-      - name: Seeded bounded wire-format fuzzing, every allocation certified
-        if: env.BUSTER_SHARD != '' && inputs.row == 'tier1-problem'
-        run: |
-          clang -std=c17 -O1 -g -march=native -Wall -Wextra -Werror -Wno-unused-function -Wno-psabi -fno-strict-aliasing -fwrapv -funsigned-char -pthread -DBUSTER_TP_INTEGRATION -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all tests/tier1-problem/fuzz.c -o "$RUNNER_TEMP/tier1-problem-fuzz"
-          "$RUNNER_TEMP/tier1-problem-fuzz" -seed=938 -runs=100000 -max_len=8192 "$RUNNER_TEMP/problem-corpus"
 
       # --- The fuzz campaigns (9700x.yml): libFuzzer with ASan, UBSan and leaks, one campaign an item ---
       # Before the build, as in the sanitizer rows (#2060). It never fails the job.
@@ -503,7 +465,7 @@ jobs:
     needs: [collect-1]
     if: ${{ !cancelled() && needs.collect-1.result == 'success' && needs.collect-1.outputs.count != '0' }}
     runs-on: ubuntu-26.04
-    timeout-minutes: ${{ fromJSON('{"regressions":50,"bootstrap":125,"tier1-problem":20,"fuzz":50,"sqlite-full":145}')[inputs.row] }}
+    timeout-minutes: ${{ fromJSON('{"regressions":50,"bootstrap":125,"fuzz":50,"sqlite-full":145}')[inputs.row] }}
     permissions:
       contents: read
       actions: read
@@ -545,7 +507,7 @@ jobs:
     needs: [collect-2]
     if: ${{ !cancelled() && needs.collect-2.result == 'success' && needs.collect-2.outputs.count != '0' }}
     runs-on: ubuntu-26.04
-    timeout-minutes: ${{ fromJSON('{"regressions":50,"bootstrap":125,"tier1-problem":20,"fuzz":50,"sqlite-full":145}')[inputs.row] }}
+    timeout-minutes: ${{ fromJSON('{"regressions":50,"bootstrap":125,"fuzz":50,"sqlite-full":145}')[inputs.row] }}
     permissions:
       contents: read
       actions: read
@@ -587,7 +549,7 @@ jobs:
     needs: [collect-3]
     if: ${{ !cancelled() && needs.collect-3.result == 'success' && needs.collect-3.outputs.count != '0' }}
     runs-on: ubuntu-26.04
-    timeout-minutes: ${{ fromJSON('{"regressions":50,"bootstrap":125,"tier1-problem":20,"fuzz":50,"sqlite-full":145}')[inputs.row] }}
+    timeout-minutes: ${{ fromJSON('{"regressions":50,"bootstrap":125,"fuzz":50,"sqlite-full":145}')[inputs.row] }}
     permissions:
       contents: read
       actions: read

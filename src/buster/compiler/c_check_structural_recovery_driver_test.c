@@ -477,7 +477,6 @@ static void check_test_driver_structural_recovery(CheckTest* test, const char* c
                     else if (mode_lanes[mode] != NULL)
                     {
                         at = compile_count;
-                        compile[at++] = "--deferred-bodies";
                         compile[at++] = "--lanes";
                         compile[at++] = (char*)mode_lanes[mode];
                         compile[at] = NULL;

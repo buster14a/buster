@@ -354,6 +354,7 @@ static bool tape_cc_init_tables(TapeCC* cc, Tape* tape, TapeArena* arena, const 
         cc->text_limit = cc->text + compiled->sections[TAPE_SECTION_TEXT].capacity - BUSTER_TAPE_TEXT_MARGIN;
         cc->statement_limit = (uintptr_t)cc->text_limit;
         cc->vtop = cc->values;
+        cc->target_unit = 0;
         cc->argument_limit = cc->values + BUSTER_TAPE_VALUE_STACK - 8u;
         cc->otop = cc->ops;
         cc->ops[0] = (TapeOp){ .kind = TAPE_OP_BASE, .prec = 0 };
@@ -14737,6 +14738,22 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
         tape_cc_bail(cc, "a function whose result's type the path doesn't return");
         return;
     }
+    // #4744's: a function whose signature the full pipeline refuses where the unit's features lack x87 (a long
+    // double) or lack SSE2 with x87 kept (a double in a register): the path leaves it, and the pipeline errors.
+    {
+        const uint32_t unit_features = tape_cc_target_unit(cc);
+        if ((unit_features & BUSTER_C_TAPE_FEATURE_X87) == 0 && tape_cc_signature_fp_register(cc, function, true))
+        {
+            tape_cc_bail(cc, "a function whose signature uses long double where x87 is disabled (-mno-80387)");
+            return;
+        }
+        if ((unit_features & BUSTER_C_TAPE_FEATURE_X87) != 0 && (unit_features & BUSTER_C_TAPE_FEATURE_SSE2) == 0 &&
+            tape_cc_signature_fp_register(cc, function, false))
+        {
+            tape_cc_bail(cc, "a function registering a double result or parameter where SSE2 is disabled (-mno-sse2)");
+            return;
+        }
+    }
     // Its place: aligned to 16, the gap filled with int3: one store of 16 bytes and a step over the gap, not a store and a
     // test of cc->cp a byte (the prologue's own writes already reach past cp + 16); -fpatchable-function-entry's nops
     // before its symbol after them (#4251). One aligned past 16 (#4252) fills its larger gap first.
@@ -15644,9 +15661,6 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
 
 // The whole unit compiled into `compiled`, its object's layout made. False where the unit leaves the path, the
 // reason at tape->bail.
-#ifdef BUSTER_TAPE_DEBUG_STATS
-static const TapeCC* tape_cc_debug_last;   // a harness's view of the tables' sizes after a compile
-#endif
 
 // A deferred body compiled (tape_cc_defer): its tokens, with the unit's end after them, read in place of the window's.
 static void tape_cc_deferred_compile(TapeCC* cc, const TapeDeferred* deferred)
@@ -17763,9 +17777,6 @@ static bool tape_cc_finish_unit(TapeCC* cc, Tape* tape, const CTapeRequest* requ
     {
         cc->bail = "debug information larger than the path's tables";
     }
-#endif
-#ifdef BUSTER_TAPE_DEBUG_STATS
-    tape_cc_debug_last = cc;
 #endif
     if (cc->bail == NULL && tape->bail != NULL)
     {

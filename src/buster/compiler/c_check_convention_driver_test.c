@@ -364,7 +364,7 @@ static void check_test_driver_ocl_placement(CheckTest* test, const char* clang, 
 {
     static const char* const targets[] = { "-march=x86-64", "-march=x86-64-v4" };
     static const char* const roles[] = { "caller", "callee" };
-    static const char* const options[] = { NULL, "--node-bodies" };
+    static const char* const options[] = { NULL, "-O2" };
     static const char* const refused[] = {
         "struct Big { long a,b,c; };\n"
         "long __attribute__((intel_ocl_bicc)) f(struct Big);\n"

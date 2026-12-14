@@ -84,7 +84,6 @@ static void check_test_driver_parse_statement_recovery(CheckTest* test, const ch
                     {
                         arguments[count++] = "-o";
                         arguments[count++] = object;
-                        arguments[count++] = "--deferred-bodies";
                         arguments[count++] = "--lanes";
                         arguments[count++] = "2";
                         unlink(object);
@@ -512,18 +511,12 @@ static void check_test_driver_statement_recovery(CheckTest* test, const char* cl
                 const int oracle = check_test_driver_spawn(arguments, &expected);
                 const bool lines = expected != NULL && check_test_diagnostic_lines(expected, expected_lines, LINES);
                 check_test_expect(test, lines && oracle != 0, "statement recovery: clang rejects the fixture and its lines are read");
-                for (uint32_t mode = 0; lines && mode < 3; mode += 1)
+                for (uint32_t mode = 0; lines && mode < 2; mode += 1)
                 {
                     arguments[0] = (char*)executable;
                     uint32_t at = count;
                     if (mode == 1)
                     {
-                    }
-                    else if (mode == 2)
-                    {
-                        arguments[at++] = "--deferred-bodies";
-                        arguments[at++] = "--lanes";
-                        arguments[at++] = "2";
                     }
                     arguments[at] = NULL;
                     char* actual = NULL;
@@ -538,8 +531,8 @@ static void check_test_driver_statement_recovery(CheckTest* test, const char* cl
                 free(expected);
             }
         }
-        // -c is refused, and writes no object, by both paths, on the unit's own reading and on real lanes (deferred bodies on
-        // one, two and three lanes, which -c starts), whose diagnostics are clang's, whole, as -fsyntax-only's are.
+        // -c is refused, and writes no object, by both paths, on one, two and three lanes, whose diagnostics are
+        // clang's, whole, as -fsyntax-only's are.
         char* reference_arguments[] = { (char*)clang, "-std=gnu17", "-fsyntax-only", "-fno-caret-diagnostics", source, NULL };
         char* reference = NULL;
         const int reference_status = made ? check_test_driver_spawn(reference_arguments, &reference) : 0;
@@ -558,7 +551,6 @@ static void check_test_driver_statement_recovery(CheckTest* test, const char* cl
             }
             if (lane_count != NULL)
             {
-                arguments[at++] = "--deferred-bodies";
                 arguments[at++] = "--lanes";
                 arguments[at++] = (char*)lane_count;
             }
@@ -601,7 +593,7 @@ static void check_test_driver_statement_recovery(CheckTest* test, const char* cl
         snprintf(source, sizeof(source), "%s/statement-recovery-pragmas.c", directory);
         const bool pragmas_made = expected_lines != NULL && actual_lines != NULL && parse_test_write(source, walk_ended[w], strlen(walk_ended[w]));
         check_test_expect(test, pragmas_made, "statement recovery: the pragma fixture is written");
-        for (uint32_t mode = 0; pragmas_made && mode < 3; mode += 1)
+        for (uint32_t mode = 0; pragmas_made && mode < 2; mode += 1)
         {
             char* arguments[12] = { (char*)clang, "-std=gnu17", "-fsyntax-only", "-fno-caret-diagnostics", "-Wall", source, NULL };
             char* texts[2] = { NULL, NULL };
@@ -613,12 +605,6 @@ static void check_test_driver_statement_recovery(CheckTest* test, const char* cl
                 arguments[0] = side == 0 ? (char*)clang : (char*)executable;
                 if (side == 1 && mode == 1)
                 {
-                }
-                else if (side == 1 && mode == 2)
-                {
-                    arguments[at++] = "--deferred-bodies";
-                    arguments[at++] = "--lanes";
-                    arguments[at++] = "2";
                 }
                 arguments[at] = NULL;
                 const int status = check_test_driver_spawn(arguments, &texts[side]);
@@ -654,8 +640,7 @@ static void check_test_driver_statement_recovery(CheckTest* test, const char* cl
     // Rounds past the error limit's cut (BUSTER_CHECK_DRIVER_REJECTED_ROUNDS, #1447): each body's initialized incomplete object ends its
     // reading's walk (an uninitialized one is an invalid declaration that recovers), so the first reading gives the first error and each round one more, until clang's error limit cuts
     // the output; the bodies after the cut are left out, and the warnings before it are given. The whole output, by
-    // default, at a limit inside the errors, with -Wfatal-errors and without a limit, by the vector path, the scalar
-    // one and deferred bodies on two lanes.
+    // default, at a limit inside the errors, with -Wfatal-errors and without a limit, by both paths.
     static const char capped[] =
         "void m1(void) { struct S1 s = {0}; }\nvoid m2(void) { struct S2 s = {0}; }\nvoid m3(void) { struct S3 s = {0}; }\n"
         "void m4(void) { struct S4 s = {0}; }\nvoid m5(void) { struct S5 s = {0}; }\nvoid m6(void) { struct S6 s = {0}; }\n"
@@ -671,7 +656,7 @@ static void check_test_driver_statement_recovery(CheckTest* test, const char* cl
         {
             continue;
         }
-        for (uint32_t mode = 0; mode < 3; mode += 1)
+        for (uint32_t mode = 0; mode < 2; mode += 1)
         {
             char* arguments[12] = { (char*)clang, "-std=gnu17", "-fsyntax-only", "-fno-caret-diagnostics", "-Wall", source, NULL };
             char* texts[2] = { NULL, NULL };
@@ -688,12 +673,6 @@ static void check_test_driver_statement_recovery(CheckTest* test, const char* cl
                 }
                 if (side == 1 && mode == 1)
                 {
-                }
-                else if (side == 1 && mode == 2)
-                {
-                    arguments[at++] = "--deferred-bodies";
-                    arguments[at++] = "--lanes";
-                    arguments[at++] = "2";
                 }
                 arguments[at] = NULL;
                 statuses[side] = check_test_driver_spawn(arguments, &texts[side]);
