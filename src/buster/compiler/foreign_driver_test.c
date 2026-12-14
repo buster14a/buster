@@ -2765,6 +2765,32 @@ static void foreign_driver_test_plain_groups(ForeignTestTally* tally, const char
     }
 }
 
+// Legacy .ctors/.dtors (#5028): GNU ld's order (prioritized groups first, plain entries reversed) in static and
+// PIE kinds, on the vector and exact paths alike.
+static void foreign_driver_test_ctors(ForeignTestTally* tally, const char* directory, ForeignDriverTestFiles* files, Arena* arena)
+{
+    {
+        char* arguments[] = {
+            files->objects[FOREIGN_DRIVER_TEST_CTORS],
+        };
+        foreign_driver_test_invoke(tally, directory, "ctors_static", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+    }
+    {
+        char* arguments[] = {
+            (char*)"--lanes=1",
+            files->objects[FOREIGN_DRIVER_TEST_CTORS],
+        };
+        foreign_driver_test_invoke(tally, directory, "ctors_one_lane", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+    }
+    {
+        char* arguments[] = {
+            (char*)"-pie",
+            files->objects[FOREIGN_DRIVER_TEST_CTORS],
+        };
+        foreign_driver_test_invoke(tally, directory, "ctors_pie", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+    }
+}
+
 // The small-field and GOT32 relocations (#5030): applied in static and PIE kinds, refused where GNU ld refuses.
 static void foreign_driver_test_smallreloc(ForeignTestTally* tally, const char* directory, ForeignDriverTestFiles* files, Arena* arena)
 {
