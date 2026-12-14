@@ -54,6 +54,12 @@ struct LinkerOptions
     // -z execstack / -z noexecstack, last of them: 0 unset (an input's request is refused), 1 an executable stack,
     // 2 a non-executable one (the option overrides any input's request) (#5031).
     uint32_t executable_stack;
+    // --build-id's style (#5044), last of them: 0 the writer's own hash (bare --build-id too), 1 sha1, 2 md5,
+    // 3 uuid, 4 the 0xHEX bytes decoded into build_id. An unrecognized style warns (build_id_warn) and resets to 0.
+    uint32_t build_id_style;
+    uint8_t build_id[1024];
+    uint32_t build_id_length;
+    bool build_id_warn;
     // -z defs / --no-undefined and -z undefs undoing it, last of them: the link's own (regular object)
     // references must resolve, in -shared too (#5043). Separate from the needed-libraries check above.
     bool no_undefined;
@@ -262,11 +268,54 @@ static bool linker_options_parse(LinkerOptions* options, int count, char** argum
     }
     else if (strncmp(argument, "--build-id=", 11) == 0)
     {
-        // --build-id=sha1 (and md5/uuid/0x...): a build-id note is always emitted. =none promises none: refused.
-        if (strcmp(argument + 11, "none") == 0)
+        // --build-id=STYLE (#5044): sha1/md5/uuid by name, 0xHEX the exact bytes (a ':' or '-' between digit pairs
+        // ignored, as GNU ld ignores them), =none refused as it promises no note. An unrecognized style (an odd
+        // or invalid 0x... among them) warns and keeps the writer's own hash, as GNU ld warns and ignores it.
+        const char* const style = argument + 11;
+        if (strcmp(style, "none") == 0)
         {
             options->error = argument;
         }
+        else if (strcmp(style, "sha1") == 0 || strcmp(style, "md5") == 0 || strcmp(style, "uuid") == 0)
+        {
+            options->build_id_style = strcmp(style, "sha1") == 0 ? 1 : strcmp(style, "md5") == 0 ? 2 : 3;
+            options->build_id_length = 0;
+        }
+        else
+        {
+            uint32_t decoded = 0;
+            bool valid = strncmp(style, "0x", 2) == 0;
+            const char* hex = style + 2;
+            uint32_t digit = 0;
+            uint32_t value = 0;
+            for (uint32_t i = 0; valid && hex[i] != 0; i += 1)
+            {
+                const char at = hex[i];
+                const uint32_t nibble = at >= '0' && at <= '9' ? (uint32_t)(at - '0') :
+                                        at >= 'a' && at <= 'f' ? (uint32_t)(at - 'a' + 10) :
+                                        at >= 'A' && at <= 'F' ? (uint32_t)(at - 'A' + 10) : 16;
+                valid = nibble < 16 || ((at == ':' || at == '-') && digit != 0);
+                if (nibble < 16)
+                {
+                    value = (value << 4) | nibble;
+                    digit += 1;
+                    if (digit % 2 == 0)
+                    {
+                        options->build_id[decoded] = options->build_id_length < sizeof(options->build_id) ? (uint8_t)value : 0;
+                        decoded += 1;
+                    }
+                }
+            }
+            valid = valid && digit != 0 && digit % 2 == 0 && decoded <= sizeof(options->build_id);
+            options->build_id_style = valid ? 4 : 0;
+            options->build_id_length = valid ? decoded : 0;
+            options->build_id_warn = !valid;
+        }
+    }
+    else if (strcmp(argument, "--build-id") == 0)
+    {
+        options->build_id_style = 0;
+        options->build_id_length = 0;
     }
     else if (strncmp(argument, "--orphan-handling=", 18) == 0)
     {
