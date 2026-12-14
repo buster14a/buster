@@ -1979,6 +1979,31 @@ static inline uint64_t wf_scan_string(const uint8_t* src, uint64_t pos, uint64_t
     return result;
 }
 
+static inline uint32_t wf_punct_tok_len(uint8_t k)
+{
+    static const uint8_t lut[64] = {
+        [WF_TOK_LPAREN] = 1u, [WF_TOK_RPAREN] = 1u, [WF_TOK_LBRACE] = 1u, [WF_TOK_RBRACE] = 1u,
+        [WF_TOK_LBRACKET] = 1u, [WF_TOK_RBRACKET] = 1u, [WF_TOK_SEMI] = 1u, [WF_TOK_COMMA] = 1u,
+        [WF_TOK_COLON] = 1u, [WF_TOK_QUESTION] = 1u, [WF_TOK_DOT] = 1u, [WF_TOK_ARROW] = 2u,
+        [WF_TOK_BITNOT] = 1u, [WF_TOK_ASSIGN] = 1u, [WF_TOK_ADD_ASSIGN] = 2u, [WF_TOK_SUB_ASSIGN] = 2u,
+        [WF_TOK_MUL_ASSIGN] = 2u, [WF_TOK_DIV_ASSIGN] = 2u, [WF_TOK_MOD_ASSIGN] = 2u, [WF_TOK_AND_ASSIGN] = 2u,
+        [WF_TOK_OR_ASSIGN] = 2u, [WF_TOK_XOR_ASSIGN] = 2u, [WF_TOK_SHL_ASSIGN] = 3u, [WF_TOK_SHR_ASSIGN] = 3u,
+        [WF_TOK_LOR] = 2u, [WF_TOK_LAND] = 2u, [WF_TOK_BITOR] = 1u, [WF_TOK_BITXOR] = 1u,
+        [WF_TOK_AMP] = 1u, [WF_TOK_EQ] = 2u, [WF_TOK_NE] = 2u, [WF_TOK_LT] = 1u,
+        [WF_TOK_LE] = 2u, [WF_TOK_GT] = 1u, [WF_TOK_GE] = 2u, [WF_TOK_SHL] = 2u,
+        [WF_TOK_SHR] = 2u, [WF_TOK_PLUS] = 1u, [WF_TOK_MINUS] = 1u, [WF_TOK_STAR] = 1u,
+        [WF_TOK_SLASH] = 1u, [WF_TOK_PERCENT] = 1u, [WF_TOK_LNOT] = 1u, [WF_TOK_DEC] = 2u, [WF_TOK_INC] = 2u,
+    };
+    return k < 64u ? (uint32_t)lut[k] : 0u;
+}
+
+static inline uint32_t wf_pp_num_len_from_src(const uint8_t* src, uint32_t off, uint32_t limit)
+{
+    uint32_t p = off;
+    while (p < limit && wf_ident_char_lut[src[p]] != 0u) p += 1u;
+    return p - off;
+}
+
 static inline uint64_t wf_scan_char(const uint8_t* src, uint64_t pos, uint64_t len, uint32_t* out_val)
 {
     uint64_t p = pos + 1u;

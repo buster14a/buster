@@ -122,31 +122,13 @@ static void wf_emit_rep_movsb_cold(WfEngine* eng, uint8_t dst_base, int32_t dst_
     wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_POP_R, 3u, WF_REG_RDI, 0u, 0u, 0u, 0));
 }
 
-BUSTER_WF_PRESERVE_COLD
-static bool wf_ty_is_x87_struct(WfEngine* eng, uint32_t ty)
+static inline __attribute__((always_inline)) bool wf_ty_is_x87_struct(WfEngine* eng, uint32_t ty)
 {
-    if ((ty & BUSTER_WF_TY_STRUCT) == 0u || (ty & BUSTER_WF_TY_PTR_MASK) != 0u || (ty & BUSTER_WF_TY_ARRAY) != 0u) return false;
+    if ((ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) != BUSTER_WF_TY_STRUCT) return false;
     const uint32_t sid = (ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
-    if (sid == 0u || sid > eng->struct_count) return false;
+    if (__builtin_expect(sid == 0u || sid > eng->struct_count, 0)) return false;
     wf_ensure_struct_parsed(eng, sid);
-    if (eng->structs[sid].size != 16u) return false;
-    const uint32_t fi = eng->structs[sid].first_field;
-    if (fi == 0u) return false;
-    const uint32_t fty = eng->struct_fields[fi].field_type;
-    if (wf_ty_is_ldouble(fty)) return true;
-    if ((fty & BUSTER_WF_TY_STRUCT) != 0u && (fty & BUSTER_WF_TY_PTR_MASK) == 0u && (fty & BUSTER_WF_TY_ARRAY) == 0u)
-    {
-        const uint32_t sid2 = (fty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
-        if (sid2 != 0u && sid2 <= eng->struct_count)
-        {
-            wf_ensure_struct_parsed(eng, sid2);
-            if (eng->structs[sid2].first_field != 0u)
-            {
-                return wf_ty_is_ldouble(eng->struct_fields[eng->structs[sid2].first_field].field_type);
-            }
-        }
-    }
-    return false;
+    return (eng->structs[sid].complete & 2u) != 0u;
 }
 
 BUSTER_WF_PRESERVE_COLD
@@ -1504,8 +1486,7 @@ static void wf_parse_asm_rename_cold(WfEngine* eng, uint32_t* pos_io, uint32_t l
                 if (kinds[p] == WF_TOK_STR)
                 {
                     const uint32_t d = datas[p];
-                    const uint32_t tl = tile->tok_len[p];
-                    const uint32_t rl = tl < 255u ? tl : (uint32_t)(wf_scan_string(eng->src, d, eng->src_arena_cap) - d);
+                    const uint32_t rl = (uint32_t)(wf_scan_string(eng->src, d, eng->src_arena_cap) - d);
                     const uint32_t slen = rl >= 2u ? rl - 2u : 0u;
                     if (__builtin_expect(total + slen + 2u <= sizeof(abuf), 1))
                     {
@@ -3026,48 +3007,81 @@ static WfVal wf_emit_call_full_cold(
         wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, fn_ptr_slot));
     }
 
-    // Evaluate every argument into its own stack temp slot (zero register conflicts across nested calls!).
+    // Single fused pass: evaluate every argument into its temp slot AND assign SysV x86-64 reg/stack location!
+    static const uint8_t gp_regs[6] = { WF_REG_RDI, WF_REG_RSI, WF_REG_RDX, WF_REG_RCX, WF_REG_R8, WF_REG_R9 };
+    const uint8_t* const kinds = tile->kind;
+    const uint32_t* const datas = tile->data;
+    const WfBind* const binds = eng->binds;
+    const bool known_nonvar_gp = (sig == NULL && !is_indirect && wf_bind_sym_kind(fb) == WF_SYM_FUNC);
+    uint32_t n_gp = use_sret ? 1u : 0u;
+    uint32_t n_fp = 0u;
+    uint32_t stack_qwords = 0u;
     int32_t arg_slots[BUSTER_WF_MAX_PARAMS];
     uint32_t arg_tys[BUSTER_WF_MAX_PARAMS];
     uint32_t arg_szs[BUSTER_WF_MAX_PARAMS];
+    uint8_t arg_cls[BUSTER_WF_MAX_PARAMS]; // 0=GP1, 1=GP2, 2=XMM, 3=STACK
+    uint8_t arg_loc[BUSTER_WF_MAX_PARAMS];
     for (uint32_t a = 0u; a < nargs; a += 1u)
     {
-        WfVal av = wf_lower_expr_slice(eng, arg_s[a], arg_e[a], WF_REG_RAX);
+        const uint32_t as = arg_s[a];
+        const uint32_t ae = arg_e[a];
+        WfVal av;
+        if (__builtin_expect(ae == as + 1u && kinds[as] == WF_TOK_IDENT && wf_bind_is_fast(binds[datas[as]]), 1))
+        {
+            av = binds[datas[as]];
+        }
+        else if (ae == as + 1u && kinds[as] == WF_TOK_INT)
+        {
+            av = wf_val_pack(0u, BUSTER_WF_VAL_IMM, 2u, (int32_t)datas[as]);
+        }
+        else
+        {
+            av = wf_lower_expr_slice(eng, as, ae, WF_REG_RAX);
+        }
         uint32_t aty = wf_ty_strip_bitfield(wf_val_type(av));
         // Convert to declared parameter type if known, or apply C17 default variadic promotion (float -> double)!
         if (sig != NULL && a < sig->nparams)
         {
             const uint32_t pty = wf_fn_sig_param_type(eng, sig, a);
-            const bool p_st = (pty & BUSTER_WF_TY_STRUCT) != 0u && (pty & BUSTER_WF_TY_PTR_MASK) == 0u;
-            const bool a_st = (aty & BUSTER_WF_TY_STRUCT) != 0u && (aty & BUSTER_WF_TY_PTR_MASK) == 0u;
-            if (p_st && a_st && wf_ty_is_vector(eng, pty) && wf_ty_is_vector(eng, aty))
+            if (pty != aty)
             {
-                aty = pty;
-            }
-            else if (!p_st && !a_st && pty != aty &&
-                (wf_ty_is_float(pty) || wf_ty_is_float(aty) || wf_ty_is_ldouble(pty) || wf_ty_is_ldouble(aty) ||
-                 wf_ty_is_bool(pty) || wf_ty_is_i128(pty) || wf_ty_is_i128(aty) ||
-                 (wf_ty_size_log2(pty) == 3u && wf_ty_size_log2(aty) < 3u) ||
-                 wf_ty_size_log2(pty) < 2u))
-            {
-                av = wf_emit_cast_cold(eng, av, pty, WF_REG_RAX);
-                aty = pty;
+                const bool p_st = (pty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT;
+                const bool a_st = (aty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT;
+                if (__builtin_expect(p_st & a_st, 0))
+                {
+                    if (wf_ty_is_vector(eng, pty) && wf_ty_is_vector(eng, aty)) aty = pty;
+                }
+                else if (!p_st && !a_st)
+                {
+                    const bool need_cast =
+                        (((pty | aty) & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_I128)) != 0u) ||
+                        wf_ty_is_ldouble(pty) || wf_ty_is_ldouble(aty) || wf_ty_is_bool(pty) ||
+                        (wf_ty_size_log2(pty) == 3u && wf_ty_size_log2(aty) < 3u) ||
+                        wf_ty_size_log2(pty) < 2u;
+                    if (__builtin_expect(need_cast, 0))
+                    {
+                        av = wf_emit_cast_cold(eng, av, pty, WF_REG_RAX);
+                        aty = pty;
+                    }
+                }
             }
         }
-        else if (sig == NULL && !is_indirect && wf_bind_sym_kind(fb) == WF_SYM_FUNC && (wf_ty_is_float(aty) || wf_ty_is_ldouble(aty)))
+        else if (__builtin_expect((aty & BUSTER_WF_TY_FLOAT) != 0u || wf_ty_is_ldouble(aty), 0))
         {
-            // Known fast-path non-variadic GP int/ptr function called with float/double arg -> convert to int!
-            av = wf_emit_cast_cold(eng, av, wf_ty_scalar(2u, false), WF_REG_RAX);
-            aty = wf_ty_scalar(2u, false);
-        }
-        else if (wf_ty_is_float(aty) && !wf_ty_is_f64(aty))
-        {
-            // Variadic/unprototyped float promotes to double in C17!
-            av = wf_emit_cast_cold(eng, av, wf_ty_float(true), WF_REG_RAX);
-            aty = wf_ty_float(true);
+            if (known_nonvar_gp)
+            {
+                av = wf_emit_cast_cold(eng, av, wf_ty_scalar(2u, false), WF_REG_RAX);
+                aty = wf_ty_scalar(2u, false);
+            }
+            else if (wf_ty_is_float(aty) && !wf_ty_is_f64(aty))
+            {
+                av = wf_emit_cast_cold(eng, av, wf_ty_float(true), WF_REG_RAX);
+                aty = wf_ty_float(true);
+            }
         }
 
-        const bool is_st = ((aty & BUSTER_WF_TY_STRUCT) != 0u && (aty & BUSTER_WF_TY_PTR_MASK) == 0u) || wf_ty_is_i128(aty) || wf_ty_is_ldouble(aty);
+        const bool is_ld = wf_ty_is_ldouble(aty);
+        const bool is_st = ((aty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT) || wf_ty_is_i128(aty) || is_ld;
         if (is_st)
         {
             const uint32_t ssz = wf_type_byte_size(eng, aty);
@@ -3086,49 +3100,27 @@ static WfVal wf_emit_call_full_cold(
                 const uint8_t sbase = wf_val_is_stack(av) ? WF_REG_RBP : wf_val_reg(av);
                 wf_emit_rep_movsb_cold(eng, WF_REG_RBP, arg_slots[a], sbase, wf_val_disp(av), ssz);
             }
-        }
-        else
-        {
-            wf_emit_load_lval(eng, av, WF_REG_RAX);
-            eng->fn_next_slot -= 8;
-            arg_slots[a] = eng->fn_next_slot;
-            arg_tys[a] = aty;
-            arg_szs[a] = 8u;
-            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, arg_slots[a]));
-        }
-    }
-
-    // Assign SysV x86-64 argument locations (GP regs 0..5, XMM regs 0..7, and stack qwords):
-    static const uint8_t gp_regs[6] = { WF_REG_RDI, WF_REG_RSI, WF_REG_RDX, WF_REG_RCX, WF_REG_R8, WF_REG_R9 };
-    uint32_t n_gp = use_sret ? 1u : 0u;
-    uint32_t n_fp = 0u;
-    uint32_t stack_qwords = 0u;
-    uint8_t arg_cls[BUSTER_WF_MAX_PARAMS]; // 0=GP1, 1=GP2, 2=XMM, 3=STACK
-    uint8_t arg_loc[BUSTER_WF_MAX_PARAMS];
-    for (uint32_t a = 0u; a < nargs; a += 1u)
-    {
-        const uint32_t aty = arg_tys[a];
-        const bool is_ld = wf_ty_is_ldouble(aty);
-        const bool is_st = ((aty & BUSTER_WF_TY_STRUCT) != 0u && (aty & BUSTER_WF_TY_PTR_MASK) == 0u) || wf_ty_is_i128(aty) || is_ld;
-        if (wf_ty_is_float(aty))
-        {
-            if (n_fp < 8u) { arg_cls[a] = 2u; arg_loc[a] = (uint8_t)n_fp++; }
-            else { arg_cls[a] = 3u; arg_loc[a] = (uint8_t)stack_qwords; stack_qwords += 1u; }
-        }
-        else if (is_ld || (is_st && wf_ty_is_x87_struct(eng, aty)))
-        {
-            stack_qwords = (stack_qwords + 1u) & ~1u;
-            arg_cls[a] = 3u;
-            arg_loc[a] = (uint8_t)stack_qwords;
-            stack_qwords += 2u;
-        }
-        else if (is_st)
-        {
-            const uint32_t qws = (arg_szs[a] + 7u) >> 3;
-            if (arg_szs[a] <= 8u && n_gp < 6u) { arg_cls[a] = 0u; arg_loc[a] = (uint8_t)n_gp++; }
-            else if (arg_szs[a] <= 16u && n_gp + 2u <= 6u) { arg_cls[a] = 1u; arg_loc[a] = (uint8_t)n_gp; n_gp += 2u; }
+            if (__builtin_expect(is_ld || wf_ty_is_x87_struct(eng, aty), 0))
+            {
+                stack_qwords = (stack_qwords + 1u) & ~1u;
+                arg_cls[a] = 3u;
+                arg_loc[a] = (uint8_t)stack_qwords;
+                stack_qwords += 2u;
+            }
+            else if (ssz <= 8u && n_gp < 6u)
+            {
+                arg_cls[a] = 0u;
+                arg_loc[a] = (uint8_t)n_gp++;
+            }
+            else if (ssz <= 16u && n_gp + 2u <= 6u)
+            {
+                arg_cls[a] = 1u;
+                arg_loc[a] = (uint8_t)n_gp;
+                n_gp += 2u;
+            }
             else
             {
+                const uint32_t qws = (ssz + 7u) >> 3;
                 if (wf_type_align(eng, aty) >= 16u) stack_qwords = (stack_qwords + 1u) & ~1u;
                 arg_cls[a] = 3u;
                 arg_loc[a] = (uint8_t)stack_qwords;
@@ -3137,8 +3129,29 @@ static WfVal wf_emit_call_full_cold(
         }
         else
         {
-            if (n_gp < 6u) { arg_cls[a] = 0u; arg_loc[a] = (uint8_t)n_gp++; }
-            else { arg_cls[a] = 3u; arg_loc[a] = (uint8_t)stack_qwords; stack_qwords += 1u; }
+            wf_emit_load_lval(eng, av, WF_REG_RAX);
+            eng->fn_next_slot -= 8;
+            const int32_t slot = eng->fn_next_slot;
+            arg_slots[a] = slot;
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, slot));
+            if (__builtin_expect(wf_ty_is_float(aty), 0))
+            {
+                arg_tys[a] = aty;
+                if (n_fp < 8u) { arg_cls[a] = 2u; arg_loc[a] = (uint8_t)n_fp++; }
+                else { arg_cls[a] = 3u; arg_loc[a] = (uint8_t)stack_qwords; stack_qwords += 1u; }
+            }
+            else if (__builtin_expect(n_gp < 6u, 1))
+            {
+                arg_cls[a] = 0u;
+                arg_loc[a] = (uint8_t)n_gp++;
+            }
+            else
+            {
+                arg_tys[a] = aty;
+                arg_cls[a] = 3u;
+                arg_loc[a] = (uint8_t)stack_qwords;
+                stack_qwords += 1u;
+            }
         }
     }
 

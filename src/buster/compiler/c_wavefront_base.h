@@ -823,24 +823,24 @@ struct WfL2Set
 _Static_assert(sizeof(WfL2Set) == 64u, "WfL2Set must be one 64B cache line");
 _Static_assert(BUSTER_WF_MAX_IDENTS <= 524288u, "ident_id must fit in 19 bits for WfMemberCache full_key");
 
-// 16 KB L1D direct-mapped struct-member cache entry (16 bytes; pre-baked WfVal -> 1 load + 1 OR!).
+// 16 KB L1D direct-mapped struct-member cache entry (16 bytes; pre-baked WfVal + O(1) field_idx!).
 typedef struct WfMemberCache WfMemberCache;
 struct WfMemberCache
 {
     uint32_t full_key;
-    uint32_t pad;
+    uint32_t field_idx;
     WfVal packed_val;
 } __attribute__((aligned(16)));
 _Static_assert(sizeof(WfMemberCache) == 16u, "WfMemberCache must be 16 bytes");
 
-// 64 KB 4-way flat global struct-member cache line (full_key = (sid<<16)|fid is unique; 1 SSE compare!).
+// 512 KB 4-way flat global struct-member cache line (full_key = (sid<<19)|fid is unique; 1 SSE compare!).
 typedef struct WfMemberSet WfMemberSet;
 struct WfMemberSet
 {
     uint32_t full_key[4];
     uint32_t byte_off[4];
     uint32_t field_type[4];
-    uint32_t pad[4];
+    uint32_t field_idx[4];
 } __attribute__((aligned(64)));
 _Static_assert(sizeof(WfMemberSet) == 64u, "WfMemberSet must be one 64B cache line");
 
@@ -956,7 +956,7 @@ struct WfStructInfo
     uint32_t first_field;
     uint32_t last_field;
     uint32_t vec_elem_ty;
-    bool complete;
+    uint8_t complete; // bit 0 = complete, bit 1 = x87 16B long-double struct
     bool is_vector;
     bool has_lazy;
     bool has_overlap;
@@ -1045,6 +1045,7 @@ struct WfMacro
 #define BUSTER_WF_CF_FLT 1u
 #define BUSTER_WF_CF_DYN 2u
 #define BUSTER_WF_CF_PASTE 4u
+#define BUSTER_WF_CF_STR 8u
 
 typedef struct WfPpTok WfPpTok;
 struct WfPpTok
@@ -1161,10 +1162,8 @@ struct WfTile
     uint8_t* tok_len;
     uint32_t* data;
     uint8_t* alt_kind;
-    uint8_t* alt_tok_len;
     uint32_t* alt_data;
     uint8_t* buf1_kind;
-    uint8_t* buf1_tok_len;
     uint32_t* buf1_data;
     uint8_t brace_depth[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
     uint8_t paren_depth[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
@@ -1554,6 +1553,8 @@ struct WfEngine
     uint32_t pp_flat_dep_cap;
     uint32_t pp_flat_dep_used;
     uint32_t* macro_flat_dep;
+    uint32_t* macro_ident_id;
+    const void* snap_arenas_ptr;
     uint32_t pp_dep_capture_mids[64];
     uint32_t pp_dep_capture_cnt;
     uint8_t pp_dep_capture_on;
@@ -1596,7 +1597,6 @@ struct WfEngine
     uint32_t inl_param_used;
     uint32_t inl_param_cap;
     uint8_t* inl_kind;
-    uint8_t* inl_len;
     uint32_t* inl_data;
     uint32_t inl_tok_used;
     uint32_t inl_tok_cap;
@@ -1724,6 +1724,7 @@ struct WfEngine
     uint32_t vfs_floor;
     uint32_t vfs_hole_start;
     uint32_t vfs_hole_end;
+    uint64_t vfs_inc_print;
 };
 
 static inline void wf_set_ident_sym_idx(WfEngine* eng, uint32_t id, uint32_t sym_idx)
@@ -1824,23 +1825,21 @@ _Static_assert(sizeof(WfMacFast) == 8u, "WfMacFast must be 8 bytes");
 static inline __attribute__((always_inline)) void wf_pp_sync_mac_fast(WfEngine* eng, uint32_t mid, const WfMacro* m)
 {
     if (__builtin_expect(mid == 0u || mid >= BUSTER_WF_MAX_MACROS, 0)) return;
+    uint64_t mf64 = 0u;
     if (m->mac_kind == WF_MAC_EMPTY)
     {
-        eng->mac_fast[mid] = (WfMacFast){ .fast_tag = 1u, .tok_kind = 0u, .aux = 0u, .tok_data = 0u };
+        mf64 = 1u;
     }
     else if (m->mac_kind == WF_MAC_SINGLE)
     {
-        const uint8_t tag = (m->flags & BUSTER_WF_MAC_ALWAYS_PLAIN) != 0u ? 2u : 3u;
-        eng->mac_fast[mid] = (WfMacFast){ .fast_tag = tag, .tok_kind = m->single_kind, .aux = (uint16_t)m->single_len, .tok_data = m->single_data };
+        const uint64_t tag = (m->flags & BUSTER_WF_MAC_ALWAYS_PLAIN) != 0u ? 2u : 3u;
+        mf64 = tag | ((uint64_t)m->single_kind << 8) | ((uint64_t)m->single_len << 16) | ((uint64_t)m->single_data << 32);
     }
     else if (m->mac_kind == WF_MAC_FUNC && m->tok_count == 0u)
     {
-        eng->mac_fast[mid] = (WfMacFast){ .fast_tag = 4u, .tok_kind = 0u, .aux = 0u, .tok_data = 0u };
+        mf64 = 4u;
     }
-    else
-    {
-        eng->mac_fast[mid] = (WfMacFast){ .fast_tag = 0u, .tok_kind = 0u, .aux = 0u, .tok_data = 0u };
-    }
+    memcpy(&eng->mac_fast[mid], &mf64, sizeof(mf64));
 }
 
 static inline __attribute__((always_inline)) void wf_pp_bump_macro_ver(WfEngine* eng, uint32_t id)
@@ -1848,7 +1847,7 @@ static inline __attribute__((always_inline)) void wf_pp_bump_macro_ver(WfEngine*
     if (__builtin_expect(id < BUSTER_WF_MAX_IDENTS, 1))
     {
         eng->ident_mac_ver[id] += 1u;
-        if (__builtin_expect(((eng->pp_plan_dep_bits[id >> 6] >> (id & 63u)) & 1u) != 0u, 0))
+        if (__builtin_expect(eng->pp_plan_dep_used != 0u && ((eng->pp_plan_dep_bits[id >> 6] >> (id & 63u)) & 1u) != 0u, 0))
         {
             eng->pp_macro_gen += 1u;
         }
@@ -1909,6 +1908,7 @@ struct WfPredefSnap
     WfMacro macros[BUSTER_WF_PSNAP_MAX_MACROS];
     WfMacFast mac_fast[BUSTER_WF_PSNAP_MAX_MACROS];
     uint64_t macro_def_hash[BUSTER_WF_PSNAP_MAX_MACROS];
+    uint32_t macro_ident_id[BUSTER_WF_PSNAP_MAX_MACROS];
     uint16_t macro_of_ident[BUSTER_WF_PSNAP_MAX_IDENTS];
     uint64_t is_macro_bits[BUSTER_WF_PSNAP_MAX_IDENTS / 64u];
     uint64_t is_defined_bits[BUSTER_WF_PSNAP_MAX_IDENTS / 64u];
@@ -2125,7 +2125,6 @@ struct WfHdrRecorder
     uint32_t i64_count;
     uint32_t f64_count;
     uint8_t tok_kind[BUSTER_WF_HR_REC_MAX_TOKS];
-    uint8_t tok_len[BUSTER_WF_HR_REC_MAX_TOKS];
     uint32_t tok_data[BUSTER_WF_HR_REC_MAX_TOKS];
     WfHdrDep deps[BUSTER_WF_HR_REC_MAX_DEPS];
     uint16_t dep_ht[1024];
@@ -2181,7 +2180,6 @@ struct WfHdrReplayPool
     WfHdrVariant vars[BUSTER_WF_HR_MAX_VARS];
     WfCondHeader conds[BUSTER_WF_CH_MAX];
     uint8_t tok_kind[BUSTER_WF_HR_MAX_TOKS] __attribute__((aligned(64)));
-    uint8_t tok_len[BUSTER_WF_HR_MAX_TOKS] __attribute__((aligned(64)));
     uint32_t tok_data[BUSTER_WF_HR_MAX_TOKS] __attribute__((aligned(64)));
     uint32_t tok_data_batch[BUSTER_WF_HR_MAX_TOKS] __attribute__((aligned(64)));
     WfHdrDep deps[BUSTER_WF_HR_MAX_DEPS];

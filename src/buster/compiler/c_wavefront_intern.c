@@ -250,7 +250,9 @@ static inline __attribute__((always_inline)) uint64_t wf_t1_hash24_ymm(__m256i v
     const __m128i lo = _mm256_castsi256_si128(vk);
     const __m128i hi = _mm256_extracti128_si256(vk, 1);
     const __m128i seed = _mm_set_epi64x((long long)UINT64_C(0x94d049bb133111eb), (long long)UINT64_C(0x9e3779b97f4a7c15));
-    const __m128i h1 = _mm_aesenc_si128(lo, hi);
+    // Fold hi (bytes 16..23) into lo BEFORE Round 1 so every byte of 17..24B identifiers gets full
+    // 2-round AES diffusion into the low 32-bit bucket index (with hi also as Round 1 key preventing cancellation).
+    const __m128i h1 = _mm_aesenc_si128(_mm_add_epi64(lo, hi), hi);
     const __m128i h2 = _mm_aesenc_si128(h1, seed);
     return (uint64_t)_mm_cvtsi128_si64(h2);
 }
@@ -308,22 +310,26 @@ static uint32_t wf_hash_gt64_cold(const uint8_t* p, uint32_t len)
     return (uint32_t)(h >> 31) | 0x80000000u;
 }
 
+static inline __attribute__((always_inline)) uint32_t wf_t1l_hash_zmm(__m512i v)
+{
+    const __m512i k1 = _mm512_set_epi64(
+        (long long)UINT64_C(0x6c62272e07bb0142), (long long)UINT64_C(0x62b821756295c58d),
+        (long long)UINT64_C(0x517cc1b727220a95), (long long)UINT64_C(0x9e3779b97f4a7c15),
+        (long long)UINT64_C(0x94d049bb133111eb), (long long)UINT64_C(0xbf58476d1ce4e5b9),
+        (long long)UINT64_C(0x2545f4914f6cdd1d), (long long)UINT64_C(0x9e3779b185ebca87));
+    const __m512i r1 = _mm512_aesenc_epi128(_mm512_xor_si512(v, k1), k1);
+    const __m256i m2 = _mm256_xor_si256(_mm512_castsi512_si256(r1), _mm512_extracti64x4_epi64(r1, 1));
+    const __m128i m1 = _mm_xor_si128(_mm256_castsi256_si128(m2), _mm256_extracti128_si256(m2, 1));
+    const __m128i h2 = _mm_aesenc_si128(m1, _mm512_castsi512_si128(k1));
+    return wf_h64_to_l2((uint64_t)_mm_cvtsi128_si64(h2));
+}
+
 static inline __attribute__((always_inline)) uint32_t wf_hash_long(const uint8_t* p, uint32_t len)
 {
     if (__builtin_expect(len <= 64u, 1))
     {
         const __mmask64 km = len == 64u ? ~(__mmask64)0 : (__mmask64)((UINT64_C(1) << len) - 1u);
-        const __m512i v = _mm512_maskz_loadu_epi8(km, p);
-        const __m128i v0 = _mm512_castsi512_si128(v);
-        const __m128i v1 = _mm512_extracti32x4_epi32(v, 1);
-        const __m128i v2 = _mm512_extracti32x4_epi32(v, 2);
-        const __m128i v3 = _mm512_extracti32x4_epi32(v, 3);
-        const __m128i seed = _mm_set_epi64x((long long)UINT64_C(0x94d049bb133111eb), (long long)UINT64_C(0x9e3779b97f4a7c15));
-        const __m128i a = _mm_aesenc_si128(v0, v1);
-        const __m128i b = _mm_aesenc_si128(v2, v3);
-        const __m128i h1 = _mm_aesenc_si128(a, b);
-        const __m128i h2 = _mm_aesenc_si128(h1, seed);
-        return wf_h64_to_l2((uint64_t)_mm_cvtsi128_si64(h2));
+        return wf_t1l_hash_zmm(_mm512_maskz_loadu_epi8(km, p));
     }
     return wf_hash_gt64_cold(p, len);
 }
@@ -401,20 +407,6 @@ static inline bool wf_eq_bytes(const uint8_t* a, const uint8_t* b, uint32_t len)
         return _mm512_cmpneq_epi8_mask(va, vb) == 0u;
     }
     return wf_eq_bytes_long_cold(a, b, len);
-}
-
-static inline __attribute__((always_inline)) uint32_t wf_t1l_hash_zmm(__m512i v)
-{
-    const __m128i v0 = _mm512_castsi512_si128(v);
-    const __m128i v1 = _mm512_extracti32x4_epi32(v, 1);
-    const __m128i v2 = _mm512_extracti32x4_epi32(v, 2);
-    const __m128i v3 = _mm512_extracti32x4_epi32(v, 3);
-    const __m128i seed = _mm_set_epi64x((long long)UINT64_C(0x94d049bb133111eb), (long long)UINT64_C(0x9e3779b97f4a7c15));
-    const __m128i a = _mm_aesenc_si128(v0, v1);
-    const __m128i b = _mm_aesenc_si128(v2, v3);
-    const __m128i h1 = _mm_aesenc_si128(a, b);
-    const __m128i h2 = _mm_aesenc_si128(h1, seed);
-    return wf_h64_to_l2((uint64_t)_mm_cvtsi128_si64(h2));
 }
 
 static inline __attribute__((always_inline)) void wf_t1l_install_zmm(
@@ -1478,6 +1470,7 @@ static void wf_register_define(WfEngine* eng, const uint8_t* name, uint32_t name
             mid = eng->macro_count + 1u;
             eng->macro_count = mid;
             eng->macro_of_ident[id] = (uint16_t)mid;
+            eng->macro_ident_id[mid] = id;
         }
         const bool always_plain = (val_kind != WF_TOK_IDENT && !(val_kind >= WF_TOK_KW_FIRST && val_kind <= WF_TOK_KW_LAST) &&
                                    val_kind != WF_TOK_MACRO_IDENT && val_kind != WF_TOK_OTHER &&
@@ -1569,6 +1562,7 @@ static void wf_register_define_empty(WfEngine* eng, const uint8_t* name, uint32_
             mid = eng->macro_count + 1u;
             eng->macro_count = mid;
             eng->macro_of_ident[id] = (uint16_t)mid;
+            eng->macro_ident_id[mid] = id;
         }
         eng->macros[mid] = (WfMacro){
             .ident_id = id,
@@ -1752,6 +1746,7 @@ static void wf_intern_resolve_t1s_misses_cold(
 
         for (;;)
         {
+            const uint32_t home_sidx = sidx;
             uint32_t hit_w = 4u;
             uint32_t ew = 4u;
             WfT1Set8* hit_st = NULL;
@@ -1780,12 +1775,24 @@ static void wf_intern_resolve_t1s_misses_cold(
             }
             if (hit_st != NULL)
             {
+                const uint64_t hk = hit_st->k[hit_w];
                 const uint64_t dk = hit_st->dk[hit_w];
                 datas[idx] = (uint32_t)dk;
                 kinds[idx] = (uint8_t)(dk >> 32);
-                if (__builtin_expect((hit_st->k[hit_w] & UINT64_C(0x80)) != 0u, 0))
+                if (__builtin_expect((hk & UINT64_C(0x80)) != 0u, 0))
                 {
                     wf_tile_record_dyn_line_cold(eng, seg_base + idx, b_off[jq]);
+                }
+                else if (__builtin_expect(sidx != home_sidx, 1))
+                {
+                    // Self-organizing 4-way LRU promotion into home bucket (linear-probing invariant holds).
+                    WfT1Set8* const hst = sets + home_sidx;
+                    const uint64_t ek = hst->k[3];
+                    const uint64_t edk = hst->dk[3];
+                    hst->k[3] = hst->k[2]; hst->k[2] = hst->k[1]; hst->k[1] = hst->k[0]; hst->k[0] = hk;
+                    hst->dk[3] = hst->dk[2]; hst->dk[2] = hst->dk[1]; hst->dk[1] = hst->dk[0]; hst->dk[0] = dk;
+                    hit_st->k[hit_w] = ek;
+                    hit_st->dk[hit_w] = edk;
                 }
                 break;
             }
@@ -1953,6 +1960,11 @@ static void wf_intern_resolve_t1_misses_cold(
     uint32_t* const restrict datas = tile->data + seg_base;
     const uint16_t t1_gen = eng->t1_gen;
     const __m256i vmask24 = _mm256_setr_epi64x(-1LL, -1LL, -1LL, 0LL);
+    const __m512i vmask24_512 = _mm512_setr_epi64(-1LL, -1LL, -1LL, 0LL, -1LL, -1LL, -1LL, 0LL);
+    const __m512i vgen_mask = _mm512_setr_epi64(
+        0LL, 0LL, 0LL, (long long)UINT64_C(0x7fff000000000000),
+        0LL, 0LL, 0LL, (long long)UINT64_C(0x7fff000000000000));
+    const __m512i vgen_val = _mm512_set1_epi64((long long)((uint64_t)t1_gen << 48));
     WfT1Set* sets = eng->t1_sets;
     uint32_t mask = eng->t1_mask;
     bool grew = false;
@@ -1963,33 +1975,28 @@ static void wf_intern_resolve_t1_misses_cold(
         const uint32_t idx = idxs_chunk[jq];
         const uint32_t l = lens[idx];
         const __m256i vk_g = b_vk[jq];
+        const __m512i vk2 = _mm512_broadcast_i64x4(vk_g);
         uint32_t sidx = grew ? ((uint32_t)wf_t1_hash24_ymm(_mm256_and_si256(vk_g, vmask24)) & mask) : (b_boff[jq] >> 6);
 
         for (;;)
         {
+            const uint32_t home_sidx = sidx;
             WfT1Entry* hit = NULL;
             WfT1Entry* empty_slot = NULL;
             for (uint32_t probe = 0u; probe <= mask; probe += 1u)
             {
                 WfT1Set* const st = sets + sidx;
-                if ((st->w[0].gen & 0x7fffu) != t1_gen)
+                const __m512i vset = _mm512_load_si512((const void*)st);
+                const uint32_t gm = (uint32_t)_mm512_test_epi64_mask(_mm512_xor_si512(vset, vgen_val), vgen_mask);
+                const uint32_t km = (uint32_t)_mm512_test_epi64_mask(_mm512_xor_si512(vset, vk2), vmask24_512);
+                const bool w0e = (gm & 8u) != 0u;
+                const bool w0h = !w0e && (km & 7u) == 0u;
+                const bool w1e = !w0e && !w0h && (gm & 0x80u) != 0u;
+                const bool w1h = !w0e && !w0h && !w1e && (km & 0x70u) == 0u;
+                if (__builtin_expect(w0e || w0h || w1e || w1h, 1))
                 {
-                    empty_slot = &st->w[0];
-                    break;
-                }
-                if (_mm256_testz_si256(_mm256_xor_si256(_mm256_load_si256((const __m256i*)&st->w[0]), vk_g), vmask24) != 0)
-                {
-                    hit = &st->w[0];
-                    break;
-                }
-                if ((st->w[1].gen & 0x7fffu) != t1_gen)
-                {
-                    empty_slot = &st->w[1];
-                    break;
-                }
-                if (_mm256_testz_si256(_mm256_xor_si256(_mm256_load_si256((const __m256i*)&st->w[1]), vk_g), vmask24) != 0)
-                {
-                    hit = &st->w[1];
+                    if (w0e || w1e) empty_slot = &st->w[w1e ? 1u : 0u];
+                    else hit = &st->w[w0h ? 0u : 1u];
                     break;
                 }
                 sidx = (sidx + 1u) & mask;
@@ -2001,6 +2008,19 @@ static void wf_intern_resolve_t1_misses_cold(
                 if (__builtin_expect((hit->gen & 0x8000u) != 0u, 0))
                 {
                     wf_tile_record_dyn_line_cold(eng, seg_base + idx, b_off[jq]);
+                }
+                else if (__builtin_expect(sidx != home_sidx, 1))
+                {
+                    // Self-organizing 2-way LRU promotion into home bucket: keeps the 2 hottest keys at probe==0
+                    // so subsequent lookups hit Pass 2 branchlessly. Linear-probing invariant holds because
+                    // [home_sidx, sidx) is 100% occupied and load <= 70% (< 100%).
+                    WfT1Set* const home_st = sets + home_sidx;
+                    const __m256i v_hit = _mm256_load_si256((const __m256i*)hit);
+                    const __m256i v_w0 = _mm256_load_si256((const __m256i*)&home_st->w[0]);
+                    const __m256i v_w1 = _mm256_load_si256((const __m256i*)&home_st->w[1]);
+                    _mm256_store_si256((__m256i*)&home_st->w[0], v_hit);
+                    _mm256_store_si256((__m256i*)&home_st->w[1], v_w0);
+                    _mm256_store_si256((__m256i*)hit, v_w1);
                 }
                 break;
             }
@@ -2048,17 +2068,14 @@ static void wf_intern_resolve_t1_misses_cold(
                 eng->ident_count = new_id;
                 eng->ident_str_off[new_id] = soff;
                 eng->ident_str_len[new_id] = (uint16_t)l;
-                if (__builtin_expect(l == 4u && (uint32_t)_mm_cvtsi128_si32(_mm256_castsi256_si128(vk_g)) == 0x6e69616du, 0))
-                {
-                    eng->main_ident_id = new_id;
-                }
                 id = new_id;
                 if (__builtin_expect(id <= BUSTER_WF_KW_COUNT, 0))
                 {
                     k = wf_kw_tok_kind[id];
                 }
             }
-            const uint64_t dk = (uint64_t)id | ((uint64_t)k << 32) | ((uint64_t)l << 40) | ((uint64_t)egen << 48);
+            const uint8_t sk = wf_t1_store_kind(eng, id, k);
+            const uint64_t dk = (uint64_t)id | ((uint64_t)sk << 32) | ((uint64_t)l << 40) | ((uint64_t)egen << 48);
             _mm256_store_si256((__m256i*)empty_slot, _mm256_insert_epi64(vk_g, (long long)dk, 3));
             eng->t1_used += 1u;
             datas[idx] = id;
@@ -2932,28 +2949,69 @@ BUSTER_WF_WARM_FE
 static void wf_intern_mark_batch_macros_cold(WfEngine* eng, uint32_t start_count, uint32_t count)
 {
     WfTile* const tile = eng->tile;
-    uint8_t* const kinds = tile->kind;
-    const uint32_t* const datas = tile->data;
+    uint8_t* const restrict kinds = tile->kind;
+    const uint32_t* const restrict datas = tile->data;
     const uint64_t* const mac_bits = eng->is_macro_bits;
+    const uint32_t* const mac_bits32 = (const uint32_t*)mac_bits;
+    const uint64_t kw1_mask = (UINT64_C(1) << (BUSTER_WF_KW_COUNT - 63u)) - 1u;
+    const bool kw_mac = (((mac_bits[0] & ~UINT64_C(1)) | (mac_bits[1] & kw1_mask)) != 0u);
     const __m512i v_id = _mm512_set1_epi8((char)WF_TOK_IDENT);
+    const __m512i v_mac64 = _mm512_set1_epi8((char)WF_TOK_MACRO_IDENT);
     const __m512i v_kw0 = _mm512_set1_epi8((char)WF_TOK_KW_FIRST);
     const __m512i v_kw_span = _mm512_set1_epi8((char)(WF_TOK_KW_LAST - WF_TOK_KW_FIRST + 1u));
+    const __m512i v_zero = _mm512_setzero_si512();
+    const __m512i v_31 = _mm512_set1_epi32(31);
+    const __m512i v_one = _mm512_set1_epi32(1);
+
     uint32_t i = start_count;
     while (i < count)
     {
         const uint32_t rem = count - i;
         const __mmask64 rm = rem >= 64u ? ~(__mmask64)0 : ((UINT64_C(1) << rem) - 1u);
-        const __m512i vk = _mm512_maskz_loadu_epi8(rm, kinds + i);
-        uint64_t m = (uint64_t)(_mm512_mask_cmpeq_epi8_mask(rm, vk, v_id) |
-                                _mm512_mask_cmplt_epu8_mask(rm, _mm512_sub_epi8(vk, v_kw0), v_kw_span));
-        while (m != 0u)
+        const __m512i vk = _mm512_loadu_si512((const void*)(kinds + i));
+        uint64_t m = (uint64_t)_mm512_mask_cmpeq_epi8_mask(rm, vk, v_id);
+        if (__builtin_expect(kw_mac, 0))
         {
-            const uint32_t pos = i + (uint32_t)__builtin_ctzll(m);
-            m &= m - 1u;
-            const uint32_t id = datas[pos];
-            if (__builtin_expect((((mac_bits[id >> 6] >> (id & 63u)) & 1u) != 0u), 0))
+            m |= (uint64_t)_mm512_mask_cmplt_epu8_mask(rm, _mm512_sub_epi8(vk, v_kw0), v_kw_span);
+        }
+        if (__builtin_expect(m != 0u, 1))
+        {
+            uint64_t hit64 = 0u;
+            const __mmask16 km0 = (__mmask16)m;
+            if (km0 != 0u)
             {
-                kinds[pos] = WF_TOK_MACRO_IDENT;
+                const __m512i ids = _mm512_loadu_si512((const void*)(datas + i));
+                const __m512i w = _mm512_mask_i32gather_epi32(v_zero, km0, _mm512_srli_epi32(ids, 5), mac_bits32, 4);
+                const __m512i bit = _mm512_sllv_epi32(v_one, _mm512_and_si512(ids, v_31));
+                hit64 |= (uint64_t)(uint16_t)_mm512_mask_test_epi32_mask(km0, w, bit);
+            }
+            const __mmask16 km1 = (__mmask16)(m >> 16);
+            if (km1 != 0u)
+            {
+                const __m512i ids = _mm512_loadu_si512((const void*)(datas + i + 16u));
+                const __m512i w = _mm512_mask_i32gather_epi32(v_zero, km1, _mm512_srli_epi32(ids, 5), mac_bits32, 4);
+                const __m512i bit = _mm512_sllv_epi32(v_one, _mm512_and_si512(ids, v_31));
+                hit64 |= (uint64_t)(uint16_t)_mm512_mask_test_epi32_mask(km1, w, bit) << 16;
+            }
+            const __mmask16 km2 = (__mmask16)(m >> 32);
+            if (km2 != 0u)
+            {
+                const __m512i ids = _mm512_loadu_si512((const void*)(datas + i + 32u));
+                const __m512i w = _mm512_mask_i32gather_epi32(v_zero, km2, _mm512_srli_epi32(ids, 5), mac_bits32, 4);
+                const __m512i bit = _mm512_sllv_epi32(v_one, _mm512_and_si512(ids, v_31));
+                hit64 |= (uint64_t)(uint16_t)_mm512_mask_test_epi32_mask(km2, w, bit) << 32;
+            }
+            const __mmask16 km3 = (__mmask16)(m >> 48);
+            if (km3 != 0u)
+            {
+                const __m512i ids = _mm512_loadu_si512((const void*)(datas + i + 48u));
+                const __m512i w = _mm512_mask_i32gather_epi32(v_zero, km3, _mm512_srli_epi32(ids, 5), mac_bits32, 4);
+                const __m512i bit = _mm512_sllv_epi32(v_one, _mm512_and_si512(ids, v_31));
+                hit64 |= (uint64_t)(uint16_t)_mm512_mask_test_epi32_mask(km3, w, bit) << 48;
+            }
+            if (__builtin_expect(hit64 != 0u, 0))
+            {
+                _mm512_storeu_si512((void*)(kinds + i), _mm512_mask_mov_epi8(vk, (__mmask64)hit64, v_mac64));
             }
         }
         i += 64u;
