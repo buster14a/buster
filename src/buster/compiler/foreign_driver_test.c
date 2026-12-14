@@ -2618,6 +2618,86 @@ static void foreign_driver_test_exit(ForeignTestTally* tally, const char* direct
     }
 }
 
+// -z max-page-size (#5045): every PT_LOAD aligned to the page size with congruent vaddr/offset, in each kind;
+// a non-power-of-two value is refused.
+static void foreign_driver_test_max_page(ForeignTestTally* tally, const char* directory, ForeignDriverTestFiles* files, Arena* arena)
+{
+    static const char* const kinds[][2] = {
+        { "maxpage_static", "" },
+        { "maxpage_pie", "-pie" },
+        { "maxpage_no_pie", "-no-pie" },
+    };
+    for (uint32_t k = 0; k < BUSTER_ARRAY_LENGTH(kinds); k += 1)
+    {
+        char* plain[] = {
+            (char*)"-z",
+            (char*)"max-page-size=0x10000",
+            files->objects[FOREIGN_DRIVER_TEST_START],
+        };
+        char* flagged[] = {
+            (char*)"-z",
+            (char*)"max-page-size=0x10000",
+            (char*)kinds[k][1],
+            files->objects[FOREIGN_DRIVER_TEST_START],
+        };
+        char** arguments = k == 0 ? plain : flagged;
+        const uint32_t count = k == 0 ? BUSTER_ARRAY_LENGTH(plain) : BUSTER_ARRAY_LENGTH(flagged);
+        const String8 linked = foreign_driver_test_invoke(tally, directory, kinds[k][0], "-o", arguments, count, true, 42, arena);
+        ExecutableTestImage image = executable_test_image_of(linked, ET_EXEC);
+        if (!image.valid)
+        {
+            image = executable_test_image_of(linked, ET_DYN);
+        }
+        bool aligned = image.valid;
+        for (uint32_t i = 0; image.valid && i < image.header->e_phnum; i += 1)
+        {
+            const Elf64_Phdr* const program = image.program_headers + i;
+            aligned = aligned && (program->p_type != PT_LOAD || (program->p_align == 0x10000 && program->p_vaddr % 0x10000 == program->p_offset % 0x10000 &&
+                                                                 program->p_vaddr % 0x10000 == 0));
+        }
+        foreign_test_expect(tally, aligned, "every PT_LOAD is 64 KiB aligned and congruent", kinds[k][0]);
+    }
+    {
+        ForeignTestPath library;
+        ForeignTestPath output;
+        ForeignTestPath errors;
+        snprintf(library, sizeof(library), "%s/fdriver_maxpage.so", directory);
+        snprintf(output, sizeof(output), "%s/fdriver_maxpage.out", directory);
+        snprintf(errors, sizeof(errors), "%s/fdriver_maxpage.err", directory);
+        char* arguments[] = {
+            (char*)"/proc/self/exe",
+            (char*)"link-foreign",
+            (char*)"-shared",
+            (char*)"-z",
+            (char*)"max-page-size=0x200000",
+            files->objects[FOREIGN_DRIVER_TEST_START],
+            (char*)"-o",
+            library,
+            0,
+        };
+        const bool made = object_test_run(arguments, output, errors) == 0;
+        const String8 bytes = made ? foreign_test_read(arena, library) : (String8){ 0 };
+        const ExecutableTestImage image = executable_test_image_of(bytes, ET_DYN);
+        bool aligned = made && image.valid;
+        for (uint32_t i = 0; image.valid && i < image.header->e_phnum; i += 1)
+        {
+            const Elf64_Phdr* const program = image.program_headers + i;
+            aligned = aligned && (program->p_type != PT_LOAD || program->p_align == 0x200000);
+        }
+        foreign_test_expect(tally, aligned, "a shared library's PT_LOADs are 2 MiB aligned", "maxpage_shared");
+    }
+    {
+        char* arguments[] = {
+            (char*)"-z",
+            (char*)"max-page-size=0x3000",
+            files->objects[FOREIGN_DRIVER_TEST_START],
+        };
+        const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "maxpage_bad", arguments, BUSTER_ARRAY_LENGTH(arguments), arena);
+        foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "unsupported linker option '-z max-page-size=0x3000'"),
+                            "a non-power-of-two max-page-size is refused", diagnostic.pointer);
+    }
+}
+
 // GCC's collect2 and LLVM's drivers pass LTO plugin options to the linker. They are taken and ignored when no input
 // needs the plugin; an object or loaded archive member that does is refused by input, member and section.
 static void foreign_driver_test_plugin(ForeignTestTally* tally, const char* directory, ForeignDriverTestFiles* files, Arena* arena)
@@ -3908,6 +3988,7 @@ static bool foreign_driver_test(const char* directory, Arena* arena, bool cross_
         foreign_driver_test_exit(&tally, directory, &files, arena);
         foreign_driver_test_strings(&tally, directory, &files, arena);
         foreign_driver_test_dynamic(&tally, directory, &files, arena, system, runtime.loader_path);
+        foreign_driver_test_max_page(&tally, directory, &files, arena);
         foreign_driver_test_plugin(&tally, directory, &files, arena);
         foreign_driver_test_link_options(&tally, directory, &files, arena, runtime.loader_path);
         foreign_driver_test_tls_definition(&tally, directory, &files, arena, cross_check, runtime.loader_path, system);
