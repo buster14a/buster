@@ -2518,48 +2518,38 @@ static WfVal wf_leaf_slow(WfEngine* eng, uint32_t tok_i, uint8_t scratch_reg)
     else if (k == WF_TOK_STR)
     {
         const uint32_t soff = d + 1u;
-        const uint32_t tlen = eng->tile->tok_len[tok_i];
-        const uint32_t raw_len = tlen < 255u ? tlen : (uint32_t)(wf_scan_string(eng->src, d, eng->src_arena_cap) - d);
-        const uint32_t slen = raw_len >= 2u ? raw_len - 2u : 0u;
         const uint32_t roff = eng->rodata_used;
-        if (__builtin_expect(roff + slen + 32u <= eng->rodata_cap, 1))
+        const uint8_t* const sp = eng->src + soff;
+        uint8_t* const dp = eng->rodata + roff;
+        bool fast_done = false;
+        if (__builtin_expect((uint64_t)soff + 64u <= (uint64_t)eng->src_arena_cap && roff + 64u <= eng->rodata_cap, 1))
         {
-            const uint8_t* const sp = eng->src + soff;
-            uint8_t* const dp = eng->rodata + roff;
-            if (__builtin_expect(memchr(sp, '\\', slen) == NULL, 1))
+            const __m512i v = _mm512_loadu_si512((const void*)sp);
+            const uint64_t qm = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('"'));
+            const uint64_t bm = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\\'));
+            if (__builtin_expect(qm != 0u && (bm == 0u || (qm & (0u - qm)) < (bm & (0u - bm))), 1))
             {
-                if (__builtin_expect(slen <= 16u, 1))
-                {
-                    _mm_storeu_si128((__m128i*)dp, _mm_loadu_si128((const __m128i*)sp));
-                }
-                else if (__builtin_expect(slen <= 32u, 1))
-                {
-                    _mm_storeu_si128((__m128i*)dp, _mm_loadu_si128((const __m128i*)sp));
-                    _mm_storeu_si128((__m128i*)(dp + 16u), _mm_loadu_si128((const __m128i*)(sp + 16u)));
-                }
-                else
-                {
-                    memcpy(dp, sp, slen);
-                }
+                const uint32_t slen = (uint32_t)__builtin_ctzll(qm);
+                _mm512_storeu_si512((void*)dp, v);
                 dp[slen] = 0;
                 eng->rodata_used = roff + slen + 1u;
+                fast_done = true;
             }
-            else
+        }
+        if (__builtin_expect(!fast_done, 0))
+        {
+            const uint32_t raw_len = (uint32_t)(wf_scan_string(eng->src, d, eng->src_arena_cap) - d);
+            const uint32_t slen = raw_len >= 2u ? raw_len - 2u : 0u;
+            if (roff + slen + 1u <= eng->rodata_cap)
             {
                 const uint32_t ulen = wf_unescape_str_cold(sp, slen, dp);
                 dp[ulen] = 0;
                 eng->rodata_used = roff + ulen + 1u;
             }
-        }
-        else if (roff + slen + 1u <= eng->rodata_cap)
-        {
-            const uint32_t ulen = wf_unescape_str_cold(eng->src + soff, slen, eng->rodata + roff);
-            eng->rodata[roff + ulen] = 0;
-            eng->rodata_used = roff + ulen + 1u;
-        }
-        else
-        {
-            wf_fail_cold(eng, "rodata buffer capacity exceeded");
+            else
+            {
+                wf_fail_cold(eng, "rodata buffer capacity exceeded");
+            }
         }
         // Direct .rodata section-symbol PC32 relocation (aux=1, addend=roff-4): zero .symtab/.strtab overhead!
         wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LEA_RIP, 3u, scratch_reg, 0u, 1u, BUSTER_WF_MOP_FLAG_RELOC, (int32_t)roff));
@@ -5140,8 +5130,7 @@ static WfVal wf_expr_rare_atom_cold(WfEngine* eng, uint32_t p, uint32_t end, uin
         while (p < end && tile->kind[p] == WF_TOK_STR)
         {
             const uint32_t d = tile->data[p];
-            const uint32_t tlen = tile->tok_len[p];
-            const uint32_t raw_len = tlen < 255u ? tlen : (uint32_t)(wf_scan_string(eng->src, d, eng->src_arena_cap) - d);
+            const uint32_t raw_len = (uint32_t)(wf_scan_string(eng->src, d, eng->src_arena_cap) - d);
             const uint32_t slen = raw_len >= 2u ? raw_len - 2u : 0u;
             if (cur + slen + 1u <= eng->rodata_cap)
             {
@@ -6569,8 +6558,7 @@ static uint32_t wf_unescape_adj_str_cold(WfEngine* eng, uint32_t* pos_io, uint32
     while (p < limit && kinds[p] == WF_TOK_STR)
     {
         const uint32_t d = datas[p];
-        const uint32_t tl = tile->tok_len[p];
-        const uint32_t rl = tl < 255u ? tl : (uint32_t)(wf_scan_string(eng->src, d, eng->src_arena_cap) - d);
+        const uint32_t rl = (uint32_t)(wf_scan_string(eng->src, d, eng->src_arena_cap) - d);
         const uint32_t slen = rl >= 2u ? rl - 2u : 0u;
         if (cur + slen <= dst_cap)
         {
@@ -7083,8 +7071,7 @@ static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, u
             }
             while (sp < cur_e && kinds[sp] == WF_TOK_STR)
             {
-                const uint32_t tlen = eng->tile->tok_len[sp];
-                const uint32_t raw_len = tlen < 255u ? tlen : (uint32_t)(wf_scan_string(eng->src, datas[sp], eng->src_arena_cap) - datas[sp]);
+                const uint32_t raw_len = (uint32_t)(wf_scan_string(eng->src, datas[sp], eng->src_arena_cap) - datas[sp]);
                 const uint32_t slen = raw_len >= 2u ? raw_len - 2u : 0u;
                 total_len += (slen < sizeof(tmp) ? wf_unescape_str_cold(eng->src + datas[sp] + 1u, slen, tmp) : slen);
                 sp += 1u;
@@ -12283,17 +12270,17 @@ static bool wf_defer_static_inline_cold(
         const uint32_t tcap = 4194304u;
         void* const dm = mmap(NULL, (size_t)dcap * sizeof(WfDeferredInline), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
         void* const pm = mmap(NULL, (size_t)pcap * 2u * sizeof(uint32_t), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-        void* const tm = mmap(NULL, (size_t)tcap * 6u, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        void* const tm = mmap(NULL, (size_t)tcap * 5u, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
         if (dm == MAP_FAILED || pm == MAP_FAILED || tm == MAP_FAILED)
         {
             if (dm != MAP_FAILED) (void)munmap(dm, (size_t)dcap * sizeof(WfDeferredInline));
             if (pm != MAP_FAILED) (void)munmap(pm, (size_t)pcap * 2u * sizeof(uint32_t));
-            if (tm != MAP_FAILED) (void)munmap(tm, (size_t)tcap * 6u);
+            if (tm != MAP_FAILED) (void)munmap(tm, (size_t)tcap * 5u);
             return false;
         }
         (void)madvise(dm, (size_t)dcap * sizeof(WfDeferredInline), MADV_NOHUGEPAGE);
         (void)madvise(pm, (size_t)pcap * 2u * sizeof(uint32_t), MADV_NOHUGEPAGE);
-        (void)madvise(tm, (size_t)tcap * 6u, MADV_NOHUGEPAGE);
+        (void)madvise(tm, (size_t)tcap * 5u, MADV_NOHUGEPAGE);
         eng->inl_defs = dm;
         eng->inl_def_cap = dcap;
         eng->inl_param_ids = (uint32_t*)pm;
@@ -12301,7 +12288,6 @@ static bool wf_defer_static_inline_cold(
         eng->inl_param_cap = pcap;
         eng->inl_data = (uint32_t*)tm;
         eng->inl_kind = (uint8_t*)tm + (size_t)tcap * 4u;
-        eng->inl_len = eng->inl_kind + tcap;
         eng->inl_tok_cap = tcap;
     }
     if (eng->inl_def_count >= eng->inl_def_cap ||
@@ -12320,7 +12306,6 @@ static bool wf_defer_static_inline_cold(
     }
     eng->inl_param_used += nparams;
     memcpy(eng->inl_kind + toff, tile->kind + body_start, tok_count);
-    memcpy(eng->inl_len + toff, tile->tok_len + body_start, tok_count);
     memcpy(eng->inl_data + toff, tile->data + body_start, (size_t)tok_count * sizeof(uint32_t));
     eng->inl_tok_used += tok_count;
     WfDeferredInline* const defs = (WfDeferredInline*)eng->inl_defs;
@@ -13752,7 +13737,6 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
                 break;
             }
             memcpy(tile->kind, eng->inl_kind + d->tok_off, d->tok_count);
-            memcpy(tile->tok_len, eng->inl_len + d->tok_off, d->tok_count);
             memcpy(tile->data, eng->inl_data + d->tok_off, (size_t)d->tok_count * sizeof(uint32_t));
             memset(tile->kind + d->tok_count, 0, BUSTER_WF_TILE_PAD);
             tile->count = d->tok_count;

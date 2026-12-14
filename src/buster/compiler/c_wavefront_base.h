@@ -1161,10 +1161,8 @@ struct WfTile
     uint8_t* tok_len;
     uint32_t* data;
     uint8_t* alt_kind;
-    uint8_t* alt_tok_len;
     uint32_t* alt_data;
     uint8_t* buf1_kind;
-    uint8_t* buf1_tok_len;
     uint32_t* buf1_data;
     uint8_t brace_depth[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
     uint8_t paren_depth[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
@@ -1596,7 +1594,6 @@ struct WfEngine
     uint32_t inl_param_used;
     uint32_t inl_param_cap;
     uint8_t* inl_kind;
-    uint8_t* inl_len;
     uint32_t* inl_data;
     uint32_t inl_tok_used;
     uint32_t inl_tok_cap;
@@ -2125,7 +2122,6 @@ struct WfHdrRecorder
     uint32_t i64_count;
     uint32_t f64_count;
     uint8_t tok_kind[BUSTER_WF_HR_REC_MAX_TOKS];
-    uint8_t tok_len[BUSTER_WF_HR_REC_MAX_TOKS];
     uint32_t tok_data[BUSTER_WF_HR_REC_MAX_TOKS];
     WfHdrDep deps[BUSTER_WF_HR_REC_MAX_DEPS];
     uint16_t dep_ht[1024];
@@ -2181,7 +2177,6 @@ struct WfHdrReplayPool
     WfHdrVariant vars[BUSTER_WF_HR_MAX_VARS];
     WfCondHeader conds[BUSTER_WF_CH_MAX];
     uint8_t tok_kind[BUSTER_WF_HR_MAX_TOKS] __attribute__((aligned(64)));
-    uint8_t tok_len[BUSTER_WF_HR_MAX_TOKS] __attribute__((aligned(64)));
     uint32_t tok_data[BUSTER_WF_HR_MAX_TOKS] __attribute__((aligned(64)));
     uint32_t tok_data_batch[BUSTER_WF_HR_MAX_TOKS] __attribute__((aligned(64)));
     WfHdrDep deps[BUSTER_WF_HR_MAX_DEPS];

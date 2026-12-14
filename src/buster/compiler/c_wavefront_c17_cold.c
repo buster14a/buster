@@ -1504,8 +1504,7 @@ static void wf_parse_asm_rename_cold(WfEngine* eng, uint32_t* pos_io, uint32_t l
                 if (kinds[p] == WF_TOK_STR)
                 {
                     const uint32_t d = datas[p];
-                    const uint32_t tl = tile->tok_len[p];
-                    const uint32_t rl = tl < 255u ? tl : (uint32_t)(wf_scan_string(eng->src, d, eng->src_arena_cap) - d);
+                    const uint32_t rl = (uint32_t)(wf_scan_string(eng->src, d, eng->src_arena_cap) - d);
                     const uint32_t slen = rl >= 2u ? rl - 2u : 0u;
                     if (__builtin_expect(total + slen + 2u <= sizeof(abuf), 1))
                     {

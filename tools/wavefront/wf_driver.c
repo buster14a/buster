@@ -1901,7 +1901,6 @@ static const char* const wf_br_table_names[WF_PT_COUNT] = {
     [WF_PT_INL_PARAM_IDS] = "inl_param_ids",
     [WF_PT_INL_PARAM_TYPES] = "inl_param_types",
     [WF_PT_INL_KIND] = "inl_kind",
-    [WF_PT_INL_LEN] = "inl_len",
     [WF_PT_INL_DATA] = "inl_data",
     [WF_PT_HDR_CACHE] = "hdr_cache",
     [WF_PT_SYM_DIRTY] = "sym_dirty",

@@ -278,15 +278,12 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
             const uint64_t tsz = (uint64_t)(BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD);
             uint8_t* const b1d = (uint8_t*)wf_slab_alloc(s, tsz * 4u + 704u, 64u);
             uint8_t* const b1k = (uint8_t*)wf_slab_alloc(s, tsz + 704u, 64u);
-            uint8_t* const b1l = (uint8_t*)wf_slab_alloc(s, tsz + 704u, 64u);
             eng->tile->buf1_data = b1d != NULL ? (uint32_t*)(b1d + 192u) : NULL;
             eng->tile->buf1_kind = b1k != NULL ? (b1k + 704u) : NULL;
-            eng->tile->buf1_tok_len = b1l != NULL ? (b1l + 384u) : NULL;
             eng->tile->kind = eng->tile->kind_buf0;
             eng->tile->tok_len = eng->tile->tok_len_buf0;
             eng->tile->data = eng->tile->data_buf0;
             eng->tile->alt_kind = eng->tile->buf1_kind;
-            eng->tile->alt_tok_len = eng->tile->buf1_tok_len;
             eng->tile->alt_data = eng->tile->buf1_data;
         }
 
@@ -341,9 +338,8 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         eng->inl_param_ids = (uint32_t*)wf_slab_alloc(s, (uint64_t)eng->inl_param_cap * 2u * sizeof(uint32_t), 64u);
         eng->inl_param_types = eng->inl_param_ids != NULL ? (eng->inl_param_ids + eng->inl_param_cap) : NULL;
         eng->inl_tok_cap = 4194304u;
-        eng->inl_data = (uint32_t*)wf_slab_alloc(s, (uint64_t)eng->inl_tok_cap * 6u, 64u);
+        eng->inl_data = (uint32_t*)wf_slab_alloc(s, (uint64_t)eng->inl_tok_cap * 5u, 64u);
         eng->inl_kind = eng->inl_data != NULL ? ((uint8_t*)eng->inl_data + (size_t)eng->inl_tok_cap * 4u) : NULL;
-        eng->inl_len = eng->inl_kind != NULL ? (eng->inl_kind + eng->inl_tok_cap) : NULL;
         eng->slab.persistent_end = eng->slab.used;
 
         // 192 MB contiguous virtual source arena (2 MB-aligned for large-folio file mapping).
@@ -371,7 +367,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
 
         ok = eng->t1s_sets != NULL && eng->t1_sets != NULL && eng->t1_long != NULL && eng->l2_idents != NULL &&
              eng->member_l1 != NULL && eng->members != NULL && eng->binds != NULL && eng->tile != NULL &&
-             eng->tile->buf1_kind != NULL && eng->tile->buf1_tok_len != NULL && eng->tile->buf1_data != NULL &&
+             eng->tile->buf1_kind != NULL && eng->tile->buf1_data != NULL &&
              eng->label_off != NULL && eng->patches != NULL && eng->switch_cases != NULL && eng->hdr_cache != NULL &&
              eng->ident_asm_off != NULL && eng->struct_fields != NULL && eng->arr_info != NULL && eng->fn_sigs != NULL &&
              eng->i64_pool != NULL && eng->i64_type != NULL && eng->i64_is_ll != NULL &&
@@ -421,9 +417,8 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
                 (void)madvise((void*)((uintptr_t)eng->ident_ty_extra & pgm), 20480u, BUSTER_WF_MADV_POPULATE_WRITE);
                 (void)madvise((void*)((uintptr_t)eng->arr_ht & pgm), 8192u, BUSTER_WF_MADV_POPULATE_WRITE);
                 (void)madvise(eng->src_arena + BUSTER_WF_VFS_ARENA_BASE, BUSTER_WF_HUGE_PAGE, MADV_HUGEPAGE);
-                // The tile's second kind and length buffers take a large unit's tiles too.
+                // The tile's second kind buffer takes a large unit's tiles too.
                 (void)madvise((void*)((uintptr_t)eng->tile->buf1_kind & pgm), 61440u, BUSTER_WF_MADV_POPULATE_WRITE);
-                (void)madvise((void*)((uintptr_t)eng->tile->buf1_tok_len & pgm), 61440u, BUSTER_WF_MADV_POPULATE_WRITE);
                 // Header text fills 824 KB of that huge page on sqlite3.c and 1.43 MB on shell.c, so the identifier
                 // hash table and the tile's second data buffer share it: the table below the header text, and the
                 // data buffer at the top, with a 49,152-token tile's part of it inside the huge page and its unused end
@@ -479,7 +474,6 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
                 (void)madvise((void*)((uintptr_t)eng->ident_ty_extra & pgm), 20480u, BUSTER_WF_MADV_POPULATE_WRITE);
                 (void)madvise((void*)((uintptr_t)eng->arr_ht & pgm), 8192u, BUSTER_WF_MADV_POPULATE_WRITE);
                 (void)madvise((void*)((uintptr_t)eng->tile->buf1_kind & pgm), 61440u, BUSTER_WF_MADV_POPULATE_WRITE);
-                (void)madvise((void*)((uintptr_t)eng->tile->buf1_tok_len & pgm), 61440u, BUSTER_WF_MADV_POPULATE_WRITE);
             }
 #endif
             eng->t1_gen = 1u;
@@ -561,7 +555,6 @@ static void wf_engine_destroy(WfEngine* eng)
     eng->inl_param_types = NULL;
     eng->inl_data = NULL;
     eng->inl_kind = NULL;
-    eng->inl_len = NULL;
     if (eng->hdr_pool != NULL)
     {
         (void)munmap(eng->hdr_pool, sizeof(WfHdrReplayPool));
@@ -1171,7 +1164,6 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->tile->tok_len = eng->tile->tok_len_buf0;
     eng->tile->data = eng->tile->data_buf0;
     eng->tile->alt_kind = eng->tile->buf1_kind;
-    eng->tile->alt_tok_len = eng->tile->buf1_tok_len;
     eng->tile->alt_data = eng->tile->buf1_data;
 }
 
@@ -1568,7 +1560,6 @@ static inline uint32_t wf_drain_pp_spill(WfEngine* eng, uint32_t fill, uint32_t 
             wf_tile_record_dyn_line_cold(eng, fill, t.src_off);
         }
         tile->kind[fill] = t.kind;
-        tile->tok_len[fill] = t.len;
         tile->data[fill] = t.data;
         if (t.kind == WF_TOK_FLOAT) tile->saw_float = true;
         fill += 1u;
@@ -1695,7 +1686,6 @@ typedef struct WfPipeSlot WfPipeSlot;
 struct WfPipeSlot
 {
     uint8_t* kind;
-    uint8_t* tok_len;
     uint32_t* data;
     uint32_t count;
     uint32_t i64_count;
@@ -1720,12 +1710,10 @@ struct WfPipe
     bool timed;
     WfPipeSlot slots[BUSTER_WF_PIPE_SLOTS];
     uint8_t* fe_alt_kind;
-    uint8_t* fe_alt_tok_len;
     uint32_t* fe_alt_data;
     WfEngine fe_eng;
     WfTile fe_tile;
     uint8_t slot_kind[BUSTER_WF_PIPE_SLOTS][BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
-    uint8_t slot_tok_len[BUSTER_WF_PIPE_SLOTS][BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
     uint32_t slot_data[BUSTER_WF_PIPE_SLOTS][BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
 };
 
@@ -1808,10 +1796,8 @@ static void* wf_pipe_fe_thread(void* arg)
 
         WfPipeSlot* const s = &pipe->slots[seq & (BUSTER_WF_PIPE_SLOTS - 1u)];
         tile->kind = s->kind;
-        tile->tok_len = s->tok_len;
         tile->data = s->data;
         tile->alt_kind = pipe->fe_alt_kind;
-        tile->alt_tok_len = pipe->fe_alt_tok_len;
         tile->alt_data = pipe->fe_alt_data;
         tile->saw_float = false;
         tile->has_amp = false;
@@ -1823,7 +1809,6 @@ static void* wf_pipe_fe_thread(void* arg)
             for (uint32_t di = 0u; di < carry_defer_n; di += 1u)
             {
                 tile->kind[di] = fe->pp_work_out[di].kind;
-                tile->tok_len[di] = fe->pp_work_out[di].len;
                 tile->data[di] = fe->pp_work_out[di].data;
             }
             fill = carry_defer_n;
@@ -1923,7 +1908,6 @@ static void* wf_pipe_fe_thread(void* arg)
             for (uint32_t di = 0u; di < defer_n; di += 1u)
             {
                 fe->pp_work_out[di].kind = tile->kind[lower_end + di];
-                fe->pp_work_out[di].len = tile->tok_len[lower_end + di];
                 fe->pp_work_out[di].data = tile->data[lower_end + di];
             }
             if (tile->dyn_line_count > 0u)
@@ -1951,10 +1935,8 @@ static void* wf_pipe_fe_thread(void* arg)
         if (tile->kind != s->kind)
         {
             s->kind = tile->kind;
-            s->tok_len = tile->tok_len;
             s->data = tile->data;
             pipe->fe_alt_kind = tile->alt_kind;
-            pipe->fe_alt_tok_len = tile->alt_tok_len;
             pipe->fe_alt_data = tile->alt_data;
         }
         if (!fe->failed)
@@ -2062,12 +2044,11 @@ static bool wf_compile_memory_pipe_cold(
     for (uint32_t i = 0u; i < BUSTER_WF_PIPE_SLOTS; i += 1u)
     {
         pipe->slots[i].kind = pipe->slot_kind[i];
-        pipe->slots[i].tok_len = pipe->slot_tok_len[i];
         pipe->slots[i].data = pipe->slot_data[i];
     }
     pipe->fe_alt_kind = pipe->fe_tile.kind_buf0;
-    pipe->fe_alt_tok_len = pipe->fe_tile.tok_len_buf0;
     pipe->fe_alt_data = pipe->fe_tile.data_buf0;
+    pipe->fe_tile.tok_len = pipe->fe_tile.tok_len_buf0;
 
     pipe->fe_eng = *eng;
     pipe->fe_eng.tile = &pipe->fe_tile;
@@ -2097,7 +2078,6 @@ static bool wf_compile_memory_pipe_cold(
 
     WfTile* const tile = eng->tile;
     uint8_t* const be_k = tile->kind;
-    uint8_t* const be_l = tile->tok_len;
     uint32_t* const be_d = tile->data;
     const uint32_t defer_cap = BUSTER_WF_TILE_MAX - 4096u;
     uint32_t be_fill = rem_lower;
@@ -2137,7 +2117,6 @@ static bool wf_compile_memory_pipe_cold(
             if (s->count >= pipe->chunk_target || s->last)
             {
                 tile->kind = s->kind;
-                tile->tok_len = s->tok_len;
                 tile->data = s->data;
                 tile->count = s->count;
                 tile->saw_float = s->saw_float;
@@ -2165,7 +2144,6 @@ static bool wf_compile_memory_pipe_cold(
                     {
                         const uint32_t rem = scnt - consumed;
                         memcpy(be_k, s->kind + consumed, rem);
-                        memcpy(be_l, s->tok_len + consumed, rem);
                         memcpy(be_d, s->data + consumed, (size_t)rem * sizeof(uint32_t));
                         be_fill = rem;
                         tile->saw_float = had_flt;
@@ -2185,7 +2163,6 @@ static bool wf_compile_memory_pipe_cold(
                     cur_target = pipe_target;
                 }
                 tile->kind = be_k;
-                tile->tok_len = be_l;
                 tile->data = be_d;
                 be_seq += 1u;
                 wf_pipe_advance(&pipe->consumed, be_seq);
@@ -2196,7 +2173,6 @@ static bool wf_compile_memory_pipe_cold(
 
         // General path: append published tokens into Backend's own tile buffer until cur_target / EOF.
         tile->kind = be_k;
-        tile->tok_len = be_l;
         tile->data = be_d;
         while (!fe_done && be_fill < cur_target && be_fill < defer_cap)
         {
@@ -2221,7 +2197,6 @@ static bool wf_compile_memory_pipe_cold(
             if (take > 0u)
             {
                 memcpy(be_k + be_fill, s->kind + slot_off, take);
-                memcpy(be_l + be_fill, s->tok_len + slot_off, take);
                 memcpy(be_d + be_fill, s->data + slot_off, (size_t)take * sizeof(uint32_t));
                 be_fill += take;
                 slot_off += take;
@@ -2275,7 +2250,6 @@ static bool wf_compile_memory_pipe_cold(
             cur_target = pipe_target;
             const uint32_t rem = be_fill - consumed;
             memmove(be_k, be_k + consumed, rem);
-            memmove(be_l, be_l + consumed, rem);
             memmove(be_d, be_d + consumed, (size_t)rem * sizeof(uint32_t));
             be_fill = rem;
         }
@@ -2289,7 +2263,6 @@ static bool wf_compile_memory_pipe_cold(
     }
 
     tile->kind = be_k;
-    tile->tok_len = be_l;
     tile->data = be_d;
     if (!fe_done)
     {
@@ -2467,7 +2440,6 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
             for (uint32_t di = 0u; di < defer_n; di += 1u)
             {
                 eng->pp_work_out[di].kind = tile->kind[lower_end + di];
-                eng->pp_work_out[di].len = tile->tok_len[lower_end + di];
                 eng->pp_work_out[di].data = tile->data[lower_end + di];
             }
         }
@@ -2512,7 +2484,6 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
                     for (uint32_t di = 0u; di < defer_n; di += 1u)
                     {
                         tile->kind[lower_end + di] = eng->pp_work_out[di].kind;
-                        tile->tok_len[lower_end + di] = eng->pp_work_out[di].len;
                         tile->data[lower_end + di] = eng->pp_work_out[di].data;
                     }
                     cur_target = (fill + 16384u < defer_cap) ? (fill + 16384u) : defer_cap;
@@ -2527,7 +2498,6 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
             if (rem_lower > 0u)
             {
                 memmove(tile->kind, tile->kind + consumed, rem_lower);
-                memmove(tile->tok_len, tile->tok_len + consumed, rem_lower);
                 memmove(tile->data, tile->data + consumed, (size_t)rem_lower * sizeof(uint32_t));
             }
             if (__builtin_expect(eng->pipe_mode && !pipe_checked, 0))
@@ -2545,7 +2515,6 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
             for (uint32_t di = 0u; di < defer_n; di += 1u)
             {
                 tile->kind[rem_lower + di] = eng->pp_work_out[di].kind;
-                tile->tok_len[rem_lower + di] = eng->pp_work_out[di].len;
                 tile->data[rem_lower + di] = eng->pp_work_out[di].data;
             }
             if (__builtin_expect(defer_n > 0u && tile->dyn_line_count > 0u, 0))
@@ -2681,7 +2650,6 @@ enum
     WF_PT_INL_PARAM_IDS,
     WF_PT_INL_PARAM_TYPES,
     WF_PT_INL_KIND,
-    WF_PT_INL_LEN,
     WF_PT_INL_DATA,
     WF_PT_HDR_CACHE,
     WF_PT_SYM_DIRTY,
@@ -2742,7 +2710,6 @@ static uint8_t* wf_pre_table_base(WfEngine* eng, uint32_t tab)
         case WF_PT_INL_PARAM_IDS: base = (uint8_t*)eng->inl_param_ids; break;
         case WF_PT_INL_PARAM_TYPES: base = (uint8_t*)eng->inl_param_types; break;
         case WF_PT_INL_KIND: base = eng->inl_kind; break;
-        case WF_PT_INL_LEN: base = eng->inl_len; break;
         case WF_PT_INL_DATA: base = (uint8_t*)eng->inl_data; break;
         case WF_PT_HDR_CACHE: base = (uint8_t*)eng->hdr_cache; break;
         case WF_PT_SYM_DIRTY: base = (uint8_t*)eng->sym_dirty_ids; break;
@@ -3138,7 +3105,6 @@ static const char* wf_pre_capture_cold(WfEngine* eng, WfPrePool* pool, WfPreEntr
             ok = ok && wf_pre_put(pool, WF_PRE_K_TABLE, WF_PT_INL_PARAM_IDS, 0u, eng->inl_param_ids, eng->inl_param_used * 4u);
             ok = ok && wf_pre_put(pool, WF_PRE_K_TABLE, WF_PT_INL_PARAM_TYPES, 0u, eng->inl_param_types, eng->inl_param_used * 4u);
             ok = ok && wf_pre_put(pool, WF_PRE_K_TABLE, WF_PT_INL_KIND, 0u, eng->inl_kind, eng->inl_tok_used);
-            ok = ok && wf_pre_put(pool, WF_PRE_K_TABLE, WF_PT_INL_LEN, 0u, eng->inl_len, eng->inl_tok_used);
             ok = ok && wf_pre_put(pool, WF_PRE_K_TABLE, WF_PT_INL_DATA, 0u, eng->inl_data, eng->inl_tok_used * 4u);
         }
         ok = ok && wf_pre_put(pool, WF_PRE_K_TABLE, WF_PT_HDR_CACHE, 0u, eng->hdr_cache, eng->hdr_cache_count * (uint32_t)sizeof(WfHdrCacheEntry));
@@ -3743,7 +3709,7 @@ static void wf_rec_func_begin_cold(
         const uint32_t p = body_start + i;
         rec->toks[tstart + i] = (WfRecTok){
             .kind = tile->kind[p],
-            .tok_len = tile->tok_len[p],
+            .tok_len = 0u,
             .bdepth = tile->brace_depth[p],
             .pdepth = tile->paren_depth[p],
             .data = tile->data[p],
