@@ -11,8 +11,8 @@
 // DIR is a checkout of c-testsuite (https://github.com/c-testsuite/c-testsuite) or its tests/single-exec directory. Each
 // NAME.c there is a program that must exit with status 0 having written NAME.c.expected's bytes to its standard output
 // and errors. The harness compiles and links each with this executable (or --compiler's), `compiler --verify NAME.c -o
-// NAME` (the direct path, its vector paths, every function's records checked by x86_validate), and again with --scalar
-// (the scalar twins) and its identifiers' ids in another order (#153's --id-order, the Nth test's from --id-order N on,
+// NAME` (the direct path, its vector paths, every function's records checked by x86_validate), and again with
+// its identifiers' ids in another order (#153's --id-order, the Nth test's from --id-order N on,
 // 153 by default): the two executables must be the same bytes, or the two failures the same diagnostics. Then it runs
 // the program in a directory of its own (some tests write files), with standard input from /dev/null and a timeout.
 //
@@ -978,8 +978,8 @@ static bool c_testsuite_report(const CTestsuite* suite, bool subset)
 // is unsupported, and 00003's program doesn't end. With C_TESTSUITE_REFUSE_OBJECTS set, -c refuses every test as
 // unsupported, and set to `kill`, it is then killed by a signal. With C_TESTSUITE_EXTRA_SYMBOL set, -c of 00001 writes a
 // real object (the stand-in's) of a program that prints the expected line, with a function more than 00001 has. With C_TESTSUITE_ABNORMAL set, every compile refuses
-// its test, naming a feature, and then ends otherwise than a refusal does but in 00001's vector path: 00001's scalar path
-// and both of 00002's are killed by a signal, and both of 00003's sleep past the compile's time limit. A --tier1 -c
+// its test, naming a feature, and then ends otherwise than a refusal does but in 00001's vector path: both of
+// 00002's are killed by a signal, and both of 00003's sleep past the compile's time limit. A --tier1 -c
 // compile of 00001 makes a real object that links, runs and matches the oracle's symbols; one that asks for the size
 // report (c_testsuite_sizes's) omits it. Any compile that asks for that report without --tier1-no-inline, or for that
 // without the report, fails.
@@ -1231,7 +1231,7 @@ static int c_testsuite_self_test(CTestsuite* suite)
             { C_TESTSUITE_FAILED, "the program: timed out" },
         },
         {
-            { C_TESTSUITE_FAILED, "the compiler, --scalar: killed by signal 9" },
+            { C_TESTSUITE_UNSUPPORTED, "a stand-in feature" },
             { C_TESTSUITE_FAILED, "the compiler: killed by signal 9" },
             { C_TESTSUITE_FAILED, "the compiler: timed out" },
         },

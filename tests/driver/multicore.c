@@ -255,10 +255,6 @@ static bool compile(const char* compiler, unsigned lanes, bool scalar, bool mult
     arguments[used++] = "--lanes";
     arguments[used++] = number;
     arguments[used++] = "--worker-budget=8";
-    if (scalar)
-    {
-        arguments[used++] = "--scalar";
-    }
     if (perturb)
     {
         arguments[used++] = "--id-order";
