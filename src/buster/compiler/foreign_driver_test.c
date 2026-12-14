@@ -2684,6 +2684,18 @@ static void foreign_driver_test_exit(ForeignTestTally* tally, const char* direct
     }
 }
 
+// Whether `bytes`' PT_GNU_STACK carries PF_X.
+static bool foreign_driver_test_stack_executable(String8 bytes)
+{
+    ExecutableTestImage image = executable_test_image_of(bytes, ET_EXEC);
+    if (!image.valid)
+    {
+        image = executable_test_image_of(bytes, ET_DYN);
+    }
+    const Elf64_Phdr* stack = image.valid ? executable_test_segment(&image, PT_GNU_STACK) : 0;
+    return stack != 0 && (stack->p_flags & PF_X) != 0;
+}
+
 // -z execstack / -z noexecstack (#5031): an executable-stack input is refused by name without either, links with
 // PF_X under execstack (last of the two counts), and links NX under noexecstack, overriding the request.
 static void foreign_driver_test_execstack(ForeignTestTally* tally, const char* directory, ForeignDriverTestFiles* files, Arena* arena)
