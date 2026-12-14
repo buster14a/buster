@@ -12664,19 +12664,21 @@ static uint32_t wf_pp_expand_tile_phase2_cold(
                 {
                     if (__builtin_expect(!st.spilled && out_n + off <= out_cap, 1))
                     {
-                        const __mmask64 km64 = (__mmask64)((UINT64_C(1) << off) - 1u);
-                        _mm512_mask_storeu_epi8(out_k + out_n, km64, vk);
-                        _mm512_mask_storeu_epi8(out_l + out_n, km64, _mm512_maskz_loadu_epi8(km64, lens + cur));
-                        const __mmask16 k0 = (__mmask16)km64;
-                        _mm512_mask_storeu_epi32(out_d + out_n, k0, _mm512_maskz_loadu_epi32(k0, datas + cur));
+                        // Unmasked over-writing stores (disjoint alt_* has 64-tok tail padding -> avoids Zen 5 masked-store stalls!).
+                        _mm512_storeu_si512((void*)(out_k + out_n), vk);
+                        _mm512_storeu_si512((void*)(out_l + out_n), _mm512_loadu_si512((const void*)(lens + cur)));
+                        _mm512_storeu_si512((void*)(out_d + out_n), _mm512_loadu_si512((const void*)(datas + cur)));
                         if (off > 16u)
                         {
-                            const __mmask16 k1 = (__mmask16)(km64 >> 16);
-                            const __mmask16 k2 = (__mmask16)(km64 >> 32);
-                            const __mmask16 k3 = (__mmask16)(km64 >> 48);
-                            _mm512_mask_storeu_epi32(out_d + out_n + 16u, k1, _mm512_maskz_loadu_epi32(k1, datas + cur + 16u));
-                            _mm512_mask_storeu_epi32(out_d + out_n + 32u, k2, _mm512_maskz_loadu_epi32(k2, datas + cur + 32u));
-                            _mm512_mask_storeu_epi32(out_d + out_n + 48u, k3, _mm512_maskz_loadu_epi32(k3, datas + cur + 48u));
+                            _mm512_storeu_si512((void*)(out_d + out_n + 16u), _mm512_loadu_si512((const void*)(datas + cur + 16u)));
+                            if (off > 32u)
+                            {
+                                _mm512_storeu_si512((void*)(out_d + out_n + 32u), _mm512_loadu_si512((const void*)(datas + cur + 32u)));
+                                if (off > 48u)
+                                {
+                                    _mm512_storeu_si512((void*)(out_d + out_n + 48u), _mm512_loadu_si512((const void*)(datas + cur + 48u)));
+                                }
+                            }
                         }
                         out_n += off;
                     }

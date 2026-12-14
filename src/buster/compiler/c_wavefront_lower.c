@@ -4098,21 +4098,14 @@ static WfVal wf_emit_call_expr(WfEngine* eng, uint32_t start, uint32_t end, uint
                         {
                             const uint32_t ab_lo = (uint32_t)ab;
                             const uint32_t aty = ab_lo >> 8;
-                            if (__builtin_expect((aty & BUSTER_WF_TY_ARRAY) == 0u &&
-                                                 ((aty & BUSTER_WF_TY_PTR_MASK) != 0u || (aty & ~BUSTER_WF_TY_UNSIGNED) == 3u) &&
-                                                 (ab_lo & BUSTER_WF_VAL_IMM) == 0u, 1))
+                            const bool is_ptr = (aty & BUSTER_WF_TY_PTR_MASK) != 0u && (aty & BUSTER_WF_TY_ARRAY) == 0u;
+                            const bool is_i64 = (aty & ~BUSTER_WF_TY_UNSIGNED) == 3u;
+                            const bool is_i32 = (aty & ~BUSTER_WF_TY_UNSIGNED) == 2u && ((p64_mask >> a) & 1u) == 0u;
+                            const uint32_t is64 = (uint32_t)(is_ptr || is_i64);
+                            if (__builtin_expect((is64 != 0u && (ab_lo & BUSTER_WF_VAL_IMM) == 0u) || is_i32, 1))
                             {
-                                if ((ab_lo & 0x3fu) != (uint32_t)areg)
-                                {
-                                    wf_store_mop32(eng, mc++, wf_lv_base_mop[ab_lo & 63u] | (1u << 6) | ((uint32_t)areg << 8), (uint32_t)(ab >> 32));
-                                }
-                            }
-                            else if (__builtin_expect((aty & ~BUSTER_WF_TY_UNSIGNED) == 2u && ((p64_mask >> a) & 1u) == 0u, 1))
-                            {
-                                if ((ab_lo & 0x3fu) != (uint32_t)areg)
-                                {
-                                    wf_store_mop32(eng, mc++, wf_lv_base_mop[ab_lo & 63u] | ((uint32_t)areg << 8), (uint32_t)(ab >> 32));
-                                }
+                                wf_store_mop32(eng, mc, wf_lv_base_mop[ab_lo & 63u] | (is64 << 6) | ((uint32_t)areg << 8), (uint32_t)(ab >> 32));
+                                mc += (uint32_t)((ab_lo & 0x3fu) != (uint32_t)areg);
                             }
                             else
                             {

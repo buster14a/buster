@@ -1750,18 +1750,12 @@ static inline void wf_set_bind(WfEngine* eng, uint32_t id, WfBind val)
     eng->binds[id] = val;
 }
 
-BUSTER_WF_COLD
-static void wf_mark_ty_extra_dirty_cold(WfEngine* eng, uint32_t id)
-{
-    if (eng->ty_extra_dirty_count < 4096u) eng->ty_extra_dirty_ids[eng->ty_extra_dirty_count++] = id;
-    else eng->ty_extra_dirty_count = 4097u;
-}
-
 static inline void wf_set_ty_extra(WfEngine* eng, uint32_t id, uint8_t val)
 {
     if (__builtin_expect(val != 0u && eng->ident_ty_extra[id] == 0u, 0))
     {
-        wf_mark_ty_extra_dirty_cold(eng, id);
+        if (eng->ty_extra_dirty_count < 4096u) eng->ty_extra_dirty_ids[eng->ty_extra_dirty_count++] = id;
+        else eng->ty_extra_dirty_count = 4097u;
     }
     eng->ident_ty_extra[id] = val;
 }
