@@ -1198,8 +1198,11 @@ static void foreign_driver_test_cases(ForeignTestTally* tally, const char* direc
             },
         },
         {
-            .name = "default_static_search",
+            // -static's search picks the same-name archive (19) over the shared library (42); without it the
+            // .so's presence makes the line dynamic (#5050, default_shared_input below).
+            .name = "explicit_static_search",
             .arguments = {
+                (char*)"-static",
                 files->objects[FOREIGN_DRIVER_TEST_CALL],
                 (char*)"-L",
                 (char*)directory,
@@ -1225,6 +1228,7 @@ static void foreign_driver_test_cases(ForeignTestTally* tally, const char* direc
         {
             .name = "static_explicit_dso",
             .arguments = {
+                (char*)"-static",
                 files->objects[FOREIGN_DRIVER_TEST_CALL],
                 files->needed,
             },
@@ -1232,6 +1236,7 @@ static void foreign_driver_test_cases(ForeignTestTally* tally, const char* direc
         {
             .name = "static_dynamic_search_override",
             .arguments = {
+                (char*)"-static",
                 files->objects[FOREIGN_DRIVER_TEST_CALL],
                 (char*)"-L",
                 (char*)directory,
@@ -3013,7 +3018,12 @@ static void foreign_driver_test_plugin(ForeignTestTally* tally, const char* dire
         return;
     }
     {
+        // The baseline carries the same inputs (#5050: the named .so makes the line dynamic, as-needed drops it).
         char* baseline_arguments[] = {
+            (char*)"--push-state",
+            (char*)"--as-needed",
+            files->needed,
+            (char*)"--pop-state",
             files->objects[FOREIGN_DRIVER_TEST_START],
         };
         const String8 baseline = foreign_driver_test_invoke(tally, directory, "plugin_baseline", "-o", baseline_arguments, BUSTER_ARRAY_LENGTH(baseline_arguments), true, 42, arena);
@@ -3462,6 +3472,34 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
         };
         const String8 bytes = foreign_driver_test_invoke(tally, directory, "export_dynamic_static_pie", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
         foreign_test_expect(tally, foreign_driver_test_dynamic_exported(bytes, "driver_pick"), "a static PIE's --export-dynamic exports too", "export_dynamic_static_pie");
+    }
+    {
+        // The default kind (#5050): with neither -static nor -pie, a named dynamic linker makes a dynamic
+        // position-dependent executable (ET_EXEC), as the gcc/clang -no-pie lines do.
+        char* arguments[] = {
+            (char*)"-dynamic-linker",
+            interpreter.pointer,
+            files->objects[FOREIGN_DRIVER_TEST_START],
+        };
+        const String8 bytes = foreign_driver_test_invoke(tally, directory, "default_dynamic_linker", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+        { ExecutableTestImage image = executable_test_image_of(bytes, ET_EXEC); foreign_test_expect(tally, image.valid && executable_test_segment(&image, PT_INTERP) != 0, "a named dynamic linker defaults to a dynamic executable", "default_dynamic_linker"); }
+    }
+    {
+        // An explicit shared library input does the same.
+        char* arguments[] = {
+            files->objects[FOREIGN_DRIVER_TEST_START],
+            files->needed,
+        };
+        const String8 bytes = foreign_driver_test_invoke(tally, directory, "default_shared_input", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+        { ExecutableTestImage image = executable_test_image_of(bytes, ET_EXEC); foreign_test_expect(tally, image.valid && executable_test_segment(&image, PT_INTERP) != 0, "a shared library input defaults to a dynamic executable", "default_shared_input"); }
+    }
+    {
+        // Neither: the static default stands.
+        char* arguments[] = {
+            files->objects[FOREIGN_DRIVER_TEST_START],
+        };
+        const String8 bytes = foreign_driver_test_invoke(tally, directory, "default_static", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+        { ExecutableTestImage image = executable_test_image_of(bytes, ET_EXEC); foreign_test_expect(tally, image.valid && executable_test_segment(&image, PT_INTERP) == 0, "no dynamic evidence keeps the static default", "default_static"); }
     }
     {
         // --export-dynamic-symbol exports only the named symbol (#5051), joined, separate and single-dash alike.
