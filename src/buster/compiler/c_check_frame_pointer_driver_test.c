@@ -113,7 +113,6 @@ static bool check_test_frame_pointer_build(const char* executable, const char* s
     }
     if (scalar)
     {
-        arguments[count++] = "--scalar";
     }
     if (keep)
     {

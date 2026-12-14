@@ -187,7 +187,6 @@ static void check_test_patchable_compare(CheckTest* test, const char* clang, con
         // Routes: clang's -c; -c by the vector and the scalar path, and by --tier1; the direct path's executables by the
         // vector and the scalar path.
         const bool object = route < 4;
-        const bool scalar = route == 2 || route == 5;
         char built[512];
         char linked[512];
         snprintf(built, sizeof(built), "%s/patchable-%s-%u%s", directory, name, route, object ? ".o" : "");
@@ -196,7 +195,7 @@ static void check_test_patchable_compare(CheckTest* test, const char* clang, con
         uint32_t count = 7;
         arguments[count] = (char*)option;
         count += option != NULL ? 1 : 0;
-        arguments[count] = scalar ? "--scalar" : route == 3 ? "--tier1" : NULL;
+        arguments[count] = route == 3 ? "--tier1" : NULL;
         count += arguments[count] != NULL ? 1 : 0;
         arguments[count] = NULL;
         char* text = NULL;

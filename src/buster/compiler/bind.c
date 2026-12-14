@@ -1516,6 +1516,38 @@ static void bind_find_exports(Bind* bind, const Link* link)
             bind->export_count += 1;
         }
     }
+    if (bind->error == BIND_ERROR_NONE && bind->runtime->kind == RUNTIME_KIND_NO_PIE)
+    {
+        // Canonical PLT entries (#4950): an imported function a PC32, PC64, ABS32 or ABS32S fixup reaches is
+        // exported at its stub, so however the library refers to it binds there too.
+        for (FixupId f = 1; bind->error == BIND_ERROR_NONE && f < link->fixups.count; f += 1)
+        {
+            const uint8_t kind = link->fixups.kind[f] & BUSTER_LINK_FIXUP_KIND;
+            const SymbolId target = link->fixups.target[f];
+            const uint8_t source = symbols->source[target];
+            if (!((kind == BUSTER_LINK_FIXUP_PC32 || kind == BUSTER_LINK_FIXUP_PC64 || kind == BUSTER_LINK_FIXUP_ABS32 ||
+                   kind == BUSTER_LINK_FIXUP_ABS32S) &&
+                  (source == BUSTER_LINK_SOURCE_RUNTIME_SHARED || source == BUSTER_LINK_SOURCE_FOREIGN_SHARED) &&
+                  (symbols->flags[target] & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_FUNCTION))
+            {
+                continue;
+            }
+            bool listed = false;
+            for (uint32_t e = 0; !listed && e < bind->export_count; e += 1)
+            {
+                listed = bind->exports[e] == target;
+            }
+            if (!listed && bind->export_count < bind->capacity)
+            {
+                bind->exports[bind->export_count] = target;
+                bind->export_count += 1;
+            }
+            else if (!listed)
+            {
+                bind_fail(bind, BIND_ERROR_FULL, symbols->name[target]);
+            }
+        }
+    }
 }
 
 // Whether each of 16 symbols' flags, atoms and sources make it a shared library's export: global or weak, with default

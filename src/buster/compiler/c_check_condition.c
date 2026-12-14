@@ -1621,7 +1621,7 @@ static void check_input_condition_uses(CheckInputReader* reader)
                 marked[declaration] |= diagnosed ? 4u : 0u;
             }
         }
-        const bool vector = BUSTER_VECTOR_PATH(!parser->options.scalar) && count <= INT32_MAX;
+        const bool vector = count <= INT32_MAX;
         uint32_t first = 0;
         while (vector && first < count)
         {

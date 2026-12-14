@@ -3315,7 +3315,7 @@ static int check_driver_units_once(const CheckDriverCommand* command, char** inp
                 // With the tape path's objects (#3817) the link is the foreign objects', and one that fails prints
                 // nothing: the command runs again below as it did before the path, whose link reports its own.
                 const bool linked = command->mixed_inputs || run.taped != 0 ? check_driver_mixed_link(run.command, units, count, lanes, run.taped != 0) :
-                    check_driver_executable(NULL, NULL, NULL, NULL, NULL, command->output != NULL ? command->output : "a.out", command->scalar,
+                    check_driver_executable(NULL, NULL, NULL, NULL, NULL, command->output != NULL ? command->output : "a.out",
                                             command->verify, command->source_rows, command->unwind_tables, command->libraries, &writers, NULL, &arena,
                                             stage_clock, units, count, command->runtime_kind);
                 again = !linked && run.taped != 0;

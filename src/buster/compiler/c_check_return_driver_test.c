@@ -79,7 +79,7 @@ static void check_test_driver_returns(CheckTest* test, const char* clang, const 
                 char* actual = NULL;
                 arguments[0] = (char*)executable;
                 arguments[6] = objects[path];
-                arguments[count] = path == 0 ? "--scalar" : NULL;
+                arguments[count] = NULL;
                 arguments[count + 1] = NULL;
                 unlink(objects[path]);
                 const int status = check_test_driver_spawn(arguments, &actual);

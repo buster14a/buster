@@ -169,7 +169,7 @@ static void check_test_warning_reader(CheckTest* test)
                 .no_standard_includes = true,
                 .quiet = true,
             };
-            const ParseOptions parsing = { .extension_metadata = true, .scalar = scalar != 0 };
+            const ParseOptions parsing = { .extension_metadata = true};
             CheckInput input = { 0 };
             const bool ready = retained.base != NULL && scratch.base != NULL && check_test_types_open(&types) && intern_initialize(&identifiers) &&
                                pp_initialize(&pp, &preprocessing, &identifiers) && parse_initialize(&parser, &parsing, preprocessing.language) &&

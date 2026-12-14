@@ -52,7 +52,7 @@ static void check_test_corpus_resumed_declarations(CheckTest* test, const char* 
         {
             CheckCorpusPath path = { 0 };
             const bool ready = intern_initialize(&identifiers) && pp_initialize(&pp, &options, &identifiers) && pp_run(&pp, source);
-            const bool accepted = ready && check_corpus_check_policy(&path, &parser, &pp, scalar != 0, false);
+            const bool accepted = ready && check_corpus_check_policy(&path, &parser, &pp, false);
             const bool resumed = path.resumed != NULL && path.resumed->status == CHECK_PREFIX_READY;
             const bool shape = fixtures[f].insertions != 0 ? resumed && path.resumed->inserted == fixtures[f].insertions &&
                                (path.resumed->parser.errors == 0) == fixtures[f].whole : !resumed;

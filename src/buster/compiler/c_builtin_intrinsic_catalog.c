@@ -293,11 +293,12 @@ static __attribute__((unused)) bool builtin_intrinsic_own_main_prototype_in_scop
 // naturally aligned slices. Per-name null or empty slices simply miss. The vector tail never reads inactive names.
 static __attribute__((unused)) void builtin_intrinsic_lookup_batch(const BuiltinIntrinsicName* inputs, const BuiltinIntrinsicInfo** outputs, uint32_t count)
 {
+
     for (uint32_t base = 0; base < count;)
     {
         const uint32_t lanes = count - base < 8 ? count - base : 8;
         int32_t upper_lanes[8] = { 0 };
-        const uint32_t candidates = builtin_intrinsic_filter_candidates(inputs + base, lanes, false);
+        const uint32_t candidates = builtin_intrinsic_filter_candidates(inputs + base, lanes);
         for (uint32_t lane = 0; lane < lanes; lane += 1)
         {
             outputs[base + lane] = 0;

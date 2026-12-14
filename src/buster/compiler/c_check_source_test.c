@@ -47,7 +47,7 @@ static void check_test_source_region_transfers(CheckTest* test)
         arena_pop_to(&arena, 0);
         arena_pop_to(&scratch, 0);
         CheckTestTypes types = { 0 };
-        const ParseOptions parse_options = { .scalar = (schedule & 1) != 0, .tree_only = (schedule & 2) != 0 };
+        const ParseOptions parse_options = { .tree_only = (schedule & 2) != 0 };
         bool adapted = check_test_types_open(&types) && parse_initialize(&parser, &parse_options, options.language) && parse_translation_unit(&parser, &pp);
         check_test_expect(test, adapted && parser.sizes == NULL && ((parser.postorder == NULL) == parse_options.tree_only),
                           "region-transfer fixture retains no optional parser sizes, including tree-only schedules");
@@ -167,7 +167,7 @@ static void check_test_source_fp_history(CheckTest* test, bool complex)
     check_test_expect(test, ready, "floating environment history fixture setup");
     for (uint32_t scalar = 0; ready && scalar < 2; scalar += 1)
     {
-        const ParseOptions parser_options = { .scalar = scalar != 0 };
+        const ParseOptions parser_options = { };
         ready = parse_initialize(&parser, &parser_options, options.language) && parse_translation_unit(&parser, &pp);
         check_test_expect(test, ready && parser.tokens.pragma_count == 4, "floating environment history fixture parses");
         const uint64_t arena_capacity = arena.capacity;
@@ -266,7 +266,7 @@ static void check_test_source_builtin_effects(CheckTest* test)
         CheckTestTypes types = { 0 };
         Arena arena = arena_reserve(UINT64_C(1) << 24);
         Arena scratch = arena_reserve(UINT64_C(1) << 24);
-        const ParseOptions parse_options = { .scalar = scalar != 0 };
+        const ParseOptions parse_options = { };
         CheckInput input = { 0 };
         const bool parsed = check_test_types_open(&types) && arena.base != 0 && scratch.base != 0 &&
                             parse_initialize(&parser, &parse_options, options.language) && parse_translation_unit(&parser, &pp);
@@ -324,7 +324,7 @@ static void check_test_source_transparent_history(CheckTest* test)
         Arena arena = arena_reserve(UINT64_C(1) << 24);
         Arena output = arena_reserve(UINT64_C(1) << 24);
         Arena scratch = arena_reserve(UINT64_C(1) << 24);
-        const ParseOptions parse_options = { .scalar = scalar != 0 };
+        const ParseOptions parse_options = { };
         CheckInput input = { 0 };
         const bool parsed = check_test_types_open(&types) && arena.base != 0 && output.base != 0 && scratch.base != 0 &&
                             parse_initialize(&parser, &parse_options, options.language) && parse_translation_unit(&parser, &pp);
@@ -398,7 +398,7 @@ static void check_test_source_intrinsic_range(CheckTest* test)
         Arena arena = arena_reserve(UINT64_C(1) << 24);
         Arena output = arena_reserve(UINT64_C(1) << 24);
         Arena scratch = arena_reserve(UINT64_C(1) << 24);
-        const ParseOptions parse_options = { .scalar = scalar != 0 };
+        const ParseOptions parse_options = { };
         const CheckOptions check_options = { 0 };
         CheckInput input = { 0 };
         CheckStream stream = { 0 };
@@ -459,7 +459,7 @@ static void check_test_source_kr_header_reuse(CheckTest* test)
         for (uint32_t pass = 0; ready && pass < 2 * BUSTER_ARRAY_LENGTH(sources); pass += 1)
         {
             const uint32_t source = pass % BUSTER_ARRAY_LENGTH(sources);
-            const ParseOptions parse_options = { .scalar = scalar != 0 };
+            const ParseOptions parse_options = { };
             arena_pop_to(&output, 31);
             arena_pop_to(&scratch, 29);
             const bool prepared = pp_initialize(&pp, &options, &identifiers) &&

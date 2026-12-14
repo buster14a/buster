@@ -34,7 +34,6 @@ static void check_test_warning_ranges(CheckTest* test)
                     }
                 }
             }
-            parser.options.scalar = scalar != 0;
             parser.tokens.count = count;
             CheckInput input =
             {

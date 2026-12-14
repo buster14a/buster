@@ -113,7 +113,6 @@ struct CheckOverloadRequest
     const CheckValue* arguments;
     uint32_t argument_count;
     CheckOverloadContext context;
-    bool scalar;
     // Where not null, each distinct candidate's outcome, in the walk's order (room for every candidate), and its count.
     CheckOverloadExplained* explained;
     uint32_t* explained_count;
@@ -492,30 +491,25 @@ static uint8_t check_overload_conversion(const TypeTable* table, const CheckValu
 
 // Rows first compare their sets of incompatible-pointer arguments. An otherwise preferable exact match cannot
 // compensate for introducing that extension on an argument; incomparable bad-pointer sets stay incomparable.
-static uint32_t check_overload_rank_order(const uint8_t* left, const uint8_t* right, uint32_t count, bool scalar)
+static uint32_t check_overload_rank_order(const uint8_t* left, const uint8_t* right, uint32_t count)
 {
-    (void)scalar;
-
     uint32_t bad_order = 0;
     uint32_t rank_order = 0;
     uint32_t i = 0;
-    if (!BUSTER_SCALAR_PATH(scalar))
+    const __m512i bad = _mm512_set1_epi8(CHECK_OVERLOAD_BAD_POINTER);
+    while (i < count)
     {
-        const __m512i bad = _mm512_set1_epi8(CHECK_OVERLOAD_BAD_POINTER);
-        while (i < count)
-        {
-            const uint32_t lanes = count - i < 64 ? count - i : 64;
-            const __mmask64 active = lanes == 64 ? UINT64_MAX : (UINT64_C(1) << lanes) - 1;
-            const __m512i l = _mm512_maskz_loadu_epi8(active, left + i);
-            const __m512i r = _mm512_maskz_loadu_epi8(active, right + i);
-            const uint64_t lb = _mm512_mask_cmpeq_epi8_mask(active, l, bad);
-            const uint64_t rb = _mm512_mask_cmpeq_epi8_mask(active, r, bad);
-            bad_order |= (rb & ~lb) != 0 ? 1u : 0u;
-            bad_order |= (lb & ~rb) != 0 ? 2u : 0u;
-            rank_order |= _mm512_mask_cmplt_epu8_mask(active, l, r) != 0 ? 1u : 0u;
-            rank_order |= _mm512_mask_cmpgt_epu8_mask(active, l, r) != 0 ? 2u : 0u;
-            i += lanes;
-        }
+        const uint32_t lanes = count - i < 64 ? count - i : 64;
+        const __mmask64 active = lanes == 64 ? UINT64_MAX : (UINT64_C(1) << lanes) - 1;
+        const __m512i l = _mm512_maskz_loadu_epi8(active, left + i);
+        const __m512i r = _mm512_maskz_loadu_epi8(active, right + i);
+        const uint64_t lb = _mm512_mask_cmpeq_epi8_mask(active, l, bad);
+        const uint64_t rb = _mm512_mask_cmpeq_epi8_mask(active, r, bad);
+        bad_order |= (rb & ~lb) != 0 ? 1u : 0u;
+        bad_order |= (lb & ~rb) != 0 ? 2u : 0u;
+        rank_order |= _mm512_mask_cmplt_epu8_mask(active, l, r) != 0 ? 1u : 0u;
+        rank_order |= _mm512_mask_cmpgt_epu8_mask(active, l, r) != 0 ? 2u : 0u;
+        i += lanes;
     }
     for (; i < count; i += 1)
     {
@@ -567,7 +561,7 @@ static bool check_overload_enabled(TypeTable* table, const CheckOverloadRequest*
 
 static uint32_t check_overload_better(const TypeTable* table, const CheckOverloadRequest* request, const CheckValue* arguments, const uint8_t* left, const uint8_t* right, uint32_t li, uint32_t ri, bool* full)
 {
-    uint32_t order = check_overload_rank_order(left, right, request->argument_count, BUSTER_SCALAR_PATH(request->scalar));
+    uint32_t order = check_overload_rank_order(left, right, request->argument_count);
     if ((order & 4u) == 0)
     {
         uint32_t lc = 0;
@@ -835,10 +829,9 @@ static CheckOverloadResult check_overload_select(TypeTable* table, const CheckOv
 // candidates' enable_if conditions are `conditions` (null for none), the arguments that are addresses never null
 // `argument_nonnull` (null for none known).
 static CheckOverloadResult check_overload_call_with(TypeTable* table, const CheckAction* action, const CheckOverloadCandidate* candidates, uint32_t count, uint32_t head,
-                                                    Arena* scratch, bool scalar, CheckActionResult* output, CheckOverloadResult* argument_selected,
+                                                    Arena* scratch, CheckActionResult* output, CheckOverloadResult* argument_selected,
                                                     uint64_t* scratch_peak, const CheckConditionTable* conditions, const uint8_t* argument_nonnull)
 {
-    (void)scalar;
 
     const CheckOverloadRequest request = {
         .candidates = candidates,
@@ -852,7 +845,6 @@ static CheckOverloadResult check_overload_call_with(TypeTable* table, const Chec
             .conditions = conditions,
             .argument_nonnull = argument_nonnull,
         },
-        .scalar = BUSTER_SCALAR_PATH(scalar),
     };
     CheckOverloadResult selected = head != UINT32_MAX ? check_overload_select(table, &request, scratch) : check_overload_result(CHECK_OVERLOAD_OK);
     if (head == UINT32_MAX)
@@ -971,7 +963,7 @@ static CheckOverloadResult check_overload_call_with(TypeTable* table, const Chec
 // for: the selection again, with the checked arguments `arguments`, into `explained` (room for `count`), giving how many.
 // A diagnosis's cold path: the call was checked with these values, so the conversions find the types they made then.
 static uint32_t check_overload_explain(TypeTable* table, const CheckOverloadCandidate* candidates, uint32_t count, uint32_t head, const CheckValue* arguments,
-                                       uint32_t argument_count, const CheckOverloadContext* context, Arena* scratch, CheckOverloadExplained* explained, bool scalar)
+                                       uint32_t argument_count, const CheckOverloadContext* context, Arena* scratch, CheckOverloadExplained* explained)
 {
     uint32_t explained_count = 0;
     const CheckOverloadRequest request = {
@@ -981,7 +973,6 @@ static uint32_t check_overload_explain(TypeTable* table, const CheckOverloadCand
         .arguments = arguments,
         .argument_count = argument_count,
         .context = *context,
-        .scalar = BUSTER_SCALAR_PATH(scalar),
         .explained = explained,
         .explained_count = &explained_count,
     };
@@ -991,9 +982,9 @@ static uint32_t check_overload_explain(TypeTable* table, const CheckOverloadCand
 
 // check_overload_call_with without conditions (the tests' entry; the checker's calls pass the unit's conditions).
 static __attribute__((unused)) CheckOverloadResult check_overload_call(TypeTable* table, const CheckAction* action, const CheckOverloadCandidate* candidates, uint32_t count, uint32_t head,
-                                               Arena* scratch, bool scalar, CheckActionResult* output, CheckOverloadResult* argument_selected, uint64_t* scratch_peak)
+                                               Arena* scratch, CheckActionResult* output, CheckOverloadResult* argument_selected, uint64_t* scratch_peak)
 {
-    return check_overload_call_with(table, action, candidates, count, head, scratch, scalar, output, argument_selected, scratch_peak, NULL, NULL);
+    return check_overload_call_with(table, action, candidates, count, head, scratch, output, argument_selected, scratch_peak, NULL, NULL);
 }
 
 #endif
