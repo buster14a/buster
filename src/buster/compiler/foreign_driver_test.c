@@ -106,6 +106,8 @@ static const ForeignDriverTestSource foreign_driver_test_sources[FOREIGN_DRIVER_
                 "movq $1,pre_var(%rip)\nret\n.size pre_fn,.-pre_fn\n"
                 ".section .preinit_array,\"aw\",@preinit_array\n.quad pre_fn\n"
                 ".data\n.globl pre_var\npre_var:\n.quad 0\n"
+                ".section .note.GNU-stack,\"\",@progbits\n",
+    },
     // A group without GRP_COMDAT (buster#5048): the same signature in both objects below, so only its COMDAT-ness
     // (absent) can keep two such groups from being deduplicated against each other.
     [FOREIGN_DRIVER_TEST_GROUP_PLAIN_A] = {
