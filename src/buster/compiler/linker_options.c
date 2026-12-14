@@ -26,6 +26,8 @@ struct LinkerOptions
     uint32_t orphan_handling;
     bool old_dtags;
     bool bind_now;
+    // --eh-frame-hdr / --no-eh-frame-hdr, last of them: whether the writer emits .eh_frame_hdr (#5034).
+    bool no_eh_frame_hdr;
     // -z defs / -z undefs, last of them: GNU ld's --no-undefined / --allow-shlib-undefined for needed libraries'
     // references. Named (not only value) so link-foreign merges it with those spellings in argument order.
     bool refuse_shlib_undefined;
@@ -192,7 +194,11 @@ static bool linker_options_parse(LinkerOptions* options, int count, char** argum
             options->error = argument;
         }
     }
-    else if (strcmp(argument, "--build-id") == 0 || strcmp(argument, "--eh-frame-hdr") == 0 || strcmp(argument, "--hash-style=gnu") == 0 ||
+    else if (strcmp(argument, "--eh-frame-hdr") == 0 || strcmp(argument, "--no-eh-frame-hdr") == 0)
+    {
+        options->no_eh_frame_hdr = strcmp(argument, "--no-eh-frame-hdr") == 0;
+    }
+    else if (strcmp(argument, "--build-id") == 0 || strcmp(argument, "--hash-style=gnu") == 0 ||
              strcmp(argument, "--fatal-warnings") == 0 || strcmp(argument, "--no-warn-rwx-segments") == 0 || strcmp(argument, "--discard-none") == 0)
     {
         // The writer always emits these. Its GOT is RELRO, its stack non-executable, and relocations into read-only
