@@ -549,7 +549,7 @@ static bool check_request_test_object(const char* file, char** options, uint32_t
     const bool unwind = ready && predefines_unwind_tables(&pp->options.predefines, pp->options.freestanding);
     const bool emitted = ready && output.base != 0 && bytes.base != 0 &&
                          check_program_emit(&code, &selected->program, source.parser, pp->table, selected->data.capacity, &output,
-                                            &bytes, &source.path.scratch, NULL, NULL, unwind, false);
+                                            &bytes, &source.path.scratch, NULL, unwind, false);
     ObjectAtomSection* sections = 0;
     const bool published = emitted &&
                            check_data_publish(&selected->data, &source.path.types, selected->program.stream, selected->program.object_symbols,

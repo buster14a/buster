@@ -73,21 +73,16 @@ which releases no memory), the lane that stops taking units last leaves its
 memory to the exit and returns its share of the budget alone. The run counts
 the lanes still taking units itself, with or without the board, so that this
 holds when the board's allocation fails too. The
-command's session's lanes (#905) run the units, the merge, `link_check` and the
-executable's write (#778), each a round of the command's flow (`CheckUnitsFlow`)
-that lane 0 announces and every lane runs, with a worker-budget lease of its
-own. A link keeps each
-unit's link (`check_units_keep`) and merges them in the command line's order
-(`check_units_merge`: a global name once, each unit's locals its own, a name
-two units define an error) before `check_driver_executable` binds and writes
-it as it does one unit's; on more than one lane the vector path merges them on
-the units' lanes into the same link (`check_units_merge_lanes`, #778: rule 4's
-exchange of the global names by their hashes' partitions, then the records
-copied at places that prefix sums give; `check_units_merge` merges them on
-one lane, which `test-check-units` compares by `--lanes` 1 against 2, 3 and 8),
-and checks the bound link on them (`link_check_lanes`); with `-g`, each
-unit keeps its DWARF as `-c -g` writes it, and the merge joins them
-(`check_units_merge_debug`, #779). `--id-order N` primes each unit's lane-owned
+command's session's lanes (#905) run the units and the link, each a round of the
+command's flow (`CheckUnitsFlow`) that lane 0 announces and every lane runs,
+with a worker-budget lease of its own. A link keeps each unit's object as `-c`
+writes it (`check_units_keep_object`), with `-g` its DWARF (#779), and links
+them in the command line's order with the C runtime's files by the foreign
+objects' link (`check_driver_mixed_link`, #5001), on the lanes the objects pay
+for; a name two units define is an error, and `test-check-units` compares the
+link by `--lanes` 1 against 2 and 8. Before #5001 the units' links were
+merged (`check_units_merge`, on lanes `check_units_merge_lanes`, #778) and
+bound by the direct path. `--id-order N` primes each unit's lane-owned
 intern table before its real compile; the output must match an unprimed run.
 `-c -o`, the dumps and two
 units of one object's name are refused.

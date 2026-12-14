@@ -70,7 +70,7 @@ typedef enum CheckStage
     CHECK_STAGE_UNWIND,
     // Every function's atom, symbol, labels and fixups added to the link, the helpers' code, the switches' jump
     // tables, and on one lane each function's labels' offsets. With several source files, the units' links merged
-    // (check_units_merge, its bind_begin among it).
+    // (their objects kept for the link).
     CHECK_STAGE_CODE_ATOMS,
     // -g: on one lane each function's source rows; and the DWARF (check_debug_build).
     CHECK_STAGE_DEBUG,
@@ -80,16 +80,14 @@ typedef enum CheckStage
     CHECK_STAGE_OBJECT_BUILD,
     // object_write_file.
     CHECK_STAGE_OBJECT_WRITE,
-    // The direct path's runtime: its snapshot opened (runtime_open), the libraries -l names imported, and the link's
-    // memory reserved, before the emission (with several source files, before the units' merge).
+    // The direct path's runtime before its emission, which #5001 retired: no stage of a command's now.
     CHECK_STAGE_RUNTIME,
-    // The direct path after its emission: binding's end (bind_end), link_check, the dynamic inputs and the symbol table's
-    // selection.
+    // The link: the foreign objects' link of the units' objects and the C runtime's files (check_driver_mixed_link,
+    // #5001), on its own lanes, its write among it.
     CHECK_STAGE_EXECUTABLE,
-    // The direct path's write (executable_write, on its lanes), and its errors' report.
+    // The direct path's write, which #5001 retired: no stage of a command's now (the link's write is the executable's).
     CHECK_STAGE_WRITE,
-    // The arenas', the parser's, the preprocessor's and the intern table's release; and the direct path's link's memory
-    // and runtime.
+    // The arenas', the parser's, the preprocessor's and the intern table's release.
     CHECK_STAGE_RELEASE,
     CHECK_STAGE_COUNT,
 } CheckStage;
@@ -178,7 +176,8 @@ static const CheckStage check_clock_phase_stages[BUSTER_CHECK_CLOCK_PHASES] = {
 };
 
 // The direct path's write's phases (executable_write's, EXECUTABLE_PHASES of them, in their order), which the report
-// gives as `time-write` lines after the stages: what the `write` stage's time went to, on the writer's lane 0 (#778).
+// gives as `time-write` lines after the stages, for a clock whose write recorded them (#778): none of a command's since
+// #5001 retired that write.
 static const char* const check_clock_write_names[] = { "count", "layout", "symbols", "dynamic", "open", "chunks", "finish" };
 
 #define BUSTER_CHECK_CLOCK_WRITE_PHASES (sizeof(check_clock_write_names) / sizeof(check_clock_write_names[0]))
