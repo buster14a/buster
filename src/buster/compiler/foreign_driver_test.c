@@ -46,6 +46,7 @@ typedef enum ForeignDriverTestFixture
     FOREIGN_DRIVER_TEST_LTO_FAT_FUNCTION,
     FOREIGN_DRIVER_TEST_SCRIPT_SORT,
     FOREIGN_DRIVER_TEST_NOTE,
+    FOREIGN_DRIVER_TEST_ABI_TAG,
     FOREIGN_DRIVER_TEST_FIXTURES,
 } ForeignDriverTestFixture;
 
@@ -81,6 +82,13 @@ static const ForeignDriverTestSource foreign_driver_test_sources[FOREIGN_DRIVER_
                 ".section .note.GNU-stack,\"\",@progbits\n",
     },
     // An allocated note's defined global (#4993): _start exits 42 iff its address resolves and reads back.
+    // One .note.ABI-tag input section (#5052): the writer repeats it in its own section, so the input's must not
+    // also reach the output.
+    [FOREIGN_DRIVER_TEST_ABI_TAG] = {
+        .name = "fdriver_abi_tag",
+        .text = ".section .note.ABI-tag,\"a\",@note\n.long 4\n.long 16\n.long 1\n.asciz \"GNU\"\n.long 0\n.long 2\n.long 0\n.long 0\n"
+                ".section .note.GNU-stack,\"\",@progbits\n",
+    },
     [FOREIGN_DRIVER_TEST_NOTE] = {
         .name = "fdriver_note",
         .text = ".section .text.start,\"ax\",@progbits\n.globl _start\n.type _start,@function\n_start:\n"
@@ -2698,6 +2706,39 @@ static void foreign_driver_test_max_page(ForeignTestTally* tally, const char* di
     }
 }
 
+// One .note.ABI-tag in the output (#5052): the input's section and the writer's own are the same note, so the
+// input's makes no atom when the writer's is emitted.
+static void foreign_driver_test_abi_tag(ForeignTestTally* tally, const char* directory, ForeignDriverTestFiles* files, Arena* arena)
+{
+    static const char* const names[] = { "abi_tag_static", "abi_tag_pie" };
+    for (uint32_t k = 0; k < BUSTER_ARRAY_LENGTH(names); k += 1)
+    {
+        char* plain[] = {
+            files->objects[FOREIGN_DRIVER_TEST_START],
+            files->objects[FOREIGN_DRIVER_TEST_ABI_TAG],
+        };
+        char* pie[] = {
+            (char*)"-pie",
+            files->objects[FOREIGN_DRIVER_TEST_START],
+            files->objects[FOREIGN_DRIVER_TEST_ABI_TAG],
+        };
+        char** arguments = k == 0 ? plain : pie;
+        const uint32_t count = k == 0 ? BUSTER_ARRAY_LENGTH(plain) : BUSTER_ARRAY_LENGTH(pie);
+        const String8 linked = foreign_driver_test_invoke(tally, directory, names[k], "-o", arguments, count, true, 42, arena);
+        ExecutableTestImage image = executable_test_image_of(linked, ET_EXEC);
+        if (!image.valid)
+        {
+            image = executable_test_image_of(linked, ET_DYN);
+        }
+        uint32_t tagged = 0;
+        for (uint32_t i = 0; image.valid && i < image.header->e_shnum; i += 1)
+        {
+            tagged += strcmp(image.names + image.section_headers[i].sh_name, ".note.ABI-tag") == 0 ? 1 : 0;
+        }
+        foreign_test_expect(tally, image.valid && tagged == 1, "exactly one .note.ABI-tag section reaches the output", names[k]);
+    }
+}
+
 // GCC's collect2 and LLVM's drivers pass LTO plugin options to the linker. They are taken and ignored when no input
 // needs the plugin; an object or loaded archive member that does is refused by input, member and section.
 static void foreign_driver_test_plugin(ForeignTestTally* tally, const char* directory, ForeignDriverTestFiles* files, Arena* arena)
@@ -4093,6 +4134,7 @@ static bool foreign_driver_test(const char* directory, Arena* arena, bool cross_
         foreign_driver_test_strings(&tally, directory, &files, arena);
         foreign_driver_test_dynamic(&tally, directory, &files, arena, system, runtime.loader_path);
         foreign_driver_test_max_page(&tally, directory, &files, arena);
+        foreign_driver_test_abi_tag(&tally, directory, &files, arena);
         foreign_driver_test_plugin(&tally, directory, &files, arena);
         foreign_driver_test_link_options(&tally, directory, &files, arena, runtime.loader_path);
         foreign_driver_test_tls_definition(&tally, directory, &files, arena, cross_check, runtime.loader_path, system);
