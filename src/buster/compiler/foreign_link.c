@@ -112,6 +112,7 @@ typedef struct ForeignLinkBounds ForeignLinkBounds;
 static bool foreign_link_bounded(const ForeignLinkBounds* plan, uint32_t name);
 static bool foreign_link_deferred(const ForeignLinkBounds* plan, uint32_t name);
 
+static const uint8_t* foreign_link_discarded_with_abi(const Foreign* foreign, const ForeignObject* input, Arena* arena);
 static __attribute__((unused)) ForeignLinkResult foreign_link_build(ForeignLink* output, const Foreign* foreign, Arena* arena, Arena* name_arena);
 static __attribute__((unused)) ForeignLinkResult foreign_link_build_dynamic(ForeignLink* output, const Foreign* foreign, Arena* arena, Arena* name_arena, String8 interpreter);
 // What the caller asks of a conversion: for a static link, the entry's name and the caller's word that the output's own
@@ -276,7 +277,7 @@ static uint32_t* foreign_link_order(const Foreign* foreign, Arena* arena)
 // An object's sections: an atom for each one with a class that the resolution kept. A section it discarded, a COMDAT
 // group's copy that lost, is checked as the others are and makes no atom, name or priority, so the atoms are dense in
 // section order with nothing to compact; a C++ link discards nearly every copy of an inline function's section.
-static ImportResult foreign_link_sections(ForeignLink* output, const ForeignObject* input, uint32_t id, Arena* arena)
+static ImportResult foreign_link_sections(ForeignLink* output, const Foreign* foreign, const ForeignObject* input, uint32_t id, Arena* arena)
 {
     ImportObject* object = &output->objects[id];
     Link* link = &output->link;
@@ -300,10 +301,11 @@ static ImportResult foreign_link_sections(ForeignLink* output, const ForeignObje
         memset(object->symbols, 0, (uint64_t)object->symbol_count * sizeof(SymbolId));
         const uint32_t first_atom = link->atoms.count;
         const uint32_t first_priority = link->priorities.count;
+        const uint8_t* const discarded = foreign_link_discarded_with_abi(foreign, input, arena);
         bool vector = false;
         // What the vector pass says of what it refuses, which the scalar pass says again.
         ImportResult refusal = { 0 };
-        vector = import_vector_sections(link, &input->elf, id, input->discarded, input->name_matches, input->classed_bits, input->sections_validated, object, 0, &refusal);
+        vector = import_vector_sections(link, &input->elf, id, discarded, input->name_matches, input->classed_bits, input->sections_validated, object, 0, &refusal);
         if (!vector)
         {
             link->atoms.count = first_atom;
@@ -313,7 +315,7 @@ static ImportResult foreign_link_sections(ForeignLink* output, const ForeignObje
         }
         if (!vector)
         {
-            result = import_sections(link, &input->elf, id, input->discarded, object);
+            result = import_sections(link, &input->elf, id, discarded, object);
         }
     }
     return result;
@@ -368,7 +370,7 @@ static ImportResult foreign_link_locals(ForeignLink* output, const ForeignObject
 // lane 0 placed. False where foreign_link_sections and foreign_link_locals would take the exact path or refuse the
 // object (an executable stack's request among them): the exact path pushes names from the link's one arena, which
 // lanes can't share, so the calling thread then takes every object in order, as it does without lanes.
-static __attribute__((unused)) bool foreign_link_object_vector(ForeignLink* output, const ForeignObject* input, uint32_t id, AtomId lane_atom_base,
+static __attribute__((unused)) bool foreign_link_object_vector(ForeignLink* output, const Foreign* foreign, const ForeignObject* input, uint32_t id, AtomId lane_atom_base,
                                                                bool skip_local_hashes)
 {
     ImportObject* object = &output->objects[id];
@@ -383,7 +385,7 @@ static __attribute__((unused)) bool foreign_link_object_vector(ForeignLink* outp
     Scratch scratch = scratch_begin(0);
     // What a pass says of what it refuses: the calling thread's read says it again.
     ImportResult refusal = { 0 };
-    bool result = import_vector_sections_mode(link, &input->elf, id, input->discarded, input->name_matches, input->classed_bits, input->sections_validated,
+    bool result = import_vector_sections_mode(link, &input->elf, id, foreign_link_discarded_with_abi(foreign, input, scratch.arena), input->name_matches, input->classed_bits, input->sections_validated,
                                               object, 0, &refusal, true, lane_atom_base);
     result = result && object->executable_stack_section == 0;
     result = result && import_vector_symbols_mode(link, &input->elf, &symbols, id, BUSTER_LINK_SOURCE_FOREIGN_OBJECT, true, object, scratch.arena, &refusal, true,
@@ -2331,6 +2333,48 @@ static String8 foreign_link_abi_note(const Foreign* foreign)
     return result;
 }
 
+// The discarded bitset for `input`'s sections with the .note.ABI-tag ones marked (#5052) when the writer will
+// emit its own ABI note from the same inputs (foreign_link_abi_note): the input sections then make no atoms, so
+// the note reaches the output once (in the writer's section) instead of twice. The input's own bitset when there
+// is no such note or no such section. `arena` owns a supplement copy when one is made.
+static const uint8_t* foreign_link_discarded_with_abi(const Foreign* foreign, const ForeignObject* input, Arena* arena)
+{
+    const uint8_t* result = input->discarded;
+    if (foreign_link_abi_note(foreign).length != 0)
+    {
+        bool any = false;
+        for (uint32_t section = 1; section < input->elf.section_count && !any; section += 1)
+        {
+            const Elf64_Shdr header = import_section_header(&input->elf, section);
+            String8 name = { 0 };
+            any = import_section_name(&input->elf, &header, &name) && import_equal(name, ".note.ABI-tag");
+        }
+        if (any)
+        {
+            uint8_t* const copy = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, input->elf.section_count);
+            if (copy != 0)
+            {
+                memset(copy, 0, input->elf.section_count);
+                if (result != 0)
+                {
+                    memcpy(copy, result, input->elf.section_count);
+                }
+                for (uint32_t section = 1; section < input->elf.section_count; section += 1)
+                {
+                    const Elf64_Shdr header = import_section_header(&input->elf, section);
+                    String8 name = { 0 };
+                    if (import_section_name(&input->elf, &header, &name) && import_equal(name, ".note.ABI-tag"))
+                    {
+                        copy[section] = 1;
+                    }
+                }
+                result = copy;
+            }
+        }
+    }
+    return result;
+}
+
 // The link's symbol of a global name, or 0.
 static SymbolId foreign_link_symbol(const ForeignLink* output, const Foreign* foreign, const char* text)
 {
@@ -2708,7 +2752,7 @@ static void foreign_link_build_objects(ForeignLinkBuild* build)
         const ForeignObject* input = &foreign->objects[id];
         if (id != 0 && input->library == 0)
         {
-            result.import = foreign_link_sections(output, input, id, arena);
+            result.import = foreign_link_sections(output, foreign, input, id, arena);
             const uint32_t stack_section = output->objects[id].executable_stack_section;
             if (result.import.error == IMPORT_ERROR_NONE && stack_section != 0)
             {

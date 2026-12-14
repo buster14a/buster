@@ -1310,7 +1310,7 @@ static void foreign_link_objects_lanes(ForeignLinkLanes* state)
         {
             const uint32_t id = order[at];
             const ForeignObject* input = &foreign->objects[id];
-            refused = id != 0 && input->library == 0 && !foreign_link_object_vector(&view_output, input, id, base.atoms, build->options.skip_local_hashes);
+            refused = id != 0 && input->library == 0 && !foreign_link_object_vector(&view_output, foreign, input, id, base.atoms, build->options.skip_local_hashes);
         }
         state->object_refused[lane] = refused;
         state->object_named[lane] = view->has_section_names;
