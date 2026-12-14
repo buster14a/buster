@@ -52,16 +52,14 @@ static void check_test_driver_register_variables(CheckTest* test, const char* cl
         char description[4096];
         snprintf(description, sizeof(description), "register variables %u: clang's lines read", unit);
         check_test_expect(test, made && lines, description);
-        for (uint32_t mode = 0; lines && mode < 2; mode += 1)
+        if (lines)
         {
             arguments[0] = (char*)executable;
-            arguments[5] = NULL;
-            arguments[6] = NULL;
             char* actual = NULL;
             const int status = check_test_driver_spawn(arguments, &actual);
             const bool same = actual != NULL && check_test_diagnostic_lines(actual, actual_lines, LINES) && strcmp(expected_lines, actual_lines) == 0;
-            snprintf(description, sizeof(description), "register variables %u (%s %s), %s: status %d (clang %d), lines\n%s(clang\n%s)", unit, standard, text,
-                     mode == 1 ? "scalar" : "vector", status, oracle, actual_lines, expected_lines);
+            snprintf(description, sizeof(description), "register variables %u (%s %s): status %d (clang %d), lines\n%s(clang\n%s)", unit, standard, text, status,
+                     oracle, actual_lines, expected_lines);
             check_test_expect(test, same && (status != 0) == (oracle != 0), description);
             free(actual);
         }
@@ -107,14 +105,12 @@ static void check_test_driver_register_variables(CheckTest* test, const char* cl
     char expected[256] = { 0 };
     const bool ran = referenced && check_test_driver_capture(reference, expected, sizeof(expected)) && expected[0] != 0;
     check_test_expect(test, ran, "clang's build of the global register variables' program runs");
-    static const char* const option_names[] = { "the direct path", "--tier1", "--tier1 --scalar" };
-    for (uint32_t path = 0; ran && path < 4; path += 1)
+    static const char* const option_names[] = { "the direct path", "--tier1" };
+    for (uint32_t path = 0; ran && path < BUSTER_ARRAY_LENGTH(option_names); path += 1)
     {
         char* plain[] = { (char*)executable, "--verify", "-w", "-o", built, unit, NULL };
-        char* scalar[] = { (char*)executable, "--verify", "-w", "-o", built, unit, NULL };
         char* tier1[] = { (char*)executable, "--verify", "--tier1", "-w", "-o", built, unit, NULL };
-        char* tier1_scalar[] = { (char*)executable, "--verify", "--tier1", "-w", "-o", built, unit, NULL };
-        char* const* arguments = path == 0 ? plain : path == 1 ? scalar : path == 2 ? tier1 : tier1_scalar;
+        char* const* arguments = path == 0 ? plain : tier1;
         char* output = NULL;
         const bool compiled = check_test_driver_spawn((char**)arguments, &output) == 0;
         free(output);

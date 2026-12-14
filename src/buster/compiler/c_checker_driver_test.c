@@ -2167,14 +2167,12 @@ static void check_test_driver_dump_struct(CheckTest* test, const char* clang, co
     static char captured[16384];
     const bool ran = built == 0 && check_test_driver_capture(outputs[4], expected, sizeof(expected));
     check_test_expect(test, ran && strlen(expected) > 2000, "clang's build of the record dumps runs");
-    static const char* const option_names[] = { "the direct path", "--tier1", "--tier1 --scalar" };
-    for (uint32_t path = 0; ran && path < 4; path += 1)
+    static const char* const option_names[] = { "the direct path", "--tier1" };
+    for (uint32_t path = 0; ran && path < BUSTER_ARRAY_LENGTH(option_names); path += 1)
     {
         char* plain[] = { (char*)executable, "-w", "-o", outputs[path], source, NULL };
-        char* scalar[] = { (char*)executable, "-w", "-o", outputs[path], source, NULL };
         char* tier1[] = { (char*)executable, "--tier1", "-w", "-o", outputs[path], source, NULL };
-        char* tier1_scalar[] = { (char*)executable, "--tier1", "-w", "-o", outputs[path], source, NULL };
-        char* const* arguments = path == 0 ? plain : path == 1 ? scalar : path == 2 ? tier1 : tier1_scalar;
+        char* const* arguments = path == 0 ? plain : tier1;
         text = NULL;
         const int status = check_test_driver_spawn(arguments, &text);
         if (status != 0 && text != NULL)
@@ -2225,14 +2223,12 @@ static void check_test_driver_dump_struct_rest(CheckTest* test, const char* clan
     static char captured[4096];
     const bool ran = built == 0 && check_test_driver_capture(outputs[4], expected, sizeof(expected));
     check_test_expect(test, ran && strlen(expected) > 1000, "clang's build of the dumps' rest runs");
-    static const char* const option_names[] = { "the direct path", "--tier1", "--tier1 --scalar" };
-    for (uint32_t path = 0; ran && path < 4; path += 1)
+    static const char* const option_names[] = { "the direct path", "--tier1" };
+    for (uint32_t path = 0; ran && path < BUSTER_ARRAY_LENGTH(option_names); path += 1)
     {
         char* plain[] = { (char*)executable, "-w", "-o", outputs[path], source, NULL };
-        char* scalar[] = { (char*)executable, "-w", "-o", outputs[path], source, NULL };
         char* tier1[] = { (char*)executable, "--tier1", "-w", "-o", outputs[path], source, NULL };
-        char* tier1_scalar[] = { (char*)executable, "--tier1", "-w", "-o", outputs[path], source, NULL };
-        char* const* arguments = path == 0 ? plain : path == 1 ? scalar : path == 2 ? tier1 : tier1_scalar;
+        char* const* arguments = path == 0 ? plain : tier1;
         text = NULL;
         const int status = check_test_driver_spawn(arguments, &text);
         if (status != 0 && text != NULL)
