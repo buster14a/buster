@@ -2096,6 +2096,7 @@ static bool foreign_link_check_bound_fixups(const Link* link, const ForeignLinkB
 {
     bool valid = bounds->group_count != 0 && link->fixups.count >= pre_bounds_fixups;
     const uint64_t total_added = valid ? link->fixups.count - pre_bounds_fixups : 0;
+    const LinkCheckColumns columns = link_check_columns(link);
     uint64_t accounted = 0;
     for (uint32_t g = 0; valid && g < bounds->group_count; g += 1)
     {
@@ -2107,12 +2108,9 @@ static bool foreign_link_check_bound_fixups(const Link* link, const ForeignLinkB
             if (count != 0)
             {
                 const uint64_t end = (uint64_t)begin + count;
+                // The record and binding rules in one pass over the fixups (link_check_fixup_range, #4812).
                 valid = begin == pre_bounds_fixups + accounted && end <= link->fixups.count && link->atoms.bytes[atom] != 0 &&
-                        link_fixup_fields_valid(link, atom, begin, end);
-                for (FixupId f = begin; valid && f < end; f += 1)
-                {
-                    valid = link_check_target(link, atom, link->fixups.kind[f] & BUSTER_LINK_FIXUP_KIND, link->fixups.target[f]);
-                }
+                        link_check_fixup_range(&columns, atom, begin, end, NULL, false) == LINK_ERROR_NONE;
                 accounted += count;
             }
         }
@@ -2333,9 +2331,18 @@ static String8 foreign_link_abi_note(const Foreign* foreign)
     String8 result = { 0 };
     for (uint32_t id = 1; id < foreign->object_count && result.length == 0; id += 1)
     {
-        if (foreign->objects[id].library == 0)
+        // The vector header pass found each object's first section of the name (ForeignObject.abi_note_section); an
+        // object it didn't read, or whose first one is empty, is read as runtime_section reads it, for a later one.
+        const ForeignObject* object = &foreign->objects[id];
+        const uint32_t section = object->abi_note_section;
+        if (object->library == 0 && section != 0 && section != BUSTER_FOREIGN_ABI_NOTE_UNKNOWN)
         {
-            result = runtime_section(foreign->objects[id].bytes, ".note.ABI-tag");
+            const Elf64_Shdr header = import_section_header(&object->elf, section);
+            result = import_section_bytes(&object->elf, &header);
+        }
+        if (object->library == 0 && section != 0 && result.length == 0)
+        {
+            result = runtime_section(object->bytes, ".note.ABI-tag");
         }
     }
     return result;
@@ -2679,6 +2686,26 @@ static void foreign_link_build_start(ForeignLinkBuild* build)
     build->result = result;
 }
 
+// How many objects ahead of the vector path's section pass foreign_link_prefetch_object asks for an object's lines.
+#define BUSTER_FOREIGN_LINK_PREFETCH 2
+
+// Asks for the lines of object `id` that the vector path's section pass reads first (buster#4359): its first batch's
+// section headers with the last one's tail (foreign_prefetch_sections), which the pass loads at once, where the core's
+// prefetchers have no pattern to follow, and the first line of its symbol table, for its locals. The header pass read
+// them long before, with every other object's: on 4,097 objects of nine sections the vector section pass took 429 µs
+// to the exact one's 386 without it, and 327 with it, on the 9700X.
+static void foreign_link_prefetch_object(const Foreign* foreign, uint32_t id)
+{
+    const ForeignObject* object = &foreign->objects[id];
+    const uint32_t sections = object->library == 0 ? object->elf.section_count : 0;
+    const uint32_t rows = sections < BUSTER_IMPORT_BATCH + 1 ? sections : BUSTER_IMPORT_BATCH + 1;
+    foreign_prefetch_sections(object->elf.bytes.pointer + (rows != 0 ? object->elf.section_offset : 0), 0, rows);
+    if (rows != 0 && object->symbols.entries.length != 0)
+    {
+        _mm_prefetch(object->symbols.entries.pointer, _MM_HINT_T0);
+    }
+}
+
 // Every object's sections and locals, in the link's order, on the calling thread.
 static void foreign_link_build_objects(ForeignLinkBuild* build)
 {
@@ -2687,8 +2714,13 @@ static void foreign_link_build_objects(ForeignLinkBuild* build)
     Arena* arena = build->arena;
     const uint32_t* order = build->order;
     ForeignLinkResult result = build->result;
+    const bool prefetch = foreign->path == FOREIGN_PATH_VECTOR;
     for (uint32_t at = 0; result.error == FOREIGN_LINK_ERROR_NONE && at < foreign->object_count; at += 1)
     {
+        if (prefetch && at + BUSTER_FOREIGN_LINK_PREFETCH < foreign->object_count)
+        {
+            foreign_link_prefetch_object(foreign, order[at + BUSTER_FOREIGN_LINK_PREFETCH]);
+        }
         const uint32_t id = order[at];
         const ForeignObject* input = &foreign->objects[id];
         if (id != 0 && input->library == 0)

@@ -3040,6 +3040,119 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
         }
     }
     {
+        // A regular object's versioned reference (#4949): foo@V1 undefined in ref.o binds libB's foo@@V1 in a
+        // PIE, and in a shared library output carries the version need (libB on its rpath at run time).
+        static const char verref_library_text[] =
+            "int fdriver_verref_foo_v1(void) { return 1; }\n"
+            "int fdriver_verref_foo_v2(void) { return 2; }\n"
+            "__asm__(\".symver fdriver_verref_foo_v1,fdriver_verref_foo@@V1\");\n"
+            "__asm__(\".symver fdriver_verref_foo_v2,fdriver_verref_foo@V2\");\n";
+        static const char verref_script_text[] =
+            "V1 {\n"
+            "  global:\n"
+            "    fdriver_verref_foo;\n"
+            "};\n"
+            "V2 {\n"
+            "  global:\n"
+            "    fdriver_verref_foo;\n"
+            "};\n";
+        static const char verref_reference_text[] =
+            "extern int fdriver_verref_foo(void);\n"
+            "__asm__(\".symver fdriver_verref_foo,fdriver_verref_foo@V1\");\n"
+            "int fdriver_verref_call(void) { return fdriver_verref_foo(); }\n";
+        static const char verref_main_text[] =
+            ".text\n"
+            ".globl _start\n"
+            ".type _start,@function\n"
+            "_start:\n"
+            "call fdriver_verref_call@PLT\n"
+            "cmp $1, %eax\n"
+            "jne .Lbad\n"
+            "mov $42, %edi\n"
+            "mov $60, %eax\n"
+            "syscall\n"
+            ".Lbad:\n"
+            "mov $5, %edi\n"
+            "mov $60, %eax\n"
+            "syscall\n"
+            ".section .note.GNU-stack,\"\",@progbits\n";
+        ForeignTestPath verref_library_source;
+        ForeignTestPath verref_script;
+        ForeignTestPath verref_library;
+        ForeignTestPath verref_reference_source;
+        ForeignTestPath verref_object;
+        ForeignTestPath verref_pic_object;
+        ForeignTestPath verref_shared_library;
+        ForeignTestPath verref_main_source;
+        ForeignTestPath verref_main_object;
+        ForeignTestPath verref_output;
+        ForeignTestPath verref_errors;
+        snprintf(verref_library_source, sizeof(verref_library_source), "%s/fdriver_verref_lib.c", directory);
+        snprintf(verref_script, sizeof(verref_script), "%s/fdriver_verref_v.map", directory);
+        snprintf(verref_library, sizeof(verref_library), "%s/libfdriver_verref.so", directory);
+        snprintf(verref_reference_source, sizeof(verref_reference_source), "%s/fdriver_verref_ref.c", directory);
+        snprintf(verref_object, sizeof(verref_object), "%s/fdriver_verref_ref.o", directory);
+        snprintf(verref_pic_object, sizeof(verref_pic_object), "%s/fdriver_verref_ref_pic.o", directory);
+        snprintf(verref_shared_library, sizeof(verref_shared_library), "%s/libfdriver_verrefA.so", directory);
+        snprintf(verref_main_source, sizeof(verref_main_source), "%s/fdriver_verref_main.S", directory);
+        snprintf(verref_main_object, sizeof(verref_main_object), "%s/fdriver_verref_main.o", directory);
+        snprintf(verref_output, sizeof(verref_output), "%s/fdriver_verref_compile.out", directory);
+        snprintf(verref_errors, sizeof(verref_errors), "%s/fdriver_verref_compile.err", directory);
+        char verref_script_arg[BUSTER_FOREIGN_TEST_PATH_BYTES + 32];
+        snprintf(verref_script_arg, sizeof(verref_script_arg), "-Wl,--version-script=%s", verref_script);
+        char* verref_link_library[] = { (char*)BUSTER_TEST_CC, "-shared", "-fPIC", verref_library_source, verref_script_arg,
+                                        "-Wl,-soname,libfdriver_verref.so", "-o", verref_library, 0 };
+        char* verref_assemble[] = { (char*)BUSTER_TEST_CC, "-c", "-fPIE", verref_reference_source, "-o", verref_object, 0 };
+        char* verref_assemble_pic[] = { (char*)BUSTER_TEST_CC, "-c", "-fPIC", verref_reference_source, "-o", verref_pic_object, 0 };
+        char* verref_assemble_main[] = { (char*)BUSTER_TEST_CC, "-c", verref_main_source, "-o", verref_main_object, 0 };
+        const bool verref_made = foreign_test_write(verref_library_source, verref_library_text, strlen(verref_library_text)) &&
+                                 foreign_test_write(verref_script, verref_script_text, strlen(verref_script_text)) &&
+                                 foreign_test_write(verref_reference_source, verref_reference_text, strlen(verref_reference_text)) &&
+                                 foreign_test_write(verref_main_source, verref_main_text, strlen(verref_main_text)) &&
+                                 object_test_run(verref_link_library, verref_output, verref_errors) == 0 &&
+                                 object_test_run(verref_assemble, verref_output, verref_errors) == 0 &&
+                                 object_test_run(verref_assemble_pic, verref_output, verref_errors) == 0 &&
+                                 object_test_run(verref_assemble_main, verref_output, verref_errors) == 0;
+        foreign_test_expect(tally, verref_made, "assemble versioned-reference fixtures", 0);
+        if (verref_made)
+        {
+            char* pie_arguments[] = {
+                (char*)"-pie",
+                (char*)"-dynamic-linker",
+                interpreter.pointer,
+                (char*)"-rpath",
+                (char*)"$ORIGIN",
+                verref_main_object,
+                verref_object,
+                (char*)"-L",
+                (char*)directory,
+                (char*)"-l",
+                (char*)"fdriver_verref",
+            };
+            foreign_driver_test_invoke(tally, directory, "verref_pie", "-o", pie_arguments, BUSTER_ARRAY_LENGTH(pie_arguments), true, 42, arena);
+            char* shared_arguments[] = { (char*)"/proc/self/exe", "link-foreign", "-shared", "-soname", "libfdriver_verrefA.so", "-o", verref_shared_library,
+                                         verref_pic_object, "-L", (char*)directory, "-l", "fdriver_verref", 0 };
+            const bool shared_linked = object_test_run(shared_arguments, verref_output, verref_errors) == 0;
+            foreign_test_expect(tally, shared_linked, "driver links a shared library needing foo@V1", 0);
+            if (shared_linked)
+            {
+                char* program_arguments[] = {
+                    (char*)"-pie",
+                    (char*)"-dynamic-linker",
+                    interpreter.pointer,
+                    (char*)"-rpath",
+                    (char*)"$ORIGIN",
+                    verref_main_object,
+                    (char*)"-L",
+                    (char*)directory,
+                    (char*)"-l",
+                    (char*)"fdriver_verrefA",
+                };
+                foreign_driver_test_invoke(tally, directory, "verref_shared_program", "-o", program_arguments, BUSTER_ARRAY_LENGTH(program_arguments), true, 42, arena);
+            }
+        }
+    }
+    {
         // --version-script (#4989): with -E exporting both string globals, the script's global pattern keeps
         // driver_string_a exported and local:* hides driver_string_b; a malformed script and a missing file
         // are refused by path.

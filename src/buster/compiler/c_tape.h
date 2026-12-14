@@ -84,6 +84,9 @@ typedef enum CTapeQuery
 // its builtin asks the driver again by the attribute's string (tape_cc_function_has).
 #define BUSTER_C_TAPE_FEATURE_MWAITX 0x200000u
 #define BUSTER_C_TAPE_FEATURES (0x0fffu | BUSTER_C_TAPE_FEATURE_FMA | BUSTER_C_TAPE_FEATURE_F16C | BUSTER_C_TAPE_FEATURE_AVX512BF16 | BUSTER_C_TAPE_FEATURE_MWAITX)
+// x87 (#4744): in the unit's answer only, where the path leaves a long double unit to the full pipeline and a
+// double-register function where SSE2 is disabled but x87 is not.
+#define BUSTER_C_TAPE_FEATURE_X87 0x400000u
 
 // The counts CTapeRequest.out_pipe_windows receives (c_tape_pipe.c's ways).
 #define BUSTER_C_TAPE_PIPE_COUNTS 5u
