@@ -14,9 +14,9 @@ requirements. [Command index](README.md).
   1 otherwise; `-c [-o file.o]` also writes the object, its functions through
   Tier 0 ([the checker guide](../../docs/c-checker.md)), and `-S [-o file.s]` its
   assembly in its place ([-S](#-s-1362)); and with none of them it
-  links an executable (`-o`, `a.out` by default), for pure-C inputs by the direct path, bound
-  against the C runtime's snapshot and the shared libraries `-lNAME` names
-  (found through `-LDIR`, as needed: `runtime_libraries_import`), `--verify`
+  links an executable (`-o`, `a.out` by default): its units' objects, kept in memory as `-c`
+  writes them, with the C runtime's files and the libraries `-lNAME` names (found through
+  `-LDIR`) by the foreign objects' link (`check_driver_mixed_link`, #5001), `--verify`
   checking every function's records with `x86_validate`, and `--tier1`'s IR after promotion and before the optimizer, which a release compile takes unchecked (#1379, [the boundaries](ir-optimization.md#verification-work-and-retained-analyses-1379)), `--node-window` consuming the first [reader-time native rows](lowering.md#compiling-with-the-window-2850),
   `--node-window-constants` folding [integer arithmetic inside an ordinary expression](lowering.md#integer-arithmetic-inside-an-ordinary-expression),
   `--node-bodies` taking [the function bodies the node machine's producer takes before the reader's walk](lowering.md#compiling-with-the-bodies-taken-2850), `--no-tape` (and `BUSTER_NO_TAPE`) bypassing [the tape path](tape.md), a plain `-c`'s first since #3820 (`c_tape.c`, tested by `./build/compiler test-tape`, #3743; [a plain -c's paths](#a-plain--cs-paths-3820)), `-g` going there too since #4262 (its second unit, `c_tape_g.c`, writes [its debug information](../tape-path.md#debug-information-3743); `--tape`, which asked for it before, asks nothing now), `--tape-pipe` (and `BUSTER_TAPE_PIPE` set to anything but `0`) being the path with [the path's front on a thread of its own](../tape-path.md#the-front-on-a-thread-of-its-own-3743) where the compile may run on two CPUs, to the same object, `--check-transitions`
@@ -178,10 +178,11 @@ requirements. [Command index](README.md).
   lanes), each from preprocessing to code as alone
   (`check_driver_unit`), and their diagnostics are printed in the command
   line's order: `-fsyntax-only` checks each, `-c` writes each one's object in
-  the current directory as clang names it (`-o` refused), and the link merges
-  the units' links (`check_units_merge`, on the units' lanes by the vector path:
-  `check_units_merge_lanes`, #778) into one executable, with `-g` of their DWARF
-  units, one each (#779). A lane's units skip the file-scope declarations its
+  the current directory as clang names it (`-o` refused), and the link keeps
+  each unit's object in memory, as `-c` writes it, and links them with the C
+  runtime's files by the foreign objects' link (`check_driver_mixed_link`,
+  #5001), with `-g` of their DWARF units, one each (#779), as it links one
+  unit's object. A lane's units skip the file-scope declarations its
   earlier units read silently and purely and that their own code doesn't reach
   (#2531, `--attested=on|verify|off`, on by default but with `--scalar`, `-g`
   too: the [translation units guide](translation-units.md#attested-declarations---attested-2531)).
@@ -631,9 +632,9 @@ from the command's common options and its recorded language. The single-input
 `test-checker-driver`'s compatibility cases check mixed language order, both
 kernels, option boundaries and a `.S` preprocessing/reassembly execution round-trip.
 
-C-only links retain the existing direct path, including its shared-library
-validation and runtime snapshot. Mixed links validate shared libraries'
-references and version needs as the direct path does (#1590, #2910,
+C-only links are the foreign objects' links too since the direct path's
+retirement (#5001). Every C driver link validates shared libraries'
+references and version needs (#1590, #2910,
 `ForeignCommand.library_versions`). A needed library's strong unversioned
 reference requires a default library export or a surviving executable
 definition with default or protected visibility; a versioned reference
@@ -647,7 +648,7 @@ not retain providers or cause these refusals. Version needs that don't read
 are refused as malformed input. When a `-lNAME` or `-l:FILE` request
 selects a populated archive, the source command uses the mixed/foreign path
 (#1470), so that archive gets the same lazy member selection and input ordering
-as a positional archive. Empty archives retain the direct path. The selection
+as a positional archive. Empty archives keep the C command's route. The selection
 keeps `-L` directory order and static runtime mode; named DSOs on an archive
 link keep their named-search identity and as-needed state. `-no-pie`'s
 mixed links use its runtime's startup files (`crt1.o`, `crtbegin.o`,

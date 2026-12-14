@@ -10,11 +10,15 @@ machine code and data into files:
 The lane base layer, the encoder's fixups, the representation, the object
 writer, the direct path's executables (static ones without libc and with it,
 and dynamic PIEs against glibc) and the import, binding and snapshot of the C
-runtime they need are implemented (`src/buster/compiler/lane.c`, `x86_64_encoder.c`,
+runtime they need were implemented (`src/buster/compiler/lane.c`, `x86_64_encoder.c`,
 `link.c`, `object_writer.c`, `import.c`, `runtime.c`, `bind.c`,
 `executable.c`, `executable_impl.c`, `dynamic.c` and `snapshot.c`, with generated
-test programs in `link_program.c`), and `benchmark-link` measures the whole link against the
-linkers ("The whole link"); the rest of the linker isn't yet. The document
+test programs in `link_program.c`). #5001 retired the direct path's binding,
+snapshot and dynamic inputs (`bind.c`, `snapshot.c`, `dynamic.c`): every C
+executable is now the foreign objects' link of its objects (`foreign*.c`, the
+C driver's `check_driver_mixed_link`), and `benchmark-link` measures link-foreign
+against the other linkers ("The whole link"). The direct path's sections below
+are its record. The document
 records the measurements on the Ryzen 7 9700X that the design rests on, the
 design itself, and the order to build it in, as `docs/x86-64-encoder.md` does
 for the encoder.
@@ -5219,7 +5223,8 @@ it. It writes every kind the direct path writes: static executables (with
   a library's own references left to the loader, which make no `--as-needed`
   library needed (lld's rule); copy relocations for a library's data that
   `-fPIE` code reads by `PC32`, with the library's other names at its address
-  and lld's alignment; `__start_` and `__stop_` over the sections of a
+  and lld's alignment — a read-only source's copy in `.data.rel.ro` under
+  `PT_GNU_RELRO` (#5040), a writable one's in `.bss`; `__start_` and `__stop_` over the sections of a
   C-identifier name; `STB_GNU_UNIQUE` kept; the linker's names with lld's
   visibilities; and lld's regular symbol table. A dynamic PIE's own IFUNCs get
   stubs beside its imports' and `IRELATIVE` relocations, last in `.rela.dyn`,
