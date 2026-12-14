@@ -1160,7 +1160,7 @@ inputs' and tools' hashes and the campaigns' ledgers.
 | The optimization passes (#139) | [the optimization guide](ir-optimization.md)'s "#139's acceptance", with each pass's own guide |
 | Inlining (#2541) | [the inlining guide](ir-inlining.md), [the unit inlining design](tier1-unit-inlining.md) |
 | Selection (#141) | [the selection guide](tier1-selection.md) |
-| Liveness | [the liveness guide](tier1-liveness.md) |
+| Plan checks (the retired liveness) | [the plan-check guide](tier1-liveness.md) |
 | Register allocation and rematerialization (#140, #178) | [the allocation guide](tier1-allocation.md) |
 | Frames, slot sharing and callee-saved registers (#177) | [the frame guide](tier1-frame.md) |
 | Scheduling (#172), off by default | [the scheduling guide](tier1-scheduling.md) |
