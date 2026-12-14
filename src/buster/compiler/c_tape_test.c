@@ -11225,6 +11225,86 @@ static bool tape_test_popcount_target(TapeTestPaths* paths, const char* tape_log
     return ok;
 }
 
+// A function's 16-byte unaligned moves (#5118) in the object: legacy movdqu (F3, a REX, 0F 6F or 7F) and its VEX
+// twin vmovdqu (C5 or C4 with pp F3 and L 0, then 6F or 7F), counted over the function's bytes.
+static bool tape_test_count_moves16(const uint8_t* object, uint64_t size, const char* name, uint32_t* legacy, uint32_t* vex)
+{
+    Elf64_Sym symbol;
+    Elf64_Ehdr header;
+    bool ok = size >= sizeof(header) && tape_test_function_symbol(object, size, name, &symbol);
+    if (ok)
+    {
+        memcpy(&header, object, sizeof(header));
+        ok = symbol.st_shndx < header.e_shnum && header.e_shoff <= size && (uint64_t)header.e_shnum * sizeof(Elf64_Shdr) <= size - header.e_shoff;
+    }
+    Elf64_Shdr section = { 0 };
+    if (ok)
+    {
+        memcpy(&section, object + header.e_shoff + (uint64_t)symbol.st_shndx * sizeof(Elf64_Shdr), sizeof(section));
+        ok = section.sh_offset <= size && symbol.st_value <= section.sh_size && symbol.st_size <= section.sh_size - symbol.st_value &&
+             section.sh_size <= size - section.sh_offset;
+    }
+    *legacy = 0;
+    *vex = 0;
+    if (ok)
+    {
+        const uint8_t* const code = object + section.sh_offset + symbol.st_value;
+        const uint64_t length = symbol.st_size;
+        for (uint64_t i = 0; i + 3u < length; i += 1)
+        {
+            const uint64_t escape = i + 1u + ((code[i + 1u] & 0xf0u) == 0x40u);
+            const bool move = escape + 1u < length && code[escape] == 0x0fu && (code[escape + 1u] == 0x6fu || code[escape + 1u] == 0x7fu);
+            *legacy += code[i] == 0xf3u && move;
+            *vex += code[i] == 0xc5u && (code[i + 1u] & 0x7fu) == 0x7au && (code[i + 2u] == 0x6fu || code[i + 2u] == 0x7fu);
+            *vex += code[i] == 0xc4u && i + 3u < length && (code[i + 1u] & 0x1fu) == 1u && (code[i + 2u] & 0x7fu) == 0x7au &&
+                    (code[i + 3u] == 0x6fu || code[i + 3u] == 0x7fu);
+        }
+    }
+    return ok;
+}
+
+// A record's copy and a 16-byte vector's move (#5118) are VEX's vmovdqu where the function's target has AVX, and
+// legacy movdqu where it hasn't: a legacy SSE instruction after AVX-512 code, which leaves ymm0 to ymm15's upper halves
+// dirty, costs about 100 cycles on Sapphire, Emerald and Granite Rapids. Each object's run(3) is clang's 753.
+static bool tape_test_vex_moves(TapeTestPaths* paths, const char* tape_log)
+{
+    static const char source[] =
+        "typedef struct { long a, b, c, d, e; } R;\n"
+        "typedef long v2 __attribute__((vector_size(16)));\n"
+        "void copy(R* d, const R* s) { *d = *s; }\n"
+        "void move(v2* d, const v2* s) { *d = *s; }\n"
+        "__attribute__((target(\"avx\"))) void copy_avx(R* d, const R* s) { *d = *s; }\n"
+        "long run(long x) { R a = { x, 2, 3, 4, 5 }, b, c; copy(&b, &a); copy_avx(&c, &b); v2 p = { x, 7 }, q; move(&q, &p); return c.a + c.e * 10 + q[1] * 100; }\n";
+    static const char* const functions[] = { "copy", "move", "copy_avx" };
+    bool ok = tape_test_write(paths->source, source, sizeof(source) - 1u);
+    for (uint32_t i = 0; ok && i < 2u; i += 1)
+    {
+        char* arguments[] = { (char*)"buster", (char*)"-c", (char*)"-w", (char*)(i == 0u ? "-march=x86-64" : "-march=x86-64-v3"), paths->source, (char*)"-o", paths->object, NULL };
+        (void)unlink(paths->object);
+        const int status = tape_test_driver(arguments, 7, tape_log);
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_read(paths->object, &size);
+        ok = status == 0 && object != NULL && memmem(object, (size_t)size, "buster tape", 11) != NULL && tape_test_call(object, size, "VEX moves", 3, 753);
+        for (uint32_t f = 0; ok && f < sizeof(functions) / sizeof(functions[0]); f += 1)
+        {
+            uint32_t legacy = 0;
+            uint32_t vex = 0;
+            const bool avx = i == 1u || f == 2u;
+            ok = tape_test_count_moves16(object, size, functions[f], &legacy, &vex) && (avx ? legacy == 0 && vex != 0 : legacy != 0 && vex == 0);
+            if (!ok)
+            {
+                fprintf(stderr, "test-tape: %s at %s: %u legacy movdqu and %u vmovdqu (expected only %s)\n", functions[f], arguments[3], legacy, vex, avx ? "vmovdqu" : "movdqu");
+            }
+        }
+        free(object);
+    }
+    if (!ok)
+    {
+        fprintf(stderr, "test-tape: a 16-byte move's encoding by the target's AVX (#5118) differed\n");
+    }
+    return ok;
+}
+
 // A log's lines, and whether its text has `word` (true for none asked); the log is removed.
 static uint32_t tape_test_log_lines(const char* path, const char* word, bool* has_word)
 {
@@ -19289,6 +19369,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         }
         (void)unlink(rule);
         driver = driver && tape_test_popcount_target(&paths, tape_log);
+        driver = driver && tape_test_vex_moves(&paths, tape_log);
         driver = driver && tape_test_target_features(&paths, tape_log);
         driver = driver && tape_test_warning_errors(&paths, tape_log);
         driver = driver && tape_test_driver_programs(&paths, tape_log);

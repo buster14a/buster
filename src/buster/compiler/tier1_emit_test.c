@@ -34,7 +34,6 @@ struct Tier1EmitTest
     // The call fixtures' register arguments whose hint each consumer was checked to name (#2646): the CFG consumer's
     // uses, and the straight-line consumer's intervals that end at their calls.
     uint32_t general_hints;
-    uint32_t straight_hints;
 };
 
 // A requested output policy may exceed the current CPU. The policy/encoding checks still run; only the native call skips.
@@ -56,6 +55,27 @@ static void tier1_emit_test_expect(Tier1EmitTest* test, bool passed, const char*
         }
         test->failures += 1;
     }
+}
+
+// Whether the CFG consumer's allocation, every function's since #5002 retired the straight-line consumer, passes its own
+// independent checker.
+static bool tier1_emit_test_verified(const Tier1EmitResult* emitted, Arena* scratch)
+{
+    Tier1CfgCheck check;
+    return emitted->general && tier1_cfg_verify(&emitted->cfg_input, &emitted->cfg, scratch, &check);
+}
+
+// The register (BUSTER_TIER1_ALLOCATE_* class times 32 plus its number) that node `node`'s value is in at `position`, in
+// the function's own numbering (2 * node at a node's uses, plus one at its definition), or UINT32_MAX where it is in
+// none: the CFG problem's positions start past the blocks it added before the function's (tier1_call_use_registers).
+static uint32_t tier1_emit_test_register_at(const Tier1EmitResult* emitted, uint32_t node, uint32_t position)
+{
+    const uint32_t value = emitted->general && emitted->node_values != NULL ? emitted->node_values[node] : BUSTER_TIER1_CFG_NONE;
+    const uint32_t base = value != BUSTER_TIER1_CFG_NONE ? 2 * (emitted->cfg_input.block_count - emitted->prepared.function->block_count) : 0;
+    uint32_t location = 0;
+    uint8_t kind = 0;
+    const bool found = value != BUSTER_TIER1_CFG_NONE && tier1_cfg_location(&emitted->cfg, value, base + position, &location, &kind) && kind == BUSTER_TIER1_ALLOCATE_REGISTER;
+    return found ? location : UINT32_MAX;
 }
 
 static uint64_t tier1_emit_test_random(uint64_t* random)
@@ -264,7 +284,7 @@ static void tier1_emit_test_pressure(Tier1EmitTest* test)
                             tier1_emit_test_expect(test, test->scratch.length == scratch_mark, "complete emission returns scratch");
                             if (error == TIER1_EMIT_OK)
                             {
-                                tier1_emit_test_expect(test, tier1_allocation_verify(&emitted.prepared.allocation, &emitted.allocation), "independent fragment interference oracle accepts");
+                                tier1_emit_test_expect(test, tier1_emit_test_verified(&emitted, &test->scratch), "independent allocation checker accepts");
                                 tier1_emit_test_expect(test, emitted.frame.count == emitted.allocation.spill_count, "frame contains exactly the actual spill values");
                                 if (test->terms > 8)
                                 {
@@ -385,7 +405,7 @@ static void tier1_emit_test_failures(Tier1EmitTest* test)
         const Tier1EmitOptions options = { .certify = true };
         Tier1EmitResult output;
         const Tier1EmitError error = tier1_emit_function(&plan, &options, test->allowed, &test->output, &test->scratch, &output, &node);
-        tier1_emit_test_expect(test, error == TIER1_EMIT_OK && output.code.count == 0 && output.allocation.spill_count == 0, "empty pipeline accepts null columns");
+        tier1_emit_test_expect(test, error == TIER1_EMIT_INVALID, "a function without blocks is refused, the CFG consumer's (#5002)");
     }
     else
     {
@@ -1496,7 +1516,7 @@ static uint32_t tier1_emit_test_overlong_node(Tier1EmitTest* test, Tier1SelectPl
         const Tier1EmitError error = tier1_emit_function(plan, options, test->allowed, &test->output, &test->scratch, &result, &failed);
         if (error == TIER1_EMIT_OK)
         {
-            tier1_emit_test_expect(test, !refused && result.code.count == base + nops && result.general == branching, "a node's no-ops up to its room are its records");
+            tier1_emit_test_expect(test, !refused && result.code.count == base + nops && result.general, "a node's no-ops up to its room are its records");
             fitted += refused ? 0 : 1;
             if (!branching)
             {
@@ -1587,7 +1607,7 @@ static void tier1_emit_test_overlong(Tier1EmitTest* test)
             tier1_emit_test_expect(test, planned, "overlong fixture selects");
             const Tier1EmitOptions options = { .register_mask = tier1_liveness_register_mask(), .certify = true };
             Tier1EmitResult base;
-            const bool based = planned && tier1_emit_function(&plan, &options, test->allowed, &test->output, &test->scratch, &base, &node) == TIER1_EMIT_OK && base.general == (branching != 0);
+            const bool based = planned && tier1_emit_function(&plan, &options, test->allowed, &test->output, &test->scratch, &base, &node) == TIER1_EMIT_OK && base.general;
             if (based)
             {
                 const uint64_t mark = test->output.length;
@@ -1600,7 +1620,7 @@ static void tier1_emit_test_overlong(Tier1EmitTest* test)
                                       "emission with the verified CFG matches rebuilding every instruction record");
                 arena_pop_to(&test->output, mark);
             }
-            tier1_emit_test_expect(test, based, "overlong fixture emits through its consumer");
+            tier1_emit_test_expect(test, based, "overlong fixture emits through the CFG consumer");
             uint32_t swept = 0;
             for (uint32_t n = 0; based && n < function.instruction_count; n += 1)
             {
