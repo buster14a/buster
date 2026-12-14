@@ -46,14 +46,11 @@ typedef enum ForeignDriverTestFixture
     FOREIGN_DRIVER_TEST_LTO_FAT_FUNCTION,
     FOREIGN_DRIVER_TEST_SCRIPT_SORT,
     FOREIGN_DRIVER_TEST_NOTE,
-<<<<<<< HEAD
     FOREIGN_DRIVER_TEST_PREINIT,
-=======
     FOREIGN_DRIVER_TEST_SMALLRELOC,
     FOREIGN_DRIVER_TEST_SMALLRELOC_END,
     FOREIGN_DRIVER_TEST_SMALLRELOC_OVERFLOW,
     FOREIGN_DRIVER_TEST_SMALLRELOC_MOVABLE,
->>>>>>> origin/main
     FOREIGN_DRIVER_TEST_ABI_TAG,
     FOREIGN_DRIVER_TEST_FIXTURES,
 } ForeignDriverTestFixture;
@@ -90,7 +87,6 @@ static const ForeignDriverTestSource foreign_driver_test_sources[FOREIGN_DRIVER_
                 ".section .note.GNU-stack,\"\",@progbits\n",
     },
     // An allocated note's defined global (#4993): _start exits 42 iff its address resolves and reads back.
-<<<<<<< HEAD
     // A .preinit_array entry (buster#5027): _start walks __preinit_array_start..end itself (proving the bounds in
     // every kind, with no startup to do it), then exits 42 only if the entry ran and set the variable. In a dynamic
     // executable the loader runs it first (DT_PREINIT_ARRAY); running it again is harmless.
@@ -107,7 +103,6 @@ static const ForeignDriverTestSource foreign_driver_test_sources[FOREIGN_DRIVER_
                 ".data\n.globl pre_var\npre_var:\n.quad 0\n"
                 ".section .note.GNU-stack,\"\",@progbits\n",
     },
-=======
     // The small-field and GOT32 relocations (#5030): _start exits 42 only if every field holds its value.
     [FOREIGN_DRIVER_TEST_SMALLRELOC] = {
         .name = "fdriver_smallreloc",
@@ -143,7 +138,6 @@ static const ForeignDriverTestSource foreign_driver_test_sources[FOREIGN_DRIVER_
         .name = "fdriver_smallreloc_overflow",
         .text = ".data\n.byte smallreloc_big\n.section .note.GNU-stack,\"\",@progbits\n",
     },
->>>>>>> origin/main
     // One .note.ABI-tag input section (#5052): the writer repeats it in its own section, so the input's must not
     // also reach the output.
     [FOREIGN_DRIVER_TEST_ABI_TAG] = {
@@ -2688,7 +2682,6 @@ static void foreign_driver_test_exit(ForeignTestTally* tally, const char* direct
     }
 }
 
-<<<<<<< HEAD
 // .preinit_array (buster#5027): collected before .init_array in every executable kind, bounded by
 // __preinit_array_start/end, rooted under section GC, and refused in a shared library as GNU ld refuses it.
 static void foreign_driver_test_preinit(ForeignTestTally* tally, const char* directory, ForeignDriverTestFiles* files, Arena* arena)
@@ -2721,7 +2714,20 @@ static void foreign_driver_test_preinit(ForeignTestTally* tally, const char* dir
             files->objects[FOREIGN_DRIVER_TEST_PREINIT],
         };
         foreign_driver_test_invoke(tally, directory, "preinit_gc", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
-=======
+    }
+    {
+        char* arguments[] = {
+            (char*)"-shared",
+            files->objects[FOREIGN_DRIVER_TEST_PREINIT],
+        };
+        const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "preinit_shared", arguments, BUSTER_ARRAY_LENGTH(arguments), arena);
+        foreign_test_expect(tally,
+                            foreign_driver_test_contains(diagnostic, "DT_PREINIT_ARRAY in shared object") &&
+                                foreign_driver_test_contains(diagnostic, files->objects[FOREIGN_DRIVER_TEST_PREINIT]),
+                            "a .preinit_array in a shared library is refused by input", diagnostic.pointer);
+    }
+}
+
 // The small-field and GOT32 relocations (#5030): applied in static and PIE kinds, refused where GNU ld refuses.
 static void foreign_driver_test_smallreloc(ForeignTestTally* tally, const char* directory, ForeignDriverTestFiles* files, Arena* arena)
 {
@@ -2749,20 +2755,10 @@ static void foreign_driver_test_smallreloc(ForeignTestTally* tally, const char* 
         const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "smallreloc_movable", arguments, BUSTER_ARRAY_LENGTH(arguments), arena);
         foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "absolute 8/16-bit relocation"),
                             "an ABS8 against a movable symbol is refused in a PIE", diagnostic.pointer);
->>>>>>> origin/main
     }
     {
         char* arguments[] = {
             (char*)"-shared",
-<<<<<<< HEAD
-            files->objects[FOREIGN_DRIVER_TEST_PREINIT],
-        };
-        const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "preinit_shared", arguments, BUSTER_ARRAY_LENGTH(arguments), arena);
-        foreign_test_expect(tally,
-                            foreign_driver_test_contains(diagnostic, "DT_PREINIT_ARRAY in shared object") &&
-                                foreign_driver_test_contains(diagnostic, files->objects[FOREIGN_DRIVER_TEST_PREINIT]),
-                            "a .preinit_array in a shared library is refused by input", diagnostic.pointer);
-=======
             files->objects[FOREIGN_DRIVER_TEST_SMALLRELOC],
             files->objects[FOREIGN_DRIVER_TEST_SMALLRELOC_END],
         };
@@ -2791,7 +2787,6 @@ static void foreign_driver_test_smallreloc(ForeignTestTally* tally, const char* 
         const String8 diagnostic = foreign_test_read(arena, errors);
         foreign_test_expect(tally, status != 0 && foreign_driver_test_contains(diagnostic, "does not fit"),
                             "an ABS8 that does not fit is refused", diagnostic.pointer);
->>>>>>> origin/main
     }
 }
 
@@ -5018,11 +5013,8 @@ static bool foreign_driver_test(const char* directory, Arena* arena, bool cross_
         foreign_driver_test_exit(&tally, directory, &files, arena);
         foreign_driver_test_strings(&tally, directory, &files, arena);
         foreign_driver_test_dynamic(&tally, directory, &files, arena, system, runtime.loader_path);
-<<<<<<< HEAD
         foreign_driver_test_preinit(&tally, directory, &files, arena);
-=======
         foreign_driver_test_smallreloc(&tally, directory, &files, arena);
->>>>>>> origin/main
         foreign_driver_test_max_page(&tally, directory, &files, arena);
         foreign_driver_test_abi_tag(&tally, directory, &files, arena);
         foreign_driver_test_plugin(&tally, directory, &files, arena);
