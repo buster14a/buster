@@ -27,9 +27,6 @@
 //     and discards the rest, while a group without GRP_COMDAT (clang's profile-instrumentation groups) is never
 //     deduplicated, its signature irrelevant (buster#5048). A section with SHF_GROUP in no group or in two, and a
 //     group with flags other than GRP_COMDAT or none, are unsupported.
-//   - COMDAT groups (libc.a's DW.ref.__gcc_personality_v0 and .stapsdt.base): each becomes an ImportGroup with its
-//     sections, which are imported as any others; the caller keeps the first group of each signature and discards the
-//     rest. A group without GRP_COMDAT, and a section with SHF_GROUP in no group or in two, are unsupported.
 //   - Symbols: each one defined in an atom becomes a symbol of the given source there, with its name, value, size,
 //     type (an IFUNC's among them), binding and visibility; each absolute one (SHN_ABS), a symbol of source ABSOLUTE
 //     with its value and without an atom; each undefined one, a symbol of source NONE without an atom; and each section
@@ -129,15 +126,17 @@ struct ImportResult
     uint64_t offset;
 };
 
-// A COMDAT group (SHT_GROUP with GRP_COMDAT): its signature, the name of its symbol (or for a section symbol, of the
-// section), and its sections, `count` indices from `first` in ImportObject.group_sections. A link keeps one group of a
-// signature, the first, and discards its sections in the others.
+// A group (SHT_GROUP): its signature, the name of its symbol (or for a section symbol, of the section), `comdat`
+// when its flags are GRP_COMDAT, and its sections, `count` indices from `first` in ImportObject.group_sections. A
+// link keeps one COMDAT group of a signature, the first, and discards its sections in the others; a group without
+// GRP_COMDAT is kept whole and never deduplicated against another's.
 typedef struct ImportGroup ImportGroup;
 struct ImportGroup
 {
     String8 signature;
     uint32_t first;
     uint32_t count;
+    bool comdat;
 };
 
 // What import_object made of an object's sections and symbols, by their indices in the file: the atom each section
@@ -1220,8 +1219,8 @@ static __attribute__((unused)) ImportResult import_relocations(Link* link, const
     return result;
 }
 
-// Reads the object's COMDAT groups into object->groups and group_sections, in section order (see the orientation
-// comment): each SHT_GROUP section's flag word, which must be GRP_COMDAT alone; its sections, each within the table,
+// Reads the object's groups into object->groups and group_sections, in section order (see the orientation
+// comment): each SHT_GROUP section's flag word, which must be GRP_COMDAT or none; its sections, each within the table,
 // with SHF_GROUP and in no other group; and its signature, the name of its symbol (sh_info, in the symbol table sh_link
 // names), or for a section symbol, the section's. Every section with SHF_GROUP must be in a group. Both paths read the
 // groups this way: an object has a few.
@@ -1286,7 +1285,7 @@ static ImportResult import_object_groups(const ImportElf* elf, const ImportSymbo
             {
                 result = import_fail(IMPORT_ERROR_BOUNDS, header_offset);
             }
-            else if (flags != GRP_COMDAT)
+            else if (flags != GRP_COMDAT && flags != 0)
             {
                 result = import_fail(IMPORT_ERROR_UNSUPPORTED, header_offset);
                 result.type = header.sh_type;
@@ -1298,6 +1297,7 @@ static ImportResult import_object_groups(const ImportElf* elf, const ImportSymbo
                     .signature = signature,
                     .first = placed,
                     .count = 0,
+                    .comdat = flags == GRP_COMDAT,
                 };
                 object->group_count += 1;
             }
@@ -1451,7 +1451,7 @@ static __attribute__((unused)) ImportResult import_vector_groups_cached(const Im
         {
             result = import_fail(IMPORT_ERROR_BOUNDS, header_offset);
         }
-        else if (flags != GRP_COMDAT)
+        else if (flags != GRP_COMDAT && flags != 0)
         {
             result = import_fail(IMPORT_ERROR_UNSUPPORTED, header_offset);
             result.type = header.sh_type;
@@ -1463,6 +1463,7 @@ static __attribute__((unused)) ImportResult import_vector_groups_cached(const Im
                 .signature = signature,
                 .first = placed,
                 .count = 0,
+                .comdat = flags == GRP_COMDAT,
             };
             if (out_hashes != 0 && cached_hash)
             {
