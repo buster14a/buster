@@ -85,6 +85,14 @@ static const uint32_t wf_enc_interleave_hi[16] __attribute__((aligned(64))) = {
     8, 24, 9, 25, 10, 26, 11, 27, 12, 28, 13, 29, 14, 30, 15, 31,
 };
 
+static const uint32_t wf_enc_deint_lo[16] __attribute__((aligned(64))) = {
+    0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30,
+};
+
+static const uint32_t wf_enc_deint_hi[16] __attribute__((aligned(64))) = {
+    1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29, 31,
+};
+
 static const uint8_t wf_enc_op0[64] __attribute__((aligned(64))) = {
     [WF_MOP_RET] = 0xC3,          [WF_MOP_LEAVE_RET] = 0xC9,
     [WF_MOP_PUSH_R] = 0x50,       [WF_MOP_POP_R] = 0x58,        [WF_MOP_MOV_RR] = 0x89,       [WF_MOP_ADD_RR] = 0x01,
@@ -122,7 +130,7 @@ static const uint8_t wf_enc_op1[64] __attribute__((aligned(64))) = {
     [WF_MOP_MOVSX16_RR] = 0xC0,   [WF_MOP_IMUL_RI] = 0xC0,
 };
 
-// 16-wide branch-free AVX-512 x86-64 encoder draining SoA mop_lo/mop_hi straight into eng->text via 2x VPCOMPRESSB + 2 ZMM stores!
+// 16-wide branch-free AVX-512 x86-64 encoder draining AoS 8B mops[] straight into eng->text via 2x VPCOMPRESSB + 2 ZMM stores!
 BUSTER_WF_HOT_ENC
 static void wf_encode_flush(WfEngine* eng)
 {
@@ -135,15 +143,19 @@ static void wf_encode_flush(WfEngine* eng)
     eng->stats.total_mops += total;
     eng->flush_gen += 1u;
 
-    // Pad tail up to a multiple of 16 with WF_MOP_NOP (0 bytes emitted; masked ZMM store = zero memset@plt!).
+    // Pad tail up to a multiple of 16 with WF_MOP_NOP (0 bytes emitted; masked ZMM stores = zero memset@plt!).
     const uint32_t padded = (total + 15u) & ~15u;
     const uint32_t tail_rem = padded - total;
     if (tail_rem != 0u)
     {
-        const __mmask16 km_pad = (__mmask16)((1u << tail_rem) - 1u);
         const __m512i vz = _mm512_setzero_si512();
-        _mm512_mask_storeu_epi32((void*)(eng->mop_lo + total), km_pad, vz);
-        _mm512_mask_storeu_epi32((void*)(eng->mop_hi + total), km_pad, vz);
+        const __mmask8 km0 = (__mmask8)(tail_rem >= 8u ? 0xffu : ((1u << tail_rem) - 1u));
+        _mm512_mask_storeu_epi64((void*)(eng->mops + total), km0, vz);
+        if (tail_rem > 8u)
+        {
+            const __mmask8 km1 = (__mmask8)((1u << (tail_rem - 8u)) - 1u);
+            _mm512_mask_storeu_epi64((void*)(eng->mops + total + 8u), km1, vz);
+        }
     }
 
     const __m512i lut_lwfmt = _mm512_load_si512((const void*)wf_enc_lwfmt);
@@ -151,6 +163,8 @@ static void wf_encode_flush(WfEngine* eng)
     const __m512i lut_op1 = _mm512_load_si512((const void*)wf_enc_op1);
     const __m512i v_ilo = _mm512_load_si512((const void*)wf_enc_interleave_lo);
     const __m512i v_ihi = _mm512_load_si512((const void*)wf_enc_interleave_hi);
+    const __m512i v_dlo_idx = _mm512_load_si512((const void*)wf_enc_deint_lo);
+    const __m512i v_dhi_idx = _mm512_load_si512((const void*)wf_enc_deint_hi);
     const __m128i lut_lmask = _mm_load_si128((const __m128i*)wf_enc_len_mask16);
     const __m512i v_rex_base = _mm512_set1_epi32(0x40);
 
@@ -172,8 +186,10 @@ static void wf_encode_flush(WfEngine* eng)
 
     for (uint32_t b = 0u; b < padded; b += 16u)
     {
-        const __m512i v_lo = _mm512_load_si512((const void*)(eng->mop_lo + b));
-        const __m512i v_imm_raw = _mm512_load_si512((const void*)(eng->mop_hi + b));
+        const __m512i m0 = _mm512_load_si512((const void*)(eng->mops + b));
+        const __m512i m1 = _mm512_load_si512((const void*)(eng->mops + b + 8u));
+        const __m512i v_lo = _mm512_permutex2var_epi32(m0, v_dlo_idx, m1);
+        const __m512i v_imm_raw = _mm512_permutex2var_epi32(m0, v_dhi_idx, m1);
 
         // VPERMB ignores index bits [7:6], so feed raw_b16 directly (cuts vpandq off critical path before all 3 VPERMBs!).
         const __m128i raw_b16 = _mm512_cvtepi32_epi8(v_lo);
@@ -327,9 +343,9 @@ static void wf_encode_flush(WfEngine* eng)
                         0xFE);
                     const __m512i rex_dd = _mm512_ternarylogic_epi32(v_rex_base, v_dhi_sh2, v_dhi, 0xFE);
                     const __m512i mrm_dd_sh24 = _mm512_slli_epi32(_mm512_ternarylogic_epi32(_mm512_set1_epi32(0xC0 << 16), v_dlo_sh19, v_dlo_sh16, 0xFE), 8);
-                    const __m512i s_hi = _mm512_ternarylogic_epi32(
+                    const __m512i s_hi = _mm512_or_si512(
                         _mm512_or_si512(rex_dd, _mm512_set1_epi32((0x0F << 8) | (0xB6 << 16))),
-                        mrm_dd_sh24, _mm512_setzero_si512(), 0xFE);
+                        mrm_dd_sh24);
                     out_lo = _mm512_mask_mov_epi32(out_lo, km_setcc, s_lo);
                     out_hi = _mm512_mask_mov_epi32(out_hi, km_setcc, s_hi);
                 }
@@ -375,8 +391,9 @@ static void wf_encode_flush(WfEngine* eng)
             _mm_store_si128((__m128i*)slen_arr, len_b16);
             for (uint32_t lane = 0u; lane < 16u; lane += 1u)
             {
-                const uint32_t lo = eng->mop_lo[b + lane];
-                const uint32_t imm = eng->mop_hi[b + lane];
+                const uint64_t mop = eng->mops[b + lane];
+                const uint32_t lo = (uint32_t)mop;
+                const uint32_t imm = (uint32_t)(mop >> 32);
                 const uint32_t op = lo & 0x3fu;
                 const uint32_t fl = (lo >> 20) & 0xfu;
                 const uint32_t insn_off = text_pos;
@@ -463,24 +480,30 @@ static void wf_encode_flush(WfEngine* eng)
         const __m128i exc_b16 = _mm_add_epi8(ps3, _mm_slli_si128(ps3, 8));
         const __m512i v_off = _mm512_add_epi32(_mm512_set1_epi32((int)text_pos), _mm512_cvtepu8_epi32(exc_b16));
 
-        // 1. Labels: branch-free 0/1/2-label VPCOMPRESSD + dummy trash slot at label_off[BUSTER_WF_MAX_LABELS]!
+        // 1. Labels: branch-free 0..4-label VPCOMPRESSD + dummy trash slot at label_off[BUSTER_WF_MAX_LABELS]!
         const __mmask16 km_lbl_raw = _mm512_test_epi32_mask(v_lo, _mm512_set1_epi32(BUSTER_WF_MOP_FLAG_LABEL << 20));
         const __mmask16 km_lbl = _mm512_mask_cmplt_epu32_mask(km_lbl_raw, v_imm_raw, v_dummy_lbl);
         if (__builtin_expect(km_lbl != km_lbl_raw, 0)) wf_fail_cold(eng, "label capacity exceeded");
         const __m512i c_lid = _mm512_mask_compress_epi32(v_dummy_lbl, km_lbl, v_imm_raw);
         const __m512i c_loff = _mm512_maskz_compress_epi32(km_lbl, v_off);
-        const uint64_t lid01 = (uint64_t)_mm_cvtsi128_si64(_mm512_castsi512_si128(c_lid));
-        const uint64_t loff01 = (uint64_t)_mm_cvtsi128_si64(_mm512_castsi512_si128(c_loff));
+        const __m128i lid_x = _mm512_castsi512_si128(c_lid);
+        const __m128i loff_x = _mm512_castsi512_si128(c_loff);
+        const uint64_t lid01 = (uint64_t)_mm_cvtsi128_si64(lid_x);
+        const uint64_t loff01 = (uint64_t)_mm_cvtsi128_si64(loff_x);
+        const uint64_t lid23 = (uint64_t)_mm_extract_epi64(lid_x, 1);
+        const uint64_t loff23 = (uint64_t)_mm_extract_epi64(loff_x, 1);
         eng->label_off[(uint32_t)lid01] = (uint32_t)loff01;
         eng->label_off[(uint32_t)(lid01 >> 32)] = (uint32_t)(loff01 >> 32);
+        eng->label_off[(uint32_t)lid23] = (uint32_t)loff23;
+        eng->label_off[(uint32_t)(lid23 >> 32)] = (uint32_t)(loff23 >> 32);
         const uint32_t n_lbl = (uint32_t)__builtin_popcount((uint32_t)km_lbl);
-        if (__builtin_expect(n_lbl > 2u, 0))
+        if (__builtin_expect(n_lbl > 4u, 0))
         {
             uint32_t lids[16] __attribute__((aligned(64)));
             uint32_t loffs[16] __attribute__((aligned(64)));
             _mm512_store_si512((void*)lids, c_lid);
             _mm512_store_si512((void*)loffs, c_loff);
-            for (uint32_t li = 2u; li < n_lbl; li += 1u) eng->label_off[lids[li]] = loffs[li];
+            for (uint32_t li = 4u; li < n_lbl; li += 1u) eng->label_off[lids[li]] = loffs[li];
         }
 
         // 2. Branch patches: branch-free 0..16 patches via inclusive-end - 4 (covers JMP_REL32, JCC_REL32, LEA_RIP)!
@@ -500,34 +523,36 @@ static void wf_encode_flush(WfEngine* eng)
             pc = BUSTER_WF_MAX_PATCHES;
         }
 
-        // 3. Relocs: branch-free 0/1 reloc fast path + rare multi-reloc tail (<2% of chunks)!
+        // 3. Relocs: branch-free 0/1 reloc fast path + rare multi-reloc tail!
         uint32_t sp_rel = (uint32_t)_mm512_test_epi32_mask(v_lo, _mm512_set1_epi32(BUSTER_WF_MOP_FLAG_RELOC << 20));
         uint8_t exc_arr[16] __attribute__((aligned(16)));
         _mm_store_si128((__m128i*)exc_arr, exc_b16);
         {
-            const uint32_t lane = (uint32_t)__builtin_ctz(sp_rel | (1u << 16)) & 15u;
-            const uint32_t lo = eng->mop_lo[b + lane];
-            const uint32_t imm = eng->mop_hi[b + lane];
-            const uint32_t op = lo & 0x3fu;
-            const uint32_t insn_off = text_pos + (uint32_t)exc_arr[lane];
-            const bool is_call = (op == WF_MOP_CALL_REL32);
-            const bool is_rodata = (op == WF_MOP_LEA_RIP && ((lo >> 16) & 15u) != 0u);
+            const uint32_t lane0 = (uint32_t)__builtin_ctz(sp_rel | (1u << 16)) & 15u;
+            const uint64_t mop0 = eng->mops[b + lane0];
+            const uint32_t lo0 = (uint32_t)mop0;
+            const uint32_t imm0 = (uint32_t)(mop0 >> 32);
+            const uint32_t op0 = lo0 & 0x3fu;
+            const uint32_t off0 = text_pos + (uint32_t)exc_arr[lane0];
+            const bool c0 = (op0 == WF_MOP_CALL_REL32);
+            const bool r0 = (op0 == WF_MOP_LEA_RIP && ((lo0 >> 16) & 15u) != 0u);
             relocs[rc] = (WfObjReloc){
-                .offset = is_call ? (insn_off + 1u) : (insn_off + 3u),
-                .sym_idx = is_rodata ? (UINT32_C(0x80000000) | BUSTER_WF_SH_RODATA) : imm,
-                .addend = is_rodata ? ((int32_t)imm - 4) : -4,
-                .type = is_call ? R_X86_64_PLT32 : R_X86_64_PC32,
+                .offset = c0 ? (off0 + 1u) : (off0 + 3u),
+                .sym_idx = r0 ? (UINT32_C(0x80000000) | BUSTER_WF_SH_RODATA) : imm0,
+                .addend = r0 ? ((int32_t)imm0 - 4) : -4,
+                .type = c0 ? R_X86_64_PLT32 : R_X86_64_PC32,
             };
             rc += (uint32_t)(sp_rel != 0u);
-            if (__builtin_expect((sp_rel & (sp_rel - 1u)) != 0u, 0))
+            uint32_t sp1 = sp_rel & (sp_rel - 1u);
+            if (__builtin_expect(sp1 != 0u, 0))
             {
-                sp_rel &= sp_rel - 1u;
-                while (sp_rel != 0u)
+                while (sp1 != 0u)
                 {
-                    const uint32_t l2 = (uint32_t)__builtin_ctz(sp_rel);
-                    sp_rel &= sp_rel - 1u;
-                    const uint32_t lo2 = eng->mop_lo[b + l2];
-                    const uint32_t imm2 = eng->mop_hi[b + l2];
+                    const uint32_t l2 = (uint32_t)__builtin_ctz(sp1);
+                    sp1 &= sp1 - 1u;
+                    const uint64_t mop2 = eng->mops[b + l2];
+                    const uint32_t lo2 = (uint32_t)mop2;
+                    const uint32_t imm2 = (uint32_t)(mop2 >> 32);
                     const uint32_t op2 = lo2 & 0x3fu;
                     const uint32_t off2 = text_pos + (uint32_t)exc_arr[l2];
                     const bool c2 = (op2 == WF_MOP_CALL_REL32);
@@ -559,22 +584,19 @@ static void wf_encode_flush(WfEngine* eng)
 
 static inline __attribute__((always_inline)) void wf_mop_put(WfEngine* eng, uint32_t idx, uint64_t mop)
 {
-    eng->mop_lo[idx] = (uint32_t)mop;
-    eng->mop_hi[idx] = (uint32_t)(mop >> 32);
+    eng->mops[idx] = mop;
 }
 
-// Direct SoA 32-bit MicroOp store: zero 64-bit mask constant, zero shift/OR, native aligned 32-bit stores!
+// Single 8-byte AoS MicroOp store (replaces dual 4-byte disp32 stores -> 3x smaller emitter code, 2x fewer store uops!).
 static inline __attribute__((always_inline)) void wf_store_mop32(WfEngine* eng, uint32_t mc, uint32_t lo, uint32_t hi)
 {
-    eng->mop_lo[mc] = lo;
-    eng->mop_hi[mc] = hi;
+    eng->mops[mc] = (uint64_t)lo | ((uint64_t)hi << 32);
 }
 
 static inline __attribute__((always_inline)) void wf_emit_mop_fast(WfEngine* eng, uint64_t mop)
 {
     const uint32_t c = eng->mop_count;
-    eng->mop_lo[c] = (uint32_t)mop;
-    eng->mop_hi[c] = (uint32_t)(mop >> 32);
+    eng->mops[c] = mop;
     eng->mop_count = c + 1u;
 }
 
@@ -589,8 +611,7 @@ static inline void wf_maybe_flush_mops(WfEngine* eng)
 static inline void wf_emit_mop(WfEngine* eng, uint64_t mop)
 {
     const uint32_t c = eng->mop_count;
-    eng->mop_lo[c] = (uint32_t)mop;
-    eng->mop_hi[c] = (uint32_t)(mop >> 32);
+    eng->mops[c] = mop;
     eng->mop_count = c + 1u;
     if (__builtin_expect(c + 1u >= BUSTER_WF_MOP_FLUSH_AT, 0))
     {

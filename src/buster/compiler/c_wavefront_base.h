@@ -98,9 +98,9 @@
 #define BUSTER_WF_MEMB_SETS (1u << BUSTER_WF_MEMB_SHIFT)
 #define BUSTER_WF_MEMB_MASK (BUSTER_WF_MEMB_SETS - 1u)
 
-// Pinned 16 KB L1D MicroOp ring (2048 * 8 B = 16,384 B).
-#define BUSTER_WF_MOP_RING_CAP 2048u
-#define BUSTER_WF_MOP_FLUSH_AT 1024u
+// L2-resident 64 KB AoS MicroOp ring (8192 * 8 B = 65,536 B): eliminates mid-body ENCODE flushes & halves emitter stores!
+#define BUSTER_WF_MOP_RING_CAP 8192u
+#define BUSTER_WF_MOP_FLUSH_AT 6144u
 #define BUSTER_WF_MAX_FN_FIXUPS 512u
 
 #define BUSTER_WF_MAX_IDENTS 131072u
@@ -957,6 +957,7 @@ struct WfStructInfo
     bool complete;
     bool is_vector;
     bool has_lazy;
+    bool has_overlap;
 };
 _Static_assert(sizeof(WfStructInfo) == 24u, "WfStructInfo must stay 24 bytes to match wf_baked_struct1_raw");
 
@@ -1150,7 +1151,10 @@ struct WfTile
     uint64_t top_end_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
     uint64_t amp_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
     uint64_t comma_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
+    uint64_t comma_p0_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
+    uint64_t comma_p1_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
     uint64_t rparen_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
+    uint64_t rparen_p0_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
     uint8_t* kind;
     uint8_t* tok_len;
     uint32_t* data;
@@ -1337,11 +1341,11 @@ struct WfEngine
     int32_t fn_next_slot;
     WfT1Set* t1_sets;
 
-    // Pinned 16 KB L1D SoA MicroOp ring starting at offset +0x40 (1-byte disp8!) + L1D expr/control frames
-    uint32_t mop_lo[BUSTER_WF_MOP_RING_CAP + 16u] __attribute__((aligned(64)));
-    uint32_t mop_hi[BUSTER_WF_MOP_RING_CAP + 16u] __attribute__((aligned(64)));
+    // 64 KB AoS MicroOp ring starting at offset +0x40 (1-byte disp8, single 8-byte store per micro-op!) + L1D expr/control frames
+    uint64_t mops[BUSTER_WF_MOP_RING_CAP + 16u] __attribute__((aligned(64)));
 #define BUSTER_WF_MAX_EXPR_DEPTH 32u
     WfExprFrame expr_frames[BUSTER_WF_MAX_EXPR_DEPTH] __attribute__((aligned(64)));
+    uint64_t fn_at_bloom;
     uint32_t addr_taken_ids[64];
     uint32_t param_ids[6];
     uint32_t param_types[6];
@@ -1380,6 +1384,7 @@ struct WfEngine
     uint32_t switch_case_count;
     WfSwitchFrame switch_stack[16];
     uint32_t switch_depth;
+    uint64_t expr_sc_meta[BUSTER_WF_MAX_EXPR_DEPTH][32];
     uint32_t param_ids_ext[BUSTER_WF_MAX_PARAMS];
     uint32_t param_types_ext[BUSTER_WF_MAX_PARAMS];
     bool fn_is_variadic;
@@ -1644,6 +1649,7 @@ struct WfEngine
     bool pp_has_line_macros;
     bool pp_baked_lazy;
     bool small_unit;
+    bool is_unity;
     struct WfRawBytes* raw_bytes;
     uint32_t raw_bytes_count;
     uint32_t raw_bytes_cap;
@@ -1674,6 +1680,13 @@ struct WfEngine
     uint32_t sym_dirty_count;
     uint32_t* tag_dirty_ids;
     uint32_t tag_dirty_count;
+    uint32_t* bind_dirty_ids;
+    uint32_t bind_dirty_count;
+    uint32_t* ty_extra_dirty_ids;
+    uint32_t ty_extra_dirty_count;
+    uint32_t* asm_dirty_ids;
+    uint32_t asm_dirty_count;
+    uint64_t member_l1_dirty[BUSTER_WF_MEMB_L1_SIZE / 64u];
 #define BUSTER_WF_CH_MAX 16u
 #define BUSTER_WF_CH_ITEMS_MAX 256u
 #define BUSTER_WF_CH_CONDS_MAX 256u
@@ -1725,6 +1738,36 @@ static inline void wf_set_tag_struct_id(WfEngine* eng, uint32_t tid, uint32_t va
         else eng->tag_dirty_count = 1025u;
     }
     eng->tag_struct_id[tid] = val;
+}
+
+static inline void wf_set_bind(WfEngine* eng, uint32_t id, WfBind val)
+{
+    if (eng->binds[id] == 0u && val != 0u)
+    {
+        if (eng->bind_dirty_count < 4096u) eng->bind_dirty_ids[eng->bind_dirty_count++] = id;
+        else eng->bind_dirty_count = 4097u;
+    }
+    eng->binds[id] = val;
+}
+
+static inline void wf_set_ty_extra(WfEngine* eng, uint32_t id, uint8_t val)
+{
+    if (__builtin_expect(val != 0u && eng->ident_ty_extra[id] == 0u, 0))
+    {
+        if (eng->ty_extra_dirty_count < 4096u) eng->ty_extra_dirty_ids[eng->ty_extra_dirty_count++] = id;
+        else eng->ty_extra_dirty_count = 4097u;
+    }
+    eng->ident_ty_extra[id] = val;
+}
+
+static inline void wf_set_asm_off(WfEngine* eng, uint32_t id, uint32_t off)
+{
+    if (eng->ident_asm_off[id] == 0u && off != 0u)
+    {
+        if (eng->asm_dirty_count < 1024u) eng->asm_dirty_ids[eng->asm_dirty_count++] = id;
+        else eng->asm_dirty_count = 1025u;
+    }
+    eng->ident_asm_off[id] = off;
 }
 
 typedef struct WfLazyStruct WfLazyStruct;
@@ -1810,6 +1853,7 @@ static inline __attribute__((always_inline)) void wf_pp_bump_macro_ver(WfEngine*
 #define BUSTER_WF_INIT_SMALL_UNIT 2u
 #define BUSTER_WF_INIT_MEDIUM_UNIT 4u
 #define BUSTER_WF_INIT_LARGE_SINGLE 8u
+#define BUSTER_WF_INIT_UNITY 16u
 
 BUSTER_WF_COLD static void wf_materialize_baked_pp_cold(WfEngine* eng);
 
@@ -2009,6 +2053,7 @@ struct WfHdrVariant
     uint8_t used_inc_next;
     uint32_t ip_start;
     uint32_t ip_count;
+    uint32_t batch_tok_epoch;
 };
 
 typedef struct WfHdrInoSlot WfHdrInoSlot;
@@ -2132,6 +2177,7 @@ struct WfHdrReplayPool
     uint8_t tok_kind[BUSTER_WF_HR_MAX_TOKS] __attribute__((aligned(64)));
     uint8_t tok_len[BUSTER_WF_HR_MAX_TOKS] __attribute__((aligned(64)));
     uint32_t tok_data[BUSTER_WF_HR_MAX_TOKS] __attribute__((aligned(64)));
+    uint32_t tok_data_batch[BUSTER_WF_HR_MAX_TOKS] __attribute__((aligned(64)));
     WfHdrDep deps[BUSTER_WF_HR_MAX_DEPS];
     WfHdrSym syms[BUSTER_WF_HR_MAX_SYMS];
     WfHdrMacEff macs[BUSTER_WF_HR_MAX_MAC_EFFS];
