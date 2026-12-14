@@ -7292,7 +7292,7 @@ static ExecutableShared* executable_allocate(Arena* arena, const Link* link, uin
         }
         shared->debug_addresses = debug_relocated ? BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, (uint64_t)link->symbols.count + 8) : 0;
         shared->runtime = options->runtime != 0;
-        shared->ifuncs = shared->runtime || (dynamic != 0 && !dynamic->shared);
+        shared->ifuncs = shared->runtime || dynamic != 0;
         shared->debug_sections = options->debug_sections;
         shared->crt = dynamic != 0 || shared->runtime;
         shared->slot_sizes = options->slot_sizes;
