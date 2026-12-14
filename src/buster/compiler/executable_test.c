@@ -4298,8 +4298,8 @@ static bool executable_test_blocks(const ExecutableTestDirectory* directory, uin
         executable_test_link_end(&test);
     }
     // A block's first symbol without a reference is the one refused, whatever the others are: one defined nowhere, an
-    // absolute one farther than int32 from the base, and one the linker doesn't name, in each order, among symbols
-    // that have theirs.
+    // object symbol without an atom, and one the linker doesn't name, in each order, among symbols
+    // that have theirs. (A far absolute has a reference now, #5021.)
     for (uint32_t order = 0; order < 6; order += 1)
     {
         static const uint8_t orders[6][3] = { { 0, 1, 2 }, { 0, 2, 1 }, { 1, 0, 2 }, { 1, 2, 0 }, { 2, 0, 1 }, { 2, 1, 0 } };
@@ -4330,7 +4330,7 @@ static bool executable_test_blocks(const ExecutableTestDirectory* directory, uin
             const uint8_t flags = BUSTER_LINK_SYMBOL_GLOBAL | BUSTER_LINK_SYMBOL_OBJECT;
             const SymbolId symbol = id == 0      ? 0
                                     : which == 0 ? link_add_symbol(link, id, 0, 0, 0, flags, BUSTER_LINK_SOURCE_NONE)
-                                    : which == 1 ? link_add_symbol(link, id, 0, BUSTER_EXECUTABLE_BASE + (1ull << 31), 0, flags, BUSTER_LINK_SOURCE_ABSOLUTE)
+                                    : which == 1 ? link_add_symbol(link, id, 0, 0, 0, flags, BUSTER_LINK_SOURCE_FOREIGN_OBJECT)
                                     : which == 2 ? link_add_symbol(link, id, 0, 0, 0, flags, BUSTER_LINK_SOURCE_LINKER)
                                                  : link_add_symbol(link, id, data, i, 0, flags, BUSTER_LINK_SOURCE_PROGRAM);
             built = symbol != 0;

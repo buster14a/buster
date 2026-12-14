@@ -1876,11 +1876,11 @@ static bool import_test_objects(Arena* arena)
         import_test_case(&tally, o, f, "SHF_GROUP in no group", data + offsetof(Elf64_Shdr, sh_flags), 8, SHF_WRITE | SHF_ALLOC | SHF_GROUP,
                          import_test_result(IMPORT_ERROR_BOUNDS, data, IMPORT_TEST_DATA, 0, 0, 0), arena);
         import_test_case(&tally, o, f, ".ctors", data + offsetof(Elf64_Shdr, sh_name), 4, f->spare_names[IMPORT_TEST_NAME_CTORS],
-                         import_test_result(IMPORT_ERROR_UNSUPPORTED, data, IMPORT_TEST_DATA, 0, 0, SHT_PROGBITS), arena);
+                         import_test_result(IMPORT_ERROR_NONE, 0, 0, 0, 0, 0), arena);
         import_test_case(&tally, o, f, ".ctors.00042", data + offsetof(Elf64_Shdr, sh_name), 4, f->spare_names[IMPORT_TEST_NAME_CTORS_DOT],
-                         import_test_result(IMPORT_ERROR_UNSUPPORTED, data, IMPORT_TEST_DATA, 0, 0, SHT_PROGBITS), arena);
+                         import_test_result(IMPORT_ERROR_NONE, 0, 0, 0, 0, 0), arena);
         import_test_case(&tally, o, f, ".dtors", data + offsetof(Elf64_Shdr, sh_name), 4, f->spare_names[IMPORT_TEST_NAME_DTORS_EXACT],
-                         import_test_result(IMPORT_ERROR_UNSUPPORTED, data, IMPORT_TEST_DATA, 0, 0, SHT_PROGBITS), arena);
+                         import_test_result(IMPORT_ERROR_NONE, 0, 0, 0, 0, 0), arena);
         // The groups and the priorities.
         const uint64_t group = f->headers[IMPORT_TEST_GROUP];
         const uint64_t group_contents = f->contents[IMPORT_TEST_GROUP];
@@ -1913,7 +1913,7 @@ static bool import_test_objects(Arena* arena)
         import_test_case(&tally, o, f, "a priority without digits", fini_priority + offsetof(Elf64_Shdr, sh_name), 4, f->spare_names[IMPORT_TEST_NAME_PRIORITY_EMPTY],
                          import_test_result(IMPORT_ERROR_UNSUPPORTED, fini_priority, IMPORT_TEST_FINI_PRIORITY, 0, 0, SHT_FINI_ARRAY), arena);
         import_test_case(&tally, o, f, ".dtors.00042", fini_priority + offsetof(Elf64_Shdr, sh_name), 4, f->spare_names[IMPORT_TEST_NAME_DTORS],
-                         import_test_result(IMPORT_ERROR_UNSUPPORTED, fini_priority, IMPORT_TEST_FINI_PRIORITY, 0, 0, SHT_FINI_ARRAY), arena);
+                         import_test_result(IMPORT_ERROR_NONE, 0, 0, 0, 0, 0), arena);
         const uint64_t rela_data = f->headers[IMPORT_TEST_RELA_DATA];
         import_test_case(&tally, o, f, "SHT_REL", rela_data + offsetof(Elf64_Shdr, sh_type), 4, SHT_REL,
                          import_test_result(IMPORT_ERROR_UNSUPPORTED, rela_data, IMPORT_TEST_RELA_DATA, 0, 0, SHT_REL), arena);
@@ -3967,7 +3967,9 @@ static ImportTestFile import_test_names_last(const ImportTestFile* base, Arena* 
 // The digest of seed 1's reads: what the exact reader, a record at a time, gave for each before it went (#3453);
 // allocated notes read as rodata since (#4993), and mutations landing on R_X86_64_GOTOFF64/GOTPC32/GOT64/GOTPC64/
 // PLTOFF64 now read as fixups of the new kinds where the reader refused the type before (#4948), and the
-// small-field kinds and GOT32 read as fixups too (#5030), and the TLSDESC kinds read as fixups (#4944).
+// small-field kinds and GOT32 read as fixups too (#5030), and the TLSDESC kinds read as fixups (#4944), and a
+// writable+executable section reads unsupported (#5022), and a non-alloc section carrying defined symbols
+// keeps its atom (#5069).
 #define BUSTER_IMPORT_TEST_OBJECT_MUTATIONS_DIGEST 0x485c9628f75d163cull
 // How many records of each table a changed object gets room for when import_object_capacity can't count them.
 #define BUSTER_IMPORT_TEST_OBJECT_ROOM 4096

@@ -175,6 +175,9 @@ typedef enum ForeignKind
 #define BUSTER_FOREIGN_INPUT_WHOLE_ARCHIVE 0x02
 #define BUSTER_FOREIGN_INPUT_AS_NEEDED 0x04
 #define BUSTER_FOREIGN_INPUT_STATIC 0x08
+// -b binary's: the input file is embedded as a synthetic object (foreign_open_input), symbols
+// _binary_<mangled name>_start/_end/_size, as GNU ld's binary target makes it (#5034).
+#define BUSTER_FOREIGN_INPUT_BINARY 0x10
 
 // How a global name is resolved: to a strong, common or weak definition in a loaded object, to a shared library's
 // export, to nothing for a name only weak references refer to (0 in the link), or to nothing for one a strong reference
@@ -259,6 +262,16 @@ struct ForeignCommand
     // --sysroot's directory (#4983): a linker script's absolute member paths resolve under it, as GNU ld
     // prepends the sysroot to them; empty for none (the paths are the host's, as written).
     String8 sysroot;
+    // --wrap's symbols (#5034): an undefined reference to one resolves to __wrap_<name>, and to
+    // __real_<name> resolves to the name itself (foreign_wrap_name).
+    String8* wrap;
+    uint32_t wrap_count;
+    // --version-script's and --dynamic-list's files (#5039), as the C driver forwards them: the link reads
+    // them through the foreign driver's own readers before the conversion, as its command line's are.
+    String8* version_scripts;
+    uint32_t version_script_count;
+    String8* dynamic_lists;
+    uint32_t dynamic_list_count;
 };
 
 // A file by its identity (st_dev and st_ino), or 0 and 0 for none.
@@ -1135,6 +1148,30 @@ static ForeignFailure foreign_arguments(ForeignCommand* command, int argc, char*
         {
             flags &= (uint8_t)~BUSTER_FOREIGN_INPUT_STATIC;
         }
+        else if (strcmp(argument, "-b") == 0 || strcmp(argument, "--format") == 0 || foreign_starts_with(argument, "--format="))
+        {
+            // -b binary / --format: the inputs that follow are embedded until the next -b (#5034). The
+            // default formats name this linker's own objects and turn the embedding off.
+            const char* format = foreign_starts_with(argument, "--format=") ? argument + strlen("--format=") : i + 1 < count ? argv[++i] : 0;
+            if (format == 0 || format[0] == 0)
+            {
+                result = foreign_failure(FOREIGN_ERROR_ARGUMENTS, 0, 0, 0);
+                result.argument = (uint32_t)(foreign_starts_with(argument, "--format=") ? i : i - 1);
+            }
+            else if (strcmp(format, "binary") == 0)
+            {
+                flags |= BUSTER_FOREIGN_INPUT_BINARY;
+            }
+            else if (strcmp(format, "elf64-x86-64") == 0 || strcmp(format, "elf64-little-x86-64") == 0)
+            {
+                flags &= (uint8_t)~BUSTER_FOREIGN_INPUT_BINARY;
+            }
+            else
+            {
+                result = foreign_failure(FOREIGN_ERROR_ARGUMENTS, 0, 0, 0);
+                result.argument = (uint32_t)(foreign_starts_with(argument, "--format=") ? i : i - 1);
+            }
+        }
         else if (strcmp(argument, "--start-group") == 0 || strcmp(argument, "--end-group") == 0 || strcmp(argument, "-(") == 0 || strcmp(argument, "-)") == 0)
         {
             // Every archive's definitions are in reach of every reference (see "Archive members").
@@ -1309,11 +1346,39 @@ static bool foreign_beside(char* path, String8 file, String8 name)
     return result;
 }
 
+// A -L directory under the sysroot (#5046): a leading '=' or "$SYSROOT" is the sysroot's, as GNU ld expands
+// them, into `buffer` (the directory itself when neither prefix nor a sysroot is given).
+static String8 foreign_expand_sysroot(const ForeignCommand* command, String8 directory, char* buffer)
+{
+    String8 result = directory;
+    const String8 rest = directory.length != 0 && directory.pointer[0] == '='                          ? (String8){ .pointer = directory.pointer + 1, .length = directory.length - 1 } :
+                         directory.length >= 8 && memcmp(directory.pointer, "$SYSROOT", 8) == 0 ? (String8){ .pointer = directory.pointer + 8, .length = directory.length - 8 } :
+                                                                                                directory;
+    if (command->sysroot.length != 0 && rest.pointer != directory.pointer)
+    {
+        uint64_t length = command->sysroot.length;
+        const bool separator = length != 0 && command->sysroot.pointer[length - 1] != '/' && rest.length != 0 && rest.pointer[0] != '/';
+        if (length + separator + rest.length < BUSTER_FOREIGN_PATH_BYTES)
+        {
+            memcpy(buffer, command->sysroot.pointer, length);
+            if (separator)
+            {
+                buffer[length++] = '/';
+            }
+            memcpy(buffer + length, rest.pointer, rest.length);
+            buffer[length + rest.length] = 0;
+            result = (String8){ .pointer = buffer, .length = length + rest.length };
+        }
+    }
+    return result;
+}
+
 // Finds input `index`'s file into `path`: false if no place has it.
 static bool foreign_find(const Foreign* foreign, const ForeignInput* input, char* path)
 {
     const ForeignCommand* command = foreign->command;
     const String8 none = { 0 };
+    char expanded[BUSTER_FOREIGN_PATH_BYTES];
     bool result = false;
     if ((input->flags & BUSTER_FOREIGN_INPUT_LIBRARY) != 0)
     {
@@ -1325,7 +1390,7 @@ static bool foreign_find(const Foreign* foreign, const ForeignInput* input, char
         const bool dynamic = (input->flags & BUSTER_FOREIGN_INPUT_STATIC) == 0;
         for (uint32_t d = 0; !result && d < command->directory_count; d += 1)
         {
-            const String8 directory = command->directories[d];
+            const String8 directory = foreign_expand_sysroot(command, command->directories[d], expanded);
             if (exact)
             {
                 result = foreign_join(path, directory, "", file, "") && foreign_exists(path);
@@ -1343,12 +1408,16 @@ static bool foreign_find(const Foreign* foreign, const ForeignInput* input, char
     }
     else if (input->name.length != 0 && input->name.pointer[0] == '/')
     {
-        // A script's absolute member (#4983): under the sysroot when one is given, as GNU ld resolves it;
-        // the member's own leading '/' would double, so it is dropped under the sysroot directory.
-        result = command->sysroot.length != 0
-                     ? foreign_join(path, command->sysroot, "",
-                                    (String8){ .pointer = input->name.pointer + 1, .length = input->name.length - 1 }, "")
-                     : foreign_join(path, none, "", input->name, "");
+        // A script's absolute member (#4983, #5046): under the sysroot exactly when the script itself was
+        // found inside it, as GNU ld resolves it; the member's own leading '/' would double, so it is
+        // dropped under the sysroot directory. A host script's members stay as written.
+        const String8 script_path = foreign->inputs[input->parent - 1].path;
+        const bool inside = command->sysroot.length != 0 && script_path.length > command->sysroot.length &&
+                            memcmp(script_path.pointer, command->sysroot.pointer, command->sysroot.length) == 0 &&
+                            (command->sysroot.pointer[command->sysroot.length - 1] == '/' || script_path.pointer[command->sysroot.length] == '/');
+        result = inside ? foreign_join(path, command->sysroot, "",
+                                       (String8){ .pointer = input->name.pointer + 1, .length = input->name.length - 1 }, "") :
+                          foreign_join(path, none, "", input->name, "");
     }
     else
     {
@@ -1358,7 +1427,7 @@ static bool foreign_find(const Foreign* foreign, const ForeignInput* input, char
         result = result || (foreign_join(path, none, "", input->name, "") && foreign_exists(path));
         for (uint32_t d = 0; !result && d < command->directory_count; d += 1)
         {
-            result = foreign_join(path, command->directories[d], "", input->name, "") && foreign_exists(path);
+            result = foreign_join(path, foreign_expand_sysroot(command, command->directories[d], expanded), "", input->name, "") && foreign_exists(path);
         }
     }
     return result;
@@ -1399,6 +1468,117 @@ static String8 foreign_map(const char* path, int* error, ForeignFileIdentity* id
     if (file >= 0)
     {
         close(file);
+    }
+    return result;
+}
+
+// One -b binary input's synthetic object (#5034): a .data holding `content` and the globals
+// _binary_<name>_start/_end (in it) and _size (absolute), <name> the input's path with every byte that is
+// not a letter, digit or underscore turned into one, as GNU ld's binary target names them. In `arena`, or
+// empty when it has no room.
+static String8 foreign_binary_object(Arena* arena, String8 path, String8 content)
+{
+    static const char shstrtab[] = "\0.data\0.symtab\0.strtab\0.shstrtab\0";
+    const uint64_t prefix = 8;  // "_binary_"
+    const uint64_t mangled = path.length;
+    const uint64_t strtab_size = 1 + (prefix + mangled + 5) + (prefix + mangled + 6) + (prefix + mangled + 7);
+    const uint64_t data_offset = sizeof(Elf64_Ehdr);
+    const uint64_t symtab_offset = (data_offset + content.length + 7) & ~(uint64_t)7;
+    const uint64_t strtab_offset = symtab_offset + 5 * sizeof(Elf64_Sym);
+    const uint64_t shstrtab_offset = strtab_offset + strtab_size;
+    const uint64_t shoff = (shstrtab_offset + sizeof(shstrtab) + 7) & ~(uint64_t)7;
+    const uint64_t total = shoff + 5 * sizeof(Elf64_Shdr);
+    uint8_t* buffer = total <= UINT64_MAX ? arena_push(arena, total, 8) : 0;
+    String8 result = { 0 };
+    if (buffer != 0)
+    {
+        memset(buffer, 0, total);
+        Elf64_Ehdr* header = (Elf64_Ehdr*)buffer;
+        memcpy(header->e_ident, ELFMAG, SELFMAG);
+        header->e_ident[EI_CLASS] = ELFCLASS64;
+        header->e_ident[EI_DATA] = ELFDATA2LSB;
+        header->e_ident[EI_VERSION] = EV_CURRENT;
+        header->e_type = ET_REL;
+        header->e_machine = EM_X86_64;
+        header->e_version = EV_CURRENT;
+        header->e_shoff = shoff;
+        header->e_ehsize = sizeof(Elf64_Ehdr);
+        header->e_shentsize = sizeof(Elf64_Shdr);
+        header->e_shnum = 5;
+        header->e_shstrndx = 4;
+        memcpy(buffer + data_offset, content.pointer, content.length);
+        // The string table: the three names, in the order GNU ld's object lists its globals (_end, _size, _start).
+        char* strings = (char*)buffer + strtab_offset;
+        uint64_t at = 1;
+        const char* suffixes[3] = { "_end", "_size", "_start" };
+        uint32_t name_offsets[3] = { 0 };
+        for (uint32_t s = 0; s < 3; s += 1)
+        {
+            name_offsets[s] = (uint32_t)at;
+            memcpy(strings + at, "_binary_", prefix);
+            at += prefix;
+            for (uint64_t c = 0; c < path.length; c += 1)
+            {
+                const unsigned char ch = (unsigned char)path.pointer[c];
+                strings[at++] = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' ? (char)ch : '_';
+            }
+            const uint64_t suffix_length = strlen(suffixes[s]);
+            memcpy(strings + at, suffixes[s], suffix_length);
+            at += suffix_length;
+            strings[at++] = 0;
+        }
+        Elf64_Sym* symbols = (Elf64_Sym*)(buffer + symtab_offset);
+        symbols[1] = (Elf64_Sym){ .st_info = ELF64_ST_INFO(STB_LOCAL, STT_SECTION), .st_shndx = 1 };
+        symbols[2] = (Elf64_Sym){
+            .st_name = name_offsets[0],
+            .st_info = ELF64_ST_INFO(STB_GLOBAL, STT_NOTYPE),
+            .st_value = content.length,
+            .st_shndx = 1,
+        };
+        symbols[3] = (Elf64_Sym){
+            .st_name = name_offsets[1],
+            .st_info = ELF64_ST_INFO(STB_GLOBAL, STT_NOTYPE),
+            .st_value = content.length,
+            .st_shndx = SHN_ABS,
+        };
+        symbols[4] = (Elf64_Sym){
+            .st_name = name_offsets[2],
+            .st_info = ELF64_ST_INFO(STB_GLOBAL, STT_NOTYPE),
+            .st_shndx = 1,
+        };
+        memcpy(buffer + shstrtab_offset, shstrtab, sizeof(shstrtab));
+        Elf64_Shdr* sections = (Elf64_Shdr*)(buffer + shoff);
+        sections[1] = (Elf64_Shdr){
+            .sh_name = 1,
+            .sh_type = SHT_PROGBITS,
+            .sh_flags = SHF_WRITE | SHF_ALLOC,
+            .sh_offset = data_offset,
+            .sh_size = content.length,
+            .sh_addralign = 1,
+        };
+        sections[2] = (Elf64_Shdr){
+            .sh_name = 7,
+            .sh_type = SHT_SYMTAB,
+            .sh_offset = symtab_offset,
+            .sh_size = 5 * sizeof(Elf64_Sym),
+            .sh_link = 3,
+            .sh_info = 2,
+            .sh_addralign = 8,
+            .sh_entsize = sizeof(Elf64_Sym),
+        };
+        sections[3] = (Elf64_Shdr){
+            .sh_name = 15,
+            .sh_type = SHT_STRTAB,
+            .sh_offset = strtab_offset,
+            .sh_size = strtab_size,
+        };
+        sections[4] = (Elf64_Shdr){
+            .sh_name = 23,
+            .sh_type = SHT_STRTAB,
+            .sh_offset = shstrtab_offset,
+            .sh_size = sizeof(shstrtab),
+        };
+        result = (String8){ .pointer = (char*)buffer, .length = total };
     }
     return result;
 }
@@ -1478,6 +1658,28 @@ static void foreign_open_input(Foreign* foreign, uint32_t index, ForeignLane* la
             ForeignFailure failure = foreign_failure(FOREIGN_ERROR_FILE, position, index, 0);
             failure.system_error = error;
             foreign_fail(lane, failure);
+        }
+        else if (copy != 0 && (input->flags & BUSTER_FOREIGN_INPUT_BINARY) != 0)
+        {
+            // -b binary (#5034): the file's bytes become a synthetic object (foreign_binary_object) in the
+            // lane's arena; the file's own mapping is released here, its content copied into .data.
+            const String8 content = input->bytes;
+            const bool borrowed = input->borrowed;
+            input->bytes = foreign_binary_object(&lane->arena, input->path, content);
+            if (input->bytes.pointer == 0)
+            {
+                foreign_fail(lane, foreign_failure(FOREIGN_ERROR_MEMORY, position, index, 0));
+            }
+            else
+            {
+                if (!borrowed && content.length != 0)
+                {
+                    munmap(content.pointer, content.length);
+                }
+                input->given = true;
+                input->borrowed = false;
+                foreign_open_bytes(foreign, lane, input, position, index);
+            }
         }
         else if (copy != 0)
         {
@@ -2980,8 +3182,8 @@ static bool foreign_headers_vector(ForeignObject* object, Arena* arena, ImportRe
         const uint32_t unwind = import_lanes_equal(type, SHT_X86_64_UNWIND);
         const uint32_t contents = import_lanes_equal(type, SHT_PROGBITS) | nobits | init_array | fini_array | unwind | import_lanes_equal(type, SHT_NOTE);
         const uint32_t unsupported = ~excluded & (import_lanes_equal(type, SHT_REL) | import_lanes_equal(type, SHT_PREINIT_ARRAY) |
-                                     matches[IMPORT_PATTERN_CTORS] | matches[IMPORT_PATTERN_CTORS_DOT] | matches[IMPORT_PATTERN_DTORS] |
-                                     matches[IMPORT_PATTERN_DTORS_DOT]);
+                                     // A writable+executable section is refused, as the exact pass refuses it (#5022).
+                                     (import_lanes_have(flags, SHF_ALLOC) & import_lanes_have(flags, SHF_WRITE) & import_lanes_have(flags, SHF_EXECINSTR) & contents));
         const uint32_t dropped = excluded | ~alloc | group | import_lanes_equal(type, BUSTER_IMPORT_SHT_GNU_SFRAME) | matches[IMPORT_PATTERN_SFRAME];
         uint32_t left = active & ~unsupported & ~dropped;
         const uint32_t no_contents = left & ~contents;
@@ -2992,10 +3194,15 @@ static bool foreign_headers_vector(ForeignObject* object, Arena* arena, ImportRe
             object->eh_frame_section = object->eh_frame_section == 0 && (eh_frame & (eh_frame - 1)) == 0 ? first + (uint32_t)__builtin_ctz(eh_frame) : UINT32_MAX;
         }
         left &= ~eh_frame;
-        const uint32_t init_arrays = left & init_array;
-        left &= ~init_arrays;
-        const uint32_t fini_arrays = left & fini_array;
-        left &= ~fini_arrays;
+        const uint32_t progbits = import_lanes_equal(type, SHT_PROGBITS);
+        const uint32_t ctors_init = left & (matches[IMPORT_PATTERN_CTORS] | matches[IMPORT_PATTERN_CTORS_DOT]) & (progbits | init_array);
+        left &= ~ctors_init;
+        const uint32_t dtors_fini = left & (matches[IMPORT_PATTERN_DTORS] | matches[IMPORT_PATTERN_DTORS_DOT]) & (progbits | fini_array);
+        left &= ~dtors_fini;
+        const uint32_t init_arrays = (left & init_array) | ctors_init;
+        left &= ~init_array;
+        const uint32_t fini_arrays = (left & fini_array) | dtors_fini;
+        left &= ~fini_array;
         const uint32_t tls = left & import_lanes_have(flags, SHF_TLS);
         left &= ~tls;
         const uint32_t code = left & import_lanes_have(flags, SHF_EXECINSTR);
@@ -3309,6 +3516,48 @@ static ForeignClass foreign_class(uint8_t info, uint32_t section)
     return result;
 }
 
+// --wrap's renamed reference (#5034): the name an undefined reference to `base` (length bytes, its version
+// suffix already cut) resolves to under the command's wrap list: __wrap_<base> for a wrapped name (copied
+// into `names`), the suffix of __real_<wrapped> for the real one's, else the base itself. 0 when the copy
+// has no room. *out_length is the effective name's length.
+static const uint8_t* foreign_wrap_name(const ForeignCommand* command, const ForeignObject* object, const uint8_t* base, uint32_t length, uint32_t section,
+                                        Arena* names, uint32_t* out_length)
+{
+    const uint8_t* result = base;
+    *out_length = length;
+    if (object->library == 0 && section == SHN_UNDEF)
+    {
+        for (uint32_t i = 0; i < command->wrap_count; i += 1)
+        {
+            const String8 wrapped = command->wrap[i];
+            if (wrapped.length == length && memcmp(base, wrapped.pointer, length) == 0)
+            {
+                uint8_t* copy = arena_push(names, 7 + length + 1, 1);
+                if (copy == 0)
+                {
+                    result = 0;
+                }
+                else
+                {
+                    memcpy(copy, "__wrap_", 7);
+                    memcpy(copy + 7, base, length);
+                    copy[7 + length] = 0;
+                    result = copy;
+                    *out_length = 7 + length;
+                }
+                break;
+            }
+            if (length > 7 && memcmp(base, "__real_", 7) == 0 && wrapped.length == length - 7 && memcmp(base + 7, wrapped.pointer, length - 7) == 0)
+            {
+                result = base + 7;
+                *out_length = length - 7;
+                break;
+            }
+        }
+    }
+    return result;
+}
+
 // What the symbols pass reports for a batch it can't store: the failure for the batch's first
 // symbol that fails its checks. `index` is the batch's first symbol, `malformed` the lanes with a name outside the
 // table, an extended index without its table, a section index past the table or a common symbol's alignment, and `bad`
@@ -3354,9 +3603,9 @@ static __attribute__((noinline)) ImportResult foreign_symbols_refusal(const Fore
 // hashed eight at a time and copied, one push from `names_arena` per batch, each row's bytes with their NUL in one masked
 // store. False, with the refusal above (written then alone), at the first batch with a symbol
 // that is malformed or not linked here.
-static bool foreign_symbols_vector(const ForeignObject* object, uint32_t first, uint32_t count, uint32_t at, ForeignSymbols* symbols, Arena* names_arena, ImportResult* failure)
+static bool foreign_symbols_vector(const ForeignCommand* command, const ForeignObject* object, uint32_t first, uint32_t count, uint32_t at, ForeignSymbols* symbols,
+                                   Arena* names_arena, ImportResult* failure)
 {
-    (void)names_arena;
     const ImportSymbols* table = &object->symbols;
     // A name is a string of the table up to its last NUL, which is all of a table that ends with one: an offset below
     // that starts a name, so borrowed pointers into the mapped input stay valid and NUL-terminated through release.
@@ -3658,6 +3907,23 @@ static bool foreign_symbols_vector(const ForeignObject* object, uint32_t first, 
                     symbols->length[place + k] = (uint32_t)(version_at - base);
                     symbols->hash[place + k] = link_hash(base, symbols->length[place + k]);
                 }
+                // --wrap renames an undefined reference, as the exact path's does (#5034): a __wrap_ copy
+                // into the names arena, a __real_ suffix into the borrowed string.
+                if (symbols->section[place + k] == SHN_UNDEF && command->wrap_count != 0)
+                {
+                    uint32_t effective_length = symbols->length[place + k];
+                    const uint8_t* effective = foreign_wrap_name(command, object, symbols->name[place + k], effective_length, SHN_UNDEF, names_arena, &effective_length);
+                    if (effective == 0)
+                    {
+                        *failure = import_fail(IMPORT_ERROR_MEMORY,
+                                               (uint64_t)(table->entries.pointer - object->elf.bytes.pointer) + (uint64_t)(index + k) * sizeof(Elf64_Sym));
+                        failure->symbol = index + k;
+                        return false;
+                    }
+                    symbols->name[place + k] = effective;
+                    symbols->length[place + k] = effective_length;
+                    symbols->hash[place + k] = link_hash(effective, effective_length);
+                }
             }
             stored += n;
         }
@@ -3730,7 +3996,7 @@ static void foreign_fill_symbols(Foreign* foreign, ForeignRound* round, uint64_t
             const uint32_t index = object->first_global + (uint32_t)(round->first_symbol + place - object->global_begin);
             const uint32_t count = (uint32_t)(stretch_end - place);
             ImportResult read;
-            failed = !foreign_symbols_vector(object, index, count, (uint32_t)place, &round->symbols, &lane->arena, &read);
+            failed = !foreign_symbols_vector(foreign->command, object, index, count, (uint32_t)place, &round->symbols, &lane->arena, &read);
             if (failed)
             {
                 foreign_fail(lane, foreign_import_failure(read, object->position, object->input, object->member));
