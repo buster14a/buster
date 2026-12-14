@@ -25,7 +25,7 @@ static void check_test_vla_metadata(CheckTest* test)
             },
             .no_standard_includes = true,
         };
-        const ParseOptions parse_options = { .scalar = scalar != 0 };
+        const ParseOptions parse_options = { };
         CheckTestTypes types = { 0 };
         Arena storage = arena_reserve(UINT64_C(1) << 24);
         Arena scratch = arena_reserve(UINT64_C(1) << 24);
@@ -110,7 +110,7 @@ static void check_test_vla_scaling(CheckTest* test)
                 .language = { .standard = 2017, .gnu = true },
                 .no_standard_includes = true,
             };
-            const ParseOptions parse_options = { .scalar = scalar != 0 };
+            const ParseOptions parse_options = { };
             const TypeCapacity type_capacity =
             {
                 .types = count + 4096,

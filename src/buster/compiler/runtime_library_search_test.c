@@ -432,7 +432,6 @@ static void bind_test_gcc_atomics(BindTestTally* tally, const char* root)
         }
         if (run == 3)
         {
-            arguments[count++] = "--scalar";
         }
         arguments[count++] = "-std=gnu17";
         arguments[count++] = "-march=x86-64";

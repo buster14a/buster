@@ -95,6 +95,28 @@ release="$work/tools/hosted-release.sh"
 bash "$release" prepare "$work/cache"
 [ "$(wc -l < "$work/requests")" = 6 ] || fail 'cold acquisition is not once per component'
 bash "$release" verify "$work/cache"
+# verify-once (#4617): a full verification leaves a receipt beside the directory, which a later call reads while every
+# input is the file it verified; a rewritten, touched or replaced input, or another lock, verifies in full again.
+[ ! -e "$work/cache.verified" ] || fail 'verify left a receipt'
+bash "$release" verify-once "$work/cache" 2> "$work/once.log"
+[ -f "$work/cache.verified" ] && ! grep -q 'earlier on this machine' "$work/once.log" || fail 'the first verify-once did not verify and leave its receipt'
+bash "$release" verify-once "$work/cache/" 2> "$work/once.log"
+grep -q 'earlier on this machine' "$work/once.log" || fail 'verify-once did not take its own receipt'
+cp "$work/cache/cmake" "$work/cmake.saved"
+printf 'X' | dd of="$work/cache/cmake" bs=1 seek=0 conv=notrunc status=none
+if bash "$release" verify-once "$work/cache" 2> /dev/null; then fail 'verify-once took its receipt for an input rewritten in place'; fi
+[ ! -e "$work/cache.verified" ] || fail 'a failed verify-once kept its receipt'
+cp "$work/cmake.saved" "$work/cache/cmake"
+bash "$release" verify-once "$work/cache" 2> /dev/null
+touch "$work/cache/ninja"
+bash "$release" verify-once "$work/cache" 2> "$work/once.log"
+! grep -q 'earlier on this machine' "$work/once.log" || fail 'verify-once took its receipt for a touched input'
+cp "$work/tools/hosted-tools.lock" "$work/once.lock"
+printf '# another lock\n' >> "$work/tools/hosted-tools.lock"
+bash "$release" verify-once "$work/cache" 2> "$work/once.log"
+! grep -q 'earlier on this machine' "$work/once.log" || fail 'verify-once took its receipt under another lock'
+cp "$work/once.lock" "$work/tools/hosted-tools.lock"
+rm -f "$work/cache.verified"
 cp "$work/requests" "$work/requests.before"
 mv "$work/upstream" "$work/upstream.hidden"
 bash "$release" prepare "$work/cache"

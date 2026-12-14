@@ -143,7 +143,7 @@ static bool foreign_unwind_runtime_test(const char* directory, Arena* arena, boo
         {
             const uint64_t iteration = arena->length;
             Foreign foreign;
-            foreign_run(&foreign, &command, path == 0 ? FOREIGN_PATH_EXACT : FOREIGN_PATH_VECTOR, foreign_test_lanes[l], 0);
+            foreign_run(&foreign, &command, foreign_test_lanes[l], 0);
             Arena names = arena_reserve(1ull << 28);
             ForeignLink converted = { 0 };
             const ForeignLinkResult built = foreign_link_build_dynamic(&converted, &foreign, arena, &names, runtime.loader_path);

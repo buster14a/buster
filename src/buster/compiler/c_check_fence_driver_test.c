@@ -166,7 +166,6 @@ static void check_test_driver_fences(CheckTest* test, const char* executable, co
             }
             if (scalar)
             {
-                arguments[count++] = "--scalar";
             }
             if (kind == 1)
             {
@@ -374,7 +373,6 @@ static void check_test_driver_counters(CheckTest* test, const char* executable, 
         }
         if (scalar)
         {
-            arguments[count++] = "--scalar";
         }
         arguments[count++] = "-o";
         arguments[count++] = output;
@@ -610,7 +608,6 @@ static void check_test_driver_asm_placed(CheckTest* test, const char* executable
         uint32_t count = 1;
         if (scalar)
         {
-            arguments[count++] = "--scalar";
         }
         if (tier1)
         {
@@ -702,7 +699,6 @@ static void check_test_driver_asm_unwind(CheckTest* test, const char* executable
         uint32_t count = 2;
         if (scalar)
         {
-            arguments[count++] = "--scalar";
         }
         if (tier1)
         {
@@ -805,7 +801,6 @@ static void check_test_driver_helper_report(CheckTest* test, const char* executa
         uint32_t count = 1;
         if (scalar)
         {
-            arguments[count++] = "--scalar";
         }
         if (options[variant] != NULL)
         {

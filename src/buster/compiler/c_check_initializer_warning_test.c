@@ -322,7 +322,7 @@ static void check_test_driver_initializer_warnings(CheckTest* test, const char* 
                 {
                     arguments[0] = (char*)(executable != NULL ? executable : "/proc/self/exe");
                     arguments[7] = objects[scalar];
-                    arguments[count] = scalar != 0 ? "--scalar" : NULL;
+                    arguments[count] = NULL;
                     arguments[count + 1] = NULL;
                     unlink(objects[scalar]);
                     char* actual = NULL;
@@ -408,7 +408,7 @@ static void check_test_driver_initializer_fields(CheckTest* test, const char* cl
             for (uint32_t scalar = 0; ready && scalar < 2; scalar += 1)
             {
                 arguments[0] = (char*)(executable != NULL ? executable : "/proc/self/exe");
-                arguments[9] = scalar != 0 ? "--scalar" : NULL;
+                arguments[9] = NULL;
                 char* actual = NULL;
                 unlink(object);
                 const int status = check_test_driver_spawn(arguments, &actual);

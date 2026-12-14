@@ -57,7 +57,6 @@ static int check_test_driver_pic_command(const char* executable, const char* sou
     }
     if (scalar && action != BUSTER_CHECK_PIC_PREPROCESS && action != BUSTER_CHECK_PIC_MACROS)
     {
-        arguments[count++] = "--scalar";
     }
     arguments[count++] = "-std=gnu17";
     for (uint32_t i = 0; i < option_count; i += 1)
