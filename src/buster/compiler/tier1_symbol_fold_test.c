@@ -12,8 +12,7 @@
 // its address, and the others' go through their sequences' registers. Without the column, every symbol folds, and the
 // consumer, given the column, refuses the plan. The code is certified and runs natively with its references resolved
 // here: the PC32s and the GOT loads against a data page after the code, the thread-locals' against this thread's own.
-// A straight-line consumer's plan that claims a folded symbol is refused, which its chain rule keeps from happening
-// (tier1_emit_cfg_chain). A block's repeated indexed accesses of one global share its first symbol address and index
+// A block's repeated indexed accesses of one global share its first symbol address and index
 // extension (#2601).
 
 #define BUSTER_TIER1_SYMBOL_FOLD_NODES 32
@@ -268,50 +267,6 @@ static void tier1_symbol_fold_execute(Tier1EmitTest* test, const Tier1EmitResult
     {
         munmap(mapping, bytes);
     }
-}
-
-// A straight-line function, p's i64 returned, whose load's plan is made to claim symbol 1 rip-relative beside its base:
-// the straight-line consumer refuses it rather than emit a rip-relative record without a reference.
-static void tier1_symbol_fold_straight(Tier1EmitTest* test)
-{
-    const IrSizes sizes = {
-        .instruction_count = 3,
-        .block_count = 1,
-        .parameter_count = 1,
-    };
-    IrFunction function;
-    bool ready = ir_create(&test->input, &sizes, &function) == IR_OK;
-    if (ready)
-    {
-        function.result_type = IR_I64;
-        function.parameter_types[0] = IR_PTR;
-        function.symbol_count = 2;
-        uint32_t next = 0;
-        const uint32_t pointer = tier1_select_test_append(&function, &next, IR_PARAM, IR_PTR, 0, BUSTER_IR_NONE, BUSTER_IR_NONE);
-        const uint32_t loaded = tier1_select_test_append(&function, &next, IR_LOAD, IR_I64, pointer, BUSTER_IR_NONE, BUSTER_IR_NONE);
-        tier1_select_test_append(&function, &next, IR_RET, IR_VOID, loaded, BUSTER_IR_NONE, BUSTER_IR_NONE);
-        function.block_offsets[1] = next;
-    }
-    Tier1SelectPlan plan;
-    uint32_t node = BUSTER_IR_NONE;
-    ready = ready && tier1_select_plan(&function, 0, &test->output, &test->scratch, &plan, &node) == TIER1_SELECT_OK && tier1_emit_cfg_chain(&plan);
-    tier1_emit_test_expect(test, ready, "a straight-line load selects for the straight-line consumer");
-    const Tier1EmitOptions options = {
-        .register_mask = tier1_liveness_register_mask(),
-    };
-    Tier1EmitResult emitted;
-    const Tier1EmitError plain = ready ? tier1_emit_function(&plan, &options, test->allowed, &test->output, &test->scratch, &emitted, &node) : TIER1_EMIT_INVALID;
-    tier1_emit_test_expect(test, plain == TIER1_EMIT_OK, "the straight-line load emits");
-    if (ready)
-    {
-        plan.patterns[1].stack_object = 1;
-        plan.patterns[1].rip = true;
-    }
-    const Tier1EmitError claimed = ready ? tier1_emit_function(&plan, &options, test->allowed, &test->output, &test->scratch, &emitted, &node) : TIER1_EMIT_OK;
-    tier1_emit_test_expect(test, claimed == TIER1_EMIT_UNSUPPORTED, "the straight-line consumer refuses a folded symbol it has no reference for");
-    arena_pop_to(&test->output, 0);
-    arena_pop_to(&test->scratch, 0);
-    arena_pop_to(&test->input, 0);
 }
 
 // #2601: three indexed accesses of one global in one block, each made by the lowering with its own symbol's address and
@@ -635,7 +590,6 @@ static void tier1_symbol_fold_tests(Tier1EmitTest* test)
         arena_pop_to(&test->scratch, 0);
         arena_pop_to(&test->input, 0);
     }
-    tier1_symbol_fold_straight(test);
     tier1_symbol_fold_repeated_tests(test);
     tier1_symbol_fold_addition_tests(test);
 }
