@@ -23,8 +23,6 @@ of any kind -- bug, enhancement, performance report, cleanup proposal, or test
 or documentation gap -- that concerns only one of them is not worth a claim or
 a fix:
 
-- **Direct path:** the direct-link binder (`bind.c`, `snapshot.c`, `dynamic.c`
-  and its driver glue; [#5001](https://github.com/buster14a/buster/issues/5001)).
 - **Tier 0:** `tier0*` and `unwind_tier0*`
   ([#3817](https://github.com/buster14a/buster/issues/3817),
   [#5003](https://github.com/buster14a/buster/issues/5003)).
@@ -37,17 +35,17 @@ a fix:
   [#4996](https://github.com/buster14a/buster/issues/4996)).
 
 The wavefront engine ([#4961](https://github.com/buster14a/buster/issues/4961),
-branch `wavefront-engine`) replaces the front ends and the direct path, and the
+branch `wavefront-engine`) replaces the front ends, and the
 new optimizer ([#4336](https://github.com/buster14a/buster/issues/4336), the
 `tier1_sweep.c` spine) replaces Tier 0 and legacy Tier 1.
 
 Do not open a new issue of any kind whose subject is only a deleted path (for
-example a `--no-tape`/full-pipeline, Tier 0, legacy `--tier1`, pure-C direct-link
-or `c_tape*` bail, diagnostic or performance result), or whose fix would land
+example a `--no-tape`/full-pipeline, Tier 0, legacy `--tier1` or `c_tape*`
+bail, diagnostic or performance result), or whose fix would land
 only in deleted files. Instead, leave the evidence -- command or input and the
 observed difference, or the measurement -- as a comment on the relevant tracker
 (wavefront #4961; new optimizer #4336; front-end/Tier 0 retirement #3817;
-direct binder #5001; legacy Tier 1 #5002/#5004), labeled doomed-path-only and
+legacy Tier 1 #5002/#5004), labeled doomed-path-only and
 not filed under this section. Found while working a claimed issue or pull
 request, note it there; do not spawn a new issue or a fix for it.
 

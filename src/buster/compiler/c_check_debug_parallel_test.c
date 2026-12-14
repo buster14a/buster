@@ -181,7 +181,7 @@ static void check_debug_parallel_test_source(CheckDebugTestTally* tally, const c
     if (unit.ready && tier1)
     {
         unit.ready = check_program_emit_lanes(&unit.code, &unit.selected.program, &parser, &identifiers, unit.selected.data.capacity,
-                                               &unit.output, &unit.bytes, &unit.scratch, NULL, &unit.rows, false, true, &emission);
+                                               &unit.output, &unit.bytes, &unit.scratch, &unit.rows, false, true, &emission);
     }
     CheckDataResult published = { 0 };
     const CheckProgram* program = &unit.selected.program;
