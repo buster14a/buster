@@ -18,8 +18,22 @@ requirements. [Command index](README.md).
   linker-script members resolve under (#4983), whose `--version-script`
   global patterns export and local patterns hide (#4989), and whose `-z now` it emits as
   `DT_BIND_NOW` with `DF_BIND_NOW` and, in a PIE, `DF_1_NOW` (#4908), and whose `-b binary` embeds each
+  following input as a synthetic object with `_binary_<mangled name>_start`/`_end`/`_size` symbols (#5034),
+  whose `--allow-multiple-definition`/`-z muldefs` let the first definition win,
+  `-z stack-size=N` sets `PT_GNU_STACK`'s memory size, `-z separate-code` (the
+  fixed layout) and `-z noseparate-code` (compact segment file offsets,
+  addresses still a page apart) choose the segment spacing in that layout,
+  `-z common-page-size=N` (a power of two) aligns its segment transitions to
+  it, `-x`/`--discard-all` leaves no local in the symbol table while
+  `-X`/`--discard-locals` is the default (only `.L` temporaries dropped) and
+  `--discard-none` keeps even those, and `--exclude-libs=LIBS` (`ALL`
+  included) hides a matching archive member's definitions in a shared
+  library (#5034). It writes every kind (#394): static executables (with `libc.a` or
+=======
+  `DT_BIND_NOW` with `DF_BIND_NOW` and, in a PIE, `DF_1_NOW` (#4908), and whose `-b binary` embeds each
   following input as a synthetic object with `_binary_<mangled name>_start`/`_end`/`_size` symbols (#5034).
   It writes every kind (#394): static executables (with `libc.a` or
+>>>>>>> origin/main
   without libc, `-static`), static PIEs (`-static -pie`), dynamic PIEs (`-pie`),
   position-dependent dynamic executables (`-no-pie`, #1503: `ET_EXEC` at a
   fixed address with the interpreter; the last of `-pie` and `-no-pie` counts,

@@ -262,6 +262,12 @@ struct ForeignCommand
     // --sysroot's directory (#4983): a linker script's absolute member paths resolve under it, as GNU ld
     // prepends the sysroot to them; empty for none (the paths are the host's, as written).
     String8 sysroot;
+    // --version-script's and --dynamic-list's files (#5039), as the C driver forwards them: the link reads
+    // them through the foreign driver's own readers before the conversion, as its command line's are.
+    String8* version_scripts;
+    uint32_t version_script_count;
+    String8* dynamic_lists;
+    uint32_t dynamic_list_count;
 };
 
 // A file by its identity (st_dev and st_ino), or 0 and 0 for none.
