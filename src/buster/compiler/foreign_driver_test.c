@@ -45,6 +45,7 @@ typedef enum ForeignDriverTestFixture
     FOREIGN_DRIVER_TEST_LTO_FAT,
     FOREIGN_DRIVER_TEST_LTO_FAT_FUNCTION,
     FOREIGN_DRIVER_TEST_SCRIPT_SORT,
+    FOREIGN_DRIVER_TEST_AWX,
     FOREIGN_DRIVER_TEST_NOTE,
     FOREIGN_DRIVER_TEST_SMALLRELOC,
     FOREIGN_DRIVER_TEST_SMALLRELOC_END,
@@ -84,6 +85,11 @@ static const ForeignDriverTestSource foreign_driver_test_sources[FOREIGN_DRIVER_
                 ".section .hot.b,\"aw\",@progbits\n.p2align 3\n.globl hot_b\nhot_b:\n.quad 1\n"
                 ".section .hot.a,\"aw\",@progbits\n.p2align 3\n.globl hot_a\nhot_a:\n.quad 2\n"
                 ".section .note.GNU-stack,\"\",@progbits\n",
+    },
+    // A writable+executable section (#5022): refused by name rather than placed read-only.
+    [FOREIGN_DRIVER_TEST_AWX] = {
+        .name = "fdriver_awx",
+        .text = ".section .wxsec,\"awx\",@progbits\n.globl wx_fn\nwx_fn:\n.long 0\n.section .note.GNU-stack,\"\",@progbits\n",
     },
     // An allocated note's defined global (#4993): _start exits 42 iff its address resolves and reads back.
     // The small-field and GOT32 relocations (#5030): _start exits 42 only if every field holds its value.
@@ -3409,6 +3415,20 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
         foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "undefined reference to 'driver_missing'") &&
                                         foreign_driver_test_contains(diagnostic, poison),
                             "-z defs after -z undefs refuses again (last wins)", diagnostic.pointer);
+    }
+    {
+        // A writable+executable section is refused naming the section and its input (#5022), never
+        // placed where its write flag is lost.
+        char* arguments[] = {
+            (char*)"-static",
+            files->objects[FOREIGN_DRIVER_TEST_START],
+            files->objects[FOREIGN_DRIVER_TEST_AWX],
+        };
+        const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "awx_refused", arguments, BUSTER_ARRAY_LENGTH(arguments), arena);
+        foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "section .wxsec in") &&
+                                         foreign_driver_test_contains(diagnostic, "is writable and executable (\"awx\")") &&
+                                         foreign_driver_test_contains(diagnostic, "fdriver_awx"),
+                            "an awx section is refused naming the section and its input", diagnostic.pointer);
     }
     {
         // --sysroot (#4983): a script's absolute member resolves under the sysroot directory, which here is
