@@ -43,6 +43,8 @@ struct LinkerOptions
     bool bind_now;
     // -z notext: ABS64 fixups in text atoms take dynamic relocations instead of a refusal (#5034).
     bool notext;
+    // --eh-frame-hdr / --no-eh-frame-hdr, last of them: whether the writer emits .eh_frame_hdr (#5034).
+    bool no_eh_frame_hdr;
     // --gc-sections/-no-gc-sections, -E/--export-dynamic and -s/-S as the C driver forwards them (#5039; the
     // raw link-foreign command takes these spellings itself and never reads these fields).
     bool gc_sections;
@@ -383,6 +385,10 @@ static bool linker_options_parse(LinkerOptions* options, int count, char** argum
         {
             options->error = argument;
         }
+    }
+    else if (strcmp(argument, "--eh-frame-hdr") == 0 || strcmp(argument, "--no-eh-frame-hdr") == 0)
+    {
+        options->no_eh_frame_hdr = strcmp(argument, "--no-eh-frame-hdr") == 0;
     }
     else if (strcmp(argument, "--fatal-warnings") == 0 || strcmp(argument, "--no-fatal-warnings") == 0)
     {

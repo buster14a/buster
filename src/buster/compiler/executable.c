@@ -728,6 +728,8 @@ struct ExecutableOptions
     uint32_t orphan_handling;
     // -z notext: ABS64 fixups in text atoms take dynamic relocations (DT_TEXTREL) instead of a refusal.
     bool notext;
+    // --no-eh-frame-hdr: no .eh_frame_hdr section (and no PT_GNU_EH_FRAME) however many FDEs there are.
+    bool no_eh_frame_hdr;
     // --build-id's style (#5044): 0 the writer's own 16-byte hash, 1 sha1 (20 bytes), 2 md5 (16), 3 uuid (16 random
     // bytes), 4 build_id's build_id_length bytes exactly. The fixed layout only; a scripted layout keeps its own.
     uint32_t build_id_style;

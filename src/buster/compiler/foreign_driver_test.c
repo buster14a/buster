@@ -48,6 +48,8 @@ typedef enum ForeignDriverTestFixture
     FOREIGN_DRIVER_TEST_AT_LMA,
     FOREIGN_DRIVER_TEST_NOTE,
     FOREIGN_DRIVER_TEST_TEXTREL,
+    FOREIGN_DRIVER_TEST_IFUNC_LIB,
+    FOREIGN_DRIVER_TEST_IFUNC_LIB_MAIN,
     FOREIGN_DRIVER_TEST_WARNING,
     FOREIGN_DRIVER_TEST_WARNING_CALLER,
     FOREIGN_DRIVER_TEST_EXECSTACK,
@@ -125,6 +127,25 @@ static const ForeignDriverTestSource foreign_driver_test_sources[FOREIGN_DRIVER_
                 ".section .note.GNU-stack,\"x\",@progbits\n",
     },
     // An allocated note's defined global (#4993): _start exits 42 iff its address resolves and reads back.
+    // A shared library whose entry calls a local and a hidden IFUNC (#5026): each resolver returns its real
+    // function (21), so lib_entry returns 42 through the IRELATIVE slots.
+    [FOREIGN_DRIVER_TEST_IFUNC_LIB] = {
+        .name = "fdriver_ifunc_lib",
+        .text = ".text\n.globl lib_entry\n.type lib_entry,@function\nlib_entry:\n"
+                "call local_ifunc\nmov %eax,%ecx\ncall hidden_ifunc\nadd %ecx,%eax\nret\n.size lib_entry,.-lib_entry\n"
+                ".type local_ifunc,@gnu_indirect_function\nlocal_ifunc:\nlea real1(%rip),%rax\nret\n"
+                "real1:\nmov $21,%eax\nret\n"
+                ".hidden hidden_ifunc\n.type hidden_ifunc,@gnu_indirect_function\nhidden_ifunc:\nlea real2(%rip),%rax\nret\n"
+                "real2:\nmov $21,%eax\nret\n"
+                ".section .note.GNU-stack,\"\",@progbits\n",
+    },
+    // A caller of the library's entry.
+    [FOREIGN_DRIVER_TEST_IFUNC_LIB_MAIN] = {
+        .name = "fdriver_ifunc_lib_main",
+        .text = ".section .text.start,\"ax\",@progbits\n.globl _start\n.type _start,@function\n_start:\n"
+                "call lib_entry\nmov %eax,%edi\nmov $60,%eax\nsyscall\n.size _start,.-_start\n"
+                ".section .note.GNU-stack,\"\",@progbits\n",
+    },
     // A .gnu.warning.myfn tied warning and a plain .gnu.warning (#5035), beside the symbol it warns about.
     [FOREIGN_DRIVER_TEST_WARNING] = {
         .name = "fdriver_warning",
@@ -2808,6 +2829,39 @@ static void foreign_driver_test_exit(ForeignTestTally* tally, const char* direct
     }
 }
 
+// Local and hidden IFUNCs in a shared library (#5026): stubs with IRELATIVE slots the loader applies, at every
+// lane count the conversion is driven with here (default and 3).
+static void foreign_driver_test_shared_ifunc(ForeignTestTally* tally, const char* directory, ForeignDriverTestFiles* files, Arena* arena)
+{
+    ForeignTestPath library;
+    ForeignTestPath output;
+    ForeignTestPath errors;
+    snprintf(library, sizeof(library), "%s/fdriver_ifunc_lib.so", directory);
+    snprintf(output, sizeof(output), "%s/fdriver_ifunc_lib.out", directory);
+    snprintf(errors, sizeof(errors), "%s/fdriver_ifunc_lib.err", directory);
+    char* build[] = {
+        (char*)"/proc/self/exe",
+        (char*)"link-foreign",
+        (char*)"-shared",
+        files->objects[FOREIGN_DRIVER_TEST_IFUNC_LIB],
+        (char*)"-o",
+        library,
+        0,
+    };
+    foreign_test_expect(tally, object_test_run(build, output, errors) == 0, "link a shared library with local and hidden IFUNCs", 0);
+    for (uint32_t lanes = 0; lanes < 2; lanes += 1)
+    {
+        char* arguments[] = {
+            (char*)"-pie",
+            (char*)"--lanes",
+            lanes == 0 ? (char*)"1" : (char*)"3",
+            files->objects[FOREIGN_DRIVER_TEST_IFUNC_LIB_MAIN],
+            library,
+        };
+        foreign_driver_test_invoke(tally, directory, lanes == 0 ? "shared_ifunc_1" : "shared_ifunc_3", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+    }
+}
+
 // .gnu.warning sections (#5035): a tied warning prints once at its reference, a plain one on load, and
 // --fatal-warnings fails the link after printing, writing nothing.
 static void foreign_driver_test_warnings(ForeignTestTally* tally, const char* directory, ForeignDriverTestFiles* files, Arena* arena)
@@ -4313,6 +4367,28 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
         }
     }
     {
+        // -Map/--cref (#5034): the map file carries the memory configuration, the output sections with
+        // their input sections, and driver_pick's cross-reference lines (defined in FIRST, called by CALL).
+        ForeignTestPath map_path;
+        snprintf(map_path, sizeof(map_path), "%s/fdriver_link_map.map", directory);
+        char* arguments[] = {
+            (char*)"-pie",
+            (char*)"-dynamic-linker",
+            interpreter.pointer,
+            files->objects[FOREIGN_DRIVER_TEST_CALL],
+            files->objects[FOREIGN_DRIVER_TEST_FIRST],
+            (char*)"-Map",
+            map_path,
+            (char*)"--cref",
+        };
+        foreign_driver_test_invoke(tally, directory, "link_map", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+        const String8 map = foreign_test_read(arena, map_path);
+        foreign_test_expect(tally, foreign_driver_test_contains(map, "Memory Configuration") && foreign_driver_test_contains(map, ".text") &&
+                                         foreign_driver_test_contains(map, "fdriver_first") && foreign_driver_test_contains(map, "Cross Reference Table") &&
+                                         foreign_driver_test_contains(map, "driver_pick"),
+                            "the map file carries sections, inputs and the cref table", map.pointer);
+    }
+    {
         // --sysroot (#4983): a script's absolute member resolves under the sysroot directory, which here is
         // the fixture directory itself holding the poison library under the member's absolute name.
         ForeignTestPath script;
@@ -5590,6 +5666,30 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                             "-z notext links the text relocation with DT_TEXTREL", "textrel_notext");
     }
     {
+        // --no-eh-frame-hdr (#5034): no .eh_frame_hdr section with it, one without; --eh-frame-hdr last wins.
+        char* plain[] = { files->objects[FOREIGN_DRIVER_TEST_START] };
+        const String8 with_hdr = foreign_driver_test_invoke(tally, directory, "eh_frame_hdr_default", "-o", plain, BUSTER_ARRAY_LENGTH(plain), true, 42, arena);
+        char* suppressed[] = {
+            (char*)"--no-eh-frame-hdr",
+            files->objects[FOREIGN_DRIVER_TEST_START],
+        };
+        const String8 without_hdr = foreign_driver_test_invoke(tally, directory, "eh_frame_hdr_suppressed", "-o", suppressed, BUSTER_ARRAY_LENGTH(suppressed), true, 42, arena);
+        char* restored[] = {
+            (char*)"--no-eh-frame-hdr",
+            (char*)"--eh-frame-hdr",
+            files->objects[FOREIGN_DRIVER_TEST_START],
+        };
+        const String8 restored_hdr = foreign_driver_test_invoke(tally, directory, "eh_frame_hdr_restored", "-o", restored, BUSTER_ARRAY_LENGTH(restored), true, 42, arena);
+        const ExecutableTestImage plain_image = executable_test_image_of(with_hdr, ET_EXEC);
+        const ExecutableTestImage suppressed_image = executable_test_image_of(without_hdr, ET_EXEC);
+        const ExecutableTestImage restored_image = executable_test_image_of(restored_hdr, ET_EXEC);
+        foreign_test_expect(tally,
+                            plain_image.valid && executable_test_section(&plain_image, ".eh_frame_hdr") != 0 &&
+                                suppressed_image.valid && executable_test_section(&suppressed_image, ".eh_frame_hdr") == 0 &&
+                                restored_image.valid && executable_test_section(&restored_image, ".eh_frame_hdr") != 0,
+                            "--no-eh-frame-hdr suppresses .eh_frame_hdr, --eh-frame-hdr last restores it", "eh_frame_hdr");
+    }
+    {
         // -b binary (#5034): the blob is embedded as a synthetic object whose _binary_ symbols carry its
         // size absolute and its bounds in .data; an unknown format is refused by name.
         ForeignTestPath blob;
@@ -6004,6 +6104,7 @@ static bool foreign_driver_test(const char* directory, Arena* arena, bool cross_
         foreign_driver_test_exit(&tally, directory, &files, arena);
         foreign_driver_test_strings(&tally, directory, &files, arena);
         foreign_driver_test_dynamic(&tally, directory, &files, arena, system, runtime.loader_path);
+        foreign_driver_test_shared_ifunc(&tally, directory, &files, arena);
         foreign_driver_test_warnings(&tally, directory, &files, arena);
         foreign_driver_test_single_dash(&tally, directory, &files, arena);
         foreign_driver_test_build_id(&tally, directory, &files, arena);
