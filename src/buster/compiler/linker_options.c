@@ -26,6 +26,8 @@ struct LinkerOptions
     uint32_t orphan_handling;
     bool old_dtags;
     bool bind_now;
+    // -z notext: ABS64 fixups in text atoms take dynamic relocations instead of a refusal (#5034).
+    bool notext;
     // -z defs / -z undefs, last of them: GNU ld's --no-undefined / --allow-shlib-undefined for needed libraries'
     // references. Named (not only value) so link-foreign merges it with those spellings in argument order.
     bool refuse_shlib_undefined;
@@ -157,6 +159,12 @@ static bool linker_options_parse(LinkerOptions* options, int count, char** argum
             // must resolve. The callers merge it with those spellings in argument order.
             options->refuse_shlib_undefined = strcmp(value, "defs") == 0;
             options->shlib_undefined_given = true;
+        }
+        else if (strcmp(value, "notext") == 0 || strcmp(value, "text") == 0)
+        {
+            // -z notext: ABS64 fixups in text atoms take dynamic relocations (DT_TEXTREL) instead of a
+            // refusal (#5034); -z text restores the refusal, the default. The last counts.
+            options->notext = strcmp(value, "notext") == 0;
         }
         else if (strcmp(value, "relro") != 0 && strcmp(value, "noexecstack") != 0 && strcmp(value, "text") != 0)
         {

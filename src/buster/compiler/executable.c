@@ -707,6 +707,8 @@ struct ExecutableOptions
     uint64_t max_page_size;
     // --orphan-handling's: 0 unset, 1 warn/place, 2 error. Only a scripted layout places orphans.
     uint32_t orphan_handling;
+    // -z notext: ABS64 fixups in text atoms take dynamic relocations (DT_TEXTREL) instead of a refusal.
+    bool notext;
     // For a link whose atoms' bytes are borrowed from files mapped privately (link-foreign's): each chunk is copied into
     // a lane's buffer, patched there, hashed and written from it, so that the atoms' bytes are only read. Patched in
     // place, each page of a mapped file would be copied on its first write. An output written in order (a FIFO) is

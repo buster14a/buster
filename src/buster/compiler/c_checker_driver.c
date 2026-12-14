@@ -19891,6 +19891,8 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     // A shared library's link (#2101) is the mixed path's, whose foreign resolver and writer make one; it takes a runtime
     // search path as a dynamic executable's does.
     mixed_inputs = mixed_inputs || (link && runtime_kind == RUNTIME_KIND_SHARED);
+    // -z notext's text relocations are the foreign writer's (#5034); the direct path would refuse them.
+    mixed_inputs |= link && libraries.linker.notext;
     const bool runtime_path_refused = link && linker_valid && libraries.linker.runpath.pointer != NULL && !runtime_kind_is_dynamic_executable(runtime_kind) &&
                                       runtime_kind != RUNTIME_KIND_SHARED;
     // Clang refuses -no-pie beside -static-pie in either order when it links ("cannot specify 'nopie' along with

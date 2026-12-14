@@ -44,6 +44,7 @@ typedef enum ForeignDriverTestFixture
     FOREIGN_DRIVER_TEST_LTO_CALL,
     FOREIGN_DRIVER_TEST_SCRIPT_SORT,
     FOREIGN_DRIVER_TEST_NOTE,
+    FOREIGN_DRIVER_TEST_TEXTREL,
     FOREIGN_DRIVER_TEST_FIXTURES,
 } ForeignDriverTestFixture;
 
@@ -84,6 +85,12 @@ static const ForeignDriverTestSource foreign_driver_test_sources[FOREIGN_DRIVER_
         .text = ".section .text.start,\"ax\",@progbits\n.globl _start\n.type _start,@function\n_start:\n"
                 "mov $1,%edi\nlea driver_note(%rip),%rax\ntest %rax,%rax\nje 1f\nmov 4(%rax),%edi\n1:\nmov $60,%eax\nsyscall\n.size _start,.-_start\n"
                 ".section .note.fdriver,\"a\",@note\n.globl driver_note\ndriver_note:\n.long 1\n.long 42\n.section .note.GNU-stack,\"\",@progbits\n",
+    },
+    // An ABS64 fixup in .text to its own data (#5034): refused in a shared link until -z notext takes it.
+    [FOREIGN_DRIVER_TEST_TEXTREL] = {
+        .name = "fdriver_textrel",
+        .text = ".text\n.globl driver_textrel\n.type driver_textrel,@function\ndriver_textrel:\n.quad driver_textdata\n"
+                ".section .data\n.globl driver_textdata\ndriver_textdata:\n.quad 5\n.section .note.GNU-stack,\"\",@progbits\n",
     },
     [FOREIGN_DRIVER_TEST_DEAD] = {
         .name = "fdriver_dead",
@@ -3467,6 +3474,51 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
         const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "max_page_size_bad", arguments, BUSTER_ARRAY_LENGTH(arguments), arena);
         foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "unsupported linker option"),
                             "a malformed max-page-size is refused", diagnostic.pointer);
+    }
+    {
+        // -z notext (#5034): a shared link refuses the fixture's ABS64 text relocation until -z notext takes
+        // it as DT_TEXTREL; -z text last restores the refusal.
+        char* refused[] = {
+            (char*)"-shared",
+            files->objects[FOREIGN_DRIVER_TEST_TEXTREL],
+        };
+        const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "textrel_refused", refused, BUSTER_ARRAY_LENGTH(refused), arena);
+        foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "text relocation"),
+                            "a shared link refuses a text relocation by default", diagnostic.pointer);
+        char* restored[] = {
+            (char*)"-shared",
+            (char*)"-z",
+            (char*)"notext",
+            (char*)"-z",
+            (char*)"text",
+            files->objects[FOREIGN_DRIVER_TEST_TEXTREL],
+        };
+        const String8 restored_diagnostic = foreign_driver_test_diagnostic(tally, directory, "textrel_restored", restored, BUSTER_ARRAY_LENGTH(restored), arena);
+        foreign_test_expect(tally, foreign_driver_test_contains(restored_diagnostic, "text relocation"),
+                            "-z text after -z notext refuses again (last wins)", restored_diagnostic.pointer);
+        ForeignTestPath library;
+        ForeignTestPath output;
+        ForeignTestPath errors;
+        snprintf(library, sizeof(library), "%s/fdriver_textrel.so", directory);
+        snprintf(output, sizeof(output), "%s/fdriver_textrel.out", directory);
+        snprintf(errors, sizeof(errors), "%s/fdriver_textrel.err", directory);
+        char* arguments[] = {
+            (char*)"/proc/self/exe",
+            (char*)"link-foreign",
+            (char*)"-shared",
+            (char*)"-z",
+            (char*)"notext",
+            (char*)"-o",
+            library,
+            files->objects[FOREIGN_DRIVER_TEST_TEXTREL],
+            0,
+        };
+        const bool linked = object_test_run(arguments, output, errors) == 0;
+        const String8 bytes = linked ? foreign_test_read(arena, library) : (String8){ 0 };
+        const DynamicTestImage image = dynamic_test_image(bytes);
+        uint64_t value = 0;
+        foreign_test_expect(tally, linked && image.valid && dynamic_test_tag(&image, DT_TEXTREL, &value),
+                            "-z notext links the text relocation with DT_TEXTREL", "textrel_notext");
     }
     // A linker script (#4963): its layout, assignments and entry are honored for a static executable alone.
     ForeignTestPath script_path;
