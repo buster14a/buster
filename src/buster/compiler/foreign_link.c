@@ -834,6 +834,7 @@ static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide
         {
             const uint8_t type = ELF64_ST_TYPE(winner.info);
             symbolic_bound = output->symbolic == 3 || (type == STT_FUNC && (output->symbolic == 1 || ELF64_ST_BIND(winner.info) != STB_WEAK));
+        }
         // --exclude-libs: a shared library hides an excluded archive member's definition (its `hide` below),
         // so it is not exported, as GNU ld and lld hide it. A hidden binding, not GNU ld's local one: the link
         // check forbids another unit's reaching a local symbol, and the references stay.
