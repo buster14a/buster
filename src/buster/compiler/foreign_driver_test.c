@@ -47,6 +47,8 @@ typedef enum ForeignDriverTestFixture
     FOREIGN_DRIVER_TEST_SCRIPT_SORT,
     FOREIGN_DRIVER_TEST_AT_LMA,
     FOREIGN_DRIVER_TEST_NOTE,
+    FOREIGN_DRIVER_TEST_WARNING,
+    FOREIGN_DRIVER_TEST_WARNING_CALLER,
     FOREIGN_DRIVER_TEST_EXECSTACK,
     FOREIGN_DRIVER_TEST_EXECSTACK_PLAIN,
     FOREIGN_DRIVER_TEST_WRAP_MAIN,
@@ -122,6 +124,21 @@ static const ForeignDriverTestSource foreign_driver_test_sources[FOREIGN_DRIVER_
                 ".section .note.GNU-stack,\"x\",@progbits\n",
     },
     // An allocated note's defined global (#4993): _start exits 42 iff its address resolves and reads back.
+    // A .gnu.warning.myfn tied warning and a plain .gnu.warning (#5035), beside the symbol it warns about.
+    [FOREIGN_DRIVER_TEST_WARNING] = {
+        .name = "fdriver_warning",
+        .text = ".section .gnu.warning.myfn,\"\",@progbits\n.string \"myfn is deprecated, use myfn2\"\n"
+                ".section .gnu.warning,\"\",@progbits\n.string \"plain warning text\"\n"
+                ".text\n.globl myfn\n.type myfn,@function\nmyfn:\nret\n.size myfn,.-myfn\n"
+                ".section .note.GNU-stack,\"\",@progbits\n",
+    },
+    // A caller of the warned symbol.
+    [FOREIGN_DRIVER_TEST_WARNING_CALLER] = {
+        .name = "fdriver_warning_caller",
+        .text = ".section .text.start,\"ax\",@progbits\n.globl _start\n.type _start,@function\n_start:\n"
+                "call myfn\nmov $42,%edi\nmov $60,%eax\nsyscall\n.size _start,.-_start\n"
+                ".section .note.GNU-stack,\"\",@progbits\n",
+    },
     // A group without GRP_COMDAT (buster#5048): the same signature in both objects below, so only its COMDAT-ness
     // (absent) can keep two such groups from being deduplicated against each other.
     [FOREIGN_DRIVER_TEST_GROUP_PLAIN_A] = {
@@ -2784,6 +2801,55 @@ static void foreign_driver_test_exit(ForeignTestTally* tally, const char* direct
     }
 }
 
+// .gnu.warning sections (#5035): a tied warning prints once at its reference, a plain one on load, and
+// --fatal-warnings fails the link after printing, writing nothing.
+static void foreign_driver_test_warnings(ForeignTestTally* tally, const char* directory, ForeignDriverTestFiles* files, Arena* arena)
+{
+    {
+        char* arguments[] = {
+            (char*)"--fatal-warnings",
+            files->objects[FOREIGN_DRIVER_TEST_WARNING_CALLER],
+            files->objects[FOREIGN_DRIVER_TEST_WARNING],
+        };
+        const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "warning_fatal", arguments, BUSTER_ARRAY_LENGTH(arguments), arena);
+        foreign_test_expect(tally,
+                            foreign_driver_test_contains(diagnostic, "in function `_start':") &&
+                                foreign_driver_test_contains(diagnostic, ": warning: myfn is deprecated, use myfn2") &&
+                                foreign_driver_test_contains(diagnostic, ": warning: plain warning text"),
+                            "--fatal-warnings prints the tied and plain warnings, then fails", diagnostic.pointer);
+        foreign_driver_test_invoke(tally, directory, "warning_fatal_refused", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), false, 0, arena);
+    }
+    {
+        char* arguments[] = {
+            files->objects[FOREIGN_DRIVER_TEST_WARNING_CALLER],
+            files->objects[FOREIGN_DRIVER_TEST_WARNING],
+        };
+        foreign_driver_test_invoke(tally, directory, "warning_plain_link", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+    }
+    {
+        // No reference to myfn: the tied warning stays silent, the plain one still prints (and fails the link).
+        char* arguments[] = {
+            (char*)"--fatal-warnings",
+            files->objects[FOREIGN_DRIVER_TEST_START],
+            files->objects[FOREIGN_DRIVER_TEST_WARNING],
+        };
+        const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "warning_unref", arguments, BUSTER_ARRAY_LENGTH(arguments), arena);
+        foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, ": warning: plain warning text") &&
+                                       !foreign_driver_test_contains(diagnostic, "deprecated"),
+                            "an unreferenced tied warning does not print; the plain one does", diagnostic.pointer);
+    }
+    {
+        // --no-fatal-warnings last restores the default.
+        char* arguments[] = {
+            (char*)"--fatal-warnings",
+            (char*)"--no-fatal-warnings",
+            files->objects[FOREIGN_DRIVER_TEST_WARNING_CALLER],
+            files->objects[FOREIGN_DRIVER_TEST_WARNING],
+        };
+        foreign_driver_test_invoke(tally, directory, "warning_no_fatal", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+    }
+}
+
 // Single-dash long options (#5023, GNU ld's getopt_long_only): every spelling below links the start fixture and
 // produces the double-dash form's bytes. -export-dynamic is the one gcc/clang -rdynamic passes.
 static void foreign_driver_test_single_dash(ForeignTestTally* tally, const char* directory, ForeignDriverTestFiles* files, Arena* arena)
@@ -4259,6 +4325,28 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                                                                   BUSTER_ARRAY_LENGTH(missing_arguments), arena);
         foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "required symbol `driver_nosuch' not defined"),
                             "--require-defined refuses an undefined name by name", diagnostic.pointer);
+    }
+    {
+        // -Map/--cref (#5034): the map file carries the memory configuration, the output sections with
+        // their input sections, and driver_pick's cross-reference lines (defined in FIRST, called by CALL).
+        ForeignTestPath map_path;
+        snprintf(map_path, sizeof(map_path), "%s/fdriver_link_map.map", directory);
+        char* arguments[] = {
+            (char*)"-pie",
+            (char*)"-dynamic-linker",
+            interpreter.pointer,
+            files->objects[FOREIGN_DRIVER_TEST_CALL],
+            files->objects[FOREIGN_DRIVER_TEST_FIRST],
+            (char*)"-Map",
+            map_path,
+            (char*)"--cref",
+        };
+        foreign_driver_test_invoke(tally, directory, "link_map", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+        const String8 map = foreign_test_read(arena, map_path);
+        foreign_test_expect(tally, foreign_driver_test_contains(map, "Memory Configuration") && foreign_driver_test_contains(map, ".text") &&
+                                         foreign_driver_test_contains(map, "fdriver_first") && foreign_driver_test_contains(map, "Cross Reference Table") &&
+                                         foreign_driver_test_contains(map, "driver_pick"),
+                            "the map file carries sections, inputs and the cref table", map.pointer);
     }
     {
         // --sysroot (#4983): a script's absolute member resolves under the sysroot directory, which here is
@@ -5907,6 +5995,7 @@ static bool foreign_driver_test(const char* directory, Arena* arena, bool cross_
         foreign_driver_test_exit(&tally, directory, &files, arena);
         foreign_driver_test_strings(&tally, directory, &files, arena);
         foreign_driver_test_dynamic(&tally, directory, &files, arena, system, runtime.loader_path);
+        foreign_driver_test_warnings(&tally, directory, &files, arena);
         foreign_driver_test_single_dash(&tally, directory, &files, arena);
         foreign_driver_test_build_id(&tally, directory, &files, arena);
         foreign_driver_test_execstack(&tally, directory, &files, arena);

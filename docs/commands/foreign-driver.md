@@ -68,7 +68,11 @@ requirements. [Command index](README.md).
   stands undefined (`required symbol 'SYM' not defined`, as GNU ld words
   it); `--undefined-version` is taken without effect and
   `--no-undefined-version` turns the needed libraries' check on (#5034).
-  In a `-T` script, a section whose `AT`
+  `-Map FILE`, `--print-map` and `--cref`
+  write GNU ld's map after a successful link (#5034): memory configuration,
+  output sections with their input sections, discarded input sections, and
+  the cross-reference table with `--cref`; the format is an approximation of
+  GNU ld's, for diagnostics. In a `-T` script, a section whose `AT`
   breaks the LMA delta of the sections before it starts its own `PT_LOAD`
   with `p_paddr` its LMA and a VMA-congruent file offset, and keeps its
   flags (#5054).
