@@ -2,8 +2,8 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
 // Tier 1's machine consumer for a general CFG (#140): a selected plan whose blocks branch anywhere, with loops, and
-// whose joins have phis. tier1_emit.c includes it after its straight-line helpers, and tier1_emit_function sends here
-// every function that isn't a phi-free straight-line chain, which keeps the straight-line consumer.
+// whose joins have phis. tier1_emit.c includes it after its shared helpers, and tier1_emit_function sends every
+// function here: the straight-line consumer that took phi-free chains was retired (#5002).
 //
 // The plan becomes tier1_cfg.c's problem. Node n's effective uses are at base + 2n and its definition at the next
 // position, with a required use there (the instruction writes a register). A phi is defined at its block's start, its
@@ -16,7 +16,7 @@
 // and the problem that prefers callee-saved registers for values live across a call (tier1_emit_cfg_preference).
 //
 // The records, block by block in layout order: the entry's prologue, then at each block's start its single incoming
-// edge's moves where tier1_cfg placed them there; each node as the straight-line consumer emits it (its fragment
+// edge's moves where tier1_cfg placed them there; each node by tier1_emit.c's shared helpers (its fragment
 // transitions at both phases, its selected records, a call's saves and argument moves, a return's epilogue); then the
 // block's terminator. A jump's edge moves go before it. A conditional branch's go at its successors' starts or, for a
 // split critical edge, in a stub after the branch: the edge's moves, then a jump to the successor. A jump to the
@@ -30,8 +30,7 @@
 // locations are tier1_cfg's: registers, the values' spill slots and the classes' temporary slots, frame rows after the
 // call saves'. A spill slot's frame lifetime is its value's intervals' hull, a phi's widened to its predecessors' ends,
 // where its edges write it; two slots share a frame row only where their values are never live at once. Fixed ranges
-// and splits don't arise: calls and the fixed registers' sequences save live registers in rows of their own, as in the
-// straight-line consumer.
+// and splits don't arise: calls and the fixed registers' sequences save live registers in rows of their own.
 //
 // Its values are general registers' and AVX-512's masks (#179), the opmask class's, in k1 to k7 with k0 the class's
 // scratch for moves, which kmov makes at the mask's width: between opmask registers and to and from their slots. No
@@ -64,57 +63,6 @@
 // The most records tier1_emit_cfg_row writes for one machine row (#141): a move into place of each operand, the row's own
 // records and its result's move, and a store and a load of each of k1 to k7 it borrows, past every node's share.
 #define BUSTER_TIER1_EMIT_ROW_RECORDS (BUSTER_TIER0_OPERATION_OPERANDS + BUSTER_TIER0_OPERATION_RECORDS + 1 + 2 * 7)
-
-// Whether the function is a straight-line chain without phis, the straight-line consumer's: every block but the last
-// jumps to the next, and the last returns, traps or is an empty self-loop.
-static bool tier1_emit_cfg_chain(const Tier1SelectPlan* plan)
-{
-    const IrFunction* function = plan->function;
-    bool chain = true;
-    for (uint32_t block = 0; chain && block < function->block_count; block += 1)
-    {
-        const uint32_t last = function->block_offsets[block + 1] - 1;
-        const bool final = block + 1 == function->block_count;
-        const bool sink = function->op[last] == IR_BR && function->a[last] == block && function->block_offsets[block] == last;
-        const bool terminal = function->op[last] == IR_RET || function->op[last] == IR_UNREACHABLE || sink;
-        chain = final ? terminal : function->op[last] == IR_BR && function->a[last] == block + 1;
-    }
-    // A phi needs edge moves, a frame object's address the frame's layout of it, a symbol's its reference, a narrow
-    // parameter or one after other instructions the entry's definitions: the CFG consumer's. A division and a shift by a
-    // register stay the CFG consumer's too, which keeps their functions' code as it was before both consumers saved
-    // fixed registers (tier1_emit_fixed); a division by a constant's reciprocal takes them in either consumer.
-    // Labels' symbols, which the CFG consumer defines at their blocks (tier1_emit_cfg_labels), make a function its own too,
-    // and so does a variadic definition, whose prologue fills its register save area (tier1_emit_cfg_frame_flags).
-    chain &= function->label_count == 0 && !function->variadic && function->parameter_passed == 0;
-    // A vector (#141) needs the vector class's allocation at its width: a function with one is the CFG consumer's, which
-    // one scan of it says, by the path that planned it.
-    chain &= !ir_function_has_vectors(function);
-    bool prefix = true;
-    for (uint32_t node = 0; chain && node < function->instruction_count; node += 1)
-    {
-        const uint32_t op = function->op[node];
-        const uint32_t type = function->type[node];
-        const bool narrow = type == IR_I1 || type == IR_I8 || type == IR_I16;
-        const uint8_t rule = plan->covered[node] ? TIER1_RULE_NONE : plan->patterns[node].rule;
-        // A mask, and a mask's store, need the opmask class's allocation (#179), and a floating value, its operations and
-        // its comparison the vector class's (#141).
-        const bool mask = tier1_select_mask_width(type) != 0 || tier1_select_mask_rule(rule);
-        // A long double's (#141) needs the CFG consumer's frame objects of values.
-        const bool floating = tier1_select_float_width(type) != 0 || tier1_select_float_rule(rule) || tier1_select_x87_node(function, node);
-        // Arguments past their classes' registers, and parameters past them, which the CFG consumer's entry loads, are its
-        // own (#141).
-        const bool stacked = (op == IR_CALL && tier1_select_call_stack_bytes(function, &function->calls[function->b[node]]) != 0) ||
-                             (op == IR_PARAM && tier1_select_parameter_place(function, function->a[node]).kind == BUSTER_TIER1_PLACE_STACK);
-        // The dynamic stack's operations need the CFG consumer's frame pointer and call areas (#141).
-        const bool dynamic = op == IR_ALLOCA || op == IR_STACK_SAVE || op == IR_STACK_RESTORE;
-        // A machine row (#141) is the CFG consumer's (tier1_emit_cfg_row).
-        chain = op != IR_PHI && op != IR_STACK_ADDR && op != IR_LIFETIME && op != IR_SYMBOL_ADDR && op != IR_CALL_INDIRECT && (op != IR_PARAM || (prefix && !narrow)) && rule != TIER1_RULE_DIVIDE && !dynamic &&
-                (op != IR_CALL || (function->calls[function->b[node]].abi == 0 && function->calls[function->b[node]].row == 0 && function->calls[function->b[node]].body == 0)) &&
-                rule != TIER1_RULE_SHIFT && !mask && !floating && !stacked;
-        prefix &= op == IR_PARAM;
-    }
-    return chain;
-}
 
 // The callee-saved registers that values live across a call may take (tier1_emit_cfg_preference): rbp among them where the
 // frame keeps no frame pointer in it (#1116), which the frame's reservations say before allocation.
@@ -4662,7 +4610,7 @@ static inline __attribute__((always_inline)) Tier1EmitError tier1_emit_cfg_recor
     Tier1SelectCode* code = &emitted->code;
     Tier1EmitBuffer buffer = { .capacity = (uint32_t)capacity, .branch_capacity = (uint32_t)branch_capacity };
     Tier1SelectRequests requests = { 0 };
-    // The emitter's view by node, as the straight-line consumer keeps it, and the allocation with its spill ids by node,
+    // The emitter's view by node, and the allocation with its spill ids by node,
     // which the shared helpers read.
     Tier1EmitTransitions transitions = { 0 };
     Tier1Allocation view = *allocation;

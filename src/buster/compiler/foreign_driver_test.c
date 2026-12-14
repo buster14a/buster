@@ -49,6 +49,8 @@ typedef enum ForeignDriverTestFixture
     FOREIGN_DRIVER_TEST_NOTE,
     FOREIGN_DRIVER_TEST_IFUNC_LIB,
     FOREIGN_DRIVER_TEST_IFUNC_LIB_MAIN,
+    FOREIGN_DRIVER_TEST_WARNING,
+    FOREIGN_DRIVER_TEST_WARNING_CALLER,
     FOREIGN_DRIVER_TEST_EXECSTACK,
     FOREIGN_DRIVER_TEST_EXECSTACK_PLAIN,
     FOREIGN_DRIVER_TEST_WRAP_MAIN,
@@ -141,6 +143,21 @@ static const ForeignDriverTestSource foreign_driver_test_sources[FOREIGN_DRIVER_
         .name = "fdriver_ifunc_lib_main",
         .text = ".section .text.start,\"ax\",@progbits\n.globl _start\n.type _start,@function\n_start:\n"
                 "call lib_entry\nmov %eax,%edi\nmov $60,%eax\nsyscall\n.size _start,.-_start\n"
+                ".section .note.GNU-stack,\"\",@progbits\n",
+    },
+    // A .gnu.warning.myfn tied warning and a plain .gnu.warning (#5035), beside the symbol it warns about.
+    [FOREIGN_DRIVER_TEST_WARNING] = {
+        .name = "fdriver_warning",
+        .text = ".section .gnu.warning.myfn,\"\",@progbits\n.string \"myfn is deprecated, use myfn2\"\n"
+                ".section .gnu.warning,\"\",@progbits\n.string \"plain warning text\"\n"
+                ".text\n.globl myfn\n.type myfn,@function\nmyfn:\nret\n.size myfn,.-myfn\n"
+                ".section .note.GNU-stack,\"\",@progbits\n",
+    },
+    // A caller of the warned symbol.
+    [FOREIGN_DRIVER_TEST_WARNING_CALLER] = {
+        .name = "fdriver_warning_caller",
+        .text = ".section .text.start,\"ax\",@progbits\n.globl _start\n.type _start,@function\n_start:\n"
+                "call myfn\nmov $42,%edi\nmov $60,%eax\nsyscall\n.size _start,.-_start\n"
                 ".section .note.GNU-stack,\"\",@progbits\n",
     },
     // A group without GRP_COMDAT (buster#5048): the same signature in both objects below, so only its COMDAT-ness
@@ -2838,6 +2855,55 @@ static void foreign_driver_test_shared_ifunc(ForeignTestTally* tally, const char
     }
 }
 
+// .gnu.warning sections (#5035): a tied warning prints once at its reference, a plain one on load, and
+// --fatal-warnings fails the link after printing, writing nothing.
+static void foreign_driver_test_warnings(ForeignTestTally* tally, const char* directory, ForeignDriverTestFiles* files, Arena* arena)
+{
+    {
+        char* arguments[] = {
+            (char*)"--fatal-warnings",
+            files->objects[FOREIGN_DRIVER_TEST_WARNING_CALLER],
+            files->objects[FOREIGN_DRIVER_TEST_WARNING],
+        };
+        const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "warning_fatal", arguments, BUSTER_ARRAY_LENGTH(arguments), arena);
+        foreign_test_expect(tally,
+                            foreign_driver_test_contains(diagnostic, "in function `_start':") &&
+                                foreign_driver_test_contains(diagnostic, ": warning: myfn is deprecated, use myfn2") &&
+                                foreign_driver_test_contains(diagnostic, ": warning: plain warning text"),
+                            "--fatal-warnings prints the tied and plain warnings, then fails", diagnostic.pointer);
+        foreign_driver_test_invoke(tally, directory, "warning_fatal_refused", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), false, 0, arena);
+    }
+    {
+        char* arguments[] = {
+            files->objects[FOREIGN_DRIVER_TEST_WARNING_CALLER],
+            files->objects[FOREIGN_DRIVER_TEST_WARNING],
+        };
+        foreign_driver_test_invoke(tally, directory, "warning_plain_link", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+    }
+    {
+        // No reference to myfn: the tied warning stays silent, the plain one still prints (and fails the link).
+        char* arguments[] = {
+            (char*)"--fatal-warnings",
+            files->objects[FOREIGN_DRIVER_TEST_START],
+            files->objects[FOREIGN_DRIVER_TEST_WARNING],
+        };
+        const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "warning_unref", arguments, BUSTER_ARRAY_LENGTH(arguments), arena);
+        foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, ": warning: plain warning text") &&
+                                       !foreign_driver_test_contains(diagnostic, "deprecated"),
+                            "an unreferenced tied warning does not print; the plain one does", diagnostic.pointer);
+    }
+    {
+        // --no-fatal-warnings last restores the default.
+        char* arguments[] = {
+            (char*)"--fatal-warnings",
+            (char*)"--no-fatal-warnings",
+            files->objects[FOREIGN_DRIVER_TEST_WARNING_CALLER],
+            files->objects[FOREIGN_DRIVER_TEST_WARNING],
+        };
+        foreign_driver_test_invoke(tally, directory, "warning_no_fatal", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+    }
+}
+
 // Single-dash long options (#5023, GNU ld's getopt_long_only): every spelling below links the start fixture and
 // produces the double-dash form's bytes. -export-dynamic is the one gcc/clang -rdynamic passes.
 static void foreign_driver_test_single_dash(ForeignTestTally* tally, const char* directory, ForeignDriverTestFiles* files, Arena* arena)
@@ -5335,6 +5401,52 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
         foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "unsupported linker option"),
                             "a malformed max-page-size is refused", diagnostic.pointer);
     }
+    {
+        // --sysroot (#5046): -L=/opt/libs and -L$SYSROOT/opt/libs search under the sysroot, and a script
+        // inside it resolves its absolute member there too.
+        char sysroot[BUSTER_FOREIGN_TEST_PATH_BYTES];
+        char opt[BUSTER_FOREIGN_TEST_PATH_BYTES];
+        char libs[BUSTER_FOREIGN_TEST_PATH_BYTES];
+        snprintf(sysroot, sizeof(sysroot), "%s/sysroot", directory);
+        snprintf(opt, sizeof(opt), "%s/opt", sysroot);
+        snprintf(libs, sizeof(libs), "%s/libs", opt);
+        const bool made = (mkdir(sysroot, 0755) == 0 || errno == EEXIST) && (mkdir(opt, 0755) == 0 || errno == EEXIST) &&
+                          (mkdir(libs, 0755) == 0 || errno == EEXIST);
+        const char* const members[] = { "fdriver_first.o" };
+        char* archive = made ? foreign_test_archive(directory, "sysroot/opt/libs/libsysrootpick.a", members, BUSTER_ARRAY_LENGTH(members), false, arena) :
+                               NULL;
+        foreign_test_expect(tally, archive != NULL, "build the sysroot library archive", 0);
+        char sysroot_arg[BUSTER_FOREIGN_TEST_PATH_BYTES + 16];
+        char script_path[BUSTER_FOREIGN_TEST_PATH_BYTES];
+        snprintf(sysroot_arg, sizeof(sysroot_arg), "--sysroot=%s", sysroot);
+        snprintf(script_path, sizeof(script_path), "%s/script.ld", opt);
+        static const char script_text[] = "INPUT ( \"/opt/libs/libsysrootpick.a\" )\n";
+        const bool scripted = archive != NULL && foreign_test_write(script_path, script_text, sizeof(script_text) - 1);
+        foreign_test_expect(tally, scripted, "write the sysroot script", 0);
+        {
+            char* arguments[] = {
+                (char*)"-L=/opt/libs",
+                sysroot_arg,
+                files->objects[FOREIGN_DRIVER_TEST_CALL],
+                (char*)"-lsysrootpick",
+            };
+            foreign_driver_test_invoke(tally, directory, "sysroot_equals_dir", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+            char* dollar[] = {
+                (char*)"-L$SYSROOT/opt/libs",
+                sysroot_arg,
+                files->objects[FOREIGN_DRIVER_TEST_CALL],
+                (char*)"-lsysrootpick",
+            };
+            foreign_driver_test_invoke(tally, directory, "sysroot_dollar_dir", "-o", dollar, BUSTER_ARRAY_LENGTH(dollar), true, 42, arena);
+            char* inside[] = {
+                sysroot_arg,
+                files->objects[FOREIGN_DRIVER_TEST_CALL],
+                script_path,
+            };
+            foreign_driver_test_invoke(tally, directory, "sysroot_script_inside", "-o", inside, BUSTER_ARRAY_LENGTH(inside), true, 42, arena);
+        }
+    }
+
     // #5034's second tranche: muldefs (the first definition wins), stack-size, separate-code, common-page-size,
     // discard locals and exclude-libs, each as GNU ld does it.
     {
@@ -5895,6 +6007,7 @@ static bool foreign_driver_test(const char* directory, Arena* arena, bool cross_
         foreign_driver_test_strings(&tally, directory, &files, arena);
         foreign_driver_test_dynamic(&tally, directory, &files, arena, system, runtime.loader_path);
         foreign_driver_test_shared_ifunc(&tally, directory, &files, arena);
+        foreign_driver_test_warnings(&tally, directory, &files, arena);
         foreign_driver_test_single_dash(&tally, directory, &files, arena);
         foreign_driver_test_build_id(&tally, directory, &files, arena);
         foreign_driver_test_execstack(&tally, directory, &files, arena);
