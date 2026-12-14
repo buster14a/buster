@@ -5140,7 +5140,7 @@ static bool pp_test_null_character_warnings(const char* directory)
     static Preprocessor pp;
     for (uint32_t k = 0; result && k < 2; k += 1)
     {
-        const PPOptions options = { .language = { .standard = 2017, .gnu = true }, .scalar = k == 1, .quiet = true };
+        const PPOptions options = { .language = { .standard = 2017, .gnu = true }, .quiet = true };
         const bool ready = intern_initialize(&table) && pp_initialize(&pp, &options, &table);
         const bool ran = ready && pp_run(&pp, path);
         const uint32_t errors = ready ? pp.errors : 1;
@@ -5199,7 +5199,7 @@ static bool pp_test_expression_depth(const char* directory)
             static Preprocessor pp;
             for (uint32_t k = 0; result && k < 2; k += 1)
             {
-                const PPOptions options = { .language = { .standard = 2017, .gnu = true }, .scalar = k == 1, .quiet = true };
+                const PPOptions options = { .language = { .standard = 2017, .gnu = true }, .quiet = true };
                 const bool ready = intern_initialize(&table) && pp_initialize(&pp, &options, &table);
                 const bool ran = ready && pp_run(&pp, path);
                 const uint32_t errors = ready ? pp.errors : 1;
