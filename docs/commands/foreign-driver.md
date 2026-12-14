@@ -34,7 +34,9 @@ requirements. [Command index](README.md).
   files (the system's `crt1.o` or `rcrt1.o`, by identity, then `libc.a`'s
   `__libc_start_main`), which applies their `IRELATIVE` relocations, or
   `--startup-applies-irelative` says the program's own does. It keeps the
-  inputs' DWARF (`foreign_debug.c`), which `-S` and `-s` leave out. It takes
+  inputs' DWARF (`foreign_debug.c`), which `-S` and `-s` leave out and which
+  `--compress-debug-sections=none` leaves uncompressed as written (a
+  compressor is refused by name, #5034). It takes
   GCC's `collect2` LTO plugin options (`-plugin` for `liblto_plugin.so` or
   `LLVMgold.so`, and `-plugin-opt=...`) when no input needs the plugin, and
   refuses a direct object or loaded archive member that is a slim LTO object

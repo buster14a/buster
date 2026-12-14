@@ -194,6 +194,16 @@ static bool linker_options_parse(LinkerOptions* options, int count, char** argum
             options->error = argument;
         }
     }
+    else if (strncmp(argument, "--compress-debug-sections", 25) == 0)
+    {
+        // --compress-debug-sections (#5034): =none is the output already (debug sections are written
+        // uncompressed, decompressed inputs aside); a compressor this tree doesn't carry is refused by name.
+        const char* equals = strchr(argument, '=');
+        if (equals == NULL || strcmp(equals + 1, "none") != 0)
+        {
+            options->error = argument;
+        }
+    }
     else if (strcmp(argument, "--build-id") == 0 || strcmp(argument, "--eh-frame-hdr") == 0 || strcmp(argument, "--hash-style=gnu") == 0 ||
              strcmp(argument, "--fatal-warnings") == 0 || strcmp(argument, "--no-warn-rwx-segments") == 0 || strcmp(argument, "--discard-none") == 0)
     {
