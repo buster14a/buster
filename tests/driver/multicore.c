@@ -242,6 +242,7 @@ static bool read_report(MulticoreReport* report, unsigned lanes)
 
 static bool compile(const char* compiler, unsigned lanes, bool scalar, bool multiple, bool object, bool perturb, MulticoreReport* report)
 {
+    (void)scalar;
     char number[16];
     snprintf(number, sizeof(number), "%u", lanes);
     char* arguments[32];
