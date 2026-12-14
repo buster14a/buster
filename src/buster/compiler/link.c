@@ -1944,7 +1944,12 @@ static __attribute__((unused)) bool link_check_target(const Link* link, AtomId a
         const bool through_got = kind == BUSTER_LINK_FIXUP_CALL_GOT || kind == BUSTER_LINK_FIXUP_LOAD_GOT || kind == BUSTER_LINK_FIXUP_GOTPCREL || kind == BUSTER_LINK_FIXUP_GOTTPOFF ||
                                  kind == BUSTER_LINK_FIXUP_GOTPC32 || kind == BUSTER_LINK_FIXUP_GOT64 || kind == BUSTER_LINK_FIXUP_GOTPC64 || kind == BUSTER_LINK_FIXUP_PLTOFF64;
         const bool call = kind == BUSTER_LINK_FIXUP_CALL && (flags & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_FUNCTION;
-        valid = through_got || kind == BUSTER_LINK_FIXUP_TLSGD || kind == BUSTER_LINK_FIXUP_ABS64 || call;
+        // A position-dependent executable reaches an imported function by its address through a canonical PLT
+        // entry (#4950); the writer refuses the same shapes in a PIE, where no canonical entry is made.
+        const bool canonical = (kind == BUSTER_LINK_FIXUP_PC32 || kind == BUSTER_LINK_FIXUP_PC64 || kind == BUSTER_LINK_FIXUP_ABS32 ||
+                                kind == BUSTER_LINK_FIXUP_ABS32S) &&
+                               (flags & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_FUNCTION;
+        valid = through_got || kind == BUSTER_LINK_FIXUP_TLSGD || kind == BUSTER_LINK_FIXUP_ABS64 || call || canonical;
     }
     return valid;
 }
@@ -2192,7 +2197,10 @@ static inline __attribute__((always_inline)) LinkError link_check_fixup_batches(
             const __mmask8 shared = _mm512_test_epi64_mask(facts, _mm512_set1_epi64(BUSTER_LINK_TARGET_SHARED));
             const __mmask8 call = _mm512_cmpeq_epi64_mask(kind, _mm512_set1_epi64(BUSTER_LINK_FIXUP_CALL)) &
                                   _mm512_test_epi64_mask(facts, _mm512_set1_epi64(BUSTER_LINK_TARGET_FUNCTION));
-            const __mmask8 reaches_shared = link_check_in_set(kind, shared_reaching_kinds) | call;
+            const __mmask8 canonical_kinds = link_check_in_set(kind, (1ull << BUSTER_LINK_FIXUP_PC32) | (1ull << BUSTER_LINK_FIXUP_PC64) |
+                                                                 (1ull << BUSTER_LINK_FIXUP_ABS32) | (1ull << BUSTER_LINK_FIXUP_ABS32S));
+            const __mmask8 canonical = canonical_kinds & _mm512_test_epi64_mask(facts, _mm512_set1_epi64(BUSTER_LINK_TARGET_FUNCTION));
+            const __mmask8 reaches_shared = link_check_in_set(kind, shared_reaching_kinds) | call | canonical;
             const __mmask8 pooled = _mm512_test_epi64_mask(facts, _mm512_set1_epi64(BUSTER_LINK_TARGET_POOLED));
             const __mmask8 merged = shared_atom | (placed & _mm512_cmpeq_epi64_mask(target_unit, shared_unit));
             const __mmask8 same_unit = placed & (unwind_pool | _mm512_cmpeq_epi64_mask(target_unit, own_unit));
