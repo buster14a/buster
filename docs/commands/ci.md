@@ -717,7 +717,7 @@ These are schedule predictions, not a candidate's measured time. The tables'
 predicts 1,167 s on a 9V45 (0.65 of an 8370C), and its longest shard measured
 924 to 1,076 s. The shard counts stayed 4. Each configuration's shards 2 to 4
 wait for item 1's product, so an item more costs 4 to 8 runner-minutes for the
-wait and its setup. With the new deal, MSan, whose product takes 450 to 560 s,
+wait and its setup. With the new deal, MSan, whose suites start 413 to 564 s in,
 should end the sanitizer rows within about 100 s of the others. A fifth plain
 item would take 55 to 65 s off a pull request, the 429.1 s plan falling to
 345.0 s, for about 5 runner-minutes more, an eighth of its 45. The
