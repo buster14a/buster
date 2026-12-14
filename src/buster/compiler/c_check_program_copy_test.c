@@ -49,7 +49,7 @@ static void check_test_program_copy_shape(CheckTest* test, uint32_t size, bool v
         const CheckProgramOptions options = { .initializers = &plans, .asms = &asms, .identifiers = &identifiers };
         ready = ready && check_program(&program, &parser, &input, &stream, &types.table, options, &input_arena, &scratch) &&
                 check_program_emit(&code, &program, &parser, &identifiers, (LinkCapacity){ 0 },
-                                   &output, &bytes, &scratch, NULL, NULL, false, true);
+                                   &output, &bytes, &scratch, NULL, false, true);
         char description[160];
         snprintf(description, sizeof(description), "%u-byte copies lower, validate and encode by the %s path", size, path == 0 ? "scalar" : "vector");
         check_test_expect(test, ready && code.lowered.count == 3, description);

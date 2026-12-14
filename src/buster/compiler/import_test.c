@@ -622,7 +622,7 @@ static bool import_test_round_trips(uint64_t seed, Arena* arena)
 #endif
 // ---------------------------------------------------------------------------------------------------------------------
 // Files made by hand
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK
 #define BUSTER_IMPORT_TEST_MAX_SECTIONS 48
 #define BUSTER_IMPORT_TEST_MAX_SYMBOLS 48
 #define BUSTER_IMPORT_TEST_MAX_RELOCATIONS 24
@@ -1996,8 +1996,9 @@ static bool import_test_objects(Arena* arena)
         const uint64_t call = f->contents[IMPORT_TEST_RELA_TEXT] + (uint64_t)test->call * sizeof(Elf64_Rela);
         const uint64_t call_got = f->contents[IMPORT_TEST_RELA_TEXT] + (uint64_t)test->call_got * sizeof(Elf64_Rela);
         const uint32_t symbols = test->symbols.count;
-        import_test_case(&tally, o, f, "a relocation type the representation doesn't have", call + offsetof(Elf64_Rela, r_info), 8, ELF64_R_INFO(test->callee, R_X86_64_GOT32),
-                         import_test_result(IMPORT_ERROR_UNSUPPORTED, call, IMPORT_TEST_RELA_TEXT, 0, test->call, R_X86_64_GOT32), arena);
+        // Type 45 (CODE_4_GOTPCREL) has no kind even since the small-field kinds arrived (#5030).
+        import_test_case(&tally, o, f, "a relocation type the representation doesn't have", call + offsetof(Elf64_Rela, r_info), 8, ELF64_R_INFO(test->callee, 45),
+                         import_test_result(IMPORT_ERROR_UNSUPPORTED, call, IMPORT_TEST_RELA_TEXT, 0, test->call, 45), arena);
         import_test_case(&tally, o, f, "a symbol past the table", call + offsetof(Elf64_Rela, r_info), 8, ELF64_R_INFO(symbols + 7, R_X86_64_PLT32),
                          import_test_result(IMPORT_ERROR_BOUNDS, call, IMPORT_TEST_RELA_TEXT, symbols + 7, test->call, 0), arena);
         import_test_case(&tally, o, f, "symbol 0", call + offsetof(Elf64_Rela, r_info), 8, ELF64_R_INFO(0, R_X86_64_PLT32),
@@ -3965,9 +3966,9 @@ static ImportTestFile import_test_names_last(const ImportTestFile* base, Arena* 
 #define BUSTER_IMPORT_TEST_OBJECT_MUTATIONS 20000
 // The digest of seed 1's reads: what the exact reader, a record at a time, gave for each before it went (#3453);
 // allocated notes read as rodata since (#4993), and mutations landing on R_X86_64_GOTOFF64/GOTPC32/GOT64/GOTPC64/
-// PLTOFF64 now read as fixups of the new kinds where the reader refused the type before (#4948).
-// Mutations landing on R_X86_64_GOTPC32_TLSDESC/R_X86_64_TLSDESC_CALL read as fixups of their kinds too (#4944).
-#define BUSTER_IMPORT_TEST_OBJECT_MUTATIONS_DIGEST 0x42209f6a0b5dc1beull
+// PLTOFF64 now read as fixups of the new kinds where the reader refused the type before (#4948), and the
+// small-field kinds and GOT32 read as fixups too (#5030).
+#define BUSTER_IMPORT_TEST_OBJECT_MUTATIONS_DIGEST 0x5f7af6f9e0669860ull
 // How many records of each table a changed object gets room for when import_object_capacity can't count them.
 #define BUSTER_IMPORT_TEST_OBJECT_ROOM 4096
 

@@ -2477,7 +2477,7 @@ static const char* const link_test_program_directories[BUSTER_LINK_TEST_PROGRAMS
     "libc-defaults",
     "libc-units-no-sizes",
 };
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE || BUSTER_UNIT == BUSTER_UNIT_DYNAMIC
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 static void link_test_program_options(LinkProgramOptions* options, uint64_t seed, uint32_t functions)
 {
     const LinkProgramOptions defaults = link_program_default_options();
@@ -2533,7 +2533,7 @@ static const char* const link_test_shared_directories[BUSTER_LINK_TEST_SHARED_PR
     "shared-defaults",
     "shared-units-no-sizes",
 };
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_DYNAMIC
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK
 static void link_test_shared_options(LinkProgramOptions* options, uint64_t seed, uint32_t functions)
 {
     LinkProgramOptions sets[BUSTER_LINK_TEST_PROGRAMS];
@@ -2658,6 +2658,8 @@ static bool link_test_programs(uint64_t seed, uint32_t functions)
             const uint32_t imported = (1u << BUSTER_LINK_FIXUP_TLSGD) | (1u << BUSTER_LINK_FIXUP_TLSLD) | (1u << BUSTER_LINK_FIXUP_DTPOFF32) |
                                       (1u << BUSTER_LINK_FIXUP_TPOFF64) | (1u << BUSTER_LINK_FIXUP_DTPOFF64) | (1u << BUSTER_LINK_FIXUP_GOTPC32) |
                                       (1u << BUSTER_LINK_FIXUP_GOT64) | (1u << BUSTER_LINK_FIXUP_GOTPC64) | (1u << BUSTER_LINK_FIXUP_GOTOFF64) |
+                                      (1u << BUSTER_LINK_FIXUP_PLTOFF64) | (1u << BUSTER_LINK_FIXUP_ABS8) | (1u << BUSTER_LINK_FIXUP_ABS16) |
+                                      (1u << BUSTER_LINK_FIXUP_PC8) | (1u << BUSTER_LINK_FIXUP_PC16) | (1u << BUSTER_LINK_FIXUP_GOT32);
                                       (1u << BUSTER_LINK_FIXUP_PLTOFF64) | (1u << BUSTER_LINK_FIXUP_GOTPC32_TLSDESC) |
                                       (1u << BUSTER_LINK_FIXUP_TLSDESC_CALL);
             // A shared library has no local-exec access.
@@ -2753,6 +2755,11 @@ static const char* const link_test_relocations[BUSTER_LINK_FIXUP_KINDS] = {
     [BUSTER_LINK_FIXUP_GOTPC64] = "R_X86_64_GOTPC64",
     [BUSTER_LINK_FIXUP_GOTOFF64] = "R_X86_64_GOTOFF64",
     [BUSTER_LINK_FIXUP_PLTOFF64] = "R_X86_64_PLTOFF64",
+    [BUSTER_LINK_FIXUP_ABS8] = "R_X86_64_8",
+    [BUSTER_LINK_FIXUP_ABS16] = "R_X86_64_16",
+    [BUSTER_LINK_FIXUP_PC8] = "R_X86_64_PC8",
+    [BUSTER_LINK_FIXUP_PC16] = "R_X86_64_PC16",
+    [BUSTER_LINK_FIXUP_GOT32] = "R_X86_64_GOT32",
     [BUSTER_LINK_FIXUP_GOTPC32_TLSDESC] = "R_X86_64_GOTPC32_TLSDESC",
     [BUSTER_LINK_FIXUP_TLSDESC_CALL] = "R_X86_64_TLSDESC_CALL",
 };

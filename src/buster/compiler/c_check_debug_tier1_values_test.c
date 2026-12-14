@@ -490,32 +490,41 @@ static bool check_debug_tier1_values_same_code(String8 debug, String8 plain, uin
     const ExecutableTestImage images[] = { executable_test_image_of(debug, type), executable_test_image_of(plain, type) };
     const String8 files[] = { debug, plain };
     bool same = images[0].valid && images[1].valid && images[0].header->e_entry == images[1].header->e_entry;
-    uint32_t counts[2] = { 0 };
     bool text = false;
-    for (uint32_t side = 0; same && side < 2; side += 1)
+    // The allocated sections but the build ID's, paired in their order: a name may repeat (two .note.ABI-tag
+    // sections, #5052), so each pair must have one name as well as one shape and the same bytes.
+    uint32_t at[2] = { 1, 1 };
+    bool ended = false;
+    while (same && !ended)
     {
-        const ExecutableTestImage* image = images + side;
-        for (uint32_t s = 1; same && s < image->header->e_shnum; s += 1)
+        const Elf64_Shdr* sections[2] = { NULL, NULL };
+        for (uint32_t side = 0; side < 2; side += 1)
         {
-            const Elf64_Shdr* section = image->section_headers + s;
-            const char* name = image->names + section->sh_name;
-            if ((section->sh_flags & SHF_ALLOC) != 0 && strcmp(name, ".note.gnu.build-id") != 0)
+            const ExecutableTestImage* image = images + side;
+            while (sections[side] == NULL && at[side] < image->header->e_shnum)
             {
-                const Elf64_Shdr* other = executable_test_section(images + (side ^ 1), name);
-                counts[side] += 1;
-                same = other != NULL && section->sh_type == other->sh_type && section->sh_flags == other->sh_flags && section->sh_addr == other->sh_addr &&
-                       section->sh_size == other->sh_size && section->sh_addralign == other->sh_addralign && section->sh_entsize == other->sh_entsize;
-                if (same && section->sh_type != SHT_NOBITS)
-                {
-                    same = section->sh_offset <= files[side].length && section->sh_size <= files[side].length - section->sh_offset &&
-                           other->sh_offset <= files[side ^ 1].length && other->sh_size <= files[side ^ 1].length - other->sh_offset &&
-                           memcmp(files[side].pointer + section->sh_offset, files[side ^ 1].pointer + other->sh_offset, section->sh_size) == 0;
-                }
-                text = text || (same && strcmp(name, ".text") == 0 && section->sh_size != 0);
+                const Elf64_Shdr* section = image->section_headers + at[side];
+                const char* name = image->names + section->sh_name;
+                at[side] += 1;
+                sections[side] = (section->sh_flags & SHF_ALLOC) != 0 && strcmp(name, ".note.gnu.build-id") != 0 ? section : NULL;
             }
         }
+        const Elf64_Shdr* section = sections[0];
+        const Elf64_Shdr* other = sections[1];
+        ended = section == NULL || other == NULL;
+        same = (section == NULL) == (other == NULL);
+        const char* name = !ended ? images[0].names + section->sh_name : NULL;
+        same = same && (ended || (strcmp(name, images[1].names + other->sh_name) == 0 && section->sh_type == other->sh_type && section->sh_flags == other->sh_flags &&
+                                  section->sh_addr == other->sh_addr && section->sh_size == other->sh_size && section->sh_addralign == other->sh_addralign &&
+                                  section->sh_entsize == other->sh_entsize));
+        if (same && !ended && section->sh_type != SHT_NOBITS)
+        {
+            same = section->sh_offset <= files[0].length && section->sh_size <= files[0].length - section->sh_offset && other->sh_offset <= files[1].length &&
+                   other->sh_size <= files[1].length - other->sh_offset && memcmp(files[0].pointer + section->sh_offset, files[1].pointer + other->sh_offset, section->sh_size) == 0;
+        }
+        text = text || (same && !ended && strcmp(name, ".text") == 0 && section->sh_size != 0);
     }
-    return same && text && counts[0] == counts[1];
+    return same && text;
 }
 
 static void check_debug_tier1_values_read(CheckDebugTestTally* tally, const char* program, const char* script, const char* directory, Arena* arena)
@@ -929,9 +938,9 @@ static void check_debug_tier1_inline_test(CheckDebugTestTally* tally, const char
                                 "gdb's backtrace in main's code shows the expanded callees' frames at their calls' lines", report);
         check_debug_test_expect(tally, done && check_debug_tier1_inline_values(transcript.pointer), "gdb shows the expanded callees' parameters' values, each the program's", report);
         check_debug_test_expect(tally, done && check_debug_tier1_inline_locals(transcript.pointer), "gdb shows an expanded callee's local's values, each the program's", report);
-        // The executable keeps both callees' code (its binding resolves every symbol): the inner one's out-of-line code,
-        // its two copies in the outer's and the two in main's.
-        check_debug_tier1_inline_break(tally, program, directory, 5, arena);
+        // The executable is the link of the unit's object (#5001), which leaves out the callees expanded at every call:
+        // the inner one's two copies in main's code, as the objects' link below has them.
+        check_debug_tier1_inline_break(tally, program, directory, 2, arena);
     }
     // A -c -g object (#2541): the callees every call expanded are dead, no code or symbol of theirs, their abstract
     // instances alone; -g changes none of the object's code; linked, gdb shows their frames and breaks at the two copies of
