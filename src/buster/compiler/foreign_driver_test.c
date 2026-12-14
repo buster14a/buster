@@ -3017,6 +3017,40 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
         foreign_test_expect(tally, foreign_driver_test_dynamic_exported(bytes, "driver_pick"), "a static PIE's --export-dynamic exports too", "export_dynamic_static_pie");
     }
     {
+        // --export-dynamic-symbol exports only the named symbol (#5051), joined, separate and single-dash alike.
+        char* joined[] = {
+            (char*)"-pie",
+            files->objects[FOREIGN_DRIVER_TEST_ENTRY],
+            files->objects[FOREIGN_DRIVER_TEST_FIRST],
+            (char*)"--export-dynamic-symbol=driver_pick",
+        };
+        const String8 bytes = foreign_driver_test_invoke(tally, directory, "export_symbol_joined", "-o", joined, BUSTER_ARRAY_LENGTH(joined), true, 19, arena);
+        foreign_test_expect(tally, foreign_driver_test_dynamic_exported(bytes, "driver_pick") && !foreign_driver_test_dynamic_exported(bytes, "driver_alternate"),
+                            "--export-dynamic-symbol=symbol exports it and no other", "export_symbol_joined");
+    }
+    {
+        char* separate[] = {
+            (char*)"-pie",
+            files->objects[FOREIGN_DRIVER_TEST_START],
+            files->objects[FOREIGN_DRIVER_TEST_FIRST],
+            (char*)"-export-dynamic-symbol",
+            (char*)"driver_pick",
+        };
+        const String8 bytes = foreign_driver_test_invoke(tally, directory, "export_symbol_separate", "-o", separate, BUSTER_ARRAY_LENGTH(separate), true, 42, arena);
+        foreign_test_expect(tally, foreign_driver_test_dynamic_exported(bytes, "driver_pick"), "-export-dynamic-symbol symbol (separate, single-dash) exports it", "export_symbol_separate");
+    }
+    {
+        char* listed[] = {
+            (char*)"-pie",
+            files->objects[FOREIGN_DRIVER_TEST_START],
+            files->objects[FOREIGN_DRIVER_TEST_FIRST],
+            (char*)"--export-dynamic-symbol-list",
+            list,
+        };
+        const String8 bytes = foreign_driver_test_invoke(tally, directory, "export_symbol_list", "-o", listed, BUSTER_ARRAY_LENGTH(listed), true, 42, arena);
+        foreign_test_expect(tally, foreign_driver_test_dynamic_exported(bytes, "driver_pick"), "--export-dynamic-symbol-list exports its names", "export_symbol_list");
+    }
+    {
         char* arguments[] = {
             (char*)"-pie",
             files->objects[FOREIGN_DRIVER_TEST_START],
