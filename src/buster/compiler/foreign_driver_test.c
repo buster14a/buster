@@ -1198,8 +1198,11 @@ static void foreign_driver_test_cases(ForeignTestTally* tally, const char* direc
             },
         },
         {
-            .name = "default_static_search",
+            // -static's search picks the same-name archive (19) over the shared library (42); without it the
+            // .so's presence makes the line dynamic (#5050, default_shared_input below).
+            .name = "explicit_static_search",
             .arguments = {
+                (char*)"-static",
                 files->objects[FOREIGN_DRIVER_TEST_CALL],
                 (char*)"-L",
                 (char*)directory,
@@ -1225,6 +1228,7 @@ static void foreign_driver_test_cases(ForeignTestTally* tally, const char* direc
         {
             .name = "static_explicit_dso",
             .arguments = {
+                (char*)"-static",
                 files->objects[FOREIGN_DRIVER_TEST_CALL],
                 files->needed,
             },
@@ -1232,6 +1236,7 @@ static void foreign_driver_test_cases(ForeignTestTally* tally, const char* direc
         {
             .name = "static_dynamic_search_override",
             .arguments = {
+                (char*)"-static",
                 files->objects[FOREIGN_DRIVER_TEST_CALL],
                 (char*)"-L",
                 (char*)directory,
@@ -2749,6 +2754,260 @@ static void foreign_driver_test_exit(ForeignTestTally* tally, const char* direct
     }
 }
 
+// One-shot SHA-1/MD5 oracles for --build-id (#5044), independent of the writer's streaming digests.
+static void foreign_driver_test_sha1(const uint8_t* bytes, uint64_t length, uint8_t* output)
+{
+    uint32_t state[5] = { 0x67452301u, 0xefcdab89u, 0x98badcfeu, 0x10325476u, 0xc3d2e1f0u };
+    uint64_t at = 0;
+    const uint64_t total = length + 9 + 64 - (length + 9) % 64;
+    while (at < total)
+    {
+        uint8_t block[64];
+        for (uint32_t i = 0; i < 64; i += 1)
+        {
+            block[i] = at + i < length ? bytes[at + i] : at + i == length ? 0x80 : 0;
+        }
+        if (at + 64 == total)
+        {
+            for (uint32_t i = 0; i < 8; i += 1)
+            {
+                block[63 - i] = (uint8_t)(length * 8 >> (8 * i));
+            }
+        }
+        uint32_t words[80];
+        for (uint32_t i = 0; i < 16; i += 1)
+        {
+            words[i] = ((uint32_t)block[4 * i] << 24) | ((uint32_t)block[4 * i + 1] << 16) | ((uint32_t)block[4 * i + 2] << 8) | block[4 * i + 3];
+        }
+        for (uint32_t i = 16; i < 80; i += 1)
+        {
+            const uint32_t joined = words[i - 3] ^ words[i - 8] ^ words[i - 14] ^ words[i - 16];
+            words[i] = (joined << 1) | (joined >> 31);
+        }
+        uint32_t a = state[0];
+        uint32_t b = state[1];
+        uint32_t c = state[2];
+        uint32_t d = state[3];
+        uint32_t e = state[4];
+        for (uint32_t i = 0; i < 80; i += 1)
+        {
+            const uint32_t f = i < 20 ? (b & c) | (~b & d) : i < 40 ? b ^ c ^ d : i < 60 ? (b & c) | (b & d) | (c & d) : b ^ c ^ d;
+            const uint32_t k = i < 20 ? 0x5a827999u : i < 40 ? 0x6ed9eba1u : i < 60 ? 0x8f1bbcdcu : 0xca62c1d6u;
+            const uint32_t next = ((a << 5) | (a >> 27)) + f + e + k + words[i];
+            e = d;
+            d = c;
+            c = (b << 30) | (b >> 2);
+            b = a;
+            a = next;
+        }
+        state[0] += a;
+        state[1] += b;
+        state[2] += c;
+        state[3] += d;
+        state[4] += e;
+        at += 64;
+    }
+    for (uint32_t i = 0; i < 5; i += 1)
+    {
+        output[4 * i] = (uint8_t)(state[i] >> 24);
+        output[4 * i + 1] = (uint8_t)(state[i] >> 16);
+        output[4 * i + 2] = (uint8_t)(state[i] >> 8);
+        output[4 * i + 3] = (uint8_t)state[i];
+    }
+}
+
+static void foreign_driver_test_md5(const uint8_t* bytes, uint64_t length, uint8_t* output)
+{
+    static const uint32_t rounds[64] = {
+        0xd76aa478u, 0xe8c7b756u, 0x242070dbu, 0xc1bdceeeu, 0xf57c0fafu, 0x4787c62au, 0xa8304613u, 0xfd469501u, 0x698098d8u, 0x8b44f7afu, 0xffff5bb1u,
+        0x895cd7beu, 0x6b901122u, 0xfd987193u, 0xa679438eu, 0x49b40821u, 0xf61e2562u, 0xc040b340u, 0x265e5a51u, 0xe9b6c7aau, 0xd62f105du, 0x02441453u,
+        0xd8a1e681u, 0xe7d3fbc8u, 0x21e1cde6u, 0xc33707d6u, 0xf4d50d87u, 0x455a14edu, 0xa9e3e905u, 0xfcefa3f8u, 0x676f02d9u, 0x8d2a4c8au, 0xfffa3942u,
+        0x8771f681u, 0x6d9d6122u, 0xfde5380cu, 0xa4beea44u, 0x4bdecfa9u, 0xf6bb4b60u, 0xbebfbc70u, 0x289b7ec6u, 0xeaa127fau, 0xd4ef3085u, 0x04881d05u,
+        0xd9d4d039u, 0xe6db99e5u, 0x1fa27cf8u, 0xc4ac5665u, 0xf4292244u, 0x432aff97u, 0xab9423a7u, 0xfc93a039u, 0x655b59c3u, 0x8f0ccc92u, 0xffeff47du,
+        0x85845dd1u, 0x6fa87e4fu, 0xfe2ce6e0u, 0xa3014314u, 0x4e0811a1u, 0xf7537e82u, 0xbd3af235u, 0x2ad7d2bbu, 0xeb86d391u,
+    };
+    static const uint8_t shifts[64] = {
+        7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
+        4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
+    };
+    uint32_t state[4] = { 0x67452301u, 0xefcdab89u, 0x98badcfeu, 0x10325476u };
+    uint64_t at = 0;
+    const uint64_t total = length + 9 + 64 - (length + 9) % 64;
+    while (at < total)
+    {
+        uint8_t block[64];
+        for (uint32_t i = 0; i < 64; i += 1)
+        {
+            block[i] = at + i < length ? bytes[at + i] : at + i == length ? 0x80 : 0;
+        }
+        if (at + 64 == total)
+        {
+            for (uint32_t i = 0; i < 8; i += 1)
+            {
+                block[56 + i] = (uint8_t)(length * 8 >> (8 * i));
+            }
+        }
+        uint32_t words[16];
+        for (uint32_t i = 0; i < 16; i += 1)
+        {
+            words[i] = (uint32_t)block[4 * i] | ((uint32_t)block[4 * i + 1] << 8) | ((uint32_t)block[4 * i + 2] << 16) | ((uint32_t)block[4 * i + 3] << 24);
+        }
+        uint32_t a = state[0];
+        uint32_t b = state[1];
+        uint32_t c = state[2];
+        uint32_t d = state[3];
+        for (uint32_t i = 0; i < 64; i += 1)
+        {
+            uint32_t f = 0;
+            uint32_t word_at = 0;
+            if (i < 16)
+            {
+                f = (b & c) | (~b & d);
+                word_at = i;
+            }
+            else if (i < 32)
+            {
+                f = (d & b) | (~d & c);
+                word_at = (5 * i + 1) % 16;
+            }
+            else if (i < 48)
+            {
+                f = b ^ c ^ d;
+                word_at = (3 * i + 5) % 16;
+            }
+            else
+            {
+                f = c ^ (b | ~d);
+                word_at = (7 * i) % 16;
+            }
+            const uint32_t summed = a + f + rounds[i] + words[word_at];
+            const uint32_t shift = shifts[i];
+            a = d;
+            d = c;
+            c = b;
+            b += (summed << shift) | (summed >> (32 - shift));
+        }
+        state[0] += a;
+        state[1] += b;
+        state[2] += c;
+        state[3] += d;
+        at += 64;
+    }
+    for (uint32_t i = 0; i < 4; i += 1)
+    {
+        output[4 * i] = (uint8_t)state[i];
+        output[4 * i + 1] = (uint8_t)(state[i] >> 8);
+        output[4 * i + 2] = (uint8_t)(state[i] >> 16);
+        output[4 * i + 3] = (uint8_t)(state[i] >> 24);
+    }
+}
+
+// The descriptor of `bytes`' build-id note, or 0 for none.
+static const uint8_t* foreign_driver_test_note_id(String8 bytes, uint32_t* descriptor)
+{
+    ExecutableTestImage image = executable_test_image_of(bytes, ET_EXEC);
+    if (!image.valid)
+    {
+        image = executable_test_image_of(bytes, ET_DYN);
+    }
+    const Elf64_Shdr* note = image.valid ? executable_test_section(&image, ".note.gnu.build-id") : 0;
+    const uint8_t* result = note != 0 && note->sh_size > sizeof(Elf64_Nhdr) + 4 ? (const uint8_t*)bytes.pointer + note->sh_offset + sizeof(Elf64_Nhdr) + 4 : 0;
+    *descriptor = result != 0 ? (uint32_t)(note->sh_size - sizeof(Elf64_Nhdr) - 4) : 0;
+    return result;
+}
+
+// --build-id styles (#5044): 0xHEX writes exactly those bytes, sha1/md5 digest the output with the descriptor
+// zeroed, uuid is 16 fresh bytes, and an unrecognized style warns and keeps the own hash.
+static void foreign_driver_test_build_id(ForeignTestTally* tally, const char* directory, ForeignDriverTestFiles* files, Arena* arena)
+{
+    {
+        char* arguments[] = {
+            (char*)"--build-id=0x1234abcd",
+            files->objects[FOREIGN_DRIVER_TEST_START],
+        };
+        const String8 linked = foreign_driver_test_invoke(tally, directory, "build_id_hex", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+        uint32_t descriptor = 0;
+        const uint8_t* const id = foreign_driver_test_note_id(linked, &descriptor);
+        foreign_test_expect(tally, id != 0 && descriptor == 4 && memcmp(id, "\x12\x34\xab\xcd", 4) == 0, "--build-id=0xHEX writes exactly those bytes", 0);
+    }
+    {
+        char* arguments[] = {
+            (char*)"--build-id=0x1a16165161e82cf46e36010e9e5fe6ecc4631a80",
+            files->objects[FOREIGN_DRIVER_TEST_START],
+        };
+        const String8 linked = foreign_driver_test_invoke(tally, directory, "build_id_hex20", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+        uint32_t descriptor = 0;
+        const uint8_t* const id = foreign_driver_test_note_id(linked, &descriptor);
+        static const uint8_t expected[20] = { 0x1a, 0x16, 0x16, 0x51, 0x61, 0xe8, 0x2c, 0xf4, 0x6e, 0x36, 0x01, 0x0e, 0x9e, 0x5f, 0xe6, 0xec, 0xc4, 0x63, 0x1a, 0x80 };
+        foreign_test_expect(tally, id != 0 && descriptor == 20 && memcmp(id, expected, 20) == 0, "a 20-byte --build-id=0xHEX (Go's cgo id) writes exactly", 0);
+    }
+    for (uint32_t style = 1; style <= 2; style += 1)
+    {
+        char* arguments[] = {
+            (char*)(style == 1 ? "--build-id=sha1" : "--build-id=md5"),
+            files->objects[FOREIGN_DRIVER_TEST_START],
+        };
+        const String8 linked = foreign_driver_test_invoke(tally, directory, style == 1 ? "build_id_sha1" : "build_id_md5", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+        uint32_t descriptor = 0;
+        const uint8_t* const id = foreign_driver_test_note_id(linked, &descriptor);
+        const uint32_t wanted = style == 1 ? 20 : 16;
+        uint8_t digest[20];
+        uint8_t* const copy = arena_push(arena, linked.length + 1, 1);
+        bool matches = id != 0 && descriptor == wanted && copy != 0;
+        if (matches)
+        {
+            memcpy(copy, linked.pointer, linked.length);
+            memset(copy + (id - (const uint8_t*)linked.pointer), 0, wanted);
+            if (style == 1)
+            {
+                foreign_driver_test_sha1(copy, linked.length, digest);
+            }
+            else
+            {
+                foreign_driver_test_md5(copy, linked.length, digest);
+            }
+            matches = memcmp(digest, id, wanted) == 0;
+        }
+        foreign_test_expect(tally, matches, style == 1 ? "sha1 is the output's SHA-1 with the descriptor zeroed, 20 bytes" : "md5 is the output's MD5 with the descriptor zeroed, 16 bytes", 0);
+    }
+    {
+        char* arguments[] = {
+            (char*)"--build-id=uuid",
+            files->objects[FOREIGN_DRIVER_TEST_START],
+        };
+        const String8 first = foreign_driver_test_invoke(tally, directory, "build_id_uuid1", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+        const String8 second = foreign_driver_test_invoke(tally, directory, "build_id_uuid2", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+        uint32_t first_size = 0;
+        uint32_t second_size = 0;
+        const uint8_t* const first_id = foreign_driver_test_note_id(first, &first_size);
+        const uint8_t* const second_id = foreign_driver_test_note_id(second, &second_size);
+        foreign_test_expect(tally, first_id != 0 && second_id != 0 && first_size == 16 && second_size == 16 && memcmp(first_id, second_id, 16) != 0,
+                            "uuid writes 16 fresh bytes each link", 0);
+    }
+    {
+        char* plain[] = {
+            (char*)"--build-id",
+            files->objects[FOREIGN_DRIVER_TEST_START],
+        };
+        char* unknown[] = {
+            (char*)"--build-id=fast",
+            files->objects[FOREIGN_DRIVER_TEST_START],
+        };
+        const String8 baseline = foreign_driver_test_invoke(tally, directory, "build_id_bare", "-o", plain, BUSTER_ARRAY_LENGTH(plain), true, 42, arena);
+        const String8 linked = foreign_driver_test_invoke(tally, directory, "build_id_unknown", "-o", unknown, BUSTER_ARRAY_LENGTH(unknown), true, 42, arena);
+        foreign_test_expect(tally, foreign_driver_test_same(baseline, linked), "an unrecognized style keeps the bare --build-id output", 0);
+        char* warn_fail[] = {
+            (char*)"--build-id=fast",
+            (char*)"-e",
+            (char*)"nosuch_entry",
+            files->objects[FOREIGN_DRIVER_TEST_START],
+        };
+        const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "build_id_warn", warn_fail, BUSTER_ARRAY_LENGTH(warn_fail), arena);
+        foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "warning: unrecognized --build-id style ignored"),
+                            "an unrecognized style warns as GNU ld warns", diagnostic.pointer);
+    }
+}
+
 // Groups without GRP_COMDAT (clang's profile instrumentation, buster#5048): never deduplicated against another
 // input's group of the same signature, and kept whole under section GC.
 static void foreign_driver_test_plain_groups(ForeignTestTally* tally, const char* directory, ForeignDriverTestFiles* files, Arena* arena)
@@ -3013,7 +3272,12 @@ static void foreign_driver_test_plugin(ForeignTestTally* tally, const char* dire
         return;
     }
     {
+        // The baseline carries the same inputs (#5050: the named .so makes the line dynamic, as-needed drops it).
         char* baseline_arguments[] = {
+            (char*)"--push-state",
+            (char*)"--as-needed",
+            files->needed,
+            (char*)"--pop-state",
             files->objects[FOREIGN_DRIVER_TEST_START],
         };
         const String8 baseline = foreign_driver_test_invoke(tally, directory, "plugin_baseline", "-o", baseline_arguments, BUSTER_ARRAY_LENGTH(baseline_arguments), true, 42, arena);
@@ -3462,6 +3726,34 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
         };
         const String8 bytes = foreign_driver_test_invoke(tally, directory, "export_dynamic_static_pie", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
         foreign_test_expect(tally, foreign_driver_test_dynamic_exported(bytes, "driver_pick"), "a static PIE's --export-dynamic exports too", "export_dynamic_static_pie");
+    }
+    {
+        // The default kind (#5050): with neither -static nor -pie, a named dynamic linker makes a dynamic
+        // position-dependent executable (ET_EXEC), as the gcc/clang -no-pie lines do.
+        char* arguments[] = {
+            (char*)"-dynamic-linker",
+            interpreter.pointer,
+            files->objects[FOREIGN_DRIVER_TEST_START],
+        };
+        const String8 bytes = foreign_driver_test_invoke(tally, directory, "default_dynamic_linker", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+        { ExecutableTestImage image = executable_test_image_of(bytes, ET_EXEC); foreign_test_expect(tally, image.valid && executable_test_segment(&image, PT_INTERP) != 0, "a named dynamic linker defaults to a dynamic executable", "default_dynamic_linker"); }
+    }
+    {
+        // An explicit shared library input does the same.
+        char* arguments[] = {
+            files->objects[FOREIGN_DRIVER_TEST_START],
+            files->needed,
+        };
+        const String8 bytes = foreign_driver_test_invoke(tally, directory, "default_shared_input", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+        { ExecutableTestImage image = executable_test_image_of(bytes, ET_EXEC); foreign_test_expect(tally, image.valid && executable_test_segment(&image, PT_INTERP) != 0, "a shared library input defaults to a dynamic executable", "default_shared_input"); }
+    }
+    {
+        // Neither: the static default stands.
+        char* arguments[] = {
+            files->objects[FOREIGN_DRIVER_TEST_START],
+        };
+        const String8 bytes = foreign_driver_test_invoke(tally, directory, "default_static", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+        { ExecutableTestImage image = executable_test_image_of(bytes, ET_EXEC); foreign_test_expect(tally, image.valid && executable_test_segment(&image, PT_INTERP) == 0, "no dynamic evidence keeps the static default", "default_static"); }
     }
     {
         // --export-dynamic-symbol exports only the named symbol (#5051), joined, separate and single-dash alike.
@@ -5325,6 +5617,7 @@ static bool foreign_driver_test(const char* directory, Arena* arena, bool cross_
         foreign_driver_test_exit(&tally, directory, &files, arena);
         foreign_driver_test_strings(&tally, directory, &files, arena);
         foreign_driver_test_dynamic(&tally, directory, &files, arena, system, runtime.loader_path);
+        foreign_driver_test_build_id(&tally, directory, &files, arena);
         foreign_driver_test_plain_groups(&tally, directory, &files, arena);
         foreign_driver_test_ctors(&tally, directory, &files, arena);
         foreign_driver_test_smallreloc(&tally, directory, &files, arena);

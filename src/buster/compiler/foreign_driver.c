@@ -471,7 +471,8 @@ static void foreign_driver_usage(void)
                     "                    [--dedup-unwind|--no-dedup-unwind] [--startup-applies-irelative] [--incremental]\n"
                     "                    [-rpath PATH] [--rpath-link PATH] [--sysroot DIR] [--enable-new-dtags|--disable-new-dtags] [--no-undefined|--allow-shlib-undefined] [--dynamic-list FILE] [--version-script FILE] [--script FILE] [-E|--export-dynamic]\n"
                     "                    [-s|--strip-all] [-S|--strip-debug] [--lanes N] [--time] INPUT... [-L DIR] [-l LIB] [-u NAME]\n"
-                    "Defaults: static executable, a.out, entry _start, the lanes its objects' bytes pay for (--lanes N runs N, at most\n"
+                    "Defaults: static executable (a dynamic position-dependent one when the line names a dynamic linker or a\n"
+                    "shared library, with neither -static nor -pie, #5050), a.out, entry _start, the lanes its objects' bytes pay for (--lanes N runs N, at most\n"
                     "one per CPU); GC, string merging and unwind deduplication off.\n"
                     "Supply startup objects and runtime libraries explicitly, in link order, as GCC's driver gives them to GNU ld.\n"
                     "-pie writes a dynamic PIE, -no-pie a position-dependent dynamic executable, -static -pie a static PIE and -shared\n"
@@ -579,6 +580,82 @@ static bool foreign_driver_script(ForeignDriver* driver, const char* path, Arena
     return result;
 }
 
+// Whether `path` names a shared library by suffix (.so, .so.NNN) (#5050).
+static bool foreign_driver_shared_name(const char* path)
+{
+    const char* const so = strstr(path, ".so");
+    bool result = so != 0 && so[3] == 0;
+    if (so != 0 && so[3] == '.')
+    {
+        result = so[4] != 0;
+        for (uint32_t i = 4; result && so[i] != 0; i += 1)
+        {
+            result = so[i] >= '0' && so[i] <= '9';
+        }
+    }
+    return result;
+}
+
+// Whether any input names or resolves to a shared library (#5050): an explicit .so input, or a -lNAME whose
+// libNAME.so is in a -L directory the line names. The default kind follows it, as GNU ld's dynamic default does
+// for the gcc/clang -no-pie lines (which name -dynamic-linker, handled by the caller).
+static bool foreign_driver_links_shared(char* const* inputs, uint32_t count)
+{
+    const char* directories[64];
+    uint32_t directory_count = 0;
+    bool result = false;
+    bool after_dashes = false;
+    for (uint32_t i = 1; i < count && !result; i += 1)
+    {
+        const char* const argument = inputs[i];
+        if (!after_dashes && strcmp(argument, "--") == 0)
+        {
+            after_dashes = true;
+        }
+        else if (!after_dashes && strcmp(argument, "-L") == 0 && i + 1 < count)
+        {
+            if (directory_count < BUSTER_ARRAY_LENGTH(directories))
+            {
+                directories[directory_count++] = inputs[++i];
+            }
+        }
+        else if (!after_dashes && foreign_starts_with(argument, "-L") && argument[2] != 0)
+        {
+            if (directory_count < BUSTER_ARRAY_LENGTH(directories))
+            {
+                directories[directory_count++] = argument + 2;
+            }
+        }
+        else if (!after_dashes && (strcmp(argument, "-l") == 0 || (foreign_starts_with(argument, "-l") && argument[2] != 0)))
+        {
+            const char* const name = strcmp(argument, "-l") == 0 ? (i + 1 < count ? inputs[++i] : "") : argument + 2;
+            const bool exact = name[0] == ':';
+            const char* const file_name = exact ? name + 1 : name;
+            char path[1024];
+            for (uint32_t d = 0; d < directory_count && !result; d += 1)
+            {
+                if (exact)
+                {
+                    snprintf(path, sizeof(path), "%s/%s", directories[d], file_name);
+                    struct stat status;
+                    result = stat(path, &status) == 0 && foreign_driver_shared_name(file_name);
+                }
+                else
+                {
+                    snprintf(path, sizeof(path), "%s/lib%s.so", directories[d], file_name);
+                    struct stat status;
+                    result = stat(path, &status) == 0;
+                }
+            }
+        }
+        else if (argument[0] != '-')
+        {
+            result = foreign_driver_shared_name(argument);
+        }
+    }
+    return result;
+}
+
 static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** argv, Arena* arena)
 {
     *driver = (ForeignDriver){
@@ -613,6 +690,11 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
             if (driver->linker.shlib_undefined_given)
             {
                 driver->refuse_shlib_undefined = driver->linker.refuse_shlib_undefined;
+            }
+            if (driver->linker.build_id_warn)
+            {
+                driver->linker.build_id_warn = false;
+                fprintf(stderr, "link-foreign: warning: unrecognized --build-id style ignored\n");
             }
             if (driver->linker.no_undefined_given)
             {
@@ -967,10 +1049,14 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
         driver->entry = driver->linker.entry;
         driver->entry_given = true;
     }
+    // With neither -static nor -pie, a line naming a dynamic linker or linking a shared library is a dynamic
+    // position-dependent executable, as GNU ld's default makes the gcc/clang -no-pie lines (#5050).
     driver->kind = shared                    ? RUNTIME_KIND_SHARED
                    : pie && static_link      ? RUNTIME_KIND_STATIC_PIE
                    : pie                     ? RUNTIME_KIND_DYNAMIC
                    : no_pie && !static_link  ? RUNTIME_KIND_NO_PIE
+                   : !static_link && !no_interpreter && (driver->interpreter.length != 0 || foreign_driver_links_shared(inputs, count))
+                                             ? RUNTIME_KIND_NO_PIE
                                              : RUNTIME_KIND_STATIC;
     if (valid && runtime_kind_is_static(driver->kind) && driver->linker.runpath.pointer != NULL)
     {
@@ -1860,6 +1946,9 @@ static int foreign_driver_link(ForeignDriverRun* run)
                 .script = driver.script,
                 .max_page_size = driver.linker.max_page_size,
                 .no_eh_frame_hdr = driver.linker.no_eh_frame_hdr,
+                .build_id_style = driver.linker.build_id_style,
+                .build_id = driver.linker.build_id,
+                .build_id_length = driver.linker.build_id_length,
                 .common_page_size = driver.linker.common_page_size,
                 .stack_size = driver.linker.stack_size,
                 .noseparate_code = driver.linker.separate_code == 2,
