@@ -5472,6 +5472,22 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                             "a malformed max-page-size is refused", diagnostic.pointer);
     }
     {
+        // --compress-debug-sections (#5034): =none is the output already; =zlib is refused by name (no
+        // compressor in tree to write it with).
+        char* arguments[] = {
+            (char*)"--compress-debug-sections=none",
+            files->objects[FOREIGN_DRIVER_TEST_START],
+        };
+        foreign_driver_test_invoke(tally, directory, "compress_debug_none", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+        char* refused[] = {
+            (char*)"--compress-debug-sections=zlib",
+            files->objects[FOREIGN_DRIVER_TEST_START],
+        };
+        const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "compress_debug_zlib", refused, BUSTER_ARRAY_LENGTH(refused), arena);
+        foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "unsupported linker option '--compress-debug-sections=zlib'"),
+                            "--compress-debug-sections=zlib is refused by name", diagnostic.pointer);
+    }
+    {
         // --sysroot (#5046): -L=/opt/libs and -L$SYSROOT/opt/libs search under the sysroot, and a script
         // inside it resolves its absolute member there too.
         char sysroot[BUSTER_FOREIGN_TEST_PATH_BYTES];
