@@ -88,7 +88,7 @@ static void check_test_driver_objc_c23(CheckTest* test, const char* clang, const
         for (uint32_t scalar = 0; lines && scalar < 2; scalar += 1)
         {
             arguments[0] = (char*)executable;
-            arguments[5] = scalar != 0 ? "--scalar" : NULL;
+            arguments[5] = NULL;
             char* actual = NULL;
             const int status = check_test_driver_spawn(arguments, &actual);
             const bool same = actual != NULL && check_test_diagnostic_lines(actual, actual_lines, LINES) && strcmp(expected_lines, actual_lines) == 0;

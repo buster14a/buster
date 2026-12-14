@@ -47,7 +47,6 @@ struct ForeignDriver
     String8 soname;
     LinkerOptions linker;
     RuntimeKind kind;
-    ForeignPath path;
     // --lanes's, or 0 for the lanes the link's objects pay for (foreign_driver_lanes).
     uint32_t lanes;
     bool gc;
@@ -68,6 +67,7 @@ struct ForeignDriver
     bool startup_irelative;
     // --no-undefined / --no-allow-shlib-undefined and -z defs / -z undefs, last of them across spellings: needed
     // libraries' strong references and version needs are checked (#4954), as the mixed source driver's links check them.
+    // Defaulted on at parse (#4947), GNU ld's and lld's executable default.
     bool refuse_shlib_undefined;
     // --dynamic-list's names, in file order across every list given.
     String8* dynamic_list;
@@ -89,6 +89,12 @@ struct ForeignDriver
     // A link whose failure prints nothing (#3817): the C driver's of the tape path's objects, which it then makes
     // again from the full pipeline's, whose link reports its own.
     bool quiet;
+    // The C driver's link (check_driver_mixed_link, #5001): a name nothing defines is its error, worded as GNU ld
+    // words it ("undefined reference"), and one of `system_names`, which a system header declared in one of its C
+    // units, names the library a function the C library doesn't have needs (-lm for libm's).
+    bool c_driver;
+    const String8* system_names;
+    uint32_t system_name_count;
     // Pad plain TEXT/RODATA/DATA/BSS atoms with slack slots so incremental updates grow in place.
     bool incremental;
 };
@@ -105,8 +111,6 @@ struct ForeignDriverWrite
     uint32_t offsets[BUSTER_LANE_MAX_COUNT];
     ExecutableResult result;
     bool strip_all;
-    // The symbol table's selection by its exact twin, one symbol at a time on lane 0 (link-foreign --scalar).
-    bool exact;
     bool symbols_ready;
     bool succeeded;
 };
@@ -127,7 +131,7 @@ static void foreign_driver_usage(void)
                     "                    [--merge-debug-strings|--no-merge-debug-strings]\n"
                     "                    [--dedup-unwind|--no-dedup-unwind] [--startup-applies-irelative] [--incremental]\n"
                     "                    [-rpath PATH] [--rpath-link PATH] [--sysroot DIR] [--enable-new-dtags|--disable-new-dtags] [--no-undefined|--allow-shlib-undefined] [--dynamic-list FILE] [--version-script FILE] [--script FILE] [-E|--export-dynamic]\n"
-                    "                    [-s|--strip-all] [-S|--strip-debug] [--scalar] [--lanes N] [--time] INPUT... [-L DIR] [-l LIB] [-u NAME]\n"
+                    "                    [-s|--strip-all] [-S|--strip-debug] [--lanes N] [--time] INPUT... [-L DIR] [-l LIB] [-u NAME]\n"
                     "Defaults: static executable, a.out, entry _start, the lanes its objects' bytes pay for (--lanes N runs N, at most\n"
                     "one per CPU); GC, string merging and unwind deduplication off.\n"
                     "Supply startup objects and runtime libraries explicitly, in link order, as GCC's driver gives them to GNU ld.\n"
@@ -142,7 +146,8 @@ static void foreign_driver_usage(void)
                     "dynamic symbols, and -S/--strip-debug the DWARF alone.\n"
                     "Archive groups, --whole-archive, --as-needed, -Bstatic and -Bdynamic retain input order.\n"
                     "-plugin PATH (GCC's liblto_plugin.so or LLVM's LLVMgold.so) and -plugin-opt=... are taken when no input needs\n"
-                    "the plugin; an object with .gnu.lto_* or .llvm.lto sections, or LLVM bitcode, is refused by name.\n"
+                    "the plugin; a slim LTO object (one defining __gnu_lto_slim) or LLVM bitcode is refused by name, and a\n"
+                    "fat object's ordinary sections link, its .gnu.lto_* or .llvm.lto sections dropped.\n"
                     "--time reports each stage's time on standard error.\n");
 }
 
@@ -562,7 +567,9 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
         .output = foreign_string("a.out"),
         .entry = foreign_string("_start"),
         .kind = RUNTIME_KIND_STATIC,
-        .path = FOREIGN_PATH_VECTOR,
+        // GNU ld and lld refuse a needed library's unsatisfiable references for executables by default
+        // (#4947); --allow-shlib-undefined and -z undefs turn the check off, as they turn it on explicitly.
+        .refuse_shlib_undefined = true,
         .linker = { .path_capacity = (uint32_t)argc + 1 },
     };
     char** inputs = argc >= 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, char*, (uint64_t)argc + 2) : 0;
@@ -792,10 +799,6 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
         {
             driver->incremental = strcmp(argument, "--incremental") == 0;
         }
-        else if (strcmp(argument, "--scalar") == 0)
-        {
-            driver->path = FOREIGN_PATH_EXACT;
-        }
         else if (strcmp(argument, "-melf_x86_64") == 0)
         {
             // The sole supported emulation, also spelled -m elf_x86_64.
@@ -980,6 +983,19 @@ static void foreign_driver_version_error(const Foreign* foreign)
     }
 }
 
+// The C driver's words for a name its link leaves undefined (ForeignDriver.c_driver): GNU ld's, and where a system
+// header declared the name, the library its function needs.
+static void foreign_driver_undefined_error(const ForeignDriver* driver, const uint8_t* name, uint32_t length)
+{
+    bool system = false;
+    for (uint32_t i = 0; i < driver->system_name_count; i += 1)
+    {
+        system |= driver->system_names[i].length == length && memcmp(driver->system_names[i].pointer, name, length) == 0;
+    }
+    fprintf(stderr, "error: undefined reference to '%.*s'%s\n", (int)length, (const char*)name,
+            system ? ", which a system header declares: its library isn't linked (-lm links libm's functions)" : "");
+}
+
 static void foreign_driver_conversion_error(const Foreign* foreign, ForeignLinkResult result, RuntimeKind kind)
 {
     // GNU ld's refusal of a copy relocation against a protected definition (#4905), naming its library.
@@ -1058,36 +1074,31 @@ static void foreign_driver_conversion_error(const Foreign* foreign, ForeignLinkR
     }
 }
 
+// A conversion's refusal: a name the C driver's link leaves undefined or finds defined twice in its words
+// (foreign_driver_undefined_error), any other as link-foreign words it.
+static void foreign_driver_link_error(const ForeignDriver* driver, const Foreign* foreign, ForeignLinkResult result)
+{
+    const bool named = driver->c_driver && result.name != 0 && result.name <= foreign->names.count;
+    const uint8_t* const name = named ? foreign->names.bytes[result.name - 1] : NULL;
+    const uint32_t length = named ? foreign->names.length[result.name - 1] : 0;
+    if (named && result.error == FOREIGN_LINK_ERROR_UNDEFINED)
+    {
+        foreign_driver_undefined_error(driver, name, length);
+    }
+    else if (named && result.error == FOREIGN_LINK_ERROR_DUPLICATE)
+    {
+        fprintf(stderr, "error: multiple definition of '%.*s'\n", (int)length, (const char*)name);
+    }
+    else
+    {
+        foreign_driver_conversion_error(foreign, result, driver->kind);
+    }
+}
+
 // Conversion has already checked the Link. Nonzero NameIds denote nonempty names; original STT_FILE rows and
 // unnamed STT_SECTION bookkeeping are not present in this selection. A local named .L... is a temporary label, which
 // the assembler keeps only for relocations into SHF_MERGE sections (GCC's .LC0 strings): GNU ld and lld leave those
 // out of .symtab, and so does the selection. Count/fill read the final name and flags columns, and a local's name.
-static bool foreign_driver_temporary(const Link* link, SymbolId symbol)
-{
-    const NameId name = link->symbols.name[symbol];
-    const bool local = (link->symbols.flags[symbol] & BUSTER_LINK_SYMBOL_BINDING) == BUSTER_LINK_SYMBOL_LOCAL;
-    return local && link->names.length[name] >= 2 && link->names.bytes[name][0] == '.' && link->names.bytes[name][1] == 'L';
-}
-
-static uint32_t foreign_driver_symbols_exact(const Link* link, Range64 range, SymbolId* ids)
-{
-    const NameId* names = link->symbols.name;
-    uint32_t count = 0;
-    #pragma clang loop vectorize(disable) interleave(disable)
-    for (uint64_t i = range.begin; i < range.end; i += 1)
-    {
-        if (names[i] != 0 && !foreign_driver_temporary(link, (SymbolId)i))
-        {
-            if (ids != 0)
-            {
-                ids[count] = (SymbolId)i;
-            }
-            count += 1;
-        }
-    }
-    return count;
-}
-
 // Of eight named locals (their name ids in `named`, the lanes in `lanes`, each name two bytes or more), those named
 // .L...: each name's first two bytes from the aligned eight bytes that hold its first, and for a name that starts in
 // a block's last byte, the next block's, which its second byte is in: a gather never reads outside a block the name
@@ -1144,10 +1155,9 @@ static void foreign_driver_symbols(ForeignDriverWrite* write)
     // A converted, checked Link always includes symbol zero, even when no named symbol survives.
     const uint32_t count = write->link->symbols.count - 1;
     const Range64 part = lane_range(count);
-    const Range64 range = write->exact ? (Range64){ .begin = lane == 0 ? 1 : (uint64_t)count + 1, .end = (uint64_t)count + 1 } :
-                                               (Range64){ .begin = part.begin + 1, .end = part.end + 1 };
+    const Range64 range = { .begin = part.begin + 1, .end = part.end + 1 };
     const Link* link = write->link;
-    write->counts[lane] = write->exact ? foreign_driver_symbols_exact(link, range, 0) : foreign_driver_symbols_vector(link, range, 0);
+    write->counts[lane] = foreign_driver_symbols_vector(link, range, 0);
     lane_sync();
     if (lane == 0)
     {
@@ -1169,14 +1179,7 @@ static void foreign_driver_symbols(ForeignDriverWrite* write)
     if (write->symbols_ready && write->counts[lane] != 0)
     {
         SymbolId* ids = write->selected + write->offsets[lane];
-        if (write->exact)
-        {
-            foreign_driver_symbols_exact(link, range, ids);
-        }
-        else
-        {
-            foreign_driver_symbols_vector(link, range, ids);
-        }
+        foreign_driver_symbols_vector(link, range, ids);
     }
     lane_sync();
 }
@@ -1420,6 +1423,7 @@ static const char* foreign_driver_executable_cause_name(ExecutableCause cause)
         "image too large", "TLS block too large", "section names too large", "unwind atom too large", "unwind atom malformed", "unwind range",
         "entry undefined", "entry not code", "unsupported version", "debug information", "debug symbol", "symbol table", "TLS call", "TLS section",
         "string table", "bound section", "text relocation", "absolute 32-bit relocation", "dynamic relocation", "relocation to address 0", "absolute relocation", "shared-library relocation",
+        "absolute 8/16-bit relocation",
     };
     return (uint32_t)cause < BUSTER_ARRAY_LENGTH(names) ? names[cause] : "unknown cause";
 }
@@ -1506,7 +1510,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
     {
         if (!run->preopened)
         {
-            foreign_begin(&foreign, &driver.command, driver.path, most);
+            foreign_begin(&foreign, &driver.command, most);
         }
         foreign.cache = run->cache;
         if (driver.lanes == 0)
@@ -1537,9 +1541,17 @@ static int foreign_driver_link(ForeignDriverRun* run)
         foreign_run_lanes(&foreign, lanes, 0);
         succeeded = foreign.failure.error == FOREIGN_ERROR_NONE;
         const bool versions = foreign.failure.error == FOREIGN_ERROR_LIBRARY_UNDEFINED || foreign.failure.error == FOREIGN_ERROR_LIBRARY_VERSION;
+        const ForeignInput* const failed = foreign.failure.input < foreign.input_count ? &foreign.inputs[foreign.failure.input] : NULL;
+        // The C driver's link says of a -l no directory has what GNU ld says (ForeignDriver.c_driver).
+        const bool unfound = driver.c_driver && foreign.failure.error == FOREIGN_ERROR_NOT_FOUND && failed != NULL && failed->path.length == 0 &&
+                             (failed->flags & BUSTER_FOREIGN_INPUT_LIBRARY) != 0;
         if (versions && !driver.quiet)
         {
             foreign_driver_version_error(&foreign);
+        }
+        else if (unfound && !driver.quiet)
+        {
+            fprintf(stderr, "error: cannot find -l%.*s\n", (int)failed->name.length, failed->name.pointer);
         }
         else if (!succeeded && !driver.quiet)
         {
@@ -1617,7 +1629,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
         {
             const ForeignGcRoots roots = { .entry = foreign_driver_entry(&driver, &foreign, &converted) };
             ForeignLink compacted = { 0 };
-            result = foreign_gc_link(&compacted, &foreign, &converted, &roots, driver.path, &arena, &names);
+            result = foreign_gc_link(&compacted, &foreign, &converted, &roots, &arena, &names);
             if (result.error == FOREIGN_LINK_ERROR_NONE)
             {
                 converted = compacted;
@@ -1626,14 +1638,14 @@ static int foreign_driver_link(ForeignDriverRun* run)
         succeeded = result.error == FOREIGN_LINK_ERROR_NONE;
         if (!succeeded && !driver.quiet)
         {
-            foreign_driver_conversion_error(&foreign, result, driver.kind);
+            foreign_driver_link_error(&driver, &foreign, result);
         }
     }
     ends[FOREIGN_DRIVER_STAGE_CONVERT] = foreign_driver_now();
     if (succeeded && !driver.help && driver.dedup_unwind)
     {
         const ForeignGcRoots roots = { .entry = foreign_driver_entry(&driver, &foreign, &converted) };
-        const ForeignLinkResult result = foreign_unwind_dedup_link(&deduplicated, &foreign, &converted, &roots, driver.path, &arena, &names);
+        const ForeignLinkResult result = foreign_unwind_dedup_link(&deduplicated, &foreign, &converted, &roots, &arena, &names);
         succeeded = result.error == FOREIGN_LINK_ERROR_NONE || result.error == FOREIGN_LINK_ERROR_UNSUPPORTED;
         if (result.error == FOREIGN_LINK_ERROR_NONE)
         {
@@ -1663,7 +1675,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
         succeeded = result.error == FOREIGN_LINK_ERROR_NONE;
         if (!succeeded && !driver.quiet)
         {
-            foreign_driver_conversion_error(&foreign, result, driver.kind);
+            foreign_driver_link_error(&driver, &foreign, result);
         }
     }
     ends[FOREIGN_DRIVER_STAGE_MERGE_STRINGS] = foreign_driver_now();
@@ -1749,7 +1761,6 @@ static int foreign_driver_link(ForeignDriverRun* run)
                 .names_nul_free = names_nul_free,
             },
             .strip_all = driver.strip_all,
-            .exact = driver.path == FOREIGN_PATH_EXACT,
             .symbols_ready = true,
         };
         lane_flow_round_begin(active_flow, FOREIGN_FLOW_WRITE, &write, lanes);
@@ -1757,7 +1768,22 @@ static int foreign_driver_link(ForeignDriverRun* run)
         lane_flow_round_end(active_flow);
         succeeded = write.succeeded;
         written = write.result;
-        if (!succeeded && !driver.quiet)
+        // The C driver's link names the target of a fixup whose value doesn't fit or that can't be relocated, as the
+        // direct path did (ForeignDriver.c_driver).
+        const Link* const failed_link = &converted.link;
+        const FixupId failed_fixup = write.result.fixup;
+        const bool fixed = driver.c_driver && (write.result.error == EXECUTABLE_ERROR_FIXUP || write.result.error == EXECUTABLE_ERROR_RELOCATION) &&
+                           failed_fixup != 0 && failed_fixup < failed_link->fixups.count;
+        const SymbolId failed_target = fixed ? failed_link->fixups.target[failed_fixup] : 0;
+        const NameId failed_target_name = failed_target != 0 && failed_target < failed_link->symbols.count ? failed_link->symbols.name[failed_target] : 0;
+        if (!succeeded && !driver.quiet && fixed)
+        {
+            const bool named = failed_target_name != 0 && failed_target_name < failed_link->names.count;
+            fprintf(stderr, "error: can't link %.*s: the fixup to '%.*s': %s\n", (int)driver.output.length, driver.output.pointer,
+                    named ? (int)failed_link->names.length[failed_target_name] : 0, named ? (const char*)failed_link->names.bytes[failed_target_name] : "",
+                    write.result.error == EXECUTABLE_ERROR_FIXUP ? "the relocation's value does not fit its field" : "the fixup can't be relocated");
+        }
+        else if (!succeeded && !driver.quiet)
         {
             const ExecutableResult* failure = &write.result;
             fprintf(stderr, "link-foreign: executable writing failed: %s", foreign_driver_executable_error_name(failure->error));
@@ -1887,7 +1913,7 @@ static int run_foreign_link(int argc, char** argv)
     uint32_t session_ask = run.succeeded && !run.driver.help ? run.most : 1;
     if (run.succeeded && !run.driver.help && run.driver.lanes == 0 && run.most > 1)
     {
-        foreign_begin(&run.foreign, &run.driver.command, run.driver.path, run.most);
+        foreign_begin(&run.foreign, &run.driver.command, run.most);
         run.object_bytes = foreign_open_first(&run.foreign, BUSTER_FOREIGN_DRIVER_LANE_BYTES);
         run.preopened = true;
         run.open_pre_end = foreign_driver_now();

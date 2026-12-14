@@ -306,7 +306,23 @@ static void builtin_intrinsic_catalog_test_names(BuiltinIntrinsicCatalogTest* te
             bool equal = true;
             for (uint32_t i = 0; i < count; i += 1)
             {
-                equal = equal && outputs[i] == wanted[i] && builtin_intrinsic_lookup(names[i].name, names[i].length) == wanted[i];
+                const BuiltinIntrinsicInfo* outputs[BUSTER_BUILTIN_INTRINSIC_CATALOG_TEST_BATCH];
+                memset(outputs, 0xa5, sizeof(outputs));
+                builtin_intrinsic_lookup_batch(names, outputs, split);
+                builtin_intrinsic_lookup_batch(names + split, outputs + split, count - split);
+                bool equal = true;
+                for (uint32_t i = 0; i < count; i += 1)
+                {
+                    equal = equal && outputs[i] == wanted[i] && builtin_intrinsic_lookup(names[i].name, names[i].length) == wanted[i];
+                }
+                builtin_intrinsic_catalog_test_expect(test, equal, "exact slices, prefix/suffix bytes, embedded NUL, unsigned bytes and misses survive every batch partition");
+                bool untouched = true;
+                const unsigned char* bytes = (const unsigned char*)(outputs + count);
+                for (size_t i = 0; i < (BUSTER_BUILTIN_INTRINSIC_CATALOG_TEST_BATCH - count) * sizeof(*outputs); i += 1)
+                {
+                    untouched = untouched && bytes[i] == 0xa5;
+                }
+                builtin_intrinsic_catalog_test_expect(test, untouched, "batch writes no inactive output elements");
             }
             builtin_intrinsic_catalog_test_expect(test, equal, "exact slices, prefix/suffix bytes, embedded NUL, unsigned bytes and misses survive every batch partition");
             bool untouched = true;
@@ -559,7 +575,23 @@ static void builtin_intrinsic_catalog_test_pages(BuiltinIntrinsicCatalogTest* te
                 bool equal = true;
                 for (uint32_t i = 0; i < count; i += 1)
                 {
-                    equal = equal && outputs[i] == wanted[i];
+                    memset(mapping + 4 * page, 0xa5, page);
+                    builtin_intrinsic_lookup_batch(inputs, outputs, split);
+                    builtin_intrinsic_lookup_batch(inputs + split, outputs + split, count - split);
+                    bool equal = true;
+                    for (uint32_t i = 0; i < count; i += 1)
+                    {
+                        equal = equal && outputs[i] == wanted[i];
+                    }
+                    builtin_intrinsic_catalog_test_expect(test, equal, "guarded mixed-lane searches and every two-part partition match independent expected row identities");
+                    bool canaries = true;
+                    for (uint32_t i = 1; i <= 32; i += 1)
+                    {
+                        canaries = canaries && ((const unsigned char*)inputs)[-(ptrdiff_t)i] == 0xa5 &&
+                            ((const unsigned char*)outputs)[-(ptrdiff_t)i] == 0xa5;
+                    }
+                    builtin_intrinsic_catalog_test_expect(test, canaries && memcmp(inputs, before, count * sizeof(*inputs)) == 0,
+                        "guarded batches preserve prefix canaries and immutable input records");
                 }
                 builtin_intrinsic_catalog_test_expect(test, equal, "guarded mixed-lane searches and every two-part partition match independent expected row identities");
                 bool canaries = true;

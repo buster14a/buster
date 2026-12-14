@@ -374,7 +374,7 @@ static ForeignStringsError foreign_strings_plan(const ForeignLink* converted, co
     }
     if (error == FOREIGN_STRINGS_ERROR_NONE)
     {
-        error = foreign_strings_build_below(inputs, count, foreign->path, arena, &merged->strings, merged->input_bytes, suffixes);
+        error = foreign_strings_build_below(inputs, count, arena, &merged->strings, merged->input_bytes, suffixes);
     }
     scratch_end(scratch);
     return error;
@@ -394,10 +394,6 @@ static ForeignStringsError foreign_strings_merge(ForeignLink* converted, const F
         // result (a pool too large to use, or the same refusal) is the same.
         const bool suffixes = !foreign_strings_refused(&converted->link, merged.atom_inputs);
         error = foreign_strings_plan(converted, foreign, count, suffixes, arena, &merged);
-    }
-    else if (error == FOREIGN_STRINGS_ERROR_NONE && !foreign_strings_path_valid(foreign->path))
-    {
-        error = FOREIGN_STRINGS_ERROR_INPUT;
     }
     if (error == FOREIGN_STRINGS_ERROR_NONE && merged.strings.bytes != 0)
     {

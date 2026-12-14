@@ -193,7 +193,7 @@ static void check_test_prefix_fixture(CheckTest* test, const CheckPrefixFixture*
     for (uint32_t path_index = 0; initialized && path_index < 2; path_index += 1)
     {
         // The fresh parse's subtree sizes, which the view's must match.
-        const ParseOptions parser_options = { .scalar = path_index == 0, .sizes = true };
+        const ParseOptions parser_options = { .sizes = true };
         Arena output = arena_reserve(UINT64_C(1) << 20);
         Arena input_storage = arena_reserve(UINT64_C(1) << 24);
         Arena values = arena_reserve(UINT64_C(1) << 24);
@@ -342,7 +342,7 @@ static void check_test_prefix_lost_body(CheckTest* test)
     check_test_expect(test, ready, "erased-body prefix fixture initializes");
     for (uint32_t path = 0; ready && path < 2; path += 1)
     {
-        const ParseOptions parse_options = { .scalar = path == 0 };
+        const ParseOptions parse_options = { };
         Arena output = arena_reserve(UINT64_C(1) << 20);
         Arena scratch = arena_reserve(UINT64_C(1) << 20);
         const bool initialized = output.base != 0 && scratch.base != 0 && parse_initialize(&parser, &parse_options, options.language);
@@ -402,7 +402,7 @@ static void check_test_prefix_parameter_types(CheckTest* test)
         check_test_expect(test, ready, "parameter-type prefix fixture initializes");
         for (uint32_t path = 0; ready && path < 2; path += 1)
         {
-            const ParseOptions parse_options = { .scalar = path == 0 };
+            const ParseOptions parse_options = { };
             Arena output = arena_reserve(UINT64_C(1) << 20);
             Arena scratch = arena_reserve(UINT64_C(1) << 20);
             const bool initialized = output.base != 0 && scratch.base != 0 && parse_initialize(&parser, &parse_options, options.language);

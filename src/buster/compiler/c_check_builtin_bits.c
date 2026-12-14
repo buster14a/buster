@@ -334,7 +334,6 @@ static __attribute__((noinline, cold)) bool check_builtin_bits_fold_wide(const T
     uint64_t* other = bits != NULL ? check_wide_allocate(count) : NULL;
     uint64_t* answer = other != NULL ? check_wide_allocate(count) : NULL;
     bool defined = answer != NULL && check_wide_operand(table, first, bits, count);
-    const CheckWideKernels kernels = { .scalar = false };
     unsigned __int128 narrow = 0;
     bool wide_result = false;
     if (defined)
@@ -357,7 +356,7 @@ static __attribute__((noinline, cold)) bool check_builtin_bits_fold_wide(const T
                 {
                     other[i] = __builtin_bitreverse64(bits[count - 1 - i]);
                 }
-                check_wide_shift(kernels, false, answer, other, count, count * 64u - width);
+                check_wide_shift(false, answer, other, count, count * 64u - width);
                 wide_result = true;
             } break;
             case CBUILTIN_BSWAPG:
@@ -420,12 +419,12 @@ static __attribute__((noinline, cold)) bool check_builtin_bits_fold_wide(const T
             case CBUILTIN_STDC_ROTATE_RIGHT:
             {
                 const uint32_t left = id == CBUILTIN_STDC_ROTATE_LEFT || amount == 0 ? amount : width - amount;
-                check_wide_shift(kernels, true, answer, bits, count, left);
+                check_wide_shift(true, answer, bits, count, left);
                 answer[count - 1] &= check_wide_top_mask(width);
                 if (left != 0)
                 {
-                    check_wide_shift(kernels, false, other, bits, count, width - left);
-                    check_wide_bitwise(kernels, CHECK_WIDE_OR, answer, answer, other, count);
+                    check_wide_shift(false, other, bits, count, width - left);
+                    check_wide_bitwise(CHECK_WIDE_OR, answer, answer, other, count);
                 }
                 wide_result = true;
             } break;

@@ -71,7 +71,6 @@ static void check_test_driver_attribute_calls(CheckTest* test, const char* clang
                     uint32_t count = 6;
                     if ((mode & 1) != 0)
                     {
-                        arguments[count++] = "--scalar";
                     }
                     bool output_ready = true;
                     if (compile)

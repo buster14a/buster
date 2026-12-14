@@ -644,7 +644,7 @@ static int run_checker_source_benchmark(int count, char** arguments)
     for (uint32_t path = 0; valid && path < 2; path += 1)
     {
         const uint64_t begin = check_source_time();
-        valid = check_corpus_check_policy(paths + path, parsers + path, &pp, path == 0, pp_options.quiet);
+        valid = check_corpus_check_policy(paths + path, parsers + path, &pp, pp_options.quiet);
         validation[path] = check_source_time() - begin;
         if (!valid)
         {

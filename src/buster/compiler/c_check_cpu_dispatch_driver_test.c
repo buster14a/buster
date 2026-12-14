@@ -142,7 +142,7 @@ static void check_test_cpu_dispatch_diagnostics(CheckTest* test, const char* cla
         for (uint32_t scalar = 0; lines && scalar < 2; scalar += 1)
         {
             arguments[0] = (char*)executable;
-            arguments[option != NULL ? 6 : 5] = scalar != 0 ? "--scalar" : NULL;
+            arguments[option != NULL ? 6 : 5] = NULL;
             char* actual = NULL;
             const int status = check_test_driver_spawn(arguments, &actual);
             const bool same = actual != NULL && check_test_diagnostic_lines(actual, actual_lines, LINES) && strcmp(expected_lines, actual_lines) == 0;
@@ -177,7 +177,6 @@ static bool check_test_cpu_dispatch_build(const char* compiler, const char* path
     arguments[count++] = (char*)output;
     if (scalar)
     {
-        arguments[count++] = "--scalar";
     }
     arguments[count] = NULL;
     char* text = NULL;
@@ -292,7 +291,7 @@ static void check_test_cpu_dispatch_objects(CheckTest* test, const char* clang, 
         char captured[128] = { 0 };
         snprintf(debug_object, sizeof(debug_object), "%s/cpu-debug-%u.o", directory, p);
         snprintf(debug_program, sizeof(debug_program), "%s/cpu-debug-%u", directory, p);
-        char* arguments[] = { (char*)executable, "-std=gnu17", "-O0", "-w", "-g", "-c", together, "-o", debug_object, p == 1 ? "--scalar" : NULL, NULL };
+        char* arguments[] = { (char*)executable, "-std=gnu17", "-O0", "-w", "-g", "-c", together, "-o", debug_object, NULL };
         char* text = NULL;
         const bool compiled = check_test_driver_spawn(arguments, &text) == 0;
         free(text);
@@ -384,7 +383,7 @@ static void check_test_cpu_dispatch_models(CheckTest* test, const char* clang, c
             char built[PATH_MAX];
             snprintf(built, sizeof(built), "%s/cpu-model-%u", directory, b);
             char* arguments[16] = { (char*)(b == 0 ? clang : executable), "-std=gnu17", "-O0", "-w", defines[0], defines[1], defines[2], defines[3], path, "-o", built,
-                                    b == 2 ? "--scalar" : NULL, NULL };
+                                    NULL };
             char* text = NULL;
             unlink(built);
             const bool compiled = check_test_driver_spawn(arguments, &text) == 0;

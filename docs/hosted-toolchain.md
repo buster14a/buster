@@ -39,7 +39,13 @@ No credentials or installed executables are cached.
 The cache key includes the exact lock-file identity and the platform/schema,
 not the Buster revision, shard, sanitizer or optimization mode. Original input
 archives are cached; recipe changes do not make those bytes stale. Restored
-bytes are verified even on an exact key hit. There are no broad restore keys,
+bytes are verified even on an exact key hit, once per runner: the action's
+`hosted-release.sh verify-once` leaves a receipt beside the directory (the
+lock's SHA-256 and each input's device, inode, size and modification and change
+times, to the nanosecond), and `setup-hosted.sh` and `install-hosted-tools.sh`,
+which used to hash the same 1.27 GB twice more, about a second each, take it
+while every input is the file it verified (#4617). Any difference, or no
+receipt (a standalone install), verifies in full again. There are no broad restore keys,
 and a version string or `.complete` file never authenticates an input. PRs can
 read eligible main caches but cannot publish to the trusted default-branch
 cache through this workflow. GitHub's branch and fork access restrictions still
@@ -285,7 +291,12 @@ It then sets `BUSTER_HOSTED_OFFLINE`, `BUSTER_CI_CACHE` and
   manifest's `.debs`, but for those the image keeps newer (see Image
   rollouts), resolved against the installed packages alone: an empty
   `Dir::State::Lists`, so neither the image's lists nor its sources play any
-  part, and there is no `apt-get update`. It then compares every recorded
+  part, and there is no `apt-get update`. Its own configuration file clears the
+  image's `DPkg::Post-Invoke` hooks, which change nothing a job reads:
+  PackageKit's `gdbus` call, which timed out after 7 s in every hosted job's
+  setup ("Error: Timeout was reached", run 49297474084), and needrestart's
+  restart of the runner's services for the libc the bundle upgrades (#4617).
+  The image's other apt settings stay. It then compares every recorded
   version with dpkg's, and lists them in the step summary. Where the bundle
   replaced the image's own version, the summary says so ("the image had …").
 - With `BUSTER_CI_OFFLINE=1`, `cached-download.sh`, `fetch-c-testsuite.sh`,

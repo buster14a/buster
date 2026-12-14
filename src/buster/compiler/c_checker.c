@@ -3231,8 +3231,6 @@ static inline __attribute__((always_inline)) void check_graph_node_action(TypeTa
     CheckAction action;
     CheckActionResult result;
     check_graph_action(graph, stream, node, arguments, &action);
-    // (The actions' own one-at-a-time arms, CheckAction.scalar, are the constant conditions' evaluator's: #2924's phase D.)
-    action.scalar = false;
     // Without overload candidates every value's overload head is zero (check_graph_validate checks the leaves', and the
     // actions only preserve their operands'): no call is contextual, and no operand takes an overload (#530).
     // The cases before the action's computation, the last, are rare at a node, and each begins with a hinted test (#1175):

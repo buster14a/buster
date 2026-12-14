@@ -3290,10 +3290,10 @@ int main(int argc, char** argv)
         unlink(report);
         // The existing scalar-pattern fixtures retain their original output target. Only the vector-construction
         // unit targets Zen 5; enabling that ISA globally would vectorize the older scalar-loop shape fixtures.
-        char* compile[] = { argv[1], "--tier1", "--tier1-strict", "--verify", "--lanes", "1", "--tier1-report", "-march=x86-64", "-std=gnu17", "-DBUSTER_TIER1_PATTERNS_SUBJECT", "-c", source, "-o", subject, scalar ? "--scalar" : NULL, NULL };
+        char* compile[] = { argv[1], "--tier1", "--tier1-strict", "--verify", "--lanes", "1", "--tier1-report", "-march=x86-64", "-std=gnu17", "-DBUSTER_TIER1_PATTERNS_SUBJECT", "-c", source, "-o", subject, NULL, NULL };
         // The intrinsic headers' inline helpers inherit the unit's features. Keep this target on a separate object
         // so that the original scalar and whole-vector fixtures retain their baseline target and instruction shapes.
-        char* compile_masks[] = { argv[1], "--tier1", "--tier1-strict", "--verify", "--lanes", "1", "--tier1-report", "-std=gnu17", "-march=x86-64-v4", "-mavx512vbmi2", "-DBUSTER_TIER1_PATTERNS_MASK_SUBJECT", "-c", source, "-o", masks, scalar ? "--scalar" : NULL, NULL };
+        char* compile_masks[] = { argv[1], "--tier1", "--tier1-strict", "--verify", "--lanes", "1", "--tier1-report", "-std=gnu17", "-march=x86-64-v4", "-mavx512vbmi2", "-DBUSTER_TIER1_PATTERNS_MASK_SUBJECT", "-c", source, "-o", masks, NULL, NULL };
         valid = patterns_run(compile, NULL, report) && patterns_report(report, false, false) && patterns_run(compile_masks, NULL, NULL);
         for (unsigned disabled = 0; valid && disabled < 2; disabled += 1)
         {
@@ -3304,10 +3304,6 @@ int main(int argc, char** argv)
             const bool expanded = disabled == 0;
             char* construct[] = { argv[1], "--tier1", "--tier1-strict", "--verify", "--lanes", "1", "--tier1-report", "-march=znver5", "-std=gnu17", "-DBUSTER_TIER1_CONSTRUCT_SUBJECT", "-c", source, "-o", constructors, NULL, NULL, NULL };
             unsigned argument = sizeof(construct) / sizeof(construct[0]) - 3;
-            if (scalar)
-            {
-                construct[argument++] = "--scalar";
-            }
             if (!expanded)
             {
                 construct[argument++] = "--tier1-passes=-inline";

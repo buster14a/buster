@@ -54,11 +54,13 @@ cat > bin/gh <<'GH'
 #!/usr/bin/env bash
 set -eu
 [ "$1" = api ]
+printf '%s\n' "$2" >> "$FIXTURE/gh-requests"
 case "$2" in
     "repos/owner/project/actions/workflows/9700x.yml/runs?event=merge_group&status=success&head_sha=$PARENT&per_page=5") cat "$FIXTURE/run.json" ;;
     "repos/owner/project/actions/workflows/9700x.yml/runs?event=merge_group&status=success&head_sha=${OTHER_PARENT:-absent}&per_page=5") cat "$FIXTURE/other.json" ;;
     "repos/owner/project/actions/workflows/9700x.yml/runs?event=merge_group&status=success&head_sha="*"&per_page=5") echo '{"workflow_runs":[]}' ;;
     'repos/owner/project/actions/runs/50/artifacts?name=compiler-objects-vector-address-O3-1&per_page=2') cat "$FIXTURE/artifact.json" ;;
+    'repos/owner/project/actions/runs/50/artifacts?name=compiler-objects-vector-none-O3-1&per_page=2') jq '.artifacts[0].name="compiler-objects-vector-none-O3-1"' "$FIXTURE/artifact.json" ;;
     repos/owner/project/actions/artifacts/60/zip)
         if [ -f "$FIXTURE/fail_downloads" ]; then
             rem=$(cat "$FIXTURE/fail_downloads")
@@ -85,15 +87,17 @@ check()
     mkdir "$RUNNER_TEMP"
     export BUSTER_HOSTED_OFFLINE="$RUNNER_TEMP/offline"
     local directory="$BUSTER_HOSTED_OFFLINE/parent-objects"
+    : > "$work/gh-requests"
     (cd preparation && bash "$script" prepare "$directory") > "$RUNNER_TEMP/log" 2>&1
+    cp "$work/gh-requests" "$RUNNER_TEMP/gh-requests"
     case "$path" in
         changed-proof) echo changed >> "$directory/$parent.commit" ;;
         missing-proof) rm "$directory/$parent.commit" ;;
-        second-parent-receipt) sed -i "s/$eighth/$side/g" "$directory/address" ;;
+        second-parent-receipt) sed -i "s/$eighth/$side/g" "$directory/$BUSTER_SANITIZER" ;;
         ninth-parent-receipt)
             git -C history cat-file commit "$eighth" > "$directory/$eighth.commit"
-            sed -i "s/$eighth/$ninth/g" "$directory/address" ;;
-        same-run-receipt) sed -i "s/\b50\b/$GITHUB_RUN_ID/" "$directory/address" ;;
+            sed -i "s/$eighth/$ninth/g" "$directory/$BUSTER_SANITIZER" ;;
+        same-run-receipt) sed -i "s/\b50\b/$GITHUB_RUN_ID/" "$directory/$BUSTER_SANITIZER" ;;
     esac
     (cd repo && bash "$script" setup) >> "$RUNNER_TEMP/log" 2>&1
     if [ "$accepted" = yes ]; then
@@ -185,6 +189,39 @@ touch "$second"
 zip -q archive.zip "$second"
 refresh_digest
 check multiple-checkers no
+# The plain configuration's builder (#4617): a merge group's restores and publishes as the sanitizer builders do, and
+# a pull request's restores, read-only, from the same passing queue archives, having asked for the plain row's alone.
+rm archive.zip
+(cd records && zip -q "$work/archive.zip" a/b/*)
+refresh_digest
+BUSTER_SANITIZER=none BUSTER_VECTOR_ITEM=n1 check queue-plain yes
+grep -q 'artifacts?name=compiler-objects-vector-none-O3-1&' "$RUNNER_TEMP/gh-requests"
+grep -q 'artifacts?name=compiler-objects-vector-thread-O3-1&' "$RUNNER_TEMP/gh-requests"
+BUSTER_SANITIZER=none BUSTER_VECTOR_ITEM=n2 check queue-plain-consumer no
+grep -Fxq "BUSTER_QUEUE_OBJECT_LAUNCHER=$work/repo/tools/ci/parent-objects.sh" "$GITHUB_ENV"
+GITHUB_EVENT_NAME=pull_request BUSTER_SANITIZER=none BUSTER_VECTOR_ITEM=n1 check pull-request-plain yes
+grep -q 'artifacts?name=compiler-objects-vector-none-O3-1&' "$RUNNER_TEMP/gh-requests"
+if grep -q 'artifacts?name=compiler-objects-vector-\(address\|memory\|thread\)-' "$RUNNER_TEMP/gh-requests"; then
+    echo 'a pull request looked up a sanitizer configuration'"'"'s archive' >&2
+    exit 1
+fi
+# A pull request's other configurations have no row to read for, and it publishes nothing.
+mkdir "$work/pull-request-sanitizer"
+if (cd repo && GITHUB_EVENT_NAME=pull_request RUNNER_TEMP="$work/pull-request-sanitizer" GITHUB_ENV="$work/pull-request-sanitizer/env" \
+    bash "$script" setup) > /dev/null 2>&1; then
+    echo 'a pull request set up a sanitizer configuration'"'"'s objects' >&2
+    exit 1
+fi
+status=0
+(cd repo && GITHUB_EVENT_NAME=pull_request RUNNER_TEMP="$work/pull-request-plain" GITHUB_OUTPUT=/dev/null bash "$script" publish) > /dev/null 2>&1 || status=$?
+[ "$status" = 2 ] || { echo "a pull request's publish wasn't refused (status $status)" >&2; exit 1; }
+# A checker entry is a sanitizer owner's: the plain configuration's archive with one is invalid.
+zip -q archive.zip "$checker"
+refresh_digest
+BUSTER_SANITIZER=none BUSTER_VECTOR_ITEM=n1 check plain-checker no
+rm archive.zip
+(cd records && zip -q "$work/archive.zip" a/b/*)
+refresh_digest
 mv tool.tar.gz tool.unavailable
 check unavailable-tool no
 [ "$(RUNNER_TEMP="$work/unavailable-tool" "$script" /bin/echo direct)" = direct ]

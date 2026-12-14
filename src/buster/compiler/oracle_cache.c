@@ -2,7 +2,7 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
 // The oracle cache (#542): the results of the clang and gcc runs that the tests compare with, kept between runs in the
-// cache directory (snapshot_directory's: $XDG_CACHE_HOME/buster, or $HOME/.cache/buster) under oracle/, in a directory
+// cache directory (oracle_cache_directory's: $XDG_CACHE_HOME/buster, or $HOME/.cache/buster) under oracle/, in a directory
 // per key with an entry, a file, for each state of what the key's runs looked at (below). BUSTER_ORACLE_CACHE picks the
 // mode:
 //   - `use`: a run with an entry whose inputs are as the run finds them takes the entry's result rather than run the
@@ -142,8 +142,21 @@ extern char** environ;
 // BUSTER_PP_ORACLE_EPOCH).
 #define BUSTER_ORACLE_EPOCH "1792454400"
 
-// snapshot.c's: the cache directory.
-static bool snapshot_directory(char* path, uint64_t capacity);
+// The cache directory: $XDG_CACHE_HOME/buster for an absolute XDG_CACHE_HOME, else $HOME/.cache/buster for an absolute
+// HOME, into `path`; false, with `path` empty, for neither or a path past `capacity`.
+static bool oracle_cache_directory(char* path, uint64_t capacity)
+{
+    const char* cache = getenv("XDG_CACHE_HOME");
+    const char* home = getenv("HOME");
+    const bool xdg = cache != 0 && cache[0] == '/';
+    const int length = xdg ? snprintf(path, capacity, "%s/buster", cache) : home != 0 && home[0] == '/' ? snprintf(path, capacity, "%s/.cache/buster", home) : -1;
+    const bool result = length > 0 && (uint64_t)length < capacity;
+    if (!result && capacity != 0)
+    {
+        path[0] = 0;
+    }
+    return result;
+}
 
 typedef enum OracleMode
 {
@@ -845,7 +858,7 @@ static OracleCache* oracle_cache(void)
     {
         char base[BUSTER_ORACLE_PATH_BYTES];
         const char* mode = getenv("BUSTER_ORACLE_CACHE");
-        oracle_cache_open(cache, mode, mode != 0 && snapshot_directory(base, sizeof(base)) ? base : 0);
+        oracle_cache_open(cache, mode, mode != 0 && oracle_cache_directory(base, sizeof(base)) ? base : 0);
     }
     return cache;
 }

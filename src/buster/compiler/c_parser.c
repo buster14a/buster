@@ -2967,8 +2967,6 @@ static void parse_tree_links(const uint32_t* parents, const uint32_t* postorder,
 typedef struct ParseOptions ParseOptions;
 struct ParseOptions
 {
-    // The scalar parser alone, for test-parser's differential checks.
-    bool scalar;
     // Build the syntax tree and diagnostics without the postorder and the tree's columns that later stages consume.
     bool tree_only;
     // Also each postorder position's subtree size (Parser.sizes), which test-parser checks. A checker reader borrows
