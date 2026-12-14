@@ -1552,6 +1552,8 @@ struct WfEngine
     uint32_t pp_flat_dep_cap;
     uint32_t pp_flat_dep_used;
     uint32_t* macro_flat_dep;
+    uint32_t* macro_ident_id;
+    const void* snap_arenas_ptr;
     uint32_t pp_dep_capture_mids[64];
     uint32_t pp_dep_capture_cnt;
     uint8_t pp_dep_capture_on;
@@ -1821,23 +1823,21 @@ _Static_assert(sizeof(WfMacFast) == 8u, "WfMacFast must be 8 bytes");
 static inline __attribute__((always_inline)) void wf_pp_sync_mac_fast(WfEngine* eng, uint32_t mid, const WfMacro* m)
 {
     if (__builtin_expect(mid == 0u || mid >= BUSTER_WF_MAX_MACROS, 0)) return;
+    uint64_t mf64 = 0u;
     if (m->mac_kind == WF_MAC_EMPTY)
     {
-        eng->mac_fast[mid] = (WfMacFast){ .fast_tag = 1u, .tok_kind = 0u, .aux = 0u, .tok_data = 0u };
+        mf64 = 1u;
     }
     else if (m->mac_kind == WF_MAC_SINGLE)
     {
-        const uint8_t tag = (m->flags & BUSTER_WF_MAC_ALWAYS_PLAIN) != 0u ? 2u : 3u;
-        eng->mac_fast[mid] = (WfMacFast){ .fast_tag = tag, .tok_kind = m->single_kind, .aux = (uint16_t)m->single_len, .tok_data = m->single_data };
+        const uint64_t tag = (m->flags & BUSTER_WF_MAC_ALWAYS_PLAIN) != 0u ? 2u : 3u;
+        mf64 = tag | ((uint64_t)m->single_kind << 8) | ((uint64_t)m->single_len << 16) | ((uint64_t)m->single_data << 32);
     }
     else if (m->mac_kind == WF_MAC_FUNC && m->tok_count == 0u)
     {
-        eng->mac_fast[mid] = (WfMacFast){ .fast_tag = 4u, .tok_kind = 0u, .aux = 0u, .tok_data = 0u };
+        mf64 = 4u;
     }
-    else
-    {
-        eng->mac_fast[mid] = (WfMacFast){ .fast_tag = 0u, .tok_kind = 0u, .aux = 0u, .tok_data = 0u };
-    }
+    memcpy(&eng->mac_fast[mid], &mf64, sizeof(mf64));
 }
 
 static inline __attribute__((always_inline)) void wf_pp_bump_macro_ver(WfEngine* eng, uint32_t id)
@@ -1845,7 +1845,7 @@ static inline __attribute__((always_inline)) void wf_pp_bump_macro_ver(WfEngine*
     if (__builtin_expect(id < BUSTER_WF_MAX_IDENTS, 1))
     {
         eng->ident_mac_ver[id] += 1u;
-        if (__builtin_expect(((eng->pp_plan_dep_bits[id >> 6] >> (id & 63u)) & 1u) != 0u, 0))
+        if (__builtin_expect(eng->pp_plan_dep_used != 0u && ((eng->pp_plan_dep_bits[id >> 6] >> (id & 63u)) & 1u) != 0u, 0))
         {
             eng->pp_macro_gen += 1u;
         }
@@ -1906,6 +1906,7 @@ struct WfPredefSnap
     WfMacro macros[BUSTER_WF_PSNAP_MAX_MACROS];
     WfMacFast mac_fast[BUSTER_WF_PSNAP_MAX_MACROS];
     uint64_t macro_def_hash[BUSTER_WF_PSNAP_MAX_MACROS];
+    uint32_t macro_ident_id[BUSTER_WF_PSNAP_MAX_MACROS];
     uint16_t macro_of_ident[BUSTER_WF_PSNAP_MAX_IDENTS];
     uint64_t is_macro_bits[BUSTER_WF_PSNAP_MAX_IDENTS / 64u];
     uint64_t is_defined_bits[BUSTER_WF_PSNAP_MAX_IDENTS / 64u];

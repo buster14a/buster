@@ -1873,6 +1873,7 @@ static const char* const wf_br_table_names[WF_PT_COUNT] = {
     [WF_PT_MAC_FAST] = "mac_fast",
     [WF_PT_MACRO_DEF_HASH] = "macro_def_hash",
     [WF_PT_MACRO_FLAT_DEP] = "macro_flat_dep",
+    [WF_PT_MACRO_IDENT_ID] = "macro_ident_id",
     [WF_PT_MACRO_PDEP] = "macro_pdep",
     [WF_PT_PP_TOK_KIND] = "pp_tok_kind",
     [WF_PT_PP_TOK_LEN] = "pp_tok_len",

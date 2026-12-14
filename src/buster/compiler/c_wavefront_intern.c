@@ -1478,6 +1478,7 @@ static void wf_register_define(WfEngine* eng, const uint8_t* name, uint32_t name
             mid = eng->macro_count + 1u;
             eng->macro_count = mid;
             eng->macro_of_ident[id] = (uint16_t)mid;
+            eng->macro_ident_id[mid] = id;
         }
         const bool always_plain = (val_kind != WF_TOK_IDENT && !(val_kind >= WF_TOK_KW_FIRST && val_kind <= WF_TOK_KW_LAST) &&
                                    val_kind != WF_TOK_MACRO_IDENT && val_kind != WF_TOK_OTHER &&
@@ -1569,6 +1570,7 @@ static void wf_register_define_empty(WfEngine* eng, const uint8_t* name, uint32_
             mid = eng->macro_count + 1u;
             eng->macro_count = mid;
             eng->macro_of_ident[id] = (uint16_t)mid;
+            eng->macro_ident_id[mid] = id;
         }
         eng->macros[mid] = (WfMacro){
             .ident_id = id,
