@@ -2963,6 +2963,9 @@ struct ExecutableShared
     uint64_t* tpoff_bits;
     uint64_t* relaxable_bits;
     uint64_t* canonical_marks;
+    // The imported functions a position-dependent executable reaches by address (#4950), one bit per symbol:
+    // they are exports at their stubs, not undefined entries. Scanned from the fixups at setup.
+    uint64_t* canonical_bits;
     uint64_t* stub_slot_marks;
     // Each lane's part of the filters, filter_words words: a PIE's of the symbols outside the image
     // (BUSTER_EXECUTABLE_FILTER_WORDS words), and with the static runtime, from word ifunc_filter, its IFUNCs' by two
@@ -4070,13 +4073,15 @@ static void executable_count_dynamic_symbol(const Link* link, ExecutableShared* 
     ExecutableDynamicCounts* counts = &shared->dynamic_counts[lane];
     const bool imported = symbols->source[symbol] == BUSTER_LINK_SOURCE_RUNTIME_SHARED || symbols->source[symbol] == BUSTER_LINK_SOURCE_FOREIGN_SHARED;
     const uint16_t version = imported ? symbols->version[symbol] : 0;
-    counts->symbols += 1;
-    counts->name_bytes += (uint64_t)link->names.length[symbols->name[symbol]] + 1;
-    if (version < shared->version_limit)
+    // A canonical PLT entry's symbol is an export at its stub (#4950), not an undefined entry.
+    const bool canonical = shared->canonical_bits != 0 && executable_bit(shared->canonical_bits, symbol);
+    counts->symbols += canonical ? 0 : 1;
+    counts->name_bytes += canonical ? 0 : (uint64_t)link->names.length[symbols->name[symbol]] + 1;
+    if (!canonical && version < shared->version_limit)
     {
         shared->versions_used[lane * shared->version_words + version / 64] |= 1ull << (version % 64);
     }
-    if (version > VER_NDX_GLOBAL && (version >= shared->version_limit || shared->version_numbers[version] == 0) && counts->unknown_version == 0)
+    if (!canonical && version > VER_NDX_GLOBAL && (version >= shared->version_limit || shared->version_numbers[version] == 0) && counts->unknown_version == 0)
     {
         counts->unknown_version = symbol;
     }
@@ -4267,10 +4272,18 @@ static void executable_check_direct(const Link* link, ExecutableShared* shared, 
         const bool addressed = relative || kind == BUSTER_LINK_FIXUP_ABS32 || kind == BUSTER_LINK_FIXUP_ABS32S;
         const bool zero = !shared->pie && dynamic && !import && addressed;
         const uint64_t word = lane * shared->words_per_lane + target / 64;
+        // A position-dependent executable's address-taken imported function takes a canonical PLT entry, as a
+        // call's stub does, and is exported at it (#4950).
+        const bool canonical = !shared->pie && addressed && import &&
+                               (link->symbols.flags[target] & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_FUNCTION;
         // A dynamic symbol's stub reads its GOT slot, which executable_reduce_got marks for each stub that stays.
         // A PLTOFF64 fixup names the stub itself (#4948), so it marks one and is not refused for reaching it.
         const bool pltoff = kind == BUSTER_LINK_FIXUP_PLTOFF64;
-        const uint64_t bit = dynamic && (call || pltoff) ? 1ull << (target % 64) : 0;
+        const uint64_t bit = dynamic && (call || canonical || pltoff) ? 1ull << (target % 64) : 0;
+        if (canonical && shared->canonical_marks != 0)
+        {
+            shared->canonical_marks[word] |= 1ull << (target % 64);
+        }
         shared->got_marks[word] |= initial_exec ? 1ull << (target % 64) : 0;
         shared->stub_marks[word] |= bit;
         if (zero)
@@ -4278,7 +4291,7 @@ static void executable_check_direct(const Link* link, ExecutableShared* shared, 
             shared->zero_marks[word] |= 1ull << (target % 64);
         }
         const bool loaded = shared->pie || import;
-        *refused += (dynamic && !call && !pltoff && !module_offset && !initial_exec && loaded) ||
+        *refused += (dynamic && !call && !canonical && !pltoff && !module_offset && !initial_exec && loaded) ||
                             (shared->pie && relative && !dynamic && executable_is_absolute_zero(link, target, shared->scope)) ||
                             (shared->pie && absolute && executable_refuses_absolute(kind)) || missing_module_offset
                         ? 1
@@ -4616,7 +4629,7 @@ static void executable_count(Link* link, ExecutableShared* shared, uint32_t lane
     {
         memset(shared->zero_marks + lane * shared->words_per_lane, 0, shared->words_per_lane * sizeof(uint64_t));
     }
-    if (shared->ifuncs)
+    if (shared->canonical_marks != 0)
     {
         memset(shared->canonical_marks + lane * shared->words_per_lane, 0, shared->words_per_lane * sizeof(uint64_t));
     }
@@ -4896,7 +4909,7 @@ static void executable_reduce_got(const Link* link, ExecutableShared* shared, ui
             marks |= shared->got_marks[other * shared->words_per_lane + word];
             stub_marks |= stubbed ? shared->stub_marks[other * shared->words_per_lane + word] : 0;
             candidates |= shared->relax_marks[other * shared->words_per_lane + word];
-            canonical |= shared->ifuncs ? shared->canonical_marks[other * shared->words_per_lane + word] : 0;
+            canonical |= shared->canonical_marks != 0 ? shared->canonical_marks[other * shared->words_per_lane + word] : 0;
             gd |= shared->tlsgd_marks != 0 ? shared->tlsgd_marks[other * shared->words_per_lane + word] : 0;
             zero |= shared->zero_marks != 0 ? shared->zero_marks[other * shared->words_per_lane + word] : 0;
         }
@@ -4922,6 +4935,10 @@ static void executable_reduce_got(const Link* link, ExecutableShared* shared, ui
             shared->stub_slot_marks[word] = stub_slots;
         }
         shared->got_marks[word] = marks;
+        if (shared->canonical_marks != 0)
+        {
+            shared->canonical_marks[word] = canonical;
+        }
         if (shared->tlsgd_marks != 0)
         {
             shared->tlsgd_marks[word] = gd;
@@ -5248,7 +5265,13 @@ static bool executable_is_refused(const Link* link, const ExecutableShared* shar
     // A dynamic PIE's general-dynamic access to an import relaxes to initial-exec through its GOT slot, when the PIE
     // relaxes its accesses (executable_check_direct's rule).
     const bool initial_exec = scope == BUSTER_EXECUTABLE_SCOPE_IMPORTS && kind == BUSTER_LINK_FIXUP_TLSGD && relaxes_tls;
-    const bool direct = !executable_kind_reads_got(kind) && kind != BUSTER_LINK_FIXUP_ABS64 && kind != BUSTER_LINK_FIXUP_CALL && !dynamic_tls && !initial_exec;
+    // A position-dependent executable's canonical PLT entry for an imported function (#4950): its stub stands
+    // for the function, as a call's does, so an address-taken fixup to it is relocated, not refused.
+    const bool canonical = !pie && scope == BUSTER_EXECUTABLE_SCOPE_IMPORTS && import &&
+                           (kind == BUSTER_LINK_FIXUP_PC32 || kind == BUSTER_LINK_FIXUP_PC64 || kind == BUSTER_LINK_FIXUP_ABS32 ||
+                            kind == BUSTER_LINK_FIXUP_ABS32S) &&
+                           (link->symbols.flags[target] & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_FUNCTION;
+    const bool direct = !executable_kind_reads_got(kind) && kind != BUSTER_LINK_FIXUP_ABS64 && kind != BUSTER_LINK_FIXUP_CALL && !dynamic_tls && !initial_exec && !canonical;
     const bool relative = kind == BUSTER_LINK_FIXUP_PC32 || kind == BUSTER_LINK_FIXUP_PC64;
     const bool absolute = link->symbols.source[target] == BUSTER_LINK_SOURCE_ABSOLUTE;
     const bool missing_tls_pair = scope == BUSTER_EXECUTABLE_SCOPE_SHARED && kind == BUSTER_LINK_FIXUP_TLSGD &&
@@ -5256,7 +5279,7 @@ static bool executable_is_refused(const Link* link, const ExecutableShared* shar
     const bool dynamic_direct = direct && class == BUSTER_EXECUTABLE_RELOCATION_SYMBOLIC && (pie || import);
     const bool zero = pie && relative && executable_is_absolute_zero(link, target, scope);
     const bool absolute_refused = pie && absolute && executable_refuses_absolute(kind);
-    const bool refused = (relocated && (text || absolute32)) || (text && kind == BUSTER_LINK_FIXUP_GOT64) || dynamic_direct || zero || absolute_refused || missing_tls_pair ||
+    const bool refused = (relocated && (text || (absolute32 && !canonical))) || (text && kind == BUSTER_LINK_FIXUP_GOT64) || dynamic_direct || zero || absolute_refused || missing_tls_pair ||
                          (scope == BUSTER_EXECUTABLE_SCOPE_SHARED && (executable_shared_refuses(kind) || (module_kind && link->symbols.atom[target] == 0)));
     *cause = !refused                          ? EXECUTABLE_CAUSE_NONE :
              text                              ? EXECUTABLE_CAUSE_RELOCATION_TEXT :
@@ -6443,7 +6466,13 @@ static void executable_resolve(Link* link, ExecutableShared* shared, const Execu
                 defined |= (uint64_t)_mm512_mask_test_epi32_mask(marked, atoms, atoms) << (16 * part);
             }
         }
-        const uint64_t undefined = dynamic_word & ~defined;
+        uint64_t undefined = dynamic_word & ~defined;
+        // A canonical PLT entry's symbol (#4950) is defined at its stub, not undefined.
+        if (shared->canonical_bits != 0)
+        {
+            undefined &= ~shared->canonical_bits[word];
+        }
+
         for (uint64_t left = undefined; left != 0; left &= left - 1)
         {
             // A stub's address, or address 0 (its fixups reach it through the GOT or the loader). Its GOT slot holds 0
@@ -6907,6 +6936,11 @@ static void executable_write_exports(const Link* link, ExecutableShared* shared,
                 address = offset;
             }
         }
+        else if (shared->canonical_bits != 0 && executable_bit(shared->canonical_bits, symbol))
+        {
+            // A canonical PLT entry (#4950): defined at its stub, in the section holding it.
+            shndx = executable_boundary_section(layout, symbols->reference[symbol]);
+        }
         dynsym[index] = (Elf64_Sym){
             .st_name = (uint32_t)name_offset,
             .st_info = link_symbol_elf_info(symbols->flags[symbol]),
@@ -7180,6 +7214,34 @@ static ExecutableShared* executable_allocate(Arena* arena, const Link* link, uin
         shared->canonical_marks = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, lanes * shared->words_per_lane);
         shared->stub_slot_marks = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, shared->words_per_lane);
         fits = shared->ifunc_bits != 0 && shared->canonical_marks != 0 && shared->stub_slot_marks != 0;
+    }
+    if (fits && shared->canonical_marks == 0 && dynamic != 0 && !shared->pie)
+    {
+        // A position-dependent executable's canonical PLT entries (#4950) mark in the same bitset IFUNCs' do.
+        shared->canonical_marks = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, lanes * shared->words_per_lane);
+        fits = shared->canonical_marks != 0;
+    }
+    if (fits && shared->canonical_bits == 0 && dynamic != 0 && !shared->pie)
+    {
+        shared->canonical_bits = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, shared->words_per_lane);
+        fits = shared->canonical_bits != 0;
+        if (fits && shared->scope == BUSTER_EXECUTABLE_SCOPE_IMPORTS)
+        {
+            memset(shared->canonical_bits, 0, shared->words_per_lane * sizeof(uint64_t));
+            for (FixupId f = 1; f < link->fixups.count; f += 1)
+            {
+                const uint8_t kind = link->fixups.kind[f] & BUSTER_LINK_FIXUP_KIND;
+                const SymbolId target = link->fixups.target[f];
+                const uint8_t source = link->symbols.source[target];
+                if ((kind == BUSTER_LINK_FIXUP_PC32 || kind == BUSTER_LINK_FIXUP_PC64 || kind == BUSTER_LINK_FIXUP_ABS32 ||
+                     kind == BUSTER_LINK_FIXUP_ABS32S) &&
+                    (source == BUSTER_LINK_SOURCE_RUNTIME_SHARED || source == BUSTER_LINK_SOURCE_FOREIGN_SHARED) &&
+                    (link->symbols.flags[target] & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_FUNCTION)
+                {
+                    shared->canonical_bits[target / 64] |= 1ull << (target % 64);
+                }
+            }
+        }
     }
     if (fits)
     {
@@ -9362,6 +9424,14 @@ static void executable_symbol_sections(const Link* link, const ExecutableLayout*
             const bool named = executable_linker_value(link, layout, symbol, &offset);
             address = layout->base + (named ? offset : 0);
             section = named ? executable_boundary_section(layout, offset) : SHN_UNDEF;
+        }
+        else if (shared->canonical_marks != 0 && shared->stub_marks != 0 && executable_bit(shared->canonical_marks, symbol) &&
+                 executable_bit(shared->stub_marks, symbol))
+        {
+            // A canonical PLT entry (#4950): the import is defined at its stub in this executable, so the
+            // library's own references bind there and the function has one address however it is taken.
+            address = layout->base + (uint64_t)(int32_t)link->symbols.reference[symbol];
+            section = executable_boundary_section(layout, link->symbols.reference[symbol]);
         }
         const uint8_t flags = link->symbols.flags[symbol];
         const bool is_local = executable_symbol_is_local(flags);
