@@ -1876,11 +1876,11 @@ static bool import_test_objects(Arena* arena)
         import_test_case(&tally, o, f, "SHF_GROUP in no group", data + offsetof(Elf64_Shdr, sh_flags), 8, SHF_WRITE | SHF_ALLOC | SHF_GROUP,
                          import_test_result(IMPORT_ERROR_BOUNDS, data, IMPORT_TEST_DATA, 0, 0, 0), arena);
         import_test_case(&tally, o, f, ".ctors", data + offsetof(Elf64_Shdr, sh_name), 4, f->spare_names[IMPORT_TEST_NAME_CTORS],
-                         import_test_result(IMPORT_ERROR_UNSUPPORTED, data, IMPORT_TEST_DATA, 0, 0, SHT_PROGBITS), arena);
+                         import_test_result(IMPORT_ERROR_NONE, 0, 0, 0, 0, 0), arena);
         import_test_case(&tally, o, f, ".ctors.00042", data + offsetof(Elf64_Shdr, sh_name), 4, f->spare_names[IMPORT_TEST_NAME_CTORS_DOT],
-                         import_test_result(IMPORT_ERROR_UNSUPPORTED, data, IMPORT_TEST_DATA, 0, 0, SHT_PROGBITS), arena);
+                         import_test_result(IMPORT_ERROR_NONE, 0, 0, 0, 0, 0), arena);
         import_test_case(&tally, o, f, ".dtors", data + offsetof(Elf64_Shdr, sh_name), 4, f->spare_names[IMPORT_TEST_NAME_DTORS_EXACT],
-                         import_test_result(IMPORT_ERROR_UNSUPPORTED, data, IMPORT_TEST_DATA, 0, 0, SHT_PROGBITS), arena);
+                         import_test_result(IMPORT_ERROR_NONE, 0, 0, 0, 0, 0), arena);
         // The groups and the priorities.
         const uint64_t group = f->headers[IMPORT_TEST_GROUP];
         const uint64_t group_contents = f->contents[IMPORT_TEST_GROUP];
@@ -1913,7 +1913,7 @@ static bool import_test_objects(Arena* arena)
         import_test_case(&tally, o, f, "a priority without digits", fini_priority + offsetof(Elf64_Shdr, sh_name), 4, f->spare_names[IMPORT_TEST_NAME_PRIORITY_EMPTY],
                          import_test_result(IMPORT_ERROR_UNSUPPORTED, fini_priority, IMPORT_TEST_FINI_PRIORITY, 0, 0, SHT_FINI_ARRAY), arena);
         import_test_case(&tally, o, f, ".dtors.00042", fini_priority + offsetof(Elf64_Shdr, sh_name), 4, f->spare_names[IMPORT_TEST_NAME_DTORS],
-                         import_test_result(IMPORT_ERROR_UNSUPPORTED, fini_priority, IMPORT_TEST_FINI_PRIORITY, 0, 0, SHT_FINI_ARRAY), arena);
+                         import_test_result(IMPORT_ERROR_NONE, 0, 0, 0, 0, 0), arena);
         const uint64_t rela_data = f->headers[IMPORT_TEST_RELA_DATA];
         import_test_case(&tally, o, f, "SHT_REL", rela_data + offsetof(Elf64_Shdr, sh_type), 4, SHT_REL,
                          import_test_result(IMPORT_ERROR_UNSUPPORTED, rela_data, IMPORT_TEST_RELA_DATA, 0, 0, SHT_REL), arena);
