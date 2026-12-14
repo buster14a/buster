@@ -42,9 +42,9 @@
 // its output section in input order, lists the parts by kind and the sections of strings to merge, and resolves each
 // object's symbols. The streams pass decompresses the compressed contributions, each into its part's bytes. The strings'
 // passes, last, merge each kind's (foreign_debug_strings_merge). The relocations pass checks each relocation
-// section's entries, 8 at a time (foreign_debug_check_vector), a batch with a rare relocation one at a time
-// (foreign_debug_check), which Foreign's exact path takes for all of them. On the lane path the lanes take each pass's
-// items costliest first (a section of a program like SQLite takes milliseconds to decompress, and one object's
+// section's entries, 8 at a time (foreign_debug_check_vector), a batch with a refused relocation reported one at a
+// time (foreign_debug_check), which Foreign's exact path takes for all of them. On the lane path the lanes take each
+// pass's items costliest first (a section of a program like SQLite takes milliseconds to decompress, and one object's
 // sections are as many streams), with a sync between the passes; the calling thread takes them in order. Either way the
 // same parts come out, and the first failure in the items' order. foreign_link.c includes this file.
 
@@ -390,8 +390,8 @@ static ForeignLinkResult foreign_debug_failure(const ForeignDebugSection* sectio
 }
 
 // The check of a relocation section's relocations `first` to `last`, one at a time, from the symbols themselves: the
-// first that the link refuses (see the file's comment), with `checked` kept up. The path of a batch that the vector
-// check leaves, and Foreign's exact path's for all of them.
+// first that the link refuses (see the file's comment), with `checked` kept up. The report of a batch that the vector
+// check refuses, and Foreign's exact path's for all of them.
 static ForeignLinkResult foreign_debug_check(const ForeignDebugSection* section, uint64_t first, uint64_t last, ForeignDebugChecked* checked)
 {
     ForeignLinkResult result = { 0 };
@@ -465,17 +465,18 @@ static ForeignLinkResult foreign_debug_check(const ForeignDebugSection* section,
 }
 
 // The check of a relocation section's relocations (foreign_debug_check's), 8 at a time, the last ones under a mask: the
-// records de-interleaved into offsets, infos and addends by permutes, each symbol's meaning gathered from the object's
-// table (foreign_debug_resolve), each value that is known here computed and compared with its field's range. A batch
-// passes when every relocation in it is one the link takes: a type DWARF uses, its field within the section, its
-// symbol in the table and not LEFT, a value that fits its field, and no thread-local offset into a debug section. Its
-// fields are then one after another without overlapping, as assemblers emit them, or out of order, which `checked`
-// says of the section (our own objects' .rela.debug_info lists its variables' addresses after its other fields,
-// #4353). A batch with an R_X86_64_NONE or a relocation the link refuses goes to foreign_debug_check, which reports
-// the failure where the batch has one. That is one relocation at a time because the batch's rules as masks over its
-// lanes, with the gather they need, lost on the 9700X where a batch is short: 40 ticks a batch against 14 for a batch
-// of one relocation and 27 for one of two, level at three, ahead from four (53 to 106 one at a time). Either way the
-// same `checked` comes out. An empty symbol table makes the first relocation decisive.
+// records de-interleaved into offsets, infos and addends by permutes; a batch of one relocation's type and symbol eight
+// times taken from that symbol's meaning, which a run of such batches keeps; any other (foreign_debug_check_mixed_batch)
+// with each symbol's meaning read from the object's table (foreign_debug_resolve), each value that is known here
+// computed and compared with its field's range. A batch passes when every relocation in it is one the link takes: an
+// R_X86_64_NONE, whose lane has no field, or a type DWARF uses with its field within the section; its symbol in the
+// table and not LEFT; a value that fits its field, a place in a section of merged strings within that section's
+// bytes, and no thread-local offset into a debug section. Its fields, the R_X86_64_NONEs' lanes compressed out, are
+// then one after another without overlapping, as assemblers emit them, or out of order, which `checked` says of the
+// section (our own objects' .rela.debug_info lists its variables' addresses after its other fields, #4353), with
+// whether it has an R_X86_64_NONE. A batch with a relocation the link refuses, or a symbol the check reads itself
+// (LEFT), goes to foreign_debug_check, which reports the batch's first failure in its order and so ends the link
+// (#4356). Either way the same `checked` comes out. An empty symbol table makes the first relocation decisive.
 static inline uint32_t foreign_debug_read_u32(const uint8_t* p)
 {
     uint32_t v;
@@ -490,10 +491,56 @@ static inline uint64_t foreign_debug_read_u64(const uint8_t* p)
     return v;
 }
 
-__attribute__((noinline)) static ForeignLinkResult foreign_debug_check_mixed_batch(const ForeignDebugSection* section, const uint8_t* at, uint64_t i, uint32_t count,
-                                                                                   __m512i offsets, __m512i infos, __m512i addends, ForeignDebugChecked* checked)
+// The types debug sections take, as tables of bits by type: those foreign_debug_type knows, and R_X86_64_NONE.
+#define BUSTER_FOREIGN_DEBUG_TYPES ((UINT64_C(1) << R_X86_64_64) | (UINT64_C(1) << R_X86_64_32) | (UINT64_C(1) << R_X86_64_DTPOFF32) | (UINT64_C(1) << R_X86_64_DTPOFF64))
+#define BUSTER_FOREIGN_DEBUG_NONE (UINT64_C(1) << R_X86_64_NONE)
+
+// A batch's places in sections of merged strings past its lowest lane's section (`rest`'s lanes; gcc's first
+// .rela.debug_info batch has .debug_line_str's after .debug_str's), each section's lanes at once against its own size,
+// the lowest remaining lane's section first: the lanes that are in their sections.
+__attribute__((noinline, cold)) static __mmask8 foreign_debug_strings_further(const ForeignDebugSection* section, __mmask8 rest, __m512i maps, __m512i places)
 {
-    ForeignLinkResult result = { 0 };
+    __mmask8 inside = 0;
+    while (rest != 0)
+    {
+        const __m512i map = _mm512_permutexvar_epi64(_mm512_set1_epi64(__builtin_ctz(rest)), maps);
+        const __mmask8 same = _mm512_mask_cmpeq_epi64_mask(rest, maps, map);
+        const uint64_t index = (uint64_t)_mm_cvtsi128_si64(_mm512_castsi512_si128(map));
+        inside |= _mm512_mask_cmple_epu64_mask(same, places, _mm512_set1_epi64((int64_t)section->string_sections[index].size));
+        rest &= (__mmask8)~same;
+    }
+    return inside;
+}
+
+// `checked` after a passed batch with an R_X86_64_NONE: its fields (`fields` of `offsets` and `ends`) compressed out of
+// its lanes, whose order and first and last field are then as any batch's (foreign_debug_check_batch). A batch of
+// R_X86_64_NONEs alone has no field and leaves the first offset and the end as they were.
+__attribute__((noinline, cold)) static void foreign_debug_checked_fields(ForeignDebugChecked* checked, __mmask8 fields, __m512i offsets, __m512i ends)
+{
+    const __m512i next_lane = _mm512_set_epi64(7, 7, 6, 5, 4, 3, 2, 1);
+    const uint32_t field_count = (uint32_t)__builtin_popcount(fields);
+    const __m512i field_offsets = _mm512_maskz_compress_epi64(fields, offsets);
+    const __m512i field_ends = _mm512_maskz_compress_epi64(fields, ends);
+    const __mmask8 followed = (__mmask8)(_bzhi_u32(0xff, field_count) >> 1);
+    const __mmask8 ordered = _mm512_mask_cmple_epu64_mask(followed, field_ends, _mm512_permutexvar_epi64(next_lane, field_offsets));
+    const uint64_t start = (uint64_t)_mm_cvtsi128_si64(_mm512_castsi512_si128(field_offsets));
+    const __m512i last_end = _mm512_permutexvar_epi64(_mm512_set1_epi64((int64_t)field_count - 1), field_ends);
+    const uint64_t stop = (uint64_t)_mm_cvtsi128_si64(_mm512_castsi512_si128(last_end));
+    const uint64_t end = checked->end != UINT64_MAX && ordered == followed && start >= checked->end ? stop : UINT64_MAX;
+    checked->first_offset = checked->first_offset == UINT64_MAX && fields != 0 ? start : checked->first_offset;
+    checked->end = fields != 0 ? end : checked->end;
+    checked->skips = true;
+}
+
+// Whether a batch of `count` relocations (`at`, their records de-interleaved into `offsets`, `infos` and `addends`)
+// that the repeated relocation's path doesn't take passes, by masks over its lanes (see
+// foreign_debug_check_vector_range's comment), with `checked` kept up where it does; the caller reports a failing batch
+// one relocation at a time. Made twice: without `skips` for every such batch (foreign_debug_check_mixed_batch), with
+// `skips` for one with an R_X86_64_NONE that fails it (foreign_debug_check_skipping_batch). An R_X86_64_NONE's exact
+// masks in every batch cost a batch of fewer than 8 relocations 5 to 7 ticks on the 9700X, and a refused one 4 (#4356).
+BUSTER_INLINE bool foreign_debug_check_batch(const ForeignDebugSection* section, const uint8_t* at, uint32_t count, __m512i offsets, __m512i infos, __m512i addends,
+                                             ForeignDebugChecked* checked, bool skips)
+{
     const ForeignObject* input = section->input;
     const __m512i next_lane = _mm512_set_epi64(7, 7, 6, 5, 4, 3, 2, 1);
     const __m512i size = _mm512_set1_epi64((int64_t)section->size);
@@ -501,20 +548,29 @@ __attribute__((noinline)) static ForeignLinkResult foreign_debug_check_mixed_bat
     const __mmask8 present = (__mmask8)_bzhi_u32(0xff, count);
     const __m512i types = _mm512_and_si512(infos, _mm512_set1_epi64(0xffffffff));
     const __m512i indices = _mm512_srli_epi64(infos, 32);
-    const __mmask8 absolute64 = _mm512_mask_cmpeq_epi64_mask(present, types, _mm512_set1_epi64(R_X86_64_64));
-    const __mmask8 absolute32 = _mm512_mask_cmpeq_epi64_mask(present, types, _mm512_set1_epi64(R_X86_64_32));
-    const __mmask8 module64 = _mm512_mask_cmpeq_epi64_mask(present, types, _mm512_set1_epi64(R_X86_64_DTPOFF64));
-    const __mmask8 module32 = _mm512_mask_cmpeq_epi64_mask(present, types, _mm512_set1_epi64(R_X86_64_DTPOFF32));
-    const __mmask8 wide = absolute64 | module64;
+    // Each lane's type as a bit (none past 63: a larger shift count gives 0), tested against the types' tables. An
+    // R_X86_64_NONE has no field: it is out of the values' check and the order, and the writer takes a sorted copy
+    // without it (`checked->skips`); its symbol is in the table as any relocation's. Without `skips` its lane is
+    // otherwise checked as a 4-byte field's, which refuses no R_X86_64_NONE a tool writes (one where a field was) and
+    // takes none that the link refuses, and a batch it fails is checked again with `skips`; with `skips` its lane is out
+    // of the field's checks as well.
+    const __m512i bits = _mm512_sllv_epi64(_mm512_set1_epi64(1), types);
+    const __mmask8 known = _mm512_mask_test_epi64_mask(present, bits, _mm512_set1_epi64((int64_t)(BUSTER_FOREIGN_DEBUG_TYPES | BUSTER_FOREIGN_DEBUG_NONE)));
+    const __mmask8 skipped = skips ? _mm512_mask_test_epi64_mask(present, bits, _mm512_set1_epi64((int64_t)BUSTER_FOREIGN_DEBUG_NONE)) : 0;
+    const __mmask8 wide = _mm512_mask_test_epi64_mask(present, bits, _mm512_set1_epi64((INT64_C(1) << R_X86_64_64) | (INT64_C(1) << R_X86_64_DTPOFF64)));
+    const __mmask8 module = _mm512_mask_test_epi64_mask(present, bits, _mm512_set1_epi64((INT64_C(1) << R_X86_64_DTPOFF32) | (INT64_C(1) << R_X86_64_DTPOFF64)));
+    const __mmask8 module32 = _mm512_mask_test_epi64_mask(present, bits, _mm512_set1_epi64(INT64_C(1) << R_X86_64_DTPOFF32));
+    const __mmask8 fields = present & (__mmask8)~skipped;
     const __m512i widths = _mm512_mask_blend_epi64(wide, _mm512_set1_epi64(4), _mm512_set1_epi64(8));
     const __mmask8 inside = _mm512_mask_cmple_epu64_mask(present, offsets, size) & _mm512_cmple_epu64_mask(widths, _mm512_sub_epi64(size, offsets));
     const __mmask8 symbolized = _mm512_mask_cmplt_epu64_mask(present, indices, _mm512_set1_epi64(input->symbols.count));
-    // Each field ends at or before the next one's start; the batch's last has none after it here.
+    // Each field ends at or before the next one's start; the batch's last has none after it here. (A batch with an
+    // R_X86_64_NONE takes its fields' order from foreign_debug_checked_fields.)
     const __m512i ends = _mm512_add_epi64(offsets, widths);
     const __mmask8 followed = (__mmask8)(present >> 1);
     const __mmask8 ordered = _mm512_mask_cmple_epu64_mask(followed, ends, _mm512_permutexvar_epi64(next_lane, offsets));
     const __mmask8 named = _mm512_mask_test_epi64_mask(present, indices, indices);
-    bool pass = (uint8_t)(absolute64 | absolute32 | module64 | module32) == present && inside == present && symbolized == present;
+    bool pass = known == present && (uint8_t)(inside | skipped) == present && symbolized == present;
     __m512i meanings = _mm512_setzero_si512();
     if (pass && named != 0)
     {
@@ -550,39 +606,41 @@ __attribute__((noinline)) static ForeignLinkResult foreign_debug_check_mixed_bat
             meanings = _mm512_set_epi64((long long)m7, (long long)m6, (long long)m5, (long long)m4, (long long)m3, (long long)m2, (long long)m1, (long long)m0);
         }
     }
+    const __mmask8 none = skips ? skipped : _mm512_mask_test_epi64_mask(present, bits, _mm512_set1_epi64((int64_t)BUSTER_FOREIGN_DEBUG_NONE));
     const __m512i classes = _mm512_srli_epi64(meanings, BUSTER_EXECUTABLE_DEBUG_CLASS_SHIFT);
     const __m512i values = _mm512_and_si512(meanings, value_mask);
-    const __mmask8 module = module64 | module32;
-    const __mmask8 sectioned = _mm512_mask_cmpeq_epi64_mask(named, classes, _mm512_set1_epi64((int64_t)EXECUTABLE_DEBUG_PLACE));
+    const __mmask8 sectioned = _mm512_mask_cmpeq_epi64_mask(named & fields, classes, _mm512_set1_epi64((int64_t)EXECUTABLE_DEBUG_PLACE));
     // A place in a section of merged strings is in it or at its end: the section's own symbol's with the addend,
-    // another symbol's by itself. A relocation section's references are into its own object's sections, so a
-    // batch's are taken against its first such lane's section's size; one into another section of strings leaves
-    // the batch to the check one at a time.
-    const __mmask8 stringed = _mm512_mask_cmpeq_epi64_mask(named, classes, _mm512_set1_epi64((int64_t)EXECUTABLE_DEBUG_STRING));
+    // another symbol's by itself, each against its own section's size. A relocation section's references are into
+    // its own object's sections, so a batch's are into one of them, or two (a gcc object's first .rela.debug_info batch
+    // has .debug_str's and .debug_line_str's): each section's lanes are taken at once, the lowest lane's section first.
+    const __mmask8 stringed = _mm512_mask_cmpeq_epi64_mask(named & fields, classes, _mm512_set1_epi64((int64_t)EXECUTABLE_DEBUG_STRING));
     if (pass && stringed != 0)
     {
         const __mmask8 own = _mm512_mask_test_epi64_mask(stringed, values, _mm512_set1_epi64((int64_t)BUSTER_EXECUTABLE_DEBUG_STRING_OWN));
         const __m512i maps = _mm512_srli_epi64(_mm512_andnot_si512(_mm512_set1_epi64((int64_t)BUSTER_EXECUTABLE_DEBUG_STRING_OWN), values), BUSTER_EXECUTABLE_DEBUG_STRING_SHIFT);
-        const __m512i first_map = _mm512_permutexvar_epi64(_mm512_set1_epi64(__builtin_ctz(stringed)), maps);
-        const uint64_t map = (uint64_t)_mm_cvtsi128_si64(_mm512_castsi512_si128(first_map));
         const __m512i places = _mm512_mask_add_epi64(_mm512_and_si512(values, _mm512_set1_epi64(0xffffffff)), (__mmask8)~own, _mm512_and_si512(values, _mm512_set1_epi64(0xffffffff)), addends);
-        const __mmask8 same = _mm512_mask_cmpeq_epi64_mask(stringed, maps, first_map);
-        const __mmask8 inside_string = _mm512_mask_cmple_epu64_mask(stringed, places, _mm512_set1_epi64((int64_t)section->string_sections[map].size));
-        pass = same == stringed && inside_string == stringed && (stringed & module) == 0;
+        const __m512i first_map = _mm512_permutexvar_epi64(_mm512_set1_epi64(__builtin_ctz(stringed)), maps);
+        const __mmask8 first_same = _mm512_mask_cmpeq_epi64_mask(stringed, maps, first_map);
+        const uint64_t first_index = (uint64_t)_mm_cvtsi128_si64(_mm512_castsi512_si128(first_map));
+        __mmask8 inside_string = _mm512_mask_cmple_epu64_mask(first_same, places, _mm512_set1_epi64((int64_t)section->string_sections[first_index].size));
+        const __mmask8 rest = stringed & (__mmask8)~first_same;
+        if (__builtin_expect(rest != 0, 0))
+        {
+            inside_string |= foreign_debug_strings_further(section, rest, maps, places);
+        }
+        pass = inside_string == stringed && (stringed & module) == 0;
     }
+    // A symbol the check reads itself (LEFT), an R_X86_64_NONE's too, leaves the batch to the check one at a time.
     pass = pass && _mm512_mask_cmpeq_epi64_mask(named, classes, _mm512_set1_epi64((int64_t)BUSTER_FOREIGN_DEBUG_LEFT)) == 0 && (sectioned & module) == 0;
     // The values known here: an addend alone, and a place's with it. A 4-byte field's fits 32 unsigned bits
     // (R_X86_64_32), or 32 signed bits (R_X86_64_DTPOFF32): biased by 2^31.
-    const __mmask8 valued = present & ((__mmask8)~named | sectioned);
+    const __mmask8 valued = fields & (__mmask8)~none & ((__mmask8)~named | sectioned);
     __m512i written = _mm512_maskz_mov_epi64((__mmask8)~named, addends);
     written = _mm512_mask_add_epi64(written, sectioned, values, addends);
     const __m512i biased = _mm512_mask_add_epi64(written, module32, written, _mm512_set1_epi64(INT64_C(0x80000000)));
     pass = pass && _mm512_mask_cmpgt_epu64_mask(valued & (__mmask8)~wide, biased, _mm512_set1_epi64(0xffffffff)) == 0;
-    if (!pass)
-    {
-        result = foreign_debug_check(section, i, i + count, checked);
-    }
-    else
+    if (pass && none == 0)
     {
         // Where the batch's fields follow each other (`ordered`) and the first follows the batch before's last, the
         // last one's end, both read from the records; fields out of order are the batch's as any others, and the
@@ -596,7 +654,30 @@ __attribute__((noinline)) static ForeignLinkResult foreign_debug_check_mixed_bat
         const uint64_t stop = last_offset + (((wide >> (count - 1)) & 1) != 0 ? 8 : 4);
         checked->end = checked->end != UINT64_MAX && ordered == followed && start >= checked->end ? stop : UINT64_MAX;
     }
-    return result;
+    else if (pass)
+    {
+        foreign_debug_checked_fields(checked, present & (__mmask8)~none, offsets, ends);
+    }
+    return pass;
+}
+
+__attribute__((noinline, cold)) static bool foreign_debug_check_skipping_batch(const ForeignDebugSection* section, const uint8_t* at, uint32_t count, __m512i offsets,
+                                                                               __m512i infos, __m512i addends, ForeignDebugChecked* checked)
+{
+    return foreign_debug_check_batch(section, at, count, offsets, infos, addends, checked, true);
+}
+
+__attribute__((noinline)) static bool foreign_debug_check_mixed_batch(const ForeignDebugSection* section, const uint8_t* at, uint32_t count, __m512i offsets,
+                                                                      __m512i infos, __m512i addends, ForeignDebugChecked* checked)
+{
+    bool pass = foreign_debug_check_batch(section, at, count, offsets, infos, addends, checked, false);
+    if (__builtin_expect(!pass, 0))
+    {
+        // A failing batch with an R_X86_64_NONE (type 0) is checked again with its lanes out of the field's checks.
+        const __mmask8 none = _mm512_mask_testn_epi64_mask((__mmask8)_bzhi_u32(0xff, count), infos, _mm512_set1_epi64(0xffffffff));
+        pass = none != 0 && foreign_debug_check_skipping_batch(section, at, count, offsets, infos, addends, checked);
+    }
+    return pass;
 }
 
 static ForeignLinkResult foreign_debug_check_vector_range(const ForeignDebugSection* section, uint64_t first_index, uint64_t last_index, ForeignDebugChecked* checked)
@@ -866,7 +947,10 @@ static ForeignLinkResult foreign_debug_check_vector_range(const ForeignDebugSect
                 checked->first_offset = first_offset;
                 checked->end = end;
                 const __m512i addends = _mm512_permutex2var_epi64(_mm512_permutex2var_epi64(first, addends_first, middle), addends_last, last);
-                result = foreign_debug_check_mixed_batch(section, at, i, count, offsets, infos, addends, checked);
+                if (__builtin_expect(!foreign_debug_check_mixed_batch(section, at, count, offsets, infos, addends, checked), 0))
+                {
+                    result = foreign_debug_check(section, i, i + count, checked);
+                }
                 first_offset = checked->first_offset;
                 end = checked->end;
             }

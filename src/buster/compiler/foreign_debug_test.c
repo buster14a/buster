@@ -2073,8 +2073,8 @@ static void foreign_debug_test_zero_streams(ForeignTestTally* tally, const char*
 
 // The check's twins and the writer's on one copy of the object: `file` (`length` bytes, its relocation section
 // `relocation` moved to its end) ending at a PROT_NONE page. The vector check's run against the one-at-a-time check's:
-// the same result, last field's end and R_X86_64_NONEs. Then, for a section that passes with its fields in order, the
-// writer's batches (executable_debug_apply) against one relocation at a time over the whole part
+// the same result, first field's offset, last field's end and R_X86_64_NONEs. Then, for a section that passes with its
+// fields in order, the writer's batches (executable_debug_apply) against one relocation at a time over the whole part
 // (executable_debug_exact): the same bytes and failures, with the part whole and cut in two at each of `cuts` places,
 // as a chunk's boundary cuts it, each half applied alone to bytes with a PROT_NONE page where the other half would be.
 static bool foreign_debug_test_twins(const uint8_t* file, uint64_t length, uint32_t relocation, const uint8_t* contents, uint64_t size)
@@ -2153,12 +2153,13 @@ static bool foreign_debug_test_twins(const uint8_t* file, uint64_t length, uint3
         .strings = strings,
         .string_sections = string_sections,
     };
-    ForeignDebugChecked checked[2] = { 0 };
+    ForeignDebugChecked checked[2] = { { .first_offset = UINT64_MAX }, { .first_offset = UINT64_MAX } };
     const ForeignLinkResult a = same ? foreign_debug_check_vector(&section, &checked[0]) : (ForeignLinkResult){ 0 };
     const ForeignLinkResult b = same ? foreign_debug_check(&section, 0, total, &checked[1]) : (ForeignLinkResult){ 0 };
     same = same && a.error == b.error && a.object == b.object && a.import.error == b.import.error && a.import.offset == b.import.offset &&
            a.import.section == b.import.section && a.import.relocation == b.import.relocation && a.import.type == b.import.type &&
-           (a.error != FOREIGN_LINK_ERROR_NONE || (checked[0].end == checked[1].end && checked[0].skips == checked[1].skips));
+           (a.error != FOREIGN_LINK_ERROR_NONE ||
+            (checked[0].first_offset == checked[1].first_offset && checked[0].end == checked[1].end && checked[0].skips == checked[1].skips));
     // The writer's part, where the check passes it as it is.
     if (same && a.error == FOREIGN_LINK_ERROR_NONE && checked[0].end != UINT64_MAX && !checked[0].skips && size != 0)
     {
@@ -2290,10 +2291,12 @@ static bool foreign_debug_test_missing_symbols(void)
     return valid;
 }
 
-// Change `change` of foreign_debug_test_kernels' list to relocation `j` of `entries`, whose section has `size` bytes
-// and whose object `symbol_count` symbols; `symbol_entry` and `symbol_value` come out nonzero where the change is to
-// the relocation's symbol instead: to its section's index, or to its value.
-static void foreign_debug_test_change(uint32_t change, Elf64_Rela* entries, uint64_t j, uint32_t symbol_count, uint64_t size, uint64_t* symbol_entry, uint64_t* symbol_value)
+// Change `change` of foreign_debug_test_kernels' list to relocation `j` of `entries` (`total` of them), whose section
+// has `size` bytes, whose object `symbol_count` symbols and whose symbol's section `reach` bytes (0 without one);
+// `symbol_entry` and `symbol_value` come out nonzero where the change is to the relocation's symbol instead: to its
+// section's index, or to its value.
+static void foreign_debug_test_change(uint32_t change, Elf64_Rela* entries, uint64_t j, uint64_t total, uint32_t symbol_count, uint64_t size, uint64_t reach,
+                                      uint64_t* symbol_entry, uint64_t* symbol_value)
 {
     Elf64_Rela* changed = &entries[j];
     const uint32_t index = (uint32_t)ELF64_R_SYM(changed->r_info);
@@ -2321,36 +2324,58 @@ static void foreign_debug_test_change(uint32_t change, Elf64_Rela* entries, uint
         case 15: changed->r_info = ELF64_R_INFO(0, R_X86_64_DTPOFF32); changed->r_addend = INT32_MIN; break;
         case 16: changed->r_info = ELF64_R_INFO(0, R_X86_64_32); changed->r_addend = -1; break;
         case 17: changed->r_info = ELF64_R_INFO(0, R_X86_64_32); changed->r_addend = INT64_C(0xffffffff); break;
+        // An R_X86_64_NONE without a symbol, as tools write one; and eight of them from here, a batch of no field where
+        // the relocation starts one.
+        case 18: changed->r_info = ELF64_R_INFO(0, R_X86_64_NONE); break;
+        case 19:
+            for (uint64_t k = j; k < j + 8 && k < total; k += 1)
+            {
+                entries[k].r_info = ELF64_R_INFO(0, R_X86_64_NONE);
+            }
+            break;
+        // A place at its symbol's section's end, and one past it: a section of strings' own symbol's is taken at its
+        // end and refused past it, each against its own section's size.
+        case 20: changed->r_addend = (int64_t)reach; break;
+        case 21: changed->r_addend = (int64_t)reach + 1; break;
+        // An R_X86_64_NONE whose symbol is past the table, and one whose symbol's section is through SHN_XINDEX
+        // without the extended table: refused as any relocation's.
+        case 22: changed->r_info = ELF64_R_INFO(symbol_count, R_X86_64_NONE); break;
+        case 23:
+            changed->r_info = ELF64_R_INFO(index, R_X86_64_NONE);
+            *symbol_entry = index;
+            break;
         default: break;
     }
 }
 
 // The relocations' check, 8 at a time, against one at a time (foreign_debug_check_vector, foreign_debug_check), and the
 // writer's batches against one relocation at a time (executable_debug_apply, executable_debug_exact), on each debug
-// relocation section of an object gcc compiles with -g (a thread-local among its variables), moved to
-// the end of a copy of the object that ends at a PROT_NONE page, where a load past its entries faults: as compiled, cut
-// to each count short of a batch, and with relocation j of the first 24 changed each way that sends its batch to the
-// check one at a time, or that changes what a batch checks or writes: R_X86_64_NONE, a type debug sections don't take
+// relocation section of an object `compiler` compiles with -g (a thread-local among its variables), moved to the end of
+// a copy of the object that ends at a PROT_NONE page, where a load past its entries faults: as compiled, cut to each
+// count short of a batch, and with relocation j of the first 24 changed each way that sends its batch to the check one
+// at a time, or that changes what a batch checks or writes: R_X86_64_NONE, a type debug sections don't take
 // (R_X86_64_PC32), a thread-local offset (where its symbol is a debug section's, refused), a field past the section, a
 // symbol past the table, its symbol's section through SHN_XINDEX without the extended table, no symbol, an ABS32 whose
 // value doesn't fit, a field that overlaps the one before or comes before it, a negated addend, its symbol at a place
 // in its section (a section's symbol, which compilers use, is at 0), and without a symbol (its value its addend) a
 // thread-local offset of -1, of 2^31 (past a signed 32-bit field's reach), of -2^31 (its least), and an ABS32 of -1
-// (past an unsigned one's) and of 2^32 - 1 (its most); and each of these with a second change one or three relocations
-// later, so that a batch has two changed relocations, or two batches one each. Each copy's runs must agree: the same
-// failure, or the same last field's end (UINT64_MAX for fields out of order) and, where the writer takes the section as
-// it is, the same bytes, applied whole and in two halves cut inside, at and between its fields
-// (foreign_debug_test_twins).
-static void foreign_debug_test_kernels(ForeignTestTally* tally, const char* directory, Arena* arena)
+// (past an unsigned one's) and of 2^32 - 1 (its most), R_X86_64_NONE without a symbol, eight of those from j (a batch
+// of no field where j starts one), an addend at its symbol's section's end and one past it (gcc's first
+// .rela.debug_info batch has references into .debug_str and .debug_line_str, each to be taken against its own section's
+// size), and R_X86_64_NONE with its symbol past the table or through SHN_XINDEX; and each of these with a second change
+// one or three relocations later, so that a batch has two changed relocations, or two batches one each. Each copy's
+// runs must agree: the same failure, or the same last field's end (UINT64_MAX for fields out of order) and, where the
+// writer takes the section as it is, the same bytes, applied whole and in two halves cut inside, at and between its
+// fields (foreign_debug_test_twins).
+static void foreign_debug_test_kernels_object(ForeignTestTally* tally, const char* directory, const char* compiler, Arena* arena)
 {
-    foreign_test_expect(tally, foreign_debug_test_missing_symbols(), "empty symbol table reports the first relocation in input order", directory);
     ForeignTestPath source;
     ForeignTestPath object;
     snprintf(source, sizeof(source), "%s/%s", directory, foreign_debug_test_sources[1].name);
-    snprintf(object, sizeof(object), "%s/kernels.o", directory);
+    snprintf(object, sizeof(object), "%s/kernels-%s.o", directory, compiler);
     char include[BUSTER_FOREIGN_TEST_PATH_BYTES + 2];
     snprintf(include, sizeof(include), "-I%s", directory);
-    char* arguments[] = { (char*)BUSTER_TEST_CC, (char*)"-c", (char*)"-g", (char*)"-O2", (char*)"-gz=none", include, source, (char*)"-o", object, 0 };
+    char* arguments[] = { (char*)compiler, (char*)"-c", (char*)"-g", (char*)"-O2", (char*)"-gz=none", include, source, (char*)"-o", object, 0 };
     const bool compiled = object_test_run(arguments, "/dev/null", "/dev/null") == 0;
     foreign_test_expect(tally, compiled, "compile the kernels' fixture", object);
     const String8 bytes = compiled ? foreign_test_read(arena, object) : (String8){ 0 };
@@ -2382,7 +2407,7 @@ static void foreign_debug_test_kernels(ForeignTestTally* tally, const char* dire
         {
             const uint32_t second = seconds[(pair + 1) / 2];
             const uint64_t distance = pair % 2 != 0 ? 1 : 3;
-            for (uint32_t change = second == 0 ? 0 : 1; change < 18; change += 1)
+            for (uint32_t change = second == 0 ? 0 : 1; change < 24; change += 1)
             {
                 for (uint64_t j = 0; j < (change == 0 ? 9 : second == 0 ? 24 : 9) && j < total; j += 1)
                 {
@@ -2394,9 +2419,14 @@ static void foreign_debug_test_kernels(ForeignTestTally* tally, const char* dire
                     if (second != 0 && j + distance < total)
                     {
                         uint64_t unused = 0;
-                        foreign_debug_test_change(second, entries, j + distance, symbols.count, target.sh_size, &unused, &unused);
+                        foreign_debug_test_change(second, entries, j + distance, total, symbols.count, target.sh_size, 0, &unused, &unused);
                     }
-                    foreign_debug_test_change(change, entries, j, symbols.count, target.sh_size, &symbol_entry, &symbol_value);
+                    Elf64_Sym symbol = index != 0 && index < symbols.count ? import_symbol(&symbols, index) : (Elf64_Sym){ 0 };
+                    uint32_t symbol_section = 0;
+                    const bool sectioned = index != 0 && index < symbols.count && import_symbol_section(&symbols, index, &symbol, &symbol_section) && symbol_section != 0 &&
+                                           symbol_section < elf.section_count;
+                    const uint64_t reach = sectioned ? import_section_header(&elf, symbol_section).sh_size : 0;
+                    foreign_debug_test_change(change, entries, j, total, symbols.count, target.sh_size, reach, &symbol_entry, &symbol_value);
                     memcpy(copy, bytes.pointer, bytes.length);
                     memset(copy + bytes.length, 0, place - bytes.length);
                     memcpy(copy + place, entries, count * sizeof(Elf64_Rela));
@@ -2433,7 +2463,17 @@ static void foreign_debug_test_kernels(ForeignTestTally* tally, const char* dire
         }
     }
     foreign_test_expect(tally, sections != 0, "the kernels' fixture has debug relocation sections", object);
-    printf("  relocation kernels: %u sections, %llu copies, each the batches' run against one relocation at a time's\n", sections, (unsigned long long)runs);
+    printf("  relocation kernels (%s): %u sections, %llu copies, each the batches' run against one relocation at a time's\n", compiler, sections, (unsigned long long)runs);
+}
+
+// foreign_debug_test_kernels_object's runs on the fixture as clang compiles it and as gcc does: clang's DWARF 5 reaches
+// its strings through .debug_str_offsets, gcc's first .rela.debug_info batch has references into both .debug_str and
+// .debug_line_str, two sections of merged strings.
+static void foreign_debug_test_kernels(ForeignTestTally* tally, const char* directory, Arena* arena)
+{
+    foreign_test_expect(tally, foreign_debug_test_missing_symbols(), "empty symbol table reports the first relocation in input order", directory);
+    foreign_debug_test_kernels_object(tally, directory, BUSTER_TEST_CC, arena);
+    foreign_debug_test_kernels_object(tally, directory, "gcc", arena);
 }
 
 // The plan's parts (foreign_debug_build): a raw contribution beside a compressed empty stream of the same kind, which
