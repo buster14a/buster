@@ -8,7 +8,7 @@ assignees: ""
 
 ## Classification (required)
 
-Paths being deleted -- the direct path, Tier 0 and legacy Tier 1, and the
+Paths being deleted -- Tier 0 and legacy Tier 1, and the
 `c_check_*`/`c_checker*` and `c_tape*` legacy front ends -- are replaced by the
 wavefront engine (#4961) and the new optimizer (#4336). An issue of any kind
 (bug, enhancement, performance, cleanup, test or documentation) whose only
