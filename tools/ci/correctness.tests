@@ -1002,6 +1002,8 @@ test "${#host_flags[@]}" -gt 0
 "$BUSTER_COMPILER" test-baked-tables
 == Test zlib decompression of debug sections against gzip's streams
 "$BUSTER_COMPILER" test-inflate
+== Test zstd decompression of debug sections against the reference encoder's frames
+"$BUSTER_COMPILER" test-zstd
 == Test token refinement
 "$BUSTER_COMPILER" test-refinement src
 == Check c-testsuite's programs against Clang

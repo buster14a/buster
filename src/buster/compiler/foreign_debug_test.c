@@ -7,9 +7,10 @@
 // link-foreign on 1 lane, on 8 and by the exact path (--scalar): the same bytes, which run and print what the program
 // computes. The C++ fixture's inline functions are COMDAT groups in both units, whose losing copies' DWARF stays with
 // tombstones; a link with --gc-sections keeps the DWARF of what it collects the same way; -S leaves the debug sections
-// out. A section of another compression (objcopy's zstd, where binutils has it) and one whose zlib stream is damaged
-// are refused, naming their object and section, and so is one that declares no bytes but whose stream gives some or
-// isn't one (foreign_debug_test_zero_streams). Excluded debug sections (SHF_EXCLUDE) are left out, as GNU ld and lld
+// out. A zstd-compressed section (objcopy's, where binutils has it) decompresses and links, and one whose zlib
+// stream is damaged is refused, naming their object and section, and so is one that declares no bytes but whose
+// stream gives some or isn't one (foreign_debug_test_zero_streams). Excluded debug sections (SHF_EXCLUDE) are left
+// out, as GNU ld and lld
 // leave them out, and empty ones and empty relocation sections link, also where no other section of their kind has bytes
 // and the link has no debug relocation (foreign_debug_test_sections). .debug_names' references to what a link leaves out
 // get lld's tombstone there, all ones, from the excluded sections and from code section GC dropped
@@ -492,8 +493,8 @@ static void foreign_debug_test_variant(ForeignTestTally* tally, const char* dire
     arena_pop_to(arena, mark);
 }
 
-// A compressed debug section that a link refuses: objcopy's zstd, where binutils has it, and a zlib stream with a byte
-// changed in its middle.
+// A zstd-compressed debug section (objcopy's, where binutils has it) that a link now decompresses, and a zlib
+// stream with a byte changed in its middle that a link refuses, naming it.
 static void foreign_debug_test_refusals(ForeignTestTally* tally, const char* directory, ForeignTestSystem* system, Arena* arena)
 {
     const uint64_t mark = arena->length;
@@ -527,7 +528,7 @@ static void foreign_debug_test_refusals(ForeignTestTally* tally, const char* dir
     }
     foreign_test_expect(tally, damaged_made, "damage a zlib-compressed .debug_info", object);
     const char* inputs[2] = { zstd, damaged };
-    const char* messages[2] = { "compressed otherwise than with zlib", "doesn't decompress to its size" };
+    const char* messages[2] = { "", "doesn't decompress to its size" };
     const bool present[2] = { zstd_made, damaged_made };
     for (uint32_t c = 0; c < 2; c += 1)
     {
@@ -567,12 +568,16 @@ static void foreign_debug_test_refusals(ForeignTestTally* tally, const char* dir
             const char* file = strrchr(inputs[c], '/');
             const bool named = diagnostic.pointer != 0 && strstr(diagnostic.pointer, messages[c]) != 0 && file != 0 && strstr(diagnostic.pointer, file + 1) != 0 &&
                                strstr(diagnostic.pointer, "(section ") != 0;
-            foreign_test_expect(tally, status > 0 && named, "a compressed debug section that doesn't decompress refused, naming its object and section", errors);
+            const String8 linked = foreign_test_read(arena, output);
+            foreign_test_expect(tally, c == 0 ? status == 0 && linked.pointer != 0 && linked.length != 0 : status > 0 && named,
+                                c == 0 ? "a zstd-compressed debug section decompresses and links" :
+                                         "a compressed debug section that doesn't decompress refused, naming its object and section",
+                                errors);
         }
     }
     if (!zstd_made)
     {
-        printf("  (objcopy makes no zstd-compressed section here: that refusal isn't checked)\n");
+        printf("  (objcopy makes no zstd-compressed section here: that decompression isn't checked)\n");
     }
     arena_pop_to(arena, mark);
 }
@@ -2487,12 +2492,12 @@ static void foreign_debug_test_storage(ForeignTestTally* tally)
         Elf64_Shdr sections[7];
         uint8_t payload[6];
         Elf64_Chdr compressed;
-        uint8_t stream[8];
+        uint8_t stream[9];
         Elf64_Rela relocation;
     } file = {
         .payload = { 1, 2, 3, 4, 5, 6 },
         .compressed = { .ch_type = ELFCOMPRESS_ZLIB, .ch_addralign = 1 },
-        .stream = { 0x78, 1, 3, 0, 0, 0, 0, 1 },
+        .stream = { 0x78, 1, 3, 0, 0, 0, 0, 1, 0 },
         .relocation = { .r_info = ELF64_R_INFO(0, R_X86_64_32), .r_addend = 7 },
     };
     const uint64_t payload = offsetof(struct StorageFile, payload);
@@ -2517,12 +2522,25 @@ static void foreign_debug_test_storage(ForeignTestTally* tally)
     const uint32_t order[] = { 0, 1 };
     ImportObject imported[2] = { 0 };
     ForeignLink output = { .objects = imported };
-    for (uint32_t variant = 0; variant < 3; variant += 1)
+    for (uint32_t variant = 0; variant < 4; variant += 1)
     {
         const bool relocated = variant == 1;
         const bool bad_stream = variant == 2;
         file.sections[6].sh_size = relocated ? sizeof(Elf64_Rela) : 0;
         file.stream[7] = bad_stream ? 0 : 1;
+        if (variant == 3)
+        {
+            // An empty zstd frame in place of the zlib stream: the same empty contribution, decompressed by zstd.
+            static const uint8_t empty_frame[] = { 0x28, 0xb5, 0x2f, 0xfd, 0x20, 0x00, 0x01, 0x00, 0x00 };
+            memcpy(file.stream, empty_frame, sizeof(empty_frame));
+            file.compressed.ch_type = ELFCOMPRESS_ZSTD;
+            file.sections[2].sh_size = sizeof(Elf64_Chdr) + sizeof(empty_frame);
+        }
+        else
+        {
+            file.compressed.ch_type = ELFCOMPRESS_ZLIB;
+            file.sections[2].sh_size = sizeof(Elf64_Chdr) + 8;
+        }
         uint8_t storage[4096];
         memset(storage, 0xa5, sizeof(storage));
         Arena arena = { .base = storage, .capacity = sizeof(storage) };
