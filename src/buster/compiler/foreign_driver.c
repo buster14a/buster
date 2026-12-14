@@ -67,6 +67,10 @@ struct ForeignDriver
     // --no-undefined / --no-allow-shlib-undefined and -z defs / -z undefs, last of them across spellings: needed
     // libraries' strong references and version needs are checked (#4954), as the mixed source driver's links check them.
     bool refuse_shlib_undefined;
+    // --defsym's definitions (#5034), in the order given; the command's own list once arguments are read.
+    ForeignDefsym* defsyms;
+    uint32_t defsym_count;
+    uint32_t defsym_capacity;
     // --dynamic-list's names, in file order across every list given.
     String8* dynamic_list;
     uint32_t dynamic_list_count;
@@ -710,6 +714,44 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
                 fprintf(stderr, "link-foreign: invalid or missing value for %s\n", argument);
             }
         }
+        else if (strcmp(argument, "--defsym") == 0 || foreign_starts_with(argument, "--defsym="))
+        {
+            // --defsym=SYMBOL=VALUE (#5034): a numeric value (decimal or 0x, as GNU ld's scanner takes them);
+            // a symbol expression is refused by name until the conversion can value it.
+            const char* equals = strchr(argument, '=');
+            const char* text = equals != 0 ? equals + 1 : i + 1 < argc ? argv[++i] : 0;
+            const char* split = text != 0 ? strchr(text, '=') : 0;
+            char* end = NULL;
+            const uint64_t value = split != 0 ? strtoull(split + 1, &end, 0) : 0;
+            const bool numeric = split != 0 && split != text && split[1] != '-' && end != split + 1 && end != NULL && *end == 0;
+            valid = numeric;
+            if (valid && driver->defsym_count == driver->defsym_capacity)
+            {
+                const uint32_t capacity = driver->defsym_capacity != 0 ? driver->defsym_capacity * 2 : 8;
+                ForeignDefsym* grown = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignDefsym, capacity);
+                valid = grown != 0;
+                if (valid)
+                {
+                    if (driver->defsym_count != 0)
+                    {
+                        memcpy(grown, driver->defsyms, (uint64_t)driver->defsym_count * sizeof(ForeignDefsym));
+                    }
+                    driver->defsyms = grown;
+                    driver->defsym_capacity = capacity;
+                }
+            }
+            if (valid)
+            {
+                driver->defsyms[driver->defsym_count++] = (ForeignDefsym){
+                    .name = { .pointer = (char*)text, .length = (uint32_t)(split - text) },
+                    .value = value,
+                };
+            }
+            else
+            {
+                fprintf(stderr, "link-foreign: unsupported --defsym '%s': only SYMBOL=number is taken\n", text != NULL ? text : "");
+            }
+        }
         else if (strcmp(argument, "--dynamic-list") == 0 || foreign_starts_with(argument, "--dynamic-list="))
         {
             const char* equals = strchr(argument, '=');
@@ -909,6 +951,8 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
         inputs[0] = runtime_kind_is_static(driver->kind) ? (char*)"-Bstatic" : (char*)"-Bdynamic";
         const ForeignFailure failure = foreign_arguments(&driver->command, (int)count, inputs, arena);
         driver->command.sysroot = driver->sysroot;
+        driver->command.defsyms = driver->defsyms;
+        driver->command.defsym_count = driver->defsym_count;
         valid = failure.error == FOREIGN_ERROR_NONE && driver->command.argument_count != 0 && driver->entry.length <= UINT32_MAX;
         if (valid && driver->refuse_shlib_undefined)
         {
@@ -1603,6 +1647,8 @@ static int foreign_driver_link(ForeignDriverRun* run)
             .strip_debug = driver.strip_all || driver.strip_debug,
             .concatenate_debug_strings = driver.concatenate_debug_strings,
             .skip_local_hashes = !driver.gc && !driver.dedup_unwind,
+            .defsyms = driver.command.defsyms,
+            .defsym_count = driver.command.defsym_count,
         };
         ForeignLinkResult result = driver.gc ? foreign_link_build_for_gc(&converted, &foreign, &arena, &names, driver.kind, driver.interpreter, options) :
                                                foreign_link_build_kind(&converted, &foreign, &arena, &names, driver.kind, driver.interpreter, options);

@@ -44,6 +44,8 @@ typedef enum ForeignDriverTestFixture
     FOREIGN_DRIVER_TEST_LTO_CALL,
     FOREIGN_DRIVER_TEST_SCRIPT_SORT,
     FOREIGN_DRIVER_TEST_NOTE,
+    FOREIGN_DRIVER_TEST_DEFSYM_MAIN,
+    FOREIGN_DRIVER_TEST_DEFSYM_LIB,
     FOREIGN_DRIVER_TEST_FIXTURES,
 } ForeignDriverTestFixture;
 
@@ -84,6 +86,17 @@ static const ForeignDriverTestSource foreign_driver_test_sources[FOREIGN_DRIVER_
         .text = ".section .text.start,\"ax\",@progbits\n.globl _start\n.type _start,@function\n_start:\n"
                 "mov $1,%edi\nlea driver_note(%rip),%rax\ntest %rax,%rax\nje 1f\nmov 4(%rax),%edi\n1:\nmov $60,%eax\nsyscall\n.size _start,.-_start\n"
                 ".section .note.fdriver,\"a\",@note\n.globl driver_note\ndriver_note:\n.long 1\n.long 42\n.section .note.GNU-stack,\"\",@progbits\n",
+    },
+    // --defsym's pair (#5034): _start exits with the (absolute) symbol's low byte.
+    [FOREIGN_DRIVER_TEST_DEFSYM_MAIN] = {
+        .name = "fdriver_defsym_main",
+        .text = ".section .text.start,\"ax\",@progbits\n.globl _start\n.type _start,@function\n_start:\n"
+                "mov $driver_defsymmed,%edi\nmov $60,%eax\nsyscall\n.section .note.GNU-stack,\"\",@progbits\n",
+    },
+    [FOREIGN_DRIVER_TEST_DEFSYM_LIB] = {
+        .name = "fdriver_defsym_lib",
+        .text = ".section .data\n.globl driver_defsymmed\n.type driver_defsymmed,@object\ndriver_defsymmed:\n.byte 1\n"
+                ".size driver_defsymmed,1\n.section .note.GNU-stack,\"\",@progbits\n",
     },
     [FOREIGN_DRIVER_TEST_DEAD] = {
         .name = "fdriver_dead",
@@ -3467,6 +3480,35 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
         const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "max_page_size_bad", arguments, BUSTER_ARRAY_LENGTH(arguments), arena);
         foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "unsupported linker option"),
                             "a malformed max-page-size is refused", diagnostic.pointer);
+    }
+    {
+        // --defsym (#5034): a numeric definition wins over the object's own, the last given wins, and a
+        // symbol expression is refused by name.
+        char* arguments[] = {
+            (char*)"--defsym=driver_defsymmed=0x37",
+            files->objects[FOREIGN_DRIVER_TEST_DEFSYM_MAIN],
+            files->objects[FOREIGN_DRIVER_TEST_DEFSYM_LIB],
+        };
+        foreign_driver_test_invoke(tally, directory, "defsym_override", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 55, arena);
+        char* separated[] = {
+            (char*)"--defsym",
+            (char*)"driver_defsymmed=55",
+            files->objects[FOREIGN_DRIVER_TEST_DEFSYM_MAIN],
+        };
+        foreign_driver_test_invoke(tally, directory, "defsym_separate", "-o", separated, BUSTER_ARRAY_LENGTH(separated), true, 55, arena);
+        char* last[] = {
+            (char*)"--defsym=driver_defsymmed=1",
+            (char*)"--defsym=driver_defsymmed=42",
+            files->objects[FOREIGN_DRIVER_TEST_DEFSYM_MAIN],
+        };
+        foreign_driver_test_invoke(tally, directory, "defsym_last_wins", "-o", last, BUSTER_ARRAY_LENGTH(last), true, 42, arena);
+        char* refused[] = {
+            (char*)"--defsym=driver_defsymmed=driver_wrapped",
+            files->objects[FOREIGN_DRIVER_TEST_DEFSYM_MAIN],
+        };
+        const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "defsym_expression", refused, BUSTER_ARRAY_LENGTH(refused), arena);
+        foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "unsupported --defsym 'driver_defsymmed=driver_wrapped'"),
+                            "a non-numeric --defsym expression is refused by name", diagnostic.pointer);
     }
     // A linker script (#4963): its layout, assignments and entry are honored for a static executable alone.
     ForeignTestPath script_path;
