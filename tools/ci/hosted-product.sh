@@ -361,13 +361,27 @@ build_oracles()
 build_products()
 {
     : "${RUNNER_TEMP:?}" "${GITHUB_ENV:?}"
-    local compiler
+    local compiler oracles='' log="$RUNNER_TEMP/oracles.log" status=0 oracles_status=0
+    # The oracles beside the compiler's build rather than before it (#4617): their 10 to 12 s on a hosted runner, one
+    # compile and link at a time, were the build step's first seconds on every builder. At the lowest priority they take
+    # the CPU the build's jobs leave idle, as at its end, while one part or the link runs alone. Their output follows the
+    # build's, and either failure fails the step, theirs first, as when they ran first.
     if [ "${BUSTER_CI_ORACLES_READY:-0}" != 1 ]; then
-        build_oracles
+        (
+            renice -n 19 -p "$BASHPID" > /dev/null
+            build_oracles
+        ) > "$log" 2>&1 &
+        oracles=$!
     fi
     # A compile per CPU: build.sh's default, one per physical core, is two on these runners' two cores of two threads,
     # which left the address row's build waiting on CPU (#2030).
-    BUSTER_CI_SANITIZER_CHECKER="${BUSTER_VERIFIED_CHECKER:-}" ./build.sh --config Release --jobs "$(nproc)"
+    BUSTER_CI_SANITIZER_CHECKER="${BUSTER_VERIFIED_CHECKER:-}" ./build.sh --config Release --jobs "$(nproc)" || status=$?
+    if [ -n "$oracles" ]; then
+        wait "$oracles" || oracles_status=$?
+        cat -- "$log"
+        [ "$oracles_status" -eq 0 ] || exit "$oracles_status"
+    fi
+    [ "$status" -eq 0 ] || exit "$status"
     # The steps after this run the Release configuration's own executable (BUSTER_COMPILER); build/compiler, the
     # compatibility path, is that same file, and the only executable build.sh leaves in build/ itself.
     compiler=$(./build.sh print-output --config Release)

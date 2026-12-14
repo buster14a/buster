@@ -567,7 +567,8 @@ jobs:
       # A pull request's or a candidate's every hosted job waited for these fixtures' 22 s (#2658): the glue job, beside
       # the rows, runs them instead, and the required aggregate requires it to have passed.
       fixtures: ${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
-      parent-objects: ${{ github.event_name == 'merge_group' }}
+      # A pull request's plain builder reads the passing queue runs' compiler objects too, and publishes none (#4617).
+      parent-objects: ${{ github.event_name == 'merge_group' || github.event_name == 'pull_request' }}
 
   test:
     name: Tests on Ubuntu 26.04 (${{ matrix.host_arch }}, ${{ matrix.sanitizer }}, O${{ matrix.optimization }})

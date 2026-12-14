@@ -388,6 +388,24 @@ function(buster_settings_normalize)
         set(bake 0)
     endif()
 
+    # BUSTER_OMIT_BENCHMARKS=1 (#4617): an uninstrumented tree that leaves BUSTER_SANITIZER_ON_DEMAND's benchmark units
+    # out of every configuration's executable, as a sanitizer tree does, for builds whose runs call none of their
+    # commands (the hosted rows'). A tree of its own (-nobench), so that switching it rebuilds neither. A sanitizer tree
+    # leaves them out already, and is the same tree either way; BUSTER_PGO's production executable keeps them.
+    set(omit_benchmarks "${BUSTER_OMIT_BENCHMARKS}")
+    if(omit_benchmarks STREQUAL "")
+        set(omit_benchmarks 0)
+    endif()
+    if(NOT omit_benchmarks MATCHES "^(0|1)$")
+        buster_settings_fail("BUSTER_OMIT_BENCHMARKS must be 0 or 1")
+    endif()
+    if(omit_benchmarks AND pgo)
+        buster_settings_fail("BUSTER_OMIT_BENCHMARKS leaves out benchmark units that BUSTER_PGO's production executable keeps")
+    endif()
+    if(NOT sanitizer STREQUAL "none")
+        set(omit_benchmarks 0)
+    endif()
+
     set(variant "${arch}")
     if(NOT sanitizer STREQUAL "none")
         string(APPEND variant "-${sanitizer}-O${optimization}")
@@ -404,6 +422,9 @@ function(buster_settings_normalize)
     endif()
     if(release_parts)
         string(APPEND variant "-parts")
+    endif()
+    if(omit_benchmarks)
+        string(APPEND variant "-nobench")
     endif()
     if(NOT buster_sysroot STREQUAL "")
         string(SHA256 root_id "${buster_sysroot}\n${buster_gcc_toolchain}")
@@ -424,6 +445,7 @@ function(buster_settings_normalize)
     set(buster_debug_info ${debug_info} PARENT_SCOPE)
     set(buster_defines ${defines} PARENT_SCOPE)
     set(buster_bake ${bake} PARENT_SCOPE)
+    set(buster_omit_benchmarks ${omit_benchmarks} PARENT_SCOPE)
     set(buster_pgo ${pgo} PARENT_SCOPE)
     set(buster_pgo_train "${pgo_train}" PARENT_SCOPE)
     set(buster_pgo_corpus "${pgo_corpus}" PARENT_SCOPE)
@@ -627,11 +649,12 @@ set(BUSTER_DEVELOP_ON_DEMAND
     x86_semantics_benchmark.c tier0_benchmark.c
     c_preprocessor_benchmark.c)
 
-# The units a sanitizer tree leaves out of every configuration's executable (#2639): Develop's on-demand units but
-# c_lexer_benchmark.c, whose benchmark-lexer is each vector item's evidence that its CPU runs the vector kernels, in the
-# sanitizer configurations too (hosted-correctness.yml, "Confirm the vector kernels run on this CPU"). The correctness
-# inventory runs none of the others' commands, and on the hosted runners they were 29% of a vector or native sanitizer
-# build's unit time (387.4 of 1,324.0 s with 4 jobs), which the vector rows' builders and the fuzz jobs wait for.
+# The units a sanitizer tree leaves out of every configuration's executable (#2639), and a BUSTER_OMIT_BENCHMARKS=1
+# tree too (#4617): Develop's on-demand units but c_lexer_benchmark.c, whose benchmark-lexer is each vector item's
+# evidence that its CPU runs the vector kernels, in the sanitizer configurations too (hosted-correctness.yml, "Confirm
+# the vector kernels run on this CPU"). The correctness inventory runs none of the others' commands, and on the hosted
+# runners they were 29% of a vector or native sanitizer build's unit time (387.4 of 1,324.0 s with 4 jobs), which the
+# vector rows' builders and the fuzz jobs wait for.
 set(BUSTER_SANITIZER_ON_DEMAND ${BUSTER_DEVELOP_ON_DEMAND})
 list(REMOVE_ITEM BUSTER_SANITIZER_ON_DEMAND c_lexer_benchmark.c)
 
