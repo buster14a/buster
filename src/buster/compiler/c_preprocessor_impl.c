@@ -18817,7 +18817,7 @@ static __attribute__((unused)) char** pp_clang_arguments(const PPOptions* option
         // With ours' search, the directories' options are in it.
         const bool directory = search && (strncmp(argument, "-I", 2) == 0 || strcmp(argument, "-isystem") == 0 || strcmp(argument, "-iquote") == 0 ||
                                           strcmp(argument, "-idirafter") == 0);
-        if (!directory && !pp_own_option_with_value(argument) && strcmp(argument, "--buster-headers") != 0 && strcmp(argument, "--scalar") != 0 &&
+        if (!directory && !pp_own_option_with_value(argument) && strcmp(argument, "--buster-headers") != 0 &&
             strcmp(argument, "--clang-features") != 0)
         {
             result[n] = arguments[i];

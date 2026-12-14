@@ -1165,7 +1165,7 @@ static void check_test_atomic_members(CheckTest* test, TypeTable* table)
                             .op = arrow != 0 ? CHECK_OP_ARROW : CHECK_OP_MEMBER,
                             .operands = { base },
                             .member = members[m].name,
-                            .scalar = scalar != 0,
+                            
                         };
                         const CheckActionResult field = check_test_action(test, table, action);
                         check_test_expect(test, field.diagnostic == CHECK_DIAG_NONE && field.value.type == members[m].type && field.value.category == CHECK_LVALUE,

@@ -13,12 +13,14 @@ runs:
       with:
         path: ${{ runner.temp }}/hosted-release-inputs
         key: hosted-inputs-v1-linux-x64-${{ hashFiles('tools/ci/hosted-tools.lock') }}
+    # verify-once leaves a receipt of the files it verified beside the directory, by which setup-hosted.sh and
+    # install-hosted-tools.sh skip hashing the same 1.27 GB twice more on this runner (#4617).
     - name: Verify cached inputs
       id: verify
       shell: bash
       run: |
         set -euo pipefail
-        if bash tools/ci/hosted-release.sh verify "$RUNNER_TEMP/hosted-release-inputs"; then
+        if bash tools/ci/hosted-release.sh verify-once "$RUNNER_TEMP/hosted-release-inputs"; then
             echo 'ready=true' >> "$GITHUB_OUTPUT"
         else
             rm -rf -- "$RUNNER_TEMP/hosted-release-inputs"
@@ -44,7 +46,7 @@ runs:
         set -euo pipefail
         # The two recovery steps are skipped on a verified hit. Check the replacement bytes when either one ran.
         if [[ "$CACHE_VERIFIED" != true ]]; then
-            bash tools/ci/hosted-release.sh verify "$RUNNER_TEMP/hosted-release-inputs"
+            bash tools/ci/hosted-release.sh verify-once "$RUNNER_TEMP/hosted-release-inputs"
         fi
         printf 'BUSTER_HOSTED_RELEASES=%s\n' "$RUNNER_TEMP/hosted-release-inputs" >> "$GITHUB_ENV"
     # The run's offline inputs (#2275; docs/hosted-toolchain.md, "Offline inputs"): the preparation job's companion

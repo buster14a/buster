@@ -946,8 +946,8 @@ static void check_test_driver_label_attributes(CheckTest* test, const char* clan
         check_test_expect(test, made && (oracle == 0 || oracle == 1) && expected_valid && (oracle == 0) == (expected[0] == 0), description);
         for (uint32_t scalar = 0; made && scalar < 2; scalar += 1)
         {
-            char* checked[] = { (char*)(executable != NULL ? executable : "/proc/self/exe"), "-std=gnu17", "-fsyntax-only", scalar != 0 ? "--scalar" : source,
-                                scalar != 0 ? source : NULL, NULL };
+            char* checked[] = { (char*)(executable != NULL ? executable : "/proc/self/exe"), "-std=gnu17", "-fsyntax-only", source,
+                                NULL, NULL };
             char* text = NULL;
             const int status = check_test_driver_spawn(checked, &text);
             char actual[8192];
@@ -1008,7 +1008,7 @@ static void check_test_driver_label_attributes(CheckTest* test, const char* clan
         for (uint32_t scalar = 0; lines && scalar < 2; scalar += 1)
         {
             arguments[0] = (char*)(executable != NULL ? executable : "/proc/self/exe");
-            arguments[5] = scalar != 0 ? "--scalar" : NULL;
+            arguments[5] = NULL;
             char* actual = NULL;
             const int status = check_test_driver_spawn(arguments, &actual);
             const bool compared = actual != NULL && check_test_diagnostic_lines(actual, actual_warnings, WARNING_LINES);
@@ -1049,7 +1049,7 @@ static void check_test_driver_label_attributes(CheckTest* test, const char* clan
             for (uint32_t scalar = 0; scalar < 2; scalar += 1)
             {
                 char* checked[] = { (char*)(executable != NULL ? executable : "/proc/self/exe"), "-std=gnu17", "-fsyntax-only", (char*)options[o], (char*)searches[s],
-                                    system_directory, source, scalar != 0 ? "--scalar" : NULL, NULL };
+                                    system_directory, source, NULL, NULL };
                 char* text = NULL;
                 const int status = check_test_driver_spawn(checked, &text);
                 char actual[8192];
@@ -1085,7 +1085,7 @@ static void check_test_driver_label_attributes(CheckTest* test, const char* clan
         for (uint32_t scalar = 0; scalar < 2; scalar += 1)
         {
             char* checked[] = { (char*)(executable != NULL ? executable : "/proc/self/exe"), "-std=gnu23", "-fsyntax-only", "-w", source,
-                                scalar != 0 ? "--scalar" : NULL, NULL };
+                                NULL, NULL };
             char* text = NULL;
             const int status = check_test_driver_spawn(checked, &text);
             char actual[8192];
@@ -1136,17 +1136,16 @@ static void check_test_driver_label_attributes(CheckTest* test, const char* clan
     char* run_reference[] = { reference_path, NULL };
     char* expected_output = NULL;
     const int expected_status = reference_status == 0 ? check_test_driver_spawn_stream(run_reference, &expected_output, true) : -1;
-    for (uint32_t scalar = 0; written && scalar < 2; scalar += 1)
+    if (written)
     {
-        char* built_arguments[] = { (char*)(executable != NULL ? executable : "/proc/self/exe"), "-std=gnu17", "-o", built_path, scalar != 0 ? "--scalar" : program_path,
-                                    scalar != 0 ? program_path : NULL, NULL };
+        char* built_arguments[] = { (char*)(executable != NULL ? executable : "/proc/self/exe"), "-std=gnu17", "-o", built_path, program_path, NULL };
         char* built_text = NULL;
         const int built_status = check_test_driver_spawn(built_arguments, &built_text);
         char* run_built[] = { built_path, NULL };
         char* actual_output = NULL;
         const int actual_status = built_status == 0 ? check_test_driver_spawn_stream(run_built, &actual_output, true) : -1;
         char description[1024];
-        snprintf(description, sizeof(description), "label attributes' program, by the %s path: clang's build prints\n%s, and ours\n%s%s", scalar != 0 ? "scalar" : "vector",
+        snprintf(description, sizeof(description), "label attributes' program, by the vector path: clang's build prints\n%s, and ours\n%s%s",
                  expected_output != NULL ? expected_output : "(nothing)", actual_output != NULL ? actual_output : "(nothing)", built_text != NULL ? built_text : "");
         check_test_expect(test, expected_status == 0 && actual_status == 0 && expected_output != NULL && actual_output != NULL &&
                                     strcmp(expected_output, actual_output) == 0 && strcmp(expected_output, "7 1 10 158\n") == 0,
@@ -1334,7 +1333,7 @@ static void check_test_driver_attribute_typos(CheckTest* test, const char* clang
     for (uint32_t scalar = 0; made && scalar < 2; scalar += 1)
     {
         arguments[0] = (char*)executable;
-        arguments[6] = scalar != 0 ? "--scalar" : NULL;
+        arguments[6] = NULL;
         char* actual = NULL;
         const int status = check_test_driver_spawn(arguments, &actual);
         const bool same = actual != NULL && check_test_unknown_attribute_lines(actual, actual_lines, LINES) && strcmp(expected_lines, actual_lines) == 0;
@@ -1433,7 +1432,7 @@ static void check_test_driver_unknown_attributes(CheckTest* test, const char* cl
         for (uint32_t scalar = 0; lines && scalar < 2; scalar += 1)
         {
             arguments[0] = (char*)executable;
-            arguments[count] = scalar != 0 ? "--scalar" : NULL;
+            arguments[count] = NULL;
             arguments[count + 1] = NULL;
             char* actual = NULL;
             const int status = check_test_driver_spawn(arguments, &actual);
@@ -2150,7 +2149,7 @@ static void check_test_driver_unknown_attributes(CheckTest* test, const char* cl
         for (uint32_t scalar = 0; lines && scalar < 2; scalar += 1)
         {
             arguments[0] = (char*)executable;
-            arguments[5] = scalar != 0 ? "--scalar" : NULL;
+            arguments[5] = NULL;
             char* actual = NULL;
             const int status = check_test_driver_spawn(arguments, &actual);
             const bool compared = actual != NULL && check_test_diagnostic_lines(actual, actual_lines, LINES);

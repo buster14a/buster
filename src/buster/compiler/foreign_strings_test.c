@@ -275,7 +275,7 @@ static void foreign_strings_test_case(ForeignStringsTest* test, const ForeignStr
             assert(arena_commit(&test->paths[path], test->paths[path].capacity));
             memset(test->paths[path].base, path == 0 ? 0xa5 : 0x5a, poisoned);
         }
-        const ForeignStringsError error = foreign_strings_build(inputs, input_count, path == 0 ? FOREIGN_PATH_EXACT : FOREIGN_PATH_VECTOR, &test->paths[path], &results[path]);
+        const ForeignStringsError error = foreign_strings_build(inputs, input_count, &test->paths[path], &results[path]);
         const bool same = error == FOREIGN_STRINGS_ERROR_NONE && foreign_strings_test_same(&results[path], &expected);
         foreign_strings_test_expect(test, same, what, detail * 2 + path);
         foreign_strings_test_expect(test, same && foreign_strings_test_mappings(inputs, &expected, &results[path]), "every interior byte, NUL and outside offset", detail * 2 + path);
@@ -429,7 +429,7 @@ static void foreign_strings_test_known(ForeignStringsTest* test, const ForeignSt
     for (uint32_t path = 0; path < 2; path += 1)
     {
         ForeignStrings result = { 0 };
-        const ForeignStringsError error = foreign_strings_build(inputs, input_count, path == 0 ? FOREIGN_PATH_EXACT : FOREIGN_PATH_VECTOR, &test->paths[path], &result);
+        const ForeignStringsError error = foreign_strings_build(inputs, input_count, &test->paths[path], &result);
         bool same = error == FOREIGN_STRINGS_ERROR_NONE && result.size == size && result.count == count;
         for (uint32_t entry = 0; same && entry < count; entry += 1)
         {
@@ -639,7 +639,7 @@ static ForeignStringsTestCounts foreign_strings_test_counts(const ForeignStringI
     ForeignStrings strings = {
         .input_count = input_count,
     };
-    bool valid = foreign_strings_count(inputs, input_count, FOREIGN_PATH_VECTOR, &strings.count) == FOREIGN_STRINGS_ERROR_NONE;
+    bool valid = foreign_strings_count(inputs, input_count, &strings.count) == FOREIGN_STRINGS_ERROR_NONE;
     strings.section_begin = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, (uint64_t)input_count + 1);
     strings.input_offset = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, (uint64_t)strings.count + 1);
     strings.lengths = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, (uint64_t)strings.count + 1);
@@ -652,7 +652,7 @@ static ForeignStringsTestCounts foreign_strings_test_counts(const ForeignStringI
     };
     if (valid)
     {
-        foreign_strings_entries(inputs, input_count, FOREIGN_PATH_VECTOR, &strings, pointers, sections);
+        foreign_strings_entries(inputs, input_count, &strings, pointers, sections);
         valid = foreign_strings_groups(inputs, input_count, &strings, &direct);
     }
     if (valid && direct.sorted_groups != 0)
@@ -1533,7 +1533,7 @@ static void foreign_strings_test_guards(ForeignStringsTest* test)
     }
 }
 
-static void foreign_strings_test_failure(ForeignStringsTest* test, const ForeignStringInput* inputs, uint32_t input_count, ForeignPath path,
+static void foreign_strings_test_failure(ForeignStringsTest* test, const ForeignStringInput* inputs, uint32_t input_count,
                                          Arena* arena, ForeignStringsError wanted, const char* what, uint64_t detail)
 {
     ForeignStrings output;
@@ -1541,7 +1541,7 @@ static void foreign_strings_test_failure(ForeignStringsTest* test, const Foreign
     memset(&output, 0xa5, sizeof(output));
     memcpy(&saved, &output, sizeof(output));
     const uint64_t mark = arena != 0 ? arena->length : 0;
-    const ForeignStringsError error = foreign_strings_build(inputs, input_count, path, arena, &output);
+    const ForeignStringsError error = foreign_strings_build(inputs, input_count, arena, &output);
     foreign_strings_test_expect(test, error == wanted && memcmp(&output, &saved, sizeof(output)) == 0 && (arena == 0 || arena->length == mark), what, detail);
 }
 
@@ -1614,10 +1614,9 @@ static void foreign_strings_test_failures(ForeignStringsTest* test)
             .alignment_log2 = 31,
         },
     };
-    for (uint32_t way = 0; way < 2; way += 1)
+    for (uint32_t way = 1; way < 2; way += 1)
     {
         Arena* arena = &test->paths[way];
-        const ForeignPath path = way == 0 ? FOREIGN_PATH_EXACT : FOREIGN_PATH_VECTOR;
         uint8_t* prefix = arena_push(arena, 17, 1);
         foreign_strings_test_expect(test, prefix != 0, "failure prefix allocation", way);
         if (prefix != 0)
@@ -1625,17 +1624,16 @@ static void foreign_strings_test_failures(ForeignStringsTest* test)
             memset(prefix, 0x3c, 17);
             for (uint32_t bad = 0; bad < BUSTER_ARRAY_LENGTH(malformed); bad += 1)
             {
-                foreign_strings_test_failure(test, &malformed[bad], 1, path, arena, FOREIGN_STRINGS_ERROR_INPUT, "malformed input rolls back", way * 10 + bad);
+                foreign_strings_test_failure(test, &malformed[bad], 1, arena, FOREIGN_STRINGS_ERROR_INPUT, "malformed input rolls back", way * 10 + bad);
             }
-            foreign_strings_test_failure(test, 0, 1, path, arena, FOREIGN_STRINGS_ERROR_INPUT, "missing input descriptors", way);
-            foreign_strings_test_failure(test, &valid, 1, (ForeignPath)255, arena, FOREIGN_STRINGS_ERROR_INPUT, "invalid path", way);
-            foreign_strings_test_failure(test, &valid, 1, path, 0, FOREIGN_STRINGS_ERROR_INPUT, "missing arena", way);
-            foreign_strings_test_failure(test, excessive, 3, path, arena, FOREIGN_STRINGS_ERROR_CAPACITY, "aligned pool exceeds 32-bit offsets", way);
+            foreign_strings_test_failure(test, 0, 1, arena, FOREIGN_STRINGS_ERROR_INPUT, "missing input descriptors", way);
+            foreign_strings_test_failure(test, &valid, 1, 0, FOREIGN_STRINGS_ERROR_INPUT, "missing arena", way);
+            foreign_strings_test_failure(test, excessive, 3, arena, FOREIGN_STRINGS_ERROR_CAPACITY, "aligned pool exceeds 32-bit offsets", way);
             const uint64_t mark = arena->length;
-            foreign_strings_test_expect(test, foreign_strings_build(&valid, 1, path, arena, 0) == FOREIGN_STRINGS_ERROR_INPUT && arena->length == mark,
+            foreign_strings_test_expect(test, foreign_strings_build(&valid, 1, arena, 0) == FOREIGN_STRINGS_ERROR_INPUT && arena->length == mark,
                                         "missing result rolls back", way);
             ForeignStrings successful = { 0 };
-            const bool built = foreign_strings_build(&valid, 1, path, arena, &successful) == FOREIGN_STRINGS_ERROR_NONE;
+            const bool built = foreign_strings_build(&valid, 1, arena, &successful) == FOREIGN_STRINGS_ERROR_NONE;
             const uint64_t needed = arena->length - mark;
             foreign_strings_test_expect(test, built && needed != 0, "measure output arena requirement", way);
             arena_pop_to(arena, mark);
@@ -1646,7 +1644,7 @@ static void foreign_strings_test_failures(ForeignStringsTest* test)
                 if (rooms[room] < needed)
                 {
                     arena->capacity = mark + rooms[room];
-                    foreign_strings_test_failure(test, &valid, 1, path, arena, FOREIGN_STRINGS_ERROR_MEMORY, "starved arena preserves result and mark", way * 100 + room);
+                    foreign_strings_test_failure(test, &valid, 1, arena, FOREIGN_STRINGS_ERROR_MEMORY, "starved arena preserves result and mark", way * 100 + room);
                     arena->capacity = capacity;
                 }
             }
@@ -1668,13 +1666,12 @@ static void foreign_strings_test_failures(ForeignStringsTest* test)
 static void foreign_strings_test_starve(ForeignStringsTest* test, const ForeignStringInput* inputs, uint32_t input_count, uint32_t size, uint32_t count, uint32_t last,
                                         uint64_t limit, uint64_t detail)
 {
-    for (uint32_t way = 0; way < 2; way += 1)
+    for (uint32_t way = 1; way < 2; way += 1)
     {
         Arena* arena = &test->paths[way];
-        const ForeignPath path = way == 0 ? FOREIGN_PATH_EXACT : FOREIGN_PATH_VECTOR;
         const uint64_t base = (detail * 2 + way) * 100000;
         ForeignStrings unstarved = { 0 };
-        const bool built = foreign_strings_build(inputs, input_count, path, arena, &unstarved) == FOREIGN_STRINGS_ERROR_NONE;
+        const bool built = foreign_strings_build(inputs, input_count, arena, &unstarved) == FOREIGN_STRINGS_ERROR_NONE;
         foreign_strings_test_expect(test, built && unstarved.size == size && unstarved.count == count && unstarved.output_offset[count - 1] == last,
                                     "unstarved scratch builds the fixture's pool", base);
         const Scratch scratch = scratch_begin(arena);
@@ -1697,7 +1694,7 @@ static void foreign_strings_test_starve(ForeignStringsTest* test, const ForeignS
             memset(&output, 0xa5, sizeof(output));
             memcpy(&saved, &output, sizeof(output));
             starved->capacity = scratch.length + room;
-            const ForeignStringsError error = foreign_strings_build(inputs, input_count, path, arena, &output);
+            const ForeignStringsError error = foreign_strings_build(inputs, input_count, arena, &output);
             starved->capacity = capacity;
             sufficed = error == FOREIGN_STRINGS_ERROR_NONE;
             if (sufficed)
@@ -1775,7 +1772,7 @@ static void foreign_strings_test_link(ForeignStringsTest* test)
         .fixups = 16,
         .wide_addends = 4,
     };
-    for (uint32_t way = 0; way < 2; way += 1)
+    for (uint32_t way = 1; way < 2; way += 1)
     {
         const uint64_t mark = test->model.length;
         Link link = { 0 };
@@ -1798,9 +1795,8 @@ static void foreign_strings_test_link(ForeignStringsTest* test)
             },
         };
         ForeignStrings strings = { 0 };
-        const ForeignPath path = way == 0 ? FOREIGN_PATH_EXACT : FOREIGN_PATH_VECTOR;
         bool ready = link_initialize(&link, &test->model, &test->model, capacity) &&
-                     foreign_strings_build(inputs, 2, path, &test->paths[way], &strings) == FOREIGN_STRINGS_ERROR_NONE;
+                     foreign_strings_build(inputs, 2, &test->paths[way], &strings) == FOREIGN_STRINGS_ERROR_NONE;
         AtomId atoms[4] = { 0 };
         SymbolId symbols[7] = { 0 };
         FixupId fixups[12] = { 0 };

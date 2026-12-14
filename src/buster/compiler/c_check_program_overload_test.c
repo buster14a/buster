@@ -75,7 +75,6 @@ static void check_test_mangling_enable_if(CheckTest* test)
         Arena output = arena_reserve(1u << 20);
         Arena scratch = arena_reserve(1u << 24);
         CheckInput input = { 0 };
-        parser.options.scalar = path == 0;
         bool checked = check_test_types_open(&types) && retained.base != NULL && output.base != NULL && scratch.base != NULL &&
                        check_input(&input, &parser, &pp, &types.table, &retained, &scratch) && input.report_count == 0;
         // (The plain `g` is a candidate too, which has no overloadable name.)
@@ -181,7 +180,6 @@ static void check_test_mangling(CheckTest* test)
         Arena output = arena_reserve(1u << 20);
         Arena scratch = arena_reserve(1u << 24);
         CheckInput input = { 0 };
-        parser.options.scalar = path == 0;
         bool checked = check_test_types_open(&types) && retained.base != NULL && output.base != NULL && scratch.base != NULL &&
                        check_input(&input, &parser, &pp, &types.table, &retained, &scratch) && input.report_count == 0;
         check_test_expect(test, checked && input.graph.overload_candidate_count == BUSTER_ARRAY_LENGTH(expected), "overload mangling signature identities are retained");
@@ -319,7 +317,7 @@ static void check_test_overload_driver(CheckTest* test, const char* clang)
     String8 original = { 0 };
     for (uint32_t path = 0; valid && path < 3; path += 1)
     {
-        char* object[] = { "/proc/self/exe", "-std=gnu17", "-c", sources[2], "-o", objects[0], path == 1 ? "--scalar" : NULL, NULL };
+        char* object[] = { "/proc/self/exe", "-std=gnu17", "-c", sources[2], "-o", objects[0], NULL };
         char* link[] = { (char*)clang, objects[0], "-lm", "-o", executable, NULL };
         char* direct[] = { "/proc/self/exe", "-std=gnu17", sources[2], "-lm", "-o", executable, NULL };
         if (path != 2)

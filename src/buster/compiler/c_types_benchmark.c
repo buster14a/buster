@@ -1006,7 +1006,7 @@ static uint32_t type_benchmark_lookup_accesses(const TypeTable* table, uint64_t 
     return written;
 }
 
-// One way's lookups of every access: 0 the lookup, 1 its scalar twin, 2 the walk. The members found, summed, keep the
+// One way's lookups of every access: 0 the lookup, 1 the walk. The members found, summed, keep the
 // lookups from being dropped.
 static __attribute__((noinline)) uint64_t type_benchmark_lookup_run(const TypeTable* table, const TypeId* records, const uint32_t* names, uint32_t count, uint32_t variant)
 {
@@ -1016,7 +1016,6 @@ static __attribute__((noinline)) uint64_t type_benchmark_lookup_run(const TypeTa
         uint64_t offset = 0;
         uint32_t qualifiers = 0;
         const uint32_t member = variant == 0 ? type_lookup_member(table, records[i], names[i], &offset, &qualifiers) :
-                                variant == 1 ? type_lookup_member_scalar(table, records[i], names[i], &offset, &qualifiers) :
                                                type_lookup_walk(table, records[i], names[i], &offset, &qualifiers);
         sum += member + offset;
     }
@@ -1053,9 +1052,8 @@ static bool type_benchmark_lookups(uint64_t seed, uint32_t records_count, uint32
     bool valid = records != 0 && access_records != 0 && names != 0 && expected != 0 && type_initialize(&table.table, &table.arena, &table.index_arena, capacity);
     static TypeBenchmarkSamples samples;
     static TypeBenchmarkSamples build;
-    const char* names_of_ways[3] = {
+    const char* names_of_ways[2] = {
         "vector",
-        "scalar",
         "walk",
     };
     const char* build_names[1] = {
@@ -1082,16 +1080,15 @@ static bool type_benchmark_lookups(uint64_t seed, uint32_t records_count, uint32
         {
             uint64_t offset = 0;
             uint32_t qualifiers = 0;
-            valid = type_lookup_member(types, access_records[i], names[i], &offset, &qualifiers) == expected[i] &&
-                    type_lookup_member_scalar(types, access_records[i], names[i], &offset, &qualifiers) == expected[i];
+            valid = type_lookup_member(types, access_records[i], names[i], &offset, &qualifiers) == expected[i];
         }
         type_benchmark_lookup_build(types, records, made, first_bucket);
         valid = valid && accesses == count && types->lookup.count == used_buckets;
         for (uint32_t pass = 0; valid && pass < BUSTER_TYPE_BENCHMARK_PASSES; pass += 1)
         {
-            for (uint32_t turn = 0; turn < 4; turn += 1)
+            for (uint32_t turn = 0; turn < 3; turn += 1)
             {
-                const uint32_t variant = (pass + turn) % 4;
+                const uint32_t variant = (pass + turn) % 3;
                 uint64_t elapsed = 0;
                 uint64_t cycles = 0;
                 uint64_t instructions = 0;
@@ -1102,7 +1099,7 @@ static bool type_benchmark_lookups(uint64_t seed, uint32_t records_count, uint32
                     const uint64_t cycles_before = type_benchmark_count(counters.cycles);
                     const uint64_t instructions_before = type_benchmark_count(counters.instructions);
                     const uint64_t begin = type_benchmark_now();
-                    if (variant == 3)
+                    if (variant == 2)
                     {
                         type_benchmark_lookup_build(types, records, made, first_bucket);
                     }
@@ -1115,10 +1112,10 @@ static bool type_benchmark_lookups(uint64_t seed, uint32_t records_count, uint32
                     instructions += type_benchmark_count(counters.instructions) - instructions_before;
                     runs += 1;
                 }
-                valid = valid && (variant == 3 || sum != 0);
-                const double items = (double)runs * (variant == 3 ? (double)member_count : (double)accesses);
-                TypeBenchmarkSamples* into = variant == 3 ? &build : &samples;
-                const uint32_t slot = variant == 3 ? 0 : variant;
+                valid = valid && (variant == 2 || sum != 0);
+                const double items = (double)runs * (variant == 2 ? (double)member_count : (double)accesses);
+                TypeBenchmarkSamples* into = variant == 2 ? &build : &samples;
+                const uint32_t slot = variant == 2 ? 0 : variant;
                 into->nanoseconds[slot][pass] = (double)elapsed / items;
                 into->cycles[slot][pass] = (double)cycles / items;
                 into->instructions[slot][pass] = (double)instructions / items;
