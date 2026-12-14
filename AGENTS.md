@@ -178,7 +178,7 @@ each covered issue). Respect existing claims: coordinate before taking over,
 keep the claim current, and comment on handoff or stopping.
 
 Do not open or claim an issue of any kind whose only subject or fix is in a
-deleted path (direct, Tier 0/legacy Tier 1, `c_check_*`/`c_checker*`, `c_tape*`;
+deleted path (Tier 0/legacy Tier 1, `c_check_*`/`c_checker*`, `c_tape*`;
 replaced by wavefront #4961 and the new optimizer #4336): comment the evidence
 on its tracker instead. File only if it also concerns kept/shared code,
 blocks wavefront/new optimizer, or is a deletion blocker. Kept paths:
@@ -344,15 +344,9 @@ clang -dM -E -march=native -fwrapv -funsigned-char -x c /dev/null > build/predef
 ./build/compiler benchmark-object-writer
 ./build/compiler test-import --cross-check
 ./build/compiler benchmark-import
-./build/compiler test-bind --cross-check
-./build/compiler benchmark-bind
 ./build/compiler test-executable
 ./build/compiler test-inflate
-./build/compiler test-dynamic --cross-check
-./build/compiler test-static --cross-check
 ./build/compiler benchmark-executable
-./build/compiler test-snapshot
-./build/compiler benchmark-snapshot
 ./build/compiler benchmark-link
 ./build/compiler benchmark-floors
 ./build/compiler test-foreign --cross-check
@@ -413,7 +407,6 @@ index](docs/commands/README.md#detailed-sections).
 
 - `allcore` (the all-core gauge) — `tools/allcore/allcore.c` — [guide](docs/commands/all-core.md).
 - `test-assembler, benchmark-assembler` — `assembler.c` — [guide](docs/commands/assembler.md).
-- `test-bind, benchmark-bind` — `bind.c` — [guide](docs/commands/bind.md).
 - `test-bindings, test-parser-bindings` — `c_bindings.c` — [guide](docs/commands/bindings.md).
 - `test-branch-sizing, benchmark-branch-sizing` — `branch_sizing.c` — [guide](docs/commands/branch-sizing.md).
 - `./build.sh, bake-tables, test-baked-tables, build-work` — [guide](docs/commands/build.md).
@@ -436,7 +429,7 @@ index](docs/commands/README.md#detailed-sections).
 - `test-emission-metadata` — `emission_metadata.c` — [guide](docs/commands/emission-metadata.md).
 - `test-emitted-code` — `emitted_code.c` — [guide](docs/commands/emission.md).
 - `-E, parse, -fsyntax-only, -c, -S, test-assembly-output, test-tape[-stream]` — `main.c` — [guide](docs/commands/driver.md).
-- `test-executable, test-dynamic, test-static` — `executable.c` — [guide](docs/commands/executable.md).
+- `test-executable` — `executable.c` — [guide](docs/commands/executable.md).
 - `test-files, benchmark-files` — `c_files.c` — [guide](docs/commands/files.md).
 - `benchmark-floors, test-floors-input` — [guide](docs/commands/floors.md).
 - `test-foreign, benchmark-foreign` — `foreign.c` — [guide](docs/commands/foreign.md).
@@ -466,7 +459,6 @@ index](docs/commands/README.md#detailed-sections).
 - `test-preprocessor-fuzz, benchmark-preprocessor-fuzz` — `preprocessor_fuzz.c` — [guide](docs/commands/preprocessor-fuzz.md).
 - `dev.sh, ab, time-runs, test-profile, paired, programs` — [CI](docs/commands/ci.md).
 - `test-refinement, benchmark-refinement` — `c_intern.c` — [guide](docs/commands/refinement.md).
-- `test-snapshot, benchmark-snapshot` — `snapshot.c` — [guide](docs/commands/snapshot.md).
 - `test-ssa, test-ssa-ir, test-ssa-source` — `ssa.c` — [guide](docs/commands/ssa.md).
 - `test-tier0[-inline], benchmark-backend[-source]` — `tier0.c` — [guide](docs/commands/tier0.md).
 - `test-tier1-{select,pipeline,masks}, measure-tier1-{programs,rows}` — `tier1_select.c` — [guide](docs/commands/tier1.md).

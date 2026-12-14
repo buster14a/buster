@@ -622,7 +622,7 @@ static bool import_test_round_trips(uint64_t seed, Arena* arena)
 #endif
 // ---------------------------------------------------------------------------------------------------------------------
 // Files made by hand
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK
 #define BUSTER_IMPORT_TEST_MAX_SECTIONS 48
 #define BUSTER_IMPORT_TEST_MAX_SYMBOLS 48
 #define BUSTER_IMPORT_TEST_MAX_RELOCATIONS 24

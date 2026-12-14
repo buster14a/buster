@@ -342,7 +342,7 @@ static void check_test_program_bit_units(CheckTest* test, const char* clang)
                      check_asms_run(&asms, &input, &stream, &types.table, &input_arena, &scratch);
         const CheckProgramOptions options = { .initializers = &plans, .asms = &asms, .identifiers = &identifiers };
         ready = ready && check_program(&program, &parser, &input, &stream, &types.table, options, &input_arena, &scratch) &&
-                check_program_emit(&code, &program, &parser, &identifiers, (LinkCapacity){ 0 }, &output, &bytes, &scratch, NULL, NULL, false, true);
+                check_program_emit(&code, &program, &parser, &identifiers, (LinkCapacity){ 0 }, &output, &bytes, &scratch, NULL, false, true);
         const char* const way = path == 0 ? "scalar" : "vector";
         char description[256];
         snprintf(description, sizeof(description), "bit-field units: the %u functions lower by the %s path", count, way);
