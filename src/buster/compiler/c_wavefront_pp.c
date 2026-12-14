@@ -5914,8 +5914,8 @@ static bool wf_pp_resolve_include_cold(WfEngine* eng, const char* name, bool is_
             if (!eng->inc_dir_has_bloom[d])
             {
                 eng->inc_dir_misses[d] += 1u;
-                const uint32_t thresh = 4u;
-                if (eng->inc_dir_misses[d] == thresh) wf_pp_build_dir_bloom_cold(eng, d);
+                const uint32_t thresh = (!eng->batch_mode && !eng->is_unity && eng->src_len < 65536u && d < eng->inc_sys_start) ? 24u : 4u;
+                if (eng->inc_dir_misses[d] == thresh && d + 1u < eng->inc_dir_count) wf_pp_build_dir_bloom_cold(eng, d);
             }
         }
     }
@@ -5981,8 +5981,8 @@ static int wf_pp_open_include_cold(WfEngine* eng, const char* name, bool is_angl
             if (!eng->inc_dir_has_bloom[d])
             {
                 eng->inc_dir_misses[d] += 1u;
-                const uint32_t thresh = 4u;
-                if (eng->inc_dir_misses[d] == thresh) wf_pp_build_dir_bloom_cold(eng, d);
+                const uint32_t thresh = (!eng->batch_mode && !eng->is_unity && eng->src_len < 65536u && d < eng->inc_sys_start) ? 24u : 4u;
+                if (eng->inc_dir_misses[d] == thresh && d + 1u < eng->inc_dir_count) wf_pp_build_dir_bloom_cold(eng, d);
             }
         }
     }
