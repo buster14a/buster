@@ -710,7 +710,6 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
         {
             driver->export_dynamic = true;
         }
-<<<<<<< HEAD
         else if (strcmp(argument, "-nostdlib") == 0)
         {
             // No default directories here to skip (#5034): search only the line's -L dirs, as given.
@@ -738,7 +737,12 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
             if (valid)
             {
                 driver->required[driver->required_count++] = foreign_string(value);
-=======
+            }
+            if (!valid)
+            {
+                fprintf(stderr, "link-foreign: invalid or missing value for %s\n", argument);
+            }
+        }
         else if (strcmp(argument, "--export-dynamic-symbol") == 0 || strcmp(argument, "-export-dynamic-symbol") == 0 ||
                  foreign_starts_with(argument, "--export-dynamic-symbol=") || foreign_starts_with(argument, "-export-dynamic-symbol="))
         {
@@ -764,7 +768,6 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
             if (valid)
             {
                 valid = foreign_driver_dynamic_list(driver, value, arena);
->>>>>>> origin/main
             }
             if (!valid)
             {
@@ -1068,7 +1071,6 @@ static void foreign_driver_version_error(const Foreign* foreign)
     }
 }
 
-<<<<<<< HEAD
 // Whether every --require-defined name is defined by the converted link (#5034), naming each that is not.
 static bool foreign_driver_require_defined(const ForeignDriver* driver, const ForeignLink* converted)
 {
@@ -1096,7 +1098,8 @@ static bool foreign_driver_require_defined(const ForeignDriver* driver, const Fo
         }
     }
     return result;
-=======
+}
+
 // The C driver's words for a name its link leaves undefined (ForeignDriver.c_driver): GNU ld's, and where a system
 // header declared the name, the library its function needs.
 static void foreign_driver_undefined_error(const ForeignDriver* driver, const uint8_t* name, uint32_t length)
@@ -1108,7 +1111,6 @@ static void foreign_driver_undefined_error(const ForeignDriver* driver, const ui
     }
     fprintf(stderr, "error: undefined reference to '%.*s'%s\n", (int)length, (const char*)name,
             system ? ", which a system header declares: its library isn't linked (-lm links libm's functions)" : "");
->>>>>>> origin/main
 }
 
 static void foreign_driver_conversion_error(const Foreign* foreign, ForeignLinkResult result, RuntimeKind kind)

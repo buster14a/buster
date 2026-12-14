@@ -26,16 +26,11 @@ struct LinkerOptions
     uint32_t orphan_handling;
     bool old_dtags;
     bool bind_now;
-<<<<<<< HEAD
     // -z nodelete/nodlopen/initfirst/interpose/origin's DT_FLAGS_1 bits, accumulated (#5034), and -z norelro.
     uint32_t flags_1;
     bool no_relro;
-    // -z defs / -z undefs, last of them: GNU ld's --no-undefined / --allow-shlib-undefined for needed libraries'
-    // references. Named (not only value) so link-foreign merges it with those spellings in argument order.
-=======
     // --no-allow-shlib-undefined / --allow-shlib-undefined, last of them: needed libraries' references must
     // resolve or not. Named (not only value) so link-foreign merges it with those spellings in argument order.
->>>>>>> origin/main
     bool refuse_shlib_undefined;
     bool shlib_undefined_given;
     // -z defs / --no-undefined and -z undefs undoing it, last of them: the link's own (regular object)

@@ -3258,7 +3258,6 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
         foreign_test_expect(tally, foreign_driver_test_dynamic_exported(bytes, "driver_pick"), "a static PIE's --export-dynamic exports too", "export_dynamic_static_pie");
     }
     {
-<<<<<<< HEAD
         // -z nodelete/nodlopen/initfirst/interpose/origin set DT_FLAGS_1 bits (#5034), norelro drops PT_GNU_RELRO,
         // lazy is the default -z binds against (last wins), and the diagnostics-only options pass without effect.
         char* arguments[] = {
@@ -3314,7 +3313,8 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
             (char*)"_start",
         };
         foreign_driver_test_invoke(tally, directory, "require_present", "-o", present, BUSTER_ARRAY_LENGTH(present), true, 42, arena);
-=======
+    }
+    {
         // --export-dynamic-symbol exports only the named symbol (#5051), joined, separate and single-dash alike.
         char* joined[] = {
             (char*)"-pie",
@@ -3347,7 +3347,6 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
         };
         const String8 bytes = foreign_driver_test_invoke(tally, directory, "export_symbol_list", "-o", listed, BUSTER_ARRAY_LENGTH(listed), true, 42, arena);
         foreign_test_expect(tally, foreign_driver_test_dynamic_exported(bytes, "driver_pick"), "--export-dynamic-symbol-list exports its names", "export_symbol_list");
->>>>>>> origin/main
     }
     {
         char* arguments[] = {
