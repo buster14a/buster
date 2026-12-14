@@ -362,7 +362,7 @@ static void check_debug_values_test_parameters(CheckDebugTestTally* tally, const
         snprintf(report, sizeof(report), "%s.info", object);
         snprintf(errors, sizeof(errors), "%s.err", object);
         char* compile[] = { (char*)(v == 2 ? "clang" : "/proc/self/exe"), (char*)"-c", (char*)"-g", (char*)"-o", object, source,
-                            v == 0 ? (char*)"--no-tape" : v == 1 ? (char*)"--scalar" : 0, 0 };
+                            v < 2 ? (char*)"--no-tape" : 0, 0 };
         const bool compiled = object_test_run(compile, "/dev/null", errors) == 0;
         check_debug_test_expect(tally, compiled, "Buster's paths and clang compile the prototype-parameter fixture", errors);
         char* dump[] = { (char*)"llvm-dwarfdump", (char*)"--debug-info", object, 0 };
@@ -392,7 +392,7 @@ static void check_debug_values_test_parameters(CheckDebugTestTally* tally, const
 // The unit's roots (check_debug_value_roots, #2531): its DWARF describes what its definitions reach, as clang's does. A
 // prototype, an extern declaration, a typedef, a tag and an enumeration that nothing defined in the unit names stay out
 // of it; a typedef a definition names stays, and so does one that typedef's declaration names in turn. Each of Buster's
-// paths and clang: the full pipeline's vector and scalar paths (--no-tape, --scalar), whose objects are the same bytes,
+// paths and clang: the full pipeline (--no-tape), whose objects are the same bytes,
 // and the tape path's, the default with -g since #4262.
 static void check_debug_values_test_roots(CheckDebugTestTally* tally, const char* directory, Arena* arena)
 {
@@ -447,7 +447,7 @@ static void check_debug_values_test_roots(CheckDebugTestTally* tally, const char
         snprintf(report, sizeof(report), "%s.info", object);
         snprintf(errors, sizeof(errors), "%s.err", object);
         char* compile[] = { (char*)(v == 2 ? "clang" : "/proc/self/exe"), (char*)"-c", (char*)"-g", (char*)"-o", object, source,
-                            v == 0 ? (char*)"--no-tape" : v == 1 ? (char*)"--scalar" : 0, 0 };
+                            v < 2 ? (char*)"--no-tape" : 0, 0 };
         const bool compiled = object_test_run(compile, "/dev/null", errors) == 0;
         check_debug_test_expect(tally, compiled, "Buster's paths and clang compile the roots fixture", errors);
         char* dump[] = { (char*)"llvm-dwarfdump", (char*)"--debug-info", object, 0 };
@@ -495,7 +495,7 @@ static void check_debug_values_test(CheckDebugTestTally* tally, const char* dire
     {
         snprintf(outputs[v], sizeof(outputs[v]), "%s/dbg_values_%u", directory, v);
         snprintf(errors, sizeof(errors), "%s.err", outputs[v]);
-        char* arguments[] = { (char*)"/proc/self/exe", (char*)"-g", (char*)"--lanes", (char*)(v == 0 ? "1" : "8"), (char*)"-o", outputs[v], source, v == 2 ? (char*)"--scalar" : 0, 0 };
+        char* arguments[] = { (char*)"/proc/self/exe", (char*)"-g", (char*)"--lanes", (char*)(v == 0 ? "1" : "8"), (char*)"-o", outputs[v], source, 0, 0 };
         const bool linked = object_test_run(arguments, "/dev/null", errors) == 0;
         check_debug_test_expect(tally, linked, "the driver links the values with -g", errors);
         files[v] = linked ? foreign_test_read(arena, outputs[v]) : (String8){ 0 };

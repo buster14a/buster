@@ -13,9 +13,8 @@
 //   line of errors must be check_request_describe's;
 // - the program's options: check_request_program_options takes the identifiers, the target and the predefines from
 //   the preprocessor and keeps the unit's own fields;
-// - receipts: one file prepared twice gives the same digest and text; another -march, -D, -funsigned-char, --scalar,
-//   -I or override changes the digest, and only -march the target's text; --scalar among the options is the receipt's
-//   path, and the request's scalar override gives its receipt; a file left out at the target-feature check has its
+// - receipts: one file prepared twice gives the same digest and text; another -march, -D, -funsigned-char,
+//   -I or override changes the digest, and only -march the target's text; a file left out at the target-feature check has its
 //   receipt, and a refused request has none;
 // - parity: original fixtures (scalar code with static data and a switch's jump table, 32-byte and 64-byte vectors, a
 //   function's target attribute, predefined and command-line macros, an always_inline callee whose target the caller
@@ -461,7 +460,7 @@ static void check_test_request_program_options(CheckTest* test)
 static bool check_request_test_receipt(const char* file, char** options, uint32_t count, bool scalar, const char* overrides, CheckRequestReceipt* receipt)
 {
     CheckSource source;
-    const bool ready = check_source_prepare(&source, file, options, count, (CheckSourceRequest){ .emits = true, .scalar = scalar });
+    const bool ready = check_source_prepare(&source, file, options, count, (CheckSourceRequest){ .emits = true});
     const bool known = check_source_receipt(&source, overrides, receipt);
     check_source_release(&source);
     return ready && known;
@@ -477,7 +476,6 @@ static void check_test_request_receipts(CheckTest* test, const char* directory, 
         { "-nostdinc", "-DVALUE=2", 0 },
         { "-nostdinc", "-funsigned-char", 0 },
         { "-nostdinc", 0 },
-        { "-nostdinc", "--scalar", 0 },
     };
     enum { SETS = BUSTER_ARRAY_LENGTH(sets) };
     CheckRequestReceipt receipts[SETS + 2];
@@ -495,10 +493,8 @@ static void check_test_request_receipts(CheckTest* test, const char* directory, 
     }
     char* included[] = { "-nostdinc", include };
     char* first[] = { "-nostdinc" };
-    CheckRequestReceipt requested = { 0 };
     ready = ready && check_request_test_receipt(file, included, 2, false, "client:test", receipts + SETS);
     ready = ready && check_request_test_receipt(file, first, 1, false, "client:other", receipts + SETS + 1);
-    ready = ready && check_request_test_receipt(file, first, 1, true, "client:test", &requested);
     check_test_expect(test, ready, "request: the receipts' preparations");
     if (ready)
     {
@@ -516,14 +512,10 @@ static void check_test_request_receipts(CheckTest* test, const char* directory, 
             const bool same_target = target != 0 && language != 0 && zero_target != 0 && strncmp(target, zero_target, (size_t)(language - target)) == 0;
             distinct &= s == 4 || (receipts[s].digest != receipts[0].digest && same_target);
         }
-        check_test_expect(test, distinct, "request: -D, -funsigned-char, --scalar, -I and the overrides each change the digest, not the target");
+        check_test_expect(test, distinct, "request: -D, -funsigned-char, -I and the overrides each change the digest, not the target");
         check_test_expect(test, strstr(receipts[0].text, " overrides=path:vector,client:test") != 0 && strstr(receipts[0].text, " unwind=on debug=off ") != 0 &&
                                 strstr(receipts[SETS + 1].text, " overrides=path:vector,client:other") != 0,
                           "request: the receipt names -c's output requirements, the path and the client's overrides");
-        check_test_expect(test, strstr(receipts[5].text, " overrides=path:scalar,client:test") != 0,
-                          "request: --scalar among the options is the receipt's path");
-        check_test_expect(test, requested.digest == receipts[5].digest && strcmp(requested.text, receipts[5].text) == 0,
-                          "request: the request's scalar override is --scalar's configuration, the preprocessor's included");
     }
 }
 
@@ -534,7 +526,6 @@ struct CheckRequestTestParity
     uint32_t fixture;
     // The options before the file, ended by null.
     const char* options[5];
-    bool scalar;
     // What -c and the preparation must both do: compile it (0), refuse its emission by name (1), report its target
     // features (2) or refuse the request (3).
     uint32_t outcome;
@@ -542,12 +533,12 @@ struct CheckRequestTestParity
 
 // `file` prepared with `options` as the source clients prepare it, then emitted, published and built as -c builds its
 // object: whether that went as `outcome` says, with the object (malloc'd, the caller's to free) and its size for 0.
-static bool check_request_test_object(const char* file, char** options, uint32_t count, bool scalar, uint32_t outcome, uint8_t** object, uint64_t* size)
+static bool check_request_test_object(const char* file, char** options, uint32_t count, uint32_t outcome, uint8_t** object, uint64_t* size)
 {
     *object = NULL;
     *size = 0;
     CheckSource source;
-    const bool ready = check_source_prepare(&source, file, options, count, (CheckSourceRequest){ .select = true, .emits = true, .scalar = scalar });
+    const bool ready = check_source_prepare(&source, file, options, count, (CheckSourceRequest){ .select = true, .emits = true});
     Arena output = arena_reserve(UINT64_C(1) << 32);
     Arena bytes = arena_reserve(UINT64_C(1) << 32);
     CheckProgramCode code = { .status = CHECK_PROGRAM_RESOURCE, .token = BUSTER_CHECK_NONE };
@@ -556,10 +547,9 @@ static bool check_request_test_object(const char* file, char** options, uint32_t
     const Preprocessor* pp = source.pp;
     // -c's emission: the unit's unwind tables as clang has them, no rows without -g, no verification without --verify.
     const bool unwind = ready && predefines_unwind_tables(&pp->options.predefines, pp->options.freestanding);
-    // The path the preparation took: the request's or --scalar's among the options (CheckSource.scalar).
     const bool emitted = ready && output.base != 0 && bytes.base != 0 &&
-                         check_program_emit(&code, &selected->program, source.parser, pp->table, selected->data.capacity, BUSTER_SCALAR_PATH(source.scalar), &output,
-                                            &bytes, &source.path.scratch, NULL, NULL, unwind, false);
+                         check_program_emit(&code, &selected->program, source.parser, pp->table, selected->data.capacity, &output,
+                                            &bytes, &source.path.scratch, NULL, unwind, false);
     ObjectAtomSection* sections = 0;
     const bool published = emitted &&
                            check_data_publish(&selected->data, &source.path.types, selected->program.stream, selected->program.object_symbols,
@@ -633,8 +623,7 @@ static void check_test_request_parity(CheckTest* test, const char* directory)
         { .label = "scalar code for the baseline", .fixture = 0, .options = { "-nostdinc", 0 } },
         { .label = "scalar code for AVX2", .fixture = 0, .options = { "-nostdinc", "-march=x86-64-v3", 0 } },
         { .label = "scalar code for AVX-512", .fixture = 0, .options = { "-nostdinc", "-march=znver5", 0 } },
-        { .label = "scalar code for the baseline by the scalar path", .fixture = 0, .options = { "-nostdinc", 0 }, .scalar = true },
-        { .label = "scalar code for AVX-512 by --scalar among the options", .fixture = 0, .options = { "-nostdinc", "-march=znver5", "--scalar", 0 } },
+        { .label = "scalar code for the baseline by the scalar path", .fixture = 0, .options = { "-nostdinc", 0 }},
         { .label = "32-byte vectors for AVX2", .fixture = 1, .options = { "-nostdinc", "-march=x86-64-v3", 0 } },
         { .label = "32-byte vectors for the baseline, split across its registers (#1193)", .fixture = 1, .options = { "-nostdinc", 0 } },
         { .label = "64-byte vectors for AVX-512", .fixture = 2, .options = { "-nostdinc", "-march=x86-64-v4", 0 } },
@@ -642,7 +631,7 @@ static void check_test_request_parity(CheckTest* test, const char* directory)
         { .label = "32-byte variable shifts element by element for the baseline", .fixture = 6, .options = { "-nostdinc", 0 } },
         { .label = "32-byte variable shifts for AVX2", .fixture = 6, .options = { "-nostdinc", "-march=x86-64-v3", 0 } },
         { .label = "a function's target attribute in a baseline unit", .fixture = 3, .options = { "-nostdinc", 0 } },
-        { .label = "a function's target attribute by the scalar path", .fixture = 3, .options = { "-nostdinc", 0 }, .scalar = true },
+        { .label = "a function's target attribute by the scalar path", .fixture = 3, .options = { "-nostdinc", 0 }},
         { .label = "the default macros", .fixture = 4, .options = { "-nostdinc", 0 } },
         { .label = "-funsigned-char, -D and -std=c11", .fixture = 4, .options = { "-nostdinc", "-funsigned-char", "-DVALUE=5", "-std=c11", 0 } },
         { .label = "an always_inline callee's target the caller lacks", .fixture = 5, .options = { "-nostdinc", 0 }, .outcome = 2 },
@@ -683,10 +672,6 @@ static void check_test_request_parity(CheckTest* test, const char* directory)
         char* arguments[16];
         uint32_t argument_count = 0;
         arguments[argument_count++] = "-c";
-        if (item->scalar)
-        {
-            arguments[argument_count++] = "--scalar";
-        }
         arguments[argument_count++] = "-o";
         arguments[argument_count++] = object_path;
         for (uint32_t i = 0; i < count; i += 1)
@@ -700,7 +685,7 @@ static void check_test_request_parity(CheckTest* test, const char* directory)
         uint8_t* driver = item->outcome == 0 ? check_request_test_read(object_path, &driver_size) : NULL;
         uint8_t* object = NULL;
         uint64_t size = 0;
-        const bool prepared = check_request_test_object(paths[item->fixture], options, count, item->scalar, item->outcome, &object, &size);
+        const bool prepared = check_request_test_object(paths[item->fixture], options, count, item->outcome, &object, &size);
         const bool same = item->outcome == 0 ? status == 0 && driver != NULL && object != NULL && size == driver_size && memcmp(object, driver, size) == 0 :
                                                status == 1 && prepared;
         char label[256];

@@ -326,10 +326,10 @@ int run_parser_benchmark(int argc, char** argv);
 // programs generated in it, and their tests, for the test-link command.
 #include "buster/compiler/link.c"
 #include "buster/compiler/link_program.c"
-#if BUSTER_IN_UNIT(BUSTER_UNIT_LINK) || BUSTER_IN_UNIT(BUSTER_UNIT_DYNAMIC) || BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE)
+#if BUSTER_IN_UNIT(BUSTER_UNIT_LINK) || BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE)
 #include "buster/compiler/link_test.c"
 #endif
-#if BUSTER_IN_UNIT(BUSTER_UNIT_LINK) || BUSTER_IN_UNIT(BUSTER_UNIT_DYNAMIC) || BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE)
+#if BUSTER_IN_UNIT(BUSTER_UNIT_LINK) || BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE)
 #include "buster/compiler/link_order_test.c"
 #endif
 
@@ -350,23 +350,15 @@ int run_object_writer_benchmark(int argc, char** argv);
 // the C runtime's files, found and imported with them, and their tests, for the test-import command.
 #include "buster/compiler/import.c"
 #include "buster/compiler/runtime.c"
-#if BUSTER_IN_UNIT(BUSTER_UNIT_LINK) || BUSTER_IN_UNIT(BUSTER_UNIT_DYNAMIC) || BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE)
+#if BUSTER_IN_UNIT(BUSTER_UNIT_LINK)
 #include "buster/compiler/import_test.c"
 #endif
 int run_import_benchmark(int argc, char** argv);
 
-// Binding: the C runtime joined to a program's link and each name bound, and its tests, for the test-bind command. Its
-// benchmark is another translation unit.
-#include "buster/compiler/bind.c"
-#if BUSTER_IN_UNIT(BUSTER_UNIT_LINK) || BUSTER_IN_UNIT(BUSTER_UNIT_DYNAMIC) || BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE)
-#include "buster/compiler/bind_test.c"
-#endif
-int run_bind_benchmark(int argc, char** argv);
-
 // The direct path's executables (layout, patching, the build ID and the output file) and their tests, for the
 // test-executable command. Its benchmark is another translation unit.
 #include "buster/compiler/executable.c"
-#if BUSTER_IN_UNIT(BUSTER_UNIT_LINK) || BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE) || BUSTER_IN_UNIT(BUSTER_UNIT_DYNAMIC) || BUSTER_IN_UNIT(BUSTER_UNIT_ASSEMBLER) || BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND) || BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER)
+#if BUSTER_IN_UNIT(BUSTER_UNIT_LINK) || BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE) || BUSTER_IN_UNIT(BUSTER_UNIT_ASSEMBLER) || BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND) || BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER)
 #include "buster/compiler/executable_test.c"
 #endif
 #if BUSTER_IN_UNIT(BUSTER_UNIT_LINK) || BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND)
@@ -379,24 +371,10 @@ int run_bind_benchmark(int argc, char** argv);
 #endif
 int run_executable_benchmark(int argc, char** argv);
 
-// A dynamic PIE's inputs from the runtime and binding, and the dynamic PIE's tests, for the test-dynamic command.
-#include "buster/compiler/dynamic.c"
-#if BUSTER_IN_UNIT(BUSTER_UNIT_DYNAMIC) || BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE) || BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER)
-#include "buster/compiler/dynamic_test.c"
-#endif
-
-// The static executables' tests with the C runtime, for the test-static command.
-#if BUSTER_IN_UNIT(BUSTER_UNIT_DYNAMIC) || BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE)
-#include "buster/compiler/static_test.c"
-#endif
-
-// The runtime snapshot (the imported runtime kept in the cache directory) and its tests, for the test-snapshot command.
-// Its benchmark is another translation unit.
-#include "buster/compiler/snapshot.c"
+// A dynamic executable's or shared library's file read back, for the tests of the linkers and the driver.
 #if BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE) || BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER)
-#include "buster/compiler/snapshot_test.c"
+#include "buster/compiler/dynamic_image_test.c"
 #endif
-int run_snapshot_benchmark(int argc, char** argv);
 
 // Foreign inputs (other compilers' objects, archives, shared libraries and scripts: opened, parsed and resolved, with
 // the archive members the link needs loaded and COMDAT groups picked) and their tests, for the test-foreign command. Its
@@ -1312,7 +1290,6 @@ static __attribute__((unused)) void main_checker_consumer_interfaces(void)
     (void)&c_environment_build;
     (void)&c_environment_lookup_batch;
     (void)&c_environment_bodies;
-    (void)&cbuiltin_fold_scalar;
     (void)&cbuiltin_fold;
     (void)&lowering_symbols_read_file;
     (void)&lowering_symbols_compare;
@@ -1632,16 +1609,6 @@ static __attribute__((noinline)) int main_command(int argc, char** argv, bool* f
     {
         result = run_import_benchmark(argc - 1, argv + 1);
     }
-#if BUSTER_IN_UNIT(BUSTER_UNIT_LINK)
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_LINK) && argc >= 2 && strcmp(argv[1], "test-bind") == 0)
-    {
-        result = run_bind_tests(argc - 2, argv + 2);
-    }
-#endif
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER) && argc >= 2 && strcmp(argv[1], "benchmark-bind") == 0)
-    {
-        result = run_bind_benchmark(argc - 1, argv + 1);
-    }
 #if BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE)
     else if (BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE) && argc >= 2 && strcmp(argv[1], "test-executable") == 0)
     {
@@ -1651,28 +1618,6 @@ static __attribute__((noinline)) int main_command(int argc, char** argv, bool* f
     else if (BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER) && argc >= 2 && strcmp(argv[1], "benchmark-executable") == 0)
     {
         result = run_executable_benchmark(argc - 1, argv + 1);
-    }
-#if BUSTER_IN_UNIT(BUSTER_UNIT_DYNAMIC)
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_DYNAMIC) && argc >= 2 && strcmp(argv[1], "test-dynamic") == 0)
-    {
-        result = run_dynamic_tests(argc - 2, argv + 2);
-    }
-#endif
-#if BUSTER_IN_UNIT(BUSTER_UNIT_DYNAMIC)
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_DYNAMIC) && argc >= 2 && strcmp(argv[1], "test-static") == 0)
-    {
-        result = run_static_tests(argc - 2, argv + 2);
-    }
-#endif
-#if BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE)
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE) && argc >= 2 && strcmp(argv[1], "test-snapshot") == 0)
-    {
-        result = run_snapshot_tests(argc - 2, argv + 2);
-    }
-#endif
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER) && argc >= 2 && strcmp(argv[1], "benchmark-snapshot") == 0)
-    {
-        result = run_snapshot_benchmark(argc - 1, argv + 1);
     }
 #if BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE)
     else if (BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE) && argc >= 2 && strcmp(argv[1], "test-inflate") == 0)

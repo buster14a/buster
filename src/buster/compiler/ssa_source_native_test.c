@@ -40,34 +40,38 @@ struct SsaSourceNativeResult
 };
 
 // A report is accepted only as one complete line, with bounded decimal fields, all expected functions in Tier 1 and
-// no fallback. Missing, partial, overflowing and repeated reports cannot establish native acceptance.
+// no fallback. Missing, partial, overflowing and repeated reports cannot establish native acceptance. The functions
+// --tier1 expanded at every call and dropped (#2541 step 2: `dead=`, optional) are no object's: an executable is its
+// object's link (#5001), so they count as covered, and the others must all be Tier 1's.
 static bool ssa_source_native_report(const char* text, uint32_t expected, uint32_t* functions)
 {
-    static const char* const names[] = { "tier1\tfunctions=", "\ttier1=", "\tfallbacks=" };
+    static const char* const names[] = { "tier1\tfunctions=", "\ttier1=", "\tfallbacks=", "\tdead=" };
     const char* line = text != NULL ? strstr(text, names[0]) : NULL;
     const char* end = line != NULL ? strchr(line, '\n') : NULL;
     bool valid = expected != 0 && line != NULL && end != NULL && (line == text || line[-1] == '\n') && strstr(end, names[0]) == NULL;
-    uint32_t values[3] = { 0 };
+    uint32_t values[4] = { 0 };
     for (uint32_t field = 0; valid && field < BUSTER_ARRAY_LENGTH(names); field += 1)
     {
         const char* found = strstr(line, names[field]);
-        const char* number = found != NULL ? found + strlen(names[field]) : NULL;
+        const bool optional = field == 3 && (found == NULL || found >= end);
+        const char* number = found != NULL && !optional ? found + strlen(names[field]) : NULL;
         const char* repeated = number != NULL ? strstr(number, field == 0 ? "\tfunctions=" : names[field]) : NULL;
-        valid = number != NULL && number < end && *number >= '0' && *number <= '9' && (repeated == NULL || repeated >= end);
+        valid = optional || (number != NULL && number < end && *number >= '0' && *number <= '9' && (repeated == NULL || repeated >= end));
         uint64_t value = 0;
         const char* at = number;
-        while (valid && at < end && *at >= '0' && *at <= '9')
+        while (valid && !optional && at < end && *at >= '0' && *at <= '9')
         {
             const uint32_t digit = (uint32_t)(*at - '0');
             valid = value <= (UINT32_MAX - digit) / 10;
             value = valid ? value * 10 + digit : value;
             at += 1;
         }
-        valid = valid && (at == end || *at == '\t');
+        valid = valid && (optional || at == end || *at == '\t');
         values[field] = valid ? (uint32_t)value : 0;
     }
-    *functions = valid ? values[0] : 0;
-    return valid && values[0] == expected && values[1] == expected && values[2] == 0;
+    const bool counted = valid && values[3] <= expected;
+    *functions = counted ? values[0] + values[3] : 0;
+    return counted && values[0] != 0 && values[0] == expected - values[3] && values[1] == values[0] && values[2] == 0;
 }
 
 // A parent-enforced deadline also stops a program that calls alarm(0). The close-on-exec pipe reports setup/exec
@@ -193,14 +197,10 @@ static bool ssa_source_native_one(const char* source, char** options, uint32_t o
         arguments[count++] = (char*)limits->compiler;
         for (uint32_t i = 0; i < option_count; i += 1)
         {
-            // A caller's --scalar may select preparation's oracle, but these builds must still exercise both paths.
-            if (strcmp(options[i], "--scalar") != 0)
+            arguments[count++] = options[i];
+            if (pp_option_takes_value(options[i]) && i + 1 < option_count)
             {
-                arguments[count++] = options[i];
-                if (pp_option_takes_value(options[i]) && i + 1 < option_count)
-                {
-                    arguments[count++] = options[++i];
-                }
+                arguments[count++] = options[++i];
             }
         }
         arguments[count++] = "--tier1";
@@ -209,7 +209,6 @@ static bool ssa_source_native_one(const char* source, char** options, uint32_t o
         arguments[count++] = "--verify";
         if (scalar)
         {
-            arguments[count++] = "--scalar";
         }
         arguments[count++] = (char*)source;
         arguments[count++] = "-o";
@@ -473,12 +472,20 @@ static bool ssa_source_native_tests(const char* work, const SsaSourceLimits* lim
         "tier1\tfunctions=4294967298\ttier1=2\tfallbacks=0\n",
         "tier1\tfunctions=-2\ttier1=2\tfallbacks=0\n",
         "tier1\tfunctions=0\ttier1=0\tfallbacks=0\n",
+        "tier1\tfunctions=2\ttier1=2\tfallbacks=0\tdead=1\n",
+        "tier1\tfunctions=1\ttier1=1\tfallbacks=0\tdead=0\n",
+        "tier1\tfunctions=1\ttier1=1\tfallbacks=0\tdead=1\tdead=0\n",
+        "tier1\tfunctions=1\ttier1=1\tfallbacks=0\tdead=4294967295\n",
+        "tier1\tfunctions=1\ttier1=0\tfallbacks=1\tdead=1\n",
+        "tier1\tfunctions=0\ttier1=0\tfallbacks=0\tdead=2\n",
+        "tier1\tfunctions=1\ttier1=1\tfallbacks=0\tdead=1\n",
     };
     for (uint32_t report = 0; report < BUSTER_ARRAY_LENGTH(reports); report += 1)
     {
         uint32_t functions = 0;
         const bool accepted = ssa_source_native_report(reports[report], 2, &functions);
-        const bool checked = accepted == (report == 0);
+        // The first and the last are complete: two Tier 1 functions, or one and one --tier1 dropped.
+        const bool checked = accepted == (report == 0 || report + 1 == BUSTER_ARRAY_LENGTH(reports));
         printf("test-ssa-source: native-self-test=report-%u %s\n", report, checked ? "passed" : "FAILED");
         passed = checked && passed;
     }

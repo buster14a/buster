@@ -210,7 +210,7 @@ static uint32_t check_debug_rows(const uint32_t* entry_records, const uint32_t* 
 // publication until the common emitted-function result lands.
 static bool check_debug_rows_protocol(const uint32_t* entry_records, const uint32_t* origins, const uint32_t* entry_tokens, uint32_t entry_count,
                                       const uint32_t* offsets, uint32_t record_count, uint32_t length, uint32_t declaration, uint32_t closing,
-                                      const uint32_t* row_offsets, const uint32_t* row_tokens, uint32_t row_count, bool scalar, EmissionSourceEvent* events,
+                                      const uint32_t* row_offsets, const uint32_t* row_tokens, uint32_t row_count, EmissionSourceEvent* events,
                                       EmissionSourceRow* resolved)
 {
     const uint32_t declaration_origin = declaration;
@@ -260,7 +260,7 @@ static bool check_debug_rows_protocol(const uint32_t* entry_records, const uint3
         .source_capacity = event_count,
     };
     EmissionResolved result;
-    const EmissionCheck check = emission_metadata_resolve(&metadata, &layout, &storage, scalar, &result);
+    const EmissionCheck check = emission_metadata_resolve(&metadata, &layout, &storage, &result);
     bool valid = check.error == EMISSION_OK && result.source_count == event_count && result.frame_count == 0;
     if (valid)
     {
