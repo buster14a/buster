@@ -1119,7 +1119,9 @@ static void assembly_test_tls_fixups(AssemblyTest* test)
     assembly_fixture_define(&fixture, "all_fixups", BUSTER_LINK_SYMBOL_GLOBAL | BUSTER_LINK_SYMBOL_OBJECT, data, 0, sizeof(zeros));
     for (uint8_t kind = 1; fixture.valid && kind < BUSTER_LINK_FIXUP_KINDS; kind += 1)
     {
-        const bool tls = kind == BUSTER_LINK_FIXUP_TPOFF32 || kind == BUSTER_LINK_FIXUP_GOTTPOFF || kind >= BUSTER_LINK_FIXUP_TLSGD;
+        const bool tls = kind == BUSTER_LINK_FIXUP_TPOFF32 || kind == BUSTER_LINK_FIXUP_GOTTPOFF || kind == BUSTER_LINK_FIXUP_TLSGD ||
+                         kind == BUSTER_LINK_FIXUP_TLSLD || kind == BUSTER_LINK_FIXUP_DTPOFF32 || kind == BUSTER_LINK_FIXUP_TPOFF64 ||
+                         kind == BUSTER_LINK_FIXUP_DTPOFF64;
         const int64_t addend = kind == BUSTER_LINK_FIXUP_ABS64 ? INT64_MIN + 1 : (kind & 1) != 0 ? -13 : 17;
         fixture.valid = link_add_fixup(&fixture.link, data, (kind - 1) * 8, kind, tls ? external : ordinary, addend) != 0;
     }

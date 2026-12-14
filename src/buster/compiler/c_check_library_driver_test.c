@@ -319,7 +319,7 @@ static void check_test_library_implicit(CheckTest* test, const char* clang, cons
             {
                 char* actual = NULL;
                 arguments[0] = (char*)executable;
-                arguments[count] = scalar != 0 ? "--scalar" : NULL;
+                arguments[count] = NULL;
                 arguments[count + 1] = NULL;
                 const int status = check_test_driver_spawn(arguments, &actual);
                 const bool same = kept && actual != NULL && check_test_library_lines(actual, actual_lines, LINES) &&
@@ -508,7 +508,6 @@ static void check_test_library_lowering(CheckTest* test, const char* clang, cons
                 arguments[count++] = source;
                 if (b == 2)
                 {
-                    arguments[count++] = (char*)"--scalar";
                 }
                 arguments[count] = NULL;
                 char* diagnostics = NULL;
@@ -671,7 +670,6 @@ static void check_test_library_run(CheckTest* test, const char* clang, const cha
         }
         if (b == 2)
         {
-            arguments[count++] = "--scalar";
         }
         arguments[count] = NULL;
         char* diagnostics = NULL;

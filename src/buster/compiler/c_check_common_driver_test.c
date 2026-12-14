@@ -89,7 +89,7 @@ static void check_test_driver_common_aliases(CheckTest* test, const char* clang,
         for (uint32_t p = 0; written && p < 3; p += 1)
         {
             char* text = NULL;
-            char* arguments[] = { (char*)(p == 0 ? clang : executable), "-std=gnu17", "-O0", "-w", "-c", path, "-o", object, p == 2 ? "--scalar" : NULL, NULL };
+            char* arguments[] = { (char*)(p == 0 ? clang : executable), "-std=gnu17", "-O0", "-w", "-c", path, "-o", object, NULL };
             const int status = check_test_driver_spawn(arguments, &text);
             char description[768];
             if (c == 0)
@@ -149,7 +149,7 @@ static void check_test_driver_commons(CheckTest* test, const char* clang, const 
     for (uint32_t p = 0; written && p < 3; p += 1)
     {
         snprintf(objects[p], sizeof(objects[p]), "%s/commons-%u.o", directory, p);
-        char* arguments[] = { (char*)(p == 0 ? clang : executable), "-std=gnu17", "-O0", "-w", "-c", path, "-o", objects[p], p == 2 ? "--scalar" : NULL, NULL };
+        char* arguments[] = { (char*)(p == 0 ? clang : executable), "-std=gnu17", "-O0", "-w", "-c", path, "-o", objects[p], NULL };
         const bool compiled = check_test_driver_spawn(arguments, &text) == 0;
         free(text);
         check_test_expect(test, compiled, "commons: the unit compiles through clang and both checker paths");
@@ -257,7 +257,7 @@ static void check_test_driver_commons(CheckTest* test, const char* clang, const 
     snprintf(description, sizeof(description), "commons: -c's objects linked by cc run as clang's build: %s against %s",
              objects_built && check_test_driver_capture(linked, ran, sizeof(ran)) ? ran : "(nothing)", expected);
     check_test_expect(test, objects_built && strcmp(ran, expected) == 0, description);
-    static const char* const ways[] = { NULL, "--lanes=1", "--scalar" };
+    static const char* const ways[] = { NULL, "--lanes=1" };
     for (uint32_t w = 0; built && w < BUSTER_ARRAY_LENGTH(ways); w += 1)
     {
         char direct[512];

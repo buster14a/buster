@@ -128,6 +128,8 @@ case "$1" in
         if [ "${BUSTER_HOST_ARCH:-native}" = vector ]; then printf -- '-march=x86-64-v4\0-mavx512vbmi\0'; else printf -- '-march=%s\0' "${BUSTER_HOST_ARCH:-native}"; fi ;;
     --config)
         configure
+        # The build has started, which an oracle's build that waits for it can see (#4617).
+        [ -z "${FIXTURE_OVERLAP:-}" ] || : > "$FIXTURE_OVERLAP"
         if [ "${3:-}" = --target ]; then
             ir="$tree/CMakeFiles/buster_main_unit_checker.dir/Release/src/buster/compiler/main_unit_checker.c.o"
             mkdir -p "${ir%/*}" "$tree/Release/codegen/main_unit_checker"
@@ -165,6 +167,14 @@ BUILD
 cat > "$origin/tools/build-preprocessor-pragma-oracle.sh" <<'ORACLE'
 #!/usr/bin/env bash
 set -euo pipefail
+# With FIXTURE_OVERLAP, it ends only once the compiler's build has started, within 10 s: it must build beside it.
+if [ -n "${FIXTURE_OVERLAP:-}" ]; then
+    for _ in $(seq 100); do
+        [ ! -e "$FIXTURE_OVERLAP" ] || break
+        sleep 0.1
+    done
+    [ -e "$FIXTURE_OVERLAP" ]
+fi
 printf '#!/usr/bin/env bash\necho oracle 23.1.4\n' > "$1"
 chmod +x "$1"
 ORACLE
@@ -308,13 +318,22 @@ produce again
 cmp -s "$work/products/plain/product.tar.zst" "$work/products/again/product.tar.zst" || fail 'packing is not reproducible'
 pass
 
+# The oracles build beside the compiler, not before it (#4617): an oracle's build that ends only once the compiler's
+# has started passes.
+fresh_runner
+FIXTURE_OVERLAP="$work/overlap" run build > "$work/log" 2>&1 || { cat "$work/log"; fail 'the oracles did not build beside the compiler'; }
+rm -f "$work/overlap"
+grep -q '^BUSTER_COMPILER=' "$GITHUB_ENV" && grep -q '^BUSTER_PPF_PRAGMA_ORACLE=' "$GITHUB_ENV" && grep -q '^BUSTER_CLANG_SERVER=' "$GITHUB_ENV" ||
+    fail 'the overlapped build did not export the compiler, the oracle and the server'
+pass
+
 # The clang server's build, which exits 77 for a toolchain without what the server needs. On the hosted toolchain that
-# is a regression (#2071): the build fails, loudly, and exports nothing.
+# is a regression (#2071): the build fails, loudly, and exports nothing. The compiler builds beside the oracles
+# (#4617), so the step fails once both have ended, with the oracles' error after the build's log.
 fresh_runner
 if FIXTURE_SERVER=77 run build > "$work/log" 2>&1; then cat "$work/log"; fail 'status 77 on the hosted toolchain passed'; fi
 grep -q '::error.*status 77' "$work/log" || { cat "$work/log"; fail 'status 77 on the hosted toolchain failed without its error'; }
 ! grep -q '^BUSTER_' "$GITHUB_ENV" || fail 'status 77 on the hosted toolchain exported paths'
-[ ! -e "$checkout/build/compiler" ] || fail 'status 77 on the hosted toolchain built the compiler'
 pass
 # With another toolchain's clang (no lock above it: a distribution's, the 9700X's), 77 is no server, a notice, and the
 # rest builds without one.

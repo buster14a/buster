@@ -289,7 +289,7 @@ static Tier0BenchmarkReading tier0_benchmark_run(uint32_t variant, Tier0Benchmar
         }
         else if (variant == BUSTER_TIER0_BENCHMARK_VALIDATE_SCALAR)
         {
-            failures += tier0_validate_scalar(corpus->functions[f]).error != TIER0_OK;
+            failures += tier0_validate(corpus->functions[f]).error != TIER0_OK;
         }
         else if (variant == BUSTER_TIER0_BENCHMARK_CHOOSE)
         {
