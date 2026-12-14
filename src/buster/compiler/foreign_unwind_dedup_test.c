@@ -225,7 +225,8 @@ static void foreign_unwind_dedup_test_cases(ForeignTestTally* tally, Arena* aren
                         const uint8_t alignment = variant == 15 ? 4 : variant == 14 ? 2 : 3;
                         foreign_test_expect(tally, copied.converted.link.atoms.alignment_log2[pool] == alignment,
                                             "pool preserves maximum 4/8/16-byte section alignment", detail);
-                        foreign_test_expect(tally, executable_eh_frame_fdes(&copied.converted.link, pool) == fdes,
+                        ExecutableCieCache cache = { 0 };
+                        foreign_test_expect(tally, executable_eh_frame_fdes(&copied.converted.link, pool, &cache) == fdes,
                                             "single-CIE plain pool remains eligible for writer SIMD", detail);
                         const AtomId code = plans[path].atoms[test->code[0]];
                         foreign_test_expect(tally, link_check_target(&copied.converted.link, pool, BUSTER_LINK_FIXUP_PC32, test->functions[2]) &&
