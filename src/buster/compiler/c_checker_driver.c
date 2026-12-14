@@ -19241,6 +19241,8 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     mixed_inputs = mixed_inputs || (link && runtime_kind == RUNTIME_KIND_SHARED);
     // -Bsymbolic's local binding is the foreign conversion's (#5033); the direct path would ignore it.
     mixed_inputs |= link && libraries.linker.symbolic != 0;
+    // -z notext's text relocations are the foreign writer's (#5034); the direct path would refuse them.
+    mixed_inputs |= link && libraries.linker.notext;
     // --no-eh-frame-hdr is the foreign writer's (#5034); the direct path would ignore it.
     mixed_inputs |= link && libraries.linker.no_eh_frame_hdr;
     // The options above that only the foreign link honours send the link there (#5039): section GC, exported
