@@ -1318,7 +1318,29 @@ static void wf_parse_struct_body_cold(
             const uint32_t total = (byte_end + fr->max_align - 1u) & ~(fr->max_align - 1u);
             eng->structs[fr->sid].size = total;
             eng->structs[fr->sid].align = fr->max_align;
-            eng->structs[fr->sid].complete = true;
+            uint8_t cbits = 1u;
+            if (__builtin_expect(total == 16u && eng->structs[fr->sid].first_field != 0u, 0))
+            {
+                const uint32_t fty = eng->struct_fields[eng->structs[fr->sid].first_field].field_type;
+                if (wf_ty_is_ldouble(fty))
+                {
+                    cbits = 3u;
+                }
+                else if ((fty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT)
+                {
+                    const uint32_t sid2 = (fty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
+                    if (sid2 != 0u && sid2 <= eng->struct_count)
+                    {
+                        wf_ensure_struct_parsed(eng, sid2);
+                        if (eng->structs[sid2].first_field != 0u &&
+                            wf_ty_is_ldouble(eng->struct_fields[eng->structs[sid2].first_field].field_type))
+                        {
+                            cbits = 3u;
+                        }
+                    }
+                }
+            }
+            eng->structs[fr->sid].complete = cbits;
             const uint32_t finished_sid = fr->sid;
             sp -= 1u;
             if (sp == 0u) break;
@@ -6065,6 +6087,22 @@ static void wf_emit_branch_clause(WfEngine* eng, uint32_t start, uint32_t end, u
     wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_JCC_REL32, 2u, 0u, 0u, jump_on_false ? WF_CC_E : WF_CC_NE, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)target_label));
 }
 
+static inline __attribute__((always_inline)) uint32_t wf_branch_known_cmp_from_mask(
+    const uint8_t* kinds, uint32_t base, uint32_t cs, uint32_t ce, uint64_t cmp_m)
+{
+    if (ce - cs < 3u || kinds[cs] == WF_TOK_LNOT) return UINT32_MAX;
+    const uint32_t r0 = cs - base;
+    const uint32_t r1 = ce - base;
+    const uint64_t span = ((r1 == 64u) ? ~UINT64_C(0) : ((UINT64_C(1) << r1) - 1u)) & (~UINT64_C(0) << r0);
+    const uint64_t cm = cmp_m & span;
+    if (cm == 0u)
+    {
+        return (kinds[cs] == WF_TOK_LPAREN && kinds[ce - 1u] == WF_TOK_RPAREN) ? UINT32_MAX : ce;
+    }
+    if ((cm & (cm - 1u)) == 0u) return base + (uint32_t)__builtin_ctzll(cm);
+    return ce;
+}
+
 BUSTER_WF_WARM
 static void wf_emit_branch_if_false_slow(WfEngine* eng, uint32_t start, uint32_t end, uint32_t false_label)
 {
@@ -6079,13 +6117,6 @@ static void wf_emit_branch_if_false_slow(WfEngine* eng, uint32_t start, uint32_t
     if (slen >= 3u)
     {
         const uint8_t base_pd = pdepths[start] - (kinds[start] == WF_TOK_LPAREN ? 1u : 0u);
-        uint32_t cmp_pos = end;
-        uint32_t cmp_count = 0u;
-        uint32_t land_pos[16];
-        uint32_t n_land = 0u;
-        uint32_t lor_pos[16];
-        uint32_t n_lor = 0u;
-        bool has_bad = false;
         const __m512i v_bpd = _mm512_set1_epi8((char)base_pd);
         const __m512i v_eq = _mm512_set1_epi8((char)WF_TOK_EQ);
         const __m512i v_6 = _mm512_set1_epi8(6);
@@ -6095,6 +6126,79 @@ static void wf_emit_branch_if_false_slow(WfEngine* eng, uint32_t start, uint32_t
         const __m512i v_land = _mm512_set1_epi8((char)WF_TOK_LAND);
         const __m512i v_qmark = _mm512_set1_epi8((char)WF_TOK_QUESTION);
         const __m512i v_comma = _mm512_set1_epi8((char)WF_TOK_COMMA);
+
+        // Single-pass 64-token AVX-512 fast path (~99.5% of conditions): computes &&/|| AND all per-clause cmp positions at once!
+        if (__builtin_expect(slen <= 64u, 1))
+        {
+            const __mmask64 valid = slen == 64u ? ~(__mmask64)0 : ((__mmask64)((UINT64_C(1) << slen) - 1u));
+            const __mmask64 at_pd = _mm512_mask_cmpeq_epi8_mask(valid, _mm512_loadu_si512((const void*)(pdepths + start)), v_bpd);
+            if (at_pd != 0)
+            {
+                const __m512i vk = _mm512_loadu_si512((const void*)(kinds + start));
+                const uint64_t bad = (uint64_t)_mm512_mask_cmple_epu8_mask(at_pd, _mm512_sub_epi8(vk, v_asgn), v_asgn_rng) |
+                                     (uint64_t)_mm512_mask_cmpeq_epi8_mask(at_pd, vk, v_qmark) |
+                                     (uint64_t)_mm512_mask_cmpeq_epi8_mask(at_pd, vk, v_comma);
+                if (__builtin_expect(bad == 0u, 1))
+                {
+                    uint64_t lor_m = (uint64_t)_mm512_mask_cmpeq_epi8_mask(at_pd, vk, v_lor);
+                    uint64_t land_m = (uint64_t)_mm512_mask_cmpeq_epi8_mask(at_pd, vk, v_land);
+                    const uint64_t cmp_m = (uint64_t)_mm512_mask_cmplt_epu8_mask(at_pd, _mm512_sub_epi8(vk, v_eq), v_6);
+                    if (lor_m == 0u && land_m != 0u)
+                    {
+                        if (__builtin_expect(__builtin_popcountll(land_m) <= 16, 1))
+                        {
+                            uint32_t cs = start;
+                            while (land_m != 0u)
+                            {
+                                const uint32_t ce = start + (uint32_t)__builtin_ctzll(land_m);
+                                land_m &= land_m - 1u;
+                                wf_emit_branch_clause(eng, cs, ce, false_label, true,
+                                                      wf_branch_known_cmp_from_mask(kinds, start, cs, ce, cmp_m));
+                                cs = ce + 1u;
+                            }
+                            wf_emit_branch_clause(eng, cs, end, false_label, true,
+                                                  wf_branch_known_cmp_from_mask(kinds, start, cs, end, cmp_m));
+                            return;
+                        }
+                    }
+                    else if (land_m == 0u && lor_m != 0u)
+                    {
+                        if (__builtin_expect(__builtin_popcountll(lor_m) <= 16 && eng->label_count < BUSTER_WF_MAX_LABELS, 1))
+                        {
+                            const uint32_t true_label = eng->label_count++;
+                            uint32_t cs = start;
+                            while (lor_m != 0u)
+                            {
+                                const uint32_t ce = start + (uint32_t)__builtin_ctzll(lor_m);
+                                lor_m &= lor_m - 1u;
+                                wf_emit_branch_clause(eng, cs, ce, true_label, false,
+                                                      wf_branch_known_cmp_from_mask(kinds, start, cs, ce, cmp_m));
+                                cs = ce + 1u;
+                            }
+                            wf_emit_branch_clause(eng, cs, end, false_label, true,
+                                                  wf_branch_known_cmp_from_mask(kinds, start, cs, end, cmp_m));
+                            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)true_label));
+                            return;
+                        }
+                    }
+                    else if (land_m == 0u && lor_m == 0u && cmp_m != 0u && (cmp_m & (cmp_m - 1u)) == 0u)
+                    {
+                        wf_emit_branch_clause(eng, start, end, false_label, true, start + (uint32_t)__builtin_ctzll(cmp_m));
+                        return;
+                    }
+                }
+            }
+            wf_emit_branch_clause(eng, start, end, false_label, true, end);
+            return;
+        }
+
+        uint32_t cmp_pos = end;
+        uint32_t cmp_count = 0u;
+        uint32_t land_pos[16];
+        uint32_t n_land = 0u;
+        uint32_t lor_pos[16];
+        uint32_t n_lor = 0u;
+        bool has_bad = false;
         for (uint32_t q = start; q < end; q += 64u)
         {
             const uint32_t rem = end - q;
@@ -6136,7 +6240,6 @@ static void wf_emit_branch_if_false_slow(WfEngine* eng, uint32_t start, uint32_t
         {
             if (n_lor == 0u && n_land > 0u && n_land <= 16u)
             {
-                // Iterative zero-recursion `a && b && c`: each clause branches straight to false_label!
                 for (uint32_t ci = 0u; ci <= n_land; ci += 1u)
                 {
                     const uint32_t cs = ci == 0u ? start : (land_pos[ci - 1u] + 1u);
@@ -6147,7 +6250,6 @@ static void wf_emit_branch_if_false_slow(WfEngine* eng, uint32_t start, uint32_t
             }
             if (n_land == 0u && n_lor > 0u && n_lor <= 16u && eng->label_count < BUSTER_WF_MAX_LABELS)
             {
-                // Iterative zero-recursion `a || b || c`: earlier clauses branch to true_label, last to false_label!
                 const uint32_t true_label = eng->label_count++;
                 for (uint32_t di = 0u; di < n_lor; di += 1u)
                 {

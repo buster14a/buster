@@ -956,7 +956,7 @@ struct WfStructInfo
     uint32_t first_field;
     uint32_t last_field;
     uint32_t vec_elem_ty;
-    bool complete;
+    uint8_t complete; // bit 0 = complete, bit 1 = x87 16B long-double struct
     bool is_vector;
     bool has_lazy;
     bool has_overlap;
