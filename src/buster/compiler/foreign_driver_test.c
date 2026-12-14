@@ -48,6 +48,7 @@ typedef enum ForeignDriverTestFixture
     FOREIGN_DRIVER_TEST_NOTE,
     FOREIGN_DRIVER_TEST_EXECSTACK,
     FOREIGN_DRIVER_TEST_EXECSTACK_PLAIN,
+    FOREIGN_DRIVER_TEST_CTORS,
     FOREIGN_DRIVER_TEST_SMALLRELOC,
     FOREIGN_DRIVER_TEST_SMALLRELOC_END,
     FOREIGN_DRIVER_TEST_SMALLRELOC_OVERFLOW,
@@ -105,6 +106,36 @@ static const ForeignDriverTestSource foreign_driver_test_sources[FOREIGN_DRIVER_
                 ".section .note.GNU-stack,\"x\",@progbits\n",
     },
     // An allocated note's defined global (#4993): _start exits 42 iff its address resolves and reads back.
+    // Legacy .ctors/.dtors (#5028): _start walks both arrays (crt-free, as the preinit fixture does) and exits 42
+    // only for GNU ld's order: .ctors.65535 first, then .init_array.00099, then the plain .ctors entries reversed
+    // ("PIBA"), and the .dtors entries reversed after them ("yx").
+    [FOREIGN_DRIVER_TEST_CTORS] = {
+        .name = "fdriver_ctors",
+        .text = ".section .text.start,\"ax\",@progbits\n.globl _start\n.type _start,@function\n_start:\n"
+                "lea __init_array_start(%rip),%rbx\nlea __init_array_end(%rip),%rcx\n"
+                "1:\ncmp %rcx,%rbx\njae 2f\ncall *(%rbx)\nadd $8,%rbx\njmp 1b\n"
+                "2:\nlea __fini_array_start(%rip),%rbx\nlea __fini_array_end(%rip),%rcx\n"
+                "3:\ncmp %rcx,%rbx\njae 4f\ncall *(%rbx)\nadd $8,%rbx\njmp 3b\n"
+                "4:\nlea buf(%rip),%rsi\nlea expect(%rip),%rdi\nmov $6,%ecx\n"
+                "5:\ntest %ecx,%ecx\njz 6f\nmov (%rsi),%al\ncmp %al,(%rdi)\njne 7f\ninc %rsi\ninc %rdi\ndec %ecx\njmp 5b\n"
+                "6:\nmov $42,%edi\njmp 8f\n"
+                "7:\nmov $1,%edi\n"
+                "8:\nmov $60,%eax\nsyscall\n.size _start,.-_start\n"
+                ".section .text.ctors_fns,\"ax\",@progbits\n"
+                "fnP:\nmovb $80,%al\njmp fn_out\n"
+                "fnI:\nmovb $73,%al\njmp fn_out\n"
+                "fnA:\nmovb $65,%al\njmp fn_out\n"
+                "fnB:\nmovb $66,%al\njmp fn_out\n"
+                "fnX:\nmovb $120,%al\njmp fn_out\n"
+                "fnY:\nmovb $121,%al\n"
+                "fn_out:\nlea buf(%rip),%r8\nmov pos(%rip),%r9\nmov %al,(%r8,%r9)\nincq pos(%rip)\nret\n"
+                ".section .ctors.65535,\"aw\",@progbits\n.quad fnP\n"
+                ".section .init_array.00099,\"aw\",@init_array\n.quad fnI\n"
+                ".section .ctors,\"aw\",@progbits\n.quad fnA\n.quad fnB\n"
+                ".section .dtors,\"aw\",@progbits\n.quad fnX\n.quad fnY\n"
+                ".data\nbuf:\n.space 8\npos:\n.quad 0\nexpect:\n.ascii \"PIBAyx\"\n"
+                ".section .note.GNU-stack,\"\",@progbits\n",
+    },
     // The small-field and GOT32 relocations (#5030): _start exits 42 only if every field holds its value.
     [FOREIGN_DRIVER_TEST_SMALLRELOC] = {
         .name = "fdriver_smallreloc",
@@ -2751,6 +2782,32 @@ static void foreign_driver_test_execstack(ForeignTestTally* tally, const char* d
     }
 }
 
+// Legacy .ctors/.dtors (#5028): GNU ld's order (prioritized groups first, plain entries reversed) in static and
+// PIE kinds, on the vector and exact paths alike.
+static void foreign_driver_test_ctors(ForeignTestTally* tally, const char* directory, ForeignDriverTestFiles* files, Arena* arena)
+{
+    {
+        char* arguments[] = {
+            files->objects[FOREIGN_DRIVER_TEST_CTORS],
+        };
+        foreign_driver_test_invoke(tally, directory, "ctors_static", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+    }
+    {
+        char* arguments[] = {
+            (char*)"--lanes=1",
+            files->objects[FOREIGN_DRIVER_TEST_CTORS],
+        };
+        foreign_driver_test_invoke(tally, directory, "ctors_one_lane", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+    }
+    {
+        char* arguments[] = {
+            (char*)"-pie",
+            files->objects[FOREIGN_DRIVER_TEST_CTORS],
+        };
+        foreign_driver_test_invoke(tally, directory, "ctors_pie", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+    }
+}
+
 // The small-field and GOT32 relocations (#5030): applied in static and PIE kinds, refused where GNU ld refuses.
 static void foreign_driver_test_smallreloc(ForeignTestTally* tally, const char* directory, ForeignDriverTestFiles* files, Arena* arena)
 {
@@ -4622,6 +4679,65 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
         foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "unsupported linker option"),
                             "a malformed max-page-size is refused", diagnostic.pointer);
     }
+    {
+        // -b binary (#5034): the blob is embedded as a synthetic object whose _binary_ symbols carry its
+        // size absolute and its bounds in .data; an unknown format is refused by name.
+        ForeignTestPath blob;
+        snprintf(blob, sizeof(blob), "%s/fdriver_blob.bin", directory);
+        static const char blob_bytes[] = "AB\0\1hello";
+        const bool written = foreign_test_write(blob, blob_bytes, sizeof(blob_bytes) - 1);
+        foreign_test_expect(tally, written, "write binary-embed fixture", 0);
+        if (written)
+        {
+            ForeignTestPath library;
+            ForeignTestPath output;
+            ForeignTestPath errors;
+            snprintf(library, sizeof(library), "%s/fdriver_blob.so", directory);
+            snprintf(output, sizeof(output), "%s/fdriver_blob.out", directory);
+            snprintf(errors, sizeof(errors), "%s/fdriver_blob.err", directory);
+            char* arguments[] = {
+                (char*)"/proc/self/exe",
+                (char*)"link-foreign",
+                (char*)"-shared",
+                (char*)"-b",
+                (char*)"binary",
+                (char*)"-o",
+                library,
+                blob,
+                0,
+            };
+            const bool linked = object_test_run(arguments, output, errors) == 0;
+            const String8 bytes = linked ? foreign_test_read(arena, library) : (String8){ 0 };
+            const ExecutableTestImage image = executable_test_image_of(bytes, ET_DYN);
+            const Elf64_Shdr* dynsym = image.valid ? executable_test_section(&image, ".dynsym") : 0;
+            const Elf64_Shdr* dynstr = image.valid ? executable_test_section(&image, ".dynstr") : 0;
+            const uint64_t count = dynsym != 0 && dynsym->sh_entsize == sizeof(Elf64_Sym) ? dynsym->sh_size / sizeof(Elf64_Sym) : 0;
+            bool start = false;
+            bool size = false;
+            for (uint64_t i = 0; dynstr != 0 && i < count; i += 1)
+            {
+                Elf64_Sym symbol;
+                memcpy(&symbol, bytes.pointer + dynsym->sh_offset + i * sizeof(symbol), sizeof(symbol));
+                const char* text = symbol.st_name < dynstr->sh_size ? bytes.pointer + dynstr->sh_offset + symbol.st_name : "";
+                const uint64_t length = strlen(text);
+                const uint64_t start_suffix = strlen("_fdriver_blob_bin_start");
+                const uint64_t size_suffix = strlen("_fdriver_blob_bin_size");
+                start = start || (length >= start_suffix && strcmp(text + length - start_suffix, "_fdriver_blob_bin_start") == 0);
+                size = size || (length >= size_suffix && strcmp(text + length - size_suffix, "_fdriver_blob_bin_size") == 0 && symbol.st_shndx == SHN_ABS &&
+                                symbol.st_value == sizeof(blob_bytes) - 1);
+            }
+            foreign_test_expect(tally, linked && start && size,
+                                "-b binary embeds the blob with _binary_ start and absolute size symbols", "binary_embed");
+            char* bad[] = {
+                (char*)"-b",
+                (char*)"nosuchformat",
+                blob,
+            };
+            const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "binary_bad_format", bad, BUSTER_ARRAY_LENGTH(bad), arena);
+            foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "invalid input option: -b"),
+                                "an unknown -b format is refused by name", diagnostic.pointer);
+        }
+    }
     // A linker script (#4963): its layout, assignments and entry are honored for a static executable alone.
     ForeignTestPath script_path;
     ForeignTestPath bad_script_path;
@@ -4978,6 +5094,7 @@ static bool foreign_driver_test(const char* directory, Arena* arena, bool cross_
         foreign_driver_test_strings(&tally, directory, &files, arena);
         foreign_driver_test_dynamic(&tally, directory, &files, arena, system, runtime.loader_path);
         foreign_driver_test_execstack(&tally, directory, &files, arena);
+        foreign_driver_test_ctors(&tally, directory, &files, arena);
         foreign_driver_test_smallreloc(&tally, directory, &files, arena);
         foreign_driver_test_max_page(&tally, directory, &files, arena);
         foreign_driver_test_abi_tag(&tally, directory, &files, arena);

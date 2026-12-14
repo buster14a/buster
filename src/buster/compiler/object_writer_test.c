@@ -2261,7 +2261,7 @@ static bool object_test_ifunc_link(Link* link, Arena* arena)
 }
 
 // A link of one unit with an absolute symbol, absolute = 42: global and pointed to by an ABS64 if `referenced`, local
-// and unreferenced otherwise. link_check accepts both; object_prepare refuses both, since no unit holds the symbol.
+// and unreferenced otherwise. link_check accepts both; object_prepare takes both into the one unit (#5042).
 static bool object_test_absolute_link(Link* link, bool referenced, Arena* arena)
 {
     const LinkCapacity capacity = {
@@ -2619,15 +2619,14 @@ static bool object_test_objects(uint64_t seed, Arena* arena)
     }
     object_test_expect(&tally, !overflow_made || overflow_prepared, "object_prepare on the link with an addend past int64", 0);
     arena_pop_to(arena, length);
-    // Absolute symbols, referenced or not: refused, with nothing left on the arena.
+    // Absolute symbols, referenced or not: a one-unit link's are prepared into its unit (#5042).
     for (uint32_t referenced = 0; referenced < 2; referenced += 1)
     {
         Link absolute;
         const bool absolute_made = object_test_absolute_link(&absolute, referenced == 1, arena);
         object_test_expect(&tally, absolute_made, "the link with an absolute symbol", referenced);
-        const uint64_t before = arena->length;
         const bool absolute_prepared = absolute_made && object_prepare(&units, &absolute, 1, arena);
-        object_test_expect(&tally, absolute_made && !absolute_prepared && arena->length == before && units.count == 0, "object_prepare refuses an absolute symbol",
+        object_test_expect(&tally, absolute_made && absolute_prepared && units.count == 1, "object_prepare takes a one-unit absolute symbol",
                            referenced);
         arena_pop_to(arena, length);
     }
