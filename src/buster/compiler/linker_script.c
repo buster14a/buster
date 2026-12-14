@@ -38,6 +38,8 @@ struct LinkerScriptExpr
 #define BUSTER_LINKER_SCRIPT_EXPR_BINARY 5
 #define BUSTER_LINKER_SCRIPT_EXPR_TERNARY 6
 #define BUSTER_LINKER_SCRIPT_EXPR_CALL 7
+// SIZEOF_HEADERS (#5053): the size of the ELF header and program headers.
+#define BUSTER_LINKER_SCRIPT_EXPR_HEADERS 8
 
 typedef struct LinkerScriptPattern LinkerScriptPattern;
 struct LinkerScriptPattern
@@ -54,6 +56,8 @@ struct LinkerScriptContent
     // An assignment's target ('.' for the location counter).
     String8 name;
     bool plus;
+    bool hidden;
+    bool conditional;
     LinkerScriptExpr* expr;
     // An ASSERT statement's message.
     String8 text;
@@ -71,6 +75,7 @@ struct LinkerScriptContent
 #define BUSTER_LINKER_SCRIPT_CONTENT_FILL 4
 #define BUSTER_LINKER_SCRIPT_CONTENT_ASSERT 5
 #define BUSTER_LINKER_SCRIPT_CONTENT_CONSTRUCTORS 6
+#define BUSTER_LINKER_SCRIPT_CONTENT_PROVIDE 7
 
 typedef struct LinkerScriptSection LinkerScriptSection;
 struct LinkerScriptSection
@@ -102,6 +107,8 @@ struct LinkerScriptStmt
     // An assignment's target ('.' for the location counter).
     String8 name;
     bool plus;
+    bool hidden;
+    bool conditional;
     LinkerScriptExpr* expr;
     // An ASSERT statement's message.
     String8 text;
@@ -110,6 +117,7 @@ struct LinkerScriptStmt
 #define BUSTER_LINKER_SCRIPT_STMT_SECTION 1
 #define BUSTER_LINKER_SCRIPT_STMT_ASSIGN 2
 #define BUSTER_LINKER_SCRIPT_STMT_ASSERT 3
+#define BUSTER_LINKER_SCRIPT_STMT_PROVIDE 4
 
 typedef struct LinkerScriptItem LinkerScriptItem;
 struct LinkerScriptItem
@@ -117,6 +125,8 @@ struct LinkerScriptItem
     uint8_t kind;
     String8 name;
     bool plus;
+    bool hidden;
+    bool conditional;
     LinkerScriptExpr* expr;
     String8 text;
     // A SECTIONS block's statements in order.
@@ -160,6 +170,10 @@ struct LinkerScript
     String8* provided;
     uint32_t provided_count;
     uint32_t provided_capacity;
+    // Every name a HIDDEN or PROVIDE_HIDDEN assignment hides, in parse order (#5053).
+    String8* hidden;
+    uint32_t hidden_count;
+    uint32_t hidden_capacity;
 };
 
 #define BUSTER_LINKER_SCRIPT_TOKEN_EOF 0
@@ -534,7 +548,8 @@ static uint32_t linker_script_precedence(uint32_t token)
 
 static LinkerScriptExpr* linker_script_parse_expr(LinkerScriptParser* parser);
 
-// A call with expression arguments: ABSOLUTE(x), ALIGN(x [, fill]), MAX/MIN(x, y), ASSERT(x, "message").
+// A call with expression arguments: ABSOLUTE(x), ALIGN(x [, fill]), MAX/MIN(x, y), ASSERT(x, "message"),
+// CONSTANT(NAME), DEFINED(symbol), SEGMENT_START("name", default) (#5053).
 static LinkerScriptExpr* linker_script_parse_call(LinkerScriptParser* parser, String8 name)
 {
     LinkerScriptExpr* result = linker_script_new_expr(parser, BUSTER_LINKER_SCRIPT_EXPR_CALL);
@@ -542,8 +557,38 @@ static LinkerScriptExpr* linker_script_parse_call(LinkerScriptParser* parser, St
     {
         result->name = name;
         const bool section_arg = linker_script_name_is(name, "ADDR") || linker_script_name_is(name, "SIZEOF") || linker_script_name_is(name, "LOADADDR");
+        const bool ident_arg = linker_script_name_is(name, "CONSTANT") || linker_script_name_is(name, "DEFINED");
         bool ok = linker_script_expect(parser, '(');
-        if (ok && section_arg)
+        if (ok && ident_arg)
+        {
+            ok = linker_script_peek(&parser->lexer) == BUSTER_LINKER_SCRIPT_TOKEN_IDENT;
+            if (ok)
+            {
+                result->text = parser->lexer.text;
+                (void)linker_script_take(&parser->lexer);
+            }
+            if (ok && linker_script_name_is(name, "CONSTANT"))
+            {
+                ok = linker_script_name_is(result->text, "MAXPAGESIZE") || linker_script_name_is(result->text, "COMMONPAGESIZE");
+            }
+            ok = ok && linker_script_expect(parser, ')');
+        }
+        else if (ok && linker_script_name_is(name, "SEGMENT_START"))
+        {
+            ok = linker_script_peek(&parser->lexer) == BUSTER_LINKER_SCRIPT_TOKEN_STRING;
+            if (ok)
+            {
+                result->text = parser->lexer.text;
+                (void)linker_script_take(&parser->lexer);
+                ok = linker_script_expect(parser, ',');
+            }
+            if (ok)
+            {
+                result->a = linker_script_parse_expr(parser);
+                ok = result->a != NULL && linker_script_expect(parser, ')');
+            }
+        }
+        else if (ok && section_arg)
         {
             result->text = linker_script_raw_name(&parser->lexer, ")");
             ok = result->text.length != 0 && linker_script_expect(parser, ')');
@@ -615,11 +660,16 @@ static LinkerScriptExpr* linker_script_parse_primary(LinkerScriptParser* parser)
         {
             result = linker_script_new_expr(parser, BUSTER_LINKER_SCRIPT_EXPR_DOT);
         }
+        else if (!call && linker_script_name_is(name, "SIZEOF_HEADERS"))
+        {
+            result = linker_script_new_expr(parser, BUSTER_LINKER_SCRIPT_EXPR_HEADERS);
+        }
         else if (call)
         {
             const bool known = linker_script_name_is(name, "ABSOLUTE") || linker_script_name_is(name, "ADDR") || linker_script_name_is(name, "SIZEOF") ||
                                linker_script_name_is(name, "LOADADDR") || linker_script_name_is(name, "ALIGN") || linker_script_name_is(name, "MAX") ||
-                               linker_script_name_is(name, "MIN") || linker_script_name_is(name, "ASSERT");
+                               linker_script_name_is(name, "MIN") || linker_script_name_is(name, "ASSERT") || linker_script_name_is(name, "CONSTANT") ||
+                               linker_script_name_is(name, "DEFINED") || linker_script_name_is(name, "SEGMENT_START");
             if (known)
             {
                 result = linker_script_parse_call(parser, name);
@@ -756,6 +806,69 @@ static void linker_script_record_defined(LinkerScriptParser* parser, String8 nam
     {
         parser->script->defined[parser->script->defined_count++] = name;
     }
+}
+
+// Records a PROVIDE's name among the provided names, and a hidden one's among the hidden names (#5053).
+static bool linker_script_record_provide(LinkerScriptParser* parser, String8 name, bool hidden)
+{
+    bool result = linker_script_reserve(parser, (void**)&parser->script->provided, &parser->script->provided_count,
+                                        &parser->script->provided_capacity, sizeof(String8));
+    if (result)
+    {
+        parser->script->provided[parser->script->provided_count++] = name;
+    }
+    if (result && hidden)
+    {
+        result = linker_script_reserve(parser, (void**)&parser->script->hidden, &parser->script->hidden_count, &parser->script->hidden_capacity,
+                                       sizeof(String8));
+        if (result)
+        {
+            parser->script->hidden[parser->script->hidden_count++] = name;
+        }
+    }
+    return result;
+}
+
+// PROVIDE(name = expr); / PROVIDE_HIDDEN(...) / HIDDEN(...) at the lexer's place (#5053): the keyword is peeked.
+static bool linker_script_parse_provide(LinkerScriptParser* parser, String8* name, bool* hidden, bool* conditional, LinkerScriptExpr** expr)
+{
+    bool result = false;
+    *hidden = !linker_script_name_is(parser->lexer.text, "PROVIDE");
+    *conditional = !linker_script_name_is(parser->lexer.text, "HIDDEN");
+    (void)linker_script_take(&parser->lexer);
+    result = linker_script_expect(parser, '(') && linker_script_peek(&parser->lexer) == BUSTER_LINKER_SCRIPT_TOKEN_IDENT;
+    if (result)
+    {
+        *name = parser->lexer.text;
+        (void)linker_script_take(&parser->lexer);
+        result = linker_script_expect(parser, '=');
+        if (result)
+        {
+            *expr = linker_script_parse_expr(parser);
+            result = *expr != NULL && linker_script_expect(parser, ')') && linker_script_expect(parser, ';');
+        }
+    }
+    if (result)
+    {
+        result = linker_script_record_provide(parser, *name, *hidden);
+        if (!result)
+        {
+            linker_script_fail(parser);
+        }
+        else if (!*conditional)
+        {
+            linker_script_record_defined(parser, *name);
+        }
+    }
+    return result;
+}
+
+// Whether the lexer's place starts a PROVIDE/PROVIDE_HIDDEN/HIDDEN assignment.
+static bool linker_script_at_provide(LinkerScriptParser* parser)
+{
+    return (linker_script_name_is(parser->lexer.text, "PROVIDE") || linker_script_name_is(parser->lexer.text, "PROVIDE_HIDDEN") ||
+            linker_script_name_is(parser->lexer.text, "HIDDEN")) &&
+           linker_script_peek_next(&parser->lexer) == '(';
 }
 
 // An assignment at the lexer's place: name (or '.'), '=' or '+='/'-=', an expression and ';'. A '-=' becomes
@@ -963,6 +1076,11 @@ static bool linker_script_parse_content(LinkerScriptParser* parser, LinkerScript
             content.kind = BUSTER_LINKER_SCRIPT_CONTENT_ASSERT;
             result = linker_script_parse_assert(parser, &content.expr, &content.text);
         }
+        else if (linker_script_at_provide(parser))
+        {
+            content.kind = BUSTER_LINKER_SCRIPT_CONTENT_PROVIDE;
+            result = linker_script_parse_provide(parser, &content.name, &content.hidden, &content.conditional, &content.expr);
+        }
         else if (linker_script_name_is(word, "BYTE") || linker_script_name_is(word, "SHORT") || linker_script_name_is(word, "LONG") ||
                  linker_script_name_is(word, "QUAD"))
         {
@@ -1122,8 +1240,13 @@ static bool linker_script_parse_sections(LinkerScriptParser* parser, LinkerScrip
     {
         LinkerScriptStmt stmt = { 0 };
         const LinkerScriptLexer saved = parser->lexer;
-        if (linker_script_peek(&parser->lexer) == BUSTER_LINKER_SCRIPT_TOKEN_IDENT && linker_script_name_is(parser->lexer.text, "ASSERT") &&
-            linker_script_peek_next(&parser->lexer) == '(')
+        if (linker_script_peek(&parser->lexer) == BUSTER_LINKER_SCRIPT_TOKEN_IDENT && linker_script_at_provide(parser))
+        {
+            stmt.kind = BUSTER_LINKER_SCRIPT_STMT_PROVIDE;
+            result = linker_script_parse_provide(parser, &stmt.name, &stmt.hidden, &stmt.conditional, &stmt.expr);
+        }
+        else if (linker_script_peek(&parser->lexer) == BUSTER_LINKER_SCRIPT_TOKEN_IDENT && linker_script_name_is(parser->lexer.text, "ASSERT") &&
+                 linker_script_peek_next(&parser->lexer) == '(')
         {
             stmt.kind = BUSTER_LINKER_SCRIPT_STMT_ASSERT;
             result = linker_script_parse_assert(parser, &stmt.expr, &stmt.text);
@@ -1324,31 +1447,10 @@ static bool linker_script_parse_top(LinkerScriptParser* parser)
             item.kind = BUSTER_LINKER_SCRIPT_ITEM_ASSERT;
             result = linker_script_parse_assert(parser, &item.expr, &item.text);
         }
-        else if (linker_script_name_is(parser->lexer.text, "PROVIDE") && linker_script_peek_next(&parser->lexer) == '(')
+        else if (linker_script_at_provide(parser))
         {
-            (void)linker_script_take(&parser->lexer);
             item.kind = BUSTER_LINKER_SCRIPT_ITEM_PROVIDE;
-            result = linker_script_expect(parser, '(') && linker_script_peek(&parser->lexer) == BUSTER_LINKER_SCRIPT_TOKEN_IDENT;
-            if (result)
-            {
-                item.name = parser->lexer.text;
-                (void)linker_script_take(&parser->lexer);
-                result = linker_script_expect(parser, '=');
-                if (result)
-                {
-                    item.expr = linker_script_parse_expr(parser);
-                    result = item.expr != NULL && linker_script_expect(parser, ')') && linker_script_expect(parser, ';');
-                }
-            }
-            if (result)
-            {
-                result = linker_script_reserve(parser, (void**)&parser->script->provided, &parser->script->provided_count,
-                                                &parser->script->provided_capacity, sizeof(String8));
-                if (result)
-                {
-                    parser->script->provided[parser->script->provided_count++] = item.name;
-                }
-            }
+            result = linker_script_parse_provide(parser, &item.name, &item.hidden, &item.conditional, &item.expr);
         }
         else if (linker_script_peek_next(&parser->lexer) == '(')
         {
