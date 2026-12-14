@@ -963,6 +963,26 @@ if verdict; then fail "a job's item whose steps failed passes"; fi
 unset BUSTER_DRAW_ROW
 p=$saved_prefix
 pass
+# The build's regressions, three items, each a shard of build_regression.c's checks (#4618): 9 candidates in the first
+# draw, 3 per item, and each item's take names its shard of the 3, which build-regression's --shard reads.
+export BUSTER_DRAW_ROW=regressions
+saved_prefix=$p
+p=regressions
+: > "$GITHUB_OUTPUT"
+artifacts "$p-1-probe-1-1-yes" "$p-1-probe-1-2-no" "$p-1-probe-1-4-yes" "$p-1-probe-1-7-yes" "$p-1-probe-1-9-yes" "fuzz-1-probe-1-3-yes"
+jobs 1
+bash "$draw_script" assign 1 9 4 > "$work/log" 2>&1 || { cat "$work/log"; fail "the regressions' collector"; }
+[ "$(output name)" = "$p-1-assign-1-r1x1-r2x4-r3x7" ] && [ "$(output count)" = 0 ] || fail "the regressions' three items, by rank: $(output name), $(output count)"
+if bash "$draw_script" assign 1 8 4 > "$work/log" 2>&1; then fail "a first draw of the regressions' three items with 8 candidates"; fi
+grep -q 'at least 3 per item (r1 r2 r3)' "$work/log" || fail "the regressions' refused draw unexplained"
+artifacts "$p-1-assign-1-r1x1-r2x4-r3x7"
+take 1 4 qualified || { cat "$work/log"; fail "a regressions candidate that takes its item"; }
+[ "$(setting BUSTER_VECTOR_ITEM)" = r2 ] && [ "$(setting BUSTER_SHARD)" = 2 ] && [ "$(setting BUSTER_VECTOR_SHARDS)" = 3 ] || fail "a regressions item's shard of the three"
+[ "$(setting BUSTER_VECTOR_BUILDER)" = 0 ] && [ "$(setting BUSTER_DRAW_CONFIGURATION)" = regressions ] || fail "a regressions item builds a product or names another configuration"
+grep -qx 'Vector item r2: regressions, shard 2 of 3' "$work/log" || fail "a regressions item's line"
+unset BUSTER_DRAW_ROW
+p=$saved_prefix
+pass
 
 # --- The verdict's wait for the listing ---
 # The verdict job starts as the last draw's job ends, sooner than the run's listing names that job's last uploads: it

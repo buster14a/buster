@@ -279,7 +279,8 @@ static void cc_mixed_shadowed_names(CCCompatibilityTest* test)
                                   "./libpz4194.so", "-Wl,--no-as-needed", "-Wl,-rpath,$ORIGIN", "-MMD", "-MF", "keep.d", "-o", "program", NULL };
     cc_mixed_refusal(test, "a library's reference after an eclipsed library doesn't need it", after, "undefined reference to 'sp4194'");
     const char* const shared[] = { "named-main.c", "-static", "-L.", "-l:libnoname1470.so", "-MMD", "-MF", "keep.d", "-o", "program", NULL };
-    cc_mixed_refusal(test, "a static link refuses a shared library -l:<file> names", shared, "static output cannot use");
+    // As GNU ld words it: the link of a C unit alone is the foreign objects' too (#5001).
+    cc_mixed_refusal(test, "a static link refuses a shared library -l:<file> names", shared, "attempted static link of dynamic object");
     // A script -l:<file> names in a static link: an archive is linked, and a shared library refused, needed or not, as
     // GNU ld and lld refuse a static link of a dynamic object.
     const bool scripts = cc_compat_write(test, "libstatic4197.so", "GROUP ( libchoice1470.a )\n") &&

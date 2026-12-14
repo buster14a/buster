@@ -13196,13 +13196,13 @@ static void check_driver_lower_report(const CheckProgramCode* code, const CheckC
     }
 }
 
-// A unit's link kept for the link of several units (c_checker_units.c), which check_driver_object fills.
+// A unit's object kept for a link (c_checker_units.c), which check_driver_object fills.
 typedef struct CheckUnitsKept CheckUnitsKept;
 static bool check_units_keep_object(CheckUnitsKept* kept, const Object* object);
-static bool check_units_keep(CheckUnitsKept* kept, const Link* link, const CheckProgram* program, const Parser* parser, Preprocessor* pp,
-                             const ObjectDebug* debug);
+static bool check_units_keep_system(CheckUnitsKept* kept, const Link* link, const CheckProgram* program, const Parser* parser, Preprocessor* pp);
 static uint32_t check_units_group_unkept(const Link* link);
 static bool check_units_kept_keyed(const CheckUnitsKept* kept);
+static bool check_units_kept_grouped(const CheckUnitsKept* kept);
 static bool check_units_keep_required(CheckUnitsKept* kept, const Link* link, Arena* scratch);
 
 // Whether `link`'s symbol `s` is a local `.L` label defined in code, which -c's object leaves out as an assembler's
@@ -13363,8 +13363,8 @@ static bool check_driver_assembly_text(CheckProgramCode* code, ObjectAtomSection
     return valid;
 }
 
-// The checked program's code and data, as -c writes them: its object at `output_path`, or with `kept` (one of several
-// units that link into one executable, c_checker_units.c), its link, kept for theirs. Its functions compile on `lanes`
+// The checked program's code and data, as -c writes them: its object at `output_path`, or with `kept` (a unit that links
+// into an executable, c_checker_units.c), kept in memory for the link. Its functions compile on `lanes`
 // (check_program_emit_lanes). With `debug` (-g), the object carries DWARF: the unit the executable's would
 // (c_check_debug.c), relocated against the functions' sections (ObjectOptions.debug); and with `unwind`, its functions'
 // unwind tables (check_program_emit's). With `stage_clock` (--time-stages), its passes' times. The driver's own errors go
@@ -13385,8 +13385,7 @@ struct CheckDriverCode
 // The code half of check_driver_object (#2536's step 2.2c.4, part 2): the emission of `program`'s code, its static data's
 // room `data_capacity`, into `state`, which reports nothing.
 static void check_driver_object_code(CheckDriverCode* state, const CheckProgram* program, LinkCapacity data_capacity, const Parser* parser, Preprocessor* pp,
-                                     bool verify, bool debug, bool unwind, CheckProgramLanes* lanes, Arena* scratch, CheckClock* stage_clock,
-                                     CheckUnitsKept* kept, bool foreign)
+                                     bool verify, bool debug, bool unwind, CheckProgramLanes* lanes, Arena* scratch, CheckClock* stage_clock)
 {
     *state = (CheckDriverCode){
         .output = arena_reserve(UINT64_C(1) << 34),
@@ -13397,7 +13396,7 @@ static void check_driver_object_code(CheckDriverCode* state, const CheckProgram*
     check_clock_mark(stage_clock, CHECK_STAGE_EMIT_SETUP);
     state->valid = state->output.base != 0 && state->bytes.base != 0 &&
                    check_program_emit_timed(&state->code, program, parser, pp->table, data_capacity, &state->output, &state->bytes, scratch,
-                                            NULL, kept != NULL && !foreign, debug ? &state->rows : NULL, unwind, verify, lanes, stage_clock);
+                                            debug ? &state->rows : NULL, unwind, verify, lanes, stage_clock);
 }
 
 // Release a finished or abandoned object's arenas and lanes. A units' lane keeps its writer's columns for the next unit.
@@ -13417,11 +13416,11 @@ static void check_driver_object_release(CheckDriverCode* state, CheckProgramLane
 }
 
 // The rest of check_driver_object after its code (check_driver_object_code, in `state`): the code's report and failure,
-// the static data, the sections, the debug information and the object, or the kept link.
+// the static data, the sections, the debug information and the object, written or kept.
 static bool check_driver_object_finish(CheckDriverCode* state, const CheckProgram* program, const CheckDataPrepared* data, const Parser* parser,
                                        Preprocessor* pp, TypeTable* types, const char* source_path, const char* output_path,
                                        bool dump_static, bool debug, CheckProgramLanes* lanes, Arena* scratch,
-                                       CheckClock* stage_clock, FILE* errors, CheckUnitsKept* kept, bool foreign, bool* fatal)
+                                       CheckClock* stage_clock, FILE* errors, CheckUnitsKept* kept, bool* fatal)
 {
     // The link adds pragma alias names through &state->output. DWARF and section descriptors must advance the same arena.
     CheckProgramCode code = state->code;
@@ -13460,10 +13459,9 @@ static bool check_driver_object_finish(CheckDriverCode* state, const CheckProgra
     }
     check_clock_mark(stage_clock, CHECK_STAGE_DEBUG);
     // A section group of the file-scope assembly's (#1848) whose signature is no global symbol it defines, which -c's
-    // object has as clang's, has no name the units' selection keys (check_units_group_unkept): refused by name, at the
-    // first file-scope statement, in a link of several C units (a foreign objects' link of them for the tape path's
-    // objects' sake refuses it too, as their link without the path does: check_units_kept_keyed).
-    if (valid && kept != NULL && (!foreign || check_units_kept_keyed(kept)) && check_units_group_unkept(&code.link) != 0)
+    // object has as clang's, had no name the full pipeline's own linker's selection keyed (check_units_group_unkept):
+    // refused by name, at the first file-scope statement, in a link of several C units (check_units_kept_grouped).
+    if (valid && kept != NULL && check_units_kept_grouped(kept) && check_units_group_unkept(&code.link) != 0)
     {
         code.status = CHECK_PROGRAM_UNSUPPORTED;
         code.reason = "file-scope assembly's section groups whose signature isn't a global symbol defined in the group, in a link of several units";
@@ -13474,22 +13472,16 @@ static bool check_driver_object_finish(CheckDriverCode* state, const CheckProgra
     if (valid && kept != NULL)
     {
         const LinkError checked = link_check(&code.link);
-        if (foreign)
-        {
-            const Object object = check_driver_object_build(&code, sections, debug ? &dwarf.object : NULL, source_path, scratch);
-            valid = checked == LINK_ERROR_NONE && check_units_keep_object(kept, &object) && (!check_units_kept_keyed(kept) || check_units_keep_required(kept, &code.link, scratch));
-        }
-        else
-        {
-            valid = checked == LINK_ERROR_NONE && check_units_keep(kept, &code.link, program, parser, pp, debug ? &dwarf.object : NULL);
-        }
+        const Object object = check_driver_object_build(&code, sections, debug ? &dwarf.object : NULL, source_path, scratch);
+        valid = checked == LINK_ERROR_NONE && check_units_keep_object(kept, &object) && check_units_keep_system(kept, &code.link, program, parser, pp) &&
+                (!check_units_kept_keyed(kept) || check_units_keep_required(kept, &code.link, scratch));
         if (checked != LINK_ERROR_NONE)
         {
             fprintf(errors, "internal compiler error: the unit's link isn't valid (link error %u)\n", (uint32_t)checked);
         }
         else if (!valid)
         {
-            fprintf(errors, "fatal error: can't keep the unit's link: no memory\n");
+            fprintf(errors, "fatal error: can't keep the unit's object: no memory\n");
             *fatal = true;
         }
     }
@@ -13532,28 +13524,17 @@ static bool check_driver_object_finish(CheckDriverCode* state, const CheckProgra
 static bool check_driver_object(const CheckProgram* program, const CheckDataPrepared* data, const Parser* parser,
                                  Preprocessor* pp, TypeTable* types, const char* source_path, const char* output_path,
                                  bool verify, bool dump_static, bool debug, bool unwind, CheckProgramLanes* lanes, Arena* scratch,
-                                 CheckClock* stage_clock, FILE* errors, CheckUnitsKept* kept, bool foreign, bool* fatal)
+                                 CheckClock* stage_clock, FILE* errors, CheckUnitsKept* kept, bool* fatal)
 {
     CheckDriverCode state;
-    check_driver_object_code(&state, program, data->capacity, parser, pp, verify, debug, unwind, lanes, scratch, stage_clock, kept, foreign);
+    check_driver_object_code(&state, program, data->capacity, parser, pp, verify, debug, unwind, lanes, scratch, stage_clock);
     return check_driver_object_finish(&state, program, data, parser, pp, types, source_path, output_path, dump_static, debug, lanes, scratch, stage_clock,
-                                      errors, kept, foreign, fatal);
+                                      errors, kept, fatal);
 }
 
-// executable_write's passes are a lane group's collectives: an executable is written by a group of one lane, or of
-// several units' lanes (check_driver_executable), whose lane 0 says how it went.
-typedef struct CheckDriverWrite CheckDriverWrite;
-struct CheckDriverWrite
-{
-    Link* link;
-    ExecutableOptions options;
-    ExecutableResult result;
-    bool succeeded;
-};
-
 // A command of several units' flow (#905, c_checker_units.c), a LaneFlow of its session's lanes: lane 0 runs the units'
-// driver alone (check_driver_units), and each of its wide parts is a round of a CheckUnitsRound kind: the units' run, the
-// link's merge, the link's check and the executable's write. Lane 0 calls its round's operation itself, between
+// driver alone (check_driver_units), and each of its wide parts is a round of a CheckUnitsRound kind: the tape path's
+// round of a link's units, the units' run and the foreign objects' link. Lane 0 calls its round's operation itself, between
 // lane_flow_round_begin and lane_flow_round_end; the others follow the rounds (check_units_follow), calling each by its
 // kind, until lane 0 ends the flow (check_units_flow_end). A unit's compile reaches the driver's link through the
 // one-unit driver, so lane 0 calling the operations by kind would close a cycle that the call graph check refuses. A
@@ -13564,9 +13545,6 @@ typedef enum CheckUnitsRound
 {
     CHECK_UNITS_ROUND_END,
     CHECK_UNITS_ROUND_UNITS,
-    CHECK_UNITS_ROUND_MERGE,
-    CHECK_UNITS_ROUND_CHECK,
-    CHECK_UNITS_ROUND_WRITE,
     CHECK_UNITS_ROUND_FOREIGN,
     CHECK_UNITS_ROUND_TAPE,
 } CheckUnitsRound;
@@ -13584,398 +13562,8 @@ static void check_units_follow(CheckUnitsFlow* flow);
 static uint32_t check_units_slots(WorkerBudget* budget, uint32_t wanted, WorkerBudgetLease* lease);
 static void check_units_slots_back(CheckUnitsFlow* flow, WorkerBudgetLease* lease);
 
-// link_check_lanes's run on a group of lanes (several units' link, #778), whose lane 0 says what it found.
-typedef struct CheckDriverCheck CheckDriverCheck;
-struct CheckDriverCheck
-{
-    Link* link;
-    LinkError result;
-};
-
-static void check_driver_check_main(void* argument)
-{
-    CheckDriverCheck* check = argument;
-    const LinkError result = link_check_lanes(check->link);
-    if (lane_index() == 0)
-    {
-        check->result = result;
-    }
-}
-
-// The bound link's link_check: on `wanted` lanes, a round of several units' flow (#905) on those the worker budget gives
-// (link_check_lanes, the same answer), or on the calling thread when there is one.
-static LinkError check_driver_link_check(Bind* bind, Link* link, CheckProgramLanes* lanes, uint32_t wanted)
-{
-    CheckDriverCheck check = { .link = link, .result = LINK_ERROR_NONE };
-    WorkerBudgetLease lease = { .control = -1, .reply = -1, .child = -1 };
-    const uint32_t granted = wanted > 1 && lanes->units_flow != NULL ? check_units_slots(lanes->budget, wanted, &lease) : 1;
-    if (granted > 1)
-    {
-        lane_flow_round_begin(&lanes->units_flow->rounds, CHECK_UNITS_ROUND_CHECK, &check, granted);
-        check_driver_check_main(&check);
-        lane_flow_round_end(&lanes->units_flow->rounds);
-    }
-    else
-    {
-        check.result = bind->checked_count != 0 ? bind_check_link(bind, link) : link_check(link);
-    }
-    check_units_slots_back(lanes->units_flow, &lease);
-    return check.result;
-}
-
-_Static_assert(EXECUTABLE_PHASES == BUSTER_CHECK_CLOCK_WRITE_PHASES, "--time-stages names every phase of executable_write");
-
-static void check_driver_write_main(void* argument)
-{
-    CheckDriverWrite* write = argument;
-    const bool succeeded = executable_write(write->link, &write->options, &write->result);
-    if (lane_index() == 0)
-    {
-        write->succeeded = succeeded;
-    }
-}
-
-// A binding's failure, about the name `name` (empty for none).
-static void check_driver_bind_failed(BindError error, const char* name)
-{
-    if (error == BIND_ERROR_UNDEFINED)
-    {
-        fprintf(stderr, "error: undefined reference to '%s'\n", name);
-    }
-    else if (error == BIND_ERROR_DUPLICATE)
-    {
-        fprintf(stderr, "error: duplicate definition of '%s': the C runtime defines it too\n", name);
-    }
-    else if (error == BIND_ERROR_SYMBOLS)
-    {
-        fprintf(stderr, "error: two global symbols are named '%s'\n", name);
-    }
-    else if (error == BIND_ERROR_DISCARDED)
-    {
-        fprintf(stderr, "error: a reference to '%s', a symbol of a discarded COMDAT group\n", name);
-    }
-    else if (error == BIND_ERROR_SNAPSHOT)
-    {
-        fprintf(stderr, "error: the C runtime's snapshot is damaged\n");
-    }
-    else
-    {
-        fprintf(stderr, "fatal error: binding capacity exhausted\n");
-    }
-}
-
-// Whether the link's name `name` is a symbol of the program's whose declaration a system header wrote: an undefined one
-// is then a library's function that the C library doesn't have (libm's sin, linked by -lm).
-static bool check_driver_system_declared(const CheckProgram* program, const Parser* parser, const Preprocessor* pp, const Link* link, NameId name)
-{
-    bool system = false;
-    for (uint32_t s = 0; name != 0 && s < program->symbol_count && s + 1 < link->symbols.count; s += 1)
-    {
-        const uint32_t object = program->symbol_objects[s];
-        const uint32_t declaration = object < program->object_count ? program->object_declarations[object] : BUSTER_CHECK_NONE;
-        if (link->symbols.name[s + 1] == name && declaration < parser->tokens.count)
-        {
-            system = check_lazy_system(pp, parse_source_index(&parser->tokens, declaration));
-        }
-    }
-    return system;
-}
-
-// A name of the link's, for a diagnostic, as a string in `buffer`.
-static const char* check_driver_link_name(const Link* link, NameId name, char* buffer, uint64_t capacity)
-{
-    buffer[0] = 0;
-    if (name != 0 && name < link->names.count)
-    {
-        snprintf(buffer, capacity, "%.*s", (int)link->names.length[name], (const char*)link->names.bytes[name]);
-    }
-    return buffer;
-}
-
-// Where a fixup of the link that binding joined to `runtime` (from unit `unit_base` on) comes from, as GNU ld names an
-// input: a member of the runtime's archives as archive(member), or "the program" for the unit's own code, and the name
-// of its target, into `buffer`. A pass over the atoms, on a failed write alone.
-static const char* check_driver_fixup_origin(const Link* link, const Runtime* runtime, uint32_t unit_base, FixupId fixup, char* buffer, uint64_t capacity)
-{
-    AtomId found = 0;
-    for (AtomId atom = 1; found == 0 && atom < link->atoms.count; atom += 1)
-    {
-        const bool inside = link->atoms.fixup_count[atom] != 0 && fixup >= link->atoms.fixup_begin[atom] && fixup - link->atoms.fixup_begin[atom] < link->atoms.fixup_count[atom];
-        found = inside ? atom : 0;
-    }
-    const uint32_t unit = found != 0 ? link->atoms.unit[found] : 0;
-    const bool member = found != 0 && unit >= unit_base + runtime->member_unit && unit - unit_base - runtime->member_unit < runtime->member_count;
-    const uint32_t m = member ? unit - unit_base - runtime->member_unit : 0;
-    const String8 archive = member ? runtime_member_archive(runtime, m)->path : (String8){ 0 };
-    const String8 name = member ? runtime_member_name(runtime, m) : (String8){ 0 };
-    const SymbolId target = fixup < link->fixups.count ? link->fixups.target[fixup] : 0;
-    const NameId target_name = target != 0 && target < link->symbols.count ? link->symbols.name[target] : 0;
-    char target_bytes[256];
-    check_driver_link_name(link, target_name, target_bytes, sizeof(target_bytes));
-    if (member)
-    {
-        snprintf(buffer, capacity, "%.*s(%.*s)'s fixup to '%s'", (int)archive.length, archive.pointer, (int)name.length, name.pointer, target_bytes);
-    }
-    else
-    {
-        snprintf(buffer, capacity, "%s fixup to '%s'", found != 0 && unit < unit_base ? "the program's" : "a", target_bytes);
-    }
-    return buffer;
-}
-
-// Names an atom from a symbol attached to it, if it has one. This scan happens only after a failed link.
-static const char* check_driver_atom_name(const Link* link, AtomId atom, char* buffer, uint64_t capacity)
-{
-    NameId name = 0;
-    for (SymbolId symbol = 1; name == 0 && symbol < link->symbols.count; symbol += 1)
-    {
-        name = link->symbols.atom[symbol] == atom ? link->symbols.name[symbol] : 0;
-    }
-    return check_driver_link_name(link, name, buffer, capacity);
-}
-
-// The name of a writer phase, for a failure whose cause is the phase.
-static const char* check_driver_executable_phase(ExecutablePhase phase)
-{
-    static const char* const names[EXECUTABLE_PHASES] = {
-        "counting the link's atoms, symbols and fixups",
-        "laying out the image",
-        "filling the symbols and the GOT",
-        "building the dynamic sections and unwind tables",
-        "opening the output",
-        "patching and writing the image",
-        "finishing the output",
-    };
-    return phase < EXECUTABLE_PHASES ? names[phase] : "writing the executable";
-}
-
-// The reason a dynamic PIE can't relocate a fixup, from the writer's cause.
-static const char* check_driver_executable_relocation(ExecutableCause cause)
-{
-    switch (cause)
-    {
-        case EXECUTABLE_CAUSE_RELOCATION_TEXT: return "a pointer in a section the loader doesn't relocate is a text relocation";
-        case EXECUTABLE_CAUSE_RELOCATION_ABSOLUTE32: return "a 32-bit absolute value needs a load address";
-        case EXECUTABLE_CAUSE_RELOCATION_DYNAMIC: return "the fixup can't reach a dynamic symbol";
-        case EXECUTABLE_CAUSE_RELOCATION_ZERO: return "a PC-relative value to address 0 can't be relocated";
-        case EXECUTABLE_CAUSE_RELOCATION_ABSOLUTE: return "a PC-relative or call value to an absolute symbol can't be relocated";
-        case EXECUTABLE_CAUSE_RELOCATION_SHARED: return "a shared library can't relocate the fixup";
-        default: return "the fixup can't be relocated";
-    }
-}
-
-// Describes the writer's refusal, with the cause and the input it names: an atom, symbol or fixup, and the limit the
-// writer compared with.
-static void check_driver_executable_failure(const Link* link, const Runtime* runtime, uint32_t unit_base, const char* path, const ExecutableResult* result, FILE* out)
-{
-    char name[256];
-    char label[320];
-    const bool atom = result->atom != 0 && result->atom < link->atoms.count;
-    const bool symbol = result->symbol != 0 && result->symbol < link->symbols.count;
-    const char* atom_name = atom ? check_driver_atom_name(link, result->atom, name, sizeof(name)) : "";
-    if (atom_name[0])
-    {
-        snprintf(label, sizeof(label), " ('%s')", atom_name);
-    }
-    else
-    {
-        label[0] = 0;
-    }
-    if (result->error == EXECUTABLE_ERROR_UNDEFINED && symbol)
-    {
-        fprintf(out, "error: undefined reference to '%s'\n", check_driver_link_name(link, link->symbols.name[result->symbol], name, sizeof(name)));
-    }
-    else if (result->error == EXECUTABLE_ERROR_FILE)
-    {
-        fprintf(out, "error: can't write %s: %s: %s\n", path, result->call != NULL ? result->call : "write", strerror(result->system_error));
-    }
-    else if ((result->error == EXECUTABLE_ERROR_RELOCATION || result->error == EXECUTABLE_ERROR_FIXUP) && result->fixup != 0 && result->fixup < link->fixups.count)
-    {
-        char origin[BUSTER_RUNTIME_PATH_BYTES + 512];
-        fprintf(out, "error: can't link %s: %s: %s\n", path, check_driver_fixup_origin(link, runtime, unit_base, result->fixup, origin, sizeof(origin)),
-                result->error == EXECUTABLE_ERROR_FIXUP ? "the relocation's value does not fit its field" : check_driver_executable_relocation(result->cause));
-    }
-    else if (result->error == EXECUTABLE_ERROR_LAYOUT && atom)
-    {
-        const uint64_t size = link->atoms.size[result->atom];
-        const uint8_t atom_class = result->cause == EXECUTABLE_CAUSE_ATOM_CLASS && result->value < BUSTER_LINK_CLASS_COUNT ? (uint8_t)result->value
-                                                                                                                          : link->atoms.class[result->atom];
-        switch (result->cause)
-        {
-            case EXECUTABLE_CAUSE_ATOM_TOO_LARGE:
-                fprintf(out, "error: can't link %s: atom %u%s is %" PRIu64 " bytes; the maximum atom size is %" PRIu64 " bytes\n", path, result->atom, label, size,
-                        result->limit != 0 ? result->limit : (uint64_t)BUSTER_EXECUTABLE_MAX_ATOM_BYTES);
-                break;
-            case EXECUTABLE_CAUSE_ATOM_ALIGNMENT:
-                fprintf(out, "error: can't link %s: atom %u%s has %" PRIu64 "-byte alignment; the maximum atom alignment is %" PRIu64 " bytes\n", path, result->atom, label,
-                        result->value, result->limit != 0 ? result->limit : (uint64_t)BUSTER_EXECUTABLE_PAGE_BYTES);
-                break;
-            case EXECUTABLE_CAUSE_ATOM_ARRAY_ENTRY:
-                fprintf(out, "error: can't link %s: atom %u%s of an init or fini array has %" PRIu64 " bytes; each atom must be whole 8-byte entries aligned to at most 8 bytes\n",
-                        path, result->atom, label, size);
-                break;
-            case EXECUTABLE_CAUSE_ATOM_CLASS:
-                if (atom_class == BUSTER_LINK_CLASS_INIT || atom_class == BUSTER_LINK_CLASS_FINI)
-                {
-                    fprintf(out, "error: can't link %s: atom %u%s is a .%s atom, which an executable without the C runtime has no section for\n", path, result->atom, label,
-                            atom_class == BUSTER_LINK_CLASS_INIT ? "init" : "fini");
-                }
-                else
-                {
-                    fprintf(out, "error: can't link %s: atom %u%s is of section class %u, which this executable has no section for\n", path, result->atom, label, atom_class);
-                }
-                break;
-            case EXECUTABLE_CAUSE_ATOM_ORDER:
-                fprintf(out, "error: can't link %s: atom %u%s is at image offset 0x%" PRIx64 ", not aligned to its ordered section's %" PRIu64 "-byte alignment\n", path,
-                        result->atom, label, result->value, result->limit);
-                break;
-            case EXECUTABLE_CAUSE_FAR_GOT:
-                fprintf(out, "error: can't link %s: atom %u%s is far, and fixup %u to '%s' has no GOT slot\n", path, result->atom, label, result->fixup,
-                        symbol ? check_driver_link_name(link, link->symbols.name[result->symbol], name, sizeof(name)) : "");
-                break;
-            case EXECUTABLE_CAUSE_ATOM_FAR:
-                if (result->fixup != 0)
-                {
-                    fprintf(out, "error: can't link %s: atom %u%s is at image offset 0x%" PRIx64 ", which fixup %u to '%s' can't reach (the maximum is 0x%" PRIx64 ")\n",
-                            path, result->atom, label, result->value, result->fixup,
-                            symbol ? check_driver_link_name(link, link->symbols.name[result->symbol], name, sizeof(name)) : "", result->limit);
-                }
-                else
-                {
-                    fprintf(out, "error: can't link %s: atom %u%s is at image offset 0x%" PRIx64 ", which the writer's 32-bit addresses can't hold (the maximum is 0x%" PRIx64 ")\n",
-                            path, result->atom, label, result->value, result->limit);
-                }
-                break;
-            case EXECUTABLE_CAUSE_ATOM_TOTAL_TOO_LARGE:
-                fprintf(out, "error: can't link %s: atom %u%s's bucket exceeds the image's address space\n", path, result->atom, label);
-                break;
-            default:
-                fprintf(out, "error: can't link %s: atom %u%s (size %" PRIu64 " bytes) can't be placed in the image\n", path, result->atom, label, size);
-                break;
-        }
-    }
-    else if (result->error == EXECUTABLE_ERROR_LAYOUT)
-    {
-        switch (result->cause)
-        {
-            case EXECUTABLE_CAUSE_IMAGE_TOO_LARGE:
-                fprintf(out, "error: can't link %s: the image would end at address 0x%" PRIx64 "; the maximum is 0x%" PRIx64 "\n", path, result->value, result->limit);
-                break;
-            case EXECUTABLE_CAUSE_TLS_TOO_LARGE:
-                fprintf(out, "error: can't link %s: the TLS block is %" PRIu64 " bytes; the maximum is %" PRIu64 " bytes\n", path, result->value, result->limit);
-                break;
-            case EXECUTABLE_CAUSE_SECTION_NAMES_TOO_LARGE:
-                fprintf(out, "error: can't link %s: .shstrtab is %" PRIu64 " bytes; the maximum is %" PRIu64 " bytes\n", path, result->value, result->limit);
-                break;
-            case EXECUTABLE_CAUSE_SYMBOL_FAR:
-                fprintf(out, "error: can't link %s: symbol '%s' is at image offset 0x%" PRIx64 ", beyond the 32-bit references' reach (the maximum is 0x%" PRIx64
-                             "); fixup %u refers to it\n",
-                        path, symbol ? check_driver_link_name(link, link->symbols.name[result->symbol], name, sizeof(name)) : "", result->value, result->limit, result->fixup);
-                break;
-            case EXECUTABLE_CAUSE_FAR_GOT:
-                fprintf(out, "error: can't link %s: symbol '%s' is far, and fixup %u has no GOT slot\n", path,
-                        symbol ? check_driver_link_name(link, link->symbols.name[result->symbol], name, sizeof(name)) : "", result->fixup);
-                break;
-            case EXECUTABLE_CAUSE_ATOM_TOTAL_TOO_LARGE:
-                fprintf(out, "error: can't link %s: the atoms' combined sizes overflow the image's address space\n", path);
-                break;
-            default:
-                fprintf(out, "error: can't link %s: image, TLS or section-name layout exceeds executable limits (image end at most 0x%" PRIx64
-                             ", TLS block at most %" PRIu64 " bytes, .shstrtab at most %" PRIu64 " bytes)\n",
-                        path, (uint64_t)BUSTER_EXECUTABLE_MAX_IMAGE_ADDRESS, (uint64_t)BUSTER_EXECUTABLE_MAX_TLS_BYTES, (uint64_t)BUSTER_EXECUTABLE_SHSTRTAB_BYTES);
-                break;
-        }
-    }
-    else if (result->error == EXECUTABLE_ERROR_UNWIND && atom)
-    {
-        const uint64_t size = link->atoms.size[result->atom];
-        switch (result->cause)
-        {
-            case EXECUTABLE_CAUSE_UNWIND_ATOM_TOO_LARGE:
-                fprintf(out, "error: can't link %s: unwind atom %u%s is %" PRIu64 " bytes; the maximum atom size is %" PRIu64 " bytes\n", path, result->atom, label, size,
-                        result->limit != 0 ? result->limit : (uint64_t)BUSTER_EXECUTABLE_MAX_ATOM_BYTES);
-                break;
-            case EXECUTABLE_CAUSE_UNWIND_RANGE:
-                fprintf(out, "error: can't link %s: unwind atom %u%s (size %" PRIu64
-                             " bytes) has an FDE whose initial location is farther than the table's 2147483647-byte range from .eh_frame_hdr\n",
-                        path, result->atom, label, size);
-                break;
-            default:
-                fprintf(out, "error: can't link %s: unwind atom %u%s (size %" PRIu64 " bytes) is not a sequence of CIE and FDE records .eh_frame_hdr can index\n", path,
-                        result->atom, label, size);
-                break;
-        }
-    }
-    else if (result->error == EXECUTABLE_ERROR_UNWIND)
-    {
-        fprintf(out, "error: can't link %s: the unwind table can't be indexed while %s\n", path, check_driver_executable_phase(result->phase));
-    }
-    else if (result->error == EXECUTABLE_ERROR_ENTRY)
-    {
-        const char* entry = symbol ? check_driver_link_name(link, link->symbols.name[result->symbol], name, sizeof(name)) : "";
-        if (entry[0] && result->cause == EXECUTABLE_CAUSE_ENTRY_NOT_TEXT)
-        {
-            const AtomId entry_atom = link->symbols.atom[result->symbol];
-            fprintf(out, "error: can't link %s: entry point '%s' is defined in atom %u, which is not a code atom\n", path, entry, entry_atom);
-        }
-        else if (entry[0])
-        {
-            fprintf(out, "error: can't link %s: entry point '%s' is not defined\n", path, entry);
-        }
-        else
-        {
-            fprintf(out, "error: can't link %s: the entry point is not defined in code\n", path);
-        }
-    }
-    else if (result->error == EXECUTABLE_ERROR_UNSUPPORTED && symbol)
-    {
-        const char* unsupported = check_driver_link_name(link, link->symbols.name[result->symbol], name, sizeof(name));
-        switch (result->cause)
-        {
-            case EXECUTABLE_CAUSE_UNSUPPORTED_DEBUG_SYMBOL: fprintf(out, "error: can't link %s: debug information refers to unsupported symbol '%s'\n", path, unsupported); break;
-            case EXECUTABLE_CAUSE_UNSUPPORTED_TLS_CALL:
-                fprintf(out, "error: can't link %s: %s is called outside a general- or local-dynamic TLS access\n", path, unsupported);
-                break;
-            case EXECUTABLE_CAUSE_UNSUPPORTED_VERSION:
-                fprintf(out, "error: can't link %s: symbol '%s' has unavailable version %" PRIu64 "\n", path, unsupported, result->value);
-                break;
-            case EXECUTABLE_CAUSE_UNSUPPORTED_BOUND:
-                fprintf(out, "error: can't link %s: '%s' bounds an input section whose atoms one output section can't hold\n", path, unsupported);
-                break;
-            default: fprintf(out, "error: can't link %s: unsupported symbol '%s'\n", path, unsupported); break;
-        }
-    }
-    else if (result->error == EXECUTABLE_ERROR_UNSUPPORTED)
-    {
-        switch (result->cause)
-        {
-            case EXECUTABLE_CAUSE_UNSUPPORTED_DEBUG: fprintf(out, "error: can't link %s: the debug information is not valid for this executable\n", path); break;
-            case EXECUTABLE_CAUSE_UNSUPPORTED_SYMBOLS: fprintf(out, "error: can't link %s: the requested symbol table is not valid for this executable\n", path); break;
-            case EXECUTABLE_CAUSE_UNSUPPORTED_TLS_SECTION:
-                fprintf(out, "error: can't link %s: a thread-local symbol needs an empty %s section, which the link has none of\n", path,
-                        result->value == BUSTER_LINK_CLASS_TDATA ? ".tdata" : ".tbss");
-                break;
-            case EXECUTABLE_CAUSE_UNSUPPORTED_STRING_TABLE:
-                fprintf(out, "error: can't link %s: the symbol names are %" PRIu64 " bytes; the maximum is %" PRIu64 " bytes\n", path, result->value, result->limit);
-                break;
-            default:
-                fprintf(out, "error: can't link %s: unsupported executable configuration while %s\n", path, check_driver_executable_phase(result->phase));
-                break;
-        }
-    }
-    else if (result->error == EXECUTABLE_ERROR_MEMORY)
-    {
-        const char* where = result->cause == EXECUTABLE_CAUSE_MEMORY_SHARED ? "allocating the linker's shared state" : check_driver_executable_phase(result->phase);
-        fprintf(out, "error: can't link %s: linker scratch memory exhausted while %s\n", path, where);
-    }
-    else
-    {
-        fprintf(out, "error: can't link %s: the executable writer failed while %s\n", path, check_driver_executable_phase(result->phase));
-    }
-}
-
 // The libraries the command line names, -lNAME (or -l NAME), and the directories it adds to their search, -LDIR (or
-// -L DIR), each in its order, for the direct path to link (runtime_libraries_import).
+// -L DIR), each in its order; and the positional files and -l requests in their order, for the foreign objects' link.
 typedef struct CheckDriverLibraries CheckDriverLibraries;
 struct CheckDriverLibraries
 {
@@ -13990,410 +13578,20 @@ struct CheckDriverLibraries
     // The positional files and -l requests in their original order, for mixed-input links (#1120).
     ForeignArgument* arguments;
     uint32_t argument_count;
+    // -u's names, --version-script's and --dynamic-list's files (#5039): parsed by the mixed link, which takes
+    // them through the foreign driver's own readers.
+    String8* undefined;
+    uint32_t undefined_count;
+    String8* version_scripts;
+    uint32_t version_script_count;
+    String8* dynamic_lists;
+    uint32_t dynamic_list_count;
+    // -nostartfiles/-nostdlib (no startup objects) and -nodefaultlibs/-nostdlib (no default libraries) (#5039).
+    bool no_startup_files;
+    bool no_default_libs;
 };
 
 #include "c_driver_named_libraries.c"
-
-// Says why the -l libraries didn't import (runtime_libraries_import's error).
-static void check_driver_libraries_failed(const RuntimeLibraries* libraries, RuntimeError error)
-{
-    if (error == RUNTIME_ERROR_MISSING)
-    {
-        fprintf(stderr, "error: cannot find %s\n", libraries->failed);
-    }
-    else if (error == RUNTIME_ERROR_ARCHIVE)
-    {
-        fprintf(stderr, "error: unsupported: static libraries: %s is an archive, which the direct path doesn't link yet (-c and a system linker "
-                        "take it)\n", libraries->failed);
-    }
-    else if (error == RUNTIME_ERROR_FILE)
-    {
-        fprintf(stderr, "error: can't read %s: %s\n", libraries->failed, strerror(libraries->system_error));
-    }
-    else if (error == RUNTIME_ERROR_IMPORT)
-    {
-        fprintf(stderr, "error: %s isn't a shared library or a linker script the direct path reads (import error %u)\n", libraries->failed,
-                (uint32_t)libraries->import.error);
-    }
-    else if (error == RUNTIME_ERROR_STATIC)
-    {
-        fprintf(stderr, "error: static output cannot use %s, which is a shared library; use -pie or -no-pie\n", libraries->failed);
-    }
-    else
-    {
-        arena_report_failure(stderr, "the libraries", UINT64_C(1) << 36);
-    }
-}
-
-// The units of a command that links several (c_checker_units.c): their kept links, which check_units_merge joins into
-// one, in the units' order, binding them as an emission's (check_program_emit) binds its link.
-typedef struct CheckUnitsUnit CheckUnitsUnit;
-static bool check_units_merge(Link* link, const CheckUnitsUnit* units, uint32_t count, CheckProgramBinding* binding, ExecutableDebug* debug, Arena* output,
-                              Arena* bytes, Arena* scratch);
-static bool check_units_merge_lanes(Link* link, const CheckUnitsUnit* units, uint32_t count, CheckProgramBinding* binding, ExecutableDebug* debug, Arena* output,
-                                    Arena* bytes, Arena* scratch, uint32_t lanes, CheckUnitsFlow* flow, WorkerBudgetLease* lease);
-static bool check_units_system_declared(const CheckUnitsUnit* units, uint32_t count, const Link* link, NameId name);
-
-// Links the checked program straight into an executable at `output_path` (#157's direct path, #145's slice): a dynamic
-// PIE against the system's C runtime, which comes from its snapshot in the cache directory (imported and written there
-// when it is missing or stale) and which binding joins between the program's symbols and its atoms. A binding that finds
-// a piece of the snapshot damaged (BIND_ERROR_SNAPSHOT) discards the snapshot and emits once more from a fresh import.
-// With `debug` (-g), the executable carries DWARF: a unit of the program's functions with their source rows (#395,
-// c_check_debug.c); and with `unwind`, its functions' unwind tables, which .eh_frame_hdr indexes with the runtime's. The
-// functions compile on `lanes` (check_program_emit_lanes). With `units` (#152), the program is theirs: their kept links,
-// merged (check_units_merge), take the place of `program`'s emission, which is null, as are `data`, `parser`, `pp` and
-// `types`, and the executable is written on `lanes`' count of lanes; with `debug`, its DWARF is their units', one each,
-// which the merge joins (#779).
-static bool check_driver_executable(const CheckProgram* program, const CheckDataPrepared* data, const Parser* parser,
-                                     Preprocessor* pp, TypeTable* types, const char* output_path, bool verify, bool debug,
-                                     bool unwind, const CheckDriverLibraries* libraries, CheckProgramLanes* lanes, Arena* storage, Arena* scratch, CheckClock* stage_clock,
-                                     const CheckUnitsUnit* units, uint32_t unit_count, RuntimeKind runtime_kind)
-{
-    char cache[PATH_MAX];
-    const bool cached = snapshot_directory(cache, sizeof(cache));
-    bool valid = false;
-    bool again = true;
-    for (uint32_t attempt = 0; again && attempt < 2; attempt += 1)
-    {
-        again = false;
-        Runtime runtime;
-        const SnapshotResult opened = runtime_open_cache(&runtime, cached ? cache : NULL, runtime_kind);
-        // The libraries -l names, imported for this runtime, whose version indices theirs follow.
-        static RuntimeLibraries named;
-        const bool naming = libraries->count != 0 && opened.error == RUNTIME_ERROR_NONE;
-        const RuntimeError imported = naming ? runtime_libraries_import_options(&named, &runtime, libraries->names, libraries->count, libraries->directories,
-                                                                                libraries->directory_count, libraries->required) : RUNTIME_ERROR_NONE;
-        // The frontend's completed tables stay live below its mark. Append the link and its binding when the
-        // tail has room for both original reservations. Several units own their tables on separate lanes.
-        const bool reuse = runtime.snapshot != NULL && runtime_kind_is_static(runtime_kind) && storage != NULL &&
-                           storage->capacity - storage->length >= (UINT64_C(1) << 34) + (UINT64_C(1) << 32);
-        const uint64_t storage_mark = reuse ? storage->length : 0;
-        Arena local_output = reuse ? (Arena){ 0 } : arena_reserve(UINT64_C(1) << 34);
-        Arena* output = reuse ? storage : &local_output;
-        Arena bytes = arena_reserve(UINT64_C(1) << 34);
-        // The small static bind's scattered table writes occupy a fraction of a huge page (#2546).
-        const uint64_t bind_small = runtime_kind_is_static(runtime_kind) ? (512ull << 10) : BUSTER_ARENA_SMALL_BYTES;
-        Arena arena = reuse ? (Arena){ 0 } : arena_reserve_small(UINT64_C(1) << 32, bind_small);
-        const uint64_t mark = scratch->length;
-        Bind bind = { 0 };
-        CheckProgramBinding binding = {
-            .runtime = &runtime,
-            .bind = &bind,
-            .arena = reuse ? output : &arena,
-            // One link against the runtime just opened: a snapshot's atoms' bytes are borrowed, and the write below
-            // stages the chunks that hold them (#2546).
-            .borrow = true,
-            .data_objects = data != NULL ? data->objects : NULL,
-            .data_count = data != NULL ? data->count : 0,
-        };
-        CheckProgramCode code = { .status = CHECK_PROGRAM_RESOURCE, .token = BUSTER_CHECK_NONE };
-        CheckDataResult emission = { .status = CHECK_DATA_RESOURCE, .failed_token = BUSTER_CHECK_NONE };
-        CheckProgramRows rows = { 0 };
-        CheckDebug dwarf = { 0 };
-        char name[256] = { 0 };
-        valid = opened.error == RUNTIME_ERROR_NONE && imported == RUNTIME_ERROR_NONE && output->base != 0 && bytes.base != 0 && binding.arena->base != 0;
-        if (opened.error != RUNTIME_ERROR_NONE)
-        {
-            fprintf(stderr, "error: can't import the C runtime%s%s\n", runtime.failed_file[0] != 0 ? ": " : "", runtime.failed_file);
-        }
-        else if (imported != RUNTIME_ERROR_NONE)
-        {
-            check_driver_libraries_failed(&named, imported);
-        }
-        else if (!valid)
-        {
-            arena_report_failure(stderr, "linking", UINT64_C(1) << 36);
-        }
-        check_clock_mark(stage_clock, CHECK_STAGE_RUNTIME);
-        // The units' links merged report their own failures (check_units_merge), but binding's: on the units' lanes (#778),
-        // a round of their flow on those the worker budget gives (#905), and on one lane where there is one.
-        WorkerBudgetLease merge_lease = { .control = -1, .reply = -1, .child = -1 };
-        const uint32_t merge_lanes = valid && units != NULL && lanes->units_flow != NULL && lanes->lanes > 1 ?
-                                         check_units_slots(lanes->budget, lanes->lanes, &merge_lease) : 1;
-        const bool emitted = !valid || (merge_lanes > 1   ? check_units_merge_lanes(&code.link, units, unit_count, &binding, debug ? &dwarf.attach : NULL, output, &bytes,
-                                                                                    scratch, merge_lanes, lanes->units_flow, &merge_lease) :
-                                        units != NULL     ? check_units_merge(&code.link, units, unit_count, &binding, debug ? &dwarf.attach : NULL, output, &bytes, scratch) :
-                                                            check_program_emit_timed(&code, program, parser, pp->table, data->capacity, output,
-                                                                                     &bytes, scratch, &binding, false, debug ? &rows : NULL, unwind, verify, lanes, stage_clock));
-        check_units_slots_back(lanes->units_flow, &merge_lease);
-        if (units != NULL)
-        {
-            check_clock_mark(stage_clock, CHECK_STAGE_CODE_ATOMS);
-        }
-        if (!emitted)
-        {
-            valid = false;
-            again = bind.error == BIND_ERROR_SNAPSHOT;
-            if (bind.error != BIND_ERROR_NONE && !again)
-            {
-                check_driver_bind_failed(bind.error, binding.failed_name);
-            }
-            else if (!again && units == NULL)
-            {
-                check_driver_emission_failed(parser, pp, &code);
-            }
-        }
-        check_driver_lower_report(&code, stage_clock);
-        // The units' static data is in their links already.
-        if (valid && units == NULL)
-        {
-            valid = check_data_publish(data, types, program->stream, program->object_symbols, program->object_count, &code.link, 0, &bytes, scratch, &emission);
-            if (!valid)
-            {
-                check_driver_diagnose(parser, pp, emission.failed_token, "checked static data could not be emitted");
-            }
-        }
-        // The definitions' named sections (#619): the executable's classes merge them, as a linker's .text.* and .data.*
-        // do, and a zero-filled variable in one is data. The units' links had theirs before they were kept
-        // (check_driver_object's).
-        ObjectAtomSection* sections = 0;
-        if (valid && units == NULL && !check_program_sections(&code, program, &bytes, output, &sections))
-        {
-            check_driver_emission_failed(parser, pp, &code);
-            valid = false;
-        }
-        check_clock_mark(stage_clock, CHECK_STAGE_PUBLISH_DATA);
-        // The units' DWARF is in the merge's (check_units_merge_debug).
-        if (valid && debug && units == NULL)
-        {
-            valid = check_program_debug_build(&dwarf, program, &rows, parser, pp, output, scratch, lanes);
-            if (!valid)
-            {
-                fprintf(stderr, "error: can't make the debug information: no memory, or a source name or file name DWARF can't hold\n");
-            }
-        }
-        check_clock_mark(stage_clock, CHECK_STAGE_DEBUG);
-        if (valid)
-        {
-            // One C unit has no competing groups; a multi-unit merge has already selected them. Group metadata is
-            // for relocatable objects and unit selection, and must not retain the atom count before runtime binding.
-            code.link.groups = (LinkGroups){ 0 };
-            // Binding takes the libraries between bind_begin, which check_program_emit ran, and bind_end.
-            bind.libraries = naming ? &named : 0;
-            bind.libraries_needed |= naming ? named.required : 0;
-            valid = bind_end(&bind, &code.link);
-            again = !valid && bind.error == BIND_ERROR_SNAPSHOT;
-            if (!valid && !again)
-            {
-                check_driver_link_name(&code.link, bind.name, name, sizeof(name));
-                // A unit's declaration has its place in the output, which the backend gave back (pp_release_output); a link
-                // of several units asks their kept parts, and has no preprocessor here.
-                if (units == NULL)
-                {
-                    pp_output_ensure(pp);
-                }
-                const bool system = bind.error == BIND_ERROR_UNDEFINED && (units != NULL ? check_units_system_declared(units, unit_count, &code.link, bind.name) :
-                                                                                           check_driver_system_declared(program, parser, pp, &code.link, bind.name));
-                if (system)
-                {
-                    fprintf(stderr, "error: undefined reference to '%s', which a system header declares: its library isn't linked (-lm links "
-                                    "libm's functions)\n", name);
-                }
-                else if (bind.error == BIND_ERROR_LIBRARY_UNDEFINED)
-                {
-                    // A needed library's own reference that nothing defines, as GNU ld words it, with the version it requires.
-                    const String8 path = named.paths[bind.library];
-                    const ImportReferences* references = &named.libraries[bind.library].references;
-                    const String8 version = named.reference_versions[bind.library][bind.reference];
-                    fprintf(stderr, "error: %.*s: undefined reference to '%.*s%s%.*s'\n", (int)path.length, path.pointer, (int)references->length[bind.reference],
-                            (const char*)references->name[bind.reference], version.length != 0 ? "@" : "", (int)version.length, version.pointer);
-                }
-                else if (bind.error == BIND_ERROR_MEMBER_UNDEFINED)
-                {
-                    // A member that joined refers to a name nothing defines, as GNU ld words it, with the archive's
-                    // path and the member's name: on GCC's link line only libgcc_s.so.1 could define it, which the
-                    // driver names as needed, and this system has none, or one without the name (morestack.o's
-                    // unwinder, for split-stack code).
-                    const bool known = bind.member != UINT32_MAX;
-                    const String8 archive = known ? runtime_member_archive(&runtime, bind.member)->path : (String8){ 0 };
-                    const String8 member = known ? runtime_member_name(&runtime, bind.member) : (String8){ 0 };
-                    fprintf(stderr, "error: %.*s%s%.*s%s: undefined reference to '%s'; GCC's driver takes it from libgcc_s.so.1, %s\n", (int)archive.length,
-                            archive.pointer, known ? "(" : "a member of the C runtime's archives", (int)member.length, member.pointer, known ? ")" : "", name,
-                            runtime.gcc_s_path.length != 0 ? "which doesn't define it here" : "which this system doesn't have");
-                }
-                else if (bind.error == BIND_ERROR_LIBRARY_VERSION)
-                {
-                    // A version a loaded library needs of another that that one doesn't define, as glibc's loader words it: the
-                    // named library's path, or libc.so.6's or the loader's soname.
-                    const RuntimeVersionNeeds* needs = &named.needs[bind.library];
-                    const String8 path = named.paths[bind.library];
-                    const String8 provider = bind.provider != UINT32_MAX ? named.paths[bind.provider] : needs->file[bind.need];
-                    const String8 version = needs->name[bind.need];
-                    fprintf(stderr, "error: %.*s: version '%.*s' not found (required by %.*s)\n", (int)provider.length, provider.pointer, (int)version.length,
-                            version.pointer, (int)path.length, path.pointer);
-                }
-                else
-                {
-                    check_driver_bind_failed(bind.error, name);
-                }
-            }
-        }
-        ExecutableDynamic dynamic = { 0 };
-        ExecutableRuntime static_inputs = { 0 };
-        if (valid)
-        {
-            // Several units' bound link is checked on their lanes (#778).
-            const LinkError checked = check_driver_link_check(&bind, &code.link, lanes, units != NULL ? lanes->lanes : 1);
-            valid = checked == LINK_ERROR_NONE;
-            if (valid && runtime_kind == RUNTIME_KIND_STATIC)
-            {
-                dynamic_static_inputs(&static_inputs, &runtime, &bind);
-            }
-            else if (valid && runtime_kind == RUNTIME_KIND_STATIC_PIE)
-            {
-                dynamic_static_pie_inputs(&dynamic, &static_inputs, &runtime, &bind);
-            }
-            else if (valid)
-            {
-                valid = dynamic_inputs(&dynamic, &runtime, &bind, &arena);
-            }
-            // An import the code reaches other than through the GOT, by a call or from data, which a shared library's
-            // data needs without copy relocations, which the direct path makes none of (#84). Tier 0 reaches every symbol
-            // the unit doesn't define through the GOT (check_program_emit's access column), so this is the compiler's
-            // error.
-            SymbolId direct = 0;
-            for (FixupId f = 1; checked == LINK_ERROR_BINDING && direct == 0 && f < code.link.fixups.count; f += 1)
-            {
-                const SymbolId target = code.link.fixups.target[f];
-                const uint8_t kind = code.link.fixups.kind[f] & BUSTER_LINK_FIXUP_KIND;
-                if (target != 0 && code.link.symbols.source[target] == BUSTER_LINK_SOURCE_RUNTIME_SHARED && kind != BUSTER_LINK_FIXUP_CALL &&
-                    kind != BUSTER_LINK_FIXUP_CALL_GOT && kind != BUSTER_LINK_FIXUP_LOAD_GOT && kind != BUSTER_LINK_FIXUP_GOTPCREL && kind != BUSTER_LINK_FIXUP_ABS64)
-                {
-                    direct = target;
-                }
-            }
-            if (direct != 0)
-            {
-                fprintf(stderr, "internal compiler error: '%s', a shared library's symbol, reached directly rather than through the GOT\n",
-                        check_driver_link_name(&code.link, code.link.symbols.name[direct], name, sizeof(name)));
-            }
-            else if (!valid)
-            {
-                fprintf(stderr, "internal compiler error: the bound link isn't valid (link error %u)\n", (uint32_t)checked);
-            }
-        }
-        dynamic.runpath = libraries->linker.runpath;
-        dynamic.old_dtags = libraries->linker.old_dtags;
-        dynamic.bind_now = libraries->linker.bind_now;
-        SymbolId entry = valid ? dynamic_global(&runtime, &bind, "_start") : 0;
-        if (valid && libraries->linker.entry.pointer != NULL)
-        {
-            const String8 wanted = libraries->linker.entry;
-            entry = 0;
-            const uint32_t symbol_count = code.link.symbols.count;
-            for (SymbolId s = 1; s < symbol_count; s += 1)
-            {
-                const NameId n = code.link.symbols.name[s];
-                const AtomId atom = code.link.symbols.atom[s];
-                const uint8_t binding_kind = code.link.symbols.flags[s] & BUSTER_LINK_SYMBOL_BINDING;
-                if (n != 0 && atom != 0 && binding_kind != BUSTER_LINK_SYMBOL_LOCAL && code.link.names.length[n] == wanted.length &&
-                    memcmp(code.link.names.bytes[n], wanted.pointer, wanted.length) == 0 && code.link.atoms.class[atom] == BUSTER_LINK_CLASS_TEXT)
-                {
-                    entry = s;
-                }
-            }
-            valid = entry != 0;
-            if (!valid)
-            {
-                fprintf(stderr, "error: linker entry '%.*s' is not a defined code symbol\n", (int)wanted.length, wanted.pointer);
-            }
-        }
-        // The program's symbols in the executable's symbol table, as a linker writes its objects' (#152): every named one
-        // of the program's (the link's below bind_begin's start), but the compiler's local labels (.L), which an
-        // assembler leaves out of its objects, and a TLS variable of no size, which the writer has no section for. -g's
-        // unit writes its functions' instead (ExecutableOptions.debug).
-        SymbolId* selected = valid && !debug ? BUSTER_ARENA_PUSH_ARRAY(scratch, SymbolId, bind.program_symbols) : NULL;
-        ExecutableSymbols symbols = { .ids = selected };
-        for (SymbolId s = 1; selected != NULL && s < bind.program_symbols; s += 1)
-        {
-            const NameId symbol_name = code.link.symbols.name[s];
-            const bool label = symbol_name != 0 && code.link.names.length[symbol_name] >= 2 && code.link.names.bytes[symbol_name][0] == '.' &&
-                               code.link.names.bytes[symbol_name][1] == 'L';
-            const bool empty_tls = (code.link.symbols.flags[s] & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_TLS && code.link.symbols.size[s] == 0;
-            if (symbol_name != 0 && !label && !empty_tls)
-            {
-                selected[symbols.count++] = s;
-            }
-        }
-        check_clock_mark(stage_clock, CHECK_STAGE_EXECUTABLE);
-        if (valid)
-        {
-            CheckDriverWrite write = {
-                .link = &code.link,
-                .options = {
-                    .path = { .pointer = (char*)output_path, .length = strlen(output_path) },
-                    .entry = entry,
-                    .dynamic = runtime_kind != RUNTIME_KIND_STATIC ? &dynamic : NULL,
-                    .runtime = runtime_kind == RUNTIME_KIND_STATIC || runtime_kind == RUNTIME_KIND_STATIC_PIE ? &static_inputs : NULL,
-                    .debug = debug ? &dwarf.attach : NULL,
-                    .symbols = selected != NULL ? &symbols : NULL,
-                    .max_page_size = libraries->linker.max_page_size,
-                    .workspace = bind.borrow && runtime_kind_is_static(runtime_kind) ? output : NULL,
-                    .borrowed = bind.borrow ? runtime.snapshot : NULL,
-                    .borrowed_bytes = bind.borrow ? runtime.snapshot_bytes : 0,
-                },
-            };
-            // Several units' executable is written on their lanes (`lanes`' count), a round of their flow on those the
-            // worker budget gives (#905); one unit's by its calling thread.
-            WorkerBudgetLease write_lease = { .control = -1, .reply = -1, .child = -1 };
-            const uint32_t write_lanes = units != NULL && lanes->lanes > 1 && lanes->units_flow != NULL ? check_units_slots(lanes->budget, lanes->lanes, &write_lease) : 1;
-            bool wrote = true;
-            if (write_lanes > 1)
-            {
-                lane_flow_round_begin(&lanes->units_flow->rounds, CHECK_UNITS_ROUND_WRITE, &write, write_lanes);
-                check_driver_write_main(&write);
-                lane_flow_round_end(&lanes->units_flow->rounds);
-            }
-            else
-            {
-                wrote = lane_run(1, check_driver_write_main, &write, 0);
-            }
-            check_units_slots_back(lanes->units_flow, &write_lease);
-            valid = wrote && write.succeeded;
-            // The write's phases, for --time-stages (#778): each from its start or the phase before it.
-            uint64_t phase_begin = write.result.start_time;
-            for (uint32_t phase = 0; stage_clock != NULL && valid && phase < EXECUTABLE_PHASES; phase += 1)
-            {
-                const uint64_t end = write.result.phase_times[phase] >= phase_begin ? write.result.phase_times[phase] : phase_begin;
-                stage_clock->write_nanoseconds[phase] = end - phase_begin;
-                phase_begin = end;
-            }
-            if (stage_clock != NULL)
-            {
-                stage_clock->wrote = valid;
-            }
-            if (!valid)
-            {
-                check_driver_executable_failure(&code.link, &runtime, units != NULL ? unit_count : 1, output_path, &write.result, stderr);
-            }
-        }
-        if (valid && units == NULL && lanes != NULL)
-        {
-            check_program_print_tier1_sizes(lanes->tier1_function_sizes, &code);
-        }
-        check_clock_mark(stage_clock, CHECK_STAGE_WRITE);
-        if (again && cached)
-        {
-            snapshot_discard(cache, runtime_kind);
-        }
-        arena_pop_to(scratch, mark);
-        check_program_lanes_release(lanes);
-        arena_release(&arena);
-        arena_release(&bytes);
-        arena_release(&local_output);
-        if (reuse)
-        {
-            arena_pop_to(storage, storage_mark);
-        }
-        if (naming)
-        {
-            runtime_libraries_release(&named);
-        }
-        runtime_release(&runtime);
-        check_clock_mark(stage_clock, CHECK_STAGE_RELEASE);
-    }
-    return valid;
-}
 
 // How many CPUs the process may run on (sched_getaffinity's), at most the lanes a command takes: the functions' lanes'
 // default, which the command's session bounds by those CPUs' cores (BUSTER_LANE_SESSION_PER_CORE), and of which the
@@ -14584,7 +13782,7 @@ struct CheckDriverCommand
     bool unwind_tables;
     // -o's file, or null.
     const char* output;
-    // The direct path's -l libraries and -L directories.
+    // The link's -l libraries and -L directories.
     const CheckDriverLibraries* libraries;
     const CheckDriverInput* inputs;
     uint32_t source_count;
@@ -14637,14 +13835,18 @@ struct CheckDriverCommand
     // A link some of whose units the path compiled is the foreign objects' (check_driver_mixed_link), whose failure
     // prints nothing: the command then runs again as it did before the path, with units_quiet, its units' diagnostics
     // having been printed already. And in a link the path's objects made the foreign objects' (tape_keyed), a unit the
-    // full pipeline compiles is refused what a kept link's is (CheckUnitsKept.keyed).
+    // full pipeline compiles is refused what the full pipeline's own linker refused before #5001 (CheckUnitsKept.keyed).
     bool units_quiet;
     bool tape_keyed;
 };
 
 typedef struct CheckUnitsKept CheckUnitsKept;
+typedef struct CheckUnitsUnit CheckUnitsUnit;
 static int check_driver_units(const CheckDriverCommand* command, char** inputs, uint32_t count, CheckProgramLanes* lanes, CheckClock* stage_clock, bool release);
 static bool check_driver_tape_link(const CheckDriverCommand* command, const char* path, String8 object);
+static bool check_driver_unit_link(const CheckDriverCommand* command, const char* path, const CheckProgram* program, const CheckDataPrepared* data,
+                                   const Parser* parser, Preprocessor* pp, TypeTable* types, bool verify, bool debug, bool unwind, CheckProgramLanes* lanes,
+                                   Arena* arena, Arena* scratch, CheckClock* stage_clock, FILE* errors, bool* fatal);
 static void check_units_admit(struct CheckUnitsLane* lane, uint32_t tokens);
 static uint64_t check_units_scratch_floor(const struct CheckUnitsLane* lane);
 static bool check_units_discard_huge(struct CheckUnitsLane* lane);
@@ -16939,7 +16141,7 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
                             check_driver_discard_scratch(scratch, lanes, scratch->length + BUSTER_CHECK_DRIVER_EMIT_SCRATCH_KEEP);
                         }
                     }
-                    // -c's object, or a kept link (one of several units that link), are written alike: the unit's code and
+                    // -c's object, or the object kept for a link of several units, are made alike: the unit's code and
                     // data.
                     if (result == 0 && (emit_object || kept != NULL) && !prefix_only)
                     {
@@ -16957,7 +16159,7 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
                             const char* object_path = output != 0 ? output : check_driver_object_name(arena, path, command->assembly ? ".s" : ".o");
                             result = object_path != 0 && check_driver_object(&selected.program, &selected.data, checking, pp, &types, path, object_path, verify,
                                                                              dump_static, source_rows, unwind_tables, lanes, scratch, stage_clock, errors, kept,
-                                                                             command->mixed_inputs, &driver_fatal) ? 0 : 1;
+                                                                             &driver_fatal) ? 0 : 1;
                         }
                         else if (!selection)
                         {
@@ -16978,8 +16180,8 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
                         }
                         if (selection && result == 0)
                         {
-                            result = check_driver_executable(&selected.program, &selected.data, checking, pp, &types, output != 0 ? output : "a.out", verify,
-                                                             source_rows, unwind_tables, command->libraries, lanes, output_arena, scratch, stage_clock, NULL, 0, command->runtime_kind) ? 0 : 1;
+                            result = check_driver_unit_link(command, path, &selected.program, &selected.data, checking, pp, &types, verify, source_rows,
+                                                            unwind_tables, lanes, arena, scratch, stage_clock, errors, &driver_fatal) ? 0 : 1;
                         }
                         else if (!selection)
                         {
@@ -19264,8 +18466,12 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         .directories = arena_push_array(&arena, linker_capacity, sizeof(String8), _Alignof(String8)),
         .required = arena_push_array(&arena, linker_capacity, sizeof(bool), _Alignof(bool)),
         .arguments = BUSTER_ARENA_PUSH_ARRAY(&arena, ForeignArgument, linker_capacity),
+        .undefined = BUSTER_ARENA_PUSH_ARRAY(&arena, String8, linker_capacity),
+        .version_scripts = BUSTER_ARENA_PUSH_ARRAY(&arena, String8, linker_capacity),
+        .dynamic_lists = BUSTER_ARENA_PUSH_ARRAY(&arena, String8, linker_capacity),
     };
-    const bool linker_ready = linker_arguments != NULL && linker_inputs != NULL && input_kinds != NULL && libraries.arguments != NULL && libraries.required != NULL;
+    const bool linker_ready = linker_arguments != NULL && linker_inputs != NULL && input_kinds != NULL && libraries.arguments != NULL && libraries.required != NULL &&
+                              libraries.undefined != NULL && libraries.version_scripts != NULL && libraries.dynamic_lists != NULL;
     bool missing_value = false;
     // The code generation and ABI layout options the driver refuses, read as every client of the request reads them
     // (c_check_request.c, #1057).
@@ -19464,6 +18670,44 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                 {
                     linker_arguments[linker_count++] = value;
                 }
+            }
+        }
+        else if (match.exact == C_OPTION_RDYNAMIC)
+        {
+            // -rdynamic is -Wl,-E: export every global definition (#5039).
+            linker_arguments[linker_count++] = (char*)"--export-dynamic";
+        }
+        else if (match.exact == C_OPTION_STRIP_ALL)
+        {
+            // -s at link time, as -Wl,-s.
+            linker_arguments[linker_count++] = (char*)"--strip-all";
+        }
+        else if (!valued && match.exact == C_OPTION_NOSTARTFILES)
+        {
+            libraries.no_startup_files = true;
+        }
+        else if (!valued && match.exact == C_OPTION_NODEFAULTLIBS)
+        {
+            libraries.no_default_libs = true;
+        }
+        else if (!valued && match.exact == C_OPTION_NOSTDLIB)
+        {
+            libraries.no_startup_files = true;
+            libraries.no_default_libs = true;
+        }
+        else if (!valued && (match.exact == C_OPTION_UNDEFINED ||
+                             (arguments[i][0] == '-' && arguments[i][1] == 'u' && arguments[i][2] != 0 && match.exact == C_OPTION_NONE && match.joined == C_OPTION_NONE)))
+        {
+            // -u SYM / -uSYM: a strong undefined reference from the command line, forwarded as link-foreign takes it.
+            char* option = arguments[i];
+            const bool separate = match.exact == C_OPTION_UNDEFINED;
+            char* value = separate && i + 1 < count ? arguments[++i] : NULL;
+            const bool absent = separate && (value == NULL || value[0] == 0);
+            missing_value |= absent;
+            if (!absent)
+            {
+                linker_arguments[linker_count++] = (char*)"-u";
+                linker_arguments[linker_count++] = separate ? value : option + 2;
             }
         }
         else if (match.exact == C_OPTION_STATIC || match.exact == C_OPTION_STATIC_PIE || match.exact == C_OPTION_PIE || match.exact == C_OPTION_NO_PIE ||
@@ -19792,6 +19036,12 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     // Non-linking actions consume the transport but do not invoke a linker, as -c and -E do in a system driver.
     // A missing -Xlinker operand is still a malformed driver command, not an unused linker option.
     bool as_needed = true;
+    // --whole-archive's state and --push-state's saved states (#5039), in argument order like --as-needed's.
+    bool whole_archive = false;
+    bool whole_archive_used = false;
+    uint32_t state_count = 0;
+    bool* state_as_needed = BUSTER_ARENA_PUSH_ARRAY(&arena, bool, linker_capacity);
+    bool* state_whole_archive = BUSTER_ARENA_PUSH_ARRAY(&arena, bool, linker_capacity);
     for (int i = 0; link && linker_ready && libraries.linker.error == NULL && !libraries.linker.resource && i < linker_count; i += 1)
     {
         const int option_index = i;
@@ -19804,12 +19054,18 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
             // path is refused, and a script's -lNAME finds libNAME.a alone.
             libraries.arguments[libraries.argument_count++] = (ForeignArgument){
                 .name = foreign_string(argument),
-                .flags = (as_needed ? BUSTER_FOREIGN_INPUT_AS_NEEDED : 0) | (runtime_kind_is_static(runtime_kind) ? BUSTER_FOREIGN_INPUT_STATIC : 0),
+                .flags = (as_needed ? BUSTER_FOREIGN_INPUT_AS_NEEDED : 0) | (whole_archive ? BUSTER_FOREIGN_INPUT_WHOLE_ARCHIVE : 0) |
+                         (runtime_kind_is_static(runtime_kind) ? BUSTER_FOREIGN_INPUT_STATIC : 0),
             };
         }
         else if (linker_options_parse(&libraries.linker, linker_count, linker_arguments, &i, &arena))
         {
             // Shared output options.
+            if (libraries.linker.build_id_warn)
+            {
+                libraries.linker.build_id_warn = false;
+                fprintf(stderr, "warning: unrecognized --build-id style ignored\n");
+            }
         }
         else if (runtime_kind == RUNTIME_KIND_SHARED && (strcmp(argument, "-soname") == 0 || strcmp(argument, "-h") == 0 ||
                                                         strncmp(argument, "-soname=", 8) == 0 || strncmp(argument, "--soname=", 9) == 0))
@@ -19830,6 +19086,102 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         else if (strcmp(argument, "--as-needed") == 0 || strcmp(argument, "--no-as-needed") == 0)
         {
             as_needed = strcmp(argument, "--as-needed") == 0;
+        }
+        else if (strcmp(argument, "--gc-sections") == 0 || strcmp(argument, "--no-gc-sections") == 0)
+        {
+            // The foreign link's section GC (#5039); the mixed link below takes it from LinkerOptions.
+            libraries.linker.gc_sections = strcmp(argument, "--gc-sections") == 0;
+        }
+        else if (strcmp(argument, "-E") == 0 || strcmp(argument, "--export-dynamic") == 0)
+        {
+            libraries.linker.export_dynamic = true;
+        }
+        else if (strcmp(argument, "-s") == 0 || strcmp(argument, "--strip-all") == 0)
+        {
+            libraries.linker.strip_all = true;
+        }
+        else if (strcmp(argument, "-S") == 0 || strcmp(argument, "--strip-debug") == 0)
+        {
+            libraries.linker.strip_debug = true;
+        }
+        else if (strcmp(argument, "--no-undefined") == 0 || strcmp(argument, "--no-allow-shlib-undefined") == 0)
+        {
+            libraries.linker.refuse_shlib_undefined = true;
+            libraries.linker.shlib_undefined_given = true;
+        }
+        else if (strcmp(argument, "--whole-archive") == 0)
+        {
+            whole_archive = true;
+            whole_archive_used = true;
+        }
+        else if (strcmp(argument, "--no-whole-archive") == 0)
+        {
+            whole_archive = false;
+        }
+        else if (strcmp(argument, "--start-group") == 0 || strcmp(argument, "--end-group") == 0)
+        {
+            // The foreign resolver searches every archive for every reference, inside a group or outside it:
+            // the grouping changes nothing to record.
+        }
+        else if (strcmp(argument, "--push-state") == 0)
+        {
+            if (state_as_needed != NULL && state_count < (uint32_t)linker_capacity)
+            {
+                state_as_needed[state_count] = as_needed;
+                state_whole_archive[state_count] = whole_archive;
+                state_count += 1;
+            }
+            else
+            {
+                libraries.linker.resource = state_as_needed == NULL;
+                libraries.linker.error = state_as_needed == NULL ? NULL : argument;
+            }
+        }
+        else if (strcmp(argument, "--pop-state") == 0)
+        {
+            if (state_count != 0)
+            {
+                state_count -= 1;
+                as_needed = state_as_needed[state_count];
+                whole_archive = state_whole_archive[state_count];
+            }
+            else
+            {
+                libraries.linker.error = argument;
+            }
+        }
+        else if (strcmp(argument, "-u") == 0)
+        {
+            const char* value = i + 1 < linker_count ? linker_arguments[++i] : NULL;
+            if (value == NULL || value[0] == 0)
+            {
+                libraries.linker.error = argument;
+                libraries.linker.missing = true;
+            }
+            else
+            {
+                libraries.undefined[libraries.undefined_count++] = (String8){ .pointer = (char*)value, .length = strlen(value) };
+            }
+        }
+        else if (strcmp(argument, "--version-script") == 0 || strncmp(argument, "--version-script=", 17) == 0 ||
+                 strcmp(argument, "--dynamic-list") == 0 || strncmp(argument, "--dynamic-list=", 15) == 0)
+        {
+            const bool version = strncmp(argument, "--version-script", 16) == 0;
+            const char* equals = strchr(argument, '=');
+            const char* value = equals != NULL ? equals + 1 : i + 1 < linker_count ? linker_arguments[++i] : NULL;
+            if (value == NULL || value[0] == 0)
+            {
+                libraries.linker.error = argument;
+                libraries.linker.missing = true;
+            }
+            else if (version)
+            {
+                libraries.version_scripts[libraries.version_script_count++] = (String8){ .pointer = (char*)value, .length = strlen(value) };
+            }
+            else
+            {
+                libraries.dynamic_lists[libraries.dynamic_list_count++] = (String8){ .pointer = (char*)value, .length = strlen(value) };
+            }
         }
         else if (argument[0] == '-' && (argument[1] == 'l' || argument[1] == 'L'))
         {
@@ -19853,6 +19205,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                     libraries.arguments[libraries.argument_count++] = (ForeignArgument){
                         .name = text,
                         .flags = BUSTER_FOREIGN_INPUT_LIBRARY | (as_needed ? BUSTER_FOREIGN_INPUT_AS_NEEDED : 0) |
+                                 (whole_archive ? BUSTER_FOREIGN_INPUT_WHOLE_ARCHIVE : 0) |
                                  (runtime_kind_is_static(runtime_kind) ? BUSTER_FOREIGN_INPUT_STATIC : 0),
                     };
                 }
@@ -19872,17 +19225,19 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
             libraries.linker.missing = true;
         }
     }
-    // -z defs names the check these links always make (c_driver_mixed.c); -z undefs asks to drop it, which they
-    // do not: refuse it here, as --allow-shlib-undefined is refused, rather than accept and check anyway.
-    if (libraries.linker.error == NULL && libraries.linker.shlib_undefined_given && !libraries.linker.refuse_shlib_undefined)
-    {
-        libraries.linker.error = "-z";
-        libraries.linker.error_value = "undefs";
-    }
+    // These links always check needed libraries' references (c_driver_mixed.c), as they did; -z defs/-z undefs
+    // now name only the own-references check (#5043), which the mixed conversion honours either way, so both
+    // spellings are taken here. --allow-shlib-undefined remains refused, as it cannot undo that check.
     const bool linker_valid = linker_ready && linker_options_finish(&libraries.linker, &arena);
     // A shared library's link (#2101) is the mixed path's, whose foreign resolver and writer make one; it takes a runtime
     // search path as a dynamic executable's does.
     mixed_inputs = mixed_inputs || (link && runtime_kind == RUNTIME_KIND_SHARED);
+    // The options above that only the foreign link honours send the link there (#5039): section GC, exported
+    // and stripped output, version scripts and dynamic lists, -u names, whole-archive inputs, and a link
+    // without the standard startup files or default libraries.
+    mixed_inputs |= link && (libraries.linker.gc_sections || libraries.linker.export_dynamic || libraries.linker.strip_all || libraries.linker.strip_debug ||
+                             libraries.version_script_count != 0 || libraries.dynamic_list_count != 0 || libraries.undefined_count != 0 || whole_archive_used ||
+                             libraries.no_startup_files || libraries.no_default_libs);
     const bool runtime_path_refused = link && linker_valid && libraries.linker.runpath.pointer != NULL && !runtime_kind_is_dynamic_executable(runtime_kind) &&
                                       runtime_kind != RUNTIME_KIND_SHARED;
     // Clang refuses -no-pie beside -static-pie in either order when it links ("cannot specify 'nopie' along with

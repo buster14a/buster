@@ -91,8 +91,8 @@
 #include "host_isa.h"
 
 // The linkage of the linker's entry points that main.c's units compile in one of them, their home, and call there
-// (main.c), in the modules that build on this file (import.c, runtime.c, bind.c, executable.c, dynamic.c and
-// snapshot.c): a unit of its own, such as a benchmark's, has them static, as every other function there.
+// (main.c), in the modules that build on this file (import.c, runtime.c and executable.c): a unit of its own, such as
+// a benchmark's, has them static, as every other function there.
 #ifndef BUSTER_LINKER_ENTRY
 #define BUSTER_LINKER_ENTRY static
 #endif
@@ -225,6 +225,9 @@ typedef uint32_t FixupId;
 //     R_X86_64_GOT64; G + GOT + A (a relative relocation in a dynamic image, as ABS64's). GOTOFF64: 8 bytes of
 //     S's offset from the GOT's base, R_X86_64_GOTOFF64; S + A - GOT, defined targets only. PLTOFF64: 8 bytes of
 //     S's PLT entry's offset from the GOT's base, R_X86_64_PLTOFF64; L + A - GOT (#4948).
+//   - GOTPC32_TLSDESC, TLSDESC_CALL: the gnu2 descriptor access: the descriptor pair's GOT slot as TLSGD's
+//     pair, R_X86_64_GOTPC32_TLSDESC; G + GOT + A - P. TLSDESC_CALL marks the access's call, R_X86_64_TLSDESC_CALL,
+//     with no field of its own (#4944).
 // Imported objects and the assembler have the last five (libgcc.a's decimal floating point and split-stack members,
 // GCC 16's libgcc_eh.a's heap trampolines, and compilers' -S output); the code generator makes local-exec and
 // initial-exec accesses, and in position-independent code (-fPIC's, #2101) TLSGD, TLSLD and DTPOFF32 in its
@@ -253,7 +256,15 @@ typedef uint32_t FixupId;
 #define BUSTER_LINK_FIXUP_GOTPC64 21
 #define BUSTER_LINK_FIXUP_GOTOFF64 22
 #define BUSTER_LINK_FIXUP_PLTOFF64 23
-#define BUSTER_LINK_FIXUP_KINDS 24
+// Small fields and an absolute GOT offset (#5030), from hand-written assembly's .byte/.word and sym@GOT forms.
+#define BUSTER_LINK_FIXUP_ABS8 24
+#define BUSTER_LINK_FIXUP_ABS16 25
+#define BUSTER_LINK_FIXUP_PC8 26
+#define BUSTER_LINK_FIXUP_PC16 27
+#define BUSTER_LINK_FIXUP_GOT32 28
+#define BUSTER_LINK_FIXUP_GOTPC32_TLSDESC 29
+#define BUSTER_LINK_FIXUP_TLSDESC_CALL 30
+#define BUSTER_LINK_FIXUP_KINDS 31
 // A fixup's kind is its BUSTER_LINK_FIXUP_KIND bits, and BUSTER_LINK_FIXUP_WIDE says its addend is in the side table.
 #define BUSTER_LINK_FIXUP_KIND 0x7f
 #define BUSTER_LINK_FIXUP_WIDE 0x80
@@ -432,6 +443,50 @@ static const LinkFixupKind link_fixup_kinds[BUSTER_LINK_FIXUP_KINDS] = {
         .width = 8,
         .pc_relative = false,
         .fields = BUSTER_LINK_FIELDS_ABSOLUTE64,
+    },
+    [BUSTER_LINK_FIXUP_ABS8] = {
+        .name = "abs8",
+        .width = 1,
+        .pc_relative = false,
+        .fields = 0,
+    },
+    [BUSTER_LINK_FIXUP_ABS16] = {
+        .name = "abs16",
+        .width = 2,
+        .pc_relative = false,
+        .fields = 0,
+    },
+    [BUSTER_LINK_FIXUP_PC8] = {
+        .name = "pc8",
+        .width = 1,
+        .pc_relative = true,
+        .fields = 0,
+    },
+    [BUSTER_LINK_FIXUP_PC16] = {
+        .name = "pc16",
+        .width = 2,
+        .pc_relative = true,
+        .fields = 0,
+    },
+    [BUSTER_LINK_FIXUP_GOT32] = {
+        .name = "got32",
+        .width = 4,
+        .pc_relative = false,
+        .fields = 0,
+    },
+    // The gnu2 TLS descriptor access: GOTPC32_TLSDESC's field reaches the symbol's descriptor pair (as
+    // TLSGD's does), and TLSDESC_CALL marks the access's call with no field of its own (#4944).
+    [BUSTER_LINK_FIXUP_GOTPC32_TLSDESC] = {
+        .name = "gotpc32_tlsdesc",
+        .width = 4,
+        .pc_relative = true,
+        .fields = BUSTER_LINK_FIELDS_RIP,
+    },
+    [BUSTER_LINK_FIXUP_TLSDESC_CALL] = {
+        .name = "tlsdesc_call",
+        .width = 0,
+        .pc_relative = false,
+        .fields = 0,
     },
 };
 
@@ -1884,7 +1939,8 @@ static __attribute__((unused)) bool link_check_target(const Link* link, AtomId a
     const uint8_t flags = link->symbols.flags[target];
     const uint8_t source = link->symbols.source[target];
     const bool tls_kind = kind == BUSTER_LINK_FIXUP_TPOFF32 || kind == BUSTER_LINK_FIXUP_GOTTPOFF || kind == BUSTER_LINK_FIXUP_TLSGD || kind == BUSTER_LINK_FIXUP_TLSLD ||
-                          kind == BUSTER_LINK_FIXUP_DTPOFF32 || kind == BUSTER_LINK_FIXUP_TPOFF64 || kind == BUSTER_LINK_FIXUP_DTPOFF64;
+                          kind == BUSTER_LINK_FIXUP_DTPOFF32 || kind == BUSTER_LINK_FIXUP_TPOFF64 || kind == BUSTER_LINK_FIXUP_DTPOFF64 ||
+                          kind == BUSTER_LINK_FIXUP_GOTPC32_TLSDESC || kind == BUSTER_LINK_FIXUP_TLSDESC_CALL;
     const bool size_kind = kind == BUSTER_LINK_FIXUP_SIZE32 || kind == BUSTER_LINK_FIXUP_SIZE64;
     const bool tls_target = (flags & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_TLS;
     const bool local = (flags & BUSTER_LINK_SYMBOL_BINDING) == BUSTER_LINK_SYMBOL_LOCAL;
@@ -1908,7 +1964,13 @@ static __attribute__((unused)) bool link_check_target(const Link* link, AtomId a
         const bool through_got = kind == BUSTER_LINK_FIXUP_CALL_GOT || kind == BUSTER_LINK_FIXUP_LOAD_GOT || kind == BUSTER_LINK_FIXUP_GOTPCREL || kind == BUSTER_LINK_FIXUP_GOTTPOFF ||
                                  kind == BUSTER_LINK_FIXUP_GOTPC32 || kind == BUSTER_LINK_FIXUP_GOT64 || kind == BUSTER_LINK_FIXUP_GOTPC64 || kind == BUSTER_LINK_FIXUP_PLTOFF64;
         const bool call = kind == BUSTER_LINK_FIXUP_CALL && (flags & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_FUNCTION;
-        valid = through_got || kind == BUSTER_LINK_FIXUP_TLSGD || kind == BUSTER_LINK_FIXUP_ABS64 || call;
+        // A position-dependent executable reaches an imported function by its address through a canonical PLT
+        // entry (#4950); the writer refuses the same shapes in a PIE, where no canonical entry is made.
+        const bool canonical = (kind == BUSTER_LINK_FIXUP_PC32 || kind == BUSTER_LINK_FIXUP_PC64 || kind == BUSTER_LINK_FIXUP_ABS32 ||
+                                kind == BUSTER_LINK_FIXUP_ABS32S) &&
+                               (flags & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_FUNCTION;
+        valid = through_got || kind == BUSTER_LINK_FIXUP_TLSGD || kind == BUSTER_LINK_FIXUP_ABS64 || call || canonical ||
+                kind == BUSTER_LINK_FIXUP_GOTPC32_TLSDESC || kind == BUSTER_LINK_FIXUP_TLSDESC_CALL;
     }
     return valid;
 }
@@ -2099,12 +2161,14 @@ static inline __attribute__((always_inline)) LinkError link_check_fixup_batches(
     const __m512i own_unit = _mm512_set1_epi64(unit);
     const __m512i shared_unit = _mm512_set1_epi64(BUSTER_LINK_UNIT_SHARED);
     const uint64_t tls_kinds = (1ull << BUSTER_LINK_FIXUP_TPOFF32) | (1ull << BUSTER_LINK_FIXUP_GOTTPOFF) | (1ull << BUSTER_LINK_FIXUP_TLSGD) | (1ull << BUSTER_LINK_FIXUP_TLSLD) |
-                               (1ull << BUSTER_LINK_FIXUP_DTPOFF32) | (1ull << BUSTER_LINK_FIXUP_TPOFF64) | (1ull << BUSTER_LINK_FIXUP_DTPOFF64);
+                               (1ull << BUSTER_LINK_FIXUP_DTPOFF32) | (1ull << BUSTER_LINK_FIXUP_TPOFF64) | (1ull << BUSTER_LINK_FIXUP_DTPOFF64) |
+                               (1ull << BUSTER_LINK_FIXUP_GOTPC32_TLSDESC) | (1ull << BUSTER_LINK_FIXUP_TLSDESC_CALL);
     const uint64_t size_kinds = (1ull << BUSTER_LINK_FIXUP_SIZE32) | (1ull << BUSTER_LINK_FIXUP_SIZE64);
     const uint64_t got_kinds = (1ull << BUSTER_LINK_FIXUP_CALL_GOT) | (1ull << BUSTER_LINK_FIXUP_LOAD_GOT) | (1ull << BUSTER_LINK_FIXUP_GOTPCREL) |
                                (1ull << BUSTER_LINK_FIXUP_GOTTPOFF) | (1ull << BUSTER_LINK_FIXUP_GOTPC32) | (1ull << BUSTER_LINK_FIXUP_GOT64) |
                                (1ull << BUSTER_LINK_FIXUP_GOTPC64) | (1ull << BUSTER_LINK_FIXUP_PLTOFF64);
-    const uint64_t shared_reaching_kinds = got_kinds | (1ull << BUSTER_LINK_FIXUP_TLSGD) | (1ull << BUSTER_LINK_FIXUP_ABS64);
+    const uint64_t shared_reaching_kinds = got_kinds | (1ull << BUSTER_LINK_FIXUP_TLSGD) | (1ull << BUSTER_LINK_FIXUP_ABS64) |
+                                               (1ull << BUSTER_LINK_FIXUP_GOTPC32_TLSDESC) | (1ull << BUSTER_LINK_FIXUP_TLSDESC_CALL);
     __m512i previous_ends = _mm512_setzero_si512();
     __mmask8 record = columns->symbols == 0 && begin < end ? 1 : 0;
     __mmask8 binding = 0;
@@ -2156,7 +2220,10 @@ static inline __attribute__((always_inline)) LinkError link_check_fixup_batches(
             const __mmask8 shared = _mm512_test_epi64_mask(facts, _mm512_set1_epi64(BUSTER_LINK_TARGET_SHARED));
             const __mmask8 call = _mm512_cmpeq_epi64_mask(kind, _mm512_set1_epi64(BUSTER_LINK_FIXUP_CALL)) &
                                   _mm512_test_epi64_mask(facts, _mm512_set1_epi64(BUSTER_LINK_TARGET_FUNCTION));
-            const __mmask8 reaches_shared = link_check_in_set(kind, shared_reaching_kinds) | call;
+            const __mmask8 canonical_kinds = link_check_in_set(kind, (1ull << BUSTER_LINK_FIXUP_PC32) | (1ull << BUSTER_LINK_FIXUP_PC64) |
+                                                                 (1ull << BUSTER_LINK_FIXUP_ABS32) | (1ull << BUSTER_LINK_FIXUP_ABS32S));
+            const __mmask8 canonical = canonical_kinds & _mm512_test_epi64_mask(facts, _mm512_set1_epi64(BUSTER_LINK_TARGET_FUNCTION));
+            const __mmask8 reaches_shared = link_check_in_set(kind, shared_reaching_kinds) | call | canonical;
             const __mmask8 pooled = _mm512_test_epi64_mask(facts, _mm512_set1_epi64(BUSTER_LINK_TARGET_POOLED));
             const __mmask8 merged = shared_atom | (placed & _mm512_cmpeq_epi64_mask(target_unit, shared_unit));
             const __mmask8 same_unit = placed & (unwind_pool | _mm512_cmpeq_epi64_mask(target_unit, own_unit));
