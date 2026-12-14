@@ -1693,6 +1693,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
                 .runtime = runtime_kind_is_static(driver.kind) ? &converted.runtime : 0,
                 .debug_sections = debug ? &converted.debug : 0,
                 .script = driver.script,
+                .gnu_property = { .pointer = (char*)converted.gnu_property, .length = converted.gnu_property_bytes },
                 .max_page_size = driver.linker.max_page_size,
                 .orphan_handling = driver.linker.orphan_handling,
                 // The atoms' bytes are the inputs' private mappings: staged, a chunk is patched in a lane's buffer
