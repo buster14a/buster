@@ -488,6 +488,8 @@ static void foreign_driver_usage(void)
                     "-plugin PATH (GCC's liblto_plugin.so or LLVM's LLVMgold.so) and -plugin-opt=... are taken when no input needs\n"
                     "the plugin; a slim LTO object (one defining __gnu_lto_slim) or LLVM bitcode is refused by name, and a\n"
                     "fat object's ordinary sections link, its .gnu.lto_* or .llvm.lto sections dropped.\n"
+                    "-z execstack gives PT_GNU_STACK PF_X (an input requesting an executable stack is otherwise refused by\n"
+                    "name); -z noexecstack overrides such a request. The last of them counts.\n"
                     "--time reports each stage's time on standard error.\n");
 }
 
@@ -679,7 +681,10 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
     bool no_interpreter = false;
     for (int i = 0; valid && i < argc; i += 1)
     {
-        const char* argument = argv[i];
+        // GNU ld's getopt_long_only (#5023): -export-dynamic and friends reach here as their -- forms, with the
+        // spelling as given kept for diagnostics.
+        const char* const given = argv[i];
+        const char* argument = linker_options_single_dash(given, arena);
         const bool foreign_value = strcmp(argument, "-L") == 0 || strcmp(argument, "-l") == 0 || strcmp(argument, "-u") == 0 || strcmp(argument, "--undefined") == 0;
         const bool output = strcmp(argument, "-o") == 0 || strcmp(argument, "--output") == 0 || foreign_starts_with(argument, "--output=") ||
                             (foreign_starts_with(argument, "-o") && argument[2] != 0);
@@ -709,7 +714,7 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
         }
         else if (foreign_value)
         {
-            inputs[count] = argv[i];
+            inputs[count] = (char*)argument;
             count += 1;
             if (i + 1 < argc)
             {
@@ -742,7 +747,7 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
             }
             if (!valid)
             {
-                fprintf(stderr, "link-foreign: invalid or missing value for %s\n", argument);
+                fprintf(stderr, "link-foreign: invalid or missing value for %s\n", given);
             }
         }
         else if (strcmp(argument, "-pie") == 0 || strcmp(argument, "--pie") == 0 || strcmp(argument, "-pic-executable") == 0)
@@ -766,29 +771,30 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
             {
                 state_depth -= 1;
             }
-            inputs[count] = argv[i];
+            inputs[count] = (char*)argument;
             count += 1;
         }
         else if (strcmp(argument, "-static") == 0)
         {
             static_link = static_link || state_depth == 0;
-            inputs[count] = argv[i];
+            inputs[count] = (char*)argument;
             count += 1;
         }
         else if (strcmp(argument, "-shared") == 0 || strcmp(argument, "-Bshareable") == 0)
         {
             shared = true;
         }
-        else if (strcmp(argument, "-soname") == 0 || strcmp(argument, "-h") == 0 || foreign_starts_with(argument, "-soname=") ||
-                 foreign_starts_with(argument, "--soname="))
+        else if (strcmp(argument, "-soname") == 0 || strcmp(argument, "--soname") == 0 || strcmp(argument, "-h") == 0 ||
+                 foreign_starts_with(argument, "-soname=") || foreign_starts_with(argument, "--soname=") ||
+                 (argument[0] == '-' && argument[1] == 'h' && argument[2] != 0))
         {
             const char* equals = strchr(argument, '=');
-            const char* value = equals != 0 ? equals + 1 : i + 1 < argc ? argv[++i] : 0;
+            const char* value = argument[1] == 'h' && argument[2] != 0 ? argument + 2 : equals != 0 ? equals + 1 : i + 1 < argc ? argv[++i] : 0;
             valid = value != 0 && value[0] != 0;
             driver->soname = valid ? foreign_string(value) : driver->soname;
             if (!valid)
             {
-                fprintf(stderr, "link-foreign: invalid or missing value for %s\n", argument);
+                fprintf(stderr, "link-foreign: invalid or missing value for %s\n", given);
             }
         }
         else if (strcmp(argument, "--export-dynamic") == 0 || strcmp(argument, "-E") == 0)
@@ -837,7 +843,7 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
             }
             else
             {
-                fprintf(stderr, "link-foreign: invalid or missing value for %s\n", argument);
+                fprintf(stderr, "link-foreign: invalid or missing value for %s\n", given);
             }
         }
         else if (strcmp(argument, "--version-script") == 0 || foreign_starts_with(argument, "--version-script="))
@@ -851,7 +857,7 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
             }
             else
             {
-                fprintf(stderr, "link-foreign: invalid or missing value for %s\n", argument);
+                fprintf(stderr, "link-foreign: invalid or missing value for %s\n", given);
             }
         }
         else if (strcmp(argument, "--wrap") == 0 || foreign_starts_with(argument, "--wrap="))
@@ -896,7 +902,7 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
             }
             else
             {
-                fprintf(stderr, "link-foreign: invalid or missing value for %s\n", argument);
+                fprintf(stderr, "link-foreign: invalid or missing value for %s\n", given);
             }
         }
         else if (strcmp(argument, "--script") == 0 || strcmp(argument, "-T") == 0 || foreign_starts_with(argument, "--script=") ||
@@ -924,7 +930,7 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
             }
             else
             {
-                fprintf(stderr, "link-foreign: invalid or missing value for %s\n", argument);
+                fprintf(stderr, "link-foreign: invalid or missing value for %s\n", given);
             }
         }
         else if (strcmp(argument, "--no-undefined") == 0)
@@ -1005,7 +1011,7 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
             valid = value != 0 && value[0] != 0;
             if (!valid)
             {
-                fprintf(stderr, "link-foreign: invalid or missing value for %s\n", argument);
+                fprintf(stderr, "link-foreign: invalid or missing value for %s\n", given);
             }
         }
         else if (strcmp(argument, "-plugin") == 0 || strcmp(argument, "--plugin") == 0 ||
@@ -1023,7 +1029,7 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
             }
             else if (!valid)
             {
-                fprintf(stderr, "link-foreign: invalid or missing value for %s\n", argument);
+                fprintf(stderr, "link-foreign: invalid or missing value for %s\n", given);
             }
         }
         else if (strcmp(argument, "--help") == 0)
@@ -1032,7 +1038,7 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
         }
         else
         {
-            inputs[count] = argv[i];
+            inputs[count] = (char*)argument;
             count += 1;
         }
     }
@@ -1175,6 +1181,24 @@ static void foreign_driver_undefined_error(const ForeignDriver* driver, const ui
 
 static void foreign_driver_conversion_error(const Foreign* foreign, ForeignLinkResult result, RuntimeKind kind)
 {
+    // lld's refusal of an executable-stack input without -z execstack (#5031), naming the input (and member).
+    if (result.error == FOREIGN_LINK_ERROR_EXEC_STACK && result.object != 0 && result.object < foreign->object_count)
+    {
+        const ForeignObject* object = &foreign->objects[result.object];
+        const String8 path = object->input < foreign->input_count ? foreign->inputs[object->input].path : (String8){ 0 };
+        fprintf(stderr, "link-foreign: %.*s", (int)path.length, path.pointer);
+        if (object->member != 0 && foreign->inputs[object->input].kind == FOREIGN_KIND_ARCHIVE && foreign->inputs[object->input].item < foreign->archive_count)
+        {
+            const ForeignArchive* archive = &foreign->archives[foreign->inputs[object->input].item];
+            if (object->member - 1 < archive->member_count)
+            {
+                const String8 member = archive->members[object->member - 1].name;
+                fprintf(stderr, "(%.*s)", (int)member.length, member.pointer);
+            }
+        }
+        fprintf(stderr, ": requires an executable stack, but -z execstack is not specified\n");
+        return;
+    }
     // GNU ld's refusal of a copy relocation against a protected definition (#4905), naming its library.
     if (result.error == FOREIGN_LINK_ERROR_COPY_PROTECTED && result.name != 0 && result.name <= foreign->names.count)
     {
@@ -1219,6 +1243,7 @@ static void foreign_driver_conversion_error(const Foreign* foreign, ForeignLinkR
             "an SHF_LINK_ORDER section that can't be ordered: its sh_link section isn't in the output, or sections without the flag share its "
             "__start_/__stop_ name",
             "a copy relocation against a protected symbol (which GNU ld refuses as non-copyable)",
+            "an input that requires an executable stack, but -z execstack is not specified",
         };
         // An IFUNC's refusal says why for the kind (foreign_link_refuse_ifuncs).
         const char* ifunc = runtime_kind_is_static(kind) ? "an IFUNC whose IRELATIVE relocation nothing applies: the entry isn't glibc's startup (the system's "
@@ -1809,6 +1834,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
             .strip_debug = driver.strip_all || driver.strip_debug,
             .concatenate_debug_strings = driver.concatenate_debug_strings,
             .skip_local_hashes = !driver.gc && !driver.dedup_unwind,
+            .executable_stack = driver.linker.executable_stack,
             .allow_multiple = driver.linker.allow_multiple,
             .exclude_libs = driver.linker.exclude_libs,
             .exclude_lib_count = driver.linker.exclude_lib_count,
@@ -1946,6 +1972,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
                 .script = driver.script,
                 .max_page_size = driver.linker.max_page_size,
                 .notext = driver.linker.notext,
+                .executable_stack = driver.linker.executable_stack == 1,
                 .build_id_style = driver.linker.build_id_style,
                 .build_id = driver.linker.build_id,
                 .build_id_length = driver.linker.build_id_length,

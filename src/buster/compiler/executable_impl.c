@@ -1567,6 +1567,8 @@ struct ExecutableLayout
     bool crt;
     bool runtime;
     bool has_notes;
+    // -z execstack: PT_GNU_STACK carries PF_X (#5031), set by the caller from its options.
+    bool executable_stack;
     uint64_t base;
     // -z max-page-size's value, or the usual page when unset (#5045): every PT_LOAD's alignment, and the
     // granularity segment starts and the RELRO end align to.
@@ -2052,7 +2054,7 @@ static Elf64_Phdr executable_program_header(const ExecutableLayout* layout, uint
 }
 
 // The headers, in lld's order of program headers: PT_PHDR, a dynamic PIE's PT_INTERP, the PT_LOADs, PT_TLS, a PIE's
-// PT_DYNAMIC, PT_GNU_RELRO, PT_GNU_EH_FRAME, PT_GNU_STACK (not executable) and PT_NOTE (the ABI note and the build ID's,
+// PT_DYNAMIC, PT_GNU_RELRO, PT_GNU_EH_FRAME, PT_GNU_STACK (executable only under -z execstack) and PT_NOTE (the ABI note and the build ID's,
 // which follow each other). The note's hash stays zero until the build ID is known. `verneed_records` is
 // .gnu.version_r's count of entries, its sh_info.
 static void executable_write_headers(ExecutableHeaders* headers, const ExecutableLayout* layout, uint64_t entry, uint32_t verneed_records)
@@ -2138,7 +2140,7 @@ static void executable_write_headers(ExecutableHeaders* headers, const Executabl
     }
     program[count] = (Elf64_Phdr){
         .p_type = PT_GNU_STACK,
-        .p_flags = PF_R | PF_W,
+        .p_flags = (uint32_t)(PF_R | PF_W | (layout->executable_stack ? PF_X : 0)),
         // -z stack-size's value, or 0 for the loader's default.
         .p_memsz = layout->stack_size,
     };
@@ -3095,6 +3097,9 @@ struct ExecutableShared
     // Full addresses of the symbols whose image offset doesn't fit a signed 32-bit reference, or null: filled before
     // the symbols' phase and read by GOT slots, dynamic relocations and the patch.
     uint64_t* far_addresses;
+    // Whether any absolute symbol stands farther than int32 from the base (#5021): far_addresses is
+    // allocated then, and every fixup goes through the checked patch.
+    bool far_absolutes;
     uint64_t* boundaries;
     uint8_t* hashes;
     uint64_t* part_boundaries;
@@ -6118,6 +6123,82 @@ static void executable_write_stub(uint8_t* stubs, const ExecutableLayout* layout
 // nothing.
 static void executable_check_far(const Link* link, ExecutableShared* shared, const ExecutableLayout* layout, ExecutableLaneError* error)
 {
+    for (SymbolId symbol = 1; symbol < link->symbols.count; symbol += 1)
+    {
+        if (link->symbols.source[symbol] == BUSTER_LINK_SOURCE_ABSOLUTE)
+        {
+            const int64_t relative = (int64_t)(link->symbols.value[symbol] - layout->base);
+            if (relative < INT32_MIN || relative > INT32_MAX)
+            {
+                shared->far_addresses[symbol] = link->symbols.value[symbol];
+            }
+        }
+    }
+    // A narrow fixup to a far absolute whose value its field cannot hold is refused here, before any
+    // writing, as GNU ld refuses it (relocation truncated to fit, #5021); the checked patch would refuse
+    // it mid-write and leave a partial output. Wide and GOT-mediated fields hold the full value.
+    if (shared->far_absolutes)
+    {
+        for (AtomId atom = 1; atom < link->atoms.count; atom += 1)
+        {
+            const FixupId begin = link->atoms.fixup_begin[atom];
+            for (FixupId fixup = begin; fixup < begin + link->atoms.fixup_count[atom]; fixup += 1)
+            {
+                const SymbolId target = link->fixups.target[fixup];
+                if (link->symbols.source[target] != BUSTER_LINK_SOURCE_ABSOLUTE || shared->far_addresses[target] == 0)
+                {
+                    continue;
+                }
+                const uint8_t kind = link->fixups.kind[fixup] & BUSTER_LINK_FIXUP_KIND;
+                const int64_t addend = (link->fixups.kind[fixup] & BUSTER_LINK_FIXUP_WIDE) != 0
+                                           ? link->fixups.wide_addends[(uint32_t)link->fixups.addend[fixup]]
+                                           : link->fixups.addend[fixup];
+                const uint64_t symbol_value = link->symbols.value[target];
+                const uint64_t place = layout->base + link->atoms.address[atom] + link->fixups.offset[fixup];
+                uint64_t value = 0;
+                uint64_t half = 0;
+                uint64_t limit = 0;
+                bool narrow = true;
+                switch (kind)
+                {
+                case BUSTER_LINK_FIXUP_CALL:
+                case BUSTER_LINK_FIXUP_PC32:
+                    value = symbol_value + (uint64_t)addend - place;
+                    half = 0x80000000ull;
+                    limit = UINT32_MAX;
+                    break;
+                case BUSTER_LINK_FIXUP_ABS32:
+                    value = symbol_value + (uint64_t)addend;
+                    half = 0;
+                    limit = UINT32_MAX;
+                    break;
+                case BUSTER_LINK_FIXUP_ABS32S:
+                    value = symbol_value + (uint64_t)addend;
+                    half = 0x80000000ull;
+                    limit = UINT32_MAX;
+                    break;
+                case BUSTER_LINK_FIXUP_ABS16:
+                    value = symbol_value + (uint64_t)addend;
+                    half = 0x8000ull;
+                    limit = 0xffffull;
+                    break;
+                case BUSTER_LINK_FIXUP_ABS8:
+                    value = symbol_value + (uint64_t)addend;
+                    half = 0x80ull;
+                    limit = 0xffull;
+                    break;
+                default:
+                    narrow = false;
+                    break;
+                }
+                if (narrow && value + half > limit)
+                {
+                    executable_lane_fail_detail(error, EXECUTABLE_ERROR_FIXUP, EXECUTABLE_CAUSE_NONE, value, limit, atom, target, fixup);
+                    return;
+                }
+            }
+        }
+    }
     if (layout->image_size < BUSTER_EXECUTABLE_MAX_ADDRESS)
     {
         return;
@@ -6443,9 +6524,10 @@ static inline __attribute__((always_inline)) void executable_resolve_mixed(Link*
         memcpy(got + 8 * (uint64_t)slot_of[symbol], &value, sizeof(value));
         written_references = _mm512_alignr_epi32(written_references, written_references, 1);
     }
-    if ((rare | outside) != 0)
+    (void)outside;
+    if (rare != 0)
     {
-        executable_resolve_rare(link, shared, layout, block, (uint64_t)rare | (uint64_t)outside << 16 | (uint64_t)(slotted & rare) << 32 | (uint64_t)(tls & 0xffff) << 48, error);
+        executable_resolve_rare(link, shared, layout, block, (uint64_t)rare | (uint64_t)(slotted & rare) << 32 | (uint64_t)(tls & 0xffff) << 48, error);
     }
 }
 
@@ -7586,11 +7668,20 @@ static void executable_capture_write(const Link* link, const ExecutableOptions* 
 
 // Lane 0's part once the layout is known: the arrays sized by it, the linker's sections' bytes, and the linker's
 // pieces. Returns false if the arena can't hold them.
-static bool executable_prepare(Arena* arena, ExecutableShared* shared, const ExecutableLayout* layout, uint32_t lanes, uint32_t symbols)
+static bool executable_prepare(Arena* arena, ExecutableShared* shared, const ExecutableLayout* layout, uint32_t lanes, const Link* link)
 {
     const uint64_t parts = BUSTER_LANE_PARTS_PER_LANE * (uint64_t)lanes;
     shared->got = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, 8 * (layout->got_slots + 1));
-    shared->far_addresses = layout->image_size >= BUSTER_EXECUTABLE_MAX_ADDRESS ? BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, symbols) : 0;
+    const uint32_t symbols = link->symbols.count;
+    for (SymbolId symbol = 1; symbol < symbols && !shared->far_absolutes; symbol += 1)
+    {
+        if (link->symbols.source[symbol] == BUSTER_LINK_SOURCE_ABSOLUTE)
+        {
+            const int64_t relative = (int64_t)(link->symbols.value[symbol] - layout->base);
+            shared->far_absolutes = relative < INT32_MIN || relative > INT32_MAX;
+        }
+    }
+    shared->far_addresses = layout->image_size >= BUSTER_EXECUTABLE_MAX_ADDRESS || shared->far_absolutes ? BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, symbols) : 0;
     if (shared->far_addresses != 0)
     {
         memset(shared->far_addresses, 0, (uint64_t)symbols * sizeof(*shared->far_addresses));
@@ -10078,6 +10169,7 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
                                  options->build_id_style == 1 ? 20 : options->build_id_style == 4 && options->build_id_length != 0 ? options->build_id_length : BUSTER_EXECUTABLE_BUILD_ID_BYTES);
     if (laid_out)
     {
+        layout->executable_stack = options->executable_stack;
         layout->bound_sections = &shared->bound_sections;
         executable_linker_values(layout);
         // The IFUNCs' stubs' slots, after the GOT kinds'.
@@ -10114,7 +10206,7 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
         executable_lane_fail(executable_error(shared, EXECUTABLE_PHASE_LAYOUT, lane, lanes), EXECUTABLE_ERROR_MEMORY, 0, 0, 0);
     }
     arena_pop_to(scratch.arena, sorted);
-    if (laid_out && lane == 0 && !executable_prepare(scratch.arena, shared, layout, lanes, link->symbols.count))
+    if (laid_out && lane == 0 && !executable_prepare(scratch.arena, shared, layout, lanes, link))
     {
         executable_lane_fail(executable_error(shared, EXECUTABLE_PHASE_LAYOUT, lane, lanes), EXECUTABLE_ERROR_MEMORY, 0, 0, 0);
     }
@@ -10125,7 +10217,7 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
     lane_sync();
     // A link that reaches the 32-bit references' limit: lane 0 checks each fixup to a farther symbol, after every lane
     // has placed its atoms, and publishes the full addresses the 64-bit and GOT-mediated fixups use.
-    if (ok && laid_out && shared->far_addresses != 0 && layout->image_size >= BUSTER_EXECUTABLE_MAX_ADDRESS)
+    if (ok && laid_out && shared->far_addresses != 0)
     {
         if (lane == 0)
         {
@@ -10307,7 +10399,7 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
         .imports = shared != 0 && shared->scope == BUSTER_EXECUTABLE_SCOPE_IMPORTS ? shared->dynamic_bits : 0,
         .relaxable = shared != 0 ? shared->relaxable_bits : 0,
         .zero_abs64 = shared != 0 && shared->scope == BUSTER_EXECUTABLE_SCOPE_IMPORTS && !shared->pie ? shared->dynamic_bits : 0,
-        .checked = !proven,
+        .checked = !proven || (shared != 0 && shared->far_absolutes),
     };
     if (ok)
     {
@@ -11437,8 +11529,8 @@ static bool executable_script_place_section(ExecutableScriptLayout* layout, uint
     if (result)
     {
         out->size = layout->dot - vma;
-        out->flags = out->piece_count != 0 ? flags : (section->address != NULL && vma == 0 ? 0 : SHF_ALLOC);
-        out->alloc = out->piece_count != 0 ? (flags & SHF_ALLOC) != 0
+        out->flags = out->piece_count != 0 ? flags | (has_data ? SHF_ALLOC : 0) : (section->address != NULL && vma == 0 ? 0 : SHF_ALLOC);
+        out->alloc = out->piece_count != 0 ? (flags & SHF_ALLOC) != 0 || has_data
                                            : section->address == NULL || vma != 0;
         if (section->info)
         {
@@ -12149,11 +12241,14 @@ static bool executable_script_segments(ExecutableScriptLayout* layout)
         if (result && !has_load)
         {
             // The preceding load segment by address, gap or not, as GNU ld assigns unassigned sections to the
-            // segment their address continues (the flags need not match: .init.text joins the RW data segment).
+            // segment their address continues (the flags need not match: .init.text joins the RW data segment),
+            // when the section's LMA continues that segment's LMA by the same delta: a section whose AT breaks
+            // the delta starts its own load segment (#5054), its file offset following its VMA, not its LMA.
             uint32_t best = UINT32_MAX;
             for (uint32_t s = 0; s < layout->segment_count; s += 1)
             {
                 if (layout->segments[s].type == PT_LOAD && layout->segments[s].vaddr != UINT64_MAX && layout->segments[s].vaddr <= section->vma &&
+                    (int64_t)(section->lma - section->vma) == (int64_t)(layout->segments[s].paddr - layout->segments[s].vaddr) &&
                     (best == UINT32_MAX || layout->segments[s].vaddr > layout->segments[best].vaddr))
                 {
                     best = s;
@@ -12238,7 +12333,7 @@ static bool executable_script_segments(ExecutableScriptLayout* layout)
     {
         const uint32_t segment = order[i];
         uint32_t j = i;
-        while (j > 0 && layout->segments[order[j - 1]].paddr > layout->segments[segment].paddr)
+        while (j > 0 && layout->segments[order[j - 1]].vaddr > layout->segments[segment].vaddr)
         {
             order[j] = order[j - 1];
             j -= 1;
@@ -12254,8 +12349,11 @@ static bool executable_script_segments(ExecutableScriptLayout* layout)
         result = executable_script_align_up(offset, segment->align, &offset);
         if (result)
         {
-            const uint64_t delta = (segment->vaddr % segment->align + segment->align - offset % segment->align) % segment->align;
-            offset += delta;
+            // The smallest offset at or after the cursor congruent to the segment's VMA (#5054): a segment
+            // starting mid-page after its predecessor stays in that page's file image, as GNU ld lays it out,
+            // rather than padding to the next page (which would put a second image of the page in the file).
+            const uint64_t want = segment->vaddr % segment->align;
+            offset = cursor + (want + segment->align - cursor % segment->align) % segment->align;
             segment->offset = offset;
             uint64_t filesz_end = offset;
             for (uint32_t i = 0; i < layout->section_count; i += 1)

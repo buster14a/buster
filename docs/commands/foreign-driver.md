@@ -11,7 +11,8 @@ requirements. [Command index](README.md).
   startup objects and libraries in order, as GCC's driver hands them to GNU ld,
   whose `--eh-frame-hdr`, `--hash-style=gnu`, `-m elf_x86_64`
   and `-z relro`/`noexecstack`/`text` it takes as what its output is
-  already, whose `-z notext` takes ABS64 text relocations as `DT_TEXTREL` dynamic relocations (#5034),
+  already, whose `-z execstack`/`noexecstack` (last of them) set `PT_GNU_STACK`'s
+  `PF_X` and govern executable-stack inputs (#5031), whose `-z notext` takes ABS64 text relocations as `DT_TEXTREL` dynamic relocations (#5034),
   whose `--build-id` styles it honors (`sha1` 20 bytes, `md5`/`uuid`
   16, `0xHEX` exactly those bytes; an unrecognized style warns and keeps its
   own hash, #5044; bare `--build-id` keeps its own hash over the chunks),
@@ -33,11 +34,6 @@ requirements. [Command index](README.md).
   `--discard-none` keeps even those, and `--exclude-libs=LIBS` (`ALL`
   included) hides a matching archive member's definitions in a shared
   library (#5034). It writes every kind (#394): static executables (with `libc.a` or
-=======
-  `DT_BIND_NOW` with `DF_BIND_NOW` and, in a PIE, `DF_1_NOW` (#4908), and whose `-b binary` embeds each
-  following input as a synthetic object with `_binary_<mangled name>_start`/`_end`/`_size` symbols (#5034).
-  It writes every kind (#394): static executables (with `libc.a` or
->>>>>>> origin/main
   without libc, `-static`), static PIEs (`-static -pie`), dynamic PIEs (`-pie`),
   position-dependent dynamic executables (`-no-pie`, #1503: `ET_EXEC` at a
   fixed address with the interpreter; the last of `-pie` and `-no-pie` counts,
@@ -68,7 +64,10 @@ requirements. [Command index](README.md).
   on, the last against `--allow-shlib-undefined`), and `--dynamic-list FILE` exports its listed defined
   names in a dynamic executable's and a static PIE's `.dynsym` (#4955);
   `-rpath-link DIRS` is searched first for DT_NEEDED names in that check,
-  as GNU ld searches them (#4958).
+  as GNU ld searches them (#4958). In a `-T` script, a section whose `AT`
+  breaks the LMA delta of the sections before it starts its own `PT_LOAD`
+  with `p_paddr` its LMA and a VMA-congruent file offset, and keeps its
+  flags (#5054).
   GC, literal pooling and CIE pooling are off by default; the debug
   sections' strings are merged by default (`--no-merge-debug-strings`). Its process
   leaves its inputs' mappings and its arenas to its exit, with the exit helper
