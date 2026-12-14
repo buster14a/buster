@@ -261,6 +261,7 @@ typedef enum ExecutableSection
     EXECUTABLE_SECTION_DYNSYM = EXECUTABLE_SECTION_NOTE + BUSTER_EXECUTABLE_PAGE_LOG2 + 1,
     EXECUTABLE_SECTION_VERSYM,
     EXECUTABLE_SECTION_VERNEED,
+    EXECUTABLE_SECTION_VERDEF,
     EXECUTABLE_SECTION_GNU_HASH,
     EXECUTABLE_SECTION_DYNSTR,
     EXECUTABLE_SECTION_RELA_DYN,
@@ -595,6 +596,16 @@ typedef enum ExecutablePhase
 // link's symbols of source RUNTIME_SHARED or FOREIGN_SHARED, each at the version its column holds (an
 // ExecutableVersion's index, or 0/VER_NDX_GLOBAL for none). An imported version above VER_NDX_GLOBAL must occur in
 // the version metadata; the symbol pass refuses a missing definition before opening the output.
+// One .gnu.version_d entry this link defines (#5025): its name's string and its parent node's name (empty
+// for none), with the BASE entry first (flags VER_FLG_BASE, its name the soname or output name).
+typedef struct ExecutableVersionDef ExecutableVersionDef;
+struct ExecutableVersionDef
+{
+    String8 name;
+    String8 parent;
+    uint16_t flags;
+};
+
 typedef struct ExecutableVersion ExecutableVersion;
 struct ExecutableVersion
 {
@@ -628,6 +639,10 @@ struct ExecutableDynamic
     uint32_t library_count;
     const ExecutableVersion* versions;
     uint32_t version_count;
+    // This output's own version definitions (#5025), BASE first: their indices are 1..count, and the
+    // libraries' versions above are numbered after them.
+    const ExecutableVersionDef* version_defs;
+    uint32_t version_def_count;
     String8 note;
     SymbolId init;
     SymbolId fini;
@@ -1982,6 +1997,7 @@ static const char* const executable_section_names[EXECUTABLE_SECTION_COUNT] = {
     [EXECUTABLE_SECTION_DYNSYM] = ".dynsym",
     [EXECUTABLE_SECTION_VERSYM] = ".gnu.version",
     [EXECUTABLE_SECTION_VERNEED] = ".gnu.version_r",
+    [EXECUTABLE_SECTION_VERDEF] = ".gnu.version_d",
     [EXECUTABLE_SECTION_GNU_HASH] = ".gnu.hash",
     [EXECUTABLE_SECTION_DYNSTR] = ".dynstr",
     [EXECUTABLE_SECTION_RELA_DYN] = ".rela.dyn",
