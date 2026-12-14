@@ -3625,7 +3625,12 @@ static void asm_resolve_aliases(AsmParser* parser)
         }
         else if (symbol->alias && target->absolute)
         {
-            asm_fail(parser, symbol->location, "absolute expression required here (forward constants are unsupported)");
+            // An alias of a constant (#5042), forward or not: the symbol is absolute at the target's
+            // constant plus the addend.
+            symbol->constant = target->constant + symbol->alias_target.value;
+            symbol->absolute = true;
+            symbol->alias = false;
+            parser->alias_count -= 1;
         }
         else if (symbol->alias && target->common == ASM_COMMON_GLOBAL)
         {
@@ -4587,9 +4592,17 @@ static AsmExpr asm_resolve(AsmParser* parser, AsmExpr expression, uint32_t locat
     {
         asm_fail(parser, location, "relocation modifier requires one symbol");
     }
-    if ((expression.plus != 0 && parser->symbols[expression.plus].absolute) || (expression.minus != 0 && parser->symbols[expression.minus].absolute))
+    // A constant used before its .set folds here, its definition now read (#5042): an absolute symbol is
+    // defined whenever it is marked absolute, so both sides fold to their constants.
+    if (expression.plus != 0 && parser->symbols[expression.plus].absolute)
     {
-        asm_fail(parser, location, "constant used before its definition is unsupported");
+        expression.value += parser->symbols[expression.plus].constant;
+        expression.plus = 0;
+    }
+    if (expression.minus != 0 && parser->symbols[expression.minus].absolute)
+    {
+        expression.value -= parser->symbols[expression.minus].constant;
+        expression.minus = 0;
     }
     if (expression.minus != 0)
     {
@@ -4675,6 +4688,26 @@ static void asm_match_instructions(AsmParser* parser)
         for (uint32_t j = 0; j < instruction->request.count; j += 1)
         {
             X86Operand* operand = &instruction->request.operands[j];
+            // A constant used before its .set (#5042): by match time its definition is read, so it folds to
+            // the immediate the defined-before-use path folded at parse time.
+            {
+                AsmExpr* expression = &instruction->expressions[j];
+                if (expression->plus != 0 && parser->symbols[expression->plus].absolute)
+                {
+                    expression->value += parser->symbols[expression->plus].constant;
+                    expression->plus = 0;
+                }
+                if (expression->minus != 0 && parser->symbols[expression->minus].absolute)
+                {
+                    expression->value -= parser->symbols[expression->minus].constant;
+                    expression->minus = 0;
+                }
+                if (operand->symbolic && expression->plus == 0 && expression->minus == 0)
+                {
+                    operand->symbolic = false;
+                    operand->value = expression->value;
+                }
+            }
             if (operand->kind == X86_OPERAND_IMMEDIATE && !operand->symbolic && width != 0 && width <= 8)
             {
                 // GNU integer operands are bit patterns of their destination width. Canonicalize only values in
@@ -4684,10 +4717,6 @@ static void asm_match_instructions(AsmParser* parser)
                 {
                     operand->value -= modulus;
                 }
-            }
-            if (instruction->expressions[j].plus != 0 && parser->symbols[instruction->expressions[j].plus].absolute)
-            {
-                asm_fail(parser, instruction->location, "constant used before its definition is unsupported");
             }
             if (instruction->expressions[j].minus != 0)
             {
@@ -6129,9 +6158,36 @@ static void asm_emit(AsmParser* parser)
         AsmSymbol* symbol = &parser->symbols[i];
         if (symbol->absolute)
         {
-            if (symbol->explicit_binding || symbol->has_size || symbol->group != 0)
+            if (symbol->group != 0)
             {
-                asm_fail(parser, symbol->location, "exported absolute symbols are not supported by the shared object writer");
+                asm_fail(parser, symbol->location, "absolute symbols in a section group are not supported");
+            }
+            else if (symbol->explicit_binding || symbol->has_size || (symbol->flags & BUSTER_LINK_SYMBOL_VISIBILITY) != 0)
+            {
+                // An exported absolute (#5042): a Link symbol of SHN_ABS with its binding, visibility and
+                // size, as GNU as writes it. Implicit absolutes stay the checker's side list below.
+                if (symbol->constant < INT64_MIN || symbol->constant > UINT64_MAX)
+                {
+                    asm_fail(parser, symbol->location, "absolute symbol value doesn't fit 64 bits");
+                }
+                else if (symbol->name.length != 0)
+                {
+                    AsmExpr size = symbol->has_size ? asm_resolve(parser, symbol->size, symbol->location) : (AsmExpr){ 0 };
+                    if (size.plus != 0 || size.minus != 0 || size.value < 0 || size.value > UINT64_MAX)
+                    {
+                        asm_fail(parser, symbol->location, "symbol size must resolve to a nonnegative absolute value");
+                    }
+                    else
+                    {
+                        const NameId name = link_add_name(link, (const uint8_t*)symbol->name.pointer, symbol->name.length);
+                        symbol->link = link_add_symbol(link, name, 0, (uint64_t)symbol->constant, (uint64_t)size.value, symbol->flags,
+                                                       BUSTER_LINK_SOURCE_ABSOLUTE);
+                        if (symbol->link == 0)
+                        {
+                            asm_fail(parser, symbol->location, "absolute symbol is not representable (a TLS or IFUNC absolute?)");
+                        }
+                    }
+                }
             }
             else if (!symbol->internal && symbol->name.length != 0)
             {

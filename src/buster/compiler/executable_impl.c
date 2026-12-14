@@ -9181,14 +9181,14 @@ static bool executable_dynamic_valid(const Link* link, const ExecutableDynamic* 
                                 (dynamic->copy_count == 0 || (dynamic->copies != 0 && dynamic->export_versions != 0 && !dynamic->shared)) &&
                                 !(dynamic->position_dependent && dynamic->shared) &&
                                 dynamic->copy_count <= dynamic->export_count);
-    // A copy is an export defined at the start of a BSS atom of the link, which the loader fills whole: one of the
-    // exports, found 16 at a time.
+    // A copy is an export defined at the start of a BSS or DATA_RELRO atom of the link, which the loader fills
+    // whole (a read-only source's copy goes to DATA_RELRO, #5040): one of the exports, found 16 at a time.
     for (uint32_t c = 0; valid && dynamic != 0 && c < dynamic->copy_count; c += 1)
     {
         const SymbolId copy = dynamic->copies[c];
         const AtomId atom = copy != 0 && copy < link->symbols.count ? link->symbols.atom[copy] : 0;
-        valid = atom != 0 && link->atoms.class[atom] == BUSTER_LINK_CLASS_BSS && link->symbols.value[copy] == 0 && link->symbols.size[copy] != 0 &&
-                link->symbols.size[copy] <= link->atoms.size[atom];
+        valid = atom != 0 && (link->atoms.class[atom] == BUSTER_LINK_CLASS_BSS || link->atoms.class[atom] == BUSTER_LINK_CLASS_DATA_RELRO) &&
+                link->symbols.value[copy] == 0 && link->symbols.size[copy] != 0 && link->symbols.size[copy] <= link->atoms.size[atom];
         bool exported = false;
         for (uint32_t first = 0; valid && !exported && first < dynamic->export_count; first += 16)
         {
