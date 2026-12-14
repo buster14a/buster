@@ -13,12 +13,13 @@ struct AsmTest
     uint64_t failures;
     // The vector path's outputs, folded in order (FNV-1a) while `digesting`: the in-process checks before the file and
     // GNU as checks, on every target but the host's own. With the default seed and fuzz count they must give
-    // BUSTER_ASM_TEST_DIGEST, recorded where the scalar paths gave the same outputs (#2924).
+    // BUSTER_ASM_TEST_DIGEST, recorded where the scalar paths gave the same outputs (#2924; re-recorded for
+    // forward-constant folding, #5042).
     uint64_t digest;
     bool digesting;
 };
 
-#define BUSTER_ASM_TEST_DIGEST 0x081719ee865ef064ull
+#define BUSTER_ASM_TEST_DIGEST 0x8e8d82ffb669ea0bull
 
 static void asm_test_fold(AsmTest* test, const void* bytes, uint64_t size)
 {
@@ -1946,6 +1947,7 @@ static int run_assembler_tests(int count, char** arguments)
                 ".intel_syntax noprefix\n1: inc eax\njne 1b\njmp 2f\n.zero 140\n.balign 32,0\n2: ret\n",
                 ".intel_syntax noprefix\nf: jmp done\n.zero 120\njmp f\n.zero 20\n.p2align 5,0,31\ndone: ret\n",
                 ".intel_syntax noprefix\n.equ amount, 200\n.set n, 3\nadd eax,amount\n.byte n\n.set n,4\n.byte n\n",
+                ".quad x\n.equ x,1\n",
                 ".text\nf: movq %rdi, %rax\naddq $200,%rax\nmovl 4(%rdi,%rcx,4),%edx\nret\n.size f,.-f\n",
                 "shlq %cl,%rax\nshrdq %cl,%rbx,%rax\n",
                 "pushw $200\npushq $200\nretq\n",
@@ -1992,7 +1994,6 @@ static int run_assembler_tests(int count, char** arguments)
                 ".intel_syntax noprefix\ncall 200\n",
                 "jmp 200\n",
                 ".set destination,200\ncall destination\n",
-                ".quad x\n.equ x,1\n",
                 ".local .\n",
                 ".intel_syntax noprefix\nmov ah, r8b\n",
                 ".intel_syntax noprefix\nmov eax, [rax+rsp*2]\n",
@@ -2218,6 +2219,40 @@ static int run_assembler_tests(int count, char** arguments)
         asm_test_check(&test, absolute.error == 0 && absolute.absolute_count == 1 && absolute.absolutes[0].name.length == 1 &&
                                   absolute.absolutes[0].value == 7 && absolute.link.symbols.count == 1,
                        "an absolute symbol is recorded, not linked", absolute.error);
+        // An exported absolute (#5042): a Link symbol of SHN_ABS with its binding, visibility, size and value.
+        const AsmResult exported = asm_test_pair(&test, BUSTER_S8(".globl gx\n.set gx, 0x1234\n.weak wx\n.set wx, 7\n.hidden hx\n.set hx, 8\n.globl szx\n.set szx, 9\n.size szx, 3\n"), 1, 0);
+        {
+            bool gx = false, wx = false, hx = false, szx = false;
+            for (SymbolId s = 1; s < exported.link.symbols.count; s += 1)
+            {
+                const NameId n = exported.link.symbols.name[s];
+                if (n == 0 || exported.link.symbols.source[s] != BUSTER_LINK_SOURCE_ABSOLUTE)
+                {
+                    continue;
+                }
+                const String8 text = { .pointer = (char*)exported.link.names.bytes[n], .length = exported.link.names.length[n] };
+                const uint8_t flags = exported.link.symbols.flags[s];
+                gx = gx || (text.length == 2 && memcmp(text.pointer, "gx", 2) == 0 && exported.link.symbols.value[s] == 0x1234 &&
+                            (flags & BUSTER_LINK_SYMBOL_BINDING) == BUSTER_LINK_SYMBOL_GLOBAL);
+                wx = wx || (text.length == 2 && memcmp(text.pointer, "wx", 2) == 0 && exported.link.symbols.value[s] == 7 &&
+                            (flags & BUSTER_LINK_SYMBOL_BINDING) == BUSTER_LINK_SYMBOL_WEAK);
+                hx = hx || (text.length == 2 && memcmp(text.pointer, "hx", 2) == 0 && exported.link.symbols.value[s] == 8 &&
+                            (flags & BUSTER_LINK_SYMBOL_BINDING) == BUSTER_LINK_SYMBOL_LOCAL &&
+                            (flags & BUSTER_LINK_SYMBOL_VISIBILITY) == BUSTER_LINK_SYMBOL_HIDDEN);
+                szx = szx || (text.length == 3 && memcmp(text.pointer, "szx", 3) == 0 && exported.link.symbols.value[s] == 9 &&
+                              exported.link.symbols.size[s] == 3);
+            }
+            asm_test_check(&test, exported.error == 0 && gx && wx && hx && szx,
+                           "exported absolute symbols link with binding, visibility, size and value", exported.error);
+        }
+        // A constant used before its .set (#5042) folds to its value in the instruction.
+        const AsmResult forward = asm_test_pair(&test, BUSTER_S8(".text\nget: movl $BIG, %eax\nret\n.set BIG, 0x1234\n"), 1, 0);
+        {
+            const uint8_t* bytes = forward.entry_atom != 0 ? forward.link.atoms.bytes[forward.entry_atom] : 0;
+            asm_test_check(&test, forward.error == 0 && bytes != 0 && bytes[0] == 0xb8 && bytes[1] == 0x34 && bytes[2] == 0x12 && bytes[3] == 0 &&
+                                      bytes[4] == 0,
+                           "a forward constant folds into its use", forward.error);
+        }
         asm_test_check(&test, asm_test_pair(&test, BUSTER_S8(".pushsection .note.GNU-stack,\"\",@progbits\n.text\nnop\n"), 1, 0).error == 0,
                        "a pushed non-executable-stack note is the writer's", 0);
         const AsmResult hidden = asm_test_pair(&test, BUSTER_S8(".hidden h\nh: nop\n"), 1, 0);
