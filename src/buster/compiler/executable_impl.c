@@ -12609,12 +12609,9 @@ static bool executable_script_debug_fill(ExecutableScriptLayout* layout)
 {
     const Link* link = layout->link;
     const ExecutableDebugSections* debug = layout->options->debug_sections;
+    const bool active = debug != NULL;
     bool result = !layout->failed;
-    if (debug == NULL)
-    {
-        return result;
-    }
-    if (layout->dyn_entries == NULL && result)
+    if (active && layout->dyn_entries == NULL && result)
     {
         layout->dyn_entries = arena_push(layout->arena, sizeof(uint8_t*) * layout->section_count, 8);
         if (layout->dyn_entries == NULL)
@@ -12627,7 +12624,7 @@ static bool executable_script_debug_fill(ExecutableScriptLayout* layout)
             memset(layout->dyn_entries, 0, sizeof(uint8_t*) * layout->section_count);
         }
     }
-    for (uint32_t kind = 0; result && kind < BUSTER_EXECUTABLE_DEBUG_KINDS; kind += 1)
+    for (uint32_t kind = 0; active && result && kind < BUSTER_EXECUTABLE_DEBUG_KINDS; kind += 1)
     {
         const uint32_t slot = layout->debug_slots[kind];
         if (slot == 0)
