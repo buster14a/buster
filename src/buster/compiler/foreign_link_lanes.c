@@ -1818,16 +1818,17 @@ static void foreign_link_lane(void* argument)
         state->export_versions = 0;
         if (build->result.error == FOREIGN_LINK_ERROR_NONE && runtime_kind_is_dynamic_executable(build->kind) && build->foreign->names.count != 0)
         {
+            foreign_link_version_aliases(build);
             ForeignLink* output = build->output;
             const Foreign* foreign = build->foreign;
-            const uint64_t capacity = (uint64_t)foreign->names.count + output->copy_export_count;
+            const uint64_t capacity = (uint64_t)foreign->names.count + output->copy_export_count + output->version_alias_count;
             state->export_marked = BUSTER_ARENA_PUSH_ARRAY(build->scratch.arena, uint8_t, foreign->names.count);
             state->exports = BUSTER_ARENA_PUSH_ARRAY(build->arena, SymbolId, capacity);
-            state->export_versions = output->copy_export_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(build->arena, uint16_t, capacity) : 0;
+            state->export_versions = output->copy_export_count != 0 || output->dynamic.version_defs != 0 ? BUSTER_ARENA_PUSH_ARRAY(build->arena, uint16_t, capacity) : 0;
             state->canonical_bits = build->kind == RUNTIME_KIND_NO_PIE ?
                                     BUSTER_ARENA_PUSH_ARRAY(build->scratch.arena, uint64_t, (output->link.symbols.count + 63) / 64) :
                                     0;
-            if (state->export_marked == 0 || state->exports == 0 || (output->copy_export_count != 0 && state->export_versions == 0) ||
+            if (state->export_marked == 0 || state->exports == 0 || ((output->copy_export_count != 0 || output->dynamic.version_defs != 0) && state->export_versions == 0) ||
                 (build->kind == RUNTIME_KIND_NO_PIE && state->canonical_bits == 0))
             {
                 build->result.error = FOREIGN_LINK_ERROR_MEMORY;
@@ -1970,7 +1971,7 @@ static void foreign_link_lane(void* argument)
             const Range64 order_range = lane_range(foreign->names.count);
             if (order_range.begin < order_range.end)
             {
-                local_exports = BUSTER_ARENA_PUSH_ARRAY(local_scratch.arena, SymbolId, order_range.end - order_range.begin);
+                local_exports = BUSTER_ARENA_PUSH_ARRAY(local_scratch.arena, SymbolId, order_range.end - order_range.begin + output->version_alias_count);
                 local_ok = local_exports != 0;
                 if (local_ok)
                 {

@@ -3948,7 +3948,7 @@ anywhere.
 #### Streaming, as built
 
 `streaming.c` is the experiment (#88): units of Tier 0's generated programs
-(`tier0_generate.c`), compiled function by function into a static executable
+(`typed_stream_generate.c`), compiled function by function into a static executable
 laid out data first (the headers, `.data`, `.text`, then `.eh_frame_hdr` and
 `.eh_frame` in a read-only segment of their own, then the DWARF), written while
 they compile or once they have, and the same code as a Link through
@@ -4476,6 +4476,15 @@ from the mapped files. Each step is a lane phase (see "Lanes"):
 
 Steps 1–3 and 7 are where most of the foreign path's work is, and where the
 vector kernels go. Steps 4–6 are graph walks bound by memory latency.
+
+#### Writable-and-executable input sections
+
+An input section with `SHF_ALLOC|SHF_WRITE|SHF_EXECINSTR` ("awx", #5022) is
+refused by name (its input and section), in the exact, vector and header
+classifications alike: no output section here is both writable and
+executable, and placing it read-only would silently drop a permission the
+input asked for, as an executable stack's request would be dropped. Keeping
+such a section in an RWE segment is the follow-up.
 
 #### Explicit executable-stack requests in foreign objects
 

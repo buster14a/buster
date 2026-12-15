@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
-// Generated programs for Tier 0's tests and benchmark, until the checker's typed streams (#133) and the random C
-// programs of #142 exist: each program is a set of functions over globals, made from a seed, both as typed streams (what
-// #133 will hand Tier 0) and as C (what clang compiles for the cross-check), so that the two can be run and compared.
+// Generated programs for the typed stream's consumers' tests and benchmarks (#5003: Tier 0's, the IR lowering's, the
+// interpreters', SSA's, Tier 1's, the emitted code's and the unwind tables'; this was tier0_generate.c, and stays where
+// Tier 0 goes, #3817): each program is a set of functions over globals, made from a seed, both as typed streams (what the
+// checker's lowering, #133, hands a code generator) and as C (what clang compiles for the cross-check), so that the two
+// can be run and compared.
 //
 // A function has parameters and locals of every class, address-taken locals and pointers to them and to global arrays,
 // with the `objects` option local arrays and structs (frame objects, some aligned to 16) and pointers into them,
@@ -27,8 +29,8 @@
 //
 // Entry points: tier0_generate_program (the entry it makes last is the function the tests call: uint64_t
 // entry(uint64_t, uint64_t, uint64_t)), and tier0_tables_open and tier0_program_functions (a program's functions as
-// Tier 0 takes them, with abi_assign's locations). tier0_test.c and tier0_benchmark.c include it after tier0.c; every
-// function in it is static.
+// Tier 0 takes them, with abi_assign's locations). Include it after typed_stream.c and calling_convention.c (main.c and
+// tier0_benchmark.c include it after tier0.c); every function in it is static.
 
 #include <stdint.h>
 #include <stdbool.h>
