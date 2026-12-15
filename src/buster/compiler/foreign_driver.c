@@ -378,7 +378,7 @@ static bool foreign_driver_dynamic_list(ForeignDriver* driver, const char* path,
                         }
                         continue;
                     }
-                    uint64_t end = begin;
+                    uint64_t end;
                     if (!quoted)
                     {
                         const uint64_t token_end = begin + token.length;
