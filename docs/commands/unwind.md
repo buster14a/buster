@@ -8,8 +8,9 @@ requirements. [Command index](README.md).
 
 - `src/buster/compiler/unwind_tier0.c` derives fixed-frame CFI descriptions
   from valid Tier 0 records after branch sizing (`unwind_tier0`, an opt-in
-  consumer that does not repeat generic instruction validation), or reads them
-  from the frame Tier 0 published, with no pass over the body
+  consumer that does not repeat generic instruction validation), and
+  `src/buster/compiler/unwind_frame.c` reads them from the frame a `Tier0Code`
+  published, with no pass over the body (#5003 moved it out of Tier 0's files)
   (`unwind_tier0_frame`, #395: frame pointers' too, which the analyzer
   refuses, and realigned frames', whose `and rsp` and base's `mov` it checks;
   `unwind_tier0_frame_tails` with a function's tail calls' teardowns, #147,
