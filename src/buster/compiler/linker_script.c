@@ -168,6 +168,8 @@ typedef struct LinkerScript LinkerScript;
 struct LinkerScript
 {
     String8 entry;
+    // OUTPUT_FORMAT's class: "elf32-i386" (the kernel's setup and realmode scripts) against the default 64-bit.
+    bool elf32;
     LinkerScriptPhdr* phdrs;
     uint32_t phdr_count;
     uint32_t phdr_capacity;
@@ -1512,7 +1514,11 @@ static bool linker_script_parse_top(LinkerScriptParser* parser)
         {
             (void)linker_script_take(&parser->lexer);
             result = linker_script_expect(parser, '(') && linker_script_peek(&parser->lexer) == BUSTER_LINKER_SCRIPT_TOKEN_STRING;
-            if (result && !linker_script_name_is(parser->lexer.text, "elf64-x86-64"))
+            if (result && linker_script_name_is(parser->lexer.text, "elf32-i386"))
+            {
+                parser->script->elf32 = true;
+            }
+            else if (result && !linker_script_name_is(parser->lexer.text, "elf64-x86-64"))
             {
                 linker_script_fail(parser);
                 result = false;
@@ -1590,6 +1596,11 @@ static bool linker_script_parse_top(LinkerScriptParser* parser)
         {
             item.kind = BUSTER_LINKER_SCRIPT_ITEM_ASSIGN;
             result = linker_script_parse_assign(parser, &item.name, &item.plus, &item.expr);
+        }
+        if (result)
+        {
+            // GNU ld tolerates a stray ';' after a top-level statement (ENTRY(...); in the vDSO scripts).
+            (void)linker_script_accept(parser, ';');
         }
         result = result && (!append || linker_script_append_item(parser, &item));
     }

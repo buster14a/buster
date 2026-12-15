@@ -52,6 +52,8 @@ struct ForeignDriver
     bool gc;
     // -r/--relocatable: partial link (foreign_relink.c writes the merged object; no entry or kinds).
     bool relink;
+    // -m elf_i386: a 32-bit output (the inputs are widened at import; the scripted writer emits ELF32).
+    bool elf32;
     bool merge_strings;
     // --no-merge-debug-strings: the debug sections' strings are concatenated, not merged (foreign_debug_strings.c).
     bool concatenate_debug_strings;
@@ -894,6 +896,7 @@ static bool foreign_driver_script(ForeignDriver* driver, const char* path, Arena
         else
         {
             driver->script = script;
+            driver->elf32 = driver->elf32 || script->elf32;
             result = true;
         }
     }
@@ -1345,6 +1348,11 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
             // Accepted without effect (#5034): GNU ld takes it for lld compatibility; undefined version
             // references are already left to the loader here unless --no-undefined-version asked otherwise.
         }
+        else if (strcmp(argument, "--ld-generated-unwind-info") == 0 || strcmp(argument, "--no-ld-generated-unwind-info") == 0)
+        {
+            // Accepted without effect: the kernel's compressed-vmlinux link spells it, and this linker
+            // generates no unwind info of its own for the flag to suppress or keep.
+        }
         else if (strcmp(argument, "--no-undefined-version") == 0)
         {
             // Undefined version needs are refused, with the needed libraries' references (#5034).
@@ -1463,18 +1471,23 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
         {
             driver->incremental = strcmp(argument, "--incremental") == 0;
         }
-        else if (strcmp(argument, "-melf_x86_64") == 0)
+        else if (strcmp(argument, "-melf_x86_64") == 0 || strcmp(argument, "-melf_i386") == 0)
         {
-            // The sole supported emulation, also spelled -m elf_x86_64.
+            // The supported emulations, also spelled -m <emulation>; the last counts.
+            driver->elf32 = strcmp(argument, "-melf_i386") == 0;
         }
         else if (strcmp(argument, "-m") == 0 && i + 1 < argc)
         {
             i += 1;
             const char* keyword = argv[i];
-            valid = strcmp(keyword, "elf_x86_64") == 0;
+            valid = strcmp(keyword, "elf_x86_64") == 0 || strcmp(keyword, "elf_i386") == 0;
             if (!valid)
             {
                 fprintf(stderr, "link-foreign: unsupported option: %s %s\n", argument, keyword);
+            }
+            else
+            {
+                driver->elf32 = strcmp(keyword, "elf_i386") == 0;
             }
         }
         else if (strcmp(argument, "-s") == 0 || strcmp(argument, "--strip-all") == 0)
@@ -1574,6 +1587,11 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
         valid = false;
     }
     // The kind is the relink's own (SHARED at build): -r with -pie/-shared/-dynamic-linker spelling is still -r.
+    if (valid && driver->relink && driver->elf32)
+    {
+        fprintf(stderr, "link-foreign: -r is not taken with -m elf_i386 (the relink writer is ELF64)\n");
+        valid = false;
+    }
     if (valid && driver->relink &&
         (driver->gc || driver->dedup_unwind || driver->merge_strings || driver->incremental || driver->strip_all || driver->strip_debug))
     {
@@ -1606,6 +1624,7 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
         driver->command.wrap = driver->wrap;
         driver->command.wrap_count = driver->wrap_count;
         valid = failure.error == FOREIGN_ERROR_NONE && driver->command.argument_count != 0 && driver->entry.length <= UINT32_MAX;
+        driver->command.elf32 = driver->elf32;
         if (valid && driver->refuse_shlib_undefined)
         {
             driver->command.library_versions = true;
@@ -2909,6 +2928,20 @@ static int foreign_driver_link(ForeignDriverRun* run)
         }
     }
     ends[FOREIGN_DRIVER_STAGE_CONVERT] = foreign_driver_now();
+    if (succeeded && !driver.help)
+    {
+        for (uint32_t id = 1; succeeded && id < foreign.object_count; id += 1)
+        {
+            const ForeignObject* object = &foreign.objects[id];
+            if (object->elf.section_count != 0 && object->elf.is32 != driver.elf32)
+            {
+                const String8 path = foreign.inputs[object->input].path;
+                fprintf(stderr, "link-foreign: %.*s is ELF%d, the output is ELF%d\n", (int)path.length, path.pointer, object->elf.is32 ? 32 : 64,
+                        driver.elf32 ? 32 : 64);
+                succeeded = false;
+            }
+        }
+    }
     if (succeeded && !driver.help && driver.relink)
     {
         const ForeignLinkResult result = foreign_relink_write(&converted, &foreign, driver.output, &arena);
@@ -3066,6 +3099,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
                 .orphan_handling = driver.linker.orphan_handling,
                 .emit_relocs = driver.linker.emit_relocs,
                 .hash_style = driver.linker.hash_style,
+                .elf32 = driver.elf32,
 
                 // The atoms' bytes are the inputs' private mappings: staged, a chunk is patched in a lane's buffer
                 // rather than in pages that each write would copy.

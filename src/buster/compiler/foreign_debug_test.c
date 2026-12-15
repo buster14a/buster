@@ -533,7 +533,7 @@ static void foreign_debug_test_emit_relocs(ForeignTestTally* tally, const char* 
         const int status = arguments != 0 ? object_test_run(arguments, "/dev/null", errors) : 0;
         const String8 bytes = foreign_test_read(arena, output);
         ImportElf elf;
-        bool checked = status == 0 && bytes.pointer != 0 && import_elf(&elf, bytes, ET_DYN).error == IMPORT_ERROR_NONE;
+        bool checked = status == 0 && bytes.pointer != 0 && import_elf(&elf, bytes, ET_DYN, NULL).error == IMPORT_ERROR_NONE;
         bool have_text_rela = false;
         bool have_debug_rela = false;
         bool ordered = true;
@@ -624,7 +624,7 @@ static void foreign_debug_test_relink(ForeignTestTally* tally, const char* direc
     const int status = object_test_run(arguments, "/dev/null", errors);
     const String8 bytes = foreign_test_read(arena, merged);
     ImportElf elf;
-    const bool parsed = bytes.pointer != 0 && import_elf(&elf, bytes, ET_REL).error == IMPORT_ERROR_NONE;
+    const bool parsed = bytes.pointer != 0 && import_elf(&elf, bytes, ET_REL, NULL).error == IMPORT_ERROR_NONE;
     bool have_text = false;
     bool have_debug = false;
     bool ordered = true;
@@ -747,7 +747,7 @@ static void foreign_debug_test_refusals(ForeignTestTally* tally, const char* dir
     // The damaged copy: .debug_info's stream with its middle byte's bits flipped.
     const String8 bytes = foreign_test_read(arena, object);
     ImportElf elf;
-    bool made = bytes.pointer != 0 && import_elf(&elf, bytes, ET_REL).error == IMPORT_ERROR_NONE;
+    bool made = bytes.pointer != 0 && import_elf(&elf, bytes, ET_REL, NULL).error == IMPORT_ERROR_NONE;
     bool damaged_made = false;
     for (uint32_t section = 1; made && section < elf.section_count && !damaged_made; section += 1)
     {
@@ -973,7 +973,7 @@ static bool foreign_debug_test_empty_relocations(const char* object, const char*
 {
     const String8 bytes = foreign_test_read(arena, object);
     ImportElf elf = { 0 };
-    bool result = bytes.pointer != 0 && import_elf(&elf, bytes, ET_REL).error == IMPORT_ERROR_NONE;
+    bool result = bytes.pointer != 0 && import_elf(&elf, bytes, ET_REL, NULL).error == IMPORT_ERROR_NONE;
     uint32_t relocation = 0;
     for (uint32_t section = 1; result && section < elf.section_count; section += 1)
     {
@@ -1896,7 +1896,7 @@ static void foreign_debug_test_fields(ForeignTestTally* tally, const char* direc
             // .rela.debug_aranges' sh_info turned to .debug_info's index.
             const String8 bytes = foreign_test_read(arena, object);
             ImportElf elf = { 0 };
-            assembled = bytes.pointer != 0 && import_elf(&elf, bytes, ET_REL).error == IMPORT_ERROR_NONE;
+            assembled = bytes.pointer != 0 && import_elf(&elf, bytes, ET_REL, NULL).error == IMPORT_ERROR_NONE;
             uint32_t info = 0;
             uint32_t aranges = 0;
             for (uint32_t section = 1; assembled && section < elf.section_count; section += 1)
@@ -2219,7 +2219,7 @@ static void foreign_debug_test_zero_streams(ForeignTestTally* tally, const char*
     const bool assembled = foreign_test_write(source, text, sizeof(text) - 1) && object_test_run(assemble, "/dev/null", errors) == 0;
     const String8 bytes = assembled ? foreign_test_read(arena, object) : (String8){ 0 };
     ImportElf elf = { 0 };
-    bool found = bytes.pointer != 0 && import_elf(&elf, bytes, ET_REL).error == IMPORT_ERROR_NONE;
+    bool found = bytes.pointer != 0 && import_elf(&elf, bytes, ET_REL, NULL).error == IMPORT_ERROR_NONE;
     uint32_t abbrev = 0;
     for (uint32_t section = 1; found && section < elf.section_count; section += 1)
     {
@@ -2324,7 +2324,7 @@ static bool foreign_debug_test_twins(const uint8_t* file, uint64_t length, uint3
 {
     ImportElf elf = { 0 };
     ImportSymbols symbols = { 0 };
-    bool same = import_elf(&elf, (String8){ .pointer = (char*)file, .length = length }, ET_REL).error == IMPORT_ERROR_NONE &&
+    bool same = import_elf(&elf, (String8){ .pointer = (char*)file, .length = length }, ET_REL, NULL).error == IMPORT_ERROR_NONE &&
                 import_symbols(&elf, &symbols).error == IMPORT_ERROR_NONE;
     const Elf64_Shdr header = same ? import_section_header(&elf, relocation) : (Elf64_Shdr){ 0 };
     ForeignObject input = { .elf = elf, .symbols = symbols };
@@ -2624,7 +2624,7 @@ static void foreign_debug_test_kernels_object(ForeignTestTally* tally, const cha
     const String8 bytes = compiled ? foreign_test_read(arena, object) : (String8){ 0 };
     ImportElf elf = { 0 };
     ImportSymbols symbols = { 0 };
-    const bool read = bytes.pointer != 0 && import_elf(&elf, bytes, ET_REL).error == IMPORT_ERROR_NONE && import_symbols(&elf, &symbols).error == IMPORT_ERROR_NONE;
+    const bool read = bytes.pointer != 0 && import_elf(&elf, bytes, ET_REL, NULL).error == IMPORT_ERROR_NONE && import_symbols(&elf, &symbols).error == IMPORT_ERROR_NONE;
     foreign_test_expect(tally, read, "read the kernels' fixture", object);
     ForeignObject input = { .elf = elf, .symbols = symbols };
     uint32_t sections = 0;

@@ -839,6 +839,8 @@ struct ExecutableOptions
     // --hash-style: 0 for .gnu.hash only (the writer's default, as lld writes), 1 for .hash only (SysV),
     // 2 for both (DT_HASH and DT_GNU_HASH), as GNU ld's --hash-style=sysv|both ask.
     uint8_t hash_style;
+    // -m elf_i386: a 32-bit output (the scripted writer's Elf32 emission; inputs were widened at import).
+    bool elf32;
 
     // --emit-relocs: after the layout, write each kept section's imported relocations back as .rela.<name>
     // sections rewritten against the output's symbols (executable_impl.c's script layout). Only fixups imported

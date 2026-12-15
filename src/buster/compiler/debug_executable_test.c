@@ -275,7 +275,7 @@ static bool debug_test_native_write(const char* object_path, const char* executa
     LinkCapacity capacity = { 0 };
     Link link = { 0 };
     ImportObject imported = { 0 };
-    bool ready = object.pointer != 0 && unit->function_count != 0 && import_object_capacity(object, &capacity).error == IMPORT_ERROR_NONE;
+    bool ready = object.pointer != 0 && unit->function_count != 0 && import_object_capacity(object, &capacity, NULL).error == IMPORT_ERROR_NONE;
     ready = ready && link_initialize(&link, &arena, &arena, capacity) &&
             import_object(&link, object, 0, BUSTER_LINK_SOURCE_PROGRAM, &arena, &imported).error == IMPORT_ERROR_NONE && link_check(&link) == LINK_ERROR_NONE;
     SymbolId* functions = BUSTER_ARENA_PUSH_ARRAY(&arena, SymbolId, unit->function_count);
@@ -539,7 +539,7 @@ static bool debug_test_native_units(const char* object_path, const char* executa
     LinkCapacity capacity = { 0 };
     Link link = { 0 };
     ImportObject imported = { 0 };
-    bool ready = object.pointer != 0 && unit_count >= 2 && import_object_capacity(object, &capacity).error == IMPORT_ERROR_NONE;
+    bool ready = object.pointer != 0 && unit_count >= 2 && import_object_capacity(object, &capacity, NULL).error == IMPORT_ERROR_NONE;
     ready = ready && link_initialize(&link, &arena, &arena, capacity) &&
             import_object(&link, object, 0, BUSTER_LINK_SOURCE_PROGRAM, &arena, &imported).error == IMPORT_ERROR_NONE && link_check(&link) == LINK_ERROR_NONE;
     uint32_t total = 0;
@@ -704,7 +704,7 @@ static bool debug_test_object_write(const char* object_path, const char* output_
     LinkCapacity capacity = { 0 };
     Link link = { 0 };
     ImportObject imported = { 0 };
-    bool ready = object.pointer != 0 && unit_count >= 1 && unit_count <= 2 && import_object_capacity(object, &capacity).error == IMPORT_ERROR_NONE;
+    bool ready = object.pointer != 0 && unit_count >= 1 && unit_count <= 2 && import_object_capacity(object, &capacity, NULL).error == IMPORT_ERROR_NONE;
     ready = ready && link_initialize(&link, &arena, &arena, capacity) &&
             import_object(&link, object, 0, BUSTER_LINK_SOURCE_PROGRAM, &arena, &imported).error == IMPORT_ERROR_NONE && link_check(&link) == LINK_ERROR_NONE;
     uint32_t total = 0;

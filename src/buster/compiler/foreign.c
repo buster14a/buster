@@ -235,6 +235,8 @@ struct ForeignCommand
     // -u's names: strong references from the command line, before every input.
     String8* undefined;
     uint32_t undefined_count;
+    // -m elf_i386: the inputs are ELF32 (widened at import) and the output is too.
+    bool elf32;
     // How many records each partition of the exchange aims at: 0 for BUSTER_FOREIGN_PARTITION_RECORDS. The tests take
     // a few, so that small inputs spread over many partitions and lanes.
     uint32_t partition_records;
@@ -2031,7 +2033,7 @@ static bool foreign_synthesize_index(ForeignArchive* archive, const ForeignInput
         {
             ImportElf elf = { 0 };
             ImportSymbols symbols_in = { 0 };
-            const bool readable = import_elf(&elf, bytes, ET_REL).error == IMPORT_ERROR_NONE && import_symbols(&elf, &symbols_in).error == IMPORT_ERROR_NONE &&
+            const bool readable = import_elf(&elf, bytes, ET_REL, NULL).error == IMPORT_ERROR_NONE && import_symbols(&elf, &symbols_in).error == IMPORT_ERROR_NONE &&
                                   symbols_in.section != 0;
             const uint32_t first = readable ? import_section_header(&elf, symbols_in.section).sh_info : 0;
             if (readable && first >= 1 && first <= symbols_in.count)
@@ -3070,7 +3072,7 @@ static bool foreign_headers_vector(ForeignObject* object, Arena* arena, ImportRe
     object->debug_relocations = 0;
     object->debug_relocation_count = 0;
     object->debug_relocations_known = false;
-    const ImportResult opened = import_elf_header(&object->elf, object->bytes, ET_REL, &names);
+    const ImportResult opened = import_elf_header(&object->elf, object->bytes, ET_REL, &names, arena);
     const bool header = opened.error == IMPORT_ERROR_NONE;
     // Without a names' table no name matches; the exact path reports it after the sections, so they are read first.
     const bool named = header && import_elf_names(&object->elf, names);
@@ -5762,7 +5764,7 @@ __attribute__((cold, noinline)) static bool foreign_member_defines_data(const Fo
     }
     ImportElf elf = { 0 };
     ImportSymbols symbols = { 0 };
-    bool readable = error == 0 && import_elf(&elf, bytes, ET_REL).error == IMPORT_ERROR_NONE && import_symbols(&elf, &symbols).error == IMPORT_ERROR_NONE && symbols.section != 0;
+    bool readable = error == 0 && import_elf(&elf, bytes, ET_REL, NULL).error == IMPORT_ERROR_NONE && import_symbols(&elf, &symbols).error == IMPORT_ERROR_NONE && symbols.section != 0;
     const uint32_t first = readable ? import_section_header(&elf, symbols.section).sh_info : 0;
     readable = readable && first >= 1 && first <= symbols.count;
     bool result = false;

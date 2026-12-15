@@ -524,7 +524,7 @@ static String8 asm_round_trip_gnu(AsmTest* test, const char* directory, const ch
     {
         const String8 file = object_test_read_file(&test->vector, object);
         ImportElf elf;
-        okay = import_elf(&elf, file, ET_REL).error == IMPORT_ERROR_NONE;
+        okay = import_elf(&elf, file, ET_REL, NULL).error == IMPORT_ERROR_NONE;
         for (uint32_t index = 1; okay && index < elf.section_count && bytes.length == 0; index += 1)
         {
             const Elf64_Shdr header = import_section_header(&elf, index);
