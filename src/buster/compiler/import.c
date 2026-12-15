@@ -476,6 +476,7 @@ static uint32_t import_elf32_kind(uint32_t type)
     case 2: result = BUSTER_LINK_FIXUP_PC32; break;
     case 3: result = BUSTER_LINK_FIXUP_GOT32; break;
     case 4: result = BUSTER_LINK_FIXUP_CALL; break;
+    case 9: result = BUSTER_LINK_FIXUP_GOTOFF32; break;
     case 10: result = BUSTER_LINK_FIXUP_GOTPC32; break;
     case 14: result = BUSTER_LINK_FIXUP_TPOFF32; break;
     case 15: result = BUSTER_LINK_FIXUP_GOTTPOFF; break;

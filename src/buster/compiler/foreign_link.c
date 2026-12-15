@@ -3175,13 +3175,79 @@ static void foreign_link_dynamic_unmark_copies(const ForeignLink* output, const 
 }
 
 // Appends `canonical`'s .symver alias symbols (#5025) to an exports list being collected.
+// Whether a name survives a version script's globals/locals (a --version-script file's lists, or a script
+// VERSION command's nodes: exact patterns first across nodes, then locals, and any node's locals hide the
+// rest). Unscripted, everything is kept.
+__attribute__((unused)) static bool foreign_link_export_kept(const ForeignLink* output, const uint8_t* name, uint32_t length)
+{
+    bool result = true;
+    const bool scripted = output->version_global_count != 0 || output->version_local_count != 0 || output->version_node_count != 0;
+    if (scripted)
+    {
+        bool decided_global = false;
+        bool decided = foreign_link_pattern_decides(output->version_globals, output->version_global_count, output->version_locals,
+                                                    output->version_local_count, name, length, &decided_global);
+        if (!decided && output->version_node_count != 0)
+        {
+            // pattern_decides wrote *is_global=true on its empty-list tie; the nodes decide afresh below.
+            decided_global = false;
+            bool any_locals = false;
+            for (uint32_t pass = 0; !decided && pass < 2; pass += 1)
+            {
+                for (uint32_t node = 0; !decided && node < output->version_node_count; node += 1)
+                {
+                    const ForeignVersionNode* version_node = &output->version_nodes[node];
+                    for (uint32_t pat = 0; !decided && pat < version_node->global_count; pat += 1)
+                    {
+                        const String8* pattern = &version_node->globals[pat];
+                        bool exact = true;
+                        for (uint32_t at = 0; at < pattern->length; at += 1)
+                        {
+                            exact = exact && pattern->pointer[at] != '*' && pattern->pointer[at] != '?' && pattern->pointer[at] != '[';
+                        }
+                        if ((pass == 0) == exact && foreign_link_pattern_match(name, length, pattern))
+                        {
+                            decided = true;
+                            decided_global = true;
+                        }
+                    }
+                }
+            }
+            for (uint32_t node = 0; node < output->version_node_count; node += 1)
+            {
+                any_locals = any_locals || output->version_nodes[node].local_count != 0;
+            }
+            if (!decided)
+            {
+                for (uint32_t node = 0; !decided && node < output->version_node_count; node += 1)
+                {
+                    const ForeignVersionNode* version_node = &output->version_nodes[node];
+                    for (uint32_t pat = 0; !decided && pat < version_node->local_count; pat += 1)
+                    {
+                        decided = foreign_link_pattern_match(name, length, &version_node->locals[pat]);
+                    }
+                }
+                decided = decided || any_locals;
+            }
+        }
+        result = !decided || decided_global;
+    }
+    return result;
+}
+
 static uint32_t foreign_link_append_aliases(const ForeignLink* output, SymbolId* exports, uint32_t count, SymbolId canonical)
 {
     for (uint32_t a = 0; a < output->version_alias_count; a += 1)
     {
         if (output->version_alias_for[a] == canonical)
         {
-            exports[count++] = output->version_aliases[a];
+            const SymbolId alias = output->version_aliases[a];
+            const NameId named = output->link.symbols.name[alias];
+            if (named == 0 ||
+                foreign_link_export_kept(output, output->link.names.bytes[named], output->link.names.length[named]))
+            {
+                exports[count++] = alias;
+            }
         }
     }
     return count;
@@ -4534,7 +4600,8 @@ static ForeignLinkError foreign_link_static_finish(ForeignLink* output, const Fo
 static ForeignLinkError foreign_link_shared_finish(ForeignLink* output, const Foreign* foreign, Arena* arena, ForeignLinkOptions options)
 {
     const LinkSymbols* symbols = &output->link.symbols;
-    SymbolId* exports = BUSTER_ARENA_PUSH_ARRAY(arena, SymbolId, (uint64_t)foreign->names.count + 1 + output->version_alias_count);
+    SymbolId* exports = BUSTER_ARENA_PUSH_ARRAY(arena, SymbolId,
+                                                 (uint64_t)foreign->names.count + 1 + output->version_alias_count + output->dynamic.version_def_count);
     uint32_t count = 0;
     for (uint32_t at = 0; exports != 0 && at < foreign->names.count; at += 1)
     {
@@ -4544,16 +4611,38 @@ static ForeignLinkError foreign_link_shared_finish(ForeignLink* output, const Fo
         const uint8_t visibility = flags & BUSTER_LINK_SYMBOL_VISIBILITY;
         const bool defined = symbol != 0 && (symbols->atom[symbol] != 0 || symbols->source[symbol] == BUSTER_LINK_SOURCE_ABSOLUTE);
         const bool global = (flags & BUSTER_LINK_SYMBOL_BINDING) != BUSTER_LINK_SYMBOL_LOCAL;
-        const bool scripted = options.version_global_count != 0 || options.version_local_count != 0;
-        bool decided_global = false;
-        const bool decided = foreign_link_pattern_decides(options.version_globals, options.version_global_count, options.version_locals,
-                                                          options.version_local_count, foreign->names.bytes[n], foreign->names.length[n], &decided_global);
-        const bool kept = !scripted || !decided || decided_global;
+        const bool kept = foreign_link_export_kept(output, foreign->names.bytes[n], foreign->names.length[n]);
         if (kept && defined && global && (visibility == BUSTER_LINK_SYMBOL_DEFAULT || visibility == BUSTER_LINK_SYMBOL_PROTECTED))
         {
             exports[count] = symbol;
             count += 1;
             count = foreign_link_append_aliases(output, exports, count, symbol);
+        }
+    }
+    // Each version node's name stands as an absolute symbol at its own version, as GNU ld emits it.
+    for (uint32_t d = 1; exports != 0 && d < output->dynamic.version_def_count; d += 1)
+    {
+        const String8 name = output->dynamic.version_defs[d].name;
+        if (name.length == 0)
+        {
+            continue;
+        }
+        const NameId named = link_add_name_hashed(&output->link, (const uint8_t*)name.pointer, (uint32_t)name.length,
+                                                  link_hash((const uint8_t*)name.pointer, name.length));
+        bool exists = false;
+        for (SymbolId existing = 1; !exists && existing < output->link.symbols.count; existing += 1)
+        {
+            exists = output->link.symbols.name[existing] == named && output->link.symbols.atom[existing] == 0;
+        }
+        if (named != 0 && !exists)
+        {
+            const SymbolId symbol = link_add_symbol(&output->link, named, 0, 0, 0,
+                                                    BUSTER_LINK_SYMBOL_GLOBAL | BUSTER_LINK_SYMBOL_OBJECT, BUSTER_LINK_SOURCE_ABSOLUTE);
+            if (symbol != 0)
+            {
+                output->link.symbols.version[symbol] = (uint16_t)(d + 1);
+                exports[count++] = symbol;
+            }
         }
     }
     output->dynamic.exports = exports;
@@ -4567,7 +4656,7 @@ static ForeignLinkError foreign_link_shared_finish(ForeignLink* output, const Fo
         }
         for (uint32_t e = 0; e < count; e += 1)
         {
-            versions[e] = symbols->version[exports[e]];
+            versions[e] = output->link.symbols.version[exports[e]];
         }
         output->dynamic.export_versions = versions;
     }

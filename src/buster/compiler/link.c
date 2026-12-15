@@ -267,7 +267,9 @@ typedef uint32_t FixupId;
 #define BUSTER_LINK_FIXUP_GOT32 28
 #define BUSTER_LINK_FIXUP_GOTPC32_TLSDESC 29
 #define BUSTER_LINK_FIXUP_TLSDESC_CALL 30
-#define BUSTER_LINK_FIXUP_KINDS 31
+// R_386_GOTOFF (S + A - GOT): only ELF32 import makes it; no 64-bit relocation names it.
+#define BUSTER_LINK_FIXUP_GOTOFF32 31
+#define BUSTER_LINK_FIXUP_KINDS 32
 // A fixup's kind is its BUSTER_LINK_FIXUP_KIND bits, and BUSTER_LINK_FIXUP_WIDE says its addend is in the side table.
 #define BUSTER_LINK_FIXUP_KIND 0x7f
 #define BUSTER_LINK_FIXUP_WIDE 0x80
@@ -490,6 +492,12 @@ static const LinkFixupKind link_fixup_kinds[BUSTER_LINK_FIXUP_KINDS] = {
         .width = 0,
         .pc_relative = false,
         .fields = 0,
+    },
+    [BUSTER_LINK_FIXUP_GOTOFF32] = {
+        .name = "gotoff32",
+        .width = 4,
+        .pc_relative = false,
+        .fields = BUSTER_LINK_FIELDS_ABSOLUTE32,
     },
 };
 
