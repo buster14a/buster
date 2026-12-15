@@ -2856,7 +2856,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
     {
         const ForeignLinkResult result = foreign_relink_write(&converted, &foreign, driver.output, &arena);
         succeeded = result.error == FOREIGN_LINK_ERROR_NONE;
-        if (!succeeded && !driver.quiet)
+        if (!succeeded)
         {
             foreign_driver_link_error(&driver, &foreign, result);
         }
