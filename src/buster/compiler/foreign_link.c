@@ -109,6 +109,9 @@ struct ForeignLink
     // The caller's linker script (ForeignLinkOptions.script), or null: its defined names are absolute here,
     // valued by the writer's scripted layout.
     const LinkerScript* script;
+    // --defsym's definitions (ForeignLinkOptions.defsyms): foreign_link_decide_name reads them (#5034).
+    const ForeignDefsym* defsyms;
+    uint32_t defsym_count;
     // --version-script's named nodes (#5025), borrowed from the options: a definition matching a node's
     // globals exports at index node + 2, and the nodes are the output's version definitions after BASE.
     const ForeignVersionNode* version_nodes;
@@ -204,6 +207,10 @@ struct ForeignLinkOptions
     bool strip_debug;
     bool concatenate_debug_strings;
     bool skip_local_hashes;
+    // --defsym's definitions (#5034), borrowed: an absolute symbol of this value, winning over an object's
+    // own definition of the name, as GNU ld's does.
+    const ForeignDefsym* defsyms;
+    uint32_t defsym_count;
     // -z execstack / -z noexecstack, last of them: 0 unset (a selected input's executable-stack request is
     // refused), 1 the stack is executable, 2 it is not (the option overrides the request) (#5031).
     uint32_t executable_stack;
@@ -945,9 +952,24 @@ static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide
     const String8 name_text = { .pointer = (char*)names->bytes[name], .length = names->length[name] };
     const bool script_plain = script != NULL && resolution != FOREIGN_RESOLUTION_SHARED && linker_script_defines(script, name_text);
     const bool script_provide = script != NULL && !script_plain && !defined && linker_script_provides(script, name_text);
+    // --defsym's definition of this name, if any (the last given): absolute, winning over an object's own
+    // definition and a script's, as GNU ld's does (#5034).
+    uint64_t defsym_value = 0;
+    bool defsym_found = false;
+    for (uint32_t d = output->defsym_count; d != 0 && !defsym_found; d -= 1)
+    {
+        const ForeignDefsym* defsym = &output->defsyms[d - 1];
+        defsym_found = defsym->name.length == names->length[name] && memcmp(defsym->name.pointer, names->bytes[name], defsym->name.length) == 0;
+        defsym_value = defsym_found ? defsym->value : defsym_value;
+    }
     if (names->definitions[name] > 1 && !output->allow_multiple)
     {
         result.error = FOREIGN_LINK_ERROR_DUPLICATE;
+    }
+    else if (defsym_found)
+    {
+        source = BUSTER_LINK_SOURCE_ABSOLUTE;
+        value = defsym_value;
     }
     else if (script_plain || script_provide)
     {
@@ -3399,6 +3421,8 @@ static void foreign_link_build_start(ForeignLinkBuild* build)
     const RuntimeKind kind = build->kind;
     *output = (ForeignLink){ 0 };
     output->script = build->options.script;
+    output->defsyms = build->options.defsyms;
+    output->defsym_count = build->options.defsym_count;
     output->version_nodes = build->options.version_nodes;
     output->version_node_count = build->options.version_node_count;
     output->version_base = build->options.version_base;
