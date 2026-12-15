@@ -1003,12 +1003,14 @@ static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide
     // --defsym's definition of this name, if any (the last given): absolute, winning over an object's own
     // definition and a script's, as GNU ld's does (#5034).
     uint64_t defsym_value = 0;
+    const ForeignDefsym* defsym_found_at = NULL;
     bool defsym_found = false;
     for (uint32_t d = output->defsym_count; d != 0 && !defsym_found; d -= 1)
     {
         const ForeignDefsym* defsym = &output->defsyms[d - 1];
         defsym_found = defsym->name.length == names->length[name] && memcmp(defsym->name.pointer, names->bytes[name], defsym->name.length) == 0;
         defsym_value = defsym_found ? defsym->value : defsym_value;
+        defsym_found_at = defsym_found ? defsym : defsym_found_at;
     }
     if (names->definitions[name] > 1 && !output->allow_multiple)
     {
@@ -1018,6 +1020,112 @@ static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide
     {
         source = BUSTER_LINK_SOURCE_ABSOLUTE;
         value = defsym_value;
+        if (!defsym_found_at->numeric)
+        {
+            // --defsym=ALIAS=TARGET (#5036): follow alias definitions to a number or a defined symbol, whose
+            // winner this name shares (atom, value, size); a cycle or an unresolvable target refuses by name.
+            const ForeignDefsym* at = defsym_found_at;
+            String8 target_text = at->expr;
+            uint32_t hops = 0;
+            while (!at->numeric && hops <= output->defsym_count)
+            {
+                const ForeignDefsym* next = NULL;
+                for (uint32_t d = output->defsym_count; d != 0 && next == NULL; d -= 1)
+                {
+                    if (output->defsyms[d - 1].name.length == target_text.length &&
+                        memcmp(output->defsyms[d - 1].name.pointer, target_text.pointer, target_text.length) == 0)
+                    {
+                        next = &output->defsyms[d - 1];
+                    }
+                }
+                if (next == NULL)
+                {
+                    break;
+                }
+                at = next;
+                target_text = at->expr;
+                hops += 1;
+            }
+            if (at->numeric && hops <= output->defsym_count)
+            {
+                value = at->value;
+            }
+            else if (hops > output->defsym_count)
+            {
+                result.error = FOREIGN_LINK_ERROR_UNSUPPORTED;
+            }
+            else
+            {
+                const uint32_t target = foreign_find_name(foreign, (const uint8_t*)target_text.pointer, target_text.length,
+                                                          link_hash((const uint8_t*)target_text.pointer, target_text.length));
+                const uint32_t target_name = target != 0 ? target - 1 : UINT32_MAX;
+                if (target_name == UINT32_MAX)
+                {
+                    result.error = FOREIGN_LINK_ERROR_UNDEFINED;
+                }
+                else
+                {
+                    const uint8_t target_resolution = names->resolution[target_name];
+                    if (target_resolution == FOREIGN_RESOLUTION_STRONG || target_resolution == FOREIGN_RESOLUTION_WEAK)
+                    {
+                        const ForeignWinnerMeta winner = names->winner[target_name];
+                        value = winner.value;
+                        size = winner.size;
+                        object_id = winner.object;
+                        if (winner.object != 0 && winner.section < output->objects[winner.object].section_count)
+                        {
+                            atom = output->objects[winner.object].section_atoms[winner.section];
+                        }
+                        // A defined target's alias is that definition (its atom and offset), as GNU ld emits
+                        // it section-relative; an absolute target's alias stays absolute.
+                        source = atom != 0 ? BUSTER_LINK_SOURCE_FOREIGN_OBJECT : BUSTER_LINK_SOURCE_ABSOLUTE;
+                    }
+                    else
+                    {
+                        result.error = FOREIGN_LINK_ERROR_UNSUPPORTED;
+                    }
+                }
+            }
+        }
+    }
+    else if (script_assigns && script_assignment->expr.length != 0)
+    {
+        // An implicit script's symbol-valued assignment (#5036): alias the target's winner, as --defsym does.
+        const uint32_t target = foreign_find_name(foreign, (const uint8_t*)script_assignment->expr.pointer, script_assignment->expr.length,
+                                                  link_hash((const uint8_t*)script_assignment->expr.pointer, script_assignment->expr.length));
+        const uint32_t target_name = target != 0 ? target - 1 : UINT32_MAX;
+        const uint8_t target_resolution = target_name != UINT32_MAX ? names->resolution[target_name] : FOREIGN_RESOLUTION_UNDEFINED;
+        if (target_resolution == FOREIGN_RESOLUTION_STRONG || target_resolution == FOREIGN_RESOLUTION_WEAK)
+        {
+            const ForeignWinnerMeta winner = names->winner[target_name];
+            source = BUSTER_LINK_SOURCE_ABSOLUTE;
+            value = winner.value;
+            size = winner.size;
+            object_id = winner.object;
+            if (winner.object != 0 && winner.section < output->objects[winner.object].section_count)
+            {
+                atom = output->objects[winner.object].section_atoms[winner.section];
+                source = atom != 0 ? BUSTER_LINK_SOURCE_FOREIGN_OBJECT : BUSTER_LINK_SOURCE_ABSOLUTE;
+            }
+        }
+        else
+        {
+            result.error = FOREIGN_LINK_ERROR_UNSUPPORTED;
+        }
+        if (defined)
+        {
+            const ForeignWinnerMeta winner = names->winner[name];
+            const uint8_t type = ELF64_ST_TYPE(winner.info);
+            flags = (uint8_t)(BUSTER_LINK_SYMBOL_GLOBAL | (type == STT_COMMON ? BUSTER_LINK_SYMBOL_OBJECT : type));
+            if (script_assignment->expr.length == 0)
+            {
+                size = winner.size;
+            }
+            if (script_assignment->expr.length == 0)
+            {
+                object_id = winner.object;
+            }
+        }
     }
     else if (script_assigns)
     {

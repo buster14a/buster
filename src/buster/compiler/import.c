@@ -320,6 +320,9 @@ struct ImportScriptAssignment
     uint64_t value;
     bool provide;
     bool hidden;
+    // A symbol-valued right-hand side (`alias = dupfn;`, `x = ABSOLUTE(dupfn);`): the target's name, valued
+    // by the conversion at the target's definition (#5036). Empty for a folded constant.
+    String8 expr;
 };
 struct ImportScript
 {
@@ -992,6 +995,7 @@ typedef enum ImportPattern
     IMPORT_PATTERN_GNU_STACK,
     IMPORT_PATTERN_DOT,
     IMPORT_PATTERN_NOTE,
+    IMPORT_PATTERN_COVERAGE,
     IMPORT_PATTERNS,
 } ImportPattern;
 
@@ -1011,6 +1015,7 @@ static const char import_section_patterns[IMPORT_PATTERNS][BUSTER_IMPORT_PATTERN
     [IMPORT_PATTERN_GNU_STACK] = ".note.GNU-stack",
     [IMPORT_PATTERN_DOT] = ".",
     [IMPORT_PATTERN_NOTE] = ".note",
+    [IMPORT_PATTERN_COVERAGE] = "__llvm_cov",
 };
 
 static const uint8_t import_section_pattern_bytes[IMPORT_PATTERNS] = {
@@ -1029,6 +1034,7 @@ static const uint8_t import_section_pattern_bytes[IMPORT_PATTERNS] = {
     [IMPORT_PATTERN_GNU_STACK] = sizeof(".note.GNU-stack"),
     [IMPORT_PATTERN_DOT] = sizeof(".") - 1,
     [IMPORT_PATTERN_NOTE] = sizeof(".note") - 1,
+    [IMPORT_PATTERN_COVERAGE] = sizeof("__llvm_cov") - 1,
 };
 
 // 0xff in each of the first `bytes` of a pattern's 16 bytes: the bytes of a name the vector passes compare with it.
@@ -1070,6 +1076,7 @@ static const uint8_t import_section_pattern_masks[IMPORT_PATTERNS][BUSTER_IMPORT
     [IMPORT_PATTERN_GNU_STACK] = BUSTER_IMPORT_PATTERN_MASK(sizeof(".note.GNU-stack")),
     [IMPORT_PATTERN_DOT] = BUSTER_IMPORT_PATTERN_MASK(sizeof(".") - 1),
     [IMPORT_PATTERN_NOTE] = BUSTER_IMPORT_PATTERN_MASK(sizeof(".note") - 1),
+    [IMPORT_PATTERN_COVERAGE] = BUSTER_IMPORT_PATTERN_MASK(sizeof("__llvm_cov") - 1),
 };
 
 // A section without an init or fini array's priority.
@@ -1123,6 +1130,13 @@ static uint8_t import_section_class(const Elf64_Shdr* header, String8 name, bool
     {
         // An allocated note (#4993): rodata bytes (its atom keeps SHT_NOTE type, as the scripted path's do),
         // so symbols defined in it resolve; a non-allocated note falls to the dropped branch below.
+        result = BUSTER_LINK_CLASS_RODATA;
+    }
+    else if (type == SHT_PROGBITS && name.length >= 10 && memcmp(name.pointer, "__llvm_cov", 10) == 0)
+    {
+        // Coverage mapping sections (#5069): non-alloc, but they carry defined symbols (__covrec) and
+        // relocations the link resolves; as rodata atoms they keep their name for the scripted layout
+        // (the fixed layout folds them into .rodata, where llvm-cov cannot find them by name).
         result = BUSTER_LINK_CLASS_RODATA;
     }
     else if (type == SHT_GROUP || !allocated || type == SHT_NOTE || type == BUSTER_IMPORT_SHT_GNU_SFRAME || import_equal(name, import_section_patterns[IMPORT_PATTERN_SFRAME]))
@@ -2380,6 +2394,15 @@ static __m512i import_name_matches(__m512i first, __m512i second)
     const uint32_t special_c1 = (1u << ('c' - 'c')) | (1u << ('d' - 'c')) | (1u << ('e' - 'c')) |
                                 (1u << ('f' - 'c')) | (1u << ('i' - 'c')) | (1u << ('n' - 'c')) | (1u << ('s' - 'c'));
     const __mmask8 special_cand = dot_lanes & _mm256_test_epi32_mask(_mm256_srlv_epi32(_mm256_set1_epi32((int)special_c1), idx), _mm256_set1_epi32(1));
+    {
+        // Coverage mapping names (__llvm_cov*): no leading dot, so outside the special_cand gate below.
+        const __mmask8 m_cov = _mm512_cmpeq_epi64_mask(first, _mm512_set1_epi64((int64_t)0x635f6d766c6c5f5fll)) &
+                               _mm512_cmpeq_epi64_mask(_mm512_and_si512(second, _mm512_set1_epi64(0xffffll)), _mm512_set1_epi64(0x766fll));
+        if (m_cov != 0)
+        {
+            result = import_apply_pattern(result, first, second, IMPORT_PATTERN_COVERAGE);
+        }
+    }
     if (__builtin_expect(special_cand != 0, 0))
     {
         const __m256i p3 = _mm256_and_si256(low32, _mm256_set1_epi32(0xffffff));
@@ -2571,8 +2594,10 @@ static bool import_vector_sections_mode(Link* link, const ImportElf* elf, uint32
             unsupported = ~excluded & (import_lanes_equal(type, SHT_REL) |
                                        // A writable+executable section is refused, as the exact pass refuses it (#5022).
                                        (import_lanes_have(flags, SHF_ALLOC) & import_lanes_have(flags, SHF_WRITE) & import_lanes_have(flags, SHF_EXECINSTR) & contents));
-            const uint32_t dropped = excluded | ~import_lanes_have(flags, SHF_ALLOC) | group | import_lanes_equal(type, BUSTER_IMPORT_SHT_GNU_SFRAME) |
-                                     matches[IMPORT_PATTERN_SFRAME];
+            const uint32_t coverage = active & import_lanes_equal(type, SHT_PROGBITS) & ~excluded & matches[IMPORT_PATTERN_COVERAGE];
+            const uint32_t dropped = (excluded | ~import_lanes_have(flags, SHF_ALLOC) | group |
+                                      import_lanes_equal(type, BUSTER_IMPORT_SHT_GNU_SFRAME) | matches[IMPORT_PATTERN_SFRAME]) &
+                                     ~coverage;
             // import_section_class's order: each mask takes its lanes from what the ones before it left.
             left = active & ~unsupported & ~dropped;
             no_contents = left & ~contents;
@@ -4321,6 +4346,9 @@ static __attribute__((noinline)) ImportResult import_vector_relocations_refusal(
         last_end = _mm512_permutexvar_epi64(_mm512_set1_epi64((long long)n - 1), end);
         added += n;
         wide += (uint32_t)__builtin_popcount(wides);
+    }
+    if (sorted.entries != 0 && refused == UINT64_MAX && sorted.far != UINT64_MAX)
+    {
     }
     if (sorted.entries != 0 && refused == UINT64_MAX && sorted.far != UINT64_MAX)
     {
@@ -7209,6 +7237,80 @@ static void import_scan_assignment(ImportScriptScan* scan, String8 name, bool pr
     else
     {
         scan->position += oplen;
+        if (strcmp(op, "=") == 0)
+        {
+            // A lone symbol (optionally ABSOLUTE-wrapped) the scan has not folded to a constant: record it
+            // by name for the conversion to alias (#5036).
+            import_scan_skip(scan);
+            const uint64_t expr_start = scan->position;
+            bool absolute_wrap = false;
+            if (scan->bytes.length - scan->position >= 9 && memcmp(scan->bytes.pointer + scan->position, "ABSOLUTE(", 9) == 0)
+            {
+                absolute_wrap = true;
+                scan->position += 9;
+                import_scan_skip(scan);
+            }
+            uint64_t end_of_name = scan->position;
+            while (end_of_name < scan->bytes.length)
+            {
+                const char c = scan->bytes.pointer[end_of_name];
+                if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '$'))
+                {
+                    break;
+                }
+                end_of_name += 1;
+            }
+            bool found_constant = false;
+            (void)import_scan_seen(scan, (String8){ .pointer = (char*)scan->bytes.pointer + scan->position, .length = end_of_name - scan->position }, &found_constant);
+            const char first_char = scan->position < end_of_name ? scan->bytes.pointer[scan->position] : 0;
+            const bool identifier_start = (first_char >= 'A' && first_char <= 'Z') || (first_char >= 'a' && first_char <= 'z') || first_char == '_' ||
+                                          first_char == '.' || first_char == '$';
+            if (identifier_start && end_of_name > scan->position && !found_constant)
+            {
+                uint64_t after = end_of_name;
+                if (absolute_wrap)
+                {
+                    while (after < scan->bytes.length && (scan->bytes.pointer[after] == ' ' || scan->bytes.pointer[after] == '\t'))
+                    {
+                        after += 1;
+                    }
+                    if (after < scan->bytes.length && scan->bytes.pointer[after] == ')')
+                    {
+                        after += 1;
+                    }
+                    else
+                    {
+                        absolute_wrap = false;
+                    }
+                }
+                {
+                    uint64_t terminator = after;
+                    while (terminator < scan->bytes.length &&
+                           (scan->bytes.pointer[terminator] == ' ' || scan->bytes.pointer[terminator] == '\t' || scan->bytes.pointer[terminator] == '\r'))
+                    {
+                        terminator += 1;
+                    }
+                    // Only a lone identifier (plus the optional wrap) terminated by ';' or the line counts.
+                    const bool lone = terminator >= scan->bytes.length || scan->bytes.pointer[terminator] == ';' ||
+                                      scan->bytes.pointer[terminator] == '\n' || scan->bytes.pointer[terminator] == ')';
+                    if (lone)
+                    {
+                        String8 expr = { .pointer = (char*)scan->bytes.pointer + scan->position, .length = end_of_name - scan->position };
+                        if (slot != NULL)
+                        {
+                            *slot = (ImportScriptAssignment){ .name = name, .value = 0, .provide = provide, .hidden = hidden, .expr = expr };
+                        }
+                        scan->position = terminator;
+                        if (scan->position < scan->bytes.length && scan->bytes.pointer[scan->position] == ';')
+                        {
+                            scan->position += 1;
+                        }
+                        return;
+                    }
+                    scan->position = expr_start;
+                }
+            }
+        }
         const uint64_t value = import_scan_expression(scan);
         uint64_t combined = value;
         bool failed = false;

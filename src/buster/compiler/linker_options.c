@@ -104,14 +104,14 @@ struct LinkerOptions
 // when it is no such spelling, or would not fit).
 static const char* const linker_options_long_names[] = {
     "allow-shlib-undefined", "as-needed", "build-id", "dedup-unwind", "disable-new-dtags", "discard-none",
-    "dynamic-linker", "dynamic-list", "eh-frame-hdr", "enable-new-dtags", "end-group", "entry", "export-dynamic", "export-dynamic-symbol",
+    "defsym", "dynamic-linker", "dynamic-list", "eh-frame-hdr", "enable-new-dtags", "end-group", "entry", "export-dynamic", "export-dynamic-symbol",
     "export-dynamic-symbol-list", "fatal-warnings",
     "gc-sections", "hash-style", "help", "incremental", "lanes", "merge-debug-strings", "merge-strings",
     "no-allow-shlib-undefined", "no-as-needed", "no-dedup-unwind", "no-dynamic-linker", "no-gc-sections",
     "no-incremental", "no-merge-debug-strings", "no-merge-strings", "no-undefined", "no-warn-rwx-segments",
     "no-whole-archive", "plugin", "plugin-opt", "pop-state", "push-state", "scalar", "script", "soname",
     "start-group", "startup-applies-irelative", "strip-all", "strip-debug", "sysroot", "time", "undefined",
-    "version-script", "whole-archive",
+    "version-script", "whole-archive", "wrap",
 };
 
 static const char* linker_options_single_dash(const char* argument, Arena* arena)

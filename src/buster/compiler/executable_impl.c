@@ -10815,7 +10815,10 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
     const AtomId entry_atom = entry != 0 && entry < link->symbols.count ? link->symbols.atom[entry] : 0;
     // A shared library needs none: without one, its e_entry is 0, as lld's is without _start.
     const bool library = dynamic && dynamic_options->shared;
-    if (ok && lane == 0 && (entry != 0 || !library) && (entry_atom == 0 || link->atoms.class[entry_atom] != BUSTER_LINK_CLASS_TEXT))
+    // An absolute entry symbol (a numeric -e ADDRESS, #5034) is its own value, with no atom to classify.
+    const bool entry_absolute = entry != 0 && entry < link->symbols.count && link->symbols.atom[entry] == 0 &&
+                                link->symbols.source[entry] == BUSTER_LINK_SOURCE_ABSOLUTE;
+    if (ok && lane == 0 && (entry != 0 || !library) && !entry_absolute && (entry_atom == 0 || link->atoms.class[entry_atom] != BUSTER_LINK_CLASS_TEXT))
     {
         const uint64_t value = entry_atom == 0 ? 0 : link->atoms.class[entry_atom];
         executable_lane_fail_detail(executable_error(shared, EXECUTABLE_PHASE_COUNT, lane, lanes), EXECUTABLE_ERROR_ENTRY,
@@ -11173,7 +11176,12 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
     }
     if (ok && lane == 0)
     {
-        executable_write_headers(&shared->headers, layout, entry_atom != 0 ? link->atoms.address[entry_atom] + link->symbols.value[entry] : 0, (uint32_t)totals.verneed_files,
+        executable_write_headers(&shared->headers, layout,
+                                 entry_atom != 0 ? link->atoms.address[entry_atom] + link->symbols.value[entry]
+                                                 : entry < link->symbols.count && link->symbols.source[entry] == BUSTER_LINK_SOURCE_ABSOLUTE
+                                                       ? link->symbols.value[entry] - layout->base
+                                                       : 0,
+                                 (uint32_t)totals.verneed_files,
                              (uint32_t)totals.version_defs);
     }
     lane_sync();

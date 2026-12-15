@@ -979,6 +979,8 @@ static bool foreign_driver_links_shared(char* const* inputs, uint32_t count)
     return result;
 }
 
+static bool foreign_driver_entry_is_number(const ForeignDriver* driver, uint64_t* address);
+
 static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** argv, Arena* arena)
 {
     *driver = (ForeignDriver){
@@ -1247,15 +1249,29 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
         }
         else if (strcmp(argument, "--defsym") == 0 || foreign_starts_with(argument, "--defsym="))
         {
-            // --defsym=SYMBOL=VALUE (#5034): a numeric value (decimal or 0x, as GNU ld's scanner takes them);
-            // a symbol expression is refused by name until the conversion can value it.
+            // --defsym=SYMBOL=VALUE (#5034): a numeric value (decimal or 0x, as GNU ld's scanner takes them),
+            // or a symbol name the definition aliases (resolved by the conversion, #5036's shape).
             const char* equals = strchr(argument, '=');
             const char* text = equals != 0 ? equals + 1 : i + 1 < argc ? argv[++i] : 0;
             const char* split = text != 0 ? strchr(text, '=') : 0;
             char* end = NULL;
             const uint64_t value = split != 0 ? strtoull(split + 1, &end, 0) : 0;
-            const bool numeric = split != 0 && split != text && split[1] != '-' && end != split + 1 && end != NULL && *end == 0;
-            valid = numeric;
+            bool numeric = split != 0 && split != text && split[1] != '-' && end != split + 1 && end != NULL && *end == 0;
+            bool symbol_expr = false;
+            if (!numeric && split != NULL && split != text && split[1] != 0)
+            {
+                symbol_expr = true;
+                for (const char* at = split + 1; *at != 0; at += 1)
+                {
+                    const char c = *at;
+                    symbol_expr = symbol_expr &&
+                                  ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '$');
+                }
+                const char first = split[1];
+                symbol_expr = symbol_expr &&
+                              ((first >= 'A' && first <= 'Z') || (first >= 'a' && first <= 'z') || first == '_' || first == '.' || first == '$');
+            }
+            valid = numeric || symbol_expr;
             if (valid && driver->defsym_count == driver->defsym_capacity)
             {
                 const uint32_t capacity = driver->defsym_capacity != 0 ? driver->defsym_capacity * 2 : 8;
@@ -1276,11 +1292,13 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
                 driver->defsyms[driver->defsym_count++] = (ForeignDefsym){
                     .name = { .pointer = (char*)text, .length = (uint32_t)(split - text) },
                     .value = value,
+                    .expr = { .pointer = (char*)split + 1, .length = (uint32_t)strlen(split + 1) },
+                    .numeric = numeric,
                 };
             }
             else
             {
-                fprintf(stderr, "link-foreign: unsupported --defsym '%s': only SYMBOL=number is taken\n", text != NULL ? text : "");
+                fprintf(stderr, "link-foreign: unsupported --defsym '%s': SYMBOL=number or SYMBOL=symbol is taken\n", text != NULL ? text : "");
             }
         }
         else if (strcmp(argument, "--wrap") == 0 || foreign_starts_with(argument, "--wrap="))
@@ -1690,7 +1708,8 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
         }
         // The shared default entry is no forced reference: under -z defs an undefined _start there is no error,
         // and a defined one (the loader's own) is a regular definition already.
-        if (valid && driver->entry.length != 0 && (driver->entry_given || driver->kind != RUNTIME_KIND_SHARED))
+        if (valid && driver->entry.length != 0 && (driver->entry_given || driver->kind != RUNTIME_KIND_SHARED) &&
+            !foreign_driver_entry_is_number(driver, NULL))
         {
             // foreign_arguments reserves count + 1 entries, leaving room for the entry's forced reference.
             driver->command.undefined[driver->command.undefined_count] = driver->entry;
@@ -1701,11 +1720,211 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
 }
 #endif
 
+// Whether the -e text is a numeric entry address rather than a symbol name (#5034).
+static bool foreign_driver_entry_is_number(const ForeignDriver* driver, uint64_t* address)
+{
+    bool result = false;
+    if (driver->entry_given && driver->entry.length != 0)
+    {
+        char* end = NULL;
+        const uint64_t value = strtoull(driver->entry.pointer, &end, 0);
+        result = end != driver->entry.pointer && end != NULL && (uint64_t)(end - driver->entry.pointer) == driver->entry.length;
+        if (result && address != NULL)
+        {
+            *address = value;
+        }
+    }
+    return result;
+}
+
+// The link symbol named `bytes` (by content), or 0: link_add_name_hashed never deduplicates, so callers
+// that intern a name the conversion may already have placed must look it up by content first.
+static SymbolId foreign_driver_find_symbol(const Link* link, const uint8_t* bytes, uint32_t length)
+{
+    SymbolId result = 0;
+    const uint64_t hash = link_hash(bytes, length);
+    for (SymbolId symbol = 1; result == 0 && symbol < link->symbols.count; symbol += 1)
+    {
+        const NameId named = link->symbols.name[symbol];
+        if (named != 0 && link->names.hash[named] == hash && link->names.length[named] == length &&
+            memcmp(link->names.bytes[named], bytes, length) == 0)
+        {
+            result = symbol;
+        }
+    }
+    return result;
+}
+
+// --defsym definitions no input referenced still stand as symbols (GNU ld emits them): numeric ones absolute,
+// alias ones at their target's place. Referenced ones were decided during conversion.
+static bool foreign_driver_defsyms_materialize(const ForeignDriver* driver, const Foreign* foreign, ForeignLink* converted)
+{
+    Link* link = &converted->link;
+    for (uint32_t d = 0; d < driver->defsym_count; d += 1)
+    {
+        const ForeignDefsym* defsym = &driver->defsyms[d];
+        bool exists = foreign_driver_find_symbol(link, (const uint8_t*)defsym->name.pointer, defsym->name.length) != 0;
+        const NameId named =
+            exists ? 0 : link_add_name_hashed(link, (const uint8_t*)defsym->name.pointer, defsym->name.length,
+                                              link_hash((const uint8_t*)defsym->name.pointer, defsym->name.length));
+        if (exists || named == 0)
+        {
+            continue;
+        }
+        uint64_t value = defsym->value;
+        AtomId atom = 0;
+        uint64_t size = 0;
+        uint8_t source = BUSTER_LINK_SOURCE_ABSOLUTE;
+        bool usable = defsym->numeric;
+        if (!usable)
+        {
+            const ForeignDefsym* at = defsym;
+            String8 target_text = at->expr;
+            uint32_t hops = 0;
+            while (!at->numeric && hops <= driver->defsym_count)
+            {
+                const ForeignDefsym* next = NULL;
+                for (uint32_t q = driver->defsym_count; q != 0 && next == NULL; q -= 1)
+                {
+                    if (driver->defsyms[q - 1].name.length == target_text.length &&
+                        memcmp(driver->defsyms[q - 1].name.pointer, target_text.pointer, target_text.length) == 0)
+                    {
+                        next = &driver->defsyms[q - 1];
+                    }
+                }
+                if (next == NULL)
+                {
+                    break;
+                }
+                at = next;
+                target_text = at->expr;
+                hops += 1;
+            }
+            if (at->numeric && hops <= driver->defsym_count)
+            {
+                value = at->value;
+                usable = true;
+            }
+            else if (hops <= driver->defsym_count)
+            {
+                const uint32_t target_named = foreign_find_name(foreign, (const uint8_t*)target_text.pointer, target_text.length,
+                                                                link_hash((const uint8_t*)target_text.pointer, target_text.length));
+                const SymbolId target = target_named != 0 ? converted->names[target_named - 1] : 0;
+                if (target != 0 && target < link->symbols.count)
+                {
+                    value = link->symbols.value[target];
+                    size = link->symbols.size[target];
+                    atom = link->symbols.atom[target];
+                    source = link->symbols.source[target] == BUSTER_LINK_SOURCE_ABSOLUTE ? BUSTER_LINK_SOURCE_ABSOLUTE
+                                                                                         : BUSTER_LINK_SOURCE_FOREIGN_OBJECT;
+                    usable = true;
+                }
+            }
+        }
+        if (usable)
+        {
+            (void)link_add_symbol(link, named, atom, value, size, BUSTER_LINK_SYMBOL_GLOBAL | BUSTER_LINK_SYMBOL_NOTYPE, source);
+        }
+        else
+        {
+            // GNU ld refuses an alias whose target the link does not define, referenced or not.
+            const ForeignDefsym* at = defsym;
+            String8 target_text = at->expr;
+            uint32_t hops = 0;
+            while (!at->numeric && hops <= driver->defsym_count)
+            {
+                const ForeignDefsym* next = NULL;
+                for (uint32_t q = driver->defsym_count; q != 0 && next == NULL; q -= 1)
+                {
+                    if (driver->defsyms[q - 1].name.length == target_text.length &&
+                        memcmp(driver->defsyms[q - 1].name.pointer, target_text.pointer, target_text.length) == 0)
+                    {
+                        next = &driver->defsyms[q - 1];
+                    }
+                }
+                if (next == NULL)
+                {
+                    break;
+                }
+                at = next;
+                target_text = at->expr;
+                hops += 1;
+            }
+            fprintf(stderr, "link-foreign: --defsym: %s: undefined symbol `%.*s' referenced in expression\n",
+                    hops > driver->defsym_count ? "cyclic" : "unsupported", (int)target_text.length, target_text.pointer);
+            return false;
+        }
+    }
+    // Unreferenced plain (or HIDDEN) implicit-script assignments stand as symbols too, as GNU ld emits them
+    // (a PROVIDE's does not, unreferenced); an INCLUDEd script's assignments arrive here merged (#5036).
+    for (uint32_t a = 0; a < foreign->script_assignment_count; a += 1)
+    {
+        const ImportScriptAssignment* assignment = &foreign->script_assignments[a];
+        if (assignment->provide || assignment->name.length == 0 ||
+            foreign_driver_find_symbol(link, (const uint8_t*)assignment->name.pointer, assignment->name.length) != 0)
+        {
+            continue;
+        }
+        uint64_t value = assignment->value;
+        AtomId atom = 0;
+        uint64_t size = 0;
+        uint8_t source = BUSTER_LINK_SOURCE_ABSOLUTE;
+        bool usable = assignment->expr.length == 0;
+        if (!usable)
+        {
+            const uint32_t target_named = foreign_find_name(foreign, (const uint8_t*)assignment->expr.pointer, assignment->expr.length,
+                                                            link_hash((const uint8_t*)assignment->expr.pointer, assignment->expr.length));
+            const SymbolId target = target_named != 0 ? converted->names[target_named - 1] : 0;
+            if (target != 0 && target < link->symbols.count)
+            {
+                value = link->symbols.value[target];
+                size = link->symbols.size[target];
+                atom = link->symbols.atom[target];
+                source = link->symbols.source[target] == BUSTER_LINK_SOURCE_ABSOLUTE ? BUSTER_LINK_SOURCE_ABSOLUTE
+                                                                                     : BUSTER_LINK_SOURCE_FOREIGN_OBJECT;
+                usable = true;
+            }
+        }
+        if (usable)
+        {
+            const NameId named = link_add_name_hashed(link, (const uint8_t*)assignment->name.pointer, assignment->name.length,
+                                                      link_hash((const uint8_t*)assignment->name.pointer, assignment->name.length));
+            if (named != 0)
+            {
+                const uint16_t flags = (uint16_t)((assignment->hidden ? BUSTER_LINK_SYMBOL_LOCAL : BUSTER_LINK_SYMBOL_GLOBAL) |
+                                                  BUSTER_LINK_SYMBOL_NOTYPE);
+                (void)link_add_symbol(link, named, atom, value, size, flags, source);
+            }
+        }
+    }
+    return true;
+}
+
 static SymbolId foreign_driver_entry(const ForeignDriver* driver, const Foreign* foreign, const ForeignLink* converted)
 {
     const uint64_t hash = link_hash((const uint8_t*)driver->entry.pointer, driver->entry.length);
     const uint32_t name = driver->entry.length != 0 ? foreign_find_name(foreign, (const uint8_t*)driver->entry.pointer, (uint32_t)driver->entry.length, hash) : 0;
-    const SymbolId symbol = name != 0 ? converted->names[name - 1] : 0;
+    SymbolId symbol = name != 0 ? converted->names[name - 1] : 0;
+    if (symbol == 0 && driver->entry_given && driver->entry.length != 0)
+    {
+        // -e ADDRESS (#5034): a numeric entry point is an absolute symbol at that address, created here.
+        char* end = NULL;
+        const uint64_t address = strtoull(driver->entry.pointer, &end, 0);
+        if (end != driver->entry.pointer && end != NULL && (uint64_t)(end - driver->entry.pointer) == driver->entry.length)
+        {
+            Link* link = (Link*)&converted->link;
+            symbol = foreign_driver_find_symbol(link, (const uint8_t*)driver->entry.pointer, (uint32_t)driver->entry.length);
+            if (symbol == 0)
+            {
+                const NameId named = link_add_name_hashed(link, (const uint8_t*)driver->entry.pointer, (uint32_t)driver->entry.length, hash);
+                if (named != 0)
+                {
+                    symbol = link_add_symbol(link, named, 0, address, 0, BUSTER_LINK_SYMBOL_GLOBAL | BUSTER_LINK_SYMBOL_NOTYPE,
+                                             BUSTER_LINK_SOURCE_ABSOLUTE);
+                }
+            }
+        }
+    }
     // A shared library without -e takes the default entry only where a kept definition gives it an atom; an
     // undefined _start there is no entry point, as it was when the name was cleared outright.
     const bool shared_default = driver->kind == RUNTIME_KIND_SHARED && !driver->entry_given;
@@ -2840,7 +3059,10 @@ static int foreign_driver_link(ForeignDriverRun* run)
                 "attempted static link of dynamic object",
             };
             const uint32_t error = (uint32_t)foreign.failure.error;
-            fprintf(stderr, "link-foreign: %s", error < BUSTER_ARRAY_LENGTH(messages) ? messages[error] : "input resolution failed");
+            const bool script_refusal = foreign.failure.import.error == IMPORT_ERROR_UNSUPPORTED_SCRIPT ||
+                                        foreign.failure.import.error == IMPORT_ERROR_ASSERTION;
+            fprintf(stderr, "link-foreign: %s", script_refusal ? "unsupported linker script"
+                                                               : error < BUSTER_ARRAY_LENGTH(messages) ? messages[error] : "input resolution failed");
             if (foreign.failure.error == FOREIGN_ERROR_PLUGIN && foreign.failure.detail_length != 0)
             {
                 fprintf(stderr, ": %.*s", (int)foreign.failure.detail_length, foreign.failure.detail);
@@ -2994,7 +3216,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
     if (succeeded && !driver.help)
     {
         const ForeignLinkOptions options = {
-            .entry = driver.relink ? (String8){ 0 } : driver.entry,
+            .entry = driver.relink || foreign_driver_entry_is_number(&driver, NULL) ? (String8){ 0 } : driver.entry,
             .relink = driver.relink,
             .allow_multiple = driver.linker.allow_multiple,
             .no_copy_reloc = driver.linker.nocopyreloc,
@@ -3116,6 +3338,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
         converted.dynamic.bind_now = driver.linker.bind_now;
         converted.dynamic.flags_1 = driver.linker.flags_1;
         converted.dynamic.origin = driver.linker.origin;
+        succeeded = foreign_driver_defsyms_materialize(&driver, &foreign, &converted) && succeeded;
         entry_symbol = foreign_driver_entry(&driver, &foreign, &converted);
         if (driver.incremental && converted.link.atoms.count > 1)
         {

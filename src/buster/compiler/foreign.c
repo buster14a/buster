@@ -282,6 +282,9 @@ struct ForeignDefsym
 {
     String8 name;
     uint64_t value;
+    // A symbol-valued expression's name (when numeric is false): the definition aliases that symbol.
+    String8 expr;
+    bool numeric;
 };
 
 // A file by its identity (st_dev and st_ino), or 0 and 0 for none.
@@ -3456,7 +3459,12 @@ static bool foreign_headers_vector(ForeignObject* object, Arena* arena, ImportRe
         const uint32_t unsupported = ~excluded & (import_lanes_equal(type, SHT_REL) |
                                      // A writable+executable section is refused, as the exact pass refuses it (#5022).
                                      (import_lanes_have(flags, SHF_ALLOC) & import_lanes_have(flags, SHF_WRITE) & import_lanes_have(flags, SHF_EXECINSTR) & contents));
-        const uint32_t dropped = excluded | ~alloc | group | import_lanes_equal(type, BUSTER_IMPORT_SHT_GNU_SFRAME) | matches[IMPORT_PATTERN_SFRAME];
+        // Coverage mapping sections (#5069): non-alloc but atom-carrying like the scalar class gives them.
+        const uint32_t coverage = active & import_lanes_equal(type, SHT_PROGBITS) & ~excluded &
+                                  _mm512_cmpeq_epi64_mask(first_bytes, _mm512_set1_epi64((int64_t)0x635f6d766c6c5f5fll));
+        const uint32_t dropped = (excluded | ~alloc | group | import_lanes_equal(type, BUSTER_IMPORT_SHT_GNU_SFRAME) |
+                                  matches[IMPORT_PATTERN_SFRAME]) &
+                                 ~coverage;
         uint32_t left = active & ~unsupported & ~dropped;
         const uint32_t no_contents = left & ~contents;
         left &= contents;
@@ -3528,7 +3536,9 @@ static bool foreign_headers_vector(ForeignObject* object, Arena* arena, ImportRe
             object->group_count += count_group;
             object->group_member_words += (uint64_t)_mm512_mask_reduce_add_epi64((__mmask8)group, _mm512_srli_epi64(size, 2));
         }
-        object->alloc_section_count += (uint32_t)__builtin_popcount(alloc);
+        // Coverage sections take atoms too (#5069) though they are not allocated; discarded ones only
+        // overestimate, which capacity tolerates.
+        object->alloc_section_count += (uint32_t)__builtin_popcount(alloc | coverage);
         object->priority_section_count += (uint32_t)__builtin_popcount(priority);
         grouped_carry = foreign_store_bits(shf_group_bits, first, grouped_flag, grouped_carry);
         alloc_carry = foreign_store_bits(alloc_bits, first, alloc, alloc_carry);
