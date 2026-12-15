@@ -388,26 +388,24 @@ static void asm_test_driver(AsmTest* test, const char* directory)
     char input[PATH_MAX];
     char preprocessed[PATH_MAX];
     char object[PATH_MAX];
-    char c_object[PATH_MAX];
     char output[PATH_MAX];
     char errors[PATH_MAX];
     snprintf(input, sizeof(input), "%s/driver.s", directory);
     snprintf(preprocessed, sizeof(preprocessed), "%s/driver.S", directory);
     snprintf(object, sizeof(object), "%s/driver.o", directory);
-    snprintf(c_object, sizeof(c_object), "%s/driver-c.o", directory);
     snprintf(output, sizeof(output), "%s/output", directory);
     snprintf(errors, sizeof(errors), "%s/errors", directory);
     bool okay = object_write_file(input, (const uint8_t*)asm_test_function, sizeof(asm_test_function) - 1) == OBJECT_ERROR_NONE;
     char* vector[] = { "/proc/self/exe", "assemble", "-o", object, input, 0 };
-    char* compile[] = { "/proc/self/exe", "-c", "-o", c_object, input, 0 };
-    okay = okay && object_test_run(vector, output, errors) == 0 && object_test_run(compile, output, errors) == 0;
+    okay = okay && object_test_run(vector, output, errors) == 0;
     const uint64_t saved = test->scalar.length;
     const String8 a = object_test_read_file(&test->scalar, object);
-    const String8 b = object_test_read_file(&test->scalar, c_object);
-    okay = okay && a.length != 0 && a.length == b.length && memcmp(a.pointer, b.pointer, a.length) == 0;
-    asm_test_check(test, okay, "driver assemble and -c give the same object", 0);
+    okay = okay && a.length != 0;
+    asm_test_check(test, okay, "driver assemble writes an object", 0);
     char* unsupported[] = {"/proc/self/exe", "assemble", "-m32", "-o", object, input, 0};
     asm_test_check(test, object_test_run(unsupported, output, errors) == 1, "unsupported output-mode flag is rejected", 0);
+    char* preprocessor[] = {"/proc/self/exe", "assemble", "-DVALUE=1", "-o", object, input, 0};
+    asm_test_check(test, object_test_run(preprocessor, output, errors) == 1, "preprocessor option is rejected", 0);
     static const char invalid[] = ".intel_syntax noprefix\nadd rax,0x80000000\n";
     okay = object_write_file(input, (const uint8_t*)invalid, sizeof(invalid) - 1) == OBJECT_ERROR_NONE;
     okay = okay && object_test_run(vector, output, errors) == 1;
@@ -421,95 +419,21 @@ static void asm_test_driver(AsmTest* test, const char* directory)
     okay = okay && located;
     okay = okay && kept.length == a.length && memcmp(kept.pointer, a.pointer, a.length) == 0;
     asm_test_check(test, okay, "source diagnostic and existing output preserved on failure", 0);
+    // A .S file needs a C preprocessor, which this compiler no longer has: refused, and the existing output kept.
     okay = object_write_file(preprocessed, (const uint8_t*)asm_test_function, sizeof(asm_test_function) - 1) == OBJECT_ERROR_NONE;
     vector[4] = preprocessed;
-    okay = okay && object_test_run(vector, output, errors) == 0;
-    const String8 cpp = object_test_read_file(&test->scalar, object);
-    // The file symbol names the actual .S input; compare the object contents through the ELF view below instead.
-    ObjectView original;
-    ObjectView preprocessor;
-    char difference[256] = {0};
-    okay = okay && object_view_open(&original, (const uint8_t*)a.pointer, a.length, false, difference, sizeof(difference)) && object_view_open(&preprocessor, (const uint8_t*)cpp.pointer, cpp.length, false, difference, sizeof(difference));
-    okay = okay && object_test_same_as(&original, &preprocessor, difference, sizeof(difference));
-    asm_test_check(test, okay, ".S through shared preprocessor", difference);
-    test->scalar.length = saved;
-}
-
-static void asm_test_preprocessing(AsmTest* test, const char* directory)
-{
-    char input[PATH_MAX];
-    char header[PATH_MAX];
-    char object[PATH_MAX];
-    char clang_source[PATH_MAX];
-    char output[PATH_MAX];
-    char errors[PATH_MAX];
-    snprintf(input, sizeof(input), "%s/driver.S", directory);
-    snprintf(header, sizeof(header), "%s/values.h", directory);
-    snprintf(object, sizeof(object), "%s/driver.o", directory);
-    snprintf(clang_source, sizeof(clang_source), "%s/preprocessed.s", directory);
-    snprintf(output, sizeof(output), "%s/output", directory);
-    snprintf(errors, sizeof(errors), "%s/errors", directory);
-    static const char definitions[] =
-        "#define VALUE 200\n#define IMM(x) $x\n#define CAT(a,b) a ## b\n#define STR(x) #x\n#define PASTE(x) $ ## x\n#define REG(x) % ## x\n"
-        "#if !defined(__ASSEMBLER__) || defined(REMOVE) || OVERRIDE != 7\n#error assembly options\n#endif\n";
-    static const char source[] =
-        "#include <values.h>\n# ordinary assembly comment VALUE\n"
-        ".text\n.globl cpp_function\n.type cpp_function,@function\ncpp_function:\n"
-        "movl $VALUE, %eax # inline comment VALUE\naddl IMM(OVERRIDE), %eax\n"
-        "addl $\\\nVALUE, %eax\nmovl PASTE(OVERRIDE), REG(ecx) # 1$e+5 cost\njmp 1f\n1: ret\n.size cpp_function, .-cpp_function\n"
-        ".data\nCAT(data_,label): .quad external+5\n"
-        ".ascii STR(VALUE), \"$VALUE # /* still a string */\"\n"
-        ".intel_syntax noprefix\n.text\nmov eax, OVERRIDE\n.att_syntax prefix\nret\n";
-    bool okay = object_write_file(header, (const uint8_t*)definitions, sizeof(definitions) - 1) == OBJECT_ERROR_NONE && object_write_file(input, (const uint8_t*)source, sizeof(source) - 1) == OBJECT_ERROR_NONE;
-    char* vector[] = {"/proc/self/exe", "assemble", "-I", (char*)directory, "-DOVERRIDE=7", "-DREMOVE", "-UREMOVE", "-o", object, input, 0};
-    char* clang[] = {"clang", "-E", "-P", "-x", "assembler-with-cpp", "-I", (char*)directory, "-DOVERRIDE=7", "-DREMOVE", "-UREMOVE", "-o", clang_source, input, 0};
-    okay = okay && object_test_run(vector, output, errors) == 0 && asm_test_tool(clang, clang_source, output, errors) == 0;
-    Arena files = arena_reserve(1ull << 28);
-    const String8 a = object_test_read_file(&files, object);
-    const String8 text = object_test_read_file(&files, clang_source);
-    okay = okay && a.length != 0;
-    asm_test_check(test, okay, ".S macros, includes, comments and output", 0);
-    if (okay)
-    {
-        char* terminated = arena_push(&files, text.length + 1, 1);
-        okay = terminated != 0;
-        if (okay)
-        {
-            memcpy(terminated, text.pointer, text.length);
-            terminated[text.length] = 0;
-            // Independently preprocess with Clang, assemble with GNU as, then compare Buster's .S object with both.
-            okay = asm_test_oracle(test, terminated, directory, 0);
-            ObjectView ours;
-            ObjectView oracle;
-            char difference[256] = {0};
-            char oracle_path[PATH_MAX];
-            snprintf(oracle_path, sizeof(oracle_path), "%s/oracle.o", directory);
-            const String8 oracle_bytes = object_test_read_file(&files, oracle_path);
-            okay = okay && object_view_open(&ours, (const uint8_t*)a.pointer, a.length, false, difference, sizeof(difference)) && object_view_open(&oracle, (const uint8_t*)oracle_bytes.pointer, oracle_bytes.length, true, difference, sizeof(difference));
-            okay = okay && object_test_same_as(&ours, &oracle, difference, sizeof(difference));
-            asm_test_check(test, okay, ".S against Clang preprocessing and GNU as", difference);
-        }
-        asm_test_check(test, okay, ".S oracle allocation and comparison", 0);
-    }
-    static const char bad_header[] = "#line 73 \"assembly-source.h\"\nthis_is_not_an_instruction\n";
-    static const char bad_source[] = "#include <values.h>\n";
-    okay = object_write_file(header, (const uint8_t*)bad_header, sizeof(bad_header) - 1) == OBJECT_ERROR_NONE && object_write_file(input, (const uint8_t*)bad_source, sizeof(bad_source) - 1) == OBJECT_ERROR_NONE;
     okay = okay && object_test_run(vector, output, errors) == 1;
-    const String8 diagnostic = object_test_read_file(&files, errors);
-    const String8 kept = object_test_read_file(&files, object);
-    static const char expected[] = "assembly-source.h:73:1: error:";
-    bool located = false;
-    for (uint64_t at = 0; at + sizeof(expected) - 1 <= diagnostic.length; at += 1)
+    const String8 refusal = object_test_read_file(&test->scalar, errors);
+    const String8 unchanged = object_test_read_file(&test->scalar, object);
+    static const char expected[] = "needs a C preprocessor";
+    bool said = false;
+    for (uint64_t at = 0; at + sizeof(expected) - 1 <= refusal.length; at += 1)
     {
-        located |= memcmp(diagnostic.pointer + at, expected, sizeof(expected) - 1) == 0;
+        said |= memcmp(refusal.pointer + at, expected, sizeof(expected) - 1) == 0;
     }
-    okay = okay && located && kept.length == a.length && memcmp(kept.pointer, a.pointer, a.length) == 0;
-    if (!okay)
-    {
-        fprintf(stderr, "preprocessed diagnostic: %.*s\n", (int)diagnostic.length, diagnostic.pointer);
-    }
-    asm_test_check(test, okay, ".S included #line diagnostic and existing output preserved", 0);
-    arena_release(&files);
+    okay = okay && said && unchanged.length == a.length && memcmp(unchanged.pointer, a.pointer, a.length) == 0;
+    asm_test_check(test, okay, ".S input refused", 0);
+    test->scalar.length = saved;
 }
 
 static uint64_t asm_test_random(uint64_t* state)
@@ -888,22 +812,20 @@ static void asm_test_target_driver(AsmTest* test, const char* directory)
     char object[PATH_MAX];
     char output[PATH_MAX];
     char errors[PATH_MAX];
-    snprintf(input, sizeof(input), "%s/target.S", directory);
+    snprintf(input, sizeof(input), "%s/target.s", directory);
     snprintf(object, sizeof(object), "%s/target.o", directory);
     snprintf(output, sizeof(output), "%s/output", directory);
     snprintf(errors, sizeof(errors), "%s/errors", directory);
     static const char* const targets[] = {"-march=x86-64", "-march=x86-64-v2", "-march=x86-64-v3", "-march=x86-64-v4", "-march=znver5", "-march=native"};
-    static const char source[] =
-        ".intel_syntax noprefix\n"
-        "#if defined(__AVX512F__)\nvaddps zmm0,zmm1,zmm2\n"
-        "#elif defined(__AVX2__)\nvpaddd ymm0,ymm1,ymm2\n"
-        "#else\naddps xmm0,xmm1\n#endif\n";
+    static const char source[] = ".intel_syntax noprefix\naddps xmm0,xmm1\n";
     bool okay = object_write_file(input, (const uint8_t*)source, sizeof(source) - 1) == OBJECT_ERROR_NONE;
     for (uint32_t i = 0; okay && i < BUSTER_ARRAY_LENGTH(targets); i += 1)
     {
         char* arguments[] = {"/proc/self/exe", "assemble", (char*)targets[i], "-mtune=znver5", "-o", object, input, 0};
-        asm_test_check(test, object_test_run(arguments, output, errors) == 0, ".S macros agree with instruction eligibility", targets[i]);
+        asm_test_check(test, object_test_run(arguments, output, errors) == 0, "every target assembles a baseline instruction", targets[i]);
     }
+    char* unknown[] = {"/proc/self/exe", "assemble", "-march=skylake", "-o", object, input, 0};
+    okay = okay && object_test_run(unknown, output, errors) == 1;
     static const char vector_source[] = ".intel_syntax noprefix\nvpaddd ymm0,ymm1,ymm2\n";
     okay = okay && object_write_file(input, (const uint8_t*)vector_source, sizeof(vector_source) - 1) == OBJECT_ERROR_NONE;
     char* baseline[] = {"/proc/self/exe", "assemble", "-mtune=znver5", "-o", object, input, 0};
@@ -912,7 +834,7 @@ static void asm_test_target_driver(AsmTest* test, const char* directory)
     char* alias[] = {"/proc/self/exe", "assemble", "-march=x86-64", "--isa=avx2", "-o", object, input, 0};
     okay = okay && object_test_run(baseline, output, errors) == 1 && object_test_run(v3, output, errors) == 0;
     okay = okay && object_test_run(order, output, errors) == 1 && object_test_run(alias, output, errors) == 0;
-    asm_test_check(test, okay, "driver default, independent tuning and last target option", 0);
+    asm_test_check(test, okay, "driver default, unknown target, independent tuning and last target option", 0);
     unlink(input);
     unlink(object);
 }
@@ -1474,56 +1396,6 @@ static bool asm_test_gas_pads_like_2_47(AsmTest* test, const char* directory)
     return same && found;
 }
 
-// The driver reads regular files and streams beyond its old fixed buffer, with rollback on allocation or offset
-// limits. Large comments keep the token table small while exercising actual source bytes in both lexer paths.
-// Model the callback boundary with initialized bytes whose shadow was not written by libc. In MSan builds the
-// destination must become readable without clearing the original fwrite input's poison or the next arena byte.
-static void asm_test_print_callback(AsmTest* test)
-{
-    static const uint32_t counts[] = { 0, 1, 15, 16, 17, 31, 32, 33 };
-    Arena arena = arena_reserve(4096);
-    for (uint32_t c = 0; c < sizeof(counts) / sizeof(counts[0]); c += 1)
-    {
-        uint8_t input[64];
-        for (uint32_t i = 0; i < sizeof(input); i += 1)
-        {
-            input[i] = i % 5 == 0 ? 0 : (uint8_t)(i + 1);
-        }
-        arena_pop_to(&arena, 0);
-        uint8_t* storage = arena_push(&arena, 128, 1);
-        const bool ready = storage != NULL;
-        asm_test_check(test, ready, "cookie-write boundary fixture storage", 0);
-        if (ready)
-        {
-            memset(storage, 0xa5, 128);
-            // Commit the page before poisoning shadow, so the callback's small append maps no new page.
-            arena_pop_to(&arena, 1);
-            String8 printed = { .pointer = (char*)storage };
-            AsmPrintBuffer buffer = { .arena = &arena, .source = &printed };
-            const uint32_t count = counts[c];
-#if __has_feature(memory_sanitizer)
-            const uint32_t poisoned = count / 2;
-            __msan_poison(input + poisoned, 1);
-            __msan_poison(storage, count + 2);
-#endif
-            const ssize_t copied = asm_print_write(&buffer, (const char*)input, count);
-#if __has_feature(memory_sanitizer)
-            const bool shadow = __msan_test_shadow(storage, count + 1) == -1 &&
-                                __msan_test_shadow(input, sizeof(input)) == (intptr_t)poisoned &&
-                                __msan_test_shadow(storage + count + 1, 1) == 0;
-            asm_test_check(test, shadow, "cookie write defines only its appended output and preserves source/guard poison", 0);
-            // Restore the artificial poison only where the byte-value checks below read it.
-            __msan_unpoison(input + poisoned, 1);
-            __msan_unpoison(storage + count + 1, 1);
-#endif
-            const bool exact = copied == (ssize_t)count && !buffer.failed && printed.length == count && arena.length == count + 1 &&
-                               memcmp(storage, input, count) == 0 && storage[count] == 0 && storage[count + 1] == 0xa5;
-            asm_test_check(test, exact, "cookie write appends exact binary bytes, a terminator and no extra byte", 0);
-        }
-    }
-    arena_release(&arena);
-}
-
 static void asm_test_reader(AsmTest* test, const char* directory)
 {
     static const char text[] = "nop\nret\n";
@@ -1652,133 +1524,8 @@ static void asm_test_reader(AsmTest* test, const char* directory)
         asm_test_check(test, code, "assembly beyond 64 MiB emits ret", assembled.error);
         arena_pop_to(&arena, source_end);
     }
-    // The .S printer's stream also grows beyond 64 MiB; its bytes belong directly to the caller's arena.
-    Arena printed_arena = arena_reserve(1ull << 28);
-    String8 printed = {.pointer = arena_push(&printed_arena, 1, 1)};
-    AsmPrintBuffer buffer = {
-        .arena = &printed_arena,
-        .source = &printed,
-    };
-    FILE* stream = okay && printed.pointer != NULL ? fopencookie(&buffer, "w", (cookie_io_functions_t){.write = asm_print_write}) : NULL;
-    bool streamed = stream != NULL;
-    for (uint64_t at = 0; streamed && at < source.length; )
-    {
-        const uint64_t count = source.length - at < sizeof(chunk) ? source.length - at : sizeof(chunk);
-        streamed = fwrite(source.pointer + at, 1, count, stream) == count;
-        at += count;
-    }
-    if (stream != NULL)
-    {
-        streamed = fclose(stream) == 0 && streamed;
-    }
-    streamed = streamed && !buffer.failed && printed.length == source.length && printed.pointer[printed.length] == 0 &&
-               memcmp(printed.pointer, source.pointer, source.length) == 0 && printed_arena.length == printed.length + 1;
-    asm_test_check(test, streamed, "preprocessed assembly output grows past 64 MiB in place", 0);
-    arena_release(&printed_arena);
-    // The real preprocessor path must close a failed output stream and roll back the destination, including when
-    // libc buffered the write until fflush/fclose. Only the already-owned prefix remains.
-    uint8_t small_bytes[8];
-    memset(small_bytes, 'x', sizeof(small_bytes));
-    Arena small = {
-        .base = small_bytes,
-        .capacity = sizeof(small_bytes),
-        .length = 7,
-    };
-    const PPOptions options = {0};
-    const bool written = object_write_file(large, (const uint8_t*)text, sizeof(text) - 1) == OBJECT_ERROR_NONE;
-    const bool refused = written && !asm_preprocess_file(large, options, &small, &source);
-    asm_test_check(test, refused && small.length == 7 && small_bytes[0] == 'x' && small_bytes[6] == 'x' &&
-                         source.pointer == NULL && source.length == 0, "preprocessed assembly output failure rolls back", 0);
     unlink(large);
     arena_release(&arena);
-}
-
-// .S pastes and '$' as assembler-with-cpp has them, through both preprocessor kernels and without external tools:
-// `$ ## X` is $7 and `% ## eax` is %eax, as in GCC and Clang. A comment holds 20,000 pp-numbers whose '$' splits each
-// into five tokens, more than their dollars would bound.
-// Check -E's text with the external consumer: our assembler tolerates spaces beside '$', while GNU as does not.
-static void asm_test_preprocessed_spacing(AsmTest* test, const char* directory)
-{
-    char input[PATH_MAX];
-    char printed[PATH_MAX];
-    char object[PATH_MAX];
-    char output[PATH_MAX];
-    char errors[PATH_MAX];
-    snprintf(input, sizeof(input), "%s/dollar-spacing.S", directory);
-    snprintf(printed, sizeof(printed), "%s/dollar-output.s", directory);
-    snprintf(object, sizeof(object), "%s/dollar-output.o", directory);
-    snprintf(output, sizeof(output), "%s/output", directory);
-    snprintf(errors, sizeof(errors), "%s/errors", directory);
-    // The parameters check argument boundaries; a fixed body keeps parameter substitution out of this regression.
-    static const char source[] =
-        ".text\n.macro load value, reg\nmovl $5, %eax\n.endm\n"
-        "#define V 5\nload $V %eax\nfoo$bar: jmp foo$bar\n";
-    static const uint8_t expected[] = {0xb8, 0x05, 0x00, 0x00, 0x00, 0xeb, 0xfe};
-    const bool written = object_write_file(input, (const uint8_t*)source, sizeof(source) - 1) == OBJECT_ERROR_NONE;
-    Arena files = arena_reserve(1ull << 24);
-    char* preprocess[] = {"/proc/self/exe", "-E", "-P", "-x", "assembler-with-cpp", "-o", printed, input, 0};
-    char* assemble[] = {"as", "--64", "-o", object, printed, 0};
-    unlink(object);
-    bool okay = written && object_test_run(preprocess, output, errors) == 0 && oracle_epoch_file(printed) && asm_test_tool(assemble, object, output, errors) == 0;
-    const String8 bytes = okay ? object_test_read_file(&files, object) : (String8){0};
-    ObjectView view;
-    char difference[256] = {0};
-    okay = okay && object_view_open(&view, (const uint8_t*)bytes.pointer, bytes.length, true, difference, sizeof(difference));
-    bool code = false;
-    bool symbol = false;
-    for (uint64_t i = 0; okay && i < view.section_count; i += 1)
-    {
-        const char* name = object_view_section_name(&view, i);
-        if (name != 0 && strcmp(name, ".text") == 0)
-        {
-            const Elf64_Shdr* section = &view.sections[i];
-            code = section->sh_size == sizeof(expected) && memcmp(bytes.pointer + section->sh_offset, expected, sizeof(expected)) == 0;
-        }
-    }
-    for (uint64_t i = 0; okay && i < view.symbol_count; i += 1)
-    {
-        const char* name = object_view_symbol_name(&view, i);
-        symbol |= name != 0 && strcmp(name, "foo$bar") == 0 && view.symbols[i].st_value == 5 && view.symbols[i].st_shndx != SHN_UNDEF;
-    }
-    asm_test_check(test, okay && code && symbol, "-E dollar spacing: GNU as macro arguments, bytes and symbol", difference);
-    unlink(input);
-    unlink(printed);
-    unlink(object);
-    arena_release(&files);
-}
-
-static void asm_test_preprocessed(AsmTest* test, const char* directory)
-{
-    char input[PATH_MAX];
-    snprintf(input, sizeof(input), "%s/dollars.S", directory);
-    Arena files = arena_reserve(1ull << 28);
-    const uint32_t capacity = 1u << 20;
-    char* text = arena_push(&files, capacity, 1);
-    bool okay = text != 0;
-    if (okay)
-    {
-        uint32_t length = snprintf(text, capacity, "#define X 7\n#define IMM(x) $ ## x\n#define REG(x) %% ## x\nmovl IMM(X), REG(eax)\nret #");
-        for (uint32_t i = 0; i < 20000; i += 1)
-        {
-            length += snprintf(text + length, capacity - length, " 1$e+5");
-        }
-        length += snprintf(text + length, capacity - length, "\n");
-        okay = length < capacity && object_write_file(input, (const uint8_t*)text, length) == OBJECT_ERROR_NONE;
-    }
-    static const uint8_t expected[] = {0xb8, 0x07, 0x00, 0x00, 0x00, 0xc3};
-    char* arguments[] = {input};
-    PPOptions options = {0};
-    const char* path = 0;
-    const char* output = 0;
-    bool markers = false;
-    String8 source = {0};
-    bool assembled = okay && pp_parse_options(1, arguments, &options, &files, &path, &output, &markers);
-    assembled = assembled && asm_preprocess_file(input, options, &files, &source);
-    const AsmResult result = assembled ? asm_assemble(source, test->index, (AsmOptions){0}, &files) : (AsmResult){.error = "preprocessing failed"};
-    assembled = result.error == 0 && result.link.atoms.count == 2 && result.link.atoms.size[1] == sizeof(expected) && memcmp(result.link.atoms.bytes[1], expected, sizeof(expected)) == 0;
-    asm_test_check(test, assembled, ".S pastes and '$' splits as assembler-with-cpp has them", result.error);
-    unlink(input);
-    arena_release(&files);
 }
 
 #include "assembler_compat_test.c"
@@ -2311,9 +2058,7 @@ static int run_assembler_tests(int count, char** arguments)
         char directory[] = "/tmp/buster-assembler-XXXXXX";
         if (mkdtemp(directory) != 0)
         {
-            asm_test_print_callback(&test);
             asm_test_reader(&test, directory);
-            asm_test_preprocessed(&test, directory);
             asm_test_compatibility(&test, directory, cross_check);
             asm_test_issue_fixtures(&test, directory, cross_check);
             asm_test_signed_division(&test, directory, cross_check);
@@ -2424,12 +2169,10 @@ static int run_assembler_tests(int count, char** arguments)
                 asm_test_execution(&test, directory);
                 asm_test_driver(&test, directory);
                 asm_test_target_driver(&test, directory);
-                asm_test_preprocessing(&test, directory);
-                asm_test_preprocessed_spacing(&test, directory);
                 asm_test_compiler_corpus(&test, directory, keep);
                 asm_test_program_corpus(&test, directory, keep);
             }
-            const char* files[] = {"oracle.s", "oracle.o", "output", "errors", "function.o", "caller.c", "program", "direct", "driver.s", "driver.S", "driver.o", "driver-c.o", "values.h", "preprocessed.s"};
+            const char* files[] = {"oracle.s", "oracle.o", "output", "errors", "function.o", "caller.c", "program", "direct", "driver.s", "driver.S", "driver.o"};
             for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(files); i += 1)
             {
                 char path[PATH_MAX];

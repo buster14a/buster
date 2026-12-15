@@ -20,7 +20,7 @@ paths_case()
     [ "$status" -eq "$expected" ] || fail "paths: expected $expected, got $status ($*)"
     checks=$((checks + 1))
 }
-paths_case 1 src/buster/compiler/c_checker.c src/buster/include/stdint.h docs/c-checker.md README.md
+paths_case 1 src/buster/compiler/link.c src/buster/compiler/host_isa.h docs/link.md README.md
 paths_case 1 'src/space name.c' $'src/line\nbreak.h'
 paths_case 0
 for path in tools/ci/nightly.c tools/ci/cached-download.sh tests/ci/nightly.sh tests/ci/evidence-fixtures.sh \

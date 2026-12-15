@@ -45,8 +45,6 @@ jobs:
       # exercises requested-run source identity as well as paired transport on hosted CPUs.
       head: ${{ github.event.pull_request.head.sha || github.sha }}
       base: ${{ github.event_name == 'pull_request' && github.sha || inputs.base || 'none' }}
-      checker: ${{ github.event_name == 'pull_request' || (inputs.base != '' && inputs.base != 'none') }}
-      tier1: false
       hosted-tools: ${{ needs.tools.outputs.artifact-name }}
   verify:
     needs: prepare

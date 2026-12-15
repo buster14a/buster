@@ -54,9 +54,7 @@ typedef struct BundleIdentity BundleIdentity;
 struct BundleIdentity
 {
     bool base;
-    unsigned int placements;
     char harness[41];
-    char corpus[65];
     char toolchain[65];
     char sysroot[65];
 };
@@ -111,15 +109,13 @@ static bool bundle_identity(PerfBytes text, BundleIdentity* identity)
         "head_tree",
         "base",
         "base_tree",
-        "placements",
         "target",
         "config",
         "bake",
         "toolchain",
         "sysroot",
         "harness",
-        "recipe",
-        "corpus"
+        "recipe"
     };
     PerfBytes values[sizeof(keys) / sizeof(keys[0])] =
     {
@@ -150,24 +146,20 @@ static bool bundle_identity(PerfBytes text, BundleIdentity* identity)
     valid = valid && offset == text.size;
     if (valid)
     {
-        valid = bundle_is(values[0], "buster-zen5-bundle-v1") && bundle_is(values[1], "1421805693") &&
+        valid = bundle_is(values[0], "buster-zen5-bundle-v2") && bundle_is(values[1], "1421805693") &&
                 bundle_number(values[2]) && bundle_number(values[3]) && bundle_hex(values[4], 40) && bundle_hex(values[5], 40) &&
-                bundle_is(values[9], "znver5") && bundle_is(values[10], "Release") && bundle_is(values[11], "deferred") &&
-                bundle_hex(values[12], 64) && bundle_hex(values[13], 64) && bundle_hex(values[14], 40) &&
-                bundle_hex(values[15], 64) && bundle_hex(values[16], 64);
+                bundle_is(values[8], "znver5") && bundle_is(values[9], "Release") && bundle_is(values[10], "deferred") &&
+                bundle_hex(values[11], 64) && bundle_hex(values[12], 64) && bundle_hex(values[13], 40) &&
+                bundle_hex(values[14], 64);
         identity->base = !bundle_is(values[6], "none");
         valid = valid && (identity->base ? bundle_hex(values[6], 40) && bundle_hex(values[7], 40) : bundle_is(values[7], "none"));
-        identity->placements = bundle_is(values[8], "none") ? 0 : bundle_is(values[8], "checker") ? 1 : bundle_is(values[8], "legacy") ? 2 : 3;
-        valid = valid && identity->placements < 3 && (identity->placements == 0 || identity->base);
         if (valid)
         {
-            memcpy(identity->harness, values[14].data, 40);
+            memcpy(identity->harness, values[13].data, 40);
             identity->harness[40] = 0;
-            memcpy(identity->corpus, values[16].data, 64);
-            identity->corpus[64] = 0;
-            memcpy(identity->toolchain, values[12].data, 64);
+            memcpy(identity->toolchain, values[11].data, 64);
             identity->toolchain[64] = 0;
-            memcpy(identity->sysroot, values[13].data, 64);
+            memcpy(identity->sysroot, values[12].data, 64);
             identity->sysroot[64] = 0;
         }
     }
@@ -511,39 +503,24 @@ static bool bundle_resources(int root, const BundleTree* tree, const BundleIdent
 {
     static const char* const required[] =
     {
-        "head/src/buster/include/stddef.h",
-        "head/src/buster/include/stdint.h",
-        "head/src/buster/include/stdarg.h",
-        "head/build/predefines.h",
+        "head/src/buster/compiler/host_isa.h",
         "records/head-configuration",
         "records/head-flags",
         "records/head-target",
         "records/head-link-inputs",
-        "corpus/MANIFESTS.sha256",
-        "corpus/sqlite/sqlite3.c",
-        "corpus/provenance/gnu17-pinned-predefines.txt",
-        "corpus/headers/usr/include/stdlib.h",
         "toolchain/hosted-tools.lock",
         "sysroot/usr/include/stdio.h",
-        "harness/REVISION",
-        "harness/tier1/REVISION",
-        "inputs/c-testsuite.REVISION",
-        "inputs/c-testsuite/tests/single-exec/00001.c",
-        "inputs/sqlite.REVISION",
-        "inputs/sqlite/src/main.c"
+        "harness/REVISION"
     };
     static const char* const base[] =
     {
-        "base/src/buster/include/stddef.h",
-        "base/src/buster/include/stdint.h",
-        "base/src/buster/include/stdarg.h",
-        "base/build/predefines.h",
+        "base/src/buster/compiler/host_isa.h",
         "records/base-configuration",
         "records/base-flags",
         "records/base-target",
         "records/base-link-inputs"
     };
-    bool valid = bundle_require(tree, "head/build/compiler", true) && bundle_require(tree, "oracle/bin/oracle", true) && bundle_require(tree, "oracle/bin/loader", true);
+    bool valid = bundle_require(tree, "head/build/compiler", true);
     for (size_t i = 0; i < sizeof(required) / sizeof(required[0]) && valid; ++i)
     {
         valid = bundle_require(tree, required[i], false);
@@ -556,49 +533,12 @@ static bool bundle_resources(int root, const BundleTree* tree, const BundleIdent
             valid = bundle_require(tree, base[i], false);
         }
     }
-    unsigned int placement_files = 0;
     for (size_t i = 0; i < tree->count && valid; ++i)
     {
         const char* name = bundle_name(tree, i);
         if (!identity->base && (strcmp(name, "base") == 0 || strncmp(name, "base/", 5) == 0 || strncmp(name, "records/base-", 13) == 0))
         {
             valid = bundle_error("base resources supplied for a no-base identity", name);
-        }
-        if (!tree->entries[i].directory && (strncmp(name, "head/build/placements/", 22) == 0 || strncmp(name, "base/build/placements/", 22) == 0))
-        {
-            placement_files += 1;
-        }
-    }
-    valid = valid && placement_files == (identity->placements != 0 ? 8u : 0u);
-    if (!valid)
-    {
-        bundle_error("unexpected base or placement resources", NULL);
-    }
-    if (identity->placements != 0)
-    {
-        static const unsigned int shifts[2][4] =
-        {
-            {
-                0,
-                16,
-                32,
-                48
-            },
-            {
-                0,
-                1088,
-                2112,
-                3136
-            }
-        };
-        for (size_t side = 0; side < 2 && valid; ++side)
-        {
-            for (size_t i = 0; i < 4 && valid; ++i)
-            {
-                char path[128];
-                snprintf(path, sizeof(path), "%s/build/placements/compiler-%u", side == 0 ? "head" : "base", shifts[identity->placements - 1][i]);
-                valid = bundle_require(tree, path, true);
-            }
         }
     }
     PerfBuffer revision =
@@ -608,34 +548,6 @@ static bool bundle_resources(int root, const BundleTree* tree, const BundleIdent
     valid = valid && bundle_read(root, "harness/REVISION", &revision) && revision.size == 41 &&
             memcmp(revision.data, identity->harness, 40) == 0 && revision.data[40] == '\n';
     free(revision.data);
-    static const char* const revisions[] =
-    {
-        "harness/tier1/REVISION",
-        "inputs/c-testsuite.REVISION",
-        "inputs/sqlite.REVISION"
-    };
-    for (size_t i = 0; i < sizeof(revisions) / sizeof(revisions[0]) && valid; ++i)
-    {
-        PerfBuffer pin =
-        {
-            0
-        };
-        valid = bundle_read(root, revisions[i], &pin) && pin.size == 41 && pin.data[40] == '\n' && bundle_hex((PerfBytes)
-        {
-            .data = pin.data,
-            .size = 40
-        }, 40);
-        free(pin.data);
-    }
-    if (valid)
-    {
-        const BundleEntry* corpus = bundle_find(tree, "corpus/MANIFESTS.sha256");
-        valid = corpus != NULL && strcmp(corpus->digest, identity->corpus) == 0;
-        if (!valid)
-        {
-            bundle_error("corpus manifest differs from identity", NULL);
-        }
-    }
     static const char* const closures[] =
     {
         "toolchain/",

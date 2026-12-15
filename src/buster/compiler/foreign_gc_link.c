@@ -845,6 +845,8 @@ static ForeignLinkResult foreign_gc_link_external(ForeignLink* output, const For
         output->dynamic.tls_get_addr = state->symbols[input->dynamic.tls_get_addr];
         output->runtime = input->runtime;
         output->runtime.tls_get_addr = state->symbols[input->runtime.tls_get_addr];
+        output->gnu_property = input->gnu_property;
+        output->gnu_property_bytes = input->gnu_property_bytes;
         output->library_versions = input->library_versions;
         // The debug sections' parts' bytes and relocations are shared; their objects' symbols' meanings
         // (ExecutableDebugPart.meanings) move to the live symbols, and one that meant a symbol that went then means

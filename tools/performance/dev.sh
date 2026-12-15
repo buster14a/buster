@@ -7,12 +7,9 @@ usage()
     cat <<'EOF'
 Usage: tools/performance/dev.sh [--9700x CHECKOUT] [--out NEW_DIR] COMMAND ...
   build [--trace] [--report] [--config CONFIG] [--jobs N] [--target TARGET]...
-  paths [--only tape|tier0|tier1] [--compiler FILE] [--runs N] [--cpu N]
-        [--events PERF_EVENTS] [--record] [--run] [--arg ARG]... SOURCE.c [-- CC_FLAGS...]
   asm BINARY SYMBOL [--uops instructions.xml] [--mca znver4] [--mca znver5]
 
-build defaults to Release. paths measures -c, verifies straight-to-ELF admission,
-and optionally links and times the resulting programs. asm accepts objects or executables.
+build defaults to Release. asm accepts objects or executables.
 --9700x uses the specified checkout on benchpress and copies the results back.
 Paths are relative to the repository root on the execution host. See docs/commands/profiling.md.
 EOF
@@ -33,7 +30,7 @@ while (($#)); do
     esac
 done
 action=${1:-}
-case "$action" in build|paths|asm) shift ;; *) usage >&2; exit 2 ;; esac
+case "$action" in build|asm) shift ;; *) usage >&2; exit 2 ;; esac
 if [[ ${1:-} = --help && $action != asm ]]; then usage; exit 0; fi
 if [[ -n $out ]]; then
     mkdir -p -- "$(dirname -- "$out")"
@@ -165,8 +162,5 @@ case "$action" in
             head -1 "$out/edges.tsv"
             tail -n +2 "$out/edges.tsv" | sort -t $'\t' -k3,3nr | sed -n '1,10p'
         fi ;;
-    paths)
-        # shellcheck source=tools/performance/paths.sh
-        source "$root/tools/performance/paths.sh" ;;
     asm) run_one single python3 tools/performance/function.py "$@" | tee "$out/function.txt" ;;
 esac

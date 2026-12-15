@@ -15,18 +15,8 @@ from those legal texts.
 portion inventory. Its component terms take precedence for the identified
 material:
 
-- The imported lexer family retains MIT and the applicable upstream Apache
-  terms, plus the LLVM and Unicode notices identified for its scalar lexer and
-  identifier tables. The plain Apache portions do **not** receive the LLVM
-  exception.
 - `lane.c`, including local changes, is provided under MIT with the retained
   RAD Debugger notice.
-- The Unicode character names' table, `c_unicode_names.inc`, is derived
-  Unicode data under the Unicode License V3, and `c_unicode_names.c`, a C
-  translation of LLVM routines, keeps LLVM's terms, as do the column widths'
-  ranges copied from LLVM, `c_unicode_widths.inc`, with the Unicode notice.
-- `xxh3_short.c`, a C translation of xxHash's XXH3 hash for short inputs, is
-  provided under xxHash's BSD 2-Clause License with its retained notice.
 - The identified benchmark helpers retain MIT; the surrounding original
   benchmark code uses the project default.
 - Copied license texts, the DCO and upstream attribution records retain their
@@ -75,8 +65,8 @@ Compiling independently authored user source does not by itself license that
 source or its output under the compiler's license.
 
 Distributing the compiler executable is distribution of the compiler and its
-incorporated components. Directly copying or embedding its encoder, lexer,
-linker or other components also requires complying with those components'
+incorporated components. Directly copying or embedding its encoder, linker
+or other components also requires complying with those components'
 licenses. These activities are not generally exempted merely because the
 software is a compiler.
 
@@ -95,19 +85,6 @@ independently authored user programs. Tests can additionally link system
 libc/startup files using the system toolchain. Those external files keep their
 own terms. Any further bundled header, runtime or support implementation needs
 its own provenance entry before being included in compiler output.
-
-**The compiler's own headers.** `src/buster/include/` holds the compiler's own
-freestanding headers (`<float.h>`, `<iso646.h>`, `<limits.h>`, `<stdalign.h>`,
-`<stdarg.h>`, `<stdatomic.h>`, `<stdbool.h>`, `<stdckdint.h>`, `<stddef.h>`,
-`<stdint.h>` and `<stdnoreturn.h>`), which `--buster-headers` selects (#117).
-They are original material written for buster from ISO C23 and from the
-observed behavior of clang 23's resource headers: which macros each language
-mode defines and how they work with glibc's headers. They are not copied from
-clang, GCC or any C library. On October 22, 2026, David decided that they carry
-**Apache-2.0 WITH LLVM-exception**, as the rest of the original material does
-([#117](https://github.com/buster14a/buster/issues/117)). Compiling a program
-with them embeds portions of them in its object form, and the exception's first
-paragraph covers those portions as described above.
 
 ## Distributions
 

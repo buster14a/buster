@@ -137,7 +137,7 @@ static bool arena_test_reservation_allowed(uint64_t bytes);
 // between __bss_start and _end, so arena_static_base_pages advises it too. Each object starts on a cache line: the
 // atomics that workers update (arena_regions, arena_medium_splits and arena_warm) share no line with another object.
 // Only the driver and checker units' production state belongs here, not standalone modules' or tests' other copies.
-#if defined(BUSTER_HOST_STATIC) && BUSTER_HOST_STATIC && defined(BUSTER_UNIT) && (BUSTER_UNIT == BUSTER_UNIT_DRIVER || BUSTER_UNIT == BUSTER_UNIT_CHECKER)
+#if defined(BUSTER_HOST_STATIC) && BUSTER_HOST_STATIC && defined(BUSTER_UNIT) && (BUSTER_UNIT == BUSTER_UNIT_DRIVER)
 #define BUSTER_START_DATA __attribute__((section(".bss.buster_start"), aligned(64)))
 #else
 #define BUSTER_START_DATA
@@ -1352,7 +1352,7 @@ static Arena arena_reserve_policy(uint64_t capacity, uint64_t small, bool bounde
         }
         if (mapping != MAP_FAILED)
         {
-            // An arena of base pages alone starts at its mapping's start (c_check_deferred.c's lanes' slices rely on it), or
+            // An arena of base pages alone starts at its mapping's start (a lane's slices of it may rely on that), or
             // within BUSTER_ARENA_SMALL_BYTES a page past it, with a page past its end too.
             uint64_t offset = capacity <= BUSTER_ARENA_SMALL_BYTES ? BUSTER_ARENA_PAGE_BYTES : 0;
             if (capacity > small)
@@ -2814,11 +2814,11 @@ static __attribute__((unused)) uint64_t lane_part_count(uint64_t count);
 static __attribute__((unused)) uint64_t lane_parts_by_cost(const uint64_t* cost_prefix, uint64_t count, uint64_t* boundaries, uint32_t* order);
 // lane_parts_by_cost's parts and order for a group of `lanes` lanes (BUSTER_LANE_MAX_COUNT for more, as no group has
 // more), made by the calling thread alone, and how many: for a phase cut before its lanes start, whose lanes then take
-// the parts with no sync before their first take (c_check_deferred.c's first lane reads the costliest part while the
-// others wake). The lanes read boundaries and order as lane_run's dispatch publishes them.
+// the parts with no sync before their first take (the first lane may read the costliest part while the others
+// wake). The lanes read boundaries and order as lane_run's dispatch publishes them.
 static __attribute__((unused)) uint64_t parts_by_cost(const uint64_t* cost_prefix, uint64_t count, uint32_t lanes, uint64_t* boundaries, uint32_t* order);
 // The same for `parts` parts (no more than `count`, and at most BUSTER_LANE_MAX_PARTS), whatever the lanes: for a caller
-// whose parts are fewer per lane than lane_parts_by_cost's (c_check_program_emit.c's growing teams).
+// whose parts are fewer per lane than lane_parts_by_cost's (a team that grows as it goes).
 static __attribute__((unused)) uint64_t parts_cut_by_cost(const uint64_t* cost_prefix, uint64_t count, uint64_t parts, uint64_t* boundaries, uint32_t* order);
 // The next number this lane takes from its group's counter: 0, 1, 2, ... across the group's lanes, and `parts` or more
 // once they are all taken. Every lane of the group takes until it gets `parts` or more, and then no more until the
@@ -3145,8 +3145,7 @@ static uint64_t lane_part_boundary(const uint64_t* cost_prefix, uint64_t count, 
 
 // The parts' order to take them in, from their boundaries: a counting sort by bucket, which keeps index order within a
 // bucket, after the costliest part, which it finds in the same pass: a bucket's costs differ by up to a factor of two,
-// and a caller may give the costliest part to a lane of its choosing (c_check_deferred.c gives it to the first lane,
-// which runs fastest). A part's cost is the prefix at its end less the prefix at the last part's end, so finding the
+// and a caller may give the costliest part to a lane of its choosing (the first lane, say, which runs fastest). A part's cost is the prefix at its end less the prefix at the last part's end, so finding the
 // buckets reads the prefix sums once per part.
 static void lane_parts_order(const uint64_t* cost_prefix, const uint64_t* boundaries, uint64_t parts, uint32_t* order)
 {

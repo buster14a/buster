@@ -1,4 +1,0 @@
-function () -> void {
-b0:
-%4294967296 = ret.void
-}
