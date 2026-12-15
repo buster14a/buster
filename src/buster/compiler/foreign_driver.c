@@ -2831,6 +2831,33 @@ static int foreign_driver_link(ForeignDriverRun* run)
             }
             version_base = (String8){ .pointer = (char*)base, .length = (uint64_t)(driver.output.pointer + driver.output.length - base) };
         }
+        // A -T script's VERSION command defines the version nodes a --version-script file's would; a file's own
+        // (already read) takes precedence when both are given.
+        if (driver.version_node_count == 0 && driver.script != NULL && driver.script->version_count != 0)
+        {
+            ForeignVersionNode* nodes = BUSTER_ARENA_PUSH_ARRAY(&arena, ForeignVersionNode, driver.script->version_count);
+            if (nodes == 0)
+            {
+                succeeded = false;
+            }
+            if (nodes != 0)
+            {
+                for (uint32_t n = 0; n < driver.script->version_count; n += 1)
+                {
+                    const LinkerScriptVersionNode* node = &driver.script->version_nodes[n];
+                    nodes[n] = (ForeignVersionNode){
+                        .name = node->name,
+                        .parent = node->parent,
+                        .globals = node->globals,
+                        .global_count = node->global_count,
+                        .locals = node->locals,
+                        .local_count = node->local_count,
+                    };
+                }
+                driver.version_nodes = nodes;
+                driver.version_node_count = driver.script->version_count;
+            }
+        }
         const ForeignLinkOptions options = {
             .entry = driver.relink ? (String8){ 0 } : driver.entry,
             .relink = driver.relink,
