@@ -157,10 +157,9 @@ nothing, since the queue tested it before it landed.
   over every tracked C file under `src/` and `tools/` (#5182). It lexes each
   file, skipping comments, literals and directives; each `#elif`/`#else` arm
   starts from its `#if`'s state, and `#endif` resumes from the first arm's end.
-  A function body with more than one `return`, or one before its end, must
-  have a `path function` entry in `tools/ci/single-return-allowed.txt`, and
-  every entry must match one; a rewrite that complies deletes its entry. `list`
-  prints the current breaks, from which the file's header regenerates it.
+  A function body with more than one `return`, or one before its end, fails
+  the check, which prints each with its line; `list` prints them as
+  `path function`.
 
 [The merge queue](../ci.md#the-merge-queue) has the details and the ruleset's
 settings.

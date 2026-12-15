@@ -5,19 +5,17 @@
 // checked mechanically (#5182). It needs no compiler build: `cc -O2 -o build/single_return tools/ci/single_return.c`.
 //
 //   single_return list                     print `path function` for every function that breaks the rule
-//   single_return check --allow FILE       fail on a break FILE doesn't list, and on an entry no break matches
+//   single_return check                    fail on any function that breaks the rule, printing each
 //
 // Both read the source paths from standard input, NUL-separated (`git ls-files -z`). Each file is lexed once:
 // comments, string and character literals and preprocessor directives are skipped, braces are counted, and a brace
 // at file scope that follows a `)` opens a function body, named by the identifier before the declaration's first
 // top-level parenthesis that isn't an attribute. A body breaks the rule when it holds more than one `return`
-// keyword, or one that isn't its last statement (an early `return;` in a `void` function). The allowlist holds one
-// `path function` entry per breaking body, `#` comments and blank lines aside; an entry matches one body, so a file
-// with two breaking bodies of one name (its #if arms) lists the name twice. Exit status: 0 when every break is listed
-// and every entry matches, 1 when not, 2 on unreadable input, unbalanced braces or a wrong command.
+// keyword, or one that isn't its last statement (an early `return;` in a `void` function). Exit status: 0 when no
+// function breaks the rule, 1 when one does, 2 on unreadable input, unbalanced braces or a wrong command.
 //
-// Layout: the growing buffers (Text, Breaks); the lexer (single_return_scan); reading the inputs; the allowlist
-// comparison (single_return_compare); main.
+// Layout: the growing buffers (Text, Breaks); the lexer (single_return_scan); reading the inputs; the report
+// (single_return_report); main.
 // It is CI tooling outside the compile path and has no vector path: it reads the repository's sources once a run.
 
 #define _GNU_SOURCE
@@ -51,14 +49,6 @@ typedef struct Breaks
     size_t capacity;
 } Breaks;
 
-typedef struct Entry
-{
-    const char* path;
-    const char* name;
-    uint32_t line;
-    bool matched;
-} Entry;
-
 static void* single_return_grow(void* pointer, size_t* capacity, size_t needed, size_t item_size)
 {
     void* result = pointer;
@@ -80,7 +70,7 @@ static void* single_return_grow(void* pointer, size_t* capacity, size_t needed, 
     return result;
 }
 
-// Appends the bytes and a NUL; returns their offset, so that later growth doesn't move what an entry names.
+// Appends the bytes and a NUL; returns their offset, so that later growth doesn't move what a break names.
 static size_t text_append(Text* text, const char* bytes, size_t length)
 {
     size_t offset = text->length;
@@ -511,119 +501,34 @@ static bool single_return_scan_inputs(Text* text, Breaks* breaks)
     return ok;
 }
 
-static int entry_compare(const void* left, const void* right)
+// Prints every break with its line and the rule; returns 1 when there is one.
+static int single_return_report(const Text* text, const Breaks* breaks)
 {
-    const Entry* a = left;
-    const Entry* b = right;
-    int order = strcmp(a->path, b->path);
-    return order ? order : strcmp(a->name, b->name);
-}
-
-// Matches the breaks against the allowlist's entries, both sorted; prints every unmatched one of each.
-static int single_return_compare(const char* allow_path, const Text* text, const Breaks* breaks)
-{
-    int status = 0;
-    Text allow = { 0 };
-    if (!read_file(allow_path, &allow))
+    for (size_t k = 0; k < breaks->count; k += 1)
     {
-        status = 2;
+        const Break* item = &breaks->items[k];
+        const char* path = text->bytes + item->path;
+        const char* name = text->bytes + item->name;
+        if (item->returns > 1)
+        {
+            fprintf(stderr, "%s:%u: %s has %u returns; use one, at the end (docs/coding-style.md)\n", path, item->line, name,
+                item->returns);
+        }
+        else
+        {
+            fprintf(stderr, "%s:%u: %s returns before its end (line %u); return once, at the end (docs/coding-style.md)\n",
+                path, item->line, name, item->first_return);
+        }
     }
-    else
-    {
-        allow.bytes = single_return_grow(allow.bytes, &allow.capacity, allow.length + 1, 1);
-        allow.bytes[allow.length] = 0;
-        Entry* entries = 0;
-        size_t entry_count = 0;
-        size_t entry_capacity = 0;
-        uint32_t line = 0;
-        char* cursor = allow.bytes;
-        while (status == 0 && *cursor)
-        {
-            char* end = strchr(cursor, '\n');
-            char* next = end ? end + 1 : cursor + strlen(cursor);
-            if (end)
-            {
-                *end = 0;
-            }
-            line += 1;
-            char* space = strchr(cursor, ' ');
-            if (*cursor && *cursor != '#')
-            {
-                if (!space || space == cursor || !space[1] || strchr(space + 1, ' '))
-                {
-                    fprintf(stderr, "%s:%u: an entry is `path function`\n", allow_path, line);
-                    status = 2;
-                }
-                else
-                {
-                    *space = 0;
-                    entries = single_return_grow(entries, &entry_capacity, entry_count + 1, sizeof(Entry));
-                    entries[entry_count] = (Entry) { .path = cursor, .name = space + 1, .line = line, .matched = false };
-                    entry_count += 1;
-                }
-            }
-            cursor = next;
-        }
-
-        Entry* found = calloc(breaks->count + 1, sizeof(Entry));
-        for (size_t k = 0; k < breaks->count; k += 1)
-        {
-            found[k] = (Entry) {
-                .path = text->bytes + breaks->items[k].path,
-                .name = text->bytes + breaks->items[k].name,
-                .line = (uint32_t)k,
-                .matched = false,
-            };
-        }
-        qsort(entries, entry_count, sizeof(Entry), entry_compare);
-        qsort(found, breaks->count, sizeof(Entry), entry_compare);
-        size_t a = 0;
-        size_t b = 0;
-        while (status != 2 && (a < entry_count || b < breaks->count))
-        {
-            int order = a == entry_count ? 1 : b == breaks->count ? -1 : entry_compare(&entries[a], &found[b]);
-            if (order < 0)
-            {
-                fprintf(stderr, "%s:%u: %s %s no longer breaks the rule; remove its entry\n", allow_path, entries[a].line,
-                    entries[a].path, entries[a].name);
-                status = 1;
-                a += 1;
-            }
-            else if (order > 0)
-            {
-                const Break* item = &breaks->items[found[b].line];
-                if (item->returns > 1)
-                {
-                    fprintf(stderr, "%s:%u: %s has %u returns; use one, at the end (docs/coding-style.md)\n", found[b].path,
-                        item->line, found[b].name, item->returns);
-                }
-                else
-                {
-                    fprintf(stderr, "%s:%u: %s returns before its end (line %u); return once, at the end (docs/coding-style.md)\n",
-                        found[b].path, item->line, found[b].name, item->first_return);
-                }
-                status = 1;
-                b += 1;
-            }
-            else
-            {
-                a += 1;
-                b += 1;
-            }
-        }
-        printf("single_return: %zu functions break the rule, %zu allowlisted\n", breaks->count, entry_count);
-        free(found);
-        free(entries);
-    }
-    free(allow.bytes);
-    return status;
+    printf("single_return: %zu %s the rule\n", breaks->count, breaks->count == 1 ? "function breaks" : "functions break");
+    return breaks->count == 0 ? 0 : 1;
 }
 
 int main(int argc, char** argv)
 {
     int status = 2;
     bool list = argc == 2 && strcmp(argv[1], "list") == 0;
-    bool check = argc == 4 && strcmp(argv[1], "check") == 0 && strcmp(argv[2], "--allow") == 0;
+    bool check = argc == 2 && strcmp(argv[1], "check") == 0;
     if (list || check)
     {
         Text text = { 0 };
@@ -639,14 +544,14 @@ int main(int argc, char** argv)
         }
         else if (scanned)
         {
-            status = single_return_compare(argv[3], &text, &breaks);
+            status = single_return_report(&text, &breaks);
         }
         free(breaks.items);
         free(text.bytes);
     }
     else
     {
-        fprintf(stderr, "usage: single_return list < paths\n       single_return check --allow FILE < paths\n"
+        fprintf(stderr, "usage: single_return list < paths\n       single_return check < paths\n"
             "(paths NUL-separated, as `git ls-files -z` prints them)\n");
     }
     return status;

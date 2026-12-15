@@ -65,7 +65,8 @@ static inline __attribute__((unused)) const char* oracle_temporary_directory(voi
     base = base != 0 && base[0] != 0 ? base : "/tmp";
     size_t length = 0;
     bool slash = false;
-    for (size_t at = 0; base[at] != 0; at += 1)
+    bool fits = true;
+    for (size_t at = 0; fits && base[at] != 0; at += 1)
     {
         if (base[at] == '/')
         {
@@ -81,17 +82,20 @@ static inline __attribute__((unused)) const char* oracle_temporary_directory(voi
         }
         if (length + 1 >= BUSTER_TEST_TEMPORARY_BYTES)
         {
-            return base;
+            fits = false;
         }
-        directory[length] = base[at];
-        length += 1;
+        else
+        {
+            directory[length] = base[at];
+            length += 1;
+        }
     }
     while (length > 1 && directory[length - 1] == '/')
     {
         length -= 1;
     }
     directory[length] = 0;
-    return directory;
+    return fits ? directory : base;
 }
 
 #endif
