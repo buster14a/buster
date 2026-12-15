@@ -314,6 +314,10 @@ struct ForeignInput
     // The script that named it plus 1, or 0 for the command line's; and how deep among scripts it is.
     uint32_t parent;
     uint32_t depth;
+    // Published (release store) by foreign_open_input once this input's fields above are settled, and
+    // read (acquire) by other lanes before they trust kind/path/item: lanes open their ranges
+    // concurrently, and the wave counts and the SEARCH_DIR deferral scan read earlier inputs.
+    uint32_t opened;
 };
 
 // An archive. Under --whole-archive every member loads: import_archive reads them all into `members`, numbered in
@@ -1734,11 +1738,19 @@ static void foreign_open_bytes(const Foreign* foreign, ForeignLane* lane, Foreig
     }
 }
 
+// Whether an input's fields are settled (its opening lane published them): the acquire pair for the
+// release store at foreign_open_input's end, and for the zero value every record starts with.
+static bool foreign_input_opened(const ForeignInput* input)
+{
+    return __atomic_load_n(&input->opened, __ATOMIC_ACQUIRE) != 0;
+}
+
 // Finds and maps input `index`, and tells what it is. Its path is a copy in the lane's arena.
 static void foreign_open_input(Foreign* foreign, uint32_t index, ForeignLane* lane)
 {
     ForeignInput* input = &foreign->inputs[index];
     const uint64_t position = foreign_position(index, 0);
+    bool settled = true;
     char path[BUSTER_FOREIGN_PATH_BYTES];
     if (input->given)
     {
@@ -1754,9 +1766,9 @@ static void foreign_open_input(Foreign* foreign, uint32_t index, ForeignLane* la
         for (uint32_t j = 0; !deferred && j < index; j += 1)
         {
             const ForeignInput* earlier = &foreign->inputs[j];
-            deferred = (earlier->kind == FOREIGN_KIND_NONE && earlier->path.length == 0) ||
-                       (earlier->kind == FOREIGN_KIND_SCRIPT && earlier->item == 0);
+            deferred = !foreign_input_opened(earlier) || (earlier->kind == FOREIGN_KIND_SCRIPT && earlier->item == 0);
         }
+        settled = !deferred;
         if (!deferred)
         {
             foreign_fail(lane, foreign_failure((input->flags & BUSTER_FOREIGN_INPUT_LIBRARY) != 0 || input->parent != 0 ? FOREIGN_ERROR_NOT_FOUND : FOREIGN_ERROR_FILE, position, index, 0));
@@ -1827,6 +1839,10 @@ static void foreign_open_input(Foreign* foreign, uint32_t index, ForeignLane* la
         {
             foreign_open_bytes(foreign, lane, input, position, index);
         }
+    }
+    if (settled)
+    {
+        __atomic_store_n(&input->opened, 1, __ATOMIC_RELEASE);
     }
 }
 
@@ -2004,13 +2020,15 @@ static void foreign_open(Foreign* foreign, ForeignLane* lane)
         uint32_t unread_scripts = 0;
         for (uint32_t i = 0; i < foreign->input_count; i += 1)
         {
-            unopened += foreign->inputs[i].kind == FOREIGN_KIND_NONE && foreign->inputs[i].path.length == 0 ? 1 : 0;
-            unread_scripts += foreign->inputs[i].kind == FOREIGN_KIND_SCRIPT && foreign->inputs[i].item == 0 ? 1 : 0;
+            const ForeignInput* input = &foreign->inputs[i];
+            const bool opened = foreign_input_opened(input);
+            unopened += !opened ? 1 : 0;
+            unread_scripts += opened && input->kind == FOREIGN_KIND_SCRIPT && input->item == 0 ? 1 : 0;
         }
         const Range64 mine = lane_range(foreign->input_count);
         for (uint64_t i = mine.begin; i < mine.end; i += 1)
         {
-            if (foreign->inputs[i].kind == FOREIGN_KIND_NONE && foreign->inputs[i].path.length == 0)
+            if (!foreign_input_opened(&foreign->inputs[i]))
             {
                 foreign_open_input(foreign, (uint32_t)i, lane);
             }
@@ -2032,8 +2050,10 @@ static void foreign_open(Foreign* foreign, ForeignLane* lane)
             uint32_t still_unread = 0;
             for (uint32_t i = 0; i < foreign->input_count; i += 1)
             {
-                still += foreign->inputs[i].kind == FOREIGN_KIND_NONE && foreign->inputs[i].path.length == 0 ? 1 : 0;
-                still_unread += foreign->inputs[i].kind == FOREIGN_KIND_SCRIPT && foreign->inputs[i].item == 0 ? 1 : 0;
+                const ForeignInput* input = &foreign->inputs[i];
+                const bool opened = foreign_input_opened(input);
+                still += !opened ? 1 : 0;
+                still_unread += opened && input->kind == FOREIGN_KIND_SCRIPT && input->item == 0 ? 1 : 0;
             }
             more = still != 0 && (still < unopened || still_unread < unread_scripts);
         }
@@ -8616,7 +8636,7 @@ static uint64_t foreign_open_first(Foreign* foreign, uint64_t enough)
     for (uint32_t i = 0; going && i < foreign->input_count && bytes < enough; i += 1)
     {
         const ForeignInput* input = &foreign->inputs[i];
-        if (input->kind == FOREIGN_KIND_NONE && input->path.length == 0)
+        if (!foreign_input_opened(input))
         {
             foreign_open_input(foreign, i, lane);
         }
