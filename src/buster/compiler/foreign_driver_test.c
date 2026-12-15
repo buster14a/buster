@@ -45,6 +45,7 @@ typedef enum ForeignDriverTestFixture
     FOREIGN_DRIVER_TEST_LTO_FAT,
     FOREIGN_DRIVER_TEST_LTO_FAT_FUNCTION,
     FOREIGN_DRIVER_TEST_SCRIPT_SORT,
+    FOREIGN_DRIVER_TEST_SYMVER_DEF,
     FOREIGN_DRIVER_TEST_AWX,
     FOREIGN_DRIVER_TEST_AT_LMA,
     FOREIGN_DRIVER_TEST_NOTE,
@@ -99,6 +100,13 @@ static const ForeignDriverTestSource foreign_driver_test_sources[FOREIGN_DRIVER_
                 "mov $42,%edi\nmov $60,%eax\nsyscall\n.size _start,.-_start\n"
                 ".section .hot.b,\"aw\",@progbits\n.p2align 3\n.globl hot_b\nhot_b:\n.quad 1\n"
                 ".section .hot.a,\"aw\",@progbits\n.p2align 3\n.globl hot_a\nhot_a:\n.quad 2\n"
+                ".section .note.GNU-stack,\"\",@progbits\n",
+    },
+    // A .symver definition (#5025): driver_pick@VER_1 (hidden) aliases driver_pick_old's body.
+    [FOREIGN_DRIVER_TEST_SYMVER_DEF] = {
+        .name = "fdriver_symver_def",
+        .text = ".text\n.globl driver_pick_old\n.type driver_pick_old,@function\ndriver_pick_old:\nmov $10,%eax\nret\n"
+                ".size driver_pick_old,.-driver_pick_old\n.symver driver_pick_old,driver_pick@VER_1\n"
                 ".section .note.GNU-stack,\"\",@progbits\n",
     },
     // A writable+executable section (#5022): refused by name rather than placed read-only.
@@ -4506,6 +4514,32 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
             }
             foreign_test_expect(tally, placed, "a named version node writes .gnu.version_d and exports at its version", "verdef_nodes");
         }
+    }
+    {
+        // A .symver definition exports at its version (#5025): the pie's .gnu.version_d names VER_1 and
+        // driver_pick is in .dynsym (at VER_1, hidden bit set in .gnu.version).
+        char* arguments[] = {
+            (char*)"-pie",
+            (char*)"-E",
+            (char*)"-dynamic-linker",
+            interpreter.pointer,
+            files->objects[FOREIGN_DRIVER_TEST_START],
+            files->objects[FOREIGN_DRIVER_TEST_SYMVER_DEF],
+        };
+        const String8 bytes = foreign_driver_test_invoke(tally, directory, "symver_def", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+        bool placed = false;
+        if (bytes.pointer != 0)
+        {
+            bool found_section = false;
+            bool found_node = false;
+            for (uint64_t at = 0; at + 14 <= bytes.length && !(found_section && found_node); at += 1)
+            {
+                found_section = found_section || memcmp(bytes.pointer + at, ".gnu.version_d", 14) == 0;
+                found_node = found_node || (at + 5 <= bytes.length && memcmp(bytes.pointer + at, "VER_1", 5) == 0);
+            }
+            placed = found_section && found_node && foreign_driver_test_dynamic_exported(bytes, "driver_pick");
+        }
+        foreign_test_expect(tally, placed, "a .symver definition writes its version definition", "symver_def");
     }
     {
         // --sysroot (#4983): a script's absolute member resolves under the sysroot directory, which here is
