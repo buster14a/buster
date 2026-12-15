@@ -14731,8 +14731,29 @@ static bool executable_write_scripted(Link* link, const ExecutableOptions* optio
     };
     if (ok && !options->no_eh_frame_hdr)
     {
-        layout.eh_frame_hdr_count = executable_script_eh_frame_hdr_count(&layout);
-        ok = layout.eh_frame_hdr_count != UINT32_MAX;
+        // Only a script that names .eh_frame_hdr gets one synthesized (the vDSO's does); other scripted
+        // layouts keep whatever their .eh_frame atoms are, unindexed, as before.
+        const LinkerScript* script = options->script;
+        bool named = false;
+        for (uint32_t i = 0; !named && i < script->item_count; i += 1)
+        {
+            const LinkerScriptItem* item = &script->items[i];
+            if (item->kind != BUSTER_LINKER_SCRIPT_ITEM_SECTIONS)
+            {
+                continue;
+            }
+            for (uint32_t t = 0; t < item->stmt_count; t += 1)
+            {
+                const LinkerScriptStmt* stmt = &item->stmts[t];
+                named = stmt->kind == BUSTER_LINKER_SCRIPT_STMT_SECTION && stmt->section.name.length == 13 &&
+                        memcmp(stmt->section.name.pointer, ".eh_frame_hdr", 13) == 0;
+            }
+        }
+        if (named)
+        {
+            layout.eh_frame_hdr_count = executable_script_eh_frame_hdr_count(&layout);
+            ok = layout.eh_frame_hdr_count != UINT32_MAX;
+        }
     }
     ok = ok && executable_script_walk(&layout) && executable_script_orphans(&layout) && executable_script_rela_sections(&layout) &&
          executable_script_tables(&layout) && executable_script_rela_fill(&layout) && executable_script_segments(&layout);
