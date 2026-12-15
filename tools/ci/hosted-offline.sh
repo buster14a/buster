@@ -3,57 +3,45 @@
 # Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 #
 # The hosted jobs' external inputs besides the release inputs (#2275; docs/hosted-toolchain.md, "Offline inputs"): the
-# apt packages setup-hosted.sh installs, the frozen corpus
-# (fetch-corpus.sh), c-testsuite's, SQLite's and the RAD Debugger's pinned commits (fetch-c-testsuite.sh,
-# fetch-sqlite.sh, fetch-raddebugger.sh), and Lua's release archive (this script's lua command). The
-# preparation job acquires them once per run into a bundle, ROOT, which every hosted job then reads with no network:
+# apt packages setup-hosted.sh installs. The preparation job acquires them once per run into a bundle, ROOT, which
+# every hosted job then reads with no network (the preparation also puts the queue's optional object receipts in
+# ROOT/parent-objects: tools/ci/parent-objects.sh):
 #
 #   ROOT/apt/MANIFEST, ROOT/apt/*.deb  The .debs that apt-get --download-only fetched for the package list on this
 #                                      runner image, those of the image's own packages that they pin to an exact
 #                                      version or need at least at a version the release's own doesn't reach (carried:
 #                                      see pinned_outside and floors_outside), and what MANIFEST records of them and of
 #                                      the image's own packages.
-#   ROOT/ci                            BUSTER_CI_CACHE's layout, as on the 9700X: cached-download.sh's downloads/DIGEST
-#                                      and the fetch scripts' NAME.git mirrors holding refs/pinned/COMMIT.
 #
-#   hosted-offline.sh keys             The bundle's two cache keys, for GITHUB_OUTPUT: apt-key, from the package list and
-#                                      this runner's image (ImageOS, ImageVersion), and ci-key, from the scripts that pin
-#                                      the rest (their URLs, commits and SHA-256 digests).
-#   hosted-offline.sh prepare ROOT     Keeps each input that ROOT already holds and that checks out without the network,
-#                                      and acquires the others once, with retries: the package lists and the closure's
-#                                      .debs on this runner, and the rest by running their own scripts with
-#                                      BUSTER_CI_CACHE set to ROOT/ci, which also proves that each one extracts. Logs
-#                                      every input's source.
+#   hosted-offline.sh keys             The bundle's cache key, for GITHUB_OUTPUT: apt-key, from the package list and this
+#                                      runner's image (ImageOS, ImageVersion).
+#   hosted-offline.sh prepare ROOT     Keeps the apt bundle that ROOT already holds when it checks out without the
+#                                      network, and acquires it otherwise, once, with retries: the package lists and
+#                                      the closure's .debs on this runner. Logs the input's source.
 #   hosted-offline.sh verify ROOT      A consumer's check of the handoff before anything is installed: the manifest's
 #                                      format, its package list, this runner's release and architecture, every .deb's
-#                                      SHA-256, and no file in ROOT/apt that the manifest doesn't list. ROOT/ci's inputs
-#                                      are checked on use, by the scripts that read them.
+#                                      SHA-256, and no file in ROOT/apt that the manifest doesn't list.
 #   hosted-offline.sh apt-install ROOT setup-hosted.sh's install: the manifest's .debs by apt-get --no-download, resolved
 #                                      against the installed packages alone (no package lists), then every recorded
 #                                      version compared with dpkg's. The step summary lists them. On another image of
 #                                      a rollout a package the bundle pins exactly moves to the bundle's version, up or
 #                                      down; one the image has newer that the bundle accepts stays (choose_debs).
-#   hosted-offline.sh lua DIRECTORY    Reads the pinned Lua archive through cached-download.sh and extracts its source
-#                                      tree into DIRECTORY; hosted consumers require its verified offline copy.
 #
 # A consumer never reaches the network for these inputs: a missing file or a hash that doesn't match fails, and nothing
-# is fetched again (BUSTER_CI_OFFLINE=1 makes the scripts that read ROOT/ci refuse to). Only `prepare` acquires.
+# is fetched again. Only `prepare` acquires.
 set -euo pipefail
 shopt -s inherit_errexit
 
-here=$(cd -- "$(dirname -- "$0")" && pwd)
 # 2: the bundle carries the image's packages that its .debs pin exactly (#2974), so a version 1 bundle is resolved again.
 # 3: it also carries the floors that its .debs need above the release's versions (#4650), so a version 2 one is too.
 format='buster-hosted-apt 3'
-# tools/ci/setup-hosted.sh's packages. The bundle holds what this runner image lacks of their closure, so it is the
-# image's: its cache key names the image. No valgrind: nothing hosted has run it since the scalar host went (#2924), and
-# its libc6-dbg pins the image's libc6 exactly, which dropped merge-queue candidates during an image rollout (#2974).
-# pkg-config and the development packages after tcl8.6-dev are the RAD Debugger's Linux build's (its build.sh's list,
-# test-raddebugger's raddbg; tools/ci/raddebugger-packages.sh pins their versions, #3880).
-packages=(gcc g++ binutils libc6-dev gdb tcc zstd linux-perf qemu-user libzstd-dev libxml2-dev zlib1g-dev tcl8.6-dev pkg-config libfreetype-dev libx11-dev libxext-dev libxfixes-dev libxrandr-dev libgl-dev libegl-dev)
-# The inputs under ROOT/ci, each acquired and checked by its own script, and the scripts whose contents pin them.
-ci_inputs=(corpus c-testsuite sqlite raddebugger lua)
-ci_scripts=(fetch-corpus.sh fetch-c-testsuite.sh fetch-sqlite.sh fetch-raddebugger.sh cached-download.sh hosted-offline.sh)
+# tools/ci/setup-hosted.sh's packages: the C and C++ compilers and binutils the cross-checks compare against (the
+# object writer, the linkers, the import path, the foreign corpus), gdb and perf (test-debug, test-profile), zstd
+# (test-zstd's reference frames), and the libraries the codegen tools' LLVM links (zstd, libxml2, zlib). The bundle holds
+# what this runner image lacks of their closure, so it is the image's: its cache key names the image. No valgrind:
+# nothing hosted has run it since the scalar host went (#2924), and its libc6-dbg pins the image's libc6 exactly, which
+# dropped merge-queue candidates during an image rollout (#2974).
+packages=(gcc g++ binutils libc6-dev gdb zstd linux-perf libzstd-dev libxml2-dev zlib1g-dev)
 # The pause before a failed acquisition's next attempt, times the attempt's number: 20 and 40 s. The fixtures set it
 # to 0.
 retry_seconds=${BUSTER_HOSTED_RETRY_SECONDS:-20}
@@ -336,13 +324,11 @@ choose_debs()
 
 keys()
 {
-    local runner image_os image_version list ci
+    local runner image_os image_version list
     runner=$(runner_image)
     read -r image_os image_version _ <<< "$runner"
     list=$(printf '%s\n' "${packages[@]}" | sha256sum | cut -c 1-16)
-    ci=$(cd -- "$here" && cat -- "${ci_scripts[@]}" | sha256sum | cut -c 1-16)
     printf 'apt-key=hosted-apt-v%s-%s-%s-%s\n' "${format##* }" "$image_os" "$image_version" "$list"
-    printf 'ci-key=hosted-ci-v1-%s\n' "$ci"
 }
 
 # Checks the apt bundle in DIRECTORY. MODE `prepare` requires this runner's image; `consume` accepts another image of
@@ -408,8 +394,7 @@ check_apt()
 # public resolvers (dns.google) gave no address for those names either. So before each of the preparation's network
 # attempts, each apt host that doesn't resolve here is pinned in /etc/hosts to an address a DNS-over-HTTPS resolver
 # gives it (Cloudflare's, else Google's), as setup-hosted.sh did before it stopped using the network. This brings in
-# nothing unverified: apt checks the archive's signed Release files and every package's hash, and the downloads here
-# keep their SHA-256 pins.
+# nothing unverified: apt checks the archive's signed Release files and every package's hash.
 apt_hosts()
 {
     local file
@@ -599,89 +584,20 @@ prepare_apt()
     apt_detail="$count .debs, $bytes bytes, runner image $(sed -n 's/^runner //p' "$directory/MANIFEST")"
 }
 
-# Lua 5.4.8, as the existing Tier 1 runtime measurement pins it. Verification precedes extraction, including on an
-# offline consumer; the archive stays in the shared input cache, while each caller gets its own extracted tree.
-fetch_lua()
-{
-    local root=$1
-    temporary=$(mktemp -d)
-    bash "$here/cached-download.sh" https://www.lua.org/ftp/lua-5.4.8.tar.gz \
-        4f18ddae154e793e46eeab727c59ef1c0c0c2b744e7b94219710d76f530629ae "$temporary/lua.tar.gz"
-    mkdir -p -- "$root"
-    tar --extract --gzip --file "$temporary/lua.tar.gz" --directory "$root" --strip-components=1 --no-same-owner
-    [ -f "$root/src/lua.c" ] && [ -f "$root/src/luac.c" ] || die 'the Lua archive lacks the interpreter or compiler source'
-}
-
-# Runs input NAME's own script with BUSTER_CI_CACHE=CACHE into SCRATCH: offline (1) or allowed to fetch (0).
-run_ci_input()
-{
-    local name=$1 offline=$2 cache=$3 scratch=$4
-    case "$name" in
-        corpus)
-            BUSTER_CI_CACHE=$cache BUSTER_CI_OFFLINE=$offline bash "$here/fetch-corpus.sh" "$scratch/corpus" ;;
-        c-testsuite)
-            BUSTER_CI_CACHE=$cache BUSTER_CI_OFFLINE=$offline bash "$here/fetch-c-testsuite.sh" "$scratch/c-testsuite" ;;
-        sqlite)
-            BUSTER_CI_CACHE=$cache BUSTER_CI_OFFLINE=$offline bash "$here/fetch-sqlite.sh" "$scratch/sqlite" ;;
-        raddebugger)
-            BUSTER_CI_CACHE=$cache BUSTER_CI_OFFLINE=$offline bash "$here/fetch-raddebugger.sh" "$scratch/raddebugger" ;;
-        lua)
-            BUSTER_CI_CACHE=$cache BUSTER_CI_OFFLINE=$offline bash "$here/hosted-offline.sh" lua "$scratch/lua" ;;
-    esac > "$scratch.log" 2>&1
-}
-
-# Each input as a consumer reads it, offline; only an input that fails so is acquired, by the same script allowed to
-# fetch, up to 3 times. cached-download.sh retries each download for 240 s too.
-prepare_ci()
-{
-    local cache="$1/ci" name attempt reason
-    mkdir -p "$cache"
-    for name in "${ci_inputs[@]}"; do
-        temporary=$(mktemp -d)
-        if run_ci_input "$name" 1 "$cache" "$temporary/run"; then
-            log "input=$name source=cache"
-            ci_sources[$name]=cache
-        else
-            reason=$(tail -n 1 "$temporary/run.log")
-            log "input=$name source=network reason=$reason"
-            ci_sources[$name]=network
-            attempt=1
-            pin_unresolved_apt_hosts
-            until rm -rf -- "$temporary/run" && run_ci_input "$name" 0 "$cache" "$temporary/run"; do
-                sed 's/^/    /' "$temporary/run.log" >&2
-                [ "$attempt" -lt 3 ] || die "acquiring $name failed 3 times"
-                log "acquiring $name failed (attempt $attempt of 3); retrying in $((attempt * retry_seconds)) s"
-                sleep "$((attempt * retry_seconds))"
-                attempt=$((attempt + 1))
-                pin_unresolved_apt_hosts
-            done
-        fi
-        rm -rf -- "$temporary"
-        temporary=''
-    done
-    # The scripts' lock files are theirs to create; the bundle holds the inputs alone.
-    find "$cache" -maxdepth 2 -type f -name '*.lock' -delete
-}
-
 prepare()
 {
-    local root=$1 start=$SECONDS name
+    local root=$1 start=$SECONDS
     apt_source='' apt_detail=''
-    declare -gA ci_sources=()
     mkdir -p -- "$root"
     prepare_apt "$root"
-    prepare_ci "$root"
     log "prepared=$root seconds=$((SECONDS - start)) bytes=$(du -sb -- "$root" | cut -f 1)"
     summary '### Offline inputs'
     summary ''
-    summary 'Every hosted job installs and reads these from this bundle, with no network (tools/ci/hosted-offline.sh).'
+    summary 'Every hosted job installs these from this bundle, with no network (tools/ci/hosted-offline.sh).'
     summary ''
     summary '| Input | Source |'
     summary '| --- | --- |'
     summary "| apt ($apt_detail) | $apt_source |"
-    for name in "${ci_inputs[@]}"; do
-        summary "| $name | ${ci_sources[$name]} |"
-    done
     summary ''
 }
 
@@ -689,7 +605,6 @@ verify()
 {
     local root=$1 reason
     reason=$(check_apt "$root/apt" consume) || die "the offline bundle at $root can't be used: $reason. Nothing is fetched in its place: rerun the workflow, whose preparation job acquires the inputs"
-    [ -d "$root/ci" ] && [ ! -L "$root/ci" ] || die "the offline bundle at $root has no ci directory"
     log "verified $root: $(grep -c '^bundle ' "$root/apt/MANIFEST" || true) .debs; prepared on runner image $(sed -n 's/^runner //p' "$root/apt/MANIFEST")"
 }
 
@@ -758,10 +673,6 @@ apt_install()
 
 command=${1:-}
 case "$command" in
-    lua)
-        [ $# -eq 2 ] && [ -n "$2" ] && [ "$2" != / ] || die 'usage: hosted-offline.sh lua DIRECTORY'
-        fetch_lua "$2"
-        ;;
     keys)
         [ $# -eq 1 ] || die 'usage: hosted-offline.sh keys'
         runner_image > /dev/null
@@ -777,6 +688,6 @@ case "$command" in
         esac
         ;;
     *)
-        die 'usage: hosted-offline.sh keys | prepare ROOT | verify ROOT | apt-install ROOT | lua DIRECTORY'
+        die 'usage: hosted-offline.sh keys | prepare ROOT | verify ROOT | apt-install ROOT'
         ;;
 esac

@@ -1,47 +1,17 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 # Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-# Shell/API boundaries for feedback.c and the existing parallel runner. No qualification or cancellation policy here.
+# A hosted item's feedback records (#1427; docs/commands/ci.md, "Early hosted feedback and reproductions"): its build's
+# and its correctness suite's, each with result.tsv (a product failure, an infrastructure failure or an incomplete
+# run), its log, the exact inventory and runner arguments, the CPU and its probe, the tool pins, and reproduce.sh, which
+# replays the item from a clean checkout of its revision. No qualification or cancellation policy here.
+#
+#   feedback.sh build DIRECTORY                     tools/ci/hosted-product.sh build, recorded in DIRECTORY.
+#   feedback.sh run DIRECTORY full [OPTIONS...]     The whole inventory (tools/ci/correctness.tests) through the built
+#                                                   compiler's runner, `parallel --github OPTIONS...`, recorded.
+#   feedback.sh replay DIRECTORY                    A record's replay, which reproduce.sh runs.
 set -euo pipefail
 shopt -s inherit_errexit
-
-smoke()
-{
-    local work compiler=${BUSTER_COMPILER:?BUSTER_COMPILER is required}
-    unset CPATH C_INCLUDE_PATH
-    work=$(mktemp -d "${BUSTER_FEEDBACK_WORK:-${TMPDIR:-/tmp}}/feedback-corpus.XXXXXX")
-    # Keep failed inputs and outputs. The record wrapper's artifact owns this directory when CI runs it.
-    local status=0
-    set +e
-    (
-        set -e
-        printf 'feedback-case: preprocessing (fixed corpus; no random seed)\n'
-        "$compiler" -E -P tests/ci/feedback/driver.c -o "$work/driver.i"
-        test -s "$work/driver.i"
-        printf 'feedback-case: parsing\n'
-        "$compiler" parse -fsyntax-only tests/ci/feedback/driver.c
-        printf 'feedback-case: checking\n'
-        "$compiler" -fsyntax-only -Wall -Werror tests/ci/feedback/driver.c
-        printf 'feedback-case: object generation\n'
-        "$compiler" --lanes 1 --verify -c -march=x86-64 tests/ci/feedback/driver.c -o "$work/driver.o"
-        "$compiler" --lanes 1 --verify -c -march=x86-64 tests/ci/feedback/helper.c -o "$work/helper.o"
-        printf 'feedback-case: linking and execution\n'
-        clang -no-pie "$work/driver.o" "$work/helper.o" -o "$work/program"
-        "$work/program"
-        printf 'feedback-case: diagnostic regression\n'
-        if "$compiler" -fsyntax-only tests/ci/feedback/invalid.c > "$work/diagnostic.txt" 2>&1; then
-            echo 'feedback: invalid.c was incorrectly accepted' >&2
-            exit 1
-        fi
-        cat "$work/diagnostic.txt"
-        grep -q 'error:.*buster_feedback_undeclared' "$work/diagnostic.txt"
-        grep -q 'invalid.c:4:' "$work/diagnostic.txt"
-    )
-    status=$?
-    set -e
-    if [ "$status" = 0 ]; then rm -rf -- "$work"; else echo "feedback: retained failing case in $work" >&2; fi
-    return "$status"
-}
 
 consume_environment()
 {
@@ -87,7 +57,7 @@ replay()
         echo 'feedback: incomplete test record; no passing reproduction can be claimed' >&2
         return 1
     fi
-    unset BUSTER_PRODUCT BUSTER_COMPILER BUSTER_HOST_RUNTIME BUSTER_CLANG_PRAGMA_ORACLE BUSTER_CLANG_SERVER BUSTER_CI_CACHE BUSTER_CI_OFFLINE
+    unset BUSTER_PRODUCT BUSTER_COMPILER BUSTER_HOST_RUNTIME
     # This is a generated, quoted script of configuration values, never contents from a test log.
     source "$record/environment.sh"
     RUNNER_TEMP=$(mktemp -d)
@@ -105,8 +75,8 @@ replay()
     fi
     export BUSTER_HOSTED_RELEASES="$RUNNER_TEMP/releases" BUSTER_HOSTED_OFFLINE="$RUNNER_TEMP/offline"
     bash tools/ci/hosted-release.sh prepare "$BUSTER_HOSTED_RELEASES"
-    # Prefer the original apt closure and frozen-input mirrors to resolving packages again. Its name is the
-    # successful preparation attempt's, not necessarily this failed consumer's attempt. Verify every byte below.
+    # Prefer the original apt closure to resolving packages again. Its name is the successful preparation attempt's,
+    # not necessarily this failed consumer's attempt. Verify every byte below.
     local restored=false repository run handoff
     if [ -s "$record/hosted-inputs.tsv" ] && command -v gh > /dev/null; then
         IFS=$'\t' read -r repository run handoff < "$record/hosted-inputs.tsv"
@@ -126,7 +96,6 @@ replay()
         cmp <(sed '/^runner /d' "$record/apt-manifest") <(sed '/^runner /d' "$BUSTER_HOSTED_OFFLINE/apt/MANIFEST") ||
             { echo 'feedback: apt inputs differ; use the recorded runner image and apt manifest' >&2; return 1; }
     fi
-    export BUSTER_CI_CACHE="$BUSTER_HOSTED_OFFLINE/ci" BUSTER_CI_OFFLINE=1
     # The drawn item's steps, in its order (.github/workflows/hosted-correctness.yml).
     bash tools/ci/setup-hosted.sh
     consume_environment
@@ -138,18 +107,6 @@ replay()
     bash tools/ci/hosted-product.sh build
     consume_environment
     if [ -f "$record/command.sh" ]; then
-        bash tools/ci/fetch-corpus.sh "$RUNNER_TEMP/corpus"
-        export BUSTER_CORPUS="$RUNNER_TEMP/corpus"
-        local flags=()
-        mapfile -d '' -t flags < <(./build.sh print-host-flags)
-        [ "${#flags[@]}" -gt 0 ]
-        mkdir -p build
-        clang -dM -E "${flags[@]}" -fwrapv -funsigned-char -x c /dev/null > build/predefines.h
-        bash tools/ci/fetch-c-testsuite.sh build/c-testsuite
-        bash tools/ci/fetch-sqlite.sh build/sqlite
-        bash tools/ci/fetch-raddebugger.sh build/raddebugger
-        consume_environment
-        export BUSTER_FEEDBACK_WORK="$RUNNER_TEMP"
         # command.sh resolves the freshly built compiler and its recorded inventory/runner options.
         bash "$record/command.sh" "$record"
     fi
@@ -160,7 +117,7 @@ record()
 {
     local kind=$1 directory=$2 profile=$3
     shift 3
-    mkdir -p "$directory/cases"
+    mkdir -p "$directory"
     directory=$(realpath "$directory")
     feedback_phase=infrastructure
     feedback_result=infrastructure-failure
@@ -172,15 +129,11 @@ record()
         local exit_status=$?
         printf 'result\t%s\nexit\t%s\nphase\t%s\nfinished\t%s\n' "$feedback_result" "$exit_status" "$feedback_phase" "$(date -u +%FT%TZ)" > "$feedback_directory/result.tsv"
         if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-            local note=''
-            if [ "$feedback_profile" != full ]; then note='; not qualification'; fi
-            printf '\n### Hosted feedback: %s (%s%s)\n\nRevision: `%s`. Profile: `%s`. Result: **%s**.\n\nDownload this job\x27s `feedback-*` artifact and run `bash reproduce.sh` from a clean checkout of that revision on Ubuntu 26.04. The artifact contains the exact inventory, runner arguments, CPU and its probe, fixed cases/seeds, tool pins and logs.\n' \
-                "$feedback_kind" "$feedback_phase" "$note" "$(cat "$feedback_directory/revision" 2>/dev/null || echo unknown)" "$feedback_profile" "$feedback_result" >> "$GITHUB_STEP_SUMMARY"
+            printf '\n### Hosted feedback: %s (%s)\n\nRevision: `%s`. Profile: `%s`. Result: **%s**.\n\nDownload this job\x27s `feedback-*` artifact and run `bash reproduce.sh` from a clean checkout of that revision on Ubuntu 26.04. The artifact contains the exact inventory, runner arguments, CPU and its probe, tool pins and logs.\n' \
+                "$feedback_kind" "$feedback_phase" "$(cat "$feedback_directory/revision" 2>/dev/null || echo unknown)" "$feedback_profile" "$feedback_result" >> "$GITHUB_STEP_SUMMARY"
         fi
-        # A passing build or full suite needs no annotation: its step passed. An early or partial pass says what it isn't.
-        if [ "$feedback_result" = passed ] && [ "$feedback_profile" != full ]; then
-            printf '::notice title=Early hosted feedback (not qualification)::%s %s passed; full required coverage remains independent.\n' "$feedback_kind" "$feedback_profile"
-        elif [ "$feedback_result" != passed ]; then
+        # A passing build or suite needs no annotation: its step passed.
+        if [ "$feedback_result" != passed ]; then
             printf '::error title=Hosted feedback %s::%s: %s (exit %s). Exact reproduction and logs: feedback artifact.\n' "$feedback_result" "$feedback_kind" "$feedback_profile" "$exit_status"
         fi
     }
@@ -208,7 +161,7 @@ record()
     # The CPU's AVX-512 features as the draw's probe saw them; its replay requires a CPU that qualifies the same way.
     probe "$directory/probe.txt" || true
     : > "$directory/environment.sh"
-    for name in BUSTER_HOST_ARCH BUSTER_SANITIZER BUSTER_SANITIZER_OPTIMIZATION BUSTER_LINKER BUSTER_DEBUG_INFO BUSTER_OMIT_BENCHMARKS BUSTER_ORACLE_CACHE BUSTER_DRIVER_DIFFERENTIAL ImageOS ImageVersion; do
+    for name in BUSTER_HOST_ARCH BUSTER_SANITIZER BUSTER_SANITIZER_OPTIMIZATION BUSTER_LINKER BUSTER_DEBUG_INFO BUSTER_OMIT_BENCHMARKS BUSTER_ORACLE_CACHE ImageOS ImageVersion; do
         if [[ -v $name ]]; then
             printf 'export %s=%q\n' "$name" "${!name}" >> "$directory/environment.sh"
         else
@@ -221,7 +174,7 @@ set -euo pipefail
 record=$(cd -- "$(dirname -- "$0")" && pwd)
 exec bash tools/ci/feedback.sh replay "$record"
 REPRODUCE
-    printf 'Run from the recorded clean checkout on Ubuntu 26.04: bash /path/to/artifact/reproduce.sh\nThe replay acquires the revision\x27s pinned tools and fixtures and rebuilds once. CPU model is in cpu.txt; the replay\x27s CPU must pass the vector probe (probe.txt), and a native replay needs the same model.\nCase/seed: smoke uses tests/ci/feedback (fixed corpus, no random seed). Other headings retain their literal seed options/defaults in selected.tests; the failing case and any generated seed are in output.log.\n' > "$directory/README.txt"
+    printf 'Run from the recorded clean checkout on Ubuntu 26.04: bash /path/to/artifact/reproduce.sh\nThe replay acquires the revision\x27s pinned tools and rebuilds once. CPU model is in cpu.txt; the replay\x27s CPU must pass the vector probe (probe.txt), and a native replay needs the same model.\nCase/seed: the headings retain their literal seed options/defaults in selected.tests; the failing case and any generated seed are in output.log.\n' > "$directory/README.txt"
     local status=0
     if [ "$kind" = build ]; then
         feedback_phase=build
@@ -234,10 +187,8 @@ REPRODUCE
         elif [ "$status" = 0 ]; then feedback_result=passed; else feedback_result=product-failure; fi
     else
         test -x "${BUSTER_COMPILER:?BUSTER_COMPILER is required}"
-        cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/feedback.c -o "$directory/feedback"
-        local plan=(--profile "$profile" --inventory tools/ci/correctness.tests --report "$directory/plan.md")
-        if [ "$profile" = affected ]; then plan+=(--files "${BUSTER_FEEDBACK_FILES:?affected requires BUSTER_FEEDBACK_FILES}"); fi
-        "$directory/feedback" "${plan[@]}" > "$directory/selected.tests"
+        # The whole inventory: the runner's own options choose a shard of it.
+        cp tools/ci/correctness.tests "$directory/selected.tests"
         {
             printf '#!/usr/bin/env bash\nset -euo pipefail\nrecord=${1:?artifact directory}\n'
             printf '"${BUSTER_COMPILER:?built compiler}" parallel --github '
@@ -245,7 +196,6 @@ REPRODUCE
             printf '< "$record/selected.tests"\n'
         } > "$directory/command.sh"
         if [ -n "${BUSTER_PRODUCT:-}" ]; then cp -r "$BUSTER_PRODUCT/provenance" "$directory/product-provenance"; fi
-        export BUSTER_FEEDBACK_WORK="$directory/cases"
         feedback_phase=tests
         feedback_result=incomplete
         set +e
@@ -256,8 +206,7 @@ REPRODUCE
         if [ "${pipeline[1]}" != 0 ]; then feedback_result=infrastructure-failure; status=${pipeline[1]};
         elif grep -Eq '^::error title=.*::failed \(can.t start ' "$directory/output.log"; then feedback_result=infrastructure-failure; [ "$status" != 0 ] || status=1;
         elif grep -Eq '^::error title=.*::failed \(timed out\)' "$directory/output.log"; then feedback_result=incomplete; [ "$status" != 0 ] || status=1;
-        elif [ "$status" = 0 ] && grep -Eq '^parallel: .* [1-9][0-9]* passed, 0 failed, [0-9]+ skipped, 0 not started$' "$directory/output.log" &&
-            { [ "$profile" != smoke ] || grep -Eq ' passed, 0 failed, 0 skipped, 0 not started$' "$directory/output.log"; }; then feedback_result=passed;
+        elif [ "$status" = 0 ] && grep -Eq '^parallel: .* [1-9][0-9]* passed, 0 failed, [0-9]+ skipped, 0 not started$' "$directory/output.log"; then feedback_result=passed;
         elif grep -Eq '^parallel: .* [1-9][0-9]* failed,' "$directory/output.log"; then feedback_result=product-failure;
         else feedback_result=incomplete; [ "$status" != 0 ] || status=1; fi
     fi
@@ -265,9 +214,12 @@ REPRODUCE
 }
 
 case "${1:-}" in
-    smoke) smoke ;;
     replay) replay "${2:?artifact directory}" ;;
     build) record build "${2:?record directory}" full ;;
-    run) shift; record tests "$@" ;;
-    *) echo 'usage: feedback.sh smoke | build DIRECTORY | run DIRECTORY PROFILE [parallel options] | replay DIRECTORY' >&2; exit 2 ;;
+    run)
+        [ $# -ge 3 ] && [ "$3" = full ] || { echo 'usage: feedback.sh run DIRECTORY full [parallel options]' >&2; exit 2; }
+        shift
+        record tests "$@"
+        ;;
+    *) echo 'usage: feedback.sh build DIRECTORY | run DIRECTORY full [parallel options] | replay DIRECTORY' >&2; exit 2 ;;
 esac

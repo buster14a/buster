@@ -2,75 +2,16 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 # Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 # tools/ci/hosted-product.sh's producer and shard sides on a fake checkout, toolchain and build: a product that
-# installs, every way one must be refused (digest, files, entries, identity, libraries, native, no server), a vector
+# installs, every way one must be refused (digest, files, entries, identity, libraries, native, no compiler), a vector
 # configuration's product (#2033), which installs only where the runner's probe qualifies, and only as the same target,
-# the clang server's status 77 (a failure on the hosted toolchain, none elsewhere), and the inventory's ownership heading
-# on a shard, and the producer's exclusive runtime-fixture dependency check. No network; tiny scripts stand in for
-# the executables.
+# the inventory's ownership heading on a shard, and the producer's exclusive runtime-fixture dependency check. No
+# network; tiny scripts stand in for the executables.
 set -euo pipefail
 root=$(cd -- "$(dirname -- "$0")/../.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 checks=0
-fail() { # Two different commits whose normal checker graph and optimized IR match. Exercise the helper,
-# owner comparison and export before giving the new helper its verified parent archive.
-export BUSTER_SANITIZER=address GITHUB_RUN_ATTEMPT=1
-mkdir "$work/commands" "$work/export"
-cat > "$work/commands/ninja" <<'NINJA'
-#!/usr/bin/env bash
-case "$*" in
-    *' -t query '*) exit 0 ;;
-    *' -t commands '*) echo "${FIXTURE_GRAPH:-native checker graph}" ;;
-    *) exit 2 ;;
-esac
-NINJA
-chmod +x "$work/commands/ninja"
-export PATH="$work/commands:$PATH"
-fresh_checker()
-{
-    fresh_runner "$1"
-    export GITHUB_SHA
-    GITHUB_SHA=$(git -C "$checkout" rev-parse HEAD)
-    mkdir "$RUNNER_TEMP/parent-objects"
-    echo 'image and packages' > "$RUNNER_TEMP/parent-objects/identity"
-}
-fresh_checker HEAD^
-run checker-build
-digest=$(sed -n 's/^digest=//p' "$GITHUB_OUTPUT")
-package="$RUNNER_TEMP/sanitizer-checker"
-tree="$checkout/build/cmake/fixture-vector-address"
-run checker-select "$package" "$digest"
-run checker-export "$tree" "$work/export"
-entry=$(cd "$work/export" && printf '%s' checker-*.zst)
-(cd "$work/export" && zip -q "$work/parent.zip" "$entry")
-# A helper result that the source owner did not link must never enter the archive.
-echo altered > "$tree/Release/codegen/main_unit_checker/native.o"
-if run checker-export "$tree" "$work/export"; then fail 'exported different link input'; fi
-pass
-export GITHUB_RUN_ID=43 BUSTER_PARENT_CHECKER_ENTRY="$entry"
-for mutation in unchanged ir graph packages corrupt; do
-    fresh_checker HEAD
-    cp "$work/parent.zip" "$RUNNER_TEMP/parent-objects/parent.zip"
-    case "$mutation" in
-        ir) export FIXTURE_IR='changed IR' ;;
-        graph) export FIXTURE_GRAPH='changed commands' ;;
-        packages) echo new >> "$RUNNER_TEMP/parent-objects/identity" ;;
-        corrupt)
-            printf bad | zstd -qc > "$work/export/$entry"
-            rm "$RUNNER_TEMP/parent-objects/parent.zip"
-            (cd "$work/export" && zip -q "$RUNNER_TEMP/parent-objects/parent.zip" "$entry") ;;
-    esac
-    run checker-build > "$work/log" 2>&1 || { cat "$work/log"; fail "$mutation checker build"; }
-    expected='native 43'
-    if [ "$mutation" = unchanged ]; then expected='native 42'; fi
-    grep -Fxq "$expected" "$package/native.o" || fail "$mutation checker bytes"
-    digest=$(sed -n 's/^digest=//p' "$GITHUB_OUTPUT")
-    run checker-select "$package" "$digest"
-    grep -Fq "BUSTER_VERIFIED_CHECKER=$package" "$GITHUB_ENV" || fail "$mutation current owner comparison"
-    unset FIXTURE_IR FIXTURE_GRAPH
-    pass
-done
-printf 'hosted-product fixture: %s\n' "$*" >&2; exit 1; }
+fail() { printf 'hosted-product fixture: %s\n' "$*" >&2; exit 1; }
 pass() { checks=$((checks + 1)); }
 
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 LC_ALL=C
@@ -102,9 +43,9 @@ chmod +x "$toolchain/llvm/bin/clang" "$toolchain/llvm/bin/llvm-config"
 export PATH="$toolchain/llvm/bin:$PATH"
 
 # The checkout: a build.sh whose configuration record names the toolchain, the settings and the checkout's path (as
-# build.sh's does), an inventory with the ownership heading, and the oracle's and the server's builds.
+# build.sh's does), and an inventory with the ownership heading.
 origin="$work/origin"
-mkdir -p "$origin/tools/ci" "$origin/tools/clang-server" "$origin/src/buster/compiler"
+mkdir -p "$origin/tools/ci" "$origin/src/buster/compiler"
 printf 'build/\n' > "$origin/.gitignore"
 : > "$origin/src/buster/compiler/host_isa.h"
 cp "$root/tools/ci/hosted-product.sh" "$origin/tools/ci/hosted-product.sh"
@@ -128,19 +69,7 @@ case "$1" in
         if [ "${BUSTER_HOST_ARCH:-native}" = vector ]; then printf -- '-march=x86-64-v4\0-mavx512vbmi\0'; else printf -- '-march=%s\0' "${BUSTER_HOST_ARCH:-native}"; fi ;;
     --config)
         configure
-        # The build has started, which an oracle's build that waits for it can see (#4617).
-        [ -z "${FIXTURE_OVERLAP:-}" ] || : > "$FIXTURE_OVERLAP"
-        if [ "${3:-}" = --target ]; then
-            ir="$tree/CMakeFiles/buster_main_unit_checker.dir/Release/src/buster/compiler/main_unit_checker.c.o"
-            mkdir -p "${ir%/*}" "$tree/Release/codegen/main_unit_checker"
-            printf '%s\n' "${FIXTURE_IR:-optimized IR}" > "$ir"
-            case "$4" in
-                Release/codegen/main_unit_checker/native.o) echo "native $GITHUB_RUN_ID" > "$tree/$4" ;;
-                CMakeFiles/buster_main_unit_checker.dir/Release/src/buster/compiler/main_unit_checker.c.o) ;;
-                *) exit 2 ;;
-            esac
-            exit 0
-        fi
+        [ -z "${FIXTURE_BUILD_FAIL:-}" ] || exit 1
         mkdir -p "$tree/Release"
         cat > "$tree/Release/compiler" <<'COMPILER'
 #!/usr/bin/env bash
@@ -164,41 +93,12 @@ COMPILER
     *) echo "fixture build.sh: $*" >&2; exit 2 ;;
 esac
 BUILD
-cat > "$origin/tools/build-preprocessor-pragma-oracle.sh" <<'ORACLE'
-#!/usr/bin/env bash
-set -euo pipefail
-# With FIXTURE_OVERLAP, it ends only once the compiler's build has started, within 10 s: it must build beside it.
-if [ -n "${FIXTURE_OVERLAP:-}" ]; then
-    for _ in $(seq 100); do
-        [ ! -e "$FIXTURE_OVERLAP" ] || break
-        sleep 0.1
-    done
-    [ -e "$FIXTURE_OVERLAP" ]
-fi
-printf '#!/usr/bin/env bash\necho oracle 23.1.4\n' > "$1"
-chmod +x "$1"
-ORACLE
-cat > "$origin/tools/clang-server/build.sh" <<'SERVER'
-#!/usr/bin/env bash
-set -euo pipefail
-[ "${FIXTURE_SERVER:-0}" -eq 0 ] || exit "$FIXTURE_SERVER"
-printf '#!/usr/bin/env bash\necho 23.1.4\n' > "$1"
-chmod +x "$1"
-SERVER
 cat > "$origin/tools/ci/correctness.tests" <<'TESTS'
 == Another heading
 false
 == Check unity fixture ownership without rebuilding
 test -x "$BUSTER_COMPILER"
 if [ -n "${FIXTURE_OWNERSHIP_SKIP:-}" ]; then exit 77; fi
-cat > build/build-regression <<'REGRESSION'
-#!/usr/bin/env bash
-set -euo pipefail
-[ "$#" -eq 2 ] && [ "$1" = --runtime-fixtures-only ] && [ "$2" = "$BUSTER_COMPILER" ]
-[ -z "${FIXTURE_DEPENDENCIES_FAIL:-}" ] || exit 1
-echo 'runtime fixture dependencies checked before packing'
-REGRESSION
-chmod +x build/build-regression
 echo ownership checked
 == A later heading
 false
@@ -250,9 +150,9 @@ chmod +x "$probe"
 # The shared target is the explicit vector one alone since the scalar host went (#2924).
 export GITHUB_REPOSITORY_ID=1421805693 GITHUB_RUN_ID=42 BUSTER_HOST_ARCH=vector BUSTER_SANITIZER=none
 export BUSTER_SANITIZER_OPTIMIZATION=3 BUSTER_VECTOR_PROBE="$probe"
-unset BUSTER_PRODUCT BUSTER_COMPILER BUSTER_CLANG_SERVER BUSTER_PPF_PRAGMA_ORACLE FIXTURE_SERVER FIXTURE_OWNERSHIP_SKIP FIXTURE_DEPENDENCIES_FAIL
+unset BUSTER_PRODUCT BUSTER_COMPILER FIXTURE_BUILD_FAIL FIXTURE_OWNERSHIP_SKIP
 
-# A producer: build (with or without a server), the ownership check, and the pack, into $work/products/NAME.
+# A producer: build, the ownership check, and the pack, into $work/products/NAME.
 produce()
 {
     local name=$1
@@ -283,19 +183,17 @@ consume()
     pass
 }
 
-# The product holds the compiler, the pragma oracle, the clang server and the build's commands, and installs.
-export FIXTURE_SERVER=0
+# The product holds the compiler and the build's commands, and installs.
 produce plain
 # The packing runner's own suite (a vector configuration's item 1) reads the ownership check's pass from the record the
 # pack keeps, as a shard's does from its install: the pack's configure leaves the tree's build out of date.
 packed=$(sed -n 's/^BUSTER_PRODUCT=//p' "$GITHUB_ENV")
 [ "$packed" = "$RUNNER_TEMP/product/record" ] && [ "$(head -n 1 "$packed/provenance/ownership")" = passed ] && [ -f "$packed/identity/summary" ] || fail "the pack's record of its product: '$packed'"
-grep -qx 'runtime fixture dependencies checked before packing' "$packed/provenance/ownership" || fail 'no runtime dependency check in the product record'
 pass
 consume 0 'a verified product' "$work/products/plain" "$(cat "$work/products/plain.digest")"
 grep -qx "BUSTER_COMPILER=$checkout/build/compiler" "$GITHUB_ENV" || fail 'BUSTER_COMPILER is not build/compiler'
-grep -q '^BUSTER_PPF_PRAGMA_ORACLE=' "$GITHUB_ENV" || fail 'no pragma oracle exported'
-grep -qx "BUSTER_CLANG_SERVER=$RUNNER_TEMP/clang-server" "$GITHUB_ENV" && [ -x "$RUNNER_TEMP/clang-server" ] || fail 'the server is not installed'
+[ "$(sed 's/=.*//' "$GITHUB_ENV" | LC_ALL=C sort | tr '\n' ' ')" = 'BUSTER_COMPILER BUSTER_PRODUCT ' ] || fail "the install exported more than the compiler and the product: $(cat "$GITHUB_ENV")"
+[ "$(tar --zstd -tf "$work/products/plain/product.tar.zst" | grep '^product/bin/.' | tr '\n' ' ')" = 'product/bin/compiler ' ] || fail 'the product holds other executables than the compiler'
 product=$(sed -n 's/^BUSTER_PRODUCT=//p' "$GITHUB_ENV")
 [ "$(head -n 1 "$product/provenance/ownership")" = passed ] || fail 'the ownership record'
 [ -x "$checkout/build/compiler" ] && [ -f "$checkout/build/compile_commands.json" ] || fail 'not installed in build/'
@@ -318,40 +216,10 @@ produce again
 cmp -s "$work/products/plain/product.tar.zst" "$work/products/again/product.tar.zst" || fail 'packing is not reproducible'
 pass
 
-# The oracles build beside the compiler, not before it (#4617): an oracle's build that ends only once the compiler's
-# has started passes.
+# A build that fails exports nothing.
 fresh_runner
-FIXTURE_OVERLAP="$work/overlap" run build > "$work/log" 2>&1 || { cat "$work/log"; fail 'the oracles did not build beside the compiler'; }
-rm -f "$work/overlap"
-grep -q '^BUSTER_COMPILER=' "$GITHUB_ENV" && grep -q '^BUSTER_PPF_PRAGMA_ORACLE=' "$GITHUB_ENV" && grep -q '^BUSTER_CLANG_SERVER=' "$GITHUB_ENV" ||
-    fail 'the overlapped build did not export the compiler, the oracle and the server'
-pass
-
-# The clang server's build, which exits 77 for a toolchain without what the server needs. On the hosted toolchain that
-# is a regression (#2071): the build fails, loudly, and exports nothing. The compiler builds beside the oracles
-# (#4617), so the step fails once both have ended, with the oracles' error after the build's log.
-fresh_runner
-if FIXTURE_SERVER=77 run build > "$work/log" 2>&1; then cat "$work/log"; fail 'status 77 on the hosted toolchain passed'; fi
-grep -q '::error.*status 77' "$work/log" || { cat "$work/log"; fail 'status 77 on the hosted toolchain failed without its error'; }
-! grep -q '^BUSTER_' "$GITHUB_ENV" || fail 'status 77 on the hosted toolchain exported paths'
-pass
-# With another toolchain's clang (no lock above it: a distribution's, the 9700X's), 77 is no server, a notice, and the
-# rest builds without one.
-mv "$toolchain/hosted-tools.lock" "$toolchain/moved.lock"
-fresh_runner
-FIXTURE_SERVER=77 run build > "$work/log" 2>&1 || { cat "$work/log"; mv "$toolchain/moved.lock" "$toolchain/hosted-tools.lock"; fail 'status 77 on another toolchain failed'; }
-mv "$toolchain/moved.lock" "$toolchain/hosted-tools.lock"
-grep -q '::notice::No clang server' "$work/log" || fail 'status 77 on another toolchain gave no notice'
-grep -q '^BUSTER_COMPILER=' "$GITHUB_ENV" && ! grep -q '^BUSTER_CLANG_SERVER=' "$GITHUB_ENV" || fail 'status 77 on another toolchain exported a server, or no compiler'
-pass
-# A pack without a server, which only another toolchain's build leaves, is refused even before the identity.
-run ownership > /dev/null 2>&1
-if run pack "$RUNNER_TEMP/product" > "$work/log" 2>&1; then fail 'packed a product without a server'; fi
-grep -q '::error.*no clang server' "$work/log" || { cat "$work/log"; fail 'refused a product without a server without its error'; }
-pass
-# A server build that fails otherwise fails the build, on any toolchain.
-fresh_runner
-if FIXTURE_SERVER=1 run build > "$work/log" 2>&1; then fail 'a failing server build passed'; fi
+if FIXTURE_BUILD_FAIL=1 run build > "$work/log" 2>&1; then cat "$work/log"; fail 'a failed build passed'; fi
+! grep -q '^BUSTER_' "$GITHUB_ENV" || fail 'a failed build exported paths'
 pass
 
 digest=$(cat "$work/products/plain.digest")
@@ -392,9 +260,9 @@ consume 1 'a missing file' "$work/bad/missing" "$(repack missing 'rm product/com
 consume 1 'a symbolic link' "$work/bad/link" "$(repack link 'ln -s /bin/sh product/link')"
 consume 1 'a path outside product/' "$work/bad/outside" "$(repack outside 'printf x > outside')"
 consume 1 'no list of files' "$work/bad/unlisted-all" "$(repack unlisted-all 'rm product/files.sha256')"
-# A product without its server, its identity and list made to match: refused for the missing executable.
-consume 1 'a product without a server' "$work/bad/serverless" "$(repack serverless "rm product/bin/clang-server && sed -i '/^clang-server:\$/,/^preprocessor-pragma-oracle:\$/{/^preprocessor-pragma-oracle:\$/!d}' product/identity/libraries && (cd product && find . -type f ! -path ./files.sha256 -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > files.sha256)")"
-grep -q 'lacks its executables' "$work/log" || { cat "$work/log"; fail 'a product without a server was refused for another reason'; }
+# A product without its compiler, its identity and list made to match: refused for the missing executable.
+consume 1 'a product without a compiler' "$work/bad/compilerless" "$(repack compilerless "rm product/bin/compiler && : > product/identity/libraries && (cd product && find . -type f ! -path ./files.sha256 -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > files.sha256)")"
+grep -q 'lacks its compiler' "$work/log" || { cat "$work/log"; fail 'a product without a compiler was refused for another reason'; }
 consume 1 'another identity, listed' "$work/bad/identity" "$(repack identity "sed -i 's/^run\t42/run\t41/' product/identity/summary && (cd product && find . -type f ! -path ./files.sha256 -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > files.sha256)")"
 
 # A shard whose own configuration differs from the producer's: another run, revision, row or toolchain.
@@ -465,8 +333,4 @@ if FIXTURE_OWNERSHIP_SKIP=1 run ownership > "$work/log" 2>&1; then fail 'a skipp
 pass
 run ownership > /dev/null 2>&1
 test -f "$RUNNER_TEMP/product-ownership" || fail 'a passed ownership check left no record'
-if FIXTURE_DEPENDENCIES_FAIL=1 run ownership > "$work/log" 2>&1; then fail 'a failed runtime dependency check passed'; fi
-[ ! -e "$RUNNER_TEMP/product-ownership" ] || fail 'a failed dependency check retained an earlier pass'
-if run pack "$RUNNER_TEMP/product" > "$work/log" 2>&1; then fail 'packed after a failed runtime dependency check'; fi
-pass
 printf 'hosted-product fixture: %u checks passed\n' "$checks"

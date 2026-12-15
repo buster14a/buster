@@ -158,8 +158,7 @@ zip -q archive.zip unexpected
 digest=$(sha256sum < archive.zip)
 jq --arg digest "sha256:${digest%% *}" '.artifacts[0].digest=$digest' artifact.good > artifact.json
 check unknown-archive-member no
-# The optional linked checker is available only to an address/memory helper after verification
-# of the entire archive and its ordinary object records. Ambiguous names invalidate the archive.
+# An archive holding anything but object records, such as the linked checker's entries of before #5156, is invalid.
 rm archive.zip
 checker="checker-$(printf '%064d' 1)-$(printf '%064d' 2).zst"
 (cd records && zip -q "$work/archive.zip" a/b/*)
@@ -171,10 +170,13 @@ refresh_digest()
     jq --arg digest "sha256:${digest%% *}" '.artifacts[0].digest=$digest' artifact.good > artifact.json
 }
 refresh_digest
-BUSTER_VECTOR_ITEM=a2 check helper-checker yes
-grep -Fxq "BUSTER_PARENT_CHECKER_ENTRY=$checker" "$GITHUB_ENV"
-check owner-checker yes
-if grep -q '^BUSTER_PARENT_CHECKER_ENTRY=' "$GITHUB_ENV"; then exit 1; fi
+check checker-entry no
+# Only a configuration's builder, its item 1, restores objects: its other items compile nothing.
+rm archive.zip
+(cd records && zip -q "$work/archive.zip" a/b/*)
+refresh_digest
+BUSTER_VECTOR_ITEM=a2 check address-item-2 no
+grep -Fxq "BUSTER_QUEUE_OBJECT_LAUNCHER=$work/repo/tools/ci/parent-objects.sh" "$GITHUB_ENV"
 # Verify transient download failure recovery and persistent timeout diagnostics.
 printf '1\n' > "$FIXTURE/fail_downloads"
 check retry-transient-failure yes
@@ -184,16 +186,8 @@ printf '2\n' > "$FIXTURE/fail_downloads"
 FIXTURE_DOWNLOAD_EXIT=124 check retry-timeout no
 grep -q 'timed out after' "$RUNNER_TEMP/log"
 rm -f "$FIXTURE/fail_downloads"
-second="checker-$(printf '%064d' 3)-$(printf '%064d' 4).zst"
-touch "$second"
-zip -q archive.zip "$second"
-refresh_digest
-check multiple-checkers no
 # The plain configuration's builder (#4617): a merge group's restores and publishes as the sanitizer builders do, and
 # a pull request's restores, read-only, from the same passing queue archives, having asked for the plain row's alone.
-rm archive.zip
-(cd records && zip -q "$work/archive.zip" a/b/*)
-refresh_digest
 BUSTER_SANITIZER=none BUSTER_VECTOR_ITEM=n1 check queue-plain yes
 grep -q 'artifacts?name=compiler-objects-vector-none-O3-1&' "$RUNNER_TEMP/gh-requests"
 grep -q 'artifacts?name=compiler-objects-vector-thread-O3-1&' "$RUNNER_TEMP/gh-requests"
@@ -215,13 +209,6 @@ fi
 status=0
 (cd repo && GITHUB_EVENT_NAME=pull_request RUNNER_TEMP="$work/pull-request-plain" GITHUB_OUTPUT=/dev/null bash "$script" publish) > /dev/null 2>&1 || status=$?
 [ "$status" = 2 ] || { echo "a pull request's publish wasn't refused (status $status)" >&2; exit 1; }
-# A checker entry is a sanitizer owner's: the plain configuration's archive with one is invalid.
-zip -q archive.zip "$checker"
-refresh_digest
-BUSTER_SANITIZER=none BUSTER_VECTOR_ITEM=n1 check plain-checker no
-rm archive.zip
-(cd records && zip -q "$work/archive.zip" a/b/*)
-refresh_digest
 mv tool.tar.gz tool.unavailable
 check unavailable-tool no
 [ "$(RUNNER_TEMP="$work/unavailable-tool" "$script" /bin/echo direct)" = direct ]
