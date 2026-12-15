@@ -812,7 +812,9 @@ belong to measurement; missing timestamps remain unknown. Lock hold is an
 overlay, not an extra additive phase.
 
 The default sample is 10 runs per workflow/event; a UTC split queries separate
-before/after windows. Collection uses bounded retries and records incomplete
+before/after windows. Dispatch inputs set the creation bounds, request/time
+budgets and workflows; expansion takes each cohort's newest run in turn, so a
+spent budget leaves every cohort partly read (#5150). Collection uses bounded retries and records incomplete
 reads instead of dropping available evidence. Raw JSON, normalized facts,
 request/run receipts and the report are retained as workflow artifacts.
 `CI_TIMINGS_REPLAY=INPUT_DIRECTORY` regenerates a report in a different output
