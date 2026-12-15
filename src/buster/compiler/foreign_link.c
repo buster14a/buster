@@ -982,6 +982,7 @@ static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide
     {
         source = BUSTER_LINK_SOURCE_ABSOLUTE;
         value = defsym_value;
+    }
     else if (script_assigns)
     {
         source = BUSTER_LINK_SOURCE_ABSOLUTE;
