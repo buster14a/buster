@@ -45,6 +45,7 @@ typedef enum ForeignDriverTestFixture
     FOREIGN_DRIVER_TEST_LTO_FAT,
     FOREIGN_DRIVER_TEST_LTO_FAT_FUNCTION,
     FOREIGN_DRIVER_TEST_SCRIPT_SORT,
+    FOREIGN_DRIVER_TEST_SYMVER_DEF,
     FOREIGN_DRIVER_TEST_AWX,
     FOREIGN_DRIVER_TEST_AT_LMA,
     FOREIGN_DRIVER_TEST_NOTE,
@@ -99,6 +100,13 @@ static const ForeignDriverTestSource foreign_driver_test_sources[FOREIGN_DRIVER_
                 "mov $42,%edi\nmov $60,%eax\nsyscall\n.size _start,.-_start\n"
                 ".section .hot.b,\"aw\",@progbits\n.p2align 3\n.globl hot_b\nhot_b:\n.quad 1\n"
                 ".section .hot.a,\"aw\",@progbits\n.p2align 3\n.globl hot_a\nhot_a:\n.quad 2\n"
+                ".section .note.GNU-stack,\"\",@progbits\n",
+    },
+    // A .symver definition (#5025): driver_pick@VER_1 (hidden) aliases driver_pick_old's body.
+    [FOREIGN_DRIVER_TEST_SYMVER_DEF] = {
+        .name = "fdriver_symver_def",
+        .text = ".text\n.globl driver_pick_old\n.type driver_pick_old,@function\ndriver_pick_old:\nmov $10,%eax\nret\n"
+                ".size driver_pick_old,.-driver_pick_old\n.symver driver_pick_old,driver_pick@VER_1\n"
                 ".section .note.GNU-stack,\"\",@progbits\n",
     },
     // A writable+executable section (#5022): refused by name rather than placed read-only.
@@ -4393,6 +4401,42 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
         }
     }
     {
+        // --image-base (#5034): the static image loads at the given base, and the -Ttext family refuses
+        // by name (the fixed layout cannot honour a section address).
+        char* based_arguments[] = {
+            (char*)"-static",
+            files->objects[FOREIGN_DRIVER_TEST_START],
+            (char*)"--image-base=0x200000",
+        };
+        const String8 based = foreign_driver_test_invoke(tally, directory, "image_base", "-o", based_arguments, BUSTER_ARRAY_LENGTH(based_arguments), true, 42, arena);
+        bool based_ok = false;
+        if (based.pointer != 0 && based.length >= sizeof(Elf64_Ehdr))
+        {
+            Elf64_Ehdr header;
+            memcpy(&header, based.pointer, sizeof(header));
+            based_ok = memcmp(header.e_ident, ELFMAG, SELFMAG) == 0 && header.e_type == ET_EXEC &&
+                       header.e_phoff + (uint64_t)header.e_phnum * sizeof(Elf64_Phdr) <= based.length;
+            uint64_t lowest_load = UINT64_MAX;
+            for (uint32_t p = 0; based_ok && p < header.e_phnum; p += 1)
+            {
+                Elf64_Phdr program;
+                memcpy(&program, based.pointer + header.e_phoff + (uint64_t)p * sizeof(program), sizeof(program));
+                lowest_load = program.p_type == PT_LOAD && program.p_vaddr < lowest_load ? program.p_vaddr : lowest_load;
+            }
+            based_ok = based_ok && lowest_load == 0x200000;
+            based_ok = based_ok && header.e_entry >= 0x200000;
+        }
+        foreign_test_expect(tally, based_ok, "--image-base places the image at the given base", "image_base");
+        char* text_arguments[] = {
+            (char*)"-static",
+            files->objects[FOREIGN_DRIVER_TEST_START],
+            (char*)"-Ttext=0x100000",
+        };
+        const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "ttext_refused", text_arguments, BUSTER_ARRAY_LENGTH(text_arguments), arena);
+        foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "sets a section address, which the fixed layout cannot honour"),
+                            "-Ttext refuses by name", diagnostic.pointer);
+    }
+    {
         // --require-defined (#5034): a defined name links, an absent one is refused by name after the
         // resolution, as GNU ld words it; --undefined-version is taken without effect.
         char* defined_arguments[] = {
@@ -4490,6 +4534,32 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
             }
             foreign_test_expect(tally, placed, "a named version node writes .gnu.version_d and exports at its version", "verdef_nodes");
         }
+    }
+    {
+        // A .symver definition exports at its version (#5025): the pie's .gnu.version_d names VER_1 and
+        // driver_pick is in .dynsym (at VER_1, hidden bit set in .gnu.version).
+        char* arguments[] = {
+            (char*)"-pie",
+            (char*)"-E",
+            (char*)"-dynamic-linker",
+            interpreter.pointer,
+            files->objects[FOREIGN_DRIVER_TEST_START],
+            files->objects[FOREIGN_DRIVER_TEST_SYMVER_DEF],
+        };
+        const String8 bytes = foreign_driver_test_invoke(tally, directory, "symver_def", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+        bool placed = false;
+        if (bytes.pointer != 0)
+        {
+            bool found_section = false;
+            bool found_node = false;
+            for (uint64_t at = 0; at + 14 <= bytes.length && !(found_section && found_node); at += 1)
+            {
+                found_section = found_section || memcmp(bytes.pointer + at, ".gnu.version_d", 14) == 0;
+                found_node = found_node || (at + 5 <= bytes.length && memcmp(bytes.pointer + at, "VER_1", 5) == 0);
+            }
+            placed = found_section && found_node && foreign_driver_test_dynamic_exported(bytes, "driver_pick");
+        }
+        foreign_test_expect(tally, placed, "a .symver definition writes its version definition", "symver_def");
     }
     {
         // --sysroot (#4983): a script's absolute member resolves under the sysroot directory, which here is

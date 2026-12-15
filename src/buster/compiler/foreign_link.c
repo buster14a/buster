@@ -98,6 +98,14 @@ struct ForeignLink
     const ForeignVersionNode* version_nodes;
     uint32_t version_node_count;
     String8 version_base;
+    // .symver alias symbols (#5025), in scan order: each alias's canonical symbol, and the distinct
+    // symver-only version names appended after the script nodes' definitions.
+    SymbolId* version_aliases;
+    SymbolId* version_alias_for;
+    uint32_t version_alias_count;
+    String8* symver_versions;
+    uint32_t symver_version_count;
+    bool version_aliases_created;
     // --allow-multiple-definition's and --exclude-libs' (ForeignLinkOptions'): foreign_link_decide_name reads them.
     bool allow_multiple;
     const String8* exclude_libs;
@@ -228,6 +236,76 @@ static bool foreign_link_add_capacity(LinkCapacity* total, LinkCapacity added)
 
 // The resolver has already validated these tables. Count only local symbol records here: globals are represented
 // once per resolved name, so sizing by every input's full symbol table would reserve that handoff a second time.
+// One .symver definition in a regular object (#5025): base name, version (without the @s), hidden?
+typedef struct ForeignSymver ForeignSymver;
+struct ForeignSymver
+{
+    String8 base;
+    String8 version;
+    bool hidden;
+    uint32_t name; // foreign name index + 1 of the base
+    uint32_t object;
+    uint32_t symbol; // the defining symbol's index in its object
+};
+
+// Scans the regular objects' defined global symbols for name@VER / name@@VER definitions, in object and
+// symbol order, deduplicated by (base, version, hidden). With `records` null, only counts them.
+static uint32_t foreign_link_symver_scan(const Foreign* foreign, ForeignSymver* records)
+{
+    uint32_t count = 0;
+    for (uint32_t id = 1; id < foreign->object_count; id += 1)
+    {
+        const ForeignObject* object = &foreign->objects[id];
+        if (object->library != 0)
+        {
+            continue;
+        }
+        for (uint32_t sym = object->first_global; sym < object->symbols.count; sym += 1)
+        {
+            const Elf64_Sym symbol = import_symbol(&object->symbols, sym);
+            String8 name = { 0 };
+            if (symbol.st_shndx == SHN_UNDEF || !import_string(object->symbols.names, symbol.st_name, &name))
+            {
+                continue;
+            }
+            const char* at = memchr(name.pointer, '@', name.length);
+            if (at == 0 || at == name.pointer || at + 1 >= name.pointer + name.length)
+            {
+                continue;
+            }
+            const bool hidden = at[1] != '@';
+            const String8 version = { .pointer = (char*)at + 1 + (hidden ? 0 : 1), .length = (uint64_t)(name.pointer + name.length - (at + 1 + (hidden ? 0 : 1))) };
+            if (version.length == 0)
+            {
+                continue;
+            }
+            const String8 base = { .pointer = name.pointer, .length = (uint64_t)(at - name.pointer) };
+            const uint32_t named = foreign_find_name(foreign, (const uint8_t*)base.pointer, (uint32_t)base.length,
+                                                     link_hash((const uint8_t*)base.pointer, base.length));
+            if (named == 0)
+            {
+                continue;
+            }
+            bool duplicate = false;
+            for (uint32_t r = 0; !duplicate && r < count; r += 1)
+            {
+                duplicate = records != 0 && records[r].name == named && records[r].hidden == hidden &&
+                            records[r].version.length == version.length &&
+                            memcmp(records[r].version.pointer, version.pointer, version.length) == 0;
+            }
+            if (!duplicate)
+            {
+                if (records != 0)
+                {
+                    records[count] = (ForeignSymver){ .base = base, .version = version, .hidden = hidden, .name = named, .object = id, .symbol = sym };
+                }
+                count += 1;
+            }
+        }
+    }
+    return count;
+}
+
 static bool foreign_link_capacity(const Foreign* foreign, uint64_t bound_groups, uint64_t extra_atoms, uint64_t extra_names, LinkCapacity* capacity,
                                   bool* has_shared_names)
 {
@@ -255,6 +333,11 @@ static bool foreign_link_capacity(const Foreign* foreign, uint64_t bound_groups,
     // A scripted link's script-only names (the naming pass in foreign_link_build_mode adds their symbols).
     capacity->names = capacity->names + extra_names < UINT32_MAX ? capacity->names + (uint32_t)extra_names : UINT32_MAX;
     capacity->symbols = capacity->symbols + extra_names < UINT32_MAX ? capacity->symbols + (uint32_t)extra_names : UINT32_MAX;
+    // One alias symbol per .symver definition (#5025).
+    {
+        const uint32_t symvers = foreign_link_symver_scan(foreign, 0);
+        capacity->symbols = capacity->symbols + symvers < UINT32_MAX ? capacity->symbols + symvers : UINT32_MAX;
+    }
     bool result = capacity->names < UINT32_MAX && capacity->symbols < UINT32_MAX && capacity->atoms < UINT32_MAX;
     for (uint32_t id = 1; result && id < foreign->object_count; id += 1)
     {
@@ -1262,6 +1345,41 @@ static __attribute__((unused)) ImportResult foreign_link_relocations(ForeignLink
 
 static ForeignLinkError foreign_link_libraries(ForeignLink* output, const Foreign* foreign, Arena* arena, String8 interpreter)
 {
+    // The symver-only version names (#5025), in scan order, after the script nodes' definitions.
+    {
+        const uint32_t total = foreign_link_symver_scan(foreign, 0);
+        if (total != 0)
+        {
+            ForeignSymver* records = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignSymver, total);
+            String8* names = BUSTER_ARENA_PUSH_ARRAY(arena, String8, total);
+            if (records == 0 || names == 0)
+            {
+                return FOREIGN_LINK_ERROR_MEMORY;
+            }
+            const uint32_t count = foreign_link_symver_scan(foreign, records);
+            uint32_t kept = 0;
+            for (uint32_t r = 0; r < count; r += 1)
+            {
+                bool known = false;
+                for (uint32_t node = 0; !known && node < output->version_node_count; node += 1)
+                {
+                    known = output->version_nodes[node].name.length == records[r].version.length &&
+                            memcmp(output->version_nodes[node].name.pointer, records[r].version.pointer, records[r].version.length) == 0;
+                }
+                for (uint32_t k = 0; !known && k < kept; k += 1)
+                {
+                    known = names[k].length == records[r].version.length && memcmp(names[k].pointer, records[r].version.pointer, records[r].version.length) == 0;
+                }
+                if (!known)
+                {
+                    names[kept++] = records[r].version;
+                }
+            }
+            output->symver_versions = names;
+            output->symver_version_count = kept;
+        }
+    }
+    const uint32_t version_offset = output->version_node_count + output->symver_version_count;
     uint64_t version_count = 0;
     uint32_t library_count = 0;
     for (uint32_t l = 0; l < foreign->library_count; l += 1)
@@ -1285,7 +1403,7 @@ static ForeignLinkError foreign_link_libraries(ForeignLink* output, const Foreig
     uint32_t next_library = 0;
     // The libraries' versions are numbered after this output's own version definitions (#5025): BASE is
     // index 1 and the script's nodes 2..count, in the one versym index space.
-    uint32_t next_version = output->version_node_count;
+    uint32_t next_version = version_offset;
     // A needed library's GLIBC_ABI_DT_RELR definition (#5033): with -z pack-relative-relocs, the output needs
     // that version and its RELATIVE relocations are DT_RELR's, as the direct path's (dynamic.c) are.
     uint16_t relr_version = 0;
@@ -1318,7 +1436,7 @@ static ForeignLinkError foreign_link_libraries(ForeignLink* output, const Foreig
                     if (!version->base && version->index > VER_NDX_GLOBAL)
                     {
                         const uint16_t index = (uint16_t)(next_version + 2);
-                        versions[next_version - output->version_node_count] = (ExecutableVersion){
+                        versions[next_version - version_offset] = (ExecutableVersion){
                             .name = version->name,
                             .hash = version->hash,
                             .index = index,
@@ -1343,14 +1461,14 @@ static ForeignLinkError foreign_link_libraries(ForeignLink* output, const Foreig
             .libraries = libraries,
             .library_count = library_count,
             .versions = versions,
-            .version_count = next_version - output->version_node_count,
+            .version_count = next_version - version_offset,
             .relr_version = relr_version,
             .relr = output->pack_relative_relocs && relr_version != 0,
             .symbolic = output->symbolic == 3,
         };
-        if (output->version_node_count != 0)
+        if (version_offset != 0)
         {
-            ExecutableVersionDef* defs = BUSTER_ARENA_PUSH_ARRAY(arena, ExecutableVersionDef, output->version_node_count + 1);
+            ExecutableVersionDef* defs = BUSTER_ARENA_PUSH_ARRAY(arena, ExecutableVersionDef, version_offset + 1);
             if (defs == 0)
             {
                 return FOREIGN_LINK_ERROR_MEMORY;
@@ -1364,8 +1482,12 @@ static ForeignLinkError foreign_link_libraries(ForeignLink* output, const Foreig
                     .flags = 0,
                 };
             }
+            for (uint32_t s = 0; s < output->symver_version_count; s += 1)
+            {
+                defs[output->version_node_count + 1 + s] = (ExecutableVersionDef){ .name = output->symver_versions[s] };
+            }
             output->dynamic.version_defs = defs;
-            output->dynamic.version_def_count = output->version_node_count + 1;
+            output->dynamic.version_def_count = version_offset + 1;
         }
     }
     return result;
@@ -2792,6 +2914,19 @@ static void foreign_link_dynamic_unmark_copies(const ForeignLink* output, const 
     }
 }
 
+// Appends `canonical`'s .symver alias symbols (#5025) to an exports list being collected.
+static uint32_t foreign_link_append_aliases(const ForeignLink* output, SymbolId* exports, uint32_t count, SymbolId canonical)
+{
+    for (uint32_t a = 0; a < output->version_alias_count; a += 1)
+    {
+        if (output->version_alias_for[a] == canonical)
+        {
+            exports[count++] = output->version_aliases[a];
+        }
+    }
+    return count;
+}
+
 static uint32_t foreign_link_dynamic_collect_range(const ForeignLink* output, const Foreign* foreign, const uint8_t* marked,
                                                    uint64_t begin, uint64_t end, SymbolId* out_exports, const uint64_t* canonical)
 {
@@ -2811,6 +2946,7 @@ static uint32_t foreign_link_dynamic_collect_range(const ForeignLink* output, co
             {
                 out_exports[count] = symbol;
                 count += 1;
+                count = foreign_link_append_aliases(output, out_exports, count, symbol);
             }
         }
     }
@@ -2831,7 +2967,7 @@ static void foreign_link_version_mark_weak(ForeignLink* output)
         {
             const uint16_t version = output->dynamic.export_versions != 0 ? output->dynamic.export_versions[e]
                                                                          : output->link.symbols.version[output->dynamic.exports[e]];
-            used = version == node + 1;
+            used = (version & 0x7fffu) == node + 1;
         }
         if (!used)
         {
@@ -2920,10 +3056,10 @@ static ForeignLinkError foreign_link_dynamic_finish(ForeignLink* output, const F
 {
     Scratch scratch = scratch_begin(arena);
     uint8_t* marked = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint8_t, foreign->names.count);
-    const uint64_t capacity = (uint64_t)foreign->names.count + output->copy_export_count;
+    const uint64_t capacity = (uint64_t)foreign->names.count + output->copy_export_count + output->version_alias_count;
     SymbolId* exports = BUSTER_ARENA_PUSH_ARRAY(arena, SymbolId, capacity);
-    uint16_t* versions = output->copy_export_count != 0 || output->version_node_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, uint16_t, capacity) : 0;
-    ForeignLinkError result = marked == 0 || exports == 0 || ((output->copy_export_count != 0 || output->version_node_count != 0) && versions == 0) ? FOREIGN_LINK_ERROR_MEMORY : FOREIGN_LINK_ERROR_NONE;
+    uint16_t* versions = output->copy_export_count != 0 || output->dynamic.version_defs != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, uint16_t, capacity) : 0;
+    ForeignLinkError result = marked == 0 || exports == 0 || ((output->copy_export_count != 0 || output->dynamic.version_defs != 0) && versions == 0) ? FOREIGN_LINK_ERROR_MEMORY : FOREIGN_LINK_ERROR_NONE;
     if (result == FOREIGN_LINK_ERROR_NONE)
     {
         memset(marked, 0, foreign->names.count);
@@ -3570,7 +3706,7 @@ static ForeignLinkError foreign_link_static_finish(ForeignLink* output, const Fo
             // (with -E, every name a regular object defines).
             const LinkSymbols* symbols = &output->link.symbols;
             uint8_t* listed = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, foreign->names.count);
-            SymbolId* exports = listed != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, SymbolId, (uint64_t)foreign->names.count + 1) : 0;
+            SymbolId* exports = listed != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, SymbolId, (uint64_t)foreign->names.count + 1 + output->version_alias_count) : 0;
             result = listed != 0 && exports != 0 ? FOREIGN_LINK_ERROR_NONE : FOREIGN_LINK_ERROR_MEMORY;
             if (result == FOREIGN_LINK_ERROR_NONE)
             {
@@ -3602,11 +3738,12 @@ static ForeignLinkError foreign_link_static_finish(ForeignLink* output, const Fo
                         (visibility == BUSTER_LINK_SYMBOL_DEFAULT || visibility == BUSTER_LINK_SYMBOL_PROTECTED))
                     {
                         exports[count++] = symbol;
+                        count = foreign_link_append_aliases(output, exports, count, symbol);
                     }
                 }
                 output->dynamic.exports = exports;
                 output->dynamic.export_count = count;
-                if (output->version_node_count != 0 && count != 0)
+                if (output->dynamic.version_defs != 0 && count != 0)
                 {
                     uint16_t* versions = BUSTER_ARENA_PUSH_ARRAY(arena, uint16_t, count);
                     result = versions != 0 ? result : FOREIGN_LINK_ERROR_MEMORY;
@@ -3632,7 +3769,7 @@ static ForeignLinkError foreign_link_static_finish(ForeignLink* output, const Fo
 static ForeignLinkError foreign_link_shared_finish(ForeignLink* output, const Foreign* foreign, Arena* arena, ForeignLinkOptions options)
 {
     const LinkSymbols* symbols = &output->link.symbols;
-    SymbolId* exports = BUSTER_ARENA_PUSH_ARRAY(arena, SymbolId, (uint64_t)foreign->names.count + 1);
+    SymbolId* exports = BUSTER_ARENA_PUSH_ARRAY(arena, SymbolId, (uint64_t)foreign->names.count + 1 + output->version_alias_count);
     uint32_t count = 0;
     for (uint32_t at = 0; exports != 0 && at < foreign->names.count; at += 1)
     {
@@ -3650,11 +3787,12 @@ static ForeignLinkError foreign_link_shared_finish(ForeignLink* output, const Fo
         {
             exports[count] = symbol;
             count += 1;
+            count = foreign_link_append_aliases(output, exports, count, symbol);
         }
     }
     output->dynamic.exports = exports;
     output->dynamic.export_count = count;
-    if (output->version_node_count != 0 && count != 0)
+    if (output->dynamic.version_defs != 0 && count != 0)
     {
         uint16_t* versions = BUSTER_ARENA_PUSH_ARRAY(arena, uint16_t, count);
         if (versions == 0)
@@ -3677,8 +3815,83 @@ static ForeignLinkError foreign_link_shared_finish(ForeignLink* output, const Fo
 #include "buster/compiler/foreign_debug.c"
 
 // The step after the check: a dynamic PIE's exports, a shared library's or a static executable's inputs for the writer.
+// Creates the .symver alias symbols (#5025): for each defined name@VER/name@@VER in a regular object, a
+// second symbol at the canonical symbol's place and value, at that version (hidden bit for a single @).
+// A @@ alias with no script version gives the canonical symbol its version. Dynamic outputs only.
+static void foreign_link_version_aliases(ForeignLinkBuild* build)
+{
+    ForeignLink* output = build->output;
+    const Foreign* foreign = build->foreign;
+    if (output->version_aliases_created || build->result.error != FOREIGN_LINK_ERROR_NONE ||
+        !(build->kind == RUNTIME_KIND_SHARED || runtime_kind_is_dynamic_executable(build->kind) || build->kind == RUNTIME_KIND_STATIC_PIE))
+    {
+        output->version_aliases_created = true;
+        return;
+    }
+    output->version_aliases_created = true;
+    const uint32_t total = foreign_link_symver_scan(foreign, 0);
+    if (total == 0)
+    {
+        return;
+    }
+    ForeignSymver* records = BUSTER_ARENA_PUSH_ARRAY(build->arena, ForeignSymver, total);
+    SymbolId* aliases = BUSTER_ARENA_PUSH_ARRAY(build->arena, SymbolId, total);
+    SymbolId* alias_for = BUSTER_ARENA_PUSH_ARRAY(build->arena, SymbolId, total);
+    if (records == 0 || aliases == 0 || alias_for == 0)
+    {
+        build->result.error = FOREIGN_LINK_ERROR_MEMORY;
+        return;
+    }
+    const uint32_t count = foreign_link_symver_scan(foreign, records);
+    Link* link = &output->link;
+    for (uint32_t r = 0; r < count && build->result.error == FOREIGN_LINK_ERROR_NONE; r += 1)
+    {
+        const SymbolId canonical = output->names[records[r].name - 1];
+        if (canonical == 0)
+        {
+            continue;
+        }
+        uint16_t ndx = 0;
+        for (uint32_t d = 0; d < output->dynamic.version_def_count; d += 1)
+        {
+            const String8 def_name = output->dynamic.version_defs[d].name;
+            ndx = def_name.length == records[r].version.length && memcmp(def_name.pointer, records[r].version.pointer, def_name.length) == 0
+                      ? (uint16_t)(d + 1)
+                      : ndx;
+        }
+        if (ndx == 0)
+        {
+            continue;
+        }
+        // The alias stands at the @ definition's own place, which may differ from the canonical winner's.
+        const ForeignObject* definer = &foreign->objects[records[r].object];
+        const Elf64_Sym defined = import_symbol(&definer->symbols, records[r].symbol);
+        const AtomId alias_atom = defined.st_shndx != SHN_UNDEF && defined.st_shndx < definer->elf.section_count
+                                      ? output->objects[records[r].object].section_atoms[defined.st_shndx]
+                                      : 0;
+        const SymbolId alias = link_add_symbol(link, link->symbols.name[canonical], alias_atom, defined.st_value, defined.st_size,
+                                               link->symbols.flags[canonical], link->symbols.source[canonical]);
+        if (alias == 0)
+        {
+            build->result.error = FOREIGN_LINK_ERROR_MEMORY;
+            break;
+        }
+        link->symbols.version[alias] = (uint16_t)(ndx | (records[r].hidden ? 0x8000u : 0));
+        if (!records[r].hidden && link->symbols.version[canonical] == 0)
+        {
+            link->symbols.version[canonical] = ndx;
+        }
+        aliases[output->version_alias_count] = alias;
+        alias_for[output->version_alias_count] = canonical;
+        output->version_alias_count += 1;
+    }
+    output->version_aliases = aliases;
+    output->version_alias_for = alias_for;
+}
+
 static void foreign_link_build_finish(ForeignLinkBuild* build)
 {
+    foreign_link_version_aliases(build);
     if (build->result.error == FOREIGN_LINK_ERROR_NONE && runtime_kind_is_dynamic_executable(build->kind))
     {
         build->result.error = foreign_link_dynamic_finish(build->output, build->foreign, build->arena, build->options, build->kind == RUNTIME_KIND_NO_PIE);

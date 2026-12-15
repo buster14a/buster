@@ -730,6 +730,10 @@ struct ExecutableOptions
     const LinkerScript* script;
     // -z max-page-size's value (0 to keep the layout's own alignment): a scripted layout's PT_LOAD alignment.
     uint64_t max_page_size;
+    // --image-base's value (has_image_base): the image base, page-aligned down by the layout, instead of
+    // the kind's own (BUSTER_EXECUTABLE_BASE, or 0 for a PIE) (#5034).
+    uint64_t image_base;
+    bool has_image_base;
     // -z execstack: PT_GNU_STACK gains PF_X (the stack is executable, for trampolines a nested function needs);
     // without it the segment is PF_R|PF_W (#5031).
     bool executable_stack;
