@@ -7065,9 +7065,13 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
             const ForeignDriverSymbolsTable table = foreign_driver_symbols_table(bytes);
             Elf64_Sym marker;
             Elf64_Sym text;
-            // _text is assigned inside .text: GNU ld's symtab holds it in that section at offset 0, not absolute.
+            Elf64_Shdr text_section;
+            // _text is assigned inside .text: GNU ld's symtab holds it in that section, not absolute, at .text's own
+            // address (its value stays absolute beside the section index, as nm reads it).
+            const uint32_t text_index = foreign_driver_symbols_section(&table.image, ".text", &text_section);
             foreign_test_expect(tally, table.valid && foreign_driver_symbols_find(&table, "marker", &marker) == 1 && marker.st_value == 0x1234 &&
-                                           foreign_driver_symbols_find(&table, "_text", &text) == 1 && text.st_shndx != SHN_ABS && text.st_shndx != SHN_UNDEF && text.st_value == 0,
+                                           foreign_driver_symbols_find(&table, "_text", &text) == 1 && text_index != 0 && text_index != UINT32_MAX &&
+                                           text.st_shndx == text_index && text.st_value == text_section.sh_addr,
                                 "a scripted layout honors its assignments", "scripted_static");
         }
         {
@@ -7106,11 +7110,14 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
             Elf64_Sym missing_val;
             Elf64_Sym hidden_v;
             Elf64_Sym text_sym;
+            Elf64_Shdr text_section;
+            const uint32_t text_index = foreign_driver_symbols_section(&table.image, ".text", &text_section);
             foreign_test_expect(tally, table.valid && foreign_driver_symbols_find(&table, "_end_val", &end_val) == 1 && end_val.st_value == 0x1234 &&
                                            foreign_driver_symbols_find(&table, "_missing_val", &missing_val) == 1 && missing_val.st_value == 7 &&
                                            foreign_driver_symbols_find(&table, "hidden_v", &hidden_v) == 1 &&
                                            hidden_v.st_other == STV_HIDDEN &&
-                                           foreign_driver_symbols_find(&table, "_text", &text_sym) == 1 && text_sym.st_value == 0 && text_sym.st_shndx != SHN_ABS && text_sym.st_shndx != SHN_UNDEF,
+                                           foreign_driver_symbols_find(&table, "_text", &text_sym) == 1 && text_index != 0 && text_index != UINT32_MAX &&
+                                           text_sym.st_shndx == text_index && text_sym.st_value == text_section.sh_addr,
                                 "SIZEOF_HEADERS/SEGMENT_START/DEFINED/HIDDEN in a default-script-shaped layout", "scripted_exprs");
         }
         {

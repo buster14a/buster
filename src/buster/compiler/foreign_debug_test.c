@@ -746,7 +746,7 @@ static void foreign_debug_test_relink(ForeignTestTally* tally, const char* direc
             const int binary_status = object_test_run(binary_arguments, "/dev/null", errors);
             const String8 binary_bytes = foreign_test_read(arena, merged_binary);
             ImportElf binary_elf;
-            const bool binary_parsed = binary_bytes.pointer != 0 && import_elf(&binary_elf, binary_bytes, ET_REL).error == IMPORT_ERROR_NONE;
+            const bool binary_parsed = binary_bytes.pointer != 0 && import_elf(&binary_elf, binary_bytes, ET_REL, NULL).error == IMPORT_ERROR_NONE;
             bool have_size = false;
             bool have_start = false;
             for (uint32_t s = 1; binary_parsed && s < binary_elf.section_count; s += 1)
@@ -775,7 +775,7 @@ static void foreign_debug_test_relink(ForeignTestTally* tally, const char* direc
             const int abs_status = object_test_run(abs_arguments, "/dev/null", errors);
             const String8 abs_bytes = foreign_test_read(arena, merged_abs);
             ImportElf abs_elf;
-            const bool abs_parsed = abs_bytes.pointer != 0 && import_elf(&abs_elf, abs_bytes, ET_REL).error == IMPORT_ERROR_NONE;
+            const bool abs_parsed = abs_bytes.pointer != 0 && import_elf(&abs_elf, abs_bytes, ET_REL, NULL).error == IMPORT_ERROR_NONE;
             bool have_abs = false;
             for (uint32_t s = 1; abs_parsed && s < abs_elf.section_count; s += 1)
             {
