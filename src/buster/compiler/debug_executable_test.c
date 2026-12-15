@@ -7,7 +7,7 @@
 // over poisoned output. The source debug sections remain untouched, including when a descriptor is refused.
 // debug_test_object_write is the object writer's half: the same code as a relocatable object of the object writer's,
 // with the units' DWARF relocated (ObjectOptions.debug, #395), for a linker to link into the consumers' executable.
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_BACKEND
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK
 static SymbolId debug_native_symbol(const Link* link, String8 name)
 {
     SymbolId result = 0;
@@ -22,7 +22,7 @@ static SymbolId debug_native_symbol(const Link* link, String8 name)
     return result;
 }
 #endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_BACKEND
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK
 static bool debug_native_write(Link* link, SymbolId entry, String8 path, const ExecutableDebug* debug, uint32_t lanes, ExecutableResult* result)
 {
     ExecutableTestWrite write = {
@@ -38,7 +38,7 @@ static bool debug_native_write(Link* link, SymbolId entry, String8 path, const E
     return ran && write.succeeded;
 }
 #endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_BACKEND
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK
 // An explicit symbol selection owns only .symtab/.strtab. Empty and singleton selections must leave all five
 // already finalized DWARF sections unchanged even though their address-table function set is larger.
 static bool debug_native_symbol_override(Link* link, SymbolId entry, String8 path, const ExecutableDebug* debug, const uint8_t* atoms,
@@ -116,7 +116,7 @@ static bool debug_native_symbol_override(Link* link, SymbolId entry, String8 pat
     return valid;
 }
 #endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_BACKEND
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK
 static bool debug_native_unchanged(const DebugUnit* unit, const DebugOutput* output, const String8* saved, const uint32_t* positions)
 {
     bool result = true;
@@ -129,7 +129,7 @@ static bool debug_native_unchanged(const DebugUnit* unit, const DebugOutput* out
     return result;
 }
 #endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_BACKEND
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK
 static bool debug_native_symbols(const Link* link, const DebugUnit* unit, const SymbolId* functions, const ExecutableTestImage* image, String8 file,
                                  const Elf64_Shdr* text, const uint64_t* addresses)
 {
@@ -188,7 +188,7 @@ static bool debug_native_symbols(const Link* link, const DebugUnit* unit, const 
     return result;
 }
 #endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_BACKEND
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK
 // The fixture has exactly one TEXT atom. Its ELF .text address and the imported symbol offsets independently give
 // each function's final address; do not take expected addresses from the debug section being checked.
 static bool debug_native_image(const Link* link, const DebugUnit* unit, const SymbolId* functions, const DebugOutput* source, String8 file,
@@ -265,7 +265,7 @@ static bool debug_native_image(const Link* link, const DebugUnit* unit, const Sy
     return result;
 }
 #endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_BACKEND
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK
 static bool debug_test_native_write(const char* object_path, const char* executable_path, const DebugUnit* unit, const DebugOutput* output)
 {
     _Static_assert(BUSTER_EXECUTABLE_DEBUG_SECTIONS == BUSTER_DEBUG_SECTIONS + 1, "the writer and emitter carry the same sections");

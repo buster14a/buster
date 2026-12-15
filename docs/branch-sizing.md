@@ -53,12 +53,12 @@ record count, then each branch, with the same first error, taking records
 `x86_validate` would reject. It is for a code generator whose records are valid
 by construction, but whose branch columns sizing still reads and writes by: an
 index or a target past the function would have it read and write outside
-the records and the offsets. The C driver's emission runs it on Tier 0's code
-and runs `x86_validate` only under `--verify` (#532). On the 9700X, `-c` of the
-frozen `sqlite3.c` writes the same object with either check. #520's stage clock
-puts the driver's branch sizing at 5.620 ms with `x86_validate` of every record,
+the records and the offsets. The C driver's emission ran it on Tier 0's code
+until #5156 deleted both, and ran `x86_validate` only under `--verify` (#532).
+On the 9700X, `-c` of the frozen `sqlite3.c` wrote the same object with either
+check. #520's stage clock put the driver's branch sizing at 5.620 ms with `x86_validate` of every record,
 14.4 times `x86_encode`'s 0.389 ms of the same records. With the columns alone
-it takes 0.517 ms, 1.33 times the encoder's time. The whole compile is 5.9 ms
+it took 0.517 ms, 1.33 times the encoder's time. The whole compile was 5.9 ms
 (3.1%) faster against main, and 5.0 ms faster on one executable with a switch
 between the checks, in 133 M fewer user instructions ([the
 record](https://github.com/buster14a/buster-performance/tree/518da9bd10a7e23b2d84bdd783f6feb0a6bceab7/docs/measurements/branch-columns-532-2026-10-27)).

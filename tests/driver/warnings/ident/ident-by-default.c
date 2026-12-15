@@ -1,2 +1,0 @@
-#ident "x"
-int a;

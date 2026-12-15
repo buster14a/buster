@@ -423,10 +423,30 @@ struct ParallelTitleIndex
     uint64_t scan_budget;
 };
 
-// Use the spelling hash already used for interned names. Scaling its full range gives one bucket per command.
+// A title's hash: each 64-byte chunk read by a masked load, which reads nothing past the title, its four 16-byte lanes
+// through one AES round each, chained from a state that starts with the length. Only its spread over the buckets
+// matters.
+static uint64_t parallel_title_hash(const uint8_t* bytes, uint64_t length)
+{
+    __m128i state = _mm_set_epi64x((long long)UINT64_C(0x9e3779b97f4a7c15), (long long)length);
+    const uint64_t chunks = length == 0 ? 1 : (length + 63) / 64;
+    for (uint64_t chunk = 0; chunk < chunks; chunk += 1)
+    {
+        const uint64_t remaining = length - chunk * 64;
+        const __mmask64 mask = remaining >= 64 ? ~UINT64_C(0) : _bzhi_u64(~UINT64_C(0), (uint32_t)remaining);
+        const __m512i bytes_chunk = _mm512_maskz_loadu_epi8(mask, bytes + chunk * 64);
+        state = _mm_aesenc_si128(state, _mm512_castsi512_si128(bytes_chunk));
+        state = _mm_aesenc_si128(state, _mm512_extracti32x4_epi32(bytes_chunk, 1));
+        state = _mm_aesenc_si128(state, _mm512_extracti32x4_epi32(bytes_chunk, 2));
+        state = _mm_aesenc_si128(state, _mm512_extracti32x4_epi32(bytes_chunk, 3));
+    }
+    return (uint64_t)_mm_cvtsi128_si64(_mm_aesenc_si128(state, _mm_setzero_si128()));
+}
+
+// Scaling the hash's full range gives one bucket per command.
 static uint32_t parallel_title_bucket(String8 title, uint64_t count)
 {
-    const uint64_t hash = intern_hash_bytes((const uint8_t*)title.pointer, title.length);
+    const uint64_t hash = parallel_title_hash((const uint8_t*)title.pointer, title.length);
     return (uint32_t)(((__uint128_t)hash * count) >> 64);
 }
 

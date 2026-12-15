@@ -1,17 +1,18 @@
 # Profiling on the 9700X
 
 How the lexer's and the encoder's optimization rounds were measured and profiled, and the tools this executable has
-for it. [c-lexer.md](c-lexer.md) and [x86-64-encoder.md](x86-64-encoder.md) have what the rounds found; this is the
-method, so that the next stage can be tuned the same way. The commands are `build.sh lexer-variant`,
-`build.sh shifts`, `benchmark-lexer`'s variants, `ab`, `time-runs`, `hot-loops`, `label-spills`, `spill-report` and
-`branch-misses` (`src/buster/compiler/profile.c`); `test-profile` checks them.
+for it. [x86-64-encoder.md](x86-64-encoder.md) and [the lexer's document](https://github.com/buster14a/buster/blob/8943d389662ccffbc61e7ff01b5182a67ba7f216/docs/c-lexer.md) have what the rounds
+found; this is the method, so that the next stage can be tuned the same way. The lexer, `build.sh lexer-variant` and
+`benchmark-lexer`'s variants went with the C compile path (#5156), and the lexer's findings below are their record. The
+commands are `build.sh shifts`, `ab`, `time-runs`, `hot-loops`, `label-spills`, `spill-report` and `branch-misses`
+(`src/buster/compiler/profile.c`); `test-profile` checks them.
 
 ## The rules
 
 - **Measure Release.** `./build.sh` builds Develop, the edit loop's configuration, whose code runs 1% to 2% slower and
   which leaves the benchmark units out ([the build guide](commands/build.md#configurations)); every timing, benchmark
   and `perf` run is of `./build.sh --config Release`'s executable, in each tree an `ab` or `time-runs` compares.
-  `lexer-variant` and `shifts` build Release unless told otherwise.
+  `shifts` builds Release unless told otherwise.
 - **Decide on the 9700X.** Zen 5 runs 512-bit operations on four full-width pipes, so Zen 4's numbers mislead (merge-masked
   loads and `vpcompressb` to memory, for two, cost very differently), and models of the CPU from instruction tables,
   llvm-mca among them, are well off (x86-64-encoder.md, "Zen 5's costs, measured"). A laptop is for building,
@@ -24,7 +25,7 @@ method, so that the next stage can be tuned the same way. The commands are `buil
   threads), beside a one-lane control on CPU 2.
 - **Measure in time as well as cycles, in both states.** After 30–300 ms of lighter code the clock boosts, and heavy
   AVX-512 loops then run 5–50% slower for 5–20 ms, which #199's measurements are consistent with a per-core power cap
-  causing. The encoder's and dataflow's benchmarks take `--after-scalar MS` for that state and `--only NAME` for the
+  causing. The encoder's benchmark takes `--after-scalar MS` for that state and `--only NAME` for the
   back-to-back one; [the coding style](coding-style.md) ("SIMD and Zen 5") says how to measure both, and
   x86-64-encoder.md ("Both states") has the encoder's.
 - **Measure again after merging main.** In #35, a change of 16 ANDs per group that had measured free cost 2.4% once main's
@@ -37,22 +38,9 @@ The noise sets which comparison to use.
 - **Variants in one process: up to about 1.5%, with a control.** Variants that take turns in one process see the same
   clock, caches and corpus, but not the same placement: a copy of the tree's own lexer built as a variant measured
   1.3–1.5% faster than `c_tokenize` on the 9700X (the C library corpus, 2026-10-22), where two copies in the old harness
-  differed by about 0.6%. So build a copy of the reference as one of the variants and read the others against it.
-  `./build.sh lexer-variant NAME=SOURCE...` builds `build/compiler` with each SOURCE, a copy
-  of `c_lexer.c`, as a translation unit of its own (`c_lexer_variant.c`, exporting `c_lexer_variant_NAME`), and
-  `benchmark-lexer` then checks each against the tree's `c_tokenize` on every file and times them all in 21 passes,
-  in an order that rotates by pass. Each variant's line ends with its change from `c_tokenize`, of the median cycles and
-  as the median of the passes' ratios (positive is faster). A variant that tokenizes any file differently fails the
-  command. Keep the copies outside `build/`, which is disposable:
-
-  ```sh
-  cp src/buster/compiler/c_lexer.c ../variants/k1.c   # then edit k1.c
-  EXCLUSIVE_OWNER=me ~/buster-fast-bench/exclusive.sh ./build.sh lexer-variant control=src/buster/compiler/c_lexer.c k1=../variants/k1.c
-  EXCLUSIVE_OWNER=me ~/buster-fast-bench/exclusive.sh taskset -c 2 ./build/compiler benchmark-lexer ~/azp-bench/c-tokenizer/corpus/libc
-  EXCLUSIVE_OWNER=me ~/buster-fast-bench/exclusive.sh taskset -c 2 ./build/compiler benchmark-lexer --cplusplus ~/azp-bench/c-tokenizer/corpus-cpp
-  ```
-
-  A variant from another tree must keep `c_tokenize`'s interface. Treat a difference within the control's gap as noise.
+  differed by about 0.6%. So build a copy of the reference as one of the variants and read the others against it,
+  and treat a difference within the control's gap as noise. `build.sh lexer-variant`, which built such variants of the
+  lexer and timed them in `benchmark-lexer`, went with the lexer (#5156).
 - **Builds in turn: about 2%.** The same encoder build measured +2.3% to +5.3% against main over five runs of 7 rounds,
   and a single round can be 5–10% off. `build/compiler ab` runs several trees' builds in turn:
 
@@ -76,9 +64,9 @@ The noise sets which comparison to use.
 
   ```sh
   ./build/compiler ab --rounds 5 --cpu 2 --lock ~/buster-fast-bench/exclusive.sh ../main ../mine \
-      -- time-runs --runs 21 --list parse -fsyntax-only file.c
+      -- time-runs --runs 21 --list assemble -o /dev/shm/file.o file.s
   ./build/compiler ab --rounds 5 --cpu 2 --lock ~/buster-fast-bench/exclusive.sh ../main ../mine \
-      -- time-runs --runs 21 --after-scalar 200 --list -fsyntax-only file.c
+      -- time-runs --runs 21 --after-scalar 200 --list assemble -o /dev/shm/file.o file.s
   ```
 
   Its lists start at `--list`, since `ab` takes `--` for its own. Two lists in one binary compare an option; two
@@ -111,14 +99,14 @@ The noise sets which comparison to use.
 
   ```sh
   shifts="0 688 1376 2064 2752 3440"
-  (cd ../main && ./build.sh shifts ../shifts/main main_unit_checker.c $shifts)
-  ./build.sh shifts ../shifts/mine main_unit_checker.c $shifts
+  (cd ../main && ./build.sh shifts ../shifts/main main_unit_assembler.c $shifts)
+  ./build.sh shifts ../shifts/mine main_unit_assembler.c $shifts
   builds=()
   for b in main:main mine:mine main-again:main; do
       for s in $shifts; do builds+=(--build "${b%%:*}" "../shifts/${b#*:}/compiler-$s"); done
   done
   ./build/compiler ab --rounds 3 --cpu 2 --lock ~/buster-fast-bench/exclusive.sh ./build/compiler \
-      -- time-runs --runs 3 --copies 3 "${builds[@]}" --list -fsyntax-only file.c
+      -- time-runs --runs 3 --copies 3 "${builds[@]}" --list assemble -o /dev/shm/file.o file.s
   ```
 
   After each process's line and each executable's and copy's medians, it compares the builds, by wall time and by
@@ -153,32 +141,6 @@ The noise sets which comparison to use.
     placements −2.9% to +4.8%), main against itself −0.11% to −0.77%, at the same instructions in an unchanged unit.
     The old way read the head +1.0% to +1.6%, and +3.0% to +4.5% for its other commit. Code this sensitive needs
     more placements than six to resolve 1%.
-- **The checker's own code (#1233).** `shifts` pads a unit's `.text`, and the checker's code isn't there. It is in
-  `.text.buster_checker`, which every unit starts on a page and which wild places first, so no shift moves it, nor any
-  other page-aligned code at the start of `.text`. Shifts in multiples of 64 also leave every function they do move
-  at its offset in its line.
-
-  A change inside the checker's unit can still move that code. #1141's merge changed the order clang emits the unit's
-  functions in, which put the checker's hot functions 32 bytes later modulo 64. At that one placement it read +0.16%
-  in user cycles on Lua's 33 units by `--lanes 1 -c` and +0.34% on `sqlite3.c`'s `-c`, all of it front-end stalls and
-  with fewer instructions. Over eight offsets of the checker's code in each tree it read +0.06% and +0.04%, where each
-  tree's offsets spread its cycles by 0.2% to 0.8% ([the
-  record](https://github.com/buster14a/buster-performance/tree/84409e3f8681820d1dc73837f2d45694d2603416/docs/measurements/cycles-without-instructions-1233-2026-11-04)).
-
-  To sample the checker's placement, build each tree at several offsets with `BUSTER_CHECKER_OFFSET` (`main.c`: a
-  multiple of 16 below 4,096, the bytes the checker's code starts into its page). Each offset is a full build; copy
-  the executable out of `build/` after each, then give each offset to `time-runs` as a placement of its build:
-
-  ```sh
-  mkdir -p ../offsets/mine
-  for n in 0 16 32 48 1040 2080 3120 4032; do
-      BUSTER_BUILD_DEFINES="-DBUSTER_CHECKER_OFFSET=$n" ./build.sh --config Release && cp build/compiler "../offsets/mine/compiler-$n"
-  done
-  ```
-
-  Read the difference over several holds. Each hold's fresh copies carry their own physical pages: the same
-  executables moved by up to 0.6% between holds, more than one hold's error bars allow. `time-runs` runs its
-  slots in each run's row of a Williams design, each slot following each other equally often over the period (#1311).
 - **Short runs on many lanes: the reference twice, and a balanced order.** A run of a few milliseconds on several cores
   varies with what ran before it: the other cores' idle states and clocks (only CPU 2 runs the performance governor),
   and its threads' waits and scheduling. `link-foreign`'s 2,000-worker dynamic PIE on eight lanes took 2.2 to 2.8 ms
@@ -284,21 +246,20 @@ the assembly is otherwise unchanged. `spill-report` finds the labeled copy by ad
 first label, up to the next symbol that isn't one of its labels) and counts samples by their offsets in the file, so
 neither the function's copies in other translation units nor another labeled variant count. It needs the symbol table
 too (`-t`): a spill that is the function's first instruction has its label at the function's address, where objdump's
-headers name only the function. `build.sh lexer-variant`
-refuses two labeled variants of one tag:
+headers name only the function. For a program built from clang's assembly:
 
 ```sh
-./build.sh lexer-variant-assembly k1 ../variants/k1.c k1.s
-./build/compiler label-spills tokenize_c k1 k1.s k1_labeled.s
-./build.sh lexer-variant k1=k1_labeled.s
-perf record -e ibs_op/cnt_ctl=1/ -c 100003 -o spills.data -- taskset -c 2 ./build/compiler benchmark-lexer ~/azp-bench/c-tokenizer/corpus/libc
+clang -O2 -march=znver5 -g -S program.c -o k1.s
+./build/compiler label-spills hot_function k1 k1.s k1_labeled.s
+clang k1_labeled.s -o program
+perf record -e ibs_op/cnt_ctl=1/ -c 100003 -o spills.data -- taskset -c 2 ./program
 perf script -i spills.data -F ip,sym,symoff,dsoff > spills.txt
-objdump -d -p -t --no-show-raw-insn build/compiler > compiler.dis
-./build/compiler spill-report tokenize_c k1_labeled.s compiler.dis spills.txt
+objdump -d -p -t --no-show-raw-insn program > program.dis
+./build/compiler spill-report hot_function k1_labeled.s program.dis spills.txt
 ```
 
-(`lexer-variant-assembly` writes the variant's assembly with the build's flags and debug information; the build's own
-lexer is a variant of `src/buster/compiler/c_lexer.c`.) `spill-report` gives the share of the labeled copy's samples
+(The lexer's rounds labeled the compiler's own lexer this way, as a variant built from its labeled assembly, which
+`build.sh lexer-variant` built and #5156 deleted.) `spill-report` gives the share of the labeled copy's samples
 that are at its spills and reloads, and each stack slot's, as zmm, ymm, xmm, k or general registers, with the source
 location of its hottest spill and reload (`--slots N` of them). In the lexer's second round 12.7% of its operations were
 spills and reloads, about 80 64-byte spill stores per 512-byte chunk; two changes brought that to 7.8%: an empty `asm`
@@ -313,7 +274,7 @@ operations at its 560 spills and reloads on the C library corpus.
 Zen 5 records the last branches (`perf record -j any,u`), with whether each was mispredicted:
 
 ```sh
-perf record -j any,u -e cycles:u -c 100003 -o lbr.data -- taskset -c 2 ./build/compiler benchmark-lexer ~/azp-bench/c-tokenizer/corpus/libc
+perf record -j any,u -e cycles:u -c 100003 -o lbr.data -- taskset -c 2 ./build/compiler benchmark-x86-encoder --only x86_encode_64
 perf script -i lbr.data -F brstack > brstack.txt
 perf script -i lbr.data --show-mmap-events | grep -m1 'r-xp.*build/compiler'
 objdump -d --no-show-raw-insn build/compiler > compiler.dis
@@ -333,7 +294,7 @@ largest gain of its second round.
 
 Count how often each `BUSTER_UNLIKELY` block runs on the corpora before trusting the word: in the lexer's third round,
 the C++ raw string check's scalar loop ran in 20% of the chunks, because its test before the scan also matched closing
-quotes. Count it with a counter in a variant (`build.sh lexer-variant`), whose tokens the corpus check still compares.
+quotes. Count it with a counter in a build of your own, whose outputs its tests still compare.
 
 ## Reading code without the 9700X
 
@@ -360,17 +321,15 @@ has its own code, and a change to a later unit's strings moves `lea`s in unrelat
   than it learns, and report a corpus of code beside one of declarations.
 - **Placement.** Branchy scalar loops run slower at some 64-byte offsets, in states that differ between processes, and
   stack slots or rows that share their low 12 bits with stores alias. A difference that comes and goes between builds of
-  the same source is probably one of these (dataflow.md, "Where the scalar twin's code falls"). The whole driver feels
+  the same source is probably one of these (the deleted dataflow module's document, "Where the scalar twin's code falls"). The whole driver feels
   it too (#502): with the same instructions, `-fsyntax-only` of `sqlite3.c` took 670 to 685 million user cycles as the
   checker's unit was moved by 16 to 2,048 bytes, with more op-cache misses and front-end stalls in the slow placements.
-  So the checker's own code is in a section of its own, `.text.buster_checker`, which starts on a page (`main.c`, around
-  the checker's includes): code compiled before it, in its unit or another, moves it only by whole pages, and moving
-  that code by 0 to 1,024 bytes changed the driver by 0.24%; by #509's method ("Comparing two versions"), the
-  section's build read −0.14%, −0.01% and −0.03% against main in user cycles ([the
+  So the checker's own code was in a section of its own, `.text.buster_checker`, which started on a page: code
+  compiled before it, in its unit or another, moved it only by whole pages, and moving that code by 0 to 1,024 bytes
+  changed the driver by 0.24%; by #509's method ("Comparing two versions"), the section's build read −0.14%, −0.01%
+  and −0.03% against main in user cycles ([the
   record](https://github.com/buster14a/buster-performance/tree/dd92b91a/docs/measurements/checker-placement-502-2026-10-27)).
-  A new source of the checker goes between those pragmas. For the same reason `./build.sh shifts` doesn't move it,
-  while a change inside the checker's own code does: sample its placement with `BUSTER_CHECKER_OFFSET` ("Comparing two
-  versions", #1233).
+  The checker and its `BUSTER_CHECKER_OFFSET` placements went with the C compile path (#5156).
   Two floors stay whatever the layout: a byte-identical copy of an executable ran 0.3% faster or slower than the
   original (the physical pages its code gets), and one executable drifted by up to 2% between `perf stat` sessions.
   Read a whole driver's difference against them, over copies and sessions.

@@ -8,15 +8,18 @@ absent or damaged inputs, in this order:
 
 **exact verified Actions cache → digest-pinned GHCR mirror → original upstream URL.**
 
+#5156 deleted the C compile path and, with it, the inputs only its tests read:
+the frozen corpus, the c-testsuite, SQLite and RAD Debugger mirrors, Lua's
+archive, their fetch scripts and cache, and the code-size qualification. The
+offline bundle holds the apt closure alone.
+
 The test rows and fuzz campaigns (`9700x.yml`, whose rows' jobs are
-`hosted-correctness.yml`'s and whose campaigns are `drawn.yml`'s) and the
-self-host bootstrap (`selfhost.yml`, through `drawn.yml`) depend on successful
-preparation; they never independently fall back to a remote source.
+`hosted-correctness.yml`'s and whose campaigns are `drawn.yml`'s) depend on
+successful preparation; they never independently fall back to a remote source.
 `build.yml`'s regressions, the one drawn job that holds them (`drawn.yml`'s
 `regressions` row), are their workflow's only consumer, so the `hosted-tools`
 action, given an empty `artifact-name`, runs the same preparation inside that
-job. `build-pgo.yml` and the 9700X need only CMake
-and Ninja: `setup-build-tools.sh` without `BUSTER_HOSTED_RELEASES` acquires each
+job. The 9700X needs only CMake and Ninja: `setup-build-tools.sh` without `BUSTER_HOSTED_RELEASES` acquires each
 from the mirror, then upstream, with the same checks.
 
 Preparation verifies the restored cache as the consumers will. Only when it
@@ -79,17 +82,14 @@ The selected compiler, resource directory, runtime/library path and tools remain
 explicit; no runner-provided Clang is silently substituted.
 
 Of the LLVM release the tree holds the compilers, lld, the object and DWARF
-tools, the headers, clang's resource directory, the bundled `libclang-cpp` (the
-pragma oracle's) and the static archives of LLVM, Polly and clang. Clang's 93
-archives, 238 MB of the tree's 2.0 GB, are the clang server's (#2071): with
-LLVM's they link it with one copy of LLVM, which `libclang-cpp`, bundling LLVM
-without the targets' initializers, can't give it. They add no measurable
-extraction time, which decompressing the whole 12 GB stream dominates. The
-server's build exits 77 for a toolchain without what it needs, which elsewhere
-means no server; with this tree, `hosted-product.sh build` fails on it instead,
-so an install that loses the archives fails the row rather than leaving it
-green and slower ([CI guide](ci.md#shared-row-products)). `tests/ci/hosted-tools.sh`
-runs that check against the tree it installs.
+tools, the headers, clang's resource directory and sanitizer runtimes, and
+LLVM's static libraries, which the codegen tools link
+(`cmake/BusterCodegen.cmake`). Clang's own libraries, `libclang-cpp` (the
+pragma oracle's) and clang's static archives (the clang server's, #2071), went
+with the C compile path's tests (#5156): `tests/ci/hosted-tools.sh` checks
+that the installed tree has LLVM's and Polly's archives and none of clang's
+libraries, and that `hosted-product.sh toolchain-digest` hashes the tree as
+installed.
 
 For standalone hosted-environment preparation, first prepare a private input
 directory with `hosted-release.sh prepare DIRECTORY` and set
@@ -162,8 +162,8 @@ mirror changes the lock and so the Actions cache key once; that run fills the
 cache from the mirror. GHCR, Actions caches/artifacts and GitHub release
 downloads are all GitHub services: the mirror is a separate, repository-retained
 service path, not an independent failure domain. A platform-wide GitHub outage
-still fails setup. The jobs' other inputs (apt, the corpus, the mirrors) come
-from the same preparation ([Offline inputs](#offline-inputs-2275)), so a
+still fails setup. The jobs' other input, the apt closure, comes from the same
+preparation ([Offline inputs](#offline-inputs-2275)), so a
 consumer's remaining network dependencies are GitHub's checkout, cache and
 artifact services.
 
@@ -194,8 +194,8 @@ that has gone missing.
 
 The workflow preserves all existing hosted rows, fuzzing and aggregate failure
 semantics. Cache hits remove upstream **release** downloads; the offline inputs
-below remove the apt, corpus and Git fetches, leaving checkout and GitHub's
-cache and artifact services. What the change bought is upstream
+below remove the apt fetches, leaving checkout and GitHub's cache and artifact
+services. What the change bought is upstream
 traffic and reliability, not per-shard latency: a warm shard spends about as
 long restoring 1.2 GB from the cache as it once spent downloading it, and the
 preparation job adds a short serial step. The measured cold/warm costs, transfer
@@ -213,33 +213,26 @@ resolve Ubuntu's mirrors failed every hosted job of four main runs in setup.
 | Input | Acquired by | Pinned by |
 | --- | --- | --- |
 | apt closure of `setup-hosted.sh`'s packages, and the image's packages it pins exactly or needs above the release's versions | `apt-get install --download-only` and `apt-get download` on the preparation's runner | the package list (in `hosted-offline.sh`) and the runner image |
-| frozen corpus | `fetch-corpus.sh`, through `cached-download.sh` | its SHA-256 digest |
-| c-testsuite, SQLite and the RAD Debugger | `fetch-c-testsuite.sh`, `fetch-sqlite.sh`, `fetch-raddebugger.sh` | their commits |
-| Lua 5.4.8 | `hosted-offline.sh lua`, through `cached-download.sh` | the release archive's SHA-256 digest |
-| ccache 4.14.4 (optional on merge groups) | `parent-objects.sh prepare`, through `cached-download.sh` | the x86-64 glibc release archive's SHA-256 digest |
+
+The optional ccache 4.14.4 for merge groups' object handoff is not in the
+bundle: `parent-objects.sh prepare` downloads it through `cached-download.sh`,
+pinned by the x86-64 glibc release archive's SHA-256 digest, and a product
+builds with the normal compiler where it is unavailable.
 
 **Layout.** The bundle's `apt/` holds the downloaded `.deb`s and `MANIFEST`,
 which records the runner (`ImageOS`, `ImageVersion`, release, architecture),
 the package list, each `.deb`'s package, version and SHA-256 (`bundle`
 records, carried packages among them), and the version of each listed package
-the image already has (`image` records). `ci/` is `BUSTER_CI_CACHE`'s layout, as on the 9700X:
-`downloads/DIGEST` and bare mirrors holding `refs/pinned/COMMIT`.
+the image already has (`image` records).
 
-**Preparation.** `prepare-hosted-tools.yml` restores two caches and runs
-`hosted-offline.sh prepare`:
+**Preparation.** `prepare-hosted-tools.yml` restores one cache,
+`hosted-apt-v3-IMAGEOS-IMAGEVERSION-LIST` (`hosted-offline.sh keys`): the apt
+closure, which is the image's, since it holds what that image lacks. Version 2
+carries pinned packages (#2974), and version 3 floors (#4650). It then runs
+`hosted-offline.sh prepare`. The closure is first read as a consumer reads it,
+offline, and acquired only where that fails; the log names its source.
 
-- `hosted-apt-v3-IMAGEOS-IMAGEVERSION-LIST`: the apt closure, which is the
-  image's, since it holds what that image lacks. Version 2 carries pinned
-  packages (#2974), and version 3 floors (#4650).
-- `hosted-ci-v1-SCRIPTS`: the rest, keyed by the contents of the scripts that
-  pin them, including `hosted-offline.sh` for Lua. Their pins stay in those
-  scripts: `nightly.sh` records `fetch-corpus.sh`'s blob as the corpus identity.
-
-Each input is first read as a consumer reads it, offline. Only an input that
-fails so is acquired, and the log names every input's source
-(`input=NAME source=cache|network reason=...`).
-
-- **Cache hit.** Every input is the cache's, and the job contacts no external
+- **Cache hit.** The closure is the cache's, and the job contacts no external
   host.
 - **Cache miss.** `apt-get update` and `--download-only` are tried up to 3
   times, each bounded to 8 minutes, with pauses of 20 and 40 s. The closure
@@ -247,7 +240,8 @@ fails so is acquired, and the log names every input's source
   `apt-get download NAME=VERSION`, retried the same way, until nothing more
   is pinned. A package is pinned when a `.deb` of the closure depends on its
   installed version with `=`, or when it depends with `=` on a carried or
-  bundled package's version. `libtcl8.6` is one, which `tcl8.6-dev` pins.
+  bundled package's version. `libtcl8.6` was one, which `tcl8.6-dev` pinned
+  until #5156 took the SQLite suite's packages off the list.
   The same loop carries the image's **floors**: a package that a `.deb` of
   the closure needs at least at a version (`>=`, `>>`) that the image's own
   meets and the release's own doesn't. The release's is the lowest that
@@ -258,33 +252,29 @@ fails so is acquired, and the log names every input's source
   mesa 26.2.4 needs where the release has 2.4.131 (#4650). A floor whose
   image version the archive no longer has can't be carried: the preparation
   warns and goes on without it. The log names each carried package
-  (`carrying NAME=VERSION`) and why. Each other
-  input's script is run up to 3 times; `cached-download.sh` also retries each
-  download for 240 s. Before each network attempt, an apt host the runner
+  (`carrying NAME=VERSION`) and why. Before each network attempt, an apt host the runner
   can't resolve is pinned in `/etc/hosts` to the address Cloudflare's
   DNS-over-HTTPS resolver gives it, else Google's. This is the pin
   `setup-hosted.sh` had (eb105d93), now in the only job that still reaches the
   mirrors. It brings in nothing unverified: apt checks the archive's signed
   Release files, and every download keeps its SHA-256.
 
-Every acquired input is checked as its consumers will use it. The corpus and
-the runtime are extracted and verified. The checkouts must be the pinned
-commits. The closure must install from the bundle alone on the preparation's
-image: an `apt-get --simulate` with no package lists. It must also carry every
+The acquired closure is checked as its consumers will use it: it must install
+from the bundle alone on the preparation's image: an `apt-get --simulate` with no package lists. It must also carry every
 package it pins; a cached bundle that doesn't is acquired again. Its floors
 are not checked again on a hit, which reads no package lists: the format
 says the resolution carried them. The job then publishes
 the bundle as the attempt's companion artifact, `ARTIFACT-NAME-offline`, on
-every run (92 MB, kept 1 day). As for the release inputs, only a push or
-dispatch on `main` saves the caches.
+every run (kept 1 day). As for the release inputs, only a push, dispatch or
+scheduled run on `main` saves the cache: `prepare-hosted-tools.yml`'s own daily
+schedule (05:41 UTC) keeps it fresh.
 
 **Consumers.** The `hosted-tools` action downloads the companion artifact. It
 reads no cache: the artifact is this run's resolution, so every job of the run
 installs the same versions. It checks the manifest
 (`hosted-offline.sh verify`): the format, the package list, the release and
 architecture, every `.deb`'s SHA-256, and no file the manifest doesn't list.
-It then sets `BUSTER_HOSTED_OFFLINE`, `BUSTER_CI_CACHE` and
-`BUSTER_CI_OFFLINE=1` for every later step.
+It then sets `BUSTER_HOSTED_OFFLINE` for every later step.
 
 - `setup-hosted.sh` runs `hosted-offline.sh apt-install`. That is
   `apt-get install --no-download --allow-downgrades --no-remove` of the
@@ -299,25 +289,14 @@ It then sets `BUSTER_HOSTED_OFFLINE`, `BUSTER_CI_CACHE` and
   The image's other apt settings stay. It then compares every recorded
   version with dpkg's, and lists them in the step summary. Where the bundle
   replaced the image's own version, the summary says so ("the image had …").
-- With `BUSTER_CI_OFFLINE=1`, `cached-download.sh`, `fetch-c-testsuite.sh`,
-  `fetch-sqlite.sh`, `fetch-raddebugger.sh` and `hosted-offline.sh lua DIR`
-  read the bundle alone. A
-  missing file, a hash that doesn't match or a broken mirror fails the step.
-  Nothing is deleted or fetched again.
-- `hosted-offline.sh lua DIR` verifies the same Lua 5.4.8 archive as the
-  runtime measurement before extracting its tree, including `src/luac.c`.
-  The hosted code-size qualification consumes that tree and the frozen
-  SQLite amalgamation with `measure-tier1-programs --sizes-only
-  --check-code-size`. It validates both reports and enforces both bounds
-  (#1116's Lua one and #2646's SQLite one), reusing the row's existing compiler with no timing or 9700X work.
 - A single-job workflow (`build.yml`, an empty `artifact-name`) is its own
   preparation. It restores the same caches and runs `prepare` itself.
 
 **Image rollouts.** GitHub rolls a new runner image out over several days, so a
 shard can draw a different image from its preparation's. Each job draws its
 own: in one run the preparation can draw the new image and every shard the
-old one, and a workflow that prepares its own inputs, such as `selfhost.yml`
-in the merge queue, can draw another image from the main preparation's. A
+old one, and a workflow that prepares its own inputs, such as `build.yml` in
+the merge queue, can draw another image from the main preparation's. A
 shard on another image still installs the bundle's `.deb`s, with a warning,
 and every `bundle` record must hold, but for a package it keeps newer (below).
 An image package whose version differs from its `image` record is reported,
@@ -336,7 +315,8 @@ had run it since #2924.
 
 A package the closure needs at least at a version above the release's is why
 the bundle carries floors. On 2026-12-09 the X and GL development packages
-that the RAD Debugger's build needs (#3880) brought in `libegl-mesa0`, which
+that the RAD Debugger's build needed (#3880; off the list since #5156) brought
+in `libegl-mesa0`, which
 pins the image's `libgbm1` and `mesa-libgallium` exactly, so the bundle
 carried mesa 26.2.4. On image `20261207.23.1` its `libdrm2 (>= 2.4.134-3~)`
 held: that image had resolute-updates' `libdrm2`, so the bundle left it out.
@@ -394,11 +374,12 @@ The preparation job runs it before preparing. `hosted-inputs-drill.yml` adds
 two real-runner jobs:
 
 - **A shard's setup.** It takes Ubuntu's mirrors (every host apt's sources name,
-  and plain HTTP), packages.microsoft.com, Lua and GitHub's release, raw and
+  and plain HTTP), packages.microsoft.com and GitHub's release, raw and
   package hosts down before the handoff's restore, and github.com and
-  codeload.github.com right after it. Setup, the corpus and both mirrors must
-  still succeed, as must extracting Lua. (The baseline runtime's `.deb`s, for the
+  codeload.github.com right after it. Setup must still succeed. (Its fetches
+  of the corpus, the c-testsuite, SQLite and RAD Debugger mirrors and Lua went
+  with the C compile path, #5156.) (The baseline runtime's `.deb`s, for the
   scalar host's emulation, went with it, #2924.)
 - **A warm preparation.** It prepares cold, keeps the bundle in a cache of its
   own, takes every source down, and requires a fresh restore to prepare with
-  every input from the cache.
+  its apt closure from the cache.

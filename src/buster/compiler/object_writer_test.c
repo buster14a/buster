@@ -283,7 +283,7 @@ static const uint32_t object_test_relocation_types[BUSTER_LINK_FIXUP_KINDS] = {
 
 #define BUSTER_OBJECT_TEST_INT3 0xcc
 #endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_ASSEMBLER || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_CHECKER
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_ASSEMBLER || BUSTER_UNIT == BUSTER_UNIT_LINK
 // The bytes a relocation type patches, or 0 for a type the object writer doesn't write.
 static uint64_t object_test_relocation_width(uint32_t type)
 {
@@ -338,7 +338,7 @@ static uint64_t object_test_relocation_width(uint32_t type)
     return result;
 }
 #endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_ASSEMBLER || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_CHECKER
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_ASSEMBLER || BUSTER_UNIT == BUSTER_UNIT_LINK
 // A NUL-terminated string at `offset` in a string table of `size` bytes, or 0 if it runs past the end.
 static const char* object_view_string(const char* table, uint64_t size, uint64_t offset)
 {
@@ -350,13 +350,13 @@ static const char* object_view_string(const char* table, uint64_t size, uint64_t
     return result;
 }
 #endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_ASSEMBLER || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_CHECKER
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_ASSEMBLER || BUSTER_UNIT == BUSTER_UNIT_LINK
 static const char* object_view_section_name(const ObjectView* view, uint64_t index)
 {
     return object_view_string(view->section_names, view->section_names_size, view->sections[index].sh_name);
 }
 #endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_ASSEMBLER || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_CHECKER
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_ASSEMBLER || BUSTER_UNIT == BUSTER_UNIT_LINK
 // A symbol's section index, read from .symtab_shndx for SHN_XINDEX.
 static uint64_t object_view_symbol_section(const ObjectView* view, uint64_t symbol)
 {
@@ -364,7 +364,7 @@ static uint64_t object_view_symbol_section(const ObjectView* view, uint64_t symb
     return index == SHN_XINDEX && view->extended_indices != 0 ? view->extended_indices[symbol] : index;
 }
 #endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_ASSEMBLER || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_CHECKER
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_ASSEMBLER || BUSTER_UNIT == BUSTER_UNIT_LINK
 // The name tools show for a symbol: a section symbol's is its section's.
 static const char* object_view_symbol_name(const ObjectView* view, uint64_t symbol)
 {
@@ -381,7 +381,7 @@ static const char* object_view_symbol_name(const ObjectView* view, uint64_t symb
     return result;
 }
 #endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_ASSEMBLER || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_CHECKER
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_ASSEMBLER || BUSTER_UNIT == BUSTER_UNIT_LINK
 // Parses an ET_REL file and checks what every object the writer writes keeps (the orientation comment). Returns false
 // with a description in `error` at the first problem. With `foreign`, for GNU as's objects, a section's contents may
 // start anywhere: GNU as 2.42 starts them at a multiple of their alignment, as the writer does, but 2.47 doesn't always
@@ -1074,7 +1074,7 @@ static bool object_test_compare(ObjectTestTally* tally, const ObjectView* view, 
 #endif
 // ---------------------------------------------------------------------------------------------------------------------
 // Running programs
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_ASSEMBLER || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE || BUSTER_UNIT == BUSTER_UNIT_BACKEND || BUSTER_UNIT == BUSTER_UNIT_CHECKER
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_ASSEMBLER || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // How a program run by object_test_run_status ended, so that a check can say which way it failed: the spawn's error
 // (its file actions' or posix_spawnp's, after its retries; 0 once the program started), and, for a started program,
 // waitpid's error (0 once it was reaped), whether it ran out of time (and was killed), and its wait status.
@@ -1179,7 +1179,7 @@ static int object_test_run_environment(char* const* arguments, const char* outpu
     return object_test_run_status(arguments, output_path, error_path, environment, &run);
 }
 #endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_ASSEMBLER || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE || BUSTER_UNIT == BUSTER_UNIT_BACKEND || BUSTER_UNIT == BUSTER_UNIT_CHECKER
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_ASSEMBLER || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 static int object_test_run(char* const* arguments, const char* output_path, const char* error_path)
 {
     return object_test_run_environment(arguments, output_path, error_path, environ);

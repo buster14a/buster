@@ -10,23 +10,18 @@
 #   ./build.sh configure
 #   ./build.sh print-sources | print-compile-flags [--config C] | print-sanitizer-flags | print-host-flags | print-output [--config C]
 #   ./build.sh check-call-graph [--config C] [--jobs N]
-#   ./build.sh lexer-variant [--config C] [--jobs N] NAME=SOURCE...
-#   ./build.sh lexer-variant-assembly NAME SOURCE OUTPUT.s
-#   ./build.sh shifts [--checker-placements] [--config C] [--jobs N] DIRECTORY SOURCE SHIFT...
+#   ./build.sh shifts [--config C] [--jobs N] DIRECTORY SOURCE SHIFT...
 #
 # It builds with CI's toolchain, the official LLVM release, CMake and Ninja that tools/ci/hosted-tools.lock pins: PATH's
 # when its clang is the release's, or else tools/ci/session-toolchain.sh's, staged once in the user's cache (#2628);
-# BUSTER_TOOLCHAIN=path builds with PATH's as found. BUSTER_SELF_BUILT has Develop compile the units it names with the
-# previous stage, the tree's Release executable unless BUSTER_SELF_COMPILER names another, which it builds first where
-# it is missing (#2630).
+# BUSTER_TOOLCHAIN=path builds with PATH's as found.
 #
 # A build configures build/cmake/VARIANT, Ninja Multi-Config's tree for the BUSTER_* environment's host ISA,
 # runtime, sanitizer, fuzzing, debug information and Release in parts (BUSTER_RELEASE_PARTS=1), only when the settings, PATH or the toolchain changed since it
 # last did (a changed clang starts the tree afresh), then has Ninja build what changed: an unchanged build compiles,
 # links and bakes nothing. It builds Develop (Release's optimization in parts, for the edit loop; the owner's default
 # since #2559) unless --config says Release or Debug; Release is the configuration every timing and benchmark measures,
-# and the default of the commands that exist to measure (shifts, lexer-variant) and of a BUSTER_PGO tree, which has it
-# alone. It runs at most one compile per core of the CPUs it may run on, and when it builds the executable,
+# and the default of the command that exists to measure (shifts). It runs at most one compile per core of the CPUs it may run on, and when it builds the executable,
 # build/cmake/VARIANT/CONFIG/compiler, it publishes that file as build/compiler (a hard link, the same file) and its
 # configuration's compile commands as build/compile_commands.json, once the build has succeeded. Builds of one tree,
 # and publications, wait for each other.
@@ -91,7 +86,7 @@ fi
 
 command=build
 case "${1-}" in
-    build|test|clean|configure|print-sources|print-compile-flags|print-sanitizer-flags|print-host-flags|print-output|check-call-graph|lexer-variant|lexer-variant-assembly|shifts)
+    build|test|clean|configure|print-sources|print-compile-flags|print-sanitizer-flags|print-host-flags|print-output|check-call-graph|shifts)
         command="$1"
         shift
         ;;
@@ -105,7 +100,6 @@ jobs=""
 targets=()
 verbose=0
 clean_all=0
-checker_placements=0
 arguments=()
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -124,18 +118,16 @@ while [ $# -gt 0 ]; do
         -j?*) jobs="${1#-j}"; shift ;;
         --verbose|-v) verbose=1; shift ;;
         --all) clean_all=1; shift ;;
-        --checker-placements) checker_placements=1; shift ;;
         --) shift; arguments+=("$@"); break ;;
         -*) die "unknown option $1; ./build.sh --help lists the commands" ;;
         *) arguments+=("$1"); shift ;;
     esac
 done
-[ "$checker_placements" = 0 ] || [ "$command" = shifts ] || die "--checker-placements is shifts' option"
-# The default configuration: Develop for the edit loop; Release for the commands that measure and for BUSTER_PGO.
+# The default configuration: Develop for the edit loop; Release for the command that measures.
 if [ "$config_given" = 0 ]; then
     case "$command" in
-        shifts|lexer-variant) config=Release ;;
-        *) [ "${BUSTER_PGO:-0}" = 1 ] && config=Release || config=Develop ;;
+        shifts) config=Release ;;
+        *) config=Develop ;;
     esac
 fi
 case "$config" in
@@ -202,12 +194,6 @@ version_at_least "$cmake_version" 3.25 || die "cmake $cmake_version is older tha
 # BUSTER_LINKER, for which an empty value is an error (cmake/BusterSettings.cmake checks them all).
 fuzz_entry="${BUSTER_FUZZ_ENTRY:-}"
 [ -z "$fuzz_entry" ] || fuzz_entry="$(absolute "$fuzz_entry")"
-pgo_train="${BUSTER_PGO_TRAIN:-}"
-[ -z "$pgo_train" ] || pgo_train="$(absolute "$pgo_train")"
-pgo_corpus="${BUSTER_PGO_CORPUS:-}"
-[ -z "$pgo_corpus" ] || pgo_corpus="$(absolute "$pgo_corpus")"
-self_compiler="${BUSTER_SELF_COMPILER:-}"
-[ -z "$self_compiler" ] || self_compiler="$(absolute "$self_compiler")"
 settings=(
     "-DBUSTER_HOST_ARCH=${BUSTER_HOST_ARCH:-native}"
     "-DBUSTER_SYSROOT=${BUSTER_SYSROOT:-}"
@@ -221,16 +207,9 @@ settings=(
     "-DBUSTER_FUZZ_ENTRY=$fuzz_entry"
     "-DBUSTER_BAKE=${BUSTER_BAKE:-1}"
     "-DBUSTER_OMIT_BENCHMARKS=${BUSTER_OMIT_BENCHMARKS:-0}"
-    "-DBUSTER_PGO=${BUSTER_PGO:-0}"
-    "-DBUSTER_PGO_TRAIN=$pgo_train"
-    "-DBUSTER_PGO_CORPUS=$pgo_corpus"
     "-DBUSTER_CI_OBJECT_LAUNCHER=${BUSTER_CI_OBJECT_LAUNCHER:-}"
-    "-DBUSTER_CI_SANITIZER_CHECKER=${BUSTER_CI_SANITIZER_CHECKER:-}"
     "-DBUSTER_PARALLEL_CODEGEN=${BUSTER_PARALLEL_CODEGEN:-auto}"
     "-DBUSTER_RELEASE_PARTS=${BUSTER_RELEASE_PARTS:-0}"
-    "-DBUSTER_SELF_BUILT=${BUSTER_SELF_BUILT:-}"
-    "-DBUSTER_SELF_COMPILER=$self_compiler"
-    "-DBUSTER_DEVELOP_SOURCE_PIECES=${BUSTER_DEVELOP_SOURCE_PIECES:-1}"
 )
 
 # The long commands (configuring, building, testing, checking) run in a process group of their own, `child`, which an
@@ -292,19 +271,6 @@ case "$command" in
         describe "${command#print-}" | tr '\n' '\0'
         exit 0
         ;;
-    lexer-variant-assembly)
-        # One lexer's assembly, with debug information, for label-spills to label and lexer-variant to build in.
-        [ "${#arguments[@]}" -eq 3 ] && [[ "${arguments[0]}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || die "usage: ./build.sh lexer-variant-assembly NAME SOURCE OUTPUT.s"
-        source="$(realpath -e -- "$(absolute "${arguments[1]}")")" || die "lexer-variant-assembly: ${arguments[1]} doesn't exist"
-        [[ "$source" != *[\"\\]* && "$source" != *$'\n'* ]] || die "lexer-variant-assembly: $source has a quote, backslash or newline"
-        output="$(absolute "${arguments[2]}")"
-        text="$(describe assembly-flags)"
-        mapfile -t flags <<< "$text"
-        cd "$root"
-        "$clang" -S src/buster/compiler/c_lexer_variant.c -o "$output" "${flags[@]}" \
-            -DBUSTER_LEXER_VARIANT_SOURCE="\"$source\"" -DBUSTER_LEXER_VARIANT_NAME="c_lexer_variant_${arguments[0]}"
-        exit 0
-        ;;
 esac
 
 ninja="$(command -v ninja)" || die "ninja (1.10 or later) isn't on PATH"
@@ -312,40 +278,9 @@ ninja_version="$("$ninja" --version)"
 version_at_least "$ninja_version" 1.10 || die "ninja $ninja_version is older than 1.10"
 
 variant="$(describe variant)"
-lexer_variants=""
 shift_source=""
 shift_bytes=""
 case "$command" in
-    lexer-variant)
-        # The variants change main.c's code, which the profile of the compiler without them would no longer match.
-        [ "${BUSTER_PGO:-0}" = 0 ] || die "lexer-variant: BUSTER_PGO builds build/compiler and the shifts' executables alone"
-        # Other lexers in the executable, for benchmark-lexer to check and time beside c_tokenize in one process: each
-        # SOURCE is a copy of c_lexer.c (compiled through src/buster/compiler/c_lexer_variant.c into
-        # c_lexer_variant_NAME), or that file's assembly (.s), which lexer-variant-assembly writes, and label-spills
-        # may label. They have a tree of their own, whose units all take the list of variants in place of
-        # BUSTER_BUILD_DEFINES.
-        [ "${#arguments[@]}" -gt 0 ] || die "usage: ./build.sh lexer-variant NAME=SOURCE..."
-        tags=""
-        # CMakeLists.txt checks the names and paths; this resolves each path from the caller's directory and checks an
-        # assembly's labels, which can change between builds.
-        for entry in "${arguments[@]}"; do
-            name="${entry%%=*}"
-            source="${entry#*=}"
-            [[ "$entry" == *=* && -f "$(absolute "$source")" ]] || die "lexer-variant: $entry isn't NAME=SOURCE"
-            source="$(realpath -e -- "$(absolute "$source")")"
-            if [[ "$source" == *.s ]]; then
-                grep -q "^c_lexer_variant_$name:" "$source" || die "lexer-variant: $source doesn't define c_lexer_variant_$name; write it with ./build.sh lexer-variant-assembly $name"
-                # Two labeled variants of one tag would share their symbols, and spill-report would mix their samples.
-                tag="$(grep -m1 -o '^buster_spill\.[A-Za-z0-9_]*\.' "$source" || true)"
-                if [ -n "$tag" ]; then
-                    [[ " $tags " != *" $tag "* ]] || die "lexer-variant: $source is labeled with the tag of another variant (${tag:13:-1}); give label-spills each variant's own"
-                    tags="$tags $tag"
-                fi
-            fi
-            lexer_variants="$lexer_variants${lexer_variants:+;}$name=$source"
-        done
-        variant="$variant-lexer"
-        ;;
     shifts)
         # The executable, then the same objects linked again into DIRECTORY/compiler-SHIFT for each SHIFT, a number of
         # bytes, with that much padding in .text before the objects of SOURCE (a source's file name), a multiple of its
@@ -366,14 +301,8 @@ case "$command" in
         ;;
 esac
 
-# BUSTER_PGO's tree has the Release configuration alone, which its profile is for; the others' default is Develop.
 configurations="Debug;Release;Develop"
 default_config=Develop
-if [ "${BUSTER_PGO:-0}" = 1 ]; then
-    [ "$config" = Release ] || die "BUSTER_PGO builds the Release configuration alone"
-    configurations=Release
-    default_config=Release
-fi
 # An instrumented tree keeps its own incremental state and compile flags.
 case "${BUSTER_CLANG_TIMING:-off}" in
     off) ;;
@@ -432,7 +361,7 @@ if [ "$command" = clean ]; then
         done
         if [ "$config_given" = 1 ]; then
             # The configuration's objects and outputs alone: Ninja's clean of one configuration would take the outputs
-            # both share too (the call graph's IR, the lexer variants' assembly), whose edges are in each one's file.
+            # both share too (the call graph's IR), whose edges are in each one's file.
             rm -rf -- "$tree/$config" "$tree"/CMakeFiles/*.dir/"$config"
             echo "build.sh: cleaned ${tree#"$root/"}'s $config outputs" >&2
         else
@@ -457,10 +386,8 @@ configure_arguments=(
     -DCMAKE_C_COMPILER_LAUNCHER=
     -DCMAKE_C_LINKER_LAUNCHER=
     "${settings[@]}"
-    "-DBUSTER_LEXER_VARIANTS=$lexer_variants"
     "-DBUSTER_SHIFT_SOURCE=$shift_source"
     "-DBUSTER_SHIFTS=$shift_bytes"
-    "-DBUSTER_CHECKER_PLACEMENTS=$checker_placements"
 )
 if [ "${BUSTER_CLANG_TIMING:-off}" != off ]; then
     configure_arguments+=("-DBUSTER_CLANG_TIMING=$BUSTER_CLANG_TIMING")
@@ -611,33 +538,6 @@ publish()
     echo "build.sh: $config: ${binary#"$root/"}, published as build/compiler" >&2
 }
 
-# BUSTER_SELF_BUILT's previous stage (#2630; docs/commands/build.md, "Self-built units"), which compiles the units it
-# names in Develop: BUSTER_SELF_COMPILER, or else the tree's Release executable, which Develop's graph reads but doesn't
-# build, so that an edit's units are compiled by the stage built before the edit. Built first where it is missing; never
-# the executable Develop makes, which would compile its own next build.
-self_stage()
-{
-    local units="${BUSTER_SELF_BUILT:-}" stage="$self_compiler"
-    units="${units//none/}"
-    [ "$config" = Develop ] && [ -n "${units//[$' \t\n,']/}" ] || return 0
-    if [ -z "$stage" ]; then
-        stage="$tree/Release/compiler"
-        if [ ! -x "$stage" ]; then
-            echo "build.sh: building Release first, the previous stage BUSTER_SELF_BUILT's units take" >&2
-            run "$cmake" --build "$tree" --config Release --parallel "$jobs" --target compiler >&2
-        fi
-    fi
-    [ -x "$stage" ] || die "BUSTER_SELF_COMPILER, $stage, isn't an executable"
-    [ ! "$stage" -ef "$tree/Develop/compiler" ] || die "BUSTER_SELF_COMPILER, $stage, is the Develop executable this build makes; name a copy of it or a clang-built one"
-}
-
-case "$command" in
-    build|test|lexer-variant|shifts)
-        phase prepare
-        self_stage
-        phase previous-stage
-        ;;
-esac
 case "$command" in
     build)
         if [ "${#targets[@]}" -eq 0 ]; then
@@ -675,10 +575,6 @@ case "$command" in
         flock -u "$trees"
         run "$cmake" "-DCOMPILER=$checker" "-DIR=$tree/call-graph" -P "$root/cmake/BusterCallGraph.cmake"
         ;;
-    lexer-variant)
-        build compiler
-        publish
-        ;;
     shifts)
         build compiler shifts
         publish
@@ -686,11 +582,7 @@ case "$command" in
         for bytes in "${shifted[@]}"; do
             output="$shift_directory/compiler-$bytes"
             ln -f -- "$tree/$config/shifts/compiler-$bytes" "$output" 2> /dev/null || cp -f -- "$tree/$config/shifts/compiler-$bytes" "$output"
-            if [ "$checker_placements" = 1 ]; then
-                echo "build.sh shifts: $output: $shift_source's checker code $bytes bytes later within its page" >&2
-            else
-                echo "build.sh shifts: $output: $shift_source's code $bytes bytes later" >&2
-            fi
+            echo "build.sh shifts: $output: $shift_source's code $bytes bytes later" >&2
         done
         ;;
 esac

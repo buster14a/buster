@@ -151,7 +151,8 @@ fully audited merely because this rule was added.
   `ext_vector_type` directly where they pay for themselves. Do not create a
   cross-architecture SIMD abstraction or runtime CPU dispatch by default.
 - Design every stage data-parallel, vectorized, and branch-free first, as
-  `src/buster/compiler/c_lexer.c` and `x86_64_encoder.c` are built. The tools
+  `src/buster/compiler/x86_64_encoder.c` and the linker (`link.c`,
+  `foreign*.c`) are built. The tools
   include masks over many items, prefix sums, in-register permutes as table
   lookups, compress and expand, sorting and segmented scans, bitsets,
   nearest-smaller-values, and pointer jumping. Do not assume that a stage is
@@ -169,9 +170,9 @@ fully audited merely because this rule was added.
   masked loads and stores, wider limits, rare items buffered and processed
   after the loop. Add no scalar twin, no scalar oracle and no `--scalar` mode.
   Test the vector path against an external oracle where one exists (clang, GNU
-  as and objdump, the system linkers, c-testsuite, sqlite), and elsewhere
-  against frozen expected outputs or a semantic check (a decode round-trip, IR
-  validation, `interpret-ir` or `interpret-c`). Make sure each test fails
+  as and objdump, the system linkers), and elsewhere against frozen expected
+  outputs or a semantic check (a decode round-trip, an assembled object's
+  bytes). Make sure each test fails
   when the vector path is broken by trying it on a mutated copy.
 - The scalar twins and fallbacks that exist today go module by module, through
   #2924's gate. A scalar path is deleted once its vector path is at least as
@@ -200,11 +201,12 @@ fully audited merely because this rule was added.
   of warm lighter work, using a representative preceding phase. Report
   nanoseconds as well as cycles, compare across several processes, and
   distinguish the initial transition from sustained execution.
-  The encoder and dataflow benchmarks provide `--only` for isolated runs
-  and `--after-scalar MS` for conditioning before each timed vector sample;
-  their default interleaved runs do not establish either state alone.
+  The encoder benchmark provides `--only` for isolated runs and
+  `--after-scalar MS` for conditioning before each timed vector sample; its
+  default interleaved runs do not establish either state alone.
   Follow [the encoder's methodology](x86-64-encoder.md#both-states) and
-  [the dataflow measurements](dataflow.md#the-power-caps-state). Interpret
+  [the dataflow measurements](https://github.com/buster14a/buster/blob/8943d389662ccffbc61e7ff01b5182a67ba7f216/docs/dataflow.md#the-power-caps-state)
+  (the dataflow module was deleted in #5156). Interpret
   raw event `0x1000008a0` only as an empirical indicator alongside clock,
   energy and temperature measurements; its throttle interpretation is
   inferred, and a zero reading can mean the counter was unavailable.
@@ -222,8 +224,8 @@ fully audited merely because this rule was added.
   base page took 174 TSC ticks, against 35 at a written page, and every later
   one there costs as much, since nothing maps the page. Where a gate turns off
   every lane of a load over memory nothing wrote, load a line of zeros instead
-  (`check_input_rare_line`, and `docs/compile-time.md`'s "The rare columns
-  read only where written", #628).
+  (`check_input_rare_line`, and [compile-time.md](https://github.com/buster14a/buster/blob/8943d389662ccffbc61e7ff01b5182a67ba7f216/docs/compile-time.md)'s "The rare
+  columns read only where written", #628, both deleted with the C compile path in #5156).
 - Nor are they free at lines the caches don't hold: a load masked to no lanes
   still reads its lines. On the 9700X a batch of one row and seven loads
   masked to no lanes took 135.6 ns where the seven addressed lines in memory

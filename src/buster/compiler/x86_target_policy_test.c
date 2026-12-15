@@ -264,6 +264,45 @@ static bool x86_target_test_fma_masks(void)
     return passed;
 }
 
+// The predefined macros a compiler gives for `march` (`COMPILER -march=CPU -E -dM -x c /dev/null`), through the oracle
+// cache (oracle_cache.c, #542): its output, malloc's, or null where it didn't run and exit 0.
+static char* x86_target_test_macros(const char* compiler, const char* march)
+{
+    char* arguments[] = { (char*)compiler, (char*)march, "-E", "-dM", "-x", "c", "/dev/null", 0 };
+    OracleRun run = {
+        .purpose = "x86 target: predefined macros",
+        .arguments = arguments,
+        .dependencies = true,
+    };
+    const bool ran = oracle_run(&run);
+    const bool accepted = ran && WIFEXITED(run.status) && WEXITSTATUS(run.status) == 0 && run.output != 0;
+    if (!accepted)
+    {
+        fprintf(stderr, "%s %s: the macro oracle could not run reliably (wait status %d)\n", compiler, march, run.status);
+        free(run.output);
+    }
+    free(run.errors);
+    return accepted ? run.output : 0;
+}
+
+// A stream's whole contents, malloc's with a NUL after them, bounded by BUSTER_X86_TARGET_TEST_MAX_OUTPUT.
+#define BUSTER_X86_TARGET_TEST_MAX_OUTPUT (UINT64_C(1) << 30)
+static bool x86_target_test_read_output(FILE* stream, char** text, size_t* length)
+{
+    bool result = fflush(stream) == 0 && fseek(stream, 0, SEEK_END) == 0;
+    const long size = result ? ftell(stream) : -1;
+    result = result && size >= 0 && (uint64_t)size < BUSTER_X86_TARGET_TEST_MAX_OUTPUT && fseek(stream, 0, SEEK_SET) == 0;
+    *text = result ? malloc((size_t)size + 1) : 0;
+    result = result && *text != 0;
+    if (result)
+    {
+        *length = (size_t)size;
+        result = fread(*text, 1, *length, stream) == *length && ferror(stream) == 0;
+        (*text)[*length] = 0;
+    }
+    return result;
+}
+
 static bool x86_target_test_compiler_macros(bool gcc_ready)
 {
     static const char* const profiles[] = { "x86-64", "x86-64-v2", "x86-64-v3", "x86-64-v4", "znver5", "native" };
@@ -274,7 +313,6 @@ static bool x86_target_test_compiler_macros(bool gcc_ready)
     {
         char march[64];
         snprintf(march, sizeof(march), "-march=%s", profiles[p]);
-        char* arguments[] = { march };
         X86Target target;
         passed &= x86_target_parse(profiles[p], strlen(profiles[p]), &target);
         for (uint32_t c = 0; c < BUSTER_ARRAY_LENGTH(compilers); c += 1)
@@ -283,9 +321,9 @@ static bool x86_target_test_compiler_macros(bool gcc_ready)
             {
                 continue;
             }
-            PPClangOutput output = pp_test_clang_process(compilers[c], arguments, 1, "/dev/null", true);
-            passed &= output.status == PP_CLANG_ACCEPTED;
-            for (uint32_t f = 0; output.status == PP_CLANG_ACCEPTED && f < X86_FEATURE_COUNT; f += 1)
+            char* const text = x86_target_test_macros(compilers[c], march);
+            passed &= text != 0;
+            for (uint32_t f = 0; text != 0 && f < X86_FEATURE_COUNT; f += 1)
             {
                 const char* macro = x86_features[f].macro;
                 if (macro != 0)
@@ -299,7 +337,7 @@ static bool x86_target_test_compiler_macros(bool gcc_ready)
                     {
                         expected = false;
                     }
-                    const bool present = strstr(output.text, line) != 0;
+                    const bool present = strstr(text, line) != 0;
                     if (present != expected)
                     {
                         fprintf(stderr, "target macro: %s %s %s: expected %u, got %u\n", compilers[c], march, macro, expected, present);
@@ -308,8 +346,7 @@ static bool x86_target_test_compiler_macros(bool gcc_ready)
                     checks += 1;
                 }
             }
-            free(output.text);
-            free(output.diagnostics);
+            free(text);
         }
     }
     printf("target feature macros against Clang%s, including real native CPUID: %s (%u checks)\n", gcc_ready ? "/GCC" : " (GCC skipped)", passed ? "pass" : "FAIL", checks);
@@ -529,7 +566,7 @@ static bool x86_target_test_gas(const char* directory)
         while (child > 0 && waited < 0 && errno == EINTR);
         char* diagnostics = 0;
         size_t length = 0;
-        bool ready = child > 0 && waited == child && WIFEXITED(status) && WEXITSTATUS(status) <= 1 && errors != 0 && pp_test_read_output(errors, &diagnostics, &length);
+        bool ready = child > 0 && waited == child && WIFEXITED(status) && WEXITSTATUS(status) <= 1 && errors != 0 && x86_target_test_read_output(errors, &diagnostics, &length);
         uint8_t rejected[X86_FORM_COUNT] = {0};
         uint32_t refusals = 0;
         char* cursor = diagnostics;

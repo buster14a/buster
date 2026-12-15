@@ -10,16 +10,15 @@ name: Drawn AVX-512 job
 # item: an item without a holder after the last fails it as incomplete, not as a test failure.
 #
 # The job is its caller's `row` input, a row of tools/ci/vector-draw.sh's table, whose name is its records' and its
-# jobs': `regressions` (build.yml's, three items, each a shard of build_regression.c's checks; #4618), `bootstrap`
-# (selfhost.yml's), `fuzz` (9700x.yml's three campaigns, one item that runs them in one tree) and `sqlite-full`
-# (hosted-correctness.yml's native plain row's). Each job's steps below run on
-# its own row alone, as they ran in its own workflow before; its settings are set once the item is taken. A caller
-# grants `actions: read`, which the draws' job reads need.
+# jobs': `regressions` (build.yml's, three items, each a shard of build_regression.c's checks; #4618) and `fuzz`
+# (9700x.yml's three campaigns, one item that runs them in one tree). Each job's steps below run on its own row alone,
+# as they ran in its own workflow before; its settings are set once the item is taken. A caller grants
+# `actions: read`, which the draws' job reads need.
 on:
   workflow_call:
     inputs:
       row:
-        description: The job, a row of tools/ci/vector-draw.sh's table (regressions, bootstrap, fuzz or sqlite-full)
+        description: The job, a row of tools/ci/vector-draw.sh's table (regressions or fuzz)
         type: string
         required: true
       hosted-tools:
@@ -40,7 +39,7 @@ jobs:
     if: ${{ !cancelled() }}
     runs-on: ubuntu-26.04
     # Each job's own budget, as its workflow gave it, and 5 minutes for its draw.
-    timeout-minutes: ${{ fromJSON('{"regressions":50,"bootstrap":125,"fuzz":50,"sqlite-full":145}')[inputs.row] }}
+    timeout-minutes: ${{ fromJSON('{"regressions":50,"fuzz":50}')[inputs.row] }}
     # The runtime artifact service carries assignments. Bounded REST reads resolve rerun job identities.
     permissions:
       contents: read
@@ -119,18 +118,11 @@ jobs:
       - name: Set the drawn job's settings
         if: env.BUSTER_SHARD != ''
         run: |
-          test "$BUSTER_DRAW_CONFIGURATION" = "$(case "$BUSTER_DRAW_ROW" in regressions) echo regressions ;; bootstrap) echo bootstrap ;;
-              fuzz) echo fuzz ;; sqlite-full) echo sqlite ;; esac)"
+          test "$BUSTER_DRAW_CONFIGURATION" = "$(case "$BUSTER_DRAW_ROW" in regressions) echo regressions ;; fuzz) echo fuzz ;; esac)"
           settings=()
           case "$BUSTER_DRAW_ROW" in
-              bootstrap)
-                  settings=(BUSTER_HOST_ARCH=native BUSTER_DEBUG_INFO=0 BUSTER_SANITIZER=none BUSTER_FUZZ_AVAILABLE=0 BUSTER_FUZZ_ENTRY= BUSTER_BUILD_DEFINES= BUSTER_OMIT_BENCHMARKS=1)
-                  ;;
               fuzz)
                   settings=(BUSTER_HOST_ARCH=vector BUSTER_SANITIZER=address BUSTER_FUZZ_AVAILABLE=1 BUSTER_LINKER=lld)
-                  ;;
-              sqlite-full)
-                  settings=(BUSTER_HOST_ARCH=native BUSTER_SANITIZER=none BUSTER_SANITIZER_OPTIMIZATION=3 BUSTER_LINKER=auto BUSTER_DEBUG_INFO=0 BUSTER_OMIT_BENCHMARKS=1)
                   ;;
           esac
           if [ "${#settings[@]}" -gt 0 ]; then
@@ -158,7 +150,7 @@ jobs:
 
       # --- The build's regressions (build.yml) ---
       # Each item runs its shard of the checks (#4618): r1 the fresh tree's, incremental, configuration, failure, preset
-      # and experiment checks; r2 a Release build's Develop and self-built checks; r3 the fixtures and the compiler in
+      # and experiment checks; r2 a Release build's Develop checks; r3 the fixtures and the compiler in
       # parts. build-regression refuses an N other than its own count of shards, so the take's count and its can't
       # disagree and leave checks unrun.
       - name: Check the build's regressions
@@ -168,93 +160,9 @@ jobs:
           cc -std=c17 -O2 -Wall -Wextra -Werror -o "$RUNNER_TEMP/build-regression" tools/ci/build_regression.c
           TMPDIR="$RUNNER_TEMP" "$RUNNER_TEMP/build-regression" --shard "$BUSTER_SHARD/$BUSTER_VECTOR_SHARDS"
 
-      # --- The self-host bootstrap (selfhost.yml) ---
-      # The drawn CPU has every feature of the host's; host_isa.h must take the official Clang's native target.
-      - name: Record the host and verify the staged official Clang's host path
-        if: env.BUSTER_SHARD != '' && inputs.row == 'bootstrap'
-        run: |
-          set -euo pipefail
-          artifacts="$RUNNER_TEMP/selfhost-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          mkdir -p "$artifacts"
-          test -n "${BUSTER_CLANG_RESOURCE_DIR:-}"
-          llvm_root="${BUSTER_CLANG_RESOURCE_DIR%/lib/clang/*}"
-          test -x "$llvm_root/bin/clang"
-          {
-              printf 'revision=%s\n' "$GITHUB_SHA"
-              printf 'event=%s\n' "$GITHUB_EVENT_NAME"
-              printf 'host_arch=%s\n' "$BUSTER_HOST_ARCH"
-              uname -a
-              grep -m1 '^model name[[:space:]]*:' /proc/cpuinfo
-              printf 'available_cpus=%s\n' "$(nproc)"
-              printf 'official_toolchain:\n'
-              "$llvm_root/bin/clang" --version
-          } > "$artifacts/metadata.txt"
-          # The host is AVX-512 alone (#2924): host_isa.h refuses a target without every feature its predicate names.
-          if ! "$llvm_root/bin/clang" -march="$BUSTER_HOST_ARCH" -Isrc -E -include src/buster/compiler/host_isa.h -x c /dev/null -o /dev/null; then
-              printf '%s\n' '::error::host_isa.h refuses the staged official Clang'"'"'s native target on the CPU the draw qualified.'
-              exit 1
-          fi
-          printf 'host_path=vector\n' >> "$artifacts/metadata.txt"
-
-      - name: Build stage 1 and qualify the self-host
-        if: env.BUSTER_SHARD != '' && inputs.row == 'bootstrap'
-        run: |
-          set -euo pipefail
-          unset CPATH C_INCLUDE_PATH
-          llvm_root="${BUSTER_CLANG_RESOURCE_DIR%/lib/clang/*}"
-          export PATH="$llvm_root/bin:$PATH"
-          test "$(clang -dumpversion)" = "23.1.4"
-          artifacts="$RUNNER_TEMP/selfhost-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          # Redirect before consuming; process substitution would hide an exporter failure.
-          ./build.sh print-sources > "$artifacts/sources.argv"
-          ./build.sh print-compile-flags --config Release > "$artifacts/flags.argv"
-          # A compile per CPU, as the hosted rows' builders do (hosted-product.sh): build.sh's default, one per core, is
-          # 2 on a hosted runner's 4 CPUs, where the stage 1 build of 22 units took 281 s and the plain row's builder,
-          # with 4, 166 s (#4618).
-          ./build.sh --config Release --jobs "$(nproc)" 2>&1 | tee "$artifacts/build.log"
-          # The Release configuration's own executable, which build/compiler is too.
-          compiler=$(./build.sh print-output --config Release)
-          test build/compiler -ef "$compiler"
-          sha256sum "$compiler" tools/ci/selfhost.c >> "$artifacts/metadata.txt"
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/selfhost.c -o "$artifacts/qualify"
-          "$artifacts/qualify" "$compiler" "$artifacts/sources.argv" "$artifacts/flags.argv" "$artifacts/result" 900 2>&1 | tee "$artifacts/qualification.log"
-          test -s "$artifacts/result/PASS"
-
-      - name: Publish the qualification summary
-        if: always() && env.BUSTER_SHARD != '' && inputs.row == 'bootstrap'
-        run: |
-          artifacts="$RUNNER_TEMP/selfhost-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          if [ -s "$artifacts/result/PASS" ]; then
-              cat "$artifacts/result/summary.md" >> "$GITHUB_STEP_SUMMARY"
-              printf '\nHost path: `BUSTER_HOST_ARCH=%s`.\n' "$BUSTER_HOST_ARCH" >> "$GITHUB_STEP_SUMMARY"
-          else
-              printf '## Self-host qualification (%s)\n\nFAILED or interrupted before completion. See command logs and partial timings in the artifact.\n' "$BUSTER_HOST_ARCH" >> "$GITHUB_STEP_SUMMARY"
-          fi
-
-      - name: Preserve inputs, timings and both sides of every probe comparison
-        if: always() && env.BUSTER_SHARD != '' && inputs.row == 'bootstrap'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: selfhost-native-${{ github.sha }}-${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/selfhost-${{ github.run_id }}-${{ github.run_attempt }}/metadata.txt
-            ${{ runner.temp }}/selfhost-${{ github.run_id }}-${{ github.run_attempt }}/*.argv
-            ${{ runner.temp }}/selfhost-${{ github.run_id }}-${{ github.run_attempt }}/*.log
-            ${{ runner.temp }}/selfhost-${{ github.run_id }}-${{ github.run_attempt }}/result/*.log
-            ${{ runner.temp }}/selfhost-${{ github.run_id }}-${{ github.run_attempt }}/result/timings.tsv
-            ${{ runner.temp }}/selfhost-${{ github.run_id }}-${{ github.run_attempt }}/result/summary.md
-            ${{ runner.temp }}/selfhost-${{ github.run_id }}-${{ github.run_attempt }}/result/PASS
-            ${{ runner.temp }}/selfhost-${{ github.run_id }}-${{ github.run_attempt }}/result/probe-*
-            LICENSE
-            THIRD_PARTY_NOTICES.md
-            LICENSES/
-          if-no-files-found: warn
-          retention-days: 14
-
       # --- The fuzz campaigns (9700x.yml): libFuzzer with ASan, UBSan and leaks ---
       # One item runs the three campaigns in one tree (#4616), each on its own entry (BUSTER_FUZZ_ENTRY), which is
-      # main.c's alone: the frontend's build makes the tree, and each later campaign's recompiles main.c and relinks.
+      # main.c's alone: the assembler's build makes the tree, and each later campaign's recompiles main.c and relinks.
       # A campaign's inputs, crashes and logs are its own, in RUNNER_TEMP/fuzz-CAMPAIGN. A pull request's or merge-queue
       # candidate's job stops at its first failed campaign, as its draws fail fast; any other run's later campaign runs
       # once the tree is built, though an earlier campaign failed, so that it fuzzes every campaign. A failed campaign
@@ -271,11 +179,13 @@ jobs:
           bash tools/ci/sanitizers.sh configure "$RUNNER_TEMP/sanitizer-reports"
           bash tools/ci/sanitizers.sh probe "$RUNNER_TEMP/sanitizer-probes"
 
-      - name: Build the frontend campaign's entry and check ordinary dispatch
-        id: fuzz-build-frontend
+      # The default entry (src/buster/compiler/fuzz.c): the input as assembly source, through the assembler into an
+      # object in memory.
+      - name: Build the assembler campaign's entry and check ordinary dispatch
+        id: fuzz-build-assembler
         if: env.BUSTER_SHARD != '' && inputs.row == 'fuzz'
         env:
-          BUSTER_FUZZ_CAMPAIGN: frontend
+          BUSTER_FUZZ_CAMPAIGN: assembler
           BUSTER_FUZZ_ENTRY: src/buster/compiler/fuzz.c
         run: &fuzz-build |
           campaign="$RUNNER_TEMP/fuzz-$BUSTER_FUZZ_CAMPAIGN"
@@ -285,37 +195,41 @@ jobs:
           trap 'cp -- "$compiler" "$campaign/compiler"' ERR
           test build/compiler -ef "$compiler"
           printf 'BUSTER_COMPILER=%s\n' "$compiler" >> "$GITHUB_ENV"
-          "$compiler" -fsyntax-only tests/fuzz/corpus/basic.c
+          "$compiler" assemble -o "$campaign/sum.o" examples/assembler/sum.s
           # A later campaign's entry is main.c's alone: its build recompiles that unit and relinks, or the job's budget
           # would pay for the whole tree again.
-          if [ "$BUSTER_FUZZ_CAMPAIGN" != frontend ] && ! grep -Eq '^build\.sh: Release: 1 units compiled, ' "$campaign/build.log"; then
+          if [ "$BUSTER_FUZZ_CAMPAIGN" != assembler ] && ! grep -Eq '^build\.sh: Release: 1 units compiled, ' "$campaign/build.log"; then
               printf '%s\n' "::error::switching the fuzz entry to $BUSTER_FUZZ_ENTRY compiled more than main.c's unit (#4616)"
               exit 1
           fi
 
-      - name: Fuzz the frontend with retained seeds and deterministic mutation seed
+      # Both fuzzing campaigns start from the same seeds: assembly sources for the assembler's entry (an example's and
+      # two the step writes, AT&T and Intel syntax), and an object and a shared library for the ELF import's.
+      - name: Fuzz the assembler with retained seeds and deterministic mutation seed
         if: env.BUSTER_SHARD != '' && inputs.row == 'fuzz'
         env:
-          BUSTER_FUZZ_CAMPAIGN: frontend
+          BUSTER_FUZZ_CAMPAIGN: assembler
         run: &fuzz-run |
           campaign="$RUNNER_TEMP/fuzz-$BUSTER_FUZZ_CAMPAIGN"
           trap 'cp -- "$BUSTER_COMPILER" "$campaign/compiler"' ERR
-          mkdir -p "$campaign/corpus" "$campaign/artifacts"
-          cp tests/fuzz/corpus/* "$campaign/corpus/"
-          clang -c -march=x86-64 tests/fuzz/corpus/basic.c -o "$campaign/corpus/object.elf"
-          clang -shared -fPIC tests/fuzz/corpus/basic.c -o "$campaign/corpus/shared.elf"
+          mkdir -p "$campaign/corpus" "$campaign/artifacts" "$campaign/seeds"
+          cp examples/assembler/sum.s "$campaign/corpus/sum.s"
+          printf '.text\n.globl f\nf:\n    movl $1, %%eax\n    addq %%rdi, %%rax\n    ret\n' > "$campaign/corpus/att.s"
+          printf '.intel_syntax noprefix\n.data\nvalue: .quad 7\n.text\n.globl g\ng:\n    mov rax, qword ptr [rip+value]\n    vpaddd zmm0, zmm1, zmm2\n    ret\n' > "$campaign/corpus/intel.s"
+          printf 'int f(int x) { return x + 1; }\n' > "$campaign/seeds/seed.c"
+          clang -c -march=x86-64 "$campaign/seeds/seed.c" -o "$campaign/corpus/object.elf"
+          clang -shared -fPIC "$campaign/seeds/seed.c" -o "$campaign/corpus/shared.elf"
           runs=10000
           if [ "$GITHUB_EVENT_NAME" = schedule ] || [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then runs=100000; fi
           "$BUSTER_COMPILER" --fuzz -seed=133 -runs="$runs" -max_len=4096 -timeout=10 -rss_limit_mb=4096 \
-            -dict=tests/fuzz/c.dict -artifact_prefix="$campaign/artifacts/" \
-            "$campaign/corpus" 2>&1 | tee "$campaign/fuzzer.log"
+            -artifact_prefix="$campaign/artifacts/" "$campaign/corpus" 2>&1 | tee "$campaign/fuzzer.log"
           if [ "$BUSTER_FUZZ_CAMPAIGN" = elf-override ]; then
               grep -Fq 'Buster fuzz entry: ELF import' "$campaign/fuzzer.log"
           fi
 
       - name: Build the ELF import's override's entry and check ordinary dispatch
         id: fuzz-build-elf-override
-        if: ${{ !cancelled() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz' && steps.fuzz-build-frontend.outcome == 'success' && (success() || (github.event_name != 'pull_request' && github.event_name != 'merge_group')) }}
+        if: ${{ !cancelled() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz' && steps.fuzz-build-assembler.outcome == 'success' && (success() || (github.event_name != 'pull_request' && github.event_name != 'merge_group')) }}
         env:
           BUSTER_FUZZ_CAMPAIGN: elf-override
           BUSTER_FUZZ_ENTRY: tests/fuzz/entry_override.c
@@ -329,7 +243,7 @@ jobs:
 
       - name: Build the crash-replay proof's planted entry and check ordinary dispatch
         id: fuzz-build-crash-replay-proof
-        if: ${{ !cancelled() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz' && steps.fuzz-build-frontend.outcome == 'success' && (success() || (github.event_name != 'pull_request' && github.event_name != 'merge_group')) }}
+        if: ${{ !cancelled() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz' && steps.fuzz-build-assembler.outcome == 'success' && (success() || (github.event_name != 'pull_request' && github.event_name != 'merge_group')) }}
         env:
           BUSTER_FUZZ_CAMPAIGN: crash-replay-proof
           BUSTER_FUZZ_ENTRY: tests/fuzz/entry_probe.c
@@ -379,7 +293,7 @@ jobs:
         with:
           name: libfuzzer-${{ github.run_attempt }}
           path: |
-            ${{ runner.temp }}/fuzz-frontend
+            ${{ runner.temp }}/fuzz-assembler
             ${{ runner.temp }}/fuzz-elf-override
             ${{ runner.temp }}/fuzz-crash-replay-proof
             !${{ runner.temp }}/fuzz-*/compiler
@@ -407,31 +321,6 @@ jobs:
             LICENSES/
           if-no-files-found: warn
           retention-days: 14
-
-      # --- SQLite's whole Tcl test suite (#146; hosted-correctness.yml's native plain row) ---
-      - name: Fetch and verify frozen corpus inputs
-        if: env.BUSTER_SHARD != '' && inputs.row == 'sqlite-full'
-        run: |
-          corpus="$RUNNER_TEMP/preprocessor-391e729af658"
-          bash tools/ci/fetch-corpus.sh "$corpus"
-          printf 'BUSTER_CORPUS=%s\n' "$corpus" >> "$GITHUB_ENV"
-
-      - name: Build the external Clang pragma oracle, the clang server and the compiler
-        # For this runner's CPU, as a native row's item builds its own.
-        if: env.BUSTER_SHARD != '' && inputs.row == 'sqlite-full'
-        run: bash tools/ci/hosted-product.sh build
-
-      - name: Fetch SQLite's sources at their pinned commit
-        if: env.BUSTER_SHARD != '' && inputs.row == 'sqlite-full'
-        run: bash tools/ci/fetch-sqlite.sh build/sqlite
-
-      - name: Run SQLite's full Tcl suite by both tiers against clang's
-        if: env.BUSTER_SHARD != '' && inputs.row == 'sqlite-full'
-        run: |
-          unset CPATH C_INCLUDE_PATH
-          tcl=$(bash tools/ci/tcl-config.sh)
-          "$BUSTER_COMPILER" test-sqlite-testfixture --clang clang --tree build/sqlite --tcl "$tcl" --amalgamation "$BUSTER_CORPUS/sqlite/sqlite3.c" \
-            --jobs "$(nproc)" --timeout 5400 --directory build
 
       # The item's evidence, which the verdict requires once per item: the probe's verdict and the CPU it ran on, and
       # its steps' pass. Only an item whose every step passed records one.
@@ -533,7 +422,7 @@ jobs:
     needs: [collect-1]
     if: ${{ !cancelled() && needs.collect-1.result == 'success' && needs.collect-1.outputs.count != '0' }}
     runs-on: ubuntu-26.04
-    timeout-minutes: ${{ fromJSON('{"regressions":50,"bootstrap":125,"fuzz":50,"sqlite-full":145}')[inputs.row] }}
+    timeout-minutes: ${{ fromJSON('{"regressions":50,"fuzz":50}')[inputs.row] }}
     permissions:
       contents: read
       actions: read
@@ -575,7 +464,7 @@ jobs:
     needs: [collect-2]
     if: ${{ !cancelled() && needs.collect-2.result == 'success' && needs.collect-2.outputs.count != '0' }}
     runs-on: ubuntu-26.04
-    timeout-minutes: ${{ fromJSON('{"regressions":50,"bootstrap":125,"fuzz":50,"sqlite-full":145}')[inputs.row] }}
+    timeout-minutes: ${{ fromJSON('{"regressions":50,"fuzz":50}')[inputs.row] }}
     permissions:
       contents: read
       actions: read
@@ -617,7 +506,7 @@ jobs:
     needs: [collect-3]
     if: ${{ !cancelled() && needs.collect-3.result == 'success' && needs.collect-3.outputs.count != '0' }}
     runs-on: ubuntu-26.04
-    timeout-minutes: ${{ fromJSON('{"regressions":50,"bootstrap":125,"fuzz":50,"sqlite-full":145}')[inputs.row] }}
+    timeout-minutes: ${{ fromJSON('{"regressions":50,"fuzz":50}')[inputs.row] }}
     permissions:
       contents: read
       actions: read

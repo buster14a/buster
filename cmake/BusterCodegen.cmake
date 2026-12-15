@@ -9,26 +9,22 @@
 # repeats only the parts whose bitcode changed. The configurations differ in what a part reads of the others and in
 # their debug information: Release's options have each part's inliner decide as the whole unit's as far as the parts
 # can (BUSTER_RELEASE_SPLIT_OPTIONS, the design's step 5, whose gate they missed); Develop's read less, with line tables
-# and the tests' own functions optnone (steps 1 to 3). In a static build the functions small compiles run go first in
-# .text.buster_checker (#1444, presplit --first and the join's script). No C boundary or private state moves between
-# source units. The Debug configuration compiles every unit whole.
+# and the tests' own functions optnone (steps 1 to 3). No C boundary or private state moves between source units. The Debug configuration compiles every unit whole.
 #
 # Release otherwise generates the two longest units' native code in parallel after the ordinary O3 IR pipeline (#2058;
 # a sanitizer build's too, #2639): their object targets compile C through O3 to bitcode, tools/codegen/split.c
 # partitions that optimized IR in module order, and the same join restores the unit's symbols. The code is the single
-# object's, function for function (in a sanitizer build, instrumented by the whole module's pipeline), but where the
-# start's order puts the functions small compiles run first in .text.buster_checker (#1444, split.c --first). A
-# sanitizer build's Develop compiles every unit whole.
+# object's, function for function (in a sanitizer build, instrumented by the whole module's pipeline). A sanitizer
+# build's Develop compiles every unit whole.
 
 # split.c's code parts per unit, besides the part of its global variables: one per job of build.sh's default, a
 # physical core of the 9700X (8). Fourteen, one per hardware thread, ran in two waves there and took 74.0 s against
 # 73.1 s.
 set(BUSTER_CODEGEN_PARTITIONS 8)
 
-# The code parts of each main.c unit in parts, besides the part of its global variables: about 50,000 unoptimized
-# instructions each in the checker's unit (the design's rule 8, the one count measured: 48), a share of that in the
-# others by their size on the 9700X (#2559's record): the backend's two thirds, the front end's a third, the rest 8.
-set(BUSTER_PARTITIONS main_unit_checker=48 main_unit_backend=32 main_unit_frontend=16)
+# The code parts of each main.c unit in parts, besides the part of its global variables: 8 each, as the units that
+# remain once #5156 deleted the C compile path are of a size (the design's rule 8 sized the deleted checker's unit at
+# about 50,000 unoptimized instructions a part, 48 parts).
 set(BUSTER_DEFAULT_PARTITIONS 8)
 # presplit's options, the design's (docs/stage1-build-design.md, "The splitter's rules"): bodies of up to LIMIT
 # unoptimized instructions read where they are called, chunks at one name in 24, single callers' trees up to 150,000
@@ -230,10 +226,11 @@ function(buster_codegen_splitter)
     set(BUSTER_CODEGEN_UNREFERENCED "${unreferenced}" PARENT_SCOPE)
 endfunction()
 
-# Whether unit `name` is split after the optimizer (split.c), into `output`: the two longest units of Release, but in a
-# tree whose Release units are in parts (buster_split_parts, which CMakeLists.txt sets).
+# Whether unit `name` is split after the optimizer (split.c), into `output`: Release's longest unit, the executable
+# unit's (48 s of a 48 s Release build in one session's container, the next 20 s), but in a tree whose Release units
+# are in parts (buster_split_parts, which CMakeLists.txt sets).
 function(buster_codegen_split_unit name output)
-    if(buster_split_parts AND name MATCHES "^main_unit_(checker|backend)$")
+    if(buster_split_parts AND name STREQUAL "main_unit_executable")
         set(${output} TRUE PARENT_SCOPE)
     else()
         set(${output} FALSE PARENT_SCOPE)
@@ -247,11 +244,6 @@ function(buster_unit_partitions name output)
     set(parts 0)
     if(buster_unit_parts AND name MATCHES "^main(_unit_[a-z0-9_]+)?$")
         set(parts ${BUSTER_DEFAULT_PARTITIONS})
-        foreach(entry IN LISTS BUSTER_PARTITIONS)
-            if(entry MATCHES "^${name}=([0-9]+)$")
-                set(parts ${CMAKE_MATCH_1})
-            endif()
-        endforeach()
     endif()
     set(${output} ${parts} PARENT_SCOPE)
 endfunction()
@@ -277,9 +269,8 @@ function(buster_codegen_merges output)
     endif()
 endfunction()
 
-# The unit's object for the link: in Develop, the previous stage's of a unit BUSTER_SELF_BUILT names (buster_self_built,
-# CMakeLists.txt's buster_self_unit); in Develop (and Release in parts), the joined parts of a unit in parts; in
-# Release, those of a unit split after the optimizer; else its object.
+# The unit's object for the link: in Develop (and Release in parts), the joined parts of a unit in parts; in Release,
+# those of a unit split after the optimizer; else its object.
 function(buster_native_object output name)
     buster_codegen_split_unit("${name}" split)
     buster_unit_partitions("${name}" parts)
@@ -290,14 +281,6 @@ function(buster_native_object output name)
     endif()
     if(NOT parts EQUAL 0)
         set(object "$<IF:${in_parts},${CMAKE_BINARY_DIR}/$<CONFIG>/parts/${name}/native.o,${object}>")
-    endif()
-    if("${name}.c" IN_LIST buster_self_built)
-        set(object "$<IF:$<CONFIG:Develop>,${CMAKE_BINARY_DIR}/Develop/self/${name}.c.o,${object}>")
-    elseif(COMMAND buster_source_pieces_enabled)
-        buster_source_pieces_enabled("${name}" source_pieces)
-        if(source_pieces)
-            set(object "$<IF:$<CONFIG:Develop>,${CMAKE_BINARY_DIR}/Develop/source-pieces/${name}/native.o,${object}>")
-        endif()
     endif()
     set(${output} "${object}" PARENT_SCOPE)
 endfunction()
@@ -323,20 +306,7 @@ function(buster_codegen_unit name)
     set(exports "${directory}/exports.txt")
     set(locals "${directory}/locals.txt")
     set(stamp "${directory}/split.stamp")
-    # The start's order (#1444, BusterStartOrder.cmake): in a static build, whatever its linker, as CMakeLists.txt
-    # decides (buster_split_order), the split puts the unit's functions small compiles run in .text.buster_checker,
-    # which no link script can reorder, first in that section.
-    set(first "")
     set(options "")
-    if(buster_split_order)
-        set(first "${CMAKE_BINARY_DIR}/start-order/${name}.txt")
-        buster_start_order_unit("${start_order_list}" "${name}" "${first}" own)
-        if(own EQUAL 0)
-            set(first "")
-        else()
-            set(options --first "${first}")
-        endif()
-    endif()
     # A sanitizer build's parts are planned for its longest part (#2639), which its critical path waits for: by the code
     # generator's measured costs, each part starting at any function. Release's keep the single module's addresses.
     if(DEFINED buster_sanitizer AND NOT buster_sanitizer STREQUAL "none")
@@ -348,7 +318,7 @@ function(buster_codegen_unit name)
             "-DSPLIT=${BUSTER_CODEGEN_SPLIT}" "-DNM=${BUSTER_CODEGEN_NM}" "-DPARTITIONS=${BUSTER_CODEGEN_PARTITIONS}"
             "-DOPTIONS=${options}" -P "${scripts}/BusterCodegenSplit.cmake"
         DEPENDS "$<TARGET_OBJECTS:buster_${name}>" "${BUSTER_CODEGEN_SPLIT}" "${BUSTER_CODEGEN_NM}"
-            "${scripts}/BusterCodegenSplit.cmake" ${first}
+            "${scripts}/BusterCodegenSplit.cmake"
         COMMENT "Partitioning ${name}'s optimized IR"
         ${explicit}
         VERBATIM)
@@ -383,18 +353,6 @@ function(buster_codegen_unit name)
         list(APPEND objects "${object}")
     endforeach()
     set(native "${directory}/native.o")
-    if(BUSTER_CI_SANITIZER_CHECKER AND name STREQUAL "main_unit_checker")
-        # Keep the ordinary source target and all its Ninja dependencies. Verify its complete optimized,
-        # instrumented IR again on every incremental rebuild before the link can consume the helper's object.
-        add_custom_command(OUTPUT "${native}"
-            COMMAND bash "${scripts}/../tools/ci/verified-checker.sh" "$<TARGET_OBJECTS:buster_${name}>" "${BUSTER_CI_SANITIZER_CHECKER}" "${native}"
-            DEPENDS "$<TARGET_OBJECTS:buster_${name}>" "${BUSTER_CI_SANITIZER_CHECKER}/native.o"
-                "${BUSTER_CI_SANITIZER_CHECKER}/hashes" "${scripts}/../tools/ci/verified-checker.sh"
-            COMMENT "Verifying the sanitizer checker's optimized IR and native code"
-            ${explicit}
-            VERBATIM)
-        return()
-    endif()
     add_custom_command(OUTPUT "${native}"
         COMMAND "${CMAKE_COMMAND}" "-DOUTPUT=${native}" "-DEXPORTS=${exports}" "-DLOCALS=${locals}" "-DOBJECTS=${objects}"
             "-DLLD=${BUSTER_CODEGEN_LLD}" "-DOBJCOPY=${BUSTER_CODEGEN_OBJCOPY}" "-DNM=${BUSTER_CODEGEN_NM}"
@@ -423,12 +381,6 @@ function(buster_parts_unit name)
         set(explicit DEPENDS_EXPLICIT_ONLY)
     endif()
     buster_parts_configurations(in_parts)
-    if(COMMAND buster_source_pieces_enabled)
-        buster_source_pieces_enabled("${name}" source_pieces)
-        if(source_pieces)
-            set(in_parts "$<CONFIG:Release>")
-        endif()
-    endif()
     set(release_options ${BUSTER_RELEASE_SPLIT_OPTIONS})
     if("${buster_debug}" STREQUAL "" AND buster_release_parts)
         target_compile_options(buster_${name} PRIVATE "$<$<CONFIG:Release>:-gline-tables-only>")
@@ -445,22 +397,7 @@ function(buster_parts_unit name)
     set(locals "${directory}/locals.txt")
     set(sections "${directory}/sections.txt")
     set(stamp "${directory}/split.stamp")
-    # The start's order (#1444, BusterStartOrder.cmake), as buster_codegen_unit's: in a static build, presplit gives the
-    # unit's functions small compiles run that .text.buster_checker holds sections the join puts first in it, in the
-    # list's order (presplit --first, sections.txt).
-    set(first "")
-    set(first_options "")
-    if(buster_split_order)
-        set(first "${CMAKE_BINARY_DIR}/start-order/${name}.txt")
-        buster_start_order_unit("${start_order_list}" "${name}" "${first}" own)
-        if(own EQUAL 0)
-            set(first "")
-        else()
-            set(first_options --first "${first}")
-        endif()
-    endif()
-    set(develop_options ${BUSTER_DEVELOP_SPLIT_OPTIONS} ${first_options})
-    list(APPEND release_options ${first_options})
+    set(develop_options ${BUSTER_DEVELOP_SPLIT_OPTIONS})
     add_custom_command(OUTPUT "${stamp}"
         BYPRODUCTS ${parts} "${exports}" "${locals}" "${sections}"
         COMMAND "${CMAKE_COMMAND}" "-DINPUT=$<TARGET_OBJECTS:buster_${name}>" "-DDIRECTORY=${directory}"
@@ -468,7 +405,7 @@ function(buster_parts_unit name)
             "-DOPTIONS=$<IF:$<CONFIG:Develop>,${develop_options},${release_options}>"
             -P "${scripts}/BusterCodegenSplit.cmake"
         DEPENDS "$<TARGET_OBJECTS:buster_${name}>" "${BUSTER_CODEGEN_PRESPLIT}" "${BUSTER_CODEGEN_NM}"
-            "${scripts}/BusterCodegenSplit.cmake" ${first}
+            "${scripts}/BusterCodegenSplit.cmake"
         COMMENT "Partitioning ${name}'s IR before the optimizer"
         ${explicit}
         VERBATIM)

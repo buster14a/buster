@@ -48,6 +48,7 @@
 #include "buster/compiler/runtime.c"
 #include "buster/compiler/executable.c"
 #include "buster/compiler/inflate.c"
+#include "buster/compiler/zstd_decompress.c"
 #define BUSTER_LD_DAEMON 1
 #include "buster/compiler/foreign.c"
 #include "buster/compiler/foreign_unwind.c"

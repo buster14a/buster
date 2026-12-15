@@ -5,7 +5,7 @@
 // re-run (rerun-failed-jobs) only when every job that stopped did so in setup, before any test ran, so that green keeps
 // meaning the tests passed. A job stops at its first step that didn't pass: one that failed, or one that was cancelled
 // or left running (the job's timeout, a lost runner, fail-fast). That step must be a setup step of the allowlist below
-// (rerun_steps: GitHub's own "Set up job", the checkouts, the hosted tools, setup-hosted.sh and the fetches), or a step that fails only because a setup failure stopped another job (its row's compiler build,
+// (rerun_steps: GitHub's own "Set up job", the checkouts, the hosted tools and setup-hosted.sh), or a step that fails only because a setup failure stopped another job (its row's compiler build,
 // its row's draws, the required aggregate's needs). The jobs API reports a job that its timeout stopped exactly as one
 // that fail-fast cancelled, a cancelled job whose step was cancelled; only the job's annotations tell them apart. A job
 // that fail-fast cancelled, by its annotation, stopped nothing of its own, wherever it was. Everything else keeps the
@@ -139,23 +139,12 @@ static const SetupStep rerun_steps[] = {
         // rows' name now.
         .historical = true,
     },
-    // The fetches, and the baseline runtime's for the scalar host's emulation, gone with it (#2924).
+    // The baseline runtime's fetch for the scalar host's emulation, gone with it (#2924). The frozen corpus's,
+    // c-testsuite's and SQLite's fetches went with the C tests (#5156).
     {
         .name = "Fetch generic baseline startup objects and runtime for emulation",
         .kind = STEP_SETUP,
         .historical = true,
-    },
-    {
-        .name = "Fetch and verify frozen corpus inputs",
-        .kind = STEP_SETUP,
-    },
-    {
-        .name = "Fetch c-testsuite at its pinned commit",
-        .kind = STEP_SETUP,
-    },
-    {
-        .name = "Fetch SQLite's sources at their pinned commit",
-        .kind = STEP_SETUP,
     },
     // The steps that fail because a setup failure stopped another job.
     {
@@ -1736,13 +1725,13 @@ static const Case rerun_cases[] = {
     },
     {
         .what = "a setup failure beside a test failure",
-        .json = BUSTER_RERUN_PAGE(2, BUSTER_RERUN_JOB(1, BUSTER_RERUN_OTHER_ROW "shard 1", "\"failure\"", BUSTER_RERUN_STEP("Fetch c-testsuite at its pinned commit", "\"failure\"")) "," BUSTER_RERUN_JOB(2, BUSTER_RERUN_OTHER_ROW "shard 2", "\"failure\"", BUSTER_RERUN_STEP(BUSTER_RERUN_TEST_STEP, "\"failure\""))),
+        .json = BUSTER_RERUN_PAGE(2, BUSTER_RERUN_JOB(1, BUSTER_RERUN_OTHER_ROW "shard 1", "\"failure\"", BUSTER_RERUN_STEP("Restore verified hosted release inputs", "\"failure\"")) "," BUSTER_RERUN_JOB(2, BUSTER_RERUN_OTHER_ROW "shard 2", "\"failure\"", BUSTER_RERUN_STEP(BUSTER_RERUN_TEST_STEP, "\"failure\""))),
         .decision = "keep",
         .verdicts = "setup/setup-step keep/outside-setup",
     },
     {
         .what = "a compile failure in the build step",
-        .json = BUSTER_RERUN_PAGE(1, BUSTER_RERUN_JOB(1, BUSTER_RERUN_OTHER_ROW "shard 1", "\"failure\"", BUSTER_RERUN_STEP("Build the external Clang pragma oracle, the clang server and the compiler", "\"failure\""))),
+        .json = BUSTER_RERUN_PAGE(1, BUSTER_RERUN_JOB(1, BUSTER_RERUN_OTHER_ROW "shard 1", "\"failure\"", BUSTER_RERUN_STEP("Build the compiler", "\"failure\""))),
         .decision = "keep",
         .verdicts = "keep/outside-setup",
     },
@@ -1766,13 +1755,13 @@ static const Case rerun_cases[] = {
     },
     {
         .what = "shards without their row's build, which stopped in setup",
-        .json = BUSTER_RERUN_PAGE(3, BUSTER_RERUN_JOB(1, BUSTER_RERUN_ROW BUSTER_RERUN_ROW_BUILD, "\"failure\"", BUSTER_RERUN_STEP("Restore verified hosted release inputs", "\"failure\"")) "," BUSTER_RERUN_JOB(2, BUSTER_RERUN_ROW "shard 1", "\"failure\"", BUSTER_RERUN_STEP("Require this row's compiler product", "\"failure\"")) "," BUSTER_RERUN_JOB(3, BUSTER_RERUN_ROW "SQLite", "\"failure\"", BUSTER_RERUN_STEP("Require this row's compiler product", "\"failure\""))),
+        .json = BUSTER_RERUN_PAGE(3, BUSTER_RERUN_JOB(1, BUSTER_RERUN_ROW BUSTER_RERUN_ROW_BUILD, "\"failure\"", BUSTER_RERUN_STEP("Restore verified hosted release inputs", "\"failure\"")) "," BUSTER_RERUN_JOB(2, BUSTER_RERUN_ROW "shard 1", "\"failure\"", BUSTER_RERUN_STEP("Require this row's compiler product", "\"failure\"")) "," BUSTER_RERUN_JOB(3, BUSTER_RERUN_ROW "shard 2", "\"failure\"", BUSTER_RERUN_STEP("Require this row's compiler product", "\"failure\""))),
         .decision = "rerun",
         .verdicts = "setup/setup-step follows-setup/row-build-setup follows-setup/row-build-setup",
     },
     {
         .what = "shards without their row's build, which failed to compile",
-        .json = BUSTER_RERUN_PAGE(2, BUSTER_RERUN_JOB(1, BUSTER_RERUN_ROW BUSTER_RERUN_ROW_BUILD, "\"failure\"", BUSTER_RERUN_STEP("Build the external Clang pragma oracle, the clang server and the compiler", "\"failure\"")) "," BUSTER_RERUN_JOB(2, BUSTER_RERUN_ROW "shard 1", "\"failure\"", BUSTER_RERUN_STEP("Require this row's compiler product", "\"failure\""))),
+        .json = BUSTER_RERUN_PAGE(2, BUSTER_RERUN_JOB(1, BUSTER_RERUN_ROW BUSTER_RERUN_ROW_BUILD, "\"failure\"", BUSTER_RERUN_STEP("Build the compiler", "\"failure\"")) "," BUSTER_RERUN_JOB(2, BUSTER_RERUN_ROW "shard 1", "\"failure\"", BUSTER_RERUN_STEP("Require this row's compiler product", "\"failure\""))),
         .decision = "keep",
         .verdicts = "keep/outside-setup keep/row-build-not-setup",
     },
@@ -1816,7 +1805,7 @@ static const Case rerun_cases[] = {
     },
     {
         .what = "a timeout in tests beside a setup failure",
-        .json = BUSTER_RERUN_PAGE(2, BUSTER_RERUN_JOB(1, BUSTER_RERUN_OTHER_ROW "shard 1", "\"failure\"", BUSTER_RERUN_STEP("Install official Clang 23.1.4 and test tools", "\"failure\"")) "," BUSTER_RERUN_JOB(2, BUSTER_RERUN_OTHER_ROW "shard 2", "\"cancelled\"", BUSTER_RERUN_STEP(BUSTER_RERUN_TEST_STEP, "\"cancelled\"") "," BUSTER_RERUN_STEP("Preserve failed source SSA comparison inputs", "\"success\"")))
+        .json = BUSTER_RERUN_PAGE(2, BUSTER_RERUN_JOB(1, BUSTER_RERUN_OTHER_ROW "shard 1", "\"failure\"", BUSTER_RERUN_STEP("Install official Clang 23.1.4 and test tools", "\"failure\"")) "," BUSTER_RERUN_JOB(2, BUSTER_RERUN_OTHER_ROW "shard 2", "\"cancelled\"", BUSTER_RERUN_STEP(BUSTER_RERUN_TEST_STEP, "\"cancelled\"") "," BUSTER_RERUN_STEP("Preserve exact feedback records and reproductions", "\"success\"")))
                 BUSTER_RERUN_ANNOTATION(2, "The job has " BUSTER_RERUN_TIMEOUT " of 2h0m0s") BUSTER_RERUN_ANNOTATION(2, "The operation was canceled."),
         .decision = "keep",
         .verdicts = "setup/setup-step keep/timeout",
@@ -1844,7 +1833,7 @@ static const Case rerun_cases[] = {
     },
     {
         .what = "a fail-fast cancellation in a job whose test step had failed",
-        .json = BUSTER_RERUN_PAGE(2, BUSTER_RERUN_JOB(1, BUSTER_RERUN_OTHER_ROW "shard 1", "\"failure\"", BUSTER_RERUN_STEP("Install official Clang 23.1.4 and test tools", "\"failure\"")) "," BUSTER_RERUN_JOB(2, BUSTER_RERUN_OTHER_ROW "shard 2", "\"cancelled\"", BUSTER_RERUN_STEP(BUSTER_RERUN_TEST_STEP, "\"failure\"") "," BUSTER_RERUN_STEP("Preserve failed source SSA comparison inputs", "\"cancelled\"")))
+        .json = BUSTER_RERUN_PAGE(2, BUSTER_RERUN_JOB(1, BUSTER_RERUN_OTHER_ROW "shard 1", "\"failure\"", BUSTER_RERUN_STEP("Install official Clang 23.1.4 and test tools", "\"failure\"")) "," BUSTER_RERUN_JOB(2, BUSTER_RERUN_OTHER_ROW "shard 2", "\"cancelled\"", BUSTER_RERUN_STEP(BUSTER_RERUN_TEST_STEP, "\"failure\"") "," BUSTER_RERUN_STEP("Preserve exact feedback records and reproductions", "\"cancelled\"")))
                 BUSTER_RERUN_ANNOTATION(2, BUSTER_RERUN_FAIL_FAST " \\\"shards.1\\\" failed"),
         .decision = "keep",
         .verdicts = "setup/setup-step keep/outside-setup",

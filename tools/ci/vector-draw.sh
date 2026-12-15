@@ -20,11 +20,10 @@
 #
 # PREFIX is ROW-OOPTIMIZATION, ROW the row's host architecture (BUSTER_HOST_ARCH): `vector`, the explicit vector target,
 # or `native`, the native plain row, which draws AVX-512 CPUs too (#2924) and whose every item builds its own compiler
-# for the CPU it drew, so it has no product. A job that needs an AVX-512 CPU and isn't a row (the build's regressions,
-# the self-host bootstrap, Tier 1's problem interchange, the fuzz campaigns, SQLite's full suite; #2924) draws the
-# same way, through .github/workflows/drawn.yml: its PREFIX is BUSTER_DRAW_ROW, the job's name in the table below, and
-# its items are the job's (one, the fuzz campaigns' too since #4616; the build's regressions three, its shards since
-# #4618), which run its own steps. The row is one pool of items across its configurations (its sanitizers,
+# for the CPU it drew, so it has no product. A job that needs an AVX-512 CPU and isn't a row (the build's regressions
+# and the fuzz campaigns; #2924) draws the same way, through .github/workflows/drawn.yml: its PREFIX is BUSTER_DRAW_ROW,
+# the job's name in the table below, and its items are the job's (one, the fuzz campaigns' too since #4616; the build's
+# regressions three, its shards since #4618), which run its own steps. The row is one pool of items across its configurations (its sanitizers,
 # BUSTER_VECTOR_CONFIGURATIONS, whose initials differ): an item is a configuration's initial and one of its shards, `m2`
 # for memory's shard 2 of its items' count. BUSTER_VECTOR_ITEMS lists every item the costliest first, and the row's
 # items are those of its configurations, in that order. Artifact names are not claims: of 16 jobs that upload one name
@@ -80,9 +79,7 @@ draw_row=${BUSTER_DRAW_ROW:-}
 if [ -n "$draw_row" ]; then
     case "$draw_row" in
         regressions) configurations=(regressions) every_item=(r1 r2 r3) ;;
-        bootstrap) configurations=(bootstrap) every_item=(b1) ;;
         fuzz) configurations=(fuzz) every_item=(f1) ;;
-        sqlite-full) configurations=(sqlite) every_item=(s1) ;;
         *) printf 'vector-draw: BUSTER_DRAW_ROW=%s is no drawn job\n' "$draw_row" >&2; exit 1 ;;
     esac
     row_arch=job
@@ -726,39 +723,6 @@ served()
     done
 }
 
-# Item 2's native checker is optional. The owner has already built its original optimized checker IR
-# and other link inputs. After the head start, keep looking while Ninja builds the ordinary local object.
-checker_product()
-(
-    local prefix="sanitizer-checker-${BUSTER_SANITIZER:?}-O$optimization-$attempt-" start=$SECONDS names found fallback=
-    local tree=${1:?configured owner build tree}
-    # Ninja handles SIGTERM by stopping and reaping its compiler processes and removing unfinished outputs.
-    trap 'if [ -n "$fallback" ]; then kill -TERM "$fallback" 2>/dev/null || true; wait "$fallback" || true; fi' EXIT
-    while true; do
-        if [ -n "$fallback" ] && ! kill -0 "$fallback" 2>/dev/null; then
-            wait "$fallback" || die "local checker code generation failed"
-            fallback=
-            summary "the owner finished its native checker locally"
-            return 0
-        fi
-        if names=$(artifact_names); then
-            found=$(grep -E "^${prefix}[0-9a-f]{64}\$" <<< "$names" || true)
-            if [ -n "$found" ]; then
-                [ "$(wc -l <<< "$found")" -eq 1 ] || die "multiple checker objects for this attempt"
-                if [ "$("$VECTOR_ARTIFACT_NODE" "$VECTOR_ARTIFACT_HELPER" find "$found")" = "$found" ]; then
-                    printf 'name=%s\ndigest=%s\n' "$found" "${found#"$prefix"}" >> "${GITHUB_OUTPUT:?}"
-                    return
-                fi
-            fi
-        fi
-        if [ -z "$fallback" ] && [ $((SECONDS - start)) -ge "${VECTOR_DRAW_CHECKER_LIMIT:-30}" ]; then
-            ninja -C "$tree" -f build-Release.ninja -j "$(nproc)" Release/codegen/main_unit_checker/native.o &
-            fallback=$!
-        fi
-        sleep "$served_poll"
-    done
-)
-
 product()
 {
     local configuration=$1 builder start=$SECONDS polls=0 names latest holder level job jobs run_attempt=1 status=unknown conclusion=unknown name found
@@ -1021,7 +985,7 @@ verdict()
                 [ "$(field probe "$name")" = qualified ] && [ "$(field suite "$name")" = passed ] && [ "$(field item "$name")" = "$item" ] &&
                 [ "$(field configuration "$name")" = "$configuration" ] && [ "$(field shard "$name")" = "${item:1}" ] &&
                 { [ "$row_arch" = job ] || { [ "$(field host-vector "$name")" = 1 ] && [ -n "$(field target "$name")" ] && [ -n "$(field cpu "$name")" ] &&
-                    [ "$(field kernels "$name")" = "benchmark-lexer x86_64_encoder.c: 0 files differ, 0 files (0.00% of bytes) need the scalar lexer for a part" ] &&
+                    [ "$(field kernels "$name")" = 'test-x86-encoder: passed' ] &&
                     [[ "$(field product "$name")" =~ ^$built\ [0-9a-f]{64}$ ]]; }; } &&
                 [[ "$(field decision "$name")" == "took $item"* ]]; then
                 passing=$((passing + 1))
@@ -1078,7 +1042,6 @@ case "${1:-}" in
         [ $# -eq 5 ] || { echo 'usage: vector-draw.sh take LEVEL CANDIDATE VERDICT RECORD' >&2; exit 2; }
         take "$2" "$3" "$4" "$5"
         ;;
-    checker-product) checker_product "$2" ;;
     product)
         [ $# -eq 2 ] || { echo 'usage: vector-draw.sh product CONFIGURATION' >&2; exit 2; }
         product "$2"
