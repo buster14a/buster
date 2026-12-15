@@ -6957,9 +6957,9 @@ static const char* const foreign_search_directories[] = {
 
 // At most this many DT_NEEDED names searched, and libraries loaded off the line, in a link; ld.so.conf's directories
 // joined into at most this many bytes, and its includes this deep. A link past the names or the libraries is refused as
-// unsupported.
-#define BUSTER_FOREIGN_SEARCH_NAMES 1024
-#define BUSTER_FOREIGN_SEARCH_LIBRARIES 256
+// unsupported. Sized past Chromium-scale closures (#5172: its transitive DT_NEEDED closure passes the old 1024/256).
+#define BUSTER_FOREIGN_SEARCH_NAMES 16384
+#define BUSTER_FOREIGN_SEARCH_LIBRARIES 8192
 #define BUSTER_FOREIGN_SEARCH_CONF_BYTES 65536
 #define BUSTER_FOREIGN_SEARCH_CONF_DEPTH 8
 #define BUSTER_FOREIGN_SEARCH_PATH_BYTES 4096
