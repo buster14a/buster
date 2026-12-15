@@ -314,6 +314,10 @@ struct ForeignInput
     // The script that named it plus 1, or 0 for the command line's; and how deep among scripts it is.
     uint32_t parent;
     uint32_t depth;
+    // Published (release store) by foreign_open_input once this input's fields above are settled, and
+    // read (acquire) by other lanes before they trust kind/path/item: lanes open their ranges
+    // concurrently, and the wave counts and the SEARCH_DIR deferral scan read earlier inputs.
+    uint32_t opened;
 };
 
 // An archive. Under --whole-archive every member loads: import_archive reads them all into `members`, numbered in
@@ -850,6 +854,21 @@ struct Foreign
     uint32_t partition_count;
     uint32_t* counts;
     ForeignTable* tables;
+    // An implicit script's directives (#5036), gathered as each script is read in foreign_expand_scripts:
+    // SEARCH_DIR directories (searched after the command's), EXTERN names (the command's references),
+    // numeric assignments (absolute definitions foreign_link_decide_name reads), ENTRY's name when no
+    // script sets another, and VERSION's patterns (the driver merges them into the link options' own).
+    String8* script_directories;
+    uint32_t script_directory_count;
+    String8* script_undefined;
+    uint32_t script_undefined_count;
+    ImportScriptAssignment* script_assignments;
+    uint32_t script_assignment_count;
+    String8* script_version_globals;
+    uint32_t script_version_global_count;
+    String8* script_version_locals;
+    uint32_t script_version_local_count;
+    String8 script_entry;
     // The output.
     ForeignNames names;
     uint64_t* order_keys;
@@ -1501,9 +1520,10 @@ static bool foreign_find(const Foreign* foreign, const ForeignInput* input, char
             .length = input->name.length - (exact ? 1 : 0),
         };
         const bool dynamic = (input->flags & BUSTER_FOREIGN_INPUT_STATIC) == 0;
-        for (uint32_t d = 0; !result && d < command->directory_count; d += 1)
+        for (uint32_t d = 0; !result && d < command->directory_count + foreign->script_directory_count; d += 1)
         {
-            const String8 directory = foreign_expand_sysroot(command, command->directories[d], expanded);
+            const String8 directory = d < command->directory_count ? foreign_expand_sysroot(command, command->directories[d], expanded) :
+                                                                      foreign->script_directories[d - command->directory_count];
             if (exact)
             {
                 result = foreign_join(path, directory, "", file, "") && foreign_exists(path);
@@ -1536,9 +1556,11 @@ static bool foreign_find(const Foreign* foreign, const ForeignInput* input, char
         // as lld finds it.
         result = foreign_script_join(path, foreign->inputs[input->parent - 1].path, input->name) && foreign_exists(path);
         result = result || (foreign_join(path, none, "", input->name, "") && foreign_exists(path));
-        for (uint32_t d = 0; !result && d < command->directory_count; d += 1)
+        for (uint32_t d = 0; !result && d < command->directory_count + foreign->script_directory_count; d += 1)
         {
-            result = foreign_join(path, foreign_expand_sysroot(command, command->directories[d], expanded), "", input->name, "") && foreign_exists(path);
+            const String8 directory = d < command->directory_count ? foreign_expand_sysroot(command, command->directories[d], expanded) :
+                                                                      foreign->script_directories[d - command->directory_count];
+            result = foreign_join(path, directory, "", input->name, "") && foreign_exists(path);
         }
     }
     return result;
@@ -1716,11 +1738,19 @@ static void foreign_open_bytes(const Foreign* foreign, ForeignLane* lane, Foreig
     }
 }
 
+// Whether an input's fields are settled (its opening lane published them): the acquire pair for the
+// release store at foreign_open_input's end, and for the zero value every record starts with.
+static bool foreign_input_opened(const ForeignInput* input)
+{
+    return __atomic_load_n(&input->opened, __ATOMIC_ACQUIRE) != 0;
+}
+
 // Finds and maps input `index`, and tells what it is. Its path is a copy in the lane's arena.
 static void foreign_open_input(Foreign* foreign, uint32_t index, ForeignLane* lane)
 {
     ForeignInput* input = &foreign->inputs[index];
     const uint64_t position = foreign_position(index, 0);
+    bool settled = true;
     char path[BUSTER_FOREIGN_PATH_BYTES];
     if (input->given)
     {
@@ -1729,8 +1759,21 @@ static void foreign_open_input(Foreign* foreign, uint32_t index, ForeignLane* la
     }
     else if (!foreign_find(foreign, input, path))
     {
-        foreign_fail(lane, foreign_failure((input->flags & BUSTER_FOREIGN_INPUT_LIBRARY) != 0 || input->parent != 0 ? FOREIGN_ERROR_NOT_FOUND : FOREIGN_ERROR_FILE, position, index, 0));
-        lane->failure.system_error = lane->failure.error == FOREIGN_ERROR_FILE ? ENAMETOOLONG : 0;
+        // A script before this input may yet add the directory it is found in (#5036: SEARCH_DIR): leave
+        // it unopened for the next wave, which follows that script's expansion, rather than failing now.
+        // An earlier input another lane has not opened yet may be that script, so any of them defers.
+        bool deferred = false;
+        for (uint32_t j = 0; !deferred && j < index; j += 1)
+        {
+            const ForeignInput* earlier = &foreign->inputs[j];
+            deferred = !foreign_input_opened(earlier) || (earlier->kind == FOREIGN_KIND_SCRIPT && earlier->item == 0);
+        }
+        settled = !deferred;
+        if (!deferred)
+        {
+            foreign_fail(lane, foreign_failure((input->flags & BUSTER_FOREIGN_INPUT_LIBRARY) != 0 || input->parent != 0 ? FOREIGN_ERROR_NOT_FOUND : FOREIGN_ERROR_FILE, position, index, 0));
+            lane->failure.system_error = lane->failure.error == FOREIGN_ERROR_FILE ? ENAMETOOLONG : 0;
+        }
     }
     else
     {
@@ -1797,6 +1840,48 @@ static void foreign_open_input(Foreign* foreign, uint32_t index, ForeignLane* la
             foreign_open_bytes(foreign, lane, input, position, index);
         }
     }
+    if (settled)
+    {
+        __atomic_store_n(&input->opened, 1, __ATOMIC_RELEASE);
+    }
+}
+
+// Appends `added` entries to one of the script directives' arrays in the shared arena (#5036): a fresh
+// array of the new size, the old entries and then the new ones copied (both are slices of a script's
+// mapped bytes, which outlive the link). False on memory failure, the array unchanged.
+static bool foreign_script_strings(String8** array, uint32_t* count, const String8* values, uint32_t added, Arena* arena)
+{
+    String8* next = added != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, String8, *count + added) : 0;
+    const bool result = added == 0 || next != 0;
+    if (result && added != 0)
+    {
+        if (*count != 0)
+        {
+            memcpy(next, *array, (uint64_t)*count * sizeof(String8));
+        }
+        memcpy(next + *count, values, (uint64_t)added * sizeof(String8));
+        *array = next;
+        *count += added;
+    }
+    return result;
+}
+
+static bool foreign_script_assignments(ImportScriptAssignment** array, uint32_t* count, const ImportScriptAssignment* values, uint32_t added,
+                                       Arena* arena)
+{
+    ImportScriptAssignment* next = added != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, ImportScriptAssignment, *count + added) : 0;
+    const bool result = added == 0 || next != 0;
+    if (result && added != 0)
+    {
+        if (*count != 0)
+        {
+            memcpy(next, *array, (uint64_t)*count * sizeof(ImportScriptAssignment));
+        }
+        memcpy(next + *count, values, (uint64_t)added * sizeof(ImportScriptAssignment));
+        *array = next;
+        *count += added;
+    }
+    return result;
 }
 
 // Lane 0's part: each script not yet read gets its inputs after it, unopened, in a new list. Returns how many inputs
@@ -1824,13 +1909,31 @@ static uint32_t foreign_expand_scripts(Foreign* foreign, ForeignLane* lane)
                 foreign_fail(lane, failure);
                 failed = true;
             }
-            else if (scripts[i].input_count != 0 && input->depth + 1 >= BUSTER_FOREIGN_MAX_DEPTH)
+            else if ((scripts[i].input_count != 0 || scripts[i].include_count != 0) && input->depth + 1 >= BUSTER_FOREIGN_MAX_DEPTH)
             {
                 foreign_fail(lane, foreign_failure(FOREIGN_ERROR_UNSUPPORTED, foreign_position(i, 0), i, 0));
                 failed = true;
             }
-            added += scripts[i].input_count;
-            total += scripts[i].input_count;
+            else if (!foreign_script_strings(&foreign->script_directories, &foreign->script_directory_count, scripts[i].searches, scripts[i].search_count,
+                                             &foreign->arena) ||
+                     !foreign_script_strings(&foreign->script_undefined, &foreign->script_undefined_count, scripts[i].undefined, scripts[i].undefined_count,
+                                             &foreign->arena) ||
+                     !foreign_script_assignments(&foreign->script_assignments, &foreign->script_assignment_count, scripts[i].assignments,
+                                                 scripts[i].assignment_count, &foreign->arena) ||
+                     !foreign_script_strings(&foreign->script_version_globals, &foreign->script_version_global_count, scripts[i].version_globals,
+                                             scripts[i].version_global_count, &foreign->arena) ||
+                     !foreign_script_strings(&foreign->script_version_locals, &foreign->script_version_local_count, scripts[i].version_locals,
+                                             scripts[i].version_local_count, &foreign->arena))
+            {
+                foreign_fail(lane, foreign_failure(FOREIGN_ERROR_MEMORY, 0, 0, 0));
+                failed = true;
+            }
+            else if (scripts[i].entry.length != 0)
+            {
+                foreign->script_entry = scripts[i].entry;
+            }
+            added += scripts[i].input_count + scripts[i].include_count;
+            total += scripts[i].input_count + scripts[i].include_count;
         }
     }
     ForeignInput* inputs = !failed && added != 0 ? BUSTER_ARENA_PUSH_ARRAY(&foreign->arena, ForeignInput, total) : 0;
@@ -1847,7 +1950,7 @@ static uint32_t foreign_expand_scripts(Foreign* foreign, ForeignLane* lane)
         for (uint32_t i = 0; place != 0 && i < foreign->input_count; i += 1)
         {
             place[i] = at;
-            at += 1 + (foreign->inputs[i].kind == FOREIGN_KIND_SCRIPT && foreign->inputs[i].item == 0 ? scripts[i].input_count : 0);
+            at += 1 + (foreign->inputs[i].kind == FOREIGN_KIND_SCRIPT && foreign->inputs[i].item == 0 ? scripts[i].input_count + scripts[i].include_count : 0);
         }
         failed = place == 0;
         at = 0;
@@ -1866,6 +1969,16 @@ static uint32_t foreign_expand_scripts(Foreign* foreign, ForeignLane* lane)
                 inputs[at] = (ForeignInput){
                     .name = named->name,
                     .flags = (uint8_t)(inherited | (named->library ? BUSTER_FOREIGN_INPUT_LIBRARY : 0) | (named->as_needed ? BUSTER_FOREIGN_INPUT_AS_NEEDED : 0)),
+                    .parent = place[i] + 1,
+                    .depth = input.depth + 1,
+                };
+                at += 1;
+            }
+            // An INCLUDE's file follows the script's own inputs, opened as a script in its turn (#5036).
+            for (uint32_t k = 0; expand && k < scripts[i].include_count; k += 1)
+            {
+                inputs[at] = (ForeignInput){
+                    .name = scripts[i].includes[k],
                     .parent = place[i] + 1,
                     .depth = input.depth + 1,
                 };
@@ -1895,10 +2008,19 @@ static void foreign_open(Foreign* foreign, ForeignLane* lane)
     bool more = true;
     while (more)
     {
+        uint32_t unopened = 0;
+        uint32_t unread_scripts = 0;
+        for (uint32_t i = 0; i < foreign->input_count; i += 1)
+        {
+            const ForeignInput* input = &foreign->inputs[i];
+            const bool opened = foreign_input_opened(input);
+            unopened += !opened ? 1 : 0;
+            unread_scripts += opened && input->kind == FOREIGN_KIND_SCRIPT && input->item == 0 ? 1 : 0;
+        }
         const Range64 mine = lane_range(foreign->input_count);
         for (uint64_t i = mine.begin; i < mine.end; i += 1)
         {
-            if (foreign->inputs[i].kind == FOREIGN_KIND_NONE && foreign->inputs[i].path.length == 0)
+            if (!foreign_input_opened(&foreign->inputs[i]))
             {
                 foreign_open_input(foreign, (uint32_t)i, lane);
             }
@@ -1911,6 +2033,22 @@ static void foreign_open(Foreign* foreign, ForeignLane* lane)
         }
         added = (uint32_t)lane_broadcast(added, 0);
         more = added != 0 && added != UINT32_MAX;
+        if (more == false && added != UINT32_MAX && !foreign_failed(foreign))
+        {
+            // An input deferred for a script's SEARCH_DIR (#5036) waits for another wave once this one
+            // opened or expanded anything (progress), so it is retried with the script's directories
+            // merged; the retry hard-fails when no earlier input is still unopened.
+            uint32_t still = 0;
+            uint32_t still_unread = 0;
+            for (uint32_t i = 0; i < foreign->input_count; i += 1)
+            {
+                const ForeignInput* input = &foreign->inputs[i];
+                const bool opened = foreign_input_opened(input);
+                still += !opened ? 1 : 0;
+                still_unread += opened && input->kind == FOREIGN_KIND_SCRIPT && input->item == 0 ? 1 : 0;
+            }
+            more = still != 0 && (still < unopened || still_unread < unread_scripts);
+        }
     }
     start = foreign_time(lane, FOREIGN_PHASE_OPEN, start);
     (void)start;
@@ -2587,7 +2725,7 @@ static bool foreign_first_round(Foreign* foreign, ForeignLane* lane)
         foreign->objects[0] = (ForeignObject){
             .position = BUSTER_FOREIGN_COMMAND_POSITION,
             .input = UINT32_MAX,
-            .global_count = command->undefined_count,
+            .global_count = command->undefined_count + foreign->script_undefined_count,
         };
         foreign->object_count = 1;
         for (uint32_t i = 0; i < foreign->input_count; i += 1)
@@ -4274,9 +4412,9 @@ static bool foreign_round_columns(Foreign* foreign, ForeignRound* round)
                   group_columns->hash != 0 && group_columns->object != 0 && group_columns->kept != 0 && round->records != 0 && round->partition_begin != 0 &&
                   round->lane_partition_begin != 0 && round->lane_partition_count != 0;
     const ForeignCommand* command = foreign->command;
-    for (uint32_t u = 0; result && round->first_object == 0 && u < command->undefined_count; u += 1)
+    for (uint32_t u = 0; result && round->first_object == 0 && u < command->undefined_count + foreign->script_undefined_count; u += 1)
     {
-        const String8 name = command->undefined[u];
+        const String8 name = u < command->undefined_count ? command->undefined[u] : foreign->script_undefined[u - command->undefined_count];
         uint8_t* copy = arena_push(arena, name.length + 1, 1);
         if (copy == 0)
         {
@@ -8490,7 +8628,7 @@ static uint64_t foreign_open_first(Foreign* foreign, uint64_t enough)
     for (uint32_t i = 0; going && i < foreign->input_count && bytes < enough; i += 1)
     {
         const ForeignInput* input = &foreign->inputs[i];
-        if (input->kind == FOREIGN_KIND_NONE && input->path.length == 0)
+        if (!foreign_input_opened(input))
         {
             foreign_open_input(foreign, i, lane);
         }

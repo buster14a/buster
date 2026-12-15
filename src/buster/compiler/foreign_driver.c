@@ -2832,12 +2832,90 @@ static int foreign_driver_link(ForeignDriverRun* run)
             {
                 fprintf(stderr, ": %s", strerror(foreign.failure.system_error));
             }
+            // An implicit script's ASSERT (#5036) says its message, quoted at the failure's offset in the
+            // script's mapped bytes; an unsupported command names the command word there.
+            if ((foreign.failure.import.error == IMPORT_ERROR_ASSERTION || foreign.failure.import.error == IMPORT_ERROR_UNSUPPORTED_SCRIPT) &&
+                foreign.failure.input < foreign.input_count)
+            {
+                const String8 bytes = foreign.inputs[foreign.failure.input].bytes;
+                const uint64_t at = foreign.failure.import.offset;
+                if (foreign.failure.import.error == IMPORT_ERROR_ASSERTION && at < bytes.length && bytes.pointer[at] == '"')
+                {
+                    uint64_t end = at + 1;
+                    while (end < bytes.length && bytes.pointer[end] != '"')
+                    {
+                        end += 1;
+                    }
+                    fprintf(stderr, ": assertion failed: %.*s", (int)(end - at - 1), bytes.pointer + at + 1);
+                }
+                else if (foreign.failure.import.error == IMPORT_ERROR_UNSUPPORTED_SCRIPT && at < bytes.length)
+                {
+                    uint64_t end = at;
+                    while (end < bytes.length)
+                    {
+                        const char c = bytes.pointer[end];
+                        if (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '(' || c == ';' || c == '{' || c == '}')
+                        {
+                            break;
+                        }
+                        end += 1;
+                    }
+                    fprintf(stderr, ": unsupported linker script command '%.*s'", (int)(end - at), bytes.pointer + at);
+                }
+            }
             fprintf(stderr, "\n");
         }
     }
     ends[FOREIGN_DRIVER_STAGE_RESOLVE] = foreign_driver_now();
     if (succeeded && !driver.help)
     {
+        // A script's VERSION patterns join --version-script's (#5036), and its ENTRY is the entry where
+        // -e gave none: the default entry's forced reference (named at argument time, before any script
+        // was read) then stops being a regular reference, so an undefined default entry is the loader's
+        // discarded name, not an error, as GNU ld leaves a script ENTRY's link.
+        if (!driver.entry_given && foreign.script_entry.length != 0 && driver.entry.length != 0 &&
+            (driver.entry.length != foreign.script_entry.length || memcmp(driver.entry.pointer, foreign.script_entry.pointer, driver.entry.length) != 0))
+        {
+            const uint32_t named = foreign_find_name(&foreign, (const uint8_t*)driver.entry.pointer, (uint32_t)driver.entry.length,
+                                                     link_hash((const uint8_t*)driver.entry.pointer, driver.entry.length));
+            if (named != 0)
+            {
+                foreign.names.flags[named - 1] &= (uint8_t)~(BUSTER_FOREIGN_NAME_REGULAR_REFERENCED | BUSTER_FOREIGN_NAME_REGULAR_WEAK_REFERENCED);
+            }
+            driver.entry = foreign.script_entry;
+        }
+        String8* version_globals = driver.version_globals;
+        String8* version_locals = driver.version_locals;
+        uint32_t version_global_count = driver.version_global_count;
+        uint32_t version_local_count = driver.version_local_count;
+        if (foreign.script_version_global_count != 0)
+        {
+            version_globals = BUSTER_ARENA_PUSH_ARRAY(&arena, String8, version_global_count + foreign.script_version_global_count);
+            if (version_globals != 0)
+            {
+                if (version_global_count != 0)
+                {
+                    memcpy(version_globals, driver.version_globals, (uint64_t)version_global_count * sizeof(String8));
+                }
+                memcpy(version_globals + version_global_count, foreign.script_version_globals,
+                       (uint64_t)foreign.script_version_global_count * sizeof(String8));
+                version_global_count += foreign.script_version_global_count;
+            }
+        }
+        if (foreign.script_version_local_count != 0)
+        {
+            version_locals = BUSTER_ARENA_PUSH_ARRAY(&arena, String8, version_local_count + foreign.script_version_local_count);
+            if (version_locals != 0)
+            {
+                if (version_local_count != 0)
+                {
+                    memcpy(version_locals, driver.version_locals, (uint64_t)version_local_count * sizeof(String8));
+                }
+                memcpy(version_locals + version_local_count, foreign.script_version_locals,
+                       (uint64_t)foreign.script_version_local_count * sizeof(String8));
+                version_local_count += foreign.script_version_local_count;
+            }
+        }
         // The BASE version definition's name (#5025): the soname, else the output's file name.
         String8 version_base = driver.soname;
         if (version_base.length == 0)
@@ -2857,10 +2935,10 @@ static int foreign_driver_link(ForeignDriverRun* run)
             .script = driver.script,
             .dynamic_list = driver.dynamic_list,
             .dynamic_list_count = driver.dynamic_list_count,
-            .version_globals = driver.version_globals,
-            .version_global_count = driver.version_global_count,
-            .version_locals = driver.version_locals,
-            .version_local_count = driver.version_local_count,
+            .version_globals = version_globals,
+            .version_global_count = version_global_count,
+            .version_locals = version_locals,
+            .version_local_count = version_local_count,
             .version_nodes = driver.version_nodes,
             .version_node_count = driver.version_node_count,
             .version_base = version_base,
