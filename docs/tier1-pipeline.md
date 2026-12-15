@@ -52,7 +52,7 @@ subreaper ownership. Completion or timeout kills residual descendants and reaps
 them before the result is accepted, including descendants that detach with
 `setsid`. Cleanup has a separate two-second bound and incomplete cleanup fails.
 
-The integration command must be included after `tier0_generate.c`, `tier0_test.c`,
+The integration command must be included after `typed_stream_generate.c`, `tier0_test.c`,
 `ir_lower.c`, `ssa_ir.c`, `ir_optimize.c`, `tier1_emit.c` and their dependencies.
 `run_tier1_pipeline_tests` takes the arguments after the command name. It makes no
 changes to compiler options or production routing.

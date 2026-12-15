@@ -2,7 +2,7 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
 // The backend's benchmark (benchmark-backend, #136): Tier 0's compile on the functions of generated programs
-// (tier0_generate.c), apart from branch sizing and encoding, which it measures on their records after. docs/tier0.md
+// (typed_stream_generate.c), apart from branch sizing and encoding, which it measures on their records after. docs/tier0.md
 // has the numbers.
 //
 // Usage: build/compiler benchmark-backend [--entries N] [--seed N]
@@ -59,7 +59,7 @@ struct String8
 #include "buster/compiler/calling_convention.c"
 #include "buster/compiler/branch_sizing.c"
 #include "buster/compiler/tier0.c"
-#include "buster/compiler/tier0_generate.c"
+#include "buster/compiler/typed_stream_generate.c"
 
 #include "buster/compiler/tier0_benchmark_measure.c"
 
