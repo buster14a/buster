@@ -31,13 +31,12 @@ seal()
 
 fixture()
 {
-    local output=$1 placements=$2 side variant product name suffix base_value=none tree_value=none revision revision_tree status
-    local -a sides=(head) variants=(ordinary)
-    if [ "$placements" != none ]; then sides+=(base); base_value=$base; tree_value=$base_tree; fi
-    case "$placements" in checker) variants+=(0 16 32 48) ;; legacy) variants+=(0 1088 2112 3136) ;; esac
+    local output=$1 comparison=$2 side product name status base_value=none tree_value=none revision revision_tree
+    local -a sides=(head)
+    if [ "$comparison" != none ]; then sides+=(base); base_value=$base; tree_value=$base_tree; fi
     mkdir -p "$output/producer-records"
     cat > "$output/identity.tsv" <<IDENTITY
-format	buster-zen5-bundle-v1
+format	buster-zen5-bundle-v2
 repository	1421805693
 run	123
 attempt	1
@@ -45,7 +44,6 @@ head	$sha
 head_tree	$tree
 base	$base_value
 base_tree	$tree_value
-placements	$placements
 target	znver5
 config	Release
 bake	deferred
@@ -53,28 +51,15 @@ toolchain	$digest
 sysroot	$digest
 harness	$sha
 recipe	$digest
-corpus	$digest
 IDENTITY
-    printf 'format\tbuster-zen5-qualification-v1\nstatus\tcomplete\n' > "$output/state.tsv"
+    printf 'format\tbuster-zen5-qualification-v2\nstatus\tcomplete\n' > "$output/state.tsv"
     for ((name=0; name<71; name++)); do printf 'fixture-feature-%s\tyes\n' "$name"; done > "$output/capabilities.tsv"
     printf 'hosted_preparation_seconds\t12\nhosted_build_seconds\t10\n' > "$output/preparation.tsv"
     printf 'verification_seconds\t2\narchive_sha256\t%s\n' "$digest" > "$output/verification.tsv"
     printf 'residual_baking_seconds\t1\nnative_qualification_seconds\t3\nreference_preparation_seconds\t17\nlock_occupation_seconds\tunknown\n' > "$output/native-costs.tsv"
-    printf 'side\tvariant\tproduct\tcase\tstatus\n' > "$output/results.tsv"
-    printf 'side\tvariant\tproduct\tinput_sha256\texecutable_sha256\n' > "$output/binaries.tsv"
-    printf 'fixture pragma input\n' > "$output/oracle-input.c"
-    printf 'format\tbuster-zen5-oracle-runtime-v1\nroot\t/fixture/bundle/oracle\nstatus\t0\n' > "$output/oracle-runtime.tsv"
-    printf '\tlinux-vdso.so.1 (0x1234)\n\tlibc.so.6 => /fixture/bundle/oracle/lib/libc.so.6 (0x5678)\n\t/lib64/ld-linux-x86-64.so.2 => /fixture/bundle/oracle/bin/loader (0x9012)\n' > "$output/oracle-loader.stdout"
-    : > "$output/oracle-loader.stderr"
-    printf 'fixture supervisor barrier\n' > "$output/oracle-loader.supervisor.log"
+    printf 'side\tproduct\tcase\tstatus\n' > "$output/results.tsv"
+    printf 'side\tproduct\tinput_sha256\texecutable_sha256\n' > "$output/binaries.tsv"
     printf 'fixture sysroot packages\n' > "$output/producer-records/sysroot-packages.tsv"
-    for product in reference prepared; do
-        for name in version c17 c23; do
-            printf 'fixture oracle %s\n' "$name" > "$output/oracle-$product-$name.stdout"
-            : > "$output/oracle-$product-$name.stderr"
-            printf 'fixture supervisor barrier\n' > "$output/oracle-$product-$name.supervisor.log"
-        done
-    done
     for side in "${sides[@]}"; do
         revision=$sha; revision_tree=$tree
         if [ "$side" = base ]; then revision=$base; revision_tree=$base_tree; fi
@@ -84,22 +69,20 @@ IDENTITY
         for name in configuration flags target sources source; do printf 'fixture %s\n' "$name" > "$output/reference-$side-$name"; done
         printf '%s\n%s\n' "$revision" "$revision_tree" > "$output/producer-records/$side-source"
         cp "$output/producer-records/$side-source" "$output/reference-$side-source"
-        for variant in "${variants[@]}"; do
-            : > "$output/bake-$side-$variant.stdout"
-            : > "$output/bake-$side-$variant.stderr"
-            printf 'fixture supervisor barrier\n' > "$output/bake-$side-$variant.supervisor.log"
-            for product in reference prepared; do
-                mkdir -p "$output/$side/$variant/$product"
-                printf '%s\t%s\t%s\t%s\t%s\n' "$side" "$variant" "$product" "$digest" "$digest" >> "$output/binaries.tsv"
-                printf 'fixture object bytes\n' > "$output/$side/$variant/$product/program.o"
-                for name in version baked preprocess parse check object invalid sqlite link run; do
-                    status=0
-                    if [ "$name" = invalid ]; then status=1; fi
-                    printf '%s\t%s\t%s\t%s\t%s\n' "$side" "$variant" "$product" "$name" "$status" >> "$output/results.tsv"
-                    : > "$output/$side/$variant/$product/$name.stdout"
-                    : > "$output/$side/$variant/$product/$name.stderr"
-                    printf 'fixture supervisor barrier\n' > "$output/$side/$variant/$product/$name.supervisor.log"
-                done
+        : > "$output/bake-$side.stdout"
+        : > "$output/bake-$side.stderr"
+        printf 'fixture supervisor barrier\n' > "$output/bake-$side.supervisor.log"
+        for product in reference prepared; do
+            mkdir -p "$output/$side/$product"
+            printf '%s\t%s\t%s\t%s\n' "$side" "$product" "$digest" "$digest" >> "$output/binaries.tsv"
+            printf 'fixture object bytes\n' > "$output/$side/$product/program.o"
+            for name in baked assemble invalid link run; do
+                status=0
+                if [ "$name" = invalid ]; then status=1; fi
+                printf '%s\t%s\t%s\t%s\n' "$side" "$product" "$name" "$status" >> "$output/results.tsv"
+                : > "$output/$side/$product/$name.stdout"
+                : > "$output/$side/$product/$name.stderr"
+                printf 'fixture supervisor barrier\n' > "$output/$side/$product/$name.supervisor.log"
             done
         done
     done
@@ -140,9 +123,7 @@ accept "$scratch/ordinary"
 test "$(sha256sum < "$scratch/ordinary/files.sha256")" = "$initial"
 test -f "$scratch/ordinary.report/head-target.diff"
 test ! -e "$scratch/ordinary/head-target.diff"
-fixture "$scratch/legacy" legacy
-accept "$scratch/legacy"
-fixture "$scratch/paired" checker
+fixture "$scratch/paired" base
 accept "$scratch/paired"
 paired_digest=$(cat "$scratch/current-digest")
 
@@ -154,10 +135,10 @@ mutate
 rm -rf -- "$scratch/mutation/head" "$scratch/mutation/base"
 reject "$scratch/mutation" "$(seal "$scratch/mutation")"
 mutate
-rm -rf -- "$scratch/mutation/head/16"
+rm -rf -- "$scratch/mutation/head/prepared"
 reject "$scratch/mutation" "$(seal "$scratch/mutation")"
 mutate
-rm -- "$scratch/mutation/base/48/prepared/check.stderr"
+rm -- "$scratch/mutation/base/prepared/assemble.stderr"
 reject "$scratch/mutation" "$(seal "$scratch/mutation")"
 mutate
 mkdir "$scratch/mutation/unexpected-empty-directory"
@@ -169,7 +150,7 @@ mutate
 sed -i 's/status\tcomplete/status\tpartial/' "$scratch/mutation/state.tsv"
 reject "$scratch/mutation" "$(seal "$scratch/mutation")"
 mutate
-sed -i '/base\t48\tprepared\trun/d' "$scratch/mutation/results.tsv"
+sed -i '/base\tprepared\trun/d' "$scratch/mutation/results.tsv"
 reject "$scratch/mutation" "$(seal "$scratch/mutation")"
 mutate
 sed -n '2p' "$scratch/mutation/results.tsv" >> "$scratch/mutation/results.tsv"
@@ -178,7 +159,7 @@ mutate
 sed -i 's/invalid\t1/invalid\t0/' "$scratch/mutation/results.tsv"
 reject "$scratch/mutation" "$(seal "$scratch/mutation")"
 mutate
-sed -i 's/check\t0/check\t139/' "$scratch/mutation/results.tsv"
+sed -i 's/assemble\t0/assemble\t139/' "$scratch/mutation/results.tsv"
 reject "$scratch/mutation" "$(seal "$scratch/mutation")"
 mutate
 sed -i '2d' "$scratch/mutation/binaries.tsv"
@@ -187,10 +168,10 @@ mutate
 sed -i '2s/yes/no/' "$scratch/mutation/capabilities.tsv"
 reject "$scratch/mutation" "$(seal "$scratch/mutation")"
 mutate
-: > "$scratch/mutation/head/ordinary/prepared/program.o"
+: > "$scratch/mutation/head/prepared/program.o"
 reject "$scratch/mutation" "$(seal "$scratch/mutation")"
 mutate
-: > "$scratch/mutation/bake-base-48.supervisor.log"
+: > "$scratch/mutation/bake-base.supervisor.log"
 reject "$scratch/mutation" "$(seal "$scratch/mutation")"
 mutate
 printf 'wrong source\n' > "$scratch/mutation/reference-base-source"
@@ -199,54 +180,26 @@ mutate
 sed -i 's/lock_occupation_seconds\tunknown/lock_occupation_seconds\t3/' "$scratch/mutation/native-costs.tsv"
 reject "$scratch/mutation" "$(seal "$scratch/mutation")"
 mutate
-rm "$scratch/mutation/head/0/prepared/run.stdout"
-ln -s ../../reference/run.stdout "$scratch/mutation/head/0/prepared/run.stdout"
+rm "$scratch/mutation/head/prepared/run.stdout"
+ln -s ../reference/run.stdout "$scratch/mutation/head/prepared/run.stdout"
 reject "$scratch/mutation" "$paired_digest"
 mutate
-printf 'changed bytes\n' > "$scratch/mutation/head/ordinary/prepared/preprocess.stdout"
+printf 'changed bytes\n' > "$scratch/mutation/head/prepared/assemble.stdout"
 reject "$scratch/mutation" "$paired_digest"
 # An attacker rewriting both a file and the in-artifact manifest still lacks the independently supplied digest.
 seal "$scratch/mutation" > /dev/null
 reject "$scratch/mutation" "$paired_digest"
 reject "$scratch/paired" ''
-# A correctly sealed but behaviorally different command/oracle/object is also a failed qualification.
+# A correctly sealed but behaviorally different command or object is also a failed qualification.
 reject "$scratch/mutation" "$(seal "$scratch/mutation")"
 grep -Fxq $'capture_verified\t1' "$scratch/report"
 grep -Fxq $'behavior_equivalent\t0' "$scratch/report"
 mutate
-printf 'different oracle\n' > "$scratch/mutation/oracle-prepared-c23.stderr"
+printf 'different diagnostic\n' > "$scratch/mutation/base/prepared/invalid.stderr"
 reject "$scratch/mutation" "$(seal "$scratch/mutation")"
 mutate
-printf 'different object\n' > "$scratch/mutation/base/32/prepared/program.o"
+printf 'different object\n' > "$scratch/mutation/base/prepared/program.o"
 reject "$scratch/mutation" "$(seal "$scratch/mutation")"
-
-# A sealed loader trace still has to resolve every library inside the sealed runtime, including its interpreter.
-mutate
-sed -i '1s/^/\t (0x00007f2d034a9000)\n/' "$scratch/mutation/oracle-loader.stdout"
-accept "$scratch/mutation" "$(seal "$scratch/mutation")"
-printf '\t (0x00007f2d034a9000)\n' >> "$scratch/mutation/oracle-loader.stdout"
-reject "$scratch/mutation" "$(seal "$scratch/mutation")"
-mutate
-sed -i 's|/fixture/bundle/oracle/lib/libc.so.6|/lib/x86_64-linux-gnu/libc.so.6|' "$scratch/mutation/oracle-loader.stdout"
-reject "$scratch/mutation" "$(seal "$scratch/mutation")"
-mutate
-sed -i 's|/fixture/bundle/oracle/lib/libc.so.6|/fixture/bundle/oracle/lib/../libc.so.6|' "$scratch/mutation/oracle-loader.stdout"
-reject "$scratch/mutation" "$(seal "$scratch/mutation")"
-mutate
-sed -i 's|/fixture/bundle/oracle/bin/loader|/lib64/ld-linux-x86-64.so.2|' "$scratch/mutation/oracle-loader.stdout"
-reject "$scratch/mutation" "$(seal "$scratch/mutation")"
-mutate
-printf '\tmissing.so => not found\n' >> "$scratch/mutation/oracle-loader.stdout"
-reject "$scratch/mutation" "$(seal "$scratch/mutation")"
-mutate
-sed -i 's/status\t0/status\t1/' "$scratch/mutation/oracle-runtime.tsv"
-reject "$scratch/mutation" "$(seal "$scratch/mutation")"
-mutate
-printf 'loader warning\n' > "$scratch/mutation/oracle-loader.stderr"
-reject "$scratch/mutation" "$(seal "$scratch/mutation")"
-mutate
-sed -i 's|/lib64/ld-linux-x86-64.so.2 => ||' "$scratch/mutation/oracle-loader.stdout"
-accept "$scratch/mutation" "$(seal "$scratch/mutation")"
 
 # Capture failures must exist as partial attempts even if admission cannot start.
 mkdir "$scratch/bin" "$scratch/runner"

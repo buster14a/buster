@@ -12,8 +12,8 @@ requirements. [Command index](README.md).
   (`size_branches`, and `branch_sizing_validate`, the checks it leaves to the
   code generator, as `x86_encode` leaves `x86_validate`'s;
   `branch_sizing_validate_branches` is those checks but `x86_validate`, the
-  branch columns alone, which the C driver's emission runs on Tier 0's valid
-  records, keeping `x86_validate` for `--verify`, #532). Each has one
+  branch columns alone, which the C driver's emission ran on Tier 0's valid
+  records until #5156, keeping `x86_validate` for `--verify`, #532). Each has one
   implementation, the vector one: #2924 removed the scalar twins, after
   [the gate](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/scalar-paths-removal-2924-2026-11-17)
   measured the vector path 6.4 to 20 times as fast in every row. Sizing retains

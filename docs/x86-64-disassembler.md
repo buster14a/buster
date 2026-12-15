@@ -35,7 +35,8 @@ ModRM interpretation; their operand-less two-byte catalogue aliases are not
 decoded as complete instructions. A two-byte `0f ff` or `0f b9` is truncated.
 The current catalogue has 6,655 admitted rows and 13,305 valid row/address-size
 combinations, 848 rows of EVEX maps 5 and 6 among them, which
-`test-x86-intrinsics` decodes in clang's code of AVX10.2's intrinsics. It
+`test-x86-intrinsics` decoded in clang's code of AVX10.2's intrinsics until
+#5156 deleted it. It
 doesn't add APX, the other excluded EVEX maps, or another execution mode.
 
 Legacy prefixes must match a catalogue sequence, followed by at most one REX.

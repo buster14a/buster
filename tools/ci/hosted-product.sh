@@ -5,10 +5,9 @@
 # A hosted correctness row's compiler, built once for the row's shards (#2032; docs/ci.md, "Shared row products").
 # Run from the checkout's root, after tools/ci/setup-hosted.sh, with the row's BUSTER_* settings in the environment:
 #
-#   hosted-product.sh build                  Builds the external Clang pragma oracle, the clang server (status 77: none
-#                                            for this toolchain, which fails on the hosted one) and the compiler, as each
-#                                            shard did before, and exports their paths (GITHUB_ENV). A native row's
-#                                            shards still run this themselves.
+#   hosted-product.sh build                  Builds the compiler, as each shard did before, and exports its path
+#                                            (BUSTER_COMPILER, GITHUB_ENV). A native row's shards still run this
+#                                            themselves.
 #   hosted-product.sh ownership              Runs the inventory's unity fixture ownership check on the build's tree,
 #                                            the one check that reads the tree rather than the executable.
 #   hosted-product.sh pack DIRECTORY         Packs what `build` built, with its identity, as DIRECTORY/product.tar.zst,
@@ -17,13 +16,15 @@
 #                                            BUSTER_PRODUCT, as an install does: a suite this runner runs next (a vector
 #                                            configuration's item 1) reads its ownership check's pass there, since the
 #                                            identity's `./build.sh configure` leaves the tree's build out of date.
+#   hosted-product.sh toolchain-digest       The hosted toolchain installation's SHA-256 (tools/ci/parent-objects.sh's
+#                                            object identity reads it).
 #   hosted-product.sh install DIRECTORY DIGEST
 #                                            A shard's side: DIRECTORY holds the downloaded artifact, product.tar.zst
 #                                            alone. Checks its SHA-256 against DIGEST (the producer's job output, or for
 #                                            a vector configuration the one its artifact's name holds), every file's
 #                                            against the product's list, and the product's identity against this
-#                                            checkout's and runner's, runs each executable once, and only then installs
-#                                            them where `build` puts them and exports the same paths.
+#                                            checkout's and runner's, runs the compiler once, and only then installs
+#                                            it where `build` puts it and exports the same path.
 #
 # Any difference fails the shard: nothing is rebuilt and nothing is fetched again, so a bad product stops the row
 # rather than starting four builds. Only the explicit target is shared: BUSTER_HOST_ARCH=vector (#2033), host_isa.h's
@@ -102,22 +103,12 @@ timed()
 }
 
 # The hosted toolchain's installation (tools/ci/install-hosted-tools.sh): the directory above the clang on PATH that
-# holds the copy of hosted-tools.lock it was installed from. hosted_root prints it, or nothing for another toolchain;
-# toolchain_root requires it.
-hosted_root()
-{
-    local root
-    root=$(cd "$(dirname "$(realpath "$(command -v clang)")")/../.." && pwd)
-    if [ -f "$root/hosted-tools.lock" ]; then
-        printf '%s\n' "$root"
-    fi
-}
-
+# holds the copy of hosted-tools.lock it was installed from, which this requires.
 toolchain_root()
 {
     local root
-    root=$(hosted_root)
-    [ -n "$root" ] || die "the clang on PATH ($(realpath "$(command -v clang)")) is not the hosted toolchain's installation"
+    root=$(cd "$(dirname "$(realpath "$(command -v clang)")")/../.." && pwd)
+    [ -f "$root/hosted-tools.lock" ] || die "the clang on PATH ($(realpath "$(command -v clang)")) is not the hosted toolchain's installation"
     printf '%s\n' "$root"
 }
 
@@ -127,7 +118,7 @@ toolchain_root()
 # for which target (its flags, build.sh's print-host-flags, and the host ISA's predefined macros with them, which
 # host_isa.h must take: it refuses a target without every feature of the AVX-512 host's, #2924; for vector, the probe's
 # answers on this runner, every feature `yes`); with which toolchain (every file of the hosted installation: clang, its
-# resource directory and sanitizer runtimes, the linkers, libclang-cpp, CMake and Ninja); and what the product's
+# resource directory and sanitizer runtimes, LLVM's libraries, the linkers, CMake and Ninja); and what the product's
 # executables load on this runner (ldd's resolution of each).
 identity()
 {
@@ -201,187 +192,14 @@ provenance()
         libzstd-dev libxml2-dev zlib1g-dev 2> /dev/null || true; } | LC_ALL=C sort > "$out/packages"
 }
 
-# The original build graph on both runners, including split, each native part and the relocatable join.
-# Its command stream covers the options, paths, tools and start order. The instrumented IR also covers
-# the preprocessor inputs (including system headers), flags and the whole-unit optimizer's actual output.
-checker_identity()
-{
-    local tree=$1 revision graph root toolchain ir
-    portable
-    [[ "${BUSTER_SANITIZER:?}" = address || "$BUSTER_SANITIZER" = memory ]] && [ "${GITHUB_RUN_ATTEMPT:?}" = 1 ] || die "unexpected checker helper configuration"
-    git diff --quiet HEAD -- || die "the checker checkout differs from its commit"
-    revision=$(git rev-parse HEAD)
-    [ "$revision" = "${GITHUB_SHA:?}" ] || die "the checker checkout differs from the candidate"
-    graph=$(ninja -C "$tree" -f build-Release.ninja -t commands Release/codegen/main_unit_checker/native.o | sha256sum)
-    root=$(toolchain_root)
-    toolchain=$(tree_digest "$root")
-    ir=$(sha256sum "$tree/CMakeFiles/buster_main_unit_checker.dir/Release/src/buster/compiler/main_unit_checker.c.o")
-    printf '%s\n' "${GITHUB_REPOSITORY_ID:?}" "${GITHUB_RUN_ID:?}" "$GITHUB_RUN_ATTEMPT" "$revision" "$BUSTER_SANITIZER" "$toolchain" "${graph%% *}" "${ir%% *}"
-    sha256sum < "$tree/build.sh.configuration"
-    if [ -f "$tree/start-order/main_unit_checker.txt" ]; then
-        sha256sum < "$tree/start-order/main_unit_checker.txt"
-    fi
-}
-
-# Auto codegen can select whole-unit compilation. Both items then follow the ordinary build path.
-checker_prepare()
-{
-    local role=$1 tree
-    ./build.sh configure
-    tree=$(dirname "$(dirname "$(./build.sh print-output --config Release)")")
-    if ! ninja -C "$tree" -f build-Release.ninja -t query buster_sanitizer_product_inputs > /dev/null 2>&1; then
-        summary "the $BUSTER_SANITIZER build uses whole units; the owner builds the complete compiler locally"
-    elif [ "$role" = inputs ]; then
-        ./build.sh --config Release --target buster_sanitizer_product_inputs --jobs "$(nproc)"
-        # Do the once-only oracle builds while item 2 finishes code generation and uploads.
-        build_oracles
-        printf 'BUSTER_CI_ORACLES_READY=1\n' >> "$GITHUB_ENV"
-        printf 'ready=true\ntree=%s\n' "$tree" >> "${GITHUB_OUTPUT:?}"
-    else
-        checker_build "${RUNNER_TEMP:?}/sanitizer-checker"
-    fi
-}
-
-# The first four lines identify the protected run. For an ancestor, its authenticated archive
-# establishes those coordinates. Every compiler input in the rest of the identity must match.
-checker_key()
-{
-    {
-        head -n 1 "$1" &&
-            tail -n +5 "$1" &&
-            sha256sum < "$RUNNER_TEMP/parent-objects/identity" &&
-            git ls-tree HEAD -- tools/ci/hosted-product.sh tools/ci/verified-checker.sh
-    } | sha256sum | cut -d ' ' -f1
-}
-
-checker_export()
-{
-    local tree=$1 directory=$2 package=${BUSTER_VERIFIED_CHECKER:?}
-    local native="$tree/Release/codegen/main_unit_checker/native.o" key hash ir
-    # The helper and the owner must have agreed, including on the runner image and packages.
-    cmp -s "$RUNNER_TEMP/expected-checker" "$package/identity" || return 1
-    [ -f "$package/parent-environment" ] || return 0
-    sha256sum < "$RUNNER_TEMP/parent-objects/identity" | cmp -s - "$package/parent-environment" || return 0
-    cmp -s "$native" "$package/native.o" || return 1
-    ir=$(sha256sum < "$tree/CMakeFiles/buster_main_unit_checker.dir/Release/src/buster/compiler/main_unit_checker.c.o")
-    hash=$(sha256sum < "$native")
-    printf '%s  checker.bc\n%s  native.o\n' "${ir%% *}" "${hash%% *}" | cmp -s - "$package/hashes" || return 1
-    key=$(checker_key "$package/identity")
-    local partial="$RUNNER_TEMP/parent-objects/linked-checker.partial"
-    zstd -q -1 -c -- "$native" > "$partial"
-    mv -- "$partial" "$directory/checker-$key-${hash%% *}.zst"
-}
-
-checker_restore()
-{
-    local identity=$1 output=$2 entry=${BUSTER_PARENT_CHECKER_ENTRY:?} key hash
-    key=$(checker_key "$identity") || return 1
-    [[ $entry =~ ^checker-$key-([0-9a-f]{64})\.zst$ ]] || return 1
-    hash=${BASH_REMATCH[1]}
-    (ulimit -f 524288 && unzip -p "$RUNNER_TEMP/parent-objects/parent.zip" "$entry" | zstd -qdc > "$output") || return 1
-    printf '%s  %s\n' "$hash" "$output" | sha256sum --check --status
-}
-
-checker_digest()
-{
-    local package=$1
-    {
-        cat -- "$package/identity" "$package/hashes"
-        if [ -f "$package/parent-environment" ]; then cat -- "$package/parent-environment"; fi
-    } | sha256sum
-}
-
-checker_build()
-{
-    local package=$1 tree ir native digest
-    tree=$(dirname "$(dirname "$(./build.sh print-output --config Release)")")
-    mkdir -p "$package"
-    if [ -n "${BUSTER_PARENT_CHECKER_ENTRY:-}" ]; then
-        ./build.sh --config Release --target CMakeFiles/buster_main_unit_checker.dir/Release/src/buster/compiler/main_unit_checker.c.o --jobs "$(nproc)"
-        checker_identity "$tree" > "$package/identity"
-    fi
-    if [ -n "${BUSTER_PARENT_CHECKER_ENTRY:-}" ] && checker_restore "$package/identity" "$package/native.o"; then
-        summary "reused the passing ancestor's linked native checker after comparing the current instrumented IR and native build graph"
-    else
-        ./build.sh --config Release --target Release/codegen/main_unit_checker/native.o --jobs "$(nproc)"
-        checker_identity "$tree" > "$package/identity"
-        cp -- "$tree/Release/codegen/main_unit_checker/native.o" "$package/native.o"
-    fi
-    ir=$(sha256sum "$tree/CMakeFiles/buster_main_unit_checker.dir/Release/src/buster/compiler/main_unit_checker.c.o")
-    native=$(sha256sum "$package/native.o")
-    printf '%s  checker.bc\n%s  native.o\n' "${ir%% *}" "${native%% *}" > "$package/hashes"
-    if [ -f "$RUNNER_TEMP/parent-objects/identity" ]; then
-        sha256sum < "$RUNNER_TEMP/parent-objects/identity" > "$package/parent-environment"
-    fi
-    digest=$(checker_digest "$package")
-    printf 'digest=%s\n' "${digest%% *}" >> "${GITHUB_OUTPUT:?}"
-}
-
-checker_select()
-{
-    local package=$1 expected=$2 tree digest
-    digest=$(checker_digest "$package")
-    [[ "$expected" =~ ^[0-9a-f]{64}$ ]] && [ "${digest%% *}" = "$expected" ] || die "the checker manifest differs from its artifact name"
-    tree=$(dirname "$(dirname "$(./build.sh print-output --config Release)")")
-    checker_identity "$tree" > "$RUNNER_TEMP/expected-checker"
-    if cmp -s "$RUNNER_TEMP/expected-checker" "$package/identity"; then
-        printf 'BUSTER_VERIFIED_CHECKER=%s\n' "$package" >> "${GITHUB_ENV:?}"
-        summary "the checker helper matched this runner's instrumented IR, toolchain and native build graph"
-    else
-        summary "the checker helper differed from this runner's identity; generating native code locally"
-    fi
-}
-
-build_oracles()
-{
-    : "${RUNNER_TEMP:?}" "${GITHUB_ENV:?}"
-    local oracle="$RUNNER_TEMP/preprocessor-pragma-oracle" server="$RUNNER_TEMP/clang-server" served=0 hosted
-    printf 'Building on: %s, %s CPUs\n' "$(sed -n 's/^model name[[:space:]]*:[[:space:]]*//p' /proc/cpuinfo | head -n 1)" "$(nproc)"
-    bash tools/build-preprocessor-pragma-oracle.sh "$oracle"
-    # The clang server that the semantic driver's checks send the oracle clang's runs to (#2071), linked with the
-    # release's static clang and LLVM archives, one copy of LLVM; its build checks one request against a spawned clang.
-    # Status 77 is a toolchain without what one copy needs: no server, and the oracle clang runs as children. The
-    # hosted installation has what it needs (install-hosted-tools.sh extracts the archives), so there 77 is a regression,
-    # a change to the extracted files or the release's layout, which would leave the row green but much slower: it fails.
-    hosted=$(hosted_root)
-    bash tools/clang-server/build.sh "$server" || served=$?
-    if [ "$served" -eq 77 ] && [ -n "$hosted" ]; then
-        die "the clang server didn't build with the hosted toolchain ($hosted): status 77, no server, is a regression there (#2071), not a toolchain without one"
-    elif [ "$served" -eq 77 ]; then
-        echo "::notice::No clang server for this toolchain: the semantic driver's checks run the oracle clang as children."
-    elif [ "$served" -ne 0 ]; then
-        exit "$served"
-    fi
-    printf 'BUSTER_PPF_PRAGMA_ORACLE=%s\n' "$oracle" >> "$GITHUB_ENV"
-    if [ "$served" -eq 0 ]; then
-        printf 'BUSTER_CLANG_SERVER=%s\n' "$server" >> "$GITHUB_ENV"
-    fi
-}
-
 build_products()
 {
     : "${RUNNER_TEMP:?}" "${GITHUB_ENV:?}"
-    local compiler oracles='' log="$RUNNER_TEMP/oracles.log" status=0 oracles_status=0
-    # The oracles beside the compiler's build rather than before it (#4617): their 10 to 12 s on a hosted runner, one
-    # compile and link at a time, were the build step's first seconds on every builder. At the lowest priority they take
-    # the CPU the build's jobs leave idle, as at its end, while one part or the link runs alone. Their output follows the
-    # build's, and either failure fails the step, theirs first, as when they ran first.
-    if [ "${BUSTER_CI_ORACLES_READY:-0}" != 1 ]; then
-        (
-            renice -n 19 -p "$BASHPID" > /dev/null
-            build_oracles
-        ) > "$log" 2>&1 &
-        oracles=$!
-    fi
+    local compiler
+    printf 'Building on: %s, %s CPUs\n' "$(sed -n 's/^model name[[:space:]]*:[[:space:]]*//p' /proc/cpuinfo | head -n 1)" "$(nproc)"
     # A compile per CPU: build.sh's default, one per physical core, is two on these runners' two cores of two threads,
     # which left the address row's build waiting on CPU (#2030).
-    BUSTER_CI_SANITIZER_CHECKER="${BUSTER_VERIFIED_CHECKER:-}" ./build.sh --config Release --jobs "$(nproc)" || status=$?
-    if [ -n "$oracles" ]; then
-        wait "$oracles" || oracles_status=$?
-        cat -- "$log"
-        [ "$oracles_status" -eq 0 ] || exit "$oracles_status"
-    fi
-    [ "$status" -eq 0 ] || exit "$status"
+    ./build.sh --config Release --jobs "$(nproc)"
     # The steps after this run the Release configuration's own executable (BUSTER_COMPILER); build/compiler, the
     # compatibility path, is that same file, and the only executable build.sh leaves in build/ itself.
     compiler=$(./build.sh print-output --config Release)
@@ -394,25 +212,21 @@ build_products()
 }
 
 # The inventory's own heading, run by the built executable's runner on the tree it was built in. A shard of a shared
-# product has no such tree, so its inventory skips the heading on this record (tools/ci/correctness.tests). The
-# producer then checks fixture edits synchronously, before packing or starting suites that read those files.
+# product has no such tree, so its inventory skips the heading on this record (tools/ci/correctness.tests).
 ownership()
 {
     : "${RUNNER_TEMP:?}" "${BUSTER_COMPILER:?}"
     local list="$RUNNER_TEMP/product-ownership.tests" report="$RUNNER_TEMP/product-ownership.report"
-    local dependencies="$RUNNER_TEMP/product-runtime-fixtures.report"
     rm -f -- "$RUNNER_TEMP/product-ownership"
     awk -v heading="$ownership_heading" '/^== / { selected = $0 == heading } selected' tools/ci/correctness.tests > "$list"
     [ "$(grep -c '^== ' "$list")" -eq 1 ] || die "the inventory has no heading '$ownership_heading'"
     env -u BUSTER_PRODUCT "$BUSTER_COMPILER" parallel --github --timeout 600 < "$list" 2>&1 | tee "$report"
     # Passed, not skipped: the record's first line is what the shards' inventory reads.
     grep -q ': 1 passed, 0 failed, 0 skipped, 0 not started' "$report" || die "the ownership check didn't pass on the build's tree"
-    build/build-regression --runtime-fixtures-only "$BUSTER_COMPILER" 2>&1 | tee "$dependencies"
     {
         printf 'passed\n'
         printf '%s\n' "${ownership_heading#== }"
         grep -m 1 ': 1 passed, 0 failed, 0 skipped, 0 not started' "$report"
-        cat -- "$dependencies"
     } > "$RUNNER_TEMP/product-ownership"
 }
 
@@ -429,9 +243,6 @@ pack()
     product="$staging/product"
     mkdir -p "$product/bin"
     cp -- "${BUSTER_COMPILER:?}" "$product/bin/compiler"
-    cp -- "${BUSTER_PPF_PRAGMA_ORACLE:?}" "$product/bin/preprocessor-pragma-oracle"
-    [ -n "${BUSTER_CLANG_SERVER:-}" ] || die "no clang server to pack: the hosted toolchain's build gives one (#2071)"
-    cp -- "$BUSTER_CLANG_SERVER" "$product/bin/clang-server"
     chmod 0755 "$product"/bin/*
     cp -- build/compile_commands.json "$product/compile_commands.json"
     identity "$product" "$product/identity"
@@ -488,9 +299,7 @@ install_product()
         die "the product's files aren't the ones it lists"
     fi
     (cd "$product" && sha256sum --check --strict --quiet files.sha256) || die "a product file's SHA-256 differs from its list"
-    # The server too: a product is built with the hosted toolchain, where `build` fails without one.
-    test -x "$product/bin/compiler" && test -x "$product/bin/preprocessor-pragma-oracle" && test -x "$product/bin/clang-server" ||
-        die "the product lacks its executables"
+    test -x "$product/bin/compiler" || die "the product lacks its compiler"
     # The same identity, computed here from this checkout, these settings, this toolchain and this runner.
     identity "$product" "$staging/expected"
     if ! diff -r "$product/identity" "$staging/expected" > "$staging/difference"; then
@@ -504,23 +313,17 @@ install_product()
             cat "$staging/provenance-$file"
         fi
     done
-    # Each executable runs here before the suite does.
-    "$product/bin/compiler" --version > /dev/null || die "the product's compiler doesn't run on this runner"
-    "$product/bin/preprocessor-pragma-oracle" --version > /dev/null || die "the product's pragma oracle doesn't run on this runner"
-    [ "$("$product/bin/clang-server" --version)" = "$(clang -dumpversion)" ] || die "the product's clang server doesn't run as this clang"
-    # Where `build` puts them. The compiler finds its headers from its own path (build/ in the checkout), so it goes in
-    # build/ itself; build.sh's tree is left to the commands that build in it.
+    # The compiler runs here before the suite does.
+    "$product/bin/compiler" --help > /dev/null || die "the product's compiler doesn't run on this runner"
+    # Where `build` puts it: build/ itself, the compatibility path; build.sh's tree is left to the commands that build in
+    # it.
     mkdir -p build
     test ! -e build/compiler || die "build/compiler already exists"
     mv -- "$product/bin/compiler" build/compiler
     mv -- "$product/compile_commands.json" build/compile_commands.json
-    mv -- "$product/bin/preprocessor-pragma-oracle" "$RUNNER_TEMP/preprocessor-pragma-oracle"
     test "$(find build -maxdepth 1 -type f -executable | wc -l)" -eq 1
     {
         printf 'BUSTER_COMPILER=%s\n' "$PWD/build/compiler"
-        printf 'BUSTER_PPF_PRAGMA_ORACLE=%s\n' "$RUNNER_TEMP/preprocessor-pragma-oracle"
-        mv -- "$product/bin/clang-server" "$RUNNER_TEMP/clang-server"
-        printf 'BUSTER_CLANG_SERVER=%s\n' "$RUNNER_TEMP/clang-server"
         # The product's identity and provenance, which the inventory's ownership heading reads.
         printf 'BUSTER_PRODUCT=%s\n' "$product"
     } >> "$GITHUB_ENV"
@@ -529,11 +332,11 @@ install_product()
 }
 
 case "${1:-}" in
-    toolchain-digest) tree_digest "$(toolchain_root)" ;;
-    checker-build) checker_prepare helper ;;
-    checker-inputs) checker_prepare inputs ;;
-    checker-export) checker_export "${2:?build tree}" "${3:?publish directory}" ;;
-    checker-select) checker_select "${2:?checker package directory}" "${3:?checker artifact digest}" ;;
+    toolchain-digest)
+        # Assigned first: a failure inside an argument's command substitution wouldn't stop the script.
+        root=$(toolchain_root)
+        tree_digest "$root"
+        ;;
     build)
         [ $# -eq 1 ] || { echo 'usage: hosted-product.sh build' >&2; exit 2; }
         build_products
@@ -551,7 +354,7 @@ case "${1:-}" in
         install_product "$2" "$3"
         ;;
     *)
-        echo 'usage: hosted-product.sh build | ownership | pack DIRECTORY | install DIRECTORY DIGEST' >&2
+        echo 'usage: hosted-product.sh build | ownership | pack DIRECTORY | install DIRECTORY DIGEST | toolchain-digest' >&2
         exit 2
         ;;
 esac

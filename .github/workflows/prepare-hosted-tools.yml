@@ -1,5 +1,11 @@
 name: Prepare pinned hosted tools
+# Its own daily run on main seeds the caches every branch's preparation restores (the release inputs and this image's
+# apt closure, whose key changes with each runner image): main's pushes run nothing (#1430), and a merge-queue
+# candidate's caches would be its branch's alone.
 on:
+  schedule:
+    - cron: '41 5 * * *'
+  workflow_dispatch:
   workflow_call:
     inputs:
       parent-objects:
@@ -71,9 +77,8 @@ jobs:
         shell: bash
         run: bash tools/ci/hosted-release.sh prepare "$RUNNER_TEMP/hosted-release-inputs"
       # The jobs' other external inputs (#2275; docs/hosted-toolchain.md, "Offline inputs"): the apt closure of
-      # setup-hosted.sh's packages, which is this runner image's, and the corpus, the c-testsuite and SQLite mirrors and
-      # Lua, which their scripts pin. Each is keyed by what fixes its contents.
-      - name: Name the offline inputs' caches
+      # setup-hosted.sh's packages, which is this runner image's, keyed by the image and the package list.
+      - name: Name the offline inputs' cache
         id: offline
         shell: bash
         run: bash tools/ci/hosted-offline.sh keys >> "$GITHUB_OUTPUT"
@@ -84,15 +89,8 @@ jobs:
         with:
           path: ${{ runner.temp }}/hosted-offline/apt
           key: ${{ steps.offline.outputs.apt-key }}
-      - name: Restore the pinned downloads and mirrors
-        id: ci-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
-        with:
-          path: ${{ runner.temp }}/hosted-offline/ci
-          key: ${{ steps.offline.outputs.ci-key }}
-      # On a hit, every input checks out offline and nothing external is contacted; a miss acquires each input once,
-      # with retries, and checks it as its consumers will read it.
+      # On a hit, the closure checks out offline and nothing external is contacted; a miss acquires it once, with
+      # retries, and checks that it installs from the bundle alone, as its consumers will install it.
       - name: Acquire missing offline inputs once and check each as the jobs read it
         shell: bash
         run: bash tools/ci/hosted-offline.sh prepare "$RUNNER_TEMP/hosted-offline"
@@ -124,9 +122,9 @@ jobs:
           if-no-files-found: error
           retention-days: 1
       # Main's own runs alone save the caches every branch reads: a push, a dispatch or a scheduled run on main. Once
-      # main's pushes run nothing (#1430), selfhost.yml's daily schedule, which calls this workflow, keeps them fresh;
-      # the apt closure's key changes with each runner image. A merge-queue candidate's caches would be its branch's
-      # alone, and a nightly dispatch runs on a nightly/ branch.
+      # main's pushes run nothing (#1430), this workflow's own daily schedule keeps them fresh; the apt closure's key
+      # changes with each runner image. A merge-queue candidate's caches would be its branch's alone, and a nightly
+      # dispatch runs on a nightly/ branch.
       - name: Seed reusable caches from the trusted default branch only
         if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -141,10 +139,3 @@ jobs:
         with:
           path: ${{ runner.temp }}/hosted-offline/apt
           key: ${{ steps.offline.outputs.apt-key }}
-      - name: Seed the downloads' and mirrors' cache from the trusted default branch only
-        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.ci-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
-        with:
-          path: ${{ runner.temp }}/hosted-offline/ci
-          key: ${{ steps.offline.outputs.ci-key }}

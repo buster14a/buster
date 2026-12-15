@@ -11,8 +11,9 @@ requirements. [Command index](README.md).
   each with every path its processes looked at, which a seccomp listener
   traces: `BUSTER_ORACLE_CACHE=use` takes a kept result rather than run the
   tool again, and `check` runs every one and fails on a kept result that
-  differs. A test given `--clang-server` sends its clang runs to
-  `tools/clang-server` instead, which keeps none ([Served runs](#served-runs)).
+  differs. The client of a clang that stays up remains ([Served runs](#served-runs)),
+  though the server and the tests that used it went with the C compile path
+  (#5156).
   `oracle_cache_test.c` and its private `oracle_server_test.c` hold its tests
   (`./build/compiler test-oracle-cache`);
   [The oracle cache](#the-oracle-cache) describes both.
@@ -184,12 +185,9 @@ they are the epoch's, and so is clang's `__TIMESTAMP__`; a tool whose
 time), as one run of `-E -P -x c -` on it shows once per tool in a process
 (`oracle_tool_epoch`), has its files' modification times in its entries, and
 a test gives the files it writes for such a tool the epoch's time
-(`oracle_epoch_file`: test-calling-convention's C sides, which GCC compiles
-too). The tests that compare with compilers through the cache fix the
-epoch where it isn't set (`oracle_epoch_begin`: test-preprocessor,
-test-parser, test-checker, test-checker-asm, test-checker-driver, test-tier0,
-test-calling-convention, test-c-testsuite; test-checker-corpus fixes its
-own), for the compilers and their own preprocessor alike. A compiler run with
+(`oracle_epoch_file`). The tests that compare with compilers through the cache
+fix the epoch where it isn't set (`oracle_epoch_begin`: test-assembler and
+test-oracle-cache). A compiler run with
 `-M` options or either `DEPENDENCIES_OUTPUT` or `SUNPRO_DEPENDENCIES` set
 (including an empty value) is not kept: these can write a dependency file that
 the caller has not declared for replay. The environment is still passed to
@@ -216,9 +214,8 @@ looked at.
 A key keeps up to 32 entries (`BUSTER_ORACLE_VARIANTS`), one for each state
 of what its runs looked at, each named by its variant: SHA-256 of what its run
 looked at, its roots made alike (`oracle_entry_variant`). A test that writes
-one file anew with other bytes for each of its runs, with the same arguments
-(the preprocessor's header sets' `headers.c`, Tier 0's groups'
-`program_N.c`), has one key for them all. A run takes the first of its key's
+one file anew with other bytes for each of its runs, with the same arguments,
+has one key for them all. A run takes the first of its key's
 entries whose inputs are as it finds them (`oracle_entry_find`), and writing
 one past 32 removes the key's oldest (`oracle_key_trim`). An entry is written
 into a file of its own and renamed over its name, so that a reader sees a
@@ -269,19 +266,6 @@ replay touched an output, even when restoration succeeds. A failure before any
 change remains a normal miss and runs the tool. There remains a window between
 a check and the following call, as for a tool that reads then writes its file.
 
-The twelve standalone `test-check-builtins` commands (the base command and
-`-misc`, `-query`, `-bit-cast`, `-float`, `-x86`, `-vector`, `-math`, `-atomic`,
-`-atomic-rmw`, `-typed-overflow`, `-rounds`) run their cheap references freshly
-in `use`: native qualification found validation cost more than execution.
-`main_unit_check_builtins` applies this exact-name policy before dispatch and
-restores the prior mode after success, failure or argument rejection. It does
-not affect other commands or timed competitors. `check` is unchanged, so both
-hosted variants and daily/manual native runs still execute and validate these
-oracles independently. Backend capture/status/cache plumbing is retained for
-that path. An inactive scope prints no cache counters; the independent tools
-still execute. Assembler reuse remains separate, with its cold/check costs
-retained in #542's evidence rather than inferred from hit counts.
-
 The tool runs in a process group of its own: what it leaves running there is
 killed when it ends, and the whole group at its time limit
 (`OracleRun.timeout`), on the monotonic clock, waited for on a pidfd (a
@@ -289,37 +273,16 @@ millisecond at a time without one); a run killed so fails
 (`OracleRun.killed`) and isn't kept. A test of a harness whose processes must
 run turns the process's cache off (`oracle_cache_disable`).
 
-Its users:
+Its users (the C compile path's tests, which were most of them, went with it
+in #5156):
 
-- the predefines' tests (`c_predefines_test.c`): the option sets' `clang -dM
-  -E` and the generator's `-S -emit-llvm`, each reading its input on its
-  standard input, at most `test_process_cpus()` at once;
-- the preprocessor's tests' `clang -E` (`pp_test_clang_process`): the cases,
-  the header, keyword and feature sets, and the files given to it;
-- `parse_test_clang`, the parser's and the checker's `clang -fsyntax-only` of
-  their snippets and fixtures: with the cache on (or a clang server, below), a
-  file per process, as many at once as its batches have, each file's result the
-  one a batch gives it;
-- test-checker-corpus's clang (`check_corpus_clang_phase`, its first error,
-  and `check_corpus_clang_object`, `-O0 -c`'s objects), which test-checker-asm
-  and test-checker-driver use too, and its semantic mutants' preprocessed
-  text (`-x cpp-output`);
-- test-tier0's cross-check's compiles of each program's C and of its harness,
-  each then linked with Tier 0's object (`tier0_test_compile`);
-- test-calling-convention's cross-check's compiles of the C side, each then
-  linked with ours (`abi_test_compile`, its runs sharing their directory, its
-  sources given the epoch's time for GCC's runs);
-- test-c-testsuite's `clang -O0 -c` of each test (`c_testsuite_symbols`), but
-  in `--self-test`, which turns the cache off.
-- the standalone checker-builtin commands, including their diagnostic-preserving
-  Clang boundaries (atomic/float warnings, vector constraints, x86 ranges and
-  atomic RMW). Each command fixes the epoch only when absent and restores that
-  ambient state on return. Existing parser-oracle calls therefore cache too;
 - the assembler's independent Clang/GCC assembly generation and C harness
-  object compiles, Clang's `.S` preprocessing, and GNU as's object oracles.
+  object compiles, and GNU as's object oracles.
   Test-authored assembly inputs receive the epoch's mtime for tools whose
   `__TIMESTAMP__` ignores the epoch. Repeated fixtures have stable distinct
-  source paths to avoid churning one key's 32 variants.
+  source paths to avoid churning one key's 32 variants;
+- test-x86-target's `clang` and `gcc` runs that print each profile's feature
+  macros (`x86_target_test_macros`).
 
 These adapters cache object/text bytes. Links and generated-program execution
 always run fresh, observing the current runtime. The cache does not store an
@@ -469,9 +432,15 @@ run hashes what it read. The 9700X job's test step runs its tests.
 
 ### Served runs
 
-A test given `--clang-server PATH` (`test-preprocessor`, `test-parser`, #2071)
-sends its oracle runs of its clang (`oracle_serve`, by argument 0's name) to
-`tools/clang-server`, a clang that stays up: it runs each command line through
+The server (the repository's clang server tool) and the tests that passed
+`--clang-server` (the preprocessor's, the parser's and the semantic driver's)
+were deleted with the C compile path (#5156); no command on `main` passes the
+option. The client below remains in `oracle_cache.c`, and
+`oracle_cache_test.c` tests it against a server of its own on the same
+protocol.
+
+A test given `--clang-server PATH` (#2071) sends its oracle runs of its clang
+(`oracle_serve`, by argument 0's name) to that server, a clang that stays up: it runs each command line through
 clang's own driver with its cc1 job in its own process, in the run's working
 directory with exactly its environment and standard input, and replies with
 the exit status and both streams. A run then costs about 1.2 ms rather than a
@@ -490,13 +459,12 @@ and the server's clang libraries the release `clang -dumpversion` gives, which
 the test finds once as it sets the server up, before it forks any part
 (`oracle_serve`), and each process checks against its server's once
 (`oracle_serve_ready`): a part no longer runs `clang -dumpversion` of its own,
-which forked parts that served nothing in their parent each did (32 in
-`test-preprocessor --clang --part 3/4`). `OracleServer` is the client,
-which `test-checker-driver --clang-server` shares: a server a process starts as
+which forked parts that served nothing in their parent each did (32 in one
+part of the preprocessor's tests). `OracleServer` is the client: a server a process starts as
 it first needs it, on a socket pair (`MSG_NOSIGNAL`: a server that ended fails
 a request rather than raising `SIGPIPE`), which only that process uses: a
 forked part closes its copy of the socket, which leaves its parent's server as
-it was, and starts its own, as the preprocessor's cases' children do. A part
+it was, and starts its own, as the preprocessor's cases' children did. A part
 stops its own server, killed and waited for, as it ends (`oracle_serve_exit`,
 which `test_process_exit` calls before the part exits), so that the server's
 CPU time is the part's, which its parent's wait adds to the command's and the
@@ -552,9 +520,8 @@ differential mode too, that request is counted as unserved and the ordinary
 run supplies its result; the next complete reply is compared normally (#2421).
 Nonzero compiler exits are complete replies and still participate in comparison.
 
-A test that starts its clang itself, outside the cache (`test-preprocessor`'s
-fuzz batch, `preprocessor_fuzz_clang_process`), sends those runs to the same
-server: `oracle_serve_takes` says whether the server takes a command line (its
+A test that starts its clang itself, outside the cache (as the preprocessor's
+fuzz batch did), sends those runs to the same server: `oracle_serve_takes` says whether the server takes a command line (its
 clang's, and one that fits, in the run's environment), and
 `oracle_serve_command` runs it there with its environment, its standard input
 from a file and the streams it captures. The client keeps the run's time
@@ -565,8 +532,7 @@ server couldn't take runs as a child; none enters the cache, and with
 are compared and counted with the cache's runs.
 
 `oracle_serve_child` is the whole of such a run for a test's other children
-(`test-preprocessor`'s history and system warnings' diagnostics and its
-directives' commands): the command line in the process's directory with the
+(the preprocessor tests' diagnostics and directives' commands were its users): the command line in the process's directory with the
 environment the caller gives (theirs: this process's without `CPATH` and
 `C_INCLUDE_PATH`), its standard input `/dev/null`, and the streams it captures
 in memory, the others discarded, which is what the server does with a request.

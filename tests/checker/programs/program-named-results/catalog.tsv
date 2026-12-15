@@ -1,3 +1,0 @@
-buster-fixtures v1 checker-sources
-# ID	FILE	FLAGS	NAME
-named-results-on-dirty-stack	named-results-on-dirty-stack.c	-	named-results-on-dirty-stack

@@ -39,21 +39,19 @@ base_tree=$(request_value base_tree)
 controller=$(request_value controller)
 key=$(request_value key)
 recipe=$(request_value recipe)
-corpus=$(request_value corpus)
 selection=$(request_value selection)
 mode=$(request_value mode)
 pr=$(request_value pr)
 [[ "$pr" =~ ^[1-9][0-9]*$ ]]
 for value in "$head" "$head_tree" "$base" "$base_tree" "$controller"; do [[ "$value" =~ ^[0-9a-f]{40}$ ]]; done
-for value in "$key" "$recipe" "$corpus" "$selection"; do [[ "$value" =~ ^[0-9a-f]{64}$ ]]; done
+for value in "$key" "$recipe" "$selection"; do [[ "$value" =~ ^[0-9a-f]{64}$ ]]; done
 case "$mode" in selected|named|compare|full) ;; *) exit 2 ;; esac
 [ "$(hash < "$selection_file")" = "$selection" ]
 [ "$(git -C "$control" rev-parse HEAD)" = "$controller" ]
 [ -z "$(git -C "$control" status --porcelain --untracked-files=no)" ]
 control_tree=$(git -C "$control" rev-parse 'HEAD^{tree}')
-actual_recipe=$(git -C "$control" ls-tree -rz "$controller" -- .github/workflows/9700x.yml tools/ci tools/performance tools/allcore/allcore.c src/buster/compiler/profile.c src/buster/compiler/profile_order.h | hash)
+actual_recipe=$(git -C "$control" ls-tree -rz "$controller" -- .github/workflows/9700x.yml tools/ci tools/performance src/buster/compiler/profile.c src/buster/compiler/profile_order.h | hash)
 [ "$actual_recipe" = "$recipe" ]
-[ "$corpus" = 391e729af6587355050881752558e790299cfe638c7dc7803bd028a8535ebcbd ]
 
 if [ "$inside" = false ]; then
     work=$(mktemp -d "${RUNNER_TEMP:-/tmp}/bench-request.XXXXXXXX")
@@ -71,9 +69,9 @@ if [ "$inside" = false ]; then
         exit 0
     fi
     # These are credentials for control-plane work, never candidate build or measurement inputs. No secrets are
-    # added to a native job. Public Git/corpus reads below use the same content-addressed helpers as 9700x.yml.
+    # added to a native job. Public Git reads below use the same content-addressed helpers as 9700x.yml.
     unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN ACTIONS_ID_TOKEN_REQUEST_TOKEN
-    unset BASH_ENV ENV LD_PRELOAD BUSTER_C_TESTSUITE_URL BUSTER_C_TESTSUITE_COMMIT BUSTER_SQLITE_URL BUSTER_SQLITE_COMMIT BUSTER_PERFORMANCE_URL
+    unset BASH_ENV ENV LD_PRELOAD BUSTER_PERFORMANCE_URL
     cc -std=c17 -O2 -Wall -Wextra -Werror "$control/tools/ci/build-budget.c" -o "$work/build-budget"
     trap - EXIT
     supervised=''
@@ -116,11 +114,11 @@ if [ "$inside" = false ]; then
     if [ "$status" -eq 0 ] && [ -f "$output/metrics.json" ]; then result=complete; fi
     if [ ! -f "$output/metrics.json" ]; then printf '[]\n' > "$output/metrics.json"; fi
     jq -n --arg key "$key" --arg group "$block" --arg head "$head" --arg head_tree "$head_tree" --arg base "$base" --arg base_tree "$base_tree" \
-        --arg controller "$controller" --arg control_tree "$control_tree" --arg recipe "$recipe" --arg corpus "$corpus" --arg selection "$selection" \
+        --arg controller "$controller" --arg control_tree "$control_tree" --arg recipe "$recipe" --arg selection "$selection" \
         --arg mode "$mode" --arg status "$result" --arg bundle "${BUSTER_REQUEST_RUNTIME_DIGEST:-}" \
         --argjson exit_status "$status" --argjson pr "$pr" --slurpfile metrics "$output/metrics.json" \
         '{version:1,key:$key,pr:$pr,group:$group,head:$head,head_tree:$head_tree,base:$base,base_tree:$base_tree,controller:$controller,control_tree:$control_tree,
-          recipe:$recipe,corpus:$corpus,selection:$selection,mode:$mode,status:$status,exit_status:$exit_status,metrics:$metrics[0],
+          recipe:$recipe,selection:$selection,mode:$mode,status:$status,exit_status:$exit_status,metrics:$metrics[0],
           qualification:(if $status == "complete" then "bounded native smoke passed for both binaries" else "incomplete; no performance qualification" end),
           bundle_runtime_sha256:$bundle,
           limitations:((if $bundle == "" then ["Host preparation repeats per block for this request"] else [] end) + [
@@ -134,7 +132,6 @@ if [ "$inside" = false ]; then
 fi
 
 work=${BENCH_WORK:?}
-program_quality_started=$SECONDS
 [[ "$work" == "${RUNNER_TEMP:-/tmp}/bench-request."* && -x "$work/bench-run" && -d "$work/plan" ]]
 tool="$work/bench-run"
 export BENCH_PLAN_DIR="$work/plan"
@@ -189,8 +186,6 @@ git -C "$control" worktree add --detach "$work/recipe" "$controller"
 common="$work/recipe"
 export GITHUB_ENV="$work/build.env"
 : > "$GITHUB_ENV"
-checker=false
-if [ "$mode" = compare ] && grep -Fx checker "$output/groups.txt" > /dev/null; then checker=true; fi
 head_root="$work/head"
 if [ "${BUSTER_REQUEST_BUNDLE:-false}" = true ]; then
     builds=${BUSTER_REQUEST_RUNTIME:?}
@@ -200,21 +195,18 @@ if [ "${BUSTER_REQUEST_BUNDLE:-false}" = true ]; then
     [ "$(git -C "$builds/base" rev-parse HEAD 'HEAD^{tree}')" = "$base"$'\n'"$base_tree" ]
     git -C "$head_root" diff --quiet HEAD --
     git -C "$builds/base" diff --quiet HEAD --
-    export BUSTER_BENCHMARK_BUILDS="$builds" BUSTER_PPF_PRAGMA_ORACLE="$builds/preprocessor-pragma-oracle"
+    export BUSTER_BENCHMARK_BUILDS="$builds"
     export BUSTER_BUNDLE_RUNTIME_DIGEST=$BUSTER_REQUEST_RUNTIME_DIGEST
-    BUSTER_CHECKER_PLACEMENTS=$(awk -F '\t' '$1 == "placements" {print $2}' "$builds/evidence/identity.tsv")
-    export BUSTER_CHECKER_PLACEMENTS
 else
     git -C "$control" worktree add --detach "$head_root" "$head"
-    export AB_CHECKER="$checker" AB_TIER1=true AB_BASE_SHA="$base" PAIRED_BASE="$base" GITHUB_EVENT_NAME=workflow_dispatch
+    export AB_BASE_SHA="$base" PAIRED_BASE="$base" GITHUB_EVENT_NAME=workflow_dispatch
     bash "$control/tools/ci/build-benchmarks.sh" --source-root "$head_root"
     while IFS='=' read -r name value; do
-        case "$name" in BUSTER_COMPILER|BUSTER_PPF_PRAGMA_ORACLE|BUSTER_BENCHMARK_BUILDS|BUSTER_CHECKER_PLACEMENTS) export "$name=$value" ;; *) exit 2 ;; esac
+        case "$name" in BUSTER_COMPILER|BUSTER_BENCHMARK_BUILDS) export "$name=$value" ;; *) exit 2 ;; esac
     done < "$GITHUB_ENV"
     builds=${BUSTER_BENCHMARK_BUILDS:?}
     printf '%s\n' "$builds" > "$work/build-directory"
 fi
-export PAIRED_BASE="$base" GITHUB_EVENT_NAME=workflow_dispatch
 head_binary=$(realpath -- "$head_root/build/compiler")
 base_binary=$(realpath -- "$builds/base/build/compiler")
 [[ "$head_binary" == "$head_root/"* && "$base_binary" == "$builds/base/"* ]]
@@ -235,22 +227,11 @@ fi
     printf 'head_binary\t%s\nbase_binary\t%s\n' "$(hash < "$head_binary")" "$(hash < "$base_binary")"
     printf 'head_config\t%s\n' "$(bash "$control/tools/ci/build-benchmarks.sh" --source-root "$head_root" config-id "$head")"
     printf 'base_config\t%s\n' "$(bash "$control/tools/ci/build-benchmarks.sh" --source-root "$head_root" config-id "$base")"
-    printf 'collector\t%s\nrecipe\t%s\ncorpus\t%s\n' "$base" "$recipe" "$corpus"
+    printf 'collector\t%s\nrecipe\t%s\n' "$base" "$recipe"
     printf 'exit_helper\t%s\n' "$BUSTER_EXIT_HELPER"
 } > "$output/receipts.tsv"
 
 mkdir -p "$common/build"
-if [ "${BUSTER_REQUEST_BUNDLE:-false}" = true ]; then
-    export BUSTER_CORPUS="$builds/corpus" BUSTER_MEASUREMENT_CORPUS="$builds/corpus"
-    cp -a -- "$head_root/build/c-testsuite" "$head_root/build/sqlite" "$head_root/build/raddebugger" "$common/build/"
-else
-    export BUSTER_CORPUS="$work/corpus"
-    bash "$control/tools/ci/fetch-corpus.sh" "$BUSTER_CORPUS"
-    bash "$control/tools/ci/tree-manifest.sh" write "$BUSTER_CORPUS"
-    bash "$control/tools/ci/fetch-c-testsuite.sh" "$common/build/c-testsuite"
-    bash "$control/tools/ci/fetch-sqlite.sh" "$common/build/sqlite"
-fi
-cp "$head_root/build/predefines.h" "$common/build/predefines.h"
 for side in head base; do
     binary=$head_binary
     if [ "$side" = base ]; then binary=$base_binary; fi
@@ -291,7 +272,7 @@ while IFS= read -r group; do
     status=0
     # The report takes each recipe's wall time alone, so the collector opens no counters (--uncounted): counters it
     # inherited to every process of the recipe would leave too few of the 9700X's five free ones to a step that counts
-    # processes of its own, as measure-tier1-rows does a program that counts itself (#1432).
+    # processes of its own (#1432).
     (
         cd "$common"
         "$work/bench-run-observe" "$group_output/strays.txt" -- \
@@ -307,47 +288,8 @@ while IFS= read -r group; do
     if [ "$status" -ne 0 ]; then exit "$status"; fi
 done < "$output/groups.txt"
 
-if [ -f "$BENCH_PLAN_DIR/program-quality-block.txt" ] && [ "$(cat "$BENCH_PLAN_DIR/program-quality-block.txt")" = "$block" ]; then
-    # The complete comparison retains its existing 18-minute supervisor. Use
-    # only the remaining budget after legacy measurements and before cleanup.
-    remaining=$(( (1080 - (SECONDS - program_quality_started) - 45) * 1000 ))
-    if [ "$remaining" -lt 0 ]; then remaining=0; fi
-    PROGRAM_QUALITY_BASE="$base" GITHUB_SHA="$head" PROGRAM_QUALITY_HEAD_ROOT="$head_root" \
-        PROGRAM_QUALITY_HOST="$(hash < "$output/host.txt")" PROGRAM_QUALITY_REMAINING_MS="$remaining" \
-        PROGRAM_QUALITY_OUTPUT="$output/program-quality" PROGRAM_QUALITY_PROFILE=targeted \
-        "$work/bench-run-observe" "$output/program-quality-strays.txt" -- bash "$control/tools/ci/program-quality.sh" capture \
-        > "$output/program-quality.log" 2>&1 || true
-fi
-
-if [ "$checker" = true ]; then
-    export BUSTER_PAIRED_CONTROL_ROOT="$control" BUSTER_PAIRED_HEAD_ROOT="$head_root" BUSTER_PAIRED_COLLECTOR="$base_binary" BUSTER_PAIRED_COLLECTOR_REVISION="$base"
-    export BUSTER_PAIRED_OUTPUT="$output/paired-checker" PAIRED_HOST="$(hash < "$output/host.txt")" GITHUB_SHA="$head"
-    (
-        cd "$common"
-        "$work/bench-run-observe" "$output/paired-checker-strays.txt" -- bash "$control/tools/ci/paired-checker.sh"
-    ) > "$output/paired-checker.log" 2>&1
-    cc -std=c17 -D_GNU_SOURCE -O2 "$control/tools/performance/paired.c" -lm -o "$work/paired"
-    # This calibrated report has its own identity, A/A control, independent layout units and declared budget.
-    # A non-pass is data, never a successful qualification. Keep its exact verdict apart from generic recipe wall.
-    "$work/paired" report "$control/tools/performance/plans/checker-sqlite.json" "$output/paired-checker/manifest.bmf.json" \
-        > "$output/paired-verdict.json" || test -s "$output/paired-verdict.json"
-fi
-if { [ "$mode" = compare ] || { [ "$mode" = named ] && [ "$(request_value selector)" = compile_time ]; }; } &&
-    grep -Fxq compile_time "$output/groups.txt" && [ "$((SECONDS - program_quality_started))" -le 935 ]; then
-    # Keep the existing per-request job ceiling. The targeted profile owns
-    # one matched set of observations for each of its two one-core recipes.
-    mkdir "$work/portfolio"
-    BUSTER_PORTFOLIO_HOST="$(hash < "$output/host.txt")" \
-        timeout --kill-after=12s 120s "$work/build-budget" build \
-        bash "$control/tools/ci/compiler-portfolio-profile.sh" run targeted 1 \
-            "$builds/base" "$head_root" "$BUSTER_CORPUS" "$work/portfolio" "$output/compiler-portfolio" \
-        > "$output/compiler-portfolio.log" 2>&1 || true
-fi
-
 if [ "${BUSTER_REQUEST_BUNDLE:-false}" = true ]; then
     bash "$control/tools/ci/zen5-bundle.sh" verify-runtime "$builds" "$BUSTER_REQUEST_RUNTIME_DIGEST"
-else
-    bash "$control/tools/ci/tree-manifest.sh" check "$BUSTER_CORPUS"
 fi
 test "$(awk -F '\t' '$1 == "head_binary" {print $2}' "$output/receipts.tsv")" = "$(hash < "$head_binary")"
 test "$(awk -F '\t' '$1 == "base_binary" {print $2}' "$output/receipts.tsv")" = "$(hash < "$base_binary")"

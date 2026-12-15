@@ -247,7 +247,7 @@ case "$command" in
             verify_file "$name" "$BUSTER_HOSTED_RELEASES/$name" || fail "invalid hosted handoff for $name; refusing per-shard upstream fallback"
             cp -- "$BUSTER_HOSTED_RELEASES/$name" "$temporary"
         else
-            # Standalone/self-hosted callers (build-pgo, the 9700X) acquire directly.
+            # Standalone/self-hosted callers (the 9700X) acquire directly.
             acquire "$name" "$temporary" || fail "acquisition failed for $name"
         fi
         verify_file "$name" "$temporary" || fail "copied input changed for $name"

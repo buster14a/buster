@@ -1,2 +1,0 @@
-L\
-R"bad space"

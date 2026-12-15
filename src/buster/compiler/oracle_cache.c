@@ -138,8 +138,7 @@ extern char** environ;
 // The most bytes the cache gives a traced run's getrandom call (oracle_trace_random), as many as the kernel always gives
 // one call whole: a call for more goes to the kernel, and its run isn't kept.
 #define BUSTER_ORACLE_RANDOM_BYTES 256
-// The time oracle_epoch_begin fixes for a test, the preprocessor oracle's (c_preprocessor_oracle.c's
-// BUSTER_PP_ORACLE_EPOCH).
+// The time oracle_epoch_begin fixes for a test, which the deleted preprocessor oracle's BUSTER_PP_ORACLE_EPOCH was too.
 #define BUSTER_ORACLE_EPOCH "1792454400"
 
 // The cache directory: $XDG_CACHE_HOME/buster for an absolute XDG_CACHE_HOME, else $HOME/.cache/buster for an absolute
@@ -868,43 +867,6 @@ static void oracle_cache_disable(void)
 {
     oracle_cache_close(&oracle_cache_state);
     oracle_cache_open(&oracle_cache_state, 0, 0);
-}
-
-// These standalone builtin commands have cheap compiler references: native measurements found USE's validation
-// slower than fresh execution. Keep their CHECK path intact, and do not extend this policy by a command prefix.
-static bool oracle_test_fresh_builtin(const char* command)
-{
-    static const char* const commands[] = {
-        "test-check-builtins", "test-check-builtins-misc", "test-check-builtins-query", "test-check-builtins-bit-cast",
-        "test-check-builtins-float", "test-check-builtins-x86", "test-check-builtins-vector", "test-check-builtins-math",
-        "test-check-builtins-atomic", "test-check-builtins-atomic-rmw", "test-check-builtins-typed-overflow", "test-check-builtins-rounds",
-    };
-    bool selected = false;
-    for (uint32_t c = 0; command != 0 && !selected && c < sizeof(commands) / sizeof(commands[0]); c += 1)
-    {
-        selected = strcmp(command, commands[c]) == 0;
-    }
-    return selected;
-}
-
-// A synchronous test command's USE-only scope. No cache is touched for an unselected command (cache == 0).
-// Apply before the command starts children, and restore after it returns, including failure and usage rejection.
-static OracleMode oracle_test_fresh_begin(OracleCache* cache)
-{
-    const OracleMode mode = cache != 0 ? cache->mode : ORACLE_MODE_OFF;
-    if (cache != 0 && mode == ORACLE_MODE_USE)
-    {
-        cache->mode = ORACLE_MODE_OFF;
-    }
-    return mode;
-}
-
-static void oracle_test_fresh_end(OracleCache* cache, OracleMode mode)
-{
-    if (cache != 0)
-    {
-        cache->mode = mode;
-    }
 }
 
 // SOURCE_DATE_EPOCH fixed (BUSTER_ORACLE_EPOCH) for a test that compares with compilers, where it isn't set: their
@@ -4027,11 +3989,12 @@ static OracleTake oracle_run_take(OracleRun* run)
 
 // --- Served runs ---
 //
-// A clang that stays up (tools/clang-server, #2071) runs each clang command line it is sent through clang's own driver,
-// with its cc1 job in its own process, in the request's working directory with exactly its environment and standard
-// input, and replies with the run's exit status and the streams it captured (clang_server.cpp's header comment has the
-// protocol). A run then costs about 1.2 ms rather than a process's start: about 10 ms of a 12 ms `clang -E`, more under
-// the cache's tracing. OracleServer is its client, which test-checker-driver's --clang-server shares: a server a process
+// A clang that stays up (#2071; tools/clang-server, deleted with the C tests that used it in #5156) runs each clang
+// command line it is sent through clang's own driver, with its cc1 job in its own process, in the request's working
+// directory with exactly its environment and standard input, and replies with the run's exit status and the streams it
+// captured. A run then costs about 1.2 ms rather than a process's start: about 10 ms of a 12 ms `clang -E`, more under
+// the cache's tracing. OracleServer is its client, which only test-oracle-cache's own server exercises now (the C
+// driver's tests, which passed --clang-server, are gone): a server a process
 // starts as it first needs it (oracle_server_start), on a socket (send's MSG_NOSIGNAL: a server that ended fails a
 // request rather than raising SIGPIPE), that only that process uses: a forked child closes its copy of the socket,
 // which leaves its parent's server as it was, and starts its own, which it stops as it ends (oracle_serve_exit, a

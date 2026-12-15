@@ -1,16 +1,19 @@
 # Benchmark compiler preparation
 
-The 9700X campaign verifies or prepares its current compiler, pragma oracle and
-comparison base before its native correctness and measurements.
+The 9700X campaign verifies or prepares its current compiler and comparison
+base before its native correctness and measurements. The pragma oracle, the
+frozen corpus and its trees, the checker placements and the Tier 1 and
+generated-program harnesses it also prepared went with the C compile path
+(#5156).
 Build scheduling follows the [CI admission policy](commands/ci.md) and the
 shared host lock.
 
 ## Immutable hosted Zen 5 bundles (#2035)
 
 `tools/ci/zen5-bundle.sh` prepares a separate measurement product on a hosted
-runner. It retains the existing build barrier below: one current/base/oracle
-batch, one base shared by every requested comparison, and the same ordinary
-and checker placement executables. It does not extend the portable vector
+runner. It retains the existing build barrier below: one current/base batch,
+one base shared by every requested comparison, and the same ordinary
+executables. It does not extend the portable vector
 correctness product's contract (`hosted-product.sh`, #2032).
 
 The [representative Benchpress capture](https://github.com/buster14a/buster-performance/tree/e6cf43e4e19a5d1d7b1f8ceea949fe32ad7b1bae/docs/measurements/zen5-bundle-2035-2026-12-02)
@@ -33,8 +36,7 @@ revisions, and preparation verifies the same digest after building.
 
 The normal build executes the linked compiler to bake tables. A generic hosted
 CPU cannot safely execute `-march=znver5`, even if it passes the vector row's
-weaker probe. Preparation therefore sets `BUSTER_BAKE=0` and refuses the PGO
-and self-built routes. LLVM splitters remain host tools. No target compiler
+weaker probe. Preparation therefore sets `BUSTER_BAKE=0`. LLVM splitters remain host tools. No target compiler
 executes during preparation, packing, transfer or installation. An older base
 that lacks the explicit sysroot interface is rejected; it is never silently
 built against the preparation machine's default headers or libraries.
@@ -42,23 +44,19 @@ built against the preparation machine's default headers or libraries.
 The closed, versioned identity records repository, workflow run and producer
 attempt; current/base commits and trees; placement scheme; target,
 configuration and deferred baking; toolchain and sysroot content digests;
-recipe digest; exact harness pin; and frozen corpus digest. The bundle contains:
+recipe digest; and exact harness pin. The bundle contains:
 
 | Path | Contents |
 | --- | --- |
 | `head/`, optional `base/` | Each revision's complete tracked source/resources, compiler in `build/compiler`, predefines and requested placements inside `build/placements/` |
 | `toolchain/`, `sysroot/` | Pinned compiler/resource headers/linkers/build tools and the explicit C build root |
-| `oracle/` | Pragma oracle, ELF loader, resolved shared-library closure and notices |
-| `corpus/`, `inputs/` | Verified frozen sources, headers and predefines, plus pinned c-testsuite, SQLite and RAD Debugger trees |
-| `harness/` | The exact branch-sizing, Tier 1 and generated-program harness pins and revision records |
+| `harness/` | The exact branch-sizing harness pin and its revision record |
 | `records/` | Effective configuration, compile/link commands, target probes, source identities, generated input digests, package provenance and preparation costs |
 | `identity.tsv`, `files.tsv` | Canonical identity and exact file inventory with mode, size and SHA-256 |
 
 Source paths matter: the compiler resolves its own headers from its real
 executable's path and the last `/build/` component. Both revisions and every
-placement keep that layout after relocation. The oracle carries its loader
-and libraries so that Ubuntu library names do not resolve to unrelated Arch
-libraries when it runs.
+placement keep that layout after relocation.
 
 ### Nightly and requested benchmark consumers
 
@@ -73,8 +71,7 @@ The two consumers wait for the successful hosted producer before requesting
 Benchpress. Under the existing runner lock they verify and install the
 archive, check the exact head/base trees and placement selection, probe the
 native CPU and OS state, then bake and sanity-check the binaries on CPU 2.
-The isolated oracle loader must resolve all named dependencies inside the
-verified bundle. The installed binaries and resources have a separate digest
+The installed binaries and resources have a separate digest
 for the native campaign to verify when blocks start and finish. The requested
 worker installs once and shares that exact head/base pair across its blocks.
 The producer checks unity fixture ownership against each revision's live
@@ -89,7 +86,7 @@ from both runner hooks for lock occupation, with native correctness and the
 measurement blocks reported separately. GitHub step timestamps identify the
 transport span. Time spent running a measured compilation stays on Benchpress.
 
-Publication is a same-filesystem rename after successful head/base/oracle
+Publication is a same-filesystem rename after successful head/base
 completion, resource verification and packing. The upload step runs only on
 success. Failure or cancellation reaps the build groups, removes the recorded
 base worktree, and publishes no success digest or partial handoff. The final
@@ -122,7 +119,7 @@ never fetches or rebuilds a replacement for a bad bundle.
 
 The hosted-only `zen5-bundle.yml` workflow exercises real preparation and
 relocation for changes to this contract. Its PR fixture prepares the exact PR
-head and the merge commit, including every checker placement. This exercises
+head and the merge commit. This exercises
 the requested workflow's separate source and controller identities. Its manual
 dispatch optionally accepts a full base SHA.
 It never requests Benchpress. The existing
@@ -136,10 +133,9 @@ It never requests Benchpress. The existing
    executable runs. It has no production bypass.
 4. `zen5-qualify.sh capture` derives baked copies under the lock, recording
    pre/post-bake identities. It captures the current and base binaries' behavior
-   against their host-built counterparts for every requested placement: own
-   headers, preprocessing, parsing, checking, object generation, program
-   execution, diagnostics, baked-table sanity and the frozen SQLite checker
-   workload. It runs from the campaign's saved source tree and uses its verified
+   against their host-built counterparts (`zen5-qualify.sh`'s cases): baked-table
+   sanity, `assemble` of a program and of an invalid input
+   (`tests/ci/zen5-bundle/`), the program's link and its run. It runs from the campaign's saved source tree and uses its verified
    host-built binaries, including when native preparation is resumed. Each
    qualification attempt gets a fresh capture in that job's artifact directory.
    The received bundle remains unchanged.
@@ -178,28 +174,19 @@ bash tests/ci/zen5-qualify.sh
 The manifest/transport, capability and report fixtures need no target CPU.
 The sysroot fixture uses Clang/CMake/Ninja to compile and link a tiny real ELF
 and inspect the actual build graph, without running a target executable.
-The existing build-barrier fixtures below retain current/base/oracle failure,
+The existing build-barrier fixtures below retain current/base failure,
 cancellation, descendant cleanup and base-reuse coverage.
 
 ## Selection and reuse
 
-`tools/ci/build-benchmarks.sh` receives the existing checker and Tier 1
-selectors from `9700x.yml`. Only a pull request selecting either comparison
-gets a base worktree, pinned to `github.event.pull_request.base.sha`. Empty
-selector outputs retain the workflow's existing `!= 'false'` behavior; the
-shell receives explicit booleans, never an implicit empty decision.
+`tools/ci/build-benchmarks.sh` builds the current revision and, where the run
+has a comparison base (`AB_BASE_SHA`: a pull request's, or a requested run's
+paired base for `/bench` and the measurement bundle), that base in a worktree
+pinned to it; the checker comparison (`build.sh shifts
+--checker-placements`), the Tier 1 comparison and the pragma oracle it also
+prepared went with the C compile path (#5156).
 
-When the checker comparison is selected, each revision runs `build.sh shifts`
-once, producing its ordinary Release compiler and placements 0, 16, 32 and
-48 within the page of `main_unit_checker.c` from shared objects. If either
-revision lacks `--checker-placements`, both use the legacy ordinary `.text`
-placements 0, 1088, 2112 and 3136. Otherwise each needed
-revision runs the ordinary Release build. The Tier 1 comparison uses that
-same base worktree's ordinary executable, including when the checker
-comparison also runs. There is no second base checkout or build in a
-measurement step.
-
-The worktree remains alive until the benchmark job's final cleanup step;
+The base worktree remains alive until the benchmark job's final cleanup step;
 executables may still need their revision's source-tree resources. Failed
 preparation removes it immediately. The cleanup step is idempotent and runs
 on failure/cancellation too; it removes only this run's recorded directory,
@@ -214,10 +201,11 @@ independent cores. It divides these CPUs into disjoint command masks and
 passes each build its explicit `BUSTER_BUILD_JOBS` limit, which the glue gives
 to `build.sh --jobs`.
 
-On eight available cores, a current/base/oracle preparation receives 4, 3 and
-1 cores respectively. Without a base, the current build and oracle receive
-7 and 1. The oracle's single-core allocation is part of the total, not an
-extra process on top of eight compiler jobs. These are deliberately simple,
+A `single` command, a one-core tool such as a bundle's table bake, gets one
+core, part of the total rather than an extra process on top of the compiler
+jobs; `build` commands share the rest evenly, so on eight available cores a
+current/base preparation's two builds receive 4 each, and a current build
+alone all 8. These are deliberately simple,
 static partitions; finishing a command does not redistribute its allocation.
 With fewer cores than commands, batches serialize, including the one-core
 case. No separate core reservation overrides the runner's existing affinity
@@ -246,7 +234,7 @@ probe, checks plans with 1 through 16 physical cores and SMT/socket fixtures,
 proves two builds overlap using a rendezvous rather than a timing threshold,
 and checks a one-core fallback. Disposable Git repositories and toolchain
 stand-ins exercise all selector combinations, exact base identity, every
-placement, reuse, publication after all processes exit, build/oracle failure,
+placement, reuse, publication after all processes exit, build failure,
 cancellation of grandchildren and nested process groups, and worktree cleanup. They neither build the
 Buster compiler nor fetch from the network.
 
