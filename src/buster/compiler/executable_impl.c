@@ -11610,6 +11610,8 @@ struct ExecutableScriptLayout
     Elf64_Rela** rela_entries;
     // A shared scripted image's generated dynamic sections' bytes, by section slot (null elsewhere).
     uint8_t** dyn_entries;
+    // A scripted image's DWARF sections by debug kind (0: none), appended by the tables phase.
+    uint32_t debug_slots[BUSTER_EXECUTABLE_DEBUG_KINDS];
     // .eh_frame_hdr's FDE count over every EH_FRAME atom, counted before the walk sizes its section.
     uint32_t eh_frame_hdr_count;
     ExecutableScriptValue* values;
@@ -12548,6 +12550,167 @@ static uint32_t executable_script_eh_frame_hdr_count(ExecutableScriptLayout* lay
         }
     }
     return result;
+}
+
+// One debug relocation's symbol value in a scripted layout, as executable_debug_symbol_value gives it in
+// the fixed one (whose atom addresses are image-relative; here they are the absolute VMAs assigned).
+static bool executable_script_debug_symbol(ExecutableScriptLayout* layout, SymbolId symbol, uint8_t kind, uint32_t section, int64_t addend,
+                                           uint64_t* value)
+{
+    const Link* link = layout->link;
+    bool valid = kind <= EXECUTABLE_DEBUG_DTPOFF64 && symbol < link->symbols.count;
+    const AtomId atom = valid && symbol != 0 ? link->symbols.atom[symbol] : 0;
+    const bool tls = atom != 0 && link_class_is_tls(link->atoms.class[atom]);
+    const bool module_offset = kind == EXECUTABLE_DEBUG_DTPOFF32 || kind == EXECUTABLE_DEBUG_DTPOFF64;
+    const bool wide = kind == EXECUTABLE_DEBUG_ABS64 || kind == EXECUTABLE_DEBUG_DTPOFF64;
+    uint64_t result = 0;
+    if (valid && symbol == 0)
+    {
+        result = executable_debug_tombstone(section, kind);
+    }
+    else if (valid && module_offset)
+    {
+        valid = tls || (atom == 0 && link->symbols.source[symbol] == BUSTER_LINK_SOURCE_NONE);
+        if (tls)
+        {
+            uint64_t address = 0;
+            uint64_t tls_base = 0;
+            bool placed = executable_script_symbol_value(layout, symbol, &address);
+            for (uint32_t seg = 0; placed && seg < layout->segment_count; seg += 1)
+            {
+                if (layout->segments[seg].type == PT_TLS)
+                {
+                    tls_base = layout->segments[seg].vaddr;
+                    break;
+                }
+            }
+            valid = placed;
+            result = (address - tls_base) + (uint64_t)addend;
+        }
+        else
+        {
+            result = (uint64_t)addend;
+        }
+    }
+    else if (valid)
+    {
+        valid = executable_script_symbol_value(layout, symbol, &result);
+        result += (uint64_t)addend;
+    }
+    const bool fits = kind == EXECUTABLE_DEBUG_DTPOFF32 ? result + UINT64_C(0x80000000) <= UINT32_MAX : result <= UINT32_MAX;
+    *value = result;
+    return valid && (wide || fits);
+}
+
+// The DWARF sections' fill, after the tables: each kind's parts concatenated with their relocations resolved
+// by their meanings, as the fixed writer's lanes do (executable_debug_apply), here one relocation at a time
+// against the scripted layout's addresses.
+static bool executable_script_debug_fill(ExecutableScriptLayout* layout)
+{
+    const Link* link = layout->link;
+    const ExecutableDebugSections* debug = layout->options->debug_sections;
+    bool result = !layout->failed;
+    if (debug == NULL)
+    {
+        return result;
+    }
+    if (layout->dyn_entries == NULL && result)
+    {
+        layout->dyn_entries = arena_push(layout->arena, sizeof(uint8_t*) * layout->section_count, 8);
+        if (layout->dyn_entries == NULL)
+        {
+            executable_script_fail(layout, EXECUTABLE_ERROR_MEMORY, 0, 0, 0);
+        }
+        result = layout->dyn_entries != NULL;
+        if (result)
+        {
+            memset(layout->dyn_entries, 0, sizeof(uint8_t*) * layout->section_count);
+        }
+    }
+    for (uint32_t kind = 0; result && kind < BUSTER_EXECUTABLE_DEBUG_KINDS; kind += 1)
+    {
+        const uint32_t slot = layout->debug_slots[kind];
+        if (slot == 0)
+        {
+            continue;
+        }
+        uint8_t* buffer = arena_push(layout->arena, layout->sections[slot].size, 8);
+        if (buffer == NULL)
+        {
+            executable_script_fail(layout, EXECUTABLE_ERROR_MEMORY, 0, 0, 0);
+        }
+        result = buffer != NULL;
+        if (result)
+        {
+            memset(buffer, 0, layout->sections[slot].size);
+            for (uint32_t part_at = debug->part_begin[kind]; result && part_at < debug->part_begin[kind + 1]; part_at += 1)
+            {
+                const ExecutableDebugPart* part = &debug->parts[part_at];
+                if (part->bytes != NULL && part->size != 0)
+                {
+                    memcpy(buffer + part->offset, part->bytes, (size_t)part->size);
+                }
+                for (uint64_t r = 0; result && r < part->relocation_count; r += 1)
+                {
+                    Elf64_Rela relocation;
+                    memcpy(&relocation, part->relocations + r * sizeof(Elf64_Rela), sizeof(relocation));
+                    const uint32_t type = ELF64_R_TYPE(relocation.r_info);
+                    const uint64_t index = ELF64_R_SYM(relocation.r_info);
+                    const uint8_t debug_kind = type == R_X86_64_64 ? EXECUTABLE_DEBUG_ABS64
+                                               : type == R_X86_64_32
+                                                   ? EXECUTABLE_DEBUG_ABS32
+                                                   : type == R_X86_64_DTPOFF32
+                                                       ? EXECUTABLE_DEBUG_DTPOFF32
+                                                       : type == R_X86_64_DTPOFF64 ? EXECUTABLE_DEBUG_DTPOFF64 : BUSTER_EXECUTABLE_DEBUG_KINDS;
+                    const uint64_t width = debug_kind == EXECUTABLE_DEBUG_ABS64 || debug_kind == EXECUTABLE_DEBUG_DTPOFF64 ? 8 : 4;
+                    bool valid = debug_kind <= EXECUTABLE_DEBUG_DTPOFF64 && relocation.r_offset <= part->size && width <= part->size - relocation.r_offset &&
+                                 (index == 0 || index < part->meaning_count);
+                    const uint64_t meaning = valid && index != 0 ? part->meanings[index] : 0;
+                    const uint64_t meaning_class = meaning >> BUSTER_EXECUTABLE_DEBUG_CLASS_SHIFT;
+                    const uint64_t held = meaning & BUSTER_EXECUTABLE_DEBUG_VALUE_MASK;
+                    uint64_t value = 0;
+                    SymbolId symbol = 0;
+                    if (valid && (index == 0 || meaning_class == EXECUTABLE_DEBUG_PLACE))
+                    {
+                        value = held + (uint64_t)relocation.r_addend;
+                        valid = width == 8 || (debug_kind == EXECUTABLE_DEBUG_DTPOFF32 ? value + UINT64_C(0x80000000) <= UINT32_MAX : value <= UINT32_MAX);
+                    }
+                    else if (valid && meaning_class == EXECUTABLE_DEBUG_SYMBOL)
+                    {
+                        symbol = held < link->symbols.count ? (SymbolId)held : 0;
+                        valid = held < link->symbols.count &&
+                                executable_script_debug_symbol(layout, (SymbolId)held, debug_kind, EXECUTABLE_SECTION_DEBUG_INFO + kind,
+                                                               relocation.r_addend, &value);
+                    }
+                    else if (valid && meaning_class == EXECUTABLE_DEBUG_STRING)
+                    {
+                        const bool own = (held & BUSTER_EXECUTABLE_DEBUG_STRING_OWN) != 0;
+                        const uint64_t map = (held & ~BUSTER_EXECUTABLE_DEBUG_STRING_OWN) >> BUSTER_EXECUTABLE_DEBUG_STRING_SHIFT;
+                        const uint64_t at = (held & UINT32_MAX) + (own ? 0 : (uint64_t)relocation.r_addend);
+                        valid = (debug_kind == EXECUTABLE_DEBUG_ABS64 || debug_kind == EXECUTABLE_DEBUG_ABS32) && map < debug->string_count &&
+                                executable_debug_string_place(&debug->strings[map], at, &value);
+                        value += own ? (uint64_t)relocation.r_addend : 0;
+                        valid = valid && (width == 8 || value <= UINT32_MAX);
+                    }
+                    else if (valid)
+                    {
+                        value = executable_debug_tombstone(EXECUTABLE_SECTION_DEBUG_INFO + kind, debug_kind);
+                    }
+                    if (!valid)
+                    {
+                        executable_script_fail(layout, EXECUTABLE_ERROR_UNSUPPORTED, symbol, 0, 0);
+                        result = false;
+                    }
+                    else
+                    {
+                        memcpy(buffer + part->offset + relocation.r_offset, &value, (size_t)width);
+                    }
+                }
+            }
+            layout->dyn_entries[slot] = buffer;
+        }
+    }
+    return result && !layout->failed;
 }
 
 // .eh_frame_hdr's fill, after the tables: entries from the placed EH_FRAME atoms (their FDEs' pc_begins
@@ -13799,8 +13962,15 @@ static bool executable_script_dynamic_fill_active(ExecutableScriptLayout* layout
     result = result && dynsym_slot != UINT32_MAX && dynstr_slot != UINT32_MAX && dynamic_slot != UINT32_MAX;
     if (result)
     {
-        layout->dyn_entries = arena_push(layout->arena, sizeof(uint8_t*) * layout->section_count, 8);
-        result = layout->dyn_entries != NULL;
+        if (layout->dyn_entries == NULL)
+        {
+            layout->dyn_entries = arena_push(layout->arena, sizeof(uint8_t*) * layout->section_count, 8);
+            result = layout->dyn_entries != NULL;
+            if (result)
+            {
+                memset(layout->dyn_entries, 0, sizeof(uint8_t*) * layout->section_count);
+            }
+        }
     }
     // The exports in .dynsym order: by GNU hash bucket when there is a GNU hash, else as given.
     const uint32_t exports = dynamic->export_count;
@@ -14407,6 +14577,64 @@ static bool executable_script_tables(ExecutableScriptLayout* layout)
                 layout->sections[verdef_slot].info = shared->version_def_count;
             }
             layout->sections[dynamic_slot].link_index = dynstr_slot;
+        }
+    }
+    // DWARF sections, as GNU ld orphans them: one per debug kind the inputs produced, unless the script
+    // discards the name. Their bytes are filled after the segments (executable_script_debug_fill).
+    const ExecutableDebugSections* debug = layout->options->debug_sections;
+    if (result && debug != NULL)
+    {
+        for (uint32_t kind = 0; result && kind < BUSTER_EXECUTABLE_DEBUG_KINDS; kind += 1)
+        {
+            if (debug->sizes[kind] == 0)
+            {
+                continue;
+            }
+            const char* text = executable_section_names[EXECUTABLE_SECTION_DEBUG_INFO + kind];
+            const String8 name = { .pointer = (char*)text, .length = strlen(text) };
+            bool discarded = false;
+            for (uint32_t i = 0; !discarded && i < script->item_count; i += 1)
+            {
+                const LinkerScriptItem* item = &script->items[i];
+                if (item->kind != BUSTER_LINKER_SCRIPT_ITEM_SECTIONS)
+                {
+                    continue;
+                }
+                for (uint32_t t = 0; !discarded && t < item->stmt_count; t += 1)
+                {
+                    const LinkerScriptStmt* stmt = &item->stmts[t];
+                    if (stmt->kind != BUSTER_LINKER_SCRIPT_STMT_SECTION || !linker_script_name_is(stmt->section.name, "/DISCARD/"))
+                    {
+                        continue;
+                    }
+                    for (uint32_t c = 0; !discarded && c < stmt->section.content_count; c += 1)
+                    {
+                        const LinkerScriptContent* content = &stmt->section.contents[c];
+                        for (uint32_t pat = 0; !discarded && pat < content->pattern_count; pat += 1)
+                        {
+                            discarded = linker_script_glob(content->patterns[pat].text, name);
+                        }
+                    }
+                }
+            }
+            if (discarded)
+            {
+                continue;
+            }
+            uint32_t index = 0;
+            result = executable_script_append_section(layout, name, NULL, &index);
+            if (result)
+            {
+                ExecutableScriptOutSection* section = &layout->sections[index];
+                section->generated = true;
+                section->alloc = false;
+                section->vma = 0;
+                section->lma = 0;
+                section->type = SHT_PROGBITS;
+                section->align = debug->alignments[kind] != 0 ? debug->alignments[kind] : 1;
+                section->size = debug->sizes[kind];
+                layout->debug_slots[kind] = index;
+            }
         }
     }
     uint64_t emitted_sections = 0;
@@ -15318,6 +15546,7 @@ static bool executable_write_scripted(Link* link, const ExecutableOptions* optio
         ok = executable_script_tables_data(&layout, &symtab, &strtab, &shstrtab, &header_index, &name_offsets);
         ok = ok && executable_script_dynamic_fill(&layout, header_index);
         ok = ok && executable_script_eh_frame_hdr_fill(&layout);
+        ok = ok && executable_script_debug_fill(&layout);
     }
     const uint32_t symtab_slot = executable_script_section_index(&layout, (String8){ .pointer = (char*)".symtab", .length = 7 });
     const uint32_t strtab_slot = executable_script_section_index(&layout, (String8){ .pointer = (char*)".strtab", .length = 7 });
