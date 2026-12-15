@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
-// Original incoming SysV variadic-frame tests. Include after x86_target_forms.c, tier0_generate.c, branch_sizing.c and
+// Original incoming SysV variadic-frame tests. Include after x86_target_forms.c, typed_stream_generate.c, branch_sizing.c and
 // c_builtin_varargs_lower.c. Clang-compiled callers enter actual generated variadic callees; actual va_start,
 // va_copy and scalar va_arg recipes consume their incoming register and stack arguments. A separate vector-input
 // caller establishes both halves of every XMM save slot. An intervening symbolic CALL clobbers every caller-saved

@@ -84,132 +84,12 @@
 
 // The typed stream (Tier0Function) and its rules (tier0_validate), a unit of their own (#3817).
 #include "buster/compiler/typed_stream.c"
+// The code records (#5003): Tier0Code, the records' builders and the frame's shared pieces, which Tier 0 shares with
+// the assembly templates, the builtin helpers, Tier 1 and the unwind tables' frame reader (unwind_frame.c).
+#include "buster/compiler/code_records.c"
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The output
-
-// A local's final home, in the hole block's layout: a register, or a slot relative to its frame base.
-typedef struct Tier0Home Tier0Home;
-struct Tier0Home
-{
-    int32_t displacement;
-    uint8_t reg;
-    uint8_t mode;
-    uint8_t is_register;
-    uint8_t padding;
-};
-
-// A literal of a body's code (#2744): read-only bytes its code loads rip-relative, a constant of `width` bytes (16,
-// 32 or 64), its words little-endian, those past the width zero. A reference whose target is BUSTER_EMITTED_LITERAL + k
-// is to the code's literal k while the body compiles on its lane, which numbers no unit symbol: the emission's merge
-// gives each distinct literal of the unit an entry of its pool (.rodata.cst16, .rodata.cst32 or .rodata.cst64, aligned
-// to its width) and its symbol, and renames the references to it (check_program_emit_literals). No symbol of a unit
-// reaches the tag: the merge refuses a unit of as many.
-typedef struct EmittedLiteral EmittedLiteral;
-struct EmittedLiteral
-{
-    uint64_t words[8];
-    uint32_t width;
-};
-#define BUSTER_EMITTED_LITERAL 0x80000000u
-
-// A function's code: `count` records (prologue, body, epilogue), the branches' record indices and targets (contract 1:
-// every branch a rel8 with displacement 0, indices ascending, a target the record its label marks or the count for the
-// end), and a LinkReference per symbolic field, its instruction a record index. With Tier0Function.entry_records,
-// `entry_records` is each of the function's `entry_count` typed entries' first record, and one more, the epilogue's:
-// ascending, an entry that emits no record (a leaf fused into its consumer) at the next entry's; with branch sizing's
-// offsets, where each entry's code starts in bytes, which source rows give a debugger (debug.c, #395). Without it,
-// entry_records is null and entry_count 0. With Tier0Function.choice_requests, the `choice_count` requests the form
-// choice took (x86_choose_forms's): each one's record before the choice (its template's form, the row's widest
-// immediate), and its row, value and context; without it they are null and 0. `deferred` counts the entries left to
-// tier0_emit_deferred, and `deep` those among them whose values
-// went to the deep slots (tier0_select_deep). `label_records` has a record index for each of
-// Tier0Function.label_entries, label_count of them in their order (0 for a function without them): the label's first
-// record. The frame is the one tier0_emit_prologue made, for its unwind tables (unwind_tier0_frame, #395): the
-// callee-saved registers it pushed (Tier0Frame.saved's bits, in tier0_callee_saved's order), whether it pushed rbp
-// first and pointed it at the push (a frame pointer, which a function that moves rsp as it runs has, and one whose
-// frame is realigned), the bytes it reserved below the pushes, the log2 of the alignment it realigned rsp to after them
-// (0 for none: `and rsp, -alignment`, a frame pointer's alone) and whether it then copied rsp into r15, the realigned
-// frame's base where the body moves rsp (`frame_base`, r15 among the pushes). The prologue's pushes, the frame
-// pointer's mov, the reservation, the realignment and the base's mov are the code's first records, and the epilogue's
-// release (an add, or with a frame pointer the lea or mov), pops and ret its last. `tail_records` has, for each of the
-// function's TAIL_CALL entries in their order, `tail_count` of them (0 for a function without them), the record of its
-// jump to its callee, which the epilogue's release and pops come right before (tier0_emit_teardown), as the unwind
-// tables' tail calls take them. Tier 1's code in Tier 0's place (c_check_tier1.c, #177) publishes the same frame, and
-// its early returns' rets as `tail_records` after their epilogues; `frame_open` when its last record isn't its last
-// epilogue's ret, every return then among `tail_records` (UnwindFunction.open). Tier 0's code ends in its epilogue.
-typedef struct Tier0Code Tier0Code;
-struct Tier0Code
-{
-    X86Instruction* records;
-    uint32_t count;
-    uint32_t* branches;
-    uint32_t* targets;
-    uint32_t branch_count;
-    LinkReference* references;
-    uint32_t reference_count;
-    EmittedLiteral* literals;
-    uint32_t literal_count;
-    uint32_t* entry_records;
-    uint32_t entry_count;
-    // Stable body homes, retained only with source metadata. A zero mode and is_register mean unavailable.
-    const Tier0Home* local_homes;
-    uint32_t local_count;
-    X86Instruction* choice_records;
-    uint16_t* choice_rows;
-    int64_t* choice_values;
-    uint16_t* choice_contexts;
-    uint32_t choice_count;
-    uint32_t* label_records;
-    uint32_t label_count;
-    // The asm bodies' labels (#1839, Tier0AsmBody.labels), in the bodies' order: each one's record in the code and its
-    // name, as the body has it.
-    uint32_t* asm_label_records;
-    const uint32_t* asm_label_names;
-    uint32_t asm_label_count;
-    uint32_t* tail_records;
-    uint32_t tail_count;
-    // Two ordered instruction boundaries per AVX-512 OpenCL call that temporarily changes the CFA register.
-    uint32_t* ocl_cfa_boundaries;
-    uint32_t ocl_cfa_count;
-    uint8_t ocl_cfa_register;
-    uint32_t deferred;
-    uint32_t deep;
-    uint32_t frame_saved;
-    uint32_t frame_size;
-    bool frame_pointer;
-    bool frame_swift_async;
-    uint8_t frame_alignment_log2;
-    bool frame_base;
-    bool frame_open;
-    // Whether the prologue probes (#177, Tier0Frame.probe): its reservation and realignment are then
-    // tier0_emit_probed_reservation's and tier0_emit_realignment's probed records (tier0_reservation_records and
-    // tier0_realignment_records count them), which the unwind tables' reader checks.
-    bool frame_probe;
-    // Whether the body moves rsp (Tier0Frame.moves), which decides whether a probed prologue touches a reservation
-    // under a page (tier0_probes_reservation, #1450).
-    bool frame_moves;
-    // Whether the frame is an eh_return function's (Tier0Frame.eh_return): rdx and rax pushed after the callee-saved
-    // registers, and its tail calls' teardowns those of __builtin_eh_return (tier0_emit_tail).
-    bool frame_eh_return;
-    uint8_t return_pop_slots;
-    bool swift_error_return;
-    // A preserving function's general registers (#147, Tier0Frame.preserved): pushed after the callee-saved ones in their
-    // numbers' order, with a frame pointer, and popped first. Its vector registers (`frame_preserve_vectors`, a bit per
-    // register, `frame_preserve_vector_bytes` each) and its mask registers (`frame_preserve_mask_bytes`, k0 to k7, or 0):
-    // stored, in that order, into the preserve block (tier0_preserve_block_bytes) the prologue reserves right below the
-    // pushes, before its reservation, and loaded back right before the epilogue's release (tier0_emit_preserve).
-    uint32_t frame_preserved;
-    uint32_t frame_preserve_vectors;
-    uint8_t frame_preserve_vector_bytes;
-    uint8_t frame_preserve_mask_bytes;
-    // An interrupt service routine's frame (#147, Tier0Function.interrupt): its epilogue's iretq for the ret, after an add
-    // of 8 to rsp over the error code where it has one, whose frame's canonical frame address is 8 bytes further up
-    // (emitted_tier0_interrupt_rows).
-    uint8_t frame_interrupt;
-    Tier0Error error;
-    uint32_t node;
-};
 
 // Builds the templates. Returns false if one doesn't fit its slot (a broken table). Requires x86_encoder_initialize and
 // x86_semantics_initialize.
@@ -289,28 +169,6 @@ static int32_t tier0_integer_depth_count(bool realigned, bool moves)
     return BUSTER_TIER0_INTEGER_DEPTHS - (realigned ? 1 : 0) - (moves ? 1 : 0);
 }
 
-// Whether one of a function's asm bodies returns from it (#1839, Tier0AsmBody.leaves).
-static bool tier0_asm_leaves(const Tier0Function* function)
-{
-    bool leaves = false;
-    for (uint32_t b = 0; !leaves && b < function->asm_body_count && function->asm_bodies != 0; b += 1)
-    {
-        leaves = function->asm_bodies[b].leaves;
-    }
-    return leaves;
-}
-
-// Whether one of a function's asm bodies moves an input into rsp (#1846, Tier0AsmBody.stack).
-static __attribute__((unused)) bool tier0_asm_stack(const Tier0Function* function)
-{
-    bool stack = false;
-    for (uint32_t b = 0; !stack && b < function->asm_body_count && function->asm_bodies != 0; b += 1)
-    {
-        stack = function->asm_bodies[b].stack;
-    }
-    return stack;
-}
-
 // Whether a function keeps its callee-saved registers free of its own values: one that calls __builtin_setjmp
 // (Tier0Function.returns_twice), and one with an asm body whose template returns (#1839, Tier0AsmBody.leaves).
 static bool tier0_leaves_callee_saved(const Tier0Function* function)
@@ -324,29 +182,6 @@ static bool tier0_leaves_callee_saved(const Tier0Function* function)
 static int32_t tier0_returns_twice_depths(const Tier0Function* function, int32_t count)
 {
     return tier0_leaves_callee_saved(function) && count > BUSTER_TIER0_CALLER_SAVED_DEPTHS ? BUSTER_TIER0_CALLER_SAVED_DEPTHS : count;
-}
-
-// The callee-saved registers, in the order the prologue pushes them and homes take them. r15, a realigned frame's base
-// (Tier0Frame.based), is the last (BUSTER_TIER0_SAVED_R15, Tier0Frame.saved's bit for it; tier0_initialize checks it).
-#define BUSTER_TIER0_CALLEE_SAVED 6
-#define BUSTER_TIER0_SAVED_R12 2
-#define BUSTER_TIER0_SAVED_R13 3
-#define BUSTER_TIER0_SAVED_R14 4
-#define BUSTER_TIER0_SAVED_R15 5
-#define BUSTER_TIER0_OCL_SAVE_BYTES 24
-static const uint8_t tier0_callee_saved[BUSTER_TIER0_CALLEE_SAVED] = {
-    X86_REGISTER_RBX,
-    X86_REGISTER_RBP,
-    X86_REGISTER_R12,
-    X86_REGISTER_R13,
-    X86_REGISTER_R14,
-    X86_REGISTER_R15,
-};
-
-// Whether the function keeps registers for its caller past System V's callee-saved ones (Tier0Function.preserve_general).
-static bool tier0_preserving(const Tier0Function* function)
-{
-    return function->preserve_general != 0 || function->preserve_vectors != 0 || function->preserve_mask_bytes != 0;
 }
 
 // The condition codes, as the encoder's Jcc and SETcc rows number them (their 4-bit tttn field).
@@ -378,24 +213,6 @@ static const uint16_t tier0_jcc_rel8[16] = {
     X86_FORM_JLE_REL8,
     X86_FORM_JG_REL8,
 };
-static const uint16_t tier0_setcc[16] = {
-    X86_FORM_SETO_RM8,
-    X86_FORM_SETNO_RM8,
-    X86_FORM_SETB_RM8,
-    X86_FORM_SETAE_RM8,
-    X86_FORM_SETE_RM8,
-    X86_FORM_SETNE_RM8,
-    X86_FORM_SETBE_RM8,
-    X86_FORM_SETA_RM8,
-    X86_FORM_SETS_RM8,
-    X86_FORM_SETNS_RM8,
-    X86_FORM_SETP_RM8,
-    X86_FORM_SETNP_RM8,
-    X86_FORM_SETL_RM8,
-    X86_FORM_SETGE_RM8,
-    X86_FORM_SETLE_RM8,
-    X86_FORM_SETG_RM8,
-};
 // The status flags a condition reads (BUSTER_X86_FLAG_*), which stay live from the compare to the jcc or setcc.
 static const uint8_t tier0_condition_flags[16] = {
     BUSTER_X86_FLAG_OF,
@@ -415,11 +232,6 @@ static const uint8_t tier0_condition_flags[16] = {
     BUSTER_X86_FLAG_ZF | BUSTER_X86_FLAG_SF | BUSTER_X86_FLAG_OF,
     BUSTER_X86_FLAG_ZF | BUSTER_X86_FLAG_SF | BUSTER_X86_FLAG_OF,
 };
-
-static bool tier0_class_signed(uint32_t class)
-{
-    return class == BUSTER_TYPED_CLASS_I8 || class == BUSTER_TYPED_CLASS_I16 || class == BUSTER_TYPED_CLASS_I32 || class == BUSTER_TYPED_CLASS_I64;
-}
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Aggregates in registers
@@ -485,13 +297,6 @@ static uint32_t tier0_preserved_vectors(const Tier0Function* function)
 {
     const uint32_t vectors = function->preserve_vectors;
     return vectors != 0 ? vectors & ~(tier0_result_set(function) >> BUSTER_TIER0_XMM(0)) : 0;
-}
-
-// The bytes of a preserving frame's block below its pushes (#147, tier0_emit_preserve): `vector_bytes` for each of
-// `vectors` (a bit per vector register), and 8 for each mask register where `mask_bytes` isn't 0.
-static uint32_t tier0_preserve_block_bytes(uint32_t vectors, uint32_t vector_bytes, uint32_t mask_bytes)
-{
-    return (uint32_t)__builtin_popcount(vectors) * vector_bytes + (mask_bytes != 0 ? 8 * BUSTER_TIER0_PRESERVE_MASKS : 0);
 }
 
 // The parts of an aggregate of `size` bytes in two registers (a location's, or a result's first two), registers[k]
@@ -2792,14 +2597,6 @@ static void tier0_label_entries(const Tier0Function* function, uint64_t* labels)
     }
 }
 
-// Which stack a class's values live on: 0 for none (VOID), 1 for the integer stack, 2 for the floating one.
-// The stack a class's values take: 1 the integer one (and the memory classes' and vectors', in their slots), 2 the
-// floating one, and 0 none: VOID's, and a mask's (#179), whose stack is its own (Tier0Entries.mask_depths).
-static uint32_t tier0_stack(uint32_t class)
-{
-    return tier0_class_floating(class) ? 2 : class == BUSTER_TYPED_CLASS_VOID || class == BUSTER_TYPED_CLASS_MASK ? 0 : 1;
-}
-
 // Entry i's own effects on the integer and floating stacks (what it pushes less what it pops), without fusion.
 static void tier0_raw_effects(const Tier0Function* function, uint32_t i, int32_t* integer, int32_t* floating)
 {
@@ -2971,7 +2768,6 @@ _Static_assert(sizeof(Tier0Home) == 8, "a home is a hole block's eight bytes");
 // address. `depth_count` is the integer depths the frame leaves the stack (tier0_integer_depth_count), and the incoming
 // area starts at [`incoming_base` + `incoming`]: rsp's, past the frame, the pushes and the return address, or rbp's in
 // a realigned frame.
-typedef struct Tier0Frame Tier0Frame;
 struct Tier0Frame
 {
     uint32_t size;
@@ -3972,7 +3768,6 @@ static inline __attribute__((always_inline)) X86Instruction tier0_record_scalar(
 // The deferred entries
 
 // The immediates' choice requests, gathered by emission: each CHOICE record's index, row, value and context.
-typedef struct Tier0Choices Tier0Choices;
 struct Tier0Choices
 {
     uint32_t* records;
@@ -3982,101 +3777,6 @@ struct Tier0Choices
     uint16_t* forms;
     uint32_t count;
 };
-
-// A record sink: writes records at `records[count]` onward (when `records` isn't 0: the function's records, `count` an
-// absolute index) and counts them, and adds the calls' references and a deep entry's branch and choice request
-// (tier0_emit_deep's: its branch's record and target in the code's branch columns, `branch_count` of them, and its
-// request in `choices`, which emission's templates add to too; counted in `choice_count` when counting).
-typedef struct Tier0Writer Tier0Writer;
-struct Tier0Writer
-{
-    X86Instruction* records;
-    uint32_t count;
-    LinkReference* references;
-    uint32_t reference_count;
-    uint32_t* branches;
-    uint32_t* targets;
-    uint32_t branch_count;
-    Tier0Choices* choices;
-    uint32_t choice_count;
-    // An interrupt service routine's red zone temporaries are its frame's, from rbp at `temporaries` (Tier0Frame's),
-    // where no nested interrupt's frame lands; anyone else's are below rsp.
-    bool frame_temporaries;
-    int32_t temporaries;
-    // The code's asm label column (Tier0Code.asm_label_records), which an asm body's call record fills (#1839).
-    uint32_t* asm_labels;
-    const Tier0Frame* ocl_frame;
-    uint32_t* ocl_cfa_boundaries;
-    uint32_t ocl_cfa_count;
-};
-
-static void tier0_put(Tier0Writer* writer, X86Instruction record)
-{
-    if (writer->records != 0)
-    {
-        writer->records[writer->count] = record;
-    }
-    writer->count += 1;
-}
-
-static X86Instruction tier0_instruction(uint32_t form, uint8_t reg, uint8_t rm, uint8_t mode, int32_t displacement, int32_t immediate)
-{
-    X86Instruction record;
-    memset(&record, 0, sizeof(record));
-    record.form = (uint16_t)form;
-    record.reg = reg;
-    record.rm = rm;
-    record.mode = mode;
-    record.displacement = displacement;
-    record.immediate = immediate;
-    return record;
-}
-
-// Stack-clash protection's probes (#177, -fstack-clash-protection, Tier0Function.probe_stack): as rsp moves down, each
-// page below it is touched before rsp moves past it, so that a frame or an allocation never steps over a guard page.
-// They are Tier 1's (tier1_frame_emit.c's PROBE_ALLOCATE and PROBE_ALIGN, and for ALLOCA
-// tier1_emit_cfg_probed_allocation's): rsp moved a page at a time, each page touched by a byte's `or` with 0, which
-// never crosses a page and changes no byte, through r11, which no parameter arrives in and no prologue or allocation
-// reads otherwise. A page is 4096 bytes. They move rsp rather than touch below it: kernels before Linux 4.20 refuse an
-// access more than 64 KiB below rsp where the main thread's stack must grow. A few records per frame and per
-// allocation: scalar, as the rest of the prologue is.
-#define BUSTER_TIER0_PAGE_BYTES 4096u
-// The prologue's probed reservation's records: a loop over its pages, and its remainder's subtraction and touch.
-#define BUSTER_TIER0_PROBE_LOOP_RECORDS 6u
-#define BUSTER_TIER0_PROBE_REMAINDER_RECORDS 2u
-// A probed realignment past a page's alignment: tier1_frame_emit_probe_align's loop.
-#define BUSTER_TIER0_PROBE_ALIGN_RECORDS 12u
-// The largest alignment's log2 whose gap a single touch after the and covers: a page's.
-#define BUSTER_TIER0_PROBE_ALIGN_TOUCH_LOG2 12u
-
-// A branch within the code a writer writes (a probe's loop's): its record, a rel8 of displacement 0 as every branch's,
-// and its column's entry, its target's record index `target`. Returns its index in the columns.
-static uint32_t tier0_put_local_branch(Tier0Writer* writer, uint32_t form, uint32_t target)
-{
-    const uint32_t index = writer->branch_count;
-    if (writer->records != 0)
-    {
-        writer->branches[index] = writer->count;
-        writer->targets[index] = target;
-    }
-    writer->branch_count += 1;
-    tier0_put(writer, tier0_instruction(form, 0, 0, BUSTER_X86_REGISTER_DIRECT, 0, 0));
-    return index;
-}
-
-// A probe's touch of the byte at rsp: `or byte [rsp], 0`.
-static X86Instruction tier0_probe_touch(void)
-{
-    return tier0_instruction(X86_FORM_OR_RM8_IMM8, 0, X86_REGISTER_RSP, BUSTER_X86_MEMORY_BASE, 0, 0);
-}
-
-// Of an operation's imm8 and imm32 forms, the imm8's where its immediate keeps `value` (#221's rule,
-// x86_immediate_encodes), as the emitter's own records with a constant take them: the frame's reservation, its
-// realignment and ALLOCA's rounding.
-static uint32_t tier0_immediate_form(uint32_t imm8, uint32_t imm32, int64_t value)
-{
-    return x86_immediate_encodes(imm8, value) ? imm8 : imm32;
-}
 
 // mov [rsp + offset], reg and back (from rbp with a frame pointer: Tier0Frame's base and bias), 64-bit (a general
 // register) or as a double (an XMM one, BUSTER_TIER0_XMM's).
@@ -4152,34 +3852,6 @@ static void tier0_extend(Tier0Writer* writer, uint32_t class, uint32_t reg)
     {
         tier0_put(writer, tier0_instruction(tier0_load_form(class), (uint8_t)reg, (uint8_t)reg, 0, 0, 0));
     }
-}
-
-static inline bool tier0_copy_moves(uint64_t value)
-{
-    return value > BUSTER_TIER0_MAX_COPY_BYTES;
-}
-
-static inline uint64_t tier0_move_value(uint32_t bytes, uint32_t width)
-{
-    return bytes + (width == 64 ? BUSTER_TIER0_MOVE_ZMM_BIAS : width == 32 ? BUSTER_TIER0_MOVE_YMM_BIAS : BUSTER_TIER0_MOVE_XMM_BIAS);
-}
-
-static inline uint32_t tier0_copy_bytes(uint64_t value)
-{
-    const uint32_t bias = value > BUSTER_TIER0_MOVE_YMM_LAST ? BUSTER_TIER0_MOVE_ZMM_BIAS :
-                          value > BUSTER_TIER0_MOVE_XMM_LAST ? BUSTER_TIER0_MOVE_YMM_BIAS :
-                          tier0_copy_moves(value) ? BUSTER_TIER0_MOVE_XMM_BIAS : 0;
-    return (uint32_t)value - bias;
-}
-
-static inline uint32_t tier0_move_shift(uint64_t value)
-{
-    return value > BUSTER_TIER0_MOVE_YMM_LAST ? 6 : value > BUSTER_TIER0_MOVE_XMM_LAST ? 5 : 4;
-}
-
-static inline uint32_t tier0_move_pieces(uint64_t value)
-{
-    return 1 + ((tier0_copy_bytes(value) - 1) >> tier0_move_shift(value));
 }
 
 // The widest piece a copy of `size` bytes uses: 8 for a small aggregate, 16 for a larger one.
@@ -4260,19 +3932,6 @@ static uint32_t tier0_copy_records(uint32_t size, bool halves)
     return size >= width ? per_piece * ((size + width - 1) / width) : size > piece ? 4 : 2;
 }
 
-// Whether COPY entry `i`'s source is a local object's bytes (#2693): its address the entry before it pushed, a
-// LOCAL_ADDRESS, or a member's, LOCAL_ADDRESS, CONST and PTR_ADD (check_lower_offset). The lowering's locals are
-// built by their fields' stores, often just before a copy reads them (an initializer, member assignments, a call's
-// result object), so such a copy loads 8-byte halves. A jump into the entries can bring another source; this only
-// chooses the copy's shape, never its bytes.
-static bool tier0_copy_local_source(const Tier0Function* function, uint32_t i)
-{
-    const uint8_t* kinds = function->kinds;
-    const bool whole = i >= 1 && kinds[i - 1] == BUSTER_TYPED_LOCAL_ADDRESS;
-    const bool member = i >= 3 && kinds[i - 1] == BUSTER_TYPED_PTR_ADD && kinds[i - 2] == BUSTER_TYPED_CONST && kinds[i - 3] == BUSTER_TYPED_LOCAL_ADDRESS;
-    return whole || member;
-}
-
 // The red zone temporary `t`'s place below rsp (BUSTER_TIER0_TEMPORARIES), or an interrupt service routine's in its frame,
 // from rbp (Tier0Writer.frame_temporaries).
 static int32_t tier0_temporary(const Tier0Writer* writer, uint32_t t)
@@ -4284,53 +3943,6 @@ static int32_t tier0_temporary(const Tier0Writer* writer, uint32_t t)
 static uint8_t tier0_temporary_base(const Tier0Writer* writer)
 {
     return writer->frame_temporaries ? X86_REGISTER_RBP : X86_REGISTER_RSP;
-}
-
-// The records that load a payload of `bytes` (tier0_vector_payload) from [base + displacement] into vector register
-// `reg` without reading past it: its last 8 or 16 bytes broadcast across the register (vbroadcastsd, vbroadcastf32x4),
-// then the bytes before them inserted over the low lanes (vinsertf128, vinsertf32x4, vinsertf64x4, AVX's or AVX-512F's
-// as the register's width asks), the register's bytes past the payload copies of its last ones. Returns how many, into
-// `records` (3 at most).
-static uint32_t tier0_payload_load(uint8_t reg, uint32_t bytes, uint8_t base, int32_t displacement, X86Instruction* records)
-{
-    const bool zmm = bytes > 32;
-    const int32_t last = displacement + (int32_t)(bytes == 48 ? 32 : bytes - 8);
-    const uint32_t broadcast = !zmm ? X86_FORM_VBROADCASTSD_Y_XM64 : bytes == 48 ? X86_FORM_VBROADCASTF32X4_Z_M128 : X86_FORM_VBROADCASTSD_Z_XM64;
-    uint32_t count = 0;
-    records[count++] = tier0_instruction(broadcast, reg, base, BUSTER_X86_MEMORY_BASE, last, 0);
-    if (bytes == 56)
-    {
-        records[count] = tier0_instruction(X86_FORM_VINSERTF32X4_Z_Z_XM128_IMM8, reg, base, BUSTER_X86_MEMORY_BASE, displacement + 32, 2);
-        records[count].vvvv = reg;
-        count += 1;
-    }
-    records[count] = tier0_instruction(zmm ? X86_FORM_VINSERTF64X4_Z_Z_YM256_IMM8 : X86_FORM_VINSERTF128_Y_Y_XM128_IMM8, reg, base, BUSTER_X86_MEMORY_BASE, displacement, 0);
-    records[count].vvvv = reg;
-    count += 1;
-    return count;
-}
-
-// The records that store a payload of `bytes` (tier0_vector_payload) from vector register `reg` to `rm` (`mode`'s, at
-// `displacement`) without writing past it: its low 16 or 32 bytes, then 16 straight from their lane (vextractf32x4),
-// and the last 8 extracted into the register's low lane (vextractf128, vextractf32x4) and stored (vmovsd), which loses
-// the register's value. Returns how many, into `records` (4 at most).
-static uint32_t tier0_payload_store(uint8_t reg, uint32_t bytes, uint8_t rm, uint8_t mode, int32_t displacement, X86Instruction* records)
-{
-    const bool zmm = bytes > 32;
-    uint32_t count = 0;
-    records[count++] = tier0_instruction(zmm ? X86_FORM_VMOVDQU_YM256_Y : X86_FORM_VMOVDQU_XM128_X, reg, rm, mode, displacement, 0);
-    if (bytes >= 48)
-    {
-        records[count++] = tier0_instruction(X86_FORM_VEXTRACTF32X4_XM128_Z_IMM8, reg, rm, mode, displacement + 32, 2);
-    }
-    if (bytes != 48)
-    {
-        const uint32_t lane = bytes == 24 ? 1 : bytes == 40 ? 2 : 3;
-        records[count++] = tier0_instruction(zmm ? X86_FORM_VEXTRACTF32X4_XM128_Z_IMM8 : X86_FORM_VEXTRACTF128_XM128_Y_IMM8, reg, reg, BUSTER_X86_REGISTER_DIRECT, 0,
-                                             (int32_t)lane);
-        records[count++] = tier0_instruction(X86_FORM_VMOVSD_M64_X, reg, rm, mode, displacement + (int32_t)bytes - 8, 0);
-    }
-    return count;
 }
 
 // Part `part` of an aggregate whose address is in `base` loaded into its register as tier0_parts_of says: one load of its
@@ -4962,13 +4574,6 @@ static uint32_t tier0_tail_clobbers(const Tier0Function* function, uint32_t i)
     return result.kind == BUSTER_ABI_RESULT_MEMORY ? arguments | swift : 0;
 }
 
-// How many moves tier0_emit_preserve writes for a preserving function's `vectors` (a bit per vector register) and mask
-// registers (`mask_bytes` each, or none): one for each, the prologue's stores and the epilogue's loads alike.
-static uint32_t tier0_preserve_moves(uint32_t vectors, uint32_t mask_bytes)
-{
-    return (uint32_t)__builtin_popcount(vectors) + (mask_bytes != 0 ? BUSTER_TIER0_PRESERVE_MASKS : 0);
-}
-
 // How many records tier0_emit_preserve writes: in the prologue, the block's reservation and a store for each vector and
 // mask register a preserving function keeps (tier0_preserved_vectors); in the epilogue, a load for each.
 static uint32_t tier0_preserve_records(const Tier0Function* function, bool store)
@@ -4976,32 +4581,6 @@ static uint32_t tier0_preserve_records(const Tier0Function* function, bool store
     const uint32_t moves = function->preserve_vectors != 0 || function->preserve_mask_bytes != 0 ?
                                tier0_preserve_moves(tier0_preserved_vectors(function), function->preserve_mask_bytes) : 0;
     return moves + (store && moves != 0 ? 1 : 0);
-}
-
-// The k-th move of a preserving frame's block (#147, tier0_emit_preserve), of its `vectors` (a bit per vector register)
-// of `vector_bytes` each and its mask registers of `mask_bytes` each (or none), the block at `block` bytes from rbp: with
-// `store` the prologue's, else the epilogue's load back. The k-th kept vector register in its numbers' order, or past
-// them mask register k less their count, in its slot: the vector registers' from the block's start, then the masks', 8
-// bytes each. Exactly the record the emission writes, with no decoration (an opmask's partial store or load): the frame
-// reader compares each move with it whole (unwind_tier0_frame_tails), so that only these are described as saves and
-// reloads.
-static X86Instruction tier0_preserve_move(uint32_t vectors, uint32_t vector_bytes, uint32_t mask_bytes, int32_t block, uint32_t k, bool store)
-{
-    const uint32_t vector_count = (uint32_t)__builtin_popcount(vectors);
-    const bool vector = k < vector_count;
-    // The k-th set bit's register: the bits below it cleared.
-    uint32_t remaining = vectors;
-    for (uint32_t skipped = 0; vector && skipped < k; skipped += 1)
-    {
-        remaining &= remaining - 1;
-    }
-    const uint32_t vector_form = vector_bytes == 64 ? (store ? X86_FORM_VMOVDQU64_ZM512_Z : X86_FORM_VMOVDQU64_Z_ZM512) :
-                                 vector_bytes == 32 ? (store ? X86_FORM_VMOVDQU_YM256_Y : X86_FORM_VMOVDQU_Y_YM256) :
-                                                      (store ? X86_FORM_MOVUPS_XM_X : X86_FORM_MOVUPS_X_XM);
-    const uint32_t mask_form = mask_bytes == 8 ? (store ? X86_FORM_KMOVQ_M64_K : X86_FORM_KMOVQ_K_M64) : (store ? X86_FORM_KMOVW_M16_K : X86_FORM_KMOVW_K_M16);
-    const uint32_t reg = vector ? (uint32_t)__builtin_ctz(remaining) : k - vector_count;
-    const int32_t slot = block + (int32_t)(vector ? k * vector_bytes : vector_count * vector_bytes + 8 * (k - vector_count));
-    return tier0_instruction(vector ? vector_form : mask_form, (uint8_t)reg, X86_REGISTER_RBP, BUSTER_X86_MEMORY_BASE, slot, 0);
 }
 
 // A preserving function's vector and mask registers (#147, Tier0Function.preserve_vectors and preserve_mask_bytes), each
@@ -5607,17 +5186,6 @@ static __attribute__((noinline)) void tier0_emit_ocl_save(const Tier0Function* f
 // One with stores writes a copy of them per exit instead, as clang's callbr's targets' blocks have: the fall-through's
 // after the template, jumping past the others, then each label's, which the template's jumps to it reach, jumping to
 // the label's entry.
-static bool tier0_call_swift_error(const Tier0Function* function, uint32_t call)
-{
-    bool error = false;
-    const uint32_t count = (function->context_call_registers & BUSTER_TIER0_SWIFT_ERROR_REGISTER) != 0 ? function->call_argument_counts[call] : 0;
-    for (uint32_t a = 0; !error && a < count; a += 1)
-    {
-        const AbiLocation location = function->argument_locations[function->call_first[call] + a];
-        error = location.kind == BUSTER_ABI_LOCATION_REGISTERS && location.registers[0] == BUSTER_ABI_R12;
-    }
-    return error;
-}
 
 static void tier0_emit_call_record(const Tier0Function* function, const Tier0Entries* entries, const Tier0Frame* frame, const Tier0Home* homes, uint32_t i, Tier0Writer* writer)
 {
@@ -7350,53 +6918,6 @@ static Tier0Placement tier0_operation_placement(const Tier0Operation* operation,
     return placement;
 }
 
-// What a row's records reach (tier0_operation_reach), with the loads and the store tier0_emit_operation writes around
-// them: one past the highest VECTOR register any form names, a VECTOR operand j's load writes (VECTOR(j)) or a VECTOR
-// result's store reads (VECTOR(0)), and one past the highest a VEX form names (an /is4 operand's among them), and one
-// past the highest scratch register; 0 for none. A row of no records writes its operands' registers too (#556's review:
-// a floating home in one of them was lost).
-typedef struct Tier0Reach Tier0Reach;
-struct Tier0Reach
-{
-    uint32_t vectors;
-    uint32_t vex_vectors;
-    uint32_t scratch;
-};
-
-static Tier0Reach tier0_operation_reach(const Tier0Operation* operation)
-{
-    Tier0Reach reach = { 0, 0, 0 };
-    for (uint32_t r = 0; r < operation->record_count; r += 1)
-    {
-        X86Instruction record = operation->records[r];
-        const Tier0Fields fields = tier0_operation_fields(&record);
-        // A VEX form's vector registers are below 16, and so are a legacy one's (SHA's, SSE4A's).
-        const bool vex = x86_form_description(record.form)->family != BUSTER_X86_FAMILY_EVEX;
-        for (uint32_t k = 0; k < fields.count; k += 1)
-        {
-            const uint8_t role = *fields.bytes[k];
-            const bool vector = tier0_vector_register_class(fields.classes[k]) && role < BUSTER_TIER0_ROLE_FLOATING(0);
-            const bool scratch = tier0_general_register_class(fields.classes[k]) && role >= BUSTER_TIER0_ROLE_SCRATCH(0);
-            const uint32_t past = (uint32_t)(role & 15) + 1;
-            reach.vectors = vector && past > reach.vectors ? past : reach.vectors;
-            reach.vex_vectors = vector && vex && past > reach.vex_vectors ? past : reach.vex_vectors;
-            reach.scratch = scratch && (uint32_t)(role & 3) + 1 > reach.scratch ? (uint32_t)(role & 3) + 1 : reach.scratch;
-        }
-        if (fields.is4)
-        {
-            const uint32_t past = ((uint32_t)record.immediate >> 4 & 15) + 1;
-            reach.vectors = past > reach.vectors ? past : reach.vectors;
-            reach.vex_vectors = vex && past > reach.vex_vectors ? past : reach.vex_vectors;
-        }
-    }
-    for (uint32_t j = 0; j < operation->operand_count; j += 1)
-    {
-        reach.vectors = tier0_class_vector(operation->operand_classes[j]) && j + 1 > reach.vectors ? j + 1 : reach.vectors;
-    }
-    reach.vectors = tier0_class_vector(operation->result_class) && reach.vectors == 0 ? 1 : reach.vectors;
-    return reach;
-}
-
 // Where a row's masks are (tier0_operation_mask_plan), from the mask stack's depth before it, m: its n mask operands at
 // depths m − n to m − 1, its mask result at m − n (m with no mask operand), and its mask scratch registers from m on
 // (from m + 1 where a result without operands takes m's). Where all of those are k1 to k7 (`fits`), each is its depth's
@@ -8611,120 +8132,11 @@ static inline __attribute__((always_inline)) uint32_t tier0_count_deferred(const
 // ---------------------------------------------------------------------------------------------------------------------
 // The prologue and the epilogue
 
-// A realigned frame's rounding of rsp down to its alignment (Tier0Frame.alignment_log2): and rsp, -alignment, imm8 to
-// 128 bytes.
-static X86Instruction tier0_realignment(uint32_t alignment_log2)
-{
-    const int64_t mask = -(int64_t)(UINT64_C(1) << alignment_log2);
-    const uint32_t form = tier0_immediate_form(X86_FORM_AND_RM64_IMM8, X86_FORM_AND_RM64_IMM32, mask);
-    return tier0_instruction(form, 0, X86_REGISTER_RSP, BUSTER_X86_REGISTER_DIRECT, 0, (int32_t)mask);
-}
-
-// Whether a frame's prologue probes its reservation of `size` bytes: under stack-clash protection (`probe`), one of a page
-// or more; a realigned frame's whatever its size, so that its alignment's gap starts from a touched address; and the frame
-// of a body that moves rsp (`moves`, Tier0Frame.moves) whatever its size: an allocation after an unprobed reservation
-// under a page could otherwise take rsp past a guard page before its first touch (LLVM's constraint: a dynamic
-// allocation starts from a probed rsp). A frame pointer the options keep (#1450) isn't one: a frame under a page that
-// doesn't move rsp leaves less than a page untouched, and its next call's return address is the next touch. Probing it
-// made -fno-omit-frame-pointer's every call a read-modify-write of [rsp]. Tier 1's frame does the same. The unwind
-// tables' reader (unwind_tier0_frame_tails) asks it of the frame Tier0Code publishes.
-static bool tier0_probes_reservation(bool probe, uint32_t size, uint32_t alignment_log2, bool moves)
-{
-    return probe && size != 0 && (size >= BUSTER_TIER0_PAGE_BYTES || alignment_log2 != 0 || moves);
-}
-
-// The records of the prologue's reservation of `size` bytes (tier0_emit_prologue's): a sub, or probed, the pages' loop
-// and the remainder's subtraction and touch.
-static uint32_t tier0_reservation_records(bool probe, uint32_t size, uint32_t alignment_log2, bool moves)
-{
-    const uint32_t pages = size & ~(BUSTER_TIER0_PAGE_BYTES - 1);
-    const uint32_t probed = (pages != 0 ? BUSTER_TIER0_PROBE_LOOP_RECORDS : 0) + (size != pages ? BUSTER_TIER0_PROBE_REMAINDER_RECORDS : 0);
-    return tier0_probes_reservation(probe, size, alignment_log2, moves) ? probed : size != 0 ? 1 : 0;
-}
-
-// The records of a realigned frame's rounding (tier0_emit_realignment's, but the base's mov): its and, and probed, a
-// touch after it, or past a page's alignment, tier0_emit_probed_alignment's loop.
-static uint32_t tier0_realignment_records(bool probe, uint32_t alignment_log2)
-{
-    const uint32_t probed = alignment_log2 > BUSTER_TIER0_PROBE_ALIGN_TOUCH_LOG2 ? BUSTER_TIER0_PROBE_ALIGN_RECORDS : 2;
-    return alignment_log2 == 0 ? 0 : probe ? probed : 1;
-}
-
 // The prologue's branches: a probed reservation's loop's, and a probed realignment's past a page.
 static uint32_t tier0_prologue_branches(const Tier0Frame* frame)
 {
     const bool probed = tier0_probes_reservation(frame->probe, frame->size, frame->alignment_log2, frame->moves);
     return (probed && frame->size >= BUSTER_TIER0_PAGE_BYTES ? 1 : 0) + (frame->probe && frame->alignment_log2 > BUSTER_TIER0_PROBE_ALIGN_TOUCH_LOG2 ? 2 : 0);
-}
-
-// The prologue's probed reservation of `size` bytes (tier1_frame_emit_probe_allocate's records): r11 set to rsp less the
-// pages, rsp moved a page and the page touched until it reaches r11, then the remainder's subtraction and touch.
-static __attribute__((cold, noinline)) void tier0_emit_probed_reservation(uint32_t size, Tier0Writer* writer)
-{
-    const uint32_t pages = size & ~(BUSTER_TIER0_PAGE_BYTES - 1);
-    if (pages != 0)
-    {
-        tier0_put(writer, tier0_instruction(X86_FORM_MOV_R64_RM64, X86_REGISTER_R11, X86_REGISTER_RSP, BUSTER_X86_REGISTER_DIRECT, 0, 0));
-        tier0_put(writer, tier0_instruction(X86_FORM_SUB_RM64_IMM32, 0, X86_REGISTER_R11, BUSTER_X86_REGISTER_DIRECT, 0, (int32_t)pages));
-        const uint32_t loop = writer->count;
-        tier0_put(writer, tier0_instruction(X86_FORM_SUB_RM64_IMM32, 0, X86_REGISTER_RSP, BUSTER_X86_REGISTER_DIRECT, 0, (int32_t)BUSTER_TIER0_PAGE_BYTES));
-        tier0_put(writer, tier0_probe_touch());
-        tier0_put(writer, tier0_instruction(X86_FORM_CMP_RM64_R64, X86_REGISTER_R11, X86_REGISTER_RSP, BUSTER_X86_REGISTER_DIRECT, 0, 0));
-        tier0_put_local_branch(writer, X86_FORM_JNE_REL8, loop);
-    }
-    if (size != pages)
-    {
-        tier0_put(writer, tier0_instruction(X86_FORM_SUB_RM64_IMM32, 0, X86_REGISTER_RSP, BUSTER_X86_REGISTER_DIRECT, 0, (int32_t)(size - pages)));
-        tier0_put(writer, tier0_probe_touch());
-    }
-}
-
-// A probed realignment past a page's alignment (tier1_frame_emit_probe_align's records): r11 the aligned rsp plus a page;
-// while rsp is at or above it, rsp moved a page and touched; then rsp the aligned address, touched. It never steps past
-// its target, and covers an rsp already aligned.
-static __attribute__((cold, noinline)) void tier0_emit_probed_alignment(uint32_t alignment_log2, Tier0Writer* writer)
-{
-    const int32_t alignment = (int32_t)(UINT32_C(1) << alignment_log2);
-    tier0_put(writer, tier0_instruction(X86_FORM_MOV_R64_RM64, X86_REGISTER_R11, X86_REGISTER_RSP, BUSTER_X86_REGISTER_DIRECT, 0, 0));
-    tier0_put(writer, tier0_instruction(X86_FORM_AND_RM64_IMM32, 0, X86_REGISTER_R11, BUSTER_X86_REGISTER_DIRECT, 0, -alignment));
-    tier0_put(writer, tier0_instruction(X86_FORM_ADD_RM64_IMM32, 0, X86_REGISTER_R11, BUSTER_X86_REGISTER_DIRECT, 0, (int32_t)BUSTER_TIER0_PAGE_BYTES));
-    tier0_put(writer, tier0_instruction(X86_FORM_CMP_RM64_R64, X86_REGISTER_R11, X86_REGISTER_RSP, BUSTER_X86_REGISTER_DIRECT, 0, 0));
-    const uint32_t finish = tier0_put_local_branch(writer, X86_FORM_JB_REL8, 0);
-    const uint32_t loop = writer->count;
-    tier0_put(writer, tier0_instruction(X86_FORM_SUB_RM64_IMM32, 0, X86_REGISTER_RSP, BUSTER_X86_REGISTER_DIRECT, 0, (int32_t)BUSTER_TIER0_PAGE_BYTES));
-    tier0_put(writer, tier0_probe_touch());
-    tier0_put(writer, tier0_instruction(X86_FORM_CMP_RM64_R64, X86_REGISTER_R11, X86_REGISTER_RSP, BUSTER_X86_REGISTER_DIRECT, 0, 0));
-    tier0_put_local_branch(writer, X86_FORM_JAE_REL8, loop);
-    if (writer->records != 0)
-    {
-        writer->targets[finish] = writer->count;
-    }
-    tier0_put(writer, tier0_instruction(X86_FORM_SUB_RM64_IMM32, 0, X86_REGISTER_R11, BUSTER_X86_REGISTER_DIRECT, 0, (int32_t)BUSTER_TIER0_PAGE_BYTES));
-    tier0_put(writer, tier0_instruction(X86_FORM_MOV_R64_RM64, X86_REGISTER_RSP, X86_REGISTER_R11, BUSTER_X86_REGISTER_DIRECT, 0, 0));
-    tier0_put(writer, tier0_probe_touch());
-}
-
-// A realigned frame's records after its reservation: rsp rounded down to its alignment, and with entries that move rsp
-// r15 set to it, its base. Probed, a touch after the and, or past a page's alignment, tier0_emit_probed_alignment's
-// loop. Out of line and cold, so that the prologue of a frame that isn't realigned keeps its code.
-static __attribute__((cold, noinline)) void tier0_emit_realignment(const Tier0Frame* frame, Tier0Writer* writer)
-{
-    if (frame->probe && frame->alignment_log2 > BUSTER_TIER0_PROBE_ALIGN_TOUCH_LOG2)
-    {
-        tier0_emit_probed_alignment(frame->alignment_log2, writer);
-    }
-    else
-    {
-        tier0_put(writer, tier0_realignment(frame->alignment_log2));
-        if (frame->probe)
-        {
-            tier0_put(writer, tier0_probe_touch());
-        }
-    }
-    if (frame->based)
-    {
-        tier0_put(writer, tier0_instruction(X86_FORM_MOV_RM64_R64, X86_REGISTER_RSP, X86_REGISTER_R15, BUSTER_X86_REGISTER_DIRECT, 0, 0));
-    }
 }
 
 // The prologue: with a frame pointer, rbp pushed and pointed at the push; the callee-saved registers the homes use
@@ -8804,7 +8216,7 @@ static void tier0_emit_prologue(const Tier0Function* function, const Tier0Frame*
     }
     if (frame->alignment_log2 != 0)
     {
-        tier0_emit_realignment(frame, writer);
+        tier0_emit_realignment(frame->probe, frame->alignment_log2, frame->based, writer);
     }
     // Capture Swift's result pointer before the guard and aggregate stack copies use rax as scratch.
     const bool swift_hidden = abi_hidden_register(function->result) == BUSTER_ABI_RAX;
