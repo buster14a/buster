@@ -843,6 +843,7 @@ static const uint32_t executable_section_types[EXECUTABLE_SECTION_COUNT] = {
     [EXECUTABLE_SECTION_DYNSYM] = SHT_DYNSYM,
     [EXECUTABLE_SECTION_VERSYM] = SHT_GNU_versym,
     [EXECUTABLE_SECTION_VERNEED] = SHT_GNU_verneed,
+    [EXECUTABLE_SECTION_VERDEF] = SHT_GNU_verdef,
     [EXECUTABLE_SECTION_GNU_HASH] = SHT_GNU_HASH,
     [EXECUTABLE_SECTION_DYNSTR] = SHT_STRTAB,
     [EXECUTABLE_SECTION_RELA_DYN] = SHT_RELA,
@@ -897,6 +898,7 @@ static const uint64_t executable_section_flags[EXECUTABLE_SECTION_COUNT] = {
     [EXECUTABLE_SECTION_DYNSYM] = SHF_ALLOC,
     [EXECUTABLE_SECTION_VERSYM] = SHF_ALLOC,
     [EXECUTABLE_SECTION_VERNEED] = SHF_ALLOC,
+    [EXECUTABLE_SECTION_VERDEF] = SHF_ALLOC,
     [EXECUTABLE_SECTION_GNU_HASH] = SHF_ALLOC,
     [EXECUTABLE_SECTION_DYNSTR] = SHF_ALLOC,
     [EXECUTABLE_SECTION_RELA_DYN] = SHF_ALLOC,
@@ -929,6 +931,7 @@ static const uint64_t executable_linker_alignment[EXECUTABLE_SECTION_COUNT] = {
     [EXECUTABLE_SECTION_DYNSYM] = 8,
     [EXECUTABLE_SECTION_VERSYM] = 2,
     [EXECUTABLE_SECTION_VERNEED] = 4,
+    [EXECUTABLE_SECTION_VERDEF] = 8,
     [EXECUTABLE_SECTION_GNU_HASH] = 8,
     [EXECUTABLE_SECTION_DYNSTR] = 1,
     [EXECUTABLE_SECTION_RELA_DYN] = 8,
@@ -958,6 +961,7 @@ static const uint8_t executable_section_links[EXECUTABLE_SECTION_COUNT] = {
     [EXECUTABLE_SECTION_DYNSYM] = EXECUTABLE_SECTION_DYNSTR,
     [EXECUTABLE_SECTION_VERSYM] = EXECUTABLE_SECTION_DYNSYM,
     [EXECUTABLE_SECTION_VERNEED] = EXECUTABLE_SECTION_DYNSTR,
+    [EXECUTABLE_SECTION_VERDEF] = EXECUTABLE_SECTION_DYNSTR,
     [EXECUTABLE_SECTION_GNU_HASH] = EXECUTABLE_SECTION_DYNSYM,
     [EXECUTABLE_SECTION_RELA_DYN] = EXECUTABLE_SECTION_DYNSYM,
     [EXECUTABLE_SECTION_DYNAMIC] = EXECUTABLE_SECTION_DYNSTR,
@@ -973,6 +977,7 @@ static const uint8_t executable_linker_before[EXECUTABLE_SECTION_COUNT] = {
     [EXECUTABLE_SECTION_DYNSYM] = BUSTER_LINK_CLASS_RODATA,
     [EXECUTABLE_SECTION_VERSYM] = BUSTER_LINK_CLASS_RODATA,
     [EXECUTABLE_SECTION_VERNEED] = BUSTER_LINK_CLASS_RODATA,
+    [EXECUTABLE_SECTION_VERDEF] = BUSTER_LINK_CLASS_RODATA,
     [EXECUTABLE_SECTION_GNU_HASH] = BUSTER_LINK_CLASS_RODATA,
     [EXECUTABLE_SECTION_DYNSTR] = BUSTER_LINK_CLASS_RODATA,
     [EXECUTABLE_SECTION_RELA_DYN] = BUSTER_LINK_CLASS_RODATA,
@@ -1668,7 +1673,7 @@ struct ExecutableCounts
 // checks below.
 static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts* counts, uint32_t lanes, uint64_t got_slots, bool dynamic, bool pie, bool crt,
                                bool runtime, const uint64_t* linker_bytes, const uint64_t* linker_alignments, const uint32_t* linker_pieces, const String8* note_names,
-                               uint64_t page_size, uint64_t common_page_size, bool noseparate_code, bool no_relro, uint32_t build_id_bytes)
+                               uint64_t page_size, uint64_t common_page_size, bool noseparate_code, bool no_relro, uint32_t build_id_bytes, uint64_t image_base, bool has_image_base)
 {
     *layout = (ExecutableLayout){ 0 };
     memcpy(layout->note_names, note_names, sizeof(layout->note_names));
@@ -1677,7 +1682,7 @@ static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts*
     layout->crt = crt;
     layout->runtime = runtime;
     layout->page_size = page_size != 0 ? page_size : BUSTER_EXECUTABLE_PAGE_BYTES;
-    layout->base = pie ? 0 : executable_align(BUSTER_EXECUTABLE_BASE, layout->page_size);
+    layout->base = has_image_base ? image_base & ~(layout->page_size - 1) : pie ? 0 : executable_align(BUSTER_EXECUTABLE_BASE, layout->page_size);
     uint64_t bytes[BUSTER_EXECUTABLE_BUCKETS] = { 0 };
     uint64_t pieces[BUSTER_EXECUTABLE_BUCKETS] = { 0 };
     uint8_t ordered_log2[BUSTER_LINK_CLASS_COUNT] = { 0 };
@@ -2062,7 +2067,7 @@ static Elf64_Phdr executable_program_header(const ExecutableLayout* layout, uint
 // PT_DYNAMIC, PT_GNU_RELRO, PT_GNU_EH_FRAME, PT_GNU_STACK (executable only under -z execstack) and PT_NOTE (the ABI note and the build ID's,
 // which follow each other). The note's hash stays zero until the build ID is known. `verneed_records` is
 // .gnu.version_r's count of entries, its sh_info.
-static void executable_write_headers(ExecutableHeaders* headers, const ExecutableLayout* layout, uint64_t entry, uint32_t verneed_records)
+static void executable_write_headers(ExecutableHeaders* headers, const ExecutableLayout* layout, uint64_t entry, uint32_t verneed_records, uint32_t verdef_records)
 {
     memset(headers, 0, sizeof(*headers));
     const Elf64_Ehdr header = {
@@ -2214,6 +2219,7 @@ static void executable_write_headers(ExecutableHeaders* headers, const Executabl
                 .sh_info = section == EXECUTABLE_SECTION_DYNSYM        ? 1
                            : section == EXECUTABLE_SECTION_SYMTAB      ? 1 + layout->symbol_local_count
                            : section == EXECUTABLE_SECTION_VERNEED     ? verneed_records
+                           : section == EXECUTABLE_SECTION_VERDEF     ? verdef_records
                            : section == EXECUTABLE_SECTION_RELA_IPLT ? layout->section_index[EXECUTABLE_SECTION_GOT]
                                                                        : 0,
                 .sh_addralign = placed->alignment,
@@ -2941,6 +2947,9 @@ struct ExecutableDynamicTotals
     uint64_t versions;
     uint64_t* library_versions;
     uint64_t verneed_files;
+    // .gnu.version_d's entries and .dynstr bytes of the libraries' version names (#5025).
+    uint32_t version_defs;
+    uint64_t version_name_bytes;
     uint64_t buckets;
     uint64_t bloom_words;
     uint32_t dynamic_entries;
@@ -5489,7 +5498,7 @@ static void executable_check_relocations(const Link* link, const ExecutableShare
 // DT_DEBUG (an executable's), the relocations' (.rela.dyn's, a static PIE's IRELATIVE ones among them, then .relr.dyn's), the
 // symbols' and strings', DT_GNU_HASH, the init and fini arrays', DT_INIT and DT_FINI, the versions', and DT_NULL. With
 // `entries` 0, only how many; otherwise their values from the layout, and DT_INIT's and DT_FINI's addresses.
-#define BUSTER_EXECUTABLE_MAX_DYNAMIC_ENTRIES 28
+#define BUSTER_EXECUTABLE_MAX_DYNAMIC_ENTRIES 30
 
 static uint32_t executable_dynamic_entries(const ExecutableLayout* layout, const ExecutableDynamicTotals* totals, uint64_t init, uint64_t fini, Elf64_Dyn* entries)
 {
@@ -5505,6 +5514,7 @@ static uint32_t executable_dynamic_entries(const ExecutableLayout* layout, const
     const uint64_t gnu_hash = sections != 0 ? base + sections[EXECUTABLE_SECTION_GNU_HASH].address : 0;
     const uint64_t versym = sections != 0 ? base + sections[EXECUTABLE_SECTION_VERSYM].address : 0;
     const uint64_t verneed = sections != 0 ? base + sections[EXECUTABLE_SECTION_VERNEED].address : 0;
+    const uint64_t verdef = sections != 0 ? base + sections[EXECUTABLE_SECTION_VERDEF].address : 0;
     const ExecutableSectionLayout* init_array = sections != 0 ? &sections[EXECUTABLE_SECTION_INIT_ARRAY] : 0;
     const ExecutableSectionLayout* fini_array = sections != 0 ? &sections[EXECUTABLE_SECTION_FINI_ARRAY] : 0;
     const Elf64_Dyn all[BUSTER_EXECUTABLE_MAX_DYNAMIC_ENTRIES] = {
@@ -5535,9 +5545,11 @@ static uint32_t executable_dynamic_entries(const ExecutableLayout* layout, const
         { .d_tag = totals->has_fini_array ? DT_FINI_ARRAYSZ : DT_NULL, .d_un.d_val = fini_array != 0 ? fini_array->size : 0 },
         { .d_tag = totals->has_init ? DT_INIT : DT_NULL, .d_un.d_ptr = init },
         { .d_tag = totals->has_fini ? DT_FINI : DT_NULL, .d_un.d_ptr = fini },
-        { .d_tag = totals->versions != 0 ? DT_VERSYM : DT_NULL, .d_un.d_ptr = versym },
+        { .d_tag = totals->versions != 0 || totals->version_defs != 0 ? DT_VERSYM : DT_NULL, .d_un.d_ptr = versym },
         { .d_tag = totals->versions != 0 ? DT_VERNEED : DT_NULL, .d_un.d_ptr = verneed },
         { .d_tag = totals->versions != 0 ? DT_VERNEEDNUM : DT_NULL, .d_un.d_val = totals->verneed_files },
+        { .d_tag = totals->version_defs != 0 ? DT_VERDEF : DT_NULL, .d_un.d_ptr = verdef },
+        { .d_tag = totals->version_defs != 0 ? DT_VERDEFNUM : DT_NULL, .d_un.d_val = totals->version_defs },
     };
     // The entries that apply, in order, then DT_NULL.
     uint32_t count = 0;
@@ -5742,6 +5754,8 @@ static void executable_dynamic_totals(const Link* link, const ExecutableShared* 
     totals->old_dtags = dynamic->old_dtags;
     totals->bind_now = dynamic->bind_now;
     totals->version_names = runpath + (dynamic->runpath.pointer != NULL ? dynamic->runpath.length + 1 : 0);
+    totals->version_defs = dynamic->version_def_count;
+    totals->version_name_bytes = version_name_bytes;
     totals->shared = dynamic->shared;
     totals->pie = shared->pie && !dynamic->shared;
     totals->flags_1 = (totals->pie ? DF_1_PIE : 0) | (totals->pie && totals->bind_now ? DF_1_NOW : 0) | dynamic->flags_1;
@@ -5757,10 +5771,18 @@ static void executable_dynamic_totals(const Link* link, const ExecutableShared* 
     bytes[EXECUTABLE_SECTION_INTERP] = dynamic->interpreter.length != 0 ? dynamic->interpreter.length + 1 : 0;
     bytes[EXECUTABLE_SECTION_ABI_NOTE] = dynamic->note.length;
     bytes[EXECUTABLE_SECTION_DYNSYM] = entries * sizeof(Elf64_Sym);
-    bytes[EXECUTABLE_SECTION_VERSYM] = totals->versions != 0 ? entries * sizeof(Elf64_Half) : 0;
+    bytes[EXECUTABLE_SECTION_VERSYM] = totals->versions != 0 || dynamic->version_def_count != 0 ? entries * sizeof(Elf64_Half) : 0;
     bytes[EXECUTABLE_SECTION_VERNEED] = totals->verneed_files * sizeof(Elf64_Verneed) + totals->versions * sizeof(Elf64_Vernaux);
+    uint64_t verdef_names = 0;
+    uint64_t verdef_auxiliaries = 0;
+    for (uint32_t d = 0; d < dynamic->version_def_count; d += 1)
+    {
+        verdef_names += dynamic->version_defs[d].name.length + 1 + (dynamic->version_defs[d].parent.length != 0 ? dynamic->version_defs[d].parent.length + 1 : 0);
+        verdef_auxiliaries += dynamic->version_defs[d].parent.length != 0 ? 2 : 1;
+    }
+    bytes[EXECUTABLE_SECTION_VERDEF] = dynamic->version_def_count * sizeof(Elf64_Verdef) + verdef_auxiliaries * sizeof(Elf64_Verdaux);
     bytes[EXECUTABLE_SECTION_GNU_HASH] = 16 + 8 * totals->bloom_words + 4 * totals->buckets + 4 * totals->exports;
-    bytes[EXECUTABLE_SECTION_DYNSTR] = totals->version_names + version_name_bytes;
+    bytes[EXECUTABLE_SECTION_DYNSTR] = totals->version_names + version_name_bytes + verdef_names;
     bytes[EXECUTABLE_SECTION_RELA_DYN] =
         (totals->got_relative + totals->got_symbolic + totals->got_tpoff + totals->abs64_relative + totals->abs64_symbolic + totals->irelatives +
          totals->tlsgd_relocations + (totals->tlsld ? 1 : 0) + totals->copies) * sizeof(Elf64_Rela);
@@ -5775,7 +5797,13 @@ static void executable_dynamic_totals(const Link* link, const ExecutableShared* 
 static void executable_number_versions(ExecutableShared* shared, const ExecutableDynamic* dynamic, uint32_t lanes)
 {
     memset(shared->version_numbers, 0, shared->version_limit * sizeof(uint16_t));
-    uint16_t number = 2;
+    // This output's own version definitions keep their indices (2..count, BASE 1) (#5025); the libraries'
+    // versions are numbered after them, in the same index space.
+    for (uint32_t d = 2; d <= dynamic->version_def_count; d += 1)
+    {
+        shared->version_numbers[d] = (uint16_t)d;
+    }
+    uint16_t number = dynamic->version_def_count != 0 ? (uint16_t)(dynamic->version_def_count + 1) : 2;
     for (uint32_t v = 0; v < dynamic->version_count; v += 1)
     {
         const uint16_t index = dynamic->versions[v].index;
@@ -7237,6 +7265,20 @@ static void executable_write_exports(const Link* link, ExecutableShared* shared,
 
 // Lane 0's part of the dynamic sections, but the exports' (executable_write_exports): .gnu.hash's header, the needed
 // libraries' and versions' names and .gnu.version_r, .interp, the ABI note and .dynamic.
+// The ELF hash of a version name (vd_hash/vna_hash), as the loader computes it.
+static uint32_t executable_elf_hash(String8 name)
+{
+    uint32_t hash = 0;
+    for (uint64_t i = 0; i < name.length; i += 1)
+    {
+        hash = (hash << 4) + (uint8_t)name.pointer[i];
+        const uint32_t high = hash & 0xf0000000u;
+        hash ^= high >> 24;
+        hash &= ~high;
+    }
+    return hash;
+}
+
 static bool executable_dynamic_sections(Link* link, ExecutableShared* shared, const ExecutableLayout* layout, const ExecutableDynamic* dynamic, const ExecutableDynamicTotals* totals)
 {
     const bool result = true;
@@ -7303,8 +7345,8 @@ static bool executable_dynamic_sections(Link* link, ExecutableShared* shared, co
         {
             const ExecutableVersion* version = &dynamic->versions[v];
             const uint16_t number = shared->version_numbers[version->index];
-            // The first time an index is given.
-            const bool needed = number != 0 && number == 2 + auxiliary;
+            // The first time an index is given (after this output's own version definitions, #5025).
+            const bool needed = number != 0 && number == (dynamic->version_def_count != 0 ? dynamic->version_def_count + 1 : 2) + auxiliary;
             if (needed)
             {
                 memcpy(dynstr + version_name, version->name.pointer, version->name.length);
@@ -7321,6 +7363,51 @@ static bool executable_dynamic_sections(Link* link, ExecutableShared* shared, co
                 memcpy(verneed + files * sizeof(Elf64_Verneed) + auxiliary * sizeof(Elf64_Vernaux), &entry, sizeof(entry));
                 version_name += version->name.length + 1;
                 auxiliary += 1;
+            }
+        }
+
+        // .gnu.version_d (#5025): each definition's entry, then name and parent auxiliaries after all entries.
+        // (vd_hash is the ELF hash of the name, as the loader computes it.)
+        if (dynamic->version_def_count != 0)
+        {
+            uint8_t* verdef = shared->section_bytes[EXECUTABLE_SECTION_VERDEF];
+            uint64_t first_auxiliary_at = (uint64_t)dynamic->version_def_count * sizeof(Elf64_Verdef);
+            uint32_t auxiliary_index = 0;
+            for (uint32_t d = 0; d < dynamic->version_def_count; d += 1)
+            {
+                const ExecutableVersionDef* definition = &dynamic->version_defs[d];
+                const bool has_parent = definition->parent.length != 0;
+                memcpy(dynstr + version_name, definition->name.pointer, definition->name.length);
+                dynstr[version_name + definition->name.length] = 0;
+                const uint32_t name_offset = (uint32_t)version_name;
+                version_name += definition->name.length + 1;
+                uint32_t parent_offset = 0;
+                if (has_parent)
+                {
+                    memcpy(dynstr + version_name, definition->parent.pointer, definition->parent.length);
+                    dynstr[version_name + definition->parent.length] = 0;
+                    parent_offset = (uint32_t)version_name;
+                    version_name += definition->parent.length + 1;
+                }
+                const Elf64_Verdef entry = {
+                    .vd_version = VER_DEF_CURRENT,
+                    .vd_flags = definition->flags,
+                    .vd_ndx = (uint16_t)(d + 1),
+                    .vd_cnt = (uint16_t)(has_parent ? 2 : 1),
+                    .vd_hash = executable_elf_hash(definition->name),
+                    .vd_aux = (uint32_t)(first_auxiliary_at + (uint64_t)auxiliary_index * sizeof(Elf64_Verdaux) - (uint64_t)d * sizeof(Elf64_Verdef)),
+                    .vd_next = d + 1 < dynamic->version_def_count ? sizeof(Elf64_Verdef) : 0,
+                };
+                memcpy(verdef + (uint64_t)d * sizeof(Elf64_Verdef), &entry, sizeof(entry));
+                const Elf64_Verdaux name_aux = { .vda_name = name_offset, .vda_next = has_parent ? sizeof(Elf64_Verdaux) : 0 };
+                memcpy(verdef + first_auxiliary_at + (uint64_t)auxiliary_index * sizeof(Elf64_Verdaux), &name_aux, sizeof(name_aux));
+                auxiliary_index += 1;
+                if (has_parent)
+                {
+                    const Elf64_Verdaux parent_aux = { .vda_name = parent_offset, .vda_next = 0 };
+                    memcpy(verdef + first_auxiliary_at + (uint64_t)auxiliary_index * sizeof(Elf64_Verdaux), &parent_aux, sizeof(parent_aux));
+                    auxiliary_index += 1;
+                }
             }
         }
 
@@ -7412,6 +7499,7 @@ static ExecutableShared* executable_allocate(Arena* arena, const Link* link, uin
         {
             limit = dynamic->versions[v].index >= limit ? dynamic->versions[v].index + 1u : limit;
         }
+        limit = dynamic->version_def_count + 1 > limit ? dynamic->version_def_count + 1 : limit;
         shared->version_limit = limit;
         shared->version_words = limit / 64 + 1;
         // A position-dependent executable has no RELATIVE relocation for RELR to hold, nor a need of its version.
@@ -7439,6 +7527,11 @@ static ExecutableShared* executable_allocate(Arena* arena, const Link* link, uin
             for (uint32_t v = 0; v < dynamic->version_count; v += 1)
             {
                 shared->version_numbers[dynamic->versions[v].index] = 1;
+            }
+            // This output's own version definitions are numbered already (#5025), for the counts' checks.
+            for (uint32_t d = 2; d <= dynamic->version_def_count; d += 1)
+            {
+                shared->version_numbers[d] = (uint16_t)d;
             }
         }
     }
@@ -10175,7 +10268,8 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
         ok && executable_lay_out(layout, shared->counts, lanes, got_slots + totals.ifunc_stubs + 2 * totals.tlsgd_pairs + (totals.tlsld ? 2 : 0), dynamic,
                                  shared->pie, dynamic || runtime, runtime, totals.linker_bytes, totals.linker_alignments, totals.linker_pieces, shared->note_names,
                                  options->max_page_size, options->common_page_size, options->noseparate_code, options->no_relro,
-                                 options->build_id_style == 1 ? 20 : options->build_id_style == 4 && options->build_id_length != 0 ? options->build_id_length : BUSTER_EXECUTABLE_BUILD_ID_BYTES);
+                                 options->build_id_style == 1 ? 20 : options->build_id_style == 4 && options->build_id_length != 0 ? options->build_id_length : BUSTER_EXECUTABLE_BUILD_ID_BYTES,
+                                 options->image_base, options->has_image_base);
     if (laid_out)
     {
         layout->executable_stack = options->executable_stack;
@@ -10248,7 +10342,8 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
     }
     if (ok && lane == 0)
     {
-        executable_write_headers(&shared->headers, layout, entry_atom != 0 ? link->atoms.address[entry_atom] + link->symbols.value[entry] : 0, (uint32_t)totals.verneed_files);
+        executable_write_headers(&shared->headers, layout, entry_atom != 0 ? link->atoms.address[entry_atom] + link->symbols.value[entry] : 0, (uint32_t)totals.verneed_files,
+                             (uint32_t)totals.version_defs);
     }
     lane_sync();
     ok = ok && !executable_any_failed(shared, EXECUTABLE_PHASE_SYMBOLS, lanes);
