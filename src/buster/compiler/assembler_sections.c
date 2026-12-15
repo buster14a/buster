@@ -484,6 +484,7 @@ static void asm_section_directive(AsmParser* parser, uint32_t token, uint32_t en
         section->class = zero ? (tls ? BUSTER_LINK_CLASS_TBSS : BUSTER_LINK_CLASS_BSS) :
                          object.type == SHT_X86_64_UNWIND ? BUSTER_LINK_CLASS_EH_FRAME :
                          object.type == SHT_INIT_ARRAY ? BUSTER_LINK_CLASS_INIT_ARRAY : object.type == SHT_FINI_ARRAY ? BUSTER_LINK_CLASS_FINI_ARRAY :
+                         object.type == SHT_PREINIT_ARRAY ? BUSTER_LINK_CLASS_PREINIT_ARRAY :
                          executable ? BUSTER_LINK_CLASS_TEXT : tls ? BUSTER_LINK_CLASS_TDATA :
                          (object.flags & SHF_WRITE) != 0 ? BUSTER_LINK_CLASS_DATA :
                          (object.flags & SHF_STRINGS) != 0 && object.entry_size == 1 ? BUSTER_LINK_CLASS_STRINGS : BUSTER_LINK_CLASS_RODATA;

@@ -162,7 +162,7 @@ list_runs()
         endpoint+="&created=<=$upper"
     fi
     if request "$key" "$endpoint" && jq -e '.workflow_runs | type == "array"' "$output/$key.json" > /dev/null; then
-        jq -c --arg workflow "$workflow" --argjson limit "$run_limit" '.workflow_runs[:$limit][] | . + {collection_workflow:$workflow}' "$output/$key.json" >> "$work/selected.jsonl"
+        jq -c --arg workflow "$workflow" --arg cohort "$workflow/$event/$window" --argjson limit "$run_limit" '.workflow_runs[:$limit][] | . + {collection_workflow:$workflow,collection_cohort:$cohort}' "$output/$key.json" >> "$work/selected.jsonl"
         count=$(jq '.workflow_runs | length' "$output/$key.json")
         total=$(jq -r '.total_count // "unknown"' "$output/$key.json")
         note "$workflow/$event/$window" "Sample: latest $count of $total runs returned, limit $run_limit, created filter $lower to $upper; jobs and attempts have their own completeness flags."
@@ -180,7 +180,13 @@ for workflow in $workflows; do
     done
 done
 # Duplicate run IDs from malformed/repeated lists are not silently weighted.
-jq -s 'group_by(.id) | map(max_by(.run_attempt, .updated_at)) | sort_by(.collection_workflow, .created_at, .id)' "$work/selected.jsonl" > "$output/selected-runs.json"
+# Expansion shares the request/time budget sample by sample (#5150): the
+# newest run of every workflow/event/window cohort first, then each cohort's
+# second newest, and so on. An exhausted budget leaves every cohort partly
+# read instead of spending it all on the oldest runs of the first cohorts.
+jq -s 'group_by(.id) | map(max_by(.run_attempt, .updated_at))
+    | group_by(.collection_cohort) | map(sort_by(.created_at, .id) | reverse | to_entries | map(.value + {collection_rank:.key})) | add // []
+    | sort_by(.collection_rank, .collection_cohort, .id)' "$work/selected.jsonl" > "$output/selected-runs.json"
 listed=$(wc -l < "$work/selected.jsonl")
 unique=$(jq 'length' "$output/selected-runs.json")
 [[ "$listed" -eq "$unique" ]] || note run-list 'Repeated run IDs were de-duplicated before collection.'

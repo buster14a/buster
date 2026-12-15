@@ -60,12 +60,16 @@ typedef enum ForeignDriverTestFixture
     FOREIGN_DRIVER_TEST_TAB_MID,
     FOREIGN_DRIVER_TEST_TAB_END,
     FOREIGN_DRIVER_TEST_TAB_MAIN,
+    FOREIGN_DRIVER_TEST_DATA_A,
+    FOREIGN_DRIVER_TEST_DATA_B,
+    FOREIGN_DRIVER_TEST_DATA_MAIN,
     FOREIGN_DRIVER_TEST_PROPERTY_CET,
     FOREIGN_DRIVER_TEST_BIGALIGN,
     FOREIGN_DRIVER_TEST_SYMVER_DEF,
     FOREIGN_DRIVER_TEST_AWX,
     FOREIGN_DRIVER_TEST_AT_LMA,
     FOREIGN_DRIVER_TEST_NOTE,
+    FOREIGN_DRIVER_TEST_PREINIT,
     FOREIGN_DRIVER_TEST_DEFSYM_MAIN,
     FOREIGN_DRIVER_TEST_DEFSYM_LIB,
     FOREIGN_DRIVER_TEST_TLSDEF,
@@ -172,6 +176,24 @@ static const ForeignDriverTestSource foreign_driver_test_sources[FOREIGN_DRIVER_
                 "3:\nmov $19,%edi\n4:\nmov $60,%eax\nsyscall\n.size _start,.-_start\n"
                 ".section .note.GNU-stack,\"\",@progbits\n",
     },
+    // A standard section's end label (#5049): DATA_A's one byte ends at lab_a_end, DATA_B's section is
+    // 64-aligned at lab_b_start; link order must keep lab_a_end below lab_b_start, or DATA_MAIN exits 19.
+    [FOREIGN_DRIVER_TEST_DATA_A] = {
+        .name = "fdriver_data_a",
+        .text = ".data\n.byte 1\n.globl lab_a_end\nlab_a_end:\n",
+    },
+    [FOREIGN_DRIVER_TEST_DATA_B] = {
+        .name = "fdriver_data_b",
+        .text = ".data\n.p2align 6\n.globl lab_b_start\nlab_b_start:\n.quad 7\n",
+    },
+    [FOREIGN_DRIVER_TEST_DATA_MAIN] = {
+        .name = "fdriver_data_main",
+        .text = ".section .text.start,\"ax\",@progbits\n.globl _start\n.type _start,@function\n_start:\n"
+                "lea lab_a_end(%rip),%rax\nlea lab_b_start(%rip),%rbx\ncmp %rbx,%rax\njae 1f\n"
+                "mov %rbx,%rcx\nand $63,%rcx\ntest %rcx,%rcx\njne 1f\nmov $42,%edi\njmp 2f\n"
+                "1:\nmov $19,%edi\n2:\nmov $60,%eax\nsyscall\n.size _start,.-_start\n"
+                ".section .note.GNU-stack,\"\",@progbits\n",
+    },
     // A CET property note (#5024): FEATURE_1_AND (IBT|SHSTK), ISA_1_NEEDED (all levels), FEATURE_1_USED.
     [FOREIGN_DRIVER_TEST_PROPERTY_CET] = {
         .name = "fdriver_property_cet",
@@ -234,6 +256,22 @@ static const ForeignDriverTestSource foreign_driver_test_sources[FOREIGN_DRIVER_
                 ".section .note.GNU-stack,\"x\",@progbits\n",
     },
     // An allocated note's defined global (#4993): _start exits 42 iff its address resolves and reads back.
+    // A .preinit_array entry (buster#5027): _start walks __preinit_array_start..end itself (proving the bounds in
+    // every kind, with no startup to do it), then exits 42 only if the entry ran and set the variable. In a dynamic
+    // executable the loader runs it first (DT_PREINIT_ARRAY); running it again is harmless.
+    [FOREIGN_DRIVER_TEST_PREINIT] = {
+        .name = "fdriver_preinit",
+        .text = ".section .text.start,\"ax\",@progbits\n.globl _start\n.type _start,@function\n_start:\n"
+                "lea __preinit_array_start(%rip),%rbx\nlea __preinit_array_end(%rip),%rcx\n"
+                "1:\ncmp %rcx,%rbx\njae 2f\ncall *(%rbx)\nadd $8,%rbx\njmp 1b\n"
+                "2:\ncmpq $1,pre_var(%rip)\njne 3f\nmov $42,%edi\njmp 4f\n"
+                "3:\nmov $1,%edi\n4:\nmov $60,%eax\nsyscall\n.size _start,.-_start\n"
+                ".section .text.pre_fn,\"ax\",@progbits\n.globl pre_fn\n.type pre_fn,@function\npre_fn:\n"
+                "movq $1,pre_var(%rip)\nret\n.size pre_fn,.-pre_fn\n"
+                ".section .preinit_array,\"aw\",@preinit_array\n.quad pre_fn\n"
+                ".data\n.globl pre_var\npre_var:\n.quad 0\n"
+                ".section .note.GNU-stack,\"\",@progbits\n",
+    },
     // A shared library whose entry calls a local and a hidden IFUNC (#5026): each resolver returns its real
     // function (21), so lib_entry returns 42 through the IRELATIVE slots.
     [FOREIGN_DRIVER_TEST_IFUNC_LIB] = {
@@ -2979,6 +3017,52 @@ static void foreign_driver_test_exit(ForeignTestTally* tally, const char* direct
     }
 }
 
+// .preinit_array (buster#5027): collected before .init_array in every executable kind, bounded by
+// __preinit_array_start/end, rooted under section GC, and refused in a shared library as GNU ld refuses it.
+static void foreign_driver_test_preinit(ForeignTestTally* tally, const char* directory, ForeignDriverTestFiles* files, Arena* arena)
+{
+    {
+        char* arguments[] = {
+            files->objects[FOREIGN_DRIVER_TEST_PREINIT],
+        };
+        foreign_driver_test_invoke(tally, directory, "preinit_static", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+    }
+    // No static-PIE case here: a crt-less static PIE has no startup to apply the entry's RELATIVE relocation
+    // before _start walks it (with crt1.o it runs; verified end to end, #5027).
+    {
+        char* arguments[] = {
+            (char*)"-pie",
+            files->objects[FOREIGN_DRIVER_TEST_PREINIT],
+        };
+        foreign_driver_test_invoke(tally, directory, "preinit_pie", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+    }
+    {
+        char* arguments[] = {
+            (char*)"-no-pie",
+            files->objects[FOREIGN_DRIVER_TEST_PREINIT],
+        };
+        foreign_driver_test_invoke(tally, directory, "preinit_no_pie", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+    }
+    {
+        char* arguments[] = {
+            (char*)"--gc-sections",
+            files->objects[FOREIGN_DRIVER_TEST_PREINIT],
+        };
+        foreign_driver_test_invoke(tally, directory, "preinit_gc", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+    }
+    {
+        char* arguments[] = {
+            (char*)"-shared",
+            files->objects[FOREIGN_DRIVER_TEST_PREINIT],
+        };
+        const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "preinit_shared", arguments, BUSTER_ARRAY_LENGTH(arguments), arena);
+        foreign_test_expect(tally,
+                            foreign_driver_test_contains(diagnostic, "DT_PREINIT_ARRAY in shared object") &&
+                                foreign_driver_test_contains(diagnostic, files->objects[FOREIGN_DRIVER_TEST_PREINIT]),
+                            "a .preinit_array in a shared library is refused by input", diagnostic.pointer);
+    }
+}
+
 // Local and hidden IFUNCs in a shared library (#5026): stubs with IRELATIVE slots the loader applies, at every
 // lane count the conversion is driven with here (default and 3).
 static void foreign_driver_test_shared_ifunc(ForeignTestTally* tally, const char* directory, ForeignDriverTestFiles* files, Arena* arena)
@@ -4842,6 +4926,15 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
             files->objects[FOREIGN_DRIVER_TEST_TAB_END],
         };
         foreign_driver_test_invoke(tally, directory, "link_order_table", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+        // The same link order in a standard section (#5049): DATA_A's end label stays below DATA_B's
+        // 64-aligned start, or the iteration's exit is 19, not 42.
+        char* data_arguments[] = {
+            (char*)"-static",
+            files->objects[FOREIGN_DRIVER_TEST_DATA_MAIN],
+            files->objects[FOREIGN_DRIVER_TEST_DATA_A],
+            files->objects[FOREIGN_DRIVER_TEST_DATA_B],
+        };
+        foreign_driver_test_invoke(tally, directory, "link_order_data", "-o", data_arguments, BUSTER_ARRAY_LENGTH(data_arguments), true, 42, arena);
     }
     {
         // A writable+executable section is refused naming the section and its input (#5022), never
@@ -7163,6 +7256,7 @@ static bool foreign_driver_test(const char* directory, Arena* arena, bool cross_
         foreign_driver_test_exit(&tally, directory, &files, arena);
         foreign_driver_test_strings(&tally, directory, &files, arena);
         foreign_driver_test_dynamic(&tally, directory, &files, arena, system, runtime.loader_path);
+        foreign_driver_test_preinit(&tally, directory, &files, arena);
         foreign_driver_test_shared_ifunc(&tally, directory, &files, arena);
         foreign_driver_test_warnings(&tally, directory, &files, arena);
         foreign_driver_test_single_dash(&tally, directory, &files, arena);
