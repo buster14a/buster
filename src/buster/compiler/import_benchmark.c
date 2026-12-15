@@ -402,7 +402,8 @@ static bool import_benchmark_file(ImportBenchmarkFile kind, const char* name, St
 
 // The table the exports' index replaced, for comparison: open addressing with linear probing, two slots per export
 // rounded up to a power of two, each an export's index plus 1, filled one export at a time, a name exported twice
-// keeping its first entry.
+// keeping its first entry. A non-default-version export (the versym hidden bit, #4949) is left out, as
+// import_library_find skips it: an unversioned lookup takes a default version only.
 typedef struct ImportBenchmarkTable ImportBenchmarkTable;
 struct ImportBenchmarkTable
 {
@@ -426,7 +427,7 @@ static bool import_benchmark_table_build(ImportBenchmarkTable* table, const Impo
         for (uint32_t i = 0; i < exports->count; i += 1)
         {
             uint64_t slot = exports->hash[i] & table->mask;
-            bool duplicate = false;
+            bool duplicate = (exports->version[i] & 0x8000) != 0;
             while (table->slots[slot] != 0 && !duplicate)
             {
                 const uint32_t other = table->slots[slot] - 1;
@@ -454,25 +455,39 @@ static uint32_t import_benchmark_table_find(const ImportBenchmarkTable* table, c
     return result;
 }
 
+// The name of lookup i: the exports' names, then the references'.
+static void import_benchmark_lookup(const ImportLibrary* library, uint32_t i, const uint8_t** name, uint32_t* length, uint64_t* hash)
+{
+    const ImportExports* exports = &library->exports;
+    const ImportReferences* references = &library->references;
+    const bool export = i < exports->count;
+    const uint32_t r = i - (export ? 0 : exports->count);
+    *name = export ? exports->name[i] : references->name[r];
+    *length = export ? exports->length[i] : references->length[r];
+    *hash = export ? exports->hash[i] : references->hash[r];
+}
+
 // The exports' index against the table: each built, then looked up for every export's name and every reference's;
-// both must find the same.
+// both must find the same. A failure says which: the library doesn't read, a build fails, or the first lookup whose
+// answers differ, with both answers.
 static bool import_benchmark_index(const char* name, String8 bytes, int cycles_counter, int instructions_counter, Arena* arena)
 {
     const uint64_t position = arena->length;
     ImportLibrary library;
-    bool result = import_library(&library, bytes, arena).error == IMPORT_ERROR_NONE;
+    const bool read = import_library(&library, bytes, arena).error == IMPORT_ERROR_NONE;
     const ImportExports* exports = &library.exports;
-    const ImportReferences* references = &library.references;
-    const uint32_t lookups = result ? exports->count + references->count : 0;
+    const uint32_t lookups = read ? exports->count + library.references.count : 0;
     const uint64_t built = arena->length;
     uint64_t nanoseconds[4][BUSTER_IMPORT_BENCHMARK_RUNS];
     uint64_t cycles[4][BUSTER_IMPORT_BENCHMARK_RUNS];
     uint64_t instructions[4][BUSTER_IMPORT_BENCHMARK_RUNS];
-    for (uint32_t run = 0; result && run < BUSTER_IMPORT_BENCHMARK_RUNS; run += 1)
+    bool builds = read;
+    bool agree = true;
+    ImportBenchmarkTable table = { 0 };
+    for (uint32_t run = 0; builds && agree && run < BUSTER_IMPORT_BENCHMARK_RUNS; run += 1)
     {
-        ImportBenchmarkTable table;
         uint64_t found[2] = { 0 };
-        for (uint32_t step = 0; result && step < 4; step += 1)
+        for (uint32_t step = 0; builds && step < 4; step += 1)
         {
             const uint64_t cycles_before = import_benchmark_count(cycles_counter);
             const uint64_t instructions_before = import_benchmark_count(instructions_counter);
@@ -480,21 +495,20 @@ static bool import_benchmark_index(const char* name, String8 bytes, int cycles_c
             if (step == 0)
             {
                 arena_pop_to(arena, built);
-                result = import_library_index(&library, arena);
+                builds = import_library_index(&library, arena);
             }
             else if (step == 1)
             {
-                result = import_benchmark_table_build(&table, exports, arena);
+                builds = import_benchmark_table_build(&table, exports, arena);
             }
             else
             {
                 for (uint32_t i = 0; i < lookups; i += 1)
                 {
-                    const bool export = i < exports->count;
-                    const uint32_t r = i - (export ? 0 : exports->count);
-                    const uint8_t* bytes_of = export ? exports->name[i] : references->name[r];
-                    const uint32_t length = export ? exports->length[i] : references->length[r];
-                    const uint64_t hash = export ? exports->hash[i] : references->hash[r];
+                    const uint8_t* bytes_of;
+                    uint32_t length;
+                    uint64_t hash;
+                    import_benchmark_lookup(&library, i, &bytes_of, &length, &hash);
                     found[step - 2] += step == 2 ? import_library_find(&library, bytes_of, length, hash) : import_benchmark_table_find(&table, exports, bytes_of, length, hash);
                 }
             }
@@ -503,8 +517,9 @@ static bool import_benchmark_index(const char* name, String8 bytes, int cycles_c
             instructions[step][run] = import_benchmark_count(instructions_counter) - instructions_before;
             nanoseconds[step][run] = end - start;
         }
-        result = result && found[0] == found[1];
+        agree = !builds || found[0] == found[1];
     }
+    const bool result = builds && agree;
     if (result)
     {
         printf("%s's exports' index: %u exports, %u lookups\n", name, exports->count, lookups);
@@ -513,9 +528,38 @@ static bool import_benchmark_index(const char* name, String8 bytes, int cycles_c
         import_benchmark_print("index: lookups", nanoseconds[2], cycles[2], instructions[2], lookups, "lookup");
         import_benchmark_print("table: lookups", nanoseconds[3], cycles[3], instructions[3], lookups, "lookup");
     }
+    else if (!read)
+    {
+        printf("%s's exports' index: the library doesn't read\n", name);
+    }
+    else if (!builds)
+    {
+        printf("%s's exports' index: the index or the table can't be built\n", name);
+    }
     else
     {
-        printf("%s's exports' index: the index and the table disagree, or the library doesn't read\n", name);
+        // The first lookup whose answers differ: each answer is an export's index plus 1, or 0 for none.
+        uint32_t first = lookups;
+        uint32_t answers[2] = { 0 };
+        for (uint32_t i = 0; first == lookups && i < lookups; i += 1)
+        {
+            const uint8_t* bytes_of;
+            uint32_t length;
+            uint64_t hash;
+            import_benchmark_lookup(&library, i, &bytes_of, &length, &hash);
+            answers[0] = import_library_find(&library, bytes_of, length, hash);
+            answers[1] = import_benchmark_table_find(&table, exports, bytes_of, length, hash);
+            first = answers[0] != answers[1] ? i : lookups;
+        }
+        const uint8_t* bytes_of = (const uint8_t*)"";
+        uint32_t length = 0;
+        uint64_t hash = 0;
+        if (first != lookups)
+        {
+            import_benchmark_lookup(&library, first, &bytes_of, &length, &hash);
+        }
+        printf("%s's exports' index: the index and the table disagree at lookup %u (%s) of %u, '%.*s': the index finds %u, the table %u (an export's index plus 1, 0 for none)\n",
+               name, first, first < exports->count ? "an export's name" : "a reference's name", lookups, (int)length, (const char*)bytes_of, answers[0], answers[1]);
     }
     arena_pop_to(arena, position);
     return result;
