@@ -2837,10 +2837,10 @@ static int foreign_driver_link(ForeignDriverRun* run)
         }
     }
     ends[FOREIGN_DRIVER_STAGE_RESOLVE] = foreign_driver_now();
+    // The BASE version definition's name (#5025): the soname, else the output's file name.
+    String8 version_base = driver.soname;
     if (succeeded && !driver.help)
     {
-        // The BASE version definition's name (#5025): the soname, else the output's file name.
-        String8 version_base = driver.soname;
         if (version_base.length == 0)
         {
             const char* base = driver.output.pointer + driver.output.length;
@@ -2877,6 +2877,9 @@ static int foreign_driver_link(ForeignDriverRun* run)
                 driver.version_node_count = driver.script->version_count;
             }
         }
+    }
+    if (succeeded && !driver.help)
+    {
         const ForeignLinkOptions options = {
             .entry = driver.relink ? (String8){ 0 } : driver.entry,
             .relink = driver.relink,

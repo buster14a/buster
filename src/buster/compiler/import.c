@@ -511,35 +511,47 @@ static ImportResult import_elf32_normalize(String8 bytes, uint16_t type, Arena* 
                             header.e_ident[EI_CLASS] == ELFCLASS32 && header.e_ident[EI_DATA] == ELFDATA2LSB &&
                             header.e_ident[EI_VERSION] == EV_CURRENT && header.e_type == type && header.e_machine == EM_386 &&
                             header.e_version == EV_CURRENT;
+    uint64_t count = 0;
+    uint64_t phnum = 0;
     if (!identified || header.e_shoff == 0 || header.e_shentsize != sizeof(Elf32_Shdr) ||
         !import_within(bytes.length, header.e_shoff, sizeof(Elf32_Shdr)))
     {
-        return import_fail(IMPORT_ERROR_FORMAT, 0);
+        result = import_fail(IMPORT_ERROR_FORMAT, 0);
     }
-    Elf32_Shdr first;
-    memcpy(&first, bytes.pointer + header.e_shoff, sizeof(first));
-    const uint64_t count = header.e_shnum != 0 ? header.e_shnum : first.sh_size;
-    const uint64_t phnum = header.e_phnum != PN_XNUM ? header.e_phnum : first.sh_info;
-    if (count == 0 || count > UINT32_MAX || !import_within(bytes.length, header.e_shoff, count * sizeof(Elf32_Shdr)) ||
-        (phnum != 0 && (header.e_phentsize != sizeof(Elf32_Phdr) || !import_within(bytes.length, header.e_phoff, phnum * sizeof(Elf32_Phdr)))))
+    else
     {
-        return import_fail(IMPORT_ERROR_BOUNDS, offsetof(Elf32_Ehdr, e_shnum));
+        Elf32_Shdr first;
+        memcpy(&first, bytes.pointer + header.e_shoff, sizeof(first));
+        count = header.e_shnum != 0 ? header.e_shnum : first.sh_size;
+        phnum = header.e_phnum != PN_XNUM ? header.e_phnum : first.sh_info;
+        if (count == 0 || count > UINT32_MAX || !import_within(bytes.length, header.e_shoff, count * sizeof(Elf32_Shdr)) ||
+            (phnum != 0 && (header.e_phentsize != sizeof(Elf32_Phdr) || !import_within(bytes.length, header.e_phoff, phnum * sizeof(Elf32_Phdr)))))
+        {
+            result = import_fail(IMPORT_ERROR_BOUNDS, offsetof(Elf32_Ehdr, e_shnum));
+            count = 0;
+        }
     }
-    Elf32_Shdr* sections = arena_push(arena, count * sizeof(Elf32_Shdr), 8);
-    if (sections == NULL)
-    {
-        return import_fail(IMPORT_ERROR_MEMORY, 0);
-    }
-    memcpy(sections, bytes.pointer + header.e_shoff, count * sizeof(Elf32_Shdr));
+    Elf32_Shdr* sections = NULL;
+    uint64_t* offsets = NULL;
+    uint64_t* sizes = NULL;
     // The normalized layout: header, program headers, contents in section order, section headers last.
     uint64_t cursor = sizeof(Elf64_Ehdr) + phnum * sizeof(Elf64_Phdr);
-    uint64_t* offsets = arena_push(arena, count * sizeof(uint64_t), 8);
-    uint64_t* sizes = arena_push(arena, count * sizeof(uint64_t), 8);
-    if (offsets == NULL || sizes == NULL)
+    if (result.error == IMPORT_ERROR_NONE)
     {
-        return import_fail(IMPORT_ERROR_MEMORY, 0);
+        sections = arena_push(arena, count * sizeof(Elf32_Shdr), 8);
+        offsets = arena_push(arena, count * sizeof(uint64_t), 8);
+        sizes = arena_push(arena, count * sizeof(uint64_t), 8);
+        if (sections == NULL || offsets == NULL || sizes == NULL)
+        {
+            result = import_fail(IMPORT_ERROR_MEMORY, 0);
+            count = 0;
+        }
+        else
+        {
+            memcpy(sections, bytes.pointer + header.e_shoff, count * sizeof(Elf32_Shdr));
+        }
     }
-    for (uint64_t i = 0; i < count; i += 1)
+    for (uint64_t i = 0; i < count && result.error == IMPORT_ERROR_NONE; i += 1)
     {
         const Elf32_Shdr* section = &sections[i];
         uint64_t size = section->sh_size;
@@ -547,7 +559,7 @@ static ImportResult import_elf32_normalize(String8 bytes, uint16_t type, Arena* 
         {
             if (section->sh_entsize != sizeof(Elf32_Sym) || size % sizeof(Elf32_Sym) != 0)
             {
-                return import_fail(IMPORT_ERROR_FORMAT, header.e_shoff + i * sizeof(Elf32_Shdr));
+                result = import_fail(IMPORT_ERROR_FORMAT, header.e_shoff + i * sizeof(Elf32_Shdr));
             }
             size = size / sizeof(Elf32_Sym) * sizeof(Elf64_Sym);
         }
@@ -555,7 +567,7 @@ static ImportResult import_elf32_normalize(String8 bytes, uint16_t type, Arena* 
         {
             if (section->sh_entsize != sizeof(Elf32_Rela) || size % sizeof(Elf32_Rela) != 0)
             {
-                return import_fail(IMPORT_ERROR_FORMAT, header.e_shoff + i * sizeof(Elf32_Shdr));
+                result = import_fail(IMPORT_ERROR_FORMAT, header.e_shoff + i * sizeof(Elf32_Shdr));
             }
             size = size / sizeof(Elf32_Rela) * sizeof(Elf64_Rela);
         }
@@ -564,7 +576,7 @@ static ImportResult import_elf32_normalize(String8 bytes, uint16_t type, Arena* 
             // i386 files carry SHT_REL: widened below to RELA with each entry's addend read from its field.
             if (section->sh_entsize != sizeof(Elf32_Rel) || size % sizeof(Elf32_Rel) != 0)
             {
-                return import_fail(IMPORT_ERROR_FORMAT, header.e_shoff + i * sizeof(Elf32_Shdr));
+                result = import_fail(IMPORT_ERROR_FORMAT, header.e_shoff + i * sizeof(Elf32_Shdr));
             }
             size = size / sizeof(Elf32_Rel) * sizeof(Elf64_Rela);
         }
@@ -584,76 +596,79 @@ static ImportResult import_elf32_normalize(String8 bytes, uint16_t type, Arena* 
                 result = import_fail(IMPORT_ERROR_UNSUPPORTED, header.e_shoff + i * sizeof(Elf32_Shdr));
                 result.section = (uint32_t)i;
                 result.type = chdr.ch_type;
-                return result;
             }
-            if (chdr.ch_size > bytes.length * 64 + 1048576)
+            else if (chdr.ch_size > bytes.length * 64 + 1048576)
             {
                 result = import_fail(IMPORT_ERROR_BOUNDS, header.e_shoff + i * sizeof(Elf32_Shdr));
                 result.section = (uint32_t)i;
-                return result;
             }
             size = chdr.ch_size;
         }
-        if (section->sh_type != SHT_NOBITS && !import_within(bytes.length, section->sh_offset, section->sh_size))
+        if (result.error == IMPORT_ERROR_NONE && section->sh_type != SHT_NOBITS && !import_within(bytes.length, section->sh_offset, section->sh_size))
         {
             result = import_fail(IMPORT_ERROR_BOUNDS, header.e_shoff + i * sizeof(Elf32_Shdr));
             result.section = (uint32_t)i;
-            return result;
         }
         sizes[i] = size;
-        if (i == 0)
+        offsets[i] = 0;
+        if (i != 0)
         {
-            offsets[i] = 0;
-            continue;
+            cursor = (cursor + 7) & ~(uint64_t)7;
+            offsets[i] = cursor;
         }
-        cursor = (cursor + 7) & ~(uint64_t)7;
-        offsets[i] = cursor;
-        if (section->sh_type != SHT_NOBITS)
+        if (i != 0 && section->sh_type != SHT_NOBITS)
         {
             cursor += size;
         }
     }
     const uint64_t shoff = (cursor + 7) & ~(uint64_t)7;
     const uint64_t total = shoff + count * sizeof(Elf64_Shdr);
-    uint8_t* buffer = arena_push(arena, total, 8);
-    if (buffer == NULL)
+    uint8_t* buffer = NULL;
+    if (result.error == IMPORT_ERROR_NONE)
     {
-        return import_fail(IMPORT_ERROR_MEMORY, 0);
+        buffer = arena_push(arena, total, 8);
+        if (buffer == NULL)
+        {
+            result = import_fail(IMPORT_ERROR_MEMORY, 0);
+        }
     }
-    memset(buffer, 0, total);
-    Elf64_Ehdr out;
-    memset(&out, 0, sizeof(out));
-    memcpy(out.e_ident, header.e_ident, EI_NIDENT);
-    out.e_ident[EI_CLASS] = ELFCLASS64;
-    out.e_type = header.e_type;
-    out.e_machine = EM_X86_64;
-    out.e_version = EV_CURRENT;
-    out.e_entry = header.e_entry;
-    out.e_phoff = phnum != 0 ? sizeof(Elf64_Ehdr) : 0;
-    out.e_shoff = shoff;
-    out.e_flags = header.e_flags;
-    out.e_ehsize = sizeof(Elf64_Ehdr);
-    out.e_phentsize = phnum != 0 ? sizeof(Elf64_Phdr) : 0;
-    out.e_phnum = phnum < PN_XNUM ? (uint16_t)phnum : PN_XNUM;
-    out.e_shentsize = sizeof(Elf64_Shdr);
-    out.e_shnum = count < SHN_LORESERVE ? (uint16_t)count : 0;
-    out.e_shstrndx = header.e_shstrndx;
-    memcpy(buffer, &out, sizeof(out));
-    for (uint64_t i = 0; i < phnum; i += 1)
+    if (result.error == IMPORT_ERROR_NONE)
     {
-        Elf32_Phdr phdr;
-        memcpy(&phdr, bytes.pointer + header.e_phoff + i * sizeof(Elf32_Phdr), sizeof(phdr));
-        Elf64_Phdr converted = {
-            .p_type = phdr.p_type,
-            .p_flags = phdr.p_flags,
-            .p_offset = phdr.p_offset,
-            .p_vaddr = phdr.p_vaddr,
-            .p_paddr = phdr.p_paddr,
-            .p_filesz = phdr.p_filesz,
-            .p_memsz = phdr.p_memsz,
-            .p_align = phdr.p_align,
-        };
-        memcpy(buffer + sizeof(Elf64_Ehdr) + i * sizeof(Elf64_Phdr), &converted, sizeof(converted));
+        memset(buffer, 0, total);
+        Elf64_Ehdr out;
+        memset(&out, 0, sizeof(out));
+        memcpy(out.e_ident, header.e_ident, EI_NIDENT);
+        out.e_ident[EI_CLASS] = ELFCLASS64;
+        out.e_type = header.e_type;
+        out.e_machine = EM_X86_64;
+        out.e_version = EV_CURRENT;
+        out.e_entry = header.e_entry;
+        out.e_phoff = phnum != 0 ? sizeof(Elf64_Ehdr) : 0;
+        out.e_shoff = shoff;
+        out.e_flags = header.e_flags;
+        out.e_ehsize = sizeof(Elf64_Ehdr);
+        out.e_phentsize = phnum != 0 ? sizeof(Elf64_Phdr) : 0;
+        out.e_phnum = phnum < PN_XNUM ? (uint16_t)phnum : PN_XNUM;
+        out.e_shentsize = sizeof(Elf64_Shdr);
+        out.e_shnum = count < SHN_LORESERVE ? (uint16_t)count : 0;
+        out.e_shstrndx = header.e_shstrndx;
+        memcpy(buffer, &out, sizeof(out));
+        for (uint64_t i = 0; i < phnum; i += 1)
+        {
+            Elf32_Phdr phdr;
+            memcpy(&phdr, bytes.pointer + header.e_phoff + i * sizeof(Elf32_Phdr), sizeof(phdr));
+            Elf64_Phdr converted = {
+                .p_type = phdr.p_type,
+                .p_flags = phdr.p_flags,
+                .p_offset = phdr.p_offset,
+                .p_vaddr = phdr.p_vaddr,
+                .p_paddr = phdr.p_paddr,
+                .p_filesz = phdr.p_filesz,
+                .p_memsz = phdr.p_memsz,
+                .p_align = phdr.p_align,
+            };
+            memcpy(buffer + sizeof(Elf64_Ehdr) + i * sizeof(Elf64_Phdr), &converted, sizeof(converted));
+        }
     }
     for (uint64_t i = 1; i < count && result.error == IMPORT_ERROR_NONE; i += 1)
     {
@@ -802,23 +817,12 @@ static ImportResult import_elf32_normalize(String8 bytes, uint16_t type, Arena* 
     return result;
 }
 
-static ImportResult import_elf_header(ImportElf* elf, String8 bytes, uint16_t type, uint32_t* names, Arena* arena)
+static ImportResult import_elf64_header(ImportElf* elf, String8 bytes, uint16_t type, uint32_t* names)
 {
     ImportResult result = { 0 };
     *elf = (ImportElf){ 0 };
     *names = 0;
     elf->bytes = bytes;
-    if (bytes.length > EI_CLASS && bytes.pointer[EI_CLASS] == ELFCLASS32)
-    {
-        String8 normalized = { 0 };
-        result = arena != NULL ? import_elf32_normalize(bytes, type, arena, &normalized) : import_fail(IMPORT_ERROR_FORMAT, 0);
-        if (result.error == IMPORT_ERROR_NONE)
-        {
-            result = import_elf_header(elf, normalized, type, names, arena);
-            elf->is32 = true;
-        }
-        return result;
-    }
     const bool header_fits = bytes.length >= sizeof(Elf64_Ehdr);
     // The header's fields are read from the file's bytes, and no copy of it is kept: read back from one in *elf, each
     // field waited for the 64-byte store that had copied it there (docs/commands/import.md).
@@ -853,6 +857,30 @@ static ImportResult import_elf_header(ImportElf* elf, String8 bytes, uint16_t ty
         {
             elf->section_count = (uint32_t)count;
         }
+    }
+    return result;
+}
+
+// An ELF file's header, an ELF32 one read through its ELF64 normalization (in `arena`, which it needs).
+static ImportResult import_elf_header(ImportElf* elf, String8 bytes, uint16_t type, uint32_t* names, Arena* arena)
+{
+    ImportResult result = { 0 };
+    if (bytes.length > EI_CLASS && bytes.pointer[EI_CLASS] == ELFCLASS32)
+    {
+        *elf = (ImportElf){ 0 };
+        *names = 0;
+        elf->bytes = bytes;
+        String8 normalized = { 0 };
+        result = arena != NULL ? import_elf32_normalize(bytes, type, arena, &normalized) : import_fail(IMPORT_ERROR_FORMAT, 0);
+        if (result.error == IMPORT_ERROR_NONE)
+        {
+            result = import_elf64_header(elf, normalized, type, names);
+            elf->is32 = true;
+        }
+    }
+    else
+    {
+        result = import_elf64_header(elf, bytes, type, names);
     }
     return result;
 }

@@ -2848,23 +2848,25 @@ static bool executable_walk_cie_at(const uint8_t* bytes, uint64_t size, uint64_t
 {
     uint64_t at = 0;
     uint64_t head = 0;
-    while (at < pointed && size - at >= 8)
+    bool walked = true;
+    while (walked && at < pointed && size - at >= 8)
     {
         memcpy(&head, bytes + at, sizeof(head));
         const uint32_t length = (uint32_t)head;
-        if (length < 4 || (uint64_t)length > size - at - 4)
+        walked = length >= 4 && (uint64_t)length <= size - at - 4;
+        if (walked)
         {
-            return false;
+            at += 4 + (uint64_t)length;
         }
-        at += 4 + (uint64_t)length;
     }
-    if (at != pointed || size - at < 8)
+    bool result = walked && at == pointed && size - at >= 8;
+    if (result)
     {
-        return false;
+        memcpy(&head, bytes + at, sizeof(head));
+        const uint32_t length = (uint32_t)head;
+        result = (uint32_t)(head >> 32) == 0 && length >= 4 && (uint64_t)length <= size - at - 4;
     }
-    memcpy(&head, bytes + at, sizeof(head));
-    const uint32_t length = (uint32_t)head;
-    return (uint32_t)(head >> 32) == 0 && length >= 4 && (uint64_t)length <= size - at - 4;
+    return result;
 }
 
 static __attribute__((noinline)) uint32_t executable_eh_frame_walk(const Link* link, AtomId atom, uint8_t* marks, ExecutableCieCache* cache)
@@ -11776,36 +11778,36 @@ static bool executable_script_symbol_value(ExecutableScriptLayout* layout, Symbo
     // A name the script assigned (a PROVIDE's pecompat_fsize included) carries its script value, as the
     // evaluator's own resolution reads it: patching a fixup against it takes the same value.
     const NameId named = link->symbols.name[symbol];
-    if (named != 0 && executable_script_value_get(layout, (String8){ .pointer = (char*)link->names.bytes[named], .length = link->names.length[named] }, value))
-    {
-        return true;
-    }
+    const bool assigned = named != 0 && executable_script_value_get(layout, (String8){ .pointer = (char*)link->names.bytes[named], .length = link->names.length[named] }, value);
     const uint8_t source = link->symbols.source[symbol];
-    if (source == BUSTER_LINK_SOURCE_ABSOLUTE)
+    if (!assigned)
     {
-        *value = link->symbols.value[symbol];
-    }
-    else if (link->symbols.atom[symbol] != 0)
-    {
-        const AtomId atom = link->symbols.atom[symbol];
-        if (layout->placed[atom] == 1)
+        if (source == BUSTER_LINK_SOURCE_ABSOLUTE)
         {
-            *value = link->atoms.address[atom] + link->symbols.value[symbol];
+            *value = link->symbols.value[symbol];
+        }
+        else if (link->symbols.atom[symbol] != 0)
+        {
+            const AtomId atom = link->symbols.atom[symbol];
+            if (layout->placed[atom] == 1)
+            {
+                *value = link->atoms.address[atom] + link->symbols.value[symbol];
+            }
+            else
+            {
+                executable_script_fail(layout, EXECUTABLE_ERROR_LAYOUT, symbol, 0, atom);
+                result = false;
+            }
+        }
+        else if (source == BUSTER_LINK_SOURCE_NONE)
+        {
+            *value = 0;
         }
         else
         {
-            executable_script_fail(layout, EXECUTABLE_ERROR_LAYOUT, symbol, 0, atom);
+            executable_script_fail(layout, EXECUTABLE_ERROR_UNSUPPORTED, symbol, 0, 0);
             result = false;
         }
-    }
-    else if (source == BUSTER_LINK_SOURCE_NONE)
-    {
-        *value = 0;
-    }
-    else
-    {
-        executable_script_fail(layout, EXECUTABLE_ERROR_UNSUPPORTED, symbol, 0, 0);
-        result = false;
     }
     return result;
 }
@@ -12323,9 +12325,9 @@ static bool executable_script_assign(ExecutableScriptLayout* layout, String8 nam
     uint64_t value = 0;
     if (!layout->late_flushing && !linker_script_name_is(name, ".") && executable_script_expr_pending(layout, expr, 0))
     {
-        return executable_script_defer_late(layout, 1, name, plus, expr);
+        result = executable_script_defer_late(layout, 1, name, plus, expr);
     }
-    if (executable_script_eval(layout, expr, layout->dot, 0, &value))
+    else if (executable_script_eval(layout, expr, layout->dot, 0, &value))
     {
         if (linker_script_name_is(name, "."))
         {
@@ -12497,14 +12499,10 @@ static uint32_t executable_script_eh_frame_hdr_count(ExecutableScriptLayout* lay
 
 // .eh_frame_hdr's fill, after the tables: entries from the placed EH_FRAME atoms (their FDEs' pc_begins
 // and addresses by executable_eh_frame_entries), sorted, the header pointing at .eh_frame.
-static bool executable_script_eh_frame_hdr_fill(ExecutableScriptLayout* layout)
+static bool executable_script_eh_frame_hdr_fill_active(ExecutableScriptLayout* layout)
 {
     const Link* link = layout->link;
-    bool result = !layout->failed && !layout->options->no_eh_frame_hdr && layout->eh_frame_hdr_count != 0;
-    if (!result)
-    {
-        return !layout->failed;
-    }
+    bool result = true;
     const uint32_t slot = executable_script_section_index(layout, (String8){ .pointer = (char*)".eh_frame_hdr", .length = 13 });
     result = slot != UINT32_MAX && layout->sections[slot].vma != UINT64_MAX;
     uint8_t* bytes = 0;
@@ -12571,6 +12569,17 @@ static bool executable_script_eh_frame_hdr_fill(ExecutableScriptLayout* layout)
         }
     }
     return result && !layout->failed;
+}
+
+// The .eh_frame_hdr fill, where the link has one to write; otherwise only the layout's state.
+static bool executable_script_eh_frame_hdr_fill(ExecutableScriptLayout* layout)
+{
+    bool result = !layout->failed;
+    if (!layout->failed && !layout->options->no_eh_frame_hdr && layout->eh_frame_hdr_count != 0)
+    {
+        result = executable_script_eh_frame_hdr_fill_active(layout);
+    }
+    return result;
 }
 
 static bool executable_script_place_section(ExecutableScriptLayout* layout, uint32_t index, const LinkerScriptSection* section)
@@ -13419,14 +13428,10 @@ static uint32_t executable_script_r386_type(uint32_t kind)
     return result;
 }
 
-static bool executable_script_rela_sections(ExecutableScriptLayout* layout)
+static bool executable_script_rela_sections_active(ExecutableScriptLayout* layout)
 {
     const Link* link = layout->link;
-    bool result = !layout->failed && layout->options->emit_relocs;
-    if (!result)
-    {
-        return !layout->failed;
-    }
+    bool result = true;
     uint32_t* atom_section = executable_script_atom_sections(layout);
     uint32_t* counts = arena_push(layout->arena, sizeof(uint32_t) * (layout->section_count != 0 ? layout->section_count : 1), 8);
     result = atom_section != NULL && counts != NULL;
@@ -13494,16 +13499,23 @@ static bool executable_script_rela_sections(ExecutableScriptLayout* layout)
     return result && !layout->failed;
 }
 
+// The --emit-relocs sections, under that option alone; otherwise only the layout's state.
+static bool executable_script_rela_sections(ExecutableScriptLayout* layout)
+{
+    bool result = !layout->failed;
+    if (!layout->failed && layout->options->emit_relocs)
+    {
+        result = executable_script_rela_sections_active(layout);
+    }
+    return result;
+}
+
 // --emit-relocs' fill: each .rela section's entries, sorted by field offset, naming .symtab's symbols as
 // executable_script_tables_data lays them out (section symbols, then locals, then globals).
-static bool executable_script_rela_fill(ExecutableScriptLayout* layout)
+static bool executable_script_rela_fill_active(ExecutableScriptLayout* layout)
 {
     const Link* link = layout->link;
-    bool result = !layout->failed && layout->options->emit_relocs;
-    if (!result)
-    {
-        return !layout->failed;
-    }
+    bool result = true;
     uint32_t* atom_section = executable_script_atom_sections(layout);
     uint32_t* section_symbols = arena_push(layout->arena, sizeof(uint32_t) * (layout->section_count != 0 ? layout->section_count : 1), 8);
     uint32_t* symbol_indexes = arena_push(layout->arena, sizeof(uint32_t) * (link->symbols.count != 0 ? link->symbols.count : 1), 8);
@@ -13641,19 +13653,26 @@ static bool executable_script_rela_fill(ExecutableScriptLayout* layout)
     return result && !layout->failed;
 }
 
+// The --emit-relocs entries, under that option alone; otherwise only the layout's state.
+static bool executable_script_rela_fill(ExecutableScriptLayout* layout)
+{
+    bool result = !layout->failed;
+    if (!layout->failed && layout->options->emit_relocs)
+    {
+        result = executable_script_rela_fill_active(layout);
+    }
+    return result;
+}
+
 // A shared scripted image's dynamic sections' fill, after the tables: .dynsym in .gnu.hash bucket order
 // (the exports' order without a GNU hash), its strings, both hash tables, the version tables, and .dynamic.
 // Refuses what the scripted writer cannot express: needed libraries, copy relocations, GOT/PLT/TLS-dynamic
 // fixups, strong undefined symbols, and defined IFUNCs (all of which need the fixed writer's machinery).
-static bool executable_script_dynamic_fill(ExecutableScriptLayout* layout, const uint32_t* header_index)
+static bool executable_script_dynamic_fill_active(ExecutableScriptLayout* layout, const uint32_t* header_index)
 {
     const Link* link = layout->link;
     const ExecutableDynamic* dynamic = layout->options->dynamic;
     bool result = !layout->failed;
-    if (dynamic == NULL || !dynamic->shared)
-    {
-        return result;
-    }
     for (uint32_t l = 0; result && l < dynamic->library_count; l += 1)
     {
         result = !dynamic->libraries[l].required;
@@ -14046,6 +14065,17 @@ static bool executable_script_dynamic_fill(ExecutableScriptLayout* layout, const
         }
     }
     return result && !layout->failed;
+}
+
+// A shared image's dynamic contents; an image with none keeps only the layout's state.
+static bool executable_script_dynamic_fill(ExecutableScriptLayout* layout, const uint32_t* header_index)
+{
+    bool result = !layout->failed;
+    if (layout->options->dynamic != NULL && layout->options->dynamic->shared)
+    {
+        result = executable_script_dynamic_fill_active(layout, header_index);
+    }
+    return result;
 }
 
 // The build-id note's place and the generated tables' sizes: the note appended at the first PT_NOTE section's
