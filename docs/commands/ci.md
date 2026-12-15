@@ -38,7 +38,12 @@ and their reproduction remain.
 - the tool pins and the apt manifest;
 - retained failing cases;
 - `result.tsv`, which tells a product failure from an infrastructure failure
-  and an incomplete run (a cancellation or a timeout, which never passes).
+  and an incomplete run (a cancellation or a timeout, which never passes). A
+  shard that the costs' deal gave none of a non-empty inventory's commands
+  passes: shard 1's time outside the suite (`first-shard`) can exceed a short
+  inventory's share, as it did on three rows when #5156 left 25 headings. A
+  runner that read no command at all stays incomplete. `tests/ci/feedback.sh`
+  (a glue fixture) checks each classification with a stand-in compiler.
 
 The item uploads the records as `feedback-ROW-SANITIZER-O3-shardK-ATTEMPT`.
 To replay one, check out its `revision` clean and run `bash
