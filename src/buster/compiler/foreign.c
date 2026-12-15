@@ -4992,15 +4992,38 @@ static inline __attribute__((always_inline)) void foreign_win_record(ForeignWinn
     }
     if (class == FOREIGN_CLASS_STRONG)
     {
-        const uint64_t cur_pos = winner->strong != 0 ? foreign->positions[winner->strong_object] : 0;
-        const bool earlier = winner->strong == 0 || position < cur_pos || (position == cur_pos && symbol + 1 < winner->strong);
-        // The second earliest, for a duplicate's report: the displaced first, or this one if it isn't earlier.
-        const uint32_t displaced = earlier ? winner->strong : symbol + 1;
-        const bool second = displaced != 0 && (winner->second == 0 || earlier || displaced < winner->second);
-        winner->second = second ? displaced : winner->second;
-        winner->strong = earlier ? symbol + 1 : winner->strong;
-        winner->strong_object = earlier ? object : winner->strong_object;
-        winner->strong_count += 1;
+        // A versioned definition (name@VER, canonicalized to its base at the records, #5025) is not a
+        // competing definition of the base name: it never displaces a plain winner and is not counted,
+        // standing only as the fallback winner (strong_count's top bit) when no plain definition exists.
+        // The round's columns still hold the canonical length and the borrowed name: the byte past it is '@' exactly for a versioned record.
+        const bool versioned = round->symbols.name[at][round->symbols.length[at]] == '@';
+        if (versioned)
+        {
+            if (winner->strong == 0)
+            {
+                winner->strong = symbol + 1;
+                winner->strong_object = object;
+                winner->strong_count = 0x80000000u;
+            }
+        }
+        else if ((winner->strong_count & 0x80000000u) != 0)
+        {
+            winner->strong = symbol + 1;
+            winner->strong_object = object;
+            winner->strong_count = 1;
+        }
+        else
+        {
+            const uint64_t cur_pos = winner->strong != 0 ? foreign->positions[winner->strong_object] : 0;
+            const bool earlier = winner->strong == 0 || position < cur_pos || (position == cur_pos && symbol + 1 < winner->strong);
+            // The second earliest, for a duplicate's report: the displaced first, or this one if it isn't earlier.
+            const uint32_t displaced = earlier ? winner->strong : symbol + 1;
+            const bool second = displaced != 0 && (winner->second == 0 || earlier || displaced < winner->second);
+            winner->second = second ? displaced : winner->second;
+            winner->strong = earlier ? symbol + 1 : winner->strong;
+            winner->strong_object = earlier ? object : winner->strong_object;
+            winner->strong_count += 1;
+        }
     }
     else if (class == FOREIGN_CLASS_COMMON)
     {
@@ -8108,7 +8131,7 @@ static void foreign_winners(Foreign* foreign, ForeignLane* lane)
                     .info = winner_info,
                     .other = winner_other,
                 };
-                names->definitions[id] = winner->strong_count;
+                names->definitions[id] = winner->strong_count & 0x7fffffffu;
                 names->second[id] = winner->second != 0 ? winner->second - 1 : 0;
                 names->common_size[id] = cw != 0 ? cw->size : 0;
                 names->common_alignment[id] = cw != 0 ? cw->alignment : 0;

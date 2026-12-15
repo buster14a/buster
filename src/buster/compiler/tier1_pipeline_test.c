@@ -2,7 +2,7 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 
 //
-// Original typed-stream fixtures through the real Tier 1 pipeline. Include after tier0_generate.c, tier0_test.c,
+// Original typed-stream fixtures through the real Tier 1 pipeline. Include after typed_stream_generate.c, tier0_test.c,
 // ir_lower.c, ssa_ir.c, ir_optimize.c and tier1_emit.c, with their dependencies. No alternate frontend or IR producer
 // is used: tier0_emit appends the existing typed columns and tier0_program_functions supplies the actual ABI view.
 // The existing typed interpreter supplies expected return bits independently of lowering, selection and allocation.

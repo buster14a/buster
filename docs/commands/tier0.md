@@ -87,11 +87,14 @@ requirements. [Command index](README.md).
   aggregates' places and the results into objects, an incoming variadic
   area and a result in memory, which took the scalar helpers before (385 of
   the 13,200 validations of `sqlite3.c`, Lua and musl by `--tier1`).
-  `tier0_generate.c` makes random programs as typed streams and as C,
-  `tier0_test.c` holds `test-tier0`, `tier0_benchmark.c` provides
-  `benchmark-backend` and `tier0_source_benchmark.c` `benchmark-backend-source`,
-  the same measurement (`tier0_benchmark_measure.c`) on the functions `-c`
-  compiles of C files; `tier0_entries_measure.c` provides
+  `typed_stream_generate.c` makes random programs as typed streams and as C,
+  `tier0_test.c` holds `test-tier0` (its tally, its interpreter of the
+  generated programs and their inputs are `typed_stream_interpret_test.c`'s,
+  which the IR's, the interpreters' and Tier 1's tests share, #5003),
+  `tier0_benchmark.c` provides `benchmark-backend` and
+  `tier0_source_benchmark.c` `benchmark-backend-source`, the same measurement
+  (`tier0_benchmark_measure.c`, its clock and counters `benchmark_measure.c`'s)
+  on the functions `-c` compiles of C files; `tier0_entries_measure.c` provides
   `measure-tier0-entries`, a census of what those functions' entries' records
   depend on (#2874). `docs/tier0.md` has the contract, the design and the
   9700X measurements.
@@ -116,7 +119,7 @@ the comparison forms; the [Tier 1 guide](tier1.md) gives the command.
 `./build/compiler test-tier0 [--seed N] [--count N] [--cross-check
 [--cross-count N] [--clang PATH] [--keep]]` (about 2.8 s on the 9700X, and
 22.3 s with `--cross-check`, on CPUs 0 to 7 as its job runs it) checks `tier0.c` on programs from
-`tier0_generate.c`, `--count` (300) of each of eight shapes: one function of
+`typed_stream_generate.c`, `--count` (300) of each of eight shapes: one function of
 integers; integers and calls; everything (floating values, pointers,
 address-taken locals, objects); larger; larger with structs and unions
 passed and returned by value (#137), from a catalog of records whose parts
