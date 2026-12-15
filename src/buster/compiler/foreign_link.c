@@ -3828,7 +3828,9 @@ static void foreign_link_gnu_property_merge(ForeignLinkBuild* build)
             }
             object_has_section = true;
             // This section makes no bytes: empty its atom (its class stays, so the writer's tables take it)
-            // and unbind the symbols defined in it, as a dropped section's are.
+            // and unbind the symbols defined in it, as a dropped section's are. The section's own symbol
+            // (unnamed) stays bound to the emptied atom: unbound, it is a local of no source, which the
+            // representation check refuses.
             const AtomId atom = output->objects[id].section_atoms[section];
             if (atom != 0)
             {
@@ -3837,7 +3839,8 @@ static void foreign_link_gnu_property_merge(ForeignLinkBuild* build)
                 for (uint32_t s = 0; output->objects[id].symbols != 0 && s < output->objects[id].symbol_count; s += 1)
                 {
                     const SymbolId symbol = output->objects[id].symbols[s];
-                    if (symbol != 0 && symbol < output->link.symbols.count && output->link.symbols.atom[symbol] == atom)
+                    if (symbol != 0 && symbol < output->link.symbols.count && output->link.symbols.atom[symbol] == atom &&
+                        output->link.symbols.name[symbol] != 0)
                     {
                         output->link.symbols.atom[symbol] = 0;
                         output->link.symbols.source[symbol] = BUSTER_LINK_SOURCE_NONE;
