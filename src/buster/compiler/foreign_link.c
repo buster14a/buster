@@ -238,6 +238,9 @@ struct ForeignLinkOptions
     // --no-undefined / -z defs (#5043): a shared library's own strong references to nothing are refused
     // here instead of left to the loader.
     bool no_undefined;
+    // -r: a partial link's conversion (undefined references deferred, IFUNCs and dynamic symbols carried, no
+    // entry required); the caller writes the merged object itself (foreign_relink.c).
+    bool relink;
 };
 
 // `interpreter` is a dynamic PIE's alone. A shared library's soname is its caller's to set in the result's
@@ -3880,7 +3883,9 @@ static void foreign_link_gnu_property_merge(ForeignLinkBuild* build)
             }
             object_has_section = true;
             // This section makes no bytes: empty its atom (its class stays, so the writer's tables take it)
-            // and unbind the symbols defined in it, as a dropped section's are.
+            // and unbind the symbols defined in it, as a dropped section's are. The section's own symbol
+            // (unnamed) stays bound to the emptied atom: unbound, it is a local of no source, which the
+            // representation check refuses.
             const AtomId atom = output->objects[id].section_atoms[section];
             if (atom != 0)
             {
@@ -3889,7 +3894,8 @@ static void foreign_link_gnu_property_merge(ForeignLinkBuild* build)
                 for (uint32_t s = 0; output->objects[id].symbols != 0 && s < output->objects[id].symbol_count; s += 1)
                 {
                     const SymbolId symbol = output->objects[id].symbols[s];
-                    if (symbol != 0 && symbol < output->link.symbols.count && output->link.symbols.atom[symbol] == atom)
+                    if (symbol != 0 && symbol < output->link.symbols.count && output->link.symbols.atom[symbol] == atom &&
+                        output->link.symbols.name[symbol] != 0)
                     {
                         output->link.symbols.atom[symbol] = 0;
                         output->link.symbols.source[symbol] = BUSTER_LINK_SOURCE_NONE;
@@ -4351,12 +4357,12 @@ static void foreign_link_build_end_after_copies(ForeignLinkBuild* build)
     ForeignLink* output = build->output;
     const Foreign* foreign = build->foreign;
     ForeignLinkResult result = build->result;
-    if (result.error == FOREIGN_LINK_ERROR_NONE && build->kind != RUNTIME_KIND_STATIC)
+    if (result.error == FOREIGN_LINK_ERROR_NONE && build->kind != RUNTIME_KIND_STATIC && !build->options.relink)
     {
         result.error = foreign_link_dynamic_symbol(output, foreign);
     }
     const bool static_kind = runtime_kind_is_static(build->kind);
-    if (result.error == FOREIGN_LINK_ERROR_NONE && (build->kind == RUNTIME_KIND_SHARED || static_kind))
+    if (result.error == FOREIGN_LINK_ERROR_NONE && (build->kind == RUNTIME_KIND_SHARED || static_kind) && !build->options.relink)
     {
         result = foreign_link_refuse_ifuncs(output, foreign, build->arena, static_kind);
     }
@@ -4621,7 +4627,7 @@ static ForeignLinkResult foreign_link_build_mode(ForeignLink* output, const Fore
         .name_arena = name_arena,
         .kind = kind,
         .interpreter = interpreter,
-        .defer_undefined = defer_undefined,
+        .defer_undefined = defer_undefined || options.relink,
         .options = options,
         .start = foreign_now(),
     };

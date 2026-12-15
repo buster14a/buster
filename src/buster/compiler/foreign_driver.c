@@ -50,6 +50,8 @@ struct ForeignDriver
     // --lanes's, or 0 for the lanes the link's objects pay for (foreign_driver_lanes).
     uint32_t lanes;
     bool gc;
+    // -r/--relocatable: partial link (foreign_relink.c writes the merged object; no entry, kinds or script).
+    bool relink;
     bool merge_strings;
     // --no-merge-debug-strings: the debug sections' strings are concatenated, not merged (foreign_debug_strings.c).
     bool concatenate_debug_strings;
@@ -1067,6 +1069,10 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
                 fprintf(stderr, "link-foreign: invalid or missing value for %s\n", given);
             }
         }
+        else if (strcmp(argument, "-r") == 0 || strcmp(argument, "--relocatable") == 0)
+        {
+            driver->relink = true;
+        }
         else if (strcmp(argument, "-pie") == 0 || strcmp(argument, "--pie") == 0 || strcmp(argument, "-pic-executable") == 0)
         {
             pie = true;
@@ -1563,6 +1569,13 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
     if (valid && driver->script != NULL && driver->kind != RUNTIME_KIND_STATIC)
     {
         fprintf(stderr, "link-foreign: a linker script is taken only for a static executable\n");
+        valid = false;
+    }
+    if (valid && driver->relink &&
+        (driver->kind != RUNTIME_KIND_STATIC || driver->script != NULL || driver->gc || driver->dedup_unwind || driver->merge_strings || driver->incremental ||
+         driver->strip_all || driver->strip_debug))
+    {
+        fprintf(stderr, "link-foreign: -r is not taken with a linker script, --gc-sections, --dedup-unwind, --merge-strings, stripping or an incremental link\n");
         valid = false;
     }
     if (valid && driver->script != NULL && driver->gc)
@@ -2814,7 +2827,8 @@ static int foreign_driver_link(ForeignDriverRun* run)
             version_base = (String8){ .pointer = (char*)base, .length = (uint64_t)(driver.output.pointer + driver.output.length - base) };
         }
         const ForeignLinkOptions options = {
-            .entry = driver.entry,
+            .entry = driver.relink ? (String8){ 0 } : driver.entry,
+            .relink = driver.relink,
             .script = driver.script,
             .dynamic_list = driver.dynamic_list,
             .dynamic_list_count = driver.dynamic_list_count,
@@ -2840,8 +2854,9 @@ static int foreign_driver_link(ForeignDriverRun* run)
             .exclude_lib_count = driver.linker.exclude_lib_count,
             .no_undefined = driver.no_undefined,
         };
-        ForeignLinkResult result = driver.gc ? foreign_link_build_for_gc(&converted, &foreign, &arena, &names, driver.kind, driver.interpreter, options) :
-                                               foreign_link_build_kind(&converted, &foreign, &arena, &names, driver.kind, driver.interpreter, options);
+        const RuntimeKind build_kind = driver.relink ? RUNTIME_KIND_SHARED : driver.kind;
+        ForeignLinkResult result = driver.gc ? foreign_link_build_for_gc(&converted, &foreign, &arena, &names, build_kind, driver.interpreter, options) :
+                                               foreign_link_build_kind(&converted, &foreign, &arena, &names, build_kind, driver.interpreter, options);
         // The conversion's phases, before section GC replaces the link.
         memcpy(convert, converted.phase_nanoseconds, sizeof(convert));
         if (result.error == FOREIGN_LINK_ERROR_NONE && driver.gc)
@@ -2861,7 +2876,17 @@ static int foreign_driver_link(ForeignDriverRun* run)
         }
     }
     ends[FOREIGN_DRIVER_STAGE_CONVERT] = foreign_driver_now();
-    if (succeeded && !driver.help && driver.dedup_unwind)
+    if (succeeded && !driver.help && driver.relink)
+    {
+        const ForeignLinkResult result = foreign_relink_write(&converted, &foreign, driver.output, &arena);
+        succeeded = result.error == FOREIGN_LINK_ERROR_NONE;
+        if (!succeeded)
+        {
+            foreign_driver_link_error(&driver, &foreign, result);
+        }
+    }
+    ends[FOREIGN_DRIVER_STAGE_DEDUP_UNWIND] = foreign_driver_now();
+    if (succeeded && !driver.help && !driver.relink && driver.dedup_unwind)
     {
         const ForeignGcRoots roots = { .entry = foreign_driver_entry(&driver, &foreign, &converted) };
         const ForeignLinkResult result = foreign_unwind_dedup_link(&deduplicated, &foreign, &converted, &roots, &arena, &names);
@@ -2888,7 +2913,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
         }
     }
     // The SHF_LINK_ORDER sections' links, by the atoms that will be written (foreign_link_publish_orders).
-    if (succeeded && !driver.help)
+    if (succeeded && !driver.help && !driver.relink)
     {
         const ForeignLinkResult result = foreign_link_publish_orders(&converted, &foreign, &arena);
         succeeded = result.error == FOREIGN_LINK_ERROR_NONE;
@@ -2901,7 +2926,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
     write_begin = ends[FOREIGN_DRIVER_STAGE_MERGE_STRINGS];
     uint64_t* slot_sizes = 0;
     SymbolId entry_symbol = 0;
-    if (succeeded && !driver.help)
+    if (succeeded && !driver.help && !driver.relink)
     {
         converted.dynamic.soname = driver.kind == RUNTIME_KIND_SHARED ? driver.soname : (String8){ 0 };
         converted.dynamic.runpath = driver.linker.runpath;
@@ -2953,7 +2978,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
     {
         succeeded = false;
     }
-    if (succeeded && !driver.help)
+    if (succeeded && !driver.help && !driver.relink)
     {
         // The inputs' DWARF, unless -s or -S strips it, as GNU ld strips it.
         bool debug = !driver.strip_all && !driver.strip_debug;

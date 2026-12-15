@@ -441,7 +441,16 @@ output section's symbol with the addend adjusted, a PC-relative relocation
 so folded into the field's own section is dropped, as GNU ld and lld drop
 it); fields are relocated as usual, synthesized relocations (the C
 compiler's own fixups) are not written back, and a linker script refuses
-the option for now.
+the option for now. With `-r` (partial linking) the inputs merge into one
+relocatable object instead: sections merged by name in first-appearance
+order (commons allocated into `.bss`, compressed debug sections
+decompressed), defined globals and undefined symbols kept by name,
+locals folded to merged section symbols in the relocations, COMDAT
+groups preserved (`.group` sections rewritten, member sections flagged),
+and no entry point required; `-r` is not taken with a linker script,
+`--gc-sections`, `--dedup-unwind`, `--merge-strings`, stripping or an
+incremental link. Global symbol order is the link's id order, not GNU
+ld's hash order.
 
 The conversion's part is a plan and two passes. The plan, on the calling thread
 or lane 0, places each section in its output section, lists the parts by kind
