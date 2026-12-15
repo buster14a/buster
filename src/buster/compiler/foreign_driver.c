@@ -2526,6 +2526,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
                        (uint64_t)foreign.script_version_local_count * sizeof(String8));
                 version_local_count += foreign.script_version_local_count;
             }
+        }
         // The BASE version definition's name (#5025): the soname, else the output's file name.
         String8 version_base = driver.soname;
         if (version_base.length == 0)
