@@ -2406,12 +2406,14 @@ link of the same object runs, and with `--cross-check` as lld's.
   end), `_edata` and `edata` (the end of the sections with bytes in the
   file, lld's), `__bss_start`, and `_end` and `end` (the image's end).
 - **Absolute symbols** (glibc's `_nl_current_LC_CTYPE_used` and the like) are
-  their values, as image offsets in the references column, which can't hold
-  one farther than int32 from the base: such a symbol is refused. A `CALL` or
-  `PC32` can still be farther from one than int32 reaches, which the patch's
-  range proof takes in ("Patching and writing"): the link then takes the
-  checked path, which refuses the fixup, as GNU ld says the relocation is
-  truncated to fit.
+  their values, as image offsets in the references column. One farther than
+  int32 from the base (#5021) keeps its full value in `far_addresses` instead,
+  every fixup then takes the checked path, and a narrow fixup it cannot hold
+  (a `CALL`/`PC32` past int32, an `ABS32` past its field) is refused before
+  writing, as GNU ld says the relocation is truncated to fit; wide and
+  GOT-mediated fixups take the full value. A `CALL` or `PC32` can still be
+  farther from an ordinary symbol than int32 reaches, which the patch's
+  range proof takes in ("Patching and writing").
 
 The passes it adds, each data-parallel; the table keeps the exact twins'
 names that `ExecutableOptions.exact` selected until #2924 deleted them:
@@ -4475,19 +4477,31 @@ from the mapped files. Each step is a lane phase (see "Lanes"):
 Steps 1–3 and 7 are where most of the foreign path's work is, and where the
 vector kernels go. Steps 4–6 are graph walks bound by memory latency.
 
+#### Writable-and-executable input sections
+
+An input section with `SHF_ALLOC|SHF_WRITE|SHF_EXECINSTR` ("awx", #5022) is
+refused by name (its input and section), in the exact, vector and header
+classifications alike: no output section here is both writable and
+executable, and placing it read-only would silently drop a permission the
+input asked for, as an executable stack's request would be dropped. Keeping
+such a section in an RWE segment is the follow-up.
+
 #### Explicit executable-stack requests in foreign objects
 
-The executable writer emits a non-executable `PT_GNU_STACK`. Foreign
-conversion therefore refuses a selected ET_REL object whose exact
-`.note.GNU-stack` section has `SHF_EXECINSTR`; it does not silently discard
-the request or enable an executable stack for the whole output.
+The executable writer emits a non-executable `PT_GNU_STACK` unless
+`-z execstack` was given (then it carries `PF_X`). Foreign conversion therefore
+refuses a selected ET_REL object whose exact `.note.GNU-stack` section has
+`SHF_EXECINSTR` when neither `-z execstack` nor `-z noexecstack` was given;
+`-z noexecstack` overrides the request (#5031). It does not silently discard
+the request.
 
 The existing scalar and vector section-import passes preserve the first
 requesting section index in `ImportObject.executable_stack_section`, including
 non-ALLOC notes whose bytes do not become atoms. Conversion checks that
 metadata before importing the object's local symbols. The refusal is
-`FOREIGN_LINK_ERROR_IMPORT` with `IMPORT_ERROR_UNSUPPORTED`, identifying the
-original object, section, section-header offset and type. Scalar retry clears
+`FOREIGN_LINK_ERROR_EXEC_STACK` (with `IMPORT_ERROR_UNSUPPORTED` detail),
+identifying the original object, section, section-header offset and type; the
+driver prints the input and points at `-z execstack`. Scalar retry clears
 the metadata before rebuilding it.
 
 Selection is at the object boundary. Direct inputs and extracted regular or
