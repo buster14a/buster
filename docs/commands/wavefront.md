@@ -18,6 +18,9 @@ clang -O3 -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror -static -Wl,-
 clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_gates.c -o build/wf_gates
 ```
 
+CI's `Clang Static Analyzer` job compiles these three on every pull request and merge-queue candidate, without `-g`,
+and fails if any does not build ([CI guide](ci.md#clang-static-analyzer)); it runs none of them.
+
 The two `--wrap` flags send crtbegin's start-up registration of `.eh_frame` to no-op functions in `wf_cc.c`;
 without them libgcc classifies every FDE in each process (about 180 K instructions, 6 to 9 µs, #4961). Objects do
 not change.
