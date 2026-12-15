@@ -137,6 +137,28 @@ test ! -e "$work/report/jobs-1-2-1.json"
 CI_TIMINGS_MAX_REQUESTS=1 CI_TIMINGS_WORKFLOWS=9700x.yml bash tools/ci/timings.sh "$work/bounded" > /dev/null
 grep -Fq 'budget exhausted' "$work/bounded/notes.tsv"
 test -s "$work/bounded/summary.md"
+# A split shares an exhausted budget across cohorts (#5150): 10 list reads
+# leave 4 requests, which go to each cohort's newest run, not to the oldest
+# runs of the before window. Every cohort's next run then stays unread.
+CI_TIMINGS_MAX_REQUESTS=14 CI_TIMINGS_WORKFLOWS=9700x.yml bash tools/ci/timings.sh "$work/shared" > /dev/null
+test "$(grep -c '^runs-' "$work/shared/requests.tsv")" -eq 10
+for read in jobs-13-1-1 jobs-7-1-1 jobs-2-1-1 jobs-3-1-1; do
+    grep -q "^$read"$'\t1\tok\t' "$work/shared/requests.tsv"
+done
+test "$(awk -F '\t' '$3=="ok" && $1 ~ /^(jobs|attempt|compare|branch)-/' "$work/shared/requests.tsv" | wc -l)" -eq 4
+awk -F '\t' '$1=="run"&&$2==7&&$6=="after"&&$15==1 {found=1} END {exit !found}' "$work/shared/facts.tsv"
+awk -F '\t' '$1=="run"&&$2==2&&$6=="before"&&$15==1 {found=1} END {exit !found}' "$work/shared/facts.tsv"
+awk -F '\t' '$1=="run"&&$2==13&&$6=="after"&&$15==1 {found=1} END {exit !found}' "$work/shared/facts.tsv"
+awk -F '\t' '$1=="run"&&$2==1&&$15==0 {found=1} END {exit !found}' "$work/shared/facts.tsv"
+jq -e '[.[] | select(.collection_rank == 0) | .id] == [13, 7, 2, 3]' "$work/shared/selected-runs.json" > /dev/null
+jq -e 'map(.collection_rank) == (map(.collection_rank) | sort)' "$work/shared/selected-runs.json" > /dev/null
+# Dispatches can set every bound the collector reads, and the report job's
+# timeout stays above the largest time budget.
+for input in since:SINCE until:UNTIL max_requests:MAX_REQUESTS max_seconds:MAX_SECONDS workflows:WORKFLOWS split_at:SPLIT_AT; do
+    grep -Eq "^      ${input%%:*}:$" .github/workflows/ci-timings.yml
+    grep -Fq "CI_TIMINGS_${input#*:}: \${{ inputs.${input%%:*} }}" .github/workflows/ci-timings.yml
+done
+test "$(awk '/^  report:/ {report=1} report && /timeout-minutes:/ {print $2; exit}' .github/workflows/ci-timings.yml)" -gt 61
 # Truncated retry histories cannot claim complete resource accounting.
 CI_TIMINGS_ATTEMPT_LIMIT=1 CI_TIMINGS_REPLAY="$work/replayed" bash tools/ci/timings.sh "$work/attempt-bound" > /dev/null
 awk -F '\t' '$1=="run"&&$2==1&&$3==2&&$15==0 {found=1} END {exit !found}' "$work/attempt-bound/facts.tsv"
