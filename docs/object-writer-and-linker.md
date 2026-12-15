@@ -3955,7 +3955,7 @@ anywhere.
 #### Streaming, as built
 
 `streaming.c` is the experiment (#88): units of Tier 0's generated programs
-(`tier0_generate.c`), compiled function by function into a static executable
+(`typed_stream_generate.c`), compiled function by function into a static executable
 laid out data first (the headers, `.data`, `.text`, then `.eh_frame_hdr` and
 `.eh_frame` in a read-only segment of their own, then the DWARF), written while
 they compile or once they have, and the same code as a Link through

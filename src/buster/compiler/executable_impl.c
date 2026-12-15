@@ -5627,13 +5627,15 @@ static void executable_hash_exports(const Link* link, ExecutableShared* shared, 
         shared->export_hashes[e] = hash;
         counts[hash % buckets] += 1;
         bytes += (uint64_t)link->names.length[name] + 1;
-        // A copy's version is needed as an import's is (executable_count_dynamic_symbol).
+        // A copy's version is needed as an import's is (executable_count_dynamic_symbol); a hidden
+        // version's bit (#5025) names its definition, not a need.
         const uint16_t version = dynamic->export_versions != 0 ? dynamic->export_versions[e] : 0;
-        if (version < shared->version_limit)
+        const uint16_t ndx = (uint16_t)(version & 0x7fff);
+        if (ndx < shared->version_limit)
         {
-            shared->versions_used[lane * shared->version_words + version / 64] |= 1ull << (version % 64);
+            shared->versions_used[lane * shared->version_words + ndx / 64] |= 1ull << (ndx % 64);
         }
-        if (version > VER_NDX_GLOBAL && (version >= shared->version_limit || shared->version_numbers[version] == 0) && dynamic_counts->unknown_version == 0)
+        if (ndx > VER_NDX_GLOBAL && (ndx >= shared->version_limit || shared->version_numbers[ndx] == 0) && dynamic_counts->unknown_version == 0)
         {
             dynamic_counts->unknown_version = dynamic->exports[e];
         }
@@ -7232,7 +7234,8 @@ static void executable_write_exports(const Link* link, ExecutableShared* shared,
         if (versym != 0)
         {
             const uint16_t version = dynamic->export_versions != 0 ? dynamic->export_versions[e] : 0;
-            versym[index] = version > VER_NDX_GLOBAL ? shared->version_numbers[version] : VER_NDX_GLOBAL;
+            const uint16_t ndx = (uint16_t)(version & 0x7fff);
+            versym[index] = ndx > VER_NDX_GLOBAL ? (uint16_t)(shared->version_numbers[ndx] | (version & 0x8000)) : VER_NDX_GLOBAL;
         }
         const uint64_t bits = 1ull << (hash % 64) | 1ull << ((hash >> 26) % 64);
         const uint64_t bloom_index = (hash / 64) % totals->bloom_words;

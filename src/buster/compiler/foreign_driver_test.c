@@ -46,6 +46,7 @@ typedef enum ForeignDriverTestFixture
     FOREIGN_DRIVER_TEST_LTO_FAT_FUNCTION,
     FOREIGN_DRIVER_TEST_SCRIPT_SORT,
     FOREIGN_DRIVER_TEST_PROPERTY_CET,
+    FOREIGN_DRIVER_TEST_SYMVER_DEF,
     FOREIGN_DRIVER_TEST_AWX,
     FOREIGN_DRIVER_TEST_AT_LMA,
     FOREIGN_DRIVER_TEST_NOTE,
@@ -111,6 +112,13 @@ static const ForeignDriverTestSource foreign_driver_test_sources[FOREIGN_DRIVER_
                 ".long 0xc0010001\n.long 4\n.long 1\n.long 0\n.p2align 3\n"
                 ".section .text.start,\"ax\",@progbits\n.globl _start\n.type _start,@function\n_start:\n"
                 "mov $42,%edi\nmov $60,%eax\nsyscall\n.size _start,.-_start\n"
+                ".section .note.GNU-stack,\"\",@progbits\n",
+    },
+    // A .symver definition (#5025): driver_pick@VER_1 (hidden) aliases driver_pick_old's body.
+    [FOREIGN_DRIVER_TEST_SYMVER_DEF] = {
+        .name = "fdriver_symver_def",
+        .text = ".text\n.globl driver_pick_old\n.type driver_pick_old,@function\ndriver_pick_old:\nmov $10,%eax\nret\n"
+                ".size driver_pick_old,.-driver_pick_old\n.symver driver_pick_old,driver_pick@VER_1\n"
                 ".section .note.GNU-stack,\"\",@progbits\n",
     },
     // A writable+executable section (#5022): refused by name rather than placed read-only.
@@ -4161,6 +4169,67 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
         foreign_test_expect(tally, foreign_driver_test_dynamic_exported(bytes, "driver_pick"), "a static PIE's --export-dynamic exports too", "export_dynamic_static_pie");
     }
     {
+        // Pattern semantics (#5038): *, brackets, extern "C", quoted names, exact-over-wildcard precedence.
+        ForeignTestPath glob_list;
+        ForeignTestPath cpp_list;
+        ForeignTestPath bad_glob;
+        ForeignTestPath version;
+        snprintf(glob_list, sizeof(glob_list), "%s/fdriver_glob.list", directory);
+        snprintf(cpp_list, sizeof(cpp_list), "%s/fdriver_glob_cpp.list", directory);
+        snprintf(bad_glob, sizeof(bad_glob), "%s/fdriver_glob_bad.list", directory);
+        snprintf(version, sizeof(version), "%s/fdriver_glob.ver", directory);
+        const bool ready = foreign_test_write(glob_list, "{ driver_*; };\n", sizeof("{ driver_*; };\n")) &&
+                           foreign_test_write(cpp_list, "{ extern \"C++\" { driver_pick; }; };\n", sizeof("{ extern \"C++\" { driver_pick; }; };\n")) &&
+                           foreign_test_write(bad_glob, "{ driver_[a-; };\n", sizeof("{ driver_[a-; };\n")) &&
+                           foreign_test_write(version, "VER_1 { global: driver_*; local: driver_pick; };\n", sizeof("VER_1 { global: driver_*; local: driver_pick; };\n"));
+        foreign_test_expect(tally, ready, "write glob fixtures", 0);
+        char* glob_args[] = {
+            (char*)"-pie",
+            (char*)"-dynamic-linker",
+            interpreter.pointer,
+            files->objects[FOREIGN_DRIVER_TEST_ENTRY],
+            files->objects[FOREIGN_DRIVER_TEST_FIRST],
+            (char*)"--dynamic-list",
+            glob_list,
+        };
+        const String8 bytes = foreign_driver_test_invoke(tally, directory, "glob_star", "-o", glob_args, BUSTER_ARRAY_LENGTH(glob_args), true, 19, arena);
+        foreign_test_expect(tally, foreign_driver_test_dynamic_exported(bytes, "driver_pick") && foreign_driver_test_dynamic_exported(bytes, "driver_alternate"),
+                            "a * dynamic-list pattern exports every match", "glob_star");
+        char* version_args[] = {
+            (char*)"-pie",
+            (char*)"-dynamic-linker",
+            interpreter.pointer,
+            files->objects[FOREIGN_DRIVER_TEST_ENTRY],
+            files->objects[FOREIGN_DRIVER_TEST_FIRST],
+            (char*)"--version-script",
+            version,
+        };
+        const String8 version_bytes = foreign_driver_test_invoke(tally, directory, "glob_precedence", "-o", version_args, BUSTER_ARRAY_LENGTH(version_args), true, 19, arena);
+        foreign_test_expect(tally, !foreign_driver_test_dynamic_exported(version_bytes, "driver_pick") &&
+                                       foreign_driver_test_dynamic_exported(version_bytes, "driver_alternate"),
+                            "an exact local pattern beats a wildcard global (#5038 precedence)", "glob_precedence");
+        char* cpp_args[] = {
+            (char*)"-pie",
+            files->objects[FOREIGN_DRIVER_TEST_START],
+            files->objects[FOREIGN_DRIVER_TEST_FIRST],
+            (char*)"--dynamic-list",
+            cpp_list,
+        };
+        const String8 cpp_diagnostic = foreign_driver_test_diagnostic(tally, directory, "glob_cpp", cpp_args, BUSTER_ARRAY_LENGTH(cpp_args), arena);
+        foreign_test_expect(tally, foreign_driver_test_contains(cpp_diagnostic, "extern \"C++\" blocks are not supported"),
+                            "an extern C++ block is refused by name, never silently unmatched", cpp_diagnostic.pointer);
+        char* bad_args[] = {
+            (char*)"-pie",
+            files->objects[FOREIGN_DRIVER_TEST_START],
+            files->objects[FOREIGN_DRIVER_TEST_FIRST],
+            (char*)"--dynamic-list",
+            bad_glob,
+        };
+        const String8 bad_diagnostic = foreign_driver_test_diagnostic(tally, directory, "glob_bad", bad_args, BUSTER_ARRAY_LENGTH(bad_args), arena);
+        foreign_test_expect(tally, foreign_driver_test_contains(bad_diagnostic, "syntax error in dynamic list"),
+                            "a malformed bracket pattern is refused", bad_diagnostic.pointer);
+    }
+    {
         // The default kind (#5050): with neither -static nor -pie, a named dynamic linker makes a dynamic
         // position-dependent executable (ET_EXEC), as the gcc/clang -no-pie lines do.
         char* arguments[] = {
@@ -4630,6 +4699,32 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
             }
             foreign_test_expect(tally, placed, "a named version node writes .gnu.version_d and exports at its version", "verdef_nodes");
         }
+    }
+    {
+        // A .symver definition exports at its version (#5025): the pie's .gnu.version_d names VER_1 and
+        // driver_pick is in .dynsym (at VER_1, hidden bit set in .gnu.version).
+        char* arguments[] = {
+            (char*)"-pie",
+            (char*)"-E",
+            (char*)"-dynamic-linker",
+            interpreter.pointer,
+            files->objects[FOREIGN_DRIVER_TEST_START],
+            files->objects[FOREIGN_DRIVER_TEST_SYMVER_DEF],
+        };
+        const String8 bytes = foreign_driver_test_invoke(tally, directory, "symver_def", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+        bool placed = false;
+        if (bytes.pointer != 0)
+        {
+            bool found_section = false;
+            bool found_node = false;
+            for (uint64_t at = 0; at + 14 <= bytes.length && !(found_section && found_node); at += 1)
+            {
+                found_section = found_section || memcmp(bytes.pointer + at, ".gnu.version_d", 14) == 0;
+                found_node = found_node || (at + 5 <= bytes.length && memcmp(bytes.pointer + at, "VER_1", 5) == 0);
+            }
+            placed = found_section && found_node && foreign_driver_test_dynamic_exported(bytes, "driver_pick");
+        }
+        foreign_test_expect(tally, placed, "a .symver definition writes its version definition", "symver_def");
     }
     {
         // --sysroot (#4983): a script's absolute member resolves under the sysroot directory, which here is
