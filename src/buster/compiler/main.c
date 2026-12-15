@@ -573,17 +573,25 @@ int run_calling_convention_benchmark(int argc, char** argv);
 // The typed stream (#3817): the contract the checker's lowering writes and Tier 0, the IR lowering and the interpreter
 // read (typed_stream.h), with its rules (tier0_validate). Tier 0 includes it too, for its own translation units.
 #include "buster/compiler/typed_stream.c"
+// The code records (#5003): Tier0Code, its records' builders and the frame's pieces that Tier 0, the assembly templates,
+// the builtins' helpers, Tier 1 and the frame reader share. Tier 0 includes it too, for its own translation units.
+#include "buster/compiler/code_records.c"
 // Tier 0 (a function's typed stream to instruction records, by templates with registers from the value stack's
-// depths), the programs its tests and benchmark generate, and its tests, for the test-tier0 command. Its benchmark
-// (benchmark-backend) is another translation unit.
+// depths) and its tests, for the test-tier0 command. Its benchmark (benchmark-backend) is another translation unit.
 #include "buster/compiler/tier0.c"
 #include "buster/compiler/tier0_inline.c"
 #include "buster/compiler/unwind.c"
+// The frame reader (#5003): a Tier0Code's unwind descriptor from its records, for the emission of any producer's.
+#include "buster/compiler/unwind_frame.c"
 #include "buster/compiler/unwind_tier0.c"
 // The tier-neutral emitted function (#1056): Tier 0's adapter, the frame events' resolution and their verifier.
 #include "buster/compiler/emitted_code.c"
-#include "buster/compiler/tier0_generate.c"
+// The generated programs, as typed streams and as C, that the typed stream's consumers' tests and benchmarks run (#5003).
+#include "buster/compiler/typed_stream_generate.c"
 #if BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND)
+// The generated programs' harness, which the typed stream's consumers' tests share: the tally, the interpreter and the
+// runs' inputs (#5003).
+#include "buster/compiler/typed_stream_interpret_test.c"
 #include "buster/compiler/tier0_test.c"
 #endif
 #include "buster/compiler/c_builtin_lower.c"
@@ -747,6 +755,7 @@ int run_backend_benchmark(int argc, char** argv);
 // #136's benchmark-backend-source: benchmark-backend's variants on the functions -c compiles of real units.
 #if BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND) || BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER)
 // Both source-benchmark families use these counters; keep their first inclusion before the IR source helpers.
+#include "buster/compiler/benchmark_measure.c"
 #include "buster/compiler/tier0_benchmark_measure.c"
 #endif
 #if BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER)
