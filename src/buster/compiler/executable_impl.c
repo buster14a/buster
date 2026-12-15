@@ -3643,6 +3643,47 @@ static uint32_t executable_note_atoms(const LinkAtoms* atoms)
     return count;
 }
 
+// The output section name a plain class's unnamed atoms group under in a link-order link (#5049): conversion
+// names only kept (non-standard) sections on their atoms, so a standard section's atoms group under their
+// class's name instead; empty for classes with no such name (ordered, arrays and strings keep their handling).
+static String8 executable_class_section_name(uint8_t class)
+{
+    String8 result = { 0 };
+    if (class == BUSTER_LINK_CLASS_RODATA)
+    {
+        result = (String8){ .pointer = ".rodata", .length = 7 };
+    }
+    else if (class == BUSTER_LINK_CLASS_TEXT)
+    {
+        result = (String8){ .pointer = ".text", .length = 5 };
+    }
+    else if (class == BUSTER_LINK_CLASS_TDATA)
+    {
+        result = (String8){ .pointer = ".tdata", .length = 6 };
+    }
+    else if (class == BUSTER_LINK_CLASS_TBSS)
+    {
+        result = (String8){ .pointer = ".tbss", .length = 5 };
+    }
+    else if (class == BUSTER_LINK_CLASS_DATA_RELRO)
+    {
+        result = (String8){ .pointer = ".data.rel.ro", .length = 12 };
+    }
+    else if (class == BUSTER_LINK_CLASS_DATA)
+    {
+        result = (String8){ .pointer = ".data", .length = 5 };
+    }
+    else if (class == BUSTER_LINK_CLASS_BSS)
+    {
+        result = (String8){ .pointer = ".bss", .length = 4 };
+    }
+    else if (class == BUSTER_LINK_CLASS_EXCEPT_TABLE)
+    {
+        result = (String8){ .pointer = ".gcc_except_table", .length = 17 };
+    }
+    return result;
+}
+
 // The atom's bucket in the layout: a bound section's member's, the group's (so that the run the section's atoms make
 // is the bucket's last), or another atom's own, from its class and alignment (the largest the placement takes).
 static uint32_t executable_bound_bucket(const LinkAtoms* atoms, AtomId atom, const uint32_t* group_of, const uint32_t* group_bucket, bool crt)
@@ -3881,12 +3922,18 @@ static bool executable_bound_sections(Link* link, bool crt, Arena* arena, Execut
         group_of[0] = 0;
         for (AtomId atom = 1; atom < atoms->count; atom += 1)
         {
-            const String8 name = atoms->section[atom];
+            String8 name = atoms->section[atom];
             const bool note = notes != 0 && executable_atom_is_note(atoms, atom);
             // An ordinary atom with a .note spelling stays in its own class. Only identifier names can be bound,
             // unless the link keeps its input order (#5049), where every named section is a run: classes whose
             // order is semantic (ordered, arrays, merged strings) and oversized .bss atoms stay ungrouped.
+            // A standard section's atoms are unnamed (only kept names are set), so they group under their
+            // class's canonical name instead (#5049's .data end-label case).
             const uint8_t atom_class = atoms->class[atom];
+            if (name.length == 0 && link_order && !note)
+            {
+                name = executable_class_section_name(atom_class);
+            }
             const bool forced = link_order && !note && name.length != 0 && atom_class != BUSTER_LINK_CLASS_NONE &&
                                 atom_class < BUSTER_LINK_CLASS_COUNT && !executable_class_is_ordered(atom_class, crt) &&
                                 atom_class != BUSTER_LINK_CLASS_INIT_ARRAY && atom_class != BUSTER_LINK_CLASS_FINI_ARRAY &&
@@ -10505,7 +10552,7 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
         }
         if (allocated != 0)
         {
-            const bool sections = (!link->has_section_names && link->order_links == 0) || executable_bound_sections(link, dynamic_options != 0 || options->runtime != 0, scratch.arena, allocated, result, options->link_order);
+            const bool sections = (!link->has_section_names && link->order_links == 0 && !options->link_order) || executable_bound_sections(link, dynamic_options != 0 || options->runtime != 0, scratch.arena, allocated, result, options->link_order);
             allocated = sections && result->error == EXECUTABLE_ERROR_NONE ? allocated : 0;
         }
         result->error = !valid                            ? EXECUTABLE_ERROR_UNSUPPORTED
