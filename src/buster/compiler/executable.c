@@ -891,6 +891,10 @@ struct ExecutableCapture
     uint64_t* section_addresses;
     uint64_t* section_sizes;
     uint32_t* section_indices;
+    // Each captured section's name (parallel to section_addresses) and load address (the fixed layout's
+    // is its address): a foreign link values ADDR/SIZEOF/LOADADDR assignments from them (#5036).
+    String8* section_names;
+    uint64_t* section_load_addresses;
     uint64_t* chunk_boundaries;
     uint8_t* chunk_hashes;
     uint64_t* atom_file_offsets;

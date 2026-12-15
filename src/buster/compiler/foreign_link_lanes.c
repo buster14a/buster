@@ -188,6 +188,10 @@ static void foreign_link_names_lanes(ForeignLinkLanes* state)
         const uint32_t name = (uint32_t)names->order[at];
         const ForeignLinkName decision = foreign_link_decide_name(output, foreign, build->required, &build->bounds, build->kind, build->defer_undefined, (uint32_t)name);
         state->decisions[at] = decision;
+        if (output->deferred_exprs != 0)
+        {
+            output->deferred_exprs[name] = decision.deferred_expr;
+        }
         kept += decision.kept ? 1 : 0;
         commons += decision.kept && decision.common_class != 0 ? 1 : 0;
         failed_at = decision.error != FOREIGN_LINK_ERROR_NONE ? (uint32_t)at : failed_at;

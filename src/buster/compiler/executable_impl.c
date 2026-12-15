@@ -8129,6 +8129,8 @@ static void executable_capture_write(const Link* link, const ExecutableOptions* 
         capture->section_addresses = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, EXECUTABLE_SECTION_COUNT);
         capture->section_sizes = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, EXECUTABLE_SECTION_COUNT);
         capture->section_indices = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, EXECUTABLE_SECTION_COUNT);
+        capture->section_names = BUSTER_ARENA_PUSH_ARRAY(arena, String8, EXECUTABLE_SECTION_COUNT);
+        capture->section_load_addresses = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, EXECUTABLE_SECTION_COUNT);
         capture->chunk_boundaries = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, layout->chunk_count + 1);
         capture->chunk_hashes = layout->chunk_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, BUSTER_EXECUTABLE_BUILD_ID_BYTES * layout->chunk_count) : 0;
         capture->atom_file_offsets = link->atoms.count != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, link->atoms.count) : 0;
@@ -8145,7 +8147,8 @@ static void executable_capture_write(const Link* link, const ExecutableOptions* 
         capture->symbol_symtab_index = link->symbols.count != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, link->symbols.count) : 0;
 
         const bool ok = capture->section_offsets != 0 && capture->section_addresses != 0 && capture->section_sizes != 0 &&
-                        capture->section_indices != 0 && capture->chunk_boundaries != 0 &&
+                        capture->section_indices != 0 && capture->section_names != 0 && capture->section_load_addresses != 0 &&
+                        capture->chunk_boundaries != 0 &&
                         (layout->chunk_count == 0 || capture->chunk_hashes != 0) &&
                         (link->atoms.count == 0 || (capture->atom_file_offsets != 0 && capture->atom_addresses != 0 && capture->atom_padded_sizes != 0)) &&
                         (shared->debug_addresses == 0 || link->symbols.count == 0 || capture->debug_addresses != 0) &&
@@ -8165,6 +8168,8 @@ static void executable_capture_write(const Link* link, const ExecutableOptions* 
                 capture->section_addresses[s] = layout->sections[s].address;
                 capture->section_sizes[s] = layout->sections[s].size;
                 capture->section_indices[s] = layout->section_index[s];
+                capture->section_names[s] = (String8){ .pointer = (char*)executable_section_names[s], .length = strlen(executable_section_names[s]) };
+                capture->section_load_addresses[s] = layout->sections[s].address;
             }
             memcpy(capture->chunk_boundaries, shared->boundaries, (layout->chunk_count + 1) * sizeof(uint64_t));
             if (capture->chunk_hashes != 0)
@@ -16226,6 +16231,34 @@ static bool executable_write_scripted(Link* link, const ExecutableOptions* optio
             }
             result->file_size = file_size;
             result->image_size = image_begin != UINT64_MAX ? image_end - image_begin : 0;
+        }
+        if (ok && options->capture != 0 && options->capture->arena != 0)
+        {
+            // The section table a foreign link values ADDR/SIZEOF/LOADADDR assignments from (#5036); the
+            // fixed layout fills the whole capture in executable_capture_write.
+            ExecutableCapture* capture = options->capture;
+            Arena* arena = capture->arena;
+            capture->captured = false;
+            capture->image_base = 0;
+            capture->section_count = layout.section_count;
+            capture->section_names = BUSTER_ARENA_PUSH_ARRAY(arena, String8, layout.section_count);
+            capture->section_addresses = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, layout.section_count);
+            capture->section_sizes = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, layout.section_count);
+            capture->section_load_addresses = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, layout.section_count);
+            capture->section_offsets = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, layout.section_count);
+            if (capture->section_names != 0 && capture->section_addresses != 0 && capture->section_sizes != 0 &&
+                capture->section_load_addresses != 0 && capture->section_offsets != 0)
+            {
+                for (uint32_t i = 0; i < layout.section_count; i += 1)
+                {
+                    capture->section_names[i] = layout.sections[i].name;
+                    capture->section_addresses[i] = layout.sections[i].vma;
+                    capture->section_sizes[i] = layout.sections[i].size;
+                    capture->section_load_addresses[i] = layout.sections[i].lma;
+                    capture->section_offsets[i] = layout.sections[i].file_offset;
+                }
+                capture->captured = true;
+            }
         }
         if (opened)
         {

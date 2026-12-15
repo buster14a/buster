@@ -95,6 +95,15 @@ typedef enum ForeignLinkPhase
 } ForeignLinkPhase;
 
 typedef struct ForeignLink ForeignLink;
+// One definition whose value a section expression carries (ADDR/SIZEOF/LOADADDR, #5036): the link symbol
+// to value after layout, its name, and the expression's text.
+typedef struct ForeignDeferredAssignment ForeignDeferredAssignment;
+struct ForeignDeferredAssignment
+{
+    SymbolId symbol;
+    String8 name;
+    String8 expr;
+};
 typedef struct ForeignLinkBounds ForeignLinkBounds;
 typedef struct ForeignVersionNode ForeignVersionNode;
 typedef struct ForeignLinkUnwind ForeignLinkUnwind;
@@ -103,6 +112,13 @@ struct ForeignLink
     Link link;
     // Canonical symbol by ForeignNames index, and input-index maps by ForeignObject index.
     SymbolId* names;
+    // Per ForeignNames index: a section expression its definition carries (#5036), empty for none. The
+    // driver reads it after conversion (indexed writes stay race-free across the lanes' decide passes).
+    String8* deferred_exprs;
+    // The definitions to value after layout (#5036), completed by the driver at materialization.
+    ForeignDeferredAssignment* deferred;
+    uint32_t deferred_count;
+    uint32_t deferred_capacity;
     ImportObject* objects;
     ExecutableDynamic dynamic;
     // A static executable's and a static PIE's (foreign_link_static_finish).
@@ -379,6 +395,15 @@ static bool foreign_link_capacity(const Foreign* foreign, uint64_t bound_groups,
     // A scripted link's script-only names (the naming pass in foreign_link_build_mode adds their symbols).
     capacity->names = capacity->names + extra_names < UINT32_MAX ? capacity->names + (uint32_t)extra_names : UINT32_MAX;
     capacity->symbols = capacity->symbols + extra_names < UINT32_MAX ? capacity->symbols + (uint32_t)extra_names : UINT32_MAX;
+    // Unreferenced implicit-script assignments materialize as symbols the names table does not count
+    // (foreign_driver_defsyms_materialize, #5036): reserve one each, referenced ones included (they are
+    // already names, so this only over-reserves by their count).
+    capacity->names = capacity->names + foreign->script_assignment_count < UINT32_MAX
+                          ? capacity->names + foreign->script_assignment_count
+                          : UINT32_MAX;
+    capacity->symbols = capacity->symbols + foreign->script_assignment_count < UINT32_MAX
+                            ? capacity->symbols + foreign->script_assignment_count
+                            : UINT32_MAX;
     // One alias symbol per .symver definition (#5025).
     {
         const uint32_t symvers = foreign_link_symver_scan(foreign, 0);
@@ -832,6 +857,9 @@ struct ForeignLinkName
     uint8_t common_class;
     uint8_t common_alignment;
     bool kept;
+    // A section expression this name's definition carries (ADDR/SIZEOF/LOADADDR, #5036): its text, valued
+    // by the driver after layout. Empty otherwise.
+    String8 deferred_expr;
     ForeignLinkError error;
     // A TLS mismatch's defining object and section (#5037), carried to the result.
     uint32_t definition;
@@ -1020,6 +1048,11 @@ static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide
     {
         source = BUSTER_LINK_SOURCE_ABSOLUTE;
         value = defsym_value;
+        if (defsym_found_at->section_expr)
+        {
+            // A section expression (#5036): absolute at 0 here, valued by the driver after layout.
+            result.deferred_expr = defsym_found_at->expr;
+        }
         if (!defsym_found_at->numeric)
         {
             // --defsym=ALIAS=TARGET (#5036): follow alias definitions to a number or a defined symbol, whose
@@ -1048,7 +1081,7 @@ static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide
             }
             if (at->numeric && hops <= output->defsym_count)
             {
-                value = at->value;
+                value = at->value + (uint64_t)defsym_found_at->addend;
             }
             else if (hops > output->defsym_count)
             {
@@ -1069,7 +1102,7 @@ static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide
                     if (target_resolution == FOREIGN_RESOLUTION_STRONG || target_resolution == FOREIGN_RESOLUTION_WEAK)
                     {
                         const ForeignWinnerMeta winner = names->winner[target_name];
-                        value = winner.value;
+                        value = winner.value + (uint64_t)defsym_found_at->addend;
                         size = winner.size;
                         object_id = winner.object;
                         if (winner.object != 0 && winner.section < output->objects[winner.object].section_count)
@@ -1088,6 +1121,22 @@ static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide
             }
         }
     }
+    else if (script_assigns && script_assignment->section_expr)
+    {
+        // An implicit script's section expression (#5036): absolute at 0 here, valued by the driver after
+        // layout; a name an object defines keeps its type and size, as a constant assignment's does.
+        source = BUSTER_LINK_SOURCE_ABSOLUTE;
+        value = 0;
+        result.deferred_expr = script_assignment->expr;
+        if (defined)
+        {
+            const ForeignWinnerMeta winner = names->winner[name];
+            const uint8_t type = ELF64_ST_TYPE(winner.info);
+            flags = (uint8_t)(BUSTER_LINK_SYMBOL_GLOBAL | (type == STT_COMMON ? BUSTER_LINK_SYMBOL_OBJECT : type));
+            size = winner.size;
+            object_id = winner.object;
+        }
+    }
     else if (script_assigns && script_assignment->expr.length != 0)
     {
         // An implicit script's symbol-valued assignment (#5036): alias the target's winner, as --defsym does.
@@ -1099,7 +1148,7 @@ static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide
         {
             const ForeignWinnerMeta winner = names->winner[target_name];
             source = BUSTER_LINK_SOURCE_ABSOLUTE;
-            value = winner.value;
+            value = winner.value + (uint64_t)script_assignment->addend;
             size = winner.size;
             object_id = winner.object;
             if (winner.object != 0 && winner.section < output->objects[winner.object].section_count)
@@ -1492,6 +1541,10 @@ static ForeignLinkResult foreign_link_names(ForeignLink* output, const Foreign* 
         if (result.error == FOREIGN_LINK_ERROR_NONE && decision.kept)
         {
             result.error = foreign_link_add_name(&output->link, output, foreign, name, &decision);
+            if (result.error == FOREIGN_LINK_ERROR_NONE && output->deferred_exprs != 0)
+            {
+                output->deferred_exprs[name] = decision.deferred_expr;
+            }
             if (result.error == FOREIGN_LINK_ERROR_NONE && decision.source == BUSTER_LINK_SOURCE_NONE &&
                 (decision.flags & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_NOTYPE)
             {
@@ -3807,6 +3860,8 @@ static void foreign_link_build_start(ForeignLinkBuild* build)
         }
         extra_names = build->options.script->defined_count + build->options.script->provided_count;
     }
+    // --defsym definitions materialize as symbols the same way (#5036).
+    extra_names += build->options.defsym_count;
     if (result.error == FOREIGN_LINK_ERROR_NONE &&
         !foreign_link_capacity(foreign, build->bounds.group_count, extra_atoms, extra_names, &capacity, &build->has_shared_names))
     {
@@ -3815,6 +3870,7 @@ static void foreign_link_build_start(ForeignLinkBuild* build)
     if (result.error == FOREIGN_LINK_ERROR_NONE)
     {
         output->names = BUSTER_ARENA_PUSH_ARRAY(arena, SymbolId, foreign->names.count);
+        output->deferred_exprs = BUSTER_ARENA_PUSH_ARRAY(arena, String8, foreign->names.count);
         output->objects = BUSTER_ARENA_PUSH_ARRAY(arena, ImportObject, foreign->object_count);
         const LinkCapacity initial = {
             .names = capacity.names,
@@ -3822,11 +3878,12 @@ static void foreign_link_build_start(ForeignLinkBuild* build)
             .symbols = capacity.symbols,
             .priorities = capacity.priorities,
         };
-        const bool allocated = order != 0 && output->names != 0 && output->objects != 0 && link_initialize_deferred(&output->link, arena, build->name_arena, initial, true);
+        const bool allocated = order != 0 && output->names != 0 && output->deferred_exprs != 0 && output->objects != 0 && link_initialize_deferred(&output->link, arena, build->name_arena, initial, true);
         result.error = allocated ? FOREIGN_LINK_ERROR_NONE : FOREIGN_LINK_ERROR_MEMORY;
         if (allocated)
         {
             memset(output->names, 0, (uint64_t)foreign->names.count * sizeof(SymbolId));
+            memset(output->deferred_exprs, 0, (uint64_t)foreign->names.count * sizeof(String8));
             memset(output->objects, 0, (uint64_t)foreign->object_count * sizeof(ImportObject));
         }
     }

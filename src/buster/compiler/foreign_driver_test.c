@@ -7013,8 +7013,9 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                                 "an unknown hash style is refused by name", diagnostic.pointer);
         }
         {
-            // --defsym (#5034): a numeric definition wins over the object's own, the last given wins, and a
-            // symbol expression is refused by name.
+            // --defsym (#5034, #5036): a numeric definition wins over the object's own, the last given wins,
+            // ABSOLUTE folds, an alias chain with an addend resolves, a section expression is valued after
+            // layout, and an alias to an undefined symbol is refused by name.
             char* arguments[] = {
                 (char*)"--defsym=driver_defsymmed=0x37",
                 files->objects[FOREIGN_DRIVER_TEST_DEFSYM_MAIN],
@@ -7033,13 +7034,29 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                 files->objects[FOREIGN_DRIVER_TEST_DEFSYM_MAIN],
             };
             foreign_driver_test_invoke(tally, directory, "defsym_last_wins", "-o", last, BUSTER_ARRAY_LENGTH(last), true, 42, arena);
+            char* absolute[] = {
+                (char*)"--defsym=driver_defsymmed=ABSOLUTE(0x37)",
+                files->objects[FOREIGN_DRIVER_TEST_DEFSYM_MAIN],
+            };
+            foreign_driver_test_invoke(tally, directory, "defsym_absolute", "-o", absolute, BUSTER_ARRAY_LENGTH(absolute), true, 55, arena);
+            char* alias[] = {
+                (char*)"--defsym=driver_defsymmed=driver_alias_base+15",
+                (char*)"--defsym=driver_alias_base=40",
+                files->objects[FOREIGN_DRIVER_TEST_DEFSYM_MAIN],
+            };
+            foreign_driver_test_invoke(tally, directory, "defsym_alias_addend", "-o", alias, BUSTER_ARRAY_LENGTH(alias), true, 55, arena);
+            char* section[] = {
+                (char*)"--defsym=driver_defsymmed=ADDR(.text)+0x37",
+                files->objects[FOREIGN_DRIVER_TEST_DEFSYM_MAIN],
+            };
+            foreign_driver_test_invoke(tally, directory, "defsym_section", "-o", section, BUSTER_ARRAY_LENGTH(section), true, 55, arena);
             char* refused[] = {
                 (char*)"--defsym=driver_defsymmed=driver_wrapped",
                 files->objects[FOREIGN_DRIVER_TEST_DEFSYM_MAIN],
             };
             const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "defsym_expression", refused, BUSTER_ARRAY_LENGTH(refused), arena);
-            foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "unsupported --defsym 'driver_defsymmed=driver_wrapped'"),
-                                "a non-numeric --defsym expression is refused by name", diagnostic.pointer);
+            foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "undefined symbol: driver_defsymmed"),
+                                "an alias --defsym to an undefined symbol is refused by name", diagnostic.pointer);
             // An unreferenced --defsym still defines its absolute symbol in a shared library, as GNU ld's does.
             {
                 ForeignTestPath library;

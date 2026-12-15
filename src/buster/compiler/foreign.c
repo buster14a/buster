@@ -284,7 +284,12 @@ struct ForeignDefsym
     uint64_t value;
     // A symbol-valued expression's name (when numeric is false): the definition aliases that symbol.
     String8 expr;
+    // `alias = dupfn + 4`'s offset from the target's definition (0 for a lone symbol).
+    int64_t addend;
     bool numeric;
+    // A section expression (`x = ADDR(.text) + 0x1000`): numeric with expr the whole text, valued after
+    // layout (#5036). Mutually exclusive with the alias reading of expr.
+    bool section_expr;
 };
 
 // A file by its identity (st_dev and st_ino), or 0 and 0 for none.

@@ -981,6 +981,673 @@ static bool foreign_driver_links_shared(char* const* inputs, uint32_t count)
 
 static bool foreign_driver_entry_is_number(const ForeignDriver* driver, uint64_t* address);
 
+// A --defsym / section-expression evaluator (#5036): numbers, arithmetic and comparisons, parentheses,
+// ABSOLUTE and ALIGN, earlier numeric --defsyms as names, and ADDR/SIZEOF/LOADADDR of a captured output
+// section. One grammar for both its uses: folding a --defsym at parse time (no capture: a section call
+// makes it deferred instead), and valuing a recorded section expression after layout (the capture's
+// sections, no names). Anything else fails rather than folding to a placeholder.
+typedef struct ForeignDriverExpr ForeignDriverExpr;
+struct ForeignDriverExpr
+{
+    const char* text;
+    uint32_t length;
+    uint32_t position;
+    uint32_t depth;
+    bool failed;
+    bool section_calls;
+    // Section calls are taken (valued from the capture, or, with none, parsed as the deferred shape).
+    bool allow_sections;
+    const ForeignDefsym* defsyms;
+    uint32_t defsym_count;
+    const ExecutableCapture* capture;
+};
+
+static void foreign_driver_expr_skip(ForeignDriverExpr* expr)
+{
+    bool again = !expr->failed;
+    while (again && expr->position < expr->length)
+    {
+        const char c = expr->text[expr->position];
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v')
+        {
+            expr->position += 1;
+        }
+        else if (c == '/' && expr->position + 1 < expr->length && expr->text[expr->position + 1] == '*')
+        {
+            uint32_t end = expr->position + 2;
+            while (end + 1 < expr->length && !(expr->text[end] == '*' && expr->text[end + 1] == '/'))
+            {
+                end += 1;
+            }
+            if (end + 1 >= expr->length)
+            {
+                expr->failed = true;
+                again = false;
+            }
+            else
+            {
+                expr->position = end + 2;
+            }
+        }
+        else
+        {
+            again = false;
+        }
+    }
+}
+
+static char foreign_driver_expr_peek(ForeignDriverExpr* expr)
+{
+    foreign_driver_expr_skip(expr);
+    return !expr->failed && expr->position < expr->length ? expr->text[expr->position] : 0;
+}
+
+static bool foreign_driver_expr_take(ForeignDriverExpr* expr, const char* token)
+{
+    const uint32_t length = (uint32_t)strlen(token);
+    bool took = false;
+    if (!expr->failed)
+    {
+        foreign_driver_expr_skip(expr);
+        took = expr->position + length <= expr->length && memcmp(expr->text + expr->position, token, length) == 0;
+        if (took)
+        {
+            expr->position += length;
+        }
+        else
+        {
+            expr->failed = true;
+        }
+    }
+    return took;
+}
+
+// An identifier or a quoted word (the folder's word shape, bounded by the text's length).
+static String8 foreign_driver_expr_word(ForeignDriverExpr* expr)
+{
+    String8 result = { 0 };
+    foreign_driver_expr_skip(expr);
+    if (!expr->failed && expr->position < expr->length)
+    {
+        if (expr->text[expr->position] == '"')
+        {
+            const uint32_t open = expr->position;
+            uint32_t at = open + 1;
+            while (at < expr->length && expr->text[at] != '"')
+            {
+                at += 1;
+            }
+            if (at < expr->length)
+            {
+                result = (String8){ .pointer = (char*)expr->text + open + 1, .length = at - open - 1 };
+                expr->position = at + 1;
+            }
+            else
+            {
+                expr->failed = true;
+            }
+        }
+        else
+        {
+            const uint32_t begin = expr->position;
+            uint32_t at = begin;
+            while (at < expr->length)
+            {
+                const char c = expr->text[at];
+                if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '$'))
+                {
+                    break;
+                }
+                at += 1;
+            }
+            result = (String8){ .pointer = (char*)expr->text + begin, .length = at - begin };
+            expr->position = at;
+        }
+    }
+    return result;
+}
+
+// A section name in ADDR/SIZEOF/LOADADDR: a word up to whitespace or the delimiters (dashes allowed).
+static String8 foreign_driver_expr_section_name(ForeignDriverExpr* expr)
+{
+    String8 result = { 0 };
+    foreign_driver_expr_skip(expr);
+    if (!expr->failed && expr->position < expr->length)
+    {
+        const uint32_t begin = expr->position;
+        uint32_t at = begin;
+        while (at < expr->length)
+        {
+            const char c = expr->text[at];
+            if (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '(' || c == ')' || c == ',' || c == ';')
+            {
+                break;
+            }
+            at += 1;
+        }
+        result = (String8){ .pointer = (char*)expr->text + begin, .length = at - begin };
+        expr->position = at;
+        if (result.length == 0)
+        {
+            expr->failed = true;
+        }
+    }
+    else
+    {
+        expr->failed = true;
+    }
+    return result;
+}
+
+static bool foreign_driver_expr_is(const String8 word, const char* name)
+{
+    const uint32_t length = (uint32_t)strlen(name);
+    return word.length == length && memcmp(word.pointer, name, length) == 0;
+}
+
+// A number as GNU ld's scanner takes them (decimal, 0x, a leading 0's octal, K/M suffixes), bounded.
+static uint64_t foreign_driver_expr_number(ForeignDriverExpr* expr)
+{
+    uint64_t result = 0;
+    const char* text = expr->text + expr->position;
+    const uint32_t remaining = expr->length - expr->position;
+    uint32_t at = 0;
+    uint32_t base = 10;
+    if (remaining > 2 && text[0] == '0' && (text[1] == 'x' || text[1] == 'X'))
+    {
+        base = 16;
+        at = 2;
+    }
+    else if (remaining > 1 && text[0] == '0')
+    {
+        base = 8;
+        at = 1;
+    }
+    bool any = false;
+    while (at < remaining)
+    {
+        const char c = text[at];
+        const uint32_t digit = (uint32_t)(c - '0');
+        const uint32_t letter = (uint32_t)((c >= 'a' && c <= 'z' ? c - 'a' : c >= 'A' && c <= 'Z' ? c - 'A' : 26) + 10);
+        const uint32_t value = c >= '0' && c <= '9' ? digit : letter;
+        if (value >= base)
+        {
+            break;
+        }
+        result = result * base + value;
+        at += 1;
+        any = true;
+    }
+    if (!any && base == 8)
+    {
+        // A lone 0 before a non-octal digit: the 0 is the number, the digit stays unconsumed.
+        at = 1;
+        any = true;
+    }
+    expr->position += at;
+    if (expr->position < expr->length && (expr->text[expr->position] == 'K' || expr->text[expr->position] == 'M'))
+    {
+        result *= expr->text[expr->position] == 'K' ? 1024 : 1024 * 1024;
+        expr->position += 1;
+    }
+    if (!any)
+    {
+        expr->failed = true;
+    }
+    return result;
+}
+
+// The captured section `name`'s address (kind 0), size (1) or load address (2), or false.
+static bool foreign_driver_expr_section(const ExecutableCapture* capture, String8 name, uint32_t kind, uint64_t* value)
+{
+    bool found = false;
+    if (capture != 0 && capture->section_names != 0)
+    {
+        for (uint32_t i = 0; !found && i < capture->section_count; i += 1)
+        {
+            if (capture->section_names[i].length == name.length &&
+                memcmp(capture->section_names[i].pointer, name.pointer, name.length) == 0)
+            {
+                const uint64_t* values = kind == 0 ? capture->section_addresses : kind == 1 ? capture->section_sizes : capture->section_load_addresses;
+                if (values != 0)
+                {
+                    // The fixed layout's captured addresses are from the image base (its load addresses
+                    // likewise); the scripted layout's are absolute and its image base is 0.
+                    *value = values[i] + (kind == 1 ? 0 : capture->image_base);
+                    found = true;
+                }
+            }
+        }
+    }
+    return found;
+}
+
+static uint64_t foreign_driver_expr_binary(ForeignDriverExpr* expr, uint32_t level);
+
+static uint64_t foreign_driver_expr_primary(ForeignDriverExpr* expr)
+{
+    uint64_t result = 0;
+    const char c = foreign_driver_expr_peek(expr);
+    if (!expr->failed && c == '(')
+    {
+        expr->position += 1;
+        if (expr->depth >= 256)
+        {
+            expr->failed = true;
+        }
+        else
+        {
+            expr->depth += 1;
+            result = foreign_driver_expr_binary(expr, 0);
+            expr->depth -= 1;
+        }
+        (void)foreign_driver_expr_take(expr, ")");
+    }
+    else if (!expr->failed && c >= '0' && c <= '9')
+    {
+        result = foreign_driver_expr_number(expr);
+    }
+    else if (!expr->failed && ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '.' || c == '$'))
+    {
+        const String8 word = foreign_driver_expr_word(expr);
+        const bool absolute = foreign_driver_expr_is(word, "ABSOLUTE");
+        const bool align = foreign_driver_expr_is(word, "ALIGN");
+        const bool addr = foreign_driver_expr_is(word, "ADDR");
+        const bool sizeof_ = foreign_driver_expr_is(word, "SIZEOF");
+        const bool loadaddr = foreign_driver_expr_is(word, "LOADADDR");
+        if (!expr->failed && absolute && foreign_driver_expr_peek(expr) == '(')
+        {
+            (void)foreign_driver_expr_take(expr, "(");
+            if (expr->depth >= 256)
+            {
+                expr->failed = true;
+            }
+            else
+            {
+                expr->depth += 1;
+                result = foreign_driver_expr_binary(expr, 0);
+                expr->depth -= 1;
+            }
+            (void)foreign_driver_expr_take(expr, ")");
+        }
+        else if (!expr->failed && align && foreign_driver_expr_peek(expr) == '(')
+        {
+            (void)foreign_driver_expr_take(expr, "(");
+            if (expr->depth >= 256)
+            {
+                expr->failed = true;
+            }
+            else
+            {
+                expr->depth += 1;
+                const uint64_t value = foreign_driver_expr_binary(expr, 0);
+                expr->depth -= 1;
+                if (foreign_driver_expr_take(expr, ",") && !expr->failed)
+                {
+                    expr->depth += 1;
+                    const uint64_t alignment = foreign_driver_expr_binary(expr, 0);
+                    expr->depth -= 1;
+                    result = alignment == 0 ? value : value + ((alignment - value % alignment) % alignment);
+                }
+                else
+                {
+                    // ALIGN of one argument needs a section's alignment: unsupported here.
+                    expr->failed = true;
+                }
+            }
+            (void)foreign_driver_expr_take(expr, ")");
+        }
+        else if (!expr->failed && (addr || sizeof_ || loadaddr) && foreign_driver_expr_peek(expr) == '(')
+        {
+            (void)foreign_driver_expr_take(expr, "(");
+            const String8 section = foreign_driver_expr_section_name(expr);
+            (void)foreign_driver_expr_take(expr, ")");
+            expr->section_calls = true;
+            if (!expr->allow_sections || expr->failed)
+            {
+                expr->failed = true;
+            }
+            else if (expr->capture != 0 && !foreign_driver_expr_section(expr->capture, section, addr ? 0 : sizeof_ ? 1 : 2, &result))
+            {
+                expr->failed = true;
+            }
+        }
+        else if (!expr->failed && expr->defsyms != 0)
+        {
+            bool found = false;
+            for (uint32_t d = expr->defsym_count; d != 0 && !found; d -= 1)
+            {
+                const ForeignDefsym* defsym = &expr->defsyms[d - 1];
+                found = defsym->numeric && !defsym->section_expr && defsym->name.length == word.length &&
+                        memcmp(defsym->name.pointer, word.pointer, word.length) == 0;
+                if (found)
+                {
+                    result = defsym->value;
+                }
+            }
+            if (!found)
+            {
+                expr->failed = true;
+            }
+        }
+        else
+        {
+            expr->failed = true;
+        }
+    }
+    else
+    {
+        expr->failed = true;
+    }
+    return result;
+}
+
+static uint64_t foreign_driver_expr_unary(ForeignDriverExpr* expr)
+{
+    const char c = foreign_driver_expr_peek(expr);
+    uint64_t result = 0;
+    if (!expr->failed && (c == '+' || c == '-' || c == '~' || c == '!'))
+    {
+        expr->position += 1;
+        if (expr->depth >= 256)
+        {
+            expr->failed = true;
+        }
+        else
+        {
+            expr->depth += 1;
+            const uint64_t operand = foreign_driver_expr_unary(expr);
+            expr->depth -= 1;
+            result = c == '-' ? (uint64_t)0 - operand : c == '~' ? ~operand : c == '!' ? (operand == 0) : operand;
+        }
+    }
+    else
+    {
+        result = foreign_driver_expr_primary(expr);
+    }
+    return result;
+}
+
+static uint64_t foreign_driver_expr_binary(ForeignDriverExpr* expr, uint32_t level)
+{
+    // One precedence level per row, loosest first; level 9 is unary. As the import scanner's folder.
+    static const char* const operators[][6] = {
+        { "||" },
+        { "&&" },
+        { "|" },
+        { "^" },
+        { "&" },
+        { "==", "!=", "<=", ">=", "<", ">" },
+        { "<<", ">>" },
+        { "+", "-" },
+        { "*", "/", "%" },
+    };
+    uint64_t result = level >= 9 ? foreign_driver_expr_unary(expr) : foreign_driver_expr_binary(expr, level + 1);
+    while (level < 9 && !expr->failed)
+    {
+        foreign_driver_expr_skip(expr);
+        const char* op = 0;
+        uint32_t oplen = 0;
+        for (uint32_t o = 0; o < sizeof(operators[level]) / sizeof(operators[level][0]) && operators[level][o] != 0; o += 1)
+        {
+            const char* candidate = operators[level][o];
+            const uint32_t length = (uint32_t)strlen(candidate);
+            if (expr->position + length > expr->length || memcmp(expr->text + expr->position, candidate, length) != 0)
+            {
+                continue;
+            }
+            if (length == 1 && expr->position + 1 < expr->length && expr->text[expr->position + 1] == candidate[0] &&
+                (candidate[0] == '|' || candidate[0] == '&' || candidate[0] == '<' || candidate[0] == '>'))
+            {
+                continue;
+            }
+            op = candidate;
+            oplen = length;
+            break;
+        }
+        if (op == 0)
+        {
+            break;
+        }
+        expr->position += oplen;
+        const uint64_t right = level >= 9 ? foreign_driver_expr_unary(expr) : foreign_driver_expr_binary(expr, level + 1);
+        if ((op[0] == '/' || op[0] == '%') && oplen == 1 && right == 0 && !expr->failed)
+        {
+            expr->failed = true;
+            break;
+        }
+        result = strcmp(op, "||") == 0        ? (result != 0 || right != 0) :
+                 strcmp(op, "&&") == 0        ? (result != 0 && right != 0) :
+                 strcmp(op, "|") == 0         ? result | right :
+                 strcmp(op, "^") == 0         ? result ^ right :
+                 strcmp(op, "&") == 0         ? result & right :
+                 strcmp(op, "==") == 0        ? result == right :
+                 strcmp(op, "!=") == 0        ? result != right :
+                 strcmp(op, "<=") == 0        ? result <= right :
+                 strcmp(op, ">=") == 0        ? result >= right :
+                 strcmp(op, "<") == 0         ? result < right :
+                 strcmp(op, ">") == 0         ? result > right :
+                 strcmp(op, "<<") == 0        ? result << right :
+                 strcmp(op, ">>") == 0        ? result >> right :
+                 strcmp(op, "+") == 0         ? result + right :
+                 strcmp(op, "-") == 0         ? result - right :
+                 strcmp(op, "*") == 0         ? result * right :
+                 strcmp(op, "/") == 0         ? result / right :
+                                                result % right;
+    }
+    return result;
+}
+
+// Evaluates `text` whole, or fails: trailing junk is a failure, not a folded prefix.
+static bool foreign_driver_expr_run(ForeignDriverExpr* expr, String8 text, uint64_t* value)
+{
+    expr->text = text.pointer;
+    expr->length = text.length;
+    expr->position = 0;
+    expr->depth = 0;
+    expr->failed = false;
+    expr->section_calls = false;
+    const uint64_t result = foreign_driver_expr_binary(expr, 0);
+    foreign_driver_expr_skip(expr);
+    if (expr->position != expr->length)
+    {
+        expr->failed = true;
+    }
+    if (!expr->failed)
+    {
+        *value = result;
+    }
+    return !expr->failed;
+}
+
+static bool foreign_driver_expr_space(char c)
+{
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v';
+}
+
+static bool foreign_driver_expr_ident(char c)
+{
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '$';
+}
+
+// Whether the text names a section with ADDR/SIZEOF/LOADADDR (comments skipped).
+static bool foreign_driver_expr_has_section_call(String8 text)
+{
+    bool found = false;
+    uint32_t at = 0;
+    while (!found && at < text.length)
+    {
+        const char c = text.pointer[at];
+        if (c == '/' && at + 1 < text.length && text.pointer[at + 1] == '*')
+        {
+            uint32_t end = at + 2;
+            while (end + 1 < text.length && !(text.pointer[end] == '*' && text.pointer[end + 1] == '/'))
+            {
+                end += 1;
+            }
+            at = end + 1 < text.length ? end + 2 : text.length;
+        }
+        else if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_')
+        {
+            const uint32_t begin = at;
+            while (at < text.length && foreign_driver_expr_ident(text.pointer[at]))
+            {
+                at += 1;
+            }
+            const String8 word = { .pointer = text.pointer + begin, .length = at - begin };
+            uint32_t rest = at;
+            while (rest < text.length && foreign_driver_expr_space(text.pointer[rest]))
+            {
+                rest += 1;
+            }
+            found = (foreign_driver_expr_is(word, "ADDR") || foreign_driver_expr_is(word, "SIZEOF") ||
+                     foreign_driver_expr_is(word, "LOADADDR")) &&
+                    rest < text.length && text.pointer[rest] == '(';
+        }
+        else
+        {
+            at += 1;
+        }
+    }
+    return found;
+}
+
+// One --defsym's right-hand side (#5036): a folded constant, a symbol with one signed constant, or a
+// section expression recorded for after layout. Earlier numeric --defsyms fold as names; a shape this
+// refuses is refused by name by the caller.
+static bool foreign_driver_defsym_value(const ForeignDriver* driver, String8 rhs, ForeignDefsym* defsym)
+{
+    bool valid = false;
+    if (foreign_driver_expr_has_section_call(rhs))
+    {
+        ForeignDriverExpr expr = { .allow_sections = true, .defsyms = driver->defsyms, .defsym_count = driver->defsym_count };
+        uint64_t folded = 0;
+        valid = foreign_driver_expr_run(&expr, rhs, &folded) && expr.section_calls;
+        defsym->expr = rhs;
+        defsym->numeric = true;
+        defsym->section_expr = valid;
+    }
+    else
+    {
+        // The alias shape, on the ABSOLUTE-stripped slice when the wrap spans the whole expression.
+        uint32_t lo = 0;
+        uint32_t hi = rhs.length;
+        while (lo < hi && foreign_driver_expr_space(rhs.pointer[lo]))
+        {
+            lo += 1;
+        }
+        while (hi > lo && foreign_driver_expr_space(rhs.pointer[hi - 1]))
+        {
+            hi -= 1;
+        }
+        uint32_t word_end = lo;
+        while (word_end < hi && foreign_driver_expr_ident(rhs.pointer[word_end]))
+        {
+            word_end += 1;
+        }
+        if (foreign_driver_expr_is((String8){ .pointer = rhs.pointer + lo, .length = word_end - lo }, "ABSOLUTE"))
+        {
+            uint32_t open = word_end;
+            while (open < hi && foreign_driver_expr_space(rhs.pointer[open]))
+            {
+                open += 1;
+            }
+            if (open < hi && rhs.pointer[open] == '(')
+            {
+                uint32_t depth = 0;
+                uint32_t at = open;
+                uint32_t close = hi;
+                while (at < hi && close == hi)
+                {
+                    if (rhs.pointer[at] == '/' && at + 1 < hi && rhs.pointer[at + 1] == '*')
+                    {
+                        at += 2;
+                        while (at + 1 < hi && !(rhs.pointer[at] == '*' && rhs.pointer[at + 1] == '/'))
+                        {
+                            at += 1;
+                        }
+                        at += 2;
+                    }
+                    else if (rhs.pointer[at] == '(')
+                    {
+                        depth += 1;
+                        at += 1;
+                    }
+                    else if (rhs.pointer[at] == ')')
+                    {
+                        depth -= 1;
+                        at += 1;
+                        if (depth == 0)
+                        {
+                            close = at - 1;
+                        }
+                    }
+                    else
+                    {
+                        at += 1;
+                    }
+                }
+                if (close == hi - 1)
+                {
+                    lo = open + 1;
+                    hi = close;
+                    while (lo < hi && foreign_driver_expr_space(rhs.pointer[lo]))
+                    {
+                        lo += 1;
+                    }
+                    while (hi > lo && foreign_driver_expr_space(rhs.pointer[hi - 1]))
+                    {
+                        hi -= 1;
+                    }
+                }
+            }
+        }
+        uint32_t name_end = lo;
+        while (name_end < hi && foreign_driver_expr_ident(rhs.pointer[name_end]))
+        {
+            name_end += 1;
+        }
+        const char first = lo < name_end ? rhs.pointer[lo] : 0;
+        const bool identifier = lo < name_end && ((first >= 'A' && first <= 'Z') || (first >= 'a' && first <= 'z') || first == '_' ||
+                                                  first == '.' || first == '$') &&
+                                !(name_end - lo == 1 && first == '.');
+        uint32_t rest = name_end;
+        while (rest < hi && foreign_driver_expr_space(rhs.pointer[rest]))
+        {
+            rest += 1;
+        }
+        if (identifier && rest >= hi)
+        {
+            defsym->expr = (String8){ .pointer = rhs.pointer + lo, .length = name_end - lo };
+            defsym->numeric = false;
+            valid = true;
+        }
+        else if (identifier && rest < hi && (rhs.pointer[rest] == '+' || rhs.pointer[rest] == '-'))
+        {
+            ForeignDriverExpr expr = { .defsyms = driver->defsyms, .defsym_count = driver->defsym_count };
+            uint64_t operand = 0;
+            if (foreign_driver_expr_run(&expr, (String8){ .pointer = rhs.pointer + rest + 1, .length = hi - rest - 1 }, &operand))
+            {
+                defsym->expr = (String8){ .pointer = rhs.pointer + lo, .length = name_end - lo };
+                defsym->addend = rhs.pointer[rest] == '-' ? -(int64_t)operand : (int64_t)operand;
+                defsym->numeric = false;
+                valid = true;
+            }
+        }
+        if (!valid)
+        {
+            ForeignDriverExpr expr = { .defsyms = driver->defsyms, .defsym_count = driver->defsym_count };
+            uint64_t folded = 0;
+            valid = foreign_driver_expr_run(&expr, rhs, &folded);
+            defsym->value = folded;
+            defsym->numeric = valid;
+        }
+    }
+    return valid;
+}
+
+static bool foreign_driver_entry_is_number(const ForeignDriver* driver, uint64_t* address);
+
 static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** argv, Arena* arena)
 {
     *driver = (ForeignDriver){
@@ -1249,29 +1916,14 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
         }
         else if (strcmp(argument, "--defsym") == 0 || foreign_starts_with(argument, "--defsym="))
         {
-            // --defsym=SYMBOL=VALUE (#5034): a numeric value (decimal or 0x, as GNU ld's scanner takes them),
-            // or a symbol name the definition aliases (resolved by the conversion, #5036's shape).
+            // --defsym=SYMBOL=EXPR (#5034, #5036): a constant expression, a symbol name (with one signed
+            // constant) the definition aliases, or a section expression valued after layout.
             const char* equals = strchr(argument, '=');
             const char* text = equals != 0 ? equals + 1 : i + 1 < argc ? argv[++i] : 0;
             const char* split = text != 0 ? strchr(text, '=') : 0;
-            char* end = NULL;
-            const uint64_t value = split != 0 ? strtoull(split + 1, &end, 0) : 0;
-            bool numeric = split != 0 && split != text && split[1] != '-' && end != split + 1 && end != NULL && *end == 0;
-            bool symbol_expr = false;
-            if (!numeric && split != NULL && split != text && split[1] != 0)
-            {
-                symbol_expr = true;
-                for (const char* at = split + 1; *at != 0; at += 1)
-                {
-                    const char c = *at;
-                    symbol_expr = symbol_expr &&
-                                  ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '$');
-                }
-                const char first = split[1];
-                symbol_expr = symbol_expr &&
-                              ((first >= 'A' && first <= 'Z') || (first >= 'a' && first <= 'z') || first == '_' || first == '.' || first == '$');
-            }
-            valid = numeric || symbol_expr;
+            ForeignDefsym parsed = { .name = { .pointer = (char*)text, .length = split != NULL ? (uint32_t)(split - text) : 0 } };
+            valid = split != NULL && split != text &&
+                    foreign_driver_defsym_value(driver, (String8){ .pointer = (char*)split + 1, .length = (uint32_t)strlen(split + 1) }, &parsed);
             if (valid && driver->defsym_count == driver->defsym_capacity)
             {
                 const uint32_t capacity = driver->defsym_capacity != 0 ? driver->defsym_capacity * 2 : 8;
@@ -1289,16 +1941,12 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
             }
             if (valid)
             {
-                driver->defsyms[driver->defsym_count++] = (ForeignDefsym){
-                    .name = { .pointer = (char*)text, .length = (uint32_t)(split - text) },
-                    .value = value,
-                    .expr = { .pointer = (char*)split + 1, .length = (uint32_t)strlen(split + 1) },
-                    .numeric = numeric,
-                };
+                driver->defsyms[driver->defsym_count++] = parsed;
             }
             else
             {
-                fprintf(stderr, "link-foreign: unsupported --defsym '%s': SYMBOL=number or SYMBOL=symbol is taken\n", text != NULL ? text : "");
+                fprintf(stderr, "link-foreign: unsupported --defsym '%s': SYMBOL=number, SYMBOL=symbol or SYMBOL=expression is taken\n",
+                        text != NULL ? text : "");
             }
         }
         else if (strcmp(argument, "--wrap") == 0 || foreign_starts_with(argument, "--wrap="))
@@ -1755,11 +2403,62 @@ static SymbolId foreign_driver_find_symbol(const Link* link, const uint8_t* byte
     return result;
 }
 
+// One definition to value after layout (#5036), appended in materialization order.
+static bool foreign_driver_deferred_add(ForeignLink* converted, Arena* arena, SymbolId symbol, String8 name, String8 expr)
+{
+    bool ok = true;
+    if (symbol != 0 && expr.length != 0)
+    {
+        if (converted->deferred_count == converted->deferred_capacity)
+        {
+            const uint32_t capacity = converted->deferred_capacity != 0 ? converted->deferred_capacity * 2 : 8;
+            ForeignDeferredAssignment* grown = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignDeferredAssignment, capacity);
+            ok = grown != 0;
+            if (ok)
+            {
+                if (converted->deferred_count != 0)
+                {
+                    memcpy(grown, converted->deferred, (uint64_t)converted->deferred_count * sizeof(ForeignDeferredAssignment));
+                }
+                converted->deferred = grown;
+                converted->deferred_capacity = capacity;
+            }
+        }
+        if (ok)
+        {
+            converted->deferred[converted->deferred_count++] = (ForeignDeferredAssignment){ .symbol = symbol, .name = name, .expr = expr };
+        }
+    }
+    return ok;
+}
+
 // --defsym definitions no input referenced still stand as symbols (GNU ld emits them): numeric ones absolute,
-// alias ones at their target's place. Referenced ones were decided during conversion.
-static bool foreign_driver_defsyms_materialize(const ForeignDriver* driver, const Foreign* foreign, ForeignLink* converted)
+// alias ones at their target's place. Referenced ones were decided during conversion. Section expressions
+// (referenced or not) stand absolute at 0 here and are valued after layout by the writer's capture (#5036).
+static bool foreign_driver_defsyms_materialize(const ForeignDriver* driver, const Foreign* foreign, ForeignLink* converted, Arena* arena)
 {
     Link* link = &converted->link;
+    // The conversion's section expressions, by their link symbols (#5036); the loops below add the
+    // unreferenced ones the same way.
+    if (converted->deferred_exprs != 0)
+    {
+        for (uint32_t n = 0; n < foreign->names.count; n += 1)
+        {
+            const String8 expr = converted->deferred_exprs[n];
+            const SymbolId symbol = expr.length != 0 ? converted->names[n] : 0;
+            if (symbol != 0 && symbol < link->symbols.count)
+            {
+                const NameId named = link->symbols.name[symbol];
+                const String8 text = named != 0 && named < link->names.count
+                    ? (String8){ .pointer = (char*)link->names.bytes[named], .length = link->names.length[named] }
+                    : (String8){ 0 };
+                if (!foreign_driver_deferred_add(converted, arena, symbol, text, expr))
+                {
+                    return false;
+                }
+            }
+        }
+    }
     for (uint32_t d = 0; d < driver->defsym_count; d += 1)
     {
         const ForeignDefsym* defsym = &driver->defsyms[d];
@@ -1802,7 +2501,7 @@ static bool foreign_driver_defsyms_materialize(const ForeignDriver* driver, cons
             }
             if (at->numeric && hops <= driver->defsym_count)
             {
-                value = at->value;
+                value = at->value + (uint64_t)defsym->addend;
                 usable = true;
             }
             else if (hops <= driver->defsym_count)
@@ -1812,7 +2511,7 @@ static bool foreign_driver_defsyms_materialize(const ForeignDriver* driver, cons
                 const SymbolId target = target_named != 0 ? converted->names[target_named - 1] : 0;
                 if (target != 0 && target < link->symbols.count)
                 {
-                    value = link->symbols.value[target];
+                    value = link->symbols.value[target] + (uint64_t)defsym->addend;
                     size = link->symbols.size[target];
                     atom = link->symbols.atom[target];
                     source = link->symbols.source[target] == BUSTER_LINK_SOURCE_ABSOLUTE ? BUSTER_LINK_SOURCE_ABSOLUTE
@@ -1823,7 +2522,11 @@ static bool foreign_driver_defsyms_materialize(const ForeignDriver* driver, cons
         }
         if (usable)
         {
-            (void)link_add_symbol(link, named, atom, value, size, BUSTER_LINK_SYMBOL_GLOBAL | BUSTER_LINK_SYMBOL_NOTYPE, source);
+            const SymbolId added = link_add_symbol(link, named, atom, value, size, BUSTER_LINK_SYMBOL_GLOBAL | BUSTER_LINK_SYMBOL_NOTYPE, source);
+            if (defsym->section_expr && !foreign_driver_deferred_add(converted, arena, added, defsym->name, defsym->expr))
+            {
+                return false;
+            }
         }
         else
         {
@@ -1869,7 +2572,7 @@ static bool foreign_driver_defsyms_materialize(const ForeignDriver* driver, cons
         AtomId atom = 0;
         uint64_t size = 0;
         uint8_t source = BUSTER_LINK_SOURCE_ABSOLUTE;
-        bool usable = assignment->expr.length == 0;
+        bool usable = assignment->expr.length == 0 || assignment->section_expr;
         if (!usable)
         {
             const uint32_t target_named = foreign_find_name(foreign, (const uint8_t*)assignment->expr.pointer, assignment->expr.length,
@@ -1877,7 +2580,7 @@ static bool foreign_driver_defsyms_materialize(const ForeignDriver* driver, cons
             const SymbolId target = target_named != 0 ? converted->names[target_named - 1] : 0;
             if (target != 0 && target < link->symbols.count)
             {
-                value = link->symbols.value[target];
+                value = link->symbols.value[target] + (uint64_t)assignment->addend;
                 size = link->symbols.size[target];
                 atom = link->symbols.atom[target];
                 source = link->symbols.source[target] == BUSTER_LINK_SOURCE_ABSOLUTE ? BUSTER_LINK_SOURCE_ABSOLUTE
@@ -1893,7 +2596,11 @@ static bool foreign_driver_defsyms_materialize(const ForeignDriver* driver, cons
             {
                 const uint16_t flags = (uint16_t)((assignment->hidden ? BUSTER_LINK_SYMBOL_LOCAL : BUSTER_LINK_SYMBOL_GLOBAL) |
                                                   BUSTER_LINK_SYMBOL_NOTYPE);
-                (void)link_add_symbol(link, named, atom, value, size, flags, source);
+                const SymbolId added = link_add_symbol(link, named, atom, value, size, flags, source);
+                if (assignment->section_expr && !foreign_driver_deferred_add(converted, arena, added, assignment->name, assignment->expr))
+                {
+                    return false;
+                }
             }
         }
     }
@@ -3282,11 +3989,51 @@ static int foreign_driver_link(ForeignDriverRun* run)
     }
     if (succeeded && !driver.help && driver.relink)
     {
-        const ForeignLinkResult result = foreign_relink_write(&converted, &foreign, driver.output, &arena);
-        succeeded = result.error == FOREIGN_LINK_ERROR_NONE;
-        if (!succeeded)
+        // A relocatable link has no layout to value a section expression from (#5036), and materialization
+        // (which records them) does not run for one: refuse by name from every source that carries one.
+        String8 bad_name = { 0 };
+        String8 bad_expr = { 0 };
+        if (converted.deferred_exprs != 0)
         {
-            foreign_driver_link_error(&driver, &foreign, result);
+            for (uint32_t n = 0; bad_expr.length == 0 && n < foreign.names.count; n += 1)
+            {
+                if (converted.deferred_exprs[n].length != 0)
+                {
+                    bad_name = (String8){ .pointer = (char*)foreign.names.bytes[n], .length = foreign.names.length[n] };
+                    bad_expr = converted.deferred_exprs[n];
+                }
+            }
+        }
+        for (uint32_t d = 0; bad_expr.length == 0 && d < driver.defsym_count; d += 1)
+        {
+            if (driver.defsyms[d].section_expr)
+            {
+                bad_name = driver.defsyms[d].name;
+                bad_expr = driver.defsyms[d].expr;
+            }
+        }
+        for (uint32_t a = 0; bad_expr.length == 0 && a < foreign.script_assignment_count; a += 1)
+        {
+            if (foreign.script_assignments[a].section_expr)
+            {
+                bad_name = foreign.script_assignments[a].name;
+                bad_expr = foreign.script_assignments[a].expr;
+            }
+        }
+        if (bad_expr.length != 0)
+        {
+            fprintf(stderr, "link-foreign: %.*s: unsupported section expression '%.*s' in a relocatable link\n",
+                    (int)bad_name.length, bad_name.pointer, (int)bad_expr.length, bad_expr.pointer);
+            succeeded = false;
+        }
+        else
+        {
+            const ForeignLinkResult result = foreign_relink_write(&converted, &foreign, driver.output, &arena);
+            succeeded = result.error == FOREIGN_LINK_ERROR_NONE;
+            if (!succeeded)
+            {
+                foreign_driver_link_error(&driver, &foreign, result);
+            }
         }
     }
     ends[FOREIGN_DRIVER_STAGE_DEDUP_UNWIND] = foreign_driver_now();
@@ -3338,7 +4085,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
         converted.dynamic.bind_now = driver.linker.bind_now;
         converted.dynamic.flags_1 = driver.linker.flags_1;
         converted.dynamic.origin = driver.linker.origin;
-        succeeded = foreign_driver_defsyms_materialize(&driver, &foreign, &converted) && succeeded;
+        succeeded = foreign_driver_defsyms_materialize(&driver, &foreign, &converted, &arena) && succeeded;
         entry_symbol = foreign_driver_entry(&driver, &foreign, &converted);
         if (driver.incremental && converted.link.atoms.count > 1)
         {
@@ -3402,12 +4149,19 @@ static int foreign_driver_link(ForeignDriverRun* run)
             names_nul_free = undef.length == 0 || memchr(undef.pointer, 0, undef.length) == 0;
         }
         // The map (#5034) reads the capture's atom addresses: the run's own, or a local one for this write.
+        // A link carrying section expressions (#5036) needs one too, to value them after the first write.
         ExecutableCapture map_capture = { 0 };
         ExecutableCapture* capture = run->capture;
         if (capture == 0 && (driver.map_path != 0 || driver.print_map))
         {
             map_capture.arena = &arena;
             capture = &map_capture;
+        }
+        ExecutableCapture deferred_capture = { 0 };
+        if (capture == 0 && converted.deferred_count != 0)
+        {
+            deferred_capture.arena = &arena;
+            capture = &deferred_capture;
         }
         ForeignDriverWrite write = {
             .link = &converted.link,
@@ -3458,6 +4212,56 @@ static int foreign_driver_link(ForeignDriverRun* run)
         lane_flow_round_end(active_flow);
         succeeded = write.succeeded;
         written = write.result;
+        if (succeeded && converted.deferred_count != 0)
+        {
+            // Value the section expressions from the first write's captured layout, then write again with
+            // them (#5036): the values do not move the layout, so the second write lays out identically.
+            bool valued = capture != 0 && capture->captured && capture->section_names != 0;
+            uint32_t at = 0;
+            while (valued && at < converted.deferred_count)
+            {
+                const ForeignDeferredAssignment* deferred = &converted.deferred[at];
+                ForeignDriverExpr expr = { .allow_sections = true, .capture = capture };
+                uint64_t value = 0;
+                if (foreign_driver_expr_run(&expr, deferred->expr, &value) && deferred->symbol < converted.link.symbols.count)
+                {
+                    converted.link.symbols.value[deferred->symbol] = value;
+                }
+                else
+                {
+                    fprintf(stderr, "link-foreign: %.*s: unsupported section expression '%.*s'\n",
+                            (int)deferred->name.length, deferred->name.pointer, (int)deferred->expr.length, deferred->expr.pointer);
+                    valued = false;
+                }
+                at += 1;
+            }
+            if (!valued)
+            {
+                if (capture == 0 || !capture->captured || capture->section_names == 0)
+                {
+                    const ForeignDeferredAssignment* deferred = &converted.deferred[0];
+                    fprintf(stderr, "link-foreign: %.*s: cannot value section expression '%.*s' after layout\n",
+                            (int)deferred->name.length, deferred->name.pointer, (int)deferred->expr.length, deferred->expr.pointer);
+                }
+                // The first write's output carries placeholder values: it must not stand.
+                char* path = BUSTER_ARENA_PUSH_ARRAY(&arena, char, driver.output.length + 1);
+                if (path != 0)
+                {
+                    memcpy(path, driver.output.pointer, driver.output.length);
+                    path[driver.output.length] = 0;
+                    (void)remove(path);
+                }
+                succeeded = false;
+            }
+            else
+            {
+                lane_flow_round_begin(active_flow, FOREIGN_FLOW_WRITE, &write, lanes);
+                foreign_driver_write_lane(&write);
+                lane_flow_round_end(active_flow);
+                succeeded = write.succeeded;
+                written = write.result;
+            }
+        }
         if (succeeded && capture != 0 && capture->captured && (driver.map_path != 0 || driver.print_map))
         {
             FILE* map_out = driver.print_map ? stdout : fopen(driver.map_path, "w");

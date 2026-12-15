@@ -323,6 +323,11 @@ struct ImportScriptAssignment
     // A symbol-valued right-hand side (`alias = dupfn;`, `x = ABSOLUTE(dupfn);`): the target's name, valued
     // by the conversion at the target's definition (#5036). Empty for a folded constant.
     String8 expr;
+    // `alias = dupfn + 4;`'s offset from the target's definition (0 for a lone symbol).
+    int64_t addend;
+    // A right-hand side naming output sections (`x = ADDR(.text) + 0x1000;`): expr is the whole expression's
+    // text, valued after layout (#5036); no constant folds from it and no compound op takes it as a base.
+    bool section_expr;
 };
 struct ImportScript
 {
@@ -6906,6 +6911,9 @@ struct ImportScriptScan
     uint32_t seen_capacity;
     // Nesting open in the expression scanner (parentheses, ABSOLUTE, unary chains), capped below.
     uint32_t depth;
+    // The expression being scanned named an output section (ADDR/SIZEOF/LOADADDR, #5036): its folded
+    // value is a placeholder, and the assignment records the expression instead.
+    bool section_calls;
 };
 
 // The expression scanner's nesting cap (#5036), as the linker script parser's: past it the scan fails
@@ -7017,8 +7025,9 @@ static String8 import_scan_word(ImportScriptScan* scan)
 }
 
 // A constant expression's value (#5036): numbers (decimal, 0x, K/M suffixes), arithmetic and comparisons,
-// parentheses, unary operators, ABSOLUTE of one. A symbol name, ADDR, SIZEOF or the like is unsupported at
-// the statement; a malformed one is a script error there.
+// parentheses, unary operators, ABSOLUTE and ALIGN of one, and ADDR/SIZEOF/LOADADDR of a section (whose
+// placeholder 0 sets section_calls: the assignment records the expression for after layout). A symbol name
+// is unsupported at the statement; a malformed one is a script error there.
 static uint64_t import_scan_expression(ImportScriptScan* scan);
 static uint64_t import_scan_seen(const ImportScriptScan* scan, String8 name, bool* found);
 
@@ -7059,10 +7068,50 @@ static uint64_t import_scan_primary(ImportScriptScan* scan)
         String8 word = import_scan_word(scan);
         bool seen = false;
         const uint64_t seen_value = import_scan_seen(scan, word, &seen);
-        if (seen)
+        const bool section_call = ((word.length == 4 && memcmp(word.pointer, "ADDR", 4) == 0) ||
+                                   (word.length == 6 && memcmp(word.pointer, "SIZEOF", 6) == 0) ||
+                                   (word.length == 8 && memcmp(word.pointer, "LOADADDR", 8) == 0)) &&
+                                  import_scan_peek(scan) == '(';
+        if (seen && !section_call)
         {
             // A name an earlier assignment in this script gave a constant (#5036).
             result = seen_value;
+        }
+        else if (section_call && import_scan_take(scan, "("))
+        {
+            // The section's name (a word, dots and all); its value is the layout's, so the fold is a
+            // placeholder and the assignment records the expression (#5036).
+            scan->section_calls = true;
+            (void)import_scan_word(scan);
+            import_scan_take(scan, ")");
+            result = 0;
+        }
+        else if (word.length == 5 && memcmp(word.pointer, "ALIGN", 5) == 0 && import_scan_take(scan, "("))
+        {
+            if (scan->depth >= BUSTER_IMPORT_SCRIPT_MAX_EXPR_DEPTH)
+            {
+                scan->result = import_fail(IMPORT_ERROR_SCRIPT, scan->start);
+            }
+            else
+            {
+                scan->depth += 1;
+                const uint64_t value = import_scan_expression(scan);
+                scan->depth -= 1;
+                if (import_scan_take(scan, ","))
+                {
+                    scan->depth += 1;
+                    const uint64_t alignment = import_scan_expression(scan);
+                    scan->depth -= 1;
+                    result = alignment == 0 ? value : value + ((alignment - value % alignment) % alignment);
+                }
+                else if (scan->result.error == IMPORT_ERROR_NONE)
+                {
+                    // ALIGN of one argument aligns to the section's alignment, which an implicit script
+                    // has no section for: unsupported, named at the statement.
+                    scan->result = import_fail(IMPORT_ERROR_UNSUPPORTED_SCRIPT, scan->start);
+                }
+            }
+            import_scan_take(scan, ")");
         }
         else if (word.length == 8 && memcmp(word.pointer, "ABSOLUTE", 8) == 0 && import_scan_take(scan, "("))
         {
@@ -7193,14 +7242,16 @@ static uint64_t import_scan_expression(ImportScriptScan* scan)
     return import_scan_binary(scan, 0);
 }
 
-// One assignment of the scan's seen constants (compound ops' base, #5036): the last assignment of a name.
+// One assignment of the scan's seen constants (compound ops' base, #5036): the last assignment of a name
+// that folded to a constant (a section expression's placeholder never folds, #5036).
 static uint64_t import_scan_seen(const ImportScriptScan* scan, String8 name, bool* found)
 {
     uint64_t result = 0;
     *found = false;
     for (uint32_t i = 0; i < scan->seen_count; i += 1)
     {
-        if (scan->seen[i].name.length == name.length && memcmp(scan->seen[i].name.pointer, name.pointer, name.length) == 0)
+        if (!scan->seen[i].section_expr && scan->seen[i].name.length == name.length &&
+            memcmp(scan->seen[i].name.pointer, name.pointer, name.length) == 0)
         {
             result = scan->seen[i].value;
             *found = true;
@@ -7214,6 +7265,7 @@ static uint64_t import_scan_seen(const ImportScriptScan* scan, String8 name, boo
 static void import_scan_assignment(ImportScriptScan* scan, String8 name, bool provide, bool hidden, ImportScriptAssignment* slot)
 {
     static const char* const ops[] = { "<<=", ">>=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "=" };
+    scan->section_calls = false;
     import_scan_skip(scan);
     const char* op = 0;
     uint64_t oplen = 0;
@@ -7239,8 +7291,8 @@ static void import_scan_assignment(ImportScriptScan* scan, String8 name, bool pr
         scan->position += oplen;
         if (strcmp(op, "=") == 0)
         {
-            // A lone symbol (optionally ABSOLUTE-wrapped) the scan has not folded to a constant: record it
-            // by name for the conversion to alias (#5036).
+            // A lone symbol (optionally ABSOLUTE-wrapped, optionally followed by one signed constant) the
+            // scan has not folded to a constant: record it by name for the conversion to alias (#5036).
             import_scan_skip(scan);
             const uint64_t expr_start = scan->position;
             bool absolute_wrap = false;
@@ -7250,6 +7302,7 @@ static void import_scan_assignment(ImportScriptScan* scan, String8 name, bool pr
                 scan->position += 9;
                 import_scan_skip(scan);
             }
+            const uint64_t name_start = scan->position;
             uint64_t end_of_name = scan->position;
             while (end_of_name < scan->bytes.length)
             {
@@ -7263,12 +7316,37 @@ static void import_scan_assignment(ImportScriptScan* scan, String8 name, bool pr
             bool found_constant = false;
             (void)import_scan_seen(scan, (String8){ .pointer = (char*)scan->bytes.pointer + scan->position, .length = end_of_name - scan->position }, &found_constant);
             const char first_char = scan->position < end_of_name ? scan->bytes.pointer[scan->position] : 0;
-            const bool identifier_start = (first_char >= 'A' && first_char <= 'Z') || (first_char >= 'a' && first_char <= 'z') || first_char == '_' ||
-                                          first_char == '.' || first_char == '$';
+            const bool identifier_start = ((first_char >= 'A' && first_char <= 'Z') || (first_char >= 'a' && first_char <= 'z') ||
+                                           first_char == '_' || first_char == '.' || first_char == '$') &&
+                                          !(end_of_name - scan->position == 1 && first_char == '.');
             if (identifier_start && end_of_name > scan->position && !found_constant)
             {
                 uint64_t after = end_of_name;
-                if (absolute_wrap)
+                int64_t addend = 0;
+                bool shaped = true;
+                // `dupfn + 4;` / `ABSOLUTE(dupfn - 4);`: one signed constant may follow the name (folded
+                // now, seen constants included); a section call inside it defers the whole right-hand side.
+                uint64_t tail = after;
+                while (tail < scan->bytes.length && (scan->bytes.pointer[tail] == ' ' || scan->bytes.pointer[tail] == '\t'))
+                {
+                    tail += 1;
+                }
+                if (tail < scan->bytes.length && (scan->bytes.pointer[tail] == '+' || scan->bytes.pointer[tail] == '-') &&
+                    (tail + 1 >= scan->bytes.length || scan->bytes.pointer[tail + 1] != scan->bytes.pointer[tail]))
+                {
+                    scan->position = tail + 1;
+                    const uint64_t operand = import_scan_binary(scan, 8);
+                    if (scan->result.error == IMPORT_ERROR_NONE && !scan->section_calls)
+                    {
+                        addend = scan->bytes.pointer[tail] == '-' ? -(int64_t)operand : (int64_t)operand;
+                        after = scan->position;
+                    }
+                    else
+                    {
+                        shaped = false;
+                    }
+                }
+                if (shaped && absolute_wrap)
                 {
                     while (after < scan->bytes.length && (scan->bytes.pointer[after] == ' ' || scan->bytes.pointer[after] == '\t'))
                     {
@@ -7280,9 +7358,10 @@ static void import_scan_assignment(ImportScriptScan* scan, String8 name, bool pr
                     }
                     else
                     {
-                        absolute_wrap = false;
+                        shaped = false;
                     }
                 }
+                if (shaped)
                 {
                     uint64_t terminator = after;
                     while (terminator < scan->bytes.length &&
@@ -7290,15 +7369,16 @@ static void import_scan_assignment(ImportScriptScan* scan, String8 name, bool pr
                     {
                         terminator += 1;
                     }
-                    // Only a lone identifier (plus the optional wrap) terminated by ';' or the line counts.
+                    // Only a lone identifier (plus the optional wrap and offset) terminated by ';' or the
+                    // line counts.
                     const bool lone = terminator >= scan->bytes.length || scan->bytes.pointer[terminator] == ';' ||
                                       scan->bytes.pointer[terminator] == '\n' || scan->bytes.pointer[terminator] == ')';
                     if (lone)
                     {
-                        String8 expr = { .pointer = (char*)scan->bytes.pointer + scan->position, .length = end_of_name - scan->position };
+                        String8 expr = { .pointer = (char*)scan->bytes.pointer + name_start, .length = end_of_name - name_start };
                         if (slot != NULL)
                         {
-                            *slot = (ImportScriptAssignment){ .name = name, .value = 0, .provide = provide, .hidden = hidden, .expr = expr };
+                            *slot = (ImportScriptAssignment){ .name = name, .value = 0, .provide = provide, .hidden = hidden, .expr = expr, .addend = addend };
                         }
                         scan->position = terminator;
                         if (scan->position < scan->bytes.length && scan->bytes.pointer[scan->position] == ';')
@@ -7307,11 +7387,17 @@ static void import_scan_assignment(ImportScriptScan* scan, String8 name, bool pr
                         }
                         return;
                     }
-                    scan->position = expr_start;
                 }
             }
+            // Any other shape folds (or, with a section call, defers) from the right-hand side's start: the
+            // look-ahead above may have advanced past ABSOLUTE( and the name.
+            scan->position = expr_start;
         }
+        scan->section_calls = false;
+        const uint64_t rhs_start = scan->position;
         const uint64_t value = import_scan_expression(scan);
+        // A section expression's fold is a placeholder: recorded by its text for after layout (#5036).
+        const bool deferred = scan->section_calls && scan->result.error == IMPORT_ERROR_NONE;
         uint64_t combined = value;
         bool failed = false;
         if (strcmp(op, "=") != 0)
@@ -7342,15 +7428,27 @@ static void import_scan_assignment(ImportScriptScan* scan, String8 name, bool pr
                 }
             }
         }
+        if (deferred && strcmp(op, "=") != 0 && !failed)
+        {
+            // A compound op on a section expression has no folded base to combine with (#5036).
+            scan->result = import_fail(IMPORT_ERROR_UNSUPPORTED_SCRIPT, scan->start);
+            failed = true;
+        }
         if (!failed)
         {
+            const uint64_t expr_end = scan->position;
             if (import_scan_peek(scan) == ';')
             {
                 scan->position += 1;
             }
+            const ImportScriptAssignment recorded = deferred
+                ? (ImportScriptAssignment){ .name = name, .value = 0, .provide = provide, .hidden = hidden,
+                                            .expr = { .pointer = (char*)scan->bytes.pointer + rhs_start, .length = expr_end - rhs_start },
+                                            .section_expr = true }
+                : (ImportScriptAssignment){ .name = name, .value = combined, .provide = provide, .hidden = hidden };
             if (slot != NULL)
             {
-                *slot = (ImportScriptAssignment){ .name = name, .value = combined, .provide = provide, .hidden = hidden };
+                *slot = recorded;
             }
             if (scan->seen_count == scan->seen_capacity)
             {
@@ -7373,7 +7471,7 @@ static void import_scan_assignment(ImportScriptScan* scan, String8 name, bool pr
             }
             if (!failed)
             {
-                scan->seen[scan->seen_count++] = (ImportScriptAssignment){ .name = name, .value = combined, .provide = provide, .hidden = hidden };
+                scan->seen[scan->seen_count++] = recorded;
             }
         }
     }
@@ -7582,6 +7680,7 @@ static void import_script_directive(ImportScript* script, ImportScriptScan* scan
     else if (asserts)
     {
         import_scan_take(scan, "(");
+        scan->section_calls = false;
         const uint64_t value = import_scan_expression(scan);
         import_scan_take(scan, ",");
         import_scan_skip(scan);
@@ -7593,6 +7692,11 @@ static void import_script_directive(ImportScript* script, ImportScriptScan* scan
             scan->result = import_fail(IMPORT_ERROR_SCRIPT, scan->start);
         }
         import_scan_take(scan, ")");
+        if (scan->section_calls && scan->result.error == IMPORT_ERROR_NONE)
+        {
+            // An ASSERT over a section's address or size is valued after layout, which the scan cannot do.
+            scan->result = import_fail(IMPORT_ERROR_UNSUPPORTED_SCRIPT, scan->start);
+        }
         if (value == 0 && scan->result.error == IMPORT_ERROR_NONE)
         {
             scan->result = import_fail(IMPORT_ERROR_ASSERTION, message_at);
