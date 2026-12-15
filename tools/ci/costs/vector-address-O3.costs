@@ -27,6 +27,7 @@
 #: cpu 15 0.65 AMD EPYC 9V45 96-Core Processor
 #: cpu 11 0.78 AMD EPYC 9V74 80-Core Processor
 #: cpu 2 0.64 Intel(R) Xeon(R) 6973P-C
+#: unmeasured Test zstd decompression of debug sections against the reference encoder's frames
 #: peak 88 Test the early driver feedback corpus
 #: peak 184 Test deterministic work and growth contracts [1 CPU]
 #: peak 130 Test runtime fixture roots and catalog contracts [1 CPU]
@@ -301,6 +302,7 @@
 9.2 Test the x86-64 encoder
 3.1 Test the backend's baked tables
 12.7 Test zlib decompression of debug sections against gzip's streams
+29.2 Test zstd decompression of debug sections against the reference encoder's frames
 22.8 Test token refinement
 10.1 Check c-testsuite's programs against Clang
 17.9 Compare a frozen preprocessor corpus subset with Clang

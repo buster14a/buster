@@ -24,8 +24,12 @@ requirements. [Command index](README.md).
   global patterns export and local patterns hide (#4989), whose named
   version nodes write `.gnu.version_d` with each export at its node's
   version, and whose `.symver` definitions (`name@VER` hidden, `name@@VER`
-  default) export as alias symbols at their versions (#5025), whose `--wrap=SYM` sends undefined references
-  to `__wrap_SYM` and `__real_SYM` ones to `SYM` itself (#5034), and whose `-z now` it emits as
+  default) export as alias symbols at their versions (#5025), whose refusals name their causes — a TLS
+  mismatch by symbol, both inputs and the defining section; a discarded-COMDAT reference by symbol,
+  referencing section and the discarded section; other relocations by section name and offset (#5037) —
+  whose `--wrap=SYM` sends undefined references
+  to `__wrap_SYM` and `__real_SYM` ones to `SYM` itself (#5034), whose `--defsym=SYM=number` defines an absolute
+  symbol over an object's own (#5034), and whose `-z now` it emits as
   `DT_BIND_NOW` with `DF_BIND_NOW` and, in a PIE, `DF_1_NOW` (#4908), and whose `-b binary` embeds each
   following input as a synthetic object with `_binary_<mangled name>_start`/`_end`/`_size` symbols (#5034),
   whose `-O<level>` and

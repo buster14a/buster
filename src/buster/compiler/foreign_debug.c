@@ -22,9 +22,10 @@
 // lld leave it out of a final link: a reference into either gets the tombstone. An empty one keeps its place, which a
 // reference into it takes, and is no part. Each output section has its contributions' largest alignment, which the
 // writer gives it in the file and as its sh_addralign (ExecutableDebugSections.alignments). A compressed one
-// (SHF_COMPRESSED's ELFCOMPRESS_ZLIB, which GNU as writes for -g by default and GCC's and clang's -gz ask for) is a part
-// whose bytes are decompressed here (inflate.c), at the size and alignment of its compression header, which its
-// relocations' offsets are into; one of another compression (-gz=zstd's) is refused. The writer's bytes are the ones
+// (SHF_COMPRESSED's ELFCOMPRESS_ZLIB, which GNU as writes for -g by default and GCC's and clang's -gz ask for, or
+// ELFCOMPRESS_ZSTD, which -gz=zstd asks for) is a part whose bytes are decompressed here (inflate.c,
+// zstd_decompress.c), at the size and alignment of its compression header, which its relocations' offsets are
+// into; one of another compression is refused. The writer's bytes are the ones
 // lld writes for the same inputs, but for the merged strings' order (here that of their first occurrences), and so
 // the references' values into them.
 //
@@ -220,9 +221,9 @@ static bool foreign_debug_section(const ForeignObject* input, uint32_t section, 
     return *kind < BUSTER_EXECUTABLE_DEBUG_KINDS;
 }
 
-// A debug section's size and alignment as it contributes them, and its zlib stream when it is compressed: after an
-// SHF_COMPRESSED section's Elf64_Chdr, of type ELFCOMPRESS_ZLIB. IMPORT_ERROR_UNSUPPORTED for another compression, and
-// IMPORT_ERROR_FORMAT for a header the section doesn't hold.
+// A debug section's size and alignment as it contributes them, and its compressed stream when it is compressed:
+// after an SHF_COMPRESSED section's Elf64_Chdr, of type ELFCOMPRESS_ZLIB or ELFCOMPRESS_ZSTD.
+// IMPORT_ERROR_UNSUPPORTED for another compression, and IMPORT_ERROR_FORMAT for a header the section doesn't hold.
 static ImportError foreign_debug_extent(const ForeignObject* input, const Elf64_Shdr* header, uint64_t* size, uint64_t* alignment, String8* stream)
 {
     const String8 contents = import_section_bytes(&input->elf, header);
@@ -233,7 +234,7 @@ static ImportError foreign_debug_extent(const ForeignObject* input, const Elf64_
     {
         memcpy(&compression, contents.pointer, sizeof(compression));
     }
-    const ImportError result = !held ? IMPORT_ERROR_FORMAT : compressed && compression.ch_type != ELFCOMPRESS_ZLIB ? IMPORT_ERROR_UNSUPPORTED : IMPORT_ERROR_NONE;
+    const ImportError result = !held ? IMPORT_ERROR_FORMAT : compressed && compression.ch_type != ELFCOMPRESS_ZLIB && compression.ch_type != ELFCOMPRESS_ZSTD ? IMPORT_ERROR_UNSUPPORTED : IMPORT_ERROR_NONE;
     const uint64_t given = compressed ? compression.ch_addralign : header->sh_addralign;
     *size = compressed ? compression.ch_size : header->sh_size;
     *alignment = given > 1 ? given : 1;
@@ -1485,7 +1486,8 @@ static ForeignLinkResult foreign_debug_plan(ForeignDebugPlan* plan, const Foreig
     return result;
 }
 
-// Stream `item`'s bytes, decompressed into its part's.
+// Stream `item`'s bytes, decompressed into its part's, by the compression its header names (zlib's inflate or
+// zstd's decoder, zstd_decompress.c).
 static void foreign_debug_inflate(ForeignDebugPlan* plan, const Foreign* foreign, uint32_t item)
 {
     const ForeignDebugStream* stream = &plan->streams[item];
@@ -1495,10 +1497,18 @@ static void foreign_debug_inflate(ForeignDebugPlan* plan, const Foreign* foreign
     uint64_t alignment = 0;
     String8 compressed = { 0 };
     foreign_debug_extent(input, &header, &size, &alignment, &compressed);
+    const String8 contents = import_section_bytes(&input->elf, &header);
+    Elf64_Chdr compression = { 0 };
+    if ((header.sh_flags & SHF_COMPRESSED) != 0 && contents.length >= sizeof(compression))
+    {
+        memcpy(&compression, contents.pointer, sizeof(compression));
+    }
     // A compressed section of no bytes decompresses into nothing: its stream must still be one of no bytes.
     uint8_t nothing = 0;
     uint8_t* place = stream->size != 0 ? stream->bytes : &nothing;
-    if (inflate_zlib((const uint8_t*)compressed.pointer, compressed.length, place, stream->size) != INFLATE_ERROR_NONE)
+    const bool inflated = compression.ch_type == ELFCOMPRESS_ZSTD ? zstd_decompress((const uint8_t*)compressed.pointer, compressed.length, place, stream->size) == ZSTD_ERROR_NONE :
+                                                                  inflate_zlib((const uint8_t*)compressed.pointer, compressed.length, place, stream->size) == INFLATE_ERROR_NONE;
+    if (!inflated)
     {
         ForeignLinkResult* result = &plan->stream_results[item];
         result->error = FOREIGN_LINK_ERROR_COMPRESSION;
