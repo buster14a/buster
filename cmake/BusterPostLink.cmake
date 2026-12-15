@@ -2,7 +2,7 @@
 # Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 #
 # The step after each link: cmake -DINPUT=LINKED -DOUTPUT=EXECUTABLE -DBAKE=0|1 -DNM=PATH
-# [-DPADDING=1 [-DUNSHIFTED=EXECUTABLE [-DMOVED=1 -DSHIFT=BYTES]]]
+# [-DPADDING=1 [-DUNSHIFTED=EXECUTABLE [-DMOVED=1 -DSHIFT=BYTES -DREADELF=PATH]]]
 # -P BusterPostLink.cmake
 #
 # Writes OUTPUT from the linked INPUT, which it leaves as it is, so that an unchanged build links nothing. With BAKE,
@@ -16,11 +16,12 @@
 # checks that the toolchain's configured default didn't add it back, in the compiler's objects (-DOBJECTS=LIST), or
 # without them in the executable. With PADDING, it is a shifted link (build.sh
 # shifts): its padding must be in it, and with UNSHIFTED, it must not be that executable byte for byte. With MOVED (a
-# link with the start's code order, whose padding also goes first in .text), main_unit_link, an entry in .text, must
-# be SHIFT's multiple of 64 bytes later than in UNSHIFTED, give or take whole pages (the C library's string functions,
-# first in .text, and some of the units' functions are aligned to 64, which takes up the rest, and the start's padding
-# can push the page-aligned checker's sections before .text by a page): before #2728 each unit's page-aligned checker
-# section and .text's page alignment absorbed every shift short of a page there.
+# link with the start's code order, whose padding also goes first in .text), main_unit_link's offset within .text must
+# grow by SHIFT, give or take a 64-byte line's rounding and whole pages: the start's own padding grows
+# .text.buster_start before .text, so .text's start moves by the shift too and only the offset within .text measures
+# this one (the C library's string functions, first in .text, and some of the units' functions are aligned to 64,
+# which takes up the rest): before #2728 each unit's page-aligned checker section and .text's page alignment absorbed
+# every shift short of a page there (#5196).
 #
 # OUTPUT is removed first and written last, by a rename of the finished file, so that a failed step leaves no
 # executable there, rather than one that the inputs no longer make.
@@ -118,20 +119,46 @@ if(PADDING)
     endif()
     if(MOVED)
         execute_process(COMMAND "${NM}" "${UNSHIFTED}" OUTPUT_VARIABLE unshifted RESULT_VARIABLE status)
-        set(moved "")
-        if(status EQUAL 0 AND unshifted MATCHES "(^|\n)([0-9a-f]+) T main_unit_link\n" )
+        set(before "")
+        set(after "")
+        if(status EQUAL 0 AND unshifted MATCHES "(^|\n)([0-9a-f]+) T main_unit_link\n")
             set(before "${CMAKE_MATCH_2}")
-            if(symbols MATCHES "(^|\n)([0-9a-f]+) T main_unit_link\n")
-                math(EXPR moved "0x${CMAKE_MATCH_2} - 0x${before}")
+        endif()
+        if(symbols MATCHES "(^|\n)([0-9a-f]+) T main_unit_link\n")
+            set(after "${CMAKE_MATCH_2}")
+        endif()
+        # The move within .text: .text's own start (readelf's .text address), so that the start section's growth by
+        # SHIFT before .text, which the absolute move counted twice (#5196), is not part of it.
+        set(moved "")
+        if(NOT before STREQUAL "" AND NOT after STREQUAL "")
+            set(texts "")
+            foreach(executable "${UNSHIFTED}" "${partial}")
+                execute_process(COMMAND "${READELF}" -SW "${executable}" OUTPUT_VARIABLE elfsections RESULT_VARIABLE status)
+                set(text "")
+                if(status EQUAL 0 AND elfsections MATCHES "\\] \\.text +[A-Z]+ +([0-9a-f]+) ")
+                    set(text "${CMAKE_MATCH_1}")
+                endif()
+                list(APPEND texts "${text}")
+            endforeach()
+            list(GET texts 0 text_before)
+            list(GET texts 1 text_after)
+            if(NOT text_before STREQUAL "" AND NOT text_after STREQUAL "")
+                math(EXPR moved "(0x${after} - 0x${text_after}) - (0x${before} - 0x${text_before})")
             endif()
         endif()
-        math(EXPR expected "(${SHIFT} - ${SHIFT} % 64) % 4096")
-        set(offset "")
-        if(NOT moved STREQUAL "")
-            math(EXPR offset "${moved} % 4096")
+        # SHIFT, give or take a 64-byte line's rounding and whole pages, and moved at all.
+        set(ok FALSE)
+        if(NOT moved STREQUAL "" AND moved GREATER 0)
+            math(EXPR delta "(${moved} - ${SHIFT}) % 4096")
+            if(delta LESS 0)
+                math(EXPR delta "${delta} + 4096")
+            endif()
+            if(delta LESS_EQUAL 63 OR delta GREATER_EQUAL 4033)
+                set(ok TRUE)
+            endif()
         endif()
-        if(NOT offset STREQUAL "${expected}")
-            post_link_fail("build.sh shifts: ${OUTPUT}'s .text moved by '${moved}' bytes, not ${expected} bytes and whole pages")
+        if(NOT ok)
+            post_link_fail("build.sh shifts: ${OUTPUT}'s .text code moved within .text by '${moved}' bytes, not ${SHIFT} bytes (give or take a 64-byte line's rounding and whole pages)")
         endif()
     endif()
 endif()

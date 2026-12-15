@@ -1480,8 +1480,10 @@ place right before the source's objects; the step fails when the linker dropped
 it. Where lld links with the start's code order ([below](#the-starts-code-order)),
 a source with start-ordered functions (`main.c`, the 9700X job's) has its
 padding before them and again first in `.text`, and the step also fails when
-the other units' code didn't move by the shift's multiple of 64 bytes (and
-whole pages). Such a
+the other units' code didn't move within `.text` by the shift (give or take a
+64-byte line's rounding and whole pages; the start's padding moves `.text`'s
+start by the shift too, so only the offset within `.text` measures this one,
+#5196). Such a
 shift moves code to other pages and 4 KB offsets but not within its 64-byte
 lines, where a function's place can change a small benchmark's time by more:
 on main before #5156 such a shift moved a benchmark's loop by 16 to 48 bytes
