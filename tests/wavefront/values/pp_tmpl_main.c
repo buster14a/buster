@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+
+#include <stdio.h>
+
+int pp_redef_before(int v);
+int pp_redef_after(int v);
+int pp_pdep_dedup(void);
+int pp_dyn_paste(void);
+int pp_tag8_cases(int x);
+int pp_tag7_burst(void);
+int pp_xlist_obj(void);
+int pp_xlist_func(void);
+int pp_hidesets(int x);
+int pp_str_va_counter(void);
+int pp_pdep_overflow(void);
+int pp_param_call(int v);
+
+int main(void)
+{
+    printf("%d %d %d %d %d %d %d %d %d %d %d %d\n",
+           pp_redef_before(5),
+           pp_redef_after(5),
+           pp_pdep_dedup(),
+           pp_dyn_paste(),
+           pp_tag8_cases(0x37),
+           pp_tag7_burst(),
+           pp_xlist_obj(),
+           pp_xlist_func(),
+           pp_hidesets(4),
+           pp_str_va_counter(),
+           pp_pdep_overflow(),
+           pp_param_call(6));
+    return 0;
+}
