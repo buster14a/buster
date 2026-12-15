@@ -207,6 +207,11 @@ REPRODUCE
         elif grep -Eq '^::error title=.*::failed \(can.t start ' "$directory/output.log"; then feedback_result=infrastructure-failure; [ "$status" != 0 ] || status=1;
         elif grep -Eq '^::error title=.*::failed \(timed out\)' "$directory/output.log"; then feedback_result=incomplete; [ "$status" != 0 ] || status=1;
         elif [ "$status" = 0 ] && grep -Eq '^parallel: .* [1-9][0-9]* passed, 0 failed, [0-9]+ skipped, 0 not started$' "$directory/output.log"; then feedback_result=passed;
+        # A shard the costs' deal left no command of a non-empty inventory (`shard K of N, 0 of M commands`): shard 1's
+        # time outside the suite (`first-shard`) can exceed a short inventory's share, as #5156's 25 headings showed on
+        # three rows. Only that deal passes with nothing run; a runner that read no command at all stays incomplete.
+        elif [ "$status" = 0 ] && grep -Eq '^parallel: shard [0-9]+ of [0-9]+, 0 of [1-9][0-9]* commands' "$directory/output.log" &&
+            grep -Eq '^parallel: 0 commands in .*: 0 passed, 0 failed, 0 skipped, 0 not started$' "$directory/output.log"; then feedback_result=passed;
         elif grep -Eq '^parallel: .* [1-9][0-9]* failed,' "$directory/output.log"; then feedback_result=product-failure;
         else feedback_result=incomplete; [ "$status" != 0 ] || status=1; fi
     fi
