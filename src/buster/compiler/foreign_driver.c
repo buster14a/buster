@@ -2829,6 +2829,8 @@ static int foreign_driver_link(ForeignDriverRun* run)
         const ForeignLinkOptions options = {
             .entry = driver.relink ? (String8){ 0 } : driver.entry,
             .relink = driver.relink,
+            .allow_multiple = driver.linker.allow_multiple,
+            .no_copy_reloc = driver.linker.nocopyreloc,
             .script = driver.script,
             .dynamic_list = driver.dynamic_list,
             .dynamic_list_count = driver.dynamic_list_count,
@@ -2849,7 +2851,6 @@ static int foreign_driver_link(ForeignDriverRun* run)
             .defsyms = driver.command.defsyms,
             .defsym_count = driver.command.defsym_count,
             .executable_stack = driver.linker.executable_stack,
-            .allow_multiple = driver.linker.allow_multiple,
             .exclude_libs = driver.linker.exclude_libs,
             .exclude_lib_count = driver.linker.exclude_lib_count,
             .no_undefined = driver.no_undefined,
@@ -3031,6 +3032,8 @@ static int foreign_driver_link(ForeignDriverRun* run)
                 .noseparate_code = driver.linker.separate_code == 2,
                 .orphan_handling = driver.linker.orphan_handling,
                 .emit_relocs = driver.linker.emit_relocs,
+                .hash_style = driver.linker.hash_style,
+
                 // The atoms' bytes are the inputs' private mappings: staged, a chunk is patched in a lane's buffer
                 // rather than in pages that each write would copy.
                 .stage = true,
