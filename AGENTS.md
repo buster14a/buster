@@ -362,6 +362,7 @@ index](docs/commands/README.md#detailed-sections).
 - `check-call-graph, test-call-graph` — `call_graph.c` — [guide](docs/commands/call-graph.md).
 - `correctness.tests, costs, nightly observe, campaign, /bench` — `tools/ci/` — [guide](docs/commands/ci.md).
 - `dco status, audit, compose` — `tools/dco/dco.c` — [guide](docs/commands/dco.md).
+- `single_return list, check` (one return per function) — `tools/ci/single_return.c` — [guide](docs/commands/ci.md).
 - `test-debug, benchmark-debug` — `debug.c` — [guide](docs/commands/debug.md).
 - `build/compiler COMMAND`, `buster-ld`'s response files — `main.c` — [guide](docs/commands/driver.md).
 - `test-executable` — `executable.c` — [guide](docs/commands/executable.md).

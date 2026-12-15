@@ -29,8 +29,18 @@
 # them. So the daemon keeps its state in memory (`--state=mem:`, which also makes the node ephemeral, and never reads
 # the file), and a daemon on the default socket that keeps its state on disk is replaced. No state file is removed.
 #
+# The join runs detached, so that the session starts without waiting for it: registering with the control server and
+# reaching Running took 13 of a cloud session's 16 s of SessionStart hooks (2026-12-15). `tailscale status` shows when
+# it is up, about 15 s after the session starts. BUSTER_TAILNET_FOREGROUND=1 runs it in the hook's own process, as
+# the test does.
+#
 # BUSTER_TAILNET_PROC, BUSTER_TAILNET_SOCKET and BUSTER_TAILNET_LOG stand for /proc, the default socket and the log for
 # .claude/hooks/test-join-tailnet.sh, which runs this with stand-ins for the daemon and its tools.
+
+if [ "${BUSTER_TAILNET_FOREGROUND:-}" != 1 ]; then
+    BUSTER_TAILNET_FOREGROUND=1 setsid -f bash "$0" > /dev/null 2>&1 < /dev/null
+    exit 0
+fi
 
 proc=${BUSTER_TAILNET_PROC:-/proc}
 socket=${BUSTER_TAILNET_SOCKET:-/var/run/tailscale/tailscaled.sock}
