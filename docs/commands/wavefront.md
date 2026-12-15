@@ -31,9 +31,14 @@ The normal drivers select the SIMD paths automatically. The lexer checks ahead f
 packs complete comma-terminated bytes, and retains the element count for unsized arrays.
 Decimal runs of one to five digits use the lexer offsets directly. A group falls back to the
 ordinary integer parser if any value could be octal, has a suffix, or falls outside the vector
-window. Small flat records use field masks and shifts to form one output word. The file
-driver can pass large `.data` sections straight to `writev`. The in-memory driver keeps a
-contiguous ELF image.
+window. Small flat records use field masks and shifts to form one output word. For large
+single-TU and unity compiles targeting regular `tmpfs` files, the file drivers reserve a
+`MAP_SHARED` output window (`MAP_POPULATE` when reusing an existing file `>= 64 KiB`,
+chunked `MADV_POPULATE_WRITE` when extending or creating fresh unity objects) so `.text`
+and ELF tail tables emit straight into the destination file without an anonymous output
+buffer or `write()` copy; batches, dense initializers, non-`tmpfs` filesystems, `/dev/null`,
+FIFOs and `-o -` fall back to the slab path (which passes large `.data` sections straight to
+`writev`). The in-memory driver keeps a contiguous ELF image.
 
 For normal C, the preprocessor copies each run to the next macro in padded 64-token blocks.
 The call parser filters separators by both parenthesis and brace depth and compresses the
