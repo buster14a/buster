@@ -112,6 +112,10 @@ struct ForeignLink
     // The caller's linker script (ForeignLinkOptions.script), or null: its defined names are absolute here,
     // valued by the writer's scripted layout.
     const LinkerScript* script;
+    // -Bsymbolic's mode and -z pack-relative-relocs (ForeignLinkOptions'): foreign_link_decide_name and
+    // foreign_link_libraries read them (#5033).
+    uint32_t symbolic;
+    bool pack_relative_relocs;
     // --defsym's definitions (ForeignLinkOptions.defsyms): foreign_link_decide_name reads them (#5034).
     const ForeignDefsym* defsyms;
     uint32_t defsym_count;
@@ -134,6 +138,8 @@ struct ForeignLink
     uint32_t exclude_lib_count;
     // --no-undefined's (ForeignLinkOptions.no_undefined): foreign_link_decide_name reads it (#5043).
     bool no_undefined;
+    // -z nocopyreloc (ForeignLinkOptions', mirrored at build start).
+    bool no_copy_reloc;
     // The selected objects' debug sections, as parts of the inputs' bytes with their relocations (foreign_debug.c).
     ExecutableDebugSections debug;
     // Original library version index -> output version index, one table per ForeignLibrary; null for dropped DSOs.
@@ -210,6 +216,14 @@ struct ForeignLinkOptions
     bool strip_debug;
     bool concatenate_debug_strings;
     bool skip_local_hashes;
+    // -Bsymbolic-functions / -Bsymbolic-non-weak-functions / -Bsymbolic (#5033): 0 none, 1 functions,
+    // 2 non-weak functions, 3 every symbol: a shared library's own definitions of the matching kind are
+    // marked protected here, so the writer binds the library's references to them locally while they stay
+    // exported, as GNU ld binds them with -Bsymbolic (which also sets DF_SYMBOLIC, mode 3's).
+    uint32_t symbolic;
+    // -z pack-relative-relocs (#5033): RELATIVE relocations packed into DT_RELR where a needed library
+    // defines GLIBC_ABI_DT_RELR for the loader to take them.
+    bool pack_relative_relocs;
     // --defsym's definitions (#5034), borrowed: an absolute symbol of this value, winning over an object's
     // own definition of the name, as GNU ld's does.
     const ForeignDefsym* defsyms;
@@ -226,6 +240,11 @@ struct ForeignLinkOptions
     // --no-undefined / -z defs (#5043): a shared library's own strong references to nothing are refused
     // here instead of left to the loader.
     bool no_undefined;
+    // -r: a partial link's conversion (undefined references deferred, IFUNCs and dynamic symbols carried, no
+    // entry required); the caller writes the merged object itself (foreign_relink.c).
+    bool relink;
+    // -z nocopyreloc: a reference needing a copy relocation is refused instead of satisfied by one.
+    bool no_copy_reloc;
 };
 
 // `interpreter` is a dynamic PIE's alone. A shared library's soname is its caller's to set in the result's
@@ -948,6 +967,7 @@ static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide
     uint64_t size = 0;
     uint16_t version = 0;
     bool discarded_shared = false;
+    bool symbolic_bound = false;
     bool hide = false;
     bool linker = false;
     bool bounded = false;
@@ -1066,6 +1086,13 @@ static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide
         source = BUSTER_LINK_SOURCE_FOREIGN_OBJECT;
         const bool known = import_symbol_flags(&symbol, &flags);
         flags = unique ? (uint8_t)((flags & ~BUSTER_LINK_SYMBOL_BINDING) | BUSTER_LINK_SYMBOL_UNIQUE) : flags;
+        // -Bsymbolic (#5033): a shared library's own definition of the asked kind is protected below, so the
+        // writer binds the library's references to it locally while it stays exported, as GNU ld binds them.
+        if (kind == RUNTIME_KIND_SHARED && names->visibility[name] == STV_DEFAULT && output->symbolic != 0)
+        {
+            const uint8_t type = ELF64_ST_TYPE(winner.info);
+            symbolic_bound = output->symbolic == 3 || (type == STT_FUNC && (output->symbolic == 1 || ELF64_ST_BIND(winner.info) != STB_WEAK));
+        }
         // --exclude-libs: a shared library hides an excluded archive member's definition (its `hide` below),
         // so it is not exported, as GNU ld and lld hide it. A hidden binding, not GNU ld's local one: the link
         // check forbids another unit's reaching a local symbol, and the references stay.
@@ -1175,6 +1202,7 @@ static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide
         flags = BUSTER_LINK_SYMBOL_WEAK;
     }
     const uint8_t visibility = linker                                         ? foreign_link_linker_visibility(names->bytes[name], names->length[name]) :
+                               symbolic_bound                                 ? STV_PROTECTED :
                                hide                                                                 ? STV_HIDDEN :
                                bounded && names->visibility[name] == STV_DEFAULT ? STV_PROTECTED :
                                                                                  names->visibility[name];
@@ -1601,6 +1629,9 @@ static ForeignLinkError foreign_link_libraries(ForeignLink* output, const Foreig
     // The libraries' versions are numbered after this output's own version definitions (#5025): BASE is
     // index 1 and the script's nodes 2..count, in the one versym index space.
     uint32_t next_version = version_offset;
+    // A needed library's GLIBC_ABI_DT_RELR definition (#5033): with -z pack-relative-relocs, the output needs
+    // that version and its RELATIVE relocations are DT_RELR's, as the direct path's (dynamic.c) are.
+    uint16_t relr_version = 0;
     for (uint32_t l = 0; result == FOREIGN_LINK_ERROR_NONE && l < foreign->library_count; l += 1)
     {
         const ForeignLibrary* library = &foreign->libraries[l];
@@ -1637,6 +1668,10 @@ static ForeignLinkError foreign_link_libraries(ForeignLink* output, const Foreig
                             .library = next_library,
                         };
                         map[version->index] = index;
+                        if (version->name.length == 17 && memcmp(version->name.pointer, "GLIBC_ABI_DT_RELR", 17) == 0)
+                        {
+                            relr_version = index;
+                        }
                         next_version += 1;
                     }
                 }
@@ -1652,6 +1687,9 @@ static ForeignLinkError foreign_link_libraries(ForeignLink* output, const Foreig
             .library_count = library_count,
             .versions = versions,
             .version_count = next_version - version_offset,
+            .relr_version = relr_version,
+            .relr = output->pack_relative_relocs && relr_version != 0,
+            .symbolic = output->symbolic == 3,
         };
         if (version_offset != 0)
         {
@@ -1936,6 +1974,32 @@ static bool foreign_link_define_copy(Link* link, SymbolId symbol, AtomId atom, u
 static ForeignLinkResult foreign_link_copies_marked(ForeignLink* output, const Foreign* foreign, Arena* arena, Arena* scratch_arena, const uint32_t* copied, uint64_t marked, bool position_dependent)
 {
     ForeignLinkResult result = { 0 };
+    if (output->no_copy_reloc && marked != 0)
+    {
+        // -z nocopyreloc: the first marked symbol is refused by name instead of satisfied by a copy.
+        result.error = FOREIGN_LINK_ERROR_UNSUPPORTED;
+        for (SymbolId symbol = 1; result.name == 0 && symbol < output->link.symbols.count; symbol += 1)
+        {
+            if ((copied[symbol / 32] >> (symbol % 32) & 1) != 0)
+            {
+                const uint32_t copy_name = output->link.symbols.name[symbol];
+                result.name = foreign_find_name(foreign, output->link.names.bytes[copy_name], output->link.names.length[copy_name],
+                                                output->link.names.hash[copy_name]);
+                for (AtomId atom = 1; result.object == 0 && atom < output->link.atoms.count; atom += 1)
+                {
+                    const uint32_t begin = output->link.atoms.fixup_begin[atom];
+                    for (uint32_t at = 0; at < output->link.atoms.fixup_count[atom]; at += 1)
+                    {
+                        if (output->link.fixups.target[begin + at] == symbol)
+                        {
+                            result.object = output->link.atoms.unit[atom];
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
     Link* link = &output->link;
     ForeignLinkCopy* copies = marked != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch_arena, ForeignLinkCopy, marked) : 0;
     output->copies = marked != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, SymbolId, marked) : 0;
@@ -3469,6 +3533,8 @@ static void foreign_link_build_start(ForeignLinkBuild* build)
     const RuntimeKind kind = build->kind;
     *output = (ForeignLink){ 0 };
     output->script = build->options.script;
+    output->symbolic = build->options.symbolic;
+    output->pack_relative_relocs = build->options.pack_relative_relocs;
     output->defsyms = build->options.defsyms;
     output->defsym_count = build->options.defsym_count;
     output->version_nodes = build->options.version_nodes;
@@ -3478,6 +3544,7 @@ static void foreign_link_build_start(ForeignLinkBuild* build)
     output->exclude_libs = build->options.exclude_libs;
     output->exclude_lib_count = build->options.exclude_lib_count;
     output->no_undefined = build->options.no_undefined;
+    output->no_copy_reloc = build->options.no_copy_reloc;
     ForeignLinkResult result = { 0 };
     LinkCapacity capacity = { 0 };
     const bool executable = runtime_kind_is_dynamic_executable(kind);
@@ -3878,7 +3945,9 @@ static void foreign_link_gnu_property_merge(ForeignLinkBuild* build)
             }
             object_has_section = true;
             // This section makes no bytes: empty its atom (its class stays, so the writer's tables take it)
-            // and unbind the symbols defined in it, as a dropped section's are.
+            // and unbind the symbols defined in it, as a dropped section's are. The section's own symbol
+            // (unnamed) stays bound to the emptied atom: unbound, it is a local of no source, which the
+            // representation check refuses.
             const AtomId atom = output->objects[id].section_atoms[section];
             if (atom != 0)
             {
@@ -3887,7 +3956,8 @@ static void foreign_link_gnu_property_merge(ForeignLinkBuild* build)
                 for (uint32_t s = 0; output->objects[id].symbols != 0 && s < output->objects[id].symbol_count; s += 1)
                 {
                     const SymbolId symbol = output->objects[id].symbols[s];
-                    if (symbol != 0 && symbol < output->link.symbols.count && output->link.symbols.atom[symbol] == atom)
+                    if (symbol != 0 && symbol < output->link.symbols.count && output->link.symbols.atom[symbol] == atom &&
+                        output->link.symbols.name[symbol] != 0)
                     {
                         output->link.symbols.atom[symbol] = 0;
                         output->link.symbols.source[symbol] = BUSTER_LINK_SOURCE_NONE;
@@ -4349,12 +4419,12 @@ static void foreign_link_build_end_after_copies(ForeignLinkBuild* build)
     ForeignLink* output = build->output;
     const Foreign* foreign = build->foreign;
     ForeignLinkResult result = build->result;
-    if (result.error == FOREIGN_LINK_ERROR_NONE && build->kind != RUNTIME_KIND_STATIC)
+    if (result.error == FOREIGN_LINK_ERROR_NONE && build->kind != RUNTIME_KIND_STATIC && !build->options.relink)
     {
         result.error = foreign_link_dynamic_symbol(output, foreign);
     }
     const bool static_kind = runtime_kind_is_static(build->kind);
-    if (result.error == FOREIGN_LINK_ERROR_NONE && (build->kind == RUNTIME_KIND_SHARED || static_kind))
+    if (result.error == FOREIGN_LINK_ERROR_NONE && (build->kind == RUNTIME_KIND_SHARED || static_kind) && !build->options.relink)
     {
         result = foreign_link_refuse_ifuncs(output, foreign, build->arena, static_kind);
     }
@@ -4619,7 +4689,7 @@ static ForeignLinkResult foreign_link_build_mode(ForeignLink* output, const Fore
         .name_arena = name_arena,
         .kind = kind,
         .interpreter = interpreter,
-        .defer_undefined = defer_undefined,
+        .defer_undefined = defer_undefined || options.relink,
         .options = options,
         .start = foreign_now(),
     };

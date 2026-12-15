@@ -267,6 +267,7 @@ typedef enum ExecutableSection
     EXECUTABLE_SECTION_VERSYM,
     EXECUTABLE_SECTION_VERNEED,
     EXECUTABLE_SECTION_VERDEF,
+    EXECUTABLE_SECTION_HASH,
     EXECUTABLE_SECTION_GNU_HASH,
     EXECUTABLE_SECTION_DYNSTR,
     EXECUTABLE_SECTION_RELA_DYN,
@@ -730,6 +731,9 @@ struct ExecutableDynamic
     // Whether `-z now` was given: DT_BIND_NOW, DF_BIND_NOW and (in a PIE) DF_1_NOW, as GNU ld writes them (#4908).
     // The writer binds eagerly in any case (no lazy PLT), so this names the policy to the loader.
     bool bind_now;
+    // Whether `-Bsymbolic` was given: DF_SYMBOLIC in DT_FLAGS (#5033). The symbols it binds locally are the
+    // conversion's to mark (protected visibility there); this names the policy to the loader.
+    bool symbolic;
     // Extra DT_FLAGS_1 bits from -z nodelete and kin (#5034), ORed with the PIE/NOW bits the writer owns.
     uint32_t flags_1;
 };
@@ -830,6 +834,10 @@ struct ExecutableOptions
     struct ExecutableCapture* capture;
     // Caller guarantees every name in link->names has no interior NUL bytes within its declared length.
     bool names_nul_free;
+    // --hash-style: 0 for .gnu.hash only (the writer's default, as lld writes), 1 for .hash only (SysV),
+    // 2 for both (DT_HASH and DT_GNU_HASH), as GNU ld's --hash-style=sysv|both ask.
+    uint8_t hash_style;
+
     // --emit-relocs: after the layout, write each kept section's imported relocations back as .rela.<name>
     // sections rewritten against the output's symbols (executable_impl.c's script layout). Only fixups imported
     // from other objects carry an ELF type to write; synthesized ones are skipped.
@@ -2059,6 +2067,7 @@ static const char* const executable_section_names[EXECUTABLE_SECTION_COUNT] = {
     [EXECUTABLE_SECTION_VERSYM] = ".gnu.version",
     [EXECUTABLE_SECTION_VERNEED] = ".gnu.version_r",
     [EXECUTABLE_SECTION_VERDEF] = ".gnu.version_d",
+    [EXECUTABLE_SECTION_HASH] = ".hash",
     [EXECUTABLE_SECTION_GNU_HASH] = ".gnu.hash",
     [EXECUTABLE_SECTION_DYNSTR] = ".dynstr",
     [EXECUTABLE_SECTION_RELA_DYN] = ".rela.dyn",

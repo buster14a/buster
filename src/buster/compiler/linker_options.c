@@ -41,6 +41,13 @@ struct LinkerOptions
     uint32_t orphan_handling;
     bool old_dtags;
     bool bind_now;
+    // -v/-V/--version (#5033): print the version line and exit, as GNU ld's probes expect.
+    bool version;
+    // -z pack-relative-relocs / nopack-relative-relocs, last of them: RELATIVE relocations packed into DT_RELR.
+    bool pack_relative_relocs;
+    // -Bsymbolic-functions / -Bsymbolic-non-weak-functions / -Bsymbolic, last of them (#5033): 0 none,
+    // 1 functions, 2 non-weak functions, 3 every symbol (with DF_SYMBOLIC).
+    uint32_t symbolic;
     // -z nodelete/nodlopen/initfirst/interpose/origin's DT_FLAGS_1 bits, accumulated (#5034), and -z norelro.
     uint32_t flags_1;
     bool no_relro;
@@ -56,6 +63,10 @@ struct LinkerOptions
     bool export_dynamic;
     bool strip_all;
     bool strip_debug;
+    // --hash-style: 0 gnu (default), 1 sysv, 2 both (#5034).
+    uint8_t hash_style;
+    // -z nocopyreloc: references to shared data are not satisfied by copy relocations.
+    bool nocopyreloc;
     // --no-allow-shlib-undefined / --allow-shlib-undefined, last of them: needed libraries' references must
     // resolve or not. Named (not only value) so link-foreign merges it with those spellings in argument order.
     bool refuse_shlib_undefined;
@@ -291,6 +302,15 @@ static bool linker_options_parse(LinkerOptions* options, int count, char** argum
         {
             options->allow_multiple = true;
         }
+        else if (strcmp(value, "nocopyreloc") == 0)
+        {
+            options->nocopyreloc = true;
+        }
+        else if (strcmp(value, "relro") == 0)
+        {
+            // The reverse of -z norelro below (last of the two counts).
+            options->no_relro = false;
+        }
         else if (strcmp(value, "now") == 0)
         {
             // Emitted as DT_BIND_NOW with DF_BIND_NOW and (in a PIE) DF_1_NOW (#4908); the writer binds eagerly in
@@ -319,6 +339,11 @@ static bool linker_options_parse(LinkerOptions* options, int count, char** argum
             options->no_undefined = strcmp(value, "defs") == 0;
             options->no_undefined_given = true;
         }
+        else if (strcmp(value, "pack-relative-relocs") == 0 || strcmp(value, "nopack-relative-relocs") == 0)
+        {
+            // RELATIVE relocations packed into DT_RELR instead of .rela.dyn entries (#5033), the last counts.
+            options->pack_relative_relocs = strcmp(value, "pack-relative-relocs") == 0;
+        }
         else if (strcmp(value, "notext") == 0 || strcmp(value, "text") == 0)
         {
             // -z notext: ABS64 fixups in text atoms take dynamic relocations (DT_TEXTREL) instead of a
@@ -342,6 +367,31 @@ static bool linker_options_parse(LinkerOptions* options, int count, char** argum
     else if (strcmp(argument, "--enable-new-dtags") == 0 || strcmp(argument, "--disable-new-dtags") == 0)
     {
         options->old_dtags = strcmp(argument, "--disable-new-dtags") == 0;
+    }
+    else if (strcmp(argument, "-v") == 0 || strcmp(argument, "-V") == 0 || strcmp(argument, "--version") == 0)
+    {
+        // The identification probes (libtool, Autoconf, Meson, CMake): the callers print the version line and
+        // exit before any link, as GNU ld's -v/--version do (#5033).
+        options->version = true;
+    }
+    else if (argument[0] == '-' && argument[1] == 'O' && (argument[2] == 0 || (argument[2] >= '0' && argument[2] <= '9' && argument[3] == 0)))
+    {
+        // -O<level>: GNU ld's link-time optimization hint, which it may ignore. Rust passes -Wl,-O1 on every
+        // optimized link (#5033).
+    }
+    else if (strcmp(argument, "--sort-common") == 0 || strcmp(argument, "--sort-common=ascending") == 0 ||
+             strcmp(argument, "--sort-common=descending") == 0 || strcmp(argument, "--no-sort-common") == 0)
+    {
+        // --sort-common: the commons' placement order (GNU ld's default sorts them). Layout only; the symbols
+        // and their sizes are the same either way, so the hint is accepted as it stands (#5033).
+    }
+    else if (strcmp(argument, "-Bsymbolic-functions") == 0 || strcmp(argument, "-Bsymbolic-non-weak-functions") == 0 ||
+             strcmp(argument, "-Bsymbolic") == 0)
+    {
+        // A shared library's own references to its definitions bind locally (#5033); the last spelling counts.
+        options->symbolic = strcmp(argument, "-Bsymbolic") == 0              ? 3 :
+                            strcmp(argument, "-Bsymbolic-functions") == 0 ? 1 :
+                                                                          2;
     }
     else if (strncmp(argument, "--build-id=", 11) == 0)
     {
@@ -420,6 +470,25 @@ static bool linker_options_parse(LinkerOptions* options, int count, char** argum
             options->error = argument;
         }
     }
+    else if (strncmp(argument, "--hash-style=", 13) == 0)
+    {
+        if (strcmp(argument + 13, "gnu") == 0)
+        {
+            options->hash_style = 0;
+        }
+        else if (strcmp(argument + 13, "sysv") == 0)
+        {
+            options->hash_style = 1;
+        }
+        else if (strcmp(argument + 13, "both") == 0)
+        {
+            options->hash_style = 2;
+        }
+        else
+        {
+            options->error = argument;
+        }
+    }
     else if (strcmp(argument, "--eh-frame-hdr") == 0 || strcmp(argument, "--no-eh-frame-hdr") == 0)
     {
         options->no_eh_frame_hdr = strcmp(argument, "--no-eh-frame-hdr") == 0;
@@ -427,6 +496,10 @@ static bool linker_options_parse(LinkerOptions* options, int count, char** argum
     else if (strcmp(argument, "--fatal-warnings") == 0 || strcmp(argument, "--no-fatal-warnings") == 0)
     {
         options->fatal_warnings = strcmp(argument, "--fatal-warnings") == 0;
+    }
+    else if (strcmp(argument, "--undefined-version") == 0 || strcmp(argument, "--no-undefined-version") == 0)
+    {
+        // Accepted: undefined version references are already tolerated here, with or without the flag.
     }
     else if (strcmp(argument, "--allow-multiple-definition") == 0)
     {
@@ -481,8 +554,7 @@ static bool linker_options_parse(LinkerOptions* options, int count, char** argum
             options->resource = true;
         }
     }
-    else if (strcmp(argument, "--build-id") == 0 || strcmp(argument, "--eh-frame-hdr") == 0 || strcmp(argument, "--hash-style=gnu") == 0 ||
-             strcmp(argument, "--fatal-warnings") == 0 || strcmp(argument, "--no-warn-rwx-segments") == 0)
+    else if (strcmp(argument, "--build-id") == 0 || strcmp(argument, "--no-warn-rwx-segments") == 0)
     {
         // The writer always emits these. Its GOT is RELRO, its stack non-executable, and relocations into read-only
         // memory are refused: the -z keywords above (now recorded, for DT_BIND_NOW).
