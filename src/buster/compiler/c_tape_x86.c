@@ -1698,19 +1698,47 @@ static inline uint32_t tape_cc_label_find(const TapeCC* cc, uint32_t ident)
 #define BUSTER_TAPE_X_W       0x0800u // REX.W
 #define BUSTER_TAPE_X_BYTE    0x1000u // the reg field names a byte register (sil, dil need a REX)
 #define BUSTER_TAPE_X_BYTE_RM 0x2000u // the rm field names a byte register
+#define BUSTER_TAPE_X_VEX     0x4000u // VEX.128 in place of the prefix, REX and 0F (an SSE move's twin; vvvv unused)
 
+// The bytes before an instruction's ModRM. With BUSTER_TAPE_X_VEX, an 0F-map SSE instruction's VEX.128 twin (#5118):
+// the mandatory prefix in VEX.pp, REX's bits inverted in VEX.R, X and B, vvvv 1111. A legacy SSE write keeps its
+// destination's bits above 127, which Sapphire, Emerald and Granite Rapids make cost about 100 cycles an instruction
+// while ymm0 to ymm15's upper halves are dirty (37 ns against 0.16 on an Emerald Rapids VM); the VEX twin zeroes them
+// and costs nothing more. The two-byte form (C5) where REX.W, X and B are clear, the three-byte one (C4) otherwise.
+// Either is at most the legacy head's four bytes with the opcode.
 static inline uint8_t* tape_x_head(uint8_t* p, uint32_t op, uint32_t reg, uint32_t index, uint32_t base)
 {
     static const uint8_t prefixes[4] = { 0, 0x66, 0xf3, 0xf2 };
     const uint32_t prefix = (op >> 9) & 3u;
-    p[0] = prefixes[prefix];
-    p += prefix != 0;
-    const uint32_t rex = 0x40u | (((op >> 11) & 1u) << 3) | ((reg >> 3) << 2) | ((index >> 3) << 1) | (base >> 3);
-    const bool need = rex != 0x40u || ((op & BUSTER_TAPE_X_BYTE) != 0 && reg >= 4u) || ((op & BUSTER_TAPE_X_BYTE_RM) != 0 && base >= 4u);
-    p[0] = (uint8_t)rex;
-    p += need;
-    p[0] = 0x0f;
-    p += (op >> 8) & 1u;
+    if ((op & BUSTER_TAPE_X_VEX) != 0)
+    {
+        const uint32_t w = (op >> 11) & 1u;
+        const uint32_t r = ((~reg >> 3) & 1u) << 7;
+        if (w == 0 && (index >> 3) == 0 && (base >> 3) == 0)
+        {
+            p[0] = 0xc5;
+            p[1] = (uint8_t)(r | 0x78u | prefix);
+            p += 2;
+        }
+        else
+        {
+            p[0] = 0xc4;
+            p[1] = (uint8_t)(r | (((~index >> 3) & 1u) << 6) | (((~base >> 3) & 1u) << 5) | 0x01u);
+            p[2] = (uint8_t)((w << 7) | 0x78u | prefix);
+            p += 3;
+        }
+    }
+    else
+    {
+        p[0] = prefixes[prefix];
+        p += prefix != 0;
+        const uint32_t rex = 0x40u | (((op >> 11) & 1u) << 3) | ((reg >> 3) << 2) | ((index >> 3) << 1) | (base >> 3);
+        const bool need = rex != 0x40u || ((op & BUSTER_TAPE_X_BYTE) != 0 && reg >= 4u) || ((op & BUSTER_TAPE_X_BYTE_RM) != 0 && base >= 4u);
+        p[0] = (uint8_t)rex;
+        p += need;
+        p[0] = 0x0f;
+        p += (op >> 8) & 1u;
+    }
     p[0] = (uint8_t)op;
     return p + 1;
 }

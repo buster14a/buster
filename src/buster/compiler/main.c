@@ -222,11 +222,12 @@ int run_emission_metadata_tests(int argc, char** argv);
 
 #include "buster/compiler/tier1_allocate.c"
 #include "buster/compiler/tier1_rematerialize.c"
-// #939's allocation certificates: the checker of a source/stream program, the interval allocator's fragment adapter and
-// the CFG allocator's producer, which Tier 1's consumers run when their options ask for it.
+// #939's allocation certificates: the checker of a source/stream program and the CFG allocator's producer, which Tier 1's
+// consumers run when their options ask for it; and the interval allocator's fragment adapter, which only
+// test-tier1-allocation runs now, over every tier1_allocate call (#5002 retired the straight-line consumer that ran it).
 #include "buster/compiler/tier1_certificate.c"
-#include "buster/compiler/tier1_certificate_interval.c"
 #if BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND)
+#include "buster/compiler/tier1_certificate_interval.c"
 #include "buster/compiler/tier1_allocate_test.c"
 #endif
 #include "buster/compiler/tier1_cfg.c"
@@ -891,9 +892,6 @@ int run_backend_benchmark(int argc, char** argv);
 #include "buster/compiler/tier1_select_test.c"
 #endif
 #include "buster/compiler/tier1_liveness.c"
-#if BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND)
-#include "buster/compiler/tier1_liveness_test.c"
-#endif
 #include "buster/compiler/tier1_emit.c"
 // #4410: --tier1-sweeps=back's back end, over the same plan.
 #include "buster/compiler/tier1_sweep.c"
@@ -2164,10 +2162,6 @@ static __attribute__((noinline)) int main_command(int argc, char** argv, bool* f
     else if (BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND) && argc >= 2 && strcmp(argv[1], "test-tier1-select") == 0)
     {
         result = run_tier1_select_tests(argc - 2, argv + 2);
-    }
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND) && argc >= 2 && strcmp(argv[1], "test-tier1-liveness") == 0)
-    {
-        result = run_tier1_liveness_tests(argc - 2, argv + 2);
     }
     else if (BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND) && argc >= 2 && strcmp(argv[1], "test-tier1-emit") == 0)
     {

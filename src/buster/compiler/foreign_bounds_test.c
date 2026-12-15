@@ -231,10 +231,9 @@ static void foreign_bounds_test_case(ForeignTestTally* tally, const char* direct
                      foreign_test_lanes[l], (unsigned)foreign.failure.error, (unsigned)built.error, built.name);
             if (shared)
             {
-                // A shared library takes a hidden IFUNC a fixup reaches (#5026): the writer binds it locally
-                // through an IRELATIVE relocation, as lld does.
+                // A shared library takes local and hidden IFUNCs (#5026): stubs with IRELATIVE slots, as a PIE does.
                 foreign_test_expect(tally, foreign.failure.error == FOREIGN_ERROR_NONE && built.error == FOREIGN_LINK_ERROR_NONE,
-                                    "a shared library's hidden IFUNC that a fixup reaches converts", detail);
+                                    "a shared library's hidden IFUNC that a fixup reaches links", detail);
             }
             else
             {
