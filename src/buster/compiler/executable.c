@@ -830,8 +830,6 @@ struct ExecutableOptions
     // --hash-style: 0 for .gnu.hash only (the writer's default, as lld writes), 1 for .hash only (SysV),
     // 2 for both (DT_HASH and DT_GNU_HASH), as GNU ld's --hash-style=sysv|both ask.
     uint8_t hash_style;
-    // --no-eh-frame-hdr: no .eh_frame_hdr section (and no PT_GNU_EH_FRAME segment) in the output.
-    bool no_eh_frame_hdr;
     // --emit-relocs: after the layout, write each kept section's imported relocations back as .rela.<name>
     // sections rewritten against the output's symbols (executable_impl.c's script layout). Only fixups imported
     // from other objects carry an ELF type to write; synthesized ones are skipped.

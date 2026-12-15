@@ -2827,7 +2827,6 @@ static int foreign_driver_link(ForeignDriverRun* run)
             .defsyms = driver.command.defsyms,
             .defsym_count = driver.command.defsym_count,
             .executable_stack = driver.linker.executable_stack,
-            .allow_multiple = driver.linker.allow_multiple,
             .exclude_libs = driver.linker.exclude_libs,
             .exclude_lib_count = driver.linker.exclude_lib_count,
             .no_undefined = driver.no_undefined,
@@ -3008,7 +3007,6 @@ static int foreign_driver_link(ForeignDriverRun* run)
                 .orphan_handling = driver.linker.orphan_handling,
                 .emit_relocs = driver.linker.emit_relocs,
                 .hash_style = driver.linker.hash_style,
-                .no_eh_frame_hdr = driver.linker.no_eh_frame_hdr,
                 // The atoms' bytes are the inputs' private mappings: staged, a chunk is patched in a lane's buffer
                 // rather than in pages that each write would copy.
                 .stage = true,

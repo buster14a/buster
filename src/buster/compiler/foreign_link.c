@@ -228,8 +228,6 @@ struct ForeignLinkOptions
     // -r: a partial link's conversion (undefined references deferred, IFUNCs and dynamic symbols carried, no
     // entry required); the caller writes the merged object itself (foreign_relink.c).
     bool relink;
-    // --allow-multiple-definition / -z muldefs: the first definition wins, silently.
-    bool allow_multiple;
     // -z nocopyreloc: a reference needing a copy relocation is refused instead of satisfied by one.
     bool no_copy_reloc;
 };
