@@ -145,6 +145,8 @@ static const char* const import_test_errors[] = {
     [IMPORT_ERROR_LINK] = "link",
     [IMPORT_ERROR_MEMORY] = "memory",
     [IMPORT_ERROR_SCRIPT] = "script",
+    [IMPORT_ERROR_UNSUPPORTED_SCRIPT] = "unsupported script",
+    [IMPORT_ERROR_ASSERTION] = "assertion",
 };
 
 static ImportResult import_test_result(ImportError error, uint64_t offset, uint32_t section, uint32_t symbol, uint32_t relocation, uint32_t type)
@@ -4509,6 +4511,7 @@ static bool import_test_scripts(Arena* arena)
     };
     const ImportError none = IMPORT_ERROR_NONE;
     const ImportError error = IMPORT_ERROR_SCRIPT;
+    const ImportError unsupported = IMPORT_ERROR_UNSUPPORTED_SCRIPT;
     import_test_script(&tally, import_test_libc_script, none, 0, "/usr/lib/libc.so.6|/usr/lib/libc_nonshared.a|?/usr/lib/ld-linux-x86-64.so.2", arena);
     import_test_script(&tally, import_test_asneeded_script, none, 0, "?-lgcc_s", arena);
     import_test_script(&tally, import_test_commas_script, none, 0, "a.o|b.o|-lm|c.o", arena);
@@ -4526,7 +4529,7 @@ static bool import_test_scripts(Arena* arena)
     import_test_script(&tally, "GROUP ( -l )", none, 0, "=-l", arena);
     import_test_script(&tally, "", none, 0, "", arena);
     import_test_script(&tally, "/* only a comment */\n", none, 0, "", arena);
-    import_test_script(&tally, "SEARCH_DIR(/usr/lib)", error, 0, "", arena);
+    import_test_script(&tally, "SEARCH_DIR(/usr/lib)", none, 0, "", arena);
     import_test_script(&tally, "GROUP /a.o", error, 0, "", arena);
     import_test_script(&tally, "GROUP ( a.o", error, 11, "", arena);
     import_test_script(&tally, "/* unterminated", error, 0, "", arena);
@@ -4535,7 +4538,7 @@ static bool import_test_scripts(Arena* arena)
     import_test_script(&tally, "GROUP ( AS_NEEDED ( AS_NEEDED ( a ) ) )", error, 20, "", arena);
     import_test_script(&tally, "GROUP ( ( a ) )", error, 8, "", arena);
     import_test_script(&tally, "GROUP ( a ) )", error, 12, "", arena);
-    import_test_script(&tally, "AS_NEEDED ( a )", error, 0, "", arena);
+    import_test_script(&tally, "AS_NEEDED ( a )", unsupported, 0, "", arena);
     import_test_script(&tally, "GROUP ( AS_NEEDED a )", error, 18, "", arena);
     import_test_script(&tally, "OUTPUT_FORMAT", error, 0, "", arena);
     return import_test_report(&tally);

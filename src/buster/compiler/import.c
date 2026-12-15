@@ -6398,7 +6398,13 @@ struct ImportScriptScan
     ImportScriptAssignment* seen;
     uint32_t seen_count;
     uint32_t seen_capacity;
+    // Nesting open in the expression scanner (parentheses, ABSOLUTE, unary chains), capped below.
+    uint32_t depth;
 };
+
+// The expression scanner's nesting cap (#5036), as the linker script parser's: past it the scan fails
+// instead of recursing on a script's bracket depth.
+#define BUSTER_IMPORT_SCRIPT_MAX_EXPR_DEPTH 256
 
 // Skips whitespace and comments; an unterminated comment fails at its start, as the lexer reports it.
 static void import_scan_skip(ImportScriptScan* scan)
@@ -6521,7 +6527,16 @@ static uint64_t import_scan_primary(ImportScriptScan* scan)
     if (c == '(')
     {
         scan->position += 1;
-        result = import_scan_expression(scan);
+        if (scan->depth >= BUSTER_IMPORT_SCRIPT_MAX_EXPR_DEPTH)
+        {
+            scan->result = import_fail(IMPORT_ERROR_SCRIPT, scan->start);
+        }
+        else
+        {
+            scan->depth += 1;
+            result = import_scan_expression(scan);
+            scan->depth -= 1;
+        }
         import_scan_take(scan, ")");
     }
     else if (c >= '0' && c <= '9')
@@ -6548,7 +6563,16 @@ static uint64_t import_scan_primary(ImportScriptScan* scan)
         }
         else if (word.length == 8 && memcmp(word.pointer, "ABSOLUTE", 8) == 0 && import_scan_take(scan, "("))
         {
-            result = import_scan_expression(scan);
+            if (scan->depth >= BUSTER_IMPORT_SCRIPT_MAX_EXPR_DEPTH)
+            {
+                scan->result = import_fail(IMPORT_ERROR_SCRIPT, scan->start);
+            }
+            else
+            {
+                scan->depth += 1;
+                result = import_scan_expression(scan);
+                scan->depth -= 1;
+            }
             import_scan_take(scan, ")");
         }
         else if (scan->result.error == IMPORT_ERROR_NONE)
@@ -6570,8 +6594,17 @@ static uint64_t import_scan_unary(ImportScriptScan* scan)
     if (c == '+' || c == '-' || c == '~' || c == '!')
     {
         scan->position += 1;
-        const uint64_t operand = import_scan_unary(scan);
-        result = c == '-' ? (uint64_t)0 - operand : c == '~' ? ~operand : c == '!' ? (operand == 0) : operand;
+        if (scan->depth >= BUSTER_IMPORT_SCRIPT_MAX_EXPR_DEPTH)
+        {
+            scan->result = import_fail(IMPORT_ERROR_SCRIPT, scan->start);
+        }
+        else
+        {
+            scan->depth += 1;
+            const uint64_t operand = import_scan_unary(scan);
+            scan->depth -= 1;
+            result = c == '-' ? (uint64_t)0 - operand : c == '~' ? ~operand : c == '!' ? (operand == 0) : operand;
+        }
     }
     else
     {
