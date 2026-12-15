@@ -10208,11 +10208,11 @@ static bool wf_pp_try_flatten_func_cold(WfEngine* eng, WfMacro* mac, uint32_t ma
                 if (smid == 0u) { ok = false; break; }
 
                 // Exact Prosser hide-set check: if already hidden on this token, emit plain non-expanding token!
-                int32_t slot = -1;
-                for (uint32_t ei = 0u; ei < nexp; ei += 1u)
-                {
-                    if (exp_ids[ei] == sid) { slot = (int32_t)ei; break; }
-                }
+                // Each of the 16 hide-set bits corresponds to one expansion ID.
+                const __mmask16 live_ids = (__mmask16)((1u << nexp) - 1u);
+                const __m512i names = _mm512_maskz_loadu_epi32(live_ids, exp_ids);
+                const uint32_t matches = _mm512_mask_cmpeq_epi32_mask(live_ids, names, _mm512_set1_epi32((int)sid));
+                int32_t slot = matches != 0u ? __builtin_ctz(matches) : -1;
                 if (slot >= 0 && ((t.hs_mask >> (uint32_t)slot) & 1u) != 0u)
                 {
                     if (slot == 0)
@@ -10325,13 +10325,17 @@ static bool wf_pp_try_flatten_func_cold(WfEngine* eng, WfMacro* mac, uint32_t ma
                     // C17 6.10.3.1: classify raw vs non-raw params of sm and prescan non-raw args first!
                     uint16_t sm_raw_pmask = 0u;
                     uint16_t sm_nonraw_pmask = 0u;
-                    for (uint32_t sbi = 0u; sbi < sbn; sbi += 1u)
+                    for (uint32_t sbi = 0u; sbi < sbn; sbi += 64u)
                     {
-                        if (eng->pp_tok_kind[sbs + sbi] == WF_TOK_PP_PARAM)
+                        const __mmask64 live = sbn - sbi >= 64u ? UINT64_MAX : (UINT64_C(1) << (sbn - sbi)) - 1u;
+                        const __m512i k = _mm512_maskz_loadu_epi8(live, eng->pp_tok_kind + sbs + sbi);
+                        uint64_t args = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_PP_PARAM));
+                        while (args != 0u)
                         {
-                            const uint32_t pid = eng->pp_tok_data[sbs + sbi];
-                            if (pid >= sm->param_count) { ok = false; break; }
-                            if ((eng->pp_tok_flags[sbs + sbi] & (BUSTER_WF_PP_PARAM_RAW | BUSTER_WF_PP_PARAM_STR)) != 0u)
+                            const uint32_t idx = sbs + sbi + (uint32_t)__builtin_ctzll(args);
+                            const uint32_t pid = eng->pp_tok_data[idx];
+                            if (pid >= sm->param_count) return false;
+                            if ((eng->pp_tok_flags[idx] & (BUSTER_WF_PP_PARAM_RAW | BUSTER_WF_PP_PARAM_STR)) != 0u)
                             {
                                 sm_raw_pmask |= (uint16_t)(1u << pid);
                             }
@@ -10339,9 +10343,9 @@ static bool wf_pp_try_flatten_func_cold(WfEngine* eng, WfMacro* mac, uint32_t ma
                             {
                                 sm_nonraw_pmask |= (uint16_t)(1u << pid);
                             }
+                            args &= args - 1u;
                         }
                     }
-                    if (!ok) break;
 
                     bool arg_needs_prescan = false;
                     for (uint32_t p = 0u; p < sm->param_count && !arg_needs_prescan; p += 1u)
@@ -10355,15 +10359,7 @@ static bool wf_pp_try_flatten_func_cold(WfEngine* eng, WfMacro* mac, uint32_t ma
                             if ((at.kind == WF_TOK_IDENT || (at.kind >= WF_TOK_KW_FIRST && at.kind <= WF_TOK_KW_LAST)) &&
                                 wf_pp_id_is_macro_bit(eng, at.data))
                             {
-                                bool a_hidden = false;
-                                for (uint32_t ei = 0u; ei < nexp; ei += 1u)
-                                {
-                                    if (exp_ids[ei] == at.data && ((at.hs_mask >> ei) & 1u) != 0u)
-                                    {
-                                        a_hidden = true;
-                                        break;
-                                    }
-                                }
+                                const bool a_hidden = _mm512_mask_cmpeq_epi32_mask(live_ids & at.hs_mask, names, _mm512_set1_epi32((int)at.data)) != 0u;
                                 if (a_hidden) continue;
                                 const uint32_t amid = eng->macro_of_ident[at.data];
                                 if (amid == 0u) continue;
