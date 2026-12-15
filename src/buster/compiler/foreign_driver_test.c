@@ -1742,12 +1742,15 @@ static void foreign_driver_test_cases(ForeignTestTally* tally, const char* direc
             },
         },
         {
+            // -pie --no-dynamic-linker is a static PIE (the spelling the kernel's compressed link uses).
             .name = "no_dynamic_linker_with_pie",
             .arguments = {
                 (char*)"-pie",
                 (char*)"--no-dynamic-linker",
                 files->objects[FOREIGN_DRIVER_TEST_START],
             },
+            .success = true,
+            .status = 42,
         },
         {
             .name = "missing_soname_value",

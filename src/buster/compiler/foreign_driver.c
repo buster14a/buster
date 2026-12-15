@@ -1546,7 +1546,7 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
     // With neither -static nor -pie, a line naming a dynamic linker or linking a shared library is a dynamic
     // position-dependent executable, as GNU ld's default makes the gcc/clang -no-pie lines (#5050).
     driver->kind = shared                    ? RUNTIME_KIND_SHARED
-                   : pie && static_link      ? RUNTIME_KIND_STATIC_PIE
+                   : pie && (static_link || no_interpreter) ? RUNTIME_KIND_STATIC_PIE
                    : pie                     ? RUNTIME_KIND_DYNAMIC
                    : no_pie && !static_link  ? RUNTIME_KIND_NO_PIE
                    : !static_link && !no_interpreter && (driver->interpreter.length != 0 || foreign_driver_links_shared(inputs, count))
@@ -1566,7 +1566,9 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
         fprintf(stderr, "link-foreign: runtime search paths require dynamic output\n");
         valid = false;
     }
-    if (valid && driver->script != NULL && driver->kind != RUNTIME_KIND_STATIC)
+    // A script lays out a static image: a static executable's, or a static PIE's (the kernel's compressed
+    // vmlinux is -pie --no-dynamic-linker with a script and no dynamic segment).
+    if (valid && driver->script != NULL && driver->kind != RUNTIME_KIND_STATIC && driver->kind != RUNTIME_KIND_STATIC_PIE)
     {
         fprintf(stderr, "link-foreign: a linker script is taken only for a static executable\n");
         valid = false;
