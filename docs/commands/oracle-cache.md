@@ -11,10 +11,7 @@ requirements. [Command index](README.md).
   each with every path its processes looked at, which a seccomp listener
   traces: `BUSTER_ORACLE_CACHE=use` takes a kept result rather than run the
   tool again, and `check` runs every one and fails on a kept result that
-  differs. The client of a clang that stays up remains ([Served runs](#served-runs)),
-  though the server and the tests that used it went with the C compile path
-  (#5156).
-  `oracle_cache_test.c` and its private `oracle_server_test.c` hold its tests
+  differs. `oracle_cache_test.c` holds its tests
   (`./build/compiler test-oracle-cache`);
   [The oracle cache](#the-oracle-cache) describes both.
 ## The oracle cache
@@ -418,125 +415,7 @@ libselinux's `/proc/filesystems` on Ubuntu), in a directory of its own under
 - 8 processes running the same 4 runs 16 times each, whose counts add up in
   the parent's and whose entries are whole after, with nothing beside them;
 - the process's cache, from `BUSTER_ORACLE_CACHE` and `XDG_CACHE_HOME`, its
-  directory made private three levels deep, and turned off;
-- served runs ([Served runs](#served-runs)), through a server of the test's own
-  standing for its program: in each mode, with `--differential`, a server that
-  ends in a run, one past a run's time limit, one of another release, the runs
-  that don't fit, runs outside the cache (`oracle_serve_command`) and children's
-  (`oracle_serve_child`: each stream, `/dev/null` input and the run's
-  environment, another tool's run a child), and a forked child's own server,
-  which the child stops and waits for before it ends (`oracle_serve_exit`).
+  directory made private three levels deep, and turned off.
 
 The cache is test tooling outside the compile path and has no vector path: a
 run hashes what it read. The 9700X job's test step runs its tests.
-
-### Served runs
-
-The server (the repository's clang server tool) and the tests that passed
-`--clang-server` (the preprocessor's, the parser's and the semantic driver's)
-were deleted with the C compile path (#5156); no command on `main` passes the
-option. The client below remains in `oracle_cache.c`, and
-`oracle_cache_test.c` tests it against a server of its own on the same
-protocol.
-
-A test given `--clang-server PATH` (#2071) sends its oracle runs of its clang
-(`oracle_serve`, by argument 0's name) to that server, a clang that stays up: it runs each command line through
-clang's own driver with its cc1 job in its own process, in the run's working
-directory with exactly its environment and standard input, and replies with
-the exit status and both streams. A run then costs about 1.2 ms rather than a
-process's start (about 10 ms of a 12 ms `clang -E`, more under the tracing). A
-run goes there when it fits (`oracle_run_servable`): no files of its own to
-write, no time limit, nothing clang's main reads before its driver (a response
-file, a `-cc1` tool), no report of its process's statistics or times
-(`-fproc-stat-report`, `-ftime-report`, `-ftime-trace`: they would be the
-server's, and differ between any two runs), none of LLVM's statistics (cc1's
-`-print-stats` and `-stats-file`, the driver's `-save-stats`, LLVM's `-stats`:
-the process's counters, which the server's runs add to one after another, so
-that three runs of one file counted 1, 2 and 3 `#includes skipped due to the
-multi-include optimization`) and none of the driver's debugging variables
-(`oracle_server_fits`),
-and the server's clang libraries the release `clang -dumpversion` gives, which
-the test finds once as it sets the server up, before it forks any part
-(`oracle_serve`), and each process checks against its server's once
-(`oracle_serve_ready`): a part no longer runs `clang -dumpversion` of its own,
-which forked parts that served nothing in their parent each did (32 in one
-part of the preprocessor's tests). `OracleServer` is the client: a server a process starts as
-it first needs it, on a socket pair (`MSG_NOSIGNAL`: a server that ended fails
-a request rather than raising `SIGPIPE`), which only that process uses: a
-forked part closes its copy of the socket, which leaves its parent's server as
-it was, and starts its own, as the preprocessor's cases' children did. A part
-stops its own server, killed and waited for, as it ends (`oracle_serve_exit`,
-which `test_process_exit` calls before the part exits), so that the server's
-CPU time is the part's, which its parent's wait adds to the command's and the
-runner counts; left to end at its socket's end, the server would end after the
-part, an orphan outside the command's processes. That is one wait for each
-server, not one for each request. A request it can't answer (a crash in clang
-ends it) stops it, and the next request starts another, at most four times in
-a process.
-Every request has a time limit, and so does the server's first answer: the
-run's own, or the server's (`BUSTER_ORACLE_SERVER_SECONDS`, 60 s;
-`OracleServer.seconds` overrides it, as the test does). The same absolute
-deadline bounds sending the request and receiving its reply. Sends are
-nonblocking and wait for socket room only until that deadline; partial writes
-and interrupted waits never restart it. A server that stops reading a large
-argument or environment therefore times out, is stopped and reaped, and counts
-as a stalled, unanswered request (#2761). A server that gives no
-answer in time is stopped (killed) and the run runs as a child, so a stalled
-server costs its limit rather than hanging until the command's own (#2263,
-whose shard ran three commands to the 600 s limit).
-The reply's signed 32-bit status must be a process exit code, 0 through 255.
-An out-of-range status fails the request and stops the server; it is not
-truncated to eight bits, which could turn a malformed status into success (#2740).
-
-The private transport tests force small socket buffers, partial writes and
-repeated signals. They cover an expired deadline on a writable socket, a
-closed peer, blocked arguments and environments, ordinary-child fallback and
-restart after a failed transmission. An independent parent watchdog bounds
-the tests even if a regression restores an unbounded send.
-
-A served run keeps the cache's contract by not entering it: the server's
-process isn't traced, so its result can't be an entry, whose every dependency a
-later take checks, and nothing the cache takes comes from an untraced run. In
-`use` mode a run takes an entry as before, and where none fits is served rather
-than run, writing none. In `check` mode it is served and compared with the
-entry it would have taken (`oracle_run_stale`), stale where that differs, as a
-run is; it writes none. With the cache off it is served. The trade-off is
-reuse: an entry's dependencies are what make a take safe, and a served run has
-none to record, so a cache that only served runs fill is never taken from. On
-the hosted rows, whose cache starts empty in every job, nothing is lost (only a
-key that one job runs twice would have been taken); where a persistent cache
-serves its pushes in `use` mode, these suites' keys would age out after two days
-of daily `check` runs that serve them, and their runs would then be served
-rather than taken. `--differential` keeps the cache as it was: each run that
-fits runs as before (taken, or run, traced and kept), is served too, and the
-first's result is the run's; a difference in status or either stream is counted
-and printed (`oracle_serve_compare`) and fails the test
-(`oracle_serve_end`, which prints the counts: served, run both ways, differing,
-and runs that fit but that the server couldn't take, which ran as children;
-then the server's answers and their time, in total and per answer, and the
-requests that ran past their limit, each also printed as it happens).
-A lost, truncated or timed-out reply has no compiler result to compare. In
-differential mode too, that request is counted as unserved and the ordinary
-run supplies its result; the next complete reply is compared normally (#2421).
-Nonzero compiler exits are complete replies and still participate in comparison.
-
-A test that starts its clang itself, outside the cache (as the preprocessor's
-fuzz batch did), sends those runs to the same server: `oracle_serve_takes` says whether the server takes a command line (its
-clang's, and one that fits, in the run's environment), and
-`oracle_serve_command` runs it there with its environment, its standard input
-from a file and the streams it captures. The client keeps the run's time
-limit: a request that gets no reply in time stops the server (killed, as a
-child past its time would be), and the next request starts another. A run the
-server couldn't take runs as a child; none enters the cache, and with
-`--differential` each runs as a child too, which gives its result, and the two
-are compared and counted with the cache's runs.
-
-`oracle_serve_child` is the whole of such a run for a test's other children
-(the preprocessor tests' diagnostics and directives' commands were its users): the command line in the process's directory with the
-environment the caller gives (theirs: this process's without `CPATH` and
-`C_INCLUDE_PATH`), its standard input `/dev/null`, and the streams it captures
-in memory, the others discarded, which is what the server does with a request.
-It is served where the server takes it; otherwise (another program's run, this
-executable's, one that doesn't fit, or one the server couldn't take) it is a
-child of that same contract (`oracle_command_child`), and with
-`--differential` both, the child's result the run's.
