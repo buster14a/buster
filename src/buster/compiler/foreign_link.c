@@ -3879,7 +3879,9 @@ static void foreign_link_gnu_property_merge(ForeignLinkBuild* build)
     const Foreign* foreign = build->foreign;
     output->gnu_property = 0;
     output->gnu_property_bytes = 0;
-    if (output->script != NULL || build->result.error != FOREIGN_LINK_ERROR_NONE)
+    // A relinked image (a kernel module) takes the merged note the writer below emits once, though its
+    // script places .note.gnu.property like a final link's does.
+    if ((output->script != NULL && !build->options.relink) || build->result.error != FOREIGN_LINK_ERROR_NONE)
     {
         return;
     }

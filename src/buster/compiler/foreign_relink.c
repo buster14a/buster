@@ -79,6 +79,8 @@ struct RelinkState
     uint64_t* section_base;
     uint32_t section_slots;
     bool failed;
+    // The merged .note.gnu.property placed (conversion folded every input's into one note).
+    bool gnu_property_emitted;
 };
 
 static uint32_t relink_find_merged(RelinkState* state, String8 name, uint32_t type, uint64_t flags, uint64_t entsize)
@@ -363,11 +365,37 @@ static void relink_place_all(RelinkState* state)
             const char* name_at = header.sh_name < input->elf.section_names.length ? input->elf.section_names.pointer + header.sh_name : "";
             String8 name = { .pointer = (char*)name_at, .length = strlen(name_at) };
             bool script_discarded = false;
+            const String8 input_name = name;
             name = relink_script_place(state->converted->script, name, &script_discarded);
+            // A script-mapped section merges into its output section whatever its input flags and entry
+            // size, as GNU ld collects *(.rodata*) into one .rodata (merge/string flags and all).
+            const bool script_mapped = name.length != input_name.length || (name.length != 0 && memcmp(name.pointer, input_name.pointer, name.length) != 0);
+            const uint64_t key_flags = script_mapped ? ~(uint64_t)(SHF_MERGE | SHF_STRINGS) : ~(uint64_t)0;
+            const uint64_t key_entsize = script_mapped ? 0 : header.sh_entsize;
             if (script_discarded)
             {
                 continue;
             }
+            if (name.length == 18 && memcmp(name.pointer, ".note.gnu.property", 18) == 0)
+            {
+                if (!state->gnu_property_emitted && state->converted->gnu_property != 0)
+                {
+                    const uint32_t merged = relink_find_merged(state, name, SHT_NOTE, SHF_ALLOC, 0);
+                    state->failed = state->failed || merged == UINT32_MAX;
+                    if (!state->failed)
+                    {
+                        uint64_t offset = 0;
+                        relink_place(state, merged, 8, state->converted->gnu_property_bytes, &offset);
+                        state->section_merged[slot] = merged;
+                        state->section_offset[slot] = offset;
+                        relink_add_part(state, (RelinkPart){ .merged = merged, .offset = offset, .size = state->converted->gnu_property_bytes, .object = id, .section = section,
+                                                             .bytes = state->converted->gnu_property });
+                        state->gnu_property_emitted = true;
+                    }
+                }
+                continue;
+            }
+
             if (atom != 0)
             {
                 if (state->atom_merged[atom] != UINT32_MAX)
@@ -392,7 +420,8 @@ static void relink_place_all(RelinkState* state)
                     bytes = relink_section_bytes(state, input, &header, &size, &alignment);
                 }
                 const uint32_t merged = relink_find_merged(state, name, header.sh_type,
-                                                           header.sh_flags & ~(uint64_t)(SHF_GROUP | (compressed ? SHF_COMPRESSED : 0)), header.sh_entsize);
+                                                           header.sh_flags & ~(uint64_t)(SHF_GROUP | (compressed ? SHF_COMPRESSED : 0)) & key_flags,
+                                                           key_entsize);
                 state->failed = state->failed || ((merged == UINT32_MAX || (compressed && bytes == 0 && size != 0)));
                 if (!state->failed)
                 {
@@ -420,7 +449,8 @@ static void relink_place_all(RelinkState* state)
                 uint64_t size = 0;
                 uint64_t alignment = 1;
                 const uint8_t* bytes = relink_section_bytes(state, input, &header, &size, &alignment);
-                const uint32_t merged = relink_find_merged(state, name, header.sh_type, header.sh_flags & ~(uint64_t)(SHF_GROUP | SHF_COMPRESSED), header.sh_entsize);
+                const uint32_t merged = relink_find_merged(state, name, header.sh_type,
+                                                           header.sh_flags & ~(uint64_t)(SHF_GROUP | SHF_COMPRESSED) & key_flags, key_entsize);
                 state->failed = state->failed || ((merged == UINT32_MAX || (bytes == 0 && size != 0 && header.sh_type != SHT_NOBITS)));
                 if (!state->failed)
                 {

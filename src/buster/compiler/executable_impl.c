@@ -14598,13 +14598,19 @@ static bool executable_script_segments(ExecutableScriptLayout* layout)
     uint32_t emitted_segments = 0;
     for (uint32_t s = 0; s < layout->segment_count; s += 1)
     {
-        if (vend[s] == 0 && layout->segments[s].type != PT_PHDR)
+        // PT_GNU_STACK is empty by design (it names no sections) yet GNU ld emits it as declared.
+        if (vend[s] == 0 && layout->segments[s].type != PT_PHDR && layout->segments[s].type != PT_GNU_STACK)
         {
             layout->segments[s].type = 0;
         }
         else
         {
             emitted_segments += 1;
+            if (vend[s] == 0)
+            {
+                layout->segments[s].vaddr = 0;
+                layout->segments[s].paddr = 0;
+            }
             layout->segments[s].memsz = vend[s] - layout->segments[s].vaddr;
         }
     }
@@ -14641,7 +14647,10 @@ static bool executable_script_segments(ExecutableScriptLayout* layout)
     for (uint32_t o = 0; result && o < order_count; o += 1)
     {
         ExecutableScriptSegment* segment = &layout->segments[order[o]];
-        segment->align = segment->type == PT_LOAD ? load_align : (seg_align[order[o]] != 0 ? seg_align[order[o]] : 4);
+        segment->align = segment->type == PT_LOAD ? load_align
+                                                   : seg_align[order[o]] != 0
+                                                         ? seg_align[order[o]]
+                                                         : segment->type == PT_GNU_STACK && !layout->options->elf32 ? 8 : 4;
         uint64_t offset = cursor;
         result = executable_script_align_up(offset, segment->align, &offset);
         if (result)
@@ -14909,6 +14918,62 @@ static bool executable_script_patch_atom(ExecutableScriptLayout* layout, AtomId 
 // The generated tables' bytes: section symbols for the emitted sections, then the link's locals and globals
 // in id order (the fixed writer's order), with strtab and shstrtab built alongside. `header_index` maps each
 // section slot to its section-header index (0 for the null header and dropped sections).
+// Whether `expr` calls ABSOLUTE(...) anywhere: such an assignment's symbol stays absolute in GNU ld's
+// symtab however its value falls inside a section (setup_size = ALIGN(ABSOLUTE(.), 4096)).
+static bool executable_script_expr_has_absolute(const LinkerScriptExpr* expr, uint32_t depth)
+{
+    bool result = false;
+    if (expr != NULL && depth <= BUSTER_EXECUTABLE_SCRIPT_MAX_DEPTH)
+    {
+        result = (expr->kind == BUSTER_LINKER_SCRIPT_EXPR_CALL && linker_script_name_is(expr->name, "ABSOLUTE")) ||
+                 executable_script_expr_has_absolute(expr->a, depth + 1) || executable_script_expr_has_absolute(expr->b, depth + 1) ||
+                 executable_script_expr_has_absolute(expr->c, depth + 1);
+    }
+    return result;
+}
+
+// Whether the script assigns `name` through an ABSOLUTE(...) expression, at top level or inside a section.
+static bool executable_script_assignment_absolute(const LinkerScript* script, String8 name)
+{
+    bool result = false;
+    if (script != NULL)
+    {
+        for (uint32_t i = 0; !result && i < script->item_count; i += 1)
+        {
+            const LinkerScriptItem* item = &script->items[i];
+            if (item->kind == BUSTER_LINKER_SCRIPT_ITEM_ASSIGN && item->name.length == name.length &&
+                (name.length == 0 || memcmp(item->name.pointer, name.pointer, name.length) == 0))
+            {
+                result = executable_script_expr_has_absolute(item->expr, 0);
+            }
+            else if (item->kind == BUSTER_LINKER_SCRIPT_ITEM_SECTIONS)
+            {
+                for (uint32_t t = 0; !result && t < item->stmt_count; t += 1)
+                {
+                    const LinkerScriptStmt* stmt = &item->stmts[t];
+                    result = stmt->kind == BUSTER_LINKER_SCRIPT_STMT_ASSIGN && stmt->name.length == name.length &&
+                             (name.length == 0 || memcmp(stmt->name.pointer, name.pointer, name.length) == 0) &&
+                             executable_script_expr_has_absolute(stmt->expr, 0);
+                    if (!result && stmt->kind == BUSTER_LINKER_SCRIPT_STMT_SECTION)
+                    {
+                        const LinkerScriptSection* section = &stmt->section;
+                        for (uint32_t c = 0; !result && c < section->content_count; c += 1)
+                        {
+                            const LinkerScriptContent* content = &section->contents[c];
+                            result = (content->kind == BUSTER_LINKER_SCRIPT_CONTENT_ASSIGN ||
+                                      content->kind == BUSTER_LINKER_SCRIPT_CONTENT_PROVIDE) &&
+                                     content->name.length == name.length &&
+                                     (name.length == 0 || memcmp(content->name.pointer, name.pointer, name.length) == 0) &&
+                                     executable_script_expr_has_absolute(content->expr, 0);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return result;
+}
+
 // One .symtab entry in the image's class (Elf32_Sym's fields pack differently): a 32-bit image refuses a
 // value or size that does not fit its entry.
 static bool executable_script_put_sym(ExecutableScriptLayout* layout, uint8_t* symtab, uint64_t entry, uint32_t name, uint8_t info, uint8_t other,
@@ -15086,22 +15151,26 @@ static bool executable_script_tables_data(ExecutableScriptLayout* layout, uint8_
                         shndx = SHN_ABS;
                         value = link->symbols.value[symbol];
                         // The walk's own value where the script assigned one (a PROVIDE's vdso_u_time_data):
-                        // the conversion's placeholder is not the layout's dot.
+                        // the conversion's placeholder is not the layout's dot. A value the walk computed
+                        // differently from the conversion's (an ABSOLUTE() wrap like setup_size's ALIGN) stays
+                        // absolute, as GNU ld leaves ABSOLUTE() assignments absolute.
                         const NameId named = link->symbols.name[symbol];
+                        bool force_absolute = false;
                         if (named != 0)
                         {
+                            const String8 text = { .pointer = (char*)link->names.bytes[named], .length = link->names.length[named] };
                             uint64_t walked = 0;
-                            if (executable_script_value_get(layout,
-                                                            (String8){ .pointer = (char*)link->names.bytes[named], .length = link->names.length[named] }, &walked))
+                            if (executable_script_value_get(layout, text, &walked))
                             {
                                 value = walked;
                             }
+                            force_absolute = executable_script_assignment_absolute(layout->options->script, text);
                         }
                         // A script assignment inside a section (an `= .` the conversion left absolute) is that
                         // section's symbol in GNU ld's symtab, not an absolute one: emitted so, consumers that
                         // relocate against it (the kernel's relocs tool) read its section. GNU ld keeps the
                         // symbol's value absolute beside the section index (nm and voffset.h read it so).
-                        for (uint32_t s = 0; s < layout->section_count; s += 1)
+                        for (uint32_t s = 0; !force_absolute && s < layout->section_count; s += 1)
                         {
                             const ExecutableScriptOutSection* section = &layout->sections[s];
                             if (section->alloc && header_index[s] != 0 && value >= section->vma && value - section->vma <= section->size)
@@ -15287,7 +15356,7 @@ static bool executable_write_scripted(Link* link, const ExecutableOptions* optio
                 ehdr->e_ident[EI_DATA] = ELFDATA2LSB;
                 ehdr->e_ident[EI_VERSION] = EV_CURRENT;
                 ehdr->e_ident[EI_OSABI] = ELFOSABI_SYSV;
-                ehdr->e_type = options->dynamic != NULL && options->dynamic->shared ? ET_DYN : ET_EXEC;
+                ehdr->e_type = options->dynamic != NULL && !options->dynamic->position_dependent ? ET_DYN : ET_EXEC;
                 ehdr->e_machine = EM_386;
                 ehdr->e_version = EV_CURRENT;
                 ehdr->e_entry = (uint32_t)entry_value;
@@ -15328,7 +15397,7 @@ static bool executable_write_scripted(Link* link, const ExecutableOptions* optio
             ehdr->e_ident[EI_DATA] = ELFDATA2LSB;
             ehdr->e_ident[EI_VERSION] = EV_CURRENT;
             ehdr->e_ident[EI_OSABI] = ELFOSABI_SYSV;
-            ehdr->e_type = options->dynamic != NULL && options->dynamic->shared ? ET_DYN : ET_EXEC;
+            ehdr->e_type = options->dynamic != NULL && !options->dynamic->position_dependent ? ET_DYN : ET_EXEC;
             ehdr->e_machine = EM_X86_64;
             ehdr->e_version = EV_CURRENT;
             ehdr->e_entry = entry_value;
