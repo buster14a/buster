@@ -11593,6 +11593,8 @@ struct ExecutableScriptLayout
     uint32_t segment_capacity;
     // Per atom: 0 unplaced, 1 placed, 2 discarded by the script.
     uint8_t* placed;
+    // --emit-relocs: each section slot's .rela entries (null where the section has none), filled after the tables.
+    Elf64_Rela** rela_entries;
     ExecutableScriptValue* values;
     uint32_t value_count;
     uint32_t value_capacity;
@@ -12950,6 +12952,255 @@ static bool executable_script_orphans(ExecutableScriptLayout* layout)
     return result && !layout->failed;
 }
 
+// One --emit-relocs entry for `fixup` of `atom`, as GNU ld writes them all (the fixed writer folds a
+// same-section PC-relative local away; a scripted image's consumers read the full set). `atom_section` maps
+// atoms to their output section slot (UINT32_MAX unplaced); `section_symbols`/`symbol_indexes` (null while
+// counting, when only the entry's existence matters) name the entry's symbol as .symtab holds it: a local's
+// section symbol with the addend folded, else the symbol's own index. False only on an unnamed target.
+static bool executable_script_rela_entry(const ExecutableScriptLayout* layout, const uint32_t* atom_section, const uint32_t* section_symbols,
+                                         const uint32_t* symbol_indexes, AtomId atom, FixupId fixup, Elf64_Rela* entry)
+{
+    const Link* link = layout->link;
+    bool result = true;
+    const SymbolId target = link->fixups.target[fixup];
+    *entry = (Elf64_Rela){
+        .r_offset = link->atoms.address[atom] + link->fixups.offset[fixup],
+        .r_info = ELF64_R_INFO(0, link->fixups.elf_type[fixup]),
+        .r_addend = link_fixup_addend(link, fixup),
+    };
+    const AtomId target_atom = link->symbols.atom[target];
+    const uint32_t target_slot = target_atom != 0 ? atom_section[target_atom] : UINT32_MAX;
+    if (executable_symbol_is_local(link->symbols.flags[target]) && target_slot != UINT32_MAX)
+    {
+        if (section_symbols != 0)
+        {
+            entry->r_info = ELF64_R_INFO(section_symbols[target_slot], link->fixups.elf_type[fixup]);
+            entry->r_addend += (int64_t)link->symbols.value[target] + (int64_t)(link->atoms.address[target_atom] - layout->sections[target_slot].vma);
+        }
+    }
+    else if (symbol_indexes != 0)
+    {
+        const uint32_t index = symbol_indexes[target];
+        if (index == 0)
+        {
+            executable_script_fail((ExecutableScriptLayout*)layout, EXECUTABLE_ERROR_UNSUPPORTED, target, fixup, atom);
+            result = false;
+        }
+        else
+        {
+            entry->r_info = ELF64_R_INFO(index, link->fixups.elf_type[fixup]);
+        }
+    }
+    return result;
+}
+
+// The atoms' output section slots, from the sections' pieces (UINT32_MAX where no emitted section holds the atom).
+static uint32_t* executable_script_atom_sections(ExecutableScriptLayout* layout)
+{
+    const Link* link = layout->link;
+    uint32_t* result = arena_push(layout->arena, sizeof(uint32_t) * (link->atoms.count != 0 ? link->atoms.count : 1), 8);
+    if (result != NULL)
+    {
+        for (uint32_t i = 0; i < link->atoms.count; i += 1)
+        {
+            result[i] = UINT32_MAX;
+        }
+        for (uint32_t i = 0; i < layout->section_count; i += 1)
+        {
+            const ExecutableScriptOutSection* section = &layout->sections[i];
+            if (executable_script_section_emitted(section))
+            {
+                for (uint32_t p = 0; p < section->piece_count; p += 1)
+                {
+                    if (!section->pieces[p].is_data)
+                    {
+                        result[section->pieces[p].atom] = i;
+                    }
+                }
+            }
+        }
+    }
+    return result;
+}
+
+// --emit-relocs' sections: one generated .rela<name> per output section holding an imported fixup, sized from
+// the entries the fill (executable_script_rela_fill) writes by the same resolution. Runs before the tables so
+// the rela sections count among the emitted ones .symtab's section symbols cover.
+static bool executable_script_rela_sections(ExecutableScriptLayout* layout)
+{
+    const Link* link = layout->link;
+    bool result = !layout->failed && layout->options->emit_relocs;
+    if (!result)
+    {
+        return !layout->failed;
+    }
+    uint32_t* atom_section = executable_script_atom_sections(layout);
+    uint32_t* counts = arena_push(layout->arena, sizeof(uint32_t) * (layout->section_count != 0 ? layout->section_count : 1), 8);
+    result = atom_section != NULL && counts != NULL;
+    if (result)
+    {
+        memset(counts, 0, sizeof(uint32_t) * layout->section_count);
+        const uint32_t sections = layout->section_count;
+        for (uint32_t i = 0; result && i < sections; i += 1)
+        {
+            const ExecutableScriptOutSection* section = &layout->sections[i];
+            for (uint32_t p = 0; result && p < section->piece_count; p += 1)
+            {
+                if (section->pieces[p].is_data)
+                {
+                    continue;
+                }
+                const AtomId atom = section->pieces[p].atom;
+                const uint32_t begin = link->atoms.fixup_begin[atom];
+                for (uint32_t at = 0; at < link->atoms.fixup_count[atom]; at += 1)
+                {
+                    const FixupId fixup = begin + at;
+                    Elf64_Rela entry;
+                    if (link->fixups.elf_type[fixup] != 0 && executable_script_rela_entry(layout, atom_section, 0, 0, atom, fixup, &entry))
+                    {
+                        counts[i] += 1;
+                    }
+                    else if (link->fixups.elf_type[fixup] == 0)
+                    {
+                    }
+                }
+            }
+        }
+        for (uint32_t i = 0; result && i < sections; i += 1)
+        {
+            if (counts[i] == 0)
+            {
+                continue;
+            }
+            char* name = arena_push(layout->arena, layout->sections[i].name.length + 6, 1);
+            result = name != NULL;
+            if (result)
+            {
+                memcpy(name, ".rela", 5);
+                memcpy(name + 5, layout->sections[i].name.pointer, layout->sections[i].name.length);
+                name[layout->sections[i].name.length + 5] = 0;
+                uint32_t index = 0;
+                result = executable_script_append_section(layout, (String8){ .pointer = name, .length = layout->sections[i].name.length + 5 }, NULL, &index);
+                if (result)
+                {
+                    ExecutableScriptOutSection* rela = &layout->sections[index];
+                    rela->generated = true;
+                    rela->alloc = false;
+                    rela->vma = 0;
+                    rela->lma = 0;
+                    rela->type = SHT_RELA;
+                    rela->entsize = sizeof(Elf64_Rela);
+                    rela->align = 8;
+                    rela->size = (uint64_t)counts[i] * sizeof(Elf64_Rela);
+                    rela->info = i;
+                }
+            }
+        }
+    }
+    return result && !layout->failed;
+}
+
+// --emit-relocs' fill: each .rela section's entries, sorted by field offset, naming .symtab's symbols as
+// executable_script_tables_data lays them out (section symbols, then locals, then globals).
+static bool executable_script_rela_fill(ExecutableScriptLayout* layout)
+{
+    const Link* link = layout->link;
+    bool result = !layout->failed && layout->options->emit_relocs;
+    if (!result)
+    {
+        return !layout->failed;
+    }
+    uint32_t* atom_section = executable_script_atom_sections(layout);
+    uint32_t* section_symbols = arena_push(layout->arena, sizeof(uint32_t) * (layout->section_count != 0 ? layout->section_count : 1), 8);
+    uint32_t* symbol_indexes = arena_push(layout->arena, sizeof(uint32_t) * (link->symbols.count != 0 ? link->symbols.count : 1), 8);
+    layout->rela_entries = arena_push(layout->arena, sizeof(Elf64_Rela*) * (layout->section_count != 0 ? layout->section_count : 1), 8);
+    result = atom_section != NULL && section_symbols != NULL && symbol_indexes != NULL && layout->rela_entries != NULL;
+    if (result)
+    {
+        memset(section_symbols, 0, sizeof(uint32_t) * layout->section_count);
+        memset(symbol_indexes, 0, sizeof(uint32_t) * link->symbols.count);
+        memset(layout->rela_entries, 0, sizeof(Elf64_Rela*) * layout->section_count);
+        uint32_t next = 1;
+        for (uint32_t i = 0; i < layout->section_count; i += 1)
+        {
+            if (executable_script_section_emitted(&layout->sections[i]))
+            {
+                section_symbols[i] = next++;
+            }
+        }
+        for (uint32_t pass = 0; pass < 2; pass += 1)
+        {
+            for (SymbolId symbol = 1; symbol < link->symbols.count; symbol += 1)
+            {
+                if (executable_script_symbol_emitted(layout, symbol) &&
+                    (executable_symbol_is_local(link->symbols.flags[symbol]) ? 0 : 1) == pass)
+                {
+                    symbol_indexes[symbol] = next++;
+                }
+            }
+        }
+        const uint32_t symtab_slot = executable_script_section_index(layout, (String8){ .pointer = (char*)".symtab", .length = 7 });
+        const uint32_t sections = layout->section_count;
+        for (uint32_t i = 0; result && i < sections; i += 1)
+        {
+            ExecutableScriptOutSection* rela = &layout->sections[i];
+            if (!rela->generated || rela->type != SHT_RELA)
+            {
+                continue;
+            }
+            rela->link_index = symtab_slot;
+            const uint32_t field = rela->info;
+            const uint64_t count = rela->size / sizeof(Elf64_Rela);
+            Elf64_Rela* entries = arena_push(layout->arena, rela->size != 0 ? rela->size : sizeof(Elf64_Rela), 8);
+            result = entries != NULL;
+            layout->rela_entries[i] = entries;
+            uint64_t written = 0;
+            const ExecutableScriptOutSection* target = &layout->sections[field];
+            for (uint32_t p = 0; result && p < target->piece_count; p += 1)
+            {
+                if (target->pieces[p].is_data)
+                {
+                    continue;
+                }
+                const AtomId atom = target->pieces[p].atom;
+                const uint32_t begin = link->atoms.fixup_begin[atom];
+                for (uint32_t at = 0; result && at < link->atoms.fixup_count[atom]; at += 1)
+                {
+                    const FixupId fixup = begin + at;
+                    if (link->fixups.elf_type[fixup] != 0 &&
+                        executable_script_rela_entry(layout, atom_section, section_symbols, symbol_indexes, atom, fixup, &entries[written]))
+                    {
+                        written += 1;
+                    }
+                }
+            }
+            result = result && written == count;
+            if (result && count > 1)
+            {
+                uint32_t* order = BUSTER_ARENA_PUSH_ARRAY(layout->arena, uint32_t, count);
+                uint32_t* spare = BUSTER_ARENA_PUSH_ARRAY(layout->arena, uint32_t, count);
+                Elf64_Rela* sorted = BUSTER_ARENA_PUSH_ARRAY(layout->arena, Elf64_Rela, count);
+                result = order != 0 && spare != 0 && sorted != 0;
+                if (result)
+                {
+                    for (uint64_t at = 0; at < count; at += 1)
+                    {
+                        order[at] = (uint32_t)at;
+                    }
+                    const String8 bytes = { .pointer = (char*)entries, .length = rela->size };
+                    const uint32_t* indices = import_sort_relocations(bytes, order, spare, count);
+                    for (uint64_t at = 0; at < count; at += 1)
+                    {
+                        sorted[at] = entries[indices[at]];
+                    }
+                    memcpy(entries, sorted, rela->size);
+                }
+            }
+        }
+    }
+    return result && !layout->failed;
+}
+
 // The build-id note's place and the generated tables' sizes: the note appended at the first PT_NOTE section's
 // end (or its own section), and .symtab/.strtab/.shstrtab slots found or appended at their script places.
 static bool executable_script_tables(ExecutableScriptLayout* layout)
@@ -13581,6 +13832,19 @@ static bool executable_script_tables_data(ExecutableScriptLayout* layout, uint8_
                     {
                         shndx = SHN_ABS;
                         value = link->symbols.value[symbol];
+                        // A script assignment inside a section (an `= .` the conversion left absolute) is that
+                        // section's symbol in GNU ld's symtab, not an absolute one: emitted so, consumers that
+                        // relocate against it (the kernel's relocs tool) read its section.
+                        for (uint32_t s = 0; s < layout->section_count; s += 1)
+                        {
+                            const ExecutableScriptOutSection* section = &layout->sections[s];
+                            if (section->alloc && header_index[s] != 0 && value >= section->vma && value - section->vma <= section->size)
+                            {
+                                shndx = (uint16_t)header_index[s];
+                                value -= section->vma;
+                                break;
+                            }
+                        }
                     }
                     Elf64_Sym* out = (Elf64_Sym*)(symtab + entry * sizeof(Elf64_Sym));
                     *out = (Elf64_Sym){
@@ -13663,8 +13927,8 @@ static bool executable_write_scripted(Link* link, const ExecutableOptions* optio
         .result = result,
         .arena = scratch.arena,
     };
-    ok = executable_script_walk(&layout) && executable_script_orphans(&layout) && executable_script_tables(&layout) &&
-         executable_script_segments(&layout);
+    ok = executable_script_walk(&layout) && executable_script_orphans(&layout) && executable_script_rela_sections(&layout) &&
+         executable_script_tables(&layout) && executable_script_rela_fill(&layout) && executable_script_segments(&layout);
     for (uint32_t i = 0; ok && i < layout.value_count; i += 1)
     {
         const SymbolId symbol = executable_script_find_symbol(link, layout.values[i].name);
@@ -13804,7 +14068,8 @@ static bool executable_write_scripted(Link* link, const ExecutableOptions* optio
         }
         if (section->generated)
         {
-            const uint8_t* buffer = index == symtab_slot ? symtab : index == strtab_slot ? strtab : shstrtab;
+            const uint8_t* buffer = index == symtab_slot ? symtab : index == strtab_slot ? strtab : index == shstrtab_slot ? shstrtab
+                                                                                                                       : (const uint8_t*)layout.rela_entries[index];
             ok = executable_script_write_piece(&layout, &file, &hash, buffer, section->size, section->file_offset);
             continue;
         }
@@ -13885,8 +14150,8 @@ static bool executable_write_scripted(Link* link, const ExecutableOptions* optio
                         .sh_addr = section->vma,
                         .sh_offset = section->file_offset,
                         .sh_size = section->size,
-                        .sh_link = i == symtab_slot ? header_index[section->link_index] : 0,
-                        .sh_info = i == symtab_slot ? section->info : 0,
+                        .sh_link = i == symtab_slot || section->type == SHT_RELA ? header_index[section->link_index] : 0,
+                        .sh_info = i == symtab_slot ? section->info : section->type == SHT_RELA ? header_index[section->info] : 0,
                         .sh_addralign = section->align,
                         .sh_entsize = section->type == SHT_SYMTAB ? sizeof(Elf64_Sym) : section->entsize,
                     };
@@ -13951,12 +14216,6 @@ static bool executable_write_scripted(Link* link, const ExecutableOptions* optio
 
 BUSTER_LINKER_ENTRY bool executable_write(Link* link, const ExecutableOptions* options, ExecutableResult* result)
 {
-    if (options->script != NULL && options->emit_relocs)
-    {
-        // The scripted layout has no .rela.* emission yet (the fixed writer's is in executable_prepare_relas).
-        *result = (ExecutableResult){ .error = EXECUTABLE_ERROR_UNSUPPORTED, .cause = EXECUTABLE_CAUSE_UNSUPPORTED_EMIT_RELOCS };
-        return false;
-    }
     if (options->script != NULL)
     {
         return executable_write_scripted(link, options, result);

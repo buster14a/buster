@@ -910,6 +910,7 @@ static void foreign_link_relocations_lanes(ForeignLinkLanes* state)
                             .target = output->link.fixups.target + task->fixup_begin,
                             .addend = output->link.fixups.addend + task->fixup_begin,
                             .kind = output->link.fixups.kind + task->fixup_begin,
+                            .elf_type = output->link.fixups.elf_type != 0 ? output->link.fixups.elf_type + task->fixup_begin : 0,
                             .wide_addends = output->link.fixups.wide_addends + task->wide_begin,
                             .wide_base = (uint32_t)task->wide_begin,
                         };
@@ -1144,6 +1145,10 @@ static void foreign_link_relocations_lanes(ForeignLinkLanes* state)
                             memmove(output->link.fixups.target + new_at, output->link.fixups.target + task->fixup_begin, task->fixup_actual * sizeof(SymbolId));
                             memmove(output->link.fixups.addend + new_at, output->link.fixups.addend + task->fixup_begin, task->fixup_actual * sizeof(int32_t));
                             memmove(output->link.fixups.kind + new_at, output->link.fixups.kind + task->fixup_begin, task->fixup_actual * sizeof(uint8_t));
+                            if (output->link.fixups.elf_type != 0)
+                            {
+                                memmove(output->link.fixups.elf_type + new_at, output->link.fixups.elf_type + task->fixup_begin, task->fixup_actual * sizeof(uint32_t));
+                            }
                         }
                         new_at += task->fixup_actual;
                     }
