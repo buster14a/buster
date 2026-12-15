@@ -504,8 +504,10 @@ code in units that omit the associated fixture callers.
 The backend also owns the private Tier 0 fixtures, their nested tests and vector
 baseline, the mask tests and the streaming tests and benchmark. Editing those
 files rebuilds only `main_unit_backend.c`. `tier0_test_same_code` and its unwind
-consumer belong to that same unit, so the entire `tier0_test.c` root is private.
-Production `tier0_generate.c` and `streaming.c` follow the code-generation
+consumer belong to that same unit, so the entire `tier0_test.c` root is private,
+as is the harness it shares with the IR's and Tier 1's tests,
+`typed_stream_interpret_test.c` (#5003).
+Production `typed_stream_generate.c` and `streaming.c` follow the code-generation
 consumer guards rather than making unrelated units parse their bodies.
 
 Nonstandard support names follow the same rule. The differential command's

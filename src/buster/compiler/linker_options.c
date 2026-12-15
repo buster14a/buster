@@ -41,6 +41,8 @@ struct LinkerOptions
     uint32_t orphan_handling;
     bool old_dtags;
     bool bind_now;
+    // -z notext: ABS64 fixups in text atoms take dynamic relocations instead of a refusal (#5034).
+    bool notext;
     // --eh-frame-hdr / --no-eh-frame-hdr, last of them: whether the writer emits .eh_frame_hdr (#5034).
     bool no_eh_frame_hdr;
     // --gc-sections/-no-gc-sections, -E/--export-dynamic and -s/-S as the C driver forwards them (#5039; the
@@ -297,6 +299,12 @@ static bool linker_options_parse(LinkerOptions* options, int count, char** argum
             options->no_undefined = strcmp(value, "defs") == 0;
             options->no_undefined_given = true;
         }
+        else if (strcmp(value, "notext") == 0 || strcmp(value, "text") == 0)
+        {
+            // -z notext: ABS64 fixups in text atoms take dynamic relocations (DT_TEXTREL) instead of a
+            // refusal (#5034); -z text restores the refusal, the default. The last counts.
+            options->notext = strcmp(value, "notext") == 0;
+        }
         else if (strcmp(value, "execstack") == 0 || strcmp(value, "noexecstack") == 0)
         {
             options->executable_stack = strcmp(value, "execstack") == 0 ? 1 : 2;
@@ -374,6 +382,16 @@ static bool linker_options_parse(LinkerOptions* options, int count, char** argum
             options->orphan_handling = 2;
         }
         else
+        {
+            options->error = argument;
+        }
+    }
+    else if (strncmp(argument, "--compress-debug-sections", 25) == 0)
+    {
+        // --compress-debug-sections (#5034): =none is the output already (debug sections are written
+        // uncompressed, decompressed inputs aside); a compressor this tree doesn't carry is refused by name.
+        const char* equals = strchr(argument, '=');
+        if (equals == NULL || strcmp(equals + 1, "none") != 0)
         {
             options->error = argument;
         }

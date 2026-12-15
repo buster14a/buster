@@ -5,7 +5,7 @@
 // typed-stream interpreter. Calls use an explicit frame stack. Memory accesses
 // are checked against live frame slots and the generated program's globals.
 // This is an oracle for #131's adapter, not #176's production IR interpreter.
-// Include after ir.c, ir_lower.c, tier0_generate.c and tier0_test.c.
+// Include after ir.c, ir_lower.c, typed_stream_generate.c and tier0_test.c.
 
 typedef struct IrLowerTestTally IrLowerTestTally;
 struct IrLowerTestTally
