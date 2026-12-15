@@ -428,11 +428,12 @@ the output's chunks they fell in. Fields out of order that don't overlap are
 taken: the writer gets a sorted copy of their relocations. A relocation
 without a symbol is its addend, as GNU ld writes an address's (lld writes its
 tombstone for any relocation without a symbol in a debug section). A compressed section (`SHF_COMPRESSED` of type `ELFCOMPRESS_ZLIB`, which
-GNU as writes for `-g` by default and GCC's and clang's `-gz` ask for)
-is a part whose bytes `inflate.c` decompresses (written from RFCs 1950 and
-1951), at the size and alignment its compression header gives; another
-compression (`-gz=zstd`'s) is refused, and so is a zlib stream that doesn't
-decompress to its size or whose Adler-32 differs, even where the header
+GNU as writes for `-g` by default and GCC's and clang's `-gz` ask for, or
+`ELFCOMPRESS_ZSTD`, which `-gz=zstd` asks for)
+is a part whose bytes `inflate.c` or `zstd_decompress.c` decompresses (written from RFCs 1950 and
+1951, and RFC 8878), at the size and alignment its compression header gives; another
+compression is refused, and so is a stream that doesn't
+decompress to its size, whose Adler-32 differs, or whose frame checksum differs, even where the header
 declares no bytes.
 
 The conversion's part is a plan and two passes. The plan, on the calling thread
@@ -734,8 +735,8 @@ check excluded debug sections (left out, with lld's tombstones in the
 references into them, `.debug_names`' all ones among them, as by section GC),
 an empty section's place, and empty relocation
 sections, also where no other section of the empty one's kind has bytes and the
-link has no debug relocation, each as lld links them. A zstd section and a
-damaged zlib stream are refused, and so is a section whose header declares no
+link has no debug relocation, each as lld links them. A zstd section (objcopy's)
+decompresses and links, a damaged zlib stream is refused, and so is a section whose header declares no
 bytes but whose stream gives some or isn't one; with an empty stream, it links.
 The relocation passes' vector path is checked
 against its exact twin on each debug relocation section of a `-g` object, which

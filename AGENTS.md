@@ -346,6 +346,7 @@ clang -dM -E -march=native -fwrapv -funsigned-char -x c /dev/null > build/predef
 ./build/compiler benchmark-import
 ./build/compiler test-executable
 ./build/compiler test-inflate
+./build/compiler test-zstd
 ./build/compiler benchmark-executable
 ./build/compiler benchmark-link
 ./build/compiler benchmark-floors
@@ -435,6 +436,7 @@ index](docs/commands/README.md#detailed-sections).
 - `test-foreign, benchmark-foreign` — `foreign.c` — [guide](docs/commands/foreign.md).
 - `test-foreign-corpus` — `foreign_corpus_test.c` — [guide](docs/commands/foreign-corpus.md).
 - `link-foreign (DWARF)` — `foreign_debug.c` — [guide](docs/commands/foreign-debug.md).
+- `test-zstd` — `zstd_decompress.c` — [guide](docs/commands/foreign-debug.md).
 - `link-foreign` — `foreign_driver.c` — [guide](docs/commands/foreign-driver.md).
 - `foreign-gc` (section GC) — `foreign_gc.c` — [guide](docs/commands/foreign-gc.md).
 - `benchmark-foreign-strings` — `foreign_strings.c` — [guide](docs/commands/foreign-strings.md).
