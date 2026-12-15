@@ -6691,6 +6691,55 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                             "without --wrap the __real_ reference is undefined", diagnostic.pointer);
     }
     {
+        // --hash-style (#5034): sysv emits .hash with DT_HASH and no .gnu.hash; both emits both; gnu (the
+        // default) only .gnu.hash. An unknown style is refused by name.
+        static const char* const styles[] = { "gnu", "sysv", "both" };
+        for (uint32_t form = 0; form < BUSTER_ARRAY_LENGTH(styles); form += 1)
+        {
+            char name[64];
+            snprintf(name, sizeof(name), "hash_style_%u", form);
+            ForeignTestPath library;
+            ForeignTestPath output;
+            ForeignTestPath errors;
+            char style[40];
+            snprintf(library, sizeof(library), "%s/fdriver_%s.so", directory, name);
+            snprintf(output, sizeof(output), "%s/fdriver_%s.out", directory, name);
+            snprintf(errors, sizeof(errors), "%s/fdriver_%s.err", directory, name);
+            snprintf(style, sizeof(style), "--hash-style=%s", styles[form]);
+            char* arguments[] = {
+                (char*)"/proc/self/exe",
+                (char*)"link-foreign",
+                (char*)"-shared",
+                style,
+                (char*)"-o",
+                library,
+                files->objects[FOREIGN_DRIVER_TEST_FIRST],
+                0,
+            };
+            const bool linked = object_test_run(arguments, output, errors) == 0;
+            const String8 bytes = linked ? foreign_test_read(arena, library) : (String8){ 0 };
+            const ExecutableTestImage image = executable_test_image_of(bytes, ET_DYN);
+            const DynamicTestImage dynamic_image = dynamic_test_image(bytes);
+            uint64_t value = 0;
+            const bool sysv = image.valid && executable_test_section(&image, ".hash") != 0 &&
+                              dynamic_image.valid && dynamic_test_tag(&dynamic_image, DT_HASH, &value);
+            const bool gnu = image.valid && executable_test_section(&image, ".gnu.hash") != 0 &&
+                             dynamic_image.valid && dynamic_test_tag(&dynamic_image, DT_GNU_HASH, &value);
+            foreign_test_expect(tally, linked && sysv == (form != 0) && gnu == (form != 1),
+                                form == 0 ? "--hash-style=gnu emits only .gnu.hash" :
+                                form == 1 ? "--hash-style=sysv emits only .hash with DT_HASH" :
+                                            "--hash-style=both emits both hash sections",
+                                name);
+        }
+        char* bad[] = {
+            (char*)"--hash-style=nosuch",
+            files->objects[FOREIGN_DRIVER_TEST_START],
+        };
+        const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "hash_style_bad", bad, BUSTER_ARRAY_LENGTH(bad), arena);
+        foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "unsupported linker option '--hash-style=nosuch'"),
+                            "an unknown hash style is refused by name", diagnostic.pointer);
+    }
+    {
         // --defsym (#5034): a numeric definition wins over the object's own, the last given wins, and a
         // symbol expression is refused by name.
         char* arguments[] = {

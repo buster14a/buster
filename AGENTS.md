@@ -173,7 +173,7 @@ provenance is separate from human authorship and DCO sign-off.
 Raw measurement evidence lives in
 [buster-performance/docs/measurements](https://github.com/buster14a/buster-performance/tree/main/docs/measurements):
 put new logs, receipts, harnesses and artifacts there (within its size limits);
-push that repo and `davidgmbb/llm-memory` straight to `main` (rebase,
+push that repo and `buster14a/llm-memory` straight to `main` (rebase,
 `git push origin HEAD:main`; no PRs there), keep design summaries/links
 here, and migrate PR evidence there before merging it (the
 `Measurement storage policy` check rejects `docs/measurements` here).
@@ -289,9 +289,9 @@ replaces the 9700X's lock: benchmark timings still come from there.
 
 ## Agent memory
 
-Agents keep what they learn about this project in the owner's private
-`davidgmbb/llm-memory` repository, cloned at `~/llm-memory` on the owner's
-computers:
+Agents keep what they learn about this project in buster14a's private
+`buster14a/llm-memory` repository (project knowledge only, nothing personal),
+cloned at `~/llm-memory` on the owner's computers:
 
 - Claude Code's memory folder for this project is a symlink to
   `~/llm-memory/projects/buster-fast/`, so Claude saves its memories there as
@@ -299,7 +299,7 @@ computers:
 - Any other agent reads `~/llm-memory/projects/buster-fast/MEMORY.md` before
   starting and saves what later sessions need there, in the same format:
   one fact per file; `MEMORY.md` is generated from them. `~/llm-memory/AGENTS.md`
-  has the rules, and Codex's automatic memories are copied to `~/llm-memory/codex/`.
+  has the rules. Codex's automatic memories are not copied there.
 - Don't save what this repository records, and never save secrets.
 - After saving, run `~/llm-memory/bin/llm-memory sync` to share it.
 - A hook sets it up in the cloud ([guide](docs/commands/llm-memory.md)).

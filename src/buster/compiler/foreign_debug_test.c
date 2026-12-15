@@ -603,6 +603,134 @@ static void foreign_debug_test_emit_relocs(ForeignTestTally* tally, const char* 
     arena_pop_to(arena, mark);
 }
 
+// -r partial linking: the dbg fixtures merged into one relocatable (sections merged, globals kept, relocations
+// rewritten sorted over the merged sections, commons none here), relinked through a final link; -r with
+// --gc-sections refused.
+static void foreign_debug_test_relink(ForeignTestTally* tally, const char* directory, ForeignTestSystem* system, Arena* arena)
+{
+    const uint64_t mark = arena->length;
+    const char* const names[] = { "gcc-O2-dbg_main.c.o", "gcc-O2-dbg_sum.c.o" };
+    ForeignTestPath merged;
+    ForeignTestPath errors;
+    snprintf(merged, sizeof(merged), "%s/relinked.o", directory);
+    snprintf(errors, sizeof(errors), "%s.err", merged);
+    char* arguments[8] = { "/proc/self/exe", "link-foreign", "-r", "-o", merged, 0, 0, 0 };
+    uint32_t count = 5;
+    for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(names); i += 1)
+    {
+        arguments[count++] = foreign_test_path(directory, names[i], arena);
+    }
+    arguments[count] = 0;
+    const int status = object_test_run(arguments, "/dev/null", errors);
+    const String8 bytes = foreign_test_read(arena, merged);
+    ImportElf elf;
+    const bool parsed = bytes.pointer != 0 && import_elf(&elf, bytes, ET_REL).error == IMPORT_ERROR_NONE;
+    bool have_text = false;
+    bool have_debug = false;
+    bool ordered = true;
+    bool in_range = true;
+    bool have_sum = false;
+    bool have_main = false;
+    uint64_t text_size = 0;
+    uint64_t symtab_count = 0;
+    for (uint32_t s = 1; parsed && s < elf.section_count; s += 1)
+    {
+        const Elf64_Shdr header = import_section_header(&elf, s);
+        const char* name = header.sh_name < elf.section_names.length ? elf.section_names.pointer + header.sh_name : "";
+        if (strcmp(name, ".text") == 0)
+        {
+            have_text = header.sh_size != 0;
+            text_size = header.sh_size;
+        }
+        else if (strcmp(name, ".debug_info") == 0)
+        {
+            have_debug = header.sh_size != 0;
+        }
+        else if (header.sh_type == SHT_SYMTAB)
+        {
+            symtab_count = header.sh_size / sizeof(Elf64_Sym);
+        }
+    }
+    // The symbol names, through .symtab's linked .strtab.
+    if (parsed)
+    {
+        for (uint32_t s = 1; s < elf.section_count; s += 1)
+        {
+            const Elf64_Shdr header = import_section_header(&elf, s);
+            const char* name = header.sh_name < elf.section_names.length ? elf.section_names.pointer + header.sh_name : "";
+            if (header.sh_type == SHT_SYMTAB)
+            {
+                const Elf64_Shdr strings_header = import_section_header(&elf, header.sh_link);
+                const String8 symbols = import_section_bytes(&elf, &header);
+                const String8 strings = import_section_bytes(&elf, &strings_header);
+                for (uint64_t at = 0; at < symtab_count; at += 1)
+                {
+                    Elf64_Sym symbol;
+                    memcpy(&symbol, symbols.pointer + at * sizeof(Elf64_Sym), sizeof(symbol));
+                    const char* symbol_name = symbol.st_name < strings.length ? strings.pointer + symbol.st_name : "";
+                    have_sum = have_sum || strcmp(symbol_name, "dbg_sum") == 0;
+                    have_main = have_main || strcmp(symbol_name, "main") == 0;
+                }
+            }
+            if (strcmp(name, ".rela.text") == 0 && header.sh_type == SHT_RELA)
+            {
+                const String8 entries = import_section_bytes(&elf, &header);
+                const uint64_t entries_count = header.sh_size / sizeof(Elf64_Rela);
+                ordered = ordered && entries_count != 0;
+                uint64_t previous = 0;
+                for (uint64_t at = 0; at < entries_count; at += 1)
+                {
+                    Elf64_Rela relocation;
+                    memcpy(&relocation, entries.pointer + at * sizeof(Elf64_Rela), sizeof(relocation));
+                    ordered = ordered && (at == 0 || relocation.r_offset > previous);
+                    previous = relocation.r_offset;
+                    in_range = in_range && ELF64_R_SYM(relocation.r_info) < symtab_count && relocation.r_offset < text_size;
+                }
+            }
+        }
+    }
+    foreign_test_expect(tally, status == 0 && parsed && have_text && have_debug && ordered && in_range && have_sum && have_main,
+                        "-r merges the fixtures into a relocatable with rewritten relocations", errors);
+    // The merged object links finally and runs (through the pie line the refusals test builds).
+    {
+        ForeignTestLine* line = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignTestLine, 1);
+        ForeignTestPath output;
+        ForeignTestPath final_errors;
+        snprintf(output, sizeof(output), "%s/relinked-final", directory);
+        snprintf(final_errors, sizeof(final_errors), "%s.err", output);
+        char** final_arguments = BUSTER_ARENA_PUSH_ARRAY(arena, char*, BUSTER_FOREIGN_TEST_MAX_ARGUMENTS + 16);
+        uint32_t final_count = 0;
+        if (line != 0 && final_arguments != 0)
+        {
+            *line = (ForeignTestLine){ 0 };
+            foreign_test_pie_begin(line, system);
+            foreign_test_add(line, merged, true, true);
+            foreign_test_pie_end(line, system);
+            static const char* const head[] = { "/proc/self/exe", "link-foreign", "-pie", "--dynamic-linker", "/lib64/ld-linux-x86-64.so.2", "-o" };
+            for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(head); i += 1)
+            {
+                final_arguments[final_count++] = (char*)head[i];
+            }
+            final_arguments[final_count++] = output;
+            for (uint32_t i = 0; i < line->our_count; i += 1)
+            {
+                final_arguments[final_count++] = line->ours[i];
+            }
+            final_arguments[final_count] = 0;
+        }
+        const int final_status = final_arguments != 0 ? object_test_run(final_arguments, "/dev/null", final_errors) : 0;
+        foreign_test_expect(tally, final_status == 0, "the relinked object links finally", final_errors);
+    }
+    {
+        char* refused[] = { "/proc/self/exe", "link-foreign", "-r", "--gc-sections", "-o", merged, 0, 0 };
+        refused[6] = foreign_test_path(directory, names[0], arena);
+        refused[7] = 0;
+        const int refused_status = object_test_run(refused, "/dev/null", errors);
+        foreign_test_expect(tally, refused_status != 0, "-r with --gc-sections refused", errors);
+    }
+    arena_pop_to(arena, mark);
+}
+
 // A zstd-compressed debug section (objcopy's, where binutils has it) that a link now decompresses, and a zlib
 // stream with a byte changed in its middle that a link refuses, naming it.
 static void foreign_debug_test_refusals(ForeignTestTally* tally, const char* directory, ForeignTestSystem* system, Arena* arena)
@@ -2944,6 +3072,7 @@ static bool foreign_debug_test(const char* directory, Arena* arena, bool cross_c
     {
         foreign_debug_test_refusals(&tally, directory, system, arena);
         foreign_debug_test_emit_relocs(&tally, directory, system, arena);
+        foreign_debug_test_relink(&tally, directory, system, arena);
         foreign_debug_test_sections(&tally, directory, system, cross_check, arena);
         foreign_debug_test_names(&tally, directory, system, cross_check, arena);
         foreign_debug_test_offsets(&tally, directory, system, cross_check, arena);
