@@ -1851,45 +1851,37 @@ static void foreign_open_input(Foreign* foreign, uint32_t index, ForeignLane* la
 // mapped bytes, which outlive the link). False on memory failure, the array unchanged.
 static bool foreign_script_strings(String8** array, uint32_t* count, const String8* values, uint32_t added, Arena* arena)
 {
-    if (added == 0)
+    String8* next = added != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, String8, *count + added) : 0;
+    const bool result = added == 0 || next != 0;
+    if (result && added != 0)
     {
-        return true;
+        if (*count != 0)
+        {
+            memcpy(next, *array, (uint64_t)*count * sizeof(String8));
+        }
+        memcpy(next + *count, values, (uint64_t)added * sizeof(String8));
+        *array = next;
+        *count += added;
     }
-    String8* next = BUSTER_ARENA_PUSH_ARRAY(arena, String8, *count + added);
-    if (next == 0)
-    {
-        return false;
-    }
-    if (*count != 0)
-    {
-        memcpy(next, *array, (uint64_t)*count * sizeof(String8));
-    }
-    memcpy(next + *count, values, (uint64_t)added * sizeof(String8));
-    *array = next;
-    *count += added;
-    return true;
+    return result;
 }
 
 static bool foreign_script_assignments(ImportScriptAssignment** array, uint32_t* count, const ImportScriptAssignment* values, uint32_t added,
                                        Arena* arena)
 {
-    if (added == 0)
+    ImportScriptAssignment* next = added != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, ImportScriptAssignment, *count + added) : 0;
+    const bool result = added == 0 || next != 0;
+    if (result && added != 0)
     {
-        return true;
+        if (*count != 0)
+        {
+            memcpy(next, *array, (uint64_t)*count * sizeof(ImportScriptAssignment));
+        }
+        memcpy(next + *count, values, (uint64_t)added * sizeof(ImportScriptAssignment));
+        *array = next;
+        *count += added;
     }
-    ImportScriptAssignment* next = BUSTER_ARENA_PUSH_ARRAY(arena, ImportScriptAssignment, *count + added);
-    if (next == 0)
-    {
-        return false;
-    }
-    if (*count != 0)
-    {
-        memcpy(next, *array, (uint64_t)*count * sizeof(ImportScriptAssignment));
-    }
-    memcpy(next + *count, values, (uint64_t)added * sizeof(ImportScriptAssignment));
-    *array = next;
-    *count += added;
-    return true;
+    return result;
 }
 
 // Lane 0's part: each script not yet read gets its inputs after it, unopened, in a new list. Returns how many inputs

@@ -6609,11 +6609,7 @@ static uint64_t import_scan_primary(ImportScriptScan* scan)
 {
     uint64_t result = 0;
     const char c = import_scan_peek(scan);
-    if (scan->result.error != IMPORT_ERROR_NONE)
-    {
-        return 0;
-    }
-    if (c == '(')
+    if (scan->result.error == IMPORT_ERROR_NONE && c == '(')
     {
         scan->position += 1;
         if (scan->depth >= BUSTER_IMPORT_SCRIPT_MAX_EXPR_DEPTH)
@@ -6628,7 +6624,7 @@ static uint64_t import_scan_primary(ImportScriptScan* scan)
         }
         import_scan_take(scan, ")");
     }
-    else if (c >= '0' && c <= '9')
+    else if (scan->result.error == IMPORT_ERROR_NONE && c >= '0' && c <= '9')
     {
         char* end = NULL;
         result = strtoull(scan->bytes.pointer + scan->position, &end, 0);
@@ -6640,7 +6636,8 @@ static uint64_t import_scan_primary(ImportScriptScan* scan)
             result *= suffix == 'K' ? 1024 : 1024 * 1024;
         }
     }
-    else if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '.')
+    else if (scan->result.error == IMPORT_ERROR_NONE &&
+             ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '.'))
     {
         String8 word = import_scan_word(scan);
         bool seen = false;
@@ -6669,7 +6666,7 @@ static uint64_t import_scan_primary(ImportScriptScan* scan)
             scan->result = import_fail(IMPORT_ERROR_UNSUPPORTED_SCRIPT, scan->start);
         }
     }
-    else
+    else if (scan->result.error == IMPORT_ERROR_NONE)
     {
         scan->result = import_fail(IMPORT_ERROR_SCRIPT, scan->start);
     }
@@ -6819,62 +6816,78 @@ static void import_scan_assignment(ImportScriptScan* scan, String8 name, bool pr
         {
             scan->result = import_fail(IMPORT_ERROR_UNSUPPORTED_SCRIPT, scan->start);
         }
-        return;
     }
-    scan->position += oplen;
-    const uint64_t value = import_scan_expression(scan);
-    uint64_t combined = value;
-    if (strcmp(op, "=") != 0)
+    else
     {
-        bool found = false;
-        const uint64_t base = import_scan_seen(scan, name, &found);
-        if (!found)
+        scan->position += oplen;
+        const uint64_t value = import_scan_expression(scan);
+        uint64_t combined = value;
+        bool failed = false;
+        if (strcmp(op, "=") != 0)
         {
-            scan->result = import_fail(IMPORT_ERROR_UNSUPPORTED_SCRIPT, scan->start);
-            return;
+            bool found = false;
+            const uint64_t base = import_scan_seen(scan, name, &found);
+            if (!found)
+            {
+                scan->result = import_fail(IMPORT_ERROR_UNSUPPORTED_SCRIPT, scan->start);
+                failed = true;
+            }
+            else
+            {
+                combined = strcmp(op, "+=") == 0    ? base + value :
+                           strcmp(op, "-=") == 0    ? base - value :
+                           strcmp(op, "*=") == 0    ? base * value :
+                           strcmp(op, "/=") == 0    ? (value != 0 ? base / value : 0) :
+                           strcmp(op, "%=") == 0    ? (value != 0 ? base % value : 0) :
+                           strcmp(op, "&=") == 0    ? base & value :
+                           strcmp(op, "|=") == 0    ? base | value :
+                           strcmp(op, "^=") == 0    ? base ^ value :
+                           strcmp(op, "<<=") == 0   ? base << value :
+                                                      base >> value;
+                if ((strcmp(op, "/=") == 0 || strcmp(op, "%=") == 0) && value == 0)
+                {
+                    scan->result = import_fail(IMPORT_ERROR_SCRIPT, scan->start);
+                    failed = true;
+                }
+            }
         }
-        combined = strcmp(op, "+=") == 0    ? base + value :
-                   strcmp(op, "-=") == 0    ? base - value :
-                   strcmp(op, "*=") == 0    ? base * value :
-                   strcmp(op, "/=") == 0    ? (value != 0 ? base / value : 0) :
-                   strcmp(op, "%=") == 0    ? (value != 0 ? base % value : 0) :
-                   strcmp(op, "&=") == 0    ? base & value :
-                   strcmp(op, "|=") == 0    ? base | value :
-                   strcmp(op, "^=") == 0    ? base ^ value :
-                   strcmp(op, "<<=") == 0   ? base << value :
-                                              base >> value;
-        if ((strcmp(op, "/=") == 0 || strcmp(op, "%=") == 0) && value == 0)
+        if (!failed)
         {
-            scan->result = import_fail(IMPORT_ERROR_SCRIPT, scan->start);
-            return;
+            if (import_scan_peek(scan) == ';')
+            {
+                scan->position += 1;
+            }
+            if (slot != NULL)
+            {
+                *slot = (ImportScriptAssignment){ .name = name, .value = combined, .provide = provide, .hidden = hidden };
+            }
+            if (scan->seen_count == scan->seen_capacity)
+            {
+                const uint32_t capacity = scan->seen_capacity != 0 ? scan->seen_capacity * 2 : 16;
+                ImportScriptAssignment* grown = BUSTER_ARENA_PUSH_ARRAY(scan->arena, ImportScriptAssignment, capacity);
+                if (grown == 0)
+                {
+                    scan->result = import_fail(IMPORT_ERROR_MEMORY, scan->start);
+                    failed = true;
+                }
+                else
+                {
+                    if (scan->seen_count != 0)
+                    {
+                        memcpy(grown, scan->seen, (uint64_t)scan->seen_count * sizeof(ImportScriptAssignment));
+                    }
+                    scan->seen = grown;
+                    scan->seen_capacity = capacity;
+                }
+            }
+            if (!failed)
+            {
+                scan->seen[scan->seen_count++] = (ImportScriptAssignment){ .name = name, .value = combined, .provide = provide, .hidden = hidden };
+            }
         }
     }
-    if (import_scan_peek(scan) == ';')
-    {
-        scan->position += 1;
-    }
-    if (slot != NULL)
-    {
-        *slot = (ImportScriptAssignment){ .name = name, .value = combined, .provide = provide, .hidden = hidden };
-    }
-    if (scan->seen_count == scan->seen_capacity)
-    {
-        const uint32_t capacity = scan->seen_capacity != 0 ? scan->seen_capacity * 2 : 16;
-        ImportScriptAssignment* grown = BUSTER_ARENA_PUSH_ARRAY(scan->arena, ImportScriptAssignment, capacity);
-        if (grown == 0)
-        {
-            scan->result = import_fail(IMPORT_ERROR_MEMORY, scan->start);
-            return;
-        }
-        if (scan->seen_count != 0)
-        {
-            memcpy(grown, scan->seen, (uint64_t)scan->seen_count * sizeof(ImportScriptAssignment));
-        }
-        scan->seen = grown;
-        scan->seen_capacity = capacity;
-    }
-    scan->seen[scan->seen_count++] = (ImportScriptAssignment){ .name = name, .value = combined, .provide = provide, .hidden = hidden };
 }
+
 
 static void import_script_directive(ImportScript* script, ImportScriptScan* scan, String8 word, bool fill);
 
