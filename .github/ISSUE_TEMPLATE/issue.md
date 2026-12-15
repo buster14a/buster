@@ -1,6 +1,6 @@
 ---
 name: Issue
-about: Report an issue of any kind in kept/shared code (not only in a deleted path; see CONTRIBUTING.md).
+about: Report an issue in kept code or the wavefront engine (see CONTRIBUTING.md).
 title: ""
 labels: ""
 assignees: ""
@@ -8,20 +8,18 @@ assignees: ""
 
 ## Classification (required)
 
-Paths being deleted -- Tier 0 and legacy Tier 1, and the
-`c_check_*`/`c_checker*` and `c_tape*` legacy front ends -- are replaced by the
-wavefront engine (#4961) and the new optimizer (#4336). An issue of any kind
-(bug, enhancement, performance, cleanup, test or documentation) whose only
-subject or fix is in one of those paths must not be filed: comment the evidence
-on the relevant tracker instead
+The C compile path -- the tape path, the full pipeline and legacy front ends,
+Tier 0, all of Tier 1, the IR middle-end and the C front end -- was deleted
+from `main` in #5156; the C compiler is the wavefront engine (#4961, branch
+`wavefront-engine`). An issue of any kind (bug, enhancement, performance,
+cleanup, test or documentation) whose only subject is that deleted code must
+not be filed: comment evidence that bears on wavefront on #4961 instead
 ([CONTRIBUTING.md](https://github.com/buster14a/buster/blob/main/CONTRIBUTING.md#reporting-issues-in-paths-being-deleted)).
 
 Confirm at least one before filing:
 
-- [ ] It also concerns a kept path or shared code. Kept path / command:
-- [ ] It blocks wavefront (#4961), the new optimizer (#4336 / `tier1_sweep.c`), or a deletion milestone:
-- [ ] It is in driver, option or file handling before a path is selected:
-- [ ] It is a blocker for deleting a path (retirement work itself, not an issue about the doomed code):
+- [ ] It concerns kept code (the encoder, semantics, target tables, disassembler, assembler, object writer, linkers, executable writer, lanes, tools or CI). Kept path / command:
+- [ ] It concerns the wavefront engine (#4961):
 
 ## Details
 

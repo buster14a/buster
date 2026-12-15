@@ -28,7 +28,8 @@ backward local branches, an external function call and RIP-relative read-only
 data. The tests also import an assembled `_start` object into Buster's own
 linker, write its executable and run it.
 
-`compiler -c input.s -o output.o` is an alias for `assemble`. Without `-o`,
+`assemble` ignores a `-c` among its arguments; the C driver's
+`compiler -c input.s` alias for it went with that driver (#5156). Without `-o`,
 the output is the input's basename with `.o` in the current directory. The
 input is read to its end, so a pipe or `/dev/stdin` works too. Regular-file
 storage starts at the file's size; streams and files that grow extend their
@@ -52,20 +53,10 @@ instructions out of both matching paths. An index belongs to that target and can
 inputs. Final resolved records also pass the shared target/operand validator
 before encoding. The encoder's hot loop has no new checks.
 
-An uppercase `.S` extension enables the shared preprocessor's explicit assembly
-mode before assembly, using the same target for feature macros and form
-eligibility. `-I`, `-D`, `-U`, `-include` and the preprocessor's include
-directory options are available. It defines `__ASSEMBLER__`, expands `$MACRO`
-as an immediate, and accepts unknown `#` lines as assembly comments. As with
-GCC and Clang, a paste that doesn't form one token leaves both tokens without
-an error, so `$ ## x` gives `$` and the expanded `x`, and `% ## x` a register.
-Literals remain opaque. Includes, conditionals, function macros, stringizing and token
-pasting use the existing engine; C preprocessing keeps its existing behavior.
-The adapter uses both existing vector/scalar kernels and printers. A growing
-in-memory stream writes their chunks directly into the caller's arena and
-carries line markers to assembly diagnostics; no subprocess, second source
-copy or temporary source file is used. `compiler -E -x assembler-with-cpp input.S`
-also exposes this preprocessing mode.
+A `.S` file is refused ("a .S file needs a C preprocessor; preprocess it
+first"): its preprocessing mode went with the C preprocessor (#5156).
+Preprocess it with `clang -E -x assembler-with-cpp` and assemble the result.
+There are no `-I`, `-D`, `-U` or `-include` options.
 
 ## Supported input
 
@@ -165,8 +156,7 @@ GNU as only warns.
   writes it: the general-dynamic TLS sequence is so written (clang's `data16` /
   `leaq x@TLSGD(%rip), %rdi` / `data16` / `data16` / `rex64` / `callq
   __tls_get_addr@PLT`, GCC's `data16 leaq ...` / `.value 0x6666` / `rex64` /
-  `call`). C's inline assembly assembles a template with one whole. They are
-  lowercase, as every mnemonic is here (GNU as takes either case).
+  `call`). They are lowercase, as every mnemonic is here (GNU as takes either case).
 
 ### The admitted forms (#1134)
 
@@ -309,16 +299,13 @@ or whose forms no target allows), `instruction requires ISA features the target
 lacks (see -march)`, `no form of the instruction takes these operands` (`on this
 target`, where the target refuses some of its forms), or `mnemonic suffix and
 register width disagree`. The `assemble` command prints the name after the
-message (`error: instruction not supported: vpfoo`); C's inline assembly reports
-the message alone, at its statement.
+message (`error: instruction not supported: vpfoo`).
 
 Statements end at newline or semicolon. `#` and `//` start line comments;
 `/* ... */` comments preserve statement newlines. Strings preserve embedded
 comment characters and support quote/backslash, `n/r/t/b/f`, and one to three
 octal escape digits. Source slices need no terminator or padding. Diagnostics
 report the physical source line and byte column of the first error in `.s`.
-For `.S`, line markers recover the presumed filename and line, including
-includes and `#line`; the column refers to the expanded assembly line.
 
 Named labels, GCC's quoted symbol names, and numeric labels `0` through `9` support forward/backward
 references. Numeric labels have a namespace distinct from user names.
@@ -438,9 +425,7 @@ function's size. An `.lcomm` object's alias is OBJECT, and the alias's own
 symbol's section end (`.size` beyond it, or an alias of `object+2`, which takes
 the object's size). A `Link` symbol lies within its atom, so it holds the bytes
 that remain, and `ObjectOptions.symbol_sizes` gives the object GNU as's
-`st_size`. The C checker's merge of a whole-unit inline-assembly Link into a
-program (`c_check_program_emit.c`) doesn't read that table, so such a symbol
-keeps the clipped size there.
+`st_size`.
 
 `.comm name, size[, alignment]` and `.lcomm name, size` (#1115) are GNU as's
 for ELF. A global's `.comm` (C's tentative definitions under `-fcommon`) is a
@@ -449,7 +434,7 @@ the third operand or the size's power of two up to 16. In the `Link` it is the
 representation #147 gave C's commons: a `BUSTER_LINK_SYMBOL_COMMON` symbol of
 its own zero-filled atom, which the object writer leaves to the linker
 (`SHN_COMMON`, its value the atom's alignment). `AsmResult.common_count` counts
-them, and the C checker refuses a template's. As GNU as does, an alias of a
+them. As GNU as does, an alias of a
 global common (`.set a, c`, before or after the `.comm`) and a TLS modifier on
 one are refused. A local's `.comm` (GCC's statics at `-O0`:
 `.local x` / `.comm x,4,4`) and every `.lcomm` are objects of `.bss`, placed
@@ -468,12 +453,12 @@ first size, so `.comm x,4,4` / `.local x` / `.comm x,8,8` reserves 8 bytes and
 puts the 4-byte `x` at the second 4. The assembler does the same
 (`AsmSymbol.common_bias`).
 
-A C unit's assembly (inline templates and file-scope `asm`, assembled with
-`AsmOptions.integrated`) instead takes clang's integrated assembler's
-alignment where GNU as's differs (#2304): 1 for a `.comm` without a third
+`AsmOptions.integrated`, which a C unit's assembly (inline templates and
+file-scope `asm`) set until #5156 deleted the C compile path, instead takes
+clang's integrated assembler's alignment where GNU as's differs (#2304): 1 for a `.comm` without a third
 operand and for every `.lcomm`, so `.comm x,4` is an `SHN_COMMON` of value 1
 and `.lcomm a,3` / `.lcomm b,4` puts `b` at 3, as clang's `-c` objects have
-them. `.s` files given to `assemble` or the driver keep GNU as's rules above:
+them. `.s` files given to `assemble` keep GNU as's rules above:
 test-assembler's cross-check compares them with GNU as, and a hand-written
 `.s` is more often written for GNU as than for clang's assembler.
 The writer automatically emits a non-executable-stack note. Both GCC's
@@ -629,8 +614,8 @@ compiler output; no code of it is here.
 
 `asm_assemble_code(source, index, options, output, scratch)` assembles a source
 whose records another function holds: C's inline assembly, after the
-lowering substitutes its operands ([the inline assembly guide](c-inline-assembly.md)).
-It returns `AsmCode`:
+lowering substitutes its operands (its C caller was deleted with the C compile
+path, #5156). It returns `AsmCode`:
 
 - the instructions' records, in order;
 - each `jmp` and `jcc` to the source's own label without an addend as branch
@@ -645,9 +630,8 @@ It returns `AsmCode`:
 
 It takes instructions, labels and the syntax directives, and refuses:
 
-- every other directive: the code has no sections, data or symbols of its own (the C checker assembles such a template
-  whole instead, `asm_assemble`'s unit, c-inline-assembly.md's "Templates that take directives"), and so does a
-  `data16` or `rex64` statement, which is a byte of its own (#1115);
+- every other directive: the code has no sections, data or symbols of its own (its caller assembles such a template
+  whole instead, with `asm_assemble`), and so does a `data16` or `rex64` statement, which is a byte of its own (#1115);
 - its numeric labels and `.` but as a `jmp`'s or `jcc`'s target without an
   addend, and `loop` and `jrcxz` to its labels with an addend or across a
   sized `jmp` or `jcc`, whose failure sets `AsmCode.directive` as a
@@ -671,9 +655,9 @@ whether that section holds code (anything but labels and alignment or NOP
 fill), and `ret_first` says whether the first control flow is a return before
 any branch. `absolutes` lists the source's `.set`/`.equ` symbols with their
 values; they are not in the `Link`, as no object owns them (another source's
-reference is the C checker's to refuse). `directives` says, for each link
-symbol, whether a binding or `.size` directive gave it, which the C checker
-applies to a program symbol the name maps to. The source, index
+reference is its caller's to refuse). `directives` says, for each link
+symbol, whether a binding or `.size` directive gave it, which a caller can
+apply to a program symbol the name maps to. The source, index
 and output arena must remain alive while the result is consumed. Initialize
 the caller-owned `X86MatchIndex` and encoder once. Failure restores the caller's
 arena position and clears the output link. The source-offset implementation
@@ -940,12 +924,7 @@ The cross-check compares section bytes/properties, symbols and relocations
 with GNU as using the existing object comparator, and links/runs the examples.
 Different ELF file layouts, GNU as's relocation order and automatic stack notes are normalized. Existing
 independent encoder/GNU-as tests remain required.
-The `.S` fixtures compare both complete driver paths, independently preprocess
-with Clang's assembler-with-preprocessor mode, compare objects with GNU as,
-and check included-source diagnostics and preservation of existing output
-when assembly fails. Without external tools, the test also preprocesses pastes
-and 20,000 pp-numbers that `$` splits into five tokens each through both
-kernels, and reads assembly from a pipe.
+The test also reads assembly from a pipe.
 
 The round trip (`assembler_round_trip_test.c`, #1134) is the syntax's coverage
 test, which grows with the form table: every form an index of every feature

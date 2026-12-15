@@ -1,4 +1,0 @@
-src/math/sin.c
-src/stdio/printf.c
-src/string/wmemcpy.c
-src/thread/pthread_create.c

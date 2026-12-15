@@ -56,14 +56,10 @@ then a summary line, and exits with status 1 on a cycle not in
 can't read. An entry names a component's functions, each as many times as
 the component has a function of that name; add one only for the
 style's "trivial statically bounded recursion", with a comment saying what
-bounds its depth. The entries are the preprocessor fuzz generator's
-recursions (conditionals in groups, expressions, invocations in arguments),
-each bounded by its depth argument; the tape front's engine making a
-macro's plan where it reads a list (#3743), a trial whose own engine makes
-none; its type-name and typeof readers, each capped in the folder that
-recurses; and the linker script expression parser, evaluator and readiness
-test (#4963), capped in the parser and in the depth argument the evaluator
-recursions carry. The 9700X job runs
+bounds its depth. The entries are the linker script expression parser,
+evaluator and readiness test (#4963), capped in the parser and in the depth
+argument the evaluator recursions carry; the preprocessor fuzz generator's and
+the tape front's entries went with them (#5156). The 9700X job runs
 `test-call-graph` and the check after the build; the check, which captures the
 units' IR at once, takes about 2 s.
 

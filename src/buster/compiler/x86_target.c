@@ -2,11 +2,10 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
 // Generated-code ISA policy (#180), independent of the host build and the encoder. Zero-initialized options mean
-// x86-64 baseline. Resolve native once, before preprocessing/selection, never in an encoding or selection loop.
-// Features are a bitset for form eligibility and target builtins. The preprocessor fills it from -march and the -m
-// flags as clang resolves them, and writes their macros, from c_predefines.c (predefines_target); x86_target_parse's
-// profiles give it what clang has no feature for. CPUID bit positions are architectural facts; macro spellings and the
-// named profiles are checked against Clang 23 (docs/x86-target.md).
+// x86-64 baseline. Resolve native once, before matching, never in an encoding or matching loop. Features are a bitset
+// for form eligibility: the assembler fills it from -march (x86_target_parse's profiles). CPUID bit positions are
+// architectural facts; the profiles' features are checked against Clang 23's and GCC's macros for the same -march, whose
+// spellings the table keeps (test-x86-target, docs/x86-target.md).
 #ifndef BUSTER_X86_TARGET_INCLUDED
 #define BUSTER_X86_TARGET_INCLUDED
 
@@ -92,8 +91,8 @@ _Static_assert(X86_FEATURE_COUNT < 63, "leave a bit for unsupported forms");
 #define BUSTER_X86_FEATURE(name) (UINT64_C(1) << X86_FEATURE_##name)
 
 // The features past those that the generated code may use, which form eligibility doesn't classify and only the
-// lowering reads: AVX512-FP16 for its x86 rows (c_check_program_x86.c) and its vector and scalar half precision,
-// AVX-NE-CONVERT for its VCVTNEPS2BF16 and AVX10.2 for its native __bf16 arithmetic (c_check_program_half.c) and both
+// lowering read (the C lowering, deleted in #5156): AVX512-FP16 for its x86 rows and its vector and scalar half precision,
+// AVX-NE-CONVERT for its VCVTNEPS2BF16 and AVX10.2 for its native __bf16 arithmetic and both
 // for their builtins' rows, and XOP, SHA512, SM3, SM4, MOVRS, AVX512-BMM and the system instructions' (RAO-INT,
 // CLDEMOTE, SERIALIZE, UINTR, PTWRITE, WAITPKG, LWP, RTM, TSXLDTRK, AMX-TILE's configuration, ENQCMD and USER_MSR) for
 // their builtins' rows, with WAITPKG's, RTM's, Key Locker's (KL and WIDEKL) and the AMX value operations' for their leaves
@@ -275,66 +274,6 @@ static bool x86_target_parse(const char* name, size_t length, X86Target* target)
         }
     }
     return found;
-}
-
-// One output line per feature plus the architecture's three identity lines. The caller provides this much room. The
-// preprocessor's macros come from c_predefines.c; benchmark-x86-target runs this as the lighter work before its tables.
-#define BUSTER_X86_TARGET_PREDEFINES_BYTES (64 * (X86_FEATURE_COUNT + 3))
-static __attribute__((unused)) uint32_t x86_target_predefines(const X86Target* target, char* buffer)
-{
-    uint32_t length = 0;
-    uint64_t remaining = target->features & ((UINT64_C(1) << X86_FEATURE_COUNT) - 1);
-    while (remaining != 0)
-    {
-        const uint32_t i = (uint32_t)__builtin_ctzll(remaining);
-        remaining &= remaining - 1;
-        if (x86_features[i].macro != 0)
-        {
-            length += (uint32_t)sprintf(buffer + length, "#define %s 1\n", x86_features[i].macro);
-        }
-    }
-    const char* cpu = target->architecture == X86_ARCH_BASELINE ? "k8" : target->architecture == X86_ARCH_ZNVER5 || target->native_znver5 ? "znver5" : 0;
-    if (cpu != 0)
-    {
-        length += (uint32_t)sprintf(buffer + length, "#define __%s 1\n#define __%s__ 1\n#define __tune_%s__ 1\n", cpu, cpu, cpu);
-    }
-    return length;
-}
-
-// A bounded target-builtin query surface, alongside the preprocessor's existing generic table. These are Clang
-// availability answers, not declarations of implemented lowering (#148). Unknown names return false.
-typedef struct X86TargetBuiltin X86TargetBuiltin;
-struct X86TargetBuiltin
-{
-    const char* name;
-    uint64_t required;
-};
-static const X86TargetBuiltin x86_target_builtins[] = {
-    { "__builtin_ia32_bextr_u32", BUSTER_X86_FEATURE(BMI) },
-    { "__builtin_ia32_bextr_u64", BUSTER_X86_FEATURE(BMI) },
-    { "__builtin_ia32_pdep_di", BUSTER_X86_FEATURE(BMI2) },
-    { "__builtin_ia32_pext_di", BUSTER_X86_FEATURE(BMI2) },
-    { "__builtin_ia32_lzcnt_u32", 0 },
-    { "__builtin_ia32_lzcnt_u64", 0 },
-    { "__builtin_ia32_vzeroupper", BUSTER_X86_FEATURE(AVX) },
-    { "__builtin_ia32_permvarsi256", BUSTER_X86_FEATURE(AVX2) },
-    { "__builtin_ia32_addps512", BUSTER_X86_FEATURE(AVX512F) },
-    { "__builtin_ia32_kanddi", BUSTER_X86_FEATURE(AVX512BW) },
-    { "__builtin_ia32_vgf2p8affineqb_v64qi", BUSTER_X86_FEATURE(GFNI) | BUSTER_X86_FEATURE(AVX512F) },
-};
-
-static bool x86_target_has_builtin(const X86Target* target, const uint8_t* name, uint32_t length)
-{
-    bool result = false;
-    for (uint32_t i = 0; i < sizeof(x86_target_builtins) / sizeof(x86_target_builtins[0]); i += 1)
-    {
-        const X86TargetBuiltin builtin = x86_target_builtins[i];
-        if (strlen(builtin.name) == length && memcmp(builtin.name, name, length) == 0)
-        {
-            result = (builtin.required & ~target->features) == 0;
-        }
-    }
-    return result;
 }
 
 #endif

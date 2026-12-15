@@ -207,7 +207,7 @@ static void nightly_test_observe(NightlyTest* test)
     } denied[] = {
         { NIGHTLY_FIELD_COVERAGE, "targeted" },
         { NIGHTLY_FIELD_COVERAGE, "plain" },
-        { NIGHTLY_FIELD_MEASURE, ",lexer," },
+        { NIGHTLY_FIELD_MEASURE, ",link," },
         { NIGHTLY_FIELD_NATIVE, "started" },
         { NIGHTLY_FIELD_NATIVE_EVIDENCE, "smoke" },
         { NIGHTLY_FIELD_NATIVE_EVIDENCE, "reused" },

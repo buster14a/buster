@@ -140,8 +140,8 @@ is static and does not run that server.
 
 Build the first-party `paired` reader with `bash tools/performance/build.sh`.
 It consumes a frozen sampling plan and a v1 benchmark manifest. The plan for
-the nightly and requested SQLite checker comparison is
-[`checker-sqlite.json`](../../tools/performance/plans/checker-sqlite.json).
+the nightly and requested SQLite checker comparison, `checker-sqlite.json`,
+went with the C compile path (#5156).
 
 `paired canary EXPERIMENT.json CAMPAIGN.json` evaluates a disabled whole-suite
 feasibility experiment using these same verified comparisons. It binds exact
@@ -149,13 +149,9 @@ integration identities, applies the family correction across sentinels, retains
 all fixed trial slots and costs, and reports false-alert/detection uncertainty.
 It enables no check and establishes no native acceptance. See the
 [integration-canary decision and input contract](integration-canary.md).
-The same build also provides `programs report`, which applies this runtime
-reader to the [generated-program portfolio](program-quality.md). Its additional
-checks bind each executable to its independent semantic oracle, retained
-objects and verified relative layouts. Compile latency, deterministic generated
-code size, helper calls and diagnostic frame/spill counts stay separate from
-runtime uncertainty; incomplete or incompatible coverage cannot qualify a
-portfolio. `build/performance/programs --self-test` exercises that contract.
+The generated-program portfolio's `programs report`, which applied this
+runtime reader to programs Buster's C compile path emitted, went with that
+path (#5156).
 
 ```sh
 build/performance/paired --self-test
@@ -184,11 +180,11 @@ Choose the plan before running either revision. Each metric has a role and a
 lower-is-better regression budget in parts per million. The plan fixes the
 number of sessions, rounds, copies, warmups and ordered layout IDs. Total
 processes including warmups are bounded by
-`3 × sessions × layouts × copies × (warmups + rounds)`. The checked-in recipe
-uses four verified checker offsets, two copies, one warmup, five measured
-rounds and a 90-second capture limit. This is 144 processes and **four** units.
-Its initial practical wall-time budget is 1%. User time is diagnostic.
-Changing the budget changes the series.
+`3 × sessions × layouts × copies × (warmups + rounds)`. The checker's recipe,
+until #5156, used four verified checker offsets, two copies, one warmup, five
+measured rounds and a 90-second capture limit: 144 processes and **four**
+units, with a 1% practical wall-time budget. Changing the budget changes the
+series.
 
 - For a layout-sensitive case, `unit: relative-layout` uses one matched
   relative code layout per unit. The producer must establish the relative
@@ -244,7 +240,8 @@ The reader requires exactly one matching receipt per session. Imported
 capture without warmup receipts retains its statistics and reports
 `invalid_incomplete`.
 
-The compiler portfolio uses `procbench-paired-v1`. Its resource retains the
+The compiler portfolio (deleted with the C compile path in #5156) used
+`procbench-paired-v1`. Its resource retains the
 process-tree probe's direct and late resource fields, along with a digest
 of each observation's checked output inventory. The reader verifies each
 warmup and measured position against the Williams order and the matching

@@ -1,2 +1,0 @@
-#embed <hi.txt>
-x

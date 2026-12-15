@@ -62,32 +62,6 @@ struct CallGraphAllowed
 
 // The recursion the style permits. Each entry is preceded by a comment saying what bounds its depth.
 static const CallGraphAllowed call_graph_allowed[] = {
-    // The preprocessor fuzz generator's random programs (preprocessor_fuzz_generate.c), nested to fixed depths: a
-    // statement two groups down has no conditional, so groups nest at most twice.
-    { .functions = BUSTER_S8_INIT("preprocessor_fuzz_random_conditional preprocessor_fuzz_random_group preprocessor_fuzz_random_statement") },
-    // A #if expression's operands are one level shallower, and one at depth 0 has none (the deepest starts at 4).
-    { .functions = BUSTER_S8_INIT("preprocessor_fuzz_random_expression") },
-    // Tokens' invocations and parenthesized groups, and an argument's invocation and tokens, are one level shallower,
-    // and there are none at depth 0 (BUSTER_PPF_RANDOM_DEPTH, 3, at most).
-    { .functions = BUSTER_S8_INIT("preprocessor_fuzz_random_argument preprocessor_fuzz_random_invocation preprocessor_fuzz_random_tokens") },
-    // The tape front's engine making a plan where it reads a list (c_tape_front.c, #3743): the engine at no trial may
-    // make a macro's plan or kept expansion for an invocation in its top list (front_engine_fast, front_engine_plan),
-    // a trial whose own engine takes no such step (front_engine_fast's caller tests for a trial): two levels.
-    { .functions = BUSTER_S8_INIT("front_engine front_engine_fast front_engine_plan front_macro_isolate front_macro_isolated front_macro_plan front_macro_planned") },
-    // A type name inside a folded constant (sizeof's, a cast's, offsetof's, a _Generic association's), whose array
-    // sizes the folder folds again (tape_cc_const_fold, #4244): each nesting is one fold recursion, bounded at 24
-    // by the folder's own depth, past which it leaves.
-    { .functions = BUSTER_S8_INIT("tape_cc_const_choose tape_cc_const_fold tape_cc_const_generic tape_cc_offsetof tape_cc_simple_arrays tape_cc_simple_object_cast tape_cc_simple_object_type tape_cc_simple_type_name") },
-    // Reading a typeof or __auto_type declaration ahead (tape_cc_typeof_ahead, and a statement expression's
-    // through tape_cc_typeof_open) types its operand or initializer through the expression reader, whose
-    // typeof and _Generic association types read ahead again (tape_cc_typeof_generic_type), and whose
-    // statement expressions read their statements again: one level per such nesting in the source, capped
-    // at 24 in both openers (cc->typeof_ahead_depth), where the unit leaves.
-    { .functions = BUSTER_S8_INIT("tape_cc_expr tape_cc_generic_select tape_cc_open_paren tape_cc_operand_slow tape_cc_special tape_cc_stmt_expr_close tape_cc_stmt_expr_next tape_cc_stmt_expr_open tape_cc_stmt_expr_statements tape_cc_typeof_ahead tape_cc_typeof_close tape_cc_typeof_generic_type tape_cc_typeof_open tape_cc_typeof_qualified") },
-    // An array parameter bound's constant evaluation (#4899): evaluating one bound can declare an implicit
-    // function whose compatible redeclaration's bounds are checked again, each nesting one bound evaluation,
-    // capped at 16 in check_input_array_parameter_segment (past it the bound is unevaluable).
-    { .functions = BUSTER_S8_INIT("check_constant_attribute_evaluate check_constant_attribute_prepare check_constant_bind check_constant_call check_constant_evaluate check_constant_intrinsic_type check_constant_raw_bind check_constant_raw_expression check_constant_raw_prepare check_constant_raw_reduce check_constant_speculative_call check_constant_tag_finish check_constant_tag_prepare check_input_annotation_evidence check_input_array_parameter_bounds check_input_array_parameter_segment check_input_attribute_array_errors check_input_attribute_cast_operand check_input_attribute_count_names check_input_attribute_read_item check_input_attribute_undeclared check_input_attribute_validate check_input_attributes check_input_attributes_in_place check_input_bind check_input_bind_checked check_input_builtin_evidence check_input_constant check_input_constant_array_type_operand check_input_constant_attribute_type check_input_constant_read check_input_constant_read_nodes check_input_constant_type check_input_constant_value check_input_enum_underlying check_input_evaluate check_input_generic_undeclared check_input_implicit_function check_input_implicit_function_known check_input_recovered_enum_suffix check_input_tag_attributes check_input_tag_identity check_input_tag_names") },
     // A linker script expression's descent (linker_script.c, #4963): parentheses, calls, ternaries and unary
     // operators nest one level each, counted at the two recursing entries and capped at
     // BUSTER_LINKER_SCRIPT_MAX_EXPR_DEPTH (256), past which the parse fails; the binary operator descent stops at
@@ -99,11 +73,6 @@ static const CallGraphAllowed call_graph_allowed[] = {
     // Testing a script expression for readiness (executable_impl.c): one level per tree level, counted in the depth
     // argument and capped at BUSTER_EXECUTABLE_SCRIPT_MAX_DEPTH (1024), past which the expression is not ready.
     { .functions = BUSTER_S8_INIT("executable_script_expr_ready") },
-    // Whether a type holds a double in a register (#4744, check_target_feature_double_register in
-    // c_check_target_feature.c and tape_cc_type_fp_register in c_tape_types.c): each nesting through an
-    // array, vector or record member is one recursion, bounded at 32 by the callers, past which they stop.
-    { .functions = BUSTER_S8_INIT("check_target_feature_double_register") },
-    { .functions = BUSTER_S8_INIT("tape_cc_type_fp_register") },
 };
 
 typedef struct CallGraphInput CallGraphInput;

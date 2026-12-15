@@ -17,11 +17,9 @@
 // `changes_output_names`' order, and prints what it found. The outputs:
 //
 // - code: whether the merge changes anything but documentation (docs/**, *.md), docs/performance aside;
-// - baselines, foreign, branch_sizing, performance, preprocessor_clang, and one per module of `changes_modules`:
-//   whether the steps gated on it (`needs.changes.outputs.NAME != 'false'`) run, from the sources they measure or a
-//   change to such a step;
+// - baselines, foreign, branch_sizing, performance: whether the steps gated on it (`needs.changes.outputs.NAME !=
+//   'false'`) run, from the sources they measure or a change to such a step;
 // - measure: the plain benchmarks to run, `,NAME,NAME,` by `changes_benchmarks`' names, or `all`;
-// - sqlite_compare, sqlite_stable: the hosted SQLite object signal and its diagnostic-only byte-identity rule;
 // - auxiliary: a merge-queue candidate's auxiliary workflows, `,NAME,NAME,` by `changes_auxiliary`' names, or `,`.
 //
 // A push sets code alone and measure to all. A push given its first-parent change (the nightly mode's, docs/ci.md) is
@@ -29,10 +27,10 @@
 // own hosted rows, including documentation-only changes (#1271; plain alone in the nightly mode, #2057), and
 // a push of several commits can bring code that its head's own change doesn't show. A merge-queue candidate
 // (`merge_group`, #1430) runs the full integration contract whatever it changes, documentation alone included: code,
-// measure all and the performance readers' qualification, which its hosted rows' shard 1 runs. It also selects the
-// hosted SQLite comparison from its own change; the hardware-only outputs stay false, since a candidate never runs
-// the 9700X job. Its auxiliary output names the workflows whose own pull request paths its change touches (build.yml's,
-// selfhost.yml's...), which it calls (changes_auxiliary_decide), except through a CMake file whose change is to
+// measure all and the performance readers' qualification, which its hosted rows' shard 1 runs; the hardware-only
+// outputs stay false, since a candidate never runs the 9700X job. Its auxiliary output names the workflows whose own
+// pull request paths its change touches (build.yml's), which it calls (changes_auxiliary_decide), except through a
+// CMake file whose change is to
 // comments alone (changes_comment_only: build.yml's regressions take 35 minutes, for a comment); every other
 // event's is `,`, since those workflows run on their own triggers. `changes_decide` is the
 // decision; `changes_self_test` checks it on fixtures and checks the tables against the workflow and the sources at
@@ -45,7 +43,7 @@
 // change to that file runs the steps it gates on an output (the performance readers' qualification). The selector is CI
 // tooling outside the compile path and has no vector path: it reads a few hundred lines and files.
 //
-// Layout: Text and Arena; reading files; ChangesTables (changes_modules, changes_benchmarks); the workflow's steps
+// Layout: Text and Arena; reading files; the tables (changes_benchmarks); the workflow's steps
 // (changes_split_steps); a unit's include closure (changes_includes); changes_decide; changes_print; the self-test;
 // main.
 
@@ -290,16 +288,13 @@ static bool regular_file(const char* path)
 
 // --- The tables ---
 
-// The outputs whose steps are gated on them besides the modules', in `changes_output_names`' order.
+// The outputs whose steps are gated on them, in `changes_write_outputs`' order.
 typedef enum ChangesFixed
 {
     CHANGES_BASELINES,
     CHANGES_FOREIGN,
     CHANGES_BRANCH_SIZING,
     CHANGES_PERFORMANCE,
-    CHANGES_PREPROCESSOR_CLANG,
-    CHANGES_SQLITE_COMPARE,
-    CHANGES_SQLITE_STABLE,
     CHANGES_FIXED_COUNT,
 } ChangesFixed;
 
@@ -308,137 +303,13 @@ static const char* const changes_fixed_names[CHANGES_FIXED_COUNT] = {
     [CHANGES_FOREIGN] = "foreign",
     [CHANGES_BRANCH_SIZING] = "branch_sizing",
     [CHANGES_PERFORMANCE] = "performance",
-    [CHANGES_PREPROCESSOR_CLANG] = "preprocessor_clang",
-    [CHANGES_SQLITE_COMPARE] = "sqlite_compare",
-    [CHANGES_SQLITE_STABLE] = "sqlite_stable",
 };
 
 // The workflows a merge-queue candidate calls where they apply (#1430), by file stem: .github/workflows/NAME.yml, which
 // 9700x.yml's job auxiliary-NAME calls. Each runs on its own for a pull request that changes a path its
 // `pull_request` trigger lists; a candidate calls it on the same rule, read from that list, over its own change.
-#define BUSTER_CHANGES_AUXILIARY_COUNT 3u
-static const char* const changes_auxiliary[BUSTER_CHANGES_AUXILIARY_COUNT] = { "build", "build-pgo", "selfhost" };
-
-typedef struct ChangesModule ChangesModule;
-struct ChangesModule
-{
-    const char* name;
-    const char* sources;
-};
-
-// Each module's conditioned benchmark samples (`--only`, `--after-scalar`, repeated processes) and the sources they
-// measure under src/buster/compiler/, as ERE alternatives of the file's name without `.c`. Tests (*_test.c) don't
-// change what the samples measure, and don't count: c_check[a-z0-9_]* matches every checker test, so that a pull
-// request that only added fixtures paid the checker's 3 minutes of samples.
-// The hosted SQLite signal uses this same source set, without opening the checker benchmark gate in the queue.
-static const char changes_checker_sources[] = "c_check[a-z0-9_]*";
-static const ChangesModule changes_modules[] = {
-    {
-        .name = "zen5",
-        .sources = "x86_zen5[a-z0-9_]*",
-    },
-    {
-        .name = "ssa",
-        .sources = "ssa|ssa_program|ssa_benchmark|dominators",
-    },
-    {
-        .name = "parser_bindings",
-        .sources = "c_parser(_impl)?|c_parser_binding_trace|c_parser_bindings[a-z0-9_]*|c_bindings[a-z0-9_]*",
-    },
-    {
-        .name = "environments",
-        .sources = "c_environment[a-z0-9_]*",
-    },
-    {
-        .name = "ir",
-        .sources = "ir|ir_validate|ir_benchmark",
-    },
-    {
-        .name = "ir_lowering",
-        .sources = "ir|ir_validate|ir_lower|ir_lower_emit|ir_lower_benchmark",
-    },
-    {
-        .name = "ir_optimize",
-        .sources = "ir|ir_validate|ir_optimize[a-z0-9_]*|ir_thread[a-z0-9_]*|ir_switch_table[a-z0-9_]*",
-    },
-    {
-        .name = "checker",
-        .sources = changes_checker_sources,
-    },
-    // #336's binding handoff, the default's samples (direct, alone and after scalar work, by itself and through the
-    // pipeline): the reader's retained answers (c_check_binding.c), the events' producers in the reader
-    // (check_input_bind and check_input_resolve in c_check_input.c, the enumerators' and the constant readers':
-    // docs/c-check-bindings.md's table), the stack and batch resolvers and the parser's replay that it was chosen
-    // over. Its repeated processes took 170 s of every pull request that changed any of the checker's sources, which
-    // the plain run measures in every mode.
-    {
-        .name = "checker_bindings",
-        .sources = "c_check_binding[a-z0-9_]*|c_check_input|c_check_enum_input|c_check_constant|c_bindings[a-z0-9_]*|"
-                   "c_parser_binding_trace|c_parser_bindings[a-z0-9_]*",
-    },
-    // The rest of #336's samples, the comparison it chose the default by: every mode on each input, and the old
-    // default (parser-batch) alone and after scalar work. The modes differ only in the handoffs, which only these
-    // sources change: the reader's retained answers and the samples' harness (c_check_binding*.c), the resolvers and
-    // the parser's replay. In a day, 15 of the 23 pull requests' runs that paid all of #336's samples, 142 s, changed
-    // none of these, only the events' producers, whose change the default's samples measure in about 32.
-    {
-        .name = "checker_binding_modes",
-        .sources = "c_check_binding[a-z_]*|c_bindings[a-z_]*|c_parser_binding_trace|c_parser_bindings[a-z_]*",
-    },
-    // #395's -g, each path alone and after scalar work, where the rows' producers or their passes change: what the
-    // source rows add to the emission (benchmark-check-debug's emit pass), and the unit built from the rows it makes
-    // (the build pass: their lines, the rows kept and the sections). The emission and the lowering copy the entries'
-    // tokens out, and Tier 0 writes each entry's first record, so a change to them changes the build pass's input.
-    {
-        .name = "check_debug",
-        .sources = "c_check_debug[a-z0-9_]*|c_check_program_emit|c_check_program_lower|debug|tier0|code_records|typed_stream",
-    },
-    // Every pass in the same states (the synthetic raw rows, their lines and the rows kept, besides the two above),
-    // where the rows' own passes change: c_check_debug.c's code and debug.c's. Every pass's samples took 22 s, most of
-    // it 200 ms of scalar work before each of 21 samples of each pass, where the emit and build passes' take about 10;
-    // in a day, 30 of the 39 pull requests' runs that paid them changed neither file, only the emission, the lowering
-    // or Tier 0.
-    {
-        .name = "check_debug_rows",
-        .sources = "c_check_debug[a-z_]*|debug",
-    },
-    {
-        .name = "files",
-        .sources = "c_files[a-z0-9_]*",
-    },
-    // #518's attribution of sqlite3.c's compile: the driver's stage clock, the places that mark its stages (the driver
-    // and the emission), measure-compile, which time the whole compiler, and the baked tables a compile starts with
-    // (baked.c, #590), the same for every pull request but one that changes how it is timed. The daily run measures
-    // main.
-    {
-        .name = "compile_time",
-        .sources = "c_check_clock|c_checker_driver|c_check_program_emit|c_check_program_lower|c_check_program_batch|"
-                   "compile_measure|baked|c_check_input|c_checker|c_parser(_impl)?|lane|c_check_program",
-    },
-    // #138's and #1189's programs, speedtest1 and Lua's scripts, by both tiers, clang -O0 and -O2 and tcc
-    // (measure-tier1-programs): where Tier 1's input or pipeline changes what --tier1 compiles them to (the checker's
-    // lowering into typed functions, the emission's Tier 1 step, the IR's lowering, promotion and optimizer, and Tier
-    // 1's selection, allocation, frames and emission), or the measurement does (its harness, and profile.c's timed
-    // processes, counters and medians, and compile_measure.c's file helpers, which it calls). The daily run measures
-    // main, Tier 0's column among them.
-    {
-        .name = "tier1_programs",
-        .sources = "tier1_programs_measure|profile|compile_measure|c_checker_driver|c_checker_units|c_option_table|c_check_program_lower[a-z0-9_]*|c_check_program_emit|c_check_tier1[a-z0-9_]*|ir|"
-                   "ir_validate|ir_lower[a-z0-9_]*|ssa|ssa_ir|dominators|ir_optimize[a-z0-9_]*|ir_thread|ir_switch_table|tier1_[a-z0-9_]*",
-    },
-    // #1059's paired measurements (measure-helpers): the primitives' kernels and speedtest1 by both tiers, each as the
-    // compiler lowers them and with --helper-forms=all, where what they compare changes (the direct forms' admission and
-    // the helpers' planning: the helper planner, the atomic builtins' and the asm statements' plans, and the x86
-    // semantics rows a placed statement's forms are admitted by) or the measurement does (its harness, the speedtest1
-    // build it shares with measure-tier1-programs, and profile.c's and compile_measure.c's timing and files). The daily
-    // and dispatched runs measure main.
-    {
-        .name = "helpers",
-        .sources = "helpers_measure|tier1_programs_measure|profile|compile_measure|c_check_program_helpers|c_check_program_atomic|c_check_program_asm|x86_semantics",
-    },
-};
-
-#define BUSTER_CHANGES_MODULE_COUNT (sizeof(changes_modules) / sizeof(changes_modules[0]))
+#define BUSTER_CHANGES_AUXILIARY_COUNT 1u
+static const char* const changes_auxiliary[BUSTER_CHANGES_AUXILIARY_COUNT] = { "build" };
 
 typedef struct ChangesBenchmark ChangesBenchmark;
 struct ChangesBenchmark
@@ -455,104 +326,26 @@ struct ChangesBenchmark
 // self-test checks it): each runs where `contains(env.MEASURE, ',NAME,')`, on a pull request that changes what it
 // measures or its own step, and on every push.
 //
-// The `sources` of main.c's units' benchmarks were checked against the units' LLVM IR on 2026-10-28 (#679): from each
-// benchmark's command, every function and variable that a function's body or a variable's initializer names, in its
-// unit and through the homes' entry points into theirs, reaches functions only in files its list names. Twelve lists
-// had missed some: `[a-z_]*` matched no digit (c_check_x86_input.c, unwind_tier0.c), and the emission reaches the
-// inline assembler, binding's room and the unwinder, checking the type table's transparent queries, the preprocessor
-// its history and the builtin catalog, the streamed output branch sizing, and foreign debug sections zlib. The lists
-// still name files their benchmarks don't reach (most of them tests); those only cost a run.
+// The `sources` of main.c's units' benchmarks name the files that define the functions their commands reach, through
+// the units' entry points (checked against the units' LLVM IR on 2026-10-28, #679, and narrowed to the files that
+// remain since #5156). The lists still name files their benchmarks don't reach (most of them tests); those only cost a
+// run.
 static const ChangesBenchmark changes_benchmarks[] = {
     {
         .name = "assembler",
-        .sources = "assembler[a-z0-9_]*|branch_sizing|c_intern|c_lexer|c_predefines|c_preprocessor(_history)?(_impl)?|c_refine|lane|link|"
-                   "object_writer|x86_64_encoder|x86_match|x86_semantics|x86_target[a-z0-9_]*",
-    },
-    {
-        .name = "backend",
-        .unit = "tier0_benchmark.c",
-    },
-    {
-        .name = "backend-source",
-        .sources = "c_check[a-z0-9_]*|c_builtin[a-z0-9_]*|c_bindings|c_environment|c_gnu|c_intern|c_lexer[a-z0-9_]*|"
-                   "c_lowering[a-z0-9_]*|c_parser[a-z0-9_]*|c_predefines[a-z0-9_]*|c_preprocessor[a-z0-9_]*|c_refine|"
-                   "c_types|c_types_transparent|c_types_sugar|preprocessor_fuzz[a-z0-9_]*|tier0[a-z0-9_]*|typed_stream|typed_stream_generate|typed_stream_interpret_test|code_records|benchmark_measure|calling_convention(_builtins)?|"
-                   "branch_sizing|unwind[a-z0-9_]*|debug|link|lane|x86_64_encoder|x86_semantics|x86_target[a-z0-9_]*|"
-                   "x86_match|assembler[a-z0-9_]*|object_writer|import|runtime",
+        .sources = "assembler[a-z0-9_]*|branch_sizing|lane|link|object_writer|x86_64_encoder|x86_match|x86_semantics|x86_target[a-z0-9_]*",
     },
     {
         .name = "branch-sizing",
         .unit = "branch_sizing_benchmark.c",
     },
     {
-        .name = "calling-convention",
-        .unit = "calling_convention_benchmark.c",
-    },
-    {
-        .name = "check-debug",
-        .sources = "c_check[a-z0-9_]*|c_builtin[a-z0-9_]*|c_bindings|c_environment|c_gnu|c_intern|c_lexer[a-z0-9_]*|"
-                   "c_lowering|c_parser[a-z0-9_]*|c_predefines[a-z0-9_]*|c_preprocessor[a-z0-9_]*|c_refine|c_types|"
-                   "c_types_transparent|c_types_sugar|branch_sizing|calling_convention(_builtins)?|debug|foreign_test|lane|link|object_writer|"
-                   "object_writer_test|tier0|code_records|typed_stream|unwind[a-z0-9_]*|x86_64_encoder|x86_semantics|x86_target[a-z0-9_]*|"
-                   "x86_match|assembler[a-z0-9_]*|import|runtime",
-    },
-    {
-        .name = "check-lanes",
-        .sources = "c_check[a-z0-9_]*|c_builtin[a-z0-9_]*|c_bindings|c_environment|c_gnu|c_intern|c_lexer[a-z0-9_]*|"
-                   "c_lowering[a-z0-9_]*|c_parser[a-z0-9_]*|c_predefines[a-z0-9_]*|c_preprocessor[a-z0-9_]*|c_refine|"
-                   "c_types|c_types_transparent|c_types_sugar|preprocessor_fuzz[a-z0-9_]*|tier0[a-z0-9_]*|typed_stream|typed_stream_generate|typed_stream_interpret_test|code_records|benchmark_measure|calling_convention(_builtins)?|"
-                   "branch_sizing|unwind[a-z0-9_]*|debug|link|object_writer|import|lane|x86_64_encoder|x86_semantics|"
-                   "x86_target[a-z0-9_]*|x86_match|assembler[a-z0-9_]*|runtime",
-    },
-    {
-        .name = "check-units",
-        .sources = "c_check[a-z0-9_]*|c_builtin[a-z0-9_]*|c_bindings|c_environment|c_gnu|c_intern|c_lexer[a-z0-9_]*|"
-                   "c_lowering[a-z0-9_]*|c_parser[a-z0-9_]*|c_predefines[a-z0-9_]*|c_preprocessor[a-z0-9_]*|c_refine|"
-                   "c_types|c_types_transparent|c_types_sugar|preprocessor_fuzz[a-z0-9_]*|tier0[a-z0-9_]*|typed_stream|typed_stream_generate|typed_stream_interpret_test|code_records|benchmark_measure|calling_convention(_builtins)?|"
-                   "branch_sizing|unwind[a-z0-9_]*|debug|link|object_writer|import|lane|x86_64_encoder|x86_semantics|"
-                   "x86_target[a-z0-9_]*|x86_match|assembler[a-z0-9_]*|runtime|profile",
-    },
-    {
-        .name = "checker",
-        .unit = "c_checker_benchmark.c",
-    },
-    {
-        .name = "checker-bindings",
-        .sources = "c_check[a-z0-9_]*|c_builtin[a-z0-9_]*|c_bindings|c_environment|c_gnu|c_intern|c_lexer[a-z0-9_]*|"
-                   "c_lowering|c_parser[a-z0-9_]*|c_predefines[a-z0-9_]*|c_preprocessor[a-z0-9_]*|c_refine|c_types|"
-                   "c_types_transparent|c_types_sugar|preprocessor_fuzz[a-z0-9_]*|executable(_impl)?|import|lane|link|"
-                   "object_writer|runtime|x86_64_encoder|x86_target",
-    },
-    {
-        .name = "checker-source",
-        .sources = "c_check[a-z0-9_]*|c_builtin[a-z0-9_]*|c_bindings|c_environment|c_gnu|c_intern|c_lexer[a-z0-9_]*|"
-                   "c_lowering|c_parser[a-z0-9_]*|c_predefines[a-z0-9_]*|c_preprocessor[a-z0-9_]*|c_refine|c_types|"
-                   "c_types_transparent|c_types_sugar|preprocessor_fuzz[a-z0-9_]*|executable(_impl)?|import|lane|link|"
-                   "object_writer|runtime|x86_64_encoder|x86_target",
-    },
-    {
-        .name = "dataflow",
-        .unit = "dataflow_benchmark.c",
-    },
-    {
         .name = "debug",
         .sources = "debug[a-z0-9_]*|lane",
     },
     {
-        .name = "dominators",
-        .unit = "dominators_benchmark.c",
-    },
-    {
-        .name = "environments",
-        .sources = "c_bindings[a-z0-9_]*|c_environment[a-z0-9_]*|c_types[a-z0-9_]*|lane",
-    },
-    {
         .name = "executable",
         .unit = "executable_benchmark.c",
-    },
-    {
-        .name = "files",
-        .unit = "c_files_benchmark.c",
     },
     {
         .name = "foreign",
@@ -561,126 +354,24 @@ static const ChangesBenchmark changes_benchmarks[] = {
     {
         .name = "foreign-strings",
         .sources = "foreign[a-z0-9_]*|dynamic[a-z0-9_]*|executable[a-z0-9_]*|import[a-z0-9_]*|"
-                   "link[a-z0-9_]*|object_writer[a-z0-9_]*|runtime|c_lexer[a-z0-9_]*|lane|x86_64_encoder[a-z0-9_]*|"
-                   "inflate",
-    },
-    {
-        .name = "gnu",
-        .sources = "c_bindings|c_gnu[a-z0-9_]*|c_intern|c_lexer[a-z0-9_]*|c_parser(_impl)?|c_parser_binding_trace|"
-                   "c_predefines|c_preprocessor(_history)?(_impl)?|c_builtin_catalog|c_refine|lane|x86_target",
+                   "link[a-z0-9_]*|object_writer[a-z0-9_]*|runtime|lane|x86_64_encoder[a-z0-9_]*|"
+                   "inflate|zstd_decompress",
     },
     {
         .name = "import",
         .unit = "import_benchmark.c",
     },
     {
-        .name = "ir",
-        .sources = "ir|ir_validate|ir_benchmark|lane",
-    },
-    {
-        .name = "ir-lowering",
-        .sources = "ir|ir_validate|ir_benchmark|ir_lower[a-z0-9_]*|ssa|ssa_ir|dataflow|dominators|tier0[a-z0-9_]*|typed_stream|typed_stream_generate|typed_stream_interpret_test|code_records|benchmark_measure|"
-                   "c_types|calling_convention(_builtins)?|link|object_writer|lane|x86_64_encoder|x86_semantics",
-    },
-    {
-        .name = "ir-optimize",
-        .sources = "ir|ir_validate|ir_optimize|ir_optimize_benchmark|ir_optimize_test|dominators|lane",
-    },
-    {
-        .name = "ir-optimize-passes",
-        .sources = "ir|ir_validate|ir_optimize[a-z0-9_]*|ssa|ssa_ir|dataflow|dominators|lane",
-    },
-    {
-        // The IR of the functions -c compiles of real C (#131): their preparation's, as benchmark-backend-source's,
-        // which decides the typed streams it lowers, and the IR's lowering, verification, promotion and #866's GVN.
-        .name = "ir-source",
-        .sources = "ir|ir_validate|ir_lower[a-z0-9_]*|ir_source[a-z0-9_]*|ir_optimize[a-z0-9_]*|ssa|ssa_ir|dominators|c_check[a-z0-9_]*|c_builtin[a-z0-9_]*|"
-                   "c_bindings|c_environment|c_gnu|c_intern|c_lexer[a-z0-9_]*|c_lowering[a-z0-9_]*|c_parser[a-z0-9_]*|"
-                   "c_predefines[a-z0-9_]*|c_preprocessor[a-z0-9_]*|c_refine|c_types|c_types_transparent|c_types_sugar|preprocessor_fuzz[a-z0-9_]*|"
-                   "tier0[a-z0-9_]*|typed_stream|typed_stream_generate|typed_stream_interpret_test|code_records|benchmark_measure|calling_convention|branch_sizing|unwind[a-z0-9_]*|debug|link|lane|x86_64_encoder|"
-                   "x86_semantics|x86_target[a-z0-9_]*|x86_match|assembler[a-z0-9_]*|object_writer|import|runtime",
-    },
-    {
         .name = "lanes",
         .unit = "lane_benchmark.c",
-    },
-    {
-        .name = "lexer",
-        .unit = "c_lexer_benchmark.c",
     },
     {
         .name = "link",
         .unit = "link_benchmark.c",
     },
     {
-        .name = "lowering",
-        .sources = "c_lowering[a-z0-9_]*|lane",
-    },
-    {
-        .name = "lowering-source",
-        .sources = "c_check[a-z0-9_]*|c_builtin[a-z0-9_]*|c_bindings|c_environment|c_gnu|c_intern|c_lexer[a-z0-9_]*|"
-                   "c_lowering[a-z0-9_]*|c_parser[a-z0-9_]*|c_predefines[a-z0-9_]*|c_preprocessor[a-z0-9_]*|c_refine|"
-                   "c_types|c_types_transparent|c_types_sugar|preprocessor_fuzz[a-z0-9_]*|tier0[a-z0-9_]*|typed_stream|typed_stream_generate|typed_stream_interpret_test|code_records|benchmark_measure|calling_convention(_builtins)?|"
-                   "branch_sizing|unwind[a-z0-9_]*|debug|link|object_writer|import|lane|x86_64_encoder|x86_semantics|"
-                   "x86_target[a-z0-9_]*|x86_match|assembler[a-z0-9_]*|runtime",
-    },
-    {
-        // #179's measure-mask-spills: its programs (the encoder's records), the Zen 5 harness's counters and the
-        // host's features.
-        .name = "mask-spills",
-        .sources = "mask_spill[a-z0-9_]*|x86_64_encoder|x86_zen5_measure|x86_target",
-    },
-    {
         .name = "object-writer",
         .unit = "object_writer_benchmark.c",
-    },
-    {
-        .name = "parser",
-        .unit = "c_parser_benchmark.c",
-    },
-    {
-        .name = "parser-bindings",
-        .sources = "c_bindings[a-z0-9_]*|c_gnu|c_intern|c_lexer[a-z0-9_]*|c_parser[a-z0-9_]*|c_predefines|"
-                   "c_preprocessor(_history)?(_impl)?|c_builtin_catalog|c_refine|lane|x86_target",
-    },
-    {
-        .name = "preprocessor",
-        .unit = "c_preprocessor_benchmark.c",
-    },
-    {
-        .name = "preprocessor-fuzz",
-        .sources = "preprocessor_fuzz[a-z0-9_]*|c_preprocessor[a-z0-9_]*|c_predefines[a-z0-9_]*|c_builtin_catalog|"
-                   "c_intern|c_lexer|c_refine|lane|x86_target",
-    },
-    {
-        .name = "refinement",
-        .unit = "c_refine_benchmark.c",
-    },
-    {
-        .name = "ssa",
-        .sources = "dataflow|dominators|lane|ssa|ssa_benchmark|ssa_program",
-    },
-    {
-        // #939's certificates of the CFG consumer's code of real C's functions, decoded from its records: the corpus's
-        // preparation, as benchmark-tier1-select-source's (benchmark-backend-source's, then the IR's lowering, promotion
-        // and optimization), selection, the emission it certifies, its decoding and the checker.
-        .name = "tier1-code-certificate",
-        .sources = "tier1_certificate[a-z0-9_]*|tier1_code_certificate_benchmark|tier1_emit[a-z0-9_]*|tier1_select[a-z0-9_]*|tier1_frame[a-z0-9_]*|"
-                   "tier1_rematerialize|tier1_liveness|tier1_cfg[a-z0-9_]*|tier1_allocate|ir_optimize[a-z0-9_]*|dataflow|ir|ir_validate|ir_lower[a-z0-9_]*|"
-                   "ir_source[a-z0-9_]*|ssa|ssa_ir|dominators|c_check[a-z0-9_]*|c_builtin[a-z0-9_]*|c_bindings|c_environment|c_gnu|c_intern|"
-                   "c_lexer[a-z0-9_]*|c_lowering[a-z0-9_]*|c_parser[a-z0-9_]*|c_predefines[a-z0-9_]*|c_preprocessor[a-z0-9_]*|c_refine|c_types|"
-                   "c_types_transparent|c_types_sugar|preprocessor_fuzz[a-z0-9_]*|tier0[a-z0-9_]*|typed_stream|typed_stream_generate|typed_stream_interpret_test|code_records|benchmark_measure|calling_convention|branch_sizing|unwind[a-z0-9_]*|"
-                   "debug|link|lane|x86_64_encoder|x86_semantics|x86_target[a-z0-9_]*|x86_match|assembler[a-z0-9_]*|object_writer|"
-                   "import|runtime",
-    },
-    {
-        .name = "types",
-        .unit = "c_types_benchmark.c",
-    },
-    {
-        .name = "unwind",
-        .sources = "unwind[a-z0-9_]*|debug[a-z0-9_]*|c_types|calling_convention(_builtins)?|lane|tier0|code_records|typed_stream|typed_stream_generate|"
-                   "x86_64_encoder|x86_semantics|branch_sizing",
     },
     {
         .name = "x86-disassembler",
@@ -693,10 +384,6 @@ static const ChangesBenchmark changes_benchmarks[] = {
     {
         .name = "x86-semantics",
         .unit = "x86_semantics_benchmark.c",
-    },
-    {
-        .name = "x86-zen5",
-        .sources = "x86_64_encoder|x86_zen5[a-z0-9_]*",
     },
 };
 
@@ -1238,7 +925,6 @@ struct ChangesResult
 {
     bool code;
     bool fixed[CHANGES_FIXED_COUNT];
-    bool modules[BUSTER_CHANGES_MODULE_COUNT];
     bool all;
     bool benchmarks[BUSTER_CHANGES_BENCHMARK_COUNT];
     // A merge-queue candidate's auxiliary workflows that apply, by changes_auxiliary's order (changes_auxiliary_decide).
@@ -1256,75 +942,16 @@ static void changes_set_gate(ChangesResult* result, Text gate)
     {
         result->fixed[i] = result->fixed[i] || text_equal_c(gate, changes_fixed_names[i]);
     }
-    for (uint32_t i = 0; i < BUSTER_CHANGES_MODULE_COUNT; i += 1)
-    {
-        result->modules[i] = result->modules[i] || text_equal_c(gate, changes_modules[i].name);
-    }
-}
-
-static TextList changes_measured_files(const TextList* files)
-{
-    TextList measured = { 0 };
-    for (uint32_t i = 0; i < files->count; i += 1)
-    {
-        Text file = files->items[i];
-        bool test = file.length >= strlen("_test.c") && memcmp(file.data + file.length - strlen("_test.c"), "_test.c", strlen("_test.c")) == 0;
-        if (!test)
-        {
-            list_append(&measured, file);
-        }
-    }
-    return measured;
-}
-
-// The hosted comparison survives the merge-group profile's hardware-gate suppression. Its own selector, workflows
-// and object-check fixtures select it too, so a change to this routing must exercise the actual comparison in CI.
-static void changes_sqlite_select(const TextList* files, const TextList* measured, ChangesResult* result)
-{
-    result->fixed[CHANGES_SQLITE_COMPARE] = changes_files_match("src/buster/compiler/", changes_checker_sources, "\\.c", measured);
-    static const char* const signal_files[] = {
-        BUSTER_CHANGES_WORKFLOW,
-        BUSTER_CHANGES_ROW_WORKFLOW,
-        "tools/ci/changes.c",
-        "tools/ci/compare-sqlite-objects.sh",
-        "tests/ci/compare-sqlite-objects.sh",
-    };
-    for (uint32_t i = 0; i < sizeof(signal_files) / sizeof(signal_files[0]); i += 1)
-    {
-        result->fixed[CHANGES_SQLITE_COMPARE] |= list_contains(files, text_c(signal_files[i]));
-    }
-    regex_t documentation = changes_regex("", "docs/.*|.*\\.md", "");
-    bool warning_only = true;
-    bool warning_source = false;
-    for (uint32_t i = 0; i < files->count; i += 1)
-    {
-        Text file = files->items[i];
-        bool document = regexec(&documentation, file.data, 0, NULL, 0) == 0 && !text_starts_with(file, "docs/performance/");
-        bool test = text_starts_with(file, "src/buster/compiler/") && file.length >= strlen("_test.c") && memcmp(file.data + file.length - strlen("_test.c"), "_test.c", strlen("_test.c")) == 0;
-        bool warning = text_equal_c(file, "src/buster/compiler/c_check_common_warnings.c") ||
-                       text_equal_c(file, "src/buster/compiler/c_check_literal_warning.c");
-        warning_source = warning_source || warning;
-        warning_only = warning_only && (warning || document || test);
-    }
-    // Other checker sources may legitimately change output, including lowering outside the benchmark selectors.
-    result->fixed[CHANGES_SQLITE_STABLE] = warning_source && warning_only;
-    regfree(&documentation);
 }
 
 static ChangesResult changes_decide(const ChangesInput* input)
 {
     ChangesResult result = { 0 };
-    TextList measured = { 0 };
-    if (!input->push || input->targeted)
-    {
-        measured = changes_measured_files(&input->files);
-        changes_sqlite_select(&input->files, &measured, &result);
-    }
     if (input->merge_group)
     {
         // The queue's candidate is the only per-merge correctness run (#1430): every hosted row whatever it changes,
-        // and the performance readers' qualification, which the rows' shard 1 runs. The hosted SQLite outputs above
-        // retain the candidate's own comparison; all hardware gates stay false (its evidence skips the 9700X).
+        // and the performance readers' qualification, which the rows' shard 1 runs. All hardware gates stay false (its
+        // evidence skips the 9700X).
         result.code = true;
         result.all = true;
         result.fixed[CHANGES_PERFORMANCE] = true;
@@ -1355,24 +982,6 @@ static ChangesResult changes_decide(const ChangesInput* input)
         // row workflow's, whose steps the selector doesn't read: any change to that file runs them.
         result.fixed[CHANGES_PERFORMANCE] = changes_files_match("", "tools/performance|docs/performance|web/perf", "/.*", files) ||
                                             list_contains(files, text_c(BUSTER_CHANGES_ROW_WORKFLOW));
-        // benchmark-preprocessor's `clang -E` (--clang): clang's times, which only its harness changes.
-        result.fixed[CHANGES_PREPROCESSOR_CLANG] = changes_files_match("src/buster/compiler/", "c_preprocessor_benchmark", "\\.c", files);
-        for (uint32_t i = 0; i < BUSTER_CHANGES_MODULE_COUNT; i += 1)
-        {
-            result.modules[i] = changes_files_match("src/buster/compiler/", changes_modules[i].sources, "\\.c", &measured);
-        }
-        // The generated-program portfolio's capture glue owns its exact external
-        // harness pin. Changing that pin or its frozen plan selects the affected
-        // native qualification, as changing the existing measurement steps does.
-        const bool program_quality = list_contains(files, text_c("tools/ci/program-quality.sh")) ||
-                                     list_contains(files, text_c("tools/performance/programs.c")) ||
-                                     list_contains(files, text_c("tools/performance/plans/program-quality-v1.json"));
-        if (program_quality)
-        {
-            changes_set_gate(&result, text_c("tier1_programs"));
-            changes_set_gate(&result, text_c("helpers"));
-            result.fixed[CHANGES_PERFORMANCE] = true;
-        }
         // The steps of the workflow that the merge changes or adds, and the commands they run. A changed step gated on
         // an output runs, so that its own pull request runs what it changed.
         ChangesSteps base = changes_split_steps(input->base_workflow);
@@ -1439,11 +1048,6 @@ static ChangesResult changes_decide(const ChangesInput* input)
         }
         // A targeted push tests regardless: its tree, not its head's change alone, is what main has now.
         result.code = result.code || input->push;
-        for (uint32_t i = 0; i < BUSTER_CHANGES_MODULE_COUNT; i += 1)
-        {
-            // Preserve PR selection from changed checker-gated workflow steps as well as the shared source set.
-            result.fixed[CHANGES_SQLITE_COMPARE] |= strcmp(changes_modules[i].name, "checker") == 0 && result.modules[i];
-        }
     }
     return result;
 }
@@ -1512,10 +1116,6 @@ static void changes_write_outputs(FILE* output, const ChangesResult* result)
     {
         fprintf(output, "%s=%s\n", changes_fixed_names[i], changes_bool(result->fixed[i]));
     }
-    for (uint32_t i = 0; i < BUSTER_CHANGES_MODULE_COUNT; i += 1)
-    {
-        fprintf(output, "%s=%s\n", changes_modules[i].name, changes_bool(result->modules[i]));
-    }
     fprintf(output, "measure=%s\n", changes_measure(result));
     fprintf(output, "auxiliary=%s\n", changes_auxiliary_list(result));
 }
@@ -1532,12 +1132,6 @@ static void changes_print(FILE* output, const ChangesResult* result)
     fprintf(output, "Changes the foreign inputs' benchmark: %s\n", changes_bool(result->fixed[CHANGES_FOREIGN]));
     fprintf(output, "Changes the branch-sizing implementation or its qualification's steps: %s\n", changes_bool(result->fixed[CHANGES_BRANCH_SIZING]));
     fprintf(output, "Changes the performance readers, their harnesses' pin or their qualification's steps: %s\n", changes_bool(result->fixed[CHANGES_PERFORMANCE]));
-    fprintf(output, "Runs the hosted SQLite object comparison: %s (byte-identical: %s)\n", changes_bool(result->fixed[CHANGES_SQLITE_COMPARE]), changes_bool(result->fixed[CHANGES_SQLITE_STABLE]));
-    fprintf(output, "Changes the preprocessor benchmark's clang -E or its step: %s\n", changes_bool(result->fixed[CHANGES_PREPROCESSOR_CLANG]));
-    for (uint32_t i = 0; i < BUSTER_CHANGES_MODULE_COUNT; i += 1)
-    {
-        fprintf(output, "Changes what %s's conditioned benchmark samples measure: %s\n", changes_modules[i].name, changes_bool(result->modules[i]));
-    }
     fprintf(output, "Runs the plain benchmarks: %s\n", changes_measure(result));
     fprintf(output, "Calls the auxiliary workflows: %s\n", changes_auxiliary_list(result));
     for (uint32_t i = 0; i < result->comment_only.count; i += 1)
@@ -1962,16 +1556,6 @@ static int64_t changes_fixed_index(Text name)
     return index;
 }
 
-static int64_t changes_module_index(Text name)
-{
-    int64_t index = -1;
-    for (uint32_t i = 0; i < BUSTER_CHANGES_MODULE_COUNT && index < 0; i += 1)
-    {
-        index = text_equal_c(name, changes_modules[i].name) ? (int64_t)i : -1;
-    }
-    return index;
-}
-
 static int64_t changes_benchmark_index(Text name)
 {
     int64_t index = -1;
@@ -1982,20 +1566,15 @@ static int64_t changes_benchmark_index(Text name)
     return index;
 }
 
-// The output's value by name: code, a fixed one's or a module's.
+// The output's value by name: code or a fixed one's.
 static bool changes_output(const ChangesResult* result, const char* name)
 {
     Text text = text_c(name);
     int64_t fixed = changes_fixed_index(text);
-    int64_t module = changes_module_index(text);
     bool value = result->code;
     if (fixed >= 0)
     {
         value = result->fixed[fixed];
-    }
-    else if (module >= 0)
-    {
-        value = result->modules[module];
     }
     else if (!text_equal_c(text, "code"))
     {
@@ -2021,10 +1600,6 @@ static bool changes_any_gate(const ChangesResult* result)
     for (uint32_t i = 0; i < CHANGES_FIXED_COUNT; i += 1)
     {
         any = any || result->fixed[i];
-    }
-    for (uint32_t i = 0; i < BUSTER_CHANGES_MODULE_COUNT; i += 1)
-    {
-        any = any || result->modules[i];
     }
     return any;
 }
@@ -2058,41 +1633,26 @@ struct ChangesFixture
 static const ChangesFixture changes_fixtures[] = {
     {
         .name = "documentation alone",
-        .files = "docs/c-checker.md AGENTS.md docs/notes.txt",
-        .outputs_false = "code performance checker files",
-        .unmeasured = "checker lexer",
-    },
-    {
-        .name = "the preprocessor's runtime cases, trees and catalogs are code",
-        .files = "tests/preprocessor/cases/catalog.tsv tests/preprocessor/cases/0001.expected tests/preprocessor/trees/embed-02",
-        .outputs_true = "code",
+        .files = "docs/ci.md AGENTS.md docs/notes.txt",
+        .outputs_false = "code performance baselines foreign branch_sizing",
+        .unmeasured = "link x86-encoder",
     },
     {
         // #2053: runtime fixtures and their catalogs are under tests/, never Markdown, which counts as documentation.
-        .name = "the checker's runtime fixtures and catalog are code",
-        .files = "tests/checker/sources/catalog.tsv tests/checker/sources/0001.c",
-        .outputs_true = "code",
-    },
-    {
-        .name = "the checker suites' runtime fixtures and catalogs are code",
-        .files = "tests/checker/source-extensions/catalog.tsv tests/checker/attributes/0001.c tests/checker/overload/catalog.tsv",
-        .outputs_true = "code",
-    },
-    {
-        .name = "Tier 1's mask IR and the IR parser's runtime fixtures and catalogs are code",
-        .files = "tests/tier1/masks/catalog.tsv tests/tier1/masks/0001.ir tests/ir/catalog.tsv",
+        .name = "runtime fixtures and catalogs under tests/ are code",
+        .files = "tests/foreign/catalog.tsv tests/foreign/0001.c tests/assembler/0001.s",
         .outputs_true = "code",
     },
     {
         .name = "a Markdown file under tests/ is documentation, so no fixture or catalog is one",
-        .files = "tests/checker/sources/README.md",
+        .files = "tests/foreign/README.md",
         .outputs_false = "code",
     },
     {
         .name = "docs/performance alone counts as code, for the qualification",
         .files = "docs/performance/buster-manifest-v1.schema.json",
         .outputs_true = "code performance",
-        .outputs_false = "checker baselines",
+        .outputs_false = "baselines",
     },
     {
         .name = "web/perf's pages are the publisher's inputs",
@@ -2104,229 +1664,41 @@ static const ChangesFixture changes_fixtures[] = {
         .name = "tools/performance",
         .files = "tools/performance/core.c",
         .outputs_true = "code performance",
-        .outputs_false = "checker",
+        .outputs_false = "baselines",
     },
     {
         .name = "the hosted row workflow holds the readers' qualification steps and their harnesses' pin",
         .files = BUSTER_CHANGES_ROW_WORKFLOW,
         .outputs_true = "code performance",
-        .outputs_false = "checker baselines foreign",
-    },
-    {
-        .name = "Tier 1's program measurement: its harness, its timing and Tier 1's input and pipeline",
-        .files = "src/buster/compiler/tier1_programs_measure.c src/buster/compiler/profile.c src/buster/compiler/c_check_program_lower.c "
-                 "src/buster/compiler/tier1_select.c src/buster/compiler/ir_lower.c",
-        .outputs_true = "code tier1_programs",
-    },
-    {
-        .name = "the helpers' measurement: its harness",
-        .files = "src/buster/compiler/helpers_measure.c",
-        .outputs_true = "code helpers",
-    },
-    {
-        .name = "the generated-program capture owns its exact harness pin",
-        .files = "tools/ci/program-quality.sh",
-        .outputs_true = "code performance tier1_programs helpers",
-        .outputs_false = "checker",
-    },
-    {
-        .name = "the generated-program sampling plan selects its qualification",
-        .files = "tools/performance/plans/program-quality-v1.json",
-        .outputs_true = "code performance tier1_programs helpers",
-        .outputs_false = "checker",
-    },
-    {
-        .name = "the generated-program reader selects its qualification",
-        .files = "tools/performance/programs.c",
-        .outputs_true = "code performance tier1_programs helpers",
-        .outputs_false = "checker",
-    },
-    {
-        .name = "the asm statements' plans alone run the helpers' measurement",
-        .files = "src/buster/compiler/c_check_program_asm.c",
-        .outputs_true = "code helpers",
-    },
-    {
-        .name = "the helpers' tests alone start no helpers measurement",
-        .files = "src/buster/compiler/c_check_program_helpers_test.c src/buster/compiler/c_check_program_asm_test.c",
-        .outputs_true = "code",
-        .outputs_false = "helpers",
-    },
-    {
-        .name = "the timing alone runs Tier 1's program measurement",
-        .files = "src/buster/compiler/profile.c",
-        .outputs_true = "tier1_programs",
-    },
-    {
-        .name = "the Tier 1 function-size reader alone runs the corpus qualification",
-        .files = "src/buster/compiler/tier1_code_size.c",
-        .outputs_true = "code tier1_programs",
-    },
-    {
-        .name = "the driver's manifest publication feeds the corpus qualification",
-        .files = "src/buster/compiler/c_checker_driver.c",
-        .outputs_true = "code tier1_programs",
-    },
-    {
-        .name = "per-unit manifest publication feeds the corpus qualification",
-        .files = "src/buster/compiler/c_checker_units.c",
-        .outputs_true = "code tier1_programs",
-    },
-    {
-        .name = "the manifest option feeds the corpus qualification",
-        .files = "src/buster/compiler/c_option_table.c",
-        .outputs_true = "code tier1_programs",
-    },
-    {
-        .name = "the checker's lowering alone feeds Tier 1's programs",
-        .files = "src/buster/compiler/c_check_program_lower.c",
-        .outputs_true = "tier1_programs",
-    },
-    {
-        .name = "Tier 1's tests alone, or a source Tier 1 doesn't read, start no program measurement",
-        .files = "src/buster/compiler/tier1_select_test.c src/buster/compiler/ir_lower_test.c src/buster/compiler/c_lexer.c",
-        .outputs_true = "code",
-        .outputs_false = "tier1_programs",
-    },
-    {
-        .name = "a checker test alone starts no conditioned samples, but the plain runs that check the twins",
-        .files = "src/buster/compiler/c_checker_test.c src/buster/compiler/c_check_binding_test.c "
-                 "src/buster/compiler/c_check_debug_test.c",
-        .outputs_true = "code",
-        .outputs_false = "checker checker_bindings checker_binding_modes check_debug check_debug_rows",
-        .measured = "checker-source checker-bindings",
-    },
-    {
-        .name = "diagnostic-only checker changes expect identical sqlite objects",
-        .files = "src/buster/compiler/c_check_common_warnings.c src/buster/compiler/c_check_warning_driver_test.c docs/c-checker.md",
-        .outputs_true = "checker sqlite_compare sqlite_stable",
-    },
-    {
-        .name = "mixed warning and atomic lowering changes don't require identical objects",
-        .files = "src/buster/compiler/c_check_common_warnings.c src/buster/compiler/c_check_program_atomic.c",
-        .outputs_true = "checker sqlite_compare",
-        .outputs_false = "sqlite_stable",
-    },
-    {
-        .name = "a checker semantic change does not require identical objects",
-        .files = "src/buster/compiler/c_check_constant.c",
-        .outputs_true = "checker sqlite_compare",
-        .outputs_false = "sqlite_stable",
-    },
-    {
-        .name = "warning tests alone don't assert object identity",
-        .files = "src/buster/compiler/c_check_warning_driver_test.c",
-        .outputs_false = "sqlite_compare sqlite_stable",
-    },
-    {
-        .name = "the reader produces the binding events: the default handoff's samples, not the modes' comparison",
-        .files = "src/buster/compiler/c_check_input.c",
-        .outputs_true = "checker checker_bindings compile_time",
-        .outputs_false = "checker_binding_modes parser_bindings check_debug",
-        .measured = "checker-bindings lowering-source",
-        .unmeasured = "lexer parser",
-    },
-    {
-        .name = "the constant readers produce binding events too",
-        .files = "src/buster/compiler/c_check_constant.c src/buster/compiler/c_check_enum_input.c",
-        .outputs_true = "checker_bindings",
-        .outputs_false = "checker_binding_modes",
-    },
-    {
-        .name = "another checker source runs the checker's samples, not the handoff's",
-        .files = "src/buster/compiler/c_check_vla_input.c",
-        .outputs_true = "checker",
-        .outputs_false = "checker_bindings checker_binding_modes",
-    },
-    {
-        .name = "the binding handoff itself",
-        .files = "src/buster/compiler/c_check_binding.c",
-        .outputs_true = "checker checker_bindings checker_binding_modes",
-    },
-    {
-        .name = "the handoff samples' harness",
-        .files = "src/buster/compiler/c_check_binding_benchmark.c",
-        .outputs_true = "checker_bindings checker_binding_modes",
-        .measured = "checker-bindings",
-    },
-    {
-        .name = "the resolvers",
-        .files = "src/buster/compiler/c_bindings.c",
-        .outputs_true = "checker_bindings checker_binding_modes parser_bindings",
-    },
-    {
-        .name = "the parser's replay",
-        .files = "src/buster/compiler/c_parser_bindings.c",
-        .outputs_true = "checker_bindings checker_binding_modes parser_bindings",
-        .outputs_false = "checker",
-        .measured = "parser-bindings",
-    },
-    {
-        .name = "the parser implementation keeps the parser, binding and compile campaigns",
-        .files = "src/buster/compiler/c_parser_impl.c",
-        .outputs_true = "code parser_bindings compile_time",
-        .outputs_false = "checker checker_bindings checker_binding_modes preprocessor_clang",
-        .measured = "parser parser-bindings gnu checker-source checker-bindings backend-source "
-                    "check-debug check-lanes ir-source lowering-source",
-        .unmeasured = "lexer preprocessor x86-encoder",
-    },
-    {
-        .name = "a digit in a module's name",
-        .files = "src/buster/compiler/x86_zen5.c",
-        .outputs_true = "zen5",
-        .measured = "x86-zen5",
-        .unmeasured = "x86-encoder",
+        .outputs_false = "baselines foreign branch_sizing",
     },
     {
         .name = "the encoder: branch sizing's qualification, and the units that include it",
         .files = "src/buster/compiler/x86_64_encoder.c",
+        .outputs_true = "code branch_sizing",
+        .outputs_false = "baselines foreign",
+        .measured = "x86-encoder branch-sizing assembler foreign-strings",
+    },
+    {
+        .name = "branch sizing's implementation and its harnesses",
+        .files = "src/buster/compiler/branch_sizing.c src/buster/compiler/branch_sizing_generate.c",
         .outputs_true = "branch_sizing",
-        .outputs_false = "zen5",
-        .measured = "x86-encoder x86-zen5 branch-sizing assembler",
+        .measured = "branch-sizing assembler",
+        .unmeasured = "debug",
     },
     {
         .name = "a unit's closure through its includes",
-        .files = "src/buster/compiler/c_lexer.c",
-        .outputs_false = "preprocessor_clang",
-        .measured = "lexer preprocessor",
-        .unmeasured = "x86-encoder backend",
-    },
-    {
-        .name = "the preprocessor's times without clang's",
-        .files = "src/buster/compiler/c_preprocessor.c",
-        .outputs_false = "preprocessor_clang",
-        .measured = "preprocessor",
-    },
-    {
-        .name = "the preprocessor implementation keeps its runtime consumers",
-        .files = "src/buster/compiler/c_preprocessor_impl.c",
-        .outputs_true = "code",
-        .outputs_false = "preprocessor_clang",
-        .measured = "preprocessor parser parser-bindings gnu assembler checker-source backend-source",
-        .unmeasured = "lexer x86-encoder",
-    },
-    {
-        .name = "the history implementation keeps diagnostics and source consumers",
-        .files = "src/buster/compiler/c_preprocessor_history_impl.c",
-        .outputs_true = "code",
-        .outputs_false = "preprocessor_clang",
-        .measured = "preprocessor parser parser-bindings gnu assembler checker-source backend-source",
-        .unmeasured = "lexer x86-encoder",
+        .files = "src/buster/compiler/x86_64_disassembler.c",
+        .outputs_false = "branch_sizing",
+        .measured = "x86-disassembler",
+        .unmeasured = "debug foreign-strings",
     },
     {
         .name = "the executable implementation keeps writer and transitive consumer measurements",
         .files = "src/buster/compiler/executable_impl.c",
         .outputs_true = "code",
-        .measured = "executable link foreign-strings checker-source checker-bindings",
-        .unmeasured = "lexer preprocessor parser",
-    },
-    {
-        .name = "the preprocessor benchmark's harness, which times clang -E",
-        .files = "src/buster/compiler/c_preprocessor_benchmark.c",
-        .outputs_true = "preprocessor_clang",
-        .outputs_false = "baselines foreign",
-        .measured = "preprocessor",
-        .unmeasured = "lexer",
+        .measured = "executable foreign-strings",
+        .unmeasured = "x86-disassembler debug",
     },
     {
         .name = "the linkers' harnesses",
@@ -2353,142 +1725,35 @@ static const ChangesFixture changes_fixtures[] = {
         .measured = "foreign",
     },
     {
-        .name = "SSA and dominators",
-        .files = "src/buster/compiler/dominators.c",
-        .outputs_true = "ssa",
-        .outputs_false = "ir ir_lowering",
-        .measured = "ssa ir-lowering",
-    },
-    {
-        .name = "the shared IR",
-        .files = "src/buster/compiler/ir.c",
-        .outputs_true = "ir ir_lowering ir_optimize",
-        .measured = "ir ir-lowering ir-source",
-    },
-    {
-        .name = "the IR of real C's functions",
-        .files = "src/buster/compiler/ir_source_benchmark.c",
-        .measured = "ir-source",
-        .unmeasured = "ir ir-lowering backend-source",
-    },
-    {
-        .name = "the per-file jobs",
-        .files = "src/buster/compiler/c_files.c",
-        .outputs_true = "files",
-        .measured = "files",
-    },
-    {
-        .name = "Tier 0 writes the entries' first records: the emit and build passes' -g samples, not every pass's",
-        .files = "src/buster/compiler/tier0.c",
-        .outputs_true = "check_debug",
-        .outputs_false = "check_debug_rows checker",
-        .measured = "backend backend-source check-debug",
-    },
-    {
-        .name = "the typed stream's rules (#3817), Tier 0's input, select what Tier 0's code does",
-        .files = "src/buster/compiler/typed_stream.c",
-        .outputs_true = "check_debug",
-        .outputs_false = "check_debug_rows checker",
-        .measured = "backend backend-source check-debug ir-lowering ir-source lowering-source",
-    },
-    {
-        .name = "the -g rows' own passes",
-        .files = "src/buster/compiler/c_check_debug.c",
-        .outputs_true = "check_debug check_debug_rows checker",
-        .measured = "check-debug",
-    },
-    {
         .name = "debug.c's unit",
         .files = "src/buster/compiler/debug.c",
-        .outputs_true = "check_debug check_debug_rows",
-        .outputs_false = "checker",
+        .outputs_false = "baselines foreign",
         .measured = "debug",
+        .unmeasured = "x86-encoder",
     },
     {
-        .name = "the backend's shared measurement measures both of its benchmarks",
-        .files = "src/buster/compiler/tier0_benchmark_measure.c",
-        .measured = "backend backend-source",
-        .unmeasured = "checker checker-source",
-    },
-    {
-        .name = "the compile's attribution",
-        .files = "src/buster/compiler/compile_measure.c",
-        .outputs_true = "code compile_time",
-        .outputs_false = "checker files",
-    },
-    {
-        .name = "the driver's stage marks",
-        .files = "src/buster/compiler/c_checker_driver.c",
-        .outputs_true = "code compile_time",
-    },
-    {
-        .name = "the emission's stage marks",
-        .files = "src/buster/compiler/c_check_program_emit.c",
-        .outputs_true = "code compile_time check_debug",
-        .outputs_false = "check_debug_rows",
-    },
-    {
-        .name = "the expression templates' lowering time",
-        .files = "src/buster/compiler/c_check_program_batch.c",
-        .outputs_true = "code compile_time",
-    },
-    {
-        .name = "the scalar lowering twin's time",
-        .files = "src/buster/compiler/c_check_program_lower.c",
-        .outputs_true = "code compile_time",
-    },
-    {
-        .name = "the compiler's code outside the attribution's sources",
-        .files = "src/buster/compiler/tier0.c src/buster/compiler/c_checker_driver_test.c",
-        .outputs_false = "compile_time",
-    },
-    {
-        .name = "immutable builtin ABI facts reach their consumers",
-        .files = "src/buster/compiler/calling_convention_builtins.c",
-        .measured = "calling-convention backend backend-source check-debug check-lanes ir-lowering lowering-source "
-                    "unwind",
-    },
-    {
-        .name = "a checker source with a digit in its name",
-        .files = "src/buster/compiler/c_check_x86_input.c",
-        .outputs_true = "checker",
-        .measured = "checker-source checker-bindings backend-source check-lanes lowering-source "
-                    "check-debug",
-    },
-    {
-        .name = "Tier 0's unwind tables, which the emission writes",
-        .files = "src/buster/compiler/unwind_tier0.c",
-        .measured = "unwind backend-source check-lanes lowering-source check-debug",
-    },
-    {
-        .name = "branch sizing reaches the unwind benchmark",
-        .files = "src/buster/compiler/branch_sizing.c",
-        .measured = "unwind",
-    },
-    {
-        .name = "the emission's inline assembly",
+        .name = "the assembler's words",
         .files = "src/buster/compiler/assembler_words.c",
-        .measured = "backend-source check-lanes lowering-source check-debug",
+        .measured = "assembler",
+        .unmeasured = "debug foreign-strings",
     },
     {
-        .name = "the type table's transparent queries, which checking makes",
-        .files = "src/buster/compiler/c_types_transparent.c",
-        .measured = "checker-source checker-bindings backend-source",
-    },
-    {
-        .name = "the preprocessor's history",
-        .files = "src/buster/compiler/c_preprocessor_history.c",
-        .measured = "gnu parser-bindings",
-    },
-    {
-        .name = "the preprocessor's builtin queries",
-        .files = "src/buster/compiler/c_builtin_catalog.c",
-        .measured = "gnu parser-bindings",
+        .name = "the x86 semantics, which the assembler's matcher admits forms by",
+        .files = "src/buster/compiler/x86_semantics.c",
+        .measured = "x86-semantics assembler",
+        .unmeasured = "debug",
     },
     {
         .name = "zlib, which foreign debug sections are read through",
         .files = "src/buster/compiler/inflate.c",
         .measured = "foreign-strings",
+        .unmeasured = "assembler",
+    },
+    {
+        .name = "zstd, which foreign debug sections are read through",
+        .files = "src/buster/compiler/zstd_decompress.c",
+        .measured = "foreign-strings",
+        .unmeasured = "assembler",
     },
 };
 
@@ -2595,29 +1860,29 @@ static void changes_test_events(ChangesTest* test, Text workflow, const char* ro
     };
     result = changes_decide(&targeted_documentation);
     changes_expect(test, result.code && !result.all && !changes_any_gate(&result) && changes_measured_count(&result) == 0, "a targeted push of documentation tests and measures nothing", (Text){ 0 });
-    ChangesInput targeted_types = {
+    ChangesInput targeted_debug = {
         .push = true,
         .targeted = true,
-        .files = changes_words("src/buster/compiler/c_types.c"),
+        .files = changes_words("src/buster/compiler/debug.c"),
         .base_workflow = workflow,
         .head_workflow = workflow,
         .root = root,
     };
-    ChangesInput pull_types = targeted_types;
-    pull_types.push = false;
-    pull_types.targeted = false;
-    result = changes_decide(&targeted_types);
-    ChangesResult pull = changes_decide(&pull_types);
-    changes_expect(test, result.code && changes_measures(&result, "types") && !result.all, "a targeted push measures its change's benchmarks", (Text){ 0 });
-    changes_expect(test, strcmp(changes_measure(&result), changes_measure(&pull)) == 0 && memcmp(result.modules, pull.modules, sizeof(result.modules)) == 0 && memcmp(result.fixed, pull.fixed, sizeof(result.fixed)) == 0, "a targeted push selects what its pull request would", (Text){ 0 });
+    ChangesInput pull_debug = targeted_debug;
+    pull_debug.push = false;
+    pull_debug.targeted = false;
+    result = changes_decide(&targeted_debug);
+    ChangesResult pull = changes_decide(&pull_debug);
+    changes_expect(test, result.code && changes_measures(&result, "debug") && !result.all, "a targeted push measures its change's benchmarks", (Text){ 0 });
+    changes_expect(test, strcmp(changes_measure(&result), changes_measure(&pull)) == 0 && memcmp(result.fixed, pull.fixed, sizeof(result.fixed)) == 0, "a targeted push selects what its pull request would", (Text){ 0 });
 
     // Both measurement modes must test every main revision, including empty and documentation-only changes (#1271).
     const char* pushed_files[] = {
         "",
         "README.md AGENTS.md",
         "docs/ci.md docs/notes.txt",
-        "src/buster/compiler/c_types.c",
-        "src/buster/compiler/c_checker_test.c",
+        "src/buster/compiler/debug.c",
+        "src/buster/compiler/link_test.c",
         "build.sh CMakeLists.txt cmake/BusterSettings.cmake",
         ".github/workflows/9700x.yml",
         "tools/ci/qualification.c",
@@ -2642,7 +1907,7 @@ static void changes_test_events(ChangesTest* test, Text workflow, const char* ro
     // A merge-queue candidate (#1430) runs the full integration contract whatever it changes, documentation alone and
     // nothing at all included: code, every plain benchmark and the performance readers' qualification (its hosted rows'
     // shard 1), and no gate of the 9700X job's steps, which a candidate never runs.
-    const char* candidate_files[] = { "", "README.md docs/ci.md", "src/buster/compiler/c_types.c", "tools/ci/qualification.c" };
+    const char* candidate_files[] = { "", "README.md docs/ci.md", "src/buster/compiler/debug.c", "tools/ci/qualification.c" };
     for (uint32_t i = 0; i < sizeof(candidate_files) / sizeof(candidate_files[0]); i += 1)
     {
         ChangesInput candidate = {
@@ -2656,8 +1921,6 @@ static void changes_test_events(ChangesTest* test, Text workflow, const char* ro
         changes_expect(test, full.code && full.all && changes_output(&full, "performance"), "a merge-queue candidate runs the full contract", text_c(candidate_files[i]));
         changes_expect(test, strcmp(changes_measure(&full), "all") == 0, "a merge-queue candidate's measure is all", text_c(candidate_files[i]));
         full.fixed[CHANGES_PERFORMANCE] = false;
-        full.fixed[CHANGES_SQLITE_COMPARE] = false;
-        full.fixed[CHANGES_SQLITE_STABLE] = false;
         changes_expect(test, !changes_any_gate(&full), "a merge-queue candidate opens no 9700X gate", text_c(candidate_files[i]));
     }
 
@@ -2717,60 +1980,7 @@ static void changes_test_events(ChangesTest* test, Text workflow, const char* ro
     result = changes_decide(&added);
     ChangesSteps steps = changes_split_steps(workflow);
     changes_expect(test, result.changed_steps.count == steps.count, "a new workflow changes every step", (Text){ 0 });
-    changes_expect(test, result.code && changes_output(&result, "checker_bindings") && changes_output(&result, "performance"), "a new workflow runs its gated steps", (Text){ 0 });
-}
-
-static void changes_test_sqlite_selection(ChangesTest* test, Text workflow, const char* root)
-{
-    static const struct
-    {
-        const char* files;
-        bool compare;
-        bool stable;
-    } cases[] = {
-        { "", false, false },
-        { "README.md docs/ci.md", false, false },
-        { "src/buster/compiler/c_types.c", false, false },
-        { "src/buster/compiler/c_checker_driver_test.c", false, false },
-        { "src/buster/compiler/c_check_constant.c", true, false },
-        { "src/buster/compiler/c_checker.c", true, false },
-        { "src/buster/compiler/c_check_common_warnings.c", true, true },
-        { "src/buster/compiler/c_check_literal_warning.c", true, true },
-        { "src/buster/compiler/c_check_common_warnings.c src/buster/compiler/c_check_warning_driver_test.c docs/c-checker.md", true, true },
-        { "src/buster/compiler/c_check_common_warnings.c src/buster/compiler/c_check_program_atomic.c", true, false },
-        { "src/buster/compiler/c_check_common_warnings.c src/buster/compiler/c_types.c", true, false },
-        { "src/buster/compiler/c_check_common_warnings.c docs/performance/readers.md", true, false },
-        { BUSTER_CHANGES_WORKFLOW, true, false },
-        { BUSTER_CHANGES_ROW_WORKFLOW, true, false },
-        { "tools/ci/changes.c", true, false },
-        { "tools/ci/compare-sqlite-objects.sh", true, false },
-        { "tests/ci/compare-sqlite-objects.sh", true, false },
-    };
-    for (uint32_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i += 1)
-    {
-        for (uint32_t candidate = 0; candidate < 2; candidate += 1)
-        {
-            ChangesInput input = {
-                .merge_group = candidate != 0,
-                .files = changes_words(cases[i].files),
-                // The queue's actual profile has no base-workflow input; it must still classify its own sources.
-                .base_workflow = candidate ? (Text){ 0 } : workflow,
-                .head_workflow = workflow,
-                .root = root,
-            };
-            ChangesResult result = changes_decide(&input);
-            changes_expect(test, result.fixed[CHANGES_SQLITE_COMPARE] == cases[i].compare, "PR and queue select the hosted SQLite signal", text_c(cases[i].files));
-            changes_expect(test, result.fixed[CHANGES_SQLITE_STABLE] == cases[i].stable, "PR and queue preserve the diagnostic-only SQLite rule", text_c(cases[i].files));
-            if (candidate)
-            {
-                changes_expect(test, result.code && result.all && result.fixed[CHANGES_PERFORMANCE], "SQLite selection keeps the full candidate contract", text_c(cases[i].files));
-                result.fixed[CHANGES_PERFORMANCE] = false;
-                result.fixed[CHANGES_SQLITE_COMPARE] = false;
-                result.fixed[CHANGES_SQLITE_STABLE] = false;
-                changes_expect(test, !changes_any_gate(&result), "SQLite selection opens no candidate hardware gate", text_c(cases[i].files));
-            }
-        }
-    }
+    changes_expect(test, result.code && changes_output(&result, "baselines") && changes_output(&result, "performance"), "a new workflow runs its gated steps", (Text){ 0 });
 }
 
 // The workflow and the tables must agree, and each step gated on an output must run on the pull request that changes it
@@ -2791,11 +2001,11 @@ static void changes_test_auxiliary(ChangesTest* test, Text workflow, const char*
         { "cmake/**", "cmake/BusterSettings.cmake", true },
         { "cmake/**", "cmake/a/b/c.cmake", true },
         { "cmake/**", "cmakefile", false },
-        { "tests/tier1-problem/**", "tests/tier1-problem/test.c", true },
-        { "src/buster/compiler/tier1_problem*.c", "src/buster/compiler/tier1_problem.c", true },
-        { "src/buster/compiler/tier1_problem*.c", "src/buster/compiler/tier1_problem_wire.c", true },
-        { "src/buster/compiler/tier1_problem*.c", "src/buster/compiler/tier1_problem/x.c", false },
-        { "src/buster/compiler/tier1_problem*.c", "src/buster/compiler/tier1_problem.h", false },
+        { "tests/foreign-corpus/**", "tests/foreign-corpus/test.c", true },
+        { "src/buster/compiler/foreign_link*.c", "src/buster/compiler/foreign_link.c", true },
+        { "src/buster/compiler/foreign_link*.c", "src/buster/compiler/foreign_link_lanes.c", true },
+        { "src/buster/compiler/foreign_link*.c", "src/buster/compiler/foreign_link/x.c", false },
+        { "src/buster/compiler/foreign_link*.c", "src/buster/compiler/foreign_link.h", false },
         { "tools/ci/build_ownership*.h", "tools/ci/build_ownership_units.h", true },
         { "a?c", "abc", true },
         { "a?c", "a/c", false },
@@ -2882,13 +2092,13 @@ static void changes_test_auxiliary(ChangesTest* test, Text workflow, const char*
         const char* auxiliary;
     } candidates[] = {
         { "docs/ci.md", "," },
-        { "src/buster/compiler/c_lexer.c", "," },
-        { "build.sh", ",build,build-pgo,selfhost," },
-        { "cmake/BusterSettings.cmake", ",build,build-pgo,selfhost," },
+        { "src/buster/compiler/lane.c", "," },
+        { "build.sh", ",build," },
+        { "cmake/BusterSettings.cmake", ",build," },
         { "tools/ci/build_regression.c", ",build," },
-        { "src/buster/compiler/host_isa.h", ",selfhost," },
-        { ".github/workflows/selfhost.yml", ",selfhost," },
-        { ".github/actions/download-artifact-retry/action.yml", ",build,selfhost," },
+        { "src/buster/compiler/host_isa.h", "," },
+        { ".github/workflows/drawn.yml", ",build," },
+        { ".github/actions/download-artifact-retry/action.yml", ",build," },
         { "docs/ci.md src/buster/compiler/lane.c tools/ci/build_regression.c", ",build," },
     };
     for (uint32_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); i += 1)
@@ -3018,13 +2228,13 @@ static void changes_test_comment_only(ChangesTest* test, const char* root)
         const char* base_root;
         const char* auxiliary;
     } candidates[] = {
-        { "cmake/BusterSettings.cmake", NULL, ",build,build-pgo,selfhost," },
+        { "cmake/BusterSettings.cmake", NULL, ",build," },
         { "cmake/BusterSettings.cmake", ".", "," },
         { "CMakeLists.txt tools/ci/codegen_fixture/CMakeLists.txt", ".", "," },
         { "cmake/BusterSettings.cmake docs/ci.md", ".", "," },
-        { "cmake/BusterSettings.cmake build.sh", ".", ",build,build-pgo,selfhost," },
-        { "cmake/BusterStartOrder.txt", ".", ",build,build-pgo,selfhost," },
-        { "cmake/BusterSettings.cmake", "/nonexistent", ",build,build-pgo,selfhost," },
+        { "cmake/BusterSettings.cmake build.sh", ".", ",build," },
+        { "cmake/BusterStartOrder.txt", ".", ",build," },
+        { "cmake/BusterSettings.cmake", "/nonexistent", ",build," },
     };
     for (uint32_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); i += 1)
     {
@@ -3055,7 +2265,7 @@ static void changes_test_workflow(ChangesTest* test, Text workflow, const char* 
     for (uint32_t i = 0; i < read.count; i += 1)
     {
         Text name = read.items[i];
-        bool known = text_equal_c(name, "code") || text_equal_c(name, "measure") || text_equal_c(name, "auxiliary") || changes_fixed_index(name) >= 0 || changes_module_index(name) >= 0;
+        bool known = text_equal_c(name, "code") || text_equal_c(name, "measure") || text_equal_c(name, "auxiliary") || changes_fixed_index(name) >= 0;
         changes_expect(test, known, "the workflow reads an output the selector writes", name);
     }
     TextList declared = { 0 };
@@ -3064,10 +2274,6 @@ static void changes_test_workflow(ChangesTest* test, Text workflow, const char* 
     for (uint32_t i = 0; i < CHANGES_FIXED_COUNT; i += 1)
     {
         list_append(&written, text_c(changes_fixed_names[i]));
-    }
-    for (uint32_t i = 0; i < BUSTER_CHANGES_MODULE_COUNT; i += 1)
-    {
-        list_append(&written, text_c(changes_modules[i].name));
     }
     for (uint32_t i = 0; i < written.count; i += 1)
     {
@@ -3113,13 +2319,10 @@ static void changes_test_workflow(ChangesTest* test, Text workflow, const char* 
         for (uint32_t j = 0; j < all_gates.count; j += 1)
         {
             bool code_or_measure = text_equal_c(all_gates.items[j], "code") || text_equal_c(all_gates.items[j], "measure");
-            // This output is data for the comparison inside the step, not a condition that skips the step.
-            bool sqlite_data = text_equal_c(all_gates.items[j], "sqlite_stable") &&
-                               strstr(text_terminated(step->body), "SQLITE_EXPECT_STABLE: ${{ needs.changes.outputs.sqlite_stable }}") != NULL;
-            // So is the auxiliary list the aggregate's coverage step checks.
+            // The auxiliary list the aggregate's coverage step checks is data, not a condition that skips the step.
             bool auxiliary_data = text_equal_c(all_gates.items[j], "auxiliary") &&
                                   strstr(text_terminated(step->body), "AUXILIARY: ${{ needs.changes.outputs.auxiliary }}") != NULL;
-            changes_expect(test, code_or_measure || sqlite_data || auxiliary_data || list_contains(&gates, all_gates.items[j]) || strstr(text_terminated(step->body), text_concat(text_concat(text_c("needs.changes.outputs."), all_gates.items[j]), text_c(" == 'false'")).data) != NULL, "a gate the matcher reads", step->name);
+            changes_expect(test, code_or_measure || auxiliary_data || list_contains(&gates, all_gates.items[j]) || strstr(text_terminated(step->body), text_concat(text_concat(text_c("needs.changes.outputs."), all_gates.items[j]), text_c(" == 'false'")).data) != NULL, "a gate the matcher reads", step->name);
         }
         TextList names = { 0 };
         changes_scan_names(step->body, "contains(env.MEASURE, ',", true, ",')", &names);
@@ -3133,7 +2336,7 @@ static void changes_test_workflow(ChangesTest* test, Text workflow, const char* 
             changes_expect(test, changes_measures(&result, text_terminated(names.items[j])), "the edited step's benchmark runs", step->name);
         }
     }
-    changes_expect(test, gated >= 20, "the workflow has its gated steps", (Text){ 0 });
+    changes_expect(test, gated >= 4, "the workflow has its gated steps", (Text){ 0 });
 }
 
 // The workflow with each line that runs the command replaced by the template's lines, at its indentation, each `%`
@@ -3214,31 +2417,31 @@ static void changes_test_mutation(ChangesTest* test, Text workflow, const char* 
     for (uint32_t i = 0; i < sizeof(templates) / sizeof(templates[0]); i += 1)
     {
         uint32_t count = 0;
-        Text mutant = changes_replace_command(workflow, "./build/compiler benchmark-types", templates[i], &count);
-        changes_expect(test, count == 1 && strstr(text_terminated(mutant), "./build/compiler benchmark-types\n") != NULL, "the mutation replaces benchmark-types' command", text_c(templates[i]));
+        Text mutant = changes_replace_command(workflow, "./build/compiler benchmark-x86-semantics", templates[i], &count);
+        changes_expect(test, count == 1 && strstr(text_terminated(mutant), "./build/compiler benchmark-x86-semantics\n") != NULL, "the mutation replaces benchmark-x86-semantics' command", text_c(templates[i]));
         ChangesTest mutated = {
             .quiet = true,
         };
         changes_test_workflow(&mutated, mutant, root);
         changes_expect(test, mutated.failures != 0, "the workflow's checks refuse a benchmark's command that runs nothing", text_c(templates[i]));
         ChangesSteps steps = changes_split_steps(mutant);
-        const ChangesStep* step = changes_find_step(&steps, text_c("Benchmark-the-C-type-table"));
+        const ChangesStep* step = changes_find_step(&steps, text_c("Benchmark-the-x86-semantics"));
         TextList commands = { 0 };
         if (step != NULL)
         {
             changes_step_commands(step->body, &commands);
         }
-        changes_expect(test, step != NULL && !list_contains(&commands, text_c("types")), "the mutated step runs no benchmark-types", text_c(templates[i]));
+        changes_expect(test, step != NULL && !list_contains(&commands, text_c("x86-semantics")), "the mutated step runs no benchmark-x86-semantics", text_c(templates[i]));
     }
     // And the step's script replaced: the command in an `env:` value, or folded into an `echo`'s arguments.
     const char* scripts[] = {
-        "        env:\n          NOTE: |\n            ./build/compiler benchmark-types\n        run: echo \"benchmark disabled\"\n",
-        "        run: >-\n          echo benchmark-disabled\n          ./build/compiler benchmark-types\n",
+        "        env:\n          NOTE: |\n            ./build/compiler benchmark-x86-semantics\n        run: echo \"benchmark disabled\"\n",
+        "        run: >-\n          echo benchmark-disabled\n          ./build/compiler benchmark-x86-semantics\n",
     };
     for (uint32_t i = 0; i < sizeof(scripts) / sizeof(scripts[0]); i += 1)
     {
-        Text mutant = changes_replace_run(workflow, "      - name: Benchmark the C type table\n", "./build/compiler benchmark-types", scripts[i]);
-        changes_expect(test, mutant.length != 0, "the mutation replaces benchmark-types' step's script", text_c(scripts[i]));
+        Text mutant = changes_replace_run(workflow, "      - name: Benchmark the x86 semantics\n", "./build/compiler benchmark-x86-semantics", scripts[i]);
+        changes_expect(test, mutant.length != 0, "the mutation replaces benchmark-x86-semantics' step's script", text_c(scripts[i]));
         ChangesTest mutated = {
             .quiet = true,
         };
@@ -3247,8 +2450,8 @@ static void changes_test_mutation(ChangesTest* test, Text workflow, const char* 
     }
 }
 
-// Each module's and benchmark's alternatives must name a source that exists, and each unit must be a file: a pattern
-// that names nothing selects nothing.
+// Each benchmark's alternatives must name a source that exists, and each unit must be a file: a pattern that names
+// nothing selects nothing.
 static void changes_test_sources(ChangesTest* test, const char* root)
 {
     const char* directory = path_join(root, text_c("src/buster/compiler"));
@@ -3269,12 +2472,11 @@ static void changes_test_sources(ChangesTest* test, const char* root)
         closedir(listing);
     }
     changes_expect(test, sources.count > 100, "the sources", text_c(directory));
-    for (uint32_t i = 0; i < BUSTER_CHANGES_MODULE_COUNT + BUSTER_CHANGES_BENCHMARK_COUNT; i += 1)
+    for (uint32_t i = 0; i < BUSTER_CHANGES_BENCHMARK_COUNT; i += 1)
     {
-        bool module = i < BUSTER_CHANGES_MODULE_COUNT;
-        const char* name = module ? changes_modules[i].name : changes_benchmarks[i - BUSTER_CHANGES_MODULE_COUNT].name;
-        const char* unit = module ? NULL : changes_benchmarks[i - BUSTER_CHANGES_MODULE_COUNT].unit;
-        const char* patterns = module ? changes_modules[i].sources : changes_benchmarks[i - BUSTER_CHANGES_MODULE_COUNT].sources;
+        const char* name = changes_benchmarks[i].name;
+        const char* unit = changes_benchmarks[i].unit;
+        const char* patterns = changes_benchmarks[i].sources;
         if (unit != NULL)
         {
             changes_expect(test, regular_file(path_join(directory, text_c(unit))), "a benchmark's unit", text_c(unit));
@@ -3305,28 +2507,28 @@ static void changes_test_split(ChangesTest* test)
         "jobs:\n"
         "  test:\n"
         "    steps:\n"
-        "      - name: Benchmark the C++ lexer's (fast) path\n"
-        "        if: needs.changes.outputs.zen5 != 'false' || needs.changes.outputs.code == 'false'\n"
+        "      - name: Benchmark the C++ encoder's (fast) path\n"
+        "        if: needs.changes.outputs.x86_64 != 'false' || needs.changes.outputs.code == 'false'\n"
         "        run: |\n"
-        "          taskset -c 2 ./build/compiler benchmark-x86-zen5 --only vector\n"
-        "          ./build/compiler measure-x86-zen5\n"
+        "          taskset -c 2 ./build/compiler benchmark-x86-encoder --only vector\n"
+        "          ./build/compiler measure-x86-encoder\n"
         "      - uses: actions/checkout@v6\n"
         "        with:\n"
         "          path: x\n"
-        "      - name: Benchmark the C++ lexer's (fast) path\n"
+        "      - name: Benchmark the C++ encoder's (fast) path\n"
         "        run: echo again\n"
         "  # a comment at the jobs' level ends the step\n"
         "        trailing: not a step's\n";
     ChangesSteps steps = changes_split_steps(text_c(workflow));
     changes_expect(test, steps.count == 1, "one name, one step", (Text){ 0 });
-    changes_expect(test, steps.count == 1 && text_equal_c(steps.items[0].name, "Benchmark-the-C-lexer-s-fast-path"), "a step's name as awk's gsub writes it", steps.count == 1 ? steps.items[0].name : (Text){ 0 });
+    changes_expect(test, steps.count == 1 && text_equal_c(steps.items[0].name, "Benchmark-the-C-encoder-s-fast-path"), "a step's name as awk's gsub writes it", steps.count == 1 ? steps.items[0].name : (Text){ 0 });
     const char* body =
-        "      - name: Benchmark the C++ lexer's (fast) path\n"
-        "        if: needs.changes.outputs.zen5 != 'false' || needs.changes.outputs.code == 'false'\n"
+        "      - name: Benchmark the C++ encoder's (fast) path\n"
+        "        if: needs.changes.outputs.x86_64 != 'false' || needs.changes.outputs.code == 'false'\n"
         "        run: |\n"
-        "          taskset -c 2 ./build/compiler benchmark-x86-zen5 --only vector\n"
-        "          ./build/compiler measure-x86-zen5\n"
-        "      - name: Benchmark the C++ lexer's (fast) path\n"
+        "          taskset -c 2 ./build/compiler benchmark-x86-encoder --only vector\n"
+        "          ./build/compiler measure-x86-encoder\n"
+        "      - name: Benchmark the C++ encoder's (fast) path\n"
         "        run: echo again\n";
     changes_expect(test, steps.count == 1 && text_equal_c(steps.items[0].body, body), "a step's lines, both of its name's, to the next step or job", (Text){ 0 });
     TextList gates = { 0 };
@@ -3336,48 +2538,48 @@ static void changes_test_split(ChangesTest* test)
         changes_step_gates(steps.items[0].body, &gates);
         changes_step_commands(steps.items[0].body, &commands);
     }
-    changes_expect(test, gates.count == 1 && text_equal_c(gates.items[0], "zen5"), "a gate's name with a digit, and not an == gate", (Text){ 0 });
-    changes_expect(test, commands.count == 2 && text_equal_c(commands.items[0], "x86-zen5") && text_equal_c(commands.items[1], "x86-zen5"), "a step's commands", (Text){ 0 });
+    changes_expect(test, gates.count == 1 && text_equal_c(gates.items[0], "x86_64"), "a gate's name with a digit, and not an == gate", (Text){ 0 });
+    changes_expect(test, commands.count == 2 && text_equal_c(commands.items[0], "x86-encoder") && text_equal_c(commands.items[1], "x86-encoder"), "a step's commands", (Text){ 0 });
     // Commands at a line's start, after `run:` and `taskset -c`, and nothing that only spells one: a here-document's
     // body ends at its word alone after the block's indentation (and tabs, for `<<-`), not at one indented further.
     const char* lines =
         "      - name: Fixture\n"
         "        run: ./build/compiler benchmark-lanes\n"
-        "        run: taskset -c \"$cpu\" ./build/compiler benchmark-types --seed 1\n"
+        "        run: taskset -c \"$cpu\" ./build/compiler benchmark-import --seed 1\n"
         "        run: |\n"
-        "          ./build/compiler measure-x86-zen5 \\\n"
-        "          # ./build/compiler benchmark-ssa\n"
-        "          echo \"./build/compiler benchmark-ir\"\n"
-        "          run_it ./build/compiler benchmark-dataflow\n"
+        "          ./build/compiler measure-x86-encoder \\\n"
+        "          # ./build/compiler benchmark-debug\n"
+        "          echo \"./build/compiler benchmark-link\"\n"
+        "          run_it ./build/compiler benchmark-floors\n"
         "          \"$compiler\" benchmark-bind\n"
-        "          ./build/compiler benchmark-backend-x\n"
-        "          ./build/compiler benchmark-parser;\n"
+        "          ./build/compiler benchmark-assembler-x\n"
+        "          ./build/compiler benchmark-executable;\n"
         "          ./build/compiler benchmark-\n"
         "          cat <<'EOF'\n"
-        "          ./build/compiler benchmark-ssa\n"
+        "          ./build/compiler benchmark-debug\n"
         "          EOF\n"
         "          test \"$(tr ',' '\\n' <<< \"$cpus\" | wc -l)\" -ge 8\n"
-        "          ./build/compiler measure-tier1-model\n"
+        "          ./build/compiler measure-x86-model\n"
         "          cat <<'EOF'\n"
         "            EOF\n"
-        "          ./build/compiler benchmark-types\n"
+        "          ./build/compiler benchmark-import\n"
         "          EOF \n"
-        "          ./build/compiler benchmark-types\n"
+        "          ./build/compiler benchmark-import\n"
         "          EOF\n"
         "          ./build/compiler parallel <<-TESTS && cat << \"MORE\"\n"
-        "          \t./build/compiler benchmark-ir\n"
+        "          \t./build/compiler benchmark-link\n"
         "          \tTESTS\n"
-        "          ./build/compiler benchmark-dataflow\n"
+        "          ./build/compiler benchmark-floors\n"
         "           MORE\n"
         "          \tMORE\n"
-        "          ./build/compiler benchmark-ssa\n"
+        "          ./build/compiler benchmark-debug\n"
         "          MORE\n"
         "\n"
         "          ./build/compiler benchmark-bind <<EOF\n"
-        "          ./build/compiler benchmark-lexer\n";
+        "          ./build/compiler benchmark-object-writer\n";
     TextList spelled = { 0 };
     changes_step_commands(text_c(lines), &spelled);
-    const char* expected[] = { "lanes", "types", "x86-zen5", "backend-x", "tier1-model", "bind" };
+    const char* expected[] = { "lanes", "import", "x86-encoder", "assembler-x", "x86-model", "bind" };
     bool same = spelled.count == sizeof(expected) / sizeof(expected[0]);
     for (uint32_t i = 0; i < spelled.count && same; i += 1)
     {
@@ -3389,7 +2591,7 @@ static void changes_test_split(ChangesTest* test)
         "      - name: Fixture\n"
         "        run: cat <<EOF\n"
         "          EOF\n"
-        "          ./build/compiler benchmark-ssa\n";
+        "          ./build/compiler benchmark-debug\n";
     TextList unended = { 0 };
     changes_step_commands(text_c(plain), &unended);
     changes_expect(test, unended.count == 0, "a here-document outside a block runs to the step's end", (Text){ 0 });
@@ -3398,14 +2600,14 @@ static void changes_test_split(ChangesTest* test)
         "      - name: Fixture\n"
         "        env:\n"
         "          NOTE: |\n"
-        "            ./build/compiler benchmark-types\n"
-        "          run: ./build/compiler benchmark-ssa\n"
+        "            ./build/compiler benchmark-import\n"
+        "          run: ./build/compiler benchmark-debug\n"
         "        with:\n"
         "          run: |\n"
-        "            ./build/compiler benchmark-ir\n"
+        "            ./build/compiler benchmark-link\n"
         "        run: >-\n"
         "          echo benchmark-disabled\n"
-        "          ./build/compiler benchmark-types\n"
+        "          ./build/compiler benchmark-import\n"
         "        run: |2\n"
         "          ./build/compiler benchmark-bind\n"
         "        run: |\n"
@@ -3413,38 +2615,38 @@ static void changes_test_split(ChangesTest* test)
         "          ./build/compiler benchmark-lanes\n"
         "        env:\n"
         "          NOTE: |\n"
-        "            ./build/compiler benchmark-dataflow\n";
+        "            ./build/compiler benchmark-floors\n";
     // Lines in quotes that lines before them opened, or joined to the line before, are arguments, not commands.
     const char* quoted =
         "      - name: Fixture\n"
         "        run: |\n"
         "          echo \"\n"
-        "          ./build/compiler benchmark-types\n"
+        "          ./build/compiler benchmark-import\n"
         "          \"\n"
         "          echo 'it'\"'\"'s\n"
-        "          ./build/compiler benchmark-ssa\n"
+        "          ./build/compiler benchmark-debug\n"
         "          '\n"
         "          echo $'a\\'\n"
-        "          ./build/compiler benchmark-ir\n"
+        "          ./build/compiler benchmark-link\n"
         "          '\n"
         "          x=`\n"
-        "          ./build/compiler benchmark-dataflow\n"
+        "          ./build/compiler benchmark-floors\n"
         "          `\n"
         "          echo done \\\n"
         "          ./build/compiler benchmark-bind\n"
         "          echo \"a \\\" # b\"; echo it\\'s # don't\n"
         "          ./build/compiler benchmark-lanes\n"
         "          echo 'a\\\n"
-        "          ./build/compiler benchmark-backend\n"
+        "          ./build/compiler benchmark-assembler\n"
         "          '\n"
         "          args=(\n"
-        "            ./build/compiler benchmark-ir\n"
+        "            ./build/compiler benchmark-link\n"
         "          )\n"
         "          x=$( (\n"
-        "          ./build/compiler benchmark-dataflow\n"
+        "          ./build/compiler benchmark-floors\n"
         "          ) )\n"
         "          f() { echo \"(\"; }; y=$((1 + (2)))\n"
-        "          ./build/compiler benchmark-types\n";
+        "          ./build/compiler benchmark-import\n";
     // A `case` pattern's `)` closes no parenthesis: the array after it must not seem to close it, so nothing after it
     // counts (#471's review).
     const char* patterns =
@@ -3454,18 +2656,18 @@ static void changes_test_split(ChangesTest* test)
         "          case yes in\n"
         "            yes)\n"
         "              args=(\n"
-        "                ./build/compiler benchmark-types\n"
+        "                ./build/compiler benchmark-import\n"
         "              )\n"
         "              printf '%s\\n' \"${args[@]}\"\n"
         "              ;;\n"
         "          esac\n"
-        "          ./build/compiler benchmark-ssa\n";
+        "          ./build/compiler benchmark-debug\n";
     TextList cases = { 0 };
     changes_step_commands(text_c(patterns), &cases);
     changes_expect(test, cases.count == 1 && text_equal_c(cases.items[0], "lanes"), "nothing after a case pattern's unmatched parenthesis", (Text){ 0 });
     TextList arguments = { 0 };
     changes_step_commands(text_c(quoted), &arguments);
-    changes_expect(test, arguments.count == 2 && text_equal_c(arguments.items[0], "lanes") && text_equal_c(arguments.items[1], "types"), "the lines the shell starts commands on, not quoted or joined ones", (Text){ 0 });
+    changes_expect(test, arguments.count == 2 && text_equal_c(arguments.items[0], "lanes") && text_equal_c(arguments.items[1], "import"), "the lines the shell starts commands on, not quoted or joined ones", (Text){ 0 });
     TextList scripts = { 0 };
     changes_step_commands(text_c(values), &scripts);
     changes_expect(test, scripts.count == 1 && text_equal_c(scripts.items[0], "lanes"), "the run key's script alone, to the next key", (Text){ 0 });
@@ -3730,13 +2932,11 @@ static bool changes_campaign_policy(Text workflow, Text inventory)
     const ChangesStep* capture = changes_find_step(&preparation_steps, text_c("Capture-hosted-and-host-built-compiler-behavior-under-the-existing-lock"));
     const ChangesStep* upload = changes_find_step(&preparation_steps, text_c("Preserve-complete-or-interrupted-bundle-qualification-evidence"));
     const ChangesStep* cleanup = changes_find_step(&preparation_steps, text_c("Remove-this-job-s-installed-measurement-bundle"));
-    const ChangesStep* raddebugger = changes_find_step(&preparation_steps, text_c("Fetch-the-RAD-Debugger-s-sources-at-their-pinned-commit"));
     const char* download_body = download != NULL ? text_terminated(download->body) : "";
     const char* install_body = install != NULL ? text_terminated(install->body) : "";
     const char* capture_body = capture != NULL ? text_terminated(capture->body) : "";
     const char* upload_body = upload != NULL ? text_terminated(upload->body) : "";
     const char* cleanup_body = cleanup != NULL ? text_terminated(cleanup->body) : "";
-    const char* raddebugger_body = raddebugger != NULL ? text_terminated(raddebugger->body) : "";
     const char* bundle_report = text_terminated(changes_campaign_job(workflow, "zen5-bundle-report"));
     valid = valid && strstr(preparation, "      bundle_capture_digest: ${{ steps.zen5_capture.outputs.capture_digest }}\n") != NULL;
     valid = valid && strstr(download_body, "        if: needs.evidence.outputs.bundle == 'qualify' || (env.BUSTER_CAMPAIGN_BUNDLE == 'yes' && steps.campaign_tree.outputs.prepare != 'false')\n        timeout-minutes: 4\n") != NULL;
@@ -3758,8 +2958,6 @@ static bool changes_campaign_policy(Text workflow, Text inventory)
     valid = valid && strstr(upload_body, "          path: ${{ runner.temp }}/zen5-qualification-record/\n") != NULL;
     valid = valid && strstr(cleanup_body, "        if: ${{ always() && needs.evidence.outputs.bundle != 'host' }}\n") != NULL;
     valid = valid && strstr(cleanup_body, "        run: rm -rf -- \"$RUNNER_TEMP/zen5-installed\" \"$RUNNER_TEMP/zen5-download\"\n") != NULL;
-    valid = valid && strstr(raddebugger_body, "        if: steps.campaign_tree.outputs.prepare != 'false' && env.BUSTER_CAMPAIGN_BUNDLE != 'yes'\n") != NULL;
-    valid = valid && strstr(raddebugger_body, "        shell: bash tools/ci/campaign-step.sh {0}\n") != NULL;
     valid = valid && strstr(bundle_report, "    needs: [benchmark-prepare, prepare-zen5]\n") != NULL;
     valid = valid && strstr(bundle_report, "          BUSTER_QUALIFICATION_DIGEST: ${{ needs.benchmark-prepare.outputs.bundle_capture_digest }}\n") != NULL;
     TextList early = { 0 };
@@ -3817,7 +3015,7 @@ static bool changes_campaign_policy(Text workflow, Text inventory)
         assigned += strstr(text_terminated(steps.items[i].body), "          BUSTER_CAMPAIGN_CASE:") != NULL ? 1 : 0;
     }
     // The full inventory is deliberately explicit: adding or removing a case updates this contract and its review.
-    valid = valid && cases == 73 && assigned == cases && groups.count == 10;
+    valid = valid && cases == 17 && assigned == cases && groups.count == 3;
     return valid;
 }
 
@@ -3839,9 +3037,9 @@ static void changes_test_campaign_policy(ChangesTest* test, Text workflow, const
         { "          BOUND=$((JOB_MINUTES + 5))\n", "          BOUND=1\n" },
         { "    if: ${{ !cancelled() && needs.benchmark-prepare.result == 'success' }}\n", "    if: always()\n" },
         { "steps.campaign_begin.outputs.run == 'true' && matrix.block == 'machine'", "matrix.block == 'machine'" },
-        { "          BUSTER_CAMPAIGN_CASE: c001\n", "          BUSTER_CAMPAIGN_CASE: c002\n" },
-        { "        id: c050\n", "        id: c050\n        continue-on-error: true\n" },
-        { "        shell: bash tools/ci/campaign-step.sh {0}\n        run: |\n          # Pin to one permitted CPU", "        shell: bash\n        run: |\n          # Pin to one permitted CPU" },
+        { "          BUSTER_CAMPAIGN_CASE: c007\n", "          BUSTER_CAMPAIGN_CASE: c008\n" },
+        { "        id: c012\n", "        id: c012\n        continue-on-error: true\n" },
+        { "        shell: bash tools/ci/campaign-step.sh {0}\n        run: |\n          cpu=\"$(awk", "        shell: bash\n        run: |\n          cpu=\"$(awk" },
         { "        id: campaign_finish\n        if: always()\n", "        id: campaign_finish\n        if: success()\n" },
         { "          if [ \"$BUSTER_CAMPAIGN_CHECKOUT\" = success ]; then\n", "          if true; then\n" },
         { "    needs: [changes, evidence, benchmark-prepare, benchmark-blocks]\n", "    needs: [changes, evidence, benchmark-prepare]\n" },
@@ -3860,8 +3058,6 @@ static void changes_test_campaign_policy(ChangesTest* test, Text workflow, const
         { "        run: bash tools/ci/zen5-qualify.sh capture \"$BUNDLE\" \"$CAPTURE\"\n", "        run: bash tools/ci/zen5-qualify.sh capture \"$BUNDLE\" \"$RUNNER_TEMP/zen5-qualification-record\"\n" },
         { "          path: ${{ runner.temp }}/zen5-qualification-record/\n", "          path: ${{ runner.temp }}/campaign-capture/\n" },
         { "      - name: Remove this job's installed measurement bundle\n", "      - name: Removed bundle cleanup\n" },
-        { "      - name: Fetch the RAD Debugger's sources at their pinned commit\n        if: steps.campaign_tree.outputs.prepare != 'false' && env.BUSTER_CAMPAIGN_BUNDLE != 'yes'\n", "      - name: Fetch the RAD Debugger's sources at their pinned commit\n        if: true\n" },
-        { "        shell: bash tools/ci/campaign-step.sh {0}\n        run: bash tools/ci/fetch-raddebugger.sh", "        shell: bash\n        run: bash tools/ci/fetch-raddebugger.sh" },
         { "    needs: [benchmark-prepare, prepare-zen5]\n", "    needs: [benchmarks, prepare-zen5]\n" },
         { "          BUSTER_QUALIFICATION_DIGEST: ${{ needs.benchmark-prepare.outputs.bundle_capture_digest }}\n", "          BUSTER_QUALIFICATION_DIGEST: ${{ needs.benchmarks.outputs.bundle_capture_digest }}\n" },
     };
@@ -3901,7 +3097,7 @@ static bool changes_main_policy(Text workflow)
         { 6, "        run: bash tools/ci/nightly.sh coverage \"$RUNNER_TEMP/coverage\"" },
         { 6, "          COVERAGE_RESULT: ${{ steps.coverage.outcome }}" },
         { 6, "          AUXILIARY: ${{ needs.changes.outputs.auxiliary }}" },
-        { 6, "    needs: [changes, evidence, glue, analyze, policy, test, fuzz, benchmarks, auxiliary-build, auxiliary-build-pgo, auxiliary-selfhost]" },
+        { 6, "    needs: [changes, evidence, glue, analyze, policy, test, fuzz, benchmarks, auxiliary-build]" },
         { 6, "          GLUE_RESULT: ${{ needs.glue.result }}" },
         { 6, "          ANALYZER_RESULT: ${{ needs.analyze.result }}" },
         { 11, "    name: Clang Static Analyzer" },
@@ -3912,19 +3108,12 @@ static bool changes_main_policy(Text workflow)
         // the aggregate requires them (tools/ci/qualification.c's qualification_evidence).
         { 3, "    name: CI glue fixtures" },
         { 3, "    if: github.event_name == 'pull_request' || github.event_name == 'merge_group'" },
-        // Each auxiliary workflow by its job (7 build, 8 selfhost, 10 build-pgo); the two whose jobs
-        // draw AVX-512 runners (drawn.yml, #2924) grant the draws' job reads.
+        // The auxiliary workflow by its job (7 build), whose job draws AVX-512 runners (drawn.yml, #2924) and grants
+        // the draws' job reads.
         { 7, "    uses: ./.github/workflows/build.yml" },
         { 7, "    if: ${{ !cancelled() && github.event_name == 'merge_group' && needs.policy.result == 'success' && needs.changes.result == 'success' && contains(needs.changes.outputs.auxiliary, ',build,') }}" },
         { 7, "    needs: [changes, policy]" },
         { 7, "      actions: read" },
-        { 10, "    uses: ./.github/workflows/build-pgo.yml" },
-        { 10, "    if: ${{ !cancelled() && github.event_name == 'merge_group' && needs.policy.result == 'success' && needs.changes.result == 'success' && contains(needs.changes.outputs.auxiliary, ',build-pgo,') }}" },
-        { 10, "    needs: [changes, policy]" },
-        { 8, "    uses: ./.github/workflows/selfhost.yml" },
-        { 8, "    if: ${{ !cancelled() && github.event_name == 'merge_group' && needs.policy.result == 'success' && needs.changes.result == 'success' && contains(needs.changes.outputs.auxiliary, ',selfhost,') }}" },
-        { 8, "    needs: [changes, policy]" },
-        { 8, "      actions: read" },
         { 4, "    needs: [changes, evidence]" },
         { 4, "    if: ${{ !cancelled() && github.repository_id == '1421805693' && needs.evidence.result == 'success' && needs.evidence.outputs.hosted == 'run' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) }}" },
         { 4, "    uses: ./.github/workflows/prepare-hosted-tools.yml" },
@@ -3993,7 +3182,7 @@ static bool changes_main_policy(Text workflow)
             }
             else if (section == 3 && indent == 2)
             {
-                job = text_equal_c(line, "  test:") ? 1 : text_equal_c(line, "  fuzz:") ? 2 : text_equal_c(line, "  prepare-hosted-tools:") ? 4 : text_equal_c(line, "  changes:") ? 5 : text_equal_c(line, "  qualification:") ? 6 : text_equal_c(line, "  auxiliary-build:") ? 7 : text_equal_c(line, "  auxiliary-selfhost:") ? 8 : text_equal_c(line, "  auxiliary-build-pgo:") ? 10 : text_equal_c(line, "  analyze:") ? 11 : 3;
+                job = text_equal_c(line, "  test:") ? 1 : text_equal_c(line, "  fuzz:") ? 2 : text_equal_c(line, "  prepare-hosted-tools:") ? 4 : text_equal_c(line, "  changes:") ? 5 : text_equal_c(line, "  qualification:") ? 6 : text_equal_c(line, "  auxiliary-build:") ? 7 : text_equal_c(line, "  analyze:") ? 11 : 3;
             }
             const uint32_t current = section == 2 ? 0 : section == 3 ? job : 3;
             for (uint32_t i = 0; i < sizeof(required) / sizeof(required[0]); i += 1)
@@ -4128,10 +3317,10 @@ static void changes_test_main_policy(ChangesTest* test, Text workflow)
         { "  changes:", "          if [ \"$GITHUB_EVENT_NAME\" = merge_group ]; then", "          if false; then", "a candidate decided by its change alone" },
         { "  changes:", "--event merge_group --files", "--event push --files", "a candidate decided as a push" },
         { "  changes:", "      auxiliary: ${{ steps.files.outputs.auxiliary }}\n", "", "a candidate's auxiliary list dropped" },
-        { "  auxiliary-selfhost:", "contains(needs.changes.outputs.auxiliary, ',selfhost,')", "false", "an auxiliary workflow never called" },
-        { "  auxiliary-build:", "    uses: ./.github/workflows/build.yml", "    uses: ./.github/workflows/build-pgo.yml", "an auxiliary workflow called for another" },
+        { "  auxiliary-build:", "contains(needs.changes.outputs.auxiliary, ',build,')", "false", "an auxiliary workflow never called" },
+        { "  auxiliary-build:", "    uses: ./.github/workflows/build.yml", "    uses: ./.github/workflows/drawn.yml", "an auxiliary workflow called for another" },
         { "  auxiliary-build:", "github.event_name == 'merge_group' && ", "", "an auxiliary workflow called on every event" },
-        { "  qualification:", ", auxiliary-build-pgo, ", ", ", "the aggregate doesn't wait for an auxiliary workflow" },
+        { "  qualification:", ", benchmarks, auxiliary-build]", ", benchmarks]", "the aggregate doesn't wait for an auxiliary workflow" },
         { "  qualification:", "          AUXILIARY: ${{ needs.changes.outputs.auxiliary }}\n", "", "a candidate's auxiliary workflows unchecked" },
         { "  qualification:", ", glue, ", ", ", "the aggregate doesn't wait for the CI glue's fixtures" },
         { "  qualification:", "          GLUE_RESULT: ${{ needs.glue.result }}\n", "", "the aggregate ignores the CI glue's fixtures" },
@@ -4174,7 +3363,6 @@ static void changes_test_main_policy(ChangesTest* test, Text workflow)
         { "  fuzz:", "    uses: ./.github/workflows/drawn.yml", "    uses: ./.github/workflows/absent.yml", "missing fuzz workflow" },
         { "  fuzz:", "      hosted-tools: ${{ needs.prepare-hosted-tools.outputs.artifact-name }}", "      hosted-tools: ''", "fuzzing without the verified preparation" },
         { "  fuzz:", "      actions: read\n", "", "fuzz draws that can't read the run's jobs" },
-        { "  auxiliary-selfhost:", "      actions: read\n", "      actions: none\n", "auxiliary draws that can't read the run's jobs" },
         { "  auxiliary-build:", "      actions: read\n", "", "the build's regressions' draws that can't read the run's jobs" },
     };
     const char* original = text_terminated(workflow);
@@ -4482,115 +3670,6 @@ static uint32_t changes_count(const char* text, const char* needle)
     return count;
 }
 
-// The SQLite signal is correctness evidence for the tested merge, including hotfix queue entries without PR
-// qualification. Pin its complete route: the hosted outputs, the vector caller, both parents, and both object
-// compiles on plain item n2. Neither a missing comparison nor a comparison of the base with itself may qualify it.
-static bool changes_sqlite_policy(Text workflow, Text row)
-{
-    static const struct
-    {
-        uint32_t job;
-        const char* line;
-    } caller[] = {
-        { 1, "      sqlite_compare: ${{ steps.files.outputs.sqlite_compare }}" },
-        { 1, "      sqlite_stable: ${{ steps.files.outputs.sqlite_stable }}" },
-        { 2, "      compare-sqlite: ${{ matrix.host_arch == 'vector' && (github.event_name == 'pull_request' || github.event_name == 'merge_group') && needs.changes.outputs.sqlite_compare != 'false' }}" },
-        { 2, "      sqlite-stable: ${{ needs.changes.outputs.sqlite_stable == 'true' }}" },
-    };
-    bool seen[sizeof(caller) / sizeof(caller[0])] = { false };
-    uint32_t job = 0;
-    size_t offset = 0;
-    Text line;
-    while (text_next_line(workflow, &offset, &line))
-    {
-        if (line.length > 2 && line.data[0] == ' ' && line.data[1] == ' ' && line.data[2] != ' ' && line.data[2] != '#')
-        {
-            job = text_equal_c(line, "  changes:") ? 1 : text_equal_c(line, "  test:") ? 2 : 0;
-        }
-        for (uint32_t i = 0; i < sizeof(caller) / sizeof(caller[0]); i += 1)
-        {
-            seen[i] |= job == caller[i].job && text_equal_c(line, caller[i].line);
-        }
-    }
-    bool valid = true;
-    for (uint32_t i = 0; i < sizeof(caller) / sizeof(caller[0]); i += 1)
-    {
-        valid = valid && seen[i];
-    }
-    static const char* const names[] = {
-        "      - name: Check out triggering commit",
-        "      - name: Build the tested merge's base for the SQLite object comparison",
-        "      - name: Compare the tested merge's frozen sqlite3.c object against its base",
-    };
-    const ChangesSteps steps = changes_split_steps(row);
-    const char* bodies[sizeof(names) / sizeof(names[0])];
-    for (uint32_t i = 0; i < sizeof(names) / sizeof(names[0]); i += 1)
-    {
-        const ChangesStep* step = changes_find_step(&steps, changes_step_name(text_c(names[i])));
-        bodies[i] = step != NULL ? text_terminated(step->body) : "";
-        valid = valid && changes_count(bodies[i], names[i]) == 1 && strstr(bodies[i], "\n        continue-on-error:") == NULL;
-    }
-    static const struct
-    {
-        uint32_t step;
-        const char* text;
-    } required[] = {
-        { 0, "\n        if: env.BUSTER_SHARD != ''\n" },
-        { 0, "\n          ref: ${{ github.sha }}\n" },
-        { 0, "\n          fetch-depth: ${{ ((inputs.compare-sqlite && env.BUSTER_VECTOR_ITEM == 'n2') || (inputs.host_arch == 'vector' && env.BUSTER_VECTOR_ITEM == 'n4' && (github.event_name == 'pull_request' || github.event_name == 'merge_group'))) && 2 || 1 }}\n" },
-        { 1, "\n        if: inputs.compare-sqlite && inputs.host_arch == 'vector' && env.BUSTER_VECTOR_ITEM == 'n2'\n        run: |\n" },
-        { 1, "\n          if ! base=\"$(git rev-parse --verify 'HEAD^1^{commit}')\" ||\n             ! git rev-parse --verify 'HEAD^2^{commit}' >/dev/null; then\n" },
-        { 1, "\n            printf '%s\\n' '::error::The SQLite comparison needs both parents of the checked-out merge.'\n            exit 1\n          fi\n" },
-        { 1, "\n          git worktree add --detach \"$RUNNER_TEMP/sqlite-base\" \"$base\"\n          cd \"$RUNNER_TEMP/sqlite-base\"\n          ./build.sh --config Release --jobs \"$(nproc)\"\n" },
-        { 2, "\n        if: inputs.compare-sqlite && inputs.host_arch == 'vector' && env.BUSTER_VECTOR_ITEM == 'n2'\n        env:\n          SQLITE_EXPECT_STABLE: ${{ inputs.sqlite-stable }}\n        run: |\n" },
-        { 2, "\n          sqlite=\"$BUSTER_CORPUS/sqlite\"\n          options=(-c -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_THREADSAFE=0 -DSQLITE_ENABLE_MEMSYS5 -DSQLITE_ENABLE_RTREE \"-I$sqlite\" \"$sqlite/sqlite3.c\")\n" },
-        { 2, "\n          \"$RUNNER_TEMP/sqlite-base/build/compiler\" --tape \"${options[@]}\" -o \"$RUNNER_TEMP/base-sqlite.o\"\n          \"$BUSTER_COMPILER\" \"${options[@]}\" -o \"$RUNNER_TEMP/pr-sqlite.o\"\n          bash tools/ci/compare-sqlite-objects.sh \"$RUNNER_TEMP/base-sqlite.o\" \"$RUNNER_TEMP/pr-sqlite.o\" \"$SQLITE_EXPECT_STABLE\"\n" },
-    };
-    for (uint32_t i = 0; i < sizeof(required) / sizeof(required[0]); i += 1)
-    {
-        valid = valid && strstr(bodies[required[i].step], required[i].text) != NULL;
-    }
-    return valid;
-}
-
-static void changes_test_sqlite_policy(ChangesTest* test, Text workflow, Text row)
-{
-    changes_expect(test, changes_sqlite_policy(workflow, row), "SQLite policy: each selected PR and queue merge compares its own objects once", (Text){ 0 });
-    static const struct
-    {
-        bool row;
-        const char* section;
-        const char* before;
-        const char* after;
-        const char* name;
-    } mutants[] = {
-        { false, "\n  changes:\n", "      sqlite_compare: ${{ steps.files.outputs.sqlite_compare }}\n", "", "missing comparison output" },
-        { false, "\n  test:\n", "matrix.host_arch == 'vector' && (github.event_name == 'pull_request' || github.event_name == 'merge_group') && needs.changes.outputs.sqlite_compare != 'false'", "false", "no hosted comparison" },
-        { false, "\n  test:\n", "(github.event_name == 'pull_request' || github.event_name == 'merge_group') && needs.changes.outputs.sqlite_compare", "github.event_name == 'pull_request' && needs.changes.outputs.sqlite_compare", "queue candidates omitted" },
-        { false, "\n  test:\n", "matrix.host_arch == 'vector' && (github.event_name", "(github.event_name", "comparison duplicated on the native row" },
-        { false, "\n  test:\n", "needs.changes.outputs.sqlite_compare != 'false'", "needs.changes.outputs.checker != 'false'", "queue's suppressed hardware gate reused" },
-        { false, "\n  test:\n", "      sqlite-stable: ${{ needs.changes.outputs.sqlite_stable == 'true' }}", "      sqlite-stable: false", "diagnostic-only identity rule discarded" },
-        { true, "      - name: Check out triggering commit\n", "          fetch-depth: ${{ ((inputs.compare-sqlite && env.BUSTER_VECTOR_ITEM == 'n2') || (inputs.host_arch == 'vector' && env.BUSTER_VECTOR_ITEM == 'n4' && (github.event_name == 'pull_request' || github.event_name == 'merge_group'))) && 2 || 1 }}", "          fetch-depth: 1", "merge parents unavailable" },
-        { true, "      - name: Build the tested merge's base for the SQLite object comparison\n", "inputs.compare-sqlite && inputs.host_arch == 'vector' && env.BUSTER_VECTOR_ITEM == 'n2'", "false", "base build skipped" },
-        { true, "      - name: Build the tested merge's base for the SQLite object comparison\n", "'HEAD^1^{commit}'", "'origin/main^{commit}'", "moving base used" },
-        { true, "      - name: Build the tested merge's base for the SQLite object comparison\n", "             ! git rev-parse --verify 'HEAD^2^{commit}' >/dev/null; then", "             false; then", "non-merge accepted" },
-        { true, "      - name: Build the tested merge's base for the SQLite object comparison\n", "          ./build.sh --config Release --jobs \"$(nproc)\"\n", "", "base compiler never built" },
-        { true, "      - name: Compare the tested merge's frozen sqlite3.c object against its base\n", "inputs.compare-sqlite && inputs.host_arch == 'vector' && env.BUSTER_VECTOR_ITEM == 'n2'", "inputs.compare-sqlite && env.BUSTER_VECTOR_ITEM == 'n2'", "non-vector consumer admitted" },
-        { true, "      - name: Compare the tested merge's frozen sqlite3.c object against its base\n", "env.BUSTER_VECTOR_ITEM == 'n2'", "env.BUSTER_VECTOR_ITEM == 'n1'", "comparison moved away from its base build" },
-        { true, "      - name: Compare the tested merge's frozen sqlite3.c object against its base\n", "        env:\n", "        continue-on-error: true\n        env:\n", "failed comparison ignored" },
-        { true, "      - name: Compare the tested merge's frozen sqlite3.c object against its base\n", "          SQLITE_EXPECT_STABLE: ${{ inputs.sqlite-stable }}", "          SQLITE_EXPECT_STABLE: false", "consumer discards identity policy" },
-        { true, "      - name: Compare the tested merge's frozen sqlite3.c object against its base\n", "          \"$BUSTER_COMPILER\" \"${options[@]}\" -o \"$RUNNER_TEMP/pr-sqlite.o\"", "          \"$RUNNER_TEMP/sqlite-base/build/compiler\" \"${options[@]}\" -o \"$RUNNER_TEMP/pr-sqlite.o\"", "base compared with itself" },
-        { true, "      - name: Compare the tested merge's frozen sqlite3.c object against its base\n", "          bash tools/ci/compare-sqlite-objects.sh \"$RUNNER_TEMP/base-sqlite.o\" \"$RUNNER_TEMP/pr-sqlite.o\" \"$SQLITE_EXPECT_STABLE\"\n", "          true\n", "objects never compared" },
-    };
-    for (uint32_t i = 0; i < sizeof(mutants) / sizeof(mutants[0]); i += 1)
-    {
-        bool found = false;
-        const Text changed = changes_mutant(mutants[i].row ? row : workflow, mutants[i].section, mutants[i].before, mutants[i].after, &found);
-        const bool valid = changes_sqlite_policy(mutants[i].row ? workflow : changed, mutants[i].row ? changed : row);
-        changes_expect(test, found && !valid, "SQLite policy rejects lost or mismatched integration evidence", text_c(mutants[i].name));
-    }
-}
-
 // A drawn workflow's draws (tools/ci/vector-draw.sh; docs/ci.md, "The vector row"): the hosted correctness rows'
 // (hosted-correctness.yml) and the AVX-512 jobs' (drawn.yml, #2924) alike. Its candidates fetch the draw's script and
 // probe from this commit first, then probe (`vector-draw.sh probe`), publish the verdict, take only what their draw's
@@ -4741,7 +3820,7 @@ static bool changes_vector_policy(Text row, Text host_isa, Text settings, Text p
         "\n      - name: Record that the vector builder has finished publishing\n        if: ${{ always() && inputs.host_arch == 'vector' && env.BUSTER_VECTOR_BUILDER == '1' }}\n",
         "\n          name: ${{ steps.probe.outputs.prefix }}-builder-${{ env.BUSTER_SANITIZER }}-ended\n          path: ${{ runner.temp }}/vector-draw/record\n          overwrite: false\n",
         "\n          if [ \"$path\" != vector ]; then\n",
-        "\n        run: bash tools/ci/vector-kernels.sh src/buster/compiler/x86_64_encoder.c \"$RUNNER_TEMP/vector-draw\"\n",
+        "\n        run: bash tools/ci/vector-kernels.sh \"$RUNNER_TEMP/vector-draw\"\n",
         "\n        if: inputs.host_arch == 'vector' && env.BUSTER_VECTOR_ITEM == 'n1'\n        run: bash tests/ci/vector-seeds.sh\n",
     };
     for (uint32_t i = 0; i < sizeof(required) / sizeof(required[0]); i += 1)
@@ -4861,10 +3940,11 @@ static const char* changes_step_holding(const char* after, const char* name, con
 // take's count (#4618); and every draw and collector of a job fails fast where its job's workflow did; each job's own steps,
 // between the draw's record and the item's evidence, run only for a candidate that took an item; and its ledgers and
 // verdict are the job's row's. The fuzz row's item runs the three campaigns in one tree for the explicit vector target,
-// in order, between the sanitizers' fatal policy with its detectors' proofs and the audit of every report: the frontend
-// (fuzz.c), the ELF import's override (entry_override.c) and the crash-replay proof (entry_probe.c), each built on its
-// own entry, a later one's build compiling main.c alone; the two fuzzing campaigns with seed 133, the bounded inputs
-// (100,000 on a schedule or dispatch), the dictionary and the seeds; the proof with its planted abort, its one crash
+// in order, between the sanitizers' fatal policy with its detectors' proofs and the audit of every report: the
+// assembler (fuzz.c), the ELF import's override (entry_override.c) and the crash-replay proof (entry_probe.c), each built
+// on its own entry and checked to run an ordinary command, a later one's build compiling main.c alone; the two fuzzing
+// campaigns with seed 133, the bounded inputs (100,000 on a schedule or dispatch) and the seeds; the proof with its
+// planted abort, its one crash
 // input and its exact replay; a later campaign once the tree is built, after an earlier one's failure too but in a
 // pull request's or merge-queue candidate's job, which fails fast. Every run keeps the campaigns' records, a failed one
 // alone the executables.
@@ -4891,27 +3971,27 @@ static bool changes_drawn_policy(Text drawn, Text script)
     // The fuzz campaigns, in their order: each step holds what it must.
     static const char* const policy[] = { "\n          bash tools/ci/sanitizers.sh configure \"$RUNNER_TEMP/sanitizer-reports\"\n",
                                           "\n          bash tools/ci/sanitizers.sh probe \"$RUNNER_TEMP/sanitizer-probes\"\n", NULL };
-    static const char* const frontend_build[] = {
+    static const char* const assembler_build[] = {
         "\n        if: env.BUSTER_SHARD != '' && inputs.row == 'fuzz'\n",
-        "\n          BUSTER_FUZZ_CAMPAIGN: frontend\n          BUSTER_FUZZ_ENTRY: src/buster/compiler/fuzz.c\n",
+        "\n          BUSTER_FUZZ_CAMPAIGN: assembler\n          BUSTER_FUZZ_ENTRY: src/buster/compiler/fuzz.c\n",
         "\n        run: &fuzz-build |\n",
-        "\n          \"$compiler\" -fsyntax-only tests/fuzz/corpus/basic.c\n",
-        "if [ \"$BUSTER_FUZZ_CAMPAIGN\" != frontend ] && ! grep -Eq '^build\\.sh: Release: 1 units compiled, ' \"$campaign/build.log\"; then\n",
+        "\n          \"$compiler\" assemble -o \"$campaign/sum.o\" examples/assembler/sum.s\n",
+        "if [ \"$BUSTER_FUZZ_CAMPAIGN\" != assembler ] && ! grep -Eq '^build\\.sh: Release: 1 units compiled, ' \"$campaign/build.log\"; then\n",
         NULL,
     };
-    static const char* const frontend_run[] = {
-        "\n          BUSTER_FUZZ_CAMPAIGN: frontend\n",
+    static const char* const assembler_run[] = {
+        "\n          BUSTER_FUZZ_CAMPAIGN: assembler\n",
         "\n        run: &fuzz-run |\n",
-        "\n          cp tests/fuzz/corpus/* \"$campaign/corpus/\"\n",
+        "\n          cp examples/assembler/sum.s \"$campaign/corpus/sum.s\"\n",
+        "\n          clang -c -march=x86-64 \"$campaign/seeds/seed.c\" -o \"$campaign/corpus/object.elf\"\n",
         "\n          if [ \"$GITHUB_EVENT_NAME\" = schedule ] || [ \"$GITHUB_EVENT_NAME\" = workflow_dispatch ]; then runs=100000; fi\n",
         "\n          \"$BUSTER_COMPILER\" --fuzz -seed=133 -runs=\"$runs\" -max_len=4096 -timeout=10 -rss_limit_mb=4096 \\\n"
-        "            -dict=tests/fuzz/c.dict -artifact_prefix=\"$campaign/artifacts/\" \\\n"
-        "            \"$campaign/corpus\" 2>&1 | tee \"$campaign/fuzzer.log\"\n",
+        "            -artifact_prefix=\"$campaign/artifacts/\" \"$campaign/corpus\" 2>&1 | tee \"$campaign/fuzzer.log\"\n",
         "\n              grep -Fq 'Buster fuzz entry: ELF import' \"$campaign/fuzzer.log\"\n",
         NULL,
     };
     static const char* const override_build[] = {
-        "\n        if: ${{ !cancelled() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz' && steps.fuzz-build-frontend.outcome == 'success' && (success() || (github.event_name != 'pull_request' && github.event_name != 'merge_group')) }}\n",
+        "\n        if: ${{ !cancelled() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz' && steps.fuzz-build-assembler.outcome == 'success' && (success() || (github.event_name != 'pull_request' && github.event_name != 'merge_group')) }}\n",
         "\n          BUSTER_FUZZ_CAMPAIGN: elf-override\n          BUSTER_FUZZ_ENTRY: tests/fuzz/entry_override.c\n",
         "\n        run: *fuzz-build\n",
         NULL,
@@ -4923,7 +4003,7 @@ static bool changes_drawn_policy(Text drawn, Text script)
         NULL,
     };
     static const char* const proof_build[] = {
-        "\n        if: ${{ !cancelled() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz' && steps.fuzz-build-frontend.outcome == 'success' && (success() || (github.event_name != 'pull_request' && github.event_name != 'merge_group')) }}\n",
+        "\n        if: ${{ !cancelled() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz' && steps.fuzz-build-assembler.outcome == 'success' && (success() || (github.event_name != 'pull_request' && github.event_name != 'merge_group')) }}\n",
         "\n          BUSTER_FUZZ_CAMPAIGN: crash-replay-proof\n          BUSTER_FUZZ_ENTRY: tests/fuzz/entry_probe.c\n",
         "\n        run: *fuzz-build\n",
         NULL,
@@ -4941,15 +4021,15 @@ static bool changes_drawn_policy(Text drawn, Text script)
     };
     static const char* const audit[] = { "\n        if: ${{ !cancelled() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz' }}\n",
                                          "\n        run: bash tools/ci/sanitizers.sh audit \"$RUNNER_TEMP/sanitizer-reports\"\n", NULL };
-    static const char* const records[] = { "\n        if: always() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz'\n", "\n            ${{ runner.temp }}/fuzz-frontend\n",
+    static const char* const records[] = { "\n        if: always() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz'\n", "\n            ${{ runner.temp }}/fuzz-assembler\n",
                                            "\n            ${{ runner.temp }}/fuzz-elf-override\n", "\n            ${{ runner.temp }}/fuzz-crash-replay-proof\n",
                                            "\n            !${{ runner.temp }}/fuzz-*/compiler\n", "\n            ${{ runner.temp }}/sanitizer-reports\n",
                                            "\n            ${{ runner.temp }}/sanitizer-probes\n", NULL };
     static const char* const executables[] = { "\n        if: failure() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz'\n", "\n            build/compiler\n",
                                                "\n            build/compile_commands.json\n", "\n            ${{ runner.temp }}/fuzz-*/compiler\n", NULL };
     const char* campaign = changes_step_holding(text, "Set fatal sanitizer policy and verify detectors", policy, NULL);
-    campaign = changes_step_holding(campaign, "Build the frontend campaign's entry and check ordinary dispatch", frontend_build, NULL);
-    campaign = changes_step_holding(campaign, "Fuzz the frontend with retained seeds and deterministic mutation seed", frontend_run, NULL);
+    campaign = changes_step_holding(campaign, "Build the assembler campaign's entry and check ordinary dispatch", assembler_build, NULL);
+    campaign = changes_step_holding(campaign, "Fuzz the assembler with retained seeds and deterministic mutation seed", assembler_run, NULL);
     campaign = changes_step_holding(campaign, "Build the ELF import's override's entry and check ordinary dispatch", override_build, NULL);
     campaign = changes_step_holding(campaign, "Fuzz the ELF import's override with retained seeds and deterministic mutation seed", override_run, NULL);
     campaign = changes_step_holding(campaign, "Build the crash-replay proof's planted entry and check ordinary dispatch", proof_build, NULL);
@@ -4972,7 +4052,7 @@ static bool changes_drawn_policy(Text drawn, Text script)
         valid = gate != NULL && gate_end != NULL && item != NULL && item < gate_end && (next == NULL || gate < next);
         steps += 1;
     }
-    return valid && steps >= 20;
+    return valid && steps >= 16;
 }
 
 static void changes_test_drawn_policy(ChangesTest* test, Text drawn, Text script)
@@ -4994,20 +4074,21 @@ static void changes_test_drawn_policy(ChangesTest* test, Text drawn, Text script
         { 0, "\"$RUNNER_TEMP/build-regression\" --shard \"$BUSTER_SHARD/$BUSTER_VECTOR_SHARDS\"\n", "\"$RUNNER_TEMP/build-regression\"\n", "every regressions item running every check" },
         { 0, "--shard \"$BUSTER_SHARD/$BUSTER_VECTOR_SHARDS\"", "--shard \"$BUSTER_SHARD/3\"", "a regressions shard count of the step's own" },
         { 0, "settings=(BUSTER_HOST_ARCH=vector BUSTER_SANITIZER=address", "settings=(BUSTER_HOST_ARCH=native BUSTER_SANITIZER=address", "the fuzz campaigns on the native target" },
-        { 0, "          BUSTER_FUZZ_CAMPAIGN: frontend\n          BUSTER_FUZZ_ENTRY: src/buster/compiler/fuzz.c\n", "          BUSTER_FUZZ_CAMPAIGN: frontend\n          BUSTER_FUZZ_ENTRY: tests/fuzz/entry_override.c\n", "the frontend campaign on another entry" },
+        { 0, "          BUSTER_FUZZ_CAMPAIGN: assembler\n          BUSTER_FUZZ_ENTRY: src/buster/compiler/fuzz.c\n", "          BUSTER_FUZZ_CAMPAIGN: assembler\n          BUSTER_FUZZ_ENTRY: tests/fuzz/entry_override.c\n", "the assembler campaign on another entry" },
         { 0, "          BUSTER_FUZZ_ENTRY: tests/fuzz/entry_override.c\n", "          BUSTER_FUZZ_ENTRY: src/buster/compiler/fuzz.c\n", "the ELF override's campaign on another entry" },
         { 0, "          BUSTER_FUZZ_ENTRY: tests/fuzz/entry_probe.c\n", "          BUSTER_FUZZ_ENTRY: tests/fuzz/entry_override.c\n", "the crash-replay proof on another entry" },
-        { 0, "      - name: Fuzz the frontend with retained seeds and deterministic mutation seed\n", "      - name: Fuzz nothing\n", "a missing frontend campaign" },
+        { 0, "      - name: Fuzz the assembler with retained seeds and deterministic mutation seed\n", "      - name: Fuzz nothing\n", "a missing assembler campaign" },
         { 0, "          BUSTER_FUZZ_CAMPAIGN: elf-override\n        run: *fuzz-run\n", "          BUSTER_FUZZ_CAMPAIGN: elf-override\n        run: true\n", "a missing ELF override's campaign" },
         { 0, "      - name: Prove entry override, crash preservation and exact-input replay\n", "      - name: Prove nothing\n", "a missing crash-replay proof" },
         { 0, "test \"$status\" -eq 77\n          grep -Fq 'libFuzzer: deadly signal' \"$campaign/fuzzer-replay.log\"", "grep -Fq 'libFuzzer: deadly signal' \"$campaign/fuzzer-replay.log\"", "a crash proof without its exact replay" },
         { 0, "--fuzz -seed=133 -runs=\"$runs\"", "--fuzz -runs=\"$runs\"", "a campaign without its mutation seed" },
         { 0, "then runs=100000; fi", "then runs=10000; fi", "the scheduled campaigns' inputs bounded as a candidate's" },
-        { 0, "-dict=tests/fuzz/c.dict ", "", "a campaign without its dictionary" },
+        { 0, "          cp examples/assembler/sum.s \"$campaign/corpus/sum.s\"\n", "", "a campaign without its assembly seed" },
+        { 0, "          \"$compiler\" assemble -o \"$campaign/sum.o\" examples/assembler/sum.s\n", "", "a fuzz build that runs no ordinary command" },
         { 0, "! grep -Eq '^build\\.sh: Release: 1 units compiled, '", "! grep -Eq '^build\\.sh: Release: [0-9]* units compiled, '", "a later campaign that may build the whole tree again" },
-        { 0, "steps.fuzz-build-frontend.outcome == 'success' && (success()", "steps.fuzz-build-frontend.outcome == 'failure' && (success()", "a later campaign that doesn't follow the tree's build" },
+        { 0, "steps.fuzz-build-assembler.outcome == 'success' && (success()", "steps.fuzz-build-assembler.outcome == 'failure' && (success()", "a later campaign that doesn't follow the tree's build" },
         { 0, "(success() || (github.event_name != 'pull_request' && github.event_name != 'merge_group')) }}\n        env:\n          BUSTER_FUZZ_CAMPAIGN: crash-replay-proof", "(success() || github.event_name != 'schedule') }}\n        env:\n          BUSTER_FUZZ_CAMPAIGN: crash-replay-proof", "a merge-queue candidate's campaign after an earlier one's failure" },
-        { 0, "steps.fuzz-build-frontend.outcome == 'success' && (success() || (github.event_name != 'pull_request' && github.event_name != 'merge_group')) }}\n        env:\n          BUSTER_FUZZ_CAMPAIGN: elf-override", "steps.fuzz-build-frontend.outcome == 'success' && success() }}\n        env:\n          BUSTER_FUZZ_CAMPAIGN: elf-override", "a scheduled run's later campaign skipped after an earlier one's failure" },
+        { 0, "steps.fuzz-build-assembler.outcome == 'success' && (success() || (github.event_name != 'pull_request' && github.event_name != 'merge_group')) }}\n        env:\n          BUSTER_FUZZ_CAMPAIGN: elf-override", "steps.fuzz-build-assembler.outcome == 'success' && success() }}\n        env:\n          BUSTER_FUZZ_CAMPAIGN: elf-override", "a scheduled run's later campaign skipped after an earlier one's failure" },
         { 0, "          bash tools/ci/sanitizers.sh probe \"$RUNNER_TEMP/sanitizer-probes\"\n", "", "the campaigns without their detectors' proofs" },
         { 0, "        run: bash tools/ci/sanitizers.sh audit \"$RUNNER_TEMP/sanitizer-reports\"\n", "        run: true\n", "the campaigns without their reports' audit" },
         { 0, "            ${{ runner.temp }}/sanitizer-probes\n            LICENSE\n", "            ${{ runner.temp }}/sanitizer-probes\n            build/compiler\n            LICENSE\n", "the executable uploaded by every run" },
@@ -5063,7 +4144,6 @@ static int changes_self_test(const char* root)
     {
         changes_test_fixtures(&test, workflow, root);
         changes_test_events(&test, workflow, root);
-        changes_test_sqlite_selection(&test, workflow, root);
         changes_test_auxiliary(&test, workflow, root);
         changes_test_comment_only(&test, root);
         changes_test_workflow(&test, workflow, root);
@@ -5074,7 +4154,6 @@ static int changes_self_test(const char* root)
         changes_test_main_policy(&test, workflow);
         changes_test_row_policy(&test, row);
         changes_test_shard_policy(&test, workflow, row);
-        changes_test_sqlite_policy(&test, workflow, row);
     }
     Text probe;
     Text script;

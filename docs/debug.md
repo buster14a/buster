@@ -1,13 +1,17 @@
-# DWARF source lines, C values and final addresses
+# DWARF source lines and final addresses
 
 `src/buster/compiler/debug.c` supplies a bounded part of [#88](https://github.com/buster14a/buster/issues/88):
 DWARF 5 function names, ranges and source lines. It emits `.debug_info`,
 `.debug_abbrev`, `.debug_line`, `.debug_addr` and `.debug_rnglists` in DWARF32
 format for Linux x86-64. This core interface remains independent of C types and
-storage allocation. The C producer adds types, variables and lexical scopes for
-`-g` as described below, with Tier 1's expanded callees as inlined subroutines
-(#2541 step 3, "Optimized Tier 1 values"). Unwind instructions
-use the separate frame-event interface.
+storage allocation. Unwind instructions use the separate frame-event interface.
+
+The C producer, which added types, variables and lexical scopes for `-g`, the
+C driver's `-g` on lanes and its prepared emission, with Tier 0's and Tier 1's
+code they described, were deleted with the C compile path (#5156); their
+sections are in [this document as it was before the deletion](https://github.com/buster14a/buster/blob/8943d389662ccffbc61e7ff01b5182a67ba7f216/docs/debug.md).
+`debug.c`, its native executable attachment and relocatable objects, and
+`test-debug` and `benchmark-debug` remain.
 
 `debug_write` emits the sections before final layout, with zeroes in address
 slots. `debug_finalize` later writes the function addresses into `.debug_addr`
@@ -48,8 +52,8 @@ sets the required section sizes and leaves byte buffers and address offsets
 untouched. Invalid input and format-limit failures change nothing. No buffer
 padding is assumed, including for vector tails.
 
-The C producer (`check_debug_build`) uses `debug_prepare` followed by
-`debug_emit`. Preparation validates and measures once into a stack-held
+A producer can call `debug_prepare` followed by `debug_emit`, as the C
+producer did until #5156. Preparation validates and measures once into a stack-held
 `DebugPlan`: a copy of the unit descriptor and the five bases and sizes. It allocates no storage and retains no per-row
 encoding. After allocating the five sections from those sizes, emission checks
 their capacities and writes once. The plan and every borrowed name, file,
@@ -72,234 +76,6 @@ and those four offsets point there instead, so that units concatenate; every
 other byte is the unit's alone, and a base that would carry a contribution past
 DWARF32 is refused before anything is written. `test-debug` compares a unit
 written at bases with the same unit alone, byte for byte but the four offsets.
-
-## C types and values (`-g`)
-
-`c_check_debug_values.c` enriches the core producer for [#1114](https://github.com/buster14a/buster/issues/1114).
-It emits a DIE for each qualified `TypeId` the unit's roots reach
-(`check_debug_value_roots`, #2531): its file-scope declarations that define
-what it emits (a function's body, an object's storage) and everything inside
-them, and the file-scope typedefs those bind (the checker's bindings,
-`CheckInput.declarations`), and those that such a typedef binds in turn. As in
-clang's DWARF, a prototype, an extern declaration, a typedef, a tag or an
-enumeration that nothing defined in the unit names gives it nothing, and a
-global variable is described where the unit defines it. The DIEs are base and
-pointer types, fixed and incomplete arrays, records and unions (with byte or
-bit offsets), enums and enumerators, function signatures, qualifiers, and
-declaration-scoped typedef names. A bounded worklist handles recursive
-records without recursion. The types' DIEs come first and are measured alone,
-which fixes their CU-relative `DW_FORM_ref4` offsets, forward references among
-them included; then every DIE and list is written once, into sections that grow,
-and the few references to an abstract instance written later (an inline
-instance's callee defined after its caller) are patched once every DIE is
-written (#2542). These references need no relocation when units are
-concatenated.
-
-Named parameters and locals retain their source declarations through lowering.
-Only parameters owned by a function definition contribute named values and
-their qualified source types. Names in prototypes, function pointers and other
-function-type declarators stay in the checker's records for semantic lookup,
-but do not become locals of an enclosing body or independent debug-type roots
-(#1688). Their adjusted parameter types remain reachable from the signature.
-Tier 0 publishes its final local homes with source-aware output only. The C
-producer describes register values with `DW_OP_regx`, and storage with
-`DW_OP_bregx` plus the actual home displacement. It does not force a frame
-pointer, spill a register value, or otherwise change generated instructions.
-Indirect homes for variable-length arrays dereference the saved array pointer;
-the variable-length bound itself is currently unspecified in the array type.
-
-Tier 0's `.debug_loclists` restrict a home to encoded source-entry ranges after the
-prologue and within the declaration's lexical scope. Shared epilogues and
-whole tail-call entries are omitted: those can restore registers or destroy a
-frame base. Lexical blocks use corresponding `.debug_rnglists` entries, so
-nested shadowed names stop being visible on leaving their scope. Only a scope
-that declares an object or a typedef of its own has a block, as clang's do:
-LLVM drops a scope without children and gives the children of one that holds
-only scopes to its parent, and so does `check_debug_value_own_blocks` (#2543),
-which marks those blocks over each function before the writer's walk. A
-block that declared nothing cost a DIE, a range list and an object's relocation
-and told a debugger nothing: `-c -g sqlite3.c` wrote 24,839 blocks and now
-writes 2,139 (clang -O0's 2,120), its object 20% smaller, with 17,397
-relocations of `.debug_info` for 40,097, and on the 9700X its `debug` stage
-takes 10.5% less and the compile 2.3% fewer cycles ([the
-record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/lexical-blocks-2543-2026-11-19)). The ranges
-use the existing function address table. They are derived after branch sizing,
-not from estimated instruction lengths.
-
-Ordinary defined globals, file statics and block statics use `DW_OP_addr`,
-relocated against their actual definition's atom and symbol offset. Debug
-construction therefore follows data publication. A data-only translation unit
-also retains its variable definitions. Multi-unit linking remaps these
-references separately from reference binding, preserving replaced weak
-definitions just as it does for function debug addresses.
-
-`NativeDebugExtra` describes the additional `.debug_info` section-offset and
-definition-address fields. Its two sorted, nonoverlapping columns remain
-caller-owned through emission. Section offsets target range or location lists;
-address fields target ordinary object definitions. The native executable
-writer patches copies after layout. The object writer emits `R_X86_64_32` and
-`R_X86_64_64` relocations against section symbols, with zeroes in the relocated
-fields and their values in relocation addends. The optional sixth section is
-omitted for producers which supply only the five core sections.
-
-**Limits:** Thread-local, unresolved and common symbols without a published
-ordinary object definition have no location. Values before initialization are
-not guaranteed meaningful. Each function still has one source file: an inlined
-subroutine is described where its call is in it. Tier 1's additional bounds are described
-below; a named, typed value without a proved location remains unavailable.
-
-`test-check-debug --cross-check` compares GDB reads against a fixture's own
-printed values: integer and floating parameters, pointers, arrays, recursive
-records, bit fields, unions, enums, typedefs, shadowing, statics, and aligned
-and dynamic frames. It checks native executables, `-c -g` objects linked by
-GNU ld, lld and `link-foreign`, and merged data-only units, together with
-`llvm-dwarfdump --verify` and scalar/vector/lane determinism.
-It also compares an original nested prototype/function-pointer fixture with
-Clang's DWARF: function-type parameter names and otherwise unused prototype
-qualifiers are absent, while real parameters, locals, their qualifiers and
-callback signatures remain. The two Buster paths emit identical objects.
-
-### Optimized Tier 1 values
-
-With `--tier1 -g`, the typed-to-IR bridge retains an optional debug sidecar:
-each IR instruction's original typed entry, each retained stack object's
-original local, and source assignment identities. SSA promotion, optimization,
-splitting and scheduling preserve or explicitly discard these identities.
-Generated instructions have no invented source position. Inlined callee locals
-do not become caller locals. An expanded callee's instructions take origins past
-the function's own entries, an instance's (`IrDebugInline`, #2541 step 3): the
-location proofs read them as the instance's outermost call, the rows as its
-callee's entries (its lines, in the callee's file), and `check_debug_values`
-writes each instance whose call has a place as a `DW_TAG_inlined_subroutine`
-nested in the lexical block of its call and in its parent instance, its ranges
-its code's spans, its `DW_AT_call_file` its call's file. Its abstract origin is
-the callee's abstract instance (a `DW_TAG_subprogram` with `DW_AT_inline`, its
-parameters and automatic locals and no code, written before the out-of-line
-one), not the out-of-line `DW_TAG_subprogram`: a reader takes an attribute an
-entry lacks from its origin, and gdb 18 (and CI's) takes the inherited
-`DW_AT_low_pc` over the instance's `DW_AT_ranges` and drops it. A callee's
-locals are the caller's past its own (#2541, `BUSTER_IR_DEBUG_BIND_INSTANCE`),
-of their callee's form, their assignments and regions at the instance's origins
-and a parameter's initial binding its argument's value: the value proof reads
-each at a record's origin in its instance (an inner instance's code at its call
-there) and not outside the instance, as it reads the function's own at the
-record's entry, and the instance has a `DW_TAG_formal_parameter` or a
-`DW_TAG_variable` with that location list for each one with a proven location
-(its abstract instance names the others). A function every call of
-which `--tier1` expanded and nothing else keeps (a dead one, `-c` only) has no
-rows, address or `DW_TAG_subprogram` of its own under `-g`, its abstract
-instance alone (`CheckProgramRows.dead`), so `-g` changes no code.
-The emitter's record origins and the post-scheduler's final permutation carry
-the surviving identities to the actual machine records. Source rows therefore
-describe surviving statements, including suspended callers' call sites.
-Optimization can still remove a statement or move its instructions.
-
-`c_check_tier1_debug.c` publishes locations only from concrete machine evidence:
-
-- A whole retained source object uses its actual frame row and displacement.
-  The producer checks the instructions establishing the frame base and rejects
-  a body write that invalidates it. The check uses final scheduled order;
-  teardown writes are exempt only in a contiguous epilogue ending in an
-  actual return, where no frame home is advertised. A branching prologue
-  remains unsupported by this bounded proof. This covers fixed objects in red-zone,
-  frame-pointer and realigned frames when their base stays stable. A split
-  object cannot acquire a whole-object home by choosing one surviving piece.
-  A row shared with another object or compiler temporary needs an additional
-  proof: one explicit start/end lifetime pair in one IR block, a complete
-  direct store of at most eight bytes, and a successful emitted-code
-  certificate. Final scheduling shrinks that interval; a foreign overlapping
-  frame write closes it. Repeated or interblock lifetimes remain unavailable
-  for shared rows.
-- Scalar source bindings require a normal scalar of at most eight bytes,
-  without an escaped address or volatile access. Assignments confined to the
-  original entry source block, with no edge back into that block, use ordered
-  assignment events. Other blocks use
-  sparse source windows witnessed by real local reads or direct assignments.
-  A window names the exact reaching SSA value or source-width literal, ends at
-  an assignment, lifetime or original block boundary, and requires a surviving
-  exact block map. SSA witnesses with an undefined reaching phi are omitted.
-  No debug-only read or phi is inserted to keep it available.
-  A checked machine definition establishes its SSA value only after the full
-  emitted sequence completes, including a call's return-value copy. Decoded
-  copies, spills, reloads, clobbers and overlapping writes then update its
-  concrete register and compiler-row carriers. A snapshot loaded from a source
-  object keeps its own value identity when that object later changes.
-- A join or loop value can use an existing semantic phi. The complete
-  emitted-code certificate must prove its register at the defining block's
-  entry on every incoming edge, after successor-placed edge copies. Memory-only
-  phi entry carriers remain unavailable. Final scheduling cannot reopen a phi
-  register that a moved successor instruction has already overwritten. Each
-  fresh block entry and repeated machine definition invalidates older copies
-  of that static value, including private spills from an earlier iteration.
-  The machine CFG intersects facts at every predecessor and reaches a fixed
-  point before publishing ranges.
-- Ordinary scalar integer, pointer, `float` and `double` parameters can start
-  in their ABI input registers, including at the exact function entry. An
-  incoming stack parameter has no such seed. At a call instruction, only a
-  proved callee-preserved register or private compiler frame row can describe
-  a suspended caller's scalar; a caller-clobbered register cannot. A row
-  shared with an addressable object loses a cached scalar across a call or an
-  unknown pointer write.
-
-The source assignment and the machine carrier are separate requirements.
-Source origins restrict when an assignment is visible; an old assignment also
-ends when a later RHS has actually completed, so moving an older source origin
-after that completion cannot resurrect a stale value. Assignment instructions
-themselves and unknown source spans are conservative gaps. Literal bindings
-use `DW_OP_implicit_value` with their exact source bytes. Values without a
-proved literal or concrete carrier, pieces of split values, and assignments
-outside a witnessed source window do not receive a reconstructed value. Lost
-block identities and unwitnessed paths remain unavailable. These variables can
-still have a retained whole-object home where that separate proof applies.
-An earlier window also ends before every later assignment completion in its
-original block; a missing, unknown or hoisted later anchor can omit that window.
-
-The CFG emitter runs the full emitted-code certificate when source metadata is
-requested, including without `--verify`. Exact regenerated instruction kernels
-are necessary but insufficient: the complete value-flow check must also
-succeed before definition claims are published. The separate straight-line
-emitter has a bounded integer proof: no calls, spills, rematerialization,
-fixed-register sequences or transitions, and one uninterrupted register
-fragment per interval. Its allocation certificate is followed by an actual
-register-owner sweep of every selected operand, scalar regeneration of each
-kernel, and exact record and clobber checks. Allocator intervals alone cannot
-establish its source values either. Unsupported shapes leave definition claims
-absent; independently proved parameter carriers, literals and unique retained
-objects can still be described. Debug metadata does not keep a value live,
-force spills, select a different frame, or add a scheduling barrier. No debug
-sidecar is allocated on a compile without `-g`.
-
-Record ranges become byte ranges only after branch sizing and encoding.
-Publication groups them by source local, rejects malformed, overlapping or
-out-of-bounds intervals, removes zero-byte intervals, and intersects the result
-with the declaration's source scope. It keeps only the ranges the debug stage
-reads (#3880): a declaration's or a parameter's local, which the stage finds by
-its token, and an expanded callee's, which it reads through its instance. In
-RAD's `raddbg_main.c`, 12.4 million of the original 13.0 million Tier 1 ranges
-belonged to temporaries. Tier 1 now uses the lowering's token map when it
-builds ranges. It checks all objects that share a frame slot, since a
-temporary's writes can end a named local's lifetime. It then counts frame
-ranges and tracks scalar locations for the locals the debugger can show.
-Without a source map it publishes all proved ranges. Proven incoming parameter ranges also
-cover entry and prologue PCs. Patchable entry padding shifts the recorded
-addresses without making the inserted NOPs part of a body value's range.
-
-The Tier 1 cross-check fixture compares debugger reads with native output for
-retained scalar parameters and locals, aggregate and pointer aliases, nested
-shadowing, loops, aligned storage, immutable snapshots, reassigned call
-results, ABI register parameters, literal values and a computed straight-line
-local. Additional scalar fixtures take no local addresses: both branch
-arms and their join require different exact assigned values, and a loop checks
-its counter, updated value and previous total through three iterations and the
-exit. Stops inside a separate callee read the caller's frame, exercising
-suspended-call locations. The
-suite runs default, scalar, pre-scheduled, post-scheduled, frame-pointer and
-no-rematerialization variants, plus objects linked by GNU ld, lld and
-`link-foreign`. For each native variant it compares the entry point and every
-allocated section with a compile without `-g`, excluding the build-ID note
-whose hash includes debug bytes. It also requires whole-file equality between
-one and eight lanes. These are regression assertions, not a qualification of
-every optimized source shape.
 
 ## Native executable attachment
 
@@ -412,180 +188,6 @@ entries.
 with its own entry (every fourth empty), by `object_write_units` on 1, 2, 3
 and 8 lanes into `object_build`'s bytes.
 
-## The C driver's `-g` (#395)
-
-`./build/compiler -g -o program file.c` links an executable with a unit of
-the program's source functions (`c_check_debug.c`), which
-`ExecutableOptions.debug` attaches. Its rows come from three passes, each a
-vector path; the first two leave what they can't take to an exact path (an
-origin column's raw rows, a line past the function's span):
-
-- **Raw rows**, in `check_program_emit` after branch sizing: each typed
-  entry's first record (`Tier0Code.entry_records`) at its byte offset, with
-  the token whose lowering wrote it (`CheckProgramLowered.entry_tokens`;
-  saved with each lowering task so that an operation's entry takes its own
-  node's token, not its last operand's, and a call's its callee's, as GCC and
-  clang place a call across lines), kept where the next entry's code
-  starts elsewhere: an entry fused into its consumer starts none of its own.
-  The prologue's row, at offset 0, takes the declaration's token, and the
-  epilogue's the closing brace's.
-- **Lines**: a row's token's presumed line, as the diagnostics place it:
-  where its outermost macro expansion was invoked, or where it was written,
-  after `#line`. The places of a function's declaration and closing brace
-  bound every row's searches: a row between them in one file's range, with no
-  `#line` between them, finds its history run, its macro chain's place and
-  its line 16 rows at a time over just the function's runs and lines. A row
-  from a file the body includes, or past a `#line` inside it, or with a chain
-  of more than 8 links, takes the exact path.
-- **Kept rows**: those in a file whose file or line differs from the kept
-  row before's, and the row where the body starts, whatever its line, which
-  the function marks `prologue_end`. A row in another file than the
-  function's (an expanded callee's from a header, or a body's statement an
-  `#include` put there, #2541) keeps its file (`DebugUnit.row_files`), which
-  the line program sets by `DW_LNS_set_file` where it changes.
-  A file is one key per name (a hash table of the files' paths and the
-  `#line`s' names), so that two `#line`s naming one file keep their rows
-  together, and the unit's file table is built by key without comparing
-  names.
-
-### Per-function debug work on lanes (#2540)
-
-`check_program_debug_build` reuses the code emission's worker selection rule
-for the remaining per-function debug work. A single-source command runs debug
-rounds in its existing `LaneFlow`, with the extra workers held under one
-worker-budget lease. In a command with several source files, a unit publishes
-debug parts on `CheckEmitBoard`; workers that finished their units take those
-parts through the same epoch and completion handshake as code emission.
-No nested team or extra jobserver slot is created for a unit on that board.
-Small units and a one-worker grant use the existing serial invocation.
-
-The row producer resolves and compacts independent function slices. Before
-dispatch, the calling thread prepares each loaded source-data record's line
-index, since its lazy initialization writes the preprocessor's shared arena.
-Cached failed include probes have no source data and are skipped. A failed
-preparation keeps that pass serial. Each raw slice has sixteen rows of private
-slack for the vector compactor's full stores; keys and lines compact in place. Once
-every worker finishes, the caller packs the slices and assigns file numbers
-in body order, visiting each declaration, its inline call sites, and then its
-kept rows. Scheduling therefore cannot change the file table or line program.
-
-The value writer keeps the unit's type closure, type offsets and file-scope
-entries on the caller, then writes contiguous body partitions into private
-section streams. Parts share prepared immutable tables; their traversal
-stacks, span indexes, stream growth and failure state belong to the part.
-Bodies that share source tokens, such as `target_clones` copies, stay in one
-partition. Joining in body order establishes the final section bases and
-rebases range/location references, relocation descriptors and abstract DIE
-offsets before forward references are resolved. Neither a worker's completion
-order nor its identity changes the published sections.
-
-All borrowed inputs remain live and unchanged through the completion
-handshake. Optional parallel storage is released after the join; an allocation
-failure rolls back the build and retries the same producer on the calling
-thread. A worker startup or pinning failure drains only unclaimed tasks.
-The regression suite compares all six debug sections, relocation tables and
-complete ELF objects across lane counts, including the units-board path.
-Target-host performance for this parallel split is not yet measured.
-
-The lowering and its loop over tasks are each compiled twice from one
-always-inlined body (`check_program_lower_body`, `check_lower_drain_body`):
-`check_program_lower` and `check_lower_drain`, which every compile without
-`-g` runs, keep no tokens, and `check_program_lower_sources` and
-`check_lower_drain_sources`, `-g`'s, keep them. The flag is a constant in
-each, so that the plain copies are the code a compile ran before this
-feature. It cost every compile while it was a value: clang kept the flag and
-the tokens' column live across the lowering's loops and spilled more, and a
-branch on it at every entry cost about as much as the store it skipped, as
-did saving the token with every push and restoring it at every pop. Only
-`-g`'s drain sets each task's token as it pops it: an expression's node's, a
-statement's own, or for any other task the one it was pushed under. The
-tokens settle lazily (`check_lower_settle`): when the token changes, the
-entries written and the tasks pushed since it last changed take it, so that
-no entry or push spends anything on them. The helpers both copies share only
-test the flag where a call or an initializer part changes the token in the
-middle of a task, and at a function's start and end. Each copy inlines the
-tasks' work as clang inlines it into code it compiles once (six task
-functions are `always_inline`): with a call in each copy, it left them out of
-line, and a compile without `-g` took 2% more cycles. The copies inlined the
-scalar validator too until #569, which calls `tier0_validate`'s vector path
-out of line, once per function. The
-emission reserves the raw rows and writes each function's out of line
-(`check_program_emit_reserve_rows`, `check_program_emit_body_rows`). On the
-9700X, a compile without `-g` of a generated program of 31,269 lines retired
-0.004% more instructions than main, took 0.42% more wall time and wrote
-main's executable; with `-g` it took 7.2% more
-([the record](https://github.com/buster14a/buster-performance/tree/fec2430fdab625676f82a1226607b3ca885b1288/docs/measurements/c-driver-dwarf-395-2026-10-25)).
-
-What `-g` adds to the emission is mostly its copy of the lowering (#456). On
-`benchmark-check-debug --only emit`'s program (2,000 functions, 101,493 typed
-entries, 60,031 raw rows), the emission with the raw rows took 4.76 and 4.41%
-longer than without on the 9700X, in two series of five processes (each the
-median of the processes' changes, every process timing both; the first series'
-times had medians of 6.318 and 6.055 ms), and retired 6.24 million more of its
-132.2 million user instructions. The copy that keeps the
-tokens is 5.61 million of them, about 28 for each of the 197,000 tasks the
-lowering pops, which settles the entries and tasks since the pop before and
-picks the next token; the raw rows take 0.54 million, Tier 0's entries' first
-records 0.10 million, and their room nothing measurable. The 1.1 to 1.2% that
-#426 measured with `-g` in a unit of its own compared two lowerings that both
-kept tokens: there the benchmark ran in that unit, whose lowering saved the
-token with every push and set it at every pop, rows or none. Of the cheaper forms tried, reading the settle's
-columns and bounds once (clang read them again after each store through the
-writer) saved 0.33 million instructions, but on the 9700X it left the emission
-with the rows as long and moved the plain loop's code, which then took 0.8%
-longer; doing the work before the pop, or out of line, retired more. The cost
-stays `-g`'s
-([the record](https://github.com/buster14a/buster-performance/tree/6e5eec7b1354d03073684fe52a82ebc1dcd10f2d/docs/measurements/debug-row-emission-456-2026-10-26)).
-
-A function is named by its identifier, at its declaration's line, in the
-file of its declaration (a header's for a function a header defines, a
-`#line`'s name after one); the unit's first file is the translation unit's.
-`-c -g` writes the same unit into the object, relocated against the
-functions' sections ("Relocatable objects" above). `test-check-debug
-[--cross-check]` checks the raw rows and the lines against their exact
-paths and the kept rows against what keeping means (at `PROT_NONE` pages), the lines
-against `pp_presumed` on fixtures and generated programs, the fixtures'
-functions' rows, and with `--cross-check` the executable through
-`llvm-dwarfdump --verify` and gdb: a line's breakpoint, a function's on its
-first statement, a step over an untaken branch and a backtrace's lines, the
-header's function in the header. The fixture's `-c -g` object must be the
-same bytes by both paths, its DWARF the executable's but at its relocations'
-fields, and `llvm-dwarfdump --verify` must pass it. Linked by `cc` through
-GNU ld and through lld, and by `link-foreign` from GCC's driver's line, it
-must make programs that run and read alike in `llvm-dwarfdump` and gdb.
-
-With several source files (#152), `-g` links an executable of the units'
-DWARF, one unit each (#779): each unit builds its own on its lane as `-c -g`
-writes it, keeps it with its link, and the units' merge lays their
-contributions out in the command line's order and moves each one's four
-fields by where its contributions start, as a linker relocates them
-(`docs/translation-units.md`, "The DWARF"). `test-check-debug --cross-check`
-links two units so, by `--lanes` 1 and 8 and by each path into the same
-bytes, which `llvm-dwarfdump --verify` passes and gdb reads: each unit's
-functions and lines in their own files, backtraces across the units.
-
-## Prepared C debug emission (#606)
-
-The [October 27 qualification record](https://github.com/buster14a/buster-performance/tree/ba3d5f0de24d1fd36032d5c0903c750f9ba746b4/docs/measurements/debug-plan-606-2026-10-27)
-compares compiler code `7a110797` with main `92c025e7` on the approved 9700X.
-The ordinary C path now prepares once and emits once, with a 160-byte stack
-plan and no additional heap storage. Its validation and sizing each traverse
-the retained rows once rather than twice; writing still traverses them once.
-An instrumented one-executable comparison counts every traversal and separates
-validation, sizing and writing from source-line mapping and object output.
-The complete debug-building boundary falls from 6.445 to 6.315 ms for SQLite,
-2.577 to 2.539 ms for long functions, and 4.828 to 4.587 ms for many small ones.
-
-All 144 measured fresh compiles and 24 warm-ups succeed; their complete object
-pairs are byte-identical, with and without `-g`, including DWARF relocations.
-Peak RSS is essentially unchanged. Complete `-g -c` time is 157.284 → 157.972 ms
-for SQLite, 98.417 → 95.934 ms for long functions, and 149.927 → 148.518 ms for
-small functions. The corresponding no-debug controls move similarly: this
-single-placement comparison does **not** establish a general complete-compile
-speedup. The record retains paired ranges, all controls and diagnostic limits.
-The target's debug/debugger, C integration, encoder and source call-graph checks
-pass; focused ASan/UBSan, guarded-capacity and deliberate-fault checks pass too.
-
 ## Row emission and measurement
 
 The header's line base is −5, its line range is 14 and its opcode base is 13.
@@ -604,9 +206,9 @@ count ([record](https://github.com/buster14a/buster-performance/tree/b40a8b2a2/d
 Those rows stay one at a time, each opcode and LEB byte alone, because neither
 vector form of them is at least as fast at every row count on the 9700X (#3454,
 [record](https://github.com/buster14a/buster-performance/tree/4405fc415/docs/measurements/debug-line-rows-3454-2026-12-06)).
-With `-g`, `sqlite3.c`, Lua and musl have 21% of Tier 0's rows and 7% of Tier
-1's written this way; 54% and 75% of all their rows fit no special opcode, and
-a function's first row seldom does.
+With `-g`, `sqlite3.c`, Lua and musl had 21% of Tier 0's rows and 7% of Tier
+1's written this way, when the C compile path made them; 54% and 75% of all
+their rows fit no special opcode, and a function's first row seldom does.
 
 - Groups of four throughout, with a mask of each group's rows and the body's
   flag deposited in its group, take as little as 0.73 of the cycles at 3 to 16
@@ -725,40 +327,15 @@ standalone-head consumer evidence, separate from the hosted merge result.
 
 [#395](https://github.com/buster14a/buster/issues/395) attaches several units
 through `executable_write` (above), writes them into relocatable objects
-(`ObjectOptions.debug`, the C driver's `-c -g`) and keeps other compilers' DWARF
+(`ObjectOptions.debug`, which the C driver's `-c -g` used until #5156) and keeps other compilers' DWARF
 through `link-foreign` (the driver's contract, "Debug information"); `Link`
 still has no debug-section atom classes, since those sections are built whole
 beside it.
 This module does not modify the assembler-owned CFI/section adapter in #233.
 
-The merged [Tier 0 PR #303](https://github.com/buster14a/buster/pull/303),
-rechecked on main at `9857e71781447f697da87809f3262b15a82145f6`, contains real
-prologue and epilogue production. `Tier0Frame` records the frame size and
-callee-save mask; `tier0_emit_prologue` pushes those registers and reserves
-the frame, and `tier0_emit_epilogue` reverses both. `Tier0Code` exports
-instruction records, branch columns, symbolic references, status and each
-typed entry's first record (`entry_records`), which the C driver's `-g` turns
-into byte offsets after branch sizing and source rows ("The C driver's `-g`"
-above). It also publishes its frame (`frame_saved`, `frame_size` and
-`frame_pointer`, #395), from which the [native unwind module](unwind.md)'s
-`unwind_tier0_frame` takes the record ends of the saves, stack adjustments and
-restores, and the C driver writes every function's unwind table, by default as
-clang does ("The C driver's unwind tables" there). The module's analyzer, which
-derives bounded fixed-frame events from the records instead, stays an opt-in
-consumer, and the tests' check of the published frame; it does not decode
-emitted bytes or repeat the producer's generic validation.
-
-Main already merges `.eh_frame` and indexes it with `.eh_frame_hdr`, including
-scalar/vector validation and runtime unwind tests. The native unwind module
-supplies per-function CIE/FDE contributions for that existing path; its guide
-records validation and measurement status. `streaming.c` (#88) writes a Tier 0
-program while it compiles, in the data-first segment order, with these
-sections: a unit per 256 functions, made as they compile and finalized at
-their addresses, written after the units before it. `test-streaming
---cross-check` has `llvm-dwarfdump --verify` check the units together, gdb
-give every frame its function's line and perf's samples lines; the linker
-design's "Streaming the output" has the comparison against writing at the
-end. Its programs are generated typed streams, without source tokens, so its
-rows stay a line per function. The direct path's executable of the same code
-takes the same units through `executable_write`, which finalizes each at its
-functions' places.
+The producers of frames and rows that this module served on `main`, Tier 0's
+prologues and epilogues (#303) with their published frames (#395), the native
+unwind module that read them, and `streaming.c` (#88), which wrote a Tier 0
+program's units as it compiled, went with the C compile path (#5156). Main
+still merges other compilers' `.eh_frame` and indexes it with
+`.eh_frame_hdr` (`link-foreign`).

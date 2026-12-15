@@ -310,8 +310,8 @@ one longer, with the same checks. It fits where `build_template`'s would
 is the form's own without a memory operand, as `build_mode_template` makes it.
 The other modes' tables build all four, since their overrides interact with
 other positions (a `67`, REX2's payload, the decorations' override).
-`test-x86-encoder` and `test-x86-target-selection` compare every entry and its
-marked copy with `build_mode_template`'s. Each entry's marked copy is written in
+`test-x86-encoder` compares every entry and its marked copy with
+`build_mode_template`'s (and `test-x86-target-selection` did, until #5156). Each entry's marked copy is written in
 the same per-entry pass that writes its halves the other way around, rather
 than by one 1.6 MB copy afterwards.
 
@@ -349,7 +349,7 @@ and their marked copies and clearing 3.2 MB of pages.
   750 KB of one, with 2 MB margins in `.bss`. A baked table needs neither: a
   compile faults in only the pages its forms touch, through the page cache's
   fault-around. On a Xeon VM with `madvise`, `hello.c`'s `backend-setup` fell
-  from 2.63 ms to 0.014 ms (`docs/compile-time.md`, "Baked tables").
+  from 2.63 ms to 0.014 ms ([compile-time.md](https://github.com/buster14a/buster/blob/8943d389662ccffbc61e7ff01b5182a67ba7f216/docs/compile-time.md), "Baked tables").
 
 ### VEX and EVEX
 

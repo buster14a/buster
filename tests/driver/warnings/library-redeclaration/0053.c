@@ -1,1 +1,0 @@
-void vfork(void);

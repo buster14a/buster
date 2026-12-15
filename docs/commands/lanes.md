@@ -169,7 +169,7 @@ on the calling thread, and the collective checks run on groups of 1, 2, 3 and
   empty mask, against counts worked out by hand; and `lane_core_count` against
   `/proc/cpuinfo`'s cores of the process's CPUs, then on a core's two siblings
   (one) and CPUs of two cores (two). That oracle (`lane_test_cpuinfo`, which
-  test-check-lanes, test-foreign and test-parallel share) reads only the
+  test-foreign and test-parallel share) reads only the
   `processor`, `physical id` and `core id` lines, each value one bounded
   decimal; its reader is checked first on texts of `/proc/cpuinfo`'s shape:
   four processors' blocks whose flags lines hold 1,024 names with digits,
@@ -198,20 +198,18 @@ The command deliberately starts without a team or a session so it can test
 cold `lane_run`, explicit `lane_team_start`/`lane_team_stop` lifetimes and
 sessions. Do not wrap the main command dispatcher in a team or a session:
 `main.c`'s units share one thread context, but the benchmarks' units, which the
-dispatcher also runs, have contexts of their own. The compiler's commands (the
-C driver's and `link-foreign`) own a session (#905, `lane_session_run`): their
+dispatcher also runs, have contexts of their own. `link-foreign` (and the C
+driver, until #5156 deleted it) owns a session (#905, `lane_session_run`): its
 lanes, started once after the command's options and before it reads any
 input, the calling thread lane 0, as many as the command may take, none for
 one lane, which run the command's flow together until it ends. Their sessions
 are lazy (`BUSTER_LANE_SESSION_LAZY`): lane 0 creates lane 1 alone and starts
 the command, while lane 1 creates the others and says how their start went,
-which lane 0 learns (`lane_session_settle`) before it first meets them. The C
-driver's session for one source file is on demand too
-(`BUSTER_LANE_SESSION_ON_DEMAND`, #1444): lane 0 creates no thread until it
-calls `lane_session_start`, which it does once the unit is preprocessed if its
-tokens may pay for a second lane (`check_driver_start_lanes`), and the rules
-that ask for lanes do before they ask; a session that lane 0 settles or asks
-first stays on lane 0 alone, so that a small unit's `-c` creates no thread. By
+which lane 0 learns (`lane_session_settle`) before it first meets them. A
+session can be on demand too (`BUSTER_LANE_SESSION_ON_DEMAND`, #1444, the C
+driver's for one source file): lane 0 creates no thread until it calls
+`lane_session_start`, and a session that lane 0 settles or asks first stays on
+lane 0 alone. By
 default a session asks for no more lanes than the cores of the CPUs the process
 may run on (`BUSTER_LANE_SESSION_PER_CORE`): lane 1 counts them from sysfs'
 sibling lists first (`lane_core_count`), a read per core (9.4 µs for the 9700X's
@@ -227,9 +225,7 @@ none leaves its address space's teardown to a helper process as it exits
 (`lane_exit_helper_start`, [driver guide](driver.md)). Other parallel commands (the
 benchmarks', the tests') own their team in the code that runs their
 operations. An operation's phases stay direct calls within its whole-operation
-lane entry. `test-checker-driver` and `test-check-units` are serial code that
-runs the driver's commands in-process: each command starts and joins a
-session of its own, as alone.
+lane entry.
 
 ## Lane benchmark
 

@@ -61,7 +61,7 @@ corpus	$other
 mode	on
 code	true
 measure	-
-gates	checker,zen5
+gates	baselines,foreign
 changes_result	skipped
 evidence_result	success
 scope	plain
@@ -97,14 +97,14 @@ jq '
     .jobs += [{id:1100,run_id:700,run_attempt:1,status:"completed",conclusion:"success",
                name:"Prepare native campaign on Benchpress (Ryzen 7 9700X)",
                started_at:"2026-11-26T01:20:00Z",completed_at:"2026-11-26T01:30:00Z"}] |
-    ["machine","object","frontend","paired","checker-compare","compiler","backend","programs","vectors","helpers"] as $blocks |
-    .jobs += [range(0;10) as $i | {id:(1101+$i),run_id:700,run_attempt:1,status:"completed",conclusion:"success",
+    ["machine","object","backend"] as $blocks |
+    .jobs += [range(0;3) as $i | {id:(1101+$i),run_id:700,run_attempt:1,status:"completed",conclusion:"success",
                   name:("Native measurement block ("+$blocks[$i]+")"),
                   started_at:(("2026-11-26T02:00:00Z"|fromdateiso8601)+($i*60)|todateiso8601),
                   completed_at:(("2026-11-26T02:01:00Z"|fromdateiso8601)+($i*60)|todateiso8601)}] |
     .jobs[-1].started_at="2026-11-26T06:54:00Z" | .jobs[-1].completed_at="2026-11-26T07:00:00Z" |
     .total_count=(.jobs|length)' "$fixtures/jobs-1.json" > "$fixtures/campaign-jobs.json"
-# A failed-job rerun keeps the first attempt's preparation and nine successful blocks. Only helpers and the
+# A failed-job rerun keeps the first attempt's preparation and two successful blocks. Only backend and the
 # hosted aggregate rerun; the independently fetched old job list must not be confused with attempt two's list.
 jq '.conclusion="failure" | .updated_at="2026-11-26T06:39:00Z"' "$fixtures/campaign-run.json" > "$fixtures/campaign-rerun-1.json"
 jq '.run_attempt=2 | .run_started_at="2026-11-26T06:40:00Z"' "$fixtures/campaign-run.json" > "$fixtures/campaign-rerun-2.json"
@@ -294,7 +294,7 @@ expect "$work/campaign-late/report.md" 'hardware outside the original window' 'a
 run_case campaign-rerun-complete 0
 expect "$work/campaign-rerun-complete/report.md" 'complete-at-pin' 'failed-job rerun reuses independently verified prior preparation and successful blocks'
 expect "$work/campaign-rerun-complete/observations.tsv" $'^attempt\t700\t2\t[0-9]+\t1100\t1795656000\t1795676400\tcomplete\tpresent\t' 'rerun hardware timing retains the original preparation and current final block'
-test "$(grep -c '^job' "$work/campaign-rerun-complete/attempts/700-2.tsv")" -eq 12 || fail 'rerun does not contain exactly the latest twelve hardware/aggregate jobs'
+test "$(grep -c '^job' "$work/campaign-rerun-complete/attempts/700-2.tsv")" -eq 5 || fail 'rerun does not contain exactly the latest five hardware/aggregate jobs'
 expect "$fixtures/calls.log" '/attempts/1/jobs' 'campaign rerun reads the first attempt independently'
 expect "$fixtures/calls.log" '/attempts/2/jobs' 'campaign rerun reads the latest attempt independently'
 run_case campaign-rerun-latest-failed 2

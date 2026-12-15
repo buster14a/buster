@@ -839,6 +839,7 @@ static const uint32_t executable_section_types[EXECUTABLE_SECTION_COUNT] = {
     [EXECUTABLE_SECTION_INTERP] = SHT_PROGBITS,
     [EXECUTABLE_SECTION_ABI_NOTE] = SHT_NOTE,
     [EXECUTABLE_SECTION_BUILD_ID] = SHT_NOTE,
+    [EXECUTABLE_SECTION_GNU_PROPERTY] = SHT_NOTE,
     [EXECUTABLE_SECTION_NOTE ... EXECUTABLE_SECTION_DYNSYM - 1] = SHT_NOTE,
     [EXECUTABLE_SECTION_DYNSYM] = SHT_DYNSYM,
     [EXECUTABLE_SECTION_VERSYM] = SHT_GNU_versym,
@@ -895,6 +896,7 @@ static const uint64_t executable_section_flags[EXECUTABLE_SECTION_COUNT] = {
     [EXECUTABLE_SECTION_INTERP] = SHF_ALLOC,
     [EXECUTABLE_SECTION_ABI_NOTE] = SHF_ALLOC,
     [EXECUTABLE_SECTION_BUILD_ID] = SHF_ALLOC,
+    [EXECUTABLE_SECTION_GNU_PROPERTY] = SHF_ALLOC,
     [EXECUTABLE_SECTION_NOTE ... EXECUTABLE_SECTION_DYNSYM - 1] = SHF_ALLOC,
     [EXECUTABLE_SECTION_DYNSYM] = SHF_ALLOC,
     [EXECUTABLE_SECTION_VERSYM] = SHF_ALLOC,
@@ -930,6 +932,7 @@ static const uint64_t executable_linker_alignment[EXECUTABLE_SECTION_COUNT] = {
     [EXECUTABLE_SECTION_INTERP] = 1,
     [EXECUTABLE_SECTION_ABI_NOTE] = 4,
     [EXECUTABLE_SECTION_BUILD_ID] = 4,
+    [EXECUTABLE_SECTION_GNU_PROPERTY] = 8,
     [EXECUTABLE_SECTION_DYNSYM] = 8,
     [EXECUTABLE_SECTION_VERSYM] = 2,
     [EXECUTABLE_SECTION_VERNEED] = 4,
@@ -1033,6 +1036,7 @@ static const uint8_t executable_linker_before[EXECUTABLE_SECTION_COUNT] = {
     [EXECUTABLE_SECTION_INTERP] = BUSTER_LINK_CLASS_RODATA,
     [EXECUTABLE_SECTION_ABI_NOTE] = BUSTER_LINK_CLASS_RODATA,
     [EXECUTABLE_SECTION_BUILD_ID] = BUSTER_LINK_CLASS_RODATA,
+    [EXECUTABLE_SECTION_GNU_PROPERTY] = BUSTER_LINK_CLASS_RODATA,
     // Atoms' (the note buckets'), which executable_lay_out places among the linker's sections before RODATA's.
     [EXECUTABLE_SECTION_NOTE ... EXECUTABLE_SECTION_DYNSYM - 1] = BUSTER_LINK_CLASS_COUNT,
     [EXECUTABLE_SECTION_DYNSYM] = BUSTER_LINK_CLASS_RODATA,
@@ -1945,7 +1949,7 @@ static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts*
         const uint32_t section = executable_note_section(log2);
         section_bytes[section] = bytes[executable_note_bucket(log2)];
         section_alignment[section] = section_bytes[section] != 0 ? 1ull << log2 : 1;
-        note_headers += section_bytes[section] != 0 && (note_before || log2 != 2) ? 1 : 0;
+        note_headers += section_bytes[section] != 0 && (note_before || log2 != 2 || section_bytes[EXECUTABLE_SECTION_GNU_PROPERTY] != 0) ? 1 : 0;
         note_before = note_before || section_bytes[section] != 0;
     }
     // The TLS segment starts at its whole alignment, so that offsets in it are offsets in the TLS block, whose start the
@@ -1968,7 +1972,8 @@ static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts*
     layout->has_segment[EXECUTABLE_SEGMENT_RELRO] = !no_relro && relro_bytes;
     layout->has_segment[EXECUTABLE_SEGMENT_RW] = section_bytes[EXECUTABLE_SECTION_DATA] + section_bytes[EXECUTABLE_SECTION_BSS] != 0 || (no_relro && relro_bytes);
     layout->program_headers = 4 + note_headers + (has_tls ? 1 : 0) + (layout->has_segment[EXECUTABLE_SEGMENT_RELRO] ? 1 : 0) + (dynamic ? 1 : 0) +
-                              (section_bytes[EXECUTABLE_SECTION_INTERP] != 0 ? 1 : 0) + (section_bytes[EXECUTABLE_SECTION_EH_FRAME_HDR] != 0 ? 1 : 0);
+                              (section_bytes[EXECUTABLE_SECTION_INTERP] != 0 ? 1 : 0) + (section_bytes[EXECUTABLE_SECTION_EH_FRAME_HDR] != 0 ? 1 : 0) +
+                              (section_bytes[EXECUTABLE_SECTION_GNU_PROPERTY] != 0 ? 2 : 0);
     for (uint32_t segment = EXECUTABLE_SEGMENT_RX; segment < EXECUTABLE_SEGMENTS; segment += 1)
     {
         layout->program_headers += layout->has_segment[segment] ? 1 : 0;
@@ -2379,12 +2384,25 @@ static void executable_write_headers(ExecutableHeaders* headers, const Executabl
     {
         note_before = note_before || layout->sections[section].size != 0;
     }
+    const ExecutableSectionLayout* gnu_property = &layout->sections[EXECUTABLE_SECTION_GNU_PROPERTY];
     const ExecutableSectionLayout* words = &layout->sections[executable_note_section(2)];
-    const bool joined = words->size != 0 && !note_before;
+    // Joined only with nothing between the build ID's note and it: the property section (8-aligned) sits there.
+    const bool joined = words->size != 0 && !note_before && gnu_property->size == 0;
     const ExecutableSectionLayout* last_note = joined ? words : note;
     const uint64_t note_bytes = last_note->offset + last_note->size - first_note->offset;
     program[count] = executable_program_header(layout, PT_NOTE, PF_R, first_note->offset, first_note->address, note_bytes, note_bytes, 4);
     count += 1;
+    // The merged property note (#5024) is 8-aligned after the build ID's: its own PT_NOTE of 8, as GNU ld's,
+    // and the PT_GNU_PROPERTY over the same bytes. Extending the 4-aligned PT_NOTE above over it would span
+    // the alignment gap before it, which a segment note walk cannot cross.
+    if (gnu_property->size != 0)
+    {
+        program[count] = executable_program_header(layout, PT_NOTE, PF_R, gnu_property->offset, gnu_property->address, gnu_property->size, gnu_property->size, 8);
+        count += 1;
+        program[count] = executable_program_header(layout, PT_GNU_PROPERTY, PF_R, gnu_property->offset, gnu_property->address, gnu_property->size,
+                                                   gnu_property->size, 8);
+        count += 1;
+    }
     for (uint32_t section = EXECUTABLE_SECTION_NOTE; section < EXECUTABLE_SECTION_DYNSYM; section += 1)
     {
         const ExecutableSectionLayout* placed = &layout->sections[section];
@@ -10725,6 +10743,7 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
         totals.linker_bytes[EXECUTABLE_SECTION_RELA_IPLT] = totals.irelatives * sizeof(Elf64_Rela);
         totals.linker_bytes[EXECUTABLE_SECTION_PLT_GOT] = totals.stubs * BUSTER_EXECUTABLE_STUB_BYTES;
     }
+    totals.linker_bytes[EXECUTABLE_SECTION_GNU_PROPERTY] = options->gnu_property.length;
     // .eh_frame_hdr's size: an executable with .eh_frame atoms has one, with an entry per FDE.
     uint64_t fdes = 0;
     bool unwind = false;
@@ -10972,6 +10991,10 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
     if (ok && runtime && !dynamic && lane == 0 && options->runtime->note.length != 0)
     {
         memcpy(shared->section_bytes[EXECUTABLE_SECTION_ABI_NOTE], options->runtime->note.pointer, options->runtime->note.length);
+    }
+    if (ok && lane == 0 && options->gnu_property.length != 0)
+    {
+        memcpy(shared->section_bytes[EXECUTABLE_SECTION_GNU_PROPERTY], options->gnu_property.pointer, options->gnu_property.length);
     }
     if (ok && options->debug != 0 && lane == 0)
     {
