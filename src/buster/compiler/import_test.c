@@ -5664,6 +5664,7 @@ static void import_test_cross_check_library(ImportTestTally* tally, const Import
     const String8 output = import_test_run(command, arena);
     import_test_expect(tally, output.pointer != 0, "readelf --dyn-syms runs", 0);
     uint32_t exports = 0;
+    uint32_t hidden_exports = 0;
     uint32_t references = 0;
     bool exports_match = true;
     bool references_match = true;
@@ -5708,6 +5709,11 @@ static void import_test_cross_check_library(ImportTestTally* tally, const Import
             exports_match = exports_match && same;
             exports += 1;
         }
+        else if (global && !undefined && visible && hidden_version)
+        {
+            // A non-default-version export: in the exports table after the defaults, marked (#4949).
+            hidden_exports += 1;
+        }
         else if (global && undefined)
         {
             bool same = false;
@@ -5720,7 +5726,7 @@ static void import_test_cross_check_library(ImportTestTally* tally, const Import
             references += 1;
         }
     }
-    import_test_expect(tally, exports_match && exports == library->exports.count, "a library's exports, as readelf lists them", exports);
+    import_test_expect(tally, exports_match && exports + hidden_exports == library->exports.count, "a library's exports, as readelf lists them", exports);
     import_test_expect(tally, references_match && references == library->references.count, "a library's references, as readelf lists them", references);
     printf("  readelf: %u exports and %u references of %s\n", exports, references, what);
 }
