@@ -1782,7 +1782,7 @@ static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts*
         const uint32_t section = executable_note_section(log2);
         section_bytes[section] = bytes[executable_note_bucket(log2)];
         section_alignment[section] = section_bytes[section] != 0 ? 1ull << log2 : 1;
-        note_headers += section_bytes[section] != 0 && (note_before || log2 != 2) ? 1 : 0;
+        note_headers += section_bytes[section] != 0 && (note_before || log2 != 2 || section_bytes[EXECUTABLE_SECTION_GNU_PROPERTY] != 0) ? 1 : 0;
         note_before = note_before || section_bytes[section] != 0;
     }
     // The TLS segment starts at its whole alignment, so that offsets in it are offsets in the TLS block, whose start the
@@ -1806,7 +1806,7 @@ static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts*
     layout->has_segment[EXECUTABLE_SEGMENT_RW] = section_bytes[EXECUTABLE_SECTION_DATA] + section_bytes[EXECUTABLE_SECTION_BSS] != 0;
     layout->program_headers = 4 + note_headers + (has_tls ? 1 : 0) + (layout->has_segment[EXECUTABLE_SEGMENT_RELRO] ? 1 : 0) + (dynamic ? 1 : 0) +
                               (section_bytes[EXECUTABLE_SECTION_INTERP] != 0 ? 1 : 0) + (section_bytes[EXECUTABLE_SECTION_EH_FRAME_HDR] != 0 ? 1 : 0) +
-                              (section_bytes[EXECUTABLE_SECTION_GNU_PROPERTY] != 0 ? 1 : 0);
+                              (section_bytes[EXECUTABLE_SECTION_GNU_PROPERTY] != 0 ? 2 : 0);
     for (uint32_t segment = EXECUTABLE_SEGMENT_RX; segment < EXECUTABLE_SEGMENTS; segment += 1)
     {
         layout->program_headers += layout->has_segment[segment] ? 1 : 0;
@@ -2167,20 +2167,21 @@ static void executable_write_headers(ExecutableHeaders* headers, const Executabl
     {
         note_before = note_before || layout->sections[section].size != 0;
     }
-    const ExecutableSectionLayout* words = &layout->sections[executable_note_section(2)];
-    const bool joined = words->size != 0 && !note_before;
-    const ExecutableSectionLayout* last_note = joined ? words : note;
-    uint64_t note_bytes = last_note->offset + last_note->size - first_note->offset;
-    // The merged property note sits directly after the build ID's, inside this PT_NOTE as GNU ld's does.
     const ExecutableSectionLayout* gnu_property = &layout->sections[EXECUTABLE_SECTION_GNU_PROPERTY];
-    if (gnu_property->size != 0 && gnu_property->offset + gnu_property->size - first_note->offset > note_bytes)
-    {
-        note_bytes = gnu_property->offset + gnu_property->size - first_note->offset;
-    }
+    const ExecutableSectionLayout* words = &layout->sections[executable_note_section(2)];
+    // Joined only with nothing between the build ID's note and it: the property section (8-aligned) sits there.
+    const bool joined = words->size != 0 && !note_before && gnu_property->size == 0;
+    const ExecutableSectionLayout* last_note = joined ? words : note;
+    const uint64_t note_bytes = last_note->offset + last_note->size - first_note->offset;
     program[count] = executable_program_header(layout, PT_NOTE, PF_R, first_note->offset, first_note->address, note_bytes, note_bytes, 4);
     count += 1;
+    // The merged property note (#5024) is 8-aligned after the build ID's: its own PT_NOTE of 8, as GNU ld's,
+    // and the PT_GNU_PROPERTY over the same bytes. Extending the 4-aligned PT_NOTE above over it would span
+    // the alignment gap before it, which a segment note walk cannot cross.
     if (gnu_property->size != 0)
     {
+        program[count] = executable_program_header(layout, PT_NOTE, PF_R, gnu_property->offset, gnu_property->address, gnu_property->size, gnu_property->size, 8);
+        count += 1;
         program[count] = executable_program_header(layout, PT_GNU_PROPERTY, PF_R, gnu_property->offset, gnu_property->address, gnu_property->size,
                                                    gnu_property->size, 8);
         count += 1;
