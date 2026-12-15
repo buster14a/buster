@@ -2660,11 +2660,13 @@ static bool link_test_programs(uint64_t seed, uint32_t functions)
                                       (1u << BUSTER_LINK_FIXUP_GOT64) | (1u << BUSTER_LINK_FIXUP_GOTPC64) | (1u << BUSTER_LINK_FIXUP_GOTOFF64) |
                                       (1u << BUSTER_LINK_FIXUP_PLTOFF64) | (1u << BUSTER_LINK_FIXUP_ABS8) | (1u << BUSTER_LINK_FIXUP_ABS16) |
                                       (1u << BUSTER_LINK_FIXUP_PC8) | (1u << BUSTER_LINK_FIXUP_PC16) | (1u << BUSTER_LINK_FIXUP_GOT32) |
-                                      (1u << BUSTER_LINK_FIXUP_GOTPC32_TLSDESC) | (1u << BUSTER_LINK_FIXUP_TLSDESC_CALL);
+                                      (1u << BUSTER_LINK_FIXUP_GOTPC32_TLSDESC) | (1u << BUSTER_LINK_FIXUP_TLSDESC_CALL) |
+                                      (1u << BUSTER_LINK_FIXUP_GOTOFF32);
             // A shared library has no local-exec access.
             const uint32_t local_exec = options[i].shared ? 1u << BUSTER_LINK_FIXUP_TPOFF32 : 0;
             const uint32_t expected =
-                ((1u << BUSTER_LINK_FIXUP_KINDS) - 2) & ~imported & ~local_exec & ~(options[i].absolute ? 0 : absolute) & ~(options[i].sizes ? 0 : sizes);
+                (uint32_t)(((1ull << BUSTER_LINK_FIXUP_KINDS) - 2) & ~(uint64_t)imported & ~(uint64_t)local_exec &
+                           ~(options[i].absolute ? 0 : (uint64_t)absolute) & ~(options[i].sizes ? 0 : (uint64_t)sizes));
             const uint32_t runtime = (1u << BUSTER_LINK_CLASS_INIT) | (1u << BUSTER_LINK_CLASS_FINI);
             uint32_t classes = 0;
             uint32_t kinds = 0;

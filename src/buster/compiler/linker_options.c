@@ -60,6 +60,9 @@ struct LinkerOptions
     bool notext;
     // --eh-frame-hdr / --no-eh-frame-hdr, last of them: whether the writer emits .eh_frame_hdr (#5034).
     bool no_eh_frame_hdr;
+    // -z origin: DF_ORIGIN in DT_FLAGS and DF_1_ORIGIN in DT_FLAGS_1, as GNU ld writes them (#5034; gem5's scons
+    // link passes it, for its $ORIGIN-relative bundled libraries).
+    bool origin;
     // --gc-sections/-no-gc-sections, -E/--export-dynamic and -s/-S as the C driver forwards them (#5039; the
     // raw link-foreign command takes these spellings itself and never reads these fields).
     bool gc_sections;
@@ -101,7 +104,7 @@ struct LinkerOptions
 // when it is no such spelling, or would not fit).
 static const char* const linker_options_long_names[] = {
     "allow-shlib-undefined", "as-needed", "build-id", "dedup-unwind", "disable-new-dtags", "discard-none",
-    "dynamic-list", "eh-frame-hdr", "enable-new-dtags", "end-group", "entry", "export-dynamic", "export-dynamic-symbol",
+    "dynamic-linker", "dynamic-list", "eh-frame-hdr", "enable-new-dtags", "end-group", "entry", "export-dynamic", "export-dynamic-symbol",
     "export-dynamic-symbol-list", "fatal-warnings",
     "gc-sections", "hash-style", "help", "incremental", "lanes", "merge-debug-strings", "merge-strings",
     "no-allow-shlib-undefined", "no-as-needed", "no-dedup-unwind", "no-dynamic-linker", "no-gc-sections",
@@ -330,6 +333,10 @@ static bool linker_options_parse(LinkerOptions* options, int count, char** argum
             // DT_FLAGS_1's bits (#5034), as elf.h numbers them.
             options->flags_1 |= strcmp(value, "nodelete") == 0 ? 0x8u : strcmp(value, "nodlopen") == 0 ? 0x40u : strcmp(value, "initfirst") == 0 ? 0x20u :
                                 strcmp(value, "interpose") == 0 ? 0x400u : 0x80u;
+            if (strcmp(value, "origin") == 0)
+            {
+                options->origin = true;
+            }
         }
         else if (strcmp(value, "norelro") == 0)
         {
@@ -356,6 +363,11 @@ static bool linker_options_parse(LinkerOptions* options, int count, char** argum
         else if (strcmp(value, "execstack") == 0 || strcmp(value, "noexecstack") == 0)
         {
             options->executable_stack = strcmp(value, "execstack") == 0 ? 1 : 2;
+        }
+        else if (strcmp(value, "mark-plt") == 0 || strcmp(value, "nomark-plt") == 0)
+        {
+            // -z mark-plt/-z nomark-plt: PLT entries are emitted for the fixups the writer keeps, so there is no
+            // separate marking to record (as --sort-common above).
         }
         else if (strcmp(value, "relro") != 0 && strcmp(value, "text") != 0)
         {
@@ -591,7 +603,8 @@ static bool linker_options_parse(LinkerOptions* options, int count, char** argum
             options->resource = true;
         }
     }
-    else if (strcmp(argument, "--build-id") == 0 || strcmp(argument, "--no-warn-rwx-segments") == 0)
+    else if (strcmp(argument, "--build-id") == 0 || strcmp(argument, "--no-warn-rwx-segments") == 0 ||
+             strcmp(argument, "--force-group-allocation") == 0)
     {
         // The writer always emits these. Its GOT is RELRO, its stack non-executable, and relocations into read-only
         // memory are refused: the -z keywords above (now recorded, for DT_BIND_NOW).

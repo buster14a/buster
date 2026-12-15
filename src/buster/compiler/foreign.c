@@ -235,6 +235,8 @@ struct ForeignCommand
     // -u's names: strong references from the command line, before every input.
     String8* undefined;
     uint32_t undefined_count;
+    // -m elf_i386: the inputs are ELF32 (widened at import) and the output is too.
+    bool elf32;
     // How many records each partition of the exchange aims at: 0 for BUSTER_FOREIGN_PARTITION_RECORDS. The tests take
     // a few, so that small inputs spread over many partitions and lanes.
     uint32_t partition_records;
@@ -2183,7 +2185,7 @@ static bool foreign_synthesize_index(ForeignArchive* archive, const ForeignInput
         {
             ImportElf elf = { 0 };
             ImportSymbols symbols_in = { 0 };
-            const bool readable = import_elf(&elf, bytes, ET_REL).error == IMPORT_ERROR_NONE && import_symbols(&elf, &symbols_in).error == IMPORT_ERROR_NONE &&
+            const bool readable = import_elf(&elf, bytes, ET_REL, NULL).error == IMPORT_ERROR_NONE && import_symbols(&elf, &symbols_in).error == IMPORT_ERROR_NONE &&
                                   symbols_in.section != 0;
             const uint32_t first = readable ? import_section_header(&elf, symbols_in.section).sh_info : 0;
             if (readable && first >= 1 && first <= symbols_in.count)
@@ -2250,6 +2252,12 @@ static void foreign_read_archive(Foreign* foreign, uint32_t a, ForeignLane* lane
         archive->thin = whole.thin;
         archive->members = whole.members;
         archive->member_count = read.error == IMPORT_ERROR_NONE ? whole.member_count : 0;
+        if (archive->members == 0)
+        {
+            // An archive of the magic alone (glibc's empty placeholder archives under --whole-archive) reads
+            // no members array; have one, as the lazy path below allocates.
+            archive->members = BUSTER_ARENA_PUSH_ARRAY(&lane->arena, ImportMember, (uint64_t)archive->member_count + 1);
+        }
     }
     else
     {
@@ -3216,7 +3224,7 @@ static bool foreign_headers_vector(ForeignObject* object, Arena* arena, ImportRe
     object->debug_relocations = 0;
     object->debug_relocation_count = 0;
     object->debug_relocations_known = false;
-    const ImportResult opened = import_elf_header(&object->elf, object->bytes, ET_REL, &names);
+    const ImportResult opened = import_elf_header(&object->elf, object->bytes, ET_REL, &names, arena);
     const bool header = opened.error == IMPORT_ERROR_NONE;
     // Without a names' table no name matches; the exact path reports it after the sections, so they are read first.
     const bool named = header && import_elf_names(&object->elf, names);
@@ -5907,7 +5915,7 @@ __attribute__((cold, noinline)) static bool foreign_member_defines_data(const Fo
     }
     ImportElf elf = { 0 };
     ImportSymbols symbols = { 0 };
-    bool readable = error == 0 && import_elf(&elf, bytes, ET_REL).error == IMPORT_ERROR_NONE && import_symbols(&elf, &symbols).error == IMPORT_ERROR_NONE && symbols.section != 0;
+    bool readable = error == 0 && import_elf(&elf, bytes, ET_REL, NULL).error == IMPORT_ERROR_NONE && import_symbols(&elf, &symbols).error == IMPORT_ERROR_NONE && symbols.section != 0;
     const uint32_t first = readable ? import_section_header(&elf, symbols.section).sh_info : 0;
     readable = readable && first >= 1 && first <= symbols.count;
     bool result = false;
@@ -7108,9 +7116,9 @@ static const char* const foreign_search_directories[] = {
 
 // At most this many DT_NEEDED names searched, and libraries loaded off the line, in a link; ld.so.conf's directories
 // joined into at most this many bytes, and its includes this deep. A link past the names or the libraries is refused as
-// unsupported.
-#define BUSTER_FOREIGN_SEARCH_NAMES 1024
-#define BUSTER_FOREIGN_SEARCH_LIBRARIES 256
+// unsupported. Sized past Chromium-scale closures (#5172: its transitive DT_NEEDED closure passes the old 1024/256).
+#define BUSTER_FOREIGN_SEARCH_NAMES 16384
+#define BUSTER_FOREIGN_SEARCH_LIBRARIES 8192
 #define BUSTER_FOREIGN_SEARCH_CONF_BYTES 65536
 #define BUSTER_FOREIGN_SEARCH_CONF_DEPTH 8
 #define BUSTER_FOREIGN_SEARCH_PATH_BYTES 4096

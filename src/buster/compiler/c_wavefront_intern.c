@@ -2008,6 +2008,7 @@ static void wf_unregister_define(WfEngine* eng, const uint8_t* name, uint32_t na
                 {
                     const uint32_t old_mid = eng->macro_of_ident[id];
                     if (old_mid != 0u && old_mid < BUSTER_WF_MAX_MACROS) eng->mac_fast[old_mid].fast_tag = 0u;
+                    wf_pp_mac_fast_id_clear_slot(eng, id);
                     eng->is_macro_bits[id >> 6] &= ~(UINT64_C(1) << (id & 63u));
                     eng->macro_of_ident[id] = 0u;
                     wf_pp_bump_macro_ver(eng, id);

@@ -162,7 +162,7 @@ static bool import_benchmark_add(ImportBenchmarkCase* benchmark, const uint8_t* 
     if (result)
     {
         memcpy(copy, bytes, size);
-        result = import_object_capacity(object, &capacity).error == IMPORT_ERROR_NONE;
+        result = import_object_capacity(object, &capacity, NULL).error == IMPORT_ERROR_NONE;
     }
     if (result)
     {

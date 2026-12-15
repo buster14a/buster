@@ -50,8 +50,10 @@ struct ForeignDriver
     // --lanes's, or 0 for the lanes the link's objects pay for (foreign_driver_lanes).
     uint32_t lanes;
     bool gc;
-    // -r/--relocatable: partial link (foreign_relink.c writes the merged object; no entry, kinds or script).
+    // -r/--relocatable: partial link (foreign_relink.c writes the merged object; no entry or kinds).
     bool relink;
+    // -m elf_i386: a 32-bit output (the inputs are widened at import; the scripted writer emits ELF32).
+    bool elf32;
     bool merge_strings;
     // --no-merge-debug-strings: the debug sections' strings are concatenated, not merged (foreign_debug_strings.c).
     bool concatenate_debug_strings;
@@ -62,7 +64,7 @@ struct ForeignDriver
     bool help;
     // -v/-V/--version (#5033): print the version line and exit, as GNU ld's probes expect.
     bool version;
-    // Whether -e named the entry point: a shared library has none otherwise.
+    // Whether -e named the entry point: without it, a shared library takes the default _start only if defined.
     bool entry_given;
     // --startup-applies-irelative: the output's own startup applies a static link's IRELATIVE relocations, which
     // glibc's otherwise must (foreign_link_startup_applies).
@@ -798,7 +800,7 @@ static void foreign_driver_usage(void)
                     "one per CPU); GC, string merging and unwind deduplication off.\n"
                     "Supply startup objects and runtime libraries explicitly, in link order, as GCC's driver gives them to GNU ld.\n"
                     "-pie writes a dynamic PIE, -no-pie a position-dependent dynamic executable, -static -pie a static PIE and -shared\n"
-                    "a shared library (no entry point without -e); the last of -pie and -no-pie counts.\n"
+                    "a shared library (its entry is _start's, when it defines one); the last of -pie and -no-pie counts.\n"
                     "Static output searches archives by default; dynamic and shared output prefer shared libraries.\n"
                     "A static link takes IFUNCs when its entry is glibc's startup, which applies their relocations: the system's crt1.o\n"
                     "or rcrt1.o, as GCC's driver finds them, calling libc.a's __libc_start_main. Other startup needs\n"
@@ -1041,6 +1043,7 @@ static bool foreign_driver_script(ForeignDriver* driver, const char* path, Arena
         else
         {
             driver->script = script;
+            driver->elf32 = driver->elf32 || script->elf32;
             result = true;
         }
     }
@@ -1512,6 +1515,11 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
             // Accepted without effect (#5034): GNU ld takes it for lld compatibility; undefined version
             // references are already left to the loader here unless --no-undefined-version asked otherwise.
         }
+        else if (strcmp(argument, "--ld-generated-unwind-info") == 0 || strcmp(argument, "--no-ld-generated-unwind-info") == 0)
+        {
+            // Accepted without effect: the kernel's compressed-vmlinux link spells it, and this linker
+            // generates no unwind info of its own for the flag to suppress or keep.
+        }
         else if (strcmp(argument, "--no-undefined-version") == 0)
         {
             // Undefined version needs are refused, with the needed libraries' references (#5034).
@@ -1626,18 +1634,23 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
         {
             driver->incremental = strcmp(argument, "--incremental") == 0;
         }
-        else if (strcmp(argument, "-melf_x86_64") == 0)
+        else if (strcmp(argument, "-melf_x86_64") == 0 || strcmp(argument, "-melf_i386") == 0)
         {
-            // The sole supported emulation, also spelled -m elf_x86_64.
+            // The supported emulations, also spelled -m <emulation>; the last counts.
+            driver->elf32 = strcmp(argument, "-melf_i386") == 0;
         }
         else if (strcmp(argument, "-m") == 0 && i + 1 < argc)
         {
             i += 1;
             const char* keyword = argv[i];
-            valid = strcmp(keyword, "elf_x86_64") == 0;
+            valid = strcmp(keyword, "elf_x86_64") == 0 || strcmp(keyword, "elf_i386") == 0;
             if (!valid)
             {
                 fprintf(stderr, "link-foreign: unsupported option: %s %s\n", argument, keyword);
+            }
+            else
+            {
+                driver->elf32 = strcmp(keyword, "elf_i386") == 0;
             }
         }
         else if (strcmp(argument, "-s") == 0 || strcmp(argument, "--strip-all") == 0)
@@ -1709,7 +1722,7 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
     // With neither -static nor -pie, a line naming a dynamic linker or linking a shared library is a dynamic
     // position-dependent executable, as GNU ld's default makes the gcc/clang -no-pie lines (#5050).
     driver->kind = shared                    ? RUNTIME_KIND_SHARED
-                   : pie && static_link      ? RUNTIME_KIND_STATIC_PIE
+                   : pie && (static_link || no_interpreter) ? RUNTIME_KIND_STATIC_PIE
                    : pie                     ? RUNTIME_KIND_DYNAMIC
                    : no_pie && !static_link  ? RUNTIME_KIND_NO_PIE
                    : !static_link && !no_interpreter && (driver->interpreter.length != 0 || foreign_driver_links_shared(inputs, count))
@@ -1756,16 +1769,23 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
         fprintf(stderr, "link-foreign: runtime search paths require dynamic output\n");
         valid = false;
     }
-    if (valid && driver->script != NULL && driver->kind != RUNTIME_KIND_STATIC)
+    // A script lays out a static image: a static executable's, or a static PIE's (the kernel's compressed
+    // vmlinux is -pie --no-dynamic-linker with a script and no dynamic segment).
+    if (valid && driver->script != NULL && driver->kind != RUNTIME_KIND_STATIC && driver->kind != RUNTIME_KIND_STATIC_PIE && driver->kind != RUNTIME_KIND_SHARED)
     {
         fprintf(stderr, "link-foreign: a linker script is taken only for a static executable\n");
         valid = false;
     }
-    if (valid && driver->relink &&
-        (driver->kind != RUNTIME_KIND_STATIC || driver->script != NULL || driver->gc || driver->dedup_unwind || driver->merge_strings || driver->incremental ||
-         driver->strip_all || driver->strip_debug))
+    // The kind is the relink's own (SHARED at build): -r with -pie/-shared/-dynamic-linker spelling is still -r.
+    if (valid && driver->relink && driver->elf32)
     {
-        fprintf(stderr, "link-foreign: -r is not taken with a linker script, --gc-sections, --dedup-unwind, --merge-strings, stripping or an incremental link\n");
+        fprintf(stderr, "link-foreign: -r is not taken with -m elf_i386 (the relink writer is ELF64)\n");
+        valid = false;
+    }
+    if (valid && driver->relink &&
+        (driver->gc || driver->dedup_unwind || driver->merge_strings || driver->incremental || driver->strip_all || driver->strip_debug))
+    {
+        fprintf(stderr, "link-foreign: -r is not taken with --gc-sections, --dedup-unwind, --merge-strings, stripping or an incremental link\n");
         valid = false;
     }
     if (valid && driver->script != NULL && driver->gc)
@@ -1794,6 +1814,7 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
         driver->command.wrap = driver->wrap;
         driver->command.wrap_count = driver->wrap_count;
         valid = failure.error == FOREIGN_ERROR_NONE && driver->command.argument_count != 0 && driver->entry.length <= UINT32_MAX;
+        driver->command.elf32 = driver->elf32;
         if (valid && driver->refuse_shlib_undefined)
         {
             driver->command.library_versions = true;
@@ -1806,11 +1827,8 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
         {
             fprintf(stderr, "link-foreign: invalid input option: %s\n", inputs[failure.argument]);
         }
-        // A shared library has no entry point unless -e names one.
-        if (valid && driver->kind == RUNTIME_KIND_SHARED && !driver->entry_given)
-        {
-            driver->entry = (String8){ 0 };
-        }
+        // A shared library without -e keeps the default entry name: foreign_driver_entry reads it only when a
+        // kept definition gives _start an atom, as GNU ld's default ENTRY does (the loader's own image needs it).
         if (valid && (driver->require_defined_count != 0 || driver->defsym_count != 0))
         {
             // --require-defined's names are command references (they pull archive members, as -u's do), and
@@ -1837,7 +1855,9 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
                 driver->command.undefined_count += driver->require_defined_count + driver->defsym_count;
             }
         }
-        if (valid && driver->entry.length != 0)
+        // The shared default entry is no forced reference: under -z defs an undefined _start there is no error,
+        // and a defined one (the loader's own) is a regular definition already.
+        if (valid && driver->entry.length != 0 && (driver->entry_given || driver->kind != RUNTIME_KIND_SHARED))
         {
             // foreign_arguments reserves count + 1 entries, leaving room for the entry's forced reference.
             driver->command.undefined[driver->command.undefined_count] = driver->entry;
@@ -1852,7 +1872,11 @@ static SymbolId foreign_driver_entry(const ForeignDriver* driver, const Foreign*
 {
     const uint64_t hash = link_hash((const uint8_t*)driver->entry.pointer, driver->entry.length);
     const uint32_t name = driver->entry.length != 0 ? foreign_find_name(foreign, (const uint8_t*)driver->entry.pointer, (uint32_t)driver->entry.length, hash) : 0;
-    return name != 0 ? converted->names[name - 1] : 0;
+    const SymbolId symbol = name != 0 ? converted->names[name - 1] : 0;
+    // A shared library without -e takes the default entry only where a kept definition gives it an atom; an
+    // undefined _start there is no entry point, as it was when the name was cleared outright.
+    const bool shared_default = driver->kind == RUNTIME_KIND_SHARED && !driver->entry_given;
+    return shared_default && (symbol == 0 || symbol >= converted->link.symbols.count || converted->link.symbols.atom[symbol] == 0) ? 0 : symbol;
 }
 
 // A shared library's reference or version that the resolution refuses (#1590, #2910), worded as the deleted C driver
@@ -3045,6 +3069,13 @@ static int foreign_driver_link(ForeignDriverRun* run)
         }
     }
     ends[FOREIGN_DRIVER_STAGE_RESOLVE] = foreign_driver_now();
+    // The BASE version definition's name (#5025): the soname, else the output's file name. The version patterns
+    // are --version-script's, a script's VERSION patterns joined below (#5036); the link reads all of them.
+    String8 version_base = driver.soname;
+    String8* version_globals = driver.version_globals;
+    String8* version_locals = driver.version_locals;
+    uint32_t version_global_count = driver.version_global_count;
+    uint32_t version_local_count = driver.version_local_count;
     if (succeeded && !driver.help)
     {
         // A script's VERSION patterns join --version-script's (#5036), and its ENTRY is the entry where
@@ -3062,10 +3093,6 @@ static int foreign_driver_link(ForeignDriverRun* run)
             }
             driver.entry = foreign.script_entry;
         }
-        String8* version_globals = driver.version_globals;
-        String8* version_locals = driver.version_locals;
-        uint32_t version_global_count = driver.version_global_count;
-        uint32_t version_local_count = driver.version_local_count;
         if (foreign.script_version_global_count != 0)
         {
             version_globals = BUSTER_ARENA_PUSH_ARRAY(&arena, String8, version_global_count + foreign.script_version_global_count);
@@ -3094,8 +3121,6 @@ static int foreign_driver_link(ForeignDriverRun* run)
                 version_local_count += foreign.script_version_local_count;
             }
         }
-        // The BASE version definition's name (#5025): the soname, else the output's file name.
-        String8 version_base = driver.soname;
         if (version_base.length == 0)
         {
             const char* base = driver.output.pointer + driver.output.length;
@@ -3105,6 +3130,36 @@ static int foreign_driver_link(ForeignDriverRun* run)
             }
             version_base = (String8){ .pointer = (char*)base, .length = (uint64_t)(driver.output.pointer + driver.output.length - base) };
         }
+        // A -T script's VERSION command defines the version nodes a --version-script file's would; a file's own
+        // (already read) takes precedence when both are given.
+        if (driver.version_node_count == 0 && driver.script != NULL && driver.script->version_count != 0)
+        {
+            ForeignVersionNode* nodes = BUSTER_ARENA_PUSH_ARRAY(&arena, ForeignVersionNode, driver.script->version_count);
+            if (nodes == 0)
+            {
+                succeeded = false;
+            }
+            if (nodes != 0)
+            {
+                for (uint32_t n = 0; n < driver.script->version_count; n += 1)
+                {
+                    const LinkerScriptVersionNode* node = &driver.script->version_nodes[n];
+                    nodes[n] = (ForeignVersionNode){
+                        .name = node->name,
+                        .parent = node->parent,
+                        .globals = node->globals,
+                        .global_count = node->global_count,
+                        .locals = node->locals,
+                        .local_count = node->local_count,
+                    };
+                }
+                driver.version_nodes = nodes;
+                driver.version_node_count = driver.script->version_count;
+            }
+        }
+    }
+    if (succeeded && !driver.help)
+    {
         const ForeignLinkOptions options = {
             .entry = driver.relink ? (String8){ 0 } : driver.entry,
             .relink = driver.relink,
@@ -3156,6 +3211,20 @@ static int foreign_driver_link(ForeignDriverRun* run)
         }
     }
     ends[FOREIGN_DRIVER_STAGE_CONVERT] = foreign_driver_now();
+    if (succeeded && !driver.help)
+    {
+        for (uint32_t id = 1; succeeded && id < foreign.object_count; id += 1)
+        {
+            const ForeignObject* object = &foreign.objects[id];
+            if (object->elf.section_count != 0 && object->elf.is32 != driver.elf32)
+            {
+                const String8 path = foreign.inputs[object->input].path;
+                fprintf(stderr, "link-foreign: %.*s is ELF%d, the output is ELF%d\n", (int)path.length, path.pointer, object->elf.is32 ? 32 : 64,
+                        driver.elf32 ? 32 : 64);
+                succeeded = false;
+            }
+        }
+    }
     if (succeeded && !driver.help && driver.relink)
     {
         const ForeignLinkResult result = foreign_relink_write(&converted, &foreign, driver.output, &arena);
@@ -3213,6 +3282,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
         converted.dynamic.old_dtags = driver.linker.old_dtags;
         converted.dynamic.bind_now = driver.linker.bind_now;
         converted.dynamic.flags_1 = driver.linker.flags_1;
+        converted.dynamic.origin = driver.linker.origin;
         entry_symbol = foreign_driver_entry(&driver, &foreign, &converted);
         if (driver.incremental && converted.link.atoms.count > 1)
         {
@@ -3315,6 +3385,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
                 .orphan_handling = driver.linker.orphan_handling,
                 .emit_relocs = driver.linker.emit_relocs,
                 .hash_style = driver.linker.hash_style,
+                .elf32 = driver.elf32,
 
                 // The atoms' bytes are the inputs' private mappings: staged, a chunk is patched in a lane's buffer
                 // rather than in pages that each write would copy.

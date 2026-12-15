@@ -390,7 +390,7 @@ static uint32_t foreign_test_defined(String8 bytes, char* names, uint64_t capaci
     ImportElf elf;
     ImportSymbols symbols;
     uint32_t result = 0;
-    if (import_elf(&elf, bytes, ET_REL).error == IMPORT_ERROR_NONE && import_symbols(&elf, &symbols).error == IMPORT_ERROR_NONE && symbols.section != 0)
+    if (import_elf(&elf, bytes, ET_REL, NULL).error == IMPORT_ERROR_NONE && import_symbols(&elf, &symbols).error == IMPORT_ERROR_NONE && symbols.section != 0)
     {
         const uint32_t first = import_section_header(&elf, symbols.section).sh_info;
         for (uint32_t i = first; i < symbols.count; i += 1)
@@ -2413,7 +2413,7 @@ static bool foreign_test_given(const char* const* names, const String8* inputs, 
 static bool foreign_test_find_symbol(String8 bytes, const char* name, uint32_t* index, uint64_t* offset, ImportSymbols* table)
 {
     ImportElf elf;
-    bool result = import_elf(&elf, bytes, ET_REL).error == IMPORT_ERROR_NONE && import_symbols(&elf, table).error == IMPORT_ERROR_NONE && table->section != 0;
+    bool result = import_elf(&elf, bytes, ET_REL, NULL).error == IMPORT_ERROR_NONE && import_symbols(&elf, table).error == IMPORT_ERROR_NONE && table->section != 0;
     bool found = false;
     for (uint32_t i = result ? import_section_header(&elf, table->section).sh_info : 0; result && !found && i < table->count; i += 1)
     {
@@ -2431,7 +2431,7 @@ static bool foreign_test_find_section(String8 bytes, uint32_t type, uint32_t* in
 {
     ImportElf elf;
     bool found = false;
-    if (import_elf(&elf, bytes, ET_REL).error == IMPORT_ERROR_NONE)
+    if (import_elf(&elf, bytes, ET_REL, NULL).error == IMPORT_ERROR_NONE)
     {
         for (uint32_t s = 1; !found && s < elf.section_count; s += 1)
         {
@@ -2762,7 +2762,7 @@ static void foreign_test_sweep_expect(ForeignTestTally* tally, const char* what,
 static void foreign_test_vector_reports(ForeignTestTally* tally, String8 object, const ImportSymbols* table, Arena* arena)
 {
     ImportElf elf;
-    const bool read = import_elf(&elf, object, ET_REL).error == IMPORT_ERROR_NONE && table->section != 0;
+    const bool read = import_elf(&elf, object, ET_REL, NULL).error == IMPORT_ERROR_NONE && table->section != 0;
     foreign_test_expect(tally, read, "rule_main.o's sections", 0);
     const uint32_t first_global = read ? import_section_header(&elf, table->section).sh_info : 0;
     const uint64_t entries = read ? (uint64_t)(table->entries.pointer - object.pointer) : 0;

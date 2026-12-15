@@ -95,6 +95,7 @@ typedef enum ForeignLinkPhase
 } ForeignLinkPhase;
 
 typedef struct ForeignLink ForeignLink;
+typedef struct ForeignLinkBounds ForeignLinkBounds;
 typedef struct ForeignVersionNode ForeignVersionNode;
 typedef struct ForeignLinkUnwind ForeignLinkUnwind;
 struct ForeignLink
@@ -112,6 +113,9 @@ struct ForeignLink
     // The caller's linker script (ForeignLinkOptions.script), or null: its defined names are absolute here,
     // valued by the writer's scripted layout.
     const LinkerScript* script;
+    // The __start_/__stop_ bounds plan (its sections' places in their groups' merged atoms), borrowed from
+    // the build: the relink writer reads each bound section's base from it (foreign_relink.c).
+    const ForeignLinkBounds* bounds;
     // -Bsymbolic's mode and -z pack-relative-relocs (ForeignLinkOptions'): foreign_link_decide_name and
     // foreign_link_libraries read them (#5033).
     uint32_t symbolic;
@@ -140,6 +144,11 @@ struct ForeignLink
     bool no_undefined;
     // -z nocopyreloc (ForeignLinkOptions', mirrored at build start).
     bool no_copy_reloc;
+    // --version-script's patterns (ForeignLinkOptions'): foreign_link_decide_name hides what they localize (#5147).
+    const String8* version_globals;
+    uint32_t version_global_count;
+    const String8* version_locals;
+    uint32_t version_local_count;
     // The selected objects' debug sections, as parts of the inputs' bytes with their relocations (foreign_debug.c).
     ExecutableDebugSections debug;
     // Original library version index -> output version index, one table per ForeignLibrary; null for dropped DSOs.
@@ -1032,6 +1041,8 @@ static uint32_t foreign_link_referrer(const Foreign* foreign, uint32_t name)
 }
 
 static bool foreign_link_pattern_listed(const String8* patterns, uint32_t count, const uint8_t* name, uint32_t length);
+static bool foreign_link_pattern_decides(const String8* globals, uint32_t global_count, const String8* locals, uint32_t local_count, const uint8_t* name,
+                                         uint32_t length, bool* is_global);
 static bool foreign_link_pattern_match(const uint8_t* name, uint32_t length, const String8* pattern);
 
 // The decision for name `name`, which reads the conversion so far and changes nothing (foreign_link_add_name acts on
@@ -1051,7 +1062,6 @@ static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide
     uint64_t size = 0;
     uint16_t version = 0;
     bool discarded_shared = false;
-    bool symbolic_bound = false;
     bool hide = false;
     bool linker = false;
     bool bounded = false;
@@ -1170,19 +1180,26 @@ static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide
         source = BUSTER_LINK_SOURCE_FOREIGN_OBJECT;
         const bool known = import_symbol_flags(&symbol, &flags);
         flags = unique ? (uint8_t)((flags & ~BUSTER_LINK_SYMBOL_BINDING) | BUSTER_LINK_SYMBOL_UNIQUE) : flags;
-        // -Bsymbolic (#5033): a shared library's own definition of the asked kind is protected below, so the
-        // writer binds the library's references to it locally while it stays exported, as GNU ld binds them.
-        if (kind == RUNTIME_KIND_SHARED && names->visibility[name] == STV_DEFAULT && output->symbolic != 0)
-        {
-            const uint8_t type = ELF64_ST_TYPE(winner.info);
-            symbolic_bound = output->symbolic == 3 || (type == STT_FUNC && (output->symbolic == 1 || ELF64_ST_BIND(winner.info) != STB_WEAK));
-        }
+        // -Bsymbolic (#5033, #5171): the writer binds the library's own definitions locally from the mode;
+        // their .dynsym visibility stays the winner's (GNU ld keeps DEFAULT, so copy relocations still link).
         // --exclude-libs: a shared library hides an excluded archive member's definition (its `hide` below),
         // so it is not exported, as GNU ld and lld hide it. A hidden binding, not GNU ld's local one: the link
         // check forbids another unit's reaching a local symbol, and the references stay.
         if (kind == RUNTIME_KIND_SHARED && foreign_link_excluded(foreign, output, object_id))
         {
             hide = true;
+        }
+        {
+            bool script_global = false;
+            if (kind == RUNTIME_KIND_SHARED && (output->version_global_count != 0 || output->version_local_count != 0) &&
+                foreign_link_pattern_decides(output->version_globals, output->version_global_count, output->version_locals,
+                                             output->version_local_count, names->bytes[name], names->length[name], &script_global) &&
+                !script_global)
+            {
+                // --version-script localizes the definition (#5147): not exported (foreign_link_shared_finish's `kept`),
+                // so a PLT/GOT reference to it must bind locally, not through a .dynsym entry it has none of.
+                hide = true;
+            }
         }
         if (!known)
         {
@@ -1286,7 +1303,6 @@ static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide
         flags = BUSTER_LINK_SYMBOL_WEAK;
     }
     const uint8_t visibility = linker                                         ? foreign_link_linker_visibility(names->bytes[name], names->length[name]) :
-                               symbolic_bound                                 ? STV_PROTECTED :
                                hide                                                                 ? STV_HIDDEN :
                                bounded && names->visibility[name] == STV_DEFAULT ? STV_PROTECTED :
                                                                                  names->visibility[name];
@@ -1780,7 +1796,7 @@ static ForeignLinkError foreign_link_libraries(ForeignLink* output, const Foreig
                 .version_count = next_version - version_offset,
                 .relr_version = relr_version,
                 .relr = output->pack_relative_relocs && relr_version != 0,
-                .symbolic = output->symbolic == 3,
+                .symbolic = output->symbolic,
             };
             if (version_offset != 0)
             {
@@ -2626,6 +2642,12 @@ static ForeignLinkResult foreign_link_bounds_merge_prepare(ForeignLink* output, 
             bool alike = true;
             uint32_t non_empty = 0;
             AtomId sole_old = 0;
+            // The group's uniform section type and entry size over its old atoms: the merged atom carries them
+            // where they agree (a .notes group's SHT_NOTE), as the scripted walk's own uniformity reads them.
+            uint32_t group_type = SHT_PROGBITS;
+            uint64_t group_entsize = 0;
+            bool group_uniform = true;
+            bool group_seen = false;
             for (uint32_t b = plan->group_begin[group]; b < plan->group_begin[group + 1]; b += 1)
             {
                 const AtomId atom = output->objects[plan->sections[b].object].section_atoms[plan->sections[b].section];
@@ -2640,6 +2662,19 @@ static ForeignLinkResult foreign_link_bounds_merge_prepare(ForeignLink* output, 
                     alike = alike && !link_class_is_tls(own) && (class == BUSTER_LINK_CLASS_NONE || own == class || (data && data_class));
                     class = class == BUSTER_LINK_CLASS_NONE || own == class ? own : BUSTER_LINK_CLASS_DATA;
                     alignment = link->atoms.alignment_log2[atom] > alignment ? link->atoms.alignment_log2[atom] : alignment;
+                    {
+                        const uint32_t own_type = link->atoms.type[atom] != 0 ? link->atoms.type[atom] : SHT_PROGBITS;
+                        if (!group_seen)
+                        {
+                            group_type = own_type;
+                            group_entsize = link->atoms.entsize[atom];
+                            group_seen = true;
+                        }
+                        else
+                        {
+                            group_uniform = group_uniform && own_type == group_type && link->atoms.entsize[atom] == group_entsize;
+                        }
+                    }
                     const uint64_t mask = ((uint64_t)1 << link->atoms.alignment_log2[atom]) - 1;
                     const uint32_t slot = atom - min_old;
                     bases[slot] = (size + mask) & ~mask;
@@ -2669,6 +2704,11 @@ static ForeignLinkResult foreign_link_bounds_merge_prepare(ForeignLink* output, 
                 {
                     (void)link_set_atom_section(link, atom, first_name);
                 }
+            }
+            if (atom != 0 && group_seen && group_uniform)
+            {
+                link->atoms.type[atom] = group_type;
+                link->atoms.entsize[atom] = group_entsize;
             }
             result.error = !alike ? FOREIGN_LINK_ERROR_UNSUPPORTED : sectioned && atom == 0 ? FOREIGN_LINK_ERROR_LINK : FOREIGN_LINK_ERROR_NONE;
             plan->group_atoms[group] = atom;
@@ -3275,13 +3315,79 @@ static void foreign_link_dynamic_unmark_copies(const ForeignLink* output, const 
 }
 
 // Appends `canonical`'s .symver alias symbols (#5025) to an exports list being collected.
+// Whether a name survives a version script's globals/locals (a --version-script file's lists, or a script
+// VERSION command's nodes: exact patterns first across nodes, then locals, and any node's locals hide the
+// rest). Unscripted, everything is kept.
+__attribute__((unused)) static bool foreign_link_export_kept(const ForeignLink* output, const uint8_t* name, uint32_t length)
+{
+    bool result = true;
+    const bool scripted = output->version_global_count != 0 || output->version_local_count != 0 || output->version_node_count != 0;
+    if (scripted)
+    {
+        bool decided_global = false;
+        bool decided = foreign_link_pattern_decides(output->version_globals, output->version_global_count, output->version_locals,
+                                                    output->version_local_count, name, length, &decided_global);
+        if (!decided && output->version_node_count != 0)
+        {
+            // pattern_decides wrote *is_global=true on its empty-list tie; the nodes decide afresh below.
+            decided_global = false;
+            bool any_locals = false;
+            for (uint32_t pass = 0; !decided && pass < 2; pass += 1)
+            {
+                for (uint32_t node = 0; !decided && node < output->version_node_count; node += 1)
+                {
+                    const ForeignVersionNode* version_node = &output->version_nodes[node];
+                    for (uint32_t pat = 0; !decided && pat < version_node->global_count; pat += 1)
+                    {
+                        const String8* pattern = &version_node->globals[pat];
+                        bool exact = true;
+                        for (uint32_t at = 0; at < pattern->length; at += 1)
+                        {
+                            exact = exact && pattern->pointer[at] != '*' && pattern->pointer[at] != '?' && pattern->pointer[at] != '[';
+                        }
+                        if ((pass == 0) == exact && foreign_link_pattern_match(name, length, pattern))
+                        {
+                            decided = true;
+                            decided_global = true;
+                        }
+                    }
+                }
+            }
+            for (uint32_t node = 0; node < output->version_node_count; node += 1)
+            {
+                any_locals = any_locals || output->version_nodes[node].local_count != 0;
+            }
+            if (!decided)
+            {
+                for (uint32_t node = 0; !decided && node < output->version_node_count; node += 1)
+                {
+                    const ForeignVersionNode* version_node = &output->version_nodes[node];
+                    for (uint32_t pat = 0; !decided && pat < version_node->local_count; pat += 1)
+                    {
+                        decided = foreign_link_pattern_match(name, length, &version_node->locals[pat]);
+                    }
+                }
+                decided = decided || any_locals;
+            }
+        }
+        result = !decided || decided_global;
+    }
+    return result;
+}
+
 static uint32_t foreign_link_append_aliases(const ForeignLink* output, SymbolId* exports, uint32_t count, SymbolId canonical)
 {
     for (uint32_t a = 0; a < output->version_alias_count; a += 1)
     {
         if (output->version_alias_for[a] == canonical)
         {
-            exports[count++] = output->version_aliases[a];
+            const SymbolId alias = output->version_aliases[a];
+            const NameId named = output->link.symbols.name[alias];
+            if (named == 0 ||
+                foreign_link_export_kept(output, output->link.names.bytes[named], output->link.names.length[named]))
+            {
+                exports[count++] = alias;
+            }
         }
     }
     return count;
@@ -3650,6 +3756,10 @@ static void foreign_link_build_start(ForeignLinkBuild* build)
     output->exclude_lib_count = build->options.exclude_lib_count;
     output->no_undefined = build->options.no_undefined;
     output->no_copy_reloc = build->options.no_copy_reloc;
+    output->version_globals = build->options.version_globals;
+    output->version_global_count = build->options.version_global_count;
+    output->version_locals = build->options.version_locals;
+    output->version_local_count = build->options.version_local_count;
     ForeignLinkResult result = { 0 };
     LinkCapacity capacity = { 0 };
     const bool executable = runtime_kind_is_dynamic_executable(kind);
@@ -3874,7 +3984,9 @@ static void foreign_link_gnu_property_merge(ForeignLinkBuild* build)
     const Foreign* foreign = build->foreign;
     output->gnu_property = 0;
     output->gnu_property_bytes = 0;
-    if (output->script == NULL && build->result.error == FOREIGN_LINK_ERROR_NONE)
+    // A relinked image (a kernel module) takes the merged note the writer below emits once, though its
+    // script places .note.gnu.property like a final link's does.
+    if ((output->script == NULL || build->options.relink) && build->result.error == FOREIGN_LINK_ERROR_NONE)
     {
         uint32_t feature1_and = UINT32_MAX;
         uint32_t isa_needed = 0;
@@ -4626,7 +4738,8 @@ static ForeignLinkError foreign_link_shared_finish(ForeignLink* output, const Fo
 {
     ForeignLinkError error = FOREIGN_LINK_ERROR_NONE;
     const LinkSymbols* symbols = &output->link.symbols;
-    SymbolId* exports = BUSTER_ARENA_PUSH_ARRAY(arena, SymbolId, (uint64_t)foreign->names.count + 1 + output->version_alias_count);
+    SymbolId* exports = BUSTER_ARENA_PUSH_ARRAY(arena, SymbolId,
+                                                 (uint64_t)foreign->names.count + 1 + output->version_alias_count + output->dynamic.version_def_count);
     uint32_t count = 0;
     for (uint32_t at = 0; exports != 0 && at < foreign->names.count; at += 1)
     {
@@ -4636,16 +4749,38 @@ static ForeignLinkError foreign_link_shared_finish(ForeignLink* output, const Fo
         const uint8_t visibility = flags & BUSTER_LINK_SYMBOL_VISIBILITY;
         const bool defined = symbol != 0 && (symbols->atom[symbol] != 0 || symbols->source[symbol] == BUSTER_LINK_SOURCE_ABSOLUTE);
         const bool global = (flags & BUSTER_LINK_SYMBOL_BINDING) != BUSTER_LINK_SYMBOL_LOCAL;
-        const bool scripted = options.version_global_count != 0 || options.version_local_count != 0;
-        bool decided_global = false;
-        const bool decided = foreign_link_pattern_decides(options.version_globals, options.version_global_count, options.version_locals,
-                                                          options.version_local_count, foreign->names.bytes[n], foreign->names.length[n], &decided_global);
-        const bool kept = !scripted || !decided || decided_global;
+        const bool kept = foreign_link_export_kept(output, foreign->names.bytes[n], foreign->names.length[n]);
         if (kept && defined && global && (visibility == BUSTER_LINK_SYMBOL_DEFAULT || visibility == BUSTER_LINK_SYMBOL_PROTECTED))
         {
             exports[count] = symbol;
             count += 1;
             count = foreign_link_append_aliases(output, exports, count, symbol);
+        }
+    }
+    // Each version node's name stands as an absolute symbol at its own version, as GNU ld emits it.
+    for (uint32_t d = 1; exports != 0 && d < output->dynamic.version_def_count; d += 1)
+    {
+        const String8 name = output->dynamic.version_defs[d].name;
+        if (name.length == 0)
+        {
+            continue;
+        }
+        const NameId named = link_add_name_hashed(&output->link, (const uint8_t*)name.pointer, (uint32_t)name.length,
+                                                  link_hash((const uint8_t*)name.pointer, name.length));
+        bool exists = false;
+        for (SymbolId existing = 1; !exists && existing < output->link.symbols.count; existing += 1)
+        {
+            exists = output->link.symbols.name[existing] == named && output->link.symbols.atom[existing] == 0;
+        }
+        if (named != 0 && !exists)
+        {
+            const SymbolId symbol = link_add_symbol(&output->link, named, 0, 0, 0,
+                                                    BUSTER_LINK_SYMBOL_GLOBAL | BUSTER_LINK_SYMBOL_OBJECT, BUSTER_LINK_SOURCE_ABSOLUTE);
+            if (symbol != 0)
+            {
+                output->link.symbols.version[symbol] = (uint16_t)(d + 1);
+                exports[count++] = symbol;
+            }
         }
     }
     output->dynamic.exports = exports;
@@ -4661,7 +4796,7 @@ static ForeignLinkError foreign_link_shared_finish(ForeignLink* output, const Fo
         {
             for (uint32_t e = 0; e < count; e += 1)
             {
-                versions[e] = symbols->version[exports[e]];
+                versions[e] = output->link.symbols.version[exports[e]];
             }
             output->dynamic.export_versions = versions;
         }
@@ -4753,6 +4888,7 @@ static void foreign_link_version_aliases(ForeignLinkBuild* build)
 
 static void foreign_link_build_finish(ForeignLinkBuild* build)
 {
+    build->output->bounds = &build->bounds;
     foreign_link_version_aliases(build);
     if (build->result.error == FOREIGN_LINK_ERROR_NONE && runtime_kind_is_dynamic_executable(build->kind))
     {
@@ -4814,7 +4950,7 @@ static ForeignLinkResult foreign_link_build_mode(ForeignLink* output, const Fore
         ForeignUntypedUndefs untyped = { .min_sym = UINT32_MAX };
         if (build.result.error == FOREIGN_LINK_ERROR_NONE)
         {
-            build.result = foreign_link_names(output, foreign, build.required, &build.bounds, kind, defer_undefined, &untyped);
+            build.result = foreign_link_names(output, foreign, build.required, &build.bounds, kind, build.defer_undefined, &untyped);
         }
         build.ends[FOREIGN_LINK_PHASE_NAMES] = foreign_now();
         for (uint32_t id = 1; build.result.error == FOREIGN_LINK_ERROR_NONE && id < foreign->object_count; id += 1)
