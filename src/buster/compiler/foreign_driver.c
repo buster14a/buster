@@ -1568,7 +1568,7 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
     }
     // A script lays out a static image: a static executable's, or a static PIE's (the kernel's compressed
     // vmlinux is -pie --no-dynamic-linker with a script and no dynamic segment).
-    if (valid && driver->script != NULL && driver->kind != RUNTIME_KIND_STATIC && driver->kind != RUNTIME_KIND_STATIC_PIE)
+    if (valid && driver->script != NULL && driver->kind != RUNTIME_KIND_STATIC && driver->kind != RUNTIME_KIND_STATIC_PIE && driver->kind != RUNTIME_KIND_SHARED)
     {
         fprintf(stderr, "link-foreign: a linker script is taken only for a static executable\n");
         valid = false;

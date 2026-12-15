@@ -11595,6 +11595,8 @@ struct ExecutableScriptLayout
     uint8_t* placed;
     // --emit-relocs: each section slot's .rela entries (null where the section has none), filled after the tables.
     Elf64_Rela** rela_entries;
+    // A shared scripted image's generated dynamic sections' bytes, by section slot (null elsewhere).
+    uint8_t** dyn_entries;
     ExecutableScriptValue* values;
     uint32_t value_count;
     uint32_t value_capacity;
@@ -13201,6 +13203,410 @@ static bool executable_script_rela_fill(ExecutableScriptLayout* layout)
     return result && !layout->failed;
 }
 
+// A shared scripted image's dynamic sections' fill, after the tables: .dynsym in .gnu.hash bucket order
+// (the exports' order without a GNU hash), its strings, both hash tables, the version tables, and .dynamic.
+// Refuses what the scripted writer cannot express: needed libraries, copy relocations, GOT/PLT/TLS-dynamic
+// fixups, strong undefined symbols, and defined IFUNCs (all of which need the fixed writer's machinery).
+static bool executable_script_dynamic_fill(ExecutableScriptLayout* layout, const uint32_t* header_index)
+{
+    const Link* link = layout->link;
+    const ExecutableDynamic* dynamic = layout->options->dynamic;
+    bool result = !layout->failed;
+    if (dynamic == NULL || !dynamic->shared)
+    {
+        return result;
+    }
+    for (uint32_t l = 0; result && l < dynamic->library_count; l += 1)
+    {
+        result = !dynamic->libraries[l].required;
+    }
+    result = result && dynamic->copy_count == 0;
+    uint32_t* atom_section = result ? executable_script_atom_sections(layout) : 0;
+    result = result && atom_section != NULL;
+    for (uint32_t s = 0; result && s < layout->section_count; s += 1)
+    {
+        const ExecutableScriptOutSection* section = &layout->sections[s];
+        for (uint32_t p = 0; result && p < section->piece_count; p += 1)
+        {
+            if (section->pieces[p].is_data)
+            {
+                continue;
+            }
+            const AtomId atom = section->pieces[p].atom;
+            const uint32_t begin = link->atoms.fixup_begin[atom];
+            for (uint32_t at = 0; result && at < link->atoms.fixup_count[atom]; at += 1)
+            {
+                const FixupId fixup = begin + at;
+                const uint32_t kind = link->fixups.kind[fixup] & BUSTER_LINK_FIXUP_KIND;
+                switch (kind)
+                {
+                case BUSTER_LINK_FIXUP_CALL_GOT:
+                case BUSTER_LINK_FIXUP_LOAD_GOT:
+                case BUSTER_LINK_FIXUP_GOTPCREL:
+                case BUSTER_LINK_FIXUP_GOTTPOFF:
+                case BUSTER_LINK_FIXUP_GOT32:
+                case BUSTER_LINK_FIXUP_GOT64:
+                case BUSTER_LINK_FIXUP_GOTOFF64:
+                case BUSTER_LINK_FIXUP_GOTPC32:
+                case BUSTER_LINK_FIXUP_GOTPC64:
+                case BUSTER_LINK_FIXUP_GOTPC32_TLSDESC:
+                case BUSTER_LINK_FIXUP_PLTOFF64:
+                case BUSTER_LINK_FIXUP_TLSGD:
+                case BUSTER_LINK_FIXUP_TLSLD:
+                case BUSTER_LINK_FIXUP_TLSDESC_CALL:
+                    executable_script_fail(layout, EXECUTABLE_ERROR_UNSUPPORTED, link->fixups.target[fixup], fixup, atom);
+                    result = false;
+                    break;
+                default:
+                    break;
+                }
+                if (result)
+                {
+                    const SymbolId target = link->fixups.target[fixup];
+                    const AtomId target_atom = link->symbols.atom[target];
+                    const bool strong_undefined = target_atom == 0 && link->symbols.source[target] == BUSTER_LINK_SOURCE_NONE &&
+                                                  (link->symbols.flags[target] & BUSTER_LINK_SYMBOL_BINDING) != BUSTER_LINK_SYMBOL_WEAK;
+                    const bool ifunc = target_atom != 0 && (link->symbols.flags[target] & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_IFUNC;
+                    if (strong_undefined || ifunc)
+                    {
+                        executable_script_fail(layout, EXECUTABLE_ERROR_UNSUPPORTED, target, fixup, atom);
+                        result = false;
+                    }
+                }
+            }
+        }
+    }
+    const uint32_t dynsym_slot = executable_script_section_index(layout, (String8){ .pointer = (char*)".dynsym", .length = 6 });
+    const uint32_t dynstr_slot = executable_script_section_index(layout, (String8){ .pointer = (char*)".dynstr", .length = 7 });
+    const uint32_t hash_slot = executable_script_section_index(layout, (String8){ .pointer = (char*)".hash", .length = 5 });
+    const uint32_t gnu_hash_slot = executable_script_section_index(layout, (String8){ .pointer = (char*)".gnu.hash", .length = 9 });
+    const uint32_t versym_slot = executable_script_section_index(layout, (String8){ .pointer = (char*)".gnu.version", .length = 12 });
+    const uint32_t verdef_slot = executable_script_section_index(layout, (String8){ .pointer = (char*)".gnu.version_d", .length = 14 });
+    const uint32_t dynamic_slot = executable_script_section_index(layout, (String8){ .pointer = (char*)".dynamic", .length = 8 });
+    result = result && dynsym_slot != UINT32_MAX && dynstr_slot != UINT32_MAX && dynamic_slot != UINT32_MAX;
+    if (result)
+    {
+        layout->dyn_entries = arena_push(layout->arena, sizeof(uint8_t*) * layout->section_count, 8);
+        result = layout->dyn_entries != NULL;
+    }
+    // The exports in .dynsym order: by GNU hash bucket when there is a GNU hash, else as given.
+    const uint32_t exports = dynamic->export_count;
+    const bool gnu_hash = gnu_hash_slot != UINT32_MAX;
+    const bool sysv_hash = hash_slot != UINT32_MAX;
+    uint32_t* order = 0;
+    uint32_t* hashes = 0;
+    uint32_t* name_offsets = 0;
+    if (result)
+    {
+        order = arena_push(layout->arena, sizeof(uint32_t) * (exports != 0 ? exports : 1), 8);
+        hashes = arena_push(layout->arena, sizeof(uint32_t) * (exports != 0 ? exports : 1), 8);
+        name_offsets = arena_push(layout->arena, sizeof(uint32_t) * (exports != 0 ? exports : 1), 8);
+        result = order != 0 && hashes != 0 && name_offsets != 0;
+    }
+    const uint32_t gnu_buckets = gnu_hash ? executable_gnu_hash_buckets(exports) : 0;
+    if (result)
+    {
+        for (uint32_t e = 0; e < exports; e += 1)
+        {
+            const NameId name = link->symbols.name[dynamic->exports[e]];
+            hashes[e] = gnu_hash ? executable_gnu_hash(link->names.bytes[name], link->names.length[name]) : 0;
+            order[e] = e;
+        }
+        if (gnu_hash && exports > 1)
+        {
+            // A counting sort by bucket, stable in the exports' order within one.
+            uint32_t* counts = arena_push(layout->arena, sizeof(uint32_t) * (gnu_buckets + 1), 8);
+            uint32_t* sorted = arena_push(layout->arena, sizeof(uint32_t) * exports, 8);
+            result = counts != 0 && sorted != 0;
+            if (result)
+            {
+                memset(counts, 0, sizeof(uint32_t) * (gnu_buckets + 1));
+                for (uint32_t e = 0; e < exports; e += 1)
+                {
+                    counts[hashes[e] % gnu_buckets] += 1;
+                }
+                uint32_t at = 0;
+                for (uint32_t b = 0; b < gnu_buckets; b += 1)
+                {
+                    const uint32_t count = counts[b];
+                    counts[b] = at;
+                    at += count;
+                }
+                counts[gnu_buckets] = at;
+                for (uint32_t e = 0; e < exports; e += 1)
+                {
+                    sorted[counts[hashes[e] % gnu_buckets]++] = e;
+                }
+                memcpy(order, sorted, sizeof(uint32_t) * exports);
+            }
+        }
+    }
+    uint8_t* dynstr = 0;
+    uint8_t* dynsym = 0;
+    uint8_t* hash_bytes = 0;
+    uint8_t* gnu_hash_bytes = 0;
+    uint8_t* versym_bytes = 0;
+    uint8_t* verdef_bytes = 0;
+    uint8_t* dynamic_bytes = 0;
+    uint64_t dynstr_at = 0;
+    uint32_t soname_offset = 0;
+    if (result)
+    {
+        dynstr = arena_push(layout->arena, layout->sections[dynstr_slot].size, 1);
+        dynsym = arena_push(layout->arena, layout->sections[dynsym_slot].size, 8);
+        hash_bytes = sysv_hash ? arena_push(layout->arena, layout->sections[hash_slot].size, 8) : 0;
+        gnu_hash_bytes = gnu_hash ? arena_push(layout->arena, layout->sections[gnu_hash_slot].size, 8) : 0;
+        versym_bytes = versym_slot != UINT32_MAX ? arena_push(layout->arena, layout->sections[versym_slot].size, 2) : 0;
+        verdef_bytes = verdef_slot != UINT32_MAX ? arena_push(layout->arena, layout->sections[verdef_slot].size, 8) : 0;
+        dynamic_bytes = arena_push(layout->arena, layout->sections[dynamic_slot].size, 8);
+        result = dynstr != 0 && dynsym != 0 && dynamic_bytes != 0 && (!sysv_hash || hash_bytes != 0) && (!gnu_hash || gnu_hash_bytes != 0) &&
+                 (versym_slot == UINT32_MAX || versym_bytes != 0) && (verdef_slot == UINT32_MAX || verdef_bytes != 0);
+    }
+    if (result)
+    {
+        memset(dynstr, 0, layout->sections[dynstr_slot].size);
+        memset(dynsym, 0, layout->sections[dynsym_slot].size);
+        if (hash_bytes != 0)
+        {
+            memset(hash_bytes, 0, layout->sections[hash_slot].size);
+        }
+        if (gnu_hash_bytes != 0)
+        {
+            memset(gnu_hash_bytes, 0, layout->sections[gnu_hash_slot].size);
+        }
+        if (versym_bytes != 0)
+        {
+            memset(versym_bytes, 0, layout->sections[versym_slot].size);
+        }
+        if (verdef_bytes != 0)
+        {
+            memset(verdef_bytes, 0, layout->sections[verdef_slot].size);
+        }
+        memset(dynamic_bytes, 0, layout->sections[dynamic_slot].size);
+        dynstr_at = 1;
+        if (dynamic->soname.length != 0)
+        {
+            soname_offset = (uint32_t)dynstr_at;
+            memcpy(dynstr + dynstr_at, dynamic->soname.pointer, dynamic->soname.length);
+            dynstr_at += dynamic->soname.length + 1;
+        }
+        for (uint32_t pos = 0; pos < exports; pos += 1)
+        {
+            const uint32_t e = order[pos];
+            const NameId name = link->symbols.name[dynamic->exports[e]];
+            name_offsets[e] = (uint32_t)dynstr_at;
+            memcpy(dynstr + dynstr_at, link->names.bytes[name], link->names.length[name]);
+            dynstr_at += link->names.length[name] + 1;
+        }
+        // .dynsym entries and .gnu.version, in the order above.
+        Elf64_Sym* dynsym_out = (Elf64_Sym*)dynsym;
+        uint64_t* bloom = gnu_hash_bytes != 0 ? (uint64_t*)(gnu_hash_bytes + 16) : 0;
+        const uint64_t bloom_words = gnu_hash ? (layout->sections[gnu_hash_slot].size - 16 - 4ull * gnu_buckets - 4ull * exports) / 8 : 0;
+        uint32_t* const gnu_buckets_at = gnu_hash_bytes != 0 ? (uint32_t*)(gnu_hash_bytes + 16 + 8 * bloom_words) : 0;
+        uint32_t* const gnu_chain = gnu_hash_bytes != 0 ? gnu_buckets_at + gnu_buckets : 0;
+        if (gnu_hash_bytes != 0)
+        {
+            const uint32_t header[4] = { gnu_buckets, 1, (uint32_t)bloom_words, 26 };
+            memcpy(gnu_hash_bytes, header, sizeof(header));
+        }
+        uint32_t* const sysv_buckets_at = hash_bytes != 0 ? (uint32_t*)(hash_bytes + 8) : 0;
+        const uint32_t sysv_buckets_count = sysv_hash ? (uint32_t)(exports / 2 + 1) : 0;
+        uint32_t* const sysv_chain = hash_bytes != 0 ? sysv_buckets_at + sysv_buckets_count : 0;
+        if (hash_bytes != 0)
+        {
+            const uint32_t header[2] = { sysv_buckets_count, 1 + exports };
+            memcpy(hash_bytes, header, sizeof(header));
+        }
+        for (uint32_t pos = 0; pos < exports; pos += 1)
+        {
+            const uint32_t e = order[pos];
+            const SymbolId symbol = dynamic->exports[e];
+            const AtomId atom = link->symbols.atom[symbol];
+            uint16_t shndx = SHN_UNDEF;
+            uint64_t value = 0;
+            if (atom != 0 && atom_section[atom] != UINT32_MAX)
+            {
+                shndx = (uint16_t)header_index[atom_section[atom]];
+                value = link->atoms.address[atom] + link->symbols.value[symbol];
+            }
+            else if (link->symbols.source[symbol] == BUSTER_LINK_SOURCE_ABSOLUTE || atom == 0)
+            {
+                uint64_t absolute = link->symbols.value[symbol];
+                bool placed = false;
+                if (atom == 0 && link->symbols.source[symbol] != BUSTER_LINK_SOURCE_ABSOLUTE)
+                {
+                    placed = executable_script_symbol_value(layout, symbol, &absolute);
+                }
+                if (placed || link->symbols.source[symbol] == BUSTER_LINK_SOURCE_ABSOLUTE)
+                {
+                    value = absolute;
+                    for (uint32_t s2 = 0; s2 < layout->section_count && shndx == SHN_UNDEF; s2 += 1)
+                    {
+                        const ExecutableScriptOutSection* section = &layout->sections[s2];
+                        if (section->alloc && header_index[s2] != 0 && absolute >= section->vma && absolute - section->vma <= section->size)
+                        {
+                            shndx = (uint16_t)header_index[s2];
+                            value = absolute - section->vma;
+                        }
+                    }
+                    if (shndx == SHN_UNDEF)
+                    {
+                        shndx = SHN_ABS;
+                    }
+                }
+                else
+                {
+                    result = false;
+                }
+            }
+            if (result)
+            {
+                dynsym_out[1 + pos] = (Elf64_Sym){
+                    .st_name = name_offsets[e],
+                    .st_info = (uint8_t)(link->symbols.flags[symbol] & BUSTER_LINK_SYMBOL_INFO),
+                    .st_other = (uint8_t)(link->symbols.flags[symbol] >> BUSTER_LINK_SYMBOL_VISIBILITY_SHIFT),
+                    .st_shndx = shndx,
+                    .st_value = value,
+                    .st_size = link->symbols.size[symbol],
+                };
+                if (versym_bytes != 0)
+                {
+                    const uint16_t version = dynamic->export_versions != 0 ? dynamic->export_versions[e] : 0;
+                    const uint16_t ndx = (uint16_t)(version & 0x7fff);
+                    ((uint16_t*)versym_bytes)[1 + pos] = ndx > VER_NDX_GLOBAL ? version : VER_NDX_GLOBAL;
+                }
+                if (gnu_hash_bytes != 0)
+                {
+                    const uint32_t hash = hashes[e];
+                    const uint32_t bucket = hash % gnu_buckets;
+                    if (gnu_buckets_at[bucket] == 0)
+                    {
+                        gnu_buckets_at[bucket] = 1 + pos;
+                    }
+                    const bool last = pos + 1 == exports || hashes[order[pos + 1]] % gnu_buckets != bucket;
+                    gnu_chain[pos] = last ? hash | 1 : hash & ~1u;
+                    bloom[(hash / 64) % bloom_words] |= (1ull << (hash % 64)) | (1ull << ((hash >> 26) % 64));
+                }
+                if (hash_bytes != 0)
+                {
+                    const NameId name = link->symbols.name[symbol];
+                    const String8 text = { .pointer = (char*)link->names.bytes[name], .length = link->names.length[name] };
+                    const uint32_t bucket = executable_elf_hash(text) % sysv_buckets_count;
+                    sysv_chain[1 + pos] = sysv_buckets_at[bucket];
+                    sysv_buckets_at[bucket] = 1 + pos;
+                }
+            }
+        }
+        // .gnu.version_d, as the fixed writer lays it out.
+        if (result && verdef_bytes != 0)
+        {
+            const uint64_t first_at = (uint64_t)dynamic->version_def_count * sizeof(Elf64_Verdef);
+            uint32_t auxiliary = 0;
+            for (uint32_t d = 0; result && d < dynamic->version_def_count; d += 1)
+            {
+                const ExecutableVersionDef* definition = &dynamic->version_defs[d];
+                const bool has_parent = definition->parent.length != 0;
+                const uint32_t name_offset = (uint32_t)dynstr_at;
+                memcpy(dynstr + dynstr_at, definition->name.pointer, definition->name.length);
+                dynstr_at += definition->name.length + 1;
+                uint32_t parent_offset = 0;
+                if (has_parent)
+                {
+                    parent_offset = (uint32_t)dynstr_at;
+                    memcpy(dynstr + dynstr_at, definition->parent.pointer, definition->parent.length);
+                    dynstr_at += definition->parent.length + 1;
+                }
+                const Elf64_Verdef entry = {
+                    .vd_version = VER_DEF_CURRENT,
+                    .vd_flags = definition->flags,
+                    .vd_ndx = (uint16_t)(d + 1),
+                    .vd_cnt = (uint16_t)(has_parent ? 2 : 1),
+                    .vd_hash = executable_elf_hash(definition->name),
+                    .vd_aux = (uint32_t)(first_at + (uint64_t)auxiliary * sizeof(Elf64_Verdaux) - (uint64_t)d * sizeof(Elf64_Verdef)),
+                    .vd_next = d + 1 < dynamic->version_def_count ? sizeof(Elf64_Verdef) : 0,
+                };
+                memcpy(verdef_bytes + (uint64_t)d * sizeof(Elf64_Verdef), &entry, sizeof(entry));
+                const Elf64_Verdaux name_aux = { .vda_name = name_offset, .vda_next = has_parent ? sizeof(Elf64_Verdaux) : 0 };
+                memcpy(verdef_bytes + first_at + (uint64_t)auxiliary * sizeof(Elf64_Verdaux), &name_aux, sizeof(name_aux));
+                auxiliary += 1;
+                if (has_parent)
+                {
+                    const Elf64_Verdaux parent_aux = { .vda_name = parent_offset, .vda_next = 0 };
+                    memcpy(verdef_bytes + first_at + (uint64_t)auxiliary * sizeof(Elf64_Verdaux), &parent_aux, sizeof(parent_aux));
+                    auxiliary += 1;
+                }
+            }
+        }
+        // .dynamic, in GNU ld's order for this shape.
+        if (result)
+        {
+            Elf64_Dyn* entries = (Elf64_Dyn*)dynamic_bytes;
+            uint32_t at = 0;
+            const ExecutableScriptOutSection* dynsym_section = &layout->sections[dynsym_slot];
+            const ExecutableScriptOutSection* dynstr_section = &layout->sections[dynstr_slot];
+            if (dynamic->soname.length != 0)
+            {
+                entries[at++] = (Elf64_Dyn){ .d_tag = DT_SONAME, .d_un.d_val = soname_offset };
+            }
+            if (dynamic->symbolic == 3)
+            {
+                entries[at++] = (Elf64_Dyn){ .d_tag = DT_SYMBOLIC, .d_un.d_val = 0 };
+            }
+            if (sysv_hash)
+            {
+                entries[at++] = (Elf64_Dyn){ .d_tag = DT_HASH, .d_un.d_ptr = layout->sections[hash_slot].vma };
+            }
+            if (gnu_hash)
+            {
+                entries[at++] = (Elf64_Dyn){ .d_tag = DT_GNU_HASH, .d_un.d_ptr = layout->sections[gnu_hash_slot].vma };
+            }
+            entries[at++] = (Elf64_Dyn){ .d_tag = DT_STRTAB, .d_un.d_ptr = dynstr_section->vma };
+            entries[at++] = (Elf64_Dyn){ .d_tag = DT_SYMTAB, .d_un.d_ptr = dynsym_section->vma };
+            entries[at++] = (Elf64_Dyn){ .d_tag = DT_STRSZ, .d_un.d_val = dynstr_section->size };
+            entries[at++] = (Elf64_Dyn){ .d_tag = DT_SYMENT, .d_un.d_val = sizeof(Elf64_Sym) };
+            if (versym_slot != UINT32_MAX)
+            {
+                entries[at++] = (Elf64_Dyn){ .d_tag = DT_VERDEF, .d_un.d_ptr = layout->sections[verdef_slot].vma };
+                entries[at++] = (Elf64_Dyn){ .d_tag = DT_VERDEFNUM, .d_un.d_val = dynamic->version_def_count };
+            }
+            if (dynamic->symbolic == 3)
+            {
+                entries[at++] = (Elf64_Dyn){ .d_tag = DT_FLAGS, .d_un.d_val = DF_SYMBOLIC };
+            }
+            if (dynamic->flags_1 != 0)
+            {
+                entries[at++] = (Elf64_Dyn){ .d_tag = DT_FLAGS_1, .d_un.d_val = dynamic->flags_1 };
+            }
+            if (versym_slot != UINT32_MAX)
+            {
+                entries[at++] = (Elf64_Dyn){ .d_tag = DT_VERSYM, .d_un.d_ptr = layout->sections[versym_slot].vma };
+            }
+            entries[at++] = (Elf64_Dyn){ .d_tag = DT_NULL, .d_un.d_val = 0 };
+            result = at * sizeof(Elf64_Dyn) <= layout->sections[dynamic_slot].size;
+        }
+        if (result)
+        {
+            layout->dyn_entries[dynsym_slot] = dynsym;
+            layout->dyn_entries[dynstr_slot] = dynstr;
+            if (sysv_hash)
+            {
+                layout->dyn_entries[hash_slot] = hash_bytes;
+            }
+            if (gnu_hash)
+            {
+                layout->dyn_entries[gnu_hash_slot] = gnu_hash_bytes;
+            }
+            if (versym_slot != UINT32_MAX)
+            {
+                layout->dyn_entries[versym_slot] = versym_bytes;
+                layout->dyn_entries[verdef_slot] = verdef_bytes;
+            }
+            layout->dyn_entries[dynamic_slot] = dynamic_bytes;
+        }
+    }
+    return result && !layout->failed;
+}
+
 // The build-id note's place and the generated tables' sizes: the note appended at the first PT_NOTE section's
 // end (or its own section), and .symtab/.strtab/.shstrtab slots found or appended at their script places.
 static bool executable_script_tables(ExecutableScriptLayout* layout)
@@ -13277,6 +13683,122 @@ static bool executable_script_tables(ExecutableScriptLayout* layout)
             section->lma = 0;
             section->type = t == 0 ? SHT_SYMTAB : SHT_STRTAB;
             section->align = t == 0 ? 8 : 1;
+        }
+    }
+    // A shared image's dynamic sections, generated here and filled by executable_script_dynamic_fill: the
+    // exports' .dynsym and .dynstr, the hash tables the style asks for, the version tables, and .dynamic.
+    const ExecutableDynamic* shared = layout->options->dynamic != NULL && layout->options->dynamic->shared ? layout->options->dynamic : 0;
+    if (result && shared != 0)
+    {
+        const bool sysv_hash = layout->options->hash_style == 1 || layout->options->hash_style == 2;
+        const bool gnu_hash = layout->options->hash_style != 1;
+        const bool versions = shared->version_def_count != 0;
+        struct
+        {
+            const char* name;
+            uint32_t type;
+            uint64_t entsize;
+            uint64_t align;
+            uint64_t size;
+            uint32_t* slot;
+        } dyn_specs[7];
+        uint32_t dyn_count = 0;
+        uint32_t dynsym_slot = UINT32_MAX;
+        uint32_t dynstr_slot = UINT32_MAX;
+        uint32_t hash_slot = UINT32_MAX;
+        uint32_t gnu_hash_slot = UINT32_MAX;
+        uint32_t versym_slot = UINT32_MAX;
+        uint32_t verdef_slot = UINT32_MAX;
+        uint32_t dynamic_slot = UINT32_MAX;
+        uint64_t dynstr_size = 1 + (shared->soname.length != 0 ? shared->soname.length + 1 : 0);
+        for (uint32_t e = 0; e < shared->export_count; e += 1)
+        {
+            dynstr_size += link->names.length[link->symbols.name[shared->exports[e]]] + 1;
+        }
+        uint64_t verdef_auxiliaries = 0;
+        for (uint32_t d = 0; d < shared->version_def_count; d += 1)
+        {
+            dynstr_size += shared->version_defs[d].name.length + 1 + (shared->version_defs[d].parent.length != 0 ? shared->version_defs[d].parent.length + 1 : 0);
+            verdef_auxiliaries += 1 + (shared->version_defs[d].parent.length != 0 ? 1 : 0);
+        }
+        const uint64_t exports = shared->export_count;
+        const uint32_t gnu_buckets = gnu_hash ? executable_gnu_hash_buckets(exports) : 0;
+        uint64_t bloom_words = 1;
+        while (gnu_hash && exports != 0 && bloom_words <= exports * 12 / 64)
+        {
+            bloom_words *= 2;
+        }
+        const uint32_t sysv_buckets = sysv_hash ? (uint32_t)(exports / 2 + 1) : 0;
+        uint32_t dyn_entries = 1 + 4;
+        dyn_entries += shared->soname.length != 0 ? 1 : 0;
+        dyn_entries += shared->symbolic == 3 ? 2 : 0;
+        dyn_entries += shared->flags_1 != 0 ? 1 : 0;
+        dyn_entries += sysv_hash ? 1 : 0;
+        dyn_entries += gnu_hash ? 1 : 0;
+        dyn_entries += versions ? 3 : 0;
+        dyn_specs[dyn_count++] = (typeof(dyn_specs[0])){ ".dynsym", SHT_DYNSYM, sizeof(Elf64_Sym), 8, (1 + exports) * sizeof(Elf64_Sym), &dynsym_slot };
+        dyn_specs[dyn_count++] = (typeof(dyn_specs[0])){ ".dynstr", SHT_STRTAB, 0, 1, dynstr_size, &dynstr_slot };
+        if (sysv_hash)
+        {
+            dyn_specs[dyn_count++] = (typeof(dyn_specs[0])){ ".hash", SHT_HASH, 4, 8, (2ull + sysv_buckets + 1 + exports) * 4, &hash_slot };
+        }
+        if (gnu_hash)
+        {
+            dyn_specs[dyn_count++] = (typeof(dyn_specs[0])){ ".gnu.hash", SHT_GNU_HASH, 0, 8, 16 + 8 * bloom_words + 4ull * gnu_buckets + 4 * exports, &gnu_hash_slot };
+        }
+        if (versions)
+        {
+            dyn_specs[dyn_count++] = (typeof(dyn_specs[0])){ ".gnu.version", 0x6fffffff /* SHT_GNU_versym */, 2, 2, (1 + exports) * 2, &versym_slot };
+            dyn_specs[dyn_count++] = (typeof(dyn_specs[0])){ ".gnu.version_d", 0x6ffffffd /* SHT_GNU_verdef */, 0, 8,
+                                                              (uint64_t)shared->version_def_count * sizeof(Elf64_Verdef) + verdef_auxiliaries * sizeof(Elf64_Verdaux),
+                                                              &verdef_slot };
+        }
+        dyn_specs[dyn_count++] = (typeof(dyn_specs[0])){ ".dynamic", SHT_DYNAMIC, sizeof(Elf64_Dyn), 8, (uint64_t)dyn_entries * sizeof(Elf64_Dyn), &dynamic_slot };
+        for (uint32_t t = 0; result && t < dyn_count; t += 1)
+        {
+            const String8 name = { .pointer = (char*)dyn_specs[t].name, .length = strlen(dyn_specs[t].name) };
+            uint32_t index = executable_script_section_index(layout, name);
+            const bool fresh = index == UINT32_MAX;
+            if (fresh)
+            {
+                result = executable_script_append_section(layout, name, NULL, &index);
+            }
+            if (result)
+            {
+                ExecutableScriptOutSection* section = &layout->sections[index];
+                section->generated = true;
+                section->alloc = true;
+                if (fresh)
+                {
+                    section->vma = 0;
+                    section->lma = 0;
+                }
+                section->type = dyn_specs[t].type;
+                section->entsize = dyn_specs[t].entsize;
+                section->align = dyn_specs[t].align;
+                section->size = dyn_specs[t].size;
+                *dyn_specs[t].slot = index;
+            }
+        }
+        if (result)
+        {
+            layout->sections[dynsym_slot].link_index = dynstr_slot;
+            layout->sections[dynsym_slot].info = 1;
+            if (sysv_hash)
+            {
+                layout->sections[hash_slot].link_index = dynsym_slot;
+            }
+            if (gnu_hash)
+            {
+                layout->sections[gnu_hash_slot].link_index = dynsym_slot;
+            }
+            if (versions)
+            {
+                layout->sections[versym_slot].link_index = dynsym_slot;
+                layout->sections[verdef_slot].link_index = dynstr_slot;
+                layout->sections[verdef_slot].info = shared->version_def_count;
+            }
+            layout->sections[dynamic_slot].link_index = dynstr_slot;
         }
     }
     uint64_t emitted_sections = 0;
@@ -13944,7 +14466,7 @@ static bool executable_write_scripted(Link* link, const ExecutableOptions* optio
         }
     }
     uint64_t entry_value = 0;
-    if (ok && options->entry == 0)
+    if (ok && options->entry == 0 && !(options->dynamic != NULL && options->dynamic->shared))
     {
         result->error = EXECUTABLE_ERROR_ENTRY;
         ok = false;
@@ -13961,6 +14483,7 @@ static bool executable_write_scripted(Link* link, const ExecutableOptions* optio
     if (ok)
     {
         ok = executable_script_tables_data(&layout, &symtab, &strtab, &shstrtab, &header_index, &name_offsets);
+        ok = ok && executable_script_dynamic_fill(&layout, header_index);
     }
     const uint32_t symtab_slot = executable_script_section_index(&layout, (String8){ .pointer = (char*)".symtab", .length = 7 });
     const uint32_t strtab_slot = executable_script_section_index(&layout, (String8){ .pointer = (char*)".strtab", .length = 7 });
@@ -13996,7 +14519,7 @@ static bool executable_write_scripted(Link* link, const ExecutableOptions* optio
             ehdr->e_ident[EI_DATA] = ELFDATA2LSB;
             ehdr->e_ident[EI_VERSION] = EV_CURRENT;
             ehdr->e_ident[EI_OSABI] = ELFOSABI_SYSV;
-            ehdr->e_type = ET_EXEC;
+            ehdr->e_type = options->dynamic != NULL && options->dynamic->shared ? ET_DYN : ET_EXEC;
             ehdr->e_machine = EM_X86_64;
             ehdr->e_version = EV_CURRENT;
             ehdr->e_entry = entry_value;
@@ -14069,7 +14592,8 @@ static bool executable_write_scripted(Link* link, const ExecutableOptions* optio
         if (section->generated)
         {
             const uint8_t* buffer = index == symtab_slot ? symtab : index == strtab_slot ? strtab : index == shstrtab_slot ? shstrtab
-                                                                                                                       : (const uint8_t*)layout.rela_entries[index];
+                                                                                                                       : layout.rela_entries[index] != 0 ? (const uint8_t*)layout.rela_entries[index]
+                                                                                                                                                                    : (const uint8_t*)layout.dyn_entries[index];
             ok = executable_script_write_piece(&layout, &file, &hash, buffer, section->size, section->file_offset);
             continue;
         }
@@ -14150,8 +14674,13 @@ static bool executable_write_scripted(Link* link, const ExecutableOptions* optio
                         .sh_addr = section->vma,
                         .sh_offset = section->file_offset,
                         .sh_size = section->size,
-                        .sh_link = i == symtab_slot || section->type == SHT_RELA ? header_index[section->link_index] : 0,
-                        .sh_info = i == symtab_slot ? section->info : section->type == SHT_RELA ? header_index[section->info] : 0,
+                        .sh_link = i == symtab_slot || section->type == SHT_RELA || section->type == SHT_DYNSYM || section->type == SHT_HASH ||
+                                   section->type == SHT_GNU_HASH || section->type == 0x6fffffff /* SHT_GNU_versym */ || section->type == 0x6ffffffd /* SHT_GNU_verdef */ || section->type == SHT_DYNAMIC
+                                       ? header_index[section->link_index]
+                                       : 0,
+                        .sh_info = i == symtab_slot || section->type == SHT_DYNSYM || section->type == 0x6ffffffd /* SHT_GNU_verdef */
+                                       ? section->info
+                                       : section->type == SHT_RELA ? header_index[section->info] : 0,
                         .sh_addralign = section->align,
                         .sh_entsize = section->type == SHT_SYMTAB ? sizeof(Elf64_Sym) : section->entsize,
                     };
