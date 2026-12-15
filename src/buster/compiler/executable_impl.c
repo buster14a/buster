@@ -10984,7 +10984,7 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
         totals.linker_bytes[EXECUTABLE_SECTION_SYMTAB] = (1 + (uint64_t)selected.count) * sizeof(Elf64_Sym);
         totals.linker_bytes[EXECUTABLE_SECTION_STRTAB] = symbol_names;
     }
-    if (layout != 0)
+    if (layout != 0 && shared != 0)
     {
         layout->bound_sections = &shared->bound_sections;
     }
