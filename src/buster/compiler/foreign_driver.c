@@ -1752,6 +1752,7 @@ static bool foreign_driver_require_defined(const ForeignDriver* driver, const Fo
 
 static void foreign_driver_conversion_error(const Foreign* foreign, ForeignLinkResult result, RuntimeKind kind)
 {
+    bool reported = false;
     // GNU ld's refusal of a .preinit_array in a shared object (#5027), naming the input (and member).
     if (result.error == FOREIGN_LINK_ERROR_PREINIT && result.object != 0 && result.object < foreign->object_count)
     {
@@ -1768,10 +1769,10 @@ static void foreign_driver_conversion_error(const Foreign* foreign, ForeignLinkR
             }
         }
         fprintf(stderr, ": DT_PREINIT_ARRAY in shared object\n");
-        return;
+        reported = true;
     }
     // A TLS mismatch (#5037), naming the symbol, the referencing input, and the defining input and section.
-    if (result.error == FOREIGN_LINK_ERROR_TLS_MISMATCH && result.name != 0 && result.name <= foreign->names.count)
+    else if (result.error == FOREIGN_LINK_ERROR_TLS_MISMATCH && result.name != 0 && result.name <= foreign->names.count)
     {
         const uint32_t name = result.name - 1;
         const String8 reference = result.object != 0 && result.object < foreign->object_count ?
@@ -1792,11 +1793,11 @@ static void foreign_driver_conversion_error(const Foreign* foreign, ForeignLinkR
                     (int)foreign->names.length[name], foreign->names.bytes[name], (int)reference.length, reference.pointer,
                     (int)definition.length, definition.pointer, (int)result.definition_section.length, result.definition_section.pointer);
         }
-        return;
+        reported = true;
     }
     // A reference into a discarded section (#5037), naming the symbol, the referencing place, and the
     // discarded section (the COMDAT group the section belongs to, whose name it carries).
-    if (result.error == FOREIGN_LINK_ERROR_DISCARDED_REFERENCE)
+    else if (result.error == FOREIGN_LINK_ERROR_DISCARDED_REFERENCE)
     {
         const String8 reference = result.object != 0 && result.object < foreign->object_count ?
                                       foreign->inputs[foreign->objects[result.object].input].path :
@@ -1817,10 +1818,10 @@ static void foreign_driver_conversion_error(const Foreign* foreign, ForeignLinkR
         fprintf(stderr, "relocation refers to a symbol in discarded section %.*s of %.*s, referenced in section %.*s of %.*s\n",
                 (int)result.discarded_section.length, result.discarded_section.pointer, (int)definition.length, definition.pointer,
                 (int)result.place_section.length, result.place_section.pointer, (int)reference.length, reference.pointer);
-        return;
+        reported = true;
     }
     // lld's refusal of an executable-stack input without -z execstack (#5031), naming the input (and member).
-    if (result.error == FOREIGN_LINK_ERROR_EXEC_STACK && result.object != 0 && result.object < foreign->object_count)
+    else if (result.error == FOREIGN_LINK_ERROR_EXEC_STACK && result.object != 0 && result.object < foreign->object_count)
     {
         const ForeignObject* object = &foreign->objects[result.object];
         const String8 path = object->input < foreign->input_count ? foreign->inputs[object->input].path : (String8){ 0 };
@@ -1835,20 +1836,20 @@ static void foreign_driver_conversion_error(const Foreign* foreign, ForeignLinkR
             }
         }
         fprintf(stderr, ": requires an executable stack, but -z execstack is not specified\n");
-        return;
+        reported = true;
     }
     // GNU ld's refusal of a copy relocation against a protected definition (#4905), naming its library.
-    if (result.error == FOREIGN_LINK_ERROR_COPY_PROTECTED && result.name != 0 && result.name <= foreign->names.count)
+    else if (result.error == FOREIGN_LINK_ERROR_COPY_PROTECTED && result.name != 0 && result.name <= foreign->names.count)
     {
         const uint32_t name = result.name - 1;
         const uint32_t library = foreign->names.library[name];
         const String8 path = library < foreign->library_count ? foreign->inputs[foreign->libraries[library].input].path : (String8){ 0 };
         fprintf(stderr, "link-foreign: copy relocation against non-copyable protected symbol `%.*s' in `%.*s'\n",
                 (int)foreign->names.length[name], foreign->names.bytes[name], (int)path.length, path.pointer);
-        return;
+        reported = true;
     }
     // A writable+executable input section ("awx", #5022) is refused by name: the input and its section.
-    if (result.import.error == IMPORT_ERROR_UNSUPPORTED && result.object != 0 && result.object < foreign->object_count && result.import.section != 0)
+    else if (result.import.error == IMPORT_ERROR_UNSUPPORTED && result.object != 0 && result.object < foreign->object_count && result.import.section != 0)
     {
         const ForeignObject* object = &foreign->objects[result.object];
         if (result.import.section < object->elf.section_count)
@@ -1861,86 +1862,89 @@ static void foreign_driver_conversion_error(const Foreign* foreign, ForeignLinkR
                 const String8 path = foreign->inputs[object->input].path;
                 fprintf(stderr, "link-foreign: unsupported input: section %.*s in %.*s is writable and executable (\"awx\"), which link-foreign refuses rather than dropping a permission\n",
                         (int)section_name.length, section_name.pointer, (int)path.length, path.pointer);
-                return;
+                reported = true;
             }
         }
     }
-    String8 shared_library = { 0 };
-    if (runtime_kind_is_static(kind) && result.error == FOREIGN_LINK_ERROR_UNSUPPORTED)
+    if (!reported)
     {
-        for (uint32_t library = 0; library < foreign->library_count && shared_library.pointer == 0; library += 1)
+        String8 shared_library = { 0 };
+        if (runtime_kind_is_static(kind) && result.error == FOREIGN_LINK_ERROR_UNSUPPORTED)
         {
-            if (foreign->libraries[library].needed)
+            for (uint32_t library = 0; library < foreign->library_count && shared_library.pointer == 0; library += 1)
             {
-                const uint32_t input = foreign->libraries[library].input;
-                shared_library = foreign->inputs[input].path;
+                if (foreign->libraries[library].needed)
+                {
+                    const uint32_t input = foreign->libraries[library].input;
+                    shared_library = foreign->inputs[input].path;
+                }
             }
         }
-    }
-    if (shared_library.pointer != 0)
-    {
-        fprintf(stderr, "link-foreign: static output cannot use shared library %.*s; use -pie or -no-pie, or select an archive with -Bstatic\n",
-                (int)shared_library.length, shared_library.pointer);
-    }
-    else
-    {
-        static const char* const messages[] = {
-            "none",
-            "invalid input",
-            "out of memory",
-            "input exceeds linker capacity",
-            "multiple definitions",
-            "undefined symbol",
-            "unsupported input",
-            "unsupported or malformed relocation",
-            "invalid link representation",
-            "an IFUNC that the loader can't bind as a dynamic symbol, which a shared library doesn't take yet",
-            "a compressed debug section whose stream doesn't decompress to its size",
-            "an SHF_LINK_ORDER section that can't be ordered: its sh_link section isn't in the output, or sections without the flag share its "
-            "__start_/__stop_ name",
-            "a copy relocation against a protected symbol (which GNU ld refuses as non-copyable)",
-            "DT_PREINIT_ARRAY in shared object",
-            "a TLS mismatch",
-            "a relocation against a symbol in a discarded section",
-            "an input that requires an executable stack, but -z execstack is not specified",
-        };
-        // An IFUNC's refusal says why for the kind (foreign_link_refuse_ifuncs).
-        const char* ifunc = runtime_kind_is_static(kind) ? "an IFUNC whose IRELATIVE relocation nothing applies: the entry isn't glibc's startup (the system's "
-                                                           "crt1.o or rcrt1.o, calling libc.a's __libc_start_main), and no --startup-applies-irelative says the "
-                                                           "output's own applies it" :
-                                                           messages[FOREIGN_LINK_ERROR_IFUNC];
-        // A compressed debug section's refusal says which way it doesn't decompress (foreign_debug_build).
-        const char* compression = result.import.error == IMPORT_ERROR_UNSUPPORTED ?
-                                      "a debug section compressed otherwise than with zlib or zstd, which link-foreign doesn't decompress: compile with -gz=zlib, -gz=zstd or -gz=none" :
-                                      messages[FOREIGN_LINK_ERROR_COMPRESSION];
-        const char* message = result.error == FOREIGN_LINK_ERROR_IFUNC                      ? ifunc :
-                              result.error == FOREIGN_LINK_ERROR_COMPRESSION                ? compression :
-                              (uint32_t)result.error < BUSTER_ARRAY_LENGTH(messages) ? messages[result.error] :
-                                                                                       "conversion failed";
-        fprintf(stderr, "link-foreign: %s", message);
-        if (result.name != 0 && result.name <= foreign->names.count)
+        if (shared_library.pointer != 0)
         {
-            const uint32_t name = result.name - 1;
-            fprintf(stderr, ": %.*s", (int)foreign->names.length[name], foreign->names.bytes[name]);
-        }
-        if (result.object != 0 && result.object < foreign->object_count)
-        {
-            const uint32_t input = foreign->objects[result.object].input;
-            if (input < foreign->input_count)
-            {
-                fprintf(stderr, " in %.*s", (int)foreign->inputs[input].path.length, foreign->inputs[input].path.pointer);
-            }
-        }
-        // The relocation's place, where the failure has one (#5037): its section by name and the offset
-        // within it, never the file offset of its entry; errors without a place print none.
-        if (result.has_place)
-        {
-            fprintf(stderr, ": %.*s+0x%llx\n", (int)result.place_section.length, result.place_section.pointer,
-                    (unsigned long long)result.place_offset);
+            fprintf(stderr, "link-foreign: static output cannot use shared library %.*s; use -pie or -no-pie, or select an archive with -Bstatic\n",
+                    (int)shared_library.length, shared_library.pointer);
         }
         else
         {
-            fprintf(stderr, "\n");
+            static const char* const messages[] = {
+                "none",
+                "invalid input",
+                "out of memory",
+                "input exceeds linker capacity",
+                "multiple definitions",
+                "undefined symbol",
+                "unsupported input",
+                "unsupported or malformed relocation",
+                "invalid link representation",
+                "an IFUNC that the loader can't bind as a dynamic symbol, which a shared library doesn't take yet",
+                "a compressed debug section whose stream doesn't decompress to its size",
+                "an SHF_LINK_ORDER section that can't be ordered: its sh_link section isn't in the output, or sections without the flag share its "
+                "__start_/__stop_ name",
+                "a copy relocation against a protected symbol (which GNU ld refuses as non-copyable)",
+                "DT_PREINIT_ARRAY in shared object",
+                "a TLS mismatch",
+                "a relocation against a symbol in a discarded section",
+                "an input that requires an executable stack, but -z execstack is not specified",
+            };
+            // An IFUNC's refusal says why for the kind (foreign_link_refuse_ifuncs).
+            const char* ifunc = runtime_kind_is_static(kind) ? "an IFUNC whose IRELATIVE relocation nothing applies: the entry isn't glibc's startup (the system's "
+                                                               "crt1.o or rcrt1.o, calling libc.a's __libc_start_main), and no --startup-applies-irelative says the "
+                                                               "output's own applies it" :
+                                                               messages[FOREIGN_LINK_ERROR_IFUNC];
+            // A compressed debug section's refusal says which way it doesn't decompress (foreign_debug_build).
+            const char* compression = result.import.error == IMPORT_ERROR_UNSUPPORTED ?
+                                          "a debug section compressed otherwise than with zlib or zstd, which link-foreign doesn't decompress: compile with -gz=zlib, -gz=zstd or -gz=none" :
+                                          messages[FOREIGN_LINK_ERROR_COMPRESSION];
+            const char* message = result.error == FOREIGN_LINK_ERROR_IFUNC                      ? ifunc :
+                                  result.error == FOREIGN_LINK_ERROR_COMPRESSION                ? compression :
+                                  (uint32_t)result.error < BUSTER_ARRAY_LENGTH(messages) ? messages[result.error] :
+                                                                                           "conversion failed";
+            fprintf(stderr, "link-foreign: %s", message);
+            if (result.name != 0 && result.name <= foreign->names.count)
+            {
+                const uint32_t name = result.name - 1;
+                fprintf(stderr, ": %.*s", (int)foreign->names.length[name], foreign->names.bytes[name]);
+            }
+            if (result.object != 0 && result.object < foreign->object_count)
+            {
+                const uint32_t input = foreign->objects[result.object].input;
+                if (input < foreign->input_count)
+                {
+                    fprintf(stderr, " in %.*s", (int)foreign->inputs[input].path.length, foreign->inputs[input].path.pointer);
+                }
+            }
+            // The relocation's place, where the failure has one (#5037): its section by name and the offset
+            // within it, never the file offset of its entry; errors without a place print none.
+            if (result.has_place)
+            {
+                fprintf(stderr, ": %.*s+0x%llx\n", (int)result.place_section.length, result.place_section.pointer,
+                        (unsigned long long)result.place_offset);
+            }
+            else
+            {
+                fprintf(stderr, "\n");
+            }
         }
     }
 }
@@ -2525,35 +2529,34 @@ static const Elf64_Shdr* foreign_driver_map_sections(const char* path, Arena* ar
 {
     *names = (String8){ 0 };
     *count = 0;
-    FILE* file = fopen(path, "rb");
-    if (file == 0)
-    {
-        return 0;
-    }
-    Elf64_Ehdr header;
     const Elf64_Shdr* result = 0;
-    bool ok = fread(&header, sizeof(header), 1, file) == 1 && memcmp(header.e_ident, ELFMAG, SELFMAG) == 0 && header.e_shentsize == sizeof(Elf64_Shdr) &&
-              header.e_shoff != 0 && header.e_shnum != 0;
-    Elf64_Shdr* sections = 0;
-    if (ok)
+    FILE* file = fopen(path, "rb");
+    if (file != 0)
     {
-        sections = BUSTER_ARENA_PUSH_ARRAY(arena, Elf64_Shdr, header.e_shnum);
-        ok = sections != 0 && fseek(file, (long)header.e_shoff, SEEK_SET) == 0 &&
-             fread(sections, sizeof(Elf64_Shdr), header.e_shnum, file) == header.e_shnum;
-    }
-    if (ok)
-    {
-        const Elf64_Shdr* strings = &sections[header.e_shstrndx < header.e_shnum ? header.e_shstrndx : 0];
-        uint8_t* bytes = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, strings->sh_size != 0 ? strings->sh_size : 1);
-        ok = bytes != 0 && fseek(file, (long)strings->sh_offset, SEEK_SET) == 0 && fread(bytes, 1, strings->sh_size, file) == strings->sh_size;
+        Elf64_Ehdr header;
+        bool ok = fread(&header, sizeof(header), 1, file) == 1 && memcmp(header.e_ident, ELFMAG, SELFMAG) == 0 && header.e_shentsize == sizeof(Elf64_Shdr) &&
+                  header.e_shoff != 0 && header.e_shnum != 0;
+        Elf64_Shdr* sections = 0;
         if (ok)
         {
-            *names = (String8){ .pointer = (char*)bytes, .length = strings->sh_size };
-            result = sections;
-            *count = header.e_shnum;
+            sections = BUSTER_ARENA_PUSH_ARRAY(arena, Elf64_Shdr, header.e_shnum);
+            ok = sections != 0 && fseek(file, (long)header.e_shoff, SEEK_SET) == 0 &&
+                 fread(sections, sizeof(Elf64_Shdr), header.e_shnum, file) == header.e_shnum;
         }
+        if (ok)
+        {
+            const Elf64_Shdr* strings = &sections[header.e_shstrndx < header.e_shnum ? header.e_shstrndx : 0];
+            uint8_t* bytes = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, strings->sh_size != 0 ? strings->sh_size : 1);
+            ok = bytes != 0 && fseek(file, (long)strings->sh_offset, SEEK_SET) == 0 && fread(bytes, 1, strings->sh_size, file) == strings->sh_size;
+            if (ok)
+            {
+                *names = (String8){ .pointer = (char*)bytes, .length = strings->sh_size };
+                result = sections;
+                *count = header.e_shnum;
+            }
+        }
+        fclose(file);
     }
-    fclose(file);
     return result;
 }
 
@@ -3294,70 +3297,73 @@ static int run_foreign_link(int argc, char** argv)
     {
         // -v/-V/--version (#5033): the identification probes' line, and exit, as GNU ld's do.
         printf("buster link-foreign (GNU ld-compatible, development build)\n");
-        return 0;
-    }
-    // A refused reservation or commit isn't a command line's fault: its report ends the run (arena_failure).
-    if ((!run.succeeded && arena_failure.error == 0) || run.driver.help)
-    {
-        foreign_driver_usage();
-    }
-    const uint32_t cpus = foreign_driver_cpus();
-    const uint32_t asked = run.driver.lanes != 0 ? run.driver.lanes : BUSTER_FOREIGN_DRIVER_LANES;
-    run.most = asked < cpus ? asked : cpus;
-    run.arguments_end = foreign_driver_now();
-    uint32_t session_ask = run.succeeded && !run.driver.help ? run.most : 1;
-    if (run.succeeded && !run.driver.help && run.driver.lanes == 0 && run.most > 1)
-    {
-        foreign_begin(&run.foreign, &run.driver.command, run.most);
-        run.object_bytes = foreign_open_first(&run.foreign, BUSTER_FOREIGN_DRIVER_LANE_BYTES);
-        run.preopened = true;
-        run.open_pre_end = foreign_driver_now();
-        const bool all_opened = run.foreign.input_count == 0 ||
-                                run.foreign.inputs[run.foreign.input_count - 1].kind != FOREIGN_KIND_NONE ||
-                                run.foreign.inputs[run.foreign.input_count - 1].path.length != 0;
-        session_ask = run.object_bytes < BUSTER_FOREIGN_DRIVER_LANE_BYTES ? 1 :
-                      all_opened ? foreign_driver_lanes(run.object_bytes, run.most) : run.most;
+        run.result = 0;
     }
     else
     {
-        run.open_pre_end = run.arguments_end;
-    }
-    run.asked_lanes = session_ask;
-    // Start a LaneSession only when more than one lane is requested; 1-lane links run directly without threads.
-    bool ran_session = false;
-    if (session_ask > 1)
-    {
-        Arena memory = arena_reserve(sizeof(LaneSession) + _Alignof(LaneSession));
-        LaneSession* session = BUSTER_ARENA_PUSH_ARRAY(&memory, LaneSession, 1);
-        const uint32_t per_core = run.driver.lanes == 0 ? BUSTER_LANE_SESSION_PER_CORE : 0;
-        const uint32_t flags = BUSTER_LANE_SESSION_LAZY | BUSTER_LANE_SESSION_PARK_AT_END | per_core;
-        bool thp_changed = false;
-        int thp_previous = 0;
-        foreign_driver_thp_begin(session_ask, &thp_changed, &thp_previous);
-        ran_session = session != NULL && lane_session_run(session, session_ask, NULL, foreign_driver_flow, &run, flags) != 0;
-        foreign_driver_thp_end(thp_changed, thp_previous);
+        // A refused reservation or commit isn't a command line's fault: its report ends the run (arena_failure).
+        if ((!run.succeeded && arena_failure.error == 0) || run.driver.help)
+        {
+            foreign_driver_usage();
+        }
+        const uint32_t cpus = foreign_driver_cpus();
+        const uint32_t asked = run.driver.lanes != 0 ? run.driver.lanes : BUSTER_FOREIGN_DRIVER_LANES;
+        run.most = asked < cpus ? asked : cpus;
+        run.arguments_end = foreign_driver_now();
+        uint32_t session_ask = run.succeeded && !run.driver.help ? run.most : 1;
+        if (run.succeeded && !run.driver.help && run.driver.lanes == 0 && run.most > 1)
+        {
+            foreign_begin(&run.foreign, &run.driver.command, run.most);
+            run.object_bytes = foreign_open_first(&run.foreign, BUSTER_FOREIGN_DRIVER_LANE_BYTES);
+            run.preopened = true;
+            run.open_pre_end = foreign_driver_now();
+            const bool all_opened = run.foreign.input_count == 0 ||
+                                    run.foreign.inputs[run.foreign.input_count - 1].kind != FOREIGN_KIND_NONE ||
+                                    run.foreign.inputs[run.foreign.input_count - 1].path.length != 0;
+            session_ask = run.object_bytes < BUSTER_FOREIGN_DRIVER_LANE_BYTES ? 1 :
+                          all_opened ? foreign_driver_lanes(run.object_bytes, run.most) : run.most;
+        }
+        else
+        {
+            run.open_pre_end = run.arguments_end;
+        }
+        run.asked_lanes = session_ask;
+        // Start a LaneSession only when more than one lane is requested; 1-lane links run directly without threads.
+        bool ran_session = false;
+        if (session_ask > 1)
+        {
+            Arena memory = arena_reserve(sizeof(LaneSession) + _Alignof(LaneSession));
+            LaneSession* session = BUSTER_ARENA_PUSH_ARRAY(&memory, LaneSession, 1);
+            const uint32_t per_core = run.driver.lanes == 0 ? BUSTER_LANE_SESSION_PER_CORE : 0;
+            const uint32_t flags = BUSTER_LANE_SESSION_LAZY | BUSTER_LANE_SESSION_PARK_AT_END | per_core;
+            bool thp_changed = false;
+            int thp_previous = 0;
+            foreign_driver_thp_begin(session_ask, &thp_changed, &thp_previous);
+            ran_session = session != NULL && lane_session_run(session, session_ask, NULL, foreign_driver_flow, &run, flags) != 0;
+            foreign_driver_thp_end(thp_changed, thp_previous);
+            if (!ran_session)
+            {
+                // The link runs on one lane instead: a session's refused memory is no failure of the link's.
+                arena_failure = (ArenaFailure){ 0 };
+            }
+        }
         if (!ran_session)
         {
-            // The link runs on one lane instead: a session's refused memory is no failure of the link's.
-            arena_failure = (ArenaFailure){ 0 };
+            run.session_lanes = 1;
+            run.lanes_end = foreign_driver_now();
+            const Lane group = lane_alone();
+            lane_flow_begin(&run.flow);
+            run.result = foreign_driver_link(&run);
+            lane_flow_end(&run.flow);
+            lane_restore(group);
         }
-    }
-    if (!ran_session)
-    {
-        run.session_lanes = 1;
-        run.lanes_end = foreign_driver_now();
-        const Lane group = lane_alone();
-        lane_flow_begin(&run.flow);
-        run.result = foreign_driver_link(&run);
-        lane_flow_end(&run.flow);
-        lane_restore(group);
-    }
-    // A failure whose cause was a refused reservation or commit (arena_failure, which the arena sets only when even its
-    // compact shape was refused) names it, after whatever the link printed, as lane.c words it (#5164):
-    // tests/arena/resources.c runs the command under such refusals.
-    if (run.result != 0 && arena_failure.error != 0)
-    {
-        arena_report_failure(stderr, "the link", 0);
+        // A failure whose cause was a refused reservation or commit (arena_failure, which the arena sets only when even its
+        // compact shape was refused) names it, after whatever the link printed, as lane.c words it (#5164):
+        // tests/arena/resources.c runs the command under such refusals.
+        if (run.result != 0 && arena_failure.error != 0)
+        {
+            arena_report_failure(stderr, "the link", 0);
+        }
     }
     return run.result;
 }

@@ -4164,7 +4164,7 @@ static bool foreign_symbols_vector(const ForeignCommand* command, const ForeignO
             }
             // A versioned name (foo@VER, foo@@VER) canonicalizes to its base (#4949), as the exact path's
             // records do: the suffix stays in the borrowed string past the base length for the probe to read.
-            for (uint32_t k = 0; k < n; k += 1)
+            for (uint32_t k = 0; result && k < n; k += 1)
             {
                 const uint8_t* base = symbols->name[place + k];
                 const uint8_t* version_at = memchr(base, '@', symbols->length[place + k]);
@@ -4184,11 +4184,14 @@ static bool foreign_symbols_vector(const ForeignCommand* command, const ForeignO
                         *failure = import_fail(IMPORT_ERROR_MEMORY,
                                                (uint64_t)(table->entries.pointer - object->elf.bytes.pointer) + (uint64_t)(index + k) * sizeof(Elf64_Sym));
                         failure->symbol = index + k;
-                        return false;
+                        result = false;
                     }
-                    symbols->name[place + k] = effective;
-                    symbols->length[place + k] = effective_length;
-                    symbols->hash[place + k] = link_hash(effective, effective_length);
+                    else
+                    {
+                        symbols->name[place + k] = effective;
+                        symbols->length[place + k] = effective_length;
+                        symbols->hash[place + k] = link_hash(effective, effective_length);
+                    }
                 }
             }
             stored += n;
@@ -5830,40 +5833,36 @@ static uint32_t foreign_probe_library(const ForeignLibrary* library, const Forei
     const ImportLibrary* shared = &library->library;
     uint32_t result = import_library_find(shared, entry->name, entry->length, entry->hash);
     const uint8_t* suffix = entry->name + entry->length;
-    if (result != 0 && *suffix != '@')
+    if (*suffix == '@')
     {
-        return result;
-    }
-    if (*suffix != '@')
-    {
-        return 0;
-    }
-    const uint8_t* version = suffix + 1 + (suffix[1] == '@' ? 1 : 0);
-    const size_t version_length = strlen((const char*)version);
-    const ImportExports* exports = &shared->exports;
-    uint32_t begin = 0;
-    uint32_t end = 0;
-    import_index_bucket(&shared->index, entry->hash, &begin, &end);
-    for (uint32_t place = begin; place < end; place += 1)
-    {
-        const uint32_t e = shared->index.order[place];
-        if (shared->index.hash[place] != entry->hash || exports->length[e] != entry->length ||
-            !import_same_bytes(exports->name[e], entry->name, entry->length))
+        result = 0;
+        const uint8_t* version = suffix + 1 + (suffix[1] == '@' ? 1 : 0);
+        const size_t version_length = strlen((const char*)version);
+        const ImportExports* exports = &shared->exports;
+        uint32_t begin = 0;
+        uint32_t end = 0;
+        import_index_bucket(&shared->index, entry->hash, &begin, &end);
+        for (uint32_t place = begin; result == 0 && place < end; place += 1)
         {
-            continue;
-        }
-        const uint16_t wanted = (uint16_t)(exports->version[e] & 0x7fff);
-        for (uint32_t v = 0; v < shared->version_count; v += 1)
-        {
-            const ImportVersion* definition = &shared->versions[v];
-            if (definition->index == wanted && definition->name.length == version_length &&
-                memcmp(definition->name.pointer, version, version_length) == 0)
+            const uint32_t e = shared->index.order[place];
+            if (shared->index.hash[place] != entry->hash || exports->length[e] != entry->length ||
+                !import_same_bytes(exports->name[e], entry->name, entry->length))
             {
-                return e + 1;
+                continue;
+            }
+            const uint16_t wanted = (uint16_t)(exports->version[e] & 0x7fff);
+            for (uint32_t v = 0; result == 0 && v < shared->version_count; v += 1)
+            {
+                const ImportVersion* definition = &shared->versions[v];
+                if (definition->index == wanted && definition->name.length == version_length &&
+                    memcmp(definition->name.pointer, version, version_length) == 0)
+                {
+                    result = e + 1;
+                }
             }
         }
     }
-    return 0;
+    return result;
 }
 
 // Looks a name up in the shared libraries' exports, in link order, those before `bound` but the shadowed ones: the

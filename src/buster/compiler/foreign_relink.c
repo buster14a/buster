@@ -179,11 +179,7 @@ static const uint8_t* relink_section_bytes(RelinkState* state, const ForeignObje
     const uint8_t* result = (const uint8_t*)contents.pointer;
     *size = header->sh_type == SHT_NOBITS ? header->sh_size : contents.length;
     *alignment = header->sh_addralign;
-    if (header->sh_type == SHT_NOBITS)
-    {
-        return result;
-    }
-    if ((header->sh_flags & SHF_COMPRESSED) != 0)
+    if (header->sh_type != SHT_NOBITS && (header->sh_flags & SHF_COMPRESSED) != 0)
     {
         Elf64_Chdr compression = { 0 };
         if (contents.length < sizeof(compression))

@@ -53,8 +53,7 @@ inherit its portability layers, build system, or performance-acceptance machiner
   on a single exit so eventual cleanup and instrumentation cannot be skipped.
   Avoid unnecessary result initializers when every path already assigns it.
   CI's policy job checks it (`tools/ci/single_return.c`, #5182): a function
-  outside `tools/ci/single-return-allowed.txt` with a second `return`, or one
-  before its end, fails, and so does an entry that no longer breaks the rule.
+  with a second `return`, or one before its end, fails.
 - Prefer direct calls, `if`, `switch`, and loops over callbacks or
   function-pointer dispatch in compiler execution paths. Function-pointer
   *values* in the C program being compiled are not restricted by this rule.
