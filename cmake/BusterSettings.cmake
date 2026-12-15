@@ -79,47 +79,21 @@ endfunction()
 set(BUSTER_SOURCES
     src/buster/compiler/main.c
     src/buster/compiler/main_unit_x86.c
-    src/buster/compiler/main_unit_frontend.c
     src/buster/compiler/main_unit_assembler.c
     src/buster/compiler/main_unit_link.c
     src/buster/compiler/main_unit_executable.c
     src/buster/compiler/main_unit_dynamic.c
-    src/buster/compiler/main_unit_types.c
-    src/buster/compiler/main_unit_checker.c
-    src/buster/compiler/main_unit_check_builtins.c
-    src/buster/compiler/main_unit_backend.c
-    src/buster/compiler/c_tape.c
-    src/buster/compiler/c_tape_g.c
-    src/buster/compiler/c_tape_r.c
-    src/buster/compiler/c_tape_w.c
-    src/buster/compiler/c_tape_wr.c
-    src/buster/compiler/c_tape_rg.c
-    src/buster/compiler/c_tape_stream.c
-    src/buster/compiler/c_lexer_benchmark.c
     src/buster/compiler/x86_64_encoder_benchmark.c
     src/buster/compiler/lane_benchmark.c
-    src/buster/compiler/dataflow_benchmark.c
-    src/buster/compiler/dominators_benchmark.c
     src/buster/compiler/object_writer_benchmark.c
     src/buster/compiler/executable_benchmark.c
     src/buster/compiler/import_benchmark.c
     src/buster/compiler/branch_sizing_benchmark.c
-    src/buster/compiler/c_refine_benchmark.c
-    src/buster/compiler/c_preprocessor_benchmark.c
-    src/buster/compiler/c_files_benchmark.c
-    src/buster/compiler/c_parser_benchmark.c
-    src/buster/compiler/c_types_benchmark.c
-    src/buster/compiler/c_builtin_benchmark.c
-    src/buster/compiler/c_checker_benchmark.c
-    src/buster/compiler/calling_convention_benchmark.c
     src/buster/compiler/link_benchmark.c
     src/buster/compiler/foreign_benchmark.c
     src/buster/compiler/floors_benchmark.c
     src/buster/compiler/x86_64_disassembler_benchmark.c
-    src/buster/compiler/x86_semantics_benchmark.c
-    src/buster/compiler/tier0_benchmark.c
-    src/buster/compiler/emission_metadata_test.c
-    src/buster/compiler/c_check_target_feature_emission_test.c)
+    src/buster/compiler/x86_semantics_benchmark.c)
 
 # The order a clean build starts the compiles in, each source's file name once, the longest first by their times on
 # the 9700X (#270): one compile per core at a time (build.sh's --jobs), so a long one that started late would make the
@@ -127,16 +101,10 @@ set(BUSTER_SOURCES
 # its log has no times for them yet; with times (Ninja 1.12 and later), it starts the longest path first itself. A new
 # source goes where its time puts it.
 set(BUSTER_COMPILE_ORDER
-    main_unit_checker.c main_unit_backend.c main_unit_frontend.c main_unit_executable.c main_unit_dynamic.c
-    main_unit_link.c c_parser_benchmark.c main.c main_unit_x86.c main_unit_types.c main_unit_check_builtins.c
-    c_tape.c c_tape_g.c c_tape_r.c c_tape_w.c c_tape_wr.c c_tape_rg.c c_tape_stream.c c_files_benchmark.c c_preprocessor_benchmark.c link_benchmark.c executable_benchmark.c
-    main_unit_assembler.c foreign_benchmark.c tier0_benchmark.c x86_64_encoder_benchmark.c
-    c_refine_benchmark.c c_checker_benchmark.c import_benchmark.c
-    c_lexer_benchmark.c branch_sizing_benchmark.c object_writer_benchmark.c x86_64_disassembler_benchmark.c
-    calling_convention_benchmark.c x86_semantics_benchmark.c
-    c_types_benchmark.c dominators_benchmark.c lane_benchmark.c
-    floors_benchmark.c dataflow_benchmark.c c_builtin_benchmark.c emission_metadata_test.c
-    c_check_target_feature_emission_test.c)
+    main_unit_executable.c main_unit_dynamic.c main_unit_link.c main.c main_unit_x86.c
+    link_benchmark.c executable_benchmark.c main_unit_assembler.c foreign_benchmark.c x86_64_encoder_benchmark.c
+    import_benchmark.c branch_sizing_benchmark.c object_writer_benchmark.c x86_64_disassembler_benchmark.c
+    x86_semantics_benchmark.c lane_benchmark.c floors_benchmark.c)
 
 # The sources' indices in BUSTER_SOURCES, in BUSTER_COMPILE_ORDER's order, into `output`. Fails, naming it, for two
 # sources of one file name, which the order couldn't tell apart, for a file that the order names twice or that isn't a
@@ -641,13 +609,9 @@ set(BUSTER_LINE_TABLES_CODEGEN -mllvm -experimental-debug-variable-locations=fal
 # --only references (executable_benchmark.c) and takes its stand-in likewise (#4481). Develop builds the others:
 # floors_benchmark.c also holds test-floors-input's tests, and the two test units serve the correctness inventory.
 set(BUSTER_DEVELOP_ON_DEMAND
-    c_lexer_benchmark.c x86_64_encoder_benchmark.c lane_benchmark.c dataflow_benchmark.c dominators_benchmark.c
-    object_writer_benchmark.c executable_benchmark.c import_benchmark.c
-    branch_sizing_benchmark.c c_refine_benchmark.c c_files_benchmark.c
-    c_parser_benchmark.c c_types_benchmark.c c_builtin_benchmark.c c_checker_benchmark.c calling_convention_benchmark.c
-    link_benchmark.c foreign_benchmark.c x86_64_disassembler_benchmark.c
-    x86_semantics_benchmark.c tier0_benchmark.c
-    c_preprocessor_benchmark.c)
+    x86_64_encoder_benchmark.c lane_benchmark.c object_writer_benchmark.c executable_benchmark.c import_benchmark.c
+    branch_sizing_benchmark.c link_benchmark.c foreign_benchmark.c x86_64_disassembler_benchmark.c
+    x86_semantics_benchmark.c)
 
 # The units a sanitizer tree leaves out of every configuration's executable (#2639), and a BUSTER_OMIT_BENCHMARKS=1
 # tree too (#4617): Develop's on-demand units but c_lexer_benchmark.c, whose benchmark-lexer is each vector item's
@@ -656,16 +620,13 @@ set(BUSTER_DEVELOP_ON_DEMAND
 # runners they were 29% of a vector or native sanitizer build's unit time (387.4 of 1,324.0 s with 4 jobs), which the
 # vector rows' builders and the fuzz jobs wait for.
 set(BUSTER_SANITIZER_ON_DEMAND ${BUSTER_DEVELOP_ON_DEMAND})
-list(REMOVE_ITEM BUSTER_SANITIZER_ON_DEMAND c_lexer_benchmark.c)
 
 # BUSTER_SELF_BUILT=tests (#2630): the units Develop builds whose code no compile runs. main.c's units that are the
 # homes of what a compile calls (the driver's, the front end's, the dynamic PIEs' linker and the checker's) aren't
 # among them; these hold the tests, the benchmarks Develop keeps, the measurements and the tools (assemble,
 # link-foreign, interpret-c, reduce-ir), whose code the previous stage then compiles.
 set(BUSTER_SELF_BUILT_TESTS
-    main_unit_backend.c main_unit_check_builtins.c main_unit_types.c main_unit_x86.c main_unit_assembler.c
-    main_unit_link.c main_unit_executable.c floors_benchmark.c emission_metadata_test.c
-    c_check_target_feature_emission_test.c)
+    main_unit_x86.c main_unit_assembler.c main_unit_link.c main_unit_executable.c floors_benchmark.c)
 
 # The linker for the executable's link alone (compilation and IR capture keep their flags), from BUSTER_LINKER, into
 # buster_linker_flags (--ld-path=PATH, or none for clang's default) and buster_linker (its description).

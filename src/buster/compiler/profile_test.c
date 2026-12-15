@@ -25,7 +25,7 @@
 //     two sample files that repeat functions, the second's new one after the first's, and symbols without functions; a
 //     file of three traces, its functions by how many of them ran each (one that a trace ran twice counted once), alone
 //     and after a file that ran one of them first;
-//   - start-trace: this executable's own -dumpversion traced twice into one file, each trace the same addresses, every
+//   - start-trace: this executable's own test-floors-input traced twice into one file, each trace the same addresses, every
 //     one once, main's among them, with the command's status; a path that isn't there; and symbols read from bytes that
 //     are no executable, one with a function outside its instructions, and one with an alias (a build without a
 //     sanitizer: LeakSanitizer stops its own process with ptrace, which a traced one refuses);
@@ -1384,7 +1384,7 @@ static void profile_test_trace_symbols(ProfileTest* test)
     test->arena.length = 0;
 }
 
-// The most functions the traced -dumpversion may run.
+// The most functions the traced test-floors-input may run.
 #define BUSTER_PROFILE_TEST_TRACE_ADDRESSES 65536
 
 // The addresses of start-trace's `text`, its traces' lines but `trace`, into `addresses` (at most `capacity`), and how
@@ -1461,7 +1461,7 @@ static uint64_t profile_test_function_address(String8 image, const char* name)
     return result;
 }
 
-// start-trace of this executable's own -dumpversion, twice into one file: each trace must hold the same addresses in
+// start-trace of this executable's own test-floors-input, a short command that succeeds, twice into one file: each trace must hold the same addresses in
 // the same order (the command is deterministic: it runs without its exit helper, a second task whose first function
 // would land anywhere among the first's last ones, or nowhere), each once, main's among them, and the command's status
 // is the trace's. Then a path that isn't there. A sanitizer's build leaves the live trace out: LeakSanitizer stops its
@@ -1477,7 +1477,7 @@ static void profile_test_start_trace(ProfileTest* test)
     bool ok = made;
     if (!BUSTER_SANITIZER_RESOURCES)
     {
-        char* trace[] = { "/proc/self/exe", "start-trace", path, "/proc/self/exe", "-dumpversion", 0 };
+        char* trace[] = { "/proc/self/exe", "start-trace", path, "/proc/self/exe", "test-floors-input", 0 };
         const char* helper = getenv("BUSTER_EXIT_HELPER");
         char inherited[64];
         snprintf(inherited, sizeof(inherited), "%s", helper != 0 ? helper : "");
@@ -1521,7 +1521,7 @@ static void profile_test_start_trace(ProfileTest* test)
         if (!ok)
         {
             test->failures += 1;
-            printf("  start-trace of this executable's -dumpversion: FAILED (%llu addresses in %llu traces; %s)\n", (unsigned long long)count, (unsigned long long)traces, path);
+            printf("  start-trace of this executable's test-floors-input: FAILED (%llu addresses in %llu traces; %s)\n", (unsigned long long)count, (unsigned long long)traces, path);
         }
         test->arena.length = 0;
     }

@@ -10,6 +10,14 @@
 // foreign_driver_test_link_traced's, which stops a link at its exit.
 #include <sys/ptrace.h>
 
+// Whether this executable is linked statically (BUSTER_HOST_STATIC, cmake/BusterSettings.cmake): then nothing is
+// preloaded into it, and the tests that count its threads read the lanes' own count alone (lane_threads_report).
+#if defined(BUSTER_HOST_STATIC) && BUSTER_HOST_STATIC
+#define BUSTER_HOST_STATIC_EXECUTABLE 1
+#else
+#define BUSTER_HOST_STATIC_EXECUTABLE 0
+#endif
+
 #define BUSTER_FOREIGN_DRIVER_TEST_ARGUMENTS 64
 
 typedef enum ForeignDriverTestFixture
