@@ -123,10 +123,12 @@ typedef struct LinkerScriptItem LinkerScriptItem;
 struct LinkerScriptItem
 {
     uint8_t kind;
+    // An INSERTED item's target section (name), with `after` for INSERT AFTER (else BEFORE).
     String8 name;
     bool plus;
     bool hidden;
     bool conditional;
+    bool after;
     LinkerScriptExpr* expr;
     String8 text;
     // A SECTIONS block's statements in order.
@@ -139,6 +141,9 @@ struct LinkerScriptItem
 #define BUSTER_LINKER_SCRIPT_ITEM_PROVIDE 2
 #define BUSTER_LINKER_SCRIPT_ITEM_ASSERT 3
 #define BUSTER_LINKER_SCRIPT_ITEM_SECTIONS 4
+// A SECTIONS block with an INSERT AFTER/BEFORE suffix (#5033, a -dT default script's form): its statements
+// are the inserted sections, `name` the target section and `after` the direction.
+#define BUSTER_LINKER_SCRIPT_ITEM_INSERTED 5
 
 typedef struct LinkerScriptPhdr LinkerScriptPhdr;
 struct LinkerScriptPhdr
@@ -1441,6 +1446,21 @@ static bool linker_script_parse_top(LinkerScriptParser* parser)
             (void)linker_script_take(&parser->lexer);
             item.kind = BUSTER_LINKER_SCRIPT_ITEM_SECTIONS;
             result = linker_script_expect(parser, '{') && linker_script_parse_sections(parser, &item);
+            if (result && linker_script_peek(&parser->lexer) == BUSTER_LINKER_SCRIPT_TOKEN_IDENT &&
+                linker_script_name_is(parser->lexer.text, "INSERT"))
+            {
+                (void)linker_script_take(&parser->lexer);
+                result = linker_script_peek(&parser->lexer) == BUSTER_LINKER_SCRIPT_TOKEN_IDENT &&
+                         (linker_script_name_is(parser->lexer.text, "AFTER") || linker_script_name_is(parser->lexer.text, "BEFORE"));
+                if (result)
+                {
+                    item.after = linker_script_name_is(parser->lexer.text, "AFTER");
+                    (void)linker_script_take(&parser->lexer);
+                    item.name = linker_script_raw_name(&parser->lexer, ";");
+                    result = item.name.length != 0 && linker_script_expect(parser, ';');
+                    item.kind = BUSTER_LINKER_SCRIPT_ITEM_INSERTED;
+                }
+            }
         }
         else if (linker_script_name_is(parser->lexer.text, "ASSERT") && linker_script_peek_next(&parser->lexer) == '(')
         {
