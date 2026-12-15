@@ -2005,8 +2005,11 @@ writes them from the representation, at GNU ld's fixed base, 0x400000:
 - **Atoms:** counted per bucket, a class and an alignment, and placed by
   prefix sums of their padded sizes, largest alignment first. Functions are at
   least 16-byte aligned and padded to 16 with `int3`. The init and fini arrays
-  keep id order, as whole 8-byte entries. Atoms aligned past a page are
-  refused for now. A foreign link (`ExecutableOptions.link_order`, #5049)
+  keep id order, as whole 8-byte entries. Atoms aligned past a page go in
+  their class's one big bucket at the largest alignment (2 MiB, #5029), so
+  each is padded to 2 MiB however small its own alignment past a page is;
+  a segment's `PT_LOAD` `p_align` is its sections' largest alignment, at
+  least a page's. A foreign link (`ExecutableOptions.link_order`, #5049)
   instead makes every named input section one such run, so its sections keep
   link order within their output section as GNU ld and lld place them;
   classes whose order is semantic stay bucketed. Before the count, the atoms of each input section a

@@ -49,6 +49,7 @@ typedef enum ForeignDriverTestFixture
     FOREIGN_DRIVER_TEST_TAB_MID,
     FOREIGN_DRIVER_TEST_TAB_END,
     FOREIGN_DRIVER_TEST_TAB_MAIN,
+    FOREIGN_DRIVER_TEST_BIGALIGN,
     FOREIGN_DRIVER_TEST_SYMVER_DEF,
     FOREIGN_DRIVER_TEST_AWX,
     FOREIGN_DRIVER_TEST_AT_LMA,
@@ -135,6 +136,18 @@ static const ForeignDriverTestSource foreign_driver_test_sources[FOREIGN_DRIVER_
                 "1:\ncmp %rdi,%rsi\njae 2f\nadd (%rsi),%rdx\nadd $8,%rsi\ninc %ecx\njmp 1b\n"
                 "2:\ncmp $2,%ecx\njne 3f\ncmp $42,%rdx\njne 3f\nmov $42,%edi\njmp 4f\n"
                 "3:\nmov $19,%edi\n4:\nmov $60,%eax\nsyscall\n.size _start,.-_start\n"
+                ".section .note.GNU-stack,\"\",@progbits\n",
+    },
+    // Sections aligned past a page (#5029): _start exits 42 iff big_data is 64 KiB-aligned and big_bss
+    // 2 MiB-aligned in the output, 19 otherwise.
+    [FOREIGN_DRIVER_TEST_BIGALIGN] = {
+        .name = "fdriver_bigalign",
+        .text = ".data\n.p2align 16\n.globl big_data\n.type big_data,@object\nbig_data:\n.quad 0\n.size big_data,8\n"
+                ".bss\n.p2align 21\n.globl big_bss\nbig_bss:\n.zero 8\n"
+                ".section .text.start,\"ax\",@progbits\n.globl _start\n.type _start,@function\n_start:\n"
+                "lea big_data(%rip),%rax\nmov %rax,%rcx\nshr $16,%rcx\nshl $16,%rcx\ncmp %rcx,%rax\njne 1f\n"
+                "lea big_bss(%rip),%rax\nmov %rax,%rcx\nshr $21,%rcx\nshl $21,%rcx\ncmp %rcx,%rax\njne 1f\n"
+                "mov $42,%edi\njmp 2f\n1:\nmov $19,%edi\n2:\nmov $60,%eax\nsyscall\n.size _start,.-_start\n"
                 ".section .note.GNU-stack,\"\",@progbits\n",
     },
     // A .symver definition (#5025): driver_pick@VER_1 (hidden) aliases driver_pick_old's body.
@@ -4157,6 +4170,63 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
         foreign_test_expect(tally, foreign_driver_test_dynamic_exported(bytes, "driver_pick"), "a static PIE's --export-dynamic exports too", "export_dynamic_static_pie");
     }
     {
+        // -z nodelete/nodlopen/initfirst/interpose/origin set DT_FLAGS_1 bits (#5034), norelro drops PT_GNU_RELRO,
+        // lazy is the default -z binds against (last wins), and the diagnostics-only options pass without effect.
+        char* arguments[] = {
+            (char*)"-pie",
+            (char*)"-dynamic-linker",
+            interpreter.pointer,
+            (char*)"-z",
+            (char*)"nodelete",
+            (char*)"-z",
+            (char*)"initfirst",
+            (char*)"--verbose",
+            (char*)"--trace",
+            (char*)"-nostdlib",
+            files->objects[FOREIGN_DRIVER_TEST_START],
+        };
+        const String8 linked = foreign_driver_test_invoke(tally, directory, "z_flags1", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+        uint64_t flags1 = 0;
+        {
+            const ExecutableTestImage image = executable_test_image_of(linked, ET_DYN);
+            const Elf64_Shdr* const dynamic_section = image.valid ? executable_test_section(&image, ".dynamic") : 0;
+            for (uint64_t i = 0; dynamic_section != 0 && i < dynamic_section->sh_size / sizeof(Elf64_Dyn); i += 1)
+            {
+                const Elf64_Dyn* const entry = (const Elf64_Dyn*)(linked.pointer + dynamic_section->sh_offset) + i;
+                flags1 = entry->d_tag == DT_FLAGS_1 ? entry->d_un.d_val : flags1;
+            }
+        }
+        foreign_test_expect(tally, (flags1 & 0x28) == 0x28, "-z nodelete and initfirst set DT_FLAGS_1 bits 0x8 and 0x20", "z_flags1");
+    }
+    {
+        char* arguments[] = {
+            (char*)"-pie",
+            (char*)"-dynamic-linker",
+            interpreter.pointer,
+            (char*)"-z",
+            (char*)"norelro",
+            files->objects[FOREIGN_DRIVER_TEST_START],
+        };
+        const String8 linked = foreign_driver_test_invoke(tally, directory, "z_norelro", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+        const ExecutableTestImage image = executable_test_image_of(linked, ET_DYN);
+        foreign_test_expect(tally, image.valid && executable_test_segment(&image, PT_GNU_RELRO) == 0, "-z norelro emits no PT_GNU_RELRO", "z_norelro");
+    }
+    {
+        char* missing[] = {
+            files->objects[FOREIGN_DRIVER_TEST_START],
+            (char*)"--require-defined=nosuch_symbol",
+        };
+        const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "require_missing", missing, BUSTER_ARRAY_LENGTH(missing), arena);
+        foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "required symbol `nosuch_symbol' not defined"),
+                            "--require-defined names the missing symbol, as GNU ld", diagnostic.pointer);
+        char* present[] = {
+            files->objects[FOREIGN_DRIVER_TEST_START],
+            (char*)"--require-defined",
+            (char*)"_start",
+        };
+        foreign_driver_test_invoke(tally, directory, "require_present", "-o", present, BUSTER_ARRAY_LENGTH(present), true, 42, arena);
+    }
+    {
         // Pattern semantics (#5038): *, brackets, extern "C", quoted names, exact-over-wildcard precedence.
         ForeignTestPath glob_list;
         ForeignTestPath cpp_list;
@@ -4520,6 +4590,14 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
         }
     }
     {
+        // Sections aligned past a page link at their alignment (#5029): 42 only if both land.
+        char* arguments[] = {
+            (char*)"-static",
+            files->objects[FOREIGN_DRIVER_TEST_BIGALIGN],
+        };
+        foreign_driver_test_invoke(tally, directory, "bigalign", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+    }
+    {
         // --image-base (#5034): the static image loads at the given base, and the -Ttext family refuses
         // by name (the fixed layout cannot honour a section address).
         char* based_arguments[] = {
@@ -4725,6 +4803,68 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
             foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "cannot read input") &&
                                             foreign_driver_test_contains(diagnostic, "/libfdriver_poison.so"),
                                 "without --sysroot the script's absolute member is read at the host path", diagnostic.pointer);
+            // The same script inside a sysroot subdirectory, reached through spellings a textual prefix
+            // check missed (#4983 residual): a "." component in the sysroot spelling, a ".." component in
+            // the -L directory the script is found through, and the host script above (outside the
+            // subdirectory) whose absolute member stays at the host path with the sysroot given, as GNU ld.
+            ForeignTestPath subdirectory;
+            ForeignTestPath poison_inside;
+            ForeignTestPath script_inside;
+            ForeignTestPath script_library;
+            ForeignTestPath dotted_sysroot;
+            ForeignTestPath dotted_directory;
+            ForeignTestPath plain_sysroot;
+            snprintf(subdirectory, sizeof(subdirectory), "%s/sysroot", directory);
+            snprintf(poison_inside, sizeof(poison_inside), "%s/sysroot/libfdriver_poison.so", directory);
+            snprintf(script_inside, sizeof(script_inside), "%s/sysroot/fdriver_sysroot_rel.so", directory);
+            snprintf(script_library, sizeof(script_library), "%s/sysroot/libfdriver_rel.so", directory);
+            snprintf(dotted_sysroot, sizeof(dotted_sysroot), "--sysroot=%s/./sysroot", directory);
+            snprintf(dotted_directory, sizeof(dotted_directory), "-L%s/sysroot/../sysroot", directory);
+            snprintf(plain_sysroot, sizeof(plain_sysroot), "--sysroot=%s", subdirectory);
+            const String8 poison_bytes = foreign_test_read(arena, poison);
+            const bool inside_ready = (mkdir(subdirectory, 0755) == 0 || errno == EEXIST) && poison_bytes.pointer != 0 &&
+                                      foreign_test_write(poison_inside, poison_bytes.pointer, poison_bytes.length) &&
+                                      foreign_test_write(script_inside, script_bytes, sizeof(script_bytes) - 1) &&
+                                      foreign_test_write(script_library, script_bytes, sizeof(script_bytes) - 1);
+            foreign_test_expect(tally, inside_ready, "write sysroot subdirectory fixtures", 0);
+            if (inside_ready)
+            {
+                char* dotted[] = {
+                    (char*)"-pie",
+                    (char*)"--allow-shlib-undefined",
+                    (char*)"-dynamic-linker",
+                    interpreter.pointer,
+                    files->objects[FOREIGN_DRIVER_TEST_START],
+                    script_inside,
+                    dotted_sysroot,
+                };
+                foreign_driver_test_invoke(tally, directory, "sysroot_dot_script", "-o", dotted, BUSTER_ARRAY_LENGTH(dotted), true, 42, arena);
+                char* library[] = {
+                    (char*)"-pie",
+                    (char*)"--allow-shlib-undefined",
+                    (char*)"-dynamic-linker",
+                    interpreter.pointer,
+                    files->objects[FOREIGN_DRIVER_TEST_START],
+                    dotted_directory,
+                    plain_sysroot,
+                    (char*)"-lfdriver_rel",
+                };
+                foreign_driver_test_invoke(tally, directory, "sysroot_library_dotdot", "-o", library, BUSTER_ARRAY_LENGTH(library), true, 42, arena);
+                char* outside[] = {
+                    (char*)"-pie",
+                    (char*)"-dynamic-linker",
+                    interpreter.pointer,
+                    files->objects[FOREIGN_DRIVER_TEST_START],
+                    script,
+                    plain_sysroot,
+                };
+                const String8 outside_diagnostic = foreign_driver_test_diagnostic(tally, directory, "sysroot_outside", outside,
+                                                                                         BUSTER_ARRAY_LENGTH(outside), arena);
+                foreign_test_expect(tally, foreign_driver_test_contains(outside_diagnostic, "cannot read input") &&
+                                                foreign_driver_test_contains(outside_diagnostic, "/libfdriver_poison.so"),
+                                    "a host script outside the sysroot keeps its absolute member at the host path",
+                                    outside_diagnostic.pointer);
+            }
         }
     }
     {
@@ -5293,6 +5433,120 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
         }
     }
     {
+        // The same reference against a non-default version (#4949): foo@V1 undefined in ref.o binds
+        // libB's foo@V1 where foo@@V2 is the default, in a PIE (returning V1's 1, not the default's 2)
+        // and in a shared library output carrying the V1 need.
+        static const char verref2_library_text[] =
+            "int fdriver_verref2_foo_v1(void) { return 1; }\n"
+            "int fdriver_verref2_foo_v2(void) { return 2; }\n"
+            "__asm__(\".symver fdriver_verref2_foo_v1,fdriver_verref2_foo@V1\");\n"
+            "__asm__(\".symver fdriver_verref2_foo_v2,fdriver_verref2_foo@@V2\");\n";
+        static const char verref2_script_text[] =
+            "V1 {\n"
+            "  global:\n"
+            "    fdriver_verref2_foo;\n"
+            "};\n"
+            "V2 {\n"
+            "  global:\n"
+            "    fdriver_verref2_foo;\n"
+            "} V1;\n";
+        static const char verref2_reference_text[] =
+            "extern int fdriver_verref2_foo(void);\n"
+            "__asm__(\".symver fdriver_verref2_foo,fdriver_verref2_foo@V1\");\n"
+            "int fdriver_verref2_call(void) { return fdriver_verref2_foo(); }\n";
+        static const char verref2_main_text[] =
+            ".text\n"
+            ".globl _start\n"
+            ".type _start,@function\n"
+            "_start:\n"
+            "call fdriver_verref2_call@PLT\n"
+            "cmp $1, %eax\n"
+            "jne .Lbad\n"
+            "mov $42, %edi\n"
+            "mov $60, %eax\n"
+            "syscall\n"
+            ".Lbad:\n"
+            "mov $5, %edi\n"
+            "mov $60, %eax\n"
+            "syscall\n"
+            ".section .note.GNU-stack,\"\",@progbits\n";
+        ForeignTestPath verref2_library_source;
+        ForeignTestPath verref2_script;
+        ForeignTestPath verref2_library;
+        ForeignTestPath verref2_reference_source;
+        ForeignTestPath verref2_object;
+        ForeignTestPath verref2_pic_object;
+        ForeignTestPath verref2_shared_library;
+        ForeignTestPath verref2_main_source;
+        ForeignTestPath verref2_main_object;
+        ForeignTestPath verref2_output;
+        ForeignTestPath verref2_errors;
+        snprintf(verref2_library_source, sizeof(verref2_library_source), "%s/fdriver_verref2_lib.c", directory);
+        snprintf(verref2_script, sizeof(verref2_script), "%s/fdriver_verref2_v.map", directory);
+        snprintf(verref2_library, sizeof(verref2_library), "%s/libfdriver_verref2.so", directory);
+        snprintf(verref2_reference_source, sizeof(verref2_reference_source), "%s/fdriver_verref2_ref.c", directory);
+        snprintf(verref2_object, sizeof(verref2_object), "%s/fdriver_verref2_ref.o", directory);
+        snprintf(verref2_pic_object, sizeof(verref2_pic_object), "%s/fdriver_verref2_ref_pic.o", directory);
+        snprintf(verref2_shared_library, sizeof(verref2_shared_library), "%s/libfdriver_verref2A.so", directory);
+        snprintf(verref2_main_source, sizeof(verref2_main_source), "%s/fdriver_verref2_main.S", directory);
+        snprintf(verref2_main_object, sizeof(verref2_main_object), "%s/fdriver_verref2_main.o", directory);
+        snprintf(verref2_output, sizeof(verref2_output), "%s/fdriver_verref2_compile.out", directory);
+        snprintf(verref2_errors, sizeof(verref2_errors), "%s/fdriver_verref2_compile.err", directory);
+        char verref2_script_arg[BUSTER_FOREIGN_TEST_PATH_BYTES + 32];
+        snprintf(verref2_script_arg, sizeof(verref2_script_arg), "-Wl,--version-script=%s", verref2_script);
+        char* verref2_link_library[] = { (char*)BUSTER_TEST_CC, "-shared", "-fPIC", verref2_library_source, verref2_script_arg,
+                                        "-Wl,-soname,libfdriver_verref2.so", "-o", verref2_library, 0 };
+        char* verref2_assemble[] = { (char*)BUSTER_TEST_CC, "-c", "-fPIE", verref2_reference_source, "-o", verref2_object, 0 };
+        char* verref2_assemble_pic[] = { (char*)BUSTER_TEST_CC, "-c", "-fPIC", verref2_reference_source, "-o", verref2_pic_object, 0 };
+        char* verref2_assemble_main[] = { (char*)BUSTER_TEST_CC, "-c", verref2_main_source, "-o", verref2_main_object, 0 };
+        const bool verref2_made = foreign_test_write(verref2_library_source, verref2_library_text, strlen(verref2_library_text)) &&
+                                 foreign_test_write(verref2_script, verref2_script_text, strlen(verref2_script_text)) &&
+                                 foreign_test_write(verref2_reference_source, verref2_reference_text, strlen(verref2_reference_text)) &&
+                                 foreign_test_write(verref2_main_source, verref2_main_text, strlen(verref2_main_text)) &&
+                                 object_test_run(verref2_link_library, verref2_output, verref2_errors) == 0 &&
+                                 object_test_run(verref2_assemble, verref2_output, verref2_errors) == 0 &&
+                                 object_test_run(verref2_assemble_pic, verref2_output, verref2_errors) == 0 &&
+                                 object_test_run(verref2_assemble_main, verref2_output, verref2_errors) == 0;
+        foreign_test_expect(tally, verref2_made, "assemble non-default-version fixtures", 0);
+        if (verref2_made)
+        {
+            char* pie_arguments[] = {
+                (char*)"-pie",
+                (char*)"-dynamic-linker",
+                interpreter.pointer,
+                (char*)"-rpath",
+                (char*)"$ORIGIN",
+                verref2_main_object,
+                verref2_object,
+                (char*)"-L",
+                (char*)directory,
+                (char*)"-l",
+                (char*)"fdriver_verref2",
+            };
+            foreign_driver_test_invoke(tally, directory, "verref2_pie", "-o", pie_arguments, BUSTER_ARRAY_LENGTH(pie_arguments), true, 42, arena);
+            char* shared_arguments[] = { (char*)"/proc/self/exe", "link-foreign", "-shared", "-soname", "libfdriver_verref2A.so", "-o", verref2_shared_library,
+                                         verref2_pic_object, "-L", (char*)directory, "-l", "fdriver_verref2", 0 };
+            const bool shared_linked = object_test_run(shared_arguments, verref2_output, verref2_errors) == 0;
+            foreign_test_expect(tally, shared_linked, "driver links a shared library needing foo@V1 (non-default)", 0);
+            if (shared_linked)
+            {
+                char* program_arguments[] = {
+                    (char*)"-pie",
+                    (char*)"-dynamic-linker",
+                    interpreter.pointer,
+                    (char*)"-rpath",
+                    (char*)"$ORIGIN",
+                    verref2_main_object,
+                    (char*)"-L",
+                    (char*)directory,
+                    (char*)"-l",
+                    (char*)"fdriver_verref2A",
+                };
+                foreign_driver_test_invoke(tally, directory, "verref2_shared_program", "-o", program_arguments, BUSTER_ARRAY_LENGTH(program_arguments), true, 42, arena);
+            }
+        }
+    }
+    {
         // A canonical PLT entry (#4950): a -no-pie executable that takes an imported function's address by a
         // PC32 fixup links it at a PLT entry the executable exports, so the library's own reference to the
         // function (through its GOT) binds to the same address.
@@ -5617,6 +5871,120 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                     (char*)"fdriver_verrefA",
                 };
                 foreign_driver_test_invoke(tally, directory, "verref_shared_program", "-o", program_arguments, BUSTER_ARRAY_LENGTH(program_arguments), true, 42, arena);
+            }
+        }
+    }
+    {
+        // The same reference against a non-default version (#4949): foo@V1 undefined in ref.o binds
+        // libB's foo@V1 where foo@@V2 is the default, in a PIE (returning V1's 1, not the default's 2)
+        // and in a shared library output carrying the V1 need.
+        static const char verref2_library_text[] =
+            "int fdriver_verref2_foo_v1(void) { return 1; }\n"
+            "int fdriver_verref2_foo_v2(void) { return 2; }\n"
+            "__asm__(\".symver fdriver_verref2_foo_v1,fdriver_verref2_foo@V1\");\n"
+            "__asm__(\".symver fdriver_verref2_foo_v2,fdriver_verref2_foo@@V2\");\n";
+        static const char verref2_script_text[] =
+            "V1 {\n"
+            "  global:\n"
+            "    fdriver_verref2_foo;\n"
+            "};\n"
+            "V2 {\n"
+            "  global:\n"
+            "    fdriver_verref2_foo;\n"
+            "} V1;\n";
+        static const char verref2_reference_text[] =
+            "extern int fdriver_verref2_foo(void);\n"
+            "__asm__(\".symver fdriver_verref2_foo,fdriver_verref2_foo@V1\");\n"
+            "int fdriver_verref2_call(void) { return fdriver_verref2_foo(); }\n";
+        static const char verref2_main_text[] =
+            ".text\n"
+            ".globl _start\n"
+            ".type _start,@function\n"
+            "_start:\n"
+            "call fdriver_verref2_call@PLT\n"
+            "cmp $1, %eax\n"
+            "jne .Lbad\n"
+            "mov $42, %edi\n"
+            "mov $60, %eax\n"
+            "syscall\n"
+            ".Lbad:\n"
+            "mov $5, %edi\n"
+            "mov $60, %eax\n"
+            "syscall\n"
+            ".section .note.GNU-stack,\"\",@progbits\n";
+        ForeignTestPath verref2_library_source;
+        ForeignTestPath verref2_script;
+        ForeignTestPath verref2_library;
+        ForeignTestPath verref2_reference_source;
+        ForeignTestPath verref2_object;
+        ForeignTestPath verref2_pic_object;
+        ForeignTestPath verref2_shared_library;
+        ForeignTestPath verref2_main_source;
+        ForeignTestPath verref2_main_object;
+        ForeignTestPath verref2_output;
+        ForeignTestPath verref2_errors;
+        snprintf(verref2_library_source, sizeof(verref2_library_source), "%s/fdriver_verref2_lib.c", directory);
+        snprintf(verref2_script, sizeof(verref2_script), "%s/fdriver_verref2_v.map", directory);
+        snprintf(verref2_library, sizeof(verref2_library), "%s/libfdriver_verref2.so", directory);
+        snprintf(verref2_reference_source, sizeof(verref2_reference_source), "%s/fdriver_verref2_ref.c", directory);
+        snprintf(verref2_object, sizeof(verref2_object), "%s/fdriver_verref2_ref.o", directory);
+        snprintf(verref2_pic_object, sizeof(verref2_pic_object), "%s/fdriver_verref2_ref_pic.o", directory);
+        snprintf(verref2_shared_library, sizeof(verref2_shared_library), "%s/libfdriver_verref2A.so", directory);
+        snprintf(verref2_main_source, sizeof(verref2_main_source), "%s/fdriver_verref2_main.S", directory);
+        snprintf(verref2_main_object, sizeof(verref2_main_object), "%s/fdriver_verref2_main.o", directory);
+        snprintf(verref2_output, sizeof(verref2_output), "%s/fdriver_verref2_compile.out", directory);
+        snprintf(verref2_errors, sizeof(verref2_errors), "%s/fdriver_verref2_compile.err", directory);
+        char verref2_script_arg[BUSTER_FOREIGN_TEST_PATH_BYTES + 32];
+        snprintf(verref2_script_arg, sizeof(verref2_script_arg), "-Wl,--version-script=%s", verref2_script);
+        char* verref2_link_library[] = { (char*)BUSTER_TEST_CC, "-shared", "-fPIC", verref2_library_source, verref2_script_arg,
+                                        "-Wl,-soname,libfdriver_verref2.so", "-o", verref2_library, 0 };
+        char* verref2_assemble[] = { (char*)BUSTER_TEST_CC, "-c", "-fPIE", verref2_reference_source, "-o", verref2_object, 0 };
+        char* verref2_assemble_pic[] = { (char*)BUSTER_TEST_CC, "-c", "-fPIC", verref2_reference_source, "-o", verref2_pic_object, 0 };
+        char* verref2_assemble_main[] = { (char*)BUSTER_TEST_CC, "-c", verref2_main_source, "-o", verref2_main_object, 0 };
+        const bool verref2_made = foreign_test_write(verref2_library_source, verref2_library_text, strlen(verref2_library_text)) &&
+                                 foreign_test_write(verref2_script, verref2_script_text, strlen(verref2_script_text)) &&
+                                 foreign_test_write(verref2_reference_source, verref2_reference_text, strlen(verref2_reference_text)) &&
+                                 foreign_test_write(verref2_main_source, verref2_main_text, strlen(verref2_main_text)) &&
+                                 object_test_run(verref2_link_library, verref2_output, verref2_errors) == 0 &&
+                                 object_test_run(verref2_assemble, verref2_output, verref2_errors) == 0 &&
+                                 object_test_run(verref2_assemble_pic, verref2_output, verref2_errors) == 0 &&
+                                 object_test_run(verref2_assemble_main, verref2_output, verref2_errors) == 0;
+        foreign_test_expect(tally, verref2_made, "assemble non-default-version fixtures", 0);
+        if (verref2_made)
+        {
+            char* pie_arguments[] = {
+                (char*)"-pie",
+                (char*)"-dynamic-linker",
+                interpreter.pointer,
+                (char*)"-rpath",
+                (char*)"$ORIGIN",
+                verref2_main_object,
+                verref2_object,
+                (char*)"-L",
+                (char*)directory,
+                (char*)"-l",
+                (char*)"fdriver_verref2",
+            };
+            foreign_driver_test_invoke(tally, directory, "verref2_pie", "-o", pie_arguments, BUSTER_ARRAY_LENGTH(pie_arguments), true, 42, arena);
+            char* shared_arguments[] = { (char*)"/proc/self/exe", "link-foreign", "-shared", "-soname", "libfdriver_verref2A.so", "-o", verref2_shared_library,
+                                         verref2_pic_object, "-L", (char*)directory, "-l", "fdriver_verref2", 0 };
+            const bool shared_linked = object_test_run(shared_arguments, verref2_output, verref2_errors) == 0;
+            foreign_test_expect(tally, shared_linked, "driver links a shared library needing foo@V1 (non-default)", 0);
+            if (shared_linked)
+            {
+                char* program_arguments[] = {
+                    (char*)"-pie",
+                    (char*)"-dynamic-linker",
+                    interpreter.pointer,
+                    (char*)"-rpath",
+                    (char*)"$ORIGIN",
+                    verref2_main_object,
+                    (char*)"-L",
+                    (char*)directory,
+                    (char*)"-l",
+                    (char*)"fdriver_verref2A",
+                };
+                foreign_driver_test_invoke(tally, directory, "verref2_shared_program", "-o", program_arguments, BUSTER_ARRAY_LENGTH(program_arguments), true, 42, arena);
             }
         }
     }
