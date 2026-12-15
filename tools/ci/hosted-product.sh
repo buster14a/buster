@@ -314,7 +314,7 @@ install_product()
         fi
     done
     # The compiler runs here before the suite does.
-    "$product/bin/compiler" --version > /dev/null || die "the product's compiler doesn't run on this runner"
+    "$product/bin/compiler" --help > /dev/null || die "the product's compiler doesn't run on this runner"
     # Where `build` puts it: build/ itself, the compatibility path; build.sh's tree is left to the commands that build in
     # it.
     mkdir -p build

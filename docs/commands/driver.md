@@ -15,7 +15,9 @@ requirements. [Command index](README.md).
   `main_unit_assembler.c`, `main_unit_link.c`, `main_unit_executable.c` and
   `main_unit_dynamic.c`) for the command in turn, then runs its own (#270;
   [the build guide](build.md) has the units). A command line that names no
-  command prints a usage message on standard error and exits with status 1.
+  command prints a usage message on standard error and exits with status 1;
+  `--help` prints it on standard output and exits with status 0 (the hosted
+  product's install runs it to see that the executable starts on its runner).
 - The C driver was deleted with the rest of the C compile path
   ([#5156](https://github.com/buster14a/buster/issues/5156)): `build/compiler`
   compiles no C, and has no `-c`, `-S`, `-E`, `-fsyntax-only`, `parse` or

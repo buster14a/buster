@@ -67,6 +67,10 @@ struct ForeignDriver
     // libraries' strong references and version needs are checked (#4954), as the mixed source driver's links check them.
     // Defaulted on at parse (#4947), GNU ld's and lld's executable default.
     bool refuse_shlib_undefined;
+    // --require-defined's names, in order given (#5034).
+    String8* required;
+    uint32_t required_count;
+    uint32_t required_capacity;
     // --defsym's definitions (#5034), in the order given; the command's own list once arguments are read.
     ForeignDefsym* defsyms;
     uint32_t defsym_count;
@@ -1111,6 +1115,39 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
         {
             driver->export_dynamic = true;
         }
+        else if (strcmp(argument, "-nostdlib") == 0)
+        {
+            // No default directories here to skip (#5034): search only the line's -L dirs, as given.
+        }
+        else if (strcmp(argument, "--require-defined") == 0 || foreign_starts_with(argument, "--require-defined="))
+        {
+            const char* equals = strchr(argument, '=');
+            const char* value = equals != 0 ? equals + 1 : i + 1 < argc ? argv[++i] : 0;
+            valid = value != 0 && value[0] != 0;
+            if (valid && driver->required_count == driver->required_capacity)
+            {
+                const uint32_t capacity = driver->required_capacity != 0 ? driver->required_capacity * 2 : 16;
+                String8* grown = BUSTER_ARENA_PUSH_ARRAY(arena, String8, capacity);
+                valid = grown != 0;
+                if (valid)
+                {
+                    if (driver->required_count != 0)
+                    {
+                        memcpy(grown, driver->required, (uint64_t)driver->required_count * sizeof(String8));
+                    }
+                    driver->required = grown;
+                    driver->required_capacity = capacity;
+                }
+            }
+            if (valid)
+            {
+                driver->required[driver->required_count++] = foreign_string(value);
+            }
+            if (!valid)
+            {
+                fprintf(stderr, "link-foreign: invalid or missing value for %s\n", argument);
+            }
+        }
         else if (strcmp(argument, "--export-dynamic-symbol") == 0 || strcmp(argument, "-export-dynamic-symbol") == 0 ||
                  foreign_starts_with(argument, "--export-dynamic-symbol=") || foreign_starts_with(argument, "-export-dynamic-symbol="))
         {
@@ -1635,6 +1672,35 @@ static void foreign_driver_version_error(const Foreign* foreign)
         fprintf(stderr, "link-foreign: %.*s: version '%.*s' not found (required by %.*s)\n", (int)provider.length, provider.pointer, (int)version.length, version.pointer,
                 (int)path.length, path.pointer);
     }
+}
+
+// Whether every --require-defined name is defined by the converted link (#5034), naming each that is not.
+static bool foreign_driver_require_defined(const ForeignDriver* driver, const ForeignLink* converted)
+{
+    bool result = true;
+    const Link* const link = &converted->link;
+    for (uint32_t i = 0; i < driver->required_count; i += 1)
+    {
+        const String8 wanted = driver->required[i];
+        bool defined = false;
+        for (uint32_t d = 0; converted->script != 0 && d < converted->script->defined_count && !defined; d += 1)
+        {
+            defined = converted->script->defined[d].length == wanted.length &&
+                      memcmp(converted->script->defined[d].pointer, wanted.pointer, wanted.length) == 0;
+        }
+        for (SymbolId s = 1; s < link->symbols.count && !defined; s += 1)
+        {
+            const NameId named = link->symbols.name[s];
+            defined = named != 0 && link->names.length[named] == wanted.length && memcmp(link->names.bytes[named], wanted.pointer, wanted.length) == 0 &&
+                      (link->symbols.atom[s] != 0 || link->symbols.source[s] == BUSTER_LINK_SOURCE_ABSOLUTE);
+        }
+        if (!defined)
+        {
+            fprintf(stderr, "link-foreign: required symbol `%.*s' not defined\n", (int)wanted.length, wanted.pointer);
+            result = false;
+        }
+    }
+    return result;
 }
 
 static void foreign_driver_conversion_error(const Foreign* foreign, ForeignLinkResult result, RuntimeKind kind)
@@ -2817,6 +2883,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
         converted.dynamic.runpath = driver.linker.runpath;
         converted.dynamic.old_dtags = driver.linker.old_dtags;
         converted.dynamic.bind_now = driver.linker.bind_now;
+        converted.dynamic.flags_1 = driver.linker.flags_1;
         entry_symbol = foreign_driver_entry(&driver, &foreign, &converted);
         if (driver.incremental && converted.link.atoms.count > 1)
         {
@@ -2858,6 +2925,10 @@ static int foreign_driver_link(ForeignDriverRun* run)
         // --fatal-warnings (#5035): the warnings above were printed; the link fails without writing, as GNU ld's does.
         succeeded = false;
     }
+    if (succeeded && !driver.help && !foreign_driver_require_defined(&driver, &converted))
+    {
+        succeeded = false;
+    }
     if (succeeded && !driver.help)
     {
         // The inputs' DWARF, unless -s or -S strips it, as GNU ld strips it.
@@ -2894,6 +2965,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
                 .debug_sections = debug ? &converted.debug : 0,
                 .script = driver.script,
                 .max_page_size = driver.linker.max_page_size,
+                .no_relro = driver.linker.no_relro,
                 .image_base = driver.image_base,
                 .has_image_base = driver.has_image_base,
                 .notext = driver.linker.notext,
