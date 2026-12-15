@@ -581,31 +581,19 @@ static ImportResult foreign_link_reverse_ctors(ForeignLink* output, const Foreig
 // takes them from the atom).
 static bool foreign_link_nonalloc_needed(const ForeignObject* input, uint32_t section, const Elf64_Shdr* header, String8 name)
 {
-    if (header->sh_type != SHT_PROGBITS || (header->sh_flags & SHF_ALLOC) != 0)
-    {
-        return false;
-    }
-    if ((name.length >= 6 && memcmp(name.pointer, ".debug", 6) == 0) || (name.length >= 7 && memcmp(name.pointer, ".zdebug", 7) == 0))
-    {
-        return false;
-    }
+    const bool candidate = header->sh_type == SHT_PROGBITS && (header->sh_flags & SHF_ALLOC) == 0;
+    const bool debug = (name.length >= 6 && memcmp(name.pointer, ".debug", 6) == 0) || (name.length >= 7 && memcmp(name.pointer, ".zdebug", 7) == 0);
     // An identifier-named section (__llvm_covmap and kin) is kept whole whether or not a symbol defines
     // in it: the tools that read it look it up by name (#5069).
-    if (name.length != 0 && name.pointer[0] != '.')
-    {
-        return true;
-    }
-
-    for (uint32_t sym = 0; sym < input->symbols.count; sym += 1)
+    const bool identifier = name.length != 0 && name.pointer[0] != '.';
+    bool result = candidate && !debug && identifier;
+    for (uint32_t sym = 0; candidate && !debug && !result && sym < input->symbols.count; sym += 1)
     {
         const Elf64_Sym symbol = import_symbol(&input->symbols, sym);
         const uint8_t binding = ELF64_ST_BIND(symbol.st_info);
-        if (symbol.st_shndx == section && (binding == STB_GLOBAL || binding == STB_WEAK || binding == STB_GNU_UNIQUE))
-        {
-            return true;
-        }
+        result = symbol.st_shndx == section && (binding == STB_GLOBAL || binding == STB_WEAK || binding == STB_GNU_UNIQUE);
     }
-    return false;
+    return result;
 }
 
 // Gives each needed non-alloc section of `input` its atom, named for the bound-section emission (#5069).
