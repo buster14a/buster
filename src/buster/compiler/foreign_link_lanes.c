@@ -215,6 +215,9 @@ static void foreign_link_names_lanes(ForeignLinkLanes* state)
                 const uint32_t name = (uint32_t)names->order[first];
                 build->result.name = name + 1;
                 build->result.object = state->decisions[first].object;
+                build->result.definition = state->decisions[first].definition;
+                build->result.definition_section = state->decisions[first].definition_section;
+                build->result.tls_definition = state->decisions[first].tls_definition;
             }
             state->name_base[other] = name_at;
             state->symbol_base[other] = symbol_at;
@@ -1102,6 +1105,7 @@ static void foreign_link_relocations_lanes(ForeignLinkLanes* state)
             build->result.error = FOREIGN_LINK_ERROR_IMPORT;
             build->result.import = first_failure;
             build->result.object = first;
+            foreign_link_describe_relocation_failure(&build->result, output, foreign, first);
         }
         else
         {
@@ -2058,6 +2062,12 @@ static void foreign_link_lane(void* argument)
         if (state->debug && build->result.error == FOREIGN_LINK_ERROR_NONE)
         {
             build->result.error = foreign_debug_finish(&state->debug_plan, build->foreign, build->output, build->arena);
+        }
+        if (build->result.error != FOREIGN_LINK_ERROR_NONE && build->result.object != 0)
+        {
+            // The debug failure's place, as the exact path's (#5037).
+            foreign_link_describe_relocation_failure(&build->result, build->output, build->foreign, build->result.object);
+            build->result.place_offset = 0;
         }
         scratch_end(build->scratch);
         build->ends[FOREIGN_LINK_PHASE_DEBUG] = foreign_now();
