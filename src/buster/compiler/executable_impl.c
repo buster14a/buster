@@ -5987,7 +5987,6 @@ static void executable_dynamic_totals(const Link* link, const ExecutableShared* 
     totals->runpath_name = dynamic->runpath.pointer != NULL ? runpath : 0;
     totals->old_dtags = dynamic->old_dtags;
     totals->bind_now = dynamic->bind_now;
-    totals->nodelete = dynamic->nodelete;
     totals->has_gnu_hash = shared->hash_style != 1;
     totals->has_hash = shared->hash_style != 0;
     totals->version_names = runpath + (dynamic->runpath.pointer != NULL ? dynamic->runpath.length + 1 : 0);
