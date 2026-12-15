@@ -299,6 +299,11 @@ static bool linker_options_parse(LinkerOptions* options, int count, char** argum
         {
             options->nocopyreloc = true;
         }
+        else if (strcmp(value, "relro") == 0)
+        {
+            // The reverse of -z norelro below (last of the two counts).
+            options->no_relro = false;
+        }
         else if (strcmp(value, "now") == 0)
         {
             // Emitted as DT_BIND_NOW with DF_BIND_NOW and (in a PIE) DF_1_NOW (#4908); the writer binds eagerly in
