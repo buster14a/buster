@@ -839,6 +839,7 @@ static const uint32_t executable_section_types[EXECUTABLE_SECTION_COUNT] = {
     [EXECUTABLE_SECTION_INTERP] = SHT_PROGBITS,
     [EXECUTABLE_SECTION_ABI_NOTE] = SHT_NOTE,
     [EXECUTABLE_SECTION_BUILD_ID] = SHT_NOTE,
+    [EXECUTABLE_SECTION_INSERTED_NOTE ... EXECUTABLE_SECTION_GNU_PROPERTY - 1] = SHT_NOTE,
     [EXECUTABLE_SECTION_GNU_PROPERTY] = SHT_NOTE,
     [EXECUTABLE_SECTION_NOTE ... EXECUTABLE_SECTION_DYNSYM - 1] = SHT_NOTE,
     [EXECUTABLE_SECTION_DYNSYM] = SHT_DYNSYM,
@@ -898,6 +899,7 @@ static const uint64_t executable_section_flags[EXECUTABLE_SECTION_COUNT] = {
     [EXECUTABLE_SECTION_INTERP] = SHF_ALLOC,
     [EXECUTABLE_SECTION_ABI_NOTE] = SHF_ALLOC,
     [EXECUTABLE_SECTION_BUILD_ID] = SHF_ALLOC,
+    [EXECUTABLE_SECTION_INSERTED_NOTE ... EXECUTABLE_SECTION_GNU_PROPERTY - 1] = SHF_ALLOC,
     [EXECUTABLE_SECTION_GNU_PROPERTY] = SHF_ALLOC,
     [EXECUTABLE_SECTION_NOTE ... EXECUTABLE_SECTION_DYNSYM - 1] = SHF_ALLOC,
     [EXECUTABLE_SECTION_DYNSYM] = SHF_ALLOC,
@@ -936,6 +938,7 @@ static const uint64_t executable_linker_alignment[EXECUTABLE_SECTION_COUNT] = {
     [EXECUTABLE_SECTION_INTERP] = 1,
     [EXECUTABLE_SECTION_ABI_NOTE] = 4,
     [EXECUTABLE_SECTION_BUILD_ID] = 4,
+    [EXECUTABLE_SECTION_INSERTED_NOTE ... EXECUTABLE_SECTION_GNU_PROPERTY - 1] = 8,
     [EXECUTABLE_SECTION_GNU_PROPERTY] = 8,
     [EXECUTABLE_SECTION_DYNSYM] = 8,
     [EXECUTABLE_SECTION_VERSYM] = 2,
@@ -1044,6 +1047,7 @@ static const uint8_t executable_linker_before[EXECUTABLE_SECTION_COUNT] = {
     [EXECUTABLE_SECTION_INTERP] = BUSTER_LINK_CLASS_RODATA,
     [EXECUTABLE_SECTION_ABI_NOTE] = BUSTER_LINK_CLASS_RODATA,
     [EXECUTABLE_SECTION_BUILD_ID] = BUSTER_LINK_CLASS_RODATA,
+    [EXECUTABLE_SECTION_INSERTED_NOTE ... EXECUTABLE_SECTION_GNU_PROPERTY - 1] = BUSTER_LINK_CLASS_COUNT,
     [EXECUTABLE_SECTION_GNU_PROPERTY] = BUSTER_LINK_CLASS_RODATA,
     // Atoms' (the note buckets'), which executable_lay_out places among the linker's sections before RODATA's.
     [EXECUTABLE_SECTION_NOTE ... EXECUTABLE_SECTION_DYNSYM - 1] = BUSTER_LINK_CLASS_COUNT,
@@ -1091,7 +1095,10 @@ static const uint8_t executable_linker_before[EXECUTABLE_SECTION_COUNT] = {
 // Every ordinary bucket's alignment is BUSTER_EXECUTABLE_PAGE_LOG2 less its index's remainder by
 // BUSTER_EXECUTABLE_ALIGNMENTS, a class's big bucket's the largest alignment, and the last bucket's index
 // plus one fits ExecutableShared.bound's byte.
-#define BUSTER_EXECUTABLE_NOTE_BUCKETS (BUSTER_EXECUTABLE_OVERSIZED_BUCKETS + BUSTER_EXECUTABLE_ALIGNMENTS)
+// -dT's inserted note sections (#5033) have one bucket each, after the oversized .bss ones and before the
+// note buckets, in script order (EXECUTABLE_SECTION_INSERTED_NOTE): executable_bound_sections marks them.
+#define BUSTER_EXECUTABLE_INSERTED_BUCKETS BUSTER_EXECUTABLE_INSERTED_NOTES
+#define BUSTER_EXECUTABLE_NOTE_BUCKETS (BUSTER_EXECUTABLE_OVERSIZED_BUCKETS + BUSTER_EXECUTABLE_ALIGNMENTS + BUSTER_EXECUTABLE_INSERTED_BUCKETS)
 #define BUSTER_EXECUTABLE_BUCKETS (BUSTER_EXECUTABLE_NOTE_BUCKETS + BUSTER_EXECUTABLE_ALIGNMENTS)
 _Static_assert(BUSTER_EXECUTABLE_BUCKETS <= UINT8_MAX, "a bucket plus one fits ExecutableShared.bound's byte");
 #define BUSTER_EXECUTABLE_ENTRY_ALIGNMENT_LOG2 3
@@ -1354,6 +1361,13 @@ static uint32_t executable_bucket_alignment(uint32_t bucket)
     if (bucket >= BUSTER_EXECUTABLE_NORMAL_BUCKETS && bucket < BUSTER_EXECUTABLE_NORMAL_BUCKETS + BUSTER_EXECUTABLE_ALIGNMENTS)
     {
         return BUSTER_EXECUTABLE_PAGE_LOG2 - (bucket - BUSTER_EXECUTABLE_NORMAL_BUCKETS);
+    }
+    if (bucket >= BUSTER_EXECUTABLE_OVERSIZED_BUCKETS + BUSTER_EXECUTABLE_ALIGNMENTS &&
+        bucket < BUSTER_EXECUTABLE_OVERSIZED_BUCKETS + BUSTER_EXECUTABLE_ALIGNMENTS + BUSTER_EXECUTABLE_INSERTED_BUCKETS)
+    {
+        // An inserted note section's bucket alignment: notes are 8-aligned (a member's own larger alignment
+        // is its run's padding, which the bound pass counts per atom).
+        return 3;
     }
     if (bucket >= BUSTER_EXECUTABLE_NOTE_BUCKETS)
     {
@@ -1770,6 +1784,9 @@ struct ExecutableLayout
     uint64_t linker_values[BUSTER_EXECUTABLE_LINKER_NAMES];
     // The note sections' names, by section from EXECUTABLE_SECTION_NOTE (ExecutableShared.note_names).
     String8 note_names[BUSTER_EXECUTABLE_ALIGNMENTS];
+    // -dT's inserted note sections' names, by slot from EXECUTABLE_SECTION_INSERTED_NOTE (#5033), from the
+    // options (executable_allocate); an empty slot lays out nothing.
+    String8 inserted_names[BUSTER_EXECUTABLE_INSERTED_NOTES];
     // Where the prioritized init and fini array atoms start, by executable_array_index: their class's start in its
     // section, before its buckets; and their first pieces.
     uint64_t prioritized_address[2];
@@ -1818,7 +1835,11 @@ static String8 executable_section_label(const ExecutableLayout* layout, uint32_t
 {
     const char* name = executable_section_name(layout, section);
     const bool note = section >= EXECUTABLE_SECTION_NOTE && section < EXECUTABLE_SECTION_DYNSYM && layout->note_names[section - EXECUTABLE_SECTION_NOTE].length != 0;
-    return note ? layout->note_names[section - EXECUTABLE_SECTION_NOTE] : (String8){ .pointer = (char*)name, .length = strlen(name) };
+    const bool inserted = section >= EXECUTABLE_SECTION_INSERTED_NOTE && section < EXECUTABLE_SECTION_GNU_PROPERTY &&
+                          layout->inserted_names[section - EXECUTABLE_SECTION_INSERTED_NOTE].length != 0;
+    return inserted                        ? layout->inserted_names[section - EXECUTABLE_SECTION_INSERTED_NOTE]
+           : note                          ? layout->note_names[section - EXECUTABLE_SECTION_NOTE]
+                                           : (String8){ .pointer = (char*)name, .length = strlen(name) };
 }
 
 // The counts of one lane's atoms: per bucket, how many, their padded bytes and how many go in the file; per ordered
@@ -1846,10 +1867,12 @@ struct ExecutableCounts
 // checks below.
 static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts* counts, uint32_t lanes, uint64_t got_slots, bool dynamic, bool pie, bool crt,
                                bool runtime, const uint64_t* linker_bytes, const uint64_t* linker_alignments, const uint32_t* linker_pieces, const String8* note_names,
-                               uint64_t page_size, uint64_t common_page_size, bool noseparate_code, bool no_relro, uint32_t build_id_bytes, uint64_t image_base, bool has_image_base)
+                               const String8* inserted_names, uint64_t page_size, uint64_t common_page_size, bool noseparate_code, bool no_relro, uint32_t build_id_bytes,
+                               uint64_t image_base, bool has_image_base)
 {
     *layout = (ExecutableLayout){ 0 };
     memcpy(layout->note_names, note_names, sizeof(layout->note_names));
+    memcpy(layout->inserted_names, inserted_names, sizeof(layout->inserted_names));
     layout->dynamic = dynamic;
     layout->pie = pie;
     layout->crt = crt;
@@ -1964,6 +1987,15 @@ static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts*
         section_alignment[section] = section_bytes[section] != 0 ? 1ull << log2 : 1;
         note_headers += section_bytes[section] != 0 && (note_before || log2 != 2 || section_bytes[EXECUTABLE_SECTION_GNU_PROPERTY] != 0) ? 1 : 0;
         note_before = note_before || section_bytes[section] != 0;
+    }
+    // -dT's inserted note sections (#5033), each its bucket's bytes: they sit inside the first PT_NOTE's span
+    // (after the build ID's note, before the property note), so they need no program header of their own.
+    for (uint32_t slot = 0; slot < BUSTER_EXECUTABLE_INSERTED_NOTES; slot += 1)
+    {
+        const uint32_t section = EXECUTABLE_SECTION_INSERTED_NOTE + slot;
+        const uint32_t bucket = BUSTER_EXECUTABLE_OVERSIZED_BUCKETS + BUSTER_EXECUTABLE_ALIGNMENTS + slot;
+        section_bytes[section] = inserted_names[slot].length != 0 ? bytes[bucket] : 0;
+        section_alignment[section] = section_bytes[section] != 0 ? 1ull << executable_bucket_alignment(bucket) : 1;
     }
     // The TLS segment starts at its whole alignment, so that offsets in it are offsets in the TLS block, whose start the
     // program aligns to it: its p_vaddr is a multiple of p_align, and the block's distance below the thread pointer,
@@ -2106,10 +2138,13 @@ static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts*
     {
         while (linker < EXECUTABLE_SECTION_COUNT && (executable_linker_before[linker] == BUSTER_LINK_CLASS_COUNT || executable_linker_before[linker] <= class))
         {
-            // A note section's bucket, among the linker's sections before RODATA's buckets.
-            if (linker >= EXECUTABLE_SECTION_NOTE && linker < EXECUTABLE_SECTION_DYNSYM)
+            // A note section's bucket, among the linker's sections before RODATA's buckets; an inserted
+            // note section's (#5033) likewise, in its slot's bucket before the property note's place.
+            if (linker >= EXECUTABLE_SECTION_INSERTED_NOTE && linker < EXECUTABLE_SECTION_DYNSYM && linker != EXECUTABLE_SECTION_GNU_PROPERTY)
             {
-                const uint32_t bucket = BUSTER_EXECUTABLE_NOTE_BUCKETS + (linker - EXECUTABLE_SECTION_NOTE);
+                const uint32_t bucket = linker < EXECUTABLE_SECTION_GNU_PROPERTY ? BUSTER_EXECUTABLE_OVERSIZED_BUCKETS + BUSTER_EXECUTABLE_ALIGNMENTS +
+                                                                                      (linker - EXECUTABLE_SECTION_INSERTED_NOTE)
+                                                                                  : BUSTER_EXECUTABLE_NOTE_BUCKETS + (linker - EXECUTABLE_SECTION_NOTE);
                 layout->bucket_address[bucket] = layout->sections[linker].address;
                 layout->bucket_piece[bucket] = piece;
                 layout->bucket_delta[bucket] = layout->sections[linker].offset - layout->sections[linker].address;
@@ -3405,6 +3440,9 @@ struct ExecutableShared
     // Each note section's name, by section from EXECUTABLE_SECTION_NOTE: the input section of its first note group
     // (executable_bound_sections), or none.
     String8 note_names[BUSTER_EXECUTABLE_ALIGNMENTS];
+    // Each inserted note section's name, by slot from EXECUTABLE_SECTION_INSERTED_NOTE (#5033), from the
+    // options (ExecutableShared.inserted_names); an empty slot is no section.
+    String8 inserted_names[BUSTER_EXECUTABLE_INSERTED_NOTES];
     ExecutableSymbolCounts* symbol_counts;
     ExecutableHeaders headers;
     const uint64_t* slot_sizes;
@@ -4080,8 +4118,22 @@ static bool executable_bound_sections(Link* link, bool crt, Arena* arena, Execut
                     continue;
                 }
                 const bool is_note = group.symbol == 0 && !group.ordered_run;
-                group_bucket[g] = is_note ? executable_note_bucket(group.alignment) : executable_bucket(group.class, group.alignment);
-                const uint32_t note = is_note ? executable_note_section(group.alignment) - EXECUTABLE_SECTION_NOTE : BUSTER_EXECUTABLE_ALIGNMENTS;
+                // A -dT inserted section's group (#5033) goes in its slot's bucket, not a note bucket.
+                uint32_t inserted_slot = BUSTER_EXECUTABLE_INSERTED_NOTES;
+                for (uint32_t slot = 0; slot < BUSTER_EXECUTABLE_INSERTED_NOTES; slot += 1)
+                {
+                    if (shared->inserted_names[slot].length != 0 && shared->inserted_names[slot].length == sections->names[g].length &&
+                        memcmp(shared->inserted_names[slot].pointer, sections->names[g].pointer, sections->names[g].length) == 0)
+                    {
+                        inserted_slot = slot;
+                    }
+                }
+                group_bucket[g] = inserted_slot < BUSTER_EXECUTABLE_INSERTED_NOTES ? BUSTER_EXECUTABLE_OVERSIZED_BUCKETS + BUSTER_EXECUTABLE_ALIGNMENTS + inserted_slot
+                                : is_note                                     ? executable_note_bucket(group.alignment)
+                                                                            : executable_bucket(group.class, group.alignment);
+                const uint32_t note = is_note && inserted_slot == BUSTER_EXECUTABLE_INSERTED_NOTES
+                                          ? executable_note_section(group.alignment) - EXECUTABLE_SECTION_NOTE
+                                          : BUSTER_EXECUTABLE_ALIGNMENTS;
                 if (note < BUSTER_EXECUTABLE_ALIGNMENTS && shared->note_names[note].length == 0)
                 {
                     shared->note_names[note] = sections->names[g];
@@ -7812,6 +7864,10 @@ static ExecutableShared* executable_allocate(Arena* arena, const Link* link, uin
     if (fits)
     {
         *shared = (ExecutableShared){ 0 };
+        for (uint32_t slot = 0; slot < options->inserted_note_count && slot < BUSTER_EXECUTABLE_INSERTED_NOTES; slot += 1)
+        {
+            shared->inserted_names[slot] = options->inserted_notes[slot];
+        }
         shared->words_per_lane = link->symbols.count / 64 + 1;
         shared->counts = BUSTER_ARENA_PUSH_ARRAY(arena, ExecutableCounts, lanes);
         shared->unfiled = arena_push_array(arena, lanes, BUSTER_LANE_CACHE_LINE_BYTES, BUSTER_LANE_CACHE_LINE_BYTES);
@@ -10938,7 +10994,7 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
                 memcpy(probe, layout, sizeof(*probe));
                 const bool probed = executable_lay_out(probe, shared->counts, lanes, got_slots + totals.ifunc_stubs + 2 * totals.tlsgd_pairs + (totals.tlsld ? 2 : 0), dynamic,
                                                        shared->pie, dynamic || runtime, runtime, totals.linker_bytes, totals.linker_alignments, totals.linker_pieces,
-                                                       shared->note_names, options->max_page_size, options->common_page_size, options->noseparate_code, options->no_relro,
+                                                       shared->note_names, shared->inserted_names, options->max_page_size, options->common_page_size, options->noseparate_code, options->no_relro,
                                                        options->build_id_style == 1 ? 20 : options->build_id_style == 4 && options->build_id_length != 0 ? options->build_id_length : BUSTER_EXECUTABLE_BUILD_ID_BYTES,
                                                        options->image_base, options->has_image_base);
                 for (uint32_t section = 0; probed && section < EXECUTABLE_SECTION_RELA_RODATA; section += 1)
@@ -10960,7 +11016,7 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
     const bool laid_out =
         ok && executable_lay_out(layout, shared->counts, lanes, got_slots + totals.ifunc_stubs + 2 * totals.tlsgd_pairs + (totals.tlsld ? 2 : 0), dynamic,
                                  shared->pie, dynamic || runtime, runtime, totals.linker_bytes, totals.linker_alignments, totals.linker_pieces, shared->note_names,
-                                 options->max_page_size, options->common_page_size, options->noseparate_code, options->no_relro,
+                                 shared->inserted_names, options->max_page_size, options->common_page_size, options->noseparate_code, options->no_relro,
                                  options->build_id_style == 1 ? 20 : options->build_id_style == 4 && options->build_id_length != 0 ? options->build_id_length : BUSTER_EXECUTABLE_BUILD_ID_BYTES,
                                  options->image_base, options->has_image_base);
     if (laid_out)

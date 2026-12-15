@@ -94,6 +94,7 @@ typedef enum ForeignDriverTestFixture
     FOREIGN_DRIVER_TEST_SMALLRELOC_OVERFLOW,
     FOREIGN_DRIVER_TEST_SMALLRELOC_MOVABLE,
     FOREIGN_DRIVER_TEST_ABI_TAG,
+    FOREIGN_DRIVER_TEST_NOTEPKG,
     FOREIGN_DRIVER_TEST_FIXTURES,
 } ForeignDriverTestFixture;
 
@@ -384,6 +385,12 @@ static const ForeignDriverTestSource foreign_driver_test_sources[FOREIGN_DRIVER_
     [FOREIGN_DRIVER_TEST_ABI_TAG] = {
         .name = "fdriver_abi_tag",
         .text = ".section .note.ABI-tag,\"a\",@note\n.long 4\n.long 16\n.long 1\n.asciz \"GNU\"\n.long 0\n.long 2\n.long 0\n.long 0\n"
+                ".section .note.GNU-stack,\"\",@progbits\n",
+    },
+    // A package note section (#5033): -dT's INSERT AFTER .note.gnu.build-id places it after the build ID.
+    [FOREIGN_DRIVER_TEST_NOTEPKG] = {
+        .name = "fdriver_notepkg",
+        .text = ".section .note.package,\"a\",@note\n.p2align 3\n.ascii \"pkg1234\\0\"\n"
                 ".section .note.GNU-stack,\"\",@progbits\n",
     },
     [FOREIGN_DRIVER_TEST_NOTE] = {
@@ -5108,6 +5115,47 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                                     "a host script outside the sysroot keeps its absolute member at the host path",
                                     outside_diagnostic.pointer);
             }
+        }
+    }
+    {
+        // -dT/--default-script (#5033): INSERT AFTER .note.gnu.build-id places the .note.package section
+        // in the output (its bytes present), while INSERT BEFORE refuses by name as unsupported.
+        ForeignTestPath default_script;
+        ForeignTestPath before_script;
+        snprintf(default_script, sizeof(default_script), "%s/fdriver_default.ld", directory);
+        snprintf(before_script, sizeof(before_script), "%s/fdriver_default_before.ld", directory);
+        static const char insert_after[] = "SECTIONS { .note.package : { *(.note.package) } } INSERT AFTER .note.gnu.build-id;\n";
+        static const char insert_before[] = "SECTIONS { .note.package : { *(.note.package) } } INSERT BEFORE .note.gnu.build-id;\n";
+        const bool written = foreign_test_write(default_script, insert_after, sizeof(insert_after) - 1) &&
+                             foreign_test_write(before_script, insert_before, sizeof(insert_before) - 1);
+        foreign_test_expect(tally, written, "write -dT script fixtures", 0);
+        if (written)
+        {
+            char* arguments[] = {
+                (char*)"-static",
+                files->objects[FOREIGN_DRIVER_TEST_START],
+                files->objects[FOREIGN_DRIVER_TEST_NOTEPKG],
+                (char*)"-dT",
+                default_script,
+            };
+            const String8 output = foreign_driver_test_invoke(tally, directory, "default_script", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+            bool placed = false;
+            for (uint64_t at = 0; !placed && at + 7 <= output.length; at += 1)
+            {
+                placed = memcmp(output.pointer + at, "pkg1234", 7) == 0;
+            }
+            foreign_test_expect(tally, placed, "the -dT inserted note's bytes are in the output", output.pointer);
+            char* before_arguments[] = {
+                (char*)"-static",
+                files->objects[FOREIGN_DRIVER_TEST_START],
+                files->objects[FOREIGN_DRIVER_TEST_NOTEPKG],
+                (char*)"-dT",
+                before_script,
+            };
+            const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "default_script_before", before_arguments,
+                                                                      BUSTER_ARRAY_LENGTH(before_arguments), arena);
+            foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "unsupported -dT script item"), "-dT INSERT BEFORE refuses by name",
+                                diagnostic.pointer);
         }
     }
     {
