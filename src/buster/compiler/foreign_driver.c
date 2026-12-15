@@ -1621,11 +1621,13 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
         {
             driver->entry = (String8){ 0 };
         }
-        if (valid && driver->require_defined_count != 0)
+        if (valid && (driver->require_defined_count != 0 || driver->defsym_count != 0))
         {
-            // --require-defined's names are command references (they pull archive members, as -u's do);
-            // foreign_arguments reserved only the entry's slot, so the array grows by the names here.
-            String8* grown = BUSTER_ARENA_PUSH_ARRAY(arena, String8, driver->command.undefined_count + driver->require_defined_count + 1);
+            // --require-defined's names are command references (they pull archive members, as -u's do), and
+            // so are --defsym's (#5034): an unreferenced defsym still defines its absolute symbol in every
+            // output kind, as GNU ld's does. foreign_arguments reserved only the entry's slot, so the array
+            // grows by the names here.
+            String8* grown = BUSTER_ARENA_PUSH_ARRAY(arena, String8, driver->command.undefined_count + driver->require_defined_count + driver->defsym_count + 1);
             valid = grown != 0;
             if (valid)
             {
@@ -1635,8 +1637,12 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
                 }
                 memcpy(grown + driver->command.undefined_count, driver->require_defined,
                        (uint64_t)driver->require_defined_count * sizeof(String8));
+                for (uint32_t d = 0; d < driver->defsym_count; d += 1)
+                {
+                    grown[driver->command.undefined_count + driver->require_defined_count + d] = driver->defsyms[d].name;
+                }
                 driver->command.undefined = grown;
-                driver->command.undefined_count += driver->require_defined_count;
+                driver->command.undefined_count += driver->require_defined_count + driver->defsym_count;
             }
         }
         if (valid && driver->entry.length != 0)

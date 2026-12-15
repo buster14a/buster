@@ -6738,6 +6738,40 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
         const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "defsym_expression", refused, BUSTER_ARRAY_LENGTH(refused), arena);
         foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "unsupported --defsym 'driver_defsymmed=driver_wrapped'"),
                             "a non-numeric --defsym expression is refused by name", diagnostic.pointer);
+        // An unreferenced --defsym still defines its absolute symbol in a shared library, as GNU ld's does.
+        {
+            ForeignTestPath library;
+            ForeignTestPath output;
+            ForeignTestPath errors;
+            snprintf(library, sizeof(library), "%s/fdriver_defsym_shared.so", directory);
+            snprintf(output, sizeof(output), "%s/fdriver_defsym_shared.out", directory);
+            snprintf(errors, sizeof(errors), "%s/fdriver_defsym_shared.err", directory);
+            char* shared_arguments[] = {
+                (char*)"/proc/self/exe",
+                (char*)"link-foreign",
+                (char*)"-shared",
+                files->objects[FOREIGN_DRIVER_TEST_DEFSYM_LIB],
+                (char*)"--defsym=driver_defsymmed=0x37",
+                (char*)"-o",
+                library,
+                0,
+            };
+            const bool linked = object_test_run(shared_arguments, output, errors) == 0;
+            const String8 bytes = linked ? foreign_test_read(arena, library) : (String8){ 0 };
+            const ExecutableTestImage image = executable_test_image_of(bytes, ET_DYN);
+            const Elf64_Shdr* dynsym = image.valid ? executable_test_section(&image, ".dynsym") : 0;
+            const Elf64_Shdr* dynstr = image.valid ? executable_test_section(&image, ".dynstr") : 0;
+            const uint64_t count = dynsym != 0 && dynsym->sh_entsize == sizeof(Elf64_Sym) ? dynsym->sh_size / sizeof(Elf64_Sym) : 0;
+            bool exported_abs = false;
+            for (uint64_t i = 0; dynstr != 0 && i < count; i += 1)
+            {
+                Elf64_Sym symbol;
+                memcpy(&symbol, bytes.pointer + dynsym->sh_offset + i * sizeof(symbol), sizeof(symbol));
+                const char* text = symbol.st_name < dynstr->sh_size ? bytes.pointer + dynstr->sh_offset + symbol.st_name : "";
+                exported_abs = exported_abs || (strcmp(text, "driver_defsymmed") == 0 && symbol.st_shndx == SHN_ABS && symbol.st_value == 0x37);
+            }
+            foreign_test_expect(tally, linked && exported_abs, "an unreferenced --defsym exports absolute in a shared library", "defsym_shared");
+        }
     }
     {
         // -z notext (#5034): a shared link refuses the fixture's ABS64 text relocation until -z notext takes
