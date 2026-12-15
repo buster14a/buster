@@ -2807,7 +2807,6 @@ static int foreign_driver_link(ForeignDriverRun* run)
         const ForeignLinkOptions options = {
             .entry = driver.relink ? (String8){ 0 } : driver.entry,
             .relink = driver.relink,
-            .allow_multiple = driver.linker.allow_multiple,
             .no_copy_reloc = driver.linker.nocopyreloc,
             .script = driver.script,
             .dynamic_list = driver.dynamic_list,
