@@ -568,6 +568,8 @@ static bool foreign_driver_version_script(ForeignDriver* driver, const char* pat
         uint32_t mode = 0;
         uint32_t extern_depth = 0;
         bool blocked = false;
+        bool named_seen = false;
+        bool anonymous_seen = false;
         int64_t current_node = -1;
         int64_t pending_parent = -1;
         uint32_t node_globals_capacity = 0;
@@ -616,6 +618,9 @@ static bool foreign_driver_version_script(ForeignDriver* driver, const char* pat
                 result = !blocked;
                 blocked = true;
                 mode = 0;
+                // GNU ld refuses an anonymous node combined with named ones.
+                anonymous_seen = anonymous_seen || current_node < 0;
+                result = result && !(anonymous_seen && named_seen);
             }
             else if (!quoted && token.length == 1 && token.pointer[0] == '}' && extern_depth != 0)
             {
@@ -729,7 +734,8 @@ static bool foreign_driver_version_script(ForeignDriver* driver, const char* pat
                 {
                     current_node = foreign_driver_version_node(driver, token, arena);
                     resource = current_node < 0;
-                    result = !resource;
+                    result = !resource && !anonymous_seen;
+                    named_seen = named_seen || current_node >= 0;
                     node_globals_capacity = 0;
                     node_locals_capacity = 0;
                 }
@@ -745,7 +751,8 @@ static bool foreign_driver_version_script(ForeignDriver* driver, const char* pat
                 {
                     current_node = foreign_driver_version_node(driver, token, arena);
                     resource = current_node < 0;
-                    result = !resource;
+                    result = !resource && !anonymous_seen;
+                    named_seen = named_seen || current_node >= 0;
                     node_globals_capacity = 0;
                     node_locals_capacity = 0;
                 }
@@ -1797,7 +1804,7 @@ static void foreign_driver_conversion_error(const Foreign* foreign, ForeignLinkR
             "unsupported or malformed relocation",
             "invalid link representation",
             "an IFUNC that the loader can't bind as a dynamic symbol, which a shared library doesn't take yet",
-            "a compressed debug section whose zlib stream doesn't decompress to its size",
+            "a compressed debug section whose stream doesn't decompress to its size",
             "an SHF_LINK_ORDER section that can't be ordered: its sh_link section isn't in the output, or sections without the flag share its "
             "__start_/__stop_ name",
             "a copy relocation against a protected symbol (which GNU ld refuses as non-copyable)",
@@ -1813,7 +1820,7 @@ static void foreign_driver_conversion_error(const Foreign* foreign, ForeignLinkR
                                                            messages[FOREIGN_LINK_ERROR_IFUNC];
         // A compressed debug section's refusal says which way it doesn't decompress (foreign_debug_build).
         const char* compression = result.import.error == IMPORT_ERROR_UNSUPPORTED ?
-                                      "a debug section compressed otherwise than with zlib (-gz=zstd's), which link-foreign doesn't decompress: compile with -gz=zlib or -gz=none" :
+                                      "a debug section compressed otherwise than with zlib or zstd, which link-foreign doesn't decompress: compile with -gz=zlib, -gz=zstd or -gz=none" :
                                       messages[FOREIGN_LINK_ERROR_COMPRESSION];
         const char* message = result.error == FOREIGN_LINK_ERROR_IFUNC                      ? ifunc :
                               result.error == FOREIGN_LINK_ERROR_COMPRESSION                ? compression :

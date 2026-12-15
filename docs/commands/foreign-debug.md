@@ -21,8 +21,13 @@ requirements. [Command index](README.md).
   code and data, lld's tombstones for discarded code. `inflate.c` decompresses
   zlib-compressed sections (RFCs 1950 and 1951;
   serial within a stream, the streams spread over lanes, the Adler-32 64 bytes
-  at a time). `test-inflate` checks the decompressor against gzip's streams,
+  at a time), and `zstd_decompress.c` zstd-compressed ones (RFC 8878; the same
+  serial shape, its frame checksum verified when present). `test-inflate` checks the decompressor against gzip's streams,
   hand-made errors and every cut and changed byte at `PROT_NONE` pages;
+  `test-zstd` checks the zstd decoder against the reference encoder's embedded
+  frames (every literals and sequence-table mode, multi-block, checksummed and
+  content-size-less frames, skippable frames), every cut of one and every
+  changed bit of a checksummed one, and hand-made header errors;
   `test-foreign --cross-check` (`foreign_debug_test.c`) links gcc's and clang's
   `-g` fixtures by both paths and on lanes, against lld with
   `llvm-dwarfdump --verify` and gdb; checks the relocations' check and the
