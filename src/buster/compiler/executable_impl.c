@@ -2841,6 +2841,32 @@ static __attribute__((noinline)) bool executable_cie_known(ExecutableCieCache* c
 // first, so that the loop keeps one index for them and the marks. The CIEs met are checked when the records are read
 // (executable_cie_known, with the lane's `cache`), outside the loop. Out of line: an atom of one CIE and its FDEs, as
 // most are, doesn't pass here, and its count would otherwise pay for this loop's registers.
+// Whether the record at `pointed` in an .eh_frame atom of `size` bytes is a CIE: the records before it walked by
+// their lengths. The walk's overflow path asks it for a CIE past the eight its vector holds (an atom merged by a
+// relocatable link holds one CIE per input object).
+static bool executable_walk_cie_at(const uint8_t* bytes, uint64_t size, uint64_t pointed)
+{
+    uint64_t at = 0;
+    uint64_t head = 0;
+    while (at < pointed && size - at >= 8)
+    {
+        memcpy(&head, bytes + at, sizeof(head));
+        const uint32_t length = (uint32_t)head;
+        if (length < 4 || (uint64_t)length > size - at - 4)
+        {
+            return false;
+        }
+        at += 4 + (uint64_t)length;
+    }
+    if (at != pointed || size - at < 8)
+    {
+        return false;
+    }
+    memcpy(&head, bytes + at, sizeof(head));
+    const uint32_t length = (uint32_t)head;
+    return (uint32_t)(head >> 32) == 0 && length >= 4 && (uint64_t)length <= size - at - 4;
+}
+
 static __attribute__((noinline)) uint32_t executable_eh_frame_walk(const Link* link, AtomId atom, uint8_t* marks, ExecutableCieCache* cache)
 {
     _Static_assert(BUSTER_EXECUTABLE_EH_FRAME_CIES <= 8, "CIE offsets fit eight 64-bit lanes");
@@ -2856,7 +2882,7 @@ static __attribute__((noinline)) uint32_t executable_eh_frame_walk(const Link* l
         _mm512_mask_storeu_epi8(marks + i, _bzhi_u64(~0ull, left), _mm512_setzero_si512());
     }
     __m512i cies = _mm512_setzero_si512();
-    uint32_t next_cie = 1;
+    uint32_t cie_count = 0;
     uint64_t offset = 0;
     uint32_t count = 0;
     bool valid = bytes != 0 || size == 0;
@@ -2878,16 +2904,19 @@ static __attribute__((noinline)) uint32_t executable_eh_frame_walk(const Link* l
         {
             if (id == 0)
             {
-                valid = next_cie < (1u << BUSTER_EXECUTABLE_EH_FRAME_CIES);
-                cies = _mm512_mask_set1_epi64(cies, (__mmask8)next_cie, (int64_t)offset);
-                next_cie <<= 1;
+                if (cie_count < BUSTER_EXECUTABLE_EH_FRAME_CIES)
+                {
+                    cies = _mm512_mask_set1_epi64(cies, (__mmask8)(1u << cie_count), (int64_t)offset);
+                }
+                cie_count += 1;
             }
             else
             {
                 // Only lanes set by an earlier CIE can match the pointer. An underflow cannot match a preceding offset.
-                const __mmask8 known_cies = (__mmask8)(next_cie - 1);
+                const __mmask8 known_cies = (__mmask8)(cie_count < BUSTER_EXECUTABLE_EH_FRAME_CIES ? (1u << cie_count) - 1 : 0xff);
                 const __m512i pointed = _mm512_set1_epi64((int64_t)(offset + 4 - id));
-                const bool known = _mm512_mask_cmpeq_epi64_mask(known_cies, cies, pointed) != 0;
+                bool known = _mm512_mask_cmpeq_epi64_mask(known_cies, cies, pointed) != 0;
+                known = known || (cie_count > BUSTER_EXECUTABLE_EH_FRAME_CIES && executable_walk_cie_at(bytes, size, offset + 4 - (uint64_t)id));
                 const uint64_t field = offset + 8;
                 while (fixup < fixups_end && fixup_offsets[fixup] < field)
                 {
@@ -2906,12 +2935,35 @@ static __attribute__((noinline)) uint32_t executable_eh_frame_walk(const Link* l
     }
     // The short tail can contain only a zero-length terminator, which needs no CIE pointer.
     valid = valid && (offset == size || (size - offset >= 4 && executable_load32(bytes + offset) == 0));
-    // Each CIE met, one a lane from the first, the header's to index.
-    _Alignas(64) uint64_t cie_offsets[8];
-    _mm512_store_si512(cie_offsets, cies);
-    for (uint32_t c = 0; valid && c < (uint32_t)__builtin_ctz(next_cie); c += 1)
+    if (cie_count <= BUSTER_EXECUTABLE_EH_FRAME_CIES)
     {
-        valid = executable_cie_known(cache, bytes, cie_offsets[c], executable_load32(bytes + cie_offsets[c]));
+        // Each CIE met, one a lane from the first, the header's to index.
+        _Alignas(64) uint64_t cie_offsets[BUSTER_EXECUTABLE_EH_FRAME_CIES];
+        _mm512_store_si512(cie_offsets, cies);
+        for (uint32_t c = 0; valid && c < cie_count; c += 1)
+        {
+            valid = executable_cie_known(cache, bytes, cie_offsets[c], executable_load32(bytes + cie_offsets[c]));
+        }
+    }
+    else
+    {
+        // More CIEs than the vector holds: walk the records again, asking of each CIE.
+        uint64_t at = 0;
+        while (valid && size - at >= 8)
+        {
+            uint64_t head;
+            memcpy(&head, bytes + at, sizeof(head));
+            const uint32_t length = (uint32_t)head;
+            if (length == 0)
+            {
+                break;
+            }
+            if ((uint32_t)(head >> 32) == 0)
+            {
+                valid = executable_cie_known(cache, bytes, at, length);
+            }
+            at += 4 + (uint64_t)length;
+        }
     }
     return valid ? count : UINT32_MAX;
 }
