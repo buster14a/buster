@@ -62,7 +62,6 @@ src/buster/compiler/c_wavefront_c17_cold.c wf_ty_is_x87_struct
 src/buster/compiler/c_wavefront_c17_cold.c wf_vec_eval_arg_slot_cold
 src/buster/compiler/c_wavefront_c17_cold.c wf_vec_val_to_slot_cold
 src/buster/compiler/c_wavefront_encode.c wf_add_data_reloc_cold
-src/buster/compiler/c_wavefront_encode.c wf_build_elf
 src/buster/compiler/c_wavefront_encode.c wf_clear_data_reloc_cold
 src/buster/compiler/c_wavefront_encode.c wf_emit_raw_cold
 src/buster/compiler/c_wavefront_encode.c wf_encode_flush
