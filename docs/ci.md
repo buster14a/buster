@@ -37,15 +37,12 @@ the sanitizer rows have too, beside `native`, with its sanitizer configurations.
 The `x86-64` rows, the scalar host's, are gone (#2924, the owner's decision on
 2026-11-17). All use the current
 official stable LLVM 23.1.4 release, including its matching C++ pragma oracle,
-LLVM object/DWARF tools and lld. Each row also builds the clang server that
-the semantic driver's checks send the oracle clang's runs to (#2071), from the
-release's static clang and LLVM archives: each item of the `native` row, and a
-vector configuration's builder, once for its items (see "Shared row products").
-The native plain row's `--differential` compares every in-process and served
-run with a child's. It alone runs it (the owner's choice on 2026-11-23,
+LLVM object/DWARF tools and lld.
+The native plain row's `--differential` compares every in-process run with a
+child's. It alone runs it (the owner's choice on 2026-11-23,
 #2071), on every merge-queue candidate, nightly run and full dispatch. The
 vector row's plain configuration, a pull request's row, runs those commands
-in-process and served alone, as the sanitizer configurations do.
+in-process alone, as the sanitizer configurations do.
 The installer runs only on disposable hosted runners. GCC remains an explicit
 oracle for fixtures that require GNU C extensions.
 
@@ -388,35 +385,24 @@ detector proofs). The build's settings are the workflow's environment, the same
 for the builder and the other items. It then builds and packs the product in
 four steps, three of them `tools/ci/hosted-product.sh`'s:
 
-- `build`: the pragma oracle, the clang server and
+- `build`: the pragma oracle and
   `./build.sh --config Release --jobs "$(nproc)"`, with the build step's checks
   of `build/compiler`. The oracles build beside the compiler, at the lowest
   priority, rather than before it (#4617): they were the step's first 10 to
   12 s on every builder, and they take the CPU the build leaves idle, as while
   its last part or the link runs alone. They are not cached, as on the 9700X
   (above), and the row's products come from no cache. Their log follows the
-  build's, and their failure fails the step first. A native row's shards run this same command. The
-  server's build exits 77 where a toolchain can't give it one copy of LLVM (a
-  distribution's shared LLVM without clang's archives). With another clang that
-  is a notice and no server, and the driver's checks run the oracle clang as
-  children. With the hosted installation, the clang that `toolchain_root()`
-  finds, it is an error: that tree holds the archives, so 77 means a regression
-  in its tar list or the release's layout, which would otherwise leave the row
-  green, its driver commands 251 s slower in the plain row (#2071). The check
-  sits here, the one step that knows its toolchain, rather than in the
-  inventory, which the 9700X and local runs share.
+  build's, and their failure fails the step first. A native row's shards run this same command.
 - `ownership`: the inventory's unity fixture ownership heading. It is the one
   heading that reads the build's tree (Ninja's dependency records) rather than
   the executable, so it runs here, on that tree, through the built executable's
   runner.
 - the sanitizer report audit (sanitizer rows): the post-link step and the
   ownership heading run the instrumented executable.
-- `pack`: the compiler, the pragma oracle, the clang server, the
+- `pack`: the compiler, the pragma oracle, the
   build's compile commands, the product's identity and provenance, and the
   SHA-256 of every file, as a reproducible `product.tar.zst`. Zstandard's
-  third level packs the plain row's 48 MB compiler into 15 MB; the static clang
-  server (#2073), about 203 MB, adds some 60 MB (the MSan row's product, with
-  its 183 MB compiler, packs 387 MB into 128 MB). It keeps the identity and
+  third level packs the plain row's 48 MB compiler into 15 MB. It keeps the identity and
   provenance beside the archive and exports them as `BUSTER_PRODUCT`, as an
   install does, for a suite on the same runner (a vector configuration's
   item 1).
@@ -471,12 +457,12 @@ The install then checks:
 3. exactly the files it lists, each with its hash;
 4. the identity, which a difference fails, printed;
 5. the build's image, glibc and packages, whose differences are a notice;
-6. each executable, the clang server among them, run once.
+6. each executable, run once.
 
 Only then does it install them where `build` puts them:
 `build/compiler`, in the checkout's `build/` where the compiler finds its
-headers, `build/compile_commands.json`, and the pragma oracle and clang server
-in `RUNNER_TEMP`. It exports the same variables as `build`, and
+headers, `build/compile_commands.json`, and the pragma oracle in
+`RUNNER_TEMP`. It exports the same variables as `build`, and
 `BUSTER_PRODUCT`. On such a shard the inventory's ownership heading checks that
 the product records its pass and exits 77 (skipped); every other command runs
 as before. `check-call-graph`'s `./build.sh` call configures the tree and
@@ -495,11 +481,10 @@ configuration's other items (see "The vector row"). A missing (expired),
 truncated or altered archive, a partial extraction or a mismatched configuration
 fails the item and says why: nothing rebuilds or refetches by itself. `bash
 tests/ci/hosted-product.sh`, which the CI glue job runs (the x86-64 rows' build
-job did before #2924), checks each of these refusals, a product without its
-server, the clang server's status 77 (failing the build on the hosted toolchain
-and a notice with another clang) and the inventory's skip on a fake checkout,
-toolchain and build. `bash tests/ci/hosted-tools.sh` checks the same 77 failure
-against the tree that `install-hosted-tools.sh` installs.
+job did before #2924), checks each of these refusals, a product without one of
+its executables and the inventory's skip on a fake checkout, toolchain and
+build. `bash tests/ci/hosted-tools.sh` checks that `hosted-product.sh` finds the
+tree that `install-hosted-tools.sh` installs as the hosted toolchain.
 
 Native rows keep their per-shard builds: each hosted CPU selects its own path.
 The vector row's explicit target makes each configuration's builds one, so
@@ -550,7 +535,7 @@ by the row (`native-OOPT-ATTEMPT-...`, the vector row's `vector-OOPT-...`), so
 the two rows' draws in one run never meet. And its items alone run the
 converted oracle commands with `--differential` (`BUSTER_DRIVER_DIFFERENTIAL`,
 #2071): the semantic driver's parts, the preprocessor's and the parser's
-`--clang` commands also run each in-process and served run as a child, and
+`--clang` commands also run each in-process run as a child, and
 fail on a difference. Every plain row ran it until 2026-11-23, when the owner
 chose this row: a merge-queue candidate ran it twice, on this row and on the
 vector pool's plain configuration, and a pull request's vector row ran it too,

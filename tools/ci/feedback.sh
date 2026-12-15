@@ -87,7 +87,7 @@ replay()
         echo 'feedback: incomplete test record; no passing reproduction can be claimed' >&2
         return 1
     fi
-    unset BUSTER_PRODUCT BUSTER_COMPILER BUSTER_HOST_RUNTIME BUSTER_CLANG_PRAGMA_ORACLE BUSTER_CLANG_SERVER BUSTER_CI_CACHE BUSTER_CI_OFFLINE
+    unset BUSTER_PRODUCT BUSTER_COMPILER BUSTER_HOST_RUNTIME BUSTER_CLANG_PRAGMA_ORACLE BUSTER_CI_CACHE BUSTER_CI_OFFLINE
     # This is a generated, quoted script of configuration values, never contents from a test log.
     source "$record/environment.sh"
     RUNNER_TEMP=$(mktemp -d)

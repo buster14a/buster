@@ -46,7 +46,7 @@ its own static parser so that its kernel measurements use the same code.
 
 ## Parser tests
 
-`./build/compiler test-parser [--clang [PATH] [--clang-server PATH [--differential]]]
+`./build/compiler test-parser [--clang [PATH]]
 [--mutations N] [--seed N] [--streams N] [--reports N] [--keep] [--files-only] [options]
 [file or directory...]` (about 9 s on the 9700X without files, with `--clang`, on one CPU)
 checks the parser interface and implementation; `--clang` needs
@@ -54,10 +54,7 @@ clang 23 on `PATH`, or the one PATH names. Each unit is also parsed by tiles of
 a token and of 64 (`ParseOptions.tile_tokens`), which must give the unit's
 tokens, outcome, diagnostics and tree, and `tiles:` checks where
 `parse_tile_end` ends each tile of units given by their top-level
-declarations. `--clang-server PATH` sends that
-clang's `-fsyntax-only` runs (`parse_test_clang`, a file each through the oracle
-cache's runs) to `tools/clang-server`, and `--differential` also runs each as
-before and fails on a difference ([Served runs](oracle-cache.md#served-runs)). Each unit is parsed in full and
+declarations. Each unit is parsed in full and
 tree-only, which must give the same tokens, outcome and tree. On a unit without
 errors the tree must keep its invariants (every parent another token or the
 root, at no greater depth; every opener's parent its closer, after it; no

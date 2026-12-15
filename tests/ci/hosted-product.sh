@@ -2,10 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 # Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 # tools/ci/hosted-product.sh's producer and shard sides on a fake checkout, toolchain and build: a product that
-# installs, every way one must be refused (digest, files, entries, identity, libraries, native, no server), a vector
-# configuration's product (#2033), which installs only where the runner's probe qualifies, and only as the same target,
-# the clang server's status 77 (a failure on the hosted toolchain, none elsewhere), and the inventory's ownership heading
-# on a shard, and the producer's exclusive runtime-fixture dependency check. No network; tiny scripts stand in for
+# installs, every way one must be refused (digest, files, entries, identity, libraries, native, a missing executable),
+# a vector configuration's product (#2033), which installs only where the runner's probe qualifies, and only as the
+# same target, and the inventory's ownership heading on a shard, and the producer's exclusive runtime-fixture dependency check. No network; tiny scripts stand in for
 # the executables.
 set -euo pipefail
 root=$(cd -- "$(dirname -- "$0")/../.." && pwd)
@@ -102,9 +101,9 @@ chmod +x "$toolchain/llvm/bin/clang" "$toolchain/llvm/bin/llvm-config"
 export PATH="$toolchain/llvm/bin:$PATH"
 
 # The checkout: a build.sh whose configuration record names the toolchain, the settings and the checkout's path (as
-# build.sh's does), an inventory with the ownership heading, and the oracle's and the server's builds.
+# build.sh's does), an inventory with the ownership heading, and the oracle's build.
 origin="$work/origin"
-mkdir -p "$origin/tools/ci" "$origin/tools/clang-server" "$origin/src/buster/compiler"
+mkdir -p "$origin/tools/ci" "$origin/src/buster/compiler"
 printf 'build/\n' > "$origin/.gitignore"
 : > "$origin/src/buster/compiler/host_isa.h"
 cp "$root/tools/ci/hosted-product.sh" "$origin/tools/ci/hosted-product.sh"
@@ -178,13 +177,6 @@ fi
 printf '#!/usr/bin/env bash\necho oracle 23.1.4\n' > "$1"
 chmod +x "$1"
 ORACLE
-cat > "$origin/tools/clang-server/build.sh" <<'SERVER'
-#!/usr/bin/env bash
-set -euo pipefail
-[ "${FIXTURE_SERVER:-0}" -eq 0 ] || exit "$FIXTURE_SERVER"
-printf '#!/usr/bin/env bash\necho 23.1.4\n' > "$1"
-chmod +x "$1"
-SERVER
 cat > "$origin/tools/ci/correctness.tests" <<'TESTS'
 == Another heading
 false
@@ -250,9 +242,9 @@ chmod +x "$probe"
 # The shared target is the explicit vector one alone since the scalar host went (#2924).
 export GITHUB_REPOSITORY_ID=1421805693 GITHUB_RUN_ID=42 BUSTER_HOST_ARCH=vector BUSTER_SANITIZER=none
 export BUSTER_SANITIZER_OPTIMIZATION=3 BUSTER_VECTOR_PROBE="$probe"
-unset BUSTER_PRODUCT BUSTER_COMPILER BUSTER_CLANG_SERVER BUSTER_PPF_PRAGMA_ORACLE FIXTURE_SERVER FIXTURE_OWNERSHIP_SKIP FIXTURE_DEPENDENCIES_FAIL
+unset BUSTER_PRODUCT BUSTER_COMPILER BUSTER_PPF_PRAGMA_ORACLE FIXTURE_OWNERSHIP_SKIP FIXTURE_DEPENDENCIES_FAIL
 
-# A producer: build (with or without a server), the ownership check, and the pack, into $work/products/NAME.
+# A producer: build, the ownership check, and the pack, into $work/products/NAME.
 produce()
 {
     local name=$1
@@ -283,8 +275,7 @@ consume()
     pass
 }
 
-# The product holds the compiler, the pragma oracle, the clang server and the build's commands, and installs.
-export FIXTURE_SERVER=0
+# The product holds the compiler, the pragma oracle and the build's commands, and installs.
 produce plain
 # The packing runner's own suite (a vector configuration's item 1) reads the ownership check's pass from the record the
 # pack keeps, as a shard's does from its install: the pack's configure leaves the tree's build out of date.
@@ -295,7 +286,6 @@ pass
 consume 0 'a verified product' "$work/products/plain" "$(cat "$work/products/plain.digest")"
 grep -qx "BUSTER_COMPILER=$checkout/build/compiler" "$GITHUB_ENV" || fail 'BUSTER_COMPILER is not build/compiler'
 grep -q '^BUSTER_PPF_PRAGMA_ORACLE=' "$GITHUB_ENV" || fail 'no pragma oracle exported'
-grep -qx "BUSTER_CLANG_SERVER=$RUNNER_TEMP/clang-server" "$GITHUB_ENV" && [ -x "$RUNNER_TEMP/clang-server" ] || fail 'the server is not installed'
 product=$(sed -n 's/^BUSTER_PRODUCT=//p' "$GITHUB_ENV")
 [ "$(head -n 1 "$product/provenance/ownership")" = passed ] || fail 'the ownership record'
 [ -x "$checkout/build/compiler" ] && [ -f "$checkout/build/compile_commands.json" ] || fail 'not installed in build/'
@@ -323,35 +313,8 @@ pass
 fresh_runner
 FIXTURE_OVERLAP="$work/overlap" run build > "$work/log" 2>&1 || { cat "$work/log"; fail 'the oracles did not build beside the compiler'; }
 rm -f "$work/overlap"
-grep -q '^BUSTER_COMPILER=' "$GITHUB_ENV" && grep -q '^BUSTER_PPF_PRAGMA_ORACLE=' "$GITHUB_ENV" && grep -q '^BUSTER_CLANG_SERVER=' "$GITHUB_ENV" ||
-    fail 'the overlapped build did not export the compiler, the oracle and the server'
-pass
-
-# The clang server's build, which exits 77 for a toolchain without what the server needs. On the hosted toolchain that
-# is a regression (#2071): the build fails, loudly, and exports nothing. The compiler builds beside the oracles
-# (#4617), so the step fails once both have ended, with the oracles' error after the build's log.
-fresh_runner
-if FIXTURE_SERVER=77 run build > "$work/log" 2>&1; then cat "$work/log"; fail 'status 77 on the hosted toolchain passed'; fi
-grep -q '::error.*status 77' "$work/log" || { cat "$work/log"; fail 'status 77 on the hosted toolchain failed without its error'; }
-! grep -q '^BUSTER_' "$GITHUB_ENV" || fail 'status 77 on the hosted toolchain exported paths'
-pass
-# With another toolchain's clang (no lock above it: a distribution's, the 9700X's), 77 is no server, a notice, and the
-# rest builds without one.
-mv "$toolchain/hosted-tools.lock" "$toolchain/moved.lock"
-fresh_runner
-FIXTURE_SERVER=77 run build > "$work/log" 2>&1 || { cat "$work/log"; mv "$toolchain/moved.lock" "$toolchain/hosted-tools.lock"; fail 'status 77 on another toolchain failed'; }
-mv "$toolchain/moved.lock" "$toolchain/hosted-tools.lock"
-grep -q '::notice::No clang server' "$work/log" || fail 'status 77 on another toolchain gave no notice'
-grep -q '^BUSTER_COMPILER=' "$GITHUB_ENV" && ! grep -q '^BUSTER_CLANG_SERVER=' "$GITHUB_ENV" || fail 'status 77 on another toolchain exported a server, or no compiler'
-pass
-# A pack without a server, which only another toolchain's build leaves, is refused even before the identity.
-run ownership > /dev/null 2>&1
-if run pack "$RUNNER_TEMP/product" > "$work/log" 2>&1; then fail 'packed a product without a server'; fi
-grep -q '::error.*no clang server' "$work/log" || { cat "$work/log"; fail 'refused a product without a server without its error'; }
-pass
-# A server build that fails otherwise fails the build, on any toolchain.
-fresh_runner
-if FIXTURE_SERVER=1 run build > "$work/log" 2>&1; then fail 'a failing server build passed'; fi
+grep -q '^BUSTER_COMPILER=' "$GITHUB_ENV" && grep -q '^BUSTER_PPF_PRAGMA_ORACLE=' "$GITHUB_ENV" ||
+    fail 'the overlapped build did not export the compiler and the oracle'
 pass
 
 digest=$(cat "$work/products/plain.digest")
@@ -392,9 +355,9 @@ consume 1 'a missing file' "$work/bad/missing" "$(repack missing 'rm product/com
 consume 1 'a symbolic link' "$work/bad/link" "$(repack link 'ln -s /bin/sh product/link')"
 consume 1 'a path outside product/' "$work/bad/outside" "$(repack outside 'printf x > outside')"
 consume 1 'no list of files' "$work/bad/unlisted-all" "$(repack unlisted-all 'rm product/files.sha256')"
-# A product without its server, its identity and list made to match: refused for the missing executable.
-consume 1 'a product without a server' "$work/bad/serverless" "$(repack serverless "rm product/bin/clang-server && sed -i '/^clang-server:\$/,/^preprocessor-pragma-oracle:\$/{/^preprocessor-pragma-oracle:\$/!d}' product/identity/libraries && (cd product && find . -type f ! -path ./files.sha256 -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > files.sha256)")"
-grep -q 'lacks its executables' "$work/log" || { cat "$work/log"; fail 'a product without a server was refused for another reason'; }
+# A product without its pragma oracle, its identity and list made to match: refused for the missing executable.
+consume 1 'a product without its oracle' "$work/bad/oracleless" "$(repack oracleless "rm product/bin/preprocessor-pragma-oracle && sed -i '/^preprocessor-pragma-oracle:\$/,\$d' product/identity/libraries && (cd product && find . -type f ! -path ./files.sha256 -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > files.sha256)")"
+grep -q 'lacks its executables' "$work/log" || { cat "$work/log"; fail 'a product without its oracle was refused for another reason'; }
 consume 1 'another identity, listed' "$work/bad/identity" "$(repack identity "sed -i 's/^run\t42/run\t41/' product/identity/summary && (cd product && find . -type f ! -path ./files.sha256 -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > files.sha256)")"
 
 # A shard whose own configuration differs from the producer's: another run, revision, row or toolchain.

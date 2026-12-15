@@ -92,8 +92,8 @@ unused-warning fixtures also check exact scope-completion tokens.
   --attribute-recovery-only | --initializer-diagnostics-only | --malformed-calls-only | --string-plus-only | --assert-bool-only | --assert-diagnostics-only | --query-bool-only | --constant-logical-only | --quiet-roots-only | --unused-comparison-only |
   --float-precision-only | --reach-filter-only | --branch-truth-only |
   --record-extensions-only | --auto-qualifiers-only | --invalid-records-only | --format-matches-only | --hex-escape-recovery-only |
-  --run-modes-only | --common-warnings-only | --missing-variable-only] [--in-process] [--clang-server PATH]
-  [--differential] [--carets | --carets-all]` and `test-checker-asm`
+  --run-modes-only | --common-warnings-only | --missing-variable-only] [--in-process]
+  [--carets | --carets-all]` and `test-checker-asm`
   check the driver and inline assembly against Clang (named UCNs too, #1447,
   `check_test_driver_named_ucns`; a generated unit of about 180,000 tokens as
   a process of its own under an `RLIMIT_AS` of 768 MiB past the executable's
@@ -119,21 +119,6 @@ unused-warning fixtures also check exact scope-completion tokens.
   `main_source_command_pooled`, whose runs share a pool of arenas (#2658:
   under TSan a run's 140 reservations' mmaps and munmaps reset their
   shadow, and part 1 took 145 s without the pool and 110 s with it);
-  `--clang-server PATH` sends the oracle clang's runs (`--clang`'s name) to
-  `tools/clang-server` (`oracle_cache.c`'s client, `OracleServer`; built by
-  `tools/clang-server/build.sh` against that clang's libraries with one copy
-  of LLVM: a shared-LLVM toolchain's `libclang-cpp`, or the official release's
-  static clang and LLVM archives, which the hosted rows install; the build
-  checks one request against a spawned clang), which runs each command line through clang's own
-  driver and cc1 in its process, in the run's directory and environment, and
-  a run the server doesn't answer (it ended, or gave no answer within its
-  limit, 60 s) runs as a child (#2263);
-  every other run is a child as before: a response file's, a jobserver dry
-  run's, and one whose process-start inputs (`BUSTER_HUGE_PAGES`,
-  `BUSTER_TEST_HOST_BUSY`, `BUSTER_TEST_MEDIUM_PAGES`, the lanes' test hooks, the transparent huge pages
-  setting) differ from the test's own at its start. `--differential` also
-  runs each such command as a child and fails on a difference in a complete server reply's status or
-  output. A request with no complete reply uses the child's result without a differential comparison (#2421).
   `--carets` (#2376) measures the caret display over the suite: each of buster's `-fsyntax-only` command lines that
   passes `-fno-caret-diagnostics`, and none of buster's own `--` options, `-o` or a `-M` one, runs again without it,
   by buster and by the oracle clang, as children, and their whole errors are compared. A `checker-driver: carets:`
@@ -475,13 +460,11 @@ unused-warning fixtures also check exact scope-completion tokens.
   regions") and of the transitions ("Memoized transitions"), opt-in (the driver's `--check-transitions`) while they
   don't save a large fraction of `check-expressions`. With them, `--time-stages` reports their hits, misses, folds and entries as `time-check
   transition-*` lines, and the driver's `--verify` runs every hit's action too and fails on a difference.
-  `test-checker [--seed N] [--clang PATH] [--clang-server PATH [--differential]] [--fixtures DIR] [--part K/N] [--program-initializers|--program-fixtures|--program-vectors|--program-library|--embed-initializers|--requests|--attested|--transitions]` compares fresh scalar/vector tables,
+  `test-checker [--seed N] [--clang PATH] [--fixtures DIR] [--part K/N] [--program-initializers|--program-fixtures|--program-vectors|--program-library|--embed-initializers|--requests|--attested|--transitions]` compares fresh scalar/vector tables,
   protected tails and original source fixtures against Clang, and checks the constraint catalogue
   (`c_check_constraints_test.c`): for every Constraints paragraph of C17's 6.4 to 6.10 a violation of each rule and
   a valid twin, and the conversions, constant expressions and initializers, each checked as the corpus check checks a
   file and against clang (`docs/c-checker.md`, "The constraint catalogue").
-  With `--clang-server`, eligible Clang calls use the configured server. `--differential` also runs them with
-  standalone Clang and compares the exit status and both output streams.
   `--part K/N` runs the K-th of N parts that the default run's sections and `check_test_programs`' programs are dealt
   to in turn (`CheckTestPart`); part 1 also runs the sections that share the run's type table and graph arenas.
   `--program-selection` selects the emission-selection, constant-if and constant-switch regressions alone.

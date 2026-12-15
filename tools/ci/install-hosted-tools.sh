@@ -17,9 +17,7 @@ version=$(bash "$here/hosted-release.sh" version llvm)
 archive=LLVM-${version}-Linux-X64
 llvm="$staging/llvm-$version"
 mkdir -p "$llvm"
-# Preserve the existing selected release files and the large-window decoder. Clang's static archives are the clang
-# server's (tools/clang-server/build.sh, #2071): with LLVM's, they link it with one copy of LLVM, which the bundled
-# libclang-cpp, kept for the pragma oracle, can't give it.
+# Preserve the existing selected release files and the large-window decoder.
 tar -I 'zstd -d --long=30' --extract --file "$BUSTER_HOSTED_RELEASES/llvm" \
     --directory "$llvm" --strip-components=1 --no-same-owner --wildcards \
     "$archive/bin/clang" "$archive/bin/clang-23" "$archive/bin/clang++" \
