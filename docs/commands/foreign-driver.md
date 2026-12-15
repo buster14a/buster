@@ -89,10 +89,14 @@ requirements. [Command index](README.md).
   `-rpath-link DIRS` is searched first for DT_NEEDED names in that check,
   as GNU ld searches them (#4958). `--image-base=ADDR` sets the image base
   (page-aligned down in the layout; a PIE given a nonzero base becomes
-  ET_EXEC at it, as GNU ld writes it), while `-Ttext`/`-Tdata`/`-Tbss`/
-  `-Ttext-segment` and `--section-start` refuse by name — the fixed layout
-  packs its segments, so a section address is a linker script's to give
-  (#5034). `--require-defined=SYM` forces SYM's
+  ET_EXEC at it, as GNU ld writes it), while `-Ttext=ADDR` (and
+  `--section-start=.text=ADDR`) derive the image base so `.text` begins at
+  ADDR, for a position-dependent executable (a PIE at a nonzero address
+  becomes ET_EXEC there; a shared library, a static PIE, a script and an
+  unaligned address refuse it by name). `-Tdata`/`-Tbss`/`-Ttext-segment`
+  and `--section-start` for another section refuse by name — the fixed
+  layout packs its segments, so a section address is a linker script's to
+  give (#5034). `--require-defined=SYM` forces SYM's
   reference like `-u` and refuses the link after the resolution when SYM
   stands undefined (`required symbol 'SYM' not defined`, as GNU ld words
   it); `--undefined-version` is taken without effect and

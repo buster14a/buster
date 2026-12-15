@@ -1389,15 +1389,11 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
                 fprintf(stderr, "link-foreign: invalid or missing value for %s\n", argument);
             }
         }
-        else if (foreign_starts_with(argument, "-Ttext") || foreign_starts_with(argument, "-Tdata") || foreign_starts_with(argument, "-Tbss") ||
-                 strcmp(argument, "--section-start") == 0 || foreign_starts_with(argument, "--section-start="))
+        else if (foreign_starts_with(argument, "-Ttext") || foreign_starts_with(argument, "-Tdata") || foreign_starts_with(argument, "-Tbss"))
         {
-            // The fixed layout packs its segments; a named section's address is a linker script's to give
-            // (these spellings refuse by name rather than as an invalid input option, #5034).
-            if (strcmp(argument, "--section-start") == 0 && i + 1 < argc)
-            {
-                i += 1;
-            }
+            // -Tdata/-Tbss/-Ttext-segment: the fixed layout packs its segments; a named section's address is a
+            // linker script's to give (these spellings refuse by name rather than as an invalid input option,
+            // #5034). Plain -Ttext is taken above by linker_options_parse.
             fprintf(stderr, "link-foreign: %s sets a section address, which the fixed layout cannot honour: use --image-base=ADDR to move the image, or --script for named sections\n", argument);
             valid = false;
         }
@@ -1574,6 +1570,33 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
             driver->kind = RUNTIME_KIND_NO_PIE;
         }
     }
+    if (valid && driver->linker.has_text_base)
+    {
+        // -Ttext (#5034): the layout derives the image base so .text begins at text_base. A shared library's
+        // and a static PIE's images load at base 0/anywhere by relocation, and a scripted layout places its own
+        // sections, so those refuse it by name; a PIE at a nonzero text address is an executable there, as
+        // --image-base above makes it. The address must be page-aligned (the segment starts on a page).
+        const uint64_t alignment = driver->linker.max_page_size != 0 ? driver->linker.max_page_size : 0x1000;
+        if (driver->kind == RUNTIME_KIND_SHARED || driver->kind == RUNTIME_KIND_STATIC_PIE || driver->script != NULL)
+        {
+            fprintf(stderr, "link-foreign: -Ttext is taken only for a position-dependent executable, not with a shared library, a static PIE or a linker script\n");
+            valid = false;
+        }
+        else if ((driver->linker.text_base & (alignment - 1)) != 0)
+        {
+            fprintf(stderr, "link-foreign: -Ttext address %#lx is not page aligned\n", (unsigned long)driver->linker.text_base);
+            valid = false;
+        }
+        else if (driver->kind == RUNTIME_KIND_DYNAMIC && driver->linker.text_base == 0)
+        {
+            fprintf(stderr, "link-foreign: -Ttext=0 is taken only for a position-dependent executable, not a PIE\n");
+            valid = false;
+        }
+        else if (driver->kind == RUNTIME_KIND_DYNAMIC)
+        {
+            driver->kind = RUNTIME_KIND_NO_PIE;
+        }
+    }
     if (valid && runtime_kind_is_static(driver->kind) && driver->linker.runpath.pointer != NULL)
     {
         fprintf(stderr, "link-foreign: runtime search paths require dynamic output\n");
@@ -1639,11 +1662,13 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
         }
         // A shared library without -e keeps the default entry name: foreign_driver_entry reads it only when a
         // kept definition gives _start an atom, as GNU ld's default ENTRY does (the loader's own image needs it).
-        if (valid && driver->require_defined_count != 0)
+        if (valid && (driver->require_defined_count != 0 || driver->defsym_count != 0))
         {
-            // --require-defined's names are command references (they pull archive members, as -u's do);
-            // foreign_arguments reserved only the entry's slot, so the array grows by the names here.
-            String8* grown = BUSTER_ARENA_PUSH_ARRAY(arena, String8, driver->command.undefined_count + driver->require_defined_count + 1);
+            // --require-defined's names are command references (they pull archive members, as -u's do), and
+            // so are --defsym's (#5034): an unreferenced defsym still defines its absolute symbol in every
+            // output kind, as GNU ld's does. foreign_arguments reserved only the entry's slot, so the array
+            // grows by the names here.
+            String8* grown = BUSTER_ARENA_PUSH_ARRAY(arena, String8, driver->command.undefined_count + driver->require_defined_count + driver->defsym_count + 1);
             valid = grown != 0;
             if (valid)
             {
@@ -1651,10 +1676,16 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
                 {
                     memcpy(grown, driver->command.undefined, (uint64_t)driver->command.undefined_count * sizeof(String8));
                 }
-                memcpy(grown + driver->command.undefined_count, driver->require_defined,
-                       (uint64_t)driver->require_defined_count * sizeof(String8));
+                if (driver->require_defined_count != 0)
+                {
+                    memcpy(grown + driver->command.undefined_count, driver->require_defined, (uint64_t)driver->require_defined_count * sizeof(String8));
+                }
+                for (uint32_t d = 0; d < driver->defsym_count; d += 1)
+                {
+                    grown[driver->command.undefined_count + driver->require_defined_count + d] = driver->defsyms[d].name;
+                }
                 driver->command.undefined = grown;
-                driver->command.undefined_count += driver->require_defined_count;
+                driver->command.undefined_count += driver->require_defined_count + driver->defsym_count;
             }
         }
         // The shared default entry is no forced reference: under -z defs an undefined _start there is no error,
@@ -3169,6 +3200,8 @@ static int foreign_driver_link(ForeignDriverRun* run)
                 .no_relro = driver.linker.no_relro,
                 .image_base = driver.image_base,
                 .has_image_base = driver.has_image_base,
+                .text_base = driver.linker.text_base,
+                .has_text_base = driver.linker.has_text_base,
                 .notext = driver.linker.notext,
                 .no_eh_frame_hdr = driver.linker.no_eh_frame_hdr,
                 .executable_stack = driver.linker.executable_stack == 1,
