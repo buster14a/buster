@@ -1363,7 +1363,9 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   output and bail log, and, where the tape path wrote the object, the same bytes (two objects whose `__TIME__` or
   `__DATE__` read another second aren't compared, and the line counts them). Each piped compile's log
   (`BUSTER_TEST_TAPE_PIPED`) says whether it piped; the run's line counts the written objects that did, and the
-  row requires every one (`the same object for N of the tape path's N, N of those piped`). `--list` gives the
+  row requires every one (`the same object for N of the tape path's N, N of those piped`), less the K objects the
+  clock left uncompared, which its check (`tape_pipe_held`) allows: `the same object for N-K of the tape path's N
+  (K not compared: ...), N-K of those piped` (it failed a run on 2026-12-14). `--list` gives the
   piped run's verdict too: `differs`, `piped`, `unpiped` or `clocked`. The row's negative case runs first, on three
   stand-in files with `BUSTER_TEST_PIPE_FAULT=BUSTER_PIPE_FAULT`: one whose piped object gains a variable, one whose
   piped compile prints a `#warning` (and leaves the path), each named on a `DIFF` line, and the run fails. The
