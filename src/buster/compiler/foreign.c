@@ -5602,7 +5602,7 @@ static uint32_t foreign_probe_library(const ForeignLibrary* library, const Forei
         {
             continue;
         }
-        const uint16_t wanted = exports->version[e];
+        const uint16_t wanted = (uint16_t)(exports->version[e] & 0x7fff);
         for (uint32_t v = 0; v < shared->version_count; v += 1)
         {
             const ImportVersion* definition = &shared->versions[v];
