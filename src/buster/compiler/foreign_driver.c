@@ -1610,6 +1610,55 @@ static void foreign_driver_undefined_error(const ForeignDriver* driver, const ui
 
 static void foreign_driver_conversion_error(const Foreign* foreign, ForeignLinkResult result, RuntimeKind kind)
 {
+    // A TLS mismatch (#5037), naming the symbol, the referencing input, and the defining input and section.
+    if (result.error == FOREIGN_LINK_ERROR_TLS_MISMATCH && result.name != 0 && result.name <= foreign->names.count)
+    {
+        const uint32_t name = result.name - 1;
+        const String8 reference = result.object != 0 && result.object < foreign->object_count ?
+                                      foreign->inputs[foreign->objects[result.object].input].path :
+                                      (String8){ 0 };
+        const String8 definition = result.definition != 0 && result.definition < foreign->object_count ?
+                                       foreign->inputs[foreign->objects[result.definition].input].path :
+                                       (String8){ 0 };
+        if (result.tls_definition)
+        {
+            fprintf(stderr, "link-foreign: %.*s: TLS definition in %.*s section %.*s mismatches non-TLS reference in %.*s\n",
+                    (int)foreign->names.length[name], foreign->names.bytes[name], (int)definition.length, definition.pointer,
+                    (int)result.definition_section.length, result.definition_section.pointer, (int)reference.length, reference.pointer);
+        }
+        else
+        {
+            fprintf(stderr, "link-foreign: %.*s: TLS reference in %.*s mismatches non-TLS definition in %.*s section %.*s\n",
+                    (int)foreign->names.length[name], foreign->names.bytes[name], (int)reference.length, reference.pointer,
+                    (int)definition.length, definition.pointer, (int)result.definition_section.length, result.definition_section.pointer);
+        }
+        return;
+    }
+    // A reference into a discarded section (#5037), naming the symbol, the referencing place, and the
+    // discarded section (the COMDAT group the section belongs to, whose name it carries).
+    if (result.error == FOREIGN_LINK_ERROR_DISCARDED_REFERENCE)
+    {
+        const String8 reference = result.object != 0 && result.object < foreign->object_count ?
+                                      foreign->inputs[foreign->objects[result.object].input].path :
+                                      (String8){ 0 };
+        const String8 definition = result.definition != 0 && result.definition < foreign->object_count ?
+                                       foreign->inputs[foreign->objects[result.definition].input].path :
+                                       (String8){ 0 };
+        fprintf(stderr, "link-foreign: ");
+        if (result.name != 0 && result.name <= foreign->names.count)
+        {
+            const uint32_t name = result.name - 1;
+            fprintf(stderr, "%.*s: ", (int)foreign->names.length[name], foreign->names.bytes[name]);
+        }
+        else if (result.symbol_name.length != 0)
+        {
+            fprintf(stderr, "%.*s: ", (int)result.symbol_name.length, result.symbol_name.pointer);
+        }
+        fprintf(stderr, "relocation refers to a symbol in discarded section %.*s of %.*s, referenced in section %.*s of %.*s\n",
+                (int)result.discarded_section.length, result.discarded_section.pointer, (int)definition.length, definition.pointer,
+                (int)result.place_section.length, result.place_section.pointer, (int)reference.length, reference.pointer);
+        return;
+    }
     // lld's refusal of an executable-stack input without -z execstack (#5031), naming the input (and member).
     if (result.error == FOREIGN_LINK_ERROR_EXEC_STACK && result.object != 0 && result.object < foreign->object_count)
     {
@@ -1690,6 +1739,8 @@ static void foreign_driver_conversion_error(const Foreign* foreign, ForeignLinkR
             "an SHF_LINK_ORDER section that can't be ordered: its sh_link section isn't in the output, or sections without the flag share its "
             "__start_/__stop_ name",
             "a copy relocation against a protected symbol (which GNU ld refuses as non-copyable)",
+            "a TLS mismatch",
+            "a relocation against a symbol in a discarded section",
             "an input that requires an executable stack, but -z execstack is not specified",
         };
         // An IFUNC's refusal says why for the kind (foreign_link_refuse_ifuncs).
@@ -1719,7 +1770,17 @@ static void foreign_driver_conversion_error(const Foreign* foreign, ForeignLinkR
                 fprintf(stderr, " in %.*s", (int)foreign->inputs[input].path.length, foreign->inputs[input].path.pointer);
             }
         }
-        fprintf(stderr, " (section %u, relocation %u, offset %llu)\n", result.import.section, result.import.relocation, (unsigned long long)result.import.offset);
+        // The relocation's place, where the failure has one (#5037): its section by name and the offset
+        // within it, never the file offset of its entry; errors without a place print none.
+        if (result.has_place)
+        {
+            fprintf(stderr, ": %.*s+0x%llx\n", (int)result.place_section.length, result.place_section.pointer,
+                    (unsigned long long)result.place_offset);
+        }
+        else
+        {
+            fprintf(stderr, "\n");
+        }
     }
 }
 
