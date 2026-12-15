@@ -14745,8 +14745,8 @@ static bool executable_write_scripted(Link* link, const ExecutableOptions* optio
             for (uint32_t t = 0; t < item->stmt_count; t += 1)
             {
                 const LinkerScriptStmt* stmt = &item->stmts[t];
-                named = stmt->kind == BUSTER_LINKER_SCRIPT_STMT_SECTION && stmt->section.name.length == 13 &&
-                        memcmp(stmt->section.name.pointer, ".eh_frame_hdr", 13) == 0;
+                named = named || (stmt->kind == BUSTER_LINKER_SCRIPT_STMT_SECTION && stmt->section.name.length == 13 &&
+                                  memcmp(stmt->section.name.pointer, ".eh_frame_hdr", 13) == 0);
             }
         }
         if (named)
