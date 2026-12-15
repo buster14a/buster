@@ -1344,15 +1344,11 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
                 fprintf(stderr, "link-foreign: invalid or missing value for %s\n", argument);
             }
         }
-        else if (foreign_starts_with(argument, "-Ttext") || foreign_starts_with(argument, "-Tdata") || foreign_starts_with(argument, "-Tbss") ||
-                 strcmp(argument, "--section-start") == 0 || foreign_starts_with(argument, "--section-start="))
+        else if (foreign_starts_with(argument, "-Ttext") || foreign_starts_with(argument, "-Tdata") || foreign_starts_with(argument, "-Tbss"))
         {
-            // The fixed layout packs its segments; a named section's address is a linker script's to give
-            // (these spellings refuse by name rather than as an invalid input option, #5034).
-            if (strcmp(argument, "--section-start") == 0 && i + 1 < argc)
-            {
-                i += 1;
-            }
+            // -Tdata/-Tbss/-Ttext-segment: the fixed layout packs its segments; a named section's address is a
+            // linker script's to give (these spellings refuse by name rather than as an invalid input option,
+            // #5034). Plain -Ttext is taken above by linker_options_parse.
             fprintf(stderr, "link-foreign: %s sets a section address, which the fixed layout cannot honour: use --image-base=ADDR to move the image, or --script for named sections\n", argument);
             valid = false;
         }
@@ -1520,6 +1516,33 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
         // A PIE given a nonzero image base is an executable at that base, as GNU ld writes it ET_EXEC (#5034).
         const uint64_t alignment = driver->linker.max_page_size != 0 ? driver->linker.max_page_size : 0x1000;
         if ((driver->image_base & ~(alignment - 1)) != 0)
+        {
+            driver->kind = RUNTIME_KIND_NO_PIE;
+        }
+    }
+    if (valid && driver->linker.has_text_base)
+    {
+        // -Ttext (#5034): the layout derives the image base so .text begins at text_base. A shared library's
+        // and a static PIE's images load at base 0/anywhere by relocation, and a scripted layout places its own
+        // sections, so those refuse it by name; a PIE at a nonzero text address is an executable there, as
+        // --image-base above makes it. The address must be page-aligned (the segment starts on a page).
+        const uint64_t alignment = driver->linker.max_page_size != 0 ? driver->linker.max_page_size : 0x1000;
+        if (driver->kind == RUNTIME_KIND_SHARED || driver->kind == RUNTIME_KIND_STATIC_PIE || driver->script != NULL)
+        {
+            fprintf(stderr, "link-foreign: -Ttext is taken only for a position-dependent executable, not with a shared library, a static PIE or a linker script\n");
+            valid = false;
+        }
+        else if ((driver->linker.text_base & (alignment - 1)) != 0)
+        {
+            fprintf(stderr, "link-foreign: -Ttext address %#lx is not page aligned\n", (unsigned long)driver->linker.text_base);
+            valid = false;
+        }
+        else if (driver->kind == RUNTIME_KIND_DYNAMIC && driver->linker.text_base == 0)
+        {
+            fprintf(stderr, "link-foreign: -Ttext=0 is taken only for a position-dependent executable, not a PIE\n");
+            valid = false;
+        }
+        else if (driver->kind == RUNTIME_KIND_DYNAMIC)
         {
             driver->kind = RUNTIME_KIND_NO_PIE;
         }
@@ -2960,6 +2983,8 @@ static int foreign_driver_link(ForeignDriverRun* run)
                 .max_page_size = driver.linker.max_page_size,
                 .image_base = driver.image_base,
                 .has_image_base = driver.has_image_base,
+                .text_base = driver.linker.text_base,
+                .has_text_base = driver.linker.has_text_base,
                 .notext = driver.linker.notext,
                 .no_eh_frame_hdr = driver.linker.no_eh_frame_hdr,
                 .executable_stack = driver.linker.executable_stack == 1,

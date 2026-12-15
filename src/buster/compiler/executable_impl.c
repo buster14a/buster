@@ -1673,7 +1673,8 @@ struct ExecutableCounts
 // checks below.
 static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts* counts, uint32_t lanes, uint64_t got_slots, bool dynamic, bool pie, bool crt,
                                bool runtime, const uint64_t* linker_bytes, const uint64_t* linker_alignments, const uint32_t* linker_pieces, const String8* note_names,
-                               uint64_t page_size, uint64_t common_page_size, bool noseparate_code, uint32_t build_id_bytes, uint64_t image_base, bool has_image_base)
+                               uint64_t page_size, uint64_t common_page_size, bool noseparate_code, uint32_t build_id_bytes, uint64_t image_base, bool has_image_base,
+                               uint64_t text_base, bool has_text_base)
 {
     *layout = (ExecutableLayout){ 0 };
     memcpy(layout->note_names, note_names, sizeof(layout->note_names));
@@ -1682,7 +1683,10 @@ static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts*
     layout->crt = crt;
     layout->runtime = runtime;
     layout->page_size = page_size != 0 ? page_size : BUSTER_EXECUTABLE_PAGE_BYTES;
-    layout->base = has_image_base ? image_base & ~(layout->page_size - 1) : pie ? 0 : executable_align(BUSTER_EXECUTABLE_BASE, layout->page_size);
+    layout->base = has_text_base ? text_base & ~(layout->page_size - 1)
+                                  : has_image_base ? image_base & ~(layout->page_size - 1)
+                                                   : pie ? 0
+                                                         : executable_align(BUSTER_EXECUTABLE_BASE, layout->page_size);
     uint64_t bytes[BUSTER_EXECUTABLE_BUCKETS] = { 0 };
     uint64_t pieces[BUSTER_EXECUTABLE_BUCKETS] = { 0 };
     uint8_t ordered_log2[BUSTER_LINK_CLASS_COUNT] = { 0 };
@@ -1998,6 +2002,20 @@ static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts*
     layout->file_size = layout->section_headers_offset + layout->section_header_count * sizeof(Elf64_Shdr);
     layout->piece_count = piece + 2;
     layout->chunk_count = (layout->file_size + BUSTER_EXECUTABLE_CHUNK_BYTES - 1) / BUSTER_EXECUTABLE_CHUNK_BYTES;
+    if (has_text_base)
+    {
+        // -Ttext (#5034): every address above is base-relative, and the read-only segment's sections sit at
+        // page multiples, so the base that puts .text at text_base is exact; the checks below use it.
+        const uint64_t text_offset = layout->sections[EXECUTABLE_SECTION_TEXT].address;
+        if (text_base < text_offset)
+        {
+            layout->failure_cause = EXECUTABLE_CAUSE_IMAGE_TOO_LARGE;
+            layout->failure_value = text_offset;
+            layout->failure_limit = text_base;
+            return false;
+        }
+        layout->base = text_base - text_offset;
+    }
     const bool image_fits = !overflow && layout->base <= BUSTER_EXECUTABLE_MAX_IMAGE_ADDRESS && layout->image_size <= BUSTER_EXECUTABLE_MAX_IMAGE_ADDRESS - layout->base;
     const bool names_fit = layout->shstrtab_size <= BUSTER_EXECUTABLE_SHSTRTAB_BYTES;
     layout->failure_cause = !image_fits ? EXECUTABLE_CAUSE_IMAGE_TOO_LARGE
@@ -10264,7 +10282,7 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
                                  shared->pie, dynamic || runtime, runtime, totals.linker_bytes, totals.linker_alignments, totals.linker_pieces, shared->note_names,
                                  options->max_page_size, options->common_page_size, options->noseparate_code,
                                  options->build_id_style == 1 ? 20 : options->build_id_style == 4 && options->build_id_length != 0 ? options->build_id_length : BUSTER_EXECUTABLE_BUILD_ID_BYTES,
-                                 options->image_base, options->has_image_base);
+                                 options->image_base, options->has_image_base, options->text_base, options->has_text_base);
     if (laid_out)
     {
         layout->executable_stack = options->executable_stack;

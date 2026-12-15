@@ -26,6 +26,9 @@ struct LinkerOptions
     uint64_t common_page_size;
     // -z stack-size=SIZE's value (0 for none): PT_GNU_STACK's p_memsz.
     uint64_t stack_size;
+    // -Ttext=ADDR / --section-start=.text=ADDR's value (has_text_base): .text begins there (#5034).
+    uint64_t text_base;
+    bool has_text_base;
     // -z separate-code / noseparate-code, last of them: 0 unset (the separate layout), 1 separate, 2 noseparate.
     uint32_t separate_code;
     // -x/--discard-all, -X/--discard-locals, --discard-none, last of them: 0 the default (temporary .L locals
@@ -407,6 +410,38 @@ static bool linker_options_parse(LinkerOptions* options, int count, char** argum
     else if (strcmp(argument, "--allow-multiple-definition") == 0)
     {
         options->allow_multiple = true;
+    }
+    else if (strcmp(argument, "-Ttext") == 0 || strncmp(argument, "-Ttext=", 7) == 0 ||
+             (strncmp(argument, "-Ttext", 6) == 0 && argument[6] >= '0' && argument[6] <= '9') ||
+             strcmp(argument, "--section-start") == 0 || strncmp(argument, "--section-start=", 16) == 0)
+    {
+        // -Ttext=ADDR / --section-start=.text=ADDR (#5034): .text begins at ADDR (the driver gates the kinds
+        // it suits). A section-start for any other section is refused by name here: the fixed layout packs its
+        // segments and cannot move one section inside its segment.
+        const bool section_start = argument[1] == '-';
+        const char* value = section_start ? (argument[15] == '=' ? argument + 16 : NULL)
+                                          : argument[6] == '=' ? argument + 7
+                                          : argument[6] != 0 ? argument + 6
+                                                             : NULL;
+        if (value == NULL && *index + 1 < count)
+        {
+            *index += 1;
+            value = arguments[*index];
+        }
+        const char* const address_text = section_start && value != NULL ? strchr(value, '=') : NULL;
+        char* end = NULL;
+        const uint64_t address = address_text != NULL ? strtoull(address_text + 1, &end, 0) : value != NULL && !section_start ? strtoull(value, &end, 0) : 0;
+        const bool section_text = section_start && address_text != NULL && (size_t)(address_text - value) == 5 && memcmp(value, ".text", 5) == 0;
+        if (value == NULL || value[0] == 0 || end == NULL || end == address_text + 1 || *end != 0 || (section_start && !section_text))
+        {
+            options->error = argument;
+            options->error_value = section_start && argument[15] != '=' ? value : NULL;
+        }
+        else
+        {
+            options->text_base = address;
+            options->has_text_base = true;
+        }
     }
     else if (strcmp(argument, "-x") == 0 || strcmp(argument, "--discard-all") == 0)
     {
