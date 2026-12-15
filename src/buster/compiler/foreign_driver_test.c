@@ -4151,6 +4151,63 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
         foreign_test_expect(tally, foreign_driver_test_dynamic_exported(bytes, "driver_pick"), "a static PIE's --export-dynamic exports too", "export_dynamic_static_pie");
     }
     {
+        // -z nodelete/nodlopen/initfirst/interpose/origin set DT_FLAGS_1 bits (#5034), norelro drops PT_GNU_RELRO,
+        // lazy is the default -z binds against (last wins), and the diagnostics-only options pass without effect.
+        char* arguments[] = {
+            (char*)"-pie",
+            (char*)"-dynamic-linker",
+            interpreter.pointer,
+            (char*)"-z",
+            (char*)"nodelete",
+            (char*)"-z",
+            (char*)"initfirst",
+            (char*)"--verbose",
+            (char*)"--trace",
+            (char*)"-nostdlib",
+            files->objects[FOREIGN_DRIVER_TEST_START],
+        };
+        const String8 linked = foreign_driver_test_invoke(tally, directory, "z_flags1", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+        uint64_t flags1 = 0;
+        {
+            const ExecutableTestImage image = executable_test_image_of(linked, ET_DYN);
+            const Elf64_Shdr* const dynamic_section = image.valid ? executable_test_section(&image, ".dynamic") : 0;
+            for (uint64_t i = 0; dynamic_section != 0 && i < dynamic_section->sh_size / sizeof(Elf64_Dyn); i += 1)
+            {
+                const Elf64_Dyn* const entry = (const Elf64_Dyn*)(linked.pointer + dynamic_section->sh_offset) + i;
+                flags1 = entry->d_tag == DT_FLAGS_1 ? entry->d_un.d_val : flags1;
+            }
+        }
+        foreign_test_expect(tally, (flags1 & 0x28) == 0x28, "-z nodelete and initfirst set DT_FLAGS_1 bits 0x8 and 0x20", "z_flags1");
+    }
+    {
+        char* arguments[] = {
+            (char*)"-pie",
+            (char*)"-dynamic-linker",
+            interpreter.pointer,
+            (char*)"-z",
+            (char*)"norelro",
+            files->objects[FOREIGN_DRIVER_TEST_START],
+        };
+        const String8 linked = foreign_driver_test_invoke(tally, directory, "z_norelro", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+        const ExecutableTestImage image = executable_test_image_of(linked, ET_DYN);
+        foreign_test_expect(tally, image.valid && executable_test_segment(&image, PT_GNU_RELRO) == 0, "-z norelro emits no PT_GNU_RELRO", "z_norelro");
+    }
+    {
+        char* missing[] = {
+            files->objects[FOREIGN_DRIVER_TEST_START],
+            (char*)"--require-defined=nosuch_symbol",
+        };
+        const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "require_missing", missing, BUSTER_ARRAY_LENGTH(missing), arena);
+        foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "required symbol `nosuch_symbol' not defined"),
+                            "--require-defined names the missing symbol, as GNU ld", diagnostic.pointer);
+        char* present[] = {
+            files->objects[FOREIGN_DRIVER_TEST_START],
+            (char*)"--require-defined",
+            (char*)"_start",
+        };
+        foreign_driver_test_invoke(tally, directory, "require_present", "-o", present, BUSTER_ARRAY_LENGTH(present), true, 42, arena);
+    }
+    {
         // Pattern semantics (#5038): *, brackets, extern "C", quoted names, exact-over-wildcard precedence.
         ForeignTestPath glob_list;
         ForeignTestPath cpp_list;
