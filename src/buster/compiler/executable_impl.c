@@ -1698,6 +1698,8 @@ struct ExecutableSectionGroup
     // An identifier-named section's run (#5069), not a note section's: symbol is 0 for both, so this
     // tells them apart (the run takes its class's bucket, named after the section).
     bool named_run;
+    // A link-order run (#5049), not a note section's: symbol is 0 for both, so this tells them apart.
+    bool ordered_run;
 };
 
 typedef struct ExecutableSectionGroups ExecutableSectionGroups;
@@ -3709,6 +3711,47 @@ static uint32_t executable_note_atoms(const LinkAtoms* atoms)
     return count;
 }
 
+// The output section name a plain class's unnamed atoms group under in a link-order link (#5049): conversion
+// names only kept (non-standard) sections on their atoms, so a standard section's atoms group under their
+// class's name instead; empty for classes with no such name (ordered, arrays and strings keep their handling).
+static String8 executable_class_section_name(uint8_t class)
+{
+    String8 result = { 0 };
+    if (class == BUSTER_LINK_CLASS_RODATA)
+    {
+        result = (String8){ .pointer = ".rodata", .length = 7 };
+    }
+    else if (class == BUSTER_LINK_CLASS_TEXT)
+    {
+        result = (String8){ .pointer = ".text", .length = 5 };
+    }
+    else if (class == BUSTER_LINK_CLASS_TDATA)
+    {
+        result = (String8){ .pointer = ".tdata", .length = 6 };
+    }
+    else if (class == BUSTER_LINK_CLASS_TBSS)
+    {
+        result = (String8){ .pointer = ".tbss", .length = 5 };
+    }
+    else if (class == BUSTER_LINK_CLASS_DATA_RELRO)
+    {
+        result = (String8){ .pointer = ".data.rel.ro", .length = 12 };
+    }
+    else if (class == BUSTER_LINK_CLASS_DATA)
+    {
+        result = (String8){ .pointer = ".data", .length = 5 };
+    }
+    else if (class == BUSTER_LINK_CLASS_BSS)
+    {
+        result = (String8){ .pointer = ".bss", .length = 4 };
+    }
+    else if (class == BUSTER_LINK_CLASS_EXCEPT_TABLE)
+    {
+        result = (String8){ .pointer = ".gcc_except_table", .length = 17 };
+    }
+    return result;
+}
+
 // The atom's bucket in the layout: a bound section's member's, the group's (so that the run the section's atoms make
 // is the bucket's last), or another atom's own, from its class and alignment (the largest the placement takes).
 static uint32_t executable_bound_bucket(const LinkAtoms* atoms, AtomId atom, const uint32_t* group_of, const uint32_t* group_bucket, bool crt)
@@ -3917,26 +3960,27 @@ static bool executable_link_order(const Link* link, uint32_t* order, const uint3
 // shared->note_names after its first section. Sections of one largest alignment but different names share it, as no
 // fixed section table has room for every name; their notes stay whole, and a PT_NOTE covers them. A link without note
 // atoms or bound sections of more than one atom keeps its order and no marks. False without scratch room.
-static bool executable_bound_sections(Link* link, bool crt, Arena* arena, ExecutableShared* shared, ExecutableResult* result)
+static bool executable_bound_sections(Link* link, bool crt, Arena* arena, ExecutableShared* shared, ExecutableResult* result, bool link_order)
 {
     LinkAtoms* atoms = &link->atoms;
     const uint32_t notes = executable_note_atoms(atoms);
     const uint32_t bounds = executable_bound_symbols(link, NULL);
     // Identifier-named sections (#5069: __llvm_covfun and kin) are runs too, emitted under their names:
-    // room for a group per distinct name when any atom carries one.
+    // room for a group per distinct name when any atom carries one; a link-order link (#5049) groups
+    // every named section likewise.
     bool has_identifier = false;
     for (AtomId atom = 1; !has_identifier && atom < atoms->count; atom += 1)
     {
         const String8 named = atoms->section[atom];
         has_identifier = named.length != 0 && atoms->size[atom] != 0 && named.pointer[0] != '.' && !executable_atom_is_note(atoms, atom);
     }
-    const uint64_t candidates = (uint64_t)bounds + notes + (has_identifier ? atoms->count : 0);
+    const uint64_t candidates = link_order ? atoms->count : (uint64_t)bounds + notes + (has_identifier ? atoms->count : 0);
     // The atoms SHF_LINK_ORDER orders (executable_link_order), which make the order below too.
     const uint32_t ordered = executable_ordered_atoms(link->order_links, atoms->count);
     ExecutableSectionGroups* sections = &shared->bound_sections;
     uint32_t* group_of = NULL;
     bool fits = candidates < UINT32_MAX;
-    bool runs = ordered != 0;
+    bool runs = ordered != 0 || link_order;
     if (fits && (candidates != 0 || ordered != 0))
     {
         sections->names = BUSTER_ARENA_PUSH_ARRAY(arena, String8, candidates + 1);
@@ -3954,18 +3998,31 @@ static bool executable_bound_sections(Link* link, bool crt, Arena* arena, Execut
         group_of[0] = 0;
         for (AtomId atom = 1; atom < atoms->count; atom += 1)
         {
-            const String8 name = atoms->section[atom];
+            String8 name = atoms->section[atom];
             const bool note = notes != 0 && executable_atom_is_note(atoms, atom);
             // An ordinary atom with a .note spelling stays in its own class. Only identifier names can be bound:
-            // a __start_pointed one's by its symbol, any other named section's (#5069) as its own run.
+            // a __start_pointed one's by its symbol, any other named section's (#5069) as its own run; unless
+            // the link keeps its input order (#5049), where every named section is a run: classes whose order
+            // is semantic (ordered, arrays, merged strings) and oversized .bss atoms stay ungrouped. A standard
+            // section's atoms are unnamed (only kept names are set), so they group under their class's canonical
+            // name instead (#5049's .data end-label case).
             const uint8_t atom_class = atoms->class[atom];
+            if (name.length == 0 && link_order && !note)
+            {
+                name = executable_class_section_name(atom_class);
+            }
             const bool identifier = has_identifier && !note && name.length != 0 && name.pointer[0] != '.' && atoms->size[atom] != 0 &&
                                     atom_class != BUSTER_LINK_CLASS_NONE && atom_class < BUSTER_LINK_CLASS_COUNT &&
                                     !executable_class_is_ordered(atom_class, crt) && atom_class != BUSTER_LINK_CLASS_INIT_ARRAY &&
                                     atom_class != BUSTER_LINK_CLASS_FINI_ARRAY && atom_class != BUSTER_LINK_CLASS_STRINGS &&
                                     !(atom_class == BUSTER_LINK_CLASS_BSS && executable_bss_oversized(atoms->size[atom]));
+            const bool forced = link_order && !note && name.length != 0 && atom_class != BUSTER_LINK_CLASS_NONE &&
+                                atom_class < BUSTER_LINK_CLASS_COUNT && !executable_class_is_ordered(atom_class, crt) &&
+                                atom_class != BUSTER_LINK_CLASS_INIT_ARRAY && atom_class != BUSTER_LINK_CLASS_FINI_ARRAY &&
+                                atom_class != BUSTER_LINK_CLASS_STRINGS &&
+                                !(atom_class == BUSTER_LINK_CLASS_BSS && executable_bss_oversized(atoms->size[atom]));
             const uint32_t id = note ? executable_section_group(sections, name, 0) :
-                                identifier ? executable_section_group(sections, name, 0) :
+                                identifier || forced ? executable_section_group(sections, name, 0) :
                                 bounds != 0 && name.length != 0 && name.pointer[0] != '.' ? *link_section_slot(&sections->index, name) : 0;
             group_of[atom] = id;
             if (name.length >= 3 && memcmp(name.pointer, "fb_", 3) == 0)
@@ -3975,13 +4032,23 @@ static bool executable_bound_sections(Link* link, bool crt, Arena* arena, Execut
             {
                 ExecutableSectionGroup* group = &sections->groups[id - 1];
                 const uint8_t class = atoms->class[atom];
+                if (link_order && group->class != 0 && group->class != class)
+                {
+                    // One name in two classes: the later atoms stay ungrouped (their bucket's order), never an error.
+                    group_of[atom] = 0;
+                    continue;
+                }
                 const bool known = class != BUSTER_LINK_CLASS_NONE && class < BUSTER_LINK_CLASS_COUNT;
                 const uint32_t log2 = known ? executable_alignment_log2(class, atoms->alignment_log2[atom], atoms->size[atom], crt) : 0;
                 group->first = group->first == 0 ? atom : group->first;
                 group->last = atom;
                 group->class = group->class == 0 ? class : group->class;
                 group->named_run = group->named_run || identifier;
-                group->alignment = log2 < BUSTER_EXECUTABLE_ALIGNMENTS && log2 > group->alignment ? (uint8_t)log2 : group->alignment;
+                group->ordered_run = group->ordered_run || forced;
+                group->alignment = (link_order || identifier ? log2 <= BUSTER_EXECUTABLE_MAX_ALIGNMENT_LOG2 : log2 < BUSTER_EXECUTABLE_ALIGNMENTS) &&
+                                           log2 > group->alignment
+                                       ? (uint8_t)log2
+                                       : group->alignment;
                 runs |= group->first != atom || note || identifier;
                 // One run must fit one unordered bucket. Keep the first conflicting atom for the diagnostic.
                 const bool conflict = (known && class != group->class) || executable_class_is_ordered(class, crt) ||
@@ -4009,7 +4076,8 @@ static bool executable_bound_sections(Link* link, bool crt, Arena* arena, Execut
             const uint8_t class = atoms->class[atom];
             const bool known = class != BUSTER_LINK_CLASS_NONE && class < BUSTER_LINK_CLASS_COUNT;
             const uint32_t log2 = known ? executable_alignment_log2(class, atoms->alignment_log2[atom], atoms->size[atom], crt) : BUSTER_EXECUTABLE_ALIGNMENTS;
-            orderable = known && log2 < BUSTER_EXECUTABLE_ALIGNMENTS && atoms->size[atom] <= executable_atom_limit(class);
+            orderable = known && (log2 < BUSTER_EXECUTABLE_ALIGNMENTS || (link_order && log2 > BUSTER_EXECUTABLE_ALIGNMENTS && log2 <= BUSTER_EXECUTABLE_MAX_ALIGNMENT_LOG2)) &&
+                          atoms->size[atom] <= executable_atom_limit(class);
         }
     }
     if (orderable)
@@ -4038,7 +4106,7 @@ static bool executable_bound_sections(Link* link, bool crt, Arena* arena, Execut
                 {
                     continue;
                 }
-                const bool is_note = group.symbol == 0 && !group.named_run;
+                const bool is_note = group.symbol == 0 && !group.named_run && !group.ordered_run;
                 group_bucket[g] = is_note ? executable_note_bucket(group.alignment) : executable_bucket(group.class, group.alignment);
                 const uint32_t note = is_note ? executable_note_section(group.alignment) - EXECUTABLE_SECTION_NOTE : BUSTER_EXECUTABLE_ALIGNMENTS;
                 if (note < BUSTER_EXECUTABLE_ALIGNMENTS && shared->note_names[note].length == 0)
@@ -10571,7 +10639,7 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
         }
         if (allocated != 0)
         {
-            const bool sections = (!link->has_section_names && link->order_links == 0) || executable_bound_sections(link, dynamic_options != 0 || options->runtime != 0, scratch.arena, allocated, result);
+            const bool sections = (!link->has_section_names && link->order_links == 0 && !options->link_order) || executable_bound_sections(link, dynamic_options != 0 || options->runtime != 0, scratch.arena, allocated, result, options->link_order);
             allocated = sections && result->error == EXECUTABLE_ERROR_NONE ? allocated : 0;
         }
         result->error = !valid                            ? EXECUTABLE_ERROR_UNSUPPORTED

@@ -767,6 +767,9 @@ struct ExecutableOptions
     const ExecutableSymbols* symbols;
     // A linker script's layout (linker_script.c), or null for the fixed class layout: a static executable's alone.
     const LinkerScript* script;
+    // Foreign links keep their input sections in link order (#5049): each named section's atoms are one
+    // bound run, as a __start_ reference bounds one. The direct path keeps its alignment buckets.
+    bool link_order;
     // The merged .note.gnu.property note's bytes (#5024), or empty for none: link-foreign's conversion merges
     // its inputs' property notes (the inputs' own sections make no atoms there) and hands the one note here;
     // the writer emits it as its own 8-aligned section with a PT_GNU_PROPERTY segment.

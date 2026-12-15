@@ -54,6 +54,13 @@ typedef enum ForeignDriverTestFixture
     FOREIGN_DRIVER_TEST_LTO_FAT_FUNCTION,
     FOREIGN_DRIVER_TEST_SCRIPT_SORT,
     FOREIGN_DRIVER_TEST_COVFUN,
+    FOREIGN_DRIVER_TEST_TAB_BEGIN,
+    FOREIGN_DRIVER_TEST_TAB_MID,
+    FOREIGN_DRIVER_TEST_TAB_END,
+    FOREIGN_DRIVER_TEST_TAB_MAIN,
+    FOREIGN_DRIVER_TEST_DATA_A,
+    FOREIGN_DRIVER_TEST_DATA_B,
+    FOREIGN_DRIVER_TEST_DATA_MAIN,
     FOREIGN_DRIVER_TEST_PROPERTY_CET,
     FOREIGN_DRIVER_TEST_BIGALIGN,
     FOREIGN_DRIVER_TEST_SYMVER_DEF,
@@ -128,6 +135,47 @@ static const ForeignDriverTestSource foreign_driver_test_sources[FOREIGN_DRIVER_
         .text = ".section __llvm_covfun,\"\",@progbits\n.weak __covrec_mainx\n.type __covrec_mainx,@object\n__covrec_mainx:\n.quad 0x1122334455667788\n.size __covrec_mainx,8\n"
                 ".section .text.start,\"ax\",@progbits\n.globl _start\n.type _start,@function\n_start:\n"
                 "mov __covrec_mainx(%rip),%rax\ncmp $0x88,%al\njne 1f\nmov $42,%edi\njmp 2f\n"
+                "1:\nmov $19,%edi\n2:\nmov $60,%eax\nsyscall\n.size _start,.-_start\n"
+                ".section .note.GNU-stack,\"\",@progbits\n",
+    },
+    // A begin/end-marker table in a custom section (#5049): link order must keep the markers bracketing
+    // the middle object's entries, or the iteration in TAB_MAIN sees an empty or partial table.
+    [FOREIGN_DRIVER_TEST_TAB_BEGIN] = {
+        .name = "fdriver_tab_begin",
+        .text = ".section mytab,\"aw\",@progbits\n.globl tab_begin\ntab_begin:\n",
+    },
+    [FOREIGN_DRIVER_TEST_TAB_MID] = {
+        .name = "fdriver_tab_mid",
+        .text = ".section mytab,\"aw\",@progbits\n.quad 20\n.quad 22\n",
+    },
+    [FOREIGN_DRIVER_TEST_TAB_END] = {
+        .name = "fdriver_tab_end",
+        .text = ".section mytab,\"aw\",@progbits\n.globl tab_end\ntab_end:\n",
+    },
+    [FOREIGN_DRIVER_TEST_TAB_MAIN] = {
+        .name = "fdriver_tab_main",
+        .text = ".section .text.start,\"ax\",@progbits\n.globl _start\n.type _start,@function\n_start:\n"
+                "lea tab_begin(%rip),%rsi\nlea tab_end(%rip),%rdi\nxor %ecx,%ecx\nxor %edx,%edx\n"
+                "1:\ncmp %rdi,%rsi\njae 2f\nadd (%rsi),%rdx\nadd $8,%rsi\ninc %ecx\njmp 1b\n"
+                "2:\ncmp $2,%ecx\njne 3f\ncmp $42,%rdx\njne 3f\nmov $42,%edi\njmp 4f\n"
+                "3:\nmov $19,%edi\n4:\nmov $60,%eax\nsyscall\n.size _start,.-_start\n"
+                ".section .note.GNU-stack,\"\",@progbits\n",
+    },
+    // A standard section's end label (#5049): DATA_A's one byte ends at lab_a_end, DATA_B's section is
+    // 64-aligned at lab_b_start; link order must keep lab_a_end below lab_b_start, or DATA_MAIN exits 19.
+    [FOREIGN_DRIVER_TEST_DATA_A] = {
+        .name = "fdriver_data_a",
+        .text = ".data\n.byte 1\n.globl lab_a_end\nlab_a_end:\n",
+    },
+    [FOREIGN_DRIVER_TEST_DATA_B] = {
+        .name = "fdriver_data_b",
+        .text = ".data\n.p2align 6\n.globl lab_b_start\nlab_b_start:\n.quad 7\n",
+    },
+    [FOREIGN_DRIVER_TEST_DATA_MAIN] = {
+        .name = "fdriver_data_main",
+        .text = ".section .text.start,\"ax\",@progbits\n.globl _start\n.type _start,@function\n_start:\n"
+                "lea lab_a_end(%rip),%rax\nlea lab_b_start(%rip),%rbx\ncmp %rbx,%rax\njae 1f\n"
+                "mov %rbx,%rcx\nand $63,%rcx\ntest %rcx,%rcx\njne 1f\nmov $42,%edi\njmp 2f\n"
                 "1:\nmov $19,%edi\n2:\nmov $60,%eax\nsyscall\n.size _start,.-_start\n"
                 ".section .note.GNU-stack,\"\",@progbits\n",
     },
@@ -4807,6 +4855,27 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                                          foreign_driver_test_contains(map, "fdriver_first") && foreign_driver_test_contains(map, "Cross Reference Table") &&
                                          foreign_driver_test_contains(map, "driver_pick"),
                             "the map file carries sections, inputs and the cref table", map.pointer);
+    }
+    {
+        // Input sections keep link order in a foreign link (#5049): the begin/end markers bracket the
+        // middle object's two entries, so the iteration sums 42 over 2 entries.
+        char* arguments[] = {
+            (char*)"-static",
+            files->objects[FOREIGN_DRIVER_TEST_TAB_MAIN],
+            files->objects[FOREIGN_DRIVER_TEST_TAB_BEGIN],
+            files->objects[FOREIGN_DRIVER_TEST_TAB_MID],
+            files->objects[FOREIGN_DRIVER_TEST_TAB_END],
+        };
+        foreign_driver_test_invoke(tally, directory, "link_order_table", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+        // The same link order in a standard section (#5049): DATA_A's end label stays below DATA_B's
+        // 64-aligned start, or the iteration's exit is 19, not 42.
+        char* data_arguments[] = {
+            (char*)"-static",
+            files->objects[FOREIGN_DRIVER_TEST_DATA_MAIN],
+            files->objects[FOREIGN_DRIVER_TEST_DATA_A],
+            files->objects[FOREIGN_DRIVER_TEST_DATA_B],
+        };
+        foreign_driver_test_invoke(tally, directory, "link_order_data", "-o", data_arguments, BUSTER_ARRAY_LENGTH(data_arguments), true, 42, arena);
     }
     {
         // A writable+executable section is refused naming the section and its input (#5022), never

@@ -20,12 +20,13 @@ representative end-to-end measurements, hardware counters and generated assembly
 to identify the limiting resource and validate progress toward that ceiling,
 while preserving correctness and generated-program quality.
 
-`main` currently holds the backend toolkit: the x86-64 encoder, semantics,
-target tables and disassembler, the assembler, the object writer, the linkers
-and the executable writer. The C compiler is the wavefront engine
-([#4961](https://github.com/buster14a/buster/issues/4961), branch
-`wavefront-engine`), which merges separately; the earlier C compile path was
-deleted in [#5156](https://github.com/buster14a/buster/issues/5156).
+`main` holds the backend toolkit: the x86-64 encoder, semantics, target
+tables and disassembler, the assembler, the object writer, the linkers and the
+executable writer. The C compiler is the wavefront engine
+([#4961](https://github.com/buster14a/buster/issues/4961), `c_wavefront*.c`,
+built as `buster-wf-cc` and `buster-wf`; [guide](docs/commands/wavefront.md));
+the earlier C compile path was deleted in
+[#5156](https://github.com/buster14a/buster/issues/5156).
 
 This is a fresh compiler, not a compatibility branch of `buster14a/buster-legacy`.
 Do not inherit that repository's frameworks, historical token parsers, CI
@@ -382,6 +383,7 @@ index](docs/commands/README.md#detailed-sections).
 - `test-oracle-cache, BUSTER_ORACLE_CACHE` — `oracle_cache.c` — [guide](docs/commands/oracle-cache.md).
 - `parallel, test-parallel, test-tool` — `parallel.c`, `test_tool.c` — [guide](docs/commands/parallel.md).
 - `dev.sh, ab, time-runs, test-profile, paired` — [CI](docs/commands/ci.md).
+- `buster-wf, buster-wf-cc, wf_gates` — `c_wavefront.c` — [guide](docs/commands/wavefront.md).
 - `disassemble, test-x86-disassembler` — `x86_64_disassembler.c` — [guide](docs/commands/x86-disassembler.md).
 - `test-x86-encoder, benchmark-x86-encoder` — `x86_64_encoder.c` — [guide](docs/commands/x86-encoder.md).
 - `test-x86-semantics, benchmark-x86-semantics` — `x86_semantics.c` — [guide](docs/commands/x86-semantics.md).

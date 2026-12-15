@@ -22,8 +22,9 @@ requirements. [Command index](README.md).
   ([#5156](https://github.com/buster14a/buster/issues/5156)): `build/compiler`
   compiles no C, and has no `-c`, `-S`, `-E`, `-fsyntax-only`, `parse` or
   `check`, and no gcc-style link of sources and objects. The C compiler is the
-  wavefront engine ([#4961](https://github.com/buster14a/buster/issues/4961),
-  branch `wavefront-engine`). `assemble` takes GNU-syntax `.s` files alone
+  wavefront engine ([#4961](https://github.com/buster14a/buster/issues/4961)),
+  whose drivers are `buster-wf-cc` and `buster-wf` ([wavefront](wavefront.md)).
+  `assemble` takes GNU-syntax `.s` files alone
   ([assembler](assembler.md)); `link-foreign` links other compilers' objects
   ([foreign-driver](foreign-driver.md)).
 
