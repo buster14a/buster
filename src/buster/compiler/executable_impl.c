@@ -2024,7 +2024,6 @@ static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts*
                 layout->bucket_address[bucket] = except_cursor;
                 layout->bucket_piece[bucket] = piece;
                 layout->bucket_delta[bucket] = except_delta;
-                except_cursor += bytes[bucket];
                 piece += pieces[bucket];
             }
         }
