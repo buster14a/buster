@@ -2676,8 +2676,11 @@ static bool link_test_programs(uint64_t seed, uint32_t functions)
             {
                 kinds |= 1u << (program.link.fixups.kind[fixup] & BUSTER_LINK_FIXUP_KIND);
             }
-            // EXCEPT_TABLE (#4701) is emitted by the checker's emit path, not by link_program's unwind tables.
-            link_test_expect(&tally, classes == ((((1u << BUSTER_LINK_CLASS_COUNT) - 2) & ~runtime) & ~(1u << BUSTER_LINK_CLASS_EXCEPT_TABLE)) && kinds == expected, "every class and every kind the options allow", i);
+            // EXCEPT_TABLE (#4701) is emitted by the checker's emit path, not by link_program's unwind tables;
+            // PREINIT_ARRAY (#5027) by imported SHT_PREINIT_ARRAY sections, which the generator's programs have none of.
+            link_test_expect(&tally, classes == ((((1u << BUSTER_LINK_CLASS_COUNT) - 2) & ~runtime) & ~(1u << BUSTER_LINK_CLASS_EXCEPT_TABLE) &
+                                                ~(1u << BUSTER_LINK_CLASS_PREINIT_ARRAY)) && kinds == expected,
+                             "every class and every kind the options allow", i);
         }
         if (generated && options[i].shared)
         {

@@ -2417,8 +2417,8 @@ link of the same object runs, and with `--cross-check` as lld's.
 - **Names:** besides the arrays' bounds and `_GLOBAL_OFFSET_TABLE_`, the
   linker defines the names `libc.a`'s startup looks for: `__ehdr_start` and
   `__executable_start` (the ELF header), `__preinit_array_start` and
-  `__preinit_array_end` (at `.init_array`'s start: there is no
-  `.preinit_array`), the IRELATIVE
+  `__preinit_array_end` (the `.preinit_array` section's bounds, empty at
+  `.init_array`'s start when no input has one, #5027), the IRELATIVE
   relocations' bounds, `_etext`, `etext` and `__etext` (the RX segment's
   end), `_edata` and `edata` (the end of the sections with bytes in the
   file, lld's), `__bss_start`, and `_end` and `end` (the image's end).

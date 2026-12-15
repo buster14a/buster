@@ -281,6 +281,7 @@ typedef enum ExecutableSection
     EXECUTABLE_SECTION_PLT_GOT,
     EXECUTABLE_SECTION_TDATA,
     EXECUTABLE_SECTION_TBSS,
+    EXECUTABLE_SECTION_PREINIT_ARRAY,
     EXECUTABLE_SECTION_INIT_ARRAY,
     EXECUTABLE_SECTION_FINI_ARRAY,
     EXECUTABLE_SECTION_DATA_RELRO,
@@ -729,6 +730,9 @@ struct ExecutableDynamic
     // Whether `-z now` was given: DT_BIND_NOW, DF_BIND_NOW and (in a PIE) DF_1_NOW, as GNU ld writes them (#4908).
     // The writer binds eagerly in any case (no lazy PLT), so this names the policy to the loader.
     bool bind_now;
+    // Whether `-Bsymbolic` was given: DF_SYMBOLIC in DT_FLAGS (#5033). The symbols it binds locally are the
+    // conversion's to mark (protected visibility there); this names the policy to the loader.
+    bool symbolic;
     // Extra DT_FLAGS_1 bits from -z nodelete and kin (#5034), ORed with the PIE/NOW bits the writer owns.
     uint32_t flags_1;
 };
@@ -2072,6 +2076,7 @@ static const char* const executable_section_names[EXECUTABLE_SECTION_COUNT] = {
     [EXECUTABLE_SECTION_PLT_GOT] = ".plt.got",
     [EXECUTABLE_SECTION_TDATA] = ".tdata",
     [EXECUTABLE_SECTION_TBSS] = ".tbss",
+    [EXECUTABLE_SECTION_PREINIT_ARRAY] = ".preinit_array",
     [EXECUTABLE_SECTION_INIT_ARRAY] = ".init_array",
     [EXECUTABLE_SECTION_FINI_ARRAY] = ".fini_array",
     [EXECUTABLE_SECTION_DATA_RELRO] = ".data.rel.ro",
