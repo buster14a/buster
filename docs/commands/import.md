@@ -573,7 +573,9 @@ instructions, IPC):
   archives' members, per symbol table entry and relocation;
 - `libc.so.6` and each `--library` (per export and reference), with its
   exports' index against the open-addressing table it replaced, built and
-  looked up for every name; `libc_nonshared.a` and each `--archive` (per
+  looked up for every name (the table leaves out non-default versions, as
+  the index's lookup skips them); both must agree, and a disagreement
+  names its first lookup and both answers; `libc_nonshared.a` and each `--archive` (per
   index entry, or per member when it has no index); `libc.so`'s script,
   read a byte at a time;
   `runtime_import` end to end; the static runtime's archives; and
