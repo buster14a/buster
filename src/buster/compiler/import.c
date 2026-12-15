@@ -776,6 +776,12 @@ static uint8_t import_section_class(const Elf64_Shdr* header, String8 name, bool
     }
     else if ((flags & SHF_EXECINSTR) != 0)
     {
+        // A writable and executable section ("awx", #5022) is refused rather than placed where its write
+        // flag is lost, as an executable stack is: no output section here is both.
+        if ((flags & SHF_WRITE) != 0)
+        {
+            *supported = false;
+        }
         const bool init = import_equal(name, import_section_patterns[IMPORT_PATTERN_INIT]);
         const bool fini = import_equal(name, import_section_patterns[IMPORT_PATTERN_FINI]);
         result = init ? BUSTER_LINK_CLASS_INIT : fini ? BUSTER_LINK_CLASS_FINI : BUSTER_LINK_CLASS_TEXT;
@@ -2158,7 +2164,9 @@ static bool import_vector_sections_mode(Link* link, const ImportElf* elf, uint32
             const uint32_t contents = import_lanes_equal(type, SHT_PROGBITS) | nobits | init_array | fini_array | unwind | import_lanes_equal(type, SHT_NOTE);
             group = import_lanes_equal(type, SHT_GROUP);
             const uint32_t excluded = import_lanes_have(flags, SHF_EXCLUDE);
-            unsupported = ~excluded & (import_lanes_equal(type, SHT_REL) | import_lanes_equal(type, SHT_PREINIT_ARRAY));
+            unsupported = ~excluded & (import_lanes_equal(type, SHT_REL) | import_lanes_equal(type, SHT_PREINIT_ARRAY) |
+                                       // A writable+executable section is refused, as the exact pass refuses it (#5022).
+                                       (import_lanes_have(flags, SHF_ALLOC) & import_lanes_have(flags, SHF_WRITE) & import_lanes_have(flags, SHF_EXECINSTR) & contents));
             const uint32_t dropped = excluded | ~import_lanes_have(flags, SHF_ALLOC) | group | import_lanes_equal(type, BUSTER_IMPORT_SHT_GNU_SFRAME) |
                                      matches[IMPORT_PATTERN_SFRAME];
             // import_section_class's order: each mask takes its lanes from what the ones before it left.

@@ -435,7 +435,7 @@ static void tape_v_move(TapeCC* cc, uint32_t reg, uint32_t bytes, bool store, Ta
     const uint32_t opcode = store ? 0x7fu : 0x6fu;
     if (bytes == 16u)
     {
-        tape_x_rm(cc, opcode | BUSTER_TAPE_X_F3 | BUSTER_TAPE_X_0F, reg, v, 0);
+        tape_x_rm(cc, tape_cc_move16(cc, store), reg, v, 0);
     }
     else
     {

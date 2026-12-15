@@ -1314,14 +1314,12 @@ function, with general joins, nonempty backedges and phis, goes through the CFG
 consumer, `tier1_emit_cfg.c` (#140), which allocates over the CFG
 (`tier1_cfg.c`) and moves values along its edges.
 
-A division by a constant's reciprocal takes `rax` and `rdx` in either consumer,
-through one helper (`tier1_emit_fixed`): `tier1_select_fixed`'s records, with the
-other values that live past the node in those registers stored in call-save rows
-before them and loaded after. The straight-line consumer gives the registers rows
-(`tier1_emit_prepare`) and finds those values by their intervals' ends, as it
-finds a call's; the CFG consumer by its intervals at the node's definition phase.
-A division and a shift by a register keep their functions on the CFG consumer, as
-before the helper (`tier1_emit_cfg_chain`).
+A division by a constant's reciprocal takes `rax` and `rdx` through one helper
+(`tier1_emit_fixed`): `tier1_select_fixed`'s records, with the other values that
+live past the node in those registers stored in call-save rows before them and
+loaded after; the CFG consumer finds those values by its intervals at the node's
+definition phase. (The straight-line consumer, which found them by its
+intervals' ends, was retired by #5002.)
 
 Direct nonvariadic calls support up to six `I32`, `I64` or pointer arguments
 (64 through the CFG consumer since #1847, those past the sixth on the stack: #141)

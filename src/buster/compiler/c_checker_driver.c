@@ -19232,6 +19232,10 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     // A shared library's link (#2101) is the mixed path's, whose foreign resolver and writer make one; it takes a runtime
     // search path as a dynamic executable's does.
     mixed_inputs = mixed_inputs || (link && runtime_kind == RUNTIME_KIND_SHARED);
+    // -z notext's text relocations are the foreign writer's (#5034); the direct path would refuse them.
+    mixed_inputs |= link && libraries.linker.notext;
+    // --no-eh-frame-hdr is the foreign writer's (#5034); the direct path would ignore it.
+    mixed_inputs |= link && libraries.linker.no_eh_frame_hdr;
     // The options above that only the foreign link honours send the link there (#5039): section GC, exported
     // and stripped output, version scripts and dynamic lists, -u names, whole-archive inputs, and a link
     // without the standard startup files or default libraries.

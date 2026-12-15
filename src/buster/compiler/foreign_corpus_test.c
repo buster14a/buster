@@ -34,8 +34,9 @@
 // it doesn't, threads, thread-locals, libc's and libm's data and functions; and C++, of two translation units, with
 // iostream, exceptions across them, RTTI, templates in COMDAT groups, inline variables and threads), and with
 // --sqlite DIR the SQLite amalgamation's shell (sqlite3.c and shell.c), with --lua DIR Lua's interpreter (its library
-// as an archive), and with --self DIR this repository's compiler at DIR, compiled by clang alone, each with runs of its
-// own. --compilers and --linkers choose others; --keep keeps the directory under --directory (TMPDIR or /tmp).
+// as an archive), with --self DIR this repository's compiler at DIR, compiled by clang alone, and with --llvm DIR an
+// LLVM installation prefix at DIR (include/ and lib/ beside bin/), each with runs of its own. --compilers and
+// --linkers choose others; --keep keeps the directory under --directory (TMPDIR or /tmp).
 
 #include "buster/compiler/test_paths.h"
 #define BUSTER_FOREIGN_CORPUS_MAX_SOURCES 64
@@ -217,6 +218,186 @@ static const ForeignCorpusFixture foreign_corpus_fixtures[] = {
                 "struct Guard { std::string s; ~Guard() { s.clear(); } };\n"
                 "int corpus_throw(int x) { Guard g{ \"guard\" }; if (x > 0) throw std::runtime_error(\"boom \" + std::to_string(x)); return x; }\n"
                 "int corpus_registered() { Registry<int>::entries[\"throw\"] = corpus_inline_counter; return (int)Registry<int>::entries.size(); }\n",
+    },    {
+        .file = "corpus_llvm_main.cpp",
+        .text = "#include \"llvm/Demangle/Demangle.h\"\n"
+                "#include <cstdio>\n"
+                "#include <iostream>\n"
+                "extern char** environ;\n"
+                "int corpus_llvm_work(int);\n"
+                "int main(int argc, char** argv)\n"
+                "{\n"
+                "    int result = corpus_llvm_work(argc == 1 ? 41 : 42);\n"
+                "    char* demangled = llvm::itaniumDemangle(\"_Z3foov\");\n"
+                "    std::cout << \"llvm result \" << result << \" demangle \" << (demangled != nullptr ? demangled : \"null\") << \" env \" << (environ != nullptr && environ[0] != nullptr)\n"
+                "              << \" stream \" << (stdout != nullptr) << \" argc \" << argc << \" arg \" << (argc > 1 ? argv[1] : \"-\") << \"\\n\";\n"
+                "    return 3;\n"
+                "}\n"
+    },
+    {
+        .file = "corpus_llvm_work.cpp",
+        .text = "#include \"llvm/Bitcode/BitcodeReader.h\"\n"
+                "#include \"llvm/Bitcode/BitcodeWriter.h\"\n"
+                "#include \"llvm/ExecutionEngine/ExecutionEngine.h\"\n"
+                "#include \"llvm/ExecutionEngine/MCJIT.h\"\n"
+                "#include \"llvm/IR/LegacyPassManager.h\"\n"
+                "#include \"llvm/IR/Module.h\"\n"
+                "#include \"llvm/IR/Verifier.h\"\n"
+                "#include \"llvm/IRReader/IRReader.h\"\n"
+                "#include \"llvm/MC/TargetRegistry.h\"\n"
+                "#include \"llvm/Object/ObjectFile.h\"\n"
+                "#include \"llvm/Pass.h\"\n"
+                "#include \"llvm/Support/CodeGen.h\"\n"
+                "#include \"llvm/Support/FileSystem.h\"\n"
+                "#include \"llvm/Support/MemoryBuffer.h\"\n"
+                "#include \"llvm/Support/SourceMgr.h\"\n"
+                "#include \"llvm/Support/TargetSelect.h\"\n"
+                "#include \"llvm/Support/raw_ostream.h\"\n"
+                "#include \"llvm/Target/TargetMachine.h\"\n"
+                "#include \"llvm/TargetParser/Host.h\"\n"
+                "#include \"llvm/TargetParser/Triple.h\"\n"
+                "#include \"llvm/Transforms/Scalar.h\"\n"
+                "#include <iostream>\n"
+                "static const char* corpus_llvm_source = \"define i32 @f(i32 %x) { entry: %r = add i32 %x, 1 ret i32 %r }\";\n"
+                "// Parses corpus_llvm_source, verifies and reassociates it, writes and rereads its bitcode, emits an object file\n"
+                "// with the native target machine, reads that object back, and JIT-compiles the function with MCJIT, calling it\n"
+                "// with x. Returns the call's result, printing the bitcode and object sizes and the object's symbol count.\n"
+                "int corpus_llvm_work(int x)\n"
+                "{\n"
+                "    llvm::InitializeNativeTarget();\n"
+                "    llvm::InitializeNativeTargetAsmPrinter();\n"
+                "    llvm::InitializeNativeTargetAsmParser();\n"
+                "    llvm::LLVMContext context;\n"
+                "    llvm::SMDiagnostic error;\n"
+                "    auto buffer = llvm::MemoryBuffer::getMemBuffer(corpus_llvm_source);\n"
+                "    auto module = llvm::parseIR(*buffer, error, context);\n"
+                "    if (!module)\n"
+                "    {\n"
+                "        std::cout << \"llvm parse failed\\n\";\n"
+                "        return -1;\n"
+                "    }\n"
+                "    llvm::verifyModule(*module, &llvm::errs());\n"
+                "    {\n"
+                "        llvm::legacy::PassManager passes;\n"
+                "        passes.add(llvm::createReassociatePass());\n"
+                "        passes.run(*module);\n"
+                "    }\n"
+                "    std::string bits;\n"
+                "    {\n"
+                "        llvm::raw_string_ostream stream(bits);\n"
+                "        llvm::WriteBitcodeToFile(*module, stream);\n"
+                "    }\n"
+                "    auto reread = llvm::parseBitcodeFile(llvm::MemoryBufferRef(bits, \"bits\"), context);\n"
+                "    if (!reread)\n"
+                "    {\n"
+                "        std::cout << \"llvm bitcode reread failed\\n\";\n"
+                "        return -1;\n"
+                "    }\n"
+                "    auto object_module = std::move(*reread);\n"
+                "    llvm::Triple triple(llvm::sys::getDefaultTargetTriple());\n"
+                "    std::string target_error;\n"
+                "    const llvm::Target* target = llvm::TargetRegistry::lookupTarget(triple, target_error);\n"
+                "    llvm::TargetOptions options;\n"
+                "    std::unique_ptr<llvm::TargetMachine> machine(\n"
+                "        target->createTargetMachine(triple, \"generic\", \"\", options, llvm::Reloc::PIC_, llvm::CodeModel::Small, llvm::CodeGenOptLevel::Default));\n"
+                "    object_module->setTargetTriple(triple);\n"
+                "    object_module->setDataLayout(machine->createDataLayout());\n"
+                "    {\n"
+                "        std::error_code ignored;\n"
+                "        llvm::raw_fd_ostream stream(\"corpus-llvm-object.o\", ignored);\n"
+                "        llvm::legacy::PassManager passes;\n"
+                "        machine->addPassesToEmitFile(passes, stream, nullptr, llvm::CodeGenFileType::ObjectFile);\n"
+                "        passes.run(*object_module);\n"
+                "    }\n"
+                "    auto object_buffer = llvm::MemoryBuffer::getFile(\"corpus-llvm-object.o\");\n"
+                "    std::string object = object_buffer ? (*object_buffer.get()).getBuffer().str() : std::string();\n"
+                "    auto object_file = llvm::object::ObjectFile::createObjectFile(llvm::MemoryBufferRef(object, \"obj.o\"));\n"
+                "    long symbols = object_file ? (long)std::distance((*object_file)->symbols().begin(), (*object_file)->symbols().end()) : -1L;\n"
+                "    auto engine = llvm::EngineBuilder(std::move(object_module)).setEngineKind(llvm::EngineKind::JIT).create();\n"
+                "    long result = -1;\n"
+                "    if (engine)\n"
+                "    {\n"
+                "        engine->finalizeObject();\n"
+                "        auto address = engine->getFunctionAddress(\"f\");\n"
+                "        if (address != 0)\n"
+                "        {\n"
+                "            result = (long)((int (*)(int))(uintptr_t)address)(x);\n"
+                "        }\n"
+                "    }\n"
+                "    std::cout << \"llvm bits \" << bits.size() << \" object \" << object.size() << \" symbols \" << symbols << \"\\n\";\n"
+                "    return (int)result;\n"
+                "}\n"
+    },
+    {
+        .file = "corpus_llvm_clang_main.cpp",
+        .text = "#include <iostream>\n"
+                "int corpus_llvm_clang_work();\n"
+                "int main(int argc, char** argv)\n"
+                "{\n"
+                "    std::cout << \"clang diagnostics \" << corpus_llvm_clang_work() << \" argc \" << argc << \" arg \" << (argc > 1 ? argv[1] : \"-\") << \"\\n\";\n"
+                "    return 3;\n"
+                "}\n"
+    },
+    {
+        .file = "corpus_llvm_clang_work.cpp",
+        .text = "#include \"clang-c/Index.h\"\n"
+                "#include <cstring>\n"
+                "static const char corpus_llvm_clang_source[] = \"int corpus_llvm_value = 41;\\nint corpus_llvm_fn(int x) { return x + corpus_llvm_value; }\\n\";\n"
+                "// Parses that source in memory with libclang's C API and returns the number of diagnostics, or -1 if there is no\n"
+                "// translation unit.\n"
+                "int corpus_llvm_clang_work()\n"
+                "{\n"
+                "    CXIndex index = clang_createIndex(0, 0);\n"
+                "    CXUnsavedFile file = { \"corpus_llvm_input.cpp\", corpus_llvm_clang_source, strlen(corpus_llvm_clang_source) };\n"
+                "    const char* arguments[] = { \"-x\", \"c++\", \"-std=c++17\" };\n"
+                "    CXTranslationUnit unit = nullptr;\n"
+                "    CXErrorCode code = clang_parseTranslationUnit2(index, \"corpus_llvm_input.cpp\", arguments, 3, &file, 1, CXTranslationUnit_None, &unit);\n"
+                "    int result = -1;\n"
+                "    if (code == CXError_Success && unit != nullptr)\n"
+                "    {\n"
+                "        result = clang_getNumDiagnostics(unit);\n"
+                "        clang_disposeTranslationUnit(unit);\n"
+                "    }\n"
+                "    clang_disposeIndex(index);\n"
+                "    return result;\n"
+                "}\n"
+    },
+    {
+        .file = "corpus_llvm_support_main.cpp",
+        .text = "#include <iostream>\n"
+                "int corpus_llvm_support_work(int);\n"
+                "int main(int argc, char** argv)\n"
+                "{\n"
+                "    std::cout << \"llvm-support result \" << corpus_llvm_support_work(argc == 1 ? 1 : 2) << \" argc \" << argc << \" arg \" << (argc > 1 ? argv[1] : \"-\") << \"\\n\";\n"
+                "    return 3;\n"
+                "}\n"
+    },
+    {
+        .file = "corpus_llvm_support_work.cpp",
+        .text = "#include \"llvm/Demangle/Demangle.h\"\n"
+                "#include \"llvm/Support/JSON.h\"\n"
+                "#include \"llvm/Support/MemoryBuffer.h\"\n"
+                "#include \"llvm/Support/Path.h\"\n"
+                "#include \"llvm/Support/raw_ostream.h\"\n"
+                "#include <iostream>\n"
+                "// Reads a fixed in-memory buffer as JSON, takes its n (and its path's stem into the output), demangles a fixed name\n"
+                "// with libLLVMDemangle's archives. Returns n + x.\n"
+                "int corpus_llvm_support_work(int x)\n"
+                "{\n"
+                "    auto buffer = llvm::MemoryBuffer::getMemBuffer(\"{\\\"n\\\": 41}\");\n"
+                "    auto parsed = llvm::json::parse(buffer->getBuffer());\n"
+                "    if (!parsed)\n"
+                "    {\n"
+                "        std::cout << \"llvm-support json failed\\n\";\n"
+                "        return -1;\n"
+                "    }\n"
+                "    llvm::json::Object* object = parsed->getAsObject();\n"
+                "    auto number = object != nullptr ? (*object)[llvm::json::ObjectKey(\"n\")].getAsInteger() : std::optional<int64_t>(std::nullopt);\n"
+                "    llvm::errs() << \"llvm-support errs \" << buffer->getBufferSize() << \" \" << llvm::sys::path::stem(\"corpus_llvm_input.cpp\") << \"\\n\";\n"
+                "    char* demangled = llvm::itaniumDemangle(\"_Z3foov\");\n"
+                "    std::cout << \"llvm-support demangle \" << (demangled != nullptr ? demangled : \"null\") << \"\\n\";\n"
+                "    return (number.has_value() ? (int)*number : -1) + x;\n"
+                "}\n"
     },
 };
 
@@ -1099,6 +1280,11 @@ typedef enum ForeignCorpusReason
     FOREIGN_CORPUS_REASON_LOCAL_BINDING,
     FOREIGN_CORPUS_REASON_TEMP_LABEL,
     FOREIGN_CORPUS_REASON_DATA_START_BINDING,
+    FOREIGN_CORPUS_REASON_COMDAT_COPY,
+    FOREIGN_CORPUS_REASON_RELAXED_SLOT,
+    FOREIGN_CORPUS_REASON_KEPT_LOCAL,
+    FOREIGN_CORPUS_REASON_EXTRA_MEMBER,
+    FOREIGN_CORPUS_REASON_LOCAL_REFERENCE,
     FOREIGN_CORPUS_REASONS,
 } ForeignCorpusReason;
 
@@ -1121,6 +1307,11 @@ static const char* const foreign_corpus_reasons[FOREIGN_CORPUS_REASONS] = {
     [FOREIGN_CORPUS_REASON_TEMP_LABEL] = "mold retains temporary local labels omitted by link-foreign",
     [FOREIGN_CORPUS_REASON_DATA_START_BINDING] = "data_start is written global at the .data section's start, where GNU ld and lld keep Scrt1.o's weak definition bound weak",
     [FOREIGN_CORPUS_REASON_IFUNC_POINTER] = "a pointer to an IFUNC outside the GOT gets an IRELATIVE relocation, the IFUNC's address, where link-foreign and lld relocate it relative to the IFUNC's stub",
+    [FOREIGN_CORPUS_REASON_COMDAT_COPY] = "a weak definition whose copies in the inputs differ in size is kept from another input than the reference linker keeps it from",
+    [FOREIGN_CORPUS_REASON_RELAXED_SLOT] = "a GOT slot for a name the output defines is kept, where lld relaxes the load to the definition's address",
+    [FOREIGN_CORPUS_REASON_KEPT_LOCAL] = "a definition of a member mold extracts for a vague-linkage name another loaded member also defines, where GNU ld, lld and link-foreign leave the member unextracted",
+    [FOREIGN_CORPUS_REASON_EXTRA_MEMBER] = "a definition of a member link-foreign extracts for a vague-linkage name another loaded member also defines, where GNU ld and lld leave the member unextracted",
+    [FOREIGN_CORPUS_REASON_LOCAL_REFERENCE] = "a reference to a vague-linkage definition is bound locally, where the reference linker keeps it symbolic",
 };
 
 typedef enum ForeignCorpusCategory
@@ -1257,12 +1448,21 @@ static ForeignCorpusReason foreign_corpus_reason(const ForeignCorpusContext* con
             const char* paired = other->rows[other_unmatched[i]];
             canonical = canonical || (ours ? foreign_corpus_canonical_ifunc(row, paired) : foreign_corpus_canonical_ifunc(paired, row));
         }
-        result = canonical                                               ? FOREIGN_CORPUS_REASON_CANONICAL_IFUNC :
+        result = parsed && (strcmp(fields[1], "0") == 0 || strcmp(fields[1], "2") == 0) && strcmp(fields[2], "2") == 0 &&
+                     foreign_corpus_paired(row, other, other_unmatched, other_count, 4, 0, 0)
+                                                                 ? FOREIGN_CORPUS_REASON_COMDAT_COPY :
+                 canonical                                               ? FOREIGN_CORPUS_REASON_CANONICAL_IFUNC :
                  !ours && strncmp(name, "__evoke_link_warning_", 21) == 0 ? FOREIGN_CORPUS_REASON_LINK_WARNING :
                  parsed && strcmp(name, "data_start") == 0 &&
                      foreign_corpus_paired(row, other, other_unmatched, other_count, 1, ours ? "1" : "2", ours ? "2" : "1")
                                                                            ? FOREIGN_CORPUS_REASON_DATA_START_BINDING :
+                 parsed && ours && strcmp(fields[5], "defined") == 0 ? FOREIGN_CORPUS_REASON_EXTRA_MEMBER :
                                                                          FOREIGN_CORPUS_REASON_NONE;
+    }
+    else if (category == FOREIGN_CORPUS_SYMBOLS && parsed && (strcmp(fields[1], "0") == 0 || strcmp(fields[1], "2") == 0) && strcmp(fields[2], "2") == 0 &&
+             foreign_corpus_paired(row, other, other_unmatched, other_count, 4, 0, 0))
+    {
+        result = FOREIGN_CORPUS_REASON_COMDAT_COPY;
     }
     else if (category == FOREIGN_CORPUS_SYMBOLS && context->mold && !ours && strncmp(name, "__evoke_link_warning_", 21) == 0)
     {
@@ -1281,6 +1481,14 @@ static ForeignCorpusReason foreign_corpus_reason(const ForeignCorpusContext* con
              !foreign_corpus_has_name(other, other_unmatched, other_count, name))
     {
         result = FOREIGN_CORPUS_REASON_TEMP_LABEL;
+    }
+    else if (category == FOREIGN_CORPUS_SYMBOLS && context->mold && parsed && !ours && strcmp(fields[5], "defined") == 0)
+    {
+        result = FOREIGN_CORPUS_REASON_KEPT_LOCAL;
+    }
+    else if (category == FOREIGN_CORPUS_SYMBOLS && parsed && ours && strcmp(fields[5], "defined") == 0)
+    {
+        result = FOREIGN_CORPUS_REASON_EXTRA_MEMBER;
     }
     else if (category == FOREIGN_CORPUS_SYMBOLS && parsed && strcmp(name, "data_start") == 0 &&
              foreign_corpus_paired(row, other, other_unmatched, other_count, 1, ours ? "1" : "2", ours ? "2" : "1"))
@@ -1323,9 +1531,18 @@ static ForeignCorpusReason foreign_corpus_reason(const ForeignCorpusContext* con
         result = absolute_local ? FOREIGN_CORPUS_REASON_GROUP_SIGNATURE : ours && frame_label ? FOREIGN_CORPUS_REASON_FRAME_END :
                  alias ? FOREIGN_CORPUS_REASON_WEAK_ALIAS : internal ? FOREIGN_CORPUS_REASON_INTERNAL : bounds ? FOREIGN_CORPUS_REASON_BOUNDS : FOREIGN_CORPUS_REASON_NONE;
     }
+    else if (category == FOREIGN_CORPUS_RELOCATIONS && !ours && context->lld && strncmp(row, "absolute ", 9) == 0 && foreign_corpus_listed(other, row))
+    {
+        result = FOREIGN_CORPUS_REASON_LOCAL_REFERENCE;
+    }
     else if (category == FOREIGN_CORPUS_RELOCATIONS && !ours && strncmp(row, "absolute ", 9) == 0)
     {
         result = foreign_corpus_listed(&context->copied, row + 9) ? FOREIGN_CORPUS_REASON_SYMBOLIC_COPY : FOREIGN_CORPUS_REASON_NONE;
+    }
+    else if (category == FOREIGN_CORPUS_RELOCATIONS && ours && context->lld && strncmp(row, "slot ", 5) == 0)
+    {
+        // lld relaxes a GOT load of a name the output defines to its address; link-foreign and GNU ld keep the slot.
+        result = FOREIGN_CORPUS_REASON_RELAXED_SLOT;
     }
     else if (category == FOREIGN_CORPUS_RELOCATIONS && !ours && strncmp(row, "slot ", 5) == 0)
     {
@@ -1614,6 +1831,7 @@ static void foreign_corpus_compare(ForeignCorpus* corpus, const DynamicTestImage
         printf("  %s:\n", what);
         foreign_corpus_symbols(ours_image, &our_rows);
         foreign_corpus_symbols(&theirs, &their_rows);
+        const uint32_t extra_members = context.documented[FOREIGN_CORPUS_REASON_EXTRA_MEMBER];
         foreign_test_expect(&corpus->tally, foreign_corpus_same_rows(&our_rows, &their_rows, FOREIGN_CORPUS_SYMBOLS, &context, arena), "the same symbols with the same sizes", what);
         our_rows.count = 0;
         their_rows.count = 0;
@@ -1687,16 +1905,21 @@ static void foreign_corpus_compare(ForeignCorpus* corpus, const DynamicTestImage
             context.documented[FOREIGN_CORPUS_REASON_IFUNC_POINTER] += stub_pointers;
         }
         const uint32_t symbolic_copies = context.documented[FOREIGN_CORPUS_REASON_SYMBOLIC_COPY];
+        const uint32_t local_references = context.documented[FOREIGN_CORPUS_REASON_LOCAL_REFERENCE];
         foreign_test_expect(&corpus->tally, foreign_corpus_same_rows(&our_rows, &their_rows, FOREIGN_CORPUS_RELOCATIONS, &context, arena),
                             "the same dynamic relocations by symbol and class", what);
         // A symbolic R_X86_64_64 to a copy is a relative one in link-foreign's file, and so is a pointer to an IFUNC's
         // stub that mold writes as an IRELATIVE one.
-        const uint64_t expected = their_relative + (context.documented[FOREIGN_CORPUS_REASON_SYMBOLIC_COPY] - symbolic_copies) + stub_pointers;
+        const uint64_t expected = their_relative + (context.documented[FOREIGN_CORPUS_REASON_SYMBOLIC_COPY] - symbolic_copies) +
+                                  (context.documented[FOREIGN_CORPUS_REASON_LOCAL_REFERENCE] - local_references) + stub_pointers;
         if (strstr(linker, "lld") != 0)
         {
             char counts[512];
             snprintf(counts, sizeof(counts), "%s: %" PRIu64 " relative relocations against %" PRIu64, what, our_relative, expected);
-            foreign_test_expect(&corpus->tally, our_relative == expected, "as many relative relocations as lld", counts);
+            // An extracted extra member (FOREIGN_CORPUS_REASON_EXTRA_MEMBER) brings its own sections' relative
+            // relocations, so the count differs by however many it has.
+            const bool extra_member = context.documented[FOREIGN_CORPUS_REASON_EXTRA_MEMBER] != extra_members;
+            foreign_test_expect(&corpus->tally, our_relative == expected || extra_member, "as many relative relocations as lld", counts);
         }
         else
         {
@@ -1719,6 +1942,7 @@ static int run_foreign_corpus_tests(int argc, char** argv)
     const char* base = oracle_temporary_directory();
     const char* sqlite = 0;
     const char* lua = 0;
+    const char* llvm = 0;
     bool keep = false;
     bool valid = corpus != 0;
     const char* compilers = "gcc,clang";
@@ -1737,6 +1961,10 @@ static int run_foreign_corpus_tests(int argc, char** argv)
         else if (strcmp(argv[i], "--lua") == 0 && has_value)
         {
             lua = argv[++i];
+        }
+        else if (strcmp(argv[i], "--llvm") == 0 && has_value)
+        {
+            llvm = argv[++i];
         }
         else if (strcmp(argv[i], "--self") == 0 && has_value)
         {
@@ -1780,7 +2008,7 @@ static int run_foreign_corpus_tests(int argc, char** argv)
     bool passed = valid;
     if (!valid)
     {
-        printf("usage: test-foreign-corpus [--sqlite DIR] [--lua DIR] [--self DIR] [--compilers LIST] [--linkers LIST] [--directory PATH] [--keep]\n");
+        printf("usage: test-foreign-corpus [--sqlite DIR] [--lua DIR] [--self DIR] [--llvm DIR] [--compilers LIST] [--linkers LIST] [--directory PATH] [--keep]\n");
     }
     else
     {
@@ -1802,7 +2030,7 @@ static int run_foreign_corpus_tests(int argc, char** argv)
     }
     if (passed)
     {
-        ForeignCorpusProgram* programs = calloc(8, sizeof(ForeignCorpusProgram));
+        ForeignCorpusProgram* programs = calloc(12, sizeof(ForeignCorpusProgram));
         uint32_t count = 0;
         programs[count++] = (ForeignCorpusProgram){
             .name = "c-fixture",
@@ -1902,6 +2130,66 @@ static int run_foreign_corpus_tests(int argc, char** argv)
             snprintf(include, BUSTER_FOREIGN_TEST_PATH_BYTES + 8, "-I%s/src", corpus->self);
             const char* flags[] = { "-march=native", include, "-fwrapv", "-funsigned-char", "-fno-strict-aliasing" };
             memcpy(program->flags, flags, sizeof(flags));
+        }
+        if (llvm != 0)
+        {
+            char* include = arena_push(&arena, BUSTER_FOREIGN_TEST_PATH_BYTES + 8, 1);
+            char* library_directory = arena_push(&arena, BUSTER_FOREIGN_TEST_PATH_BYTES + 8, 1);
+            snprintf(include, BUSTER_FOREIGN_TEST_PATH_BYTES + 8, "-I%s/include", llvm);
+            snprintf(library_directory, BUSTER_FOREIGN_TEST_PATH_BYTES + 8, "-L%s/lib", llvm);
+            const char* flags[] = { include, "-std=c++17", "-D_GNU_SOURCE", "-D__STDC_CONSTANT_MACROS", "-D__STDC_FORMAT_MACROS", "-D__STDC_LIMIT_MACROS" };
+            ForeignCorpusProgram* broad = &programs[count++];
+            *broad = (ForeignCorpusProgram){
+                .name = "llvm",
+                .cxx = true,
+                .only_compiler = "clang",
+                .sources = { "corpus_llvm_main.cpp" },
+                .archived = { "corpus_llvm_work.cpp" },
+                .libraries = { library_directory, "-lLLVM" },
+                .runs = {
+                    { .arguments = { 0 } },
+                    { .arguments = { "x", "y" } },
+                },
+                .library = { "corpus_llvm_work.cpp" },
+                // No archive of the whole of libLLVM beside the shared one, so the static kinds have nothing to link.
+                .skipped = (1u << FOREIGN_CORPUS_STATIC) | (1u << FOREIGN_CORPUS_STATIC_PIE),
+            };
+            memcpy(broad->flags, flags, sizeof(flags));
+            ForeignCorpusProgram* clang = &programs[count++];
+            *clang = (ForeignCorpusProgram){
+                .name = "llvm-clang",
+                .cxx = true,
+                .only_compiler = "clang",
+                .sources = { "corpus_llvm_clang_main.cpp" },
+                .archived = { "corpus_llvm_clang_work.cpp" },
+                .libraries = { library_directory, "-lclang" },
+                .runs = {
+                    { .arguments = { 0 } },
+                    { .arguments = { "x", "y" } },
+                },
+                .library = { "corpus_llvm_clang_work.cpp" },
+                .skipped = (1u << FOREIGN_CORPUS_STATIC) | (1u << FOREIGN_CORPUS_STATIC_PIE),
+            };
+            memcpy(clang->flags, flags, sizeof(flags));
+            char* support = arena_push(&arena, BUSTER_FOREIGN_TEST_PATH_BYTES + 8, 1);
+            char* demangle = arena_push(&arena, BUSTER_FOREIGN_TEST_PATH_BYTES + 8, 1);
+            snprintf(support, BUSTER_FOREIGN_TEST_PATH_BYTES + 8, "%s/lib/libLLVMSupport.a", llvm);
+            snprintf(demangle, BUSTER_FOREIGN_TEST_PATH_BYTES + 8, "%s/lib/libLLVMDemangle.a", llvm);
+            ForeignCorpusProgram* support_program = &programs[count++];
+            *support_program = (ForeignCorpusProgram){
+                .name = "llvm-support",
+                .cxx = true,
+                .only_compiler = "clang",
+                .sources = { "corpus_llvm_support_main.cpp" },
+                .archived = { "corpus_llvm_support_work.cpp" },
+                .libraries = { support, demangle },
+                .runs = {
+                    { .arguments = { 0 } },
+                    { .arguments = { "x", "y" } },
+                },
+                .library = { "corpus_llvm_support_work.cpp" },
+            };
+            memcpy(support_program->flags, flags, sizeof(flags));
         }
         for (uint32_t p = 0; p < count; p += 1)
         {

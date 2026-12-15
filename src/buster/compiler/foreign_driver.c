@@ -78,6 +78,10 @@ struct ForeignDriver
     String8* dynamic_list;
     uint32_t dynamic_list_count;
     uint32_t dynamic_list_capacity;
+    // --require-defined's names (#5034): forced references like -u's, checked after the resolution.
+    String8* require_defined;
+    uint32_t require_defined_count;
+    uint32_t require_defined_capacity;
     // --version-script's global and local patterns (#4989), in file order across every script given.
     String8* version_globals;
     uint32_t version_global_count;
@@ -85,6 +89,10 @@ struct ForeignDriver
     String8* version_locals;
     uint32_t version_local_count;
     uint32_t version_local_capacity;
+    // --version-script's named version nodes (#5025), in script order across every script given.
+    ForeignVersionNode* version_nodes;
+    uint32_t version_node_count;
+    uint32_t version_node_capacity;
     // -E/--export-dynamic: export every global a regular object defines (#4973).
     bool export_dynamic;
     // --sysroot's directory (#4983): absolute linker-script members resolve under it.
@@ -94,6 +102,9 @@ struct ForeignDriver
     // A link whose failure prints nothing (#3817): the C driver's of the tape path's objects, which it then makes
     // again from the full pipeline's, whose link reports its own.
     bool quiet;
+    // --image-base's value (#5034): the writer's image base, page-aligned down in the layout.
+    uint64_t image_base;
+    bool has_image_base;
     // The C driver's link (check_driver_mixed_link, #5001): a name nothing defines is its error, worded as GNU ld
     // words it ("undefined reference"), and one of `system_names`, which a system header declared in one of its C
     // units, names the library a function the C library doesn't have needs (-lm for libm's).
@@ -102,6 +113,12 @@ struct ForeignDriver
     uint32_t system_name_count;
     // Pad plain TEXT/RODATA/DATA/BSS atoms with slack slots so incremental updates grow in place.
     bool incremental;
+    // -Map/--Map's file (0 for none), --print-map (to stdout) and --cref (#5034): after a successful
+    // write the driver emits GNU ld's map (memory configuration, output sections with their inputs,
+    // discarded sections, and the cross-reference table with --cref).
+    const char* map_path;
+    bool print_map;
+    bool cref;
 };
 
 typedef struct ForeignDriverWrite ForeignDriverWrite;
@@ -355,6 +372,32 @@ static bool foreign_driver_version_append(String8** patterns, uint32_t* count, u
     return result;
 }
 
+// Appends one named version node (#5025) and returns its index, or -1 on memory failure.
+static int64_t foreign_driver_version_node(ForeignDriver* driver, String8 name, Arena* arena)
+{
+    int64_t result = -1;
+    if (driver->version_node_count == driver->version_node_capacity)
+    {
+        const uint32_t capacity = driver->version_node_capacity != 0 ? driver->version_node_capacity * 2 : 8;
+        ForeignVersionNode* grown = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignVersionNode, capacity);
+        if (grown != 0)
+        {
+            if (driver->version_node_count != 0)
+            {
+                memcpy(grown, driver->version_nodes, (uint64_t)driver->version_node_count * sizeof(ForeignVersionNode));
+            }
+            driver->version_nodes = grown;
+            driver->version_node_capacity = capacity;
+        }
+    }
+    if (driver->version_node_count < driver->version_node_capacity)
+    {
+        result = driver->version_node_count;
+        driver->version_nodes[driver->version_node_count++] = (ForeignVersionNode){ .name = name };
+    }
+    return result;
+}
+
 // One --version-script file's global:/local: patterns appended to the driver's (#4989): blocks of
 // `[version] { (global:|local:) pattern; ... };` as GNU ld's grammar takes them, across every script given.
 // A version name is accepted and dropped (its globals export unversioned here, as --dynamic-list's names do);
@@ -373,6 +416,10 @@ static bool foreign_driver_version_script(ForeignDriver* driver, const char* pat
         uint64_t at = 0;
         uint32_t mode = 0;
         bool blocked = false;
+        int64_t current_node = -1;
+        int64_t pending_parent = -1;
+        uint32_t node_globals_capacity = 0;
+        uint32_t node_locals_capacity = 0;
         while (result && !resource)
         {
             result = foreign_driver_version_skip(content, length, &at);
@@ -406,6 +453,8 @@ static bool foreign_driver_version_script(ForeignDriver* driver, const char* pat
                 result = blocked;
                 blocked = false;
                 mode = 0;
+                pending_parent = current_node;
+                current_node = -1;
                 result = result && foreign_driver_version_skip(content, length, &at);
                 if (result && at < length && content[at] == ';')
                 {
@@ -434,13 +483,55 @@ static bool foreign_driver_version_script(ForeignDriver* driver, const char* pat
                     uint32_t* capacity = mode == 1 ? &driver->version_global_capacity : &driver->version_local_capacity;
                     resource = !foreign_driver_version_append(patterns, count, capacity, token, arena);
                     result = !resource;
+                    if (result && current_node >= 0)
+                    {
+                        // The node's own lists too (#5025): its globals take its version.
+                        String8** node_patterns = mode == 1 ? (String8**)&driver->version_nodes[current_node].globals
+                                                            : (String8**)&driver->version_nodes[current_node].locals;
+                        uint32_t* node_count = mode == 1 ? &driver->version_nodes[current_node].global_count : &driver->version_nodes[current_node].local_count;
+                        uint32_t* node_capacity = mode == 1 ? &node_globals_capacity : &node_locals_capacity;
+                        resource = !foreign_driver_version_append(node_patterns, node_count, node_capacity, token, arena);
+                        result = !resource;
+                    }
                 }
+            }
+            else if (token.length == 1 && token.pointer[0] == ';')
+            {
+                mode = 0;
+            }
+            else if (!blocked && token.length != 0 && pending_parent >= 0)
+            {
+                // A parent name after a node's '}' is followed by ';'; a new node's name by '{' (#5025).
+                uint64_t peek = at;
+                const bool parent = foreign_driver_version_skip(content, length, &peek) && peek < length && content[peek] == ';';
+                if (parent)
+                {
+                    driver->version_nodes[pending_parent].parent = token;
+                }
+                else
+                {
+                    current_node = foreign_driver_version_node(driver, token, arena);
+                    resource = current_node < 0;
+                    result = !resource;
+                    node_globals_capacity = 0;
+                    node_locals_capacity = 0;
+                }
+                pending_parent = -1;
+                mode = 0;
             }
             else
             {
                 // A version node's name before its '{' (the only word outside a block).
                 result = !blocked && token.length != 0;
                 mode = 0;
+                if (result)
+                {
+                    current_node = foreign_driver_version_node(driver, token, arena);
+                    resource = current_node < 0;
+                    result = !resource;
+                    node_globals_capacity = 0;
+                    node_locals_capacity = 0;
+                }
             }
             syntax = syntax || !result;
         }
@@ -469,8 +560,8 @@ static void foreign_driver_usage(void)
                     "                    [--no-dynamic-linker] [--gc-sections|--no-gc-sections] [--merge-strings|--no-merge-strings]\n"
                     "                    [--merge-debug-strings|--no-merge-debug-strings]\n"
                     "                    [--dedup-unwind|--no-dedup-unwind] [--startup-applies-irelative] [--incremental]\n"
-                    "                    [-rpath PATH] [--rpath-link PATH] [--sysroot DIR] [--enable-new-dtags|--disable-new-dtags] [--no-undefined|--allow-shlib-undefined] [--dynamic-list FILE] [--version-script FILE] [--script FILE] [-E|--export-dynamic]\n"
-                    "                    [-s|--strip-all] [-S|--strip-debug] [--lanes N] [--time] INPUT... [-L DIR] [-l LIB] [-u NAME]\n"
+                    "                    [-rpath PATH] [--rpath-link PATH] [--sysroot DIR] [--enable-new-dtags|--disable-new-dtags] [--no-undefined|--allow-shlib-undefined] [--dynamic-list FILE] [--version-script FILE] [--script FILE] [--image-base ADDR] [-E|--export-dynamic]\n"
+                    "                    [-Map FILE] [--print-map] [--cref] [-s|--strip-all] [-S|--strip-debug] [--lanes N] [--time] INPUT... [-L DIR] [-l LIB] [-u NAME]\n"
                     "Defaults: static executable (a dynamic position-dependent one when the line names a dynamic linker or a\n"
                     "shared library, with neither -static nor -pie, #5050), a.out, entry _start, the lanes its objects' bytes pay for (--lanes N runs N, at most\n"
                     "one per CPU); GC, string merging and unwind deduplication off.\n"
@@ -846,6 +937,32 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
                 fprintf(stderr, "link-foreign: invalid or missing value for %s\n", given);
             }
         }
+        else if (strcmp(argument, "--print-map") == 0)
+        {
+            driver->print_map = true;
+        }
+        else if (strcmp(argument, "--cref") == 0)
+        {
+            driver->cref = true;
+        }
+        else if (strcmp(argument, "-Map") == 0 || strcmp(argument, "--Map") == 0 || foreign_starts_with(argument, "-Map=") ||
+                 foreign_starts_with(argument, "--Map=") || (argument[0] == '-' && argument[1] == 'M' && argument[2] == 'a' && argument[3] == 'p' &&
+                                                            argument[4] != 0))
+        {
+            const char* equals = strchr(argument, '=');
+            const char* value = equals != 0                                    ? equals + 1 :
+                                strcmp(argument, "-Map") == 0 || strcmp(argument, "--Map") == 0 ? (i + 1 < argc ? argv[++i] : 0) :
+                                                                                                 argument + 4;
+            valid = value != 0 && value[0] != 0;
+            if (valid)
+            {
+                driver->map_path = value;
+            }
+            else
+            {
+                fprintf(stderr, "link-foreign: invalid or missing value for %s\n", argument);
+            }
+        }
         else if (strcmp(argument, "--version-script") == 0 || foreign_starts_with(argument, "--version-script="))
         {
             const char* equals = strchr(argument, '=');
@@ -891,6 +1008,45 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
                 fprintf(stderr, "link-foreign: invalid or missing value for %s\n", argument);
             }
         }
+        else if (strcmp(argument, "--require-defined") == 0 || foreign_starts_with(argument, "--require-defined="))
+        {
+            const char* equals = strchr(argument, '=');
+            const char* value = equals != 0 ? equals + 1 : i + 1 < argc ? argv[++i] : 0;
+            valid = value != 0 && value[0] != 0;
+            if (valid && driver->require_defined_count == driver->require_defined_capacity)
+            {
+                const uint32_t capacity = driver->require_defined_capacity != 0 ? driver->require_defined_capacity * 2 : 8;
+                String8* grown = BUSTER_ARENA_PUSH_ARRAY(arena, String8, capacity);
+                valid = grown != 0;
+                if (valid)
+                {
+                    if (driver->require_defined_count != 0)
+                    {
+                        memcpy(grown, driver->require_defined, (uint64_t)driver->require_defined_count * sizeof(String8));
+                    }
+                    driver->require_defined = grown;
+                    driver->require_defined_capacity = capacity;
+                }
+            }
+            if (valid)
+            {
+                driver->require_defined[driver->require_defined_count++] = foreign_string(value);
+            }
+            else
+            {
+                fprintf(stderr, "link-foreign: invalid or missing value for %s\n", argument);
+            }
+        }
+        else if (strcmp(argument, "--undefined-version") == 0)
+        {
+            // Accepted without effect (#5034): GNU ld takes it for lld compatibility; undefined version
+            // references are already left to the loader here unless --no-undefined-version asked otherwise.
+        }
+        else if (strcmp(argument, "--no-undefined-version") == 0)
+        {
+            // Undefined version needs are refused, with the needed libraries' references (#5034).
+            driver->refuse_shlib_undefined = true;
+        }
         else if (strcmp(argument, "--dynamic-list") == 0 || foreign_starts_with(argument, "--dynamic-list="))
         {
             const char* equals = strchr(argument, '=');
@@ -904,6 +1060,35 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
             {
                 fprintf(stderr, "link-foreign: invalid or missing value for %s\n", given);
             }
+        }
+        else if (strcmp(argument, "--image-base") == 0 || foreign_starts_with(argument, "--image-base="))
+        {
+            const char* equals = strchr(argument, '=');
+            const char* value = equals != 0 ? equals + 1 : i + 1 < argc ? argv[++i] : 0;
+            char* end = 0;
+            const uint64_t parsed = value != 0 ? strtoull(value, &end, 0) : 0;
+            valid = value != 0 && end != value && *end == 0;
+            if (valid)
+            {
+                driver->image_base = parsed;
+                driver->has_image_base = true;
+            }
+            else
+            {
+                fprintf(stderr, "link-foreign: invalid or missing value for %s\n", argument);
+            }
+        }
+        else if (foreign_starts_with(argument, "-Ttext") || foreign_starts_with(argument, "-Tdata") || foreign_starts_with(argument, "-Tbss") ||
+                 strcmp(argument, "--section-start") == 0 || foreign_starts_with(argument, "--section-start="))
+        {
+            // The fixed layout packs its segments; a named section's address is a linker script's to give
+            // (these spellings refuse by name rather than as an invalid input option, #5034).
+            if (strcmp(argument, "--section-start") == 0 && i + 1 < argc)
+            {
+                i += 1;
+            }
+            fprintf(stderr, "link-foreign: %s sets a section address, which the fixed layout cannot honour: use --image-base=ADDR to move the image, or --script for named sections\n", argument);
+            valid = false;
         }
         else if (strcmp(argument, "--script") == 0 || strcmp(argument, "-T") == 0 || foreign_starts_with(argument, "--script=") ||
                  (argument[0] == '-' && argument[1] == 'T' && argument[2] != 0 && strncmp(argument + 2, "text", 4) != 0 &&
@@ -1064,6 +1249,15 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
                    : !static_link && !no_interpreter && (driver->interpreter.length != 0 || foreign_driver_links_shared(inputs, count))
                                              ? RUNTIME_KIND_NO_PIE
                                              : RUNTIME_KIND_STATIC;
+    if (driver->kind == RUNTIME_KIND_DYNAMIC && driver->has_image_base)
+    {
+        // A PIE given a nonzero image base is an executable at that base, as GNU ld writes it ET_EXEC (#5034).
+        const uint64_t alignment = driver->linker.max_page_size != 0 ? driver->linker.max_page_size : 0x1000;
+        if ((driver->image_base & ~(alignment - 1)) != 0)
+        {
+            driver->kind = RUNTIME_KIND_NO_PIE;
+        }
+    }
     if (valid && runtime_kind_is_static(driver->kind) && driver->linker.runpath.pointer != NULL)
     {
         fprintf(stderr, "link-foreign: runtime search paths require dynamic output\n");
@@ -1114,6 +1308,24 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
         if (valid && driver->kind == RUNTIME_KIND_SHARED && !driver->entry_given)
         {
             driver->entry = (String8){ 0 };
+        }
+        if (valid && driver->require_defined_count != 0)
+        {
+            // --require-defined's names are command references (they pull archive members, as -u's do);
+            // foreign_arguments reserved only the entry's slot, so the array grows by the names here.
+            String8* grown = BUSTER_ARENA_PUSH_ARRAY(arena, String8, driver->command.undefined_count + driver->require_defined_count + 1);
+            valid = grown != 0;
+            if (valid)
+            {
+                if (driver->command.undefined_count != 0)
+                {
+                    memcpy(grown, driver->command.undefined, (uint64_t)driver->command.undefined_count * sizeof(String8));
+                }
+                memcpy(grown + driver->command.undefined_count, driver->require_defined,
+                       (uint64_t)driver->require_defined_count * sizeof(String8));
+                driver->command.undefined = grown;
+                driver->command.undefined_count += driver->require_defined_count;
+            }
         }
         if (valid && driver->entry.length != 0)
         {
@@ -1209,6 +1421,24 @@ static void foreign_driver_conversion_error(const Foreign* foreign, ForeignLinkR
                 (int)foreign->names.length[name], foreign->names.bytes[name], (int)path.length, path.pointer);
         return;
     }
+    // A writable+executable input section ("awx", #5022) is refused by name: the input and its section.
+    if (result.import.error == IMPORT_ERROR_UNSUPPORTED && result.object != 0 && result.object < foreign->object_count && result.import.section != 0)
+    {
+        const ForeignObject* object = &foreign->objects[result.object];
+        if (result.import.section < object->elf.section_count)
+        {
+            const Elf64_Shdr header = import_section_header(&object->elf, result.import.section);
+            String8 section_name = { 0 };
+            if ((header.sh_flags & (SHF_ALLOC | SHF_WRITE | SHF_EXECINSTR)) == (SHF_ALLOC | SHF_WRITE | SHF_EXECINSTR) &&
+                import_section_name(&object->elf, &header, &section_name))
+            {
+                const String8 path = foreign->inputs[object->input].path;
+                fprintf(stderr, "link-foreign: unsupported input: section %.*s in %.*s is writable and executable (\"awx\"), which link-foreign refuses rather than dropping a permission\n",
+                        (int)section_name.length, section_name.pointer, (int)path.length, path.pointer);
+                return;
+            }
+        }
+    }
     String8 shared_library = { 0 };
     if (runtime_kind_is_static(kind) && result.error == FOREIGN_LINK_ERROR_UNSUPPORTED)
     {
@@ -1274,6 +1504,196 @@ static void foreign_driver_conversion_error(const Foreign* foreign, ForeignLinkR
         }
         fprintf(stderr, " (section %u, relocation %u, offset %llu)\n", result.import.section, result.import.relocation, (unsigned long long)result.import.offset);
     }
+}
+
+// A .gnu.warning.SYMBOL section of a loaded object and its text, or a plain .gnu.warning (symbol length 0).
+typedef struct ForeignDriverWarning ForeignDriverWarning;
+struct ForeignDriverWarning
+{
+    const uint8_t* symbol;
+    uint32_t symbol_length;
+    String8 text;
+    uint32_t object;
+    bool printed;
+};
+
+// Prints each .gnu.warning text once (#5035), as GNU ld does: a tied warning at its first reference from a kept
+// section (naming the referencing input, function and place), a plain one when its input was loaded. Returns how
+// many printed (the caller fails the link on any when --fatal-warnings was given). References are the converted
+// link's fixups, so a reference a discarded section held does not warn.
+static uint32_t foreign_driver_warnings(const Foreign* foreign, const ForeignLink* converted, bool quiet, Arena* arena)
+{
+    uint32_t total = 0;
+    for (uint32_t id = 1; id < foreign->object_count; id += 1)
+    {
+        if (foreign->objects[id].library == 0)
+        {
+            for (uint32_t section = 1; section < foreign->objects[id].elf.section_count; section += 1)
+            {
+                const Elf64_Shdr header = import_section_header(&foreign->objects[id].elf, section);
+                String8 name = { 0 };
+                if (header.sh_type != SHT_NOBITS && header.sh_size != 0 && import_section_name(&foreign->objects[id].elf, &header, &name) &&
+                    ((name.length == 12 && memcmp(name.pointer, ".gnu.warning", 12) == 0) ||
+                     (name.length > 13 && memcmp(name.pointer, ".gnu.warning.", 13) == 0)))
+                {
+                    total += 1;
+                }
+            }
+        }
+    }
+    uint32_t warned = 0;
+    if (total != 0)
+    {
+        ForeignDriverWarning* const warnings = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignDriverWarning, total);
+        const Link* link = &converted->link;
+        uint32_t at = 0;
+        for (uint32_t id = 1; id < foreign->object_count && warnings != 0; id += 1)
+        {
+            if (foreign->objects[id].library != 0)
+            {
+                continue;
+            }
+            for (uint32_t section = 1; section < foreign->objects[id].elf.section_count; section += 1)
+            {
+                const Elf64_Shdr header = import_section_header(&foreign->objects[id].elf, section);
+                String8 name = { 0 };
+                const bool plain = import_section_name(&foreign->objects[id].elf, &header, &name) && name.length == 12 && memcmp(name.pointer, ".gnu.warning", 12) == 0;
+                const bool tied = !plain && import_section_name(&foreign->objects[id].elf, &header, &name) && name.length > 13 &&
+                                  memcmp(name.pointer, ".gnu.warning.", 13) == 0;
+                if (header.sh_type != SHT_NOBITS && header.sh_size != 0 && (plain || tied))
+                {
+                    const String8 bytes = import_section_bytes(&foreign->objects[id].elf, &header);
+                    uint64_t length = 0;
+                    while (length < bytes.length && bytes.pointer[length] != 0)
+                    {
+                        length += 1;
+                    }
+                    warnings[at++] = (ForeignDriverWarning){
+                        .symbol = tied ? (const uint8_t*)name.pointer + 13 : 0,
+                        .symbol_length = tied ? (uint32_t)(name.length - 13) : 0,
+                        .text = { .pointer = bytes.pointer, .length = length },
+                        .object = id,
+                    };
+                }
+            }
+        }
+        AtomId atom_cursor = 1;
+        for (FixupId fixup = 0; fixup < link->fixups.count; fixup += 1)
+        {
+            const SymbolId target = link->fixups.target[fixup];
+            const NameId name_id = target != 0 ? link->symbols.name[target] : 0;
+            if (name_id == 0)
+            {
+                continue;
+            }
+            for (uint32_t w = 0; w < at; w += 1)
+            {
+                ForeignDriverWarning* const warning = &warnings[w];
+                if (warning->printed || warning->symbol_length == 0 || warning->symbol_length != link->names.length[name_id] ||
+                    memcmp(warning->symbol, link->names.bytes[name_id], warning->symbol_length) != 0)
+                {
+                    continue;
+                }
+                while (atom_cursor < link->atoms.count &&
+                       fixup >= link->atoms.fixup_begin[atom_cursor] + link->atoms.fixup_count[atom_cursor])
+                {
+                    atom_cursor += 1;
+                }
+                const AtomId atom = atom_cursor;
+                uint32_t ref_object = 0;
+                uint32_t ref_section = 0;
+                for (uint32_t id = 1; id < foreign->object_count && ref_object == 0; id += 1)
+                {
+                    const ImportObject* const imported = &converted->objects[id];
+                    if (imported->section_atoms == 0)
+                    {
+                        continue;
+                    }
+                    for (uint32_t section = 1; section < imported->section_count; section += 1)
+                    {
+                        if (imported->section_atoms[section] == atom)
+                        {
+                            ref_object = id;
+                            ref_section = section;
+                        }
+                    }
+                }
+                const ForeignObject* const ref = ref_object != 0 ? &foreign->objects[ref_object] : 0;
+                const String8 path = ref != 0 && ref->input < foreign->input_count ? foreign->inputs[ref->input].path : (String8){ 0 };
+                String8 section_name = { 0 };
+                if (ref != 0)
+                {
+                    const Elf64_Shdr header = import_section_header(&ref->elf, ref_section);
+                    import_section_name(&ref->elf, &header, &section_name);
+                }
+                const uint64_t place = link->fixups.offset[fixup];
+                const uint8_t* function = 0;
+                uint32_t function_length = 0;
+                uint64_t function_at = 0;
+                bool func_found = false;
+                for (SymbolId symbol = 1; symbol < link->symbols.count; symbol += 1)
+                {
+                    if (link->symbols.atom[symbol] == atom && link->symbols.value[symbol] <= place &&
+                        (!func_found || link->symbols.value[symbol] >= function_at))
+                    {
+                        const NameId fn = link->symbols.name[symbol];
+                        if (fn != 0 && link->names.length[fn] != 0)
+                        {
+                            function = link->names.bytes[fn];
+                            function_length = link->names.length[fn];
+                            function_at = link->symbols.value[symbol];
+                            func_found = true;
+                        }
+                    }
+                }
+                String8 file = path;
+                if (ref != 0)
+                {
+                    for (uint32_t index = 0; index < ref->symbols.count; index += 1)
+                    {
+                        const Elf64_Sym symbol = import_symbol(&ref->symbols, index);
+                        String8 file_name = { 0 };
+                        if (ELF64_ST_TYPE(symbol.st_info) == STT_FILE && import_string(ref->symbols.names, symbol.st_name, &file_name) && file_name.length != 0)
+                        {
+                            file = file_name;
+                        }
+                    }
+                }
+                warning->printed = true;
+                warned += 1;
+                if (!quiet)
+                {
+                    if (func_found)
+                    {
+                        fprintf(stderr, "link-foreign: %.*s: in function `%.*s':\n", (int)path.length, path.pointer, (int)function_length, function);
+                        fprintf(stderr, "%.*s:(%.*s+0x%llx): warning: %.*s\n", (int)file.length, file.pointer, (int)section_name.length, section_name.pointer,
+                                (unsigned long long)place, (int)warning->text.length, warning->text.pointer);
+                    }
+                    else
+                    {
+                        fprintf(stderr, "link-foreign: %.*s:(%.*s+0x%llx): warning: %.*s\n", (int)path.length, path.pointer, (int)section_name.length,
+                                section_name.pointer, (unsigned long long)place, (int)warning->text.length, warning->text.pointer);
+                    }
+                }
+            }
+        }
+        for (uint32_t w = 0; w < at; w += 1)
+        {
+            ForeignDriverWarning* const warning = &warnings[w];
+            if (warning->symbol_length == 0 && !warning->printed)
+            {
+                const ForeignObject* const object = &foreign->objects[warning->object];
+                const String8 path = object->input < foreign->input_count ? foreign->inputs[object->input].path : (String8){ 0 };
+                warning->printed = true;
+                warned += 1;
+                if (!quiet)
+                {
+                    fprintf(stderr, "link-foreign: %.*s: warning: %.*s\n", (int)path.length, path.pointer, (int)warning->text.length, warning->text.pointer);
+                }
+            }
+        }
+    }
+    return warned;
 }
 
 // A conversion's refusal: a name the C driver's link leaves undefined or finds defined twice in its words
@@ -1659,6 +2079,194 @@ static void foreign_driver_thp_end(bool changed, int previous)
 }
 #endif
 
+// One input object's display path on a map line (#5034): its path or name, with "(member)" for an
+// archive member's object.
+static void foreign_driver_map_object(FILE* out, const Foreign* foreign, uint32_t id)
+{
+    const ForeignObject* object = &foreign->objects[id];
+    const ForeignInput* input = &foreign->inputs[object->input];
+    const String8 path = input->path.length != 0 ? input->path : input->name;
+    fprintf(out, "%.*s", (int)path.length, path.pointer);
+    if (input->kind == FOREIGN_KIND_ARCHIVE && input->item < foreign->archive_count)
+    {
+        const ForeignArchive* archive = &foreign->archives[input->item];
+        if (object->member < archive->member_count)
+        {
+            const String8 member = archive->members[object->member].name;
+            fprintf(out, "(%.*s)", (int)member.length, member.pointer);
+        }
+    }
+    else if (input->kind == FOREIGN_KIND_LIBRARY)
+    {
+        fprintf(out, " (shared library)");
+    }
+}
+
+// The output file's section headers (names borrowed from `arena`), or 0 with *count 0 on any failure.
+static const Elf64_Shdr* foreign_driver_map_sections(const char* path, Arena* arena, String8* names, uint32_t* count)
+{
+    *names = (String8){ 0 };
+    *count = 0;
+    FILE* file = fopen(path, "rb");
+    if (file == 0)
+    {
+        return 0;
+    }
+    Elf64_Ehdr header;
+    const Elf64_Shdr* result = 0;
+    bool ok = fread(&header, sizeof(header), 1, file) == 1 && memcmp(header.e_ident, ELFMAG, SELFMAG) == 0 && header.e_shentsize == sizeof(Elf64_Shdr) &&
+              header.e_shoff != 0 && header.e_shnum != 0;
+    Elf64_Shdr* sections = 0;
+    if (ok)
+    {
+        sections = BUSTER_ARENA_PUSH_ARRAY(arena, Elf64_Shdr, header.e_shnum);
+        ok = sections != 0 && fseek(file, (long)header.e_shoff, SEEK_SET) == 0 &&
+             fread(sections, sizeof(Elf64_Shdr), header.e_shnum, file) == header.e_shnum;
+    }
+    if (ok)
+    {
+        const Elf64_Shdr* strings = &sections[header.e_shstrndx < header.e_shnum ? header.e_shstrndx : 0];
+        uint8_t* bytes = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, strings->sh_size != 0 ? strings->sh_size : 1);
+        ok = bytes != 0 && fseek(file, (long)strings->sh_offset, SEEK_SET) == 0 && fread(bytes, 1, strings->sh_size, file) == strings->sh_size;
+        if (ok)
+        {
+            *names = (String8){ .pointer = (char*)bytes, .length = strings->sh_size };
+            result = sections;
+            *count = header.e_shnum;
+        }
+    }
+    fclose(file);
+    return result;
+}
+
+// The GNU ld map of a successful link (#5034), written to `out`: the memory configuration, each output
+// section with the input sections' atoms in it (by the capture's atom addresses), the discarded input
+// sections, and with `cref` the cross-reference table (each name's defining object and its referrers).
+// Diagnostics only: a failure to read the output back leaves the head of the map.
+static void foreign_driver_write_map(FILE* out, const Foreign* foreign, const ForeignLink* converted, const ExecutableCapture* capture, const char* output_path,
+                                     bool cref, Arena* arena)
+{
+    fprintf(out, "Memory Configuration\n\n");
+    fprintf(out, "Name             Origin             Length             Attributes\n");
+    fprintf(out, "*default*        0x0000000000000000 0xffffffffffffffff\n\n");
+    fprintf(out, "Linker script and memory map\n\n");
+    String8 names = { 0 };
+    uint32_t section_count = 0;
+    const Elf64_Shdr* sections = foreign_driver_map_sections(output_path, arena, &names, &section_count);
+    const Link* link = &converted->link;
+    for (uint32_t s = 1; sections != 0 && s < section_count; s += 1)
+    {
+        const Elf64_Shdr* section = &sections[s];
+        if (section->sh_size == 0)
+        {
+            continue;
+        }
+        String8 name = { 0 };
+        if (section->sh_name < names.length)
+        {
+            name = (String8){ .pointer = names.pointer + section->sh_name, .length = strlen(names.pointer + section->sh_name) };
+        }
+        fprintf(out, "%-16s 0x%016llx %8llx\n", name.pointer != 0 ? name.pointer : "", (unsigned long long)section->sh_addr,
+                (unsigned long long)section->sh_size);
+        if (capture != 0 && capture->atom_addresses != 0)
+        {
+            for (AtomId atom = 1; atom < link->atoms.count; atom += 1)
+            {
+                const uint32_t unit = link->atoms.unit[atom];
+                if (unit == 0 || unit >= foreign->object_count)
+                {
+                    continue;
+                }
+                const uint64_t address = capture->atom_addresses[atom] + capture->image_base;
+                if (address < section->sh_addr || address >= section->sh_addr + section->sh_size)
+                {
+                    continue;
+                }
+                String8 input_name = link->atoms.section[atom];
+                if (input_name.length == 0)
+                {
+                    // The atom's input section, by the object's section map (the name the import kept is not always set).
+                    const ForeignObject* source = &foreign->objects[unit];
+                    for (uint32_t s = 1; s < source->elf.section_count; s += 1)
+                    {
+                        if (converted->objects[unit].section_atoms[s] == atom)
+                        {
+                            const Elf64_Shdr header = import_section_header(&source->elf, s);
+                            import_section_name(&source->elf, &header, &input_name);
+                            break;
+                        }
+                    }
+                }
+                fprintf(out, " ");
+                foreign_driver_map_object(out, foreign, unit);
+                fprintf(out, "(%.*s) 0x%016llx %8llx\n", (int)input_name.length, input_name.pointer != 0 ? input_name.pointer : "",
+                        (unsigned long long)address, (unsigned long long)link->atoms.size[atom]);
+            }
+        }
+    }
+    bool discarded_any = false;
+    for (uint32_t id = 1; id < foreign->object_count; id += 1)
+    {
+        const ForeignObject* object = &foreign->objects[id];
+        if (object->library != 0 || object->discarded == 0)
+        {
+            continue;
+        }
+        for (uint32_t s = 1; s < object->elf.section_count; s += 1)
+        {
+            if (object->discarded[s] == 0)
+            {
+                continue;
+            }
+            const Elf64_Shdr header = import_section_header(&object->elf, s);
+            String8 name = { 0 };
+            import_section_name(&object->elf, &header, &name);
+            if (!discarded_any)
+            {
+                fprintf(out, "\nDiscarded input sections\n\n");
+                discarded_any = true;
+            }
+            fprintf(out, " ");
+            foreign_driver_map_object(out, foreign, id);
+            fprintf(out, "(%.*s) %8llx\n", (int)name.length, name.pointer != 0 ? name.pointer : "", (unsigned long long)header.sh_size);
+        }
+    }
+    if (cref)
+    {
+        fprintf(out, "\nCross Reference Table\n\n");
+        fprintf(out, "Symbol                                  File\n");
+        for (uint32_t name = 0; name < foreign->names.count; name += 1)
+        {
+            const uint32_t definer = foreign->names.winner[name].object;
+            fprintf(out, "%-40.*s", (int)foreign->names.length[name], foreign->names.bytes[name]);
+            if (definer != 0 && definer < foreign->object_count)
+            {
+                foreign_driver_map_object(out, foreign, definer);
+            }
+            fprintf(out, "\n");
+            for (uint32_t id = 1; id < foreign->object_count; id += 1)
+            {
+                const ForeignObject* object = &foreign->objects[id];
+                bool refers = false;
+                for (uint32_t sym = object->first_global; !refers && sym < object->symbols.count; sym += 1)
+                {
+                    const Elf64_Sym symbol = import_symbol(&object->symbols, sym);
+                    String8 sym_name = { 0 };
+                    refers = symbol.st_shndx == SHN_UNDEF && import_string(object->symbols.names, symbol.st_name, &sym_name) &&
+                             foreign_find_name(foreign, (const uint8_t*)sym_name.pointer, (uint32_t)sym_name.length,
+                                               link_hash((const uint8_t*)sym_name.pointer, sym_name.length)) == name + 1;
+                }
+                if (refers)
+                {
+                    fprintf(out, "%-40s", "");
+                    foreign_driver_map_object(out, foreign, id);
+                    fprintf(out, "\n");
+                }
+            }
+        }
+    }
+}
+
 static int foreign_driver_link(ForeignDriverRun* run)
 {
     const uint64_t begin = run->begin;
@@ -1756,6 +2364,27 @@ static int foreign_driver_link(ForeignDriverRun* run)
     {
         foreign_run_lanes(&foreign, lanes, 0);
         succeeded = foreign.failure.error == FOREIGN_ERROR_NONE;
+        bool require_failed = false;
+        if (succeeded && driver.require_defined_count != 0)
+        {
+            // --require-defined (#5034): each name must stand defined after the resolution, as GNU ld words it.
+            for (uint32_t r = 0; succeeded && r < driver.require_defined_count; r += 1)
+            {
+                const String8 required = driver.require_defined[r];
+                const uint32_t named = foreign_find_name(&foreign, (const uint8_t*)required.pointer, (uint32_t)required.length,
+                                                         link_hash((const uint8_t*)required.pointer, required.length));
+                const bool defined = named != 0 && foreign.names.resolution[named - 1] != FOREIGN_RESOLUTION_UNDEFINED;
+                if (!defined)
+                {
+                    if (!driver.quiet)
+                    {
+                        fprintf(stderr, "link-foreign: required symbol `%.*s' not defined\n", (int)required.length, required.pointer);
+                    }
+                    succeeded = false;
+                    require_failed = true;
+                }
+            }
+        }
         const bool versions = foreign.failure.error == FOREIGN_ERROR_LIBRARY_UNDEFINED || foreign.failure.error == FOREIGN_ERROR_LIBRARY_VERSION;
         const ForeignInput* const failed = foreign.failure.input < foreign.input_count ? &foreign.inputs[foreign.failure.input] : NULL;
         // The C driver's link says of a -l no directory has what GNU ld says (ForeignDriver.c_driver).
@@ -1769,7 +2398,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
         {
             fprintf(stderr, "error: cannot find -l%.*s\n", (int)failed->name.length, failed->name.pointer);
         }
-        else if (!succeeded && !driver.quiet)
+        else if (!succeeded && !require_failed && !driver.quiet)
         {
             static const char* const messages[] = {
                 "none",
@@ -1897,6 +2526,16 @@ static int foreign_driver_link(ForeignDriverRun* run)
                        (uint64_t)foreign.script_version_local_count * sizeof(String8));
                 version_local_count += foreign.script_version_local_count;
             }
+        // The BASE version definition's name (#5025): the soname, else the output's file name.
+        String8 version_base = driver.soname;
+        if (version_base.length == 0)
+        {
+            const char* base = driver.output.pointer + driver.output.length;
+            while (base > driver.output.pointer && base[-1] != '/')
+            {
+                base -= 1;
+            }
+            version_base = (String8){ .pointer = (char*)base, .length = (uint64_t)(driver.output.pointer + driver.output.length - base) };
         }
         const ForeignLinkOptions options = {
             .entry = driver.entry,
@@ -1907,6 +2546,9 @@ static int foreign_driver_link(ForeignDriverRun* run)
             .version_global_count = version_global_count,
             .version_locals = version_locals,
             .version_local_count = version_local_count,
+            .version_nodes = driver.version_nodes,
+            .version_node_count = driver.version_node_count,
+            .version_base = version_base,
             .export_dynamic = driver.export_dynamic,
             .applies_irelative = driver.startup_irelative,
             .strip_debug = driver.strip_all || driver.strip_debug,
@@ -2021,6 +2663,11 @@ static int foreign_driver_link(ForeignDriverRun* run)
             }
         }
     }
+    if (succeeded && !driver.help && foreign_driver_warnings(&foreign, &converted, driver.quiet, &arena) != 0 && driver.linker.fatal_warnings)
+    {
+        // --fatal-warnings (#5035): the warnings above were printed; the link fails without writing, as GNU ld's does.
+        succeeded = false;
+    }
     if (succeeded && !driver.help)
     {
         // The inputs' DWARF, unless -s or -S strips it, as GNU ld strips it.
@@ -2038,6 +2685,14 @@ static int foreign_driver_link(ForeignDriverRun* run)
             const String8 undef = cmd->undefined[u];
             names_nul_free = undef.length == 0 || memchr(undef.pointer, 0, undef.length) == 0;
         }
+        // The map (#5034) reads the capture's atom addresses: the run's own, or a local one for this write.
+        ExecutableCapture map_capture = { 0 };
+        ExecutableCapture* capture = run->capture;
+        if (capture == 0 && (driver.map_path != 0 || driver.print_map))
+        {
+            map_capture.arena = &arena;
+            capture = &map_capture;
+        }
         ForeignDriverWrite write = {
             .link = &converted.link,
             .arena = &arena,
@@ -2049,6 +2704,10 @@ static int foreign_driver_link(ForeignDriverRun* run)
                 .debug_sections = debug ? &converted.debug : 0,
                 .script = driver.script,
                 .max_page_size = driver.linker.max_page_size,
+                .image_base = driver.image_base,
+                .has_image_base = driver.has_image_base,
+                .notext = driver.linker.notext,
+                .no_eh_frame_hdr = driver.linker.no_eh_frame_hdr,
                 .executable_stack = driver.linker.executable_stack == 1,
                 .build_id_style = driver.linker.build_id_style,
                 .build_id = driver.linker.build_id,
@@ -2061,7 +2720,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
                 // rather than in pages that each write would copy.
                 .stage = true,
                 .slot_sizes = slot_sizes,
-                .capture = run->capture,
+                .capture = capture,
                 .names_nul_free = names_nul_free,
             },
             .strip_all = driver.strip_all,
@@ -2073,6 +2732,22 @@ static int foreign_driver_link(ForeignDriverRun* run)
         lane_flow_round_end(active_flow);
         succeeded = write.succeeded;
         written = write.result;
+        if (succeeded && capture != 0 && capture->captured && (driver.map_path != 0 || driver.print_map))
+        {
+            FILE* map_out = driver.print_map ? stdout : fopen(driver.map_path, "w");
+            if (map_out != 0)
+            {
+                foreign_driver_write_map(map_out, &foreign, &converted, capture, driver.output.pointer, driver.cref, &arena);
+                if (map_out != stdout)
+                {
+                    fclose(map_out);
+                }
+            }
+            else if (!driver.quiet)
+            {
+                fprintf(stderr, "link-foreign: cannot write map file %s\n", driver.map_path);
+            }
+        }
         // The C driver's link names the target of a fixup whose value doesn't fit or that can't be relocated, as the
         // direct path did (ForeignDriver.c_driver).
         const Link* const failed_link = &converted.link;
