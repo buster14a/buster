@@ -50,6 +50,7 @@ table are entry points, not an exhaustive list of every subtest or flag.
 | `test-oracle-cache, BUSTER_ORACLE_CACHE` | `oracle_cache.c` | [oracle-cache](oracle-cache.md) |
 | `parallel, test-parallel, test-tool` | `parallel.c`, `test_tool.c` | [parallel](parallel.md) |
 | `ab, time-runs, start-order, start-trace, test-profile` | `profile.c` | [profiling](profiling.md) |
+| `buster-wf, buster-wf-cc, wf_gates` | `c_wavefront.c`, `tools/wavefront/` | [wavefront](wavefront.md) |
 | `disassemble, test-x86-disassembler, benchmark-x86-disassembler` | `x86_64_disassembler.c` | [x86-disassembler](x86-disassembler.md) |
 | `test-x86-encoder, benchmark-x86-encoder` | `x86_64_encoder.c` | [x86-encoder](x86-encoder.md) |
 | `test-x86-semantics, benchmark-x86-semantics` | `x86_semantics.c` | [x86-semantics](x86-semantics.md) |
