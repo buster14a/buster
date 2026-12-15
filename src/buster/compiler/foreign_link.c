@@ -40,6 +40,9 @@ typedef enum ForeignLinkError
     // A copy relocation against a protected definition: GNU ld refuses it ("copy relocation against non-copyable
     // protected symbol"), since the copy would diverge from the library's own (foreign_link_copies_marked, #4905).
     FOREIGN_LINK_ERROR_COPY_PROTECTED,
+    // A kept .preinit_array in a shared library: GNU ld refuses it ("DT_PREINIT_ARRAY in shared object"), since a
+    // shared object's preinitializers have no defined order to run in (#5027).
+    FOREIGN_LINK_ERROR_PREINIT,
     // A TLS definition referenced non-TLS-ly, or the reverse (#5037): the name, the referencing object and
     // the defining object and its section say which symbols mismatch.
     FOREIGN_LINK_ERROR_TLS_MISMATCH,
@@ -109,6 +112,10 @@ struct ForeignLink
     // The caller's linker script (ForeignLinkOptions.script), or null: its defined names are absolute here,
     // valued by the writer's scripted layout.
     const LinkerScript* script;
+    // -Bsymbolic's mode and -z pack-relative-relocs (ForeignLinkOptions'): foreign_link_decide_name and
+    // foreign_link_libraries read them (#5033).
+    uint32_t symbolic;
+    bool pack_relative_relocs;
     // --defsym's definitions (ForeignLinkOptions.defsyms): foreign_link_decide_name reads them (#5034).
     const ForeignDefsym* defsyms;
     uint32_t defsym_count;
@@ -207,6 +214,14 @@ struct ForeignLinkOptions
     bool strip_debug;
     bool concatenate_debug_strings;
     bool skip_local_hashes;
+    // -Bsymbolic-functions / -Bsymbolic-non-weak-functions / -Bsymbolic (#5033): 0 none, 1 functions,
+    // 2 non-weak functions, 3 every symbol: a shared library's own definitions of the matching kind are
+    // marked protected here, so the writer binds the library's references to them locally while they stay
+    // exported, as GNU ld binds them with -Bsymbolic (which also sets DF_SYMBOLIC, mode 3's).
+    uint32_t symbolic;
+    // -z pack-relative-relocs (#5033): RELATIVE relocations packed into DT_RELR where a needed library
+    // defines GLIBC_ABI_DT_RELR for the loader to take them.
+    bool pack_relative_relocs;
     // --defsym's definitions (#5034), borrowed: an absolute symbol of this value, winning over an object's
     // own definition of the name, as GNU ld's does.
     const ForeignDefsym* defsyms;
@@ -945,6 +960,7 @@ static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide
     uint64_t size = 0;
     uint16_t version = 0;
     bool discarded_shared = false;
+    bool symbolic_bound = false;
     bool hide = false;
     bool linker = false;
     bool bounded = false;
@@ -1036,6 +1052,13 @@ static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide
         source = BUSTER_LINK_SOURCE_FOREIGN_OBJECT;
         const bool known = import_symbol_flags(&symbol, &flags);
         flags = unique ? (uint8_t)((flags & ~BUSTER_LINK_SYMBOL_BINDING) | BUSTER_LINK_SYMBOL_UNIQUE) : flags;
+        // -Bsymbolic (#5033): a shared library's own definition of the asked kind is protected below, so the
+        // writer binds the library's references to it locally while it stays exported, as GNU ld binds them.
+        if (kind == RUNTIME_KIND_SHARED && names->visibility[name] == STV_DEFAULT && output->symbolic != 0)
+        {
+            const uint8_t type = ELF64_ST_TYPE(winner.info);
+            symbolic_bound = output->symbolic == 3 || (type == STT_FUNC && (output->symbolic == 1 || ELF64_ST_BIND(winner.info) != STB_WEAK));
+        }
         // --exclude-libs: a shared library hides an excluded archive member's definition (its `hide` below),
         // so it is not exported, as GNU ld and lld hide it. A hidden binding, not GNU ld's local one: the link
         // check forbids another unit's reaching a local symbol, and the references stay.
@@ -1145,6 +1168,7 @@ static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide
         flags = BUSTER_LINK_SYMBOL_WEAK;
     }
     const uint8_t visibility = linker                                         ? foreign_link_linker_visibility(names->bytes[name], names->length[name]) :
+                               symbolic_bound                                 ? STV_PROTECTED :
                                hide                                                                 ? STV_HIDDEN :
                                bounded && names->visibility[name] == STV_DEFAULT ? STV_PROTECTED :
                                                                                  names->visibility[name];
@@ -1567,6 +1591,9 @@ static ForeignLinkError foreign_link_libraries(ForeignLink* output, const Foreig
     // The libraries' versions are numbered after this output's own version definitions (#5025): BASE is
     // index 1 and the script's nodes 2..count, in the one versym index space.
     uint32_t next_version = version_offset;
+    // A needed library's GLIBC_ABI_DT_RELR definition (#5033): with -z pack-relative-relocs, the output needs
+    // that version and its RELATIVE relocations are DT_RELR's, as the direct path's (dynamic.c) are.
+    uint16_t relr_version = 0;
     for (uint32_t l = 0; result == FOREIGN_LINK_ERROR_NONE && l < foreign->library_count; l += 1)
     {
         const ForeignLibrary* library = &foreign->libraries[l];
@@ -1603,6 +1630,10 @@ static ForeignLinkError foreign_link_libraries(ForeignLink* output, const Foreig
                             .library = next_library,
                         };
                         map[version->index] = index;
+                        if (version->name.length == 17 && memcmp(version->name.pointer, "GLIBC_ABI_DT_RELR", 17) == 0)
+                        {
+                            relr_version = index;
+                        }
                         next_version += 1;
                     }
                 }
@@ -1618,6 +1649,9 @@ static ForeignLinkError foreign_link_libraries(ForeignLink* output, const Foreig
             .library_count = library_count,
             .versions = versions,
             .version_count = next_version - version_offset,
+            .relr_version = relr_version,
+            .relr = output->pack_relative_relocs && relr_version != 0,
+            .symbolic = output->symbolic == 3,
         };
         if (version_offset != 0)
         {
@@ -3435,6 +3469,8 @@ static void foreign_link_build_start(ForeignLinkBuild* build)
     const RuntimeKind kind = build->kind;
     *output = (ForeignLink){ 0 };
     output->script = build->options.script;
+    output->symbolic = build->options.symbolic;
+    output->pack_relative_relocs = build->options.pack_relative_relocs;
     output->defsyms = build->options.defsyms;
     output->defsym_count = build->options.defsym_count;
     output->version_nodes = build->options.version_nodes;
@@ -3545,6 +3581,24 @@ static void foreign_link_build_objects(ForeignLinkBuild* build)
         if (id != 0 && input->library == 0)
         {
             result.import = foreign_link_sections(output, foreign, input, id, arena);
+            // A kept .preinit_array in a shared library is refused by input and section, as GNU ld refuses it
+            // (#5027): a discarded copy (a losing COMDAT group) made no atom and does not refuse.
+            uint32_t preinit_section = 0;
+            if (result.import.error == IMPORT_ERROR_NONE && build->kind == RUNTIME_KIND_SHARED)
+            {
+                for (uint32_t section = 1; section < input->elf.section_count && preinit_section == 0; section += 1)
+                {
+                    const Elf64_Shdr header = import_section_header(&input->elf, section);
+                    preinit_section = header.sh_type == SHT_PREINIT_ARRAY && output->objects[id].section_atoms[section] != 0 ? section : 0;
+                }
+            }
+            if (preinit_section != 0)
+            {
+                const Elf64_Shdr header = import_section_header(&input->elf, preinit_section);
+                result.import = import_fail(IMPORT_ERROR_UNSUPPORTED, input->elf.section_offset + (uint64_t)preinit_section * sizeof(Elf64_Shdr));
+                result.import.section = preinit_section;
+                result.import.type = header.sh_type;
+            }
             const uint32_t stack_section = output->objects[id].executable_stack_section;
             const bool stack_refused = result.import.error == IMPORT_ERROR_NONE && stack_section != 0 && build->options.executable_stack == 0;
             if (stack_refused)
@@ -3564,7 +3618,8 @@ static void foreign_link_build_objects(ForeignLinkBuild* build)
             {
                 result.import = foreign_link_locals(output, input, id, build->options.skip_local_hashes, arena);
             }
-            result.error = stack_refused ? FOREIGN_LINK_ERROR_EXEC_STACK :
+            result.error = preinit_section != 0 ? FOREIGN_LINK_ERROR_PREINIT :
+                           stack_refused ? FOREIGN_LINK_ERROR_EXEC_STACK :
                            result.import.error != IMPORT_ERROR_NONE ? FOREIGN_LINK_ERROR_IMPORT : FOREIGN_LINK_ERROR_NONE;
             result.object = result.error != FOREIGN_LINK_ERROR_NONE ? id : 0;
         }

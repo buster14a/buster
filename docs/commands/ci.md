@@ -141,6 +141,11 @@ nothing, since the queue tested it before it landed.
   fate (merged, live, confirmed invalidated, unknown), all collected attempts'
   runner-minutes, feedback/completion-proxy latency and hosted job queue waits
   (`timings --accounting`, #2034). Failed reads do not prove invalidation.
+  Phases come from step-name prefixes: name a check `Check`, `Test`, `Keep`,
+  `Qualify`, `Audit`, `Exercise`…, and an artifact step `Keep the`, `Upload`
+  or `Publish`. `tests/ci/timings.sh` fails if a step of the policy job (the
+  first useful feedback) is not correctness, and lists every workflow step
+  name `timings --classify` leaves unclassified (#5151).
 - **Policy pins.** `changes --self-test` pins the trigger, the concurrency
   group, the selector's routing, the auxiliary calls and the aggregate's
   coverage step. Its mutants include a path filter, another branch or type, a
@@ -812,7 +817,9 @@ belong to measurement; missing timestamps remain unknown. Lock hold is an
 overlay, not an extra additive phase.
 
 The default sample is 10 runs per workflow/event; a UTC split queries separate
-before/after windows. Collection uses bounded retries and records incomplete
+before/after windows. Dispatch inputs set the creation bounds, request/time
+budgets and workflows; expansion takes each cohort's newest run in turn, so a
+spent budget leaves every cohort partly read (#5150). Collection uses bounded retries and records incomplete
 reads instead of dropping available evidence. Raw JSON, normalized facts,
 request/run receipts and the report are retained as workflow artifacts.
 `CI_TIMINGS_REPLAY=INPUT_DIRECTORY` regenerates a report in a different output

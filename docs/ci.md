@@ -850,7 +850,10 @@ attempt metadata and completely paginates each collected attempt's jobs;
 stable IDs prevent a repeated page from adding resource use twice. The
 default bounds are 16 attempts per run, 600 API requests, 600 seconds of
 collection and 24 selected CPU/lock log reads. Each API request has a
-30-second timeout and at most two tries. An unavailable response or exhausted
+30-second timeout and at most two tries. Runs are expanded sample by sample:
+the newest run of every workflow/event/window cohort, then each cohort's
+second newest, and so on, so an exhausted budget leaves every cohort partly
+read rather than one cohort unread (#5150). An unavailable response or exhausted
 budget leaves explicit missing evidence and available observations in the
 report. The workflow publishes any available summary even if collection
 fails.
@@ -1019,6 +1022,9 @@ inherited unless explicitly overridden. Other bounded controls are
 `CI_TIMINGS_LOG_LIMIT`, `CI_TIMINGS_MAX_REQUESTS`,
 `CI_TIMINGS_MAX_SECONDS`, `CI_TIMINGS_ATTEMPT_LIMIT` and the allowlisted
 `CI_TIMINGS_WORKFLOWS`. `CI_TIMINGS_NOW` pins the snapshot for fixtures.
+A dispatch sets the same bounds through the `since`, `until`,
+`max_requests`, `max_seconds` and `workflows` inputs; the report job's
+70-minute timeout stays above the 3600-second time ceiling.
 Changing a bound can expose missing saved responses during replay; those
 remain unknown. Preserve raw live evidence in `buster-performance`, not
 this repository's retired `docs/measurements` path.

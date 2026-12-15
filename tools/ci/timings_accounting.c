@@ -287,7 +287,9 @@ static AccountingPhase accounting_phase(const char* name)
         "Upload ",
         "Publish ",
         "Preserve ",
-        "Keep ",
+        // Only "Keep the ..." steps keep an artifact or cache; the policy
+        // job's other "Keep ..." steps are checks (#5151).
+        "Keep the ",
         "Record the ",
         "Write the coverage",
         "Write the vector",
@@ -348,6 +350,12 @@ static AccountingPhase accounting_phase(const char* name)
         "Require ",
         "Reject ",
         "Confirm ",
+        // The policy job's checks (#4546 merged and renamed them; #5151).
+        // "Keep the " steps matched the uploads list above first.
+        "Keep ",
+        "Qualify ",
+        "Audit ",
+        "Exercise ",
         "Run correctness ",
         "Run complete native ",
         "Run SQLite",
@@ -387,6 +395,40 @@ static AccountingPhase accounting_phase(const char* name)
         phase = ACCOUNTING_CORRECTNESS;
     }
     return phase;
+}
+
+static const char* const accounting_phase_names[] = {
+    "setup",
+    "correctness",
+    "measurement",
+    "upload",
+    "overhead",
+    "lock-wait",
+    "unclassified",
+    "overlap",
+};
+
+// One step name per input line; writes "phase<TAB>name" per line.
+static int accounting_classify(FILE* input, FILE* output)
+{
+    char line[BUSTER_ACCOUNTING_LINE];
+    bool valid = true;
+    while (valid && fgets(line, sizeof(line), input) != NULL)
+    {
+        const size_t length = strcspn(line, "\n");
+        valid = line[length] == '\n' || feof(input);
+        line[length] = 0;
+        if (valid)
+        {
+            fprintf(output, "%s\t%s\n", accounting_phase_names[accounting_phase(line)], line);
+        }
+    }
+    valid = valid && !ferror(input) && fflush(output) == 0 && !ferror(output);
+    if (!valid)
+    {
+        fputs("timings: unreadable or over-long step name\n", stderr);
+    }
+    return valid ? 0 : 1;
 }
 
 static bool accounting_failure(size_t outcome)
