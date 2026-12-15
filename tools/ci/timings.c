@@ -479,6 +479,10 @@ int main(int argc, char** argv)
     {
         status = accounting_report(stdin, stdout);
     }
+    else if (argc == 2 && strcmp(argv[1], "--classify") == 0)
+    {
+        status = accounting_classify(stdin, stdout);
+    }
     else if (argc == 2 && strcmp(argv[1], "--accounting-self-test") == 0)
     {
         unsigned int checks = 0;
@@ -488,7 +492,7 @@ int main(int argc, char** argv)
     }
     else
     {
-        fputs("usage: timings [--self-test] < observations.tsv\n       timings --queue < candidates.tsv\n       timings --accounting < facts.tsv\n       timings --accounting-self-test\n", stderr);
+        fputs("usage: timings [--self-test] < observations.tsv\n       timings --queue < candidates.tsv\n       timings --accounting < facts.tsv\n       timings --classify < step-names\n       timings --accounting-self-test\n", stderr);
     }
     return status;
 }

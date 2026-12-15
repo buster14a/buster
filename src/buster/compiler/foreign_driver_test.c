@@ -67,6 +67,7 @@ typedef enum ForeignDriverTestFixture
     FOREIGN_DRIVER_TEST_AWX,
     FOREIGN_DRIVER_TEST_AT_LMA,
     FOREIGN_DRIVER_TEST_NOTE,
+    FOREIGN_DRIVER_TEST_PREINIT,
     FOREIGN_DRIVER_TEST_DEFSYM_MAIN,
     FOREIGN_DRIVER_TEST_DEFSYM_LIB,
     FOREIGN_DRIVER_TEST_TLSDEF,
@@ -241,6 +242,22 @@ static const ForeignDriverTestSource foreign_driver_test_sources[FOREIGN_DRIVER_
                 ".section .note.GNU-stack,\"x\",@progbits\n",
     },
     // An allocated note's defined global (#4993): _start exits 42 iff its address resolves and reads back.
+    // A .preinit_array entry (buster#5027): _start walks __preinit_array_start..end itself (proving the bounds in
+    // every kind, with no startup to do it), then exits 42 only if the entry ran and set the variable. In a dynamic
+    // executable the loader runs it first (DT_PREINIT_ARRAY); running it again is harmless.
+    [FOREIGN_DRIVER_TEST_PREINIT] = {
+        .name = "fdriver_preinit",
+        .text = ".section .text.start,\"ax\",@progbits\n.globl _start\n.type _start,@function\n_start:\n"
+                "lea __preinit_array_start(%rip),%rbx\nlea __preinit_array_end(%rip),%rcx\n"
+                "1:\ncmp %rcx,%rbx\njae 2f\ncall *(%rbx)\nadd $8,%rbx\njmp 1b\n"
+                "2:\ncmpq $1,pre_var(%rip)\njne 3f\nmov $42,%edi\njmp 4f\n"
+                "3:\nmov $1,%edi\n4:\nmov $60,%eax\nsyscall\n.size _start,.-_start\n"
+                ".section .text.pre_fn,\"ax\",@progbits\n.globl pre_fn\n.type pre_fn,@function\npre_fn:\n"
+                "movq $1,pre_var(%rip)\nret\n.size pre_fn,.-pre_fn\n"
+                ".section .preinit_array,\"aw\",@preinit_array\n.quad pre_fn\n"
+                ".data\n.globl pre_var\npre_var:\n.quad 0\n"
+                ".section .note.GNU-stack,\"\",@progbits\n",
+    },
     // A shared library whose entry calls a local and a hidden IFUNC (#5026): each resolver returns its real
     // function (21), so lib_entry returns 42 through the IRELATIVE slots.
     [FOREIGN_DRIVER_TEST_IFUNC_LIB] = {
@@ -2986,6 +3003,52 @@ static void foreign_driver_test_exit(ForeignTestTally* tally, const char* direct
     }
 }
 
+// .preinit_array (buster#5027): collected before .init_array in every executable kind, bounded by
+// __preinit_array_start/end, rooted under section GC, and refused in a shared library as GNU ld refuses it.
+static void foreign_driver_test_preinit(ForeignTestTally* tally, const char* directory, ForeignDriverTestFiles* files, Arena* arena)
+{
+    {
+        char* arguments[] = {
+            files->objects[FOREIGN_DRIVER_TEST_PREINIT],
+        };
+        foreign_driver_test_invoke(tally, directory, "preinit_static", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+    }
+    // No static-PIE case here: a crt-less static PIE has no startup to apply the entry's RELATIVE relocation
+    // before _start walks it (with crt1.o it runs; verified end to end, #5027).
+    {
+        char* arguments[] = {
+            (char*)"-pie",
+            files->objects[FOREIGN_DRIVER_TEST_PREINIT],
+        };
+        foreign_driver_test_invoke(tally, directory, "preinit_pie", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+    }
+    {
+        char* arguments[] = {
+            (char*)"-no-pie",
+            files->objects[FOREIGN_DRIVER_TEST_PREINIT],
+        };
+        foreign_driver_test_invoke(tally, directory, "preinit_no_pie", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+    }
+    {
+        char* arguments[] = {
+            (char*)"--gc-sections",
+            files->objects[FOREIGN_DRIVER_TEST_PREINIT],
+        };
+        foreign_driver_test_invoke(tally, directory, "preinit_gc", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+    }
+    {
+        char* arguments[] = {
+            (char*)"-shared",
+            files->objects[FOREIGN_DRIVER_TEST_PREINIT],
+        };
+        const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "preinit_shared", arguments, BUSTER_ARRAY_LENGTH(arguments), arena);
+        foreign_test_expect(tally,
+                            foreign_driver_test_contains(diagnostic, "DT_PREINIT_ARRAY in shared object") &&
+                                foreign_driver_test_contains(diagnostic, files->objects[FOREIGN_DRIVER_TEST_PREINIT]),
+                            "a .preinit_array in a shared library is refused by input", diagnostic.pointer);
+    }
+}
+
 // Local and hidden IFUNCs in a shared library (#5026): stubs with IRELATIVE slots the loader applies, at every
 // lane count the conversion is driven with here (default and 3).
 static void foreign_driver_test_shared_ifunc(ForeignTestTally* tally, const char* directory, ForeignDriverTestFiles* files, Arena* arena)
@@ -4087,6 +4150,26 @@ static bool foreign_driver_test_dynamic_exported(String8 bytes, const char* name
         Elf64_Sym symbol;
         memcpy(&symbol, bytes.pointer + dynsym->sh_offset + i * sizeof(symbol), sizeof(symbol));
         result = symbol.st_name < dynstr->sh_size && strcmp(bytes.pointer + dynstr->sh_offset + symbol.st_name, name) == 0;
+    }
+    return result;
+}
+
+// `name`'s visibility in `bytes`' .dynsym (STV_*), or UINT32_MAX when it is not exported there.
+static uint32_t foreign_driver_test_dynsym_visibility(String8 bytes, const char* name)
+{
+    ExecutableTestImage image = executable_test_image_of(bytes, ET_DYN);
+    const Elf64_Shdr* dynsym = image.valid ? executable_test_section(&image, ".dynsym") : 0;
+    const Elf64_Shdr* dynstr = image.valid ? executable_test_section(&image, ".dynstr") : 0;
+    const uint64_t count = dynsym != 0 && dynsym->sh_entsize == sizeof(Elf64_Sym) ? dynsym->sh_size / sizeof(Elf64_Sym) : 0;
+    uint32_t result = UINT32_MAX;
+    for (uint64_t i = 0; dynstr != 0 && i < count && result == UINT32_MAX; i += 1)
+    {
+        Elf64_Sym symbol;
+        memcpy(&symbol, bytes.pointer + dynsym->sh_offset + i * sizeof(symbol), sizeof(symbol));
+        if (symbol.st_name < dynstr->sh_size && strcmp(bytes.pointer + dynstr->sh_offset + symbol.st_name, name) == 0)
+        {
+            result = ELF64_ST_VISIBILITY(symbol.st_other);
+        }
     }
     return result;
 }
@@ -6291,6 +6374,79 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
         foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "unsupported linker option"),
                             "a malformed max-page-size is refused", diagnostic.pointer);
     }
+    // Distribution defaults and identification probes (#5033): -O1 and --sort-common are hints GNU ld may
+    // ignore; -z pack-relative-relocs links (packing itself takes a needed library's GLIBC_ABI_DT_RELR).
+    {
+        char* arguments[] = {
+            (char*)"-O1",
+            (char*)"--sort-common",
+            files->objects[FOREIGN_DRIVER_TEST_START],
+        };
+        foreign_driver_test_invoke(tally, directory, "optimization_hints", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+        char* pack[] = {
+            (char*)"-pie",
+            (char*)"-dynamic-linker",
+            interpreter.pointer,
+            (char*)"-z",
+            (char*)"pack-relative-relocs",
+            files->objects[FOREIGN_DRIVER_TEST_START],
+        };
+        foreign_driver_test_invoke(tally, directory, "pack_relative_relocs", "-o", pack, BUSTER_ARRAY_LENGTH(pack), true, 42, arena);
+    }
+    {
+        // -Bsymbolic-functions/-Bsymbolic (#5033): the shared library's own function stays exported but is
+        // protected, so its references bind locally; -Bsymbolic also sets DF_SYMBOLIC.
+        static const char* const forms[] = { "-Bsymbolic-functions", "-Bsymbolic" };
+        for (uint32_t form = 0; form < BUSTER_ARRAY_LENGTH(forms); form += 1)
+        {
+            char name[64];
+            snprintf(name, sizeof(name), "symbolic_%u", form);
+            ForeignTestPath library;
+            ForeignTestPath output;
+            ForeignTestPath errors;
+            snprintf(library, sizeof(library), "%s/fdriver_%s.so", directory, name);
+            snprintf(output, sizeof(output), "%s/fdriver_%s.out", directory, name);
+            snprintf(errors, sizeof(errors), "%s/fdriver_%s.err", directory, name);
+            char* arguments[] = {
+                (char*)"/proc/self/exe",
+                (char*)"link-foreign",
+                (char*)"-shared",
+                (char*)forms[form],
+                (char*)"-o",
+                library,
+                files->objects[FOREIGN_DRIVER_TEST_FIRST],
+                0,
+            };
+            const bool linked = object_test_run(arguments, output, errors) == 0;
+            const String8 bytes = linked ? foreign_test_read(arena, library) : (String8){ 0 };
+            const DynamicTestImage image = dynamic_test_image(bytes);
+            uint64_t flags = 0;
+            const bool flagged = image.valid && dynamic_test_tag(&image, DT_FLAGS, &flags);
+            foreign_test_expect(tally,
+                                linked && foreign_driver_test_dynsym_visibility(bytes, "driver_pick") == STV_PROTECTED &&
+                                    (form == 0 ? !flagged : flagged && (flags & DF_SYMBOLIC) != 0),
+                                form == 0 ? "-Bsymbolic-functions protects the library's own function" : "-Bsymbolic protects it and sets DF_SYMBOLIC", name);
+        }
+    }
+    {
+        // -v/-V/--version (#5033): the version line and exit 0, no link.
+        static const char* const probes[] = { "-v", "-V", "--version" };
+        for (uint32_t form = 0; form < BUSTER_ARRAY_LENGTH(probes); form += 1)
+        {
+            char name[64];
+            snprintf(name, sizeof(name), "version_probe_%u", form);
+            ForeignTestPath output;
+            ForeignTestPath errors;
+            snprintf(output, sizeof(output), "%s/fdriver_%s.out", directory, name);
+            snprintf(errors, sizeof(errors), "%s/fdriver_%s.err", directory, name);
+            char* arguments[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)probes[form], 0 };
+            const int status = object_test_run(arguments, output, errors);
+            const String8 printed = foreign_test_read(arena, output);
+            foreign_test_expect(tally, status == 0 && printed.pointer != 0 && foreign_driver_test_contains(printed, "GNU ld-compatible"),
+                                "the version probe prints GNU ld-compatible and exits 0", name);
+        }
+    }
+
     {
         // #5037's diagnostics: a TLS mismatch names the symbol, both inputs and the defining section; a
         // reference into a discarded COMDAT section names the symbol, the referencing section and input,
@@ -6632,6 +6788,66 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                                 restored_image.valid && executable_test_section(&restored_image, ".eh_frame_hdr") != 0,
                             "--no-eh-frame-hdr suppresses .eh_frame_hdr, --eh-frame-hdr last restores it", "eh_frame_hdr");
     }
+    {
+        // -b binary (#5034): the blob is embedded as a synthetic object whose _binary_ symbols carry its
+        // size absolute and its bounds in .data; an unknown format is refused by name.
+        ForeignTestPath blob;
+        snprintf(blob, sizeof(blob), "%s/fdriver_blob.bin", directory);
+        static const char blob_bytes[] = "AB\0\1hello";
+        const bool written = foreign_test_write(blob, blob_bytes, sizeof(blob_bytes) - 1);
+        foreign_test_expect(tally, written, "write binary-embed fixture", 0);
+        if (written)
+        {
+            ForeignTestPath library;
+            ForeignTestPath output;
+            ForeignTestPath errors;
+            snprintf(library, sizeof(library), "%s/fdriver_blob.so", directory);
+            snprintf(output, sizeof(output), "%s/fdriver_blob.out", directory);
+            snprintf(errors, sizeof(errors), "%s/fdriver_blob.err", directory);
+            char* arguments[] = {
+                (char*)"/proc/self/exe",
+                (char*)"link-foreign",
+                (char*)"-shared",
+                (char*)"-b",
+                (char*)"binary",
+                (char*)"-o",
+                library,
+                blob,
+                0,
+            };
+            const bool linked = object_test_run(arguments, output, errors) == 0;
+            const String8 bytes = linked ? foreign_test_read(arena, library) : (String8){ 0 };
+            const ExecutableTestImage image = executable_test_image_of(bytes, ET_DYN);
+            const Elf64_Shdr* dynsym = image.valid ? executable_test_section(&image, ".dynsym") : 0;
+            const Elf64_Shdr* dynstr = image.valid ? executable_test_section(&image, ".dynstr") : 0;
+            const uint64_t count = dynsym != 0 && dynsym->sh_entsize == sizeof(Elf64_Sym) ? dynsym->sh_size / sizeof(Elf64_Sym) : 0;
+            bool start = false;
+            bool size = false;
+            for (uint64_t i = 0; dynstr != 0 && i < count; i += 1)
+            {
+                Elf64_Sym symbol;
+                memcpy(&symbol, bytes.pointer + dynsym->sh_offset + i * sizeof(symbol), sizeof(symbol));
+                const char* text = symbol.st_name < dynstr->sh_size ? bytes.pointer + dynstr->sh_offset + symbol.st_name : "";
+                const uint64_t length = strlen(text);
+                const uint64_t start_suffix = strlen("_fdriver_blob_bin_start");
+                const uint64_t size_suffix = strlen("_fdriver_blob_bin_size");
+                start = start || (length >= start_suffix && strcmp(text + length - start_suffix, "_fdriver_blob_bin_start") == 0);
+                size = size || (length >= size_suffix && strcmp(text + length - size_suffix, "_fdriver_blob_bin_size") == 0 && symbol.st_shndx == SHN_ABS &&
+                                symbol.st_value == sizeof(blob_bytes) - 1);
+            }
+            foreign_test_expect(tally, linked && start && size,
+                                "-b binary embeds the blob with _binary_ start and absolute size symbols", "binary_embed");
+            char* bad[] = {
+                (char*)"-b",
+                (char*)"nosuchformat",
+                blob,
+            };
+            const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "binary_bad_format", bad, BUSTER_ARRAY_LENGTH(bad), arena);
+            foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "invalid input option: -b"),
+                                "an unknown -b format is refused by name", diagnostic.pointer);
+        }
+    }
+
     {
         // -b binary (#5034): the blob is embedded as a synthetic object whose _binary_ symbols carry its
         // size absolute and its bounds in .data; an unknown format is refused by name.
@@ -7047,6 +7263,7 @@ static bool foreign_driver_test(const char* directory, Arena* arena, bool cross_
         foreign_driver_test_exit(&tally, directory, &files, arena);
         foreign_driver_test_strings(&tally, directory, &files, arena);
         foreign_driver_test_dynamic(&tally, directory, &files, arena, system, runtime.loader_path);
+        foreign_driver_test_preinit(&tally, directory, &files, arena);
         foreign_driver_test_shared_ifunc(&tally, directory, &files, arena);
         foreign_driver_test_warnings(&tally, directory, &files, arena);
         foreign_driver_test_single_dash(&tally, directory, &files, arena);

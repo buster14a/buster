@@ -859,6 +859,7 @@ static const uint32_t executable_section_types[EXECUTABLE_SECTION_COUNT] = {
     [EXECUTABLE_SECTION_PLT_GOT] = SHT_PROGBITS,
     [EXECUTABLE_SECTION_TDATA] = SHT_PROGBITS,
     [EXECUTABLE_SECTION_TBSS] = SHT_NOBITS,
+    [EXECUTABLE_SECTION_PREINIT_ARRAY] = SHT_PREINIT_ARRAY,
     [EXECUTABLE_SECTION_INIT_ARRAY] = SHT_INIT_ARRAY,
     [EXECUTABLE_SECTION_FINI_ARRAY] = SHT_FINI_ARRAY,
     [EXECUTABLE_SECTION_DATA_RELRO] = SHT_PROGBITS,
@@ -916,6 +917,7 @@ static const uint64_t executable_section_flags[EXECUTABLE_SECTION_COUNT] = {
     [EXECUTABLE_SECTION_PLT_GOT] = SHF_ALLOC | SHF_EXECINSTR,
     [EXECUTABLE_SECTION_TDATA] = SHF_ALLOC | SHF_WRITE | SHF_TLS,
     [EXECUTABLE_SECTION_TBSS] = SHF_ALLOC | SHF_WRITE | SHF_TLS,
+    [EXECUTABLE_SECTION_PREINIT_ARRAY] = SHF_ALLOC | SHF_WRITE,
     [EXECUTABLE_SECTION_INIT_ARRAY] = SHF_ALLOC | SHF_WRITE,
     [EXECUTABLE_SECTION_FINI_ARRAY] = SHF_ALLOC | SHF_WRITE,
     [EXECUTABLE_SECTION_DATA_RELRO] = SHF_ALLOC | SHF_WRITE,
@@ -956,6 +958,7 @@ static const uint64_t executable_section_entry_bytes[EXECUTABLE_SECTION_COUNT] =
     [EXECUTABLE_SECTION_RELR_DYN] = sizeof(uint64_t),
     [EXECUTABLE_SECTION_RELA_IPLT] = sizeof(Elf64_Rela),
     [EXECUTABLE_SECTION_PLT_GOT] = BUSTER_EXECUTABLE_STUB_BYTES,
+    [EXECUTABLE_SECTION_PREINIT_ARRAY] = 8,
     [EXECUTABLE_SECTION_INIT_ARRAY] = 8,
     [EXECUTABLE_SECTION_FINI_ARRAY] = 8,
     [EXECUTABLE_SECTION_DYNAMIC] = sizeof(Elf64_Dyn),
@@ -1057,6 +1060,7 @@ static const uint8_t executable_linker_before[EXECUTABLE_SECTION_COUNT] = {
     [EXECUTABLE_SECTION_PLT_GOT] = BUSTER_LINK_CLASS_TDATA,
     [EXECUTABLE_SECTION_TDATA] = BUSTER_LINK_CLASS_COUNT,
     [EXECUTABLE_SECTION_TBSS] = BUSTER_LINK_CLASS_COUNT,
+    [EXECUTABLE_SECTION_PREINIT_ARRAY] = BUSTER_LINK_CLASS_COUNT,
     [EXECUTABLE_SECTION_INIT_ARRAY] = BUSTER_LINK_CLASS_COUNT,
     [EXECUTABLE_SECTION_FINI_ARRAY] = BUSTER_LINK_CLASS_COUNT,
     [EXECUTABLE_SECTION_DATA_RELRO] = BUSTER_LINK_CLASS_COUNT,
@@ -1105,6 +1109,7 @@ static const uint8_t executable_class_sections[BUSTER_LINK_CLASS_COUNT] = {
     [BUSTER_LINK_CLASS_DATA] = EXECUTABLE_SECTION_DATA,
     [BUSTER_LINK_CLASS_BSS] = EXECUTABLE_SECTION_BSS,
     [BUSTER_LINK_CLASS_EXCEPT_TABLE] = EXECUTABLE_SECTION_RODATA,
+    [BUSTER_LINK_CLASS_PREINIT_ARRAY] = EXECUTABLE_SECTION_PREINIT_ARRAY,
 };
 
 static const uint8_t executable_crt_class_sections[BUSTER_LINK_CLASS_COUNT] = {
@@ -1123,6 +1128,7 @@ static const uint8_t executable_crt_class_sections[BUSTER_LINK_CLASS_COUNT] = {
     [BUSTER_LINK_CLASS_DATA] = EXECUTABLE_SECTION_DATA,
     [BUSTER_LINK_CLASS_BSS] = EXECUTABLE_SECTION_BSS,
     [BUSTER_LINK_CLASS_EXCEPT_TABLE] = EXECUTABLE_SECTION_RODATA,
+    [BUSTER_LINK_CLASS_PREINIT_ARRAY] = EXECUTABLE_SECTION_PREINIT_ARRAY,
 };
 
 static uint8_t executable_class_section(uint8_t class, bool crt)
@@ -1216,6 +1222,7 @@ static const uint8_t executable_class_flags[2][16] = {
         [BUSTER_LINK_CLASS_DATA] = BUSTER_EXECUTABLE_CLASS_PLAIN,
         [BUSTER_LINK_CLASS_BSS] = BUSTER_EXECUTABLE_CLASS_PLAIN | BUSTER_EXECUTABLE_CLASS_ZERO_FILL,
         [BUSTER_LINK_CLASS_EXCEPT_TABLE] = BUSTER_EXECUTABLE_CLASS_PLAIN,
+        [BUSTER_LINK_CLASS_PREINIT_ARRAY] = BUSTER_EXECUTABLE_CLASS_ENTRIES,
     },
     {
         [BUSTER_LINK_CLASS_RODATA] = BUSTER_EXECUTABLE_CLASS_PLAIN,
@@ -1232,6 +1239,7 @@ static const uint8_t executable_class_flags[2][16] = {
         [BUSTER_LINK_CLASS_DATA] = BUSTER_EXECUTABLE_CLASS_PLAIN,
         [BUSTER_LINK_CLASS_BSS] = BUSTER_EXECUTABLE_CLASS_PLAIN | BUSTER_EXECUTABLE_CLASS_ZERO_FILL,
         [BUSTER_LINK_CLASS_EXCEPT_TABLE] = BUSTER_EXECUTABLE_CLASS_PLAIN,
+        [BUSTER_LINK_CLASS_PREINIT_ARRAY] = BUSTER_EXECUTABLE_CLASS_ENTRIES,
     },
 };
 
@@ -1242,6 +1250,7 @@ static const uint8_t executable_class_least_log2[16] = {
     [BUSTER_LINK_CLASS_TEXT] = BUSTER_EXECUTABLE_FUNCTION_ALIGNMENT_LOG2,
     [BUSTER_LINK_CLASS_INIT_ARRAY] = BUSTER_EXECUTABLE_ENTRY_ALIGNMENT_LOG2,
     [BUSTER_LINK_CLASS_FINI_ARRAY] = BUSTER_EXECUTABLE_ENTRY_ALIGNMENT_LOG2,
+    [BUSTER_LINK_CLASS_PREINIT_ARRAY] = BUSTER_EXECUTABLE_ENTRY_ALIGNMENT_LOG2,
 };
 
 static const uint8_t executable_class_most_log2[16] = {
@@ -1252,6 +1261,7 @@ static const uint8_t executable_class_most_log2[16] = {
     [BUSTER_LINK_CLASS_TBSS] = BUSTER_EXECUTABLE_MAX_ALIGNMENT_LOG2,
     [BUSTER_LINK_CLASS_INIT_ARRAY] = BUSTER_EXECUTABLE_ENTRY_ALIGNMENT_LOG2,
     [BUSTER_LINK_CLASS_FINI_ARRAY] = BUSTER_EXECUTABLE_ENTRY_ALIGNMENT_LOG2,
+    [BUSTER_LINK_CLASS_PREINIT_ARRAY] = BUSTER_EXECUTABLE_ENTRY_ALIGNMENT_LOG2,
     [BUSTER_LINK_CLASS_DATA_RELRO] = BUSTER_EXECUTABLE_MAX_ALIGNMENT_LOG2,
     [BUSTER_LINK_CLASS_DATA] = BUSTER_EXECUTABLE_MAX_ALIGNMENT_LOG2,
     [BUSTER_LINK_CLASS_BSS] = BUSTER_EXECUTABLE_MAX_ALIGNMENT_LOG2,
@@ -1276,6 +1286,7 @@ static const uint8_t executable_class_last_bucket[16] = {
     [BUSTER_LINK_CLASS_DATA] = BUSTER_EXECUTABLE_CLASS_LAST_BUCKET(BUSTER_LINK_CLASS_DATA),
     [BUSTER_LINK_CLASS_BSS] = BUSTER_EXECUTABLE_CLASS_LAST_BUCKET(BUSTER_LINK_CLASS_BSS),
     [BUSTER_LINK_CLASS_EXCEPT_TABLE] = BUSTER_EXECUTABLE_CLASS_LAST_BUCKET(BUSTER_LINK_CLASS_EXCEPT_TABLE),
+    [BUSTER_LINK_CLASS_PREINIT_ARRAY] = BUSTER_EXECUTABLE_CLASS_LAST_BUCKET(BUSTER_LINK_CLASS_PREINIT_ARRAY),
 };
 
 // Whether a class's atoms keep their id order (BUSTER_EXECUTABLE_CLASS_ORDERED).
@@ -1375,7 +1386,7 @@ static ExecutableCause executable_atom_layout_cause(const LinkAtoms* atoms, Atom
     {
         return EXECUTABLE_CAUSE_ATOM_TOO_LARGE;
     }
-    if (class == BUSTER_LINK_CLASS_INIT_ARRAY || class == BUSTER_LINK_CLASS_FINI_ARRAY)
+    if (class == BUSTER_LINK_CLASS_INIT_ARRAY || class == BUSTER_LINK_CLASS_FINI_ARRAY || class == BUSTER_LINK_CLASS_PREINIT_ARRAY)
     {
         *value = alignment_log2 <= BUSTER_LINK_MAX_ALIGNMENT_LOG2 ? 1ull << alignment_log2 : 0;
         *limit = 1ull << BUSTER_EXECUTABLE_ENTRY_ALIGNMENT_LOG2;
@@ -1968,7 +1979,7 @@ static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts*
     layout->has_segment[EXECUTABLE_SEGMENT_RX] = section_bytes[EXECUTABLE_SECTION_TEXT] + section_bytes[EXECUTABLE_SECTION_INIT] + section_bytes[EXECUTABLE_SECTION_FINI] +
                                                      section_bytes[EXECUTABLE_SECTION_PLT_GOT] !=
                                                  0;
-    const bool relro_bytes = section_bytes[EXECUTABLE_SECTION_TDATA] + section_bytes[EXECUTABLE_SECTION_INIT_ARRAY] +
+    const bool relro_bytes = section_bytes[EXECUTABLE_SECTION_TDATA] + section_bytes[EXECUTABLE_SECTION_PREINIT_ARRAY] + section_bytes[EXECUTABLE_SECTION_INIT_ARRAY] +
                              section_bytes[EXECUTABLE_SECTION_FINI_ARRAY] + section_bytes[EXECUTABLE_SECTION_DATA_RELRO] +
                              section_bytes[EXECUTABLE_SECTION_DYNAMIC] + section_bytes[EXECUTABLE_SECTION_GOT] != 0;
     layout->has_segment[EXECUTABLE_SEGMENT_RELRO] = !no_relro && relro_bytes;
@@ -2105,7 +2116,7 @@ static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts*
             cursor += prioritized_bytes[array];
             piece += prioritized_pieces[array];
         }
-        for (uint32_t log2 = BUSTER_EXECUTABLE_PAGE_LOG2 + 1; class != BUSTER_LINK_CLASS_EXCEPT_TABLE && log2-- > 0;)
+        for (uint32_t log2 = BUSTER_EXECUTABLE_PAGE_LOG2 + 1; class != BUSTER_LINK_CLASS_EXCEPT_TABLE && class != BUSTER_LINK_CLASS_PREINIT_ARRAY && log2-- > 0;)
         {
             const uint32_t bucket = executable_bucket(class, log2);
             cursor = bytes[bucket] != 0 ? executable_align(cursor, executable_class_is_ordered(class, crt) ? 1ull << ordered_log2[class] : 1ull << log2) : cursor;
@@ -2134,6 +2145,25 @@ static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts*
             layout->bucket_delta[bucket] = delta;
             cursor += bytes[bucket];
             piece += pieces[bucket];
+        }
+        // PREINIT_ARRAY's class is last but its section sits before .init_array (#5027), so its buckets are placed
+        // with TBSS's (in file order), not at their class above: piece indices must follow file offsets. With no
+        // such atoms every bucket is empty and no piece is taken, as at their class before.
+        if (class == BUSTER_LINK_CLASS_TBSS)
+        {
+            const uint8_t preinit_section = EXECUTABLE_SECTION_PREINIT_ARRAY;
+            uint64_t preinit_cursor = layout->sections[preinit_section].address;
+            const uint64_t preinit_delta = layout->sections[preinit_section].offset - layout->sections[preinit_section].address;
+            for (uint32_t log2 = BUSTER_EXECUTABLE_PAGE_LOG2 + 1; log2-- > 0;)
+            {
+                const uint32_t bucket = executable_bucket(BUSTER_LINK_CLASS_PREINIT_ARRAY, log2);
+                preinit_cursor = bytes[bucket] != 0 ? executable_align(preinit_cursor, 1ull << log2) : preinit_cursor;
+                layout->bucket_address[bucket] = preinit_cursor;
+                layout->bucket_piece[bucket] = piece;
+                layout->bucket_delta[bucket] = preinit_delta;
+                preinit_cursor += bytes[bucket];
+                piece += pieces[bucket];
+            }
         }
         // EXCEPT_TABLE's atoms are in .rodata after STRINGS' (#4891), so their buckets are placed with STRINGS'
         // (in file order), not at their class above: at their class they place nothing. With no such atoms every
@@ -3200,6 +3230,8 @@ struct ExecutableDynamicTotals
     uint64_t runpath_name;
     bool old_dtags;
     bool bind_now;
+    // Whether `-Bsymbolic` was given: DF_SYMBOLIC in DT_FLAGS (#5033).
+    bool symbolic;
     uint32_t flags_1;
     uint64_t got_relative;
     uint64_t got_symbolic;
@@ -3237,6 +3269,7 @@ struct ExecutableDynamicTotals
     bool textrel;
     bool has_init_array;
     bool has_fini_array;
+    bool has_preinit_array;
     bool has_init;
     bool has_fini;
     uint64_t linker_bytes[EXECUTABLE_SECTION_COUNT];
@@ -3505,8 +3538,8 @@ static bool executable_is_tls(const Link* link, SymbolId symbol)
 // its index here), as GNU ld defines them: the init and fini arrays' bounds and the GOT's _GLOBAL_OFFSET_TABLE_ (step
 // 4's executables have them, and a dynamic PIE); .dynamic's address (_DYNAMIC), which binding gives the PIEs; and,
 // which binding gives every executable with the C runtime (runtime_linker_names), including a dynamic PIE, the ELF
-// header's address and the image's start, the preinit array's bounds (where .init_array starts: there is no
-// .preinit_array), the text's end (the RX segment's), the end of the sections with bytes in the file (lld's _edata) and
+// header's address and the image's start, the preinit array's bounds (where .init_array starts, the empty
+// .preinit_array coinciding with it as GNU ld defines them), the text's end (the RX segment's), the end of the sections with bytes in the file (lld's _edata) and
 // .bss's start, and the image's end; and a static executable alone, .rela.iplt's IRELATIVE relocations' bounds. Each
 // name is a row of 32 bytes, zeros after it, which a symbol's name is compared with whole (executable_linker_index).
 #define BUSTER_EXECUTABLE_LINKER_NAME_BYTES 32
@@ -3539,6 +3572,7 @@ _Static_assert(BUSTER_ARRAY_LENGTH(executable_linker_names) == BUSTER_EXECUTABLE
 // The linker's names' values, in the layout's linker_values: once a link, after its layout, all 22 together.
 static void executable_linker_values(ExecutableLayout* layout)
 {
+    const ExecutableSectionLayout* preinit = &layout->sections[EXECUTABLE_SECTION_PREINIT_ARRAY];
     const ExecutableSectionLayout* init = &layout->sections[EXECUTABLE_SECTION_INIT_ARRAY];
     const ExecutableSectionLayout* fini = &layout->sections[EXECUTABLE_SECTION_FINI_ARRAY];
     const ExecutableSectionLayout* irelative = &layout->sections[EXECUTABLE_SECTION_RELA_IPLT];
@@ -3560,8 +3594,8 @@ static void executable_linker_values(ExecutableLayout* layout)
         layout->sections[EXECUTABLE_SECTION_DYNAMIC].address,
         0,
         0,
-        init->address,
-        init->address,
+        preinit->address,
+        preinit->address + preinit->size,
         irelative->address,
         irelative->address + irelative->size,
         text_end,
@@ -4052,7 +4086,7 @@ static bool executable_bound_sections(Link* link, bool crt, Arena* arena, Execut
                 runs |= group->first != atom || note || identifier;
                 // One run must fit one unordered bucket. Keep the first conflicting atom for the diagnostic.
                 const bool conflict = (known && class != group->class) || executable_class_is_ordered(class, crt) ||
-                                      class == BUSTER_LINK_CLASS_INIT_ARRAY || class == BUSTER_LINK_CLASS_FINI_ARRAY ||
+                                      class == BUSTER_LINK_CLASS_INIT_ARRAY || class == BUSTER_LINK_CLASS_FINI_ARRAY || class == BUSTER_LINK_CLASS_PREINIT_ARRAY ||
                                       (class == BUSTER_LINK_CLASS_BSS && executable_bss_oversized(atoms->size[atom]));
                 if (conflict && result->error == EXECUTABLE_ERROR_NONE)
                 {
@@ -4405,6 +4439,7 @@ static const uint8_t executable_written_classes[64] __attribute__((aligned(64)))
     [BUSTER_LINK_CLASS_TDATA] = 1,
     [BUSTER_LINK_CLASS_INIT_ARRAY] = 1,
     [BUSTER_LINK_CLASS_FINI_ARRAY] = 1,
+    [BUSTER_LINK_CLASS_PREINIT_ARRAY] = 1,
     [BUSTER_LINK_CLASS_DATA_RELRO] = 1,
     [BUSTER_LINK_CLASS_DATA] = 1,
 };
@@ -5858,7 +5893,7 @@ static void executable_check_relocations(const Link* link, const ExecutableShare
 // DT_DEBUG (an executable's), the relocations' (.rela.dyn's, a static PIE's IRELATIVE ones among them, then .relr.dyn's), the
 // symbols' and strings', DT_GNU_HASH, the init and fini arrays', DT_INIT and DT_FINI, the versions', and DT_NULL. With
 // `entries` 0, only how many; otherwise their values from the layout, and DT_INIT's and DT_FINI's addresses.
-#define BUSTER_EXECUTABLE_MAX_DYNAMIC_ENTRIES 30
+#define BUSTER_EXECUTABLE_MAX_DYNAMIC_ENTRIES 32
 
 static uint32_t executable_dynamic_entries(const ExecutableLayout* layout, const ExecutableDynamicTotals* totals, uint64_t init, uint64_t fini, Elf64_Dyn* entries)
 {
@@ -5874,6 +5909,7 @@ static uint32_t executable_dynamic_entries(const ExecutableLayout* layout, const
     const uint64_t gnu_hash = sections != 0 ? base + sections[EXECUTABLE_SECTION_GNU_HASH].address : 0;
     const uint64_t versym = sections != 0 ? base + sections[EXECUTABLE_SECTION_VERSYM].address : 0;
     const uint64_t verneed = sections != 0 ? base + sections[EXECUTABLE_SECTION_VERNEED].address : 0;
+    const ExecutableSectionLayout* preinit_array = sections != 0 ? &sections[EXECUTABLE_SECTION_PREINIT_ARRAY] : 0;
     const uint64_t verdef = sections != 0 ? base + sections[EXECUTABLE_SECTION_VERDEF].address : 0;
     const ExecutableSectionLayout* init_array = sections != 0 ? &sections[EXECUTABLE_SECTION_INIT_ARRAY] : 0;
     const ExecutableSectionLayout* fini_array = sections != 0 ? &sections[EXECUTABLE_SECTION_FINI_ARRAY] : 0;
@@ -5881,8 +5917,8 @@ static uint32_t executable_dynamic_entries(const ExecutableLayout* layout, const
         { .d_tag = totals->soname_name != 0 ? DT_SONAME : DT_NULL, .d_un.d_val = totals->soname_name },
         { .d_tag = totals->runpath_name != 0 ? (totals->old_dtags ? DT_RPATH : DT_RUNPATH) : DT_NULL, .d_un.d_val = totals->runpath_name },
         { .d_tag = totals->bind_now ? DT_BIND_NOW : DT_NULL, .d_un.d_val = 0 },
-        { .d_tag = totals->static_tls || totals->bind_now || totals->textrel ? DT_FLAGS : DT_NULL,
-          .d_un.d_val = (totals->static_tls ? DF_STATIC_TLS : 0) | (totals->bind_now ? DF_BIND_NOW : 0) | (totals->textrel ? DF_TEXTREL : 0) },
+        { .d_tag = totals->static_tls || totals->bind_now || totals->textrel || totals->symbolic ? DT_FLAGS : DT_NULL,
+          .d_un.d_val = (totals->static_tls ? DF_STATIC_TLS : 0) | (totals->bind_now ? DF_BIND_NOW : 0) | (totals->textrel ? DF_TEXTREL : 0) | (totals->symbolic ? DF_SYMBOLIC : 0) },
         { .d_tag = totals->textrel ? DT_TEXTREL : DT_NULL, .d_un.d_val = 0 },
         { .d_tag = totals->flags_1 != 0 || totals->pie ? DT_FLAGS_1 : DT_NULL,
           .d_un.d_val = totals->flags_1 | (totals->pie ? DF_1_PIE | (totals->bind_now ? DF_1_NOW : 0) : 0) },
@@ -5899,6 +5935,8 @@ static uint32_t executable_dynamic_entries(const ExecutableLayout* layout, const
         { .d_tag = DT_STRTAB, .d_un.d_ptr = dynstr },
         { .d_tag = DT_STRSZ, .d_un.d_val = totals->linker_bytes[EXECUTABLE_SECTION_DYNSTR] },
         { .d_tag = DT_GNU_HASH, .d_un.d_ptr = gnu_hash },
+        { .d_tag = totals->has_preinit_array ? DT_PREINIT_ARRAY : DT_NULL, .d_un.d_ptr = preinit_array != 0 ? base + preinit_array->address : 0 },
+        { .d_tag = totals->has_preinit_array ? DT_PREINIT_ARRAYSZ : DT_NULL, .d_un.d_val = preinit_array != 0 ? preinit_array->size : 0 },
         { .d_tag = totals->has_init_array ? DT_INIT_ARRAY : DT_NULL, .d_un.d_ptr = init_array != 0 ? base + init_array->address : 0 },
         { .d_tag = totals->has_init_array ? DT_INIT_ARRAYSZ : DT_NULL, .d_un.d_val = init_array != 0 ? init_array->size : 0 },
         { .d_tag = totals->has_fini_array ? DT_FINI_ARRAY : DT_NULL, .d_un.d_ptr = fini_array != 0 ? base + fini_array->address : 0 },
@@ -6078,6 +6116,7 @@ static void executable_dynamic_totals(const Link* link, const ExecutableShared* 
         totals->irelatives += shared->ifuncs ? counts->irelatives : 0;
         totals->has_init_array = totals->has_init_array || shared->counts[lane].bytes[executable_bucket(BUSTER_LINK_CLASS_INIT_ARRAY, BUSTER_EXECUTABLE_ENTRY_ALIGNMENT_LOG2)] != 0;
         totals->has_fini_array = totals->has_fini_array || shared->counts[lane].bytes[executable_bucket(BUSTER_LINK_CLASS_FINI_ARRAY, BUSTER_EXECUTABLE_ENTRY_ALIGNMENT_LOG2)] != 0;
+        totals->has_preinit_array = totals->has_preinit_array || shared->counts[lane].bytes[executable_bucket(BUSTER_LINK_CLASS_PREINIT_ARRAY, BUSTER_EXECUTABLE_ENTRY_ALIGNMENT_LOG2)] != 0;
     }
     uint64_t version_name_bytes = 0;
     for (uint32_t v = 0; v < dynamic->version_count; v += 1)
@@ -6115,6 +6154,7 @@ static void executable_dynamic_totals(const Link* link, const ExecutableShared* 
     totals->runpath_name = dynamic->runpath.pointer != NULL ? runpath : 0;
     totals->old_dtags = dynamic->old_dtags;
     totals->bind_now = dynamic->bind_now;
+    totals->symbolic = dynamic->symbolic;
     totals->version_names = runpath + (dynamic->runpath.pointer != NULL ? dynamic->runpath.length + 1 : 0);
     totals->version_defs = dynamic->version_def_count;
     totals->version_name_bytes = version_name_bytes;
@@ -11962,7 +12002,7 @@ static uint64_t executable_script_class_flags(uint8_t atom_class)
         result = SHF_ALLOC;
     }
     else if (atom_class == BUSTER_LINK_CLASS_DATA || atom_class == BUSTER_LINK_CLASS_BSS || atom_class == BUSTER_LINK_CLASS_TDATA ||
-             atom_class == BUSTER_LINK_CLASS_INIT_ARRAY || atom_class == BUSTER_LINK_CLASS_FINI_ARRAY)
+             atom_class == BUSTER_LINK_CLASS_INIT_ARRAY || atom_class == BUSTER_LINK_CLASS_FINI_ARRAY || atom_class == BUSTER_LINK_CLASS_PREINIT_ARRAY)
     {
         result = SHF_ALLOC | SHF_WRITE;
     }
