@@ -1351,16 +1351,17 @@ static bool executable_bss_oversized(uint64_t size)
 // bucket's, or a note bucket's (#5029).
 static uint32_t executable_bucket_alignment(uint32_t bucket)
 {
+    const uint32_t within = bucket % BUSTER_EXECUTABLE_BUCKET_STRIDE;
+    uint32_t alignment = within == BUSTER_EXECUTABLE_ALIGNMENTS ? BUSTER_EXECUTABLE_MAX_ALIGNMENT_LOG2 : BUSTER_EXECUTABLE_PAGE_LOG2 - within;
     if (bucket >= BUSTER_EXECUTABLE_NORMAL_BUCKETS && bucket < BUSTER_EXECUTABLE_NORMAL_BUCKETS + BUSTER_EXECUTABLE_ALIGNMENTS)
     {
-        return BUSTER_EXECUTABLE_PAGE_LOG2 - (bucket - BUSTER_EXECUTABLE_NORMAL_BUCKETS);
+        alignment = BUSTER_EXECUTABLE_PAGE_LOG2 - (bucket - BUSTER_EXECUTABLE_NORMAL_BUCKETS);
     }
-    if (bucket >= BUSTER_EXECUTABLE_NOTE_BUCKETS)
+    else if (bucket >= BUSTER_EXECUTABLE_NOTE_BUCKETS)
     {
-        return BUSTER_EXECUTABLE_PAGE_LOG2 - (bucket - BUSTER_EXECUTABLE_NOTE_BUCKETS);
+        alignment = BUSTER_EXECUTABLE_PAGE_LOG2 - (bucket - BUSTER_EXECUTABLE_NOTE_BUCKETS);
     }
-    const uint32_t within = bucket % BUSTER_EXECUTABLE_BUCKET_STRIDE;
-    return within == BUSTER_EXECUTABLE_ALIGNMENTS ? BUSTER_EXECUTABLE_MAX_ALIGNMENT_LOG2 : BUSTER_EXECUTABLE_PAGE_LOG2 - within;
+    return alignment;
 }
 
 static uint32_t executable_bucket_for(uint8_t class, uint32_t alignment_log2, uint64_t size)
@@ -1386,27 +1387,31 @@ static ExecutableCause executable_atom_layout_cause(const LinkAtoms* atoms, Atom
     const uint8_t class = atoms->class[atom];
     const uint64_t size = atoms->size[atom];
     const uint32_t alignment_log2 = atoms->alignment_log2[atom];
+    ExecutableCause cause = EXECUTABLE_CAUSE_ATOM_TOO_LARGE;
     *value = size;
     *limit = executable_atom_limit(class);
     if (size > *limit)
     {
-        return EXECUTABLE_CAUSE_ATOM_TOO_LARGE;
     }
-    if (class == BUSTER_LINK_CLASS_INIT_ARRAY || class == BUSTER_LINK_CLASS_FINI_ARRAY || class == BUSTER_LINK_CLASS_PREINIT_ARRAY)
+    else if (class == BUSTER_LINK_CLASS_INIT_ARRAY || class == BUSTER_LINK_CLASS_FINI_ARRAY || class == BUSTER_LINK_CLASS_PREINIT_ARRAY)
     {
         *value = alignment_log2 <= BUSTER_LINK_MAX_ALIGNMENT_LOG2 ? 1ull << alignment_log2 : 0;
         *limit = 1ull << BUSTER_EXECUTABLE_ENTRY_ALIGNMENT_LOG2;
-        return EXECUTABLE_CAUSE_ATOM_ARRAY_ENTRY;
+        cause = EXECUTABLE_CAUSE_ATOM_ARRAY_ENTRY;
     }
-    if (executable_class_section(class, crt) == EXECUTABLE_SECTION_COUNT)
+    else if (executable_class_section(class, crt) == EXECUTABLE_SECTION_COUNT)
     {
         *value = class;
         *limit = BUSTER_LINK_CLASS_COUNT;
-        return EXECUTABLE_CAUSE_ATOM_CLASS;
+        cause = EXECUTABLE_CAUSE_ATOM_CLASS;
     }
-    *value = alignment_log2 <= BUSTER_LINK_MAX_ALIGNMENT_LOG2 ? 1ull << alignment_log2 : 0;
-    *limit = 1ull << BUSTER_EXECUTABLE_MAX_ALIGNMENT_LOG2;
-    return EXECUTABLE_CAUSE_ATOM_ALIGNMENT;
+    else
+    {
+        *value = alignment_log2 <= BUSTER_LINK_MAX_ALIGNMENT_LOG2 ? 1ull << alignment_log2 : 0;
+        *limit = 1ull << BUSTER_EXECUTABLE_MAX_ALIGNMENT_LOG2;
+        cause = EXECUTABLE_CAUSE_ATOM_ALIGNMENT;
+    }
+    return cause;
 }
 
 // Whether an atom's bytes go in the file, from its class and size: it has some, and isn't zero-fill.
@@ -6620,6 +6625,7 @@ static void executable_write_stub(uint8_t* stubs, const ExecutableLayout* layout
 // nothing.
 static void executable_check_far(const Link* link, ExecutableShared* shared, const ExecutableLayout* layout, ExecutableLaneError* error)
 {
+    bool failed = false;
     for (SymbolId symbol = 1; symbol < link->symbols.count; symbol += 1)
     {
         if (link->symbols.source[symbol] == BUSTER_LINK_SOURCE_ABSOLUTE)
@@ -6636,10 +6642,10 @@ static void executable_check_far(const Link* link, ExecutableShared* shared, con
     // it mid-write and leave a partial output. Wide and GOT-mediated fields hold the full value.
     if (shared->far_absolutes)
     {
-        for (AtomId atom = 1; atom < link->atoms.count; atom += 1)
+        for (AtomId atom = 1; atom < link->atoms.count && !failed; atom += 1)
         {
             const FixupId begin = link->atoms.fixup_begin[atom];
-            for (FixupId fixup = begin; fixup < begin + link->atoms.fixup_count[atom]; fixup += 1)
+            for (FixupId fixup = begin; fixup < begin + link->atoms.fixup_count[atom] && !failed; fixup += 1)
             {
                 const SymbolId target = link->fixups.target[fixup];
                 if (link->symbols.source[target] != BUSTER_LINK_SOURCE_ABSOLUTE || shared->far_addresses[target] == 0)
@@ -6694,51 +6700,53 @@ static void executable_check_far(const Link* link, ExecutableShared* shared, con
                 if (narrow && value + half > limit)
                 {
                     executable_lane_fail_detail(error, EXECUTABLE_ERROR_FIXUP, EXECUTABLE_CAUSE_NONE, value, limit, atom, target, fixup);
-                    return;
+                    failed = true;
                 }
             }
         }
     }
-    if (layout->image_size < BUSTER_EXECUTABLE_MAX_ADDRESS)
+    if (!failed && layout->image_size >= BUSTER_EXECUTABLE_MAX_ADDRESS)
     {
-        return;
-    }
-    const LinkAtoms* atoms = &link->atoms;
-    const LinkSymbols* symbols = &link->symbols;
-    for (AtomId atom = 1; atom < atoms->count; atom += 1)
-    {
-        const FixupId begin = atoms->fixup_begin[atom];
-        for (FixupId fixup = begin; fixup < begin + atoms->fixup_count[atom]; fixup += 1)
+        const LinkAtoms* atoms = &link->atoms;
+        const LinkSymbols* symbols = &link->symbols;
+        for (AtomId atom = 1; atom < atoms->count && !failed; atom += 1)
         {
-            const SymbolId target = link->fixups.target[fixup];
-            const AtomId target_atom = symbols->atom[target];
-            const uint8_t source = symbols->source[target];
-            uint64_t address = 0;
-            bool named = false;
-            if (target_atom != 0 && !link_class_is_tls(atoms->class[target_atom]))
+            const FixupId begin = atoms->fixup_begin[atom];
+            for (FixupId fixup = begin; fixup < begin + atoms->fixup_count[atom] && !failed; fixup += 1)
             {
-                address = layout->base + atoms->address[target_atom] + symbols->value[target];
-                named = true;
+                const SymbolId target = link->fixups.target[fixup];
+                const AtomId target_atom = symbols->atom[target];
+                const uint8_t source = symbols->source[target];
+                uint64_t address = 0;
+                bool named = false;
+                if (target_atom != 0 && !link_class_is_tls(atoms->class[target_atom]))
+                {
+                    address = layout->base + atoms->address[target_atom] + symbols->value[target];
+                    named = true;
+                }
+                else if (target_atom == 0 && source == BUSTER_LINK_SOURCE_LINKER)
+                {
+                    uint64_t value = 0;
+                    named = executable_linker_value(link, layout, target, &value);
+                    address = layout->base + value;
+                }
+                if (!named || address <= (uint64_t)INT32_MAX)
+                {
+                    continue;
+                }
+                const uint8_t kind = link->fixups.kind[fixup] & BUSTER_LINK_FIXUP_KIND;
+                const bool got_kind = kind == BUSTER_LINK_FIXUP_CALL_GOT || kind == BUSTER_LINK_FIXUP_LOAD_GOT || kind == BUSTER_LINK_FIXUP_GOTPCREL || kind == BUSTER_LINK_FIXUP_GOTTPOFF ||
+                                      kind == BUSTER_LINK_FIXUP_GOTPC32 || kind == BUSTER_LINK_FIXUP_GOT64 || kind == BUSTER_LINK_FIXUP_GOTPC64;
+                if (got_kind && symbols->got_slot[target] == 0 && !executable_is_got_base(link, target))
+                {
+                    executable_lane_fail_detail(error, EXECUTABLE_ERROR_LAYOUT, EXECUTABLE_CAUSE_FAR_GOT, address, INT32_MAX, target_atom, target, fixup);
+                    failed = true;
+                }
+                else
+                {
+                    shared->far_addresses[target] = address;
+                }
             }
-            else if (target_atom == 0 && source == BUSTER_LINK_SOURCE_LINKER)
-            {
-                uint64_t value = 0;
-                named = executable_linker_value(link, layout, target, &value);
-                address = layout->base + value;
-            }
-            if (!named || address <= (uint64_t)INT32_MAX)
-            {
-                continue;
-            }
-            const uint8_t kind = link->fixups.kind[fixup] & BUSTER_LINK_FIXUP_KIND;
-            const bool got_kind = kind == BUSTER_LINK_FIXUP_CALL_GOT || kind == BUSTER_LINK_FIXUP_LOAD_GOT || kind == BUSTER_LINK_FIXUP_GOTPCREL || kind == BUSTER_LINK_FIXUP_GOTTPOFF ||
-                                  kind == BUSTER_LINK_FIXUP_GOTPC32 || kind == BUSTER_LINK_FIXUP_GOT64 || kind == BUSTER_LINK_FIXUP_GOTPC64;
-            if (got_kind && symbols->got_slot[target] == 0 && !executable_is_got_base(link, target))
-            {
-                executable_lane_fail_detail(error, EXECUTABLE_ERROR_LAYOUT, EXECUTABLE_CAUSE_FAR_GOT, address, INT32_MAX, target_atom, target, fixup);
-                return;
-            }
-            shared->far_addresses[target] = address;
         }
     }
 }
@@ -12828,221 +12836,223 @@ static bool executable_script_place_section(ExecutableScriptLayout* layout, uint
                 result = executable_script_collect(layout, &section->contents[i], 2, &discarded);
             }
         }
-        return result;
     }
-    const uint64_t incoming_dot = layout->dot;
-    ExecutableScriptAtoms* lists = arena_push(layout->arena, sizeof(ExecutableScriptAtoms) * (section->content_count != 0 ? section->content_count : 1), 8);
-    result = lists != NULL;
-    if (result)
+    else
     {
-        memset(lists, 0, sizeof(ExecutableScriptAtoms) * (section->content_count != 0 ? section->content_count : 1));
-    }
-    uint64_t max_align = 1;
-    uint64_t flags = 0;
-    bool any_progbits = false;
-    bool has_data = false;
-    bool uniform = true;
-    bool seen_atom = false;
-    uint32_t uniform_type = SHT_PROGBITS;
-    uint64_t uniform_entsize = 0;
-    for (uint32_t i = 0; result && i < section->content_count; i += 1)
-    {
-        const LinkerScriptContent* content = &section->contents[i];
-        if (content->kind == BUSTER_LINKER_SCRIPT_CONTENT_INPUT)
+        const uint64_t incoming_dot = layout->dot;
+        ExecutableScriptAtoms* lists = arena_push(layout->arena, sizeof(ExecutableScriptAtoms) * (section->content_count != 0 ? section->content_count : 1), 8);
+        result = lists != NULL;
+        if (result)
         {
-            result = executable_script_collect(layout, content, 1, &lists[i]);
-            for (uint32_t a = 0; result && a < lists[i].count; a += 1)
+            memset(lists, 0, sizeof(ExecutableScriptAtoms) * (section->content_count != 0 ? section->content_count : 1));
+        }
+        uint64_t max_align = 1;
+        uint64_t flags = 0;
+        bool any_progbits = false;
+        bool has_data = false;
+        bool uniform = true;
+        bool seen_atom = false;
+        uint32_t uniform_type = SHT_PROGBITS;
+        uint64_t uniform_entsize = 0;
+        for (uint32_t i = 0; result && i < section->content_count; i += 1)
+        {
+            const LinkerScriptContent* content = &section->contents[i];
+            if (content->kind == BUSTER_LINKER_SCRIPT_CONTENT_INPUT)
             {
-                const AtomId atom = lists[i].atoms[a];
-                const uint64_t alignment = 1ull << link->atoms.alignment_log2[atom];
-                max_align = alignment > max_align ? alignment : max_align;
-                flags |= link->atoms.flags[atom] != 0 ? link->atoms.flags[atom] : executable_script_class_flags(link->atoms.class[atom]);
-                if ((executable_script_class_flags(link->atoms.class[atom]) & SHF_ALLOC) != 0)
+                result = executable_script_collect(layout, content, 1, &lists[i]);
+                for (uint32_t a = 0; result && a < lists[i].count; a += 1)
                 {
-                    flags |= SHF_ALLOC;
-                }
-                any_progbits = any_progbits || !executable_script_atom_nobits(link, atom);
-                const uint32_t atom_type = link->atoms.type[atom] != 0 ? link->atoms.type[atom] : SHT_PROGBITS;
-                if (!seen_atom)
-                {
-                    uniform_type = atom_type;
-                    uniform_entsize = link->atoms.entsize[atom];
-                    seen_atom = true;
-                }
-                else if (atom_type != uniform_type || link->atoms.entsize[atom] != uniform_entsize)
-                {
-                    uniform = false;
+                    const AtomId atom = lists[i].atoms[a];
+                    const uint64_t alignment = 1ull << link->atoms.alignment_log2[atom];
+                    max_align = alignment > max_align ? alignment : max_align;
+                    flags |= link->atoms.flags[atom] != 0 ? link->atoms.flags[atom] : executable_script_class_flags(link->atoms.class[atom]);
+                    if ((executable_script_class_flags(link->atoms.class[atom]) & SHF_ALLOC) != 0)
+                    {
+                        flags |= SHF_ALLOC;
+                    }
+                    any_progbits = any_progbits || !executable_script_atom_nobits(link, atom);
+                    const uint32_t atom_type = link->atoms.type[atom] != 0 ? link->atoms.type[atom] : SHT_PROGBITS;
+                    if (!seen_atom)
+                    {
+                        uniform_type = atom_type;
+                        uniform_entsize = link->atoms.entsize[atom];
+                        seen_atom = true;
+                    }
+                    else if (atom_type != uniform_type || link->atoms.entsize[atom] != uniform_entsize)
+                    {
+                        uniform = false;
+                    }
                 }
             }
-        }
-        else if (content->kind == BUSTER_LINKER_SCRIPT_CONTENT_DATA)
-        {
-            any_progbits = true;
-            has_data = true;
-        }
-    }
-    uint64_t vma = layout->dot;
-    if (result && section->address != NULL)
-    {
-        result = executable_script_eval(layout, section->address, layout->dot, 0, &vma);
-    }
-    uint64_t section_align = max_align;
-    if (result && section->align != NULL)
-    {
-        uint64_t wanted = 0;
-        result = executable_script_eval(layout, section->align, vma, 0, &wanted);
-        section_align = wanted > section_align ? wanted : section_align;
-        result = result && executable_script_align_up(vma, wanted, &vma);
-    }
-    if (result && section->address == NULL)
-    {
-        result = executable_script_align_up(vma, max_align, &vma);
-        if (!result)
-        {
-            executable_script_fail(layout, EXECUTABLE_ERROR_LAYOUT, 0, 0, 0);
-        }
-    }
-    out->vma = vma;
-    out->align = section_align;
-    uint64_t lma = vma;
-    if (result && section->at != NULL)
-    {
-        result = executable_script_eval(layout, section->at, vma, 0, &lma);
-    }
-    else if (result)
-    {
-        lma = vma - layout->last_delta;
-    }
-    if (result && section->at != NULL)
-    {
-        layout->last_delta = vma - lma;
-    }
-    out->lma = lma;
-    layout->dot = vma;
-    uint64_t fill = 0;
-    if (result && section->fill != NULL)
-    {
-        result = executable_script_eval(layout, section->fill, vma, 0, &fill);
-    }
-    for (uint32_t i = 0; result && i < section->content_count; i += 1)
-    {
-        const LinkerScriptContent* content = &section->contents[i];
-        if (content->kind == BUSTER_LINKER_SCRIPT_CONTENT_ASSIGN)
-        {
-            result = executable_script_assign(layout, content->name, content->plus, content->expr);
-        }
-        else if (content->kind == BUSTER_LINKER_SCRIPT_CONTENT_PROVIDE)
-        {
-            result = content->conditional ? executable_script_provide(layout, content->name, content->expr) :
-                                            executable_script_assign(layout, content->name, false, content->expr);
-        }
-        else if (content->kind == BUSTER_LINKER_SCRIPT_CONTENT_INPUT)
-        {
-            for (uint32_t a = 0; result && a < lists[i].count; a += 1)
+            else if (content->kind == BUSTER_LINKER_SCRIPT_CONTENT_DATA)
             {
-                const AtomId atom = lists[i].atoms[a];
-                uint64_t aligned = layout->dot;
-                result = executable_script_align_up(aligned, 1ull << link->atoms.alignment_log2[atom], &aligned);
+                any_progbits = true;
+                has_data = true;
+            }
+        }
+        uint64_t vma = layout->dot;
+        if (result && section->address != NULL)
+        {
+            result = executable_script_eval(layout, section->address, layout->dot, 0, &vma);
+        }
+        uint64_t section_align = max_align;
+        if (result && section->align != NULL)
+        {
+            uint64_t wanted = 0;
+            result = executable_script_eval(layout, section->align, vma, 0, &wanted);
+            section_align = wanted > section_align ? wanted : section_align;
+            result = result && executable_script_align_up(vma, wanted, &vma);
+        }
+        if (result && section->address == NULL)
+        {
+            result = executable_script_align_up(vma, max_align, &vma);
+            if (!result)
+            {
+                executable_script_fail(layout, EXECUTABLE_ERROR_LAYOUT, 0, 0, 0);
+            }
+        }
+        out->vma = vma;
+        out->align = section_align;
+        uint64_t lma = vma;
+        if (result && section->at != NULL)
+        {
+            result = executable_script_eval(layout, section->at, vma, 0, &lma);
+        }
+        else if (result)
+        {
+            lma = vma - layout->last_delta;
+        }
+        if (result && section->at != NULL)
+        {
+            layout->last_delta = vma - lma;
+        }
+        out->lma = lma;
+        layout->dot = vma;
+        uint64_t fill = 0;
+        if (result && section->fill != NULL)
+        {
+            result = executable_script_eval(layout, section->fill, vma, 0, &fill);
+        }
+        for (uint32_t i = 0; result && i < section->content_count; i += 1)
+        {
+            const LinkerScriptContent* content = &section->contents[i];
+            if (content->kind == BUSTER_LINKER_SCRIPT_CONTENT_ASSIGN)
+            {
+                result = executable_script_assign(layout, content->name, content->plus, content->expr);
+            }
+            else if (content->kind == BUSTER_LINKER_SCRIPT_CONTENT_PROVIDE)
+            {
+                result = content->conditional ? executable_script_provide(layout, content->name, content->expr) :
+                                                executable_script_assign(layout, content->name, false, content->expr);
+            }
+            else if (content->kind == BUSTER_LINKER_SCRIPT_CONTENT_INPUT)
+            {
+                for (uint32_t a = 0; result && a < lists[i].count; a += 1)
+                {
+                    const AtomId atom = lists[i].atoms[a];
+                    uint64_t aligned = layout->dot;
+                    result = executable_script_align_up(aligned, 1ull << link->atoms.alignment_log2[atom], &aligned);
+                    if (result)
+                    {
+                        link->atoms.address[atom] = aligned;
+                        const ExecutableScriptPiece piece = {
+                            .offset = aligned - vma,
+                            .size = link->atoms.size[atom],
+                            .fill = fill,
+                            .atom = atom,
+                        };
+                        result = executable_script_append_piece(layout, out, &piece);
+                        layout->dot = aligned + link->atoms.size[atom];
+                    }
+                    else
+                    {
+                        executable_script_fail(layout, EXECUTABLE_ERROR_LAYOUT, 0, 0, atom);
+                    }
+                }
+            }
+            else if (content->kind == BUSTER_LINKER_SCRIPT_CONTENT_DATA)
+            {
+                uint64_t value = 0;
+                result = executable_script_eval(layout, content->expr, layout->dot, 0, &value);
                 if (result)
                 {
-                    link->atoms.address[atom] = aligned;
                     const ExecutableScriptPiece piece = {
-                        .offset = aligned - vma,
-                        .size = link->atoms.size[atom],
+                        .offset = layout->dot - vma,
+                        .size = content->data_size,
+                        .data = value,
                         .fill = fill,
-                        .atom = atom,
+                        .is_data = true,
                     };
                     result = executable_script_append_piece(layout, out, &piece);
-                    layout->dot = aligned + link->atoms.size[atom];
-                }
-                else
-                {
-                    executable_script_fail(layout, EXECUTABLE_ERROR_LAYOUT, 0, 0, atom);
+                    layout->dot += content->data_size;
                 }
             }
-        }
-        else if (content->kind == BUSTER_LINKER_SCRIPT_CONTENT_DATA)
-        {
-            uint64_t value = 0;
-            result = executable_script_eval(layout, content->expr, layout->dot, 0, &value);
-            if (result)
+            else if (content->kind == BUSTER_LINKER_SCRIPT_CONTENT_FILL)
             {
-                const ExecutableScriptPiece piece = {
-                    .offset = layout->dot - vma,
-                    .size = content->data_size,
-                    .data = value,
-                    .fill = fill,
-                    .is_data = true,
-                };
-                result = executable_script_append_piece(layout, out, &piece);
-                layout->dot += content->data_size;
+                result = executable_script_eval(layout, content->expr, layout->dot, 0, &fill);
+            }
+            else if (content->kind == BUSTER_LINKER_SCRIPT_CONTENT_ASSERT)
+            {
+                result = executable_script_assert(layout, content->expr);
             }
         }
-        else if (content->kind == BUSTER_LINKER_SCRIPT_CONTENT_FILL)
+        if (result)
         {
-            result = executable_script_eval(layout, content->expr, layout->dot, 0, &fill);
+            // A generated dynamic section's bytes are not pieces: its size (known before the walk's dot moves
+            // past it, and written again by the tables) advances the dot here, as its contents will occupy.
+            uint64_t generated = executable_script_dyn_size(layout, out->name);
+            if (generated == 0 && !layout->options->no_eh_frame_hdr && layout->eh_frame_hdr_count != 0 && out->name.length == 13 &&
+                memcmp(out->name.pointer, ".eh_frame_hdr", 13) == 0)
+            {
+                generated = BUSTER_EXECUTABLE_EH_FRAME_HDR_BYTES + 8 * (uint64_t)layout->eh_frame_hdr_count;
+            }
+            if (generated != 0)
+            {
+                out->generated = true;
+                layout->dot += generated;
+            }
         }
-        else if (content->kind == BUSTER_LINKER_SCRIPT_CONTENT_ASSERT)
+        if (result)
         {
-            result = executable_script_assert(layout, content->expr);
+            out->size = layout->dot - vma;
+            out->flags = out->piece_count != 0 ? flags | (has_data ? SHF_ALLOC : 0) : (section->address != NULL && vma == 0 ? 0 : SHF_ALLOC);
+            out->alloc = out->piece_count != 0 ? (flags & SHF_ALLOC) != 0 || has_data
+                                               : section->address == NULL || vma != 0;
+            if (section->info)
+            {
+                // (INFO): the inputs' type without the allocatable flag, as GNU ld marks it (its .modinfo is PROGBITS).
+                out->type = uniform && seen_atom && !has_data ? uniform_type : SHT_PROGBITS;
+                out->flags &= ~SHF_ALLOC;
+                out->alloc = false;
+            }
+            else if (out->generated && out->name.length == 13 && memcmp(out->name.pointer, ".eh_frame_hdr", 13) == 0)
+            {
+                // The synthesized header's bytes are written from its dyn_entries buffer, not pieces.
+                out->type = SHT_PROGBITS;
+            }
+            else if (section->noload || out->piece_count == 0)
+            {
+                out->type = out->size != 0 && out->alloc ? SHT_NOBITS : SHT_PROGBITS;
+            }
+            else if (!any_progbits)
+            {
+                out->type = SHT_NOBITS;
+            }
+            else if (uniform && !has_data)
+            {
+                out->type = uniform_type;
+                out->entsize = uniform_entsize;
+            }
+            else
+            {
+                out->type = SHT_PROGBITS;
+            }
         }
-    }
-    if (result)
-    {
-        // A generated dynamic section's bytes are not pieces: its size (known before the walk's dot moves
-        // past it, and written again by the tables) advances the dot here, as its contents will occupy.
-        uint64_t generated = executable_script_dyn_size(layout, out->name);
-        if (generated == 0 && !layout->options->no_eh_frame_hdr && layout->eh_frame_hdr_count != 0 && out->name.length == 13 &&
-            memcmp(out->name.pointer, ".eh_frame_hdr", 13) == 0)
+        if (result && !out->alloc)
         {
-            generated = BUSTER_EXECUTABLE_EH_FRAME_HDR_BYTES + 8 * (uint64_t)layout->eh_frame_hdr_count;
+            // A non-allocatable section does not move the location counter for what follows, as GNU ld leaves it.
+            layout->dot = incoming_dot;
         }
-        if (generated != 0)
-        {
-            out->generated = true;
-            layout->dot += generated;
-        }
-    }
-    if (result)
-    {
-        out->size = layout->dot - vma;
-        out->flags = out->piece_count != 0 ? flags | (has_data ? SHF_ALLOC : 0) : (section->address != NULL && vma == 0 ? 0 : SHF_ALLOC);
-        out->alloc = out->piece_count != 0 ? (flags & SHF_ALLOC) != 0 || has_data
-                                           : section->address == NULL || vma != 0;
-        if (section->info)
-        {
-            // (INFO): the inputs' type without the allocatable flag, as GNU ld marks it (its .modinfo is PROGBITS).
-            out->type = uniform && seen_atom && !has_data ? uniform_type : SHT_PROGBITS;
-            out->flags &= ~SHF_ALLOC;
-            out->alloc = false;
-        }
-        else if (out->generated && out->name.length == 13 && memcmp(out->name.pointer, ".eh_frame_hdr", 13) == 0)
-        {
-            // The synthesized header's bytes are written from its dyn_entries buffer, not pieces.
-            out->type = SHT_PROGBITS;
-        }
-        else if (section->noload || out->piece_count == 0)
-        {
-            out->type = out->size != 0 && out->alloc ? SHT_NOBITS : SHT_PROGBITS;
-        }
-        else if (!any_progbits)
-        {
-            out->type = SHT_NOBITS;
-        }
-        else if (uniform && !has_data)
-        {
-            out->type = uniform_type;
-            out->entsize = uniform_entsize;
-        }
-        else
-        {
-            out->type = SHT_PROGBITS;
-        }
-    }
-    if (result && !out->alloc)
-    {
-        // A non-allocatable section does not move the location counter for what follows, as GNU ld leaves it.
-        layout->dot = incoming_dot;
     }
     return result;
 }
@@ -15812,130 +15822,168 @@ static bool executable_script_write_fill(ExecutableScriptLayout* layout, Executa
 static bool executable_write_scripted(Link* link, const ExecutableOptions* options, ExecutableResult* result)
 {
     bool ok = true;
-    if (lane_index() != 0)
+    if (lane_index() == 0)
     {
-        return true;
-    }
-    *result = (ExecutableResult){ 0 };
-    result->start_time = executable_now();
-    Scratch scratch = scratch_begin(0);
-    ExecutableScriptLayout layout = {
-        .link = link,
-        .options = options,
-        .result = result,
-        .arena = scratch.arena,
-    };
-    if (ok && !options->no_eh_frame_hdr)
-    {
-        // Only a script that names .eh_frame_hdr gets one synthesized (the vDSO's does); other scripted
-        // layouts keep whatever their .eh_frame atoms are, unindexed, as before.
-        const LinkerScript* script = options->script;
-        bool named = false;
-        for (uint32_t i = 0; !named && i < script->item_count; i += 1)
+        *result = (ExecutableResult){ 0 };
+        result->start_time = executable_now();
+        Scratch scratch = scratch_begin(0);
+        ExecutableScriptLayout layout = {
+            .link = link,
+            .options = options,
+            .result = result,
+            .arena = scratch.arena,
+        };
+        if (ok && !options->no_eh_frame_hdr)
         {
-            const LinkerScriptItem* item = &script->items[i];
-            if (item->kind != BUSTER_LINKER_SCRIPT_ITEM_SECTIONS)
+            // Only a script that names .eh_frame_hdr gets one synthesized (the vDSO's does); other scripted
+            // layouts keep whatever their .eh_frame atoms are, unindexed, as before.
+            const LinkerScript* script = options->script;
+            bool named = false;
+            for (uint32_t i = 0; !named && i < script->item_count; i += 1)
             {
-                continue;
+                const LinkerScriptItem* item = &script->items[i];
+                if (item->kind != BUSTER_LINKER_SCRIPT_ITEM_SECTIONS)
+                {
+                    continue;
+                }
+                for (uint32_t t = 0; t < item->stmt_count; t += 1)
+                {
+                    const LinkerScriptStmt* stmt = &item->stmts[t];
+                    named = named || (stmt->kind == BUSTER_LINKER_SCRIPT_STMT_SECTION && stmt->section.name.length == 13 &&
+                                      memcmp(stmt->section.name.pointer, ".eh_frame_hdr", 13) == 0);
+                }
             }
-            for (uint32_t t = 0; t < item->stmt_count; t += 1)
+            if (named)
             {
-                const LinkerScriptStmt* stmt = &item->stmts[t];
-                named = named || (stmt->kind == BUSTER_LINKER_SCRIPT_STMT_SECTION && stmt->section.name.length == 13 &&
-                                  memcmp(stmt->section.name.pointer, ".eh_frame_hdr", 13) == 0);
+                layout.eh_frame_hdr_count = executable_script_eh_frame_hdr_count(&layout);
+                ok = layout.eh_frame_hdr_count != UINT32_MAX;
             }
         }
-        if (named)
+        ok = ok && executable_script_dedup_strings(&layout) && executable_script_walk(&layout) && executable_script_orphans(&layout) && executable_script_flush_late(&layout) && executable_script_rela_sections(&layout) &&
+             executable_script_tables(&layout) && executable_script_rela_fill(&layout) && executable_script_segments(&layout);
+        for (uint32_t i = 0; ok && i < layout.value_count; i += 1)
         {
-            layout.eh_frame_hdr_count = executable_script_eh_frame_hdr_count(&layout);
-            ok = layout.eh_frame_hdr_count != UINT32_MAX;
+            const SymbolId symbol = executable_script_find_symbol(link, layout.values[i].name);
+            if (symbol != 0 && link->symbols.source[symbol] == BUSTER_LINK_SOURCE_ABSOLUTE)
+            {
+                link->symbols.value[symbol] = layout.values[i].value;
+            }
+            else if (symbol != 0 && link->symbols.source[symbol] == BUSTER_LINK_SOURCE_NONE)
+            {
+                // An orphan section's synthesized bound: defined by the layout's orphan placement, filled here.
+                link->symbols.source[symbol] = BUSTER_LINK_SOURCE_ABSOLUTE;
+                link->symbols.value[symbol] = layout.values[i].value;
+            }
         }
-    }
-    ok = ok && executable_script_dedup_strings(&layout) && executable_script_walk(&layout) && executable_script_orphans(&layout) && executable_script_flush_late(&layout) && executable_script_rela_sections(&layout) &&
-         executable_script_tables(&layout) && executable_script_rela_fill(&layout) && executable_script_segments(&layout);
-    for (uint32_t i = 0; ok && i < layout.value_count; i += 1)
-    {
-        const SymbolId symbol = executable_script_find_symbol(link, layout.values[i].name);
-        if (symbol != 0 && link->symbols.source[symbol] == BUSTER_LINK_SOURCE_ABSOLUTE)
+        uint64_t entry_value = 0;
+        if (ok && options->entry == 0 && !(options->dynamic != NULL && options->dynamic->shared))
         {
-            link->symbols.value[symbol] = layout.values[i].value;
+            result->error = EXECUTABLE_ERROR_ENTRY;
+            ok = false;
         }
-        else if (symbol != 0 && link->symbols.source[symbol] == BUSTER_LINK_SOURCE_NONE)
+        else if (ok)
         {
-            // An orphan section's synthesized bound: defined by the layout's orphan placement, filled here.
-            link->symbols.source[symbol] = BUSTER_LINK_SOURCE_ABSOLUTE;
-            link->symbols.value[symbol] = layout.values[i].value;
+            ok = executable_script_symbol_value(&layout, options->entry, &entry_value);
         }
-    }
-    uint64_t entry_value = 0;
-    if (ok && options->entry == 0 && !(options->dynamic != NULL && options->dynamic->shared))
-    {
-        result->error = EXECUTABLE_ERROR_ENTRY;
-        ok = false;
-    }
-    else if (ok)
-    {
-        ok = executable_script_symbol_value(&layout, options->entry, &entry_value);
-    }
-    uint8_t* symtab = NULL;
-    uint8_t* strtab = NULL;
-    uint8_t* shstrtab = NULL;
-    uint32_t* header_index = NULL;
-    uint32_t* name_offsets = NULL;
-    if (ok)
-    {
-        ok = executable_script_tables_data(&layout, &symtab, &strtab, &shstrtab, &header_index, &name_offsets);
-        ok = ok && executable_script_dynamic_fill(&layout, header_index);
-        ok = ok && executable_script_eh_frame_hdr_fill(&layout);
-        ok = ok && executable_script_debug_fill(&layout);
-    }
-    const uint32_t symtab_slot = executable_script_section_index(&layout, (String8){ .pointer = (char*)".symtab", .length = 7 });
-    const uint32_t strtab_slot = executable_script_section_index(&layout, (String8){ .pointer = (char*)".strtab", .length = 7 });
-    const uint32_t shstrtab_slot = executable_script_section_index(&layout, (String8){ .pointer = (char*)".shstrtab", .length = 9 });
-    uint32_t emitted_count = 0;
-    for (uint32_t i = 0; i < layout.section_count; i += 1)
-    {
-        emitted_count += header_index != NULL && header_index[i] != 0 ? 1 : 0;
-    }
-    ExecutableFile file = { 0 };
-    bool opened = false;
-    if (ok)
-    {
-        opened = executable_open(&file, options->path, true, result);
-        ok = opened;
-    }
-    ExecutableHash hash;
-    uint64_t build_id_offset = UINT64_MAX;
-    uint8_t* fill_buffer = arena_push(scratch.arena, 8192, 1);
-    ok = ok && fill_buffer != NULL;
-    if (ok)
-    {
-        memset(fill_buffer, 0, 8192);
-        executable_hash_begin(&hash);
-        uint8_t* headers = arena_push(scratch.arena, layout.headers_end, 8);
-        ok = headers != NULL;
+        uint8_t* symtab = NULL;
+        uint8_t* strtab = NULL;
+        uint8_t* shstrtab = NULL;
+        uint32_t* header_index = NULL;
+        uint32_t* name_offsets = NULL;
         if (ok)
         {
-            memset(headers, 0, layout.headers_end);
-            uint32_t phdr = 0;
-            if (options->elf32)
+            ok = executable_script_tables_data(&layout, &symtab, &strtab, &shstrtab, &header_index, &name_offsets);
+            ok = ok && executable_script_dynamic_fill(&layout, header_index);
+            ok = ok && executable_script_eh_frame_hdr_fill(&layout);
+            ok = ok && executable_script_debug_fill(&layout);
+        }
+        const uint32_t symtab_slot = executable_script_section_index(&layout, (String8){ .pointer = (char*)".symtab", .length = 7 });
+        const uint32_t strtab_slot = executable_script_section_index(&layout, (String8){ .pointer = (char*)".strtab", .length = 7 });
+        const uint32_t shstrtab_slot = executable_script_section_index(&layout, (String8){ .pointer = (char*)".shstrtab", .length = 9 });
+        uint32_t emitted_count = 0;
+        for (uint32_t i = 0; i < layout.section_count; i += 1)
+        {
+            emitted_count += header_index != NULL && header_index[i] != 0 ? 1 : 0;
+        }
+        ExecutableFile file = { 0 };
+        bool opened = false;
+        if (ok)
+        {
+            opened = executable_open(&file, options->path, true, result);
+            ok = opened;
+        }
+        ExecutableHash hash;
+        uint64_t build_id_offset = UINT64_MAX;
+        uint8_t* fill_buffer = arena_push(scratch.arena, 8192, 1);
+        ok = ok && fill_buffer != NULL;
+        if (ok)
+        {
+            memset(fill_buffer, 0, 8192);
+            executable_hash_begin(&hash);
+            uint8_t* headers = arena_push(scratch.arena, layout.headers_end, 8);
+            ok = headers != NULL;
+            if (ok)
             {
-                Elf32_Ehdr* ehdr = (Elf32_Ehdr*)headers;
+                memset(headers, 0, layout.headers_end);
+                uint32_t phdr = 0;
+                if (options->elf32)
+                {
+                    Elf32_Ehdr* ehdr = (Elf32_Ehdr*)headers;
+                    memcpy(ehdr->e_ident, ELFMAG, SELFMAG);
+                    ehdr->e_ident[EI_CLASS] = ELFCLASS32;
+                    ehdr->e_ident[EI_DATA] = ELFDATA2LSB;
+                    ehdr->e_ident[EI_VERSION] = EV_CURRENT;
+                    ehdr->e_ident[EI_OSABI] = ELFOSABI_SYSV;
+                    ehdr->e_type = options->dynamic != NULL && !options->dynamic->position_dependent ? ET_DYN : ET_EXEC;
+                    ehdr->e_machine = EM_386;
+                    ehdr->e_version = EV_CURRENT;
+                    ehdr->e_entry = (uint32_t)entry_value;
+                    ehdr->e_phoff = sizeof(Elf32_Ehdr);
+                    ehdr->e_shoff = (uint32_t)layout.section_headers_offset;
+                    ehdr->e_flags = 0;
+                    ehdr->e_ehsize = sizeof(Elf32_Ehdr);
+                    ehdr->e_phentsize = sizeof(Elf32_Phdr);
+                    ehdr->e_shentsize = sizeof(Elf32_Shdr);
+                    ehdr->e_shnum = (uint16_t)(1 + emitted_count);
+                    ehdr->e_shstrndx = (uint16_t)header_index[shstrtab_slot];
+                    for (uint32_t s = 0; s < layout.segment_count; s += 1)
+                    {
+                        const ExecutableScriptSegment* segment = &layout.segments[s];
+                        if (segment->type != 0)
+                        {
+                            Elf32_Phdr* out = (Elf32_Phdr*)(headers + sizeof(Elf32_Ehdr) + (uint64_t)phdr * sizeof(Elf32_Phdr));
+                            *out = (Elf32_Phdr){
+                                .p_type = segment->type,
+                                .p_offset = (uint32_t)segment->offset,
+                                .p_vaddr = (uint32_t)segment->vaddr,
+                                .p_paddr = (uint32_t)segment->paddr,
+                                .p_filesz = (uint32_t)segment->filesz,
+                                .p_memsz = (uint32_t)segment->memsz,
+                                .p_flags = segment->flags,
+                                .p_align = (uint32_t)segment->align,
+                            };
+                            phdr += 1;
+                        }
+                    }
+                    ehdr->e_phnum = (uint16_t)phdr;
+                }
+                else
+                {
+                Elf64_Ehdr* ehdr = (Elf64_Ehdr*)headers;
                 memcpy(ehdr->e_ident, ELFMAG, SELFMAG);
-                ehdr->e_ident[EI_CLASS] = ELFCLASS32;
+                ehdr->e_ident[EI_CLASS] = ELFCLASS64;
                 ehdr->e_ident[EI_DATA] = ELFDATA2LSB;
                 ehdr->e_ident[EI_VERSION] = EV_CURRENT;
                 ehdr->e_ident[EI_OSABI] = ELFOSABI_SYSV;
                 ehdr->e_type = options->dynamic != NULL && !options->dynamic->position_dependent ? ET_DYN : ET_EXEC;
-                ehdr->e_machine = EM_386;
+                ehdr->e_machine = EM_X86_64;
                 ehdr->e_version = EV_CURRENT;
-                ehdr->e_entry = (uint32_t)entry_value;
-                ehdr->e_phoff = sizeof(Elf32_Ehdr);
-                ehdr->e_shoff = (uint32_t)layout.section_headers_offset;
-                ehdr->e_flags = 0;
-                ehdr->e_ehsize = sizeof(Elf32_Ehdr);
-                ehdr->e_phentsize = sizeof(Elf32_Phdr);
-                ehdr->e_shentsize = sizeof(Elf32_Shdr);
+                ehdr->e_entry = entry_value;
+                ehdr->e_phoff = sizeof(Elf64_Ehdr);
+                ehdr->e_shoff = layout.section_headers_offset;
+                ehdr->e_ehsize = sizeof(Elf64_Ehdr);
+                ehdr->e_phentsize = sizeof(Elf64_Phdr);
+                ehdr->e_shentsize = sizeof(Elf64_Shdr);
                 ehdr->e_shnum = (uint16_t)(1 + emitted_count);
                 ehdr->e_shstrndx = (uint16_t)header_index[shstrtab_slot];
                 for (uint32_t s = 0; s < layout.segment_count; s += 1)
@@ -15943,296 +15991,262 @@ static bool executable_write_scripted(Link* link, const ExecutableOptions* optio
                     const ExecutableScriptSegment* segment = &layout.segments[s];
                     if (segment->type != 0)
                     {
-                        Elf32_Phdr* out = (Elf32_Phdr*)(headers + sizeof(Elf32_Ehdr) + (uint64_t)phdr * sizeof(Elf32_Phdr));
-                        *out = (Elf32_Phdr){
+                        Elf64_Phdr* out = (Elf64_Phdr*)(headers + sizeof(Elf64_Ehdr) + (uint64_t)phdr * sizeof(Elf64_Phdr));
+                        *out = (Elf64_Phdr){
                             .p_type = segment->type,
-                            .p_offset = (uint32_t)segment->offset,
-                            .p_vaddr = (uint32_t)segment->vaddr,
-                            .p_paddr = (uint32_t)segment->paddr,
-                            .p_filesz = (uint32_t)segment->filesz,
-                            .p_memsz = (uint32_t)segment->memsz,
                             .p_flags = segment->flags,
-                            .p_align = (uint32_t)segment->align,
+                            .p_offset = segment->offset,
+                            .p_vaddr = segment->vaddr,
+                            .p_paddr = segment->paddr,
+                            .p_filesz = segment->filesz,
+                            .p_memsz = segment->memsz,
+                            .p_align = segment->align,
                         };
                         phdr += 1;
                     }
                 }
                 ehdr->e_phnum = (uint16_t)phdr;
+                }
+                ok = executable_script_write_piece(&layout, &file, &hash, headers, layout.headers_end, 0);
             }
-            else
+        }
+        // Sections in file order: pieces with their gaps filled, generated tables at their slots, the build-id
+        // note appended at its section's end (its digest patched in after the hash over everything written).
+        const uint64_t note_size = sizeof(Elf64_Nhdr) + 4 + BUSTER_EXECUTABLE_BUILD_ID_BYTES;
+        uint32_t* order = arena_push(scratch.arena, sizeof(uint32_t) * (layout.section_count != 0 ? layout.section_count : 1), 8);
+        uint32_t order_count = 0;
+        ok = ok && order != NULL;
+        if (ok)
+        {
+            for (uint32_t i = 0; i < layout.section_count; i += 1)
             {
-            Elf64_Ehdr* ehdr = (Elf64_Ehdr*)headers;
-            memcpy(ehdr->e_ident, ELFMAG, SELFMAG);
-            ehdr->e_ident[EI_CLASS] = ELFCLASS64;
-            ehdr->e_ident[EI_DATA] = ELFDATA2LSB;
-            ehdr->e_ident[EI_VERSION] = EV_CURRENT;
-            ehdr->e_ident[EI_OSABI] = ELFOSABI_SYSV;
-            ehdr->e_type = options->dynamic != NULL && !options->dynamic->position_dependent ? ET_DYN : ET_EXEC;
-            ehdr->e_machine = EM_X86_64;
-            ehdr->e_version = EV_CURRENT;
-            ehdr->e_entry = entry_value;
-            ehdr->e_phoff = sizeof(Elf64_Ehdr);
-            ehdr->e_shoff = layout.section_headers_offset;
-            ehdr->e_ehsize = sizeof(Elf64_Ehdr);
-            ehdr->e_phentsize = sizeof(Elf64_Phdr);
-            ehdr->e_shentsize = sizeof(Elf64_Shdr);
-            ehdr->e_shnum = (uint16_t)(1 + emitted_count);
-            ehdr->e_shstrndx = (uint16_t)header_index[shstrtab_slot];
-            for (uint32_t s = 0; s < layout.segment_count; s += 1)
-            {
-                const ExecutableScriptSegment* segment = &layout.segments[s];
-                if (segment->type != 0)
+                if (header_index[i] != 0)
                 {
-                    Elf64_Phdr* out = (Elf64_Phdr*)(headers + sizeof(Elf64_Ehdr) + (uint64_t)phdr * sizeof(Elf64_Phdr));
-                    *out = (Elf64_Phdr){
-                        .p_type = segment->type,
-                        .p_flags = segment->flags,
-                        .p_offset = segment->offset,
-                        .p_vaddr = segment->vaddr,
-                        .p_paddr = segment->paddr,
-                        .p_filesz = segment->filesz,
-                        .p_memsz = segment->memsz,
-                        .p_align = segment->align,
-                    };
-                    phdr += 1;
+                    order[order_count++] = i;
                 }
             }
-            ehdr->e_phnum = (uint16_t)phdr;
-            }
-            ok = executable_script_write_piece(&layout, &file, &hash, headers, layout.headers_end, 0);
-        }
-    }
-    // Sections in file order: pieces with their gaps filled, generated tables at their slots, the build-id
-    // note appended at its section's end (its digest patched in after the hash over everything written).
-    const uint64_t note_size = sizeof(Elf64_Nhdr) + 4 + BUSTER_EXECUTABLE_BUILD_ID_BYTES;
-    uint32_t* order = arena_push(scratch.arena, sizeof(uint32_t) * (layout.section_count != 0 ? layout.section_count : 1), 8);
-    uint32_t order_count = 0;
-    ok = ok && order != NULL;
-    if (ok)
-    {
-        for (uint32_t i = 0; i < layout.section_count; i += 1)
-        {
-            if (header_index[i] != 0)
+            for (uint32_t i = 1; i < order_count; i += 1)
             {
-                order[order_count++] = i;
+                const uint32_t section = order[i];
+                uint32_t j = i;
+                while (j > 0 && layout.sections[order[j - 1]].file_offset > layout.sections[section].file_offset)
+                {
+                    order[j] = order[j - 1];
+                    j -= 1;
+                }
+                order[j] = section;
             }
         }
-        for (uint32_t i = 1; i < order_count; i += 1)
+        for (uint32_t o = 0; ok && o < order_count; o += 1)
         {
-            const uint32_t section = order[i];
-            uint32_t j = i;
-            while (j > 0 && layout.sections[order[j - 1]].file_offset > layout.sections[section].file_offset)
+            const uint32_t index = order[o];
+            ExecutableScriptOutSection* section = &layout.sections[index];
+            if (section->type == SHT_NOBITS)
             {
-                order[j] = order[j - 1];
-                j -= 1;
+                continue;
             }
-            order[j] = section;
-        }
-    }
-    for (uint32_t o = 0; ok && o < order_count; o += 1)
-    {
-        const uint32_t index = order[o];
-        ExecutableScriptOutSection* section = &layout.sections[index];
-        if (section->type == SHT_NOBITS)
-        {
-            continue;
-        }
-        if (section->generated)
-        {
-            const uint8_t* buffer = index == symtab_slot ? symtab : index == strtab_slot ? strtab : index == shstrtab_slot ? shstrtab
-                                                                                                                       : layout.rela_entries != NULL && layout.rela_entries[index] != 0
-                                                                                                                             ? (const uint8_t*)layout.rela_entries[index]
-                                                                                                                             : (const uint8_t*)layout.dyn_entries[index];
-            ok = executable_script_write_piece(&layout, &file, &hash, buffer, section->size, section->file_offset);
-            continue;
-        }
-        uint64_t cursor = 0;
-        uint64_t last_fill = 0;
-        for (uint32_t p = 0; ok && p < section->piece_count; p += 1)
-        {
-            const ExecutableScriptPiece* piece = &section->pieces[p];
-            if (piece->offset > cursor)
+            if (section->generated)
             {
-                ok = executable_script_write_fill(&layout, &file, &hash, fill_buffer, piece->fill, cursor, piece->offset - cursor,
+                const uint8_t* buffer = index == symtab_slot ? symtab : index == strtab_slot ? strtab : index == shstrtab_slot ? shstrtab
+                                                                                                                           : layout.rela_entries != NULL && layout.rela_entries[index] != 0
+                                                                                                                                 ? (const uint8_t*)layout.rela_entries[index]
+                                                                                                                                 : (const uint8_t*)layout.dyn_entries[index];
+                ok = executable_script_write_piece(&layout, &file, &hash, buffer, section->size, section->file_offset);
+                continue;
+            }
+            uint64_t cursor = 0;
+            uint64_t last_fill = 0;
+            for (uint32_t p = 0; ok && p < section->piece_count; p += 1)
+            {
+                const ExecutableScriptPiece* piece = &section->pieces[p];
+                if (piece->offset > cursor)
+                {
+                    ok = executable_script_write_fill(&layout, &file, &hash, fill_buffer, piece->fill, cursor, piece->offset - cursor,
+                                                      section->file_offset + cursor);
+                    cursor = piece->offset;
+                }
+                last_fill = piece->fill;
+                if (piece->is_data)
+                {
+                    const uint64_t value = piece->data;
+                    ok = executable_script_write_piece(&layout, &file, &hash, &value, piece->size, section->file_offset + cursor);
+                }
+                else if (executable_script_atom_nobits(link, piece->atom))
+                {
+                    ok = executable_script_write_fill(&layout, &file, &hash, fill_buffer, 0, cursor, piece->size, section->file_offset + cursor);
+                }
+                else if (piece->size != 0)
+                {
+                    uint8_t* copy = arena_push(scratch.arena, piece->size, 8);
+                    ok = copy != NULL && (memcpy(copy, link->atoms.bytes[piece->atom], piece->size), true);
+                    ok = ok && executable_script_patch_atom(&layout, piece->atom, copy);
+                    ok = ok && executable_script_write_piece(&layout, &file, &hash, copy, piece->size, section->file_offset + cursor);
+                }
+                cursor = piece->offset + piece->size;
+            }
+            const uint64_t content_end = section->size - (section->build_id_note ? note_size : 0);
+            if (ok && content_end > cursor)
+            {
+                ok = executable_script_write_fill(&layout, &file, &hash, fill_buffer, last_fill, cursor, content_end - cursor,
                                                   section->file_offset + cursor);
-                cursor = piece->offset;
             }
-            last_fill = piece->fill;
-            if (piece->is_data)
+            if (ok && section->build_id_note)
             {
-                const uint64_t value = piece->data;
-                ok = executable_script_write_piece(&layout, &file, &hash, &value, piece->size, section->file_offset + cursor);
+                uint8_t* note = arena_push(scratch.arena, note_size, 8);
+                ok = note != NULL;
+                if (ok)
+                {
+                    memset(note, 0, note_size);
+                    Elf64_Nhdr* nhdr = (Elf64_Nhdr*)note;
+                    nhdr->n_namesz = 4;
+                    nhdr->n_descsz = BUSTER_EXECUTABLE_BUILD_ID_BYTES;
+                    nhdr->n_type = 3;
+                    memcpy(note + sizeof(Elf64_Nhdr), "GNU\0", 4);
+                    build_id_offset = section->file_offset + content_end + sizeof(Elf64_Nhdr) + 4;
+                    ok = executable_script_write_piece(&layout, &file, &hash, note, note_size, section->file_offset + content_end);
+                }
+                else
+                {
+                    executable_script_fail(&layout, EXECUTABLE_ERROR_MEMORY, 0, 0, 0);
+                }
             }
-            else if (executable_script_atom_nobits(link, piece->atom))
-            {
-                ok = executable_script_write_fill(&layout, &file, &hash, fill_buffer, 0, cursor, piece->size, section->file_offset + cursor);
-            }
-            else if (piece->size != 0)
-            {
-                uint8_t* copy = arena_push(scratch.arena, piece->size, 8);
-                ok = copy != NULL && (memcpy(copy, link->atoms.bytes[piece->atom], piece->size), true);
-                ok = ok && executable_script_patch_atom(&layout, piece->atom, copy);
-                ok = ok && executable_script_write_piece(&layout, &file, &hash, copy, piece->size, section->file_offset + cursor);
-            }
-            cursor = piece->offset + piece->size;
         }
-        const uint64_t content_end = section->size - (section->build_id_note ? note_size : 0);
-        if (ok && content_end > cursor)
+        if (ok)
         {
-            ok = executable_script_write_fill(&layout, &file, &hash, fill_buffer, last_fill, cursor, content_end - cursor,
-                                              section->file_offset + cursor);
-        }
-        if (ok && section->build_id_note)
-        {
-            uint8_t* note = arena_push(scratch.arena, note_size, 8);
-            ok = note != NULL;
+            const uint64_t shdr_size = options->elf32 ? sizeof(Elf32_Shdr) : sizeof(Elf64_Shdr);
+            uint8_t* shdrs = arena_push(scratch.arena, shdr_size * (1 + emitted_count), 8);
+            ok = shdrs != NULL;
             if (ok)
             {
-                memset(note, 0, note_size);
-                Elf64_Nhdr* nhdr = (Elf64_Nhdr*)note;
-                nhdr->n_namesz = 4;
-                nhdr->n_descsz = BUSTER_EXECUTABLE_BUILD_ID_BYTES;
-                nhdr->n_type = 3;
-                memcpy(note + sizeof(Elf64_Nhdr), "GNU\0", 4);
-                build_id_offset = section->file_offset + content_end + sizeof(Elf64_Nhdr) + 4;
-                ok = executable_script_write_piece(&layout, &file, &hash, note, note_size, section->file_offset + content_end);
+                memset(shdrs, 0, shdr_size * (1 + emitted_count));
+                for (uint32_t i = 0; i < layout.section_count; i += 1)
+                {
+                    if (header_index[i] != 0)
+                    {
+                        ExecutableScriptOutSection* section = &layout.sections[i];
+                        if (options->elf32)
+                        {
+                            Elf32_Shdr* out = (Elf32_Shdr*)(shdrs + (uint64_t)header_index[i] * sizeof(Elf32_Shdr));
+                            *out = (Elf32_Shdr){
+                                .sh_name = name_offsets[i],
+                                .sh_type = section->type,
+                                .sh_flags = (uint32_t)section->flags,
+                                .sh_addr = (uint32_t)section->vma,
+                                .sh_offset = (uint32_t)section->file_offset,
+                                .sh_size = (uint32_t)section->size,
+                                .sh_link = i == symtab_slot || section->type == SHT_REL || section->type == SHT_RELA || section->type == SHT_DYNSYM || section->type == SHT_HASH ||
+                                           section->type == SHT_GNU_HASH || section->type == 0x6fffffff /* SHT_GNU_versym */ || section->type == 0x6ffffffd /* SHT_GNU_verdef */ || section->type == SHT_DYNAMIC
+                                               ? header_index[section->link_index]
+                                               : 0,
+                                .sh_info = i == symtab_slot || section->type == SHT_DYNSYM || section->type == 0x6ffffffd /* SHT_GNU_verdef */
+                                               ? section->info
+                                               : section->type == SHT_REL || section->type == SHT_RELA
+                                                   ? header_index[section->info]
+                                                   : 0,
+                                .sh_addralign = (uint32_t)section->align,
+                                .sh_entsize = (uint32_t)(section->type == SHT_SYMTAB ? sizeof(Elf32_Sym) : section->entsize),
+                            };
+                        }
+                        else
+                        {
+                            Elf64_Shdr* out = (Elf64_Shdr*)(shdrs + (uint64_t)header_index[i] * sizeof(Elf64_Shdr));
+                            *out = (Elf64_Shdr){
+                                .sh_name = name_offsets[i],
+                                .sh_type = section->type,
+                                .sh_flags = section->flags,
+                                .sh_addr = section->vma,
+                                .sh_offset = section->file_offset,
+                                .sh_size = section->size,
+                                .sh_link = i == symtab_slot || section->type == SHT_RELA || section->type == SHT_DYNSYM || section->type == SHT_HASH ||
+                                           section->type == SHT_GNU_HASH || section->type == 0x6fffffff /* SHT_GNU_versym */ || section->type == 0x6ffffffd /* SHT_GNU_verdef */ || section->type == SHT_DYNAMIC
+                                               ? header_index[section->link_index]
+                                               : 0,
+                                .sh_info = i == symtab_slot || section->type == SHT_DYNSYM || section->type == 0x6ffffffd /* SHT_GNU_verdef */
+                                               ? section->info
+                                               : section->type == SHT_RELA ? header_index[section->info] : 0,
+                                .sh_addralign = section->align,
+                                .sh_entsize = section->type == SHT_SYMTAB ? sizeof(Elf64_Sym) : section->entsize,
+                            };
+                        }
+                    }
+                }
+                const struct iovec piece = {
+                    .iov_base = shdrs,
+                    .iov_len = shdr_size * (1 + emitted_count),
+                };
+                const int error = executable_write_all(file.descriptor, &piece, 1, layout.section_headers_offset, false);
+                ok = error == 0;
+                if (!ok)
+                {
+                    executable_fail_file(result, "pwritev", error);
+                }
             }
             else
             {
                 executable_script_fail(&layout, EXECUTABLE_ERROR_MEMORY, 0, 0, 0);
             }
         }
-    }
-    if (ok)
-    {
-        const uint64_t shdr_size = options->elf32 ? sizeof(Elf32_Shdr) : sizeof(Elf64_Shdr);
-        uint8_t* shdrs = arena_push(scratch.arena, shdr_size * (1 + emitted_count), 8);
-        ok = shdrs != NULL;
+        const uint64_t file_size = layout.section_headers_offset + sizeof(Elf64_Shdr) * (1 + emitted_count);
         if (ok)
         {
-            memset(shdrs, 0, shdr_size * (1 + emitted_count));
-            for (uint32_t i = 0; i < layout.section_count; i += 1)
+            uint8_t desc[BUSTER_EXECUTABLE_BUILD_ID_BYTES];
+            executable_hash_end(&hash, desc);
+            memcpy(result->build_id, desc, BUSTER_EXECUTABLE_BUILD_ID_BYTES);
+            if (build_id_offset != UINT64_MAX)
             {
-                if (header_index[i] != 0)
+                const struct iovec piece = {
+                    .iov_base = desc,
+                    .iov_len = BUSTER_EXECUTABLE_BUILD_ID_BYTES,
+                };
+                const int error = executable_write_all(file.descriptor, &piece, 1, build_id_offset, false);
+                ok = error == 0;
+                if (!ok)
                 {
-                    ExecutableScriptOutSection* section = &layout.sections[i];
-                    if (options->elf32)
-                    {
-                        Elf32_Shdr* out = (Elf32_Shdr*)(shdrs + (uint64_t)header_index[i] * sizeof(Elf32_Shdr));
-                        *out = (Elf32_Shdr){
-                            .sh_name = name_offsets[i],
-                            .sh_type = section->type,
-                            .sh_flags = (uint32_t)section->flags,
-                            .sh_addr = (uint32_t)section->vma,
-                            .sh_offset = (uint32_t)section->file_offset,
-                            .sh_size = (uint32_t)section->size,
-                            .sh_link = i == symtab_slot || section->type == SHT_REL || section->type == SHT_RELA || section->type == SHT_DYNSYM || section->type == SHT_HASH ||
-                                       section->type == SHT_GNU_HASH || section->type == 0x6fffffff /* SHT_GNU_versym */ || section->type == 0x6ffffffd /* SHT_GNU_verdef */ || section->type == SHT_DYNAMIC
-                                           ? header_index[section->link_index]
-                                           : 0,
-                            .sh_info = i == symtab_slot || section->type == SHT_DYNSYM || section->type == 0x6ffffffd /* SHT_GNU_verdef */
-                                           ? section->info
-                                           : section->type == SHT_REL || section->type == SHT_RELA
-                                               ? header_index[section->info]
-                                               : 0,
-                            .sh_addralign = (uint32_t)section->align,
-                            .sh_entsize = (uint32_t)(section->type == SHT_SYMTAB ? sizeof(Elf32_Sym) : section->entsize),
-                        };
-                    }
-                    else
-                    {
-                        Elf64_Shdr* out = (Elf64_Shdr*)(shdrs + (uint64_t)header_index[i] * sizeof(Elf64_Shdr));
-                        *out = (Elf64_Shdr){
-                            .sh_name = name_offsets[i],
-                            .sh_type = section->type,
-                            .sh_flags = section->flags,
-                            .sh_addr = section->vma,
-                            .sh_offset = section->file_offset,
-                            .sh_size = section->size,
-                            .sh_link = i == symtab_slot || section->type == SHT_RELA || section->type == SHT_DYNSYM || section->type == SHT_HASH ||
-                                       section->type == SHT_GNU_HASH || section->type == 0x6fffffff /* SHT_GNU_versym */ || section->type == 0x6ffffffd /* SHT_GNU_verdef */ || section->type == SHT_DYNAMIC
-                                           ? header_index[section->link_index]
-                                           : 0,
-                            .sh_info = i == symtab_slot || section->type == SHT_DYNSYM || section->type == 0x6ffffffd /* SHT_GNU_verdef */
-                                           ? section->info
-                                           : section->type == SHT_RELA ? header_index[section->info] : 0,
-                            .sh_addralign = section->align,
-                            .sh_entsize = section->type == SHT_SYMTAB ? sizeof(Elf64_Sym) : section->entsize,
-                        };
-                    }
+                    executable_fail_file(result, "pwritev", error);
                 }
             }
-            const struct iovec piece = {
-                .iov_base = shdrs,
-                .iov_len = shdr_size * (1 + emitted_count),
-            };
-            const int error = executable_write_all(file.descriptor, &piece, 1, layout.section_headers_offset, false);
-            ok = error == 0;
-            if (!ok)
+            uint64_t image_begin = UINT64_MAX;
+            uint64_t image_end = 0;
+            for (uint32_t i = 0; i < layout.section_count; i += 1)
             {
-                executable_fail_file(result, "pwritev", error);
+                const ExecutableScriptOutSection* section = &layout.sections[i];
+                if (section->alloc && executable_script_section_emitted(section))
+                {
+                    image_begin = section->vma < image_begin ? section->vma : image_begin;
+                    image_end = section->vma + section->size > image_end ? section->vma + section->size : image_end;
+                }
             }
+            result->file_size = file_size;
+            result->image_size = image_begin != UINT64_MAX ? image_end - image_begin : 0;
         }
-        else
+        if (opened)
         {
-            executable_script_fail(&layout, EXECUTABLE_ERROR_MEMORY, 0, 0, 0);
+            ok = executable_close(&file, file_size, ok, result) && ok;
         }
+        scratch_end(scratch);
     }
-    const uint64_t file_size = layout.section_headers_offset + sizeof(Elf64_Shdr) * (1 + emitted_count);
-    if (ok)
-    {
-        uint8_t desc[BUSTER_EXECUTABLE_BUILD_ID_BYTES];
-        executable_hash_end(&hash, desc);
-        memcpy(result->build_id, desc, BUSTER_EXECUTABLE_BUILD_ID_BYTES);
-        if (build_id_offset != UINT64_MAX)
-        {
-            const struct iovec piece = {
-                .iov_base = desc,
-                .iov_len = BUSTER_EXECUTABLE_BUILD_ID_BYTES,
-            };
-            const int error = executable_write_all(file.descriptor, &piece, 1, build_id_offset, false);
-            ok = error == 0;
-            if (!ok)
-            {
-                executable_fail_file(result, "pwritev", error);
-            }
-        }
-        uint64_t image_begin = UINT64_MAX;
-        uint64_t image_end = 0;
-        for (uint32_t i = 0; i < layout.section_count; i += 1)
-        {
-            const ExecutableScriptOutSection* section = &layout.sections[i];
-            if (section->alloc && executable_script_section_emitted(section))
-            {
-                image_begin = section->vma < image_begin ? section->vma : image_begin;
-                image_end = section->vma + section->size > image_end ? section->vma + section->size : image_end;
-            }
-        }
-        result->file_size = file_size;
-        result->image_size = image_begin != UINT64_MAX ? image_end - image_begin : 0;
-    }
-    if (opened)
-    {
-        ok = executable_close(&file, file_size, ok, result) && ok;
-    }
-    scratch_end(scratch);
     return ok;
 }
 
 BUSTER_LINKER_ENTRY bool executable_write(Link* link, const ExecutableOptions* options, ExecutableResult* result)
 {
-    if (options->elf32 && options->script == NULL)
+    bool ok = false;
+    if (options->script != NULL && options->emit_relocs)
     {
-        *result = (ExecutableResult){ .error = EXECUTABLE_ERROR_UNSUPPORTED };
-        return false;
+        // The scripted layout has no .rela.* emission yet (the fixed writer's is in executable_prepare_relas).
+        *result = (ExecutableResult){ .error = EXECUTABLE_ERROR_UNSUPPORTED, .cause = EXECUTABLE_CAUSE_UNSUPPORTED_EMIT_RELOCS };
     }
-    if (options->script != NULL)
+    else if (options->script != NULL)
     {
-        return executable_write_scripted(link, options, result);
+        ok = executable_write_scripted(link, options, result);
     }
-    if (options->runtime != NULL && options->dynamic == NULL)
+    else if (options->runtime != NULL && options->dynamic == NULL)
     {
-        return executable_write_kind(link, options, result, true);
+        ok = executable_write_kind(link, options, result, true);
     }
-    return executable_write_kind(link, options, result, false);
+    else
+    {
+        ok = executable_write_kind(link, options, result, false);
+    }
+    return ok;
 }
