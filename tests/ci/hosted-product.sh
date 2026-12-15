@@ -73,9 +73,10 @@ case "$1" in
         mkdir -p "$tree/Release"
         cat > "$tree/Release/compiler" <<'COMPILER'
 #!/usr/bin/env bash
-# The fixture's compiler: --version, and a parallel runner of one heading (its summary line as the runner's).
+# The fixture's compiler: --help (the install's check that it runs), and a parallel runner of one heading (its summary
+# line as the runner's).
 case "$1" in
-    --version) echo 'buster fixture' ;;
+    --help) echo 'usage: buster fixture' ;;
     parallel)
         script=$(sed -n '/^== /,$p' | sed '1d')
         status=0

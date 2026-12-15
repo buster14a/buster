@@ -580,13 +580,15 @@ static void main_baked_writable(void)
 }
 
 // What a command line that names no command gets.
-static int main_usage(void)
+// The usage: on standard output and status 0 when `--help` asks for it (the hosted product's install runs it to see that
+// the executable starts on its runner), else on standard error and status 1.
+static int main_usage(bool asked)
 {
     fputs("usage: compiler COMMAND [ARGUMENT]...\n"
           "  assemble, disassemble, link-foreign, bake-tables, parallel, check-call-graph,\n"
           "  test-* and benchmark-* (docs/commands/README.md lists them)\n",
-          stderr);
-    return 1;
+          asked ? stdout : stderr);
+    return asked ? 0 : 1;
 }
 
 static int main_driver(int argc, char** argv)
@@ -653,7 +655,7 @@ static int main_driver(int argc, char** argv)
     }
     if (!found)
     {
-        result = main_usage();
+        result = main_usage(argc == 2 && strcmp(argv[1], "--help") == 0);
     }
     return result;
 }
