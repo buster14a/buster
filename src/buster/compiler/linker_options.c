@@ -58,6 +58,8 @@ struct LinkerOptions
     bool strip_debug;
     // --hash-style: 0 gnu (default), 1 sysv, 2 both (#5034).
     uint8_t hash_style;
+    // -z nocopyreloc: references to shared data are not satisfied by copy relocations.
+    bool nocopyreloc;
     // --no-allow-shlib-undefined / --allow-shlib-undefined, last of them: needed libraries' references must
     // resolve or not. Named (not only value) so link-foreign merges it with those spellings in argument order.
     bool refuse_shlib_undefined;
@@ -293,6 +295,10 @@ static bool linker_options_parse(LinkerOptions* options, int count, char** argum
         {
             options->allow_multiple = true;
         }
+        else if (strcmp(value, "nocopyreloc") == 0)
+        {
+            options->nocopyreloc = true;
+        }
         else if (strcmp(value, "now") == 0)
         {
             // Emitted as DT_BIND_NOW with DF_BIND_NOW and (in a PIE) DF_1_NOW (#4908); the writer binds eagerly in
@@ -449,6 +455,10 @@ static bool linker_options_parse(LinkerOptions* options, int count, char** argum
     {
         options->fatal_warnings = strcmp(argument, "--fatal-warnings") == 0;
     }
+    else if (strcmp(argument, "--undefined-version") == 0 || strcmp(argument, "--no-undefined-version") == 0)
+    {
+        // Accepted: undefined version references are already tolerated here, with or without the flag.
+    }
     else if (strcmp(argument, "--allow-multiple-definition") == 0)
     {
         options->allow_multiple = true;
@@ -502,8 +512,7 @@ static bool linker_options_parse(LinkerOptions* options, int count, char** argum
             options->resource = true;
         }
     }
-    else if (strcmp(argument, "--build-id") == 0 || strcmp(argument, "--eh-frame-hdr") == 0 ||
-             strcmp(argument, "--fatal-warnings") == 0 || strcmp(argument, "--no-warn-rwx-segments") == 0 || strcmp(argument, "--discard-none") == 0)
+    else if (strcmp(argument, "--build-id") == 0 || strcmp(argument, "--no-warn-rwx-segments") == 0)
     {
         // The writer always emits these. Its GOT is RELRO, its stack non-executable, and relocations into read-only
         // memory are refused: the -z keywords above (now recorded, for DT_BIND_NOW).
