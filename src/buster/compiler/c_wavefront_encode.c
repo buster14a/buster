@@ -221,364 +221,364 @@ BUSTER_WF_HOT_ENC
 static void wf_encode_flush(WfEngine* eng)
 {
     const uint32_t total = eng->mop_count;
-    if (total == 0u)
+    if (total != 0u)
     {
-        return;
-    }
-    const uint32_t prev_stg = wf_perf_push(eng, WF_STG_ENCODE);
-    eng->stats.total_mops += total;
-    eng->flush_gen += 1u;
+        const uint32_t prev_stg = wf_perf_push(eng, WF_STG_ENCODE);
+        eng->stats.total_mops += total;
+        eng->flush_gen += 1u;
 
-    // Pad tail up to a multiple of 16 with WF_MOP_NOP (0 bytes emitted; masked ZMM stores = zero memset@plt!).
-    const uint32_t padded = (total + 15u) & ~15u;
-    const uint32_t tail_rem = padded - total;
-    if (tail_rem != 0u)
-    {
-        const __m512i vz = _mm512_setzero_si512();
-        const __mmask8 km0 = (__mmask8)(tail_rem >= 8u ? 0xffu : ((1u << tail_rem) - 1u));
-        _mm512_mask_storeu_epi64((void*)(eng->mops + total), km0, vz);
-        if (tail_rem > 8u)
+        // Pad tail up to a multiple of 16 with WF_MOP_NOP (0 bytes emitted; masked ZMM stores = zero memset@plt!).
+        const uint32_t padded = (total + 15u) & ~15u;
+        const uint32_t tail_rem = padded - total;
+        if (tail_rem != 0u)
         {
-            const __mmask8 km1 = (__mmask8)((1u << (tail_rem - 8u)) - 1u);
-            _mm512_mask_storeu_epi64((void*)(eng->mops + total + 8u), km1, vz);
-        }
-    }
-
-    const __m512i lut_lwfmt = _mm512_load_si512((const void*)wf_enc_lwfmt);
-    const __m512i lut_op0 = _mm512_load_si512((const void*)wf_enc_op0);
-    const __m512i lut_op1 = _mm512_load_si512((const void*)wf_enc_op1);
-    const __m512i v_ilo = _mm512_load_si512((const void*)wf_enc_interleave_lo);
-    const __m512i v_ihi = _mm512_load_si512((const void*)wf_enc_interleave_hi);
-    const __m512i v_dlo_idx = _mm512_load_si512((const void*)wf_enc_deint_lo);
-    const __m512i v_dhi_idx = _mm512_load_si512((const void*)wf_enc_deint_hi);
-    const __m128i lut_lmask = _mm_load_si128((const __m128i*)wf_enc_len_mask16);
-    const __m512i v_rex_base = _mm512_set1_epi32(0x40);
-
-    uint8_t* const text_base = eng->text;
-    uint32_t text_pos = eng->text_used;
-    WfBranchPatch* const patches = eng->patches;
-    WfObjReloc* const relocs = eng->relocs;
-    uint32_t pc = eng->patch_count;
-    uint32_t rc = eng->reloc_count;
-    const __m512i v_dummy_lbl = _mm512_set1_epi32(BUSTER_WF_MAX_LABELS);
-
-    if (__builtin_expect((uint64_t)text_pos + (uint64_t)padded * 9u + 64u > (uint64_t)eng->text_cap, 0))
-    {
-        wf_fail_cold(eng, "text section overflow");
-        eng->mop_count = 0u;
-        wf_perf_pop(eng, prev_stg);
-        return;
-    }
-
-    for (uint32_t b = 0u; b < padded; b += 16u)
-    {
-        const __m512i m0 = _mm512_load_si512((const void*)(eng->mops + b));
-        const __m512i m1 = _mm512_load_si512((const void*)(eng->mops + b + 8u));
-        const __m512i v_lo = _mm512_permutex2var_epi32(m0, v_dlo_idx, m1);
-        const __m512i v_imm_raw = _mm512_permutex2var_epi32(m0, v_dhi_idx, m1);
-
-        // VPERMB ignores index bits [7:6], so feed raw_b16 directly (cuts vpandq off critical path before all 3 VPERMBs!).
-        const __m128i raw_b16 = _mm512_cvtepi32_epi8(v_lo);
-        const __m128i op_b16 = _mm_and_si128(raw_b16, _mm_set1_epi8(0x3f));
-        const __m512i op_z = _mm512_zextsi128_si512(raw_b16);
-        const __m128i lwfmt_b16 = _mm512_castsi512_si128(_mm512_permutexvar_epi8(op_z, lut_lwfmt));
-        const __m512i v_op0 = _mm512_cvtepu8_epi32(_mm512_castsi512_si128(_mm512_permutexvar_epi8(op_z, lut_op0)));
-        const __m512i v_op1 = _mm512_cvtepu8_epi32(_mm512_castsi512_si128(_mm512_permutexvar_epi8(op_z, lut_op1)));
-
-        // Valid-byte bitmasks for lanes 0..7 (km0) and 8..15 (km1) via 1-uop VPSHUFB; branch-free raw-op length blend!
-        const __m128i fmt_b16 = _mm_and_si128(lwfmt_b16, _mm_set1_epi8(0x70));
-        const __mmask16 km_raw = _mm512_test_epi32_mask(v_lo, _mm512_set1_epi32(BUSTER_WF_MOP_FLAG_RAW << 20));
-        const __m128i raw_len16 = _mm512_cvtepi32_epi8(_mm512_and_si512(_mm512_srli_epi32(v_lo, 16), _mm512_set1_epi32(7)));
-        const __m128i len_b16 = _mm_mask_mov_epi8(_mm_and_si128(lwfmt_b16, _mm_set1_epi8(0x0f)), km_raw, raw_len16);
-        const __m128i mask16 = _mm_shuffle_epi8(lut_lmask, len_b16);
-        const uint64_t km0 = (uint64_t)_mm_cvtsi128_si64(mask16);
-        const uint64_t km1 = (uint64_t)_mm_extract_epi64(mask16, 1);
-
-        // Direct target-bit-position extraction (dlo is already at bits [10:8] -> zero shift for PUSHPOP!).
-        const __m512i v_dlo_sh8 = _mm512_and_si512(v_lo, _mm512_set1_epi32(7 << 8));
-        const __m512i v_dlo_sh16 = _mm512_slli_epi32(v_dlo_sh8, 8);
-        const __m512i v_dlo_sh19 = _mm512_slli_epi32(v_dlo_sh8, 11);
-        const __m512i v_slo_sh16 = _mm512_and_si512(_mm512_slli_epi32(v_lo, 4), _mm512_set1_epi32(7 << 16));
-        const __m512i v_slo_sh19 = _mm512_slli_epi32(v_slo_sh16, 3);
-        const __m512i v_dhi = _mm512_and_si512(_mm512_srli_epi32(v_lo, 11), _mm512_set1_epi32(1));
-        const __m512i v_shi = _mm512_and_si512(_mm512_srli_epi32(v_lo, 15), _mm512_set1_epi32(1));
-        const __m512i v_dhi_sh2 = _mm512_slli_epi32(v_dhi, 2);
-        const __m512i v_shi_sh2 = _mm512_slli_epi32(v_shi, 2);
-
-        // Every REX.W=1 op has sz=3 (bit 6 = 1); every REX.W=0 op using v_rex_w has sz=2 (bit 6 = 0).
-        const __m512i v_rex_w = _mm512_ternarylogic_epi32(v_rex_base, _mm512_srli_epi32(v_lo, 3), _mm512_set1_epi32(8), 0xF8);
-
-        const __mmask16 km_zero_imm = _mm512_test_epi32_mask(v_lo, _mm512_set1_epi32((BUSTER_WF_MOP_FLAG_RELOC | BUSTER_WF_MOP_FLAG_BRANCH) << 20));
-        const __m512i v_imm = _mm512_maskz_mov_epi32((__mmask16)(~km_zero_imm), v_imm_raw);
-
-        const __m512i v_rex_sd = _mm512_ternarylogic_epi32(v_rex_w, v_shi_sh2, v_dhi, 0xFE);
-        const __m512i v_rex_ds = _mm512_ternarylogic_epi32(v_rex_w, v_dhi_sh2, v_shi, 0xFE);
-        const __m512i v_rex_d = _mm512_or_si512(v_rex_w, v_dhi);
-
-        const __m512i v_imm_sh24 = _mm512_slli_epi32(v_imm, 24);
-        const __m512i v_op0_sh8 = _mm512_slli_epi32(v_op0, 8);
-        const __m512i v_op1_sh16 = _mm512_slli_epi32(v_op1, 16);
-
-        // Every non-rare opcode with len >= 5 uses v_imm >> 8 (CTRL rel32 ops have km_zero_imm=1 -> v_imm=0!).
-        __m512i out_hi = _mm512_srli_epi32(v_imm, 8);
-
-        // Format 0: RR_SD (len 3; wf_enc_op1[RR_SD] = 0xC0 -> zero v_c0_sh16!) + NOP/LABEL (len 0)
-        const __m512i modrm_sd_sh16 = _mm512_ternarylogic_epi32(v_op1_sh16, v_slo_sh19, v_dlo_sh16, 0xFE);
-        __m512i out_lo = _mm512_ternarylogic_epi32(v_rex_sd, v_op0_sh8, modrm_sd_sh16, 0xFE);
-
-        // Format 1: IMM32 + UNARY + native 1-mop IMUL_RI (len 3, 4, or 7) -> masked-OR blend (zero vmovdqa32)!
-        const __mmask16 km_f1 = _mm_cmpeq_epi8_mask(fmt_b16, _mm_set1_epi8((char)(WF_FMT_IMM32 << 4)));
-        const __mmask16 km_imul_ri = _mm_cmpeq_epi8_mask(op_b16, _mm_set1_epi8(WF_MOP_IMUL_RI));
-        const __m512i f1_a = _mm512_ternarylogic_epi32(v_rex_d, v_op0_sh8, v_op1_sh16, 0xFE);
-        const __m512i f1_b = _mm512_or_si512(v_dlo_sh16, v_imm_sh24);
-        out_lo = _mm512_mask_or_epi32(out_lo, km_f1, f1_a, f1_b);
-        out_lo = _mm512_mask_or_epi32(out_lo, km_imul_ri, out_lo, _mm512_or_si512(v_dhi_sh2, v_dlo_sh19));
-
-        // Shared ModRM (already shifted <<16) for MEM_DS / 0F_DS / STORE16
-        const __m512i modrm_ds_sh16 = _mm512_ternarylogic_epi32(v_op1_sh16, v_dlo_sh19, v_slo_sh16, 0xFE);
-
-        // Format 2: MEM_DS (len 7) + MOVSXD_RR (len 3) -> masked-OR blend (zero vmovdqa32)!
-        const __mmask16 km_f3 = _mm_cmpeq_epi8_mask(fmt_b16, _mm_set1_epi8((char)(WF_FMT_MEM_DS << 4)));
-        const __m512i f3_a = _mm512_ternarylogic_epi32(v_rex_ds, v_op0_sh8, modrm_ds_sh16, 0xFE);
-        out_lo = _mm512_mask_or_epi32(out_lo, km_f3, f3_a, v_imm_sh24);
-
-        // Format 3: Branch-free CTRL (RET, LEAVE_RET, JMP_REL32, CALL_REL32, JCC_REL32) -> fused v_aux via VPTERNLOGD!
-        const __mmask16 km_ctrl = _mm_cmpeq_epi8_mask(fmt_b16, _mm_set1_epi8((char)(WF_FMT_CTRL << 4)));
-        const __m512i f_ctrl_hi = _mm512_slli_epi32(
-            _mm512_ternarylogic_epi32(v_op1, _mm512_srli_epi32(v_lo, 16), _mm512_set1_epi32(15), 0xF8), 8);
-        out_lo = _mm512_mask_or_epi32(out_lo, km_ctrl, v_op0, f_ctrl_hi);
-
-        // Format 4: Branch-free PUSH_R / POP_R -> 2 ops using direct v_dlo_sh8 & v_op0_sh8!
-        const __mmask16 km_pp = _mm_cmpeq_epi8_mask(fmt_b16, _mm_set1_epi8((char)(WF_FMT_PUSHPOP << 4)));
-        const __m512i pp_a = _mm512_ternarylogic_epi32(v_rex_base, v_dhi, v_dlo_sh8, 0xFE);
-        out_lo = _mm512_mask_or_epi32(out_lo, km_pp, v_op0_sh8, pp_a);
-
-        // Format 5: Branch-free 0F_DS (LOAD_DISP8/16, IMUL_RR, MOVZX/MOVSX) -> eliminates #1 rare_bits branch mispredict!
-        const __mmask16 km_f4 = _mm_cmpeq_epi8_mask(fmt_b16, _mm_set1_epi8((char)(WF_FMT_0F_DS << 4)));
-        const __m512i f4_lo = _mm512_ternarylogic_epi32(
-            _mm512_or_si512(v_rex_ds, _mm512_set1_epi32(0x0F << 8)),
-            _mm512_slli_epi32(v_op0, 16),
-            _mm512_slli_epi32(modrm_ds_sh16, 8),
-            0xFE);
-        out_lo = _mm512_mask_mov_epi32(out_lo, km_f4, f4_lo);
-        out_hi = _mm512_mask_mov_epi32(out_hi, km_f4, v_imm);
-
-        // Single-bit VPMOVMSKB guard for truly rare formats; 100% branchless inside for LEA_SIB/STORE16/ADD_MI8/SETCC!
-        const uint32_t rare_bits = (uint32_t)_mm_movemask_epi8(lwfmt_b16);
-        if (__builtin_expect(rare_bits != 0u, 0))
-        {
-            const __m512i v_slo = _mm512_srli_epi32(v_slo_sh16, 16);
-            const __m512i v_aux = _mm512_and_si512(_mm512_srli_epi32(v_lo, 16), _mm512_set1_epi32(15));
-            const __mmask16 km_lea = _mm_cmpeq_epi8_mask(op_b16, _mm_set1_epi8(WF_MOP_LEA_SIB));
+            const __m512i vz = _mm512_setzero_si512();
+            const __mmask8 km0 = (__mmask8)(tail_rem >= 8u ? 0xffu : ((1u << tail_rem) - 1u));
+            _mm512_mask_storeu_epi64((void*)(eng->mops + total), km0, vz);
+            if (tail_rem > 8u)
             {
-                const __m512i v_sz_sh6 = _mm512_and_si512(v_lo, _mm512_set1_epi32(0xc0));
-                const __m512i v_ilo = _mm512_and_si512(v_aux, _mm512_set1_epi32(7));
-                const __m512i v_ihi = _mm512_srli_epi32(v_aux, 3);
-                const __m512i l_rex = _mm512_or_si512(
-                    _mm512_set1_epi32(0x48),
-                    _mm512_ternarylogic_epi32(v_dhi_sh2, _mm512_slli_epi32(v_ihi, 1), v_shi, 0xFE));
-                const __m512i l_mrm_sh16 = _mm512_or_si512(_mm512_set1_epi32(0x44 << 16), v_dlo_sh19);
-                const __m512i l_sib = _mm512_ternarylogic_epi32(v_sz_sh6, _mm512_slli_epi32(v_ilo, 3), v_slo, 0xFE);
-                const __m512i l_lo = _mm512_ternarylogic_epi32(
-                    _mm512_or_si512(l_rex, _mm512_set1_epi32(0x8D << 8)), l_mrm_sh16, _mm512_slli_epi32(l_sib, 24), 0xFE);
-                out_lo = _mm512_mask_mov_epi32(out_lo, km_lea, l_lo);
-                out_hi = _mm512_mask_mov_epi32(out_hi, km_lea, _mm512_setzero_si512());
+                const __mmask8 km1 = (__mmask8)((1u << (tail_rem - 8u)) - 1u);
+                _mm512_mask_storeu_epi64((void*)(eng->mops + total + 8u), km1, vz);
             }
+        }
 
-            const __mmask16 km_rare = (__mmask16)rare_bits & ~km_lea;
-            if (__builtin_expect(km_rare != 0, 0))
+        const __m512i lut_lwfmt = _mm512_load_si512((const void*)wf_enc_lwfmt);
+        const __m512i lut_op0 = _mm512_load_si512((const void*)wf_enc_op0);
+        const __m512i lut_op1 = _mm512_load_si512((const void*)wf_enc_op1);
+        const __m512i v_ilo = _mm512_load_si512((const void*)wf_enc_interleave_lo);
+        const __m512i v_ihi = _mm512_load_si512((const void*)wf_enc_interleave_hi);
+        const __m512i v_dlo_idx = _mm512_load_si512((const void*)wf_enc_deint_lo);
+        const __m512i v_dhi_idx = _mm512_load_si512((const void*)wf_enc_deint_hi);
+        const __m128i lut_lmask = _mm_load_si128((const __m128i*)wf_enc_len_mask16);
+        const __m512i v_rex_base = _mm512_set1_epi32(0x40);
+
+        uint8_t* const text_base = eng->text;
+        uint32_t text_pos = eng->text_used;
+        WfBranchPatch* const patches = eng->patches;
+        WfObjReloc* const relocs = eng->relocs;
+        uint32_t pc = eng->patch_count;
+        uint32_t rc = eng->reloc_count;
+        const __m512i v_dummy_lbl = _mm512_set1_epi32(BUSTER_WF_MAX_LABELS);
+
+        if (__builtin_expect((uint64_t)text_pos + (uint64_t)padded * 9u + 64u > (uint64_t)eng->text_cap, 0))
+        {
+            wf_fail_cold(eng, "text section overflow");
+            eng->mop_count = 0u;
+            wf_perf_pop(eng, prev_stg);
+        }
+        else
+        {
+            for (uint32_t b = 0u; b < padded; b += 16u)
             {
-                const __mmask16 km_s16 = _mm_cmpeq_epi8_mask(op_b16, _mm_set1_epi8(WF_MOP_STORE_DISP16));
-                const __m512i f5_lo = _mm512_ternarylogic_epi32(
-                    _mm512_set1_epi32(0x66 | (0x89 << 16)),
-                    _mm512_slli_epi32(v_rex_ds, 8),
+                const __m512i m0 = _mm512_load_si512((const void*)(eng->mops + b));
+                const __m512i m1 = _mm512_load_si512((const void*)(eng->mops + b + 8u));
+                const __m512i v_lo = _mm512_permutex2var_epi32(m0, v_dlo_idx, m1);
+                const __m512i v_imm_raw = _mm512_permutex2var_epi32(m0, v_dhi_idx, m1);
+
+                // VPERMB ignores index bits [7:6], so feed raw_b16 directly (cuts vpandq off critical path before all 3 VPERMBs!).
+                const __m128i raw_b16 = _mm512_cvtepi32_epi8(v_lo);
+                const __m128i op_b16 = _mm_and_si128(raw_b16, _mm_set1_epi8(0x3f));
+                const __m512i op_z = _mm512_zextsi128_si512(raw_b16);
+                const __m128i lwfmt_b16 = _mm512_castsi512_si128(_mm512_permutexvar_epi8(op_z, lut_lwfmt));
+                const __m512i v_op0 = _mm512_cvtepu8_epi32(_mm512_castsi512_si128(_mm512_permutexvar_epi8(op_z, lut_op0)));
+                const __m512i v_op1 = _mm512_cvtepu8_epi32(_mm512_castsi512_si128(_mm512_permutexvar_epi8(op_z, lut_op1)));
+
+                // Valid-byte bitmasks for lanes 0..7 (km0) and 8..15 (km1) via 1-uop VPSHUFB; branch-free raw-op length blend!
+                const __m128i fmt_b16 = _mm_and_si128(lwfmt_b16, _mm_set1_epi8(0x70));
+                const __mmask16 km_raw = _mm512_test_epi32_mask(v_lo, _mm512_set1_epi32(BUSTER_WF_MOP_FLAG_RAW << 20));
+                const __m128i raw_len16 = _mm512_cvtepi32_epi8(_mm512_and_si512(_mm512_srli_epi32(v_lo, 16), _mm512_set1_epi32(7)));
+                const __m128i len_b16 = _mm_mask_mov_epi8(_mm_and_si128(lwfmt_b16, _mm_set1_epi8(0x0f)), km_raw, raw_len16);
+                const __m128i mask16 = _mm_shuffle_epi8(lut_lmask, len_b16);
+                const uint64_t km0 = (uint64_t)_mm_cvtsi128_si64(mask16);
+                const uint64_t km1 = (uint64_t)_mm_extract_epi64(mask16, 1);
+
+                // Direct target-bit-position extraction (dlo is already at bits [10:8] -> zero shift for PUSHPOP!).
+                const __m512i v_dlo_sh8 = _mm512_and_si512(v_lo, _mm512_set1_epi32(7 << 8));
+                const __m512i v_dlo_sh16 = _mm512_slli_epi32(v_dlo_sh8, 8);
+                const __m512i v_dlo_sh19 = _mm512_slli_epi32(v_dlo_sh8, 11);
+                const __m512i v_slo_sh16 = _mm512_and_si512(_mm512_slli_epi32(v_lo, 4), _mm512_set1_epi32(7 << 16));
+                const __m512i v_slo_sh19 = _mm512_slli_epi32(v_slo_sh16, 3);
+                const __m512i v_dhi = _mm512_and_si512(_mm512_srli_epi32(v_lo, 11), _mm512_set1_epi32(1));
+                const __m512i v_shi = _mm512_and_si512(_mm512_srli_epi32(v_lo, 15), _mm512_set1_epi32(1));
+                const __m512i v_dhi_sh2 = _mm512_slli_epi32(v_dhi, 2);
+                const __m512i v_shi_sh2 = _mm512_slli_epi32(v_shi, 2);
+
+                // Every REX.W=1 op has sz=3 (bit 6 = 1); every REX.W=0 op using v_rex_w has sz=2 (bit 6 = 0).
+                const __m512i v_rex_w = _mm512_ternarylogic_epi32(v_rex_base, _mm512_srli_epi32(v_lo, 3), _mm512_set1_epi32(8), 0xF8);
+
+                const __mmask16 km_zero_imm = _mm512_test_epi32_mask(v_lo, _mm512_set1_epi32((BUSTER_WF_MOP_FLAG_RELOC | BUSTER_WF_MOP_FLAG_BRANCH) << 20));
+                const __m512i v_imm = _mm512_maskz_mov_epi32((__mmask16)(~km_zero_imm), v_imm_raw);
+
+                const __m512i v_rex_sd = _mm512_ternarylogic_epi32(v_rex_w, v_shi_sh2, v_dhi, 0xFE);
+                const __m512i v_rex_ds = _mm512_ternarylogic_epi32(v_rex_w, v_dhi_sh2, v_shi, 0xFE);
+                const __m512i v_rex_d = _mm512_or_si512(v_rex_w, v_dhi);
+
+                const __m512i v_imm_sh24 = _mm512_slli_epi32(v_imm, 24);
+                const __m512i v_op0_sh8 = _mm512_slli_epi32(v_op0, 8);
+                const __m512i v_op1_sh16 = _mm512_slli_epi32(v_op1, 16);
+
+                // Every non-rare opcode with len >= 5 uses v_imm >> 8 (CTRL rel32 ops have km_zero_imm=1 -> v_imm=0!).
+                __m512i out_hi = _mm512_srli_epi32(v_imm, 8);
+
+                // Format 0: RR_SD (len 3; wf_enc_op1[RR_SD] = 0xC0 -> zero v_c0_sh16!) + NOP/LABEL (len 0)
+                const __m512i modrm_sd_sh16 = _mm512_ternarylogic_epi32(v_op1_sh16, v_slo_sh19, v_dlo_sh16, 0xFE);
+                __m512i out_lo = _mm512_ternarylogic_epi32(v_rex_sd, v_op0_sh8, modrm_sd_sh16, 0xFE);
+
+                // Format 1: IMM32 + UNARY + native 1-mop IMUL_RI (len 3, 4, or 7) -> masked-OR blend (zero vmovdqa32)!
+                const __mmask16 km_f1 = _mm_cmpeq_epi8_mask(fmt_b16, _mm_set1_epi8((char)(WF_FMT_IMM32 << 4)));
+                const __mmask16 km_imul_ri = _mm_cmpeq_epi8_mask(op_b16, _mm_set1_epi8(WF_MOP_IMUL_RI));
+                const __m512i f1_a = _mm512_ternarylogic_epi32(v_rex_d, v_op0_sh8, v_op1_sh16, 0xFE);
+                const __m512i f1_b = _mm512_or_si512(v_dlo_sh16, v_imm_sh24);
+                out_lo = _mm512_mask_or_epi32(out_lo, km_f1, f1_a, f1_b);
+                out_lo = _mm512_mask_or_epi32(out_lo, km_imul_ri, out_lo, _mm512_or_si512(v_dhi_sh2, v_dlo_sh19));
+
+                // Shared ModRM (already shifted <<16) for MEM_DS / 0F_DS / STORE16
+                const __m512i modrm_ds_sh16 = _mm512_ternarylogic_epi32(v_op1_sh16, v_dlo_sh19, v_slo_sh16, 0xFE);
+
+                // Format 2: MEM_DS (len 7) + MOVSXD_RR (len 3) -> masked-OR blend (zero vmovdqa32)!
+                const __mmask16 km_f3 = _mm_cmpeq_epi8_mask(fmt_b16, _mm_set1_epi8((char)(WF_FMT_MEM_DS << 4)));
+                const __m512i f3_a = _mm512_ternarylogic_epi32(v_rex_ds, v_op0_sh8, modrm_ds_sh16, 0xFE);
+                out_lo = _mm512_mask_or_epi32(out_lo, km_f3, f3_a, v_imm_sh24);
+
+                // Format 3: Branch-free CTRL (RET, LEAVE_RET, JMP_REL32, CALL_REL32, JCC_REL32) -> fused v_aux via VPTERNLOGD!
+                const __mmask16 km_ctrl = _mm_cmpeq_epi8_mask(fmt_b16, _mm_set1_epi8((char)(WF_FMT_CTRL << 4)));
+                const __m512i f_ctrl_hi = _mm512_slli_epi32(
+                    _mm512_ternarylogic_epi32(v_op1, _mm512_srli_epi32(v_lo, 16), _mm512_set1_epi32(15), 0xF8), 8);
+                out_lo = _mm512_mask_or_epi32(out_lo, km_ctrl, v_op0, f_ctrl_hi);
+
+                // Format 4: Branch-free PUSH_R / POP_R -> 2 ops using direct v_dlo_sh8 & v_op0_sh8!
+                const __mmask16 km_pp = _mm_cmpeq_epi8_mask(fmt_b16, _mm_set1_epi8((char)(WF_FMT_PUSHPOP << 4)));
+                const __m512i pp_a = _mm512_ternarylogic_epi32(v_rex_base, v_dhi, v_dlo_sh8, 0xFE);
+                out_lo = _mm512_mask_or_epi32(out_lo, km_pp, v_op0_sh8, pp_a);
+
+                // Format 5: Branch-free 0F_DS (LOAD_DISP8/16, IMUL_RR, MOVZX/MOVSX) -> eliminates #1 rare_bits branch mispredict!
+                const __mmask16 km_f4 = _mm_cmpeq_epi8_mask(fmt_b16, _mm_set1_epi8((char)(WF_FMT_0F_DS << 4)));
+                const __m512i f4_lo = _mm512_ternarylogic_epi32(
+                    _mm512_or_si512(v_rex_ds, _mm512_set1_epi32(0x0F << 8)),
+                    _mm512_slli_epi32(v_op0, 16),
                     _mm512_slli_epi32(modrm_ds_sh16, 8),
                     0xFE);
-                out_lo = _mm512_mask_mov_epi32(out_lo, km_s16, f5_lo);
-                out_hi = _mm512_mask_mov_epi32(out_hi, km_s16, v_imm);
+                out_lo = _mm512_mask_mov_epi32(out_lo, km_f4, f4_lo);
+                out_hi = _mm512_mask_mov_epi32(out_hi, km_f4, v_imm);
 
-                const __mmask16 km_ami8 = _mm_cmpeq_epi8_mask(op_b16, _mm_set1_epi8(WF_MOP_ADD_MI8));
-                const __m512i a_rex = _mm512_or_si512(v_rex_w, v_shi);
-                const __m512i a_mrm = _mm512_or_si512(_mm512_set1_epi32(0x80), v_slo);
-                const __m512i a_imm8 = _mm512_and_si512(
-                    _mm512_sub_epi32(_mm512_xor_si512(v_aux, _mm512_set1_epi32(8)), _mm512_set1_epi32(8)),
-                    _mm512_set1_epi32(0xff));
-                const __m512i a_lo = _mm512_ternarylogic_epi32(
-                    _mm512_or_si512(a_rex, _mm512_set1_epi32(0x83 << 8)),
-                    _mm512_slli_epi32(a_mrm, 16), v_imm_sh24, 0xFE);
-                const __m512i a_hi = _mm512_or_si512(out_hi, _mm512_slli_epi32(a_imm8, 24));
-                out_lo = _mm512_mask_mov_epi32(out_lo, km_ami8, a_lo);
-                out_hi = _mm512_mask_mov_epi32(out_hi, km_ami8, a_hi);
-
-                const __mmask16 km_setcc = _mm_cmpeq_epi8_mask(op_b16, _mm_set1_epi8(WF_MOP_SETCC));
-                const __m512i v_dlo = _mm512_srli_epi32(v_dlo_sh8, 8);
-                const __m512i v_0f = _mm512_set1_epi32(0x0F << 8);
-                const __m512i s_lo = _mm512_ternarylogic_epi32(
-                    _mm512_ternarylogic_epi32(v_rex_base, v_dhi, v_0f, 0xFE),
-                    _mm512_slli_epi32(_mm512_or_si512(_mm512_set1_epi32(0x90), v_aux), 16),
-                    _mm512_slli_epi32(_mm512_or_si512(_mm512_set1_epi32(0xC0), v_dlo), 24),
-                    0xFE);
-                const __m512i rex_dd = _mm512_ternarylogic_epi32(v_rex_base, v_dhi_sh2, v_dhi, 0xFE);
-                const __m512i mrm_dd_sh24 = _mm512_slli_epi32(_mm512_ternarylogic_epi32(_mm512_set1_epi32(0xC0 << 16), v_dlo_sh19, v_dlo_sh16, 0xFE), 8);
-                const __m512i s_hi = _mm512_or_si512(
-                    _mm512_or_si512(rex_dd, _mm512_set1_epi32((0x0F << 8) | (0xB6 << 16))),
-                    mrm_dd_sh24);
-                out_lo = _mm512_mask_mov_epi32(out_lo, km_setcc, s_lo);
-                out_hi = _mm512_mask_mov_epi32(out_hi, km_setcc, s_hi);
-
-                const __mmask16 km_div = km_rare & ~(km_s16 | km_ami8 | km_setcc);
-                if (__builtin_expect(km_div != 0, 0))
+                // Single-bit VPMOVMSKB guard for truly rare formats; 100% branchless inside for LEA_SIB/STORE16/ADD_MI8/SETCC!
+                const uint32_t rare_bits = (uint32_t)_mm_movemask_epi8(lwfmt_b16);
+                if (__builtin_expect(rare_bits != 0u, 0))
                 {
-                    const __mmask16 km_idiv = _mm_cmpeq_epi8_mask(op_b16, _mm_set1_epi8(WF_MOP_CDQ_IDIV));
-                    const __m512i d_lo = _mm512_or_si512(
-                        v_rex_w,
-                        _mm512_or_si512(_mm512_set1_epi32(0x99 << 8),
-                                        _mm512_or_si512(_mm512_slli_epi32(_mm512_or_si512(v_rex_w, v_shi), 16), _mm512_set1_epi32((int)(0xF7u << 24)))));
-                    const __m512i d_hi = _mm512_or_si512(_mm512_set1_epi32(0xF8), v_slo);
-                    out_lo = _mm512_mask_mov_epi32(out_lo, km_idiv, d_lo);
-                    out_hi = _mm512_mask_mov_epi32(out_hi, km_idiv, d_hi);
+                    const __m512i v_slo = _mm512_srli_epi32(v_slo_sh16, 16);
+                    const __m512i v_aux = _mm512_and_si512(_mm512_srli_epi32(v_lo, 16), _mm512_set1_epi32(15));
+                    const __mmask16 km_lea = _mm_cmpeq_epi8_mask(op_b16, _mm_set1_epi8(WF_MOP_LEA_SIB));
+                    {
+                        const __m512i v_sz_sh6 = _mm512_and_si512(v_lo, _mm512_set1_epi32(0xc0));
+                        const __m512i v_ilo = _mm512_and_si512(v_aux, _mm512_set1_epi32(7));
+                        const __m512i v_ihi = _mm512_srli_epi32(v_aux, 3);
+                        const __m512i l_rex = _mm512_or_si512(
+                            _mm512_set1_epi32(0x48),
+                            _mm512_ternarylogic_epi32(v_dhi_sh2, _mm512_slli_epi32(v_ihi, 1), v_shi, 0xFE));
+                        const __m512i l_mrm_sh16 = _mm512_or_si512(_mm512_set1_epi32(0x44 << 16), v_dlo_sh19);
+                        const __m512i l_sib = _mm512_ternarylogic_epi32(v_sz_sh6, _mm512_slli_epi32(v_ilo, 3), v_slo, 0xFE);
+                        const __m512i l_lo = _mm512_ternarylogic_epi32(
+                            _mm512_or_si512(l_rex, _mm512_set1_epi32(0x8D << 8)), l_mrm_sh16, _mm512_slli_epi32(l_sib, 24), 0xFE);
+                        out_lo = _mm512_mask_mov_epi32(out_lo, km_lea, l_lo);
+                        out_hi = _mm512_mask_mov_epi32(out_hi, km_lea, _mm512_setzero_si512());
+                    }
 
-                    const __mmask16 km_udiv = _mm_cmpeq_epi8_mask(op_b16, _mm_set1_epi8(WF_MOP_XOR_DIV));
-                    const __m512i u_lo = _mm512_or_si512(
-                        _mm512_set1_epi32(0xD231),
-                        _mm512_or_si512(_mm512_slli_epi32(_mm512_or_si512(v_rex_w, v_shi), 16), _mm512_set1_epi32((int)(0xF7u << 24))));
-                    const __m512i u_hi = _mm512_or_si512(_mm512_set1_epi32(0xF0), v_slo);
-                    out_lo = _mm512_mask_mov_epi32(out_lo, km_udiv, u_lo);
-                    out_hi = _mm512_mask_mov_epi32(out_hi, km_udiv, u_hi);
+                    const __mmask16 km_rare = (__mmask16)rare_bits & ~km_lea;
+                    if (__builtin_expect(km_rare != 0, 0))
+                    {
+                        const __mmask16 km_s16 = _mm_cmpeq_epi8_mask(op_b16, _mm_set1_epi8(WF_MOP_STORE_DISP16));
+                        const __m512i f5_lo = _mm512_ternarylogic_epi32(
+                            _mm512_set1_epi32(0x66 | (0x89 << 16)),
+                            _mm512_slli_epi32(v_rex_ds, 8),
+                            _mm512_slli_epi32(modrm_ds_sh16, 8),
+                            0xFE);
+                        out_lo = _mm512_mask_mov_epi32(out_lo, km_s16, f5_lo);
+                        out_hi = _mm512_mask_mov_epi32(out_hi, km_s16, v_imm);
+
+                        const __mmask16 km_ami8 = _mm_cmpeq_epi8_mask(op_b16, _mm_set1_epi8(WF_MOP_ADD_MI8));
+                        const __m512i a_rex = _mm512_or_si512(v_rex_w, v_shi);
+                        const __m512i a_mrm = _mm512_or_si512(_mm512_set1_epi32(0x80), v_slo);
+                        const __m512i a_imm8 = _mm512_and_si512(
+                            _mm512_sub_epi32(_mm512_xor_si512(v_aux, _mm512_set1_epi32(8)), _mm512_set1_epi32(8)),
+                            _mm512_set1_epi32(0xff));
+                        const __m512i a_lo = _mm512_ternarylogic_epi32(
+                            _mm512_or_si512(a_rex, _mm512_set1_epi32(0x83 << 8)),
+                            _mm512_slli_epi32(a_mrm, 16), v_imm_sh24, 0xFE);
+                        const __m512i a_hi = _mm512_or_si512(out_hi, _mm512_slli_epi32(a_imm8, 24));
+                        out_lo = _mm512_mask_mov_epi32(out_lo, km_ami8, a_lo);
+                        out_hi = _mm512_mask_mov_epi32(out_hi, km_ami8, a_hi);
+
+                        const __mmask16 km_setcc = _mm_cmpeq_epi8_mask(op_b16, _mm_set1_epi8(WF_MOP_SETCC));
+                        const __m512i v_dlo = _mm512_srli_epi32(v_dlo_sh8, 8);
+                        const __m512i v_0f = _mm512_set1_epi32(0x0F << 8);
+                        const __m512i s_lo = _mm512_ternarylogic_epi32(
+                            _mm512_ternarylogic_epi32(v_rex_base, v_dhi, v_0f, 0xFE),
+                            _mm512_slli_epi32(_mm512_or_si512(_mm512_set1_epi32(0x90), v_aux), 16),
+                            _mm512_slli_epi32(_mm512_or_si512(_mm512_set1_epi32(0xC0), v_dlo), 24),
+                            0xFE);
+                        const __m512i rex_dd = _mm512_ternarylogic_epi32(v_rex_base, v_dhi_sh2, v_dhi, 0xFE);
+                        const __m512i mrm_dd_sh24 = _mm512_slli_epi32(_mm512_ternarylogic_epi32(_mm512_set1_epi32(0xC0 << 16), v_dlo_sh19, v_dlo_sh16, 0xFE), 8);
+                        const __m512i s_hi = _mm512_or_si512(
+                            _mm512_or_si512(rex_dd, _mm512_set1_epi32((0x0F << 8) | (0xB6 << 16))),
+                            mrm_dd_sh24);
+                        out_lo = _mm512_mask_mov_epi32(out_lo, km_setcc, s_lo);
+                        out_hi = _mm512_mask_mov_epi32(out_hi, km_setcc, s_hi);
+
+                        const __mmask16 km_div = km_rare & ~(km_s16 | km_ami8 | km_setcc);
+                        if (__builtin_expect(km_div != 0, 0))
+                        {
+                            const __mmask16 km_idiv = _mm_cmpeq_epi8_mask(op_b16, _mm_set1_epi8(WF_MOP_CDQ_IDIV));
+                            const __m512i d_lo = _mm512_or_si512(
+                                v_rex_w,
+                                _mm512_or_si512(_mm512_set1_epi32(0x99 << 8),
+                                                _mm512_or_si512(_mm512_slli_epi32(_mm512_or_si512(v_rex_w, v_shi), 16), _mm512_set1_epi32((int)(0xF7u << 24)))));
+                            const __m512i d_hi = _mm512_or_si512(_mm512_set1_epi32(0xF8), v_slo);
+                            out_lo = _mm512_mask_mov_epi32(out_lo, km_idiv, d_lo);
+                            out_hi = _mm512_mask_mov_epi32(out_hi, km_idiv, d_hi);
+
+                            const __mmask16 km_udiv = _mm_cmpeq_epi8_mask(op_b16, _mm_set1_epi8(WF_MOP_XOR_DIV));
+                            const __m512i u_lo = _mm512_or_si512(
+                                _mm512_set1_epi32(0xD231),
+                                _mm512_or_si512(_mm512_slli_epi32(_mm512_or_si512(v_rex_w, v_shi), 16), _mm512_set1_epi32((int)(0xF7u << 24))));
+                            const __m512i u_hi = _mm512_or_si512(_mm512_set1_epi32(0xF0), v_slo);
+                            out_lo = _mm512_mask_mov_epi32(out_lo, km_udiv, u_lo);
+                            out_hi = _mm512_mask_mov_epi32(out_hi, km_udiv, u_hi);
+                        }
+                    }
                 }
-            }
-        }
 
-        // Inline raw MicroOp lanes (op=WF_MOP_NOP, flags=RAW, aux=1..4, imm=raw bytes) -> 1 masked move, ZERO flushes!
-        out_lo = _mm512_mask_mov_epi32(out_lo, km_raw, v_imm_raw);
+                // Inline raw MicroOp lanes (op=WF_MOP_NOP, flags=RAW, aux=1..4, imm=raw bytes) -> 1 masked move, ZERO flushes!
+                out_lo = _mm512_mask_mov_epi32(out_lo, km_raw, v_imm_raw);
 
-        // x86-64 ModRM rm==4 (RSP/R12) on base+disp32 memory ops requires a mandatory SIB byte 0x24 after ModRM!
-        const __mmask16 km_sib_op = (__mmask16)(_mm512_cmpeq_epi32_mask(v_op1, _mm512_set1_epi32(0x80)) & ~km_ctrl);
-        const __mmask16 km_sib = _mm512_mask_cmpeq_epi32_mask(km_sib_op, v_slo_sh16, _mm512_set1_epi32(4 << 16));
-        if (__builtin_expect(km_sib != 0, 0))
-        {
-            text_pos = wf_encode_flush_sib_cold(eng, b, text_pos, km_sib, out_lo, out_hi, len_b16, &pc, &rc);
-            continue;
-        }
-
-        // Pack all 16 variable-length x86-64 encodings in-register via 2x VPERMT2D + 2x VPCOMPRESSB -> ONLY 2 ZMM stores!
-        const __m512i w0 = _mm512_permutex2var_epi32(out_lo, v_ilo, out_hi);
-        const __m512i w1 = _mm512_permutex2var_epi32(out_lo, v_ihi, out_hi);
-        const __m512i p0 = _mm512_maskz_compress_epi8((__mmask64)km0, w0);
-        const __m512i p1 = _mm512_maskz_compress_epi8((__mmask64)km1, w1);
-        const uint32_t n0 = (uint32_t)__builtin_popcountll(km0);
-        const uint32_t n1 = (uint32_t)__builtin_popcountll(km1);
-
-        uint8_t* const dst = text_base + text_pos;
-        _mm512_storeu_si512((void*)dst, p0);
-        _mm512_storeu_si512((void*)(dst + n0), p1);
-
-        // 100% branch-free AVX-512 side-record recording (labels, branch patches, relocs) via 5-op XMM byte prefix sum!
-        const __m128i ps0 = _mm_slli_si128(len_b16, 1);
-        const __m128i ps1 = _mm_add_epi8(ps0, _mm_slli_si128(ps0, 1));
-        const __m128i ps2 = _mm_add_epi8(ps1, _mm_slli_si128(ps1, 2));
-        const __m128i ps3 = _mm_add_epi8(ps2, _mm_slli_si128(ps2, 4));
-        const __m128i exc_b16 = _mm_add_epi8(ps3, _mm_slli_si128(ps3, 8));
-        const __m512i v_off = _mm512_add_epi32(_mm512_set1_epi32((int)text_pos), _mm512_cvtepu8_epi32(exc_b16));
-
-        // 1. Labels: branch-free 0..4-label VPCOMPRESSD + dummy trash slot at label_off[BUSTER_WF_MAX_LABELS]!
-        const __mmask16 km_lbl_raw = _mm512_test_epi32_mask(v_lo, _mm512_set1_epi32(BUSTER_WF_MOP_FLAG_LABEL << 20));
-        const __mmask16 km_lbl = _mm512_mask_cmplt_epu32_mask(km_lbl_raw, v_imm_raw, v_dummy_lbl);
-        if (__builtin_expect(km_lbl != km_lbl_raw, 0)) wf_fail_cold(eng, "label capacity exceeded");
-        const __m512i c_lid = _mm512_mask_compress_epi32(v_dummy_lbl, km_lbl, v_imm_raw);
-        const __m512i c_loff = _mm512_maskz_compress_epi32(km_lbl, v_off);
-        const __m128i lid_x = _mm512_castsi512_si128(c_lid);
-        const __m128i loff_x = _mm512_castsi512_si128(c_loff);
-        const uint64_t lid01 = (uint64_t)_mm_cvtsi128_si64(lid_x);
-        const uint64_t loff01 = (uint64_t)_mm_cvtsi128_si64(loff_x);
-        const uint64_t lid23 = (uint64_t)_mm_extract_epi64(lid_x, 1);
-        const uint64_t loff23 = (uint64_t)_mm_extract_epi64(loff_x, 1);
-        eng->label_off[(uint32_t)lid01] = (uint32_t)loff01;
-        eng->label_off[(uint32_t)(lid01 >> 32)] = (uint32_t)(loff01 >> 32);
-        eng->label_off[(uint32_t)lid23] = (uint32_t)loff23;
-        eng->label_off[(uint32_t)(lid23 >> 32)] = (uint32_t)(loff23 >> 32);
-        const uint32_t n_lbl = (uint32_t)__builtin_popcount((uint32_t)km_lbl);
-        if (__builtin_expect(n_lbl > 4u, 0))
-        {
-            uint32_t lids[16] __attribute__((aligned(64)));
-            uint32_t loffs[16] __attribute__((aligned(64)));
-            _mm512_store_si512((void*)lids, c_lid);
-            _mm512_store_si512((void*)loffs, c_loff);
-            for (uint32_t li = 4u; li < n_lbl; li += 1u) eng->label_off[lids[li]] = loffs[li];
-        }
-
-        // 2. Branch patches: branch-free 0..16 patches via inclusive-end - 4 (covers JMP_REL32, JCC_REL32, LEA_RIP)!
-        const __mmask16 km_br = _mm512_test_epi32_mask(v_lo, _mm512_set1_epi32(BUSTER_WF_MOP_FLAG_BRANCH << 20));
-        const __m128i inc_b16 = _mm_add_epi8(exc_b16, len_b16);
-        const __m512i v_br_off = _mm512_add_epi32(_mm512_set1_epi32((int)text_pos - 4), _mm512_cvtepu8_epi32(inc_b16));
-        const __m512i bp0 = _mm512_permutex2var_epi32(v_br_off, v_ilo, v_imm_raw);
-        const __m512i bp1 = _mm512_permutex2var_epi32(v_br_off, v_ihi, v_imm_raw);
-        const uint32_t n_br0 = (uint32_t)__builtin_popcount((uint32_t)km_br & 0xffu);
-        const uint32_t n_br1 = (uint32_t)__builtin_popcount((uint32_t)km_br >> 8);
-        _mm512_storeu_si512((void*)(patches + pc), _mm512_maskz_compress_epi64((__mmask8)km_br, bp0));
-        _mm512_storeu_si512((void*)(patches + pc + n_br0), _mm512_maskz_compress_epi64((__mmask8)(km_br >> 8), bp1));
-        pc += n_br0 + n_br1;
-        if (__builtin_expect(pc > BUSTER_WF_MAX_PATCHES, 0))
-        {
-            wf_fail_cold(eng, "branch patch capacity exceeded");
-            pc = BUSTER_WF_MAX_PATCHES;
-        }
-
-        // 3. Relocs: branch-free 0/1 reloc fast path using in-register VPSHUFB byte extract (ZERO stack STLF stall!)
-        uint32_t sp_rel = (uint32_t)_mm512_test_epi32_mask(v_lo, _mm512_set1_epi32(BUSTER_WF_MOP_FLAG_RELOC << 20));
-        {
-            const uint32_t lane0 = (uint32_t)__builtin_ctz(sp_rel | (1u << 16)) & 15u;
-            const uint64_t mop0 = eng->mops[b + lane0];
-            const uint32_t lo0 = (uint32_t)mop0;
-            const uint32_t imm0 = (uint32_t)(mop0 >> 32);
-            const uint32_t op0 = lo0 & 0x3fu;
-            const uint32_t off0 = text_pos + (uint32_t)(uint8_t)_mm_cvtsi128_si32(_mm_shuffle_epi8(exc_b16, _mm_cvtsi32_si128((int)lane0)));
-            const bool c0 = (op0 == WF_MOP_CALL_REL32);
-            const bool r0 = (op0 == WF_MOP_LEA_RIP && ((lo0 >> 16) & 15u) != 0u);
-            relocs[rc] = (WfObjReloc){
-                .offset = c0 ? (off0 + 1u) : (off0 + 3u),
-                .sym_idx = r0 ? (UINT32_C(0x80000000) | BUSTER_WF_SH_RODATA) : imm0,
-                .addend = r0 ? ((int32_t)imm0 - 4) : -4,
-                .type = c0 ? R_X86_64_PLT32 : R_X86_64_PC32,
-            };
-            rc += (uint32_t)(sp_rel != 0u);
-            uint32_t sp1 = sp_rel & (sp_rel - 1u);
-            if (__builtin_expect(sp1 != 0u, 0))
-            {
-                while (sp1 != 0u)
+                // x86-64 ModRM rm==4 (RSP/R12) on base+disp32 memory ops requires a mandatory SIB byte 0x24 after ModRM!
+                const __mmask16 km_sib_op = (__mmask16)(_mm512_cmpeq_epi32_mask(v_op1, _mm512_set1_epi32(0x80)) & ~km_ctrl);
+                const __mmask16 km_sib = _mm512_mask_cmpeq_epi32_mask(km_sib_op, v_slo_sh16, _mm512_set1_epi32(4 << 16));
+                if (__builtin_expect(km_sib != 0, 0))
                 {
-                    const uint32_t l2 = (uint32_t)__builtin_ctz(sp1);
-                    sp1 &= sp1 - 1u;
-                    const uint64_t mop2 = eng->mops[b + l2];
-                    const uint32_t lo2 = (uint32_t)mop2;
-                    const uint32_t imm2 = (uint32_t)(mop2 >> 32);
-                    const uint32_t op2 = lo2 & 0x3fu;
-                    const uint32_t off2 = text_pos + (uint32_t)(uint8_t)_mm_cvtsi128_si32(_mm_shuffle_epi8(exc_b16, _mm_cvtsi32_si128((int)l2)));
-                    const bool c2 = (op2 == WF_MOP_CALL_REL32);
-                    const bool r2 = (op2 == WF_MOP_LEA_RIP && ((lo2 >> 16) & 15u) != 0u);
+                    text_pos = wf_encode_flush_sib_cold(eng, b, text_pos, km_sib, out_lo, out_hi, len_b16, &pc, &rc);
+                    continue;
+                }
+
+                // Pack all 16 variable-length x86-64 encodings in-register via 2x VPERMT2D + 2x VPCOMPRESSB -> ONLY 2 ZMM stores!
+                const __m512i w0 = _mm512_permutex2var_epi32(out_lo, v_ilo, out_hi);
+                const __m512i w1 = _mm512_permutex2var_epi32(out_lo, v_ihi, out_hi);
+                const __m512i p0 = _mm512_maskz_compress_epi8((__mmask64)km0, w0);
+                const __m512i p1 = _mm512_maskz_compress_epi8((__mmask64)km1, w1);
+                const uint32_t n0 = (uint32_t)__builtin_popcountll(km0);
+                const uint32_t n1 = (uint32_t)__builtin_popcountll(km1);
+
+                uint8_t* const dst = text_base + text_pos;
+                _mm512_storeu_si512((void*)dst, p0);
+                _mm512_storeu_si512((void*)(dst + n0), p1);
+
+                // 100% branch-free AVX-512 side-record recording (labels, branch patches, relocs) via 5-op XMM byte prefix sum!
+                const __m128i ps0 = _mm_slli_si128(len_b16, 1);
+                const __m128i ps1 = _mm_add_epi8(ps0, _mm_slli_si128(ps0, 1));
+                const __m128i ps2 = _mm_add_epi8(ps1, _mm_slli_si128(ps1, 2));
+                const __m128i ps3 = _mm_add_epi8(ps2, _mm_slli_si128(ps2, 4));
+                const __m128i exc_b16 = _mm_add_epi8(ps3, _mm_slli_si128(ps3, 8));
+                const __m512i v_off = _mm512_add_epi32(_mm512_set1_epi32((int)text_pos), _mm512_cvtepu8_epi32(exc_b16));
+
+                // 1. Labels: branch-free 0..4-label VPCOMPRESSD + dummy trash slot at label_off[BUSTER_WF_MAX_LABELS]!
+                const __mmask16 km_lbl_raw = _mm512_test_epi32_mask(v_lo, _mm512_set1_epi32(BUSTER_WF_MOP_FLAG_LABEL << 20));
+                const __mmask16 km_lbl = _mm512_mask_cmplt_epu32_mask(km_lbl_raw, v_imm_raw, v_dummy_lbl);
+                if (__builtin_expect(km_lbl != km_lbl_raw, 0)) wf_fail_cold(eng, "label capacity exceeded");
+                const __m512i c_lid = _mm512_mask_compress_epi32(v_dummy_lbl, km_lbl, v_imm_raw);
+                const __m512i c_loff = _mm512_maskz_compress_epi32(km_lbl, v_off);
+                const __m128i lid_x = _mm512_castsi512_si128(c_lid);
+                const __m128i loff_x = _mm512_castsi512_si128(c_loff);
+                const uint64_t lid01 = (uint64_t)_mm_cvtsi128_si64(lid_x);
+                const uint64_t loff01 = (uint64_t)_mm_cvtsi128_si64(loff_x);
+                const uint64_t lid23 = (uint64_t)_mm_extract_epi64(lid_x, 1);
+                const uint64_t loff23 = (uint64_t)_mm_extract_epi64(loff_x, 1);
+                eng->label_off[(uint32_t)lid01] = (uint32_t)loff01;
+                eng->label_off[(uint32_t)(lid01 >> 32)] = (uint32_t)(loff01 >> 32);
+                eng->label_off[(uint32_t)lid23] = (uint32_t)loff23;
+                eng->label_off[(uint32_t)(lid23 >> 32)] = (uint32_t)(loff23 >> 32);
+                const uint32_t n_lbl = (uint32_t)__builtin_popcount((uint32_t)km_lbl);
+                if (__builtin_expect(n_lbl > 4u, 0))
+                {
+                    uint32_t lids[16] __attribute__((aligned(64)));
+                    uint32_t loffs[16] __attribute__((aligned(64)));
+                    _mm512_store_si512((void*)lids, c_lid);
+                    _mm512_store_si512((void*)loffs, c_loff);
+                    for (uint32_t li = 4u; li < n_lbl; li += 1u) eng->label_off[lids[li]] = loffs[li];
+                }
+
+                // 2. Branch patches: branch-free 0..16 patches via inclusive-end - 4 (covers JMP_REL32, JCC_REL32, LEA_RIP)!
+                const __mmask16 km_br = _mm512_test_epi32_mask(v_lo, _mm512_set1_epi32(BUSTER_WF_MOP_FLAG_BRANCH << 20));
+                const __m128i inc_b16 = _mm_add_epi8(exc_b16, len_b16);
+                const __m512i v_br_off = _mm512_add_epi32(_mm512_set1_epi32((int)text_pos - 4), _mm512_cvtepu8_epi32(inc_b16));
+                const __m512i bp0 = _mm512_permutex2var_epi32(v_br_off, v_ilo, v_imm_raw);
+                const __m512i bp1 = _mm512_permutex2var_epi32(v_br_off, v_ihi, v_imm_raw);
+                const uint32_t n_br0 = (uint32_t)__builtin_popcount((uint32_t)km_br & 0xffu);
+                const uint32_t n_br1 = (uint32_t)__builtin_popcount((uint32_t)km_br >> 8);
+                _mm512_storeu_si512((void*)(patches + pc), _mm512_maskz_compress_epi64((__mmask8)km_br, bp0));
+                _mm512_storeu_si512((void*)(patches + pc + n_br0), _mm512_maskz_compress_epi64((__mmask8)(km_br >> 8), bp1));
+                pc += n_br0 + n_br1;
+                if (__builtin_expect(pc > BUSTER_WF_MAX_PATCHES, 0))
+                {
+                    wf_fail_cold(eng, "branch patch capacity exceeded");
+                    pc = BUSTER_WF_MAX_PATCHES;
+                }
+
+                // 3. Relocs: branch-free 0/1 reloc fast path using in-register VPSHUFB byte extract (ZERO stack STLF stall!)
+                uint32_t sp_rel = (uint32_t)_mm512_test_epi32_mask(v_lo, _mm512_set1_epi32(BUSTER_WF_MOP_FLAG_RELOC << 20));
+                {
+                    const uint32_t lane0 = (uint32_t)__builtin_ctz(sp_rel | (1u << 16)) & 15u;
+                    const uint64_t mop0 = eng->mops[b + lane0];
+                    const uint32_t lo0 = (uint32_t)mop0;
+                    const uint32_t imm0 = (uint32_t)(mop0 >> 32);
+                    const uint32_t op0 = lo0 & 0x3fu;
+                    const uint32_t off0 = text_pos + (uint32_t)(uint8_t)_mm_cvtsi128_si32(_mm_shuffle_epi8(exc_b16, _mm_cvtsi32_si128((int)lane0)));
+                    const bool c0 = (op0 == WF_MOP_CALL_REL32);
+                    const bool r0 = (op0 == WF_MOP_LEA_RIP && ((lo0 >> 16) & 15u) != 0u);
                     relocs[rc] = (WfObjReloc){
-                        .offset = c2 ? (off2 + 1u) : (off2 + 3u),
-                        .sym_idx = r2 ? (UINT32_C(0x80000000) | BUSTER_WF_SH_RODATA) : imm2,
-                        .addend = r2 ? ((int32_t)imm2 - 4) : -4,
-                        .type = c2 ? R_X86_64_PLT32 : R_X86_64_PC32,
+                        .offset = c0 ? (off0 + 1u) : (off0 + 3u),
+                        .sym_idx = r0 ? (UINT32_C(0x80000000) | BUSTER_WF_SH_RODATA) : imm0,
+                        .addend = r0 ? ((int32_t)imm0 - 4) : -4,
+                        .type = c0 ? R_X86_64_PLT32 : R_X86_64_PC32,
                     };
-                    rc += 1u;
+                    rc += (uint32_t)(sp_rel != 0u);
+                    uint32_t sp1 = sp_rel & (sp_rel - 1u);
+                    if (__builtin_expect(sp1 != 0u, 0))
+                    {
+                        while (sp1 != 0u)
+                        {
+                            const uint32_t l2 = (uint32_t)__builtin_ctz(sp1);
+                            sp1 &= sp1 - 1u;
+                            const uint64_t mop2 = eng->mops[b + l2];
+                            const uint32_t lo2 = (uint32_t)mop2;
+                            const uint32_t imm2 = (uint32_t)(mop2 >> 32);
+                            const uint32_t op2 = lo2 & 0x3fu;
+                            const uint32_t off2 = text_pos + (uint32_t)(uint8_t)_mm_cvtsi128_si32(_mm_shuffle_epi8(exc_b16, _mm_cvtsi32_si128((int)l2)));
+                            const bool c2 = (op2 == WF_MOP_CALL_REL32);
+                            const bool r2 = (op2 == WF_MOP_LEA_RIP && ((lo2 >> 16) & 15u) != 0u);
+                            relocs[rc] = (WfObjReloc){
+                                .offset = c2 ? (off2 + 1u) : (off2 + 3u),
+                                .sym_idx = r2 ? (UINT32_C(0x80000000) | BUSTER_WF_SH_RODATA) : imm2,
+                                .addend = r2 ? ((int32_t)imm2 - 4) : -4,
+                                .type = c2 ? R_X86_64_PLT32 : R_X86_64_PC32,
+                            };
+                            rc += 1u;
+                        }
+                    }
+                    if (__builtin_expect(rc > BUSTER_WF_MAX_RELOCS, 0))
+                    {
+                        wf_fail_cold(eng, "relocation capacity exceeded");
+                        rc = BUSTER_WF_MAX_RELOCS;
+                    }
                 }
+                text_pos += n0 + n1;
             }
-            if (__builtin_expect(rc > BUSTER_WF_MAX_RELOCS, 0))
-            {
-                wf_fail_cold(eng, "relocation capacity exceeded");
-                rc = BUSTER_WF_MAX_RELOCS;
-            }
-        }
-        text_pos += n0 + n1;
-    }
 
-    eng->patch_count = pc;
-    eng->reloc_count = rc;
-    eng->text_used = text_pos;
-    eng->mop_count = 0u;
-    wf_perf_pop(eng, prev_stg);
+            eng->patch_count = pc;
+            eng->reloc_count = rc;
+            eng->text_used = text_pos;
+            eng->mop_count = 0u;
+            wf_perf_pop(eng, prev_stg);
+        }
+    }
 }
 
 static inline __attribute__((always_inline)) void wf_mop_put(WfEngine* eng, uint32_t idx, uint64_t mop)
@@ -658,31 +658,33 @@ static inline __attribute__((always_inline)) void wf_emit_raw_u64(WfEngine* eng,
 BUSTER_WF_PRESERVE_COLD_OZ
 static void wf_emit_raw_cold(WfEngine* eng, const uint8_t* bytes, uint32_t n)
 {
-    if (n == 0u) return;
-    const uint32_t nmops = (n + 3u) >> 2;
-    if (__builtin_expect(eng->mop_count + nmops + 8u >= BUSTER_WF_MOP_RING_CAP, 0))
+    if (n != 0u)
     {
-        wf_encode_flush(eng);
+        const uint32_t nmops = (n + 3u) >> 2;
+        if (__builtin_expect(eng->mop_count + nmops + 8u >= BUSTER_WF_MOP_RING_CAP, 0))
+        {
+            wf_encode_flush(eng);
+        }
+        uint32_t mc = eng->mop_count;
+        uint32_t i = 0u;
+        while (i + 4u <= n)
+        {
+            uint32_t w;
+            memcpy(&w, bytes + i, 4u);
+            wf_store_mop32(eng, mc++, (4u << 16) | (BUSTER_WF_MOP_FLAG_RAW << 20), w);
+            i += 4u;
+        }
+        const uint32_t rem = n - i;
+        if (rem != 0u)
+        {
+            uint32_t w = (uint32_t)bytes[i];
+            if (rem >= 2u) w |= (uint32_t)bytes[i + 1u] << 8;
+            if (rem == 3u) w |= (uint32_t)bytes[i + 2u] << 16;
+            wf_store_mop32(eng, mc++, (rem << 16) | (BUSTER_WF_MOP_FLAG_RAW << 20), w);
+        }
+        eng->mop_count = mc;
+        wf_maybe_flush_mops(eng);
     }
-    uint32_t mc = eng->mop_count;
-    uint32_t i = 0u;
-    while (i + 4u <= n)
-    {
-        uint32_t w;
-        memcpy(&w, bytes + i, 4u);
-        wf_store_mop32(eng, mc++, (4u << 16) | (BUSTER_WF_MOP_FLAG_RAW << 20), w);
-        i += 4u;
-    }
-    const uint32_t rem = n - i;
-    if (rem != 0u)
-    {
-        uint32_t w = (uint32_t)bytes[i];
-        if (rem >= 2u) w |= (uint32_t)bytes[i + 1u] << 8;
-        if (rem == 3u) w |= (uint32_t)bytes[i + 2u] << 16;
-        wf_store_mop32(eng, mc++, (rem << 16) | (BUSTER_WF_MOP_FLAG_RAW << 20), w);
-    }
-    eng->mop_count = mc;
-    wf_maybe_flush_mops(eng);
 }
 
 BUSTER_WF_PRESERVE_COLD_OZ
@@ -823,6 +825,8 @@ static inline __attribute__((always_inline)) uint32_t wf_add_sym_id(WfEngine* en
 BUSTER_WF_PRESERVE_MOST
 static uint32_t wf_add_data_reloc_cold(WfEngine* eng, uint32_t data_off, uint32_t sym_idx, int32_t addend, uint32_t rtype)
 {
+    uint32_t result;
+    bool done = false;
     if (__builtin_expect(eng->data_reloc_count > 0u && data_off <= eng->data_reloc_max_off, 0))
     {
         for (uint32_t i = eng->data_reloc_count; i > 0u; i -= 1u)
@@ -832,37 +836,48 @@ static uint32_t wf_add_data_reloc_cold(WfEngine* eng, uint32_t data_off, uint32_
                 eng->data_relocs[i - 1u].sym_idx = sym_idx;
                 eng->data_relocs[i - 1u].addend = addend;
                 eng->data_relocs[i - 1u].type = rtype;
-                return i - 1u;
+                result = i - 1u;
+                done = true;
+                break;
             }
         }
     }
-    if (__builtin_expect(eng->data_reloc_count < BUSTER_WF_MAX_DATA_RELOCS, 1))
+    if (!done)
     {
-        if (data_off > eng->data_reloc_max_off) eng->data_reloc_max_off = data_off;
-        const uint32_t idx = eng->data_reloc_count++;
-        eng->data_relocs[idx] = (WfObjReloc){
-            .offset = data_off,
-            .sym_idx = sym_idx,
-            .addend = addend,
-            .type = rtype,
-        };
-        return idx;
+        if (__builtin_expect(eng->data_reloc_count < BUSTER_WF_MAX_DATA_RELOCS, 1))
+        {
+            if (data_off > eng->data_reloc_max_off) eng->data_reloc_max_off = data_off;
+            const uint32_t idx = eng->data_reloc_count++;
+            eng->data_relocs[idx] = (WfObjReloc){
+                .offset = data_off,
+                .sym_idx = sym_idx,
+                .addend = addend,
+                .type = rtype,
+            };
+            result = idx;
+        }
+        else
+        {
+            eng->failed = true;
+            eng->fail_reason = "data reloc overflow";
+            result = UINT32_MAX;
+        }
     }
-    eng->failed = true;
-    eng->fail_reason = "data reloc overflow";
-    return UINT32_MAX;
+    return result;
 }
 
 BUSTER_WF_PRESERVE_MOST
 static void wf_clear_data_reloc_cold(WfEngine* eng, uint32_t data_off)
 {
-    if (__builtin_expect(eng->data_reloc_count == 0u || data_off > eng->data_reloc_max_off, 1)) return;
-    for (uint32_t i = eng->data_reloc_count; i > 0u; i -= 1u)
+    if (!__builtin_expect(eng->data_reloc_count == 0u || data_off > eng->data_reloc_max_off, 1))
     {
-        if (eng->data_relocs[i - 1u].offset == data_off)
+        for (uint32_t i = eng->data_reloc_count; i > 0u; i -= 1u)
         {
-            eng->data_relocs[i - 1u] = eng->data_relocs[--eng->data_reloc_count];
-            return;
+            if (eng->data_relocs[i - 1u].offset == data_off)
+            {
+                eng->data_relocs[i - 1u] = eng->data_relocs[--eng->data_reloc_count];
+                break;
+            }
         }
     }
 }
@@ -872,274 +887,279 @@ static void wf_clear_data_reloc_cold(WfEngine* eng, uint32_t data_off)
 __attribute__((noinline))
 static bool wf_build_elf(WfEngine* eng)
 {
+    bool result;
     wf_flush_and_patch_tile(eng);
     if (__builtin_expect(eng->failed, 0))
     {
-        return false;
+        result = false;
     }
-    const uint32_t prev_stg = wf_perf_push(eng, WF_STG_ELF_WRITE);
-    eng->stats.total_text_bytes = eng->text_used;
-
-    static const char shstrtab[] =
-        "\0.text\0.rodata\0.data\0.bss\0.rela.text\0.symtab\0.strtab\0.shstrtab\0.comment\0.note.GNU-stack\0.rela.data\0.tdata\0.tbss\0";
-    static const char comment[] = "buster wavefront";
-
-    // Materialize ELF symbol aliases (`__attribute__((weak, alias("target")))`) against final target symbol values/sizes.
-    for (uint32_t ai = 0u; ai < eng->sym_alias_count; ai += 1u)
+    else
     {
-        const WfSymAlias al = eng->sym_aliases[ai];
-        const uint32_t tsym = eng->ident_sym_idx[al.target_id];
-        if (tsym == 0u || tsym >= eng->sym_count || eng->syms[tsym].shndx == SHN_UNDEF) continue;
-        const WfObjSym ts = eng->syms[tsym];
-        uint32_t asym = eng->ident_sym_idx[al.alias_id];
-        if (asym != 0u && asym < eng->sym_count)
+        const uint32_t prev_stg = wf_perf_push(eng, WF_STG_ELF_WRITE);
+        eng->stats.total_text_bytes = eng->text_used;
+
+        static const char shstrtab[] =
+            "\0.text\0.rodata\0.data\0.bss\0.rela.text\0.symtab\0.strtab\0.shstrtab\0.comment\0.note.GNU-stack\0.rela.data\0.tdata\0.tbss\0";
+        static const char comment[] = "buster wavefront";
+
+        // Materialize ELF symbol aliases (`__attribute__((weak, alias("target")))`) against final target symbol values/sizes.
+        for (uint32_t ai = 0u; ai < eng->sym_alias_count; ai += 1u)
         {
-            const bool was_local = (eng->syms[asym].bind == STB_LOCAL);
-            const bool is_local = (al.bind == STB_LOCAL);
-            if (was_local != is_local)
+            const WfSymAlias al = eng->sym_aliases[ai];
+            const uint32_t tsym = eng->ident_sym_idx[al.target_id];
+            if (tsym == 0u || tsym >= eng->sym_count || eng->syms[tsym].shndx == SHN_UNDEF) continue;
+            const WfObjSym ts = eng->syms[tsym];
+            uint32_t asym = eng->ident_sym_idx[al.alias_id];
+            if (asym != 0u && asym < eng->sym_count)
             {
-                if (is_local) eng->local_sym_count += 1u;
-                else eng->local_sym_count -= 1u;
-            }
-            eng->syms[asym].shndx = ts.shndx;
-            eng->syms[asym].value = ts.value;
-            eng->syms[asym].size = ts.size;
-            eng->syms[asym].bind = al.bind;
-            eng->syms[asym].type = ts.type;
-        }
-        else
-        {
-            asym = wf_add_sym_id(eng, al.alias_id, ts.shndx, ts.value, ts.size, al.bind, ts.type);
-            wf_set_ident_sym_idx(eng, al.alias_id, asym);
-        }
-    }
-
-    // Sym 0 = NULL; Sym 1..4 = section symbols (.text, .rodata, .data, .bss).
-    // eng->syms[0] is reserved so valid sym_idx is always >= 1 (never colliding with ident_sym_idx == 0!).
-    const uint32_t sym_end = eng->sym_count;
-    const uint32_t nuser = sym_end > 1u ? (sym_end - 1u) : 0u;
-    const uint32_t local_count = 5u + eng->local_sym_count;
-    const uint32_t total_syms = 5u + nuser;
-    const bool has_drel = eng->data_reloc_count != 0u;
-    const bool has_tdata = eng->tdata_used != 0u;
-    const bool has_tbss = eng->tbss_used != 0u;
-    uint32_t sh_count = BUSTER_WF_SH_COUNT;
-    const uint32_t sh_drel = has_drel ? sh_count++ : 0u;
-    const uint32_t sh_tdata = has_tdata ? sh_count++ : 0u;
-    const uint32_t sh_tbss = has_tbss ? sh_count++ : 0u;
-
-    const uint32_t text_off = 64u;
-    const uint32_t rodata_off = (text_off + eng->text_used + 15u) & ~15u;
-    const uint32_t data_off = (rodata_off + eng->rodata_used + 15u) & ~15u;
-    const uint32_t tdata_off = (data_off + eng->data_used + 15u) & ~15u;
-    const uint32_t rela_off = (tdata_off + eng->tdata_used + 7u) & ~7u;
-    const uint32_t rela_size = eng->reloc_count * (uint32_t)sizeof(Elf64_Rela);
-    const uint32_t data_rela_off = (rela_off + rela_size + 7u) & ~7u;
-    const uint32_t data_rela_size = eng->data_reloc_count * (uint32_t)sizeof(Elf64_Rela);
-    const uint32_t symtab_off = (data_rela_off + data_rela_size + 7u) & ~7u;
-    const uint32_t symtab_size = total_syms * (uint32_t)sizeof(Elf64_Sym);
-    const uint32_t strtab_off = symtab_off + symtab_size;
-    const uint32_t shstrtab_size = (has_tdata || has_tbss) ? ((uint32_t)sizeof(shstrtab) - 1u) : (has_drel ? 99u : 88u);
-    const uint32_t comment_size = (uint32_t)sizeof(comment);
-    const uint32_t tail_reserve = shstrtab_size + comment_size + 8u + sh_count * (uint32_t)sizeof(Elf64_Shdr);
-
-    bool ok = strtab_off + 1u + tail_reserve <= eng->elf_out_cap;
-    if (ok)
-    {
-        uint8_t* const out = eng->elf_out;
-        memset(out, 0, 64u);
-        Elf64_Ehdr* const eh = (Elf64_Ehdr*)out;
-        eh->e_ident[EI_MAG0] = ELFMAG0;
-        eh->e_ident[EI_MAG1] = ELFMAG1;
-        eh->e_ident[EI_MAG2] = ELFMAG2;
-        eh->e_ident[EI_MAG3] = ELFMAG3;
-        eh->e_ident[EI_CLASS] = ELFCLASS64;
-        eh->e_ident[EI_DATA] = ELFDATA2LSB;
-        eh->e_ident[EI_VERSION] = EV_CURRENT;
-        eh->e_ident[EI_OSABI] = ELFOSABI_NONE;
-        eh->e_type = ET_REL;
-        eh->e_machine = EM_X86_64;
-        eh->e_version = EV_CURRENT;
-        eh->e_ehsize = sizeof(Elf64_Ehdr);
-        eh->e_shentsize = sizeof(Elf64_Shdr);
-        eh->e_shnum = (uint16_t)sh_count;
-        eh->e_shstrndx = BUSTER_WF_SH_SHSTRTAB;
-
-        if (eng->text_used != 0u && eng->text != out + text_off)
-        {
-            memcpy(out + text_off, eng->text, eng->text_used);
-        }
-        if (rodata_off > text_off + eng->text_used)
-        {
-            memset(out + text_off + eng->text_used, 0, rodata_off - (text_off + eng->text_used));
-        }
-        if (eng->rodata_used != 0u)
-        {
-            memcpy(out + rodata_off, eng->rodata, eng->rodata_used);
-        }
-        if (data_off > rodata_off + eng->rodata_used)
-        {
-            memset(out + rodata_off + eng->rodata_used, 0, data_off - (rodata_off + eng->rodata_used));
-        }
-        eng->elf_data_off = eng->elf_direct_data && eng->data_used >= 4096u ? data_off : 0u;
-        if (eng->elf_data_off == 0u && eng->data_used != 0u)
-        {
-            memcpy(out + data_off, eng->data_sec, eng->data_used);
-        }
-        if (tdata_off > data_off + eng->data_used)
-        {
-            memset(out + data_off + eng->data_used, 0, tdata_off - (data_off + eng->data_used));
-        }
-        if (eng->tdata_used != 0u)
-        {
-            memcpy(out + tdata_off, eng->tdata, eng->tdata_used);
-        }
-        if (rela_off > tdata_off + eng->tdata_used)
-        {
-            memset(out + tdata_off + eng->tdata_used, 0, rela_off - (tdata_off + eng->tdata_used));
-        }
-
-        // Single-pass .symtab scatter + compact .strtab emission + remap population (all STB_LOCAL precede STB_GLOBAL!).
-        uint32_t* const remap = eng->sym_remap;
-        Elf64_Sym* const esyms = (Elf64_Sym*)(out + symtab_off);
-        uint8_t* const strtab_dst = out + strtab_off;
-        const uint32_t strtab_max = eng->elf_out_cap - strtab_off - tail_reserve;
-        strtab_dst[0] = 0;
-        uint32_t strtab_w = 1u;
-        memset(esyms, 0, 5u * sizeof(Elf64_Sym));
-        esyms[1].st_info = ELF64_ST_INFO(STB_LOCAL, STT_SECTION);
-        esyms[1].st_shndx = BUSTER_WF_SH_TEXT;
-        esyms[2].st_info = ELF64_ST_INFO(STB_LOCAL, STT_SECTION);
-        esyms[2].st_shndx = BUSTER_WF_SH_RODATA;
-        esyms[3].st_info = ELF64_ST_INFO(STB_LOCAL, STT_SECTION);
-        esyms[3].st_shndx = BUSTER_WF_SH_DATA;
-        esyms[4].st_info = ELF64_ST_INFO(STB_LOCAL, STT_SECTION);
-        esyms[4].st_shndx = BUSTER_WF_SH_BSS;
-        remap[0] = 0u;
-        uint32_t lpos = 5u;
-        uint32_t gpos = local_count;
-        for (uint32_t i = 1u; i < sym_end; i += 1u)
-        {
-            const WfObjSym* const s = eng->syms + i;
-            const uint32_t dst_idx = (s->bind == STB_LOCAL) ? lpos++ : gpos++;
-            remap[i] = dst_idx;
-            uint32_t st_name = 0u;
-            if (s->name_off != 0u && (s->name_off < eng->str_pool_used || s->name_off >= eng->asm_str_top))
-            {
-                const uint8_t* const nm = eng->str_pool + s->name_off;
-                const uint32_t nl = (uint32_t)strlen((const char*)nm) + 1u;
-                if (__builtin_expect(strtab_w + nl <= strtab_max, 1))
+                const bool was_local = (eng->syms[asym].bind == STB_LOCAL);
+                const bool is_local = (al.bind == STB_LOCAL);
+                if (was_local != is_local)
                 {
-                    st_name = strtab_w;
-                    memcpy(strtab_dst + strtab_w, nm, nl);
-                    strtab_w += nl;
+                    if (is_local) eng->local_sym_count += 1u;
+                    else eng->local_sym_count -= 1u;
                 }
-                else
-                {
-                    ok = false;
-                    break;
-                }
+                eng->syms[asym].shndx = ts.shndx;
+                eng->syms[asym].value = ts.value;
+                eng->syms[asym].size = ts.size;
+                eng->syms[asym].bind = al.bind;
+                eng->syms[asym].type = ts.type;
             }
-            uint16_t esh = s->shndx;
-            if (__builtin_expect(esh >= BUSTER_WF_SH_TDATA, 0))
+            else
             {
-                esh = (esh == BUSTER_WF_SH_TDATA) ? (uint16_t)sh_tdata : (uint16_t)sh_tbss;
+                asym = wf_add_sym_id(eng, al.alias_id, ts.shndx, ts.value, ts.size, al.bind, ts.type);
+                wf_set_ident_sym_idx(eng, al.alias_id, asym);
             }
-            esyms[dst_idx] = (Elf64_Sym){
-                .st_name = st_name,
-                .st_info = ELF64_ST_INFO(s->bind, s->type),
-                .st_other = STV_DEFAULT,
-                .st_shndx = esh,
-                .st_value = s->value,
-                .st_size = s->size,
-            };
         }
 
+        // Sym 0 = NULL; Sym 1..4 = section symbols (.text, .rodata, .data, .bss).
+        // eng->syms[0] is reserved so valid sym_idx is always >= 1 (never colliding with ident_sym_idx == 0!).
+        const uint32_t sym_end = eng->sym_count;
+        const uint32_t nuser = sym_end > 1u ? (sym_end - 1u) : 0u;
+        const uint32_t local_count = 5u + eng->local_sym_count;
+        const uint32_t total_syms = 5u + nuser;
+        const bool has_drel = eng->data_reloc_count != 0u;
+        const bool has_tdata = eng->tdata_used != 0u;
+        const bool has_tbss = eng->tbss_used != 0u;
+        uint32_t sh_count = BUSTER_WF_SH_COUNT;
+        const uint32_t sh_drel = has_drel ? sh_count++ : 0u;
+        const uint32_t sh_tdata = has_tdata ? sh_count++ : 0u;
+        const uint32_t sh_tbss = has_tbss ? sh_count++ : 0u;
+
+        const uint32_t text_off = 64u;
+        const uint32_t rodata_off = (text_off + eng->text_used + 15u) & ~15u;
+        const uint32_t data_off = (rodata_off + eng->rodata_used + 15u) & ~15u;
+        const uint32_t tdata_off = (data_off + eng->data_used + 15u) & ~15u;
+        const uint32_t rela_off = (tdata_off + eng->tdata_used + 7u) & ~7u;
+        const uint32_t rela_size = eng->reloc_count * (uint32_t)sizeof(Elf64_Rela);
+        const uint32_t data_rela_off = (rela_off + rela_size + 7u) & ~7u;
+        const uint32_t data_rela_size = eng->data_reloc_count * (uint32_t)sizeof(Elf64_Rela);
+        const uint32_t symtab_off = (data_rela_off + data_rela_size + 7u) & ~7u;
+        const uint32_t symtab_size = total_syms * (uint32_t)sizeof(Elf64_Sym);
+        const uint32_t strtab_off = symtab_off + symtab_size;
+        const uint32_t shstrtab_size = (has_tdata || has_tbss) ? ((uint32_t)sizeof(shstrtab) - 1u) : (has_drel ? 99u : 88u);
+        const uint32_t comment_size = (uint32_t)sizeof(comment);
+        const uint32_t tail_reserve = shstrtab_size + comment_size + 8u + sh_count * (uint32_t)sizeof(Elf64_Shdr);
+
+        bool ok = strtab_off + 1u + tail_reserve <= eng->elf_out_cap;
         if (ok)
         {
-            const uint32_t strtab_size = strtab_w;
-            const uint32_t shstrtab_off = strtab_off + strtab_size;
-            const uint32_t comment_off = shstrtab_off + shstrtab_size;
-            const uint32_t shdr_off = (comment_off + comment_size + 7u) & ~7u;
-            const uint32_t total_size = shdr_off + sh_count * (uint32_t)sizeof(Elf64_Shdr);
-            eh->e_shoff = shdr_off;
+            uint8_t* const out = eng->elf_out;
+            memset(out, 0, 64u);
+            Elf64_Ehdr* const eh = (Elf64_Ehdr*)out;
+            eh->e_ident[EI_MAG0] = ELFMAG0;
+            eh->e_ident[EI_MAG1] = ELFMAG1;
+            eh->e_ident[EI_MAG2] = ELFMAG2;
+            eh->e_ident[EI_MAG3] = ELFMAG3;
+            eh->e_ident[EI_CLASS] = ELFCLASS64;
+            eh->e_ident[EI_DATA] = ELFDATA2LSB;
+            eh->e_ident[EI_VERSION] = EV_CURRENT;
+            eh->e_ident[EI_OSABI] = ELFOSABI_NONE;
+            eh->e_type = ET_REL;
+            eh->e_machine = EM_X86_64;
+            eh->e_version = EV_CURRENT;
+            eh->e_ehsize = sizeof(Elf64_Ehdr);
+            eh->e_shentsize = sizeof(Elf64_Shdr);
+            eh->e_shnum = (uint16_t)sh_count;
+            eh->e_shstrndx = BUSTER_WF_SH_SHSTRTAB;
 
-            // Serialize .rela.text using populated remap[] (bit 31 set => direct ELF section symbol!)
-            Elf64_Rela* const relas = (Elf64_Rela*)(out + rela_off);
-            const uint32_t nrel = eng->reloc_count;
-            for (uint32_t i = 0u; i < nrel; i += 1u)
+            if (eng->text_used != 0u && eng->text != out + text_off)
             {
-                const WfObjReloc* const r = eng->relocs + i;
-                const uint32_t esym = (r->sym_idx & UINT32_C(0x80000000)) != 0u
-                                          ? (r->sym_idx & UINT32_C(0x7fffffff))
-                                          : (r->sym_idx < sym_end ? remap[r->sym_idx] : 0u);
-                relas[i] = (Elf64_Rela){
-                    .r_offset = r->offset,
-                    .r_info = ELF64_R_INFO(esym, r->type),
-                    .r_addend = r->addend,
+                memcpy(out + text_off, eng->text, eng->text_used);
+            }
+            if (rodata_off > text_off + eng->text_used)
+            {
+                memset(out + text_off + eng->text_used, 0, rodata_off - (text_off + eng->text_used));
+            }
+            if (eng->rodata_used != 0u)
+            {
+                memcpy(out + rodata_off, eng->rodata, eng->rodata_used);
+            }
+            if (data_off > rodata_off + eng->rodata_used)
+            {
+                memset(out + rodata_off + eng->rodata_used, 0, data_off - (rodata_off + eng->rodata_used));
+            }
+            eng->elf_data_off = eng->elf_direct_data && eng->data_used >= 4096u ? data_off : 0u;
+            if (eng->elf_data_off == 0u && eng->data_used != 0u)
+            {
+                memcpy(out + data_off, eng->data_sec, eng->data_used);
+            }
+            if (tdata_off > data_off + eng->data_used)
+            {
+                memset(out + data_off + eng->data_used, 0, tdata_off - (data_off + eng->data_used));
+            }
+            if (eng->tdata_used != 0u)
+            {
+                memcpy(out + tdata_off, eng->tdata, eng->tdata_used);
+            }
+            if (rela_off > tdata_off + eng->tdata_used)
+            {
+                memset(out + tdata_off + eng->tdata_used, 0, rela_off - (tdata_off + eng->tdata_used));
+            }
+
+            // Single-pass .symtab scatter + compact .strtab emission + remap population (all STB_LOCAL precede STB_GLOBAL!).
+            uint32_t* const remap = eng->sym_remap;
+            Elf64_Sym* const esyms = (Elf64_Sym*)(out + symtab_off);
+            uint8_t* const strtab_dst = out + strtab_off;
+            const uint32_t strtab_max = eng->elf_out_cap - strtab_off - tail_reserve;
+            strtab_dst[0] = 0;
+            uint32_t strtab_w = 1u;
+            memset(esyms, 0, 5u * sizeof(Elf64_Sym));
+            esyms[1].st_info = ELF64_ST_INFO(STB_LOCAL, STT_SECTION);
+            esyms[1].st_shndx = BUSTER_WF_SH_TEXT;
+            esyms[2].st_info = ELF64_ST_INFO(STB_LOCAL, STT_SECTION);
+            esyms[2].st_shndx = BUSTER_WF_SH_RODATA;
+            esyms[3].st_info = ELF64_ST_INFO(STB_LOCAL, STT_SECTION);
+            esyms[3].st_shndx = BUSTER_WF_SH_DATA;
+            esyms[4].st_info = ELF64_ST_INFO(STB_LOCAL, STT_SECTION);
+            esyms[4].st_shndx = BUSTER_WF_SH_BSS;
+            remap[0] = 0u;
+            uint32_t lpos = 5u;
+            uint32_t gpos = local_count;
+            for (uint32_t i = 1u; i < sym_end; i += 1u)
+            {
+                const WfObjSym* const s = eng->syms + i;
+                const uint32_t dst_idx = (s->bind == STB_LOCAL) ? lpos++ : gpos++;
+                remap[i] = dst_idx;
+                uint32_t st_name = 0u;
+                if (s->name_off != 0u && (s->name_off < eng->str_pool_used || s->name_off >= eng->asm_str_top))
+                {
+                    const uint8_t* const nm = eng->str_pool + s->name_off;
+                    const uint32_t nl = (uint32_t)strlen((const char*)nm) + 1u;
+                    if (__builtin_expect(strtab_w + nl <= strtab_max, 1))
+                    {
+                        st_name = strtab_w;
+                        memcpy(strtab_dst + strtab_w, nm, nl);
+                        strtab_w += nl;
+                    }
+                    else
+                    {
+                        ok = false;
+                        break;
+                    }
+                }
+                uint16_t esh = s->shndx;
+                if (__builtin_expect(esh >= BUSTER_WF_SH_TDATA, 0))
+                {
+                    esh = (esh == BUSTER_WF_SH_TDATA) ? (uint16_t)sh_tdata : (uint16_t)sh_tbss;
+                }
+                esyms[dst_idx] = (Elf64_Sym){
+                    .st_name = st_name,
+                    .st_info = ELF64_ST_INFO(s->bind, s->type),
+                    .st_other = STV_DEFAULT,
+                    .st_shndx = esh,
+                    .st_value = s->value,
+                    .st_size = s->size,
                 };
             }
 
-            if (has_drel)
+            if (ok)
             {
-                Elf64_Rela* const drelas = (Elf64_Rela*)(out + data_rela_off);
-                const uint32_t ndrel = eng->data_reloc_count;
-                for (uint32_t i = 0u; i < ndrel; i += 1u)
+                const uint32_t strtab_size = strtab_w;
+                const uint32_t shstrtab_off = strtab_off + strtab_size;
+                const uint32_t comment_off = shstrtab_off + shstrtab_size;
+                const uint32_t shdr_off = (comment_off + comment_size + 7u) & ~7u;
+                const uint32_t total_size = shdr_off + sh_count * (uint32_t)sizeof(Elf64_Shdr);
+                eh->e_shoff = shdr_off;
+
+                // Serialize .rela.text using populated remap[] (bit 31 set => direct ELF section symbol!)
+                Elf64_Rela* const relas = (Elf64_Rela*)(out + rela_off);
+                const uint32_t nrel = eng->reloc_count;
+                for (uint32_t i = 0u; i < nrel; i += 1u)
                 {
-                    const WfObjReloc* const r = eng->data_relocs + i;
+                    const WfObjReloc* const r = eng->relocs + i;
                     const uint32_t esym = (r->sym_idx & UINT32_C(0x80000000)) != 0u
                                               ? (r->sym_idx & UINT32_C(0x7fffffff))
                                               : (r->sym_idx < sym_end ? remap[r->sym_idx] : 0u);
-                    drelas[i] = (Elf64_Rela){
+                    relas[i] = (Elf64_Rela){
                         .r_offset = r->offset,
                         .r_info = ELF64_R_INFO(esym, r->type),
                         .r_addend = r->addend,
                     };
                 }
-            }
 
-            memcpy(out + shstrtab_off, shstrtab, shstrtab_size);
-            memcpy(out + comment_off, comment, comment_size);
-            if (shdr_off > comment_off + comment_size)
-            {
-                memset(out + comment_off + comment_size, 0, shdr_off - (comment_off + comment_size));
-            }
+                if (has_drel)
+                {
+                    Elf64_Rela* const drelas = (Elf64_Rela*)(out + data_rela_off);
+                    const uint32_t ndrel = eng->data_reloc_count;
+                    for (uint32_t i = 0u; i < ndrel; i += 1u)
+                    {
+                        const WfObjReloc* const r = eng->data_relocs + i;
+                        const uint32_t esym = (r->sym_idx & UINT32_C(0x80000000)) != 0u
+                                                  ? (r->sym_idx & UINT32_C(0x7fffffff))
+                                                  : (r->sym_idx < sym_end ? remap[r->sym_idx] : 0u);
+                        drelas[i] = (Elf64_Rela){
+                            .r_offset = r->offset,
+                            .r_info = ELF64_R_INFO(esym, r->type),
+                            .r_addend = r->addend,
+                        };
+                    }
+                }
 
-            Elf64_Shdr* const sh = (Elf64_Shdr*)(out + shdr_off);
-            memset(sh, 0, sh_count * sizeof(Elf64_Shdr));
+                memcpy(out + shstrtab_off, shstrtab, shstrtab_size);
+                memcpy(out + comment_off, comment, comment_size);
+                if (shdr_off > comment_off + comment_size)
+                {
+                    memset(out + comment_off + comment_size, 0, shdr_off - (comment_off + comment_size));
+                }
 
-            sh[BUSTER_WF_SH_TEXT] = (Elf64_Shdr){ .sh_name = 1, .sh_type = SHT_PROGBITS, .sh_flags = SHF_ALLOC | SHF_EXECINSTR, .sh_offset = text_off, .sh_size = eng->text_used, .sh_addralign = 16 };
-            sh[BUSTER_WF_SH_RODATA] = (Elf64_Shdr){ .sh_name = 7, .sh_type = SHT_PROGBITS, .sh_flags = SHF_ALLOC, .sh_offset = rodata_off, .sh_size = eng->rodata_used, .sh_addralign = 16 };
-            sh[BUSTER_WF_SH_DATA] = (Elf64_Shdr){ .sh_name = 15, .sh_type = SHT_PROGBITS, .sh_flags = SHF_WRITE | SHF_ALLOC, .sh_offset = data_off, .sh_size = eng->data_used, .sh_addralign = 16 };
-            sh[BUSTER_WF_SH_BSS] = (Elf64_Shdr){ .sh_name = 21, .sh_type = SHT_NOBITS, .sh_flags = SHF_WRITE | SHF_ALLOC, .sh_offset = data_off + eng->data_used, .sh_size = eng->bss_used, .sh_addralign = 16 };
-            sh[BUSTER_WF_SH_RELA] = (Elf64_Shdr){ .sh_name = 26, .sh_type = SHT_RELA, .sh_flags = SHF_INFO_LINK, .sh_offset = rela_off, .sh_size = rela_size, .sh_link = BUSTER_WF_SH_SYMTAB, .sh_info = BUSTER_WF_SH_TEXT, .sh_addralign = 8, .sh_entsize = sizeof(Elf64_Rela) };
-            sh[BUSTER_WF_SH_SYMTAB] = (Elf64_Shdr){ .sh_name = 37, .sh_type = SHT_SYMTAB, .sh_offset = symtab_off, .sh_size = symtab_size, .sh_link = BUSTER_WF_SH_STRTAB, .sh_info = local_count, .sh_addralign = 8, .sh_entsize = sizeof(Elf64_Sym) };
-            sh[BUSTER_WF_SH_STRTAB] = (Elf64_Shdr){ .sh_name = 45, .sh_type = SHT_STRTAB, .sh_offset = strtab_off, .sh_size = strtab_size, .sh_addralign = 1 };
-            sh[BUSTER_WF_SH_SHSTRTAB] = (Elf64_Shdr){ .sh_name = 53, .sh_type = SHT_STRTAB, .sh_offset = shstrtab_off, .sh_size = shstrtab_size, .sh_addralign = 1 };
-            sh[BUSTER_WF_SH_COMMENT] = (Elf64_Shdr){ .sh_name = 63, .sh_type = SHT_PROGBITS, .sh_flags = SHF_MERGE | SHF_STRINGS, .sh_offset = comment_off, .sh_size = comment_size, .sh_addralign = 1, .sh_entsize = 1 };
-            sh[BUSTER_WF_SH_GNUSTACK] = (Elf64_Shdr){ .sh_name = 72, .sh_type = SHT_PROGBITS, .sh_offset = shdr_off, .sh_size = 0, .sh_addralign = 1 };
-            if (has_drel)
-            {
-                sh[sh_drel] = (Elf64_Shdr){ .sh_name = 88, .sh_type = SHT_RELA, .sh_flags = SHF_INFO_LINK, .sh_offset = data_rela_off, .sh_size = data_rela_size, .sh_link = BUSTER_WF_SH_SYMTAB, .sh_info = BUSTER_WF_SH_DATA, .sh_addralign = 8, .sh_entsize = sizeof(Elf64_Rela) };
-            }
-            if (has_tdata)
-            {
-                sh[sh_tdata] = (Elf64_Shdr){ .sh_name = 99, .sh_type = SHT_PROGBITS, .sh_flags = SHF_WRITE | SHF_ALLOC | SHF_TLS, .sh_offset = tdata_off, .sh_size = eng->tdata_used, .sh_addralign = 16 };
-            }
-            if (has_tbss)
-            {
-                sh[sh_tbss] = (Elf64_Shdr){ .sh_name = 106, .sh_type = SHT_NOBITS, .sh_flags = SHF_WRITE | SHF_ALLOC | SHF_TLS, .sh_offset = tdata_off + eng->tdata_used, .sh_size = eng->tbss_used, .sh_addralign = 16 };
-            }
+                Elf64_Shdr* const sh = (Elf64_Shdr*)(out + shdr_off);
+                memset(sh, 0, sh_count * sizeof(Elf64_Shdr));
 
-            eng->elf_out_size = total_size;
+                sh[BUSTER_WF_SH_TEXT] = (Elf64_Shdr){ .sh_name = 1, .sh_type = SHT_PROGBITS, .sh_flags = SHF_ALLOC | SHF_EXECINSTR, .sh_offset = text_off, .sh_size = eng->text_used, .sh_addralign = 16 };
+                sh[BUSTER_WF_SH_RODATA] = (Elf64_Shdr){ .sh_name = 7, .sh_type = SHT_PROGBITS, .sh_flags = SHF_ALLOC, .sh_offset = rodata_off, .sh_size = eng->rodata_used, .sh_addralign = 16 };
+                sh[BUSTER_WF_SH_DATA] = (Elf64_Shdr){ .sh_name = 15, .sh_type = SHT_PROGBITS, .sh_flags = SHF_WRITE | SHF_ALLOC, .sh_offset = data_off, .sh_size = eng->data_used, .sh_addralign = 16 };
+                sh[BUSTER_WF_SH_BSS] = (Elf64_Shdr){ .sh_name = 21, .sh_type = SHT_NOBITS, .sh_flags = SHF_WRITE | SHF_ALLOC, .sh_offset = data_off + eng->data_used, .sh_size = eng->bss_used, .sh_addralign = 16 };
+                sh[BUSTER_WF_SH_RELA] = (Elf64_Shdr){ .sh_name = 26, .sh_type = SHT_RELA, .sh_flags = SHF_INFO_LINK, .sh_offset = rela_off, .sh_size = rela_size, .sh_link = BUSTER_WF_SH_SYMTAB, .sh_info = BUSTER_WF_SH_TEXT, .sh_addralign = 8, .sh_entsize = sizeof(Elf64_Rela) };
+                sh[BUSTER_WF_SH_SYMTAB] = (Elf64_Shdr){ .sh_name = 37, .sh_type = SHT_SYMTAB, .sh_offset = symtab_off, .sh_size = symtab_size, .sh_link = BUSTER_WF_SH_STRTAB, .sh_info = local_count, .sh_addralign = 8, .sh_entsize = sizeof(Elf64_Sym) };
+                sh[BUSTER_WF_SH_STRTAB] = (Elf64_Shdr){ .sh_name = 45, .sh_type = SHT_STRTAB, .sh_offset = strtab_off, .sh_size = strtab_size, .sh_addralign = 1 };
+                sh[BUSTER_WF_SH_SHSTRTAB] = (Elf64_Shdr){ .sh_name = 53, .sh_type = SHT_STRTAB, .sh_offset = shstrtab_off, .sh_size = shstrtab_size, .sh_addralign = 1 };
+                sh[BUSTER_WF_SH_COMMENT] = (Elf64_Shdr){ .sh_name = 63, .sh_type = SHT_PROGBITS, .sh_flags = SHF_MERGE | SHF_STRINGS, .sh_offset = comment_off, .sh_size = comment_size, .sh_addralign = 1, .sh_entsize = 1 };
+                sh[BUSTER_WF_SH_GNUSTACK] = (Elf64_Shdr){ .sh_name = 72, .sh_type = SHT_PROGBITS, .sh_offset = shdr_off, .sh_size = 0, .sh_addralign = 1 };
+                if (has_drel)
+                {
+                    sh[sh_drel] = (Elf64_Shdr){ .sh_name = 88, .sh_type = SHT_RELA, .sh_flags = SHF_INFO_LINK, .sh_offset = data_rela_off, .sh_size = data_rela_size, .sh_link = BUSTER_WF_SH_SYMTAB, .sh_info = BUSTER_WF_SH_DATA, .sh_addralign = 8, .sh_entsize = sizeof(Elf64_Rela) };
+                }
+                if (has_tdata)
+                {
+                    sh[sh_tdata] = (Elf64_Shdr){ .sh_name = 99, .sh_type = SHT_PROGBITS, .sh_flags = SHF_WRITE | SHF_ALLOC | SHF_TLS, .sh_offset = tdata_off, .sh_size = eng->tdata_used, .sh_addralign = 16 };
+                }
+                if (has_tbss)
+                {
+                    sh[sh_tbss] = (Elf64_Shdr){ .sh_name = 106, .sh_type = SHT_NOBITS, .sh_flags = SHF_WRITE | SHF_ALLOC | SHF_TLS, .sh_offset = tdata_off + eng->tdata_used, .sh_size = eng->tbss_used, .sh_addralign = 16 };
+                }
+
+                eng->elf_out_size = total_size;
+            }
         }
+        if (!ok)
+        {
+            wf_fail_cold(eng, "elf output buffer overflow");
+        }
+        wf_perf_pop(eng, prev_stg);
+        result = ok && !eng->failed;
     }
-    if (!ok)
-    {
-        wf_fail_cold(eng, "elf output buffer overflow");
-    }
-    wf_perf_pop(eng, prev_stg);
-    return ok && !eng->failed;
+    return result;
 }
 
 #endif
