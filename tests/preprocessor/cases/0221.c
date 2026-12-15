@@ -1,2 +1,0 @@
-#include "other.h"
-b)
