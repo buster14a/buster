@@ -259,6 +259,9 @@ typedef enum ExecutableSection
     EXECUTABLE_SECTION_INTERP,
     EXECUTABLE_SECTION_ABI_NOTE,
     EXECUTABLE_SECTION_BUILD_ID,
+    // The merged .note.gnu.property (#5024): the writer's own bytes (ExecutableOptions.gnu_property), 8-aligned,
+    // after the build ID's note and before the note buckets, with a PT_GNU_PROPERTY segment of its own.
+    EXECUTABLE_SECTION_GNU_PROPERTY,
     EXECUTABLE_SECTION_NOTE,
     EXECUTABLE_SECTION_DYNSYM = EXECUTABLE_SECTION_NOTE + BUSTER_EXECUTABLE_PAGE_LOG2 + 1,
     EXECUTABLE_SECTION_VERSYM,
@@ -764,6 +767,10 @@ struct ExecutableOptions
     const ExecutableSymbols* symbols;
     // A linker script's layout (linker_script.c), or null for the fixed class layout: a static executable's alone.
     const LinkerScript* script;
+    // The merged .note.gnu.property note's bytes (#5024), or empty for none: link-foreign's conversion merges
+    // its inputs' property notes (the inputs' own sections make no atoms there) and hands the one note here;
+    // the writer emits it as its own 8-aligned section with a PT_GNU_PROPERTY segment.
+    String8 gnu_property;
     // -z max-page-size's value (0 to keep the layout's own alignment): a scripted layout's PT_LOAD alignment.
     uint64_t max_page_size;
     // --image-base's value (has_image_base): the image base, page-aligned down by the layout, instead of
@@ -2041,6 +2048,7 @@ static const char* const executable_section_names[EXECUTABLE_SECTION_COUNT] = {
     [EXECUTABLE_SECTION_INTERP] = ".interp",
     [EXECUTABLE_SECTION_ABI_NOTE] = ".note.ABI-tag",
     [EXECUTABLE_SECTION_BUILD_ID] = ".note.gnu.build-id",
+    [EXECUTABLE_SECTION_GNU_PROPERTY] = ".note.gnu.property",
     // A placeholder: a note section takes its atoms' input section's name (ExecutableLayout.note_names).
     [EXECUTABLE_SECTION_NOTE ... EXECUTABLE_SECTION_DYNSYM - 1] = ".note",
     [EXECUTABLE_SECTION_DYNSYM] = ".dynsym",

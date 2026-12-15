@@ -1640,7 +1640,14 @@ Segments in lld's order, which loaders and tools expect:
 
 These are four `PT_LOAD`s, as lld writes for hello world, with `PT_PHDR`,
 `PT_INTERP`, `PT_DYNAMIC`, `PT_GNU_RELRO`, `PT_GNU_EH_FRAME`, `PT_GNU_STACK`
-(not executable), `PT_NOTE` and `PT_TLS` when there is TLS.
+(not executable), `PT_NOTE`, `PT_GNU_PROPERTY` when the link merged a
+`.note.gnu.property` (#5024), and `PT_TLS` when there is TLS. The foreign
+conversion merges the inputs' property notes as GNU ld does
+(`X86_FEATURE_1_AND` the AND over the regular objects, the ISA and used
+properties and the generic OR range ORed — the used ones only when the AND or
+ISA-needed survives — `STACK_SIZE` the largest), empties the inputs' property
+atoms, and the writer emits the one note as its own 8-aligned section after
+the build ID's, inside the R segment's first `PT_NOTE`.
 
 Each loaded segment's file offset equals its virtual address relative to the
 image base. Its address continues at the next page plus its offset within a

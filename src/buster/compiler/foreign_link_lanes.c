@@ -1615,6 +1615,7 @@ static void foreign_link_lane(void* argument)
     }
     if (lane == 0)
     {
+        foreign_link_gnu_property_merge(build);
         foreign_link_build_required(build);
         // The passes' shared columns, in the scratch of the steps.
         const Foreign* foreign = build->foreign;
