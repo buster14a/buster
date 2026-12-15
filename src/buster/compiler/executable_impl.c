@@ -3678,7 +3678,7 @@ static bool executable_bound_sections(Link* link, bool crt, Arena* arena, Execut
             // unless the link keeps its input order (#5049), where every named section is a run: classes whose
             // order is semantic (ordered, arrays, merged strings) and oversized .bss atoms stay ungrouped.
             const uint8_t atom_class = atoms->class[atom];
-            const bool forced = link_order && name.length != 0 && atom_class != BUSTER_LINK_CLASS_NONE &&
+            const bool forced = link_order && !note && name.length != 0 && atom_class != BUSTER_LINK_CLASS_NONE &&
                                 atom_class < BUSTER_LINK_CLASS_COUNT && !executable_class_is_ordered(atom_class, crt) &&
                                 atom_class != BUSTER_LINK_CLASS_INIT_ARRAY && atom_class != BUSTER_LINK_CLASS_FINI_ARRAY &&
                                 atom_class != BUSTER_LINK_CLASS_STRINGS &&
