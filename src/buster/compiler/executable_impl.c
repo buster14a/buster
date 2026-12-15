@@ -3186,6 +3186,7 @@ struct ExecutableDynamicTotals
     // Whether `-Bsymbolic` was given: DF_SYMBOLIC in DT_FLAGS (#5033).
     bool symbolic;
     uint32_t flags_1;
+    bool origin;
     bool has_gnu_hash;
     bool has_hash;
     uint64_t hash_buckets;
@@ -3214,8 +3215,8 @@ struct ExecutableDynamicTotals
     uint64_t buckets;
     uint64_t bloom_words;
     uint32_t dynamic_entries;
-    // Whether the output is a shared library, which has no DT_FLAGS_1 or DT_DEBUG, as lld writes one; and whether it
-    // needs static TLS, for its initial-exec accesses (DF_STATIC_TLS in DT_FLAGS).
+    // Whether the output is a shared library, which has no DT_DEBUG (and, without -z origin, no DT_FLAGS_1), as lld
+    // writes one; and whether it needs static TLS, for its initial-exec accesses (DF_STATIC_TLS in DT_FLAGS).
     bool shared;
     // Whether the image is position independent (DF_1_PIE): a PIE's, dynamic or static, but not a shared library's or a
     // position-dependent executable's.
@@ -5828,7 +5829,8 @@ static void executable_check_relocations(const Link* link, const ExecutableShare
 
 // .dynamic's entries, in lld's order: DT_NEEDED (a dynamic PIE's and a shared library's), DT_SONAME (a shared
 // library's, with one), DT_BIND_NOW with DT_FLAGS's DF_BIND_NOW and a PIE's DT_FLAGS_1's DF_1_NOW for `-z now`
-// (#4908; DT_FLAGS also a shared library's DF_STATIC_TLS with initial-exec accesses), DT_FLAGS_1 (a PIE's) and
+// (#4908; DT_FLAGS also a shared library's DF_STATIC_TLS with initial-exec accesses and DF_ORIGIN for `-z origin`,
+// whose DF_1_ORIGIN also brings DT_FLAGS_1 to a shared library, #5034), DT_FLAGS_1 (a PIE's) and
 // DT_DEBUG (an executable's), the relocations' (.rela.dyn's, a static PIE's IRELATIVE ones among them, then .relr.dyn's), the
 // symbols' and strings', DT_GNU_HASH, the init and fini arrays', DT_INIT and DT_FINI, the versions', and DT_NULL. With
 // `entries` 0, only how many; otherwise their values from the layout, and DT_INIT's and DT_FINI's addresses.
@@ -5857,8 +5859,9 @@ static uint32_t executable_dynamic_entries(const ExecutableLayout* layout, const
         { .d_tag = totals->soname_name != 0 ? DT_SONAME : DT_NULL, .d_un.d_val = totals->soname_name },
         { .d_tag = totals->runpath_name != 0 ? (totals->old_dtags ? DT_RPATH : DT_RUNPATH) : DT_NULL, .d_un.d_val = totals->runpath_name },
         { .d_tag = totals->bind_now ? DT_BIND_NOW : DT_NULL, .d_un.d_val = 0 },
-        { .d_tag = totals->static_tls || totals->bind_now || totals->textrel || totals->symbolic ? DT_FLAGS : DT_NULL,
-          .d_un.d_val = (totals->static_tls ? DF_STATIC_TLS : 0) | (totals->bind_now ? DF_BIND_NOW : 0) | (totals->textrel ? DF_TEXTREL : 0) | (totals->symbolic ? DF_SYMBOLIC : 0) },
+        { .d_tag = totals->static_tls || totals->bind_now || totals->textrel || totals->symbolic || totals->origin ? DT_FLAGS : DT_NULL,
+          .d_un.d_val = (totals->static_tls ? DF_STATIC_TLS : 0) | (totals->bind_now ? DF_BIND_NOW : 0) | (totals->textrel ? DF_TEXTREL : 0) |
+                        (totals->symbolic ? DF_SYMBOLIC : 0) | (totals->origin ? DF_ORIGIN : 0) },
         { .d_tag = totals->textrel ? DT_TEXTREL : DT_NULL, .d_un.d_val = 0 },
         { .d_tag = totals->flags_1 != 0 || totals->pie ? DT_FLAGS_1 : DT_NULL,
           .d_un.d_val = totals->flags_1 | (totals->pie ? DF_1_PIE | (totals->bind_now ? DF_1_NOW : 0) : 0) },
@@ -6115,6 +6118,7 @@ static void executable_dynamic_totals(const Link* link, const ExecutableShared* 
     totals->has_gnu_hash = shared->hash_style != 1;
     totals->has_hash = shared->hash_style != 0;
     totals->symbolic = dynamic->symbolic;
+    totals->origin = dynamic->origin;
     totals->version_names = runpath + (dynamic->runpath.pointer != NULL ? dynamic->runpath.length + 1 : 0);
     totals->version_defs = dynamic->version_def_count;
     totals->version_name_bytes = version_name_bytes;

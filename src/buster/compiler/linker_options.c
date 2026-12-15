@@ -57,6 +57,9 @@ struct LinkerOptions
     bool notext;
     // --eh-frame-hdr / --no-eh-frame-hdr, last of them: whether the writer emits .eh_frame_hdr (#5034).
     bool no_eh_frame_hdr;
+    // -z origin: DF_ORIGIN in DT_FLAGS and DF_1_ORIGIN in DT_FLAGS_1, as GNU ld writes them (#5034; gem5's scons
+    // link passes it, for its $ORIGIN-relative bundled libraries).
+    bool origin;
     // --gc-sections/-no-gc-sections, -E/--export-dynamic and -s/-S as the C driver forwards them (#5039; the
     // raw link-foreign command takes these spellings itself and never reads these fields).
     bool gc_sections;
@@ -327,10 +330,15 @@ static bool linker_options_parse(LinkerOptions* options, int count, char** argum
             // DT_FLAGS_1's bits (#5034), as elf.h numbers them.
             options->flags_1 |= strcmp(value, "nodelete") == 0 ? 0x8u : strcmp(value, "nodlopen") == 0 ? 0x40u : strcmp(value, "initfirst") == 0 ? 0x20u :
                                 strcmp(value, "interpose") == 0 ? 0x400u : 0x80u;
+            if (strcmp(value, "origin") == 0)
+            {
+                options->origin = true;
+            }
         }
         else if (strcmp(value, "norelro") == 0)
         {
             options->no_relro = true;
+        }
         }
         else if (strcmp(value, "defs") == 0 || strcmp(value, "undefs") == 0)
         {

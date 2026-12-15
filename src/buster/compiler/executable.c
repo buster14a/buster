@@ -736,6 +736,8 @@ struct ExecutableDynamic
     bool symbolic;
     // Extra DT_FLAGS_1 bits from -z nodelete and kin (#5034), ORed with the PIE/NOW bits the writer owns.
     uint32_t flags_1;
+    // Whether `-z origin` was given: DF_ORIGIN in DT_FLAGS and DF_1_ORIGIN in DT_FLAGS_1 (#5034).
+    bool origin;
 };
 
 // What a static executable that links the C runtime (crt1.o, libc.a's members and the rest of the driver's group, which

@@ -6292,6 +6292,80 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
         }
     }
     {
+        // A version-script-localized definition called through the PLT (#5147): its GOT slot binds locally, so the
+        // exported entry point runs the hidden helper instead of jumping through a symbol-0 relocation.
+        static const char script_helper_text[] = "int fdriver_script_helper(void) { return 42; }\n"
+                                                 "int fdriver_script_api(void) { return fdriver_script_helper(); }\n";
+        static const char script_main_text[] = ".text\n"
+                                               ".globl _start\n"
+                                               ".type _start,@function\n"
+                                               "_start:\n"
+                                               "call fdriver_script_api@PLT\n"
+                                               "cmp $42, %eax\n"
+                                               "jne .Lbad\n"
+                                               "mov $42, %edi\n"
+                                               "mov $60, %eax\n"
+                                               "syscall\n"
+                                               ".Lbad:\n"
+                                               "mov $5, %edi\n"
+                                               "mov $60, %eax\n"
+                                               "syscall\n"
+                                               ".section .note.GNU-stack,\"\",@progbits\n";
+        static const char script_map_text[] = "V1 {\n"
+                                              "  global:\n"
+                                              "    fdriver_script_api;\n"
+                                              "  local:\n"
+                                              "    *;\n"
+                                              "};\n";
+        ForeignTestPath script_helper_source;
+        ForeignTestPath script_helper_object;
+        ForeignTestPath script_map;
+        ForeignTestPath script_library;
+        ForeignTestPath script_main_source;
+        ForeignTestPath script_main_object;
+        ForeignTestPath script_output;
+        ForeignTestPath script_errors;
+        snprintf(script_helper_source, sizeof(script_helper_source), "%s/fdriver_script_lib.c", directory);
+        snprintf(script_helper_object, sizeof(script_helper_object), "%s/fdriver_script_lib.o", directory);
+        snprintf(script_map, sizeof(script_map), "%s/fdriver_script.map", directory);
+        snprintf(script_library, sizeof(script_library), "%s/libfdriver_script.so", directory);
+        snprintf(script_main_source, sizeof(script_main_source), "%s/fdriver_script_main.S", directory);
+        snprintf(script_main_object, sizeof(script_main_object), "%s/fdriver_script_main.o", directory);
+        snprintf(script_output, sizeof(script_output), "%s/fdriver_script_compile.out", directory);
+        snprintf(script_errors, sizeof(script_errors), "%s/fdriver_script_compile.err", directory);
+        char* assemble_helper[] = { (char*)BUSTER_TEST_CC, "-c", "-fPIC", script_helper_source, "-o", script_helper_object, 0 };
+        char* assemble_main[] = { (char*)BUSTER_TEST_CC, "-c", script_main_source, "-o", script_main_object, 0 };
+        const bool script_made = foreign_test_write(script_helper_source, script_helper_text, strlen(script_helper_text)) &&
+                                 foreign_test_write(script_map, script_map_text, strlen(script_map_text)) &&
+                                 foreign_test_write(script_main_source, script_main_text, strlen(script_main_text)) &&
+                                 object_test_run(assemble_helper, script_output, script_errors) == 0 &&
+                                 object_test_run(assemble_main, script_output, script_errors) == 0;
+        foreign_test_expect(tally, script_made, "assemble version-script-hidden helper fixtures", 0);
+        if (script_made)
+        {
+            char* shared_arguments[] = { (char*)"/proc/self/exe", "link-foreign", "-shared", "-soname", "libfdriver_script.so", "-o", script_library,
+                                         script_helper_object, (char*)"--version-script", script_map, 0 };
+            const bool shared_linked = object_test_run(shared_arguments, script_output, script_errors) == 0;
+            foreign_test_expect(tally, shared_linked, "driver links a shared library with a localized helper", 0);
+            if (shared_linked)
+            {
+                char* program_arguments[] = {
+                    (char*)"-pie",
+                    (char*)"-dynamic-linker",
+                    interpreter.pointer,
+                    (char*)"-rpath",
+                    (char*)"$ORIGIN",
+                    script_main_object,
+                    (char*)"-L",
+                    (char*)directory,
+                    (char*)"-l",
+                    (char*)"fdriver_script",
+                };
+                foreign_driver_test_invoke(tally, directory, "script_hidden_helper", "-o", program_arguments, BUSTER_ARRAY_LENGTH(program_arguments), true, 42, arena);
+            }
+        }
+    }
+    {
         char* arguments[] = {
             (char*)"-pie",
             (char*)"-dynamic-linker",

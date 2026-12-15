@@ -140,6 +140,11 @@ struct ForeignLink
     bool no_undefined;
     // -z nocopyreloc (ForeignLinkOptions', mirrored at build start).
     bool no_copy_reloc;
+    // --version-script's patterns (ForeignLinkOptions'): foreign_link_decide_name hides what they localize (#5147).
+    const String8* version_globals;
+    uint32_t version_global_count;
+    const String8* version_locals;
+    uint32_t version_local_count;
     // The selected objects' debug sections, as parts of the inputs' bytes with their relocations (foreign_debug.c).
     ExecutableDebugSections debug;
     // Original library version index -> output version index, one table per ForeignLibrary; null for dropped DSOs.
@@ -948,6 +953,8 @@ static uint32_t foreign_link_referrer(const Foreign* foreign, uint32_t name)
 }
 
 static bool foreign_link_pattern_listed(const String8* patterns, uint32_t count, const uint8_t* name, uint32_t length);
+static bool foreign_link_pattern_decides(const String8* globals, uint32_t global_count, const String8* locals, uint32_t local_count, const uint8_t* name,
+                                         uint32_t length, bool* is_global);
 static bool foreign_link_pattern_match(const uint8_t* name, uint32_t length, const String8* pattern);
 
 // The decision for name `name`, which reads the conversion so far and changes nothing (foreign_link_add_name acts on
@@ -1072,6 +1079,18 @@ static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide
         if (kind == RUNTIME_KIND_SHARED && foreign_link_excluded(foreign, output, object_id))
         {
             hide = true;
+        }
+        {
+            bool script_global = false;
+            if (kind == RUNTIME_KIND_SHARED && (output->version_global_count != 0 || output->version_local_count != 0) &&
+                foreign_link_pattern_decides(output->version_globals, output->version_global_count, output->version_locals,
+                                             output->version_local_count, names->bytes[name], names->length[name], &script_global) &&
+                !script_global)
+            {
+                // --version-script localizes the definition (#5147): not exported (foreign_link_shared_finish's `kept`),
+                // so a PLT/GOT reference to it must bind locally, not through a .dynsym entry it has none of.
+                hide = true;
+            }
         }
         if (!known)
         {
@@ -3514,6 +3533,10 @@ static void foreign_link_build_start(ForeignLinkBuild* build)
     output->exclude_lib_count = build->options.exclude_lib_count;
     output->no_undefined = build->options.no_undefined;
     output->no_copy_reloc = build->options.no_copy_reloc;
+    output->version_globals = build->options.version_globals;
+    output->version_global_count = build->options.version_global_count;
+    output->version_locals = build->options.version_locals;
+    output->version_local_count = build->options.version_local_count;
     ForeignLinkResult result = { 0 };
     LinkCapacity capacity = { 0 };
     const bool executable = runtime_kind_is_dynamic_executable(kind);

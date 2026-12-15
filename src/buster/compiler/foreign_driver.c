@@ -2934,6 +2934,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
         converted.dynamic.old_dtags = driver.linker.old_dtags;
         converted.dynamic.bind_now = driver.linker.bind_now;
         converted.dynamic.flags_1 = driver.linker.flags_1;
+        converted.dynamic.origin = driver.linker.origin;
         entry_symbol = foreign_driver_entry(&driver, &foreign, &converted);
         if (driver.incremental && converted.link.atoms.count > 1)
         {
