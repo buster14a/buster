@@ -2782,17 +2782,44 @@ static uint8_t* wf_pre_table_base(WfEngine* eng, uint32_t tab)
     return base;
 }
 
+// The shortest canonical directive is "#include <a>\n". Record its
+// cumulative hash and physical end while scanning the source once.
+typedef struct WfPreLine WfPreLine;
+struct WfPreLine
+{
+    uint32_t hash;
+    uint16_t len;
+    uint16_t skip;
+};
+
+typedef struct WfPreBounds WfPreBounds;
+struct WfPreBounds
+{
+    uint32_t first_quoted;
+    uint32_t count;
+    WfPreLine lines[BUSTER_WF_PRE_MAX_BLOCK / 13u];
+};
+_Static_assert(BUSTER_WF_PRE_SCAN_BYTES <= UINT16_MAX && BUSTER_WF_PRE_MAX_BLOCK <= UINT16_MAX, "preamble offsets");
+_Static_assert((BUSTER_WF_PRE_MAX_ENTRIES & (BUSTER_WF_PRE_MAX_ENTRIES - 1u)) == 0u &&
+               BUSTER_WF_PRE_MAX_ENTRIES <= UINT16_MAX, "preamble index capacity");
+
 // The unit's leading block: whitespace, whole comments and plain `#include "..."` / `#include <...>` lines, up to the
 // first other text. Writes the block's canonical form (one `#include` line per include, in order) to canon and returns
 // the block's end in the unit, just past the last include line; 0 when there is no include. The state a block leaves
 // depends on its includes alone (its own lines expand no macros), so units whose comments and spacing differ share it.
 // A few lines a unit, so it stays scalar.
 BUSTER_WF_COLD
-static uint32_t wf_pre_block_scan(const uint8_t* s, uint64_t n, uint8_t* canon, uint32_t* canon_len, bool* has_quoted)
+static uint32_t wf_pre_block_scan(const uint8_t* s, uint64_t n, uint8_t* canon, uint32_t* canon_len, bool* has_quoted, WfPreBounds* bounds)
 {
     const uint32_t lim = n < (uint64_t)BUSTER_WF_PRE_SCAN_BYTES ? (uint32_t)n : BUSTER_WF_PRE_SCAN_BYTES;
     uint32_t pos = 0u;
     uint32_t end = 0u;
+    uint32_t hash = 0u;
+    if (bounds != NULL)
+    {
+        bounds->first_quoted = UINT32_MAX;
+        bounds->count = 0u;
+    }
     uint32_t clen = 0u;
     bool quoted = false;
     bool more = true;
@@ -2869,6 +2896,16 @@ static uint32_t wf_pre_block_scan(const uint8_t* s, uint64_t n, uint8_t* canon, 
                 canon[clen + 1u + nlen] = close;
                 canon[clen + 2u + nlen] = '\n';
                 clen += nlen + 3u;
+                if (bounds != NULL)
+                {
+                    if (!quoted && open == '"') bounds->first_quoted = clen;
+                    const uint32_t line_len = nlen + 12u;
+                    hash = hash * UINT32_C(0x9e3779b9) + wf_hash_long(canon + clen - line_len, line_len);
+                    WfPreLine* const line = &bounds->lines[bounds->count++];
+                    line->hash = hash;
+                    line->len = (uint16_t)clen;
+                    line->skip = (uint16_t)(t + 1u);
+                }
                 quoted = quoted || open == '"';
                 pos = t + 1u;
                 end = pos;
@@ -3606,6 +3643,24 @@ static void wf_pre_pool_clear_cold(WfPrePool* pool)
 {
     pool->entry_count = 0u;
     pool->store_used = 0u;
+    memset(pool->slots, 0, sizeof(pool->slots));
+}
+
+// Keep the index at most half full. Slots hold entry numbers plus one so
+// the zero-filled mapping starts empty. A match always checks both strings.
+static inline uint32_t wf_pre_find_slot(const WfPrePool* pool, const uint8_t* canon, uint32_t len,
+                                        const char* path, uint32_t dir_len, uint64_t key)
+{
+    const uint32_t mask = 2u * BUSTER_WF_PRE_MAX_ENTRIES - 1u;
+    uint32_t slot = (uint32_t)(key >> 32) & mask;
+    while (pool->slots[slot] != 0u)
+    {
+        const WfPreEntry* const e = &pool->entries[pool->slots[slot] - 1u];
+        if (e->key == key && e->block_len == len && e->dir_len == dir_len && memcmp(pool->store + e->block_off, canon, len) == 0 &&
+            (dir_len == 0u || memcmp(pool->store + e->dir_off, path, dir_len) == 0)) break;
+        slot = (slot + 1u) & mask;
+    }
+    return slot;
 }
 
 // Compiles one unit of a batch through the preamble pool. The caller resets the engine between units, as without it.
@@ -3621,7 +3676,8 @@ static bool wf_compile_unit_pooled(WfEngine* eng, const char* path, bool timed)
         bool quoted = false;
         uint8_t canon[BUSTER_WF_PRE_MAX_BLOCK];
         uint32_t blen = 0u;
-        const uint32_t skip = wf_pre_block_scan(eng->src, eng->src_len, canon, &blen, &quoted);
+        WfPreBounds bounds;
+        uint32_t skip = wf_pre_block_scan(eng->src, eng->src_len, canon, &blen, &quoted, &bounds);
         const char* const slash = strrchr(path, '/');
         const uint32_t dlen = quoted && slash != NULL ? (uint32_t)(slash - path) : 0u;
         const uint64_t print = wf_pre_config_print(eng);
@@ -3633,23 +3689,16 @@ static bool wf_compile_unit_pooled(WfEngine* eng, const char* path, bool timed)
             pool->config_print = print;
         }
         WfPreEntry* ent = NULL;
+        const uint64_t dir_key = dlen == 0u ? 0u : (uint64_t)wf_hash_long((const uint8_t*)path, dlen) * UINT64_C(0xc2b2ae3d27d4eb4f) + dlen;
         if (blen == 0u)
         {
             pool->no_block += 1u;
         }
         else
         {
-            uint64_t key = (uint64_t)wf_hash_long(canon, blen) * UINT64_C(0x9e3779b97f4a7c15) + blen;
-            if (dlen != 0u) key ^= (uint64_t)wf_hash_long((const uint8_t*)path, dlen) * UINT64_C(0xc2b2ae3d27d4eb4f) + dlen;
-            for (uint32_t i = 0u; ent == NULL && i < pool->entry_count; i += 1u)
-            {
-                WfPreEntry* const e = &pool->entries[i];
-                if (e->key == key && e->block_len == blen && e->dir_len == dlen && memcmp(pool->store + e->block_off, canon, blen) == 0 &&
-                    (dlen == 0u || memcmp(pool->store + e->dir_off, path, dlen) == 0))
-                {
-                    ent = e;
-                }
-            }
+            const uint64_t key = (uint64_t)bounds.lines[bounds.count - 1u].hash * UINT64_C(0x9e3779b97f4a7c15) ^ dir_key;
+            const uint32_t slot = wf_pre_find_slot(pool, canon, blen, path, dlen, key);
+            if (pool->slots[slot] != 0u) ent = &pool->entries[pool->slots[slot] - 1u];
             if (ent == NULL)
             {
                 const uint64_t need = (((uint64_t)blen + 15u) & ~UINT64_C(15)) + (((uint64_t)dlen + 15u) & ~UINT64_C(15));
@@ -3657,6 +3706,7 @@ static bool wf_compile_unit_pooled(WfEngine* eng, const char* path, bool timed)
                 {
                     WfPreEntry* const e = &pool->entries[pool->entry_count];
                     pool->entry_count += 1u;
+                    pool->slots[slot] = (uint16_t)pool->entry_count;
                     memset(e, 0, sizeof(*e));
                     e->key = key;
                     e->block_len = blen;
@@ -3711,6 +3761,27 @@ static bool wf_compile_unit_pooled(WfEngine* eng, const char* path, bool timed)
                 ok = wf_read_source_into_slab(eng, path);
             }
         }
+        // A new block may extend a captured one. Keep the complete block
+        // registered for the next unit, but start this one after the longest
+        // ready prefix. Use this file's physical offset, including comments.
+        if (ent == NULL && eng->batch_ident_persist && pool->captured != 0u)
+        {
+            for (uint32_t i = bounds.count; i > 1u; i -= 1u)
+            {
+                const WfPreLine line = bounds.lines[i - 2u];
+                const uint32_t dir = line.len >= bounds.first_quoted ? dlen : 0u;
+                const uint64_t key = (uint64_t)line.hash * UINT64_C(0x9e3779b97f4a7c15) ^ (dir != 0u ? dir_key : 0u);
+                const uint32_t slot = wf_pre_find_slot(pool, canon, line.len, path, dir, key);
+                if (pool->slots[slot] == 0u) continue;
+                WfPreEntry* const e = &pool->entries[pool->slots[slot] - 1u];
+                if (e->state == BUSTER_WF_PRE_READY && e->epoch == eng->batch_ident_epoch)
+                {
+                    ent = e;
+                    skip = line.skip;
+                    break;
+                }
+            }
+        }
         const char* action = blen == 0u ? "no-block" : (ent == NULL ? "first-or-full" : "plain");
         if (ok && ent != NULL && ent->state == BUSTER_WF_PRE_READY)
         {
@@ -3720,7 +3791,7 @@ static bool wf_compile_unit_pooled(WfEngine* eng, const char* path, bool timed)
                 eng->pre_skip = skip;
                 ent->hits += 1u;
                 pool->restored += 1u;
-                action = "restored";
+                action = ent->block_len < blen ? "prefix" : "restored";
             }
             else
             {

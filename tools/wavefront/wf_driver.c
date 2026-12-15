@@ -1882,7 +1882,7 @@ static void wf_br_struct_diff(const char* path)
     uint32_t blen = 0u;
     wf_engine_reset_warm(&eng);
     const bool rd = wf_read_source_into_slab(&eng, path);
-    const uint32_t skip = rd ? wf_pre_block_scan(eng.src, eng.src_len, block, &blen, &quoted) : 0u;
+    const uint32_t skip = rd ? wf_pre_block_scan(eng.src, eng.src_len, block, &blen, &quoted, NULL) : 0u;
     const WfPreEntry* ent = NULL;
     for (uint32_t i = 0u; pool != NULL && skip != 0u && ent == NULL && i < pool->entry_count; i += 1u)
     {

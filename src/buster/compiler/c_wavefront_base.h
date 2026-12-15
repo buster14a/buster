@@ -2281,6 +2281,7 @@ struct WfPrePool
     uint32_t reason_count;
     const char* reasons[BUSTER_WF_PRE_MAX_REASONS];
     uint32_t reason_hits[BUSTER_WF_PRE_MAX_REASONS];
+    uint16_t slots[2u * BUSTER_WF_PRE_MAX_ENTRIES];
     WfPreEntry entries[BUSTER_WF_PRE_MAX_ENTRIES];
 };
 

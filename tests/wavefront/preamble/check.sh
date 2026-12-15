@@ -23,3 +23,7 @@ for u in $units; do
 done
 echo "preamble fixtures: $bad of $(echo $units | wc -w) units differ between the pooled batch and alone"
 [ "$bad" -eq 0 ]
+
+# Capture the one- and two-include blocks, then extend them. The last
+# file has a different quoted header and can reuse only the first line.
+"$wf" --bench-restore 3 --reps 1 --expect 5,2,0 -Iinc -- prefix.c prefix.c suffix.c suffix.c longest.c local/shadow.c
