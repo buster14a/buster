@@ -76,7 +76,8 @@ serve `tier0_benchmark.c`, and the intrinsic catalog serves
 
 Some test-named roots are already entirely necessary shared work:
 `debug_executable_test.c` supplies native debug writers,
-`tier0_benchmark_measure.c` supplies counter utilities, and the ABI-bounds and
+`benchmark_measure.c` supplies counter utilities (with Tier 0's corpus in
+`tier0_benchmark_measure.c`, #5003), and the ABI-bounds and
 row-source headers supply shared constants/data. Temporary-path normalization,
 work assignment and host-symbol lookup are support helpers. The other shared
 test roots keep owner-only fixtures behind internal guards; their file-level

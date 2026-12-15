@@ -2,7 +2,7 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
 // Independent scalar execution expectations, explicit-frame recursion, simultaneous loop phis, checked memory and
-// generated typed-stream comparisons. Include after ir_interpreter.c, ir_lower.c, tier0_generate.c and tier0_test.c.
+// generated typed-stream comparisons. Include after ir_interpreter.c, ir_lower.c, typed_stream_generate.c and tier0_test.c.
 // Generated integer/pointer workloads avoid the generator's documented out-of-range floating-conversion cases;
 // floating precision, payloads and conversion boundaries have independently expected fixtures here instead.
 

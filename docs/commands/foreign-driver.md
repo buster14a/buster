@@ -23,7 +23,8 @@ requirements. [Command index](README.md).
   linker-script members resolve under (#4983), whose `--version-script`
   global patterns export and local patterns hide (#4989), whose named
   version nodes write `.gnu.version_d` with each export at its node's
-  version (#5025), whose `--wrap=SYM` sends undefined references
+  version, and whose `.symver` definitions (`name@VER` hidden, `name@@VER`
+  default) export as alias symbols at their versions (#5025), whose `--wrap=SYM` sends undefined references
   to `__wrap_SYM` and `__real_SYM` ones to `SYM` itself (#5034), whose `--defsym=SYM=number` defines an absolute
   symbol over an object's own (#5034), and whose `-z now` it emits as
   `DT_BIND_NOW` with `DF_BIND_NOW` and, in a PIE, `DF_1_NOW` (#4908), and whose `-b binary` embeds each
@@ -70,7 +71,12 @@ requirements. [Command index](README.md).
   on, the last against `--allow-shlib-undefined`), and `--dynamic-list FILE` exports its listed defined
   names in a dynamic executable's and a static PIE's `.dynsym` (#4955);
   `-rpath-link DIRS` is searched first for DT_NEEDED names in that check,
-  as GNU ld searches them (#4958). `--require-defined=SYM` forces SYM's
+  as GNU ld searches them (#4958). `--image-base=ADDR` sets the image base
+  (page-aligned down in the layout; a PIE given a nonzero base becomes
+  ET_EXEC at it, as GNU ld writes it), while `-Ttext`/`-Tdata`/`-Tbss`/
+  `-Ttext-segment` and `--section-start` refuse by name — the fixed layout
+  packs its segments, so a section address is a linker script's to give
+  (#5034). `--require-defined=SYM` forces SYM's
   reference like `-u` and refuses the link after the resolution when SYM
   stands undefined (`required symbol 'SYM' not defined`, as GNU ld words
   it); `--undefined-version` is taken without effect and

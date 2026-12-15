@@ -1454,7 +1454,8 @@ static const OwnershipException ownership_exceptions[] = {
     { "src/buster/compiler/link_test.c", "main_unit_link.c main_unit_executable.c", "linked-program inputs for link and the ELF writer", UINT64_C(0x5dc90b6e59107bff) },
     // The section-anchor helper shares the existing section comparator's ASSEMBLER/LINK guard.
     { "src/buster/compiler/object_writer_test.c", ownership_main_units, "object metadata types and helpers used by shared symbol/source readers, and the shared program runner with how a run ended (ObjectTestRun, #5055)", UINT64_C(0x2597bc541fa9254f) },
-    { "src/buster/compiler/tier0_benchmark_measure.c", "main_unit_backend.c main_unit_checker.c", "counter utilities for backend IR and checker source benchmarks", UINT64_C(0x19f550c607e8538c) },
+    { "src/buster/compiler/benchmark_measure.c", "main_unit_backend.c main_unit_checker.c", "clock and counter utilities for backend IR, Tier 1 and checker source benchmarks (#5003)", UINT64_C(0xf1cd77b9fa62db13) },
+    { "src/buster/compiler/tier0_benchmark_measure.c", "main_unit_backend.c main_unit_checker.c", "Tier 0's benchmark corpus and variants for backend and checker source benchmarks", UINT64_C(0x23e0334387443a5a) },
     { "src/buster/compiler/x86_64_encoder_test.c", "main.c main_unit_x86.c main_unit_frontend.c main_unit_assembler.c main_unit_link.c main_unit_backend.c", "encoding/execute helpers for these six test families", UINT64_C(0xc4d128a61e85c6d3) },
     { "src/buster/compiler/x86_intrinsics_test.c", "main_unit_checker.c main_unit_x86.c", "object reading and instruction decoding for checker AMX and intrinsic tests", UINT64_C(0x83a1dc58c44b290a) },
     { "src/buster/compiler/x86_semantics_test.c", ownership_main_units, "form names for DRIVER/BACKEND and six forced-emission globals retained in all units", UINT64_C(0x929ee4e6ddcf62ef) },
@@ -2398,6 +2399,7 @@ static void check_incremental(void)
         { "src/buster/compiler/tier0_test.c", "main_unit_backend.c " },
         { "src/buster/compiler/tier0.c", backend_main_units },
         { "src/buster/compiler/typed_stream.c", backend_main_units },
+        { "src/buster/compiler/code_records.c", backend_main_units },
         { "src/buster/compiler/typed_stream.h", backend_main_units },
         { "src/buster/compiler/diagnostic_test.c", "main.c " },
         { "src/buster/compiler/dataflow_test.c", "main.c " },
@@ -2415,6 +2417,7 @@ static void check_incremental(void)
         { "src/buster/compiler/x86_64_disassembler_test.c", "main_unit_x86.c " },
         { "src/buster/compiler/debug_benchmark.c", "main_unit_backend.c main_unit_link.c " },
         { "src/buster/compiler/tier0_benchmark_measure.c", "main_unit_backend.c main_unit_checker.c " },
+        { "src/buster/compiler/benchmark_measure.c", "main_unit_backend.c main_unit_checker.c " },
         { "src/buster/compiler/x86_intrinsics_test.c", "main_unit_checker.c main_unit_x86.c " },
         { "src/buster/compiler/c_check_tier1_rows_fixture.h", "main.c main_unit_checker.c " },
         { "src/buster/compiler/calling_convention_test_limits.h", "main_unit_backend.c main_unit_checker.c main_unit_types.c " },
@@ -2444,7 +2447,8 @@ static void check_incremental(void)
         // The vector-only standalone Tier 0 benchmark shares these counter utilities too. Preserve its exact
         // dependency in the plan while checking the two unity consumers independently of host ISA.
         static const char counter_owners[] = "main_unit_backend.c main_unit_checker.c tier0_benchmark.c ";
-        if (strcmp(source, "src/buster/compiler/tier0_benchmark_measure.c") == 0 && strcmp(expected, counter_owners) == 0)
+        const bool counters = strcmp(source, "src/buster/compiler/tier0_benchmark_measure.c") == 0 || strcmp(source, "src/buster/compiler/benchmark_measure.c") == 0;
+        if (counters && strcmp(expected, counter_owners) == 0)
         {
             checked_owners = "main_unit_backend.c main_unit_checker.c ";
         }
@@ -2473,9 +2477,9 @@ static void check_incremental(void)
             checked_owners = "main_unit_dynamic.c main_unit_executable.c ";
         }
         static const char tier0_owners[] = "main_unit_backend.c main_unit_checker.c tier0_benchmark.c ";
-        // The typed stream (#3817) has Tier 0's consumers: Tier 0 includes it.
+        // The typed stream (#3817) and the code records (#5003) have Tier 0's consumers: Tier 0 includes them.
         const bool tier0_family = strcmp(source, "src/buster/compiler/tier0.c") == 0 || strcmp(source, "src/buster/compiler/typed_stream.c") == 0 ||
-                                  strcmp(source, "src/buster/compiler/typed_stream.h") == 0;
+                                  strcmp(source, "src/buster/compiler/typed_stream.h") == 0 || strcmp(source, "src/buster/compiler/code_records.c") == 0;
         if (tier0_family && strcmp(expected, tier0_owners) == 0)
         {
             checked_owners = backend_main_units;

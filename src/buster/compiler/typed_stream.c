@@ -4513,4 +4513,154 @@ static Tier0Check tier0_validate(const Tier0Function* function)
     return __builtin_expect(function->segments || function->volatiles, 0) ? tier0_validate_segments(function) : tier0_validate_entries(function);
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// What the stream's other consumers share with Tier 0 (#5003): the IR lowering (ir_lower.c), the interpreter, the C
+// lowering and Tier 1 read these of a stream as Tier 0's code generation does.
+
+// Whether an integer class is signed.
+static bool tier0_class_signed(uint32_t class)
+{
+    return class == BUSTER_TYPED_CLASS_I8 || class == BUSTER_TYPED_CLASS_I16 || class == BUSTER_TYPED_CLASS_I32 || class == BUSTER_TYPED_CLASS_I64;
+}
+
+// Which stack a class's values live on: 0 for none (VOID), 1 for the integer stack, 2 for the floating one.
+// The stack a class's values take: 1 the integer one (and the memory classes' and vectors', in their slots), 2 the
+// floating one, and 0 none: VOID's, and a mask's (#179), whose stack is its own (Tier0Entries.mask_depths).
+static uint32_t tier0_stack(uint32_t class)
+{
+    return tier0_class_floating(class) ? 2 : class == BUSTER_TYPED_CLASS_VOID || class == BUSTER_TYPED_CLASS_MASK ? 0 : 1;
+}
+
+// Whether the function keeps registers for its caller past System V's callee-saved ones (Tier0Function.preserve_general).
+static bool tier0_preserving(const Tier0Function* function)
+{
+    return function->preserve_general != 0 || function->preserve_vectors != 0 || function->preserve_mask_bytes != 0;
+}
+
+// Whether one of a function's asm bodies returns from it (#1839, Tier0AsmBody.leaves).
+static bool tier0_asm_leaves(const Tier0Function* function)
+{
+    bool leaves = false;
+    for (uint32_t b = 0; !leaves && b < function->asm_body_count && function->asm_bodies != 0; b += 1)
+    {
+        leaves = function->asm_bodies[b].leaves;
+    }
+    return leaves;
+}
+
+// Whether one of a function's asm bodies moves an input into rsp (#1846, Tier0AsmBody.stack).
+static __attribute__((unused)) bool tier0_asm_stack(const Tier0Function* function)
+{
+    bool stack = false;
+    for (uint32_t b = 0; !stack && b < function->asm_body_count && function->asm_bodies != 0; b += 1)
+    {
+        stack = function->asm_bodies[b].stack;
+    }
+    return stack;
+}
+
+// A COPY's `value` (typed_stream.h): whether it is a move (past BUSTER_TIER0_MAX_COPY_BYTES), a move's `value` of
+// `bytes` in pieces of `width` (16, 32 or 64), and its bytes, its pieces' log2 and its pieces' count.
+static inline bool tier0_copy_moves(uint64_t value)
+{
+    return value > BUSTER_TIER0_MAX_COPY_BYTES;
+}
+
+static inline uint64_t tier0_move_value(uint32_t bytes, uint32_t width)
+{
+    return bytes + (width == 64 ? BUSTER_TIER0_MOVE_ZMM_BIAS : width == 32 ? BUSTER_TIER0_MOVE_YMM_BIAS : BUSTER_TIER0_MOVE_XMM_BIAS);
+}
+
+static inline uint32_t tier0_copy_bytes(uint64_t value)
+{
+    const uint32_t bias = value > BUSTER_TIER0_MOVE_YMM_LAST ? BUSTER_TIER0_MOVE_ZMM_BIAS :
+                          value > BUSTER_TIER0_MOVE_XMM_LAST ? BUSTER_TIER0_MOVE_YMM_BIAS :
+                          tier0_copy_moves(value) ? BUSTER_TIER0_MOVE_XMM_BIAS : 0;
+    return (uint32_t)value - bias;
+}
+
+static inline uint32_t tier0_move_shift(uint64_t value)
+{
+    return value > BUSTER_TIER0_MOVE_YMM_LAST ? 6 : value > BUSTER_TIER0_MOVE_XMM_LAST ? 5 : 4;
+}
+
+static inline uint32_t tier0_move_pieces(uint64_t value)
+{
+    return 1 + ((tier0_copy_bytes(value) - 1) >> tier0_move_shift(value));
+}
+
+// Whether COPY entry `i`'s source is a local object's bytes (#2693): its address the entry before it pushed, a
+// LOCAL_ADDRESS, or a member's, LOCAL_ADDRESS, CONST and PTR_ADD (check_lower_offset). The lowering's locals are
+// built by their fields' stores, often just before a copy reads them (an initializer, member assignments, a call's
+// result object), so such a copy loads 8-byte halves. A jump into the entries can bring another source; this only
+// chooses the copy's shape, never its bytes.
+static bool tier0_copy_local_source(const Tier0Function* function, uint32_t i)
+{
+    const uint8_t* kinds = function->kinds;
+    const bool whole = i >= 1 && kinds[i - 1] == BUSTER_TYPED_LOCAL_ADDRESS;
+    const bool member = i >= 3 && kinds[i - 1] == BUSTER_TYPED_PTR_ADD && kinds[i - 2] == BUSTER_TYPED_CONST && kinds[i - 3] == BUSTER_TYPED_LOCAL_ADDRESS;
+    return whole || member;
+}
+
+// Whether call `call` passes Swift's error register (Tier0Function.context_call_registers' BUSTER_TIER0_SWIFT_ERROR_REGISTER):
+// one of its arguments arrives in r12.
+static bool tier0_call_swift_error(const Tier0Function* function, uint32_t call)
+{
+    bool error = false;
+    const uint32_t count = (function->context_call_registers & BUSTER_TIER0_SWIFT_ERROR_REGISTER) != 0 ? function->call_argument_counts[call] : 0;
+    for (uint32_t a = 0; !error && a < count; a += 1)
+    {
+        const AbiLocation location = function->argument_locations[function->call_first[call] + a];
+        error = location.kind == BUSTER_ABI_LOCATION_REGISTERS && location.registers[0] == BUSTER_ABI_R12;
+    }
+    return error;
+}
+
+// What a row's records reach (tier0_operation_reach), with the loads and the store tier0_emit_operation writes around
+// them: one past the highest VECTOR register any form names, a VECTOR operand j's load writes (VECTOR(j)) or a VECTOR
+// result's store reads (VECTOR(0)), and one past the highest a VEX form names (an /is4 operand's among them), and one
+// past the highest scratch register; 0 for none. A row of no records writes its operands' registers too (#556's review:
+// a floating home in one of them was lost).
+typedef struct Tier0Reach Tier0Reach;
+struct Tier0Reach
+{
+    uint32_t vectors;
+    uint32_t vex_vectors;
+    uint32_t scratch;
+};
+
+static Tier0Reach tier0_operation_reach(const Tier0Operation* operation)
+{
+    Tier0Reach reach = { 0, 0, 0 };
+    for (uint32_t r = 0; r < operation->record_count; r += 1)
+    {
+        X86Instruction record = operation->records[r];
+        const Tier0Fields fields = tier0_operation_fields(&record);
+        // A VEX form's vector registers are below 16, and so are a legacy one's (SHA's, SSE4A's).
+        const bool vex = x86_form_description(record.form)->family != BUSTER_X86_FAMILY_EVEX;
+        for (uint32_t k = 0; k < fields.count; k += 1)
+        {
+            const uint8_t role = *fields.bytes[k];
+            const bool vector = tier0_vector_register_class(fields.classes[k]) && role < BUSTER_TIER0_ROLE_FLOATING(0);
+            const bool scratch = tier0_general_register_class(fields.classes[k]) && role >= BUSTER_TIER0_ROLE_SCRATCH(0);
+            const uint32_t past = (uint32_t)(role & 15) + 1;
+            reach.vectors = vector && past > reach.vectors ? past : reach.vectors;
+            reach.vex_vectors = vector && vex && past > reach.vex_vectors ? past : reach.vex_vectors;
+            reach.scratch = scratch && (uint32_t)(role & 3) + 1 > reach.scratch ? (uint32_t)(role & 3) + 1 : reach.scratch;
+        }
+        if (fields.is4)
+        {
+            const uint32_t past = ((uint32_t)record.immediate >> 4 & 15) + 1;
+            reach.vectors = past > reach.vectors ? past : reach.vectors;
+            reach.vex_vectors = vex && past > reach.vex_vectors ? past : reach.vex_vectors;
+        }
+    }
+    for (uint32_t j = 0; j < operation->operand_count; j += 1)
+    {
+        reach.vectors = tier0_class_vector(operation->operand_classes[j]) && j + 1 > reach.vectors ? j + 1 : reach.vectors;
+    }
+    reach.vectors = tier0_class_vector(operation->result_class) && reach.vectors == 0 ? 1 : reach.vectors;
+    return reach;
+}
+
 #endif
