@@ -491,6 +491,39 @@ jobs:
           awk '/^.+:[0-9]+:[0-9]+: (error|warning): / || /^([^ ]+: )?(fatal )?error: / { print }' \
               "$report/"*.log | sort -u
           exit "$status"
+      # The wavefront engine (#4961) is no build.sh translation unit: its drivers are standalone unity programs that
+      # docs/commands/wavefront.md builds with plain clang. This compiles and links the three, with the guide's flags and
+      # the pinned Clang, so that a change that breaks their build fails here. They are built for znver5 and not run:
+      # nothing here needs a Zen 5 runner. It runs after a failed analysis too, so that both report.
+      - name: Compile the wavefront drivers
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          LC_ALL: C
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/wavefront"
+          mkdir -p "$out"
+          flags=(-O3 -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror -Isrc)
+          clang "${flags[@]}" tools/wavefront/wf_driver.c -o "$out/buster-wf" -lm > "$out/buster-wf.log" 2>&1 &
+          wf=$!
+          clang "${flags[@]}" -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info \
+              tools/wavefront/wf_cc.c -o "$out/buster-wf-cc" > "$out/buster-wf-cc.log" 2>&1 &
+          cc=$!
+          clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_gates.c -o "$out/wf_gates" > "$out/wf_gates.log" 2>&1 &
+          gates=$!
+          status=0
+          for job in "buster-wf:$wf" "buster-wf-cc:$cc" "wf_gates:$gates"; do
+              name=${job%%:*}
+              if wait "${job#*:}"; then
+                  echo "$name: built"
+              else
+                  status=1
+                  echo "::error title=Wavefront build failed::$name did not compile"
+              fi
+              cat "$out/$name.log"
+          done
+          exit "$status"
       - name: Preserve complete diagnostic paths
         if: ${{ failure() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -1732,6 +1765,16 @@ jobs:
               echo '::error::CLAUDE.md must import the shared AGENTS.md instructions.'
               exit 1
           fi
+
+      # The coding style's one return per function, at the end (#5182): every tracked C source and header under src/
+      # and tools/, against the allowlist of the functions that broke it when the check began, which only shrinks.
+      - name: Check one return per function
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cc -std=c17 -O2 -Wall -Wextra -Werror -o "$RUNNER_TEMP/single_return" tools/ci/single_return.c
+          git ls-files -z -- 'src/*.[ch]' 'tools/*.[ch]' | "$RUNNER_TEMP/single_return" check --allow tools/ci/single-return-allowed.txt
 
       # Informational: the pull request's own commits' sign-off trailers, pinned to its head, in the job summary
       # (tools/dco/dco.c audit, CONTRIBUTING.md's "Auditing sign-offs"). Missing trailers don't fail it; incomplete
