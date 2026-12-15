@@ -1539,6 +1539,9 @@ static void link_move_atoms(Link* link, AtomId to, AtomId from, uint32_t count)
     memmove(atoms->fixup_begin + to, atoms->fixup_begin + from, (uint64_t)count * sizeof(*atoms->fixup_begin));
     memmove(atoms->fixup_count + to, atoms->fixup_count + from, (uint64_t)count * sizeof(*atoms->fixup_count));
     memmove(atoms->address + to, atoms->address + from, (uint64_t)count * sizeof(*atoms->address));
+    memmove(atoms->type + to, atoms->type + from, (uint64_t)count * sizeof(*atoms->type));
+    memmove(atoms->entsize + to, atoms->entsize + from, (uint64_t)count * sizeof(*atoms->entsize));
+    memmove(atoms->flags + to, atoms->flags + from, (uint64_t)count * sizeof(*atoms->flags));
 }
 
 static void link_move_symbols(Link* link, SymbolId to, SymbolId from, uint32_t count)

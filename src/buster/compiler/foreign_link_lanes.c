@@ -1380,7 +1380,7 @@ static void foreign_link_objects_lanes(ForeignLinkLanes* state)
             uint32_t stride;
             uint8_t table;
         };
-        const ForeignLinkMoveColumn columns[17] = {
+        const ForeignLinkMoveColumn columns[20] = {
             { (uint8_t*)(uintptr_t)link->names.bytes, (uint32_t)sizeof(*link->names.bytes), 0 },
             { (uint8_t*)link->names.length, (uint32_t)sizeof(*link->names.length), 0 },
             { build->options.skip_local_hashes ? 0 : (uint8_t*)link->names.hash, (uint32_t)sizeof(*link->names.hash), 0 },
@@ -1398,6 +1398,9 @@ static void foreign_link_objects_lanes(ForeignLinkLanes* state)
             { (uint8_t*)link->priorities.atom, (uint32_t)sizeof(*link->priorities.atom), 3 },
             { (uint8_t*)link->priorities.priority, (uint32_t)sizeof(*link->priorities.priority), 3 },
             { link->has_section_names ? (uint8_t*)link->atoms.section : 0, (uint32_t)sizeof(*link->atoms.section), 1 },
+            { (uint8_t*)link->atoms.type, (uint32_t)sizeof(*link->atoms.type), 1 },
+            { (uint8_t*)link->atoms.entsize, (uint32_t)sizeof(*link->atoms.entsize), 1 },
+            { (uint8_t*)link->atoms.flags, (uint32_t)sizeof(*link->atoms.flags), 1 },
         };
         for (uint32_t col = lane; col < BUSTER_ARRAY_LENGTH(columns); col += lanes)
         {
