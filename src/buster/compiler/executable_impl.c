@@ -11600,6 +11600,8 @@ struct ExecutableScriptLayout
     Elf64_Rela** rela_entries;
     // A shared scripted image's generated dynamic sections' bytes, by section slot (null elsewhere).
     uint8_t** dyn_entries;
+    // .eh_frame_hdr's FDE count over every EH_FRAME atom, counted before the walk sizes its section.
+    uint32_t eh_frame_hdr_count;
     ExecutableScriptValue* values;
     uint32_t value_count;
     uint32_t value_capacity;
@@ -12382,6 +12384,113 @@ static uint64_t executable_script_dyn_size(const ExecutableScriptLayout* layout,
     return result;
 }
 
+// .eh_frame_hdr's FDE count over the link's EH_FRAME atoms, before the walk sizes its section: the walk
+// advances the dot by it, the fill writes that many entries (fewer if the script discards some atoms).
+static uint32_t executable_script_eh_frame_hdr_count(ExecutableScriptLayout* layout)
+{
+    const Link* link = layout->link;
+    uint32_t result = 0;
+    ExecutableCieCache cache = { 0 };
+    for (AtomId atom = 1; result != UINT32_MAX && atom < link->atoms.count; atom += 1)
+    {
+        if (link->atoms.class[atom] != BUSTER_LINK_CLASS_EH_FRAME)
+        {
+            continue;
+        }
+        uint8_t* marks = arena_push(layout->arena, (uint64_t)link->atoms.fixup_count[atom] + 1, 1);
+        bool plain = false;
+        const uint32_t count = marks != NULL ? executable_eh_frame(link, atom, marks, &plain, &cache) : UINT32_MAX;
+        if (count == UINT32_MAX)
+        {
+            executable_script_fail(layout, EXECUTABLE_ERROR_UNWIND, 0, 0, atom);
+            result = UINT32_MAX;
+        }
+        else
+        {
+            result += count;
+        }
+    }
+    return result;
+}
+
+// .eh_frame_hdr's fill, after the tables: entries from the placed EH_FRAME atoms (their FDEs' pc_begins
+// and addresses by executable_eh_frame_entries), sorted, the header pointing at .eh_frame.
+static bool executable_script_eh_frame_hdr_fill(ExecutableScriptLayout* layout)
+{
+    const Link* link = layout->link;
+    bool result = !layout->failed && !layout->options->no_eh_frame_hdr && layout->eh_frame_hdr_count != 0;
+    if (!result)
+    {
+        return !layout->failed;
+    }
+    const uint32_t slot = executable_script_section_index(layout, (String8){ .pointer = (char*)".eh_frame_hdr", .length = 13 });
+    result = slot != UINT32_MAX && layout->sections[slot].vma != UINT64_MAX;
+    uint8_t* bytes = 0;
+    if (result)
+    {
+        if (layout->dyn_entries == NULL)
+        {
+            layout->dyn_entries = arena_push(layout->arena, sizeof(uint8_t*) * layout->section_count, 8);
+            result = layout->dyn_entries != NULL;
+            if (result)
+            {
+                memset(layout->dyn_entries, 0, sizeof(uint8_t*) * layout->section_count);
+            }
+        }
+        bytes = result ? arena_push(layout->arena, layout->sections[slot].size, 8) : 0;
+        result = bytes != NULL;
+    }
+    uint64_t written = 0;
+    if (result)
+    {
+        memset(bytes, 0, layout->sections[slot].size);
+        ExecutableCieCache cache = { 0 };
+        int32_t* table = (int32_t*)(bytes + BUSTER_EXECUTABLE_EH_FRAME_HDR_BYTES);
+        for (AtomId atom = 1; result && atom < link->atoms.count; atom += 1)
+        {
+            if (link->atoms.class[atom] != BUSTER_LINK_CLASS_EH_FRAME || layout->placed[atom] != 1)
+            {
+                continue;
+            }
+            uint8_t* marks = arena_push(layout->arena, (uint64_t)link->atoms.fixup_count[atom] + 1, 1);
+            bool plain = false;
+            const uint32_t count = marks != NULL ? executable_eh_frame(link, atom, marks, &plain, &cache) : UINT32_MAX;
+            result = count != UINT32_MAX;
+            if (result && count != 0)
+            {
+                result = executable_eh_frame_entries(link, atom, count, plain ? NULL : marks, table + 2 * written, layout->sections[slot].vma,
+                                                     link->atoms.address[atom]);
+                written += count;
+            }
+        }
+        if (result)
+        {
+            uint64_t eh_frame = layout->sections[slot].vma;
+            for (uint32_t s = 0; s < layout->section_count; s += 1)
+            {
+                const ExecutableScriptOutSection* section = &layout->sections[s];
+                if (section->name.length == 9 && memcmp(section->name.pointer, ".eh_frame", 9) == 0 && section->vma != UINT64_MAX)
+                {
+                    eh_frame = section->vma;
+                    break;
+                }
+            }
+            const int32_t pointer = (int32_t)(eh_frame - (layout->sections[slot].vma + 4));
+            const uint32_t count = (uint32_t)written;
+            bytes[0] = 1;
+            bytes[1] = BUSTER_EXECUTABLE_EH_PE_PCREL_SDATA4;
+            bytes[2] = BUSTER_EXECUTABLE_EH_PE_UDATA4;
+            bytes[3] = BUSTER_EXECUTABLE_EH_PE_DATAREL_SDATA4;
+            memcpy(bytes + 4, &pointer, sizeof(pointer));
+            memcpy(bytes + 8, &count, sizeof(count));
+            bool in_order = true;
+            result = executable_eh_frame_sort(bytes, written, layout->arena, &in_order);
+            layout->dyn_entries[slot] = bytes;
+        }
+    }
+    return result && !layout->failed;
+}
+
 static bool executable_script_place_section(ExecutableScriptLayout* layout, uint32_t index, const LinkerScriptSection* section)
 {
     bool result = !layout->failed;
@@ -12561,7 +12670,12 @@ static bool executable_script_place_section(ExecutableScriptLayout* layout, uint
     {
         // A generated dynamic section's bytes are not pieces: its size (known before the walk's dot moves
         // past it, and written again by the tables) advances the dot here, as its contents will occupy.
-        const uint64_t generated = executable_script_dyn_size(layout, out->name);
+        uint64_t generated = executable_script_dyn_size(layout, out->name);
+        if (generated == 0 && !layout->options->no_eh_frame_hdr && layout->eh_frame_hdr_count != 0 && out->name.length == 13 &&
+            memcmp(out->name.pointer, ".eh_frame_hdr", 13) == 0)
+        {
+            generated = BUSTER_EXECUTABLE_EH_FRAME_HDR_BYTES + 8 * (uint64_t)layout->eh_frame_hdr_count;
+        }
         if (generated != 0)
         {
             out->generated = true;
@@ -12580,6 +12694,11 @@ static bool executable_script_place_section(ExecutableScriptLayout* layout, uint
             out->type = uniform && seen_atom && !has_data ? uniform_type : SHT_PROGBITS;
             out->flags &= ~SHF_ALLOC;
             out->alloc = false;
+        }
+        else if (out->generated && out->name.length == 13 && memcmp(out->name.pointer, ".eh_frame_hdr", 13) == 0)
+        {
+            // The synthesized header's bytes are written from its dyn_entries buffer, not pieces.
+            out->type = SHT_PROGBITS;
         }
         else if (section->noload || out->piece_count == 0)
         {
@@ -14610,7 +14729,12 @@ static bool executable_write_scripted(Link* link, const ExecutableOptions* optio
         .result = result,
         .arena = scratch.arena,
     };
-    ok = executable_script_walk(&layout) && executable_script_orphans(&layout) && executable_script_rela_sections(&layout) &&
+    if (ok && !options->no_eh_frame_hdr)
+    {
+        layout.eh_frame_hdr_count = executable_script_eh_frame_hdr_count(&layout);
+        ok = layout.eh_frame_hdr_count != UINT32_MAX;
+    }
+    ok = ok && executable_script_walk(&layout) && executable_script_orphans(&layout) && executable_script_rela_sections(&layout) &&
          executable_script_tables(&layout) && executable_script_rela_fill(&layout) && executable_script_segments(&layout);
     for (uint32_t i = 0; ok && i < layout.value_count; i += 1)
     {
@@ -14645,6 +14769,7 @@ static bool executable_write_scripted(Link* link, const ExecutableOptions* optio
     {
         ok = executable_script_tables_data(&layout, &symtab, &strtab, &shstrtab, &header_index, &name_offsets);
         ok = ok && executable_script_dynamic_fill(&layout, header_index);
+        ok = ok && executable_script_eh_frame_hdr_fill(&layout);
     }
     const uint32_t symtab_slot = executable_script_section_index(&layout, (String8){ .pointer = (char*)".symtab", .length = 7 });
     const uint32_t strtab_slot = executable_script_section_index(&layout, (String8){ .pointer = (char*)".strtab", .length = 7 });
