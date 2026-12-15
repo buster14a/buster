@@ -2098,6 +2098,12 @@ static void foreign_read_archive(Foreign* foreign, uint32_t a, ForeignLane* lane
         archive->thin = whole.thin;
         archive->members = whole.members;
         archive->member_count = read.error == IMPORT_ERROR_NONE ? whole.member_count : 0;
+        if (archive->members == 0)
+        {
+            // An archive of the magic alone (glibc's empty placeholder archives under --whole-archive) reads
+            // no members array; have one, as the lazy path below allocates.
+            archive->members = BUSTER_ARENA_PUSH_ARRAY(&lane->arena, ImportMember, (uint64_t)archive->member_count + 1);
+        }
     }
     else
     {
