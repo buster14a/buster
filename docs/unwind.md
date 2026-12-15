@@ -1,8 +1,10 @@
 # Native unwind information
 
 `unwind_tier0.c` derives call-frame transitions from successful Tier0 instruction
-records after branch sizing, or reads them from the frame Tier 0 published
-(`unwind_tier0_frame`, #395). `unwind.c` turns those descriptors into native
+records after branch sizing, and `unwind_frame.c` reads them from the frame a
+`Tier0Code` published (`unwind_tier0_frame`, #395; outside Tier 0's files since
+#5003, as the assembly templates' and the builtins' helpers' frames are read the
+same way). `unwind.c` turns those descriptors into native
 `.eh_frame` contributions. The C driver writes them for every function it
 compiles, as clang has unwind tables ("The C driver's unwind tables" below); the
 analyzer stays an opt-in consumer, which recovers no source rows. The companion
