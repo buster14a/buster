@@ -4686,6 +4686,68 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
             foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "cannot read input") &&
                                             foreign_driver_test_contains(diagnostic, "/libfdriver_poison.so"),
                                 "without --sysroot the script's absolute member is read at the host path", diagnostic.pointer);
+            // The same script inside a sysroot subdirectory, reached through spellings a textual prefix
+            // check missed (#4983 residual): a "." component in the sysroot spelling, a ".." component in
+            // the -L directory the script is found through, and the host script above (outside the
+            // subdirectory) whose absolute member stays at the host path with the sysroot given, as GNU ld.
+            ForeignTestPath subdirectory;
+            ForeignTestPath poison_inside;
+            ForeignTestPath script_inside;
+            ForeignTestPath script_library;
+            ForeignTestPath dotted_sysroot;
+            ForeignTestPath dotted_directory;
+            ForeignTestPath plain_sysroot;
+            snprintf(subdirectory, sizeof(subdirectory), "%s/sysroot", directory);
+            snprintf(poison_inside, sizeof(poison_inside), "%s/sysroot/libfdriver_poison.so", directory);
+            snprintf(script_inside, sizeof(script_inside), "%s/sysroot/fdriver_sysroot_rel.so", directory);
+            snprintf(script_library, sizeof(script_library), "%s/sysroot/libfdriver_rel.so", directory);
+            snprintf(dotted_sysroot, sizeof(dotted_sysroot), "--sysroot=%s/./sysroot", directory);
+            snprintf(dotted_directory, sizeof(dotted_directory), "-L%s/sysroot/../sysroot", directory);
+            snprintf(plain_sysroot, sizeof(plain_sysroot), "--sysroot=%s", subdirectory);
+            const String8 poison_bytes = foreign_test_read(arena, poison);
+            const bool inside_ready = (mkdir(subdirectory, 0755) == 0 || errno == EEXIST) && poison_bytes.pointer != 0 &&
+                                      foreign_test_write(poison_inside, poison_bytes.pointer, poison_bytes.length) &&
+                                      foreign_test_write(script_inside, script_bytes, sizeof(script_bytes) - 1) &&
+                                      foreign_test_write(script_library, script_bytes, sizeof(script_bytes) - 1);
+            foreign_test_expect(tally, inside_ready, "write sysroot subdirectory fixtures", 0);
+            if (inside_ready)
+            {
+                char* dotted[] = {
+                    (char*)"-pie",
+                    (char*)"--allow-shlib-undefined",
+                    (char*)"-dynamic-linker",
+                    interpreter.pointer,
+                    files->objects[FOREIGN_DRIVER_TEST_START],
+                    script_inside,
+                    dotted_sysroot,
+                };
+                foreign_driver_test_invoke(tally, directory, "sysroot_dot_script", "-o", dotted, BUSTER_ARRAY_LENGTH(dotted), true, 42, arena);
+                char* library[] = {
+                    (char*)"-pie",
+                    (char*)"--allow-shlib-undefined",
+                    (char*)"-dynamic-linker",
+                    interpreter.pointer,
+                    files->objects[FOREIGN_DRIVER_TEST_START],
+                    dotted_directory,
+                    plain_sysroot,
+                    (char*)"-lfdriver_rel",
+                };
+                foreign_driver_test_invoke(tally, directory, "sysroot_library_dotdot", "-o", library, BUSTER_ARRAY_LENGTH(library), true, 42, arena);
+                char* outside[] = {
+                    (char*)"-pie",
+                    (char*)"-dynamic-linker",
+                    interpreter.pointer,
+                    files->objects[FOREIGN_DRIVER_TEST_START],
+                    script,
+                    plain_sysroot,
+                };
+                const String8 outside_diagnostic = foreign_driver_test_diagnostic(tally, directory, "sysroot_outside", outside,
+                                                                                         BUSTER_ARRAY_LENGTH(outside), arena);
+                foreign_test_expect(tally, foreign_driver_test_contains(outside_diagnostic, "cannot read input") &&
+                                                foreign_driver_test_contains(outside_diagnostic, "/libfdriver_poison.so"),
+                                    "a host script outside the sysroot keeps its absolute member at the host path",
+                                    outside_diagnostic.pointer);
+            }
         }
     }
     {
