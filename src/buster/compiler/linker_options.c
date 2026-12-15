@@ -339,7 +339,6 @@ static bool linker_options_parse(LinkerOptions* options, int count, char** argum
         {
             options->no_relro = true;
         }
-        }
         else if (strcmp(value, "defs") == 0 || strcmp(value, "undefs") == 0)
         {
             // -z defs/-z undefs: GNU ld's --no-undefined and its undoing, the own-references check (#5043),
