@@ -1188,7 +1188,7 @@ static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide
         else if (library->needed)
         {
             source = BUSTER_LINK_SOURCE_FOREIGN_SHARED;
-            const uint16_t original = exports->version[index];
+            const uint16_t original = (uint16_t)(exports->version[index] & 0x7fff);
             version = original > VER_NDX_GLOBAL ? output->library_versions[names->library[name]][original] : 0;
             result.error = original > VER_NDX_GLOBAL && version == 0 ? FOREIGN_LINK_ERROR_UNSUPPORTED : FOREIGN_LINK_ERROR_NONE;
         }
@@ -2115,7 +2115,7 @@ static ForeignLinkResult foreign_link_copies_marked(ForeignLink* output, const F
             const uint32_t e = alias->export;
             const uint32_t name = foreign_find_name(foreign, exports->name[e], exports->length[e], exports->hash[e]);
             const SymbolId existing = name != 0 ? output->names[name - 1] : 0;
-            const uint16_t original = exports->version[e];
+            const uint16_t original = (uint16_t)(exports->version[e] & 0x7fff);
             const uint16_t version = original > VER_NDX_GLOBAL ? output->library_versions[copy->library][original] : 0;
             SymbolId symbol = 0;
             if (existing != 0 && link->symbols.source[existing] == BUSTER_LINK_SOURCE_FOREIGN_SHARED && names->library[name - 1] == copy->library)
