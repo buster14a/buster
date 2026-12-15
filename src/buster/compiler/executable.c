@@ -261,6 +261,7 @@ typedef enum ExecutableSection
     EXECUTABLE_SECTION_DYNSYM = EXECUTABLE_SECTION_NOTE + BUSTER_EXECUTABLE_PAGE_LOG2 + 1,
     EXECUTABLE_SECTION_VERSYM,
     EXECUTABLE_SECTION_VERNEED,
+    EXECUTABLE_SECTION_VERDEF,
     EXECUTABLE_SECTION_GNU_HASH,
     EXECUTABLE_SECTION_DYNSTR,
     EXECUTABLE_SECTION_RELA_DYN,
@@ -595,6 +596,16 @@ typedef enum ExecutablePhase
 // link's symbols of source RUNTIME_SHARED or FOREIGN_SHARED, each at the version its column holds (an
 // ExecutableVersion's index, or 0/VER_NDX_GLOBAL for none). An imported version above VER_NDX_GLOBAL must occur in
 // the version metadata; the symbol pass refuses a missing definition before opening the output.
+// One .gnu.version_d entry this link defines (#5025): its name's string and its parent node's name (empty
+// for none), with the BASE entry first (flags VER_FLG_BASE, its name the soname or output name).
+typedef struct ExecutableVersionDef ExecutableVersionDef;
+struct ExecutableVersionDef
+{
+    String8 name;
+    String8 parent;
+    uint16_t flags;
+};
+
 typedef struct ExecutableVersion ExecutableVersion;
 struct ExecutableVersion
 {
@@ -628,6 +639,10 @@ struct ExecutableDynamic
     uint32_t library_count;
     const ExecutableVersion* versions;
     uint32_t version_count;
+    // This output's own version definitions (#5025), BASE first: their indices are 1..count, and the
+    // libraries' versions above are numbered after them.
+    const ExecutableVersionDef* version_defs;
+    uint32_t version_def_count;
     String8 note;
     SymbolId init;
     SymbolId fini;
@@ -712,6 +727,10 @@ struct ExecutableOptions
     const LinkerScript* script;
     // -z max-page-size's value (0 to keep the layout's own alignment): a scripted layout's PT_LOAD alignment.
     uint64_t max_page_size;
+    // --image-base's value (has_image_base): the image base, page-aligned down by the layout, instead of
+    // the kind's own (BUSTER_EXECUTABLE_BASE, or 0 for a PIE) (#5034).
+    uint64_t image_base;
+    bool has_image_base;
     // -z execstack: PT_GNU_STACK gains PF_X (the stack is executable, for trampolines a nested function needs);
     // without it the segment is PF_R|PF_W (#5031).
     bool executable_stack;
@@ -726,6 +745,8 @@ struct ExecutableOptions
     bool noseparate_code;
     // --orphan-handling's: 0 unset, 1 warn/place, 2 error. Only a scripted layout places orphans.
     uint32_t orphan_handling;
+    // -z notext: ABS64 fixups in text atoms take dynamic relocations (DT_TEXTREL) instead of a refusal.
+    bool notext;
     // --no-eh-frame-hdr: no .eh_frame_hdr section (and no PT_GNU_EH_FRAME) however many FDEs there are.
     bool no_eh_frame_hdr;
     // --build-id's style (#5044): 0 the writer's own 16-byte hash, 1 sha1 (20 bytes), 2 md5 (16), 3 uuid (16 random
@@ -1980,6 +2001,7 @@ static const char* const executable_section_names[EXECUTABLE_SECTION_COUNT] = {
     [EXECUTABLE_SECTION_DYNSYM] = ".dynsym",
     [EXECUTABLE_SECTION_VERSYM] = ".gnu.version",
     [EXECUTABLE_SECTION_VERNEED] = ".gnu.version_r",
+    [EXECUTABLE_SECTION_VERDEF] = ".gnu.version_d",
     [EXECUTABLE_SECTION_GNU_HASH] = ".gnu.hash",
     [EXECUTABLE_SECTION_DYNSTR] = ".dynstr",
     [EXECUTABLE_SECTION_RELA_DYN] = ".rela.dyn",

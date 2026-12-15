@@ -497,7 +497,7 @@ this one's, and needs its own issue.
 ## Tests
 
 - **`test-tier0-inline`** (new, `tier0_inline_test.c`):
-  - callers and callees from `tier0_generate.c`'s programs, with some of their
+  - callers and callees from `typed_stream_generate.c`'s programs, with some of their
     callees marked inlinable: both paths' streams byte for byte, `tier0_validate`
     of each, and each program run natively with and without the splice on the
     generator's eight inputs, which must give the same results and globals;
