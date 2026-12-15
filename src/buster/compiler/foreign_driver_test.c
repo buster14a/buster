@@ -53,6 +53,7 @@ typedef enum ForeignDriverTestFixture
     FOREIGN_DRIVER_TEST_LTO_FAT,
     FOREIGN_DRIVER_TEST_LTO_FAT_FUNCTION,
     FOREIGN_DRIVER_TEST_SCRIPT_SORT,
+    FOREIGN_DRIVER_TEST_COVFUN,
     FOREIGN_DRIVER_TEST_SCRIPT_CONST,
     FOREIGN_DRIVER_TEST_SCRIPT_EXT,
     FOREIGN_DRIVER_TEST_SCRIPT_EXPORTS,
@@ -130,6 +131,16 @@ static const ForeignDriverTestSource foreign_driver_test_sources[FOREIGN_DRIVER_
                 "mov $42,%edi\nmov $60,%eax\nsyscall\n.size _start,.-_start\n"
                 ".section .hot.b,\"aw\",@progbits\n.p2align 3\n.globl hot_b\nhot_b:\n.quad 1\n"
                 ".section .hot.a,\"aw\",@progbits\n.p2align 3\n.globl hot_a\nhot_a:\n.quad 2\n"
+                ".section .note.GNU-stack,\"\",@progbits\n",
+    },
+    // A coverage-style non-alloc section (#5069): __covrec_mainx defined weak in __llvm_covfun;
+    // _start exits 42 iff its first byte reads back as written.
+    [FOREIGN_DRIVER_TEST_COVFUN] = {
+        .name = "fdriver_covfun",
+        .text = ".section __llvm_covfun,\"\",@progbits\n.weak __covrec_mainx\n.type __covrec_mainx,@object\n__covrec_mainx:\n.quad 0x1122334455667788\n.size __covrec_mainx,8\n"
+                ".section .text.start,\"ax\",@progbits\n.globl _start\n.type _start,@function\n_start:\n"
+                "mov __covrec_mainx(%rip),%rax\ncmp $0x88,%al\njne 1f\nmov $42,%edi\njmp 2f\n"
+                "1:\nmov $19,%edi\n2:\nmov $60,%eax\nsyscall\n.size _start,.-_start\n"
                 ".section .note.GNU-stack,\"\",@progbits\n",
     },
     // An implicit script's constants (#5036): _start exits with the script-assigned absolutes' values
@@ -4785,6 +4796,24 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                 const bool linked = object_test_run(arguments, output, errors) == 0;
                 foreign_test_expect(tally, linked, allowed_forms[form].verdict, name);
             }
+        }
+        {
+            // A non-alloc section carrying a defined symbol links and is emitted under its name (#5069):
+            // the program reads its bytes back (42) and .shstrtab carries __llvm_covfun.
+            char* arguments[] = {
+                (char*)"-static",
+                files->objects[FOREIGN_DRIVER_TEST_COVFUN],
+            };
+            const String8 bytes = foreign_driver_test_invoke(tally, directory, "covfun_section", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+            bool placed = false;
+            if (bytes.pointer != 0)
+            {
+                for (uint64_t at = 0; !placed && at + 13 <= bytes.length; at += 1)
+                {
+                    placed = memcmp(bytes.pointer + at, "__llvm_covfun", 13) == 0;
+                }
+            }
+            foreign_test_expect(tally, placed, "a coverage section is emitted under its name", "covfun_section");
         }
         {
             // A script section at AT(0x900000) (#5054): its own PT_LOAD with p_paddr the LMA, file offset by

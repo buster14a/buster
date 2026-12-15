@@ -352,6 +352,8 @@ static uint32_t foreign_link_symver_scan(const Foreign* foreign, ForeignSymver* 
     return count;
 }
 
+static bool foreign_link_nonalloc_needed(const ForeignObject* input, uint32_t section, const Elf64_Shdr* header, String8 name);
+
 static bool foreign_link_capacity(const Foreign* foreign, uint64_t bound_groups, uint64_t extra_atoms, uint64_t extra_names, LinkCapacity* capacity,
                                   bool* has_shared_names)
 {
@@ -391,9 +393,23 @@ static bool foreign_link_capacity(const Foreign* foreign, uint64_t bound_groups,
         if (input->library == 0)
         {
             const uint32_t kept_alloc = input->alloc_section_count >= input->discarded_alloc_count ? input->alloc_section_count - input->discarded_alloc_count : 0;
+            uint32_t kept_nonalloc = 0;
+            for (uint32_t section = 1; section < input->elf.section_count; section += 1)
+            {
+                if (input->discarded != 0 && input->discarded[section] != 0)
+                {
+                    continue;
+                }
+                const Elf64_Shdr header = import_section_header(&input->elf, section);
+                String8 section_name = { 0 };
+                kept_nonalloc += import_section_name(&input->elf, &header, &section_name) &&
+                                         foreign_link_nonalloc_needed(input, section, &header, section_name)
+                                     ? 1
+                                     : 0;
+            }
             LinkCapacity part = {
                 .names = input->first_global,
-                .atoms = kept_alloc,
+                .atoms = kept_alloc + kept_nonalloc,
                 .symbols = input->first_global,
                 .priorities = input->priority_section_count,
             };
@@ -568,6 +584,65 @@ static ImportResult foreign_link_reverse_ctors(ForeignLink* output, const Foreig
 // An object's sections: an atom for each one with a class that the resolution kept. A section it discarded, a COMDAT
 // group's copy that lost, is checked as the others are and makes no atom, name or priority, so the atoms are dense in
 // section order with nothing to compact; a C++ link discards nearly every copy of an inline function's section.
+// Whether a non-alloc section must still make an atom (#5069): a PROGBITS section no debug pass owns
+// (not .debug/.zdebug) that a defined global or weak symbol names, as __llvm_covfun/__llvm_covmap do.
+// Its atom is read-only data by class; the output section keeps the name (and flags where the writer
+// takes them from the atom).
+static bool foreign_link_nonalloc_needed(const ForeignObject* input, uint32_t section, const Elf64_Shdr* header, String8 name)
+{
+    const bool candidate = header->sh_type == SHT_PROGBITS && (header->sh_flags & SHF_ALLOC) == 0;
+    const bool debug = (name.length >= 6 && memcmp(name.pointer, ".debug", 6) == 0) || (name.length >= 7 && memcmp(name.pointer, ".zdebug", 7) == 0);
+    // An identifier-named section (__llvm_covmap and kin) is kept whole whether or not a symbol defines
+    // in it: the tools that read it look it up by name (#5069).
+    const bool identifier = name.length != 0 && name.pointer[0] != '.';
+    bool result = candidate && !debug && identifier;
+    for (uint32_t sym = 0; candidate && !debug && !result && sym < input->symbols.count; sym += 1)
+    {
+        const Elf64_Sym symbol = import_symbol(&input->symbols, sym);
+        const uint8_t binding = ELF64_ST_BIND(symbol.st_info);
+        result = symbol.st_shndx == section && (binding == STB_GLOBAL || binding == STB_WEAK || binding == STB_GNU_UNIQUE);
+    }
+    return result;
+}
+
+// Gives each needed non-alloc section of `input` its atom, named for the bound-section emission (#5069).
+static ImportResult foreign_link_recover_nonalloc(ForeignLink* output, const ForeignObject* input, uint32_t id, const uint8_t* discarded)
+{
+    ImportResult result = { 0 };
+    ImportObject* object = &output->objects[id];
+    Link* link = &output->link;
+    for (uint32_t section = 1; result.error == IMPORT_ERROR_NONE && section < input->elf.section_count; section += 1)
+    {
+        if (object->section_atoms[section] != 0 || (discarded != 0 && discarded[section] != 0))
+        {
+            continue;
+        }
+        const Elf64_Shdr header = import_section_header(&input->elf, section);
+        String8 name = { 0 };
+        if (!import_section_name(&input->elf, &header, &name) || !foreign_link_nonalloc_needed(input, section, &header, name))
+        {
+            continue;
+        }
+        const uint64_t alignment = header.sh_addralign != 0 ? header.sh_addralign : 1;
+        const uint32_t alignment_log2 = (uint32_t)__builtin_ctzll(alignment);
+        const String8 contents = import_section_bytes(&input->elf, &header);
+        const AtomId atom = link_add_atom(link, BUSTER_LINK_CLASS_RODATA, (uint8_t)alignment_log2, header.sh_size,
+                                          header.sh_size != 0 ? (uint8_t*)contents.pointer : 0, id);
+        if (atom == 0)
+        {
+            result = import_fail(IMPORT_ERROR_MEMORY, input->elf.section_offset + (uint64_t)section * sizeof(Elf64_Shdr));
+            result.section = section;
+            break;
+        }
+        object->section_atoms[section] = atom;
+        link->atoms.type[atom] = header.sh_type;
+        link->atoms.entsize[atom] = header.sh_entsize;
+        link->atoms.flags[atom] = header.sh_flags;
+        (void)link_set_atom_section(link, atom, name);
+    }
+    return result;
+}
+
 static ImportResult foreign_link_sections(ForeignLink* output, const Foreign* foreign, const ForeignObject* input, uint32_t id, Arena* arena)
 {
     ImportObject* object = &output->objects[id];
@@ -607,6 +682,10 @@ static ImportResult foreign_link_sections(ForeignLink* output, const Foreign* fo
         if (!vector)
         {
             result = import_sections(link, &input->elf, id, discarded, object);
+        }
+        if (result.error == IMPORT_ERROR_NONE)
+        {
+            result = foreign_link_recover_nonalloc(output, input, id, discarded);
         }
     }
     return result;
@@ -681,6 +760,11 @@ static __attribute__((unused)) bool foreign_link_object_vector(ForeignLink* outp
     result = result && object->executable_stack_section == 0;
     result = result && import_vector_symbols_mode(link, &input->elf, &symbols, id, BUSTER_LINK_SOURCE_FOREIGN_OBJECT, true, object, scratch.arena, &refusal, true,
                                                   skip_local_hashes);
+    if (result)
+    {
+        // The needed non-alloc sections' atoms (#5069), in the object's place as the serial path puts them.
+        result = foreign_link_recover_nonalloc(output, input, id, foreign_link_discarded_with_abi(foreign, input, scratch.arena)).error == IMPORT_ERROR_NONE;
+    }
     scratch_end(scratch);
     return result && link->error == LINK_ERROR_NONE;
 }
@@ -2501,7 +2585,7 @@ struct ForeignLinkBoundCopy
 
 // Each group's sections merged into an atom, the symbols moved and the names defined (see the section's comment), before
 // the relocations: foreign_link_bounds_relocations imports the sections' relocations into the merged atoms afterwards.
-static ForeignLinkResult foreign_link_bounds_merge_prepare(ForeignLink* output, const ForeignLinkBounds* plan, Arena* arena, Arena* scratch_arena,
+static ForeignLinkResult foreign_link_bounds_merge_prepare(ForeignLink* output, const Foreign* foreign, const ForeignLinkBounds* plan, Arena* arena, Arena* scratch_arena,
                                                            AtomId** out_merged, uint64_t** out_bases, uint32_t* out_min_old, uint32_t* out_max_old,
                                                            ForeignLinkBoundCopy** out_copies, uint32_t* out_copy_count, uint64_t* out_copy_bytes)
 {
@@ -2609,6 +2693,18 @@ static ForeignLinkResult foreign_link_bounds_merge_prepare(ForeignLink* output, 
                                     size == link->atoms.size[sole_old] && link->atoms.bytes[sole_old] != 0;
             uint8_t* bytes = reuse_sole ? link->atoms.bytes[sole_old] : (alike && sectioned && !zero_fill && size != 0 ? arena_push(arena, size, 64) : 0);
             const AtomId atom = alike && sectioned && (zero_fill || size == 0 || bytes != 0) ? link_add_atom(link, class, alignment, size, bytes, BUSTER_LINK_UNIT_SHARED) : 0;
+            if (atom != 0 && plan->group_begin[group] < plan->group_begin[group + 1])
+            {
+                // The merged atom carries the group's section name (#5069): the writer groups and names it by it.
+                const ForeignLinkBound* first_bound = &plan->sections[plan->group_begin[group]];
+                const ForeignObject* first_input = &foreign->objects[first_bound->object];
+                const Elf64_Shdr first_header = import_section_header(&first_input->elf, first_bound->section);
+                String8 first_name = { 0 };
+                if (import_section_name(&first_input->elf, &first_header, &first_name))
+                {
+                    (void)link_set_atom_section(link, atom, first_name);
+                }
+            }
             if (atom != 0 && group_seen && group_uniform)
             {
                 link->atoms.type[atom] = group_type;
@@ -2774,7 +2870,7 @@ static ForeignLinkResult foreign_link_bounds_merge_names(ForeignLink* output, co
     return result;
 }
 
-static ForeignLinkResult foreign_link_bounds_merge(ForeignLink* output, const ForeignLinkBounds* plan, Arena* arena)
+static ForeignLinkResult foreign_link_bounds_merge(ForeignLink* output, const Foreign* foreign, const ForeignLinkBounds* plan, Arena* arena)
 {
     ForeignLinkResult result = { 0 };
     if (output->script == NULL)
@@ -2784,7 +2880,7 @@ static ForeignLinkResult foreign_link_bounds_merge(ForeignLink* output, const Fo
         uint64_t* bases = 0;
         uint32_t min_old = UINT32_MAX;
         uint32_t max_old = 0;
-        result = foreign_link_bounds_merge_prepare(output, plan, arena, scratch.arena, &merged, &bases, &min_old, &max_old, 0, 0, 0);
+        result = foreign_link_bounds_merge_prepare(output, foreign, plan, arena, scratch.arena, &merged, &bases, &min_old, &max_old, 0, 0, 0);
         if (result.error == FOREIGN_LINK_ERROR_NONE)
         {
             foreign_link_bounds_remap_symbols_range(&output->link, merged, bases, min_old, max_old, 1, output->link.symbols.count);
@@ -4427,7 +4523,7 @@ static void foreign_link_build_middle(ForeignLinkBuild* build)
     if (result.error == FOREIGN_LINK_ERROR_NONE && build->bounds.group_count != 0 && output->script == NULL)
     {
         // With a linker script the script defines its bounds (or the layout synthesizes orphans'): no merge.
-        result = foreign_link_bounds_merge(output, &build->bounds, build->arena);
+        result = foreign_link_bounds_merge(output, build->foreign, &build->bounds, build->arena);
     }
     build->result = result;
 }

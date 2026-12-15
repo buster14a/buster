@@ -1192,7 +1192,9 @@ static uint8_t import_section_class(const Elf64_Shdr* header, String8 name, bool
     }
     else
     {
-        const bool strings = (flags & (SHF_MERGE | SHF_STRINGS)) == (SHF_MERGE | SHF_STRINGS) && header->sh_entsize == 1;
+        // An identifier-named mergeable section (__llvm_prf_names, #5069) stays whole: tools read it by name.
+        const bool strings = (flags & (SHF_MERGE | SHF_STRINGS)) == (SHF_MERGE | SHF_STRINGS) && header->sh_entsize == 1 &&
+                             (name.length == 0 || name.pointer[0] == '.');
         result = strings ? BUSTER_LINK_CLASS_STRINGS : BUSTER_LINK_CLASS_RODATA;
     }
     return result;
@@ -2552,7 +2554,7 @@ static bool import_vector_sections_mode(Link* link, const ImportElf* elf, uint32
         const uint32_t fini_array = import_lanes_equal(type, SHT_FINI_ARRAY);
         const uint32_t preinit_array = import_lanes_equal(type, SHT_PREINIT_ARRAY);
         const uint32_t merged_strings = _mm512_cmpeq_epi64_mask(_mm512_and_si512(flags, _mm512_set1_epi64(SHF_MERGE | SHF_STRINGS)), _mm512_set1_epi64(SHF_MERGE | SHF_STRINGS)) &
-                                        import_lanes_equal(entry_size, 1);
+                                        import_lanes_equal(entry_size, 1) & matches[IMPORT_PATTERN_DOT];
         uint32_t left = active;
         uint32_t named = active;
         uint32_t group = 0;
@@ -2708,6 +2710,17 @@ static bool import_vector_sections_mode(Link* link, const ImportElf* elf, uint32
                 const AtomId clear_at = lane_atom_base != 0 && lane_atom_base <= at ? lane_atom_base : at;
                 memset(atoms->section + clear_at, 0, (uint64_t)(at - clear_at) * sizeof(*atoms->section));
                 import_clear_strings(atoms->section + at, atom_count);
+            }
+            // The atoms' ELF fields, as the exact pass stores them (type, entry size, flags): the vector
+            // stores above leave those columns untouched.
+            for (uint32_t fields = kept; fields != 0; fields &= fields - 1)
+            {
+                const uint32_t lane = (uint32_t)__builtin_ctz(fields);
+                const Elf64_Shdr header = import_section_header(elf, first + lane);
+                const AtomId atom = at + (AtomId)__builtin_popcount(kept & ((1u << lane) - 1));
+                atoms->type[atom] = header.sh_type;
+                atoms->entsize[atom] = header.sh_entsize;
+                atoms->flags[atom] = header.sh_flags;
             }
             for (uint32_t rare = named_atoms | (kept & prioritized); rare != 0; rare &= rare - 1)
             {

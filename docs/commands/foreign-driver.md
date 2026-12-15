@@ -87,7 +87,11 @@ requirements. [Command index](README.md).
   on, the last against `--allow-shlib-undefined`), and `--dynamic-list FILE` exports its listed defined
   names in a dynamic executable's and a static PIE's `.dynsym` (#4955);
   `-rpath-link DIRS` is searched first for DT_NEEDED names in that check,
-  as GNU ld searches them (#4958). `--image-base=ADDR` sets the image base
+  as GNU ld searches them (#4958). A non-alloc PROGBITS section carrying
+  defined symbols, or named as an identifier (`__llvm_covfun` and kin),
+  keeps its atoms with relocations resolved and is emitted as a named
+  section (#5069); identifier-named mergeable sections are not string-pooled.
+  `--image-base=ADDR` sets the image base
   (page-aligned down in the layout; a PIE given a nonzero base becomes
   ET_EXEC at it, as GNU ld writes it), while `-Ttext=ADDR` (and
   `--section-start=.text=ADDR`) derive the image base so `.text` begins at
