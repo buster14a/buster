@@ -1322,6 +1322,22 @@ struct WfExprFrame
     uint32_t cast_tys[16];
 } __attribute__((aligned(64)));
 
+// A tile-local reference to an integer expression and its unencoded micro-ops.
+typedef struct WfIntExpr WfIntExpr;
+struct WfIntExpr
+{
+    WfVal result;
+    WfBind bindings[4];
+    uint32_t ids[4];
+    uint32_t gen;
+    uint32_t start;
+    uint16_t len;
+    uint16_t first;
+    uint16_t count;
+    uint8_t dst;
+    uint8_t nids;
+};
+
 // Whole-compiler persistent state (all large buffers live in WfSlab; hot ring stays in L1D).
 typedef struct WfEngine WfEngine;
 struct WfEngine
@@ -1727,6 +1743,9 @@ struct WfEngine
     uint32_t vfs_hole_start;
     uint32_t vfs_hole_end;
     uint64_t vfs_inc_print;
+
+    uint32_t int_expr_valid;
+    WfIntExpr int_expr[32];
 };
 
 static inline void wf_set_ident_sym_idx(WfEngine* eng, uint32_t id, uint32_t sym_idx)

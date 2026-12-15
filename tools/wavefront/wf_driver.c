@@ -278,6 +278,15 @@ static int wf_run_oracle_test(void)
         "    ((void)(0));\n"
         "    return r;\n"
         "}\n"
+        // A hit, a changed binding and a collision in the operand sum. Keep
+        // the expression long enough to cross the 64-token mask boundary.
+        "#define MIX(a,b) (((x + (a)) ^ (y + (b))) + ((y & 31) ^ (x | 3)))\n"
+        "#define LONG(a,b) ((MIX(a,b) ^ MIX(b,a)) + MIX(a,b) + (x * 7))\n"
+        "int mix1(int x, int y) { return LONG(3, 5); }\n"
+        "int mix2(int x, int y) { return LONG(3, 5); }\n"
+        "int mix3(int y, int x) { return LONG(3, 5); }\n"
+        "int mix4(int y, int x) { return LONG(5, 3); }\n"
+        "int mix5(int y, int x) { int r = LONG(5, 3); return r + 1; }\n"
         "int wf_test_main(void) {\n"
         "    int a = arith_precedence(19, 5, 7);\n"
         "    int b = loops_and_structs(15);\n"
@@ -285,7 +294,8 @@ static int wf_run_oracle_test(void)
         "    int d = helper6(100, 30, 10, 4, 5, 2);\n"
         "    int e = address_of_parens(7);\n"
         "    int f = void_noop_stmts(5) ^ (void_noop_stmts(-5) * 3);\n"
-        "    return a ^ (b * 3) ^ (c * 5) ^ d ^ (e * 7) ^ (f * 11);\n"
+        "    int g = mix1(4, 17) + mix2(5, 11) + mix3(9, 19) + mix4(3, 10) + mix5(9, 7);\n"
+        "    return a ^ (b * 3) ^ (c * 5) ^ d ^ (e * 7) ^ (f * 11) ^ g;\n"
         "}\n";
 
     static const char harness_src[] =
