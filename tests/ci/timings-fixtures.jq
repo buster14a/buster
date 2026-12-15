@@ -46,7 +46,18 @@ def run($id; $event; $workflow; $created; $end; $outcome):
         step(3;"Time source corpus";150;170;"failure"),step(4;"Attribute compiler phases";165;175;"timed_out"),
         step(5;"Benchmark skipped";175;185;"skipped")])]),
     "4-1":[job(41;"Queue correctness";310;350;"success";41;["ubuntu-26.04"];[step(1;"Check queue correctness";310;350;"success")])],
-    "5-1":[job(51;"Queue correctness";410;450;"success";51;["ubuntu-26.04"];[step(1;"Check queue correctness";410;450;"success")])],
+    "5-1":[job(51;"Queue correctness";410;450;"success";51;["ubuntu-26.04"];[step(1;"Check queue correctness";410;450;"success")]),
+      # The policy job's checks are run 5's first useful feedback, at 8 s; a
+      # "Keep the ..." step stays an upload (#5151).
+      job(52;"Measurement storage policy";403;415;"success";52;["ubuntu-26.04"];[
+        step(1;"Check out triggering commit";403;404;"success"),
+        step(2;"Keep the ledger and the report";404;406;"success"),
+        step(3;"Keep measurement evidence in buster-performance";406;408;"success"),
+        step(4;"Qualify pinned build scenarios and receipt controls";408;410;"success"),
+        step(5;"Qualify the pinned compiler portfolio and native pilot";410;411;"success"),
+        step(6;"Keep automatically loaded instructions bounded";411;412;"success"),
+        step(7;"Audit the head's commits that the base doesn't reach";412;413;"success"),
+        step(8;"Exercise Git hooks, tailnet hook and all-core gauge fixtures";413;415;"success")])],
     "6-1":[job(61;"Integration qualification";510;550;"failure";61;["ubuntu-26.04"];[step(1;"Require qualification";510;550;"failure")])],
     "7-1":[job(71;"Skipped";251;250;"skipped";0;["ubuntu-26.04"];[])],
     "8-1":[job(81;"Queue correctness";610;650;"success";81;["ubuntu-26.04"];[step(1;"Check queue correctness";610;650;"success")])],

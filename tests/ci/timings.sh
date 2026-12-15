@@ -109,12 +109,24 @@ awk -F '\t' '$1=="job"&&$2==3000&&$4=="none"&&$8=="skipped" {found=1} END {exit 
 awk -F '\t' '$1=="job"&&$2==121&&$4=="none"&&$8=="cancelled" {found=1} END {exit !found}' "$facts"
 awk -F '\t' '$1=="job"&&$2==22&&$4=="hosted"&&$10=="-" {found=1} END {exit !found}' "$facts"
 awk -F '\t' '$1=="job"&&$2==12&&$6=="Fixture Hosted CPU" {found=1} END {exit !found}' "$facts"
-test "$(awk -F '\t' '$1=="job" {n++} END {print n}' "$facts")" -eq 114
+test "$(awk -F '\t' '$1=="job" {n++} END {print n}' "$facts")" -eq 115
 test "$(awk -F '\t' '$1=="step"&&($3~/^Compare /||$3~/^Time /||$3~/^Attribute /) {n++} END {print n}' "$facts")" -eq 4
 grep -Fq 'https://github.com/buster14a/buster/actions/runs/1/attempts/1' "$work/report/run-links.tsv"
 grep -Fq 'Carried over: 3 states;' "$work/report/notes.tsv"
 grep -Fq 'Outstanding code coverage: 8 unmeasured states (3 retryable, 5 blocked or failed);' "$work/report/notes.tsv"
 grep -Fq 'unknown' "$work/report/summary.md"
+# The policy job's checks are correctness, so they are run 5's first useful
+# feedback (8 s, not the queue check's 50 s); "Keep the ..." stays an upload (#5151).
+grep -Eq '^\| \[5\]\([^)]*\) \| [^|]* \| [^|]* \| [^|]* \| [^|]* \| 8 \| 50 \|' "$work/report/summary.md"
+# Every step of the real policy job classifies: its checkout as setup, every
+# check as correctness, so a rename cannot drop a check out of its phase.
+awk '/^  policy:$/ {p=1; next} p && /^  [^ #]/ {exit} p && /^      - name: / {sub(/^      - name: /, ""); print}' .github/workflows/9700x.yml > "$work/policy-steps"
+test "$(wc -l < "$work/policy-steps")" -ge 5
+"$work/timings" --classify < "$work/policy-steps" > "$work/policy-phases"
+awk -F '\t' 'NR==1 {ok=$1=="setup"&&$2~/^Check out /; next} $1!="correctness" {print "policy check not classified as correctness: " $1 ": " $2 > "/dev/stderr"; ok=0} END {exit !ok}' "$work/policy-phases"
+# List, without failing, every workflow step name that no prefix classifies.
+grep -rhE '^ *- name: ' .github | sed -E "s/^ *- name: *//; s/^\"(.*)\"\$/\\1/; s/^'(.*)'\$/\\1/" | sort -u | "$work/timings" --classify > "$work/workflow-phases"
+awk -F '\t' '$1=="unclassified" {n++; names=names "\n  " $2} END {printf "timings: %d workflow step names unclassified%s\n", n, names}' "$work/workflow-phases"
 grep -Fq 'jobs-9-1-1' "$work/report/requests.tsv"
 test "$(grep -Fc 'runs/9/attempts/1/jobs' "$work/calls")" -eq 2
 test "$(grep -Fc 'runs/11/attempts/1/jobs' "$work/calls")" -eq 2

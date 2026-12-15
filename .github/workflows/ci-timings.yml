@@ -45,6 +45,8 @@ on:
   pull_request:
     paths:
       - '.github/workflows/ci-timings.yml'
+      # The test classifies the policy job's step names (#5151).
+      - '.github/workflows/9700x.yml'
       - 'tools/ci/timings*'
       - 'tests/ci/timings*'
       - 'tests/ci/timings/**'

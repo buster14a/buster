@@ -141,6 +141,11 @@ nothing, since the queue tested it before it landed.
   fate (merged, live, confirmed invalidated, unknown), all collected attempts'
   runner-minutes, feedback/completion-proxy latency and hosted job queue waits
   (`timings --accounting`, #2034). Failed reads do not prove invalidation.
+  Phases come from step-name prefixes: name a check `Check`, `Test`, `Keep`,
+  `Qualify`, `Audit`, `Exercise`…, and an artifact step `Keep the`, `Upload`
+  or `Publish`. `tests/ci/timings.sh` fails if a step of the policy job (the
+  first useful feedback) is not correctness, and lists every workflow step
+  name `timings --classify` leaves unclassified (#5151).
 - **Policy pins.** `changes --self-test` pins the trigger, the concurrency
   group, the selector's routing, the auxiliary calls and the aggregate's
   coverage step. Its mutants include a path filter, another branch or type, a
