@@ -566,7 +566,8 @@ static bool linker_options_parse(LinkerOptions* options, int count, char** argum
             options->resource = true;
         }
     }
-    else if (strcmp(argument, "--build-id") == 0 || strcmp(argument, "--no-warn-rwx-segments") == 0)
+    else if (strcmp(argument, "--build-id") == 0 || strcmp(argument, "--no-warn-rwx-segments") == 0 ||
+             strcmp(argument, "--force-group-allocation") == 0)
     {
         // The writer always emits these. Its GOT is RELRO, its stack non-executable, and relocations into read-only
         // memory are refused: the -z keywords above (now recorded, for DT_BIND_NOW).

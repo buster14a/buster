@@ -50,7 +50,7 @@ struct ForeignDriver
     // --lanes's, or 0 for the lanes the link's objects pay for (foreign_driver_lanes).
     uint32_t lanes;
     bool gc;
-    // -r/--relocatable: partial link (foreign_relink.c writes the merged object; no entry, kinds or script).
+    // -r/--relocatable: partial link (foreign_relink.c writes the merged object; no entry or kinds).
     bool relink;
     bool merge_strings;
     // --no-merge-debug-strings: the debug sections' strings are concatenated, not merged (foreign_debug_strings.c).
@@ -1573,11 +1573,11 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
         fprintf(stderr, "link-foreign: a linker script is taken only for a static executable\n");
         valid = false;
     }
+    // The kind is the relink's own (SHARED at build): -r with -pie/-shared/-dynamic-linker spelling is still -r.
     if (valid && driver->relink &&
-        (driver->kind != RUNTIME_KIND_STATIC || driver->script != NULL || driver->gc || driver->dedup_unwind || driver->merge_strings || driver->incremental ||
-         driver->strip_all || driver->strip_debug))
+        (driver->gc || driver->dedup_unwind || driver->merge_strings || driver->incremental || driver->strip_all || driver->strip_debug))
     {
-        fprintf(stderr, "link-foreign: -r is not taken with a linker script, --gc-sections, --dedup-unwind, --merge-strings, stripping or an incremental link\n");
+        fprintf(stderr, "link-foreign: -r is not taken with --gc-sections, --dedup-unwind, --merge-strings, stripping or an incremental link\n");
         valid = false;
     }
     if (valid && driver->script != NULL && driver->gc)

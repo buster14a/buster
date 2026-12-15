@@ -8,11 +8,11 @@
 // name, locals kept (relocations to them folded to the merged section symbol, as GNU ld folds them), and the
 // merged relocations written back per section (the imported fixups for atom sections, the inputs' own
 // relocations for the rest, debug sections included). A compressed input section is decompressed into the
-// output. Refused by name: an SHF_EXCLUDE section, an input section several atoms share (a bounds-merged
-// __start_/__stop_ group), a merged section offered both atom and input contributions, and an atom no walk
-// places. The driver's -r refuses a script, --gc-sections, --dedup-unwind, --merge-strings, stripping and an
-// incremental link with it (foreign_driver.c). Global symbol order is the link's id order, not GNU ld's hash
-// order; the output relinks through a plain final link either way.
+// output. Refused by name: an SHF_EXCLUDE section, a merged section offered both atom and input
+// contributions, and an atom no walk places. A linker script places sections by the same first-match rule
+// as a final link (/DISCARD/ honored; SORT ordering is not). The driver's -r refuses --gc-sections,
+// --dedup-unwind, --merge-strings, stripping and an incremental link with it (foreign_driver.c). Global
+// symbol order is the link's id order, not GNU ld's hash order; the output relinks either way.
 //
 // Layout map: RelinkMerged (a merged section), RelinkPart (one contribution: an atom's or an input section's
 // bytes at an offset in it), then foreign_relink_write, which places, resolves symbols and relocations, and
@@ -75,6 +75,8 @@ struct RelinkState
     uint32_t* atom_merged;
     uint64_t* section_offset;
     uint32_t* section_merged;
+    // Each input section's place in its group's merged atom (the bounds plan's bases; 0 elsewhere).
+    uint64_t* section_base;
     uint32_t section_slots;
     bool failed;
 };
@@ -208,6 +210,60 @@ static const uint8_t* relink_section_bytes(RelinkState* state, const ForeignObje
     return result;
 }
 
+// The output section a script places input section `name` in (the name itself where no SECTIONS pattern
+// claims it, `discarded` for /DISCARD/): the first matching pattern wins, as GNU ld places it. SORT
+// pattern order is not honored (contributions keep walk order, which the consumers here tolerate).
+static String8 relink_script_place(const LinkerScript* script, String8 name, bool* discarded)
+{
+    String8 result = name;
+    if (script != NULL)
+    {
+        for (uint32_t i = 0; result.pointer == name.pointer && i < script->item_count; i += 1)
+        {
+            const LinkerScriptItem* item = &script->items[i];
+            if (item->kind != BUSTER_LINKER_SCRIPT_ITEM_SECTIONS)
+            {
+                continue;
+            }
+            for (uint32_t t = 0; t < item->stmt_count; t += 1)
+            {
+                const LinkerScriptStmt* stmt = &item->stmts[t];
+                if (stmt->kind != BUSTER_LINKER_SCRIPT_STMT_SECTION)
+                {
+                    continue;
+                }
+                const LinkerScriptSection* section = &stmt->section;
+                for (uint32_t c = 0; c < section->content_count; c += 1)
+                {
+                    const LinkerScriptContent* content = &section->contents[c];
+                    if (content->kind != BUSTER_LINKER_SCRIPT_CONTENT_INPUT)
+                    {
+                        continue;
+                    }
+                    for (uint32_t p = 0; p < content->pattern_count; p += 1)
+                    {
+                        if (linker_script_glob(content->patterns[p].text, name))
+                        {
+                            *discarded = section->name.length == 9 && memcmp(section->name.pointer, "/DISCARD/", 9) == 0;
+                            result = section->name;
+                            break;
+                        }
+                    }
+                    if (result.pointer != name.pointer || *discarded)
+                    {
+                        break;
+                    }
+                }
+                if (result.pointer != name.pointer || *discarded)
+                {
+                    break;
+                }
+            }
+        }
+    }
+    return result;
+}
+
 // Place every kept contribution: the objects' sections in order (an atom-backed section places its atom, an
 // atomless one its own bytes), then the atomless common atoms into .bss. False (state->failed) on the refused
 // shapes the header comment names.
@@ -304,17 +360,27 @@ static void relink_place_all(RelinkState* state)
             }
             const AtomId atom = imported->section_atoms[section];
             const uint32_t slot = (uint32_t)(slot_base + section);
+            const char* name_at = header.sh_name < input->elf.section_names.length ? input->elf.section_names.pointer + header.sh_name : "";
+            String8 name = { .pointer = (char*)name_at, .length = strlen(name_at) };
+            bool script_discarded = false;
+            name = relink_script_place(state->converted->script, name, &script_discarded);
+            if (script_discarded)
+            {
+                continue;
+            }
             if (atom != 0)
             {
                 if (state->atom_merged[atom] != UINT32_MAX)
                 {
-                    state->failed = true;
+                    // A bounds-merged group atom another of its sections already placed whole: this section's
+                    // place in it is its plan base (0 for an atom the import itself shared).
+                    state->section_merged[slot] = state->atom_merged[atom];
+                    state->section_offset[slot] = state->atom_offset[atom] + state->section_base[slot];
                     continue;
                 }
-                // The input section's own name, type, flags and entry size key the merge (the atom's are the
-                // import's class shorthand: unnamed for the standard sections, and unset by the vector pass).
-                const char* name_at = header.sh_name < input->elf.section_names.length ? input->elf.section_names.pointer + header.sh_name : "";
-                const String8 name = { .pointer = (char*)name_at, .length = strlen(name_at) };
+                // The input section's own name (through the script's placement), type, flags and entry size
+                // key the merge (the atom's are the import's class shorthand: unnamed for the standard
+                // sections, and unset by the vector pass).
                 state->failed = state->failed || (header.sh_flags & SHF_COMPRESSED) != 0;
                 const uint32_t merged = relink_find_merged(state, name, header.sh_type, header.sh_flags & ~(uint64_t)SHF_GROUP, header.sh_entsize);
                 state->failed = state->failed || merged == UINT32_MAX;
@@ -336,8 +402,6 @@ static void relink_place_all(RelinkState* state)
             }
             else
             {
-                const char* name_at = header.sh_name < input->elf.section_names.length ? input->elf.section_names.pointer + header.sh_name : "";
-                const String8 name = { .pointer = (char*)name_at, .length = strlen(name_at) };
                 if (name.length == 0)
                 {
                     continue;
@@ -488,7 +552,10 @@ static void relink_symtab_layout(RelinkState* state, RelinkSymtab* layout)
         const bool stray_entry = link->symbols.atom[symbol] == 0 && link->symbols.source[symbol] == BUSTER_LINK_SOURCE_NONE && global_name.length == 6 &&
                                  memcmp(global_name.pointer, "_start", 6) == 0;
         const bool got_symbol = global_name.length == 21 && memcmp(global_name.pointer, "_GLOBAL_OFFSET_TABLE_", 21) == 0;
-        if ((!relink_symbol_is_local(link->symbols.flags[symbol]) || got_symbol) && !stray_entry)
+        // A hidden undefined (a script-defined name the final link provides, __pi__text among them) is no
+        // pass's local either: it stands here as the undefined global it is.
+        if ((!relink_symbol_is_local(link->symbols.flags[symbol]) || got_symbol || link->symbols.atom[symbol] == 0) && !stray_entry &&
+            layout->sym_index[symbol] == 0)
         {
             layout->sym_index[symbol] = next++;
             names += global_name.length + 1;
@@ -826,7 +893,7 @@ static void relink_build_symtab(RelinkState* state, const RelinkSymtab* layout, 
             const String8 name = { .pointer = (char*)link->names.bytes[link->symbols.name[symbol_id]],
                                    .length = link->names.length[link->symbols.name[symbol_id]] };
             const bool got_symbol = name.length == 21 && memcmp(name.pointer, "_GLOBAL_OFFSET_TABLE_", 21) == 0;
-            if (sym_index[symbol_id] == 0 || (relink_symbol_is_local(link->symbols.flags[symbol_id]) && !got_symbol))
+            if (sym_index[symbol_id] == 0 || sym_index[symbol_id] < layout->first_global)
             {
                 continue;
             }
@@ -868,13 +935,23 @@ static __attribute__((unused)) ForeignLinkResult foreign_relink_write(const Fore
     state.atom_merged = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, link->atoms.count != 0 ? link->atoms.count : 1);
     state.section_offset = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, total_sections != 0 ? total_sections : 1);
     state.section_merged = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, total_sections != 0 ? total_sections : 1);
-    state.failed = state.atom_offset == 0 || state.atom_merged == 0 || state.section_offset == 0 || state.section_merged == 0;
+    state.section_base = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, total_sections != 0 ? total_sections : 1);
+    state.failed = state.atom_offset == 0 || state.atom_merged == 0 || state.section_offset == 0 || state.section_merged == 0 || state.section_base == 0;
     if (!state.failed)
     {
         memset(state.atom_merged, 0xff, sizeof(uint32_t) * link->atoms.count);
         memset(state.section_merged, 0xff, sizeof(uint32_t) * total_sections);
         memset(state.atom_offset, 0, sizeof(uint64_t) * link->atoms.count);
         memset(state.section_offset, 0, sizeof(uint64_t) * total_sections);
+        memset(state.section_base, 0, sizeof(uint64_t) * total_sections);
+        if (converted->bounds != NULL && converted->bounds->group_begin != NULL)
+        {
+            for (uint32_t b = 0; b < converted->bounds->group_begin[converted->bounds->group_count]; b += 1)
+            {
+                const ForeignLinkBound* bound = &converted->bounds->sections[b];
+                state.section_base[relink_slot_base(&state, bound->object) + bound->section] = bound->base;
+            }
+        }
     }
     relink_place_all(&state);
     RelinkSymtab symtab_layout = { 0 };
