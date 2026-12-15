@@ -923,6 +923,7 @@ static uint32_t foreign_link_referrer(const Foreign* foreign, uint32_t name)
 }
 
 static bool foreign_link_pattern_listed(const String8* patterns, uint32_t count, const uint8_t* name, uint32_t length);
+static bool foreign_link_pattern_match(const uint8_t* name, uint32_t length, const String8* pattern);
 
 // The decision for name `name`, which reads the conversion so far and changes nothing (foreign_link_add_name acts on
 // it): the same on any lane.
@@ -1153,14 +1154,27 @@ static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide
     if (version == 0 && defined && output->version_node_count != 0 &&
         (kind == RUNTIME_KIND_SHARED || runtime_kind_is_dynamic_executable(kind)))
     {
-        // A version script node's globals give the definition its version (#5025): the first matching node.
-        for (uint32_t node = 0; node < output->version_node_count; node += 1)
+        // A version script node's globals give the definition its version (#5025): an exact pattern beats a
+        // wildcard one across nodes (GNU ld's rule), first matching node within each kind.
+        for (uint32_t pass = 0; version == 0 && pass < 2; pass += 1)
         {
-            if (foreign_link_pattern_listed(output->version_nodes[node].globals, output->version_nodes[node].global_count,
-                                            names->bytes[name], names->length[name]))
+            for (uint32_t node = 0; version == 0 && node < output->version_node_count; node += 1)
             {
-                version = (uint16_t)(node + 2);
-                break;
+                const ForeignVersionNode* const version_node = &output->version_nodes[node];
+                for (uint32_t pat = 0; pat < version_node->global_count; pat += 1)
+                {
+                    const String8* const pattern = &version_node->globals[pat];
+                    bool exact = true;
+                    for (uint32_t at = 0; at < pattern->length; at += 1)
+                    {
+                        exact = exact && pattern->pointer[at] != '*' && pattern->pointer[at] != '?' && pattern->pointer[at] != '[';
+                    }
+                    if ((pass == 0) == exact && foreign_link_pattern_match(names->bytes[name], names->length[name], pattern))
+                    {
+                        version = (uint16_t)(node + 2);
+                        break;
+                    }
+                }
             }
         }
     }

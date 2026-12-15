@@ -572,6 +572,8 @@ static bool foreign_driver_version_script(ForeignDriver* driver, const char* pat
         uint32_t mode = 0;
         uint32_t extern_depth = 0;
         bool blocked = false;
+        bool named_seen = false;
+        bool anonymous_seen = false;
         int64_t current_node = -1;
         int64_t pending_parent = -1;
         uint32_t node_globals_capacity = 0;
@@ -620,6 +622,9 @@ static bool foreign_driver_version_script(ForeignDriver* driver, const char* pat
                 result = !blocked;
                 blocked = true;
                 mode = 0;
+                // GNU ld refuses an anonymous node combined with named ones.
+                anonymous_seen = anonymous_seen || current_node < 0;
+                result = result && !(anonymous_seen && named_seen);
             }
             else if (!quoted && token.length == 1 && token.pointer[0] == '}' && extern_depth != 0)
             {
@@ -733,7 +738,8 @@ static bool foreign_driver_version_script(ForeignDriver* driver, const char* pat
                 {
                     current_node = foreign_driver_version_node(driver, token, arena);
                     resource = current_node < 0;
-                    result = !resource;
+                    result = !resource && !anonymous_seen;
+                    named_seen = named_seen || current_node >= 0;
                     node_globals_capacity = 0;
                     node_locals_capacity = 0;
                 }
@@ -749,7 +755,8 @@ static bool foreign_driver_version_script(ForeignDriver* driver, const char* pat
                 {
                     current_node = foreign_driver_version_node(driver, token, arena);
                     resource = current_node < 0;
-                    result = !resource;
+                    result = !resource && !anonymous_seen;
+                    named_seen = named_seen || current_node >= 0;
                     node_globals_capacity = 0;
                     node_locals_capacity = 0;
                 }
