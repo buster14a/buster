@@ -3183,10 +3183,10 @@ struct ExecutableDynamicTotals
     uint64_t runpath_name;
     bool old_dtags;
     bool bind_now;
-    // Whether `-Bsymbolic` was given: DF_SYMBOLIC in DT_FLAGS (#5033).
-    bool symbolic;
-    uint32_t flags_1;
     bool origin;
+    // -Bsymbolic's mode (#5033): 0 none, 1 functions, 2 non-weak functions, 3 all.
+    uint32_t symbolic;
+    uint32_t flags_1;
     bool has_gnu_hash;
     bool has_hash;
     uint64_t hash_buckets;
@@ -3287,6 +3287,7 @@ struct ExecutableShared
     // executable_slots_of_class and executable_abs64_class give them none, and executable_check_direct and
     // executable_is_refused take the fields a PIE refuses for the loader's moving them. Then RELR is off too.
     bool pie;
+    uint32_t symbolic_mode;
     bool relr;
     // Whether -z notext was given: text atoms' ABS64 fixups take dynamic relocations (DT_TEXTREL).
     bool notext;
@@ -4314,7 +4315,7 @@ static bool executable_linker_value(const Link* link, const ExecutableLayout* la
 #define BUSTER_EXECUTABLE_RELOCATION_SYMBOLIC 2
 #define BUSTER_EXECUTABLE_RELOCATION_TPOFF 3
 
-static uint8_t executable_relocation_class(const Link* link, SymbolId symbol, uint8_t scope)
+static uint8_t executable_relocation_class(const Link* link, SymbolId symbol, uint8_t scope, uint32_t symbolic_mode)
 {
     const LinkSymbols* symbols = &link->symbols;
     const uint8_t flags = symbols->flags[symbol];
@@ -4328,7 +4329,10 @@ static uint8_t executable_relocation_class(const Link* link, SymbolId symbol, ui
     const bool shared = source == BUSTER_LINK_SOURCE_RUNTIME_SHARED || source == BUSTER_LINK_SOURCE_FOREIGN_SHARED;
     const bool absolute = source == BUSTER_LINK_SOURCE_ABSOLUTE;
     const bool library = scope == BUSTER_EXECUTABLE_SCOPE_SHARED;
-    const bool preemptible = library && !local && visible && named && (symbols->atom[symbol] != 0 || absolute || nowhere);
+    // -Bsymbolic binds defined symbols locally (#5171): mode 3 all, 1 functions, 2 non-weak functions.
+    const bool function = (flags & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_FUNCTION;
+    const bool symbolic_bound = symbolic_mode == 3 || (function && (symbolic_mode == 1 || (symbolic_mode == 2 && !weak)));
+    const bool preemptible = library && !local && visible && named && !symbolic_bound && (symbols->atom[symbol] != 0 || absolute || nowhere);
     uint8_t result = BUSTER_EXECUTABLE_RELOCATION_RELATIVE;
     if (scope != BUSTER_EXECUTABLE_SCOPE_STATIC && (shared || preemptible || (nowhere && weak && visible && !tls && named)))
     {
@@ -4370,7 +4374,7 @@ static bool executable_is_absolute_zero(const Link* link, SymbolId symbol, uint8
 {
     const bool weak = (link->symbols.flags[symbol] & BUSTER_LINK_SYMBOL_BINDING) == BUSTER_LINK_SYMBOL_WEAK;
     return weak && link->symbols.source[symbol] == BUSTER_LINK_SOURCE_NONE && link->symbols.atom[symbol] == 0 && !executable_is_tls(link, symbol) &&
-           executable_relocation_class(link, symbol, scope) == BUSTER_EXECUTABLE_RELOCATION_NONE;
+           executable_relocation_class(link, symbol, scope, 0) == BUSTER_EXECUTABLE_RELOCATION_NONE;
 }
 
 // Whether the loader writes a class's atoms, so that a dynamic relocation can patch them: those of the RELRO and RW
@@ -4606,7 +4610,24 @@ static void executable_mark_all(Link* link, ExecutableShared* shared, uint32_t l
                 const __m512i names = _mm512_maskz_loadu_epi32(lanes, symbols->name + first + 16 * part);
                 named |= (uint64_t)_mm512_mask_cmpneq_epi32_mask(lanes, names, v_zero) << (16 * part);
             }
-            const uint64_t dyn = shared->scope != BUSTER_EXECUTABLE_SCOPE_STATIC ? import | (candidates & named) : 0;
+            uint64_t dyn = shared->scope != BUSTER_EXECUTABLE_SCOPE_STATIC ? import | (candidates & named) : 0;
+            if (shared->symbolic_mode != 0)
+            {
+                // -Bsymbolic (#5171): defined symbols of the asked kind leave the dynamic set, as the scalar
+                // class above leaves them preemptible no longer; visibility stays the winner's.
+                for (uint64_t left = dyn; left != 0; left &= left - 1)
+                {
+                    const uint32_t symbol = (uint32_t)(first + (uint64_t)__builtin_ctzll(left));
+                    const uint32_t sflags = symbols->flags[symbol];
+                    const bool defined = symbols->atom[symbol] != 0 || symbols->source[symbol] == BUSTER_LINK_SOURCE_ABSOLUTE;
+                    const bool function = (sflags & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_FUNCTION;
+                    const bool weak = (sflags & BUSTER_LINK_SYMBOL_BINDING) == BUSTER_LINK_SYMBOL_WEAK;
+                    if (defined && (shared->symbolic_mode == 3 || (function && (shared->symbolic_mode == 1 || (shared->symbolic_mode == 2 && !weak)))))
+                    {
+                        dyn &= ~(UINT64_C(1) << (symbol - first));
+                    }
+                }
+            }
             relative = valid & ~import & ~tls & ~nowhere & ~absolute & ~dyn;
             const uint64_t tpoff = library ? valid & tls & ~import & ~nowhere & ~absolute & ~elsewhere & ~dyn : 0;
             const uint64_t outside = import | nowhere | absolute | dyn;
@@ -5730,7 +5751,7 @@ static bool executable_is_refused(const Link* link, const ExecutableShared* shar
     const uint8_t scope = shared->scope;
     const bool relaxes_tls = shared->relaxes_tls;
     const bool pie = shared->pie;
-    const uint8_t class = executable_relocation_class(link, target, scope);
+    const uint8_t class = executable_relocation_class(link, target, scope, shared->symbolic_mode);
     const uint8_t source = link->symbols.source[target];
     const bool import = source == BUSTER_LINK_SOURCE_RUNTIME_SHARED || source == BUSTER_LINK_SOURCE_FOREIGN_SHARED;
     const bool relocated = pie ? class == BUSTER_EXECUTABLE_RELOCATION_RELATIVE || class == BUSTER_EXECUTABLE_RELOCATION_SYMBOLIC
@@ -5859,9 +5880,10 @@ static uint32_t executable_dynamic_entries(const ExecutableLayout* layout, const
         { .d_tag = totals->soname_name != 0 ? DT_SONAME : DT_NULL, .d_un.d_val = totals->soname_name },
         { .d_tag = totals->runpath_name != 0 ? (totals->old_dtags ? DT_RPATH : DT_RUNPATH) : DT_NULL, .d_un.d_val = totals->runpath_name },
         { .d_tag = totals->bind_now ? DT_BIND_NOW : DT_NULL, .d_un.d_val = 0 },
-        { .d_tag = totals->static_tls || totals->bind_now || totals->textrel || totals->symbolic || totals->origin ? DT_FLAGS : DT_NULL,
-          .d_un.d_val = (totals->static_tls ? DF_STATIC_TLS : 0) | (totals->bind_now ? DF_BIND_NOW : 0) | (totals->textrel ? DF_TEXTREL : 0) |
-                        (totals->symbolic ? DF_SYMBOLIC : 0) | (totals->origin ? DF_ORIGIN : 0) },
+        { .d_tag = totals->static_tls || totals->bind_now || totals->textrel || totals->origin || totals->symbolic == 3 ? DT_FLAGS : DT_NULL,
+          .d_un.d_val = (totals->static_tls ? DF_STATIC_TLS : 0) | (totals->bind_now ? DF_BIND_NOW : 0) |
+                        (totals->textrel ? DF_TEXTREL : 0) | (totals->origin ? DF_ORIGIN : 0) | (totals->symbolic == 3 ? DF_SYMBOLIC : 0) },
+        { .d_tag = totals->symbolic == 3 ? DT_SYMBOLIC : DT_NULL, .d_un.d_val = 0 },
         { .d_tag = totals->textrel ? DT_TEXTREL : DT_NULL, .d_un.d_val = 0 },
         { .d_tag = totals->flags_1 != 0 || totals->pie ? DT_FLAGS_1 : DT_NULL,
           .d_un.d_val = totals->flags_1 | (totals->pie ? DF_1_PIE | (totals->bind_now ? DF_1_NOW : 0) : 0) },
@@ -7847,6 +7869,7 @@ static ExecutableShared* executable_allocate(Arena* arena, const Link* link, uin
         shared->slot_sizes = options->slot_sizes;
         shared->scope = dynamic == 0 || shared->runtime ? BUSTER_EXECUTABLE_SCOPE_STATIC : dynamic->shared ? BUSTER_EXECUTABLE_SCOPE_SHARED : BUSTER_EXECUTABLE_SCOPE_IMPORTS;
         shared->pie = dynamic != 0 && !dynamic->position_dependent;
+        shared->symbolic_mode = dynamic != 0 ? dynamic->symbolic : 0;
         // A dynamic PIE relaxes its accesses when its producer names __tls_get_addr (the direct path's dynamic_inputs; a
         // link without the name has no access's call), and refuses them otherwise, as before #515 (link-foreign's).
         const SymbolId tls_get_addr = shared->runtime ? options->runtime->tls_get_addr : shared->scope == BUSTER_EXECUTABLE_SCOPE_IMPORTS ? dynamic->tls_get_addr : 0;

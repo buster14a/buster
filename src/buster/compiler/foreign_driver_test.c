@@ -6439,8 +6439,9 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
         foreign_driver_test_invoke(tally, directory, "pack_relative_relocs", "-o", pack, BUSTER_ARRAY_LENGTH(pack), true, 42, arena);
     }
     {
-        // -Bsymbolic-functions/-Bsymbolic (#5033): the shared library's own function stays exported but is
-        // protected, so its references bind locally; -Bsymbolic also sets DF_SYMBOLIC.
+        // -Bsymbolic-functions/-Bsymbolic (#5033, #5171): the shared library's own function stays exported at
+        // default visibility (as GNU ld leaves it, so copy relocations against its data still link), binds
+        // locally in the writer, and the full form also sets DT_SYMBOLIC with DF_SYMBOLIC.
         static const char* const forms[] = { "-Bsymbolic-functions", "-Bsymbolic" };
         for (uint32_t form = 0; form < BUSTER_ARRAY_LENGTH(forms); form += 1)
         {
@@ -6466,11 +6467,32 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
             const String8 bytes = linked ? foreign_test_read(arena, library) : (String8){ 0 };
             const DynamicTestImage image = dynamic_test_image(bytes);
             uint64_t flags = 0;
+            uint64_t symbolic_tag = 0;
             const bool flagged = image.valid && dynamic_test_tag(&image, DT_FLAGS, &flags);
+            const bool tagged = image.valid && dynamic_test_tag(&image, DT_SYMBOLIC, &symbolic_tag);
             foreign_test_expect(tally,
-                                linked && foreign_driver_test_dynsym_visibility(bytes, "driver_pick") == STV_PROTECTED &&
-                                    (form == 0 ? !flagged : flagged && (flags & DF_SYMBOLIC) != 0),
-                                form == 0 ? "-Bsymbolic-functions protects the library's own function" : "-Bsymbolic protects it and sets DF_SYMBOLIC", name);
+                                linked && foreign_driver_test_dynsym_visibility(bytes, "driver_pick") == STV_DEFAULT &&
+                                    (form == 0 ? !flagged && !tagged : flagged && tagged && (flags & DF_SYMBOLIC) != 0),
+                                form == 0 ? "-Bsymbolic-functions binds the library's own function locally at default visibility"
+                                          : "-Bsymbolic binds locally at default visibility and sets DT_SYMBOLIC with DF_SYMBOLIC",
+                                name);
+            if (linked)
+            {
+                char library_option[64];
+                snprintf(library_option, sizeof(library_option), "-l:fdriver_%s.so", name);
+                char* program_arguments[] = {
+                    (char*)"-pie",
+                    (char*)"-dynamic-linker",
+                    interpreter.pointer,
+                    (char*)"-rpath",
+                    (char*)"$ORIGIN",
+                    files->objects[FOREIGN_DRIVER_TEST_CALL],
+                    (char*)"-L",
+                    (char*)directory,
+                    library_option,
+                };
+                foreign_driver_test_invoke(tally, directory, name, "-o", program_arguments, BUSTER_ARRAY_LENGTH(program_arguments), true, 42, arena);
+            }
         }
     }
     {

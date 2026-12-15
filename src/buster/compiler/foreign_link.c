@@ -974,7 +974,6 @@ static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide
     uint64_t size = 0;
     uint16_t version = 0;
     bool discarded_shared = false;
-    bool symbolic_bound = false;
     bool hide = false;
     bool linker = false;
     bool bounded = false;
@@ -1066,13 +1065,8 @@ static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide
         source = BUSTER_LINK_SOURCE_FOREIGN_OBJECT;
         const bool known = import_symbol_flags(&symbol, &flags);
         flags = unique ? (uint8_t)((flags & ~BUSTER_LINK_SYMBOL_BINDING) | BUSTER_LINK_SYMBOL_UNIQUE) : flags;
-        // -Bsymbolic (#5033): a shared library's own definition of the asked kind is protected below, so the
-        // writer binds the library's references to it locally while it stays exported, as GNU ld binds them.
-        if (kind == RUNTIME_KIND_SHARED && names->visibility[name] == STV_DEFAULT && output->symbolic != 0)
-        {
-            const uint8_t type = ELF64_ST_TYPE(winner.info);
-            symbolic_bound = output->symbolic == 3 || (type == STT_FUNC && (output->symbolic == 1 || ELF64_ST_BIND(winner.info) != STB_WEAK));
-        }
+        // -Bsymbolic (#5033, #5171): the writer binds the library's own definitions locally from the mode;
+        // their .dynsym visibility stays the winner's (GNU ld keeps DEFAULT, so copy relocations still link).
         // --exclude-libs: a shared library hides an excluded archive member's definition (its `hide` below),
         // so it is not exported, as GNU ld and lld hide it. A hidden binding, not GNU ld's local one: the link
         // check forbids another unit's reaching a local symbol, and the references stay.
@@ -1194,7 +1188,6 @@ static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide
         flags = BUSTER_LINK_SYMBOL_WEAK;
     }
     const uint8_t visibility = linker                                         ? foreign_link_linker_visibility(names->bytes[name], names->length[name]) :
-                               symbolic_bound                                 ? STV_PROTECTED :
                                hide                                                                 ? STV_HIDDEN :
                                bounded && names->visibility[name] == STV_DEFAULT ? STV_PROTECTED :
                                                                                  names->visibility[name];
@@ -1677,7 +1670,7 @@ static ForeignLinkError foreign_link_libraries(ForeignLink* output, const Foreig
             .version_count = next_version - version_offset,
             .relr_version = relr_version,
             .relr = output->pack_relative_relocs && relr_version != 0,
-            .symbolic = output->symbolic == 3,
+            .symbolic = output->symbolic,
         };
         if (version_offset != 0)
         {
