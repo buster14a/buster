@@ -220,6 +220,9 @@ struct ForeignArgument
     String8 bytes;
 };
 
+// One --defsym=SYMBOL=VALUE: the name and its numeric value.
+typedef struct ForeignDefsym ForeignDefsym;
+
 // What foreign_arguments makes of a command line.
 typedef struct ForeignCommand ForeignCommand;
 struct ForeignCommand
@@ -262,6 +265,11 @@ struct ForeignCommand
     // --sysroot's directory (#4983): a linker script's absolute member paths resolve under it, as GNU ld
     // prepends the sysroot to them; empty for none (the paths are the host's, as written).
     String8 sysroot;
+    // --defsym's definitions (#5034): symbols defined from the command line with numeric values, in order
+    // (the last of a name wins, and wins over an object's own definition, as GNU ld's does).
+    ForeignDefsym* defsyms;
+    uint32_t defsym_count;
+
     // --wrap's symbols (#5034): an undefined reference to one resolves to __wrap_<name>, and to
     // __real_<name> resolves to the name itself (foreign_wrap_name).
     String8* wrap;
@@ -272,6 +280,12 @@ struct ForeignCommand
     uint32_t version_script_count;
     String8* dynamic_lists;
     uint32_t dynamic_list_count;
+};
+
+struct ForeignDefsym
+{
+    String8 name;
+    uint64_t value;
 };
 
 // A file by its identity (st_dev and st_ino), or 0 and 0 for none.
@@ -690,6 +704,8 @@ struct ForeignNames
 #define BUSTER_FOREIGN_NAME_WEAK_REFERENCED 0x02
 #define BUSTER_FOREIGN_NAME_REGULAR_REFERENCED 0x04
 #define BUSTER_FOREIGN_NAME_REGULAR_WEAK_REFERENCED 0x08
+// A reference whose symbol is STT_TLS (#5037): the conversion's TLS-mismatch refusal reads it.
+#define BUSTER_FOREIGN_NAME_TLS_REFERENCED 0x10
 
 // A round: its objects (ids from first_object to end_object), its global symbols (global ids from first_symbol) and
 // groups, each in columns of the round's own, pushed once their counts are known, so that the link touches no more
@@ -5060,6 +5076,7 @@ static inline __attribute__((always_inline)) void foreign_win_record(ForeignWinn
         const bool regular = (record->tag & BUSTER_FOREIGN_TAG_LIBRARY) == 0;
         uint8_t flags = (uint8_t)(class == FOREIGN_CLASS_REFERENCE ? BUSTER_FOREIGN_NAME_REFERENCED : BUSTER_FOREIGN_NAME_WEAK_REFERENCED);
         flags |= (uint8_t)(!regular ? 0 : class == FOREIGN_CLASS_REFERENCE ? BUSTER_FOREIGN_NAME_REGULAR_REFERENCED : BUSTER_FOREIGN_NAME_REGULAR_WEAK_REFERENCED);
+        flags |= ELF64_ST_TYPE(round->symbols.info[at]) == STT_TLS ? BUSTER_FOREIGN_NAME_TLS_REFERENCED : 0;
         winner->common_and_flags |= flags;
     }
 }
