@@ -2800,9 +2800,17 @@ int main(int argc, char** argv)
             snprintf(obuf, sizeof(obuf), "%.*s.o", (int)blen, base);
             dst_o = obuf;
         }
+        if (in_count == 1u && !no_write && !do_census && record_path == NULL && dst_o != NULL)
+        {
+            (void)wf_elf_map_begin_cold(&eng, dst_o, 4u << 20, true, false, 0u);
+        }
         if (!wf_compile_unit_pooled(&eng, in_files[fi], false) ||
             (!no_write && !wf_write_elf_file(&eng, dst_o)))
         {
+            if (eng.elf_map != NULL)
+            {
+                wf_elf_map_abort_cold(&eng, true);
+            }
             fprintf(stderr, "fatal error: wavefront compile failed (%s): %s\n", in_files[fi],
                     eng.fail_reason != NULL ? eng.fail_reason : "memory/io");
             wf_rec_destroy_cold(&g_rec);
