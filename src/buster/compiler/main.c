@@ -381,8 +381,10 @@ int run_executable_benchmark(int argc, char** argv);
 // the archive members the link needs loaded and COMDAT groups picked) and their tests, for the test-foreign command. Its
 // benchmark is another translation unit.
 #include "buster/compiler/inflate.c"
+#include "buster/compiler/zstd_decompress.c"
 #if BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE)
 #include "buster/compiler/inflate_test.c"
+#include "buster/compiler/zstd_decompress_test.c"
 #endif
 #include "buster/compiler/foreign.c"
 #include "buster/compiler/foreign_unwind.c"
@@ -1630,6 +1632,10 @@ static __attribute__((noinline)) int main_command(int argc, char** argv, bool* f
     else if (BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE) && argc >= 2 && strcmp(argv[1], "test-inflate") == 0)
     {
         result = run_inflate_tests(argc - 2, argv + 2);
+    }
+    else if (BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE) && argc >= 2 && strcmp(argv[1], "test-zstd") == 0)
+    {
+        result = run_zstd_tests(argc - 2, argv + 2);
     }
 #endif
 #if BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE)
