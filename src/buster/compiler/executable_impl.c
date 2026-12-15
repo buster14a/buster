@@ -2248,28 +2248,27 @@ static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts*
     layout->file_size = layout->section_headers_offset + layout->section_header_count * sizeof(Elf64_Shdr);
     layout->piece_count = piece + 2;
     layout->chunk_count = (layout->file_size + BUSTER_EXECUTABLE_CHUNK_BYTES - 1) / BUSTER_EXECUTABLE_CHUNK_BYTES;
-    if (has_text_base)
+    // -Ttext (#5034): every address above is base-relative, and the read-only segment's sections sit at page
+    // multiples, so the base that puts .text at text_base is exact; the checks below use it. A text_base below
+    // .text's own offset fails as an image too large, valued at that offset against text_base.
+    const uint64_t text_offset = layout->sections[EXECUTABLE_SECTION_TEXT].address;
+    const bool text_fits = !has_text_base || text_base >= text_offset;
+    if (has_text_base && text_fits)
     {
-        // -Ttext (#5034): every address above is base-relative, and the read-only segment's sections sit at
-        // page multiples, so the base that puts .text at text_base is exact; the checks below use it.
-        const uint64_t text_offset = layout->sections[EXECUTABLE_SECTION_TEXT].address;
-        if (text_base < text_offset)
-        {
-            layout->failure_cause = EXECUTABLE_CAUSE_IMAGE_TOO_LARGE;
-            layout->failure_value = text_offset;
-            layout->failure_limit = text_base;
-            return false;
-        }
         layout->base = text_base - text_offset;
     }
     const bool image_fits = !overflow && layout->base <= BUSTER_EXECUTABLE_MAX_IMAGE_ADDRESS && layout->image_size <= BUSTER_EXECUTABLE_MAX_IMAGE_ADDRESS - layout->base;
     const bool names_fit = layout->shstrtab_size <= BUSTER_EXECUTABLE_SHSTRTAB_BYTES;
-    layout->failure_cause = !image_fits ? EXECUTABLE_CAUSE_IMAGE_TOO_LARGE
-                            : tls_fits  ? (names_fit ? EXECUTABLE_CAUSE_NONE : EXECUTABLE_CAUSE_SECTION_NAMES_TOO_LARGE)
-                                        : EXECUTABLE_CAUSE_TLS_TOO_LARGE;
-    layout->failure_value = !image_fits ? (overflow ? UINT64_MAX : layout->base + layout->image_size) : (tls_fits ? layout->shstrtab_size : layout->tls_block);
-    layout->failure_limit = !image_fits ? BUSTER_EXECUTABLE_MAX_IMAGE_ADDRESS : (tls_fits ? BUSTER_EXECUTABLE_SHSTRTAB_BYTES : BUSTER_EXECUTABLE_MAX_TLS_BYTES);
-    return image_fits && tls_fits && names_fit;
+    layout->failure_cause = !text_fits || !image_fits ? EXECUTABLE_CAUSE_IMAGE_TOO_LARGE
+                            : tls_fits                ? (names_fit ? EXECUTABLE_CAUSE_NONE : EXECUTABLE_CAUSE_SECTION_NAMES_TOO_LARGE)
+                                                      : EXECUTABLE_CAUSE_TLS_TOO_LARGE;
+    layout->failure_value = !text_fits    ? text_offset
+                            : !image_fits ? (overflow ? UINT64_MAX : layout->base + layout->image_size)
+                                          : (tls_fits ? layout->shstrtab_size : layout->tls_block);
+    layout->failure_limit = !text_fits    ? text_base
+                            : !image_fits ? BUSTER_EXECUTABLE_MAX_IMAGE_ADDRESS
+                                          : (tls_fits ? BUSTER_EXECUTABLE_SHSTRTAB_BYTES : BUSTER_EXECUTABLE_MAX_TLS_BYTES);
+    return text_fits && image_fits && tls_fits && names_fit;
 }
 
 // The output section of an atom of `class` at image offset `address`: its class's (executable_class_section's, with
