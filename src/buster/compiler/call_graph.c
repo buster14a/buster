@@ -67,6 +67,11 @@ static const CallGraphAllowed call_graph_allowed[] = {
     // BUSTER_LINKER_SCRIPT_MAX_EXPR_DEPTH (256), past which the parse fails; the binary operator descent stops at
     // the precedence table's own bound.
     { .functions = BUSTER_S8_INIT("linker_script_parse_binary linker_script_parse_call linker_script_parse_expr linker_script_parse_primary linker_script_parse_unary") },
+    // Scanning an implicit script's constant expressions (import.c, #5036): parentheses, ABSOLUTE and unary
+    // chains nest one level each, counted in the scan's depth and capped at
+    // BUSTER_IMPORT_SCRIPT_MAX_EXPR_DEPTH (256), past which the scan fails; the binary operator descent stops
+    // at its precedence table's own bound (level 9).
+    { .functions = BUSTER_S8_INIT("import_scan_binary import_scan_expression import_scan_primary import_scan_unary") },
     // Evaluating a script expression and the call inside it (executable_impl.c): one level per tree level, counted
     // in the depth argument and capped at BUSTER_EXECUTABLE_SCRIPT_MAX_DEPTH (1024), past which the layout fails.
     { .functions = BUSTER_S8_INIT("executable_script_eval executable_script_eval_call") },
