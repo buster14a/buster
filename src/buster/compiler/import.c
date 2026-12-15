@@ -260,7 +260,13 @@ typedef struct ImportHiddenExports ImportHiddenExports;
 struct ImportHiddenExports
 {
     const uint8_t** name;
+    uint64_t* hash;
+    uint64_t* size;
+    uint64_t* value;
+    uint32_t* length;
     uint16_t* version;
+    uint16_t* section;
+    uint8_t* flags;
     uint32_t count;
 };
 
@@ -5596,7 +5602,10 @@ static uint32_t import_library_find(const ImportLibrary* library, const uint8_t*
     for (uint32_t place = begin; result == 0 && place < end; place += 1)
     {
         const uint32_t export = index->order[place];
-        const bool same = index->hash[place] == hash && exports->length[export] == length && import_same_bytes(exports->name[export], name, length);
+        // A non-default-version export (the versym hidden bit in its version, #4949) does not satisfy an
+        // unversioned lookup; the versioned probe scans the bucket itself.
+        const bool same = (exports->version[export] & 0x8000) == 0 && index->hash[place] == hash && exports->length[export] == length &&
+                          import_same_bytes(exports->name[export], name, length);
         result = same ? export + 1 : 0;
     }
     return result;
@@ -5604,7 +5613,7 @@ static uint32_t import_library_find(const ImportLibrary* library, const uint8_t*
 
 // The bytes one entry takes in the exports', references' and hidden exports' columns together: seven columns of 8
 // bytes, two of 4, four of 2 and two of 1.
-#define BUSTER_IMPORT_LIBRARY_COLUMN_BYTES (7 * 8 + 2 * 4 + 4 * 2 + 2 * 1)
+#define BUSTER_IMPORT_LIBRARY_COLUMN_BYTES (10 * 8 + 3 * 4 + 5 * 2 + 3 * 1)
 
 // Pushes the exports', references' and hidden exports' columns, with room for `count` of each (at most UINT32_MAX): one
 // push, the columns in it by falling alignment. Fifteen pushes were a chain of fifteen loads and stores of the arena's
@@ -5625,14 +5634,20 @@ static bool import_library_columns(ImportLibrary* library, uint64_t count, Arena
         references->name = (const uint8_t**)(bytes + count * 32);
         references->hash = (uint64_t*)(bytes + count * 40);
         hidden->name = (const uint8_t**)(bytes + count * 48);
-        exports->length = (uint32_t*)(bytes + count * 56);
-        references->length = (uint32_t*)(bytes + count * 60);
-        exports->version = (uint16_t*)(bytes + count * 64);
-        exports->section = (uint16_t*)(bytes + count * 66);
-        references->version = (uint16_t*)(bytes + count * 68);
-        hidden->version = (uint16_t*)(bytes + count * 70);
-        exports->flags = bytes + count * 72;
-        references->weak = bytes + count * 73;
+        hidden->hash = (uint64_t*)(bytes + count * 56);
+        hidden->size = (uint64_t*)(bytes + count * 64);
+        hidden->value = (uint64_t*)(bytes + count * 72);
+        exports->length = (uint32_t*)(bytes + count * 80);
+        references->length = (uint32_t*)(bytes + count * 84);
+        hidden->length = (uint32_t*)(bytes + count * 88);
+        exports->version = (uint16_t*)(bytes + count * 92);
+        exports->section = (uint16_t*)(bytes + count * 94);
+        references->version = (uint16_t*)(bytes + count * 96);
+        hidden->version = (uint16_t*)(bytes + count * 98);
+        hidden->section = (uint16_t*)(bytes + count * 100);
+        exports->flags = bytes + count * 102;
+        references->weak = bytes + count * 103;
+        hidden->flags = bytes + count * 104;
     }
     return result;
 }
@@ -6234,7 +6249,13 @@ static ImportResult import_library(ImportLibrary* library, String8 bytes, Arena*
         if (hidden_export != 0)
         {
             import_store64(hidden->name + h, _mm512_maskz_compress_epi64((__mmask8)hidden_export, pointers), hidden_count);
+            import_store32(hidden->length + h, _mm512_maskz_compress_epi64((__mmask8)hidden_export, length), hidden_count);
+            import_store64(hidden->hash + h, _mm512_maskz_compress_epi64((__mmask8)hidden_export, hash), hidden_count);
+            import_store64(hidden->size + h, _mm512_maskz_compress_epi64((__mmask8)hidden_export, fields[2]), hidden_count);
+            import_store8(hidden->flags + h, _mm512_maskz_compress_epi64((__mmask8)hidden_export, flags), hidden_count);
             import_store16(hidden->version + h, _mm512_maskz_compress_epi64((__mmask8)hidden_export, version_index), hidden_count);
+            import_store64(hidden->value + h, _mm512_maskz_compress_epi64((__mmask8)hidden_export, fields[1]), hidden_count);
+            import_store16(hidden->section + h, _mm512_maskz_compress_epi64((__mmask8)hidden_export, shndx), hidden_count);
         }
         e += export_count;
         r += reference_count;
@@ -6243,6 +6264,28 @@ static ImportResult import_library(ImportLibrary* library, String8 bytes, Arena*
     exports->count = e;
     references->count = r;
     hidden->count = h;
+    if (result.error == IMPORT_ERROR_NONE && h != 0)
+    {
+        // The non-default-version exports join the exports table after the defaults (#4949): an unversioned
+        // first match still takes a default, and a versioned reference's bucket scan finds its version here,
+        // with the record conversion reads (version, size, value for a copy). The hidden table stays for the
+        // snapshot and version-check paths that already read it.
+        memcpy(exports->name + e, hidden->name, h * sizeof(hidden->name[0]));
+        memcpy(exports->length + e, hidden->length, h * sizeof(hidden->length[0]));
+        memcpy(exports->hash + e, hidden->hash, h * sizeof(hidden->hash[0]));
+        memcpy(exports->size + e, hidden->size, h * sizeof(hidden->size[0]));
+        memcpy(exports->flags + e, hidden->flags, h * sizeof(hidden->flags[0]));
+        memcpy(exports->version + e, hidden->version, h * sizeof(hidden->version[0]));
+        memcpy(exports->value + e, hidden->value, h * sizeof(hidden->value[0]));
+        memcpy(exports->section + e, hidden->section, h * sizeof(hidden->section[0]));
+        // Marked with the versym hidden bit, as in the file: import_library_find skips them (an unversioned
+        // reference takes a default version only), and the versioned probe and conversion mask it off.
+        for (uint32_t i = 0; i < h; i += 1)
+        {
+            exports->version[e + i] = (uint16_t)(exports->version[e + i] | 0x8000);
+        }
+        exports->count = e + h;
+    }
     if (result.error == IMPORT_ERROR_NONE && !import_library_index(library, arena))
     {
         result = import_fail(IMPORT_ERROR_MEMORY, 0);

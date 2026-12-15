@@ -280,7 +280,8 @@ static bool import_test_index_agrees(const ImportLibrary* library)
         uint32_t first = 0;
         for (uint32_t j = 0; first == 0 && j < exports->count; j += 1)
         {
-            first = exports->length[j] == length && memcmp(exports->name[j], name, length) == 0 ? j + 1 : 0;
+            // The first default-version export of the name, as import_library_find takes it (#4949).
+            first = (exports->version[j] & 0x8000) == 0 && exports->length[j] == length && memcmp(exports->name[j], name, length) == 0 ? j + 1 : 0;
         }
         result = import_library_find(library, name, length, hash) == first;
     }
@@ -3451,7 +3452,8 @@ typedef enum ImportTestLibrarySection
 // refusals with their places: this reader's digest, frozen when seed 1 left the old shared stream (#4401). Over that
 // stream the digest was 0x1a14d22f44eada7d over 8,131 reads, what the exact reader, an entry at a time, had given (#3453).
 // It moved when exports' flags gained the visibility bits (#4905: the protected copy refusal reads them there).
-#define BUSTER_IMPORT_TEST_LIBRARY_MUTATIONS_DIGEST 0x88abf7ed733b3900ull
+// It moved again when non-default-version exports joined the exports table, marked with the hidden bit (#4949).
+#define BUSTER_IMPORT_TEST_LIBRARY_MUTATIONS_DIGEST 0xe31a1dd5f0e150e1ull
 #define BUSTER_IMPORT_TEST_VERDEF_BYTES (sizeof(Elf64_Verdef) + sizeof(Elf64_Verdaux))
 #define BUSTER_IMPORT_TEST_HIDDEN_VERSION 0x8000
 
@@ -3667,7 +3669,7 @@ static void import_test_library_check(ImportTestTally* tally, const ImportTestLi
             hiddens += 1;
         }
     }
-    same = same && library.exports.count == exports && library.references.count == references && library.hidden.count == hiddens && hiddens == (versioned ? 1 : 0);
+    same = same && library.exports.count == exports + hiddens && library.references.count == references && library.hidden.count == hiddens && hiddens == (versioned ? 1 : 0);
     // The first export of a name exported twice, and names that aren't exported.
     same = same && import_test_library_find(&library, "old_function") == (versioned ? 0 : 0) && import_test_library_find(&library, "hidden_function") == UINT32_MAX &&
            import_test_library_find(&library, "local_function") == UINT32_MAX && import_test_library_find(&library, "reference") == UINT32_MAX &&
