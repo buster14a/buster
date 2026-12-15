@@ -704,6 +704,8 @@ struct ForeignNames
 #define BUSTER_FOREIGN_NAME_WEAK_REFERENCED 0x02
 #define BUSTER_FOREIGN_NAME_REGULAR_REFERENCED 0x04
 #define BUSTER_FOREIGN_NAME_REGULAR_WEAK_REFERENCED 0x08
+// A reference whose symbol is STT_TLS (#5037): the conversion's TLS-mismatch refusal reads it.
+#define BUSTER_FOREIGN_NAME_TLS_REFERENCED 0x10
 
 // A round: its objects (ids from first_object to end_object), its global symbols (global ids from first_symbol) and
 // groups, each in columns of the round's own, pushed once their counts are known, so that the link touches no more
@@ -5074,6 +5076,7 @@ static inline __attribute__((always_inline)) void foreign_win_record(ForeignWinn
         const bool regular = (record->tag & BUSTER_FOREIGN_TAG_LIBRARY) == 0;
         uint8_t flags = (uint8_t)(class == FOREIGN_CLASS_REFERENCE ? BUSTER_FOREIGN_NAME_REFERENCED : BUSTER_FOREIGN_NAME_WEAK_REFERENCED);
         flags |= (uint8_t)(!regular ? 0 : class == FOREIGN_CLASS_REFERENCE ? BUSTER_FOREIGN_NAME_REGULAR_REFERENCED : BUSTER_FOREIGN_NAME_REGULAR_WEAK_REFERENCED);
+        flags |= ELF64_ST_TYPE(round->symbols.info[at]) == STT_TLS ? BUSTER_FOREIGN_NAME_TLS_REFERENCED : 0;
         winner->common_and_flags |= flags;
     }
 }

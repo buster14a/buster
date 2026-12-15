@@ -207,6 +207,62 @@ static bool foreign_driver_read_list_file(const char* path, Arena* arena, char**
     return read;
 }
 
+// Whether a pattern's bracket expressions close (#5038): '[' opens a class running to its ']' (a leading ']' literal).
+static bool foreign_driver_pattern_valid(String8 pattern)
+{
+    bool result = true;
+    for (uint32_t i = 0; result && i < pattern.length; i += 1)
+    {
+        if (pattern.pointer[i] != '[')
+        {
+            continue;
+        }
+        uint32_t j = i + 1;
+        if (j < pattern.length && (pattern.pointer[j] == '!' || pattern.pointer[j] == '^'))
+        {
+            j += 1;
+        }
+        if (j < pattern.length && pattern.pointer[j] == ']')
+        {
+            j += 1;
+        }
+        while (j < pattern.length && pattern.pointer[j] != ']')
+        {
+            j += 1;
+        }
+        result = j < pattern.length;
+        i = j;
+    }
+    return result;
+}
+
+// A quoted pattern's literal bytes escaped into pattern form (#5038): [*] for '*', [?] for '?', [[] for '['.
+static bool foreign_driver_escape_pattern(String8 literal, Arena* arena, String8* out)
+{
+    char* const copy = BUSTER_ARENA_PUSH_ARRAY(arena, char, literal.length * 3 + 1);
+    bool result = copy != 0;
+    uint32_t at = 0;
+    for (uint32_t i = 0; result && i < literal.length; i += 1)
+    {
+        const char at_c = literal.pointer[i];
+        if (at_c == '*' || at_c == '?' || at_c == '[')
+        {
+            copy[at++] = '[';
+            copy[at++] = at_c;
+            copy[at++] = ']';
+        }
+        else
+        {
+            copy[at++] = at_c;
+        }
+    }
+    if (result)
+    {
+        *out = (String8){ .pointer = copy, .length = at };
+    }
+    return result;
+}
+
 // Appends one name to the dynamic list's names (--dynamic-list's and --export-dynamic-symbol's alike, #5051).
 static bool foreign_driver_add_dynamic_name(ForeignDriver* driver, String8 name, Arena* arena)
 {
@@ -241,9 +297,11 @@ static bool foreign_driver_dynamic_list(ForeignDriver* driver, const char* path,
     char* content = 0;
     uint64_t length = 0;
     const bool read = foreign_driver_read_list_file(path, arena, &content, &length);
+    bool unsupported = false;
     if (read)
     {
         uint64_t at = 0;
+        uint32_t extern_depth = 0;
         result = foreign_driver_list_skip(content, length, &at);
         syntax = syntax || !result;
         while (result && at < length && !resource)
@@ -256,35 +314,119 @@ static bool foreign_driver_dynamic_list(ForeignDriver* driver, const char* path,
             {
                 result = foreign_driver_list_skip(content, length, &at);
                 syntax = syntax || !result;
-                if (result && at < length && content[at] == '}')
+                if (result && at < length && content[at] == '}' && extern_depth != 0)
+                {
+                    at += 1;
+                    extern_depth -= 1;
+                }
+                else if (result && at < length && content[at] == '}')
                 {
                     at += 1;
                     closed = true;
                 }
+                else if (result && at < length && content[at] == ';')
+                {
+                    at += 1;
+                }
                 else if (result && at < length)
                 {
                     const uint64_t begin = at;
-                    while (at < length && content[at] != ' ' && content[at] != '\t' && content[at] != '\n' && content[at] != '\r' &&
-                           content[at] != ';' && content[at] != '{' && content[at] != '}')
+                    bool quoted = false;
+                    if (content[at] == '"')
                     {
+                        quoted = true;
                         at += 1;
+                        const uint64_t start = at;
+                        while (at < length && content[at] != '"')
+                        {
+                            at += 1;
+                        }
+                        result = at < length;
+                        syntax = syntax || !result;
+                        at += result ? 1 : 0;
+                        if (result && start == at - 1)
+                        {
+                            result = false;
+                            syntax = true;
+                        }
+                        // The token's bytes are [start, at-1); begin is adjusted below.
+                        const uint64_t saved = begin;
+                        (void)saved;
                     }
-                    uint64_t end = begin;
-                    while (end < at && content[end] != '@')
+                    else
                     {
-                        end += 1;
+                        while (at < length && content[at] != ' ' && content[at] != '\t' && content[at] != '\n' && content[at] != '\r' &&
+                               content[at] != ';' && content[at] != '{' && content[at] != '}')
+                        {
+                            at += 1;
+                        }
                     }
-                    result = end > begin && foreign_driver_list_skip(content, length, &at);
+                    const String8 token = quoted ? (String8){ .pointer = content + (begin + 1), .length = at - begin - 2 } :
+                                                   (String8){ .pointer = content + begin, .length = at - begin };
+                    if (result && !quoted && token.length == 6 && memcmp(token.pointer, "extern", 6) == 0)
+                    {
+                        // extern "C" { ... } (#5038): names inside keep the list's meaning. "C++" refused by name.
+                        result = foreign_driver_list_skip(content, length, &at) && at < length && content[at] == '"';
+                        if (result)
+                        {
+                            at += 1;
+                            const uint64_t language_begin = at;
+                            while (at < length && content[at] != '"')
+                            {
+                                at += 1;
+                            }
+                            const String8 language = { .pointer = content + language_begin, .length = at - language_begin };
+                            result = at < length;
+                            at += result ? 1 : 0;
+                            result = result && foreign_driver_list_skip(content, length, &at) && at < length && content[at] == '{';
+                            if (result)
+                            {
+                                at += 1;
+                                if (language.length == 1 && language.pointer[0] == 'C')
+                                {
+                                    extern_depth += 1;
+                                }
+                                else
+                                {
+                                    unsupported = true;
+                                    result = false;
+                                }
+                            }
+                        }
+                        if (!result)
+                        {
+                            syntax = syntax || !unsupported;
+                        }
+                        continue;
+                    }
+                    uint64_t end;
+                    if (!quoted)
+                    {
+                        const uint64_t token_end = begin + token.length;
+                        end = begin;
+                        while (end < token_end && content[end] != '@')
+                        {
+                            end += 1;
+                        }
+                    }
+                    else
+                    {
+                        end = begin + 1 + token.length;
+                    }
+                    result = result && end > begin && foreign_driver_list_skip(content, length, &at);
                     syntax = syntax || !result;
                     result = result && at < length && content[at] == ';';
                     syntax = syntax || !result;
                     at += result ? 1 : 0;
-                    result = result && foreign_driver_add_dynamic_name(driver,
-                                                                       (String8){
-                                                                           .pointer = content + begin,
-                                                                           .length = end - begin,
-                                                                       },
-                                                                       arena);
+                    String8 pattern = quoted ? token : (String8){ .pointer = content + begin, .length = end - begin };
+                    if (result && quoted)
+                    {
+                        resource = !foreign_driver_escape_pattern(token, arena, &pattern);
+                        result = !resource;
+                    }
+                    result = result && foreign_driver_pattern_valid(pattern);
+                    syntax = syntax || !result;
+                    result = result && foreign_driver_add_dynamic_name(driver, pattern, arena);
                     resource = resource || !result;
                 }
                 else
@@ -306,7 +448,11 @@ static bool foreign_driver_dynamic_list(ForeignDriver* driver, const char* path,
             }
         }
     }
-    if (syntax)
+    if (unsupported && read)
+    {
+        fprintf(stderr, "link-foreign: %s: extern \"C++\" blocks are not supported (no demangler)\n", path);
+    }
+    else if (syntax)
     {
         fprintf(stderr, "link-foreign: %s: syntax error in dynamic list\n", path);
     }
@@ -414,11 +560,13 @@ static bool foreign_driver_version_script(ForeignDriver* driver, const char* pat
     char* content = 0;
     uint64_t length = 0;
     const bool read = foreign_driver_read_list_file(path, arena, &content, &length);
+    bool unsupported = false;
     if (read)
     {
         result = true;
         uint64_t at = 0;
         uint32_t mode = 0;
+        uint32_t extern_depth = 0;
         bool blocked = false;
         int64_t current_node = -1;
         int64_t pending_parent = -1;
@@ -433,9 +581,26 @@ static bool foreign_driver_version_script(ForeignDriver* driver, const char* pat
                 break;
             }
             const uint64_t begin = at;
-            if (content[at] == ';' || content[at] == '{' || content[at] == '}')
+            bool quoted = false;
+            String8 token = { 0 };
+            if (content[at] == '"')
+            {
+                quoted = true;
+                at += 1;
+                const uint64_t start = at;
+                while (at < length && content[at] != '"')
+                {
+                    at += 1;
+                }
+                token = (String8){ .pointer = content + start, .length = at - start };
+                result = at < length;
+                syntax = syntax || !result;
+                at += result ? 1 : 0;
+            }
+            else if (content[at] == ';' || content[at] == '{' || content[at] == '}')
             {
                 at += 1;
+                token = (String8){ .pointer = content + begin, .length = at - begin };
             }
             else
             {
@@ -444,13 +609,17 @@ static bool foreign_driver_version_script(ForeignDriver* driver, const char* pat
                 {
                     at += 1;
                 }
+                token = (String8){ .pointer = content + begin, .length = at - begin };
             }
-            const String8 token = { .pointer = content + begin, .length = at - begin };
             if (token.length == 1 && token.pointer[0] == '{')
             {
                 result = !blocked;
                 blocked = true;
                 mode = 0;
+            }
+            else if (!quoted && token.length == 1 && token.pointer[0] == '}' && extern_depth != 0)
+            {
+                extern_depth -= 1;
             }
             else if (token.length == 1 && token.pointer[0] == '}')
             {
@@ -465,6 +634,10 @@ static bool foreign_driver_version_script(ForeignDriver* driver, const char* pat
                     at += 1;
                 }
             }
+            else if (token.length == 1 && token.pointer[0] == ';')
+            {
+                // An empty statement (e.g. an extern block's terminator, #5038).
+            }
             else if (token.length == 7 && memcmp(token.pointer, "global:", 7) == 0)
             {
                 result = blocked;
@@ -475,6 +648,38 @@ static bool foreign_driver_version_script(ForeignDriver* driver, const char* pat
                 result = blocked;
                 mode = 2;
             }
+            else if (!quoted && blocked && token.length == 6 && memcmp(token.pointer, "extern", 6) == 0)
+            {
+                // extern "C" { ... } (#5038): its patterns keep the current mode. "C++" matches demangled names,
+                // which needs a demangler link-foreign does not have: refused by name, never silently unmatched.
+                result = foreign_driver_version_skip(content, length, &at) && at < length && content[at] == '"';
+                if (result)
+                {
+                    at += 1;
+                    const uint64_t language_begin = at;
+                    while (at < length && content[at] != '"')
+                    {
+                        at += 1;
+                    }
+                    const String8 language = { .pointer = content + language_begin, .length = at - language_begin };
+                    result = at < length;
+                    at += result ? 1 : 0;
+                    result = result && foreign_driver_version_skip(content, length, &at) && at < length && content[at] == '{';
+                    if (result)
+                    {
+                        at += 1;
+                        if (language.length == 1 && language.pointer[0] == 'C')
+                        {
+                            extern_depth += 1;
+                        }
+                        else
+                        {
+                            unsupported = true;
+                            result = false;
+                        }
+                    }
+                }
+            }
             else if (blocked && mode != 0)
             {
                 result = foreign_driver_version_skip(content, length, &at);
@@ -482,10 +687,18 @@ static bool foreign_driver_version_script(ForeignDriver* driver, const char* pat
                 if (result)
                 {
                     at += 1;
+                    String8 pattern = token;
+                    if (quoted)
+                    {
+                        resource = !foreign_driver_escape_pattern(token, arena, &pattern);
+                        result = !resource;
+                    }
+                    result = result && foreign_driver_pattern_valid(pattern);
+                    syntax = syntax || !result;
                     String8** patterns = mode == 1 ? &driver->version_globals : &driver->version_locals;
                     uint32_t* count = mode == 1 ? &driver->version_global_count : &driver->version_local_count;
                     uint32_t* capacity = mode == 1 ? &driver->version_global_capacity : &driver->version_local_capacity;
-                    resource = !foreign_driver_version_append(patterns, count, capacity, token, arena);
+                    resource = !foreign_driver_version_append(patterns, count, capacity, pattern, arena);
                     result = !resource;
                     if (result && current_node >= 0)
                     {
@@ -539,10 +752,14 @@ static bool foreign_driver_version_script(ForeignDriver* driver, const char* pat
             }
             syntax = syntax || !result;
         }
-        result = result && !blocked && !resource;
-        syntax = syntax || blocked;
+        result = result && !blocked && extern_depth == 0 && !resource;
+        syntax = syntax || blocked || extern_depth != 0;
     }
-    if (syntax)
+    if (unsupported && read)
+    {
+        fprintf(stderr, "link-foreign: %s: extern \"C++\" blocks are not supported (no demangler)\n", path);
+    }
+    else if (syntax)
     {
         fprintf(stderr, "link-foreign: %s: syntax error in version script\n", path);
     }
@@ -1437,6 +1654,55 @@ static void foreign_driver_undefined_error(const ForeignDriver* driver, const ui
 
 static void foreign_driver_conversion_error(const Foreign* foreign, ForeignLinkResult result, RuntimeKind kind)
 {
+    // A TLS mismatch (#5037), naming the symbol, the referencing input, and the defining input and section.
+    if (result.error == FOREIGN_LINK_ERROR_TLS_MISMATCH && result.name != 0 && result.name <= foreign->names.count)
+    {
+        const uint32_t name = result.name - 1;
+        const String8 reference = result.object != 0 && result.object < foreign->object_count ?
+                                      foreign->inputs[foreign->objects[result.object].input].path :
+                                      (String8){ 0 };
+        const String8 definition = result.definition != 0 && result.definition < foreign->object_count ?
+                                       foreign->inputs[foreign->objects[result.definition].input].path :
+                                       (String8){ 0 };
+        if (result.tls_definition)
+        {
+            fprintf(stderr, "link-foreign: %.*s: TLS definition in %.*s section %.*s mismatches non-TLS reference in %.*s\n",
+                    (int)foreign->names.length[name], foreign->names.bytes[name], (int)definition.length, definition.pointer,
+                    (int)result.definition_section.length, result.definition_section.pointer, (int)reference.length, reference.pointer);
+        }
+        else
+        {
+            fprintf(stderr, "link-foreign: %.*s: TLS reference in %.*s mismatches non-TLS definition in %.*s section %.*s\n",
+                    (int)foreign->names.length[name], foreign->names.bytes[name], (int)reference.length, reference.pointer,
+                    (int)definition.length, definition.pointer, (int)result.definition_section.length, result.definition_section.pointer);
+        }
+        return;
+    }
+    // A reference into a discarded section (#5037), naming the symbol, the referencing place, and the
+    // discarded section (the COMDAT group the section belongs to, whose name it carries).
+    if (result.error == FOREIGN_LINK_ERROR_DISCARDED_REFERENCE)
+    {
+        const String8 reference = result.object != 0 && result.object < foreign->object_count ?
+                                      foreign->inputs[foreign->objects[result.object].input].path :
+                                      (String8){ 0 };
+        const String8 definition = result.definition != 0 && result.definition < foreign->object_count ?
+                                       foreign->inputs[foreign->objects[result.definition].input].path :
+                                       (String8){ 0 };
+        fprintf(stderr, "link-foreign: ");
+        if (result.name != 0 && result.name <= foreign->names.count)
+        {
+            const uint32_t name = result.name - 1;
+            fprintf(stderr, "%.*s: ", (int)foreign->names.length[name], foreign->names.bytes[name]);
+        }
+        else if (result.symbol_name.length != 0)
+        {
+            fprintf(stderr, "%.*s: ", (int)result.symbol_name.length, result.symbol_name.pointer);
+        }
+        fprintf(stderr, "relocation refers to a symbol in discarded section %.*s of %.*s, referenced in section %.*s of %.*s\n",
+                (int)result.discarded_section.length, result.discarded_section.pointer, (int)definition.length, definition.pointer,
+                (int)result.place_section.length, result.place_section.pointer, (int)reference.length, reference.pointer);
+        return;
+    }
     // lld's refusal of an executable-stack input without -z execstack (#5031), naming the input (and member).
     if (result.error == FOREIGN_LINK_ERROR_EXEC_STACK && result.object != 0 && result.object < foreign->object_count)
     {
@@ -1517,6 +1783,8 @@ static void foreign_driver_conversion_error(const Foreign* foreign, ForeignLinkR
             "an SHF_LINK_ORDER section that can't be ordered: its sh_link section isn't in the output, or sections without the flag share its "
             "__start_/__stop_ name",
             "a copy relocation against a protected symbol (which GNU ld refuses as non-copyable)",
+            "a TLS mismatch",
+            "a relocation against a symbol in a discarded section",
             "an input that requires an executable stack, but -z execstack is not specified",
         };
         // An IFUNC's refusal says why for the kind (foreign_link_refuse_ifuncs).
@@ -1546,7 +1814,17 @@ static void foreign_driver_conversion_error(const Foreign* foreign, ForeignLinkR
                 fprintf(stderr, " in %.*s", (int)foreign->inputs[input].path.length, foreign->inputs[input].path.pointer);
             }
         }
-        fprintf(stderr, " (section %u, relocation %u, offset %llu)\n", result.import.section, result.import.relocation, (unsigned long long)result.import.offset);
+        // The relocation's place, where the failure has one (#5037): its section by name and the offset
+        // within it, never the file offset of its entry; errors without a place print none.
+        if (result.has_place)
+        {
+            fprintf(stderr, ": %.*s+0x%llx\n", (int)result.place_section.length, result.place_section.pointer,
+                    (unsigned long long)result.place_offset);
+        }
+        else
+        {
+            fprintf(stderr, "\n");
+        }
     }
 }
 

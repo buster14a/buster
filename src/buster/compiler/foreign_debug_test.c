@@ -566,7 +566,7 @@ static void foreign_debug_test_refusals(ForeignTestTally* tally, const char* dir
             const String8 diagnostic = foreign_test_read(arena, errors);
             const char* file = strrchr(inputs[c], '/');
             const bool named = diagnostic.pointer != 0 && strstr(diagnostic.pointer, messages[c]) != 0 && file != 0 && strstr(diagnostic.pointer, file + 1) != 0 &&
-                               strstr(diagnostic.pointer, "(section ") != 0;
+                               strstr(diagnostic.pointer, ".debug") != 0;
             foreign_test_expect(tally, status > 0 && named, "a compressed debug section that doesn't decompress refused, naming its object and section", errors);
         }
     }
@@ -1717,7 +1717,7 @@ static void foreign_debug_test_fields(ForeignTestTally* tally, const char* direc
             {
                 // The overlapping fields' refusal names their relocation section; the importer's of a second relocation
                 // section names the object.
-                foreign_test_expect(tally, status > 0 && messages[way].pointer != 0 && (twice || strstr(messages[way].pointer, "(section ") != 0),
+                foreign_test_expect(tally, status > 0 && messages[way].pointer != 0 && (twice || strstr(messages[way].pointer, ".debug") != 0),
                                     "link-foreign refuses overlapping debug fields, naming their relocation section", link_errors);
             }
             else
@@ -2059,7 +2059,7 @@ static void foreign_debug_test_zero_streams(ForeignTestTally* tally, const char*
             else
             {
                 foreign_test_expect(tally, status > 0 && message.pointer != 0 && strstr(message.pointer, "doesn't decompress to its size") != 0 && file != 0 &&
-                                               strstr(message.pointer, file + 1) != 0 && strstr(message.pointer, "(section ") != 0,
+                                               strstr(message.pointer, file + 1) != 0 && strstr(message.pointer, ".debug") != 0,
                                     "a compressed section of no bytes whose stream isn't empty is refused, naming its object and section", link_errors);
             }
         }
