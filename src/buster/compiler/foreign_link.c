@@ -75,6 +75,7 @@ typedef enum ForeignLinkPhase
 } ForeignLinkPhase;
 
 typedef struct ForeignLink ForeignLink;
+typedef struct ForeignVersionNode ForeignVersionNode;
 typedef struct ForeignLinkUnwind ForeignLinkUnwind;
 struct ForeignLink
 {
@@ -92,6 +93,11 @@ struct ForeignLink
     // foreign_link_libraries read them (#5033).
     uint32_t symbolic;
     bool pack_relative_relocs;
+    // --version-script's named nodes (#5025), borrowed from the options: a definition matching a node's
+    // globals exports at index node + 2, and the nodes are the output's version definitions after BASE.
+    const ForeignVersionNode* version_nodes;
+    uint32_t version_node_count;
+    String8 version_base;
     // --allow-multiple-definition's and --exclude-libs' (ForeignLinkOptions'): foreign_link_decide_name reads them.
     bool allow_multiple;
     const String8* exclude_libs;
@@ -133,6 +139,19 @@ static __attribute__((unused)) ForeignLinkResult foreign_link_build_dynamic(Fore
 // only when glibc's startup doesn't (foreign_link_startup_applies); whether the output leaves the inputs' DWARF out
 // (link-foreign's -S and -s), which then isn't built (foreign_debug_build); and whether its sections of strings are
 // concatenated, a copy of each string an object, rather than merged (link-foreign's --no-merge-debug-strings).
+// One --version-script version node (#5025): its name, its parent node's name (empty for none), and the
+// patterns declared in its block. The BASE definition (the soname) is the writer's implied first entry.
+typedef struct ForeignVersionNode ForeignVersionNode;
+struct ForeignVersionNode
+{
+    String8 name;
+    String8 parent;
+    const String8* globals;
+    uint32_t global_count;
+    const String8* locals;
+    uint32_t local_count;
+};
+
 typedef struct ForeignLinkOptions ForeignLinkOptions;
 struct ForeignLinkOptions
 {
@@ -152,6 +171,11 @@ struct ForeignLinkOptions
     uint32_t version_global_count;
     const String8* version_locals;
     uint32_t version_local_count;
+    // --version-script's named nodes (#5025), in script order, and the BASE definition's name (the soname,
+    // else the output's name): a definition matching a node's globals exports at that node's index.
+    const ForeignVersionNode* version_nodes;
+    uint32_t version_node_count;
+    String8 version_base;
     bool applies_irelative;
     bool strip_debug;
     bool concatenate_debug_strings;
@@ -757,6 +781,8 @@ static uint32_t foreign_link_referrer(const Foreign* foreign, uint32_t name)
     return result;
 }
 
+static bool foreign_link_pattern_listed(const String8* patterns, uint32_t count, const uint8_t* name, uint32_t length);
+
 // The decision for name `name`, which reads the conversion so far and changes nothing (foreign_link_add_name acts on
 // it): the same on any lane.
 static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide_name(const ForeignLink* output, const Foreign* foreign, const uint8_t* required,
@@ -960,6 +986,20 @@ static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide
     const bool unreferenced = !defined && source == BUSTER_LINK_SOURCE_NONE && !regular;
     const bool discarded_only = !bounded && !relaxed &&
                                 (discarded_shared || unreferenced || (resolution == FOREIGN_RESOLUTION_UNDEFINED && source == BUSTER_LINK_SOURCE_NONE && (required == 0 || required[name] == 0)));
+    if (version == 0 && defined && output->version_node_count != 0 &&
+        (kind == RUNTIME_KIND_SHARED || runtime_kind_is_dynamic_executable(kind)))
+    {
+        // A version script node's globals give the definition its version (#5025): the first matching node.
+        for (uint32_t node = 0; node < output->version_node_count; node += 1)
+        {
+            if (foreign_link_pattern_listed(output->version_nodes[node].globals, output->version_nodes[node].global_count,
+                                            names->bytes[name], names->length[name]))
+            {
+                version = (uint16_t)(node + 2);
+                break;
+            }
+        }
+    }
     result.value = value;
     result.size = size;
     result.atom = atom;
@@ -1243,7 +1283,9 @@ static ForeignLinkError foreign_link_libraries(ForeignLink* output, const Foreig
         result = FOREIGN_LINK_ERROR_MEMORY;
     }
     uint32_t next_library = 0;
-    uint32_t next_version = 0;
+    // The libraries' versions are numbered after this output's own version definitions (#5025): BASE is
+    // index 1 and the script's nodes 2..count, in the one versym index space.
+    uint32_t next_version = output->version_node_count;
     // A needed library's GLIBC_ABI_DT_RELR definition (#5033): with -z pack-relative-relocs, the output needs
     // that version and its RELATIVE relocations are DT_RELR's, as the direct path's (dynamic.c) are.
     uint16_t relr_version = 0;
@@ -1276,7 +1318,7 @@ static ForeignLinkError foreign_link_libraries(ForeignLink* output, const Foreig
                     if (!version->base && version->index > VER_NDX_GLOBAL)
                     {
                         const uint16_t index = (uint16_t)(next_version + 2);
-                        versions[next_version] = (ExecutableVersion){
+                        versions[next_version - output->version_node_count] = (ExecutableVersion){
                             .name = version->name,
                             .hash = version->hash,
                             .index = index,
@@ -1301,11 +1343,30 @@ static ForeignLinkError foreign_link_libraries(ForeignLink* output, const Foreig
             .libraries = libraries,
             .library_count = library_count,
             .versions = versions,
-            .version_count = next_version,
+            .version_count = next_version - output->version_node_count,
             .relr_version = relr_version,
             .relr = output->pack_relative_relocs && relr_version != 0,
             .symbolic = output->symbolic == 3,
         };
+        if (output->version_node_count != 0)
+        {
+            ExecutableVersionDef* defs = BUSTER_ARENA_PUSH_ARRAY(arena, ExecutableVersionDef, output->version_node_count + 1);
+            if (defs == 0)
+            {
+                return FOREIGN_LINK_ERROR_MEMORY;
+            }
+            defs[0] = (ExecutableVersionDef){ .name = output->version_base, .flags = VER_FLG_BASE };
+            for (uint32_t node = 0; node < output->version_node_count; node += 1)
+            {
+                defs[node + 1] = (ExecutableVersionDef){
+                    .name = output->version_nodes[node].name,
+                    .parent = output->version_nodes[node].parent,
+                    .flags = 0,
+                };
+            }
+            output->dynamic.version_defs = defs;
+            output->dynamic.version_def_count = output->version_node_count + 1;
+        }
     }
     return result;
 }
@@ -2756,12 +2817,39 @@ static uint32_t foreign_link_dynamic_collect_range(const ForeignLink* output, co
     return count;
 }
 
+// A node no exported definition took as its default version is weak, as GNU ld marks it (#5025).
+static void foreign_link_version_mark_weak(ForeignLink* output)
+{
+    if (output->dynamic.version_defs == 0)
+    {
+        return;
+    }
+    for (uint32_t node = 1; node <= output->version_node_count; node += 1)
+    {
+        bool used = false;
+        for (uint32_t e = 0; !used && e < output->dynamic.export_count; e += 1)
+        {
+            const uint16_t version = output->dynamic.export_versions != 0 ? output->dynamic.export_versions[e]
+                                                                         : output->link.symbols.version[output->dynamic.exports[e]];
+            used = version == node + 1;
+        }
+        if (!used)
+        {
+            ((ExecutableVersionDef*)output->dynamic.version_defs)[node].flags |= VER_FLG_WEAK;
+        }
+    }
+}
+
 static void foreign_link_dynamic_apply(ForeignLink* output, const Foreign* foreign, SymbolId* exports, uint16_t* versions, uint32_t count)
 {
     const LinkSymbols* symbols = &output->link.symbols;
     if (versions != 0 && count != 0)
     {
         memset(versions, 0, (uint64_t)count * sizeof(*versions));
+        for (uint32_t e = 0; e < count; e += 1)
+        {
+            versions[e] = symbols->version[exports[e]];
+        }
     }
     for (uint32_t c = 0; c < output->copy_export_count; c += 1)
     {
@@ -2780,6 +2868,7 @@ static void foreign_link_dynamic_apply(ForeignLink* output, const Foreign* forei
     // The link's __tls_get_addr (#2101), the loader's, whose general- and local-dynamic accesses (-fPIC's objects')
     // the writer relaxes to local- and initial-exec, consuming their calls, as the direct path's dynamic_inputs has it.
     output->dynamic.tls_get_addr = foreign_link_symbol(output, foreign, "__tls_get_addr");
+    foreign_link_version_mark_weak(output);
 }
 
 // One --version-script pattern (`*` any run, `?` one byte) against a name, as GNU ld's script matcher takes them.
@@ -2833,8 +2922,8 @@ static ForeignLinkError foreign_link_dynamic_finish(ForeignLink* output, const F
     uint8_t* marked = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint8_t, foreign->names.count);
     const uint64_t capacity = (uint64_t)foreign->names.count + output->copy_export_count;
     SymbolId* exports = BUSTER_ARENA_PUSH_ARRAY(arena, SymbolId, capacity);
-    uint16_t* versions = output->copy_export_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, uint16_t, capacity) : 0;
-    ForeignLinkError result = marked == 0 || exports == 0 || (output->copy_export_count != 0 && versions == 0) ? FOREIGN_LINK_ERROR_MEMORY : FOREIGN_LINK_ERROR_NONE;
+    uint16_t* versions = output->copy_export_count != 0 || output->version_node_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, uint16_t, capacity) : 0;
+    ForeignLinkError result = marked == 0 || exports == 0 || ((output->copy_export_count != 0 || output->version_node_count != 0) && versions == 0) ? FOREIGN_LINK_ERROR_MEMORY : FOREIGN_LINK_ERROR_NONE;
     if (result == FOREIGN_LINK_ERROR_NONE)
     {
         memset(marked, 0, foreign->names.count);
@@ -2976,6 +3065,9 @@ static void foreign_link_build_start(ForeignLinkBuild* build)
     output->script = build->options.script;
     output->symbolic = build->options.symbolic;
     output->pack_relative_relocs = build->options.pack_relative_relocs;
+    output->version_nodes = build->options.version_nodes;
+    output->version_node_count = build->options.version_node_count;
+    output->version_base = build->options.version_base;
     output->allow_multiple = build->options.allow_multiple;
     output->exclude_libs = build->options.exclude_libs;
     output->exclude_lib_count = build->options.exclude_lib_count;
@@ -3514,6 +3606,19 @@ static ForeignLinkError foreign_link_static_finish(ForeignLink* output, const Fo
                 }
                 output->dynamic.exports = exports;
                 output->dynamic.export_count = count;
+                if (output->version_node_count != 0 && count != 0)
+                {
+                    uint16_t* versions = BUSTER_ARENA_PUSH_ARRAY(arena, uint16_t, count);
+                    result = versions != 0 ? result : FOREIGN_LINK_ERROR_MEMORY;
+                    if (versions != 0)
+                    {
+                        for (uint32_t e = 0; e < count; e += 1)
+                        {
+                            versions[e] = symbols->version[exports[e]];
+                        }
+                        output->dynamic.export_versions = versions;
+                    }
+                }
             }
         }
     }
@@ -3549,9 +3654,23 @@ static ForeignLinkError foreign_link_shared_finish(ForeignLink* output, const Fo
     }
     output->dynamic.exports = exports;
     output->dynamic.export_count = count;
+    if (output->version_node_count != 0 && count != 0)
+    {
+        uint16_t* versions = BUSTER_ARENA_PUSH_ARRAY(arena, uint16_t, count);
+        if (versions == 0)
+        {
+            return FOREIGN_LINK_ERROR_MEMORY;
+        }
+        for (uint32_t e = 0; e < count; e += 1)
+        {
+            versions[e] = symbols->version[exports[e]];
+        }
+        output->dynamic.export_versions = versions;
+    }
     output->dynamic.init = foreign_link_named(output, foreign, "_init");
     output->dynamic.fini = foreign_link_named(output, foreign, "_fini");
     output->dynamic.shared = true;
+    foreign_link_version_mark_weak(output);
     return exports != 0 ? FOREIGN_LINK_ERROR_NONE : FOREIGN_LINK_ERROR_MEMORY;
 }
 
