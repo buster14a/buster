@@ -3157,7 +3157,8 @@ static int run_foreign_link(int argc, char** argv)
         printf("buster link-foreign (GNU ld-compatible, development build)\n");
         return 0;
     }
-    if (!run.succeeded || run.driver.help)
+    // A refused reservation or commit isn't a command line's fault: its report ends the run (arena_failure).
+    if ((!run.succeeded && arena_failure.error == 0) || run.driver.help)
     {
         foreign_driver_usage();
     }
@@ -3196,6 +3197,11 @@ static int run_foreign_link(int argc, char** argv)
         foreign_driver_thp_begin(session_ask, &thp_changed, &thp_previous);
         ran_session = session != NULL && lane_session_run(session, session_ask, NULL, foreign_driver_flow, &run, flags) != 0;
         foreign_driver_thp_end(thp_changed, thp_previous);
+        if (!ran_session)
+        {
+            // The link runs on one lane instead: a session's refused memory is no failure of the link's.
+            arena_failure = (ArenaFailure){ 0 };
+        }
     }
     if (!ran_session)
     {
@@ -3206,6 +3212,13 @@ static int run_foreign_link(int argc, char** argv)
         run.result = foreign_driver_link(&run);
         lane_flow_end(&run.flow);
         lane_restore(group);
+    }
+    // A failure whose cause was a refused reservation or commit (arena_failure, which the arena sets only when even its
+    // compact shape was refused) names it, after whatever the link printed, as lane.c words it (#5164):
+    // tests/arena/resources.c runs the command under such refusals.
+    if (run.result != 0 && arena_failure.error != 0)
+    {
+        arena_report_failure(stderr, "the link", 0);
     }
     return run.result;
 }

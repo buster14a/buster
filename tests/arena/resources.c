@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-// #802: kernel-visible reservation/commit contracts. Run on a baseline, unsanitized host; resource limits belong to
-// isolated children, never to a sanitizer runtime or to the calling CI shell. The commands' admission under refused
-// reservations was the C driver's, which #5156 deleted.
+// #802: kernel-visible reservation/commit contracts, then the commands' admission under them (#5164: `assemble` and
+// `link-foreign`, since #5156 deleted the C driver that this checked before). Run on a baseline, unsanitized host;
+// resource limits belong to isolated children, never to a sanitizer runtime or to the calling CI shell.
 #define _GNU_SOURCE
 #include <stdlib.h>
 #include <stddef.h>
@@ -422,9 +422,275 @@ static bool memory_layout_refusal(void)
     return memory_wait(child, 0);
 }
 
+// Let exec's loader map its ELF segments and make RELRO read-only. Refuse only the commands' inaccessible
+// reservations (1, ENOMEM) or read/write commits (2, ENOMEM), avoiding a guessed RLIMIT_AS floor that a smaller
+// executable can pass. Operation 3 refuses, as Valgrind may, inaccessible reservations of 8 to 64 GiB with EINVAL:
+// of the commands', link-foreign's 16 GiB arena of names, whose refusal the compact shape must take in. Operation 4
+// terminates a child that tries the optional vector-discard syscalls: filtered commands must use ordinary madvise from
+// their first batch.
+static bool memory_refuse(uint32_t operation)
+{
+    const struct sock_filter layout[] = {
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_mmap, 0, 6),
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[2])),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, PROT_NONE, 0, 4),
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[1]) + 4),
+        BPF_JUMP(BPF_JMP | BPF_JGE | BPF_K, 2, 0, 2),
+        BPF_JUMP(BPF_JMP | BPF_JGE | BPF_K, 16, 1, 0),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EINVAL),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+    };
+    const struct sock_filter instructions[] = {
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, operation == 1 ? __NR_mmap : __NR_mprotect, 0, 3),
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[2])),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, operation == 1 ? PROT_NONE : PROT_READ | PROT_WRITE, 0, 1),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | ENOMEM),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+    };
+    const struct sock_filter discards[] = {
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_pidfd_open, 1, 0),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_process_madvise, 0, 1),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+    };
+    struct sock_fprog filter = {
+        .len = sizeof(instructions) / sizeof(instructions[0]),
+        .filter = (struct sock_filter*)instructions,
+    };
+    if (operation == 3)
+    {
+        filter = (struct sock_fprog){
+            .len = sizeof(layout) / sizeof(layout[0]),
+            .filter = (struct sock_filter*)layout,
+        };
+    }
+    if (operation == 4)
+    {
+        filter = (struct sock_fprog){
+            .len = sizeof(discards) / sizeof(discards[0]),
+            .filter = (struct sock_filter*)discards,
+        };
+    }
+    return prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0 && prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &filter) == 0;
+}
+
+// Sets RLIMIT_DATA, which bounds the commit charge of the process's private writable mappings, to `bytes`.
+static bool memory_data_bound(rlim_t bytes)
+{
+    struct rlimit previous;
+    bool result = getrlimit(RLIMIT_DATA, &previous) == 0;
+    if (result)
+    {
+        previous.rlim_cur = bytes < previous.rlim_max ? bytes : previous.rlim_max;
+        result = setrlimit(RLIMIT_DATA, &previous) == 0;
+    }
+    return result;
+}
+
+// Runs a command under `limit` (RLIMIT_AS), `data` (RLIMIT_DATA) and refusal `refused` (memory_refuse; 0 for none),
+// which must succeed unless it refuses every reservation or commit (1 and 2), in which case it must fail with a fatal
+// byte-count diagnostic.
+static int memory_run(char* const* arguments, const char* log, rlim_t limit, rlim_t data, uint32_t refused)
+{
+    const pid_t child = fork();
+    if (child == 0)
+    {
+        const int output = open(log, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        bool ready = output >= 0 && dup2(output, STDOUT_FILENO) >= 0 && dup2(output, STDERR_FILENO) >= 0;
+        if (output >= 0)
+        {
+            close(output);
+        }
+        ready = ready && (limit == RLIM_INFINITY || memory_limit(limit)) && (data == RLIM_INFINITY || memory_data_bound(data)) &&
+                (refused == 0 || memory_refuse(refused));
+        if (ready)
+        {
+            execvp(arguments[0], arguments);
+        }
+        _exit(127);
+    }
+    int status = 0;
+    pid_t waited = -1;
+    do
+    {
+        waited = child > 0 ? waitpid(child, &status, 0) : -1;
+    } while (waited < 0 && errno == EINTR);
+    return waited == child && child > 0 && WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+
+// Prints a failed command's first lines of output.
+static void memory_report(char* const* arguments, const char* log)
+{
+    fprintf(stderr, "failed memory command: %s %s; log: %s\n", arguments[0], arguments[1] != 0 ? arguments[1] : "", log);
+    FILE* stream = fopen(log, "r");
+    char line[512];
+    for (uint32_t i = 0; stream != 0 && i < 16 && fgets(line, sizeof(line), stream) != 0; i += 1)
+    {
+        fputs(line, stderr);
+    }
+    if (stream != 0)
+    {
+        fclose(stream);
+    }
+}
+
+static bool memory_command(char* const* arguments, const char* log, rlim_t limit, rlim_t data, uint32_t refused)
+{
+    const bool fails = refused == 1 || refused == 2;
+    bool valid = memory_run(arguments, log, limit, data, refused) == (fails ? 1 : 0);
+    if (fails)
+    {
+        char text[4096] = { 0 };
+        FILE* stream = fopen(log, "r");
+        if (stream != 0)
+        {
+            fread(text, 1, sizeof(text) - 1, stream);
+            fclose(stream);
+        }
+        valid = valid && strstr(text, "fatal error:") != 0 && strstr(text, "bytes requested") != 0 && strstr(text, "Usage:") == 0 && strstr(text, "usage:") == 0;
+    }
+    if (!valid)
+    {
+        memory_report(arguments, log);
+    }
+    return valid;
+}
+
+// Whether the log file holds `text`, in its first 64 KB.
+static bool memory_log_has(const char* log, const char* text)
+{
+    char buffer[65536] = { 0 };
+    FILE* stream = fopen(log, "r");
+    if (stream != 0)
+    {
+        fread(buffer, 1, sizeof(buffer) - 1, stream);
+        fclose(stream);
+    }
+    return strstr(buffer, text) != 0;
+}
+
+// Whether a command succeeded, or failed (status 1) saying that a reservation or commit was refused, with the bytes it
+// asked for (arena_report_failure), rather than crashing or with a capacity error alone.
+static bool memory_admitted(char* const* arguments, const char* log, rlim_t limit, rlim_t data, uint32_t refused)
+{
+    const int status = memory_run(arguments, log, limit, data, refused);
+    const bool said = memory_log_has(log, "fatal error: can't ") && memory_log_has(log, "bytes requested");
+    const bool valid = status == 0 || (status == 1 && said);
+    if (!valid)
+    {
+        memory_report(arguments, log);
+    }
+    return valid;
+}
+
+// Writes `count` functions of three instructions each, and a `_start` that calls the first and exits 0, as Intel
+// syntax assembly at `path`.
+static bool memory_write_assembly(const char* path, uint32_t count)
+{
+    FILE* file = fopen(path, "w");
+    bool valid = file != 0;
+    valid = valid && fputs(".intel_syntax noprefix\n.text\n.globl _start\n_start:\n", file) >= 0;
+    valid = valid && (count == 0 || fputs("    call f0\n", file) >= 0);
+    valid = valid && fputs("    mov eax, 60\n    xor edi, edi\n    syscall\n", file) >= 0;
+    for (uint32_t i = 0; valid && i < count; i += 1)
+    {
+        valid = fprintf(file, "f%u:\n    lea eax, [rdi + %u]\n    add rax, rsi\n    ret\n", i, i) > 0;
+    }
+    if (file != 0)
+    {
+        valid = fclose(file) == 0 && valid;
+    }
+    return valid;
+}
+
+// #1521's large unit, for the toolkit: 300,000 functions (900,004 instructions, an 18 MB source, whose assembly
+// pushes about 2.4 GB of arena), assembled and linked where commit charge is bounded: under a 4 GiB RLIMIT_DATA,
+// and with --strict under strict overcommit's headroom, where both must succeed and the program run. Without --strict,
+// each also runs where the address space refuses the names' arena (memory_refuse's layout refusal) and under a 2 GiB
+// RLIMIT_DATA: each succeeds, or fails saying which reservation or commit was refused (memory_admitted).
+static bool memory_large_unit(char* compiler, const char* directory, bool strict)
+{
+    char source[PATH_MAX];
+    char object[PATH_MAX];
+    char executable[PATH_MAX];
+    char log[PATH_MAX];
+    snprintf(source, sizeof(source), "%s/large.s", directory);
+    snprintf(object, sizeof(object), "%s/large.o", directory);
+    snprintf(executable, sizeof(executable), "%s/large", directory);
+    char* assemble[] = { compiler, "assemble", "-o", object, source, 0 };
+    char* link[] = { compiler, "link-foreign", "-static", "-e", "_start", "-o", executable, object, 0 };
+    char* run[] = { executable, 0 };
+    const rlim_t data = strict ? RLIM_INFINITY : UINT64_C(4) << 30;
+    bool valid = memory_write_assembly(source, 300000);
+    snprintf(log, sizeof(log), "%s/large-assemble-%s.log", directory, strict ? "strict" : "data");
+    valid = valid && memory_command(assemble, log, RLIM_INFINITY, data, 0);
+    snprintf(log, sizeof(log), "%s/large-link-%s.log", directory, strict ? "strict" : "data");
+    valid = valid && memory_command(link, log, RLIM_INFINITY, data, 0);
+    snprintf(log, sizeof(log), "%s/large-run.log", directory);
+    valid = valid && memory_command(run, log, RLIM_INFINITY, RLIM_INFINITY, 0);
+    if (valid && !strict)
+    {
+        snprintf(log, sizeof(log), "%s/large-assemble-layout.log", directory);
+        valid = memory_admitted(assemble, log, RLIM_INFINITY, RLIM_INFINITY, 3) && valid;
+        snprintf(log, sizeof(log), "%s/large-link-layout.log", directory);
+        valid = memory_admitted(link, log, RLIM_INFINITY, RLIM_INFINITY, 3) && valid;
+        snprintf(log, sizeof(log), "%s/large-assemble-short.log", directory);
+        valid = memory_admitted(assemble, log, RLIM_INFINITY, UINT64_C(2) << 30, 0) && valid;
+        snprintf(log, sizeof(log), "%s/large-link-short.log", directory);
+        valid = memory_admitted(link, log, RLIM_INFINITY, UINT64_C(2) << 30, 0) && valid;
+    }
+    return valid;
+}
+
+// The commands a link's work runs, in order, `assemble` of a small source and `link-foreign` of its object: each plainly
+// (under a 2 GiB RLIMIT_AS but with --strict), then, but with --strict, under each refusal (memory_refuse): refused
+// reservations (1) and commits (2) must fail with the arena's report and no usage text, the layout refusal (3) and
+// the discard filter (4) must succeed. The program the last link wrote runs. Then the large unit.
+static bool memory_commands(char* compiler, const char* directory, bool strict)
+{
+    char source[PATH_MAX];
+    char object[PATH_MAX];
+    char executable[PATH_MAX];
+    char log[PATH_MAX];
+    snprintf(source, sizeof(source), "%s/input.s", directory);
+    snprintf(object, sizeof(object), "%s/input.o", directory);
+    snprintf(executable, sizeof(executable), "%s/input", directory);
+    char* assemble[] = { compiler, "assemble", "-o", object, source, 0 };
+    char* link[] = { compiler, "link-foreign", "-static", "-e", "_start", "-o", executable, object, 0 };
+    char* const* commands[] = { assemble, link };
+    const char* const names[] = { "assemble", "link" };
+    bool valid = memory_write_assembly(source, 1);
+    const bool ready = valid;
+    for (uint32_t i = 0; ready && i < sizeof(commands) / sizeof(commands[0]); i += 1)
+    {
+        snprintf(log, sizeof(log), "%s/%s.log", directory, names[i]);
+        valid = memory_command(commands[i], log, strict ? RLIM_INFINITY : UINT64_C(2) << 30, RLIM_INFINITY, 0) && valid;
+        for (uint32_t refused = 1; !strict && refused <= 4; refused += 1)
+        {
+            snprintf(log, sizeof(log), "%s/%s-refused-%u.log", directory, names[i], refused);
+            valid = memory_command(commands[i], log, RLIM_INFINITY, RLIM_INFINITY, refused) && valid;
+        }
+    }
+    if (valid)
+    {
+        char* run[] = { executable, 0 };
+        snprintf(log, sizeof(log), "%s/executable.log", directory);
+        valid = memory_command(run, log, RLIM_INFINITY, RLIM_INFINITY, 0);
+    }
+    valid = ready && memory_large_unit(compiler, directory, strict) && valid;
+    // Logs and products stay on failure, so that CI's artifact shows the refused allocation.
+    return valid;
+}
+
+// `memory-resources [COMPILER DIRECTORY] [--strict]`: the kernel contracts, then, given a compiler and a directory for
+// its inputs, products and logs, the commands' admission.
 int main(int argc, char** argv)
 {
-    const bool strict = argc > 1 && strcmp(argv[1], "--strict") == 0;
+    const bool strict = argc > 1 && strcmp(argv[argc - 1], "--strict") == 0;
+    const int operands = argc - 1 - (strict ? 1 : 0);
     // --strict runs under vm.overcommit_memory 2, where pooled arenas mustn't keep their commits.
     const bool keeps = memory_commit_unbounded();
     const bool arenas = memory_arenas();
@@ -432,6 +698,7 @@ int main(int argc, char** argv)
     const bool partial = memory_partial_commit();
     const bool limited = memory_many_arenas();
     const bool layout = memory_layout_refusal();
-    printf("memory resources: arenas=%s pool=%s partial=%s limited=%s layout=%s\n", arenas ? "pass" : "FAIL", pool ? "pass" : "FAIL", partial ? "pass" : "FAIL", limited ? "pass" : "FAIL", layout ? "pass" : "FAIL");
-    return arenas && pool && partial && limited && layout ? 0 : 1;
+    const bool commands = operands == 0 || (operands == 2 && memory_commands(argv[1], argv[2], strict));
+    printf("memory resources: arenas=%s pool=%s partial=%s limited=%s layout=%s commands=%s\n", arenas ? "pass" : "FAIL", pool ? "pass" : "FAIL", partial ? "pass" : "FAIL", limited ? "pass" : "FAIL", layout ? "pass" : "FAIL", operands == 0 ? "not-run" : commands ? "pass" : "FAIL");
+    return arenas && pool && partial && limited && layout && commands ? 0 : 1;
 }

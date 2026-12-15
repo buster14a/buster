@@ -217,7 +217,11 @@ static int run_assembler_command(int count, char** arguments)
         if (!valid || index == 0 || !x86_encoder_initialize() || !(x86_semantics_initialized || x86_semantics_initialize()) ||
             !asm_read_file(input, &arena, &source))
         {
-            fprintf(stderr, "%s: unable to initialize or read assembly input (I/O, memory, or 32-bit source-offset implementation limit)\n", input);
+            // A refused reservation or commit says so below (arena_failure), as the arena words it.
+            if (arena_failure.error == 0)
+            {
+                fprintf(stderr, "%s: unable to initialize or read assembly input (I/O, memory, or 32-bit source-offset implementation limit)\n", input);
+            }
         }
         else
         {
@@ -248,6 +252,13 @@ static int run_assembler_command(int count, char** arguments)
                 }
             }
         }
+    }
+    // A failure whose cause was a refused reservation or commit (arena_failure, which the arena sets only when even its
+    // compact shape was refused) names it, as lane.c words it (#5164): tests/arena/resources.c runs the command under
+    // such refusals.
+    if (status != 0 && arena_failure.error != 0)
+    {
+        arena_report_failure(stderr, "the assembly", 0);
     }
     arena_release(&arena);
     return status;
