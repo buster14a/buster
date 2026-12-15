@@ -1063,15 +1063,20 @@ static const uint8_t executable_linker_before[EXECUTABLE_SECTION_COUNT] = {
 };
 
 #define BUSTER_EXECUTABLE_ALIGNMENTS (BUSTER_EXECUTABLE_PAGE_LOG2 + 1)
-#define BUSTER_EXECUTABLE_NORMAL_BUCKETS ((BUSTER_LINK_CLASS_COUNT - 1) * BUSTER_EXECUTABLE_ALIGNMENTS)
+// One bucket per class past the ordinary alignments (#5029): atoms aligned past a page (to 2^21) go in
+// their class's bucket after its ordinary ones, padded to the largest alignment, so a bucket index stays
+// a byte (BUSTER_EXECUTABLE_BUCKETS below).
+#define BUSTER_EXECUTABLE_BUCKET_STRIDE (BUSTER_EXECUTABLE_ALIGNMENTS + 1)
+#define BUSTER_EXECUTABLE_NORMAL_BUCKETS ((BUSTER_LINK_CLASS_COUNT - 1) * BUSTER_EXECUTABLE_BUCKET_STRIDE)
 // A .bss atom large enough to carry the image past the 32-bit references' reach goes after the ordinary .bss buckets,
 // in a bucket per alignment of its own: it needs address space but no bytes, and the atoms before it (the runtime's, at
 // ordinary sizes) must stay in that reach.
 #define BUSTER_EXECUTABLE_OVERSIZED_BUCKETS BUSTER_EXECUTABLE_NORMAL_BUCKETS
 // A read-only atom whose input section is a .note one goes in a note bucket, one per alignment after the oversized .bss
 // ones (executable_bound_sections marks it), each the bytes of a note section of its own (executable_note_section).
-// Every bucket's alignment is still BUSTER_EXECUTABLE_PAGE_LOG2 less its index's remainder by
-// BUSTER_EXECUTABLE_ALIGNMENTS, and the last bucket's index plus one fits ExecutableShared.bound's byte.
+// Every ordinary bucket's alignment is BUSTER_EXECUTABLE_PAGE_LOG2 less its index's remainder by
+// BUSTER_EXECUTABLE_ALIGNMENTS, a class's big bucket's the largest alignment, and the last bucket's index
+// plus one fits ExecutableShared.bound's byte.
 #define BUSTER_EXECUTABLE_NOTE_BUCKETS (BUSTER_EXECUTABLE_OVERSIZED_BUCKETS + BUSTER_EXECUTABLE_ALIGNMENTS)
 #define BUSTER_EXECUTABLE_BUCKETS (BUSTER_EXECUTABLE_NOTE_BUCKETS + BUSTER_EXECUTABLE_ALIGNMENTS)
 _Static_assert(BUSTER_EXECUTABLE_BUCKETS <= UINT8_MAX, "a bucket plus one fits ExecutableShared.bound's byte");
@@ -1236,21 +1241,21 @@ static const uint8_t executable_class_least_log2[16] = {
 };
 
 static const uint8_t executable_class_most_log2[16] = {
-    [BUSTER_LINK_CLASS_RODATA] = BUSTER_EXECUTABLE_PAGE_LOG2,
-    [BUSTER_LINK_CLASS_STRINGS] = BUSTER_EXECUTABLE_PAGE_LOG2,
-    [BUSTER_LINK_CLASS_TEXT] = BUSTER_EXECUTABLE_PAGE_LOG2,
-    [BUSTER_LINK_CLASS_TDATA] = BUSTER_EXECUTABLE_PAGE_LOG2,
-    [BUSTER_LINK_CLASS_TBSS] = BUSTER_EXECUTABLE_PAGE_LOG2,
+    [BUSTER_LINK_CLASS_RODATA] = BUSTER_EXECUTABLE_MAX_ALIGNMENT_LOG2,
+    [BUSTER_LINK_CLASS_STRINGS] = BUSTER_EXECUTABLE_MAX_ALIGNMENT_LOG2,
+    [BUSTER_LINK_CLASS_TEXT] = BUSTER_EXECUTABLE_MAX_ALIGNMENT_LOG2,
+    [BUSTER_LINK_CLASS_TDATA] = BUSTER_EXECUTABLE_MAX_ALIGNMENT_LOG2,
+    [BUSTER_LINK_CLASS_TBSS] = BUSTER_EXECUTABLE_MAX_ALIGNMENT_LOG2,
     [BUSTER_LINK_CLASS_INIT_ARRAY] = BUSTER_EXECUTABLE_ENTRY_ALIGNMENT_LOG2,
     [BUSTER_LINK_CLASS_FINI_ARRAY] = BUSTER_EXECUTABLE_ENTRY_ALIGNMENT_LOG2,
-    [BUSTER_LINK_CLASS_DATA_RELRO] = BUSTER_EXECUTABLE_PAGE_LOG2,
-    [BUSTER_LINK_CLASS_DATA] = BUSTER_EXECUTABLE_PAGE_LOG2,
-    [BUSTER_LINK_CLASS_BSS] = BUSTER_EXECUTABLE_PAGE_LOG2,
-    [BUSTER_LINK_CLASS_EXCEPT_TABLE] = BUSTER_EXECUTABLE_PAGE_LOG2,
+    [BUSTER_LINK_CLASS_DATA_RELRO] = BUSTER_EXECUTABLE_MAX_ALIGNMENT_LOG2,
+    [BUSTER_LINK_CLASS_DATA] = BUSTER_EXECUTABLE_MAX_ALIGNMENT_LOG2,
+    [BUSTER_LINK_CLASS_BSS] = BUSTER_EXECUTABLE_MAX_ALIGNMENT_LOG2,
+    [BUSTER_LINK_CLASS_EXCEPT_TABLE] = BUSTER_EXECUTABLE_MAX_ALIGNMENT_LOG2,
 };
 
 // A class's bucket of a byte's alignment, its last: executable_bucket's is this less the alignment.
-#define BUSTER_EXECUTABLE_CLASS_LAST_BUCKET(class) (((class) - 1) * BUSTER_EXECUTABLE_ALIGNMENTS + BUSTER_EXECUTABLE_PAGE_LOG2)
+#define BUSTER_EXECUTABLE_CLASS_LAST_BUCKET(class) (((class) - 1) * BUSTER_EXECUTABLE_BUCKET_STRIDE + BUSTER_EXECUTABLE_ALIGNMENTS)
 
 static const uint8_t executable_class_last_bucket[16] = {
     [BUSTER_LINK_CLASS_RODATA] = BUSTER_EXECUTABLE_CLASS_LAST_BUCKET(BUSTER_LINK_CLASS_RODATA),
@@ -1282,15 +1287,20 @@ static uint32_t executable_alignment_log2(uint8_t class, uint8_t alignment_log2,
 {
     const uint8_t flags = executable_class_flags[crt][class];
     const bool entries = alignment_log2 <= BUSTER_EXECUTABLE_ENTRY_ALIGNMENT_LOG2 && size % 8 == 0;
-    const bool taken = (flags & BUSTER_EXECUTABLE_CLASS_SECTIONED) != 0 && ((flags & BUSTER_EXECUTABLE_CLASS_ARRAY) != 0 ? entries : alignment_log2 <= BUSTER_EXECUTABLE_PAGE_LOG2);
+    const bool fits = alignment_log2 <= BUSTER_EXECUTABLE_PAGE_LOG2 || executable_class_most_log2[class] >= BUSTER_EXECUTABLE_MAX_ALIGNMENT_LOG2;
+    const bool taken = (flags & BUSTER_EXECUTABLE_CLASS_SECTIONED) != 0 &&
+                       ((flags & BUSTER_EXECUTABLE_CLASS_ARRAY) != 0 ? entries : fits && alignment_log2 <= BUSTER_EXECUTABLE_MAX_ALIGNMENT_LOG2);
     const uint32_t raised = alignment_log2 < executable_class_least_log2[class] ? executable_class_least_log2[class] : alignment_log2;
     const uint32_t result = raised > executable_class_most_log2[class] ? executable_class_most_log2[class] : raised;
-    return taken ? result : BUSTER_EXECUTABLE_ALIGNMENTS;
+    // Past a page, the class's big bucket takes the atom at the largest alignment (its padding is its own
+    // alignment's in uniform runs, which past a page are none: see executable_atom_block's paged mask).
+    return taken ? (result > BUSTER_EXECUTABLE_PAGE_LOG2 ? BUSTER_EXECUTABLE_MAX_ALIGNMENT_LOG2 : result) : BUSTER_EXECUTABLE_ALIGNMENTS;
 }
 
 static uint32_t executable_bucket(uint8_t class, uint32_t alignment_log2)
 {
-    return (uint32_t)(class - 1) * BUSTER_EXECUTABLE_ALIGNMENTS + (BUSTER_EXECUTABLE_PAGE_LOG2 - alignment_log2);
+    return (uint32_t)(class - 1) * BUSTER_EXECUTABLE_BUCKET_STRIDE +
+           (alignment_log2 <= BUSTER_EXECUTABLE_PAGE_LOG2 ? BUSTER_EXECUTABLE_PAGE_LOG2 - alignment_log2 : BUSTER_EXECUTABLE_ALIGNMENTS);
 }
 
 // The note bucket of an alignment (BUSTER_EXECUTABLE_NOTE_BUCKETS).
@@ -1316,6 +1326,22 @@ static bool executable_bss_oversized(uint64_t size)
 
 // An atom's bucket: the ordinary one, or for a .bss atom large enough to carry the image past the references' reach, one
 // of the oversized .bss buckets after every ordinary one, by its alignment.
+// A bucket's alignment: its ordinary alignment, its class's big bucket's largest, an oversized .bss
+// bucket's, or a note bucket's (#5029).
+static uint32_t executable_bucket_alignment(uint32_t bucket)
+{
+    if (bucket >= BUSTER_EXECUTABLE_NORMAL_BUCKETS && bucket < BUSTER_EXECUTABLE_NORMAL_BUCKETS + BUSTER_EXECUTABLE_ALIGNMENTS)
+    {
+        return BUSTER_EXECUTABLE_PAGE_LOG2 - (bucket - BUSTER_EXECUTABLE_NORMAL_BUCKETS);
+    }
+    if (bucket >= BUSTER_EXECUTABLE_NOTE_BUCKETS)
+    {
+        return BUSTER_EXECUTABLE_PAGE_LOG2 - (bucket - BUSTER_EXECUTABLE_NOTE_BUCKETS);
+    }
+    const uint32_t within = bucket % BUSTER_EXECUTABLE_BUCKET_STRIDE;
+    return within == BUSTER_EXECUTABLE_ALIGNMENTS ? BUSTER_EXECUTABLE_MAX_ALIGNMENT_LOG2 : BUSTER_EXECUTABLE_PAGE_LOG2 - within;
+}
+
 static uint32_t executable_bucket_for(uint8_t class, uint32_t alignment_log2, uint64_t size)
 {
     return class == BUSTER_LINK_CLASS_BSS && executable_bss_oversized(size) ? BUSTER_EXECUTABLE_NORMAL_BUCKETS + (BUSTER_EXECUTABLE_PAGE_LOG2 - alignment_log2)
@@ -1358,7 +1384,7 @@ static ExecutableCause executable_atom_layout_cause(const LinkAtoms* atoms, Atom
         return EXECUTABLE_CAUSE_ATOM_CLASS;
     }
     *value = alignment_log2 <= BUSTER_LINK_MAX_ALIGNMENT_LOG2 ? 1ull << alignment_log2 : 0;
-    *limit = BUSTER_EXECUTABLE_PAGE_BYTES;
+    *limit = 1ull << BUSTER_EXECUTABLE_MAX_ALIGNMENT_LOG2;
     return EXECUTABLE_CAUSE_ATOM_ALIGNMENT;
 }
 
@@ -1450,9 +1476,12 @@ static inline __attribute__((always_inline)) ExecutableAtomBlock executable_atom
     const __m128i least = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i*)executable_class_least_log2), classes);
     const __m128i most = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i*)executable_class_most_log2), classes);
     const __m128i last = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i*)executable_class_last_bucket), classes);
-    // executable_alignment_log2's alignment, at most a page's in every lane, and executable_bucket's bucket.
+    // executable_alignment_log2's alignment, at most a page's in every lane, and executable_bucket's bucket:
+    // past a page the bucket is the class's last (its big bucket), the adjustment 0 instead of 1 + log2.
     const __m128i log2 = _mm_min_epu8(_mm_max_epu8(alignments, least), most);
-    const __m128i buckets = _mm_sub_epi8(last, log2);
+    const __m128i past_page = _mm_cmpgt_epi8(log2, _mm_set1_epi8(BUSTER_EXECUTABLE_PAGE_LOG2));
+    const __m128i adjustment = _mm_blendv_epi8(_mm_add_epi8(log2, _mm_set1_epi8(1)), _mm_setzero_si128(), past_page);
+    const __m128i buckets = _mm_sub_epi8(last, adjustment);
     const uint32_t bucket = (uint32_t)_mm_cvtsi128_si32(buckets) & 0xff;
     const __mmask16 same = _mm_cmpeq_epi8_mask(buckets, _mm_set1_epi8((char)bucket));
     const __mmask16 run = _mm_test_epi8_mask(flags, _mm_set1_epi8(BUSTER_EXECUTABLE_CLASS_RUN));
@@ -1479,7 +1508,9 @@ static inline __attribute__((always_inline)) ExecutableAtomBlock executable_atom
     for (uint32_t half = 0; half < 2; half += 1)
     {
         const __m512i half_log2 = _mm512_cvtepu8_epi64(half == 0 ? log2 : _mm_bsrli_si128(log2, 8));
-        const __m512i low = _mm512_sub_epi64(_mm512_sllv_epi64(_mm512_set1_epi64(1), half_log2), _mm512_set1_epi64(1));
+        const __m512i padded_log2 = _mm512_mask_blend_epi64(_mm512_cmpgt_epu64_mask(half_log2, _mm512_set1_epi64(BUSTER_EXECUTABLE_PAGE_LOG2)),
+                                                            half_log2, _mm512_set1_epi64(BUSTER_EXECUTABLE_MAX_ALIGNMENT_LOG2));
+        const __m512i low = _mm512_sub_epi64(_mm512_sllv_epi64(_mm512_set1_epi64(1), padded_log2), _mm512_set1_epi64(1));
         const __m512i slot = columns->slot_size != 0 ? _mm512_maskz_loadu_epi64((__mmask8)(lanes >> (half * 8)), columns->slot_size + first + (uint64_t)half * 8) : _mm512_setzero_si512();
         const __m512i base_size = columns->slot_size != 0 ? _mm512_max_epu64(sizes[half], slot) : sizes[half];
         result.padded[half] = _mm512_andnot_si512(low, _mm512_add_epi64(base_size, low));
@@ -1513,7 +1544,7 @@ static inline __attribute__((always_inline)) ExecutableAtomLanes executable_atom
     const __m512i low_bits = _mm512_set1_epi64(7);
     const __mmask16 ragged = (__mmask16)(_mm512_test_epi64_mask(block->sizes[0], low_bits) | (uint32_t)_mm512_test_epi64_mask(block->sizes[1], low_bits) << 8);
     const __mmask16 entries = _mm_cmple_epu8_mask(block->alignments, _mm_set1_epi8(BUSTER_EXECUTABLE_ENTRY_ALIGNMENT_LOG2)) & (__mmask16)~ragged;
-    const __mmask16 paged = _mm_cmple_epu8_mask(block->alignments, _mm_set1_epi8(BUSTER_EXECUTABLE_PAGE_LOG2));
+    const __mmask16 paged = _mm_cmple_epu8_mask(block->alignments, _mm_set1_epi8(BUSTER_EXECUTABLE_MAX_ALIGNMENT_LOG2));
     ExecutableAtomLanes result = {
         .padded = { block->padded[0], block->padded[1] },
         .buckets = block->buckets,
@@ -1637,6 +1668,8 @@ struct ExecutableSegmentLayout
     uint64_t offset;
     uint64_t file_size;
     uint64_t memory_size;
+    // The largest alignment of the segment's sections (#5029): its PT_LOAD's p_align (at least a page's).
+    uint64_t alignment;
 };
 
 // Program headers: PT_PHDR, a dynamic PIE's PT_INTERP, a PT_LOAD per segment with bytes, PT_TLS with TLS, a PIE's
@@ -1790,7 +1823,7 @@ struct ExecutableCounts
 // checks below.
 static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts* counts, uint32_t lanes, uint64_t got_slots, bool dynamic, bool pie, bool crt,
                                bool runtime, const uint64_t* linker_bytes, const uint64_t* linker_alignments, const uint32_t* linker_pieces, const String8* note_names,
-                               uint64_t page_size, uint64_t common_page_size, bool noseparate_code, uint32_t build_id_bytes, uint64_t image_base, bool has_image_base,
+                               uint64_t page_size, uint64_t common_page_size, bool noseparate_code, bool no_relro, uint32_t build_id_bytes, uint64_t image_base, bool has_image_base,
                                uint64_t text_base, bool has_text_base)
 {
     *layout = (ExecutableLayout){ 0 };
@@ -1862,6 +1895,17 @@ static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts*
             overflow = __builtin_add_overflow(class_bytes, bytes[bucket], &total) || overflow;
             class_bytes = total;
         }
+        {
+            const uint32_t bucket = executable_bucket(class, BUSTER_EXECUTABLE_MAX_ALIGNMENT_LOG2);
+            if (bytes[bucket] != 0)
+            {
+                class_alignment = 1ull << BUSTER_EXECUTABLE_MAX_ALIGNMENT_LOG2;
+                class_bytes = executable_align(class_bytes, 1ull << BUSTER_EXECUTABLE_MAX_ALIGNMENT_LOG2);
+                uint64_t total = 0;
+                overflow = __builtin_add_overflow(class_bytes, bytes[bucket], &total) || overflow;
+                class_bytes = total;
+            }
+        }
         // The oversized .bss atoms follow the ordinary ones, largest alignment first, each bucket aligned as its atoms
         // require.
         for (uint32_t log2 = BUSTER_EXECUTABLE_PAGE_LOG2 + 1; class == BUSTER_LINK_CLASS_BSS && log2-- > 0;)
@@ -1916,11 +1960,11 @@ static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts*
     layout->has_segment[EXECUTABLE_SEGMENT_RX] = section_bytes[EXECUTABLE_SECTION_TEXT] + section_bytes[EXECUTABLE_SECTION_INIT] + section_bytes[EXECUTABLE_SECTION_FINI] +
                                                      section_bytes[EXECUTABLE_SECTION_PLT_GOT] !=
                                                  0;
-    layout->has_segment[EXECUTABLE_SEGMENT_RELRO] = section_bytes[EXECUTABLE_SECTION_TDATA] + section_bytes[EXECUTABLE_SECTION_INIT_ARRAY] +
-                                                        section_bytes[EXECUTABLE_SECTION_FINI_ARRAY] + section_bytes[EXECUTABLE_SECTION_DATA_RELRO] +
-                                                        section_bytes[EXECUTABLE_SECTION_DYNAMIC] + section_bytes[EXECUTABLE_SECTION_GOT] !=
-                                                    0;
-    layout->has_segment[EXECUTABLE_SEGMENT_RW] = section_bytes[EXECUTABLE_SECTION_DATA] + section_bytes[EXECUTABLE_SECTION_BSS] != 0;
+    const bool relro_bytes = section_bytes[EXECUTABLE_SECTION_TDATA] + section_bytes[EXECUTABLE_SECTION_INIT_ARRAY] +
+                             section_bytes[EXECUTABLE_SECTION_FINI_ARRAY] + section_bytes[EXECUTABLE_SECTION_DATA_RELRO] +
+                             section_bytes[EXECUTABLE_SECTION_DYNAMIC] + section_bytes[EXECUTABLE_SECTION_GOT] != 0;
+    layout->has_segment[EXECUTABLE_SEGMENT_RELRO] = !no_relro && relro_bytes;
+    layout->has_segment[EXECUTABLE_SEGMENT_RW] = section_bytes[EXECUTABLE_SECTION_DATA] + section_bytes[EXECUTABLE_SECTION_BSS] != 0 || (no_relro && relro_bytes);
     layout->program_headers = 4 + note_headers + (has_tls ? 1 : 0) + (layout->has_segment[EXECUTABLE_SEGMENT_RELRO] ? 1 : 0) + (dynamic ? 1 : 0) +
                               (section_bytes[EXECUTABLE_SECTION_INTERP] != 0 ? 1 : 0) + (section_bytes[EXECUTABLE_SECTION_EH_FRAME_HDR] != 0 ? 1 : 0);
     for (uint32_t segment = EXECUTABLE_SEGMENT_RX; segment < EXECUTABLE_SEGMENTS; segment += 1)
@@ -1948,6 +1992,11 @@ static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts*
             previous->file_size = offset - previous->offset;
             previous->memory_size = address - previous->address;
             segment += 1;
+            if (no_relro && segment == EXECUTABLE_SEGMENT_RELRO)
+            {
+                // -z norelro (#5034): the RELRO span rides in the RW segment instead.
+                segment += 1;
+            }
             // -z noseparate-code (#5034 tranche 2): file offsets stay compact (the next segment's first file page
             // is the one the previous ended in, as GNU ld compacts them) while virtual addresses advance by the
             // page size; otherwise each segment starts at a new page (#5045), both tracks aligned to the page
@@ -1975,6 +2024,10 @@ static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts*
         ExecutableSectionLayout* placed = &layout->sections[section];
         placed->alignment = section_alignment[section];
         placed->size = section_bytes[section];
+        if (placed->size != 0 && section_alignment[section] > layout->segments[segment].alignment)
+        {
+            layout->segments[segment].alignment = section_alignment[section];
+        }
         placed->offset = no_bits ? offset : executable_align(offset, section_alignment[section]);
         placed->address = executable_align(address, section_alignment[section]);
         if (section == EXECUTABLE_SECTION_TBSS)
@@ -2053,6 +2106,16 @@ static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts*
             cursor += bytes[bucket];
             piece += pieces[bucket];
         }
+        if (class != BUSTER_LINK_CLASS_EXCEPT_TABLE)
+        {
+            const uint32_t bucket = executable_bucket(class, BUSTER_EXECUTABLE_MAX_ALIGNMENT_LOG2);
+            cursor = bytes[bucket] != 0 ? executable_align(cursor, 1ull << BUSTER_EXECUTABLE_MAX_ALIGNMENT_LOG2) : cursor;
+            layout->bucket_address[bucket] = cursor;
+            layout->bucket_piece[bucket] = piece;
+            layout->bucket_delta[bucket] = delta;
+            cursor += bytes[bucket];
+            piece += pieces[bucket];
+        }
         for (uint32_t log2 = BUSTER_EXECUTABLE_PAGE_LOG2 + 1; class == BUSTER_LINK_CLASS_BSS && log2-- > 0;)
         {
             const uint32_t bucket = BUSTER_EXECUTABLE_NORMAL_BUCKETS + (BUSTER_EXECUTABLE_PAGE_LOG2 - log2);
@@ -2079,6 +2142,14 @@ static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts*
                 layout->bucket_piece[bucket] = piece;
                 layout->bucket_delta[bucket] = except_delta;
                 except_cursor += bytes[bucket];
+                piece += pieces[bucket];
+            }
+            {
+                const uint32_t bucket = executable_bucket(BUSTER_LINK_CLASS_EXCEPT_TABLE, BUSTER_EXECUTABLE_MAX_ALIGNMENT_LOG2);
+                except_cursor = bytes[bucket] != 0 ? executable_align(except_cursor, 1ull << BUSTER_EXECUTABLE_MAX_ALIGNMENT_LOG2) : except_cursor;
+                layout->bucket_address[bucket] = except_cursor;
+                layout->bucket_piece[bucket] = piece;
+                layout->bucket_delta[bucket] = except_delta;
                 piece += pieces[bucket];
             }
         }
@@ -2250,7 +2321,7 @@ static void executable_write_headers(ExecutableHeaders* headers, const Executabl
         if (layout->has_segment[segment])
         {
             program[count] = executable_program_header(layout, PT_LOAD, load_flags[segment], placed->offset, placed->address, placed->file_size, placed->memory_size,
-                                                       layout->page_size);
+                                                       placed->alignment > layout->page_size ? placed->alignment : layout->page_size);
             count += 1;
         }
     }
@@ -3059,6 +3130,7 @@ struct ExecutableDynamicTotals
     uint64_t runpath_name;
     bool old_dtags;
     bool bind_now;
+    uint32_t flags_1;
     uint64_t got_relative;
     uint64_t got_symbolic;
     uint64_t got_tpoff;
@@ -4001,7 +4073,7 @@ static bool executable_bound_sections(Link* link, bool crt, Arena* arena, Execut
             {
                 if (last_marked[b] != 0)
                 {
-                    bound_tail[last_marked[b]] = (uint32_t)(executable_align(group_end[b], 1ull << (BUSTER_EXECUTABLE_PAGE_LOG2 - b % BUSTER_EXECUTABLE_ALIGNMENTS)) - group_end[b]);
+                    bound_tail[last_marked[b]] = (uint32_t)(executable_align(group_end[b], 1ull << executable_bucket_alignment(b)) - group_end[b]);
                 }
             }
             for (uint32_t g = 0; g < group_count; g += 1)
@@ -5655,7 +5727,8 @@ static uint32_t executable_dynamic_entries(const ExecutableLayout* layout, const
         { .d_tag = totals->static_tls || totals->bind_now || totals->textrel ? DT_FLAGS : DT_NULL,
           .d_un.d_val = (totals->static_tls ? DF_STATIC_TLS : 0) | (totals->bind_now ? DF_BIND_NOW : 0) | (totals->textrel ? DF_TEXTREL : 0) },
         { .d_tag = totals->textrel ? DT_TEXTREL : DT_NULL, .d_un.d_val = 0 },
-        { .d_tag = totals->pie ? DT_FLAGS_1 : DT_NULL, .d_un.d_val = DF_1_PIE | (totals->bind_now ? DF_1_NOW : 0) },
+        { .d_tag = totals->flags_1 != 0 || totals->pie ? DT_FLAGS_1 : DT_NULL,
+          .d_un.d_val = totals->flags_1 | (totals->pie ? DF_1_PIE | (totals->bind_now ? DF_1_NOW : 0) : 0) },
         { .d_tag = totals->shared ? DT_NULL : DT_DEBUG, .d_un.d_val = 0 },
         { .d_tag = relocations != 0 ? DT_RELA : DT_NULL, .d_un.d_ptr = rela },
         { .d_tag = relocations != 0 ? DT_RELASZ : DT_NULL, .d_un.d_val = relocations * sizeof(Elf64_Rela) },
@@ -5890,6 +5963,7 @@ static void executable_dynamic_totals(const Link* link, const ExecutableShared* 
     totals->version_name_bytes = version_name_bytes;
     totals->shared = dynamic->shared;
     totals->pie = shared->pie && !dynamic->shared;
+    totals->flags_1 = (totals->pie ? DF_1_PIE : 0) | (totals->pie && totals->bind_now ? DF_1_NOW : 0) | dynamic->flags_1;
     totals->buckets = executable_gnu_hash_buckets(totals->exports);
     uint64_t words = 1;
     while (totals->exports != 0 && words <= totals->exports * 12 / 64)
@@ -10684,9 +10758,9 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
                 memcpy(probe, layout, sizeof(*probe));
                 const bool probed = executable_lay_out(probe, shared->counts, lanes, got_slots + totals.ifunc_stubs + 2 * totals.tlsgd_pairs + (totals.tlsld ? 2 : 0), dynamic,
                                                        shared->pie, dynamic || runtime, runtime, totals.linker_bytes, totals.linker_alignments, totals.linker_pieces,
-                                                       shared->note_names, options->max_page_size, options->common_page_size, options->noseparate_code,
+                                                       shared->note_names, options->max_page_size, options->common_page_size, options->noseparate_code, options->no_relro,
                                                        options->build_id_style == 1 ? 20 : options->build_id_style == 4 && options->build_id_length != 0 ? options->build_id_length : BUSTER_EXECUTABLE_BUILD_ID_BYTES,
-                                                       options->image_base, options->has_image_base);
+                                                       options->image_base, options->has_image_base, options->text_base, options->has_text_base);
                 for (uint32_t section = 0; probed && section < EXECUTABLE_SECTION_RELA_RODATA; section += 1)
                 {
                     emitted_sections += probe->sections[section].size != 0 && section != EXECUTABLE_SECTION_SYMTAB && section != EXECUTABLE_SECTION_STRTAB ? 1 : 0;
@@ -10706,7 +10780,7 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
     const bool laid_out =
         ok && executable_lay_out(layout, shared->counts, lanes, got_slots + totals.ifunc_stubs + 2 * totals.tlsgd_pairs + (totals.tlsld ? 2 : 0), dynamic,
                                  shared->pie, dynamic || runtime, runtime, totals.linker_bytes, totals.linker_alignments, totals.linker_pieces, shared->note_names,
-                                 options->max_page_size, options->common_page_size, options->noseparate_code,
+                                 options->max_page_size, options->common_page_size, options->noseparate_code, options->no_relro,
                                  options->build_id_style == 1 ? 20 : options->build_id_style == 4 && options->build_id_length != 0 ? options->build_id_length : BUSTER_EXECUTABLE_BUILD_ID_BYTES,
                                  options->image_base, options->has_image_base, options->text_base, options->has_text_base);
     if (laid_out)
