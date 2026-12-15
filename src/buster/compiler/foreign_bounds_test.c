@@ -231,9 +231,9 @@ static void foreign_bounds_test_case(ForeignTestTally* tally, const char* direct
                      foreign_test_lanes[l], (unsigned)foreign.failure.error, (unsigned)built.error, built.name);
             if (shared)
             {
-                const uint32_t wanted = foreign.failure.error == FOREIGN_ERROR_NONE ? foreign_test_name(&foreign, "fb_hidden") : 0;
-                foreign_test_expect(tally, wanted != 0 && built.error == FOREIGN_LINK_ERROR_IFUNC && built.name == wanted && built.object != 0,
-                                    "a shared library's hidden IFUNC that a fixup reaches is refused, naming it", detail);
+                // A shared library takes local and hidden IFUNCs (#5026): stubs with IRELATIVE slots, as a PIE does.
+                foreign_test_expect(tally, foreign.failure.error == FOREIGN_ERROR_NONE && built.error == FOREIGN_LINK_ERROR_NONE,
+                                    "a shared library's hidden IFUNC that a fixup reaches links", detail);
             }
             else
             {

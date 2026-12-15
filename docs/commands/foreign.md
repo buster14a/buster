@@ -24,7 +24,9 @@ requirements. [Command index](README.md).
 - `ImportObject.executable_stack_section` preserves the first exact
   `.note.GNU-stack` section requesting `SHF_EXECINSTR` in the existing scalar
   and vector section passes. Foreign conversion refuses a selected requesting
-  object before the NX-only executable writer is reached; unextracted archive
+  object (naming it and pointing at `-z execstack`, #5031) unless `-z execstack`
+  was given -- the writer's `PT_GNU_STACK` then carries `PF_X` -- or `-z noexecstack`
+  overrides the request; unextracted archive
   members do not contribute. `test-import` covers metadata and retry parity;
   `foreign_stack_test.c`, included by `test-foreign`, covers original
   direct/archive/COMDAT selection and diagnostics at 1/2/3/8 lanes. The linker

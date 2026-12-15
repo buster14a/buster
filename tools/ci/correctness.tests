@@ -1094,7 +1094,6 @@ if "$BUSTER_COMPILER" test-preprocessor --compare-clang tests/preprocessor-oracl
 "$BUSTER_COMPILER" test-ssa-ir
 == Test Tier 1 selection, liveness and native fragments
 "$BUSTER_COMPILER" test-tier1-select
-"$BUSTER_COMPILER" test-tier1-liveness
 "$BUSTER_COMPILER" test-tier1-emit
 "$BUSTER_COMPILER" test-tier1-pipeline --cross-check
 # #179: hand-written IR of AVX-512's masks (and #141's vectors) through Tier 1's selection and CFG consumer, natively

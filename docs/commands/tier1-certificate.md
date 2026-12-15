@@ -143,13 +143,9 @@ requirements. [Command index](README.md).
   checker has proved every predecessor's moves and simultaneous renames. The
   final-PC consumer must still account for scheduling, later register writes
   and fresh loop iterations before using a claim as a value location.
-  The straight-line emitter's `tier1_debug_straight.c` has a separate bounded
-  integer proof for source metadata: no calls, spills, rematerialization,
-  fixed-register sequences or transitions, and one register fragment per
-  allocated interval. After the allocation certificate, it checks every
-  selected operand against the actual register owner, regenerates each kernel
-  using the scalar form-choice oracle, and checks the concrete records and
-  clobbers. Unsupported straight-line shapes publish no definition claims.
+  Every function's definitions come from this checker: the straight-line
+  emitter and its separate `tier1_debug_straight.c` proof were retired with
+  that consumer (#5002).
 - #938's harness allocates every problem it adapts through
   `tier1_problem_allocate`, by `tier1_allocate`, and reports an allocation
   only past `tier1_problem_certify`:

@@ -13578,6 +13578,17 @@ struct CheckDriverLibraries
     // The positional files and -l requests in their original order, for mixed-input links (#1120).
     ForeignArgument* arguments;
     uint32_t argument_count;
+    // -u's names, --version-script's and --dynamic-list's files (#5039): parsed by the mixed link, which takes
+    // them through the foreign driver's own readers.
+    String8* undefined;
+    uint32_t undefined_count;
+    String8* version_scripts;
+    uint32_t version_script_count;
+    String8* dynamic_lists;
+    uint32_t dynamic_list_count;
+    // -nostartfiles/-nostdlib (no startup objects) and -nodefaultlibs/-nostdlib (no default libraries) (#5039).
+    bool no_startup_files;
+    bool no_default_libs;
 };
 
 #include "c_driver_named_libraries.c"
@@ -18455,8 +18466,12 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         .directories = arena_push_array(&arena, linker_capacity, sizeof(String8), _Alignof(String8)),
         .required = arena_push_array(&arena, linker_capacity, sizeof(bool), _Alignof(bool)),
         .arguments = BUSTER_ARENA_PUSH_ARRAY(&arena, ForeignArgument, linker_capacity),
+        .undefined = BUSTER_ARENA_PUSH_ARRAY(&arena, String8, linker_capacity),
+        .version_scripts = BUSTER_ARENA_PUSH_ARRAY(&arena, String8, linker_capacity),
+        .dynamic_lists = BUSTER_ARENA_PUSH_ARRAY(&arena, String8, linker_capacity),
     };
-    const bool linker_ready = linker_arguments != NULL && linker_inputs != NULL && input_kinds != NULL && libraries.arguments != NULL && libraries.required != NULL;
+    const bool linker_ready = linker_arguments != NULL && linker_inputs != NULL && input_kinds != NULL && libraries.arguments != NULL && libraries.required != NULL &&
+                              libraries.undefined != NULL && libraries.version_scripts != NULL && libraries.dynamic_lists != NULL;
     bool missing_value = false;
     // The code generation and ABI layout options the driver refuses, read as every client of the request reads them
     // (c_check_request.c, #1057).
@@ -18655,6 +18670,44 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                 {
                     linker_arguments[linker_count++] = value;
                 }
+            }
+        }
+        else if (match.exact == C_OPTION_RDYNAMIC)
+        {
+            // -rdynamic is -Wl,-E: export every global definition (#5039).
+            linker_arguments[linker_count++] = (char*)"--export-dynamic";
+        }
+        else if (match.exact == C_OPTION_STRIP_ALL)
+        {
+            // -s at link time, as -Wl,-s.
+            linker_arguments[linker_count++] = (char*)"--strip-all";
+        }
+        else if (!valued && match.exact == C_OPTION_NOSTARTFILES)
+        {
+            libraries.no_startup_files = true;
+        }
+        else if (!valued && match.exact == C_OPTION_NODEFAULTLIBS)
+        {
+            libraries.no_default_libs = true;
+        }
+        else if (!valued && match.exact == C_OPTION_NOSTDLIB)
+        {
+            libraries.no_startup_files = true;
+            libraries.no_default_libs = true;
+        }
+        else if (!valued && (match.exact == C_OPTION_UNDEFINED ||
+                             (arguments[i][0] == '-' && arguments[i][1] == 'u' && arguments[i][2] != 0 && match.exact == C_OPTION_NONE && match.joined == C_OPTION_NONE)))
+        {
+            // -u SYM / -uSYM: a strong undefined reference from the command line, forwarded as link-foreign takes it.
+            char* option = arguments[i];
+            const bool separate = match.exact == C_OPTION_UNDEFINED;
+            char* value = separate && i + 1 < count ? arguments[++i] : NULL;
+            const bool absent = separate && (value == NULL || value[0] == 0);
+            missing_value |= absent;
+            if (!absent)
+            {
+                linker_arguments[linker_count++] = (char*)"-u";
+                linker_arguments[linker_count++] = separate ? value : option + 2;
             }
         }
         else if (match.exact == C_OPTION_STATIC || match.exact == C_OPTION_STATIC_PIE || match.exact == C_OPTION_PIE || match.exact == C_OPTION_NO_PIE ||
@@ -18983,6 +19036,12 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     // Non-linking actions consume the transport but do not invoke a linker, as -c and -E do in a system driver.
     // A missing -Xlinker operand is still a malformed driver command, not an unused linker option.
     bool as_needed = true;
+    // --whole-archive's state and --push-state's saved states (#5039), in argument order like --as-needed's.
+    bool whole_archive = false;
+    bool whole_archive_used = false;
+    uint32_t state_count = 0;
+    bool* state_as_needed = BUSTER_ARENA_PUSH_ARRAY(&arena, bool, linker_capacity);
+    bool* state_whole_archive = BUSTER_ARENA_PUSH_ARRAY(&arena, bool, linker_capacity);
     for (int i = 0; link && linker_ready && libraries.linker.error == NULL && !libraries.linker.resource && i < linker_count; i += 1)
     {
         const int option_index = i;
@@ -18995,12 +19054,18 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
             // path is refused, and a script's -lNAME finds libNAME.a alone.
             libraries.arguments[libraries.argument_count++] = (ForeignArgument){
                 .name = foreign_string(argument),
-                .flags = (as_needed ? BUSTER_FOREIGN_INPUT_AS_NEEDED : 0) | (runtime_kind_is_static(runtime_kind) ? BUSTER_FOREIGN_INPUT_STATIC : 0),
+                .flags = (as_needed ? BUSTER_FOREIGN_INPUT_AS_NEEDED : 0) | (whole_archive ? BUSTER_FOREIGN_INPUT_WHOLE_ARCHIVE : 0) |
+                         (runtime_kind_is_static(runtime_kind) ? BUSTER_FOREIGN_INPUT_STATIC : 0),
             };
         }
         else if (linker_options_parse(&libraries.linker, linker_count, linker_arguments, &i, &arena))
         {
             // Shared output options.
+            if (libraries.linker.build_id_warn)
+            {
+                libraries.linker.build_id_warn = false;
+                fprintf(stderr, "warning: unrecognized --build-id style ignored\n");
+            }
         }
         else if (runtime_kind == RUNTIME_KIND_SHARED && (strcmp(argument, "-soname") == 0 || strcmp(argument, "-h") == 0 ||
                                                         strncmp(argument, "-soname=", 8) == 0 || strncmp(argument, "--soname=", 9) == 0))
@@ -19021,6 +19086,102 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         else if (strcmp(argument, "--as-needed") == 0 || strcmp(argument, "--no-as-needed") == 0)
         {
             as_needed = strcmp(argument, "--as-needed") == 0;
+        }
+        else if (strcmp(argument, "--gc-sections") == 0 || strcmp(argument, "--no-gc-sections") == 0)
+        {
+            // The foreign link's section GC (#5039); the mixed link below takes it from LinkerOptions.
+            libraries.linker.gc_sections = strcmp(argument, "--gc-sections") == 0;
+        }
+        else if (strcmp(argument, "-E") == 0 || strcmp(argument, "--export-dynamic") == 0)
+        {
+            libraries.linker.export_dynamic = true;
+        }
+        else if (strcmp(argument, "-s") == 0 || strcmp(argument, "--strip-all") == 0)
+        {
+            libraries.linker.strip_all = true;
+        }
+        else if (strcmp(argument, "-S") == 0 || strcmp(argument, "--strip-debug") == 0)
+        {
+            libraries.linker.strip_debug = true;
+        }
+        else if (strcmp(argument, "--no-undefined") == 0 || strcmp(argument, "--no-allow-shlib-undefined") == 0)
+        {
+            libraries.linker.refuse_shlib_undefined = true;
+            libraries.linker.shlib_undefined_given = true;
+        }
+        else if (strcmp(argument, "--whole-archive") == 0)
+        {
+            whole_archive = true;
+            whole_archive_used = true;
+        }
+        else if (strcmp(argument, "--no-whole-archive") == 0)
+        {
+            whole_archive = false;
+        }
+        else if (strcmp(argument, "--start-group") == 0 || strcmp(argument, "--end-group") == 0)
+        {
+            // The foreign resolver searches every archive for every reference, inside a group or outside it:
+            // the grouping changes nothing to record.
+        }
+        else if (strcmp(argument, "--push-state") == 0)
+        {
+            if (state_as_needed != NULL && state_count < (uint32_t)linker_capacity)
+            {
+                state_as_needed[state_count] = as_needed;
+                state_whole_archive[state_count] = whole_archive;
+                state_count += 1;
+            }
+            else
+            {
+                libraries.linker.resource = state_as_needed == NULL;
+                libraries.linker.error = state_as_needed == NULL ? NULL : argument;
+            }
+        }
+        else if (strcmp(argument, "--pop-state") == 0)
+        {
+            if (state_count != 0)
+            {
+                state_count -= 1;
+                as_needed = state_as_needed[state_count];
+                whole_archive = state_whole_archive[state_count];
+            }
+            else
+            {
+                libraries.linker.error = argument;
+            }
+        }
+        else if (strcmp(argument, "-u") == 0)
+        {
+            const char* value = i + 1 < linker_count ? linker_arguments[++i] : NULL;
+            if (value == NULL || value[0] == 0)
+            {
+                libraries.linker.error = argument;
+                libraries.linker.missing = true;
+            }
+            else
+            {
+                libraries.undefined[libraries.undefined_count++] = (String8){ .pointer = (char*)value, .length = strlen(value) };
+            }
+        }
+        else if (strcmp(argument, "--version-script") == 0 || strncmp(argument, "--version-script=", 17) == 0 ||
+                 strcmp(argument, "--dynamic-list") == 0 || strncmp(argument, "--dynamic-list=", 15) == 0)
+        {
+            const bool version = strncmp(argument, "--version-script", 16) == 0;
+            const char* equals = strchr(argument, '=');
+            const char* value = equals != NULL ? equals + 1 : i + 1 < linker_count ? linker_arguments[++i] : NULL;
+            if (value == NULL || value[0] == 0)
+            {
+                libraries.linker.error = argument;
+                libraries.linker.missing = true;
+            }
+            else if (version)
+            {
+                libraries.version_scripts[libraries.version_script_count++] = (String8){ .pointer = (char*)value, .length = strlen(value) };
+            }
+            else
+            {
+                libraries.dynamic_lists[libraries.dynamic_list_count++] = (String8){ .pointer = (char*)value, .length = strlen(value) };
+            }
         }
         else if (argument[0] == '-' && (argument[1] == 'l' || argument[1] == 'L'))
         {
@@ -19044,6 +19205,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                     libraries.arguments[libraries.argument_count++] = (ForeignArgument){
                         .name = text,
                         .flags = BUSTER_FOREIGN_INPUT_LIBRARY | (as_needed ? BUSTER_FOREIGN_INPUT_AS_NEEDED : 0) |
+                                 (whole_archive ? BUSTER_FOREIGN_INPUT_WHOLE_ARCHIVE : 0) |
                                  (runtime_kind_is_static(runtime_kind) ? BUSTER_FOREIGN_INPUT_STATIC : 0),
                     };
                 }
@@ -19063,17 +19225,23 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
             libraries.linker.missing = true;
         }
     }
-    // -z defs names the check these links always make (c_driver_mixed.c); -z undefs asks to drop it, which they
-    // do not: refuse it here, as --allow-shlib-undefined is refused, rather than accept and check anyway.
-    if (libraries.linker.error == NULL && libraries.linker.shlib_undefined_given && !libraries.linker.refuse_shlib_undefined)
-    {
-        libraries.linker.error = "-z";
-        libraries.linker.error_value = "undefs";
-    }
+    // These links always check needed libraries' references (c_driver_mixed.c), as they did; -z defs/-z undefs
+    // now name only the own-references check (#5043), which the mixed conversion honours either way, so both
+    // spellings are taken here. --allow-shlib-undefined remains refused, as it cannot undo that check.
     const bool linker_valid = linker_ready && linker_options_finish(&libraries.linker, &arena);
     // A shared library's link (#2101) is the mixed path's, whose foreign resolver and writer make one; it takes a runtime
     // search path as a dynamic executable's does.
     mixed_inputs = mixed_inputs || (link && runtime_kind == RUNTIME_KIND_SHARED);
+    // -z notext's text relocations are the foreign writer's (#5034); the direct path would refuse them.
+    mixed_inputs |= link && libraries.linker.notext;
+    // --no-eh-frame-hdr is the foreign writer's (#5034); the direct path would ignore it.
+    mixed_inputs |= link && libraries.linker.no_eh_frame_hdr;
+    // The options above that only the foreign link honours send the link there (#5039): section GC, exported
+    // and stripped output, version scripts and dynamic lists, -u names, whole-archive inputs, and a link
+    // without the standard startup files or default libraries.
+    mixed_inputs |= link && (libraries.linker.gc_sections || libraries.linker.export_dynamic || libraries.linker.strip_all || libraries.linker.strip_debug ||
+                             libraries.version_script_count != 0 || libraries.dynamic_list_count != 0 || libraries.undefined_count != 0 || whole_archive_used ||
+                             libraries.no_startup_files || libraries.no_default_libs);
     const bool runtime_path_refused = link && linker_valid && libraries.linker.runpath.pointer != NULL && !runtime_kind_is_dynamic_executable(runtime_kind) &&
                                       runtime_kind != RUNTIME_KIND_SHARED;
     // Clang refuses -no-pie beside -static-pie in either order when it links ("cannot specify 'nopie' along with
