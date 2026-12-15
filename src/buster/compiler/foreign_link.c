@@ -2515,6 +2515,12 @@ static ForeignLinkResult foreign_link_bounds_merge_prepare(ForeignLink* output, 
         bool alike = true;
         uint32_t non_empty = 0;
         AtomId sole_old = 0;
+        // The group's uniform section type and entry size over its old atoms: the merged atom carries them
+        // where they agree (a .notes group's SHT_NOTE), as the scripted walk's own uniformity reads them.
+        uint32_t group_type = SHT_PROGBITS;
+        uint64_t group_entsize = 0;
+        bool group_uniform = true;
+        bool group_seen = false;
         for (uint32_t b = plan->group_begin[group]; b < plan->group_begin[group + 1]; b += 1)
         {
             const AtomId atom = output->objects[plan->sections[b].object].section_atoms[plan->sections[b].section];
@@ -2529,6 +2535,19 @@ static ForeignLinkResult foreign_link_bounds_merge_prepare(ForeignLink* output, 
                 alike = alike && !link_class_is_tls(own) && (class == BUSTER_LINK_CLASS_NONE || own == class || (data && data_class));
                 class = class == BUSTER_LINK_CLASS_NONE || own == class ? own : BUSTER_LINK_CLASS_DATA;
                 alignment = link->atoms.alignment_log2[atom] > alignment ? link->atoms.alignment_log2[atom] : alignment;
+                {
+                    const uint32_t own_type = link->atoms.type[atom] != 0 ? link->atoms.type[atom] : SHT_PROGBITS;
+                    if (!group_seen)
+                    {
+                        group_type = own_type;
+                        group_entsize = link->atoms.entsize[atom];
+                        group_seen = true;
+                    }
+                    else
+                    {
+                        group_uniform = group_uniform && own_type == group_type && link->atoms.entsize[atom] == group_entsize;
+                    }
+                }
                 const uint64_t mask = ((uint64_t)1 << link->atoms.alignment_log2[atom]) - 1;
                 const uint32_t slot = atom - min_old;
                 bases[slot] = (size + mask) & ~mask;
@@ -2547,6 +2566,11 @@ static ForeignLinkResult foreign_link_bounds_merge_prepare(ForeignLink* output, 
                                 size == link->atoms.size[sole_old] && link->atoms.bytes[sole_old] != 0;
         uint8_t* bytes = reuse_sole ? link->atoms.bytes[sole_old] : (alike && sectioned && !zero_fill && size != 0 ? arena_push(arena, size, 64) : 0);
         const AtomId atom = alike && sectioned && (zero_fill || size == 0 || bytes != 0) ? link_add_atom(link, class, alignment, size, bytes, BUSTER_LINK_UNIT_SHARED) : 0;
+        if (atom != 0 && group_seen && group_uniform)
+        {
+            link->atoms.type[atom] = group_type;
+            link->atoms.entsize[atom] = group_entsize;
+        }
         result.error = !alike ? FOREIGN_LINK_ERROR_UNSUPPORTED : sectioned && atom == 0 ? FOREIGN_LINK_ERROR_LINK : FOREIGN_LINK_ERROR_NONE;
         plan->group_atoms[group] = atom;
         plan->group_sizes[group] = size;

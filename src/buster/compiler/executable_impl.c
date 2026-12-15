@@ -11968,7 +11968,13 @@ static bool executable_script_eval_call(ExecutableScriptLayout* layout, const Li
         result = executable_script_eval(layout, expr->a, dot, depth + 1, &first);
         if (result && linker_script_name_is(expr->name, "ALIGN"))
         {
-            result = executable_script_align_up(dot, first, out);
+            // ALIGN(exp, align) aligns exp up to align; the one-argument ALIGN(align) aligns the dot.
+            uint64_t alignment = first;
+            if (expr->b != NULL)
+            {
+                result = executable_script_eval(layout, expr->b, dot, depth + 1, &alignment);
+            }
+            result = result && executable_script_align_up(expr->b != NULL ? first : dot, alignment, out);
             if (!result)
             {
                 executable_script_fail(layout, EXECUTABLE_ERROR_LAYOUT, 0, 0, 0);
@@ -14113,7 +14119,9 @@ static bool executable_script_tables(ExecutableScriptLayout* layout)
             }
         }
     }
-    if (!marked)
+    // No PT_NOTE in the script (the kernel's setup script has no PHDRS at all): GNU ld writes no build-id
+    // there, and an appended note section past .bss would push setup.bin past its setup_size.
+    if (!marked && note_phdr != NULL)
     {
         uint32_t index = 0;
         result = result && executable_script_append_section(layout, (String8){ .pointer = (char*)".note.gnu.build-id", .length = strlen(".note.gnu.build-id") }, NULL, &index);
@@ -14495,6 +14503,12 @@ static bool executable_script_segments(ExecutableScriptLayout* layout)
         order[j] = segment;
     }
     uint64_t cursor = layout->headers_end;
+    uint8_t* file_placed = result ? arena_push(layout->arena, layout->section_count != 0 ? layout->section_count : 1, 1) : NULL;
+    result = result && file_placed != NULL;
+    if (result && layout->section_count != 0)
+    {
+        memset(file_placed, 0, layout->section_count);
+    }
     for (uint32_t o = 0; result && o < order_count; o += 1)
     {
         ExecutableScriptSegment* segment = &layout->segments[order[o]];
@@ -14508,6 +14522,18 @@ static bool executable_script_segments(ExecutableScriptLayout* layout)
             // rather than padding to the next page (which would put a second image of the page in the file).
             const uint64_t want = segment->vaddr % segment->align;
             offset = cursor + (want + segment->align - cursor % segment->align) % segment->align;
+            // A section in two segments (a .notes in its PT_LOAD and its PT_NOTE) keeps the file offset the
+            // first segment gave it: a later segment overlapping it (PT_NOTE over the LOAD) takes that same
+            // offset for its own, rather than a fresh cursor position past the section's end.
+            for (uint32_t i = 0; i < layout->section_count; i += 1)
+            {
+                const ExecutableScriptOutSection* section = &layout->sections[i];
+                if (file_placed[i] != 0 && (masks[i] & (1ull << order[o])) != 0)
+                {
+                    offset = section->file_offset - (section->lma - segment->paddr);
+                    break;
+                }
+            }
             segment->offset = offset;
             uint64_t filesz_end = offset;
             for (uint32_t i = 0; i < layout->section_count; i += 1)
@@ -14515,7 +14541,11 @@ static bool executable_script_segments(ExecutableScriptLayout* layout)
                 ExecutableScriptOutSection* section = &layout->sections[i];
                 if ((masks[i] & (1ull << order[o])) != 0)
                 {
-                    section->file_offset = offset + (section->lma - segment->paddr);
+                    if (file_placed[i] == 0)
+                    {
+                        section->file_offset = offset + (section->lma - segment->paddr);
+                        file_placed[i] = 1;
+                    }
                     if (section->type != SHT_NOBITS)
                     {
                         filesz_end = section->file_offset + section->size > filesz_end ? section->file_offset + section->size : filesz_end;
@@ -14523,7 +14553,7 @@ static bool executable_script_segments(ExecutableScriptLayout* layout)
                 }
             }
             segment->filesz = filesz_end - offset;
-            cursor = filesz_end;
+            cursor = filesz_end > cursor ? filesz_end : cursor;
         }
         else
         {
@@ -14899,14 +14929,14 @@ static bool executable_script_tables_data(ExecutableScriptLayout* layout, uint8_
                         value = link->symbols.value[symbol];
                         // A script assignment inside a section (an `= .` the conversion left absolute) is that
                         // section's symbol in GNU ld's symtab, not an absolute one: emitted so, consumers that
-                        // relocate against it (the kernel's relocs tool) read its section.
+                        // relocate against it (the kernel's relocs tool) read its section. GNU ld keeps the
+                        // symbol's value absolute beside the section index (nm and voffset.h read it so).
                         for (uint32_t s = 0; s < layout->section_count; s += 1)
                         {
                             const ExecutableScriptOutSection* section = &layout->sections[s];
                             if (section->alloc && header_index[s] != 0 && value >= section->vma && value - section->vma <= section->size)
                             {
                                 shndx = (uint16_t)header_index[s];
-                                value -= section->vma;
                                 break;
                             }
                         }

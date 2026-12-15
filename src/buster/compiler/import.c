@@ -2650,6 +2650,11 @@ static bool import_vector_sections_mode(Link* link, const ImportElf* elf, uint32
             import_store32(atoms->unit + at, _mm512_set1_epi64(unit), atom_count);
             import_store64(atoms->size + at, _mm512_maskz_compress_epi64((__mmask8)kept, size), atom_count);
             import_store64(atoms->bytes + at, _mm512_maskz_compress_epi64((__mmask8)kept, bytes), atom_count);
+            // The section type, entry size and flags the scripted layout inherits (the scalar pass sets them
+            // per atom; the vector pass owes them too, or every output section reads PROGBITS).
+            import_store32(atoms->type + at, _mm512_maskz_compress_epi64((__mmask8)kept, type), atom_count);
+            import_store64(atoms->flags + at, _mm512_maskz_compress_epi64((__mmask8)kept, flags), atom_count);
+            import_store64(atoms->entsize + at, _mm512_maskz_compress_epi64((__mmask8)kept, entry_size), atom_count);
             if (!skip_zero_columns)
             {
                 import_store32(atoms->fixup_begin + at, zero, atom_count);
