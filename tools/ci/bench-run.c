@@ -59,7 +59,6 @@ struct BenchPlan
     Text groups[BUSTER_BENCH_GROUPS];
     uint32_t step_count;
     uint32_t group_count;
-    bool program_quality;
 };
 
 static Text bench_trim(Text text)
@@ -95,14 +94,6 @@ static bool bench_gate(const BenchSelection* selection, Text name, bool* value)
         if (text_equal_c(name, changes_fixed_names[i]))
         {
             *value = selection->full || selection->selected.fixed[i];
-            known = true;
-        }
-    }
-    for (uint32_t i = 0; i < BUSTER_CHANGES_MODULE_COUNT; i += 1)
-    {
-        if (text_equal_c(name, changes_modules[i].name))
-        {
-            *value = selection->full || selection->selected.modules[i];
             known = true;
         }
     }
@@ -230,7 +221,7 @@ static Text bench_value(BenchExpression* expression)
         {
             value = expression->selection->measure;
         }
-        else if (text_equal_c(name, "env.PAIRED_BASE") || text_equal_c(name, "github.event.pull_request.base.sha"))
+        else if (text_equal_c(name, "github.event.pull_request.base.sha"))
         {
             // Comparison is performed by the request worker. Never enable the workflow's PR-only extra campaign.
             value = text_c("");
@@ -340,20 +331,12 @@ static bool bench_environment(Text line, const BenchSelection* selection, Text* 
     {
         name = (Text){ .data = line.data, .length = (size_t)(colon - line.data) };
         value = bench_trim((Text){ .data = colon + 1, .length = line.length - name.length - 1 });
-        valid = text_equal_c(name, "AB_ENABLED") || text_equal_c(name, "AB_BASE_SHA") || text_equal_c(name, "SQLITE_EXPECT_STABLE") ||
-            text_equal_c(name, "ROWS") || text_equal_c(name, "MODES");
+        valid = text_equal_c(name, "AB_ENABLED") || text_equal_c(name, "AB_BASE_SHA");
     }
     Text resolved = text_c("");
     if (valid && text_equal_c(name, "AB_BASE_SHA"))
     {
         valid = text_equal_c(value, "${{ github.event.pull_request.base.sha }}");
-    }
-    else if (valid && text_equal_c(name, "SQLITE_EXPECT_STABLE"))
-    {
-        valid = text_equal_c(value, "${{ needs.changes.outputs.sqlite_stable }}");
-        bool selected = false;
-        valid = valid && bench_gate(selection, text_c("sqlite_stable"), &selected);
-        resolved = text_c(selected ? "true" : "false");
     }
     else if (valid)
     {
@@ -380,7 +363,9 @@ static bool bench_campaign_condition(Text condition, Text* recipe)
     static const char middle[] = "' && (";
     static const char suffix[] = ") }}";
     static const char* const blocks[] = {
-        "machine", "object", "frontend", "checker-compare", "compiler", "paired", "backend", "programs", "vectors", "helpers",
+        "machine",
+        "object",
+        "backend",
     };
     bool valid = text_starts_with(condition, prefix) && condition.length >= sizeof(prefix) + sizeof(middle) + sizeof(suffix) - 3;
     if (valid)
@@ -526,25 +511,6 @@ static bool bench_step_parse(const ChangesStep* source, const BenchSelection* se
     return valid;
 }
 
-static Text bench_relocate_corpus(Text script)
-{
-    static const char old[] = "/var/lib/buster-9700x/corpora/preprocessor-391e729af658";
-    Text result = { 0 };
-    size_t start = 0;
-    for (size_t i = 0; i + sizeof(old) - 1 <= script.length; i += 1)
-    {
-        if (memcmp(script.data + i, old, sizeof(old) - 1) == 0)
-        {
-            result = text_concat(result, (Text){ .data = script.data + start, .length = i - start });
-            result = text_concat(result, text_c("${BUSTER_CORPUS:?}"));
-            i += sizeof(old) - 2;
-            start = i + 1;
-        }
-    }
-    result = text_concat(result, (Text){ .data = script.data + start, .length = script.length - start });
-    return result;
-}
-
 static Text bench_group(const BenchStep* step)
 {
     TextList names = { 0 };
@@ -554,10 +520,6 @@ static Text bench_group(const BenchStep* step)
         changes_scan_names(step->condition, "needs.changes.outputs.", false, "", &names);
     }
     Text result = names.count != 0 ? names.items[0] : text_c("full-extra");
-    if (text_equal_c(result, "checker-source"))
-    {
-        result = text_c("checker");
-    }
     return result;
 }
 
@@ -571,18 +533,13 @@ static bool bench_plan(Text workflow, const BenchSelection* selection, BenchPlan
     for (uint32_t i = 0; valid && i < steps.count; i += 1)
     {
         const ChangesStep* source = &steps.items[i];
-        inside = inside || text_equal_c(source->name, "Benchmark-the-C-lexer-on-the-repository-sources");
-        if (text_equal_c(source->name, "Remove-the-comparison-build-worktree") ||
-            text_equal_c(source->name, "Seal-the-block-or-retain-its-incomplete-outcome"))
+        // The block's cases: every step after its campaign begins, up to its seal.
+        if (text_equal_c(source->name, "Seal-the-block-or-retain-its-incomplete-outcome"))
         {
             ended = inside;
             inside = false;
         }
-        const bool program_quality = inside && text_equal_c(source->name, "Capture-the-generated-program-quality-portfolio");
-        plan->program_quality = plan->program_quality || program_quality;
-        const bool paired = program_quality || text_equal_c(source->name, "Capture-the-paired-checker-comparison") ||
-            text_equal_c(source->name, "Retain-this-paired-attempt-for-hosted-analysis");
-        if (inside && !paired)
+        if (inside)
         {
             valid = plan->step_count < BUSTER_BENCH_STEPS;
             if (valid)
@@ -594,10 +551,9 @@ static bool bench_plan(Text workflow, const BenchSelection* selection, BenchPlan
                     fprintf(stderr, "bench-run: unsupported native recipe: %.*s\n", (int)source->name.length, source->name.data);
                 }
                 step->group = bench_group(step);
-                step->script = bench_relocate_corpus(step->script);
                 if (valid && text_equal_c(step->group, "full-extra") && !selection->full)
                 {
-                    // The all-core gauge and instruction baseline belong only to comprehensive requests.
+                    // A case that no gate selects belongs only to comprehensive requests.
                     step->selected = false;
                 }
                 valid = valid && bench_identifier(step->group);
@@ -618,11 +574,12 @@ static bool bench_plan(Text workflow, const BenchSelection* selection, BenchPlan
                 plan->step_count += valid ? 1 : 0;
             }
         }
+        inside = inside || text_equal_c(source->name, "Verify-the-prepared-tree-and-begin-only-an-incomplete-block");
     }
     return valid && ended && plan->step_count != 0;
 }
 
-static bool bench_plan_write(const BenchPlan* plan, const BenchSelection* selection, const char* directory, bool compare)
+static bool bench_plan_write(const BenchPlan* plan, const BenchSelection* selection, const char* directory)
 {
     bool valid = mkdir(directory, 0700) == 0;
     const char* index_path = path_join(directory, text_c("plan.tsv"));
@@ -671,24 +628,6 @@ static bool bench_plan_write(const BenchPlan* plan, const BenchSelection* select
     if (blocks != NULL)
     {
         valid = fclose(blocks) == 0 && valid;
-    }
-    int program_block = -1;
-    for (uint32_t g = 0; valid && compare && plan->program_quality && program_block < 0 && g < plan->group_count; g += 1)
-    {
-        if (text_equal_c(plan->groups[g], "tier1_programs") || text_equal_c(plan->groups[g], "helpers"))
-        {
-            program_block = (int)assignment[g];
-        }
-    }
-    if (valid && program_block >= 0)
-    {
-        FILE* quality = fopen(path_join(directory, text_c("program-quality-block.txt")), "wx");
-        valid = quality != NULL;
-        if (valid)
-        {
-            valid = fprintf(quality, "block-%d\n", program_block) > 0;
-            valid = fclose(quality) == 0 && valid;
-        }
     }
     for (uint32_t g = 0; valid && g < plan->group_count; g += 1)
     {
@@ -929,18 +868,18 @@ static int bench_self_test(const char* root)
     unsigned checks = 0;
     unsigned failed = 0;
     BenchSelection selection;
-    const char* valid_selection = "code=true\nmeasure=,lexer,\nchecker=false\nauxiliary=,\n";
+    const char* valid_selection = "code=true\nmeasure=,debug,\nbaselines=false\nauxiliary=,\n";
     bool good = bench_selection(text_c(valid_selection), false, &selection);
     checks += 1;
     failed += !good;
     const char* invalid[] = {
-        "measure=,lexer,lexer,\n",
-        "measure=,lexer,x-not-real,\n",
-        "measure=,lexer,$(id),\n",
-        "measure=all\nmeasure=,lexer,\n",
-        "measure=,lexer,\nunknown=true\n",
-        "measure=,lexer,\nchecker=TRUE\n",
-        "measure=,lexer,\r\n",
+        "measure=,debug,debug,\n",
+        "measure=,debug,x-not-real,\n",
+        "measure=,debug,$(id),\n",
+        "measure=all\nmeasure=,debug,\n",
+        "measure=,debug,\nunknown=true\n",
+        "measure=,debug,\nbaselines=TRUE\n",
+        "measure=,debug,\r\n",
     };
     for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i += 1)
     {
@@ -954,16 +893,16 @@ static int bench_self_test(const char* root)
         bool valid;
         bool value;
     } expressions[] = {
-        { "env.MEASURE == 'all' || contains(env.MEASURE, ',lexer,')", true, true },
-        { "needs.changes.outputs.checker != 'false'", true, false },
+        { "env.MEASURE == 'all' || contains(env.MEASURE, ',debug,')", true, true },
+        { "needs.changes.outputs.baselines != 'false'", true, false },
         { "${{ github.event_name == 'pull_request' && needs.changes.outputs.branch_sizing != 'false' }}", true, false },
-        { "env.MEASURE == 'all' || contains(env.MEASURE, ',types,')", true, false },
-        { "contains(env.MEASURE, ',lexer,') && (needs.changes.outputs.checker == 'false')", true, true },
+        { "env.MEASURE == 'all' || contains(env.MEASURE, ',import,')", true, false },
+        { "contains(env.MEASURE, ',debug,') && (needs.changes.outputs.baselines == 'false')", true, true },
         { "secrets.GITHUB_TOKEN == ''", false, false },
         { "env.MEASURE == 'all' || needs.changes.outputs.unknown != 'false'", false, false },
-        { "true || contains(env.MEASURE, ',lexer,')", false, false },
-        { "contains(env.MEASURE, ',lexer,'); rm -rf /", false, false },
-        { "contains(env.MEASURE, ',lexer,') && (env.MEASURE == 'all'", false, false },
+        { "true || contains(env.MEASURE, ',debug,')", false, false },
+        { "contains(env.MEASURE, ',debug,'); rm -rf /", false, false },
+        { "contains(env.MEASURE, ',debug,') && (env.MEASURE == 'all'", false, false },
     };
     for (size_t i = 0; i < sizeof(expressions) / sizeof(expressions[0]); i += 1)
     {
@@ -976,11 +915,11 @@ static int bench_self_test(const char* root)
     BenchPlan plan;
     good = read_file(path_join(root, text_c(BUSTER_CHANGES_WORKFLOW)), &workflow) && bench_plan(workflow, &selection, &plan);
     checks += 1;
-    failed += !good || plan.group_count != 1 || !text_equal_c(plan.groups[0], "lexer");
+    failed += !good || plan.group_count != 1 || !text_equal_c(plan.groups[0], "debug");
     BenchSelection full;
     good = bench_selection(text_c(valid_selection), true, &full) && bench_plan(workflow, &full, &plan);
     checks += 1;
-    failed += !good || plan.group_count < 40 || plan.group_count > BUSTER_BENCH_GROUPS;
+    failed += !good || plan.group_count < 12 || plan.group_count > BUSTER_BENCH_GROUPS;
     for (uint32_t i = 0; good && i < BUSTER_CHANGES_BENCHMARK_COUNT; i += 1)
     {
         Text selected = text_concat(text_c("measure=,"), text_c(changes_benchmarks[i].name));
@@ -996,30 +935,30 @@ static int bench_self_test(const char* root)
         const char* before;
         const char* after;
     } workflow_mutants[] = {
-        { "run: taskset -c 2 ./build/compiler benchmark-x86-zen5", "run: >\n          taskset -c 2 ./build/compiler benchmark-x86-zen5" },
-        { "run: taskset -c 2 ./build/compiler benchmark-x86-zen5", "uses: untrusted/action@main" },
-        { "run: taskset -c 2 ./build/compiler benchmark-x86-zen5", "run: ${{ github.event.comment.body }}" },
-        { "needs.changes.outputs.zen5 != 'false'", "needs.changes.outputs.unknown != 'false'" },
-        { "env.MEASURE == 'all' || contains(env.MEASURE, ',lexer,')", "always()" },
+        { "run: ./build/compiler benchmark-lanes", "run: >\n          ./build/compiler benchmark-lanes" },
+        { "run: ./build/compiler benchmark-lanes", "uses: untrusted/action@main" },
+        { "run: ./build/compiler benchmark-lanes", "run: ${{ github.event.comment.body }}" },
+        { "needs.changes.outputs.foreign != 'false'", "needs.changes.outputs.unknown != 'false'" },
+        { "env.MEASURE == 'all' || contains(env.MEASURE, ',x86-disassembler,')", "always()" },
         { "      - name: Seal the block or retain its incomplete outcome", "      - name: Unrecognized section end" },
-        { "        id: c001\n", "        id: unexpected\n" },
-        { "        id: c001\n", "" },
-        { "        id: c001\n", "        id: c001\n        id: c001\n" },
-        { "          BUSTER_CAMPAIGN_CASE: c001\n", "" },
-        { "          BUSTER_CAMPAIGN_CASE: c001\n", "          BUSTER_CAMPAIGN_CASE: c002\n" },
-        { "          BUSTER_CAMPAIGN_CASE: c001\n", "          BUSTER_CAMPAIGN_CASE: c001\n          BUSTER_CAMPAIGN_CASE: c001\n" },
-        { "          BUSTER_CAMPAIGN_CASE: c001\n", "          BUSTER_CAMPAIGN_CASE: c001\n          UNTRUSTED: value\n" },
+        { "        id: c007\n", "        id: unexpected\n" },
+        { "        id: c007\n", "" },
+        { "        id: c007\n", "        id: c007\n        id: c007\n" },
+        { "          BUSTER_CAMPAIGN_CASE: c007\n", "" },
+        { "          BUSTER_CAMPAIGN_CASE: c007\n", "          BUSTER_CAMPAIGN_CASE: c008\n" },
+        { "          BUSTER_CAMPAIGN_CASE: c007\n", "          BUSTER_CAMPAIGN_CASE: c007\n          BUSTER_CAMPAIGN_CASE: c007\n" },
+        { "          BUSTER_CAMPAIGN_CASE: c007\n", "          BUSTER_CAMPAIGN_CASE: c007\n          UNTRUSTED: value\n" },
         { "        shell: bash tools/ci/campaign-step.sh {0}\n", "        shell: bash\n" },
         { "        shell: bash tools/ci/campaign-step.sh {0}\n", "" },
         { "steps.campaign_begin.outputs.run == 'true' && matrix.block == 'machine'", "steps.campaign_begin.outputs.run != 'true' && matrix.block == 'machine'" },
         { "steps.campaign_begin.outputs.run == 'true' && matrix.block == 'machine'", "steps.campaign_begin.outputs.run == 'true' || matrix.block == 'machine'" },
         { "matrix.block == 'machine'", "matrix.block == 'unknown'" },
-        { "env.MEASURE == 'all' || contains(env.MEASURE, ',lexer,')", "" },
+        { "env.MEASURE == 'all' || contains(env.MEASURE, ',x86-disassembler,')", "" },
     };
     for (size_t i = 0; i < sizeof(workflow_mutants) / sizeof(workflow_mutants[0]); i += 1)
     {
         bool found = false;
-        Text mutant = changes_mutant(workflow, "      - name: Benchmark the C lexer on the repository sources", workflow_mutants[i].before, workflow_mutants[i].after, &found);
+        Text mutant = changes_mutant(workflow, "      - name: Benchmark x86-64 disassembly", workflow_mutants[i].before, workflow_mutants[i].after, &found);
         BenchPlan rejected;
         checks += 1;
         failed += !found || bench_plan(mutant, &selection, &rejected);
@@ -1135,7 +1074,7 @@ int main(int argc, char** argv)
         BenchPlan plan;
         valid = valid && read_file(selection_path, &selection_text) && read_file(workflow_path, &workflow);
         valid = valid && bench_selection(selection_text, strcmp(mode, "full") == 0, &selection) && bench_plan(workflow, &selection, &plan);
-        status = valid && bench_plan_write(&plan, &selection, directory, strcmp(mode, "compare") == 0) ? 0 : 2;
+        status = valid && bench_plan_write(&plan, &selection, directory) ? 0 : 2;
     }
     else if (valid && strcmp(command, "report") == 0 && mode != NULL && timing_path != NULL)
     {

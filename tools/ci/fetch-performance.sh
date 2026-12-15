@@ -5,8 +5,8 @@
 #   fetch-performance.sh COMMIT DIRECTORY DESTINATION
 #
 # DIRECTORY of buster-performance at the pinned COMMIT, checked out at DESTINATION/DIRECTORY as actions/checkout's sparse
-# checkout placed it (#2629): the measurement records a 9700X step reads (the branch-sizing harness, Tier 1's Lua
-# scripts), which no run fetches from GitHub again. Where BUSTER_CI_CACHE names a persistent directory (the 9700X's), a
+# checkout placed it (#2629): the measurement records a 9700X step reads (the branch-sizing harness, the build scenarios),
+# which no run fetches from GitHub again. Where BUSTER_CI_CACHE names a persistent directory (the 9700X's), a
 # bare mirror there holds each pinned commit, shallow, under refs/pinned/COMMIT; the checkout fetches the commit's
 # trees from the mirror and then DIRECTORY's files alone (a partial clone, sparse), through Git's pack protocol, which
 # checks every object's hash again. A mirror that lacks the commit or fails is fetched again from GitHub

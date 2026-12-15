@@ -39,64 +39,48 @@ head=$(printf '%040d' 1)
 base=$(printf '%040d' 2)
 harness=$(printf '%040d' 3)
 digest=$(printf '%064d' 4)
-corpus_digest=$(printf 'resource corpus/MANIFESTS.sha256\n' | sha256sum | cut -c 1-64)
 bundle="$work/stage/bundle"
 cmake_resource='toolchain/build-tools/cmake-4.4.3-ninja-1.13.2/share/cmake-4.4/Help/generator/Visual Studio 12 2013.rst'
 
 identity()
 {
-    local comparison=$1 placements=$2 tree=none toolchain_digest sysroot_digest
+    local comparison=$1 tree=none toolchain_digest sysroot_digest
     if [ "$comparison" != none ]; then tree=$comparison; fi
     toolchain_digest=$("$reader" tree-digest "$bundle/toolchain")
     sysroot_digest=$("$reader" tree-digest "$bundle/sysroot")
     {
-        printf 'format\tbuster-zen5-bundle-v1\nrepository\t1421805693\nrun\t42\nattempt\t1\n'
-        printf 'head\t%s\nhead_tree\t%s\nbase\t%s\nbase_tree\t%s\nplacements\t%s\n' "$head" "$head" "$comparison" "$tree" "$placements"
+        printf 'format\tbuster-zen5-bundle-v2\nrepository\t1421805693\nrun\t42\nattempt\t1\n'
+        printf 'head\t%s\nhead_tree\t%s\nbase\t%s\nbase_tree\t%s\n' "$head" "$head" "$comparison" "$tree"
         printf 'target\tznver5\nconfig\tRelease\nbake\tdeferred\n'
-        printf 'toolchain\t%s\nsysroot\t%s\nharness\t%s\nrecipe\t%s\ncorpus\t%s\n' "$toolchain_digest" "$sysroot_digest" "$harness" "$digest" "$corpus_digest"
+        printf 'toolchain\t%s\nsysroot\t%s\nharness\t%s\nrecipe\t%s\n' "$toolchain_digest" "$sysroot_digest" "$harness" "$digest"
     } > "$work/expected.tsv"
 }
 
 fixture()
 {
-    local comparison=${1:-none} placements=${2:-none} path side shift
+    local comparison=${1:-none} path
     rm -rf -- "$work/stage"
     mkdir -p "$bundle"
-    for path in head/src/buster/include/stddef.h head/src/buster/include/stdint.h head/src/buster/include/stdarg.h \
-        head/build/predefines.h records/head-configuration records/head-flags records/head-target records/head-link-inputs \
-        corpus/MANIFESTS.sha256 corpus/sqlite/sqlite3.c corpus/provenance/gnu17-pinned-predefines.txt corpus/headers/usr/include/stdlib.h \
-        toolchain/hosted-tools.lock "$cmake_resource" sysroot/usr/include/stdio.h inputs/c-testsuite/tests/single-exec/00001.c inputs/sqlite/src/main.c; do
+    for path in head/src/buster/compiler/host_isa.h records/head-configuration records/head-flags records/head-target records/head-link-inputs \
+        toolchain/hosted-tools.lock "$cmake_resource" sysroot/usr/include/stdio.h; do
         mkdir -p -- "$bundle/$(dirname -- "$path")"
         printf 'resource %s\n' "$path" > "$bundle/$path"
     done
-    mkdir -p "$bundle/harness/tier1" "$bundle/oracle/bin"
+    mkdir -p "$bundle/harness" "$bundle/head/build"
     printf '%s\n' "$harness" > "$bundle/harness/REVISION"
-    printf '%s\n' "$harness" > "$bundle/harness/tier1/REVISION"
-    printf '%s\n' "$head" > "$bundle/inputs/c-testsuite.REVISION"
-    printf '%s\n' "$head" > "$bundle/inputs/sqlite.REVISION"
     if [ "$comparison" != none ]; then
-        for path in base/src/buster/include/stddef.h base/src/buster/include/stdint.h base/src/buster/include/stdarg.h base/build/predefines.h records/base-configuration records/base-flags \
-            records/base-target records/base-link-inputs; do
+        for path in base/src/buster/compiler/host_isa.h records/base-configuration records/base-flags records/base-target records/base-link-inputs; do
             mkdir -p -- "$bundle/$(dirname -- "$path")"
             printf 'resource %s\n' "$path" > "$bundle/$path"
         done
+        mkdir -p "$bundle/base/build"
     fi
-    for path in head/build/compiler oracle/bin/oracle oracle/bin/loader; do
-        printf '#!/bin/sh\necho executed >> "${FIXTURE_EXECUTION:?}"\nexit 97\n' > "$bundle/$path"
-        chmod 0755 "$bundle/$path"
-    done
+    printf '#!/bin/sh\necho executed >> "${FIXTURE_EXECUTION:?}"\nexit 97\n' > "$bundle/head/build/compiler"
+    chmod 0755 "$bundle/head/build/compiler"
     if [ "$comparison" != none ]; then cp -p "$bundle/head/build/compiler" "$bundle/base/build/compiler"; fi
-    if [ "$placements" != none ]; then
-        shifts=(0 16 32 48)
-        if [ "$placements" = legacy ]; then shifts=(0 1088 2112 3136); fi
-        for side in head base; do
-            mkdir -p "$bundle/$side/build/placements"
-            for shift in "${shifts[@]}"; do cp -p "$bundle/head/build/compiler" "$bundle/$side/build/placements/compiler-$shift"; done
-        done
-    fi
     find "$bundle" -type d -exec chmod 0755 {} +
     find "$bundle" -type f ! -perm /111 -exec chmod 0644 {} +
-    identity "$comparison" "$placements"
+    identity "$comparison"
 }
 
 fresh()
@@ -147,12 +131,12 @@ reject 'symlink in arbitrary closure' "$reader" tree-digest "$work/closure-copy"
 pass
 
 for spec in 'run 43' 'attempt 2' "head $base" "head_tree $base" "harness $base" \
-    "toolchain $(printf '%064d' 5)" "sysroot $(printf '%064d' 5)" "recipe $(printf '%064d' 5)" "corpus $(printf '%064d' 5)"; do
+    "toolchain $(printf '%064d' 5)" "sysroot $(printf '%064d' 5)" "recipe $(printf '%064d' 5)"; do
     read -r key value <<< "$spec"
     awk -F '\t' -v OFS='\t' -v key="$key" -v value="$value" '{ if ($1 == key) $2 = value; print }' "$work/plain.tsv" > "$work/expected.tsv"
     reject "changed expected $key" "$reader" verify "$bundle" "$work/expected.tsv"
 done
-for spec in 'format other' 'repository 1' 'target native' 'config Debug' 'bake baked' 'placements checker' 'run 0' 'attempt 01' 'base invalid' 'head INVALID'; do
+for spec in 'format other' 'format buster-zen5-bundle-v1' 'repository 1' 'target native' 'config Debug' 'bake baked' 'run 0' 'attempt 01' 'base invalid' 'head INVALID'; do
     read -r key value <<< "$spec"
     awk -F '\t' -v OFS='\t' -v key="$key" -v value="$value" '{ if ($1 == key) $2 = value; print }' "$work/plain.tsv" > "$work/expected.tsv"
     reject "invalid identity $key=$value" "$reader" verify-identity "$work/expected.tsv"
@@ -176,7 +160,7 @@ fresh
 printf extra > "$bundle/extra"
 reject 'unlisted file' "$reader" verify "$bundle" "$work/expected.tsv"
 fresh
-rm "$bundle/head/src/buster/include/stddef.h"
+rm "$bundle/head/src/buster/compiler/host_isa.h"
 reject 'missing source resource' "$reader" verify "$bundle" "$work/expected.tsv"
 fresh
 chmod 0644 "$bundle/head/build/compiler"
@@ -188,8 +172,8 @@ fresh
 ln -s /etc/passwd "$bundle/link"
 reject 'symlink in tree' "$reader" verify "$bundle" "$work/expected.tsv"
 fresh
-rm "$bundle/head/src/buster/include/stddef.h"
-ln -s /etc/passwd "$bundle/head/src/buster/include/stddef.h"
+rm "$bundle/head/src/buster/compiler/host_isa.h"
+ln -s /etc/passwd "$bundle/head/src/buster/compiler/host_isa.h"
 reject 'symlink in required resource' "$reader" verify "$bundle" "$work/expected.tsv"
 fresh
 mkfifo "$bundle/pipe"
@@ -214,11 +198,9 @@ reject 'unrequested base even when resealed' "$reader" seal "$bundle" "$work/exp
 test ! -e "$bundle/files.tsv" && test ! -e "$bundle/identity.tsv" || fail 'failed seal left a publication'
 pass
 
-for resource in head/build/compiler head/src/buster/include/stddef.h head/src/buster/include/stdint.h head/src/buster/include/stdarg.h head/build/predefines.h records/head-configuration \
-    records/head-flags records/head-target records/head-link-inputs oracle/bin/oracle oracle/bin/loader corpus/MANIFESTS.sha256 \
-    corpus/sqlite/sqlite3.c corpus/provenance/gnu17-pinned-predefines.txt corpus/headers/usr/include/stdlib.h \
-    toolchain/hosted-tools.lock sysroot/usr/include/stdio.h harness/REVISION harness/tier1/REVISION inputs/c-testsuite.REVISION \
-    inputs/c-testsuite/tests/single-exec/00001.c inputs/sqlite.REVISION inputs/sqlite/src/main.c; do
+for resource in head/build/compiler head/src/buster/compiler/host_isa.h records/head-configuration \
+    records/head-flags records/head-target records/head-link-inputs \
+    toolchain/hosted-tools.lock sysroot/usr/include/stdio.h harness/REVISION; do
     fixture
     rm -- "$bundle/$resource"
     reject "resealed missing $resource" "$reader" seal "$bundle" "$work/expected.tsv"
@@ -228,32 +210,19 @@ fixture
 printf '%s\n' "$base" > "$bundle/harness/REVISION"
 reject 'harness revision differs from identity' "$reader" seal "$bundle" "$work/expected.tsv"
 fixture
-printf changed >> "$bundle/corpus/MANIFESTS.sha256"
-reject 'corpus digest differs from identity on reseal' "$reader" seal "$bundle" "$work/expected.tsv"
-fixture
-printf not-a-pin > "$bundle/inputs/c-testsuite.REVISION"
-reject 'malformed input revision' "$reader" seal "$bundle" "$work/expected.tsv"
-fixture
 printf changed >> "$bundle/toolchain/hosted-tools.lock"
 reject 'changed toolchain closure on reseal' "$reader" seal "$bundle" "$work/expected.tsv"
 fixture
 printf changed >> "$bundle/sysroot/usr/include/stdio.h"
 reject 'changed sysroot closure on reseal' "$reader" seal "$bundle" "$work/expected.tsv"
-for placements in none checker legacy; do
-    fixture "$base" "$placements"
-    accept "base with $placements placements" "$reader" seal "$bundle" "$work/expected.tsv"
-    accept "verify $placements placements" "$reader" verify "$bundle" "$work/expected.tsv"
-    if [ "$placements" != none ]; then
-        rm "$bundle/base/build/placements/compiler-0" "$bundle/files.tsv" "$bundle/identity.tsv"
-        reject "missing $placements placement on reseal" "$reader" seal "$bundle" "$work/expected.tsv"
-    fi
-done
-fixture "$base" none
-rm "$bundle/base/build/predefines.h"
-reject 'missing base predefines on reseal' "$reader" seal "$bundle" "$work/expected.tsv"
-fixture "$base" checker
-cp -p "$bundle/head/build/compiler" "$bundle/head/build/placements/compiler-99"
-reject 'extra placement' "$reader" seal "$bundle" "$work/expected.tsv"
+fixture "$base"
+accept "base seal" "$reader" seal "$bundle" "$work/expected.tsv"
+accept "verify base" "$reader" verify "$bundle" "$work/expected.tsv"
+rm "$bundle/base/build/compiler" "$bundle/files.tsv" "$bundle/identity.tsv"
+reject 'missing base compiler on reseal' "$reader" seal "$bundle" "$work/expected.tsv"
+fixture "$base"
+rm "$bundle/records/base-flags"
+reject 'missing base record on reseal' "$reader" seal "$bundle" "$work/expected.tsv"
 
 # Archive grammar is checked independently of extraction and the externally trusted
 # digest. These are validly written tar files that a producer bug could publish.
@@ -320,7 +289,7 @@ reject 'nonzero file padding' "$reader" archive "$work/padding.tar"
 reject 'nonzero file padding through a pipe' stream_archive "$work/padding.tar" "$(stat -c %s -- "$work/padding.tar")"
 
 # Public shell contract: immutable publication, independent run identity, closed
-# extraction and no execution of an incoming compiler/oracle on a hosted CPU.
+# extraction and no execution of an incoming compiler on a hosted CPU.
 command -v zstd > /dev/null || fail 'zstd is required for public pack/install fixtures'
 export RUNNER_TEMP="$work/temp" GITHUB_OUTPUT="$work/output" FIXTURE_EXECUTION="$work/executed"
 export GITHUB_REPOSITORY_ID=1421805693 GITHUB_RUN_ID=42 GITHUB_SHA="$head" BUSTER_BUNDLE_ATTEMPT=1 BUSTER_BUNDLE_BASE=none
@@ -348,7 +317,6 @@ reject 'another run' env GITHUB_RUN_ID=43 bash "$root/tools/ci/zen5-bundle.sh" i
 reject 'another attempt' env BUSTER_BUNDLE_ATTEMPT=2 bash "$root/tools/ci/zen5-bundle.sh" install "$work/product" "$archive_digest" "$identity_digest" "$work/refused"
 reject 'another head' env GITHUB_SHA="$base" bash "$root/tools/ci/zen5-bundle.sh" install "$work/product" "$archive_digest" "$identity_digest" "$work/refused"
 reject 'another base' env BUSTER_BUNDLE_BASE="$base" bash "$root/tools/ci/zen5-bundle.sh" install "$work/product" "$archive_digest" "$identity_digest" "$work/refused"
-reject 'another placement selection' env BUSTER_BUNDLE_CHECKER=true bash "$root/tools/ci/zen5-bundle.sh" install "$work/product" "$archive_digest" "$identity_digest" "$work/refused"
 mkdir "$work/no-space-bin"
 cat > "$work/no-space-bin/df" <<'DF'
 #!/bin/sh
@@ -359,7 +327,7 @@ reject 'install needs available space before expanding the archive' env PATH="$w
     bash "$root/tools/ci/zen5-bundle.sh" install "$work/product" "$archive_digest" "$identity_digest" "$work/refused"
 grep -q 'staging needs .* bytes including runner headroom' "$work/log" || fail 'installer did not report the space requirement'
 accept 'requested source can differ from workflow source' env GITHUB_SHA="$base" BUSTER_BUNDLE_HEAD="$head" \
-    BUSTER_BUNDLE_CHECKER=false bash "$root/tools/ci/zen5-bundle.sh" install "$work/product" "$archive_digest" "$identity_digest" "$work/requested"
+    bash "$root/tools/ci/zen5-bundle.sh" install "$work/product" "$archive_digest" "$identity_digest" "$work/requested"
 test ! -e "$work/refused" || fail 'failed consumer installed a tree'
 pass
 
@@ -380,22 +348,19 @@ reject 'replacement runtime manifest' bash "$root/tools/ci/zen5-bundle.sh" verif
     work="$work/shallow-regression"
     bundle="$work/stage/bundle"
     mkdir "$work"
-    fixture "$base" checker
+    fixture "$base"
     git init --quiet "$work/upstream"
     cp -a -- "$bundle/base/src" "$work/upstream/"
     git -C "$work/upstream" add src
     git -C "$work/upstream" -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -m base
     base=$(git -C "$work/upstream" rev-parse HEAD)
-    printf 'head resource\n' >> "$work/upstream/src/buster/include/stddef.h"
+    printf 'head resource\n' >> "$work/upstream/src/buster/compiler/host_isa.h"
     git -C "$work/upstream" -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet -am head
     head=$(git -C "$work/upstream" rev-parse HEAD)
     git clone --quiet --depth=1 "file://$work/upstream" "$work/shallow"
     ! git -C "$work/shallow" cat-file -e "$base^{commit}" 2>/dev/null || fail 'comparison present before the fixture fetch'
-    identity "$base" checker
+    identity "$base"
     sed -i "s/^head_tree.*/head_tree\t$(git -C "$work/upstream" rev-parse "$head^{tree}")/;s/^base_tree.*/base_tree\t$(git -C "$work/upstream" rev-parse "$base^{tree}")/" "$work/expected.tsv"
-    mkdir -p "$bundle/inputs/raddebugger/src/raddbg" "$bundle/harness/program-quality/docs/measurements/generated-programs-2039-2026-12-02"
-    touch "$bundle/inputs/raddebugger/src/raddbg/raddbg_main.c" "$bundle/harness/program-quality/docs/measurements/generated-programs-2039-2026-12-02/capture.c"
-    printf '%s\n' "$head" > "$bundle/inputs/raddebugger.REVISION"
     printf 'hosted_preparation_seconds\t1\n' > "$bundle/records/preparation.tsv"
     for side in head base; do printf 'passed\n' > "$bundle/records/$side-ownership"; done
     export GITHUB_SHA=$head BUSTER_BUNDLE_BASE=$base GITHUB_OUTPUT="$work/shallow-output"
