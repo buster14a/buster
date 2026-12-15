@@ -138,7 +138,6 @@ static void check_test_driver_linker(CheckTest* test, const char* clang, const c
         { { "-Wl,-z,lazy" }, "unsupported linker option '-z lazy'" },
         { { "-Wl,-z,norelro" }, "unsupported linker option '-z norelro'" },
         { { "-Xlinker", "-c" }, "unsupported linker option '-c'" },
-        { { "-Xlinker", "--version" }, "unsupported linker option '--version'" },
         { { "-Wl," }, "unsupported linker option ''" },
         { { "-Wl,--build-id," }, "unsupported linker option ''" },
         { { "-Wl" }, "missing argument to linker option '-Wl'" },
@@ -178,6 +177,16 @@ static void check_test_driver_linker(CheckTest* test, const char* clang, const c
                 free(text);
             }
         }
+    }
+    // -Xlinker --version is not refused (#5033): the identification probes' line prints and the link does not run.
+    {
+        const char* version_option[] = { "-Xlinker", "--version" };
+        char* text = NULL;
+        unlink(output);
+        const int version_status = check_test_driver_linker_command(executable, source, output, false, version_option, 2, &text);
+        check_test_expect(test, version_status == 0 && access(output, F_OK) != 0,
+                          "-Xlinker --version prints the version line and links nothing");
+        free(text);
     }
     // Every accepted fixed-output flag is exercised individually, rather than hidden behind another parse failure.
     static const char* const defaults[] = { "-Wl,--build-id", "-Wl,--eh-frame-hdr", "-Wl,--hash-style=gnu", "-Wl,-z,now",
