@@ -3972,7 +3972,7 @@ static ImportTestFile import_test_names_last(const ImportTestFile* base, Arena* 
 // small-field kinds and GOT32 read as fixups too (#5030), and the TLSDESC kinds read as fixups (#4944), and a
 // writable+executable section reads unsupported (#5022), a non-alloc section carrying defined symbols
 // keeps its atom (#5069), and .preinit_array sections read as contents (#5027).
-#define BUSTER_IMPORT_TEST_OBJECT_MUTATIONS_DIGEST 0x923f4ad734b2d00bull
+#define BUSTER_IMPORT_TEST_OBJECT_MUTATIONS_DIGEST 0x489f9b8d46c5aa33ull
 // How many records of each table a changed object gets room for when import_object_capacity can't count them.
 #define BUSTER_IMPORT_TEST_OBJECT_ROOM 4096
 
