@@ -526,10 +526,12 @@ static bool linker_options_parse(LinkerOptions* options, int count, char** argum
             value = arguments[*index];
         }
         const char* const address_text = section_start && value != NULL ? strchr(value, '=') : NULL;
+        // Where the address's digits begin: after --section-start's `.text=`, or -Ttext's whole value.
+        const char* const digits = address_text != NULL ? address_text + 1 : !section_start ? value : NULL;
         char* end = NULL;
-        const uint64_t address = address_text != NULL ? strtoull(address_text + 1, &end, 0) : value != NULL && !section_start ? strtoull(value, &end, 0) : 0;
+        const uint64_t address = digits != NULL ? strtoull(digits, &end, 0) : 0;
         const bool section_text = section_start && address_text != NULL && (size_t)(address_text - value) == 5 && memcmp(value, ".text", 5) == 0;
-        if (value == NULL || value[0] == 0 || end == NULL || end == address_text + 1 || *end != 0 || (section_start && !section_text))
+        if (value == NULL || value[0] == 0 || end == NULL || end == digits || *end != 0 || (section_start && !section_text))
         {
             options->error = argument;
             options->error_value = section_start && argument[15] != '=' ? value : NULL;
