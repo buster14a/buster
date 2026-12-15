@@ -45,8 +45,12 @@ typedef enum ForeignDriverTestFixture
     FOREIGN_DRIVER_TEST_LTO_FAT,
     FOREIGN_DRIVER_TEST_LTO_FAT_FUNCTION,
     FOREIGN_DRIVER_TEST_SCRIPT_SORT,
+    FOREIGN_DRIVER_TEST_AWX,
     FOREIGN_DRIVER_TEST_AT_LMA,
     FOREIGN_DRIVER_TEST_NOTE,
+    FOREIGN_DRIVER_TEST_TEXTREL,
+    FOREIGN_DRIVER_TEST_IFUNC_LIB,
+    FOREIGN_DRIVER_TEST_IFUNC_LIB_MAIN,
     FOREIGN_DRIVER_TEST_WARNING,
     FOREIGN_DRIVER_TEST_WARNING_CALLER,
     FOREIGN_DRIVER_TEST_EXECSTACK,
@@ -97,6 +101,11 @@ static const ForeignDriverTestSource foreign_driver_test_sources[FOREIGN_DRIVER_
                 ".section .hot.a,\"aw\",@progbits\n.p2align 3\n.globl hot_a\nhot_a:\n.quad 2\n"
                 ".section .note.GNU-stack,\"\",@progbits\n",
     },
+    // A writable+executable section (#5022): refused by name rather than placed read-only.
+    [FOREIGN_DRIVER_TEST_AWX] = {
+        .name = "fdriver_awx",
+        .text = ".section .wxsec,\"awx\",@progbits\n.globl wx_fn\nwx_fn:\n.long 0\n.section .note.GNU-stack,\"\",@progbits\n",
+    },
     // A script AT(LMA) probe (#5054): _start exits 42 iff its data byte is 65 and its bss byte 0.
     [FOREIGN_DRIVER_TEST_AT_LMA] = {
         .name = "fdriver_at_lma",
@@ -124,6 +133,25 @@ static const ForeignDriverTestSource foreign_driver_test_sources[FOREIGN_DRIVER_
                 ".section .note.GNU-stack,\"x\",@progbits\n",
     },
     // An allocated note's defined global (#4993): _start exits 42 iff its address resolves and reads back.
+    // A shared library whose entry calls a local and a hidden IFUNC (#5026): each resolver returns its real
+    // function (21), so lib_entry returns 42 through the IRELATIVE slots.
+    [FOREIGN_DRIVER_TEST_IFUNC_LIB] = {
+        .name = "fdriver_ifunc_lib",
+        .text = ".text\n.globl lib_entry\n.type lib_entry,@function\nlib_entry:\n"
+                "call local_ifunc\nmov %eax,%ecx\ncall hidden_ifunc\nadd %ecx,%eax\nret\n.size lib_entry,.-lib_entry\n"
+                ".type local_ifunc,@gnu_indirect_function\nlocal_ifunc:\nlea real1(%rip),%rax\nret\n"
+                "real1:\nmov $21,%eax\nret\n"
+                ".hidden hidden_ifunc\n.type hidden_ifunc,@gnu_indirect_function\nhidden_ifunc:\nlea real2(%rip),%rax\nret\n"
+                "real2:\nmov $21,%eax\nret\n"
+                ".section .note.GNU-stack,\"\",@progbits\n",
+    },
+    // A caller of the library's entry.
+    [FOREIGN_DRIVER_TEST_IFUNC_LIB_MAIN] = {
+        .name = "fdriver_ifunc_lib_main",
+        .text = ".section .text.start,\"ax\",@progbits\n.globl _start\n.type _start,@function\n_start:\n"
+                "call lib_entry\nmov %eax,%edi\nmov $60,%eax\nsyscall\n.size _start,.-_start\n"
+                ".section .note.GNU-stack,\"\",@progbits\n",
+    },
     // A .gnu.warning.myfn tied warning and a plain .gnu.warning (#5035), beside the symbol it warns about.
     [FOREIGN_DRIVER_TEST_WARNING] = {
         .name = "fdriver_warning",
@@ -249,6 +277,12 @@ static const ForeignDriverTestSource foreign_driver_test_sources[FOREIGN_DRIVER_
         .text = ".section .text.start,\"ax\",@progbits\n.globl _start\n.type _start,@function\n_start:\n"
                 "mov $1,%edi\nlea driver_note(%rip),%rax\ntest %rax,%rax\nje 1f\nmov 4(%rax),%edi\n1:\nmov $60,%eax\nsyscall\n.size _start,.-_start\n"
                 ".section .note.fdriver,\"a\",@note\n.globl driver_note\ndriver_note:\n.long 1\n.long 42\n.section .note.GNU-stack,\"\",@progbits\n",
+    },
+    // An ABS64 fixup in .text to its own data (#5034): refused in a shared link until -z notext takes it.
+    [FOREIGN_DRIVER_TEST_TEXTREL] = {
+        .name = "fdriver_textrel",
+        .text = ".text\n.globl driver_textrel\n.type driver_textrel,@function\ndriver_textrel:\n.quad driver_textdata\n"
+                ".section .data\n.globl driver_textdata\ndriver_textdata:\n.quad 5\n.section .note.GNU-stack,\"\",@progbits\n",
     },
     // --wrap's pair (#5034): _start exits with wrap(value) + value, the wrapper adding 100 to the real one.
     [FOREIGN_DRIVER_TEST_WRAP_MAIN] = {
@@ -2801,6 +2835,39 @@ static void foreign_driver_test_exit(ForeignTestTally* tally, const char* direct
     }
 }
 
+// Local and hidden IFUNCs in a shared library (#5026): stubs with IRELATIVE slots the loader applies, at every
+// lane count the conversion is driven with here (default and 3).
+static void foreign_driver_test_shared_ifunc(ForeignTestTally* tally, const char* directory, ForeignDriverTestFiles* files, Arena* arena)
+{
+    ForeignTestPath library;
+    ForeignTestPath output;
+    ForeignTestPath errors;
+    snprintf(library, sizeof(library), "%s/fdriver_ifunc_lib.so", directory);
+    snprintf(output, sizeof(output), "%s/fdriver_ifunc_lib.out", directory);
+    snprintf(errors, sizeof(errors), "%s/fdriver_ifunc_lib.err", directory);
+    char* build[] = {
+        (char*)"/proc/self/exe",
+        (char*)"link-foreign",
+        (char*)"-shared",
+        files->objects[FOREIGN_DRIVER_TEST_IFUNC_LIB],
+        (char*)"-o",
+        library,
+        0,
+    };
+    foreign_test_expect(tally, object_test_run(build, output, errors) == 0, "link a shared library with local and hidden IFUNCs", 0);
+    for (uint32_t lanes = 0; lanes < 2; lanes += 1)
+    {
+        char* arguments[] = {
+            (char*)"-pie",
+            (char*)"--lanes",
+            lanes == 0 ? (char*)"1" : (char*)"3",
+            files->objects[FOREIGN_DRIVER_TEST_IFUNC_LIB_MAIN],
+            library,
+        };
+        foreign_driver_test_invoke(tally, directory, lanes == 0 ? "shared_ifunc_1" : "shared_ifunc_3", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+    }
+}
+
 // .gnu.warning sections (#5035): a tied warning prints once at its reference, a plain one on load, and
 // --fatal-warnings fails the link after printing, writing nothing.
 static void foreign_driver_test_warnings(ForeignTestTally* tally, const char* directory, ForeignDriverTestFiles* files, Arena* arena)
@@ -4306,6 +4373,27 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
         }
     }
     {
+        // --require-defined (#5034): a defined name links, an absent one is refused by name after the
+        // resolution, as GNU ld words it; --undefined-version is taken without effect.
+        char* defined_arguments[] = {
+            (char*)"-static",
+            files->objects[FOREIGN_DRIVER_TEST_START],
+            (char*)"--require-defined=_start",
+            (char*)"--undefined-version",
+        };
+        foreign_driver_test_invoke(tally, directory, "require_defined", "-o", defined_arguments, BUSTER_ARRAY_LENGTH(defined_arguments), true, 42, arena);
+        char* missing_arguments[] = {
+            (char*)"-static",
+            files->objects[FOREIGN_DRIVER_TEST_START],
+            (char*)"--require-defined",
+            (char*)"driver_nosuch",
+        };
+        const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "require_defined_missing", missing_arguments,
+                                                                  BUSTER_ARRAY_LENGTH(missing_arguments), arena);
+        foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "required symbol `driver_nosuch' not defined"),
+                            "--require-defined refuses an undefined name by name", diagnostic.pointer);
+    }
+    {
         // -Map/--cref (#5034): the map file carries the memory configuration, the output sections with
         // their input sections, and driver_pick's cross-reference lines (defined in FIRST, called by CALL).
         ForeignTestPath map_path;
@@ -4326,6 +4414,62 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                                          foreign_driver_test_contains(map, "fdriver_first") && foreign_driver_test_contains(map, "Cross Reference Table") &&
                                          foreign_driver_test_contains(map, "driver_pick"),
                             "the map file carries sections, inputs and the cref table", map.pointer);
+    }
+    {
+        // A writable+executable section is refused naming the section and its input (#5022), never
+        // placed where its write flag is lost.
+        char* arguments[] = {
+            (char*)"-static",
+            files->objects[FOREIGN_DRIVER_TEST_START],
+            files->objects[FOREIGN_DRIVER_TEST_AWX],
+        };
+        const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "awx_refused", arguments, BUSTER_ARRAY_LENGTH(arguments), arena);
+        foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "section .wxsec in") &&
+                                         foreign_driver_test_contains(diagnostic, "is writable and executable (\"awx\")") &&
+                                         foreign_driver_test_contains(diagnostic, "fdriver_awx"),
+                            "an awx section is refused naming the section and its input", diagnostic.pointer);
+    }
+    {
+        // Named version nodes write .gnu.version_d (#5025): driver_pick exports at VER_1 (index 2)
+        // in a PIE's .dynsym, with the section present.
+        ForeignTestPath named_script;
+        snprintf(named_script, sizeof(named_script), "%s/fdriver_verdef.ld", directory);
+        const bool written = foreign_test_write(named_script, "VER_1 { global: driver_pick; };\n", 32);
+        foreign_test_expect(tally, written, "write verdef script fixture", 0);
+        if (written)
+        {
+            char* arguments[] = {
+                (char*)"-pie",
+                (char*)"-E",
+                (char*)"-dynamic-linker",
+                interpreter.pointer,
+                files->objects[FOREIGN_DRIVER_TEST_START],
+                files->objects[FOREIGN_DRIVER_TEST_FIRST],
+                (char*)"--version-script",
+                named_script,
+            };
+            const String8 bytes = foreign_driver_test_invoke(tally, directory, "verdef_nodes", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+            bool placed = false;
+            if (bytes.pointer != 0 && bytes.length >= sizeof(Elf64_Ehdr))
+            {
+                Elf64_Ehdr header;
+                memcpy(&header, bytes.pointer, sizeof(header));
+                placed = memcmp(header.e_ident, ELFMAG, SELFMAG) == 0 &&
+                         header.e_phoff + (uint64_t)header.e_phnum * sizeof(Elf64_Phdr) <= bytes.length && header.e_shoff != 0;
+                // The section name is in .shstrtab and the node name in .dynstr: both strings present.
+                const char* verdef_name = ".gnu.version_d";
+                const char* node_name = "VER_1";
+                bool found_section = false;
+                bool found_node = false;
+                for (uint64_t at = 0; at + 14 <= bytes.length && !(found_section && found_node); at += 1)
+                {
+                    found_section = found_section || memcmp(bytes.pointer + at, verdef_name, 14) == 0;
+                    found_node = found_node || memcmp(bytes.pointer + at, node_name, 5) == 0;
+                }
+                placed = placed && found_section && found_node && foreign_driver_test_dynamic_exported(bytes, "driver_pick");
+            }
+            foreign_test_expect(tally, placed, "a named version node writes .gnu.version_d and exports at its version", "verdef_nodes");
+        }
     }
     {
         // --sysroot (#4983): a script's absolute member resolves under the sysroot directory, which here is
@@ -5370,6 +5514,22 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                             "a malformed max-page-size is refused", diagnostic.pointer);
     }
     {
+        // --compress-debug-sections (#5034): =none is the output already; =zlib is refused by name (no
+        // compressor in tree to write it with).
+        char* arguments[] = {
+            (char*)"--compress-debug-sections=none",
+            files->objects[FOREIGN_DRIVER_TEST_START],
+        };
+        foreign_driver_test_invoke(tally, directory, "compress_debug_none", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+        char* refused[] = {
+            (char*)"--compress-debug-sections=zlib",
+            files->objects[FOREIGN_DRIVER_TEST_START],
+        };
+        const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "compress_debug_zlib", refused, BUSTER_ARRAY_LENGTH(refused), arena);
+        foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "unsupported linker option '--compress-debug-sections=zlib'"),
+                            "--compress-debug-sections=zlib is refused by name", diagnostic.pointer);
+    }
+    {
         // --sysroot (#5046): -L=/opt/libs and -L$SYSROOT/opt/libs search under the sysroot, and a script
         // inside it resolves its absolute member there too.
         char sysroot[BUSTER_FOREIGN_TEST_PATH_BYTES];
@@ -5558,6 +5718,75 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
         const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "wrap_absent", unwrapped, BUSTER_ARRAY_LENGTH(unwrapped), arena);
         foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "undefined symbol: __real_driver_wrapped"),
                             "without --wrap the __real_ reference is undefined", diagnostic.pointer);
+    }
+    {
+        // -z notext (#5034): a shared link refuses the fixture's ABS64 text relocation until -z notext takes
+        // it as DT_TEXTREL; -z text last restores the refusal.
+        char* refused[] = {
+            (char*)"-shared",
+            files->objects[FOREIGN_DRIVER_TEST_TEXTREL],
+        };
+        const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "textrel_refused", refused, BUSTER_ARRAY_LENGTH(refused), arena);
+        foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "text relocation"),
+                            "a shared link refuses a text relocation by default", diagnostic.pointer);
+        char* restored[] = {
+            (char*)"-shared",
+            (char*)"-z",
+            (char*)"notext",
+            (char*)"-z",
+            (char*)"text",
+            files->objects[FOREIGN_DRIVER_TEST_TEXTREL],
+        };
+        const String8 restored_diagnostic = foreign_driver_test_diagnostic(tally, directory, "textrel_restored", restored, BUSTER_ARRAY_LENGTH(restored), arena);
+        foreign_test_expect(tally, foreign_driver_test_contains(restored_diagnostic, "text relocation"),
+                            "-z text after -z notext refuses again (last wins)", restored_diagnostic.pointer);
+        ForeignTestPath library;
+        ForeignTestPath output;
+        ForeignTestPath errors;
+        snprintf(library, sizeof(library), "%s/fdriver_textrel.so", directory);
+        snprintf(output, sizeof(output), "%s/fdriver_textrel.out", directory);
+        snprintf(errors, sizeof(errors), "%s/fdriver_textrel.err", directory);
+        char* arguments[] = {
+            (char*)"/proc/self/exe",
+            (char*)"link-foreign",
+            (char*)"-shared",
+            (char*)"-z",
+            (char*)"notext",
+            (char*)"-o",
+            library,
+            files->objects[FOREIGN_DRIVER_TEST_TEXTREL],
+            0,
+        };
+        const bool linked = object_test_run(arguments, output, errors) == 0;
+        const String8 bytes = linked ? foreign_test_read(arena, library) : (String8){ 0 };
+        const DynamicTestImage image = dynamic_test_image(bytes);
+        uint64_t value = 0;
+        foreign_test_expect(tally, linked && image.valid && dynamic_test_tag(&image, DT_TEXTREL, &value),
+                            "-z notext links the text relocation with DT_TEXTREL", "textrel_notext");
+    }
+    {
+        // --no-eh-frame-hdr (#5034): no .eh_frame_hdr section with it, one without; --eh-frame-hdr last wins.
+        char* plain[] = { files->objects[FOREIGN_DRIVER_TEST_START] };
+        const String8 with_hdr = foreign_driver_test_invoke(tally, directory, "eh_frame_hdr_default", "-o", plain, BUSTER_ARRAY_LENGTH(plain), true, 42, arena);
+        char* suppressed[] = {
+            (char*)"--no-eh-frame-hdr",
+            files->objects[FOREIGN_DRIVER_TEST_START],
+        };
+        const String8 without_hdr = foreign_driver_test_invoke(tally, directory, "eh_frame_hdr_suppressed", "-o", suppressed, BUSTER_ARRAY_LENGTH(suppressed), true, 42, arena);
+        char* restored[] = {
+            (char*)"--no-eh-frame-hdr",
+            (char*)"--eh-frame-hdr",
+            files->objects[FOREIGN_DRIVER_TEST_START],
+        };
+        const String8 restored_hdr = foreign_driver_test_invoke(tally, directory, "eh_frame_hdr_restored", "-o", restored, BUSTER_ARRAY_LENGTH(restored), true, 42, arena);
+        const ExecutableTestImage plain_image = executable_test_image_of(with_hdr, ET_EXEC);
+        const ExecutableTestImage suppressed_image = executable_test_image_of(without_hdr, ET_EXEC);
+        const ExecutableTestImage restored_image = executable_test_image_of(restored_hdr, ET_EXEC);
+        foreign_test_expect(tally,
+                            plain_image.valid && executable_test_section(&plain_image, ".eh_frame_hdr") != 0 &&
+                                suppressed_image.valid && executable_test_section(&suppressed_image, ".eh_frame_hdr") == 0 &&
+                                restored_image.valid && executable_test_section(&restored_image, ".eh_frame_hdr") != 0,
+                            "--no-eh-frame-hdr suppresses .eh_frame_hdr, --eh-frame-hdr last restores it", "eh_frame_hdr");
     }
     {
         // -b binary (#5034): the blob is embedded as a synthetic object whose _binary_ symbols carry its
@@ -5974,6 +6203,7 @@ static bool foreign_driver_test(const char* directory, Arena* arena, bool cross_
         foreign_driver_test_exit(&tally, directory, &files, arena);
         foreign_driver_test_strings(&tally, directory, &files, arena);
         foreign_driver_test_dynamic(&tally, directory, &files, arena, system, runtime.loader_path);
+        foreign_driver_test_shared_ifunc(&tally, directory, &files, arena);
         foreign_driver_test_warnings(&tally, directory, &files, arena);
         foreign_driver_test_single_dash(&tally, directory, &files, arena);
         foreign_driver_test_build_id(&tally, directory, &files, arena);
