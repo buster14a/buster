@@ -2400,7 +2400,7 @@ static const char* foreign_driver_executable_cause_name(ExecutableCause cause)
         "atom too large", "atom alignment", "array entry", "unsupported atom class", "ordered atom placement", "far atom", "atom sizes overflow", "far symbol", "far GOT target without a slot",
         "image too large", "TLS block too large", "section names too large", "unwind atom too large", "unwind atom malformed", "unwind range",
         "entry undefined", "entry not code", "unsupported version", "debug information", "debug symbol", "symbol table", "TLS call", "TLS section",
-        "string table", "bound section", "text relocation", "absolute 32-bit relocation", "dynamic relocation", "relocation to address 0", "absolute relocation", "shared-library relocation",
+        "string table", "bound section", "emit-relocs relocation", "text relocation", "absolute 32-bit relocation", "dynamic relocation", "relocation to address 0", "absolute relocation", "shared-library relocation",
         "absolute 8/16-bit relocation",
     };
     return (uint32_t)cause < BUSTER_ARRAY_LENGTH(names) ? names[cause] : "unknown cause";
@@ -2995,6 +2995,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
                 .stack_size = driver.linker.stack_size,
                 .noseparate_code = driver.linker.separate_code == 2,
                 .orphan_handling = driver.linker.orphan_handling,
+                .emit_relocs = driver.linker.emit_relocs,
                 // The atoms' bytes are the inputs' private mappings: staged, a chunk is patched in a lane's buffer
                 // rather than in pages that each write would copy.
                 .stage = true,
