@@ -44,31 +44,37 @@
 #define BUSTER_WF_PRESERVE_MOST __attribute__((noinline, preserve_most))
 #define BUSTER_WF_PRESERVE_WARM __attribute__((noinline, preserve_most, section(".text.wf_warm_be")))
 #define BUSTER_WF_PRESERVE_WARM_HEAD __attribute__((noinline, preserve_most, aligned(4096), section(".text.wf_warm_be")))
-#define BUSTER_WF_PRESERVE_WARM_OZ __attribute__((noinline, preserve_most, minsize, section(".text.wf_warm_be")))
+#define BUSTER_WF_PRESERVE_WARM_OZ __attribute__((noinline, minsize, section(".text.wf_warm_be")))
+#define BUSTER_WF_PRESERVE_WARM_PM __attribute__((noinline, preserve_most, minsize, section(".text.wf_warm_be")))
 #define BUSTER_WF_PRESERVE_WARM_FE __attribute__((noinline, preserve_most, section(".text.wf_warm_fe")))
-#define BUSTER_WF_PRESERVE_COLD __attribute__((noinline, cold, preserve_most))
+#define BUSTER_WF_PRESERVE_COLD __attribute__((noinline, cold, preserve_most, minsize))
 #define BUSTER_WF_PRESERVE_COLD_OZ __attribute__((noinline, cold, preserve_most, minsize))
+#define BUSTER_WF_COLD_OZ __attribute__((noinline, cold, minsize))
 #define BUSTER_WF_PRESERVE_FE_COLD __attribute__((noinline, cold, preserve_most, section(".text.wf_cold")))
-#define BUSTER_WF_HOT_BE_PM __attribute__((noinline, aligned(64), section(".text.wf_hot_be")))
+#define BUSTER_WF_HOT_BE_PM __attribute__((noinline, minsize, aligned(64), section(".text.wf_hot_be")))
+#define BUSTER_WF_HOT_BE_PM_CC __attribute__((noinline, minsize, aligned(64), section(".text.wf_hot_be")))
 #define BUSTER_WF_WARM_OZ __attribute__((noinline, minsize, section(".text.wf_warm_be")))
 #else
 #define BUSTER_WF_PRESERVE_MOST __attribute__((noinline))
 #define BUSTER_WF_PRESERVE_WARM __attribute__((noinline, section(".text.wf_warm_be")))
 #define BUSTER_WF_PRESERVE_WARM_HEAD __attribute__((noinline, aligned(4096), section(".text.wf_warm_be")))
 #define BUSTER_WF_PRESERVE_WARM_OZ __attribute__((noinline, section(".text.wf_warm_be")))
+#define BUSTER_WF_PRESERVE_WARM_PM __attribute__((noinline, section(".text.wf_warm_be")))
 #define BUSTER_WF_PRESERVE_WARM_FE __attribute__((noinline, section(".text.wf_warm_fe")))
 #define BUSTER_WF_PRESERVE_COLD __attribute__((noinline, cold))
 #define BUSTER_WF_PRESERVE_COLD_OZ __attribute__((noinline, cold))
+#define BUSTER_WF_COLD_OZ __attribute__((noinline, cold))
 #define BUSTER_WF_PRESERVE_FE_COLD __attribute__((noinline, cold, section(".text.wf_cold")))
 #define BUSTER_WF_HOT_BE_PM __attribute__((noinline, aligned(64), section(".text.wf_hot_be")))
+#define BUSTER_WF_HOT_BE_PM_CC __attribute__((noinline, aligned(64), section(".text.wf_hot_be")))
 #define BUSTER_WF_WARM_OZ __attribute__((noinline, section(".text.wf_warm_be")))
 #endif
 #define BUSTER_WF_WARM __attribute__((noinline, section(".text.wf_warm_be")))
 #define BUSTER_WF_WARM_FE __attribute__((noinline, section(".text.wf_warm_fe")))
 #define BUSTER_WF_COLD __attribute__((noinline, cold))
 #define BUSTER_WF_HOT_FE __attribute__((noinline, aligned(64), section(".text.wf_hot_fe")))
-#define BUSTER_WF_HOT_BE __attribute__((noinline, aligned(64), section(".text.wf_hot_be")))
-#define BUSTER_WF_HOT_BE_HEAD __attribute__((noinline, aligned(4096), section(".text.wf_hot_be")))
+#define BUSTER_WF_HOT_BE __attribute__((noinline, minsize, aligned(64), section(".text.wf_hot_be")))
+#define BUSTER_WF_HOT_BE_HEAD __attribute__((noinline, minsize, aligned(4096), section(".text.wf_hot_be")))
 #define BUSTER_WF_HOT_ENC __attribute__((noinline, aligned(4096), section(".text.wf_hot_enc")))
 #define BUSTER_WF_WARM_BE_HEAD __attribute__((noinline, aligned(4096), section(".text.wf_warm_be")))
 
@@ -93,8 +99,8 @@
 #define BUSTER_WF_BLOOM_WORDS 2048u
 #define BUSTER_WF_BLOOM_MASK ((BUSTER_WF_BLOOM_WORDS * 64u) - 1u)
 
-// 16 KB L1D direct-mapped struct-member cache (1024 * 16 B) + 512 KB 4-way L2 backing store (32,768 slots).
-#define BUSTER_WF_MEMB_L1_SHIFT 10u
+// 64 KB L2-resident direct-mapped struct-member cache (4096 * 16 B) + 512 KB 4-way L2 backing store (32,768 slots).
+#define BUSTER_WF_MEMB_L1_SHIFT 12u
 #define BUSTER_WF_MEMB_L1_SIZE (1u << BUSTER_WF_MEMB_L1_SHIFT)
 #define BUSTER_WF_MEMB_SHIFT 13u
 #define BUSTER_WF_MEMB_SETS (1u << BUSTER_WF_MEMB_SHIFT)
@@ -1314,29 +1320,9 @@ struct WfStreamInit
     WfInitFrame st[16];
 };
 
-typedef struct WfExprFrame WfExprFrame;
-struct WfExprFrame
-{
-    WfVal vstack[32];
-    uint32_t ostack[32];
-    uint32_t cast_tys[16];
-} __attribute__((aligned(64)));
-
-// A tile-local reference to an integer expression and its unencoded micro-ops.
-typedef struct WfIntExpr WfIntExpr;
-struct WfIntExpr
-{
-    WfVal result;
-    WfBind bindings[4];
-    uint32_t ids[4];
-    uint32_t gen;
-    uint32_t start;
-    uint16_t len;
-    uint16_t first;
-    uint16_t count;
-    uint8_t dst;
-    uint8_t nids;
-};
+// Flat engine-resident expression stacks (eliminates 768 B per-call frames and shrinks L1D working set!).
+#define BUSTER_WF_EXPR_STACK_CAP 512u
+#define BUSTER_WF_CAST_STACK_CAP 128u
 
 // Whole-compiler persistent state (all large buffers live in WfSlab; hot ring stays in L1D).
 typedef struct WfEngine WfEngine;
@@ -1344,7 +1330,8 @@ struct WfEngine
 {
     // 64-byte L1D hot header (offset 0..63 -> 0-byte / 1-byte disp8 addressing across ALL hot kernels!)
     uint32_t mop_count;
-    uint32_t expr_depth;
+    uint16_t expr_stk_top;
+    uint16_t expr_cast_top;
     WfTile* tile;
     WfBind* binds;
     WfMemberCache* member_l1;
@@ -1358,10 +1345,21 @@ struct WfEngine
     int32_t fn_next_slot;
     WfT1Set* t1_sets;
 
-    // 64 KB AoS MicroOp ring starting at offset +0x40 (1-byte disp8, single 8-byte store per micro-op!) + L1D expr/control frames
+    // 64 KB AoS MicroOp ring starting at offset +0x40 (1-byte disp8, single 8-byte store per micro-op!) + L1D expr/control stacks
     uint64_t mops[BUSTER_WF_MOP_RING_CAP + 16u] __attribute__((aligned(64)));
-#define BUSTER_WF_MAX_EXPR_DEPTH 32u
-    WfExprFrame expr_frames[BUSTER_WF_MAX_EXPR_DEPTH] __attribute__((aligned(64)));
+    WfVal expr_vstk[BUSTER_WF_EXPR_STACK_CAP] __attribute__((aligned(64)));
+    uint32_t expr_ostk[BUSTER_WF_EXPR_STACK_CAP] __attribute__((aligned(64)));
+    uint32_t expr_cast_tys[BUSTER_WF_CAST_STACK_CAP] __attribute__((aligned(64)));
+    uint64_t expr_io[6];
+    uint32_t expr_end;
+    uint32_t expr_cond_false_lbl;
+    const uint8_t* tok_kind;
+    const uint32_t* tok_data;
+    uint32_t expr_outer_live;
+    uint32_t expr_ol_top;
+    uint32_t expr_ol_stk[32];
+    uint32_t call_leaf_top;
+    WfVal call_leaf_vals[128];
     uint64_t fn_at_bloom;
     uint32_t addr_taken_ids[64];
     uint32_t param_ids[6];
@@ -1401,9 +1399,23 @@ struct WfEngine
     uint32_t switch_case_count;
     WfSwitchFrame switch_stack[16];
     uint32_t switch_depth;
-    uint64_t expr_sc_meta[BUSTER_WF_MAX_EXPR_DEPTH][32];
+    uint64_t expr_sc_meta[BUSTER_WF_EXPR_STACK_CAP] __attribute__((aligned(64)));
     uint32_t param_ids_ext[BUSTER_WF_MAX_PARAMS];
     uint32_t param_types_ext[BUSTER_WF_MAX_PARAMS];
+    uint32_t qfn_count;
+    uint32_t qfn_pused;
+    struct
+    {
+        uint32_t name_id;
+        uint32_t ret_ty;
+        uint32_t fn_flags;
+        uint32_t body_start;
+        uint32_t body_end;
+        uint32_t p_off;
+        uint32_t nparams;
+    } qfn[128];
+    uint32_t qfn_pids[768];
+    uint32_t qfn_ptys[768];
     bool fn_is_variadic;
     bool fn_is_main;
     uint8_t fn_n_gp_params;
@@ -1743,13 +1755,10 @@ struct WfEngine
     uint32_t vfs_hole_start;
     uint32_t vfs_hole_end;
     uint64_t vfs_inc_print;
-
-    uint32_t int_expr_valid;
-    uint32_t int_expr_misses;
-    WfIntExpr int_expr[32];
 };
 
-static inline void wf_set_ident_sym_idx(WfEngine* eng, uint32_t id, uint32_t sym_idx)
+BUSTER_WF_WARM_OZ
+static void wf_set_ident_sym_idx(WfEngine* eng, uint32_t id, uint32_t sym_idx)
 {
     if (eng->ident_sym_idx[id] == 0u && sym_idx != 0u)
     {
@@ -1769,7 +1778,8 @@ static inline void wf_set_tag_struct_id(WfEngine* eng, uint32_t tid, uint32_t va
     eng->tag_struct_id[tid] = val;
 }
 
-static inline void wf_set_bind(WfEngine* eng, uint32_t id, WfBind val)
+BUSTER_WF_WARM_OZ
+static void wf_set_bind(WfEngine* eng, uint32_t id, WfBind val)
 {
     if (eng->binds[id] == 0u && val != 0u)
     {
@@ -1779,7 +1789,8 @@ static inline void wf_set_bind(WfEngine* eng, uint32_t id, WfBind val)
     eng->binds[id] = val;
 }
 
-static inline void wf_set_ty_extra(WfEngine* eng, uint32_t id, uint8_t val)
+BUSTER_WF_WARM_OZ
+static void wf_set_ty_extra(WfEngine* eng, uint32_t id, uint8_t val)
 {
     if (__builtin_expect(val != 0u && eng->ident_ty_extra[id] == 0u, 0))
     {
@@ -2310,7 +2321,7 @@ static void wf_fail_cold(WfEngine* eng, const char* reason)
     }
 }
 
-static inline uint32_t wf_fn_sig_param_type(const WfEngine* eng, const WfFnSig* sig, uint32_t idx)
+static inline __attribute__((always_inline)) uint32_t wf_fn_sig_param_type(const WfEngine* eng, const WfFnSig* sig, uint32_t idx)
 {
     if (__builtin_expect(idx < BUSTER_WF_SIG_INLINE_PARAMS, 1))
     {

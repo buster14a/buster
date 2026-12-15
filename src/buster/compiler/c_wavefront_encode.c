@@ -599,7 +599,7 @@ static inline __attribute__((always_inline)) void wf_emit_mop_fast(WfEngine* eng
     eng->mop_count = c + 1u;
 }
 
-static inline void wf_maybe_flush_mops(WfEngine* eng)
+static inline __attribute__((always_inline)) void wf_maybe_flush_mops(WfEngine* eng)
 {
     if (__builtin_expect(eng->mop_count >= BUSTER_WF_MOP_FLUSH_AT, 0))
     {
@@ -654,8 +654,8 @@ static inline __attribute__((always_inline)) void wf_emit_raw_u64(WfEngine* eng,
     }
 }
 
-// Zero-flush inline raw emitter (movabs, SSE2 FP, rep movsb, x87, etc.) -> preserves full 1024-mop AVX-512 batching!
-BUSTER_WF_PRESERVE_WARM
+// Zero-flush inline raw emitter (movabs, SSE2 FP, rep movsb, x87, etc.) -> cold .text.unlikely (C17 cold helpers only).
+BUSTER_WF_PRESERVE_COLD_OZ
 static void wf_emit_raw_cold(WfEngine* eng, const uint8_t* bytes, uint32_t n)
 {
     if (n == 0u) return;
@@ -685,7 +685,7 @@ static void wf_emit_raw_cold(WfEngine* eng, const uint8_t* bytes, uint32_t n)
     wf_maybe_flush_mops(eng);
 }
 
-BUSTER_WF_PRESERVE_WARM
+BUSTER_WF_PRESERVE_COLD_OZ
 static void wf_emit_raw_reloc_cold(WfEngine* eng, const uint8_t* bytes, uint32_t n, uint32_t disp_off, uint32_t sym_idx, int32_t addend, uint32_t rtype)
 {
     wf_encode_flush(eng);
