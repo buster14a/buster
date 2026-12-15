@@ -309,15 +309,6 @@ static __attribute__((unused)) void main_x86_test_interfaces(void)
     (void)&branch_sizing_chain;
 }
 
-#if BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER)
-// The driver's unit reads the encoder's tests for test-x86-semantics' printer; the x86 unit checks the generator's real
-// callers.
-static __attribute__((unused)) void main_encoder_test_interfaces(void)
-{
-    (void)&x86_random_instruction;
-}
-#endif
-
 #if !BUSTER_IN_UNIT(BUSTER_UNIT_ASSEMBLER)
 // The assembler's tests supply the record path's callers (its round trip and its own tests): the assembler's unit
 // checks them with unused warnings on.

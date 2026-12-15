@@ -137,7 +137,7 @@ static bool arena_test_reservation_allowed(uint64_t bytes);
 // between __bss_start and _end, so arena_static_base_pages advises it too. Each object starts on a cache line: the
 // atomics that workers update (arena_regions, arena_medium_splits and arena_warm) share no line with another object.
 // Only the driver and checker units' production state belongs here, not standalone modules' or tests' other copies.
-#if defined(BUSTER_HOST_STATIC) && BUSTER_HOST_STATIC && defined(BUSTER_UNIT) && (BUSTER_UNIT == BUSTER_UNIT_DRIVER || BUSTER_UNIT == BUSTER_UNIT_CHECKER)
+#if defined(BUSTER_HOST_STATIC) && BUSTER_HOST_STATIC && defined(BUSTER_UNIT) && (BUSTER_UNIT == BUSTER_UNIT_DRIVER)
 #define BUSTER_START_DATA __attribute__((section(".bss.buster_start"), aligned(64)))
 #else
 #define BUSTER_START_DATA
