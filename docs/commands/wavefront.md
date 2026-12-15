@@ -90,6 +90,10 @@ profile. The entire 5 GB/s budget at 5.3 GHz is about 10.1 million cycles.
     from 16 through 80 must each produce the default object's bytes.
   - `tiles.c`: literals of up to five pieces at every column, at every tile target from 16 to 80. A lexing
     round must not end inside a literal, and each object must equal the default target's.
+  - `pp_tmpl.c`: C17 preprocessor bytecode template, redefinition invalidation (`pdep` dedup and `>272`
+    overflow fallback), dynamic `__LINE__` pasting, Tag-7 SIMD burst, Tag-8 fast patching, hoisted
+    object/function X-list streaming, hideset disjointness, `#exp` spacing, and `__COUNTER__` exactness,
+    verified at every tile target from 16 to 80.
 
   ```sh
   tests/wavefront/values/check.sh build/buster-wf-cc

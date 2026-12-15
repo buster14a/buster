@@ -1008,6 +1008,7 @@ enum WfMacroKind
 #define BUSTER_WF_PP_NO_EXPAND 0x02u
 #define BUSTER_WF_PP_PARAM_STR 0x04u
 #define BUSTER_WF_PP_PARAM_RAW 0x08u
+#define BUSTER_WF_PP_PARAM_STR_EXP 0x10u
 
 #define BUSTER_WF_MAX_DYN_LINE 1024u
 #define BUSTER_WF_MAX_INC_DEPTH 64u
@@ -1339,6 +1340,43 @@ struct WfStreamInit
 // Flat engine-resident expression stacks (eliminates 768 B per-call frames and shrinks L1D working set!).
 #define BUSTER_WF_EXPR_STACK_CAP 512u
 #define BUSTER_WF_CAST_STACK_CAP 128u
+
+typedef struct WfFlatTok WfFlatTok;
+struct WfFlatTok
+{
+    uint8_t kind;
+    uint8_t len;
+    uint8_t flags;
+    uint8_t pad;
+    uint32_t hs_mask;
+    uint32_t data;
+};
+
+typedef struct WfPhase2State WfPhase2State;
+struct WfPhase2State
+{
+    uint32_t start_count;
+    uint32_t src_base;
+    uint32_t count;
+    uint32_t out_n;
+    uint32_t dl_cursor;
+    uint32_t last_soff;
+    uint32_t defer_stk_cnt;
+    uint32_t defer_raw_pos;
+    uint32_t half;
+    uint32_t seg_cap;
+    uint32_t saved_cap;
+    const uint8_t* src_k;
+    const uint32_t* src_d;
+    WfPpTok* seg_in;
+    WfPpTok* exp_out;
+    uint8_t* out_k;
+    uint32_t* out_d;
+    bool is_eof;
+    bool defer_raw;
+    bool spilled;
+    bool inited;
+};
 
 // Whole-compiler persistent state (all large buffers live in WfSlab; hot ring stays in L1D).
 typedef struct WfEngine WfEngine;
@@ -1694,6 +1732,15 @@ struct WfEngine
     uint32_t* macro_pdep;
     uint32_t pp_plan_dep_cap;
     uint32_t pp_plan_dep_used;
+    struct WfPpTmpl* pp_tmpls;
+    uint32_t pp_tmpl_cap;
+    uint32_t pp_tmpl_used;
+    uint32_t* pp_bc;
+    uint32_t pp_bc_cap;
+    uint32_t pp_bc_used;
+    struct WfMacFast* mac_fast_id;
+    WfFlatTok* pp_tmpl_buf;
+    WfPhase2State pp_p2_state;
     bool hdr_rec_active;
     bool batch_mode;
     bool hdr_cache_enabled;
@@ -1874,15 +1921,75 @@ struct WfPlanDep
     uint32_t ver;
 };
 
+#define BUSTER_WF_TMPL_FLT 0x01u
+#define BUSTER_WF_TMPL_DYN 0x02u
+#define BUSTER_WF_TMPL_PASTE 0x04u
+#define BUSTER_WF_TMPL_STR 0x08u
+#define BUSTER_WF_TMPL_VARIADIC 0x10u
+#define BUSTER_WF_TMPL_NESTED_PARAM 0x20u
+#define BUSTER_WF_TMPL_PARAM_CALL 0x40u
+#define BUSTER_WF_TMPL_CALL_OBJ 0x80u
+
+#define WF_BC_OP_SHIFT 28u
+#define WF_BC_LIT 0u
+#define WF_BC_ARG_EXP 1u
+#define WF_BC_ARG_RAW 2u
+#define WF_BC_STR_RAW 3u
+#define WF_BC_STR_EXP 4u
+#define WF_BC_DYN 5u
+#define WF_BC_PASTE 6u
+#define WF_BC_CALL_OBJ 7u
+
+static inline uint32_t wf_bc_make(uint32_t op, uint32_t payload)
+{
+    return (op << WF_BC_OP_SHIFT) | (payload & UINT32_C(0x0fffffff));
+}
+
+typedef struct WfPpTmpl WfPpTmpl;
+struct WfPpTmpl
+{
+    uint32_t bc_off;
+    uint32_t lit_off;
+    uint16_t bc_len;
+    uint16_t lit_len;
+    uint16_t exp_pmask;
+    uint8_t param_count;
+    uint8_t flags;
+    uint64_t patch_info;
+    uint64_t dep_bloom;
+};
+_Static_assert(sizeof(WfPpTmpl) == 32u, "WfPpTmpl must be 32 bytes");
+
 typedef struct WfMacFast WfMacFast;
 struct WfMacFast
 {
-    uint8_t fast_tag;  // 0=slow, 1=EMPTY, 2=SINGLE_PLAIN, 3=SINGLE_ID, 4=FUNC_EMPTY, 5=FUNC_D1B_PLAIN, 6=OBJ_PLAIN_OR_FLAT
-    uint8_t tok_kind;  // tag 2/3: single_kind; tag 5/6: (tok_count & 0x7fu) | (has_flt ? 0x80u : 0u)
-    uint16_t aux;      // tag 2/3: single_len; tag 5/6: (uint16_t)cached_gen (valid iff mac_gen < 65535u && aux == (uint16_t)mac_gen)
-    uint32_t tok_data; // tag 2/3: single_data; tag 5/6: tok_start (or param_start for flat)
+    uint8_t fast_tag;  // 0=slow, 1=EMPTY, 2=SINGLE_PLAIN, 3=SINGLE_ID, 4=FUNC_EMPTY, 5=FUNC_D1B_PLAIN, 6=OBJ_PLAIN_OR_FLAT, 7=FUNC_1P_PREF, 8=FUNC_FAST_PATCH
+    uint8_t tok_kind;  // tag 2/3/7: single/prefix kind; tag 5/6: (tok_count & 0x7fu) | (has_flt ? 0x80u : 0u); tag 8: (tbn & 0x3fu) | ((np==2)<<6) | (has_flt<<7)
+    uint16_t aux;      // tag 2/3: single_len; tag 5/6/7/8: (uint16_t)cached_gen (valid iff mac_gen < 65535u && aux == (uint16_t)mac_gen)
+    uint32_t tok_data; // tag 2/3/7: single/prefix data; tag 5/6: tok_start/param_start; tag 8: tmpl_idx in eng->pp_tmpls[]
 };
 _Static_assert(sizeof(WfMacFast) == 8u, "WfMacFast must be 8 bytes");
+
+static inline __attribute__((always_inline)) void wf_pp_mac_fast_id_clear_slot(WfEngine* eng, uint32_t id)
+{
+    if (__builtin_expect(id < BUSTER_WF_MAX_IDENTS && eng->mac_fast_id != NULL, 1))
+    {
+        eng->mac_fast_id[id].fast_tag = 0u;
+    }
+}
+
+static inline __attribute__((always_inline)) void wf_pp_set_mac_fast(
+    WfEngine* eng, uint32_t mid, uint32_t id, WfMacFast mf)
+{
+    if (__builtin_expect(mid != 0u && mid < BUSTER_WF_MAX_MACROS, 1))
+    {
+        eng->mac_fast[mid] = mf;
+        if (__builtin_expect(id != 0u && id < BUSTER_WF_MAX_IDENTS && eng->mac_fast_id != NULL, 1))
+        {
+            eng->mac_fast_id[id] = mf;
+        }
+    }
+}
 
 static inline __attribute__((always_inline)) void wf_pp_sync_mac_fast(WfEngine* eng, uint32_t mid, const WfMacro* m)
 {
@@ -1903,6 +2010,11 @@ static inline __attribute__((always_inline)) void wf_pp_sync_mac_fast(WfEngine* 
             mf64 = 4u;
         }
         memcpy(&eng->mac_fast[mid], &mf64, sizeof(mf64));
+        const uint32_t id = m->ident_id;
+        if (__builtin_expect(id != 0u && id < BUSTER_WF_MAX_IDENTS && eng->mac_fast_id != NULL, 1))
+        {
+            memcpy(&eng->mac_fast_id[id], &mf64, sizeof(mf64));
+        }
     }
 }
 
@@ -1931,7 +2043,7 @@ static inline __attribute__((always_inline)) void wf_pp_bump_macro_ver(WfEngine*
 #define BUSTER_WF_MADV_POPULATE_WRITE 23
 #endif
 
-BUSTER_WF_COLD static void wf_materialize_baked_pp_cold(WfEngine* eng);
+BUSTER_WF_PRESERVE_FE_COLD static void wf_materialize_baked_pp_cold(WfEngine* eng);
 
 #define BUSTER_WF_PSNAP_MAX_IDENTS 1024u
 #define BUSTER_WF_PSNAP_MAX_MACROS 512u
@@ -1981,6 +2093,7 @@ struct WfPredefSnap
     uint64_t macro_def_hash[BUSTER_WF_PSNAP_MAX_MACROS];
     uint32_t macro_ident_id[BUSTER_WF_PSNAP_MAX_MACROS];
     uint16_t macro_of_ident[BUSTER_WF_PSNAP_MAX_IDENTS];
+    WfMacFast mac_fast_id[BUSTER_WF_PSNAP_MAX_IDENTS];
     uint64_t is_macro_bits[BUSTER_WF_PSNAP_MAX_IDENTS / 64u];
     uint64_t is_defined_bits[BUSTER_WF_PSNAP_MAX_IDENTS / 64u];
     uint64_t defined_bloom[512];

@@ -1,0 +1,318 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+// C17 preprocessor bytecode template, redefinition invalidation, Tag-7/8 SIMD burst/patch,
+// hoisted X-list streaming, hideset disjointness, and rollback torture fixture (#5101).
+
+// 1. Dependency invalidation across redefinitions (object, function-like, and Tag-3 single alias).
+#define PP_DEP_X 11
+#define PP_OBJ_DEP (PP_DEP_X * 3 + 2)
+#define PP_FN_DEP(a) ((a) + PP_DEP_X * 2)
+#define PP_ALIAS_DEP PP_DEP_X
+
+int pp_redef_before(int v)
+{
+    return PP_OBJ_DEP + PP_FN_DEP(v) + PP_ALIAS_DEP;
+}
+
+#undef PP_DEP_X
+#define PP_DEP_X 29
+
+int pp_redef_after(int v)
+{
+    return PP_OBJ_DEP + PP_FN_DEP(v) + PP_ALIAS_DEP;
+}
+
+#undef PP_DEP_X
+#define PP_DEP_X 7
+
+// 2. pdep >128 occurrence deduplication (same 3 idents repeated >140 times -> stays deduped)
+//    and >270 distinct identifier overflow fallback (must still invalidate on redefinition).
+#define PP_DEDUP_A 3
+#define PP_DEDUP_B 5
+#define PP_DEDUP_C 7
+#define PP_DEDUP_STEP (PP_DEDUP_A + PP_DEDUP_B + PP_DEDUP_C)
+#define PP_DEDUP_10 (PP_DEDUP_STEP + PP_DEDUP_STEP + PP_DEDUP_STEP + PP_DEDUP_STEP + PP_DEDUP_STEP + \
+                     PP_DEDUP_STEP + PP_DEDUP_STEP + PP_DEDUP_STEP + PP_DEDUP_STEP + PP_DEDUP_STEP)
+#define PP_DEDUP_BIG (PP_DEDUP_10 + PP_DEDUP_10 + PP_DEDUP_10 + PP_DEDUP_10 + PP_DEDUP_10)
+
+int pp_pdep_dedup(void)
+{
+    int a = PP_DEDUP_BIG;
+#undef PP_DEDUP_B
+#define PP_DEDUP_B 13
+    int b = PP_DEDUP_BIG;
+    return a * 1000 + b;
+}
+
+// 3. Dynamic __LINE__ paste (Glue / StaticAssert pattern) and empty-operand ## pasting.
+#define PP_GLUE2(a, b) a##b
+#define PP_GLUE(a, b) PP_GLUE2(a, b)
+#define PP_MAKE_LINE_VAR(pfx) int PP_GLUE(pfx, __LINE__) = __LINE__
+#define PP_PASTE_OPT(a, b) a##b
+
+int pp_dyn_paste(void)
+{
+    int base = 100;
+    PP_MAKE_LINE_VAR(lv_);
+    int sum = PP_GLUE(lv_, 56);
+    PP_MAKE_LINE_VAR(lv_);
+    sum += PP_GLUE(lv_, 58);
+    int xy = 17;
+    sum += PP_PASTE_OPT(x, y);
+    sum += PP_PASTE_OPT(, xy);
+    sum += PP_PASTE_OPT(xy, );
+    PP_PASTE_OPT(, )
+    return sum + base;
+}
+
+// 4. Tag-8 1-param and 2-param fast patcher: plain args, Tag-2/3 macro args, comma guard, float arg.
+#define PP_FIVE 5
+#define PP_SIX_A PP_FIVE
+#define PP_MASK_F 0x2a
+#define PP_COMMA ,
+#define PP_WRAP1(x) ((x) * 3 + (x) + 1)
+#define PP_HAS_PROP(p, f) (((p) & (f)) != 0 ? ((p) + (f)) : ((p) ^ (f)))
+#define PP_ADD2(a, b) ((a) + (b))
+#define PP_FLT_WRAP(x) ((x) + 0.5f)
+#define PP_PAIR_VAL 10, 20
+#define PP_OUTER_NESTED(a) PP_ADD2(a)
+
+int pp_tag8_cases(int x)
+{
+    int r = 0;
+    r += PP_WRAP1(x);
+    r += PP_WRAP1(4);
+    r += PP_WRAP1(PP_FIVE);
+    r += PP_WRAP1(PP_SIX_A);
+    r += PP_WRAP1(x + 2);
+    r += PP_HAS_PROP(x, PP_MASK_F);
+    r += PP_HAS_PROP(PP_FIVE, PP_MASK_F);
+    r += PP_HAS_PROP(x + 1, 0x0f);
+    r += PP_OUTER_NESTED(PP_PAIR_VAL);
+    float f = PP_FLT_WRAP(1.25f);
+    return r + (int)(f * 16.0f);
+}
+
+// 5. Tag-7 4-call SIMD burst ((lit, param0) shrinking macro like ZYDIS_NOTMIN(x) -> , x):
+//    plain 9x burst, Tag-2 9x burst, mixed plain + Tag-2 + Tag-3 + empty + gap + float arg.
+#define PP_NOTMIN(x) , x
+#define PP_Z0 0
+#define PP_Z1 1
+#define PP_Z2 2
+#define PP_Z_ALIAS PP_Z2
+#define PP_Z_EMPTY
+
+int pp_tag7_burst(void)
+{
+    static const int plain_tbl[] = {
+        7 PP_NOTMIN(1) PP_NOTMIN(2) PP_NOTMIN(3) PP_NOTMIN(4)
+          PP_NOTMIN(5) PP_NOTMIN(6) PP_NOTMIN(7) PP_NOTMIN(8) PP_NOTMIN(9)
+    };
+    static const int tag2_tbl[] = {
+        3 PP_NOTMIN(PP_Z0) PP_NOTMIN(PP_Z1) PP_NOTMIN(PP_Z2) PP_NOTMIN(PP_Z1)
+          PP_NOTMIN(PP_Z0) PP_NOTMIN(PP_Z2) PP_NOTMIN(PP_Z1) PP_NOTMIN(PP_Z0) PP_NOTMIN(PP_Z2)
+    };
+    static const int mix_tbl[] = {
+        5 PP_NOTMIN(PP_Z1) PP_NOTMIN(4) PP_NOTMIN(PP_Z_ALIAS) PP_NOTMIN(PP_Z0),
+        99 PP_NOTMIN(PP_Z2) PP_NOTMIN(PP_Z_EMPTY) 11 PP_NOTMIN(PP_Z1)
+    };
+    static const float flt_tbl[] = {
+        0.5f PP_NOTMIN(1.25f) PP_NOTMIN(2.5f) PP_NOTMIN(3.75f) PP_NOTMIN(4.0f)
+    };
+    int s = 0;
+    for (unsigned i = 0u; i < sizeof(plain_tbl) / sizeof(plain_tbl[0]); i += 1u) s += plain_tbl[i] * (int)(i + 1u);
+    for (unsigned i = 0u; i < sizeof(tag2_tbl) / sizeof(tag2_tbl[0]); i += 1u) s += tag2_tbl[i] * (int)(i + 3u);
+    for (unsigned i = 0u; i < sizeof(mix_tbl) / sizeof(mix_tbl[0]); i += 1u) s += mix_tbl[i] * (int)(i + 5u);
+    for (unsigned i = 0u; i < sizeof(flt_tbl) / sizeof(flt_tbl[0]); i += 1u) s += (int)(flt_tbl[i] * 8.0f);
+    return s;
+}
+
+// 6. Hoisted Direct-SoA X-list streaming: >32-tok WF_MAC_OBJECT X-list under 4 X definitions
+//    (plain, ## paste, # stringify, empty) + 1-param WF_MAC_FUNC X-list.
+#define PP_OBJ_XLIST \
+    X(Alpha, 11)     \
+    X(Beta, 22)      \
+    X(Gamma, 33)     \
+    X(Delta, 44)     \
+    X(Epsilon, 55)   \
+    X(Zeta, 66)      \
+    X(Eta, 77)       \
+    X(Theta, 88)
+
+#define X(name, val) XTAG_##name = (val),
+enum PpXEnum
+{
+    PP_OBJ_XLIST
+    XTAG_COUNT
+};
+#undef X
+
+#define X(name, val) (val) +
+int pp_xlist_obj(void)
+{
+    int sum = PP_OBJ_XLIST 0;
+#undef X
+#define X(name, val) #name,
+    static const char* const names[] = { PP_OBJ_XLIST };
+#undef X
+#define X(name, val)
+    PP_OBJ_XLIST
+#undef X
+    int slen = 0;
+    for (unsigned i = 0u; i < sizeof(names) / sizeof(names[0]); i += 1u)
+    {
+        for (const char* p = names[i]; *p != '\0'; p += 1) slen += (int)(unsigned char)*p;
+    }
+    return sum + XTAG_Alpha + XTAG_Theta + slen;
+}
+
+#define PP_FN_XLIST(F) \
+    F(One, 3)          \
+    F(Two, 6)          \
+    F(Three, 9)        \
+    F(Four, 12)        \
+    F(Five, 15)        \
+    F(Six, 18)
+
+#define PP_XF_SUM(name, v) ((v) * 2) +
+#define PP_XF_TAG(name, v) int xfn_##name = (v);
+
+int pp_xlist_func(void)
+{
+    PP_FN_XLIST(PP_XF_TAG)
+    int s = PP_FN_XLIST(PP_XF_SUM) 0;
+    return s + xfn_One + xfn_Six;
+}
+
+// 7. Self-referential hidesets and mutual recursion (active_bloom / dep_bloom disjointness).
+static int pp_self_fn(int x) { return x * 5 + 1; }
+static int pp_mut_a(int x) { return x + 7; }
+static int pp_mut_b(int x) { return x * 3; }
+
+#define pp_self_fn(x) (10 + pp_self_fn((x) + 1))
+#define pp_mut_a(x) (2 + pp_mut_b((x) + 1))
+#define pp_mut_b(x) (3 + pp_mut_a((x) + 2))
+
+int pp_hidesets(int x)
+{
+    return pp_self_fn(x) + pp_mut_a(x) + pp_mut_b(x);
+}
+
+// 8. #exp multi-token spacing (WF_BC_STR_EXP), variadic GNU comma elision, and __COUNTER__ exactness.
+#define PP_STR1(x) #x
+#define PP_STR(x) PP_STR1(x)
+#define PP_EXPR_TOK a + b * 2
+#define PP_CNT_ADD(x) (__COUNTER__ + (x))
+
+static int pp_sum4(int a, int b, int c, int d)
+{
+    return a * 1 + b * 2 + c * 3 + d * 4;
+}
+
+#define PP_VA_CALL(a, ...) pp_sum4(a, ##__VA_ARGS__, 0, 0, 0)
+#define PP_VA_EXACT(a, b, ...) pp_sum4(a, b, ##__VA_ARGS__)
+
+int pp_str_va_counter(void)
+{
+    const char* s1 = PP_STR(PP_EXPR_TOK);
+    const char* s2 = PP_STR1(PP_EXPR_TOK);
+    int h = 0;
+    for (const char* p = s1; *p != '\0'; p += 1) h = h * 31 + (int)(unsigned char)*p;
+    for (const char* p = s2; *p != '\0'; p += 1) h = h * 31 + (int)(unsigned char)*p;
+    int c0 = PP_CNT_ADD(10);
+    int c1 = PP_CNT_ADD(20);
+    int c2 = __COUNTER__;
+    int v0 = PP_VA_EXACT(1, 2, 3, 4);
+    return h + c0 * 7 + c1 * 11 + c2 * 13 + v0;
+}
+
+// 9. >272 distinct identifiers in one macro body (exercises pdep_ovf -> UINT32_MAX fallback invalidation).
+#define PP_OVF_TAIL 17
+#define PP_OVF_ROW(r) (r##0 + r##1 + r##2 + r##3 + r##4 + r##5 + r##6 + r##7 + r##8 + r##9)
+#define PP_OVF_280 \
+    (o00 + o01 + o02 + o03 + o04 + o05 + o06 + o07 + o08 + o09 + \
+     o10 + o11 + o12 + o13 + o14 + o15 + o16 + o17 + o18 + o19 + \
+     o20 + o21 + o22 + o23 + o24 + o25 + o26 + o27 + o28 + o29 + \
+     o30 + o31 + o32 + o33 + o34 + o35 + o36 + o37 + o38 + o39 + \
+     o40 + o41 + o42 + o43 + o44 + o45 + o46 + o47 + o48 + o49 + \
+     o50 + o51 + o52 + o53 + o54 + o55 + o56 + o57 + o58 + o59 + \
+     o60 + o61 + o62 + o63 + o64 + o65 + o66 + o67 + o68 + o69 + \
+     o70 + o71 + o72 + o73 + o74 + o75 + o76 + o77 + o78 + o79 + \
+     o80 + o81 + o82 + o83 + o84 + o85 + o86 + o87 + o88 + o89 + \
+     o90 + o91 + o92 + o93 + o94 + o95 + o96 + o97 + o98 + o99 + \
+     p00 + p01 + p02 + p03 + p04 + p05 + p06 + p07 + p08 + p09 + \
+     p10 + p11 + p12 + p13 + p14 + p15 + p16 + p17 + p18 + p19 + \
+     p20 + p21 + p22 + p23 + p24 + p25 + p26 + p27 + p28 + p29 + \
+     p30 + p31 + p32 + p33 + p34 + p35 + p36 + p37 + p38 + p39 + \
+     p40 + p41 + p42 + p43 + p44 + p45 + p46 + p47 + p48 + p49 + \
+     p50 + p51 + p52 + p53 + p54 + p55 + p56 + p57 + p58 + p59 + \
+     p60 + p61 + p62 + p63 + p64 + p65 + p66 + p67 + p68 + p69 + \
+     p70 + p71 + p72 + p73 + p74 + p75 + p76 + p77 + p78 + p79 + \
+     p80 + p81 + p82 + p83 + p84 + p85 + p86 + p87 + p88 + p89 + \
+     p90 + p91 + p92 + p93 + p94 + p95 + p96 + p97 + p98 + p99 + \
+     q00 + q01 + q02 + q03 + q04 + q05 + q06 + q07 + q08 + q09 + \
+     q10 + q11 + q12 + q13 + q14 + q15 + q16 + q17 + q18 + q19 + \
+     q20 + q21 + q22 + q23 + q24 + q25 + q26 + q27 + q28 + q29 + \
+     q30 + q31 + q32 + q33 + q34 + q35 + q36 + q37 + q38 + q39 + \
+     q40 + q41 + q42 + q43 + q44 + q45 + q46 + q47 + q48 + q49 + \
+     q50 + q51 + q52 + q53 + q54 + q55 + q56 + q57 + q58 + q59 + \
+     q60 + q61 + q62 + q63 + q64 + q65 + q66 + q67 + q68 + q69 + \
+     q70 + q71 + q72 + q73 + q74 + q75 + q76 + q77 + q78 + q79 + PP_OVF_TAIL)
+
+enum PpOvfEnums
+{
+    o00 = 1, o01, o02, o03, o04, o05, o06, o07, o08, o09,
+    o10, o11, o12, o13, o14, o15, o16, o17, o18, o19,
+    o20, o21, o22, o23, o24, o25, o26, o27, o28, o29,
+    o30, o31, o32, o33, o34, o35, o36, o37, o38, o39,
+    o40, o41, o42, o43, o44, o45, o46, o47, o48, o49,
+    o50, o51, o52, o53, o54, o55, o56, o57, o58, o59,
+    o60, o61, o62, o63, o64, o65, o66, o67, o68, o69,
+    o70, o71, o72, o73, o74, o75, o76, o77, o78, o79,
+    o80, o81, o82, o83, o84, o85, o86, o87, o88, o89,
+    o90, o91, o92, o93, o94, o95, o96, o97, o98, o99,
+    p00, p01, p02, p03, p04, p05, p06, p07, p08, p09,
+    p10, p11, p12, p13, p14, p15, p16, p17, p18, p19,
+    p20, p21, p22, p23, p24, p25, p26, p27, p28, p29,
+    p30, p31, p32, p33, p34, p35, p36, p37, p38, p39,
+    p40, p41, p42, p43, p44, p45, p46, p47, p48, p49,
+    p50, p51, p52, p53, p54, p55, p56, p57, p58, p59,
+    p60, p61, p62, p63, p64, p65, p66, p67, p68, p69,
+    p70, p71, p72, p73, p74, p75, p76, p77, p78, p79,
+    p80, p81, p82, p83, p84, p85, p86, p87, p88, p89,
+    p90, p91, p92, p93, p94, p95, p96, p97, p98, p99,
+    q00, q01, q02, q03, q04, q05, q06, q07, q08, q09,
+    q10, q11, q12, q13, q14, q15, q16, q17, q18, q19,
+    q20, q21, q22, q23, q24, q25, q26, q27, q28, q29,
+    q30, q31, q32, q33, q34, q35, q36, q37, q38, q39,
+    q40, q41, q42, q43, q44, q45, q46, q47, q48, q49,
+    q50, q51, q52, q53, q54, q55, q56, q57, q58, q59,
+    q60, q61, q62, q63, q64, q65, q66, q67, q68, q69,
+    q70, q71, q72, q73, q74, q75, q76, q77, q78, q79
+};
+
+int pp_pdep_overflow(void)
+{
+    int a = PP_OVF_280;
+#undef PP_OVF_TAIL
+#define PP_OVF_TAIL 99
+    int b = PP_OVF_280;
+    return (b - a) * 100000 + (a & 0x7fff);
+}
+
+// 10. C17 rescan forming a new function-like macro call from a substituted parameter (c-testsuite 00138.c).
+#define PP_M_ID(x) ((x) + 19)
+#define PP_M_ALIAS PP_M_ID
+#define PP_APPLY(fn, arg) fn(arg)
+#define PP_APPLY_ADJ(fn, arg) fn arg
+
+static int pp_plain_cb(int v) { return v * 2 + 1; }
+
+int pp_param_call(int v)
+{
+    int a = PP_APPLY(PP_M_ID, v);
+    int b = PP_APPLY(PP_M_ALIAS, v + 3);
+    int c = PP_APPLY(pp_plain_cb, v);
+    int d = PP_APPLY_ADJ(PP_M_ID, (v + 7));
+    return a + b * 3 + c * 5 + d * 7;
+}
