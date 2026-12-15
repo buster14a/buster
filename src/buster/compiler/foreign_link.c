@@ -103,6 +103,9 @@ struct ForeignLink
     ExecutableDynamic dynamic;
     // A static executable's and a static PIE's (foreign_link_static_finish).
     ExecutableRuntime runtime;
+    // The merged .note.gnu.property (#5024): one NT_GNU_PROPERTY_TYPE_0 note in the output arena, or null.
+    uint8_t* gnu_property;
+    uint32_t gnu_property_bytes;
     // The caller's linker script (ForeignLinkOptions.script), or null: its defined names are absolute here,
     // valued by the writer's scripted layout.
     const LinkerScript* script;
@@ -3584,6 +3587,403 @@ static void foreign_link_build_required(ForeignLinkBuild* build)
     }
 }
 
+// The merged .note.gnu.property (#5024), as GNU ld merges it: X86_FEATURE_1_AND is the AND over every
+// regular object (one without the note, or the bit, contributes 0), the ISA-needed/used and feature-used
+// properties and the generic OR range are ORed, the generic AND range is ANDed likewise, STACK_SIZE is
+// the largest, NO_COPY_ON_PROTECTED is kept when any input has it; shared libraries are not inputs to
+// the AND. The inputs' own property sections make no atoms (their symbols lose the atom, as a dropped
+// section's do) and the one merged note goes to the writer (ExecutableOptions.gnu_property) for its own
+// section and PT_GNU_PROPERTY. A scripted layout keeps the concatenated atoms (the script places notes
+// itself) and merges nothing. Unknown property types are dropped, as GNU ld drops the ones it does not
+// know; a malformed entry (an undsized feature value, a note running past its section) is ignored.
+#define BUSTER_FOREIGN_PROPERTY_STACK_SIZE 1u
+#define BUSTER_FOREIGN_PROPERTY_NO_COPY_ON_PROTECTED 2u
+#define BUSTER_FOREIGN_PROPERTY_X86_FEATURE_1_AND 0xc0000002u
+#define BUSTER_FOREIGN_PROPERTY_X86_ISA_1_NEEDED 0xc0008002u
+#define BUSTER_FOREIGN_PROPERTY_X86_FEATURE_1_USED 0xc0010001u
+#define BUSTER_FOREIGN_PROPERTY_X86_ISA_1_USED 0xc0010002u
+#define BUSTER_FOREIGN_PROPERTY_X86_FEATURE_2_USED 0xc0010003u
+#define BUSTER_FOREIGN_PROPERTY_GENERIC_MAX 8
+
+typedef struct ForeignLinkPropertyGeneric ForeignLinkPropertyGeneric;
+struct ForeignLinkPropertyGeneric
+{
+    uint32_t type;
+    uint32_t value;
+};
+
+static uint32_t foreign_link_property_generic(const ForeignLinkPropertyGeneric* table, uint32_t count, uint32_t type)
+{
+    uint32_t result = 0;
+    for (uint32_t i = 0; i < count; i += 1)
+    {
+        result = table[i].type == type ? table[i].value : result;
+    }
+    return result;
+}
+
+static uint32_t foreign_link_property_generic_slot(const ForeignLinkPropertyGeneric* table, uint32_t count, uint32_t type)
+{
+    uint32_t slot = 0;
+    while (slot < count && table[slot].type != type)
+    {
+        slot += 1;
+    }
+    return slot;
+}
+
+// Sets `type` to `value` in a generic table (the first BUSTER_FOREIGN_PROPERTY_GENERIC_MAX types kept).
+static void foreign_link_property_generic_set(ForeignLinkPropertyGeneric* table, uint32_t* count, uint32_t type, uint32_t value)
+{
+    const uint32_t slot = foreign_link_property_generic_slot(table, *count, type);
+    if (slot == *count && *count < BUSTER_FOREIGN_PROPERTY_GENERIC_MAX)
+    {
+        table[(*count)++] = (ForeignLinkPropertyGeneric){ .type = type, .value = value };
+    }
+    else if (slot < *count)
+    {
+        table[slot].value = value;
+    }
+}
+
+static void foreign_link_gnu_property_merge(ForeignLinkBuild* build)
+{
+    ForeignLink* output = build->output;
+    const Foreign* foreign = build->foreign;
+    output->gnu_property = 0;
+    output->gnu_property_bytes = 0;
+    if (output->script != NULL || build->result.error != FOREIGN_LINK_ERROR_NONE)
+    {
+        return;
+    }
+    uint32_t feature1_and = UINT32_MAX;
+    uint32_t isa_needed = 0;
+    uint32_t feature1_used = 0;
+    uint32_t isa_used = 0;
+    uint32_t feature2_used = 0;
+    uint64_t stack_size = 0;
+    bool no_copy = false;
+    bool any_regular = false;
+    ForeignLinkPropertyGeneric generic_and_value[BUSTER_FOREIGN_PROPERTY_GENERIC_MAX] = { 0 };
+    ForeignLinkPropertyGeneric generic_or_value[BUSTER_FOREIGN_PROPERTY_GENERIC_MAX] = { 0 };
+    uint32_t generic_and_count = 0;
+    uint32_t generic_or_count = 0;
+    for (uint32_t id = 1; id < foreign->object_count; id += 1)
+    {
+        const ForeignObject* input = &foreign->objects[id];
+        if (input->library != 0)
+        {
+            continue;
+        }
+        any_regular = true;
+        uint32_t object_and = 0;
+        bool object_has_section = false;
+        ForeignLinkPropertyGeneric object_and_value[BUSTER_FOREIGN_PROPERTY_GENERIC_MAX] = { 0 };
+        ForeignLinkPropertyGeneric object_or_value[BUSTER_FOREIGN_PROPERTY_GENERIC_MAX] = { 0 };
+        uint32_t object_and_count = 0;
+        uint32_t object_or_count = 0;
+        for (uint32_t section = 1; section < input->elf.section_count; section += 1)
+        {
+            const Elf64_Shdr header = import_section_header(&input->elf, section);
+            String8 name = { 0 };
+            if (header.sh_type != SHT_NOTE || (header.sh_flags & SHF_ALLOC) == 0 || !import_section_name(&input->elf, &header, &name) ||
+                !import_equal(name, ".note.gnu.property"))
+            {
+                continue;
+            }
+            const String8 bytes = import_section_bytes(&input->elf, &header);
+            uint32_t section_and = 0;
+            bool section_and_seen = false;
+            ForeignLinkPropertyGeneric section_and_value[BUSTER_FOREIGN_PROPERTY_GENERIC_MAX] = { 0 };
+            ForeignLinkPropertyGeneric section_or_value[BUSTER_FOREIGN_PROPERTY_GENERIC_MAX] = { 0 };
+            uint32_t section_and_count = 0;
+            uint32_t section_or_count = 0;
+            uint64_t at = 0;
+            while (at + sizeof(Elf64_Nhdr) <= bytes.length)
+            {
+                Elf64_Nhdr note;
+                memcpy(&note, bytes.pointer + at, sizeof(note));
+                const uint64_t name_at = at + sizeof(Elf64_Nhdr);
+                const uint64_t desc_at = name_at + ((note.n_namesz + 3ull) & ~3ull);
+                const uint64_t next = desc_at + ((note.n_descsz + 3ull) & ~3ull);
+                if (next <= at || next > bytes.length)
+                {
+                    break;
+                }
+                if (note.n_type == NT_GNU_PROPERTY_TYPE_0 && note.n_namesz == 4 && memcmp(bytes.pointer + name_at, "GNU", 4) == 0)
+                {
+                    uint64_t entry = desc_at;
+                    const uint64_t desc_end = desc_at + note.n_descsz;
+                    while (entry + 8 <= desc_end)
+                    {
+                        uint32_t type = 0;
+                        uint32_t datasz = 0;
+                        memcpy(&type, bytes.pointer + entry, 4);
+                        memcpy(&datasz, bytes.pointer + entry + 4, 4);
+                        const uint64_t data_at = entry + 8;
+                        if (data_at + datasz > desc_end)
+                        {
+                            break;
+                        }
+                        uint32_t value32 = 0;
+                        if (datasz == 4)
+                        {
+                            memcpy(&value32, bytes.pointer + data_at, 4);
+                        }
+                        if (type == BUSTER_FOREIGN_PROPERTY_X86_FEATURE_1_AND && datasz == 4)
+                        {
+                            section_and = section_and_seen ? section_and & value32 : value32;
+                            section_and_seen = true;
+                        }
+                        else if (type == BUSTER_FOREIGN_PROPERTY_X86_ISA_1_NEEDED && datasz == 4)
+                        {
+                            isa_needed |= value32;
+                        }
+                        else if (type == BUSTER_FOREIGN_PROPERTY_X86_FEATURE_1_USED && datasz == 4)
+                        {
+                            feature1_used |= value32;
+                        }
+                        else if (type == BUSTER_FOREIGN_PROPERTY_X86_ISA_1_USED && datasz == 4)
+                        {
+                            isa_used |= value32;
+                        }
+                        else if (type == BUSTER_FOREIGN_PROPERTY_X86_FEATURE_2_USED && datasz == 4)
+                        {
+                            feature2_used |= value32;
+                        }
+                        else if (type == BUSTER_FOREIGN_PROPERTY_STACK_SIZE && datasz == 8)
+                        {
+                            uint64_t value64 = 0;
+                            memcpy(&value64, bytes.pointer + data_at, 8);
+                            stack_size = value64 > stack_size ? value64 : stack_size;
+                        }
+                        else if (type == BUSTER_FOREIGN_PROPERTY_NO_COPY_ON_PROTECTED)
+                        {
+                            no_copy = true;
+                        }
+                        else if (datasz == 4 && type >= 0xb0000000u && type <= 0xb0007fffu)
+                        {
+                            const uint32_t slot = foreign_link_property_generic_slot(section_and_value, section_and_count, type);
+                            if (slot < section_and_count)
+                            {
+                                section_and_value[slot].value &= value32;
+                            }
+                            else
+                            {
+                                foreign_link_property_generic_set(section_and_value, &section_and_count, type, value32);
+                            }
+                        }
+                        else if (datasz == 4 && type >= 0xb0008000u && type <= 0xb000ffffu)
+                        {
+                            const uint32_t slot = foreign_link_property_generic_slot(section_or_value, section_or_count, type);
+                            if (slot < section_or_count)
+                            {
+                                section_or_value[slot].value |= value32;
+                            }
+                            else
+                            {
+                                foreign_link_property_generic_set(section_or_value, &section_or_count, type, value32);
+                            }
+                        }
+                        entry = data_at + ((datasz + 7ull) & ~7ull);
+                    }
+                }
+                at = next;
+            }
+            // Fold this section into the object's accumulators (a type absent here contributes 0 to its AND).
+            if (!object_has_section)
+            {
+                object_and = section_and;
+                for (uint32_t i = 0; i < section_and_count; i += 1)
+                {
+                    foreign_link_property_generic_set(object_and_value, &object_and_count, section_and_value[i].type, section_and_value[i].value);
+                }
+            }
+            else
+            {
+                object_and &= section_and;
+                for (uint32_t i = 0; i < object_and_count; i += 1)
+                {
+                    object_and_value[i].value &= foreign_link_property_generic(section_and_value, section_and_count, object_and_value[i].type);
+                }
+                for (uint32_t i = 0; i < section_and_count; i += 1)
+                {
+                    if (foreign_link_property_generic_slot(object_and_value, object_and_count, section_and_value[i].type) == object_and_count)
+                    {
+                        foreign_link_property_generic_set(object_and_value, &object_and_count, section_and_value[i].type, 0);
+                    }
+                }
+            }
+            for (uint32_t i = 0; i < section_or_count; i += 1)
+            {
+                const uint32_t slot = foreign_link_property_generic_slot(object_or_value, object_or_count, section_or_value[i].type);
+                if (slot < object_or_count)
+                {
+                    object_or_value[slot].value |= section_or_value[i].value;
+                }
+                else
+                {
+                    foreign_link_property_generic_set(object_or_value, &object_or_count, section_or_value[i].type, section_or_value[i].value);
+                }
+            }
+            object_has_section = true;
+            // This section makes no bytes: empty its atom (its class stays, so the writer's tables take it)
+            // and unbind the symbols defined in it, as a dropped section's are.
+            const AtomId atom = output->objects[id].section_atoms[section];
+            if (atom != 0)
+            {
+                output->link.atoms.size[atom] = 0;
+                output->objects[id].section_atoms[section] = 0;
+                for (uint32_t s = 0; output->objects[id].symbols != 0 && s < output->objects[id].symbol_count; s += 1)
+                {
+                    const SymbolId symbol = output->objects[id].symbols[s];
+                    if (symbol != 0 && symbol < output->link.symbols.count && output->link.symbols.atom[symbol] == atom)
+                    {
+                        output->link.symbols.atom[symbol] = 0;
+                        output->link.symbols.source[symbol] = BUSTER_LINK_SOURCE_NONE;
+                    }
+                }
+            }
+        }
+        feature1_and &= object_has_section ? object_and : 0;
+        // Generic AND: a type this object lacks contributes 0; a type first seen here already lost to the
+        // objects before it (they lacked it), so its slot starts at 0.
+        for (uint32_t i = 0; i < object_and_count; i += 1)
+        {
+            if (foreign_link_property_generic_slot(generic_and_value, generic_and_count, object_and_value[i].type) == generic_and_count)
+            {
+                foreign_link_property_generic_set(generic_and_value, &generic_and_count, object_and_value[i].type, 0);
+            }
+        }
+        for (uint32_t i = 0; i < generic_and_count; i += 1)
+        {
+            generic_and_value[i].value &= object_has_section ? foreign_link_property_generic(object_and_value, object_and_count, generic_and_value[i].type) : 0;
+        }
+        for (uint32_t i = 0; i < object_or_count; i += 1)
+        {
+            const uint32_t slot = foreign_link_property_generic_slot(generic_or_value, generic_or_count, object_or_value[i].type);
+            if (slot < generic_or_count)
+            {
+                generic_or_value[slot].value |= object_or_value[i].value;
+            }
+            else
+            {
+                foreign_link_property_generic_set(generic_or_value, &generic_or_count, object_or_value[i].type, object_or_value[i].value);
+            }
+        }
+    }
+    if (!any_regular)
+    {
+        return;
+    }
+    // Emit the merged note: GNU ld's order (stack size, no-copy, feature-and, ISA needed, feature used,
+    // ISA used), then the generics in first-seen order. Zero values are omitted.
+    const uint32_t known_types[] = { BUSTER_FOREIGN_PROPERTY_X86_FEATURE_1_AND, BUSTER_FOREIGN_PROPERTY_X86_ISA_1_NEEDED,
+                                     BUSTER_FOREIGN_PROPERTY_X86_FEATURE_1_USED, BUSTER_FOREIGN_PROPERTY_X86_ISA_1_USED,
+                                     BUSTER_FOREIGN_PROPERTY_X86_FEATURE_2_USED };
+    const uint32_t known_values[] = { feature1_and, isa_needed, feature1_used, isa_used, feature2_used };
+    uint32_t entries = 0;
+    uint64_t descsz = 0;
+    if (stack_size != 0)
+    {
+        entries += 1;
+        descsz += 16;
+    }
+    if (no_copy)
+    {
+        entries += 1;
+        descsz += 16;
+    }
+    // GNU ld emits the *_USED properties only when FEATURE_1_AND or ISA_1_NEEDED survives the merge.
+    const bool emit_used = feature1_and != 0 || isa_needed != 0;
+    for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(known_values); i += 1)
+    {
+        if (known_values[i] != 0 && (emit_used || i < 2))
+        {
+            entries += 1;
+            descsz += 16;
+        }
+    }
+    for (uint32_t i = 0; i < generic_or_count; i += 1)
+    {
+        if (generic_or_value[i].value != 0)
+        {
+            entries += 1;
+            descsz += 16;
+        }
+    }
+    for (uint32_t i = 0; i < generic_and_count; i += 1)
+    {
+        if (generic_and_value[i].value != 0)
+        {
+            entries += 1;
+            descsz += 16;
+        }
+    }
+    if (entries == 0 || descsz > UINT32_MAX - sizeof(Elf64_Nhdr) - 4)
+    {
+        return;
+    }
+    uint8_t* note = BUSTER_ARENA_PUSH_ARRAY(build->arena, uint8_t, sizeof(Elf64_Nhdr) + 4 + descsz);
+    if (note == 0)
+    {
+        build->result.error = FOREIGN_LINK_ERROR_MEMORY;
+        return;
+    }
+    const Elf64_Nhdr header = { .n_namesz = 4, .n_descsz = (uint32_t)descsz, .n_type = NT_GNU_PROPERTY_TYPE_0 };
+    memcpy(note, &header, sizeof(header));
+    memcpy(note + sizeof(header), "GNU", 4);
+    uint8_t* at = note + sizeof(Elf64_Nhdr) + 4;
+    if (stack_size != 0)
+    {
+        const uint32_t type = BUSTER_FOREIGN_PROPERTY_STACK_SIZE;
+        const uint32_t datasz = 8;
+        memcpy(at, &type, 4);
+        memcpy(at + 4, &datasz, 4);
+        memcpy(at + 8, &stack_size, 8);
+        at += 16;
+    }
+    if (no_copy)
+    {
+        const uint32_t type = BUSTER_FOREIGN_PROPERTY_NO_COPY_ON_PROTECTED;
+        const uint32_t datasz = 4;
+        const uint32_t value = 1;
+        memcpy(at, &type, 4);
+        memcpy(at + 4, &datasz, 4);
+        memcpy(at + 8, &value, 4);
+        at += 16;
+    }
+    for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(known_values); i += 1)
+    {
+        if (known_values[i] != 0 && (emit_used || i < 2))
+        {
+            const uint32_t datasz = 4;
+            memcpy(at, &known_types[i], 4);
+            memcpy(at + 4, &datasz, 4);
+            memcpy(at + 8, &known_values[i], 4);
+            at += 16;
+        }
+    }
+    for (uint32_t pass = 0; pass < 2; pass += 1)
+    {
+        const ForeignLinkPropertyGeneric* table = pass == 0 ? generic_or_value : generic_and_value;
+        const uint32_t count = pass == 0 ? generic_or_count : generic_and_count;
+        for (uint32_t i = 0; i < count; i += 1)
+        {
+            if (table[i].value != 0)
+            {
+                const uint32_t datasz = 4;
+                memcpy(at, &table[i].type, 4);
+                memcpy(at + 4, &datasz, 4);
+                memcpy(at + 8, &table[i].value, 4);
+                at += 16;
+            }
+        }
+    }
+    output->gnu_property = note;
+    output->gnu_property_bytes = (uint32_t)(sizeof(Elf64_Nhdr) + 4 + descsz);
+}
+
 // The steps up to the global names, on the calling thread: the first ones, every object's sections and locals, the
 // COMDAT unwind plans and the names the link requires. The conversion on lanes takes the objects' two steps on every
 // lane (foreign_link_lanes.c).
@@ -3591,6 +3991,7 @@ static void foreign_link_build_begin(ForeignLinkBuild* build)
 {
     foreign_link_build_start(build);
     foreign_link_build_objects(build);
+    foreign_link_gnu_property_merge(build);
     if (build->result.error == FOREIGN_LINK_ERROR_NONE)
     {
         build->result = foreign_link_prepare_unwind(build->output, build->foreign, build->arena);
