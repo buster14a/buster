@@ -110,6 +110,10 @@ typedef enum ImportError
     IMPORT_ERROR_MEMORY,
     // A linker script's command or token outside the subset, or one that doesn't parse.
     IMPORT_ERROR_SCRIPT,
+    // A linker script command this linker doesn't take, at the command's offset (#5036).
+    IMPORT_ERROR_UNSUPPORTED_SCRIPT,
+    // An ASSERT whose expression is false, at its message string's offset (#5036).
+    IMPORT_ERROR_ASSERTION,
 } ImportError;
 
 // A reader's outcome, and when it failed, where: the indices of the section, symbol and relocation (in its section)
@@ -306,10 +310,35 @@ struct ImportScriptInput
 };
 
 typedef struct ImportScript ImportScript;
+// One implicit script assignment (#5036): its name, constant value, and the PROVIDE/HIDDEN wrapper's marks.
+typedef struct ImportScriptAssignment ImportScriptAssignment;
+struct ImportScriptAssignment
+{
+    String8 name;
+    uint64_t value;
+    bool provide;
+    bool hidden;
+};
 struct ImportScript
 {
     ImportScriptInput* inputs;
     uint32_t input_count;
+    // The rest of an implicit script's commands (#5036), all borrowed from the script's bytes: ENTRY's name,
+    // EXTERN's names, SEARCH_DIR's directories, INCLUDE's files (expanded after the script's own inputs),
+    // numeric assignments, and VERSION's global and local patterns.
+    String8 entry;
+    String8* undefined;
+    uint32_t undefined_count;
+    String8* searches;
+    uint32_t search_count;
+    String8* includes;
+    uint32_t include_count;
+    ImportScriptAssignment* assignments;
+    uint32_t assignment_count;
+    String8* version_globals;
+    uint32_t version_global_count;
+    String8* version_locals;
+    uint32_t version_local_count;
 };
 
 // How many records importing the object can add to each table: what a link the caller makes for it needs room for.
@@ -6440,6 +6469,706 @@ static ImportToken import_next_token(ImportLexer* lexer)
     return result;
 }
 
+// An implicit script's further commands (#5036), parsed over the raw bytes from a statement's start: the
+// import lexer above only knows words and parentheses, and assignments, ASSERTs and VERSION blocks need
+// their operators and braces. Constant expressions evaluate here (numbers, arithmetic, comparisons,
+// ABSOLUTE of one); a symbol or ADDR/SIZEOF in one is refused as unsupported at the statement.
+
+// The scan state: a byte position and the failure it met, at the statement's start.
+typedef struct ImportScriptScan ImportScriptScan;
+struct ImportScriptScan
+{
+    String8 bytes;
+    uint64_t position;
+    uint64_t start;
+    ImportResult result;
+    // Assignments seen so far in this parse (compound ops' base), in the caller's arena.
+    Arena* arena;
+    ImportScriptAssignment* seen;
+    uint32_t seen_count;
+    uint32_t seen_capacity;
+    // Nesting open in the expression scanner (parentheses, ABSOLUTE, unary chains), capped below.
+    uint32_t depth;
+};
+
+// The expression scanner's nesting cap (#5036), as the linker script parser's: past it the scan fails
+// instead of recursing on a script's bracket depth.
+#define BUSTER_IMPORT_SCRIPT_MAX_EXPR_DEPTH 256
+
+// Skips whitespace and comments; an unterminated comment fails at its start, as the lexer reports it.
+static void import_scan_skip(ImportScriptScan* scan)
+{
+    bool again = scan->result.error == IMPORT_ERROR_NONE;
+    while (again && scan->position < scan->bytes.length)
+    {
+        const char c = scan->bytes.pointer[scan->position];
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v')
+        {
+            scan->position += 1;
+        }
+        else if (c == '/' && scan->position + 1 < scan->bytes.length && scan->bytes.pointer[scan->position + 1] == '*')
+        {
+            const uint64_t comment = scan->position;
+            uint64_t end = scan->position + 2;
+            while (end + 1 < scan->bytes.length && !(scan->bytes.pointer[end] == '*' && scan->bytes.pointer[end + 1] == '/'))
+            {
+                end += 1;
+            }
+            if (end + 1 >= scan->bytes.length)
+            {
+                scan->result = import_fail(IMPORT_ERROR_SCRIPT, comment);
+                again = false;
+            }
+            else
+            {
+                scan->position = end + 2;
+            }
+        }
+        else
+        {
+            again = false;
+        }
+    }
+}
+
+// The next non-space byte, or 0 at the end.
+static char import_scan_peek(ImportScriptScan* scan)
+{
+    import_scan_skip(scan);
+    return scan->result.error == IMPORT_ERROR_NONE && scan->position < scan->bytes.length ? scan->bytes.pointer[scan->position] : 0;
+}
+
+// Consumes `text` here (after space), or fails as a script error at the statement.
+static bool import_scan_take(ImportScriptScan* scan, const char* text)
+{
+    const uint64_t length = strlen(text);
+    import_scan_skip(scan);
+    const bool took = scan->result.error == IMPORT_ERROR_NONE && scan->position + length <= scan->bytes.length &&
+                      memcmp(scan->bytes.pointer + scan->position, text, length) == 0;
+    if (took)
+    {
+        scan->position += length;
+    }
+    else if (scan->result.error == IMPORT_ERROR_NONE)
+    {
+        scan->result = import_fail(IMPORT_ERROR_SCRIPT, scan->start);
+    }
+    return took;
+}
+
+// A bare or quoted word: names and paths stop at whitespace and the scripts' punctuation; a quoted word
+// keeps its spaces. Empty when none is here.
+static String8 import_scan_word(ImportScriptScan* scan)
+{
+    String8 result = { 0 };
+    import_scan_skip(scan);
+    if (scan->result.error == IMPORT_ERROR_NONE && scan->position < scan->bytes.length)
+    {
+        const char c = scan->bytes.pointer[scan->position];
+        if (c == '"')
+        {
+            const uint64_t open = scan->position;
+            const char* close = memchr(scan->bytes.pointer + open + 1, '"', scan->bytes.length - open - 1);
+            if (close != 0)
+            {
+                result = (String8){ .pointer = scan->bytes.pointer + open + 1, .length = (uint64_t)(close - (scan->bytes.pointer + open + 1)) };
+                scan->position = (uint64_t)(close - scan->bytes.pointer) + 1;
+            }
+            else
+            {
+                scan->result = import_fail(IMPORT_ERROR_SCRIPT, open);
+            }
+        }
+        else
+        {
+            uint64_t end = scan->position;
+            while (end < scan->bytes.length)
+            {
+                const char d = scan->bytes.pointer[end];
+                if (d == ' ' || d == '\t' || d == '\n' || d == '\r' || d == '\f' || d == '\v' || d == '(' || d == ')' || d == ',' || d == ';' ||
+                    d == '{' || d == '}' || d == '"')
+                {
+                    break;
+                }
+                end += 1;
+            }
+            result = (String8){ .pointer = scan->bytes.pointer + scan->position, .length = end - scan->position };
+            scan->position = end;
+        }
+    }
+    return result;
+}
+
+// A constant expression's value (#5036): numbers (decimal, 0x, K/M suffixes), arithmetic and comparisons,
+// parentheses, unary operators, ABSOLUTE of one. A symbol name, ADDR, SIZEOF or the like is unsupported at
+// the statement; a malformed one is a script error there.
+static uint64_t import_scan_expression(ImportScriptScan* scan);
+static uint64_t import_scan_seen(const ImportScriptScan* scan, String8 name, bool* found);
+
+static uint64_t import_scan_primary(ImportScriptScan* scan)
+{
+    uint64_t result = 0;
+    const char c = import_scan_peek(scan);
+    if (scan->result.error == IMPORT_ERROR_NONE && c == '(')
+    {
+        scan->position += 1;
+        if (scan->depth >= BUSTER_IMPORT_SCRIPT_MAX_EXPR_DEPTH)
+        {
+            scan->result = import_fail(IMPORT_ERROR_SCRIPT, scan->start);
+        }
+        else
+        {
+            scan->depth += 1;
+            result = import_scan_expression(scan);
+            scan->depth -= 1;
+        }
+        import_scan_take(scan, ")");
+    }
+    else if (scan->result.error == IMPORT_ERROR_NONE && c >= '0' && c <= '9')
+    {
+        char* end = NULL;
+        result = strtoull(scan->bytes.pointer + scan->position, &end, 0);
+        scan->position += (uint64_t)(end - (scan->bytes.pointer + scan->position));
+        const char suffix = import_scan_peek(scan);
+        if (suffix == 'K' || suffix == 'M')
+        {
+            scan->position += 1;
+            result *= suffix == 'K' ? 1024 : 1024 * 1024;
+        }
+    }
+    else if (scan->result.error == IMPORT_ERROR_NONE &&
+             ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '.'))
+    {
+        String8 word = import_scan_word(scan);
+        bool seen = false;
+        const uint64_t seen_value = import_scan_seen(scan, word, &seen);
+        if (seen)
+        {
+            // A name an earlier assignment in this script gave a constant (#5036).
+            result = seen_value;
+        }
+        else if (word.length == 8 && memcmp(word.pointer, "ABSOLUTE", 8) == 0 && import_scan_take(scan, "("))
+        {
+            if (scan->depth >= BUSTER_IMPORT_SCRIPT_MAX_EXPR_DEPTH)
+            {
+                scan->result = import_fail(IMPORT_ERROR_SCRIPT, scan->start);
+            }
+            else
+            {
+                scan->depth += 1;
+                result = import_scan_expression(scan);
+                scan->depth -= 1;
+            }
+            import_scan_take(scan, ")");
+        }
+        else if (scan->result.error == IMPORT_ERROR_NONE)
+        {
+            scan->result = import_fail(IMPORT_ERROR_UNSUPPORTED_SCRIPT, scan->start);
+        }
+    }
+    else if (scan->result.error == IMPORT_ERROR_NONE)
+    {
+        scan->result = import_fail(IMPORT_ERROR_SCRIPT, scan->start);
+    }
+    return result;
+}
+
+static uint64_t import_scan_unary(ImportScriptScan* scan)
+{
+    const char c = import_scan_peek(scan);
+    uint64_t result = 0;
+    if (c == '+' || c == '-' || c == '~' || c == '!')
+    {
+        scan->position += 1;
+        if (scan->depth >= BUSTER_IMPORT_SCRIPT_MAX_EXPR_DEPTH)
+        {
+            scan->result = import_fail(IMPORT_ERROR_SCRIPT, scan->start);
+        }
+        else
+        {
+            scan->depth += 1;
+            const uint64_t operand = import_scan_unary(scan);
+            scan->depth -= 1;
+            result = c == '-' ? (uint64_t)0 - operand : c == '~' ? ~operand : c == '!' ? (operand == 0) : operand;
+        }
+    }
+    else
+    {
+        result = import_scan_primary(scan);
+    }
+    return result;
+}
+
+static uint64_t import_scan_binary(ImportScriptScan* scan, int level)
+{
+    // One precedence level per row, loosest first; level 9 is unary. Longer operators of a level come first,
+    // and a single-character bitwise operator never takes the first half of its doubled logical form.
+    static const char* const operators[][6] = {
+        { "||" },
+        { "&&" },
+        { "|" },
+        { "^" },
+        { "&" },
+        { "==", "!=", "<=", ">=", "<", ">" },
+        { "<<", ">>" },
+        { "+", "-" },
+        { "*", "/", "%" },
+    };
+    uint64_t result = level >= 9 ? import_scan_unary(scan) : import_scan_binary(scan, level + 1);
+    while (level < 9 && scan->result.error == IMPORT_ERROR_NONE)
+    {
+        import_scan_skip(scan);
+        const char* op = 0;
+        uint64_t oplen = 0;
+        for (uint32_t o = 0; o < sizeof(operators[level]) / sizeof(operators[level][0]) && operators[level][o] != 0; o += 1)
+        {
+            const char* candidate = operators[level][o];
+            const uint64_t length = strlen(candidate);
+            if (scan->position + length > scan->bytes.length || memcmp(scan->bytes.pointer + scan->position, candidate, length) != 0)
+            {
+                continue;
+            }
+            const char doubled = length == 1 ? candidate[0] : 0;
+            if (doubled != 0 && scan->position + 1 < scan->bytes.length && scan->bytes.pointer[scan->position + 1] == doubled &&
+                (doubled == '|' || doubled == '&' || doubled == '<' || doubled == '>'))
+            {
+                continue;
+            }
+            op = candidate;
+            oplen = length;
+            break;
+        }
+        if (op == 0)
+        {
+            break;
+        }
+        scan->position += oplen;
+        const uint64_t right = level >= 9 ? import_scan_unary(scan) : import_scan_binary(scan, level + 1);
+        if ((op[0] == '/' || op[0] == '%') && oplen == 1 && right == 0)
+        {
+            scan->result = import_fail(IMPORT_ERROR_SCRIPT, scan->start);
+            break;
+        }
+        result = strcmp(op, "||") == 0        ? (result != 0 || right != 0) :
+                 strcmp(op, "&&") == 0        ? (result != 0 && right != 0) :
+                 strcmp(op, "|") == 0         ? result | right :
+                 strcmp(op, "^") == 0         ? result ^ right :
+                 strcmp(op, "&") == 0         ? result & right :
+                 strcmp(op, "==") == 0        ? result == right :
+                 strcmp(op, "!=") == 0        ? result != right :
+                 strcmp(op, "<=") == 0        ? result <= right :
+                 strcmp(op, ">=") == 0        ? result >= right :
+                 strcmp(op, "<") == 0         ? result < right :
+                 strcmp(op, ">") == 0         ? result > right :
+                 strcmp(op, "<<") == 0        ? result << right :
+                 strcmp(op, ">>") == 0        ? result >> right :
+                 strcmp(op, "+") == 0         ? result + right :
+                 strcmp(op, "-") == 0         ? result - right :
+                 strcmp(op, "*") == 0         ? result * right :
+                 strcmp(op, "/") == 0         ? result / right :
+                                                result % right;
+    }
+    return result;
+}
+
+static uint64_t import_scan_expression(ImportScriptScan* scan)
+{
+    return import_scan_binary(scan, 0);
+}
+
+// One assignment of the scan's seen constants (compound ops' base, #5036): the last assignment of a name.
+static uint64_t import_scan_seen(const ImportScriptScan* scan, String8 name, bool* found)
+{
+    uint64_t result = 0;
+    *found = false;
+    for (uint32_t i = 0; i < scan->seen_count; i += 1)
+    {
+        if (scan->seen[i].name.length == name.length && memcmp(scan->seen[i].name.pointer, name.pointer, name.length) == 0)
+        {
+            result = scan->seen[i].value;
+            *found = true;
+        }
+    }
+    return result;
+}
+
+// One assignment statement's tail (the name is `name`): op, constant expression, ';'. The value folds a
+// compound op against the scan's seen constants; recorded in `slot` when fill (null to only count).
+static void import_scan_assignment(ImportScriptScan* scan, String8 name, bool provide, bool hidden, ImportScriptAssignment* slot)
+{
+    static const char* const ops[] = { "<<=", ">>=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "=" };
+    import_scan_skip(scan);
+    const char* op = 0;
+    uint64_t oplen = 0;
+    for (uint32_t o = 0; o < sizeof(ops) / sizeof(ops[0]); o += 1)
+    {
+        const uint64_t length = strlen(ops[o]);
+        if (scan->position + length <= scan->bytes.length && memcmp(scan->bytes.pointer + scan->position, ops[o], length) == 0)
+        {
+            op = ops[o];
+            oplen = length;
+            break;
+        }
+    }
+    if (op == 0)
+    {
+        if (scan->result.error == IMPORT_ERROR_NONE)
+        {
+            scan->result = import_fail(IMPORT_ERROR_UNSUPPORTED_SCRIPT, scan->start);
+        }
+    }
+    else
+    {
+        scan->position += oplen;
+        const uint64_t value = import_scan_expression(scan);
+        uint64_t combined = value;
+        bool failed = false;
+        if (strcmp(op, "=") != 0)
+        {
+            bool found = false;
+            const uint64_t base = import_scan_seen(scan, name, &found);
+            if (!found)
+            {
+                scan->result = import_fail(IMPORT_ERROR_UNSUPPORTED_SCRIPT, scan->start);
+                failed = true;
+            }
+            else
+            {
+                combined = strcmp(op, "+=") == 0    ? base + value :
+                           strcmp(op, "-=") == 0    ? base - value :
+                           strcmp(op, "*=") == 0    ? base * value :
+                           strcmp(op, "/=") == 0    ? (value != 0 ? base / value : 0) :
+                           strcmp(op, "%=") == 0    ? (value != 0 ? base % value : 0) :
+                           strcmp(op, "&=") == 0    ? base & value :
+                           strcmp(op, "|=") == 0    ? base | value :
+                           strcmp(op, "^=") == 0    ? base ^ value :
+                           strcmp(op, "<<=") == 0   ? base << value :
+                                                      base >> value;
+                if ((strcmp(op, "/=") == 0 || strcmp(op, "%=") == 0) && value == 0)
+                {
+                    scan->result = import_fail(IMPORT_ERROR_SCRIPT, scan->start);
+                    failed = true;
+                }
+            }
+        }
+        if (!failed)
+        {
+            if (import_scan_peek(scan) == ';')
+            {
+                scan->position += 1;
+            }
+            if (slot != NULL)
+            {
+                *slot = (ImportScriptAssignment){ .name = name, .value = combined, .provide = provide, .hidden = hidden };
+            }
+            if (scan->seen_count == scan->seen_capacity)
+            {
+                const uint32_t capacity = scan->seen_capacity != 0 ? scan->seen_capacity * 2 : 16;
+                ImportScriptAssignment* grown = BUSTER_ARENA_PUSH_ARRAY(scan->arena, ImportScriptAssignment, capacity);
+                if (grown == 0)
+                {
+                    scan->result = import_fail(IMPORT_ERROR_MEMORY, scan->start);
+                    failed = true;
+                }
+                else
+                {
+                    if (scan->seen_count != 0)
+                    {
+                        memcpy(grown, scan->seen, (uint64_t)scan->seen_count * sizeof(ImportScriptAssignment));
+                    }
+                    scan->seen = grown;
+                    scan->seen_capacity = capacity;
+                }
+            }
+            if (!failed)
+            {
+                scan->seen[scan->seen_count++] = (ImportScriptAssignment){ .name = name, .value = combined, .provide = provide, .hidden = hidden };
+            }
+        }
+    }
+}
+
+
+static void import_script_directive(ImportScript* script, ImportScriptScan* scan, String8 word, bool fill);
+
+// An assignment's name: up to whitespace or an operator character (the import lexer's words glue `foo=1;`
+// into one, so the statement is re-read from its start when it is one).
+static String8 import_scan_assignment_name(ImportScriptScan* scan)
+{
+    import_scan_skip(scan);
+    const uint64_t begin = scan->position;
+    while (scan->result.error == IMPORT_ERROR_NONE && scan->position < scan->bytes.length)
+    {
+        const char c = scan->bytes.pointer[scan->position];
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v' || c == '=' || c == '<' || c == '>' || c == '+' || c == '-' ||
+            c == '*' || c == '/' || c == '%' || c == '&' || c == '|' || c == '^' || c == ';' || c == '(' || c == ')' || c == ',' || c == '{' ||
+            c == '}' || c == '"')
+        {
+            break;
+        }
+        scan->position += 1;
+    }
+    return (String8){ .pointer = scan->bytes.pointer + begin, .length = scan->position - begin };
+}
+
+// One VERSION block's tail (#5036): '{' node '{' (global|local ':' names ';')* '}' ';'? '}' — the node name
+// is not kept (no version definitions are emitted yet, #5025), its patterns are, as --version-script's are.
+static void import_script_version(ImportScript* script, ImportScriptScan* scan, bool fill)
+{
+    import_scan_take(scan, "{");
+    while (scan->result.error == IMPORT_ERROR_NONE && import_scan_peek(scan) != '}')
+    {
+        String8 node = import_scan_word(scan);
+        if (node.length == 0 || import_scan_peek(scan) != '{')
+        {
+            scan->result = import_fail(IMPORT_ERROR_SCRIPT, scan->start);
+            break;
+        }
+        scan->position += 1;
+        bool global = true;
+        while (scan->result.error == IMPORT_ERROR_NONE && import_scan_peek(scan) != '}')
+        {
+            if (import_scan_peek(scan) == ';')
+            {
+                scan->position += 1;
+                continue;
+            }
+            String8 pattern = import_scan_word(scan);
+            if (pattern.length == 0)
+            {
+                scan->result = import_fail(IMPORT_ERROR_SCRIPT, scan->start);
+                break;
+            }
+            // `global:`/`local:` with the colon glued to the word or standing alone, as scripts write both.
+            if ((pattern.length == 6 && memcmp(pattern.pointer, "global", 6) == 0 && import_scan_peek(scan) == ':') ||
+                (pattern.length == 7 && memcmp(pattern.pointer, "global:", 7) == 0))
+            {
+                if (pattern.length == 6)
+                {
+                    scan->position += 1;
+                }
+                global = true;
+                continue;
+            }
+            if ((pattern.length == 5 && memcmp(pattern.pointer, "local", 5) == 0 && import_scan_peek(scan) == ':') ||
+                (pattern.length == 6 && memcmp(pattern.pointer, "local:", 6) == 0))
+            {
+                if (pattern.length == 5)
+                {
+                    scan->position += 1;
+                }
+                global = false;
+                continue;
+            }
+            if (pattern.length == 6 && memcmp(pattern.pointer, "extern", 6) == 0)
+            {
+                scan->result = import_fail(IMPORT_ERROR_UNSUPPORTED_SCRIPT, scan->start);
+                break;
+            }
+            if (fill)
+            {
+                if (global)
+                {
+                    script->version_globals[script->version_global_count] = pattern;
+                }
+                else
+                {
+                    script->version_locals[script->version_local_count] = pattern;
+                }
+            }
+            if (global)
+            {
+                script->version_global_count += 1;
+            }
+            else
+            {
+                script->version_local_count += 1;
+            }
+            if (import_scan_peek(scan) == ',')
+            {
+                scan->position += 1;
+            }
+        }
+        import_scan_take(scan, "}");
+        if (import_scan_peek(scan) == ';')
+        {
+            scan->position += 1;
+        }
+    }
+    import_scan_take(scan, "}");
+    if (import_scan_peek(scan) == ';')
+    {
+        scan->position += 1;
+    }
+}
+
+// One statement beyond OUTPUT_FORMAT/INPUT/GROUP (#5036), `word` its first word (scan past it): ENTRY,
+// EXTERN, SEARCH_DIR, INCLUDE, OUTPUT_ARCH, TARGET, ASSERT, NOCROSSREFS, VERSION, the PROVIDE/HIDDEN
+// wrappers, and a bare assignment. In pass 0 (fill false) it only counts and validates; `slot` naming in
+// assignments is the seen list's own record.
+static void import_script_directive(ImportScript* script, ImportScriptScan* scan, String8 word, bool fill)
+{
+    const bool named = word.length == 5 && memcmp(word.pointer, "ENTRY", 5) == 0;
+    const bool externs = word.length == 6 && memcmp(word.pointer, "EXTERN", 6) == 0;
+    const bool searches = word.length == 10 && memcmp(word.pointer, "SEARCH_DIR", 10) == 0;
+    const bool includes = word.length == 7 && memcmp(word.pointer, "INCLUDE", 7) == 0;
+    const bool arch = (word.length == 11 && memcmp(word.pointer, "OUTPUT_ARCH", 11) == 0) || (word.length == 6 && memcmp(word.pointer, "TARGET", 6) == 0);
+    const bool asserts = word.length == 6 && memcmp(word.pointer, "ASSERT", 6) == 0;
+    const bool nocross = word.length == 11 && memcmp(word.pointer, "NOCROSSREFS", 11) == 0;
+    const bool version = word.length == 7 && memcmp(word.pointer, "VERSION", 7) == 0;
+    const bool hidden_wrap = word.length == 6 && memcmp(word.pointer, "HIDDEN", 6) == 0;
+    const bool provide_wrap = word.length == 7 && memcmp(word.pointer, "PROVIDE", 7) == 0;
+    const bool provide_hidden_wrap = word.length == 14 && memcmp(word.pointer, "PROVIDE_HIDDEN", 14) == 0;
+    if (named || externs || searches)
+    {
+        import_scan_take(scan, "(");
+        String8 value = import_scan_word(scan);
+        if (value.length == 0 && scan->result.error == IMPORT_ERROR_NONE)
+        {
+            scan->result = import_fail(IMPORT_ERROR_SCRIPT, scan->start);
+        }
+        if (named)
+        {
+            script->entry = value;
+        }
+        else if (externs)
+        {
+            if (fill)
+            {
+                script->undefined[script->undefined_count] = value;
+            }
+            script->undefined_count += 1;
+        }
+        else
+        {
+            if (fill)
+            {
+                script->searches[script->search_count] = value;
+            }
+            script->search_count += 1;
+        }
+        import_scan_take(scan, ")");
+    }
+    else if (includes)
+    {
+        String8 value = import_scan_word(scan);
+        if (value.length == 0 && scan->result.error == IMPORT_ERROR_NONE)
+        {
+            scan->result = import_fail(IMPORT_ERROR_SCRIPT, scan->start);
+        }
+        if (fill)
+        {
+            script->includes[script->include_count] = value;
+        }
+        script->include_count += 1;
+    }
+    else if (arch)
+    {
+        import_scan_take(scan, "(");
+        bool x86_64 = false;
+        while (scan->result.error == IMPORT_ERROR_NONE && import_scan_peek(scan) != ')' && import_scan_peek(scan) != 0)
+        {
+            String8 value = import_scan_word(scan);
+            if (value.length == 0)
+            {
+                break;
+            }
+            for (uint64_t i = 0; i + 6 <= value.length; i += 1)
+            {
+                x86_64 = x86_64 || memcmp(value.pointer + i, "x86-64", 6) == 0;
+            }
+            if (import_scan_peek(scan) == ',')
+            {
+                scan->position += 1;
+            }
+        }
+        import_scan_take(scan, ")");
+        if (!x86_64 && scan->result.error == IMPORT_ERROR_NONE)
+        {
+            scan->result = import_fail(IMPORT_ERROR_UNSUPPORTED_SCRIPT, scan->start);
+        }
+    }
+    else if (asserts)
+    {
+        import_scan_take(scan, "(");
+        const uint64_t value = import_scan_expression(scan);
+        import_scan_take(scan, ",");
+        import_scan_skip(scan);
+        const uint64_t message_at = scan->position;
+        String8 message = import_scan_word(scan);
+        const bool said = message.length != 0 || (message_at < scan->bytes.length && scan->bytes.pointer[message_at] == '"');
+        if (!said && scan->result.error == IMPORT_ERROR_NONE)
+        {
+            scan->result = import_fail(IMPORT_ERROR_SCRIPT, scan->start);
+        }
+        import_scan_take(scan, ")");
+        if (value == 0 && scan->result.error == IMPORT_ERROR_NONE)
+        {
+            scan->result = import_fail(IMPORT_ERROR_ASSERTION, message_at);
+        }
+    }
+    else if (nocross)
+    {
+        // Accepted without the cross-reference check (documented): the listed sections' cross references
+        // are not searched for in the fixed layout.
+        import_scan_take(scan, "(");
+        while (scan->result.error == IMPORT_ERROR_NONE && import_scan_peek(scan) != ')' && import_scan_peek(scan) != 0)
+        {
+            if (import_scan_word(scan).length == 0)
+            {
+                break;
+            }
+            if (import_scan_peek(scan) == ',')
+            {
+                scan->position += 1;
+            }
+        }
+        import_scan_take(scan, ")");
+    }
+    else if (version)
+    {
+        import_script_version(script, scan, fill);
+    }
+    else if (hidden_wrap || provide_wrap || provide_hidden_wrap)
+    {
+        import_scan_take(scan, "(");
+        String8 name = import_scan_assignment_name(scan);
+        ImportScriptAssignment slot = { 0 };
+        import_scan_assignment(scan, name, provide_wrap || provide_hidden_wrap, hidden_wrap || provide_hidden_wrap, fill ? &slot : NULL);
+        if (fill && scan->result.error == IMPORT_ERROR_NONE)
+        {
+            script->assignments[script->assignment_count] = slot;
+        }
+        script->assignment_count += 1;
+        import_scan_take(scan, ")");
+        if (import_scan_peek(scan) == ';')
+        {
+            scan->position += 1;
+        }
+    }
+    else
+    {
+        // A bare assignment, or a command this linker doesn't take. Re-read from the statement's start:
+        // the lexer may have glued the name, operator and value into one word.
+        scan->position = scan->start;
+        const String8 name = import_scan_assignment_name(scan);
+        ImportScriptAssignment slot = { 0 };
+        import_scan_assignment(scan, name, false, false, fill ? &slot : NULL);
+        if (scan->result.error == IMPORT_ERROR_NONE)
+        {
+            if (fill)
+            {
+                script->assignments[script->assignment_count] = slot;
+            }
+            script->assignment_count += 1;
+        }
+        else if (scan->result.error == IMPORT_ERROR_SCRIPT && scan->result.offset == scan->start)
+        {
+            scan->result = import_fail(IMPORT_ERROR_UNSUPPORTED_SCRIPT, scan->start);
+        }
+    }
+}
+
 static ImportResult import_script(ImportScript* script, String8 bytes, Arena* arena)
 {
     ImportResult result = { 0 };
@@ -6450,12 +7179,31 @@ static ImportResult import_script(ImportScript* script, String8 bytes, Arena* ar
         if (pass == 1)
         {
             script->inputs = BUSTER_ARENA_PUSH_ARRAY(arena, ImportScriptInput, script->input_count);
-            result = script->inputs == 0 && script->input_count != 0 ? import_fail(IMPORT_ERROR_MEMORY, 0) : result;
+            script->undefined = BUSTER_ARENA_PUSH_ARRAY(arena, String8, script->undefined_count);
+            script->searches = BUSTER_ARENA_PUSH_ARRAY(arena, String8, script->search_count);
+            script->includes = BUSTER_ARENA_PUSH_ARRAY(arena, String8, script->include_count);
+            script->assignments = BUSTER_ARENA_PUSH_ARRAY(arena, ImportScriptAssignment, script->assignment_count);
+            script->version_globals = BUSTER_ARENA_PUSH_ARRAY(arena, String8, script->version_global_count);
+            script->version_locals = BUSTER_ARENA_PUSH_ARRAY(arena, String8, script->version_local_count);
+            result = (script->inputs == 0 && script->input_count != 0) || (script->undefined == 0 && script->undefined_count != 0) ||
+                             (script->searches == 0 && script->search_count != 0) || (script->includes == 0 && script->include_count != 0) ||
+                             (script->assignments == 0 && script->assignment_count != 0) ||
+                             (script->version_globals == 0 && script->version_global_count != 0) ||
+                             (script->version_locals == 0 && script->version_local_count != 0)
+                         ? import_fail(IMPORT_ERROR_MEMORY, 0)
+                         : result;
             script->input_count = 0;
+            script->undefined_count = 0;
+            script->search_count = 0;
+            script->include_count = 0;
+            script->assignment_count = 0;
+            script->version_global_count = 0;
+            script->version_local_count = 0;
         }
         ImportLexer lexer = {
             .bytes = bytes,
         };
+        ImportScriptScan scan = { .bytes = bytes, .arena = arena };
         ImportToken token = import_next_token(&lexer);
         while (result.error == IMPORT_ERROR_NONE && token != IMPORT_TOKEN_END)
         {
@@ -6464,6 +7212,19 @@ static ImportResult import_script(ImportScript* script, String8 bytes, Arena* ar
             const uint64_t command_start = lexer.start;
             const bool format = command && import_equal(name, "OUTPUT_FORMAT");
             const bool inputs = command && (import_equal(name, "GROUP") || import_equal(name, "INPUT"));
+            if (!format && !inputs && command)
+            {
+                // A further command or an assignment (#5036), parsed over the raw bytes from the word's end.
+                scan.position = lexer.position;
+                scan.start = command_start;
+                scan.result = (ImportResult){ 0 };
+                import_script_directive(script, &scan, name, pass == 1);
+                result = scan.result;
+                lexer.position = scan.position;
+                token = result.error == IMPORT_ERROR_NONE ? import_next_token(&lexer) : token;
+                result = token == IMPORT_TOKEN_ERROR && result.error == IMPORT_ERROR_NONE ? import_fail(IMPORT_ERROR_SCRIPT, lexer.start) : result;
+                continue;
+            }
             if ((!format && !inputs) || import_next_token(&lexer) != IMPORT_TOKEN_OPEN)
             {
                 result = import_fail(IMPORT_ERROR_SCRIPT, command_start);

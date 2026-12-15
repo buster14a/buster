@@ -822,7 +822,10 @@ static void relink_build_symtab(RelinkState* state, const RelinkSymtab* layout, 
             const String8 name = { .pointer = (char*)link->names.bytes[link->symbols.name[symbol_id]],
                                    .length = link->names.length[link->symbols.name[symbol_id]] };
             const bool got_symbol = name.length == 21 && memcmp(name.pointer, "_GLOBAL_OFFSET_TABLE_", 21) == 0;
-            if (sym_index[symbol_id] == 0 || (relink_symbol_is_local(link->symbols.flags[symbol_id]) && !got_symbol))
+            // An absolute symbol was already written above (its names counted once, in the layout's global
+            // pass): writing it again here would overrun the string table by its name.
+            const bool absolute = link->symbols.atom[symbol_id] == 0 && link->symbols.source[symbol_id] == BUSTER_LINK_SOURCE_ABSOLUTE;
+            if (sym_index[symbol_id] == 0 || absolute || (relink_symbol_is_local(link->symbols.flags[symbol_id]) && !got_symbol))
             {
                 continue;
             }

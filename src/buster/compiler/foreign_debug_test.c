@@ -728,6 +728,75 @@ static void foreign_debug_test_relink(ForeignTestTally* tally, const char* direc
         const int refused_status = object_test_run(refused, "/dev/null", errors);
         foreign_test_expect(tally, refused_status != 0, "-r with --gc-sections refused", errors);
     }
+    {
+        // -r with absolute symbols (#5034): --defsym's ABS global and -b binary's _size keep one symtab
+        // entry each (their names counted once), or the relink's string table overruns and it refuses.
+        ForeignTestPath blob;
+        ForeignTestPath merged_binary;
+        ForeignTestPath merged_abs;
+        snprintf(blob, sizeof(blob), "%s/relink_blob.bin", directory);
+        snprintf(merged_binary, sizeof(merged_binary), "%s/relinked-binary.o", directory);
+        snprintf(merged_abs, sizeof(merged_abs), "%s/relinked-abs.o", directory);
+        static const char blob_bytes[] = "AB\0\1hello";
+        const bool written = foreign_test_write(blob, blob_bytes, sizeof(blob_bytes) - 1);
+        foreign_test_expect(tally, written, "write relink blob fixture", 0);
+        if (written)
+        {
+            char* binary_arguments[] = { "/proc/self/exe", "link-foreign", "-r", "-b", "binary", "-o", merged_binary, blob, 0 };
+            const int binary_status = object_test_run(binary_arguments, "/dev/null", errors);
+            const String8 binary_bytes = foreign_test_read(arena, merged_binary);
+            ImportElf binary_elf;
+            const bool binary_parsed = binary_bytes.pointer != 0 && import_elf(&binary_elf, binary_bytes, ET_REL).error == IMPORT_ERROR_NONE;
+            bool have_size = false;
+            bool have_start = false;
+            for (uint32_t s = 1; binary_parsed && s < binary_elf.section_count; s += 1)
+            {
+                const Elf64_Shdr header = import_section_header(&binary_elf, s);
+                if (header.sh_type == SHT_SYMTAB)
+                {
+                    const Elf64_Shdr strings_header = import_section_header(&binary_elf, header.sh_link);
+                    const String8 symbols = import_section_bytes(&binary_elf, &header);
+                    const String8 strings = import_section_bytes(&binary_elf, &strings_header);
+                    for (uint64_t at = 0; at < header.sh_size / sizeof(Elf64_Sym); at += 1)
+                    {
+                        Elf64_Sym symbol;
+                        memcpy(&symbol, symbols.pointer + at * sizeof(symbol), sizeof(symbol));
+                        const char* symbol_name = symbol.st_name < strings.length ? strings.pointer + symbol.st_name : "";
+                        const uint64_t length = strlen(symbol_name);
+                        have_size = have_size || (length >= 9 && strcmp(symbol_name + length - 9, "_bin_size") == 0 && symbol.st_shndx == SHN_ABS &&
+                                                  symbol.st_value == sizeof(blob_bytes) - 1);
+                        have_start = have_start || (length >= 10 && strcmp(symbol_name + length - 10, "_bin_start") == 0 && symbol.st_shndx != SHN_ABS);
+                    }
+                }
+            }
+            foreign_test_expect(tally, binary_status == 0 && binary_parsed && have_size && have_start,
+                                "-r -b binary relinks with its _binary_ symbols", errors);
+            char* abs_arguments[] = { "/proc/self/exe", "link-foreign", "-r", "--defsym=absval=4660", "-u", "absval", "-o", merged_abs, foreign_test_path(directory, names[0], arena), 0 };
+            const int abs_status = object_test_run(abs_arguments, "/dev/null", errors);
+            const String8 abs_bytes = foreign_test_read(arena, merged_abs);
+            ImportElf abs_elf;
+            const bool abs_parsed = abs_bytes.pointer != 0 && import_elf(&abs_elf, abs_bytes, ET_REL).error == IMPORT_ERROR_NONE;
+            bool have_abs = false;
+            for (uint32_t s = 1; abs_parsed && s < abs_elf.section_count; s += 1)
+            {
+                const Elf64_Shdr header = import_section_header(&abs_elf, s);
+                if (header.sh_type == SHT_SYMTAB)
+                {
+                    const Elf64_Shdr strings_header = import_section_header(&abs_elf, header.sh_link);
+                    const String8 symbols = import_section_bytes(&abs_elf, &header);
+                    const String8 strings = import_section_bytes(&abs_elf, &strings_header);
+                    for (uint64_t at = 0; at < header.sh_size / sizeof(Elf64_Sym); at += 1)
+                    {
+                        Elf64_Sym symbol;
+                        memcpy(&symbol, symbols.pointer + at * sizeof(symbol), sizeof(symbol));
+                        const char* symbol_name = symbol.st_name < strings.length ? strings.pointer + symbol.st_name : "";
+                        have_abs = have_abs || (strcmp(symbol_name, "absval") == 0 && symbol.st_shndx == SHN_ABS && symbol.st_value == 4660);
+                    }
+                }
+            }
+            foreign_test_expect(tally, abs_status == 0 && abs_parsed && have_abs, "-r --defsym keeps its absolute symbol", errors);
+        }
+    }
     arena_pop_to(arena, mark);
 }
 
