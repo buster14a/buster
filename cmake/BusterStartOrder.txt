@@ -4,22 +4,16 @@
 # .text.buster_checker first in that section in this order (cmake/BusterStartOrder.cmake, docs/commands/build.md,
 # "The start's code order").
 #
-# Written by `compiler start-order` when #5156 deleted the C compile path, whose compiles the earlier list ordered: a
-# Release build in a cloud session's container (BUSTER_TOOLCHAIN=path, Clang 23.1.8, native), its `readelf -sW`, and
-# `compiler start-trace` (BUSTER_EXIT_HELPER=0) of `assemble` of a three-line .s file, then `link-foreign` of a
-# clang-built hello program's object with clang's own lld command line, in that order: each command's functions that
-# the one before it didn't run, in address order. Refresh it as that guide says on the 9700X as the benchmark builds
-# are built, when the commands' code moves.
-# start-order: 457 addresses, 0 of them in no function; 197 local functions of main.c's units (748 KB) and 134 by name (111 KB)
-- _start
-- _dl_relocate_static_pie
+# Written by `compiler start-order` on the 9700X for #5164, from a Release build there at 90d6c741 with the 9700X job's
+# own toolchain (Clang 23.1.4, LLVM 7a941dfb, native), as the benchmark builds are: its `readelf -sW`, and `compiler
+# start-trace` (BUSTER_EXIT_HELPER=0) of `assemble` of a three-line .s file, then `link-foreign` of a clang-built hello
+# program's object with clang's own lld command line, in that order: each command's functions that the one before it
+# didn't run, in address order. The C library's functions are the 9700X's static glibc's IFUNC choices (the earlier
+# list, traced in a cloud container, named variants this build doesn't have). Refresh it as docs/commands/build.md says,
+# when the commands' code moves.
+# start-order: 487 addresses, 0 of them in no function; 195 local functions of main.c's units (796 KB) and 150 by name (123 KB)
 main.c lane_threads_report
-- __wrap___register_frame_info
-- __wrap___deregister_frame_info
-- main
-- main_unit_x86
 main_unit_x86.c main_command
-- main_unit_assembler
 main_unit_assembler.c main_command
 main_unit_assembler.c template_checks
 main_unit_assembler.c x86_target_parse
@@ -51,8 +45,6 @@ main_unit_assembler.c asm_section_directive
 main_unit_assembler.c asm_symbol
 main_unit_assembler.c asm_section_attribute
 main_unit_assembler.c asm_find_section_variant
-main_unit_assembler.c asm_expression_mode
-main_unit_assembler.c asm_read_register
 main_unit_assembler.c x86_match
 main_unit_assembler.c encode_one
 main_unit_assembler.c instruction_is_valid
@@ -65,12 +57,19 @@ main_unit_assembler.c x86_encode_16
 main_unit_assembler.c link_groups_valid
 main_unit_assembler.c object_prepare
 main_unit_assembler.c object_build
+- _start
+- _dl_relocate_static_pie
+- _dl_relocate_static_pie_ifunc
+- __wrap___register_frame_info
+- __wrap___deregister_frame_info
+- main
+- main_unit_x86
+- main_unit_assembler
 - call_fini
+- handle_amd
 - __libc_start_call_main
+- get_extended_indices.constprop.0
 - get_common_indices.constprop.0
-- get_common_cache_info.constprop.0
-- intel_check_word.constprop.0
-- handle_intel.constprop.0
 - update_active.constprop.0
 - init_cpu_features.constprop.0
 - __libc_start_main_impl
@@ -82,6 +81,7 @@ main_unit_assembler.c object_build
 - __sigjmp_save
 - _setjmp
 - __new_exitfn
+- __internal_atexit
 - __cxa_atexit
 - __run_exit_handlers
 - exit
@@ -93,15 +93,16 @@ main_unit_assembler.c object_build
 - __libc_cleanup_push_defer
 - __libc_cleanup_pop_restore
 - ___pthread_mutex_lock
-- __lll_elision_init
 - __pthread_tunables_init
+- __pthread_mutex_unlock_usercnt
 - ___pthread_mutex_unlock
-- alloc_perturb
-- ptmalloc_init.part.0
+- sysmalloc
 - _int_malloc
-- tcache_init.part.0
-- __malloc
-- __calloc
+- __libc_malloc2
+- __libc_calloc2
+- __ptmalloc_init
+- malloc
+- __libc_calloc
 - memchr_ifunc
 - memcmp_ifunc
 - __new_memcpy_ifunc
@@ -122,16 +123,12 @@ main_unit_assembler.c object_build
 - strrchr_ifunc
 - strspn_ifunc
 - __libc_strstr_ifunc
-- __memchr_evex_rtm
 - __memcmp_evex_movbe
 - __mempcpy_avx512_unaligned_erms
 - __memmove_avx512_unaligned_erms
 - __memset_avx512_unaligned_erms
-- __strchr_evex
 - __strcmp_evex
-- __strlen_evex
 - __strncmp_evex
-- __strrchr_evex
 - __wcslen_ifunc
 - __wcsnlen_ifunc
 - __wmemset_ifunc
@@ -156,7 +153,7 @@ main_unit_assembler.c object_build
 - munmap
 - sbrk
 - __init_misc
-- prctl
+- __prctl_time64
 - __strncasecmp_ifunc
 - __strcasecmp_ifunc
 - strpbrk_ifunc
@@ -164,6 +161,7 @@ main_unit_assembler.c object_build
 - __stpncpy_ifunc
 - _dl_debug_initialize
 - _dl_find_object_from_map
+- _dlfo_sort_mappings.part.0
 - _dlfo_process_initial
 - _dl_find_object_init
 - _dl_init_paths
@@ -171,9 +169,14 @@ main_unit_assembler.c object_build
 - _dl_new_object
 - _dl_get_origin
 - _dl_setup_hash
+- _dl_allocate_tls_init.part.0
 - _dl_tls_static_surplus_init
+- _dl_determine_tlsoffset
+- _dl_allocate_tls_init
 - __tls_pre_init_tp
 - __tls_init_tp
+- do_tunable_update_val.part.0
+- __tunable_is_initialized
 - __tunable_set_val
 - __tunables_init
 - __tunable_get_val
@@ -185,9 +188,20 @@ main_unit_assembler.c object_build
 - _dl_lookup_symbol_x
 - _dl_aux_init
 - _dl_non_dynamic_init
+- _dl_get_dl_main_map
 - __libc_early_init
+- __getrandom_early_init
+- _IO_stdfiles_init
+- __popcountdi2
+- __memchr_evex512
+- __mempcpy_sse2_unaligned
+- __memset_sse2_unaligned
+- __strchr_evex512
+- __strlen_evex512
+- __strlen_sse2
+- __strrchr_evex512
+- _dl_handle_execstack_tunable
 main.c arena_limits_fix
-- main_foreign_link_command
 main_unit_executable.c run_foreign_link
 main_unit_executable.c arena_reserve_small
 main_unit_executable.c arena_reservation_map
@@ -208,7 +222,6 @@ main_unit_executable.c lane_flow_round_begin
 main_unit_executable.c foreign_lane_main
 main_unit_executable.c lane_narrow
 main_unit_executable.c lane_session_settle
-main_unit_executable.c foreign_read_indices
 main_unit_executable.c foreign_parse
 main_unit_executable.c foreign_load
 main_unit_executable.c foreign_open_input
@@ -292,7 +305,6 @@ main_unit_executable.c foreign_driver_symbols
 main_unit_executable.c foreign_driver_cpus
 main_unit_executable.c foreign_open_first
 main_unit_executable.c foreign_driver_link
-- executable_write
 main_unit_dynamic.c arena_reserve_small
 main_unit_dynamic.c arena_reservation_map
 main_unit_dynamic.c arena_push
@@ -338,7 +350,10 @@ main_unit_dynamic.c executable_resolve_rare
 main_unit_dynamic.c executable_atom_section
 main_unit_dynamic.c executable_stage_chunk
 main_unit_dynamic.c executable_patch_range
+- main_foreign_link_command
+- executable_write
 - fstatat64
 - lstat64
 - stat64
 - syscall
+main_unit_executable.c foreign_link_gnu_property_merge

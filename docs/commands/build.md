@@ -1127,11 +1127,18 @@ runner's 35 minutes.
 
 ## The start's code order
 
-The list, `cmake/BusterStartOrder.txt`, is now the toolkit's: `start-order`
-wrote it when #5156 deleted the C compile path, from `start-trace`s of
-`assemble` of a three-line `.s` file and then `link-foreign` of a clang-built
-hello program's object (457 addresses: 197 local functions of `main.c`'s units
-and 134 by name), and its header says how to refresh it. The checker's section
+The list, `cmake/BusterStartOrder.txt`, is now the toolkit's. `start-order`
+wrote it on the 9700X for #5164, from a Release build there with the 9700X
+job's toolchain and from `start-trace`s of `assemble` of a three-line `.s`
+file and then `link-foreign` of a clang-built hello program's object (487
+addresses: 195 local functions of `main.c`'s units and 150 by name). Its
+header says how to refresh it. The list #5156 traced in a cloud container
+named C library variants that the 9700X build's static glibc doesn't select
+(`*_evex_rtm` against Zen 5's `*_evex512`), so lld could not place them.
+Against it, the 9700X's list read 0.998 on `benchmark-link`'s link-foreign
+lines (48, geometric mean), 0.990 on `benchmark-assembler`, and took 2 fewer
+faults for a small `assemble`
+([the record](https://github.com/buster14a/buster-performance/tree/ee1fcf4f63d38cc1515571676659b23189d6493d/docs/measurements/start-order-5164-2026-12-15)). The checker's section
 `.text.buster_checker` stays in the script, empty. The rest of this section was
 traced from the C compile path's commands, and its measurements are theirs.
 
