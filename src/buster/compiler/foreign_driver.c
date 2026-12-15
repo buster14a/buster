@@ -1635,8 +1635,10 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
                 {
                     memcpy(grown, driver->command.undefined, (uint64_t)driver->command.undefined_count * sizeof(String8));
                 }
-                memcpy(grown + driver->command.undefined_count, driver->require_defined,
-                       (uint64_t)driver->require_defined_count * sizeof(String8));
+                if (driver->require_defined_count != 0)
+                {
+                    memcpy(grown + driver->command.undefined_count, driver->require_defined, (uint64_t)driver->require_defined_count * sizeof(String8));
+                }
                 for (uint32_t d = 0; d < driver->defsym_count; d += 1)
                 {
                     grown[driver->command.undefined_count + driver->require_defined_count + d] = driver->defsyms[d].name;
