@@ -6715,7 +6715,7 @@ static uint64_t import_scan_binary(ImportScriptScan* scan, int level)
         { "*", "/", "%" },
     };
     uint64_t result = level >= 9 ? import_scan_unary(scan) : import_scan_binary(scan, level + 1);
-    while (scan->result.error == IMPORT_ERROR_NONE)
+    while (level < 9 && scan->result.error == IMPORT_ERROR_NONE)
     {
         import_scan_skip(scan);
         const char* op = 0;
