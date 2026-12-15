@@ -1733,6 +1733,16 @@ jobs:
               exit 1
           fi
 
+      # The coding style's one return per function, at the end (#5182): every tracked C source and header under src/
+      # and tools/, against the allowlist of the functions that broke it when the check began, which only shrinks.
+      - name: Check one return per function
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cc -std=c17 -O2 -Wall -Wextra -Werror -o "$RUNNER_TEMP/single_return" tools/ci/single_return.c
+          git ls-files -z -- 'src/*.[ch]' 'tools/*.[ch]' | "$RUNNER_TEMP/single_return" check --allow tools/ci/single-return-allowed.txt
+
       # Informational: the pull request's own commits' sign-off trailers, pinned to its head, in the job summary
       # (tools/dco/dco.c audit, CONTRIBUTING.md's "Auditing sign-offs"). Missing trailers don't fail it; incomplete
       # history fails the step, which doesn't fail the job: no required check needs the audit.
