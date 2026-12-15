@@ -73,7 +73,7 @@ grep -Fx -- "--gcc-toolchain=$sysroot/usr" "$work/flags"
 # The shell front end passes the settings too, with the default GCC prefix selected from the private root.
 env BUSTER_TOOLCHAIN=path BUSTER_HOST_ARCH=znver5 BUSTER_DEBUG_INFO=0 BUSTER_BAKE=0 BUSTER_LINKER=lld \
     BUSTER_SYSROOT="$sysroot" BUSTER_GCC_TOOLCHAIN= BUSTER_SANITIZER=none BUSTER_BUILD_DEFINES= \
-    BUSTER_PGO=0 BUSTER_SELF_BUILT= BUSTER_FUZZ_AVAILABLE=0 BUSTER_FUZZ_ENTRY= \
+    BUSTER_FUZZ_AVAILABLE=0 BUSTER_FUZZ_ENTRY= \
     "$root/build.sh" print-compile-flags --config Release | tr '\0' '\n' > "$work/wrapper-flags"
 cmp "$work/flags" "$work/wrapper-flags"
 "$clang" "${flags[@]}" -c "$work/probe.c" -o "$work/probe.o"
@@ -119,21 +119,11 @@ fi
 grep -q 'BUSTER_SYSROOT has no crtbeginT.o' "$work/missing.log"
 mv "$work/crtbeginT.o" "$gcc_root/crtbeginT.o"
 
-# No target compiler may execute in a cross build's optional training/self-hosting routes.
-for option in BUSTER_PGO=1 BUSTER_SELF_BUILT=tests; do
-    if "$cmake" "-DBUSTER_C_COMPILER=$clang" -DBUSTER_PRINT=compile-flags -DBUSTER_PRINT_OUTPUT=/dev/null \
-        "${settings[@]}" "-D$option" -P "$root/cmake/BusterPrint.cmake" > "$work/execute.log" 2>&1; then
-        echo 'sysroot fixture: accepted target execution during preparation' >&2
-        exit 1
-    fi
-    grep -q 'BUSTER_SYSROOT does not support' "$work/execute.log"
-done
-
-# Real CMake/Ninja command generation includes the custom native-code parts and every checker placement. Building
+# Real CMake/Ninja command generation includes the custom native-code parts and every shifted link. Building
 # the host splitters is unnecessary: their command lines must use the host headers/GCC, never this target root.
 "$cmake" -S "$root" -B "$work/cmake" -G 'Ninja Multi-Config' "-DCMAKE_C_COMPILER=$clang" \
-    "-DCMAKE_MAKE_PROGRAM=$ninja" "${settings[@]}" -DBUSTER_PARALLEL_CODEGEN=1 -DBUSTER_SHIFT_SOURCE=main_unit_checker.c \
-    '-DBUSTER_SHIFTS=0;16;32;48' -DBUSTER_CHECKER_PLACEMENTS=1 > "$work/configure.log" 2>&1 ||
+    "-DCMAKE_MAKE_PROGRAM=$ninja" "${settings[@]}" -DBUSTER_PARALLEL_CODEGEN=1 -DBUSTER_SHIFT_SOURCE=main_unit_x86.c \
+    '-DBUSTER_SHIFTS=0;16;32;48' > "$work/configure.log" 2>&1 ||
     { cat "$work/configure.log"; exit 1; }
 : > "$work/commands"
 for configuration in Release Develop; do
@@ -224,7 +214,7 @@ C
     fi
     "$cmake" -S "$root" -B "$work/package-cmake" -G 'Ninja Multi-Config' "-DCMAKE_C_COMPILER=$clang" \
         "-DCMAKE_MAKE_PROGRAM=$ninja" "${package_settings[@]}" -DBUSTER_PARALLEL_CODEGEN=1 \
-        -DBUSTER_SHIFT_SOURCE=main_unit_checker.c '-DBUSTER_SHIFTS=0;16;32;48' -DBUSTER_CHECKER_PLACEMENTS=1 \
+        -DBUSTER_SHIFT_SOURCE=main_unit_x86.c '-DBUSTER_SHIFTS=0;16;32;48' \
         > "$work/package-configure.log" 2>&1 || { cat "$work/package-configure.log"; exit 1; }
     echo 'Zen 5 package sysroot: passed (real headers, static libc/libm/libgcc link, repository CMake configuration)'
 fi

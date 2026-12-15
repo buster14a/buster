@@ -1356,6 +1356,109 @@ static bool foreign_beside(char* path, String8 file, String8 name)
     return result;
 }
 
+// The absolute form of `path` into `buffer`: a relative path against the working directory, its "." and
+// ".." components folded lexically (no symlink resolution, as a path comparison needs only the spelling's
+// place). False when a path does not fit or the working directory cannot be read.
+static bool foreign_normalized_absolute(String8 path, char* buffer)
+{
+    char combined[BUSTER_FOREIGN_PATH_BYTES];
+    uint64_t combined_length = 0;
+    bool result = path.length != 0;
+    if (result && path.pointer[0] != '/')
+    {
+        result = getcwd(combined, sizeof(combined)) != 0;
+        combined_length = result ? strlen(combined) : 0;
+        result = result && combined_length + 1 + path.length < sizeof(combined);
+        if (result)
+        {
+            combined[combined_length++] = '/';
+            memcpy(combined + combined_length, path.pointer, path.length);
+            combined_length += path.length;
+        }
+    }
+    if (result && path.pointer[0] == '/')
+    {
+        result = path.length < sizeof(combined);
+        if (result)
+        {
+            memcpy(combined, path.pointer, path.length);
+            combined_length = path.length;
+        }
+    }
+    if (result)
+    {
+        uint64_t out = 0;
+        uint64_t at = 0;
+        buffer[out++] = '/';
+        while (at < combined_length && result)
+        {
+            while (at < combined_length && combined[at] == '/')
+            {
+                at += 1;
+            }
+            if (at >= combined_length)
+            {
+                break;
+            }
+            const uint64_t begin = at;
+            while (at < combined_length && combined[at] != '/')
+            {
+                at += 1;
+            }
+            const uint64_t component = at - begin;
+            if (component == 1 && combined[begin] == '.')
+            {
+                continue;
+            }
+            if (component == 2 && combined[begin] == '.' && combined[begin + 1] == '.')
+            {
+                while (out > 1 && buffer[out - 1] != '/')
+                {
+                    out -= 1;
+                }
+                if (out > 1)
+                {
+                    out -= 1;
+                }
+                continue;
+            }
+            result = component != 0 && out + (out > 1 ? 1 : 0) + component < BUSTER_FOREIGN_PATH_BYTES;
+            if (result)
+            {
+                if (out > 1)
+                {
+                    buffer[out++] = '/';
+                }
+                memcpy(buffer + out, combined + begin, component);
+                out += component;
+            }
+        }
+        buffer[out] = 0;
+        result = result && out != 0;
+    }
+    return result;
+}
+
+// Whether `script_path` lies inside the command's sysroot (#4983): both compared in absolute, normalized
+// form, so a relative script path or sysroot (an explicit relative script input, a script found through a
+// relative -L, a "." or ".." spelling) matches as GNU ld's location rule does, while a host script outside
+// the sysroot stays outside. False without a sysroot, or when either path does not fit.
+static bool foreign_inside_sysroot(const ForeignCommand* command, String8 script_path)
+{
+    char script_absolute[BUSTER_FOREIGN_PATH_BYTES];
+    char sysroot_absolute[BUSTER_FOREIGN_PATH_BYTES];
+    bool result = command->sysroot.length != 0 && foreign_normalized_absolute(script_path, script_absolute) &&
+                  foreign_normalized_absolute(command->sysroot, sysroot_absolute);
+    if (result)
+    {
+        const uint64_t script_length = strlen(script_absolute);
+        const uint64_t sysroot_length = strlen(sysroot_absolute);
+        result = script_length > sysroot_length && memcmp(script_absolute, sysroot_absolute, sysroot_length) == 0 &&
+                 (sysroot_length == 1 || script_absolute[sysroot_length] == '/');
+    }
+    return result;
+}
+
 // A -L directory under the sysroot (#5046): a leading '=' or "$SYSROOT" is the sysroot's, as GNU ld expands
 // them, into `buffer` (the directory itself when neither prefix nor a sysroot is given).
 static String8 foreign_expand_sysroot(const ForeignCommand* command, String8 directory, char* buffer)
@@ -1422,9 +1525,7 @@ static bool foreign_find(const Foreign* foreign, const ForeignInput* input, char
         // found inside it, as GNU ld resolves it; the member's own leading '/' would double, so it is
         // dropped under the sysroot directory. A host script's members stay as written.
         const String8 script_path = foreign->inputs[input->parent - 1].path;
-        const bool inside = command->sysroot.length != 0 && script_path.length > command->sysroot.length &&
-                            memcmp(script_path.pointer, command->sysroot.pointer, command->sysroot.length) == 0 &&
-                            (command->sysroot.pointer[command->sysroot.length - 1] == '/' || script_path.pointer[command->sysroot.length] == '/');
+        const bool inside = foreign_inside_sysroot(command, script_path);
         result = inside ? foreign_join(path, command->sysroot, "",
                                        (String8){ .pointer = input->name.pointer + 1, .length = input->name.length - 1 }, "") :
                           foreign_join(path, none, "", input->name, "");
@@ -5596,7 +5697,7 @@ static uint32_t foreign_probe_library(const ForeignLibrary* library, const Forei
         {
             continue;
         }
-        const uint16_t wanted = exports->version[e];
+        const uint16_t wanted = (uint16_t)(exports->version[e] & 0x7fff);
         for (uint32_t v = 0; v < shared->version_count; v += 1)
         {
             const ImportVersion* definition = &shared->versions[v];

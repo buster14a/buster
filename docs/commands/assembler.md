@@ -56,8 +56,14 @@ short in every probe here, including `.La-.Lb` across a `.skip`, a `.rept 5000` 
   initialization/memory and optionally fresh-process GNU as/Clang comparisons.
   Run these through the shared lock; pin benchmarks to CPU 2. The supported
   syntax, limitations, example and measurement method are in
-  [docs/assembler.md](../../docs/assembler.md). `.S` uses the shared preprocessor's
-  explicit assembly mode, including `-I`, `-D`, `-U` and source line markers.
+  [docs/assembler.md](../../docs/assembler.md). `assemble [--intel]
+  [-march=CPU] [-mtune=CPU] [--timing] -o output.o input.s` takes assembly
+  source alone: a `.S` file is refused ("a .S file needs a C preprocessor;
+  preprocess it first", `clang -E -x assembler-with-cpp`), since #5156 deleted
+  the C preprocessor, and there is no `-I`, `-D`, `-U` or `-MD`. `-march`
+  takes `x86-64`, `x86-64-v2`, `x86-64-v3`, `x86-64-v4`, `znver5` or `native`
+  (`--isa=x86-64`, `--isa=avx2` and `--isa=avx512f` alias the first, third and
+  fourth); `-mtune` changes nothing an assembler emits.
   The in-memory printer's cookie callback marks only its appended destination
   bytes initialized under MSan, preserving the original stdio input's shadow.
   Reader tests retain the large-stream byte comparison and add exact-range,

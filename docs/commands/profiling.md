@@ -22,68 +22,25 @@ requirements. [Command index](README.md).
 
 ## Measuring a hand edit
 
-`tools/performance/dev.sh` has three commands. Each prints its results directory
-under `build/perf-runs/`. Use `--out NEW_DIR` before the command to name a run.
-For editor navigation, point clangd at the compilation database published by
-`./build.sh` with `clangd --compile-commands-dir=build`.
-
-### Compile paths and generated programs
-
-This example has an externally visible kernel for disassembly and checks its own
-answer. Substitute the translation unit you are editing for a representative run.
+`tools/performance/dev.sh` measures builds (`build`) and disassembles a
+function with its instruction costs (`asm`); its `paths` command, which
+compared the C compile paths' objects and programs, went with that path
+(#5156). Each command prints its results directory under `build/perf-runs/`.
+Use `--out NEW_DIR` before the command to name a run. For editor navigation,
+point clangd at the compilation database published by `./build.sh` with
+`clangd --compile-commands-dir=build`.
 
 ```sh
 p=tools/performance/dev.sh
 $p build
-cat > build/mix.c <<'C'
-unsigned mix(unsigned x) { return x * 33u + 1u; }
-int main(void)
-{
-    unsigned x = 0;
-    for (unsigned i = 0; i < 1000000; i += 1) x = mix(x);
-    return x != 0x6b071e40u;
-}
-C
-$p --out build/mix-before paths --runs 9 --run build/mix.c
-$p asm build/mix-before/tape.o mix
 ```
-
-| Row in `paths.tsv` | What Buster compiles |
-| --- | --- |
-| `tape` | A plain single-TU `-c`, which the tape path compiles (#3820). Admission requires the `buster tape` producer string in the object's `.comment`. A unit the path leaves for the full pipeline writes `tape.skipped` and excludes that row. An explicit `--only tape` fails on such a unit. |
-| `tier0` | `--no-tape -c` forces the full Tier 0 pipeline on the same source. |
-| `tier1` | `--tier1 -c` uses the normal Tier 1 policy. The separate diagnostic compile records `compiled` and `fallbacks` in `tier1.stages`. For an exclusively Tier 1 workload, use `paths --only tier1 file.c -- --tier1-strict`. |
-
-`compile.txt` contains the interleaved `time-runs` samples after warmup, wall
-medians and ranges, user/system CPU, wait4 peak RSS, faults and, when the kernel
-allows counting, user cycles and instructions. Each path also saves its ELF
-object, section sizes and one separate `--time-stages` breakdown. Single-lane
-compiles are pinned. `--compiler FILE` selects an existing Release binary.
-
-`--run` links each object with `cc -no-pie` (or `CC`), checks a successful exit
-and identical stdout across paths, then compares executable runtimes in
-`runtime.txt`. Use a single-TU program with a deterministic result and enough
-work in `main` to exceed process startup time. Pass each workload argument with
-`--arg`. For an object without `main`, omit `--run`.
-
-```sh
-$p paths --only tape --cpu 2 --runs 11 \
-    --events cycles:u,instructions:u,branches:u,branch-misses:u,cache-misses:u \
-    --record build/mix.c -- -std=c17
-```
-
-`--events` runs a separate `perf stat` and saves its per-event counts. `--record`
-saves a user-cycle profile and a text hotspot report. With `--run` both switches
-also profile the generated programs. Pick events exposed by `perf list` on the
-measurement CPU. `commands.sh` records argv, and `context.txt` records the
-revision, worktree status and machine. `inputs.sha256` identifies the compiler and source.
 
 ### Build latency and Clang passes
 
 ```sh
 $p build --config Develop --jobs 4
 $p build --trace --report --config Develop --jobs 4
-$p build --trace --report --config Develop --target buster_c_tape
+$p build --trace --report --config Develop --target buster_main_unit_assembler
 ```
 
 Keep configuration, job count and timing options fixed between edits. The first
@@ -105,9 +62,13 @@ per-step receipt was unavailable. The build log and phase timings still apply.
 ### Function disassembly and instruction costs
 
 ```sh
-$p asm build/compiler c_tape_try_compile
-$p asm build/mix-before/tier1.o mix --mca znver4 --mca znver5
-$p asm build/mix-before/tape.o mix --uops "$HOME/.cache/buster/uops/instructions.xml"
+cat > build/mix.c <<'C'
+unsigned mix(unsigned x) { return x * 33u + 1u; }
+C
+clang -O2 -c build/mix.c -o build/mix.o
+$p asm build/compiler asm_assemble
+$p asm build/mix.o mix --mca znver4 --mca znver5
+$p asm build/mix.o mix --uops "$HOME/.cache/buster/uops/instructions.xml"
 ```
 
 Plain disassembly needs Python 3 and GNU binutils. It prints Intel syntax, raw
@@ -119,7 +80,7 @@ function may have code only in its callers.
 instruction's modeled µops, latency, reciprocal throughput and resource
 pressure. Install LLVM tools with the requested CPU models on PATH or set
 `LLVM_MC` and `LLVM_MCA` to versioned binaries. These are LLVM scheduling
-estimates. `runtime.txt` measures the executed paths and loop counts.
+estimates, not measurements of the executed paths and loop counts.
 
 For uops.info, build the XED-to-XML Python extension once and download the
 measurement XML. The example pins the decoder and its build helper used for
@@ -140,7 +101,7 @@ mkdir -p "$uops_dir"
 )
 curl -fL https://uops.info/instructions.xml -o "$uops_dir/instructions.xml"
 export PYTHONPATH="$uops_dir/XED-to-XML${PYTHONPATH:+:$PYTHONPATH}"
-$p asm build/mix-before/tape.o mix --uops "$uops_dir/instructions.xml"
+$p asm build/mix.o mix --uops "$uops_dir/instructions.xml"
 ```
 
 The lookup matches each instruction's bytes, XED form and XML attributes.
@@ -155,13 +116,11 @@ local XML offline. [uops.info data and attribution](https://uops.info/xml.html) 
 
 Point `--9700x` at your own checkout on benchpress, including the scripts and
 the source edits you intend to measure. The checkout path can be absolute or
-relative to the remote home. Input paths refer to that checkout. This example uses `build/mix.c` in that checkout.
+relative to the remote home. Input paths refer to that checkout.
 
 ```sh
 checkout=buster-fast-bench/hand/buster
-$p --9700x "$checkout" build --jobs 8
-$p --9700x "$checkout" --out build/mix-9700x paths --runs 9 --run build/mix.c
-$p asm build/mix-9700x/tape.o mix --mca znver5
+$p --9700x "$checkout" --out build/build-9700x build --jobs 8
 ```
 
 Each remote build or measurement takes the existing benchpress lock. The
@@ -172,65 +131,6 @@ build). Set `BUSTER_PERF_TIMEOUT` to change it for a larger workload.
 The wrapper uses Tailscale SSH, prints the remote results path and
 copies results back to the local output directory. The downloaded objects can
 be annotated offline on your workstation. [Benchpress access and host setup](benchpress.md)
-
-## Comparing generated Tier 1 code over layouts (#1450)
-
-Compare Lua's run time across several **relative code layouts** before attributing
-a change to Tier 1's frames, probes or instructions. In
-[#1435](https://github.com/buster14a/buster/issues/1435), padding before all of
-Lua's code preserved the hot functions' collisions modulo 4 KiB. Seven of eight
-shifts suggested a regression; over 33 link orders, the mean of the paired log
-ratios was +0.02%, with a 95% interval of -1.44% to +1.49%. The
-[measurement record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/closures-stli-1435-2026-11-05)
-contains the objects' orders, counters, profiles and analysis.
-
-For a comparison of two compiler revisions:
-
-1. Compile Lua's translation units to objects once per revision, with the same
-   source, target and flags. Keep those objects fixed throughout the layout
-   experiment. Relink each revision's complete object set in several recorded
-   permutations, using the **same permutation for both revisions**, linker,
-   libraries and link flags. Include the normal order and choose the additional
-   permutations before looking at their timings. Save each actual object order,
-   not just a random seed whose generator or inputs might later change.
-2. Alternatively, insert padding before a unit in the middle of the link so
-   that hot code on opposite sides moves relative to each other. Inspect the
-   linked addresses to verify that the intended relative positions changed.
-   `./build.sh shifts DIRECTORY SOURCE SHIFT...` does this for the compiler's
-   own objects; see [the build guide](build.md#experiments).
-   Shifting the compiler executable does not vary the layout of the Lua
-   executable it generates. A single pad before all Lua objects, ASLR and fresh file
-   copies alone are insufficient for this relative-layout check.
-3. Check every generated executable's output against clang -O0's for every
-   script before timing it. Pin timed runs to the same CPU on the 9700X and
-   follow the shared lock rules above. Warm up every executable and rotate the
-   revisions' order within each layout. Keep the per-run wall time, user cycles
-   and instructions with the revision, layout, round and script identifiers.
-4. Report the within-layout medians, the paired revision ratios by layout and
-   their spread. Base an interval across layouts on the independent layouts,
-   not on treating repeats of one executable as additional layouts. If the
-   sign changes across layouts, or their uncertainty covers the claimed
-   effect, collect more layouts or report the result as inconclusive. Keep a
-   single-layout result labeled as such.
-
-`time-runs` already accepts several executables for each named build:
-`--build base BASE_ORDER_0 --build head HEAD_ORDER_0 --build base BASE_ORDER_1
---build head HEAD_ORDER_1 ... --list closures.lua`. Give each build's placements
-in the same order; each run takes its round's row of a Williams design over the
-slots, and its report retains the placement medians. Repeat the lists for the
-other four scripts. Its
-`over placements` range is a range of comparisons, **not a confidence interval
-or a paired-layout estimator**; calculate paired ratios from the recorded
-per-layout results when reporting those statistics. `--copies` measures a
-separate file-placement effect and does not create a new relative code layout.
-
-`measure-tier1-programs` currently builds one Lua executable per compiler. Its
-repeated runs establish that layout's variation; a reported change from those
-runs needs the relinked comparison above before it is attributed to a compiler
-change. Preserve the commands, object hashes, link orders and raw results in
-`buster-performance`, and link the record from the issue or PR. This method
-does not by itself attribute #1450's compile-time instruction increase or the
-Tier 0 stack-probe cost; those still need their own measurements.
 
 ## Profiling tools
 
@@ -275,8 +175,8 @@ must be exactly the expected one:
 - `start-trace`: its reader of an executable's functions on an image made
   in the test (an alias, a function outside the instructions, one without a
   size, an undefined one and an object; a file cut short, and bytes that are
-  no executable); this executable's own `-dumpversion` traced twice into one
-  file, without its exit helper, whose two traces must hold the same
+  no executable); this executable's own `test-zstd` traced twice into
+  one file, without its exit helper, whose two traces must hold the same
   addresses in the same order, each once, `main`'s among them; and a path
   that isn't there (an error). A sanitizer's build leaves the live trace
   out: LeakSanitizer stops its own process with ptrace as it exits, which a

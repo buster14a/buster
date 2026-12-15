@@ -9,9 +9,17 @@ three fuzz campaigns, and each auxiliary workflow its change touches (see "The
 merge queue"). Documentation-only changes run it too. Main's ruleset requires
 the queue, with no bypass, and main is fast-forwarded to the commit the queue
 tested. A push to `main` runs no checks (the owner's decision on 2026-11-10);
-the nightly measures main's first-parent states on the 9700X. SQLite's whole
-Tcl suite (`hosted-correctness.yml`'s `sqlite-full`) runs on the nightly and
-dispatched runs alone (#2334).
+the nightly measures main's first-parent states on the 9700X.
+
+#5156 deleted the C compile path from `main`, and with it the CI parts that
+compiled C with Buster: the self-host bootstrap (`selfhost.yml`), the
+profile-guided build (`build-pgo.yml`), Tier 1's machine-problem workflow
+(`tier1-problem.yml`), SQLite's Tcl suite (`sqlite-full`), the c-testsuite,
+SQLite and RAD Debugger tests, the compile counts and the instructions'
+baseline, the paired SQLite checker, the generated-program and compiler
+portfolios, the parser smoke test and the TSan/MSan `main.c` compiles. Where
+this page still describes them, it is their record; [the CI command
+guide](commands/ci.md) has the current rules.
 
 Before the queue, every merge and direct push to `main` ran hosted correctness
 against its own `github.sha` (#1271). In the nightly mode that was the plain
@@ -36,13 +44,10 @@ with `BUSTER_HOST_ARCH=native`; on a pull request, the row is the vector row,
 the sanitizer rows have too, beside `native`, with its sanitizer configurations.
 The `x86-64` rows, the scalar host's, are gone (#2924, the owner's decision on
 2026-11-17). All use the current
-official stable LLVM 23.1.4 release, including its matching C++ pragma oracle,
-LLVM object/DWARF tools and lld.
-The native plain row's `--differential` compares every in-process run with a
-child's. It alone runs it (the owner's choice on 2026-11-23,
-#2071), on every merge-queue candidate, nightly run and full dispatch. The
-vector row's plain configuration, a pull request's row, runs those commands
-in-process alone, as the sanitizer configurations do.
+official stable LLVM 23.1.4 release, including its LLVM object/DWARF tools and
+lld. The C++ pragma oracle, the clang server the semantic driver's checks sent
+the oracle clang's runs to (#2071) and the native plain row's `--differential`
+comparisons went with the C compile path's tests (#5156).
 The installer runs only on disposable hosted runners. GCC remains an explicit
 oracle for fixtures that require GNU C extensions.
 
@@ -82,9 +87,8 @@ compiler, 5 to 11 minutes, and on 160 merge-queue candidates the `native`
 shards took 316 of a merged candidate's 912 runner-minutes, its MSan or TSan
 row finishing last in 18 of 43 (#2703). The vector row's sanitizer
 configurations test the vector path under each detector. A row's once-only
-steps (the baseline fallback checks, the constrained arenas on the `native` row,
-the parser smoke test, the performance readers and the TSan/MSan `main.c`
-compiles) run in its item 1, which the deal
+steps (the baseline fallback checks, the constrained arenas on the `native` row
+and the performance readers) run in its item 1, which the deal
 gives that much less of the inventory (its table's `#: first-shard`), and each
 item's sanitizer reports are an artifact of its own.
 
@@ -109,8 +113,8 @@ Baseline memory boundary tests also run with undefined-behavior checks.
 The hosted matrix additionally builds the entire compiler with each of
 `BUSTER_SANITIZER=address|thread|memory`, for the vector row's configurations
 (the `native` sanitizer rows went in #2032, the `x86-64` ones in #2924).
-Every full row runs `tools/ci/correctness.tests`, including the same corpus,
-seeds, lane counts, generated-code execution and external cross-checks. These
+Every full row runs `tools/ci/correctness.tests`, including the same seeds,
+lane counts, generated-code execution and external cross-checks. These
 are full suites, a row's shards together; the TSan and MSan rows are not
 reduced module lists.
 The `x86-64` rows' QEMU `qemu64` smoke test, and the Valgrind (Callgrind) run
@@ -119,24 +123,12 @@ of the constrained-arena harness, which runs no AVX-512 code, went with them
 `BUSTER_CLANG_RESOURCE_DIR` selects the matching Clang builtin headers, preserving
 their paths in line markers even when Clang is staged outside `/usr/lib/clang`.
 
-The self-host qualification is a separate workflow,
-`.github/workflows/selfhost.yml`, and also runs only on GitHub-hosted runners.
-It builds the compiler with the compiler, runs a bounded smoke subset, and
-compares deterministic probe objects and executables for the `native` host path
-(the vector path, skipped on a runner without it; the `x86-64` bootstrap of the
-scalar path, #1193, is gone, #2924). It is not part of the required correctness or benchmark
-path; see [the self-host guide](self-hosting-ci.md).
-
-The frozen corpus comes from the
-[input release](https://github.com/buster14a/buster-performance/releases/tag/ci-corpora-preprocessor-391e729af658).
-A run's preparation job fetches it once, with the apt packages, the baseline
-runtime and the c-testsuite and SQLite mirrors, and the hosted tests read them
-all with no network ([Offline inputs](hosted-toolchain.md#offline-inputs-2275)).
-`tools/ci/fetch-corpus.sh` checks the archive digest, original manifest digests,
-every input byte, file counts and file kinds. The archive retains source/header
-notices, package provenance and component license texts. Historical paths and
-the old Clang binary hash remain provenance records; the active oracle is the
-installed Clang 23 toolchain. A missing or changed input fails setup.
+A run's preparation job fetches the apt packages once, and the hosted tests
+read them with no network ([Offline inputs](hosted-toolchain.md#offline-inputs-2275)).
+The frozen corpus from the
+[input release](https://github.com/buster14a/buster-performance/releases/tag/ci-corpora-preprocessor-391e729af658),
+its fetch script and the c-testsuite and SQLite mirrors went with the C compile
+path's tests (#5156).
 
 The `benchmark-prepare` job runs native correctness and publishes immutable
 prepared executables for the [bounded measurement campaign](ci-campaigns.md)
@@ -166,17 +158,13 @@ hosted `zen5-bundle-report` reads the capture digest directly from preparation.
 Ordinary campaigns skip the optional producer and retain the same admission.
 
 The job stages the current official stable Clang 23.1.4 release and matching
-Clang API, linker and object/DWARF tools in the runner's private cache, verifying
-the archive SHA-256 and preserving its licenses. A new completeness marker
-upgrades older compiler-only caches. The pragma oracle links to the official
-self-contained `libclang-cpp`, avoiding the release's Ubuntu-specific static
-system-library paths on the Arch host. Frozen inputs use the same verified
-archive as hosted tests. No system packages are modified.
+linker and object/DWARF tools in the runner's private cache, verifying the
+archive SHA-256 and preserving its licenses. A new completeness marker
+upgrades older compiler-only caches. No system packages are modified.
 
 The staged tree also keeps LLVM's static archives (`lib/libLLVM*.a`, 222
-files, 338 MB), as the hosted install does, so that the Release build
-generates the checker's and the backend's native code in parallel parts
-([build guide](commands/build.md#parallel-native-generation)): the splitter
+files, 338 MB), as the hosted install does, so that the build can split its
+units into parts ([build guide](commands/build.md#units-in-parts)): the splitter
 links them through `llvm-config --link-static`, the release having no shared
 `libLLVM`. Its system libraries name the release's build machine's
 `/usr/lib/x86_64-linux-gnu/libzstd.a`, which the Arch host doesn't have;
@@ -193,39 +181,19 @@ The job keeps its verified setup inputs in the runner's private cache
 (`BUSTER_CI_CACHE`). Each one is kept under a key that identifies it, checked
 on every use, published atomically, and replaced when stale or corrupt:
 
-- **Frozen corpus:** the archive, under its SHA-256
-  (`tools/ci/cached-download.sh`). Every extracted file is still verified
-  against the manifests.
-- **c-testsuite:** a bare mirror holding the pinned commit
-  (`tools/ci/fetch-c-testsuite.sh`). The checkout fetches it through Git's pack
-  protocol, which checks every object's hash.
-- **SQLite's tree (#146):** a bare mirror holding SQLite 3.53.2's commit, in
-  the same way (`tools/ci/fetch-sqlite.sh`), for `test-sqlite`'s CLI tests.
-- **The RAD Debugger's tree (#3880):** a bare mirror holding its pinned
-  commit, in the same way (`tools/ci/fetch-raddebugger.sh`), for
-  `test-raddebugger`.
-- **Tier 1's and the helpers' programs:** `speedtest1.c` and Lua 5.4.8's
-  release, under their SHA-256 (`cached-download.sh`), for
-  `measure-tier1-programs` and `measure-helpers` alike (#2629).
 - **buster-performance's pinned records (#2629):** a bare mirror holding each
   pinned commit the job reads, shallow (`tools/ci/fetch-performance.sh`): the
-  branch-sizing qualification's harness (`a00d16e4`) and Tier 1's Lua scripts
-  (`818cfbbc`). A step checks out its directory alone from the mirror, through
+  branch-sizing qualification's harness (`a00d16e4`; Tier 1's Lua scripts,
+  `818cfbbc`, and the frozen corpus went with the C compile path, #5156). A
+  step checks out its directory alone from the mirror, through
   Git's pack protocol (a partial clone, sparse), where `actions/checkout`
   fetched it from GitHub on every run.
 
 Everything else the job uses is on the host: the official Clang release above,
-CMake and Ninja (`setup-build-tools.sh`, in the same cache), the frozen corpora
-under `/var/lib/buster-9700x/corpora`, and the host's packages (`tcc`, `gcc`,
-its clang, `perf`). Beyond the commits it measures, the run's and its pull
+CMake and Ninja (`setup-build-tools.sh`, in the same cache), and the host's
+packages (`gcc`, its clang, `perf`). Beyond the commits it measures, the run's and its pull
 request's base (`build-benchmarks.sh` and the branch-sizing comparison fetch
 the base, shallow), the job downloads nothing a run before it already did.
-
-The pragma oracle is not cached. Its 2.3 s build finishes while the compiler
-build's longest unit (35 s) still runs, so a cached oracle would save no time.
-And a key exact enough to reuse it safely would have to cover everything the
-build reads outside the staged tree: the system C++ headers, the linker and
-its inputs, and environment variables such as `CPLUS_INCLUDE_PATH`.
 
 The staged Clang release itself has a content manifest
 (`tools/ci/tree-manifest.sh`): the SHA-256 of every file and the target of
@@ -240,8 +208,8 @@ all of it the 40 s build. The corpus and c-testsuite fetches took 0 to 1 s, and
 the oracle's 2.3 s ran beside the build (#1183). So these caches remove the
 host's network dependence more than they save time.
 
-The build's critical path is one unit, `main_unit_checker.c` (35 s). Only a
-content-addressed object cache could take time off it, and only when that
+The build's critical path was one unit, `main_unit_checker.c` (35 s), until
+#5156 deleted it. Only a content-addressed object cache could take time off it, and only when that
 unit's preprocessed input repeats. That needs a compiler launcher, which
 `build.sh` deliberately clears, so it is left as an open item. Native
 correctness (about 110 s) and the runner hook (1 to 92 s, including lock waits)
@@ -300,16 +268,15 @@ for every event and both results).
 
 A pull request's run stops at its first failure. Its two test rows' shards fail
 fast, and its tests wait for the policy job (`Measurement storage policy`: the
-measurement storage, agent-guide size and DCO/hook/allcore checks in one job, #2334), which
-uses a blobless checkout (`filter: blob:none`) on pull requests and runs its Git-hook,
-tailnet-hook and all-core gauge fixtures in parallel while scheduled and dispatched runs
+measurement storage, agent-guide size and DCO/hook checks in one job, #2334), which
+uses a blobless checkout (`filter: blob:none`) on pull requests and runs its Git-hook
+and tailnet-hook fixtures in parallel while scheduled and dispatched runs
 also keep `build-scenarios.sh qualify` there, and tests don't start when it fails. A
 merge-queue candidate's run does the same, and its fuzz campaigns fail fast too
 (see "The merge queue"). Pushes
 to main, the daily run and dispatched runs keep `fail-fast: false` and test
 whatever those checks report: their sanitizer rows and fuzz campaigns are main's
-coverage, and one detector's failure must not hide what the others find. The
-Tier 1 machine-problem workflow's two architectures follow the same rule.
+coverage, and one detector's failure must not hide what the others find.
 The CI glue's fixtures are the exception (#2658): the scripts the evidence,
 record and 9700X jobs run, the vector row's draws and the setup re-run's
 decisions, against fixtures, plus `build-scenarios.sh qualify`, in a job of
@@ -340,22 +307,12 @@ Benchpress.
 
 ## Shared row products
 
-On a merge group's first attempt, item 2 of each address and memory row can build the checker's
-native object while item 1 compiles the other link inputs and its own fully
-optimized, instrumented checker IR. The owner compares the repository, run,
-attempt, commit, hosted toolchain, configuration, native commands, start order
-and IR. The artifact name binds its manifest and both input and output hashes.
-Ninja verifies the local IR and native object before linking. If the helper is
-still pending after 30 seconds, the owner starts local code generation and takes
-the first available result. A mismatched identity also uses local code generation. The
-ordinary compiler build handles whole-unit configurations and reruns. The helper's artifact
-upload and the owner's helper download—as well as the optional parent-object and diagnostic
-preservation uploads—are non-fatal (`continue-on-error: true`) and bounded to 3 minutes so a
-transient artifact-finalizer outage falls back to local code generation or preserves a passing
-shard's evidence instead of failing the row.
+The address and memory rows' item 2 once built the checker unit's native object
+for its owner, item 1, on a merge group's first attempt; that helper went with
+the checker's unit in #5156.
 
-On the first attempt, a vector sanitizer owner, the plain configuration's builder and the address and memory
-checker helpers can reuse compiler objects from the nearest passing commit within eight first-parent links. A pull
+On the first attempt, a vector sanitizer owner and the plain configuration's builder can reuse compiler objects
+from the nearest passing commit within eight first-parent links. A pull
 request's plain builder reads them too, from the first-parent ancestry of its merge with its base, and publishes
 none: only a passing merge group's records reach a later candidate or pull request (#4617). Its plain
 configuration's other items set the same launcher, which the product's identity covers. Preparation checks each SHA in order
@@ -366,14 +323,10 @@ in range, its records are unavailable, or verification fails, the compiler runs 
 ccache 4.14.4 uses an empty local store and a read-only parent store. It hashes the current preprocessed input
 and compiler options, or the bitcode for a native part, with the compiler contents, hosted toolchain digest,
 runner image, package versions and build rules. The owner exports only self-contained result records whose
-decoded objects match the current build's CMake unit or native-part outputs. When an address or memory owner
-links a verified helper's checker, it can also include that joined object compressed with zstd. The owner
-compares its bytes with the link input and the instrumented IR with the manifest, and requires the helper's
-image and package identity to match its own. On a later candidate, item 2 produces the current optimized
-IR before it looks for an exact match of the IR, toolchain, build rules, native commands, configuration,
-start order and environment. It verifies the decompressed bytes against the original SHA-256 or generates
-native code locally. The current owner independently checks the same-attempt helper as usual. Each row
-keeps its artifact for one day. The current commit's link, post-link verification and sanitizer tests run on every candidate.
+decoded objects match the current build's CMake unit or native-part outputs. The optional parent-object and
+diagnostic preservation uploads are non-fatal (`continue-on-error: true`) and bounded to 3 minutes, so a
+transient artifact-finalizer outage falls back to a local build or preserves a passing shard's evidence
+instead of failing the row. Each row keeps its artifact for one day. The current commit's link, post-link verification and sanitizer tests run on every candidate.
 
 A vector configuration builds its compiler once for its items (#2032, #2033):
 its item 1's holder, on a CPU its probe qualified. The x86-64 rows' `compiler`
@@ -385,24 +338,19 @@ detector proofs). The build's settings are the workflow's environment, the same
 for the builder and the other items. It then builds and packs the product in
 four steps, three of them `tools/ci/hosted-product.sh`'s:
 
-- `build`: the pragma oracle and
-  `./build.sh --config Release --jobs "$(nproc)"`, with the build step's checks
-  of `build/compiler`. The oracles build beside the compiler, at the lowest
-  priority, rather than before it (#4617): they were the step's first 10 to
-  12 s on every builder, and they take the CPU the build leaves idle, as while
-  its last part or the link runs alone. They are not cached, as on the 9700X
-  (above), and the row's products come from no cache. Their log follows the
-  build's, and their failure fails the step first. A native row's shards run this same command.
+- `build`: `./build.sh --config Release --jobs "$(nproc)"`, with the build
+  step's checks of `build/compiler`, and its path exported. A native row's
+  shards run this same command. The pragma oracle and the clang server it also
+  built went with the C compile path's tests (#5156).
 - `ownership`: the inventory's unity fixture ownership heading. It is the one
   heading that reads the build's tree (Ninja's dependency records) rather than
   the executable, so it runs here, on that tree, through the built executable's
   runner.
 - the sanitizer report audit (sanitizer rows): the post-link step and the
   ownership heading run the instrumented executable.
-- `pack`: the compiler, the pragma oracle, the
-  build's compile commands, the product's identity and provenance, and the
-  SHA-256 of every file, as a reproducible `product.tar.zst`. Zstandard's
-  third level packs the plain row's 48 MB compiler into 15 MB. It keeps the identity and
+- `pack`: the compiler, the build's compile commands, the product's identity
+  and provenance, and the SHA-256 of every file, as a reproducible
+  `product.tar.zst`. It keeps the identity and
   provenance beside the archive and exports them as `BUSTER_PRODUCT`, as an
   install does, for a suite on the same runner (a vector configuration's
   item 1).
@@ -457,12 +405,11 @@ The install then checks:
 3. exactly the files it lists, each with its hash;
 4. the identity, which a difference fails, printed;
 5. the build's image, glibc and packages, whose differences are a notice;
-6. each executable, run once.
+6. the compiler, run once.
 
 Only then does it install them where `build` puts them:
 `build/compiler`, in the checkout's `build/` where the compiler finds its
-headers, `build/compile_commands.json`, and the pragma oracle in
-`RUNNER_TEMP`. It exports the same variables as `build`, and
+headers, and `build/compile_commands.json`. It exports the same variables as `build`, and
 `BUSTER_PRODUCT`. On such a shard the inventory's ownership heading checks that
 the product records its pass and exits 77 (skipped); every other command runs
 as before. `check-call-graph`'s `./build.sh` call configures the tree and
@@ -481,10 +428,8 @@ configuration's other items (see "The vector row"). A missing (expired),
 truncated or altered archive, a partial extraction or a mismatched configuration
 fails the item and says why: nothing rebuilds or refetches by itself. `bash
 tests/ci/hosted-product.sh`, which the CI glue job runs (the x86-64 rows' build
-job did before #2924), checks each of these refusals, a product without one of
-its executables and the inventory's skip on a fake checkout, toolchain and
-build. `bash tests/ci/hosted-tools.sh` checks that `hosted-product.sh` finds the
-tree that `install-hosted-tools.sh` installs as the hosted toolchain.
+job did before #2924), checks each of these refusals and the inventory's skip
+on a fake checkout, toolchain and build.
 
 Native rows keep their per-shard builds: each hosted CPU selects its own path.
 The vector row's explicit target makes each configuration's builds one, so
@@ -527,19 +472,13 @@ call of the row workflow, whose `sanitizer` lists the configurations
 build can't run on a hosted CPU without it, so the native plain row draws its
 runners as the vector row does (the owner's choice on 2026-11-17): the same
 probe, items `n1` to `n4` (the `none` configuration), 3 candidates per item in
-the first draw, collectors and a verdict. It differs in three ways. Each of its
+the first draw, collectors and a verdict. It differs in two ways. Each of its
 items builds its own compiler for the CPU it drew, as its shards did, so it
 has no shared product (`vector-draw.sh take` makes no native item a builder,
 and its evidence records the compiler it built). Its artifacts are named
 by the row (`native-OOPT-ATTEMPT-...`, the vector row's `vector-OOPT-...`), so
-the two rows' draws in one run never meet. And its items alone run the
-converted oracle commands with `--differential` (`BUSTER_DRIVER_DIFFERENTIAL`,
-#2071): the semantic driver's parts, the preprocessor's and the parser's
-`--clang` commands also run each in-process run as a child, and
-fail on a difference. Every plain row ran it until 2026-11-23, when the owner
-chose this row: a merge-queue candidate ran it twice, on this row and on the
-vector pool's plain configuration, and a pull request's vector row ran it too,
-which doubled those commands' cost there. Its verdict job, `Tests on Ubuntu
+the two rows' draws in one run never meet. Until #5156 its items alone also ran
+the C compile path's oracle commands with `--differential` (#2071). Its verdict job, `Tests on Ubuntu
 26.04 (native, none, O3) / Vector row verdict (Clang 23, none, O3)`, is the
 native row's credit: `tools/ci/nightly.c`'s plain verdict and the merge queue's
 coverage read it, as they read an older run's native shards.
@@ -549,12 +488,11 @@ for its runner's CPU, or runs code built for it, draws its runner the same way,
 through one reusable workflow, `.github/workflows/drawn.yml`, whose `row` input
 names the job: `regressions` (`build.yml`'s build regressions, whose post-link
 bake runs the compiler; three items, `r1` to `r3`, each running its shard of
-`build_regression.c`'s checks, #4618), `bootstrap` (`selfhost.yml`'s), `tier1-problem`
-(`tier1-problem.yml`'s, which compiles the allocator's sources with
-`-march=native`), `fuzz` (`9700x.yml`'s three campaigns, one item, `f1`, that
-runs the frontend, the ELF override and the crash-replay proof in one tree; see
-"In-process coverage-guided fuzzing") and `sqlite-full` (the native plain row's
-SQLite suite). The row is a
+`build_regression.c`'s checks, #4618) and `fuzz` (`9700x.yml`'s three campaigns,
+one item, `f1`, that runs the default entry's campaign, the ELF override and
+the crash-replay proof in one tree; see "In-process coverage-guided fuzzing").
+The `bootstrap`, `tier1-problem` and `sqlite-full` rows went with the C compile
+path (#5156). The row is a
 row of `vector-draw.sh`'s table (`BUSTER_DRAW_ROW`), which gives its
 configuration and items; its artifacts, REST ledgers and job names are the
 row's (`fuzz-ATTEMPT-...`, `Vector draw 1, candidate 2 (fuzz)`), so they never
@@ -562,16 +500,16 @@ meet a hosted row's or another job's. The draws are the rows': 3 candidates per
 item first (the regressions' 9, every other job's 3 for its one item), then 4,
 5 and 5 per item while one is missing, a collector each,
 and a verdict, `Vector row verdict (ROW)`, which is the job's credit. Its item
-sets no sanitizer: each job's own settings (the self-host bootstrap's, the
-campaigns' `address` for the explicit vector target, each campaign's entry its
-build step's) are set once the item is taken, its steps run only for the
+sets no sanitizer: each job's own settings (the campaigns' `address` for the
+explicit vector target, each campaign's entry its build step's) are set once
+the item is taken, its steps run only for the
 candidate that holds it, and its
 evidence is the probe's CPU and its steps' pass, with no product or kernels'
 run. A job without a qualifying CPU after the last draw fails as incomplete,
 where before #2924 the self-host bootstrap skipped itself on such a runner and
-passed. The fuzz campaigns and SQLite's suite never run on a pull request, so
-their draws first run in a merge-queue candidate or the nightly; the others run
-on the pull requests whose paths their workflows list, which include
+passed. The fuzz campaigns never run on a pull request, so their draws first
+run in a merge-queue candidate or the nightly; the build regressions run on the
+pull requests whose paths their workflow lists, which include
 `drawn.yml`, the draw's script and its probe.
 
 **The target.** `BUSTER_HOST_ARCH=vector` builds `-march=x86-64-v4 -maes
@@ -580,8 +518,8 @@ on the pull requests whose paths their workflows list, which include
 configuring fails for a target `host_isa.h` refuses
 (`cmake/BusterSettings.cmake`; since #2924, every target without its features). `./build.sh print-host-flags` prints the host
 target, which the inventory's commands that compile for the build's host
-(`tools/ci/correctness.tests`) and the row's predefines and parser smoke test
-pass to clang and to the compiler, for every row. The row tests the vector
+(`tools/ci/correctness.tests`) pass to clang and to the compiler, for every
+row. The row tests the vector
 path compiled for x86-64-v4 with generic tuning, not `znver5`'s code
 generation: the 9700X still runs native correctness of the measured `znver5`
 build in the nightly window.
@@ -630,8 +568,7 @@ the item the candidate holds:
    shard (`BUSTER_SHARD`) of its configuration's items (`BUSTER_VECTOR_SHARDS`)
    and whether it builds (`BUSTER_VECTOR_BUILDER`, item 1), which a step checks
    before setting the configuration's linker as the workflow's environment
-   gives a row of that sanitizer, and the differential checks, which only the
-   native row's items run (see "The native row"). The take prints
+   gives a row of that sanitizer. The take prints
    `Vector item ITEM: SANITIZER, shard K of N`, which `tools/ci/costs.c` reads
    for the row of the candidate's log. The candidate then gets its compiler
    (below) and runs its shard as any shard does, after the confirmation below.
@@ -768,12 +705,11 @@ consumers: its four collectors and two quota samples make at most 10, under its
 AVX-512 job (`drawn.yml`) has none either: at most 10 for one item, the fuzz
 campaigns' bound since their one item (#4616), and 14 for three, the build
 regressions' since their shards (#4618). So a pull request that runs the build
-regressions, the self-host bootstrap and Tier 1's problem interchange beside
-its vector row adds at most 34, and a merge-queue candidate that calls all
-three and runs the campaigns beside its two rows uses at most 88 requests for
-the draws (34 + 10 + 10 + 34).
-The optional first-parent object handoff adds at most eleven on the first attempt, bringing the candidate total
-to 103. Preparation looks up one completed queue run and up to four named row artifacts. Each of the six
+regressions beside its vector row adds at most 14, and a merge-queue candidate
+that calls them and runs the campaigns beside its two rows uses at most 68
+requests for the draws (34 + 10 + 10 + 14).
+The optional first-parent object handoff adds at most nine on the first attempt, bringing the candidate total
+to 77. Preparation looks up one completed queue run and up to four named row artifacts. Each of the four
 eligible builders downloads one archive at most. A pull request's adds three: one queue run, the plain row's
 artifact and its builder's download. A miss takes the cold build path without polling. Job lists larger than their allowance remain unknown; they do not
 extend the budget or permit a partial list to establish that a job is absent.
@@ -839,10 +775,11 @@ runner-minutes and costs each waiting item about half a minute, against four
 builds that each test their own binary.
 
 **Evidence and verdict.** Before its suite, an item's candidate confirms that
-`host_isa.h` takes the build's target and runs `benchmark-lexer` on
-`x86_64_encoder.c`: the vector lexer lexes
-all 592 KB on this CPU, no part needing the scalar lexer, and the tokens must
-match the scalar twin's. Once every step passed, it uploads its evidence
+`host_isa.h` takes the build's target and runs the vector kernel check
+(`tools/ci/vector-kernels.sh`): `test-x86-encoder`'s semantic checks of the
+vector encoder, which must pass on this CPU (until #5156 deleted the lexer,
+`benchmark-lexer` on `x86_64_encoder.c`).
+Once every step passed, it uploads its evidence
 (`-evidence-ITEM`): the probe's verdict and CPU, its decision, the target,
 `host-vector 1` (`host_isa.h` took it), the kernels' run, its item and configuration, the
 product it built (item 1) or installed, with its SHA-256, and the suite's pass.
@@ -895,7 +832,7 @@ on manual dispatch. Its collector, `tools/ci/timings.sh`, reads Actions
 metadata; `tools/ci/timings.c --accounting` owns phase classification, interval
 accounting and statistics. It covers the integration workflow's PR, queue,
 historical main-push, scheduled and dispatched runs, plus the build,
-self-host, preparation, nightly coordinator and reporting workflows. Reusable
+preparation, nightly coordinator and reporting workflows. Reusable
 workflow jobs, including hosted setup, correctness, fuzz and vector draws,
 are included through their calling run's jobs.
 
@@ -1133,12 +1070,7 @@ on 2026-11-10). It works like this:
   - the three fuzz campaigns.
 
   A documentation-only candidate runs all of it too. SQLite's full Tcl suite
-  stays on the nightly and dispatched runs, as for pushes (#2334).
-  Checker changes and changes to the SQLite comparison's own inputs also run
-  the [frozen SQLite object guard](commands/ci.md#sharing-the-9700x) once, on
-  the vector plain row's item 2. It compares the candidate with its tested
-  first parent, including hotfix entries; a PR's earlier result does not
-  replace this integrated-revision check.
+  and the frozen SQLite object guard went with the C compile path (#5156).
 - **Selector.** `changes --event merge_group` sets `code`, every plain
   benchmark and the performance readers' gate, whatever the candidate changes.
   The 9700X job's other gates stay off. The `changes` job runs its self-tests
@@ -1173,10 +1105,10 @@ on 2026-11-10). It works like this:
   ran for 0.7 to 82 s. Each held about 790 runner-minutes, near a passing
   candidate's 912. Failures were 18.3% of the queue's runner time, and the
   entries cancelled behind them another 11.2%.
-- **Auxiliary workflows.** A candidate also calls `build.yml`, `build-pgo.yml`,
-  `selfhost.yml` and `tier1-problem.yml`, each whole (`workflow_call`, job
-  `auxiliary-NAME`), where its own change touches a path that workflow's
-  `pull_request` trigger lists. Its own change is its merge against its base,
+- **Auxiliary workflows.** A candidate also calls `build.yml` whole
+  (`workflow_call`, job `auxiliary-NAME`) where its own change touches a path
+  that workflow's `pull_request` trigger lists; `build-pgo.yml`, `selfhost.yml`
+  and `tier1-problem.yml` went with the C compile path (#5156). Its own change is its merge against its base,
   `HEAD^1..HEAD`. The selector reads each list from the workflow itself
   (`changes_auxiliary_decide`), so each rule is written once. Its `auxiliary`
   output names them, as `,NAME,NAME,` or `,` for none. They start after the
@@ -1223,8 +1155,8 @@ on 2026-11-10). It works like this:
   - Each auxiliary workflow the selector named must have run at least one job,
     and every job it ran must have succeeded, but the skipped jobs of its drawn
     job's draws (`Vector draw ...`, the later draws when an earlier one held
-    the item). Its drawn job's verdict (`Vector row verdict (regressions)`,
-    `(bootstrap)` or `(tier1-problem)`) must have run once and succeeded. One
+    the item). Its drawn job's verdict (`Vector row verdict (regressions)`)
+    must have run once and succeeded. One
     the selector didn't name must have run none. A missing list (no selector)
     fails.
   - A missing, skipped, cancelled, failed or timed-out job fails it, and so do
@@ -1266,8 +1198,9 @@ on 2026-11-10). It works like this:
 Main's own runs alone save the hosted input caches every branch reads: a
 push, a dispatch or a scheduled run on main. A candidate's caches would belong
 to its branch alone, and a nightly dispatch runs on a `nightly/` branch. Once
-pushes run nothing, `selfhost.yml`'s daily schedule keeps the caches fresh,
-since it calls `prepare-hosted-tools.yml`. The apt closure's key changes with
+pushes run nothing, `prepare-hosted-tools.yml`'s own daily schedule (05:41
+UTC) keeps the caches fresh, which `selfhost.yml`'s did before #5156 deleted
+it. The apt closure's key changes with
 each runner image.
 
 **Hotfix entry.** The `hotfix` label lets a pull request enter the queue without waiting for its own rows, to land
@@ -1342,7 +1275,7 @@ Every `9700x.yml` run has an `evidence` job, which must succeed:
   must also admit the run.
 
   On a backlog dispatch, the measured `znver5` binary can run the
-  [four-command native smoke](../tools/ci/znver5-smoke.tests) when that same
+  [three-command native smoke](../tools/ci/znver5-smoke.tests) when that same
   source is a successful merge-queue run in this repository, its Integration
   qualification passed and it has one successful explicit vector verdict
   covering plain, address, thread and memory. The record names the mode
@@ -1351,12 +1284,13 @@ Every `9700x.yml` run has an `evidence` job, which must succeed:
   plain-only source or missing vector qualification also keeps the full native inventory.
   The snapshot and manual full dispatch also run the full native inventory.
 
-  The smoke exercises lexer masks and page edges, baked backend tables,
-  the deferred checker's sparse-arena page policy, and emitted executables.
+  The smoke (`tools/ci/znver5-smoke.tests`) runs `test-x86-encoder`,
+  `test-baked-tables` and `test-executable`; its C lexer and deferred checker
+  cases went with the C compile path (#5156).
   The full hosted inventory covers the broader compiler suite on the same
   revision. The snapshot covers the rest of that suite on the measured host.
   In the [24 November 9700X backlog run](https://github.com/buster14a/buster/actions/runs/45341344037/job/138265644831)
-  the four commands passed in 3.1, 0.2, 7.1 and 0.4 seconds respectively,
+  the smoke's four commands of the time passed in 3.1, 0.2, 7.1 and 0.4 seconds,
   within a 172-second native step. Those are measured command times within
   the full suite. The smoke uses the same eight-core parallel runner.
 
@@ -1372,15 +1306,16 @@ qualified by reuse whose measurements weren't reusable), `blocked-hosted`,
 `blocked-native`, `failed` (a measurement after native correctness),
 `interrupted` (cancelled or timed out) and `rejected`. Version 2 campaign
 records additionally name `hardware_protocol=campaign`: completion requires
-the preparation, all ten block jobs and the hosted collector to succeed.
+the preparation, every block job and the hosted collector to succeed.
 Historical version 1 records retain their single hardware job rule (or, in
 records from before #1272, a push's evidenced reuse). Version 3 records (#4428)
 add `moves`: the measures past their band, `CASE:MEASURE:VERDICT` separated by
-commas, or `-`. They are c077's instruction count on the coordinator's
-dispatches (`c077:instructions:+1.253%`), the paired SQLite checker's
-`regression` (`c050:sqlite-checker:regression`) and the generated-program
-quality's (`c078:program-quality:regression`). A move doesn't stop a run's
-completion; the ledger keeps it and the snapshot's report line names it.
+commas, or `-`. A case's `BUSTER_MOVE CASE MEASURE VERDICT` lines name them.
+The three cases that printed them, c077's instruction count
+(`c077:instructions:+1.253%`), the paired SQLite checker's `regression`
+(`c050:sqlite-checker:regression`) and the generated-program quality's
+(`c078:program-quality:regression`), went with the C compile path (#5156), so
+no current case prints one. A move doesn't stop a run's completion; the ledger keeps it and the snapshot's report line names it.
 They also add `paired_base`, the revision the run's paired comparisons
 measured it against, or `-`. A `backlog` run names one only when it was
 dispatched with a base, as a probe (stage 4 of #4428); a plain backlog run
@@ -1498,12 +1433,14 @@ Only a snapshot's pair, a comprehensive run of the coordinator's, sets the
 boundary; a person's manual comprehensive run paired with an earlier state
 covers its span but ends no backlog.
 
-**Bisection on a move (#4428).** A pair that recorded moves covers nothing
+**Bisection on a move (#4428).** The paired measures it bisected (the paired
+SQLite checker, c077's paired count and generated-program quality) went with
+the C compile path (#5156), so no current case records a move; the mechanism
+below is kept. A pair that recorded moves covers nothing
 until probes find which states moved. A probe is a `backlog` run of a state in
 the span dispatched with `paired_base`: the worker takes the base under the
 same protected-main and ancestry checks as a snapshot's, and runs every paired
-measure against it whatever its own gates select (the paired SQLite checker,
-c077's paired count, and generated-program quality). Its record names the base
+measure against it whatever its own gates select. Its record names the base
 and the measures that moved against it. The planner reads probes back from the
 ledger and narrows each moved span (base, top], seeking the measures the pair
 recorded. A comprehensive run paired with an earlier state is a probe too (a
@@ -1557,21 +1494,10 @@ the failure, so its pair covers the span or names what moved. A state whose
 native correctness failed can't be probed again, and is reported as
 `blocked-native` inside a span as outside one.
 
-A probe runs a backlog campaign, so generated-program quality (c078) compares
-the `targeted` profile, not the snapshot's `nightly` profile, which needs the
-corpus inputs only a comprehensive run prepares. A c078 regression that only
-the nightly profile's programs (SQLite, speedtest1, Lua) show is reported as
-not reproduced, and the pair covers its span.
-
-Neither the paired SQLite checker (c050) nor c078 compares a pair, or a probe,
-whose compilers' build recipes differ (`build-benchmarks.sh config-id`). Each
-records the pair as incomparable in its log (`BUSTER_PAIRED_INCOMPARABLE`,
-`BUSTER_PROGRAM_QUALITY_INCOMPARABLE`), its verdict is incomplete, and the run
-goes on (#4476). Such a pair covers its span by its other measures, c077's
-paired count among them. Recipes changed on 8 of the 14 days from 24 November
-to 7 December 2026. Were the cases to fail, the snapshot would fail and never
-become the next pair's base, and every later snapshot would pair with the same
-state.
+Until #5156, generated-program quality (c078) compared a probe's `targeted`
+profile, not the snapshot's `nightly` one, and neither it nor the paired SQLite
+checker (c050) compared a pair whose compilers' build recipes differed
+(`build-benchmarks.sh config-id`, `BUSTER_PAIRED_INCOMPARABLE`, #4476).
 
 States move between `not-required`, `complete`, `covered`, `moved`,
 `in-flight`, `ready`, `preparing`, `needs-preparation`, `awaiting-pair`,
@@ -2017,36 +1943,17 @@ cases; injection controls are absent from normal builds. The injected limits are
 process-wide, since lanes reserve arenas and start on their own threads.
 A few fixtures run generated programs with FS pointing at the program's own TLS
 block. The detectors reach their per-thread state through FS, so the code that runs
-in that window (the link tests' libc stand-ins and C-runtime startup, and Tier 0's
-call of a program with thread-locals, which switches FS by system calls of its own)
-takes no sanitizer instrumentation. Outside that window the fixtures stay fully
+in that window (the link tests' libc stand-ins and C-runtime startup) takes no
+sanitizer instrumentation. Outside that window the fixtures stay fully
 instrumented.
-Under ASan, MSan and TSan, the units driver's walk that fails each reservation in
-turn is not run: each detector maps shadow of its own, whose high-water mark the
-parent's `VmPeak` keeps above its `VmSize`, so a probe inherits a peak that hides
-the growth a limit would fail at, and a limit below the shadow stops the detector
-at its start. UBSan also skips that OS-limit walk, since its diagnostic runtime
-cannot safely run under an artificially exhausted address space. The parser
-driver's reservation check still runs under all sanitizers using injected arena
-limits; ordinary builds retain the OS-limit walk.
 TSan also kills a child that starts a thread after a fork from a process of
 several threads, so under it `test-lanes`' child forked from a session's lane 0
 (#905) runs a group of one.
 
-The TSan and MSan rows leave out the checking comparison of the compiler's own
-`main.c` (#129, `tools/ci/correctness.tests`), with `-DBUSTER_COMPLETE_DRIVER=1`
-for the whole compiler: 4,864,411 preprocessed tokens on 2026-11-10. At
-6,323,682 tokens the comparison's two paths held 7.5 GiB resident
-unsanitized (measured with an `-O3` UBSan build on the 7940HS), and TSan's
-shadow took the same check past 20 GiB before it was stopped; that cannot share
-a 16 GiB hosted runner with any other command. The `-c` commands peak at
-10 GiB under TSan and 6.6 GiB under MSan (`-O3`, `--lanes 1`), so those rows
-run them in the workflow's separate "Compile main.c alone under TSan or MSan"
-step after the suite, where the runner is otherwise idle; the plain and ASan
-rows, plus the 9700X, run them in the suite. The
-plain and ASan rows and the 9700X also run the checking comparison, so
-the self-check remains required wherever the runner has the memory. Every other
-command runs in every row.
+Every command runs in every row. The TSan and MSan rows' exception, the
+checking comparison of the compiler's own `main.c` and its `-c` compiles, which
+needed more memory than a hosted runner has, went with the C compile path
+(#5156).
 
 `tools/ci/sanitizers.sh` replaces inherited runtime options with a fixed fatal
 policy and matching symbolizer. Deliberate faults prove each enabled detector,
@@ -2085,7 +1992,7 @@ Benchpress, as described in `AGENTS.md`.
 ```sh
 BUSTER_FUZZ_AVAILABLE=1 ./build.sh
 ./build/compiler --fuzz -seed=133 -runs=10000 -max_len=4096 \
-    -dict=tests/fuzz/c.dict -artifact_prefix=/absolute/crashes/ /absolute/corpus/
+    -artifact_prefix=/absolute/crashes/ /absolute/corpus/
 ```
 
 Fuzz builds default to the combined `address` mode at `-O3`. Every compiler unit receives
@@ -2102,13 +2009,13 @@ to be blocked" report that failed the audit (#2060). A leak the early scan
 finds is still reported and still fails the job.
 
 The default original callback in `src/buster/compiler/fuzz.c` accepts inputs up
-to 64 KiB. It compares scalar/native lexer output and exercises preprocessing,
-parsing, checker-input construction, typed expression checking and initializer
-planning. Rejection of malformed C is normal. All per-input owning state is
-released, and source-directed include/embed lookups and existence queries
-cannot read external files. Permanent enabled/disabled controls verify that
-boundary against existing absolute paths. This callback does not execute
-input-derived machine code or claim to fuzz every backend phase.
+to 64 KiB. It takes the input as assembly source, through the assembler's
+lexer, parser, matcher, layout and encoder into the link representation, and
+from there into an ELF object in memory (#5156; until then it fuzzed the C
+front end). Malformed assembly is normal, a diagnostic; a crash or a sanitizer
+report is a failure. All per-input owning state is released, and nothing is
+read from or written to files. This callback does not execute input-derived
+machine code.
 
 To replace the callback while retaining the same instrumented compiler and
 driver, provide a C file that defines
@@ -2157,8 +2064,7 @@ multiple commands is not accepted.
 | Comment | Selection and result |
 | --- | --- |
 | `/bench` | Existing `tools/ci/changes.c` selection for the pinned PR change. Documentation-only changes can select nothing; that is reported as unmeasured and schedules no native job. |
-| `/bench lexer` | The named benchmark or group from the existing selector vocabulary. Unknown names get the allowlist. Other examples include `parser`, `checker`, `ir`, and `tier1_programs`. |
-| `/bench compile_time` | The existing compile-time group plus the paired one-core SQLite shell and cold-runtime cases from the [compiler portfolio](commands/ci.md#end-to-end-compiler-portfolio), within the same request bound. |
+| `/bench assembler` | The named benchmark or group from the existing selector vocabulary. Unknown names get the allowlist. |
 | `/bench compare` | The selected recipes on pinned base/head/base-control binaries, with matched warmups and repeated Williams ordering through the existing `time-runs` tool. |
 | `/bench full` | The comprehensive existing native measurement inventory, including conditioned and external-harness recipes. It does not rerun every hosted sanitizer just to collect optional numbers. |
 
@@ -2249,12 +2155,11 @@ priority controller.
 
 Each block uses the existing pinned Clang 23.1.4/toolchain staging,
 `build-benchmarks.sh` CPU-budgeted preparation, explicit `znver5` target and
-AVX-512 eligibility check, verified frozen corpus, and native smoke inventory
-for both binaries. Base and candidate are built once per block. The existing
+AVX-512 eligibility check, and native smoke inventory for both binaries. Base and candidate are built once per block. The existing
 9700X recipes retain their CPU placement, internal repetitions, conditioning,
 reference tools and checks. Both sides run in the same pinned controller
-source/corpus directory; a source edit must not change the lexer's workload
-between sides. A candidate's benchmark/profiling implementation changes make
+source directory; a source edit must not change a benchmark's workload between
+sides. A candidate's benchmark/profiling implementation changes make
 a generic comparison incompatible rather than a claimed compiler speedup.
 The protected-main base supplies the matching `time-runs` collector, so the
 candidate does not supply its own sample-accounting executable. The collector
@@ -2294,11 +2199,8 @@ verifies the raw timing resource size/digest, and replays that controller's
 reader to reproduce values, ordering, warmups and exit status. Missing artifacts
 cannot shrink the expected coverage or manufacture a complete result.
 
-When a comparison selects the checker group, it additionally reuses the
-existing `paired-checker.sh` capture, declared checker plan and #2037 reader.
-Its BMF evidence and calibrated verdict are separate artifacts within that
-block; generic recipe-wall numbers do not replace that verdict or promote a
-baseline. Host identity, binary/configuration digests, lock owner, process/load
+A comparison's checker group, which reused the paired SQLite checker's capture,
+plan and #2037 reader, went with the C compile path (#5156). Host identity, binary/configuration digests, lock owner, process/load
 snapshots, smoke outcomes, per-invocation logs and incomplete captures stay with
 the block. The existing all-core stray-process detector surrounds each cohort;
 its existing half-a-CPU rule makes detected interference incomplete. An absence

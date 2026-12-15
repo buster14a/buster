@@ -403,7 +403,8 @@ stale()
 
 record()
 {
-    export RECORD_COMMIT RECORD_TREE RECORD_PARENT RECORD_PARENT_TREE RECORD_PR_HEAD RECORD_WORKFLOW RECORD_SELECTOR RECORD_INVENTORY RECORD_TOOLCHAIN RECORD_CORPUS RECORD_GATES
+    # The record's corpus stays `-`: the frozen corpus went with the C compile path (#5156).
+    export RECORD_COMMIT RECORD_TREE RECORD_PARENT RECORD_PARENT_TREE RECORD_PR_HEAD RECORD_WORKFLOW RECORD_SELECTOR RECORD_INVENTORY RECORD_TOOLCHAIN RECORD_GATES
     RECORD_COMMIT=$(git rev-parse HEAD)
     RECORD_TREE=$(git rev-parse 'HEAD^{tree}')
     RECORD_PARENT=$(git rev-parse -q --verify 'HEAD^1' || true)
@@ -417,7 +418,6 @@ record()
     RECORD_SELECTOR=$(git rev-parse HEAD:tools/ci/changes.c)
     RECORD_INVENTORY=$(git rev-parse HEAD:tools/ci/correctness.tests)
     RECORD_TOOLCHAIN=$(git rev-parse HEAD:tools/ci/setup-benchpress.sh)
-    RECORD_CORPUS=$(git rev-parse HEAD:tools/ci/fetch-corpus.sh)
     local outputs=${CHANGES_OUTPUTS:-}
     if [ -z "$outputs" ]; then
         outputs='{}'

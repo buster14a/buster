@@ -182,12 +182,9 @@ they are the epoch's, and so is clang's `__TIMESTAMP__`; a tool whose
 time), as one run of `-E -P -x c -` on it shows once per tool in a process
 (`oracle_tool_epoch`), has its files' modification times in its entries, and
 a test gives the files it writes for such a tool the epoch's time
-(`oracle_epoch_file`: test-calling-convention's C sides, which GCC compiles
-too). The tests that compare with compilers through the cache fix the
-epoch where it isn't set (`oracle_epoch_begin`: test-preprocessor,
-test-parser, test-checker, test-checker-asm, test-checker-driver, test-tier0,
-test-calling-convention, test-c-testsuite; test-checker-corpus fixes its
-own), for the compilers and their own preprocessor alike. A compiler run with
+(`oracle_epoch_file`). The tests that compare with compilers through the cache
+fix the epoch where it isn't set (`oracle_epoch_begin`: test-assembler and
+test-oracle-cache). A compiler run with
 `-M` options or either `DEPENDENCIES_OUTPUT` or `SUNPRO_DEPENDENCIES` set
 (including an empty value) is not kept: these can write a dependency file that
 the caller has not declared for replay. The environment is still passed to
@@ -214,9 +211,8 @@ looked at.
 A key keeps up to 32 entries (`BUSTER_ORACLE_VARIANTS`), one for each state
 of what its runs looked at, each named by its variant: SHA-256 of what its run
 looked at, its roots made alike (`oracle_entry_variant`). A test that writes
-one file anew with other bytes for each of its runs, with the same arguments
-(the preprocessor's header sets' `headers.c`, Tier 0's groups'
-`program_N.c`), has one key for them all. A run takes the first of its key's
+one file anew with other bytes for each of its runs, with the same arguments,
+has one key for them all. A run takes the first of its key's
 entries whose inputs are as it finds them (`oracle_entry_find`), and writing
 one past 32 removes the key's oldest (`oracle_key_trim`). An entry is written
 into a file of its own and renamed over its name, so that a reader sees a
@@ -267,19 +263,6 @@ replay touched an output, even when restoration succeeds. A failure before any
 change remains a normal miss and runs the tool. There remains a window between
 a check and the following call, as for a tool that reads then writes its file.
 
-The twelve standalone `test-check-builtins` commands (the base command and
-`-misc`, `-query`, `-bit-cast`, `-float`, `-x86`, `-vector`, `-math`, `-atomic`,
-`-atomic-rmw`, `-typed-overflow`, `-rounds`) run their cheap references freshly
-in `use`: native qualification found validation cost more than execution.
-`main_unit_check_builtins` applies this exact-name policy before dispatch and
-restores the prior mode after success, failure or argument rejection. It does
-not affect other commands or timed competitors. `check` is unchanged, so both
-hosted variants and daily/manual native runs still execute and validate these
-oracles independently. Backend capture/status/cache plumbing is retained for
-that path. An inactive scope prints no cache counters; the independent tools
-still execute. Assembler reuse remains separate, with its cold/check costs
-retained in #542's evidence rather than inferred from hit counts.
-
 The tool runs in a process group of its own: what it leaves running there is
 killed when it ends, and the whole group at its time limit
 (`OracleRun.timeout`), on the monotonic clock, waited for on a pidfd (a
@@ -287,37 +270,16 @@ millisecond at a time without one); a run killed so fails
 (`OracleRun.killed`) and isn't kept. A test of a harness whose processes must
 run turns the process's cache off (`oracle_cache_disable`).
 
-Its users:
+Its users (the C compile path's tests, which were most of them, went with it
+in #5156):
 
-- the predefines' tests (`c_predefines_test.c`): the option sets' `clang -dM
-  -E` and the generator's `-S -emit-llvm`, each reading its input on its
-  standard input, at most `test_process_cpus()` at once;
-- the preprocessor's tests' `clang -E` (`pp_test_clang_process`): the cases,
-  the header, keyword and feature sets, and the files given to it;
-- `parse_test_clang`, the parser's and the checker's `clang -fsyntax-only` of
-  their snippets and fixtures: with the cache on, a
-  file per process, as many at once as its batches have, each file's result the
-  one a batch gives it;
-- test-checker-corpus's clang (`check_corpus_clang_phase`, its first error,
-  and `check_corpus_clang_object`, `-O0 -c`'s objects), which test-checker-asm
-  and test-checker-driver use too, and its semantic mutants' preprocessed
-  text (`-x cpp-output`);
-- test-tier0's cross-check's compiles of each program's C and of its harness,
-  each then linked with Tier 0's object (`tier0_test_compile`);
-- test-calling-convention's cross-check's compiles of the C side, each then
-  linked with ours (`abi_test_compile`, its runs sharing their directory, its
-  sources given the epoch's time for GCC's runs);
-- test-c-testsuite's `clang -O0 -c` of each test (`c_testsuite_symbols`), but
-  in `--self-test`, which turns the cache off.
-- the standalone checker-builtin commands, including their diagnostic-preserving
-  Clang boundaries (atomic/float warnings, vector constraints, x86 ranges and
-  atomic RMW). Each command fixes the epoch only when absent and restores that
-  ambient state on return. Existing parser-oracle calls therefore cache too;
 - the assembler's independent Clang/GCC assembly generation and C harness
-  object compiles, Clang's `.S` preprocessing, and GNU as's object oracles.
+  object compiles, and GNU as's object oracles.
   Test-authored assembly inputs receive the epoch's mtime for tools whose
   `__TIMESTAMP__` ignores the epoch. Repeated fixtures have stable distinct
-  source paths to avoid churning one key's 32 variants.
+  source paths to avoid churning one key's 32 variants;
+- test-x86-target's `clang` and `gcc` runs that print each profile's feature
+  macros (`x86_target_test_macros`).
 
 These adapters cache object/text bytes. Links and generated-program execution
 always run fresh, observing the current runtime. The cache does not store an

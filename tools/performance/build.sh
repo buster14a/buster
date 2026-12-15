@@ -13,8 +13,6 @@ clang -std=c17 -O2 -g -Wall -Wextra -Werror \
 clang -std=c17 -D_GNU_SOURCE -O2 -g -Wall -Wextra -Werror \
     ${BUSTER_PERFORMANCE_CFLAGS:-} tools/performance/publish.c -o build/performance/publish
 if [[ $(uname -s) == Linux ]]; then
-    clang -std=c17 -D_GNU_SOURCE -O2 -g -Wall -Wextra -Werror \
-        ${BUSTER_PERFORMANCE_CFLAGS:-} tools/performance/programs.c -lm -o build/performance/programs
     for tool in capture profile trace_query; do
         clang -std=c17 -D_GNU_SOURCE -O2 -g -Wall -Wextra -Werror \
             ${BUSTER_PERFORMANCE_CFLAGS:-} "tools/performance/$tool.c" -o "build/performance/${tool/_/-}"

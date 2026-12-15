@@ -189,8 +189,8 @@ static bool campaign_test_contract(CampaignFixture* fixture, unsigned seconds, u
     valid = file != NULL;
     if (file != NULL)
     {
-        fprintf(file, "{\"version\":1,\"request\":\"%064x\",\"source\":\"%040x\",\"base\":\"%040x\",\"harness\":\"%064x\",\"corpus\":\"%064x\",\"config\":\"%064x\",\"campaign_seconds\":%u,\"inputs\":[{\"path\":\"%s\",\"sha256\":\"%s\"}",
-            1, 2, 3, 4, 5, 6, campaign_seconds, fixture->input, digest);
+        fprintf(file, "{\"version\":1,\"request\":\"%064x\",\"source\":\"%040x\",\"harness\":\"%064x\",\"config\":\"%064x\",\"campaign_seconds\":%u,\"inputs\":[{\"path\":\"%s\",\"sha256\":\"%s\"}",
+            1, 2, 3, 4, campaign_seconds, fixture->input, digest);
         for (unsigned i = 0; valid && i < fixture->extra_inputs; i += 1)
         {
             char path[PATH_MAX];
@@ -451,7 +451,7 @@ static void campaign_test_identity(const char* root)
     {
         PerfBuffer original = { 0 };
         campaign_test_expect(perf_read_file(fixture.contract, &original), "retain immutable contract");
-        static const char* const fields[] = { "request", "source", "base", "harness", "corpus", "config", "sha256" };
+        static const char* const fields[] = { "request", "source", "harness", "config", "sha256" };
         for (size_t i = 0; i < sizeof(fields) / sizeof(*fields); i += 1)
         {
             unsigned char* changed = malloc(original.size + 1);

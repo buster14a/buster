@@ -5,14 +5,13 @@ hardware jobs, and verifies the retained evidence on a hosted runner. The
 existing runner hooks acquire and release the shared machine lock for each
 hardware job. There is no nested machine lock or second admission queue.
 
-The campaign preserves its original 77 measurement steps, selector conditions,
-CPU placements and inner timeouts. The whole-link case adds `--no-linker-fork`
-for supervised execution. Native correctness still qualifies the
-exact executable before measurements. Pull requests and merge-queue runs
-continue to use their existing hosted correctness policy and do not queue
-hardware jobs. The generated-program portfolio adds one case to the existing
-`programs` block. Its separate verdict reports any coverage left incomplete
-when that block reaches its existing limit.
+The campaign keeps its measurement steps' selector conditions, CPU placements
+and inner timeouts: 17 cases since #5156 deleted the cases that measured the C
+compile path (77 before, the generated-program portfolio's among them). The
+whole-link case adds `--no-linker-fork` for supervised execution. Native
+correctness still qualifies the exact executable before measurements. Pull
+requests and merge-queue runs continue to use their existing hosted
+correctness policy and do not queue hardware jobs.
 
 ## Jobs and bounds
 
@@ -28,26 +27,20 @@ when that block reaches its existing limit.
    Completing the job lets other existing lock users run before the next item.
 3. `benchmarks` is the hosted collector. Its historical job name remains
    `Native tests and benchmarks on Benchpress (Ryzen 7 9700X)` for the coverage
-   interface. It verifies all required block receipts and reconstructs the
-   paired resource for the existing hosted performance reader. If preparation
+   interface. It verifies all required block receipts. If preparation
    evidence is missing, ambiguous or fails verification, it publishes an
    incomplete report with the preparation job's outcome and fails the aggregate.
 
 The source of the inventory is
-[`tools/ci/campaign-inventory.tsv`](../tools/ci/campaign-inventory.tsv).
+[`tools/ci/campaign-inventory.tsv`](../tools/ci/campaign-inventory.tsv). The
+`frontend`, `paired`, `checker-compare`, `compiler`, `programs`, `vectors` and
+`helpers` blocks went with the C compile path (#5156).
 
 | Block | Cases | Measurement bound | Hardware job timeout |
 | --- | ---: | ---: | ---: |
-| `machine` | 11 | 300 s | 17 min |
-| `object` | 16 | 300 s | 17 min |
-| `frontend` | 20 | 300 s | 17 min |
-| `paired` | 1 | 150 s | 15 min |
-| `checker-compare` | 1 | 420 s | 19 min |
-| `compiler` | 10 | 300 s | 17 min |
-| `backend` | 14 | 420 s | 19 min |
-| `programs` | 2 | 360 s | 18 min |
-| `vectors` | 1 | 420 s | 19 min |
-| `helpers` | 1 | 360 s | 18 min |
+| `machine` | 5 | 300 s | 17 min |
+| `object` | 10 | 300 s | 17 min |
+| `backend` | 2 | 420 s | 19 min |
 
 The measurement bound starts when `campaign begin` reserves an attempt. It
 includes subsequent input verification, command execution, step sealing and
@@ -117,27 +110,23 @@ never silently rebuilds them.
 
 `contract.json` adds the complete ordered case inventory and block bounds,
 the campaign budget, and SHA-256 identities for the actual executables,
-toolchain commands, paired plan, saved environment and source manifests.
-Its exact byte digest is the campaign ID. The saved environment binds the
-host fingerprint, native qualification mode, corpus and executable paths.
+toolchain commands, saved environment and source manifests. Its exact byte
+digest is the campaign ID. The saved environment binds the host fingerprint,
+native qualification mode and executable paths (the paired plan and the corpus
+went with the C compile path, #5156).
 Every executed case verifies the pinned input bytes before and after the
 command. The check hashes the inputs on parallel threads, one per CPU the
 process may run on and at most 16: with a full campaign's 27 inputs (1.19 GB,
 ten of them compiler executables), a case's time outside its command on the
 9700X fell from 5.6 s, one file at a time, to 1.5 s (#2029).
 Every block also verifies source contents and the directory/file/
-symlink inventory of the source directories and external c-testsuite, SQLite
-and RAD Debugger checkouts.
+symlink inventory of the source directories (and, before #5156, of the
+external c-testsuite, SQLite and RAD Debugger checkouts).
 An extra file that a wildcard benchmark could read therefore invalidates
 reuse even if all previously listed files remain unchanged.
 
-The frozen corpus is verified before and after each block using
-`fetch-corpus.sh --verify DESTINATION`. This mode performs no fetch or
-extraction. It checks the original manifest digests, every input byte,
-file counts, file kinds and pinned predefines at the actual input root.
-The top-level manifest's historical absolute paths are provenance, not
-locations to read. Both the staged corpus and the historical absolute corpus
-used by existing measurement recipes are verified.
+The frozen corpus, which each block verified before and after it, went with
+the C compile path (#5156).
 
 `prepared.complete` is the final durable publication marker. A crash before
 that marker preserves the unfinished preparation under `preparations/` and
@@ -158,20 +147,11 @@ executable bytes, qualified native mode and the complete case inventory.
 
 ## Paired units and cancellation
 
-The SQLite checker case remains one indivisible `time-runs` acquisition:
-fresh warmups, all configured main/head/main-again observations, and all four
-verified checker offsets. Resuming an incomplete block starts a new whole
-attempt. It never completes an old pair with a new observation, combines
-unfinished units, or retries an accepted comparison to seek a favorable
-effect.
-
-The existing paired reader validates the acquisition before its case can
-complete. Complete regressions and complete inconclusive comparisons count
-as executed measurement coverage; their verdict remains visible. Invalid
-or incomplete observations fail the case. The sealed case log binds the
-exact manifest and observation resource digests, and the hosted collector
-checks both again before handing them to the reader. Baseline promotion
-continues to require the [existing explicit decision](performance/readers.md#input-identity-and-baseline-promotion).
+The paired SQLite checker case, one indivisible `time-runs` acquisition that
+the paired reader validated before the case could complete, went with the C
+compile path (#5156). Resuming an incomplete block starts a new whole attempt;
+it never completes an old observation with a new one or retries an accepted
+case to seek a favorable effect.
 
 `campaign_process.h` uses a Linux subreaper, process groups and repeated
 adopted-child cleanup. Timeout and cancellation terminate and reap escaped
@@ -191,8 +171,7 @@ performance checkout also disables automatic Git maintenance so its fetches
 cannot leave background maintenance behind. Use the same settings for both
 recipes when comparing a chunked run to an unchunked run. Historical results
 with the exit helper enabled measured a different process-exit recipe. The
-paired checker and generated-program manifests bind the exit-helper setting
-in their recipe digests. The whole-link case also keeps mold and wild in the
+whole-link case also keeps mold and wild in the
 foreground for warmups and measured invocations, so their timings include
 teardown. Use the same foreground setting for a paired recipe comparison.
 

@@ -84,7 +84,7 @@ the advice is only where the layout doesn't decide:
   below).
 
 A busy host that gives pages of 64 KB (#2536, `arena_pages_medium`,
-[the units' design](translation-units.md#medium-pages-on-a-busy-host-2536))
+[the units' design](https://github.com/buster14a/buster/blob/8943d389662ccffbc61e7ff01b5182a67ba7f216/docs/translation-units.md#medium-pages-on-a-busy-host-2536))
 adds one advice to those: as a commit reaches past `base + small`, the first
 page of each 2 MB it reaches is advised `MADV_NOHUGEPAGE`
 (`arena_medium_split`). That page becomes a mapping of its own, so no mapping
@@ -134,7 +134,7 @@ arena of tables stays base pages, in the lower half, as on a busy host: a
 lane's tables are written sparsely and given back after each unit, and 2 MB
 pages for them cost musl's units 0.2% to 0.8% more time and 2% to 5% more peak
 RSS. The base pages are the same as before. Tests and benchmarks keep the
-advice, whose flags `test-lanes` and `test-checker-deferred` read;
+advice, whose flags `test-lanes` reads;
 `BUSTER_TEST_HUGE_ADVICE` (`0` or `1`) decides instead of the host's knob, and
 `test-lanes` checks an arena and an arena of tables in the unadvised mode, and,
 in a process of its own, a compile's reservations from a region mapped
@@ -149,7 +149,7 @@ were base pages throughout in one arena of tables (below); 11 on `main` at
 Fewer arenas save more than less advice: on the 9700X an arena costs 2 to 3.4
 µs with its teardown, by its size, though it holds a page or none, in its
 mapping, its protection change and, once touched, its own page tables (the
-measurements in `docs/c-preprocessor.md`'s "Tables of a fixed size"). A unit's
+measurements in [c-preprocessor.md](https://github.com/buster14a/buster/blob/8943d389662ccffbc61e7ff01b5182a67ba7f216/docs/c-preprocessor.md)'s "Tables of a fixed size"). A unit's
 tables that are pushed whole as it starts therefore share an arena of tables
 (below).
 
@@ -226,18 +226,19 @@ MiB, and maps 207 MiB at its peak under a 1 GiB limit; before, it needed 4 to
 followed by a note that names the limit (`RLIMIT_AS`, `ulimit -v`) and the
 bytes it refused; an arena's failure to reserve (`arena_report_failure`) names
 the limit itself. A stage's failure for memory is never reported at a token of
-the source, though Tier 0's per-function limits still are at their function's
-(#622). Below the image itself the kernel refuses the executable before it
+the source (Tier 0's per-function limits were at their function's, #622,
+until #5156 deleted it). Below the image itself the kernel refuses the executable before it
 runs. These are admission rules, not guarantees that an arbitrary workload or
 number of threads will fit: a table committed whole as it is reserved
 (`arena_reserve_tables`) maps its whole size at once, and those whose sizes the
 share decides (`arena_capacity_shift`) keep that shape.
 
-A compile's commands (the driver's, `check` and `parse`) read the limit once,
-before they start any thread (`arena_limits_fix`, #652): they never change it,
-and without a pool each reservation read it again, about 30 `getrlimit` calls
-for an empty file's `-fsyntax-only`. A later `setrlimit` in such a process
-changes no reservation's share. Every other process, the tests that lower
+`link-foreign` and `buster-ld` read the limit once, before they start any
+thread (`arena_limits_fix`, #652; the C driver's commands did too until
+#5156): they never change it, and without a pool each reservation read it
+again, about 30 `getrlimit` calls for an empty file's `-fsyntax-only` when it
+was measured. A later `setrlimit` in such a process changes no reservation's
+share. Every other process, the tests that lower
 `RLIMIT_AS` in-process or in a forked child among them, still reads it at each
 reservation, or once per pool.
 
@@ -489,33 +490,11 @@ back taken by the next growth (#1118). Another isolated child
 refuses large inaccessible mappings with `EINVAL`, exercising the compact retry
 without relying on Valgrind's current address layout.
 
-With a compiler path and output directory it runs `-E`, `parse`,
-`-fsyntax-only`, object compilation and executable linking, then executes the
-result. It also compiles a unit of about 540,000 tokens (100,000 declarations
-and a function of 30,000 statements) to an object under a 4 GiB `RLIMIT_DATA`,
-or with `--strict` under strict overcommit's headroom (#1521): commit charge
-below the preprocessor's full tables, which it must take in with their compact
-shape while the unit's other arenas keep their capacities. Each command is
-also refused by child-only seccomp rules for inaccessible reservations and
-writable commits, with a fatal byte-count diagnostic and without usage text.
-The large unit runs once more where the address space refuses the
-preprocessor's tables' mapping, which switches the thread to compact
-reservations, and under a 2 GiB `RLIMIT_DATA`: each must compile, or fail with
-the note that its arenas held 64 MiB each, or with a commit's refusal (the
-note, or a fatal `can't commit memory`). The loader is allowed to map its ELF
-segments and make RELRO read-only; the test does not assume that a small fixed
-address-space limit must always fail.
-
-The baseline unsanitized hosted CI job runs those commands under 2 GiB,
-separately under Callgrind, and without `RLIMIT_AS` under strict overcommit with
-4 GiB of additional commit headroom. The sysctls are changed only on that
-disposable VM and restored before the ordinary suite. Sanitizer shadow mappings
-are not subjected to these artificial limits. CI artifacts retain diagnostics;
-no throughput improvement is asserted by this change.
-
-Complete IR verification and SSA analysis borrow only output already pushed
-through the owner; temporary work also pushes through that owner. They never
-write an uncommitted tail or commit half a large reservation just to split it.
+With `--strict` it runs under strict overcommit (`vm.overcommit_memory` 2),
+where pooled arenas mustn't keep their commits. Its runs of the C driver's
+commands with a compiler path (`-E`, `parse`, `-fsyntax-only`, object
+compilation and executable linking, and a 540,000-token unit under refused
+reservations and data limits, #1521) went with the C compile path (#5156).
 
 ## Warm arenas (#2850)
 
@@ -528,12 +507,10 @@ huge pages, 9.5 ms in a file of `/dev/shm` (base pages), and 0.68 ms in a file
 of a tmpfs mounted `huge=always` that a previous process had written.
 
 A warm arena (`arena_reserve_warm`) is an arena whose memory is a part of such
-a file, mapped shared. It is off unless the command names a directory:
-
-```sh
-sudo mount -t tmpfs -o huge=always,size=2G,mode=0700,uid=$(id -u) tmpfs /path/to/pool
-BUSTER_ARENA_POOL=/path/to/pool ./build/compiler -c unit.c
-```
+a file, mapped shared. It is off unless the command names a directory: the C
+driver's compile took one from `BUSTER_ARENA_POOL` (a tmpfs mounted
+`huge=always,mode=0700` for the user) until #5156 deleted it, and no command
+on `main` names one now; `test-lanes` checks the mechanism.
 
 - **The claim.** `arena_warm_begin` takes the first file of the directory,
   `buster-arena-N` from N = 0, that no other process holds: a lock that does
@@ -621,21 +598,19 @@ takes cleared again. Warm, the discards do nothing and the pages stay, so the
 command's peak resident set is 28 MB more (282 MB against 254). The first
 compile into an empty file takes 142 ms and the second 125; Lua's 34 files,
 each a process, take 28% fewer kernel cycles on the pages sqlite3.c left.
-`--time-stages` reports how many of the command's arenas are warm
-(`warm-arenas`).
+`--time-stages` reported how many of the command's arenas were warm
+(`warm-arenas`) until #5156 deleted it.
 
 The tests' switches: `BUSTER_TEST_ARENA_FILL=1` fills the command's warm
 arenas, with or without a directory, and `BUSTER_TEST_ARENA_BASE_PAGES=1`
 takes a directory on a tmpfs of base pages, such as `/dev/shm`, which a test
 on a host without a `huge=always` mount needs.
 
-`tools/ci/correctness.tests` compiles the frozen sqlite3.c and c-testsuite's
-programs plain and filled and compares status, diagnostics and object.
-`test-lanes` checks the claim and its refusals, the slots, the commits and a
+The correctness inventory's compiles of the frozen sqlite3.c and c-testsuite's
+programs plain and filled, and `test-checker-driver`'s filled compile, went
+with the C compile path (#5156). `test-lanes` checks the claim and its refusals, the slots, the commits and a
 refused allocation, the clears and discards, another process's claim and the
-fill, each case in a process of its own ([lanes guide](commands/lanes.md));
-`test-checker-driver` compiles a unit with its arenas filled, in a pool's file
-and after another compile's bytes, and compares the objects.
+fill, each case in a process of its own ([lanes guide](commands/lanes.md)).
 
 ## Initial qualification
 
