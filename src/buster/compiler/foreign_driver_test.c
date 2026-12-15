@@ -53,6 +53,10 @@ typedef enum ForeignDriverTestFixture
     FOREIGN_DRIVER_TEST_LTO_FAT,
     FOREIGN_DRIVER_TEST_LTO_FAT_FUNCTION,
     FOREIGN_DRIVER_TEST_SCRIPT_SORT,
+    FOREIGN_DRIVER_TEST_TAB_BEGIN,
+    FOREIGN_DRIVER_TEST_TAB_MID,
+    FOREIGN_DRIVER_TEST_TAB_END,
+    FOREIGN_DRIVER_TEST_TAB_MAIN,
     FOREIGN_DRIVER_TEST_PROPERTY_CET,
     FOREIGN_DRIVER_TEST_BIGALIGN,
     FOREIGN_DRIVER_TEST_SYMVER_DEF,
@@ -118,6 +122,29 @@ static const ForeignDriverTestSource foreign_driver_test_sources[FOREIGN_DRIVER_
                 "mov $42,%edi\nmov $60,%eax\nsyscall\n.size _start,.-_start\n"
                 ".section .hot.b,\"aw\",@progbits\n.p2align 3\n.globl hot_b\nhot_b:\n.quad 1\n"
                 ".section .hot.a,\"aw\",@progbits\n.p2align 3\n.globl hot_a\nhot_a:\n.quad 2\n"
+                ".section .note.GNU-stack,\"\",@progbits\n",
+    },
+    // A begin/end-marker table in a custom section (#5049): link order must keep the markers bracketing
+    // the middle object's entries, or the iteration in TAB_MAIN sees an empty or partial table.
+    [FOREIGN_DRIVER_TEST_TAB_BEGIN] = {
+        .name = "fdriver_tab_begin",
+        .text = ".section mytab,\"aw\",@progbits\n.globl tab_begin\ntab_begin:\n",
+    },
+    [FOREIGN_DRIVER_TEST_TAB_MID] = {
+        .name = "fdriver_tab_mid",
+        .text = ".section mytab,\"aw\",@progbits\n.quad 20\n.quad 22\n",
+    },
+    [FOREIGN_DRIVER_TEST_TAB_END] = {
+        .name = "fdriver_tab_end",
+        .text = ".section mytab,\"aw\",@progbits\n.globl tab_end\ntab_end:\n",
+    },
+    [FOREIGN_DRIVER_TEST_TAB_MAIN] = {
+        .name = "fdriver_tab_main",
+        .text = ".section .text.start,\"ax\",@progbits\n.globl _start\n.type _start,@function\n_start:\n"
+                "lea tab_begin(%rip),%rsi\nlea tab_end(%rip),%rdi\nxor %ecx,%ecx\nxor %edx,%edx\n"
+                "1:\ncmp %rdi,%rsi\njae 2f\nadd (%rsi),%rdx\nadd $8,%rsi\ninc %ecx\njmp 1b\n"
+                "2:\ncmp $2,%ecx\njne 3f\ncmp $42,%rdx\njne 3f\nmov $42,%edi\njmp 4f\n"
+                "3:\nmov $19,%edi\n4:\nmov $60,%eax\nsyscall\n.size _start,.-_start\n"
                 ".section .note.GNU-stack,\"\",@progbits\n",
     },
     // A CET property note (#5024): FEATURE_1_AND (IBT|SHSTK), ISA_1_NEEDED (all levels), FEATURE_1_USED.
@@ -4778,6 +4805,18 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                                          foreign_driver_test_contains(map, "fdriver_first") && foreign_driver_test_contains(map, "Cross Reference Table") &&
                                          foreign_driver_test_contains(map, "driver_pick"),
                             "the map file carries sections, inputs and the cref table", map.pointer);
+    }
+    {
+        // Input sections keep link order in a foreign link (#5049): the begin/end markers bracket the
+        // middle object's two entries, so the iteration sums 42 over 2 entries.
+        char* arguments[] = {
+            (char*)"-static",
+            files->objects[FOREIGN_DRIVER_TEST_TAB_MAIN],
+            files->objects[FOREIGN_DRIVER_TEST_TAB_BEGIN],
+            files->objects[FOREIGN_DRIVER_TEST_TAB_MID],
+            files->objects[FOREIGN_DRIVER_TEST_TAB_END],
+        };
+        foreign_driver_test_invoke(tally, directory, "link_order_table", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
     }
     {
         // A writable+executable section is refused naming the section and its input (#5022), never

@@ -2966,6 +2966,8 @@ static int foreign_driver_link(ForeignDriverRun* run)
                 .script = driver.script,
                 .gnu_property = { .pointer = (char*)converted.gnu_property, .length = converted.gnu_property_bytes },
                 .max_page_size = driver.linker.max_page_size,
+                // A foreign link's input sections keep link order (#5049).
+                .link_order = true,
                 .no_relro = driver.linker.no_relro,
                 .image_base = driver.image_base,
                 .has_image_base = driver.has_image_base,

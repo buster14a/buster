@@ -2020,7 +2020,10 @@ writes them from the representation, at GNU ld's fixed base, 0x400000:
   their class's one big bucket at the largest alignment (2 MiB, #5029), so
   each is padded to 2 MiB however small its own alignment past a page is;
   a segment's `PT_LOAD` `p_align` is its sections' largest alignment, at
-  least a page's. Before the count, the atoms of each input section a
+  least a page's. A foreign link (`ExecutableOptions.link_order`, #5049)
+  instead makes every named input section one such run, so its sections keep
+  link order within their output section as GNU ld and lld place them;
+  classes whose order is semantic stay bucketed. Before the count, the atoms of each input section a
   `__start_NAME`/`__stop_NAME` bound names are made one run at their bucket's
   end (`executable_bound_sections`): the bucket the run takes is its largest
   member alignment's, each member keeps its own alignment and real size — the
