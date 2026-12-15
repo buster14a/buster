@@ -145,8 +145,8 @@ than silently reinterpreted. Repeated paths are joined with `:` without expansio
 Dynamic executable and shared-library output record `DT_RUNPATH` by default;
 `--disable-new-dtags` selects `DT_RPATH`, and `--enable-new-dtags` restores
 RUNPATH. The last dtags option wins. Static output refuses runtime paths.
-See [the linker-option contract](linker-options.md) for forwarding from the C
-driver and the shared writer's ownership and validation rules.
+See [the linker-option contract](linker-options.md) for the shared writer's
+ownership and validation rules.
 
 ## Input order and output boundary
 

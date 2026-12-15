@@ -9,10 +9,11 @@ The [raw command adapter](foreign-driver.md) selects named semantic symbols
 from its final transformed link by default, with `-s`/`--strip-all` omitting
 that attachment. Its selection and whole-command qualification remain
 distinct from the writer evidence below. The C driver's direct path
-(`check_driver_executable`, #152) selects the program's named symbols but the
-compiler's `.L` labels and thread-local variables of no size, unless `-g`'s
-DWARF unit gives the functions' symbols instead ([translation
-units](translation-units.md), "The symbol table").
+(`check_driver_executable`, #152, deleted with the C compile path in #5156)
+selected the program's named symbols but the compiler's `.L` labels and
+thread-local variables of no size, unless `-g`'s DWARF unit gave the functions'
+symbols instead ([translation units](https://github.com/buster14a/buster/blob/8943d389662ccffbc61e7ff01b5182a67ba7f216/docs/translation-units.md), "The symbol
+table").
 
 ## Producer and consumer contract
 

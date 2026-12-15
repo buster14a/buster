@@ -188,8 +188,6 @@ and every COMDAT group's fate.
   search finds the library it names; and a DT_NEEDED dependency found only
   through `-rpath-link`, which is searched before `-rpath`'s directories
   as GNU ld searches it (#4958).
-  The driver's own cases are `test-checker-driver`'s
-  `check_test_driver_versions`, by the direct route and a mixed one.
 - unversioned library references (the same file, #2910): needed libraries'
   missing strong references are refused after the executable winners are
   known. Default library exports satisfy them, including a default version,

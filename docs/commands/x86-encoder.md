@@ -174,5 +174,5 @@ well off), using uops.info's Zen 5 port data to explain them;
 `docs/x86-64-encoder.md` has the current numbers. Clang's code for the loop
 changes a lot with small source changes, so compare every width after changing
 the encoder, and profile which loop the samples land in. The default 9700X job
-runs it after the tests, pinned to one allowed CPU; like the lexer's, its
-measurements are informational.
+runs it after the tests, pinned to one allowed CPU; its measurements are
+informational.

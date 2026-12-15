@@ -89,8 +89,6 @@ requirements. [Command index](README.md).
   link whose atoms never received input section names skips section grouping.
   For named inputs the writer indexes the section names, assigns each atom to
   its group once and records the first and last members for boundary symbols.
-  `test-checker-driver --asm-definitions-only` compares the direct
-  path's notes, sections and `PT_NOTE`s with clang's build's.
   Local-exec accesses and undefined DTPOFF32 module offsets in shared
   libraries are refused. Distinct general-/initial-exec slot columns allow
   both models to reference the same symbol. TLSGD target bitsets are reduced

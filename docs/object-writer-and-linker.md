@@ -18,7 +18,11 @@ snapshot and dynamic inputs (`bind.c`, `snapshot.c`, `dynamic.c`): every C
 executable is now the foreign objects' link of its objects (`foreign*.c`, the
 C driver's `check_driver_mixed_link`), and `benchmark-link` measures link-foreign
 against the other linkers ("The whole link"). The direct path's sections below
-are its record. The document
+are its record. #5156 then deleted the C compile path itself: the C driver,
+its `-c`, Tier 0 and Tier 1, whose code and emission (`check_program_emit`)
+the sections below call the compiler's, are gone from `main`, and what they
+say of them is their record too. The object writer, `link.c`, the foreign
+linker and the executable writer remain. The document
 records the measurements on the Ryzen 7 9700X that the design rests on, the
 design itself, and the order to build it in, as `docs/x86-64-encoder.md` does
 for the encoder.
@@ -1260,7 +1264,7 @@ link's path.
 
 #### Step 5's phases, data-parallel
 
-Every phase of step 5 is designed as `c_lexer.c` and the encoder are:
+Every phase of step 5 is designed as the C lexer (until #5156) and the encoder are:
 data-parallel, vectorized and branch-free first. Each reader had an exact
 scalar path for what its vector path left to it, which was also the oracle
 the tests compared the vector path with; the object, library and archive
@@ -1475,7 +1479,7 @@ and hashes are finished 64 bytes a round, out of line.
 - **Linker scripts** (`import_script`) have no vector path: `libc.so`'s is
   255 bytes, read in 0.15 µs once per rebuild of the snapshot. A vector lexer
   would classify 64 bytes at a time into word, space and punctuation masks,
-  as `c_lexer.c` does, with comments left to the exact one.
+  as the C lexer did, with comments left to the exact one.
 - **The whole import** (`runtime_import`: the search's 19 probes, each file
   read, imported and bound) takes 96 µs, against about 13 µs for the readers
   alone. The rest is the probes and reading the files, above all
@@ -2761,9 +2765,9 @@ either over `-pie` and `-no-pie`, the last of those two between them, and
 `-no-pie` with `-static-pie` refused), and the mixed path and `link-foreign`
 (`-no-pie`, `--no-pie`, `--no-pic-executable`) write the same image from
 foreign objects, copies included. `test-checker-driver`'s compatibility cases
-compare the compiler's `-no-pie` links with clang and GNU ld's as `readelf
--hlrd` shows them, and `test-dynamic` checks the writer's own cases
-(`dynamic_no_pie_test.c`).
+compared the compiler's `-no-pie` links with clang and GNU ld's as `readelf
+-hlrd` shows them, and `test-dynamic` checked the writer's own cases, until
+#5001 and #5156 deleted them.
 
 #### The shared library
 
@@ -3037,7 +3041,7 @@ which a snapshot of the named libraries, as the runtime's is kept, would take of
 
 `test-bind`'s "libraries" check binds links made by hand with this system's libm by both paths into the same link
 (the line order, a weak reference alone, the exports) and the import's refusals on files of its own;
-`test-checker-driver --executable` links a program that calls libm's functions and reads libm's `signgam` (through its
+Until #5156, `test-checker-driver --executable` linked a program that calls libm's functions and reads libm's `signgam` (through its
 GOT slot, as the C library's data is reached) by both paths into the same bytes, runs it against this executable's
 libm, and reads `DT_NEEDED` back; and links a program that calls only libA, whose
 `b_func` libB defines, with libA and libB built by clang: `-lA -lB` and `-lB -lA` must need both, in the line's
@@ -3218,7 +3222,7 @@ kind's snapshot, and each damaged copy must give a link of every member's
 names the room the whole snapshot gives it. `test-dynamic` writes the libgcc
 program as a PIE among its cases, and links a shared library whose code, cc's,
 calls seven of `libgcc.a`'s functions; and `test-checker-driver --executable`
-compiles and links a C program of 128-bit division and conversions by both
+(deleted in #5156) compiled and linked a C program of 128-bit division and conversions by both
 paths into the same bytes, which needs `libc.so.6` alone and prints what the
 test's own code computes, links it again over a snapshot whose `__udivti3`
 member's first atom has an alignment of 2^255 and a size of 2^64 - 1 (which
@@ -3348,7 +3352,7 @@ to 12.7 after), nearly all of it the probes' `stat`s, and 0.02 to 0.04 us in
 library); `bind_begin`, the write and the direct link's resident memory were
 the same. The C driver's hello world took 0.08 to 0.10 ms and 2 MB more, all
 of it one transparent huge page of `.bss`: the larger code moves `.bss`, and
-`unwind.c`'s `unwind_indices`, which every link clears whole, then straddles
+`unwind.c`'s `unwind_indices` (deleted in #5156), which every link cleared whole, then straddled
 a 2 MB boundary. With huge pages disabled the two builds' runs take memory
 within 20 KB and, in two rounds of three, time within 0.01 ms. That page follows
 the executable's layout, which any change can move.
@@ -3402,7 +3406,7 @@ it against a copy of the runtime without `libgcc_s.so.1`
 `_Unwind_Backtrace`, the split-stack library and a compiled library whose
 code walks its stack, each with `DT_NEEDED` `libgcc_s.so.1` before
 `libc.so.6` and its version need, compared with lld's links, and runs them;
-and `test-checker-driver` links a program that calls `_Unwind_Backtrace` by
+and `test-checker-driver` (deleted in #5156) linked a program that calls `_Unwind_Backtrace` by
 both paths into the same bytes, which name `libgcc_s.so.1` and run, and one
 that calls `__splitstack_getcontext` too (#515).
 
@@ -3479,7 +3483,7 @@ static executable, where nothing defines it, still refuses such a call
 PIE refuses, by every lane count, without an output: the
 fixture without `__tls_get_addr` named (`EXECUTABLE_ERROR_RELOCATION` at its
 first access to `errno`); a local-dynamic access to `errno` binds, and
-`link_check` refuses it (`LINK_ERROR_BINDING`), before any write. `test-checker-driver` links a
+`link_check` refuses it (`LINK_ERROR_BINDING`), before any write. `test-checker-driver` (deleted in #5156) linked a
 call of `__splitstack_getcontext` by both paths into the same bytes, which
 name `libgcc_s.so.1` and run.
 
@@ -3947,7 +3951,7 @@ anywhere.
 
 #### Streaming, as built
 
-`streaming.c` is the experiment (#88): units of Tier 0's generated programs
+`streaming.c` was the experiment (#88; deleted with Tier 0 in #5156): units of Tier 0's generated programs
 (`typed_stream_generate.c`), compiled function by function into a static executable
 laid out data first (the headers, `.data`, `.text`, then `.eh_frame_hdr` and
 `.eh_frame` in a read-only segment of their own, then the DWARF), written while
@@ -4146,7 +4150,7 @@ up, so it chooses forms that let the linker decide:
 | other TLS | initial-exec | `GOTTPOFF` |
 | a pointer in data | | `R_X86_64_64` |
 
-`-fPIC` (#2101, [the checker's guide](c-checker.md)'s "Position-independent
+`-fPIC` (#2101, [the checker's guide](https://github.com/buster14a/buster/blob/8943d389662ccffbc61e7ff01b5182a67ba7f216/docs/c-checker.md)'s "Position-independent
 code") sends the references to a symbol another module may preempt, the
 unit's own definitions of default visibility among them, through the GOT
 (`REX_GOTPCRELX`) and their calls through `PLT32` against the symbol, and
@@ -4313,7 +4317,7 @@ it links into executables and not into shared libraries.
 
 GCC's and clang's `patchable_function_entry(N, M, "section")` attribute and
 `-fpatchable-function-entry=N,M,section` (#1447: the checker's side is
-[the checker guide](c-checker.md)'s) give a function N bytes of NOPs that a
+[the checker guide](https://github.com/buster14a/buster/blob/8943d389662ccffbc61e7ff01b5182a67ba7f216/docs/c-checker.md)'s) give a function N bytes of NOPs that a
 tracer or a live patcher rewrites at run time, M of them before its symbol,
 and an entry that points to them. The emission makes them as clang's x86-64
 code has them, whichever tier compiled the function
@@ -4390,17 +4394,17 @@ input order disagree about, static, static PIE and shared with a dynamic PIE,
 with and without GC, on both paths and on one and three lanes into the same
 bytes, and with `--cross-check` against GNU ld and lld.
 
-`test-checker-driver`'s `check_test_driver_patchable`
-(`c_check_patchable_driver_test.c`) compares `-c`'s objects (vector, scalar
+Until #5156 deleted the C driver, `test-checker-driver`'s
+`check_test_driver_patchable` compared `-c`'s objects (vector, scalar
 and `--tier1`) with clang's: each entry's section, flags, alignment, link
 and relocation, and the bytes before each symbol; and links them, and the
 direct path's executables, to run a program that prints each sled's bytes,
 the entries `__start_`/`__stop_` find for it and two backtraces' depths
 through patched functions, as clang's does, with the attribute and with the
 option's default (`-fpatchable-function-entry=2,1,flagged_entries`, `=17`),
-and the option's errors against clang's driver. `test-checker`'s
-`patchable-function-entry` program hashes the sleds through the functions'
-addresses against clang's build, and `test-object-writer` checks linked
+and the option's errors against clang's driver, and `test-checker`'s
+`patchable-function-entry` program hashed the sleds through the functions'
+addresses against clang's build. `test-object-writer` checks linked
 descriptors' headers and refuses malformed ones.
 
 ### Linking other compilers' objects
