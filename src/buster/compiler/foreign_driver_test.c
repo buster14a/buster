@@ -53,6 +53,9 @@ typedef enum ForeignDriverTestFixture
     FOREIGN_DRIVER_TEST_LTO_FAT,
     FOREIGN_DRIVER_TEST_LTO_FAT_FUNCTION,
     FOREIGN_DRIVER_TEST_SCRIPT_SORT,
+    FOREIGN_DRIVER_TEST_SCRIPT_CONST,
+    FOREIGN_DRIVER_TEST_SCRIPT_EXT,
+    FOREIGN_DRIVER_TEST_SCRIPT_EXPORTS,
     FOREIGN_DRIVER_TEST_TAB_BEGIN,
     FOREIGN_DRIVER_TEST_TAB_MID,
     FOREIGN_DRIVER_TEST_TAB_END,
@@ -126,6 +129,28 @@ static const ForeignDriverTestSource foreign_driver_test_sources[FOREIGN_DRIVER_
                 "mov $42,%edi\nmov $60,%eax\nsyscall\n.size _start,.-_start\n"
                 ".section .hot.b,\"aw\",@progbits\n.p2align 3\n.globl hot_b\nhot_b:\n.quad 1\n"
                 ".section .hot.a,\"aw\",@progbits\n.p2align 3\n.globl hot_a\nhot_a:\n.quad 2\n"
+                ".section .note.GNU-stack,\"\",@progbits\n",
+    },
+    // An implicit script's constants (#5036): _start exits with the script-assigned absolutes' values
+    // (10 + 20 + 5) plus script_ext's 7 from an archive member: 42 when every directive lands.
+    [FOREIGN_DRIVER_TEST_SCRIPT_CONST] = {
+        .name = "fdriver_script_const",
+        .text = ".section .text.start,\"ax\",@progbits\n.globl _start\n.type _start,@function\n_start:\n"
+                "mov $script_const,%eax\nadd $script_prov,%eax\nadd $script_hidden,%eax\n"
+                "mov script_ext(%rip),%ecx\nadd %ecx,%eax\nmov %eax,%edi\nmov $60,%eax\nsyscall\n"
+                ".size _start,.-_start\n.section .note.GNU-stack,\"\",@progbits\n",
+    },
+    [FOREIGN_DRIVER_TEST_SCRIPT_EXT] = {
+        .name = "fdriver_script_ext",
+        .text = ".data\n.globl script_ext\n.type script_ext,@object\nscript_ext:\n.quad 7\n.size script_ext,8\n"
+                ".section .note.GNU-stack,\"\",@progbits\n",
+    },
+    // Three data globals for a script VERSION's global/local patterns (#5036).
+    [FOREIGN_DRIVER_TEST_SCRIPT_EXPORTS] = {
+        .name = "fdriver_script_exports",
+        .text = ".data\n.globl exported_one\n.type exported_one,@object\nexported_one:\n.quad 1\n.size exported_one,8\n"
+                ".globl hidden_two\n.type hidden_two,@object\nhidden_two:\n.quad 2\n.size hidden_two,8\n"
+                ".globl other_three\n.type other_three,@object\nother_three:\n.quad 3\n.size other_three,8\n"
                 ".section .note.GNU-stack,\"\",@progbits\n",
     },
     // A begin/end-marker table in a custom section (#5049): link order must keep the markers bracketing
@@ -5110,6 +5135,156 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                                                 foreign_driver_test_contains(outside_diagnostic, "/libfdriver_poison.so"),
                                     "a host script outside the sysroot keeps its absolute member at the host path",
                                     outside_diagnostic.pointer);
+            }
+        }
+    }
+    {
+        // An implicit script's directives (#5036): OUTPUT_ARCH/TARGET naming x86-64, ENTRY, SEARCH_DIR
+        // finding -lfdscript in the fixture directory, EXTERN pulling its member for script_ext, numeric
+        // assignments (a compound one's base included) and PROVIDE/HIDDEN defining absolutes, a true
+        // ASSERT and NOCROSSREFS accepted: the constants sum with script_ext's 7 to exit 42. An INCLUDE
+        // resolves beside the script.
+        ForeignTestPath archive_path;
+        ForeignTestPath script;
+        ForeignTestPath include_part;
+        ForeignTestPath include_script;
+        char script_text[1024];
+        char include_text[512];
+        snprintf(archive_path, sizeof(archive_path), "%s/libfdscript.a", directory);
+        snprintf(script, sizeof(script), "%s/fdriver_script.ld", directory);
+        snprintf(include_part, sizeof(include_part), "%s/fdscript_inc.ld", directory);
+        snprintf(include_script, sizeof(include_script), "%s/fdriver_script_inc.ld", directory);
+        const String8 member_bytes = foreign_test_read(arena, files->objects[FOREIGN_DRIVER_TEST_SCRIPT_EXT]);
+        const bool padded = member_bytes.length % 2 != 0;
+        char* archive_bytes = member_bytes.length != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, char, 68 + member_bytes.length + (padded ? 1 : 0)) : 0;
+        bool written = archive_bytes != 0;
+        if (written)
+        {
+            memset(archive_bytes, ' ', 68 + member_bytes.length + (padded ? 1 : 0));
+            memcpy(archive_bytes, "!<arch>\n", 8);
+            char* header = archive_bytes + 8;
+            memcpy(header, "fdscript.o/", 11);
+            header[16] = '0';
+            header[28] = '0';
+            header[34] = '0';
+            memcpy(header + 40, "100644", 6);
+            char size[16];
+            const int used = snprintf(size, sizeof(size), "%llu", (unsigned long long)member_bytes.length);
+            memcpy(header + 48, size, (uint64_t)used);
+            header[58] = '`';
+            header[59] = '\n';
+            memcpy(archive_bytes + 68, member_bytes.pointer, member_bytes.length);
+            if (padded)
+            {
+                archive_bytes[68 + member_bytes.length] = '\n';
+            }
+            written = foreign_test_write(archive_path, archive_bytes, 68 + member_bytes.length + (padded ? 1 : 0));
+        }
+        const int script_length = snprintf(script_text, sizeof(script_text),
+                                           "OUTPUT_ARCH(i386:x86-64)\nENTRY(_start)\nSEARCH_DIR(\"%s\")\n"
+                                           "script_const = 2;\nscript_const += 8;\n"
+                                           "PROVIDE(script_prov = 20);\nHIDDEN(script_hidden = 5);\n"
+                                           "EXTERN(script_ext)\nASSERT(1 + 1 == 2, \"math broke\")\nNOCROSSREFS(.text)\n",
+                                           directory);
+        const int include_length = snprintf(include_text, sizeof(include_text),
+                                            "SEARCH_DIR(\"%s\")\nINCLUDE fdscript_inc.ld\n"
+                                            "PROVIDE(script_prov = 20);\nHIDDEN(script_hidden = 5);\nEXTERN(script_ext)\n",
+                                            directory);
+        written = written && script_length > 0 && (uint64_t)script_length < sizeof(script_text) &&
+                  foreign_test_write(script, script_text, (uint64_t)script_length) &&
+                  include_length > 0 && (uint64_t)include_length < sizeof(include_text) &&
+                  foreign_test_write(include_script, include_text, (uint64_t)include_length) &&
+                  foreign_test_write(include_part, "script_const = 2;\nscript_const += 8;\n", strlen("script_const = 2;\nscript_const += 8;\n"));
+        foreign_test_expect(tally, written, "write implicit script fixtures", 0);
+        if (written)
+        {
+            char* arguments[] = {
+                (char*)"-static",
+                files->objects[FOREIGN_DRIVER_TEST_SCRIPT_CONST],
+                script,
+                (char*)"-lfdscript",
+            };
+            foreign_driver_test_invoke(tally, directory, "implicit_script", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+            char* included_arguments[] = {
+                (char*)"-static",
+                files->objects[FOREIGN_DRIVER_TEST_SCRIPT_CONST],
+                include_script,
+                (char*)"-lfdscript",
+            };
+            foreign_driver_test_invoke(tally, directory, "implicit_script_include", "-o", included_arguments, BUSTER_ARRAY_LENGTH(included_arguments), true, 42, arena);
+        }
+    }
+    {
+        // A script ENTRY replaces the default entry (#5036): driver_alternate (42) runs, not _start (19).
+        ForeignTestPath entry_script;
+        snprintf(entry_script, sizeof(entry_script), "%s/fdriver_script_entry.ld", directory);
+        const bool written = foreign_test_write(entry_script, "ENTRY(driver_alternate)\n", strlen("ENTRY(driver_alternate)\n"));
+        foreign_test_expect(tally, written, "write script ENTRY fixture", 0);
+        if (written)
+        {
+            char* arguments[] = {
+                (char*)"-static",
+                files->objects[FOREIGN_DRIVER_TEST_ENTRY],
+                entry_script,
+            };
+            foreign_driver_test_invoke(tally, directory, "script_entry", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+        }
+    }
+    {
+        // A script VERSION's local pattern hides its name from .dynsym (#5036); no version definition is
+        // emitted yet (#5025), so the exported names carry no @@ suffix to check here.
+        ForeignTestPath version_script;
+        snprintf(version_script, sizeof(version_script), "%s/fdriver_script_version.ld", directory);
+        static const char version_bytes[] = "VERSION {\n  VER_1 {\n    global: exported_one;\n    local: hidden_two;\n  };\n}\n";
+        const bool written = foreign_test_write(version_script, version_bytes, sizeof(version_bytes) - 1);
+        foreign_test_expect(tally, written, "write script VERSION fixture", 0);
+        if (written)
+        {
+            char* arguments[] = {
+                (char*)"-pie",
+                (char*)"-E",
+                (char*)"-dynamic-linker",
+                interpreter.pointer,
+                files->objects[FOREIGN_DRIVER_TEST_START],
+                files->objects[FOREIGN_DRIVER_TEST_SCRIPT_EXPORTS],
+                version_script,
+            };
+            const String8 bytes = foreign_driver_test_invoke(tally, directory, "script_version", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+            foreign_test_expect(tally, foreign_driver_test_dynamic_exported(bytes, "exported_one") &&
+                                            foreign_driver_test_dynamic_exported(bytes, "other_three") &&
+                                            !foreign_driver_test_dynamic_exported(bytes, "hidden_two"),
+                                "a script VERSION hides its local pattern from .dynsym", "script_version");
+        }
+    }
+    {
+        // A false ASSERT speaks its message, and an unsupported command or output arch is named (#5036).
+        ForeignTestPath bad_script;
+        snprintf(bad_script, sizeof(bad_script), "%s/fdriver_script_bad.ld", directory);
+        struct
+        {
+            const char* name;
+            const char* text;
+            uint64_t length;
+            const char* message;
+        } bad[] = {
+            { "script_assert", "ASSERT(2 + 2 == 5, \"math broke badly\")\n", strlen("ASSERT(2 + 2 == 5, \"math broke badly\")\n"), "assertion failed: math broke badly" },
+            { "script_phdrs", "PHDRS { text PT_LOAD; }\n", strlen("PHDRS { text PT_LOAD; }\n"), "unsupported linker script command 'PHDRS'" },
+            { "script_bad_arch", "OUTPUT_ARCH(i386:arm)\n", strlen("OUTPUT_ARCH(i386:arm)\n"), "unsupported linker script command 'OUTPUT_ARCH'" },
+        };
+        for (uint32_t b = 0; b < BUSTER_ARRAY_LENGTH(bad); b += 1)
+        {
+            const bool written = foreign_test_write(bad_script, bad[b].text, bad[b].length);
+            foreign_test_expect(tally, written, "write refused script fixture", bad[b].name);
+            if (written)
+            {
+                char* arguments[] = {
+                    (char*)"-static",
+                    files->objects[FOREIGN_DRIVER_TEST_SCRIPT_CONST],
+                    bad_script,
+                    files->objects[FOREIGN_DRIVER_TEST_SCRIPT_EXT],
+                };
+                const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, bad[b].name, arguments, BUSTER_ARRAY_LENGTH(arguments), arena);
+                foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, bad[b].message), "refused script is named in the diagnostic", bad[b].name);
             }
         }
     }

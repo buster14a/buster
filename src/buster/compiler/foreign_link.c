@@ -986,6 +986,20 @@ static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide
     const String8 name_text = { .pointer = (char*)names->bytes[name], .length = names->length[name] };
     const bool script_plain = script != NULL && resolution != FOREIGN_RESOLUTION_SHARED && linker_script_defines(script, name_text);
     const bool script_provide = script != NULL && !script_plain && !defined && linker_script_provides(script, name_text);
+    // An implicit script's numeric assignment (#5036), the last of its name: a plain (or HIDDEN) one
+    // defines the name absolutely, a PROVIDE only where nothing defines it (a shared library's
+    // definition counts as defined, so a PROVIDE never shadows the loader's own definition).
+    const ImportScriptAssignment* script_assignment = 0;
+    for (uint32_t a = 0; a < foreign->script_assignment_count; a += 1)
+    {
+        const ImportScriptAssignment* candidate = &foreign->script_assignments[a];
+        if (candidate->name.length == name_text.length && memcmp(candidate->name.pointer, name_text.pointer, name_text.length) == 0)
+        {
+            script_assignment = candidate;
+        }
+    }
+    const bool script_assigns = script_assignment != 0 && resolution != FOREIGN_RESOLUTION_SHARED &&
+                                (!script_assignment->provide || !defined);
     // --defsym's definition of this name, if any (the last given): absolute, winning over an object's own
     // definition and a script's, as GNU ld's does (#5034).
     uint64_t defsym_value = 0;
@@ -1004,6 +1018,19 @@ static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide
     {
         source = BUSTER_LINK_SOURCE_ABSOLUTE;
         value = defsym_value;
+    }
+    else if (script_assigns)
+    {
+        source = BUSTER_LINK_SOURCE_ABSOLUTE;
+        value = script_assignment->value;
+        if (defined)
+        {
+            const ForeignWinnerMeta winner = names->winner[name];
+            const uint8_t type = ELF64_ST_TYPE(winner.info);
+            flags = (uint8_t)(BUSTER_LINK_SYMBOL_GLOBAL | (type == STT_COMMON ? BUSTER_LINK_SYMBOL_OBJECT : type));
+            size = winner.size;
+            object_id = winner.object;
+        }
     }
     else if (script_plain || script_provide)
     {
@@ -1196,6 +1223,10 @@ static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide
                                bounded && names->visibility[name] == STV_DEFAULT ? STV_PROTECTED :
                                                                                  names->visibility[name];
     flags = (uint8_t)((flags & ~BUSTER_LINK_SYMBOL_VISIBILITY) | visibility << BUSTER_LINK_SYMBOL_VISIBILITY_SHIFT);
+    if (script_assigns && script_assignment->hidden)
+    {
+        flags = (uint8_t)((flags & ~BUSTER_LINK_SYMBOL_VISIBILITY) | (uint8_t)STV_HIDDEN << BUSTER_LINK_SYMBOL_VISIBILITY_SHIFT);
+    }
     // Nor does a name nothing defines that only libraries refer to (libstdc++.so.6's weak _ITM_ references).
     const bool regular = (names->flags[name] & (BUSTER_FOREIGN_NAME_REGULAR_REFERENCED | BUSTER_FOREIGN_NAME_REGULAR_WEAK_REFERENCED)) != 0;
     const bool unreferenced = !defined && source == BUSTER_LINK_SOURCE_NONE && !regular;
