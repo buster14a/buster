@@ -71,6 +71,10 @@ struct ForeignDriver
     String8* required;
     uint32_t required_count;
     uint32_t required_capacity;
+    // --defsym's definitions (#5034), in the order given; the command's own list once arguments are read.
+    ForeignDefsym* defsyms;
+    uint32_t defsym_count;
+    uint32_t defsym_capacity;
     // --wrap's symbols (#5034), in the order given; the command's own list once arguments are read.
     String8* wrap;
     uint32_t wrap_count;
@@ -1231,6 +1235,44 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
                 fprintf(stderr, "link-foreign: invalid or missing value for %s\n", given);
             }
         }
+        else if (strcmp(argument, "--defsym") == 0 || foreign_starts_with(argument, "--defsym="))
+        {
+            // --defsym=SYMBOL=VALUE (#5034): a numeric value (decimal or 0x, as GNU ld's scanner takes them);
+            // a symbol expression is refused by name until the conversion can value it.
+            const char* equals = strchr(argument, '=');
+            const char* text = equals != 0 ? equals + 1 : i + 1 < argc ? argv[++i] : 0;
+            const char* split = text != 0 ? strchr(text, '=') : 0;
+            char* end = NULL;
+            const uint64_t value = split != 0 ? strtoull(split + 1, &end, 0) : 0;
+            const bool numeric = split != 0 && split != text && split[1] != '-' && end != split + 1 && end != NULL && *end == 0;
+            valid = numeric;
+            if (valid && driver->defsym_count == driver->defsym_capacity)
+            {
+                const uint32_t capacity = driver->defsym_capacity != 0 ? driver->defsym_capacity * 2 : 8;
+                ForeignDefsym* grown = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignDefsym, capacity);
+                valid = grown != 0;
+                if (valid)
+                {
+                    if (driver->defsym_count != 0)
+                    {
+                        memcpy(grown, driver->defsyms, (uint64_t)driver->defsym_count * sizeof(ForeignDefsym));
+                    }
+                    driver->defsyms = grown;
+                    driver->defsym_capacity = capacity;
+                }
+            }
+            if (valid)
+            {
+                driver->defsyms[driver->defsym_count++] = (ForeignDefsym){
+                    .name = { .pointer = (char*)text, .length = (uint32_t)(split - text) },
+                    .value = value,
+                };
+            }
+            else
+            {
+                fprintf(stderr, "link-foreign: unsupported --defsym '%s': only SYMBOL=number is taken\n", text != NULL ? text : "");
+            }
+        }
         else if (strcmp(argument, "--wrap") == 0 || foreign_starts_with(argument, "--wrap="))
         {
             // --wrap=SYM (#5034): collected here, handed to the command once its arguments are read (the
@@ -1543,6 +1585,8 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
         inputs[0] = runtime_kind_is_static(driver->kind) ? (char*)"-Bstatic" : (char*)"-Bdynamic";
         const ForeignFailure failure = foreign_arguments(&driver->command, (int)count, inputs, arena);
         driver->command.sysroot = driver->sysroot;
+        driver->command.defsyms = driver->defsyms;
+        driver->command.defsym_count = driver->defsym_count;
         driver->command.wrap = driver->wrap;
         driver->command.wrap_count = driver->wrap_count;
         valid = failure.error == FOREIGN_ERROR_NONE && driver->command.argument_count != 0 && driver->entry.length <= UINT32_MAX;
@@ -1676,6 +1720,55 @@ static void foreign_driver_undefined_error(const ForeignDriver* driver, const ui
 
 static void foreign_driver_conversion_error(const Foreign* foreign, ForeignLinkResult result, RuntimeKind kind)
 {
+    // A TLS mismatch (#5037), naming the symbol, the referencing input, and the defining input and section.
+    if (result.error == FOREIGN_LINK_ERROR_TLS_MISMATCH && result.name != 0 && result.name <= foreign->names.count)
+    {
+        const uint32_t name = result.name - 1;
+        const String8 reference = result.object != 0 && result.object < foreign->object_count ?
+                                      foreign->inputs[foreign->objects[result.object].input].path :
+                                      (String8){ 0 };
+        const String8 definition = result.definition != 0 && result.definition < foreign->object_count ?
+                                       foreign->inputs[foreign->objects[result.definition].input].path :
+                                       (String8){ 0 };
+        if (result.tls_definition)
+        {
+            fprintf(stderr, "link-foreign: %.*s: TLS definition in %.*s section %.*s mismatches non-TLS reference in %.*s\n",
+                    (int)foreign->names.length[name], foreign->names.bytes[name], (int)definition.length, definition.pointer,
+                    (int)result.definition_section.length, result.definition_section.pointer, (int)reference.length, reference.pointer);
+        }
+        else
+        {
+            fprintf(stderr, "link-foreign: %.*s: TLS reference in %.*s mismatches non-TLS definition in %.*s section %.*s\n",
+                    (int)foreign->names.length[name], foreign->names.bytes[name], (int)reference.length, reference.pointer,
+                    (int)definition.length, definition.pointer, (int)result.definition_section.length, result.definition_section.pointer);
+        }
+        return;
+    }
+    // A reference into a discarded section (#5037), naming the symbol, the referencing place, and the
+    // discarded section (the COMDAT group the section belongs to, whose name it carries).
+    if (result.error == FOREIGN_LINK_ERROR_DISCARDED_REFERENCE)
+    {
+        const String8 reference = result.object != 0 && result.object < foreign->object_count ?
+                                      foreign->inputs[foreign->objects[result.object].input].path :
+                                      (String8){ 0 };
+        const String8 definition = result.definition != 0 && result.definition < foreign->object_count ?
+                                       foreign->inputs[foreign->objects[result.definition].input].path :
+                                       (String8){ 0 };
+        fprintf(stderr, "link-foreign: ");
+        if (result.name != 0 && result.name <= foreign->names.count)
+        {
+            const uint32_t name = result.name - 1;
+            fprintf(stderr, "%.*s: ", (int)foreign->names.length[name], foreign->names.bytes[name]);
+        }
+        else if (result.symbol_name.length != 0)
+        {
+            fprintf(stderr, "%.*s: ", (int)result.symbol_name.length, result.symbol_name.pointer);
+        }
+        fprintf(stderr, "relocation refers to a symbol in discarded section %.*s of %.*s, referenced in section %.*s of %.*s\n",
+                (int)result.discarded_section.length, result.discarded_section.pointer, (int)definition.length, definition.pointer,
+                (int)result.place_section.length, result.place_section.pointer, (int)reference.length, reference.pointer);
+        return;
+    }
     // lld's refusal of an executable-stack input without -z execstack (#5031), naming the input (and member).
     if (result.error == FOREIGN_LINK_ERROR_EXEC_STACK && result.object != 0 && result.object < foreign->object_count)
     {
@@ -1752,10 +1845,12 @@ static void foreign_driver_conversion_error(const Foreign* foreign, ForeignLinkR
             "unsupported or malformed relocation",
             "invalid link representation",
             "an IFUNC that the loader can't bind as a dynamic symbol, which a shared library doesn't take yet",
-            "a compressed debug section whose zlib stream doesn't decompress to its size",
+            "a compressed debug section whose stream doesn't decompress to its size",
             "an SHF_LINK_ORDER section that can't be ordered: its sh_link section isn't in the output, or sections without the flag share its "
             "__start_/__stop_ name",
             "a copy relocation against a protected symbol (which GNU ld refuses as non-copyable)",
+            "a TLS mismatch",
+            "a relocation against a symbol in a discarded section",
             "an input that requires an executable stack, but -z execstack is not specified",
         };
         // An IFUNC's refusal says why for the kind (foreign_link_refuse_ifuncs).
@@ -1765,7 +1860,7 @@ static void foreign_driver_conversion_error(const Foreign* foreign, ForeignLinkR
                                                            messages[FOREIGN_LINK_ERROR_IFUNC];
         // A compressed debug section's refusal says which way it doesn't decompress (foreign_debug_build).
         const char* compression = result.import.error == IMPORT_ERROR_UNSUPPORTED ?
-                                      "a debug section compressed otherwise than with zlib (-gz=zstd's), which link-foreign doesn't decompress: compile with -gz=zlib or -gz=none" :
+                                      "a debug section compressed otherwise than with zlib or zstd, which link-foreign doesn't decompress: compile with -gz=zlib, -gz=zstd or -gz=none" :
                                       messages[FOREIGN_LINK_ERROR_COMPRESSION];
         const char* message = result.error == FOREIGN_LINK_ERROR_IFUNC                      ? ifunc :
                               result.error == FOREIGN_LINK_ERROR_COMPRESSION                ? compression :
@@ -1785,7 +1880,17 @@ static void foreign_driver_conversion_error(const Foreign* foreign, ForeignLinkR
                 fprintf(stderr, " in %.*s", (int)foreign->inputs[input].path.length, foreign->inputs[input].path.pointer);
             }
         }
-        fprintf(stderr, " (section %u, relocation %u, offset %llu)\n", result.import.section, result.import.relocation, (unsigned long long)result.import.offset);
+        // The relocation's place, where the failure has one (#5037): its section by name and the offset
+        // within it, never the file offset of its entry; errors without a place print none.
+        if (result.has_place)
+        {
+            fprintf(stderr, ": %.*s+0x%llx\n", (int)result.place_section.length, result.place_section.pointer,
+                    (unsigned long long)result.place_offset);
+        }
+        else
+        {
+            fprintf(stderr, "\n");
+        }
     }
 }
 
@@ -2760,6 +2865,8 @@ static int foreign_driver_link(ForeignDriverRun* run)
             .strip_debug = driver.strip_all || driver.strip_debug,
             .concatenate_debug_strings = driver.concatenate_debug_strings,
             .skip_local_hashes = !driver.gc && !driver.dedup_unwind,
+            .defsyms = driver.command.defsyms,
+            .defsym_count = driver.command.defsym_count,
             .executable_stack = driver.linker.executable_stack,
             .allow_multiple = driver.linker.allow_multiple,
             .exclude_libs = driver.linker.exclude_libs,
