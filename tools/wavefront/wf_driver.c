@@ -278,6 +278,15 @@ static int wf_run_oracle_test(void)
         "    ((void)(0));\n"
         "    return r;\n"
         "}\n"
+        // A hit, a changed binding and a collision in the operand sum. Keep
+        // the expression long enough to cross the 64-token mask boundary.
+        "#define MIX(a,b) (((x + (a)) ^ (y + (b))) + ((y & 31) ^ (x | 3)))\n"
+        "#define LONG(a,b) ((MIX(a,b) ^ MIX(b,a)) + MIX(a,b) + (x * 7))\n"
+        "int mix1(int x, int y) { return LONG(3, 5); }\n"
+        "int mix2(int x, int y) { return LONG(3, 5); }\n"
+        "int mix3(int y, int x) { return LONG(3, 5); }\n"
+        "int mix4(int y, int x) { return LONG(5, 3); }\n"
+        "int mix5(int y, int x) { int r = LONG(5, 3); return r + 1; }\n"
         "int wf_test_main(void) {\n"
         "    int a = arith_precedence(19, 5, 7);\n"
         "    int b = loops_and_structs(15);\n"
@@ -285,7 +294,8 @@ static int wf_run_oracle_test(void)
         "    int d = helper6(100, 30, 10, 4, 5, 2);\n"
         "    int e = address_of_parens(7);\n"
         "    int f = void_noop_stmts(5) ^ (void_noop_stmts(-5) * 3);\n"
-        "    return a ^ (b * 3) ^ (c * 5) ^ d ^ (e * 7) ^ (f * 11);\n"
+        "    int g = mix1(4, 17) + mix2(5, 11) + mix3(9, 19) + mix4(3, 10) + mix5(9, 7);\n"
+        "    return a ^ (b * 3) ^ (c * 5) ^ d ^ (e * 7) ^ (f * 11) ^ g;\n"
         "}\n";
 
     static const char harness_src[] =
@@ -315,6 +325,39 @@ static int wf_run_oracle_test(void)
         fprintf(stderr, "wavefront compile failed: %s\n", eng.fail_reason != NULL ? eng.fail_reason : "unknown");
         wf_engine_destroy(&eng);
         return 1;
+    }
+    // A previous translation unit can leave a wide prefix in an alignment
+    // gap just before a stringified argument. Exercise the real sizeof path.
+    const uint32_t gap = (eng.src_arena_used + 15u) & ~7u;
+    eng.src_arena_used = gap - 1u;
+    eng.src_arena[gap - 2u] = 0u;
+    eng.src_arena[gap - 1u] = 'L';
+    const WfPpTok str = wf_pp_stringify_cold(&eng, NULL, 0u, 0u, 0u);
+    eng.tile->kind[0] = WF_TOK_KW_SIZEOF;
+    eng.tile->kind[1] = WF_TOK_LPAREN;
+    eng.tile->kind[2] = WF_TOK_STR;
+    eng.tile->kind[3] = WF_TOK_RPAREN;
+    eng.tile->data[2] = str.data;
+    if (wf_eval_sizeof_size_cold(&eng, 0u, 4u, false, NULL) != 1u)
+    {
+        fprintf(stderr, "FAIL: stringification inherited a stale wide prefix\n");
+        wf_engine_destroy(&eng);
+        return 1;
+    }
+    const uint8_t literals[] = "L\"x\" u\"x\" U\"x\" u8\"x\" \"x\"";
+    const uint32_t widths[] = {4u, 2u, 4u, 1u, 1u};
+    WfPpTok toks[5];
+    const uint32_t count = wf_pp_lex_buffer_cold(&eng, literals, sizeof(literals) - 1u, 0u, false, toks, 5u);
+    for (uint32_t i = 0u; i < 5u; i += 1u)
+    {
+        eng.tile->data[2] = i < count ? toks[i].data : 0u;
+        if (i >= count || toks[i].kind != WF_TOK_STR ||
+            wf_eval_sizeof_size_cold(&eng, 0u, 4u, false, NULL) != 2u * widths[i])
+        {
+            fprintf(stderr, "FAIL: incorrect width for copied string %u\n", i);
+            wf_engine_destroy(&eng);
+            return 1;
+        }
     }
     wf_engine_destroy(&eng);
 
@@ -1839,7 +1882,7 @@ static void wf_br_struct_diff(const char* path)
     uint32_t blen = 0u;
     wf_engine_reset_warm(&eng);
     const bool rd = wf_read_source_into_slab(&eng, path);
-    const uint32_t skip = rd ? wf_pre_block_scan(eng.src, eng.src_len, block, &blen, &quoted) : 0u;
+    const uint32_t skip = rd ? wf_pre_block_scan(eng.src, eng.src_len, block, &blen, &quoted, NULL) : 0u;
     const WfPreEntry* ent = NULL;
     for (uint32_t i = 0u; pool != NULL && skip != 0u && ent == NULL && i < pool->entry_count; i += 1u)
     {

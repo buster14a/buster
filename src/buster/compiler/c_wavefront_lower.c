@@ -3945,6 +3945,129 @@ static WfVal wf_lower_expr_short(WfEngine* eng, uint32_t start, uint32_t end, ui
     return wf_lower_expr_complex(eng, start, end, dst_reg, outer_live);
 }
 
+// Expanded macros often repeat long arithmetic expressions. Reuse emitted
+// micro-ops only while both the token tile and the encoding ring are live.
+// The hash selects a candidate. Compare every kind and operand, including
+// the current register, stack slot, type or enum value of each identifier.
+BUSTER_WF_WARM
+static WfVal wf_lower_long_expr(WfEngine* eng, uint32_t start, uint32_t end, uint8_t dst_reg)
+{
+    const WfTile* const tile = eng->tile;
+    const uint32_t len = end - start;
+    const uint32_t mc = eng->mop_count;
+    if (len > 256u || mc >= BUSTER_WF_MOP_FLUSH_AT || tile == eng->lazy_tile ||
+        eng->expr_depth >= BUSTER_WF_MAX_EXPR_DEPTH) goto fallback;
+#if BUSTER_WF_ENABLE_TRACE
+    if (eng->trace_on) goto fallback;
+#endif
+
+    // A tile with frequent replacements and no hits pays for two scans
+    // of every distinct expression. Stop probing until the next tile.
+    if (eng->int_expr_misses >= 8u) goto fallback;
+
+    // Accept only binary arithmetic on identifiers and INTs, with optional parentheses.
+    // After '(' or an operator require an operand or '('. This excludes
+    // calls, unary address/dereference, casts, assignments and control flow.
+    uint64_t id_mask[4];
+    uint64_t operand_mask[4];
+    uint64_t need_atom = 1u;
+    __m512i sum = _mm512_setzero_si512();
+    for (uint32_t i = 0u; i < len; i += 64u)
+    {
+        const uint64_t live = len - i >= 64u ? UINT64_MAX : (UINT64_C(1) << (len - i)) - 1u;
+        const __m512i v = _mm512_loadu_si512((const void*)(tile->kind + start + i));
+        const uint64_t ids = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(WF_TOK_IDENT));
+        const uint64_t ints = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(WF_TOK_INT));
+        const uint64_t lp = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(WF_TOK_LPAREN));
+        const uint64_t rp = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(WF_TOK_RPAREN));
+        const uint64_t op = _mm512_cmple_epu8_mask(_mm512_sub_epi8(v, _mm512_set1_epi8(WF_TOK_BITOR)),
+                                                    _mm512_set1_epi8(WF_TOK_AMP - WF_TOK_BITOR)) |
+                            _mm512_cmple_epu8_mask(_mm512_sub_epi8(v, _mm512_set1_epi8(WF_TOK_SHL)),
+                                                    _mm512_set1_epi8(WF_TOK_STAR - WF_TOK_SHL));
+        const uint64_t after = lp | op;
+        if (((ids | ints | lp | rp | op) & live) != live ||
+            ((((after << 1) | need_atom) ^ (ids | ints | lp)) & live) != 0u) goto fallback;
+        need_atom = (after >> (len - i >= 64u ? 63u : len - i - 1u)) & 1u;
+        id_mask[i >> 6] = ids & live;
+        const uint64_t operands = (ids | ints) & live;
+        operand_mask[i >> 6] = operands;
+        for (uint32_t j = 0u; j < 64u; j += 16u)
+        {
+            sum = _mm512_add_epi32(sum, _mm512_maskz_loadu_epi32((__mmask16)(operands >> j), tile->data + start + i + j));
+        }
+    }
+
+    if (need_atom != 0u) goto fallback;
+    const uint32_t hash = (uint32_t)_mm512_reduce_add_epi32(sum) + len;
+    const uint32_t slot = (hash * 0x9e3779b9u) >> 27;
+    WfIntExpr* const entry = &eng->int_expr[slot];
+    const uint32_t gen = eng->flush_gen;
+    const bool occupied = (eng->int_expr_valid & (1u << slot)) != 0u && entry->gen == gen;
+    if (occupied &&
+        entry->len == len && entry->dst == dst_reg && entry->first + entry->count <= mc &&
+        memcmp(tile->kind + start, tile->kind + entry->start, len) == 0)
+    {
+        for (uint32_t i = 0u; i < entry->nids; i += 1u)
+        {
+            if (eng->binds[entry->ids[i]] != entry->bindings[i]) goto miss;
+        }
+        for (uint32_t i = 0u; i < len; i += 16u)
+        {
+            const __mmask16 m = (__mmask16)(operand_mask[i >> 6] >> (i & 63u));
+            const __m512i a = _mm512_loadu_si512((const void*)(tile->data + entry->start + i));
+            const __m512i b = _mm512_loadu_si512((const void*)(tile->data + start + i));
+            if (_mm512_mask_cmpneq_epi32_mask(m, a, b)) goto miss;
+        }
+        memcpy(eng->mops + mc, eng->mops + entry->first, entry->count * sizeof(uint64_t));
+        eng->mop_count = mc + entry->count;
+        eng->int_expr_misses = 0u;
+        return entry->result;
+    }
+
+miss:
+    eng->int_expr_valid &= ~(1u << slot);
+    uint32_t nids = 0u;
+    for (uint32_t i = 0u; i < len; i += 64u)
+    {
+        uint64_t ids = id_mask[i >> 6];
+        while (ids != 0u)
+        {
+            const uint32_t id = tile->data[start + i + (uint32_t)__builtin_ctzll(ids)];
+            ids &= ids - 1u;
+            uint32_t j = 0u;
+            while (j < nids && id != entry->ids[j]) j += 1u;
+            if (j == nids)
+            {
+                const WfBind b = eng->binds[id];
+                if (nids == 4u || !wf_bind_is_fast(b) || (wf_val_type(b) & ~5u) != 2u) goto fallback;
+                entry->ids[nids] = id;
+                entry->bindings[nids++] = b;
+            }
+        }
+    }
+
+    // A spill allocates frame storage and a flush recycles the ring. Neither
+    // can be replayed by copying the arithmetic micro-ops alone.
+    const int32_t frame = eng->fn_next_slot;
+    const WfVal val = wf_lower_expr_complex(eng, start, end, dst_reg, 0u);
+    if (eng->fn_next_slot == frame && eng->flush_gen == gen && eng->mop_count >= mc && !eng->failed)
+    {
+        eng->int_expr_misses += (uint32_t)occupied;
+        entry->nids = (uint8_t)nids;
+        entry->len = (uint16_t)len;
+        entry->start = start;
+        entry->dst = dst_reg;
+        entry->result = val;
+        entry->first = (uint16_t)mc;
+        entry->count = (uint16_t)(eng->mop_count - mc);
+        entry->gen = gen;
+        eng->int_expr_valid |= 1u << slot;
+    }
+    return val;
+fallback:
+    return wf_lower_expr_complex(eng, start, end, dst_reg, 0u);
+}
+
 // Direct inline dispatch: slen==1 leaf inline, slen<=3 short, else call/complex!
 static inline __attribute__((always_inline)) WfVal wf_lower_expr_slice_ex(WfEngine* eng, uint32_t start, uint32_t end, uint8_t dst_reg, uint32_t outer_live)
 {
@@ -3962,6 +4085,7 @@ static inline __attribute__((always_inline)) WfVal wf_lower_expr_slice_ex(WfEngi
     {
         return wf_emit_call_expr(eng, start, end, dst_reg, outer_live);
     }
+    if (__builtin_expect(slen >= 48u && outer_live == 0u, 0)) return wf_lower_long_expr(eng, start, end, dst_reg);
     return wf_lower_expr_complex(eng, start, end, dst_reg, outer_live);
 }
 
@@ -3983,6 +4107,7 @@ static inline __attribute__((always_inline)) WfVal wf_lower_expr_noleaf(WfEngine
     {
         return wf_emit_call_expr(eng, start, end, dst_reg, 0u);
     }
+    if (__builtin_expect(slen >= 48u, 0)) return wf_lower_long_expr(eng, start, end, dst_reg);
     return wf_lower_expr_complex(eng, start, end, dst_reg, 0u);
 }
 
@@ -3998,6 +4123,7 @@ static inline __attribute__((always_inline)) WfVal wf_lower_expr_noleaf_store(Wf
     {
         return wf_emit_call_expr(eng, start, end, WF_REG_RAX, 0u);
     }
+    if (__builtin_expect(slen >= 48u, 0)) return wf_lower_long_expr(eng, start, end, WF_REG_R8);
     return wf_lower_expr_complex(eng, start, end, WF_REG_R8, 0u);
 }
 
@@ -13271,6 +13397,8 @@ static void wf_materialize_fn_proto_cold(WfEngine* eng, uint32_t name_id)
 __attribute__((noinline))
 static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
 {
+    eng->int_expr_valid = 0u; // Token offsets are valid only until the tile moves.
+    eng->int_expr_misses = 0u;
     const uint32_t prev_stg = wf_perf_push(eng, WF_STG_FILE_SCOPE);
     if (__builtin_expect(eng->stream_init.active, 0))
     {

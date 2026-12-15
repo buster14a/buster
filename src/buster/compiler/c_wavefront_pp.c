@@ -38,6 +38,21 @@ static uint32_t wf_src_arena_copy_str_cold(WfEngine* eng, const uint8_t* data, u
     return off;
 }
 
+// A string token points at the opening quote. Lowering reads the preceding
+// bytes for a wide prefix and its identifier boundary. Give copied literals
+// their own boundary, even when reusing an arena with dirty alignment gaps.
+BUSTER_WF_WARM_FE
+static uint32_t wf_src_arena_copy_literal_cold(WfEngine* eng, const uint8_t* data, uint32_t len, uint8_t prefix)
+{
+    const uint32_t off = wf_src_arena_alloc_cold(eng, len + 3u);
+    if (eng->failed) return 0u;
+    eng->src_arena[off] = 0u;
+    eng->src_arena[off + 1u] = prefix;
+    memcpy(eng->src_arena + off + 2u, data, len);
+    eng->src_arena[off + 2u + len] = 0u;
+    return off + 2u;
+}
+
 BUSTER_WF_WARM_FE
 static uint32_t wf_vfs_arena_alloc_cold(WfEngine* eng, uint32_t bytes, uint32_t align)
 {
@@ -3632,7 +3647,7 @@ static uint32_t wf_pp_lex_buffer_cold(WfEngine* eng, const uint8_t* buf, uint32_
                             q += 1u;
                         }
                         const uint32_t slen = q - qpos;
-                        uint32_t soff = in_src_arena ? (base_src_off + qpos) : wf_src_arena_copy_str_cold(eng, buf + qpos, slen);
+                        uint32_t soff = in_src_arena ? (base_src_off + qpos) : wf_src_arena_copy_literal_cold(eng, buf + qpos, slen, lit_pref == 1u ? c : 0u);
                         out[n++] = (WfPpTok){ .kind = WF_TOK_STR, .len = (uint8_t)(slen < 255u ? slen : 255u), .flags = fl, .hs_len = 0u, .data = soff, .src_off = cur_off, .hs_off = 0u };
                         p = q;
                         continue;
@@ -3738,7 +3753,7 @@ static uint32_t wf_pp_lex_buffer_cold(WfEngine* eng, const uint8_t* buf, uint32_
                     q += 1u;
                 }
                 const uint32_t slen = q - p;
-                uint32_t soff = in_src_arena ? (base_src_off + p) : wf_src_arena_copy_str_cold(eng, buf + p, slen);
+                uint32_t soff = in_src_arena ? (base_src_off + p) : wf_src_arena_copy_literal_cold(eng, buf + p, slen, 0u);
                 out[n++] = (WfPpTok){ .kind = WF_TOK_STR, .len = (uint8_t)(slen < 255u ? slen : 255u), .flags = fl, .hs_len = 0u, .data = soff, .src_off = cur_off, .hs_off = 0u };
                 p = q;
                 continue;
@@ -3968,7 +3983,7 @@ static WfPpTok wf_pp_stringify_cold(WfEngine* eng, const WfPpTok* toks, uint32_t
         }
     }
     buf[w++] = '"';
-    const uint32_t soff = wf_src_arena_copy_str_cold(eng, buf, w);
+    const uint32_t soff = wf_src_arena_copy_literal_cold(eng, buf, w, 0u);
     WfPpTok out = { .kind = WF_TOK_STR, .len = (uint8_t)(w < 255u ? w : 255u), .flags = flags, .hs_len = 0u, .data = soff, .src_off = src_off, .hs_off = 0u };
     return out;
 }
@@ -4374,7 +4389,7 @@ static uint32_t wf_pp_build_quoted_file_cold(WfEngine* eng, WfIncFrame* fr)
         buf[w++] = p[i];
     }
     buf[w++] = '"';
-    const uint32_t soff = wf_src_arena_copy_str_cold(eng, buf, w);
+    const uint32_t soff = wf_src_arena_copy_literal_cold(eng, buf, w, 0u);
     fr->quoted_file_off = soff;
     fr->quoted_file_len = w;
     fr->quoted_file_virt_off = fr->virt_file_off;
@@ -4437,7 +4452,7 @@ static WfPpTok wf_pp_eval_dynamic_cold(WfEngine* eng, const WfMacro* m, const Wf
         const int dlen = snprintf(dbuf, sizeof(dbuf), "\"%s %2d %04d\"", mon[(unsigned)tmv.tm_mon % 12u], tmv.tm_mday, tmv.tm_year + 1900);
         const uint32_t ulen = dlen > 0 ? (uint32_t)dlen : 13u;
         out.kind = WF_TOK_STR;
-        out.data = wf_src_arena_copy_str_cold(eng, (const uint8_t*)dbuf, ulen);
+        out.data = wf_src_arena_copy_literal_cold(eng, (const uint8_t*)dbuf, ulen, 0u);
         out.len = (uint8_t)ulen;
     }
     else
@@ -4450,7 +4465,7 @@ static WfPpTok wf_pp_eval_dynamic_cold(WfEngine* eng, const WfMacro* m, const Wf
         const int tlen = snprintf(tbuf, sizeof(tbuf), "\"%02d:%02d:%02d\"", tmv.tm_hour, tmv.tm_min, tmv.tm_sec);
         const uint32_t ulen = tlen > 0 ? (uint32_t)tlen : 10u;
         out.kind = WF_TOK_STR;
-        out.data = wf_src_arena_copy_str_cold(eng, (const uint8_t*)tbuf, ulen);
+        out.data = wf_src_arena_copy_literal_cold(eng, (const uint8_t*)tbuf, ulen, 0u);
         out.len = (uint8_t)ulen;
     }
     return out;
@@ -9462,7 +9477,7 @@ static uint32_t wf_pp_stringify_soa_cold(WfEngine* eng, const WfTile* tile, uint
         }
     }
     buf[w++] = '"';
-    return wf_src_arena_copy_str_cold(eng, buf, w);
+    return wf_src_arena_copy_literal_cold(eng, buf, w, 0u);
 }
 
 static inline uint32_t wf_pp_resolve_inv_soff(
@@ -10193,11 +10208,11 @@ static bool wf_pp_try_flatten_func_cold(WfEngine* eng, WfMacro* mac, uint32_t ma
                 if (smid == 0u) { ok = false; break; }
 
                 // Exact Prosser hide-set check: if already hidden on this token, emit plain non-expanding token!
-                int32_t slot = -1;
-                for (uint32_t ei = 0u; ei < nexp; ei += 1u)
-                {
-                    if (exp_ids[ei] == sid) { slot = (int32_t)ei; break; }
-                }
+                // Each of the 16 hide-set bits corresponds to one expansion ID.
+                const __mmask16 live_ids = (__mmask16)((1u << nexp) - 1u);
+                const __m512i names = _mm512_maskz_loadu_epi32(live_ids, exp_ids);
+                const uint32_t matches = _mm512_mask_cmpeq_epi32_mask(live_ids, names, _mm512_set1_epi32((int)sid));
+                int32_t slot = matches != 0u ? __builtin_ctz(matches) : -1;
                 if (slot >= 0 && ((t.hs_mask >> (uint32_t)slot) & 1u) != 0u)
                 {
                     if (slot == 0)
@@ -10310,13 +10325,17 @@ static bool wf_pp_try_flatten_func_cold(WfEngine* eng, WfMacro* mac, uint32_t ma
                     // C17 6.10.3.1: classify raw vs non-raw params of sm and prescan non-raw args first!
                     uint16_t sm_raw_pmask = 0u;
                     uint16_t sm_nonraw_pmask = 0u;
-                    for (uint32_t sbi = 0u; sbi < sbn; sbi += 1u)
+                    for (uint32_t sbi = 0u; sbi < sbn; sbi += 64u)
                     {
-                        if (eng->pp_tok_kind[sbs + sbi] == WF_TOK_PP_PARAM)
+                        const __mmask64 live = sbn - sbi >= 64u ? UINT64_MAX : (UINT64_C(1) << (sbn - sbi)) - 1u;
+                        const __m512i k = _mm512_maskz_loadu_epi8(live, eng->pp_tok_kind + sbs + sbi);
+                        uint64_t args = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_PP_PARAM));
+                        while (args != 0u)
                         {
-                            const uint32_t pid = eng->pp_tok_data[sbs + sbi];
-                            if (pid >= sm->param_count) { ok = false; break; }
-                            if ((eng->pp_tok_flags[sbs + sbi] & (BUSTER_WF_PP_PARAM_RAW | BUSTER_WF_PP_PARAM_STR)) != 0u)
+                            const uint32_t idx = sbs + sbi + (uint32_t)__builtin_ctzll(args);
+                            const uint32_t pid = eng->pp_tok_data[idx];
+                            if (pid >= sm->param_count) return false;
+                            if ((eng->pp_tok_flags[idx] & (BUSTER_WF_PP_PARAM_RAW | BUSTER_WF_PP_PARAM_STR)) != 0u)
                             {
                                 sm_raw_pmask |= (uint16_t)(1u << pid);
                             }
@@ -10324,9 +10343,9 @@ static bool wf_pp_try_flatten_func_cold(WfEngine* eng, WfMacro* mac, uint32_t ma
                             {
                                 sm_nonraw_pmask |= (uint16_t)(1u << pid);
                             }
+                            args &= args - 1u;
                         }
                     }
-                    if (!ok) break;
 
                     bool arg_needs_prescan = false;
                     for (uint32_t p = 0u; p < sm->param_count && !arg_needs_prescan; p += 1u)
@@ -10340,15 +10359,7 @@ static bool wf_pp_try_flatten_func_cold(WfEngine* eng, WfMacro* mac, uint32_t ma
                             if ((at.kind == WF_TOK_IDENT || (at.kind >= WF_TOK_KW_FIRST && at.kind <= WF_TOK_KW_LAST)) &&
                                 wf_pp_id_is_macro_bit(eng, at.data))
                             {
-                                bool a_hidden = false;
-                                for (uint32_t ei = 0u; ei < nexp; ei += 1u)
-                                {
-                                    if (exp_ids[ei] == at.data && ((at.hs_mask >> ei) & 1u) != 0u)
-                                    {
-                                        a_hidden = true;
-                                        break;
-                                    }
-                                }
+                                const bool a_hidden = _mm512_mask_cmpeq_epi32_mask(live_ids & at.hs_mask, names, _mm512_set1_epi32((int)at.data)) != 0u;
                                 if (a_hidden) continue;
                                 const uint32_t amid = eng->macro_of_ident[at.data];
                                 if (amid == 0u) continue;
