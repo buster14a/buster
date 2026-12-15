@@ -1993,7 +1993,22 @@ static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts*
     layout->segments[EXECUTABLE_SEGMENT_R] = (ExecutableSegmentLayout){ 0 };
     for (uint32_t section = 0; section < EXECUTABLE_SECTION_DEBUG_INFO; section += 1)
     {
-        if (segment + 1 < EXECUTABLE_SEGMENTS && section == first_sections[segment + 1])
+        // An absent segment (-z norelro's RELRO) is stepped over: the current segment closes at its boundary,
+        // and the next present segment opens here, so the absent segment's sections ride in it from this section.
+        if (segment + 2 < EXECUTABLE_SEGMENTS && section == first_sections[segment + 1] && !layout->has_segment[segment + 1] &&
+            layout->has_segment[segment + 2])
+        {
+            ExecutableSegmentLayout* previous = &layout->segments[segment];
+            previous->file_size = offset - previous->offset;
+            previous->memory_size = address - previous->address;
+            segment += 2;
+            offset = executable_align(offset, layout->page_size);
+            address = executable_align(address, layout->page_size);
+            offset = layout->has_segment[segment] ? address : offset;
+            layout->segments[segment].address = executable_align(address, section_alignment[section]);
+            layout->segments[segment].offset = executable_align(offset, section_alignment[section]);
+        }
+        else if (segment + 1 < EXECUTABLE_SEGMENTS && section == first_sections[segment + 1])
         {
             ExecutableSegmentLayout* previous = &layout->segments[segment];
             previous->file_size = offset - previous->offset;
