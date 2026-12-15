@@ -4064,7 +4064,7 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, Daemon
                         const String8 nbytes = { .pointer = (char*)pinned->bytes, .length = pinned->size };
                         ImportElf nelf = { 0 };
                         ImportSymbols nsyms = { 0 };
-                        const ImportResult r1 = import_elf(&nelf, nbytes, ET_REL);
+                        const ImportResult r1 = import_elf(&nelf, nbytes, ET_REL, NULL);
                         const ImportResult r2 = r1.error == IMPORT_ERROR_NONE ? import_symbols(&nelf, &nsyms) : r1;
                         uint32_t new_first_global = 0;
                         uint32_t strtab_sec = 0;
@@ -4232,7 +4232,7 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, Daemon
                     const String8 nbytes = { .pointer = (char*)nf->bytes, .length = nf->size };
                     ImportElf nelf = { 0 };
                     ImportSymbols nsyms = { 0 };
-                    const ImportResult r1 = import_elf(&nelf, nbytes, ET_REL);
+                    const ImportResult r1 = import_elf(&nelf, nbytes, ET_REL, NULL);
                     const ImportResult r2 = r1.error == IMPORT_ERROR_NONE ? import_symbols(&nelf, &nsyms) : r1;
                     uint32_t new_first_global = 0;
                     uint32_t strtab_sec = 0;

@@ -21,7 +21,8 @@ requirements. [Command index](README.md).
   (in `-shared` too, naming the symbol and its object) and whose `--no-allow-shlib-undefined` alone checks
   needed libraries' references (#5043, splitting #4977's merged check), whose `--sysroot` directory absolute
   linker-script members resolve under (#4983), whose `--version-script`
-  global patterns export and local patterns hide (#4989), whose named
+  global patterns export and local patterns hide (#4989; a localized definition's own references bind
+  locally, hidden rather than through a `.dynsym` entry it has none of, #5147), whose named
   version nodes write `.gnu.version_d` with each export at its node's
   version, and whose `.symver` definitions (`name@VER` hidden, `name@@VER`
   default) export as alias symbols at their versions (#5025), whose refusals name their causes — a TLS
@@ -30,10 +31,14 @@ requirements. [Command index](README.md).
   whose `--wrap=SYM` sends undefined references
   to `__wrap_SYM` and `__real_SYM` ones to `SYM` itself (#5034), whose `--defsym=SYM=number` defines an absolute
   symbol over an object's own (#5034), and whose `-z now` it emits as
-  `DT_BIND_NOW` with `DF_BIND_NOW` and, in a PIE, `DF_1_NOW` (#4908), and whose `-b binary` embeds each
+  `DT_BIND_NOW` with `DF_BIND_NOW` and, in a PIE, `DF_1_NOW` (#4908), whose `-z origin` it emits as
+  `DF_ORIGIN` with `DF_1_ORIGIN` (#5034), and whose `-b binary` embeds each
   following input as a synthetic object with `_binary_<mangled name>_start`/`_end`/`_size` symbols (#5034),
   whose `-O<level>` and
-  `--sort-common` it takes as the hints they are, whose `-z pack-relative-relocs` packs RELATIVE
+  `--sort-common` it takes as the hints they are, whose long options also take
+  one dash, as GNU ld's getopt_long_only takes them (`-export-dynamic`,
+  `-Wl,-gc-sections`), and whose bare `-z KEYWORD` and `-zKEYWORD` forward as
+  `-Wl,-z,KEYWORD` does (#5034), whose `-z pack-relative-relocs` packs RELATIVE
   relocations into `DT_RELR` with its `GLIBC_ABI_DT_RELR` version need where a needed library
   defines it, whose `-Bsymbolic-functions`/`-Bsymbolic-non-weak-functions`/`-Bsymbolic` protect a
   shared library's own definitions so its references bind locally (`-Bsymbolic` also setting

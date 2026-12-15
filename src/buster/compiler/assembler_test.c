@@ -240,7 +240,7 @@ static bool asm_test_ordered_object(ObjectView* view, String8 bytes, bool foreig
     // comparator expects offset order. The native DWARF writer groups .debug_info relocations by target kind.
     // For a native object normalize only that section, preserving the order checks on instructions and data.
     ImportElf elf;
-    bool valid = import_elf(&elf, bytes, ET_REL).error == IMPORT_ERROR_NONE;
+    bool valid = import_elf(&elf, bytes, ET_REL, NULL).error == IMPORT_ERROR_NONE;
     for (uint32_t index = 1; valid && index < elf.section_count; index += 1)
     {
         const Elf64_Shdr header = import_section_header(&elf, index);
@@ -360,7 +360,7 @@ static void asm_test_execution(AsmTest* test, const char* directory)
         LinkCapacity capacity = {0};
         Link imported;
         ImportObject imported_object;
-        bool okay = import_object_capacity(file, &capacity).error == IMPORT_ERROR_NONE && link_initialize(&imported, &test->scalar, &test->scalar, capacity);
+        bool okay = import_object_capacity(file, &capacity, NULL).error == IMPORT_ERROR_NONE && link_initialize(&imported, &test->scalar, &test->scalar, capacity);
         okay = okay && import_object(&imported, file, 0, BUSTER_LINK_SOURCE_FOREIGN_OBJECT, &test->scalar, &imported_object).error == IMPORT_ERROR_NONE;
         SymbolId entry = 0;
         for (SymbolId i = 1; okay && i < imported.symbols.count; i += 1)

@@ -13,7 +13,7 @@ int buster_fuzz_test_input(const uint8_t* data, size_t size)
     }
     ImportElf elf = { 0 };
     const String8 bytes = { .pointer = (char*)data, .length = size };
-    (void)import_elf(&elf, bytes, ET_REL);
-    (void)import_elf(&elf, bytes, ET_DYN);
+    (void)import_elf(&elf, bytes, ET_REL, NULL);
+    (void)import_elf(&elf, bytes, ET_DYN, NULL);
     return 0;
 }

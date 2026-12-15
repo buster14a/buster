@@ -251,7 +251,7 @@ static void import_test_reads(ImportTestTally* tally, String8 bytes, const char*
     LinkCapacity capacity = { 0 };
     Link link;
     ImportObject object = { 0 };
-    const bool linked = import_object_capacity(bytes, &capacity).error == IMPORT_ERROR_NONE && link_initialize(&link, arena, arena, capacity);
+    const bool linked = import_object_capacity(bytes, &capacity, NULL).error == IMPORT_ERROR_NONE && link_initialize(&link, arena, arena, capacity);
     const ImportResult result = linked ? import_object(&link, bytes, BUSTER_IMPORT_TEST_UNIT, BUSTER_LINK_SOURCE_FOREIGN_OBJECT, arena, &object) :
                                          import_test_result(IMPORT_ERROR_MEMORY, 0, 0, 0, 0, 0);
     if (result.error != IMPORT_ERROR_NONE && tally->failures < BUSTER_IMPORT_TEST_REPORTED)
@@ -360,7 +360,7 @@ static bool import_test_archive_reads(String8 bytes, Arena* arena)
 static bool import_test_link(Link* link, String8 bytes, Arena* arena)
 {
     LinkCapacity capacity;
-    return import_object_capacity(bytes, &capacity).error == IMPORT_ERROR_NONE && link_initialize(link, arena, arena, capacity);
+    return import_object_capacity(bytes, &capacity, NULL).error == IMPORT_ERROR_NONE && link_initialize(link, arena, arena, capacity);
 }
 
 static bool import_test_same_name(const Link* a, NameId a_name, const Link* b, NameId b_name)
@@ -695,7 +695,7 @@ static ImportResult import_test_read(ImportTestReader reader, String8 bytes, Are
             Link link;
             LinkCapacity capacity;
             ImportObject object;
-            result = import_object_capacity(bytes, &capacity);
+            result = import_object_capacity(bytes, &capacity, NULL);
             if (result.error == IMPORT_ERROR_NONE && !link_initialize(&link, arena, arena, capacity))
             {
                 result = import_test_result(IMPORT_ERROR_MEMORY, 0, 0, 0, 0, 0);
@@ -1481,7 +1481,7 @@ static void import_test_common(ImportTestTally* tally, const ImportTestFile* bas
     LinkCapacity capacity = { 0 };
     Link link;
     ImportObject object;
-    bool imported = changed.bytes != 0 && import_object_capacity(bytes, &capacity).error == IMPORT_ERROR_NONE && link_initialize(&link, arena, arena, capacity);
+    bool imported = changed.bytes != 0 && import_object_capacity(bytes, &capacity, NULL).error == IMPORT_ERROR_NONE && link_initialize(&link, arena, arena, capacity);
     imported = imported && import_object(&link, bytes, BUSTER_IMPORT_TEST_UNIT, BUSTER_LINK_SOURCE_FOREIGN_OBJECT, arena, &object).error == IMPORT_ERROR_NONE;
     const SymbolId symbol = imported && symbol_index < object.symbol_count ? object.symbols[symbol_index] : 0;
     const AtomId atom = symbol != 0 ? link.symbols.atom[symbol] : 0;
@@ -1497,7 +1497,7 @@ static void import_test_common(ImportTestTally* tally, const ImportTestFile* bas
     LinkCapacity past_capacity = { 0 };
     Link past_link;
     ImportObject past_object;
-    const bool initialized = past.bytes != 0 && import_object_capacity(past_bytes, &past_capacity).error == IMPORT_ERROR_NONE &&
+    const bool initialized = past.bytes != 0 && import_object_capacity(past_bytes, &past_capacity, NULL).error == IMPORT_ERROR_NONE &&
                              link_initialize(&past_link, arena, arena, past_capacity);
     const ImportResult refused = initialized ? import_object(&past_link, past_bytes, BUSTER_IMPORT_TEST_UNIT, BUSTER_LINK_SOURCE_FOREIGN_OBJECT, arena, &past_object) :
                                                import_test_result(IMPORT_ERROR_MEMORY, 0, 0, 0, 0, 0);
@@ -1534,7 +1534,7 @@ static void import_test_common_trip(ImportTestTally* tally, Arena* arena)
     LinkCapacity capacity = { 0 };
     Link imported;
     ImportObject imported_object;
-    bool read = object.error == OBJECT_ERROR_NONE && import_object_capacity(bytes, &capacity).error == IMPORT_ERROR_NONE &&
+    bool read = object.error == OBJECT_ERROR_NONE && import_object_capacity(bytes, &capacity, NULL).error == IMPORT_ERROR_NONE &&
                 link_initialize(&imported, arena, arena, capacity);
     read = read && import_object(&imported, bytes, 0, BUSTER_LINK_SOURCE_FOREIGN_OBJECT, arena, &imported_object).error == IMPORT_ERROR_NONE;
     SymbolId found = 0;
@@ -1775,7 +1775,7 @@ static void import_test_object_forms(ImportTestTally* tally, const ImportTestObj
         Link link;
         ImportObject object;
         LinkCapacity room = { 0 };
-        const bool read = after.bytes != 0 && import_object_capacity(bytes, &room).error == IMPORT_ERROR_NONE && import_test_read_into(bytes, room, (ImportResult){ 0 }, &link, &object, arena);
+        const bool read = after.bytes != 0 && import_object_capacity(bytes, &room, NULL).error == IMPORT_ERROR_NONE && import_test_read_into(bytes, room, (ImportResult){ 0 }, &link, &object, arena);
         const AtomId atom = read ? object.section_atoms[IMPORT_TEST_TEXT] : 0;
         const FixupId last_fixup = atom != 0 ? link.atoms.fixup_begin[atom] + link.atoms.fixup_count[atom] - 1 : 0;
         const AtomId emptied = read ? object.section_atoms[IMPORT_TEST_DATA] : 0;
@@ -4278,7 +4278,7 @@ static uint64_t import_test_object_mutations(ImportTestTally* tally, const Impor
             .priorities = BUSTER_IMPORT_TEST_OBJECT_ROOM,
         };
         LinkCapacity counted;
-        if (import_object_capacity(changed, &counted).error == IMPORT_ERROR_NONE)
+        if (import_object_capacity(changed, &counted, NULL).error == IMPORT_ERROR_NONE)
         {
             capacity = counted;
         }
@@ -5762,7 +5762,7 @@ static uint32_t import_test_section_named(String8 bytes, const char* name, Elf64
 {
     ImportElf elf;
     uint32_t result = 0;
-    const bool valid = import_elf(&elf, bytes, ET_REL).error == IMPORT_ERROR_NONE;
+    const bool valid = import_elf(&elf, bytes, ET_REL, NULL).error == IMPORT_ERROR_NONE;
     for (uint32_t index = 1; valid && result == 0 && index < elf.section_count; index += 1)
     {
         const Elf64_Shdr candidate = import_section_header(&elf, index);

@@ -1774,12 +1774,15 @@ static void foreign_driver_test_cases(ForeignTestTally* tally, const char* direc
             },
         },
         {
+            // -pie --no-dynamic-linker is a static PIE (the spelling the kernel's compressed link uses).
             .name = "no_dynamic_linker_with_pie",
             .arguments = {
                 (char*)"-pie",
                 (char*)"--no-dynamic-linker",
                 files->objects[FOREIGN_DRIVER_TEST_START],
             },
+            .success = true,
+            .status = 42,
         },
         {
             .name = "missing_soname_value",
@@ -6543,6 +6546,80 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
             }
         }
         {
+            // A version-script-localized definition called through the PLT (#5147): its GOT slot binds locally, so the
+            // exported entry point runs the hidden helper instead of jumping through a symbol-0 relocation.
+            static const char script_helper_text[] = "int fdriver_script_helper(void) { return 42; }\n"
+                                                     "int fdriver_script_api(void) { return fdriver_script_helper(); }\n";
+            static const char script_main_text[] = ".text\n"
+                                                   ".globl _start\n"
+                                                   ".type _start,@function\n"
+                                                   "_start:\n"
+                                                   "call fdriver_script_api@PLT\n"
+                                                   "cmp $42, %eax\n"
+                                                   "jne .Lbad\n"
+                                                   "mov $42, %edi\n"
+                                                   "mov $60, %eax\n"
+                                                   "syscall\n"
+                                                   ".Lbad:\n"
+                                                   "mov $5, %edi\n"
+                                                   "mov $60, %eax\n"
+                                                   "syscall\n"
+                                                   ".section .note.GNU-stack,\"\",@progbits\n";
+            static const char script_map_text[] = "V1 {\n"
+                                                  "  global:\n"
+                                                  "    fdriver_script_api;\n"
+                                                  "  local:\n"
+                                                  "    *;\n"
+                                                  "};\n";
+            ForeignTestPath script_helper_source;
+            ForeignTestPath script_helper_object;
+            ForeignTestPath script_map;
+            ForeignTestPath script_library;
+            ForeignTestPath script_main_source;
+            ForeignTestPath script_main_object;
+            ForeignTestPath script_output;
+            ForeignTestPath script_errors;
+            snprintf(script_helper_source, sizeof(script_helper_source), "%s/fdriver_script_lib.c", directory);
+            snprintf(script_helper_object, sizeof(script_helper_object), "%s/fdriver_script_lib.o", directory);
+            snprintf(script_map, sizeof(script_map), "%s/fdriver_script.map", directory);
+            snprintf(script_library, sizeof(script_library), "%s/libfdriver_script.so", directory);
+            snprintf(script_main_source, sizeof(script_main_source), "%s/fdriver_script_main.S", directory);
+            snprintf(script_main_object, sizeof(script_main_object), "%s/fdriver_script_main.o", directory);
+            snprintf(script_output, sizeof(script_output), "%s/fdriver_script_compile.out", directory);
+            snprintf(script_errors, sizeof(script_errors), "%s/fdriver_script_compile.err", directory);
+            char* assemble_helper[] = { (char*)BUSTER_TEST_CC, "-c", "-fPIC", script_helper_source, "-o", script_helper_object, 0 };
+            char* assemble_main[] = { (char*)BUSTER_TEST_CC, "-c", script_main_source, "-o", script_main_object, 0 };
+            const bool script_made = foreign_test_write(script_helper_source, script_helper_text, strlen(script_helper_text)) &&
+                                     foreign_test_write(script_map, script_map_text, strlen(script_map_text)) &&
+                                     foreign_test_write(script_main_source, script_main_text, strlen(script_main_text)) &&
+                                     object_test_run(assemble_helper, script_output, script_errors) == 0 &&
+                                     object_test_run(assemble_main, script_output, script_errors) == 0;
+            foreign_test_expect(tally, script_made, "assemble version-script-hidden helper fixtures", 0);
+            if (script_made)
+            {
+                char* shared_arguments[] = { (char*)"/proc/self/exe", "link-foreign", "-shared", "-soname", "libfdriver_script.so", "-o", script_library,
+                                             script_helper_object, (char*)"--version-script", script_map, 0 };
+                const bool shared_linked = object_test_run(shared_arguments, script_output, script_errors) == 0;
+                foreign_test_expect(tally, shared_linked, "driver links a shared library with a localized helper", 0);
+                if (shared_linked)
+                {
+                    char* program_arguments[] = {
+                        (char*)"-pie",
+                        (char*)"-dynamic-linker",
+                        interpreter.pointer,
+                        (char*)"-rpath",
+                        (char*)"$ORIGIN",
+                        script_main_object,
+                        (char*)"-L",
+                        (char*)directory,
+                        (char*)"-l",
+                        (char*)"fdriver_script",
+                    };
+                    foreign_driver_test_invoke(tally, directory, "script_hidden_helper", "-o", program_arguments, BUSTER_ARRAY_LENGTH(program_arguments), true, 42, arena);
+                }
+            }
+        }
+        {
             char* arguments[] = {
                 (char*)"-pie",
                 (char*)"-dynamic-linker",
@@ -6616,8 +6693,9 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
             foreign_driver_test_invoke(tally, directory, "pack_relative_relocs", "-o", pack, BUSTER_ARRAY_LENGTH(pack), true, 42, arena);
         }
         {
-            // -Bsymbolic-functions/-Bsymbolic (#5033): the shared library's own function stays exported but is
-            // protected, so its references bind locally; -Bsymbolic also sets DF_SYMBOLIC.
+            // -Bsymbolic-functions/-Bsymbolic (#5033, #5171): the shared library's own function stays exported at
+            // default visibility (as GNU ld leaves it, so copy relocations against its data still link), binds
+            // locally in the writer, and the full form also sets DT_SYMBOLIC with DF_SYMBOLIC.
             static const char* const forms[] = { "-Bsymbolic-functions", "-Bsymbolic" };
             for (uint32_t form = 0; form < BUSTER_ARRAY_LENGTH(forms); form += 1)
             {
@@ -6643,11 +6721,32 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                 const String8 bytes = linked ? foreign_test_read(arena, library) : (String8){ 0 };
                 const DynamicTestImage image = dynamic_test_image(bytes);
                 uint64_t flags = 0;
+                uint64_t symbolic_tag = 0;
                 const bool flagged = image.valid && dynamic_test_tag(&image, DT_FLAGS, &flags);
+                const bool tagged = image.valid && dynamic_test_tag(&image, DT_SYMBOLIC, &symbolic_tag);
                 foreign_test_expect(tally,
-                                    linked && foreign_driver_test_dynsym_visibility(bytes, "driver_pick") == STV_PROTECTED &&
-                                        (form == 0 ? !flagged : flagged && (flags & DF_SYMBOLIC) != 0),
-                                    form == 0 ? "-Bsymbolic-functions protects the library's own function" : "-Bsymbolic protects it and sets DF_SYMBOLIC", name);
+                                    linked && foreign_driver_test_dynsym_visibility(bytes, "driver_pick") == STV_DEFAULT &&
+                                        (form == 0 ? !flagged && !tagged : flagged && tagged && (flags & DF_SYMBOLIC) != 0),
+                                    form == 0 ? "-Bsymbolic-functions binds the library's own function locally at default visibility"
+                                              : "-Bsymbolic binds locally at default visibility and sets DT_SYMBOLIC with DF_SYMBOLIC",
+                                    name);
+                if (linked)
+                {
+                    char library_option[64];
+                    snprintf(library_option, sizeof(library_option), "-l:fdriver_%s.so", name);
+                    char* program_arguments[] = {
+                        (char*)"-pie",
+                        (char*)"-dynamic-linker",
+                        interpreter.pointer,
+                        (char*)"-rpath",
+                        (char*)"$ORIGIN",
+                        files->objects[FOREIGN_DRIVER_TEST_CALL],
+                        (char*)"-L",
+                        (char*)directory,
+                        library_option,
+                    };
+                    foreign_driver_test_invoke(tally, directory, name, "-o", program_arguments, BUSTER_ARRAY_LENGTH(program_arguments), true, 42, arena);
+                }
             }
         }
         {
@@ -7251,8 +7350,13 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                 const ForeignDriverSymbolsTable table = foreign_driver_symbols_table(bytes);
                 Elf64_Sym marker;
                 Elf64_Sym text;
+                Elf64_Shdr text_section;
+                // _text is assigned inside .text: GNU ld's symtab holds it in that section, not absolute, at .text's own
+                // address (its value stays absolute beside the section index, as nm reads it).
+                const uint32_t text_index = foreign_driver_symbols_section(&table.image, ".text", &text_section);
                 foreign_test_expect(tally, table.valid && foreign_driver_symbols_find(&table, "marker", &marker) == 1 && marker.st_value == 0x1234 &&
-                                               foreign_driver_symbols_find(&table, "_text", &text) == 1 && text.st_value == 0x400000,
+                                               foreign_driver_symbols_find(&table, "_text", &text) == 1 && text_index != 0 && text_index != UINT32_MAX &&
+                                               text.st_shndx == text_index && text.st_value == text_section.sh_addr,
                                     "a scripted layout honors its assignments", "scripted_static");
             }
             {
@@ -7291,11 +7395,14 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                 Elf64_Sym missing_val;
                 Elf64_Sym hidden_v;
                 Elf64_Sym text_sym;
+                Elf64_Shdr text_section;
+                const uint32_t text_index = foreign_driver_symbols_section(&table.image, ".text", &text_section);
                 foreign_test_expect(tally, table.valid && foreign_driver_symbols_find(&table, "_end_val", &end_val) == 1 && end_val.st_value == 0x1234 &&
                                                foreign_driver_symbols_find(&table, "_missing_val", &missing_val) == 1 && missing_val.st_value == 7 &&
                                                foreign_driver_symbols_find(&table, "hidden_v", &hidden_v) == 1 &&
                                                hidden_v.st_other == STV_HIDDEN &&
-                                               foreign_driver_symbols_find(&table, "_text", &text_sym) == 1 && text_sym.st_value >= 0x400000 + 64,
+                                               foreign_driver_symbols_find(&table, "_text", &text_sym) == 1 && text_index != 0 && text_index != UINT32_MAX &&
+                                               text_sym.st_shndx == text_index && text_sym.st_value == text_section.sh_addr,
                                     "SIZEOF_HEADERS/SEGMENT_START/DEFINED/HIDDEN in a default-script-shaped layout", "scripted_exprs");
             }
             {

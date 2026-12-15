@@ -156,13 +156,32 @@ struct LinkerScriptPhdr
     bool phdrs;
 };
 
+typedef struct LinkerScriptVersionNode LinkerScriptVersionNode;
+struct LinkerScriptVersionNode
+{
+    String8 name;
+    String8 parent;
+    String8* globals;
+    uint32_t global_count;
+    uint32_t global_capacity;
+    String8* locals;
+    uint32_t local_count;
+    uint32_t local_capacity;
+};
+
 typedef struct LinkerScript LinkerScript;
 struct LinkerScript
 {
     String8 entry;
+    // OUTPUT_FORMAT's class: "elf32-i386" (the kernel's setup and realmode scripts) against the default 64-bit.
+    bool elf32;
     LinkerScriptPhdr* phdrs;
     uint32_t phdr_count;
     uint32_t phdr_capacity;
+    // A VERSION command's nodes, as a --version-script file's definitions are.
+    LinkerScriptVersionNode* version_nodes;
+    uint32_t version_count;
+    uint32_t version_capacity;
     LinkerScriptItem* items;
     uint32_t item_count;
     uint32_t item_capacity;
@@ -1243,6 +1262,15 @@ static bool linker_script_parse_sections(LinkerScriptParser* parser, LinkerScrip
     bool result = !parser->failed;
     while (result && linker_script_peek(&parser->lexer) != '}')
     {
+        // A section command's fill may trail a comma (the vDSO's .text does): it separates statements.
+        while (linker_script_peek(&parser->lexer) == ',')
+        {
+            (void)linker_script_take(&parser->lexer);
+        }
+        if (linker_script_peek(&parser->lexer) == '}')
+        {
+            break;
+        }
         LinkerScriptStmt stmt = { 0 };
         const LinkerScriptLexer saved = parser->lexer;
         if (linker_script_peek(&parser->lexer) == BUSTER_LINKER_SCRIPT_TOKEN_IDENT && linker_script_at_provide(parser))
@@ -1301,9 +1329,16 @@ static bool linker_script_parse_phdrs(LinkerScriptParser* parser)
             {
                 phdr.name = parser->lexer.text;
                 (void)linker_script_take(&parser->lexer);
-                result = linker_script_peek(&parser->lexer) == BUSTER_LINKER_SCRIPT_TOKEN_IDENT;
+                result = linker_script_peek(&parser->lexer) == BUSTER_LINKER_SCRIPT_TOKEN_IDENT ||
+                         linker_script_peek(&parser->lexer) == BUSTER_LINKER_SCRIPT_TOKEN_NUMBER;
             }
-            if (result)
+            if (result && linker_script_peek(&parser->lexer) == BUSTER_LINKER_SCRIPT_TOKEN_NUMBER)
+            {
+                // GNU ld takes a segment type as a number as well as a PT_ name (the vDSO's 0x6474e550).
+                phdr.type = (uint32_t)parser->lexer.number;
+                (void)linker_script_take(&parser->lexer);
+            }
+            else if (result)
             {
                 const String8 type = parser->lexer.text;
                 phdr.type = linker_script_name_is(type, "PT_LOAD")       ? 1
@@ -1376,6 +1411,97 @@ static bool linker_script_parse_phdrs(LinkerScriptParser* parser)
     return result;
 }
 
+// One pattern appended to a version node's list.
+static bool linker_script_version_pattern(LinkerScriptParser* parser, String8** patterns, uint32_t* count, uint32_t* capacity, String8 pattern)
+{
+    bool result = linker_script_reserve(parser, (void**)patterns, count, capacity, sizeof(String8));
+    if (result)
+    {
+        (*patterns)[(*count)++] = pattern;
+    }
+    return result;
+}
+
+// VERSION { [name] { global: pattern; local: pattern; ... } [parent] ; ... }: a -T script's version
+// definitions, held as a --version-script file's nodes are. An `extern "C"` block is not read.
+static bool linker_script_parse_version(LinkerScriptParser* parser)
+{
+    bool result = false;
+    (void)linker_script_take(&parser->lexer);
+    if (linker_script_expect(parser, '{'))
+    {
+        result = true;
+        while (result && linker_script_peek(&parser->lexer) != '}')
+        {
+            LinkerScriptVersionNode node = { 0 };
+            const uint32_t kind = linker_script_peek(&parser->lexer);
+            if (kind == BUSTER_LINKER_SCRIPT_TOKEN_IDENT || kind == BUSTER_LINKER_SCRIPT_TOKEN_STRING)
+            {
+                node.name = parser->lexer.text;
+                (void)linker_script_take(&parser->lexer);
+            }
+            result = linker_script_expect(parser, '{');
+            String8** patterns = 0;
+            uint32_t* counts = 0;
+            uint32_t* capacities = 0;
+            while (result && linker_script_peek(&parser->lexer) != '}')
+            {
+                if (linker_script_peek(&parser->lexer) == BUSTER_LINKER_SCRIPT_TOKEN_IDENT &&
+                    (linker_script_name_is(parser->lexer.text, "global") || linker_script_name_is(parser->lexer.text, "local")) &&
+                    linker_script_peek_next(&parser->lexer) == ':')
+                {
+                    const bool globals = linker_script_name_is(parser->lexer.text, "global");
+                    (void)linker_script_take(&parser->lexer);
+                    result = linker_script_expect(parser, ':');
+                    patterns = globals ? &node.globals : &node.locals;
+                    counts = globals ? &node.global_count : &node.local_count;
+                    capacities = globals ? &node.global_capacity : &node.local_capacity;
+                }
+                else if (patterns != 0)
+                {
+                    linker_script_unread(&parser->lexer);
+                    String8 pattern = linker_script_raw_name(&parser->lexer, ";}");
+                    if (pattern.length >= 2 && pattern.pointer[0] == '"' && pattern.pointer[pattern.length - 1] == '"')
+                    {
+                        pattern.pointer += 1;
+                        pattern.length -= 2;
+                    }
+                    result = pattern.length != 0;
+                    result = result && linker_script_version_pattern(parser, patterns, counts, capacities, pattern);
+                    result = result && linker_script_expect(parser, ';');
+                }
+                else
+                {
+                    linker_script_fail(parser);
+                    result = false;
+                }
+            }
+            result = result && linker_script_expect(parser, '}');
+            if (result)
+            {
+                const uint32_t parent_kind = linker_script_peek(&parser->lexer);
+                if (parent_kind == BUSTER_LINKER_SCRIPT_TOKEN_IDENT || parent_kind == BUSTER_LINKER_SCRIPT_TOKEN_STRING)
+                {
+                    node.parent = parser->lexer.text;
+                    (void)linker_script_take(&parser->lexer);
+                }
+                result = linker_script_expect(parser, ';');
+            }
+            if (result)
+            {
+                result = linker_script_reserve(parser, (void**)&parser->script->version_nodes, &parser->script->version_count,
+                                               &parser->script->version_capacity, sizeof(LinkerScriptVersionNode));
+                if (result)
+                {
+                    parser->script->version_nodes[parser->script->version_count++] = node;
+                }
+            }
+        }
+        result = result && linker_script_expect(parser, '}');
+    }
+    return result;
+}
+
 // The script's top-level statements: OUTPUT_FORMAT/ARCH, ENTRY, PHDRS, SECTIONS, assignments, PROVIDEs, ASSERTs.
 static bool linker_script_parse_top(LinkerScriptParser* parser)
 {
@@ -1393,7 +1519,11 @@ static bool linker_script_parse_top(LinkerScriptParser* parser)
         {
             (void)linker_script_take(&parser->lexer);
             result = linker_script_expect(parser, '(') && linker_script_peek(&parser->lexer) == BUSTER_LINKER_SCRIPT_TOKEN_STRING;
-            if (result && !linker_script_name_is(parser->lexer.text, "elf64-x86-64"))
+            if (result && linker_script_name_is(parser->lexer.text, "elf32-i386"))
+            {
+                parser->script->elf32 = true;
+            }
+            else if (result && !linker_script_name_is(parser->lexer.text, "elf64-x86-64"))
             {
                 linker_script_fail(parser);
                 result = false;
@@ -1441,6 +1571,11 @@ static bool linker_script_parse_top(LinkerScriptParser* parser)
             result = linker_script_parse_phdrs(parser);
             append = false;
         }
+        else if (linker_script_name_is(parser->lexer.text, "VERSION"))
+        {
+            result = linker_script_parse_version(parser);
+            append = false;
+        }
         else if (linker_script_name_is(parser->lexer.text, "SECTIONS"))
         {
             (void)linker_script_take(&parser->lexer);
@@ -1481,6 +1616,11 @@ static bool linker_script_parse_top(LinkerScriptParser* parser)
         {
             item.kind = BUSTER_LINKER_SCRIPT_ITEM_ASSIGN;
             result = linker_script_parse_assign(parser, &item.name, &item.plus, &item.expr);
+        }
+        if (result)
+        {
+            // GNU ld tolerates a stray ';' after a top-level statement (ENTRY(...); in the vDSO scripts).
+            (void)linker_script_accept(parser, ';');
         }
         result = result && (!append || linker_script_append_item(parser, &item));
     }

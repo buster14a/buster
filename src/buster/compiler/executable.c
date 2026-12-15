@@ -737,9 +737,11 @@ struct ExecutableDynamic
     // Whether `-z now` was given: DT_BIND_NOW, DF_BIND_NOW and (in a PIE) DF_1_NOW, as GNU ld writes them (#4908).
     // The writer binds eagerly in any case (no lazy PLT), so this names the policy to the loader.
     bool bind_now;
-    // Whether `-Bsymbolic` was given: DF_SYMBOLIC in DT_FLAGS (#5033). The symbols it binds locally are the
-    // conversion's to mark (protected visibility there); this names the policy to the loader.
-    bool symbolic;
+    // Whether `-z origin` was given: DF_ORIGIN in DT_FLAGS and DF_1_ORIGIN in DT_FLAGS_1 (#5034).
+    bool origin;
+    // -Bsymbolic's mode (#5033, #5171): 0 none, 1 functions, 2 non-weak functions, 3 all defined symbols bind
+    // locally in the writer; the full form also names it with DT_SYMBOLIC and DF_SYMBOLIC.
+    uint32_t symbolic;
     // Extra DT_FLAGS_1 bits from -z nodelete and kin (#5034), ORed with the PIE/NOW bits the writer owns.
     uint32_t flags_1;
 };
@@ -852,6 +854,8 @@ struct ExecutableOptions
     // --hash-style: 0 for .gnu.hash only (the writer's default, as lld writes), 1 for .hash only (SysV),
     // 2 for both (DT_HASH and DT_GNU_HASH), as GNU ld's --hash-style=sysv|both ask.
     uint8_t hash_style;
+    // -m elf_i386: a 32-bit output (the scripted writer's Elf32 emission; inputs were widened at import).
+    bool elf32;
 
     // --emit-relocs: after the layout, write each kept section's imported relocations back as .rela.<name>
     // sections rewritten against the output's symbols (executable_impl.c's script layout). Only fixups imported

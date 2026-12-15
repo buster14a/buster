@@ -62,6 +62,7 @@
 #pragma clang diagnostic pop
 #include "buster/compiler/foreign_strings.c"
 #include "buster/compiler/foreign_strings_link.c"
+#include "buster/compiler/foreign_relink.c"
 #include "buster/compiler/foreign_driver.c"
 #include "buster/compiler/main_response.c"
 #include "buster/compiler/buster_ld_daemon.c"

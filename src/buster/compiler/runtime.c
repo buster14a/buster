@@ -1238,7 +1238,7 @@ static RuntimeError runtime_discover_interpreter(Runtime* runtime)
 static RuntimeError runtime_count(Runtime* runtime, String8 path, String8 bytes, LinkCapacity* total)
 {
     LinkCapacity capacity;
-    const ImportResult counted = import_object_capacity(bytes, &capacity);
+    const ImportResult counted = import_object_capacity(bytes, &capacity, NULL);
     RuntimeError result = RUNTIME_ERROR_NONE;
     if (counted.error != IMPORT_ERROR_NONE)
     {
@@ -1261,7 +1261,7 @@ static String8 runtime_section(String8 bytes, const char* name)
 {
     ImportElf elf;
     String8 result = { 0 };
-    const bool valid = import_elf(&elf, bytes, ET_REL).error == IMPORT_ERROR_NONE;
+    const bool valid = import_elf(&elf, bytes, ET_REL, NULL).error == IMPORT_ERROR_NONE;
     for (uint32_t index = 1; valid && index < elf.section_count && result.length == 0; index += 1)
     {
         const Elf64_Shdr header = import_section_header(&elf, index);
@@ -2195,7 +2195,7 @@ static uint16_t runtime_libraries_top(const ImportLibrary* library)
 static RuntimeError runtime_library_dependencies(String8 bytes, Arena* arena, RuntimeLibraryVersions* versions)
 {
     ImportElf elf;
-    RuntimeError result = import_elf(&elf, bytes, ET_DYN).error == IMPORT_ERROR_NONE ? RUNTIME_ERROR_NONE : RUNTIME_ERROR_IMPORT;
+    RuntimeError result = import_elf(&elf, bytes, ET_DYN, arena).error == IMPORT_ERROR_NONE ? RUNTIME_ERROR_NONE : RUNTIME_ERROR_IMPORT;
     uint32_t dynamic = 0;
     for (uint32_t index = 1; result == RUNTIME_ERROR_NONE && dynamic == 0 && index < elf.section_count; index += 1)
     {
@@ -2273,7 +2273,7 @@ static RuntimeError runtime_library_versions(const ImportLibrary* library, Strin
     ImportElf elf;
     ImportLibrarySections sections = { 0 };
     ImportDynamicSymbols symbols = { 0 };
-    RuntimeError result = import_elf(&elf, bytes, ET_DYN).error == IMPORT_ERROR_NONE ? RUNTIME_ERROR_NONE : RUNTIME_ERROR_IMPORT;
+    RuntimeError result = import_elf(&elf, bytes, ET_DYN, arena).error == IMPORT_ERROR_NONE ? RUNTIME_ERROR_NONE : RUNTIME_ERROR_IMPORT;
     uint32_t verneed = 0;
     for (uint32_t index = 1; result == RUNTIME_ERROR_NONE && index < elf.section_count; index += 1)
     {

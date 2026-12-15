@@ -32,20 +32,7 @@
 // An entry's kind in place (its bits 12 and 13).
 #define BUSTER_INFLATE_KIND_MASK 0x3000u
 
-typedef enum InflateError
-{
-    INFLATE_ERROR_NONE,
-    // The zlib header: not DEFLATE, a window past 32 KB, a check that fails, or a preset dictionary.
-    INFLATE_ERROR_HEADER,
-    // The DEFLATE data: a block type 3, a stored block's lengths, a code that is oversubscribed or that the data uses
-    // and doesn't have, code lengths past their count, or a distance before the output's start.
-    INFLATE_ERROR_DATA,
-    // The data needs bits past the input's end.
-    INFLATE_ERROR_TRUNCATED,
-    // The data decodes into more or fewer bytes than the output has, or ends before the input's last byte.
-    INFLATE_ERROR_SIZE,
-    INFLATE_ERROR_CHECKSUM,
-} InflateError;
+#include "buster/compiler/inflate.h"
 
 typedef struct InflateBits InflateBits;
 struct InflateBits
@@ -680,7 +667,7 @@ static InflateError inflate_zlib_stream(const uint8_t* input, uint64_t input_len
 
 // Decompresses the zlib stream `input` into `output`, which must come out exactly `size` bytes long. A stream shorter
 // than its header and its Adler-32 is truncated before anything points into it.
-static InflateError inflate_zlib(const uint8_t* input, uint64_t input_length, uint8_t* output, uint64_t size)
+InflateError inflate_zlib(const uint8_t* input, uint64_t input_length, uint8_t* output, uint64_t size)
 {
     const InflateError error = input_length >= 6 ? inflate_zlib_stream(input, input_length, output, size) : INFLATE_ERROR_TRUNCATED;
     return error;
