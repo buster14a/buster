@@ -282,6 +282,7 @@ typedef enum ExecutableSection
     EXECUTABLE_SECTION_PLT_GOT,
     EXECUTABLE_SECTION_TDATA,
     EXECUTABLE_SECTION_TBSS,
+    EXECUTABLE_SECTION_PREINIT_ARRAY,
     EXECUTABLE_SECTION_INIT_ARRAY,
     EXECUTABLE_SECTION_FINI_ARRAY,
     EXECUTABLE_SECTION_DATA_RELRO,
@@ -730,6 +731,9 @@ struct ExecutableDynamic
     // Whether `-z now` was given: DT_BIND_NOW, DF_BIND_NOW and (in a PIE) DF_1_NOW, as GNU ld writes them (#4908).
     // The writer binds eagerly in any case (no lazy PLT), so this names the policy to the loader.
     bool bind_now;
+    // Whether `-Bsymbolic` was given: DF_SYMBOLIC in DT_FLAGS (#5033). The symbols it binds locally are the
+    // conversion's to mark (protected visibility there); this names the policy to the loader.
+    bool symbolic;
     // Extra DT_FLAGS_1 bits from -z nodelete and kin (#5034), ORed with the PIE/NOW bits the writer owns.
     uint32_t flags_1;
 };
@@ -768,6 +772,9 @@ struct ExecutableOptions
     const ExecutableSymbols* symbols;
     // A linker script's layout (linker_script.c), or null for the fixed class layout: a static executable's alone.
     const LinkerScript* script;
+    // Foreign links keep their input sections in link order (#5049): each named section's atoms are one
+    // bound run, as a __start_ reference bounds one. The direct path keeps its alignment buckets.
+    bool link_order;
     // The merged .note.gnu.property note's bytes (#5024), or empty for none: link-foreign's conversion merges
     // its inputs' property notes (the inputs' own sections make no atoms there) and hands the one note here;
     // the writer emits it as its own 8-aligned section with a PT_GNU_PROPERTY segment.
@@ -2075,6 +2082,7 @@ static const char* const executable_section_names[EXECUTABLE_SECTION_COUNT] = {
     [EXECUTABLE_SECTION_PLT_GOT] = ".plt.got",
     [EXECUTABLE_SECTION_TDATA] = ".tdata",
     [EXECUTABLE_SECTION_TBSS] = ".tbss",
+    [EXECUTABLE_SECTION_PREINIT_ARRAY] = ".preinit_array",
     [EXECUTABLE_SECTION_INIT_ARRAY] = ".init_array",
     [EXECUTABLE_SECTION_FINI_ARRAY] = ".fini_array",
     [EXECUTABLE_SECTION_DATA_RELRO] = ".data.rel.ro",

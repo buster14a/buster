@@ -60,6 +60,8 @@ struct ForeignDriver
     bool strip_debug;
     bool time;
     bool help;
+    // -v/-V/--version (#5033): print the version line and exit, as GNU ld's probes expect.
+    bool version;
     // Whether -e named the entry point: a shared library has none otherwise.
     bool entry_given;
     // --startup-applies-irelative: the output's own startup applies a static link's IRELATIVE relocations, which
@@ -1012,6 +1014,7 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
             {
                 driver->refuse_shlib_undefined = driver->linker.refuse_shlib_undefined;
             }
+            driver->version |= driver->linker.version;
             if (driver->linker.build_id_warn)
             {
                 driver->linker.build_id_warn = false;
@@ -1718,6 +1721,24 @@ static bool foreign_driver_require_defined(const ForeignDriver* driver, const Fo
 
 static void foreign_driver_conversion_error(const Foreign* foreign, ForeignLinkResult result, RuntimeKind kind)
 {
+    // GNU ld's refusal of a .preinit_array in a shared object (#5027), naming the input (and member).
+    if (result.error == FOREIGN_LINK_ERROR_PREINIT && result.object != 0 && result.object < foreign->object_count)
+    {
+        const ForeignObject* object = &foreign->objects[result.object];
+        const String8 path = object->input < foreign->input_count ? foreign->inputs[object->input].path : (String8){ 0 };
+        fprintf(stderr, "link-foreign: %.*s", (int)path.length, path.pointer);
+        if (object->member != 0 && foreign->inputs[object->input].kind == FOREIGN_KIND_ARCHIVE && foreign->inputs[object->input].item < foreign->archive_count)
+        {
+            const ForeignArchive* archive = &foreign->archives[foreign->inputs[object->input].item];
+            if (object->member - 1 < archive->member_count)
+            {
+                const String8 member = archive->members[object->member - 1].name;
+                fprintf(stderr, "(%.*s)", (int)member.length, member.pointer);
+            }
+        }
+        fprintf(stderr, ": DT_PREINIT_ARRAY in shared object\n");
+        return;
+    }
     // A TLS mismatch (#5037), naming the symbol, the referencing input, and the defining input and section.
     if (result.error == FOREIGN_LINK_ERROR_TLS_MISMATCH && result.name != 0 && result.name <= foreign->names.count)
     {
@@ -1847,6 +1868,7 @@ static void foreign_driver_conversion_error(const Foreign* foreign, ForeignLinkR
             "an SHF_LINK_ORDER section that can't be ordered: its sh_link section isn't in the output, or sections without the flag share its "
             "__start_/__stop_ name",
             "a copy relocation against a protected symbol (which GNU ld refuses as non-copyable)",
+            "DT_PREINIT_ARRAY in shared object",
             "a TLS mismatch",
             "a relocation against a symbol in a discarded section",
             "an input that requires an executable stack, but -z execstack is not specified",
@@ -2823,6 +2845,8 @@ static int foreign_driver_link(ForeignDriverRun* run)
             .strip_debug = driver.strip_all || driver.strip_debug,
             .concatenate_debug_strings = driver.concatenate_debug_strings,
             .skip_local_hashes = !driver.gc && !driver.dedup_unwind,
+            .symbolic = driver.linker.symbolic,
+            .pack_relative_relocs = driver.linker.pack_relative_relocs,
             .defsyms = driver.command.defsyms,
             .defsym_count = driver.command.defsym_count,
             .executable_stack = driver.linker.executable_stack,
@@ -2991,6 +3015,8 @@ static int foreign_driver_link(ForeignDriverRun* run)
                 .script = driver.script,
                 .gnu_property = { .pointer = (char*)converted.gnu_property, .length = converted.gnu_property_bytes },
                 .max_page_size = driver.linker.max_page_size,
+                // A foreign link's input sections keep link order (#5049).
+                .link_order = true,
                 .no_relro = driver.linker.no_relro,
                 .image_base = driver.image_base,
                 .has_image_base = driver.has_image_base,
@@ -3152,7 +3178,14 @@ static int run_foreign_link(int argc, char** argv)
     run.arena = arena_reserve(1ull << 36);
     run.names = arena_reserve(1ull << 34);
     run.succeeded = run.arena.base != 0 && run.names.base != 0 && foreign_driver_arguments(&run.driver, argc, argv, &run.arena);
-    if (!run.succeeded || run.driver.help)
+    if (run.driver.version)
+    {
+        // -v/-V/--version (#5033): the identification probes' line, and exit, as GNU ld's do.
+        printf("buster link-foreign (GNU ld-compatible, development build)\n");
+        return 0;
+    }
+    // A refused reservation or commit isn't a command line's fault: its report ends the run (arena_failure).
+    if ((!run.succeeded && arena_failure.error == 0) || run.driver.help)
     {
         foreign_driver_usage();
     }
@@ -3191,6 +3224,11 @@ static int run_foreign_link(int argc, char** argv)
         foreign_driver_thp_begin(session_ask, &thp_changed, &thp_previous);
         ran_session = session != NULL && lane_session_run(session, session_ask, NULL, foreign_driver_flow, &run, flags) != 0;
         foreign_driver_thp_end(thp_changed, thp_previous);
+        if (!ran_session)
+        {
+            // The link runs on one lane instead: a session's refused memory is no failure of the link's.
+            arena_failure = (ArenaFailure){ 0 };
+        }
     }
     if (!ran_session)
     {
@@ -3201,6 +3239,13 @@ static int run_foreign_link(int argc, char** argv)
         run.result = foreign_driver_link(&run);
         lane_flow_end(&run.flow);
         lane_restore(group);
+    }
+    // A failure whose cause was a refused reservation or commit (arena_failure, which the arena sets only when even its
+    // compact shape was refused) names it, after whatever the link printed, as lane.c words it (#5164):
+    // tests/arena/resources.c runs the command under such refusals.
+    if (run.result != 0 && arena_failure.error != 0)
+    {
+        arena_report_failure(stderr, "the link", 0);
     }
     return run.result;
 }

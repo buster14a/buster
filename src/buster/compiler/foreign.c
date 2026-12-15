@@ -3269,6 +3269,7 @@ static bool foreign_headers_vector(ForeignObject* object, Arena* arena, ImportRe
         const uint32_t alloc = active & import_lanes_have(flags, SHF_ALLOC);
         const uint32_t init_array = import_lanes_equal(type, SHT_INIT_ARRAY);
         const uint32_t fini_array = import_lanes_equal(type, SHT_FINI_ARRAY);
+        const uint32_t preinit_array = import_lanes_equal(type, SHT_PREINIT_ARRAY);
         const uint32_t priority = alloc & (init_array | fini_array);
         {
             const uint32_t debug_prefix = import_lanes_equal(_mm512_and_si512(first_bytes, _mm512_set1_epi64(0x00ffffffffffffffll)),
@@ -3291,8 +3292,8 @@ static bool foreign_headers_vector(ForeignObject* object, Arena* arena, ImportRe
         const __m512i alignment_log2 = _mm512_sub_epi64(_mm512_set1_epi64(63), _mm512_lzcnt_epi64(alignment));
         const uint32_t aligned = power_of_two & _mm512_cmple_epu64_mask(alignment_log2, _mm512_set1_epi64(BUSTER_LINK_MAX_ALIGNMENT_LOG2));
         const uint32_t unwind = import_lanes_equal(type, SHT_X86_64_UNWIND);
-        const uint32_t contents = import_lanes_equal(type, SHT_PROGBITS) | nobits | init_array | fini_array | unwind | import_lanes_equal(type, SHT_NOTE);
-        const uint32_t unsupported = ~excluded & (import_lanes_equal(type, SHT_REL) | import_lanes_equal(type, SHT_PREINIT_ARRAY) |
+        const uint32_t contents = import_lanes_equal(type, SHT_PROGBITS) | nobits | init_array | fini_array | preinit_array | unwind | import_lanes_equal(type, SHT_NOTE);
+        const uint32_t unsupported = ~excluded & (import_lanes_equal(type, SHT_REL) |
                                      // A writable+executable section is refused, as the exact pass refuses it (#5022).
                                      (import_lanes_have(flags, SHF_ALLOC) & import_lanes_have(flags, SHF_WRITE) & import_lanes_have(flags, SHF_EXECINSTR) & contents));
         const uint32_t dropped = excluded | ~alloc | group | import_lanes_equal(type, BUSTER_IMPORT_SHT_GNU_SFRAME) | matches[IMPORT_PATTERN_SFRAME];
@@ -3314,6 +3315,8 @@ static bool foreign_headers_vector(ForeignObject* object, Arena* arena, ImportRe
         left &= ~init_array;
         const uint32_t fini_arrays = (left & fini_array) | dtors_fini;
         left &= ~fini_array;
+        const uint32_t preinit_arrays = left & preinit_array;
+        left &= ~preinit_arrays;
         const uint32_t tls = left & import_lanes_have(flags, SHF_TLS);
         left &= ~tls;
         const uint32_t code = left & import_lanes_have(flags, SHF_EXECINSTR);
@@ -3322,7 +3325,7 @@ static bool foreign_headers_vector(ForeignObject* object, Arena* arena, ImportRe
         left &= ~data;
         const uint32_t read_only_nobits = left & nobits;
         left &= ~read_only_nobits;
-        const uint32_t classed = eh_frame | init_arrays | fini_arrays | tls | code | data | left;
+        const uint32_t classed = eh_frame | init_arrays | fini_arrays | preinit_arrays | tls | code | data | left;
         const uint32_t zero_fill = (tls | data) & nobits;
         const uint32_t mismatched = classed & ~zero_fill & nobits;
         const uint32_t malformed = active & ((~within & ~nobits) | ~named_lanes | ~aligned);

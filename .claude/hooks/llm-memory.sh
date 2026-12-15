@@ -1,5 +1,5 @@
 #!/bin/bash
-# Claude Code and Codex hook: gives cloud sessions the owner's agent memory, davidgmbb/llm-memory
+# Claude Code and Codex hook: gives cloud sessions buster14a's agent memory, buster14a/llm-memory
 # (docs/commands/llm-memory.md).
 #
 #   llm-memory.sh start   SessionStart: put the clone at ~/llm-memory; in Claude Code, link this checkout's memory
@@ -19,11 +19,8 @@
 #
 # Codex: the clone uses the credentials the container already has: git's own, else the environment's GH_TOKEN or
 # GITHUB_TOKEN, which the clone's credential helper reads from the environment when git asks, so the token is never
-# written to disk. Whichever it is must be able to read and push davidgmbb/llm-memory. Codex saves its memories by
+# written to disk. Whichever it is must be able to read and push buster14a/llm-memory. Codex saves its memories by
 # hand, as AGENTS.md says.
-#
-# Neither cloud copies ~/.codex/memories: a container's host name is new each time, so each session would add a
-# codex/<host>/ folder of its own.
 #
 # BUSTER_LLM_MEMORY_HOME stands for $HOME, for trying the hook without touching the real one.
 
@@ -37,7 +34,7 @@ sibling=$(dirname "$checkout")/llm-memory
 state=$home/.local/state/llm-memory
 name=buster-fast
 helper='!f() { test "$1" = get && echo username=x-access-token && echo "password=${GH_TOKEN:-$GITHUB_TOKEN}"; }; f'
-url=https://github.com/davidgmbb/llm-memory
+url=https://github.com/buster14a/llm-memory
 
 claude()
 {
@@ -134,9 +131,9 @@ start()
             echo "Agent memory: read ~/llm-memory/projects/$name/MEMORY.md and save there as AGENTS.md says; the Stop hook syncs it to GitHub."
         fi
     elif claude; then
-        echo "Agent memory: davidgmbb/llm-memory isn't attached to this session. Attach it with the add_repo tool (access: push), let add_repo's clone finish, then run: bash .claude/hooks/llm-memory.sh start"
+        echo "Agent memory: buster14a/llm-memory isn't attached to this session. Attach it with the add_repo tool (access: push), let add_repo's clone finish, then run: bash .claude/hooks/llm-memory.sh start"
     else
-        echo "Agent memory: couldn't clone davidgmbb/llm-memory with this container's Git credentials or GH_TOKEN/GITHUB_TOKEN; check that the agent's internet access allows github.com and that a token can read the repository."
+        echo "Agent memory: couldn't clone buster14a/llm-memory with this container's Git credentials or GH_TOKEN/GITHUB_TOKEN; check that the agent's internet access allows github.com and that a token can read the repository."
     fi
 }
 
@@ -144,7 +141,7 @@ stop()
 {
     if is_clone "$memory"; then
         mkdir -p "$state"
-        HOME=$home CODEX_HOME=$state/no-codex setsid -f timeout 120 "$memory/bin/llm-memory" sync >> "$state/cloud-sync.log" 2>&1 < /dev/null
+        HOME=$home setsid -f timeout 120 "$memory/bin/llm-memory" sync >> "$state/cloud-sync.log" 2>&1 < /dev/null
     fi
 }
 

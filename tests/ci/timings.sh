@@ -109,12 +109,24 @@ awk -F '\t' '$1=="job"&&$2==3000&&$4=="none"&&$8=="skipped" {found=1} END {exit 
 awk -F '\t' '$1=="job"&&$2==121&&$4=="none"&&$8=="cancelled" {found=1} END {exit !found}' "$facts"
 awk -F '\t' '$1=="job"&&$2==22&&$4=="hosted"&&$10=="-" {found=1} END {exit !found}' "$facts"
 awk -F '\t' '$1=="job"&&$2==12&&$6=="Fixture Hosted CPU" {found=1} END {exit !found}' "$facts"
-test "$(awk -F '\t' '$1=="job" {n++} END {print n}' "$facts")" -eq 114
+test "$(awk -F '\t' '$1=="job" {n++} END {print n}' "$facts")" -eq 115
 test "$(awk -F '\t' '$1=="step"&&($3~/^Compare /||$3~/^Time /||$3~/^Attribute /) {n++} END {print n}' "$facts")" -eq 4
 grep -Fq 'https://github.com/buster14a/buster/actions/runs/1/attempts/1' "$work/report/run-links.tsv"
 grep -Fq 'Carried over: 3 states;' "$work/report/notes.tsv"
 grep -Fq 'Outstanding code coverage: 8 unmeasured states (3 retryable, 5 blocked or failed);' "$work/report/notes.tsv"
 grep -Fq 'unknown' "$work/report/summary.md"
+# The policy job's checks are correctness, so they are run 5's first useful
+# feedback (8 s, not the queue check's 50 s); "Keep the ..." stays an upload (#5151).
+grep -Eq '^\| \[5\]\([^)]*\) \| [^|]* \| [^|]* \| [^|]* \| [^|]* \| 8 \| 50 \|' "$work/report/summary.md"
+# Every step of the real policy job classifies: its checkout as setup, every
+# check as correctness, so a rename cannot drop a check out of its phase.
+awk '/^  policy:$/ {p=1; next} p && /^  [^ #]/ {exit} p && /^      - name: / {sub(/^      - name: /, ""); print}' .github/workflows/9700x.yml > "$work/policy-steps"
+test "$(wc -l < "$work/policy-steps")" -ge 5
+"$work/timings" --classify < "$work/policy-steps" > "$work/policy-phases"
+awk -F '\t' 'NR==1 {ok=$1=="setup"&&$2~/^Check out /; next} $1!="correctness" {print "policy check not classified as correctness: " $1 ": " $2 > "/dev/stderr"; ok=0} END {exit !ok}' "$work/policy-phases"
+# List, without failing, every workflow step name that no prefix classifies.
+grep -rhE '^ *- name: ' .github | sed -E "s/^ *- name: *//; s/^\"(.*)\"\$/\\1/; s/^'(.*)'\$/\\1/" | sort -u | "$work/timings" --classify > "$work/workflow-phases"
+awk -F '\t' '$1=="unclassified" {n++; names=names "\n  " $2} END {printf "timings: %d workflow step names unclassified%s\n", n, names}' "$work/workflow-phases"
 grep -Fq 'jobs-9-1-1' "$work/report/requests.tsv"
 test "$(grep -Fc 'runs/9/attempts/1/jobs' "$work/calls")" -eq 2
 test "$(grep -Fc 'runs/11/attempts/1/jobs' "$work/calls")" -eq 2
@@ -137,6 +149,28 @@ test ! -e "$work/report/jobs-1-2-1.json"
 CI_TIMINGS_MAX_REQUESTS=1 CI_TIMINGS_WORKFLOWS=9700x.yml bash tools/ci/timings.sh "$work/bounded" > /dev/null
 grep -Fq 'budget exhausted' "$work/bounded/notes.tsv"
 test -s "$work/bounded/summary.md"
+# A split shares an exhausted budget across cohorts (#5150): 10 list reads
+# leave 4 requests, which go to each cohort's newest run, not to the oldest
+# runs of the before window. Every cohort's next run then stays unread.
+CI_TIMINGS_MAX_REQUESTS=14 CI_TIMINGS_WORKFLOWS=9700x.yml bash tools/ci/timings.sh "$work/shared" > /dev/null
+test "$(grep -c '^runs-' "$work/shared/requests.tsv")" -eq 10
+for read in jobs-13-1-1 jobs-7-1-1 jobs-2-1-1 jobs-3-1-1; do
+    grep -q "^$read"$'\t1\tok\t' "$work/shared/requests.tsv"
+done
+test "$(awk -F '\t' '$3=="ok" && $1 ~ /^(jobs|attempt|compare|branch)-/' "$work/shared/requests.tsv" | wc -l)" -eq 4
+awk -F '\t' '$1=="run"&&$2==7&&$6=="after"&&$15==1 {found=1} END {exit !found}' "$work/shared/facts.tsv"
+awk -F '\t' '$1=="run"&&$2==2&&$6=="before"&&$15==1 {found=1} END {exit !found}' "$work/shared/facts.tsv"
+awk -F '\t' '$1=="run"&&$2==13&&$6=="after"&&$15==1 {found=1} END {exit !found}' "$work/shared/facts.tsv"
+awk -F '\t' '$1=="run"&&$2==1&&$15==0 {found=1} END {exit !found}' "$work/shared/facts.tsv"
+jq -e '[.[] | select(.collection_rank == 0) | .id] == [13, 7, 2, 3]' "$work/shared/selected-runs.json" > /dev/null
+jq -e 'map(.collection_rank) == (map(.collection_rank) | sort)' "$work/shared/selected-runs.json" > /dev/null
+# Dispatches can set every bound the collector reads, and the report job's
+# timeout stays above the largest time budget.
+for input in since:SINCE until:UNTIL max_requests:MAX_REQUESTS max_seconds:MAX_SECONDS workflows:WORKFLOWS split_at:SPLIT_AT; do
+    grep -Eq "^      ${input%%:*}:$" .github/workflows/ci-timings.yml
+    grep -Fq "CI_TIMINGS_${input#*:}: \${{ inputs.${input%%:*} }}" .github/workflows/ci-timings.yml
+done
+test "$(awk '/^  report:/ {report=1} report && /timeout-minutes:/ {print $2; exit}' .github/workflows/ci-timings.yml)" -gt 61
 # Truncated retry histories cannot claim complete resource accounting.
 CI_TIMINGS_ATTEMPT_LIMIT=1 CI_TIMINGS_REPLAY="$work/replayed" bash tools/ci/timings.sh "$work/attempt-bound" > /dev/null
 awk -F '\t' '$1=="run"&&$2==1&&$3==2&&$15==0 {found=1} END {exit !found}' "$work/attempt-bound/facts.tsv"

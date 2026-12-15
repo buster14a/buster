@@ -1,8 +1,11 @@
 # Agent memory in cloud sessions
 
-The owner's agents keep what they learn about this project in the private
-`davidgmbb/llm-memory` repository, under `projects/buster-fast/` (AGENTS.md,
-"Agent memory"). On the owner's computers a clone at `~/llm-memory`, a symlink
+Agents keep what they learn about this project in the organization's private
+`buster14a/llm-memory` repository, under `projects/buster-fast/` (AGENTS.md,
+"Agent memory"). It lives in buster14a, not the owner's account, so that agents
+whose tokens reach only this organization (Antigravity, cloud sessions) can use
+it; it holds project knowledge only, and the owner's personal memory stays in
+a separate repository. On the owner's computers a clone at `~/llm-memory`, a symlink
 from Claude Code's memory folder and a sync timer keep it current. Claude Code's
 and Codex's (ChatGPT's) cloud containers start empty and are discarded, so
 `.claude/hooks/llm-memory.sh`, run by `.claude/settings.json` and
@@ -26,9 +29,9 @@ environment already sets `BUSTER_TAILNET_DISPOSABLE=1` to join the tailnet
 - **Stop (`stop`):** runs `llm-memory sync` in the background after every turn,
   logging to `~/.local/state/llm-memory/cloud-sync.log`. Its lock makes
   overlapping runs no-ops, and a failed push waits for the next turn's. A
-  Claude Code commit names the session. Neither cloud copies
-  `~/.codex/memories` into `codex/`: a container's host name is new every time,
-  so each session would add a folder of its own.
+  Claude Code commit names the session. `llm-memory sync` doesn't copy
+  `~/.codex/memories`: Codex's automatic memories mix project and personal
+  material, so they stay out of the organization's repository.
 
 ## Saving memories and the index
 
@@ -63,7 +66,7 @@ says it couldn't move the clone, check out the session branch in
 ## Sessions that start beside the checkout
 
 A Claude Code cloud session with several repositories (the owner's `buster`
-environment attaches this one, `davidgmbb/llm-memory` and
+environment attaches this one, `buster14a/llm-memory` and
 `buster14a/buster-performance`) starts in the folder holding the checkouts,
 `/home/user`, not in `/home/user/buster`. Claude Code reads
 `.claude/settings.json` only from the folder it starts in, so there none of
@@ -92,7 +95,7 @@ to the session branch the start hook set.
 A cloud session's git proxy serves only the repositories attached to that
 session, and the Default environment attaches none besides this one. The hook
 then says so in the session's context. The agent attaches it with the `add_repo`
-tool (`davidgmbb/llm-memory`, `access: push`), lets `add_repo`'s clone finish,
+tool (`buster14a/llm-memory`, `access: push`), lets `add_repo`'s clone finish,
 and runs:
 
 ```bash
@@ -118,7 +121,7 @@ The hook adds no variable of its own. It clones with the credentials Codex's
 container already has: Git's own, else the environment's `GH_TOKEN` or
 `GITHUB_TOKEN`. A token is read from the environment by the clone's credential
 helper whenever Git asks, so it is never written to disk. Whichever credential
-it is must be able to read and push `davidgmbb/llm-memory`, and the agent's
+it is must be able to read and push `buster14a/llm-memory`, and the agent's
 internet access must allow `github.com`. Codex removes secrets after the setup
 script, so a token the Stop hook pushes with has to be an environment variable.
 

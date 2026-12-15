@@ -422,14 +422,16 @@ jobs:
           diff -rq build/performance/pages-check-1 build/performance/pages-check-2
 
       - name: Check constrained arenas
-        # On the native plain row's shard 1: tests/arena/resources.c's reservation and commit contracts (#802), first
-        # under refused reservations in limited children, then (--strict) under the strict overcommit policy, where
-        # pooled arenas mustn't keep their commits. Valgrind (Callgrind) runs no AVX-512 code, so it ran the scalar
-        # host's compiler alone, and is gone with it (#2924).
+        # On the native plain row's shard 1: tests/arena/resources.c's reservation and commit contracts (#802) and the
+        # admission of `assemble` and `link-foreign` under them (#5164), first under refused reservations and commits in
+        # limited children, then (--strict) under the strict overcommit policy, where pooled arenas mustn't keep their
+        # commits. Valgrind (Callgrind) runs no AVX-512 code, so it ran the scalar host's compiler alone, and is gone
+        # with it (#2924).
         if: inputs.host_arch == 'native' && env.BUSTER_SANITIZER == 'none' && env.BUSTER_SHARD == '1'
         run: |
           clang -std=c17 -march=native -O2 -Isrc -fwrapv -funsigned-char -fno-strict-aliasing -Wall -Wextra -Werror -Wno-unused-function tests/arena/resources.c -o "$RUNNER_TEMP/memory-resources" -pthread
-          "$RUNNER_TEMP/memory-resources"
+          mkdir -p "$RUNNER_TEMP/memory-limited" "$RUNNER_TEMP/memory-strict"
+          "$RUNNER_TEMP/memory-resources" "$BUSTER_COMPILER" "$RUNNER_TEMP/memory-limited"
           # Only this disposable hosted VM changes policy; restore all three knobs before the ordinary test suite.
           old_mode=$(cat /proc/sys/vm/overcommit_memory)
           old_kbytes=$(cat /proc/sys/vm/overcommit_kbytes)
@@ -439,7 +441,18 @@ jobs:
           # mercy of the runner's swapfile size, so the last commits could find almost none.
           budget=$(awk '/^Committed_AS:/ {used=$2} END {printf "%.0f\n", used + 4*1024*1024}' /proc/meminfo)
           sudo sysctl -q -w vm.overcommit_kbytes="$budget" vm.overcommit_memory=2
-          "$RUNNER_TEMP/memory-resources" --strict
+          "$RUNNER_TEMP/memory-resources" "$BUSTER_COMPILER" "$RUNNER_TEMP/memory-strict" --strict
+
+      - name: Preserve memory admission diagnostics
+        if: ${{ always() && inputs.host_arch == 'native' && env.BUSTER_SANITIZER == 'none' && env.BUSTER_SHARD == '1' }}
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: memory-admission-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/memory-*/
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Run correctness tests within the hosted CPU budget
         if: env.BUSTER_SHARD != ''

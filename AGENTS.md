@@ -20,12 +20,13 @@ representative end-to-end measurements, hardware counters and generated assembly
 to identify the limiting resource and validate progress toward that ceiling,
 while preserving correctness and generated-program quality.
 
-`main` currently holds the backend toolkit: the x86-64 encoder, semantics,
-target tables and disassembler, the assembler, the object writer, the linkers
-and the executable writer. The C compiler is the wavefront engine
-([#4961](https://github.com/buster14a/buster/issues/4961), branch
-`wavefront-engine`), which merges separately; the earlier C compile path was
-deleted in [#5156](https://github.com/buster14a/buster/issues/5156).
+`main` holds the backend toolkit: the x86-64 encoder, semantics, target
+tables and disassembler, the assembler, the object writer, the linkers and the
+executable writer. The C compiler is the wavefront engine
+([#4961](https://github.com/buster14a/buster/issues/4961), `c_wavefront*.c`,
+built as `buster-wf-cc` and `buster-wf`; [guide](docs/commands/wavefront.md));
+the earlier C compile path was deleted in
+[#5156](https://github.com/buster14a/buster/issues/5156).
 
 This is a fresh compiler, not a compatibility branch of `buster14a/buster-legacy`.
 Do not inherit that repository's frameworks, historical token parsers, CI
@@ -172,7 +173,7 @@ provenance is separate from human authorship and DCO sign-off.
 Raw measurement evidence lives in
 [buster-performance/docs/measurements](https://github.com/buster14a/buster-performance/tree/main/docs/measurements):
 put new logs, receipts, harnesses and artifacts there (within its size limits);
-push that repo and `davidgmbb/llm-memory` straight to `main` (rebase,
+push that repo and `buster14a/llm-memory` straight to `main` (rebase,
 `git push origin HEAD:main`; no PRs there), keep design summaries/links
 here, and migrate PR evidence there before merging it (the
 `Measurement storage policy` check rejects `docs/measurements` here).
@@ -288,9 +289,9 @@ replaces the 9700X's lock: benchmark timings still come from there.
 
 ## Agent memory
 
-Agents keep what they learn about this project in the owner's private
-`davidgmbb/llm-memory` repository, cloned at `~/llm-memory` on the owner's
-computers:
+Agents keep what they learn about this project in buster14a's private
+`buster14a/llm-memory` repository (project knowledge only, nothing personal),
+cloned at `~/llm-memory` on the owner's computers:
 
 - Claude Code's memory folder for this project is a symlink to
   `~/llm-memory/projects/buster-fast/`, so Claude saves its memories there as
@@ -298,7 +299,7 @@ computers:
 - Any other agent reads `~/llm-memory/projects/buster-fast/MEMORY.md` before
   starting and saves what later sessions need there, in the same format:
   one fact per file; `MEMORY.md` is generated from them. `~/llm-memory/AGENTS.md`
-  has the rules, and Codex's automatic memories are copied to `~/llm-memory/codex/`.
+  has the rules. Codex's automatic memories are not copied there.
 - Don't save what this repository records, and never save secrets.
 - After saving, run `~/llm-memory/bin/llm-memory sync` to share it.
 - A hook sets it up in the cloud ([guide](docs/commands/llm-memory.md)).
@@ -382,6 +383,7 @@ index](docs/commands/README.md#detailed-sections).
 - `test-oracle-cache, BUSTER_ORACLE_CACHE` — `oracle_cache.c` — [guide](docs/commands/oracle-cache.md).
 - `parallel, test-parallel, test-tool` — `parallel.c`, `test_tool.c` — [guide](docs/commands/parallel.md).
 - `dev.sh, ab, time-runs, test-profile, paired` — [CI](docs/commands/ci.md).
+- `buster-wf, buster-wf-cc, wf_gates` — `c_wavefront.c` — [guide](docs/commands/wavefront.md).
 - `disassemble, test-x86-disassembler` — `x86_64_disassembler.c` — [guide](docs/commands/x86-disassembler.md).
 - `test-x86-encoder, benchmark-x86-encoder` — `x86_64_encoder.c` — [guide](docs/commands/x86-encoder.md).
 - `test-x86-semantics, benchmark-x86-semantics` — `x86_semantics.c` — [guide](docs/commands/x86-semantics.md).

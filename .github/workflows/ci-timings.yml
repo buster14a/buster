@@ -14,6 +14,26 @@ on:
         description: 'Maximum recent runs per workflow/event/window (1-100); collection budgets may limit coverage further'
         type: string
         default: '10'
+      since:
+        description: 'Optional UTC lower bound on run creation (YYYY-MM-DDTHH:MM:SSZ)'
+        type: string
+        default: ''
+      until:
+        description: 'Optional UTC upper bound on run creation (YYYY-MM-DDTHH:MM:SSZ)'
+        type: string
+        default: ''
+      max_requests:
+        description: 'API request budget (1-10000); empty keeps the default 600'
+        type: string
+        default: ''
+      max_seconds:
+        description: 'Collection time budget in seconds (1-3600); empty keeps the default 600'
+        type: string
+        default: ''
+      workflows:
+        description: 'Optional space-separated workflow files to collect; empty collects the default set'
+        type: string
+        default: ''
       hosted_capacity:
         description: 'Optional administrator-confirmed account-wide hosted job concurrency; leave empty if unknown'
         type: string
@@ -25,6 +45,8 @@ on:
   pull_request:
     paths:
       - '.github/workflows/ci-timings.yml'
+      # The test classifies the policy job's step names (#5151).
+      - '.github/workflows/9700x.yml'
       - 'tools/ci/timings*'
       - 'tests/ci/timings*'
       - 'tests/ci/timings/**'
@@ -47,7 +69,9 @@ jobs:
     needs: test
     if: github.repository_id == '1421805693' && github.event_name != 'pull_request'
     runs-on: ubuntu-26.04
-    timeout-minutes: 15
+    # Stays above max_seconds' 3600 s ceiling plus one 35 s request, the
+    # accounting build and the artifact upload (#5150).
+    timeout-minutes: 70
     permissions:
       contents: read
       actions: read
@@ -61,6 +85,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CI_TIMINGS_SPLIT_AT: ${{ inputs.split_at }}
           CI_TIMINGS_RUN_LIMIT: ${{ inputs.run_limit || '10' }}
+          CI_TIMINGS_SINCE: ${{ inputs.since }}
+          CI_TIMINGS_UNTIL: ${{ inputs.until }}
+          CI_TIMINGS_MAX_REQUESTS: ${{ inputs.max_requests }}
+          CI_TIMINGS_MAX_SECONDS: ${{ inputs.max_seconds }}
+          CI_TIMINGS_WORKFLOWS: ${{ inputs.workflows }}
           CI_TIMINGS_HOSTED_CAPACITY: ${{ inputs.hosted_capacity || vars.CI_TIMINGS_HOSTED_CAPACITY }}
           CI_TIMINGS_CAPACITY_SOURCE: ${{ inputs.capacity_source || (!inputs.hosted_capacity && vars.CI_TIMINGS_CAPACITY_SOURCE) || '' }}
         run: bash tools/ci/timings.sh "$RUNNER_TEMP/ci-timings"
