@@ -421,8 +421,8 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
                 (void)madvise((void*)((uintptr_t)eng->ident_ty_extra & pgm), 20480u, BUSTER_WF_MADV_POPULATE_WRITE);
                 (void)madvise((void*)((uintptr_t)eng->arr_ht & pgm), 8192u, BUSTER_WF_MADV_POPULATE_WRITE);
                 (void)madvise(eng->src_arena + BUSTER_WF_VFS_ARENA_BASE, BUSTER_WF_HUGE_PAGE, MADV_HUGEPAGE);
-                // The tile's second kind buffer takes a large unit's tiles too.
-                (void)madvise((void*)((uintptr_t)eng->tile->buf1_kind & pgm), 61440u, BUSTER_WF_MADV_POPULATE_WRITE);
+                // The tile's raw staging kind buffer only holds 4K L1D sub-tiles.
+                (void)madvise((void*)((uintptr_t)eng->tile->buf1_kind & pgm), 8192u, BUSTER_WF_MADV_POPULATE_WRITE);
                 // Header text fills 824 KB of that huge page on sqlite3.c and 1.43 MB on shell.c, so the identifier
                 // hash table and the tile's second data buffer share it: the table below the header text, and the
                 // data buffer at the top, with a 49,152-token tile's part of it inside the huge page and its unused end
@@ -477,7 +477,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
                 (void)madvise((void*)((uintptr_t)eng->ident_asm_off & pgm), 65536u, BUSTER_WF_MADV_POPULATE_WRITE);
                 (void)madvise((void*)((uintptr_t)eng->ident_ty_extra & pgm), 20480u, BUSTER_WF_MADV_POPULATE_WRITE);
                 (void)madvise((void*)((uintptr_t)eng->arr_ht & pgm), 8192u, BUSTER_WF_MADV_POPULATE_WRITE);
-                (void)madvise((void*)((uintptr_t)eng->tile->buf1_kind & pgm), 61440u, BUSTER_WF_MADV_POPULATE_WRITE);
+                (void)madvise((void*)((uintptr_t)eng->tile->buf1_kind & pgm), 8192u, BUSTER_WF_MADV_POPULATE_WRITE);
             }
 #endif
             eng->t1_gen = 1u;
@@ -1597,23 +1597,36 @@ static void wf_prepare_unit_cold(WfEngine* eng)
     }
 }
 
-static inline uint32_t wf_drain_pp_spill(WfEngine* eng, uint32_t fill, uint32_t max_fill, uint32_t* pending_exp_io)
+static inline uint32_t wf_drain_pp_spill(
+    WfEngine* eng, uint32_t fill, uint32_t max_fill, uint8_t* raw_k, uint32_t* raw_d, uint32_t* raw_fill_io)
 {
     WfTile* const tile = eng->tile;
-    while (eng->pp_spill_head < eng->pp_spill_tail && fill < max_fill)
+    while (eng->pp_spill_head < eng->pp_spill_tail)
     {
         if (eng->pp_spill_head == eng->pp_spill_defer_off)
         {
+            uint32_t rf = *raw_fill_io;
+            const uint32_t max_raw = BUSTER_WF_TILE_MAX - 64u;
             eng->pp_deferred_macro = true;
             eng->pp_deferred_pos = fill;
-            *pending_exp_io = fill;
             eng->pp_spill_defer_off = UINT32_MAX;
+            while (eng->pp_spill_head < eng->pp_spill_tail && rf < max_raw)
+            {
+                const WfPpTok t = eng->pp_spill[eng->pp_spill_head++];
+                if (t.src_off != 0u)
+                {
+                    wf_tile_record_dyn_line_cold(eng, rf, t.src_off);
+                }
+                raw_k[rf] = t.kind;
+                raw_d[rf] = t.data;
+                rf += 1u;
+            }
+            _mm512_storeu_si512((void*)(raw_k + rf), _mm512_setzero_si512());
+            *raw_fill_io = rf;
+            break;
         }
+        if (fill >= max_fill) break;
         const WfPpTok t = eng->pp_spill[eng->pp_spill_head++];
-        if (__builtin_expect(eng->pp_deferred_macro && t.src_off != 0u, 0))
-        {
-            wf_tile_record_dyn_line_cold(eng, fill, t.src_off);
-        }
         tile->kind[fill] = t.kind;
         tile->data[fill] = t.data;
         if (t.kind == WF_TOK_FLOAT) tile->saw_float = true;
@@ -1625,10 +1638,6 @@ static inline uint32_t wf_drain_pp_spill(WfEngine* eng, uint32_t fill, uint32_t 
         eng->pp_spill_tail = 0u;
         eng->pp_spill_defer_off = UINT32_MAX;
     }
-    if (!eng->pp_deferred_macro)
-    {
-        *pending_exp_io = fill;
-    }
     tile->count = fill;
     return fill;
 }
@@ -1638,19 +1647,25 @@ __attribute__((unused))
 static bool wf_run_frontend_only(WfEngine* eng, bool timed)
 {
     wf_prepare_unit_cold(eng);
+    WfTile* const tile = eng->tile;
+    uint8_t* const out_k = tile->kind_buf0;
+    uint32_t* const out_d = tile->data_buf0;
+    uint8_t* const raw_k = tile->buf1_kind;
+    uint32_t* const raw_d = tile->buf1_data;
+    tile->kind = out_k;
+    tile->data = out_d;
     uint32_t fill = 0u;
-    uint32_t pending_exp = 0u;
+    uint32_t raw_fill = 0u;
     while (!eng->failed)
     {
         if (eng->pp_spill_head < eng->pp_spill_tail)
         {
-            fill = wf_drain_pp_spill(eng, fill, 22528u, &pending_exp);
+            fill = wf_drain_pp_spill(eng, fill, 22528u, raw_k, raw_d, &raw_fill);
             if (!eng->pp_deferred_macro && fill > 0u)
             {
-                eng->tile->count = fill;
+                tile->count = fill;
                 wf_structure_tile(eng);
                 fill = 0u;
-                pending_exp = 0u;
             }
             continue;
         }
@@ -1661,36 +1676,44 @@ static bool wf_run_frontend_only(WfEngine* eng, bool timed)
         if (eng->lex_pos >= (uint64_t)eng->cur_src_end && eng->inc_depth == 0u) break;
 
         const uint32_t prev_fill = fill;
+        tile->kind = raw_k;
+        tile->data = raw_d;
         const uint64_t t0 = timed ? wf_now_ns() : 0u;
-        const uint32_t n = wf_lex_tile(eng, fill, 22528u);
+        const uint32_t n = wf_lex_tile(eng, raw_fill, 22528u);
         const uint64_t t1 = timed ? wf_now_ns() : 0u;
         if (timed) eng->stats.lex_ns += t1 - t0;
         if (__builtin_expect(eng->hdr_replay_var != NULL, 0))
         {
             const WfHdrVariant* const rv = eng->hdr_replay_var;
             eng->hdr_replay_var = NULL;
+            tile->kind = out_k;
+            tile->data = out_d;
             const uint64_t tr0 = timed ? wf_now_ns() : 0u;
             fill = wf_hdr_apply_replay_cold(eng, rv, fill);
             const uint64_t tr1 = timed ? wf_now_ns() : 0u;
             if (timed) eng->stats.pp_ns += tr1 - tr0;
             if (fill > 0u)
             {
-                eng->tile->count = fill;
+                tile->count = fill;
                 wf_structure_tile(eng);
                 if (timed) eng->stats.struct_ns += wf_now_ns() - tr1;
                 fill = 0u;
             }
-            pending_exp = 0u;
-            eng->tile->dyn_line_count = 0u;
+            raw_fill = 0u;
+            tile->dyn_line_count = 0u;
             continue;
         }
-        if (n > fill)
+        if (n > raw_fill)
         {
-            wf_intern_tile(eng, fill);
+            wf_intern_tile(eng, raw_fill);
+            const uint32_t raw_n = tile->count;
             const uint64_t t2 = timed ? wf_now_ns() : 0u;
             if (timed) eng->stats.intern_ns += t2 - t1;
+            tile->kind = out_k;
+            tile->data = out_d;
+            tile->count = fill;
             const bool chunk_eof = (eng->lex_pos >= (uint64_t)eng->cur_src_end && eng->inc_depth == 0u);
-            fill = wf_pp_expand_tile(eng, pending_exp, chunk_eof);
+            fill = wf_pp_expand_raw_to_tile(eng, fill, raw_k, raw_d, raw_n, chunk_eof, &raw_fill);
             const uint64_t t2b = timed ? wf_now_ns() : 0u;
             if (timed) eng->stats.pp_ns += t2b - t2;
             if (__builtin_expect(eng->hdr_rec_active, 0))
@@ -1704,20 +1727,31 @@ static bool wf_run_frontend_only(WfEngine* eng, bool timed)
                     wf_hdr_rec_capture_tokens_cold(eng, prev_fill, fill);
                 }
             }
-            if (eng->pp_deferred_macro)
+            if (!eng->pp_deferred_macro)
             {
-                pending_exp = eng->pp_deferred_pos;
-            }
-            else
-            {
-                eng->tile->count = fill;
+                tile->count = fill;
                 wf_structure_tile(eng);
                 const uint64_t t3 = timed ? wf_now_ns() : 0u;
                 if (timed) eng->stats.struct_ns += t3 - t2b;
                 fill = 0u;
-                pending_exp = 0u;
-                eng->tile->dyn_line_count = 0u;
             }
+        }
+        else
+        {
+            tile->kind = out_k;
+            tile->data = out_d;
+            tile->count = fill;
+        }
+    }
+    if (!eng->failed && raw_fill > 0u)
+    {
+        tile->kind = out_k;
+        tile->data = out_d;
+        fill = wf_pp_expand_raw_to_tile(eng, fill, raw_k, raw_d, raw_fill, true, &raw_fill);
+        if (fill > 0u)
+        {
+            tile->count = fill;
+            wf_structure_tile(eng);
         }
     }
     return !eng->failed;
@@ -1840,7 +1874,9 @@ static void* wf_pipe_fe_thread(void* arg)
     const bool timed = pipe->timed;
 
     uint32_t seq = 0u;
-    uint32_t carry_defer_n = pipe->init_defer_n;
+    uint32_t raw_fill = pipe->init_defer_n;
+    uint8_t* const raw_k = pipe->fe_alt_kind;
+    uint32_t* const raw_d = pipe->fe_alt_data;
     for (;;)
     {
         if (seq >= BUSTER_WF_PIPE_SLOTS)
@@ -1850,42 +1886,27 @@ static void* wf_pipe_fe_thread(void* arg)
         if (__atomic_load_n(&pipe->be_abort, __ATOMIC_ACQUIRE) != 0u) break;
 
         WfPipeSlot* const s = &pipe->slots[seq & (BUSTER_WF_PIPE_SLOTS - 1u)];
-        tile->kind = s->kind;
-        tile->data = s->data;
-        tile->alt_kind = pipe->fe_alt_kind;
-        tile->alt_data = pipe->fe_alt_data;
+        uint8_t* const out_k = s->kind;
+        uint32_t* const out_d = s->data;
+        tile->kind = out_k;
+        tile->data = out_d;
+        tile->alt_kind = raw_k;
+        tile->alt_data = raw_d;
         tile->saw_float = false;
         tile->has_amp = false;
 
         uint32_t fill = 0u;
-        uint32_t pending_exp = 0u;
-        if (carry_defer_n > 0u)
-        {
-            for (uint32_t di = 0u; di < carry_defer_n; di += 1u)
-            {
-                tile->kind[di] = fe->pp_work_out[di].kind;
-                tile->data[di] = fe->pp_work_out[di].data;
-            }
-            fill = carry_defer_n;
-            pending_exp = 0u;
-            fe->pp_deferred_macro = true;
-            fe->pp_deferred_pos = 0u;
-            carry_defer_n = 0u;
-        }
-        else
-        {
-            fe->pp_deferred_macro = false;
-            fe->pp_deferred_pos = 0u;
-            tile->dyn_line_count = 0u;
-        }
+        fe->pp_deferred_macro = raw_fill > 0u;
+        fe->pp_deferred_pos = 0u;
+        if (raw_fill == 0u) tile->dyn_line_count = 0u;
 
         while (!fe->failed)
         {
             if (fe->pp_spill_head < fe->pp_spill_tail)
             {
                 const uint32_t cap = fe->pp_deferred_macro ? defer_cap : cur_target;
-                if (fill >= cap) break;
-                fill = wf_drain_pp_spill(fe, fill, cap, &pending_exp);
+                if (fill >= cap && fe->pp_spill_head != fe->pp_spill_defer_off) break;
+                fill = wf_drain_pp_spill(fe, fill, cap, raw_k, raw_d, &raw_fill);
                 if (fe->pp_spill_head < fe->pp_spill_tail) break;
             }
             while (fe->lex_pos >= (uint64_t)fe->cur_src_end && fe->inc_depth > 0u && fe->inc_cont[fe->inc_depth].var_plus1 == 0u)
@@ -1895,38 +1916,39 @@ static void* wf_pipe_fe_thread(void* arg)
             const bool at_eof = (fe->lex_pos >= (uint64_t)fe->cur_src_end && fe->inc_depth == 0u);
             if (at_eof) break;
             if (!fe->pp_deferred_macro && fill >= cur_target) break;
-            if (fill >= defer_cap) break;
+            if (fill >= defer_cap || raw_fill >= defer_cap) break;
 
             const uint32_t lex_cap = fe->pp_deferred_macro ? defer_cap : cur_target;
+            uint32_t raw_cap = fe->pp_deferred_macro ? (BUSTER_WF_TILE_MAX - 2048u) : (raw_fill + (lex_cap > fill ? (lex_cap - fill) : 1u));
+            if (raw_cap > BUSTER_WF_TILE_MAX - 2048u) raw_cap = BUSTER_WF_TILE_MAX - 2048u;
+            tile->kind = raw_k;
+            tile->data = raw_d;
             const uint64_t t0 = timed ? wf_now_ns() : 0u;
-            const uint32_t n = wf_lex_tile(fe, fill, lex_cap);
+            const uint32_t n = wf_lex_tile(fe, raw_fill, raw_cap);
             const uint64_t t1 = timed ? wf_now_ns() : 0u;
             if (timed) fe->stats.lex_ns += t1 - t0;
 
-            if (n > fill)
+            if (n > raw_fill)
             {
-                wf_intern_tile(fe, fill);
+                wf_intern_tile(fe, raw_fill);
+                const uint32_t raw_n = tile->count;
                 const uint64_t t2 = timed ? wf_now_ns() : 0u;
                 if (timed) fe->stats.intern_ns += t2 - t1;
 
+                tile->kind = out_k;
+                tile->data = out_d;
+                tile->count = fill;
                 const bool chunk_eof = (fe->lex_pos >= (uint64_t)fe->cur_src_end && fe->inc_depth == 0u);
-                fill = wf_pp_expand_tile(fe, pending_exp, chunk_eof);
+                fill = wf_pp_expand_raw_to_tile(fe, fill, raw_k, raw_d, raw_n, chunk_eof, &raw_fill);
                 const uint64_t t2b = timed ? wf_now_ns() : 0u;
                 if (timed) fe->stats.pp_ns += t2b - t2;
-
-                if (fe->pp_deferred_macro)
-                {
-                    pending_exp = fe->pp_deferred_pos;
-                }
-                else
-                {
-                    pending_exp = fill;
-                    tile->dyn_line_count = 0u;
-                }
             }
-            else if (fe->lex_stopped_at_dir)
+            else
             {
-                break;
+                tile->kind = out_k;
+                tile->data = out_d;
+                tile->count = fill;
+                if (fe->lex_stopped_at_dir) break;
             }
         }
 
@@ -1940,59 +1962,22 @@ static void* wf_pipe_fe_thread(void* arg)
         const bool true_eof = !fe->failed && (fe->pp_spill_head == fe->pp_spill_tail) &&
                               (fe->lex_pos >= (uint64_t)fe->cur_src_end && fe->inc_depth == 0u);
 
-        if (true_eof && fe->pp_deferred_macro && pending_exp < fill)
+        if (true_eof && raw_fill > 0u)
         {
             const uint64_t t0 = timed ? wf_now_ns() : 0u;
+            tile->kind = out_k;
+            tile->data = out_d;
             tile->count = fill;
-            fill = wf_pp_expand_tile(fe, pending_exp, true);
+            fill = wf_pp_expand_raw_to_tile(fe, fill, raw_k, raw_d, raw_fill, true, &raw_fill);
             if (timed) fe->stats.pp_ns += wf_now_ns() - t0;
-            pending_exp = fill;
-            tile->dyn_line_count = 0u;
         }
 
-        const bool has_defer = !fe->failed && fe->pp_deferred_macro && fe->pp_deferred_pos < fill;
-        const uint32_t lower_end = has_defer ? fe->pp_deferred_pos : fill;
-        const uint32_t defer_n = fill - lower_end;
+        const bool has_defer = !fe->failed && raw_fill > 0u;
+        const uint32_t lower_end = fill;
 
-        if (!fe->failed && fill > 0u && lower_end == 0u && !true_eof)
+        if (!fe->failed && raw_fill >= defer_cap && lower_end == 0u && !true_eof)
         {
             wf_fail_cold(fe, "deferred macro invocation exceeds tile capacity");
-        }
-        if (!fe->failed && defer_n > 0u)
-        {
-            for (uint32_t di = 0u; di < defer_n; di += 1u)
-            {
-                fe->pp_work_out[di].kind = tile->kind[lower_end + di];
-                fe->pp_work_out[di].data = tile->data[lower_end + di];
-            }
-            if (tile->dyn_line_count > 0u)
-            {
-                uint32_t dw = 0u;
-                for (uint32_t dk = 0u; dk < tile->dyn_line_count; dk += 1u)
-                {
-                    if (tile->dyn_line_idx[dk] >= lower_end)
-                    {
-                        tile->dyn_line_idx[dw] = tile->dyn_line_idx[dk] - lower_end;
-                        tile->dyn_line_off[dw] = tile->dyn_line_off[dk];
-                        dw += 1u;
-                    }
-                }
-                tile->dyn_line_count = dw;
-            }
-            carry_defer_n = defer_n;
-        }
-        else if (!fe->failed)
-        {
-            tile->dyn_line_count = 0u;
-        }
-
-        // If Phase 2 swapped tile->kind <-> tile->alt_kind, swap pointers zero-copy!
-        if (tile->kind != s->kind)
-        {
-            s->kind = tile->kind;
-            s->data = tile->data;
-            pipe->fe_alt_kind = tile->alt_kind;
-            pipe->fe_alt_data = tile->alt_data;
         }
         if (!fe->failed)
         {
@@ -2107,19 +2092,18 @@ static bool wf_compile_memory_pipe_cold(
 
     pipe->fe_eng = *eng;
     pipe->fe_eng.tile = &pipe->fe_tile;
-    if (defer_n > 0u && eng->tile->dyn_line_count > 0u)
+    if (defer_n > 0u)
     {
-        uint32_t dw = 0u;
-        for (uint32_t dk = 0u; dk < eng->tile->dyn_line_count; dk += 1u)
+        (void)lower_end;
+        memcpy(pipe->fe_alt_kind, eng->tile->buf1_kind, defer_n);
+        memcpy(pipe->fe_alt_data, eng->tile->buf1_data, (size_t)defer_n * sizeof(uint32_t));
+        memset(pipe->fe_alt_kind + defer_n, 0, BUSTER_WF_TILE_PAD);
+        if (eng->tile->dyn_line_count > 0u)
         {
-            if (eng->tile->dyn_line_idx[dk] >= lower_end)
-            {
-                pipe->fe_tile.dyn_line_idx[dw] = eng->tile->dyn_line_idx[dk] - lower_end;
-                pipe->fe_tile.dyn_line_off[dw] = eng->tile->dyn_line_off[dk];
-                dw += 1u;
-            }
+            memcpy(pipe->fe_tile.dyn_line_idx, eng->tile->dyn_line_idx, (size_t)eng->tile->dyn_line_count * sizeof(uint32_t));
+            memcpy(pipe->fe_tile.dyn_line_off, eng->tile->dyn_line_off, (size_t)eng->tile->dyn_line_count * sizeof(uint32_t));
+            pipe->fe_tile.dyn_line_count = eng->tile->dyn_line_count;
         }
-        pipe->fe_tile.dyn_line_count = dw;
     }
     wf_pipe_pad_arenas(&pipe->fe_eng);
 
@@ -2335,8 +2319,17 @@ static bool wf_compile_memory_pipe_cold(
 static bool wf_compile_memory(WfEngine* eng, bool timed)
 {
     wf_prepare_unit_cold(eng);
+    WfTile* const tile = eng->tile;
+    uint8_t* const out_k = tile->kind_buf0;
+    uint32_t* const out_d = tile->data_buf0;
+    uint8_t* const raw_k = tile->buf1_kind;
+    uint32_t* const raw_d = tile->buf1_data;
+    tile->kind = out_k;
+    tile->data = out_d;
+    tile->alt_kind = raw_k;
+    tile->alt_data = raw_d;
     uint32_t fill = 0u;
-    uint32_t pending_exp = 0u;
+    uint32_t raw_fill = 0u;
     // The default tile holds 49,152 expanded tokens. Each tile runs lexing, interning and preprocessing before the
     // lowering stages, and every switch costs the body stage its warm front-end state. Against 24,576, it compiles
     // sqlite3.c 1.2% faster cold (mean of three code placements), shell.c 0.8% and RAD's raddbg_main.c 0.5%. Lua's
@@ -2348,15 +2341,15 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
 
     while (!eng->failed)
     {
-        if (fill == 0u) eng->tile->saw_float = false;
+        if (fill == 0u) tile->saw_float = false;
         // Phase A: Fill tile up to cur_target expanded tokens (draining pp_spill first and stepping cleanly across directives/#include!).
         while (!eng->failed)
         {
             if (eng->pp_spill_head < eng->pp_spill_tail)
             {
                 const uint32_t cap = eng->pp_deferred_macro ? defer_cap : cur_target;
-                if (fill >= cap) break;
-                fill = wf_drain_pp_spill(eng, fill, cap, &pending_exp);
+                if (fill >= cap && eng->pp_spill_head != eng->pp_spill_defer_off) break;
+                fill = wf_drain_pp_spill(eng, fill, cap, raw_k, raw_d, &raw_fill);
                 if (eng->pp_spill_head < eng->pp_spill_tail) break;
             }
             while (eng->lex_pos >= (uint64_t)eng->cur_src_end && eng->inc_depth > 0u && eng->inc_cont[eng->inc_depth].var_plus1 == 0u)
@@ -2368,82 +2361,160 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
             {
                 // A compositional replay's continuation frame is back on top: its next segment and include point.
                 const uint32_t ps_pp = wf_perf_push(eng, WF_STG_PP);
-                fill = wf_hdr_cont_advance_cold(eng, fill);
+                if (__builtin_expect(raw_fill == 0u, 1))
+                {
+                    fill = wf_hdr_cont_advance_cold(eng, fill);
+                    tile->dyn_line_count = 0u;
+                }
+                else
+                {
+                    tile->kind = raw_k;
+                    tile->data = raw_d;
+                    const uint32_t rn = wf_hdr_cont_advance_cold(eng, raw_fill);
+                    tile->kind = out_k;
+                    tile->data = out_d;
+                    const bool ceof = (eng->lex_pos >= (uint64_t)eng->cur_src_end && eng->inc_depth == 0u);
+                    fill = wf_pp_expand_raw_to_tile(eng, fill, raw_k, raw_d, rn, ceof, &raw_fill);
+                }
                 wf_perf_pop(eng, ps_pp);
-                pending_exp = fill;
-                eng->tile->dyn_line_count = 0u;
                 continue;
             }
             const bool at_eof = (eng->lex_pos >= (uint64_t)eng->cur_src_end && eng->inc_depth == 0u);
             if (at_eof) break;
             if (!eng->pp_deferred_macro && fill >= cur_target) break;
-            if (fill >= defer_cap) break;
+            if (fill >= defer_cap || raw_fill >= defer_cap) break;
 
             const uint32_t prev_fill = fill;
             const uint32_t lex_cap = eng->pp_deferred_macro ? defer_cap : cur_target;
-            const uint32_t ps_lex = wf_perf_push(eng, WF_STG_LEX);
-            const uint64_t t0 = timed ? wf_now_ns() : 0u;
-            const uint32_t n = wf_lex_tile(eng, fill, lex_cap);
-            const uint64_t t1 = timed ? wf_now_ns() : 0u;
-            wf_perf_pop(eng, ps_lex);
-            if (timed) eng->stats.lex_ns += t1 - t0;
 
-            if (__builtin_expect(eng->hdr_replay_var != NULL, 0))
+            if (__builtin_expect(eng->has_macros || raw_fill != 0u, 1))
             {
-                const WfHdrVariant* const rv = eng->hdr_replay_var;
-                eng->hdr_replay_var = NULL;
-                const uint32_t ps_pp = wf_perf_push(eng, WF_STG_PP);
-                const uint64_t tr0 = timed ? wf_now_ns() : 0u;
-                fill = wf_hdr_apply_replay_cold(eng, rv, fill);
-                wf_hdr_rec_resume_check(eng);
-                wf_perf_pop(eng, ps_pp);
-                if (timed) eng->stats.pp_ns += wf_now_ns() - tr0;
-                wf_census_mac_stop(eng, WF_CMAC_HDR_REPLAY, fill > prev_fill ? (fill - prev_fill) : 0u);
-                pending_exp = fill;
-                eng->tile->dyn_line_count = 0u;
-                continue;
-            }
-
-            if (n > fill)
-            {
-                const uint32_t ps_int = wf_perf_push(eng, WF_STG_INTERN);
-                wf_intern_tile(eng, fill);
-                const uint64_t t2 = timed ? wf_now_ns() : 0u;
-                wf_perf_pop(eng, ps_int);
-                if (timed) eng->stats.intern_ns += t2 - t1;
-
-                const uint32_t ps_pp = wf_perf_push(eng, WF_STG_PP);
-                const bool chunk_eof = (eng->lex_pos >= (uint64_t)eng->cur_src_end && eng->inc_depth == 0u);
-                fill = wf_pp_expand_tile(eng, pending_exp, chunk_eof);
-                const uint64_t t2b = timed ? wf_now_ns() : 0u;
-                wf_perf_pop(eng, ps_pp);
-                if (timed) eng->stats.pp_ns += t2b - t2;
-
-                if (__builtin_expect(eng->hdr_rec_active, 0))
+                uint32_t raw_cap = eng->pp_deferred_macro ? (BUSTER_WF_TILE_MAX - 2048u)
+                                                          : (raw_fill + (lex_cap > fill ? (lex_cap - fill) : 1u));
+                if (!eng->hdr_rec_active && !eng->lex_in_raw_hex_init)
                 {
-                    if (eng->pp_deferred_macro || eng->pp_spill_head < eng->pp_spill_tail)
+                    const uint32_t sub_lim = raw_fill + 4096u;
+                    if (sub_lim < raw_cap) raw_cap = sub_lim;
+                }
+                if (raw_cap > BUSTER_WF_TILE_MAX - 2048u) raw_cap = BUSTER_WF_TILE_MAX - 2048u;
+                tile->kind = raw_k;
+                tile->data = raw_d;
+                const uint32_t ps_lex = wf_perf_push(eng, WF_STG_LEX);
+                const uint64_t t0 = timed ? wf_now_ns() : 0u;
+                const uint32_t n = wf_lex_tile(eng, raw_fill, raw_cap);
+                const uint64_t t1 = timed ? wf_now_ns() : 0u;
+                wf_perf_pop(eng, ps_lex);
+                if (timed) eng->stats.lex_ns += t1 - t0;
+
+                if (__builtin_expect(eng->hdr_replay_var != NULL, 0))
+                {
+                    const WfHdrVariant* const rv = eng->hdr_replay_var;
+                    eng->hdr_replay_var = NULL;
+                    const uint32_t ps_pp = wf_perf_push(eng, WF_STG_PP);
+                    const uint64_t tr0 = timed ? wf_now_ns() : 0u;
+                    if (__builtin_expect(raw_fill == 0u, 1))
                     {
-                        wf_hdr_rec_abort_cold(eng);
+                        tile->kind = out_k;
+                        tile->data = out_d;
+                        fill = wf_hdr_apply_replay_cold(eng, rv, fill);
+                        tile->dyn_line_count = 0u;
                     }
                     else
+                    {
+                        const uint32_t rn = wf_hdr_apply_replay_cold(eng, rv, raw_fill);
+                        tile->kind = out_k;
+                        tile->data = out_d;
+                        const bool ceof = (eng->lex_pos >= (uint64_t)eng->cur_src_end && eng->inc_depth == 0u);
+                        fill = wf_pp_expand_raw_to_tile(eng, fill, raw_k, raw_d, rn, ceof, &raw_fill);
+                    }
+                    wf_hdr_rec_resume_check(eng);
+                    wf_perf_pop(eng, ps_pp);
+                    if (timed) eng->stats.pp_ns += wf_now_ns() - tr0;
+                    wf_census_mac_stop(eng, WF_CMAC_HDR_REPLAY, fill > prev_fill ? (fill - prev_fill) : 0u);
+                    continue;
+                }
+
+                if (n > raw_fill)
+                {
+                    const uint32_t ps_int = wf_perf_push(eng, WF_STG_INTERN);
+                    wf_intern_tile(eng, raw_fill);
+                    const uint32_t raw_n = tile->count;
+                    const uint64_t t2 = timed ? wf_now_ns() : 0u;
+                    wf_perf_pop(eng, ps_int);
+                    if (timed) eng->stats.intern_ns += t2 - t1;
+
+                    tile->kind = out_k;
+                    tile->data = out_d;
+                    tile->count = fill;
+                    const uint32_t ps_pp = wf_perf_push(eng, WF_STG_PP);
+                    const bool chunk_eof = (eng->lex_pos >= (uint64_t)eng->cur_src_end && eng->inc_depth == 0u);
+                    fill = wf_pp_expand_raw_to_tile(eng, fill, raw_k, raw_d, raw_n, chunk_eof, &raw_fill);
+                    const uint64_t t2b = timed ? wf_now_ns() : 0u;
+                    wf_perf_pop(eng, ps_pp);
+                    if (timed) eng->stats.pp_ns += t2b - t2;
+
+                    if (__builtin_expect(eng->hdr_rec_active, 0))
+                    {
+                        if (eng->pp_deferred_macro || eng->pp_spill_head < eng->pp_spill_tail)
+                        {
+                            wf_hdr_rec_abort_cold(eng);
+                        }
+                        else
+                        {
+                            wf_hdr_rec_capture_tokens_cold(eng, prev_fill, fill);
+                        }
+                    }
+                }
+                else
+                {
+                    tile->kind = out_k;
+                    tile->data = out_d;
+                    tile->count = fill;
+                    if (eng->lex_stopped_at_dir) break;
+                }
+            }
+            else
+            {
+                const uint32_t ps_lex = wf_perf_push(eng, WF_STG_LEX);
+                const uint64_t t0 = timed ? wf_now_ns() : 0u;
+                const uint32_t n = wf_lex_tile(eng, fill, lex_cap);
+                const uint64_t t1 = timed ? wf_now_ns() : 0u;
+                wf_perf_pop(eng, ps_lex);
+                if (timed) eng->stats.lex_ns += t1 - t0;
+
+                if (__builtin_expect(eng->hdr_replay_var != NULL, 0))
+                {
+                    const WfHdrVariant* const rv = eng->hdr_replay_var;
+                    eng->hdr_replay_var = NULL;
+                    const uint32_t ps_pp = wf_perf_push(eng, WF_STG_PP);
+                    const uint64_t tr0 = timed ? wf_now_ns() : 0u;
+                    fill = wf_hdr_apply_replay_cold(eng, rv, fill);
+                    wf_hdr_rec_resume_check(eng);
+                    wf_perf_pop(eng, ps_pp);
+                    if (timed) eng->stats.pp_ns += wf_now_ns() - tr0;
+                    wf_census_mac_stop(eng, WF_CMAC_HDR_REPLAY, fill > prev_fill ? (fill - prev_fill) : 0u);
+                    tile->dyn_line_count = 0u;
+                    continue;
+                }
+
+                if (n > fill)
+                {
+                    const uint32_t ps_int = wf_perf_push(eng, WF_STG_INTERN);
+                    wf_intern_tile(eng, fill);
+                    fill = tile->count;
+                    const uint64_t t2 = timed ? wf_now_ns() : 0u;
+                    wf_perf_pop(eng, ps_int);
+                    if (timed) eng->stats.intern_ns += t2 - t1;
+                    tile->dyn_line_count = 0u;
+                    if (__builtin_expect(eng->hdr_rec_active, 0))
                     {
                         wf_hdr_rec_capture_tokens_cold(eng, prev_fill, fill);
                     }
                 }
-
-                if (eng->pp_deferred_macro)
+                else if (eng->lex_stopped_at_dir)
                 {
-                    pending_exp = eng->pp_deferred_pos;
+                    break;
                 }
-                else
-                {
-                    pending_exp = fill;
-                    eng->tile->dyn_line_count = 0u;
-                }
-            }
-            else if (eng->lex_stopped_at_dir)
-            {
-                break;
             }
         }
 
@@ -2456,48 +2527,31 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
         const bool true_eof = (eng->pp_spill_head == eng->pp_spill_tail) &&
                               (eng->lex_pos >= (uint64_t)eng->cur_src_end && eng->inc_depth == 0u);
 
-        if (true_eof && eng->pp_deferred_macro && pending_exp < fill)
+        if (true_eof && raw_fill > 0u)
         {
             const uint32_t ps_pp = wf_perf_push(eng, WF_STG_PP);
             const uint64_t t0 = timed ? wf_now_ns() : 0u;
-            eng->tile->count = fill;
-            fill = wf_pp_expand_tile(eng, pending_exp, true);
+            tile->kind = out_k;
+            tile->data = out_d;
+            tile->count = fill;
+            fill = wf_pp_expand_raw_to_tile(eng, fill, raw_k, raw_d, raw_fill, true, &raw_fill);
             wf_perf_pop(eng, ps_pp);
             if (timed) eng->stats.pp_ns += wf_now_ns() - t0;
-            pending_exp = fill;
-            eng->tile->dyn_line_count = 0u;
         }
 
         if (fill == 0u)
         {
-            if (true_eof) break;
+            if (true_eof && raw_fill == 0u) break;
+            if (raw_fill >= defer_cap)
+            {
+                wf_fail_cold(eng, "deferred macro invocation exceeds tile capacity");
+                break;
+            }
             continue;
         }
 
-        WfTile* const tile = eng->tile;
-        const bool has_defer = eng->pp_deferred_macro && eng->pp_deferred_pos < fill;
-        const uint32_t lower_end = has_defer ? eng->pp_deferred_pos : fill;
-        const uint32_t defer_n = fill - lower_end;
-        if (lower_end == 0u)
-        {
-            if (true_eof)
-            {
-                eng->eof_unconsumed = fill;
-                break;
-            }
-            wf_fail_cold(eng, "deferred macro invocation exceeds tile capacity");
-            break;
-        }
-
-        // Preserve any deferred unclosed macro tail before zero-padding tile->kind[lower_end..]!
-        if (__builtin_expect(defer_n > 0u, 0))
-        {
-            for (uint32_t di = 0u; di < defer_n; di += 1u)
-            {
-                eng->pp_work_out[di].kind = tile->kind[lower_end + di];
-                eng->pp_work_out[di].data = tile->data[lower_end + di];
-            }
-        }
+        const bool has_defer = raw_fill > 0u;
+        const uint32_t lower_end = fill;
 
         const uint32_t ps_st = wf_perf_push(eng, WF_STG_STRUCT);
         const uint64_t t2 = timed ? wf_now_ns() : 0u;
@@ -2524,7 +2578,7 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
             eng->stats.lower_ns += t4 - t3;
         }
 
-        if (consumed < lower_end || (defer_n > 0u && !true_eof))
+        if (consumed < lower_end || (has_defer && !true_eof))
         {
             if (consumed == 0u)
             {
@@ -2535,12 +2589,6 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
                 }
                 if (fill < defer_cap)
                 {
-                    // Giant top-level item (e.g. sqlite3VdbeExec): restore deferred tail and grow cur_target!
-                    for (uint32_t di = 0u; di < defer_n; di += 1u)
-                    {
-                        tile->kind[lower_end + di] = eng->pp_work_out[di].kind;
-                        tile->data[lower_end + di] = eng->pp_work_out[di].data;
-                    }
                     cur_target = (fill + 16384u < defer_cap) ? (fill + 16384u) : defer_cap;
                     continue;
                 }
@@ -2562,47 +2610,21 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
 #if BUSTER_WF_ENABLE_TRACE
                     && eng->census == NULL && eng->perf_stages == NULL && eng->trace_on == 0u
 #endif
-                    && wf_pipe_has_two_cpus() && wf_compile_memory_pipe_cold(eng, rem_lower, lower_end, defer_n, timed))
+                    && wf_pipe_has_two_cpus() && wf_compile_memory_pipe_cold(eng, rem_lower, lower_end, raw_fill, timed))
                 {
                     break;
                 }
             }
-            for (uint32_t di = 0u; di < defer_n; di += 1u)
-            {
-                tile->kind[rem_lower + di] = eng->pp_work_out[di].kind;
-                tile->data[rem_lower + di] = eng->pp_work_out[di].data;
-            }
-            if (__builtin_expect(defer_n > 0u && tile->dyn_line_count > 0u, 0))
-            {
-                uint32_t dw = 0u;
-                for (uint32_t dk = 0u; dk < tile->dyn_line_count; dk += 1u)
-                {
-                    if (tile->dyn_line_idx[dk] >= lower_end)
-                    {
-                        tile->dyn_line_idx[dw] = tile->dyn_line_idx[dk] - consumed;
-                        tile->dyn_line_off[dw] = tile->dyn_line_off[dk];
-                        dw += 1u;
-                    }
-                }
-                tile->dyn_line_count = dw;
-            }
-            else if (defer_n == 0u)
-            {
-                tile->dyn_line_count = 0u;
-            }
-            fill = rem_lower + defer_n;
-            pending_exp = rem_lower;
-            eng->pp_deferred_macro = defer_n > 0u;
+            fill = rem_lower;
+            eng->pp_deferred_macro = raw_fill > 0u;
             eng->pp_deferred_pos = rem_lower;
         }
         else
         {
             cur_target = base_target;
             fill = 0u;
-            pending_exp = 0u;
             eng->pp_deferred_macro = false;
             eng->pp_deferred_pos = 0u;
-            tile->dyn_line_count = 0u;
             if (__builtin_expect(eng->pipe_mode && !pipe_checked, 0))
             {
                 pipe_checked = true;

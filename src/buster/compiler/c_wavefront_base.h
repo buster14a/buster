@@ -1848,10 +1848,10 @@ struct WfPlanDep
 typedef struct WfMacFast WfMacFast;
 struct WfMacFast
 {
-    uint8_t fast_tag;  // 0=slow, 1=EMPTY, 2=SINGLE_PLAIN, 3=SINGLE_ID, 4=FUNC_EMPTY, 5=FUNC_D1B_PLAIN, 6=OBJ_PLAIN_OR_FLAT
-    uint8_t tok_kind;  // tag 2/3: single_kind; tag 5/6: (tok_count & 0x7fu) | (has_flt ? 0x80u : 0u)
-    uint16_t aux;      // tag 2/3: single_len; tag 5/6: (uint16_t)cached_gen (valid iff mac_gen < 65535u && aux == (uint16_t)mac_gen)
-    uint32_t tok_data; // tag 2/3: single_data; tag 5/6: tok_start (or param_start for flat)
+    uint8_t fast_tag;  // 0=slow, 1=EMPTY, 2=SINGLE_PLAIN, 3=SINGLE_ID, 4=FUNC_EMPTY, 5=FUNC_D1B_PLAIN, 6=OBJ_PLAIN_OR_FLAT, 7=FUNC_1P_PREF
+    uint8_t tok_kind;  // tag 2/3/7: single/prefix kind; tag 5/6: (tok_count & 0x7fu) | (has_flt ? 0x80u : 0u)
+    uint16_t aux;      // tag 2/3: single_len; tag 5/6/7: (uint16_t)cached_gen (valid iff mac_gen < 65535u && aux == (uint16_t)mac_gen)
+    uint32_t tok_data; // tag 2/3/7: single/prefix data; tag 5/6: tok_start (or param_start for flat)
 };
 _Static_assert(sizeof(WfMacFast) == 8u, "WfMacFast must be 8 bytes");
 
