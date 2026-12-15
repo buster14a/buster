@@ -16,99 +16,50 @@ table are entry points, not an exhaustive list of every subtest or flag.
 
 | Commands / area | Source entry point | Guide |
 | --- | --- | --- |
-| `test-assembler, benchmark-assembler` | `assembler.c` | [assembler](assembler.md) |
-| `test-bindings, test-parser-bindings` | `c_bindings.c` | [bindings](bindings.md) |
+| `assemble, test-assembler, benchmark-assembler` | `assembler.c` | [assembler](assembler.md) |
 | `test-branch-sizing, benchmark-branch-sizing` | `branch_sizing.c` | [branch-sizing](branch-sizing.md) |
 | `./build.sh, bake-tables, test-baked-tables` | `baked.c` | [build](build.md) |
-| `test-builtins, test-check-builtins, test-builtin-lowering, measure-helpers` | `c_builtin.c`, `helpers_measure.c` | [builtins](builtins.md) |
 | `check-call-graph, test-call-graph` | `call_graph.c` | [call-graph](call-graph.md) |
-| `test-calling-convention, benchmark-calling-convention` | `calling_convention.c` | [calling-convention](calling-convention.md) |
-| `check, test-checker, test-checker-driver` | `c_checker.c` | [checker](checker.md) |
-| `test-checker --requests` (request configuration, source preparation, option IDs) | `c_check_request.c`, `c_option_table.c` | [checker](checker.md) |
-| `test-checker-asm` | `c_check_program_asm.c` | [checker-asm](checker-asm.md) |
-| `test-checker-corpus` | `c_check_corpus.c` | [checker-corpus](checker-corpus.md) |
-| `test-check-debug, benchmark-check-debug` | `c_check_debug.c` | [check-debug](check-debug.md) |
 | benchpress (the 9700X) over the tailnet | `.claude/hooks/join-tailnet.sh` | [benchpress](benchpress.md) |
 | agent memory in cloud sessions | `.claude/hooks/llm-memory.sh` | [llm-memory](llm-memory.md) |
 | hooks of sessions started beside the checkout | `.claude/hooks/parent-folder.sh` | [llm-memory](llm-memory.md#sessions-that-start-beside-the-checkout) |
 | `correctness.tests, costs / CI selection` | `tools/ci/correctness.tests`, `tools/ci/costs.c` | [ci](ci.md) |
-| `campaign / bounded native measurements` | `tools/ci/campaign.c`, `tools/ci/campaign.sh` | [ci](ci.md#requested-and-nightly-paired-checker-reports), [campaigns](../ci-campaigns.md) |
-| `feedback / early hosted feedback and reproductions` | `tools/ci/feedback.c`, `tools/ci/feedback.sh` | [ci](ci.md#early-hosted-feedback-and-reproductions-1427) |
+| `campaign / bounded native measurements` | `tools/ci/campaign.c`, `tools/ci/campaign.sh` | [ci](ci.md#campaigns-and-requested-benchmarks), [campaigns](../ci-campaigns.md) |
+| `feedback / hosted records and reproductions` | `tools/ci/feedback.sh` | [ci](ci.md#early-hosted-feedback-and-reproductions-1427) |
 | `rerun / setup failures re-run once` | `tools/ci/rerun.c`, `tools/ci/rerun.sh` | [ci](ci.md#setup-failures-re-run-once) |
-| `measure-compile, --time-stages` | `c_check_clock.c` | [compile-time](compile-time.md) |
-| `allcore counted, sampled, table, compare` (the all-core gauge) | `tools/allcore/allcore.c` | [all-core](all-core.md) |
-| `test-c-testsuite, test-sqlite, test-sqlite-testfixture, test-raddebugger` | `c_testsuite.c`, `sqlite_test.c`, `sqlite_testfixture.c`, `raddebugger_test.c` | [c-testsuite](c-testsuite.md) |
 | `dco status, audit, compose` | `tools/dco/dco.c` | [dco](dco.md) |
-| `test-dataflow, benchmark-dataflow` | `dataflow.c` | [dataflow](dataflow.md) |
 | `test-debug, benchmark-debug` | `debug.c` | [debug](debug.md) |
-| `test-diagnostics, benchmark-diagnostics` | `diagnostic.c` | [determinism](determinism.md) |
-| `test-differential, test-differential-harness` | `differential.c` | [differential](differential.md) |
-| `test-dominators, benchmark-dominators` | `dominators.c` | [dominators](dominators.md) |
-| `test-emission-metadata` | `emission_metadata.c` | [emission-metadata](emission-metadata.md) |
-| `-E, parse, -fsyntax-only, -c, -S, --no-tape` | `main.c`, `c_checker_driver.c` | [driver](driver.md) |
-| `test-assembly-output` (the assembly sink) | `assembly_output.c` | [driver](driver.md#the-assembly-sink-1362) |
-| `test-emitted-code` | `emitted_code.c` | [emission](emission.md) |
+| `build/compiler COMMAND`, the usage message, `buster-ld`'s response files | `main.c`, `main_response.c` | [driver](driver.md) |
 | `test-executable` | `executable.c` | [executable](executable.md) |
-| `test-files, benchmark-files` | `c_files.c` | [files](files.md) |
 | `benchmark-floors, test-floors-input` | `floors_benchmark.c` | [floors](floors.md) |
 | `test-foreign, benchmark-foreign` | `foreign.c` | [foreign](foreign.md) |
 | `test-foreign-corpus` | `foreign_corpus_test.c` | [foreign-corpus](foreign-corpus.md) |
 | `link-foreign (DWARF)` | `foreign_debug.c` | [foreign-debug](foreign-debug.md) |
+| `test-inflate, test-zstd` | `inflate.c`, `zstd_decompress.c` | [foreign-debug](foreign-debug.md) |
 | `link-foreign` | `foreign_driver.c` | [foreign-driver](foreign-driver.md) |
 | `foreign-gc` (section GC) | `foreign_gc.c` | [foreign-gc](foreign-gc.md) |
 | `benchmark-foreign-strings` | `foreign_strings.c` | [foreign-strings](foreign-strings.md) |
 | `foreign-unwind` (COMDAT unwind pruning) | `foreign_unwind.c` | [foreign-unwind](foreign-unwind.md) |
 | `foreign-unwind-dedup` (terminal CIE pooling) | `foreign_unwind_dedup.c` | [foreign-unwind-dedup](foreign-unwind-dedup.md) |
-| `test-check-lanes, benchmark-check-lanes` | `c_check_program_emit.c` | [function-lanes](function-lanes.md) |
-| `test-gnu, benchmark-gnu` | `c_gnu.c` | [gnu](gnu.md) |
 | `test-import, benchmark-import` | `import.c` | [import](import.md) |
-| `test-ir, test-ir-lowering, benchmark-ir` | `ir.c` | [ir](ir.md) |
-| `test-ir-optimize, test-ir-gvn, test-ir-licm, test-ir-vectorize, test-ir-unroll` | `ir_optimize.c`, `ir_vectorize_loops.c`, `ir_optimize_unroll.c` | [ir-optimization](ir-optimization.md) |
-| `test-ir-parse, reduce-ir, interpret-ir, interpret-c` | `ir_parse.c`, `interpreter_source.c` | [ir-tools](ir-tools.md) |
 | `test-lanes, benchmark-lanes` | `lane.c` | [lanes](lanes.md) |
-| `test-lexer, benchmark-lexer` | `c_lexer.c` | [lexer](lexer.md) |
 | `test-link` | `link.c` | [link](link.md) |
 | `benchmark-link` | `link_benchmark.c` | [link-benchmark](link-benchmark.md) |
-| `test-lowering, benchmark-lowering-source` | `c_lowering.c` | [lowering](lowering.md) |
-| `dev.sh build, paths, asm` | `tools/performance/dev.sh` | [hand-edit measurements](profiling.md#measuring-a-hand-edit) |
+| `dev.sh build, asm` | `tools/performance/dev.sh` | [hand-edit measurements](profiling.md#measuring-a-hand-edit) |
 | `test-object-writer, benchmark-object-writer` | `object_writer.c` | [object-writer](object-writer.md) |
 | `test-oracle-cache, BUSTER_ORACLE_CACHE` | `oracle_cache.c` | [oracle-cache](oracle-cache.md) |
 | `parallel, test-parallel, test-tool` | `parallel.c`, `test_tool.c` | [parallel](parallel.md) |
-| `test-parser, benchmark-parser` | `c_parser.c` | [parser](parser.md) |
-| `test-preprocessor, benchmark-preprocessor, test-carets` | `c_preprocessor.c`, `c_caret_test.c` | [preprocessor](preprocessor.md) |
-| `test-preprocessor-fuzz, benchmark-preprocessor-fuzz` | `preprocessor_fuzz.c` | [preprocessor-fuzz](preprocessor-fuzz.md) |
 | `ab, time-runs, start-order, start-trace, test-profile` | `profile.c` | [profiling](profiling.md) |
-| `test-refinement, benchmark-refinement` | `c_intern.c` | [refinement](refinement.md) |
-| `test-ssa, test-ssa-ir, test-ssa-source` | `ssa.c` | [ssa](ssa.md) |
-| `test-tape`, `--tape` (the tape path, a plain `-c`'s and `-S`'s first) | `c_tape.c`, `c_tape_assembly.c` | [tape](tape.md) |
-| `test-tape-stream` (the tape path's typed streams against the lowering's) | `c_tape_stream.c` | [tape-stream](tape-stream.md) |
-| `test-tier0, test-tier0-inline, benchmark-backend, benchmark-backend-source` | `tier0.c`, `tier0_inline.c` | [tier0](tier0.md) |
-| `test-tier1-select, test-tier1-pipeline, test-tier1-masks, measure-tier1-programs, measure-tier1-rows` | `tier1_select.c`, `tier1_programs_measure.c`, `tier1_rows_measure.c` | [tier1](tier1.md) |
-| `--tier1-work, --tier1-function-work, measure-typed-streams` | `c_check_tier1_work.c`, `typed_stream_measure.c` | [tier1-work](tier1-work.md) |
-| `--tier1-sweeps=back`, `test-c-testsuite --tier1-sweeps` | `tier1_sweep.c` | [tier1-sweeps](tier1-sweeps.md) |
-| `test-tier1-allocation` | `tier1_allocate.c` | [tier1-allocation](tier1-allocation.md) |
-| `benchmark-tier1-code-certificate`, allocation and code certificate checks | `tier1_certificate.c` | [tier1-certificate](tier1-certificate.md) |
-| `test-tier1-cfg` | `tier1_cfg.c` | [tier1-cfg](tier1-cfg.md) |
-| `test-tier1-frame, test-tier1-frame-execution` | `tier1_frame.c` | [tier1-frame](tier1-frame.md) |
-| operand sink (`tier1_schedule_ir_sink`) | `tier1_schedule_ir.c` | [tier1-schedule](tier1-schedule.md) |
-| `test-check-units, benchmark-check-units` | `c_checker_units.c` | [translation-units](translation-units.md) |
-| `test-types, benchmark-types` | `c_types.c` | [types](types.md) |
-| `test-unwind, benchmark-unwind` | `unwind_tier0.c` | [unwind](unwind.md) |
-| `disassemble, test-x86-disassembler` | `x86_64_disassembler.c` | [x86-disassembler](x86-disassembler.md) |
+| `buster-wf, buster-wf-cc, wf_gates` | `c_wavefront.c`, `tools/wavefront/` | [wavefront](wavefront.md) |
+| `disassemble, test-x86-disassembler, benchmark-x86-disassembler` | `x86_64_disassembler.c` | [x86-disassembler](x86-disassembler.md) |
 | `test-x86-encoder, benchmark-x86-encoder` | `x86_64_encoder.c` | [x86-encoder](x86-encoder.md) |
-| `test-x86-intrinsics` | `x86_intrinsics_test.c` | [x86-intrinsics](x86-intrinsics.md) |
 | `test-x86-semantics, benchmark-x86-semantics` | `x86_semantics.c` | [x86-semantics](x86-semantics.md) |
-| `test-x86-target, test-x86-target-selection` | `x86_target.c` | [x86-target](x86-target.md) |
-| `test-x86-zen5, measure-x86-zen5, measure-mask-spills` | `x86_zen5.c` | [x86-zen5](x86-zen5.md) |
+| `test-x86-target` | `x86_target.c` | [x86-target](x86-target.md) |
 
 ## Detailed sections
 
 The original section titles are retained in their owning guides.
 
-- [C driver build-system integration](../cc-driver.md).
-- [The assembly sink (#1362)](driver.md#the-assembly-sink-1362).
-- [A plain -c's paths: the tape path first, the full pipeline behind it (#3820)](driver.md#a-plain--cs-paths-3820).
-- [-S on the tape path: its object printed back (#3817)](driver.md#-s-on-the-tape-path-3817).
 - [Early hosted feedback and reproductions (#1427)](ci.md#early-hosted-feedback-and-reproductions-1427).
 - [The merge queue](ci.md#the-merge-queue).
 - [Sharing the 9700X](ci.md#sharing-the-9700x).
@@ -116,8 +67,6 @@ The original section titles are retained in their owning guides.
 - [Setup failures re-run once](ci.md#setup-failures-re-run-once).
 - [Reuse and the nightly backlog](ci.md#reuse-and-the-nightly-backlog).
 - [Call graph check](call-graph.md#call-graph-check).
-- [Lexer tests](lexer.md#lexer-tests).
-- [Lexer benchmarks](lexer.md#lexer-benchmarks).
 - [Profiling tools](profiling.md#profiling-tools).
 - [The parallel runner](parallel.md#the-parallel-runner).
 - [Test tool probing](parallel.md#test-tool-probing).
@@ -130,7 +79,6 @@ The original section titles are retained in their owning guides.
 - [x86 semantics tests](x86-semantics.md#x86-semantics-tests).
 - [x86 semantics benchmark](x86-semantics.md#x86-semantics-benchmark).
 - [Lane tests](lanes.md#lane-tests).
-- [Deterministic output tests](determinism.md#deterministic-output-tests).
 - [Lane benchmark](lanes.md#lane-benchmark).
 - [Link representation tests](link.md#link-representation-tests).
 - [Object writer tests](object-writer.md#object-writer-tests).
@@ -145,30 +93,3 @@ The original section titles are retained in their owning guides.
 - [Foreign benchmark](foreign.md#foreign-benchmark).
 - [Foreign corpus test](foreign-corpus.md#foreign-corpus-test).
 - [DCO sign-off tooling](dco.md#dco-sign-off-tooling).
-- [all-core gauge](all-core.md#all-core-gauge).
-- [Dataflow tests](dataflow.md#dataflow-tests).
-- [Dataflow benchmark](dataflow.md#dataflow-benchmark).
-- [Preprocessor harness tests](preprocessor-fuzz.md#preprocessor-harness-tests).
-- [Preprocessor harness benchmark](preprocessor-fuzz.md#preprocessor-harness-benchmark).
-- [Refinement tests](refinement.md#refinement-tests).
-- [Refinement benchmark](refinement.md#refinement-benchmark).
-- [Preprocessor tests](preprocessor.md#preprocessor-tests).
-- [Caret display (#2376)](preprocessor.md#caret-display-2376).
-- [Preprocessor benchmark](preprocessor.md#preprocessor-benchmark).
-- [Per-file jobs tests](files.md#per-file-jobs-tests).
-- [Per-file jobs benchmark](files.md#per-file-jobs-benchmark).
-- [Parser tests](parser.md#parser-tests).
-- [Parser benchmark](parser.md#parser-benchmark).
-- [Scoped binding kernels](bindings.md#scoped-binding-kernels).
-- [Function lanes](function-lanes.md#function-lanes).
-- [Translation units](translation-units.md#translation-units).
-- [Selective lowering](lowering.md#selective-lowering).
-- [Type tests](types.md#type-tests).
-- [Type benchmark](types.md#type-benchmark).
-- [Checker corpus and semantic mutations](checker-corpus.md#checker-corpus-and-semantic-mutations).
-- [Calling convention tests](calling-convention.md#calling-convention-tests).
-- [Calling convention benchmark](calling-convention.md#calling-convention-benchmark).
-- [Tier 0 tests](tier0.md#tier-0-tests).
-- [Inlining always_inline functions (#1398)](tier0.md#inlining-always_inline-functions-1398).
-- [Backend benchmark](tier0.md#backend-benchmark).
-- [IR tests and benchmarks](ir.md#ir-tests-and-benchmarks).

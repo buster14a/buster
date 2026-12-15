@@ -259,6 +259,9 @@ typedef enum ExecutableSection
     EXECUTABLE_SECTION_INTERP,
     EXECUTABLE_SECTION_ABI_NOTE,
     EXECUTABLE_SECTION_BUILD_ID,
+    // The merged .note.gnu.property (#5024): the writer's own bytes (ExecutableOptions.gnu_property), 8-aligned,
+    // after the build ID's note and before the note buckets, with a PT_GNU_PROPERTY segment of its own.
+    EXECUTABLE_SECTION_GNU_PROPERTY,
     EXECUTABLE_SECTION_NOTE,
     EXECUTABLE_SECTION_DYNSYM = EXECUTABLE_SECTION_NOTE + BUSTER_EXECUTABLE_PAGE_LOG2 + 1,
     EXECUTABLE_SECTION_VERSYM,
@@ -726,6 +729,8 @@ struct ExecutableDynamic
     // Whether `-z now` was given: DT_BIND_NOW, DF_BIND_NOW and (in a PIE) DF_1_NOW, as GNU ld writes them (#4908).
     // The writer binds eagerly in any case (no lazy PLT), so this names the policy to the loader.
     bool bind_now;
+    // Extra DT_FLAGS_1 bits from -z nodelete and kin (#5034), ORed with the PIE/NOW bits the writer owns.
+    uint32_t flags_1;
 };
 
 // What a static executable that links the C runtime (crt1.o, libc.a's members and the rest of the driver's group, which
@@ -762,6 +767,13 @@ struct ExecutableOptions
     const ExecutableSymbols* symbols;
     // A linker script's layout (linker_script.c), or null for the fixed class layout: a static executable's alone.
     const LinkerScript* script;
+    // Foreign links keep their input sections in link order (#5049): each named section's atoms are one
+    // bound run, as a __start_ reference bounds one. The direct path keeps its alignment buckets.
+    bool link_order;
+    // The merged .note.gnu.property note's bytes (#5024), or empty for none: link-foreign's conversion merges
+    // its inputs' property notes (the inputs' own sections make no atoms there) and hands the one note here;
+    // the writer emits it as its own 8-aligned section with a PT_GNU_PROPERTY segment.
+    String8 gnu_property;
     // -z max-page-size's value (0 to keep the layout's own alignment): a scripted layout's PT_LOAD alignment.
     uint64_t max_page_size;
     // --image-base's value (has_image_base): the image base, page-aligned down by the layout, instead of
@@ -782,6 +794,8 @@ struct ExecutableOptions
     bool noseparate_code;
     // --orphan-handling's: 0 unset, 1 warn/place, 2 error. Only a scripted layout places orphans.
     uint32_t orphan_handling;
+    // -z norelro (#5034): no PT_GNU_RELRO segment (the loader leaves the RELRO span writable).
+    bool no_relro;
     // -z notext: ABS64 fixups in text atoms take dynamic relocations (DT_TEXTREL) instead of a refusal.
     bool notext;
     // --no-eh-frame-hdr: no .eh_frame_hdr section (and no PT_GNU_EH_FRAME) however many FDEs there are.
@@ -920,7 +934,7 @@ struct ExecutableResult
 // Every lane of the calling thread's group calls it, with the same arguments, and it returns once the file is written
 // and closed, with the same value on every lane: whether it succeeded. Lane 0 fills *result; read it after the call.
 // The link must have passed link_check, and must not change while it runs.
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_DYNAMIC || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE || BUSTER_COMPLETE_DRIVER
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_DYNAMIC || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 BUSTER_LINKER_ENTRY __attribute__((unused)) bool executable_write(Link* link, const ExecutableOptions* options, ExecutableResult* result);
 #else
 __attribute__((unused)) bool executable_write(Link* link, const ExecutableOptions* options, ExecutableResult* result);
@@ -2037,6 +2051,7 @@ static const char* const executable_section_names[EXECUTABLE_SECTION_COUNT] = {
     [EXECUTABLE_SECTION_INTERP] = ".interp",
     [EXECUTABLE_SECTION_ABI_NOTE] = ".note.ABI-tag",
     [EXECUTABLE_SECTION_BUILD_ID] = ".note.gnu.build-id",
+    [EXECUTABLE_SECTION_GNU_PROPERTY] = ".note.gnu.property",
     // A placeholder: a note section takes its atoms' input section's name (ExecutableLayout.note_names).
     [EXECUTABLE_SECTION_NOTE ... EXECUTABLE_SECTION_DYNSYM - 1] = ".note",
     [EXECUTABLE_SECTION_DYNSYM] = ".dynsym",
@@ -2216,6 +2231,6 @@ static bool executable_cie_indexable(const uint8_t* bytes, uint64_t cie, uint32_
     return valid && encoded && position <= data_end;
 }
 
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_DYNAMIC || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE || BUSTER_COMPLETE_DRIVER
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_DYNAMIC || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 #include "buster/compiler/executable_impl.c"
 #endif

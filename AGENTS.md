@@ -20,6 +20,14 @@ representative end-to-end measurements, hardware counters and generated assembly
 to identify the limiting resource and validate progress toward that ceiling,
 while preserving correctness and generated-program quality.
 
+`main` holds the backend toolkit: the x86-64 encoder, semantics, target
+tables and disassembler, the assembler, the object writer, the linkers and the
+executable writer. The C compiler is the wavefront engine
+([#4961](https://github.com/buster14a/buster/issues/4961), `c_wavefront*.c`,
+built as `buster-wf-cc` and `buster-wf`; [guide](docs/commands/wavefront.md));
+the earlier C compile path was deleted in
+[#5156](https://github.com/buster14a/buster/issues/5156).
+
 This is a fresh compiler, not a compatibility branch of `buster14a/buster-legacy`.
 Do not inherit that repository's frameworks, historical token parsers, CI
 matrices, benchmark services, or acceptance bureaucracy. Reuse an idea only when
@@ -177,11 +185,10 @@ comment taker and scope (plan/branch/PR/assignee alone does not count; claim
 each covered issue). Respect existing claims: coordinate before taking over,
 keep the claim current, and comment on handoff or stopping.
 
-Do not open or claim an issue of any kind whose only subject or fix is in a
-deleted path (Tier 0/legacy Tier 1, `c_check_*`/`c_checker*`, `c_tape*`;
-replaced by wavefront #4961 and the new optimizer #4336): comment the evidence
-on its tracker instead. File only if it also concerns kept/shared code,
-blocks wavefront/new optimizer, or is a deletion blocker. Kept paths:
+The C compile path (the tape path, the full pipeline and legacy front ends,
+Tier 0, all of Tier 1, the IR middle-end and the C front end) was deleted from
+`main` in #5156. Issues whose only subject is that code are moot: do not open
+or claim them. Wavefront issues go to #4961. Kept paths:
 [CONTRIBUTING.md](CONTRIBUTING.md#reporting-issues-in-paths-being-deleted).
 
 ## Coding standards
@@ -205,14 +212,14 @@ ownership rules](docs/commands/build.md#unity-test-dependencies).
 ## Data-parallel first
 
 Design every stage and every pull request data-parallel, vectorized and
-branch-free first, as `src/buster/compiler/c_lexer.c` and `x86_64_encoder.c`
-are built. The tools include masks over many items, prefix sums, in-register
-permutes as table lookups, compress and expand, sorting and segmented scans,
-bitsets, nearest-smaller-values and pointer jumping. Each function has one
+branch-free first, as `src/buster/compiler/x86_64_encoder.c` and the linker
+(`link.c`, `foreign*.c`) are built. The tools include masks over many items,
+prefix sums, in-register permutes as table lookups, compress and expand,
+sorting and segmented scans, bitsets, nearest-smaller-values and pointer
+jumping. Each function has one
 implementation, the vector one: no scalar twin, oracle or `--scalar` mode
-([#2924](https://github.com/buster14a/buster/issues/2924), still removing the
-drivers' `--scalar`; don't extend it); tests use external oracles, frozen
-outputs or semantic checks.
+([#2924](https://github.com/buster14a/buster/issues/2924)); tests use external
+oracles, frozen outputs or semantic checks.
 
 No stage is assumed inherently sequential. Where C fixes an order (macro state,
 typedef visibility), vectorize within each step and keep the ordered part small.
@@ -314,20 +321,10 @@ From the repository root, on the approved Linux Ryzen 7 9700X host:
 
 ```sh
 ./build.sh --config Release
-clang -dM -E -march=native -fwrapv -funsigned-char -x c /dev/null > build/predefines.h
-./build/compiler parse -fsyntax-only -march=native -Isrc -fwrapv -funsigned-char --predefines build/predefines.h src/buster/compiler/main.c
-./build/compiler -fsyntax-only -march=native -Isrc -fwrapv -funsigned-char -fno-strict-aliasing -Wall -Werror src/buster/compiler/main.c
 ./build/compiler test-call-graph
 ./build.sh check-call-graph --config Release
 ./build/compiler test-profile
 ./build/compiler test-parallel
-./build/compiler test-lexer
-./build/compiler test-lexer --cplusplus
-./build/compiler test-lexer --no-digraphs --no-line-comments
-./build/compiler benchmark-lexer src
-./build/compiler test-preprocessor-fuzz --std c17
-./build/compiler test-preprocessor-fuzz --std c23
-./build/compiler benchmark-preprocessor-fuzz
 ./build/compiler test-x86-encoder
 ./build/compiler test-baked-tables
 ./build/compiler benchmark-x86-encoder
@@ -337,8 +334,6 @@ clang -dM -E -march=native -fwrapv -funsigned-char -x c /dev/null > build/predef
 ./build/compiler benchmark-x86-semantics
 ./build/compiler test-lanes
 ./build/compiler benchmark-lanes
-./build/compiler test-dataflow
-./build/compiler benchmark-dataflow
 ./build/compiler test-link
 ./build/compiler test-object-writer --cross-check
 ./build/compiler benchmark-object-writer
@@ -353,52 +348,7 @@ clang -dM -E -march=native -fwrapv -funsigned-char -x c /dev/null > build/predef
 ./build/compiler test-foreign --cross-check
 ./build/compiler test-foreign-corpus
 ./build/compiler benchmark-foreign --linkers
-./build/compiler test-refinement src
-./build/compiler benchmark-refinement src
-./build/compiler test-preprocessor --clang
-./build/compiler test-preprocessor --tables src
-./build/compiler benchmark-preprocessor --tables src
-./build/compiler -E -march=native -Isrc -fwrapv -funsigned-char -o build/main.i src/buster/compiler/main.c
-./build/compiler benchmark-preprocessor --clang -march=native -Isrc -fwrapv -funsigned-char src/buster/compiler/main.c
-./build/compiler benchmark-preprocessor --embed 16777216
-./build/compiler test-files
-./build/compiler test-files --flat src
-./build/compiler test-files -march=native -Isrc -fwrapv -funsigned-char --predefines build/predefines.h src/buster/compiler/main.c src/buster/compiler/*_benchmark.c
-./build/compiler benchmark-files -march=native -Isrc -fwrapv -funsigned-char --predefines build/predefines.h src/buster/compiler/main.c src/buster/compiler/*_benchmark.c
-./build/compiler test-parser --clang
-./build/compiler test-parser --clang -march=native -Isrc -fwrapv -funsigned-char --predefines build/predefines.h src/buster/compiler/main.c
-./build/compiler benchmark-parser -march=native -Isrc -fwrapv -funsigned-char --predefines build/predefines.h src/buster/compiler/main.c
-./build/compiler test-types
-./build/compiler benchmark-types
-./build/compiler test-checker --seed 133
-./build/compiler benchmark-checker --shape wide
-./build/compiler benchmark-checker --shape chain --nodes 4096
-./build/compiler test-calling-convention --cross-check
-./build/compiler benchmark-calling-convention
-./build/compiler test-tier0 --cross-check
-./build/compiler test-emission-metadata
-./build/compiler benchmark-backend
-./build/compiler test-check-debug --cross-check
-./build/compiler benchmark-check-debug
-./build/compiler test-check-lanes
-./build/compiler test-check-units
-./build/compiler test-ir
-./build/compiler test-ir-lowering
-./build/compiler benchmark-ir
-./build/compiler benchmark-ir-lowering
-./build/compiler test-c-testsuite --self-test
-git init -q --template= build/c-testsuite
-git -C build/c-testsuite fetch -q --depth 1 https://github.com/c-testsuite/c-testsuite 5c7275656d751de0e68b2d340a95b5681858ed07
-git -C build/c-testsuite checkout -q FETCH_HEAD
-./build/compiler test-c-testsuite --cross-check --subset tests/c-testsuite/subset.txt build/c-testsuite
-./build/compiler test-ssa-source $(sed -n 's|^\([0-9][0-9]*\)$|build/c-testsuite/tests/single-exec/\1.c|p' tests/c-testsuite/subset.txt)
-./build/compiler test-ssa-source --generate 48
-./build/compiler benchmark-backend-source build/c-testsuite/tests/single-exec/*.c
 ```
-
-The compiler's host check follows the target feature macros, which the
-preprocessor's predefines give as clang's do for the same options
-(`c_predefines.c`), so `-march=native` self-checks need an AVX-512 host.
 
 ## Command and module index
 
@@ -406,75 +356,35 @@ Source entry points below are relative to `src/buster/compiler/`, except
 `tools/` paths; each guide has the details. [Detailed section
 index](docs/commands/README.md#detailed-sections).
 
-- `allcore` (the all-core gauge) — `tools/allcore/allcore.c` — [guide](docs/commands/all-core.md).
-- `test-assembler, benchmark-assembler` — `assembler.c` — [guide](docs/commands/assembler.md).
-- `test-bindings, test-parser-bindings` — `c_bindings.c` — [guide](docs/commands/bindings.md).
+- `assemble, test-assembler, benchmark-assembler` — `assembler.c` — [guide](docs/commands/assembler.md).
 - `test-branch-sizing, benchmark-branch-sizing` — `branch_sizing.c` — [guide](docs/commands/branch-sizing.md).
 - `./build.sh, bake-tables, test-baked-tables, build-work` — [guide](docs/commands/build.md).
-- `test-builtins, test-check-builtins, test-builtin-lowering, benchmark-builtin-lowering, measure-helpers` — `c_builtin.c` — [guide](docs/commands/builtins.md).
 - `check-call-graph, test-call-graph` — `call_graph.c` — [guide](docs/commands/call-graph.md).
-- `{test,benchmark}-calling-convention` — `calling_convention.c` — [guide](docs/commands/calling-convention.md).
-- `check, test-checker[-driver]` — `c_checker.c` — [guide](docs/commands/checker.md).
-- `test-checker-asm` — `c_check_program_asm.c` — [guide](docs/commands/checker-asm.md).
-- `test-checker-corpus` — `c_check_corpus.c` — [guide](docs/commands/checker-corpus.md).
-- `test-check-debug, benchmark-check-debug` — `c_check_debug.c` — [guide](docs/commands/check-debug.md).
 - `correctness.tests, costs, nightly observe, campaign, /bench` — `tools/ci/` — [guide](docs/commands/ci.md).
-- `measure-compile, --time-stages` — `c_check_clock.c` — [guide](docs/commands/compile-time.md).
-- `test-c-testsuite, test-sqlite*, test-raddebugger` — [guide](docs/commands/c-testsuite.md).
 - `dco status, audit, compose` — `tools/dco/dco.c` — [guide](docs/commands/dco.md).
-- `test-dataflow, benchmark-dataflow` — `dataflow.c` — [guide](docs/commands/dataflow.md).
 - `test-debug, benchmark-debug` — `debug.c` — [guide](docs/commands/debug.md).
-- `{test,benchmark}-diagnostics` — `diagnostic.c` — [guide](docs/commands/determinism.md).
-- `test-differential, test-differential-harness` — `differential.c` — [guide](docs/commands/differential.md).
-- `test-dominators, benchmark-dominators` — `dominators.c` — [guide](docs/commands/dominators.md).
-- `test-emission-metadata` — `emission_metadata.c` — [guide](docs/commands/emission-metadata.md).
-- `test-emitted-code` — `emitted_code.c` — [guide](docs/commands/emission.md).
-- `-E, parse, -fsyntax-only, -c, -S, test-assembly-output, test-tape[-stream]` — `main.c` — [guide](docs/commands/driver.md).
+- `build/compiler COMMAND`, `buster-ld`'s response files — `main.c` — [guide](docs/commands/driver.md).
 - `test-executable` — `executable.c` — [guide](docs/commands/executable.md).
-- `test-files, benchmark-files` — `c_files.c` — [guide](docs/commands/files.md).
 - `benchmark-floors, test-floors-input` — [guide](docs/commands/floors.md).
 - `test-foreign, benchmark-foreign` — `foreign.c` — [guide](docs/commands/foreign.md).
 - `test-foreign-corpus` — `foreign_corpus_test.c` — [guide](docs/commands/foreign-corpus.md).
 - `link-foreign (DWARF)` — `foreign_debug.c` — [guide](docs/commands/foreign-debug.md).
-- `test-zstd` — `zstd_decompress.c` — [guide](docs/commands/foreign-debug.md).
+- `test-inflate, test-zstd` — `inflate.c`, `zstd_decompress.c` — [guide](docs/commands/foreign-debug.md).
 - `link-foreign` — `foreign_driver.c` — [guide](docs/commands/foreign-driver.md).
 - `foreign-gc` (section GC) — `foreign_gc.c` — [guide](docs/commands/foreign-gc.md).
 - `benchmark-foreign-strings` — `foreign_strings.c` — [guide](docs/commands/foreign-strings.md).
 - `foreign-unwind` (COMDAT unwind pruning) — `foreign_unwind.c` — [guide](docs/commands/foreign-unwind.md).
 - `foreign-unwind-dedup` (terminal CIE pooling) — `foreign_unwind_dedup.c` — [guide](docs/commands/foreign-unwind-dedup.md).
-- `test-check-lanes, benchmark-check-lanes` — `c_check_program_emit.c` — [guide](docs/commands/function-lanes.md).
-- `test-gnu, benchmark-gnu` — `c_gnu.c` — [guide](docs/commands/gnu.md).
 - `test-import, benchmark-import` — `import.c` — [guide](docs/commands/import.md).
-- `test-ir, test-ir-lowering, benchmark-ir` — `ir.c` — [guide](docs/commands/ir.md).
-- `test-ir-{optimize,gvn,licm,vectorize,unroll}` — `ir_*.c` — [guide](docs/commands/ir-optimization.md).
-- `test-ir-parse, reduce-ir, interpret-ir, interpret-c` — [IR tools](docs/commands/ir-tools.md).
 - `test-lanes, benchmark-lanes` — `lane.c` — [guide](docs/commands/lanes.md).
-- `test-lexer, benchmark-lexer` — `c_lexer.c` — [guide](docs/commands/lexer.md).
 - `test-link` — `link.c` — [guide](docs/commands/link.md).
 - `benchmark-link` — `link_benchmark.c` — [guide](docs/commands/link-benchmark.md).
-- `test-lowering, benchmark-lowering-source` — `c_lowering.c` — [guide](docs/commands/lowering.md).
 - `test-object-writer, benchmark-object-writer` — `object_writer.c` — [guide](docs/commands/object-writer.md).
 - `test-oracle-cache, BUSTER_ORACLE_CACHE` — `oracle_cache.c` — [guide](docs/commands/oracle-cache.md).
 - `parallel, test-parallel, test-tool` — `parallel.c`, `test_tool.c` — [guide](docs/commands/parallel.md).
-- `test-parser, benchmark-parser` — `c_parser.c` — [guide](docs/commands/parser.md).
-- `{test,benchmark}-preprocessor, test-carets` — `c_preprocessor.c` — [guide](docs/commands/preprocessor.md).
-- `test-preprocessor-fuzz, benchmark-preprocessor-fuzz` — `preprocessor_fuzz.c` — [guide](docs/commands/preprocessor-fuzz.md).
-- `dev.sh, ab, time-runs, test-profile, paired, programs` — [CI](docs/commands/ci.md).
-- `test-refinement, benchmark-refinement` — `c_intern.c` — [guide](docs/commands/refinement.md).
-- `test-ssa, test-ssa-ir, test-ssa-source` — `ssa.c` — [guide](docs/commands/ssa.md).
-- `test-tier0[-inline], benchmark-backend[-source]` — `tier0.c` — [guide](docs/commands/tier0.md).
-- `test-tier1-{select,pipeline,masks}, measure-tier1-{programs,rows}` — `tier1_select.c` — [guide](docs/commands/tier1.md).
-- `test-tier1-allocation` — `tier1_allocate.c` — [guide](docs/commands/tier1-allocation.md).
-- `benchmark-tier1-code-certificate`, allocation and code certificate checks — `tier1_certificate.c` — [guide](docs/commands/tier1-certificate.md).
-- `test-tier1-cfg` — `tier1_cfg.c` — [guide](docs/commands/tier1-cfg.md).
-- `test-tier1-frame[-execution]` — `tier1_frame.c` — [guide](docs/commands/tier1-frame.md).
-- operand sink (`tier1_schedule_ir_sink`) — `tier1_schedule_ir.c` — [guide](docs/commands/tier1-schedule.md).
-- `{test,benchmark}-check-units` — `c_checker_units.c` — [guide](docs/commands/translation-units.md).
-- `test-types, benchmark-types` — `c_types.c` — [guide](docs/commands/types.md).
-- `test-unwind, benchmark-unwind` — `unwind_tier0.c` — [guide](docs/commands/unwind.md).
+- `dev.sh, ab, time-runs, test-profile, paired` — [CI](docs/commands/ci.md).
+- `buster-wf, buster-wf-cc, wf_gates` — `c_wavefront.c` — [guide](docs/commands/wavefront.md).
 - `disassemble, test-x86-disassembler` — `x86_64_disassembler.c` — [guide](docs/commands/x86-disassembler.md).
 - `test-x86-encoder, benchmark-x86-encoder` — `x86_64_encoder.c` — [guide](docs/commands/x86-encoder.md).
-- `test-x86-intrinsics` — `x86_intrinsics_test.c` — [guide](docs/commands/x86-intrinsics.md).
 - `test-x86-semantics, benchmark-x86-semantics` — `x86_semantics.c` — [guide](docs/commands/x86-semantics.md).
-- `test-x86-target[-selection]` — `x86_target.c` — [guide](docs/commands/x86-target.md).
-- `test-x86-zen5, measure-x86-zen5, measure-mask-spills` — `x86_zen5.c` — [guide](docs/commands/x86-zen5.md).
+- `test-x86-target` — `x86_target.c` — [guide](docs/commands/x86-target.md).

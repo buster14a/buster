@@ -25,7 +25,6 @@ static const char bench_test_facts_text[] =
     "base_tree\t" BUSTER_BENCH_TEST_SHA_B "\n"
     "controller\t" BUSTER_BENCH_TEST_SHA_B "\n"
     "recipe\t" BUSTER_BENCH_TEST_HASH "\n"
-    "corpus\t" BUSTER_BENCH_TEST_HASH "\n"
     "selection\t" BUSTER_BENCH_TEST_HASH "\n"
     "mode\tselected\n"
     "selector\t-\n"
@@ -70,7 +69,7 @@ static Text bench_test_serialize(const BenchFacts* facts)
 
 static void bench_test_commands(BenchTest* test)
 {
-    const char* const commands[] = { "/bench", "/bench\n", "/bench\r\n", "/bench lexer", "/bench compare", "/bench full" };
+    const char* const commands[] = { "/bench", "/bench\n", "/bench\r\n", "/bench link", "/bench compare", "/bench full" };
     const BenchMode modes[] = { BENCH_SELECTED, BENCH_SELECTED, BENCH_SELECTED, BENCH_NAMED, BENCH_COMPARE, BENCH_FULL };
     for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); i += 1)
     {
@@ -82,21 +81,20 @@ static void bench_test_commands(BenchTest* test)
         "Please /bench",
         " /bench",
         "/bench ",
-        "/bench\tlexer",
-        "/bench  lexer",
+        "/bench\tlink",
+        "/bench  link",
         "/bench full compare",
-        "/bench lexer;date",
+        "/bench link;date",
         "/bench $(id)",
         "/bench `id`",
-        "/bench lexer\r",
+        "/bench link\r",
         "/bench full\n\n",
         "/bench full\n/bench",
         "/bench ALL",
-        "/bench ../../lexer",
-        "/bench lexer,parser",
+        "/bench ../../link",
+        "/bench link,debug",
         "/bench unknown-selector",
         "/bench performance",
-        "/bench sqlite_stable",
     };
     for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i += 1)
     {
@@ -110,26 +108,22 @@ static void bench_test_commands(BenchTest* test)
         BenchCommand command = bench_command(text_c(body));
         bench_expect(test, command.mode == BENCH_NAMED, "all existing plain names are accepted");
     }
-    ChangesResult lexer = bench_named_selection(text_c("lexer"));
+    ChangesResult link = bench_named_selection(text_c("link"));
     size_t selected = 0;
     for (size_t i = 0; i < BUSTER_CHANGES_BENCHMARK_COUNT; i += 1)
     {
-        selected += lexer.benchmarks[i];
+        selected += link.benchmarks[i];
     }
-    bench_expect(test, selected == 1 && lexer.benchmarks[changes_benchmark_index(text_c("lexer"))] && !lexer.all, "lexer runs only its plain benchmark");
+    bench_expect(test, selected == 1 && link.benchmarks[changes_benchmark_index(text_c("link"))] && !link.all, "link runs only its plain benchmark");
     ChangesInput empty = { 0 };
     ChangesResult full = bench_selection(BENCH_FULL, text_c("-"), &empty);
     bench_expect(test, full.all && full.code, "full selects all plain benchmarks");
-    for (size_t i = 0; i < BUSTER_CHANGES_MODULE_COUNT; i += 1)
-    {
-        bench_expect(test, full.modules[i], "full selects every conditioned group");
-    }
     for (size_t i = 0; i < CHANGES_FIXED_COUNT; i += 1)
     {
         bench_expect(test, full.fixed[i], "full selects every fixed gate");
     }
-    ChangesResult grouped = bench_named_selection(text_c("ir_lowering"));
-    bench_expect(test, grouped.modules[changes_module_index(text_c("ir_lowering"))] && grouped.benchmarks[changes_benchmark_index(text_c("ir-lowering"))], "group spelling preserves its plain benchmark");
+    ChangesResult grouped = bench_named_selection(text_c("branch_sizing"));
+    bench_expect(test, grouped.fixed[CHANGES_BRANCH_SIZING] && grouped.benchmarks[changes_benchmark_index(text_c("branch-sizing"))], "group spelling preserves its plain benchmark");
 }
 
 static void bench_test_trust(BenchTest* test, const BenchFacts* facts)
@@ -194,7 +188,7 @@ static void bench_test_identity(BenchTest* test, const BenchFacts* facts, const 
     Text missing = text_c(bench_test_facts_text);
     missing.length -= 69;
     bench_expect(test, !bench_facts_parse(missing, &parsed), "missing identity field fails");
-    const BenchField hashes[] = { BENCH_HEAD, BENCH_HEAD_TREE, BENCH_BASE, BENCH_BASE_TREE, BENCH_CONTROLLER, BENCH_RECIPE, BENCH_CORPUS, BENCH_SELECTION, BENCH_KEY };
+    const BenchField hashes[] = { BENCH_HEAD, BENCH_HEAD_TREE, BENCH_BASE, BENCH_BASE_TREE, BENCH_CONTROLLER, BENCH_RECIPE, BENCH_SELECTION, BENCH_KEY };
     for (size_t i = 0; i < sizeof(hashes) / sizeof(hashes[0]); i += 1)
     {
         BenchFacts changed = *facts;
@@ -327,9 +321,9 @@ static int bench_self_test(const char* root)
     if (read)
     {
         input.base_workflow = input.head_workflow;
-        list_append(&input.files, text_c("src/buster/compiler/c_lexer.c"));
+        list_append(&input.files, text_c("src/buster/compiler/debug.c"));
         ChangesResult result = bench_selection(BENCH_SELECTED, text_c("-"), &input);
-        bench_expect(&test, result.code && result.benchmarks[changes_benchmark_index(text_c("lexer"))] && !result.all, "default request selectively measures changed lexer code");
+        bench_expect(&test, result.code && result.benchmarks[changes_benchmark_index(text_c("debug"))] && !result.all, "default request selectively measures changed debug code");
         ChangesResult comparison = bench_selection(BENCH_COMPARE, text_c("-"), &input);
         bench_expect(&test, strcmp(changes_measure(&result), changes_measure(&comparison)) == 0, "compare keeps the selected workload");
         input.files = (TextList){ 0 };

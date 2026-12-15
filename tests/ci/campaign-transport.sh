@@ -22,7 +22,7 @@ export GITHUB_ENV="$temporary/environment" GITHUB_OUTPUT="$temporary/output"
 export BUSTER_CI_CACHE="$temporary/cache"
 export BUSTER_CAMPAIGN_REQUEST=fixture-request BUSTER_CAMPAIGN_PURPOSE=full
 export BUSTER_CAMPAIGN_NATIVE_MODE=full
-export BUSTER_CAMPAIGN_SELECTOR='{"checker":"true","measure":"all"}'
+export BUSTER_CAMPAIGN_SELECTOR='{"baselines":"true","measure":"all"}'
 export MEASURE=all
 : > "$GITHUB_ENV"
 : > "$GITHUB_OUTPUT"
@@ -45,7 +45,7 @@ test ! -e "$directory/prepared.json"
 test ! -e "$directory/state"
 test -n "$(find "$directory/preparations" -name prepared.json -type f -print -quit)"
 # Immutable source/recipe/selector scope cannot be changed under a request ID.
-if MEASURE=,lexer, bash "$repo/tools/ci/campaign.sh" prepare-tree > /dev/null 2>&1; then
+if MEASURE=,link, bash "$repo/tools/ci/campaign.sh" prepare-tree > /dev/null 2>&1; then
     echo 'campaign transport accepted a changed selector' >&2
     exit 1
 fi
@@ -60,31 +60,16 @@ cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing -pthread "$root/tools
 hash() { sha256sum | cut -d' ' -f1; }
 
 # A small, valid prepared snapshot exercises the real prepare-tree reuse path
-# without invoking save's native corpus/build prerequisites. Its explicit
-# source inventory is fixture data, independently specifying every entry.
+# without invoking save's native build prerequisites. Its explicit source
+# inventory is fixture data, independently specifying every entry.
 tree="$directory/tree"
-for checkout in c-testsuite sqlite raddebugger; do
-    mkdir -p "$tree/build/$checkout"
-    git -C "$tree/build/$checkout" -c init.templateDir= init -q
-done
-printf 'int main(void) { return 0; }\n' > "$tree/build/c-testsuite/case.c"
-printf 'int sqlite_fixture;\n' > "$tree/build/sqlite/sqlite3.c"
-printf 'int raddebugger_fixture;\n' > "$tree/build/raddebugger/raddebugger.c"
-for checkout in c-testsuite sqlite raddebugger; do
-    git -C "$tree/build/$checkout" add .
-    git -C "$tree/build/$checkout" -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm fixture
-done
 (
     cd "$tree"
-    sha256sum fixture.c src/fixture.c tools/ci/campaign.sh tools/ci/build-benchmarks.sh \
-        build/c-testsuite/case.c build/sqlite/sqlite3.c build/raddebugger/raddebugger.c
+    sha256sum fixture.c src/fixture.c tools/ci/campaign.sh tools/ci/build-benchmarks.sh
 ) > "$directory/source.sha256"
 printf '%s\t%s\t\0' \
     d src f src/fixture.c \
-    d tools d tools/ci f tools/ci/campaign.sh f tools/ci/build-benchmarks.sh \
-    d build/c-testsuite f build/c-testsuite/case.c \
-    d build/sqlite f build/sqlite/sqlite3.c \
-    d build/raddebugger f build/raddebugger/raddebugger.c | LC_ALL=C sort -z > "$directory/source.entries"
+    d tools d tools/ci f tools/ci/campaign.sh f tools/ci/build-benchmarks.sh | LC_ALL=C sort -z > "$directory/source.entries"
 cp "$tool" "$directory/campaign"
 jq -S -n '{host:"fixture",native:"passed",environment:{BUSTER_CAMPAIGN_NATIVE_MODE:"full"}}' > "$directory/environment.json"
 : > "$directory/fixture-inputs.jsonl"
@@ -94,9 +79,8 @@ for path in "$directory/environment.json" "$directory/source.sha256" "$directory
     jq -cn --arg path "$path" --arg digest "$digest" '{path:$path,sha256:$digest}' >> "$directory/fixture-inputs.jsonl"
 done
 jq -s . "$directory/fixture-inputs.jsonl" > "$directory/fixture-inputs.json"
-identity=$(printf fixture | hash)
-jq -S --arg corpus "$identity" --slurpfile inputs "$directory/fixture-inputs.json" \
-    '{version:1,request,source,base,harness:.recipe,corpus:$corpus,config,campaign_seconds:60,
+jq -S --slurpfile inputs "$directory/fixture-inputs.json" \
+    '{version:1,request,source,harness:.recipe,config,campaign_seconds:60,
       inputs:$inputs[0],blocks:[{id:"machine",seconds:30,cases:["c001"]}]}' \
     "$directory/specification.json" > "$directory/contract.json"
 campaign=$(hash < "$directory/contract.json")
@@ -132,28 +116,12 @@ cp "$tree/src/fixture.c" "$temporary/original-source.c"
 printf 'int changed_source;\n' >> "$tree/src/fixture.c"
 reject_prepared 'modified tracked source'
 cp "$temporary/original-source.c" "$tree/src/fixture.c"
-printf 'int extra_case;\n' > "$tree/build/c-testsuite/extra.c"
-reject_prepared 'an extra c-testsuite input'
-rm "$tree/build/c-testsuite/extra.c"
-cp "$tree/build/c-testsuite/case.c" "$temporary/original-case.c"
-rm "$tree/build/c-testsuite/case.c"
-ln -s "$temporary/original-case.c" "$tree/build/c-testsuite/case.c"
+rm "$tree/src/fixture.c"
+ln -s "$temporary/original-source.c" "$tree/src/fixture.c"
 # Its bytes still match source.sha256: the inventory must reject the changed kind.
-reject_prepared 'a c-testsuite file replaced with a symlink'
-rm "$tree/build/c-testsuite/case.c"
-cp "$temporary/original-case.c" "$tree/build/c-testsuite/case.c"
-cp "$tree/build/raddebugger/raddebugger.c" "$temporary/original-raddebugger.c"
-printf 'int changed_raddebugger;\n' >> "$tree/build/raddebugger/raddebugger.c"
-reject_prepared 'modified RAD Debugger source'
-cp "$temporary/original-raddebugger.c" "$tree/build/raddebugger/raddebugger.c"
-printf 'int added_raddebugger;\n' > "$tree/build/raddebugger/added.c"
-reject_prepared 'an extra RAD Debugger input'
-rm "$tree/build/raddebugger/added.c"
-rm "$tree/build/raddebugger/raddebugger.c"
-ln -s "$temporary/original-raddebugger.c" "$tree/build/raddebugger/raddebugger.c"
-reject_prepared 'RAD Debugger source replaced with a symlink'
-rm "$tree/build/raddebugger/raddebugger.c"
-cp "$temporary/original-raddebugger.c" "$tree/build/raddebugger/raddebugger.c"
+reject_prepared 'a source file replaced with a symlink'
+rm "$tree/src/fixture.c"
+cp "$temporary/original-source.c" "$tree/src/fixture.c"
 : > "$GITHUB_OUTPUT"
 bash "$repo/tools/ci/campaign.sh" prepare-tree
 grep -qx 'prepare=false' "$GITHUB_OUTPUT"
@@ -211,15 +179,15 @@ identity=$(printf fixture | hash)
 jq -S -n '{host:"fixture",native:"passed",environment:{BUSTER_CAMPAIGN_NATIVE_MODE:"full"}}' > "$temporary/environment.json"
 digest=$(hash < "$temporary/environment.json")
 jq -S -n --arg hash "$identity" --arg source "$GITHUB_SHA" --arg path "$temporary/environment.json" --arg digest "$digest" \
-    '{version:1,request:$hash,source:$source,base:"",harness:$hash,corpus:$hash,config:$hash,campaign_seconds:60,
-      inputs:[{path:$path,sha256:$digest}],blocks:[{id:"machine",seconds:20,cases:["c001"]},{id:"frontend",seconds:20,cases:["c002"]}]}' \
+    '{version:1,request:$hash,source:$source,harness:$hash,config:$hash,campaign_seconds:60,
+      inputs:[{path:$path,sha256:$digest}],blocks:[{id:"machine",seconds:20,cases:["c001"]},{id:"object",seconds:20,cases:["c002"]}]}' \
     > "$temporary/contract.json"
 campaign=$(hash < "$temporary/contract.json")
 jq -S --arg campaign "$campaign" --arg tree "$repo" '.+{version:1,campaign:$campaign,tree:$tree,preparation_seconds:0}' \
     "$temporary/environment.json" > "$temporary/prepared.json"
 cp "$temporary/contract.json" "$temporary/prepared.json" "$temporary/environment.json" "$temporary/artifacts/campaign-prepare-1/"
 "$tool" init "$temporary/contract.json" "$temporary/state"
-for pair in machine:c001 frontend:c002; do
+for pair in machine:c001 object:c002; do
     block=${pair%:*}
     case_id=${pair#*:}
     "$tool" begin "$temporary/contract.json" "$temporary/state" "$block" test-1
@@ -263,7 +231,6 @@ run_collect()
 }
 run_collect complete > "$temporary/complete.log"
 jq -e '.complete and .completed_blocks==2 and .required_blocks==2' "$RUNNER_TEMP/campaign-report/report.json" > /dev/null
-grep -qx paired=false "$GITHUB_OUTPUT"
 # A case's move past its band is the record's (#4428).
 grep -qx 'moves=c001:fixture:+0.700%' "$GITHUB_OUTPUT"
 
@@ -274,7 +241,6 @@ if BUSTER_CAMPAIGN_PREPARE_RESULT=failure run_collect missing-preparation-result
 fi
 jq -e '.status=="incomplete" and (.complete|not) and .completed_blocks==0 and .preparation_result=="failure" and
     .reason=="missing or ambiguous preparation artifact"' "$temporary/missing-preparation-result/campaign-report/report.json" > /dev/null
-grep -qx paired=false "$GITHUB_OUTPUT"
 mv "$temporary/missing-preparation" "$temporary/artifacts/campaign-prepare-1"
 
 mv "$temporary/artifacts/campaign-prepare-1/contract.json" "$temporary/partial-preparation-contract"
@@ -284,33 +250,32 @@ if run_collect partial-preparation > "$temporary/partial-preparation.log" 2>&1; 
 fi
 jq -e '.status=="incomplete" and (.complete|not) and .completed_blocks==0 and
     .reason=="unverifiable preparation artifact"' "$temporary/partial-preparation/campaign-report/report.json" > /dev/null
-grep -qx paired=false "$GITHUB_OUTPUT"
 mv "$temporary/partial-preparation-contract" "$temporary/artifacts/campaign-prepare-1/contract.json"
 
 # Re-run failed jobs keeps the preparation and successful block artifact from
 # attempt 1, but publishes the retried block at attempt 2.
-cp -a "$temporary/artifacts/campaign-block-frontend-1" "$temporary/artifacts/campaign-block-frontend-2"
+cp -a "$temporary/artifacts/campaign-block-object-1" "$temporary/artifacts/campaign-block-object-2"
 export GITHUB_RUN_ATTEMPT=2
 run_collect failed-job-rerun > "$temporary/failed-job-rerun.log"
 jq -e '.complete and .completed_blocks==2' "$RUNNER_TEMP/campaign-report/report.json" > /dev/null
-rm -rf "$temporary/artifacts/campaign-block-frontend-2"
+rm -rf "$temporary/artifacts/campaign-block-object-2"
 
-mv "$temporary/artifacts/campaign-block-frontend-1" "$temporary/missing-block"
+mv "$temporary/artifacts/campaign-block-object-1" "$temporary/missing-block"
 if run_collect missing > "$temporary/missing.log" 2>&1; then echo 'missing block passed' >&2; exit 1; fi
 jq -e '(.complete|not) and .completed_blocks==1' "$RUNNER_TEMP/campaign-report/report.json" > /dev/null
-mv "$temporary/missing-block" "$temporary/artifacts/campaign-block-frontend-1"
+mv "$temporary/missing-block" "$temporary/artifacts/campaign-block-object-1"
 
-cp -a "$temporary/artifacts/campaign-block-frontend-1" "$temporary/artifacts/campaign-block-frontend-duplicate"
+cp -a "$temporary/artifacts/campaign-block-object-1" "$temporary/artifacts/campaign-block-object-duplicate"
 if run_collect duplicate > "$temporary/duplicate.log" 2>&1; then echo 'duplicate block passed' >&2; exit 1; fi
-rm -rf "$temporary/artifacts/campaign-block-frontend-duplicate"
+rm -rf "$temporary/artifacts/campaign-block-object-duplicate"
 
-printf 'tampered\n' >> "$temporary/artifacts/campaign-block-frontend-1/state/blocks/frontend/attempts/test-1/c002.log"
+printf 'tampered\n' >> "$temporary/artifacts/campaign-block-object-1/state/blocks/object/attempts/test-1/c002.log"
 if run_collect tampered > "$temporary/tampered.log" 2>&1; then echo 'tampered raw log passed' >&2; exit 1; fi
-cp "$temporary/state/blocks/frontend/attempts/test-1/c002.log" \
-    "$temporary/artifacts/campaign-block-frontend-1/state/blocks/frontend/attempts/test-1/c002.log"
+cp "$temporary/state/blocks/object/attempts/test-1/c002.log" \
+    "$temporary/artifacts/campaign-block-object-1/state/blocks/object/attempts/test-1/c002.log"
 
 export BUSTER_CAMPAIGN_BLOCKS_RESULT=failure
-printf '{"window":"closed"}\n' > "$temporary/artifacts/campaign-block-frontend-1/job.json"
+printf '{"window":"closed"}\n' > "$temporary/artifacts/campaign-block-object-1/job.json"
 if run_collect closed > "$temporary/closed.log" 2>&1; then echo 'closed window passed' >&2; exit 1; fi
 grep -qx window=closed "$GITHUB_OUTPUT"
 export BUSTER_CAMPAIGN_BLOCKS_RESULT=success

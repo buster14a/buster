@@ -51,7 +51,6 @@ mutant()
     fi
 }
 mutant 'a renamed setup step' 'hosted-correctness.yml drawn.yml' 's/name: Install official Clang 23.1.4 and test tools$/name: Install official Clang 23.1.4 and the test tools/'
-mutant 'a renamed fetch' 'hosted-correctness.yml drawn.yml' 's/name: Fetch and verify frozen corpus inputs$/name: Fetch the corpus/'
 mutant "a renamed draw's checkout" 'hosted-correctness.yml drawn.yml' "s/name: Fetch the vector draw's script from this commit\$/name: Fetch the script/"
 mutant 'a renamed preparation' prepare-hosted-tools.yml 's/name: Acquire missing inputs once and verify the complete set$/name: Acquire the inputs/'
 # The x86-64 rows' shared build job is historical (#2924): a row workflow that has it again is refused.

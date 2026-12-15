@@ -12,12 +12,12 @@
 // benchmark-debug times validation, sizing and writing together, plus final address patching, into reused buffers.
 
 // The link unit also uses this emitter for GNU as input with labels inside an atom.
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_BACKEND
+#if !defined(BUSTER_UNIT)
 void link_test_print_bytes(FILE* file, const uint8_t* bytes, uint64_t begin, uint64_t end);
 #endif
 
 #define BUSTER_DEBUG_TEST_BYTES (1u << 20)
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_BACKEND
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK
 static bool debug_test_native_write(const char* object_path, const char* executable_path, const DebugUnit* unit, const DebugOutput* output);
 #endif
 #if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK
@@ -37,7 +37,7 @@ static bool debug_test_same_debug(const char* a, const char* b);
 #define BUSTER_DEBUG_TEST_OBJECT_GNU_LD 2
 #define BUSTER_DEBUG_TEST_OBJECT_LLD 3
 #endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_BACKEND
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK
 static uint64_t debug_test_leb(const uint8_t* bytes, uint64_t size, uint64_t* position, bool sign, bool* valid)
 {
     uint64_t value = 0;
@@ -171,7 +171,7 @@ static bool debug_test_random_rows(void)
     return valid;
 }
 #endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_BACKEND
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK
 static DebugOutput debug_test_output(uint8_t* bytes, uint32_t* addresses, uint32_t capacity)
 {
     DebugOutput result = {
@@ -186,7 +186,7 @@ static DebugOutput debug_test_output(uint8_t* bytes, uint32_t* addresses, uint32
     return result;
 }
 #endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_BACKEND
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK
 // Walk the line machine independently, taking the special-opcode parameters from the section's header.
 static bool debug_test_decode(const DebugUnit* unit, const DebugOutput* output, const uint64_t* addresses)
 {
@@ -744,7 +744,7 @@ static bool debug_test_guards(void)
     return valid;
 }
 #endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_BACKEND
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK
 static bool debug_test_write_file(const char* path, const void* bytes, uint64_t size)
 {
     FILE* file = fopen(path, "wb");
@@ -757,7 +757,7 @@ static bool debug_test_write_file(const char* path, const void* bytes, uint64_t 
     return result;
 }
 #endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_BACKEND || BUSTER_UNIT == BUSTER_UNIT_CHECKER
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK
 static bool debug_test_frame(const char* output, const char* frame, const char* function, const char* location)
 {
     const char* start = output != 0 ? strstr(output, frame) : 0;
@@ -768,7 +768,7 @@ static bool debug_test_frame(const char* output, const char* frame, const char* 
     return end != 0 && name != 0 && name < end && source != 0 && source < end && !(*after >= '0' && *after <= '9');
 }
 #endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_BACKEND
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK
 static bool debug_test_profile(const char* output)
 {
     bool found = false;

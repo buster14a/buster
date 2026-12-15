@@ -1,2 +1,0 @@
-#warning /* comment */ x   	
-#error '

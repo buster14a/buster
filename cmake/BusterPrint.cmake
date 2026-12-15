@@ -13,8 +13,6 @@
 #                    -Isrc relative to the source directory, as a command run from there takes them
 #   sanitizer-flags  a sanitizer build's optimization, debug information, sanitizer flags and link mode, and nothing
 #                    for an uninstrumented build
-#   assembly-flags   a lexer variant's assembly's arguments (build.sh lexer-variant-assembly): -g, the flags and the
-#                    configuration's optimization
 #   variant          the name of the build tree for these settings (build/cmake/NAME)
 #   host-flags       the host target's flags: -march=BUSTER_HOST_ARCH, or the explicit vector target's (`vector`)
 # The settings are build.sh's environment variables' values, an unset or empty one its default.
@@ -40,7 +38,7 @@ elseif(BUSTER_PRINT STREQUAL "host-flags")
     set(arguments ${buster_host_flags})
 elseif(BUSTER_PRINT STREQUAL "sources")
     set(arguments ${BUSTER_SOURCES})
-elseif(BUSTER_PRINT MATCHES "^(compile|sanitizer|assembly)-flags$")
+elseif(BUSTER_PRINT MATCHES "^(compile|sanitizer)-flags$")
     if(NOT DEFINED BUSTER_C_COMPILER)
         message(FATAL_ERROR "BusterPrint.cmake: BUSTER_C_COMPILER is required")
     endif()
@@ -55,13 +53,11 @@ elseif(BUSTER_PRINT MATCHES "^(compile|sanitizer|assembly)-flags$")
     endif()
     if(BUSTER_PRINT STREQUAL "compile-flags")
         set(arguments ${buster_debug} ${buster_flags} ${buster_optimization} ${buster_defines})
-    elseif(BUSTER_PRINT STREQUAL "assembly-flags")
-        set(arguments -g ${buster_flags} ${buster_optimization})
     elseif(buster_sanitizer_flags)
         set(arguments ${buster_optimization} ${buster_debug} ${buster_sanitizer_flags} ${buster_link_mode})
     endif()
 else()
-    message(FATAL_ERROR "BusterPrint.cmake: BUSTER_PRINT must be variant, host-flags, sources, compile-flags, sanitizer-flags or assembly-flags")
+    message(FATAL_ERROR "BusterPrint.cmake: BUSTER_PRINT must be variant, host-flags, sources, compile-flags or sanitizer-flags")
 endif()
 
 set(text "")

@@ -18,6 +18,12 @@ paths (their scalar twins went in #2924), the consumers, the tests (whose oracle
 processor), the covered subset and how to add a form, and the 9700X's
 measurements.
 
+Its consumers other than the assembler (Tier 0, Tier 1's selector, the
+allocator, the scheduler and the unwind analyzer) were deleted with the C
+compile path in #5156, and so were their tests (`test-tier0`, the checker's
+folds section, `test-x86-intrinsics`) and `benchmark-backend-source`; what this
+document says of them is their record.
+
 ## What is where
 
 - `x86_semantics.c`: the effects (`X86Effects`, `BUSTER_X86_EFFECT_ROWS`,
@@ -314,9 +320,9 @@ value needs a register, or isn't a value of the width.
     too.
 
   inc and dec are smaller and run as fast on the 9700X (below), but whether
-  they cost more is the target's, so the caller turns them on: Tier 0 asks
-  for them where the Zen 5 model's observations of them cost no more than add's
-  and sub's with an imm8 (#181, `tier0_inc_dec`; `x86-zen5.md`'s "inc and dec
+  they cost more is the target's, so the caller turns them on: Tier 0 asked
+  for them, until #5156 deleted it, where the Zen 5 model's observations of them cost no more than add's
+  and sub's with an imm8 (#181; [x86-zen5.md](https://github.com/buster14a/buster/blob/8943d389662ccffbc61e7ff01b5182a67ba7f216/docs/x86-zen5.md)'s "inc and dec
   against add and sub", before a conditional branch too), which they don't.
 
 A substitution's conditions aren't written by hand. Each candidate of another
@@ -447,53 +453,27 @@ masked loads and stores, so nothing past either array is touched.
 
 ## The consumers
 
-Each consumer reads the tables rather than keeping a copy of their rules:
+Each consumer reads the tables rather than keeping a copy of their rules. The
+one on `main` is **the assembler's matcher** (#222, `x86_match.c`), which takes
+value immediates by the shared rule (above).
 
-- **Tier 0** (#136, `tier0.c`) marks each template record with an immediate a
-  request and chooses all of a function's at once (`x86_choose_forms`), with the flags its template reads live. The
-  records its emitter writes with a computed constant (the frame's reservation
-  and release, its realignment, `ALLOCA`'s rounding, a vector constant's words)
-  take their imm8 or imm32 form by `x86_immediate_encodes`. Every record it
-  emits has a covered form, an X86 entry's too: `test-tier0` checks it on every
-  program it compiles (the x87's, the 128-bit integers', the vectors' and the
-  deep values' too). `tier0_operation_form_valid` asks the tables which VEX and
-  EVEX forms a row may have (#760): a covered one whose effects name no register
-  its syntax doesn't, neither implicit registers (mulx's rdx) nor vzeroupper's
-  every vector register; an uncovered form's conservative record has both
-  (vzeroall, vmaskmovdqu, the string compares). `tier0_initialize` builds the
-  tables where they aren't built, so that a caller of Tier 0 alone (a test of
-  its rows) reads them too. The legacy forms the x86
-  builtins take (`tier0_operation_legacy_forms`, #148) stay a list of their own:
-  most aren't covered (the shadow stack's, RDRAND, the FS and GS bases' writes,
-  WBINVD, INVPCID), and the harness can't run many of them.
-- **Tier 1's selector** (#141, `tier1_select.c`) chooses its immediates' forms
-  by the rows, a function's requests 32 at a time through `x86_choose_forms`,
-  and every record it emits
-  has a covered form, which its tests check; the scheduler (#172,
-  `tier1_schedule.c`) builds its dependency graph from the resolved effects.
-- **The unwind tables' analyzer** (`unwind_tier0.c`) refuses a function with an
-  uncovered form, which every Tier 0 function with long doubles, 128-bit
-  integers or vectors had; their forms are covered now, so only the analyzer's
-  own frame rules decide. (The C driver reads the frame Tier 0 publishes
-  instead, `unwind_tier0_frame`.)
-- **The assembler's matcher** (#222, `x86_match.c`) takes value immediates by
-  the shared rule (above), and so does C's inline assembly, which matches its
-  templates' instructions through it.
+Until #5156 deleted the C compile path, the others were:
 
-**Where Tier 0 folds loads.** It folds a local's home (a register or a frame
-slot) into the entry that uses it, and `x = x op v` into one read-modify-write;
-it folds no load through a pointer, and every fold takes entries next to each
-other. test-checker's folds section (`c_check_program_folds_test.c`) checks
-this through the C driver's lowering, from Tier 0's records and their resolved
-effects: a volatile object read as often as the source reads it (twice for
-`g + g`, once for a value used twice), a volatile increment one read and one
-write, a load through a pointer kept on its side of a store through it, and an
-atomic increment written by a locked form in its helper. A program whose locals'
-homes are read and written through pointers to them between their uses runs
-natively against clang. Folding loads through pointers is Tier 1's (#141): its
-selector folds a load into its only consumer in its block past nodes that
-neither write memory, call nor access a volatile object, and past none that do
-(`docs/tier1-selection.md`).
+- **Tier 0** (#136), which marked each template record with an immediate a
+  request and chose all of a function's at once (`x86_choose_forms`), took its
+  computed constants' imm8 or imm32 forms by `x86_immediate_encodes`, asked
+  the tables which VEX and EVEX forms an X86 row may have (#760), and whose
+  `test-tier0` checked that every record it emitted had a covered form;
+- **Tier 1's selector** (#141), which chose its immediates' forms 32 requests
+  at a time, and its scheduler (#172), which built its dependency graph from
+  the resolved effects;
+- **the unwind tables' analyzer**, which refused a function with an uncovered
+  form;
+- **C's inline assembly**, which matched its templates' instructions through
+  the assembler's matcher.
+
+The C path's load folding (Tier 0's of a local's home, Tier 1's through
+pointers) and its checks (the checker's folds section) went with it.
 
 ## Tests
 
@@ -654,15 +634,13 @@ Mutations of the tables, each built and run once, are caught. Among them:
   fldz); fst, fstp, fist and fistp; fadd, fsub, fsubr, fmul, fdiv and fdivr in
   each of their five shapes; fchs and fabs; fcmovcc of the 8 conditions; fcomi,
   fcomip, fucomi and fucomip; fldcw and fnstcw.
-- **VEX and EVEX**, the forms Tier 0's own vector code emits: vmovdqu (128 and
+- **VEX and EVEX**, the forms Tier 0's own vector code emitted: vmovdqu (128 and
   256 bits), vmovdqu64 (128, 256 and 512), EVEX's vmovd and vmovq (between an
   XMM register and a general one or memory, the narrow vectors' loads and
   stores), vpxord (each width, and its broadcasts) and vzeroupper.
-- **The front end's X86 rows** (#760: every VEX and EVEX form the rows of
-  `c_check_program_x86.c`, `c_check_program_vectors.c`,
-  `c_check_program_vector_builtins.c` and the lowering's own
-  (`c_check_program_lower.c`) may have, 1,321 of their 1,404 forms, and
-  test-tier0's vector check's), with their families' other widths, broadcasts and rounding forms,
+- **The C front end's X86 rows** (#760, deleted with it in #5156: every VEX
+  and EVEX form its X86, vector and vector-builtin rows and the lowering's own
+  could have, 1,321 of their 1,404 forms, and test-tier0's vector check's), with their families' other widths, broadcasts and rounding forms,
   VEX and EVEX:
   - the moves: vmovups, vmovupd, vmovaps, vmovapd, vmovdqa32, vmovdqa64,
     vmovdqu8, vmovdqu16 and vmovdqu32, vlddqu, vmovss, vmovsd and vmovsh,
@@ -774,7 +752,7 @@ Mutations of the tables, each built and run once, are caught. Among them:
     (enqcmd and enqcmds) and MSRs (urdmsr, uwrmsr), each but ptwrite and xtest
     with FAULT, since the processor's or the system's state may fault them, and
     xtest's, testui's and enqcmd's flags;
-  - the leaves' (`c_builtin_x86_helpers.c`): Key Locker's aesenc128kl to
+  - the leaves' (the C path's builtin helpers, deleted in #5156): Key Locker's aesenc128kl to
     aesdec256kl as crypto operations of their register and the handle's memory
     (48 bytes, or 64, the row's width, which the form table doesn't give), and
     their wide forms with `IMPLICIT_VECTORS`, each defining every status flag (ZF
@@ -801,8 +779,8 @@ rule, unexecuted. AVX512VP2INTERSECT's and AVX-VNNI's run on the 9700X alone.
 XOP's, AVX-NE-CONVERT's, AVX10.2's, SHA512's, SM3's, SM4's, MOVRS's and
 AVX512-BMM's run on no host the tests have (Zen 5 has none of them), nor does
 the table classify them, nor the system instructions' and the leaves':
-`test-x86-intrinsics` compares the compiler's code of their intrinsics with
-clang's instead (`x86_intrinsics_test.c`).
+`test-x86-intrinsics` compared the C compiler's code of their intrinsics with
+clang's instead, until #5156 deleted it.
 
 ## Adding a form
 
@@ -864,12 +842,12 @@ twin's x87 and vzeroupper resources from a table, measured below as a variant.
   record to the twin. The twin takes 72.43 cycles against 46.86, walking three
   roles and checking the opmask roles, `/is4` operands, VEX gathers and merges
   for every record, and the opmask column (`x86_instructions_effects_opmasks`)
-  8.89. The default compile runs neither: their consumers, the Tier 1
-  scheduler and the unwind analyzer, are opt-in. The benchmark's records are
+  8.89. The default compile ran neither: their consumers, the Tier 1
+  scheduler and the unwind analyzer, were opt-in (both deleted in #5156). The benchmark's records are
   legacy forms almost all, so this is their cost, not vector code's;
 - #180's table takes 795 cycles to build, against 707, classifying 3,463
   forms from 1,675;
-- `-c` of the frozen `sqlite3.c` writes the same object, with 281,969
+- `-c` of the frozen `sqlite3.c` wrote the same object, with 281,969
   instructions more (+0.021%; `tiny.c`'s two functions take 314,928 more: the
   initialization's fixed cost) and 0.58% more cycles (rounds +0.23% to
   +0.70%), which no placement comparison attributes.
@@ -938,16 +916,17 @@ more of the benchmark's records whole than main (99.0% against 98.4%), with
 their x87 state, vzeroupper's registers and three-operand zero idioms, in fewer
 cycles: the lookup by form number serves it too.
 
-**On real functions** (`benchmark-backend-source` on the frozen `sqlite3.c`,
-whose 2,602 functions make 396,872 typed entries): Tier 0 asks the choice 71,198
-times, 0.179 requests per entry, and the choice takes 1.79 cycles per entry
+**On real functions** (`benchmark-backend-source`, deleted in #5156, on the
+frozen `sqlite3.c`, whose 2,602 functions made 396,872 typed entries): Tier 0
+asked the choice 71,198 times, 0.179 requests per entry, and the choice took
+1.79 cycles per entry
 (10 per request, a function's 27 at a time from the copies that
 `Tier0Function.choice_requests` keeps), 1.50 after 200 ms of its scalar twin,
 which takes 7.70. Of the requests, 3.3% kept their template's form, 44.0% took
 another encoding of the instruction and 52.7% another instruction (xor for
 mov 0, test r, r for cmp r, 0, a narrower test): their records' 450,190 bytes
 became 234,542, 15% of the code the functions would make with each template's
-widest form (`docs/tier0.md`).
+widest form ([tier0.md](https://github.com/buster14a/buster/blob/8943d389662ccffbc61e7ff01b5182a67ba7f216/docs/tier0.md)).
 
 **The upper-lane read** (the read of the vector registers a legacy SSE form
 writes, from #239's review) costs about 2% of the effects loop. Cycles per
@@ -1018,16 +997,15 @@ the table compares the second ones. The instructions and cycles are one
 
 ## Next steps
 
-- **The X86 rows' legacy forms** (`tier0_operation_legacy_forms`, #148): most
-  are uncovered (the shadow stack's, RDRAND and RDSEED, the FS and GS bases'
-  writes, the cache flushes, WBINVD, INVPCID), so a record of them reads and
-  writes everything; the deterministic user-mode ones (CRC32, SHA, the
-  non-temporal and direct stores, EXTRQ and INSERTQ) can get rows the harness
-  runs. The extensions' system instructions have rows no harness runs, whose
-  code `test-x86-intrinsics` compares with clang's.
+- **The legacy forms the C path's X86 rows took** (#148): most are uncovered
+  (the shadow stack's, RDRAND and RDSEED, the FS and GS bases' writes, the
+  cache flushes, WBINVD, INVPCID), so a record of them reads and writes
+  everything; the deterministic user-mode ones (CRC32, SHA, the non-temporal
+  and direct stores, EXTRQ and INSERTQ) can get rows the harness runs. The
+  extensions' system instructions have rows no harness runs.
 - **A consumer of the opmask column:** a scheduler of records with opmask
-  registers takes `x86_instructions_effects_opmasks`; Tier 1 has none yet
-  (#748 brings its vector masks).
+  registers takes `x86_instructions_effects_opmasks`; none exists on `main`
+  since #5156 deleted Tier 1.
 - **#181:** key its latencies by the same forms.
 
 ## Boundary audit #298

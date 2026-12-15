@@ -10,6 +10,14 @@
 // foreign_driver_test_link_traced's, which stops a link at its exit.
 #include <sys/ptrace.h>
 
+// Whether this executable is linked statically (BUSTER_HOST_STATIC, cmake/BusterSettings.cmake): then nothing is
+// preloaded into it, and the tests that count its threads read the lanes' own count alone (lane_threads_report).
+#if defined(BUSTER_HOST_STATIC) && BUSTER_HOST_STATIC
+#define BUSTER_HOST_STATIC_EXECUTABLE 1
+#else
+#define BUSTER_HOST_STATIC_EXECUTABLE 0
+#endif
+
 #define BUSTER_FOREIGN_DRIVER_TEST_ARGUMENTS 64
 
 typedef enum ForeignDriverTestFixture
@@ -48,6 +56,11 @@ typedef enum ForeignDriverTestFixture
     FOREIGN_DRIVER_TEST_SCRIPT_CONST,
     FOREIGN_DRIVER_TEST_SCRIPT_EXT,
     FOREIGN_DRIVER_TEST_SCRIPT_EXPORTS,
+    FOREIGN_DRIVER_TEST_TAB_BEGIN,
+    FOREIGN_DRIVER_TEST_TAB_MID,
+    FOREIGN_DRIVER_TEST_TAB_END,
+    FOREIGN_DRIVER_TEST_TAB_MAIN,
+    FOREIGN_DRIVER_TEST_PROPERTY_CET,
     FOREIGN_DRIVER_TEST_BIGALIGN,
     FOREIGN_DRIVER_TEST_SYMVER_DEF,
     FOREIGN_DRIVER_TEST_AWX,
@@ -134,6 +147,40 @@ static const ForeignDriverTestSource foreign_driver_test_sources[FOREIGN_DRIVER_
         .text = ".data\n.globl exported_one\n.type exported_one,@object\nexported_one:\n.quad 1\n.size exported_one,8\n"
                 ".globl hidden_two\n.type hidden_two,@object\nhidden_two:\n.quad 2\n.size hidden_two,8\n"
                 ".globl other_three\n.type other_three,@object\nother_three:\n.quad 3\n.size other_three,8\n"
+                ".section .note.GNU-stack,\"\",@progbits\n",
+    },
+    // A begin/end-marker table in a custom section (#5049): link order must keep the markers bracketing
+    // the middle object's entries, or the iteration in TAB_MAIN sees an empty or partial table.
+    [FOREIGN_DRIVER_TEST_TAB_BEGIN] = {
+        .name = "fdriver_tab_begin",
+        .text = ".section mytab,\"aw\",@progbits\n.globl tab_begin\ntab_begin:\n",
+    },
+    [FOREIGN_DRIVER_TEST_TAB_MID] = {
+        .name = "fdriver_tab_mid",
+        .text = ".section mytab,\"aw\",@progbits\n.quad 20\n.quad 22\n",
+    },
+    [FOREIGN_DRIVER_TEST_TAB_END] = {
+        .name = "fdriver_tab_end",
+        .text = ".section mytab,\"aw\",@progbits\n.globl tab_end\ntab_end:\n",
+    },
+    [FOREIGN_DRIVER_TEST_TAB_MAIN] = {
+        .name = "fdriver_tab_main",
+        .text = ".section .text.start,\"ax\",@progbits\n.globl _start\n.type _start,@function\n_start:\n"
+                "lea tab_begin(%rip),%rsi\nlea tab_end(%rip),%rdi\nxor %ecx,%ecx\nxor %edx,%edx\n"
+                "1:\ncmp %rdi,%rsi\njae 2f\nadd (%rsi),%rdx\nadd $8,%rsi\ninc %ecx\njmp 1b\n"
+                "2:\ncmp $2,%ecx\njne 3f\ncmp $42,%rdx\njne 3f\nmov $42,%edi\njmp 4f\n"
+                "3:\nmov $19,%edi\n4:\nmov $60,%eax\nsyscall\n.size _start,.-_start\n"
+                ".section .note.GNU-stack,\"\",@progbits\n",
+    },
+    // A CET property note (#5024): FEATURE_1_AND (IBT|SHSTK), ISA_1_NEEDED (all levels), FEATURE_1_USED.
+    [FOREIGN_DRIVER_TEST_PROPERTY_CET] = {
+        .name = "fdriver_property_cet",
+        .text = ".section .note.gnu.property,\"a\",@note\n.long 4\n.long 48\n.long 5\n.ascii \"GNU\\0\"\n"
+                ".long 0xc0000002\n.long 4\n.long 3\n.long 0\n"
+                ".long 0xc0008002\n.long 4\n.long 15\n.long 0\n"
+                ".long 0xc0010001\n.long 4\n.long 1\n.long 0\n.p2align 3\n"
+                ".section .text.start,\"ax\",@progbits\n.globl _start\n.type _start,@function\n_start:\n"
+                "mov $42,%edi\nmov $60,%eax\nsyscall\n.size _start,.-_start\n"
                 ".section .note.GNU-stack,\"\",@progbits\n",
     },
     // Sections aligned past a page (#5029): _start exits 42 iff big_data is 64 KiB-aligned and big_bss
@@ -4037,6 +4084,84 @@ static bool foreign_driver_test_dynamic_exported(String8 bytes, const char* name
     return result;
 }
 
+// The output's .note.gnu.property (#5024): whether the section exists, how many NT_GNU_PROPERTY_TYPE_0
+// notes it holds, the FEATURE_1_AND and ISA_1_NEEDED values (0 when absent), and PT_GNU_PROPERTY's presence.
+static void foreign_driver_test_gnu_property(String8 bytes, bool* has_section, uint32_t* notes, uint32_t* feature1_and, uint32_t* isa_needed,
+                                             bool* has_segment)
+{
+    *has_section = false;
+    *notes = 0;
+    *feature1_and = 0;
+    *isa_needed = 0;
+    *has_segment = false;
+    ExecutableTestImage image = executable_test_image_of(bytes, ET_EXEC);
+    if (!image.valid)
+    {
+        image = executable_test_image_of(bytes, ET_DYN);
+    }
+    const Elf64_Shdr* section = image.valid ? executable_test_section(&image, ".note.gnu.property") : 0;
+    if (section != 0 && section->sh_offset + section->sh_size <= bytes.length)
+    {
+        *has_section = true;
+        uint64_t at = section->sh_offset;
+        const uint64_t end = at + section->sh_size;
+        while (at + sizeof(Elf64_Nhdr) <= end)
+        {
+            Elf64_Nhdr note;
+            memcpy(&note, bytes.pointer + at, sizeof(note));
+            const uint64_t name_at = at + sizeof(Elf64_Nhdr);
+            const uint64_t desc_at = name_at + ((note.n_namesz + 3ull) & ~3ull);
+            const uint64_t next = desc_at + ((note.n_descsz + 3ull) & ~3ull);
+            if (next <= at || next > end)
+            {
+                break;
+            }
+            if (note.n_type == NT_GNU_PROPERTY_TYPE_0 && note.n_namesz == 4 && memcmp(bytes.pointer + name_at, "GNU", 4) == 0)
+            {
+                *notes += 1;
+                uint64_t entry = desc_at;
+                const uint64_t desc_end = desc_at + note.n_descsz;
+                while (entry + 8 <= desc_end)
+                {
+                    uint32_t type = 0;
+                    uint32_t datasz = 0;
+                    memcpy(&type, bytes.pointer + entry, 4);
+                    memcpy(&datasz, bytes.pointer + entry + 4, 4);
+                    if (datasz == 4 && entry + 12 <= desc_end)
+                    {
+                        uint32_t value = 0;
+                        memcpy(&value, bytes.pointer + entry + 8, 4);
+                        if (type == 0xc0000002u)
+                        {
+                            *feature1_and = value;
+                        }
+                        else if (type == 0xc0008002u)
+                        {
+                            *isa_needed = value;
+                        }
+                    }
+                    entry += 8 + ((datasz + 7ull) & ~7ull);
+                }
+            }
+            at = next;
+        }
+    }
+    Elf64_Ehdr header;
+    if (bytes.pointer != 0 && bytes.length >= sizeof(header))
+    {
+        memcpy(&header, bytes.pointer, sizeof(header));
+        if (memcmp(header.e_ident, ELFMAG, SELFMAG) == 0 && header.e_phoff + (uint64_t)header.e_phnum * sizeof(Elf64_Phdr) <= bytes.length)
+        {
+            for (uint32_t p = 0; p < header.e_phnum; p += 1)
+            {
+                Elf64_Phdr program;
+                memcpy(&program, bytes.pointer + header.e_phoff + (uint64_t)p * sizeof(program), sizeof(program));
+                *has_segment = *has_segment || program.p_type == PT_GNU_PROPERTY;
+            }
+        }
+    }
+}
+
 // --dynamic-list exports its defined names in a dynamic executable's and a static PIE's .dynsym (QEMU's plugin
 // symbols, #4955), ignoring names the link doesn't define; -E/--export-dynamic exports every defined global
 // (#4973); a version node's name or an unreadable file is refused
@@ -4166,6 +4291,63 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
         };
         const String8 bytes = foreign_driver_test_invoke(tally, directory, "export_dynamic_static_pie", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
         foreign_test_expect(tally, foreign_driver_test_dynamic_exported(bytes, "driver_pick"), "a static PIE's --export-dynamic exports too", "export_dynamic_static_pie");
+    }
+    {
+        // -z nodelete/nodlopen/initfirst/interpose/origin set DT_FLAGS_1 bits (#5034), norelro drops PT_GNU_RELRO,
+        // lazy is the default -z binds against (last wins), and the diagnostics-only options pass without effect.
+        char* arguments[] = {
+            (char*)"-pie",
+            (char*)"-dynamic-linker",
+            interpreter.pointer,
+            (char*)"-z",
+            (char*)"nodelete",
+            (char*)"-z",
+            (char*)"initfirst",
+            (char*)"--verbose",
+            (char*)"--trace",
+            (char*)"-nostdlib",
+            files->objects[FOREIGN_DRIVER_TEST_START],
+        };
+        const String8 linked = foreign_driver_test_invoke(tally, directory, "z_flags1", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+        uint64_t flags1 = 0;
+        {
+            const ExecutableTestImage image = executable_test_image_of(linked, ET_DYN);
+            const Elf64_Shdr* const dynamic_section = image.valid ? executable_test_section(&image, ".dynamic") : 0;
+            for (uint64_t i = 0; dynamic_section != 0 && i < dynamic_section->sh_size / sizeof(Elf64_Dyn); i += 1)
+            {
+                const Elf64_Dyn* const entry = (const Elf64_Dyn*)(linked.pointer + dynamic_section->sh_offset) + i;
+                flags1 = entry->d_tag == DT_FLAGS_1 ? entry->d_un.d_val : flags1;
+            }
+        }
+        foreign_test_expect(tally, (flags1 & 0x28) == 0x28, "-z nodelete and initfirst set DT_FLAGS_1 bits 0x8 and 0x20", "z_flags1");
+    }
+    {
+        char* arguments[] = {
+            (char*)"-pie",
+            (char*)"-dynamic-linker",
+            interpreter.pointer,
+            (char*)"-z",
+            (char*)"norelro",
+            files->objects[FOREIGN_DRIVER_TEST_START],
+        };
+        const String8 linked = foreign_driver_test_invoke(tally, directory, "z_norelro", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+        const ExecutableTestImage image = executable_test_image_of(linked, ET_DYN);
+        foreign_test_expect(tally, image.valid && executable_test_segment(&image, PT_GNU_RELRO) == 0, "-z norelro emits no PT_GNU_RELRO", "z_norelro");
+    }
+    {
+        char* missing[] = {
+            files->objects[FOREIGN_DRIVER_TEST_START],
+            (char*)"--require-defined=nosuch_symbol",
+        };
+        const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "require_missing", missing, BUSTER_ARRAY_LENGTH(missing), arena);
+        foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "required symbol `nosuch_symbol' not defined"),
+                            "--require-defined names the missing symbol, as GNU ld", diagnostic.pointer);
+        char* present[] = {
+            files->objects[FOREIGN_DRIVER_TEST_START],
+            (char*)"--require-defined",
+            (char*)"_start",
+        };
+        foreign_driver_test_invoke(tally, directory, "require_present", "-o", present, BUSTER_ARRAY_LENGTH(present), true, 42, arena);
     }
     {
         // Pattern semantics (#5038): *, brackets, extern "C", quoted names, exact-over-wildcard precedence.
@@ -4531,6 +4713,38 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
         }
     }
     {
+        // The merged .note.gnu.property (#5024): a CET object alone keeps FEATURE_1_AND and gains a
+        // PT_GNU_PROPERTY segment; adding the plain START object (no note) clears FEATURE_1_AND to
+        // absence while ISA_1_NEEDED stays, still one note; START alone carries no property at all.
+        char* cet_arguments[] = {
+            (char*)"-static",
+            files->objects[FOREIGN_DRIVER_TEST_PROPERTY_CET],
+        };
+        const String8 cet_bytes = foreign_driver_test_invoke(tally, directory, "property_cet", "-o", cet_arguments, BUSTER_ARRAY_LENGTH(cet_arguments), true, 42, arena);
+        bool has_section = false;
+        bool has_segment = false;
+        uint32_t notes = 0;
+        uint32_t feature1_and = 0;
+        uint32_t isa_needed = 0;
+        foreign_driver_test_gnu_property(cet_bytes, &has_section, &notes, &feature1_and, &isa_needed, &has_segment);
+        foreign_test_expect(tally, has_section && notes == 1 && feature1_and == 3 && isa_needed == 15 && has_segment,
+                            "a CET object's property merges into one note with its segment", "property_cet");
+        char* mixed_arguments[] = {
+            (char*)"-static",
+            files->objects[FOREIGN_DRIVER_TEST_PROPERTY_CET],
+            files->objects[FOREIGN_DRIVER_TEST_FIRST],
+        };
+        const String8 mixed_bytes = foreign_driver_test_invoke(tally, directory, "property_mixed", "-o", mixed_arguments, BUSTER_ARRAY_LENGTH(mixed_arguments), true, 42, arena);
+        foreign_driver_test_gnu_property(mixed_bytes, &has_section, &notes, &feature1_and, &isa_needed, &has_segment);
+        foreign_test_expect(tally, has_section && notes == 1 && feature1_and == 0 && isa_needed == 15 && has_segment,
+                            "a plain object clears FEATURE_1_AND while ISA_1_NEEDED stays", "property_mixed");
+        char* plain_arguments[] = {
+            (char*)"-static",
+            files->objects[FOREIGN_DRIVER_TEST_START],
+        };
+        const String8 plain_bytes = foreign_driver_test_invoke(tally, directory, "property_plain", "-o", plain_arguments, BUSTER_ARRAY_LENGTH(plain_arguments), true, 42, arena);
+        foreign_driver_test_gnu_property(plain_bytes, &has_section, &notes, &feature1_and, &isa_needed, &has_segment);
+        foreign_test_expect(tally, !has_section && notes == 0 && !has_segment, "no property note means no property section or segment", "property_plain");
         // Sections aligned past a page link at their alignment (#5029): 42 only if both land.
         char* arguments[] = {
             (char*)"-static",
@@ -4616,6 +4830,18 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                                          foreign_driver_test_contains(map, "fdriver_first") && foreign_driver_test_contains(map, "Cross Reference Table") &&
                                          foreign_driver_test_contains(map, "driver_pick"),
                             "the map file carries sections, inputs and the cref table", map.pointer);
+    }
+    {
+        // Input sections keep link order in a foreign link (#5049): the begin/end markers bracket the
+        // middle object's two entries, so the iteration sums 42 over 2 entries.
+        char* arguments[] = {
+            (char*)"-static",
+            files->objects[FOREIGN_DRIVER_TEST_TAB_MAIN],
+            files->objects[FOREIGN_DRIVER_TEST_TAB_BEGIN],
+            files->objects[FOREIGN_DRIVER_TEST_TAB_MID],
+            files->objects[FOREIGN_DRIVER_TEST_TAB_END],
+        };
+        foreign_driver_test_invoke(tally, directory, "link_order_table", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
     }
     {
         // A writable+executable section is refused naming the section and its input (#5022), never

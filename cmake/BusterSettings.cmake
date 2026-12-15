@@ -79,47 +79,21 @@ endfunction()
 set(BUSTER_SOURCES
     src/buster/compiler/main.c
     src/buster/compiler/main_unit_x86.c
-    src/buster/compiler/main_unit_frontend.c
     src/buster/compiler/main_unit_assembler.c
     src/buster/compiler/main_unit_link.c
     src/buster/compiler/main_unit_executable.c
     src/buster/compiler/main_unit_dynamic.c
-    src/buster/compiler/main_unit_types.c
-    src/buster/compiler/main_unit_checker.c
-    src/buster/compiler/main_unit_check_builtins.c
-    src/buster/compiler/main_unit_backend.c
-    src/buster/compiler/c_tape.c
-    src/buster/compiler/c_tape_g.c
-    src/buster/compiler/c_tape_r.c
-    src/buster/compiler/c_tape_w.c
-    src/buster/compiler/c_tape_wr.c
-    src/buster/compiler/c_tape_rg.c
-    src/buster/compiler/c_tape_stream.c
-    src/buster/compiler/c_lexer_benchmark.c
     src/buster/compiler/x86_64_encoder_benchmark.c
     src/buster/compiler/lane_benchmark.c
-    src/buster/compiler/dataflow_benchmark.c
-    src/buster/compiler/dominators_benchmark.c
     src/buster/compiler/object_writer_benchmark.c
     src/buster/compiler/executable_benchmark.c
     src/buster/compiler/import_benchmark.c
     src/buster/compiler/branch_sizing_benchmark.c
-    src/buster/compiler/c_refine_benchmark.c
-    src/buster/compiler/c_preprocessor_benchmark.c
-    src/buster/compiler/c_files_benchmark.c
-    src/buster/compiler/c_parser_benchmark.c
-    src/buster/compiler/c_types_benchmark.c
-    src/buster/compiler/c_builtin_benchmark.c
-    src/buster/compiler/c_checker_benchmark.c
-    src/buster/compiler/calling_convention_benchmark.c
     src/buster/compiler/link_benchmark.c
     src/buster/compiler/foreign_benchmark.c
     src/buster/compiler/floors_benchmark.c
     src/buster/compiler/x86_64_disassembler_benchmark.c
-    src/buster/compiler/x86_semantics_benchmark.c
-    src/buster/compiler/tier0_benchmark.c
-    src/buster/compiler/emission_metadata_test.c
-    src/buster/compiler/c_check_target_feature_emission_test.c)
+    src/buster/compiler/x86_semantics_benchmark.c)
 
 # The order a clean build starts the compiles in, each source's file name once, the longest first by their times on
 # the 9700X (#270): one compile per core at a time (build.sh's --jobs), so a long one that started late would make the
@@ -127,16 +101,10 @@ set(BUSTER_SOURCES
 # its log has no times for them yet; with times (Ninja 1.12 and later), it starts the longest path first itself. A new
 # source goes where its time puts it.
 set(BUSTER_COMPILE_ORDER
-    main_unit_checker.c main_unit_backend.c main_unit_frontend.c main_unit_executable.c main_unit_dynamic.c
-    main_unit_link.c c_parser_benchmark.c main.c main_unit_x86.c main_unit_types.c main_unit_check_builtins.c
-    c_tape.c c_tape_g.c c_tape_r.c c_tape_w.c c_tape_wr.c c_tape_rg.c c_tape_stream.c c_files_benchmark.c c_preprocessor_benchmark.c link_benchmark.c executable_benchmark.c
-    main_unit_assembler.c foreign_benchmark.c tier0_benchmark.c x86_64_encoder_benchmark.c
-    c_refine_benchmark.c c_checker_benchmark.c import_benchmark.c
-    c_lexer_benchmark.c branch_sizing_benchmark.c object_writer_benchmark.c x86_64_disassembler_benchmark.c
-    calling_convention_benchmark.c x86_semantics_benchmark.c
-    c_types_benchmark.c dominators_benchmark.c lane_benchmark.c
-    floors_benchmark.c dataflow_benchmark.c c_builtin_benchmark.c emission_metadata_test.c
-    c_check_target_feature_emission_test.c)
+    main_unit_executable.c main_unit_dynamic.c main_unit_link.c main.c main_unit_x86.c
+    link_benchmark.c executable_benchmark.c main_unit_assembler.c foreign_benchmark.c x86_64_encoder_benchmark.c
+    import_benchmark.c branch_sizing_benchmark.c object_writer_benchmark.c x86_64_disassembler_benchmark.c
+    x86_semantics_benchmark.c lane_benchmark.c floors_benchmark.c)
 
 # The sources' indices in BUSTER_SOURCES, in BUSTER_COMPILE_ORDER's order, into `output`. Fails, naming it, for two
 # sources of one file name, which the order couldn't tell apart, for a file that the order names twice or that isn't a
@@ -170,7 +138,7 @@ endfunction()
 
 # The settings, normalized, into buster_<setting> in the caller's scope, and the name of the build tree that keeps
 # them apart from the others (buster_variant): the host ISA, the baseline runtime, the sanitizer and its optimization,
-# fuzzing, debug information and PGO, each of which changes every unit's flags, and Release in parts, which changes
+# fuzzing and debug information, each of which changes every unit's flags, and Release in parts, which changes
 # the main.c units'. Runs nothing. Fails for a value no build takes, with the message the settings' checks have always
 # given.
 function(buster_settings_normalize)
@@ -238,44 +206,6 @@ function(buster_settings_normalize)
         buster_settings_fail("BUSTER_DEBUG_INFO must be 0 or 1")
     endif()
 
-    # BUSTER_PGO=1 builds the Release executable with a profile of its own compiles (#880; CMakeLists.txt's pgo
-    # targets): the production executable alone, so neither a sanitizer's nor the baseline runtime's, which leaves the
-    # profile's runtime out of the link.
-    set(pgo "${BUSTER_PGO}")
-    if(pgo STREQUAL "")
-        set(pgo 0)
-    endif()
-    set(pgo_train "${BUSTER_PGO_TRAIN}")
-    # BUSTER_PGO_CORPUS names the frozen corpus (tools/ci/fetch-corpus.sh), whose sqlite3.c trains the tape path's
-    # own profile (#3582).
-    set(pgo_corpus "${BUSTER_PGO_CORPUS}")
-    if(pgo STREQUAL "0")
-        if(NOT pgo_train STREQUAL "")
-            buster_settings_fail("BUSTER_PGO_TRAIN requires BUSTER_PGO=1")
-        endif()
-        if(NOT pgo_corpus STREQUAL "")
-            buster_settings_fail("BUSTER_PGO_CORPUS requires BUSTER_PGO=1")
-        endif()
-    elseif(pgo STREQUAL "1")
-        if(NOT sanitizer STREQUAL "none")
-            buster_settings_fail("BUSTER_PGO builds the production executable, not a sanitizer build")
-        endif()
-        if(NOT pgo_train STREQUAL "")
-            get_filename_component(pgo_train "${pgo_train}" REALPATH BASE_DIR "${BUSTER_SOURCE_DIR}")
-            if(NOT EXISTS "${pgo_train}" OR IS_DIRECTORY "${pgo_train}")
-                buster_settings_fail("BUSTER_PGO_TRAIN must name a file")
-            endif()
-        endif()
-        if(NOT pgo_corpus STREQUAL "")
-            get_filename_component(pgo_corpus "${pgo_corpus}" REALPATH BASE_DIR "${BUSTER_SOURCE_DIR}")
-            if(NOT EXISTS "${pgo_corpus}/sqlite/sqlite3.c" OR NOT IS_DIRECTORY "${pgo_corpus}/headers/usr/include")
-                buster_settings_fail("BUSTER_PGO_CORPUS must name a corpus tools/ci/fetch-corpus.sh wrote")
-            endif()
-        endif()
-    else()
-        buster_settings_fail("BUSTER_PGO must be 0 or 1")
-    endif()
-
     set(entry "")
     if(fuzz)
         if(sanitizer STREQUAL "thread")
@@ -305,7 +235,7 @@ function(buster_settings_normalize)
     # build's flags allow it and the tools are there (CMakeLists.txt checks them); 1 requires them; 0 never. Release
     # generates its two longest units' native code in parts after the ordinary O3 IR pipeline (a sanitizer build's too:
     # its module is instrumented by that pipeline, so the parts generate the single compile's code, #2639), and Develop
-    # splits its main.c units before the optimizer. Fuzzing, PGO and BUSTER_BUILD_DEFINES
+    # splits its main.c units before the optimizer. Fuzzing and BUSTER_BUILD_DEFINES
     # keep the single compile.
     set(parallel_codegen "${BUSTER_PARALLEL_CODEGEN}")
     if(parallel_codegen STREQUAL "")
@@ -319,9 +249,9 @@ function(buster_settings_normalize)
         set(parallel_codegen_required TRUE)
     endif()
     if(NOT parallel_codegen STREQUAL "0")
-        if(fuzz OR pgo OR defines)
+        if(fuzz OR defines)
             if(parallel_codegen_required)
-                buster_settings_fail("BUSTER_PARALLEL_CODEGEN=1 requires no fuzzing, PGO or BUSTER_BUILD_DEFINES")
+                buster_settings_fail("BUSTER_PARALLEL_CODEGEN=1 requires no fuzzing or BUSTER_BUILD_DEFINES")
             endif()
             set(parallel_codegen 0)
         else()
@@ -341,46 +271,7 @@ function(buster_settings_normalize)
         buster_settings_fail("BUSTER_RELEASE_PARTS must be 0 or 1")
     endif()
     if(release_parts AND (parallel_codegen STREQUAL "0" OR NOT sanitizer STREQUAL "none"))
-        buster_settings_fail("BUSTER_RELEASE_PARTS=1 requires the units in parts: BUSTER_PARALLEL_CODEGEN not 0, and no sanitizer, fuzzing, PGO or BUSTER_BUILD_DEFINES")
-    endif()
-
-    # The units Develop compiles with a previous stage of the compiler (#2630; docs/commands/build.md, "Self-built
-    # units"): none by default; `tests`, BUSTER_SELF_BUILT_TESTS's; or the file names of the units Develop builds,
-    # separated by spaces or commas, `tests` among them. Release and Debug stay clang's. A sanitizer tree's Develop
-    # compiles every unit instrumented, which the previous stage's objects wouldn't be, and a BUSTER_PGO tree has no
-    # Develop. BUSTER_SELF_COMPILER is the previous stage: an absolute path, or empty for the tree's own Release
-    # executable, which CMakeLists.txt names.
-    string(REGEX MATCHALL "[^ \t\r\n,]+" self_entries "${BUSTER_SELF_BUILT}")
-    set(self_names "")
-    foreach(source IN LISTS BUSTER_SOURCES)
-        get_filename_component(name "${source}" NAME)
-        list(APPEND self_names "${name}")
-    endforeach()
-    set(self_built "")
-    foreach(entry IN LISTS self_entries)
-        if(entry STREQUAL "tests")
-            list(APPEND self_built ${BUSTER_SELF_BUILT_TESTS})
-        elseif(NOT entry STREQUAL "none")
-            if(NOT entry IN_LIST self_names OR entry IN_LIST BUSTER_DEVELOP_ON_DEMAND)
-                buster_settings_fail("BUSTER_SELF_BUILT's ${entry} isn't `tests`, `none` or the file name of a unit Develop builds")
-            endif()
-            list(APPEND self_built "${entry}")
-        endif()
-    endforeach()
-    list(REMOVE_DUPLICATES self_built)
-    if(self_built AND (NOT sanitizer STREQUAL "none" OR fuzz OR pgo))
-        buster_settings_fail("BUSTER_SELF_BUILT builds Develop's units with the previous stage, which a sanitizer, fuzzing or BUSTER_PGO tree doesn't take")
-    endif()
-    set(self_compiler "${BUSTER_SELF_COMPILER}")
-    if(NOT self_compiler STREQUAL "")
-        buster_settings_plain("${self_compiler}" plain)
-        if(NOT self_compiler MATCHES "^/" OR NOT plain)
-            buster_settings_fail("BUSTER_SELF_COMPILER must be an absolute path without quotes, backslashes, newlines or semicolons")
-        endif()
-    endif()
-
-    if(NOT buster_sysroot STREQUAL "" AND (pgo OR self_built))
-        buster_settings_fail("BUSTER_SYSROOT does not support BUSTER_PGO or BUSTER_SELF_BUILT: these run target compilers during preparation")
+        buster_settings_fail("BUSTER_RELEASE_PARTS=1 requires the units in parts: BUSTER_PARALLEL_CODEGEN not 0, and no sanitizer, fuzzing or BUSTER_BUILD_DEFINES")
     endif()
 
     set(bake 1)
@@ -391,16 +282,13 @@ function(buster_settings_normalize)
     # BUSTER_OMIT_BENCHMARKS=1 (#4617): an uninstrumented tree that leaves BUSTER_SANITIZER_ON_DEMAND's benchmark units
     # out of every configuration's executable, as a sanitizer tree does, for builds whose runs call none of their
     # commands (the hosted rows'). A tree of its own (-nobench), so that switching it rebuilds neither. A sanitizer tree
-    # leaves them out already, and is the same tree either way; BUSTER_PGO's production executable keeps them.
+    # leaves them out already, and is the same tree either way.
     set(omit_benchmarks "${BUSTER_OMIT_BENCHMARKS}")
     if(omit_benchmarks STREQUAL "")
         set(omit_benchmarks 0)
     endif()
     if(NOT omit_benchmarks MATCHES "^(0|1)$")
         buster_settings_fail("BUSTER_OMIT_BENCHMARKS must be 0 or 1")
-    endif()
-    if(omit_benchmarks AND pgo)
-        buster_settings_fail("BUSTER_OMIT_BENCHMARKS leaves out benchmark units that BUSTER_PGO's production executable keeps")
     endif()
     if(NOT sanitizer STREQUAL "none")
         set(omit_benchmarks 0)
@@ -416,9 +304,6 @@ function(buster_settings_normalize)
     # BUSTER_DEBUG_INFO decides the Release units' debug information but in a sanitizer build, which has line tables.
     if(debug_info STREQUAL "0" AND sanitizer STREQUAL "none")
         string(APPEND variant "-g0")
-    endif()
-    if(pgo)
-        string(APPEND variant "-pgo")
     endif()
     if(release_parts)
         string(APPEND variant "-parts")
@@ -446,14 +331,9 @@ function(buster_settings_normalize)
     set(buster_defines ${defines} PARENT_SCOPE)
     set(buster_bake ${bake} PARENT_SCOPE)
     set(buster_omit_benchmarks ${omit_benchmarks} PARENT_SCOPE)
-    set(buster_pgo ${pgo} PARENT_SCOPE)
-    set(buster_pgo_train "${pgo_train}" PARENT_SCOPE)
-    set(buster_pgo_corpus "${pgo_corpus}" PARENT_SCOPE)
     set(buster_parallel_codegen ${parallel_codegen} PARENT_SCOPE)
     set(buster_parallel_codegen_required ${parallel_codegen_required} PARENT_SCOPE)
     set(buster_release_parts_required ${release_parts} PARENT_SCOPE)
-    set(buster_self_built ${self_built} PARENT_SCOPE)
-    set(buster_self_compiler "${self_compiler}" PARENT_SCOPE)
     set(buster_variant "${variant}" PARENT_SCOPE)
 endfunction()
 
@@ -517,8 +397,7 @@ function(buster_settings_tools clang)
     endif()
 
     # Every unit is linked into the executable, with main.c's units, whose homes define what a unit of its own then
-    # calls rather than compiles a copy of: the lexer's Unicode names, about 300 KB (c_unicode_names.c). The same unit
-    # compiled without it, to be linked alone (measure-tier1-rows' lexer), has its own copy.
+    # calls rather than compiles a copy of.
     list(APPEND flags -DBUSTER_EXECUTABLE_UNIT)
 
     # host_isa.h stops a build whose target lacks its feature set (#2924): every build is the vector one.
@@ -635,37 +514,19 @@ set(BUSTER_LINE_TABLES_CODEGEN -mllvm -experimental-debug-variable-locations=fal
 
 # The units of their own that the Develop configuration leaves out of its executable (#2559's step 2), built on demand
 # by Release and Debug: the benchmark units whose only entry is a benchmark command's run_* function and that no test
-# runs, which BusterDevelopAbsent.cmake's stand-ins replace in Develop. test-preprocessor's location option runs
-# benchmark-preprocessor (c_preprocessor_benchmark.c), and takes Develop's stand-in as it takes a scalar build's
-# refusal: the unit was Develop's longest compile (7.4 s on the 9700X, #2624). test-executable runs benchmark-executable
-# --only references (executable_benchmark.c) and takes its stand-in likewise (#4481). Develop builds the others:
-# floors_benchmark.c also holds test-floors-input's tests, and the two test units serve the correctness inventory.
+# runs, which BusterDevelopAbsent.cmake's stand-ins replace in Develop. test-executable runs benchmark-executable
+# --only references (executable_benchmark.c) and takes its stand-in, as it takes a scalar build's refusal (#4481).
+# Develop builds floors_benchmark.c, which also holds test-floors-input's tests.
 set(BUSTER_DEVELOP_ON_DEMAND
-    c_lexer_benchmark.c x86_64_encoder_benchmark.c lane_benchmark.c dataflow_benchmark.c dominators_benchmark.c
-    object_writer_benchmark.c executable_benchmark.c import_benchmark.c
-    branch_sizing_benchmark.c c_refine_benchmark.c c_files_benchmark.c
-    c_parser_benchmark.c c_types_benchmark.c c_builtin_benchmark.c c_checker_benchmark.c calling_convention_benchmark.c
-    link_benchmark.c foreign_benchmark.c x86_64_disassembler_benchmark.c
-    x86_semantics_benchmark.c tier0_benchmark.c
-    c_preprocessor_benchmark.c)
+    x86_64_encoder_benchmark.c lane_benchmark.c object_writer_benchmark.c executable_benchmark.c import_benchmark.c
+    branch_sizing_benchmark.c link_benchmark.c foreign_benchmark.c x86_64_disassembler_benchmark.c
+    x86_semantics_benchmark.c)
 
 # The units a sanitizer tree leaves out of every configuration's executable (#2639), and a BUSTER_OMIT_BENCHMARKS=1
-# tree too (#4617): Develop's on-demand units but c_lexer_benchmark.c, whose benchmark-lexer is each vector item's
-# evidence that its CPU runs the vector kernels, in the sanitizer configurations too (hosted-correctness.yml, "Confirm
-# the vector kernels run on this CPU"). The correctness inventory runs none of the others' commands, and on the hosted
+# tree too (#4617): Develop's on-demand units. The correctness inventory runs none of their commands, and on the hosted
 # runners they were 29% of a vector or native sanitizer build's unit time (387.4 of 1,324.0 s with 4 jobs), which the
 # vector rows' builders and the fuzz jobs wait for.
 set(BUSTER_SANITIZER_ON_DEMAND ${BUSTER_DEVELOP_ON_DEMAND})
-list(REMOVE_ITEM BUSTER_SANITIZER_ON_DEMAND c_lexer_benchmark.c)
-
-# BUSTER_SELF_BUILT=tests (#2630): the units Develop builds whose code no compile runs. main.c's units that are the
-# homes of what a compile calls (the driver's, the front end's, the dynamic PIEs' linker and the checker's) aren't
-# among them; these hold the tests, the benchmarks Develop keeps, the measurements and the tools (assemble,
-# link-foreign, interpret-c, reduce-ir), whose code the previous stage then compiles.
-set(BUSTER_SELF_BUILT_TESTS
-    main_unit_backend.c main_unit_check_builtins.c main_unit_types.c main_unit_x86.c main_unit_assembler.c
-    main_unit_link.c main_unit_executable.c floors_benchmark.c emission_metadata_test.c
-    c_check_target_feature_emission_test.c)
 
 # The linker for the executable's link alone (compilation and IR capture keep their flags), from BUSTER_LINKER, into
 # buster_linker_flags (--ld-path=PATH, or none for clang's default) and buster_linker (its description).

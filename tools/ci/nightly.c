@@ -873,14 +873,7 @@ static const NightlyJob* nightly_find_job(const NightlyFacts* facts, uint64_t ru
 static const char* const nightly_campaign_blocks[] = {
     "machine",
     "object",
-    "frontend",
-    "paired",
-    "checker-compare",
-    "compiler",
     "backend",
-    "programs",
-    "vectors",
-    "helpers",
 };
 
 static bool nightly_campaign_job(const char* name)
@@ -1157,11 +1150,11 @@ static bool nightly_row_required(uint32_t row)
 // The auxiliary workflows a candidate calls where its change touches their pull_request paths (tools/ci/changes.c's
 // changes_auxiliary, the same names in its order), each by 9700x.yml's job `Auxiliary (NAME.yml)`, whose called jobs
 // the API names `Auxiliary (NAME.yml) / JOB`.
-static const char* const nightly_auxiliary_names[] = { "build", "build-pgo", "selfhost" };
+static const char* const nightly_auxiliary_names[] = { "build" };
 // Each one's job that draws an AVX-512 runner (drawn.yml, #2924), by its row: its verdict, `... / Vector row verdict
 // (ROW)`, credits it, and its draws' jobs (`Vector draw ...`) may be skipped, the later draws' when an earlier one held
 // every item. NULL for a workflow without draws, whose every job must succeed.
-static const char* const nightly_auxiliary_rows[] = { "regressions", NULL, "bootstrap" };
+static const char* const nightly_auxiliary_rows[] = { "regressions" };
 
 // The selector's auxiliary output: `,` or `,NAME,NAME,` of nightly_auxiliary_names, each at most once, in their
 // order. Sets each one's flag; false for anything else, an empty list (no selector) included.
@@ -1291,7 +1284,7 @@ static bool nightly_coverage(const NightlyFacts* facts, uint64_t run, const char
     fprintf(output, "vector\t%s\t%s\n", BUSTER_NIGHTLY_VECTOR_POOL, verdicts == 0 ? "missing" : verdicts != 1 ? "more than one verdict" : verdict ? "ok" : "did not succeed");
     const bool fuzzed = fuzzes == 1 && fuzz;
     complete = complete && fuzzed;
-    fprintf(output, "fuzz\tfrontend elf-override crash-replay-proof\t%s\n", fuzzes == 0 ? "missing" : fuzzes != 1 ? "more than one verdict" : fuzz ? "ok" : "did not succeed");
+    fprintf(output, "fuzz\tassembler elf-override crash-replay-proof\t%s\n", fuzzes == 0 ? "missing" : fuzzes != 1 ? "more than one verdict" : fuzz ? "ok" : "did not succeed");
     complete = complete && listed;
     if (!listed)
     {
@@ -1474,7 +1467,8 @@ static const NightlyKey nightly_record_keys[NIGHTLY_FIELD_COUNT] = {
     { "selector", NIGHTLY_KIND_SHA, NULL },
     { "inventory", NIGHTLY_KIND_SHA, NULL },
     { "toolchain", NIGHTLY_KIND_SHA, NULL },
-    { "corpus", NIGHTLY_KIND_SHA, NULL },
+    // The frozen corpus's fetcher (tools/ci/fetch-corpus.sh), `-` since #5156 deleted the corpus with the C path.
+    { "corpus", NIGHTLY_KIND_SHA_OR_DASH, NULL },
     { "mode", NIGHTLY_KIND_ENUM, "on off" },
     { "code", NIGHTLY_KIND_ENUM, "true false -" },
     { "measure", NIGHTLY_KIND_MEASURE, NULL },
@@ -4483,8 +4477,8 @@ static void nightly_test_record(NightlyRecord* record, uint64_t run, const char*
         [NIGHTLY_FIELD_CORPUS] = other,
         [NIGHTLY_FIELD_MODE] = "off",
         [NIGHTLY_FIELD_CODE] = "true",
-        [NIGHTLY_FIELD_MEASURE] = ",lexer,types,",
-        [NIGHTLY_FIELD_GATES] = "checker,zen5",
+        [NIGHTLY_FIELD_MEASURE] = ",link,lanes,",
+        [NIGHTLY_FIELD_GATES] = "baselines,foreign",
         [NIGHTLY_FIELD_CHANGES_RESULT] = "success",
         [NIGHTLY_FIELD_EVIDENCE_RESULT] = "success",
         [NIGHTLY_FIELD_SCOPE] = "plain",
@@ -4549,15 +4543,15 @@ static void nightly_test_records(NightlyTest* test)
     // Version 2 records end at the protocol, which they keep, and moved nothing (#4428).
     nightly_copy(record->values[NIGHTLY_FIELD_FORMAT], BUSTER_NIGHTLY_VALUE, BUSTER_NIGHTLY_RECORD_FORMAT_PROTOCOL);
     nightly_copy(record->values[NIGHTLY_FIELD_HARDWARE_PROTOCOL], BUSTER_NIGHTLY_VALUE, "campaign");
-    nightly_copy(record->values[NIGHTLY_FIELD_MOVES], BUSTER_NIGHTLY_VALUE, "c077:instructions:-5.92%");
+    nightly_copy(record->values[NIGHTLY_FIELD_MOVES], BUSTER_NIGHTLY_VALUE, "c028:link-foreign:-5.92%");
     nightly_copy(record->values[NIGHTLY_FIELD_PAIRED_BASE], BUSTER_NIGHTLY_VALUE, c);
     bool legacy = nightly_test_reparse(record, parsed) && nightly_is(parsed, NIGHTLY_FIELD_HARDWARE_PROTOCOL, "campaign") && nightly_is(parsed, NIGHTLY_FIELD_MOVES, "-") && nightly_is(parsed, NIGHTLY_FIELD_PAIRED_BASE, "-");
     nightly_copy(record->values[NIGHTLY_FIELD_FORMAT], BUSTER_NIGHTLY_VALUE, BUSTER_NIGHTLY_RECORD_FORMAT);
     legacy = legacy && nightly_test_reparse(record, parsed) && memcmp(record, parsed, sizeof(*record)) == 0;
     nightly_expect(test, legacy, "historical v2 records moved nothing; v3 records keep their moves");
     // A record's moves: CASE:MEASURE:VERDICT, separated by commas.
-    static const char* const moves[] = { "c077:instructions:+0.61%", "c077:instructions:-5.92%,c050:sqlite-checker:regression", "c078:program-quality:regression" };
-    static const char* const not_moves[] = { "", "c77:instructions:+1%", "c0777:instructions:+1%", "C077:instructions:+1%", "c077:instructions", "c077::+1%", "c077:instructions:", ":instructions:+1%", "c077:instructions:+1%:x", "c077:Instructions:+1%", "c077:instructions:+1%,", ",c077:instructions:+1%", "c077:instructions:+1 %", "c07a:instructions:+1%" };
+    static const char* const moves[] = { "c028:link-foreign:+0.61%", "c028:link-foreign:-5.92%,c027:link-baselines:regression", "c026:foreign-strings:regression" };
+    static const char* const not_moves[] = { "", "c28:link-foreign:+1%", "c0288:link-foreign:+1%", "C028:link-foreign:+1%", "c028:link-foreign", "c028::+1%", "c028:link-foreign:", ":link-foreign:+1%", "c028:link-foreign:+1%:x", "c028:Link-foreign:+1%", "c028:link-foreign:+1%,", ",c028:link-foreign:+1%", "c028:link-foreign:+1 %", "c02a:link-foreign:+1%" };
     bool moves_valid = true;
     for (uint32_t i = 0; i < BUSTER_NIGHTLY_COUNT(moves); i += 1)
     {
@@ -4570,10 +4564,10 @@ static void nightly_test_records(NightlyTest* test)
     char long_moves[BUSTER_NIGHTLY_MOVES + 32] = { 0 };
     while (strlen(long_moves) + 25 < BUSTER_NIGHTLY_MOVES)
     {
-        strcat(long_moves, long_moves[0] != 0 ? ",c077:instructions:+0.61%" : "c077:instructions:+0.61%");
+        strcat(long_moves, long_moves[0] != 0 ? ",c028:link-foreign:+0.61%" : "c028:link-foreign:+0.61%");
     }
     moves_valid = moves_valid && nightly_moves_value(long_moves);
-    strcat(long_moves, ",c077:instructions:+0.61%");
+    strcat(long_moves, ",c028:link-foreign:+0.61%");
     moves_valid = moves_valid && !nightly_moves_value(long_moves);
     nightly_expect(test, moves_valid, "moves are case:measure:verdict lists within their bound");
     nightly_copy(record->values[NIGHTLY_FIELD_HARDWARE_PROTOCOL], BUSTER_NIGHTLY_VALUE, "single");
@@ -4708,7 +4702,7 @@ static void nightly_test_records(NightlyTest* test)
         { "RECORD_REQUEST", "20261104.9.3.admit" },
         { "RECORD_MODE", "on" },
         { "RECORD_CODE", "true" },
-        { "RECORD_MEASURE", ",lexer," },
+        { "RECORD_MEASURE", ",link," },
         { "RECORD_CHANGES_RESULT", "success" },
         { "RECORD_EVIDENCE_RESULT", "success" },
         { "RECORD_SCOPE", "plain" },
@@ -4726,12 +4720,14 @@ static void nightly_test_records(NightlyTest* test)
     {
         setenv(names[i][0], names[i][1], 1);
     }
-    static const char* const objects[] = { "RECORD_COMMIT", "RECORD_TREE", "RECORD_WORKFLOW", "RECORD_SELECTOR", "RECORD_INVENTORY", "RECORD_TOOLCHAIN", "RECORD_CORPUS" };
+    static const char* const objects[] = { "RECORD_COMMIT", "RECORD_TREE", "RECORD_WORKFLOW", "RECORD_SELECTOR", "RECORD_INVENTORY", "RECORD_TOOLCHAIN" };
     for (uint32_t i = 0; i < BUSTER_NIGHTLY_COUNT(objects); i += 1)
     {
         setenv(objects[i], a, 1);
     }
+    unsetenv("RECORD_CORPUS");
     nightly_record_from_environment(record);
+    nightly_expect(test, nightly_is(record, NIGHTLY_FIELD_CORPUS, "-"), "a record without the frozen corpus names none");
     nightly_expect(test, nightly_is(record, NIGHTLY_FIELD_PURPOSE, "backlog") && nightly_is(record, NIGHTLY_FIELD_OUTCOME, "deferred") && nightly_is(record, NIGHTLY_FIELD_COVERAGE, "targeted"), "a closed window defers, not fails");
     nightly_expect(test, nightly_is(record, NIGHTLY_FIELD_OVERRIDE, "manual run_ check _this_ _x_") && nightly_is(record, NIGHTLY_FIELD_PARENT, "-"), "free text is sanitized; missing values are -");
     nightly_expect(test, nightly_test_reparse(record, parsed), "the environment's record parses");
@@ -4745,10 +4741,10 @@ static void nightly_test_records(NightlyTest* test)
     setenv("RECORD_BENCHMARK_RESULT", "success", 1);
     nightly_record_from_environment(record);
     nightly_expect(test, nightly_is(record, NIGHTLY_FIELD_OUTCOME, "complete") && nightly_is(record, NIGHTLY_FIELD_MOVES, "-"), "a successful 9700X job completes");
-    setenv("RECORD_MOVES", "c077:instructions:+6.324%,c078:program-quality:regression", 1);
+    setenv("RECORD_MOVES", "c028:link-foreign:+6.324%,c026:foreign-strings:regression", 1);
     setenv("RECORD_PAIRED_BASE", a, 1);
     nightly_record_from_environment(record);
-    nightly_expect(test, nightly_is(record, NIGHTLY_FIELD_OUTCOME, "complete") && nightly_is(record, NIGHTLY_FIELD_MOVES, "c077:instructions:+6.324%,c078:program-quality:regression") && nightly_is(record, NIGHTLY_FIELD_PAIRED_BASE, a) && nightly_test_reparse(record, parsed), "a run that moved past a band completes, naming the moves and its paired base");
+    nightly_expect(test, nightly_is(record, NIGHTLY_FIELD_OUTCOME, "complete") && nightly_is(record, NIGHTLY_FIELD_MOVES, "c028:link-foreign:+6.324%,c026:foreign-strings:regression") && nightly_is(record, NIGHTLY_FIELD_PAIRED_BASE, a) && nightly_test_reparse(record, parsed), "a run that moved past a band completes, naming the moves and its paired base");
     unsetenv("RECORD_MOVES");
     unsetenv("RECORD_PAIRED_BASE");
     setenv("RECORD_EVENT", "push", 1);
@@ -4777,11 +4773,11 @@ static void nightly_test_ledger(NightlyTest* test)
     NightlyBuffer* buffer = nightly_allocate(1, sizeof(NightlyBuffer));
     nightly_append(buffer, "%s\n", BUSTER_NIGHTLY_LEDGER_FORMAT);
     nightly_append(buffer, "run\t7\t1\t%s\tpush\tpush\t-\t1\t2\tok\tadmit\tplain\tcomplete\t-\tAMD/1\t%s\t-\t-\n", a, b);
-    nightly_append(buffer, "run\t8\t1\t%s\tworkflow_dispatch\tsnapshot\tsnapshot-2026-11-04-admit\t1\t2\tok\tadmit\tfull\tcomplete\t-\tAMD/1\t%s\tc077:instructions:-5.92%%\t%s\n", a, b, b);
+    nightly_append(buffer, "run\t8\t1\t%s\tworkflow_dispatch\tsnapshot\tsnapshot-2026-11-04-admit\t1\t2\tok\tadmit\tfull\tcomplete\t-\tAMD/1\t%s\tc028:link-foreign:-5.92%%\t%s\n", a, b, b);
     nightly_append(buffer, "cycle\t2026-11-04\t%s\t9\t3\n", a);
     NightlyLedger ledger = nightly_ledger_new();
     nightly_expect(test, nightly_ledger_parse(&ledger, nightly_buffer_text(buffer)) && ledger.row_count == 2 && ledger.cycle_count == 1, "a ledger parses");
-    nightly_expect(test, ledger.row_count == 2 && ledger.rows[0].moves[0] == 0 && strcmp(ledger.rows[1].moves, "c077:instructions:-5.92%") == 0 && ledger.rows[0].base[0] == 0 && strcmp(ledger.rows[1].base, b) == 0, "a ledger row keeps its moves and paired base");
+    nightly_expect(test, ledger.row_count == 2 && ledger.rows[0].moves[0] == 0 && strcmp(ledger.rows[1].moves, "c028:link-foreign:-5.92%") == 0 && ledger.rows[0].base[0] == 0 && strcmp(ledger.rows[1].base, b) == 0, "a ledger row keeps its moves and paired base");
     char* data = NULL;
     size_t size = 0;
     FILE* stream = open_memstream(&data, &size);
@@ -4850,7 +4846,7 @@ static void nightly_test_ledger(NightlyTest* test)
         "cycle\t2026-13-04\t0000000000000000000000000000000000000000\t9\t3\n",
         "cycle\t2026-11-04\t0000000000000000000000000000000000000000\t9\t3\ncycle\t2026-11-04\t0000000000000000000000000000000000000000\t9\t3\n",
         "run\t7\t1\t0000000000000000000000000000000000000000\tpush\tpush\t-\t1\t2\tok\tadmit\tplain\tcomplete\t-\t-\t-\n",
-        "run\t7\t1\t0000000000000000000000000000000000000000\tpush\tpush\t-\t1\t2\tok\tadmit\tplain\tcomplete\t-\t-\t-\tc77:instructions:+1%\t-\n",
+        "run\t7\t1\t0000000000000000000000000000000000000000\tpush\tpush\t-\t1\t2\tok\tadmit\tplain\tcomplete\t-\t-\t-\tc28:link-foreign:+1%\t-\n",
         "run\t7\t1\t0000000000000000000000000000000000000000\tpush\tpush\t-\t1\t2\tok\tadmit\tplain\tcomplete\t-\t-\t-\t-\tAAAA\n",
         "run\t7\t1\t0000000000000000000000000000000000000000\tpush\tpush\t-\t1\t2\tok\tadmit\tplain\tcomplete\t-\t-\t-\t-\n",
         "run\t7\t1\t0000000000000000000000000000000000000000\tpush\tpush\t-\t1\t2\tok\tadmit\tplain\tcomplete\t-\t-\t-\t-\t-\t-\n",
@@ -4889,10 +4885,10 @@ static void nightly_test_ledger(NightlyTest* test)
     nightly_test_record(record, 31, "push", "push", b, tree, tree, "-");
     row = nightly_harvest_row(&facts, &facts.runs[1], record);
     nightly_expect(test, row.outcome == NIGHTLY_OUTCOME_COMPLETE && row.coverage == NIGHTLY_COVERAGE_TARGETED && row.plain == NIGHTLY_PLAIN_OK && row.moves[0] == 0, "an agreeing record is the row");
-    nightly_copy(record->values[NIGHTLY_FIELD_MOVES], BUSTER_NIGHTLY_VALUE, "c077:instructions:+0.61%");
+    nightly_copy(record->values[NIGHTLY_FIELD_MOVES], BUSTER_NIGHTLY_VALUE, "c028:link-foreign:+0.61%");
     nightly_copy(record->values[NIGHTLY_FIELD_PAIRED_BASE], BUSTER_NIGHTLY_VALUE, a);
     row = nightly_harvest_row(&facts, &facts.runs[1], record);
-    nightly_expect(test, row.outcome == NIGHTLY_OUTCOME_COMPLETE && strcmp(row.moves, "c077:instructions:+0.61%") == 0 && strcmp(row.base, a) == 0, "an agreeing record's moves and paired base are the row's, and it completes");
+    nightly_expect(test, row.outcome == NIGHTLY_OUTCOME_COMPLETE && strcmp(row.moves, "c028:link-foreign:+0.61%") == 0 && strcmp(row.base, a) == 0, "an agreeing record's moves and paired base are the row's, and it completes");
     nightly_copy(record->values[NIGHTLY_FIELD_EVENT], BUSTER_NIGHTLY_VALUE, "workflow_dispatch");
     row = nightly_harvest_row(&facts, &facts.runs[1], record);
     nightly_expect(test, row.outcome == NIGHTLY_OUTCOME_INVALID && row.moves[0] == 0 && row.base[0] == 0, "a record of another event is invalid, moved nothing and names no base");
@@ -5803,7 +5799,7 @@ static void nightly_test_pairs(NightlyTest* test)
     snprintf(line, sizeof(line), "dispatch\tbacklog\tadmit\t%s\t", items[0].sha);
     nightly_expect(test, items[6].status == NIGHTLY_STATUS_COVERED && items[7].status == NIGHTLY_STATUS_COMPLETE && !nightly_has(scenario, line) && nightly_count(scenario, "dispatch\t") == 0, "a pair with no moves covers tonight's span; no backlog run measures a legacy state");
     // It recorded a move: its span isn't covered, and 6 is bisected (nightly_test_bisect).
-    nightly_copy(pair->moves, sizeof(pair->moves), "c077:paired-instructions:+0.700%");
+    nightly_copy(pair->moves, sizeof(pair->moves), "c028:paired-link-foreign:+0.700%");
     nightly_scenario_plan(scenario, opening + 1800);
     nightly_expect(test, items[6].status == NIGHTLY_STATUS_BISECTING && strstr(scenario->report, "| covered | 2 |") != NULL && strstr(scenario->report, "| awaiting-pair | 0 |") != NULL && strstr(scenario->report, "| bisecting | 1 |") != NULL, "a pair that moved covers nothing; its states are bisected");
     // A pair that didn't complete, or names a base that isn't an earlier state, covers nothing.
@@ -5842,7 +5838,7 @@ static void nightly_test_pairs(NightlyTest* test)
     nightly_copy(row->base, sizeof(row->base), scenario->states.items[1].sha);
     row = nightly_scenario_complete(scenario, 300, 7, NIGHTLY_PURPOSE_SNAPSHOT, "20261125.900.1.admit", first_day + 86400);
     nightly_copy(row->base, sizeof(row->base), scenario->states.items[5].sha);
-    nightly_copy(row->moves, sizeof(row->moves), "c050:sqlite-checker:regression");
+    nightly_copy(row->moves, sizeof(row->moves), "c027:link-baselines:regression");
     NightlyCapacity capacity = nightly_scenario_capacity(scenario, observed, 7);
     nightly_expect(test, capacity.completions == 5, "a pair with no moves first completes its four states; one that moved, only its own");
     nightly_scenario_complete(scenario, 400, 3, NIGHTLY_PURPOSE_BACKLOG, "20261126.900.1.admit", first_day + 2 * 86400);
@@ -5963,7 +5959,7 @@ static void nightly_test_migration(NightlyTest* test)
     nightly_expect(test, strstr(scenario->report, line) != NULL, "the report names the native span");
     // 6 passed (complete, whatever it measured): 3..5 aren't covered, they await the next pair; 8 failed native
     // correctness against 6.
-    nightly_scenario_probe(scenario, 310, 6, 2, "20261104.900.2.admit", "c077:paired-instructions:+0.700%");
+    nightly_scenario_probe(scenario, 310, 6, 2, "20261104.900.2.admit", "c028:paired-link-foreign:+0.700%");
     nightly_scenario_probe(scenario, 320, 8, 6, "20261104.900.3.admit", "");
     scenario->ledger.rows[scenario->ledger.row_count - 1].outcome = NIGHTLY_OUTCOME_BLOCKED_NATIVE;
     scenario->ledger.rows[scenario->ledger.row_count - 1].coverage = NIGHTLY_COVERAGE_NONE;
@@ -5979,7 +5975,7 @@ static void nightly_test_migration(NightlyTest* test)
     nightly_scenario_free(scenario);
 
     // A probe whose native correctness failed measured no other move: it decides nothing in a span that seeks one.
-    scenario = nightly_scenario_moved(committed, "c077:paired-instructions:+0.800%");
+    scenario = nightly_scenario_moved(committed, "c028:paired-link-foreign:+0.800%");
     items = scenario->states.items;
     nightly_scenario_probe(scenario, 310, 6, 2, "20261104.900.2.admit", "");
     scenario->ledger.rows[scenario->ledger.row_count - 1].outcome = NIGHTLY_OUTCOME_BLOCKED_NATIVE;
@@ -5989,7 +5985,7 @@ static void nightly_test_migration(NightlyTest* test)
 
     // A comprehensive run paired with the span's base (the snapshot's substitute) is a probe: clean, it covers up to its
     // state; with the move, it narrows the span to it. The pair itself is none.
-    scenario = nightly_scenario_moved(committed, "c077:paired-instructions:+0.800%");
+    scenario = nightly_scenario_moved(committed, "c028:paired-link-foreign:+0.800%");
     items = scenario->states.items;
     nightly_scenario_row(scenario, 310, 6, NIGHTLY_PURPOSE_SNAPSHOT, "20261104.900.2.admit", NIGHTLY_PLAIN_OK, NIGHTLY_HARDWARE_ADMIT, NIGHTLY_COVERAGE_FULL, NIGHTLY_OUTCOME_COMPLETE);
     nightly_copy(scenario->ledger.rows[scenario->ledger.row_count - 1].base, 41, items[2].sha);
@@ -6004,7 +6000,7 @@ static void nightly_test_bisect(NightlyTest* test)
     const int64_t committed = nightly_test_madrid(2026, 11, 1, 9, 0);
     const int64_t evening = nightly_test_madrid(2026, 11, 3, 22, 7);
     const int64_t inside = nightly_test_madrid(2026, 11, 4, 5, 10);
-    const char* const moved = "c077:paired-instructions:+0.800%";
+    const char* const moved = "c028:paired-link-foreign:+0.800%";
     char line[512];
 
     // The pair moved: the seven states inside are bisected, and the first probe is their middle, 6, paired with 2.
@@ -6014,20 +6010,20 @@ static void nightly_test_bisect(NightlyTest* test)
     nightly_expect(test, nightly_status_count(scenario, NIGHTLY_STATUS_BISECTING) == 7 && items[3].status == NIGHTLY_STATUS_BISECTING && items[9].status == NIGHTLY_STATUS_BISECTING && items[10].status == NIGHTLY_STATUS_COMPLETE, "a moved pair's inner states are bisected");
     snprintf(line, sizeof(line), "dispatch\tbacklog\tadmit\t%s\t20261104.900.1.admit\t%s\t%s\n", items[6].sha, items[10].sha, items[2].sha);
     nightly_expect(test, nightly_has(scenario, line) && nightly_count(scenario, "dispatch\t") == 1 && nightly_has(scenario, "wait\ta moved span's probe is dispatched\n"), "the middle state is probed, paired with the span's base, before the backlog's states");
-    snprintf(line, sizeof(line), "- `%.12s`..`%.12s` (8 code states), https://github.com/buster14a/buster/actions/runs/300: `%s`. Bisecting `c077:paired-instructions` in (`%.12s`, `%.12s`]; next probe `%.12s`, ready. 0 probes.\n", items[2].sha, items[10].sha, moved, items[2].sha, items[10].sha, items[6].sha);
+    snprintf(line, sizeof(line), "- `%.12s`..`%.12s` (8 code states), https://github.com/buster14a/buster/actions/runs/300: `%s`. Bisecting `c028:paired-link-foreign` in (`%.12s`, `%.12s`]; next probe `%.12s`, ready. 0 probes.\n", items[2].sha, items[10].sha, moved, items[2].sha, items[10].sha, items[6].sha);
     nightly_expect(test, strstr(scenario->report, "### Moves") != NULL && strstr(scenario->report, line) != NULL && strstr(scenario->report, "| bisecting | 7 |") != NULL, "the report shows the span and its next probe");
     snprintf(line, sizeof(line), "- `%.12s` bisecting\n", items[3].sha);
     nightly_expect(test, strstr(scenario->report, "Outstanding code coverage: 7 unmeasured states (7 retryable, 0 blocked or failed)") != NULL && strstr(scenario->report, line) != NULL, "bisected states are outstanding and retryable, and listed as remaining");
 
     // 6 recorded none of the move (another measure moved there): 3 to 5 are covered by it, and the next probe is 8,
     // paired with 6.
-    nightly_scenario_probe(scenario, 310, 6, 2, "20261104.900.2.admit", "c078:program-quality:regression");
+    nightly_scenario_probe(scenario, 310, 6, 2, "20261104.900.2.admit", "c026:foreign-strings:regression");
     nightly_scenario_plan(scenario, inside + 1800);
     nightly_expect(test, items[3].status == NIGHTLY_STATUS_COVERED && items[5].status == NIGHTLY_STATUS_COVERED && items[5].covered_run == 310 && items[6].status == NIGHTLY_STATUS_COMPLETE && items[7].status == NIGHTLY_STATUS_BISECTING && nightly_status_count(scenario, NIGHTLY_STATUS_BISECTING) == 3, "a probe that records none of the move covers the states up to it");
     snprintf(line, sizeof(line), "dispatch\tbacklog\tadmit\t%s\t20261104.900.1.admit\t%s\t%s\n", items[8].sha, items[10].sha, items[6].sha);
     nightly_expect(test, nightly_has(scenario, line), "the next probe is the rest's middle, paired with the clean probe's state");
     // 8 recorded it, 7 didn't, and 8 paired with 7 did: 8 is the culprit, and 9 is covered.
-    nightly_scenario_probe(scenario, 320, 8, 6, "20261104.900.3.admit", "c077:paired-instructions:+0.790%");
+    nightly_scenario_probe(scenario, 320, 8, 6, "20261104.900.3.admit", "c028:paired-link-foreign:+0.790%");
     nightly_scenario_plan(scenario, inside + 3600);
     snprintf(line, sizeof(line), "dispatch\tbacklog\tadmit\t%s\t20261104.900.1.admit\t%s\t%s\n", items[7].sha, items[10].sha, items[6].sha);
     nightly_expect(test, items[9].status == NIGHTLY_STATUS_BISECTING && nightly_has(scenario, line), "a probe that records the move narrows the span to it");
@@ -6035,10 +6031,10 @@ static void nightly_test_bisect(NightlyTest* test)
     nightly_scenario_plan(scenario, inside + 5400);
     snprintf(line, sizeof(line), "dispatch\tbacklog\tadmit\t%s\t20261104.900.1.admit\t%s\t%s\n", items[8].sha, items[10].sha, items[7].sha);
     nightly_expect(test, items[7].status == NIGHTLY_STATUS_COMPLETE && items[9].status == NIGHTLY_STATUS_BISECTING && nightly_has(scenario, line), "with nothing left inside, the suspect is measured against its first parent");
-    nightly_scenario_probe(scenario, 340, 8, 7, "20261104.900.5.admit", "c077:paired-instructions:+0.790%");
+    nightly_scenario_probe(scenario, 340, 8, 7, "20261104.900.5.admit", "c028:paired-link-foreign:+0.790%");
     nightly_scenario_plan(scenario, inside + 7200);
     nightly_expect(test, nightly_status_count(scenario, NIGHTLY_STATUS_BISECTING) == 0 && items[8].status == NIGHTLY_STATUS_COMPLETE && items[9].status == NIGHTLY_STATUS_COVERED && items[9].covered_run == 340, "the culprit is found: every state of the span is measured or covered");
-    snprintf(line, sizeof(line), "Culprit `%.12s`: `c077:paired-instructions:+0.790%%`, https://github.com/buster14a/buster/actions/runs/340. 4 probes.\n", items[8].sha);
+    snprintf(line, sizeof(line), "Culprit `%.12s`: `c028:paired-link-foreign:+0.790%%`, https://github.com/buster14a/buster/actions/runs/340. 4 probes.\n", items[8].sha);
     nightly_expect(test, strstr(scenario->report, line) != NULL, "the report names the culprit merge and the run that isolated it");
     nightly_expect(test, nightly_count(scenario, "dispatch\t") == 0 && items[0].status == NIGHTLY_STATUS_LEGACY, "with the span resolved, nothing is left: the states before the pair's base are legacy");
     // A probe paired with another state than the span's latest clean one, or on a state whose worker doesn't measure
@@ -6049,7 +6045,7 @@ static void nightly_test_bisect(NightlyTest* test)
     nightly_copy(scenario->ledger.rows[scenario->ledger.row_count - 1].base, 41, items[7].sha);
     scenario->states.items[7].worker_probes = false;
     nightly_scenario_plan(scenario, inside + 7200);
-    snprintf(line, sizeof(line), "Culprit `%.12s`..`%.12s`, with 1 state no probe could measure: `c077:paired-instructions:+0.790%%`, https://github.com/buster14a/buster/actions/runs/320.", items[7].sha, items[8].sha);
+    snprintf(line, sizeof(line), "Culprit `%.12s`..`%.12s`, with 1 state no probe could measure: `c028:paired-link-foreign:+0.790%%`, https://github.com/buster14a/buster/actions/runs/320.", items[7].sha, items[8].sha);
     nightly_expect(test, items[7].status == NIGHTLY_STATUS_COMPLETE && items[9].status == NIGHTLY_STATUS_COVERED && strstr(scenario->report, line) != NULL, "a state whose worker can't probe is no probe, and the culprit includes it");
     nightly_scenario_free(scenario);
 
@@ -6078,7 +6074,7 @@ static void nightly_test_bisect(NightlyTest* test)
     items = scenario->states.items;
     nightly_scenario_probe(scenario, 310, 10, 2, "20261104.900.2.admit", "");
     nightly_scenario_plan(scenario, inside);
-    nightly_expect(test, nightly_status_count(scenario, NIGHTLY_STATUS_BISECTING) == 0 && items[3].status == NIGHTLY_STATUS_COVERED && items[9].covered_run == 310 && strstr(scenario->report, "Not reproduced by a probe: `c077:paired-instructions`; the rest of the span is covered. 1 probes.") != NULL, "a move that a probe doesn't reproduce is reported, and its span covered");
+    nightly_expect(test, nightly_status_count(scenario, NIGHTLY_STATUS_BISECTING) == 0 && items[3].status == NIGHTLY_STATUS_COVERED && items[9].covered_run == 310 && strstr(scenario->report, "Not reproduced by a probe: `c028:paired-link-foreign`; the rest of the span is covered. 1 probes.") != NULL, "a move that a probe doesn't reproduce is reported, and its span covered");
     nightly_scenario_free(scenario);
 
     // After clean probes up to 9 (in the ledger in another order than their runs'), the last probe confirms 10 itself,
@@ -6091,23 +6087,23 @@ static void nightly_test_bisect(NightlyTest* test)
     nightly_scenario_plan(scenario, inside);
     snprintf(line, sizeof(line), "dispatch\tbacklog\tadmit\t%s\t20261104.900.1.admit\t%s\t%s\n", items[10].sha, items[10].sha, items[9].sha);
     nightly_expect(test, nightly_has(scenario, line) && items[7].status == NIGHTLY_STATUS_COVERED && items[7].covered_run == 320, "with nothing left inside, the span's state is probed against the last clean one");
-    nightly_scenario_probe(scenario, 340, 10, 9, "20261104.900.5.admit", "c077:paired-instructions:+0.810%");
+    nightly_scenario_probe(scenario, 340, 10, 9, "20261104.900.5.admit", "c028:paired-link-foreign:+0.810%");
     nightly_scenario_plan(scenario, inside);
-    snprintf(line, sizeof(line), "Culprit `%.12s`: `c077:paired-instructions:+0.810%%`, https://github.com/buster14a/buster/actions/runs/340. 4 probes.\n", items[10].sha);
+    snprintf(line, sizeof(line), "Culprit `%.12s`: `c028:paired-link-foreign:+0.810%%`, https://github.com/buster14a/buster/actions/runs/340. 4 probes.\n", items[10].sha);
     nightly_expect(test, nightly_status_count(scenario, NIGHTLY_STATUS_BISECTING) == 0 && strstr(scenario->report, line) != NULL, "a confirming probe names the culprit: at most log2(n) + 1 probes");
     nightly_scenario_free(scenario);
 
     // Two measures moved; the first culprit explains one, and the other is sought again after it.
-    scenario = nightly_scenario_moved(committed, "c077:paired-instructions:+0.800%,c050:sqlite-checker:regression");
+    scenario = nightly_scenario_moved(committed, "c028:paired-link-foreign:+0.800%,c027:link-baselines:regression");
     items = scenario->states.items;
-    nightly_scenario_probe(scenario, 310, 6, 2, "20261104.900.2.admit", "c077:paired-instructions:+0.800%");
-    nightly_scenario_probe(scenario, 320, 4, 2, "20261104.900.3.admit", "c050:sqlite-checker:regression");
+    nightly_scenario_probe(scenario, 310, 6, 2, "20261104.900.2.admit", "c028:paired-link-foreign:+0.800%");
+    nightly_scenario_probe(scenario, 320, 4, 2, "20261104.900.3.admit", "c027:link-baselines:regression");
     nightly_scenario_plan(scenario, inside);
     nightly_expect(test, items[3].status == NIGHTLY_STATUS_BISECTING && items[5].status == NIGHTLY_STATUS_BISECTING, "a probe recording either sought measure narrows the span");
     nightly_scenario_probe(scenario, 330, 3, 2, "20261104.900.4.admit", "");
-    nightly_scenario_probe(scenario, 340, 4, 3, "20261104.900.5.admit", "c050:sqlite-checker:regression");
+    nightly_scenario_probe(scenario, 340, 4, 3, "20261104.900.5.admit", "c027:link-baselines:regression");
     nightly_scenario_plan(scenario, inside);
-    snprintf(line, sizeof(line), "Culprit `%.12s`: `c050:sqlite-checker:regression`, https://github.com/buster14a/buster/actions/runs/340. Bisecting `c077:paired-instructions` in (`%.12s`, `%.12s`]; next probe `%.12s`", items[4].sha, items[4].sha, items[10].sha, items[7].sha);
+    snprintf(line, sizeof(line), "Culprit `%.12s`: `c027:link-baselines:regression`, https://github.com/buster14a/buster/actions/runs/340. Bisecting `c028:paired-link-foreign` in (`%.12s`, `%.12s`]; next probe `%.12s`", items[4].sha, items[4].sha, items[10].sha, items[7].sha);
     nightly_expect(test, items[3].status == NIGHTLY_STATUS_COMPLETE && items[5].status == NIGHTLY_STATUS_BISECTING && strstr(scenario->report, line) != NULL, "the measure the culprit didn't record is bisected after it");
     snprintf(line, sizeof(line), "dispatch\tbacklog\tadmit\t%s\t20261104.900.1.admit\t%s\t%s\n", items[7].sha, items[10].sha, items[4].sha);
     nightly_expect(test, nightly_has(scenario, line), "the rest's probes are paired with the culprit");
@@ -6402,7 +6398,7 @@ static void nightly_test_worker_plan(NightlyTest* test)
 // decide what the reuse must then compare (docs/ci.md).
 static void nightly_test_metadata(NightlyTest* test, const char* root)
 {
-    static const char* const files[] = { "build.sh", "CMakeLists.txt", "cmake/BusterSettings.cmake", "cmake/BusterPostLink.cmake", "cmake/BusterPrint.cmake", "cmake/BusterCallGraph.cmake", "cmake/BusterCompileCommands.cmake", "cmake/BusterMergeProfile.cmake", "cmake/BusterShiftPadding.cmake", "tools/ci/correctness.tests" };
+    static const char* const files[] = { "build.sh", "CMakeLists.txt", "cmake/BusterSettings.cmake", "cmake/BusterPostLink.cmake", "cmake/BusterPrint.cmake", "cmake/BusterCallGraph.cmake", "cmake/BusterCompileCommands.cmake", "cmake/BusterShiftPadding.cmake", "tools/ci/correctness.tests" };
     for (uint32_t i = 0; i < BUSTER_NIGHTLY_COUNT(files); i += 1)
     {
         char path[4096];
@@ -6490,19 +6486,15 @@ static void nightly_test_workflow(NightlyTest* test, const char* root)
                    strstr(text.data, "          RECORD_MEASURE: ${{ needs.changes.outputs.measure }}\n") != NULL,
                    "snapshot records retain skipped selector's absent measure while native workers measure all");
     // This nightly.c declares BUSTER_NIGHTLY_WORKER_PROBES (#4428), so its workflow takes a backlog dispatch's base under
-    // the protected-main and ancestry checks, runs every paired measure against it whatever its gates select (the
-    // preparation's, the blocks' and the aggregate's), and its record names a base for pairs and probes alone.
+    // the protected-main and ancestry checks, and its record names a base for pairs and probes alone. Since #5156 no
+    // case of the campaign compares a pair, so a pair's or a probe's run records no move of its own.
     static const struct
     {
         const char* line;
         uint32_t count;
     } probe_lines[] = {
         { "          if [[ \"$PURPOSE\" == full || -n \"$REQUESTED_BASE\" ]]; then\n", 1 },
-        { "      PAIRED_BASE: ${{ (inputs.purpose != 'backlog' || inputs.paired_base != '' || needs.changes.outputs.checker != 'false') && needs.evidence.outputs.paired_base || '' }}\n", 2 },
-        { "      PROGRAM_QUALITY_BASE: ${{ (inputs.paired_base != '' || needs.changes.outputs.tier1_programs != 'false' || needs.changes.outputs.helpers != 'false') && needs.evidence.outputs.paired_base || '' }}\n", 3 },
         { "          RECORD_PAIRED_BASE: ${{ (inputs.purpose != 'backlog' || inputs.paired_base != '') && needs.evidence.outputs.paired_base || '' }}\n", 1 },
-        { "(inputs.purpose != 'backlog' || needs.changes.outputs.checker != 'false')", 0 },
-        { "(needs.changes.outputs.tier1_programs != 'false' || needs.changes.outputs.helpers != 'false')", 0 },
     };
     for (uint32_t i = 0; i < BUSTER_NIGHTLY_COUNT(probe_lines); i += 1)
     {
@@ -6573,23 +6565,15 @@ static bool nightly_test_coverage(const char* odd, const char* conclusion, const
 // A candidate's auxiliary workflows: those the selector named ran a job each, all successful; the others ran none.
 static void nightly_test_auxiliary(NightlyTest* test)
 {
-    // The build's regressions and the self-host bootstrap draw AVX-512 runners (drawn.yml, #2924): a candidate, its
-    // collector, a later draw and its collector skipped (their names unexpanded), and the verdict.
+    // The build's regressions draw AVX-512 runners (drawn.yml, #2924): a candidate, its collector, a later draw and its
+    // collector skipped (their names unexpanded), and the verdict.
     const char* build = "job\t60\tcompleted\tsuccess\tAuxiliary (build.yml) / Fresh, incremental, failed and switched builds (Clang 23, native) / Vector draw 1, candidate 2 (regressions)\n"
                         "job\t60\tcompleted\tsuccess\tAuxiliary (build.yml) / Fresh, incremental, failed and switched builds (Clang 23, native) / Vector draw 1's assignment (regressions)\n"
                         "job\t60\tcompleted\tskipped\tAuxiliary (build.yml) / Fresh, incremental, failed and switched builds (Clang 23, native) / Vector draw 2, candidate ${{ matrix.candidate }} (${{ inputs.row }})\n"
                         "job\t60\tcompleted\tskipped\tAuxiliary (build.yml) / Fresh, incremental, failed and switched builds (Clang 23, native) / Vector draw 2's assignment (${{ inputs.row }})\n"
                         "job\t60\tcompleted\tsuccess\tAuxiliary (build.yml) / Fresh, incremental, failed and switched builds (Clang 23, native) / Vector row verdict (regressions)\n"
                         "job\t60\tcompleted\tsuccess\tAuxiliary (build.yml) / build.sh's now() under decimal points other than a period";
-    const char* selfhost = "job\t60\tcompleted\tsuccess\tAuxiliary (selfhost.yml) / Self-host harness regression tests\n"
-                           "job\t60\tcompleted\tsuccess\tAuxiliary (selfhost.yml) / prepare-hosted-tools / Prepare verified hosted release inputs\n"
-                           "job\t60\tcompleted\tsuccess\tAuxiliary (selfhost.yml) / Self-host bootstrap and probe equivalence (native) / Vector draw 1, candidate 3 (bootstrap)\n"
-                           "job\t60\tcompleted\tskipped\tAuxiliary (selfhost.yml) / Self-host bootstrap and probe equivalence (native) / Vector draw 4, candidate ${{ matrix.candidate }} (${{ inputs.row }})\n"
-                           "job\t60\tcompleted\tsuccess\tAuxiliary (selfhost.yml) / Self-host bootstrap and probe equivalence (native) / Vector row verdict (bootstrap)";
-    char both[4096];
-    snprintf(both, sizeof(both), "%s\n%s", build, selfhost);
     nightly_expect(test, nightly_test_coverage_called("", NULL, build, ",build,"), "a called auxiliary workflow whose jobs succeeded");
-    nightly_expect(test, nightly_test_coverage_called("", NULL, both, ",build,selfhost,"), "two called auxiliary workflows, nested calls included");
     nightly_expect(test, nightly_test_coverage_called("", NULL, "job\t60\tcompleted\tskipped\tAuxiliary (build.yml)", ","), "a skipped call, not called");
     static const struct
     {
@@ -6599,17 +6583,13 @@ static void nightly_test_auxiliary(NightlyTest* test)
     } short_of[] = {
         { NULL, ",build,", "a called auxiliary workflow that ran nothing" },
         { "job\t60\tcompleted\tskipped\tAuxiliary (build.yml)", ",build,", "a called auxiliary workflow skipped" },
-        { "job\t60\tcompleted\tfailure\tAuxiliary (selfhost.yml) / bootstrap (native) / Vector row verdict (bootstrap)", ",selfhost,", "a failed auxiliary job" },
-        { "job\t60\tcompleted\tsuccess\tAuxiliary (selfhost.yml) / bootstrap (native) / Vector draw 1, candidate 1 (bootstrap)", ",selfhost,", "a drawn auxiliary job without its verdict" },
-        { "job\t60\tcompleted\tskipped\tAuxiliary (selfhost.yml) / bootstrap (native) / Vector row verdict (bootstrap)", ",selfhost,", "a drawn auxiliary job whose verdict was skipped" },
-        { "job\t60\tcompleted\tsuccess\tAuxiliary (selfhost.yml) / bootstrap (native) / Vector row verdict (regressions)", ",selfhost,", "another drawn job's verdict" },
-        { "job\t60\tcompleted\tskipped\tAuxiliary (build-pgo.yml) / build.sh refuses BUSTER_PGO's unsupported builds before compiling", ",build-pgo,", "a skipped job of an auxiliary workflow without draws" },
-        { "job\t60\tcompleted\tcancelled\tAuxiliary (build-pgo.yml) / build.sh refuses BUSTER_PGO's unsupported builds before compiling", ",build-pgo,", "a cancelled auxiliary job" },
-        { "job\t60\tin_progress\t-\tAuxiliary (build-pgo.yml) / build.sh refuses BUSTER_PGO's unsupported builds before compiling", ",build-pgo,", "an auxiliary job still running" },
-        { "job\t60\tcompleted\tsuccess\tAuxiliary (selfhost.yml) / Self-host harness regression tests", ",", "an auxiliary workflow that ran though the selector didn't name it" },
+        { "job\t60\tcompleted\tfailure\tAuxiliary (build.yml) / regressions (native) / Vector row verdict (regressions)", ",build,", "a failed auxiliary job" },
+        { "job\t60\tcompleted\tsuccess\tAuxiliary (build.yml) / regressions (native) / Vector draw 1, candidate 1 (regressions)", ",build,", "a drawn auxiliary job without its verdict" },
+        { "job\t60\tcompleted\tskipped\tAuxiliary (build.yml) / regressions (native) / Vector row verdict (regressions)", ",build,", "a drawn auxiliary job whose verdict was skipped" },
+        { "job\t60\tcompleted\tsuccess\tAuxiliary (build.yml) / regressions (native) / Vector row verdict (fuzz)", ",build,", "another drawn job's verdict" },
+        { "job\t60\tcompleted\tsuccess\tAuxiliary (build.yml) / build.sh's now() under decimal points other than a period", ",", "an auxiliary workflow that ran though the selector didn't name it" },
         { NULL, "", "no selector list" },
         { NULL, ",bogus,", "an unknown auxiliary workflow" },
-        { NULL, ",selfhost,build,", "auxiliary workflows out of order" },
         { NULL, ",build,build,", "an auxiliary workflow named twice" },
         { NULL, "build", "a list without its commas" },
         { NULL, ",build", "a list without its last comma" },
@@ -6619,12 +6599,16 @@ static void nightly_test_auxiliary(NightlyTest* test)
         nightly_expect(test, !nightly_test_coverage_called("", NULL, short_of[i].extra, short_of[i].auxiliary), short_of[i].what);
     }
     char failed[4096];
-    snprintf(failed, sizeof(failed), "%s\njob\t60\tcompleted\tfailure\tAuxiliary (selfhost.yml) / Self-host bootstrap and probe equivalence (native) / Vector draw 1, candidate 2 (bootstrap)", selfhost);
-    nightly_expect(test, !nightly_test_coverage_called("", NULL, failed, ",selfhost,"), "one failed job among an auxiliary workflow's successful ones");
-    snprintf(failed, sizeof(failed), "%s\njob\t60\tcompleted\tskipped\tAuxiliary (selfhost.yml) / Self-host harness regression tests", selfhost);
-    nightly_expect(test, !nightly_test_coverage_called("", NULL, failed, ",selfhost,"), "a skipped job of an auxiliary workflow that isn't a draw's");
-    snprintf(failed, sizeof(failed), "%s\njob\t60\tcompleted\tsuccess\tAuxiliary (selfhost.yml) / Self-host bootstrap and probe equivalence (native) / Vector row verdict (bootstrap)", selfhost);
-    nightly_expect(test, !nightly_test_coverage_called("", NULL, failed, ",selfhost,"), "two verdicts of an auxiliary workflow's drawn job");
+    snprintf(failed, sizeof(failed), "%s\njob\t60\tcompleted\tfailure\tAuxiliary (build.yml) / Fresh, incremental, failed and switched builds (Clang 23, native) / Vector draw 1, candidate 3 (regressions)", build);
+    nightly_expect(test, !nightly_test_coverage_called("", NULL, failed, ",build,"), "one failed job among an auxiliary workflow's successful ones");
+    snprintf(failed, sizeof(failed), "%s\njob\t60\tcompleted\tskipped\tAuxiliary (build.yml) / build.sh's now() in another locale", build);
+    nightly_expect(test, !nightly_test_coverage_called("", NULL, failed, ",build,"), "a skipped job of an auxiliary workflow that isn't a draw's");
+    snprintf(failed, sizeof(failed), "%s\njob\t60\tcompleted\tcancelled\tAuxiliary (build.yml) / build.sh's now() in another locale", build);
+    nightly_expect(test, !nightly_test_coverage_called("", NULL, failed, ",build,"), "a cancelled auxiliary job");
+    snprintf(failed, sizeof(failed), "%s\njob\t60\tin_progress\t-\tAuxiliary (build.yml) / build.sh's now() in another locale", build);
+    nightly_expect(test, !nightly_test_coverage_called("", NULL, failed, ",build,"), "an auxiliary job still running");
+    snprintf(failed, sizeof(failed), "%s\njob\t60\tcompleted\tsuccess\tAuxiliary (build.yml) / Fresh, incremental, failed and switched builds (Clang 23, native) / Vector row verdict (regressions)", build);
+    nightly_expect(test, !nightly_test_coverage_called("", NULL, failed, ",build,"), "two verdicts of an auxiliary workflow's drawn job");
     nightly_expect(test, !nightly_test_coverage_called("native", NULL, build, ",build,"), "a called auxiliary workflow doesn't make up for a missing verdict");
     nightly_expect(test, nightly_test_coverage_called("", NULL, "job\t61\tcompleted\tfailure\tAuxiliary (build.yml) / Fresh, incremental, failed and switched builds (Clang 23, native) / Vector row verdict (regressions)", ","), "another run's auxiliary jobs don't count");
 }

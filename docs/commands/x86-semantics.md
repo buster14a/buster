@@ -13,9 +13,9 @@ requirements. [Command index](README.md).
     narrower write does to the rest of a register, its flags read, defined
     and left undefined, its memory, control, faults and MXCSR, the x87's
     state and control word, and how its immediate's bits become a value.
-    Every form Tier 0's emitter writes is covered (its x87, `shld`/`shrd`
-    and AVX forms among them), and so is every VEX and EVEX form of the front
-    end's X86 rows, with their families (#760: AVX-512's masked moves,
+    Every form Tier 0's emitter wrote before #5156 deleted it is covered (its
+    x87, `shld`/`shrd` and AVX forms among them), and so is every VEX and EVEX
+    form of the C front end's X86 rows, with their families (#760: AVX-512's masked moves,
     compares into opmasks, conversions, FMA, the AVX-512 extensions' forms,
     gathers and scatters, the opmask registers' own forms, BMI's;
     AVX512-FP16's by rule, unexecuted on hosts without it), but the rows'
@@ -41,19 +41,15 @@ requirements. [Command index](README.md).
     only where the live flags allow, which initialization works out from the
     effects.
 
-  Its consumers read it rather than keep copies of its rules: Tier 0 chooses
-  its immediates' forms by it (its emitter's computed constants by
-  `x86_immediate_encodes`) and asks it which VEX and EVEX forms a row may have
-  (`tier0_operation_form_valid`, #760), Tier 1's selector by its rows, the scheduler and
-  the unwind analyzer by the resolved effects, and the assembler's matcher
-  (`x86_match.c`) takes value immediates by `x86_immediate_encodes`: so
-  `main.c` includes `x86_semantics.c` before it, and `x86_match_initialize`
-  needs `x86_semantics_initialize` first (`x86_semantics_initialized`), which
-  `tier0_initialize` runs where it hasn't run. It rebuilds the tables
-  unconditionally, and a baked executable starts with them built
-  ([build](build.md)). So every compile route (the C driver's, its mixed
-  inputs' and `assemble`) tests `x86_semantics_initialized` before calling it
-  (#1571). The bake, `test-baked-tables` and the tests that check the build
+  Its consumers read it rather than keep copies of its rules (Tier 0, Tier
+  1's selector, the scheduler and the unwind analyzer did, until #5156
+  deleted them): the assembler's matcher (`x86_match.c`) takes value
+  immediates by `x86_immediate_encodes`, so `main.c` includes
+  `x86_semantics.c` before it, and `x86_match_initialize` needs
+  `x86_semantics_initialize` first (`x86_semantics_initialized`). It rebuilds
+  the tables unconditionally, and a baked executable starts with them built
+  ([build](build.md)). So `assemble` tests `x86_semantics_initialized` before
+  calling it (#1571). The bake, `test-baked-tables` and the tests that check the build
   call it directly.
   `x86_semantics_test.c` holds its tests (`main.c` includes it after the
   assembler's, taking the encoder tests' printer and branch sizing tests'
@@ -155,13 +151,8 @@ printer: GNU as must assemble them to the chosen forms' bytes. `--keep` leaves
 its directory under `$TMPDIR` (or `/tmp`). The 9700X job's test step runs it
 with `--cross-check`.
 
-Its consumers' tests check them against it: `test-tier0` that every record Tier 0
-emits has a covered form, an X86 entry's too (#760), `test-assembler --cross-check` the
-matcher's value immediates against GNU as (the unsigned spellings among them),
-and test-checker's folds section (`c_check_program_folds_test.c`) where Tier 0
-folds loads, from its records' resolved effects: a volatile object read as often
-as the source reads it, a load through a pointer kept on its side of a store, an
-atomic increment's write locked.
+Its consumers' tests check them against it: `test-assembler --cross-check` the
+matcher's value immediates against GNU as (the unsigned spellings among them).
 
 ## x86 semantics benchmark
 

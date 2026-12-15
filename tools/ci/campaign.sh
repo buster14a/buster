@@ -4,9 +4,8 @@
 # the machine lock; this script never acquires or releases that lock.
 set -euo pipefail
 controller=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
-action=${1:?usage: campaign.sh prepare-tree|save|begin BLOCK|finish BLOCK OUTCOMES|collect DIRECTORY|portfolio-environment}
+action=${1:?usage: campaign.sh prepare-tree|save|begin BLOCK|finish BLOCK OUTCOMES|collect DIRECTORY}
 job_temp=${RUNNER_TEMP:?}
-corpus_digest=391e729af6587355050881752558e790299cfe638c7dc7803bd028a8535ebcbd
 
 hash()
 {
@@ -53,11 +52,6 @@ source_entries()
         for entry in src tests examples tools cmake .github .githooks; do
             if [ -e "$entry" ]; then find "$entry" -printf '%y\t%p\t%l\0'; fi
         done
-        for entry in build/c-testsuite build/sqlite build/raddebugger; do
-            if [ -d "$entry" ]; then
-                find "$entry" -name .git -prune -o -printf '%y\t%p\t%l\0'
-            fi
-        done
     ) | LC_ALL=C sort -z
 }
 
@@ -100,15 +94,8 @@ load_prepared()
         check_source
         check_bundle
     fi
-    # Runtime binaries and plans are hashed again by campaign.c before and
-    # after each case. The source and corpus closure is checked per block.
-}
-
-check_corpus()
-{
-    # Reuse the frozen archive's exact file hashes, counts and kinds without
-    # downloading or modifying the shared input while a block is running.
-    bash "$controller/tools/ci/fetch-corpus.sh" --verify "$1"
+    # Runtime binaries are hashed again by campaign.c before and after each
+    # case. The source closure is checked per block.
 }
 
 check_bundle()
@@ -118,14 +105,6 @@ check_bundle()
     if [ -n "$digest" ]; then
         builds=$(jq -er .environment.BUSTER_BENCHMARK_BUILDS "$prepared")
         bash "$controller/tools/ci/zen5-bundle.sh" verify-runtime "$builds" "$digest"
-    fi
-}
-
-check_campaign_corpus()
-{
-    check_corpus "$(jq -r .environment.BUSTER_CORPUS "$prepared")"
-    if [ -z "$(jq -r '.environment.BUSTER_BUNDLE_RUNTIME_DIGEST // empty' "$prepared")" ]; then
-        check_corpus /var/lib/buster-9700x/corpora/preprocessor-391e729af658
     fi
 }
 
@@ -209,11 +188,11 @@ prepare-tree)
     [[ "$native_mode" = full || "$native_mode" = smoke ]]
     recipe=$(git ls-tree -rz HEAD -- tools/ci tools/performance .github/workflows/9700x.yml | hash)
     config=$(bash tools/ci/build-benchmarks.sh config-id "$source")
-    jq -S -n --arg request "$key" --arg source "$source" --arg base "${PAIRED_BASE:-}" \
-        --arg program_base "${PROGRAM_QUALITY_BASE:-}" --arg purpose "${BUSTER_CAMPAIGN_PURPOSE:-full}" --arg snapshot "${BUSTER_CAMPAIGN_SNAPSHOT:-}" \
+    jq -S -n --arg request "$key" --arg source "$source" \
+        --arg purpose "${BUSTER_CAMPAIGN_PURPOSE:-full}" --arg snapshot "${BUSTER_CAMPAIGN_SNAPSHOT:-}" \
         --arg measure "${MEASURE:-all}" --arg recipe "$recipe" --arg config "$config" \
         --argjson selector "$selector" --arg native_mode "$native_mode" --arg cycle "$cycle" --arg bundle "${BUSTER_CAMPAIGN_BUNDLE:-}" \
-        '{version:1,request:$request,source:$source,base:$base,program_base:$program_base,purpose:$purpose,snapshot:$snapshot,
+        '{version:1,request:$request,source:$source,purpose:$purpose,snapshot:$snapshot,
           measure:$measure,recipe:$recipe,config:$config,selector:$selector,native_mode:$native_mode,cycle:$cycle,
           host_arch:"znver5",debug_info:"0"} + (if $bundle == "yes" then {measurement_bundle:"hosted"} else {} end)' > "$directory/specification.tmp"
     publish "$directory/specification.tmp" "$directory/specification.json"
@@ -239,7 +218,7 @@ prepare-tree)
             old=$(mktemp -d "$directory/preparations/incomplete.XXXXXXXX")
             for provisional in tree prepare-tmp bundle-runtime state contract.json contract.tmp prepared.json prepared.tmp \
                 prepared.sha256 prepared.sha256.tmp source.sha256 source.entries environment.json inputs.json inputs.jsonl \
-                blocks.json campaign paired preparation.started prepared.complete.tmp; do
+                blocks.json campaign preparation.started prepared.complete.tmp; do
                 if [ -e "$directory/$provisional" ]; then mv "$directory/$provisional" "$old/$provisional"; fi
             done
         fi
@@ -266,61 +245,27 @@ save)
         test "$(git rev-parse HEAD)" = "${GITHUB_SHA:?}"
         git diff --exit-code HEAD --
         bundle_digest=${BUSTER_BUNDLE_RUNTIME_DIGEST:-}
-        {
-            git ls-files -z
-            for checkout in build/c-testsuite build/sqlite build/raddebugger; do
-                test -d "$checkout"
-                if [ -n "$bundle_digest" ]; then
-                    find "$checkout" -type f -print0 | LC_ALL=C sort -z
-                else
-                    while IFS= read -r -d '' file; do printf '%s/%s\0' "$checkout" "$file"; done \
-                        < <(git -C "$checkout" ls-files -z)
-                fi
-            done
-        } | xargs -0 sha256sum > "$directory/source.sha256"
+        git ls-files -z | xargs -0 sha256sum > "$directory/source.sha256"
         source_entries > "$directory/source.entries"
         compile_tool "$directory/campaign"
-        cc -std=c17 -D_GNU_SOURCE -O2 -Wall -Wextra -Werror \
-            tools/performance/paired.c -lm -o "$directory/paired"
-        check_corpus "${BUSTER_CORPUS:?}"
-        canonical=/var/lib/buster-9700x/corpora/preprocessor-391e729af658
-        # Most historical measurement recipes deliberately use this frozen
-        # absolute corpus. Bind and verify the actual input they will read.
         if [ -n "$bundle_digest" ]; then
-            canonical=$BUSTER_CORPUS
             bash "$controller/tools/ci/zen5-bundle.sh" verify-runtime "$BUSTER_BENCHMARK_BUILDS" "$bundle_digest"
-        else
-            check_corpus "$canonical"
         fi
         jq -S -n --arg host "$BUSTER_CAMPAIGN_HOST" --arg native_mode "$BUSTER_CAMPAIGN_NATIVE_MODE" \
-            --arg compiler "$BUSTER_COMPILER" --arg oracle "$BUSTER_PPF_PRAGMA_ORACLE" \
-            --arg ab "$BUSTER_BENCHMARK_BUILDS" --arg placements "$BUSTER_CHECKER_PLACEMENTS" \
-            --arg corpus "$BUSTER_CORPUS" --arg reader "$directory/paired" --arg bundle "$bundle_digest" \
-            '{host:$host,native:"passed",environment:{BUSTER_COMPILER:$compiler,
-              BUSTER_PPF_PRAGMA_ORACLE:$oracle,BUSTER_BENCHMARK_BUILDS:$ab,
-              BUSTER_CHECKER_PLACEMENTS:$placements,BUSTER_CORPUS:$corpus,BUSTER_PAIRED_READER:$reader,
+            --arg compiler "$BUSTER_COMPILER" --arg ab "$BUSTER_BENCHMARK_BUILDS" --arg bundle "$bundle_digest" \
+            '{host:$host,native:"passed",environment:{BUSTER_COMPILER:$compiler,BUSTER_BENCHMARK_BUILDS:$ab,
               BUSTER_CAMPAIGN_NATIVE_MODE:$native_mode}} |
-              if $bundle != "" then .environment += {BUSTER_BUNDLE_RUNTIME_DIGEST:$bundle,BUSTER_MEASUREMENT_CORPUS:$corpus} else . end' \
+              if $bundle != "" then .environment += {BUSTER_BUNDLE_RUNTIME_DIGEST:$bundle} else . end' \
             > "$directory/environment.json"
-        # Existing recipes invoke the published hard-link path and read the
-        # generated predefines, not only the configuration's native binary.
-        # Bind both names: replacing build/compiler must not leave the saved
-        # configuration binary's unchanged digest as misleading evidence.
-        files=("${BUSTER_COMPILER:?}" "$tree/build/compiler" "$tree/build/predefines.h"
-               "${BUSTER_PPF_PRAGMA_ORACLE:?}" "$directory/campaign" "$directory/paired"
-               "$directory/source.sha256" "$directory/source.entries" "$directory/specification.json" "$directory/environment.json"
-               tools/performance/plans/checker-sqlite.json
-               "$BUSTER_CORPUS/provenance/gnu17-pinned-predefines.txt" "$BUSTER_CORPUS/sqlite/sqlite3.c"
-               "$canonical/provenance/gnu17-pinned-predefines.txt" "$canonical/sqlite/sqlite3.c")
-        for tool in clang ld gcc tcc perf; do files+=("$(command -v "$tool")"); done
+        # The cases invoke the published hard-link path, not only the
+        # configuration's native binary. Bind both names: replacing
+        # build/compiler must not leave the saved configuration binary's
+        # unchanged digest as misleading evidence.
+        files=("${BUSTER_COMPILER:?}" "$tree/build/compiler" "$directory/campaign"
+               "$directory/source.sha256" "$directory/source.entries" "$directory/specification.json" "$directory/environment.json")
+        for tool in clang ld gcc perf; do files+=("$(command -v "$tool")"); done
         ab=${BUSTER_BENCHMARK_BUILDS:?}
         if [ -n "$bundle_digest" ]; then files+=("$ab/runtime.sha256"); fi
-        if [ -f "$ab/base/build/compiler" ]; then files+=("$ab/base/build/compiler"); fi
-        if [ "${BUSTER_CHECKER_PLACEMENTS:?}" != none ]; then
-            for side in main head; do
-                for binary in "$ab/$side"/compiler-*; do files+=("$binary"); done
-            done
-        fi
         : > "$directory/inputs.jsonl"
         for file in "${files[@]}"; do
             path=$(readlink -f -- "$file")
@@ -337,9 +282,9 @@ save)
             < tools/ci/campaign-inventory.tsv > "$directory/blocks.json"
         bound=1500
         if [ "${BUSTER_CAMPAIGN_PURPOSE:-full}" = backlog ]; then bound=1200; fi
-        jq -S --arg corpus "$corpus_digest" --argjson bound "$bound" \
+        jq -S --argjson bound "$bound" \
             --slurpfile inputs "$directory/inputs.json" --slurpfile blocks "$directory/blocks.json" \
-            '{version:1,request,source,base,harness:.recipe,corpus:$corpus,config:.config,
+            '{version:1,request,source,harness:.recipe,config:.config,
               campaign_seconds:$bound,inputs:$inputs[0],blocks:$blocks[0]}' \
             "$directory/specification.json" > "$directory/contract.tmp"
         publish "$directory/contract.tmp" "$directory/contract.json"
@@ -379,24 +324,11 @@ save)
         cp -- "$directory/bundle-runtime/provenance/ownership" "$job_temp/campaign-prepare/bundle/head-ownership"
     fi
     ;;
-portfolio-environment)
-    [ "$#" -eq 1 ]
-    load_prepared
-    test "$(jq -er .source "$contract")" = "${GITHUB_SHA:?}"
-    test "$(jq -er .base "$contract")" = "${PAIRED_BASE:?}"
-    builds=$(jq -er .environment.BUSTER_BENCHMARK_BUILDS "$prepared")
-    test "$(git -C "$builds/base" rev-parse HEAD)" = "$PAIRED_BASE"
-    test -x "$builds/base/build/compiler"
-    export_environment
-    environment BUSTER_PORTFOLIO_BASE_TREE "$builds/base"
-    environment BUSTER_PORTFOLIO_HOST "$(jq -er .host "$prepared" | hash)"
-    ;;
 begin)
     [ "$#" -eq 2 ]
     block=$2
     load_prepared
     test "$(jq -r .host "$prepared")" = "${BUSTER_CAMPAIGN_HOST:?}"
-    check_campaign_corpus
     attempt="${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}"
     export_environment
     environment BUSTER_CAMPAIGN_BLOCK "$block"
@@ -424,7 +356,7 @@ finish)
     if [ "${BUSTER_CAMPAIGN_WINDOW:-}" = closed ] ||
         ! jq -r '.inputs[] | "\(.sha256)  \(.path)"' "$contract" | sha256sum --check --status ||
         ! check_source ||
-        ! check_bundle || ! check_campaign_corpus; then
+        ! check_bundle; then
         result=1
     else
         "$directory/campaign" finish "$contract" "$directory/state" "$block" "$attempt" "$destination/outcomes.json" || result=$?
@@ -445,7 +377,6 @@ collect)
     evidence=$2
     report="$job_temp/campaign-report"
     mkdir "$report"
-    output paired false
     shopt -s nullglob
     preparation_error=
     if ! preparation=$(latest_artifact "$evidence" campaign-prepare-); then
@@ -489,51 +420,9 @@ collect)
     # A complete receipt set cannot excuse a cancelled or failed hardware job.
     if [ "${BUSTER_CAMPAIGN_PREPARE_RESULT:-success}" != success ] ||
         [ "${BUSTER_CAMPAIGN_BLOCKS_RESULT:-success}" != success ]; then complete=false; fi
-    paired_log=''
-    if [ "$complete" = true ] && jq -e '.blocks[] | select(.id=="paired" and .executed_cases>0)' "$report/report.json" > /dev/null; then
-        attempt=$(jq -er '.blocks[] | select(.id=="paired") | .attempt' "$report/report.json")
-        paired_log="$report/state/blocks/paired/attempts/$attempt/c050.log"
-    fi
-    # A pair of different build recipes (#4476) has no observations: its log says so instead, and the hosted record
-    # gives the paired verdict as incomplete.
-    if [ -n "$paired_log" ] && ! { [ "$(grep -c '^BUSTER_PAIRED_INCOMPARABLE ' "$paired_log")" -eq 1 ] &&
-        [ "$(grep -c '^BUSTER_PAIRED_RESOURCE ' "$paired_log")" -eq 0 ]; }; then
-        artifact=$(latest_artifact "$evidence" campaign-block-paired-)
-        raw="$artifact/raw/$attempt/paired-checker"
-        log=$paired_log
-        test "$(grep -c '^BUSTER_PAIRED_RESOURCE ' "$log")" -eq 1
-        read -r tag manifest_digest observations_digest < <(grep '^BUSTER_PAIRED_RESOURCE ' "$log")
-        test "$tag" = BUSTER_PAIRED_RESOURCE
-        test "$(hash < "$raw/manifest.bmf.json")" = "$manifest_digest"
-        test "$(hash < "$raw/observations.txt")" = "$observations_digest"
-        mkdir -p "$job_temp/paired-checker"
-        cp "$raw/manifest.bmf.json" "$raw/observations.txt" "$job_temp/paired-checker/"
-        cc -std=c17 -D_GNU_SOURCE -O2 -Wall -Wextra -Werror \
-            "$controller/tools/performance/paired.c" -lm -o "$report/paired"
-        "$report/paired" report "$controller/tools/performance/plans/checker-sqlite.json" \
-            "$job_temp/paired-checker/manifest.bmf.json" > "$report/paired.json"
-        output paired true
-    fi
-    if [ -n "${PROGRAM_QUALITY_BASE:-}" ] &&
-        attempt=$(jq -er '.blocks[] | select(.id=="programs" and .status=="complete") | .attempt' "$report/report.json") &&
-        [[ "$attempt" =~ ^[0-9]+-[0-9]+$ ]] &&
-        artifact=$(latest_artifact "$evidence" campaign-block-programs-); then
-        raw="$artifact/raw/$attempt/program-quality"
-        log="$report/state/blocks/programs/attempts/$attempt/c078.log"
-        if [ -f "$raw/capture/manifest.bmf.json" ] && [ -f "$log" ] && [ "$(grep -c '^BUSTER_PROGRAM_QUALITY_RESOURCE ' "$log")" -eq 1 ]; then
-            read -r tag manifest_digest < <(grep '^BUSTER_PROGRAM_QUALITY_RESOURCE ' "$log")
-            if [ "$(hash < "$raw/capture/manifest.bmf.json")" = "$manifest_digest" ]; then
-                output program_quality "$raw"
-            fi
-        elif [ ! -e "$raw/capture" ] && [ -f "$log" ] && [ "$(grep -c '^BUSTER_PROGRAM_QUALITY_INCOMPARABLE ' "$log")" -eq 1 ] &&
-            jq -e '.status == "incomparable" and .exit_status == 0' "$raw/request.json" > /dev/null 2>&1; then
-            # A pair of different build recipes (#4476): its request, without a capture, gives the report its reason.
-            output program_quality "$raw"
-        fi
-    fi
     # The measures past their band (#4428), which the coverage record names: each complete block's cases' verified logs'
-    # `BUSTER_MOVE CASE MEASURE VERDICT` lines, CASE the log's own, and the paired SQLite checker's regression. A move
-    # that can't be read leaves the campaign incomplete: a state can't be passed by a measure no one could read.
+    # `BUSTER_MOVE CASE MEASURE VERDICT` lines, CASE the log's own. A move that can't be read leaves the campaign
+    # incomplete: a state can't be passed by a measure no one could read.
     moves=()
     while IFS=$'\t' read -r block attempt; do
         for log in "$report/state/blocks/$block/attempts/$attempt"/c[0-9][0-9][0-9].log; do
@@ -550,9 +439,6 @@ collect)
             done < <(grep '^BUSTER_MOVE ' "$log" || true)
         done
     done < <(jq -r '.blocks[] | select(.status == "complete") | [.id, .attempt] | @tsv' "$report/report.json")
-    if [ -f "$report/paired.json" ] && [ "$(jq -r .verdict "$report/paired.json")" = regression ]; then
-        moves+=(c050:sqlite-checker:regression)
-    fi
     joined=$(IFS=,; printf '%s' "${moves[*]}")
     if [ "${#joined}" -ge 512 ]; then
         printf 'The moves are longer than a coverage record holds: %s\n' "$joined" | tee -a "$report/errors.txt" >&2

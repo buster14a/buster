@@ -30,9 +30,8 @@ takes the whole group so a wrapper's subprocesses die with it. A skipped section
 not a correctness failure, so the rest of the command still runs and its real
 failures still fail; a tool
 that is present and compatible and gives wrong output still fails. The callers
-probe before their sections: perf in `test-unwind --cross-check` and
-`test-debug --cross-check`, GCC 15 or later (16.2.1 is the qualified 9700X
-version) in `test-calling-convention --cross-check` and `test-x86-target`, and
+probe before their sections: perf in `test-debug --cross-check`, GCC 15 or
+later (16.2.1 is the qualified 9700X version) in `test-x86-target`, and
 binutils 2.46 or later's `as` in `test-x86-target` and `as`/`objdump` in
 `test-x86-disassembler --objdump` and `--file` (2.47 is the qualified 9700X
 version), plus `objcopy` for `--objdump`'s reassembly, whose whole oracle is then unavailable and whose exit status is 77
@@ -183,70 +182,52 @@ The 9700X job's “Run native vector correctness before benchmarks” step uses
 `--timeout 600` for both the full and smoke inventories. Benchmarks run one at
 a time and pinned. Its commands share CPUs 0 to 7 (`taskset`), one per core,
 and the runner holds them to those 8 CPUs together (#522). Tests such as
-test-lanes and test-files start lanes of their own and the call-graph check
-starts compiler captures, so commands run together without counting their CPUs
+test-lanes start lanes of their own and the call-graph check starts compiler
+captures, so commands run together without counting their CPUs
 multiply their CPU and memory budgets. From 1a529bc the step ran one command at
 a time (`--jobs 1`) to keep them apart, which left 7 of the 8 CPUs idle through
 most of its 213 s, since most of its commands are single-threaded. Now each
 command holds one CPU, or the `[N CPUs]` its heading declares:
 
-- all 8 for the call-graph check's eight compiler captures, the calling
-  convention's twelve runs, and the tests whose lanes wait for each other in
-  loops, which lose their time slices on CPUs they share: test-lanes, the
-  executable writers' 8-lane groups, test-foreign's resolutions,
-  `link-foreign --lanes=8` in test-foreign-corpus, test-link's checks and the
-  short test-files runs. On the 9700X, beside other tests, test-lanes took 2.3
+- all 8 for the call-graph check's eight compiler captures and the tests
+  whose lanes wait for each other in loops, which lose their time slices on
+  CPUs they share: test-lanes, the executable writers' 8-lane groups,
+  test-foreign's resolutions, `link-foreign --lanes=8` in test-foreign-corpus
+  and test-link's checks. On the 9700X, beside other tests, test-lanes took 2.3
   to 2.9 s rather than 0.2 s alone (and 32 s on a 4-CPU cloud VM whose CPU has
   no mwaitx), test-foreign 28.3 s on 2 CPUs rather than 6.5 s, and test-link
   0.8 s rather than 0.02 s (#526's first run). They come first, where nothing
   runs before them to wait for;
 - 4, 3 or 2 for those whose processes keep that many busy for much of their
-  run: the parts that follow `BUSTER_PARALLEL_CPUS` (`test_process_cpus`), the
-  `--jobs` the step passes from it (test-preprocessor's fuzz workers,
-  test-c-testsuite's), and gdb's and perf's beside test-unwind's own. They come
-  next, the most CPUs first, while the pool is emptiest. test-preprocessor's
-  cases, its repository's units and the SSA promotion of c-testsuite's programs
-  declared 4, 4 and 3 and kept about 2 busy on every machine (hosted, baseline,
-  TSan and the 9700X): they declare 2, which frees the rest for the commands of
-  one CPU. test-preprocessor's cases then became the list's longest command
-  (295 s on a hosted runner and 44 s on the 9700X), so they run as 4 parts of
-  one CPU each among the commands of one CPU (`--part`, below);
+  run: the parts that follow `BUSTER_PARALLEL_CPUS` and the `--jobs` the step
+  passes from it. They come next, the most CPUs first, while the pool is
+  emptiest;
 - the commands of one CPU follow, the longest first by their times on the hosted
-  runners and the 9700X. A long command that checks independent things runs as
-  parts, each a command of its own that the runner packs beside the others
-  (`--part K/N`): test-checker-driver as 16 (the list's longest, 197 s on a hosted
-  runner and 48 s on the 9700X, whose start late in the list ended the step;
-  dealt by their weights, `CheckDriverPart`, since #3399),
-  test-checker as 8 (141 s on a hosted runner, holding 2 CPUs while it kept 1.03
-  busy) and test-preprocessor's checks without files as 4, dealt by their
-  weights (`pp_test_sections`). The parts together run each check once, with
-  the whole command's random samples: test-checker starts each unit's numbers
-  afresh from the seed and the unit's place (`check_test_part_random`), no check
-  of test-checker-driver's draws from the shared stream, and test-preprocessor's
-  random checks take their seed alone. c-testsuite's self-test, about 2 s of
-  waiting out its timeouts (its scenarios at once), is a command of its own on
-  one CPU, apart from the subset's four.
+  runners and the 9700X. A long command that checks independent things can run
+  as parts, each a command of its own that the runner packs beside the others
+  (`--part K/N`); the parts together run each check once, with the whole
+  command's random samples. The C compile path's tests, which ran so (the
+  semantic driver's as 16 parts, the checker's as 8, the preprocessor's as 4),
+  went with it in #5156.
 
 A heading declares the CPUs its command keeps busy for much of its run, which
 its CPU time over its time shows (the report gives both). Brief phases on more
-don't count, as the 8-lane checks of the longer test-files runs and of
-test-checker, whose CPU time stays near their time, but lanes that wait for each
-other in loops do. A command whose report shows it keeping more busy than its
+don't count, when the command's CPU time stays near its time, but lanes that
+wait for each other in loops do. A command whose report shows it keeping more busy than its
 heading says needs a larger count or less work. The summary warns of one that
 keeps clearly more busy (#2031): its CPU time over its time past 1.5 times its
 CPUs, and past them by a second of CPU or more, gets a line `parallel: TITLE
 kept 1.9 CPUs busy, more than the 1 it holds` after the failures' (with
 `--github`, a `::warning`). In the first merge-queue candidate's sanitizer
-shards only the differential harness's lifecycle cases, eight at once, did
-(1.6 to 1.9 CPUs on one); they declare 2. Run together, the step is bound
+shards only the differential harness's lifecycle cases (deleted in #5156),
+eight at once, did (1.6 to 1.9 CPUs on one). Run together, the step is bound
 by the machine's CPU rather than by its longest test (#465: its tests took 622 s
 of CPU, their times in the job 404 s, in a step of 52.5 s when 8 ran at once on
 15 CPUs; #526's first run: 73.9 s, against 213.5 s one at a time, with 441.5 s
 of CPU), so what shortens it is less work: the clang processes the tests start
 as oracles are most of it.
 The runner sets `BUSTER_PARALLEL_CPUS` to each command's CPUs, and a test that
-runs processes of its own (`test_process_cpus`: test-preprocessor's parts,
-`parse_test_clang`'s clang processes) runs at most that many at once (all the
+runs processes of its own runs at most that many at once (all the
 CPUs it may run on without it), so that the commands' processes together come
 to about one per CPU (#468's review). To run the list as the job does (on the
 9700X, under its lock, as one run):
