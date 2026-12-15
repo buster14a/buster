@@ -1548,7 +1548,7 @@ static const char oracle_test_helper[] =
     "    return 0;\n"
     "}\n";
 
-// A clang server of the test's own (oracle_test_served), on the protocol of tools/clang-server's clang_server.cpp: it
+// A clang server of the test's own (oracle_test_served), on the protocol of the deleted tools/clang-server (#2071): it
 // runs each request as a child of its own (argument 0 a path), in the request's directory with exactly its environment
 // and standard input, so that its answers are the run's. The request's ORACLE_TEST_SERVER says otherwise: `lie` adds a
 // line to its output, `crash` ends the server without a reply, `stall` stops it without one until it is killed. Its

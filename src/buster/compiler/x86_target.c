@@ -91,8 +91,8 @@ _Static_assert(X86_FEATURE_COUNT < 63, "leave a bit for unsupported forms");
 #define BUSTER_X86_FEATURE(name) (UINT64_C(1) << X86_FEATURE_##name)
 
 // The features past those that the generated code may use, which form eligibility doesn't classify and only the
-// lowering reads: AVX512-FP16 for its x86 rows (c_check_program_x86.c) and its vector and scalar half precision,
-// AVX-NE-CONVERT for its VCVTNEPS2BF16 and AVX10.2 for its native __bf16 arithmetic (c_check_program_half.c) and both
+// lowering read (the C lowering, deleted in #5156): AVX512-FP16 for its x86 rows and its vector and scalar half precision,
+// AVX-NE-CONVERT for its VCVTNEPS2BF16 and AVX10.2 for its native __bf16 arithmetic and both
 // for their builtins' rows, and XOP, SHA512, SM3, SM4, MOVRS, AVX512-BMM and the system instructions' (RAO-INT,
 // CLDEMOTE, SERIALIZE, UINTR, PTWRITE, WAITPKG, LWP, RTM, TSXLDTRK, AMX-TILE's configuration, ENQCMD and USER_MSR) for
 // their builtins' rows, with WAITPKG's, RTM's, Key Locker's (KL and WIDEKL) and the AMX value operations' for their leaves

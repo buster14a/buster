@@ -138,8 +138,7 @@ extern char** environ;
 // The most bytes the cache gives a traced run's getrandom call (oracle_trace_random), as many as the kernel always gives
 // one call whole: a call for more goes to the kernel, and its run isn't kept.
 #define BUSTER_ORACLE_RANDOM_BYTES 256
-// The time oracle_epoch_begin fixes for a test, the preprocessor oracle's (c_preprocessor_oracle.c's
-// BUSTER_PP_ORACLE_EPOCH).
+// The time oracle_epoch_begin fixes for a test, which the deleted preprocessor oracle's BUSTER_PP_ORACLE_EPOCH was too.
 #define BUSTER_ORACLE_EPOCH "1792454400"
 
 // The cache directory: $XDG_CACHE_HOME/buster for an absolute XDG_CACHE_HOME, else $HOME/.cache/buster for an absolute
@@ -3990,11 +3989,12 @@ static OracleTake oracle_run_take(OracleRun* run)
 
 // --- Served runs ---
 //
-// A clang that stays up (tools/clang-server, #2071) runs each clang command line it is sent through clang's own driver,
-// with its cc1 job in its own process, in the request's working directory with exactly its environment and standard
-// input, and replies with the run's exit status and the streams it captured (clang_server.cpp's header comment has the
-// protocol). A run then costs about 1.2 ms rather than a process's start: about 10 ms of a 12 ms `clang -E`, more under
-// the cache's tracing. OracleServer is its client, which test-checker-driver's --clang-server shares: a server a process
+// A clang that stays up (#2071; tools/clang-server, deleted with the C tests that used it in #5156) runs each clang
+// command line it is sent through clang's own driver, with its cc1 job in its own process, in the request's working
+// directory with exactly its environment and standard input, and replies with the run's exit status and the streams it
+// captured. A run then costs about 1.2 ms rather than a process's start: about 10 ms of a 12 ms `clang -E`, more under
+// the cache's tracing. OracleServer is its client, which only test-oracle-cache's own server exercises now (the C
+// driver's tests, which passed --clang-server, are gone): a server a process
 // starts as it first needs it (oracle_server_start), on a socket (send's MSG_NOSIGNAL: a server that ended fails a
 // request rather than raising SIGPIPE), that only that process uses: a forked child closes its copy of the socket,
 // which leaves its parent's server as it was, and starts its own, which it stops as it ends (oracle_serve_exit, a

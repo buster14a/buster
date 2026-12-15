@@ -1613,8 +1613,8 @@ static SymbolId foreign_driver_entry(const ForeignDriver* driver, const Foreign*
     return name != 0 ? converted->names[name - 1] : 0;
 }
 
-// A shared library's reference or version that the resolution refuses (#1590, #2910), worded as the direct
-// path words it (c_checker_driver.c): a needed library's unresolved reference, with its version if any, as GNU ld
+// A shared library's reference or version that the resolution refuses (#1590, #2910), worded as the deleted C driver
+// worded it: a needed library's unresolved reference, with its version if any, as GNU ld
 // words it, and a version a loaded library needs of another that that one doesn't define, as glibc's loader words it;
 // each library by its path, one that GNU ld's DT_NEEDED search loads off the line (Foreign.searched, #4325) by the path
 // it was found at.
