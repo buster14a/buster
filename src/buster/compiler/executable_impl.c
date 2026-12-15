@@ -7522,9 +7522,9 @@ static void executable_write_exports(const Link* link, ExecutableShared* shared,
     Elf64_Half* versym = (Elf64_Half*)shared->section_bytes[EXECUTABLE_SECTION_VERSYM];
     uint8_t* dynstr = shared->section_bytes[EXECUTABLE_SECTION_DYNSTR];
     uint8_t* gnu_hash = shared->section_bytes[EXECUTABLE_SECTION_GNU_HASH];
-    uint64_t* bloom = (uint64_t*)(gnu_hash + 16);
-    uint8_t* bucket_bytes = gnu_hash + 16 + 8 * totals->bloom_words;
-    uint8_t* chain = bucket_bytes + 4 * (uint64_t)buckets;
+    uint64_t* bloom = gnu_hash != 0 ? (uint64_t*)(gnu_hash + 16) : 0;
+    uint8_t* bucket_bytes = gnu_hash != 0 ? gnu_hash + 16 + 8 * totals->bloom_words : 0;
+    uint8_t* chain = gnu_hash != 0 ? bucket_bytes + 4 * (uint64_t)buckets : 0;
     const ExecutableSectionLayout* tdata = &layout->sections[EXECUTABLE_SECTION_TDATA];
     uint64_t name_offset = totals->export_names;
     for (uint32_t other = 0; other < lane; other += 1)
@@ -8383,10 +8383,19 @@ static bool executable_prepare(Arena* arena, const Link* link, ExecutableShared*
     }
     if (result && layout->dynamic)
     {
-        memset(shared->section_bytes[EXECUTABLE_SECTION_DYNSYM], 0, sizeof(Elf64_Sym));
-        shared->section_bytes[EXECUTABLE_SECTION_DYNSTR][0] = 0;
+        if (shared->section_bytes[EXECUTABLE_SECTION_DYNSYM] != 0)
+        {
+            memset(shared->section_bytes[EXECUTABLE_SECTION_DYNSYM], 0, sizeof(Elf64_Sym));
+        }
+        if (shared->section_bytes[EXECUTABLE_SECTION_DYNSTR] != 0)
+        {
+            shared->section_bytes[EXECUTABLE_SECTION_DYNSTR][0] = 0;
+        }
         // .gnu.hash's Bloom words, which the lanes OR the exports' bits into (executable_write_exports).
-        memset(shared->section_bytes[EXECUTABLE_SECTION_GNU_HASH], 0, layout->sections[EXECUTABLE_SECTION_GNU_HASH].size);
+        if (shared->section_bytes[EXECUTABLE_SECTION_GNU_HASH] != 0)
+        {
+            memset(shared->section_bytes[EXECUTABLE_SECTION_GNU_HASH], 0, layout->sections[EXECUTABLE_SECTION_GNU_HASH].size);
+        }
         if (shared->section_bytes[EXECUTABLE_SECTION_VERSYM] != 0)
         {
             memset(shared->section_bytes[EXECUTABLE_SECTION_VERSYM], 0, sizeof(Elf64_Half));
