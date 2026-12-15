@@ -24,6 +24,7 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/vfs.h>
 #include <unistd.h>
 
 // Gate aid, off by default (wf_gates' ASan+UBSan build turns it on): a branch to a label that is never placed fails
@@ -1770,6 +1771,19 @@ struct WfEngine
     uint32_t vfs_hole_start;
     uint32_t vfs_hole_end;
     uint64_t vfs_inc_print;
+
+    // Direct ftruncate + mmap(MAP_SHARED) ELF output emission (#5105).
+    uint8_t* elf_slab_out;
+    uint8_t* elf_map;
+    const char* elf_map_path;
+    uint32_t elf_map_cap;
+    uint32_t elf_map_mapped_end;
+    uint32_t elf_map_file_size;
+    uint32_t elf_map_pop_end;
+    int elf_map_fd;
+    bool elf_map_built;
+    bool elf_map_keep_alive;
+    bool elf_map_oversized;
 };
 
 BUSTER_WF_WARM_OZ
@@ -1909,6 +1923,13 @@ static inline __attribute__((always_inline)) void wf_pp_bump_macro_ver(WfEngine*
 #define BUSTER_WF_INIT_MEDIUM_UNIT 4u
 #define BUSTER_WF_INIT_LARGE_SINGLE 8u
 #define BUSTER_WF_INIT_UNITY 16u
+#define BUSTER_WF_INIT_DIRECT_ELF 32u
+#define BUSTER_WF_MMAP_ELF_MIN_BYTES 65536u
+#define BUSTER_WF_MMAP_POP_CHUNK 524288u
+#define BUSTER_WF_TMPFS_MAGIC UINT64_C(0x01021994)
+#ifndef BUSTER_WF_MADV_POPULATE_WRITE
+#define BUSTER_WF_MADV_POPULATE_WRITE 23
+#endif
 
 BUSTER_WF_COLD static void wf_materialize_baked_pp_cold(WfEngine* eng);
 

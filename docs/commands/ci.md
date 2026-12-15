@@ -180,6 +180,12 @@ analyzer failure also stops the rest of that candidate's run. An optional
 build configuration such as libFuzzer needs its own analysis invocation.
 [Hosted timing evidence](https://github.com/buster14a/buster-performance/tree/4087a9e563960f17e9e1fc2729f7904e12343270/docs/measurements/merge-queue-clang-analyzer-2026-11-18).
 
+The same job then compiles and links the wavefront drivers (`buster-wf`,
+`buster-wf-cc` and `wf_gates`, #4961) with the pinned Clang and the flags in
+[the wavefront guide](wavefront.md#build-commands-zen-5--benchpress), even when
+the analysis failed. They are no `build.sh` units, so this is their only CI
+build. It builds them for `znver5` and does not run them.
+
 ## Sharing the 9700X
 
 Correctness CI runs on GitHub-hosted Ubuntu 26.04 with the official stable

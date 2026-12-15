@@ -328,10 +328,13 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         eng->predef_snap = (WfPredefSnap*)wf_slab_alloc(s, sizeof(WfPredefSnap), 64u);
         eng->rodata_cap = 8u << 20;
         eng->rodata = (uint8_t*)wf_slab_alloc(s, eng->rodata_cap, 64u);
+        const bool direct_elf = (init_flags & BUSTER_WF_INIT_DIRECT_ELF) != 0u;
         const bool elf_huge = !is_small && !is_medium;
         eng->elf_out_cap = 64u << 20;
         eng->elf_out = (uint8_t*)wf_slab_alloc(s, eng->elf_out_cap, elf_huge ? BUSTER_WF_HUGE_PAGE : 4096u);
-        if (eng->elf_out != NULL && elf_huge)
+        eng->elf_slab_out = eng->elf_out;
+        eng->elf_map_fd = -1;
+        if (eng->elf_out != NULL && elf_huge && !direct_elf)
         {
             (void)madvise(eng->elf_out, is_large_single ? BUSTER_WF_HUGE_PAGE : (is_unity ? (UINT64_C(24) << 20) : eng->elf_out_cap), MADV_HUGEPAGE);
         }
@@ -515,6 +518,10 @@ static bool wf_engine_init(WfEngine* eng, uint64_t slab_bytes)
 BUSTER_WF_COLD __attribute__((unused))
 static void wf_engine_destroy(WfEngine* eng)
 {
+    if (eng->elf_map != NULL || eng->elf_map_fd >= 0)
+    {
+        wf_elf_map_abort_cold(eng, false);
+    }
     if (eng->pre_pool != NULL)
     {
         if (eng->pre_pool->store != NULL) (void)munmap(eng->pre_pool->store, (size_t)BUSTER_WF_PRE_STORE_BYTES);
@@ -1018,6 +1025,10 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->data_reloc_count = 0u;
     eng->data_reloc_max_off = 0u;
     eng->elf_out_size = 0u;
+    if (eng->elf_map != NULL || eng->elf_map_fd >= 0)
+    {
+        wf_elf_map_abort_cold(eng, false);
+    }
     eng->lex_pos = 0u;
     eng->raw_bytes_count = 0u;
     eng->raw_byte_buf_used = 0u;
@@ -1448,46 +1459,102 @@ static bool wf_write_elf_file(WfEngine* eng, const char* out_path)
 {
     const uint32_t prev_stg = wf_perf_push(eng, WF_STG_ELF_WRITE);
     bool ok = false;
-    const int fd = open(out_path, O_WRONLY | O_CREAT, 0644);
-    if (fd >= 0)
+    bool done = false;
+    if (eng->elf_map != NULL && eng->elf_map_built && eng->elf_map_path != NULL && out_path != NULL &&
+        strcmp(eng->elf_map_path, out_path) == 0)
     {
-        uint32_t sent = 0u;
         ok = true;
-        if (eng->elf_data_off != 0u)
+        done = true;
+        if (eng->elf_map_keep_alive)
         {
-            const uint32_t off = eng->elf_data_off;
-            const uint32_t end = off + eng->data_used;
-            const struct iovec vec[3] = {
-                { eng->elf_out, off },
-                { eng->data_sec, eng->data_used },
-                { eng->elf_out + end, eng->elf_out_size - end },
-            };
-            const ssize_t w = writev(fd, vec, 3);
-            ok = w > 0;
-            if (ok)
+            if (eng->elf_map_fd >= 0)
             {
-                sent = (uint32_t)w;
-                // A short write can end in any of the three spans.
-                if (sent < end) memcpy(eng->elf_out + off, eng->data_sec, eng->data_used);
+                if (close(eng->elf_map_fd) != 0)
+                {
+                    ok = false;
+                }
+                eng->elf_map_fd = -1;
             }
         }
-        while (ok && sent < eng->elf_out_size)
+        else
         {
-            const ssize_t w = write(fd, eng->elf_out + sent, (size_t)(eng->elf_out_size - sent));
-            if (w <= 0)
+            if (munmap(eng->elf_map, (size_t)eng->elf_map_cap) != 0)
             {
                 ok = false;
-                break;
             }
-            sent += (uint32_t)w;
+            eng->elf_map = NULL;
+            if (eng->elf_map_fd >= 0)
+            {
+                if (close(eng->elf_map_fd) != 0)
+                {
+                    ok = false;
+                }
+                eng->elf_map_fd = -1;
+            }
+            eng->elf_map_path = NULL;
+            eng->elf_map_cap = 0u;
+            eng->elf_map_mapped_end = 0u;
+            eng->elf_map_file_size = 0u;
+            eng->elf_map_pop_end = 0u;
+            eng->elf_map_built = false;
+            eng->elf_map_keep_alive = false;
+            eng->elf_map_oversized = false;
+            if (eng->elf_slab_out != NULL)
+            {
+                eng->elf_out = eng->elf_slab_out;
+                eng->text = eng->elf_slab_out + 64u;
+                eng->text_cap = 24u << 20;
+            }
         }
-        if (ok && ftruncate(fd, (off_t)eng->elf_out_size) != 0)
+    }
+    const bool is_stdout = (out_path != NULL && strcmp(out_path, "-") == 0);
+    if (!done && out_path != NULL)
+    {
+        const int fd = is_stdout ? STDOUT_FILENO : open(out_path, O_WRONLY | O_CREAT, 0644);
+        if (fd >= 0)
         {
-            ok = false;
-        }
-        if (close(fd) != 0)
-        {
-            ok = false;
+            uint32_t sent = 0u;
+            ok = true;
+            if (eng->elf_data_off != 0u)
+            {
+                const uint32_t off = eng->elf_data_off;
+                const uint32_t end = off + eng->data_used;
+                const struct iovec vec[3] = {
+                    { eng->elf_out, off },
+                    { eng->data_sec, eng->data_used },
+                    { eng->elf_out + end, eng->elf_out_size - end },
+                };
+                const ssize_t w = writev(fd, vec, 3);
+                ok = w > 0;
+                if (ok)
+                {
+                    sent = (uint32_t)w;
+                    // A short write can end in any of the three spans.
+                    if (sent < end) memcpy(eng->elf_out + off, eng->data_sec, eng->data_used);
+                }
+            }
+            while (ok && sent < eng->elf_out_size)
+            {
+                const ssize_t w = write(fd, eng->elf_out + sent, (size_t)(eng->elf_out_size - sent));
+                if (w <= 0)
+                {
+                    ok = false;
+                    break;
+                }
+                sent += (uint32_t)w;
+            }
+            if (!is_stdout && ok && ftruncate(fd, (off_t)eng->elf_out_size) != 0)
+            {
+                struct stat st;
+                if (fstat(fd, &st) != 0 || S_ISREG(st.st_mode))
+                {
+                    ok = false;
+                }
+            }
+            if (!is_stdout && close(fd) != 0)
+            {
+                ok = false;
+            }
         }
     }
     wf_perf_pop(eng, prev_stg);

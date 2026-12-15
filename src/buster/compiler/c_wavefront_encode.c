@@ -130,6 +130,264 @@ static const uint8_t wf_enc_op1[64] __attribute__((aligned(64))) = {
     [WF_MOP_MOVSX16_RR] = 0xC0,   [WF_MOP_IMUL_RI] = 0xC0,
 };
 
+// Direct ftruncate + mmap(MAP_SHARED) ELF output helpers (#5105).
+// Uses a 64 MiB PROT_NONE reservation with MAP_FIXED|MAP_SHARED|MAP_POPULATE on existing tmpfs
+// files (batched filemap_map_pages, zero anonymous ELF THP, zero write() copy) and chunked
+// MADV_POPULATE_WRITE when extending or creating fresh tmpfs unity objects. Non-tmpfs filesystems
+// (e.g. btrfs, where per-page page_mkwrite loses to buffered writev), /dev/null, FIFOs, and -o -
+// fall back cleanly to the anonymous slab buffer.
+BUSTER_WF_COLD
+static bool wf_elf_map_ensure_cold(WfEngine* eng, uint32_t need_bytes, uint32_t pop_chunk)
+{
+    bool ok = false;
+    if (eng->elf_map != NULL && need_bytes <= eng->elf_map_cap)
+    {
+        ok = true;
+        if (need_bytes > eng->elf_map_file_size)
+        {
+            uint32_t new_sz = eng->elf_map_file_size;
+            const uint32_t step = 4u << 20;
+            if (new_sz < step)
+            {
+                new_sz = step;
+            }
+            while (new_sz < need_bytes && new_sz < eng->elf_map_cap)
+            {
+                new_sz = new_sz <= (eng->elf_map_cap >> 1) ? (new_sz << 1) : eng->elf_map_cap;
+            }
+            new_sz = (new_sz + 4095u) & ~4095u;
+            if (new_sz > eng->elf_map_cap)
+            {
+                new_sz = eng->elf_map_cap;
+            }
+            if (ftruncate(eng->elf_map_fd, (off_t)new_sz) == 0)
+            {
+                eng->elf_map_file_size = new_sz;
+                if (new_sz > eng->elf_map_mapped_end)
+                {
+                    const uint32_t old_end = eng->elf_map_mapped_end;
+                    void* const gm = mmap(eng->elf_map + old_end, (size_t)(new_sz - old_end),
+                                          PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED,
+                                          eng->elf_map_fd, (off_t)old_end);
+                    if (gm != MAP_FAILED)
+                    {
+                        eng->elf_map_mapped_end = new_sz;
+                    }
+                    else
+                    {
+                        ok = false;
+                    }
+                }
+            }
+            else
+            {
+                ok = false;
+            }
+        }
+        if (ok && need_bytes > eng->elf_map_pop_end)
+        {
+            const uint32_t chunk = pop_chunk >= 4096u ? pop_chunk : 4096u;
+            uint32_t target = (need_bytes + chunk - 1u) & ~(chunk - 1u);
+            if (target > eng->elf_map_file_size)
+            {
+                target = eng->elf_map_file_size;
+            }
+            if (target > eng->elf_map_pop_end)
+            {
+                const uint32_t start = eng->elf_map_pop_end;
+                (void)madvise(eng->elf_map + start, (size_t)(target - start), BUSTER_WF_MADV_POPULATE_WRITE);
+                eng->elf_map_pop_end = (target + 4095u) & ~4095u;
+            }
+        }
+    }
+    return ok;
+}
+
+BUSTER_WF_PRESERVE_COLD
+static bool wf_elf_map_grow_text_cold(WfEngine* eng, uint64_t need_text)
+{
+    bool ok = false;
+    const uint64_t max_text = UINT64_C(24) << 20;
+    if (eng->elf_map != NULL && need_text <= max_text)
+    {
+        const uint32_t need_file = (uint32_t)(need_text + 64u);
+        if (wf_elf_map_ensure_cold(eng, need_file, BUSTER_WF_MMAP_POP_CHUNK))
+        {
+            uint32_t limit = eng->elf_map_pop_end < eng->elf_map_file_size ? eng->elf_map_pop_end : eng->elf_map_file_size;
+            if (limit > (uint32_t)max_text + 64u)
+            {
+                limit = (uint32_t)max_text + 64u;
+            }
+            if (limit >= need_file)
+            {
+                eng->text_cap = limit - 64u;
+                ok = true;
+            }
+        }
+    }
+    return ok;
+}
+
+BUSTER_WF_COLD
+static void wf_elf_map_abort_cold(WfEngine* eng, bool unlink_file)
+{
+    if (eng->elf_map != NULL)
+    {
+        (void)munmap(eng->elf_map, (size_t)eng->elf_map_cap);
+        eng->elf_map = NULL;
+    }
+    if (eng->elf_map_fd >= 0)
+    {
+        (void)close(eng->elf_map_fd);
+        eng->elf_map_fd = -1;
+    }
+    if (unlink_file && eng->elf_map_path != NULL)
+    {
+        (void)unlink(eng->elf_map_path);
+    }
+    eng->elf_map_path = NULL;
+    eng->elf_map_cap = 0u;
+    eng->elf_map_mapped_end = 0u;
+    eng->elf_map_file_size = 0u;
+    eng->elf_map_pop_end = 0u;
+    eng->elf_map_built = false;
+    eng->elf_map_keep_alive = false;
+    eng->elf_map_oversized = false;
+    if (eng->elf_slab_out != NULL)
+    {
+        eng->elf_out = eng->elf_slab_out;
+        eng->text = eng->elf_slab_out + 64u;
+        eng->text_cap = 24u << 20;
+    }
+}
+
+BUSTER_WF_COLD
+static bool wf_elf_map_begin_cold(
+    WfEngine* eng, const char* out_path, uint32_t initial_reserve,
+    bool allow_fresh, bool keep_alive, uint64_t fallback_huge_bytes)
+{
+    bool ok = false;
+    if (out_path != NULL && out_path[0] != '\0' && strcmp(out_path, "-") != 0 &&
+        eng->elf_map == NULL && eng->elf_out_cap >= BUSTER_WF_MMAP_ELF_MIN_BYTES)
+    {
+        struct stat pst;
+        const bool existed = (stat(out_path, &pst) == 0);
+        const bool existing_reg_large = existed && S_ISREG(pst.st_mode) && pst.st_size >= (off_t)BUSTER_WF_MMAP_ELF_MIN_BYTES;
+        const bool try_open = existing_reg_large || (allow_fresh && (!existed || S_ISREG(pst.st_mode)));
+        if (try_open)
+        {
+            const int oflags = existing_reg_large ? O_RDWR : (O_RDWR | O_CREAT);
+            const int fd = open(out_path, oflags, 0644);
+            if (fd >= 0)
+            {
+                struct stat st;
+                struct statfs sfs;
+                if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) &&
+                    fstatfs(fd, &sfs) == 0 && (uint64_t)sfs.f_type == BUSTER_WF_TMPFS_MAGIC)
+                {
+                    const uint32_t map_cap = eng->elf_out_cap;
+                    uint32_t init_cap = initial_reserve < BUSTER_WF_MMAP_ELF_MIN_BYTES ? BUSTER_WF_MMAP_ELF_MIN_BYTES : initial_reserve;
+                    init_cap = (init_cap + 4095u) & ~4095u;
+                    if (init_cap > map_cap)
+                    {
+                        init_cap = map_cap;
+                    }
+                    const bool reuse_existing = st.st_size >= (off_t)BUSTER_WF_MMAP_ELF_MIN_BYTES;
+                    uint32_t file_sz = 0u;
+                    bool oversized = false;
+                    bool sized_ok = true;
+                    if (reuse_existing)
+                    {
+                        if ((uint64_t)st.st_size > (uint64_t)init_cap)
+                        {
+                            file_sz = init_cap;
+                            oversized = true;
+                        }
+                        else
+                        {
+                            file_sz = (uint32_t)st.st_size;
+                        }
+                    }
+                    else if (allow_fresh)
+                    {
+                        if (ftruncate(fd, (off_t)init_cap) == 0)
+                        {
+                            file_sz = init_cap;
+                        }
+                        else
+                        {
+                            sized_ok = false;
+                        }
+                    }
+                    else
+                    {
+                        sized_ok = false;
+                    }
+                    if (sized_ok)
+                    {
+                        uint32_t map_end = (file_sz + 4095u) & ~4095u;
+                        if (map_end > map_cap)
+                        {
+                            map_end = map_cap;
+                        }
+                        void* const base = mmap(NULL, (size_t)map_cap, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+                        if (base != MAP_FAILED)
+                        {
+                            const int mflags = MAP_SHARED | MAP_FIXED | (reuse_existing ? MAP_POPULATE : 0);
+                            void* const m = mmap(base, (size_t)map_end, PROT_READ | PROT_WRITE, mflags, fd, 0);
+                            if (m != MAP_FAILED)
+                            {
+                                const uint32_t max_text = (24u << 20) + 64u;
+                                eng->elf_map = (uint8_t*)base;
+                                eng->elf_map_fd = fd;
+                                eng->elf_map_path = out_path;
+                                eng->elf_map_cap = map_cap;
+                                eng->elf_map_mapped_end = map_end;
+                                eng->elf_map_file_size = file_sz;
+                                eng->elf_map_pop_end = reuse_existing ? map_end : 0u;
+                                eng->elf_map_built = false;
+                                eng->elf_map_keep_alive = keep_alive;
+                                eng->elf_map_oversized = oversized;
+                                eng->elf_out = eng->elf_map;
+                                eng->text = eng->elf_map + 64u;
+                                if (!reuse_existing)
+                                {
+                                    const uint32_t init_pop = file_sz < BUSTER_WF_MMAP_POP_CHUNK ? file_sz : BUSTER_WF_MMAP_POP_CHUNK;
+                                    (void)wf_elf_map_ensure_cold(eng, init_pop, BUSTER_WF_MMAP_POP_CHUNK);
+                                }
+                                uint32_t lim = eng->elf_map_pop_end < file_sz ? eng->elf_map_pop_end : file_sz;
+                                if (lim > max_text)
+                                {
+                                    lim = max_text;
+                                }
+                                eng->text_cap = lim - 64u;
+                                ok = true;
+                            }
+                            else
+                            {
+                                (void)munmap(base, (size_t)map_cap);
+                            }
+                        }
+                    }
+                }
+                if (!ok)
+                {
+                    (void)close(fd);
+                    if (!existed)
+                    {
+                        (void)unlink(out_path);
+                    }
+                }
+            }
+        }
+    }
+    if (!ok && fallback_huge_bytes != 0u && eng->elf_slab_out != NULL)
+    {
+        (void)madvise(eng->elf_slab_out, (size_t)fallback_huge_bytes, MADV_HUGEPAGE);
+    }
+    return ok;
+}
+
 // 16-wide branch-free AVX-512 x86-64 encoder draining AoS 8B mops[] straight into eng->text via 2x VPCOMPRESSB + 2 ZMM stores!
 BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_encode_flush_sib_cold(
@@ -220,6 +478,7 @@ static uint32_t wf_encode_flush_sib_cold(
 BUSTER_WF_HOT_ENC
 static void wf_encode_flush(WfEngine* eng)
 {
+    bool done = false;
     const uint32_t total = eng->mop_count;
     if (total != 0u)
     {
@@ -262,11 +521,15 @@ static void wf_encode_flush(WfEngine* eng)
 
         if (__builtin_expect((uint64_t)text_pos + (uint64_t)padded * 9u + 64u > (uint64_t)eng->text_cap, 0))
         {
-            wf_fail_cold(eng, "text section overflow");
-            eng->mop_count = 0u;
-            wf_perf_pop(eng, prev_stg);
+            if (!wf_elf_map_grow_text_cold(eng, (uint64_t)text_pos + (uint64_t)padded * 9u + 64u))
+            {
+                wf_fail_cold(eng, "text section overflow");
+                eng->mop_count = 0u;
+                wf_perf_pop(eng, prev_stg);
+                done = true;
+            }
         }
-        else
+        if (!done)
         {
             for (uint32_t b = 0u; b < padded; b += 16u)
             {
@@ -691,6 +954,10 @@ BUSTER_WF_PRESERVE_COLD_OZ
 static void wf_emit_raw_reloc_cold(WfEngine* eng, const uint8_t* bytes, uint32_t n, uint32_t disp_off, uint32_t sym_idx, int32_t addend, uint32_t rtype)
 {
     wf_encode_flush(eng);
+    if (__builtin_expect((uint64_t)eng->text_used + (uint64_t)n + 64u > (uint64_t)eng->text_cap, 0))
+    {
+        (void)wf_elf_map_grow_text_cold(eng, (uint64_t)eng->text_used + (uint64_t)n + 64u);
+    }
     if (__builtin_expect((uint64_t)eng->text_used + (uint64_t)n + 64u <= (uint64_t)eng->text_cap && eng->reloc_count < BUSTER_WF_MAX_RELOCS, 1))
     {
         const uint32_t base_off = eng->text_used;
@@ -887,13 +1154,9 @@ static void wf_clear_data_reloc_cold(WfEngine* eng, uint32_t data_off)
 __attribute__((noinline))
 static bool wf_build_elf(WfEngine* eng)
 {
-    bool result;
     wf_flush_and_patch_tile(eng);
-    if (__builtin_expect(eng->failed, 0))
-    {
-        result = false;
-    }
-    else
+    bool ok = !eng->failed;
+    if (ok)
     {
         const uint32_t prev_stg = wf_perf_push(eng, WF_STG_ELF_WRITE);
         eng->stats.total_text_bytes = eng->text_used;
@@ -961,7 +1224,12 @@ static bool wf_build_elf(WfEngine* eng)
         const uint32_t comment_size = (uint32_t)sizeof(comment);
         const uint32_t tail_reserve = shstrtab_size + comment_size + 8u + sh_count * (uint32_t)sizeof(Elf64_Shdr);
 
-        bool ok = strtab_off + 1u + tail_reserve <= eng->elf_out_cap;
+        ok = strtab_off + 1u + tail_reserve <= eng->elf_out_cap;
+        const bool mapped = eng->elf_map != NULL;
+        if (ok && mapped && (strtab_off + 1u > eng->elf_map_file_size || strtab_off + 1u > eng->elf_map_pop_end))
+        {
+            ok = wf_elf_map_ensure_cold(eng, strtab_off + 1u, 4096u);
+        }
         if (ok)
         {
             uint8_t* const out = eng->elf_out;
@@ -999,7 +1267,7 @@ static bool wf_build_elf(WfEngine* eng)
             {
                 memset(out + rodata_off + eng->rodata_used, 0, data_off - (rodata_off + eng->rodata_used));
             }
-            eng->elf_data_off = eng->elf_direct_data && eng->data_used >= 4096u ? data_off : 0u;
+            eng->elf_data_off = (!mapped && eng->elf_direct_data && eng->data_used >= 4096u) ? data_off : 0u;
             if (eng->elf_data_off == 0u && eng->data_used != 0u)
             {
                 memcpy(out + data_off, eng->data_sec, eng->data_used);
@@ -1036,6 +1304,11 @@ static bool wf_build_elf(WfEngine* eng)
             remap[0] = 0u;
             uint32_t lpos = 5u;
             uint32_t gpos = local_count;
+            uint32_t map_lim = UINT32_MAX;
+            if (mapped)
+            {
+                map_lim = eng->elf_map_pop_end < eng->elf_map_file_size ? eng->elf_map_pop_end : eng->elf_map_file_size;
+            }
             for (uint32_t i = 1u; i < sym_end; i += 1u)
             {
                 const WfObjSym* const s = eng->syms + i;
@@ -1048,6 +1321,15 @@ static bool wf_build_elf(WfEngine* eng)
                     const uint32_t nl = (uint32_t)strlen((const char*)nm) + 1u;
                     if (__builtin_expect(strtab_w + nl <= strtab_max, 1))
                     {
+                        if (__builtin_expect(strtab_off + strtab_w + nl > map_lim, 0))
+                        {
+                            if (!wf_elf_map_ensure_cold(eng, strtab_off + strtab_w + nl, 32768u))
+                            {
+                                ok = false;
+                                break;
+                            }
+                            map_lim = eng->elf_map_pop_end < eng->elf_map_file_size ? eng->elf_map_pop_end : eng->elf_map_file_size;
+                        }
                         st_name = strtab_w;
                         memcpy(strtab_dst + strtab_w, nm, nl);
                         strtab_w += nl;
@@ -1080,86 +1362,108 @@ static bool wf_build_elf(WfEngine* eng)
                 const uint32_t comment_off = shstrtab_off + shstrtab_size;
                 const uint32_t shdr_off = (comment_off + comment_size + 7u) & ~7u;
                 const uint32_t total_size = shdr_off + sh_count * (uint32_t)sizeof(Elf64_Shdr);
-                eh->e_shoff = shdr_off;
-
-                // Serialize .rela.text using populated remap[] (bit 31 set => direct ELF section symbol!)
-                Elf64_Rela* const relas = (Elf64_Rela*)(out + rela_off);
-                const uint32_t nrel = eng->reloc_count;
-                for (uint32_t i = 0u; i < nrel; i += 1u)
+                if (__builtin_expect(total_size > map_lim, 0))
                 {
-                    const WfObjReloc* const r = eng->relocs + i;
-                    const uint32_t esym = (r->sym_idx & UINT32_C(0x80000000)) != 0u
-                                              ? (r->sym_idx & UINT32_C(0x7fffffff))
-                                              : (r->sym_idx < sym_end ? remap[r->sym_idx] : 0u);
-                    relas[i] = (Elf64_Rela){
-                        .r_offset = r->offset,
-                        .r_info = ELF64_R_INFO(esym, r->type),
-                        .r_addend = r->addend,
-                    };
+                    ok = wf_elf_map_ensure_cold(eng, total_size, 4096u);
                 }
-
-                if (has_drel)
+                if (ok)
                 {
-                    Elf64_Rela* const drelas = (Elf64_Rela*)(out + data_rela_off);
-                    const uint32_t ndrel = eng->data_reloc_count;
-                    for (uint32_t i = 0u; i < ndrel; i += 1u)
+                    eh->e_shoff = shdr_off;
+
+                    // Serialize .rela.text using populated remap[] (bit 31 set => direct ELF section symbol!)
+                    Elf64_Rela* const relas = (Elf64_Rela*)(out + rela_off);
+                    const uint32_t nrel = eng->reloc_count;
+                    for (uint32_t i = 0u; i < nrel; i += 1u)
                     {
-                        const WfObjReloc* const r = eng->data_relocs + i;
+                        const WfObjReloc* const r = eng->relocs + i;
                         const uint32_t esym = (r->sym_idx & UINT32_C(0x80000000)) != 0u
                                                   ? (r->sym_idx & UINT32_C(0x7fffffff))
                                                   : (r->sym_idx < sym_end ? remap[r->sym_idx] : 0u);
-                        drelas[i] = (Elf64_Rela){
+                        relas[i] = (Elf64_Rela){
                             .r_offset = r->offset,
                             .r_info = ELF64_R_INFO(esym, r->type),
                             .r_addend = r->addend,
                         };
                     }
-                }
 
-                memcpy(out + shstrtab_off, shstrtab, shstrtab_size);
-                memcpy(out + comment_off, comment, comment_size);
-                if (shdr_off > comment_off + comment_size)
-                {
-                    memset(out + comment_off + comment_size, 0, shdr_off - (comment_off + comment_size));
-                }
+                    if (has_drel)
+                    {
+                        Elf64_Rela* const drelas = (Elf64_Rela*)(out + data_rela_off);
+                        const uint32_t ndrel = eng->data_reloc_count;
+                        for (uint32_t i = 0u; i < ndrel; i += 1u)
+                        {
+                            const WfObjReloc* const r = eng->data_relocs + i;
+                            const uint32_t esym = (r->sym_idx & UINT32_C(0x80000000)) != 0u
+                                                      ? (r->sym_idx & UINT32_C(0x7fffffff))
+                                                      : (r->sym_idx < sym_end ? remap[r->sym_idx] : 0u);
+                            drelas[i] = (Elf64_Rela){
+                                .r_offset = r->offset,
+                                .r_info = ELF64_R_INFO(esym, r->type),
+                                .r_addend = r->addend,
+                            };
+                        }
+                    }
 
-                Elf64_Shdr* const sh = (Elf64_Shdr*)(out + shdr_off);
-                memset(sh, 0, sh_count * sizeof(Elf64_Shdr));
+                    memcpy(out + shstrtab_off, shstrtab, shstrtab_size);
+                    memcpy(out + comment_off, comment, comment_size);
+                    if (shdr_off > comment_off + comment_size)
+                    {
+                        memset(out + comment_off + comment_size, 0, shdr_off - (comment_off + comment_size));
+                    }
 
-                sh[BUSTER_WF_SH_TEXT] = (Elf64_Shdr){ .sh_name = 1, .sh_type = SHT_PROGBITS, .sh_flags = SHF_ALLOC | SHF_EXECINSTR, .sh_offset = text_off, .sh_size = eng->text_used, .sh_addralign = 16 };
-                sh[BUSTER_WF_SH_RODATA] = (Elf64_Shdr){ .sh_name = 7, .sh_type = SHT_PROGBITS, .sh_flags = SHF_ALLOC, .sh_offset = rodata_off, .sh_size = eng->rodata_used, .sh_addralign = 16 };
-                sh[BUSTER_WF_SH_DATA] = (Elf64_Shdr){ .sh_name = 15, .sh_type = SHT_PROGBITS, .sh_flags = SHF_WRITE | SHF_ALLOC, .sh_offset = data_off, .sh_size = eng->data_used, .sh_addralign = 16 };
-                sh[BUSTER_WF_SH_BSS] = (Elf64_Shdr){ .sh_name = 21, .sh_type = SHT_NOBITS, .sh_flags = SHF_WRITE | SHF_ALLOC, .sh_offset = data_off + eng->data_used, .sh_size = eng->bss_used, .sh_addralign = 16 };
-                sh[BUSTER_WF_SH_RELA] = (Elf64_Shdr){ .sh_name = 26, .sh_type = SHT_RELA, .sh_flags = SHF_INFO_LINK, .sh_offset = rela_off, .sh_size = rela_size, .sh_link = BUSTER_WF_SH_SYMTAB, .sh_info = BUSTER_WF_SH_TEXT, .sh_addralign = 8, .sh_entsize = sizeof(Elf64_Rela) };
-                sh[BUSTER_WF_SH_SYMTAB] = (Elf64_Shdr){ .sh_name = 37, .sh_type = SHT_SYMTAB, .sh_offset = symtab_off, .sh_size = symtab_size, .sh_link = BUSTER_WF_SH_STRTAB, .sh_info = local_count, .sh_addralign = 8, .sh_entsize = sizeof(Elf64_Sym) };
-                sh[BUSTER_WF_SH_STRTAB] = (Elf64_Shdr){ .sh_name = 45, .sh_type = SHT_STRTAB, .sh_offset = strtab_off, .sh_size = strtab_size, .sh_addralign = 1 };
-                sh[BUSTER_WF_SH_SHSTRTAB] = (Elf64_Shdr){ .sh_name = 53, .sh_type = SHT_STRTAB, .sh_offset = shstrtab_off, .sh_size = shstrtab_size, .sh_addralign = 1 };
-                sh[BUSTER_WF_SH_COMMENT] = (Elf64_Shdr){ .sh_name = 63, .sh_type = SHT_PROGBITS, .sh_flags = SHF_MERGE | SHF_STRINGS, .sh_offset = comment_off, .sh_size = comment_size, .sh_addralign = 1, .sh_entsize = 1 };
-                sh[BUSTER_WF_SH_GNUSTACK] = (Elf64_Shdr){ .sh_name = 72, .sh_type = SHT_PROGBITS, .sh_offset = shdr_off, .sh_size = 0, .sh_addralign = 1 };
-                if (has_drel)
-                {
-                    sh[sh_drel] = (Elf64_Shdr){ .sh_name = 88, .sh_type = SHT_RELA, .sh_flags = SHF_INFO_LINK, .sh_offset = data_rela_off, .sh_size = data_rela_size, .sh_link = BUSTER_WF_SH_SYMTAB, .sh_info = BUSTER_WF_SH_DATA, .sh_addralign = 8, .sh_entsize = sizeof(Elf64_Rela) };
-                }
-                if (has_tdata)
-                {
-                    sh[sh_tdata] = (Elf64_Shdr){ .sh_name = 99, .sh_type = SHT_PROGBITS, .sh_flags = SHF_WRITE | SHF_ALLOC | SHF_TLS, .sh_offset = tdata_off, .sh_size = eng->tdata_used, .sh_addralign = 16 };
-                }
-                if (has_tbss)
-                {
-                    sh[sh_tbss] = (Elf64_Shdr){ .sh_name = 106, .sh_type = SHT_NOBITS, .sh_flags = SHF_WRITE | SHF_ALLOC | SHF_TLS, .sh_offset = tdata_off + eng->tdata_used, .sh_size = eng->tbss_used, .sh_addralign = 16 };
-                }
+                    Elf64_Shdr* const sh = (Elf64_Shdr*)(out + shdr_off);
+                    memset(sh, 0, sh_count * sizeof(Elf64_Shdr));
 
-                eng->elf_out_size = total_size;
+                    sh[BUSTER_WF_SH_TEXT] = (Elf64_Shdr){ .sh_name = 1, .sh_type = SHT_PROGBITS, .sh_flags = SHF_ALLOC | SHF_EXECINSTR, .sh_offset = text_off, .sh_size = eng->text_used, .sh_addralign = 16 };
+                    sh[BUSTER_WF_SH_RODATA] = (Elf64_Shdr){ .sh_name = 7, .sh_type = SHT_PROGBITS, .sh_flags = SHF_ALLOC, .sh_offset = rodata_off, .sh_size = eng->rodata_used, .sh_addralign = 16 };
+                    sh[BUSTER_WF_SH_DATA] = (Elf64_Shdr){ .sh_name = 15, .sh_type = SHT_PROGBITS, .sh_flags = SHF_WRITE | SHF_ALLOC, .sh_offset = data_off, .sh_size = eng->data_used, .sh_addralign = 16 };
+                    sh[BUSTER_WF_SH_BSS] = (Elf64_Shdr){ .sh_name = 21, .sh_type = SHT_NOBITS, .sh_flags = SHF_WRITE | SHF_ALLOC, .sh_offset = data_off + eng->data_used, .sh_size = eng->bss_used, .sh_addralign = 16 };
+                    sh[BUSTER_WF_SH_RELA] = (Elf64_Shdr){ .sh_name = 26, .sh_type = SHT_RELA, .sh_flags = SHF_INFO_LINK, .sh_offset = rela_off, .sh_size = rela_size, .sh_link = BUSTER_WF_SH_SYMTAB, .sh_info = BUSTER_WF_SH_TEXT, .sh_addralign = 8, .sh_entsize = sizeof(Elf64_Rela) };
+                    sh[BUSTER_WF_SH_SYMTAB] = (Elf64_Shdr){ .sh_name = 37, .sh_type = SHT_SYMTAB, .sh_offset = symtab_off, .sh_size = symtab_size, .sh_link = BUSTER_WF_SH_STRTAB, .sh_info = local_count, .sh_addralign = 8, .sh_entsize = sizeof(Elf64_Sym) };
+                    sh[BUSTER_WF_SH_STRTAB] = (Elf64_Shdr){ .sh_name = 45, .sh_type = SHT_STRTAB, .sh_offset = strtab_off, .sh_size = strtab_size, .sh_addralign = 1 };
+                    sh[BUSTER_WF_SH_SHSTRTAB] = (Elf64_Shdr){ .sh_name = 53, .sh_type = SHT_STRTAB, .sh_offset = shstrtab_off, .sh_size = shstrtab_size, .sh_addralign = 1 };
+                    sh[BUSTER_WF_SH_COMMENT] = (Elf64_Shdr){ .sh_name = 63, .sh_type = SHT_PROGBITS, .sh_flags = SHF_MERGE | SHF_STRINGS, .sh_offset = comment_off, .sh_size = comment_size, .sh_addralign = 1, .sh_entsize = 1 };
+                    sh[BUSTER_WF_SH_GNUSTACK] = (Elf64_Shdr){ .sh_name = 72, .sh_type = SHT_PROGBITS, .sh_offset = shdr_off, .sh_size = 0, .sh_addralign = 1 };
+                    if (has_drel)
+                    {
+                        sh[sh_drel] = (Elf64_Shdr){ .sh_name = 88, .sh_type = SHT_RELA, .sh_flags = SHF_INFO_LINK, .sh_offset = data_rela_off, .sh_size = data_rela_size, .sh_link = BUSTER_WF_SH_SYMTAB, .sh_info = BUSTER_WF_SH_DATA, .sh_addralign = 8, .sh_entsize = sizeof(Elf64_Rela) };
+                    }
+                    if (has_tdata)
+                    {
+                        sh[sh_tdata] = (Elf64_Shdr){ .sh_name = 99, .sh_type = SHT_PROGBITS, .sh_flags = SHF_WRITE | SHF_ALLOC | SHF_TLS, .sh_offset = tdata_off, .sh_size = eng->tdata_used, .sh_addralign = 16 };
+                    }
+                    if (has_tbss)
+                    {
+                        sh[sh_tbss] = (Elf64_Shdr){ .sh_name = 106, .sh_type = SHT_NOBITS, .sh_flags = SHF_WRITE | SHF_ALLOC | SHF_TLS, .sh_offset = tdata_off + eng->tdata_used, .sh_size = eng->tbss_used, .sh_addralign = 16 };
+                    }
+
+                    eng->elf_out_size = total_size;
+                    if (mapped)
+                    {
+                        if (total_size != eng->elf_map_file_size || eng->elf_map_oversized)
+                        {
+                            if (ftruncate(eng->elf_map_fd, (off_t)total_size) == 0)
+                            {
+                                eng->elf_map_file_size = total_size;
+                                eng->elf_map_oversized = false;
+                            }
+                            else
+                            {
+                                ok = false;
+                            }
+                        }
+                        eng->elf_map_built = ok;
+                    }
+                }
             }
         }
-        if (!ok)
+        if (!ok && !eng->failed)
         {
-            wf_fail_cold(eng, "elf output buffer overflow");
+            wf_fail_cold(eng, eng->elf_map != NULL ? "elf output map write failed" : "elf output buffer overflow");
         }
         wf_perf_pop(eng, prev_stg);
-        result = ok && !eng->failed;
     }
-    return result;
+    return ok && !eng->failed;
 }
 
 #endif

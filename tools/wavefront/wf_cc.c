@@ -301,6 +301,13 @@ int main(int argc, char** argv)
         }
         if (!done)
         {
+            const bool try_direct_elf = (in_count == 1u) &&
+                                        ((init_flags & (BUSTER_WF_INIT_LARGE_SINGLE | BUSTER_WF_INIT_UNITY)) != 0u);
+            if (try_direct_elf)
+            {
+                init_flags |= BUSTER_WF_INIT_DIRECT_ELF;
+            }
+
             if (!wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, init_flags))
             {
                 if (single_fd >= 0) (void)close(single_fd);
@@ -342,6 +349,13 @@ int main(int argc, char** argv)
                         snprintf(obuf, sizeof(obuf), "%.*s.o", (int)blen, base);
                         dst_o = obuf;
                     }
+                    if (fi == 0u && try_direct_elf)
+                    {
+                        const bool is_unity = (init_flags & BUSTER_WF_INIT_UNITY) != 0u;
+                        const uint32_t init_res = is_unity ? (16u << 20) : (4u << 20);
+                        const uint64_t fallback_huge = is_unity ? (UINT64_C(24) << 20) : BUSTER_WF_HUGE_PAGE;
+                        (void)wf_elf_map_begin_cold(&eng, dst_o, init_res, is_unity, true, fallback_huge);
+                    }
                     bool built = false;
                     if (fi == 0u && have_prebuf)
                     {
@@ -358,6 +372,10 @@ int main(int argc, char** argv)
                     }
                     if (!built || !wf_write_elf_file(&eng, dst_o))
                     {
+                        if (eng.elf_map != NULL)
+                        {
+                            wf_elf_map_abort_cold(&eng, true);
+                        }
                         fprintf(stderr, "fatal error: wavefront compile failed (%s): %s\n", in_files[fi],
                                 eng.fail_reason != NULL ? eng.fail_reason : "memory/io");
                         result = 1;
