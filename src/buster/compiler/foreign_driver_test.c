@@ -4443,6 +4443,48 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                             "an awx section is refused naming the section and its input", diagnostic.pointer);
     }
     {
+        // Named version nodes write .gnu.version_d (#5025): driver_pick exports at VER_1 (index 2)
+        // in a PIE's .dynsym, with the section present.
+        ForeignTestPath named_script;
+        snprintf(named_script, sizeof(named_script), "%s/fdriver_verdef.ld", directory);
+        const bool written = foreign_test_write(named_script, "VER_1 { global: driver_pick; };\n", 32);
+        foreign_test_expect(tally, written, "write verdef script fixture", 0);
+        if (written)
+        {
+            char* arguments[] = {
+                (char*)"-pie",
+                (char*)"-E",
+                (char*)"-dynamic-linker",
+                interpreter.pointer,
+                files->objects[FOREIGN_DRIVER_TEST_START],
+                files->objects[FOREIGN_DRIVER_TEST_FIRST],
+                (char*)"--version-script",
+                named_script,
+            };
+            const String8 bytes = foreign_driver_test_invoke(tally, directory, "verdef_nodes", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+            bool placed = false;
+            if (bytes.pointer != 0 && bytes.length >= sizeof(Elf64_Ehdr))
+            {
+                Elf64_Ehdr header;
+                memcpy(&header, bytes.pointer, sizeof(header));
+                placed = memcmp(header.e_ident, ELFMAG, SELFMAG) == 0 &&
+                         header.e_phoff + (uint64_t)header.e_phnum * sizeof(Elf64_Phdr) <= bytes.length && header.e_shoff != 0;
+                // The section name is in .shstrtab and the node name in .dynstr: both strings present.
+                const char* verdef_name = ".gnu.version_d";
+                const char* node_name = "VER_1";
+                bool found_section = false;
+                bool found_node = false;
+                for (uint64_t at = 0; at + 14 <= bytes.length && !(found_section && found_node); at += 1)
+                {
+                    found_section = found_section || memcmp(bytes.pointer + at, verdef_name, 14) == 0;
+                    found_node = found_node || memcmp(bytes.pointer + at, node_name, 5) == 0;
+                }
+                placed = placed && found_section && found_node && foreign_driver_test_dynamic_exported(bytes, "driver_pick");
+            }
+            foreign_test_expect(tally, placed, "a named version node writes .gnu.version_d and exports at its version", "verdef_nodes");
+        }
+    }
+    {
         // --sysroot (#4983): a script's absolute member resolves under the sysroot directory, which here is
         // the fixture directory itself holding the poison library under the member's absolute name.
         ForeignTestPath script;

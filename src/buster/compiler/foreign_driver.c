@@ -93,6 +93,10 @@ struct ForeignDriver
     String8* version_locals;
     uint32_t version_local_count;
     uint32_t version_local_capacity;
+    // --version-script's named version nodes (#5025), in script order across every script given.
+    ForeignVersionNode* version_nodes;
+    uint32_t version_node_count;
+    uint32_t version_node_capacity;
     // -E/--export-dynamic: export every global a regular object defines (#4973).
     bool export_dynamic;
     // --sysroot's directory (#4983): absolute linker-script members resolve under it.
@@ -369,6 +373,32 @@ static bool foreign_driver_version_append(String8** patterns, uint32_t* count, u
     return result;
 }
 
+// Appends one named version node (#5025) and returns its index, or -1 on memory failure.
+static int64_t foreign_driver_version_node(ForeignDriver* driver, String8 name, Arena* arena)
+{
+    int64_t result = -1;
+    if (driver->version_node_count == driver->version_node_capacity)
+    {
+        const uint32_t capacity = driver->version_node_capacity != 0 ? driver->version_node_capacity * 2 : 8;
+        ForeignVersionNode* grown = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignVersionNode, capacity);
+        if (grown != 0)
+        {
+            if (driver->version_node_count != 0)
+            {
+                memcpy(grown, driver->version_nodes, (uint64_t)driver->version_node_count * sizeof(ForeignVersionNode));
+            }
+            driver->version_nodes = grown;
+            driver->version_node_capacity = capacity;
+        }
+    }
+    if (driver->version_node_count < driver->version_node_capacity)
+    {
+        result = driver->version_node_count;
+        driver->version_nodes[driver->version_node_count++] = (ForeignVersionNode){ .name = name };
+    }
+    return result;
+}
+
 // One --version-script file's global:/local: patterns appended to the driver's (#4989): blocks of
 // `[version] { (global:|local:) pattern; ... };` as GNU ld's grammar takes them, across every script given.
 // A version name is accepted and dropped (its globals export unversioned here, as --dynamic-list's names do);
@@ -387,6 +417,10 @@ static bool foreign_driver_version_script(ForeignDriver* driver, const char* pat
         uint64_t at = 0;
         uint32_t mode = 0;
         bool blocked = false;
+        int64_t current_node = -1;
+        int64_t pending_parent = -1;
+        uint32_t node_globals_capacity = 0;
+        uint32_t node_locals_capacity = 0;
         while (result && !resource)
         {
             result = foreign_driver_version_skip(content, length, &at);
@@ -420,6 +454,8 @@ static bool foreign_driver_version_script(ForeignDriver* driver, const char* pat
                 result = blocked;
                 blocked = false;
                 mode = 0;
+                pending_parent = current_node;
+                current_node = -1;
                 result = result && foreign_driver_version_skip(content, length, &at);
                 if (result && at < length && content[at] == ';')
                 {
@@ -448,13 +484,55 @@ static bool foreign_driver_version_script(ForeignDriver* driver, const char* pat
                     uint32_t* capacity = mode == 1 ? &driver->version_global_capacity : &driver->version_local_capacity;
                     resource = !foreign_driver_version_append(patterns, count, capacity, token, arena);
                     result = !resource;
+                    if (result && current_node >= 0)
+                    {
+                        // The node's own lists too (#5025): its globals take its version.
+                        String8** node_patterns = mode == 1 ? (String8**)&driver->version_nodes[current_node].globals
+                                                            : (String8**)&driver->version_nodes[current_node].locals;
+                        uint32_t* node_count = mode == 1 ? &driver->version_nodes[current_node].global_count : &driver->version_nodes[current_node].local_count;
+                        uint32_t* node_capacity = mode == 1 ? &node_globals_capacity : &node_locals_capacity;
+                        resource = !foreign_driver_version_append(node_patterns, node_count, node_capacity, token, arena);
+                        result = !resource;
+                    }
                 }
+            }
+            else if (token.length == 1 && token.pointer[0] == ';')
+            {
+                mode = 0;
+            }
+            else if (!blocked && token.length != 0 && pending_parent >= 0)
+            {
+                // A parent name after a node's '}' is followed by ';'; a new node's name by '{' (#5025).
+                uint64_t peek = at;
+                const bool parent = foreign_driver_version_skip(content, length, &peek) && peek < length && content[peek] == ';';
+                if (parent)
+                {
+                    driver->version_nodes[pending_parent].parent = token;
+                }
+                else
+                {
+                    current_node = foreign_driver_version_node(driver, token, arena);
+                    resource = current_node < 0;
+                    result = !resource;
+                    node_globals_capacity = 0;
+                    node_locals_capacity = 0;
+                }
+                pending_parent = -1;
+                mode = 0;
             }
             else
             {
                 // A version node's name before its '{' (the only word outside a block).
                 result = !blocked && token.length != 0;
                 mode = 0;
+                if (result)
+                {
+                    current_node = foreign_driver_version_node(driver, token, arena);
+                    resource = current_node < 0;
+                    result = !resource;
+                    node_globals_capacity = 0;
+                    node_locals_capacity = 0;
+                }
             }
             syntax = syntax || !result;
         }
@@ -2374,6 +2452,17 @@ static int foreign_driver_link(ForeignDriverRun* run)
     ends[FOREIGN_DRIVER_STAGE_RESOLVE] = foreign_driver_now();
     if (succeeded && !driver.help)
     {
+        // The BASE version definition's name (#5025): the soname, else the output's file name.
+        String8 version_base = driver.soname;
+        if (version_base.length == 0)
+        {
+            const char* base = driver.output.pointer + driver.output.length;
+            while (base > driver.output.pointer && base[-1] != '/')
+            {
+                base -= 1;
+            }
+            version_base = (String8){ .pointer = (char*)base, .length = (uint64_t)(driver.output.pointer + driver.output.length - base) };
+        }
         const ForeignLinkOptions options = {
             .entry = driver.entry,
             .script = driver.script,
@@ -2383,6 +2472,9 @@ static int foreign_driver_link(ForeignDriverRun* run)
             .version_global_count = driver.version_global_count,
             .version_locals = driver.version_locals,
             .version_local_count = driver.version_local_count,
+            .version_nodes = driver.version_nodes,
+            .version_node_count = driver.version_node_count,
+            .version_base = version_base,
             .export_dynamic = driver.export_dynamic,
             .applies_irelative = driver.startup_irelative,
             .strip_debug = driver.strip_all || driver.strip_debug,
