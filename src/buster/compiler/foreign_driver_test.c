@@ -66,6 +66,7 @@ typedef enum ForeignDriverTestFixture
     FOREIGN_DRIVER_TEST_AWX,
     FOREIGN_DRIVER_TEST_AT_LMA,
     FOREIGN_DRIVER_TEST_NOTE,
+    FOREIGN_DRIVER_TEST_PREINIT,
     FOREIGN_DRIVER_TEST_DEFSYM_MAIN,
     FOREIGN_DRIVER_TEST_DEFSYM_LIB,
     FOREIGN_DRIVER_TEST_TLSDEF,
@@ -230,6 +231,22 @@ static const ForeignDriverTestSource foreign_driver_test_sources[FOREIGN_DRIVER_
                 ".section .note.GNU-stack,\"x\",@progbits\n",
     },
     // An allocated note's defined global (#4993): _start exits 42 iff its address resolves and reads back.
+    // A .preinit_array entry (buster#5027): _start walks __preinit_array_start..end itself (proving the bounds in
+    // every kind, with no startup to do it), then exits 42 only if the entry ran and set the variable. In a dynamic
+    // executable the loader runs it first (DT_PREINIT_ARRAY); running it again is harmless.
+    [FOREIGN_DRIVER_TEST_PREINIT] = {
+        .name = "fdriver_preinit",
+        .text = ".section .text.start,\"ax\",@progbits\n.globl _start\n.type _start,@function\n_start:\n"
+                "lea __preinit_array_start(%rip),%rbx\nlea __preinit_array_end(%rip),%rcx\n"
+                "1:\ncmp %rcx,%rbx\njae 2f\ncall *(%rbx)\nadd $8,%rbx\njmp 1b\n"
+                "2:\ncmpq $1,pre_var(%rip)\njne 3f\nmov $42,%edi\njmp 4f\n"
+                "3:\nmov $1,%edi\n4:\nmov $60,%eax\nsyscall\n.size _start,.-_start\n"
+                ".section .text.pre_fn,\"ax\",@progbits\n.globl pre_fn\n.type pre_fn,@function\npre_fn:\n"
+                "movq $1,pre_var(%rip)\nret\n.size pre_fn,.-pre_fn\n"
+                ".section .preinit_array,\"aw\",@preinit_array\n.quad pre_fn\n"
+                ".data\n.globl pre_var\npre_var:\n.quad 0\n"
+                ".section .note.GNU-stack,\"\",@progbits\n",
+    },
     // A shared library whose entry calls a local and a hidden IFUNC (#5026): each resolver returns its real
     // function (21), so lib_entry returns 42 through the IRELATIVE slots.
     [FOREIGN_DRIVER_TEST_IFUNC_LIB] = {
@@ -2972,6 +2989,52 @@ static void foreign_driver_test_exit(ForeignTestTally* tally, const char* direct
                                 "the same bytes with and without the exit helper, with advised and unadvised huge pages, on one lane and on three", detail);
             arena_pop_to(arena, mark);
         }
+    }
+}
+
+// .preinit_array (buster#5027): collected before .init_array in every executable kind, bounded by
+// __preinit_array_start/end, rooted under section GC, and refused in a shared library as GNU ld refuses it.
+static void foreign_driver_test_preinit(ForeignTestTally* tally, const char* directory, ForeignDriverTestFiles* files, Arena* arena)
+{
+    {
+        char* arguments[] = {
+            files->objects[FOREIGN_DRIVER_TEST_PREINIT],
+        };
+        foreign_driver_test_invoke(tally, directory, "preinit_static", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+    }
+    // No static-PIE case here: a crt-less static PIE has no startup to apply the entry's RELATIVE relocation
+    // before _start walks it (with crt1.o it runs; verified end to end, #5027).
+    {
+        char* arguments[] = {
+            (char*)"-pie",
+            files->objects[FOREIGN_DRIVER_TEST_PREINIT],
+        };
+        foreign_driver_test_invoke(tally, directory, "preinit_pie", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+    }
+    {
+        char* arguments[] = {
+            (char*)"-no-pie",
+            files->objects[FOREIGN_DRIVER_TEST_PREINIT],
+        };
+        foreign_driver_test_invoke(tally, directory, "preinit_no_pie", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+    }
+    {
+        char* arguments[] = {
+            (char*)"--gc-sections",
+            files->objects[FOREIGN_DRIVER_TEST_PREINIT],
+        };
+        foreign_driver_test_invoke(tally, directory, "preinit_gc", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+    }
+    {
+        char* arguments[] = {
+            (char*)"-shared",
+            files->objects[FOREIGN_DRIVER_TEST_PREINIT],
+        };
+        const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "preinit_shared", arguments, BUSTER_ARRAY_LENGTH(arguments), arena);
+        foreign_test_expect(tally,
+                            foreign_driver_test_contains(diagnostic, "DT_PREINIT_ARRAY in shared object") &&
+                                foreign_driver_test_contains(diagnostic, files->objects[FOREIGN_DRIVER_TEST_PREINIT]),
+                            "a .preinit_array in a shared library is refused by input", diagnostic.pointer);
     }
 }
 
@@ -7018,6 +7081,7 @@ static bool foreign_driver_test(const char* directory, Arena* arena, bool cross_
         foreign_driver_test_exit(&tally, directory, &files, arena);
         foreign_driver_test_strings(&tally, directory, &files, arena);
         foreign_driver_test_dynamic(&tally, directory, &files, arena, system, runtime.loader_path);
+        foreign_driver_test_preinit(&tally, directory, &files, arena);
         foreign_driver_test_shared_ifunc(&tally, directory, &files, arena);
         foreign_driver_test_warnings(&tally, directory, &files, arena);
         foreign_driver_test_single_dash(&tally, directory, &files, arena);

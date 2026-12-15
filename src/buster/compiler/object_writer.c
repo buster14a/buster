@@ -395,6 +395,13 @@ static const ObjectSectionFormat object_class_sections[BUSTER_LINK_CLASS_COUNT] 
         .flags = SHF_WRITE | SHF_ALLOC,
         .entry_size = 8,
     },
+    [BUSTER_LINK_CLASS_PREINIT_ARRAY] = {
+        .name = ".preinit_array",
+        .name_length = sizeof(".preinit_array") - 1,
+        .type = SHT_PREINIT_ARRAY,
+        .flags = SHF_WRITE | SHF_ALLOC,
+        .entry_size = 8,
+    },
     [BUSTER_LINK_CLASS_DATA_RELRO] = {
         .name = ".data.rel.ro",
         .name_length = sizeof(".data.rel.ro") - 1,
