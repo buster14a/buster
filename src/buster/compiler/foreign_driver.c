@@ -109,18 +109,9 @@ struct ForeignDriver
     String8 sysroot;
     // --script's parsed linker script, or null for the fixed class layout.
     const LinkerScript* script;
-    // A link whose failure prints nothing (#3817): the C driver's of the tape path's objects, which it then makes
-    // again from the full pipeline's, whose link reports its own.
-    bool quiet;
     // --image-base's value (#5034): the writer's image base, page-aligned down in the layout.
     uint64_t image_base;
     bool has_image_base;
-    // The C driver's link (check_driver_mixed_link, #5001): a name nothing defines is its error, worded as GNU ld
-    // words it ("undefined reference"), and one of `system_names`, which a system header declared in one of its C
-    // units, names the library a function the C library doesn't have needs (-lm for libm's).
-    bool c_driver;
-    const String8* system_names;
-    uint32_t system_name_count;
     // Pad plain TEXT/RODATA/DATA/BSS atoms with slack slots so incremental updates grow in place.
     bool incremental;
     // -Map/--Map's file (0 for none), --print-map (to stdout) and --cref (#5034): after a successful
@@ -1653,8 +1644,8 @@ static SymbolId foreign_driver_entry(const ForeignDriver* driver, const Foreign*
     return name != 0 ? converted->names[name - 1] : 0;
 }
 
-// A shared library's reference or version that the resolution refuses (#1590, #2910), worded as the direct
-// path words it (c_checker_driver.c): a needed library's unresolved reference, with its version if any, as GNU ld
+// A shared library's reference or version that the resolution refuses (#1590, #2910), worded as the deleted C driver
+// worded it: a needed library's unresolved reference, with its version if any, as GNU ld
 // words it, and a version a loaded library needs of another that that one doesn't define, as glibc's loader words it;
 // each library by its path, one that GNU ld's DT_NEEDED search loads off the line (Foreign.searched, #4325) by the path
 // it was found at.
@@ -1713,19 +1704,6 @@ static bool foreign_driver_require_defined(const ForeignDriver* driver, const Fo
         }
     }
     return result;
-}
-
-// The C driver's words for a name its link leaves undefined (ForeignDriver.c_driver): GNU ld's, and where a system
-// header declared the name, the library its function needs.
-static void foreign_driver_undefined_error(const ForeignDriver* driver, const uint8_t* name, uint32_t length)
-{
-    bool system = false;
-    for (uint32_t i = 0; i < driver->system_name_count; i += 1)
-    {
-        system |= driver->system_names[i].length == length && memcmp(driver->system_names[i].pointer, name, length) == 0;
-    }
-    fprintf(stderr, "error: undefined reference to '%.*s'%s\n", (int)length, (const char*)name,
-            system ? ", which a system header declares: its library isn't linked (-lm links libm's functions)" : "");
 }
 
 static void foreign_driver_conversion_error(const Foreign* foreign, ForeignLinkResult result, RuntimeKind kind)
@@ -1919,7 +1897,7 @@ struct ForeignDriverWarning
 // section (naming the referencing input, function and place), a plain one when its input was loaded. Returns how
 // many printed (the caller fails the link on any when --fatal-warnings was given). References are the converted
 // link's fixups, so a reference a discarded section held does not warn.
-static uint32_t foreign_driver_warnings(const Foreign* foreign, const ForeignLink* converted, bool quiet, Arena* arena)
+static uint32_t foreign_driver_warnings(const Foreign* foreign, const ForeignLink* converted, Arena* arena)
 {
     uint32_t total = 0;
     for (uint32_t id = 1; id < foreign->object_count; id += 1)
@@ -2059,19 +2037,16 @@ static uint32_t foreign_driver_warnings(const Foreign* foreign, const ForeignLin
                 }
                 warning->printed = true;
                 warned += 1;
-                if (!quiet)
+                if (func_found)
                 {
-                    if (func_found)
-                    {
-                        fprintf(stderr, "link-foreign: %.*s: in function `%.*s':\n", (int)path.length, path.pointer, (int)function_length, function);
-                        fprintf(stderr, "%.*s:(%.*s+0x%llx): warning: %.*s\n", (int)file.length, file.pointer, (int)section_name.length, section_name.pointer,
-                                (unsigned long long)place, (int)warning->text.length, warning->text.pointer);
-                    }
-                    else
-                    {
-                        fprintf(stderr, "link-foreign: %.*s:(%.*s+0x%llx): warning: %.*s\n", (int)path.length, path.pointer, (int)section_name.length,
-                                section_name.pointer, (unsigned long long)place, (int)warning->text.length, warning->text.pointer);
-                    }
+                    fprintf(stderr, "link-foreign: %.*s: in function `%.*s':\n", (int)path.length, path.pointer, (int)function_length, function);
+                    fprintf(stderr, "%.*s:(%.*s+0x%llx): warning: %.*s\n", (int)file.length, file.pointer, (int)section_name.length, section_name.pointer,
+                            (unsigned long long)place, (int)warning->text.length, warning->text.pointer);
+                }
+                else
+                {
+                    fprintf(stderr, "link-foreign: %.*s:(%.*s+0x%llx): warning: %.*s\n", (int)path.length, path.pointer, (int)section_name.length,
+                            section_name.pointer, (unsigned long long)place, (int)warning->text.length, warning->text.pointer);
                 }
             }
         }
@@ -2084,35 +2059,17 @@ static uint32_t foreign_driver_warnings(const Foreign* foreign, const ForeignLin
                 const String8 path = object->input < foreign->input_count ? foreign->inputs[object->input].path : (String8){ 0 };
                 warning->printed = true;
                 warned += 1;
-                if (!quiet)
-                {
-                    fprintf(stderr, "link-foreign: %.*s: warning: %.*s\n", (int)path.length, path.pointer, (int)warning->text.length, warning->text.pointer);
-                }
+                fprintf(stderr, "link-foreign: %.*s: warning: %.*s\n", (int)path.length, path.pointer, (int)warning->text.length, warning->text.pointer);
             }
         }
     }
     return warned;
 }
 
-// A conversion's refusal: a name the C driver's link leaves undefined or finds defined twice in its words
-// (foreign_driver_undefined_error), any other as link-foreign words it.
+// A conversion's refusal, as link-foreign words it.
 static void foreign_driver_link_error(const ForeignDriver* driver, const Foreign* foreign, ForeignLinkResult result)
 {
-    const bool named = driver->c_driver && result.name != 0 && result.name <= foreign->names.count;
-    const uint8_t* const name = named ? foreign->names.bytes[result.name - 1] : NULL;
-    const uint32_t length = named ? foreign->names.length[result.name - 1] : 0;
-    if (named && result.error == FOREIGN_LINK_ERROR_UNDEFINED)
-    {
-        foreign_driver_undefined_error(driver, name, length);
-    }
-    else if (named && result.error == FOREIGN_LINK_ERROR_DUPLICATE)
-    {
-        fprintf(stderr, "error: multiple definition of '%.*s'\n", (int)length, (const char*)name);
-    }
-    else
-    {
-        foreign_driver_conversion_error(foreign, result, driver->kind);
-    }
+    foreign_driver_conversion_error(foreign, result, driver->kind);
 }
 
 // Conversion has already checked the Link. Nonzero NameIds denote nonempty names; original STT_FILE rows and
@@ -2428,8 +2385,8 @@ struct ForeignDriverRun
 };
 
 // The link, on lane 0 of its session, whose other lanes serve the stages' lane_run regions.
-// The executable writer's error and cause as names, for link-foreign's diagnostic (the C driver's has the full
-// per-error text; this command has no source-level names for the atoms or symbols of foreign objects).
+// The executable writer's error and cause as names, for link-foreign's diagnostic (this command has no source-level
+// names for the atoms or symbols of foreign objects).
 static const char* foreign_driver_executable_error_name(ExecutableError error)
 {
     static const char* const names[] = {
@@ -2675,16 +2632,6 @@ static int foreign_driver_link(ForeignDriverRun* run)
     Arena names = run->names;
     ForeignDriver driver = run->driver;
     bool succeeded = run->succeeded;
-    // The command's --version-script and --dynamic-list files (#5039), as the C driver forwards them beside
-    // the raw command line's own, which its parse already read into the same fields.
-    for (uint32_t i = 0; succeeded && i < driver.command.version_script_count; i += 1)
-    {
-        succeeded = foreign_driver_version_script(&driver, driver.command.version_scripts[i].pointer, &arena);
-    }
-    for (uint32_t i = 0; succeeded && i < driver.command.dynamic_list_count; i += 1)
-    {
-        succeeded = foreign_driver_dynamic_list(&driver, driver.command.dynamic_lists[i].pointer, &arena);
-    }
     Foreign foreign = run->preopened ? run->foreign : (Foreign){ 0 };
     Runtime runtime = { 0 };
     ForeignLink converted = { 0 };
@@ -2720,7 +2667,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
                     succeeded = false;
                 }
             }
-            if (!succeeded && !driver.quiet)
+            if (!succeeded)
             {
                 fprintf(stderr, "link-foreign: no system interpreter found; pass --dynamic-linker PATH\n");
             }
@@ -2774,29 +2721,18 @@ static int foreign_driver_link(ForeignDriverRun* run)
                 const bool defined = named != 0 && foreign.names.resolution[named - 1] != FOREIGN_RESOLUTION_UNDEFINED;
                 if (!defined)
                 {
-                    if (!driver.quiet)
-                    {
-                        fprintf(stderr, "link-foreign: required symbol `%.*s' not defined\n", (int)required.length, required.pointer);
-                    }
+                    fprintf(stderr, "link-foreign: required symbol `%.*s' not defined\n", (int)required.length, required.pointer);
                     succeeded = false;
                     require_failed = true;
                 }
             }
         }
         const bool versions = foreign.failure.error == FOREIGN_ERROR_LIBRARY_UNDEFINED || foreign.failure.error == FOREIGN_ERROR_LIBRARY_VERSION;
-        const ForeignInput* const failed = foreign.failure.input < foreign.input_count ? &foreign.inputs[foreign.failure.input] : NULL;
-        // The C driver's link says of a -l no directory has what GNU ld says (ForeignDriver.c_driver).
-        const bool unfound = driver.c_driver && foreign.failure.error == FOREIGN_ERROR_NOT_FOUND && failed != NULL && failed->path.length == 0 &&
-                             (failed->flags & BUSTER_FOREIGN_INPUT_LIBRARY) != 0;
-        if (versions && !driver.quiet)
+        if (versions)
         {
             foreign_driver_version_error(&foreign);
         }
-        else if (unfound && !driver.quiet)
-        {
-            fprintf(stderr, "error: cannot find -l%.*s\n", (int)failed->name.length, failed->name.pointer);
-        }
-        else if (!succeeded && !require_failed && !driver.quiet)
+        else if (!succeeded && !require_failed)
         {
             static const char* const messages[] = {
                 "none",
@@ -2900,7 +2836,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
             }
         }
         succeeded = result.error == FOREIGN_LINK_ERROR_NONE;
-        if (!succeeded && !driver.quiet)
+        if (!succeeded)
         {
             foreign_driver_link_error(&driver, &foreign, result);
         }
@@ -2915,7 +2851,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
         {
             converted = deduplicated.converted;
         }
-        else if (!succeeded && !driver.quiet)
+        else if (!succeeded)
         {
             fprintf(stderr, "link-foreign: unwind deduplication failed (%u, object %u, section %u, offset %llu)\n",
                     (unsigned)result.error, result.object, result.import.section, (unsigned long long)result.import.offset);
@@ -2927,7 +2863,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
         ForeignStringsMerge merged = { 0 };
         const ForeignStringsError error = foreign_strings_merge(&converted, &foreign, &arena, &merged);
         succeeded = error == FOREIGN_STRINGS_ERROR_NONE || error == FOREIGN_STRINGS_ERROR_UNSUPPORTED;
-        if (!succeeded && !driver.quiet)
+        if (!succeeded)
         {
             fprintf(stderr, "link-foreign: string merging failed (%u)\n", (unsigned)error);
         }
@@ -2937,7 +2873,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
     {
         const ForeignLinkResult result = foreign_link_publish_orders(&converted, &foreign, &arena);
         succeeded = result.error == FOREIGN_LINK_ERROR_NONE;
-        if (!succeeded && !driver.quiet)
+        if (!succeeded)
         {
             foreign_driver_link_error(&driver, &foreign, result);
         }
@@ -2983,13 +2919,13 @@ static int foreign_driver_link(ForeignDriverRun* run)
                     }
                 }
             }
-            else if (!driver.quiet)
+            else
             {
                 fprintf(stderr, "link-foreign: out of memory\n");
             }
         }
     }
-    if (succeeded && !driver.help && foreign_driver_warnings(&foreign, &converted, driver.quiet, &arena) != 0 && driver.linker.fatal_warnings)
+    if (succeeded && !driver.help && foreign_driver_warnings(&foreign, &converted, &arena) != 0 && driver.linker.fatal_warnings)
     {
         // --fatal-warnings (#5035): the warnings above were printed; the link fails without writing, as GNU ld's does.
         succeeded = false;
@@ -3033,7 +2969,10 @@ static int foreign_driver_link(ForeignDriverRun* run)
                 .runtime = runtime_kind_is_static(driver.kind) ? &converted.runtime : 0,
                 .debug_sections = debug ? &converted.debug : 0,
                 .script = driver.script,
+                .gnu_property = { .pointer = (char*)converted.gnu_property, .length = converted.gnu_property_bytes },
                 .max_page_size = driver.linker.max_page_size,
+                // A foreign link's input sections keep link order (#5049).
+                .link_order = true,
                 .no_relro = driver.linker.no_relro,
                 .image_base = driver.image_base,
                 .has_image_base = driver.has_image_base,
@@ -3075,27 +3014,12 @@ static int foreign_driver_link(ForeignDriverRun* run)
                     fclose(map_out);
                 }
             }
-            else if (!driver.quiet)
+            else
             {
                 fprintf(stderr, "link-foreign: cannot write map file %s\n", driver.map_path);
             }
         }
-        // The C driver's link names the target of a fixup whose value doesn't fit or that can't be relocated, as the
-        // direct path did (ForeignDriver.c_driver).
-        const Link* const failed_link = &converted.link;
-        const FixupId failed_fixup = write.result.fixup;
-        const bool fixed = driver.c_driver && (write.result.error == EXECUTABLE_ERROR_FIXUP || write.result.error == EXECUTABLE_ERROR_RELOCATION) &&
-                           failed_fixup != 0 && failed_fixup < failed_link->fixups.count;
-        const SymbolId failed_target = fixed ? failed_link->fixups.target[failed_fixup] : 0;
-        const NameId failed_target_name = failed_target != 0 && failed_target < failed_link->symbols.count ? failed_link->symbols.name[failed_target] : 0;
-        if (!succeeded && !driver.quiet && fixed)
-        {
-            const bool named = failed_target_name != 0 && failed_target_name < failed_link->names.count;
-            fprintf(stderr, "error: can't link %.*s: the fixup to '%.*s': %s\n", (int)driver.output.length, driver.output.pointer,
-                    named ? (int)failed_link->names.length[failed_target_name] : 0, named ? (const char*)failed_link->names.bytes[failed_target_name] : "",
-                    write.result.error == EXECUTABLE_ERROR_FIXUP ? "the relocation's value does not fit its field" : "the fixup can't be relocated");
-        }
-        else if (!succeeded && !driver.quiet)
+        if (!succeeded)
         {
             const ExecutableResult* failure = &write.result;
             fprintf(stderr, "link-foreign: executable writing failed: %s", foreign_driver_executable_error_name(failure->error));

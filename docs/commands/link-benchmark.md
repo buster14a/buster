@@ -29,7 +29,7 @@ by each linker, and reports medians:
   outputs), and one of synth's shape, 102,400 workers in 512 units with up to
   64 filler instructions each (44 MB); or with `--functions`, a program of
   each count of workers, of up to `--filler` (8) filler instructions each;
-- the objects, each unit's as `-c` writes them, on a lane per CPU of `--cpus`
+- the objects, each unit's as the object writer writes them, on a lane per CPU of `--cpus`
   (CPU 2);
 - each linker of `--linkers` (`ld.bfd`, `ld.lld`, `mold`, `wild` and `link-foreign`) linking
   them with the appendix's command, the clang driver's with the matched

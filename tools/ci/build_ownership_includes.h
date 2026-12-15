@@ -22,18 +22,6 @@ static bool ownership_fixture_name(const char* path)
     {
         fixture = fixture || strstr(name, markers[i]) != 0;
     }
-    static const char* special[] = {
-        "c_preprocessor_oracle.c",
-        "c_testsuite.c",
-        "differential.c",
-        "preprocessor_fuzz.c",
-        "preprocessor_fuzz_generate.c",
-        "preprocessor_fuzz_clang.c",
-    };
-    for (uint32_t i = 0; i < sizeof(special) / sizeof(special[0]); i += 1)
-    {
-        fixture = fixture || strcmp(name, special[i]) == 0;
-    }
     return fixture;
 }
 

@@ -147,9 +147,7 @@ requirements. [Command index](README.md).
   Its path tests link `-pie -no-pie` as a position-dependent executable (at
   `BUSTER_EXECUTABLE_BASE`, with `.dynamic` and no `DF_1_PIE`, RELR or
   RELATIVE relocation) and `-no-pie -pie` as a PIE, by both paths and every
-  lane count into the same bytes, which run; test-checker-driver's
-  compatibility cases compare a `-fno-pie` object's mixed `-no-pie` link,
-  copies and all, with clang and GNU ld's. Two libraries of one soname from
+  lane count into the same bytes, which run. Two libraries of one soname from
   two directories, given by path (#4194), link in four orders as GNU ld links
   them: both needed, refused for the later one's export; and both needed with
   the exporter first, the first under `--as-needed` and unneeded before the

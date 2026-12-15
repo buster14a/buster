@@ -251,9 +251,9 @@ static void asm_test_linked_section_names(AsmTest* test)
 {
     static const char* const ambiguous[] =
     {
-        "tests/assembly-output/linked-section-ambiguous.s",
-        "tests/assembly-output/linked-section-forward.s",
-        "tests/assembly-output/linked-section-ordinary-first.s",
+        "tests/assembler/linked-section-ambiguous.s",
+        "tests/assembler/linked-section-forward.s",
+        "tests/assembler/linked-section-ordinary-first.s",
     };
     Arena files = arena_reserve(65536);
     for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(ambiguous); i += 1)
@@ -269,7 +269,7 @@ static void asm_test_linked_section_names(AsmTest* test)
         }
     }
     files.length = 0;
-    const char* path = "tests/assembly-output/linked-section-references.s";
+    const char* path = "tests/assembler/linked-section-references.s";
     const String8 source = object_test_read_file(&files, path);
     asm_test_check(test, source.pointer != 0, "read linked section reference fixture", path);
     if (source.pointer != 0)

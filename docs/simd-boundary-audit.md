@@ -17,6 +17,13 @@ claims. In particular, the normal C driver only preprocesses and parses;
 `check` has a supported semantic/static-data path, but neither emits executable
 C functions at this revision.
 
+The C compile path's stages this audit covers (the lexer to the checker, the
+calling convention, Tier 0, dataflow, Tier 1's scheduling and frames, and the
+Zen 5 model) were deleted from `main` in
+[#5156](https://github.com/buster14a/buster/issues/5156); their rows link to
+their documents as they were before the deletion, at
+`8943d389662ccffbc61e7ff01b5182a67ba7f216`.
+
 ## Inventory and dispositions
 
 Each linked stage section enumerates actual entry points, substages and shared
@@ -27,19 +34,19 @@ connected to the normal source driver.
 
 | Issue category and actual edges | Contract and disposition |
 | --- | --- |
-| Source bytes → raw token columns; mode-specific recovery | [Lexer](c-lexer.md#boundary-audit-298). Implemented; bounded source reads and separately provisioned output slack. |
-| Raw columns → normalized identifiers/leading space → interned values; intern-table readers | [Refinement](c-refinement.md#boundary-audit-298). Implemented in-place ends/value handoff; hash/probe/budget work remains [#116](https://github.com/buster14a/buster/issues/116). |
-| Per-file preparation → directive/guard tables → unit consumers; lane-local IDs → shared IDs; speculative include walk | [File cache](c-files.md#boundary-audit-298) and [preprocessor](c-preprocessor.md#boundary-audit-298). Implemented; deterministic remap/barriers, not concurrent mutation of one intern table. |
-| Macro plans/arguments → expansion buffers → final tokens; history, pragmas, spelling and diagnostic readers | [Preprocessor](c-preprocessor.md#boundary-audit-298). Implemented ordered expansion; retained history uses runs rather than a final per-token origin column. |
-| Final tokens → parser tokens → K1/K3/K2/K4/K5/check/fallback → tree/postorder | [Parser](c-parser.md#boundary-audit-298). Implemented; postorder deliberately absent from the syntax-only driver. Conversion specialization is [#335](https://github.com/buster14a/buster/issues/335). |
-| Source-order binding events → stack/batch resolver → declaration/type columns | [Bindings](c-bindings.md#boundary-audit-298). Checker integration exists; parser extraction is pending [#320](https://github.com/buster14a/buster/pull/320). Shared consumption is [#336](https://github.com/buster14a/buster/issues/336). |
-| Tree/postorder → declaration elaboration/graph → semantic actions/constants → typed columns and reports | [Checker](c-checker.md#boundary-audit-298). Implemented for its stated source subset; batches are cut by operand edges, not bracket depth. |
-| Type requests → canonical types/layout/conversions → checker/ABI | [Types](c-types.md#boundary-audit-298). Implemented; tag completion is an explicit mutation boundary. |
-| Builtin descriptors/constant calls → folded values | [Builtins](c-builtins.md#boundary-audit-298). Implemented module; source and selector integration remains [#148](https://github.com/buster14a/buster/issues/148). |
-| Types → ABI classification → call/parameter locations → Tier 0/frame consumers | [Calling convention](calling-convention.md#boundary-audit-298). Module and generated-record consumers exist; source-unit production remains [#133](https://github.com/buster14a/buster/issues/133)/[#137](https://github.com/buster14a/buster/issues/137). |
-| Checked graph → executable typed function → Tier 0; typed function → SSA/IR → Tier 1 | [Tier 0](tier0.md#boundary-audit-298) and [pending integration](#pending-stage-integration). First source bridge missing; shared IR/SSA are active PRs, not files at the pin. |
-| CFG/use/def → liveness/intersections; physical records/effects/costs → scheduling; object lifetimes/calls → frame plan → records | [Dataflow](dataflow.md#boundary-audit-298), [scheduling](tier1-scheduling.md#boundary-audit-298), [frames](tier1-frame.md#boundary-audit-298). Implemented independent modules with explicit upstream obligations. |
-| Forms/operands → effects, legal forms and costs → selector/scheduler consumers | [Machine metadata](x86-semantics.md#boundary-audit-298), [target](x86-target.md#boundary-audit-298), [model](x86-zen5.md#boundary-audit-298). Keep legality, semantics and measured cost separate. |
+| Source bytes → raw token columns; mode-specific recovery | [Lexer](https://github.com/buster14a/buster/blob/8943d389662ccffbc61e7ff01b5182a67ba7f216/docs/c-lexer.md#boundary-audit-298). Implemented; bounded source reads and separately provisioned output slack. |
+| Raw columns → normalized identifiers/leading space → interned values; intern-table readers | [Refinement](https://github.com/buster14a/buster/blob/8943d389662ccffbc61e7ff01b5182a67ba7f216/docs/c-refinement.md#boundary-audit-298). Implemented in-place ends/value handoff; hash/probe/budget work remains [#116](https://github.com/buster14a/buster/issues/116). |
+| Per-file preparation → directive/guard tables → unit consumers; lane-local IDs → shared IDs; speculative include walk | [File cache](https://github.com/buster14a/buster/blob/8943d389662ccffbc61e7ff01b5182a67ba7f216/docs/c-files.md#boundary-audit-298) and [preprocessor](https://github.com/buster14a/buster/blob/8943d389662ccffbc61e7ff01b5182a67ba7f216/docs/c-preprocessor.md#boundary-audit-298). Implemented; deterministic remap/barriers, not concurrent mutation of one intern table. |
+| Macro plans/arguments → expansion buffers → final tokens; history, pragmas, spelling and diagnostic readers | [Preprocessor](https://github.com/buster14a/buster/blob/8943d389662ccffbc61e7ff01b5182a67ba7f216/docs/c-preprocessor.md#boundary-audit-298). Implemented ordered expansion; retained history uses runs rather than a final per-token origin column. |
+| Final tokens → parser tokens → K1/K3/K2/K4/K5/check/fallback → tree/postorder | [Parser](https://github.com/buster14a/buster/blob/8943d389662ccffbc61e7ff01b5182a67ba7f216/docs/c-parser.md#boundary-audit-298). Implemented; postorder deliberately absent from the syntax-only driver. Conversion specialization is [#335](https://github.com/buster14a/buster/issues/335). |
+| Source-order binding events → stack/batch resolver → declaration/type columns | [Bindings](https://github.com/buster14a/buster/blob/8943d389662ccffbc61e7ff01b5182a67ba7f216/docs/c-bindings.md#boundary-audit-298). Checker integration exists; parser extraction is pending [#320](https://github.com/buster14a/buster/pull/320). Shared consumption is [#336](https://github.com/buster14a/buster/issues/336). |
+| Tree/postorder → declaration elaboration/graph → semantic actions/constants → typed columns and reports | [Checker](https://github.com/buster14a/buster/blob/8943d389662ccffbc61e7ff01b5182a67ba7f216/docs/c-checker.md#boundary-audit-298). Implemented for its stated source subset; batches are cut by operand edges, not bracket depth. |
+| Type requests → canonical types/layout/conversions → checker/ABI | [Types](https://github.com/buster14a/buster/blob/8943d389662ccffbc61e7ff01b5182a67ba7f216/docs/c-types.md#boundary-audit-298). Implemented; tag completion is an explicit mutation boundary. |
+| Builtin descriptors/constant calls → folded values | [Builtins](https://github.com/buster14a/buster/blob/8943d389662ccffbc61e7ff01b5182a67ba7f216/docs/c-builtins.md#boundary-audit-298). Implemented module; source and selector integration remains [#148](https://github.com/buster14a/buster/issues/148). |
+| Types → ABI classification → call/parameter locations → Tier 0/frame consumers | [Calling convention](https://github.com/buster14a/buster/blob/8943d389662ccffbc61e7ff01b5182a67ba7f216/docs/calling-convention.md#boundary-audit-298). Module and generated-record consumers exist; source-unit production remains [#133](https://github.com/buster14a/buster/issues/133)/[#137](https://github.com/buster14a/buster/issues/137). |
+| Checked graph → executable typed function → Tier 0; typed function → SSA/IR → Tier 1 | [Tier 0](https://github.com/buster14a/buster/blob/8943d389662ccffbc61e7ff01b5182a67ba7f216/docs/tier0.md#boundary-audit-298) and [pending integration](#pending-stage-integration). First source bridge missing; shared IR/SSA are active PRs, not files at the pin. |
+| CFG/use/def → liveness/intersections; physical records/effects/costs → scheduling; object lifetimes/calls → frame plan → records | [Dataflow](https://github.com/buster14a/buster/blob/8943d389662ccffbc61e7ff01b5182a67ba7f216/docs/dataflow.md#boundary-audit-298), [scheduling](https://github.com/buster14a/buster/blob/8943d389662ccffbc61e7ff01b5182a67ba7f216/docs/tier1-scheduling.md#boundary-audit-298), [frames](https://github.com/buster14a/buster/blob/8943d389662ccffbc61e7ff01b5182a67ba7f216/docs/tier1-frame.md#boundary-audit-298). Implemented independent modules with explicit upstream obligations. |
+| Forms/operands → effects, legal forms and costs → selector/scheduler consumers | [Machine metadata](x86-semantics.md#boundary-audit-298), [target](x86-target.md#boundary-audit-298), [model](https://github.com/buster14a/buster/blob/8943d389662ccffbc61e7ff01b5182a67ba7f216/docs/x86-zen5.md#boundary-audit-298). Keep legality, semantics and measured cost separate. |
 | Selected/allocated records → short/near branches → lengths/offsets → encoded bytes/fixup ends | [Sizing](branch-sizing.md#boundary-audit-298) and [encoder](x86-64-encoder.md#boundary-audit-298). Implemented; discarded encoded-byte sizing scratch is deliberately eliminated. |
 | Assembly source or preprocessed assembly → fragments/matching/layout → records/Link | [Assembler](assembler.md#boundary-audit-298). A real second producer; alignment makes its layout distinct from C branch sizing. |
 | Encoded/raw bytes → bounded decoded records → formatting/listing/output | [Disassembler](x86-64-disassembler.md#boundary-audit-298). A real side consumer; actual encoded lengths and original listing bytes survive canonical semantic decoding. |
@@ -109,7 +116,7 @@ isolated kernel suite.
 ## Measurements and unresolved cost accounting
 
 Two retained decisions have useful whole-path evidence: the syntax driver's
-[tree-only comparison](c-parser.md#driver-measurements-2026-10-23), which includes
+[tree-only comparison](https://github.com/buster14a/buster/blob/8943d389662ccffbc61e7ff01b5182a67ba7f216/docs/c-parser.md#driver-measurements-2026-10-23), which includes
 startup, preprocessing, parsing and cleanup on frozen inputs, and the
 [length-only sizing qualification](https://github.com/buster14a/buster-performance/blob/a00d16e47b6f1090b8a0424ab0dd8cb4e6016713/docs/measurements/x86-lengths-2026-10-23/refinement.md),
 whose complete sizing/encoding controls are distinguished from the initial

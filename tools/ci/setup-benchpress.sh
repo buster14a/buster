@@ -37,9 +37,9 @@ if [ ! -f "$destination/.correctness-complete" ] || [ ! -f "$destination/LICENSE
         --output "$temporary/archive.tar.zst"
     printf '%s  %s\n' "$digest" "$temporary/archive.tar.zst" | sha256sum --check
     mkdir "$temporary/tree"
-    # The release uses a 1 GiB zstd window. Keep the matching Clang API and
-    # object/DWARF consumers for native correctness too: libclang-cpp contains
-    # its LLVM dependencies, for the pragma oracle. LLVM's static archives
+    # The release uses a 1 GiB zstd window. Keep the matching Clang API
+    # (libclang-cpp, which contains its LLVM dependencies) and object/DWARF
+    # consumers for native correctness too. LLVM's static archives
     # (222 files, 338 MB) are what the build's optimized-IR splitter links
     # (docs/commands/build.md, "Parallel native generation"), as in the hosted
     # install: the release has no shared libLLVM. No system changes are needed.

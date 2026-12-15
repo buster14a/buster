@@ -5207,8 +5207,7 @@ static uint8_t x86_legacy_map(const X86FormDescription* form)
 #define BUSTER_X86_LEGACY_ADDRESS_32 0x40
 // The encoder's state that its initialization writes (these properties, and the templates below): main.c's units share
 // it, as they share lane.c's thread context, the driver's unit's, since a command's code runs in more than one of them
-// (main.c): test-ir-source's emission encodes in the checker's unit, and its IR adapter's tier0_validate reads the forms'
-// templates in the backend's (#784). A unit of its own, a benchmark's, has its own. x86_semantics.c's tables take the
+// (main.c), and the bake builds it in the assembler's (baked.c). A unit of its own, a benchmark's, has its own. x86_semantics.c's tables take the
 // same linkage.
 // But under AddressSanitizer, a unit of its own in the executable (BUSTER_EXECUTABLE_UNIT) takes main.c's too: every unit
 // builds the same tables, and LeakSanitizer reads every writable byte at each process's exit, where 15 units' 33 private

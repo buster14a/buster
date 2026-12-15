@@ -25,7 +25,7 @@ requirements. [Command index](README.md).
 
 When a serial link has more fixups than symbols, validation can keep each
 symbol's target facts in scratch as it checks the symbol table. Subsequent
-fixup batches gather the packed facts together. The checker reads the
+fixup batches gather the packed facts together. The check reads the
 original columns when scratch has insufficient room for those facts.
 Each atom's fixups take one pass, eight a batch, for both the record rules
 and what each may refer to (`link_check_fixup_batches`, #4812). The pass reads
