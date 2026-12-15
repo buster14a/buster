@@ -316,6 +316,39 @@ static int wf_run_oracle_test(void)
         wf_engine_destroy(&eng);
         return 1;
     }
+    // A previous translation unit can leave a wide prefix in an alignment
+    // gap just before a stringified argument. Exercise the real sizeof path.
+    const uint32_t gap = (eng.src_arena_used + 15u) & ~7u;
+    eng.src_arena_used = gap - 1u;
+    eng.src_arena[gap - 2u] = 0u;
+    eng.src_arena[gap - 1u] = 'L';
+    const WfPpTok str = wf_pp_stringify_cold(&eng, NULL, 0u, 0u, 0u);
+    eng.tile->kind[0] = WF_TOK_KW_SIZEOF;
+    eng.tile->kind[1] = WF_TOK_LPAREN;
+    eng.tile->kind[2] = WF_TOK_STR;
+    eng.tile->kind[3] = WF_TOK_RPAREN;
+    eng.tile->data[2] = str.data;
+    if (wf_eval_sizeof_size_cold(&eng, 0u, 4u, false, NULL) != 1u)
+    {
+        fprintf(stderr, "FAIL: stringification inherited a stale wide prefix\n");
+        wf_engine_destroy(&eng);
+        return 1;
+    }
+    const uint8_t literals[] = "L\"x\" u\"x\" U\"x\" u8\"x\" \"x\"";
+    const uint32_t widths[] = {4u, 2u, 4u, 1u, 1u};
+    WfPpTok toks[5];
+    const uint32_t count = wf_pp_lex_buffer_cold(&eng, literals, sizeof(literals) - 1u, 0u, false, toks, 5u);
+    for (uint32_t i = 0u; i < 5u; i += 1u)
+    {
+        eng.tile->data[2] = i < count ? toks[i].data : 0u;
+        if (i >= count || toks[i].kind != WF_TOK_STR ||
+            wf_eval_sizeof_size_cold(&eng, 0u, 4u, false, NULL) != 2u * widths[i])
+        {
+            fprintf(stderr, "FAIL: incorrect width for copied string %u\n", i);
+            wf_engine_destroy(&eng);
+            return 1;
+        }
+    }
     wf_engine_destroy(&eng);
 
     const int rc = system(

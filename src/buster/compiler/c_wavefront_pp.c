@@ -38,6 +38,21 @@ static uint32_t wf_src_arena_copy_str_cold(WfEngine* eng, const uint8_t* data, u
     return off;
 }
 
+// A string token points at the opening quote. Lowering reads the preceding
+// bytes for a wide prefix and its identifier boundary. Give copied literals
+// their own boundary, even when reusing an arena with dirty alignment gaps.
+BUSTER_WF_WARM_FE
+static uint32_t wf_src_arena_copy_literal_cold(WfEngine* eng, const uint8_t* data, uint32_t len, uint8_t prefix)
+{
+    const uint32_t off = wf_src_arena_alloc_cold(eng, len + 3u);
+    if (eng->failed) return 0u;
+    eng->src_arena[off] = 0u;
+    eng->src_arena[off + 1u] = prefix;
+    memcpy(eng->src_arena + off + 2u, data, len);
+    eng->src_arena[off + 2u + len] = 0u;
+    return off + 2u;
+}
+
 BUSTER_WF_WARM_FE
 static uint32_t wf_vfs_arena_alloc_cold(WfEngine* eng, uint32_t bytes, uint32_t align)
 {
@@ -3632,7 +3647,7 @@ static uint32_t wf_pp_lex_buffer_cold(WfEngine* eng, const uint8_t* buf, uint32_
                             q += 1u;
                         }
                         const uint32_t slen = q - qpos;
-                        uint32_t soff = in_src_arena ? (base_src_off + qpos) : wf_src_arena_copy_str_cold(eng, buf + qpos, slen);
+                        uint32_t soff = in_src_arena ? (base_src_off + qpos) : wf_src_arena_copy_literal_cold(eng, buf + qpos, slen, lit_pref == 1u ? c : 0u);
                         out[n++] = (WfPpTok){ .kind = WF_TOK_STR, .len = (uint8_t)(slen < 255u ? slen : 255u), .flags = fl, .hs_len = 0u, .data = soff, .src_off = cur_off, .hs_off = 0u };
                         p = q;
                         continue;
@@ -3738,7 +3753,7 @@ static uint32_t wf_pp_lex_buffer_cold(WfEngine* eng, const uint8_t* buf, uint32_
                     q += 1u;
                 }
                 const uint32_t slen = q - p;
-                uint32_t soff = in_src_arena ? (base_src_off + p) : wf_src_arena_copy_str_cold(eng, buf + p, slen);
+                uint32_t soff = in_src_arena ? (base_src_off + p) : wf_src_arena_copy_literal_cold(eng, buf + p, slen, 0u);
                 out[n++] = (WfPpTok){ .kind = WF_TOK_STR, .len = (uint8_t)(slen < 255u ? slen : 255u), .flags = fl, .hs_len = 0u, .data = soff, .src_off = cur_off, .hs_off = 0u };
                 p = q;
                 continue;
@@ -3968,7 +3983,7 @@ static WfPpTok wf_pp_stringify_cold(WfEngine* eng, const WfPpTok* toks, uint32_t
         }
     }
     buf[w++] = '"';
-    const uint32_t soff = wf_src_arena_copy_str_cold(eng, buf, w);
+    const uint32_t soff = wf_src_arena_copy_literal_cold(eng, buf, w, 0u);
     WfPpTok out = { .kind = WF_TOK_STR, .len = (uint8_t)(w < 255u ? w : 255u), .flags = flags, .hs_len = 0u, .data = soff, .src_off = src_off, .hs_off = 0u };
     return out;
 }
@@ -4374,7 +4389,7 @@ static uint32_t wf_pp_build_quoted_file_cold(WfEngine* eng, WfIncFrame* fr)
         buf[w++] = p[i];
     }
     buf[w++] = '"';
-    const uint32_t soff = wf_src_arena_copy_str_cold(eng, buf, w);
+    const uint32_t soff = wf_src_arena_copy_literal_cold(eng, buf, w, 0u);
     fr->quoted_file_off = soff;
     fr->quoted_file_len = w;
     fr->quoted_file_virt_off = fr->virt_file_off;
@@ -4437,7 +4452,7 @@ static WfPpTok wf_pp_eval_dynamic_cold(WfEngine* eng, const WfMacro* m, const Wf
         const int dlen = snprintf(dbuf, sizeof(dbuf), "\"%s %2d %04d\"", mon[(unsigned)tmv.tm_mon % 12u], tmv.tm_mday, tmv.tm_year + 1900);
         const uint32_t ulen = dlen > 0 ? (uint32_t)dlen : 13u;
         out.kind = WF_TOK_STR;
-        out.data = wf_src_arena_copy_str_cold(eng, (const uint8_t*)dbuf, ulen);
+        out.data = wf_src_arena_copy_literal_cold(eng, (const uint8_t*)dbuf, ulen, 0u);
         out.len = (uint8_t)ulen;
     }
     else
@@ -4450,7 +4465,7 @@ static WfPpTok wf_pp_eval_dynamic_cold(WfEngine* eng, const WfMacro* m, const Wf
         const int tlen = snprintf(tbuf, sizeof(tbuf), "\"%02d:%02d:%02d\"", tmv.tm_hour, tmv.tm_min, tmv.tm_sec);
         const uint32_t ulen = tlen > 0 ? (uint32_t)tlen : 10u;
         out.kind = WF_TOK_STR;
-        out.data = wf_src_arena_copy_str_cold(eng, (const uint8_t*)tbuf, ulen);
+        out.data = wf_src_arena_copy_literal_cold(eng, (const uint8_t*)tbuf, ulen, 0u);
         out.len = (uint8_t)ulen;
     }
     return out;
@@ -9462,7 +9477,7 @@ static uint32_t wf_pp_stringify_soa_cold(WfEngine* eng, const WfTile* tile, uint
         }
     }
     buf[w++] = '"';
-    return wf_src_arena_copy_str_cold(eng, buf, w);
+    return wf_src_arena_copy_literal_cold(eng, buf, w, 0u);
 }
 
 static inline uint32_t wf_pp_resolve_inv_soff(
