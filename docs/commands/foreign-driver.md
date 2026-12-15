@@ -69,7 +69,12 @@ requirements. [Command index](README.md).
   on, the last against `--allow-shlib-undefined`), and `--dynamic-list FILE` exports its listed defined
   names in a dynamic executable's and a static PIE's `.dynsym` (#4955);
   `-rpath-link DIRS` is searched first for DT_NEEDED names in that check,
-  as GNU ld searches them (#4958). `--require-defined=SYM` forces SYM's
+  as GNU ld searches them (#4958). `--image-base=ADDR` sets the image base
+  (page-aligned down in the layout; a PIE given a nonzero base becomes
+  ET_EXEC at it, as GNU ld writes it), while `-Ttext`/`-Tdata`/`-Tbss`/
+  `-Ttext-segment` and `--section-start` refuse by name — the fixed layout
+  packs its segments, so a section address is a linker script's to give
+  (#5034). `--require-defined=SYM` forces SYM's
   reference like `-u` and refuses the link after the resolution when SYM
   stands undefined (`required symbol 'SYM' not defined`, as GNU ld words
   it); `--undefined-version` is taken without effect and

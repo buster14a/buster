@@ -4373,6 +4373,42 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
         }
     }
     {
+        // --image-base (#5034): the static image loads at the given base, and the -Ttext family refuses
+        // by name (the fixed layout cannot honour a section address).
+        char* based_arguments[] = {
+            (char*)"-static",
+            files->objects[FOREIGN_DRIVER_TEST_START],
+            (char*)"--image-base=0x200000",
+        };
+        const String8 based = foreign_driver_test_invoke(tally, directory, "image_base", "-o", based_arguments, BUSTER_ARRAY_LENGTH(based_arguments), true, 42, arena);
+        bool based_ok = false;
+        if (based.pointer != 0 && based.length >= sizeof(Elf64_Ehdr))
+        {
+            Elf64_Ehdr header;
+            memcpy(&header, based.pointer, sizeof(header));
+            based_ok = memcmp(header.e_ident, ELFMAG, SELFMAG) == 0 && header.e_type == ET_EXEC &&
+                       header.e_phoff + (uint64_t)header.e_phnum * sizeof(Elf64_Phdr) <= based.length;
+            uint64_t lowest_load = UINT64_MAX;
+            for (uint32_t p = 0; based_ok && p < header.e_phnum; p += 1)
+            {
+                Elf64_Phdr program;
+                memcpy(&program, based.pointer + header.e_phoff + (uint64_t)p * sizeof(program), sizeof(program));
+                lowest_load = program.p_type == PT_LOAD && program.p_vaddr < lowest_load ? program.p_vaddr : lowest_load;
+            }
+            based_ok = based_ok && lowest_load == 0x200000;
+            based_ok = based_ok && header.e_entry >= 0x200000;
+        }
+        foreign_test_expect(tally, based_ok, "--image-base places the image at the given base", "image_base");
+        char* text_arguments[] = {
+            (char*)"-static",
+            files->objects[FOREIGN_DRIVER_TEST_START],
+            (char*)"-Ttext=0x100000",
+        };
+        const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "ttext_refused", text_arguments, BUSTER_ARRAY_LENGTH(text_arguments), arena);
+        foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "sets a section address, which the fixed layout cannot honour"),
+                            "-Ttext refuses by name", diagnostic.pointer);
+    }
+    {
         // --require-defined (#5034): a defined name links, an absent one is refused by name after the
         // resolution, as GNU ld words it; --undefined-version is taken without effect.
         char* defined_arguments[] = {
