@@ -2002,21 +2002,33 @@ static uint32_t foreign_expand_scripts(Foreign* foreign, ForeignLane* lane)
 }
 
 // Step 1: the inputs found, mapped and told apart, with every script's inputs in its place.
+// How many inputs no lane has opened yet, and how many opened scripts wait for their expansion. Every lane counts
+// at a point where no lane opens inputs (after a sync), so all of them see the same numbers and decide alike.
+static void foreign_open_counts(const Foreign* foreign, uint32_t* unopened, uint32_t* unread_scripts)
+{
+    *unopened = 0;
+    *unread_scripts = 0;
+    for (uint32_t i = 0; i < foreign->input_count; i += 1)
+    {
+        const ForeignInput* input = &foreign->inputs[i];
+        const bool opened = foreign_input_opened(input);
+        *unopened += !opened ? 1 : 0;
+        *unread_scripts += opened && input->kind == FOREIGN_KIND_SCRIPT && input->item == 0 ? 1 : 0;
+    }
+}
+
 static void foreign_open(Foreign* foreign, ForeignLane* lane)
 {
     uint64_t start = foreign_now();
+    // The wave's starting counts: taken before any lane opens (the sync keeps a fast lane's opens out of a slow
+    // lane's count), then carried from each wave's end, where the broadcast has synced the lanes.
+    uint32_t unopened = 0;
+    uint32_t unread_scripts = 0;
+    foreign_open_counts(foreign, &unopened, &unread_scripts);
+    lane_sync();
     bool more = true;
     while (more)
     {
-        uint32_t unopened = 0;
-        uint32_t unread_scripts = 0;
-        for (uint32_t i = 0; i < foreign->input_count; i += 1)
-        {
-            const ForeignInput* input = &foreign->inputs[i];
-            const bool opened = foreign_input_opened(input);
-            unopened += !opened ? 1 : 0;
-            unread_scripts += opened && input->kind == FOREIGN_KIND_SCRIPT && input->item == 0 ? 1 : 0;
-        }
         const Range64 mine = lane_range(foreign->input_count);
         for (uint64_t i = mine.begin; i < mine.end; i += 1)
         {
@@ -2033,22 +2045,18 @@ static void foreign_open(Foreign* foreign, ForeignLane* lane)
         }
         added = (uint32_t)lane_broadcast(added, 0);
         more = added != 0 && added != UINT32_MAX;
+        uint32_t still = 0;
+        uint32_t still_unread = 0;
+        foreign_open_counts(foreign, &still, &still_unread);
         if (more == false && added != UINT32_MAX && !foreign_failed(foreign))
         {
             // An input deferred for a script's SEARCH_DIR (#5036) waits for another wave once this one
             // opened or expanded anything (progress), so it is retried with the script's directories
             // merged; the retry hard-fails when no earlier input is still unopened.
-            uint32_t still = 0;
-            uint32_t still_unread = 0;
-            for (uint32_t i = 0; i < foreign->input_count; i += 1)
-            {
-                const ForeignInput* input = &foreign->inputs[i];
-                const bool opened = foreign_input_opened(input);
-                still += !opened ? 1 : 0;
-                still_unread += opened && input->kind == FOREIGN_KIND_SCRIPT && input->item == 0 ? 1 : 0;
-            }
             more = still != 0 && (still < unopened || still_unread < unread_scripts);
         }
+        unopened = still;
+        unread_scripts = still_unread;
     }
     start = foreign_time(lane, FOREIGN_PHASE_OPEN, start);
     (void)start;
