@@ -505,8 +505,9 @@ static bool branch_sizing_setup_vector(X86Instruction* records, uint64_t count, 
         // If every branch fits in this packet and stays short, the final displacements are already in registers.
         if (branch_count <= BUSTER_BRANCH_SIZING_LANES && _mm512_test_epi32_mask(growth, growth) == 0)
         {
+            // grown is still 0: this is the only packet.
             _mm512_mask_i32scatter_epi32(&records[0].displacement, lanes, _mm512_slli_epi32(record, 1), displacement, 8);
-            return false;
+            break;
         }
         _mm512_store_si512(columns->displacement0 + k, displacement);
         const __m512i sums = _mm512_add_epi32(branch_sizing_scan(growth), carry);
@@ -895,28 +896,30 @@ static __attribute__((noinline)) void branch_sizing_offsets_vector(uint64_t coun
                 _mm512_mask_storeu_epi32(offsets + i, lanes, _mm512_add_epi32(offset, add));
             }
         }
-        return;
     }
-    const uint32_t* prefix = columns->prefix[current];
-    const __m512i below = _mm512_setr_epi32(0, 0x1, 0x3, 0x7, 0xf, 0x1f, 0x3f, 0x7f, 0xff, 0x1ff, 0x3ff, 0x7ff, 0xfff, 0x1fff, 0x3fff, 0x7fff);
-    const uint64_t first = branch_sizing_first_long_vector(branch_count, columns->growth);
-    if (first < branch_count)
+    else
     {
-        const uint64_t start = branches[first] / BUSTER_BRANCH_SIZING_RANK_RECORDS * BUSTER_BRANCH_SIZING_RANK_RECORDS;
-        for (uint64_t i = start; i < count; i += BUSTER_BRANCH_SIZING_RANK_RECORDS)
+        const uint32_t* prefix = columns->prefix[current];
+        const __m512i below = _mm512_setr_epi32(0, 0x1, 0x3, 0x7, 0xf, 0x1f, 0x3f, 0x7f, 0xff, 0x1ff, 0x3ff, 0x7ff, 0xfff, 0x1fff, 0x3fff, 0x7fff);
+        const uint64_t first = branch_sizing_first_long_vector(branch_count, columns->growth);
+        if (first < branch_count)
         {
-            const uint64_t entry = columns->ranks[i / BUSTER_BRANCH_SIZING_RANK_RECORDS];
-            const uint64_t k = entry >> 32;
-            const uint32_t bits = (uint32_t)entry;
-            for (uint32_t part = 0; part < BUSTER_BRANCH_SIZING_RANK_RECORDS && i + part < count; part += BUSTER_BRANCH_SIZING_LANES)
+            const uint64_t start = branches[first] / BUSTER_BRANCH_SIZING_RANK_RECORDS * BUSTER_BRANCH_SIZING_RANK_RECORDS;
+            for (uint64_t i = start; i < count; i += BUSTER_BRANCH_SIZING_RANK_RECORDS)
             {
-                const __mmask16 lanes = branch_sizing_lanes(i + part, count);
-                const uint32_t marks = bits >> part;
-                const uint64_t rank = part ? k + (uint32_t)__builtin_popcount(bits & 0xffffu) : k;
-                const __m512i local = _mm512_popcnt_epi32(_mm512_and_si512(_mm512_set1_epi32((int32_t)marks), below));
-                const __m512i growth = _mm512_permutexvar_epi32(local, _mm512_loadu_si512(prefix + rank));
-                const __m512i offset = _mm512_maskz_loadu_epi32(lanes, offsets + i + part);
-                _mm512_mask_storeu_epi32(offsets + i + part, lanes, _mm512_add_epi32(offset, growth));
+                const uint64_t entry = columns->ranks[i / BUSTER_BRANCH_SIZING_RANK_RECORDS];
+                const uint64_t k = entry >> 32;
+                const uint32_t bits = (uint32_t)entry;
+                for (uint32_t part = 0; part < BUSTER_BRANCH_SIZING_RANK_RECORDS && i + part < count; part += BUSTER_BRANCH_SIZING_LANES)
+                {
+                    const __mmask16 lanes = branch_sizing_lanes(i + part, count);
+                    const uint32_t marks = bits >> part;
+                    const uint64_t rank = part ? k + (uint32_t)__builtin_popcount(bits & 0xffffu) : k;
+                    const __m512i local = _mm512_popcnt_epi32(_mm512_and_si512(_mm512_set1_epi32((int32_t)marks), below));
+                    const __m512i growth = _mm512_permutexvar_epi32(local, _mm512_loadu_si512(prefix + rank));
+                    const __m512i offset = _mm512_maskz_loadu_epi32(lanes, offsets + i + part);
+                    _mm512_mask_storeu_epi32(offsets + i + part, lanes, _mm512_add_epi32(offset, growth));
+                }
             }
         }
     }

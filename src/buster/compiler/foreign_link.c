@@ -1539,6 +1539,7 @@ static __attribute__((unused)) ImportResult foreign_link_relocations(ForeignLink
 
 static ForeignLinkError foreign_link_libraries(ForeignLink* output, const Foreign* foreign, Arena* arena, String8 interpreter)
 {
+    ForeignLinkError early = FOREIGN_LINK_ERROR_NONE;
     // The symver-only version names (#5025), in scan order, after the script nodes' definitions.
     {
         const uint32_t total = foreign_link_symver_scan(foreign, 0);
@@ -1548,140 +1549,150 @@ static ForeignLinkError foreign_link_libraries(ForeignLink* output, const Foreig
             String8* names = BUSTER_ARENA_PUSH_ARRAY(arena, String8, total);
             if (records == 0 || names == 0)
             {
-                return FOREIGN_LINK_ERROR_MEMORY;
+                early = FOREIGN_LINK_ERROR_MEMORY;
             }
-            const uint32_t count = foreign_link_symver_scan(foreign, records);
-            uint32_t kept = 0;
-            for (uint32_t r = 0; r < count; r += 1)
+            else
             {
-                bool known = false;
-                for (uint32_t node = 0; !known && node < output->version_node_count; node += 1)
+                const uint32_t count = foreign_link_symver_scan(foreign, records);
+                uint32_t kept = 0;
+                for (uint32_t r = 0; r < count; r += 1)
                 {
-                    known = output->version_nodes[node].name.length == records[r].version.length &&
-                            memcmp(output->version_nodes[node].name.pointer, records[r].version.pointer, records[r].version.length) == 0;
-                }
-                for (uint32_t k = 0; !known && k < kept; k += 1)
-                {
-                    known = names[k].length == records[r].version.length && memcmp(names[k].pointer, records[r].version.pointer, records[r].version.length) == 0;
-                }
-                if (!known)
-                {
-                    names[kept++] = records[r].version;
-                }
-            }
-            output->symver_versions = names;
-            output->symver_version_count = kept;
-        }
-    }
-    const uint32_t version_offset = output->version_node_count + output->symver_version_count;
-    uint64_t version_count = 0;
-    uint32_t library_count = 0;
-    for (uint32_t l = 0; l < foreign->library_count; l += 1)
-    {
-        const ForeignLibrary* library = &foreign->libraries[l];
-        const bool listed = library->needed;
-        library_count += listed ? 1 : 0;
-        for (uint32_t v = 0; listed && v < library->library.version_count; v += 1)
-        {
-            version_count += !library->library.versions[v].base && library->library.versions[v].index > VER_NDX_GLOBAL ? 1 : 0;
-        }
-    }
-    ForeignLinkError result = version_count > 0x7ffe ? FOREIGN_LINK_ERROR_CAPACITY : FOREIGN_LINK_ERROR_NONE;
-    ExecutableLibrary* libraries = BUSTER_ARENA_PUSH_ARRAY(arena, ExecutableLibrary, library_count);
-    ExecutableVersion* versions = BUSTER_ARENA_PUSH_ARRAY(arena, ExecutableVersion, version_count);
-    output->library_versions = BUSTER_ARENA_PUSH_ARRAY(arena, uint16_t*, foreign->library_count);
-    if (result == FOREIGN_LINK_ERROR_NONE && (libraries == 0 || versions == 0 || output->library_versions == 0))
-    {
-        result = FOREIGN_LINK_ERROR_MEMORY;
-    }
-    uint32_t next_library = 0;
-    // The libraries' versions are numbered after this output's own version definitions (#5025): BASE is
-    // index 1 and the script's nodes 2..count, in the one versym index space.
-    uint32_t next_version = version_offset;
-    // A needed library's GLIBC_ABI_DT_RELR definition (#5033): with -z pack-relative-relocs, the output needs
-    // that version and its RELATIVE relocations are DT_RELR's, as the direct path's (dynamic.c) are.
-    uint16_t relr_version = 0;
-    for (uint32_t l = 0; result == FOREIGN_LINK_ERROR_NONE && l < foreign->library_count; l += 1)
-    {
-        const ForeignLibrary* library = &foreign->libraries[l];
-        output->library_versions[l] = 0;
-        if (library->needed)
-        {
-            const String8 name = foreign_library_name(foreign, library);
-            libraries[next_library] = (ExecutableLibrary){
-                .name = name,
-                .required = true,
-            };
-            uint32_t limit = VER_NDX_GLOBAL + 1;
-            for (uint32_t v = 0; v < library->library.version_count; v += 1)
-            {
-                const uint32_t index = library->library.versions[v].index;
-                limit = index + 1 > limit ? index + 1 : limit;
-            }
-            uint16_t* map = BUSTER_ARENA_PUSH_ARRAY(arena, uint16_t, limit);
-            output->library_versions[l] = map;
-            result = map == 0 ? FOREIGN_LINK_ERROR_MEMORY : FOREIGN_LINK_ERROR_NONE;
-            if (map != 0)
-            {
-                memset(map, 0, (uint64_t)limit * sizeof(uint16_t));
-                for (uint32_t v = 0; v < library->library.version_count; v += 1)
-                {
-                    const ImportVersion* version = &library->library.versions[v];
-                    if (!version->base && version->index > VER_NDX_GLOBAL)
+                    bool known = false;
+                    for (uint32_t node = 0; !known && node < output->version_node_count; node += 1)
                     {
-                        const uint16_t index = (uint16_t)(next_version + 2);
-                        versions[next_version - version_offset] = (ExecutableVersion){
-                            .name = version->name,
-                            .hash = version->hash,
-                            .index = index,
-                            .library = next_library,
-                        };
-                        map[version->index] = index;
-                        if (version->name.length == 17 && memcmp(version->name.pointer, "GLIBC_ABI_DT_RELR", 17) == 0)
-                        {
-                            relr_version = index;
-                        }
-                        next_version += 1;
+                        known = output->version_nodes[node].name.length == records[r].version.length &&
+                                memcmp(output->version_nodes[node].name.pointer, records[r].version.pointer, records[r].version.length) == 0;
+                    }
+                    for (uint32_t k = 0; !known && k < kept; k += 1)
+                    {
+                        known = names[k].length == records[r].version.length && memcmp(names[k].pointer, records[r].version.pointer, records[r].version.length) == 0;
+                    }
+                    if (!known)
+                    {
+                        names[kept++] = records[r].version;
                     }
                 }
+                output->symver_versions = names;
+                output->symver_version_count = kept;
             }
-            next_library += 1;
         }
     }
+    ForeignLinkError result = early;
     if (result == FOREIGN_LINK_ERROR_NONE)
     {
-        output->dynamic = (ExecutableDynamic){
-            .interpreter = interpreter,
-            .libraries = libraries,
-            .library_count = library_count,
-            .versions = versions,
-            .version_count = next_version - version_offset,
-            .relr_version = relr_version,
-            .relr = output->pack_relative_relocs && relr_version != 0,
-            .symbolic = output->symbolic == 3,
-        };
-        if (version_offset != 0)
+        const uint32_t version_offset = output->version_node_count + output->symver_version_count;
+        uint64_t version_count = 0;
+        uint32_t library_count = 0;
+        for (uint32_t l = 0; l < foreign->library_count; l += 1)
         {
-            ExecutableVersionDef* defs = BUSTER_ARENA_PUSH_ARRAY(arena, ExecutableVersionDef, version_offset + 1);
-            if (defs == 0)
+            const ForeignLibrary* library = &foreign->libraries[l];
+            const bool listed = library->needed;
+            library_count += listed ? 1 : 0;
+            for (uint32_t v = 0; listed && v < library->library.version_count; v += 1)
             {
-                return FOREIGN_LINK_ERROR_MEMORY;
+                version_count += !library->library.versions[v].base && library->library.versions[v].index > VER_NDX_GLOBAL ? 1 : 0;
             }
-            defs[0] = (ExecutableVersionDef){ .name = output->version_base, .flags = VER_FLG_BASE };
-            for (uint32_t node = 0; node < output->version_node_count; node += 1)
+        }
+        result = version_count > 0x7ffe ? FOREIGN_LINK_ERROR_CAPACITY : FOREIGN_LINK_ERROR_NONE;
+        ExecutableLibrary* libraries = BUSTER_ARENA_PUSH_ARRAY(arena, ExecutableLibrary, library_count);
+        ExecutableVersion* versions = BUSTER_ARENA_PUSH_ARRAY(arena, ExecutableVersion, version_count);
+        output->library_versions = BUSTER_ARENA_PUSH_ARRAY(arena, uint16_t*, foreign->library_count);
+        if (result == FOREIGN_LINK_ERROR_NONE && (libraries == 0 || versions == 0 || output->library_versions == 0))
+        {
+            result = FOREIGN_LINK_ERROR_MEMORY;
+        }
+        uint32_t next_library = 0;
+        // The libraries' versions are numbered after this output's own version definitions (#5025): BASE is
+        // index 1 and the script's nodes 2..count, in the one versym index space.
+        uint32_t next_version = version_offset;
+        // A needed library's GLIBC_ABI_DT_RELR definition (#5033): with -z pack-relative-relocs, the output needs
+        // that version and its RELATIVE relocations are DT_RELR's, as the direct path's (dynamic.c) are.
+        uint16_t relr_version = 0;
+        for (uint32_t l = 0; result == FOREIGN_LINK_ERROR_NONE && l < foreign->library_count; l += 1)
+        {
+            const ForeignLibrary* library = &foreign->libraries[l];
+            output->library_versions[l] = 0;
+            if (library->needed)
             {
-                defs[node + 1] = (ExecutableVersionDef){
-                    .name = output->version_nodes[node].name,
-                    .parent = output->version_nodes[node].parent,
-                    .flags = 0,
+                const String8 name = foreign_library_name(foreign, library);
+                libraries[next_library] = (ExecutableLibrary){
+                    .name = name,
+                    .required = true,
                 };
+                uint32_t limit = VER_NDX_GLOBAL + 1;
+                for (uint32_t v = 0; v < library->library.version_count; v += 1)
+                {
+                    const uint32_t index = library->library.versions[v].index;
+                    limit = index + 1 > limit ? index + 1 : limit;
+                }
+                uint16_t* map = BUSTER_ARENA_PUSH_ARRAY(arena, uint16_t, limit);
+                output->library_versions[l] = map;
+                result = map == 0 ? FOREIGN_LINK_ERROR_MEMORY : FOREIGN_LINK_ERROR_NONE;
+                if (map != 0)
+                {
+                    memset(map, 0, (uint64_t)limit * sizeof(uint16_t));
+                    for (uint32_t v = 0; v < library->library.version_count; v += 1)
+                    {
+                        const ImportVersion* version = &library->library.versions[v];
+                        if (!version->base && version->index > VER_NDX_GLOBAL)
+                        {
+                            const uint16_t index = (uint16_t)(next_version + 2);
+                            versions[next_version - version_offset] = (ExecutableVersion){
+                                .name = version->name,
+                                .hash = version->hash,
+                                .index = index,
+                                .library = next_library,
+                            };
+                            map[version->index] = index;
+                            if (version->name.length == 17 && memcmp(version->name.pointer, "GLIBC_ABI_DT_RELR", 17) == 0)
+                            {
+                                relr_version = index;
+                            }
+                            next_version += 1;
+                        }
+                    }
+                }
+                next_library += 1;
             }
-            for (uint32_t s = 0; s < output->symver_version_count; s += 1)
+        }
+        if (result == FOREIGN_LINK_ERROR_NONE)
+        {
+            output->dynamic = (ExecutableDynamic){
+                .interpreter = interpreter,
+                .libraries = libraries,
+                .library_count = library_count,
+                .versions = versions,
+                .version_count = next_version - version_offset,
+                .relr_version = relr_version,
+                .relr = output->pack_relative_relocs && relr_version != 0,
+                .symbolic = output->symbolic == 3,
+            };
+            if (version_offset != 0)
             {
-                defs[output->version_node_count + 1 + s] = (ExecutableVersionDef){ .name = output->symver_versions[s] };
+                ExecutableVersionDef* defs = BUSTER_ARENA_PUSH_ARRAY(arena, ExecutableVersionDef, version_offset + 1);
+                if (defs == 0)
+                {
+                    result = FOREIGN_LINK_ERROR_MEMORY;
+                }
+                else
+                {
+                    defs[0] = (ExecutableVersionDef){ .name = output->version_base, .flags = VER_FLG_BASE };
+                    for (uint32_t node = 0; node < output->version_node_count; node += 1)
+                    {
+                        defs[node + 1] = (ExecutableVersionDef){
+                            .name = output->version_nodes[node].name,
+                            .parent = output->version_nodes[node].parent,
+                            .flags = 0,
+                        };
+                    }
+                    for (uint32_t s = 0; s < output->symver_version_count; s += 1)
+                    {
+                        defs[output->version_node_count + 1 + s] = (ExecutableVersionDef){ .name = output->symver_versions[s] };
+                    }
+                    output->dynamic.version_defs = defs;
+                    output->dynamic.version_def_count = version_offset + 1;
+                }
             }
-            output->dynamic.version_defs = defs;
-            output->dynamic.version_def_count = version_offset + 1;
         }
     }
     return result;
@@ -2460,158 +2471,160 @@ static ForeignLinkResult foreign_link_bounds_merge_prepare(ForeignLink* output, 
         {
             *out_bases = 0;
         }
-        return result;
     }
-    AtomId min_old = UINT32_MAX;
-    AtomId max_old = 0;
-    for (uint32_t group = 0; group < plan->group_count; group += 1)
+    else
     {
-        for (uint32_t b = plan->group_begin[group]; b < plan->group_begin[group + 1]; b += 1)
+        AtomId min_old = UINT32_MAX;
+        AtomId max_old = 0;
+        for (uint32_t group = 0; group < plan->group_count; group += 1)
         {
-            const AtomId atom = output->objects[plan->sections[b].object].section_atoms[plan->sections[b].section];
-            if (atom != 0)
+            for (uint32_t b = plan->group_begin[group]; b < plan->group_begin[group + 1]; b += 1)
             {
-                min_old = atom < min_old ? atom : min_old;
-                max_old = atom > max_old ? atom : max_old;
-            }
-        }
-    }
-    const bool any = min_old <= max_old;
-    const uint32_t span = any ? max_old - min_old + 1 : 0;
-    // Each old atom in [min_old, max_old]'s merged atom (0 for none) and its place there.
-    AtomId* merged = any ? BUSTER_ARENA_PUSH_ARRAY(scratch_arena, AtomId, span) : 0;
-    uint64_t* bases = any ? BUSTER_ARENA_PUSH_ARRAY(scratch_arena, uint64_t, span) : 0;
-    const uint64_t total_sections = plan->group_count != 0 ? plan->group_begin[plan->group_count] : 0;
-    ForeignLinkBoundCopy* copies = any && out_copies != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch_arena, ForeignLinkBoundCopy, total_sections * 2 + plan->group_count + 1) : 0;
-    const bool copies_ok = out_copies == 0 || !any || copies != 0;
-    result.error = any && (merged == 0 || bases == 0 || !copies_ok) ? FOREIGN_LINK_ERROR_MEMORY : FOREIGN_LINK_ERROR_NONE;
-    if (merged != 0)
-    {
-        memset(merged, 0, (uint64_t)span * sizeof(AtomId));
-    }
-    uint32_t copy_count = 0;
-    uint64_t copy_bytes = 0;
-    for (uint32_t group = 0; result.error == FOREIGN_LINK_ERROR_NONE && group < plan->group_count; group += 1)
-    {
-        uint8_t class = BUSTER_LINK_CLASS_NONE;
-        uint8_t alignment = 0;
-        uint64_t size = 0;
-        bool alike = true;
-        uint32_t non_empty = 0;
-        AtomId sole_old = 0;
-        for (uint32_t b = plan->group_begin[group]; b < plan->group_begin[group + 1]; b += 1)
-        {
-            const AtomId atom = output->objects[plan->sections[b].object].section_atoms[plan->sections[b].section];
-            if (atom != 0)
-            {
-                // Sections of one name but of other flags make one writable section, as GNU ld's and lld's do: read-only,
-                // RELRO, writable and zero-fill ones merge as data (the zero-fill ones' bytes zeros); code and TLS
-                // sections merge only with their own class.
-                const uint8_t own = link->atoms.class[atom];
-                const bool data = own == BUSTER_LINK_CLASS_RODATA || own == BUSTER_LINK_CLASS_DATA_RELRO || own == BUSTER_LINK_CLASS_DATA || own == BUSTER_LINK_CLASS_BSS;
-                const bool data_class = class == BUSTER_LINK_CLASS_RODATA || class == BUSTER_LINK_CLASS_DATA_RELRO || class == BUSTER_LINK_CLASS_DATA || class == BUSTER_LINK_CLASS_BSS;
-                alike = alike && !link_class_is_tls(own) && (class == BUSTER_LINK_CLASS_NONE || own == class || (data && data_class));
-                class = class == BUSTER_LINK_CLASS_NONE || own == class ? own : BUSTER_LINK_CLASS_DATA;
-                alignment = link->atoms.alignment_log2[atom] > alignment ? link->atoms.alignment_log2[atom] : alignment;
-                const uint64_t mask = ((uint64_t)1 << link->atoms.alignment_log2[atom]) - 1;
-                const uint32_t slot = atom - min_old;
-                bases[slot] = (size + mask) & ~mask;
-                size = bases[slot] + link->atoms.size[atom];
-                if (link->atoms.size[atom] != 0)
+                const AtomId atom = output->objects[plan->sections[b].object].section_atoms[plan->sections[b].section];
+                if (atom != 0)
                 {
-                    non_empty += 1;
-                    sole_old = atom;
+                    min_old = atom < min_old ? atom : min_old;
+                    max_old = atom > max_old ? atom : max_old;
                 }
             }
         }
-        // A group whose name no section has (a weak reference's) merges nothing; its names stay undefined.
-        const bool sectioned = class != BUSTER_LINK_CLASS_NONE;
-        const bool zero_fill = link_class_is_zero_fill(class);
-        const bool reuse_sole = alike && sectioned && !zero_fill && non_empty == 1 && bases[sole_old - min_old] == 0 &&
-                                size == link->atoms.size[sole_old] && link->atoms.bytes[sole_old] != 0;
-        uint8_t* bytes = reuse_sole ? link->atoms.bytes[sole_old] : (alike && sectioned && !zero_fill && size != 0 ? arena_push(arena, size, 64) : 0);
-        const AtomId atom = alike && sectioned && (zero_fill || size == 0 || bytes != 0) ? link_add_atom(link, class, alignment, size, bytes, BUSTER_LINK_UNIT_SHARED) : 0;
-        result.error = !alike ? FOREIGN_LINK_ERROR_UNSUPPORTED : sectioned && atom == 0 ? FOREIGN_LINK_ERROR_LINK : FOREIGN_LINK_ERROR_NONE;
-        plan->group_atoms[group] = atom;
-        plan->group_sizes[group] = size;
-        uint64_t written_end = 0;
-        for (uint32_t b = plan->group_begin[group]; result.error == FOREIGN_LINK_ERROR_NONE && b < plan->group_begin[group + 1]; b += 1)
+        const bool any = min_old <= max_old;
+        const uint32_t span = any ? max_old - min_old + 1 : 0;
+        // Each old atom in [min_old, max_old]'s merged atom (0 for none) and its place there.
+        AtomId* merged = any ? BUSTER_ARENA_PUSH_ARRAY(scratch_arena, AtomId, span) : 0;
+        uint64_t* bases = any ? BUSTER_ARENA_PUSH_ARRAY(scratch_arena, uint64_t, span) : 0;
+        const uint64_t total_sections = plan->group_count != 0 ? plan->group_begin[plan->group_count] : 0;
+        ForeignLinkBoundCopy* copies = any && out_copies != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch_arena, ForeignLinkBoundCopy, total_sections * 2 + plan->group_count + 1) : 0;
+        const bool copies_ok = out_copies == 0 || !any || copies != 0;
+        result.error = any && (merged == 0 || bases == 0 || !copies_ok) ? FOREIGN_LINK_ERROR_MEMORY : FOREIGN_LINK_ERROR_NONE;
+        if (merged != 0)
         {
-            const AtomId old = output->objects[plan->sections[b].object].section_atoms[plan->sections[b].section];
-            if (old != 0)
+            memset(merged, 0, (uint64_t)span * sizeof(AtomId));
+        }
+        uint32_t copy_count = 0;
+        uint64_t copy_bytes = 0;
+        for (uint32_t group = 0; result.error == FOREIGN_LINK_ERROR_NONE && group < plan->group_count; group += 1)
+        {
+            uint8_t class = BUSTER_LINK_CLASS_NONE;
+            uint8_t alignment = 0;
+            uint64_t size = 0;
+            bool alike = true;
+            uint32_t non_empty = 0;
+            AtomId sole_old = 0;
+            for (uint32_t b = plan->group_begin[group]; b < plan->group_begin[group + 1]; b += 1)
             {
-                const uint32_t slot = old - min_old;
-                merged[slot] = atom;
-                plan->sections[b].base = bases[slot];
-                if (!reuse_sole && bytes != 0)
+                const AtomId atom = output->objects[plan->sections[b].object].section_atoms[plan->sections[b].section];
+                if (atom != 0)
                 {
-                    if (bases[slot] > written_end)
+                    // Sections of one name but of other flags make one writable section, as GNU ld's and lld's do: read-only,
+                    // RELRO, writable and zero-fill ones merge as data (the zero-fill ones' bytes zeros); code and TLS
+                    // sections merge only with their own class.
+                    const uint8_t own = link->atoms.class[atom];
+                    const bool data = own == BUSTER_LINK_CLASS_RODATA || own == BUSTER_LINK_CLASS_DATA_RELRO || own == BUSTER_LINK_CLASS_DATA || own == BUSTER_LINK_CLASS_BSS;
+                    const bool data_class = class == BUSTER_LINK_CLASS_RODATA || class == BUSTER_LINK_CLASS_DATA_RELRO || class == BUSTER_LINK_CLASS_DATA || class == BUSTER_LINK_CLASS_BSS;
+                    alike = alike && !link_class_is_tls(own) && (class == BUSTER_LINK_CLASS_NONE || own == class || (data && data_class));
+                    class = class == BUSTER_LINK_CLASS_NONE || own == class ? own : BUSTER_LINK_CLASS_DATA;
+                    alignment = link->atoms.alignment_log2[atom] > alignment ? link->atoms.alignment_log2[atom] : alignment;
+                    const uint64_t mask = ((uint64_t)1 << link->atoms.alignment_log2[atom]) - 1;
+                    const uint32_t slot = atom - min_old;
+                    bases[slot] = (size + mask) & ~mask;
+                    size = bases[slot] + link->atoms.size[atom];
+                    if (link->atoms.size[atom] != 0)
                     {
-                        const uint64_t gap = bases[slot] - written_end;
-                        if (copies != 0)
-                        {
-                            copies[copy_count] = (ForeignLinkBoundCopy){ .dest = bytes + written_end, .src = 0, .size = gap };
-                            copy_count += 1;
-                            copy_bytes += gap;
-                        }
-                        else
-                        {
-                            memset(bytes + written_end, 0, gap);
-                        }
+                        non_empty += 1;
+                        sole_old = atom;
                     }
-                    if (link->atoms.size[old] != 0)
-                    {
-                        const uint64_t part_size = link->atoms.size[old];
-                        const uint8_t* part_src = link->atoms.bytes[old];
-                        if (copies != 0)
-                        {
-                            copies[copy_count] = (ForeignLinkBoundCopy){ .dest = bytes + bases[slot], .src = part_src, .size = part_size };
-                            copy_count += 1;
-                            copy_bytes += part_size;
-                        }
-                        else if (part_src != 0)
-                        {
-                            memcpy(bytes + bases[slot], part_src, part_size);
-                        }
-                        else
-                        {
-                            memset(bytes + bases[slot], 0, part_size);
-                        }
-                    }
-                    written_end = bases[slot] + link->atoms.size[old];
                 }
-                link->atoms.size[old] = 0;
-                link->atoms.alignment_log2[old] = 0;
-                // From now on the section is the group's atom, at its base (which the relocations take from the plan):
-                // the passes after the conversion find a section's atom through the map (GC's retained roots and its
-                // unwind frames, foreign_gc_link.c), and must find the atom that holds its bytes.
-                output->objects[plan->sections[b].object].section_atoms[plan->sections[b].section] = atom;
+            }
+            // A group whose name no section has (a weak reference's) merges nothing; its names stay undefined.
+            const bool sectioned = class != BUSTER_LINK_CLASS_NONE;
+            const bool zero_fill = link_class_is_zero_fill(class);
+            const bool reuse_sole = alike && sectioned && !zero_fill && non_empty == 1 && bases[sole_old - min_old] == 0 &&
+                                    size == link->atoms.size[sole_old] && link->atoms.bytes[sole_old] != 0;
+            uint8_t* bytes = reuse_sole ? link->atoms.bytes[sole_old] : (alike && sectioned && !zero_fill && size != 0 ? arena_push(arena, size, 64) : 0);
+            const AtomId atom = alike && sectioned && (zero_fill || size == 0 || bytes != 0) ? link_add_atom(link, class, alignment, size, bytes, BUSTER_LINK_UNIT_SHARED) : 0;
+            result.error = !alike ? FOREIGN_LINK_ERROR_UNSUPPORTED : sectioned && atom == 0 ? FOREIGN_LINK_ERROR_LINK : FOREIGN_LINK_ERROR_NONE;
+            plan->group_atoms[group] = atom;
+            plan->group_sizes[group] = size;
+            uint64_t written_end = 0;
+            for (uint32_t b = plan->group_begin[group]; result.error == FOREIGN_LINK_ERROR_NONE && b < plan->group_begin[group + 1]; b += 1)
+            {
+                const AtomId old = output->objects[plan->sections[b].object].section_atoms[plan->sections[b].section];
+                if (old != 0)
+                {
+                    const uint32_t slot = old - min_old;
+                    merged[slot] = atom;
+                    plan->sections[b].base = bases[slot];
+                    if (!reuse_sole && bytes != 0)
+                    {
+                        if (bases[slot] > written_end)
+                        {
+                            const uint64_t gap = bases[slot] - written_end;
+                            if (copies != 0)
+                            {
+                                copies[copy_count] = (ForeignLinkBoundCopy){ .dest = bytes + written_end, .src = 0, .size = gap };
+                                copy_count += 1;
+                                copy_bytes += gap;
+                            }
+                            else
+                            {
+                                memset(bytes + written_end, 0, gap);
+                            }
+                        }
+                        if (link->atoms.size[old] != 0)
+                        {
+                            const uint64_t part_size = link->atoms.size[old];
+                            const uint8_t* part_src = link->atoms.bytes[old];
+                            if (copies != 0)
+                            {
+                                copies[copy_count] = (ForeignLinkBoundCopy){ .dest = bytes + bases[slot], .src = part_src, .size = part_size };
+                                copy_count += 1;
+                                copy_bytes += part_size;
+                            }
+                            else if (part_src != 0)
+                            {
+                                memcpy(bytes + bases[slot], part_src, part_size);
+                            }
+                            else
+                            {
+                                memset(bytes + bases[slot], 0, part_size);
+                            }
+                        }
+                        written_end = bases[slot] + link->atoms.size[old];
+                    }
+                    link->atoms.size[old] = 0;
+                    link->atoms.alignment_log2[old] = 0;
+                    // From now on the section is the group's atom, at its base (which the relocations take from the plan):
+                    // the passes after the conversion find a section's atom through the map (GC's retained roots and its
+                    // unwind frames, foreign_gc_link.c), and must find the atom that holds its bytes.
+                    output->objects[plan->sections[b].object].section_atoms[plan->sections[b].section] = atom;
+                }
+            }
+            if (result.error == FOREIGN_LINK_ERROR_NONE && !reuse_sole && bytes != 0 && written_end < size)
+            {
+                const uint64_t tail = size - written_end;
+                if (copies != 0)
+                {
+                    copies[copy_count] = (ForeignLinkBoundCopy){ .dest = bytes + written_end, .src = 0, .size = tail };
+                    copy_count += 1;
+                    copy_bytes += tail;
+                }
+                else
+                {
+                    memset(bytes + written_end, 0, tail);
+                }
             }
         }
-        if (result.error == FOREIGN_LINK_ERROR_NONE && !reuse_sole && bytes != 0 && written_end < size)
+        *out_merged = merged;
+        *out_bases = bases;
+        *out_min_old = min_old;
+        *out_max_old = max_old;
+        if (out_copies != 0)
         {
-            const uint64_t tail = size - written_end;
-            if (copies != 0)
-            {
-                copies[copy_count] = (ForeignLinkBoundCopy){ .dest = bytes + written_end, .src = 0, .size = tail };
-                copy_count += 1;
-                copy_bytes += tail;
-            }
-            else
-            {
-                memset(bytes + written_end, 0, tail);
-            }
+            *out_copies = result.error == FOREIGN_LINK_ERROR_NONE ? copies : 0;
+            *out_copy_count = result.error == FOREIGN_LINK_ERROR_NONE ? copy_count : 0;
+            *out_copy_bytes = result.error == FOREIGN_LINK_ERROR_NONE ? copy_bytes : 0;
         }
-    }
-    *out_merged = merged;
-    *out_bases = bases;
-    *out_min_old = min_old;
-    *out_max_old = max_old;
-    if (out_copies != 0)
-    {
-        *out_copies = result.error == FOREIGN_LINK_ERROR_NONE ? copies : 0;
-        *out_copy_count = result.error == FOREIGN_LINK_ERROR_NONE ? copy_count : 0;
-        *out_copy_bytes = result.error == FOREIGN_LINK_ERROR_NONE ? copy_bytes : 0;
     }
     return result;
 }
@@ -2692,22 +2705,22 @@ static ForeignLinkResult foreign_link_bounds_merge_names(ForeignLink* output, co
 
 static ForeignLinkResult foreign_link_bounds_merge(ForeignLink* output, const ForeignLinkBounds* plan, Arena* arena)
 {
-    if (output->script != NULL)
+    ForeignLinkResult result = { 0 };
+    if (output->script == NULL)
     {
-        return (ForeignLinkResult){ 0 };
+        Scratch scratch = scratch_begin(arena);
+        AtomId* merged = 0;
+        uint64_t* bases = 0;
+        uint32_t min_old = UINT32_MAX;
+        uint32_t max_old = 0;
+        result = foreign_link_bounds_merge_prepare(output, plan, arena, scratch.arena, &merged, &bases, &min_old, &max_old, 0, 0, 0);
+        if (result.error == FOREIGN_LINK_ERROR_NONE)
+        {
+            foreign_link_bounds_remap_symbols_range(&output->link, merged, bases, min_old, max_old, 1, output->link.symbols.count);
+            result = foreign_link_bounds_merge_names(output, plan);
+        }
+        scratch_end(scratch);
     }
-    Scratch scratch = scratch_begin(arena);
-    AtomId* merged = 0;
-    uint64_t* bases = 0;
-    uint32_t min_old = UINT32_MAX;
-    uint32_t max_old = 0;
-    ForeignLinkResult result = foreign_link_bounds_merge_prepare(output, plan, arena, scratch.arena, &merged, &bases, &min_old, &max_old, 0, 0, 0);
-    if (result.error == FOREIGN_LINK_ERROR_NONE)
-    {
-        foreign_link_bounds_remap_symbols_range(&output->link, merged, bases, min_old, max_old, 1, output->link.symbols.count);
-        result = foreign_link_bounds_merge_names(output, plan);
-    }
-    scratch_end(scratch);
     return result;
 }
 
@@ -3176,11 +3189,7 @@ static uint32_t foreign_link_dynamic_collect_range(const ForeignLink* output, co
 // A node no exported definition took as its default version is weak, as GNU ld marks it (#5025).
 static void foreign_link_version_mark_weak(ForeignLink* output)
 {
-    if (output->dynamic.version_defs == 0)
-    {
-        return;
-    }
-    for (uint32_t node = 1; node <= output->version_node_count; node += 1)
+    for (uint32_t node = 1; output->dynamic.version_defs != 0 && node <= output->version_node_count; node += 1)
     {
         bool used = false;
         for (uint32_t e = 0; !used && e < output->dynamic.export_count; e += 1)
@@ -3738,339 +3747,338 @@ static void foreign_link_gnu_property_merge(ForeignLinkBuild* build)
     const Foreign* foreign = build->foreign;
     output->gnu_property = 0;
     output->gnu_property_bytes = 0;
-    if (output->script != NULL || build->result.error != FOREIGN_LINK_ERROR_NONE)
+    if (output->script == NULL && build->result.error == FOREIGN_LINK_ERROR_NONE)
     {
-        return;
-    }
-    uint32_t feature1_and = UINT32_MAX;
-    uint32_t isa_needed = 0;
-    uint32_t feature1_used = 0;
-    uint32_t isa_used = 0;
-    uint32_t feature2_used = 0;
-    uint64_t stack_size = 0;
-    bool no_copy = false;
-    bool any_regular = false;
-    ForeignLinkPropertyGeneric generic_and_value[BUSTER_FOREIGN_PROPERTY_GENERIC_MAX] = { 0 };
-    ForeignLinkPropertyGeneric generic_or_value[BUSTER_FOREIGN_PROPERTY_GENERIC_MAX] = { 0 };
-    uint32_t generic_and_count = 0;
-    uint32_t generic_or_count = 0;
-    for (uint32_t id = 1; id < foreign->object_count; id += 1)
-    {
-        const ForeignObject* input = &foreign->objects[id];
-        if (input->library != 0)
+        uint32_t feature1_and = UINT32_MAX;
+        uint32_t isa_needed = 0;
+        uint32_t feature1_used = 0;
+        uint32_t isa_used = 0;
+        uint32_t feature2_used = 0;
+        uint64_t stack_size = 0;
+        bool no_copy = false;
+        bool any_regular = false;
+        ForeignLinkPropertyGeneric generic_and_value[BUSTER_FOREIGN_PROPERTY_GENERIC_MAX] = { 0 };
+        ForeignLinkPropertyGeneric generic_or_value[BUSTER_FOREIGN_PROPERTY_GENERIC_MAX] = { 0 };
+        uint32_t generic_and_count = 0;
+        uint32_t generic_or_count = 0;
+        for (uint32_t id = 1; id < foreign->object_count; id += 1)
         {
-            continue;
-        }
-        any_regular = true;
-        uint32_t object_and = 0;
-        bool object_has_section = false;
-        ForeignLinkPropertyGeneric object_and_value[BUSTER_FOREIGN_PROPERTY_GENERIC_MAX] = { 0 };
-        ForeignLinkPropertyGeneric object_or_value[BUSTER_FOREIGN_PROPERTY_GENERIC_MAX] = { 0 };
-        uint32_t object_and_count = 0;
-        uint32_t object_or_count = 0;
-        for (uint32_t section = 1; section < input->elf.section_count; section += 1)
-        {
-            const Elf64_Shdr header = import_section_header(&input->elf, section);
-            String8 name = { 0 };
-            if (header.sh_type != SHT_NOTE || (header.sh_flags & SHF_ALLOC) == 0 || !import_section_name(&input->elf, &header, &name) ||
-                !import_equal(name, ".note.gnu.property"))
+            const ForeignObject* input = &foreign->objects[id];
+            if (input->library != 0)
             {
                 continue;
             }
-            const String8 bytes = import_section_bytes(&input->elf, &header);
-            uint32_t section_and = 0;
-            bool section_and_seen = false;
-            ForeignLinkPropertyGeneric section_and_value[BUSTER_FOREIGN_PROPERTY_GENERIC_MAX] = { 0 };
-            ForeignLinkPropertyGeneric section_or_value[BUSTER_FOREIGN_PROPERTY_GENERIC_MAX] = { 0 };
-            uint32_t section_and_count = 0;
-            uint32_t section_or_count = 0;
-            uint64_t at = 0;
-            while (at + sizeof(Elf64_Nhdr) <= bytes.length)
+            any_regular = true;
+            uint32_t object_and = 0;
+            bool object_has_section = false;
+            ForeignLinkPropertyGeneric object_and_value[BUSTER_FOREIGN_PROPERTY_GENERIC_MAX] = { 0 };
+            ForeignLinkPropertyGeneric object_or_value[BUSTER_FOREIGN_PROPERTY_GENERIC_MAX] = { 0 };
+            uint32_t object_and_count = 0;
+            uint32_t object_or_count = 0;
+            for (uint32_t section = 1; section < input->elf.section_count; section += 1)
             {
-                Elf64_Nhdr note;
-                memcpy(&note, bytes.pointer + at, sizeof(note));
-                const uint64_t name_at = at + sizeof(Elf64_Nhdr);
-                const uint64_t desc_at = name_at + ((note.n_namesz + 3ull) & ~3ull);
-                const uint64_t next = desc_at + ((note.n_descsz + 3ull) & ~3ull);
-                if (next <= at || next > bytes.length)
+                const Elf64_Shdr header = import_section_header(&input->elf, section);
+                String8 name = { 0 };
+                if (header.sh_type != SHT_NOTE || (header.sh_flags & SHF_ALLOC) == 0 || !import_section_name(&input->elf, &header, &name) ||
+                    !import_equal(name, ".note.gnu.property"))
                 {
-                    break;
+                    continue;
                 }
-                if (note.n_type == NT_GNU_PROPERTY_TYPE_0 && note.n_namesz == 4 && memcmp(bytes.pointer + name_at, "GNU", 4) == 0)
+                const String8 bytes = import_section_bytes(&input->elf, &header);
+                uint32_t section_and = 0;
+                bool section_and_seen = false;
+                ForeignLinkPropertyGeneric section_and_value[BUSTER_FOREIGN_PROPERTY_GENERIC_MAX] = { 0 };
+                ForeignLinkPropertyGeneric section_or_value[BUSTER_FOREIGN_PROPERTY_GENERIC_MAX] = { 0 };
+                uint32_t section_and_count = 0;
+                uint32_t section_or_count = 0;
+                uint64_t at = 0;
+                while (at + sizeof(Elf64_Nhdr) <= bytes.length)
                 {
-                    uint64_t entry = desc_at;
-                    const uint64_t desc_end = desc_at + note.n_descsz;
-                    while (entry + 8 <= desc_end)
+                    Elf64_Nhdr note;
+                    memcpy(&note, bytes.pointer + at, sizeof(note));
+                    const uint64_t name_at = at + sizeof(Elf64_Nhdr);
+                    const uint64_t desc_at = name_at + ((note.n_namesz + 3ull) & ~3ull);
+                    const uint64_t next = desc_at + ((note.n_descsz + 3ull) & ~3ull);
+                    if (next <= at || next > bytes.length)
                     {
-                        uint32_t type = 0;
-                        uint32_t datasz = 0;
-                        memcpy(&type, bytes.pointer + entry, 4);
-                        memcpy(&datasz, bytes.pointer + entry + 4, 4);
-                        const uint64_t data_at = entry + 8;
-                        if (data_at + datasz > desc_end)
-                        {
-                            break;
-                        }
-                        uint32_t value32 = 0;
-                        if (datasz == 4)
-                        {
-                            memcpy(&value32, bytes.pointer + data_at, 4);
-                        }
-                        if (type == BUSTER_FOREIGN_PROPERTY_X86_FEATURE_1_AND && datasz == 4)
-                        {
-                            section_and = section_and_seen ? section_and & value32 : value32;
-                            section_and_seen = true;
-                        }
-                        else if (type == BUSTER_FOREIGN_PROPERTY_X86_ISA_1_NEEDED && datasz == 4)
-                        {
-                            isa_needed |= value32;
-                        }
-                        else if (type == BUSTER_FOREIGN_PROPERTY_X86_FEATURE_1_USED && datasz == 4)
-                        {
-                            feature1_used |= value32;
-                        }
-                        else if (type == BUSTER_FOREIGN_PROPERTY_X86_ISA_1_USED && datasz == 4)
-                        {
-                            isa_used |= value32;
-                        }
-                        else if (type == BUSTER_FOREIGN_PROPERTY_X86_FEATURE_2_USED && datasz == 4)
-                        {
-                            feature2_used |= value32;
-                        }
-                        else if (type == BUSTER_FOREIGN_PROPERTY_STACK_SIZE && datasz == 8)
-                        {
-                            uint64_t value64 = 0;
-                            memcpy(&value64, bytes.pointer + data_at, 8);
-                            stack_size = value64 > stack_size ? value64 : stack_size;
-                        }
-                        else if (type == BUSTER_FOREIGN_PROPERTY_NO_COPY_ON_PROTECTED)
-                        {
-                            no_copy = true;
-                        }
-                        else if (datasz == 4 && type >= 0xb0000000u && type <= 0xb0007fffu)
-                        {
-                            const uint32_t slot = foreign_link_property_generic_slot(section_and_value, section_and_count, type);
-                            if (slot < section_and_count)
-                            {
-                                section_and_value[slot].value &= value32;
-                            }
-                            else
-                            {
-                                foreign_link_property_generic_set(section_and_value, &section_and_count, type, value32);
-                            }
-                        }
-                        else if (datasz == 4 && type >= 0xb0008000u && type <= 0xb000ffffu)
-                        {
-                            const uint32_t slot = foreign_link_property_generic_slot(section_or_value, section_or_count, type);
-                            if (slot < section_or_count)
-                            {
-                                section_or_value[slot].value |= value32;
-                            }
-                            else
-                            {
-                                foreign_link_property_generic_set(section_or_value, &section_or_count, type, value32);
-                            }
-                        }
-                        entry = data_at + ((datasz + 7ull) & ~7ull);
+                        break;
                     }
-                }
-                at = next;
-            }
-            // Fold this section into the object's accumulators (a type absent here contributes 0 to its AND).
-            if (!object_has_section)
-            {
-                object_and = section_and;
-                for (uint32_t i = 0; i < section_and_count; i += 1)
-                {
-                    foreign_link_property_generic_set(object_and_value, &object_and_count, section_and_value[i].type, section_and_value[i].value);
-                }
-            }
-            else
-            {
-                object_and &= section_and;
-                for (uint32_t i = 0; i < object_and_count; i += 1)
-                {
-                    object_and_value[i].value &= foreign_link_property_generic(section_and_value, section_and_count, object_and_value[i].type);
-                }
-                for (uint32_t i = 0; i < section_and_count; i += 1)
-                {
-                    if (foreign_link_property_generic_slot(object_and_value, object_and_count, section_and_value[i].type) == object_and_count)
+                    if (note.n_type == NT_GNU_PROPERTY_TYPE_0 && note.n_namesz == 4 && memcmp(bytes.pointer + name_at, "GNU", 4) == 0)
                     {
-                        foreign_link_property_generic_set(object_and_value, &object_and_count, section_and_value[i].type, 0);
+                        uint64_t entry = desc_at;
+                        const uint64_t desc_end = desc_at + note.n_descsz;
+                        while (entry + 8 <= desc_end)
+                        {
+                            uint32_t type = 0;
+                            uint32_t datasz = 0;
+                            memcpy(&type, bytes.pointer + entry, 4);
+                            memcpy(&datasz, bytes.pointer + entry + 4, 4);
+                            const uint64_t data_at = entry + 8;
+                            if (data_at + datasz > desc_end)
+                            {
+                                break;
+                            }
+                            uint32_t value32 = 0;
+                            if (datasz == 4)
+                            {
+                                memcpy(&value32, bytes.pointer + data_at, 4);
+                            }
+                            if (type == BUSTER_FOREIGN_PROPERTY_X86_FEATURE_1_AND && datasz == 4)
+                            {
+                                section_and = section_and_seen ? section_and & value32 : value32;
+                                section_and_seen = true;
+                            }
+                            else if (type == BUSTER_FOREIGN_PROPERTY_X86_ISA_1_NEEDED && datasz == 4)
+                            {
+                                isa_needed |= value32;
+                            }
+                            else if (type == BUSTER_FOREIGN_PROPERTY_X86_FEATURE_1_USED && datasz == 4)
+                            {
+                                feature1_used |= value32;
+                            }
+                            else if (type == BUSTER_FOREIGN_PROPERTY_X86_ISA_1_USED && datasz == 4)
+                            {
+                                isa_used |= value32;
+                            }
+                            else if (type == BUSTER_FOREIGN_PROPERTY_X86_FEATURE_2_USED && datasz == 4)
+                            {
+                                feature2_used |= value32;
+                            }
+                            else if (type == BUSTER_FOREIGN_PROPERTY_STACK_SIZE && datasz == 8)
+                            {
+                                uint64_t value64 = 0;
+                                memcpy(&value64, bytes.pointer + data_at, 8);
+                                stack_size = value64 > stack_size ? value64 : stack_size;
+                            }
+                            else if (type == BUSTER_FOREIGN_PROPERTY_NO_COPY_ON_PROTECTED)
+                            {
+                                no_copy = true;
+                            }
+                            else if (datasz == 4 && type >= 0xb0000000u && type <= 0xb0007fffu)
+                            {
+                                const uint32_t slot = foreign_link_property_generic_slot(section_and_value, section_and_count, type);
+                                if (slot < section_and_count)
+                                {
+                                    section_and_value[slot].value &= value32;
+                                }
+                                else
+                                {
+                                    foreign_link_property_generic_set(section_and_value, &section_and_count, type, value32);
+                                }
+                            }
+                            else if (datasz == 4 && type >= 0xb0008000u && type <= 0xb000ffffu)
+                            {
+                                const uint32_t slot = foreign_link_property_generic_slot(section_or_value, section_or_count, type);
+                                if (slot < section_or_count)
+                                {
+                                    section_or_value[slot].value |= value32;
+                                }
+                                else
+                                {
+                                    foreign_link_property_generic_set(section_or_value, &section_or_count, type, value32);
+                                }
+                            }
+                            entry = data_at + ((datasz + 7ull) & ~7ull);
+                        }
                     }
+                    at = next;
                 }
-            }
-            for (uint32_t i = 0; i < section_or_count; i += 1)
-            {
-                const uint32_t slot = foreign_link_property_generic_slot(object_or_value, object_or_count, section_or_value[i].type);
-                if (slot < object_or_count)
+                // Fold this section into the object's accumulators (a type absent here contributes 0 to its AND).
+                if (!object_has_section)
                 {
-                    object_or_value[slot].value |= section_or_value[i].value;
+                    object_and = section_and;
+                    for (uint32_t i = 0; i < section_and_count; i += 1)
+                    {
+                        foreign_link_property_generic_set(object_and_value, &object_and_count, section_and_value[i].type, section_and_value[i].value);
+                    }
                 }
                 else
                 {
-                    foreign_link_property_generic_set(object_or_value, &object_or_count, section_or_value[i].type, section_or_value[i].value);
-                }
-            }
-            object_has_section = true;
-            // This section makes no bytes: empty its atom (its class stays, so the writer's tables take it)
-            // and unbind the symbols defined in it, as a dropped section's are. The section's own symbol
-            // (unnamed) stays bound to the emptied atom: unbound, it is a local of no source, which the
-            // representation check refuses.
-            const AtomId atom = output->objects[id].section_atoms[section];
-            if (atom != 0)
-            {
-                output->link.atoms.size[atom] = 0;
-                output->objects[id].section_atoms[section] = 0;
-                for (uint32_t s = 0; output->objects[id].symbols != 0 && s < output->objects[id].symbol_count; s += 1)
-                {
-                    const SymbolId symbol = output->objects[id].symbols[s];
-                    if (symbol != 0 && symbol < output->link.symbols.count && output->link.symbols.atom[symbol] == atom &&
-                        output->link.symbols.name[symbol] != 0)
+                    object_and &= section_and;
+                    for (uint32_t i = 0; i < object_and_count; i += 1)
                     {
-                        output->link.symbols.atom[symbol] = 0;
-                        output->link.symbols.source[symbol] = BUSTER_LINK_SOURCE_NONE;
+                        object_and_value[i].value &= foreign_link_property_generic(section_and_value, section_and_count, object_and_value[i].type);
+                    }
+                    for (uint32_t i = 0; i < section_and_count; i += 1)
+                    {
+                        if (foreign_link_property_generic_slot(object_and_value, object_and_count, section_and_value[i].type) == object_and_count)
+                        {
+                            foreign_link_property_generic_set(object_and_value, &object_and_count, section_and_value[i].type, 0);
+                        }
+                    }
+                }
+                for (uint32_t i = 0; i < section_or_count; i += 1)
+                {
+                    const uint32_t slot = foreign_link_property_generic_slot(object_or_value, object_or_count, section_or_value[i].type);
+                    if (slot < object_or_count)
+                    {
+                        object_or_value[slot].value |= section_or_value[i].value;
+                    }
+                    else
+                    {
+                        foreign_link_property_generic_set(object_or_value, &object_or_count, section_or_value[i].type, section_or_value[i].value);
+                    }
+                }
+                object_has_section = true;
+                // This section makes no bytes: empty its atom (its class stays, so the writer's tables take it)
+                // and unbind the symbols defined in it, as a dropped section's are. The section's own symbol
+                // (unnamed) stays bound to the emptied atom: unbound, it is a local of no source, which the
+                // representation check refuses.
+                const AtomId atom = output->objects[id].section_atoms[section];
+                if (atom != 0)
+                {
+                    output->link.atoms.size[atom] = 0;
+                    output->objects[id].section_atoms[section] = 0;
+                    for (uint32_t s = 0; output->objects[id].symbols != 0 && s < output->objects[id].symbol_count; s += 1)
+                    {
+                        const SymbolId symbol = output->objects[id].symbols[s];
+                        if (symbol != 0 && symbol < output->link.symbols.count && output->link.symbols.atom[symbol] == atom &&
+                            output->link.symbols.name[symbol] != 0)
+                        {
+                            output->link.symbols.atom[symbol] = 0;
+                            output->link.symbols.source[symbol] = BUSTER_LINK_SOURCE_NONE;
+                        }
                     }
                 }
             }
-        }
-        feature1_and &= object_has_section ? object_and : 0;
-        // Generic AND: a type this object lacks contributes 0; a type first seen here already lost to the
-        // objects before it (they lacked it), so its slot starts at 0.
-        for (uint32_t i = 0; i < object_and_count; i += 1)
-        {
-            if (foreign_link_property_generic_slot(generic_and_value, generic_and_count, object_and_value[i].type) == generic_and_count)
+            feature1_and &= object_has_section ? object_and : 0;
+            // Generic AND: a type this object lacks contributes 0; a type first seen here already lost to the
+            // objects before it (they lacked it), so its slot starts at 0.
+            for (uint32_t i = 0; i < object_and_count; i += 1)
             {
-                foreign_link_property_generic_set(generic_and_value, &generic_and_count, object_and_value[i].type, 0);
+                if (foreign_link_property_generic_slot(generic_and_value, generic_and_count, object_and_value[i].type) == generic_and_count)
+                {
+                    foreign_link_property_generic_set(generic_and_value, &generic_and_count, object_and_value[i].type, 0);
+                }
+            }
+            for (uint32_t i = 0; i < generic_and_count; i += 1)
+            {
+                generic_and_value[i].value &= object_has_section ? foreign_link_property_generic(object_and_value, object_and_count, generic_and_value[i].type) : 0;
+            }
+            for (uint32_t i = 0; i < object_or_count; i += 1)
+            {
+                const uint32_t slot = foreign_link_property_generic_slot(generic_or_value, generic_or_count, object_or_value[i].type);
+                if (slot < generic_or_count)
+                {
+                    generic_or_value[slot].value |= object_or_value[i].value;
+                }
+                else
+                {
+                    foreign_link_property_generic_set(generic_or_value, &generic_or_count, object_or_value[i].type, object_or_value[i].value);
+                }
             }
         }
-        for (uint32_t i = 0; i < generic_and_count; i += 1)
+        if (any_regular)
         {
-            generic_and_value[i].value &= object_has_section ? foreign_link_property_generic(object_and_value, object_and_count, generic_and_value[i].type) : 0;
-        }
-        for (uint32_t i = 0; i < object_or_count; i += 1)
-        {
-            const uint32_t slot = foreign_link_property_generic_slot(generic_or_value, generic_or_count, object_or_value[i].type);
-            if (slot < generic_or_count)
+            // Emit the merged note: GNU ld's order (stack size, no-copy, feature-and, ISA needed, feature used,
+            // ISA used), then the generics in first-seen order. Zero values are omitted.
+            const uint32_t known_types[] = { BUSTER_FOREIGN_PROPERTY_X86_FEATURE_1_AND, BUSTER_FOREIGN_PROPERTY_X86_ISA_1_NEEDED,
+                                             BUSTER_FOREIGN_PROPERTY_X86_FEATURE_1_USED, BUSTER_FOREIGN_PROPERTY_X86_ISA_1_USED,
+                                             BUSTER_FOREIGN_PROPERTY_X86_FEATURE_2_USED };
+            const uint32_t known_values[] = { feature1_and, isa_needed, feature1_used, isa_used, feature2_used };
+            uint32_t entries = 0;
+            uint64_t descsz = 0;
+            if (stack_size != 0)
             {
-                generic_or_value[slot].value |= object_or_value[i].value;
+                entries += 1;
+                descsz += 16;
             }
-            else
+            if (no_copy)
             {
-                foreign_link_property_generic_set(generic_or_value, &generic_or_count, object_or_value[i].type, object_or_value[i].value);
+                entries += 1;
+                descsz += 16;
             }
-        }
-    }
-    if (!any_regular)
-    {
-        return;
-    }
-    // Emit the merged note: GNU ld's order (stack size, no-copy, feature-and, ISA needed, feature used,
-    // ISA used), then the generics in first-seen order. Zero values are omitted.
-    const uint32_t known_types[] = { BUSTER_FOREIGN_PROPERTY_X86_FEATURE_1_AND, BUSTER_FOREIGN_PROPERTY_X86_ISA_1_NEEDED,
-                                     BUSTER_FOREIGN_PROPERTY_X86_FEATURE_1_USED, BUSTER_FOREIGN_PROPERTY_X86_ISA_1_USED,
-                                     BUSTER_FOREIGN_PROPERTY_X86_FEATURE_2_USED };
-    const uint32_t known_values[] = { feature1_and, isa_needed, feature1_used, isa_used, feature2_used };
-    uint32_t entries = 0;
-    uint64_t descsz = 0;
-    if (stack_size != 0)
-    {
-        entries += 1;
-        descsz += 16;
-    }
-    if (no_copy)
-    {
-        entries += 1;
-        descsz += 16;
-    }
-    // GNU ld emits the *_USED properties only when FEATURE_1_AND or ISA_1_NEEDED survives the merge.
-    const bool emit_used = feature1_and != 0 || isa_needed != 0;
-    for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(known_values); i += 1)
-    {
-        if (known_values[i] != 0 && (emit_used || i < 2))
-        {
-            entries += 1;
-            descsz += 16;
-        }
-    }
-    for (uint32_t i = 0; i < generic_or_count; i += 1)
-    {
-        if (generic_or_value[i].value != 0)
-        {
-            entries += 1;
-            descsz += 16;
-        }
-    }
-    for (uint32_t i = 0; i < generic_and_count; i += 1)
-    {
-        if (generic_and_value[i].value != 0)
-        {
-            entries += 1;
-            descsz += 16;
-        }
-    }
-    if (entries == 0 || descsz > UINT32_MAX - sizeof(Elf64_Nhdr) - 4)
-    {
-        return;
-    }
-    uint8_t* note = BUSTER_ARENA_PUSH_ARRAY(build->arena, uint8_t, sizeof(Elf64_Nhdr) + 4 + descsz);
-    if (note == 0)
-    {
-        build->result.error = FOREIGN_LINK_ERROR_MEMORY;
-        return;
-    }
-    const Elf64_Nhdr header = { .n_namesz = 4, .n_descsz = (uint32_t)descsz, .n_type = NT_GNU_PROPERTY_TYPE_0 };
-    memcpy(note, &header, sizeof(header));
-    memcpy(note + sizeof(header), "GNU", 4);
-    uint8_t* at = note + sizeof(Elf64_Nhdr) + 4;
-    if (stack_size != 0)
-    {
-        const uint32_t type = BUSTER_FOREIGN_PROPERTY_STACK_SIZE;
-        const uint32_t datasz = 8;
-        memcpy(at, &type, 4);
-        memcpy(at + 4, &datasz, 4);
-        memcpy(at + 8, &stack_size, 8);
-        at += 16;
-    }
-    if (no_copy)
-    {
-        const uint32_t type = BUSTER_FOREIGN_PROPERTY_NO_COPY_ON_PROTECTED;
-        const uint32_t datasz = 4;
-        const uint32_t value = 1;
-        memcpy(at, &type, 4);
-        memcpy(at + 4, &datasz, 4);
-        memcpy(at + 8, &value, 4);
-        at += 16;
-    }
-    for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(known_values); i += 1)
-    {
-        if (known_values[i] != 0 && (emit_used || i < 2))
-        {
-            const uint32_t datasz = 4;
-            memcpy(at, &known_types[i], 4);
-            memcpy(at + 4, &datasz, 4);
-            memcpy(at + 8, &known_values[i], 4);
-            at += 16;
-        }
-    }
-    for (uint32_t pass = 0; pass < 2; pass += 1)
-    {
-        const ForeignLinkPropertyGeneric* table = pass == 0 ? generic_or_value : generic_and_value;
-        const uint32_t count = pass == 0 ? generic_or_count : generic_and_count;
-        for (uint32_t i = 0; i < count; i += 1)
-        {
-            if (table[i].value != 0)
+            // GNU ld emits the *_USED properties only when FEATURE_1_AND or ISA_1_NEEDED survives the merge.
+            const bool emit_used = feature1_and != 0 || isa_needed != 0;
+            for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(known_values); i += 1)
             {
-                const uint32_t datasz = 4;
-                memcpy(at, &table[i].type, 4);
-                memcpy(at + 4, &datasz, 4);
-                memcpy(at + 8, &table[i].value, 4);
-                at += 16;
+                if (known_values[i] != 0 && (emit_used || i < 2))
+                {
+                    entries += 1;
+                    descsz += 16;
+                }
+            }
+            for (uint32_t i = 0; i < generic_or_count; i += 1)
+            {
+                if (generic_or_value[i].value != 0)
+                {
+                    entries += 1;
+                    descsz += 16;
+                }
+            }
+            for (uint32_t i = 0; i < generic_and_count; i += 1)
+            {
+                if (generic_and_value[i].value != 0)
+                {
+                    entries += 1;
+                    descsz += 16;
+                }
+            }
+            if (entries != 0 && descsz <= UINT32_MAX - sizeof(Elf64_Nhdr) - 4)
+            {
+                uint8_t* note = BUSTER_ARENA_PUSH_ARRAY(build->arena, uint8_t, sizeof(Elf64_Nhdr) + 4 + descsz);
+                if (note == 0)
+                {
+                    build->result.error = FOREIGN_LINK_ERROR_MEMORY;
+                }
+                else
+                {
+                    const Elf64_Nhdr header = { .n_namesz = 4, .n_descsz = (uint32_t)descsz, .n_type = NT_GNU_PROPERTY_TYPE_0 };
+                    memcpy(note, &header, sizeof(header));
+                    memcpy(note + sizeof(header), "GNU", 4);
+                    uint8_t* at = note + sizeof(Elf64_Nhdr) + 4;
+                    if (stack_size != 0)
+                    {
+                        const uint32_t type = BUSTER_FOREIGN_PROPERTY_STACK_SIZE;
+                        const uint32_t datasz = 8;
+                        memcpy(at, &type, 4);
+                        memcpy(at + 4, &datasz, 4);
+                        memcpy(at + 8, &stack_size, 8);
+                        at += 16;
+                    }
+                    if (no_copy)
+                    {
+                        const uint32_t type = BUSTER_FOREIGN_PROPERTY_NO_COPY_ON_PROTECTED;
+                        const uint32_t datasz = 4;
+                        const uint32_t value = 1;
+                        memcpy(at, &type, 4);
+                        memcpy(at + 4, &datasz, 4);
+                        memcpy(at + 8, &value, 4);
+                        at += 16;
+                    }
+                    for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(known_values); i += 1)
+                    {
+                        if (known_values[i] != 0 && (emit_used || i < 2))
+                        {
+                            const uint32_t datasz = 4;
+                            memcpy(at, &known_types[i], 4);
+                            memcpy(at + 4, &datasz, 4);
+                            memcpy(at + 8, &known_values[i], 4);
+                            at += 16;
+                        }
+                    }
+                    for (uint32_t pass = 0; pass < 2; pass += 1)
+                    {
+                        const ForeignLinkPropertyGeneric* table = pass == 0 ? generic_or_value : generic_and_value;
+                        const uint32_t count = pass == 0 ? generic_or_count : generic_and_count;
+                        for (uint32_t i = 0; i < count; i += 1)
+                        {
+                            if (table[i].value != 0)
+                            {
+                                const uint32_t datasz = 4;
+                                memcpy(at, &table[i].type, 4);
+                                memcpy(at + 4, &datasz, 4);
+                                memcpy(at + 8, &table[i].value, 4);
+                                at += 16;
+                            }
+                        }
+                    }
+                    output->gnu_property = note;
+                    output->gnu_property_bytes = (uint32_t)(sizeof(Elf64_Nhdr) + 4 + descsz);
+                }
             }
         }
     }
-    output->gnu_property = note;
-    output->gnu_property_bytes = (uint32_t)(sizeof(Elf64_Nhdr) + 4 + descsz);
 }
 
 // The steps up to the global names, on the calling thread: the first ones, every object's sections and locals, the
@@ -4489,6 +4497,7 @@ static ForeignLinkError foreign_link_static_finish(ForeignLink* output, const Fo
 // library's own base version, and _init and _fini for DT_INIT and DT_FINI. Its soname is the caller's.
 static ForeignLinkError foreign_link_shared_finish(ForeignLink* output, const Foreign* foreign, Arena* arena, ForeignLinkOptions options)
 {
+    ForeignLinkError error = FOREIGN_LINK_ERROR_NONE;
     const LinkSymbols* symbols = &output->link.symbols;
     SymbolId* exports = BUSTER_ARENA_PUSH_ARRAY(arena, SymbolId, (uint64_t)foreign->names.count + 1 + output->version_alias_count);
     uint32_t count = 0;
@@ -4519,19 +4528,26 @@ static ForeignLinkError foreign_link_shared_finish(ForeignLink* output, const Fo
         uint16_t* versions = BUSTER_ARENA_PUSH_ARRAY(arena, uint16_t, count);
         if (versions == 0)
         {
-            return FOREIGN_LINK_ERROR_MEMORY;
+            error = FOREIGN_LINK_ERROR_MEMORY;
         }
-        for (uint32_t e = 0; e < count; e += 1)
+        else
         {
-            versions[e] = symbols->version[exports[e]];
+            for (uint32_t e = 0; e < count; e += 1)
+            {
+                versions[e] = symbols->version[exports[e]];
+            }
+            output->dynamic.export_versions = versions;
         }
-        output->dynamic.export_versions = versions;
     }
-    output->dynamic.init = foreign_link_named(output, foreign, "_init");
-    output->dynamic.fini = foreign_link_named(output, foreign, "_fini");
-    output->dynamic.shared = true;
-    foreign_link_version_mark_weak(output);
-    return exports != 0 ? FOREIGN_LINK_ERROR_NONE : FOREIGN_LINK_ERROR_MEMORY;
+    if (error == FOREIGN_LINK_ERROR_NONE)
+    {
+        output->dynamic.init = foreign_link_named(output, foreign, "_init");
+        output->dynamic.fini = foreign_link_named(output, foreign, "_fini");
+        output->dynamic.shared = true;
+        foreign_link_version_mark_weak(output);
+        error = exports != 0 ? FOREIGN_LINK_ERROR_NONE : FOREIGN_LINK_ERROR_MEMORY;
+    }
+    return error;
 }
 
 #include "buster/compiler/foreign_debug.c"
@@ -4544,71 +4560,68 @@ static void foreign_link_version_aliases(ForeignLinkBuild* build)
 {
     ForeignLink* output = build->output;
     const Foreign* foreign = build->foreign;
-    if (output->version_aliases_created || build->result.error != FOREIGN_LINK_ERROR_NONE ||
-        !(build->kind == RUNTIME_KIND_SHARED || runtime_kind_is_dynamic_executable(build->kind) || build->kind == RUNTIME_KIND_STATIC_PIE))
-    {
-        output->version_aliases_created = true;
-        return;
-    }
+    const bool wanted = !output->version_aliases_created && build->result.error == FOREIGN_LINK_ERROR_NONE &&
+                        (build->kind == RUNTIME_KIND_SHARED || runtime_kind_is_dynamic_executable(build->kind) || build->kind == RUNTIME_KIND_STATIC_PIE);
     output->version_aliases_created = true;
-    const uint32_t total = foreign_link_symver_scan(foreign, 0);
-    if (total == 0)
+    const uint32_t total = wanted ? foreign_link_symver_scan(foreign, 0) : 0;
+    if (total != 0)
     {
-        return;
-    }
-    ForeignSymver* records = BUSTER_ARENA_PUSH_ARRAY(build->arena, ForeignSymver, total);
-    SymbolId* aliases = BUSTER_ARENA_PUSH_ARRAY(build->arena, SymbolId, total);
-    SymbolId* alias_for = BUSTER_ARENA_PUSH_ARRAY(build->arena, SymbolId, total);
-    if (records == 0 || aliases == 0 || alias_for == 0)
-    {
-        build->result.error = FOREIGN_LINK_ERROR_MEMORY;
-        return;
-    }
-    const uint32_t count = foreign_link_symver_scan(foreign, records);
-    Link* link = &output->link;
-    for (uint32_t r = 0; r < count && build->result.error == FOREIGN_LINK_ERROR_NONE; r += 1)
-    {
-        const SymbolId canonical = output->names[records[r].name - 1];
-        if (canonical == 0)
-        {
-            continue;
-        }
-        uint16_t ndx = 0;
-        for (uint32_t d = 0; d < output->dynamic.version_def_count; d += 1)
-        {
-            const String8 def_name = output->dynamic.version_defs[d].name;
-            ndx = def_name.length == records[r].version.length && memcmp(def_name.pointer, records[r].version.pointer, def_name.length) == 0
-                      ? (uint16_t)(d + 1)
-                      : ndx;
-        }
-        if (ndx == 0)
-        {
-            continue;
-        }
-        // The alias stands at the @ definition's own place, which may differ from the canonical winner's.
-        const ForeignObject* definer = &foreign->objects[records[r].object];
-        const Elf64_Sym defined = import_symbol(&definer->symbols, records[r].symbol);
-        const AtomId alias_atom = defined.st_shndx != SHN_UNDEF && defined.st_shndx < definer->elf.section_count
-                                      ? output->objects[records[r].object].section_atoms[defined.st_shndx]
-                                      : 0;
-        const SymbolId alias = link_add_symbol(link, link->symbols.name[canonical], alias_atom, defined.st_value, defined.st_size,
-                                               link->symbols.flags[canonical], link->symbols.source[canonical]);
-        if (alias == 0)
+        ForeignSymver* records = BUSTER_ARENA_PUSH_ARRAY(build->arena, ForeignSymver, total);
+        SymbolId* aliases = BUSTER_ARENA_PUSH_ARRAY(build->arena, SymbolId, total);
+        SymbolId* alias_for = BUSTER_ARENA_PUSH_ARRAY(build->arena, SymbolId, total);
+        if (records == 0 || aliases == 0 || alias_for == 0)
         {
             build->result.error = FOREIGN_LINK_ERROR_MEMORY;
-            break;
         }
-        link->symbols.version[alias] = (uint16_t)(ndx | (records[r].hidden ? 0x8000u : 0));
-        if (!records[r].hidden && link->symbols.version[canonical] == 0)
+        else
         {
-            link->symbols.version[canonical] = ndx;
+            const uint32_t count = foreign_link_symver_scan(foreign, records);
+            Link* link = &output->link;
+            for (uint32_t r = 0; r < count && build->result.error == FOREIGN_LINK_ERROR_NONE; r += 1)
+            {
+                const SymbolId canonical = output->names[records[r].name - 1];
+                if (canonical == 0)
+                {
+                    continue;
+                }
+                uint16_t ndx = 0;
+                for (uint32_t d = 0; d < output->dynamic.version_def_count; d += 1)
+                {
+                    const String8 def_name = output->dynamic.version_defs[d].name;
+                    ndx = def_name.length == records[r].version.length && memcmp(def_name.pointer, records[r].version.pointer, def_name.length) == 0
+                              ? (uint16_t)(d + 1)
+                              : ndx;
+                }
+                if (ndx == 0)
+                {
+                    continue;
+                }
+                // The alias stands at the @ definition's own place, which may differ from the canonical winner's.
+                const ForeignObject* definer = &foreign->objects[records[r].object];
+                const Elf64_Sym defined = import_symbol(&definer->symbols, records[r].symbol);
+                const AtomId alias_atom = defined.st_shndx != SHN_UNDEF && defined.st_shndx < definer->elf.section_count
+                                              ? output->objects[records[r].object].section_atoms[defined.st_shndx]
+                                              : 0;
+                const SymbolId alias = link_add_symbol(link, link->symbols.name[canonical], alias_atom, defined.st_value, defined.st_size,
+                                                       link->symbols.flags[canonical], link->symbols.source[canonical]);
+                if (alias == 0)
+                {
+                    build->result.error = FOREIGN_LINK_ERROR_MEMORY;
+                    break;
+                }
+                link->symbols.version[alias] = (uint16_t)(ndx | (records[r].hidden ? 0x8000u : 0));
+                if (!records[r].hidden && link->symbols.version[canonical] == 0)
+                {
+                    link->symbols.version[canonical] = ndx;
+                }
+                aliases[output->version_alias_count] = alias;
+                alias_for[output->version_alias_count] = canonical;
+                output->version_alias_count += 1;
+            }
+            output->version_aliases = aliases;
+            output->version_alias_for = alias_for;
         }
-        aliases[output->version_alias_count] = alias;
-        alias_for[output->version_alias_count] = canonical;
-        output->version_alias_count += 1;
     }
-    output->version_aliases = aliases;
-    output->version_alias_for = alias_for;
 }
 
 static void foreign_link_build_finish(ForeignLinkBuild* build)

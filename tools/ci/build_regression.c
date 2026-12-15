@@ -3712,57 +3712,56 @@ static void check_parallel_codegen_start_order(const char* executable, const cha
     unsigned long long size = 0;
     const char* field = line_holding(table.data, " .text.buster_start ", line, sizeof(line)) ? strstr(line, "PROGBITS") : 0;
     free(table.data);
-    if (field == 0 || sscanf(field, "PROGBITS %llx %*s %llx", &start, &size) != 2)
+    // A build without the start's order (not static) has nothing to check.
+    if (field != 0 && sscanf(field, "PROGBITS %llx %*s %llx", &start, &size) == 2)
     {
-        // A build without the start's order (not static) has nothing to check.
-        return;
-    }
-    char* listing[] = { "nm", (char*)executable, 0 };
-    Text symbols = capture(listing);
-    Text list = read_file("cmake/BusterStartOrder.txt");
-    char unit[128] = "";
-    Text joined = { 0 };
-    uint32_t checked = 0;
-    for (char* row = strtok(list.data, "\n"); row != 0; row = strtok(0, "\n"))
-    {
-        char stem[128];
-        char name[256];
-        if (sscanf(row, "%127[a-z0-9_].c %255s", stem, name) != 2)
+        char* listing[] = { "nm", (char*)executable, 0 };
+        Text symbols = capture(listing);
+        Text list = read_file("cmake/BusterStartOrder.txt");
+        char unit[128] = "";
+        Text joined = { 0 };
+        uint32_t checked = 0;
+        for (char* row = strtok(list.data, "\n"); row != 0; row = strtok(0, "\n"))
         {
-            continue;
-        }
-        if (strcmp(stem, unit) != 0)
-        {
-            free(joined.data);
-            joined = (Text){ 0 };
-            snprintf(unit, sizeof(unit), "%s", stem);
-            char object[PATH_MAX + 256];
-            snprintf(object, sizeof(object), "%s/parts/%s/native.o", tree, stem);
-            if (access(object, F_OK) == 0)
+            char stem[128];
+            char name[256];
+            if (sscanf(row, "%127[a-z0-9_].c %255s", stem, name) != 2)
             {
-                char* sections[] = { "readelf", "-SW", object, 0 };
-                joined = capture(sections);
+                continue;
+            }
+            if (strcmp(stem, unit) != 0)
+            {
+                free(joined.data);
+                joined = (Text){ 0 };
+                snprintf(unit, sizeof(unit), "%s", stem);
+                char object[PATH_MAX + 256];
+                snprintf(object, sizeof(object), "%s/parts/%s/native.o", tree, stem);
+                if (access(object, F_OK) == 0)
+                {
+                    char* sections[] = { "readelf", "-SW", object, 0 };
+                    joined = capture(sections);
+                }
+            }
+            char plain[300];
+            char aliased[320];
+            snprintf(plain, sizeof(plain), " .text.%s ", name);
+            snprintf(aliased, sizeof(aliased), " .text.%s.buster_split ", name);
+            if (joined.data != 0 && (strstr(joined.data, plain) != 0 || strstr(joined.data, aliased) != 0))
+            {
+                if (!start_order_placed(symbols.data, name, start, start + size))
+                {
+                    fail("the compiler in parts left %s's %s, which its join holds, out of .text.buster_start", stem, name);
+                }
+                checked += 1;
             }
         }
-        char plain[300];
-        char aliased[320];
-        snprintf(plain, sizeof(plain), " .text.%s ", name);
-        snprintf(aliased, sizeof(aliased), " .text.%s.buster_split ", name);
-        if (joined.data != 0 && (strstr(joined.data, plain) != 0 || strstr(joined.data, aliased) != 0))
+        free(joined.data);
+        free(list.data);
+        free(symbols.data);
+        if (checked == 0)
         {
-            if (!start_order_placed(symbols.data, name, start, start + size))
-            {
-                fail("the compiler in parts left %s's %s, which its join holds, out of .text.buster_start", stem, name);
-            }
-            checked += 1;
+            fail("the compiler in parts' joins hold none of the start's functions");
         }
-    }
-    free(joined.data);
-    free(list.data);
-    free(symbols.data);
-    if (checked == 0)
-    {
-        fail("the compiler in parts' joins hold none of the start's functions");
     }
 }
 

@@ -525,34 +525,38 @@ static void oracle_roots_begin(OracleRoots* roots)
 // the `/include` after a directory) doesn't.
 static bool oracle_root_directory_at(const char* text, size_t at)
 {
-    if (at == 0)
+    bool result = true;
+    if (at != 0)
     {
-        return true;
-    }
-    const uint8_t previous = (uint8_t)text[at - 1];
-    if (previous == '/')
-    {
-        return false;
-    }
-    if (!oracle_name_character(previous))
-    {
-        return true;
-    }
-    size_t begin = at;
-    while (begin > 0)
-    {
-        const uint8_t c = (uint8_t)text[begin - 1];
-        if (c == '/')
+        const uint8_t previous = (uint8_t)text[at - 1];
+        if (previous == '/')
         {
-            return false;
+            result = false;
         }
-        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '='))
+        else if (oracle_name_character(previous))
         {
-            break;
+            size_t begin = at;
+            bool slash = false;
+            while (!slash && begin > 0)
+            {
+                const uint8_t c = (uint8_t)text[begin - 1];
+                if (c == '/')
+                {
+                    slash = true;
+                }
+                else if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '='))
+                {
+                    break;
+                }
+                else
+                {
+                    begin -= 1;
+                }
+            }
+            result = !slash && begin < at && text[begin] == '-';
         }
-        begin -= 1;
     }
-    return begin < at && text[begin] == '-';
+    return result;
 }
 
 // The root that starts at text[at], if one does: its length (0 if none) and where its random characters start. A root

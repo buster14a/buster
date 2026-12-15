@@ -804,16 +804,14 @@ static bool bundle_tar_name(const unsigned char header[512], bool directory, cha
 static bool bundle_discard(FILE* file, uint64_t length)
 {
     unsigned char block[65536];
-    while (length != 0)
+    bool ok = true;
+    while (ok && length != 0)
     {
         const size_t count = length < sizeof(block) ? (size_t)length : sizeof(block);
-        if (fread(block, 1, count, file) != count)
-        {
-            return false;
-        }
+        ok = fread(block, 1, count, file) == count;
         length -= count;
     }
-    return true;
+    return ok;
 }
 
 static bool bundle_archive(const char* path, uint64_t stream_bytes)

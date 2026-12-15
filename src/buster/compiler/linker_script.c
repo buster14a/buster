@@ -1610,7 +1610,8 @@ static __attribute__((unused)) bool linker_script_glob(String8 pattern, String8 
     uint64_t star_p = 0;
     uint64_t star_s = 0;
     bool starred = false;
-    while (s < text.length)
+    bool mismatched = false;
+    while (!mismatched && s < text.length)
     {
         bool matched = false;
         uint64_t next_p = p;
@@ -1658,14 +1659,14 @@ static __attribute__((unused)) bool linker_script_glob(String8 pattern, String8 
         }
         else
         {
-            return false;
+            mismatched = true;
         }
     }
     while (p < pattern.length && pattern.pointer[p] == '*')
     {
         p += 1;
     }
-    result = p >= pattern.length;
+    result = !mismatched && p >= pattern.length;
     return result;
 }
 

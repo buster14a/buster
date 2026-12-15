@@ -3,8 +3,6 @@
 # tools/ci/single_return.c check against this list. Don't add an entry: return once, at the end. Rewriting a function
 # to comply removes its entry here, which the check then requires; regenerate a sorted list with
 #   git ls-files -z -- 'src/*.[ch]' 'tools/*.[ch]' | build/single_return list | LC_ALL=C sort
-src/buster/compiler/branch_sizing.c branch_sizing_offsets_vector
-src/buster/compiler/branch_sizing.c branch_sizing_setup_vector
 src/buster/compiler/c_wavefront.c wf_census_call_args_cold
 src/buster/compiler/c_wavefront.c wf_census_func_scan_cold
 src/buster/compiler/c_wavefront.c wf_census_ty_cls_cold
@@ -309,37 +307,6 @@ src/buster/compiler/c_wavefront_pp.c wf_soa_copy_le64
 src/buster/compiler/c_wavefront_pp.c wf_src_arena_alloc_cold
 src/buster/compiler/c_wavefront_pp.c wf_src_arena_copy_literal_cold
 src/buster/compiler/c_wavefront_pp.c wf_vfs_arena_alloc_cold
-src/buster/compiler/executable_impl.c executable_atom_layout_cause
-src/buster/compiler/executable_impl.c executable_bucket_alignment
-src/buster/compiler/executable_impl.c executable_check_far
-src/buster/compiler/executable_impl.c executable_script_place_section
-src/buster/compiler/executable_impl.c executable_write
-src/buster/compiler/executable_impl.c executable_write_scripted
-src/buster/compiler/foreign.c foreign_probe_library
-src/buster/compiler/foreign.c foreign_symbols_vector
-src/buster/compiler/foreign_driver.c foreign_driver_conversion_error
-src/buster/compiler/foreign_driver.c foreign_driver_map_sections
-src/buster/compiler/foreign_driver.c run_foreign_link
-src/buster/compiler/foreign_driver_test.c foreign_driver_test_link_options
-src/buster/compiler/foreign_driver_test.c foreign_driver_test_plugin
-src/buster/compiler/foreign_link.c foreign_link_bounds_merge
-src/buster/compiler/foreign_link.c foreign_link_bounds_merge_prepare
-src/buster/compiler/foreign_link.c foreign_link_gnu_property_merge
-src/buster/compiler/foreign_link.c foreign_link_libraries
-src/buster/compiler/foreign_link.c foreign_link_shared_finish
-src/buster/compiler/foreign_link.c foreign_link_version_aliases
-src/buster/compiler/foreign_link.c foreign_link_version_mark_weak
-src/buster/compiler/foreign_relink.c relink_section_bytes
-src/buster/compiler/lane_test.c lane_test_report_hang
-src/buster/compiler/linker_script.c linker_script_glob
-src/buster/compiler/oracle_cache.c oracle_root_directory_at
-src/buster/compiler/test_paths.h oracle_temporary_directory
-src/buster/compiler/x86_64_disassembler.c x86_decode_intern_page
-src/buster/compiler/x86_64_disassembler.c x86_decode_operand_tables_initialize
-src/buster/compiler/x86_64_disassembler.c x86_decode_trailing_initialize
-src/buster/compiler/x86_64_disassembler.c x86_decode_vector_operands
-tools/ci/build_regression.c check_parallel_codegen_start_order
-tools/ci/measurement-bundle.c bundle_discard
 tools/wavefront/wf_bench.c main
 tools/wavefront/wf_bench.c wfb_json_get_num
 tools/wavefront/wf_bench.c wfb_json_get_str
