@@ -1851,7 +1851,7 @@ struct ExecutableCounts
 static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts* counts, uint32_t lanes, uint64_t got_slots, bool dynamic, bool pie, bool crt,
                                bool runtime, const uint64_t* linker_bytes, const uint64_t* linker_alignments, const uint32_t* linker_pieces, const String8* note_names,
                                uint64_t page_size, uint64_t common_page_size, bool noseparate_code, bool no_relro, uint32_t build_id_bytes, uint64_t image_base, bool has_image_base,
-                               const LinkAtoms* atoms, const ExecutableSectionGroups* bound_sections)
+                               uint64_t text_base, bool has_text_base, const LinkAtoms* atoms, const ExecutableSectionGroups* bound_sections)
 {
     *layout = (ExecutableLayout){ 0 };
     layout->bound_sections = bound_sections;
@@ -1861,7 +1861,10 @@ static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts*
     layout->crt = crt;
     layout->runtime = runtime;
     layout->page_size = page_size != 0 ? page_size : BUSTER_EXECUTABLE_PAGE_BYTES;
-    layout->base = has_image_base ? image_base & ~(layout->page_size - 1) : pie ? 0 : executable_align(BUSTER_EXECUTABLE_BASE, layout->page_size);
+    layout->base = has_text_base ? text_base & ~(layout->page_size - 1)
+                                  : has_image_base ? image_base & ~(layout->page_size - 1)
+                                                   : pie ? 0
+                                                         : executable_align(BUSTER_EXECUTABLE_BASE, layout->page_size);
     uint64_t bytes[BUSTER_EXECUTABLE_BUCKETS] = { 0 };
     uint64_t pieces[BUSTER_EXECUTABLE_BUCKETS] = { 0 };
     uint8_t ordered_log2[BUSTER_LINK_CLASS_COUNT] = { 0 };
@@ -2272,15 +2275,28 @@ static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts*
     layout->file_size = layout->section_headers_offset + layout->section_header_count * sizeof(Elf64_Shdr);
     layout->piece_count = piece + 2;
     layout->chunk_count = (layout->file_size + BUSTER_EXECUTABLE_CHUNK_BYTES - 1) / BUSTER_EXECUTABLE_CHUNK_BYTES;
+    // -Ttext (#5034): every address above is base-relative, and the read-only segment's sections sit at page
+    // multiples, so the base that puts .text at text_base is exact; the checks below use it. A text_base below
+    // .text's own offset fails as an image too large, valued at that offset against text_base.
+    const uint64_t text_offset = layout->sections[EXECUTABLE_SECTION_TEXT].address;
+    const bool text_fits = !has_text_base || text_base >= text_offset;
+    if (has_text_base && text_fits)
+    {
+        layout->base = text_base - text_offset;
+    }
     const bool image_fits = !overflow && layout->base <= BUSTER_EXECUTABLE_MAX_IMAGE_ADDRESS && layout->image_size <= BUSTER_EXECUTABLE_MAX_IMAGE_ADDRESS - layout->base;
     const bool names_fit = layout->shstrtab_size <= BUSTER_EXECUTABLE_SHSTRTAB_BYTES &&
                            layout->section_header_count <= BUSTER_EXECUTABLE_MAX_SECTION_HEADERS;
-    layout->failure_cause = !image_fits ? EXECUTABLE_CAUSE_IMAGE_TOO_LARGE
-                            : tls_fits  ? (names_fit ? EXECUTABLE_CAUSE_NONE : EXECUTABLE_CAUSE_SECTION_NAMES_TOO_LARGE)
-                                        : EXECUTABLE_CAUSE_TLS_TOO_LARGE;
-    layout->failure_value = !image_fits ? (overflow ? UINT64_MAX : layout->base + layout->image_size) : (tls_fits ? layout->shstrtab_size : layout->tls_block);
-    layout->failure_limit = !image_fits ? BUSTER_EXECUTABLE_MAX_IMAGE_ADDRESS : (tls_fits ? BUSTER_EXECUTABLE_SHSTRTAB_BYTES : BUSTER_EXECUTABLE_MAX_TLS_BYTES);
-    return image_fits && tls_fits && names_fit;
+    layout->failure_cause = !text_fits || !image_fits ? EXECUTABLE_CAUSE_IMAGE_TOO_LARGE
+                            : tls_fits                ? (names_fit ? EXECUTABLE_CAUSE_NONE : EXECUTABLE_CAUSE_SECTION_NAMES_TOO_LARGE)
+                                                      : EXECUTABLE_CAUSE_TLS_TOO_LARGE;
+    layout->failure_value = !text_fits    ? text_offset
+                            : !image_fits ? (overflow ? UINT64_MAX : layout->base + layout->image_size)
+                                          : (tls_fits ? layout->shstrtab_size : layout->tls_block);
+    layout->failure_limit = !text_fits    ? text_base
+                            : !image_fits ? BUSTER_EXECUTABLE_MAX_IMAGE_ADDRESS
+                                          : (tls_fits ? BUSTER_EXECUTABLE_SHSTRTAB_BYTES : BUSTER_EXECUTABLE_MAX_TLS_BYTES);
+    return text_fits && image_fits && tls_fits && names_fit;
 }
 
 // The output section of an atom of `class` at image offset `address`: its class's (executable_class_section's, with
@@ -11031,7 +11047,7 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
                                                        shared->pie, dynamic || runtime, runtime, totals.linker_bytes, totals.linker_alignments, totals.linker_pieces,
                                                        shared->note_names, options->max_page_size, options->common_page_size, options->noseparate_code, options->no_relro,
                                                        options->build_id_style == 1 ? 20 : options->build_id_style == 4 && options->build_id_length != 0 ? options->build_id_length : BUSTER_EXECUTABLE_BUILD_ID_BYTES,
-                                                       options->image_base, options->has_image_base, &link->atoms, &shared->bound_sections);
+                                                       options->image_base, options->has_image_base, options->text_base, options->has_text_base, &link->atoms, &shared->bound_sections);
                 for (uint32_t section = 0; probed && section < EXECUTABLE_SECTION_RELA_RODATA; section += 1)
                 {
                     emitted_sections += probe->sections[section].size != 0 && section != EXECUTABLE_SECTION_SYMTAB && section != EXECUTABLE_SECTION_STRTAB ? 1 : 0;
@@ -11053,7 +11069,7 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
                                  shared->pie, dynamic || runtime, runtime, totals.linker_bytes, totals.linker_alignments, totals.linker_pieces, shared->note_names,
                                  options->max_page_size, options->common_page_size, options->noseparate_code, options->no_relro,
                                  options->build_id_style == 1 ? 20 : options->build_id_style == 4 && options->build_id_length != 0 ? options->build_id_length : BUSTER_EXECUTABLE_BUILD_ID_BYTES,
-                                 options->image_base, options->has_image_base, &link->atoms, &shared->bound_sections);
+                                 options->image_base, options->has_image_base, options->text_base, options->has_text_base, &link->atoms, &shared->bound_sections);
     if (laid_out)
     {
         layout->executable_stack = options->executable_stack;
