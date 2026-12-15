@@ -212,6 +212,8 @@
 #define BUSTER_EXECUTABLE_BASE 0x400000ull
 #define BUSTER_EXECUTABLE_PAGE_BYTES 4096ull
 #define BUSTER_EXECUTABLE_PAGE_LOG2 12
+// The largest atom alignment the layout buckets (#5029): 2 MiB, past a page's 4096.
+#define BUSTER_EXECUTABLE_MAX_ALIGNMENT_LOG2 21
 // The image's end, as an address: every image offset and PC-relative value fits in int32 below it.
 #define BUSTER_EXECUTABLE_MAX_ADDRESS (1ull << 31)
 // The image's largest end, as an address. A zero-fill atom may extend the image past the 32-bit reference reach above,

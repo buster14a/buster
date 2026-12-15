@@ -45,6 +45,7 @@ typedef enum ForeignDriverTestFixture
     FOREIGN_DRIVER_TEST_LTO_FAT,
     FOREIGN_DRIVER_TEST_LTO_FAT_FUNCTION,
     FOREIGN_DRIVER_TEST_SCRIPT_SORT,
+    FOREIGN_DRIVER_TEST_BIGALIGN,
     FOREIGN_DRIVER_TEST_SYMVER_DEF,
     FOREIGN_DRIVER_TEST_AWX,
     FOREIGN_DRIVER_TEST_AT_LMA,
@@ -108,6 +109,18 @@ static const ForeignDriverTestSource foreign_driver_test_sources[FOREIGN_DRIVER_
                 "mov $42,%edi\nmov $60,%eax\nsyscall\n.size _start,.-_start\n"
                 ".section .hot.b,\"aw\",@progbits\n.p2align 3\n.globl hot_b\nhot_b:\n.quad 1\n"
                 ".section .hot.a,\"aw\",@progbits\n.p2align 3\n.globl hot_a\nhot_a:\n.quad 2\n"
+                ".section .note.GNU-stack,\"\",@progbits\n",
+    },
+    // Sections aligned past a page (#5029): _start exits 42 iff big_data is 64 KiB-aligned and big_bss
+    // 2 MiB-aligned in the output, 19 otherwise.
+    [FOREIGN_DRIVER_TEST_BIGALIGN] = {
+        .name = "fdriver_bigalign",
+        .text = ".data\n.p2align 16\n.globl big_data\n.type big_data,@object\nbig_data:\n.quad 0\n.size big_data,8\n"
+                ".bss\n.p2align 21\n.globl big_bss\nbig_bss:\n.zero 8\n"
+                ".section .text.start,\"ax\",@progbits\n.globl _start\n.type _start,@function\n_start:\n"
+                "lea big_data(%rip),%rax\nmov %rax,%rcx\nshr $16,%rcx\nshl $16,%rcx\ncmp %rcx,%rax\njne 1f\n"
+                "lea big_bss(%rip),%rax\nmov %rax,%rcx\nshr $21,%rcx\nshl $21,%rcx\ncmp %rcx,%rax\njne 1f\n"
+                "mov $42,%edi\njmp 2f\n1:\nmov $19,%edi\n2:\nmov $60,%eax\nsyscall\n.size _start,.-_start\n"
                 ".section .note.GNU-stack,\"\",@progbits\n",
     },
     // A .symver definition (#5025): driver_pick@VER_1 (hidden) aliases driver_pick_old's body.
@@ -4491,6 +4504,14 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
             }
             foreign_test_expect(tally, placed, "the AT section is its own load segment at the LMA, file offset by its VMA", "at_lma");
         }
+    }
+    {
+        // Sections aligned past a page link at their alignment (#5029): 42 only if both land.
+        char* arguments[] = {
+            (char*)"-static",
+            files->objects[FOREIGN_DRIVER_TEST_BIGALIGN],
+        };
+        foreign_driver_test_invoke(tally, directory, "bigalign", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
     }
     {
         // --image-base (#5034): the static image loads at the given base, and the -Ttext family refuses
