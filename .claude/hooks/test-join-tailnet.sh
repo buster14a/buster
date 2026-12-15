@@ -87,7 +87,7 @@ alive()
 
 run_hook()
 {
-    env PATH="$bin:$PATH" TS_AUTHKEY="${authkey-tskey-test}" BUSTER_TAILNET_PROC="$FIX/proc" BUSTER_TAILNET_SOCKET="$default" \
+    env PATH="$bin:$PATH" BUSTER_TAILNET_FOREGROUND=1 TS_AUTHKEY="${authkey-tskey-test}" BUSTER_TAILNET_PROC="$FIX/proc" BUSTER_TAILNET_SOCKET="$default" \
         BUSTER_TAILNET_LOG="$FIX/root/var/lib/tailscale/log" "$@" bash "$hook" || fail "the hook exited with $?"
     [ "$(cat "$FIX/root/var/lib/tailscale/tailscaled.state")" = persistent ] || fail "the state file changed"
 }

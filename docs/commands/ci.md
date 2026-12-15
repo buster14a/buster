@@ -152,6 +152,16 @@ nothing, since the queue tested it before it landed.
   shared slot, a skipped selector or coverage step, an auxiliary workflow never
   called or not awaited, and its list unchecked.
 
+- **One return per function.** The policy job's `Check one return per
+  function` builds `tools/ci/single_return.c` with `cc` and runs `check`
+  over every tracked C file under `src/` and `tools/` (#5182). It lexes each
+  file, skipping comments, literals and directives; each `#elif`/`#else` arm
+  starts from its `#if`'s state, and `#endif` resumes from the first arm's end.
+  A function body with more than one `return`, or one before its end, must
+  have a `path function` entry in `tools/ci/single-return-allowed.txt`, and
+  every entry must match one; a rewrite that complies deletes its entry. `list`
+  prints the current breaks, from which the file's header regenerates it.
+
 [The merge queue](../ci.md#the-merge-queue) has the details and the ruleset's
 settings.
 
@@ -170,6 +180,12 @@ qualification and retains the diagnostic paths as an artifact. A candidate's
 analyzer failure also stops the rest of that candidate's run. An optional
 build configuration such as libFuzzer needs its own analysis invocation.
 [Hosted timing evidence](https://github.com/buster14a/buster-performance/tree/4087a9e563960f17e9e1fc2729f7904e12343270/docs/measurements/merge-queue-clang-analyzer-2026-11-18).
+
+The same job then compiles and links the wavefront drivers (`buster-wf`,
+`buster-wf-cc` and `wf_gates`, #4961) with the pinned Clang and the flags in
+[the wavefront guide](wavefront.md#build-commands-zen-5--benchpress), even when
+the analysis failed. They are no `build.sh` units, so this is their only CI
+build. It builds them for `znver5` and does not run them.
 
 ## Sharing the 9700X
 
