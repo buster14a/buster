@@ -3949,7 +3949,7 @@ static WfVal wf_lower_expr_short(WfEngine* eng, uint32_t start, uint32_t end, ui
 // micro-ops only while both the token tile and the encoding ring are live.
 // The hash selects a candidate. Compare every kind and operand, including
 // the current register, stack slot, type or enum value of each identifier.
-BUSTER_WF_HOT_BE
+BUSTER_WF_WARM
 static WfVal wf_lower_long_expr(WfEngine* eng, uint32_t start, uint32_t end, uint8_t dst_reg)
 {
     const WfTile* const tile = eng->tile;
@@ -3960,6 +3960,10 @@ static WfVal wf_lower_long_expr(WfEngine* eng, uint32_t start, uint32_t end, uin
 #if BUSTER_WF_ENABLE_TRACE
     if (eng->trace_on) goto fallback;
 #endif
+
+    // A tile with frequent replacements and no hits pays for two scans
+    // of every distinct expression. Stop probing until the next tile.
+    if (eng->int_expr_misses >= 8u) goto fallback;
 
     // Accept only binary arithmetic on identifiers and INTs, with optional parentheses.
     // After '(' or an operator require an operand or '('. This excludes
@@ -3998,7 +4002,8 @@ static WfVal wf_lower_long_expr(WfEngine* eng, uint32_t start, uint32_t end, uin
     const uint32_t slot = (hash * 0x9e3779b9u) >> 27;
     WfIntExpr* const entry = &eng->int_expr[slot];
     const uint32_t gen = eng->flush_gen;
-    if ((eng->int_expr_valid & (1u << slot)) != 0u && entry->gen == gen &&
+    const bool occupied = (eng->int_expr_valid & (1u << slot)) != 0u && entry->gen == gen;
+    if (occupied &&
         entry->len == len && entry->dst == dst_reg && entry->first + entry->count <= mc &&
         memcmp(tile->kind + start, tile->kind + entry->start, len) == 0)
     {
@@ -4015,6 +4020,7 @@ static WfVal wf_lower_long_expr(WfEngine* eng, uint32_t start, uint32_t end, uin
         }
         memcpy(eng->mops + mc, eng->mops + entry->first, entry->count * sizeof(uint64_t));
         eng->mop_count = mc + entry->count;
+        eng->int_expr_misses = 0u;
         return entry->result;
     }
 
@@ -4046,6 +4052,7 @@ miss:
     const WfVal val = wf_lower_expr_complex(eng, start, end, dst_reg, 0u);
     if (eng->fn_next_slot == frame && eng->flush_gen == gen && eng->mop_count >= mc && !eng->failed)
     {
+        eng->int_expr_misses += (uint32_t)occupied;
         entry->nids = (uint8_t)nids;
         entry->len = (uint16_t)len;
         entry->start = start;
@@ -13391,6 +13398,7 @@ __attribute__((noinline))
 static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
 {
     eng->int_expr_valid = 0u; // Token offsets are valid only until the tile moves.
+    eng->int_expr_misses = 0u;
     const uint32_t prev_stg = wf_perf_push(eng, WF_STG_FILE_SCOPE);
     if (__builtin_expect(eng->stream_init.active, 0))
     {

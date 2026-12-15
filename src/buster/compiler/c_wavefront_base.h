@@ -1745,6 +1745,7 @@ struct WfEngine
     uint64_t vfs_inc_print;
 
     uint32_t int_expr_valid;
+    uint32_t int_expr_misses;
     WfIntExpr int_expr[32];
 };
 
