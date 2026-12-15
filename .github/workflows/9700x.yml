@@ -1774,7 +1774,7 @@ jobs:
         run: |
           set -euo pipefail
           cc -std=c17 -O2 -Wall -Wextra -Werror -o "$RUNNER_TEMP/single_return" tools/ci/single_return.c
-          git ls-files -z -- 'src/*.[ch]' 'tools/*.[ch]' | "$RUNNER_TEMP/single_return" check --allow tools/ci/single-return-allowed.txt
+          git ls-files -z -- 'src/*.[ch]' 'tools/*.[ch]' | "$RUNNER_TEMP/single_return" check
 
       # Informational: the pull request's own commits' sign-off trailers, pinned to its head, in the job summary
       # (tools/dco/dco.c audit, CONTRIBUTING.md's "Auditing sign-offs"). Missing trailers don't fail it; incomplete

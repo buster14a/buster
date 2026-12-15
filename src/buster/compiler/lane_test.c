@@ -3203,16 +3203,18 @@ static void lane_test_report_hang(int signal_number)
     if (progress && __atomic_exchange_n(&lane_test_progress, 0, __ATOMIC_RELAXED) != 0)
     {
         alarm(BUSTER_LANE_TEST_TIMEOUT_SECONDS);
-        return;
     }
-    if (check < BUSTER_ARRAY_LENGTH(names) && lanes < sizeof(digits) - 1)
+    else
     {
-        (void)write(STDOUT_FILENO, names[check], lengths[check]);
-        (void)write(STDOUT_FILENO, middle, sizeof(middle) - 1);
-        (void)write(STDOUT_FILENO, &digits[lanes], 1);
-        (void)write(STDOUT_FILENO, progress ? stalled : elapsed, progress ? sizeof(stalled) - 1 : sizeof(elapsed) - 1);
+        if (check < BUSTER_ARRAY_LENGTH(names) && lanes < sizeof(digits) - 1)
+        {
+            (void)write(STDOUT_FILENO, names[check], lengths[check]);
+            (void)write(STDOUT_FILENO, middle, sizeof(middle) - 1);
+            (void)write(STDOUT_FILENO, &digits[lanes], 1);
+            (void)write(STDOUT_FILENO, progress ? stalled : elapsed, progress ? sizeof(stalled) - 1 : sizeof(elapsed) - 1);
+        }
+        _exit(1);
     }
-    _exit(1);
 }
 
 // Runs a check on a group of `lanes` lanes, under the watchdog. Returns the failures the lanes counted, and their sleeps
