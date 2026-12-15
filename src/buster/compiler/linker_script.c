@@ -1255,6 +1255,15 @@ static bool linker_script_parse_sections(LinkerScriptParser* parser, LinkerScrip
     bool result = !parser->failed;
     while (result && linker_script_peek(&parser->lexer) != '}')
     {
+        // A section command's fill may trail a comma (the vDSO's .text does): it separates statements.
+        while (linker_script_peek(&parser->lexer) == ',')
+        {
+            (void)linker_script_take(&parser->lexer);
+        }
+        if (linker_script_peek(&parser->lexer) == '}')
+        {
+            break;
+        }
         LinkerScriptStmt stmt = { 0 };
         const LinkerScriptLexer saved = parser->lexer;
         if (linker_script_peek(&parser->lexer) == BUSTER_LINKER_SCRIPT_TOKEN_IDENT && linker_script_at_provide(parser))
