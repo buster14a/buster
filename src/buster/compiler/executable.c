@@ -785,6 +785,10 @@ struct ExecutableOptions
     // the kind's own (BUSTER_EXECUTABLE_BASE, or 0 for a PIE) (#5034).
     uint64_t image_base;
     bool has_image_base;
+    // -Ttext's/--section-start=.text='s value (has_text_base): the fixed layout derives the image base so the
+    // .text section begins there (page-aligned; #5034). Takes precedence over image_base.
+    uint64_t text_base;
+    bool has_text_base;
     // -z execstack: PT_GNU_STACK gains PF_X (the stack is executable, for trampolines a nested function needs);
     // without it the segment is PF_R|PF_W (#5031).
     bool executable_stack;

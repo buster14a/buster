@@ -4857,8 +4857,8 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
         foreign_driver_test_invoke(tally, directory, "bigalign", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
     }
     {
-        // --image-base (#5034): the static image loads at the given base, and the -Ttext family refuses
-        // by name (the fixed layout cannot honour a section address).
+        // --image-base (#5034): the static image loads at the given base. -Ttext derives the base so .text
+        // begins at its address; -Tdata and a --section-start for another section refuse by name.
         char* based_arguments[] = {
             (char*)"-static",
             files->objects[FOREIGN_DRIVER_TEST_START],
@@ -4888,9 +4888,40 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
             files->objects[FOREIGN_DRIVER_TEST_START],
             (char*)"-Ttext=0x100000",
         };
-        const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "ttext_refused", text_arguments, BUSTER_ARRAY_LENGTH(text_arguments), arena);
+        const String8 text_based = foreign_driver_test_invoke(tally, directory, "ttext", "-o", text_arguments, BUSTER_ARRAY_LENGTH(text_arguments), true, 42, arena);
+        bool text_ok = false;
+        if (text_based.pointer != 0 && text_based.length >= sizeof(Elf64_Ehdr))
+        {
+            Elf64_Ehdr header;
+            memcpy(&header, text_based.pointer, sizeof(header));
+            text_ok = memcmp(header.e_ident, ELFMAG, SELFMAG) == 0 && header.e_type == ET_EXEC &&
+                      header.e_phoff + (uint64_t)header.e_phnum * sizeof(Elf64_Phdr) <= text_based.length;
+            uint64_t text_load = UINT64_MAX;
+            for (uint32_t p = 0; text_ok && p < header.e_phnum; p += 1)
+            {
+                Elf64_Phdr program;
+                memcpy(&program, text_based.pointer + header.e_phoff + (uint64_t)p * sizeof(program), sizeof(program));
+                text_load = program.p_type == PT_LOAD && (program.p_flags & PF_X) != 0 ? program.p_vaddr : text_load;
+            }
+            text_ok = text_ok && text_load == 0x100000 && header.e_entry >= 0x100000;
+        }
+        foreign_test_expect(tally, text_ok, "-Ttext places .text at the given address", "ttext");
+        char* data_arguments[] = {
+            (char*)"-static",
+            files->objects[FOREIGN_DRIVER_TEST_START],
+            (char*)"-Tdata=0x140000",
+        };
+        const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "tdata_refused", data_arguments, BUSTER_ARRAY_LENGTH(data_arguments), arena);
         foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "sets a section address, which the fixed layout cannot honour"),
-                            "-Ttext refuses by name", diagnostic.pointer);
+                            "-Tdata refuses by name", diagnostic.pointer);
+        char* start_arguments[] = {
+            (char*)"-static",
+            files->objects[FOREIGN_DRIVER_TEST_START],
+            (char*)"--section-start=.data=0x140000",
+        };
+        const String8 start_diagnostic = foreign_driver_test_diagnostic(tally, directory, "section_start_refused", start_arguments, BUSTER_ARRAY_LENGTH(start_arguments), arena);
+        foreign_test_expect(tally, foreign_driver_test_contains(start_diagnostic, "--section-start"),
+                            "a --section-start for another section refuses by name", start_diagnostic.pointer);
     }
     {
         // --require-defined (#5034): a defined name links, an absent one is refused by name after the
