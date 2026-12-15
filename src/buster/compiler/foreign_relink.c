@@ -100,7 +100,10 @@ static uint32_t relink_find_merged(RelinkState* state, String8 name, uint32_t ty
             state->failed = grown == 0;
             if (!state->failed)
             {
-                memcpy(grown, state->merged, sizeof(RelinkMerged) * state->merged_count);
+                if (state->merged_count != 0)
+                {
+                    memcpy(grown, state->merged, sizeof(RelinkMerged) * state->merged_count);
+                }
                 state->merged = grown;
                 state->merged_capacity = capacity;
             }
@@ -141,7 +144,10 @@ static bool relink_add_part(RelinkState* state, RelinkPart part)
         result = grown != 0;
         if (result)
         {
-            memcpy(grown, state->parts, sizeof(RelinkPart) * state->part_count);
+            if (state->part_count != 0)
+            {
+                memcpy(grown, state->parts, sizeof(RelinkPart) * state->part_count);
+            }
             state->parts = grown;
             state->part_capacity = capacity;
         }
@@ -251,7 +257,10 @@ static void relink_place_all(RelinkState* state)
                     state->failed = state->failed || grown == 0;
                     if (!state->failed)
                     {
-                        memcpy(grown, state->merged, sizeof(RelinkMerged) * state->merged_count);
+                        if (state->merged_count != 0)
+                        {
+                            memcpy(grown, state->merged, sizeof(RelinkMerged) * state->merged_count);
+                        }
                         state->merged = grown;
                         state->merged_capacity = capacity;
                     }
