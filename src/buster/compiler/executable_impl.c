@@ -13174,6 +13174,333 @@ static bool executable_script_process_item(ExecutableScriptLayout* layout, const
 
 // The script walked in order: section slots pre-registered (so ADDR of a laid-out section resolves), assignments
 // and asserts before the SECTIONS block deferred until it is laid out (they read its symbols), the rest in place.
+// String dedup for mergeable-string atoms in a scripted link, before the walk: GNU ld pools the identical
+// strings of SHF_MERGE|SHF_STRINGS sections into one output section, and the kernel's .rodata is ~0x21000
+// smaller for it. Groups are the atoms of one section name at one alignment; each distinct string (exact
+// bytes, suffix sharing aside) is placed once, aligned as the group is, and every symbol and fixup into the
+// group's atoms is remapped to the pool. The merged atom replaces them; the old atoms leave the walk.
+typedef struct ExecutableScriptStringMap ExecutableScriptStringMap;
+struct ExecutableScriptStringMap
+{
+    AtomId atom;
+    uint32_t* starts;
+    uint32_t* pool;
+    uint32_t count;
+};
+
+static uint64_t executable_script_string_hash(const uint8_t* bytes, uint32_t length)
+{
+    uint64_t hash = 1469598103934665603ull;
+    for (uint32_t i = 0; i < length; i += 1)
+    {
+        hash = (hash ^ bytes[i]) * 1099511628211ull;
+    }
+    return hash;
+}
+
+static bool executable_script_dedup_strings(ExecutableScriptLayout* layout)
+{
+    Link* link = (Link*)layout->link;
+    bool result = !layout->failed;
+    const uint32_t atom_count = link->atoms.count;
+    uint8_t* grouped = result ? arena_push(layout->arena, atom_count != 0 ? atom_count : 1, 1) : NULL;
+    result = result && grouped != NULL;
+    if (result && atom_count != 0)
+    {
+        memset(grouped, 0, atom_count);
+    }
+    for (AtomId first = 1; result && first < atom_count; first += 1)
+    {
+        if (grouped[first] != 0 || link->atoms.class[first] != BUSTER_LINK_CLASS_STRINGS || link->atoms.entsize[first] != 1 ||
+            link->atoms.bytes[first] == NULL || link->atoms.size[first] == 0 || link->atoms.section[first].length == 0)
+        {
+            continue;
+        }
+        // The group: same section name and alignment.
+        uint32_t group_count = 0;
+        for (AtomId atom = first; atom < atom_count; atom += 1)
+        {
+            const String8 name = link->atoms.section[atom];
+            if (link->atoms.class[atom] == BUSTER_LINK_CLASS_STRINGS && link->atoms.entsize[atom] == 1 && link->atoms.bytes[atom] != NULL &&
+                link->atoms.size[atom] != 0 && name.length == link->atoms.section[first].length &&
+                (name.length == 0 || memcmp(name.pointer, link->atoms.section[first].pointer, name.length) == 0) &&
+                link->atoms.alignment_log2[atom] == link->atoms.alignment_log2[first])
+            {
+                group_count += 1;
+            }
+        }
+        if (group_count < 2)
+        {
+            grouped[first] = 1;
+            continue;
+        }
+        const uint64_t alignment = 1ull << link->atoms.alignment_log2[first];
+        uint64_t total = 0;
+        for (AtomId atom = first; atom < atom_count; atom += 1)
+        {
+            const String8 name = link->atoms.section[atom];
+            if (link->atoms.class[atom] == BUSTER_LINK_CLASS_STRINGS && link->atoms.entsize[atom] == 1 && link->atoms.bytes[atom] != NULL &&
+                name.length == link->atoms.section[first].length &&
+                (name.length == 0 || memcmp(name.pointer, link->atoms.section[first].pointer, name.length) == 0) &&
+                link->atoms.alignment_log2[atom] == link->atoms.alignment_log2[first])
+            {
+                total += link->atoms.size[atom];
+            }
+        }
+        ExecutableScriptStringMap* maps = arena_push(layout->arena, sizeof(*maps) * group_count, 8);
+        uint8_t* pool = arena_push(layout->arena, total != 0 ? total : 1, 8);
+        uint64_t slots64 = 16;
+        while (slots64 < total + 16)
+        {
+            slots64 *= 2;
+        }
+        uint32_t* table = arena_push(layout->arena, sizeof(uint32_t) * (slots64 != 0 ? slots64 : 1), 4);
+        result = result && maps != NULL && pool != NULL && table != NULL;
+        if (result)
+        {
+            memset(pool, 0, (size_t)total);
+            memset(table, 0, sizeof(uint32_t) * (size_t)slots64);
+            uint64_t pool_size = 0;
+            uint32_t map_count = 0;
+            for (AtomId atom = first; result && atom < atom_count; atom += 1)
+            {
+                const String8 name = link->atoms.section[atom];
+                if (link->atoms.class[atom] != BUSTER_LINK_CLASS_STRINGS || link->atoms.entsize[atom] != 1 || link->atoms.bytes[atom] == NULL ||
+                    link->atoms.size[atom] == 0 || name.length != link->atoms.section[first].length ||
+                    (name.length != 0 && memcmp(name.pointer, link->atoms.section[first].pointer, name.length) != 0) ||
+                    link->atoms.alignment_log2[atom] != link->atoms.alignment_log2[first])
+                {
+                    continue;
+                }
+                grouped[atom] = 1;
+                const uint8_t* bytes = link->atoms.bytes[atom];
+                const uint64_t size = link->atoms.size[atom];
+                uint32_t starts_count = 0;
+                for (uint64_t at = 0; at < size;)
+                {
+                    starts_count += 1;
+                    while (at < size && bytes[at] != 0)
+                    {
+                        at += 1;
+                    }
+                    at += 1;
+                }
+                uint32_t* starts = arena_push(layout->arena, sizeof(uint32_t) * (starts_count != 0 ? starts_count : 1), 4);
+                uint32_t* pooled = arena_push(layout->arena, sizeof(uint32_t) * (starts_count != 0 ? starts_count : 1), 4);
+                result = starts != NULL && pooled != NULL;
+                if (result)
+                {
+                    uint32_t at_index = 0;
+                    for (uint64_t at = 0; at < size;)
+                    {
+                        const uint64_t start = at;
+                        while (at < size && bytes[at] != 0)
+                        {
+                            at += 1;
+                        }
+                        at += 1;
+                        const uint32_t length = (uint32_t)(at - start);
+                        const uint64_t hash = executable_script_string_hash(bytes + start, length);
+                        uint64_t slot = (hash ^ (hash >> 32)) & (slots64 - 1);
+                        uint32_t found = UINT32_MAX;
+                        while (table[slot] != 0)
+                        {
+                            const uint32_t candidate = table[slot] - 1;
+                            if (candidate < pool_size && length + 1 <= pool_size &&
+                                memcmp(pool + candidate, bytes + start, length) == 0)
+                            {
+                                found = candidate;
+                                break;
+                            }
+                            slot = (slot + 1) & (slots64 - 1);
+                        }
+                        if (found == UINT32_MAX)
+                        {
+                            pool_size = (pool_size + alignment - 1) & ~(alignment - 1);
+                            if (pool_size + length > total)
+                            {
+                                // Alignment padding past the input total: dedup is an optimization, never a
+                                // link failure - abandon this group unmutated.
+                                pool_size = total;
+                                break;
+                            }
+                            found = (uint32_t)pool_size;
+                            memcpy(pool + pool_size, bytes + start, length);
+                            pool_size += length;
+                            table[slot] = found + 1;
+                        }
+                        starts[at_index] = (uint32_t)start;
+                        pooled[at_index] = found;
+                        at_index += 1;
+                    }
+                    maps[map_count++] = (ExecutableScriptStringMap){ .atom = atom, .starts = starts, .pool = pooled, .count = at_index };
+                }
+            }
+            if (result && pool_size >= total)
+            {
+                continue;
+            }
+            uint32_t* sym_map = NULL;
+            bool skip_group = false;
+            if (result)
+            {
+                // Snapshot each symbol's group map (UINT32_MAX: not in the group), then validate globally:
+                // every symbol into the group inside its strings, and every fixup against one of its section
+                // symbols (wherever the fixup lives) with its addend inside that section.
+                sym_map = arena_push(layout->arena, sizeof(uint32_t) * (link->symbols.count != 0 ? link->symbols.count : 1), 4);
+                if (sym_map == NULL)
+                {
+                    executable_script_fail(layout, EXECUTABLE_ERROR_MEMORY, 0, 0, 0);
+                }
+                result = sym_map != NULL;
+                if (result)
+                {
+                    memset(sym_map, 0xff, sizeof(uint32_t) * link->symbols.count);
+                    for (uint32_t m = 0; m < map_count; m += 1)
+                    {
+                        for (SymbolId symbol = 1; symbol < link->symbols.count; symbol += 1)
+                        {
+                            if (link->symbols.atom[symbol] == maps[m].atom)
+                            {
+                                sym_map[symbol] = m;
+                                if (link->symbols.value[symbol] > link->atoms.size[maps[m].atom])
+                                {
+                                    skip_group = true;
+                                }
+                            }
+                        }
+                    }
+                    for (FixupId fixup = 0; result && fixup < link->fixups.count; fixup += 1)
+                    {
+                        const SymbolId target = link->fixups.target[fixup];
+                        if (target == 0 || target >= link->symbols.count || sym_map[target] == UINT32_MAX)
+                        {
+                            continue;
+                        }
+                        const uint8_t type = (uint8_t)(link->symbols.flags[target] & BUSTER_LINK_SYMBOL_TYPE);
+                        if (type == STT_SECTION)
+                        {
+                            const int64_t addend = (link->fixups.kind[fixup] & BUSTER_LINK_FIXUP_WIDE) != 0
+                                                       ? link->fixups.wide_addends[(uint32_t)link->fixups.addend[fixup]]
+                                                       : (int64_t)link->fixups.addend[fixup];
+                            skip_group = !(addend >= 0 && (uint64_t)addend <= link->atoms.size[maps[sym_map[target]].atom]);
+                        }
+                    }
+                }
+            }
+            if (result && !skip_group)
+            {
+                const AtomId merged_atom = link_add_atom(link, BUSTER_LINK_CLASS_STRINGS, link->atoms.alignment_log2[first], pool_size, pool, BUSTER_LINK_UNIT_SHARED);
+                if (merged_atom == 0)
+                {
+                    executable_script_fail(layout, EXECUTABLE_ERROR_MEMORY, 0, 0, 0);
+                }
+                result = merged_atom != 0;
+                if (result)
+                {
+                    link->atoms.type[merged_atom] = link->atoms.type[first];
+                    link->atoms.entsize[merged_atom] = 1;
+                    link->atoms.flags[merged_atom] = link->atoms.flags[first];
+                    (void)link_set_atom_section(link, merged_atom, link->atoms.section[first]);
+                    const uint32_t old_symbols = link->symbols.count;
+                    const SymbolId section_symbol = link_add_symbol(link, 0, merged_atom, 0, 0,
+                                                                    BUSTER_LINK_SYMBOL_LOCAL | BUSTER_LINK_SYMBOL_NOTYPE, BUSTER_LINK_SOURCE_FOREIGN_OBJECT);
+                    if (section_symbol == 0)
+                    {
+                        executable_script_fail(layout, EXECUTABLE_ERROR_MEMORY, 0, 0, 0);
+                    }
+                    result = section_symbol != 0;
+                    for (uint32_t m = 0; result && m < map_count; m += 1)
+                    {
+                        for (SymbolId symbol = 1; result && symbol < old_symbols; symbol += 1)
+                        {
+                            if (sym_map[symbol] != m)
+                            {
+                                continue;
+                            }
+                            const uint8_t type = (uint8_t)(link->symbols.flags[symbol] & BUSTER_LINK_SYMBOL_TYPE);
+                            if (type == STT_SECTION)
+                            {
+                                link->symbols.atom[symbol] = merged_atom;
+                                link->symbols.value[symbol] = 0;
+                                continue;
+                            }
+                            uint32_t lo = 0;
+                            uint32_t hi = maps[m].count;
+                            while (lo < hi)
+                            {
+                                const uint32_t mid = (lo + hi) / 2;
+                                if (maps[m].starts[mid] <= link->symbols.value[symbol])
+                                {
+                                    lo = mid + 1;
+                                }
+                                else
+                                {
+                                    hi = mid;
+                                }
+                            }
+                            const uint32_t at = lo - 1;
+                            link->symbols.value[symbol] = maps[m].pool[at] + (link->symbols.value[symbol] - maps[m].starts[at]);
+                            link->symbols.atom[symbol] = merged_atom;
+                        }
+                    }
+                    for (FixupId fixup = 0; result && fixup < link->fixups.count; fixup += 1)
+                    {
+                        const SymbolId target = link->fixups.target[fixup];
+                        if (target == 0 || target >= old_symbols || sym_map[target] == UINT32_MAX)
+                        {
+                            continue;
+                        }
+                        const uint8_t type = (uint8_t)(link->symbols.flags[target] & BUSTER_LINK_SYMBOL_TYPE);
+                        if (type != STT_SECTION)
+                        {
+                            continue;
+                        }
+                        const ExecutableScriptStringMap* map = &maps[sym_map[target]];
+                        const bool wide = (link->fixups.kind[fixup] & BUSTER_LINK_FIXUP_WIDE) != 0;
+                        const int64_t addend = wide ? link->fixups.wide_addends[(uint32_t)link->fixups.addend[fixup]]
+                                                    : (int64_t)link->fixups.addend[fixup];
+                        uint32_t lo = 0;
+                        uint32_t hi = map->count;
+                        while (lo < hi)
+                        {
+                            const uint32_t mid = (lo + hi) / 2;
+                            if (map->starts[mid] <= (uint32_t)addend)
+                            {
+                                lo = mid + 1;
+                            }
+                            else
+                            {
+                                hi = mid;
+                            }
+                        }
+                        const uint32_t at = lo - 1;
+                        const int64_t mapped = (int64_t)(map->pool[at] + ((uint32_t)addend - map->starts[at]));
+                        if (wide)
+                        {
+                            link->fixups.wide_addends[(uint32_t)link->fixups.addend[fixup]] = mapped;
+                        }
+                        else
+                        {
+                            link->fixups.addend[fixup] = (int32_t)mapped;
+                        }
+                        link->fixups.target[fixup] = section_symbol;
+                    }
+                    for (uint32_t m = 0; m < map_count; m += 1)
+                    {
+                        const AtomId atom = maps[m].atom;
+                        // Keep the name (the walk still collects the husk, zero-size) so orphan
+                        // handling and section typing see the atom the symbols left.
+                        link->atoms.size[atom] = 0;
+                        link->atoms.bytes[atom] = NULL;
+                    }
+                }
+            }
+        }
+    }
+    return result && !layout->failed;
+}
+
 static bool executable_script_walk(ExecutableScriptLayout* layout)
 {
     const LinkerScript* script = layout->options->script;
@@ -15507,7 +15834,7 @@ static bool executable_write_scripted(Link* link, const ExecutableOptions* optio
             ok = layout.eh_frame_hdr_count != UINT32_MAX;
         }
     }
-    ok = ok && executable_script_walk(&layout) && executable_script_orphans(&layout) && executable_script_flush_late(&layout) && executable_script_rela_sections(&layout) &&
+    ok = ok && executable_script_dedup_strings(&layout) && executable_script_walk(&layout) && executable_script_orphans(&layout) && executable_script_flush_late(&layout) && executable_script_rela_sections(&layout) &&
          executable_script_tables(&layout) && executable_script_rela_fill(&layout) && executable_script_segments(&layout);
     for (uint32_t i = 0; ok && i < layout.value_count; i += 1)
     {
