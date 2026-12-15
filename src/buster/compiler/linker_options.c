@@ -44,6 +44,8 @@ struct LinkerOptions
     // -z nodelete/nodlopen/initfirst/interpose/origin's DT_FLAGS_1 bits, accumulated (#5034), and -z norelro.
     uint32_t flags_1;
     bool no_relro;
+    // --emit-relocs: keep the inputs' relocations in the output (.rela.* sections rewritten against the output).
+    bool emit_relocs;
     // -z notext: ABS64 fixups in text atoms take dynamic relocations instead of a refusal (#5034).
     bool notext;
     // --eh-frame-hdr / --no-eh-frame-hdr, last of them: whether the writer emits .eh_frame_hdr (#5034).
@@ -332,6 +334,10 @@ static bool linker_options_parse(LinkerOptions* options, int count, char** argum
             options->error = argument;
             options->error_value = joined ? NULL : value;
         }
+    }
+    else if (strcmp(argument, "--emit-relocs") == 0)
+    {
+        options->emit_relocs = true;
     }
     else if (strcmp(argument, "--enable-new-dtags") == 0 || strcmp(argument, "--disable-new-dtags") == 0)
     {
