@@ -73,6 +73,10 @@ static const CallGraphAllowed call_graph_allowed[] = {
     // Testing a script expression for readiness (executable_impl.c): one level per tree level, counted in the depth
     // argument and capped at BUSTER_EXECUTABLE_SCRIPT_MAX_DEPTH (1024), past which the expression is not ready.
     { .functions = BUSTER_S8_INIT("executable_script_expr_ready") },
+    // Testing a script expression for names no assignment has reached yet (executable_impl.c): one level per tree
+    // level, counted in the depth argument and capped at BUSTER_EXECUTABLE_SCRIPT_MAX_DEPTH (1024), past which the
+    // expression reads as not pending.
+    { .functions = BUSTER_S8_INIT("executable_script_expr_pending") },
 };
 
 typedef struct CallGraphInput CallGraphInput;
