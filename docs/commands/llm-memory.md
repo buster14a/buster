@@ -41,8 +41,9 @@ notes by `llm-memory index` (run by `sync` and `link`) and isn't tracked in
 Git, so two sessions that each save a memory touch different files and their
 pushes never conflict. A line an agent adds or changes in `MEMORY.md`
 moves into the frontmatter of the note it links first (`metadata.index`) at the
-next sync. The index lists standing rules (`feedback`, `user`) first, then the
-newest notes. Claude Code loads only its first 200 lines or 25 KB, so a cut
+next sync. The index lists pinned notes (`metadata.pinned: true`, the owner's
+standing rules) first, then the other `feedback` and `user` notes, then the
+newest. Claude Code loads only its first 200 lines or 25 KB, so a cut
 line marks where that ends; the older notes follow it, and agents grep the
 folder for them. `~/llm-memory/AGENTS.md` has the full rules.
 
