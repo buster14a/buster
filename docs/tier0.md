@@ -3,8 +3,12 @@
 Tier 0 (#136) is the backend's first tier. It turns a function's typed stream into `X86Instruction` records by
 expanding a template per entry. A value's register is its depth on a value stack, and the locals live in registers or
 frame slots. There is no IR and no liveness analysis. `src/buster/compiler/tier0.c` holds it; `typed_stream.h` and
-`typed_stream.c` hold the stream's contract and its validator (#3817), and `tier0_generate.c`, `tier0_test.c` and
-`tier0_benchmark.c` the generator, the tests and the benchmark.
+`typed_stream.c` hold the stream's contract and its validator (#3817), and `typed_stream_generate.c`, `tier0_test.c` and
+`tier0_benchmark.c` the generator, the tests and the benchmark. What other code shares with Tier 0 is outside its files
+(#5003): its output, `Tier0Code`, with the records' builders and the frame's pieces in `code_records.c`, the stream's
+helpers that the IR lowering, the interpreter and Tier 1 read in `typed_stream.c`, the frame reader in
+`unwind_frame.c`, the benchmarks' counters in `benchmark_measure.c` and the generated programs' interpreter in
+`typed_stream_interpret_test.c`.
 
 ## Status
 
@@ -2117,7 +2121,7 @@ Before the programs, checks of their own:
   (an immediate), with an FS override exactly for a thread-local. A direct symbol's code must be the code without the
   column, and only a direct symbol takes a stored constant as an immediate.
 
-**The generator** (`tier0_generate.c`) writes each program both as typed streams and as C. Its programs have:
+**The generator** (`typed_stream_generate.c`) writes each program both as typed streams and as C. Its programs have:
 
 - parameters and locals of every class, address-taken locals and pointers to them and to global arrays; one function
   in five has 7 to 12 parameters, past the argument registers;
