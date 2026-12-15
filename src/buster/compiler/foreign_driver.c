@@ -62,7 +62,7 @@ struct ForeignDriver
     bool help;
     // -v/-V/--version (#5033): print the version line and exit, as GNU ld's probes expect.
     bool version;
-    // Whether -e named the entry point: a shared library has none otherwise.
+    // Whether -e named the entry point: without it, a shared library takes the default _start only if defined.
     bool entry_given;
     // --startup-applies-irelative: the output's own startup applies a static link's IRELATIVE relocations, which
     // glibc's otherwise must (foreign_link_startup_applies).
@@ -794,7 +794,7 @@ static void foreign_driver_usage(void)
                     "one per CPU); GC, string merging and unwind deduplication off.\n"
                     "Supply startup objects and runtime libraries explicitly, in link order, as GCC's driver gives them to GNU ld.\n"
                     "-pie writes a dynamic PIE, -no-pie a position-dependent dynamic executable, -static -pie a static PIE and -shared\n"
-                    "a shared library (no entry point without -e); the last of -pie and -no-pie counts.\n"
+                    "a shared library (its entry is _start's, when it defines one); the last of -pie and -no-pie counts.\n"
                     "Static output searches archives by default; dynamic and shared output prefer shared libraries.\n"
                     "A static link takes IFUNCs when its entry is glibc's startup, which applies their relocations: the system's crt1.o\n"
                     "or rcrt1.o, as GCC's driver finds them, calling libc.a's __libc_start_main. Other startup needs\n"
@@ -1616,11 +1616,8 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
         {
             fprintf(stderr, "link-foreign: invalid input option: %s\n", inputs[failure.argument]);
         }
-        // A shared library has no entry point unless -e names one.
-        if (valid && driver->kind == RUNTIME_KIND_SHARED && !driver->entry_given)
-        {
-            driver->entry = (String8){ 0 };
-        }
+        // A shared library without -e keeps the default entry name: foreign_driver_entry reads it only when a
+        // kept definition gives _start an atom, as GNU ld's default ENTRY does (the loader's own image needs it).
         if (valid && driver->require_defined_count != 0)
         {
             // --require-defined's names are command references (they pull archive members, as -u's do);
@@ -1639,7 +1636,9 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
                 driver->command.undefined_count += driver->require_defined_count;
             }
         }
-        if (valid && driver->entry.length != 0)
+        // The shared default entry is no forced reference: under -z defs an undefined _start there is no error,
+        // and a defined one (the loader's own) is a regular definition already.
+        if (valid && driver->entry.length != 0 && (driver->entry_given || driver->kind != RUNTIME_KIND_SHARED))
         {
             // foreign_arguments reserves count + 1 entries, leaving room for the entry's forced reference.
             driver->command.undefined[driver->command.undefined_count] = driver->entry;
@@ -1654,7 +1653,11 @@ static SymbolId foreign_driver_entry(const ForeignDriver* driver, const Foreign*
 {
     const uint64_t hash = link_hash((const uint8_t*)driver->entry.pointer, driver->entry.length);
     const uint32_t name = driver->entry.length != 0 ? foreign_find_name(foreign, (const uint8_t*)driver->entry.pointer, (uint32_t)driver->entry.length, hash) : 0;
-    return name != 0 ? converted->names[name - 1] : 0;
+    const SymbolId symbol = name != 0 ? converted->names[name - 1] : 0;
+    // A shared library without -e takes the default entry only where a kept definition gives it an atom; an
+    // undefined _start there is no entry point, as it was when the name was cleared outright.
+    const bool shared_default = driver->kind == RUNTIME_KIND_SHARED && !driver->entry_given;
+    return shared_default && (symbol == 0 || symbol >= converted->link.symbols.count || converted->link.symbols.atom[symbol] == 0) ? 0 : symbol;
 }
 
 // A shared library's reference or version that the resolution refuses (#1590, #2910), worded as the deleted C driver
