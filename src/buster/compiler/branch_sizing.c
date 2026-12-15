@@ -487,6 +487,7 @@ static bool branch_sizing_setup_vector(X86Instruction* records, uint64_t count, 
     uint32_t* prefix = columns->prefix[0];
     __m512i carry = zero;
     __mmask16 grown = 0;
+    bool result = true;
     prefix[0] = 0;
     for (uint64_t k = 0; k < branch_count; k += BUSTER_BRANCH_SIZING_LANES)
     {
@@ -505,8 +506,10 @@ static bool branch_sizing_setup_vector(X86Instruction* records, uint64_t count, 
         // If every branch fits in this packet and stays short, the final displacements are already in registers.
         if (branch_count <= BUSTER_BRANCH_SIZING_LANES && _mm512_test_epi32_mask(growth, growth) == 0)
         {
-            // grown is still 0: this is the only packet.
+            // This is the only packet. A separate flag keeps clang's code for the driver as it was with an early return:
+            // without it, branch-sizing's write phase read 20% slower on the 9700X (#5188).
             _mm512_mask_i32scatter_epi32(&records[0].displacement, lanes, _mm512_slli_epi32(record, 1), displacement, 8);
+            result = false;
             break;
         }
         _mm512_store_si512(columns->displacement0 + k, displacement);
@@ -517,7 +520,7 @@ static bool branch_sizing_setup_vector(X86Instruction* records, uint64_t count, 
         carry = branch_sizing_last(sums);
         grown |= _mm512_test_epi32_mask(growth, growth);
     }
-    return grown != 0;
+    return result && grown != 0;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
