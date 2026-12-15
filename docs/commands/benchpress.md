@@ -67,6 +67,16 @@ owner's tailnet; a cloud session doesn't need a CI job or the owner to measure.
   lines), and appends them to `/var/lib/buster-9700x/busy.log`. Keep those
   lines in a record, and trace a listed process as "A command by hand" says.
   Nothing is printed when there are none (#2555).
+- Then, before the command, it settles the machine, as the runner's job hook
+  does for a CI job: a `sync` writes back what earlier holders wrote, and it
+  waits until all CPUs together are under 0.25 busy for 0.5 s (at most 15 s).
+  The kernel there keeps written pages 30 s before writing them back, so a
+  holder's files used to be compressed and encrypted on other CPUs during the
+  next holders' runs: 1 GB written read 0.05–0.10 busy CPUs in bursts for
+  about 35 s, and 0.00 for 45 s once settled. It costs about 0.56 s a grant on
+  a quiet machine. A slower settle prints one `exclusive.sh: settle: ...` line
+  on stderr (drop it with the other `^exclusive.sh: ` lines when comparing a
+  run's stderr) and appends it to `/var/lib/buster-9700x/settle.log`.
 - `./build.sh` there builds with the 9700X job's own toolchain, the official
   Clang 23.1.4 staged in `~/.cache/buster/benchpress-clang/` and CMake and
   Ninja beside it, not the host's clang 23.1.1 ([the
