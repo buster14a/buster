@@ -10667,7 +10667,8 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
                 const bool probed = executable_lay_out(probe, shared->counts, lanes, got_slots + totals.ifunc_stubs + 2 * totals.tlsgd_pairs + (totals.tlsld ? 2 : 0), dynamic,
                                                        shared->pie, dynamic || runtime, runtime, totals.linker_bytes, totals.linker_alignments, totals.linker_pieces,
                                                        shared->note_names, options->max_page_size, options->common_page_size, options->noseparate_code,
-                                                       options->build_id_style == 1 ? 20 : options->build_id_style == 4 && options->build_id_length != 0 ? options->build_id_length : BUSTER_EXECUTABLE_BUILD_ID_BYTES);
+                                                       options->build_id_style == 1 ? 20 : options->build_id_style == 4 && options->build_id_length != 0 ? options->build_id_length : BUSTER_EXECUTABLE_BUILD_ID_BYTES,
+                                                       options->image_base, options->has_image_base);
                 for (uint32_t section = 0; probed && section < EXECUTABLE_SECTION_RELA_RODATA; section += 1)
                 {
                     emitted_sections += probe->sections[section].size != 0 && section != EXECUTABLE_SECTION_SYMTAB && section != EXECUTABLE_SECTION_STRTAB ? 1 : 0;
