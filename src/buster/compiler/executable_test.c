@@ -3166,9 +3166,10 @@ static AtomId executable_test_frames_atom(Link* link, Arena* arena, const Execut
 
 // The ways the scanner's checks change an atom of one CIE and its FDEs (FDE `at` of them), and what the walk must then
 // find: an FDE too short, cut after its pc_begin with the next record there, or too long, pointing into its CIE or past
-// itself, without its pc_begin's fixup or with an ABS32 there, a record too short after the last FDE, and one CIE more
-// than BUSTER_EXECUTABLE_EH_FRAME_CIES (all refused); a terminator at the end (the same FDEs); a terminator before the
-// FDE (the FDEs before it); a second CIE that the FDE and the ones after it point to, as many CIEs as the walk keeps, a
+// itself, without its pc_begin's fixup or with an ABS32 there, and a record too short after the last FDE (all
+// refused); a terminator at the end (the same FDEs); a terminator before the
+// FDE (the FDEs before it); a second CIE that the FDE and the ones after it point to, as many CIEs as the walk's
+// vector holds, one CIE more than it holds, a
 // fixup among the FDE's instructions, and a wide addend (the same FDEs, for the walk alone); and initial locations at
 // int32's limits from the header, and one past each (refused with entries).
 typedef enum ExecutableTestChange
@@ -3337,9 +3338,10 @@ static void executable_test_frames_build(ExecutableTestFrames* frames, Executabl
     const bool indexed = cie < EXECUTABLE_TEST_CIES_INDEXED;
     const bool changed = fdes != 0 && change != EXECUTABLE_TEST_CHANGE_NONE;
     // What breaks the records, and what the vector path doesn't read.
-    const bool broken = changed && change <= EXECUTABLE_TEST_CHANGE_CIES_PAST_LIMIT;
-    const bool every_time = change == EXECUTABLE_TEST_CHANGE_TRAILING || change == EXECUTABLE_TEST_CHANGE_CIES_PAST_LIMIT;
-    const bool other_layout = (changed && change >= EXECUTABLE_TEST_CHANGE_MIDDLE_TERMINATOR && change <= EXECUTABLE_TEST_CHANGE_WIDE) || change == EXECUTABLE_TEST_CHANGE_CIES_AT_LIMIT;
+    const bool broken = changed && change < EXECUTABLE_TEST_CHANGE_CIES_PAST_LIMIT;
+    const bool every_time = change == EXECUTABLE_TEST_CHANGE_TRAILING;
+    const bool other_layout = (changed && change >= EXECUTABLE_TEST_CHANGE_MIDDLE_TERMINATOR && change <= EXECUTABLE_TEST_CHANGE_WIDE) ||
+                              change == EXECUTABLE_TEST_CHANGE_CIES_AT_LIMIT || change == EXECUTABLE_TEST_CHANGE_CIES_PAST_LIMIT;
     const bool simple = cie == EXECUTABLE_TEST_CIE_ZR || cie == EXECUTABLE_TEST_CIE_ZR_VERSION_3 || cie == EXECUTABLE_TEST_CIE_ZRS || cie == EXECUTABLE_TEST_CIE_ZPR_LEB128;
     *walked = !indexed || broken || every_time ? UINT32_MAX : before_terminator;
     *vector = *walked != UINT32_MAX && simple && !other_layout;
@@ -3717,6 +3719,39 @@ static bool executable_test_unwind_small(ExecutableTestLink* test, SymbolId* sta
     return result && link_check(link) == LINK_ERROR_NONE;
 }
 
+// A program of _start and a function, with one .eh_frame atom of more CIEs than the walk's vector holds (a
+// relocatable link's merged atom has one CIE per input object), each CIE followed by its FDE.
+static bool executable_test_unwind_many_cies(ExecutableTestLink* test, SymbolId* start, ExecutableTestFrames* frames)
+{
+    const LinkCapacity capacity = {
+        .names = 8,
+        .atoms = 24,
+        .symbols = 8,
+        .fixups = 64,
+        .wide_addends = 4,
+    };
+    bool result = executable_test_link_begin_with(test, 4 * BUSTER_EXECUTABLE_PAGE_BYTES, capacity);
+    Link* link = &test->link;
+    *start = result ? executable_test_symbol(link, "_start", BUSTER_LINK_SYMBOL_GLOBAL | BUSTER_LINK_SYMBOL_FUNCTION) : 0;
+    const SymbolId function = result ? executable_test_symbol(link, "function", BUSTER_LINK_SYMBOL_GLOBAL | BUSTER_LINK_SYMBOL_FUNCTION) : 0;
+    result = result && *start != 0 && function != 0;
+    ExecutableTestCode code = { 0 };
+    executable_test_exit(&code, 0);
+    uint8_t body[16];
+    memset(body, BUSTER_EXECUTABLE_INT3, sizeof(body));
+    result = result && executable_test_code(test, 32, &code, 1, *start) != 0 && executable_test_data(test, BUSTER_LINK_CLASS_TEXT, 4, sizeof(body), body, function) != 0;
+    memset(frames, 0, sizeof(*frames));
+    for (uint32_t cie = 0; result && cie < 10; cie += 1)
+    {
+        executable_test_frames_cie(frames, EXECUTABLE_TEST_CIE_ZR, 0);
+        // The first two FDEs are _start's and the function's; the rest, before _start, so every initial location is
+        // distinct and no range reaches the next FDE's.
+        executable_test_frames_fde(frames, cie == 1 ? function : *start, cie < 2 ? 0 : -(int64_t)(16 * cie), cie == 0 ? 32 : 16, 2, 0);
+    }
+    const AtomId atom = result ? executable_test_frames_atom(link, &test->bytes, frames) : 0;
+    return atom != 0 && link_check(link) == LINK_ERROR_NONE;
+}
+
 // Writes `link` with every lane count, each from zeroed fields over the last file
 // scribbled over: whether every write succeeded into the same file, which runs, and whose unwind tables keep
 // executable_test_unwind's rules (with the functions of units below `units`). *result gets the first write's.
@@ -3896,6 +3931,17 @@ static bool executable_test_unwind_links(const ExecutableTestDirectory* director
     if (built)
     {
         executable_test_refused(&tally, &test.link, start, path, EXECUTABLE_ERROR_UNWIND, frame_atom, 0, 0, "an atom the header can't index, before a symbol defined nowhere");
+    }
+    if (frames != 0)
+    {
+        executable_test_link_end(&test);
+    }
+    // An atom with more CIEs than the walk's vector holds, as a relocatable link merges them: it indexes.
+    built = frames != 0 && executable_test_unwind_many_cies(&test, &start, frames);
+    executable_test_expect(&tally, built, "the many-CIE atom's program", 0);
+    if (built)
+    {
+        executable_test_expect(&tally, executable_test_unwind_writes(directory, &tally, &test.link, start, path, 0, "an atom of ten CIEs", &result), "ten CIEs indexed", 0);
     }
     if (frames != 0)
     {
