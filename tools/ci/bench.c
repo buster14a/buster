@@ -92,13 +92,12 @@ static BenchMode bench_mode(Text value)
     return result;
 }
 
-// These are existing measurement gates; performance and sqlite_stable qualify
-// behavior and are not benchmark groups of their own.
+// These are existing measurement gates; performance qualifies behavior and is not a benchmark group of its own.
 static bool bench_name(Text value)
 {
     int64_t fixed = changes_fixed_index(value);
-    bool valid = changes_benchmark_index(value) >= 0 || changes_module_index(value) >= 0;
-    valid = valid || (fixed >= 0 && fixed != CHANGES_PERFORMANCE && fixed != CHANGES_SQLITE_STABLE);
+    bool valid = changes_benchmark_index(value) >= 0;
+    valid = valid || (fixed >= 0 && fixed != CHANGES_PERFORMANCE);
     return valid;
 }
 
@@ -227,10 +226,6 @@ static ChangesResult bench_selection(BenchMode mode, Text selector, const Change
         {
             result.fixed[i] = true;
         }
-        for (size_t i = 0; i < BUSTER_CHANGES_MODULE_COUNT; i += 1)
-        {
-            result.modules[i] = true;
-        }
     }
     else if (mode == BENCH_NAMED)
     {
@@ -263,7 +258,6 @@ enum BenchField
     BENCH_BASE_TREE,
     BENCH_CONTROLLER,
     BENCH_RECIPE,
-    BENCH_CORPUS,
     BENCH_SELECTION,
     BENCH_MODE,
     BENCH_SELECTOR,
@@ -290,7 +284,6 @@ static const char* const bench_fields[] = {
     "base_tree",
     "controller",
     "recipe",
-    "corpus",
     "selection",
     "mode",
     "selector",
@@ -782,18 +775,10 @@ static void bench_print_names(FILE* file)
     {
         fprintf(file, "%s\n", changes_benchmarks[i].name);
     }
-    for (size_t i = 0; i < BUSTER_CHANGES_MODULE_COUNT; i += 1)
-    {
-        Text name = text_c(changes_modules[i].name);
-        if (changes_benchmark_index(name) < 0)
-        {
-            fprintf(file, "%s\n", changes_modules[i].name);
-        }
-    }
     for (size_t i = 0; i < CHANGES_FIXED_COUNT; i += 1)
     {
         Text name = text_c(changes_fixed_names[i]);
-        if (bench_name(name) && changes_benchmark_index(name) < 0 && changes_module_index(name) < 0)
+        if (bench_name(name) && changes_benchmark_index(name) < 0)
         {
             fprintf(file, "%s\n", changes_fixed_names[i]);
         }

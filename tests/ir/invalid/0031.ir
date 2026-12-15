@@ -1,4 +1,0 @@
-function () -> void {
-b0:
-%0 = undef.i64
-}

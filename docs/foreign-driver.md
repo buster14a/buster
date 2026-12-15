@@ -145,8 +145,8 @@ than silently reinterpreted. Repeated paths are joined with `:` without expansio
 Dynamic executable and shared-library output record `DT_RUNPATH` by default;
 `--disable-new-dtags` selects `DT_RPATH`, and `--enable-new-dtags` restores
 RUNPATH. The last dtags option wins. Static output refuses runtime paths.
-See [the linker-option contract](linker-options.md) for forwarding from the C
-driver and the shared writer's ownership and validation rules.
+See [the linker-option contract](linker-options.md) for the shared writer's
+ownership and validation rules.
 
 ## Input order and output boundary
 
@@ -434,7 +434,14 @@ is a part whose bytes `inflate.c` or `zstd_decompress.c` decompresses (written f
 1951, and RFC 8878), at the size and alignment its compression header gives; another
 compression is refused, and so is a stream that doesn't
 decompress to its size, whose Adler-32 differs, or whose frame checksum differs, even where the header
-declares no bytes.
+declares no bytes. With `--emit-relocs`, each kept section's imported
+relocations are written back as `.rela.*` sections over the output's symbols
+(section symbols added to `.symtab` for it; a local target folds to its
+output section's symbol with the addend adjusted, a PC-relative relocation
+so folded into the field's own section is dropped, as GNU ld and lld drop
+it); fields are relocated as usual, synthesized relocations (the C
+compiler's own fixups) are not written back, and a linker script refuses
+the option for now.
 
 The conversion's part is a plan and two passes. The plan, on the calling thread
 or lane 0, places each section in its output section, lists the parts by kind

@@ -576,13 +576,15 @@ full_jobs()
         printf '{"name":"libFuzzer (ASan + UBSan + leaks) / Vector row verdict (fuzz)","status":"completed","conclusion":"success"},'
     fi
     printf '{"name":"Native tests and benchmarks on Benchpress (Ryzen 7 9700X)","status":"completed","conclusion":"skipped"},'
-    # The auxiliary workflows: selfhost.yml called (its jobs, a nested call's included), the others skipped.
-    printf '{"name":"Auxiliary (build.yml)","status":"completed","conclusion":"skipped"},'
-    printf '{"name":"Auxiliary (selfhost.yml) / Self-host harness regression tests","status":"completed","conclusion":"success"},'
-    printf '{"name":"Auxiliary (selfhost.yml) / prepare-hosted-tools / Prepare verified hosted release inputs","status":"completed","conclusion":"success"},'
-    printf '{"name":"Auxiliary (selfhost.yml) / Self-host bootstrap and probe equivalence (native) / Vector draw 1, candidate 2 (bootstrap)","status":"completed","conclusion":"success"},'
-    printf '{"name":"Auxiliary (selfhost.yml) / Self-host bootstrap and probe equivalence (native) / Vector draw 2'"'"'s assignment (${{ inputs.row }})","status":"completed","conclusion":"skipped"},'
-    printf '{"name":"Auxiliary (selfhost.yml) / Self-host bootstrap and probe equivalence (native) / Vector row verdict (bootstrap)","status":"completed","conclusion":"%s"},' "$( [ "$odd" = selfhost-failed ] && echo failure || echo success )"
+    # The auxiliary workflow: build.yml called (its jobs, its drawn regressions' included), or skipped (ODD no-auxiliary).
+    if [ "$odd" = no-auxiliary ]; then
+        printf '{"name":"Auxiliary (build.yml)","status":"completed","conclusion":"skipped"},'
+    else
+        printf '{"name":"Auxiliary (build.yml) / Fresh, incremental, failed and switched builds (Clang 23, native) / Vector draw 1, candidate 2 (regressions)","status":"completed","conclusion":"success"},'
+        printf '{"name":"Auxiliary (build.yml) / Fresh, incremental, failed and switched builds (Clang 23, native) / Vector draw 2'"'"'s assignment (${{ inputs.row }})","status":"completed","conclusion":"skipped"},'
+        printf '{"name":"Auxiliary (build.yml) / Fresh, incremental, failed and switched builds (Clang 23, native) / Vector row verdict (regressions)","status":"completed","conclusion":"%s"},' "$( [ "$odd" = build-failed ] && echo failure || echo success )"
+        printf '{"name":"Auxiliary (build.yml) / build.sh'"'"'s now() under decimal points other than a period","status":"completed","conclusion":"success"},'
+    fi
     printf '{"name":"Build and execute on Ryzen 7 9700X","status":"in_progress","conclusion":null}]}\n'
 }
 coverage_case()
@@ -591,7 +593,7 @@ coverage_case()
     : > "$fixtures/calls.log"
     : > "$GITHUB_STEP_SUMMARY"
     rm -f "$fixtures"/count-*
-    AUXILIARY=${3-,selfhost,} GITHUB_RUN_ID=$run NIGHTLY_SLEEP=0 NIGHTLY_COVERAGE_TRIES=2 bash tools/ci/nightly.sh coverage "$work/coverage-$run" > "$work/coverage.log" 2>&1 || status=$?
+    AUXILIARY=${3-,build,} GITHUB_RUN_ID=$run NIGHTLY_SLEEP=0 NIGHTLY_COVERAGE_TRIES=2 bash tools/ci/nightly.sh coverage "$work/coverage-$run" > "$work/coverage.log" 2>&1 || status=$?
     [ "$status" -eq "$expected" ] || { cat "$work/coverage.log" >&2; fail "coverage of run $run: expected $expected, got $status"; }
 }
 full_jobs | jobs_response 9100 > "$fixtures/jobs-9100.json"
@@ -600,12 +602,16 @@ expect_line "$work/coverage.log" $'coverage\tcomplete' 'a full candidate'"'"'s c
 expect_line "$work/coverage.log" $'native\tnone\tok' 'the native plain row, by its verdict'
 ! grep -q $'^row\t' "$work/coverage.log" || fail 'no sharded row is the contract'"'"'s since #2924'
 ! grep -q $'^row\tnative memory' "$work/coverage.log" || fail 'a retired native sanitizer row is no row of the contract'
-expect_line "$work/coverage.log" $'auxiliary\tselfhost\tcalled\tok\t5' 'a called auxiliary workflow, every job of it, its draws'"'"' too'
+expect_line "$work/coverage.log" $'auxiliary\tbuild\tcalled\tok\t4' 'a called auxiliary workflow, every job of it, its draws'"'"' too'
+full_jobs no-auxiliary | jobs_response 9100 > "$fixtures/jobs-9100.json"
+coverage_case 9100 0 ,
 expect_line "$work/coverage.log" $'auxiliary\tbuild\tnot called\tok\t0' 'and one not called, which ran nothing'
+full_jobs | jobs_response 9100 > "$fixtures/jobs-9100.json"
+coverage_case 9100 0
 expect_match "$GITHUB_STEP_SUMMARY" 'Merge-queue coverage' 'and the summary says so'
 test "$(grep -c 'actions/runs/9100/jobs' "$fixtures/calls.log")" -eq 1 || fail 'a complete set is read once'
 # Each way a candidate's coverage falls short fails it, after asking again.
-for odd in 'native:' 'native-failed:' 'vector:' 'vector-failed:' 'fuzz:' 'selfhost-failed:'; do
+for odd in 'native:' 'native-failed:' 'vector:' 'vector-failed:' 'fuzz:' 'build-failed:'; do
     full_jobs "${odd%%:*}" "${odd#*:}" | jobs_response 9101 > "$fixtures/jobs-9101.json"
     coverage_case 9101 1
     expect_line "$work/coverage.log" $'coverage\tincomplete' "a candidate with $odd is incomplete"
@@ -614,11 +620,12 @@ for odd in 'native:' 'native-failed:' 'vector:' 'vector-failed:' 'fuzz:' 'selfho
 done
 # The selector's auxiliary list against the jobs: one it names that ran nothing, one that ran though it doesn't name it,
 # and no list at all (the selector didn't run).
-full_jobs | jobs_response 9101 > "$fixtures/jobs-9101.json"
-coverage_case 9101 1 ,build,selfhost,
+full_jobs no-auxiliary | jobs_response 9101 > "$fixtures/jobs-9101.json"
+coverage_case 9101 1 ,build,
 expect_line "$work/coverage.log" $'auxiliary\tbuild\tcalled\tmissing\t0' 'a called auxiliary workflow that ran nothing'
+full_jobs | jobs_response 9101 > "$fixtures/jobs-9101.json"
 coverage_case 9101 1 ,
-expect_line "$work/coverage.log" $'auxiliary\tselfhost\tnot called\tran although it doesn\'t apply\t5' 'an auxiliary workflow the selector did not name'
+expect_line "$work/coverage.log" $'auxiliary\tbuild\tnot called\tran although it doesn\'t apply\t4' 'an auxiliary workflow the selector did not name'
 coverage_case 9101 1 ''
 expect_line "$work/coverage.log" $'auxiliary\t\tnot the selector\'s list' 'no selector list'
 # A shard beyond the row's count, or a row whose shards disagree.
@@ -670,15 +677,15 @@ test ! -s "$work/coverage-9104/coverage-facts.tsv" || fail 'an empty page stream
 
 # Removing the failed independent build.sh locale job used to pass: the drawn regressions verdict and every other
 # required verdict survive. Its declared count now exposes the missing job, and no partial facts can qualify.
-full_jobs | jq '.jobs += [
+full_jobs no-auxiliary | jq '.jobs += [
     {name: "Auxiliary (build.yml) / Fresh, incremental, failed and switched builds (Clang 23, native) / Vector row verdict (regressions)", status: "completed", conclusion: "success"},
     {name: "Auxiliary (build.yml) / build.sh\u0027s now() under decimal points other than a period", status: "completed", conclusion: "failure"}]' |
     jobs_response 9105 > "$work/coverage-failed.json"
 cp "$work/coverage-failed.json" "$fixtures/jobs-9105.json"
-coverage_case 9105 1 ,build,selfhost,
+coverage_case 9105 1 ,build,
 expect_line "$work/coverage.log" $'auxiliary\tbuild\tcalled\ta job did not succeed\t2' 'the complete listing exposes the failed auxiliary job'
 jq '.jobs |= .[:-1]' "$work/coverage-failed.json" > "$fixtures/jobs-9105.json"
-coverage_case 9105 1 ,build,selfhost,
+coverage_case 9105 1 ,build,
 expect_match "$work/coverage.log" 'incomplete or inconsistent nightly job pages' 'the omitted failed job cannot pass as a complete candidate'
 test ! -s "$work/coverage-9105/coverage-facts.tsv" || fail 'a truncated listing emitted qualifying facts'
 test "$(grep -c 'actions/runs/9105/jobs' "$fixtures/calls.log")" -eq 2 || fail 'an inconsistent listing is asked for again'
@@ -976,8 +983,8 @@ done
 
 : > "$GITHUB_OUTPUT"
 RECORD_REPOSITORY=1421805693 RECORD_RUN=41 RECORD_ATTEMPT=1 RECORD_EVENT=workflow_dispatch RECORD_DISPATCH_PURPOSE=backlog \
-    RECORD_REQUEST=20261104.9.1.admit RECORD_MODE=on RECORD_CODE=true RECORD_MEASURE=,lexer, \
-    CHANGES_OUTPUTS='{"code":"true","checker":"true","zen5":"false","measure":",lexer,"}' RECORD_CHANGES_RESULT=success \
+    RECORD_REQUEST=20261104.9.1.admit RECORD_MODE=on RECORD_CODE=true RECORD_MEASURE=,link, \
+    CHANGES_OUTPUTS='{"code":"true","baselines":"true","foreign":"false","measure":",link,"}' RECORD_CHANGES_RESULT=success \
     RECORD_EVIDENCE_RESULT=success RECORD_SCOPE=plain RECORD_HOSTED=reused RECORD_HOSTED_SOURCE=40 RECORD_NATIVE_EVIDENCE=smoke RECORD_NATIVE_SOURCE=40 RECORD_HARDWARE=admit \
     RECORD_HARDWARE_REASON=admitted RECORD_TEST_RESULT=skipped RECORD_FUZZ_RESULT=skipped RECORD_BENCHMARK_RESULT=success \
     RECORD_WINDOW=open RECORD_NATIVE=passed RECORD_HOST=9700X/6.17/0xb40/gcc-15/glibc_2.42/sw-0123456789abcdef \
@@ -985,12 +992,13 @@ RECORD_REPOSITORY=1421805693 RECORD_RUN=41 RECORD_ATTEMPT=1 RECORD_EVENT=workflo
 expect_line "$GITHUB_OUTPUT" 'outcome=complete' 'a backlog run that measured is complete'
 expect_line "$work/record-job/record.tsv" $'native_evidence\tsmoke' 'a smoke run identifies its native inventory'
 expect_line "$work/record-job/record.tsv" $'native_source\t40' 'a smoke run cites the full hosted source'
-expect_line "$work/record-job/record.tsv" $'gates\tchecker' 'the record names the selector'"'"'s true outputs'
+expect_line "$work/record-job/record.tsv" $'gates\tbaselines' 'the record names the selector'"'"'s true outputs'
+expect_line "$work/record-job/record.tsv" $'corpus\t-' 'the record names no frozen corpus'
 # A merge-queue candidate's record (#1430), in a checkout of GitHub's merge: its base, and its pull request's head as
 # the merge's second parent. It passes through the aggregate alone.
 candidate="$work/candidate"
 git init -q -b main "$candidate"
-for file in .github/workflows/9700x.yml tools/ci/changes.c tools/ci/correctness.tests tools/ci/setup-benchpress.sh tools/ci/fetch-corpus.sh; do
+for file in .github/workflows/9700x.yml tools/ci/changes.c tools/ci/correctness.tests tools/ci/setup-benchpress.sh; do
     mkdir -p "$candidate/$(dirname "$file")"
     cp "$file" "$candidate/$file"
 done
@@ -1553,15 +1561,15 @@ printf '{"artifacts":[{"id":99011,"name":"coverage-record-2","expired":false}]}\
 full_jobs | jq '
     .jobs |= map(if .name == "Native tests and benchmarks on Benchpress (Ryzen 7 9700X)" then .conclusion="success" else . end) |
     .jobs += [{name:"Prepare native campaign on Benchpress (Ryzen 7 9700X)",status:"completed",conclusion:"success"}] |
-    .jobs += ["machine","object","frontend","paired","checker-compare","compiler","backend","programs","vectors","helpers"] | .jobs as $mixed |
+    .jobs += ["machine","object","backend"] | .jobs as $mixed |
     .jobs=[$mixed[] | if type == "string" then {name:("Native measurement block ("+.+")"),status:"completed",conclusion:"success"} else . end] |
     .jobs |= to_entries | .jobs |= map(.value + {id:(1000+.key),run_id:9901,run_attempt:1}) |
-    .jobs += [.jobs[] | select(.name == "Native measurement block (helpers)" or .name == "Native tests and benchmarks on Benchpress (Ryzen 7 9700X)") | .id+=1000 | .run_attempt=2] |
+    .jobs += [.jobs[] | select(.name == "Native measurement block (backend)" or .name == "Native tests and benchmarks on Benchpress (Ryzen 7 9700X)") | .id+=1000 | .run_attempt=2] |
     .total_count=(.jobs|length)' > "$work/campaign-jobs.json"
 for result in complete latest-failed duplicate foreign missing-conclusion wrong-name wrong-status wrong-conclusion inexact-id missing-count; do
     case "$result" in
         complete) cp "$work/campaign-jobs.json" "$fixtures/jobs-9901.json" ;;
-        latest-failed) jq '(.jobs[] | select(.run_attempt == 2 and .name == "Native measurement block (helpers)").conclusion)="failure"' "$work/campaign-jobs.json" > "$fixtures/jobs-9901.json" ;;
+        latest-failed) jq '(.jobs[] | select(.run_attempt == 2 and .name == "Native measurement block (backend)").conclusion)="failure"' "$work/campaign-jobs.json" > "$fixtures/jobs-9901.json" ;;
         duplicate) jq '.jobs += [.jobs[-1] | .id=9999] | .total_count=(.jobs|length)' "$work/campaign-jobs.json" > "$fixtures/jobs-9901.json" ;;
         foreign) jq '.jobs[-1].run_id=42' "$work/campaign-jobs.json" > "$fixtures/jobs-9901.json" ;;
         missing-conclusion) jq 'del(.jobs[0].conclusion)' "$work/campaign-jobs.json" > "$fixtures/jobs-9901.json" ;;

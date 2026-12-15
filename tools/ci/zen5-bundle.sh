@@ -193,37 +193,9 @@ snapshot_sysroot()
     test -f "$destination/usr/lib/gcc/$triple/$version/libgcc.a"
 }
 
-snapshot_oracle()
-{
-    local oracle=$1 destination=$2 listing path name loader=''
-    mkdir -p "$destination/bin" "$destination/lib" "$destination/licenses"
-    cp -- "$oracle" "$destination/bin/oracle"
-    listing=$(ldd "$oracle")
-    ! grep -q 'not found' <<< "$listing" || die "oracle runtime closure is incomplete"
-    printf '%s\n' "$listing" > "$destination/libraries.txt"
-    while IFS= read -r path; do
-        [ -f "$path" ] || die "missing oracle library $path"
-        name=${path##*/}
-        if [ -f "$destination/lib/$name" ]; then
-            cmp -s -- "$path" "$destination/lib/$name" || die "ambiguous runtime name $name"
-        else
-            cp -L -- "$path" "$destination/lib/$name"
-        fi
-        case "$name" in ld-linux-x86-64.so.2) loader=$path ;; esac
-        # Retain the package's distribution notices beside every system library copied into the handoff.
-        package=$(dpkg-query -S "$(realpath "$path")" 2>/dev/null | sed -n '1s/: \/.*//p' || true)
-        if [ -n "$package" ] && [ -d "/usr/share/doc/${package%%:*}" ]; then
-            normalize "/usr/share/doc/${package%%:*}" "$destination/licenses/${package%%:*}"
-        fi
-    done < <(awk '/=> \// { print $3 } /^[[:space:]]*\// { print $1 }' <<< "$listing" | LC_ALL=C sort -u)
-    [ -n "$loader" ] || die "oracle has no known x86-64 ELF interpreter"
-    cp -L -- "$loader" "$destination/bin/loader"
-    chmod 0755 "$destination/bin/oracle" "$destination/bin/loader"
-}
-
 snapshot_revision()
 {
-    local source=$1 side=$2 destination=$3 placements=$4 binary tree shift
+    local source=$1 side=$2 destination=$3 binary tree
     mkdir -p "$destination/$side/build"
     git -C "$source" archive --format=tar HEAD | tar -xf - -C "$destination/$side"
     test -z "$(find "$destination/$side" ! -type f ! -type d -print -quit)" || die "source archive has non-regular resources"
@@ -249,11 +221,7 @@ snapshot_revision()
     ! grep -Eq -- '^-march=native$|^-mtune=native$' "$destination/records/$side-flags" || die "native host flags are not transferable"
     clang --target=x86_64-unknown-linux-gnu --sysroot="$BUSTER_SYSROOT" --gcc-toolchain="$BUSTER_GCC_TOOLCHAIN" \
         -march=znver5 -dM -E -x c /dev/null | LC_ALL=C sort > "$destination/records/$side-target"
-    clang --target=x86_64-unknown-linux-gnu --sysroot="$BUSTER_SYSROOT" --gcc-toolchain="$BUSTER_GCC_TOOLCHAIN" \
-        -march=znver5 -fwrapv -funsigned-char -dM -E -x c /dev/null > "$destination/$side/build/predefines.h"
-    local -a targets=(compiler)
-    if [ "$placements" != none ]; then targets+=(shifts); fi
-    ninja -C "$tree" -f build-Release.ninja -t commands "${targets[@]}" > "$destination/records/$side-link-inputs"
+    ninja -C "$tree" -f build-Release.ninja -t commands compiler > "$destination/records/$side-link-inputs"
     grep -Fq -- "--sysroot=$BUSTER_SYSROOT" "$destination/records/$side-link-inputs" || die "$side has no recorded sysroot link"
     # Generated IR, split maps, linker scripts, object inputs and build-time probes are identified too. They are
     # not runtime resources, so retain their complete content inventory instead of transporting the build tree.
@@ -262,17 +230,6 @@ snapshot_revision()
     cp -- "$tree/CMakeCache.txt" "$destination/records/$side-cmake-cache"
     (cd "$source" && ./build.sh print-sources) | tr '\0' '\n' > "$destination/records/$side-sources"
     git -C "$source" rev-parse HEAD 'HEAD^{tree}' > "$destination/records/$side-source"
-    if [ "$placements" != none ]; then
-        mkdir "$destination/$side/build/placements"
-        shifts=(0 16 32 48)
-        if [ "$placements" = legacy ]; then shifts=(0 1088 2112 3136); fi
-        placement_side=head
-        if [ "$side" = base ]; then placement_side=main; fi
-        for shift in "${shifts[@]}"; do
-            cp -- "$build_directory/$placement_side/compiler-$shift" "$destination/$side/build/placements/compiler-$shift"
-            chmod 0755 "$destination/$side/build/placements/compiler-$shift"
-        done
-    fi
 }
 
 pack()
@@ -304,17 +261,11 @@ pack()
 
 prepare()
 {
-    local output=$1 base=$2 checker=$3 tier1=$4 bundle head head_tree base_tree=none hosted version build_tools
-    local toolchain_digest sysroot_digest placements=none started=$SECONDS build_started build_seconds
+    local output=$1 base=$2 bundle head head_tree base_tree=none hosted version build_tools
+    local toolchain_digest sysroot_digest started=$SECONDS build_started build_seconds
     : "${RUNNER_TEMP:?}" "${GITHUB_RUN_ID:?}" "${GITHUB_RUN_ATTEMPT:?}" "${GITHUB_REPOSITORY_ID:?}" "${GITHUB_SHA:?}"
     [[ "$GITHUB_REPOSITORY_ID" == 1421805693 && "$GITHUB_RUN_ID" =~ ^[1-9][0-9]*$ && "$GITHUB_RUN_ATTEMPT" =~ ^[1-9][0-9]*$ ]] || die 'invalid producer identity'
     [[ "$base" == none || "$base" =~ ^[0-9a-f]{40}$ ]] || die 'base must be a full commit or none'
-    case "$checker:$tier1" in true:true|true:false|false:true|false:false) ;; *) die 'selectors must be explicit booleans' ;; esac
-    if [ "$base" = none ]; then
-        [ "$checker:$tier1" = false:false ] || die 'a comparison needs its base'
-    else
-        [ "$checker:$tier1" != false:false ] || die 'unused base requested'
-    fi
     cd -- "$source_root"
     git diff --quiet HEAD -- || die 'producer source differs from its commit'
     head=$(git rev-parse HEAD)
@@ -347,15 +298,15 @@ prepare()
     snapshot_sysroot "$bundle/sysroot" "$bundle/records"
     toolchain_digest=$(tree_hash "$bundle/toolchain")
     sysroot_digest=$(tree_hash "$bundle/sysroot")
-    export BUSTER_HOST_ARCH=znver5 BUSTER_DEBUG_INFO=0 BUSTER_LINKER=lld BUSTER_BAKE=0 BUSTER_PGO=0
+    export BUSTER_HOST_ARCH=znver5 BUSTER_DEBUG_INFO=0 BUSTER_LINKER=lld BUSTER_BAKE=0
     export BUSTER_TOOLCHAIN=path BUSTER_SYSROOT="$bundle/sysroot" BUSTER_GCC_TOOLCHAIN="$bundle/sysroot/usr"
-    export BUSTER_SANITIZER='' BUSTER_BUILD_DEFINES='' BUSTER_FUZZ_AVAILABLE=0 BUSTER_FUZZ_ENTRY='' BUSTER_SELF_BUILT='' BUSTER_SELF_COMPILER=''
-    export BUSTER_PGO_TRAIN='' BUSTER_PGO_CORPUS='' BUSTER_CLANG_TIMING=off BUSTER_PARALLEL_CODEGEN=auto BUSTER_RELEASE_PARTS=0
+    export BUSTER_SANITIZER='' BUSTER_BUILD_DEFINES='' BUSTER_FUZZ_AVAILABLE=0 BUSTER_FUZZ_ENTRY=''
+    export BUSTER_CLANG_TIMING=off BUSTER_PARALLEL_CODEGEN=auto BUSTER_RELEASE_PARTS=0
     build_started=$SECONDS
-    # Reuse the existing supervisor, base worktree and placement selection. Only table baking remains host-specific.
+    # Reuse the existing supervisor and base worktree. Only table baking remains host-specific.
     local status=0
     run env GITHUB_ENV="$work/build.env" GITHUB_OUTPUT="$work/build.output" GITHUB_EVENT_NAME=workflow_dispatch \
-        AB_CHECKER="$checker" AB_TIER1="$tier1" AB_BASE_SHA="${base/none/}" PAIRED_BASE="${base/none/}" \
+        AB_BASE_SHA="${base/none/}" PAIRED_BASE="${base/none/}" \
         bash "$root/tools/ci/build-benchmarks.sh" --source-root "$source_root" || status=$?
     if [ -f "$work/build.output" ]; then build_directory=$(sed -n 's/^directory=//p' "$work/build.output"); fi
     [ "$status" -eq 0 ] || return "$status"
@@ -364,41 +315,22 @@ prepare()
     if [ "$base" != none ]; then
         git -C "$build_directory/base" diff --quiet HEAD -- && [ "$(git -C "$build_directory/base" rev-parse HEAD)" = "$base" ] || die 'base source changed while it was built'
     fi
-    placements=$(sed -n 's/^BUSTER_CHECKER_PLACEMENTS=//p' "$work/build.env")
-    snapshot_revision "$source_root" head "$bundle" "$placements"
-    if [ "$base" != none ]; then snapshot_revision "$build_directory/base" base "$bundle" "$placements"; fi
-    snapshot_oracle "$build_directory/preprocessor-pragma-oracle" "$bundle/oracle"
-    run bash "$root/tools/ci/fetch-corpus.sh" "$bundle/corpus"
-    run bash "$root/tools/ci/fetch-c-testsuite.sh" "$bundle/inputs/c-testsuite"
-    run bash "$root/tools/ci/fetch-sqlite.sh" "$bundle/inputs/sqlite"
-    run bash "$root/tools/ci/fetch-raddebugger.sh" "$bundle/inputs/raddebugger"
-    # Existing reviewed harness pins; no new harness revision is admitted by this transport.
+    snapshot_revision "$source_root" head "$bundle"
+    if [ "$base" != none ]; then snapshot_revision "$build_directory/base" base "$bundle"; fi
+    # The existing reviewed harness pin; no new harness revision is admitted by this transport.
     local harness=a00d16e47b6f1090b8a0424ab0dd8cb4e6016713
-    local tier1_harness=818cfbbc0be238da287c16d8e2a91fd7275cf228
-    local program_harness=72f97e966723f5ef22318144344dee9619e603a3
-    local program_directory=docs/measurements/generated-programs-2039-2026-12-02
     mkdir -p "$bundle/harness"
     run env BUSTER_CI_OFFLINE=0 bash "$root/tools/ci/fetch-performance.sh" "$harness" docs/measurements/x86-lengths-2026-10-23 "$work/lengths"
     normalize "$work/lengths/docs/measurements/x86-lengths-2026-10-23" "$bundle/harness/lengths"
     printf '%s\n' "$harness" > "$bundle/harness/REVISION"
-    run env BUSTER_CI_OFFLINE=0 bash "$root/tools/ci/fetch-performance.sh" "$tier1_harness" docs/measurements/tier1-reciprocal-141-2026-11-01/9700x/lua "$work/tier1"
-    normalize "$work/tier1/docs/measurements/tier1-reciprocal-141-2026-11-01/9700x/lua" "$bundle/harness/tier1"
-    printf '%s\n' "$tier1_harness" > "$bundle/harness/tier1/REVISION"
-    run env BUSTER_CI_OFFLINE=0 bash "$root/tools/ci/fetch-performance.sh" "$program_harness" "$program_directory" "$work/program-quality"
-    normalize "$work/program-quality/$program_directory" "$bundle/harness/program-quality/$program_directory"
-    printf '%s\n' "$program_harness" > "$bundle/harness/program-quality/REVISION"
-    for source in c-testsuite sqlite raddebugger; do
-        git -C "$bundle/inputs/$source" rev-parse HEAD > "$bundle/inputs/$source.REVISION"
-        rm -rf -- "$bundle/inputs/$source/.git"
-    done
     [ "$(tree_hash "$bundle/toolchain")" = "$toolchain_digest" ] || die 'toolchain changed during preparation'
     [ "$(tree_hash "$bundle/sysroot")" = "$sysroot_digest" ] || die 'sysroot changed during preparation'
     {
-        printf 'format\tbuster-zen5-bundle-v1\nrepository\t%s\nrun\t%s\nattempt\t%s\n' "$GITHUB_REPOSITORY_ID" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
-        printf 'head\t%s\nhead_tree\t%s\nbase\t%s\nbase_tree\t%s\nplacements\t%s\n' "$head" "$head_tree" "$base" "$base_tree" "$placements"
+        printf 'format\tbuster-zen5-bundle-v2\nrepository\t%s\nrun\t%s\nattempt\t%s\n' "$GITHUB_REPOSITORY_ID" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+        printf 'head\t%s\nhead_tree\t%s\nbase\t%s\nbase_tree\t%s\n' "$head" "$head_tree" "$base" "$base_tree"
         printf 'target\tznver5\nconfig\tRelease\nbake\tdeferred\n'
         printf 'toolchain\t%s\nsysroot\t%s\nharness\t%s\n' "$toolchain_digest" "$sysroot_digest" "$harness"
-        printf 'recipe\t%s\ncorpus\t%s\n' "$(hash "$root/tools/ci/zen5-bundle.sh")" '391e729af6587355050881752558e790299cfe638c7dc7803bd028a8535ebcbd'
+        printf 'recipe\t%s\n' "$(hash "$root/tools/ci/zen5-bundle.sh")"
     } > "$work/identity.tsv"
     {
         printf 'hosted_preparation_seconds\t%s\nhosted_build_seconds\t%s\n' "$((SECONDS-started))" "$build_seconds"
@@ -515,12 +447,6 @@ install_bundle()
         esac
         [ "$(field "$download/identity.tsv" "$key")" = "$expected" ] || die "bundle $key does not match the admitted request"
     done
-    if [ -n "${BUSTER_BUNDLE_CHECKER:-}" ]; then
-        case "$BUSTER_BUNDLE_CHECKER:$(field "$download/identity.tsv" placements)" in
-            true:checker|true:legacy|false:none) ;;
-            *) die 'bundle placements do not match the admitted request' ;;
-        esac
-    fi
     helper verify-identity "$download/identity.tsv"
     tar_bytes=$(LC_ALL=C zstd -lv -- "$download/bundle.tar.zst" 2> "$work/zstd-size.log" |
         sed -nE 's/^Decompressed Size: .* \(([0-9]+) B\)$/\1/p') || {
@@ -564,11 +490,10 @@ install_bundle()
 
 activate_verified()
 {
-    local bundle=$1 head_root=$2 builds=$3 started=$SECONDS side revision placement path target offset baking_started baking_seconds
-    local -a variants=(compiler) sides=(head) shifts=()
-    local base placements
+    local bundle=$1 head_root=$2 builds=$3 started=$SECONDS side revision path target baking_started baking_seconds
+    local -a sides=(head)
+    local base
     base=$(field "$bundle/identity.tsv" base)
-    placements=$(field "$bundle/identity.tsv" placements)
     local ownership
     ownership=$(head -n 1 "$bundle/records/head-ownership")
     [ "$ownership" = passed ] || die 'head build-tree ownership did not pass'
@@ -576,23 +501,13 @@ activate_verified()
         ownership=$(head -n 1 "$bundle/records/base-ownership")
         [ "$ownership" = passed ] || die 'base build-tree ownership did not pass'
     fi
-    test -f "$bundle/inputs/raddebugger/src/raddbg/raddbg_main.c" && test -f "$bundle/inputs/raddebugger.REVISION" ||
-        die 'missing prepared RAD Debugger resources'
-    test -f "$bundle/harness/program-quality/docs/measurements/generated-programs-2039-2026-12-02/capture.c" ||
-        die 'missing prepared generated-program harness'
-    case "$placements" in
-        none) ;;
-        checker) shifts=(0 16 32 48) ;;
-        legacy) shifts=(0 1088 2112 3136) ;;
-    esac
-    for offset in "${shifts[@]}"; do variants+=("placements/compiler-$offset"); done
     [ "$(git -C "$head_root" rev-parse HEAD 'HEAD^{tree}')" = "$(field "$bundle/identity.tsv" head)"$'\n'"$(field "$bundle/identity.tsv" head_tree)" ] ||
         die 'runtime checkout differs from the verified head'
     git -C "$head_root" diff --quiet HEAD -- || die 'runtime checkout is modified'
     local head_bytes runtime_bytes
-    local -a resources=("$bundle/oracle" "$bundle/corpus" "$bundle/harness")
+    local -a resources=("$bundle/harness")
     if [ "$base" != none ]; then resources+=("$bundle/base"); fi
-    head_bytes=$(du -s -B1 -- "$bundle/head/build" "$bundle/inputs" | awk '{ total += $1 } END { printf "%.0f\n", total }')
+    head_bytes=$(du -s -B1 -- "$bundle/head/build" | awk '{ total += $1 } END { printf "%.0f\n", total }')
     runtime_bytes=$(du -s -B1 -- "${resources[@]}" | awk '{ total += $1 } END { printf "%.0f\n", total }')
     check_staging_space "$head_root" "$head_bytes" "$(dirname -- "$builds")" "$runtime_bytes"
     mkdir -- "$builds"
@@ -600,7 +515,7 @@ activate_verified()
         sides+=(base)
         git -C "$head_root" cat-file -e "$base^{commit}" 2>/dev/null ||
             run git -C "$head_root" fetch --no-tags --no-recurse-submodules --depth=1 origin "$base"
-        # Only the Git metadata is needed here. The verified producer supplies the base's source and headers.
+        # Only the Git metadata is needed here. The verified producer supplies the base's source.
         run git -C "$head_root" worktree add --quiet --detach --no-checkout "$builds/base" "$base"
         cp -a -- "$bundle/base/." "$builds/base/"
         git -C "$builds/base" reset --quiet --mixed "$base"
@@ -620,43 +535,22 @@ activate_verified()
         revision=$head_root
         if [ "$side" = base ]; then revision="$builds/base"; fi
         mkdir -p -- "$revision/build"
-        cp -- "$bundle/$side/build/predefines.h" "$revision/build/predefines.h"
-        for path in "${variants[@]}"; do
-            target="$revision/build/$path"
-            mkdir -p -- "$(dirname -- "$target")"
-            run timeout --kill-after=5s 30s "$work/build-budget" single \
-                env BUSTER_EXIT_HELPER=0 "$bundle/$side/build/$path" bake-tables "$target.baked"
-            chmod 0755 "$target.baked"
-            mv -T -- "$target.baked" "$target"
-            run timeout --kill-after=5s 30s "$work/build-budget" single env BUSTER_EXIT_HELPER=0 taskset -c 2 "$target" test-baked-tables
-        done
-        if [ "$placements" != none ]; then
-            placement=head
-            if [ "$side" = base ]; then placement=main; fi
-            ln -s -- "$revision/build/placements" "$builds/$placement"
-        fi
+        path=compiler
+        target="$revision/build/$path"
+        run timeout --kill-after=5s 30s "$work/build-budget" single \
+            env BUSTER_EXIT_HELPER=0 "$bundle/$side/build/$path" bake-tables "$target.baked"
+        chmod 0755 "$target.baked"
+        mv -T -- "$target.baked" "$target"
+        run timeout --kill-after=5s 30s "$work/build-budget" single env BUSTER_EXIT_HELPER=0 taskset -c 2 "$target" test-baked-tables
     done
     baking_seconds=$((SECONDS-baking_started))
-    cp -a -- "$bundle/oracle" "$bundle/corpus" "$bundle/harness" "$builds/"
-    run bash "$root/tools/ci/zen5-qualify.sh" oracle "$builds/oracle" "$builds/evidence"
-    cat > "$builds/preprocessor-pragma-oracle" <<'ORACLE'
-#!/usr/bin/env bash
-set -euo pipefail
-oracle=$(dirname -- "$(realpath -- "$0")")/oracle
-exec env -i "PATH=$PATH" LC_ALL=C "$oracle/bin/loader" --inhibit-cache --library-path "$oracle/lib" "$oracle/bin/oracle" "$@"
-ORACLE
-    chmod 0755 "$builds/preprocessor-pragma-oracle"
-    run timeout --kill-after=5s 30s "$work/build-budget" single "$builds/preprocessor-pragma-oracle" --version
-    for path in c-testsuite sqlite raddebugger; do
-        cp -a -- "$bundle/inputs/$path" "$head_root/build/$path"
-    done
+    cp -a -- "$bundle/harness" "$builds/"
     printf 'activation_seconds\t%s\nbaking_and_table_checks_seconds\t%s\n' "$((SECONDS-started))" "$baking_seconds" > "$builds/evidence/activation.tsv"
     cat -- "$bundle/records/preparation.tsv" "$bundle.verification.tsv" "$builds/evidence/activation.tsv"
     # Bind the derived binaries and runtime resources, including the independent archive and identity receipts.
     {
         find "$builds" -name .git -prune -o -type f -print0
-        for path in "${variants[@]}" predefines.h; do printf '%s\0' "$head_root/build/$path"; done
-        find "$head_root/build/c-testsuite" "$head_root/build/sqlite" "$head_root/build/raddebugger" -type f -print0
+        printf '%s\0' "$head_root/build/compiler"
     } | LC_ALL=C sort -z | xargs -0 -r sha256sum -- > "$work/runtime.sha256"
     mv -T -- "$work/runtime.sha256" "$builds/runtime.sha256"
     local runtime_digest
@@ -667,16 +561,14 @@ ORACLE
     if [ -n "${GITHUB_ENV:-}" ]; then
         {
             printf 'BUSTER_COMPILER=%s/build/compiler\n' "$head_root"
-            printf 'BUSTER_BENCHMARK_BUILDS=%s\nBUSTER_PPF_PRAGMA_ORACLE=%s/preprocessor-pragma-oracle\n' "$builds" "$builds"
-            printf 'BUSTER_CHECKER_PLACEMENTS=%s\n' "$placements"
-            printf 'BUSTER_CORPUS=%s/corpus\nBUSTER_BUNDLE_RUNTIME_DIGEST=%s\n' "$builds" "$runtime_digest"
+            printf 'BUSTER_BENCHMARK_BUILDS=%s\nBUSTER_BUNDLE_RUNTIME_DIGEST=%s\n' "$builds" "$runtime_digest"
         } >> "$GITHUB_ENV"
     fi
 }
 
 case "${1:-}" in
     sysroot) [ "$#" -eq 3 ]; work=$(mktemp -d "${RUNNER_TEMP:-/tmp}/zen5-sysroot.XXXXXXXX"); snapshot_sysroot "$2" "$3" ;;
-    prepare) [ "$#" -eq 5 ] || [ "$#" -eq 6 ]; source_root=$(realpath "${6:-$root}"); prepare "$2" "$3" "$4" "$5" ;;
+    prepare) [ "$#" -eq 3 ] || [ "$#" -eq 4 ]; source_root=$(realpath "${4:-$root}"); prepare "$2" "$3" ;;
     pack) [ "$#" -eq 4 ]; pack "$2" "$3" "$4" ;;
     download) [ "$#" -eq 3 ]; download_bundle "$2" "$3" ;;
     install) [ "$#" -eq 5 ]; install_bundle "$2" "$3" "$4" "$5" ;;
@@ -686,5 +578,5 @@ case "${1:-}" in
         [[ "$3" =~ ^[0-9a-f]{64}$ && "$(hash "$2/runtime.sha256")" == "$3" ]] || die 'runtime manifest differs from the successful installation'
         sha256sum --check --status "$2/runtime.sha256" || die 'installed runtime changed or is incomplete'
         ;;
-    *) echo 'usage: zen5-bundle.sh sysroot ROOT RECORD | prepare OUTPUT BASE|none CHECKER TIER1 [SOURCE_ROOT] | pack ROOT IDENTITY OUTPUT | download NAME OUTPUT | install DOWNLOAD DIGEST IDENTITY_DIGEST OUTPUT | install-runtime DOWNLOAD DIGEST IDENTITY_DIGEST OUTPUT HEAD_ROOT BUILDS | verify-runtime BUILDS DIGEST' >&2; exit 2 ;;
+    *) echo 'usage: zen5-bundle.sh sysroot ROOT RECORD | prepare OUTPUT BASE|none [SOURCE_ROOT] | pack ROOT IDENTITY OUTPUT | download NAME OUTPUT | install DOWNLOAD DIGEST IDENTITY_DIGEST OUTPUT | install-runtime DOWNLOAD DIGEST IDENTITY_DIGEST OUTPUT HEAD_ROOT BUILDS | verify-runtime BUILDS DIGEST' >&2; exit 2 ;;
 esac

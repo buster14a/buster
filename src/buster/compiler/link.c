@@ -578,6 +578,10 @@ struct LinkFixups
     // Relative to the field, or with BUSTER_LINK_FIXUP_WIDE, the index of the addend in wide_addends.
     int32_t* addend;
     uint8_t* kind;
+    // The ELF relocation type this fixup was imported from (import.c), or 0 for a synthesized one: --emit-relocs
+    // writes this type back, which the kind alone cannot recover (the GOTPCRELX family's prefixes). Cleared by
+    // link_add_fixup, so a reused slot never inherits a rolled-back fixup's type.
+    uint32_t* elf_type;
     uint32_t count;
     uint32_t capacity;
     // The side table, with room for wide_capacity addends, entry 0 among them, of which wide_count are in use.
@@ -1233,9 +1237,9 @@ static uint32_t link_add_names(Link* link, const uint8_t* const* names, const ui
 #define BUSTER_LINK_ATOM_COLUMNS 12
 #define BUSTER_LINK_SYMBOL_BYTES (sizeof(NameId) + sizeof(AtomId) + 2 * sizeof(uint64_t) + 2 * sizeof(uint8_t) + 2 * sizeof(uint32_t) + sizeof(uint16_t) + sizeof(uint32_t))
 #define BUSTER_LINK_SYMBOL_COLUMNS 10
-#define BUSTER_LINK_FIXUP_BYTES (sizeof(uint32_t) + sizeof(SymbolId) + sizeof(int32_t) + sizeof(uint8_t))
-#define BUSTER_LINK_FIXUP_COLUMNS 4
-_Static_assert(BUSTER_LINK_FIXUP_BYTES == 13, "a fixup is 13 bytes");
+#define BUSTER_LINK_FIXUP_BYTES (sizeof(uint32_t) + sizeof(SymbolId) + sizeof(int32_t) + sizeof(uint8_t) + sizeof(uint32_t))
+#define BUSTER_LINK_FIXUP_COLUMNS 5
+_Static_assert(BUSTER_LINK_FIXUP_BYTES == 17, "a fixup is 17 bytes");
 
 static uint64_t link_capacity_bytes(LinkCapacity capacity)
 {
@@ -1278,6 +1282,7 @@ static bool link_reserve_fixups(Link* link, Arena* arena, uint32_t fixups, uint3
         link->fixups.target = link_push_column(arena, fixup_slots, sizeof(*link->fixups.target), &fits);
         link->fixups.addend = link_push_column(arena, fixup_slots, sizeof(*link->fixups.addend), &fits);
         link->fixups.kind = link_push_column(arena, fixup_slots, sizeof(*link->fixups.kind), &fits);
+        link->fixups.elf_type = link_push_column(arena, fixup_slots, sizeof(*link->fixups.elf_type), &fits);
         link->fixups.wide_addends = link_push_column(arena, wide_slots, sizeof(*link->fixups.wide_addends), &fits);
         if (fits)
         {
@@ -1342,6 +1347,7 @@ static bool link_initialize_deferred(Link* link, Arena* arena, Arena* name_arena
             result.fixups.target = link_push_column(arena, fixups, sizeof(*result.fixups.target), &fits);
             result.fixups.addend = link_push_column(arena, fixups, sizeof(*result.fixups.addend), &fits);
             result.fixups.kind = link_push_column(arena, fixups, sizeof(*result.fixups.kind), &fits);
+            result.fixups.elf_type = link_push_column(arena, fixups, sizeof(*result.fixups.elf_type), &fits);
             result.fixups.wide_addends = link_push_column(arena, wide_addends, sizeof(*result.fixups.wide_addends), &fits);
         }
         result.priorities.atom = link_push_column(arena, priorities, sizeof(*result.priorities.atom), &fits);
@@ -1727,6 +1733,10 @@ static FixupId link_add_fixup(Link* link, AtomId atom, uint32_t offset, uint8_t 
         fixups->offset[result] = offset;
         fixups->target[result] = target;
         fixups->kind[result] = kind;
+        if (fixups->elf_type != 0)
+        {
+            fixups->elf_type[result] = 0;
+        }
         fixups->addend[result] = (int32_t)addend;
         if (wide)
         {

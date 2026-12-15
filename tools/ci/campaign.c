@@ -484,9 +484,7 @@ static bool campaign_load(const char* path, Campaign* campaign)
     valid = valid && campaign_number(json, 0, "version", &version) && version == 1 &&
         campaign_field(json, 0, "request", campaign->request, sizeof(campaign->request)) && campaign_hex(campaign->request, 64) &&
         campaign_field(json, 0, "source", identity, sizeof(identity)) && campaign_hex(identity, 40) &&
-        campaign_field(json, 0, "base", identity, sizeof(identity)) && (identity[0] == 0 || campaign_hex(identity, 40)) &&
         campaign_field(json, 0, "harness", identity, sizeof(identity)) && campaign_hex(identity, 64) &&
-        campaign_field(json, 0, "corpus", identity, sizeof(identity)) && campaign_hex(identity, 64) &&
         campaign_field(json, 0, "config", identity, sizeof(identity)) && campaign_hex(identity, 64) &&
         campaign_number(json, 0, "campaign_seconds", &campaign->seconds) && campaign->seconds > 0 && campaign->seconds <= BUSTER_CAMPAIGN_SECONDS;
     uint32_t inputs = perf_json_find(json, 0, "inputs");

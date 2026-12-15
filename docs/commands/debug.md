@@ -27,5 +27,6 @@ requirements. [Command index](README.md).
   (`DebugFunction.prologue_end`); a unit's rows may name files of their own
   (`DebugUnit.row_files`, #2541: an expanded callee's from another file), which
   the line program follows by `DW_LNS_set_file`, test-debug's digest and decoder
-  covering a change at every place of a vector group; `streaming.c` makes a unit per 256 functions
-  as they compile.
+  covering a change at every place of a vector group (`streaming.c`, which made
+  a unit per 256 functions as they compiled, went with the C compile path in
+  #5156).

@@ -1,1 +1,0 @@
-int f(a)int a;{return a;}unsigned long g(void){return sizeof(f((int*)0));}

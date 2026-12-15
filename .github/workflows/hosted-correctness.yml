@@ -31,14 +31,6 @@ on:
         type: string
         required: false
         default: ''
-      compare-sqlite:
-        description: Compare the frozen sqlite3.c object against the tested PR or merge-queue candidate's first parent
-        type: boolean
-        default: false
-      sqlite-stable:
-        description: Require byte-identical sqlite3.c objects for diagnostic-only changes
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -54,9 +46,8 @@ env:
   # build.sh calls (check-call-graph) configure and build in the checkout's tree.
   BUSTER_DEBUG_INFO: '0'
   # The benchmark units leave every row's executable, as they always left a sanitizer build's (#2639): nothing these rows
-  # run calls their commands (BUSTER_OMIT_BENCHMARKS, #4617; docs/commands/build.md, "Develop"). benchmark-lexer's
-  # unit stays for "Confirm the vector kernels run on this CPU", and test-preprocessor and test-executable take the
-  # others' stand-ins. A plain row's builder compiles 23 units fewer, and the SQLite comparison's base build too.
+  # run calls their commands (BUSTER_OMIT_BENCHMARKS, #4617; docs/commands/build.md, "Develop"), and "Confirm the vector
+  # kernels run on this CPU" runs a test, test-x86-encoder.
   BUSTER_OMIT_BENCHMARKS: '1'
   # The prepared offline inputs' handoff, which a feedback record names so that its replay prefers them (#1427).
   BUSTER_FEEDBACK_HOSTED_TOOLS: ${{ inputs.hosted-tools }}
@@ -73,25 +64,6 @@ env:
   BUSTER_VECTOR_ITEMS: 'm1 m2 m3 m4 t1 t2 t3 t4 a1 a2 a3 a4 n1 n2 n3 n4'
 
 jobs:
-  # SQLite's whole Tcl test suite (#146): every script of its `full` permutation, through testfixture built by clang -O0,
-  # Tier 0 and --tier1 from the compiler it builds (test-sqlite-testfixture; docs/commands/c-testsuite.md). Every
-  # row, pull requests' too, runs the inventory's pinned subset; this job runs on the nightly and dispatched runs alone,
-  # beside the native plain row's items, with its runner's 4 CPUs to itself. It builds the compiler for its runner's CPU,
-  # so it draws an AVX-512 runner as the row's items do (drawn.yml's `sqlite-full` row, which holds its steps; #2924).
-  # Main's pushes skip it (#2334): it took 27 to 41 of a push run's 96 to 112 runner-minutes, at 25 to 37 pushes an
-  # hour. Merge-queue candidates (#1430), which replace those pushes' runs, skip it for the same reason; the nightly
-  # snapshot's daily run keeps it. Its name must not end like a shard's (tools/ci/nightly.c).
-  sqlite-full:
-    name: SQLite's full Tcl suite by both tiers against clang's (Clang 23, ${{ inputs.host_arch }}, ${{ inputs.sanitizer }})
-    if: ${{ !cancelled() && inputs.host_arch == 'native' && inputs.sanitizer == 'none' && github.event_name != 'pull_request' && github.event_name != 'push' && github.event_name != 'merge_group' }}
-    permissions:
-      contents: read
-      actions: read
-    uses: ./.github/workflows/drawn.yml
-    with:
-      row: sqlite-full
-      hosted-tools: ${{ inputs.hosted-tools }}
-
   # The vector row (#2033; docs/ci.md, "The vector row"): the explicit vector target's build, which only CPUs with
   # every feature of host_isa.h's predicate run, and whose configurations' shards (4 each) are one pool of items rather
   # than jobs. A draw starts generic candidates, each of which probes its own runner's CPU and publishes its verdict.
@@ -201,18 +173,10 @@ jobs:
           test "${BUSTER_VECTOR_ITEM:0:1}" = "${BUSTER_SANITIZER:0:1}"
           test "${BUSTER_VECTOR_ITEM:1}" = "$BUSTER_SHARD"
           linker=lld
-          differential=''
           if [ "$BUSTER_SANITIZER" = none ]; then
               linker=auto
           fi
-          # The native plain row alone also runs each of the converted commands' in-process and served runs as a child,
-          # and fails on a difference (--differential, #2071; the owner's choice on 2026-11-23): it runs on every
-          # merge-queue candidate, nightly run and full dispatch. The vector row's plain configuration, a pull request's
-          # row and the merge queue pool's, runs them in-process and served alone, as the sanitizer configurations do.
-          if [ "$BUSTER_SANITIZER" = none ] && [ "$BUSTER_HOST_ARCH" = native ]; then
-              differential=1
-          fi
-          printf 'BUSTER_LINKER=%s\nBUSTER_DRIVER_DIFFERENTIAL=%s\n' "$linker" "$differential" >> "$GITHUB_ENV"
+          printf 'BUSTER_LINKER=%s\n' "$linker" >> "$GITHUB_ENV"
           printf 'Item %s: %s, shard %s of %s; it %s the configuration'"'"'s compiler.\n' "$BUSTER_VECTOR_ITEM" "$BUSTER_SANITIZER" \
               "$BUSTER_SHARD" "$BUSTER_VECTOR_SHARDS" "$([ "$BUSTER_VECTOR_BUILDER" = 1 ] && echo builds || echo installs)"
 
@@ -221,9 +185,6 @@ jobs:
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           ref: ${{ github.sha }}
-          # The first parent too, for the two steps that build the change's base: the checker's SQLite comparison (plain
-          # shard 2) and the compile's count (the vector row's plain shard 4).
-          fetch-depth: ${{ ((inputs.compare-sqlite && env.BUSTER_VECTOR_ITEM == 'n2') || (inputs.host_arch == 'vector' && env.BUSTER_VECTOR_ITEM == 'n4' && (github.event_name == 'pull_request' || github.event_name == 'merge_group'))) && 2 || 1 }}
           persist-credentials: false
 
       - name: Restore verified hosted release inputs
@@ -250,13 +211,6 @@ jobs:
         run: |
           bash tools/ci/sanitizers.sh configure "$RUNNER_TEMP/sanitizer-reports"
           bash tools/ci/sanitizers.sh probe "$RUNNER_TEMP/sanitizer-probes"
-
-      - name: Fetch and verify frozen corpus inputs
-        if: env.BUSTER_SHARD != ''
-        run: |
-          corpus="$RUNNER_TEMP/preprocessor-391e729af658"
-          bash tools/ci/fetch-corpus.sh "$corpus"
-          printf 'BUSTER_CORPUS=%s\n' "$corpus" >> "$GITHUB_ENV"
 
       - name: Report host CPU and selected compiler path
         if: env.BUSTER_SHARD != ''
@@ -289,47 +243,6 @@ jobs:
           printf 'Configuration: %s, linker %s\n' "$BUSTER_SANITIZER" "$BUSTER_LINKER"
           test "$BUSTER_LINKER" = "$([ "$BUSTER_SANITIZER" = none ] && echo auto || echo lld)"
 
-      # Build the tested merge's first parent on plain shard 2 while shard 1 builds the merge.
-      # The event's base SHA can lag behind the base GitHub used to create the merge commit.
-      - name: Build the tested merge's base for the SQLite object comparison
-        if: inputs.compare-sqlite && inputs.host_arch == 'vector' && env.BUSTER_VECTOR_ITEM == 'n2'
-        run: |
-          if ! base="$(git rev-parse --verify 'HEAD^1^{commit}')" ||
-             ! git rev-parse --verify 'HEAD^2^{commit}' >/dev/null; then
-            printf '%s\n' '::error::The SQLite comparison needs both parents of the checked-out merge.'
-            exit 1
-          fi
-          printf 'SQLite comparison base %s (first parent of %s)\n' "$base" "$(git rev-parse HEAD)"
-          git worktree add --detach "$RUNNER_TEMP/sqlite-base" "$base"
-          cd "$RUNNER_TEMP/sqlite-base"
-          ./build.sh --config Release --jobs "$(nproc)"
-
-      # The compile's count against its base's (#2850; docs/commands/ci.md, "The compile's count before the merge"), on
-      # the vector row's plain shard 4 while shard 1 builds the product, so that it costs the row no time: the change
-      # and its first parent, each built with clang's -fprofile-instr-generate at -O0, compile the frozen sqlite3.c, and
-      # the sums of their raw profiles' counters are compared (tools/ci/compile-count.sh). A change that moves the count
-      # by more than half a percent, above or below, states its move in a file of its own in tools/ci/compile-count/,
-      # so that two changes that state moves don't conflict, or fails here. No hardware counter is read, so any runner
-      # the draw qualified takes it; the base is counted on the same runner, so that main's drift fails no change.
-      # Advisory (continue-on-error) until its hosted runs have shown the specification's predictions: its runs within
-      # 0.05% of each other, and the step under 12 minutes. Its own limit is the specification's refutation line and
-      # more: a compile that never ends must not hold the item to the job's two hours.
-      - name: Count the compile against its base's
-        if: inputs.host_arch == 'vector' && env.BUSTER_VECTOR_ITEM == 'n4' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
-        continue-on-error: true
-        timeout-minutes: 25
-        run: |
-          # Nothing to count where the change leaves alone the compiler's sources, its build, the count's own files, the
-          # toolchain that instruments both sides (whose raw profile the reader reads by its version), the corpus's
-          # fetch and this workflow.
-          if git diff --quiet HEAD^1 HEAD -- src cmake CMakeLists.txt build.sh tools/ci/compile-count.c tools/ci/compile-count.sh tools/ci/compile-count \
-              tools/ci/hosted-tools.lock tools/ci/session-toolchain.sh tools/ci/setup-hosted.sh tools/ci/fetch-corpus.sh .github/workflows/hosted-correctness.yml; then
-              echo "The change touches nothing the count reads."
-              exit 0
-          fi
-          git worktree add --detach "$RUNNER_TEMP/count-base" HEAD^1
-          bash tools/ci/compile-count.sh check "$RUNNER_TEMP/count-base" "$GITHUB_WORKSPACE" "$BUSTER_CORPUS" "$RUNNER_TEMP/compile-count"
-
       # A merge group's vector configurations, the plain one's builder too (#4617), and a pull request's plain row, which
       # reads the passing queue runs' objects and publishes none. Every item sets the launcher, which the product's
       # identity covers; item 1 of each restores (tools/ci/parent-objects.sh).
@@ -338,56 +251,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash tools/ci/parent-objects.sh setup
-
-      - name: Build the sanitizer checker's native object
-        id: checker-build
-        if: github.event_name == 'merge_group' && github.run_attempt == '1' && inputs.host_arch == 'vector' && (env.BUSTER_VECTOR_ITEM == 'm2' || env.BUSTER_VECTOR_ITEM == 'a2')
-        run: bash tools/ci/hosted-product.sh checker-build
-
-      # Item 2's native checker is an optional speedup helper (item 1 builds locally after 30 s if none is available),
-      # so an upload or download outage must not stall or fail either shard. Digest and identity verification stays fatal
-      # whenever an artifact is downloaded.
-      - name: Publish the same-attempt sanitizer checker object
-        if: steps.checker-build.outputs.digest != ''
-        continue-on-error: true
-        timeout-minutes: 3
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: sanitizer-checker-${{ env.BUSTER_SANITIZER }}-O${{ inputs.optimization }}-${{ github.run_attempt }}-${{ steps.checker-build.outputs.digest }}
-          path: ${{ runner.temp }}/sanitizer-checker/
-          compression-level: 1
-          if-no-files-found: error
-          retention-days: 1
-
-      - name: Build the other sanitizer link inputs and the owner's instrumented checker IR
-        id: checker-inputs
-        if: github.event_name == 'merge_group' && github.run_attempt == '1' && inputs.host_arch == 'vector' && (env.BUSTER_VECTOR_ITEM == 'm1' || env.BUSTER_VECTOR_ITEM == 'a1')
-        run: bash tools/ci/hosted-product.sh checker-inputs
-
-      - name: Look for the same-attempt sanitizer checker
-        id: checker
-        if: steps.checker-inputs.outputs.ready == 'true'
-        uses: ./.github/actions/vector-runtime
-        env:
-          CHECKER_TREE: ${{ steps.checker-inputs.outputs.tree }}
-        with:
-          script: bash tools/ci/vector-draw.sh checker-product "$CHECKER_TREE"
-
-      - name: Download the sanitizer checker object
-        id: checker-download
-        if: steps.checker.outputs.name != ''
-        continue-on-error: true
-        timeout-minutes: 3
-        uses: ./.github/actions/download-artifact-retry
-        with:
-          name: ${{ steps.checker.outputs.name }}
-          path: ${{ runner.temp }}/sanitizer-checker
-
-      - name: Compare checker toolchains, build graphs and instrumented IR
-        if: steps.checker.outputs.name != '' && steps.checker-download.outcome == 'success'
-        env:
-          CHECKER_DIGEST: ${{ steps.checker.outputs.digest }}
-        run: bash tools/ci/hosted-product.sh checker-select "$RUNNER_TEMP/sanitizer-checker" "$CHECKER_DIGEST"
 
       # A vector configuration's product (#2032): its item 1's holder builds it, on a CPU whose probe qualified (the
       # build runs the executable), and publishes it in this run alone, by a name that holds its attempt and its
@@ -422,20 +285,7 @@ jobs:
           DIGEST: ${{ steps.product.outputs.digest }}
         run: bash tools/ci/hosted-product.sh install "$RUNNER_TEMP/vector-product-download" "$DIGEST"
 
-      - name: Compare the tested merge's frozen sqlite3.c object against its base
-        if: inputs.compare-sqlite && inputs.host_arch == 'vector' && env.BUSTER_VECTOR_ITEM == 'n2'
-        env:
-          SQLITE_EXPECT_STABLE: ${{ inputs.sqlite-stable }}
-        run: |
-          sqlite="$BUSTER_CORPUS/sqlite"
-          options=(-c -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_THREADSAFE=0 -DSQLITE_ENABLE_MEMSYS5 -DSQLITE_ENABLE_RTREE "-I$sqlite" "$sqlite/sqlite3.c")
-          # The base asks for the tape path (--tape), which a plain -c takes by default since #3820, so that the switch
-          # compares its own path's objects; after it, --tape asks a plain -c for nothing more.
-          "$RUNNER_TEMP/sqlite-base/build/compiler" --tape "${options[@]}" -o "$RUNNER_TEMP/base-sqlite.o"
-          "$BUSTER_COMPILER" "${options[@]}" -o "$RUNNER_TEMP/pr-sqlite.o"
-          bash tools/ci/compare-sqlite-objects.sh "$RUNNER_TEMP/base-sqlite.o" "$RUNNER_TEMP/pr-sqlite.o" "$SQLITE_EXPECT_STABLE"
-
-      - name: Build the external Clang pragma oracle, the clang server and the compiler
+      - name: Build the compiler
         # A native row's shard builds its own, for the CPU it runs on; so does a vector configuration's item 1, on a CPU
         # its probe qualified, for the configuration's items: the build runs the executable (the post-link step's
         # baked tables, #590). tools/ci/feedback.sh records its log, revision, CPU and flags, and a replay script (#1427).
@@ -502,34 +352,16 @@ jobs:
 
       - name: Confirm the vector kernels run on this CPU
         # The item's evidence that its executable runs the vector path here (#2033): host_isa.h takes the build's target
-        # (which configuring requires; #2924), and a benchmark's plain run lexes the encoder's 592 KB on this CPU by the
-        # lexer's vector kernels, every byte of it (no part needs the scalar lexer), and checks the tokens against the
-        # scalar twin's.
+        # (which configuring requires; #2924), and test-x86-encoder runs the AVX-512 encoder on this CPU against its
+        # semantic checks, which must pass (tools/ci/vector-kernels.sh).
         if: env.BUSTER_SHARD != ''
-        run: bash tools/ci/vector-kernels.sh src/buster/compiler/x86_64_encoder.c "$RUNNER_TEMP/vector-draw"
+        run: bash tools/ci/vector-kernels.sh "$RUNNER_TEMP/vector-draw"
 
-      - name: Prove that vector mismatches and tail failures reject an assigned item
+      # A stand-in compiler whose kernels' test fails or crashes must leave the item without kernels evidence, which the
+      # verdict then fails (tests/ci/vector-seeds.sh, through the real vector-kernels.sh and vector-draw.sh verdict).
+      - name: Prove that a failing or crashing kernel run rejects an assigned item
         if: inputs.host_arch == 'vector' && env.BUSTER_VECTOR_ITEM == 'n1'
         run: bash tests/ci/vector-seeds.sh
-
-      - name: Check out the generated-program capture fixtures
-        if: inputs.performance != 'false' && env.BUSTER_SHARD == '1'
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
-        with:
-          repository: buster14a/buster-performance
-          ref: 72f97e966723f5ef22318144344dee9619e603a3 # Exact #2039 capture and fixtures.
-          path: build/program-quality-evidence
-          sparse-checkout: docs/measurements/generated-programs-2039-2026-12-02
-          persist-credentials: false
-
-      - name: Test generated-program capture failure and layout handling
-        if: inputs.performance != 'false' && env.BUSTER_SHARD == '1'
-        run: bash tools/ci/program-quality.sh fixtures build/program-quality-evidence
-
-      - name: Verify the generated-program forced-helper control
-        if: inputs.performance != 'false' && inputs.host_arch == 'vector' && env.BUSTER_VECTOR_ITEM == 'n1'
-        timeout-minutes: 3
-        run: bash tools/ci/program-quality.sh check-helper build/program-quality-evidence "$BUSTER_COMPILER"
 
       - name: Check out reviewed first-party performance fixtures and acceptance harnesses
         # With the qualification below, on the daily and dispatched runs and on pull requests that change the readers
@@ -559,7 +391,6 @@ jobs:
           build/performance/bmf --self-test
           build/performance/paired --self-test
           build/performance/build-work --self-test
-          build/performance/programs --self-test
           clang -std=c17 -D_GNU_SOURCE -O2 -g -Wall -Wextra -Werror \
             -I tools/performance "$reader_harness/validate.c" -o build/performance/test-first-party
           build/performance/test-first-party "$reader_fixture" "$reader_root" \
@@ -590,96 +421,32 @@ jobs:
             "$pages_index" build/performance/pages-check-2 2026-10-25T13:19:28Z
           diff -rq build/performance/pages-check-1 build/performance/pages-check-2
 
-      - name: Write clang's predefines for the compiler's flags
-        # For the steps that preprocess the compiler's own translation units: --predefines supplies the macro effects of
-        # flags such as -funsigned-char.
-        if: env.BUSTER_SHARD != ''
-        run: |
-          mapfile -d '' -t host_flags < <(./build.sh print-host-flags)
-          test "${#host_flags[@]}" -gt 0
-          clang -dM -E "${host_flags[@]}" -fwrapv -funsigned-char -x c /dev/null > build/predefines.h
-
-      - name: Parse the compiler source
-        # Preserve this parser smoke test explicitly now that the default C command performs semantic checking.
-        # Default C checking and object emission have their own external-oracle tests below.
-        if: env.BUSTER_SHARD == '1'
-        run: |
-          mapfile -d '' -t host_flags < <(./build.sh print-host-flags)
-          test "${#host_flags[@]}" -gt 0
-          "$BUSTER_COMPILER" parse -fsyntax-only "${host_flags[@]}" -Isrc -fwrapv -funsigned-char --predefines build/predefines.h -DBUSTER_COMPLETE_DRIVER=1 src/buster/compiler/main.c
-
-      - name: Fetch c-testsuite at its pinned commit
-        # #145's programs, at the commit tests/c-testsuite/subset.txt was declared for: a shallow fetch of that one commit,
-        # whose hash fixes the files, without git's sample hooks. The test list below compiles and runs them. It comes
-        # from the mirror in the run's offline inputs, with no network (#2275), as the 9700X's comes from its private
-        # cache: Git's pack protocol checks it again (fetch-c-testsuite.sh).
-        if: env.BUSTER_SHARD != ''
-        run: bash tools/ci/fetch-c-testsuite.sh build/c-testsuite
-
-      - name: Fetch SQLite's sources at their pinned commit
-        # #146: SQLite 3.53.2's tree, whose amalgamation and shell are the frozen corpus's, for its tests (test-sqlite in
-        # the test list): a shallow fetch of that one commit, whose hash fixes the files, from the run's offline inputs
-        # as c-testsuite's above (fetch-sqlite.sh).
-        if: env.BUSTER_SHARD != ''
-        run: bash tools/ci/fetch-sqlite.sh build/sqlite
-
-      - name: Fetch the RAD Debugger's sources at their pinned commit
-        # #3880: the correctness inventory builds this tree with clang, both tiers and the tape path. Fetch its pinned
-        # commit from the run's offline inputs (fetch-raddebugger.sh).
-        if: env.BUSTER_SHARD != ''
-        run: bash tools/ci/fetch-raddebugger.sh build/raddebugger
-
-      - name: Check constrained arenas and command diagnostics
-        # On the native plain row's shard 1, as on the x86-64 row's before #2924. Valgrind (the harness's --valgrind,
-        # Callgrind) runs no AVX-512 code, so it ran the scalar host's compiler alone, and is gone with it.
+      - name: Check constrained arenas
+        # On the native plain row's shard 1: tests/arena/resources.c's reservation and commit contracts (#802), first
+        # under refused reservations in limited children, then (--strict) under the strict overcommit policy, where
+        # pooled arenas mustn't keep their commits. Valgrind (Callgrind) runs no AVX-512 code, so it ran the scalar
+        # host's compiler alone, and is gone with it (#2924).
         if: inputs.host_arch == 'native' && env.BUSTER_SANITIZER == 'none' && env.BUSTER_SHARD == '1'
         run: |
           clang -std=c17 -march=native -O2 -Isrc -fwrapv -funsigned-char -fno-strict-aliasing -Wall -Wextra -Werror -Wno-unused-function tests/arena/resources.c -o "$RUNNER_TEMP/memory-resources" -pthread
-          mkdir -p "$RUNNER_TEMP/memory-limited" "$RUNNER_TEMP/memory-strict"
-          "$RUNNER_TEMP/memory-resources" "$BUSTER_COMPILER" "$RUNNER_TEMP/memory-limited"
+          "$RUNNER_TEMP/memory-resources"
           # Only this disposable hosted VM changes policy; restore all three knobs before the ordinary test suite.
           old_mode=$(cat /proc/sys/vm/overcommit_memory)
           old_kbytes=$(cat /proc/sys/vm/overcommit_kbytes)
           old_ratio=$(cat /proc/sys/vm/overcommit_ratio)
           trap 'sudo sysctl -q -w vm.overcommit_memory="$old_mode"; if [ "$old_kbytes" = 0 ]; then sudo sysctl -q -w vm.overcommit_ratio="$old_ratio"; else sudo sysctl -q -w vm.overcommit_kbytes="$old_kbytes"; fi' EXIT
           # A fixed CommitLimit admits overcommit_kbytes on its own; subtracting SwapTotal left the headroom at the
-          # mercy of the runner's swapfile size, so the last commands' commits could find almost none.
+          # mercy of the runner's swapfile size, so the last commits could find almost none.
           budget=$(awk '/^Committed_AS:/ {used=$2} END {printf "%.0f\n", used + 4*1024*1024}' /proc/meminfo)
           sudo sysctl -q -w vm.overcommit_kbytes="$budget" vm.overcommit_memory=2
-          "$RUNNER_TEMP/memory-resources" "$BUSTER_COMPILER" "$RUNNER_TEMP/memory-strict" --strict
-
-      - name: Preserve memory admission diagnostics
-        if: ${{ always() && inputs.host_arch == 'native' && env.BUSTER_SANITIZER == 'none' && env.BUSTER_SHARD == '1' }}
-        continue-on-error: true
-        timeout-minutes: 3
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: memory-admission-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/memory-*/
-          if-no-files-found: ignore
-          retention-days: 7
-
-      # Each plain item's first result, at the start of its own run (#1427; docs/commands/ci.md, "Early hosted feedback
-      # and reproductions"): the fixed driver corpus (tests/ci/feedback/) through the item's compiler, in seconds. It
-      # never qualifies anything: the item's suite runs the corpus's heading in its deal as well. A pull request's or a
-      # merge-queue candidate's item stops here when it fails, as its suite would at its first failure; other runs report
-      # every command, and their suites run the heading.
-      - name: Early hosted feedback (not qualification)
-        if: env.BUSTER_SHARD != '' && env.BUSTER_SANITIZER == 'none' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
-        run: bash tools/ci/feedback.sh run "$RUNNER_TEMP/feedback-early" smoke --jobs "$(nproc)" --timeout 120 --fail-fast
-
-      # Once a plain row, on its shard 1: the corpus fails on a compiler broken in each area it promises (its mutants in
-      # tests/ci/feedback.sh, a few seconds).
-      - name: Check that the early corpus detects a regression in each promised area
-        if: env.BUSTER_SHARD == '1' && env.BUSTER_SANITIZER == 'none' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
-        run: bash tests/ci/feedback.sh --compiler "$BUSTER_COMPILER"
+          "$RUNNER_TEMP/memory-resources" --strict
 
       - name: Run correctness tests within the hosted CPU budget
         if: env.BUSTER_SHARD != ''
         run: |
           timeout=600
-          # The driver's in-process checks run the whole compiler per fixture; with a detector they take tens of
-          # minutes each, so the command limit leaves room for one on a loaded runner (the job's limit is longer still).
+          # A detector makes the commands several times slower, so the command limit leaves room for the slowest on a
+          # loaded runner (the job's limit is longer still).
           if [ "$BUSTER_SANITIZER" != none ]; then timeout=7200; fi
           # This row's shard of the inventory: the runner deals the commands to the row's shards by the row's own costs
           # (tools/ci/costs/ROW.costs, which tools/ci/costs.c generates from the rows' logs), simulating each shard's
@@ -705,7 +472,7 @@ jobs:
               find "$oracle" -mindepth 1 -type d -empty -delete
           fi
 
-      # The item's feedback records (its build's, its early result's and its suite's): each with result.tsv, which tells a
+      # The item's feedback records (its build's and its suite's): each with result.tsv, which tells a
       # product failure from an infrastructure failure and an incomplete run, and reproduce.sh, which replays it from a
       # clean checkout of its revision on a CPU that passes the vector probe (tools/ci/feedback.sh replay).
       - name: Preserve exact feedback records and reproductions
@@ -719,62 +486,6 @@ jobs:
           overwrite: false
           if-no-files-found: warn
           retention-days: 14
-
-      - name: Preserve failed source SSA comparison inputs
-        if: ${{ failure() && env.BUSTER_SHARD != '' }}
-        continue-on-error: true
-        timeout-minutes: 3
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ssa-source-${{ inputs.host_arch }}-${{ env.BUSTER_SANITIZER }}-O${{ inputs.optimization }}-shard${{ env.BUSTER_SHARD }}-${{ github.run_attempt }}
-          path: |
-            /tmp/ssa-source-*/**/*.c
-            /tmp/ssa-source-*/**/*.log
-            /tmp/ssa-source-*/**/*.out
-            /tmp/ssa-source-*/**/output
-            ${{ runner.temp }}/ssa-source-*/**/*.c
-            ${{ runner.temp }}/ssa-source-*/**/*.log
-            ${{ runner.temp }}/ssa-source-*/**/*.out
-            ${{ runner.temp }}/ssa-source-*/**/output
-          if-no-files-found: ignore
-          retention-days: 14
-
-      - name: Preserve failed Tier 1 code-size objects and reports
-        if: ${{ failure() && env.BUSTER_SHARD != '' }}
-        continue-on-error: true
-        timeout-minutes: 3
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: tier1-code-size-${{ inputs.host_arch }}-${{ env.BUSTER_SANITIZER }}-O${{ inputs.optimization }}-shard${{ env.BUSTER_SHARD }}-${{ github.run_attempt }}
-          path: |
-            /tmp/tmp.*/measure-tier1-programs-*/size-*.o
-            /tmp/tmp.*/measure-tier1-programs-*/*.txt
-            /tmp/buster-c-testsuite-*/**/*.o
-            /tmp/buster-c-testsuite-*/**/object-compile.txt
-            /tmp/buster-c-testsuite-*/**/object-clang.txt
-            ${{ runner.temp }}/tmp.*/measure-tier1-programs-*/size-*.o
-            ${{ runner.temp }}/tmp.*/measure-tier1-programs-*/*.txt
-            ${{ runner.temp }}/buster-c-testsuite-*/**/*.o
-            ${{ runner.temp }}/buster-c-testsuite-*/**/object-compile.txt
-            ${{ runner.temp }}/buster-c-testsuite-*/**/object-clang.txt
-          if-no-files-found: ignore
-          retention-days: 14
-
-      - name: Compile main.c alone under TSan or MSan
-        # The parallel list's main.c -c heading leaves its two compiles to this step under TSan and MSan: they peak
-        # at 10.2 GiB and 6.6 GiB, too much beside the suite but within the runner alone. docs/ci.md records the
-        # measurements and the coverage boundary.
-        if: ${{ success() && (env.BUSTER_SANITIZER == 'thread' || env.BUSTER_SANITIZER == 'memory') && env.BUSTER_SHARD == '1' }}
-        run: |
-          set -euo pipefail
-          unset CPATH C_INCLUDE_PATH
-          mapfile -d '' -t flags < <(env -u BUSTER_SANITIZER -u BUSTER_SANITIZER_OPTIMIZATION -u BUSTER_FUZZ_AVAILABLE -u BUSTER_FUZZ_ENTRY \
-            BUSTER_HOST_ARCH=znver5 BUSTER_DEBUG_INFO=0 ./build.sh print-compile-flags --config Release)
-          test "${#flags[@]}" -gt 0
-          objects=$(mktemp -d)
-          "$BUSTER_COMPILER" --lanes 1 --verify -c "${flags[@]}" -o "$objects/selected.o" -DBUSTER_COMPLETE_DRIVER=1 src/buster/compiler/main.c
-          "$BUSTER_COMPILER" --lanes 1 --verify --lower-all -c "${flags[@]}" -o "$objects/all.o" -DBUSTER_COMPLETE_DRIVER=1 src/buster/compiler/main.c
-          rm -r "$objects"
 
       - name: Reject sanitizer reports even from expected-failure subprocesses
         if: ${{ !cancelled() && env.BUSTER_SHARD != '' && env.BUSTER_SANITIZER != 'none' }}

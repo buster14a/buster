@@ -212,6 +212,8 @@
 #define BUSTER_EXECUTABLE_BASE 0x400000ull
 #define BUSTER_EXECUTABLE_PAGE_BYTES 4096ull
 #define BUSTER_EXECUTABLE_PAGE_LOG2 12
+// The largest atom alignment the layout buckets (#5029): 2 MiB, past a page's 4096.
+#define BUSTER_EXECUTABLE_MAX_ALIGNMENT_LOG2 21
 // The image's end, as an address: every image offset and PC-relative value fits in int32 below it.
 #define BUSTER_EXECUTABLE_MAX_ADDRESS (1ull << 31)
 // The image's largest end, as an address. A zero-fill atom may extend the image past the 32-bit reference reach above,
@@ -257,6 +259,9 @@ typedef enum ExecutableSection
     EXECUTABLE_SECTION_INTERP,
     EXECUTABLE_SECTION_ABI_NOTE,
     EXECUTABLE_SECTION_BUILD_ID,
+    // The merged .note.gnu.property (#5024): the writer's own bytes (ExecutableOptions.gnu_property), 8-aligned,
+    // after the build ID's note and before the note buckets, with a PT_GNU_PROPERTY segment of its own.
+    EXECUTABLE_SECTION_GNU_PROPERTY,
     EXECUTABLE_SECTION_NOTE,
     EXECUTABLE_SECTION_DYNSYM = EXECUTABLE_SECTION_NOTE + BUSTER_EXECUTABLE_PAGE_LOG2 + 1,
     EXECUTABLE_SECTION_VERSYM,
@@ -308,6 +313,40 @@ typedef enum ExecutableSection
     EXECUTABLE_SECTION_DEBUG_GNU_PUBTYPES,
     EXECUTABLE_SECTION_SYMTAB,
     EXECUTABLE_SECTION_STRTAB,
+    // --emit-relocs' sections, after the tables: one per section that can carry an imported relocation, in the
+    // order below (alloc sections first, then the DWARF kinds in theirs), present only when it has entries
+    // (executable_impl.c builds them; the scripted writer refuses --emit-relocs).
+    EXECUTABLE_SECTION_RELA_RODATA,
+    EXECUTABLE_SECTION_RELA_EH_FRAME,
+    EXECUTABLE_SECTION_RELA_TEXT,
+    EXECUTABLE_SECTION_RELA_INIT,
+    EXECUTABLE_SECTION_RELA_FINI,
+    EXECUTABLE_SECTION_RELA_TDATA,
+    EXECUTABLE_SECTION_RELA_INIT_ARRAY,
+    EXECUTABLE_SECTION_RELA_FINI_ARRAY,
+    EXECUTABLE_SECTION_RELA_DATA_RELRO,
+    EXECUTABLE_SECTION_RELA_DATA,
+    EXECUTABLE_SECTION_RELA_DEBUG_INFO,
+    EXECUTABLE_SECTION_RELA_DEBUG_ABBREV,
+    EXECUTABLE_SECTION_RELA_DEBUG_LINE,
+    EXECUTABLE_SECTION_RELA_DEBUG_ADDR,
+    EXECUTABLE_SECTION_RELA_DEBUG_RNGLISTS,
+    EXECUTABLE_SECTION_RELA_DEBUG_STR_OFFSETS,
+    EXECUTABLE_SECTION_RELA_DEBUG_STR,
+    EXECUTABLE_SECTION_RELA_DEBUG_LINE_STR,
+    EXECUTABLE_SECTION_RELA_DEBUG_LOCLISTS,
+    EXECUTABLE_SECTION_RELA_DEBUG_ARANGES,
+    EXECUTABLE_SECTION_RELA_DEBUG_RANGES,
+    EXECUTABLE_SECTION_RELA_DEBUG_LOC,
+    EXECUTABLE_SECTION_RELA_DEBUG_FRAME,
+    EXECUTABLE_SECTION_RELA_DEBUG_MACRO,
+    EXECUTABLE_SECTION_RELA_DEBUG_MACINFO,
+    EXECUTABLE_SECTION_RELA_DEBUG_NAMES,
+    EXECUTABLE_SECTION_RELA_DEBUG_TYPES,
+    EXECUTABLE_SECTION_RELA_DEBUG_PUBNAMES,
+    EXECUTABLE_SECTION_RELA_DEBUG_PUBTYPES,
+    EXECUTABLE_SECTION_RELA_DEBUG_GNU_PUBNAMES,
+    EXECUTABLE_SECTION_RELA_DEBUG_GNU_PUBTYPES,
     EXECUTABLE_SECTION_COUNT,
 } ExecutableSection;
 
@@ -531,9 +570,9 @@ typedef enum ExecutableCause
     EXECUTABLE_CAUSE_ENTRY_UNDEFINED,
     EXECUTABLE_CAUSE_ENTRY_NOT_TEXT,
     // EXECUTABLE_ERROR_UNSUPPORTED: an unknown symbol version, debug information, a symbol table, undefined __tls_get_addr
-    // called outside a TLS access, a thread-local without its empty section, a string table over 4 GB, or a
-    // __start_/__stop_-bound input section whose atoms one output section can't hold (ExecutableResult.symbol and
-    // atom).
+    // called outside a TLS access, a thread-local without its empty section, a string table over 4 GB, a
+    // __start_/__stop_-bound input section whose atoms one output section can't hold, or a relocation --emit-relocs
+    // cannot write back (ExecutableResult.symbol and atom).
     EXECUTABLE_CAUSE_UNSUPPORTED_VERSION,
     EXECUTABLE_CAUSE_UNSUPPORTED_DEBUG,
     EXECUTABLE_CAUSE_UNSUPPORTED_DEBUG_SYMBOL,
@@ -542,6 +581,7 @@ typedef enum ExecutableCause
     EXECUTABLE_CAUSE_UNSUPPORTED_TLS_SECTION,
     EXECUTABLE_CAUSE_UNSUPPORTED_STRING_TABLE,
     EXECUTABLE_CAUSE_UNSUPPORTED_BOUND,
+    EXECUTABLE_CAUSE_UNSUPPORTED_EMIT_RELOCS,
     // EXECUTABLE_ERROR_RELOCATION: a text relocation, a 32-bit absolute value that needs a load address, an
     // unrelocatable use of a dynamic symbol, address 0, an absolute symbol, or a shared library's rule.
     EXECUTABLE_CAUSE_RELOCATION_TEXT,
@@ -690,6 +730,8 @@ struct ExecutableDynamic
     // Whether `-z now` was given: DT_BIND_NOW, DF_BIND_NOW and (in a PIE) DF_1_NOW, as GNU ld writes them (#4908).
     // The writer binds eagerly in any case (no lazy PLT), so this names the policy to the loader.
     bool bind_now;
+    // Extra DT_FLAGS_1 bits from -z nodelete and kin (#5034), ORed with the PIE/NOW bits the writer owns.
+    uint32_t flags_1;
 };
 
 // What a static executable that links the C runtime (crt1.o, libc.a's members and the rest of the driver's group, which
@@ -726,6 +768,13 @@ struct ExecutableOptions
     const ExecutableSymbols* symbols;
     // A linker script's layout (linker_script.c), or null for the fixed class layout: a static executable's alone.
     const LinkerScript* script;
+    // Foreign links keep their input sections in link order (#5049): each named section's atoms are one
+    // bound run, as a __start_ reference bounds one. The direct path keeps its alignment buckets.
+    bool link_order;
+    // The merged .note.gnu.property note's bytes (#5024), or empty for none: link-foreign's conversion merges
+    // its inputs' property notes (the inputs' own sections make no atoms there) and hands the one note here;
+    // the writer emits it as its own 8-aligned section with a PT_GNU_PROPERTY segment.
+    String8 gnu_property;
     // -z max-page-size's value (0 to keep the layout's own alignment): a scripted layout's PT_LOAD alignment.
     uint64_t max_page_size;
     // --image-base's value (has_image_base): the image base, page-aligned down by the layout, instead of
@@ -746,6 +795,8 @@ struct ExecutableOptions
     bool noseparate_code;
     // --orphan-handling's: 0 unset, 1 warn/place, 2 error. Only a scripted layout places orphans.
     uint32_t orphan_handling;
+    // -z norelro (#5034): no PT_GNU_RELRO segment (the loader leaves the RELRO span writable).
+    bool no_relro;
     // -z notext: ABS64 fixups in text atoms take dynamic relocations (DT_TEXTREL) instead of a refusal.
     bool notext;
     // --no-eh-frame-hdr: no .eh_frame_hdr section (and no PT_GNU_EH_FRAME) however many FDEs there are.
@@ -779,6 +830,10 @@ struct ExecutableOptions
     struct ExecutableCapture* capture;
     // Caller guarantees every name in link->names has no interior NUL bytes within its declared length.
     bool names_nul_free;
+    // --emit-relocs: after the layout, write each kept section's imported relocations back as .rela.<name>
+    // sections rewritten against the output's symbols (executable_impl.c's script layout). Only fixups imported
+    // from other objects carry an ELF type to write; synthesized ones are skipped.
+    bool emit_relocs;
 };
 
 typedef struct ExecutableCapture ExecutableCapture;
@@ -880,7 +935,7 @@ struct ExecutableResult
 // Every lane of the calling thread's group calls it, with the same arguments, and it returns once the file is written
 // and closed, with the same value on every lane: whether it succeeded. Lane 0 fills *result; read it after the call.
 // The link must have passed link_check, and must not change while it runs.
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_DYNAMIC || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE || BUSTER_COMPLETE_DRIVER
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_DYNAMIC || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 BUSTER_LINKER_ENTRY __attribute__((unused)) bool executable_write(Link* link, const ExecutableOptions* options, ExecutableResult* result);
 #else
 __attribute__((unused)) bool executable_write(Link* link, const ExecutableOptions* options, ExecutableResult* result);
@@ -1997,6 +2052,7 @@ static const char* const executable_section_names[EXECUTABLE_SECTION_COUNT] = {
     [EXECUTABLE_SECTION_INTERP] = ".interp",
     [EXECUTABLE_SECTION_ABI_NOTE] = ".note.ABI-tag",
     [EXECUTABLE_SECTION_BUILD_ID] = ".note.gnu.build-id",
+    [EXECUTABLE_SECTION_GNU_PROPERTY] = ".note.gnu.property",
     // A placeholder: a note section takes its atoms' input section's name (ExecutableLayout.note_names).
     [EXECUTABLE_SECTION_NOTE ... EXECUTABLE_SECTION_DYNSYM - 1] = ".note",
     [EXECUTABLE_SECTION_DYNSYM] = ".dynsym",
@@ -2048,13 +2104,44 @@ static const char* const executable_section_names[EXECUTABLE_SECTION_COUNT] = {
     [EXECUTABLE_SECTION_DEBUG_GNU_PUBTYPES] = ".debug_gnu_pubtypes",
     [EXECUTABLE_SECTION_SYMTAB] = ".symtab",
     [EXECUTABLE_SECTION_STRTAB] = ".strtab",
+    [EXECUTABLE_SECTION_RELA_RODATA] = ".rela.rodata",
+    [EXECUTABLE_SECTION_RELA_EH_FRAME] = ".rela.eh_frame",
+    [EXECUTABLE_SECTION_RELA_TEXT] = ".rela.text",
+    [EXECUTABLE_SECTION_RELA_INIT] = ".rela.init",
+    [EXECUTABLE_SECTION_RELA_FINI] = ".rela.fini",
+    [EXECUTABLE_SECTION_RELA_TDATA] = ".rela.tdata",
+    [EXECUTABLE_SECTION_RELA_INIT_ARRAY] = ".rela.init_array",
+    [EXECUTABLE_SECTION_RELA_FINI_ARRAY] = ".rela.fini_array",
+    [EXECUTABLE_SECTION_RELA_DATA_RELRO] = ".rela.data.rel.ro",
+    [EXECUTABLE_SECTION_RELA_DATA] = ".rela.data",
+    [EXECUTABLE_SECTION_RELA_DEBUG_INFO] = ".rela.debug_info",
+    [EXECUTABLE_SECTION_RELA_DEBUG_ABBREV] = ".rela.debug_abbrev",
+    [EXECUTABLE_SECTION_RELA_DEBUG_LINE] = ".rela.debug_line",
+    [EXECUTABLE_SECTION_RELA_DEBUG_ADDR] = ".rela.debug_addr",
+    [EXECUTABLE_SECTION_RELA_DEBUG_RNGLISTS] = ".rela.debug_rnglists",
+    [EXECUTABLE_SECTION_RELA_DEBUG_STR_OFFSETS] = ".rela.debug_str_offsets",
+    [EXECUTABLE_SECTION_RELA_DEBUG_STR] = ".rela.debug_str",
+    [EXECUTABLE_SECTION_RELA_DEBUG_LINE_STR] = ".rela.debug_line_str",
+    [EXECUTABLE_SECTION_RELA_DEBUG_LOCLISTS] = ".rela.debug_loclists",
+    [EXECUTABLE_SECTION_RELA_DEBUG_ARANGES] = ".rela.debug_aranges",
+    [EXECUTABLE_SECTION_RELA_DEBUG_RANGES] = ".rela.debug_ranges",
+    [EXECUTABLE_SECTION_RELA_DEBUG_LOC] = ".rela.debug_loc",
+    [EXECUTABLE_SECTION_RELA_DEBUG_FRAME] = ".rela.debug_frame",
+    [EXECUTABLE_SECTION_RELA_DEBUG_MACRO] = ".rela.debug_macro",
+    [EXECUTABLE_SECTION_RELA_DEBUG_MACINFO] = ".rela.debug_macinfo",
+    [EXECUTABLE_SECTION_RELA_DEBUG_NAMES] = ".rela.debug_names",
+    [EXECUTABLE_SECTION_RELA_DEBUG_TYPES] = ".rela.debug_types",
+    [EXECUTABLE_SECTION_RELA_DEBUG_PUBNAMES] = ".rela.debug_pubnames",
+    [EXECUTABLE_SECTION_RELA_DEBUG_PUBTYPES] = ".rela.debug_pubtypes",
+    [EXECUTABLE_SECTION_RELA_DEBUG_GNU_PUBNAMES] = ".rela.debug_gnu_pubnames",
+    [EXECUTABLE_SECTION_RELA_DEBUG_GNU_PUBTYPES] = ".rela.debug_gnu_pubtypes",
 };
 
-// .shstrtab's bytes: room for every section's name with its NUL (672 bytes with its first NUL and its own name, the 63
-// names of executable_section_names; .iplt is shorter than .plt.got, which it replaces), which test-executable checks,
-// and which executable_lay_out refuses a layout past. A note section's name is its input section's, which the rest
-// holds: a link's notes are mostly of one or two alignments, whose names then have more than 300 bytes.
-#define BUSTER_EXECUTABLE_SHSTRTAB_BYTES 1024
+// .shstrtab's bytes: room for every section's name with its NUL (the 94 names of executable_section_names with
+// --emit-relocs' slots, .iplt shorter than .plt.got which it replaces, which test-executable checks), and which
+// executable_lay_out refuses a layout past. A note section's name is its input section's, which the rest holds: a
+// link's notes are mostly of one or two alignments, whose names then have more than 300 bytes.
+#define BUSTER_EXECUTABLE_SHSTRTAB_BYTES 2048
 
 // .eh_frame_hdr's first 12 bytes: version 1; the encodings of .eh_frame's address (pc-relative sdata4), of the count
 // (udata4) and of the table's entries (datarel sdata4: from the header's start); .eh_frame's address and the count.
@@ -2146,6 +2233,6 @@ static bool executable_cie_indexable(const uint8_t* bytes, uint64_t cie, uint32_
     return valid && encoded && position <= data_end;
 }
 
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_DYNAMIC || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE || BUSTER_COMPLETE_DRIVER
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_DYNAMIC || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 #include "buster/compiler/executable_impl.c"
 #endif

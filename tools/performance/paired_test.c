@@ -225,11 +225,25 @@ static void paired_test_report(const PairPlan *plan, const char *manifest, PairS
     perf_dataset_free(&report.dataset);
 }
 
+// A process-tree plan (procbench-paired-v1's observations): four blocks of six rounds of one fixed executable pair.
 static void paired_test_process(const char *manifest)
 {
     PairPlan plan = {0};
-    bool valid = paired_plan("tools/performance/plans/compiler-portfolio-v1.json", &plan);
-    perf_expect(valid && plan.process_tree && plan.units == 4, "read the compiler portfolio plan");
+    char path[160];
+    snprintf(path, sizeof(path), "%s.process-plan", manifest);
+    FILE *file = fopen(path, "w");
+    bool valid = file != NULL;
+    if (valid)
+    {
+        fputs("{\"version\":1,\"case\":\"process-tree-fixture\",\"observation\":\"procbench-paired-v1\",\"unit\":\"block\","
+              "\"layouts\":[\"fixed-executable-pair\"],\"sessions\":1,\"rounds\":24,\"rounds_per_block\":6,\"copies\":1,\"warmups\":1,"
+              "\"metrics\":[{\"name\":\"settled_ms\",\"role\":\"primary\",\"budget_ppm\":30000},"
+              "{\"name\":\"tree_cpu_ms\",\"role\":\"diagnostic\",\"budget_ppm\":30000},"
+              "{\"name\":\"driver_peak_kib\",\"role\":\"diagnostic\",\"budget_ppm\":30000}]}", file);
+        valid = fclose(file) == 0 && paired_plan(path, &plan);
+    }
+    unlink(path);
+    perf_expect(valid && plan.process_tree && plan.units == 4, "read a process-tree plan");
     if (valid)
     {
         PairFixture fixture = {.base = 1, .head = 2, .ratio = 1, .control = 1, .status = "complete"};

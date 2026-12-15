@@ -290,69 +290,6 @@ static bool x86_target_test_pages(void)
     return passed;
 }
 
-static bool x86_target_test_preprocessor(const char* directory)
-{
-    static const char* const profiles[] = { "x86-64", "x86-64-v2", "x86-64-v3", "x86-64-v4", "znver5", "native" };
-    bool passed = pp_test_predefines(directory);
-    for (uint32_t p = 0; p < sizeof(profiles) / sizeof(profiles[0]); p += 1)
-    {
-        X86Target target;
-        passed &= x86_target_parse(profiles[p], strlen(profiles[p]), &target);
-        char source[4096];
-        char expected[4096];
-        char options[128];
-        uint32_t source_length = 0;
-        uint32_t expected_length = 0;
-        for (uint32_t i = 0; i < sizeof(x86_target_builtins) / sizeof(x86_target_builtins[0]); i += 1)
-        {
-            const char* name = x86_target_builtins[i].name;
-            source_length += (uint32_t)sprintf(source + source_length, "__has_builtin(%s)\n", name);
-            expected_length += (uint32_t)sprintf(expected + expected_length, "%d\n", x86_target_has_builtin(&target, (const uint8_t*)name, (uint32_t)strlen(name)));
-        }
-        snprintf(options, sizeof(options), "-march=%s", profiles[p]);
-        const PPTestCase test = {
-            .name = profiles[p],
-            .source = source,
-            .standard = "gnu17",
-            .expected = expected,
-            .options = options,
-        };
-        passed &= pp_test_case(&test, directory, true);
-    }
-    const PPTestCase order = {
-        .name = "last march and independent tune",
-        .source = "#ifdef __AVX2__\nwrong\n#else\nbaseline\n#endif\n",
-        .standard = "gnu17",
-        .expected = "baseline\n",
-        .options = "-march=x86-64-v4 -mtune=znver5 -march=x86-64",
-    };
-    passed &= pp_test_case(&order, directory, true);
-    // Names clang doesn't know, and an output mode buster doesn't follow (c_predefines.c takes clang's CPUs and -m switches).
-    static const char* const invalid[] = { "-march=", "-march=x86-64-v5", "-march=znver9", "-mtune=invalid", "-m32" };
-    for (uint32_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i += 1)
-    {
-        Arena arena = arena_reserve(1ull << 20);
-        PPOptions options;
-        const char* input;
-        const char* output;
-        bool markers;
-        char* arguments[] = { (char*)invalid[i], "/dev/null" };
-        passed &= !pp_parse_options(2, arguments, &options, &arena, &input, &output, &markers);
-        arena_release(&arena);
-    }
-    printf("target builtins and option order against clang: %s\n", passed ? "pass" : "FAIL");
-    return passed;
-}
-
-// Keep these fixtures with the preprocessor's home and its private state. The policy command runs in FRONTEND;
-// the separate selector/native command uses only BACKEND's encoder and selector state.
-BUSTER_HOME_FRONTEND bool run_x86_target_preprocessor_tests(const char* directory, bool gcc_ready)
-{
-    bool passed = x86_target_test_compiler_macros(gcc_ready);
-    passed &= x86_target_test_preprocessor(directory);
-    return passed;
-}
-
 static int run_x86_target_tests(void)
 {
     bool passed = x86_target_test_cpuid();
@@ -381,17 +318,14 @@ static int run_x86_target_tests(void)
     {
         test_tool_skip(&gas, "target forms against GAS architecture gate");
     }
+    passed &= x86_target_test_compiler_macros(gcc_ready);
     char directory[] = "/tmp/buster-target-XXXXXX";
     if (mkdtemp(directory) != 0)
     {
-        passed &= run_x86_target_preprocessor_tests(directory, gcc_ready);
         if (gas_ready)
         {
             passed &= x86_target_test_gas(directory);
         }
-        char path[4096];
-        snprintf(path, sizeof(path), "%s/case.c", directory);
-        unlink(path);
         rmdir(directory);
     }
     else

@@ -39,25 +39,9 @@ case "${1:-prepare}" in
         exit 0
         ;;
     compiler)
-        [ "$#" -eq 4 ]
-        cd -- "$2"
-        case "$4" in
-            checker) ./build.sh shifts --checker-placements --config Release --jobs "${BUSTER_BUILD_JOBS:?}" "$3" main_unit_checker.c 0 16 32 48 ;;
-            legacy) ./build.sh shifts --config Release --jobs "${BUSTER_BUILD_JOBS:?}" "$3" main_unit_checker.c 0 1088 2112 3136 ;;
-            none) ./build.sh --config Release --jobs "${BUSTER_BUILD_JOBS:?}" ;;
-            *) exit 2 ;;
-        esac
-        exit 0
-        ;;
-    oracle)
         [ "$#" -eq 2 ]
-        # A requested run builds the reviewed candidate with a pinned controller's oracle and supervisor.
-        cd -- "$control"
-        # The official libclang-cpp includes LLVM's dependencies.
-        flags=$(llvm-config --cxxflags --ldflags)
-        read -r -a flags_array <<< "${flags//$'\n'/ }"
-        clang++ -O2 -Wall -Werror tools/preprocessor_pragma_oracle.cpp "${flags_array[@]}" -lclang-cpp -o "$2"
-        "$2" --version
+        cd -- "$2"
+        ./build.sh --config Release --jobs "${BUSTER_BUILD_JOBS:?}"
         exit 0
         ;;
     prepare) [ "$#" -le 1 ] ;;
@@ -67,16 +51,12 @@ esac
 cd -- "$root"
 preparation_started=$SECONDS
 : "${RUNNER_TEMP:?}" "${GITHUB_ENV:?}" "${GITHUB_OUTPUT:?}"
-case "${AB_CHECKER:?}:${AB_TIER1:?}" in
-    true:true|true:false|false:true|false:false) ;;
-    *) echo "build-benchmarks: invalid selection" >&2; exit 2 ;;
-esac
+# A comparison base (AB_BASE_SHA): a pull request's, or a requested run's paired base (/bench, the measurement bundle).
 base=false
-if [ "$AB_CHECKER" = true ] || [ "$AB_TIER1" = true ]; then
+if [ -n "${AB_BASE_SHA:-}" ]; then
     [[ "${GITHUB_EVENT_NAME:?}" == pull_request || ( "$GITHUB_EVENT_NAME" == workflow_dispatch &&
-        ( ( -n "${PAIRED_BASE:-}" && "$PAIRED_BASE" == "${AB_BASE_SHA:-}" ) ||
-          ( -n "${PROGRAM_QUALITY_BASE:-}" && "$PROGRAM_QUALITY_BASE" == "${AB_BASE_SHA:-}" ) ) ) ]]
-    [[ "${AB_BASE_SHA:-}" =~ ^[0-9a-f]{40}$ ]]
+        -n "${PAIRED_BASE:-}" && "$PAIRED_BASE" == "$AB_BASE_SHA" ) ]]
+    [[ "$AB_BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
     base=true
 fi
 directory=$(mktemp -d "$RUNNER_TEMP/benchmark-builds.XXXXXX")
@@ -115,40 +95,19 @@ if [ "$base" = true ]; then
     git worktree add --detach "$directory/base" "$AB_BASE_SHA"
     [ "$(git -C "$directory/base" rev-parse HEAD)" = "$AB_BASE_SHA" ]
 fi
-placements=none
-if [ "$AB_CHECKER" = true ]; then
-    if grep -q '^#   \./build\.sh shifts \[--checker-placements\]' "$root/build.sh" &&
-       grep -q '^#   \./build\.sh shifts \[--checker-placements\]' "$directory/base/build.sh"; then
-        placements=checker
-        shifts=(0 16 32 48)
-    else
-        placements=legacy
-        shifts=(0 1088 2112 3136)
-    fi
-fi
-commands=(build bash "$script" compiler "$root" "$directory/head" "$placements")
+commands=(build bash "$script" compiler "$root")
 if [ "$base" = true ]; then
-    commands+=(::: build bash "$script" compiler "$directory/base" "$directory/main" "$placements")
+    commands+=(::: build bash "$script" compiler "$directory/base")
 fi
-oracle="$directory/preprocessor-pragma-oracle"
-commands+=(::: single bash "$script" oracle "$oracle")
 "$directory/build-budget" "${commands[@]}" &
 wait "$!"
-# Nothing is published until every compiler/oracle process has been reaped successfully.
+# Nothing is published until every compiler process has been reaped successfully.
 compiler=$(./build.sh print-output --config Release)
 test -x "$compiler"
 test build/compiler -ef "$compiler"
 if [ "$base" = true ]; then test -x "$directory/base/build/compiler"; fi
-if [ "$AB_CHECKER" = true ]; then
-    for side in main head; do
-        for shift in "${shifts[@]}"; do test -x "$directory/$side/compiler-$shift"; done
-    done
-fi
-clang -dM -E -march="$BUSTER_HOST_ARCH" -fwrapv -funsigned-char -x c /dev/null > build/predefines.h
 {
     printf 'BUSTER_COMPILER=%s\n' "$compiler"
-    printf 'BUSTER_PPF_PRAGMA_ORACLE=%s\n' "$oracle"
     printf 'BUSTER_BENCHMARK_BUILDS=%s\n' "$directory"
-    printf 'BUSTER_CHECKER_PLACEMENTS=%s\n' "$placements"
 } >> "$GITHUB_ENV"
 printf 'preparation_seconds=%s\n' "$((SECONDS-preparation_started))" >> "$GITHUB_OUTPUT"

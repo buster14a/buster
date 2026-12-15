@@ -261,7 +261,13 @@ typedef struct ImportHiddenExports ImportHiddenExports;
 struct ImportHiddenExports
 {
     const uint8_t** name;
+    uint64_t* hash;
+    uint64_t* size;
+    uint64_t* value;
+    uint32_t* length;
     uint16_t* version;
+    uint16_t* section;
+    uint8_t* flags;
     uint32_t count;
 };
 
@@ -1193,6 +1199,14 @@ static ImportResult import_relocation_entries(Link* link, const ImportSymbols* s
                 {
                     result = import_fail(IMPORT_ERROR_LINK, entry_offset);
                     result.type = type;
+                }
+                else
+                {
+                    // The input's own type, for --emit-relocs to write back (link.c's elf_type column).
+                    if (link->fixups.elf_type != 0)
+                    {
+                        link->fixups.elf_type[link->fixups.count - 1] = type;
+                    }
                 }
                 result.relocation = result.error != IMPORT_ERROR_NONE ? sorted[i] : 0;
             }
@@ -3138,6 +3152,9 @@ struct ImportFixupColumns
     SymbolId* target;
     int32_t* addend;
     uint8_t* kind;
+    // The input entry's ELF type per fixup (0 for R_X86_64_NONE's skipped slots never stored): --emit-relocs'
+    // provenance column in the link's table.
+    uint32_t* elf_type;
     int64_t* wide_addends;
     uint32_t wide_base;
 };
@@ -3520,6 +3537,7 @@ static __attribute__((noinline)) void import_vector_fixups_tail(const ImportFixu
     __m512i ends = end;
     __m512i addends = words[2];
     __m512i kept_kinds = fixup_kind;
+    __m512i kept_types = type;
     __m256i kept_targets = target;
     if (fixup_count != n)
     {
@@ -3527,6 +3545,7 @@ static __attribute__((noinline)) void import_vector_fixups_tail(const ImportFixu
         ends = _mm512_maskz_compress_epi64(kept, end);
         addends = _mm512_maskz_compress_epi64(kept, words[2]);
         kept_kinds = _mm512_maskz_compress_epi64(kept, fixup_kind);
+        kept_types = _mm512_maskz_compress_epi64(kept, type);
         kept_targets = _mm256_maskz_compress_epi32(kept, target);
     }
     const __mmask8 stored = (__mmask8)import_lane_mask(fixup_count);
@@ -3549,6 +3568,10 @@ static __attribute__((noinline)) void import_vector_fixups_tail(const ImportFixu
         result->wide += wide_count;
     }
     _mm256_mask_storeu_epi32(columns->offset + result->added, stored, _mm512_cvtepi64_epi32(fields));
+    if (columns->elf_type != 0)
+    {
+        _mm256_mask_storeu_epi32(columns->elf_type + result->added, stored, _mm512_cvtepi64_epi32(kept_types));
+    }
     _mm256_mask_storeu_epi32(columns->target + result->added, stored, kept_targets);
     _mm256_mask_storeu_epi32(columns->addend + result->added, stored, _mm512_cvtepi64_epi32(field_addends));
     _mm_mask_storeu_epi8(columns->kind + result->added, stored, _mm512_cvtepi64_epi8(kind_bytes));
@@ -3577,6 +3600,7 @@ static inline __attribute__((always_inline)) ImportVectorFixups import_vector_fi
     SymbolId* targets = columns->target;
     int32_t* addend_column = columns->addend;
     uint8_t* kinds_column = columns->kind;
+    uint32_t* elf_types = columns->elf_type;
     int64_t* wide_addends = columns->wide_addends;
     const __m512i wide_base = _mm512_set1_epi64(columns->wide_base);
     uint64_t first = 0;
@@ -3652,6 +3676,7 @@ static inline __attribute__((always_inline)) ImportVectorFixups import_vector_fi
         __m512i ends = end;
         __m512i addends = words[2];
         __m512i kept_kinds = fixup_kind;
+        __m512i kept_types = type;
         __m256i kept_targets = target;
         __m512i batch_end = end;
         uint32_t fixup_count = BUSTER_IMPORT_BATCH;
@@ -3665,6 +3690,7 @@ static inline __attribute__((always_inline)) ImportVectorFixups import_vector_fi
             ends = _mm512_maskz_compress_epi64(kept, end);
             addends = _mm512_maskz_compress_epi64(kept, words[2]);
             kept_kinds = _mm512_maskz_compress_epi64(kept, fixup_kind);
+            kept_types = _mm512_maskz_compress_epi64(kept, type);
             kept_targets = _mm256_maskz_compress_epi32(kept, target);
             // The last fixup's end, in the last lane: the last batch's still, of a batch without a fixup.
             batch_end = _mm512_mask_permutexvar_epi64(last_end, fixup_count != 0 ? 0xff : 0, _mm512_set1_epi64((long long)fixup_count - 1), ends);
@@ -3693,6 +3719,10 @@ static inline __attribute__((always_inline)) ImportVectorFixups import_vector_fi
         if (__builtin_expect(all_kept, 1))
         {
             _mm256_storeu_si256((__m256i*)(void*)(offsets + result.added), _mm512_cvtepi64_epi32(fields));
+            if (elf_types != 0)
+            {
+                _mm256_storeu_si256((__m256i*)(void*)(elf_types + result.added), _mm512_cvtepi64_epi32(kept_types));
+            }
             _mm256_storeu_si256((__m256i*)(void*)(targets + result.added), kept_targets);
             _mm256_storeu_si256((__m256i*)(void*)(addend_column + result.added), _mm512_cvtepi64_epi32(field_addends));
             const uint64_t kind8 = (uint64_t)_mm_cvtsi128_si64(_mm512_cvtepi64_epi8(kind_bytes));
@@ -3702,6 +3732,10 @@ static inline __attribute__((always_inline)) ImportVectorFixups import_vector_fi
         else
         {
             _mm256_mask_storeu_epi32(offsets + result.added, stored, _mm512_cvtepi64_epi32(fields));
+            if (elf_types != 0)
+            {
+                _mm256_mask_storeu_epi32(elf_types + result.added, stored, _mm512_cvtepi64_epi32(kept_types));
+            }
             _mm256_mask_storeu_epi32(targets + result.added, stored, kept_targets);
             _mm256_mask_storeu_epi32(addend_column + result.added, stored, _mm512_cvtepi64_epi32(field_addends));
             _mm_mask_storeu_epi8(kinds_column + result.added, stored, _mm512_cvtepi64_epi8(kind_bytes));
@@ -3941,6 +3975,7 @@ static bool import_vector_relocation_entries(Link* link, const ImportSymbols* sy
             .target = fixups->target + begin,
             .addend = fixups->addend + begin,
             .kind = fixups->kind + begin,
+            .elf_type = fixups->elf_type != 0 ? fixups->elf_type + begin : 0,
             .wide_addends = fixups->wide_addends + fixups->wide_count,
             .wide_base = fixups->wide_count,
         };
@@ -3951,8 +3986,9 @@ static bool import_vector_relocation_entries(Link* link, const ImportSymbols* sy
             columns.target = BUSTER_ARENA_PUSH_ARRAY(scratch, SymbolId, count);
             columns.addend = BUSTER_ARENA_PUSH_ARRAY(scratch, int32_t, count);
             columns.kind = BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, count);
+            columns.elf_type = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, count);
             columns.wide_addends = BUSTER_ARENA_PUSH_ARRAY(scratch, int64_t, count);
-            pushed = columns.offset != 0 && columns.target != 0 && columns.addend != 0 && columns.kind != 0 && columns.wide_addends != 0;
+            pushed = columns.offset != 0 && columns.target != 0 && columns.addend != 0 && columns.kind != 0 && columns.elf_type != 0 && columns.wide_addends != 0;
         }
         const bool unit_ok = check == 0 || atoms->unit[atom] == unit;
         const ImportFixupCheck* row_check = unit_ok ? check : 0;
@@ -3993,6 +4029,10 @@ static bool import_vector_relocation_entries(Link* link, const ImportSymbols* sy
             memcpy(fixups->target + begin, columns.target, (uint64_t)added * sizeof(*columns.target));
             memcpy(fixups->addend + begin, columns.addend, (uint64_t)added * sizeof(*columns.addend));
             memcpy(fixups->kind + begin, columns.kind, (uint64_t)added * sizeof(*columns.kind));
+            if (fixups->elf_type != 0 && columns.elf_type != 0)
+            {
+                memcpy(fixups->elf_type + begin, columns.elf_type, (uint64_t)added * sizeof(*columns.elf_type));
+            }
             memcpy(fixups->wide_addends + fixups->wide_count, columns.wide_addends, (uint64_t)pass.wide * sizeof(*columns.wide_addends));
         }
         if (taken && added != 0)
@@ -4073,6 +4113,7 @@ struct ImportFixupPass
     SymbolId* targets;
     int32_t* addends;
     uint8_t* kinds;
+    uint32_t* elf_types;
     int64_t* wide_addends;
     const uint64_t* atom_sizes;
     uint8_t* const* atom_bytes;
@@ -4105,6 +4146,7 @@ static inline __attribute__((always_inline)) ImportFixupPass import_fixup_pass_b
         .targets = fixups->target,
         .addends = fixups->addend,
         .kinds = fixups->kind,
+        .elf_types = fixups->elf_type,
         .wide_addends = fixups->wide_addends,
         .atom_sizes = link->atoms.size,
         .atom_bytes = link->atoms.bytes,
@@ -4153,6 +4195,7 @@ static inline __attribute__((always_inline)) bool import_fixup_pass_section(Impo
             .target = pass->targets + pass->next,
             .addend = pass->addends + pass->next,
             .kind = pass->kinds + pass->next,
+            .elf_type = pass->elf_types != 0 ? pass->elf_types + pass->next : 0,
             .wide_addends = pass->wide_addends + pass->wide_next,
             .wide_base = pass->wide_next,
         };
@@ -5605,7 +5648,10 @@ static uint32_t import_library_find(const ImportLibrary* library, const uint8_t*
     for (uint32_t place = begin; result == 0 && place < end; place += 1)
     {
         const uint32_t export = index->order[place];
-        const bool same = index->hash[place] == hash && exports->length[export] == length && import_same_bytes(exports->name[export], name, length);
+        // A non-default-version export (the versym hidden bit in its version, #4949) does not satisfy an
+        // unversioned lookup; the versioned probe scans the bucket itself.
+        const bool same = (exports->version[export] & 0x8000) == 0 && index->hash[place] == hash && exports->length[export] == length &&
+                          import_same_bytes(exports->name[export], name, length);
         result = same ? export + 1 : 0;
     }
     return result;
@@ -5613,7 +5659,7 @@ static uint32_t import_library_find(const ImportLibrary* library, const uint8_t*
 
 // The bytes one entry takes in the exports', references' and hidden exports' columns together: seven columns of 8
 // bytes, two of 4, four of 2 and two of 1.
-#define BUSTER_IMPORT_LIBRARY_COLUMN_BYTES (7 * 8 + 2 * 4 + 4 * 2 + 2 * 1)
+#define BUSTER_IMPORT_LIBRARY_COLUMN_BYTES (10 * 8 + 3 * 4 + 5 * 2 + 3 * 1)
 
 // Pushes the exports', references' and hidden exports' columns, with room for `count` of each (at most UINT32_MAX): one
 // push, the columns in it by falling alignment. Fifteen pushes were a chain of fifteen loads and stores of the arena's
@@ -5634,14 +5680,20 @@ static bool import_library_columns(ImportLibrary* library, uint64_t count, Arena
         references->name = (const uint8_t**)(bytes + count * 32);
         references->hash = (uint64_t*)(bytes + count * 40);
         hidden->name = (const uint8_t**)(bytes + count * 48);
-        exports->length = (uint32_t*)(bytes + count * 56);
-        references->length = (uint32_t*)(bytes + count * 60);
-        exports->version = (uint16_t*)(bytes + count * 64);
-        exports->section = (uint16_t*)(bytes + count * 66);
-        references->version = (uint16_t*)(bytes + count * 68);
-        hidden->version = (uint16_t*)(bytes + count * 70);
-        exports->flags = bytes + count * 72;
-        references->weak = bytes + count * 73;
+        hidden->hash = (uint64_t*)(bytes + count * 56);
+        hidden->size = (uint64_t*)(bytes + count * 64);
+        hidden->value = (uint64_t*)(bytes + count * 72);
+        exports->length = (uint32_t*)(bytes + count * 80);
+        references->length = (uint32_t*)(bytes + count * 84);
+        hidden->length = (uint32_t*)(bytes + count * 88);
+        exports->version = (uint16_t*)(bytes + count * 92);
+        exports->section = (uint16_t*)(bytes + count * 94);
+        references->version = (uint16_t*)(bytes + count * 96);
+        hidden->version = (uint16_t*)(bytes + count * 98);
+        hidden->section = (uint16_t*)(bytes + count * 100);
+        exports->flags = bytes + count * 102;
+        references->weak = bytes + count * 103;
+        hidden->flags = bytes + count * 104;
     }
     return result;
 }
@@ -6243,7 +6295,13 @@ static ImportResult import_library(ImportLibrary* library, String8 bytes, Arena*
         if (hidden_export != 0)
         {
             import_store64(hidden->name + h, _mm512_maskz_compress_epi64((__mmask8)hidden_export, pointers), hidden_count);
+            import_store32(hidden->length + h, _mm512_maskz_compress_epi64((__mmask8)hidden_export, length), hidden_count);
+            import_store64(hidden->hash + h, _mm512_maskz_compress_epi64((__mmask8)hidden_export, hash), hidden_count);
+            import_store64(hidden->size + h, _mm512_maskz_compress_epi64((__mmask8)hidden_export, fields[2]), hidden_count);
+            import_store8(hidden->flags + h, _mm512_maskz_compress_epi64((__mmask8)hidden_export, flags), hidden_count);
             import_store16(hidden->version + h, _mm512_maskz_compress_epi64((__mmask8)hidden_export, version_index), hidden_count);
+            import_store64(hidden->value + h, _mm512_maskz_compress_epi64((__mmask8)hidden_export, fields[1]), hidden_count);
+            import_store16(hidden->section + h, _mm512_maskz_compress_epi64((__mmask8)hidden_export, shndx), hidden_count);
         }
         e += export_count;
         r += reference_count;
@@ -6252,6 +6310,28 @@ static ImportResult import_library(ImportLibrary* library, String8 bytes, Arena*
     exports->count = e;
     references->count = r;
     hidden->count = h;
+    if (result.error == IMPORT_ERROR_NONE && h != 0)
+    {
+        // The non-default-version exports join the exports table after the defaults (#4949): an unversioned
+        // first match still takes a default, and a versioned reference's bucket scan finds its version here,
+        // with the record conversion reads (version, size, value for a copy). The hidden table stays for the
+        // snapshot and version-check paths that already read it.
+        memcpy(exports->name + e, hidden->name, h * sizeof(hidden->name[0]));
+        memcpy(exports->length + e, hidden->length, h * sizeof(hidden->length[0]));
+        memcpy(exports->hash + e, hidden->hash, h * sizeof(hidden->hash[0]));
+        memcpy(exports->size + e, hidden->size, h * sizeof(hidden->size[0]));
+        memcpy(exports->flags + e, hidden->flags, h * sizeof(hidden->flags[0]));
+        memcpy(exports->version + e, hidden->version, h * sizeof(hidden->version[0]));
+        memcpy(exports->value + e, hidden->value, h * sizeof(hidden->value[0]));
+        memcpy(exports->section + e, hidden->section, h * sizeof(hidden->section[0]));
+        // Marked with the versym hidden bit, as in the file: import_library_find skips them (an unversioned
+        // reference takes a default version only), and the versioned probe and conversion mask it off.
+        for (uint32_t i = 0; i < h; i += 1)
+        {
+            exports->version[e + i] = (uint16_t)(exports->version[e + i] | 0x8000);
+        }
+        exports->count = e + h;
+    }
     if (result.error == IMPORT_ERROR_NONE && !import_library_index(library, arena))
     {
         result = import_fail(IMPORT_ERROR_MEMORY, 0);
