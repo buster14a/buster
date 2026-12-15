@@ -13,19 +13,19 @@
 
 // Forward declarations from c_wavefront_lower.c (included after this file's declarations or via lower.c):
 static inline __attribute__((always_inline)) WfVal wf_lower_expr_slice(WfEngine* eng, uint32_t start, uint32_t end, uint8_t dst_reg);
-BUSTER_WF_HOT_BE_PM static WfVal wf_lower_expr_complex(WfEngine* eng, uint32_t start, uint32_t end, uint8_t dst_reg, uint32_t outer_live);
+static inline __attribute__((always_inline)) WfVal wf_lower_expr_complex(WfEngine* eng, uint32_t start, uint32_t end, uint8_t dst_reg, uint32_t outer_live);
 static bool wf_parse_type_flat(WfEngine* eng, uint32_t* pos_io, uint32_t limit, uint32_t* out_type);
 static int64_t wf_eval_const_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_next);
-static inline uint32_t wf_type_byte_size(WfEngine* eng, uint32_t t);
+BUSTER_WF_WARM_OZ static uint32_t wf_type_byte_size(WfEngine* eng, uint32_t t);
 static inline uint32_t wf_type_align(WfEngine* eng, uint32_t t);
 static inline __attribute__((always_inline)) WfVal wf_member_lookup(WfEngine* eng, uint32_t struct_id, uint32_t field_id);
-BUSTER_WF_PRESERVE_WARM static uint32_t wf_intern_undef_sym_cold(WfEngine* eng, uint32_t ident_id);
-BUSTER_WF_PRESERVE_WARM static void wf_call_save_regs_cold(WfEngine* eng, uint32_t save_mask);
-BUSTER_WF_PRESERVE_WARM static void wf_call_restore_regs_cold(WfEngine* eng, uint32_t save_mask);
+BUSTER_WF_WARM_OZ static uint32_t wf_intern_undef_sym_cold(WfEngine* eng, uint32_t ident_id);
+BUSTER_WF_WARM_OZ static void wf_call_save_regs_cold(WfEngine* eng, uint32_t save_mask);
+BUSTER_WF_WARM_OZ static void wf_call_restore_regs_cold(WfEngine* eng, uint32_t save_mask);
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_unescape_str_cold(const uint8_t* sp, uint32_t slen, uint8_t* dp);
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_unescape_adj_str_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, uint8_t* dst, uint32_t dst_cap);
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_parse_type_name_cold(WfEngine* eng, uint32_t cp, uint32_t end, uint32_t* out_ty);
-static inline __attribute__((always_inline)) WfVal wf_lower_expr_slice_ex(WfEngine* eng, uint32_t start, uint32_t end, uint8_t dst_reg, uint32_t outer_live);
+BUSTER_WF_WARM_OZ static WfVal wf_lower_expr_slice_ex(WfEngine* eng, uint32_t start, uint32_t end, uint8_t dst_reg, uint32_t outer_live);
 
 // ---------------------------------------------------------------------------
 // 1. Raw x86-64 Cold Emitters (movabs, rep movsb, SSE2 FP, bsr/bsf/bswap)
@@ -579,8 +579,8 @@ static void wf_emit_bitfield_store_cold(WfEngine* eng, WfVal lhs, uint8_t val_re
 // 2b. Native 128-bit Integer (__int128 / unsigned __int128) Cold Codegen
 // ---------------------------------------------------------------------------
 
-BUSTER_WF_PRESERVE_WARM static WfVal wf_emit_scalar_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_t dst_reg);
-BUSTER_WF_PRESERVE_WARM static WfVal wf_emit_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_t dst_reg);
+BUSTER_WF_PRESERVE_COLD_OZ static WfVal wf_emit_scalar_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_t dst_reg);
+BUSTER_WF_PRESERVE_COLD_OZ static WfVal wf_emit_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_t dst_reg);
 
 BUSTER_WF_PRESERVE_COLD
 static int32_t wf_i128_alloc_temp_cold(WfEngine* eng)
@@ -1174,7 +1174,7 @@ static WfVal wf_emit_ldouble_binop_cold(WfEngine* eng, uint8_t tok_op, WfVal lhs
 }
 
 // General C17 value conversion (loads value into dst_reg if needed and applies exact cast semantics).
-BUSTER_WF_PRESERVE_WARM
+BUSTER_WF_PRESERVE_COLD_OZ
 static WfVal wf_emit_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_t dst_reg)
 {
     const uint32_t src_ty = wf_ty_strip_bitfield(wf_val_type(src));
@@ -1201,7 +1201,7 @@ static WfVal wf_emit_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_
     return wf_emit_scalar_cast_cold(eng, src, dst_ty, dst_reg);
 }
 
-BUSTER_WF_PRESERVE_WARM
+BUSTER_WF_PRESERVE_COLD_OZ
 static WfVal wf_emit_scalar_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_t dst_reg)
 {
     const uint32_t src_ty = wf_ty_strip_bitfield(wf_val_type(src));
@@ -1597,7 +1597,8 @@ static uint32_t wf_make_array_type_cold(WfEngine* eng, uint32_t elem_ty, uint32_
            BUSTER_WF_TY_COMPLEX_ARR | ((aid & 0x7ffu) << BUSTER_WF_TY_ID_SHIFT);
 }
 
-static inline uint32_t wf_ty_deref_ext(const WfEngine* eng, uint32_t t)
+BUSTER_WF_WARM_OZ
+static uint32_t wf_ty_deref_ext(const WfEngine* eng, uint32_t t)
 {
     const uint32_t aid = wf_ty_arr_id(t);
     if (__builtin_expect(aid != 0u && (t & BUSTER_WF_TY_COMPLEX_ARR) != 0u && aid <= eng->arr_count, 0))
@@ -1631,7 +1632,7 @@ static uint32_t wf_register_fn_sig_cold(WfEngine* eng, const uint32_t* param_typ
         *out_needs_full = true;
         return 0u;
     }
-    bool full = is_variadic || nparams > 6u || wf_ty_is_float(ret_type) || wf_ty_is_bool(ret_type) ||
+    bool full = is_variadic || wf_ty_is_float(ret_type) || wf_ty_is_bool(ret_type) ||
                 wf_ty_is_i128(ret_type) || wf_ty_is_ldouble(ret_type) ||
                 ((ret_type & BUSTER_WF_TY_STRUCT) != 0u && (ret_type & BUSTER_WF_TY_PTR_MASK) == 0u);
     if (!full)
@@ -2841,7 +2842,7 @@ static bool wf_eval_extra_builtin_cold(
     return false;
 }
 
-BUSTER_WF_WARM
+BUSTER_WF_PRESERVE_COLD_OZ
 static WfVal wf_emit_call_full_cold(
     WfEngine* eng, uint32_t fn_id, uint32_t lparen_pos, uint32_t rparen_pos,
     uint8_t dst_reg, uint32_t outer_live, WfVal indirect_callee, bool is_indirect)
@@ -3330,7 +3331,6 @@ static WfVal wf_eval_atomic_rmw_cold(WfEngine* eng, uint8_t kw, uint32_t arg_s, 
     const uint32_t save_mask = outer_live & clob & ~(UINT32_C(1) << dst_reg);
     if (save_mask != 0u) wf_call_save_regs_cold(eng, save_mask);
 
-    eng->expr_depth += 1u;
     const WfVal pv = wf_lower_expr_slice_ex(eng, args_s[0], args_e[0], WF_REG_RAX, outer_live);
     const uint32_t val_ty = wf_ty_deref_ext(eng, wf_ty_strip_bitfield(wf_val_type(pv)));
     wf_emit_load_lval(eng, pv, WF_REG_RAX);
@@ -3347,7 +3347,6 @@ static WfVal wf_eval_atomic_rmw_cold(WfEngine* eng, uint8_t kw, uint32_t arg_s, 
         wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, eslot));
 
         WfVal dv = wf_lower_expr_slice_ex(eng, args_s[2], args_e[2], WF_REG_RAX, outer_live);
-        eng->expr_depth -= 1u;
         const bool is_16b = wf_ty_is_i128(val_ty) || wf_type_byte_size(eng, val_ty) == 16u;
         if (is_16b)
         {
@@ -3412,7 +3411,6 @@ static WfVal wf_eval_atomic_rmw_cold(WfEngine* eng, uint8_t kw, uint32_t arg_s, 
     }
 
     WfVal vv = wf_lower_expr_slice_ex(eng, args_s[1], args_e[1], WF_REG_RAX, outer_live);
-    eng->expr_depth -= 1u;
     const uint32_t sz = wf_ty_size_log2(val_ty);
     const uint32_t rsz = sz < 2u ? 2u : sz;
     if (wf_ty_size_log2(wf_val_type(vv)) != sz) vv = wf_emit_cast_cold(eng, vv, val_ty, WF_REG_RAX);

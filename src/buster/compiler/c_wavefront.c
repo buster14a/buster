@@ -974,7 +974,14 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->pp_if_depth = 0u;
     eng->mop_count = 0u;
     eng->flush_gen = 0u;
-    eng->expr_depth = 0u;
+    eng->expr_stk_top = 0u;
+    eng->expr_cast_top = 0u;
+    eng->expr_outer_live = 0u;
+    eng->expr_ol_top = 0u;
+    eng->call_leaf_top = 0u;
+    eng->expr_cond_false_lbl = 0u;
+    eng->qfn_count = 0u;
+    eng->qfn_pused = 0u;
     eng->label_count = 0u;
     eng->patch_count = 0u;
     eng->fn_fixup_count = 0u;
