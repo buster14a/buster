@@ -38,7 +38,7 @@ An issue of any kind -- bug, enhancement, performance report, cleanup
 proposal, or test or documentation gap -- whose only subject is that code is
 moot: do not open or claim one, and do not fix it. The C compiler is the
 wavefront engine ([#4961](https://github.com/buster14a/buster/issues/4961),
-branch `wavefront-engine`), which merges separately; report its issues there,
+`c_wavefront*.c`); report its issues there,
 and leave evidence found against the deleted code, if it bears on wavefront,
 as a comment on #4961.
 
