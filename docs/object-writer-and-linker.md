@@ -4424,7 +4424,15 @@ descriptors' headers and refuses malformed ones.
 
 Foreign inputs are ELF relocatable objects, archives (with their symbol index,
 including thin archives), shared libraries and the linker-script subset that
-`libc.so` uses (`GROUP`, `INPUT`, `AS_NEEDED`, `OUTPUT_FORMAT`). The importer
+`libc.so` uses (`GROUP`, `INPUT`, `AS_NEEDED`, `OUTPUT_FORMAT`), plus the
+implicit-script directives `ENTRY`, `EXTERN`, `SEARCH_DIR`, `INCLUDE`,
+`OUTPUT_ARCH`/`TARGET` naming x86-64, `ASSERT`, `NOCROSSREFS` (accepted without
+the cross-reference check), `VERSION` patterns (merged with
+`--version-script`'s; no version definitions are emitted yet), and numeric
+assignments — plain, `PROVIDE` (only where undefined) and `HIDDEN`, with
+compound operators over constant expressions whose earlier assignments are the
+operands. A script's constant for a name nothing references or defines makes
+no output symbol. The importer
 turns them into the same atoms, symbols and fixups, borrowing section contents
 from the mapped files. Each step is a lane phase (see "Lanes"):
 
