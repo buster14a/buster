@@ -254,15 +254,21 @@
 // read-only atoms whose input section is a .note one (file-scope asm's, #1848), after the build ID's note: one per
 // alignment, from EXECUTABLE_SECTION_NOTE's, a page's, down to a byte's, each named after its first atom's input
 // section (executable_bound_sections); only a link with such atoms has any.
+// How many -dT INSERT AFTER .note.gnu.build-id note sections the writer lays out (ExecutableOptions.inserted_notes).
+#define BUSTER_EXECUTABLE_INSERTED_NOTES 4
+
 typedef enum ExecutableSection
 {
     EXECUTABLE_SECTION_INTERP,
     EXECUTABLE_SECTION_ABI_NOTE,
     EXECUTABLE_SECTION_BUILD_ID,
+    // -dT's INSERT AFTER .note.gnu.build-id sections (#5033), in script order, each named by its script
+    // section (ExecutableOptions.inserted_notes): notes the default script places after the build ID's.
+    EXECUTABLE_SECTION_INSERTED_NOTE,
     // The merged .note.gnu.property (#5024): the writer's own bytes (ExecutableOptions.gnu_property), 8-aligned,
     // after the build ID's note and before the note buckets, with a PT_GNU_PROPERTY segment of its own.
-    EXECUTABLE_SECTION_GNU_PROPERTY,
-    EXECUTABLE_SECTION_NOTE,
+    EXECUTABLE_SECTION_GNU_PROPERTY = EXECUTABLE_SECTION_INSERTED_NOTE + BUSTER_EXECUTABLE_INSERTED_NOTES,
+    EXECUTABLE_SECTION_NOTE = EXECUTABLE_SECTION_GNU_PROPERTY + 1,
     EXECUTABLE_SECTION_DYNSYM = EXECUTABLE_SECTION_NOTE + BUSTER_EXECUTABLE_PAGE_LOG2 + 1,
     EXECUTABLE_SECTION_VERSYM,
     EXECUTABLE_SECTION_VERNEED,
@@ -779,6 +785,11 @@ struct ExecutableOptions
     // its inputs' property notes (the inputs' own sections make no atoms there) and hands the one note here;
     // the writer emits it as its own 8-aligned section with a PT_GNU_PROPERTY segment.
     String8 gnu_property;
+    // -dT's INSERT AFTER .note.gnu.build-id sections' names (#5033), in script order, at most
+    // BUSTER_EXECUTABLE_INSERTED_NOTES: link-foreign's -dT parsing fills these (borrowed from its script
+    // bytes); none for no -dT. Each is laid out after the build ID's note, before the property note.
+    String8 inserted_notes[BUSTER_EXECUTABLE_INSERTED_NOTES];
+    uint32_t inserted_note_count;
     // -z max-page-size's value (0 to keep the layout's own alignment): a scripted layout's PT_LOAD alignment.
     uint64_t max_page_size;
     // --image-base's value (has_image_base): the image base, page-aligned down by the layout, instead of
@@ -2064,6 +2075,8 @@ static const char* const executable_section_names[EXECUTABLE_SECTION_COUNT] = {
     [EXECUTABLE_SECTION_INTERP] = ".interp",
     [EXECUTABLE_SECTION_ABI_NOTE] = ".note.ABI-tag",
     [EXECUTABLE_SECTION_BUILD_ID] = ".note.gnu.build-id",
+    // A placeholder: an inserted note section takes its -dT script section's name (ExecutableLayout.inserted_names).
+    [EXECUTABLE_SECTION_INSERTED_NOTE ... EXECUTABLE_SECTION_GNU_PROPERTY - 1] = ".note",
     [EXECUTABLE_SECTION_GNU_PROPERTY] = ".note.gnu.property",
     // A placeholder: a note section takes its atoms' input section's name (ExecutableLayout.note_names).
     [EXECUTABLE_SECTION_NOTE ... EXECUTABLE_SECTION_DYNSYM - 1] = ".note",

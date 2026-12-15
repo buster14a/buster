@@ -111,6 +111,10 @@ struct ForeignDriver
     String8 sysroot;
     // --script's parsed linker script, or null for the fixed class layout.
     const LinkerScript* script;
+    // -dT's INSERT AFTER .note.gnu.build-id sections' names (#5033), in script order, borrowed from the
+    // default-script file's bytes; none for no -dT.
+    String8 inserted_notes[BUSTER_EXECUTABLE_INSERTED_NOTES];
+    uint32_t inserted_note_count;
     // --image-base's value (#5034): the writer's image base, page-aligned down in the layout.
     uint64_t image_base;
     bool has_image_base;
@@ -787,7 +791,7 @@ static void foreign_driver_usage(void)
                     "                    [--no-dynamic-linker] [--gc-sections|--no-gc-sections] [--merge-strings|--no-merge-strings]\n"
                     "                    [--merge-debug-strings|--no-merge-debug-strings]\n"
                     "                    [--dedup-unwind|--no-dedup-unwind] [--startup-applies-irelative] [--incremental]\n"
-                    "                    [-rpath PATH] [--rpath-link PATH] [--sysroot DIR] [--enable-new-dtags|--disable-new-dtags] [--no-undefined|--allow-shlib-undefined] [--dynamic-list FILE] [--version-script FILE] [--script FILE] [--image-base ADDR] [-E|--export-dynamic]\n"
+                    "                    [-rpath PATH] [--rpath-link PATH] [--sysroot DIR] [--enable-new-dtags|--disable-new-dtags] [--no-undefined|--allow-shlib-undefined] [--dynamic-list FILE] [--version-script FILE] [--script FILE] [-dT FILE] [--image-base ADDR] [-E|--export-dynamic]\n"
                     "                    [-Map FILE] [--print-map] [--cref] [-s|--strip-all] [-S|--strip-debug] [--lanes N] [--time] INPUT... [-L DIR] [-l LIB] [-u NAME]\n"
                     "Defaults: static executable (a dynamic position-dependent one when the line names a dynamic linker or a\n"
                     "shared library, with neither -static nor -pie, #5050), a.out, entry _start, the lanes its objects' bytes pay for (--lanes N runs N, at most\n"
@@ -852,6 +856,145 @@ static bool foreign_driver_lto_plugin(const char* path)
 
 // One --script file parsed (#4963): its bytes and tree in the arena. An unreadable file is refused by path, a
 // syntax error by file and line, as GNU ld's are.
+// Whether `script` carries an INSERT placement (#5033): a -T layout script takes none; -dT's does.
+static bool foreign_driver_script_inserted(const LinkerScript* script)
+{
+    bool result = false;
+    for (uint32_t i = 0; !result && i < script->item_count; i += 1)
+    {
+        result = script->items[i].kind == BUSTER_LINKER_SCRIPT_ITEM_INSERTED;
+    }
+    return result;
+}
+
+// -dT/--default-script's file (#5033): only the placement form distributions ship is taken -- SECTIONS
+// blocks of .note sections with exact `*(name)` contents, INSERT AFTER .note.gnu.build-id -- and each
+// such section's name joins the driver's inserted notes for the writer. Anything else is refused by name.
+static bool foreign_driver_default_script(ForeignDriver* driver, const char* path, Arena* arena)
+{
+    bool result = false;
+    bool read = false;
+    FILE* file = fopen(path, "rb");
+    char* content = 0;
+    uint64_t length = 0;
+    if (file != 0)
+    {
+        const long size = fseek(file, 0, SEEK_END) == 0 ? ftell(file) : -1;
+        if (size >= 0 && fseek(file, 0, SEEK_SET) == 0)
+        {
+            content = BUSTER_ARENA_PUSH_ARRAY(arena, char, (uint64_t)size + 1);
+            length = content != 0 && fread(content, 1, (size_t)size, file) == (size_t)size ? (uint64_t)size : 0;
+            read = content != 0 && length == (uint64_t)size;
+            if (content != 0)
+            {
+                content[length] = 0;
+            }
+        }
+        fclose(file);
+    }
+    if (!read)
+    {
+        fprintf(stderr, "link-foreign: cannot read default linker script '%s'\n", path);
+    }
+    else
+    {
+        uint64_t error_offset = 0;
+        const LinkerScript* script = linker_script_parse((String8){ .pointer = content, .length = length }, arena, &error_offset);
+        String8 names[BUSTER_EXECUTABLE_INSERTED_NOTES];
+        uint32_t count = 0;
+        if (script == NULL)
+        {
+            uint64_t line = 1;
+            for (uint64_t i = 0; i < error_offset && i < length; i += 1)
+            {
+                line += content[i] == '\n';
+            }
+            fprintf(stderr, "link-foreign: %s:%llu: syntax error in linker script\n", path, (unsigned long long)line);
+        }
+        else
+        {
+            result = true;
+            for (uint32_t i = 0; result && i < script->item_count; i += 1)
+            {
+                const LinkerScriptItem* item = &script->items[i];
+                static const char build_id[] = ".note.gnu.build-id";
+                const bool target_ok = item->kind == BUSTER_LINKER_SCRIPT_ITEM_INSERTED && item->after && item->name.length == sizeof(build_id) - 1 &&
+                                       memcmp(item->name.pointer, build_id, item->name.length) == 0;
+                if (!target_ok)
+                {
+                    fprintf(stderr, "link-foreign: %s: unsupported -dT script item (only SECTIONS { ... } INSERT AFTER .note.gnu.build-id is taken)\n", path);
+                    result = false;
+                }
+                for (uint32_t s = 0; result && s < item->stmt_count; s += 1)
+                {
+                    const LinkerScriptStmt* stmt = &item->stmts[s];
+                    const LinkerScriptSection* section = &stmt->section;
+                    const bool shape_ok = stmt->kind == BUSTER_LINKER_SCRIPT_STMT_SECTION && section->name.length > 6 &&
+                                          memcmp(section->name.pointer, ".note.", 6) == 0 && section->address == 0 && section->at == 0 && section->align == 0 &&
+                                          section->fill == 0 && section->phdr_count == 0 && section->content_count != 0;
+                    if (!shape_ok)
+                    {
+                        fprintf(stderr, "link-foreign: %s: unsupported -dT section %.*s (only a plain .note section with *(name) contents is taken)\n", path,
+                                (int)section->name.length, section->name.pointer);
+                        result = false;
+                    }
+                    for (uint32_t c = 0; result && c < section->content_count; c += 1)
+                    {
+                        const LinkerScriptContent* input = &section->contents[c];
+                        const bool contents_ok = input->kind == BUSTER_LINKER_SCRIPT_CONTENT_INPUT && input->pattern_count == 1 && input->patterns[0].sort == 0 &&
+                                                 input->patterns[0].text.length == section->name.length &&
+                                                 memcmp(input->patterns[0].text.pointer, section->name.pointer, section->name.length) == 0;
+                        if (!contents_ok)
+                        {
+                            fprintf(stderr, "link-foreign: %s: unsupported contents for %.*s in -dT script (only *(%.*s) is taken)\n", path, (int)section->name.length,
+                                    section->name.pointer, (int)section->name.length, section->name.pointer);
+                            result = false;
+                        }
+                    }
+                    bool duplicate = false;
+                    for (uint32_t d = 0; d < count; d += 1)
+                    {
+                        duplicate = duplicate || (names[d].length == section->name.length && memcmp(names[d].pointer, section->name.pointer, section->name.length) == 0);
+                    }
+                    if (result && duplicate)
+                    {
+                        fprintf(stderr, "link-foreign: %s: duplicate -dT section %.*s\n", path, (int)section->name.length, section->name.pointer);
+                        result = false;
+                    }
+                    if (result && count >= BUSTER_EXECUTABLE_INSERTED_NOTES)
+                    {
+                        fprintf(stderr, "link-foreign: %s: too many -dT inserted sections (at most %d)\n", path, BUSTER_EXECUTABLE_INSERTED_NOTES);
+                        result = false;
+                    }
+                    if (result)
+                    {
+                        names[count++] = section->name;
+                    }
+                }
+                if (result && item->stmt_count == 0)
+                {
+                    fprintf(stderr, "link-foreign: %s: empty -dT SECTIONS block\n", path);
+                    result = false;
+                }
+            }
+            if (result && script->item_count == 0)
+            {
+                fprintf(stderr, "link-foreign: %s: empty -dT script\n", path);
+                result = false;
+            }
+        }
+        if (result)
+        {
+            for (uint32_t slot = 0; slot < count; slot += 1)
+            {
+                driver->inserted_notes[slot] = names[slot];
+            }
+            driver->inserted_note_count = count;
+        }
+    }
+    return result;
+}
+
 static bool foreign_driver_script(ForeignDriver* driver, const char* path, Arena* arena)
 {
     bool result = false;
@@ -890,6 +1033,10 @@ static bool foreign_driver_script(ForeignDriver* driver, const char* path, Arena
                 line += content[i] == '\n';
             }
             fprintf(stderr, "link-foreign: %s:%llu: syntax error in linker script\n", path, (unsigned long long)line);
+        }
+        else if (foreign_driver_script_inserted(script))
+        {
+            fprintf(stderr, "link-foreign: %s: INSERT placement is taken only with -dT (the default script), not --script\n", path);
         }
         else
         {
@@ -1334,6 +1481,26 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
             if (valid)
             {
                 driver->require_defined[driver->require_defined_count++] = foreign_string(value);
+            }
+            else
+            {
+                fprintf(stderr, "link-foreign: invalid or missing value for %s\n", argument);
+            }
+        }
+        else if (strcmp(argument, "-dT") == 0 || strcmp(argument, "--default-script") == 0 || foreign_starts_with(argument, "--default-script=") ||
+                 (argument[0] == '-' && argument[1] == 'd' && argument[2] == 'T' && argument[3] != 0))
+        {
+            // -dT/--default-script FILE (#5033): the default script's INSERT placements, not a layout
+            // script (-T above is the layout form; the two spellings stay distinct, as GNU ld keeps them).
+            const char* equals = strchr(argument, '=');
+            const char* value = equals != 0                        ? equals + 1
+                                : argument[1] == 'd' && argument[3] != 0 ? argument + 3
+                                : i + 1 < argc                         ? argv[++i]
+                                                                       : 0;
+            valid = value != 0 && value[0] != 0;
+            if (valid)
+            {
+                valid = foreign_driver_default_script(driver, value, arena);
             }
             else
             {
@@ -3127,6 +3294,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
                 .debug_sections = debug ? &converted.debug : 0,
                 .script = driver.script,
                 .gnu_property = { .pointer = (char*)converted.gnu_property, .length = converted.gnu_property_bytes },
+                .inserted_note_count = driver.inserted_note_count,
                 .max_page_size = driver.linker.max_page_size,
                 // A foreign link's input sections keep link order (#5049).
                 .link_order = true,
@@ -3159,6 +3327,10 @@ static int foreign_driver_link(ForeignDriverRun* run)
             .discard_locals = driver.linker.discard_locals,
             .symbols_ready = true,
         };
+        for (uint32_t slot = 0; slot < driver.inserted_note_count && slot < BUSTER_EXECUTABLE_INSERTED_NOTES; slot += 1)
+        {
+            write.options.inserted_notes[slot] = driver.inserted_notes[slot];
+        }
         lane_flow_round_begin(active_flow, FOREIGN_FLOW_WRITE, &write, lanes);
         foreign_driver_write_lane(&write);
         lane_flow_round_end(active_flow);
