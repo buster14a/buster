@@ -34,6 +34,12 @@ elseif(NOT BUSTER_FIXTURE_SANITIZER STREQUAL "")
 endif()
 get_filename_component(compiler_file "${CMAKE_C_COMPILER}" REALPATH)
 include("${BUSTER_CODEGEN_MODULE_DIR}/BusterCodegen.cmake")
+# Both of the fixture's units split after the optimizer, as Release splits its longest unit, the executable unit's
+# alone (BusterCodegen.cmake's buster_codegen_split_unit, which buster_native_object asks), so that the two joins hold
+# the same private names.
+function(buster_codegen_split_unit name output)
+    set(${output} ${buster_split_parts} PARENT_SCOPE)
+endfunction()
 if(buster_parallel_codegen)
     buster_codegen_tools(available missing)
     if(NOT available)
