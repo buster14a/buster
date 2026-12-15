@@ -28,6 +28,8 @@ requirements. [Command index](README.md).
   frames (every literals and sequence-table mode, multi-block, checksummed and
   content-size-less frames, skippable frames), every cut of one and every
   changed bit of a checksummed one, and hand-made header errors;
+  `--emit-relocs` writes the kept sections' imported relocations back as
+  `.rela.*` sections (checked in `foreign_debug_test_emit_relocs`);
   `test-foreign --cross-check` (`foreign_debug_test.c`) links gcc's and clang's
   `-g` fixtures by both paths and on lanes, against lld with
   `llvm-dwarfdump --verify` and gdb; checks the relocations' check and the

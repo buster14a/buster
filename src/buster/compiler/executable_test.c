@@ -2857,10 +2857,10 @@ static bool executable_test_limits(const ExecutableTestDirectory* directory, uin
         executable_test_refused(&tally, &refusal.link, refusal_start, path, EXECUTABLE_ERROR_FIXUP, 0, 0, smallest, "the smallest failing fixup, though later in the file");
     }
     executable_test_link_end(&refusal);
-    built = executable_test_refusal(&refusal, &refusal_start, &data, BUSTER_LINK_CLASS_DATA, BUSTER_EXECUTABLE_PAGE_LOG2 + 1, 8, 0, &table);
+    built = executable_test_refusal(&refusal, &refusal_start, &data, BUSTER_LINK_CLASS_DATA, BUSTER_EXECUTABLE_MAX_ALIGNMENT_LOG2 + 1, 8, 0, &table);
     if (built)
     {
-        executable_test_refused(&tally, &refusal.link, refusal_start, path, EXECUTABLE_ERROR_LAYOUT, table, 0, 0, "an atom aligned past a page");
+        executable_test_refused(&tally, &refusal.link, refusal_start, path, EXECUTABLE_ERROR_LAYOUT, table, 0, 0, "an atom aligned past the largest alignment");
     }
     executable_test_link_end(&refusal);
     built = executable_test_refusal(&refusal, &refusal_start, &data, BUSTER_LINK_CLASS_INIT_ARRAY, 3, 12, 0, &table);
@@ -2895,8 +2895,8 @@ static bool executable_test_limits(const ExecutableTestDirectory* directory, uin
             const bool described = ((flags & BUSTER_EXECUTABLE_CLASS_SECTIONED) != 0) == sectioned && ((flags & BUSTER_EXECUTABLE_CLASS_ARRAY) != 0) == (sectioned && link_class_is_array(class)) &&
                                    ((flags & BUSTER_EXECUTABLE_CLASS_ORDERED) != 0) == ordered && ((flags & BUSTER_EXECUTABLE_CLASS_ZERO_FILL) != 0) == link_class_is_zero_fill(class) &&
                                    ((flags & BUSTER_EXECUTABLE_CLASS_RUN) != 0) == (sectioned && !ordered && !link_class_is_array(class)) &&
-                                   executable_class_least_log2[class] <= executable_class_most_log2[class] && executable_class_most_log2[class] <= BUSTER_EXECUTABLE_PAGE_LOG2 &&
-                                   (class == BUSTER_LINK_CLASS_NONE || executable_class_last_bucket[class] == executable_bucket(class, 0));
+                                   executable_class_least_log2[class] <= executable_class_most_log2[class] && executable_class_most_log2[class] <= BUSTER_EXECUTABLE_MAX_ALIGNMENT_LOG2 &&
+                                   (class == BUSTER_LINK_CLASS_NONE || executable_class_last_bucket[class] == executable_bucket(class, BUSTER_EXECUTABLE_MAX_ALIGNMENT_LOG2));
             executable_test_expect(&tally, described, "a class's row of the layout's tables", crt * BUSTER_LINK_CLASS_COUNT + class);
         }
     }

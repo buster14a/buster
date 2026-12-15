@@ -48,6 +48,11 @@ struct LinkerOptions
     // -Bsymbolic-functions / -Bsymbolic-non-weak-functions / -Bsymbolic, last of them (#5033): 0 none,
     // 1 functions, 2 non-weak functions, 3 every symbol (with DF_SYMBOLIC).
     uint32_t symbolic;
+    // -z nodelete/nodlopen/initfirst/interpose/origin's DT_FLAGS_1 bits, accumulated (#5034), and -z norelro.
+    uint32_t flags_1;
+    bool no_relro;
+    // --emit-relocs: keep the inputs' relocations in the output (.rela.* sections rewritten against the output).
+    bool emit_relocs;
     // -z notext: ABS64 fixups in text atoms take dynamic relocations instead of a refusal (#5034).
     bool notext;
     // --eh-frame-hdr / --no-eh-frame-hdr, last of them: whether the writer emits .eh_frame_hdr (#5034).
@@ -299,6 +304,21 @@ static bool linker_options_parse(LinkerOptions* options, int count, char** argum
             // any case, so this names the policy to the loader.
             options->bind_now = true;
         }
+        else if (strcmp(value, "lazy") == 0)
+        {
+            options->bind_now = false;
+        }
+        else if (strcmp(value, "nodelete") == 0 || strcmp(value, "nodlopen") == 0 || strcmp(value, "initfirst") == 0 ||
+                 strcmp(value, "interpose") == 0 || strcmp(value, "origin") == 0)
+        {
+            // DT_FLAGS_1's bits (#5034), as elf.h numbers them.
+            options->flags_1 |= strcmp(value, "nodelete") == 0 ? 0x8u : strcmp(value, "nodlopen") == 0 ? 0x40u : strcmp(value, "initfirst") == 0 ? 0x20u :
+                                strcmp(value, "interpose") == 0 ? 0x400u : 0x80u;
+        }
+        else if (strcmp(value, "norelro") == 0)
+        {
+            options->no_relro = true;
+        }
         else if (strcmp(value, "defs") == 0 || strcmp(value, "undefs") == 0)
         {
             // -z defs/-z undefs: GNU ld's --no-undefined and its undoing, the own-references check (#5043),
@@ -326,6 +346,10 @@ static bool linker_options_parse(LinkerOptions* options, int count, char** argum
             options->error = argument;
             options->error_value = joined ? NULL : value;
         }
+    }
+    else if (strcmp(argument, "--emit-relocs") == 0)
+    {
+        options->emit_relocs = true;
     }
     else if (strcmp(argument, "--enable-new-dtags") == 0 || strcmp(argument, "--disable-new-dtags") == 0)
     {
