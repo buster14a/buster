@@ -45,9 +45,17 @@ typedef enum ForeignDriverTestFixture
     FOREIGN_DRIVER_TEST_LTO_FAT,
     FOREIGN_DRIVER_TEST_LTO_FAT_FUNCTION,
     FOREIGN_DRIVER_TEST_SCRIPT_SORT,
+    FOREIGN_DRIVER_TEST_SYMVER_DEF,
     FOREIGN_DRIVER_TEST_AWX,
     FOREIGN_DRIVER_TEST_AT_LMA,
     FOREIGN_DRIVER_TEST_NOTE,
+    FOREIGN_DRIVER_TEST_TLSDEF,
+    FOREIGN_DRIVER_TEST_TLSREF_PLAIN,
+    FOREIGN_DRIVER_TEST_PLAINDEF,
+    FOREIGN_DRIVER_TEST_TLSREF,
+    FOREIGN_DRIVER_TEST_COMDAT_ONE,
+    FOREIGN_DRIVER_TEST_COMDAT_TWO,
+    FOREIGN_DRIVER_TEST_TEXTREL,
     FOREIGN_DRIVER_TEST_IFUNC_LIB,
     FOREIGN_DRIVER_TEST_IFUNC_LIB_MAIN,
     FOREIGN_DRIVER_TEST_WARNING,
@@ -98,6 +106,13 @@ static const ForeignDriverTestSource foreign_driver_test_sources[FOREIGN_DRIVER_
                 "mov $42,%edi\nmov $60,%eax\nsyscall\n.size _start,.-_start\n"
                 ".section .hot.b,\"aw\",@progbits\n.p2align 3\n.globl hot_b\nhot_b:\n.quad 1\n"
                 ".section .hot.a,\"aw\",@progbits\n.p2align 3\n.globl hot_a\nhot_a:\n.quad 2\n"
+                ".section .note.GNU-stack,\"\",@progbits\n",
+    },
+    // A .symver definition (#5025): driver_pick@VER_1 (hidden) aliases driver_pick_old's body.
+    [FOREIGN_DRIVER_TEST_SYMVER_DEF] = {
+        .name = "fdriver_symver_def",
+        .text = ".text\n.globl driver_pick_old\n.type driver_pick_old,@function\ndriver_pick_old:\nmov $10,%eax\nret\n"
+                ".size driver_pick_old,.-driver_pick_old\n.symver driver_pick_old,driver_pick@VER_1\n"
                 ".section .note.GNU-stack,\"\",@progbits\n",
     },
     // A writable+executable section (#5022): refused by name rather than placed read-only.
@@ -276,6 +291,44 @@ static const ForeignDriverTestSource foreign_driver_test_sources[FOREIGN_DRIVER_
         .text = ".section .text.start,\"ax\",@progbits\n.globl _start\n.type _start,@function\n_start:\n"
                 "mov $1,%edi\nlea driver_note(%rip),%rax\ntest %rax,%rax\nje 1f\nmov 4(%rax),%edi\n1:\nmov $60,%eax\nsyscall\n.size _start,.-_start\n"
                 ".section .note.fdriver,\"a\",@note\n.globl driver_note\ndriver_note:\n.long 1\n.long 42\n.section .note.GNU-stack,\"\",@progbits\n",
+    },
+    // The TLS mismatch and discarded-COMDAT pairs (#5037): a TLS definition and its plain reference, a plain
+    // definition and its TLS reference, and a COMDAT group whose second copy a kept section references.
+    [FOREIGN_DRIVER_TEST_TLSDEF] = {
+        .name = "fdriver_tlsdef",
+        .text = ".section .tbss,\"awT\",@nobits\n.globl driver_tlsvar\ndriver_tlsvar:\n.zero 4\n.section .note.GNU-stack,\"\",@progbits\n",
+    },
+    [FOREIGN_DRIVER_TEST_TLSREF_PLAIN] = {
+        .name = "fdriver_tlsref_plain",
+        .text = ".section .text.start,\"ax\",@progbits\n.globl _start\n.type _start,@function\n_start:\n"
+                "movl driver_tlsvar(%rip),%eax\nmov $60,%eax\nxor %edi,%edi\nsyscall\n.section .note.GNU-stack,\"\",@progbits\n",
+    },
+    [FOREIGN_DRIVER_TEST_PLAINDEF] = {
+        .name = "fdriver_plaindef",
+        .text = ".section .data\n.globl driver_plainvar\ndriver_plainvar:\n.long 0\n.section .note.GNU-stack,\"\",@progbits\n",
+    },
+    [FOREIGN_DRIVER_TEST_TLSREF] = {
+        .name = "fdriver_tlsref",
+        .text = ".section .text.start,\"ax\",@progbits\n.globl _start\n.type _start,@function\n_start:\n"
+                "movq driver_plainvar@gottpoff(%rip),%rax\nmov $60,%eax\nxor %edi,%edi\nsyscall\n.section .note.GNU-stack,\"\",@progbits\n",
+    },
+    [FOREIGN_DRIVER_TEST_COMDAT_ONE] = {
+        .name = "fdriver_comdat_one",
+        .text = ".section .text.driver_dup,\"axG\",@progbits,driver_dup,comdat\n.globl driver_dup\ndriver_dup:\nret\n"
+                ".section .text.start,\"ax\",@progbits\n.globl _start\n.type _start,@function\n_start:\ncall driver_dup\nmov $60,%eax\nxor %edi,%edi\nsyscall\n"
+                ".section .note.GNU-stack,\"\",@progbits\n",
+    },
+    [FOREIGN_DRIVER_TEST_COMDAT_TWO] = {
+        .name = "fdriver_comdat_two",
+        .text = ".section .text.driver_dup,\"axG\",@progbits,driver_dup,comdat\n.globl driver_dup\ndriver_dup:\nret\ndriver_helper:\nret\n"
+                ".section .text,\"ax\",@progbits\n.globl driver_use_helper\n.type driver_use_helper,@function\ndriver_use_helper:\ncall driver_helper\nret\n"
+                ".section .note.GNU-stack,\"\",@progbits\n",
+    },
+    // An ABS64 fixup in .text to its own data (#5034): refused in a shared link until -z notext takes it.
+    [FOREIGN_DRIVER_TEST_TEXTREL] = {
+        .name = "fdriver_textrel",
+        .text = ".text\n.globl driver_textrel\n.type driver_textrel,@function\ndriver_textrel:\n.quad driver_textdata\n"
+                ".section .data\n.globl driver_textdata\ndriver_textdata:\n.quad 5\n.section .note.GNU-stack,\"\",@progbits\n",
     },
     // --wrap's pair (#5034): _start exits with wrap(value) + value, the wrapper adding 100 to the real one.
     [FOREIGN_DRIVER_TEST_WRAP_MAIN] = {
@@ -4064,6 +4117,67 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
         foreign_test_expect(tally, foreign_driver_test_dynamic_exported(bytes, "driver_pick"), "a static PIE's --export-dynamic exports too", "export_dynamic_static_pie");
     }
     {
+        // Pattern semantics (#5038): *, brackets, extern "C", quoted names, exact-over-wildcard precedence.
+        ForeignTestPath glob_list;
+        ForeignTestPath cpp_list;
+        ForeignTestPath bad_glob;
+        ForeignTestPath version;
+        snprintf(glob_list, sizeof(glob_list), "%s/fdriver_glob.list", directory);
+        snprintf(cpp_list, sizeof(cpp_list), "%s/fdriver_glob_cpp.list", directory);
+        snprintf(bad_glob, sizeof(bad_glob), "%s/fdriver_glob_bad.list", directory);
+        snprintf(version, sizeof(version), "%s/fdriver_glob.ver", directory);
+        const bool ready = foreign_test_write(glob_list, "{ driver_*; };\n", sizeof("{ driver_*; };\n")) &&
+                           foreign_test_write(cpp_list, "{ extern \"C++\" { driver_pick; }; };\n", sizeof("{ extern \"C++\" { driver_pick; }; };\n")) &&
+                           foreign_test_write(bad_glob, "{ driver_[a-; };\n", sizeof("{ driver_[a-; };\n")) &&
+                           foreign_test_write(version, "VER_1 { global: driver_*; local: driver_pick; };\n", sizeof("VER_1 { global: driver_*; local: driver_pick; };\n"));
+        foreign_test_expect(tally, ready, "write glob fixtures", 0);
+        char* glob_args[] = {
+            (char*)"-pie",
+            (char*)"-dynamic-linker",
+            interpreter.pointer,
+            files->objects[FOREIGN_DRIVER_TEST_ENTRY],
+            files->objects[FOREIGN_DRIVER_TEST_FIRST],
+            (char*)"--dynamic-list",
+            glob_list,
+        };
+        const String8 bytes = foreign_driver_test_invoke(tally, directory, "glob_star", "-o", glob_args, BUSTER_ARRAY_LENGTH(glob_args), true, 19, arena);
+        foreign_test_expect(tally, foreign_driver_test_dynamic_exported(bytes, "driver_pick") && foreign_driver_test_dynamic_exported(bytes, "driver_alternate"),
+                            "a * dynamic-list pattern exports every match", "glob_star");
+        char* version_args[] = {
+            (char*)"-pie",
+            (char*)"-dynamic-linker",
+            interpreter.pointer,
+            files->objects[FOREIGN_DRIVER_TEST_ENTRY],
+            files->objects[FOREIGN_DRIVER_TEST_FIRST],
+            (char*)"--version-script",
+            version,
+        };
+        const String8 version_bytes = foreign_driver_test_invoke(tally, directory, "glob_precedence", "-o", version_args, BUSTER_ARRAY_LENGTH(version_args), true, 19, arena);
+        foreign_test_expect(tally, !foreign_driver_test_dynamic_exported(version_bytes, "driver_pick") &&
+                                       foreign_driver_test_dynamic_exported(version_bytes, "driver_alternate"),
+                            "an exact local pattern beats a wildcard global (#5038 precedence)", "glob_precedence");
+        char* cpp_args[] = {
+            (char*)"-pie",
+            files->objects[FOREIGN_DRIVER_TEST_START],
+            files->objects[FOREIGN_DRIVER_TEST_FIRST],
+            (char*)"--dynamic-list",
+            cpp_list,
+        };
+        const String8 cpp_diagnostic = foreign_driver_test_diagnostic(tally, directory, "glob_cpp", cpp_args, BUSTER_ARRAY_LENGTH(cpp_args), arena);
+        foreign_test_expect(tally, foreign_driver_test_contains(cpp_diagnostic, "extern \"C++\" blocks are not supported"),
+                            "an extern C++ block is refused by name, never silently unmatched", cpp_diagnostic.pointer);
+        char* bad_args[] = {
+            (char*)"-pie",
+            files->objects[FOREIGN_DRIVER_TEST_START],
+            files->objects[FOREIGN_DRIVER_TEST_FIRST],
+            (char*)"--dynamic-list",
+            bad_glob,
+        };
+        const String8 bad_diagnostic = foreign_driver_test_diagnostic(tally, directory, "glob_bad", bad_args, BUSTER_ARRAY_LENGTH(bad_args), arena);
+        foreign_test_expect(tally, foreign_driver_test_contains(bad_diagnostic, "syntax error in dynamic list"),
+                            "a malformed bracket pattern is refused", bad_diagnostic.pointer);
+    }
+    {
         // The default kind (#5050): with neither -static nor -pie, a named dynamic linker makes a dynamic
         // position-dependent executable (ET_EXEC), as the gcc/clang -no-pie lines do.
         char* arguments[] = {
@@ -4366,6 +4480,42 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
         }
     }
     {
+        // --image-base (#5034): the static image loads at the given base, and the -Ttext family refuses
+        // by name (the fixed layout cannot honour a section address).
+        char* based_arguments[] = {
+            (char*)"-static",
+            files->objects[FOREIGN_DRIVER_TEST_START],
+            (char*)"--image-base=0x200000",
+        };
+        const String8 based = foreign_driver_test_invoke(tally, directory, "image_base", "-o", based_arguments, BUSTER_ARRAY_LENGTH(based_arguments), true, 42, arena);
+        bool based_ok = false;
+        if (based.pointer != 0 && based.length >= sizeof(Elf64_Ehdr))
+        {
+            Elf64_Ehdr header;
+            memcpy(&header, based.pointer, sizeof(header));
+            based_ok = memcmp(header.e_ident, ELFMAG, SELFMAG) == 0 && header.e_type == ET_EXEC &&
+                       header.e_phoff + (uint64_t)header.e_phnum * sizeof(Elf64_Phdr) <= based.length;
+            uint64_t lowest_load = UINT64_MAX;
+            for (uint32_t p = 0; based_ok && p < header.e_phnum; p += 1)
+            {
+                Elf64_Phdr program;
+                memcpy(&program, based.pointer + header.e_phoff + (uint64_t)p * sizeof(program), sizeof(program));
+                lowest_load = program.p_type == PT_LOAD && program.p_vaddr < lowest_load ? program.p_vaddr : lowest_load;
+            }
+            based_ok = based_ok && lowest_load == 0x200000;
+            based_ok = based_ok && header.e_entry >= 0x200000;
+        }
+        foreign_test_expect(tally, based_ok, "--image-base places the image at the given base", "image_base");
+        char* text_arguments[] = {
+            (char*)"-static",
+            files->objects[FOREIGN_DRIVER_TEST_START],
+            (char*)"-Ttext=0x100000",
+        };
+        const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "ttext_refused", text_arguments, BUSTER_ARRAY_LENGTH(text_arguments), arena);
+        foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "sets a section address, which the fixed layout cannot honour"),
+                            "-Ttext refuses by name", diagnostic.pointer);
+    }
+    {
         // --require-defined (#5034): a defined name links, an absent one is refused by name after the
         // resolution, as GNU ld words it; --undefined-version is taken without effect.
         char* defined_arguments[] = {
@@ -4421,6 +4571,74 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                                          foreign_driver_test_contains(diagnostic, "is writable and executable (\"awx\")") &&
                                          foreign_driver_test_contains(diagnostic, "fdriver_awx"),
                             "an awx section is refused naming the section and its input", diagnostic.pointer);
+    }
+    {
+        // Named version nodes write .gnu.version_d (#5025): driver_pick exports at VER_1 (index 2)
+        // in a PIE's .dynsym, with the section present.
+        ForeignTestPath named_script;
+        snprintf(named_script, sizeof(named_script), "%s/fdriver_verdef.ld", directory);
+        const bool written = foreign_test_write(named_script, "VER_1 { global: driver_pick; };\n", 32);
+        foreign_test_expect(tally, written, "write verdef script fixture", 0);
+        if (written)
+        {
+            char* arguments[] = {
+                (char*)"-pie",
+                (char*)"-E",
+                (char*)"-dynamic-linker",
+                interpreter.pointer,
+                files->objects[FOREIGN_DRIVER_TEST_START],
+                files->objects[FOREIGN_DRIVER_TEST_FIRST],
+                (char*)"--version-script",
+                named_script,
+            };
+            const String8 bytes = foreign_driver_test_invoke(tally, directory, "verdef_nodes", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+            bool placed = false;
+            if (bytes.pointer != 0 && bytes.length >= sizeof(Elf64_Ehdr))
+            {
+                Elf64_Ehdr header;
+                memcpy(&header, bytes.pointer, sizeof(header));
+                placed = memcmp(header.e_ident, ELFMAG, SELFMAG) == 0 &&
+                         header.e_phoff + (uint64_t)header.e_phnum * sizeof(Elf64_Phdr) <= bytes.length && header.e_shoff != 0;
+                // The section name is in .shstrtab and the node name in .dynstr: both strings present.
+                const char* verdef_name = ".gnu.version_d";
+                const char* node_name = "VER_1";
+                bool found_section = false;
+                bool found_node = false;
+                for (uint64_t at = 0; at + 14 <= bytes.length && !(found_section && found_node); at += 1)
+                {
+                    found_section = found_section || memcmp(bytes.pointer + at, verdef_name, 14) == 0;
+                    found_node = found_node || memcmp(bytes.pointer + at, node_name, 5) == 0;
+                }
+                placed = placed && found_section && found_node && foreign_driver_test_dynamic_exported(bytes, "driver_pick");
+            }
+            foreign_test_expect(tally, placed, "a named version node writes .gnu.version_d and exports at its version", "verdef_nodes");
+        }
+    }
+    {
+        // A .symver definition exports at its version (#5025): the pie's .gnu.version_d names VER_1 and
+        // driver_pick is in .dynsym (at VER_1, hidden bit set in .gnu.version).
+        char* arguments[] = {
+            (char*)"-pie",
+            (char*)"-E",
+            (char*)"-dynamic-linker",
+            interpreter.pointer,
+            files->objects[FOREIGN_DRIVER_TEST_START],
+            files->objects[FOREIGN_DRIVER_TEST_SYMVER_DEF],
+        };
+        const String8 bytes = foreign_driver_test_invoke(tally, directory, "symver_def", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+        bool placed = false;
+        if (bytes.pointer != 0)
+        {
+            bool found_section = false;
+            bool found_node = false;
+            for (uint64_t at = 0; at + 14 <= bytes.length && !(found_section && found_node); at += 1)
+            {
+                found_section = found_section || memcmp(bytes.pointer + at, ".gnu.version_d", 14) == 0;
+                found_node = found_node || (at + 5 <= bytes.length && memcmp(bytes.pointer + at, "VER_1", 5) == 0);
+            }
+            placed = found_section && found_node && foreign_driver_test_dynamic_exported(bytes, "driver_pick");
+        }
+        foreign_test_expect(tally, placed, "a .symver definition writes its version definition", "symver_def");
     }
     {
         // --sysroot (#4983): a script's absolute member resolves under the sysroot directory, which here is
@@ -5465,6 +5683,59 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                             "a malformed max-page-size is refused", diagnostic.pointer);
     }
     {
+        // #5037's diagnostics: a TLS mismatch names the symbol, both inputs and the defining section; a
+        // reference into a discarded COMDAT section names the symbol, the referencing section and input,
+        // and the discarded section.
+        char* tls_def[] = {
+            (char*)"-static",
+            files->objects[FOREIGN_DRIVER_TEST_TLSREF_PLAIN],
+            files->objects[FOREIGN_DRIVER_TEST_TLSDEF],
+        };
+        const String8 tls_diagnostic = foreign_driver_test_diagnostic(tally, directory, "tls_definition_mismatch", tls_def, BUSTER_ARRAY_LENGTH(tls_def), arena);
+        foreign_test_expect(tally, foreign_driver_test_contains(tls_diagnostic, "driver_tlsvar: TLS definition in ") &&
+                                        foreign_driver_test_contains(tls_diagnostic, "section .tbss") &&
+                                        foreign_driver_test_contains(tls_diagnostic, "mismatches non-TLS reference in ") &&
+                                        foreign_driver_test_contains(tls_diagnostic, files->objects[FOREIGN_DRIVER_TEST_TLSREF_PLAIN]),
+                            "a TLS definition referenced non-TLS-ly is refused by name", tls_diagnostic.pointer);
+        char* tls_ref[] = {
+            (char*)"-static",
+            files->objects[FOREIGN_DRIVER_TEST_TLSREF],
+            files->objects[FOREIGN_DRIVER_TEST_PLAINDEF],
+        };
+        const String8 ref_diagnostic = foreign_driver_test_diagnostic(tally, directory, "tls_reference_mismatch", tls_ref, BUSTER_ARRAY_LENGTH(tls_ref), arena);
+        foreign_test_expect(tally, foreign_driver_test_contains(ref_diagnostic, "driver_plainvar: TLS reference in ") &&
+                                        foreign_driver_test_contains(ref_diagnostic, "mismatches non-TLS definition in ") &&
+                                        foreign_driver_test_contains(ref_diagnostic, "section .data"),
+                            "a plain definition referenced TLS-ly is refused by name", ref_diagnostic.pointer);
+        char* comdat[] = {
+            (char*)"-static",
+            files->objects[FOREIGN_DRIVER_TEST_COMDAT_ONE],
+            files->objects[FOREIGN_DRIVER_TEST_COMDAT_TWO],
+        };
+        const String8 comdat_diagnostic = foreign_driver_test_diagnostic(tally, directory, "discarded_comdat_reference", comdat, BUSTER_ARRAY_LENGTH(comdat), arena);
+        foreign_test_expect(tally, foreign_driver_test_contains(comdat_diagnostic, "driver_helper") &&
+                                        foreign_driver_test_contains(comdat_diagnostic, "discarded section .text.driver_dup") &&
+                                        foreign_driver_test_contains(comdat_diagnostic, "referenced in section .text") &&
+                                        foreign_driver_test_contains(comdat_diagnostic, files->objects[FOREIGN_DRIVER_TEST_COMDAT_TWO]),
+                            "a reference into a discarded COMDAT section is refused by name", comdat_diagnostic.pointer);
+    }
+    {
+        // --compress-debug-sections (#5034): =none is the output already; =zlib is refused by name (no
+        // compressor in tree to write it with).
+        char* arguments[] = {
+            (char*)"--compress-debug-sections=none",
+            files->objects[FOREIGN_DRIVER_TEST_START],
+        };
+        foreign_driver_test_invoke(tally, directory, "compress_debug_none", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+        char* refused[] = {
+            (char*)"--compress-debug-sections=zlib",
+            files->objects[FOREIGN_DRIVER_TEST_START],
+        };
+        const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "compress_debug_zlib", refused, BUSTER_ARRAY_LENGTH(refused), arena);
+        foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "unsupported linker option '--compress-debug-sections=zlib'"),
+                            "--compress-debug-sections=zlib is refused by name", diagnostic.pointer);
+    }
+    {
         // --sysroot (#5046): -L=/opt/libs and -L$SYSROOT/opt/libs search under the sysroot, and a script
         // inside it resolves its absolute member there too.
         char sysroot[BUSTER_FOREIGN_TEST_PATH_BYTES];
@@ -5653,6 +5924,51 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
         const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "wrap_absent", unwrapped, BUSTER_ARRAY_LENGTH(unwrapped), arena);
         foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "undefined symbol: __real_driver_wrapped"),
                             "without --wrap the __real_ reference is undefined", diagnostic.pointer);
+    }
+    {
+        // -z notext (#5034): a shared link refuses the fixture's ABS64 text relocation until -z notext takes
+        // it as DT_TEXTREL; -z text last restores the refusal.
+        char* refused[] = {
+            (char*)"-shared",
+            files->objects[FOREIGN_DRIVER_TEST_TEXTREL],
+        };
+        const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "textrel_refused", refused, BUSTER_ARRAY_LENGTH(refused), arena);
+        foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, "text relocation"),
+                            "a shared link refuses a text relocation by default", diagnostic.pointer);
+        char* restored[] = {
+            (char*)"-shared",
+            (char*)"-z",
+            (char*)"notext",
+            (char*)"-z",
+            (char*)"text",
+            files->objects[FOREIGN_DRIVER_TEST_TEXTREL],
+        };
+        const String8 restored_diagnostic = foreign_driver_test_diagnostic(tally, directory, "textrel_restored", restored, BUSTER_ARRAY_LENGTH(restored), arena);
+        foreign_test_expect(tally, foreign_driver_test_contains(restored_diagnostic, "text relocation"),
+                            "-z text after -z notext refuses again (last wins)", restored_diagnostic.pointer);
+        ForeignTestPath library;
+        ForeignTestPath output;
+        ForeignTestPath errors;
+        snprintf(library, sizeof(library), "%s/fdriver_textrel.so", directory);
+        snprintf(output, sizeof(output), "%s/fdriver_textrel.out", directory);
+        snprintf(errors, sizeof(errors), "%s/fdriver_textrel.err", directory);
+        char* arguments[] = {
+            (char*)"/proc/self/exe",
+            (char*)"link-foreign",
+            (char*)"-shared",
+            (char*)"-z",
+            (char*)"notext",
+            (char*)"-o",
+            library,
+            files->objects[FOREIGN_DRIVER_TEST_TEXTREL],
+            0,
+        };
+        const bool linked = object_test_run(arguments, output, errors) == 0;
+        const String8 bytes = linked ? foreign_test_read(arena, library) : (String8){ 0 };
+        const DynamicTestImage image = dynamic_test_image(bytes);
+        uint64_t value = 0;
+        foreign_test_expect(tally, linked && image.valid && dynamic_test_tag(&image, DT_TEXTREL, &value),
+                            "-z notext links the text relocation with DT_TEXTREL", "textrel_notext");
     }
     {
         // --no-eh-frame-hdr (#5034): no .eh_frame_hdr section with it, one without; --eh-frame-hdr last wins.

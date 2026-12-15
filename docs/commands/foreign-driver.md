@@ -13,14 +13,21 @@ requirements. [Command index](README.md).
   `--no-eh-frame-hdr` suppresses the `.eh_frame_hdr` it otherwise emits (#5034),
   and `-z relro`/`noexecstack`/`text` it takes as what its output is
   already, whose `-z execstack`/`noexecstack` (last of them) set `PT_GNU_STACK`'s
-  `PF_X` and govern executable-stack inputs (#5031), whose `--build-id` styles it honors (`sha1` 20 bytes, `md5`/`uuid`
+  `PF_X` and govern executable-stack inputs (#5031), whose `-z notext` takes ABS64 text relocations as `DT_TEXTREL` dynamic relocations (#5034),
+  whose `--build-id` styles it honors (`sha1` 20 bytes, `md5`/`uuid`
   16, `0xHEX` exactly those bytes; an unrecognized style warns and keeps its
   own hash, #5044; bare `--build-id` keeps its own hash over the chunks),
   whose `-z defs`/`undefs` and `--no-undefined` refuse the link's own unresolved references
   (in `-shared` too, naming the symbol and its object) and whose `--no-allow-shlib-undefined` alone checks
   needed libraries' references (#5043, splitting #4977's merged check), whose `--sysroot` directory absolute
   linker-script members resolve under (#4983), whose `--version-script`
-  global patterns export and local patterns hide (#4989), whose `--wrap=SYM` sends undefined references
+  global patterns export and local patterns hide (#4989), whose named
+  version nodes write `.gnu.version_d` with each export at its node's
+  version, and whose `.symver` definitions (`name@VER` hidden, `name@@VER`
+  default) export as alias symbols at their versions (#5025), whose refusals name their causes — a TLS
+  mismatch by symbol, both inputs and the defining section; a discarded-COMDAT reference by symbol,
+  referencing section and the discarded section; other relocations by section name and offset (#5037) —
+  whose `--wrap=SYM` sends undefined references
   to `__wrap_SYM` and `__real_SYM` ones to `SYM` itself (#5034), and whose `-z now` it emits as
   `DT_BIND_NOW` with `DF_BIND_NOW` and, in a PIE, `DF_1_NOW` (#4908), and whose `-b binary` embeds each
   following input as a synthetic object with `_binary_<mangled name>_start`/`_end`/`_size` symbols (#5034),
@@ -52,7 +59,9 @@ requirements. [Command index](README.md).
   files (the system's `crt1.o` or `rcrt1.o`, by identity, then `libc.a`'s
   `__libc_start_main`), which applies their `IRELATIVE` relocations, or
   `--startup-applies-irelative` says the program's own does. It keeps the
-  inputs' DWARF (`foreign_debug.c`), which `-S` and `-s` leave out. It takes
+  inputs' DWARF (`foreign_debug.c`), which `-S` and `-s` leave out and which
+  `--compress-debug-sections=none` leaves uncompressed as written (a
+  compressor is refused by name, #5034). It takes
   GCC's `collect2` LTO plugin options (`-plugin` for `liblto_plugin.so` or
   `LLVMgold.so`, and `-plugin-opt=...`) when no input needs the plugin, and
   refuses a direct object or loaded archive member that is a slim LTO object
@@ -64,7 +73,12 @@ requirements. [Command index](README.md).
   on, the last against `--allow-shlib-undefined`), and `--dynamic-list FILE` exports its listed defined
   names in a dynamic executable's and a static PIE's `.dynsym` (#4955);
   `-rpath-link DIRS` is searched first for DT_NEEDED names in that check,
-  as GNU ld searches them (#4958). `--require-defined=SYM` forces SYM's
+  as GNU ld searches them (#4958). `--image-base=ADDR` sets the image base
+  (page-aligned down in the layout; a PIE given a nonzero base becomes
+  ET_EXEC at it, as GNU ld writes it), while `-Ttext`/`-Tdata`/`-Tbss`/
+  `-Ttext-segment` and `--section-start` refuse by name — the fixed layout
+  packs its segments, so a section address is a linker script's to give
+  (#5034). `--require-defined=SYM` forces SYM's
   reference like `-u` and refuses the link after the resolution when SYM
   stands undefined (`required symbol 'SYM' not defined`, as GNU ld words
   it); `--undefined-version` is taken without effect and

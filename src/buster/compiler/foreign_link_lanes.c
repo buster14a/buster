@@ -215,6 +215,9 @@ static void foreign_link_names_lanes(ForeignLinkLanes* state)
                 const uint32_t name = (uint32_t)names->order[first];
                 build->result.name = name + 1;
                 build->result.object = state->decisions[first].object;
+                build->result.definition = state->decisions[first].definition;
+                build->result.definition_section = state->decisions[first].definition_section;
+                build->result.tls_definition = state->decisions[first].tls_definition;
             }
             state->name_base[other] = name_at;
             state->symbol_base[other] = symbol_at;
@@ -1102,6 +1105,7 @@ static void foreign_link_relocations_lanes(ForeignLinkLanes* state)
             build->result.error = FOREIGN_LINK_ERROR_IMPORT;
             build->result.import = first_failure;
             build->result.object = first;
+            foreign_link_describe_relocation_failure(&build->result, output, foreign, first);
         }
         else
         {
@@ -1818,16 +1822,17 @@ static void foreign_link_lane(void* argument)
         state->export_versions = 0;
         if (build->result.error == FOREIGN_LINK_ERROR_NONE && runtime_kind_is_dynamic_executable(build->kind) && build->foreign->names.count != 0)
         {
+            foreign_link_version_aliases(build);
             ForeignLink* output = build->output;
             const Foreign* foreign = build->foreign;
-            const uint64_t capacity = (uint64_t)foreign->names.count + output->copy_export_count;
+            const uint64_t capacity = (uint64_t)foreign->names.count + output->copy_export_count + output->version_alias_count;
             state->export_marked = BUSTER_ARENA_PUSH_ARRAY(build->scratch.arena, uint8_t, foreign->names.count);
             state->exports = BUSTER_ARENA_PUSH_ARRAY(build->arena, SymbolId, capacity);
-            state->export_versions = output->copy_export_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(build->arena, uint16_t, capacity) : 0;
+            state->export_versions = output->copy_export_count != 0 || output->dynamic.version_defs != 0 ? BUSTER_ARENA_PUSH_ARRAY(build->arena, uint16_t, capacity) : 0;
             state->canonical_bits = build->kind == RUNTIME_KIND_NO_PIE ?
                                     BUSTER_ARENA_PUSH_ARRAY(build->scratch.arena, uint64_t, (output->link.symbols.count + 63) / 64) :
                                     0;
-            if (state->export_marked == 0 || state->exports == 0 || (output->copy_export_count != 0 && state->export_versions == 0) ||
+            if (state->export_marked == 0 || state->exports == 0 || ((output->copy_export_count != 0 || output->dynamic.version_defs != 0) && state->export_versions == 0) ||
                 (build->kind == RUNTIME_KIND_NO_PIE && state->canonical_bits == 0))
             {
                 build->result.error = FOREIGN_LINK_ERROR_MEMORY;
@@ -1970,7 +1975,7 @@ static void foreign_link_lane(void* argument)
             const Range64 order_range = lane_range(foreign->names.count);
             if (order_range.begin < order_range.end)
             {
-                local_exports = BUSTER_ARENA_PUSH_ARRAY(local_scratch.arena, SymbolId, order_range.end - order_range.begin);
+                local_exports = BUSTER_ARENA_PUSH_ARRAY(local_scratch.arena, SymbolId, order_range.end - order_range.begin + output->version_alias_count);
                 local_ok = local_exports != 0;
                 if (local_ok)
                 {
@@ -2057,6 +2062,12 @@ static void foreign_link_lane(void* argument)
         if (state->debug && build->result.error == FOREIGN_LINK_ERROR_NONE)
         {
             build->result.error = foreign_debug_finish(&state->debug_plan, build->foreign, build->output, build->arena);
+        }
+        if (build->result.error != FOREIGN_LINK_ERROR_NONE && build->result.object != 0)
+        {
+            // The debug failure's place, as the exact path's (#5037).
+            foreign_link_describe_relocation_failure(&build->result, build->output, build->foreign, build->result.object);
+            build->result.place_offset = 0;
         }
         scratch_end(build->scratch);
         build->ends[FOREIGN_LINK_PHASE_DEBUG] = foreign_now();
