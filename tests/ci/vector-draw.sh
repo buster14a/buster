@@ -375,52 +375,6 @@ pass
 FIXTURE_FIND_MISSES=2 product thread || { cat "$work/log"; fail 'a listed product the lookup serves late'; }
 [ "$(find_calls)" -eq 3 ] && [ "$(output name)" = "$products-1-thread-$sha" ] || fail "a late-served product: $(find_calls) lookups, $(output name)"
 grep -q 'lookup served thread.s product after' "$work/log" || fail 'a late-served product without its wait'
-checker_tree="$work/checker-build"
-mkdir -p "$checker_tree"
-cat > "$checker_tree/build-Release.ninja" <<'NINJA'
-rule local_checker
-  command = sh -c 'sleep "$${FIXTURE_CHECKER_SECONDS:-0}" && exit "$${FIXTURE_CHECKER_STATUS:-0}"'
-build Release/codegen/main_unit_checker/native.o: local_checker
-NINJA
-# The helper must belong to this exact attempt and optimization. An ambiguous listing fails closed.
-checker_product()
-{
-    : > "$GITHUB_OUTPUT"
-    reset_calls
-    BUSTER_SANITIZER=memory VECTOR_DRAW_CHECKER_LIMIT=0 bash "$draw_script" checker-product "$checker_tree" > "$work/log" 2>&1
-}
-artifacts "sanitizer-checker-memory-O3-1-$sha" "sanitizer-checker-memory-O3-2-$other" "sanitizer-checker-memory-O2-1-$other"
-checker_product && [ "$(output digest)" = "$sha" ] && [ ! -s "$FIXTURE/rest-calls" ] || fail 'same-attempt MSan checker selection'
-artifacts "sanitizer-checker-memory-O3-2-$other" "sanitizer-checker-address-O3-1-$sha"
-checker_product && [ -z "$(output name)" ] || fail 'a checker from another attempt or sanitizer must use local codegen'
-artifacts "sanitizer-checker-memory-O3-1-$sha" "sanitizer-checker-memory-O3-1-$other"
-if checker_product; then fail 'an ambiguous MSan checker'; fi
-[ -z "$(output name)" ] || fail 'an ambiguous MSan checker produced an artifact name'
-artifacts "sanitizer-checker-memory-O3-1-$sha"
-FIXTURE_CHECKER_SECONDS=60 FIXTURE_LATE_LISTINGS=2 FIXTURE_LATE="sanitizer-checker-memory-O3-1-$sha" checker_product &&
-    [ "$(output digest)" = "$sha" ] || fail 'a helper that arrives during local code generation'
-artifacts
-if FIXTURE_CHECKER_STATUS=1 checker_product; then fail 'a failed local checker without a helper'; fi
-pass
-# CMake's link input requires both the owner's optimized IR and the exact native object from that manifest.
-package="$work/msan-checker"
-mkdir "$package"
-printf 'instrumented IR' > "$package/ir"
-printf 'native code' > "$package/native.o"
-ir_hash=$(sha256sum "$package/ir")
-native_hash=$(sha256sum "$package/native.o")
-printf '%s  checker.bc\n%s  native.o\n' "${ir_hash%% *}" "${native_hash%% *}" > "$package/hashes"
-verify_checker()
-{
-    bash "$root/tools/ci/verified-checker.sh" "$package/ir" "$package" "$package/linked/native.o" > "$work/log" 2>&1
-}
-verify_checker && cmp "$package/native.o" "$package/linked/native.o" || fail 'a verified checker object'
-printf 'changed' >> "$package/native.o"
-if verify_checker; then fail 'a corrupt checker object'; fi
-cp "$package/linked/native.o" "$package/native.o"
-printf 'changed' >> "$package/ir"
-if verify_checker; then fail 'checker IR built with different inputs'; fi
-pass
 # Restore the normal product fixture for the lookup checks below.
 artifacts "$p-1-assign-1-m1x2-t2x3" "$p-1-assign-2-t1x4" "$products-1-thread-$sha" "$products-1-memory-$other"
 # Two failed listings back off on the service-error schedule. Once listings succeed, the wait for
@@ -501,7 +455,7 @@ evidence()
     [ -n "$product" ] || { if [ "${item:1}" = 1 ]; then product="built $sha"; else product="installed $sha"; fi; }
     mkdir -p "$records/$p-$at-evidence-$item"
     record "$level" "$candidate" "Intel Xeon 8370C" qualified "$records/$p-$at-evidence-$item/record"
-    printf 'decision\t%s\ntarget\t-march=x86-64-v4\nhost-vector\t1\nkernels\tbenchmark-lexer x86_64_encoder.c: 0 files differ, 0 files (0.00%% of bytes) need the scalar lexer for a part\nitem\t%s\nconfiguration\t%s\nshard\t%s\nproduct\t%s\nsuite\tpassed\n' \
+    printf 'decision\t%s\ntarget\t-march=x86-64-v4\nhost-vector\t1\nkernels\ttest-x86-encoder: passed\nitem\t%s\nconfiguration\t%s\nshard\t%s\nproduct\t%s\nsuite\tpassed\n' \
         "$decision" "$item" "$BUSTER_VECTOR_CONFIGURATIONS" "${item:1}" "$product" >> "$records/$p-$at-evidence-$item/record"
     ledger "$p-$at-rest-draw-$level-$candidate" take 0
     if [[ "$product" == installed\ * ]]; then ledger "$p-$at-rest-draw-$level-$candidate" product 0; fi
@@ -567,8 +521,8 @@ for field in cpu target; do
     if verdict; then fail "evidence without $field passes"; fi
 done
 evidence 1 n2 1 5
-sed -i 's/0 files differ/1 files differ/' "$records/$p-1-evidence-n2/record"
-if verdict; then fail 'a nonempty kernel mismatch passes'; fi
+sed -i 's/^kernels\t.*/kernels\ttest-x86-encoder: failed/' "$records/$p-1-evidence-n2/record"
+if verdict; then fail 'a failed kernel test passes'; fi
 evidence 1 n2 1 5
 evidence 1 n1 1 3 'took n1' "installed $sha"
 if verdict; then fail "an item 1 that installed its product passes"; fi

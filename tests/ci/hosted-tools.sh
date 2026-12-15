@@ -232,7 +232,7 @@ rm -rf "$work/mirrored"
 # With neither source, preparation fails and publishes nothing.
 if MIRROR=down FAIL_DOWNLOAD=yes bash "$release" prepare "$work/mirrored" 2> "$work/log"; then fail 'preparation succeeded without sources'; fi
 [ ! -e "$work/mirrored" ] || fail 'failed preparation was published'
-# The standalone path (build-pgo, the 9700X) also reads the mirror first.
+# The standalone path (the 9700X) also reads the mirror first.
 mv "$work/upstream" "$work/upstream.hidden"
 bash "$release" get cmake "$work/standalone"
 cmp "$work/standalone" "$work/handoff/cmake"
@@ -292,12 +292,21 @@ BUSTER_HOSTED_RELEASES="$work/real-inputs" bash "$work/tools/install-hosted-tool
 [ "$("$work/installed tree/llvm-23.1.4/bin/clang" -dumpversion)" = 23.1.4 ] || fail 'relocated compiler failed'
 [ -x "$work/installed tree/bin/wild" ] && [ -x "$work/installed tree/bin/mold" ] || fail 'relocated links broke'
 [ -f "$("$work/installed tree/llvm-23.1.4/bin/clang" -print-runtime-dir)/libclang_rt.fuzzer_no_main.a" ] || fail 'relocated runtime missing'
-[ -f "$work/installed tree/llvm-23.1.4/lib/libclangfixture.a" ] && [ -f "$work/installed tree/llvm-23.1.4/lib/libclang-cpp.so.23" ] || fail 'clang libraries missing'
-# The tree as installed is the hosted toolchain to hosted-product.sh (hosted_root): the directory two above the
-# clang it puts on PATH holds the lock it was installed from. A change to where the installation puts clang or its
-# lock, which would hide it from that check, fails here.
-[ -f "$(cd "$(dirname "$(realpath "$work/installed tree/llvm-23.1.4/bin/clang")")/../.." && pwd)/hosted-tools.lock" ] ||
-    fail 'the installed tree is not recognised as the hosted toolchain'
+[ -f "$work/installed tree/llvm-23.1.4/lib/libLLVMfixture.a" ] && [ -f "$work/installed tree/llvm-23.1.4/lib/libPollyfixture.a" ] || fail 'LLVM libraries missing'
+[ ! -e "$work/installed tree/llvm-23.1.4/lib/libclangfixture.a" ] && [ ! -e "$work/installed tree/llvm-23.1.4/lib/libclang-cpp.so.23" ] || fail 'clang libraries nothing links were extracted'
+# The tree as installed is the hosted toolchain to hosted-product.sh, whose product identity and object-cache identity
+# hash it (toolchain-digest): a change to where the installation puts clang or its lock, which would hide it from that
+# check, fails here, as does a clang outside it.
+mkdir -p "$work/product/tools/ci"
+cp "$root/tools/ci/hosted-product.sh" "$work/product/tools/ci/"
+toolchain_digest=$(cd "$work/product" && PATH="$work/installed tree/llvm-23.1.4/bin:$PATH" bash tools/ci/hosted-product.sh toolchain-digest 2> "$work/product/log") ||
+    { cat "$work/product/log"; fail 'the installed hosted toolchain is not the hosted toolchain to hosted-product.sh'; }
+[[ "$toolchain_digest" =~ ^[0-9a-f]{64}$ ]] || fail "the installed toolchain's digest: $toolchain_digest"
+mkdir -p "$work/elsewhere/llvm/bin"
+cp "$work/installed tree/llvm-23.1.4/bin/clang-23" "$work/elsewhere/llvm/bin/clang"
+if (cd "$work/product" && PATH="$work/elsewhere/llvm/bin:$PATH" bash tools/ci/hosted-product.sh toolchain-digest) > "$work/product/log" 2>&1; then
+    fail 'a clang outside the hosted toolchain was taken for it'
+fi
 # An internally incomplete but hash-pinned fixture must fail without publishing.
 rm "$llvm/lib/clang/23/lib/test/libclang_rt.fuzzer_no_main.a"
 tar --zstd -cf "$work/upstream/llvm" -C "$work/archive" LLVM-23.1.4-Linux-X64
@@ -307,4 +316,4 @@ bash "$release" prepare "$work/real-inputs"
 if BUSTER_HOSTED_RELEASES="$work/real-inputs" bash "$work/tools/install-hosted-tools.sh" "$work/incomplete"; then fail 'missing runtime was accepted'; fi
 [ ! -e "$work/incomplete" ] || fail 'incomplete install was published'
 if compgen -G "$work/incomplete.install.*" > /dev/null; then fail 'incomplete extraction staging survived'; fi
-printf 'hosted-tools: extraction, relocation, runtime probes, the hosted toolchain lock and incomplete-publication fixtures passed\n'
+printf 'hosted-tools: extraction, relocation, runtime probes, the toolchain identity and incomplete-publication fixtures passed\n'

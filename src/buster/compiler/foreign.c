@@ -274,12 +274,6 @@ struct ForeignCommand
     // __real_<name> resolves to the name itself (foreign_wrap_name).
     String8* wrap;
     uint32_t wrap_count;
-    // --version-script's and --dynamic-list's files (#5039), as the C driver forwards them: the link reads
-    // them through the foreign driver's own readers before the conversion, as its command line's are.
-    String8* version_scripts;
-    uint32_t version_script_count;
-    String8* dynamic_lists;
-    uint32_t dynamic_list_count;
 };
 
 struct ForeignDefsym
