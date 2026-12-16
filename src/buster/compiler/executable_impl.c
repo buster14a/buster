@@ -1099,7 +1099,11 @@ static const uint8_t executable_linker_before[EXECUTABLE_SECTION_COUNT] = {
 // note buckets, in script order (EXECUTABLE_SECTION_INSERTED_NOTE): executable_bound_sections marks them.
 #define BUSTER_EXECUTABLE_INSERTED_BUCKETS BUSTER_EXECUTABLE_INSERTED_NOTES
 #define BUSTER_EXECUTABLE_NOTE_BUCKETS (BUSTER_EXECUTABLE_OVERSIZED_BUCKETS + BUSTER_EXECUTABLE_ALIGNMENTS + BUSTER_EXECUTABLE_INSERTED_BUCKETS)
-#define BUSTER_EXECUTABLE_BUCKETS (BUSTER_EXECUTABLE_NOTE_BUCKETS + BUSTER_EXECUTABLE_ALIGNMENTS)
+// A non-alloc input section's run (#5199: __llvm_covfun and kin, executable_atom_is_nonalloc) goes in one bucket
+// after the note buckets, which the layout places after every loaded segment: in the file, under its run's own
+// section header, but at no address of the image and under no program header.
+#define BUSTER_EXECUTABLE_NONALLOC_BUCKET (BUSTER_EXECUTABLE_NOTE_BUCKETS + BUSTER_EXECUTABLE_ALIGNMENTS)
+#define BUSTER_EXECUTABLE_BUCKETS (BUSTER_EXECUTABLE_NONALLOC_BUCKET + 1)
 _Static_assert(BUSTER_EXECUTABLE_BUCKETS <= UINT8_MAX, "a bucket plus one fits ExecutableShared.bound's byte");
 #define BUSTER_EXECUTABLE_ENTRY_ALIGNMENT_LOG2 3
 
@@ -1370,6 +1374,12 @@ static uint32_t executable_bucket_alignment(uint32_t bucket)
         // An inserted note section's bucket alignment: notes are 8-aligned (a member's own larger alignment
         // is its run's padding, which the bound pass counts per atom).
         alignment = 3;
+    }
+    else if (bucket == BUSTER_EXECUTABLE_NONALLOC_BUCKET)
+    {
+        // The non-alloc runs' bucket: each run starts at its own alignment from the bucket's start, which the
+        // layout aligns to the largest of them, so the bucket needs no tail.
+        alignment = 0;
     }
     else if (bucket >= BUSTER_EXECUTABLE_NOTE_BUCKETS)
     {
@@ -1736,6 +1746,9 @@ struct ExecutableSectionGroup
     bool named_run;
     // A link-order run (#5049), not a note section's: symbol is 0 for both, so this tells them apart.
     bool ordered_run;
+    // A non-alloc section's run (#5199, executable_atom_is_nonalloc): in BUSTER_EXECUTABLE_NONALLOC_BUCKET, after the
+    // loaded segments, its header without SHF_ALLOC or an address.
+    bool nonalloc;
 };
 
 typedef struct ExecutableSectionGroups ExecutableSectionGroups;
@@ -1788,6 +1801,11 @@ struct ExecutableLayout
     // What a file offset in the bucket's section is past its address there.
     uint64_t bucket_delta[BUSTER_EXECUTABLE_BUCKETS];
     const ExecutableSectionGroups* bound_sections;
+    // The non-alloc runs' bucket (#5199): its atoms' addresses, from the image's end on, none of the image's, and their
+    // extent; the first named run's section header index.
+    uint64_t nonalloc_address;
+    uint64_t nonalloc_size;
+    uint32_t named_header_first;
     // Each of the linker's names' image offset, by its index among them: all 20 computed once a link, after the layout
     // (executable_linker_values), and each name's lookup takes its own (executable_linker_value).
     uint64_t linker_values[BUSTER_EXECUTABLE_LINKER_NAMES];
@@ -2258,6 +2276,26 @@ static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts*
         }
     }
     layout->got_slots = got_slots;
+    // The non-alloc runs (#5199): their bucket's bytes after every loaded segment, at the largest of their alignments,
+    // as pieces before the debug sections'. Their addresses follow the image's end, where no segment maps them, so that
+    // an address says which atoms are theirs; the section headers and the symbols give them none.
+    {
+        const uint32_t bucket = BUSTER_EXECUTABLE_NONALLOC_BUCKET;
+        uint64_t alignment = 1;
+        for (uint32_t g = 0; bound_sections != 0 && g < bound_sections->count; g += 1)
+        {
+            const ExecutableSectionGroup* group = &bound_sections->groups[g];
+            alignment = group->nonalloc && 1ull << group->alignment > alignment ? 1ull << group->alignment : alignment;
+        }
+        offset = bytes[bucket] != 0 ? executable_align(offset, alignment) : offset;
+        layout->nonalloc_address = executable_align(layout->image_size, alignment);
+        layout->nonalloc_size = bytes[bucket];
+        layout->bucket_address[bucket] = layout->nonalloc_address;
+        layout->bucket_piece[bucket] = piece;
+        layout->bucket_delta[bucket] = offset - layout->nonalloc_address;
+        piece += pieces[bucket];
+        offset += bytes[bucket];
+    }
     // Debug bytes are ordinary pieces after every loaded segment. Their section addresses and flags remain zero;
     // they do not extend the image, the TLS block, _edata or any program header.
     for (uint32_t section = EXECUTABLE_SECTION_DEBUG_INFO; section < EXECUTABLE_SECTION_COUNT; section += 1)
@@ -2289,6 +2327,7 @@ static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts*
         layout->shstrtab_size += present ? executable_section_label(layout, section).length + 1 : 0;
     }
     // Identifier-named runs (#5069) get their own section headers after the kinds': room for their names.
+    layout->named_header_first = layout->section_header_count - 1;
     if (layout->bound_sections != 0)
     {
         for (uint32_t g = 0; g < layout->bound_sections->count; g += 1)
@@ -2337,6 +2376,41 @@ static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts*
                             : !image_fits ? BUSTER_EXECUTABLE_MAX_IMAGE_ADDRESS
                                           : (tls_fits ? BUSTER_EXECUTABLE_SHSTRTAB_BYTES : BUSTER_EXECUTABLE_MAX_TLS_BYTES);
     return text_fits && image_fits && tls_fits && names_fit;
+}
+
+// A named run's extent once its atoms are placed (#5069): from its first atom's address to its last's end, the gaps
+// its members' alignments leave inside it included; 0 for a run of no bytes.
+static uint64_t executable_run_extent(const LinkAtoms* atoms, const ExecutableSectionGroup* group)
+{
+    uint64_t sizes = 0;
+    for (AtomId member = group->first; group->first != 0 && member <= group->last; member += 1)
+    {
+        sizes += atoms->size[member];
+    }
+    return sizes != 0 ? atoms->address[group->last] + atoms->size[group->last] - atoms->address[group->first] : 0;
+}
+
+// The section header index of the non-alloc run (#5199) that holds image offset `address`, and in `start` the run's
+// first address; SHN_UNDEF for an address outside every one. The named runs' headers follow the kinds' in group order
+// (executable_write_headers), each with bytes.
+static uint16_t executable_nonalloc_section(const ExecutableLayout* layout, const LinkAtoms* atoms, uint64_t address, uint64_t* start)
+{
+    uint16_t result = SHN_UNDEF;
+    uint32_t index = layout->named_header_first;
+    const ExecutableSectionGroups* sections = layout->bound_sections;
+    for (uint32_t g = 0; sections != 0 && result == SHN_UNDEF && g < sections->count; g += 1)
+    {
+        const ExecutableSectionGroup* group = &sections->groups[g];
+        const uint64_t extent = group->named_run ? executable_run_extent(atoms, group) : 0;
+        const uint64_t first = extent != 0 ? atoms->address[group->first] : 0;
+        if (extent != 0 && group->nonalloc && address >= first && address - first < extent)
+        {
+            result = (uint16_t)index;
+            *start = first;
+        }
+        index += extent != 0 ? 1 : 0;
+    }
+    return result;
 }
 
 // The output section of an atom of `class` at image offset `address`: its class's (executable_class_section's, with
@@ -2580,11 +2654,7 @@ static void executable_write_headers(ExecutableHeaders* headers, const Executabl
             {
                 continue;
             }
-            uint64_t extent = 0;
-            for (AtomId member = group->first; member <= group->last; member += 1)
-            {
-                extent += link->atoms.size[member];
-            }
+            const uint64_t extent = executable_run_extent(&link->atoms, group);
             if (extent == 0)
             {
                 continue;
@@ -2594,13 +2664,19 @@ static void executable_write_headers(ExecutableHeaders* headers, const Executabl
             memcpy(headers->shstrtab + name, group_name.pointer, length);
             headers->shstrtab[name + length] = 0;
             const uint8_t kind = executable_class_section(group->class, layout->crt);
-            const uint64_t flags = executable_section_flags[kind];
+            // A non-alloc run (#5199) keeps its input section's flags but those a link resolves (its group's, and
+            // SHF_ALLOC, which it hasn't), at its bucket's file offset; another, its class section's flags, at the
+            // file offset of its image offset there.
+            const uint64_t flags = group->nonalloc ? link->atoms.flags[group->first] & ~(uint64_t)(SHF_GROUP | SHF_ALLOC) : executable_section_flags[kind];
+            const uint64_t first = link->atoms.address[group->first];
+            const uint64_t file_offset = group->nonalloc ? first + layout->bucket_delta[BUSTER_EXECUTABLE_NONALLOC_BUCKET]
+                                                         : executable_file_offset(layout, kind, first);
             headers->section_headers[index] = (Elf64_Shdr){
                 .sh_name = name,
-                .sh_type = executable_section_types[kind],
+                .sh_type = group->nonalloc ? SHT_PROGBITS : executable_section_types[kind],
                 .sh_flags = flags,
-                .sh_addr = (flags & SHF_ALLOC) != 0 ? layout->base + link->atoms.address[group->first] : 0,
-                .sh_offset = link->atoms.address[group->first],
+                .sh_addr = (flags & SHF_ALLOC) != 0 ? layout->base + first : 0,
+                .sh_offset = file_offset,
                 .sh_size = extent,
                 .sh_addralign = 1ull << group->alignment,
                 .sh_entsize = link->atoms.entsize[group->first],
@@ -3791,6 +3867,16 @@ static void executable_swap_atoms(Link* link, AtomId a, AtomId b)
     const FixupId fixup_begin = atoms->fixup_begin[a];
     const uint32_t fixup_count = atoms->fixup_count[a];
     const uint64_t address = atoms->address[a];
+    // The ELF fields too, which a named run's header reads from its first atom (its flags and entry size).
+    const uint32_t type = atoms->type[a];
+    const uint64_t entsize = atoms->entsize[a];
+    const uint64_t flags = atoms->flags[a];
+    atoms->type[a] = atoms->type[b];
+    atoms->entsize[a] = atoms->entsize[b];
+    atoms->flags[a] = atoms->flags[b];
+    atoms->type[b] = type;
+    atoms->entsize[b] = entsize;
+    atoms->flags[b] = flags;
     atoms->class[a] = atoms->class[b];
     atoms->alignment_log2[a] = atoms->alignment_log2[b];
     atoms->unit[a] = atoms->unit[b];
@@ -3859,10 +3945,22 @@ static uint32_t executable_bound_symbols(const Link* link, ExecutableSectionGrou
 // that name and a PT_NOTE (#1848). The importer drops foreign objects' SHT_NOTE sections and a C definition can't be
 // placed in one, so only the assembler's atoms are notes; the name, not the input type, decides, as clang's does for a
 // section it names.
+// Whether an atom is a non-alloc input section's (#5199): a read-only one of a PROGBITS section without SHF_ALLOC, which
+// a foreign link keeps because a symbol defines in it or tools read it by name (foreign_link_nonalloc_needed: LLVM's
+// __llvm_covfun and __llvm_covmap). An atom whose type no importer recorded (0) is an allocated one. One with
+// relocations stays in its class's section, where they resolve as an allocated atom's: the layout has no form for a
+// field of a non-alloc section whose target's address a loader relocates.
+static bool executable_atom_is_nonalloc(const LinkAtoms* atoms, AtomId atom)
+{
+    return atoms->class[atom] == BUSTER_LINK_CLASS_RODATA && atoms->type[atom] == SHT_PROGBITS && (atoms->flags[atom] & SHF_ALLOC) == 0 &&
+           atoms->fixup_count[atom] == 0;
+}
+
 static bool executable_atom_is_note(const LinkAtoms* atoms, AtomId atom)
 {
     const String8 section = atoms->section[atom];
-    return atoms->class[atom] == BUSTER_LINK_CLASS_RODATA && atoms->size[atom] != 0 && section.length >= 5 && memcmp(section.pointer, ".note", 5) == 0;
+    return atoms->class[atom] == BUSTER_LINK_CLASS_RODATA && atoms->size[atom] != 0 && section.length >= 5 && memcmp(section.pointer, ".note", 5) == 0 &&
+           !executable_atom_is_nonalloc(atoms, atom);
 }
 
 // The link's note atoms (executable_atom_is_note): their count. The class bytes are compared 64 at a time, so that only
@@ -4083,8 +4181,10 @@ static bool executable_link_order(const Link* link, uint32_t* order, const uint3
                 const AtomId atom = order[at];
                 const AtomId target = links[atom];
                 const uint32_t bucket = buckets[target];
-                const uint32_t section = bucket >= BUSTER_EXECUTABLE_NOTE_BUCKETS ? EXECUTABLE_SECTION_NOTE + (bucket - BUSTER_EXECUTABLE_NOTE_BUCKETS)
-                                                                                 : executable_class_section(atoms->class[target], crt);
+                const bool note = bucket >= BUSTER_EXECUTABLE_NOTE_BUCKETS && bucket < BUSTER_EXECUTABLE_NONALLOC_BUCKET;
+                const uint32_t section = note                                         ? EXECUTABLE_SECTION_NOTE + (bucket - BUSTER_EXECUTABLE_NOTE_BUCKETS)
+                                         : bucket == BUSTER_EXECUTABLE_NONALLOC_BUCKET ? EXECUTABLE_SECTION_COUNT
+                                                                                      : executable_class_section(atoms->class[target], crt);
                 keys[n] = (uint64_t)section << 40 | (uint64_t)bucket << 32 | place[target];
                 values[n] = n;
                 set_of[n] = group_of[atom] != 0 ? group_of[atom] : group_count + 1 + buckets[atom];
@@ -4143,11 +4243,13 @@ static bool executable_bound_sections(Link* link, bool crt, Arena* arena, Execut
     // Identifier-named sections (#5069: __llvm_covfun and kin) are runs too, emitted under their names:
     // room for a group per distinct name when any atom carries one; a link-order link (#5049) groups
     // every named section likewise.
+    // A non-alloc section's atoms (#5199) are runs whatever their names.
     bool has_identifier = false;
     for (AtomId atom = 1; !has_identifier && atom < atoms->count; atom += 1)
     {
         const String8 named = atoms->section[atom];
-        has_identifier = named.length != 0 && atoms->size[atom] != 0 && named.pointer[0] != '.' && !executable_atom_is_note(atoms, atom);
+        has_identifier = named.length != 0 && atoms->size[atom] != 0 &&
+                         ((named.pointer[0] != '.' && !executable_atom_is_note(atoms, atom)) || executable_atom_is_nonalloc(atoms, atom));
     }
     const uint64_t candidates = link_order ? atoms->count : (uint64_t)bounds + notes + (has_identifier ? atoms->count : 0);
     // The atoms SHF_LINK_ORDER orders (executable_link_order), which make the order below too.
@@ -4186,7 +4288,8 @@ static bool executable_bound_sections(Link* link, bool crt, Arena* arena, Execut
             {
                 name = executable_class_section_name(atom_class);
             }
-            const bool identifier = has_identifier && !note && name.length != 0 && name.pointer[0] != '.' && atoms->size[atom] != 0 &&
+            const bool nonalloc = has_identifier && name.length != 0 && executable_atom_is_nonalloc(atoms, atom);
+            const bool identifier = has_identifier && !note && name.length != 0 && (name.pointer[0] != '.' || nonalloc) && atoms->size[atom] != 0 &&
                                     atom_class != BUSTER_LINK_CLASS_NONE && atom_class < BUSTER_LINK_CLASS_COUNT &&
                                     !executable_class_is_ordered(atom_class, crt) && atom_class != BUSTER_LINK_CLASS_INIT_ARRAY &&
                                     atom_class != BUSTER_LINK_CLASS_FINI_ARRAY && atom_class != BUSTER_LINK_CLASS_STRINGS &&
@@ -4215,6 +4318,9 @@ static bool executable_bound_sections(Link* link, bool crt, Arena* arena, Execut
                 }
                 const bool known = class != BUSTER_LINK_CLASS_NONE && class < BUSTER_LINK_CLASS_COUNT;
                 const uint32_t log2 = known ? executable_alignment_log2(class, atoms->alignment_log2[atom], atoms->size[atom], crt) : 0;
+                // One name's atoms, allocated and not, can't be one run: the first atom's kind is the run's.
+                const bool mixed = group->first != 0 && group->nonalloc != nonalloc;
+                group->nonalloc = group->first == 0 ? nonalloc : group->nonalloc;
                 group->first = group->first == 0 ? atom : group->first;
                 group->last = atom;
                 group->class = group->class == 0 ? class : group->class;
@@ -4226,7 +4332,7 @@ static bool executable_bound_sections(Link* link, bool crt, Arena* arena, Execut
                                        : group->alignment;
                 runs |= group->first != atom || note || identifier;
                 // One run must fit one unordered bucket. Keep the first conflicting atom for the diagnostic.
-                const bool conflict = (known && class != group->class) || executable_class_is_ordered(class, crt) ||
+                const bool conflict = mixed || (known && class != group->class) || executable_class_is_ordered(class, crt) ||
                                       class == BUSTER_LINK_CLASS_INIT_ARRAY || class == BUSTER_LINK_CLASS_FINI_ARRAY || class == BUSTER_LINK_CLASS_PREINIT_ARRAY ||
                                       (class == BUSTER_LINK_CLASS_BSS && executable_bss_oversized(atoms->size[atom]));
                 if (conflict && result->error == EXECUTABLE_ERROR_NONE)
@@ -4293,6 +4399,7 @@ static bool executable_bound_sections(Link* link, bool crt, Arena* arena, Execut
                     }
                 }
                 group_bucket[g] = inserted_slot < BUSTER_EXECUTABLE_INSERTED_NOTES ? BUSTER_EXECUTABLE_OVERSIZED_BUCKETS + BUSTER_EXECUTABLE_ALIGNMENTS + inserted_slot
+                                : group.nonalloc                              ? BUSTER_EXECUTABLE_NONALLOC_BUCKET
                                 : is_note                                     ? executable_note_bucket(group.alignment)
                                                                             : executable_bucket(group.class, group.alignment);
                 const uint32_t note = is_note && inserted_slot == BUSTER_EXECUTABLE_INSERTED_NOTES
@@ -4309,7 +4416,7 @@ static bool executable_bound_sections(Link* link, bool crt, Arena* arena, Execut
                 if (group_of[atom] != 0)
                 {
                     const ExecutableSectionGroup* group = &sections->groups[group_of[atom] - 1];
-                    if (group->first == group->last && group->symbol != 0)
+                    if (group->first == group->last && group->symbol != 0 && !group->nonalloc)
                     {
                         group_of[atom] = 0;
                     }
@@ -10631,6 +10738,14 @@ static void executable_symbol_sections(const Link* link, const ExecutableLayout*
             {
                 section = executable_boundary_section(layout, link->atoms.address[atom] + link->symbols.value[symbol]);
             }
+            // A non-alloc run's symbol (#5199) is its offset in its run's section, which has no address.
+            const uint64_t placed = link->atoms.address[atom];
+            uint64_t start = 0;
+            const uint16_t nonalloc = layout->nonalloc_size != 0 && placed >= layout->nonalloc_address && placed - layout->nonalloc_address < layout->nonalloc_size
+                                          ? executable_nonalloc_section(layout, &link->atoms, placed, &start)
+                                          : SHN_UNDEF;
+            address = nonalloc != SHN_UNDEF ? placed - start + link->symbols.value[symbol] : address;
+            section = nonalloc != SHN_UNDEF ? nonalloc : section;
         }
         else if (source == BUSTER_LINK_SOURCE_ABSOLUTE)
         {

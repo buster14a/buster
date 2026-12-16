@@ -2646,6 +2646,7 @@ static ForeignLinkResult foreign_link_bounds_merge_prepare(ForeignLink* output, 
             // where they agree (a .notes group's SHT_NOTE), as the scripted walk's own uniformity reads them.
             uint32_t group_type = SHT_PROGBITS;
             uint64_t group_entsize = 0;
+            uint64_t group_flags = 0;
             bool group_uniform = true;
             bool group_seen = false;
             for (uint32_t b = plan->group_begin[group]; b < plan->group_begin[group + 1]; b += 1)
@@ -2664,6 +2665,7 @@ static ForeignLinkResult foreign_link_bounds_merge_prepare(ForeignLink* output, 
                     alignment = link->atoms.alignment_log2[atom] > alignment ? link->atoms.alignment_log2[atom] : alignment;
                     {
                         const uint32_t own_type = link->atoms.type[atom] != 0 ? link->atoms.type[atom] : SHT_PROGBITS;
+                        group_flags |= link->atoms.flags[atom];
                         if (!group_seen)
                         {
                             group_type = own_type;
@@ -2709,6 +2711,9 @@ static ForeignLinkResult foreign_link_bounds_merge_prepare(ForeignLink* output, 
             {
                 link->atoms.type[atom] = group_type;
                 link->atoms.entsize[atom] = group_entsize;
+                // Its members' flags with the type (#5199): an allocated member's SHF_ALLOC tells the writer the merged
+                // section is loaded, as an atom of a recorded type without it is a non-alloc section's.
+                link->atoms.flags[atom] = group_flags & ~(uint64_t)SHF_GROUP;
             }
             result.error = !alike ? FOREIGN_LINK_ERROR_UNSUPPORTED : sectioned && atom == 0 ? FOREIGN_LINK_ERROR_LINK : FOREIGN_LINK_ERROR_NONE;
             plan->group_atoms[group] = atom;

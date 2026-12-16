@@ -91,6 +91,12 @@ requirements. [Command index](README.md).
   defined symbols, or named as an identifier (`__llvm_covfun` and kin),
   keeps its atoms with relocations resolved and is emitted as a named
   section (#5069); identifier-named mergeable sections are not string-pooled.
+  The fixed layout writes such a section, when it has no relocations, as GNU
+  ld and lld do (#5199): one non-alloc output section per name, in link
+  order, after every loaded segment, at address 0 and under no program
+  header, its symbols at their offsets in it, so `llvm-cov` reads a
+  fixed-linked `-fcoverage-mapping` binary. One with relocations stays in
+  `.rodata` under its name, where they resolve as before.
   `--image-base=ADDR` sets the image base
   (page-aligned down in the layout; a PIE given a nonzero base becomes
   ET_EXEC at it, as GNU ld writes it), while `-Ttext=ADDR` (and
