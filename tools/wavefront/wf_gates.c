@@ -327,14 +327,42 @@ static bool wf_gate_build(const WfGateCfg* cfg)
     }
     else
     {
+        // The guide's one command, as compile and link, so that the object can be looked at in between.
+        char cc_obj[PATH_MAX];
+        char cc_undef[PATH_MAX];
+        snprintf(cc_obj, sizeof(cc_obj), "%s/wf_cc.o", cfg->tmp_dir);
+        snprintf(cc_undef, sizeof(cc_undef), "%s/wf_cc.undef", cfg->tmp_dir);
         char* argv_cc[] = {
             (char*)cfg->clang_bin, "-O3", "-march=znver5", "-fno-strict-aliasing",
-            "-Wall", "-Wextra", "-Werror", "-static", "-Wl,--wrap=__register_frame_info", "-Wl,--wrap=__deregister_frame_info",
-            src_inc, cc_c, "-o", (char*)cfg->wf_cc_bin, NULL,
+            "-Wall", "-Wextra", "-Werror", src_inc, "-c", cc_c, "-o", cc_obj, NULL,
+        };
+        // buster-wf-cc compiles before glibc has initialised (wf_cc_start.c), so its object may ask glibc only for
+        // the functions c_wavefront_sys.h gates. A call added without a gate fails here, not in someone's compile.
+        char* argv_undef[] = {
+            "/bin/sh", "-c",
+            "nm -u \"$1\" | awk '{print $2}' | grep -vxE '_start|exit|stderr|snprintf|fprintf|fwrite|strtod|strtoul|time|localtime_r|"
+            "clock_gettime|malloc|realloc|free|pthread_create|pthread_join' > \"$2\"; test ! -s \"$2\"",
+            "sh", cc_obj, cc_undef, NULL,
+        };
+        char* argv_link[] = {
+            (char*)cfg->clang_bin, "-static", "-Wl,--wrap=__register_frame_info", "-Wl,--wrap=__deregister_frame_info",
+            "-Wl,-e,wf_cc_start", cc_obj, "-o", (char*)cfg->wf_cc_bin, NULL,
         };
         if (wf_run_proc(argv_cc, cfg->repo, NULL, log, log, NULL, 0u, 180u) != 0)
         {
             fprintf(stderr, "[build] FAIL: static buster-wf-cc (no -lm) build failed:\n");
+            wf_print_file_tail(log, 4096u);
+            result = false;
+        }
+        else if (wf_run_proc(argv_undef, cfg->repo, NULL, log, log, NULL, 0u, 60u) != 0)
+        {
+            fprintf(stderr, "[build] FAIL: buster-wf-cc asks glibc for functions that c_wavefront_sys.h does not gate:\n");
+            wf_print_file_tail(cc_undef, 4096u);
+            result = false;
+        }
+        else if (wf_run_proc(argv_link, cfg->repo, NULL, log, log, NULL, 0u, 180u) != 0)
+        {
+            fprintf(stderr, "[build] FAIL: static buster-wf-cc (no -lm) link failed:\n");
             wf_print_file_tail(log, 4096u);
             result = false;
         }

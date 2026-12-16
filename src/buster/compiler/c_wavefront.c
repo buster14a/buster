@@ -147,14 +147,29 @@ static void wf_materialize_baked_pp_cold(WfEngine* eng)
 }
 #endif
 
-#ifndef BUSTER_WF_MADV_POPULATE_WRITE
-#define BUSTER_WF_MADV_POPULATE_WRITE 23
-#endif
 #ifndef BUSTER_WF_M21_MODE
 #define BUSTER_WF_M21_MODE 2
 #endif
 
 BUSTER_WF_COLD
+// MADV_POPULATE_WRITE over many ranges in one system call. process_madvise takes any advice for the caller's own
+// process since Linux 6.13 and names that process without a descriptor since 6.14; an older kernel gets one madvise
+// a range, and one without the advice stops at the first. On the 9700X 60 scattered pages cost 0.126 M cycles by
+// faults, 0.118 M by 60 madvise calls and 0.105 M by one process_madvise (#4961).
+#define BUSTER_WF_PIDFD_SELF_THREAD_GROUP (-10001)
+BUSTER_WF_COLD
+static void wf_map_ranges_cold(const struct iovec* ranges, uint32_t count)
+{
+    if (syscall(SYS_process_madvise, BUSTER_WF_PIDFD_SELF_THREAD_GROUP, ranges, count, BUSTER_WF_MADV_POPULATE_WRITE, 0) < 0)
+    {
+        bool mapped = true;
+        for (uint32_t i = 0u; mapped && i < count; i += 1u)
+        {
+            mapped = madvise(ranges[i].iov_base, ranges[i].iov_len, BUSTER_WF_MADV_POPULATE_WRITE) == 0;
+        }
+    }
+}
+
 static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_flags)
 {
     if ((init_flags & BUSTER_WF_INIT_ALREADY_ZERO) == 0u)
@@ -205,6 +220,9 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         eng->src_arena = (uint8_t*)aligned;
         eng->src_map_limit = (uint32_t)eng->src_arena_cap;
         (void)madvise(eng->src_arena, eng->src_arena_cap, MADV_NOHUGEPAGE);
+        // A unity or large unit's header text lies in huge pages; any other's is mapped ahead of its reads where it
+        // lies in 4 KiB pages (wf_vfs_arena_alloc_cold).
+        eng->vfs_populate = !is_unity && !is_large_single;
         if (is_unity)
         {
             (void)madvise(eng->src_arena + BUSTER_WF_VFS_ARENA_BASE, UINT64_C(8) << 20, MADV_HUGEPAGE);
@@ -407,6 +425,9 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         {
             eng->elf_out = (uint8_t*)wf_slab_alloc(s, eng->elf_out_cap, elf_huge ? BUSTER_WF_HUGE_PAGE : 4096u);
         }
+        // The shared huge page needs no mapping ahead: a medium unit's 4 KiB pages start after it, a batch's after
+        // the ELF scratch.
+        eng->vfs_populated = is_batch ? eng->vfs_hole_end : (uint32_t)shared_bytes;
         eng->elf_slab_out = eng->elf_out;
         eng->elf_map_fd = -1;
         if (eng->elf_out != NULL && elf_huge && !direct_elf && !is_batch)
@@ -503,20 +524,81 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
             }
             if (is_medium)
             {
-                // Batch-populate compact active 4 KB read-before-write prefixes for medium units (#5059):
-                const uintptr_t pgm = ~(uintptr_t)4095u;
-                (void)madvise((void*)((uintptr_t)eng->binds & pgm), 16384u, BUSTER_WF_MADV_POPULATE_WRITE);
-                (void)madvise((void*)((uintptr_t)eng->ident_str_off & pgm), 8192u, BUSTER_WF_MADV_POPULATE_WRITE);
-                (void)madvise((void*)((uintptr_t)eng->ident_str_len & pgm), 4096u, BUSTER_WF_MADV_POPULATE_WRITE);
-                (void)madvise((void*)((uintptr_t)eng->ident_sym_idx & pgm), 8192u, BUSTER_WF_MADV_POPULATE_WRITE);
-                (void)madvise((void*)((uintptr_t)eng->tag_struct_id & pgm), 8192u, BUSTER_WF_MADV_POPULATE_WRITE);
-                (void)madvise((void*)((uintptr_t)eng->macro_of_ident & pgm), 4096u, BUSTER_WF_MADV_POPULATE_WRITE);
-                (void)madvise((void*)((uintptr_t)eng->ident_mac_ver & pgm), 8192u, BUSTER_WF_MADV_POPULATE_WRITE);
-                (void)madvise((void*)((uintptr_t)eng->ident_asm_off & pgm), 8192u, BUSTER_WF_MADV_POPULATE_WRITE);
-                (void)madvise((void*)((uintptr_t)eng->ident_ty_extra & pgm), 4096u, BUSTER_WF_MADV_POPULATE_WRITE);
-                (void)madvise((void*)((uintptr_t)eng->macros & pgm), 32768u, BUSTER_WF_MADV_POPULATE_WRITE);
-                (void)madvise((void*)((uintptr_t)eng->mac_fast & pgm), 8192u, BUSTER_WF_MADV_POPULATE_WRITE);
-                (void)madvise((void*)((uintptr_t)eng->str_pool & pgm), 16384u, BUSTER_WF_MADV_POPULATE_WRITE);
+                // What every unit with an include touches first, mapped in one call: the active prefixes of the
+                // identifier and macro tables (#5059), and the first page of each tile array and of the tables the
+                // baked macros, the first declaration and the object are written to (#4961). Each of these pages was
+                // a fault of its own, about 2,100 cycles on the 9700X: a unit with <stdio.h> alone took 108 and
+                // takes 59. The same list for a unit without an include (65 faults to 31) saved nothing.
+                WfTile* const t = eng->tile;
+#define BUSTER_WF_FIRST(pointer, bytes) { (void*)((uintptr_t)(pointer) & ~(uintptr_t)4095u), (bytes) }
+                const struct iovec first[] = {
+                    BUSTER_WF_FIRST(eng->binds, 16384u),
+                    BUSTER_WF_FIRST(eng->ident_str_off, 8192u),
+                    BUSTER_WF_FIRST(eng->ident_str_len, 4096u),
+                    BUSTER_WF_FIRST(eng->ident_sym_idx, 8192u),
+                    BUSTER_WF_FIRST(eng->tag_struct_id, 8192u),
+                    BUSTER_WF_FIRST(eng->macro_of_ident, 4096u),
+                    BUSTER_WF_FIRST(eng->ident_mac_ver, 8192u),
+                    BUSTER_WF_FIRST(eng->ident_asm_off, 8192u),
+                    BUSTER_WF_FIRST(eng->ident_ty_extra, 4096u),
+                    BUSTER_WF_FIRST(eng->macros, 32768u),
+                    BUSTER_WF_FIRST(eng->mac_fast, 8192u),
+                    BUSTER_WF_FIRST(eng->str_pool, 16384u),
+                    BUSTER_WF_FIRST(t, 4096u),
+                    BUSTER_WF_FIRST(t->intern_id8_idxs, 4096u),
+                    BUSTER_WF_FIRST(t->intern_id24_idxs, 4096u),
+                    BUSTER_WF_FIRST(t->intern_int1_idxs, 4096u),
+                    BUSTER_WF_FIRST(t->semi_mask, 4096u),
+                    BUSTER_WF_FIRST(t->rbrace_b0_mask, 4096u),
+                    BUSTER_WF_FIRST(t->top_end_mask, 4096u),
+                    BUSTER_WF_FIRST(t->amp_mask, 4096u),
+                    BUSTER_WF_FIRST(t->comma_mask, 4096u),
+                    BUSTER_WF_FIRST(t->comma_p0_mask, 4096u),
+                    BUSTER_WF_FIRST(t->comma_p1_mask, 4096u),
+                    BUSTER_WF_FIRST(t->rparen_mask, 4096u),
+                    BUSTER_WF_FIRST(t->rparen_p0_mask, 4096u),
+                    BUSTER_WF_FIRST(t->brace_depth, 4096u),
+                    BUSTER_WF_FIRST(t->paren_depth, 4096u),
+                    BUSTER_WF_FIRST(t->kind, 4096u),
+                    BUSTER_WF_FIRST(t->tok_len, 4096u),
+                    BUSTER_WF_FIRST(t->data, 4096u),
+                    BUSTER_WF_FIRST(t->alt_kind, 4096u),
+                    BUSTER_WF_FIRST(t->alt_data, 4096u),
+                    BUSTER_WF_FIRST(eng->qfn, 4096u),
+                    BUSTER_WF_FIRST(eng->structs, 4096u),
+                    BUSTER_WF_FIRST(eng->f64_pool, 4096u),
+                    BUSTER_WF_FIRST(eng->f64_is_f32, 4096u),
+                    BUSTER_WF_FIRST(eng->macro_def_hash, 4096u),
+                    BUSTER_WF_FIRST(eng->patches, 4096u),
+                    BUSTER_WF_FIRST(eng->syms, 4096u),
+                    BUSTER_WF_FIRST(eng->sym_remap, 4096u),
+                    BUSTER_WF_FIRST(eng->mac_fast_id, 8192u),
+                    BUSTER_WF_FIRST(eng->i64_pool, 4096u),
+                    BUSTER_WF_FIRST(eng->i64_type, 4096u),
+                    BUSTER_WF_FIRST(eng->i64_is_ll, 4096u),
+                    BUSTER_WF_FIRST(eng->pp_tok_kind, 4096u),
+                    BUSTER_WF_FIRST(eng->pp_tok_len, 4096u),
+                    BUSTER_WF_FIRST(eng->pp_tok_flags, 4096u),
+                    BUSTER_WF_FIRST(eng->pp_tok_data, 4096u),
+                    BUSTER_WF_FIRST(eng->pp_param_ids, 4096u),
+                    BUSTER_WF_FIRST(eng->pp_hs_pool, 4096u),
+                    BUSTER_WF_FIRST(eng->macro_ident_id, 4096u),
+                    BUSTER_WF_FIRST(eng->pp_plan_deps, 4096u),
+                    BUSTER_WF_FIRST(eng->macro_pdep, 4096u),
+                    BUSTER_WF_FIRST(eng->pp_tmpls, 4096u),
+                    BUSTER_WF_FIRST(eng->pp_bc, 4096u),
+                    BUSTER_WF_FIRST(eng->lazy_protos, 4096u),
+                    BUSTER_WF_FIRST(eng->fn_proto_idx, 4096u),
+                    BUSTER_WF_FIRST(eng->lazy_tok_k, 4096u),
+                    BUSTER_WF_FIRST(eng->lazy_tok_d, 4096u),
+                    BUSTER_WF_FIRST(eng->lazy_tile, 4096u),
+                    BUSTER_WF_FIRST(eng->relocs, 4096u),
+                    BUSTER_WF_FIRST(eng->vfs_entries, 4096u),
+                    BUSTER_WF_FIRST(eng->predef_snap, 4096u),
+                    BUSTER_WF_FIRST(eng->elf_out, 4096u),
+                };
+#undef BUSTER_WF_FIRST
+                wf_map_ranges_cold(first, (uint32_t)(sizeof(first) / sizeof(first[0])));
             }
             else if (is_unity)
             {
@@ -638,7 +720,7 @@ static void wf_engine_destroy(WfEngine* eng)
     }
     if (eng->fn_sig_ext_types != NULL)
     {
-        free(eng->fn_sig_ext_types);
+        (void)munmap(eng->fn_sig_ext_types, BUSTER_WF_FN_SIG_EXT_CAP * sizeof(uint32_t));
         eng->fn_sig_ext_types = NULL;
         eng->fn_sig_ext_used = 0u;
         eng->fn_sig_ext_cap = 0u;
@@ -1065,6 +1147,8 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->decl_is_weak = false;
     eng->decl_is_inline = false;
     eng->decl_is_gnu_inline = false;
+    eng->decl_keep_fn = false;
+    eng->keep_fn_count = 0u;
     eng->emitting_deferred = false;
     eng->decl_vec_size = 0u;
     eng->decl_attr_align = 0u;
@@ -1419,6 +1503,9 @@ static bool wf_load_source_buf_into_slab(WfEngine* eng, const char* path, const 
         const uint64_t map_len = (sz + 4095u) & ~UINT64_C(4095);
         if (map_len + 8192u <= (uint64_t)BUSTER_WF_VFS_ARENA_BASE)
         {
+            // On 4 KiB pages the copy faults on each: two pages or more are mapped in one call first, as the header
+            // arena is (wf_vfs_arena_alloc_cold).
+            if (eng->vfs_populate && sz >= 8192u) (void)madvise(eng->src_arena, (size_t)map_len, BUSTER_WF_MADV_POPULATE_WRITE);
             if (sz > 0u) memcpy(eng->src_arena, buf, (size_t)sz);
             memset(eng->src_arena + sz, 0, BUSTER_WF_SRC_PAD);
             eng->src = eng->src_arena;
@@ -1584,6 +1671,12 @@ static bool wf_write_elf_file(WfEngine* eng, const char* out_path)
         const int fd = is_stdout ? STDOUT_FILENO : open(out_path, O_WRONLY | O_CREAT, 0644);
         if (fd >= 0)
         {
+            // The object is written over what the file holds, and the file is cut only if it was longer: ftruncate
+            // to a regular file's own size still walks its pages (1,336 of them are 1.7 M of the 26 M kernel cycles
+            // of musl's batch on the 9700X, #4961), and fstat costs a third of that.
+            struct stat before;
+            const bool sized = !is_stdout && fstat(fd, &before) == 0;
+            const bool cut = !is_stdout && (!sized || (S_ISREG(before.st_mode) && (uint64_t)before.st_size > eng->elf_out_size));
             uint32_t sent = 0u;
             ok = true;
             if (eng->elf_data_off != 0u)
@@ -1614,7 +1707,7 @@ static bool wf_write_elf_file(WfEngine* eng, const char* out_path)
                 }
                 sent += (uint32_t)w;
             }
-            if (!is_stdout && ok && ftruncate(fd, (off_t)eng->elf_out_size) != 0)
+            if (cut && ok && ftruncate(fd, (off_t)eng->elf_out_size) != 0)
             {
                 struct stat st;
                 if (fstat(fd, &st) != 0 || S_ISREG(st.st_mode))
@@ -1635,6 +1728,14 @@ static bool wf_write_elf_file(WfEngine* eng, const char* out_path)
 BUSTER_WF_COLD
 static void wf_prepare_unit_cold(WfEngine* eng)
 {
+    {
+        // wf_unit_resolve_unity_cold reads the unit's own text at its first lowered tile, after lexing has.
+        const uint64_t unit_len = (uint64_t)eng->cur_src_end - (uint64_t)eng->cur_src_start;
+        eng->unit_text_start = eng->cur_src_start;
+        eng->unit_text_len = (uint32_t)(unit_len < 65536u ? unit_len : 65536u);
+        eng->unity_checked = false;
+        eng->lazy_static_fns = false;
+    }
     // No continuation frame survives a unit, even one that failed part way through a compositional replay.
     memset(eng->inc_cont, 0, sizeof(eng->inc_cont));
     {

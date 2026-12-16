@@ -14,7 +14,7 @@ Standalone single-threaded Zen 5 AVX-512 C17 compiler engine (`src/buster/compil
 
 ```sh
 clang -O3 -g -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror -Isrc tools/wavefront/wf_driver.c -o build/buster-wf -lm
-clang -O3 -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Isrc tools/wavefront/wf_cc.c -o build/buster-wf-cc
+clang -O3 -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start -Isrc tools/wavefront/wf_cc.c -o build/buster-wf-cc
 clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_gates.c -o build/wf_gates
 ```
 
@@ -23,7 +23,9 @@ and fails if any does not build ([CI guide](ci.md#clang-static-analyzer)); it ru
 
 The two `--wrap` flags send crtbegin's start-up registration of `.eh_frame` to no-op functions in `wf_cc.c`;
 without them libgcc classifies every FDE in each process (about 180 K instructions, 6 to 9 µs, #4961). Objects do
-not change.
+not change. `-Wl,-e,wf_cc_start` enters the driver at its own symbol, before glibc has initialised
+([below](#start-up-a-compile-ends-before-glibc-starts-4961)); without it the program starts as any other does and
+compiles the same objects.
 
 ## Single-threaded throughput
 
@@ -41,6 +43,14 @@ and ELF tail tables emit straight into the destination file without an anonymous
 buffer or `write()` copy; batches, dense initializers, non-`tmpfs` filesystems, `/dev/null`,
 FIFOs and `-o -` fall back to the slab path (which passes large `.data` sections straight to
 `writev`). The in-memory driver keeps a contiguous ELF image.
+
+Header text that lies in 4 KiB pages is mapped ahead of its reads, 64 KiB at a time (`MADV_POPULATE_WRITE`,
+`wf_vfs_arena_alloc_cold`); a page that faults inside the kernel's copy costs about four times as much. That is the
+text of a unit the driver took to have no include, text past a medium unit's shared huge page (below), and a batch's
+text past its ELF scratch. Before that shared page, when every such unit's header text lay in 4 KiB pages, mapping
+ahead took 2.7%, 2.3% and 1.8% off Lua's `lstrlib.c`, `lapi.c` and `lvm.c` alone on the 9700X, 1.2% off
+c-testsuite's 220 units one process each and 1.1% off Lua's 33-unit batch
+([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-4961-lazy-static-2026-12-16)).
 
 For normal C, the lexer uses two byte lookups and a mask test for two-character operators.
 The preprocessor slides a padded 64-token window to the next macro and resumes just after
@@ -74,6 +84,119 @@ three code placements, each with 25 interleaved pairs in fresh processes. Inputs
 in the page cache and objects went to tmpfs. For comparisons use the same source mix.
 On SQLite the function bodies alone took 24.8 million user cycles in the warm stage
 profile. The entire 5 GB/s budget at 5.3 GHz is about 10.1 million cycles.
+
+## Start-up: a compile ends before glibc starts (#4961)
+
+A process that compiles one small unit spends most of its cycles starting and faulting pages in. On the 9700X, a
+static program with no libc that only exits costs 0.029 M cycles and 1 page fault, a static glibc program that only
+returns 0.168 M and 26, and `buster-wf-cc` on `int x;` cost 0.385 M and 117; a first-touch page fault there is
+about 2,100 cycles.
+
+- **Own entry.** The kernel enters `wf_cc_start` (`tools/wavefront/wf_cc_start.c`), which moves the stack pointer
+  256 KiB down and runs the driver. An ordinary compile ends in `exit_group` having run none of glibc.
+- **glibc starts late and in place.** The first call of a gated glibc function saves the compile's callee-saved
+  registers and stack pointer and jumps to crt1's `_start` with the kernel's stack pointer, as the kernel would
+  have. glibc initialises (4.7 KiB of stack with glibc 2.39), calls `main`, and `main` returns into the saved
+  compile, which carries on. Diagnostics, `strtod`, the allocator, `__DATE__` and threads work as before.
+- **Raw system calls.** `c_wavefront_sys.h` gives the engine and every driver inline `syscall` wrappers under
+  glibc's names (function-like macros: `open`, `read`, `mmap`, `madvise`, `fstat`, ...). They return what glibc's
+  do (-1 for an error) and do not set `errno`; the engine never read it.
+- **The gate.** `snprintf`, `fprintf`, `fwrite`, `strtod`, `strtoul`, `time`, `localtime_r`, `clock_gettime`,
+  `malloc`, `realloc`, `free`, `pthread_create` and `pthread_join` are macros that call `wf_libc_need()` first.
+  **A new glibc function needs a line in `c_wavefront_sys.h`**: before glibc has started there is no thread
+  pointer, and glibc's string functions are unrelocated IFUNCs. `wf_gates`' build gate fails when
+  `nm -u` of the driver's object names anything else.
+- **Memory and string functions.** `wf_cc_start.c` defines `memcpy`, `memmove`, `memset`, `memcmp`, `bcmp`,
+  `strlen`, `memchr`, `strchr`, `strrchr`, `strcmp`, `strncmp` and `strstr` for the static driver, in AVX-512, since
+  the compiler emits calls to the first four by name. `buster-wf` and the sanitizer build keep glibc's.
+- **What no longer needs glibc.** Include paths and `-D` lines are joined with `wf_str_put`, not `snprintf`. A
+  decimal floating constant whose digits make an integer below 2^53 with a power of ten within 10^22 is one exact
+  IEEE operation (`wf_parse_double`, equal to `strtod` on 20 million random constants); the rest go to `strtod`.
+  The overflow array for prototypes of nine parameters or more is a 256 KiB reservation, all a signature's 16-bit
+  offset can address, and a unit past it fails instead of reading the wrong types.
+- **Fewer pages.** The baked macro tables are copied in when a tile first names a macro
+  (`wf_pp_materialize_for_tile_cold`). `WfEngine`'s large inline arrays follow its scalars, which were spread
+  between them over 150 KiB. The source is mapped with `MADV_POPULATE_WRITE` before its read and before its copy.
+- **Header descriptors.** A process that compiles one unit leaves its header descriptors for the kernel to close at
+  exit (`wf_hdr_fd_done`), up to half its descriptor limit and 2,048, unless the limit is under 512: on top of the
+  table below, c-testsuite's 220 units and 67 of musl's 0.9% fewer cycles each, a unit with `<stdio.h>` alone 1.7%,
+  and RAD's `radbin_main.c`, `lnk.c` and `raddbg_main.c` 0.43 M, 0.34 M and 0.45 M fewer kernel cycles.
+
+- **First pages in one call.** A unit with an include maps the first page of each tile array and of the tables the
+  baked macros, the first declaration and the object are written to with one `process_madvise`
+  (`wf_map_ranges_cold`; `madvise` a range on kernels before 6.14), with the identifier and macro prefixes of #5059:
+  a unit with `<stdio.h>` alone 108 page faults to 59 and 2.6% fewer cycles, c-testsuite's 220 units 1.2%, 67 of
+  musl's 1.5%. The same list for a unit without an include (65 faults to 31) saved nothing and is not there.
+- **The object file.** It is written over what the file holds and cut with `ftruncate` only if the file was longer
+  (one `fstat` asks): `ftruncate` to a file's own size still walks its pages. musl's 1,336-unit batch 2.2% fewer
+  cycles (kernel 25.81 M to 23.29 M), Lua's batch 0.9%.
+
+Of c-testsuite's 220 units none starts glibc, of Lua's 34 one (`lmathlib.c`, a 37-digit constant), of musl's 1,336
+units 141 (hexadecimal and long decimal constants in `src/math`).
+
+Cold, user plus kernel cycles in millions, mean of three code placements, 15 runs each, 9700X; the two one-line
+units at one placement, 500 runs
+([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-4961-start-2026-12-16)):
+
+| Input | before | after | |
+| --- | --- | --- | --- |
+| c-testsuite, 220 units, one process each | 260.28 | 215.95 | -17.0% |
+| musl, 67 units, one process each | 113.10 | 101.27 | -10.5% |
+| `int x;` (page faults 117 to 65) | 0.385 | 0.213 | -44.7% |
+| `#include <stdio.h>` (144 to 108) | 1.521 | 1.324 | -13.0% |
+| Lua `lstrlib.c`, `lapi.c`, `lvm.c` alone | 5.586, 5.449, 10.704 | 5.308, 5.146, 10.397 | -5.0%, -5.6%, -2.9% |
+| `sqlite3.c` | 46.87 | 46.78 | -0.2% |
+| RAD `raddbg_main.c`, `radbin_main.c`, `lnk.c` | 186.60, 55.62, 69.67 | 186.31, 55.44, 69.58 | -0.2%, -0.3%, -0.1% |
+| Lua's 33-unit batch, musl's 1,336-unit batch | 51.15, 156.69 | 50.80, 156.10 | -0.7%, -0.4% |
+
+Objects are byte-identical to the previous driver's on 1,657 units, and `wf_gates` passes 9 of 9.
+
+Merged with `main` at `61b855bf` (#5210's shared huge page and vector paths), against that `main`: c-testsuite's
+220 units one process each 257.52 to 212.75 (-17.4%), 67 of musl's units 111.36 to 99.18 (-10.9%), Lua's
+`lstrlib.c`, `lapi.c` and `lvm.c` alone -6.3%, -6.2% and -3.6%, `sqlite3.c` -0.5%, `shell.c` -1.0%, musl's batch
+154.12 to 150.91 (-2.1%), Lua's batch -1.2%; with the unity change above, `radbin_main.c` -6.9% and `lnk.c` -5.2%.
+
+## Unity units: a static function is emitted once something names it (#4961)
+
+A unity unit is one whose text has three `#include "x.c"` lines within its first 64 KiB (`wf_unit_is_unity`,
+decided once a unit at its first lowered tile, from the unit's own text alone, so every driver, tile target and batch
+decides alike). There a plain `static` function is kept back like a `static inline` one in any unit, and emitted
+at the unit's end only if something named it. clang and gcc leave such functions out at `-O0` too; wavefront
+compiled them all.
+
+- **What is kept back:** a `static` function that nothing has named when its definition is lowered
+  (`wf_flush_queued_fns`). One that earlier code already named is lowered where it stands, and so is one marked
+  `used`, `constructor` or `destructor`. `used` on a declaration apart from the definition, and on a `static inline`
+  function in any unit, names the function at the unit's end (`keep_fn_ids`).
+- **The store:** bodies' tokens, 5 bytes each, 64-aligned with the tile's zero pad after them, in huge pages. The
+  body is lowered where it lies (`wf_emit_referenced_inlines_cold`), under the `#pragma pack` of its definition.
+  Definitions are walked from the last one down, since a unity unit's callers follow their callees:
+  `raddbg_main.c` takes six passes that way and ten upward. The next named body's first lines are prefetched one
+  body ahead.
+- **Other units** keep their packed store and the copy into the tile: musl's batch restores those tables with
+  each preamble record, and aligned bodies cost it 0.6%.
+- **Measured** on the 9700X against `b4465d4d`, cold `buster-wf-cc`, user plus kernel cycles, mean of three code
+  placements with 21 runs each ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-4961-lazy-static-2026-12-16)):
+
+  | RAD unit | functions emitted | `.text` bytes | cycles (millions) | user cycles |
+  | --- | --- | --- | --- | --- |
+  | `radbin_main.c` | 1,686 to 662 | 2,069,385 to 1,372,247 | 60.40 to 55.60 (-7.9%) | -11.5% |
+  | `metagen_main.c` | 944 to 299 | 728,041 to 481,097 | 33.98 to 32.02 (-5.8%) | -9.6% |
+  | `lnk.c` | 2,614 to 1,720 | 2,734,517 to 2,038,330 | 74.34 to 70.23 (-5.5%) | -8.4% |
+  | `raddbg_server_main.c` | 1,039 to 462 | 846,928 to 603,686 | 39.18 to 37.66 (-3.9%) | -7.5% |
+  | `raddbg_main.c` | 3,477 to 2,515 | 6,659,483 to 5,803,140 | 188.08 to 186.89 (-0.6%) | -2.5% |
+
+  Paired wall time (`wf_bench --pair`, three placements): `radbin_main.c` 0.904 to 0.907 of the base's,
+  `lnk.c` 0.926 to 0.934, `raddbg_main.c` 0.986 to 0.994. `raddbg_main.c` keeps 1.72 million tokens back and
+  lowers 81% of them at its end, so the store's round trip (8.6 MB written, read back from memory, and 3.0
+  million kernel cycles to map it) takes most of what its 962 unlowered functions save; `radbin_main.c` lowers
+  59% of the 0.65 million it keeps.
+- **Other corpora compile to the same objects** (1,651 of 1,657 compared objects are byte-identical; the five RAD
+  units and the new fixture differ). They retire 0.05% to 0.25% more instructions (the scan of the unit's first
+  64 KiB and the queue's test). `sqlite3.c`, `shell.c` and a Lua unit alone measured within 0.2%; Lua's and musl's
+  batches read 0.5% and 0.6% slower as the mean of three placements, each build's best placement matching the
+  base's, and the same binary without the scan read the same.
+- **Fixture:** `tests/wavefront/values/unity.c` (below).
 
 ## M0 instrumentation and verification commands
 
@@ -122,6 +245,13 @@ profile. The entire 5 GB/s budget at 5.3 GHz is about 10.1 million cycles.
     and weak functions), lazy `static inline` deferral (unused, direct, transitive, address-taken and
     recursive), minimal-width bitfield global stores, and 2D flat small-struct array initializers,
     verified at every tile target from 16 to 80.
+  - `unity.c` includes `unity_a.c`, `unity_b.c` and `unity_c.c`, which makes it a unity unit. Its static
+    functions are named directly, through a chain, by a table of function pointers, by address, before their
+    definition and by each other; they take records, floating types and a variadic tail, keep a static local,
+    and one lays out its own record under `#pragma pack`. The functions nothing names call a function that has
+    no definition, so the link fails if one is emitted. Two more are marked `used`, on the definition and on a
+    separate declaration, and `check.sh` looks for both in the object where `nm` is installed. Verified at
+    every tile target from 16 to 80.
 
   ```sh
   tests/wavefront/values/check.sh build/buster-wf-cc
@@ -164,7 +294,7 @@ profile. The entire 5 GB/s budget at 5.3 GHz is about 10.1 million cycles.
   ```sh
   clang -O3 -march=znver5 -fno-strict-aliasing -Isrc -c tools/wavefront/wf_cc.c -o build/wf_cc.o
   clang -O2 -c -DWF_PAD_BYTES=1040 tools/wavefront/wf_pad.c -o build/pad.o
-  clang -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info build/pad.o build/wf_cc.o -o build/buster-wf-cc
+  clang -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start build/pad.o build/wf_cc.o -o build/buster-wf-cc
   ```
 
   A pad in a named section of the same unit lands after its functions and moves nothing. The hot

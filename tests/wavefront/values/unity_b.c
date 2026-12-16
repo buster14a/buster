@@ -1,0 +1,91 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+// Second part of unity.c.
+
+// --- 6. Named before its definition: lowered in place ---
+static int un_b_late(int x);
+
+static int un_b_early(int x)
+{
+    return un_b_late(x) + 2;
+}
+
+static int un_b_late(int x)
+{
+    return x * x - 1;
+}
+
+// --- 7. Named only by a table of function pointers, and one more that no table holds ---
+static int un_b_op_add(int a, int b)
+{
+    return a + b;
+}
+
+static int un_b_op_mul(int a, int b)
+{
+    return a * b;
+}
+
+static int un_b_op_sub(int a, int b)
+{
+    return a - b;
+}
+
+static int un_b_op_unused(int a, int b)
+{
+    return un_never_defined(a) + b;
+}
+
+typedef int (*UnOp)(int, int);
+static const UnOp un_b_ops[3] = { un_b_op_add, un_b_op_mul, un_b_op_sub };
+
+// --- 8. Address taken inside another static function ---
+static int un_b_twice(int x)
+{
+    return 2 * x;
+}
+
+typedef int (*UnFn)(int);
+
+static UnFn un_b_pick(int which)
+{
+    return which != 0 ? un_b_twice : un_a_leaf;
+}
+
+// --- 9. `used`: on the definition, and on a declaration apart from it. Both are emitted though nothing names them ---
+static int __attribute__((used)) un_b_kept(int x)
+{
+    return x + 41;
+}
+
+static int un_b_kept_decl(int x) __attribute__((used));
+
+static int un_b_kept_decl(int x)
+{
+    return x + 43;
+}
+
+// --- 10. Static inline and plain static functions name each other ---
+static inline int un_b_inl(int x)
+{
+    return un_a_mid(x) - 1;
+}
+
+static int un_b_uses_inl(int x)
+{
+    return un_b_inl(x) + un_b_inl(x + 2);
+}
+
+// --- 11. Old-style definition ---
+static int un_b_knr(a, b)
+int a;
+int b;
+{
+    return a * 10 + b;
+}
+
+// --- 12. Only its type is asked for ---
+static long un_b_sized(void)
+{
+    return 123456789012L;
+}
