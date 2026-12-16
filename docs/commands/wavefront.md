@@ -52,6 +52,48 @@ in the page cache and objects went to tmpfs. For comparisons use the same source
 On SQLite the function bodies alone took 24.8 million user cycles in the warm stage
 profile. The entire 5 GB/s budget at 5.3 GHz is about 10.1 million cycles.
 
+## Unity units: a static function is emitted once something names it (#4961)
+
+A unity unit is one whose text has three `#include "x.c"` lines within its first 64 KiB (`wf_unit_is_unity`,
+decided once a unit at its first lowered tile, from the unit's own text alone, so every driver, tile target and batch
+decides alike). There a plain `static` function is kept back like a `static inline` one in any unit, and emitted
+at the unit's end only if something named it. clang and gcc leave such functions out at `-O0` too; wavefront
+compiled them all.
+
+- **What is kept back:** a `static` function that nothing has named when its definition is lowered
+  (`wf_flush_queued_fns`). One that earlier code already named is lowered where it stands, and so is one marked
+  `used`, `constructor` or `destructor`. `used` on a declaration apart from the definition, and on a `static inline`
+  function in any unit, names the function at the unit's end (`keep_fn_ids`).
+- **The store:** bodies' tokens, 5 bytes each, 64-aligned with the tile's zero pad after them, in huge pages. The
+  body is lowered where it lies (`wf_emit_referenced_inlines_cold`), under the `#pragma pack` of its definition.
+  Definitions are walked from the last one down, since a unity unit's callers follow their callees:
+  `raddbg_main.c` takes six passes that way and ten upward. The next named body's first lines are prefetched one
+  body ahead.
+- **Other units** keep their packed store and the copy into the tile: musl's batch restores those tables with
+  each preamble record, and aligned bodies cost it 0.6%.
+- **Measured** on the 9700X against `b4465d4d`, cold `buster-wf-cc`, user plus kernel cycles, mean of three code
+  placements with 21 runs each ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-4961-lazy-static-2026-12-16)):
+
+  | RAD unit | functions emitted | `.text` bytes | cycles (millions) | user cycles |
+  | --- | --- | --- | --- | --- |
+  | `radbin_main.c` | 1,686 to 662 | 2,069,385 to 1,372,247 | 60.40 to 55.60 (-7.9%) | -11.5% |
+  | `metagen_main.c` | 944 to 299 | 728,041 to 481,097 | 33.98 to 32.02 (-5.8%) | -9.6% |
+  | `lnk.c` | 2,614 to 1,720 | 2,734,517 to 2,038,330 | 74.34 to 70.23 (-5.5%) | -8.4% |
+  | `raddbg_server_main.c` | 1,039 to 462 | 846,928 to 603,686 | 39.18 to 37.66 (-3.9%) | -7.5% |
+  | `raddbg_main.c` | 3,477 to 2,515 | 6,659,483 to 5,803,140 | 188.08 to 186.89 (-0.6%) | -2.5% |
+
+  Paired wall time (`wf_bench --pair`, three placements): `radbin_main.c` 0.904 to 0.907 of the base's,
+  `lnk.c` 0.926 to 0.934, `raddbg_main.c` 0.986 to 0.994. `raddbg_main.c` keeps 1.72 million tokens back and
+  lowers 81% of them at its end, so the store's round trip (8.6 MB written, read back from memory, and 3.0
+  million kernel cycles to map it) takes most of what its 962 unlowered functions save; `radbin_main.c` lowers
+  59% of the 0.65 million it keeps.
+- **Other corpora compile to the same objects** (1,651 of 1,657 compared objects are byte-identical; the five RAD
+  units and the new fixture differ). They retire 0.05% to 0.25% more instructions (the scan of the unit's first
+  64 KiB and the queue's test). `sqlite3.c`, `shell.c` and a Lua unit alone measured within 0.2%; Lua's and musl's
+  batches read 0.5% and 0.6% slower as the mean of three placements, each build's best placement matching the
+  base's, and the same binary without the scan read the same.
+- **Fixture:** `tests/wavefront/values/unity.c` (below).
+
 ## M0 instrumentation and verification commands
 
 - **All correctness & sanitizer gates (one command):**
@@ -99,6 +141,13 @@ profile. The entire 5 GB/s budget at 5.3 GHz is about 10.1 million cycles.
     and weak functions), lazy `static inline` deferral (unused, direct, transitive, address-taken and
     recursive), minimal-width bitfield global stores, and 2D flat small-struct array initializers,
     verified at every tile target from 16 to 80.
+  - `unity.c` includes `unity_a.c`, `unity_b.c` and `unity_c.c`, which makes it a unity unit. Its static
+    functions are named directly, through a chain, by a table of function pointers, by address, before their
+    definition and by each other; they take records, floating types and a variadic tail, keep a static local,
+    and one lays out its own record under `#pragma pack`. The functions nothing names call a function that has
+    no definition, so the link fails if one is emitted. Two more are marked `used`, on the definition and on a
+    separate declaration, and `check.sh` looks for both in the object where `nm` is installed. Verified at
+    every tile target from 16 to 80.
 
   ```sh
   tests/wavefront/values/check.sh build/buster-wf-cc

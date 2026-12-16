@@ -1392,7 +1392,7 @@ struct WfFnJob
     uint16_t nparams;
     uint8_t is_variadic;
     uint8_t is_weak;
-    uint32_t pad0;
+    uint32_t keep; // `used`, `constructor` or `destructor`: lowered where it stands in a unity unit too
 };
 
 // Whole-compiler persistent state (all large buffers live in WfSlab; hot ring stays in L1D).
@@ -1465,7 +1465,20 @@ struct WfEngine
     bool decl_is_weak;
     bool decl_is_inline;
     bool decl_is_gnu_inline;
+    // `used`, `constructor` or `destructor`: the function is emitted though nothing in the unit names it.
+    bool decl_keep_fn;
     bool emitting_deferred;
+    // A unity unit (three `#include "x.c"` lines in its first 64 KiB) emits a plain static function only once
+    // something names it, as it does a static inline one in every unit (#4961).
+    bool lazy_static_fns;
+    bool unity_checked;
+    bool inl_store_huge;
+    uint32_t unit_text_start;
+    uint32_t unit_text_len;
+    // Functions a declaration apart from the definition marks `used`: emitted as if something named them. Past
+    // the list's capacity every kept-back function is.
+    uint32_t keep_fn_ids[32];
+    uint32_t keep_fn_count;
     WfSwitchCase* switch_cases;
     uint32_t switch_case_count;
     WfSwitchFrame switch_stack[16];
@@ -2480,6 +2493,7 @@ struct WfDeferredInline
     bool is_variadic;
     bool emitted;
     bool params_lazy;
+    uint8_t pack; // `#pragma pack` at the definition: the body's own records are laid out under it
 };
 
 BUSTER_WF_PRESERVE_COLD

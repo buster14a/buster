@@ -1026,6 +1026,8 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->decl_is_weak = false;
     eng->decl_is_inline = false;
     eng->decl_is_gnu_inline = false;
+    eng->decl_keep_fn = false;
+    eng->keep_fn_count = 0u;
     eng->emitting_deferred = false;
     eng->decl_vec_size = 0u;
     eng->decl_attr_align = 0u;
@@ -1596,6 +1598,14 @@ static bool wf_write_elf_file(WfEngine* eng, const char* out_path)
 BUSTER_WF_COLD
 static void wf_prepare_unit_cold(WfEngine* eng)
 {
+    {
+        // wf_unit_resolve_unity_cold reads the unit's own text at its first lowered tile, after lexing has.
+        const uint64_t unit_len = (uint64_t)eng->cur_src_end - (uint64_t)eng->cur_src_start;
+        eng->unit_text_start = eng->cur_src_start;
+        eng->unit_text_len = (uint32_t)(unit_len < 65536u ? unit_len : 65536u);
+        eng->unity_checked = false;
+        eng->lazy_static_fns = false;
+    }
     // No continuation frame survives a unit, even one that failed part way through a compositional replay.
     memset(eng->inc_cont, 0, sizeof(eng->inc_cont));
     {

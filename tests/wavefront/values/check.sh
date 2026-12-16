@@ -1,15 +1,16 @@
 #!/usr/bin/env sh
 # usage: tests/wavefront/values/check.sh BUSTER_WF_CC [CLANG]
 # Value fixtures (#4961): each unit's functions, built by the wavefront production driver and by clang and linked
-# with the same clang-built harness, must print the same values. For tiles.c, dense.c, pp_tmpl.c and two_phase.c
-# every tile target from 16 to 80 must give the default target's object.
+# with the same clang-built harness, must print the same values. For tiles.c, dense.c, pp_tmpl.c, two_phase.c and
+# unity.c every tile target from 16 to 80 must give the default target's object. unity.c links only if the
+# functions nothing names are left out, and its two `used` functions must be in the object.
 set -eu
 cc="$1"; clang="${2:-clang}"
 here=$(cd "$(dirname "$0")" && pwd)
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 bad=0
-for unit in literals cond holes tiles dense pp_tmpl two_phase; do
+for unit in literals cond holes tiles dense pp_tmpl two_phase unity; do
     "$clang" -w -c "$here/$unit.c" -o "$out/$unit-clang.o"
     "$clang" -w -c "$here/${unit}_main.c" -o "$out/$unit-main.o"
     "$clang" "$out/$unit-main.o" "$out/$unit-clang.o" -o "$out/$unit-clang"
@@ -23,14 +24,19 @@ for unit in literals cond holes tiles dense pp_tmpl two_phase; do
         bad=$((bad + 1))
     fi
 done
+if command -v nm > /dev/null 2>&1; then
+    for kept in un_b_kept un_b_kept_decl; do
+        if ! nm "$out/unity-wf.o" | grep -q " t $kept\$"; then echo "unity: $kept is marked used, and the object lacks it"; bad=$((bad + 1)); fi
+    done
+fi
 targets=0
 t=16
 while [ "$t" -le 80 ]; do
-    for unit in tiles dense pp_tmpl two_phase; do
+    for unit in tiles dense pp_tmpl two_phase unity; do
         "$cc" --tile-target "$t" -c -w "$here/$unit.c" -o "$out/$unit-$t.o"
         if ! cmp -s "$out/$unit-$t.o" "$out/$unit-wf.o"; then echo "$unit.c: tile target $t gives another object"; targets=$((targets + 1)); fi
     done
     t=$((t + 1))
 done
-echo "value fixtures: $bad of 7 units differ from clang; $targets of 260 tile builds differ from the default"
+echo "value fixtures: $bad of 8 units differ from clang; $targets of 325 tile builds differ from the default"
 [ "$bad" -eq 0 ] && [ "$targets" -eq 0 ]

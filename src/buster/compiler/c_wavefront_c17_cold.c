@@ -1483,6 +1483,7 @@ static void wf_skip_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, u
                         {
                             case 4u:
                                 if (memcmp(astr, "weak", 4u) == 0) eng->decl_is_weak = true;
+                                else if (memcmp(astr, "used", 4u) == 0) eng->decl_keep_fn = true;
                                 break;
                             case 5u:
                                 if (memcmp(astr, "alias", 5u) == 0 &&
@@ -1513,6 +1514,7 @@ static void wf_skip_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, u
                                 break;
                             case 8u:
                                 if (astr[2] == 'w' && memcmp(astr, "__weak__", 8u) == 0) eng->decl_is_weak = true;
+                                else if (astr[2] == 'u' && memcmp(astr, "__used__", 8u) == 0) eng->decl_keep_fn = true;
                                 break;
                             case 9u:
                                 if (astr[2] == 'a' && memcmp(astr, "__alias__", 9u) == 0 &&
@@ -1528,8 +1530,10 @@ static void wf_skip_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, u
                             case 10u:
                                 if (astr[0] == '_' && memcmp(astr, "__packed__", 10u) == 0) eng->decl_is_packed = true;
                                 else if (astr[0] == 'g' && memcmp(astr, "gnu_inline", 10u) == 0) eng->decl_is_gnu_inline = true;
+                                else if (astr[0] == 'd' && memcmp(astr, "destructor", 10u) == 0) eng->decl_keep_fn = true;
                                 break;
                             case 11u:
+                                if (astr[0] == 'c' && memcmp(astr, "constructor", 11u) == 0) eng->decl_keep_fn = true;
                                 if (astr[0] == 'v' && memcmp(astr, "vector_size", 11u) == 0 &&
                                     q + 2u < p && kinds[q + 1u] == WF_TOK_LPAREN)
                                 {
@@ -1556,8 +1560,10 @@ static void wf_skip_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, u
                                 break;
                             case 14u:
                                 if (astr[2] == 'g' && memcmp(astr, "__gnu_inline__", 14u) == 0) eng->decl_is_gnu_inline = true;
+                                else if (astr[2] == 'd' && memcmp(astr, "__destructor__", 14u) == 0) eng->decl_keep_fn = true;
                                 break;
                             case 15u:
+                                if (astr[2] == 'c' && memcmp(astr, "__constructor__", 15u) == 0) eng->decl_keep_fn = true;
                                 if (astr[2] == 'v' && memcmp(astr, "__vector_size__", 15u) == 0 &&
                                     q + 2u < p && kinds[q + 1u] == WF_TOK_LPAREN)
                                 {

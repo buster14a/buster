@@ -27,57 +27,31 @@ void* __wrap___deregister_frame_info(const void* begin)
 static uint8_t wf_cc_prebuf[65536u + BUSTER_WF_SRC_PAD];
 
 // Scan leading source buffer in 64B AVX-512 steps:
-//   0 = no #include (SMALL_UNIT), 1 = header #include (MEDIUM_UNIT), 2 = unity build (>=3 `#include "... .c"` lines).
+//   0 = no #include (SMALL_UNIT), 1 = header #include (MEDIUM_UNIT), 2 = unity build (wf_unit_is_unity).
 static uint32_t wf_cc_scan_unit_hint(const uint8_t* text, uint64_t size)
 {
     uint32_t result;
-    bool done = false;
-    const __m512i vi = _mm512_set1_epi8('i');
-    const __m512i vn = _mm512_set1_epi8('n');
-    const __m512i vc = _mm512_set1_epi8('c');
-    const __m512i vl = _mm512_set1_epi8('l');
-    const __m512i vdot = _mm512_set1_epi8('.');
-    const __m512i vq = _mm512_set1_epi8('"');
-    bool has_inc = false;
-    uint32_t c_incs = 0u;
-    for (uint64_t at = 0u; !done && at < size; at += 64u)
+    if (wf_unit_is_unity(text, size))
     {
-        const __m512i b0 = _mm512_loadu_si512((const void*)(text + at));
-        const __m512i b1 = _mm512_loadu_si512((const void*)(text + at + 1u));
-        const __m512i b2 = _mm512_loadu_si512((const void*)(text + at + 2u));
-        const __m512i b3 = _mm512_loadu_si512((const void*)(text + at + 3u));
-        const uint64_t m_inc = (uint64_t)(_mm512_cmpeq_epi8_mask(b0, vi) & _mm512_cmpeq_epi8_mask(b1, vn) &
-                                          _mm512_cmpeq_epi8_mask(b2, vc) & _mm512_cmpeq_epi8_mask(b3, vl));
-        if (m_inc != 0u) has_inc = true;
-        uint64_t m_cdot = (uint64_t)(_mm512_cmpeq_epi8_mask(b0, vdot) & _mm512_cmpeq_epi8_mask(b1, vc) &
-                                     _mm512_cmpeq_epi8_mask(b2, vq));
-        while (m_cdot != 0u)
-        {
-            const uint64_t pos = at + (uint32_t)__builtin_ctzll(m_cdot);
-            m_cdot &= m_cdot - 1u;
-            // Verify `#include` appears on the same line before `.c"`!
-            uint64_t ls = pos;
-            while (ls > 0u && text[ls - 1u] != '\n' && pos - ls < 96u) ls -= 1u;
-            while (ls < pos && (text[ls] == ' ' || text[ls] == '\t')) ls += 1u;
-            if (ls < pos && text[ls] == '#')
-            {
-                ls += 1u;
-                while (ls < pos && (text[ls] == ' ' || text[ls] == '\t')) ls += 1u;
-                if (ls + 7u < pos && memcmp(text + ls, "include", 7u) == 0)
-                {
-                    c_incs += 1u;
-                    if (c_incs >= 3u)
-                    {
-                        result = 2u;
-                        done = true;
-                        break;
-                    }
-                }
-            }
-        }
+        result = 2u;
     }
-    if (!done)
+    else
     {
+        const __m512i vi = _mm512_set1_epi8('i');
+        const __m512i vn = _mm512_set1_epi8('n');
+        const __m512i vc = _mm512_set1_epi8('c');
+        const __m512i vl = _mm512_set1_epi8('l');
+        bool has_inc = false;
+        for (uint64_t at = 0u; !has_inc && at < size; at += 64u)
+        {
+            const __m512i b0 = _mm512_loadu_si512((const void*)(text + at));
+            const __m512i b1 = _mm512_loadu_si512((const void*)(text + at + 1u));
+            const __m512i b2 = _mm512_loadu_si512((const void*)(text + at + 2u));
+            const __m512i b3 = _mm512_loadu_si512((const void*)(text + at + 3u));
+            const uint64_t m_inc = (uint64_t)(_mm512_cmpeq_epi8_mask(b0, vi) & _mm512_cmpeq_epi8_mask(b1, vn) &
+                                              _mm512_cmpeq_epi8_mask(b2, vc) & _mm512_cmpeq_epi8_mask(b3, vl));
+            has_inc = m_inc != 0u;
+        }
         result = has_inc ? 1u : 0u;
     }
     return result;
