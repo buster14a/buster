@@ -1843,7 +1843,7 @@ struct WfEngine
 };
 
 BUSTER_WF_WARM_OZ
-static void wf_set_ident_sym_idx(WfEngine* eng, uint32_t id, uint32_t sym_idx)
+static inline void wf_set_ident_sym_idx(WfEngine* eng, uint32_t id, uint32_t sym_idx)
 {
     if (eng->ident_sym_idx[id] == 0u && sym_idx != 0u)
     {
@@ -1864,7 +1864,7 @@ static inline void wf_set_tag_struct_id(WfEngine* eng, uint32_t tid, uint32_t va
 }
 
 BUSTER_WF_WARM_OZ
-static void wf_set_bind(WfEngine* eng, uint32_t id, WfBind val)
+static inline void wf_set_bind(WfEngine* eng, uint32_t id, WfBind val)
 {
     if (eng->binds[id] == 0u && val != 0u)
     {
@@ -1885,7 +1885,7 @@ static inline __attribute__((always_inline)) void wf_set_bind_inline(WfEngine* e
 }
 
 BUSTER_WF_WARM_OZ
-static void wf_set_ty_extra(WfEngine* eng, uint32_t id, uint8_t val)
+static inline void wf_set_ty_extra(WfEngine* eng, uint32_t id, uint8_t val)
 {
     if (__builtin_expect(val != 0u && eng->ident_ty_extra[id] == 0u, 0))
     {
@@ -2061,8 +2061,6 @@ static inline __attribute__((always_inline)) void wf_pp_bump_macro_ver(WfEngine*
 #ifndef BUSTER_WF_MADV_POPULATE_WRITE
 #define BUSTER_WF_MADV_POPULATE_WRITE 23
 #endif
-
-BUSTER_WF_PRESERVE_FE_COLD static void wf_materialize_baked_pp_cold(WfEngine* eng);
 
 #define BUSTER_WF_PSNAP_MAX_IDENTS 1024u
 #define BUSTER_WF_PSNAP_MAX_MACROS 512u
