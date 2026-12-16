@@ -15,10 +15,11 @@ int pp_hidesets(int x);
 int pp_str_va_counter(void);
 int pp_pdep_overflow(void);
 int pp_param_call(int v);
+int pp_name_groups(int v);
 
 int main(void)
 {
-    printf("%d %d %d %d %d %d %d %d %d %d %d %d\n",
+    printf("%d %d %d %d %d %d %d %d %d %d %d %d %d\n",
            pp_redef_before(5),
            pp_redef_after(5),
            pp_pdep_dedup(),
@@ -30,6 +31,7 @@ int main(void)
            pp_hidesets(4),
            pp_str_va_counter(),
            pp_pdep_overflow(),
-           pp_param_call(6));
+           pp_param_call(6),
+           pp_name_groups(4));
     return 0;
 }

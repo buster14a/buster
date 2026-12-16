@@ -316,3 +316,19 @@ int pp_param_call(int v)
     int d = PP_APPLY_ADJ(PP_M_ID, (v + 7));
     return a + b * 3 + c * 5 + d * 7;
 }
+
+// Identifiers on either side of a 16-token group boundary. Argument
+// prescan defers the outer calls. Token pasting must keep its raw operand.
+#define PP_N_JOIN(a, b) a##b
+#define PP_N_ADD(a, b) ((a) + (b))
+#define PP_N_LAST 13
+#define PP_N_PAIR(a) PP_N_ADD(PP_N_ADD((a), PP_N_LAST), PP_N_JOIN(PP_N_, LAST))
+#define PP_N_ALL(a) PP_N_ADD(PP_N_PAIR(a), PP_N_PAIR(PP_N_PAIR(a))) + (a) + PP_N_LAST
+
+int pp_name_groups(int v)
+{
+    int first = PP_N_ALL(v);
+#undef PP_N_LAST
+#define PP_N_LAST 29
+    return first * 1000 + PP_N_ALL(v + 3);
+}

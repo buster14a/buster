@@ -1765,8 +1765,8 @@ struct WfEngine
     uint32_t raw_byte_buf_used;
     uint32_t raw_byte_buf_cap;
     bool raw_byte_thp_done;
-    bool lex_in_raw_hex_init;
-    bool lex_raw_hex_need_comma;
+    bool lex_in_raw_init;
+    bool lex_raw_need_comma;
     struct WfLazyStruct* lazy_structs;
     struct WfLazyProto* lazy_protos;
     uint16_t* fn_proto_idx;
@@ -1821,8 +1821,9 @@ struct WfEngine
     int src_dir_fd[8];
     uint16_t src_dir_len[8];
     char src_dir_path[8][256];
-    // Header text starts at vfs_floor in the header arena and skips [vfs_hole_start, vfs_hole_end): a large single
-    // unit keeps the identifier hash table and the tile's second buffers there (#4961, see wf_engine_init_ex).
+    // Header text starts after any shared tables at vfs_floor. It skips
+    // [vfs_hole_start, vfs_hole_end) for the second tile buffer in a large
+    // unit or the ELF scratch in a batch (see wf_engine_init_ex).
     uint32_t vfs_floor;
     uint32_t vfs_hole_start;
     uint32_t vfs_hole_end;
@@ -2055,6 +2056,8 @@ static inline __attribute__((always_inline)) void wf_pp_bump_macro_ver(WfEngine*
 #define BUSTER_WF_INIT_LARGE_SINGLE 8u
 #define BUSTER_WF_INIT_UNITY 16u
 #define BUSTER_WF_INIT_DIRECT_ELF 32u
+#define BUSTER_WF_INIT_BATCH 64u
+#define BUSTER_WF_INIT_DENSE_TILE 128u
 #define BUSTER_WF_MMAP_ELF_MIN_BYTES 65536u
 #define BUSTER_WF_MMAP_POP_CHUNK 524288u
 #define BUSTER_WF_TMPFS_MAGIC UINT64_C(0x01021994)
