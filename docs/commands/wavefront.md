@@ -95,6 +95,9 @@ about 2,100 cycles.
 - **Fewer pages.** The baked macro tables are copied in when a tile first names a macro
   (`wf_pp_materialize_for_tile_cold`). `WfEngine`'s large inline arrays follow its scalars, which were spread
   between them over 150 KiB. The source is mapped with `MADV_POPULATE_WRITE` before its read and before its copy.
+- **Header descriptors.** A process that compiles one unit leaves its first 128 header descriptors for the kernel
+  to close at exit (`wf_hdr_fd_done`), unless the descriptor limit is under 512: on top of the table below,
+  c-testsuite's 220 units and 67 of musl's 0.9% fewer cycles each, a unit with `<stdio.h>` alone 1.7%.
 
 Of c-testsuite's 220 units none starts glibc, of Lua's 34 one (`lmathlib.c`, a 37-digit constant), of musl's 1,336
 units 141 (hexadecimal and long decimal constants in `src/math`).

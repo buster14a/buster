@@ -8654,6 +8654,31 @@ static uint64_t wf_pp_push_cached_hdr_cold(WfEngine* eng, int32_t hit, uint32_t 
     return result;
 }
 
+#define BUSTER_WF_HDR_FDS_KEPT 128u
+
+// A header's descriptor is done with. A process that compiles one unit leaves its first 128 open: the kernel closes
+// them at exit for less than close() costs here (0.047 M cycles for 75 files on the 9700X, #4961). Not with a
+// descriptor limit under 512, in a batch, or in the pipe driver.
+BUSTER_WF_WARM_FE
+static void wf_hdr_fd_done(WfEngine* eng, int fd)
+{
+    if (!eng->hdr_fd_checked)
+    {
+        struct rlimit limit;
+        eng->hdr_fd_checked = true;
+        eng->hdr_fd_keep = !eng->batch_mode && !eng->pipe_mode && syscall(SYS_prlimit64, 0, RLIMIT_NOFILE, NULL, &limit) == 0 &&
+                           limit.rlim_cur >= 512u;
+    }
+    if (eng->hdr_fd_keep && eng->hdr_fd_kept < BUSTER_WF_HDR_FDS_KEPT)
+    {
+        eng->hdr_fd_kept += 1u;
+    }
+    else
+    {
+        (void)close(fd);
+    }
+}
+
 BUSTER_WF_WARM_FE
 static uint64_t wf_pp_push_fd_cold(WfEngine* eng, int fd, const char* full_path, uint32_t dir_idx, uint64_t resume_pos, bool allow_replay)
 {
@@ -8662,7 +8687,7 @@ static uint64_t wf_pp_push_fd_cold(WfEngine* eng, int fd, const char* full_path,
     if (__builtin_expect(eng->inc_depth + 1u >= BUSTER_WF_MAX_INC_DEPTH, 0))
     {
         wf_fail_cold(eng, "include nesting depth exceeded");
-        (void)close(fd);
+        wf_hdr_fd_done(eng, fd);
         result = resume_pos;
     }
     else
@@ -8670,7 +8695,7 @@ static uint64_t wf_pp_push_fd_cold(WfEngine* eng, int fd, const char* full_path,
         struct stat st;
         if (fstat(fd, &st) != 0 || st.st_size < 0)
         {
-            (void)close(fd);
+            wf_hdr_fd_done(eng, fd);
             result = resume_pos;
         }
         else
@@ -8688,7 +8713,7 @@ static uint64_t wf_pp_push_fd_cold(WfEngine* eng, int fd, const char* full_path,
 
             if (hit >= 0)
             {
-                (void)close(fd);
+                wf_hdr_fd_done(eng, fd);
                 result = wf_pp_push_cached_hdr_cold(eng, hit, dir_idx, resume_pos, allow_replay);
             }
             else
@@ -8698,7 +8723,7 @@ static uint64_t wf_pp_push_fd_cold(WfEngine* eng, int fd, const char* full_path,
                     const WfHdrVariant* const rv = wf_hdr_try_match_cold(eng, (uint64_t)st.st_dev, (uint64_t)st.st_ino, dir_idx);
                     if (rv != NULL)
                     {
-                        (void)close(fd);
+                        wf_hdr_fd_done(eng, fd);
                         eng->hdr_replay_var = rv;
                         eng->lex_stopped_at_dir = true;
                         result = resume_pos;
@@ -8725,7 +8750,7 @@ static uint64_t wf_pp_push_fd_cold(WfEngine* eng, int fd, const char* full_path,
                             plen = ve->path_len;
                             found_vidx = (int16_t)vi;
                             reused_vfs = true;
-                            (void)close(fd);
+                            wf_hdr_fd_done(eng, fd);
                             break;
                         }
                     }
@@ -8751,7 +8776,7 @@ static uint64_t wf_pp_push_fd_cold(WfEngine* eng, int fd, const char* full_path,
                                     start = at;
                                     got = fsz;
                                     mapped_inc = true;
-                                    (void)close(fd);
+                                    wf_hdr_fd_done(eng, fd);
                                 }
                             }
                         }
@@ -8764,7 +8789,7 @@ static uint64_t wf_pp_push_fd_cold(WfEngine* eng, int fd, const char* full_path,
                             }
                             if (eng->failed)
                             {
-                                (void)close(fd);
+                                wf_hdr_fd_done(eng, fd);
                                 result = resume_pos;
                                 done = true;
                             }
@@ -8776,7 +8801,7 @@ static uint64_t wf_pp_push_fd_cold(WfEngine* eng, int fd, const char* full_path,
                                     if (r <= 0) break;
                                     got += (uint32_t)r;
                                 }
-                                (void)close(fd);
+                                wf_hdr_fd_done(eng, fd);
                                 memset(eng->src_arena + start + got, 0, BUSTER_WF_SRC_PAD);
                             }
                         }
