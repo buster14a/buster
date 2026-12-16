@@ -1478,7 +1478,7 @@ static void wf_skip_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, u
                         if (kinds[q] != WF_TOK_IDENT) continue;
                         const uint32_t aid = datas[q];
                         const uint32_t alen = eng->ident_str_len[aid];
-                        const uint8_t* const astr = eng->str_pool + eng->ident_str_off[aid];
+                        const uint8_t* const astr = wf_ident_ptr(eng, aid);
                         switch (alen)
                         {
                             case 4u:
@@ -3274,7 +3274,7 @@ static WfVal wf_emit_call_full_cold(
     if (!is_indirect && fn_id != 0u && wf_bind_sym_kind(fb) == WF_SYM_NONE)
     {
         const uint32_t flen = eng->ident_str_len[fn_id];
-        const char* const fname = (const char*)(eng->str_pool + eng->ident_str_off[fn_id]);
+        const char* const fname = (const char*)wf_ident_ptr(eng, fn_id);
         if (__builtin_expect(flen > 10u && memcmp(fname, "__builtin_", 10u) == 0, 0))
         {
             WfVal bval = 0u;
@@ -4021,10 +4021,11 @@ static uint32_t wf_lower_inline_asm_cold(WfEngine* eng, uint32_t p, uint32_t bod
                     const uint32_t id = datas[ops[i].expr_s];
                     const uint32_t aoff = eng->ident_asm_off[id];
                     const char* const an = aoff != 0u ? (const char*)(eng->str_pool + aoff)
-                                                      : (const char*)(eng->str_pool + eng->ident_str_off[id]);
-                    if (strcmp(an, "r10") == 0) treg = WF_REG_R10;
-                    else if (strcmp(an, "r8") == 0) treg = WF_REG_R8;
-                    else if (strcmp(an, "r9") == 0) treg = WF_REG_R9;
+                                                      : (const char*)wf_ident_ptr(eng, id);
+                    const uint32_t alen = aoff != 0u ? (uint32_t)strlen(an) : (uint32_t)eng->ident_str_len[id];
+                    if (alen == 3u && memcmp(an, "r10", 3u) == 0) treg = WF_REG_R10;
+                    else if (alen == 2u && memcmp(an, "r8", 2u) == 0) treg = WF_REG_R8;
+                    else if (alen == 2u && memcmp(an, "r9", 2u) == 0) treg = WF_REG_R9;
                 }
                 in_regs[nin++] = treg;
             }

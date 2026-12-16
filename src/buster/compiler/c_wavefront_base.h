@@ -79,17 +79,16 @@
 #define BUSTER_WF_HOT_ENC __attribute__((noinline, aligned(4096), section(".text.wf_hot_enc")))
 #define BUSTER_WF_WARM_BE_HEAD __attribute__((noinline, aligned(4096), section(".text.wf_warm_be")))
 
-// Length-Partitioned One-Pass Open-Addressed T1 Interner (M2.3, 9700X-tuned):
-//   T1S: authoritative 1..8B 4-way SoA open-addressed cache-line sets (64 B/set, 512 KB = 32,768 slots, zero t1_gen).
-//   T1M: authoritative 9..24B 2-way open-addressed cache-line sets (64 B/set, 512 KB = 16,384 slots).
-//   T1S + T1M = 1 MB (fits in Zen 5's 1 MB L2 cache and inside a single 2 MB THP alongside aux tables!).
-//   L2: compact 256 KB 8-way AVX2 table exclusively for >24B identifiers (4096 sets * 64 B, 32,768 slots).
-#ifndef BUSTER_WF_T1S_DEFAULT_SHIFT
+// Length-Partitioned Open-Addressed T1 Interner (#5103, 9700X-tuned):
+//   T1S: 1..8B 4-way SoA cache-line sets (64 B/set, 256 KB default = 16,384 slots, zero t1_gen).
+//   T1M: 9..24B 2-way cache-line sets (64 B/set, 1 MB default = 32,768 slots; 4 MB unity = 131,072 slots).
+//   T1L: direct-mapped 25..56B ZMM cache (128 KB default = 2,048 entries; 512 KB unity = 8,192 entries).
+//   L2:  compact 256 KB 8-way AVX2 table exclusively for >24B identifiers (4,096 sets * 64 B, 32,768 slots).
 #define BUSTER_WF_T1S_DEFAULT_SHIFT 12u
-#endif
-#ifndef BUSTER_WF_T1_DEFAULT_SHIFT
+#define BUSTER_WF_T1S_UNITY_SHIFT 13u
 #define BUSTER_WF_T1_DEFAULT_SHIFT 14u
-#endif
+#define BUSTER_WF_T1_UNITY_SHIFT 16u
+#define BUSTER_WF_T1_GROW_PCT 70u
 
 #ifndef BUSTER_WF_L2_SETS
 #define BUSTER_WF_L2_SETS 4096u
@@ -823,6 +822,7 @@ _Static_assert(sizeof(WfT1Set) == 64u, "WfT1Set must be 64 bytes");
 #ifndef BUSTER_WF_T1L_SIZE
 #define BUSTER_WF_T1L_SIZE 2048u
 #endif
+#define BUSTER_WF_T1L_UNITY_SIZE 8192u
 #define BUSTER_WF_T1L_MASK (BUSTER_WF_T1L_SIZE - 1u)
 typedef struct WfT1LongEntry WfT1LongEntry;
 struct WfT1LongEntry
@@ -1502,6 +1502,7 @@ struct WfEngine
     bool t1_heap;
     uint8_t id_lazy_mode;
     uint16_t t1_gen;
+    uint32_t t1l_mask;
     WfT1LongEntry* t1_long;
     WfL2Set* l2_idents;
     WfMemberSet* members;
@@ -2527,6 +2528,17 @@ static void wf_fn_sig_set_params_cold(WfEngine* eng, WfFnSig* sig, const uint32_
             eng->fn_sig_ext_used += extra;
         }
     }
+}
+
+// Bit 31 in ident_str_off[id] selects a zero-copy slice inside eng->src instead of eng->str_pool;
+// bit 31 in WfObjSym.name_off stores ident_id directly so wf_build_elf avoids strlen().
+#define BUSTER_WF_IDENT_SRC_BIT UINT32_C(0x80000000)
+
+static inline __attribute__((always_inline)) const uint8_t* wf_ident_ptr(const WfEngine* eng, uint32_t id)
+{
+    const uint32_t off = eng->ident_str_off[id];
+    const uint8_t* const base = (off & BUSTER_WF_IDENT_SRC_BIT) != 0u ? eng->src : eng->str_pool;
+    return base + (off & ~BUSTER_WF_IDENT_SRC_BIT);
 }
 
 // ---------------------------------------------------------------------------
