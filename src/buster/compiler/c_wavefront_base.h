@@ -126,6 +126,8 @@
 #define BUSTER_WF_MAX_UNDO 2048u
 #define BUSTER_WF_MAX_CONTROL 512u
 #define BUSTER_WF_MAX_PARAMS 64u
+#define BUSTER_WF_MAX_QFN 512u
+#define BUSTER_WF_MAX_QFN_PARAMS 2112u
 
 // Dense 1-byte token kinds arranged for single-VPSHUFB classification and precedence lookup.
 enum WfTokKind
@@ -1173,7 +1175,7 @@ struct WfTile
     uint32_t intern_l2_hash[128] __attribute__((aligned(64)));
     uint8_t intern_l2_j[128] __attribute__((aligned(64)));
     uint64_t semi_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
-    uint64_t rbrace_b0_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
+    uint64_t rbrace_b0_mask[BUSTER_WF_TILE_WORDS + 8u] __attribute__((aligned(64)));
     uint64_t top_end_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
     uint64_t amp_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
     uint64_t comma_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
@@ -1378,6 +1380,21 @@ struct WfPhase2State
     bool inited;
 };
 
+typedef struct WfFnJob WfFnJob;
+struct WfFnJob
+{
+    uint32_t name_id;
+    uint32_t ret_ty;
+    uint32_t fn_flags;
+    uint32_t body_start;
+    uint32_t body_end;
+    uint32_t p_off;
+    uint16_t nparams;
+    uint8_t is_variadic;
+    uint8_t is_weak;
+    uint32_t pad0;
+};
+
 // Whole-compiler persistent state (all large buffers live in WfSlab; hot ring stays in L1D).
 typedef struct WfEngine WfEngine;
 struct WfEngine
@@ -1416,8 +1433,8 @@ struct WfEngine
     WfVal call_leaf_vals[128];
     uint64_t fn_at_bloom;
     uint32_t addr_taken_ids[64];
-    uint32_t param_ids[6];
-    uint32_t param_types[6];
+    const uint32_t* cur_param_ids;
+    const uint32_t* cur_param_types;
     uint32_t fn_body_end;
     uint32_t fn_ret_type;
     uint32_t fn_epilogue_label;
@@ -1458,18 +1475,9 @@ struct WfEngine
     uint32_t param_types_ext[BUSTER_WF_MAX_PARAMS];
     uint32_t qfn_count;
     uint32_t qfn_pused;
-    struct
-    {
-        uint32_t name_id;
-        uint32_t ret_ty;
-        uint32_t fn_flags;
-        uint32_t body_start;
-        uint32_t body_end;
-        uint32_t p_off;
-        uint32_t nparams;
-    } qfn[128];
-    uint32_t qfn_pids[768];
-    uint32_t qfn_ptys[768];
+    WfFnJob* qfn;
+    uint32_t* qfn_pids;
+    uint32_t* qfn_ptys;
     bool fn_is_variadic;
     bool fn_is_main;
     uint8_t fn_n_gp_params;
@@ -1859,6 +1867,16 @@ BUSTER_WF_WARM_OZ
 static void wf_set_bind(WfEngine* eng, uint32_t id, WfBind val)
 {
     if (eng->binds[id] == 0u && val != 0u)
+    {
+        if (eng->bind_dirty_count < 4096u) eng->bind_dirty_ids[eng->bind_dirty_count++] = id;
+        else eng->bind_dirty_count = 4097u;
+    }
+    eng->binds[id] = val;
+}
+
+static inline __attribute__((always_inline)) void wf_set_bind_inline(WfEngine* eng, uint32_t id, WfBind val)
+{
+    if (__builtin_expect(eng->binds[id] == 0u && val != 0u, 0))
     {
         if (eng->bind_dirty_count < 4096u) eng->bind_dirty_ids[eng->bind_dirty_count++] = id;
         else eng->bind_dirty_count = 4097u;
@@ -2461,6 +2479,7 @@ struct WfDeferredInline
     uint32_t tok_count;
     bool is_variadic;
     bool emitted;
+    bool params_lazy;
 };
 
 BUSTER_WF_PRESERVE_COLD
@@ -2970,7 +2989,10 @@ static inline uint32_t wf_perf_push(WfEngine* eng, uint32_t new_stage)
     if (__builtin_expect(eng->perf_stages != NULL, 0))
     {
         result = eng->perf_stages->cur_stage;
-        wf_perf_switch_cold(eng, new_stage);
+        if (result != new_stage)
+        {
+            wf_perf_switch_cold(eng, new_stage);
+        }
     }
 #else
     (void)eng;
@@ -2984,7 +3006,10 @@ static inline void wf_perf_pop(WfEngine* eng, uint32_t prev_stage)
 #if BUSTER_WF_ENABLE_TRACE
     if (__builtin_expect(eng->perf_stages != NULL, 0))
     {
-        wf_perf_switch_cold(eng, prev_stage);
+        if (eng->perf_stages->cur_stage != prev_stage)
+        {
+            wf_perf_switch_cold(eng, prev_stage);
+        }
     }
 #else
     (void)eng;
