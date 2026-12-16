@@ -1027,13 +1027,27 @@ enum WfMacroKind
 #define BUSTER_WF_MAX_DYN_LINE 1024u
 #define BUSTER_WF_MAX_INC_DEPTH 64u
 #define BUSTER_WF_MAX_HDR_CACHE 1024u
+#define BUSTER_WF_HDR_HT_SIZE 2048u
 #define BUSTER_WF_MAX_VFS_HDRS 8192u
 #define BUSTER_WF_VFS_HT_SIZE 16384u
+#define BUSTER_WF_CUR_DIR_SLOTS 64u
+#define BUSTER_WF_CUR_DIR_PATH_MAX 256u
 #define BUSTER_WF_MAX_PUSH_MACROS 128u
 #define BUSTER_WF_MAX_INC_DIRS 64u
 #define BUSTER_WF_MAX_CLI_DEFS 256u
 #define BUSTER_WF_VFS_ARENA_BASE (UINT32_C(96) << 20)
 #define BUSTER_WF_SRC_ARENA_BYTES (UINT64_C(192) << 20)
+
+typedef struct WfCurDirBloom WfCurDirBloom;
+struct WfCurDirBloom
+{
+    uint64_t path_hash;
+    uint16_t path_len;
+    uint8_t state;
+    uint8_t pad0;
+    uint32_t pad1;
+    uint64_t bloom[16];
+};
 
 typedef struct WfVfsEntry WfVfsEntry;
 struct WfVfsEntry
@@ -1147,7 +1161,11 @@ struct WfHdrCacheEntry
     bool guard_checked;
     int16_t vfs_idx;
     uint32_t dir_idx;
-    uint32_t guard_id;
+    union
+    {
+        uint32_t guard_id;
+        uint32_t guard_endif_pos;
+    };
 };
 
 typedef struct WfMacroSaved WfMacroSaved;
@@ -1829,6 +1847,7 @@ struct WfEngine
     bool pp_dyn_unit_bound;
     bool pre_pool_off;
     bool pre_trace;
+    bool pre_capturing;
     // A batch opens its sources through these cached directory descriptors (#4961): see wf_open_source_cold.
     uint32_t src_dir_next;
     int src_dir_fd[8];
@@ -1853,6 +1872,42 @@ struct WfEngine
     bool elf_map_built;
     bool elf_map_keep_alive;
     bool elf_map_oversized;
+    uint8_t unity_pop_stage;
+    uint16_t* hdr_ino_ht;
+    uint16_t* hdr_ino_slots;
+    uint16_t* hdr_ang_ht;
+    uint16_t* hdr_ang_slots;
+    uint32_t hdr_ang_count;
+    uint16_t* vfs_ino_ht;
+    WfCurDirBloom* cur_dir_blooms;
+    char* cur_dir_paths;
+    const struct WfPreEntry* last_pre_ent;
+    uint32_t last_pre_gen;
+    uint32_t snap_mac_hwm;
+    uint32_t snap_id_hwm;
+    uint32_t pre_hwm_macro;
+    uint32_t pre_hwm_struct;
+    uint32_t pre_hwm_sf;
+    uint32_t pre_hwm_fn_sig;
+    uint32_t pre_hwm_inl;
+    uint32_t pre_hwm_hdr;
+    uint32_t pre_mut_mask;
+    bool snap_mac_dirty;
+    bool pre_mac_dirty;
+    uint8_t snap_dirty_id_cnt;
+    uint8_t snap_dirty_mid_cnt;
+    WfSlab dense_slab;
+    WfSlab grow_slab;
+    uint32_t ident_cap;
+    uint32_t macro_cap;
+    uint32_t reloc_cap;
+    uint32_t data_reloc_cap;
+    uint32_t patch_cap;
+    uint32_t sym_cap;
+    uint32_t struct_cap;
+    uint32_t fn_sig_cap;
+    uint32_t lazy_proto_cap;
+    bool use_dense_huge;
 
     // The large inline arrays, after every scalar and pointer above. Those are 11 KiB and stay within three pages;
     // spread between these arrays over 150 KiB, a unit of one declaration touched 16 pages of them, at about 2,100
@@ -1877,7 +1932,200 @@ struct WfEngine
     uint16_t memb_dirty_sets[2048];
     uint64_t cond_ran_du_hash[BUSTER_WF_CH_MAX][BUSTER_WF_CH_DU_MAX];
     char src_dir_path[8][256];
+    uint64_t hdr_vfs_seen[16];
+    uint64_t hdr_vfs_po[16];
+    uint16_t snap_dirty_ids[128];
+    uint16_t snap_dirty_mids[64];
 };
+
+#define BUSTER_WF_PMUT_STRUCTS       (UINT32_C(1) << 0)
+#define BUSTER_WF_PMUT_LAZY_STRUCTS  (UINT32_C(1) << 1)
+#define BUSTER_WF_PMUT_STRUCT_FIELDS (UINT32_C(1) << 2)
+#define BUSTER_WF_PMUT_FN_SIGS       (UINT32_C(1) << 3)
+#define BUSTER_WF_PMUT_INL_DEFS      (UINT32_C(1) << 4)
+#define BUSTER_WF_PMUT_HDR_CACHE     (UINT32_C(1) << 5)
+
+static inline __attribute__((always_inline)) void wf_note_snap_id(WfEngine* eng, uint32_t id)
+{
+    if (__builtin_expect(id != 0u && id <= eng->snap_id_hwm, 0))
+    {
+        if (__builtin_expect(!eng->snap_mac_dirty && id < 65535u && eng->snap_dirty_id_cnt < 128u, 1))
+        {
+            eng->snap_dirty_ids[eng->snap_dirty_id_cnt++] = (uint16_t)id;
+        }
+        else
+        {
+            eng->snap_mac_dirty = true;
+        }
+    }
+}
+
+static inline __attribute__((always_inline)) void wf_note_snap_mid(WfEngine* eng, uint32_t mid)
+{
+    if (__builtin_expect(mid != 0u && mid <= eng->snap_mac_hwm, 0))
+    {
+        if (__builtin_expect(!eng->snap_mac_dirty && mid < 65535u && eng->snap_dirty_mid_cnt < 64u, 1))
+        {
+            eng->snap_dirty_mids[eng->snap_dirty_mid_cnt++] = (uint16_t)mid;
+        }
+        else
+        {
+            eng->snap_mac_dirty = true;
+        }
+    }
+}
+
+static inline __attribute__((always_inline)) void wf_note_mac_mut(WfEngine* eng, uint32_t mid, uint32_t id)
+{
+    wf_note_snap_mid(eng, mid);
+    wf_note_snap_id(eng, id);
+    if (__builtin_expect(mid != 0u && mid <= eng->pre_hwm_macro, 0))
+    {
+        eng->pre_mac_dirty = true;
+    }
+}
+
+static inline uint32_t wf_ino_hash(uint64_t dev, uint64_t ino)
+{
+    const uint64_t x = (ino ^ (dev * UINT64_C(0x9e3779b97f4a7c15))) * UINT64_C(0xbf58476d1ce4e5b9);
+    return (uint32_t)(x ^ (x >> 32));
+}
+
+static inline int32_t wf_hdr_ino_find(const WfEngine* eng, uint64_t dev, uint64_t ino)
+{
+    int32_t hit = -1;
+    const uint16_t* const ht = eng->hdr_ino_ht;
+    const WfHdrCacheEntry* const hc = eng->hdr_cache;
+    uint32_t slot = wf_ino_hash(dev, ino) & (BUSTER_WF_HDR_HT_SIZE - 1u);
+    for (uint32_t pr = 0u; pr < BUSTER_WF_HDR_HT_SIZE; pr += 1u)
+    {
+        const uint16_t e = ht[slot];
+        if (e == 0u) break;
+        const uint32_t idx = (uint32_t)(e - 1u);
+        if (hc[idx].dev == dev && hc[idx].ino == ino)
+        {
+            hit = (int32_t)idx;
+            break;
+        }
+        slot = (slot + 1u) & (BUSTER_WF_HDR_HT_SIZE - 1u);
+    }
+    return hit;
+}
+
+static inline void wf_hdr_ino_put(WfEngine* eng, uint32_t cidx, uint64_t dev, uint64_t ino)
+{
+    uint16_t* const ht = eng->hdr_ino_ht;
+    uint32_t slot = wf_ino_hash(dev, ino) & (BUSTER_WF_HDR_HT_SIZE - 1u);
+    while (ht[slot] != 0u)
+    {
+        slot = (slot + 1u) & (BUSTER_WF_HDR_HT_SIZE - 1u);
+    }
+    ht[slot] = (uint16_t)(cidx + 1u);
+    eng->hdr_ino_slots[cidx] = (uint16_t)slot;
+}
+
+static inline int32_t wf_hdr_ang_find(const WfEngine* eng, const char* name, uint32_t nlen, uint32_t nhash)
+{
+    int32_t hit = -1;
+    const uint16_t* const ht = eng->hdr_ang_ht;
+    const WfHdrCacheEntry* const hc = eng->hdr_cache;
+    const uint8_t* const sa = eng->src_arena;
+    uint32_t slot = nhash & (BUSTER_WF_HDR_HT_SIZE - 1u);
+    for (uint32_t pr = 0u; pr < BUSTER_WF_HDR_HT_SIZE; pr += 1u)
+    {
+        const uint16_t e = ht[slot];
+        if (e == 0u) break;
+        const uint32_t idx = (uint32_t)(e - 1u);
+        const WfHdrCacheEntry* const ce = &hc[idx];
+        if (ce->req_angled && ce->req_hash == nhash && (uint32_t)ce->req_len == nlen &&
+            memcmp(sa + ce->req_off, name, nlen) == 0)
+        {
+            hit = (int32_t)idx;
+            break;
+        }
+        slot = (slot + 1u) & (BUSTER_WF_HDR_HT_SIZE - 1u);
+    }
+    return hit;
+}
+
+static inline void wf_hdr_ang_put(WfEngine* eng, uint32_t cidx, uint32_t nhash)
+{
+    if (__builtin_expect(eng->hdr_ang_count < BUSTER_WF_MAX_HDR_CACHE, 1))
+    {
+        uint16_t* const ht = eng->hdr_ang_ht;
+        uint32_t slot = nhash & (BUSTER_WF_HDR_HT_SIZE - 1u);
+        while (ht[slot] != 0u)
+        {
+            slot = (slot + 1u) & (BUSTER_WF_HDR_HT_SIZE - 1u);
+        }
+        ht[slot] = (uint16_t)(cidx + 1u);
+        eng->hdr_ang_slots[eng->hdr_ang_count++] = (uint16_t)slot;
+    }
+}
+
+static inline void wf_hdr_ht_clear(WfEngine* eng)
+{
+    const uint32_t hc = eng->hdr_cache_count;
+    if (hc > 0u)
+    {
+        uint16_t* const ht = eng->hdr_ino_ht;
+        const uint16_t* const sl = eng->hdr_ino_slots;
+        for (uint32_t i = 0u; i < hc; i += 1u) ht[sl[i]] = 0u;
+    }
+    const uint32_t ac = eng->hdr_ang_count;
+    if (ac > 0u)
+    {
+        uint16_t* const ht = eng->hdr_ang_ht;
+        const uint16_t* const sl = eng->hdr_ang_slots;
+        for (uint32_t i = 0u; i < ac; i += 1u) ht[sl[i]] = 0u;
+    }
+    eng->hdr_ang_count = 0u;
+}
+
+static inline int32_t wf_vfs_ino_find(const WfEngine* eng, uint64_t dev, uint64_t ino)
+{
+    int32_t hit = -1;
+    const uint16_t* const ht = eng->vfs_ino_ht;
+    const WfVfsEntry* const ve = eng->vfs_entries;
+    uint32_t slot = wf_ino_hash(dev, ino) & (BUSTER_WF_VFS_HT_SIZE - 1u);
+    for (uint32_t pr = 0u; pr < BUSTER_WF_VFS_HT_SIZE; pr += 1u)
+    {
+        const uint16_t e = ht[slot];
+        if (e == 0u) break;
+        const uint32_t idx = (uint32_t)(e - 1u);
+        if (ve[idx].dev == dev && ve[idx].ino == ino)
+        {
+            hit = (int32_t)idx;
+            break;
+        }
+        slot = (slot + 1u) & (BUSTER_WF_VFS_HT_SIZE - 1u);
+    }
+    return hit;
+}
+
+static inline void wf_vfs_ino_put(WfEngine* eng, uint32_t vidx, uint64_t dev, uint64_t ino)
+{
+    uint16_t* const ht = eng->vfs_ino_ht;
+    const WfVfsEntry* const ve = eng->vfs_entries;
+    uint32_t slot = wf_ino_hash(dev, ino) & (BUSTER_WF_VFS_HT_SIZE - 1u);
+    bool exists = false;
+    for (uint32_t pr = 0u; pr < BUSTER_WF_VFS_HT_SIZE; pr += 1u)
+    {
+        const uint16_t e = ht[slot];
+        if (e == 0u) break;
+        const uint32_t idx = (uint32_t)(e - 1u);
+        if (ve[idx].dev == dev && ve[idx].ino == ino)
+        {
+            exists = true;
+            break;
+        }
+        slot = (slot + 1u) & (BUSTER_WF_VFS_HT_SIZE - 1u);
+    }
+    if (!exists)
+    {
+        ht[slot] = (uint16_t)(vidx + 1u);
+    }
+}
 
 BUSTER_WF_WARM_OZ
 static inline void wf_set_ident_sym_idx(WfEngine* eng, uint32_t id, uint32_t sym_idx)
@@ -2039,6 +2287,7 @@ static inline __attribute__((always_inline)) void wf_pp_set_mac_fast(
 {
     if (__builtin_expect(mid != 0u && mid < BUSTER_WF_MAX_MACROS, 1))
     {
+        wf_note_mac_mut(eng, mid, id);
         eng->mac_fast[mid] = mf;
         if (__builtin_expect(id != 0u && id < BUSTER_WF_MAX_IDENTS && eng->mac_fast_id != NULL, 1))
         {
@@ -2051,6 +2300,8 @@ static inline __attribute__((always_inline)) void wf_pp_sync_mac_fast(WfEngine* 
 {
     if (!__builtin_expect(mid == 0u || mid >= BUSTER_WF_MAX_MACROS, 0))
     {
+        const uint32_t id = m->ident_id;
+        wf_note_mac_mut(eng, mid, id);
         uint64_t mf64 = 0u;
         if (m->mac_kind == WF_MAC_EMPTY)
         {
@@ -2066,7 +2317,6 @@ static inline __attribute__((always_inline)) void wf_pp_sync_mac_fast(WfEngine* 
             mf64 = 4u;
         }
         memcpy(&eng->mac_fast[mid], &mf64, sizeof(mf64));
-        const uint32_t id = m->ident_id;
         if (__builtin_expect(id != 0u && id < BUSTER_WF_MAX_IDENTS && eng->mac_fast_id != NULL, 1))
         {
             memcpy(&eng->mac_fast_id[id], &mf64, sizeof(mf64));
@@ -2076,7 +2326,7 @@ static inline __attribute__((always_inline)) void wf_pp_sync_mac_fast(WfEngine* 
 
 static inline __attribute__((always_inline)) void wf_pp_bump_macro_ver(WfEngine* eng, uint32_t id)
 {
-    if (__builtin_expect(id < BUSTER_WF_MAX_IDENTS, 1))
+    if (__builtin_expect((eng->pp_plan_dep_used != 0u || eng->hdr_pool == NULL) && id < BUSTER_WF_MAX_IDENTS, 1))
     {
         eng->ident_mac_ver[id] += 1u;
         if (__builtin_expect(eng->pp_plan_dep_used != 0u && ((eng->pp_plan_dep_bits[id >> 6] >> (id & 63u)) & 1u) != 0u, 0))
@@ -2094,6 +2344,7 @@ static inline __attribute__((always_inline)) void wf_pp_bump_macro_ver(WfEngine*
 #define BUSTER_WF_INIT_DIRECT_ELF 32u
 #define BUSTER_WF_INIT_BATCH 64u
 #define BUSTER_WF_INIT_DENSE_TILE 128u
+#define BUSTER_WF_INIT_LARGE_4M 256u
 #define BUSTER_WF_MMAP_ELF_MIN_BYTES 65536u
 #define BUSTER_WF_MMAP_POP_CHUNK 524288u
 #define BUSTER_WF_TMPFS_MAGIC UINT64_C(0x01021994)
@@ -2165,6 +2416,9 @@ struct WfPredefSnap
     uint8_t f64_is_f32[BUSTER_WF_PSNAP_MAX_LITS];
     WfStructInfo struct1;
     WfArrayInfo arr1;
+    uint32_t nz_bind_cnt;
+    uint32_t nz_bind_ids[64];
+    WfBind nz_bind_vals[64];
 };
 
 // Persistent dependency-tracked pre-tokenized header replay cache (Phase E2b; lazily mmap'd on multi-TU batches!).
@@ -2188,6 +2442,21 @@ struct WfPredefSnap
 #define BUSTER_WF_HR_MAX_IPS 32768u
 #define BUSTER_WF_HR_IP_IF_SNAP 8u
 
+// Batch-persistent parsed macro, compiled template, and pre-baked header macro replay pool capacities.
+#define BUSTER_WF_HR_PMAC_HT 4096u
+#define BUSTER_WF_HR_MAX_PMACS 2048u
+#define BUSTER_WF_HR_MAX_PMAC_TOKS 32768u
+#define BUSTER_WF_HR_TMPL_HT 8192u
+#define BUSTER_WF_HR_MAX_TMPLS 4096u
+#define BUSTER_WF_HR_MAX_TMPL_TOKS 65536u
+#define BUSTER_WF_HR_MAX_TMPL_BC 16384u
+#define BUSTER_WF_HR_MAX_TMPL_DEPS 24576u
+#define BUSTER_WF_HR_MAX_TMPL_I64S 1024u
+#define BUSTER_WF_HR_MAX_TMPL_F64S 256u
+#define BUSTER_WF_HR_MAX_BAKED_SEGS 1024u
+#define BUSTER_WF_HR_MAX_BAKED_MACS 12288u
+#define BUSTER_WF_HR_MAX_BAKED_WORDS 6144u
+
 // #4961 compositional replay: a recording keeps each #include in its header's own text as an include point instead
 // of the child's tokens, so its variant does not depend on its children's state. At replay the directive is run
 // again from a continuation frame, and each segment after it is checked against the macro state the child left.
@@ -2205,7 +2474,7 @@ struct WfHdrIncPoint
     uint8_t is_next;
     uint8_t rel_if_depth;
     uint8_t if_snap[BUSTER_WF_HR_IP_IF_SNAP];
-    uint8_t pad[2];
+    uint16_t baked_seg; // 0 = untried, 0xffff = ineligible, else (index + 1) in pool->baked_segs
 };
 
 typedef struct WfHdrDep WfHdrDep;
@@ -2300,6 +2569,8 @@ struct WfHdrVariant
     uint32_t ip_start;
     uint32_t ip_count;
     uint32_t batch_tok_epoch;
+    uint16_t baked_seg0; // 0 = untried, 0xffff = ineligible, else (index + 1) in pool->baked_segs
+    uint16_t baked_pad;
 };
 
 typedef struct WfHdrInoSlot WfHdrInoSlot;
@@ -2332,6 +2603,7 @@ struct WfCondHeader
     uint8_t du_count;
     uint8_t pad[3];
     uint32_t du_ids[BUSTER_WF_CH_DU_MAX];
+    uint64_t span_mask[4];
     WfCondItem items[BUSTER_WF_CH_ITEMS_MAX];
     uint32_t pos_word[BUSTER_WF_CH_CONDS_MAX] __attribute__((aligned(64)));
     uint64_t pos_bit[BUSTER_WF_CH_CONDS_MAX] __attribute__((aligned(64)));
@@ -2400,9 +2672,87 @@ struct WfHdrStatOk
 
 #define BUSTER_WF_HR_STAT_CACHE 128u
 
+typedef struct WfBatchTok WfBatchTok;
+struct WfBatchTok
+{
+    uint32_t data;
+    uint8_t kind;
+    uint8_t len;
+    uint8_t flags;
+    uint8_t pad;
+};
+
+typedef struct WfBatchDep WfBatchDep;
+struct WfBatchDep
+{
+    uint64_t dh;
+    uint32_t id;
+    uint32_t pad;
+};
+
+typedef struct WfBakedBit WfBakedBit;
+struct WfBakedBit
+{
+    uint64_t m;
+    uint32_t w;
+    uint32_t pad;
+};
+
+typedef struct WfBatchParsedMac WfBatchParsedMac;
+struct WfBatchParsedMac
+{
+    uint64_t def_hash;
+    uint32_t epoch;
+    uint32_t ident_id;
+    uint32_t tok_off;
+    uint32_t tok_count;
+    WfMacro mac;
+};
+
+typedef struct WfBatchTmpl WfBatchTmpl;
+struct WfBatchTmpl
+{
+    uint64_t def_hash;
+    uint32_t epoch;
+    uint32_t ident_id;
+    uint32_t lit_off;
+    uint32_t lit_len;
+    uint32_t bc_off;
+    uint32_t bc_len;
+    uint32_t dep_off;
+    uint32_t fast_tok_data;
+    uint16_t dep_cnt;
+    uint16_t cached_need;
+    uint16_t i64_off;
+    uint16_t f64_off;
+    uint8_t i64_cnt;
+    uint8_t f64_cnt;
+    uint8_t cached_mode;
+    uint8_t cached_has_flt;
+    uint8_t cached_pad;
+    uint8_t fast_tag;
+    uint8_t fast_tok_kind;
+    uint8_t set_dep_bits;
+    WfPpTmpl tmpl;
+};
+
+typedef struct WfBakedMacSeg WfBakedMacSeg;
+struct WfBakedMacSeg
+{
+    uint32_t epoch;
+    uint32_t mac_off;
+    uint32_t mac_cnt;
+    uint32_t bit_off;
+    uint32_t bit_cnt;
+    uint32_t bl_off;
+    uint32_t bl_cnt;
+};
+
 typedef struct WfHdrReplayPool WfHdrReplayPool;
 struct WfHdrReplayPool
 {
+    void* map_raw;
+    uint64_t map_sz;
     uint32_t var_count;
     uint32_t tok_used;
     uint32_t dep_used;
@@ -2415,10 +2765,33 @@ struct WfHdrReplayPool
     uint32_t rec_depth;
     uint32_t cond_count;
     uint32_t ip_used;
+    uint32_t pmac_count;
+    uint32_t pmac_tok_used;
+    uint32_t tmpl_count;
+    uint32_t tmpl_tok_used;
+    uint32_t tmpl_bc_used;
+    uint32_t tmpl_dep_used;
+    uint32_t tmpl_i64_used;
+    uint32_t tmpl_f64_used;
+    uint32_t baked_seg_count;
+    uint32_t baked_mac_used;
+    uint32_t baked_bit_used;
+    uint32_t baked_bl_used;
     WfHdrStatOk stat_ok[BUSTER_WF_HR_STAT_CACHE];
     WfHdrInoSlot ino_ht[BUSTER_WF_HR_INO_HT];
     WfHdrVariant vars[BUSTER_WF_HR_MAX_VARS];
     WfCondHeader conds[BUSTER_WF_CH_MAX];
+    WfBakedMacSeg baked_segs[BUSTER_WF_HR_MAX_BAKED_SEGS];
+    WfMacro baked_macs[BUSTER_WF_HR_MAX_BAKED_MACS] __attribute__((aligned(64)));
+    WfMacFast baked_mf[BUSTER_WF_HR_MAX_BAKED_MACS] __attribute__((aligned(64)));
+    uint64_t baked_dh[BUSTER_WF_HR_MAX_BAKED_MACS] __attribute__((aligned(64)));
+    uint32_t baked_ids[BUSTER_WF_HR_MAX_BAKED_MACS] __attribute__((aligned(64)));
+    WfBakedBit baked_bits[BUSTER_WF_HR_MAX_BAKED_WORDS];
+    WfBakedBit baked_bl[BUSTER_WF_HR_MAX_BAKED_WORDS];
+    uint16_t pmac_ht[BUSTER_WF_HR_PMAC_HT];
+    uint16_t tmpl_ht[BUSTER_WF_HR_TMPL_HT];
+    uint32_t replay_remap[BUSTER_WF_HR_REC_MAX_SYMS];
+    WfHdrRecorder rec_stack[BUSTER_WF_HR_REC_STACK];
     uint8_t tok_kind[BUSTER_WF_HR_MAX_TOKS] __attribute__((aligned(64)));
     uint32_t tok_data[BUSTER_WF_HR_MAX_TOKS] __attribute__((aligned(64)));
     uint32_t tok_data_batch[BUSTER_WF_HR_MAX_TOKS] __attribute__((aligned(64)));
@@ -2430,16 +2803,22 @@ struct WfHdrReplayPool
     WfHdrF64Lit f64s[BUSTER_WF_HR_MAX_F64];
     WfHdrIncPoint ips[BUSTER_WF_HR_MAX_IPS];
     uint8_t strs[BUSTER_WF_HR_STR_CAP];
-    WfHdrRecorder rec_stack[BUSTER_WF_HR_REC_STACK];
+    WfBatchParsedMac pmacs[BUSTER_WF_HR_MAX_PMACS];
+    WfBatchTok pmac_toks[BUSTER_WF_HR_MAX_PMAC_TOKS];
+    WfBatchTmpl tmpls[BUSTER_WF_HR_MAX_TMPLS];
+    WfBatchTok tmpl_toks[BUSTER_WF_HR_MAX_TMPL_TOKS];
+    uint32_t tmpl_bc[BUSTER_WF_HR_MAX_TMPL_BC];
+    WfBatchDep tmpl_deps[BUSTER_WF_HR_MAX_TMPL_DEPS];
+    WfHdrI64Lit tmpl_i64s[BUSTER_WF_HR_MAX_TMPL_I64S];
+    WfHdrF64Lit tmpl_f64s[BUSTER_WF_HR_MAX_TMPL_F64S];
 };
+_Static_assert(offsetof(WfHdrReplayPool, rec_stack) <= BUSTER_WF_HUGE_PAGE, "WfHdrReplayPool hot prefix must fit in 1 THP");
 
-// #4961 M2.6c: batch preamble pool. A unit's leading block of #include lines is compiled once, in its canonical form,
-// as a pseudo-unit under the unit's path. The per-unit state it leaves is stored as records and written back for every
-// later unit whose block has the same includes (and directory, when one is quoted), which then lexes from its block's
-// end. Each record holds only what differs from the state reset leaves: dense table prefixes, or for a table reset
-// restores from the predefine snapshot its part past the snapshot's plus the 8-byte words of the snapshot's part that
-// changed; engine fields; sparse identifier-indexed entries; member sets; array slots; source-arena bytes.
-#define BUSTER_WF_PRE_MAX_ENTRIES 512u
+// #4961 M2.6c: batch preamble pool. A unit's leading block of simple #define / #include lines is compiled once, in its
+// canonical form, as a pseudo-unit under the unit's path. Shared prefixes promote on second sight via incremental
+// chained capture, and untouched leading empty #define guards (verified against the captured 4096-bit touched bloom)
+// are hoisted and re-applied after restore.
+#define BUSTER_WF_PRE_MAX_ENTRIES 2048u
 #define BUSTER_WF_PRE_STORE_BYTES (UINT64_C(256) << 20)
 #define BUSTER_WF_PRE_SRC_BASE (UINT32_C(48) << 20)
 #define BUSTER_WF_PRE_MAX_BLOCK 8192u
@@ -2448,6 +2827,8 @@ struct WfHdrReplayPool
 #define BUSTER_WF_PRE_READY 2u
 #define BUSTER_WF_PRE_REFUSED 3u
 #define BUSTER_WF_PRE_MAX_REASONS 16u
+#define BUSTER_WF_PRE_BLOOM_WORDS 64u
+#define BUSTER_WF_PRE_MAX_HOIST 4u
 
 // One record: this header, then its payload padded to 16 bytes. arg is, by kind: the byte offset a table's bytes go
 // to, the engine offset of a field, the pair count of a sparse list, a member set's index, a source-arena offset, or
@@ -2471,6 +2852,7 @@ struct WfPreEntry
     uint64_t block_off;
     uint64_t dir_off;
     uint64_t snap_off;
+    uint64_t touched_off;
     uint32_t snap_len;
     uint32_t block_len;
     uint32_t dir_len;
@@ -2483,12 +2865,15 @@ struct WfPreEntry
 typedef struct WfPrePool WfPrePool;
 struct WfPrePool
 {
+    void* map_raw;
+    uint64_t map_sz;
     uint8_t* store;
     uint8_t* scratch;
     uint64_t store_used;
     uint64_t config;
     uint64_t config_print;
     uint32_t entry_count;
+    uint32_t generation;
     uint32_t restored;
     uint32_t captured;
     uint32_t refused;
@@ -2498,8 +2883,12 @@ struct WfPrePool
     uint32_t stale;
     uint32_t far_source;
     uint32_t reason_count;
+    bool any_hoisted;
     const char* reasons[BUSTER_WF_PRE_MAX_REASONS];
     uint32_t reason_hits[BUSTER_WF_PRE_MAX_REASONS];
+    uint64_t hdr_tested_bloom[BUSTER_WF_PRE_BLOOM_WORDS];
+    uint64_t cap_touched_bloom[BUSTER_WF_PRE_BLOOM_WORDS];
+    uint64_t cap_id_bits[BUSTER_WF_MAX_IDENTS / 64u];
     uint16_t slots[2u * BUSTER_WF_PRE_MAX_ENTRIES];
     WfPreEntry entries[BUSTER_WF_PRE_MAX_ENTRIES];
 };

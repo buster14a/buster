@@ -277,6 +277,10 @@ static int wf_cc_main(int argc, char** argv)
                         if (!dense && (init_flags & BUSTER_WF_INIT_UNITY) == 0u)
                         {
                             init_flags |= BUSTER_WF_INIT_LARGE_SINGLE;
+                            if (single_sz >= (UINT64_C(4) << 20))
+                            {
+                                init_flags |= BUSTER_WF_INIT_LARGE_4M;
+                            }
                         }
                     }
                 }
