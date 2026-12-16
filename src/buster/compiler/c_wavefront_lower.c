@@ -15661,7 +15661,7 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
                         {
                             const uint32_t sym_idx = eng->sym_count++;
                             eng->syms[sym_idx] = (WfObjSym){
-                                .name_off = eng->ident_asm_off[tid] != 0u ? eng->ident_asm_off[tid] : eng->ident_str_off[tid],
+                                .name_off = eng->ident_asm_off[tid] != 0u ? eng->ident_asm_off[tid] : (BUSTER_WF_IDENT_SRC_BIT | tid),
                                 .value = 0u,
                                 .size = 0u,
                                 .shndx = 0u,

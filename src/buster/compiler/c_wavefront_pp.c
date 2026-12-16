@@ -177,7 +177,7 @@ static void wf_pp_evict_ident_caches_cold(WfEngine* eng, uint32_t id)
 {
     if (!(id == 0u || id >= BUSTER_WF_MAX_IDENTS))
     {
-        const uint8_t* const name = eng->str_pool + eng->ident_str_off[id];
+        const uint8_t* const name = wf_ident_ptr(eng, id);
         const uint32_t len = (uint32_t)eng->ident_str_len[id];
         if (len != 0u)
         {
@@ -198,7 +198,7 @@ static void wf_pp_evict_ident_caches_cold(WfEngine* eng, uint32_t id)
             {
                 const __m512i vk = _mm512_maskz_loadu_epi8((__mmask64)((UINT64_C(1) << len) - 1u), name);
                 const uint32_t h = wf_t1l_hash_zmm(vk);
-                eng->t1_long[h & BUSTER_WF_T1L_MASK].gen = 0u;
+                wf_t1l_evict_zmm(eng, h);
             }
         }
     }
@@ -223,7 +223,7 @@ static void wf_pp_update_ident_caches(WfEngine* eng, uint32_t id, uint8_t kind)
         }
         if (!done)
         {
-            const uint8_t* const name = eng->str_pool + eng->ident_str_off[id];
+            const uint8_t* const name = wf_ident_ptr(eng, id);
             const uint32_t len = (uint32_t)eng->ident_str_len[id];
             wf_caches_install_baked(eng, name, len, id, kind);
         }
@@ -269,6 +269,7 @@ static inline __attribute__((always_inline)) uint64_t wf_pp_intern_baked_k8(
     return wf_pp_finish_baked(eng, raw_dk & UINT64_C(0x000000ffffffffff));
 }
 
+
 BUSTER_WF_WARM_FE
 static __attribute__((noinline)) uint64_t wf_pp_intern_baked_ymm24(
     WfEngine* eng, __m256i vk, uint32_t len)
@@ -303,13 +304,14 @@ static __attribute__((noinline)) uint64_t wf_pp_intern_baked_zmm56(
     WfEngine* eng, __m512i vk, uint32_t len)
 {
     const uint32_t hash = wf_t1l_hash_zmm(vk);
-    WfT1LongEntry* const el = eng->t1_long + (hash & BUSTER_WF_T1L_MASK);
+    const uint32_t sl0 = hash & eng->t1l_mask;
+    WfT1LongEntry* const el0 = eng->t1_long + sl0;
     const __m512i vk_g = _mm512_mask_blend_epi64((__mmask8)0x80, vk, _mm512_set1_epi64((long long)((uint64_t)eng->t1_gen << 48)));
     const __m512i vm = _mm512_setr_epi64(-1LL, -1LL, -1LL, -1LL, -1LL, -1LL, -1LL, (long long)UINT64_C(0xffff000000000000));
     uint64_t ret;
-    if (__builtin_expect(_mm512_test_epi64_mask(_mm512_xor_si512(_mm512_load_si512((const void*)el), vk_g), vm) == 0, 1))
+    if (__builtin_expect(_mm512_test_epi64_mask(_mm512_xor_si512(_mm512_load_si512((const void*)el0), vk_g), vm) == 0, 1))
     {
-        ret = wf_pp_finish_baked(eng, (uint64_t)el->data | ((uint64_t)el->kind << 32));
+        ret = wf_pp_finish_baked(eng, (uint64_t)el0->data | ((uint64_t)el0->kind << 32));
     }
     else
     {
@@ -485,7 +487,7 @@ static inline __attribute__((always_inline)) void wf_pp_install_macro_hashed(
                 {
                     if (has_line)
                     {
-                        eng->t1_long[hash & BUSTER_WF_T1L_MASK].gen = 0u;
+                        wf_t1l_evict_zmm(eng, hash);
                     }
                     else
                     {
@@ -503,7 +505,7 @@ static void wf_pp_install_macro_struct(WfEngine* eng, uint32_t id, const WfMacro
 {
     if (!(id == 0u || id >= BUSTER_WF_MAX_IDENTS))
     {
-        const uint8_t* const name = eng->str_pool + eng->ident_str_off[id];
+        const uint8_t* const name = wf_ident_ptr(eng, id);
         const uint32_t len = (uint32_t)eng->ident_str_len[id];
         const uint32_t hash = len <= 24u ? wf_hash_24_u32(name, len) : wf_hash_long(name, len);
         wf_pp_install_macro_hashed(eng, id, m, is_new_ident, name, len, hash, NULL);
@@ -521,7 +523,7 @@ static void wf_pp_undef_id(WfEngine* eng, uint32_t id)
     {
         if (__builtin_expect(eng->hdr_rec_active, 0))
         {
-            wf_hdr_rec_mac_eff_cold(eng, id, eng->str_pool + eng->ident_str_off[id], (uint32_t)eng->ident_str_len[id], 0u, 0u, 0u, 0u);
+            wf_hdr_rec_mac_eff_cold(eng, id, wf_ident_ptr(eng, id), (uint32_t)eng->ident_str_len[id], 0u, 0u, 0u, 0u);
         }
         eng->is_defined_bits[id >> 6] &= ~(UINT64_C(1) << (id & 63u));
         if (((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u)
@@ -1170,7 +1172,7 @@ static void wf_hdr_rec_dep_id_cold(WfEngine* eng, uint32_t id, uint8_t kind, uin
 {
     if (!(!eng->hdr_rec_active || id == 0u || id >= BUSTER_WF_MAX_IDENTS))
     {
-        const uint8_t* const name = eng->str_pool + eng->ident_str_off[id];
+        const uint8_t* const name = wf_ident_ptr(eng, id);
         const uint32_t len = (uint32_t)eng->ident_str_len[id];
         if (len != 0u)
         {
@@ -1505,7 +1507,7 @@ static void wf_hdr_rec_capture_tokens_cold(WfEngine* eng, uint32_t start_idx, ui
                                         done = true;
                                         break;
                                     }
-                                    const uint8_t* const nm = eng->str_pool + eng->ident_str_off[d];
+                                    const uint8_t* const nm = wf_ident_ptr(eng, d);
                                     const uint32_t nl = (uint32_t)eng->ident_str_len[d];
                                     const uint32_t noff = wf_hdr_pool_add_str(pool, nm, nl);
                                     if (noff == 0u)
@@ -4402,7 +4404,7 @@ static uint32_t wf_pp_spell_tok_cold(const WfEngine* eng, const WfPpTok* t, uint
             {
                 const uint32_t sl = (uint32_t)eng->ident_str_len[id];
                 const uint32_t cp = sl < cap ? sl : cap;
-                memcpy(dst, eng->str_pool + eng->ident_str_off[id], cp);
+                memcpy(dst, wf_ident_ptr(eng, id), cp);
                 result = cp;
             }
             else
@@ -4602,7 +4604,7 @@ static WfPpTok wf_pp_paste_pair_cold(WfEngine* eng, const WfPpTok* lhs, const Wf
                 const uint32_t l1 = (uint32_t)eng->ident_str_len[lhs->data];
                 if (__builtin_expect(l1 <= 120u, 1))
                 {
-                    memcpy(buf, eng->str_pool + eng->ident_str_off[lhs->data], l1);
+                    memcpy(buf, wf_ident_ptr(eng, lhs->data), l1);
                     uint32_t l2 = 0u;
                     bool ok = false;
                     if (rhs_id && rhs->data < BUSTER_WF_MAX_IDENTS)
@@ -4610,7 +4612,7 @@ static WfPpTok wf_pp_paste_pair_cold(WfEngine* eng, const WfPpTok* lhs, const Wf
                         l2 = (uint32_t)eng->ident_str_len[rhs->data];
                         if (l2 <= 120u)
                         {
-                            memcpy(buf + l1, eng->str_pool + eng->ident_str_off[rhs->data], l2);
+                            memcpy(buf + l1, wf_ident_ptr(eng, rhs->data), l2);
                             ok = true;
                         }
                     }
@@ -4930,8 +4932,8 @@ static __attribute__((noinline)) bool wf_pp_paste_pair_fast(
             const uint32_t l1 = (uint32_t)eng->ident_str_len[cd];
             const uint32_t l2 = (uint32_t)eng->ident_str_len[rd];
             const uint32_t tot = l1 + l2;
-            const uint8_t* const p1 = eng->str_pool + eng->ident_str_off[cd];
-            const uint8_t* const p2 = eng->str_pool + eng->ident_str_off[rd];
+            const uint8_t* const p1 = wf_ident_ptr(eng, cd);
+            const uint8_t* const p2 = wf_ident_ptr(eng, rd);
             if (__builtin_expect(tot <= 24u && l1 > 0u && l2 > 0u, 1))
             {
                 uint64_t bk;
@@ -5003,7 +5005,7 @@ static __attribute__((noinline)) bool wf_pp_paste_pair_fast(
             if (l1 <= 112u)
             {
                 uint8_t buf[128 + 64];
-                memcpy(buf, eng->str_pool + eng->ident_str_off[cd], l1);
+                memcpy(buf, wf_ident_ptr(eng, cd), l1);
                 uint8_t dig[12];
                 uint32_t nd = 0u;
                 uint32_t v = rd;
@@ -5023,7 +5025,7 @@ static __attribute__((noinline)) bool wf_pp_paste_pair_fast(
         const uint32_t l2 = (uint32_t)eng->ident_str_len[rd];
         if (l2 >= 1u && l2 <= 3u)
         {
-            const uint8_t* const sp = eng->str_pool + eng->ident_str_off[rd];
+            const uint8_t* const sp = wf_ident_ptr(eng, rd);
             uint32_t u_cnt = 0u;
             uint32_t l_cnt = 0u;
             bool ok_suf = true;
@@ -9376,7 +9378,7 @@ static void wf_pp_handle_pragma_cold(WfEngine* eng, uint64_t q, uint64_t next)
                         if (exp[0].kind == WF_TOK_IDENT && exp[0].data < BUSTER_WF_MAX_IDENTS)
                         {
                             const uint32_t sl = eng->ident_str_len[exp[0].data];
-                            const uint8_t* const sp = eng->str_pool + eng->ident_str_off[exp[0].data];
+                            const uint8_t* const sp = wf_ident_ptr(eng, exp[0].data);
                             if (sl == 4u && memcmp(sp, "push", 4u) == 0)
                             {
                                 op = 1u;
@@ -10005,7 +10007,7 @@ static inline void wf_ifx_give(WfIfx* x, uint32_t count)
 static inline const uint8_t* wf_ifx_spelling(const WfIfx* x, const WfIfxTok* t)
 {
     const uint8_t* p = x->line + t->u.s.off;
-    if (t->tok == WF_IFX_SP_TABLE) p = x->eng->str_pool + x->eng->ident_str_off[t->id];
+    if (t->tok == WF_IFX_SP_TABLE) p = wf_ident_ptr(x->eng, t->id);
     else if (t->tok == WF_IFX_SP_PASTE) p = x->pbuf + t->u.s.off;
     return p;
 }
@@ -15645,7 +15647,7 @@ static void wf_pp_seed_base_predefines_cold(WfEngine* eng)
             if (qid != 0u && qid < BUSTER_WF_MAX_IDENTS)
             {
                 eng->is_defined_bits[qid >> 6] |= UINT64_C(1) << (qid & 63u);
-                const uint8_t* const qn = eng->str_pool + eng->ident_str_off[qid];
+                const uint8_t* const qn = wf_ident_ptr(eng, qid);
                 const uint32_t ql = (uint32_t)eng->ident_str_len[qid];
                 const uint32_t qh = ql <= 24u ? wf_hash_24_u32(qn, ql) : wf_hash_long(qn, ql);
                 eng->defined_bloom[wf_bloom_word(qh)] |= wf_bloom_mask(qh);

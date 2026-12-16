@@ -986,6 +986,7 @@ static void wf_check_label_fail_cold(WfEngine* eng, uint32_t off)
     static char reason[256];
     const uint32_t* const labels = eng->label_off;
     const char* fname = "?";
+    int flen = 1;
     uint32_t fst = 0u;
     for (uint32_t k = 0u; k < eng->fn_fixup_count; k += 1u)
     {
@@ -993,11 +994,22 @@ static void wf_check_label_fail_cold(WfEngine* eng, uint32_t off)
         const uint32_t en = labels[eng->fn_fixups[k].end_lbl];
         if (st != UINT32_MAX && en != UINT32_MAX && off >= st && off < en)
         {
-            fname = (const char*)eng->str_pool + eng->syms[eng->fn_fixups[k].sym_idx].name_off;
+            const uint32_t noff = eng->syms[eng->fn_fixups[k].sym_idx].name_off;
+            if ((noff & BUSTER_WF_IDENT_SRC_BIT) != 0u)
+            {
+                const uint32_t fid = noff & ~BUSTER_WF_IDENT_SRC_BIT;
+                fname = (const char*)wf_ident_ptr(eng, fid);
+                flen = (int)eng->ident_str_len[fid];
+            }
+            else
+            {
+                fname = (const char*)eng->str_pool + noff;
+                flen = (int)strlen(fname);
+            }
             fst = st;
         }
     }
-    snprintf(reason, sizeof(reason), "branch to a label that is never placed, in %s at +0x%x", fname, off - fst);
+    snprintf(reason, sizeof(reason), "branch to a label that is never placed, in %.*s at +0x%x", flen, fname, off - fst);
     wf_fail_cold(eng, reason);
 }
 #endif
@@ -1063,7 +1075,7 @@ static void wf_flush_and_patch_tile(WfEngine* eng)
     wf_perf_pop(eng, prev_stg);
 }
 
-// Zero-copy symbol registration: references eng->str_pool directly as ELF .strtab (zero memcpy@plt, zero prologue!).
+// Zero-copy symbol registration: stores tagged ident_id (or asm label str_pool offset) in WfObjSym.name_off.
 static inline __attribute__((always_inline)) uint32_t wf_add_sym_id(WfEngine* eng, uint32_t ident_id, uint16_t shndx, uint32_t value, uint32_t size, uint8_t bind, uint8_t type)
 {
     uint32_t idx = 0u;
@@ -1072,7 +1084,7 @@ static inline __attribute__((always_inline)) uint32_t wf_add_sym_id(WfEngine* en
         idx = eng->sym_count;
         const uint32_t aoff = eng->ident_asm_off[ident_id];
         eng->syms[idx] = (WfObjSym){
-            .name_off = aoff != 0u ? aoff : eng->ident_str_off[ident_id],
+            .name_off = aoff != 0u ? aoff : (ident_id != 0u ? (BUSTER_WF_IDENT_SRC_BIT | ident_id) : 0u),
             .value = value,
             .size = size,
             .shndx = shndx,
@@ -1311,33 +1323,59 @@ static bool wf_build_elf(WfEngine* eng)
             }
             for (uint32_t i = 1u; i < sym_end; i += 1u)
             {
+                if (__builtin_expect(i + 8u < sym_end, 1))
+                {
+                    const uint32_t pnoff = eng->syms[i + 8u].name_off;
+                    if (__builtin_expect((pnoff & BUSTER_WF_IDENT_SRC_BIT) != 0u, 1))
+                    {
+                        const uint32_t pid = pnoff & ~BUSTER_WF_IDENT_SRC_BIT;
+                        __builtin_prefetch(wf_ident_ptr(eng, pid), 0, 0);
+                    }
+                }
                 const WfObjSym* const s = eng->syms + i;
                 const uint32_t dst_idx = (s->bind == STB_LOCAL) ? lpos++ : gpos++;
                 remap[i] = dst_idx;
                 uint32_t st_name = 0u;
-                if (s->name_off != 0u && (s->name_off < eng->str_pool_used || s->name_off >= eng->asm_str_top))
+                const uint32_t noff = s->name_off;
+                if (noff != 0u)
                 {
-                    const uint8_t* const nm = eng->str_pool + s->name_off;
-                    const uint32_t nl = (uint32_t)strlen((const char*)nm) + 1u;
-                    if (__builtin_expect(strtab_w + nl <= strtab_max, 1))
+                    const uint8_t* nm = NULL;
+                    uint32_t sl = 0u;
+                    if (__builtin_expect((noff & BUSTER_WF_IDENT_SRC_BIT) != 0u, 1))
                     {
-                        if (__builtin_expect(strtab_off + strtab_w + nl > map_lim, 0))
-                        {
-                            if (!wf_elf_map_ensure_cold(eng, strtab_off + strtab_w + nl, 32768u))
-                            {
-                                ok = false;
-                                break;
-                            }
-                            map_lim = eng->elf_map_pop_end < eng->elf_map_file_size ? eng->elf_map_pop_end : eng->elf_map_file_size;
-                        }
-                        st_name = strtab_w;
-                        memcpy(strtab_dst + strtab_w, nm, nl);
-                        strtab_w += nl;
+                        const uint32_t id = noff & ~BUSTER_WF_IDENT_SRC_BIT;
+                        nm = wf_ident_ptr(eng, id);
+                        sl = (uint32_t)eng->ident_str_len[id];
                     }
-                    else
+                    else if (noff < eng->str_pool_used || noff >= eng->asm_str_top)
                     {
-                        ok = false;
-                        break;
+                        nm = eng->str_pool + noff;
+                        sl = (uint32_t)strlen((const char*)nm);
+                    }
+                    if (nm != NULL)
+                    {
+                        const uint32_t nl = sl + 1u;
+                        if (__builtin_expect(strtab_w + nl <= strtab_max, 1))
+                        {
+                            if (__builtin_expect(strtab_off + strtab_w + nl > map_lim, 0))
+                            {
+                                if (!wf_elf_map_ensure_cold(eng, strtab_off + strtab_w + nl, 32768u))
+                                {
+                                    ok = false;
+                                    break;
+                                }
+                                map_lim = eng->elf_map_pop_end < eng->elf_map_file_size ? eng->elf_map_pop_end : eng->elf_map_file_size;
+                            }
+                            st_name = strtab_w;
+                            memcpy(strtab_dst + strtab_w, nm, sl);
+                            strtab_dst[strtab_w + sl] = 0;
+                            strtab_w += nl;
+                        }
+                        else
+                        {
+                            ok = false;
+                            break;
+                        }
                     }
                 }
                 uint16_t esh = s->shndx;
