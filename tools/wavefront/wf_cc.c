@@ -210,7 +210,7 @@ int main(int argc, char** argv)
         int single_fd = -1;
         uint64_t single_sz = 0u;
         bool have_prebuf = false;
-        uint32_t init_flags = BUSTER_WF_INIT_ALREADY_ZERO;
+        uint32_t init_flags = BUSTER_WF_INIT_ALREADY_ZERO | (in_count > 1u ? BUSTER_WF_INIT_BATCH : 0u);
         if (in_count == 1u)
         {
             single_fd = open(in_files[0], O_RDONLY);
@@ -266,6 +266,8 @@ int main(int argc, char** argv)
                             else
                             {
                                 init_flags |= BUSTER_WF_INIT_MEDIUM_UNIT;
+                                // Larger units with headers touch enough of the tile to amortize a huge page.
+                                if (single_sz >= 16384u) init_flags |= BUSTER_WF_INIT_DENSE_TILE;
                             }
                         }
                     }
