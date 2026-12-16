@@ -1549,6 +1549,12 @@ static bool wf_write_elf_file(WfEngine* eng, const char* out_path)
         const int fd = is_stdout ? STDOUT_FILENO : open(out_path, O_WRONLY | O_CREAT, 0644);
         if (fd >= 0)
         {
+            // The object is written over what the file holds, and the file is cut only if it was longer: ftruncate
+            // to a regular file's own size still walks its pages (1,336 of them are 1.7 M of the 26 M kernel cycles
+            // of musl's batch on the 9700X, #4961), and fstat costs a third of that.
+            struct stat before;
+            const bool sized = !is_stdout && fstat(fd, &before) == 0;
+            const bool cut = !is_stdout && (!sized || (S_ISREG(before.st_mode) && (uint64_t)before.st_size > eng->elf_out_size));
             uint32_t sent = 0u;
             ok = true;
             if (eng->elf_data_off != 0u)
@@ -1579,7 +1585,7 @@ static bool wf_write_elf_file(WfEngine* eng, const char* out_path)
                 }
                 sent += (uint32_t)w;
             }
-            if (!is_stdout && ok && ftruncate(fd, (off_t)eng->elf_out_size) != 0)
+            if (cut && ok && ftruncate(fd, (off_t)eng->elf_out_size) != 0)
             {
                 struct stat st;
                 if (fstat(fd, &st) != 0 || S_ISREG(st.st_mode))

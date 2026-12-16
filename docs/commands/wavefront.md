@@ -100,6 +100,10 @@ about 2,100 cycles.
   table below, c-testsuite's 220 units and 67 of musl's 0.9% fewer cycles each, a unit with `<stdio.h>` alone 1.7%,
   and RAD's `radbin_main.c`, `lnk.c` and `raddbg_main.c` 0.43 M, 0.34 M and 0.45 M fewer kernel cycles.
 
+- **The object file.** It is written over what the file holds and cut with `ftruncate` only if the file was longer
+  (one `fstat` asks): `ftruncate` to a file's own size still walks its pages. musl's 1,336-unit batch 2.2% fewer
+  cycles (kernel 25.81 M to 23.29 M), Lua's batch 0.9%.
+
 Of c-testsuite's 220 units none starts glibc, of Lua's 34 one (`lmathlib.c`, a 37-digit constant), of musl's 1,336
 units 141 (hexadecimal and long decimal constants in `src/math`).
 
