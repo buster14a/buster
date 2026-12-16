@@ -94,6 +94,11 @@ profile. The entire 5 GB/s budget at 5.3 GHz is about 10.1 million cycles.
     overflow fallback), dynamic `__LINE__` pasting, Tag-7 SIMD burst, Tag-8 fast patching, hoisted
     object/function X-list streaming, hideset disjointness, `#exp` spacing, and `__COUNTER__` exactness,
     verified at every tile target from 16 to 80.
+  - `two_phase.c`: two-phase tile lowering (`bdepth==0` `FILE_SCOPE` sweep then continuous `FUNC_BODY`
+    sweep), C17 ordering flush guards (`#pragma pack`, forward struct completion, K&R prototypes, globals
+    and weak functions), lazy `static inline` deferral (unused, direct, transitive, address-taken and
+    recursive), minimal-width bitfield global stores, and 2D flat small-struct array initializers,
+    verified at every tile target from 16 to 80.
 
   ```sh
   tests/wavefront/values/check.sh build/buster-wf-cc
