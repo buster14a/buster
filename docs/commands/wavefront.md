@@ -27,11 +27,13 @@ not change.
 
 ## Single-threaded throughput
 
-The normal drivers select the SIMD paths automatically. The lexer checks ahead for hex lists,
-packs complete comma-terminated bytes, and retains the element count for unsized arrays.
-Decimal runs of one to five digits use the lexer offsets directly. A group falls back to the
-ordinary integer parser if any value could be octal, has a suffix, or falls outside the vector
-window. Small flat records use field masks and shifts to form one output word. For large
+The normal drivers select the SIMD paths automatically. The lexer packs runs of complete,
+comma-terminated hex and decimal byte values and retains the count for unsized arrays.
+The decimal decoder checks 60 bytes with four bytes of lookahead, marks the span of each
+valid value and compresses the values up to the first uncovered byte. It leaves octal,
+suffixes, expressions and values above 255 to the normal token path. Other decimal runs of
+one to five digits use the lexer offsets directly. Small flat records use field masks and
+shifts to form one output word. For large
 single-TU and unity compiles targeting regular `tmpfs` files, the file drivers reserve a
 `MAP_SHARED` output window (`MAP_POPULATE` when reusing an existing file `>= 64 KiB`,
 chunked `MADV_POPULATE_WRITE` when extending or creating fresh unity objects) so `.text`
@@ -40,9 +42,30 @@ buffer or `write()` copy; batches, dense initializers, non-`tmpfs` filesystems, 
 FIFOs and `-o -` fall back to the slab path (which passes large `.data` sections straight to
 `writev`). The in-memory driver keeps a contiguous ELF image.
 
-For normal C, the preprocessor copies each run to the next macro in padded 64-token blocks.
+For normal C, the lexer uses two byte lookups and a mask test for two-character operators.
+The preprocessor slides a padded 64-token window to the next macro and resumes just after
+the consumed arguments. During template expansion it extracts the kind of 16 tokens at once,
+compresses identifier and keyword positions, and copies unmodified spans in bulk.
 The call parser filters separators by both parenthesis and brace depth and compresses the
 argument boundaries in one vector for calls with fewer than 64 interior tokens.
+
+The static driver shares the first 2 MiB of header storage with the hot tables for medium
+units. From 16 KiB of input it also requests a huge page for the token tile. In a batch
+the first header page holds the identifier cache, predefined macro snapshot and start of
+the ELF buffer. Header allocation skips that buffer, and the mapping grows to preserve
+header capacity. These layouts work with ordinary pages when huge pages are unavailable.
+
+Against `b4465d4dd` on a Ryzen 7 9700X, fresh processes creating new tmpfs objects gained
+3.9% throughput on Lua, 4.3% on c-testsuite and 1.1% on musl in one invocation per project.
+SQLite and the largest RAD unit stayed within 1% of baseline. Two generated tables of
+1,048,576 decimal values reached 2.37× and 1.88× baseline throughput. Those runs had
+resident inputs and used 25 interleaved pairs at each of three link pads.
+
+Starting a fresh compiler for each source increased throughput by 6.7% on Lua, 2.4% on
+c-testsuite and 2.6% on musl. With one invocation per project and cold private copies of
+the compiler and inputs, the gains were 3.0%, 0.7% and 0.6% respectively. The cold-file
+check used 13 pairs at one link pad and verified zero resident file pages with `mincore`
+before each launch. System headers and filesystem metadata could remain cached.
 
 On the 9700X, against `05b17d7e`, the static driver took 1.884 ms for 10,001,428 bytes
 of mixed tables (5.31 GB/s, previously 3.799 ms) and 9.823 ms for 9,507,037 bytes of
