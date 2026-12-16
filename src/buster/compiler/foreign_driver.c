@@ -3227,7 +3227,12 @@ static int foreign_driver_link(ForeignDriverRun* run)
     }
     if (succeeded && !driver.help && driver.relink)
     {
-        const ForeignLinkResult result = foreign_relink_write(&converted, &foreign, driver.output, &arena);
+        const ForeignRelinkBuildId build_id = {
+            .style = driver.linker.build_id_style,
+            .bytes = driver.linker.build_id,
+            .length = driver.linker.build_id_length,
+        };
+        const ForeignLinkResult result = foreign_relink_write(&converted, &foreign, driver.output, driver.linker.build_id_given ? &build_id : NULL, &arena);
         succeeded = result.error == FOREIGN_LINK_ERROR_NONE;
         if (!succeeded)
         {

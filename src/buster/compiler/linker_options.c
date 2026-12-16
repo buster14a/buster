@@ -88,6 +88,8 @@ struct LinkerOptions
     uint8_t build_id[1024];
     uint32_t build_id_length;
     bool build_id_warn;
+    // Any --build-id given: a final link writes its note anyway, -r only when asked (#5200).
+    bool build_id_given;
     // -z defs / --no-undefined and -z undefs undoing it, last of them: the link's own (regular object)
     // references must resolve, in -shared too (#5043). Separate from the needed-libraries check above.
     bool no_undefined;
@@ -414,6 +416,7 @@ static bool linker_options_parse(LinkerOptions* options, int count, char** argum
         // ignored, as GNU ld ignores them), =none refused as it promises no note. An unrecognized style (an odd
         // or invalid 0x... among them) warns and keeps the writer's own hash, as GNU ld warns and ignores it.
         const char* const style = argument + 11;
+        options->build_id_given = true;
         if (strcmp(style, "none") == 0)
         {
             options->error = argument;
@@ -456,6 +459,7 @@ static bool linker_options_parse(LinkerOptions* options, int count, char** argum
     }
     else if (strcmp(argument, "--build-id") == 0)
     {
+        options->build_id_given = true;
         options->build_id_style = 0;
         options->build_id_length = 0;
     }

@@ -5,9 +5,10 @@
 // Partial linking (-r, #5034): the selected input objects merged into one relocatable object, as GNU ld's and
 // lld's -r write it: sections merged by name, type, flags and entry size in first-appearance order, each input's
 // contribution at its alignment (commons allocated into .bss), defined globals and undefined symbols kept by
-// name, locals kept (relocations to them folded to the merged section symbol, as GNU ld folds them), and the
-// merged relocations written back per section (the imported fixups for atom sections, the inputs' own
-// relocations for the rest, debug sections included). A compressed input section is decompressed into the
+// name, locals kept under each of their input's FILE symbols (relocations to them folded to the merged section
+// symbol, as GNU ld folds them, except a named local in an SHF_MERGE section, which stays the target), and the
+// merged relocations written back per section, every one of them (the imported fixups for atom sections, the
+// inputs' own relocations for the rest, debug sections included), with a .note.gnu.build-id for --build-id. A compressed input section is decompressed into the
 // output. Refused by name: an SHF_EXCLUDE section, a merged section offered both atom and input
 // contributions, and an atom no walk places. A linker script places sections by the same first-match rule
 // as a final link (/DISCARD/ honored; SORT ordering is not). The driver's -r refuses --gc-sections,
@@ -25,6 +26,16 @@ static bool relink_symbol_is_local(uint8_t flags)
     const uint8_t visibility = flags & BUSTER_LINK_SYMBOL_VISIBILITY;
     return (flags & BUSTER_LINK_SYMBOL_BINDING) == BUSTER_LINK_SYMBOL_LOCAL || visibility == BUSTER_LINK_SYMBOL_HIDDEN || visibility == BUSTER_LINK_SYMBOL_INTERNAL;
 }
+
+// -r --build-id's note (#5200), as the driver's LinkerOptions gives it: the style (0 the own hash, 1 sha1, 2 md5,
+// 3 uuid, 4 the given bytes) and the given bytes.
+typedef struct ForeignRelinkBuildId ForeignRelinkBuildId;
+struct ForeignRelinkBuildId
+{
+    uint32_t style;
+    const uint8_t* bytes;
+    uint32_t length;
+};
 
 typedef struct RelinkPart RelinkPart;
 struct RelinkPart
@@ -81,6 +92,11 @@ struct RelinkState
     bool failed;
     // The merged .note.gnu.property placed (conversion folded every input's into one note).
     bool gnu_property_emitted;
+    // The .note.gnu.build-id merged section (UINT32_MAX for none), the new note's offset in it and its
+    // descriptor's size.
+    uint32_t build_id_merged;
+    uint32_t build_id_bytes;
+    uint64_t build_id_offset;
 };
 
 static uint32_t relink_find_merged(RelinkState* state, String8 name, uint32_t type, uint64_t flags, uint64_t entsize)
@@ -521,15 +537,142 @@ static void relink_place_all(RelinkState* state)
     }
 }
 
+// -r --build-id's .note.gnu.build-id (#5200): one NT_GNU_BUILD_ID note, its descriptor zero until the file is
+// written (relink_build_id_fill), placed after .note.gnu.property, or first without one, as GNU ld places it. The
+// merged sections after it move up by one; the placement's maps follow.
+static void relink_place_build_id(RelinkState* state, const ForeignRelinkBuildId* build_id)
+{
+    const uint32_t descriptor = build_id->style == 1 ? 20 : build_id->style == 4 ? build_id->length : BUSTER_EXECUTABLE_BUILD_ID_BYTES;
+    const uint64_t size = sizeof(Elf64_Nhdr) + 4 + relink_align_up(descriptor, 4);
+    uint8_t* const note = BUSTER_ARENA_PUSH_ARRAY(state->arena, uint8_t, size);
+    state->failed = state->failed || note == 0 || descriptor == 0;
+    uint32_t at = 0;
+    for (uint32_t merged = 0; merged < state->merged_count; merged += 1)
+    {
+        const RelinkMerged* section = &state->merged[merged];
+        at = section->type == SHT_NOTE && section->name.length == 18 && memcmp(section->name.pointer, ".note.gnu.property", 18) == 0 ? merged + 1 : at;
+    }
+    // An input's own build-id notes (a chained -r) keep their merged section, the new note after them, as GNU ld
+    // appends it (a part of bytes beside their atoms: it has no relocations, so it stays out of the atom-or-input
+    // rule the relocations' passes need); otherwise relink_find_merged appends a section at the end, which then moves to `at`.
+    const uint32_t before = state->merged_count;
+    const uint32_t appended = !state->failed ? relink_find_merged(state, (String8){ .pointer = (char*)".note.gnu.build-id", .length = 18 }, SHT_NOTE, SHF_ALLOC, 0) : UINT32_MAX;
+    state->failed = state->failed || appended == UINT32_MAX;
+    at = state->merged_count == before ? appended : at;
+    if (!state->failed && state->merged_count != before)
+    {
+        const RelinkMerged section = state->merged[appended];
+        memmove(&state->merged[at + 1], &state->merged[at], sizeof(RelinkMerged) * (appended - at));
+        state->merged[at] = section;
+        for (AtomId atom = 1; atom < state->link->atoms.count; atom += 1)
+        {
+            state->atom_merged[atom] += state->atom_merged[atom] != UINT32_MAX && state->atom_merged[atom] >= at ? 1 : 0;
+        }
+        for (uint64_t slot = 0; slot < state->section_slots; slot += 1)
+        {
+            state->section_merged[slot] += state->section_merged[slot] != UINT32_MAX && state->section_merged[slot] >= at ? 1 : 0;
+        }
+        for (uint32_t part = 0; part < state->part_count; part += 1)
+        {
+            state->parts[part].merged += state->parts[part].merged >= at ? 1 : 0;
+        }
+    }
+    if (!state->failed)
+    {
+        const Elf64_Nhdr header = { .n_namesz = 4, .n_descsz = descriptor, .n_type = NT_GNU_BUILD_ID };
+        memset(note, 0, size);
+        memcpy(note, &header, sizeof(header));
+        memcpy(note + sizeof(header), "GNU", 4);
+        uint64_t offset = 0;
+        relink_place(state, at, 4, size, &offset);
+        relink_add_part(state, (RelinkPart){ .merged = at, .offset = offset, .size = size, .bytes = note });
+        state->build_id_merged = at;
+        state->build_id_bytes = descriptor;
+        state->build_id_offset = offset;
+    }
+}
+
+// The build-id note's descriptor over the written file (`descriptor` its offset): sha1 (20 bytes) or md5 (the
+// own hash's 16 and md5's) over the whole file with the descriptor read as zeros, as a final link's --build-id
+// digests its output; uuid's random bytes; or the given bytes.
+static bool relink_build_id_fill(const ForeignRelinkBuildId* build_id, const char* path, uint64_t file_size, uint64_t descriptor, uint32_t descriptor_bytes)
+{
+    // The most bytes a descriptor takes: --build-id=0xHEX's 1,024 (LinkerOptions.build_id).
+    uint8_t digest[1024] = { 0 };
+    const int file = open(path, O_RDWR);
+    bool result = file >= 0 && descriptor_bytes <= sizeof(digest);
+    if (result && build_id->style == 4)
+    {
+        memcpy(digest, build_id->bytes, descriptor_bytes);
+    }
+    else if (result && build_id->style == 3)
+    {
+        const int random = open("/dev/urandom", O_RDONLY);
+        result = random >= 0 && read(random, digest, descriptor_bytes) == (ssize_t)descriptor_bytes;
+        if (random >= 0)
+        {
+            close(random);
+        }
+    }
+    else if (result)
+    {
+        // The file read back a buffer at a time (executable_impl.c's own digest of a written file is not in every
+        // unit this one is), the descriptor's bytes still the zeros the writer put there.
+        ExecutableSha1 sha1;
+        ExecutableMd5 md5;
+        const bool sha = build_id->style == 1;
+        if (sha)
+        {
+            executable_sha1_begin(&sha1);
+        }
+        else
+        {
+            executable_md5_begin(&md5);
+        }
+        uint8_t buffer[8192];
+        uint64_t at = 0;
+        while (result && at < file_size)
+        {
+            const uint64_t wanted = file_size - at < sizeof(buffer) ? file_size - at : sizeof(buffer);
+            const ssize_t took = pread(file, buffer, wanted, (off_t)at);
+            result = took > 0;
+            if (result && sha)
+            {
+                executable_sha1_bytes(&sha1, buffer, (uint64_t)took);
+            }
+            else if (result)
+            {
+                executable_md5_bytes(&md5, buffer, (uint64_t)took);
+            }
+            at += result ? (uint64_t)took : 0;
+        }
+        if (sha)
+        {
+            executable_sha1_end(&sha1, digest);
+        }
+        else
+        {
+            executable_md5_end(&md5, digest);
+        }
+    }
+    result = result && pwrite(file, digest, descriptor_bytes, (off_t)descriptor) == (ssize_t)descriptor_bytes;
+    if (file >= 0)
+    {
+        result = close(file) == 0 && result;
+    }
+    return result;
+}
+
 // The output symbol table's layout: a null entry, the merged sections' symbols, absolute locals, then per
-// input its FILE symbol (when the input has one) and its locals, then the globals in link id order. `sym_index`
-// (per link symbol, 0 for none emitted) and the counts are filled here; the bytes are built by the writer.
+// input its symbol table's FILE symbols and kept locals in their input order (an input that is itself an -r
+// output holds one FILE symbol per file it merged, each followed by that file's locals, and GNU ld keeps every
+// one, #5200), then any kept local no input entry names, then the globals in link id order. `sym_index` (per link
+// symbol, 0 for none emitted) and the counts are filled here; the bytes are built by the writer, which walks the
+// inputs the same way (relink_local_walk).
 typedef struct RelinkSymtab RelinkSymtab;
 struct RelinkSymtab
 {
     uint32_t* sym_index;
-    // Per foreign object (index 0 unused): its FILE symbol's index, or 0 for none.
-    uint32_t* file_index;
     // Per merged section: a group signature symbol the conversion dropped (a NOTYPE local in a .group
     // section has no link symbol), its index among the locals, or 0 where the signature has one.
     uint32_t* signature_index;
@@ -537,9 +680,49 @@ struct RelinkSymtab
     // RelinkMerged.group_signature with the output index, after which the input index is gone.
     uint32_t* signature_input;
     uint32_t count;
+    // The first input-walk entry (relink_local_walk): after the section, signature and absolute local symbols.
+    uint32_t first_local;
     uint32_t first_global;
     uint64_t strtab_size;
 };
+
+// An input whose sections and locals the merge takes (a shared library's are not).
+static bool relink_object_kept(const RelinkState* state, uint32_t id)
+{
+    return state->converted->objects[id].section_atoms != 0 && state->foreign->objects[id].library == 0;
+}
+
+// A named local link symbol in a placed input's atom: one the output's locals keep.
+static bool relink_local_kept(const RelinkState* state, SymbolId symbol)
+{
+    const Link* link = state->link;
+    const AtomId atom = link->symbols.atom[symbol];
+    return relink_symbol_is_local(link->symbols.flags[symbol]) && atom != 0 && link->names.length[link->symbols.name[symbol]] != 0 &&
+           link->atoms.unit[atom] < state->foreign->object_count && relink_object_kept(state, link->atoms.unit[atom]);
+}
+
+// Input `id`'s symbol `at` in the locals' walk: a FILE symbol (its basename in `file_name`), or the kept local it
+// converted to (0 for every other entry). Two entries may name one local: the first takes it.
+static SymbolId relink_local_walk(const RelinkState* state, uint32_t id, uint32_t at, const char** file_name)
+{
+    const ForeignObject* input = &state->foreign->objects[id];
+    const ImportObject* imported = &state->converted->objects[id];
+    const Elf64_Sym symbol = import_symbol(&input->symbols, at);
+    SymbolId result = 0;
+    *file_name = 0;
+    if (ELF64_ST_TYPE(symbol.st_info) == STT_FILE)
+    {
+        const char* name = symbol.st_name < input->symbols.names.length ? input->symbols.names.pointer + symbol.st_name : "";
+        const char* slash = strrchr(name, '/');
+        *file_name = slash != 0 ? slash + 1 : name;
+    }
+    else if (ELF64_ST_BIND(symbol.st_info) == STB_LOCAL && at < imported->symbol_count)
+    {
+        const SymbolId converted = imported->symbols[at];
+        result = converted != 0 && relink_local_kept(state, converted) ? converted : 0;
+    }
+    return result;
+}
 
 static void relink_symtab_layout(RelinkState* state, RelinkSymtab* layout)
 {
@@ -576,39 +759,31 @@ static void relink_symtab_layout(RelinkState* state, RelinkSymtab* layout)
             names += link->names.length[link->symbols.name[symbol]] + 1;
         }
     }
+    layout->first_local = next;
     for (uint32_t id = 1; id < state->foreign->object_count; id += 1)
     {
-        const ForeignObject* input = &state->foreign->objects[id];
-        if (state->converted->objects[id].section_atoms == 0 || input->library != 0)
+        for (uint32_t at = 1; relink_object_kept(state, id) && at < state->foreign->objects[id].symbols.count; at += 1)
         {
-            continue;
-        }
-        bool has_file = false;
-        for (uint32_t at = 0; at < input->symbols.count; at += 1)
-        {
-            const Elf64_Sym symbol = import_symbol(&input->symbols, at);
-            if (ELF64_ST_TYPE(symbol.st_info) == STT_FILE)
+            const char* file_name = 0;
+            const SymbolId symbol = relink_local_walk(state, id, at, &file_name);
+            if (file_name != 0)
             {
-                const char* file_name = symbol.st_name < input->symbols.names.length ? input->symbols.names.pointer + symbol.st_name : "";
-                const char* slash = strrchr(file_name, '/');
-                names += strlen(slash != 0 ? slash + 1 : file_name) + 1;
-                has_file = true;
-                break;
+                next += 1;
+                names += strlen(file_name) + 1;
             }
-        }
-        if (has_file)
-        {
-            layout->file_index[id] = next++;
-        }
-        for (SymbolId symbol = 1; symbol < link->symbols.count; symbol += 1)
-        {
-            const AtomId atom = link->symbols.atom[symbol];
-            if (relink_symbol_is_local(link->symbols.flags[symbol]) && atom != 0 && link->atoms.unit[atom] == id &&
-                link->names.length[link->symbols.name[symbol]] != 0)
+            else if (symbol != 0 && layout->sym_index[symbol] == 0)
             {
                 layout->sym_index[symbol] = next++;
                 names += link->names.length[link->symbols.name[symbol]] + 1;
             }
+        }
+    }
+    for (SymbolId symbol = 1; symbol < link->symbols.count; symbol += 1)
+    {
+        if (relink_local_kept(state, symbol) && layout->sym_index[symbol] == 0)
+        {
+            layout->sym_index[symbol] = next++;
+            names += link->names.length[link->symbols.name[symbol]] + 1;
         }
     }
     layout->first_global = next;
@@ -676,12 +851,14 @@ static void relink_count_relas(RelinkState* state)
             {
                 continue;
             }
+            // Every relocation is kept, a PC-relative one folded into its own section's symbol among them (#5200):
+            // the field's bytes are the input's, unresolved, so the relocation is all that places it. Only
+            // --emit-relocs, whose fields are already relocated, may drop those.
             const SymbolId target = link->fixups.target[fixup];
             const bool folded = relink_symbol_is_local(link->symbols.flags[target]) && link->symbols.atom[target] != 0;
             const uint32_t target_merged = folded ? state->atom_merged[link->symbols.atom[target]] : UINT32_MAX;
-            const bool drop = folded && target_merged == merged && link_fixup_kinds[link->fixups.kind[fixup] & BUSTER_LINK_FIXUP_KIND].pc_relative;
             state->failed = state->failed || (((target_merged == UINT32_MAX && folded)));
-            if (!drop && !state->failed)
+            if (!state->failed)
             {
                 state->merged[merged].rela_count += 1;
             }
@@ -740,14 +917,16 @@ static void relink_fill_relas(RelinkState* state, const RelinkSymtab* symtab_lay
             const bool folded = relink_symbol_is_local(link->symbols.flags[target]) && link->symbols.atom[target] != 0;
             const uint32_t target_atom = link->symbols.atom[target];
             const uint32_t target_merged = folded ? state->atom_merged[target_atom] : UINT32_MAX;
-            const bool drop = folded && target_merged == merged && link_fixup_kinds[link->fixups.kind[fixup] & BUSTER_LINK_FIXUP_KIND].pc_relative;
-            if (drop)
-            {
-                continue;
-            }
             uint32_t index = 0;
             int64_t addend = link_fixup_addend(link, fixup);
-            if (folded)
+            // A named local in a merged-strings or -constants section stays the target, as GNU ld keeps it: the
+            // section's symbol plus an addend outside it (`.LC0 - 4` of a PC-relative load) is a place a later
+            // merge cannot map, and GNU ld refuses it.
+            if (folded && (state->merged[target_merged].flags & SHF_MERGE) != 0 && symtab_layout->sym_index[target] != 0)
+            {
+                index = symtab_layout->sym_index[target];
+            }
+            else if (folded)
             {
                 index = target_merged + 1;
                 addend += (int64_t)(link->symbols.value[target] + state->atom_offset[target_atom]);
@@ -864,6 +1043,26 @@ static void relink_fill_relas(RelinkState* state, const RelinkSymtab* symtab_lay
     }
 }
 
+// One kept symbol's entry, its name appended to the string table at `*name_at`.
+static void relink_write_local(const RelinkState* state, const uint32_t* header_index, SymbolId symbol, Elf64_Sym* entry, uint8_t* strings, uint64_t* name_at)
+{
+    const Link* link = state->link;
+    const String8 name = { .pointer = (char*)link->names.bytes[link->symbols.name[symbol]], .length = link->names.length[link->symbols.name[symbol]] };
+    memcpy(strings + *name_at, name.pointer, name.length);
+    uint32_t shndx = SHN_UNDEF;
+    uint64_t value = 0;
+    relink_symbol_place(state, header_index, symbol, &shndx, &value);
+    *entry = (Elf64_Sym){
+        .st_name = (uint32_t)*name_at,
+        .st_info = (uint8_t)(link->symbols.flags[symbol] & BUSTER_LINK_SYMBOL_INFO),
+        .st_other = (uint8_t)(link->symbols.flags[symbol] >> BUSTER_LINK_SYMBOL_VISIBILITY_SHIFT),
+        .st_shndx = (uint16_t)shndx,
+        .st_value = value,
+        .st_size = link->symbols.size[symbol],
+    };
+    *name_at += name.length + 1;
+}
+
 // The output .symtab and .strtab bytes in the layout's order (relink_symtab_layout), `header_index` giving each
 // merged section's header index. FILE symbols take their input's first FILE symbol's name, basenamed.
 static void relink_build_symtab(RelinkState* state, const RelinkSymtab* layout, const uint32_t* header_index, Elf64_Sym** symtab_out, uint8_t** strtab_out)
@@ -926,57 +1125,40 @@ static void relink_build_symtab(RelinkState* state, const RelinkSymtab* layout, 
             };
             name_at += name.length + 1;
         }
+        // The inputs' FILE symbols and locals in their walk's order (relink_symtab_layout's), then the kept locals
+        // no input entry named. A walk's local is the entry the layout gave the next index.
+        uint32_t local_at = layout->first_local;
         for (uint32_t id = 1; id < state->foreign->object_count; id += 1)
         {
-            const ForeignObject* input = &state->foreign->objects[id];
-            if (state->converted->objects[id].section_atoms == 0 || input->library != 0)
+            for (uint32_t at_sym = 1; relink_object_kept(state, id) && at_sym < state->foreign->objects[id].symbols.count; at_sym += 1)
             {
-                continue;
-            }
-            for (uint32_t at_sym = 0; at_sym < input->symbols.count; at_sym += 1)
-            {
-                const Elf64_Sym symbol = import_symbol(&input->symbols, at_sym);
-                if (ELF64_ST_TYPE(symbol.st_info) != STT_FILE)
+                const char* file_name = 0;
+                const SymbolId walked = relink_local_walk(state, id, at_sym, &file_name);
+                if (file_name != 0)
                 {
-                    continue;
+                    const uint64_t length = strlen(file_name);
+                    memcpy(strings + name_at, file_name, length);
+                    symbols[local_at++] = (Elf64_Sym){
+                        .st_name = (uint32_t)name_at,
+                        .st_info = ELF64_ST_INFO(STB_LOCAL, STT_FILE),
+                        .st_shndx = SHN_ABS,
+                    };
+                    name_at += length + 1;
                 }
-                const char* file_name = symbol.st_name < input->symbols.names.length ? input->symbols.names.pointer + symbol.st_name : "";
-                const char* slash = strrchr(file_name, '/');
-                const char* base = slash != 0 ? slash + 1 : file_name;
-                const uint64_t length = strlen(base);
-                memcpy(strings + name_at, base, length);
-                symbols[layout->file_index[id]] = (Elf64_Sym){
-                    .st_name = (uint32_t)name_at,
-                    .st_info = ELF64_ST_INFO(STB_LOCAL, STT_FILE),
-                    .st_shndx = SHN_ABS,
-                };
-                name_at += length + 1;
-                break;
-            }
-            for (SymbolId symbol_id = 1; symbol_id < link->symbols.count; symbol_id += 1)
-            {
-                const AtomId atom = link->symbols.atom[symbol_id];
-                if (sym_index[symbol_id] == 0 || !relink_symbol_is_local(link->symbols.flags[symbol_id]) || atom == 0 || link->atoms.unit[atom] != id)
+                else if (walked != 0 && sym_index[walked] == local_at)
                 {
-                    continue;
+                    relink_write_local(state, header_index, walked, &symbols[local_at++], strings, &name_at);
                 }
-                const String8 name = { .pointer = (char*)link->names.bytes[link->symbols.name[symbol_id]],
-                                       .length = link->names.length[link->symbols.name[symbol_id]] };
-                memcpy(strings + name_at, name.pointer, name.length);
-                uint32_t shndx = SHN_UNDEF;
-                uint64_t value = 0;
-                relink_symbol_place(state, header_index, symbol_id, &shndx, &value);
-                symbols[sym_index[symbol_id]] = (Elf64_Sym){
-                    .st_name = (uint32_t)name_at,
-                    .st_info = (uint8_t)(link->symbols.flags[symbol_id] & BUSTER_LINK_SYMBOL_INFO),
-                    .st_other = (uint8_t)(link->symbols.flags[symbol_id] >> BUSTER_LINK_SYMBOL_VISIBILITY_SHIFT),
-                    .st_shndx = (uint16_t)shndx,
-                    .st_value = value,
-                    .st_size = link->symbols.size[symbol_id],
-                };
-                name_at += name.length + 1;
             }
         }
+        for (SymbolId symbol_id = 1; symbol_id < link->symbols.count; symbol_id += 1)
+        {
+            if (sym_index[symbol_id] != 0 && sym_index[symbol_id] == local_at && local_at < layout->first_global)
+            {
+                relink_write_local(state, header_index, symbol_id, &symbols[local_at++], strings, &name_at);
+            }
+        }
+        state->failed = state->failed || local_at != layout->first_global;
         for (SymbolId symbol_id = 1; symbol_id < link->symbols.count; symbol_id += 1)
         {
             const String8 name = { .pointer = (char*)link->names.bytes[link->symbols.name[symbol_id]],
@@ -1011,13 +1193,15 @@ static void relink_build_symtab(RelinkState* state, const RelinkSymtab* layout, 
 }
 
 // The merged object: place, count and fill the relocations, build the tables, and write the file (sections in
-// merged order, each followed by its .rela, then .symtab, .strtab, .shstrtab). False-ish failures come back as
-// ForeignLinkResult (unsupported for a refused shape, memory for an allocation or write failure).
-static __attribute__((unused)) ForeignLinkResult foreign_relink_write(const ForeignLink* converted, const Foreign* foreign, String8 output, Arena* arena)
+// merged order, each followed by its .rela, then .symtab, .strtab, .shstrtab), with a .note.gnu.build-id when
+// `build_id` asks for one. False-ish failures come back as ForeignLinkResult (unsupported for a refused shape,
+// memory for an allocation or write failure).
+static __attribute__((unused)) ForeignLinkResult foreign_relink_write(const ForeignLink* converted, const Foreign* foreign, String8 output, const ForeignRelinkBuildId* build_id,
+                                                                      Arena* arena)
 {
     ForeignLinkResult result = { 0 };
     const Link* link = &converted->link;
-    RelinkState state = { .arena = arena, .link = link, .foreign = foreign, .converted = converted };
+    RelinkState state = { .arena = arena, .link = link, .foreign = foreign, .converted = converted, .build_id_merged = UINT32_MAX };
     uint64_t total_sections = 0;
     for (uint32_t id = 1; id < foreign->object_count; id += 1)
     {
@@ -1028,6 +1212,7 @@ static __attribute__((unused)) ForeignLinkResult foreign_relink_write(const Fore
     state.section_offset = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, total_sections != 0 ? total_sections : 1);
     state.section_merged = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, total_sections != 0 ? total_sections : 1);
     state.section_base = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, total_sections != 0 ? total_sections : 1);
+    state.section_slots = (uint32_t)total_sections;
     state.failed = state.atom_offset == 0 || state.atom_merged == 0 || state.section_offset == 0 || state.section_merged == 0 || state.section_base == 0;
     if (!state.failed)
     {
@@ -1046,15 +1231,16 @@ static __attribute__((unused)) ForeignLinkResult foreign_relink_write(const Fore
         }
     }
     relink_place_all(&state);
+    if (!state.failed && build_id != NULL)
+    {
+        relink_place_build_id(&state, build_id);
+    }
     RelinkSymtab symtab_layout = { 0 };
     symtab_layout.sym_index = !state.failed ? BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, link->symbols.count != 0 ? link->symbols.count : 1) : 0;
-    symtab_layout.file_index = !state.failed ? BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, foreign->object_count != 0 ? foreign->object_count : 1) : 0;
     symtab_layout.signature_index = !state.failed ? BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, state.merged_count != 0 ? state.merged_count : 1) : 0;
     symtab_layout.signature_input = !state.failed ? BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, state.merged_count != 0 ? state.merged_count : 1) : 0;
-    state.failed = state.failed || (symtab_layout.file_index == 0);
     if (!state.failed)
     {
-        memset(symtab_layout.file_index, 0, sizeof(uint32_t) * foreign->object_count);
         memset(symtab_layout.signature_index, 0, sizeof(uint32_t) * (state.merged_count != 0 ? state.merged_count : 1));
         memset(symtab_layout.signature_input, 0, sizeof(uint32_t) * (state.merged_count != 0 ? state.merged_count : 1));
     }
@@ -1218,6 +1404,8 @@ static __attribute__((unused)) ForeignLinkResult foreign_relink_write(const Fore
             FILE* file = fopen(path, "wb");
             state.failed = file == 0;
             uint64_t cursor = sizeof(Elf64_Ehdr);
+            uint64_t build_id_descriptor = 0;
+            uint64_t file_size = 0;
             uint64_t* const offsets = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, header_count);
             Elf64_Shdr* const headers = BUSTER_ARENA_PUSH_ARRAY(arena, Elf64_Shdr, header_count);
             state.failed = state.failed || ((offsets == 0 || headers == 0));
@@ -1240,6 +1428,7 @@ static __attribute__((unused)) ForeignLinkResult foreign_relink_write(const Fore
                         cursor += chunk;
                     }
                     offsets[header_at] = cursor;
+                    build_id_descriptor = merged == state.build_id_merged ? cursor + state.build_id_offset + sizeof(Elf64_Nhdr) + 4 : build_id_descriptor;
                     headers[header_at] = (Elf64_Shdr){
                         .sh_name = name_offsets[header_at],
                         .sh_type = section->type,
@@ -1332,6 +1521,7 @@ static __attribute__((unused)) ForeignLinkResult foreign_relink_write(const Fore
                     cursor += chunk;
                 }
                 state.failed = state.failed || ((fwrite(headers, sizeof(Elf64_Shdr), header_count, file) != header_count));
+                file_size = shoff + (uint64_t)header_count * sizeof(Elf64_Shdr);
                 if (!state.failed)
                 {
                     Elf64_Ehdr ehdr = { 0 };
@@ -1351,6 +1541,10 @@ static __attribute__((unused)) ForeignLinkResult foreign_relink_write(const Fore
                     state.failed = fseek(file, 0, SEEK_SET) != 0 || fwrite(&ehdr, 1, sizeof(ehdr), file) != sizeof(ehdr);
                 }
                 state.failed = state.failed || ((fclose(file) != 0));
+                if (!state.failed && state.build_id_merged != UINT32_MAX)
+                {
+                    state.failed = !relink_build_id_fill(build_id, path, file_size, build_id_descriptor, state.build_id_bytes);
+                }
             }
         }
     }
