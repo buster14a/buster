@@ -118,7 +118,12 @@ requirements. [Command index](README.md).
   GNU ld's, for diagnostics. In a `-T` script, a section whose `AT`
   breaks the LMA delta of the sections before it starts its own `PT_LOAD`
   with `p_paddr` its LMA and a VMA-congruent file offset, and keeps its
-  flags (#5054).
+  flags (#5054). A `-T` script's link gets `.eh_frame_hdr`, as GNU ld's
+  `--eh-frame-hdr` builds it, wherever it has an `.eh_frame` output section
+  with records (#5201): 4-aligned in the section the script names, right after
+  `.eh_frame` where it names only that, or after an orphan `.eh_frame`. Without
+  `PHDRS` the header gets its own `PT_GNU_EH_FRAME`; with `PHDRS` the script
+  declares it or goes without, as GNU ld does.
   GC, literal pooling and CIE pooling are off by default; the debug
   sections' strings are merged by default (`--no-merge-debug-strings`). Its process
   leaves its inputs' mappings and its arenas to its exit, with the exit helper

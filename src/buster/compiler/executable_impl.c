@@ -3239,11 +3239,11 @@ static inline __attribute__((always_inline)) __m128i executable_eh_frame_four(co
     return _mm_insert_epi32(four, (int32_t)column[index[3]], 3);
 }
 
-// The table entries of up to 16 FDEs from their pc_begins' fixups: each its target's reference plus its addend, and its
-// own address, 8 bytes before its field's, from the header at image offset `header` for the atom at `address`; `wide`
-// are those whose addend is a wide one's index. False if one doesn't fit, which is checked in 64 bits: the reference
-// less the header, offset by 2^31, plus the addend must be below 2^32.
-static inline __attribute__((always_inline)) bool executable_eh_frame_group_entries(const Link* link, __m512i offsets, __m512i targets, __m512i addends, __mmask16 wide, uint32_t n,
+// The table entries of up to 16 FDEs from their pc_begins' fixups: each its target's reference (`references_of`, by
+// symbol) plus its addend, and its own address, 8 bytes before its field's, from the header at image offset `header` for
+// the atom at `address`; `wide` are those whose addend is a wide one's index. False if one doesn't fit, which is checked
+// in 64 bits: the reference less the header, offset by 2^31, plus the addend must be below 2^32.
+static inline __attribute__((always_inline)) bool executable_eh_frame_group_entries(const Link* link, const uint32_t* references_of, __m512i offsets, __m512i targets, __m512i addends, __mmask16 wide, uint32_t n,
                                                                                     int32_t* place, uint64_t header, uint64_t address)
 {
     const __mmask16 lanes = (__mmask16)_bzhi_u32(0xffff, n);
@@ -3258,19 +3258,19 @@ static inline __attribute__((always_inline)) bool executable_eh_frame_group_entr
     // has: a lane past `n` in the last has target 0, the null symbol's.
     _Alignas(64) uint32_t target_of[16];
     _mm512_store_si512(target_of, targets);
-    __m256i references_low = _mm256_zextsi128_si256(executable_eh_frame_four(link->symbols.reference, target_of));
+    __m256i references_low = _mm256_zextsi128_si256(executable_eh_frame_four(references_of, target_of));
     __m256i references_high = _mm256_setzero_si256();
     if (n > 4)
     {
-        references_low = _mm256_inserti128_si256(references_low, executable_eh_frame_four(link->symbols.reference, target_of + 4), 1);
+        references_low = _mm256_inserti128_si256(references_low, executable_eh_frame_four(references_of, target_of + 4), 1);
     }
     if (n > 8)
     {
-        references_high = _mm256_zextsi128_si256(executable_eh_frame_four(link->symbols.reference, target_of + 8));
+        references_high = _mm256_zextsi128_si256(executable_eh_frame_four(references_of, target_of + 8));
     }
     if (n > 12)
     {
-        references_high = _mm256_inserti128_si256(references_high, executable_eh_frame_four(link->symbols.reference, target_of + 12), 1);
+        references_high = _mm256_inserti128_si256(references_high, executable_eh_frame_four(references_of, target_of + 12), 1);
     }
     const __m512i references = _mm512_inserti64x4(_mm512_castsi256_si512(references_low), references_high, 1);
     __m512i addends_low = _mm512_cvtepi32_epi64(_mm512_castsi512_si256(addends));
@@ -3306,10 +3306,13 @@ static uint32_t executable_eh_frame(const Link* link, AtomId atom, uint8_t* mark
     return vector != UINT32_MAX ? vector : executable_eh_frame_walk(link, atom, marks, cache);
 }
 
-// The table entries of an atom's `count` FDEs, as executable_eh_frame counted them, from its fixups' columns alone, 16
-// fixups at a time: the FDEs' fixups are every one of a plain atom's, and otherwise the ones with `marks`, which
-// executable_eh_frame left, compressed together, a wide addend among them noted. False if an entry doesn't fit.
-static bool executable_eh_frame_entries(const Link* link, AtomId atom, uint32_t count, const uint8_t* marks, int32_t* entries, uint64_t header, uint64_t address)
+// The table entries of an atom's `count` FDEs, as executable_eh_frame counted them, from its fixups' columns and the
+// symbols' `references` alone, 16 fixups at a time: the FDEs' fixups are every one of a plain atom's, and otherwise the
+// ones with `marks`, which executable_eh_frame left, compressed together, a wide addend among them noted. False if an
+// entry doesn't fit. Inlined into the fixed layout's executable_eh_frame_entries (link->symbols.reference) and the
+// scripted layout's fill (its own column, executable_script_eh_frame_references).
+static inline __attribute__((always_inline)) bool executable_eh_frame_entries_from(const Link* link, const uint32_t* references, AtomId atom, uint32_t count, const uint8_t* marks,
+                                                                                   int32_t* entries, uint64_t header, uint64_t address)
 {
     const LinkFixups* fixups = &link->fixups;
     const FixupId first = link->atoms.fixup_begin[atom];
@@ -3336,10 +3339,17 @@ static bool executable_eh_frame_entries(const Link* link, AtomId atom, uint32_t 
             addends = _mm512_maskz_compress_epi32(accepted, addends);
             fdes = (uint32_t)__builtin_popcount(accepted);
         }
-        fits = executable_eh_frame_group_entries(link, offsets, targets, addends, wide, fdes, entries + 2 * (uint64_t)written, header, address);
+        fits = executable_eh_frame_group_entries(link, references, offsets, targets, addends, wide, fdes, entries + 2 * (uint64_t)written, header, address);
         written += fdes;
     }
     return fits;
+}
+
+// The fixed layout's table entries of an atom's FDEs (executable_eh_frame_entries_from), by link->symbols.reference: a
+// function of its own, as it was before the scripted layout shared its body (#5201).
+static __attribute__((noinline)) bool executable_eh_frame_entries(const Link* link, AtomId atom, uint32_t count, const uint8_t* marks, int32_t* entries, uint64_t header, uint64_t address)
+{
+    return executable_eh_frame_entries_from(link, link->symbols.reference, atom, count, marks, entries, header, address);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -11898,8 +11908,13 @@ struct ExecutableScriptLayout
     uint8_t** dyn_entries;
     // A scripted image's DWARF sections by debug kind (0: none), appended by the tables phase.
     uint32_t debug_slots[BUSTER_EXECUTABLE_DEBUG_KINDS];
-    // .eh_frame_hdr's FDE count over every EH_FRAME atom, counted before the walk sizes its section.
+    // .eh_frame_hdr's FDE count over every EH_FRAME atom, counted before the walk sizes its section (0: no header).
     uint32_t eh_frame_hdr_count;
+    // The script names an .eh_frame output section but no .eh_frame_hdr: the header is synthesized in a slot of
+    // its own right after the first .eh_frame, as GNU ld places it as an orphan (#5201).
+    bool eh_frame_hdr_orphan;
+    // eh_frame_hdr_count is counted (it is counted at most once, before the walk or at an orphan .eh_frame).
+    bool eh_frame_hdr_counted;
     ExecutableScriptValue* values;
     uint32_t value_count;
     uint32_t value_capacity;
@@ -12838,6 +12853,65 @@ static uint32_t executable_script_eh_frame_hdr_count(ExecutableScriptLayout* lay
     return result;
 }
 
+// .eh_frame_hdr's FDE count, counted once (false on an atom whose records the header can't index).
+static bool executable_script_eh_frame_hdr_counted(ExecutableScriptLayout* layout)
+{
+    if (!layout->eh_frame_hdr_counted)
+    {
+        layout->eh_frame_hdr_counted = true;
+        layout->eh_frame_hdr_count = executable_script_eh_frame_hdr_count(layout);
+    }
+    return layout->eh_frame_hdr_count != UINT32_MAX;
+}
+
+static bool executable_script_name_is_eh_frame_hdr(String8 name)
+{
+    return name.length == 13 && memcmp(name.pointer, ".eh_frame_hdr", 13) == 0;
+}
+
+static bool executable_script_name_is_eh_frame(String8 name)
+{
+    return name.length == 9 && memcmp(name.pointer, ".eh_frame", 9) == 0;
+}
+
+// The .eh_frame_hdr the script doesn't name, synthesized in slot `index` at the dot right after an .eh_frame output
+// section (#5201): GNU ld adds it as an orphan where --eh-frame-hdr finds that section holding records, 4-aligned,
+// and none where the section is empty (then the slot stays empty and the fill is off).
+static bool executable_script_eh_frame_hdr_place(ExecutableScriptLayout* layout, uint32_t index, bool present)
+{
+    bool result = !layout->failed;
+    ExecutableScriptOutSection* out = &layout->sections[index];
+    uint64_t vma = layout->dot;
+    if (result && present && layout->eh_frame_hdr_count != 0)
+    {
+        result = executable_script_align_up(vma, 4, &vma);
+        if (result)
+        {
+            out->vma = vma;
+            out->lma = vma - layout->last_delta;
+            out->align = 4;
+            out->size = BUSTER_EXECUTABLE_EH_FRAME_HDR_BYTES + 8 * (uint64_t)layout->eh_frame_hdr_count;
+            out->type = SHT_PROGBITS;
+            out->flags = SHF_ALLOC;
+            out->alloc = true;
+            out->generated = true;
+            layout->dot = vma + out->size;
+        }
+        else
+        {
+            executable_script_fail(layout, EXECUTABLE_ERROR_LAYOUT, 0, 0, 0);
+        }
+    }
+    else if (result)
+    {
+        out->vma = vma;
+        out->lma = vma - layout->last_delta;
+        out->type = SHT_PROGBITS;
+        layout->eh_frame_hdr_count = 0;
+    }
+    return result && !layout->failed;
+}
+
 // One debug relocation's symbol value in a scripted layout, as executable_debug_symbol_value gives it in
 // the fixed one (whose atom addresses are image-relative; here they are the absolute VMAs assigned).
 static bool executable_script_debug_symbol(ExecutableScriptLayout* layout, SymbolId symbol, uint8_t kind, uint32_t section, int64_t addend,
@@ -12996,6 +13070,56 @@ static bool executable_script_debug_fill(ExecutableScriptLayout* layout)
     return result && !layout->failed;
 }
 
+// The references executable_eh_frame_entries_from reads for the placed EH_FRAME atoms' fixup targets in a scripted layout,
+// whose addresses are absolute and 64-bit (link->symbols.reference is the fixed layout's): each target's address less
+// `base`, 2^31 below the header's, so a target within int32 of the header has a 32-bit reference and the header's is
+// 2^31. Null if a target is farther (the atom's link fails, as the fixed layout refuses it) or the arena is full. A
+// target in a section the script discards reads as address 0.
+static uint32_t* executable_script_eh_frame_references(ExecutableScriptLayout* layout, uint64_t base)
+{
+    const Link* link = layout->link;
+    uint32_t* result = arena_push(layout->arena, sizeof(uint32_t) * (link->symbols.count != 0 ? link->symbols.count : 1), 4);
+    if (result == NULL)
+    {
+        executable_script_fail(layout, EXECUTABLE_ERROR_MEMORY, 0, 0, 0);
+    }
+    else
+    {
+        memset(result, 0, sizeof(uint32_t) * (link->symbols.count != 0 ? link->symbols.count : 1));
+    }
+    for (AtomId atom = 1; result != NULL && atom < link->atoms.count; atom += 1)
+    {
+        if (link->atoms.class[atom] != BUSTER_LINK_CLASS_EH_FRAME || layout->placed[atom] != 1)
+        {
+            continue;
+        }
+        const FixupId first = link->atoms.fixup_begin[atom];
+        for (uint32_t f = 0; result != NULL && f < link->atoms.fixup_count[atom]; f += 1)
+        {
+            const SymbolId target = link->fixups.target[first + f];
+            const AtomId target_atom = link->symbols.atom[target];
+            uint64_t value = 0;
+            const bool known = target == 0 || (target_atom != 0 && layout->placed[target_atom] != 1) || executable_script_symbol_value(layout, target, &value);
+            const uint64_t reference = value - base;
+            if (!known)
+            {
+                // executable_script_symbol_value failed the layout.
+                result = NULL;
+            }
+            else if (reference > UINT32_MAX)
+            {
+                executable_script_fail(layout, EXECUTABLE_ERROR_UNWIND, target, first + f, atom);
+                result = NULL;
+            }
+            else
+            {
+                result[target] = (uint32_t)reference;
+            }
+        }
+    }
+    return result;
+}
+
 // .eh_frame_hdr's fill, after the tables: entries from the placed EH_FRAME atoms (their FDEs' pc_begins
 // and addresses by executable_eh_frame_entries), sorted, the header pointing at .eh_frame.
 static bool executable_script_eh_frame_hdr_fill_active(ExecutableScriptLayout* layout)
@@ -13004,6 +13128,9 @@ static bool executable_script_eh_frame_hdr_fill_active(ExecutableScriptLayout* l
     bool result = true;
     const uint32_t slot = executable_script_section_index(layout, (String8){ .pointer = (char*)".eh_frame_hdr", .length = 13 });
     result = slot != UINT32_MAX && layout->sections[slot].vma != UINT64_MAX;
+    const uint64_t base = result ? layout->sections[slot].vma - 0x80000000ull : 0;
+    const uint32_t* references = result ? executable_script_eh_frame_references(layout, base) : NULL;
+    result = result && references != NULL;
     uint8_t* bytes = 0;
     if (result)
     {
@@ -13037,8 +13164,8 @@ static bool executable_script_eh_frame_hdr_fill_active(ExecutableScriptLayout* l
             result = count != UINT32_MAX;
             if (result && count != 0)
             {
-                result = executable_eh_frame_entries(link, atom, count, plain ? NULL : marks, table + 2 * written, layout->sections[slot].vma,
-                                                     link->atoms.address[atom]);
+                result = executable_eh_frame_entries_from(link, references, atom, count, plain ? NULL : marks, table + 2 * written, 0x80000000ull,
+                                                          link->atoms.address[atom] - base);
                 written += count;
             }
         }
@@ -13150,6 +13277,11 @@ static bool executable_script_place_section(ExecutableScriptLayout* layout, uint
                 any_progbits = true;
                 has_data = true;
             }
+        }
+        if (!layout->options->no_eh_frame_hdr && layout->eh_frame_hdr_count != 0 && executable_script_name_is_eh_frame_hdr(out->name))
+        {
+            // The synthesized header's fields are 4-byte words, as GNU ld aligns the section.
+            max_align = max_align > 4 ? max_align : 4;
         }
         uint64_t vma = layout->dot;
         if (result && section->address != NULL)
@@ -13794,6 +13926,7 @@ static bool executable_script_walk(ExecutableScriptLayout* layout)
     const LinkerScript* script = layout->options->script;
     const Link* link = layout->link;
     bool result = true;
+    bool orphan_header = layout->eh_frame_hdr_orphan;
     for (uint32_t i = 0; result && i < script->item_count; i += 1)
     {
         const LinkerScriptItem* item = &script->items[i];
@@ -13805,6 +13938,12 @@ static bool executable_script_walk(ExecutableScriptLayout* layout)
                 {
                     uint32_t index = 0;
                     result = executable_script_append_section(layout, item->stmts[j].section.name, &item->stmts[j].section, &index);
+                    if (result && orphan_header && executable_script_name_is_eh_frame(item->stmts[j].section.name))
+                    {
+                        // The orphan .eh_frame_hdr's slot, after the first .eh_frame (the place loop below fills it).
+                        result = executable_script_append_section(layout, (String8){ .pointer = (char*)".eh_frame_hdr", .length = 13 }, NULL, &index);
+                        orphan_header = false;
+                    }
                 }
             }
         }
@@ -13826,6 +13965,7 @@ static bool executable_script_walk(ExecutableScriptLayout* layout)
     uint32_t deferred_count = 0;
     uint32_t deferred_capacity = 0;
     uint32_t slot = 0;
+    orphan_header = layout->eh_frame_hdr_orphan;
     bool seen_sections = false;
     // SIZEOF_HEADERS (#5053) reads before the segments pass computes the exact count: seed an upper bound (every
     // PHDRS entry plus the writer's own program headers) so no assignment places a section over the headers; the
@@ -13847,6 +13987,12 @@ static bool executable_script_walk(ExecutableScriptLayout* layout)
                 if (stmt->kind == BUSTER_LINKER_SCRIPT_STMT_SECTION)
                 {
                     result = executable_script_place_section(layout, slot++, &stmt->section);
+                    if (result && orphan_header && executable_script_name_is_eh_frame(stmt->section.name))
+                    {
+                        result = executable_script_eh_frame_hdr_place(layout, slot, layout->sections[slot - 1].size != 0);
+                        slot += 1;
+                        orphan_header = false;
+                    }
                 }
                 else if (stmt->kind == BUSTER_LINKER_SCRIPT_STMT_ASSIGN && executable_script_expr_ready(layout, stmt->expr, 0))
                 {
@@ -14149,6 +14295,15 @@ static bool executable_script_orphans(ExecutableScriptLayout* layout)
                     executable_script_fail(layout, EXECUTABLE_ERROR_MEMORY, 0, 0, 0);
                 }
             }
+        }
+        const String8 header_name = { .pointer = (char*)".eh_frame_hdr", .length = 13 };
+        if (result && !layout->options->no_eh_frame_hdr && executable_script_name_is_eh_frame(groups[g].name) &&
+            executable_script_section_index(layout, header_name) == UINT32_MAX)
+        {
+            // An orphan .eh_frame (the script names neither section): its header follows it, as GNU ld places both.
+            uint32_t header = 0;
+            result = executable_script_eh_frame_hdr_counted(layout) && executable_script_append_section(layout, header_name, NULL, &header) &&
+                     executable_script_eh_frame_hdr_place(layout, header, true);
         }
     }
     return result && !layout->failed;
@@ -15435,6 +15590,39 @@ static bool executable_script_segments(ExecutableScriptLayout* layout)
             }
         }
     }
+    const uint32_t header_slot = executable_script_section_index(layout, (String8){ .pointer = (char*)".eh_frame_hdr", .length = 13 });
+    const ExecutableScriptOutSection* header = header_slot != UINT32_MAX ? &layout->sections[header_slot] : NULL;
+    if (result && script->phdr_count == 0 && layout->eh_frame_hdr_count != 0 && header != NULL && header->generated && header->alloc &&
+        executable_script_section_emitted(header))
+    {
+        // No PHDRS: the synthesized .eh_frame_hdr gets its PT_GNU_EH_FRAME, as GNU ld adds it (#5201). With PHDRS the
+        // script declares it or goes without, as GNU ld leaves it.
+        if (layout->segment_count >= 64)
+        {
+            executable_script_fail(layout, EXECUTABLE_ERROR_UNSUPPORTED, 0, 0, 0);
+            result = false;
+        }
+        else
+        {
+            const uint32_t s = layout->segment_count;
+            result = executable_script_reserve(layout, (void**)&layout->segments, &layout->segment_count, &layout->segment_capacity,
+                                               sizeof(ExecutableScriptSegment));
+            if (result)
+            {
+                layout->segments[layout->segment_count++] = (ExecutableScriptSegment){
+                    .type = PT_GNU_EH_FRAME,
+                    .flags = PF_R,
+                    .vaddr = header->vma,
+                    .paddr = header->lma,
+                    .has_flags = true,
+                };
+                vend[s] = header->vma + header->size;
+                lend[s] = header->lma + header->size;
+                seg_align[s] = header->align;
+                masks[header_slot] |= 1ull << s;
+            }
+        }
+    }
     uint32_t emitted_segments = 0;
     for (uint32_t s = 0; s < layout->segment_count; s += 1)
     {
@@ -16124,28 +16312,27 @@ static bool executable_write_scripted(Link* link, const ExecutableOptions* optio
         };
         if (ok && !options->no_eh_frame_hdr)
         {
-            // Only a script that names .eh_frame_hdr gets one synthesized (the vDSO's does); other scripted
-            // layouts keep whatever their .eh_frame atoms are, unindexed, as before.
+            // .eh_frame_hdr indexes an .eh_frame output section, as GNU ld's --eh-frame-hdr builds it: where the script
+            // names the header, in its section (the vDSO's); where it names only .eh_frame, right after that
+            // (#5201); where it names neither, after an orphan .eh_frame (executable_script_orphans). A layout with no
+            // .eh_frame output section has none.
             const LinkerScript* script = options->script;
             bool named = false;
-            for (uint32_t i = 0; !named && i < script->item_count; i += 1)
+            bool frame = false;
+            for (uint32_t i = 0; i < script->item_count; i += 1)
             {
                 const LinkerScriptItem* item = &script->items[i];
-                if (item->kind != BUSTER_LINKER_SCRIPT_ITEM_SECTIONS)
-                {
-                    continue;
-                }
-                for (uint32_t t = 0; t < item->stmt_count; t += 1)
+                for (uint32_t t = 0; item->kind == BUSTER_LINKER_SCRIPT_ITEM_SECTIONS && t < item->stmt_count; t += 1)
                 {
                     const LinkerScriptStmt* stmt = &item->stmts[t];
-                    named = named || (stmt->kind == BUSTER_LINKER_SCRIPT_STMT_SECTION && stmt->section.name.length == 13 &&
-                                      memcmp(stmt->section.name.pointer, ".eh_frame_hdr", 13) == 0);
+                    named = named || (stmt->kind == BUSTER_LINKER_SCRIPT_STMT_SECTION && executable_script_name_is_eh_frame_hdr(stmt->section.name));
+                    frame = frame || (stmt->kind == BUSTER_LINKER_SCRIPT_STMT_SECTION && executable_script_name_is_eh_frame(stmt->section.name));
                 }
             }
-            if (named)
+            if (named || frame)
             {
-                layout.eh_frame_hdr_count = executable_script_eh_frame_hdr_count(&layout);
-                ok = layout.eh_frame_hdr_count != UINT32_MAX;
+                ok = executable_script_eh_frame_hdr_counted(&layout);
+                layout.eh_frame_hdr_orphan = ok && !named && layout.eh_frame_hdr_count != 0;
             }
         }
         ok = ok && executable_script_dedup_strings(&layout) && executable_script_walk(&layout) && executable_script_orphans(&layout) && executable_script_flush_late(&layout) && executable_script_rela_sections(&layout) &&

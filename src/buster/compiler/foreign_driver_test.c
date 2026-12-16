@@ -100,6 +100,7 @@ typedef enum ForeignDriverTestFixture
     FOREIGN_DRIVER_TEST_ABI_TAG,
     FOREIGN_DRIVER_TEST_NOTEPKG,
     FOREIGN_DRIVER_TEST_EMPTY_ORPHAN,
+    FOREIGN_DRIVER_TEST_SCRIPT_UNWIND,
     FOREIGN_DRIVER_TEST_FIXTURES,
 } ForeignDriverTestFixture;
 
@@ -431,6 +432,16 @@ static const ForeignDriverTestSource foreign_driver_test_sources[FOREIGN_DRIVER_
     },
     // A global in an empty orphan section (#5198), as crtbegin's __TMC_END__ in .tm_clone_table: a script that
     // places only .text drops the section, and _start exits 42 iff the symbol's address follows its data.
+    // Two functions with FDEs, _start's first in .eh_frame, for the scripted .eh_frame_hdr tests (#5201): a script that
+    // places .text.helper first puts helper below _start, so the header's table is sorted out of .eh_frame's order.
+    [FOREIGN_DRIVER_TEST_SCRIPT_UNWIND] = {
+        .name = "fdriver_script_unwind",
+        .text = ".section .text.start,\"ax\",@progbits\n.globl _start\n.type _start,@function\n_start:\n"
+                ".cfi_startproc\ncall helper\nmov $42,%edi\nmov $60,%eax\nsyscall\n.cfi_endproc\n.size _start,.-_start\n"
+                ".section .text.helper,\"ax\",@progbits\n.globl helper\n.type helper,@function\nhelper:\n"
+                ".cfi_startproc\nnop\nret\n.cfi_endproc\n.size helper,.-helper\n"
+                ".section .note.GNU-stack,\"\",@progbits\n",
+    },
     [FOREIGN_DRIVER_TEST_EMPTY_ORPHAN] = {
         .name = "fdriver_empty_orphan",
         .text = ".section .text.start,\"ax\",@progbits\n.globl _start\n.type _start,@function\n_start:\n"
@@ -1097,6 +1108,53 @@ static int foreign_driver_test_link_traced(char* const* arguments, const char* o
 // A failed invocation must exit normally, issue a diagnostic, and preserve the old output byte for byte. A signal,
 // timeout or spawn failure is reported as -1 by object_test_run and must never pass as an expected refusal.
 // output_option uses the literal placeholders -oFILE and --output=FILE for the two joined spellings.
+// A scripted image's .eh_frame_hdr (#5201): 4-aligned under a PT_GNU_EH_FRAME of its own extent, version 1 with GNU ld's
+// encodings, pointing at .eh_frame, and indexing `count` FDEs whose initial locations are `locations` (ascending): each
+// entry names an FDE inside .eh_frame whose own pc_begin (pc-relative sdata4, as gas writes it) is the entry's location.
+static bool foreign_driver_test_eh_frame_hdr(String8 bytes, const uint64_t* locations, uint32_t count)
+{
+    const ExecutableTestImage image = executable_test_image_of(bytes, ET_EXEC);
+    const Elf64_Shdr* header = image.valid ? executable_test_section(&image, ".eh_frame_hdr") : 0;
+    const Elf64_Shdr* frames = image.valid ? executable_test_section(&image, ".eh_frame") : 0;
+    const Elf64_Phdr* segment = image.valid ? executable_test_segment(&image, PT_GNU_EH_FRAME) : 0;
+    bool result = header != 0 && frames != 0 && segment != 0 && header->sh_type == SHT_PROGBITS && header->sh_addralign >= 4 && header->sh_addr % 4 == 0 &&
+                  header->sh_size >= 12 + 8 * (uint64_t)count && header->sh_offset + header->sh_size <= bytes.length &&
+                  frames->sh_offset + frames->sh_size <= bytes.length && segment->p_vaddr == header->sh_addr && segment->p_offset == header->sh_offset &&
+                  segment->p_filesz == header->sh_size && segment->p_memsz == header->sh_size;
+    const uint8_t* table = result ? (const uint8_t*)bytes.pointer + header->sh_offset : 0;
+    int32_t pointer = 0;
+    uint32_t entries = 0;
+    if (result)
+    {
+        memcpy(&pointer, table + 4, sizeof(pointer));
+        memcpy(&entries, table + 8, sizeof(entries));
+        result = table[0] == 1 && table[1] == 0x1b && table[2] == 0x03 && table[3] == 0x3b && header->sh_addr + 4 + (uint64_t)(int64_t)pointer == frames->sh_addr &&
+                 entries == count;
+    }
+    for (uint32_t i = 0; result && i < count; i += 1)
+    {
+        int32_t location = 0;
+        int32_t fde = 0;
+        memcpy(&location, table + 12 + 8 * (uint64_t)i, sizeof(location));
+        memcpy(&fde, table + 16 + 8 * (uint64_t)i, sizeof(fde));
+        const uint64_t fde_address = header->sh_addr + (uint64_t)(int64_t)fde;
+        result = header->sh_addr + (uint64_t)(int64_t)location == locations[i] && fde_address >= frames->sh_addr &&
+                 fde_address + 12 <= frames->sh_addr + frames->sh_size;
+        if (result)
+        {
+            const uint8_t* record = (const uint8_t*)bytes.pointer + frames->sh_offset + (fde_address - frames->sh_addr);
+            uint32_t length = 0;
+            uint32_t cie = 0;
+            int32_t begin = 0;
+            memcpy(&length, record, sizeof(length));
+            memcpy(&cie, record + 4, sizeof(cie));
+            memcpy(&begin, record + 8, sizeof(begin));
+            result = length != 0 && cie != 0 && fde_address + 8 + (uint64_t)(int64_t)begin == locations[i];
+        }
+    }
+    return result;
+}
+
 static String8 foreign_driver_test_invoke(ForeignTestTally* tally, const char* directory, const char* name, const char* output_option, char* const* inputs, uint32_t count, bool success, int exit_status, Arena* arena)
 {
     static const char sentinel[] = "existing driver output\000must survive failed link\377";
@@ -7268,6 +7326,65 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                                     suppressed_image.valid && executable_test_section(&suppressed_image, ".eh_frame_hdr") == 0 &&
                                     restored_image.valid && executable_test_section(&restored_image, ".eh_frame_hdr") != 0,
                                 "--no-eh-frame-hdr suppresses .eh_frame_hdr, --eh-frame-hdr last restores it", "eh_frame_hdr");
+        }
+        {
+            // A scripted link's .eh_frame_hdr (#5201), as GNU ld's --eh-frame-hdr builds it: in the section a script names;
+            // after .eh_frame where the script names only that; after an orphan .eh_frame where it names neither; under
+            // the script's own PT_GNU_EH_FRAME where it has PHDRS. --no-eh-frame-hdr leaves none.
+            static const char* const scripts[] = {
+                "ENTRY(_start)\nSECTIONS { . = 0x400000; .text : { *(.text.helper) *(.text.start) } .eh_frame_hdr : { *(.eh_frame_hdr) } "
+                ".eh_frame : { KEEP(*(.eh_frame)) } }\n",
+                "ENTRY(_start)\nSECTIONS { . = 0x400000; .text : { *(.text.helper) *(.text.start) } .eh_frame : { KEEP(*(.eh_frame)) } }\n",
+                "ENTRY(_start)\nSECTIONS { . = 0x400000; .text : { *(.text.helper) *(.text.start) } }\n",
+                "ENTRY(_start)\nPHDRS { text PT_LOAD FILEHDR PHDRS; eh PT_GNU_EH_FRAME; }\nSECTIONS { . = 0x400000 + SIZEOF_HEADERS; "
+                ".text : { *(.text.helper) *(.text.start) } :text .eh_frame_hdr : { *(.eh_frame_hdr) } :text :eh .eh_frame : { KEEP(*(.eh_frame)) } :text }\n",
+            };
+            static const char* const names[] = {
+                "script_eh_frame_hdr_named",
+                "script_eh_frame_hdr_after_frame",
+                "script_eh_frame_hdr_orphan",
+                "script_eh_frame_hdr_phdrs",
+            };
+            for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(scripts); i += 1)
+            {
+                ForeignTestPath script;
+                char joined[BUSTER_FOREIGN_TEST_PATH_BYTES + 32];
+                snprintf(script, sizeof(script), "%s/fdriver_%s.lds", directory, names[i]);
+                snprintf(joined, sizeof(joined), "--script=%s", script);
+                const bool written = foreign_test_write(script, scripts[i], strlen(scripts[i]));
+                foreign_test_expect(tally, written, "write the scripted .eh_frame_hdr fixture", names[i]);
+                char* arguments[] = {
+                    files->objects[FOREIGN_DRIVER_TEST_SCRIPT_UNWIND],
+                    joined,
+                };
+                const String8 bytes = written ? foreign_driver_test_invoke(tally, directory, names[i], "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena)
+                                              : (String8){ 0 };
+                const ForeignDriverSymbolsTable table = foreign_driver_symbols_table(bytes);
+                Elf64_Sym helper;
+                Elf64_Sym start;
+                const bool found = table.valid && foreign_driver_symbols_find(&table, "helper", &helper) == 1 && foreign_driver_symbols_find(&table, "_start", &start) == 1;
+                const uint64_t locations[] = {
+                    found ? helper.st_value : 0,
+                    found ? start.st_value : 0,
+                };
+                foreign_test_expect(tally, found && helper.st_value < start.st_value && foreign_driver_test_eh_frame_hdr(bytes, locations, 2),
+                                    "a scripted link indexes its FDEs in .eh_frame_hdr under PT_GNU_EH_FRAME", names[i]);
+                if (i == 1)
+                {
+                    char* suppressed[] = {
+                        (char*)"--no-eh-frame-hdr",
+                        files->objects[FOREIGN_DRIVER_TEST_SCRIPT_UNWIND],
+                        joined,
+                    };
+                    const String8 without = written ? foreign_driver_test_invoke(tally, directory, "script_eh_frame_hdr_suppressed", "-o", suppressed,
+                                                                                 BUSTER_ARRAY_LENGTH(suppressed), true, 42, arena)
+                                                    : (String8){ 0 };
+                    const ExecutableTestImage image = executable_test_image_of(without, ET_EXEC);
+                    foreign_test_expect(tally,
+                                        image.valid && executable_test_section(&image, ".eh_frame_hdr") == 0 && executable_test_segment(&image, PT_GNU_EH_FRAME) == 0,
+                                        "--no-eh-frame-hdr leaves a scripted link without .eh_frame_hdr", "script_eh_frame_hdr_suppressed");
+                }
+            }
         }
         {
             // -b binary (#5034): the blob is embedded as a synthetic object whose _binary_ symbols carry its
