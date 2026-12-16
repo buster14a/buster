@@ -445,9 +445,18 @@ the option for now. With `-r` (partial linking) the inputs merge into one
 relocatable object instead: sections merged by name in first-appearance
 order (commons allocated into `.bss`, compressed debug sections
 decompressed), defined globals and undefined symbols kept by name,
-locals folded to merged section symbols in the relocations, COMDAT
-groups preserved (`.group` sections rewritten, member sections flagged),
-and no entry point required; `-r` is not taken with a linker script,
+locals kept in their inputs' symbol order under every FILE symbol an input
+carries (an `-r` output's input has one per file it merged, as GNU ld keeps
+them, #5200), locals folded to merged section symbols in the relocations
+(a named local in an `SHF_MERGE` section stays the target, as GNU ld keeps
+`.LC0 - 4`, whose section-symbol form it refuses), every relocation kept
+(a PC-relative one folded into its own output section too: `-r` leaves the
+field unresolved, so only `--emit-relocs` may drop it), COMDAT groups
+preserved (`.group` sections rewritten, member sections flagged), a linker
+script placing sections, and no entry point required; `--build-id` (any
+style) writes a `.note.gnu.build-id` after `.note.gnu.property`, or first,
+appended after an input's own build-id notes, its digest over the written
+file with the descriptor read as zeros. `-r` is not taken with
 `--gc-sections`, `--dedup-unwind`, `--merge-strings`, stripping or an
 incremental link. Global symbol order is the link's id order, not GNU
 ld's hash order.

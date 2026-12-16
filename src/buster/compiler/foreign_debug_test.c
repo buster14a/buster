@@ -800,6 +800,211 @@ static void foreign_debug_test_relink(ForeignTestTally* tally, const char* direc
     arena_pop_to(arena, mark);
 }
 
+// What foreign_debug_test_relink_fidelity reads of an -r output: its FILE symbols, its symbols, its build-id
+// note's descriptor, a relocation that places a call through a section the script merged into .text, and a
+// relocation to a merged-strings section's own symbol with an addend outside the section.
+typedef struct ForeignDebugTestRelinkShape ForeignDebugTestRelinkShape;
+struct ForeignDebugTestRelinkShape
+{
+    bool parsed;
+    uint32_t file_symbols;
+    uint64_t symbols;
+    uint32_t build_ids;
+    uint32_t descriptor_bytes;
+    uint8_t descriptor[32];
+    uint64_t text_relocations;
+    bool merge_outside;
+};
+
+static ForeignDebugTestRelinkShape foreign_debug_test_relink_shape(Arena* arena, const char* path)
+{
+    ForeignDebugTestRelinkShape shape = { 0 };
+    const String8 bytes = foreign_test_read(arena, path);
+    ImportElf elf;
+    shape.parsed = bytes.pointer != 0 && import_elf(&elf, bytes, ET_REL, NULL).error == IMPORT_ERROR_NONE;
+    Elf64_Shdr symtab = { 0 };
+    for (uint32_t s = 1; shape.parsed && s < elf.section_count; s += 1)
+    {
+        const Elf64_Shdr header = import_section_header(&elf, s);
+        symtab = header.sh_type == SHT_SYMTAB ? header : symtab;
+    }
+    const String8 symbols = shape.parsed ? import_section_bytes(&elf, &symtab) : (String8){ 0 };
+    shape.symbols = symtab.sh_size / sizeof(Elf64_Sym);
+    for (uint64_t at = 0; at < shape.symbols; at += 1)
+    {
+        Elf64_Sym symbol;
+        memcpy(&symbol, symbols.pointer + at * sizeof(symbol), sizeof(symbol));
+        shape.file_symbols += ELF64_ST_TYPE(symbol.st_info) == STT_FILE ? 1 : 0;
+    }
+    for (uint32_t s = 1; shape.parsed && s < elf.section_count; s += 1)
+    {
+        const Elf64_Shdr header = import_section_header(&elf, s);
+        const char* name = header.sh_name < elf.section_names.length ? elf.section_names.pointer + header.sh_name : "";
+        const String8 contents = import_section_bytes(&elf, &header);
+        if (strcmp(name, ".note.gnu.build-id") == 0 && header.sh_type == SHT_NOTE)
+        {
+            // Its last note: a chained -r appends one after the input's.
+            uint64_t at = 0;
+            while (at + sizeof(Elf64_Nhdr) + 4 <= contents.length)
+            {
+                Elf64_Nhdr note;
+                memcpy(&note, contents.pointer + at, sizeof(note));
+                const uint64_t descriptor = at + sizeof(note) + ((note.n_namesz + 3) & ~3u);
+                const bool fits = note.n_type == NT_GNU_BUILD_ID && note.n_descsz <= sizeof(shape.descriptor) && descriptor + note.n_descsz <= contents.length;
+                shape.build_ids += fits ? 1 : 0;
+                shape.descriptor_bytes = fits ? note.n_descsz : 0;
+                if (fits)
+                {
+                    memcpy(shape.descriptor, contents.pointer + descriptor, note.n_descsz);
+                }
+                at = fits ? descriptor + ((note.n_descsz + 3) & ~3u) : contents.length;
+            }
+        }
+        if (header.sh_type == SHT_RELA && header.sh_info < elf.section_count)
+        {
+            const Elf64_Shdr target = import_section_header(&elf, header.sh_info);
+            const char* target_name = target.sh_name < elf.section_names.length ? elf.section_names.pointer + target.sh_name : "";
+            const uint64_t count = header.sh_size / sizeof(Elf64_Rela);
+            shape.text_relocations += strcmp(target_name, ".text") == 0 ? count : 0;
+            for (uint64_t at = 0; at < count; at += 1)
+            {
+                Elf64_Rela relocation;
+                memcpy(&relocation, contents.pointer + at * sizeof(relocation), sizeof(relocation));
+                Elf64_Sym symbol = { 0 };
+                if (ELF64_R_SYM(relocation.r_info) < shape.symbols)
+                {
+                    memcpy(&symbol, symbols.pointer + ELF64_R_SYM(relocation.r_info) * sizeof(symbol), sizeof(symbol));
+                }
+                const Elf64_Shdr placed = symbol.st_shndx < elf.section_count ? import_section_header(&elf, symbol.st_shndx) : (Elf64_Shdr){ 0 };
+                shape.merge_outside = shape.merge_outside ||
+                                      (ELF64_ST_TYPE(symbol.st_info) == STT_SECTION && (placed.sh_flags & SHF_MERGE) != 0 &&
+                                       (relocation.r_addend < 0 || (uint64_t)relocation.r_addend >= placed.sh_size));
+            }
+        }
+    }
+    return shape;
+}
+
+// -r fidelity (#5200): a relinked -r output keeps every FILE symbol its input carries (one per merged file, as GNU ld
+// keeps them); a call through a section a script merges into .text keeps its relocation (dropped, the call jumped to
+// its own next instruction), and a merged-strings local stays its relocation's target, so the output links finally
+// and runs (with GNU ld too); and --build-id writes the note in its style, after an input's own in a chained -r.
+static void foreign_debug_test_relink_fidelity(ForeignTestTally* tally, const char* directory, ForeignTestSystem* system, Arena* arena)
+{
+    const uint64_t mark = arena->length;
+    ForeignTestPath merged;
+    ForeignTestPath again;
+    ForeignTestPath errors;
+    snprintf(merged, sizeof(merged), "%s/relinked.o", directory);
+    snprintf(again, sizeof(again), "%s/relinked-again.o", directory);
+    snprintf(errors, sizeof(errors), "%s.err", again);
+    {
+        char* arguments[] = { "/proc/self/exe", "link-foreign", "-r", "--build-id=sha1", "-o", again, merged, 0 };
+        const int status = object_test_run(arguments, "/dev/null", errors);
+        const ForeignDebugTestRelinkShape first = foreign_debug_test_relink_shape(arena, merged);
+        const ForeignDebugTestRelinkShape second = foreign_debug_test_relink_shape(arena, again);
+        foreign_test_expect(tally, status == 0 && first.parsed && second.parsed && first.file_symbols == 2 && second.file_symbols == 2 && first.symbols + 1 == second.symbols,
+                            "-r of an -r output keeps each merged file's FILE symbol (and adds the build-id's section symbol)", errors);
+        // sha1 over the whole file with the descriptor read as zeros.
+        const String8 bytes = foreign_test_read(arena, again);
+        uint8_t digest[20] = { 0 };
+        bool matches = bytes.pointer != 0 && second.build_ids == 1 && second.descriptor_bytes == 20 && first.build_ids == 0;
+        for (uint64_t at = 0; matches && at + 20 <= bytes.length; at += 1)
+        {
+            if (memcmp(bytes.pointer + at, second.descriptor, 20) == 0)
+            {
+                char* zeroed = arena_push(arena, bytes.length, 1);
+                matches = zeroed != 0;
+                if (matches)
+                {
+                    memcpy(zeroed, bytes.pointer, bytes.length);
+                    memset(zeroed + at, 0, 20);
+                    ExecutableSha1 sha1;
+                    executable_sha1_begin(&sha1);
+                    executable_sha1_bytes(&sha1, (const uint8_t*)zeroed, bytes.length);
+                    executable_sha1_end(&sha1, digest);
+                }
+                break;
+            }
+        }
+        foreign_test_expect(tally, matches && memcmp(digest, second.descriptor, 20) == 0, "-r --build-id=sha1 writes the file's sha1 in .note.gnu.build-id", again);
+        ForeignTestPath chained;
+        snprintf(chained, sizeof(chained), "%s/relinked-chained.o", directory);
+        char* chain[] = { "/proc/self/exe", "link-foreign", "-r", "--build-id=0x0123456789", "-o", chained, again, 0 };
+        const int chain_status = object_test_run(chain, "/dev/null", errors);
+        const ForeignDebugTestRelinkShape third = foreign_debug_test_relink_shape(arena, chained);
+        static const uint8_t given[5] = { 0x01, 0x23, 0x45, 0x67, 0x89 };
+        foreign_test_expect(tally, chain_status == 0 && third.build_ids == 2 && third.descriptor_bytes == 5 && memcmp(third.descriptor, given, 5) == 0,
+                            "-r --build-id=0xHEX appends its note after the input's", errors);
+    }
+    static const char source[] = "#include <stdio.h>\n"
+                                 "__attribute__((noinline, section(\".text.helper\"))) static int helper(int x) { return x * 3 + 1; }\n"
+                                 "int main(int argc, char** argv) { (void)argv; printf(\"helper %d\\n\", helper(argc + 4)); return 0; }\n";
+    static const char script[] = "SECTIONS {\n    .text : { *(.text .text.[0-9a-zA-Z_]*) }\n}\n";
+    ForeignTestPath source_path;
+    ForeignTestPath script_path;
+    ForeignTestPath object;
+    ForeignTestPath scripted;
+    snprintf(source_path, sizeof(source_path), "%s/relink_helper.c", directory);
+    snprintf(script_path, sizeof(script_path), "%s/relink_helper.lds", directory);
+    snprintf(object, sizeof(object), "%s/relink_helper.o", directory);
+    snprintf(scripted, sizeof(scripted), "%s/relink_helper-r.o", directory);
+    bool ready = foreign_test_write(source_path, source, sizeof(source) - 1) && foreign_test_write(script_path, script, sizeof(script) - 1);
+    char* compile[] = { "gcc", "-O2", "-c", source_path, "-o", object, 0 };
+    ready = ready && object_test_run(compile, "/dev/null", errors) == 0;
+    char* relink[] = { "/proc/self/exe", "link-foreign", "-r", "-T", script_path, "-o", scripted, object, 0 };
+    ready = ready && object_test_run(relink, "/dev/null", errors) == 0;
+    const ForeignDebugTestRelinkShape shape = foreign_debug_test_relink_shape(arena, scripted);
+    foreign_test_expect(tally, ready && shape.parsed && shape.text_relocations == 3 && !shape.merge_outside,
+                        "-r keeps .text's three relocations, the merged-strings one to its symbol", errors);
+    // Linked finally by link-foreign and by gcc (GNU ld), each program prints what it computes.
+    for (uint32_t way = 0; ready && way < 2; way += 1)
+    {
+        ForeignTestPath program;
+        ForeignTestPath printed_path;
+        snprintf(program, sizeof(program), "%s/relink_helper-%u", directory, way);
+        snprintf(printed_path, sizeof(printed_path), "%s.run", program);
+        char** arguments = BUSTER_ARENA_PUSH_ARRAY(arena, char*, BUSTER_FOREIGN_TEST_MAX_ARGUMENTS + 16);
+        ForeignTestLine* line = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignTestLine, 1);
+        uint32_t count = 0;
+        if (arguments != 0 && line != 0 && way == 0)
+        {
+            *line = (ForeignTestLine){ 0 };
+            foreign_test_pie_begin(line, system);
+            foreign_test_add(line, scripted, true, true);
+            foreign_test_pie_end(line, system);
+            static const char* const head[] = { "/proc/self/exe", "link-foreign", "-pie", "--dynamic-linker", "/lib64/ld-linux-x86-64.so.2", "-o" };
+            for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(head); i += 1)
+            {
+                arguments[count++] = (char*)head[i];
+            }
+            arguments[count++] = program;
+            for (uint32_t i = 0; i < line->our_count; i += 1)
+            {
+                arguments[count++] = line->ours[i];
+            }
+        }
+        else if (arguments != 0)
+        {
+            arguments[count++] = "gcc";
+            arguments[count++] = scripted;
+            arguments[count++] = "-o";
+            arguments[count++] = program;
+        }
+        if (arguments != 0)
+        {
+            arguments[count] = 0;
+        }
+        const bool linked = arguments != 0 && object_test_run(arguments, "/dev/null", errors) == 0;
+        char* run[] = { program, 0 };
+        const bool ran = linked && object_test_run(run, printed_path, "/dev/null") == 0;
+        const String8 printed = ran ? foreign_test_read(arena, printed_path) : (String8){ 0 };
+        foreign_test_expect(tally, ran && printed.pointer != 0 && strcmp(printed.pointer, "helper 16\n") == 0,
+                            way == 0 ? "the scripted -r output links (link-foreign) and runs" : "the scripted -r output links (GNU ld) and runs", errors);
+    }
+    arena_pop_to(arena, mark);
+}
+
 // A zstd-compressed debug section (objcopy's, where binutils has it) that a link now decompresses, and a zlib
 // stream with a byte changed in its middle that a link refuses, naming it.
 static void foreign_debug_test_refusals(ForeignTestTally* tally, const char* directory, ForeignTestSystem* system, Arena* arena)
@@ -3142,6 +3347,7 @@ static bool foreign_debug_test(const char* directory, Arena* arena, bool cross_c
         foreign_debug_test_refusals(&tally, directory, system, arena);
         foreign_debug_test_emit_relocs(&tally, directory, system, arena);
         foreign_debug_test_relink(&tally, directory, system, arena);
+        foreign_debug_test_relink_fidelity(&tally, directory, system, arena);
         foreign_debug_test_sections(&tally, directory, system, cross_check, arena);
         foreign_debug_test_names(&tally, directory, system, cross_check, arena);
         foreign_debug_test_offsets(&tally, directory, system, cross_check, arena);
