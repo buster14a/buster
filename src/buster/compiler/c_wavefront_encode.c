@@ -513,10 +513,13 @@ static void wf_encode_flush(WfEngine* eng)
 
         uint8_t* const text_base = eng->text;
         uint32_t text_pos = eng->text_used;
-        WfBranchPatch* const patches = eng->patches;
-        WfObjReloc* const relocs = eng->relocs;
+        WfBranchPatch* patches = eng->patches;
+        WfObjReloc* relocs = eng->relocs;
+        uint32_t patch_cap = eng->patch_cap;
+        uint32_t reloc_cap = eng->reloc_cap;
         uint32_t pc = eng->patch_count;
         uint32_t rc = eng->reloc_count;
+        uint32_t* const restrict label_off = eng->label_off;
         const __m512i v_dummy_lbl = _mm512_set1_epi32(BUSTER_WF_MAX_LABELS);
 
         if (__builtin_expect((uint64_t)text_pos + (uint64_t)padded * 9u + 64u > (uint64_t)eng->text_cap, 0))
@@ -734,12 +737,12 @@ static void wf_encode_flush(WfEngine* eng)
                 _mm512_storeu_si512((void*)dst, p0);
                 _mm512_storeu_si512((void*)(dst + n0), p1);
 
-                // 100% branch-free AVX-512 side-record recording (labels, branch patches, relocs) via 5-op XMM byte prefix sum!
-                const __m128i ps0 = _mm_slli_si128(len_b16, 1);
-                const __m128i ps1 = _mm_add_epi8(ps0, _mm_slli_si128(ps0, 1));
+                // 100% branch-free AVX-512 side-record recording (labels, branch patches, relocs) via 4-step XMM byte prefix sum!
+                const __m128i ps1 = _mm_add_epi8(len_b16, _mm_slli_si128(len_b16, 1));
                 const __m128i ps2 = _mm_add_epi8(ps1, _mm_slli_si128(ps1, 2));
                 const __m128i ps3 = _mm_add_epi8(ps2, _mm_slli_si128(ps2, 4));
-                const __m128i exc_b16 = _mm_add_epi8(ps3, _mm_slli_si128(ps3, 8));
+                const __m128i inc_b16 = _mm_add_epi8(ps3, _mm_slli_si128(ps3, 8));
+                const __m128i exc_b16 = _mm_slli_si128(inc_b16, 1);
                 const __m512i v_off = _mm512_add_epi32(_mm512_set1_epi32((int)text_pos), _mm512_cvtepu8_epi32(exc_b16));
 
                 // 1. Labels: branch-free 0..4-label VPCOMPRESSD + dummy trash slot at label_off[BUSTER_WF_MAX_LABELS]!
@@ -754,10 +757,10 @@ static void wf_encode_flush(WfEngine* eng)
                 const uint64_t loff01 = (uint64_t)_mm_cvtsi128_si64(loff_x);
                 const uint64_t lid23 = (uint64_t)_mm_extract_epi64(lid_x, 1);
                 const uint64_t loff23 = (uint64_t)_mm_extract_epi64(loff_x, 1);
-                eng->label_off[(uint32_t)lid01] = (uint32_t)loff01;
-                eng->label_off[(uint32_t)(lid01 >> 32)] = (uint32_t)(loff01 >> 32);
-                eng->label_off[(uint32_t)lid23] = (uint32_t)loff23;
-                eng->label_off[(uint32_t)(lid23 >> 32)] = (uint32_t)(loff23 >> 32);
+                label_off[(uint32_t)lid01] = (uint32_t)loff01;
+                label_off[(uint32_t)(lid01 >> 32)] = (uint32_t)(loff01 >> 32);
+                label_off[(uint32_t)lid23] = (uint32_t)loff23;
+                label_off[(uint32_t)(lid23 >> 32)] = (uint32_t)(loff23 >> 32);
                 const uint32_t n_lbl = (uint32_t)__builtin_popcount((uint32_t)km_lbl);
                 if (__builtin_expect(n_lbl > 4u, 0))
                 {
@@ -765,24 +768,32 @@ static void wf_encode_flush(WfEngine* eng)
                     uint32_t loffs[16] __attribute__((aligned(64)));
                     _mm512_store_si512((void*)lids, c_lid);
                     _mm512_store_si512((void*)loffs, c_loff);
-                    for (uint32_t li = 4u; li < n_lbl; li += 1u) eng->label_off[lids[li]] = loffs[li];
+                    for (uint32_t li = 4u; li < n_lbl; li += 1u) label_off[lids[li]] = loffs[li];
                 }
 
                 // 2. Branch patches: branch-free 0..16 patches via inclusive-end - 4 (covers JMP_REL32, JCC_REL32, LEA_RIP)!
                 const __mmask16 km_br = _mm512_test_epi32_mask(v_lo, _mm512_set1_epi32(BUSTER_WF_MOP_FLAG_BRANCH << 20));
-                const __m128i inc_b16 = _mm_add_epi8(exc_b16, len_b16);
                 const __m512i v_br_off = _mm512_add_epi32(_mm512_set1_epi32((int)text_pos - 4), _mm512_cvtepu8_epi32(inc_b16));
                 const __m512i bp0 = _mm512_permutex2var_epi32(v_br_off, v_ilo, v_imm_raw);
                 const __m512i bp1 = _mm512_permutex2var_epi32(v_br_off, v_ihi, v_imm_raw);
                 const uint32_t n_br0 = (uint32_t)__builtin_popcount((uint32_t)km_br & 0xffu);
-                const uint32_t n_br1 = (uint32_t)__builtin_popcount((uint32_t)km_br >> 8);
+                const uint32_t n_br = (uint32_t)__builtin_popcount((uint32_t)km_br);
                 _mm512_storeu_si512((void*)(patches + pc), _mm512_maskz_compress_epi64((__mmask8)km_br, bp0));
                 _mm512_storeu_si512((void*)(patches + pc + n_br0), _mm512_maskz_compress_epi64((__mmask8)(km_br >> 8), bp1));
-                pc += n_br0 + n_br1;
-                if (__builtin_expect(pc > BUSTER_WF_MAX_PATCHES, 0))
+                pc += n_br;
+                if (__builtin_expect(pc >= patch_cap, 0))
                 {
-                    wf_fail_cold(eng, "branch patch capacity exceeded");
-                    pc = BUSTER_WF_MAX_PATCHES;
+                    eng->patch_count = pc;
+                    if (wf_grow_patches_cold(eng))
+                    {
+                        patches = eng->patches;
+                        patch_cap = eng->patch_cap;
+                    }
+                    else
+                    {
+                        wf_fail_cold(eng, "branch patch capacity exceeded");
+                        pc = patch_cap;
+                    }
                 }
 
                 // 3. Relocs: branch-free 0/1 reloc fast path using in-register VPSHUFB byte extract (ZERO stack STLF stall!)
@@ -826,10 +837,19 @@ static void wf_encode_flush(WfEngine* eng)
                             rc += 1u;
                         }
                     }
-                    if (__builtin_expect(rc > BUSTER_WF_MAX_RELOCS, 0))
+                    if (__builtin_expect(rc >= reloc_cap, 0))
                     {
-                        wf_fail_cold(eng, "relocation capacity exceeded");
-                        rc = BUSTER_WF_MAX_RELOCS;
+                        eng->reloc_count = rc;
+                        if (wf_grow_relocs_cold(eng))
+                        {
+                            relocs = eng->relocs;
+                            reloc_cap = eng->reloc_cap;
+                        }
+                        else
+                        {
+                            wf_fail_cold(eng, "relocation capacity exceeded");
+                            rc = reloc_cap;
+                        }
                     }
                 }
                 text_pos += n0 + n1;
@@ -958,7 +978,11 @@ static void wf_emit_raw_reloc_cold(WfEngine* eng, const uint8_t* bytes, uint32_t
     {
         (void)wf_elf_map_grow_text_cold(eng, (uint64_t)eng->text_used + (uint64_t)n + 64u);
     }
-    if (__builtin_expect((uint64_t)eng->text_used + (uint64_t)n + 64u <= (uint64_t)eng->text_cap && eng->reloc_count < BUSTER_WF_MAX_RELOCS, 1))
+    if (__builtin_expect(eng->reloc_count >= eng->reloc_cap, 0))
+    {
+        (void)wf_grow_relocs_cold(eng);
+    }
+    if (__builtin_expect((uint64_t)eng->text_used + (uint64_t)n + 64u <= (uint64_t)eng->text_cap && eng->reloc_count < eng->reloc_cap, 1))
     {
         const uint32_t base_off = eng->text_used;
         memcpy(eng->text + base_off, bytes, n);
@@ -1079,7 +1103,11 @@ static void wf_flush_and_patch_tile(WfEngine* eng)
 static inline __attribute__((always_inline)) uint32_t wf_add_sym_id(WfEngine* eng, uint32_t ident_id, uint16_t shndx, uint32_t value, uint32_t size, uint8_t bind, uint8_t type)
 {
     uint32_t idx = 0u;
-    if (__builtin_expect(eng->sym_count < BUSTER_WF_MAX_SYMS, 1))
+    if (__builtin_expect(eng->sym_count >= eng->sym_cap, 0))
+    {
+        (void)wf_grow_syms_cold(eng);
+    }
+    if (__builtin_expect(eng->sym_count < eng->sym_cap, 1))
     {
         idx = eng->sym_count;
         const uint32_t aoff = eng->ident_asm_off[ident_id];
@@ -1123,7 +1151,11 @@ static uint32_t wf_add_data_reloc_cold(WfEngine* eng, uint32_t data_off, uint32_
     }
     if (!done)
     {
-        if (__builtin_expect(eng->data_reloc_count < BUSTER_WF_MAX_DATA_RELOCS, 1))
+        if (__builtin_expect(eng->data_reloc_count >= eng->data_reloc_cap, 0))
+        {
+            (void)wf_grow_data_relocs_cold(eng);
+        }
+        if (__builtin_expect(eng->data_reloc_count < eng->data_reloc_cap, 1))
         {
             if (data_off > eng->data_reloc_max_off) eng->data_reloc_max_off = data_off;
             const uint32_t idx = eng->data_reloc_count++;

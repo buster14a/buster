@@ -927,18 +927,110 @@ static inline __attribute__((always_inline)) __m512i wf_skip_events(__m512i cur,
 
 // Look one byte ahead so both bytes of a delimiter live in the same lane,
 // including a pair starting at byte 63. The source has BUSTER_WF_SRC_PAD
+BUSTER_WF_PRESERVE_COLD
+static void wf_hdr_guard_note_cold(WfEngine* eng, uint64_t after_pos, bool invalidate, bool underflow)
+{
+    const uint32_t dep = eng->inc_depth;
+    if (dep > 0u)
+    {
+        if (underflow)
+        {
+            for (uint32_t d = 1u; d <= dep; d += 1u)
+            {
+                const int32_t ohi = eng->inc_stack[d].hdr_idx;
+                if (ohi >= 0 && (uint32_t)ohi < eng->hdr_cache_count && !eng->hdr_cache[ohi].guard_checked)
+                {
+                    eng->hdr_cache[ohi].guard_endif_pos = UINT32_MAX;
+                }
+            }
+        }
+        else
+        {
+            const int32_t hi = eng->inc_stack[dep].hdr_idx;
+            if (hi >= 0 && (uint32_t)hi < eng->hdr_cache_count)
+            {
+                WfHdrCacheEntry* const ce = &eng->hdr_cache[hi];
+                if (!ce->guard_checked && !(ce->vfs_idx >= 0 && eng->vfs_entries[ce->vfs_idx].guard_checked))
+                {
+                    if (invalidate || ce->guard_endif_pos != 0u ||
+                        after_pos < (uint64_t)ce->src_start || after_pos > (uint64_t)ce->src_end)
+                    {
+                        ce->guard_endif_pos = UINT32_MAX;
+                    }
+                    else
+                    {
+                        ce->guard_endif_pos = (uint32_t)after_pos;
+                    }
+                }
+            }
+        }
+    }
+}
+
 // zero bytes. In a block with no overlapping pairs, the last /* or */
 // determines the outgoing state regardless of how many comments we passed.
+BUSTER_WF_COLD
+static bool wf_warp_eval_elif_cold(WfEngine* eng, uint64_t q, uint64_t len, uint64_t* out_end)
+{
+    if (__builtin_expect(eng->inc_depth > 0u &&
+                         eng->pp_if_depth <= eng->inc_stack[eng->inc_depth].if_depth_base, 0))
+    {
+        wf_hdr_guard_note_cold(eng, 0u, true, false);
+    }
+    wf_census_dir(eng, WF_CDIR_ELIF);
+    const uint64_t el_end = wf_skip_dir_line_end_fast(eng->src, q + 4u, len);
+    bool ftrue = false;
+    const bool cond_ok = wf_try_eval_if_flat(eng, eng->src + q + 4u, (uint32_t)(el_end - (q + 4u)), &ftrue)
+                             ? ftrue
+                             : (wf_pp_eval_if_cold(eng, q + 4u, el_end) != 0);
+    if (cond_ok)
+    {
+        if (eng->pp_if_depth < 64u) eng->pp_if_stack[eng->pp_if_depth++] = 1u;
+        else wf_fail_cold(eng, "preprocessor #if nesting depth exceeded");
+    }
+    *out_end = el_end;
+    return cond_ok;
+}
+
 BUSTER_WF_WARM_FE
 static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, bool allow_elif_else)
 {
-    const uint8_t* const src = eng->src;
+    const uint8_t* const restrict src = eng->src;
     const uint64_t start_pos = pos;
     uint32_t nest = 0u;
     bool in_bc = false;
     bool done = false;
+    const __m512i vslash = _mm512_set1_epi8('/');
+    const __m512i vstar = _mm512_set1_epi8('*');
+    const __m512i vnl = _mm512_set1_epi8('\n');
+    const __m512i vbs = _mm512_set1_epi8('\\');
+
     while (pos < len && !done)
     {
+        if (__builtin_expect(in_bc, 0))
+        {
+            uint64_t bc_pos = pos;
+            pos = len;
+            while (bc_pos < len)
+            {
+                const uint8_t* const b = src + bc_pos;
+                const __mmask64 s0 = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(b), vstar);
+                const __mmask64 s1 = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(b + 64u), vstar);
+                const uint64_t lo = _mm512_mask_cmpeq_epi8_mask(s0, _mm512_loadu_si512(b + 1u), vslash);
+                const uint64_t hi = _mm512_mask_cmpeq_epi8_mask(s1, _mm512_loadu_si512(b + 65u), vslash);
+                if ((lo | hi) == 0u)
+                {
+                    bc_pos += 128u;
+                    continue;
+                }
+                const uint32_t off = lo != 0u ? (uint32_t)_tzcnt_u64(lo) : 64u + (uint32_t)_tzcnt_u64(hi);
+                pos = bc_pos + off + 2u;
+                in_bc = false;
+                break;
+            }
+            continue;
+        }
+
         const __m512i cur = _mm512_loadu_si512(src + pos);
         const __m512i next = _mm512_loadu_si512(src + pos + 1u);
         const __m512i flags = wf_skip_events(cur, next);
@@ -948,11 +1040,9 @@ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, b
         const uint64_t stops = _mm512_test_epi8_mask(flags, _mm512_set1_epi8(4 | 8 | 16));
         // A delimiter at lane 63 can overlap one in the next vector.
         const uint64_t overlaps = pairs & ((pairs >> 1) | (UINT64_C(1) << 63));
-        // Inside /*...*/ with no closing */ in this chunk, apostrophes/quotes/#/// cannot affect state.
-        const uint64_t active_mask = UINT64_C(0) - (uint64_t)(((uint32_t)in_bc ^ 1u) | (closes != 0u));
-        if (__builtin_expect((overlaps | (active_mask & stops)) == 0u, 1))
+        if (__builtin_expect((overlaps | stops) == 0u, 1))
         {
-            in_bc = pairs != 0u ? opens > closes : in_bc;
+            in_bc = (opens > closes);
             pos += 64u;
             continue;
         }
@@ -988,9 +1078,9 @@ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, b
             {
                 // A quote or // rules out a directive for the rest of
                 // this line. A slash or splice can extend it past LF.
-                const uint64_t nl = (uint64_t)_mm512_cmpeq_epi8_mask(cur, _mm512_set1_epi8('\n'));
-                const uint64_t bs = (uint64_t)_mm512_cmpeq_epi8_mask(cur, _mm512_set1_epi8('\\'));
-                const uint64_t slash = _mm512_cmpeq_epi8_mask(cur, _mm512_set1_epi8('/'));
+                const uint64_t nl = (uint64_t)_mm512_cmpeq_epi8_mask(cur, vnl);
+                const uint64_t bs = (uint64_t)_mm512_cmpeq_epi8_mask(cur, vbs);
+                const uint64_t slash = _mm512_cmpeq_epi8_mask(cur, vslash);
                 const uint32_t after_off = b + 1u + (uint32_t)(src[hpos] == '/');
                 const uint64_t nl_after = (after_off < 64u) ? (nl & (~UINT64_C(0) << after_off)) : 0u;
                 if (nl_after != 0u)
@@ -1033,6 +1123,11 @@ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, b
                 else
                 {
                     pos = (__builtin_expect(q + 5u < len && src[q + 5u] == '\n', 1)) ? (q + 6u) : wf_skip_dir_line_end_fast(src, q + 5u, len);
+                    if (__builtin_expect(eng->inc_depth > 0u && allow_elif_else &&
+                                         eng->pp_if_depth <= eng->inc_stack[eng->inc_depth].if_depth_base, 0))
+                    {
+                        wf_hdr_guard_note_cold(eng, pos, false, false);
+                    }
                     done = true;
                 }
             }
@@ -1049,6 +1144,11 @@ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, b
             {
                 if (q + 4u <= len && memcmp(src + q + 2u, "se", 2u) == 0 && !wf_ident_char_lut[src[q + 4u]])
                 {
+                    if (__builtin_expect(eng->inc_depth > 0u &&
+                                         eng->pp_if_depth <= eng->inc_stack[eng->inc_depth].if_depth_base, 0))
+                    {
+                        wf_hdr_guard_note_cold(eng, 0u, true, false);
+                    }
                     if (eng->pp_if_depth < 64u) eng->pp_if_stack[eng->pp_if_depth++] = 1u;
                     else wf_fail_cold(eng, "preprocessor #if nesting depth exceeded");
                     wf_census_dir(eng, WF_CDIR_ELSE);
@@ -1057,22 +1157,15 @@ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, b
                 }
                 else if (q + 4u <= len && memcmp(src + q + 2u, "if", 2u) == 0 && !wf_ident_char_lut[src[q + 4u]])
                 {
-                    wf_census_dir(eng, WF_CDIR_ELIF);
-                    const uint64_t el_end = wf_skip_dir_line_end_fast(src, q + 4u, len);
-                    bool ftrue = false;
-                    const bool cond_ok = wf_try_eval_if_flat(eng, src + q + 4u, (uint32_t)(el_end - (q + 4u)), &ftrue)
-                                             ? ftrue
-                                             : (wf_pp_eval_if_cold(eng, q + 4u, el_end) != 0);
+                    uint64_t el_end = len;
+                    const bool cond_ok = wf_warp_eval_elif_cold(eng, q, len, &el_end);
+                    pos = el_end;
                     if (cond_ok)
                     {
-                        if (eng->pp_if_depth < 64u) eng->pp_if_stack[eng->pp_if_depth++] = 1u;
-                        else wf_fail_cold(eng, "preprocessor #if nesting depth exceeded");
-                        pos = el_end;
                         done = true;
                     }
                     else
                     {
-                        pos = el_end;
                         jumped = true;
                         break;
                     }
@@ -1222,9 +1315,25 @@ static uint64_t wf_handle_directive_slow_cold(WfEngine* eng, uint64_t pos, uint6
         switch (kind)
         {
             case DIR_ENDIF:
+                if (__builtin_expect(eng->inc_depth > 0u, 1))
+                {
+                    const uint32_t ib = eng->inc_stack[eng->inc_depth].if_depth_base;
+                    if (__builtin_expect(eng->pp_if_depth <= ib + 1u, 0))
+                    {
+                        wf_hdr_guard_note_cold(eng, next, false, eng->pp_if_depth <= ib);
+                    }
+                }
                 if (eng->pp_if_depth > 0u) eng->pp_if_depth -= 1u;
                 break;
             case DIR_ELSE:
+                if (__builtin_expect(eng->inc_depth > 0u, 1))
+                {
+                    const uint32_t ib = eng->inc_stack[eng->inc_depth].if_depth_base;
+                    if (__builtin_expect(eng->pp_if_depth <= ib + 1u, 0))
+                    {
+                        wf_hdr_guard_note_cold(eng, 0u, true, eng->pp_if_depth <= ib);
+                    }
+                }
                 if (eng->pp_if_depth > 0u) eng->pp_if_depth -= 1u;
                 result = wf_warp_inactive_if(eng, next, len, false);
                 break;
@@ -2183,8 +2292,16 @@ static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
                 case (uint16_t)('e' | ('n' << 8)):
                     if (__builtin_expect(memcmp(src + hp + 2u, "dif", 3u) == 0 && !wf_ident_char_lut[src[hp + 5u]], 1))
                     {
-                        if (eng->pp_if_depth > 0u) eng->pp_if_depth -= 1u;
                         pos = (__builtin_expect(src[hp + 5u] == '\n', 1)) ? (hp + 6u) : wf_skip_dir_line_end_fast(src, hp + 5u, len);
+                        if (__builtin_expect(eng->inc_depth > 0u, 1))
+                        {
+                            const uint32_t ib = eng->inc_stack[eng->inc_depth].if_depth_base;
+                            if (__builtin_expect(eng->pp_if_depth <= ib + 1u, 0))
+                            {
+                                wf_hdr_guard_note_cold(eng, pos, false, eng->pp_if_depth <= ib);
+                            }
+                        }
+                        if (eng->pp_if_depth > 0u) eng->pp_if_depth -= 1u;
                         handled = true;
                     }
                     break;
@@ -2193,6 +2310,14 @@ static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
                     if (__builtin_expect(!wf_ident_char_lut[src[hp + 4u]] &&
                                          (memcmp(src + hp + 2u, "se", 2u) == 0 || memcmp(src + hp + 2u, "if", 2u) == 0), 1))
                     {
+                        if (__builtin_expect(eng->inc_depth > 0u, 1))
+                        {
+                            const uint32_t ib = eng->inc_stack[eng->inc_depth].if_depth_base;
+                            if (__builtin_expect(eng->pp_if_depth <= ib + 1u, 0))
+                            {
+                                wf_hdr_guard_note_cold(eng, 0u, true, eng->pp_if_depth <= ib);
+                            }
+                        }
                         if (eng->pp_if_depth > 0u) eng->pp_if_depth -= 1u;
                         const uint64_t after_line = (src[hp + 2u] == 's' && src[hp + 4u] == '\n')
                                                         ? (hp + 5u)
@@ -3257,6 +3382,9 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
     uint32_t count = start_count;
     bool saw_char = *saw_char_io;
     uint32_t prev_len = 0u; // 0 if no trailing word, 1..191 if lane 63 of prev chunk was a word char
+    uint64_t sp_next_pos = 0u;
+    uint32_t sp_lit_off = 0u;
+    uint32_t sp_lit_aux = 0u;
 
     while (pos < len && count < limit)
     {
@@ -3315,11 +3443,7 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
         // In-block comment absorption + unified single emit path (halves wf_lex_tile L1I/op-cache footprint!).
         uint64_t emit_mask = skip_m;
         uint64_t emit_op_mask = ~UINT64_C(0);
-        uint64_t next_pos = 0u;
         uint32_t post_special = 0u;
-        uint32_t lit_off = 0u;
-        uint32_t lit_aux = 0u;
-        bool has_special = false;
 
         if (__builtin_expect(hi_mask != 0u, 0))
         {
@@ -3383,7 +3507,7 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
                     // in this vector. Reuse its last byte as lookahead.
                     bc_pos = pos + (sp < 62u ? 63u : sp + 2u);
                     if (pre_empty) goto wf_bc_warp;
-                    next_pos = bc_pos;
+                    sp_next_pos = bc_pos;
                     post_special = 2u;
                 }
                 else if (sc == '#' && pre_empty)
@@ -3405,9 +3529,9 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
                             const uint32_t qe = (uint32_t)__builtin_ctzll(rem_hi);
                             if (src[pos + qe] == '"' && pos + qe < len)
                             {
-                                lit_off = (uint32_t)(pos + sp);
-                                lit_aux = qe - sp + 1u;
-                                next_pos = pos + qe + 1u;
+                                sp_lit_off = (uint32_t)(pos + sp);
+                                sp_lit_aux = qe - sp + 1u;
+                                sp_next_pos = pos + qe + 1u;
                                 post_special = 4u;
                             }
                         }
@@ -3415,25 +3539,24 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
                     else if (sc == '\'' && sp + 2u < 64u && pos + sp + 2u < len &&
                              src[pos + sp + 1u] != '\\' && src[pos + sp + 2u] == '\'')
                     {
-                        lit_off = (uint32_t)(pos + sp);
-                        lit_aux = (uint32_t)src[pos + sp + 1u];
-                        next_pos = pos + sp + 3u;
+                        sp_lit_off = (uint32_t)(pos + sp);
+                        sp_lit_aux = (uint32_t)src[pos + sp + 1u];
+                        sp_next_pos = pos + sp + 3u;
                         post_special = 5u;
                     }
                     if (post_special == 0u)
                     {
-                        next_pos = pos + sp;
+                        sp_next_pos = pos + sp;
                         post_special = 1u;
                     }
                 }
                 if (pre_empty)
                 {
-                    pos = next_pos;
+                    pos = sp_next_pos;
                     goto wf_post_special;
                 }
                 emit_mask = cmask;
                 emit_op_mask = cmask & (cmask >> 1);
-                has_special = true;
             }
         }
 
@@ -3514,7 +3637,7 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
             }
             count += ntok;
 
-            if (__builtin_expect(!has_special, 1))
+            if (__builtin_expect(post_special == 0u, 1))
             {
                 if (__builtin_expect((int64_t)m_all_raw < 0, 0))
                 {
@@ -3529,7 +3652,7 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
             }
         }
 
-        pos = next_pos;
+        pos = sp_next_pos;
     wf_post_special:;
         if (post_special == 2u)
         {
@@ -3593,18 +3716,18 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
         }
         else if (post_special == 4u)
         {
-            count = wf_strip_lit_prefix(src, out_kind, out_len, out_data, count, lit_off);
+            count = wf_strip_lit_prefix(src, out_kind, out_len, out_data, count, sp_lit_off);
             out_kind[count] = WF_TOK_STR;
-            out_len[count] = (uint8_t)lit_aux;
-            out_data[count] = lit_off;
+            out_len[count] = (uint8_t)sp_lit_aux;
+            out_data[count] = sp_lit_off;
             count += 1u;
         }
         else
         {
-            count = wf_strip_lit_prefix(src, out_kind, out_len, out_data, count, lit_off);
+            count = wf_strip_lit_prefix(src, out_kind, out_len, out_data, count, sp_lit_off);
             out_kind[count] = WF_TOK_CHAR;
             out_len[count] = 3u;
-            out_data[count] = lit_aux;
+            out_data[count] = sp_lit_aux;
             count += 1u;
             saw_char = true;
         }
