@@ -144,9 +144,6 @@ static void wf_materialize_baked_pp_cold(WfEngine* eng)
 }
 #endif
 
-#ifndef BUSTER_WF_MADV_POPULATE_WRITE
-#define BUSTER_WF_MADV_POPULATE_WRITE 23
-#endif
 #ifndef BUSTER_WF_M21_MODE
 #define BUSTER_WF_M21_MODE 2
 #endif
@@ -381,6 +378,8 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
             eng->src_arena = (uint8_t*)aligned;
             eng->src_map_limit = (uint32_t)eng->src_arena_cap;
             (void)madvise(eng->src_arena, eng->src_arena_cap, MADV_NOHUGEPAGE);
+            // A unity or large unit's header text lies in huge pages; any other's is mapped ahead of its reads.
+            eng->vfs_populate = !is_unity && !is_large_single;
             if (is_unity)
             {
                 (void)madvise(eng->src_arena + BUSTER_WF_VFS_ARENA_BASE, UINT64_C(8) << 20, MADV_HUGEPAGE);

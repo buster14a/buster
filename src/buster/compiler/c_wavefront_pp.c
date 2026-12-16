@@ -85,6 +85,15 @@ static uint32_t wf_vfs_arena_alloc_cold(WfEngine* eng, uint32_t bytes, uint32_t 
     {
         eng->vfs_used = rel + bytes;
         result = (uint32_t)abs_off;
+        if (eng->vfs_populate && rel + bytes > eng->vfs_populated)
+        {
+            // read() into unmapped 4 KiB pages faults once a page inside the kernel's copy. One call maps the next
+            // stretch for about a quarter of that.
+            const uint32_t upto = (rel + bytes + (BUSTER_WF_VFS_POPULATE_STEP - 1u)) & ~(BUSTER_WF_VFS_POPULATE_STEP - 1u);
+            (void)madvise(eng->src_arena + BUSTER_WF_VFS_ARENA_BASE + eng->vfs_populated, (size_t)(upto - eng->vfs_populated),
+                          BUSTER_WF_MADV_POPULATE_WRITE);
+            eng->vfs_populated = upto;
+        }
     }
     return result;
 }

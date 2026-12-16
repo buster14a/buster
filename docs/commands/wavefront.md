@@ -40,6 +40,15 @@ buffer or `write()` copy; batches, dense initializers, non-`tmpfs` filesystems, 
 FIFOs and `-o -` fall back to the slab path (which passes large `.data` sections straight to
 `writev`). The in-memory driver keeps a contiguous ELF image.
 
+A unit that is neither unity nor large reads its headers into 4 KiB pages, and each page faults inside the
+kernel's copy. `wf_vfs_arena_alloc_cold` maps the header arena ahead of the reads, 64 KiB at a time
+(`MADV_POPULATE_WRITE`), for about a quarter of a fault's cost a page. On the 9700X, cold, user plus kernel cycles
+over three code placements: Lua's `lstrlib.c`, `lapi.c` and `lvm.c` alone 2.7%, 2.3% and 1.8% fewer, c-testsuite's
+220 units one process each 1.2%, 67 of musl's units 0.6%, Lua's 33-unit batch 1.1%. 128 KiB and 256 KiB steps read
+the same on Lua and worse on a unit with `<stdio.h>` alone; a huge page took more off the kernel side and gave it
+back in user cycles
+([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-4961-lazy-static-2026-12-16)).
+
 For normal C, the preprocessor copies each run to the next macro in padded 64-token blocks.
 The call parser filters separators by both parenthesis and brace depth and compresses the
 argument boundaries in one vector for calls with fewer than 64 interior tokens.

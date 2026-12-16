@@ -40,6 +40,12 @@
 #define BUSTER_WF_TILE_MAX 262144u
 #endif
 #define BUSTER_WF_TILE_PAD 64u
+#ifndef BUSTER_WF_MADV_POPULATE_WRITE
+#define BUSTER_WF_MADV_POPULATE_WRITE 23
+#endif
+// On the 9700X, 64 KiB at a time took 0.141 M kernel cycles off Lua's lstrlib.c, 128 KiB 0.136 M, 256 KiB 0.143 M,
+// and off a unit with <stdio.h> alone 0.038 M, 0.024 M and 0.025 M (#4961).
+#define BUSTER_WF_VFS_POPULATE_STEP 65536u
 
 #if defined(__clang__) && defined(__x86_64__)
 #define BUSTER_WF_PRESERVE_MOST __attribute__((noinline, preserve_most))
@@ -1726,6 +1732,10 @@ struct WfEngine
     uint16_t* vfs_ht;
     uint32_t vfs_count;
     uint32_t vfs_used;
+    // Where a header's bytes arrive by read() into 4 KiB pages, the arena is mapped ahead of them in
+    // BUSTER_WF_VFS_POPULATE_STEP stretches (wf_vfs_arena_alloc_cold); `vfs_populated` is how far.
+    uint32_t vfs_populated;
+    bool vfs_populate;
     uint64_t vfs_inc_hash;
     uint64_t* macro_def_hash;
     struct WfPredefSnap* predef_snap;
