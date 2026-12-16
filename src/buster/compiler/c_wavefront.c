@@ -1061,8 +1061,8 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->lex_pos = 0u;
     eng->raw_bytes_count = 0u;
     eng->raw_byte_buf_used = 0u;
-    eng->lex_in_raw_hex_init = false;
-    eng->lex_raw_hex_need_comma = false;
+    eng->lex_in_raw_init = false;
+    eng->lex_raw_need_comma = false;
     if (eng->lazy_proto_count != 0u)
     {
         uint16_t* const restrict fpi = eng->fn_proto_idx;

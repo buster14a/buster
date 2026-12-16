@@ -1765,8 +1765,8 @@ struct WfEngine
     uint32_t raw_byte_buf_used;
     uint32_t raw_byte_buf_cap;
     bool raw_byte_thp_done;
-    bool lex_in_raw_hex_init;
-    bool lex_raw_hex_need_comma;
+    bool lex_in_raw_init;
+    bool lex_raw_need_comma;
     struct WfLazyStruct* lazy_structs;
     struct WfLazyProto* lazy_protos;
     uint16_t* fn_proto_idx;

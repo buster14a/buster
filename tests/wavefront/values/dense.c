@@ -102,6 +102,30 @@ static const unsigned char dense_packed320[] = {
 0xc0,0xc1,0xc2,0xc3,0xc4,0xc5,0xc6,0xc7,0xc8,0xc9,0xca,0xcb,0xcc,0xcd,0xce,0xcf,0xd0,0xd1,0xd2,0xd3,0xd4,0xd5,0xd6,0xd7,0xd8,0xd9,0xda,0xdb,0xdc,0xdd,0xde,0xdf,0xe0,0xe1,0xe2,0xe3,0xe4,0xe5,0xe6,0xe7,0xe8,0xe9,0xea,0xeb,0xec,0xed,0xee,0xef,0xf0,0xf1,0xf2,0xf3,0xf4,0xf5,0xf6,0xf7,0xf8,0xf9,0xfa,0xfb,0xfc,0xfd,0xfe,0xff
 };
 
+// Decimal byte runs include the comma after each value. The next element
+// may require the ordinary lexer even when its first few bytes look similar.
+#define DECIMAL_TAIL 213
+static const unsigned decimal[] = {
+    0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,
+    24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,
+    48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,
+    72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,
+    96,97,98,99,100,101,102,103,104,105,106,107,108,109,110,111,112,113,114,115,116,117,118,119,
+    120,121,122,123,124,125,126,127,128,129,130,131,132,133,134,135,136,137,138,139,140,141,142,143,
+    144,145,146,147,148,149,150,151,152,153,154,155,156,157,158,159,160,161,162,163,164,165,166,167,
+    168,169,170,171,172,173,174,175,176,177,178,179,180,181,182,183,184,185,186,187,188,189,190,191,
+    192,193,194,195,196,197,198,199,200,201,202,203,204,205,206,207,208,209,210,211,212,213,214,215,
+    216,217,218,219,220,221,222,223,224,225,226,227,228,229,230,231,232,233,234,235,236,237,238,239,
+    240,241,242,243,244,245,246,247,248,249,250,251,252,253,254,255,
+    256,257,300,511,999,010,00,000013,65535,0xface,1U,7 + 4,DECIMAL_TAIL,
+    0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,
+    255, /* gap */ 253,252,251,250,249,248,247,246,245,244,243,242,241,240,
+    0, 9, 10, 99, 100, 101, 109, 110, 125, 199, 205, 209, 250, 254, 255, 0,
+    1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3,
+    012, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1,
+    255 + 3, 5u, 254, 249, DECIMAL_TAIL
+};
+
 // Reopen the probe for the local array. Its size must include each compacted byte.
 #define LOCAL_TAIL 7
 unsigned dense_values(void)
@@ -116,6 +140,8 @@ unsigned dense_values(void)
         LOCAL_TAIL
     };
     unsigned h = sizeof(bytes) + sizeof(local) + sizeof(dense_packed320) + sizeof(dense_esc_str);
+    h = h * 33u + sizeof(decimal);
+    for (unsigned i = 0; i < sizeof(decimal) / sizeof(decimal[0]); ++i) h = h * 33u + decimal[i];
     h = h * 33u + (unsigned)DENSE_SPLICE_CALC(1, 2, 3, 4, 5, 6, 7, 8);
     for (unsigned i = 0; i < sizeof(bytes); ++i) h = h * 33u + bytes[i];
     for (unsigned i = 0; i < sizeof(local); ++i) h = h * 33u + local[i];
