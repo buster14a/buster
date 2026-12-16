@@ -15740,6 +15740,33 @@ static bool executable_script_put_sym(ExecutableScriptLayout* layout, uint8_t* s
     return result;
 }
 
+// The output section for a symbol whose atom is placed but in no emitted section: an empty orphan group, which
+// the layout drops as GNU ld does (crtbegin's __TMC_END__ in .tm_clone_table). GNU ld's
+// _bfd_fix_excluded_sec_syms moves such a symbol to a nearby kept section, keeping its address; here the
+// emitted allocated section with the highest address at or below it, else the lowest above it, else
+// UINT32_MAX (SHN_ABS) when no allocated section is emitted.
+static uint32_t executable_script_nearby_section(const ExecutableScriptLayout* layout, uint64_t address)
+{
+    uint32_t below = UINT32_MAX;
+    uint32_t above = UINT32_MAX;
+    for (uint32_t i = 0; i < layout->section_count; i += 1)
+    {
+        const ExecutableScriptOutSection* section = &layout->sections[i];
+        if (section->alloc && !section->generated && executable_script_section_emitted(section))
+        {
+            if (section->vma <= address)
+            {
+                below = below == UINT32_MAX || section->vma > layout->sections[below].vma ? i : below;
+            }
+            else
+            {
+                above = above == UINT32_MAX || section->vma < layout->sections[above].vma ? i : above;
+            }
+        }
+    }
+    return below != UINT32_MAX ? below : above;
+}
+
 static bool executable_script_tables_data(ExecutableScriptLayout* layout, uint8_t** symtab_out, uint8_t** strtab_out, uint8_t** shstrtab_out,
                                           uint32_t** header_index_out, uint32_t** name_offsets_out)
 {
@@ -15868,8 +15895,9 @@ static bool executable_script_tables_data(ExecutableScriptLayout* layout, uint8_
                     }
                     else if (atom != 0)
                     {
-                        shndx = (uint16_t)header_index[atom_section[atom]];
                         value = link->atoms.address[atom] + link->symbols.value[symbol];
+                        const uint32_t slot = atom_section[atom] != UINT32_MAX ? atom_section[atom] : executable_script_nearby_section(layout, value);
+                        shndx = slot != UINT32_MAX ? (uint16_t)header_index[slot] : SHN_ABS;
                     }
                     else if (link->symbols.source[symbol] == BUSTER_LINK_SOURCE_ABSOLUTE)
                     {
