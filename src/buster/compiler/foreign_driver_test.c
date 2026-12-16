@@ -133,14 +133,13 @@ static const ForeignDriverTestSource foreign_driver_test_sources[FOREIGN_DRIVER_
                 ".section .hot.a,\"aw\",@progbits\n.p2align 3\n.globl hot_a\nhot_a:\n.quad 2\n"
                 ".section .note.GNU-stack,\"\",@progbits\n",
     },
-    // A coverage-style non-alloc section (#5069): __covrec_mainx defined weak in __llvm_covfun;
-    // _start exits 42 iff its first byte reads back as written.
+    // A coverage-style non-alloc section (#5069): __covrec_mainx defined weak in __llvm_covfun, which no
+    // segment loads (#5199), so _start only exits 42; the test reads the section from the file.
     [FOREIGN_DRIVER_TEST_COVFUN] = {
         .name = "fdriver_covfun",
         .text = ".section __llvm_covfun,\"\",@progbits\n.weak __covrec_mainx\n.type __covrec_mainx,@object\n__covrec_mainx:\n.quad 0x1122334455667788\n.size __covrec_mainx,8\n"
                 ".section .text.start,\"ax\",@progbits\n.globl _start\n.type _start,@function\n_start:\n"
-                "mov __covrec_mainx(%rip),%rax\ncmp $0x88,%al\njne 1f\nmov $42,%edi\njmp 2f\n"
-                "1:\nmov $19,%edi\n2:\nmov $60,%eax\nsyscall\n.size _start,.-_start\n"
+                "mov $42,%edi\nmov $60,%eax\nsyscall\n.size _start,.-_start\n"
                 ".section .note.GNU-stack,\"\",@progbits\n",
     },
     // An implicit script's constants (#5036): _start exits with the script-assigned absolutes' values
@@ -4798,22 +4797,32 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
             }
         }
         {
-            // A non-alloc section carrying a defined symbol links and is emitted under its name (#5069):
-            // the program reads its bytes back (42) and .shstrtab carries __llvm_covfun.
+            // A non-alloc section carrying a defined symbol links and is emitted under its name (#5069), as
+            // GNU ld and lld emit it (#5199): a non-alloc section at address 0 holding its bytes, which no
+            // PT_LOAD covers, its symbol at its offset in it; the program runs (42).
             char* arguments[] = {
                 (char*)"-static",
                 files->objects[FOREIGN_DRIVER_TEST_COVFUN],
             };
             const String8 bytes = foreign_driver_test_invoke(tally, directory, "covfun_section", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
-            bool placed = false;
-            if (bytes.pointer != 0)
+            const ExecutableTestImage image = executable_test_image(bytes);
+            const Elf64_Shdr* section = executable_test_section(&image, "__llvm_covfun");
+            const uint64_t expected = 0x1122334455667788ull;
+            bool placed = section != 0 && section->sh_type == SHT_PROGBITS && (section->sh_flags & SHF_ALLOC) == 0 && section->sh_addr == 0 &&
+                          section->sh_size == sizeof(expected) && section->sh_offset <= bytes.length - sizeof(expected) &&
+                          memcmp(bytes.pointer + section->sh_offset, &expected, sizeof(expected)) == 0;
+            for (uint32_t p = 0; placed && p < image.header->e_phnum; p += 1)
             {
-                for (uint64_t at = 0; !placed && at + 13 <= bytes.length; at += 1)
-                {
-                    placed = memcmp(bytes.pointer + at, "__llvm_covfun", 13) == 0;
-                }
+                const Elf64_Phdr* segment = &image.program_headers[p];
+                placed = segment->p_type != PT_LOAD || section->sh_offset + section->sh_size <= segment->p_offset ||
+                         section->sh_offset >= segment->p_offset + segment->p_filesz;
             }
-            foreign_test_expect(tally, placed, "a coverage section is emitted under its name", "covfun_section");
+            foreign_test_expect(tally, placed, "a coverage section is emitted under its name, unloaded", "covfun_section");
+            const ForeignDriverSymbolsTable table = foreign_driver_symbols_table(bytes);
+            Elf64_Sym symbol = { 0 };
+            const bool found = section != 0 && table.valid && foreign_driver_symbols_find(&table, "__covrec_mainx", &symbol) == 1;
+            foreign_test_expect(tally, found && symbol.st_shndx == (uint16_t)(section - image.section_headers) && symbol.st_value == 0,
+                                "a coverage section's symbol is its offset in it", "covfun_section");
         }
         {
             // A script section at AT(0x900000) (#5054): its own PT_LOAD with p_paddr the LMA, file offset by
