@@ -99,6 +99,7 @@ typedef enum ForeignDriverTestFixture
     FOREIGN_DRIVER_TEST_SMALLRELOC_MOVABLE,
     FOREIGN_DRIVER_TEST_ABI_TAG,
     FOREIGN_DRIVER_TEST_NOTEPKG,
+    FOREIGN_DRIVER_TEST_EMPTY_ORPHAN,
     FOREIGN_DRIVER_TEST_FIXTURES,
 } ForeignDriverTestFixture;
 
@@ -427,6 +428,17 @@ static const ForeignDriverTestSource foreign_driver_test_sources[FOREIGN_DRIVER_
     [FOREIGN_DRIVER_TEST_NOTEPKG] = {
         .name = "fdriver_notepkg",
         .text = ".section .note.package,\"a\",@note\n.p2align 3\n.ascii \"pkg1234\\0\"\n"
+                ".section .note.GNU-stack,\"\",@progbits\n",
+    },
+    // A global in an empty orphan section (#5198), as crtbegin's __TMC_END__ in .tm_clone_table: a script that
+    // places only .text drops the section, and _start exits 42 iff the symbol's address follows its data.
+    [FOREIGN_DRIVER_TEST_EMPTY_ORPHAN] = {
+        .name = "fdriver_empty_orphan",
+        .text = ".section .text.start,\"ax\",@progbits\n.globl _start\n.type _start,@function\n_start:\n"
+                "lea orphan_data(%rip),%rax\nlea orphan_end(%rip),%rcx\nmov $19,%edi\nmov $42,%edx\ncmp %rax,%rcx\ncmovae %edx,%edi\n"
+                "mov $60,%eax\nsyscall\n.size _start,.-_start\n"
+                ".data\n.globl orphan_data\norphan_data:\n.quad 7\n"
+                ".section .tm_clone_table,\"aw\",@progbits\n.globl orphan_end\norphan_end:\n"
                 ".section .note.GNU-stack,\"\",@progbits\n",
     },
     [FOREIGN_DRIVER_TEST_NOTE] = {
@@ -4814,6 +4826,33 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                 }
             }
             foreign_test_expect(tally, placed, "a coverage section is emitted under its name", "covfun_section");
+        }
+        {
+            // A symbol in an empty orphan section (#5198): the layout drops the section, as GNU ld does, and the
+            // symbol keeps its address in a nearby allocated output section instead of indexing past the
+            // section map (the writer segfaulted on crtbegin's __TMC_END__).
+            ForeignTestPath orphan_script;
+            snprintf(orphan_script, sizeof(orphan_script), "%s/fdriver_empty_orphan.ld", directory);
+            static const char orphan_bytes[] = "ENTRY(_start)\nSECTIONS { . = 0x400000; .text : { *(.text*) } }\n";
+            const bool written = foreign_test_write(orphan_script, orphan_bytes, sizeof(orphan_bytes) - 1);
+            foreign_test_expect(tally, written, "write empty orphan script fixture", 0);
+            if (written)
+            {
+                char* arguments[] = {
+                    (char*)"-static",
+                    (char*)"-T",
+                    orphan_script,
+                    files->objects[FOREIGN_DRIVER_TEST_EMPTY_ORPHAN],
+                };
+                const String8 bytes = foreign_driver_test_invoke(tally, directory, "empty_orphan", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+                const ForeignDriverSymbolsTable table = foreign_driver_symbols_table(bytes);
+                const ExecutableTestImage image = executable_test_image(bytes);
+                Elf64_Sym symbol = { 0 };
+                const bool found = bytes.pointer != 0 && table.valid && foreign_driver_symbols_find(&table, "orphan_end", &symbol) != 0;
+                const bool allocated = found && image.valid && symbol.st_shndx != SHN_UNDEF && symbol.st_shndx < image.header->e_shnum &&
+                                       (image.section_headers[symbol.st_shndx].sh_flags & SHF_ALLOC) != 0;
+                foreign_test_expect(tally, allocated, "an empty orphan section's symbol names an allocated output section", "empty_orphan");
+            }
         }
         {
             // A script section at AT(0x900000) (#5054): its own PT_LOAD with p_paddr the LMA, file offset by
