@@ -3929,7 +3929,7 @@ static WfPpTok wf_pp_parse_num_tok_cold(WfEngine* eng, const uint8_t* buf, uint3
         memcpy(tmp, buf, cl);
         tmp[cl] = '\0';
         char* endp = NULL;
-        const double dv = strtod(tmp, &endp);
+        const double dv = wf_parse_double(tmp, &endp);
         const uint32_t consumed = endp != NULL ? (uint32_t)(endp - tmp) : 0u;
         const bool valid_flt_suffix = (consumed == cl) ||
                                       (consumed + 1u == cl && (tmp[consumed] == 'f' || tmp[consumed] == 'F' || tmp[consumed] == 'l' || tmp[consumed] == 'L'));
@@ -6890,6 +6890,16 @@ static inline bool wf_pp_dir_bloom_has(const uint64_t bloom[16], const char* s, 
 }
 
 BUSTER_WF_WARM_FE
+// "/usr/lib/clang/VERSION/include", without glibc's formatter: every unit with an #include asks for it.
+static void wf_pp_clang_include_dir(char* out, uint32_t capacity, uint32_t version)
+{
+    char digits[10];
+    const uint32_t digit_count = wf_str_u32(digits, version);
+    uint32_t used = wf_str_put(out, capacity, 0u, "/usr/lib/clang/", 15u);
+    used = wf_str_put(out, capacity, used, digits, digit_count);
+    (void)wf_str_put(out, capacity, used, "/include", 8u);
+}
+
 static void wf_pp_init_sys_dirs_cold(WfEngine* eng)
 {
     if (!eng->pp_sys_dirs_inited)
@@ -6902,7 +6912,7 @@ static void wf_pp_init_sys_dirs_cold(WfEngine* eng)
             uint32_t sbuf_i = 0u;
             bool found_clang_inc = false;
 #ifdef __clang_major__
-            snprintf(eng->sys_inc_buf[sbuf_i], sizeof(eng->sys_inc_buf[0]), "/usr/lib/clang/%d/include", (int)__clang_major__);
+            wf_pp_clang_include_dir(eng->sys_inc_buf[sbuf_i], (uint32_t)sizeof(eng->sys_inc_buf[0]), (uint32_t)__clang_major__);
             if (access(eng->sys_inc_buf[sbuf_i], R_OK | X_OK) == 0)
             {
                 if (eng->inc_dir_count < BUSTER_WF_MAX_INC_DIRS) eng->inc_dirs[eng->inc_dir_count++] = eng->sys_inc_buf[sbuf_i++];
@@ -6914,7 +6924,7 @@ static void wf_pp_init_sys_dirs_cold(WfEngine* eng)
                 // Probe Clang builtin include dir (highest installed version first) for stddef/stdarg/stdint/limits/float/stdbool.
                 for (int ver = 25; ver >= 14; ver -= 1)
                 {
-                    snprintf(eng->sys_inc_buf[sbuf_i], sizeof(eng->sys_inc_buf[0]), "/usr/lib/clang/%d/include", ver);
+                    wf_pp_clang_include_dir(eng->sys_inc_buf[sbuf_i], (uint32_t)sizeof(eng->sys_inc_buf[0]), (uint32_t)ver);
                     if (access(eng->sys_inc_buf[sbuf_i], R_OK | X_OK) == 0)
                     {
                         if (eng->inc_dir_count < BUSTER_WF_MAX_INC_DIRS) eng->inc_dirs[eng->inc_dir_count++] = eng->sys_inc_buf[sbuf_i++];
@@ -7030,7 +7040,7 @@ static bool wf_pp_resolve_include_cold(WfEngine* eng, const char* name, bool is_
     {
         if (access(name, R_OK) == 0)
         {
-            snprintf(out_path, out_cap, "%s", name);
+            (void)wf_str_put(out_path, out_cap, 0u, name, (uint32_t)strlen(name));
             if (out_dir_idx != NULL) *out_dir_idx = 0u;
             result = true;
         }
@@ -7048,14 +7058,7 @@ static bool wf_pp_resolve_include_cold(WfEngine* eng, const char* name, bool is_
             const char* const cp = (const char*)(eng->src_arena + cur->file_path_off);
             uint32_t slash = cur->file_path_len;
             while (slash > 0u && cp[slash - 1u] != '/') slash -= 1u;
-            if (slash > 0u)
-            {
-                snprintf(out_path, out_cap, "%.*s%s", (int)slash, cp, name);
-            }
-            else
-            {
-                snprintf(out_path, out_cap, "%s", name);
-            }
+            (void)wf_str_put(out_path, out_cap, wf_str_put(out_path, out_cap, 0u, cp, slash), name, (uint32_t)strlen(name));
             if (access(out_path, R_OK) == 0)
             {
                 if (out_dir_idx != NULL) *out_dir_idx = UINT32_MAX;
@@ -7112,7 +7115,7 @@ static int wf_pp_open_include_cold(WfEngine* eng, const char* name, bool is_angl
         const int fd = open(name, O_RDONLY);
         if (fd >= 0)
         {
-            snprintf(out_path, out_cap, "%s", name);
+            (void)wf_str_put(out_path, out_cap, 0u, name, (uint32_t)strlen(name));
             if (out_dir_idx != NULL) *out_dir_idx = 0u;
             result = fd;
         }
@@ -7129,14 +7132,7 @@ static int wf_pp_open_include_cold(WfEngine* eng, const char* name, bool is_angl
             const char* const cp = (const char*)(eng->src_arena + cur->file_path_off);
             uint32_t slash = cur->file_path_len;
             while (slash > 0u && cp[slash - 1u] != '/') slash -= 1u;
-            if (slash > 0u)
-            {
-                snprintf(out_path, out_cap, "%.*s%s", (int)slash, cp, name);
-            }
-            else
-            {
-                snprintf(out_path, out_cap, "%s", name);
-            }
+            (void)wf_str_put(out_path, out_cap, wf_str_put(out_path, out_cap, 0u, cp, slash), name, (uint32_t)strlen(name));
             const int fd = open(out_path, O_RDONLY);
             if (fd >= 0)
             {
@@ -15456,6 +15452,23 @@ next_win:;
     return out_n;
 }
 
+// The baked macro tables are copied in when a tile first holds a macro's name. A unit that names no macro never pays
+// for them: 21 of the 94 page faults of `int x;` on the 9700X (#4961). kinds is padded with zeros past count.
+BUSTER_WF_PRESERVE_FE_COLD
+static void wf_pp_materialize_for_tile_cold(WfEngine* eng, const uint8_t* kinds, uint32_t start, uint32_t count)
+{
+    const __m512i vmac = _mm512_set1_epi8((char)WF_TOK_MACRO_IDENT);
+    uint64_t named = 0u;
+    for (uint32_t i = start; i < count && named == 0u; i += 64u)
+    {
+        named = (uint64_t)_mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(kinds + i)), vmac);
+    }
+    if (named != 0u)
+    {
+        wf_materialize_baked_pp_cold(eng);
+    }
+}
+
 // Tile expander for deferred-carry / non-raw tiles: Phase A scans tile->kind at 64 tok/cycle in-place
 // and overwrites 1-for-1 Tag 2/3 macros with ZERO literal copies; on a shrinking/growing/slow macro it
 // detaches the remaining tail [pos..count) into alt_kind/alt_data and streams back via wf_pp_expand_raw_to_tile.
@@ -15469,11 +15482,11 @@ static uint32_t wf_pp_expand_tile(WfEngine* eng, uint32_t start_count, bool is_e
     eng->pp_deferred_pos = count;
     if (eng->has_macros && start_count < count)
     {
-        if (__builtin_expect(eng->pp_baked_lazy, 0)) wf_materialize_baked_pp_cold(eng);
-
         uint8_t* const kinds = tile->kind;
         uint32_t* const datas = tile->data;
         memset(kinds + count, 0, BUSTER_WF_TILE_PAD);
+        if (__builtin_expect(eng->pp_baked_lazy, 0)) wf_pp_materialize_for_tile_cold(eng, kinds, start_count, count);
+
         const __m512i vmac = _mm512_set1_epi8((char)WF_TOK_MACRO_IDENT);
         uint32_t detach_pos = UINT32_MAX;
 
@@ -15945,14 +15958,10 @@ static void wf_pp_seed_cli_predefs_cold(WfEngine* eng)
             const char* const d = eng->cli_defines[i];
             const char* const eq = strchr(d, '=');
             char line[1024];
-            if (eq != NULL)
-            {
-                snprintf(line, sizeof(line), "%.*s %s", (int)(eq - d), d, eq + 1);
-            }
-            else
-            {
-                snprintf(line, sizeof(line), "%s 1", d);
-            }
+            const char* const value = eq != NULL ? eq + 1 : "1";
+            uint32_t used = wf_str_put(line, (uint32_t)sizeof(line), 0u, d, eq != NULL ? (uint32_t)(eq - d) : (uint32_t)strlen(d));
+            used = wf_str_put(line, (uint32_t)sizeof(line), used, " ", 1u);
+            (void)wf_str_put(line, (uint32_t)sizeof(line), used, value, (uint32_t)strlen(value));
             wf_pp_define_cstr_line_cold(eng, line);
         }
 

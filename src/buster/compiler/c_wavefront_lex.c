@@ -186,6 +186,83 @@ static uint32_t wf_parse_int_slow(const uint8_t* p, uint32_t len)
 }
 
 // Full C17 integer / scientific-float literal parser (cold/warm path for U/L/LL/ULL, >INT32_MAX, 0x80000000+, 1e10).
+// strtod for a floating constant. A decimal one whose digits make an integer below 2^53, with a power of ten within
+// 10^22, is one IEEE operation on two exact doubles: it rounds once, to strtod's result (Clinger 1990). The rest,
+// hexadecimal constants and longer digit strings among them, go to strtod, which starts glibc (c_wavefront_sys.h):
+// of 220 c-testsuite units 5 started it for a constant before this, of Lua's 34 units 4.
+BUSTER_WF_PRESERVE_FE_COLD
+static double wf_parse_double(const char* text, char** end)
+{
+    static const double powers[23] = {1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11,
+                                      1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22};
+    const uint8_t* p = (const uint8_t*)text;
+    uint64_t digits = 0u;
+    uint32_t digit_count = 0u;
+    uint32_t seen = 0u;
+    int32_t scale = 0;
+    bool exact = !(p[0] == '0' && (p[1] | 0x20u) == 'x');
+    while ((uint32_t)(*p - '0') <= 9u)
+    {
+        seen += 1u;
+        if (digits != 0u || *p != '0')
+        {
+            exact = exact && digit_count < 18u;
+            digits = digits * 10u + (uint64_t)(*p - '0');
+            digit_count += 1u;
+        }
+        p += 1;
+    }
+    if (*p == '.')
+    {
+        p += 1;
+        while ((uint32_t)(*p - '0') <= 9u)
+        {
+            seen += 1u;
+            scale -= 1;
+            if (digits != 0u || *p != '0')
+            {
+                exact = exact && digit_count < 18u;
+                digits = digits * 10u + (uint64_t)(*p - '0');
+                digit_count += 1u;
+            }
+            p += 1;
+        }
+    }
+    if ((*p | 0x20u) == 'e')
+    {
+        const uint8_t* q = p + 1;
+        const bool negative = *q == '-';
+        q += (*q == '-' || *q == '+') ? 1 : 0;
+        if ((uint32_t)(*q - '0') <= 9u)
+        {
+            int32_t exponent = 0;
+            while ((uint32_t)(*q - '0') <= 9u)
+            {
+                exponent = exponent < 100000 ? exponent * 10 + (int32_t)(*q - '0') : exponent;
+                q += 1;
+            }
+            scale += negative ? -exponent : exponent;
+            p = q;
+        }
+    }
+    double result;
+    if (exact && seen != 0u && digits == 0u)
+    {
+        result = 0.0;
+        *end = (char*)(uintptr_t)p;
+    }
+    else if (exact && seen != 0u && digits < (UINT64_C(1) << 53) && scale >= -22 && scale <= 22)
+    {
+        result = scale < 0 ? (double)digits / powers[-scale] : (double)digits * powers[scale];
+        *end = (char*)(uintptr_t)p;
+    }
+    else
+    {
+        result = strtod(text, end);
+    }
+    return result;
+}
+
 BUSTER_WF_PRESERVE_WARM_FE
 static void wf_parse_int_slow_ext(WfEngine* eng, WfTile* tile, uint32_t idx, const uint8_t* p, uint32_t len)
 {
@@ -262,7 +339,7 @@ static void wf_parse_int_slow_ext(WfEngine* eng, WfTile* tile, uint32_t idx, con
             buf[bl] = '\0';
             const bool is_f32 = (bl > 0u && (buf[bl - 1u] == 'f' || buf[bl - 1u] == 'F'));
             char* endp = NULL;
-            const double dv = strtod(buf, &endp);
+            const double dv = wf_parse_double(buf, &endp);
             uint64_t bits = 0u;
             if (is_f32)
             {

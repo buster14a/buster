@@ -14,7 +14,7 @@ Standalone single-threaded Zen 5 AVX-512 C17 compiler engine (`src/buster/compil
 
 ```sh
 clang -O3 -g -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror -Isrc tools/wavefront/wf_driver.c -o build/buster-wf -lm
-clang -O3 -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Isrc tools/wavefront/wf_cc.c -o build/buster-wf-cc
+clang -O3 -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start -Isrc tools/wavefront/wf_cc.c -o build/buster-wf-cc
 clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_gates.c -o build/wf_gates
 ```
 
@@ -23,7 +23,9 @@ and fails if any does not build ([CI guide](ci.md#clang-static-analyzer)); it ru
 
 The two `--wrap` flags send crtbegin's start-up registration of `.eh_frame` to no-op functions in `wf_cc.c`;
 without them libgcc classifies every FDE in each process (about 180 K instructions, 6 to 9 µs, #4961). Objects do
-not change.
+not change. `-Wl,-e,wf_cc_start` enters the driver at its own symbol, before glibc has initialised
+([below](#start-up-a-compile-ends-before-glibc-starts-4961)); without it the program starts as any other does and
+compiles the same objects.
 
 ## Single-threaded throughput
 
@@ -60,6 +62,59 @@ three code placements, each with 25 interleaved pairs in fresh processes. Inputs
 in the page cache and objects went to tmpfs. For comparisons use the same source mix.
 On SQLite the function bodies alone took 24.8 million user cycles in the warm stage
 profile. The entire 5 GB/s budget at 5.3 GHz is about 10.1 million cycles.
+
+## Start-up: a compile ends before glibc starts (#4961)
+
+A process that compiles one small unit spends most of its cycles starting and faulting pages in. On the 9700X, a
+static program with no libc that only exits costs 0.029 M cycles and 1 page fault, a static glibc program that only
+returns 0.168 M and 26, and `buster-wf-cc` on `int x;` cost 0.385 M and 117; a first-touch page fault there is
+about 2,100 cycles.
+
+- **Own entry.** The kernel enters `wf_cc_start` (`tools/wavefront/wf_cc_start.c`), which moves the stack pointer
+  256 KiB down and runs the driver. An ordinary compile ends in `exit_group` having run none of glibc.
+- **glibc starts late and in place.** The first call of a gated glibc function saves the compile's callee-saved
+  registers and stack pointer and jumps to crt1's `_start` with the kernel's stack pointer, as the kernel would
+  have. glibc initialises (4.7 KiB of stack with glibc 2.39), calls `main`, and `main` returns into the saved
+  compile, which carries on. Diagnostics, `strtod`, the allocator, `__DATE__` and threads work as before.
+- **Raw system calls.** `c_wavefront_sys.h` gives the engine and every driver inline `syscall` wrappers under
+  glibc's names (function-like macros: `open`, `read`, `mmap`, `madvise`, `fstat`, ...). They return what glibc's
+  do (-1 for an error) and do not set `errno`; the engine never read it.
+- **The gate.** `snprintf`, `fprintf`, `fwrite`, `strtod`, `strtoul`, `time`, `localtime_r`, `clock_gettime`,
+  `malloc`, `realloc`, `free`, `pthread_create` and `pthread_join` are macros that call `wf_libc_need()` first.
+  **A new glibc function needs a line in `c_wavefront_sys.h`**: before glibc has started there is no thread
+  pointer, and glibc's string functions are unrelocated IFUNCs. `wf_gates`' build gate fails when
+  `nm -u` of the driver's object names anything else.
+- **Memory and string functions.** `wf_cc_start.c` defines `memcpy`, `memmove`, `memset`, `memcmp`, `bcmp`,
+  `strlen`, `memchr`, `strchr`, `strrchr`, `strcmp`, `strncmp` and `strstr` for the static driver, in AVX-512, since
+  the compiler emits calls to the first four by name. `buster-wf` and the sanitizer build keep glibc's.
+- **What no longer needs glibc.** Include paths and `-D` lines are joined with `wf_str_put`, not `snprintf`. A
+  decimal floating constant whose digits make an integer below 2^53 with a power of ten within 10^22 is one exact
+  IEEE operation (`wf_parse_double`, equal to `strtod` on 20 million random constants); the rest go to `strtod`.
+  The overflow array for prototypes of nine parameters or more is a 256 KiB reservation, all a signature's 16-bit
+  offset can address, and a unit past it fails instead of reading the wrong types.
+- **Fewer pages.** The baked macro tables are copied in when a tile first names a macro
+  (`wf_pp_materialize_for_tile_cold`). `WfEngine`'s large inline arrays follow its scalars, which were spread
+  between them over 150 KiB. The source is mapped with `MADV_POPULATE_WRITE` before its read and before its copy.
+
+Of c-testsuite's 220 units none starts glibc, of Lua's 34 one (`lmathlib.c`, a 37-digit constant), of musl's 1,336
+units 141 (hexadecimal and long decimal constants in `src/math`).
+
+Cold, user plus kernel cycles in millions, mean of three code placements, 15 runs each, 9700X; the two one-line
+units at one placement, 500 runs
+([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-4961-start-2026-12-16)):
+
+| Input | before | after | |
+| --- | --- | --- | --- |
+| c-testsuite, 220 units, one process each | 260.28 | 215.95 | -17.0% |
+| musl, 67 units, one process each | 113.10 | 101.27 | -10.5% |
+| `int x;` (page faults 117 to 65) | 0.385 | 0.213 | -44.7% |
+| `#include <stdio.h>` (144 to 108) | 1.521 | 1.324 | -13.0% |
+| Lua `lstrlib.c`, `lapi.c`, `lvm.c` alone | 5.586, 5.449, 10.704 | 5.308, 5.146, 10.397 | -5.0%, -5.6%, -2.9% |
+| `sqlite3.c` | 46.87 | 46.78 | -0.2% |
+| RAD `raddbg_main.c`, `radbin_main.c`, `lnk.c` | 186.60, 55.62, 69.67 | 186.31, 55.44, 69.58 | -0.2%, -0.3%, -0.1% |
+| Lua's 33-unit batch, musl's 1,336-unit batch | 51.15, 156.69 | 50.80, 156.10 | -0.7%, -0.4% |
+
+Objects are byte-identical to the previous driver's on 1,657 units, and `wf_gates` passes 9 of 9.
 
 ## Unity units: a static function is emitted once something names it (#4961)
 
@@ -199,7 +254,7 @@ compiled them all.
   ```sh
   clang -O3 -march=znver5 -fno-strict-aliasing -Isrc -c tools/wavefront/wf_cc.c -o build/wf_cc.o
   clang -O2 -c -DWF_PAD_BYTES=1040 tools/wavefront/wf_pad.c -o build/pad.o
-  clang -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info build/pad.o build/wf_cc.o -o build/buster-wf-cc
+  clang -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start build/pad.o build/wf_cc.o -o build/buster-wf-cc
   ```
 
   A pad in a named section of the same unit lands after its functions and moves nothing. The hot

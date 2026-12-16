@@ -1,0 +1,392 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+// buster-wf-cc's start-up (#4961): the driver runs before glibc has initialised, and glibc starts late, in place, the
+// first time something needs it.
+//
+// Linked with -Wl,-e,wf_cc_start, the kernel enters wf_cc_start instead of crt1's _start. It moves the stack pointer
+// down and runs the driver there. The engine reaches the kernel by itself (c_wavefront_sys.h) and the memory and
+// string functions below need no start-up, so an ordinary compile ends in exit_group having run none of glibc. The
+// first call of a gated glibc function (a diagnostic, strtod, the allocator, threads) saves the compile's registers
+// and jumps to crt1's _start with the kernel's stack pointer, exactly as the kernel would have: glibc initialises,
+// calls main, and main returns to the saved compile, which carries on with glibc ready. Without the linker flag the
+// program starts as any other does and main runs the driver.
+//
+// On the 9700X a static glibc program that only returns costs 0.168 M cycles and 26 page faults a process, and one
+// that enters at its own symbol and exits 0.029 M and 1.
+
+static int wf_cc_main(int argc, char** argv);
+
+// The kernel's stack pointer at entry (argc, then argv, envp and the auxiliary vector), and the compile's while glibc
+// starts.
+__attribute__((used)) static uintptr_t* wf_cc_entry_sp;
+__attribute__((used)) static uintptr_t wf_cc_resume_sp;
+
+__attribute__((naked, noinline, used)) static void wf_cc_enter_glibc(void)
+{
+    __asm__("pushq %rbx\n"
+            "pushq %rbp\n"
+            "pushq %r12\n"
+            "pushq %r13\n"
+            "pushq %r14\n"
+            "pushq %r15\n"
+            "movq %rsp, wf_cc_resume_sp(%rip)\n"
+            "movq wf_cc_entry_sp(%rip), %rsp\n"
+            "xorl %edx, %edx\n"
+            "jmp _start\n");
+}
+
+__attribute__((naked, noinline, noreturn, used)) static void wf_cc_resume(void)
+{
+    __asm__("movq wf_cc_resume_sp(%rip), %rsp\n"
+            "popq %r15\n"
+            "popq %r14\n"
+            "popq %r13\n"
+            "popq %r12\n"
+            "popq %rbp\n"
+            "popq %rbx\n"
+            "ret\n");
+}
+
+// Returns once main has come back here with glibc initialised.
+BUSTER_WF_COLD static void wf_cc_start_glibc(void)
+{
+    wf_cc_enter_glibc();
+    wf_libc_late = false;
+}
+
+__attribute__((noreturn, used)) static void wf_cc_start_c(uintptr_t* entry_sp)
+{
+    wf_cc_entry_sp = entry_sp;
+    wf_libc_late = true;
+    wf_libc_late_init = wf_cc_start_glibc;
+    const int code = wf_cc_main((int)entry_sp[0], (char**)(entry_sp + 1));
+    if (wf_libc_late)
+    {
+        wf_sys_exit(code);
+    }
+    exit(code);
+}
+
+// glibc's start-up, entered later at the kernel's stack pointer, runs in the 256 KiB this leaves above the compile.
+__attribute__((naked, noreturn, used)) void wf_cc_start(void);
+void wf_cc_start(void)
+{
+    __asm__("xorl %ebp, %ebp\n"
+            "movq %rsp, %rdi\n"
+            "subq $262144, %rsp\n"
+            "andq $-64, %rsp\n"
+            "call wf_cc_start_c\n"
+            "ud2\n");
+}
+
+int main(int argc, char** argv)
+{
+    int result = 0;
+    if (wf_cc_resume_sp != 0u)
+    {
+        wf_cc_resume();
+    }
+    else
+    {
+        result = wf_cc_main(argc, argv);
+    }
+    return result;
+}
+
+// The memory and string functions, for the calls the compiler emits by name and the engine's own: glibc's are
+// IFUNCs, relocated by its start-up. Every size class loads all it stores before its first store, so memcpy and
+// memmove are one function; a string is read in aligned 64-byte blocks, which never reach into a page the string
+// does not.
+#define BUSTER_WF_CC_LIBC __attribute__((noinline, no_builtin))
+
+BUSTER_WF_CC_LIBC void* memmove(void* destination, const void* source, size_t count)
+{
+    uint8_t* const d = (uint8_t*)destination;
+    const uint8_t* const s = (const uint8_t*)source;
+    if (count <= 64u)
+    {
+        const __mmask64 keep = _cvtu64_mask64(_bzhi_u64(~UINT64_C(0), (uint32_t)count));
+        _mm512_mask_storeu_epi8(d, keep, _mm512_maskz_loadu_epi8(keep, s));
+    }
+    else if (count <= 128u)
+    {
+        const __m512i head = _mm512_loadu_si512(s);
+        const __m512i tail = _mm512_loadu_si512(s + count - 64u);
+        _mm512_storeu_si512(d, head);
+        _mm512_storeu_si512(d + count - 64u, tail);
+    }
+    else if (count <= 256u)
+    {
+        const __m512i head0 = _mm512_loadu_si512(s);
+        const __m512i head1 = _mm512_loadu_si512(s + 64u);
+        const __m512i tail0 = _mm512_loadu_si512(s + count - 128u);
+        const __m512i tail1 = _mm512_loadu_si512(s + count - 64u);
+        _mm512_storeu_si512(d, head0);
+        _mm512_storeu_si512(d + 64u, head1);
+        _mm512_storeu_si512(d + count - 128u, tail0);
+        _mm512_storeu_si512(d + count - 64u, tail1);
+    }
+    else
+    {
+        const __m512i head0 = _mm512_loadu_si512(s);
+        const __m512i head1 = _mm512_loadu_si512(s + 64u);
+        const __m512i head2 = _mm512_loadu_si512(s + 128u);
+        const __m512i head3 = _mm512_loadu_si512(s + 192u);
+        const __m512i tail0 = _mm512_loadu_si512(s + count - 256u);
+        const __m512i tail1 = _mm512_loadu_si512(s + count - 192u);
+        const __m512i tail2 = _mm512_loadu_si512(s + count - 128u);
+        const __m512i tail3 = _mm512_loadu_si512(s + count - 64u);
+        if ((uintptr_t)d - (uintptr_t)s >= count)
+        {
+            // The destination is below the source or clear of it: upwards, in destination-aligned blocks.
+            for (size_t at = 64u - ((uintptr_t)d & 63u); at + 256u < count; at += 256u)
+            {
+                const __m512i block0 = _mm512_loadu_si512(s + at);
+                const __m512i block1 = _mm512_loadu_si512(s + at + 64u);
+                const __m512i block2 = _mm512_loadu_si512(s + at + 128u);
+                const __m512i block3 = _mm512_loadu_si512(s + at + 192u);
+                _mm512_store_si512(d + at, block0);
+                _mm512_store_si512(d + at + 64u, block1);
+                _mm512_store_si512(d + at + 128u, block2);
+                _mm512_store_si512(d + at + 192u, block3);
+            }
+        }
+        else
+        {
+            // The destination overlaps the source from above: downwards.
+            for (size_t at = count - ((uintptr_t)(d + count) & 63u); at > 256u; at -= 256u)
+            {
+                const __m512i block0 = _mm512_loadu_si512(s + at - 256u);
+                const __m512i block1 = _mm512_loadu_si512(s + at - 192u);
+                const __m512i block2 = _mm512_loadu_si512(s + at - 128u);
+                const __m512i block3 = _mm512_loadu_si512(s + at - 64u);
+                _mm512_store_si512(d + at - 256u, block0);
+                _mm512_store_si512(d + at - 192u, block1);
+                _mm512_store_si512(d + at - 128u, block2);
+                _mm512_store_si512(d + at - 64u, block3);
+            }
+        }
+        _mm512_storeu_si512(d, head0);
+        _mm512_storeu_si512(d + 64u, head1);
+        _mm512_storeu_si512(d + 128u, head2);
+        _mm512_storeu_si512(d + 192u, head3);
+        _mm512_storeu_si512(d + count - 256u, tail0);
+        _mm512_storeu_si512(d + count - 192u, tail1);
+        _mm512_storeu_si512(d + count - 128u, tail2);
+        _mm512_storeu_si512(d + count - 64u, tail3);
+    }
+    return destination;
+}
+
+void* memcpy(void* restrict destination, const void* restrict source, size_t count) __attribute__((alias("memmove")));
+
+BUSTER_WF_CC_LIBC void* memset(void* destination, int value, size_t count)
+{
+    uint8_t* const d = (uint8_t*)destination;
+    const __m512i fill = _mm512_set1_epi8((char)value);
+    if (count <= 64u)
+    {
+        _mm512_mask_storeu_epi8(d, _cvtu64_mask64(_bzhi_u64(~UINT64_C(0), (uint32_t)count)), fill);
+    }
+    else if (count <= 128u)
+    {
+        _mm512_storeu_si512(d, fill);
+        _mm512_storeu_si512(d + count - 64u, fill);
+    }
+    else if (count <= 256u)
+    {
+        _mm512_storeu_si512(d, fill);
+        _mm512_storeu_si512(d + 64u, fill);
+        _mm512_storeu_si512(d + count - 128u, fill);
+        _mm512_storeu_si512(d + count - 64u, fill);
+    }
+    else
+    {
+        _mm512_storeu_si512(d, fill);
+        for (size_t at = 64u - ((uintptr_t)d & 63u); at + 256u < count; at += 256u)
+        {
+            _mm512_store_si512(d + at, fill);
+            _mm512_store_si512(d + at + 64u, fill);
+            _mm512_store_si512(d + at + 128u, fill);
+            _mm512_store_si512(d + at + 192u, fill);
+        }
+        _mm512_storeu_si512(d + count - 256u, fill);
+        _mm512_storeu_si512(d + count - 192u, fill);
+        _mm512_storeu_si512(d + count - 128u, fill);
+        _mm512_storeu_si512(d + count - 64u, fill);
+    }
+    return destination;
+}
+
+// The difference of the first bytes that differ, or 0: bcmp, which only asks whether there is one, is the same.
+BUSTER_WF_CC_LIBC int memcmp(const void* left, const void* right, size_t count)
+{
+    const uint8_t* const a = (const uint8_t*)left;
+    const uint8_t* const b = (const uint8_t*)right;
+    uint64_t differ;
+    size_t at = 0u;
+    if (count <= 64u)
+    {
+        const __mmask64 keep = _cvtu64_mask64(_bzhi_u64(~UINT64_C(0), (uint32_t)count));
+        differ = _cvtmask64_u64(_mm512_mask_cmpneq_epu8_mask(keep, _mm512_maskz_loadu_epi8(keep, a), _mm512_maskz_loadu_epi8(keep, b)));
+    }
+    else
+    {
+        differ = _cvtmask64_u64(_mm512_cmpneq_epu8_mask(_mm512_loadu_si512(a), _mm512_loadu_si512(b)));
+        while (differ == 0u && at + 128u < count)
+        {
+            at += 64u;
+            differ = _cvtmask64_u64(_mm512_cmpneq_epu8_mask(_mm512_loadu_si512(a + at), _mm512_loadu_si512(b + at)));
+        }
+        if (differ == 0u)
+        {
+            at = count - 64u;
+            differ = _cvtmask64_u64(_mm512_cmpneq_epu8_mask(_mm512_loadu_si512(a + at), _mm512_loadu_si512(b + at)));
+        }
+    }
+    int result = 0;
+    if (differ != 0u)
+    {
+        const size_t first = at + (size_t)_tzcnt_u64(differ);
+        result = (int)a[first] - (int)b[first];
+    }
+    return result;
+}
+
+int bcmp(const void* left, const void* right, size_t count) __attribute__((alias("memcmp")));
+
+// Bit i of the result is set where the aligned 64-byte block's byte i equals `needle`'s.
+static inline uint64_t wf_cc_block_equal(const uint8_t* block, __m512i needle)
+{
+    return _cvtmask64_u64(_mm512_cmpeq_epi8_mask(_mm512_load_si512((const void*)block), needle));
+}
+
+BUSTER_WF_CC_LIBC size_t strlen(const char* text)
+{
+    const uint32_t skew = (uint32_t)((uintptr_t)text & 63u);
+    const uint8_t* block = (const uint8_t*)text - skew;
+    const __m512i zero = _mm512_setzero_si512();
+    uint64_t ends = wf_cc_block_equal(block, zero) >> skew << skew;
+    while (ends == 0u)
+    {
+        block += 64u;
+        ends = wf_cc_block_equal(block, zero);
+    }
+    return (size_t)(block - (const uint8_t*)text) + (size_t)_tzcnt_u64(ends);
+}
+
+BUSTER_WF_CC_LIBC void* memchr(const void* memory, int value, size_t count)
+{
+    const uint8_t* const start = (const uint8_t*)memory;
+    const uint32_t skew = (uint32_t)((uintptr_t)start & 63u);
+    const uint8_t* block = start - skew;
+    const __m512i needle = _mm512_set1_epi8((char)value);
+    void* result = NULL;
+    if (count != 0u)
+    {
+        uint64_t hits = wf_cc_block_equal(block, needle) >> skew << skew;
+        size_t scanned = 64u - skew;
+        while (hits == 0u && scanned < count)
+        {
+            block += 64u;
+            hits = wf_cc_block_equal(block, needle);
+            scanned += 64u;
+        }
+        if (hits != 0u)
+        {
+            const uint8_t* const hit = block + _tzcnt_u64(hits);
+            result = (size_t)(hit - start) < count ? (void*)(uintptr_t)hit : NULL;
+        }
+    }
+    return result;
+}
+
+// The first `value` at or before the terminator: looking for the terminator finds it.
+BUSTER_WF_CC_LIBC char* strchr(const char* text, int value)
+{
+    const uint32_t skew = (uint32_t)((uintptr_t)text & 63u);
+    const uint8_t* block = (const uint8_t*)text - skew;
+    const __m512i zero = _mm512_setzero_si512();
+    const __m512i needle = _mm512_set1_epi8((char)value);
+    uint64_t stops = (wf_cc_block_equal(block, zero) | wf_cc_block_equal(block, needle)) >> skew << skew;
+    while (stops == 0u)
+    {
+        block += 64u;
+        stops = wf_cc_block_equal(block, zero) | wf_cc_block_equal(block, needle);
+    }
+    const uint8_t* const stop = block + _tzcnt_u64(stops);
+    return *stop == (uint8_t)value ? (char*)(uintptr_t)stop : NULL;
+}
+
+BUSTER_WF_CC_LIBC char* strrchr(const char* text, int value)
+{
+    const uint32_t skew = (uint32_t)((uintptr_t)text & 63u);
+    const uint8_t* block = (const uint8_t*)text - skew;
+    const __m512i zero = _mm512_setzero_si512();
+    const __m512i needle = _mm512_set1_epi8((char)value);
+    uint64_t ends = wf_cc_block_equal(block, zero) >> skew << skew;
+    uint64_t hits = wf_cc_block_equal(block, needle) >> skew << skew;
+    const uint8_t* last = NULL;
+    while (ends == 0u)
+    {
+        if (hits != 0u)
+        {
+            last = block + 63u - _lzcnt_u64(hits);
+        }
+        block += 64u;
+        ends = wf_cc_block_equal(block, zero);
+        hits = wf_cc_block_equal(block, needle);
+    }
+    // Up to and including the terminator.
+    hits &= ends ^ (ends - 1u);
+    if (hits != 0u)
+    {
+        last = block + 63u - _lzcnt_u64(hits);
+    }
+    return (char*)(uintptr_t)last;
+}
+
+BUSTER_WF_CC_LIBC int strcmp(const char* left, const char* right)
+{
+    const size_t left_length = strlen(left);
+    const size_t right_length = strlen(right);
+    return memcmp(left, right, (left_length < right_length ? left_length : right_length) + 1u);
+}
+
+BUSTER_WF_CC_LIBC int strncmp(const char* left, const char* right, size_t count)
+{
+    const char* const left_end = (const char*)memchr(left, 0, count);
+    const char* const right_end = (const char*)memchr(right, 0, count);
+    const size_t left_length = left_end != NULL ? (size_t)(left_end - left) + 1u : count;
+    const size_t right_length = right_end != NULL ? (size_t)(right_end - right) + 1u : count;
+    return memcmp(left, right, left_length < right_length ? left_length : right_length);
+}
+
+BUSTER_WF_CC_LIBC char* strstr(const char* text, const char* pattern)
+{
+    const size_t pattern_length = strlen(pattern);
+    const size_t text_length = strlen(text);
+    char* result = NULL;
+    if (pattern_length == 0u)
+    {
+        result = (char*)(uintptr_t)text;
+    }
+    else if (pattern_length <= text_length)
+    {
+        const char* const last = text + (text_length - pattern_length);
+        const char* at = text;
+        while (result == NULL && at != NULL && at <= last)
+        {
+            at = (const char*)memchr(at, pattern[0], (size_t)(last - at) + 1u);
+            if (at != NULL)
+            {
+                if (memcmp(at, pattern, pattern_length) == 0)
+                {
+                    result = (char*)(uintptr_t)at;
+                }
+                at += 1;
+            }
+        }
+    }
+    return result;
+}

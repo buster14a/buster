@@ -508,7 +508,7 @@ jobs:
           clang "${flags[@]}" tools/wavefront/wf_driver.c -o "$out/buster-wf" -lm > "$out/buster-wf.log" 2>&1 &
           wf=$!
           clang "${flags[@]}" -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info \
-              tools/wavefront/wf_cc.c -o "$out/buster-wf-cc" > "$out/buster-wf-cc.log" 2>&1 &
+              -Wl,-e,wf_cc_start tools/wavefront/wf_cc.c -o "$out/buster-wf-cc" > "$out/buster-wf-cc.log" 2>&1 &
           cc=$!
           clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_gates.c -o "$out/wf_gates" > "$out/wf_gates.log" 2>&1 &
           gates=$!

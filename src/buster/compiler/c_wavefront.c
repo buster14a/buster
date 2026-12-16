@@ -598,7 +598,7 @@ static void wf_engine_destroy(WfEngine* eng)
     }
     if (eng->fn_sig_ext_types != NULL)
     {
-        free(eng->fn_sig_ext_types);
+        (void)munmap(eng->fn_sig_ext_types, BUSTER_WF_FN_SIG_EXT_CAP * sizeof(uint32_t));
         eng->fn_sig_ext_types = NULL;
         eng->fn_sig_ext_used = 0u;
         eng->fn_sig_ext_cap = 0u;
@@ -1381,6 +1381,9 @@ static bool wf_load_source_buf_into_slab(WfEngine* eng, const char* path, const 
         const uint64_t map_len = (sz + 4095u) & ~UINT64_C(4095);
         if (map_len + 8192u <= (uint64_t)BUSTER_WF_VFS_ARENA_BASE)
         {
+            // On 4 KiB pages the copy faults on each: two pages or more are mapped in one call first, as the header
+            // arena is (wf_vfs_arena_alloc_cold).
+            if (eng->vfs_populate && sz >= 8192u) (void)madvise(eng->src_arena, (size_t)map_len, BUSTER_WF_MADV_POPULATE_WRITE);
             if (sz > 0u) memcpy(eng->src_arena, buf, (size_t)sz);
             memset(eng->src_arena + sz, 0, BUSTER_WF_SRC_PAD);
             eng->src = eng->src_arena;

@@ -3117,7 +3117,7 @@ static bool wf_fixup_float_at_cold(WfEngine* eng, WfTile* tile, uint32_t i)
         buf[bl] = '\0';
         const bool is_f32 = (bl > 0u && (buf[bl - 1u] == 'f' || buf[bl - 1u] == 'F'));
         char* endp = NULL;
-        const double dv = strtod(buf, &endp);
+        const double dv = wf_parse_double(buf, &endp);
         uint64_t bits = 0u;
         if (is_f32)
         {

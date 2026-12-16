@@ -3,6 +3,7 @@
 // Lean production single-threaded C17 compiler driver for Wavefront Engine (zero test/bench harness, zero libm).
 #define BUSTER_WF_ENABLE_TRACE 0
 #include "buster/compiler/c_wavefront.c"
+#include "wf_cc_start.c"
 
 static WfEngine eng;
 
@@ -24,7 +25,8 @@ void* __wrap___deregister_frame_info(const void* begin)
     (void)begin;
     return NULL;
 }
-static uint8_t wf_cc_prebuf[65536u + BUSTER_WF_SRC_PAD];
+// Page-aligned: a unit under a page touches one page of it, and a larger one is mapped in one call before its read.
+static uint8_t wf_cc_prebuf[65536u + BUSTER_WF_SRC_PAD] __attribute__((aligned(4096)));
 
 // Scan leading source buffer in 64B AVX-512 steps:
 //   0 = no #include (SMALL_UNIT), 1 = header #include (MEDIUM_UNIT), 2 = unity build (wf_unit_is_unity).
@@ -57,7 +59,8 @@ static uint32_t wf_cc_scan_unit_hint(const uint8_t* text, uint64_t size)
     return result;
 }
 
-int main(int argc, char** argv)
+// The driver: entered by wf_cc_start before glibc has initialised, or by main after it has (wf_cc_start.c).
+static int wf_cc_main(int argc, char** argv)
 {
     int result;
     bool done = false;
@@ -210,6 +213,10 @@ int main(int argc, char** argv)
                     if (single_sz < 65536u)
                     {
                         uint64_t got = 0u;
+                        if (single_sz >= 8192u)
+                        {
+                            (void)madvise(wf_cc_prebuf, (size_t)((single_sz + BUSTER_WF_SRC_PAD + 4095u) & ~UINT64_C(4095)), BUSTER_WF_MADV_POPULATE_WRITE);
+                        }
                         while (got < single_sz)
                         {
                             const ssize_t r = read(single_fd, wf_cc_prebuf + got, (size_t)(single_sz - got));
@@ -320,7 +327,7 @@ int main(int argc, char** argv)
                         const char* base = slash != NULL ? slash + 1 : in_files[fi];
                         size_t blen = strlen(base);
                         if (blen >= 2u && base[blen - 2u] == '.' && base[blen - 1u] == 'c') blen -= 2u;
-                        snprintf(obuf, sizeof(obuf), "%.*s.o", (int)blen, base);
+                        (void)wf_str_put(obuf, (uint32_t)sizeof(obuf), wf_str_put(obuf, (uint32_t)sizeof(obuf), 0u, base, (uint32_t)blen), ".o", 2u);
                         dst_o = obuf;
                     }
                     if (fi == 0u && try_direct_elf)
