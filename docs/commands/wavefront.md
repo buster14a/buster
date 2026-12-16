@@ -29,11 +29,13 @@ compiles the same objects.
 
 ## Single-threaded throughput
 
-The normal drivers select the SIMD paths automatically. The lexer checks ahead for hex lists,
-packs complete comma-terminated bytes, and retains the element count for unsized arrays.
-Decimal runs of one to five digits use the lexer offsets directly. A group falls back to the
-ordinary integer parser if any value could be octal, has a suffix, or falls outside the vector
-window. Small flat records use field masks and shifts to form one output word. For large
+The normal drivers select the SIMD paths automatically. The lexer packs runs of complete,
+comma-terminated hex and decimal byte values and retains the count for unsized arrays.
+The decimal decoder checks 60 bytes with four bytes of lookahead, marks the span of each
+valid value and compresses the values up to the first uncovered byte. It leaves octal,
+suffixes, expressions and values above 255 to the normal token path. Other decimal runs of
+one to five digits use the lexer offsets directly. Small flat records use field masks and
+shifts to form one output word. For large
 single-TU and unity compiles targeting regular `tmpfs` files, the file drivers reserve a
 `MAP_SHARED` output window (`MAP_POPULATE` when reusing an existing file `>= 64 KiB`,
 chunked `MADV_POPULATE_WRITE` when extending or creating fresh unity objects) so `.text`
@@ -42,18 +44,38 @@ buffer or `write()` copy; batches, dense initializers, non-`tmpfs` filesystems, 
 FIFOs and `-o -` fall back to the slab path (which passes large `.data` sections straight to
 `writev`). The in-memory driver keeps a contiguous ELF image.
 
-A unit that is neither unity nor large reads its headers into 4 KiB pages, and each page faults inside the
-kernel's copy. `wf_vfs_arena_alloc_cold` maps the header arena ahead of the reads, 64 KiB at a time
-(`MADV_POPULATE_WRITE`), for about a quarter of a fault's cost a page. On the 9700X, cold, user plus kernel cycles
-over three code placements: Lua's `lstrlib.c`, `lapi.c` and `lvm.c` alone 2.7%, 2.3% and 1.8% fewer, c-testsuite's
-220 units one process each 1.2%, 67 of musl's units 0.6%, Lua's 33-unit batch 1.1%. 128 KiB and 256 KiB steps read
-the same on Lua and worse on a unit with `<stdio.h>` alone; a huge page took more off the kernel side and gave it
-back in user cycles
+Header text that lies in 4 KiB pages is mapped ahead of its reads, 64 KiB at a time (`MADV_POPULATE_WRITE`,
+`wf_vfs_arena_alloc_cold`); a page that faults inside the kernel's copy costs about four times as much. That is the
+text of a unit the driver took to have no include, text past a medium unit's shared huge page (below), and a batch's
+text past its ELF scratch. Before that shared page, when every such unit's header text lay in 4 KiB pages, mapping
+ahead took 2.7%, 2.3% and 1.8% off Lua's `lstrlib.c`, `lapi.c` and `lvm.c` alone on the 9700X, 1.2% off
+c-testsuite's 220 units one process each and 1.1% off Lua's 33-unit batch
 ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-4961-lazy-static-2026-12-16)).
 
-For normal C, the preprocessor copies each run to the next macro in padded 64-token blocks.
+For normal C, the lexer uses two byte lookups and a mask test for two-character operators.
+The preprocessor slides a padded 64-token window to the next macro and resumes just after
+the consumed arguments. During template expansion it extracts the kind of 16 tokens at once,
+compresses identifier and keyword positions, and copies unmodified spans in bulk.
 The call parser filters separators by both parenthesis and brace depth and compresses the
 argument boundaries in one vector for calls with fewer than 64 interior tokens.
+
+The static driver shares the first 2 MiB of header storage with the hot tables for medium
+units. From 16 KiB of input it also requests a huge page for the token tile. In a batch
+the first header page holds the identifier cache, predefined macro snapshot and start of
+the ELF buffer. Header allocation skips that buffer, and the mapping grows to preserve
+header capacity. These layouts work with ordinary pages when huge pages are unavailable.
+
+Against `b4465d4dd` on a Ryzen 7 9700X, fresh processes creating new tmpfs objects gained
+3.9% throughput on Lua, 4.3% on c-testsuite and 1.1% on musl in one invocation per project.
+SQLite and the largest RAD unit stayed within 1% of baseline. Two generated tables of
+1,048,576 decimal values reached 2.37× and 1.88× baseline throughput. Those runs had
+resident inputs and used 25 interleaved pairs at each of three link pads.
+
+Starting a fresh compiler for each source increased throughput by 6.7% on Lua, 2.4% on
+c-testsuite and 2.6% on musl. With one invocation per project and cold private copies of
+the compiler and inputs, the gains were 3.0%, 0.7% and 0.6% respectively. The cold-file
+check used 13 pairs at one link pad and verified zero resident file pages with `mincore`
+before each launch. System headers and filesystem metadata could remain cached.
 
 On the 9700X, against `05b17d7e`, the static driver took 1.884 ms for 10,001,428 bytes
 of mixed tables (5.31 GB/s, previously 3.799 ms) and 9.823 ms for 9,507,037 bytes of
@@ -123,6 +145,11 @@ units at one placement, 500 runs
 | Lua's 33-unit batch, musl's 1,336-unit batch | 51.15, 156.69 | 50.80, 156.10 | -0.7%, -0.4% |
 
 Objects are byte-identical to the previous driver's on 1,657 units, and `wf_gates` passes 9 of 9.
+
+Merged with `main` at `61b855bf` (#5210's shared huge page and vector paths), against that `main`: c-testsuite's
+220 units one process each 257.52 to 212.75 (-17.4%), 67 of musl's units 111.36 to 99.18 (-10.9%), Lua's
+`lstrlib.c`, `lapi.c` and `lvm.c` alone -6.3%, -6.2% and -3.6%, `sqlite3.c` -0.5%, `shell.c` -1.0%, musl's batch
+154.12 to 150.91 (-2.1%), Lua's batch -1.2%; with the unity change above, `radbin_main.c` -6.9% and `lnk.c` -5.2%.
 
 ## Unity units: a static function is emitted once something names it (#4961)
 
