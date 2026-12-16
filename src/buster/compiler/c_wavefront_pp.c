@@ -8654,11 +8654,11 @@ static uint64_t wf_pp_push_cached_hdr_cold(WfEngine* eng, int32_t hit, uint32_t 
     return result;
 }
 
-#define BUSTER_WF_HDR_FDS_KEPT 128u
+#define BUSTER_WF_HDR_FDS_KEPT 2048u
 
-// A header's descriptor is done with. A process that compiles one unit leaves its first 128 open: the kernel closes
-// them at exit for less than close() costs here (0.047 M cycles for 75 files on the 9700X, #4961). Not with a
-// descriptor limit under 512, in a batch, or in the pipe driver.
+// A header's descriptor is done with. A process that compiles one unit leaves them open, up to half its descriptor
+// limit and 2,048: the kernel closes them at exit for less than close() costs here (0.047 M cycles for 75 files on
+// the 9700X, #4961). Not with a limit under 512, in a batch, or in the pipe driver.
 BUSTER_WF_WARM_FE
 static void wf_hdr_fd_done(WfEngine* eng, int fd)
 {
@@ -8666,10 +8666,12 @@ static void wf_hdr_fd_done(WfEngine* eng, int fd)
     {
         struct rlimit limit;
         eng->hdr_fd_checked = true;
-        eng->hdr_fd_keep = !eng->batch_mode && !eng->pipe_mode && syscall(SYS_prlimit64, 0, RLIMIT_NOFILE, NULL, &limit) == 0 &&
-                           limit.rlim_cur >= 512u;
+        if (!eng->batch_mode && !eng->pipe_mode && syscall(SYS_prlimit64, 0, RLIMIT_NOFILE, NULL, &limit) == 0 && limit.rlim_cur >= 512u)
+        {
+            eng->hdr_fd_keep = limit.rlim_cur / 2u < BUSTER_WF_HDR_FDS_KEPT ? (uint32_t)(limit.rlim_cur / 2u) : BUSTER_WF_HDR_FDS_KEPT;
+        }
     }
-    if (eng->hdr_fd_keep && eng->hdr_fd_kept < BUSTER_WF_HDR_FDS_KEPT)
+    if (eng->hdr_fd_kept < eng->hdr_fd_keep)
     {
         eng->hdr_fd_kept += 1u;
     }

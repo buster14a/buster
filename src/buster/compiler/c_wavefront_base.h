@@ -1719,9 +1719,9 @@ struct WfEngine
     uint16_t* vfs_ht;
     uint32_t vfs_count;
     uint32_t vfs_used;
-    // Header descriptors left open for the kernel to close at exit (wf_hdr_fd_done).
+    // Header descriptors left open for the kernel to close at exit, and how many may be (wf_hdr_fd_done).
     uint32_t hdr_fd_kept;
-    bool hdr_fd_keep;
+    uint32_t hdr_fd_keep;
     bool hdr_fd_checked;
     // Where a header's bytes arrive by read() into 4 KiB pages, the arena is mapped ahead of them in
     // BUSTER_WF_VFS_POPULATE_STEP stretches (wf_vfs_arena_alloc_cold); `vfs_populated` is how far.
