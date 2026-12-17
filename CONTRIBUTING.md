@@ -9,10 +9,11 @@ include their private session permalink and exact model in each post, as
 requires. These links remain access-controlled even though GitHub displays
 URLs publicly.
 
-Store raw performance measurements, logs, captures, receipts and their harnesses
+Store raw performance measurements, logs, captures, receipts and one-off scripts
 in [buster14a/buster-performance](https://github.com/buster14a/buster-performance/tree/main/docs/measurements),
-under `docs/measurements/`. Keep design documentation and evidence links in this
-repository. The required `Measurement storage policy` check rejects the retired
+under `docs/measurements/`. Keep reusable measurement harnesses (under `tools/`),
+design documentation and evidence links in this repository. The required
+`Measurement storage policy` check rejects the retired
 `docs/measurements` path here, even on documentation-only pull requests. Move
 evidence from older branches to the performance repository before merging them.
 

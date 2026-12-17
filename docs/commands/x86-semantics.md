@@ -57,6 +57,7 @@ requirements. [Command index](README.md).
   `x86_semantics_benchmark.c` provides `benchmark-x86-semantics`.
   `docs/x86-semantics.md` has the contract, the covered subset, how to add a
   form and the measurements.
+
 ## x86 semantics tests
 
 `./build/compiler test-x86-semantics [--seed N] [--runs N] [--cross-check]

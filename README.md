@@ -7,17 +7,19 @@ ID `1071732997`. Each project retains its own history, issues and pull requests.
 
 Raw benchmark evidence and measurement history live in
 [buster14a/buster-performance](https://github.com/buster14a/buster-performance/tree/main/docs/measurements).
-New logs, captures, receipts and measurement harnesses belong there under
-`docs/measurements/`; this repository keeps design summaries and evidence links.
+New logs, captures, receipts and one-off scripts belong there under
+`docs/measurements/`; this repository keeps reusable measurement harnesses
+(under `tools/`), design summaries and evidence links.
 
 A C compiler under development for Linux/x86-64, with its implementation tuned
-for AMD Zen 5. This tree holds its backend toolkit: the x86-64 encoder,
+for AMD Zen 5. This tree holds both its backend toolkit — the x86-64 encoder,
 semantics, target tables and disassembler, a GNU-syntax assembler, the lane
 base layer, the ELF object writer, the linkers (`link-foreign` and the
-standalone `buster-ld`) and the executable writer. The C compiler itself is
-the wavefront engine ([#4961](https://github.com/buster14a/buster/issues/4961),
-branch `wavefront-engine`), which merges separately; `build/compiler` compiles
-no C since the earlier C compile path was deleted
+standalone `buster-ld`) and the executable writer — and the wavefront C
+compiler engine ([#4961](https://github.com/buster14a/buster/issues/4961),
+`src/buster/compiler/c_wavefront*.c`, `tools/wavefront/`, built as
+`buster-wf-cc` and `buster-wf`; [guide](docs/commands/wavefront.md)).
+`build/compiler` compiles no C since the earlier C compile path was deleted
 ([#5156](https://github.com/buster14a/buster/issues/5156)).
 
 Build on the intended host. `build.sh` builds with CI's toolchain, the official

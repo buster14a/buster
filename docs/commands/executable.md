@@ -41,7 +41,7 @@ requirements. [Command index](README.md).
   through a `TPOFF64` slot for an imported thread-local; all from vector
   passes (#2924 deleted their exact twins).
   It also writes position-dependent dynamic executables (`-no-pie`, #1503:
-  `ExecutableDynamic.position_dependent`, which `dynamic_inputs` sets for a
+  `ExecutableDynamic.position_dependent`, which `foreign_link.c` sets for a
   runtime of `RUNTIME_KIND_NO_PIE`): the layout's `dynamic` (it has `.dynamic`)
   and `pie` (it is at base 0 as `ET_DYN`, its own symbols relocated) are
   separate, and such an image is an `ET_EXEC` at `BUSTER_EXECUTABLE_BASE` with
@@ -92,7 +92,7 @@ requirements. [Command index](README.md).
   Local-exec accesses and undefined DTPOFF32 module offsets in shared
   libraries are refused. Distinct general-/initial-exec slot columns allow
   both models to reference the same symbol. TLSGD target bitsets are reduced
-  by whole symbol words, then expanded into slots with an exact scalar twin.
+  by whole symbol words, then expanded into slots.
   The foreign objects' link (`foreign_link.c`) gives it what a dynamic
   executable, a static executable, a static PIE or a shared library needs from
   its inputs (`ExecutableDynamic`, `ExecutableRuntime`); the direct path's
@@ -109,6 +109,7 @@ requirements. [Command index](README.md).
   grouped by library. Required libraries include unversioned dependencies;
   optional ones are selected by used versions. Missing import
   version definitions are refused in the existing symbol pass before output.
+
 ## Direct executable tests
 
 With `--keep`, ordinary runs and shared-library loads use separate copies of

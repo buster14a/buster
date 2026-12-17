@@ -6,7 +6,7 @@ AVX-512 throughout, one implementation per step (#2924). Its layout's passes
 take sixteen events at a time (#3429); the first addresses' running sum stays
 scalar, as measured below. It selects the
 existing 16-byte `X86Instruction` records and emits the existing `Link` tables
-and ELF writer's output. The direct compiler path still emits records itself.
+and ELF writer's output.
 No production command invokes another assembler or a C parser.
 
 ## Commands and runnable fixture
@@ -49,7 +49,7 @@ v4 respectively, within the same documented syntax subset.
 
 `x86_match_initialize(index, target)` intersects the admitted forms (below,
 "The admitted forms") with the target's allowed forms once, keeping unsupported
-instructions out of both matching paths. An index belongs to that target and can be reused for its
+instructions out of the matcher. An index belongs to that target and can be reused for its
 inputs. Final resolved records also pass the shared target/operand validator
 before encoding. The encoder's hot loop has no new checks.
 
@@ -230,14 +230,13 @@ user-level forms the table hadn't (SSE4.1's, SHA's, ADX's, MOVBE's, RDRAND's,
 RDSEED's, the cache and prefetch instructions', the XSAVE family's, FSGSBASE's,
 the shadow stack's, the baseline's system instructions, AVX's and AVX2's VEX
 forms, and AVX-512 F, BW, DQ, CD and VBMI forms), and an index for every feature
-(the C lowering's) holds about 4,200 forms. The extensions the table has no
+(formerly the C lowering's before #5156) holds about 4,200 forms. The extensions the table has no
 feature for (AVX512-FP16, AVX10.2, AMX, XOP, FMA4, TBM, LWP, Key Locker, APX's
 EVEX promotions and the others) stay out on every target. Other unsupported
 syntax is diagnosed: rounding/SAE, pseudo-prefixes outside the subset below,
-far branches, 16/32-bit execution modes and 32-bit addresses (but a string
-instruction's, below), two segment overrides on one address, relocation modifiers other than `@PLT`,
+far branches, 16/32-bit execution modes, two segment overrides on one address, relocation modifiers other than `@PLT`,
 `@GOTPCREL`, `@GOTPCRELX` and the TLS models' (below), debug directives other
-than the compiler's `.file` and `.loc` (the line table, below), `.uleb128` and `.sleb128` data, and
+than the compiler's `.file` and `.loc` (the line table, below), and
 macro-assembler directives. An unsupported form never reaches the trusted
 encoder. FFREEP (`ffreep %st(i)`, DF C0+i), which every x86-64 processor runs,
 is baseline in the target table with the x87's other stack-register forms
@@ -277,7 +276,7 @@ vector's elements are many.
 Of the forms that match an instruction, the matcher takes a legacy or VEX one
 before an EVEX one, as GNU as does, though EVEX's compressed displacement
 (disp8\*N) can make the EVEX form shorter: AVX-512 isn't what an AVX instruction
-needs, and the C lowering's index has every feature. A VEX form whose features a
+needs, even when the index enables every feature (as the C lowering's did before #5156). A VEX form whose features a
 processor with its EVEX sibling's may lack (AVX-VNNI's `vpdpbusd` and the
 others, which Zen 4 lacks beside AVX512-VNNI) comes after the EVEX one, as GNU as
 picks it without `{vex}`. Then it takes the shortest, and of two as short, an
@@ -343,7 +342,7 @@ fill. A section without a type takes the one its name gives it, as GNU as and
 LLVM's assembler give it: `.note*` a note's, `.init_array*` and `.fini_array*`
 the arrays' (#1848). An array of constructors or destructors is an atom of its
 class (`BUSTER_LINK_CLASS_INIT_ARRAY`, `_FINI_ARRAY`) whatever its name, so that
-the direct path runs its entries; a note is data of its flags' class, which
+the executable writer places its entries; a note is data of its flags' class, which
 the object writer writes `SHT_NOTE`. Subsections, strings of characters wider
 than 4 bytes and other ELF section types (`@preinit_array` among them) are
 diagnosed. Strings of 2- and 4-byte characters
@@ -666,7 +665,7 @@ limit is `(1u << 30) - 4`, so the doubled power-of-two symbol table fits its
 32-bit slot count. These bounds are checked before narrowing or sizing the
 corresponding tables. Available arena memory can refuse a smaller input.
 Sections remain bounded to 256 MiB and expression stacks to 128 entries.
-`test-assembler` covers a 65 MiB source through both lexer paths and the
+`test-assembler` covers a 65 MiB source through the lexer and the
 printer's growing stream, small/expanding/exact-fit pipes, allocation rollback,
 a sparse file beyond the offset limit, and the token-count admission bound.
 
@@ -710,8 +709,8 @@ that section's range; adding function sections does not multiply full-stream
 rescans. Instruction encoding may batch across intervening declarations of
 other sections because their final bytes are contiguous in the code section.
 Empty CFI emits no atom; malformed state, capacities and representability limits
-produce diagnostics and restore the assembly arena. The native code generator's
-fixed-frame CFI producer remains separate.
+produce diagnostics and restore the assembly arena (the earlier native code
+generator's fixed-frame CFI producer was separate until #5156 deleted it).
 CFI byte capacity depends on its event count, procedure headers and actual escape
 payload, with separate scratch for the largest understood initial CIE program.
 Unrelated source bytes do not inflate either buffer. A sparse-CFI stress case
@@ -1417,7 +1416,7 @@ with `-g`, `-O2 -g3`, and `-O2 -g -fno-asynchronous-unwind-tables` (whose CFI is
 `-O3`), its debug information (`-g0`, `-g` or `-g3`) and `-fPIE` or `-fPIC`: a
 compiler's defaults may be others (Ubuntu 26.04's GCC 15 writes AVX's
 instructions at `-O2` without one). Each source must
-assemble by both paths into the same object, by the `assemble` command too (with
+assemble into the same object, by the `assemble` command too (with
 the variant's `-march`), and that object must have GNU as's sections, symbols
 and relocations (the comparator above). The program linked from it (by the
 compiler that wrote it, with `-pthread`) must then print what the program

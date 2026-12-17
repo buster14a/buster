@@ -88,8 +88,9 @@ CLAUDE_PROJECT_DIR=$PWD buster/.claude/hooks/parent-folder.sh start
 ```
 
 The Stop hook doesn't run there either, so sync after saving a memory, as
-AGENTS.md asks of other agents: `~/llm-memory/bin/llm-memory sync`. It pushes
-to the session branch the start hook set.
+AGENTS.md asks of other agents: `~/llm-memory/bin/llm-memory sync`. It commits
+on the session branch the start hook set, rebases onto `main`, and pushes
+straight to `main`.
 
 ## When the repository isn't attached
 

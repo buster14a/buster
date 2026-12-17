@@ -1773,8 +1773,21 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cc -std=c17 -O2 -Wall -Wextra -Werror -o "$RUNNER_TEMP/single_return" tools/ci/single_return.c
+          clang -std=c17 -O2 -Wall -Wextra -Werror -o "$RUNNER_TEMP/single_return" tools/ci/single_return.c
           git ls-files -z -- 'src/*.[ch]' 'tools/*.[ch]' | "$RUNNER_TEMP/single_return" check
+
+      # The coding style's layout rules (#5338): braces, brace placement, one statement a line, one field a
+      # declaration, tabs, goto and macro names in every tracked C source and header under src/ and tools/, and the
+      # repository paths their comments and the Markdown files name, against the allowlist of what each file doesn't
+      # pass yet (tools/ci/style-allowed.txt), which only shrinks. Its samples run first.
+      - name: Check the coding style's layout rules
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          clang -std=c17 -O2 -Wall -Wextra -Werror -o "$RUNNER_TEMP/style" tools/ci/style.c
+          "$RUNNER_TEMP/style" self-test
+          git ls-files -z | "$RUNNER_TEMP/style" check tools/ci/style-allowed.txt
 
       # Informational: the pull request's own commits' sign-off trailers, pinned to its head, in the job summary
       # (tools/dco/dco.c audit, CONTRIBUTING.md's "Auditing sign-offs"). Missing trailers don't fail it; incomplete
