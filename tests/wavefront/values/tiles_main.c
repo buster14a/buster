@@ -132,6 +132,7 @@ double v124(double);
 double v125(double);
 double v126(double);
 double v127(double);
+int lone_sum(void);
 
 int main(void)
 {
@@ -263,5 +264,6 @@ int main(void)
     printf("125 %a\n", v125(1.75));
     printf("126 %a\n", v126(1.75));
     printf("127 %a\n", v127(1.75));
+    printf("lone %d\n", lone_sum());
     return 0;
 }
