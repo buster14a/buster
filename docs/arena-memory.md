@@ -241,10 +241,8 @@ reservation, or once per pool.
 
 **The returned `Arena.capacity` is authoritative**, and can be less than the
 requested ceiling. Allocations exceeding it fail; no data is truncated and no
-published pointer moves. Fixed-size tables whose producer has already published
-an index range use `arena_reserve_exact`, which refuses rather than shortening
-that range. Ordinary unbounded processes retain the existing maximum shapes
-until the operating system refuses an allocation.
+published pointer moves. Ordinary unbounded processes retain the existing
+maximum shapes until the operating system refuses an allocation.
 
 The preprocessor and file cache freeze a power-of-two capacity reduction at
 initialization, applying it to both allocations and all their producers' bound
