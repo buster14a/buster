@@ -60,15 +60,9 @@ use the neighboring allocated section, as image-boundary symbols do.
 
 The two tables are outside loaded segments. They participate in the normal
 piece, hash, build-ID and output pipeline. They do not create dynamic exports.
-With both symbol and debug attachments, the explicit symbol selection controls
-`.symtab`; the debug descriptor still controls its own address slots. Without
-an explicit selection, the debug descriptor retains its existing function
-table and ordering. With neither attachment there is no symbol-table scan.
-
-The debug descriptor currently retains its original serial name validation
-and aggregate name-size limit even when an explicit symbol selection replaces
-the debug-derived table. That conservative validation is unchanged in this
-slice and remains part of measured coexistence cost.
+Without a symbol selection there is no symbol-table scan. (The DWARF-unit
+descriptor that gave a function table of its own, `ExecutableOptions.debug`,
+went in #5361 with its one producer, `debug.c`.)
 
 ## Validation and measurement boundary
 

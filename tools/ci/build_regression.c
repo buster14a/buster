@@ -1741,7 +1741,6 @@ static void check_incremental(void)
         { "src/buster/compiler/object_writer.c", 0 },
         { "src/buster/compiler/host_isa.h", 0 },
         { "src/buster/compiler/string8.h", shared_main_units },
-        { "src/buster/compiler/native_debug.h", 0 },
         { "src/buster/compiler/profile_test.c", "main.c " },
         { "src/buster/compiler/parallel_test.c", "main.c " },
         { "src/buster/compiler/call_graph_test.c", "main.c " },

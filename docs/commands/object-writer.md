@@ -9,11 +9,9 @@ requirements. [Command index](README.md).
 - `src/buster/compiler/object_writer.c` is the object writer: an ELF
   relocatable object per unit of the representation (`object_prepare` once per
   link, then `object_build` per object, `object_write_file`, and
-  `object_write_units` for a group of lanes), with the DWARF of a unit's
-  functions where `ObjectOptions.debug`'s entry for the unit gives it (#395:
-  an `ObjectDebug` per unit, debug.c's sections and the relocations a linker
-  resolves; nothing produces one since #5361 deleted `debug.c` and its tests,
-  and the input goes next). `object_writer_test.c`
+  `object_write_units` for a group of lanes). (Its input for the DWARF of a
+  unit's functions, `ObjectOptions.debug`, went in #5361 with `debug.c`, the
+  one producer.) `object_writer_test.c`
   holds its tests (`main.c` includes it; `./build/compiler
   test-object-writer` runs them), and `object_writer_benchmark.c` provides
   `benchmark-object-writer`.
@@ -90,14 +88,7 @@ requirements. [Command index](README.md).
     symbol where the writer, like GNU as for an instruction, names the
     section's. So a relocation's target is compared by where it points, but
     its form must be the same for the GOT, TLS and size types and into
-    `SHF_MERGE` sections;
-  - the objects with DWARF of the defaults and of many units (one debug unit
-    for an even unit, two for an odd one), with and without function
-    sections, listed by both tools and linked by GNU ld, lld and mold with
-    `-static -e _start` into programs that print what they should, whose
-    DWARF `llvm-dwarfdump --verify` passes and is the objects'
-    contributions, relocated where each linker put them (needs
-    `llvm-dwarfdump` too).
+    `SHF_MERGE` sections.
 
 The objects and programs go in a new directory under `$TMPDIR` (or `/tmp`),
 removed at the end unless `--keep`. `--seed N` changes the programs. On the
