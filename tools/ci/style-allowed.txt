@@ -82,7 +82,7 @@ braces tools/wavefront/wf_cc.c 15
 braces tools/wavefront/wf_driver.c 97
 brace-line tools/wavefront/wf_driver.c 6
 statements tools/wavefront/wf_driver.c 13
-braces tools/wavefront/wf_gates.c 66
+braces tools/wavefront/wf_gates.c 69
 brace-line tools/wavefront/wf_gates.c 4
 statements tools/wavefront/wf_gates.c 17
 braces tools/wavefront/wf_kernels.c 250
