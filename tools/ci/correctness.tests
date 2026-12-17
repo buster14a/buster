@@ -66,9 +66,6 @@ fi
 "$BUSTER_COMPILER" test-inflate
 == Test zstd decompression of debug sections against the reference encoder's frames
 "$BUSTER_COMPILER" test-zstd
-== Test DWARF source lines and late address finalization
-# The original fixture's debug sections are consumed by readelf, gdb and perf; GNU as supplies its CFI.
-"$BUSTER_COMPILER" test-debug --cross-check
 == Test the x86-64 disassembler against GNU tools
 corpus="$(mktemp -d)"
 trap 'rm -rf "$corpus"' EXIT

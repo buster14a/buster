@@ -92,7 +92,7 @@ static void bench_test_commands(BenchTest* test)
         "/bench full\n/bench",
         "/bench ALL",
         "/bench ../../link",
-        "/bench link,debug",
+        "/bench link,import",
         "/bench unknown-selector",
         "/bench performance",
     };
@@ -321,9 +321,9 @@ static int bench_self_test(const char* root)
     if (read)
     {
         input.base_workflow = input.head_workflow;
-        list_append(&input.files, text_c("src/buster/compiler/debug.c"));
+        list_append(&input.files, text_c("src/buster/compiler/import_benchmark.c"));
         ChangesResult result = bench_selection(BENCH_SELECTED, text_c("-"), &input);
-        bench_expect(&test, result.code && result.benchmarks[changes_benchmark_index(text_c("debug"))] && !result.all, "default request selectively measures changed debug code");
+        bench_expect(&test, result.code && result.benchmarks[changes_benchmark_index(text_c("import"))] && !result.all, "default request selectively measures changed import code");
         ChangesResult comparison = bench_selection(BENCH_COMPARE, text_c("-"), &input);
         bench_expect(&test, strcmp(changes_measure(&result), changes_measure(&comparison)) == 0, "compare keeps the selected workload");
         input.files = (TextList){ 0 };

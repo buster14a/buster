@@ -29,7 +29,6 @@ table are entry points, not an exhaustive list of every subtest or flag.
 | `rerun / setup failures re-run once` | `tools/ci/rerun.c`, `tools/ci/rerun.sh` | [ci](ci.md#setup-failures-re-run-once) |
 | `dco status, audit, compose` | `tools/dco/dco.c` | [dco](dco.md) |
 | `single_return list, check` (one return per function) | `tools/ci/single_return.c` | [ci](ci.md) |
-| `test-debug, benchmark-debug` | `debug.c` | [debug](debug.md) |
 | `build/compiler COMMAND`, the usage message, `buster-ld`'s response files | `main.c`, `main_response.c` | [driver](driver.md) |
 | `test-executable, benchmark-executable` | `executable.c` | [executable](executable.md) |
 | `benchmark-floors, test-floors-input` | `floors_benchmark.c` | [floors](floors.md) |

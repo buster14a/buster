@@ -365,7 +365,6 @@ index](docs/commands/README.md#detailed-sections).
 - `dco status, audit, compose` — `tools/dco/dco.c` — [guide](docs/commands/dco.md).
 - `single_return list, check` (one return per function) — `tools/ci/single_return.c` — [guide](docs/commands/ci.md).
 - `style list, show, lines, check, self-test` (layout rules, allowlist) — `tools/ci/style.c` — [guide](docs/commands/ci.md).
-- `test-debug, benchmark-debug` — `debug.c` — [guide](docs/commands/debug.md).
 - `build/compiler COMMAND`, `buster-ld`'s response files — `main.c` — [guide](docs/commands/driver.md).
 - `test-executable, benchmark-executable` — `executable.c` — [guide](docs/commands/executable.md).
 - `benchmark-floors, test-floors-input` — [guide](docs/commands/floors.md).

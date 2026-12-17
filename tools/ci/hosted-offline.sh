@@ -36,7 +36,7 @@ shopt -s inherit_errexit
 # 3: it also carries the floors that its .debs need above the release's versions (#4650), so a version 2 one is too.
 format='buster-hosted-apt 3'
 # tools/ci/setup-hosted.sh's packages: the C and C++ compilers and binutils the cross-checks compare against (the
-# object writer, the linkers, the import path, the foreign corpus), gdb and perf (test-debug, test-profile), zstd
+# object writer, the linkers, the import path, the foreign corpus), gdb and perf (test-profile), zstd
 # (test-zstd's reference frames), and the libraries the codegen tools' LLVM links (zstd, libxml2, zlib). The bundle holds
 # what this runner image lacks of their closure, so it is the image's: its cache key names the image. No valgrind:
 # nothing hosted has run it since the scalar host went (#2924), and its libc6-dbg pins the image's libc6 exactly, which

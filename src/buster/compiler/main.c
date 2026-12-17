@@ -98,7 +98,7 @@
 
 // The external tools the cross-checks spawn, probed once per command (#1129), and their tests, for the test-tool command.
 // Every test file after this point sees its types and functions.
-#if BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER) || BUSTER_IN_UNIT(BUSTER_UNIT_X86) || BUSTER_IN_UNIT(BUSTER_UNIT_LINK)
+#if BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER) || BUSTER_IN_UNIT(BUSTER_UNIT_X86)
 #include "buster/compiler/test_tool.c"
 #endif
 
@@ -148,13 +148,6 @@ int run_lane_benchmark(int argc, char** argv);
 #if BUSTER_IN_UNIT(BUSTER_UNIT_X86) || BUSTER_IN_UNIT(BUSTER_UNIT_ASSEMBLER) || BUSTER_IN_UNIT(BUSTER_UNIT_LINK) || BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE)
 #include "buster/compiler/object_writer_test.c"
 #endif
-#include "buster/compiler/debug.c"
-#if BUSTER_IN_UNIT(BUSTER_UNIT_LINK)
-#include "buster/compiler/debug_test.c"
-#endif
-#if BUSTER_IN_UNIT(BUSTER_UNIT_LINK)
-#include "buster/compiler/debug_benchmark.c"
-#endif
 int run_object_writer_benchmark(int argc, char** argv);
 
 // The import path's readers (ELF objects, archives, shared libraries and linker scripts into the link representation),
@@ -169,16 +162,8 @@ int run_import_benchmark(int argc, char** argv);
 // The executables (layout, patching, the build ID and the output file) and their tests, for the test-executable
 // command. Its benchmark is another translation unit.
 #include "buster/compiler/executable.c"
-#if BUSTER_IN_UNIT(BUSTER_UNIT_LINK) || BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE) || BUSTER_IN_UNIT(BUSTER_UNIT_ASSEMBLER)
+#if BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE) || BUSTER_IN_UNIT(BUSTER_UNIT_ASSEMBLER)
 #include "buster/compiler/executable_test.c"
-#endif
-#if BUSTER_IN_UNIT(BUSTER_UNIT_LINK)
-#include "buster/compiler/debug_executable_test.c"
-#endif
-// The object writer's DWARF checks (ObjectOptions.debug), which test-object-writer runs: they need debug.c's units and
-// the executable tests' ELF reading.
-#if BUSTER_IN_UNIT(BUSTER_UNIT_LINK)
-#include "buster/compiler/object_debug_test.c"
 #endif
 int run_executable_benchmark(int argc, char** argv);
 
@@ -319,14 +304,6 @@ static __attribute__((unused)) void main_assembler_test_interfaces(void)
 }
 #endif
 
-#if !BUSTER_IN_UNIT(BUSTER_UNIT_LINK)
-static __attribute__((unused)) void main_link_test_interfaces(void)
-{
-    (void)&debug_write;
-    (void)&debug_finalize;
-}
-#endif
-
 #if BUSTER_IN_UNIT(BUSTER_UNIT_X86)
 // The x86 unit reads the object writer's tests for their ELF views; the link unit checks the file reader's callers.
 static __attribute__((unused)) void main_object_test_interfaces(void)
@@ -425,14 +402,6 @@ static __attribute__((noinline)) int main_command(int argc, char** argv, bool* f
     else if (BUSTER_IN_UNIT(BUSTER_UNIT_LINK) && argc >= 2 && strcmp(argv[1], "test-object-writer") == 0)
     {
         result = run_object_writer_tests(argc - 2, argv + 2);
-    }
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_LINK) && argc >= 2 && strcmp(argv[1], "test-debug") == 0)
-    {
-        result = run_debug_tests(argc - 2, argv + 2);
-    }
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_LINK) && argc >= 2 && strcmp(argv[1], "benchmark-debug") == 0)
-    {
-        result = run_debug_benchmark(argc - 2, argv + 2);
     }
 #endif
     else if (BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER) && argc >= 2 && strcmp(argv[1], "benchmark-object-writer") == 0)

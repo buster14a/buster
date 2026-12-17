@@ -82,10 +82,10 @@ invalid selections and missing TLS sections preserve an existing destination.
 PIE and shared-output fixtures also cover imported functions, initial-exec TLS,
 owned TLS and relocatable image boundaries. Removing the attachment must
 restore the complete output produced without it.
-Existing `test-debug --cross-check` covers the debug-only attachment's consumers.
-It also compares all five finalized DWARF sections with explicit empty and
+`test-debug --cross-check` covered the debug-only attachment's consumers until #5361 deleted the DWARF writer and its tests.
+It also compared all five finalized DWARF sections with explicit empty and
 single-function symbol selections across all four
-lane counts, then restores the debug-only file for the external consumers.
+lane counts, then restored the debug-only file for the external consumers.
 Builds and tests run on the approved 9700X through the shared host lock.
 
 The integrated source at `568e6c93ba28f62e9f363be9ae37234d6f8efd6a`

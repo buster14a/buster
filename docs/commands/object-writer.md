@@ -12,9 +12,9 @@ requirements. [Command index](README.md).
   `object_write_units` for a group of lanes), with the DWARF of a unit's
   functions where `ObjectOptions.debug`'s entry for the unit gives it (#395:
   an `ObjectDebug` per unit, debug.c's sections and the relocations a linker
-  resolves). `object_writer_test.c`
-  holds its tests and `object_debug_test.c` those of its DWARF, which need
-  debug.c's units (`main.c` includes both; `./build/compiler
+  resolves; nothing produces one since #5361 deleted `debug.c` and its tests,
+  and the input goes next). `object_writer_test.c`
+  holds its tests (`main.c` includes it; `./build/compiler
   test-object-writer` runs them), and `object_writer_benchmark.c` provides
   `benchmark-object-writer`.
 
@@ -50,25 +50,6 @@ requirements. [Command index](README.md).
   its atom's section (`.text`'s, or a function section's), with the malformed
   ones (no link, another unit's atom or a later class's, a link without the
   flag) refused with `OBJECT_ERROR_RANGE`;
-- debug (`object_debug_test.c`, #395): each unit of those sets and of the link
-  made by hand with a debug.c unit of its functions (`ObjectOptions.debug`),
-  shuffled, as one unit and as two, finalized at random addresses, with and
-  without function sections, checked as above and against what the test
-  works out again from the descriptor: the five sections after the sections
-  of atoms, their bytes with the fields and address slots zero, each field an
-  `R_X86_64_32` against its section's symbol with what it held, and each
-  function's slot and line address an `R_X86_64_64` against its section's
-  symbol at its offset; the descriptor's bytes as they were; and 50 changed
-  descriptors (among them headers that aren't debug.c's, fields in their
-  sections' bounds but not at their units' own contributions, and fields with
-  the right values in the wrong places), and an IFUNC's,
-  which `object_build` refuses
-  (`OBJECT_ERROR_DEBUG`) with nothing on the arena, as it refuses another
-  unit's descriptor as a unit's entry and entries one fewer than the units;
-  then every unit's object of the lanes' program below, each with its own
-  entry (every fourth empty: no DWARF, the same bytes as without), by
-  `object_write_units` on 1, 2, 3 and 8 lanes into `object_build`'s bytes,
-  and with entries one fewer, which it refuses for every unit, writing none;
 - many sections: one unit of 33,000 functions in sections of their own, 66,041
   sections: `e_shnum` and `e_shstrndx` in section 0, and symbols' indices
   through `SHN_XINDEX` and `.symtab_shndx`;

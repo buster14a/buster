@@ -44,7 +44,6 @@
 #: peak 99 Test the x86-64 encoder
 #: peak 99 Test the backend's baked tables
 #: peak 69 Test zlib decompression of debug sections against gzip's streams
-#: peak 93 Test DWARF source lines and late address finalization
 #: peak 84 Test the x86-64 disassembler against GNU tools
 #: peak 404 Test the scalar and AVX-512 assembly frontends
 #: peak 89 Test generated-code ISA policy
@@ -69,7 +68,6 @@
 3.1 Test the backend's baked tables
 12.7 Test zlib decompression of debug sections against gzip's streams
 9.2 Test zstd decompression of debug sections against the reference encoder's frames
-10.5 Test DWARF source lines and late address finalization
 15.9 Test the x86-64 disassembler against GNU tools
 158.0 Test the scalar and AVX-512 assembly frontends
 6.9 Test generated-code ISA policy

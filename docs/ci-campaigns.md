@@ -6,8 +6,9 @@ existing runner hooks acquire and release the shared machine lock for each
 hardware job. There is no nested machine lock or second admission queue.
 
 The campaign keeps its measurement steps' selector conditions, CPU placements
-and inner timeouts: 17 cases since #5156 deleted the cases that measured the C
-compile path (77 before, the generated-program portfolio's among them). The
+and inner timeouts: 16 cases since #5361 deleted the DWARF emitter's (17 after
+#5156 deleted the cases that measured the C compile path, 77 before, the
+generated-program portfolio's among them). The
 whole-link case adds `--no-linker-fork` for supervised execution. Native
 correctness still qualifies the exact executable before measurements. Pull
 requests and merge-queue runs continue to use their existing hosted

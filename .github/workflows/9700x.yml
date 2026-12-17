@@ -1444,16 +1444,6 @@ jobs:
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
           taskset -c "$cpu" ./build/compiler benchmark-object-writer
 
-      - name: Benchmark DWARF validation, sizing, emission and final addresses
-        id: c019
-        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'object' && (env.MEASURE == 'all' || contains(env.MEASURE, ',debug,')) }}
-        env:
-          BUSTER_CAMPAIGN_CASE: c019
-        shell: bash tools/ci/campaign-step.sh {0}
-        run: |
-          cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
-          taskset -c "$cpu" ./build/compiler benchmark-debug
-
       - name: Benchmark the import path
         id: c020
         if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'object' && (env.MEASURE == 'all' || contains(env.MEASURE, ',import,')) }}
