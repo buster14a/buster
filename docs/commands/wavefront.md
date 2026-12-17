@@ -352,6 +352,19 @@ compiled them all.
     about once there. The skipped-group scan makes that call between blocks, not inside its event loop, where a
     call kept the loop's state on the stack: on the 9700X `sqlite3.c`'s LEX stage retired 0.17 M more
     instructions with it inside, 0.03 M (0.18%) with it outside, for about 5,500 candidate `#`s in 2,600 groups.
+  - `hide_chain.c` ([#5372](https://github.com/buster14a/buster/issues/5372)): macro chains up to 300 levels deep,
+    object-like and function-like, with `##`, through arguments and in `#if`, each ending in the macro at its top or
+    entered in its middle, which the hide set must still hold. Hide sets are runs of identifiers in `pp_hs_pool`
+    with no size limit (63 before): a run under 255 is named by its start and length, a longer one by a two-word
+    descriptor that descriptors grow down to from the pool's top (`wf_pp_hs_name`). A set that adds to a run ending
+    at the pool's top extends it in place, so a nested expansion shares the hide set around it and a plain chain
+    costs a word a level (`wf_pp_hs_union_add`). A union tests the smaller set against the larger 16 identifiers at
+    a time and writes only what is missing (`wf_pp_hs_union_two`), with no 64-entry buffer to drop identifiers. A
+    `)` token d levels deep in a macro argument still takes a copy of its d-identifier set, so the pool's 131,072
+    words hold about 510 such levels; parentheses fail at 256 before that (#5373). On the 9700X, against
+    `a00a9e09`, Lua's `lvm.c` retired 37 K fewer instructions (21.897 M to 21.860 M), Lua's batch 35 K fewer and
+    `sqlite3.c` 0.9 K more; the gate corpora's objects are unchanged. Parenthesized chains stay below 256 nested
+    parentheses, and `#if` chains use none.
   - `str_subscript.c` (#5343): a subscript of a string literal by an integer constant in a constant
     expression, `"7"[0]`, which clang and gcc fold though C17 6.6 does not require it. Narrow, `L`, `u`, `U`
     and `u8` literals, stringized macro arguments, adjacent pieces and the terminating NUL fold to the element's

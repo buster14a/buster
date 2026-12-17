@@ -2,9 +2,9 @@
 # usage: tests/wavefront/values/check.sh BUSTER_WF_CC [CLANG]
 # Value fixtures (#4961): each unit's functions, built by the wavefront production driver and by clang and linked
 # with the same clang-built harness, must print the same values. For tiles.c, dense.c, pp_tmpl.c, two_phase.c,
-# unity.c, zero_fill.c, counter_if.c, counter_args.c, splice_skip.c, splice_token.c (LF and CRLF) and t1l_pp.c every
-# tile target from 16 to 80 must give the default target's object. unity.c links only if the functions nothing names
-# are left out, and its two `used` functions must be in the object.
+# unity.c, zero_fill.c, counter_if.c, counter_args.c, splice_skip.c, splice_token.c (LF and CRLF), t1l_pp.c and
+# hide_chain.c every tile target from 16 to 80 must give the default target's object. unity.c links only if the
+# functions nothing names are left out, and its two `used` functions must be in the object.
 # A unit named X_crlf is X.c with CR LF line ends, written with its X*.h headers to the scratch directory; it uses
 # X_main.c.
 # Each one-line unit in the refusal list subscripts a string literal in a constant expression in a way the engine
@@ -14,8 +14,8 @@ cc="$1"; clang="${2:-clang}"
 here=$(cd "$(dirname "$0")" && pwd)
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
-units="literals cond holes tiles dense pp_tmpl two_phase unity wide zero_fill counter_if counter_args splice_skip splice_skip_crlf str_subscript splice_token splice_token_crlf t1l_pp"
-tiled="tiles dense pp_tmpl two_phase unity zero_fill counter_if counter_args splice_skip splice_skip_crlf splice_token splice_token_crlf t1l_pp"
+units="literals cond holes tiles dense pp_tmpl two_phase unity wide zero_fill counter_if counter_args splice_skip splice_skip_crlf str_subscript splice_token splice_token_crlf t1l_pp hide_chain"
+tiled="tiles dense pp_tmpl two_phase unity zero_fill counter_if counter_args splice_skip splice_skip_crlf splice_token splice_token_crlf t1l_pp hide_chain"
 src() { case "$1" in *_crlf) echo "$out/$1.c" ;; *) echo "$here/$1.c" ;; esac; }
 crlf() { awk '{ printf "%s\r\n", $0 }' "$1" > "$2"; }
 for unit in $units; do
