@@ -116,6 +116,48 @@ static uint32_t wf_vfs_arena_copy_str_cold(WfEngine* eng, const uint8_t* data, u
     return off;
 }
 
+// Whether directory dir_idx of the search is a system directory: from the first -isystem one on (#5301).
+static inline bool wf_dep_dir_is_sys(const WfEngine* eng, uint32_t dir_idx)
+{
+    return dir_idx != UINT32_MAX && dir_idx >= eng->inc_sys_start && dir_idx < eng->inc_dir_count;
+}
+
+// Whether a header entered now, found through directory dir_idx, is a system header for -MMD: found in a system
+// directory, or entered from one (the frame on top of the include stack), as clang's FileCharacteristic is.
+static inline bool wf_dep_entry_sys(const WfEngine* eng, uint32_t dir_idx)
+{
+    const int32_t parent = eng->inc_stack[eng->inc_depth].hdr_idx;
+    return wf_dep_dir_is_sys(eng, dir_idx) || (parent >= 0 && eng->hdr_cache[parent].dep_sys);
+}
+
+// Records a file the depfile lists although the unit never enters it (#5301): a header `__has_include` found, or one
+// skipped through the VFS because its guard was already defined. gcc and clang list both. Only under dep_track.
+BUSTER_WF_COLD
+static void wf_dep_note_cold(WfEngine* eng, const char* path, uint32_t len, bool sys)
+{
+    if (eng->dep_extra_count >= BUSTER_WF_MAX_DEP_EXTRA)
+    {
+        wf_fail_cold(eng, "depfile dependency list capacity exceeded");
+    }
+    else
+    {
+        uint32_t off = wf_vfs_arena_copy_str_cold(eng, (const uint8_t*)path, len);
+        if (off == 0u)
+        {
+            off = wf_src_arena_copy_str_cold(eng, (const uint8_t*)path, len);
+        }
+        if (off != 0u)
+        {
+            eng->dep_extra[eng->dep_extra_count] = (WfDepExtra){
+                .path_off = off,
+                .path_len = len,
+                .sys = sys ? 1u : 0u,
+            };
+            eng->dep_extra_count += 1u;
+        }
+    }
+}
+
 BUSTER_WF_WARM_FE
 static uint32_t wf_pp_count_newlines_avx512(const uint8_t* p, uint32_t len)
 {
@@ -4003,6 +4045,7 @@ static uint32_t wf_hdr_replay_seg_cold(WfEngine* eng, const WfHdrVariant* v, uin
                 .req_angled = ve->req_angled,
                 .pragma_once = he->pragma_once != 0u,
                 .guard_checked = false,
+                .dep_sys = wf_dep_entry_sys(eng, ve->dir_idx),
                 .vfs_idx = (int16_t)hvi,
                 .dir_idx = ve->dir_idx,
                 .guard_id = 0u,
@@ -10603,6 +10646,7 @@ static uint64_t wf_pp_push_fd_cold(WfEngine* eng, int fd, const char* full_path,
                                 .req_angled = false,
                                 .pragma_once = false,
                                 .guard_checked = false,
+                                .dep_sys = wf_dep_entry_sys(eng, dir_idx),
                                 .vfs_idx = found_vidx,
                                 .dir_idx = dir_idx,
                                 .guard_id = 0u,
@@ -10811,6 +10855,12 @@ static uint64_t wf_pp_handle_include_impl_cold(WfEngine* eng, uint64_t q, uint64
                                     if (ve->guard_checked && ve->guard_len > 0u &&
                                         wf_is_macro_defined_src(eng, eng->src + ve->guard_off, ve->guard_len))
                                     {
+                                        // Skipped unread: its guard is already defined, so the unit never enters it.
+                                        // gcc and clang open it and list it.
+                                        if (__builtin_expect(eng->dep_track, 0))
+                                        {
+                                            wf_dep_note_cold(eng, (const char*)(eng->src_arena + ve->path_off), ve->path_len, wf_dep_entry_sys(eng, ve->dir_idx));
+                                        }
                                         result = next;
                                         done = true;
                                         break;
@@ -10858,6 +10908,7 @@ static uint64_t wf_pp_handle_include_impl_cold(WfEngine* eng, uint64_t q, uint64
                                             .req_angled = is_angled,
                                             .pragma_once = false,
                                             .guard_checked = false,
+                                            .dep_sys = wf_dep_entry_sys(eng, ve->dir_idx),
                                             .vfs_idx = (int16_t)(eidx - 1u),
                                             .dir_idx = ve->dir_idx,
                                             .guard_id = 0u,
@@ -11382,7 +11433,13 @@ static int64_t wf_pp_eval_has_query_cold(WfEngine* eng, uint32_t qid, const WfPp
             if (!done)
             {
                 char resolved[1024];
-                result = wf_pp_resolve_include_cold(eng, name, is_angled, is_next, resolved, (uint32_t)sizeof(resolved), NULL) ? 1 : 0;
+                uint32_t dir_idx = UINT32_MAX;
+                result = wf_pp_resolve_include_cold(eng, name, is_angled, is_next, resolved, (uint32_t)sizeof(resolved), &dir_idx) ? 1 : 0;
+                if (__builtin_expect(result != 0 && eng->dep_track, 0))
+                {
+                    // clang's HasInclude callback classifies the file by its directory alone.
+                    wf_dep_note_cold(eng, resolved, (uint32_t)strlen(resolved), wf_dep_dir_is_sys(eng, dir_idx));
+                }
             }
         }
         else

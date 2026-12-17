@@ -43,8 +43,14 @@ directories between `-isystem` and `-idirafter` and sets `inc_sys_start` at the 
 **Depfiles** (`wf_cli_write_depfile`): after a unit's object, `-MD`/`-MMD` write one make rule to `-MF`'s file or
 to the object's path with `.d` for its suffix. Its targets are the `-MT`/`-MQ` ones or the object (quoted as `-MQ`
 quotes); its prerequisites are the main file and each entry of the unit's `hdr_cache`, `-include` files among them,
-once each. `-MMD` leaves out headers found in a system directory, or found next to their includer or by absolute
-name inside one (clang also leaves out a user-directory header that a system header includes; this does not).
+then the files the unit lists without entering them (`dep_extra`, `wf_dep_note_cold`): each header `__has_include`
+found, even in an `#if` operand that is already false, and each header skipped through the batch's VFS because its
+guard was already defined, as gcc and clang list both. Each file is listed once. `-MMD` leaves out system headers:
+`hdr_cache`'s `dep_sys` marks a header found in a system directory or entered from a system header (clang's
+`FileCharacteristic`); a `__has_include` hit counts by its directory alone, as clang's `HasInclude` callback does.
+The preamble pool captures and restores `dep_extra` with the rest of the unit's state.
+Every unit of Lua (33), musl (1,336), sqlite3 and RAD's five programs lists clang's files under `-MD` and `-MMD`,
+alone and in a batch (#5301).
 `-MP` adds a phony rule per header. Names are escaped as clang escapes them, and the format is clang 23's, byte
 for byte (`tests/wavefront/driver/check.sh` compares). The rule goes to a temporary file renamed over the depfile;
 a failed compile removes the unit's depfile. In a batch each unit gets its own depfile; `-MF`, `-MT` and `-MQ` are

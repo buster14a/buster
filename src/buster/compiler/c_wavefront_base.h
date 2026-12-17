@@ -1057,6 +1057,7 @@ enum WfMacroKind
 #define BUSTER_WF_MAX_DYN_LINE 1024u
 #define BUSTER_WF_MAX_INC_DEPTH 64u
 #define BUSTER_WF_MAX_HDR_CACHE 1024u
+#define BUSTER_WF_MAX_DEP_EXTRA 1024u
 #define BUSTER_WF_HDR_HT_SIZE 2048u
 #define BUSTER_WF_MAX_VFS_HDRS 8192u
 #define BUSTER_WF_VFS_HT_SIZE 16384u
@@ -1189,6 +1190,8 @@ struct WfHdrCacheEntry
     bool req_angled;
     bool pragma_once;
     bool guard_checked;
+    // A system header for -MMD (#5301): found in a system directory, or entered from a system header, as clang decides.
+    bool dep_sys;
     int16_t vfs_idx;
     uint32_t dir_idx;
     union
@@ -1196,6 +1199,17 @@ struct WfHdrCacheEntry
         uint32_t guard_id;
         uint32_t guard_endif_pos;
     };
+};
+_Static_assert(sizeof(WfHdrCacheEntry) == 56u, "dep_sys fills a padding byte: the entry keeps its size");
+
+// A file a depfile lists that the unit never entered (#5301): one `__has_include` found, or one skipped through the
+// VFS because its guard was already defined. path_off is in the source arena, as hdr_cache's paths are.
+typedef struct WfDepExtra WfDepExtra;
+struct WfDepExtra
+{
+    uint32_t path_off;
+    uint32_t path_len;
+    uint32_t sys;
 };
 
 typedef struct WfMacroSaved WfMacroSaved;
@@ -1981,6 +1995,9 @@ struct WfEngine
     uint16_t snap_dirty_ids[128];
     uint16_t snap_dirty_mids[64];
     char fail_text[576]; // a failure that names its input (a header not found); fail_reason points here
+    // The files a depfile lists beyond hdr_cache, kept only under dep_track (#5301, wf_dep_note_cold).
+    uint32_t dep_extra_count;
+    WfDepExtra dep_extra[BUSTER_WF_MAX_DEP_EXTRA];
 };
 
 #define BUSTER_WF_PMUT_STRUCTS       (UINT32_C(1) << 0)
