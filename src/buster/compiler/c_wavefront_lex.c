@@ -2522,6 +2522,7 @@ static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
                                         else
                                         {
                                             pos = wf_warp_inactive_if(eng, next, len, true);
+                                            stop_lex = eng->lex_stopped_at_dir; // an #elif in the skip can stop the lex (#5317)
                                         }
                                         handled = true;
                                     }
@@ -2540,6 +2541,7 @@ static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
                         if (memcmp(src + hp + 2u, " 0\n", 3u) == 0)
                         {
                             pos = wf_warp_inactive_if(eng, hp + 5u, len, true);
+                            stop_lex = eng->lex_stopped_at_dir; // an #elif in the skip can stop the lex (#5317)
                         }
                         else if (memcmp(src + hp + 2u, " 1\n", 3u) == 0)
                         {
@@ -2571,6 +2573,7 @@ static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
                             else
                             {
                                 pos = wf_warp_inactive_if(eng, next, len, true);
+                                stop_lex = eng->lex_stopped_at_dir; // an #elif in the skip can stop the lex (#5317)
                             }
                         }
                         handled = true;
@@ -2635,8 +2638,6 @@ static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
             pos = wf_handle_directive_slow_cold(eng, pos, 0u, 0u, 0u);
             stop_lex = eng->lex_stopped_at_dir || eng->failed;
         }
-        // An #elif met while skipping can stop the lex too (#5317).
-        stop_lex = stop_lex || eng->lex_stopped_at_dir;
         const uint64_t clen = (uint64_t)eng->cur_src_end;
         if (stop_lex || pos >= clen)
         {
