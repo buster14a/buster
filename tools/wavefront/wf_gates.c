@@ -2222,7 +2222,7 @@ static bool wf_gate_san(const WfGateCfg* cfg)
                             // logical-line checks in skipped groups and include guards (#5293).
                             char vdir[PATH_MAX];
                             snprintf(vdir, sizeof(vdir), "%s/tests/wavefront/values", cfg->repo);
-                            static const char* const vunits[] = { "literals", "cond", "holes", "tiles", "dense", "pp_tmpl", "two_phase", "unity", "wide", "zero_fill", "splice_skip" };
+                            static const char* const vunits[] = { "literals", "cond", "holes", "tiles", "dense", "pp_tmpl", "two_phase", "unity", "wide", "zero_fill", "splice_skip", "str_subscript", "elide" };
                             char* vfiles[sizeof(vunits) / sizeof(vunits[0])];
                             char* av[sizeof(vunits) / sizeof(vunits[0]) + 8u];
                             uint32_t k = 0u;

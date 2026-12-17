@@ -345,6 +345,13 @@ compiled them all.
     about once there. The skipped-group scan makes that call between blocks, not inside its event loop, where a
     call kept the loop's state on the stack: on the 9700X `sqlite3.c`'s LEX stage retired 0.17 M more
     instructions with it inside, 0.03 M (0.18%) with it outside, for about 5,500 candidate `#`s in 2,600 groups.
+  - `str_subscript.c` (#5343): a subscript of a string literal by an integer constant in a constant
+    expression, `"7"[0]`, which clang and gcc fold though C17 6.6 does not require it. Narrow, `L`, `u`, `U`
+    and `u8` literals, stringized macro arguments, adjacent pieces and the terminating NUL fold to the element's
+    value in static initializers, enumerators, case labels and array sizes (`wf_eval_str_subscript_cold`).
+    `check.sh` also compiles one-line units that must fail with a diagnostic: an index outside the array, a
+    string literal inside the index, and, until the shared unescaper decodes them (#5345), a `\u` or `\U` escape in
+    any literal and a `\x` or octal escape in a wide one.
   - `elide.c` ([#5375](https://github.com/buster14a/buster/issues/5375)): values that leave out struct elements'
     braces, in globals, locals and static locals, from separate tokens and from the lexer's packed byte runs, and GNU
     empty structs given their braces, alone and as members; verified at every tile target from 16 to 80. Locals are
@@ -354,7 +361,7 @@ compiled them all.
     fragment `assembler.c` alone, and packed runs, global and local); each must be refused within 10 s with clang's
     `initializer for aggregate with no elements requires explicit braces`. Such a struct's frame took no token, and
     the enclosing array opened it again without end; `wf_elided_frame_ok_cold` now refuses it where brace elision opens
-    a frame (`wf_init_global_step_cold`, `wf_init_global_raw_bytes_cold` and `wf_init_local_mem_cold`'s two sites).
+    a frame (`wf_init_global_step_cold`, `wf_init_global_raw_bytes_cold` and `wf_init_local_mem_cold`'s two sites). The `san` gate compiles `elide.c` under ASan+UBSan.
 
   ```sh
   tests/wavefront/values/check.sh build/buster-wf-cc

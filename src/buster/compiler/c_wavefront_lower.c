@@ -1223,6 +1223,161 @@ BUSTER_WF_PRESERVE_COLD static int64_t wf_eval_offsetof_cold(WfEngine* eng, uint
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, uint32_t* out_str_bytes);
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_eval_sizeof_size_cold(WfEngine* eng, uint32_t p, uint32_t end, bool is_align, uint32_t* out_next);
 BUSTER_WF_PRESERVE_COLD static void wf_emit_bitfield_load_cold(WfEngine* eng, WfVal v, uint8_t dst_reg);
+BUSTER_WF_PRESERVE_COLD static uint32_t wf_unescape_adj_str_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, uint8_t* dst, uint32_t dst_cap);
+BUSTER_WF_PRESERVE_COLD static uint32_t wf_utf8_to_utf32_cold(const uint8_t* src, uint32_t nbytes, uint32_t* out, uint32_t out_cap);
+static int64_t wf_eval_const_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_next);
+
+// Element width in bytes of the string literal whose opening quote is at eng->src[d0]: L and U give 4, u gives 2,
+// none and u8 give 1. The lexer drops the prefix token, so it is read back from the source byte before the quote.
+static inline uint32_t wf_str_lit_char_width(const WfEngine* eng, uint32_t d0)
+{
+    uint32_t result = 1u;
+    if (d0 > 0u)
+    {
+        const uint8_t prev_c = eng->src[d0 - 1u];
+        bool prev_ok = true;
+        if (d0 >= 2u)
+        {
+            const uint8_t c2 = eng->src[d0 - 2u];
+            prev_ok = !((c2 >= 'a' && c2 <= 'z') || (c2 >= 'A' && c2 <= 'Z') || (c2 >= '0' && c2 <= '9') || c2 == '_');
+        }
+        if (prev_ok && (prev_c == 'L' || prev_c == 'U'))
+        {
+            result = 4u;
+        }
+        else if (prev_ok && prev_c == 'u')
+        {
+            result = 2u;
+        }
+    }
+    return result;
+}
+
+// A subscript of a string literal by an integer constant, `"7"[0]` or `L"ab"[1]` (#5343): C17 6.6 does not make it an
+// arithmetic constant expression, but clang and gcc fold it, so it folds to the element's value, the terminating
+// NUL included. p is the first of the literal's adjacent pieces, which must be followed by `[`. An index outside the
+// array, an index that is not an integer constant, a subscript inside the index and a literal of 4 KiB or more fail
+// the unit instead of storing 0. Returns the value and sets *out_next past the `]`.
+BUSTER_WF_COLD
+static int64_t wf_eval_str_subscript_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_next)
+{
+    const uint8_t* const kinds = eng->tile->kind;
+    const uint32_t* const datas = eng->tile->data;
+    int64_t result = 0;
+    uint32_t width = 1u;
+    uint32_t q = p;
+    bool ucn = false;
+    bool numeric = false;
+    while (q < limit && kinds[q] == WF_TOK_STR)
+    {
+        const uint32_t d = datas[q];
+        const uint32_t w = wf_str_lit_char_width(eng, d);
+        width = w > width ? w : width;
+        // The bytes come from wf_unescape_str_cold, which does not decode \u and \U yet and makes a \x or octal
+        // escape one byte, where a wide literal takes it as one element (#5345). Such literals are refused, not folded.
+        const uint32_t raw_end = (uint32_t)wf_scan_string(eng->src, d, eng->src_arena_cap);
+        uint32_t i = d + 1u;
+        while (i + 1u < raw_end)
+        {
+            const uint8_t e = eng->src[i + 1u];
+            const bool esc = eng->src[i] == '\\';
+            ucn = ucn || (esc && (e == 'u' || e == 'U'));
+            numeric = numeric || (esc && (e == 'x' || (e >= '0' && e <= '7')));
+            i += esc ? 2u : 1u;
+        }
+        q += 1u;
+    }
+    // q is the `[`; find its `]` and refuse a string literal inside the index, which would nest this evaluation.
+    uint32_t close = q + 1u;
+    uint32_t depth = 1u;
+    bool nested = false;
+    while (close < limit && depth > 0u)
+    {
+        const uint8_t k = kinds[close];
+        depth += k == WF_TOK_LBRACKET ? 1u : 0u;
+        depth -= k == WF_TOK_RBRACKET ? 1u : 0u;
+        nested = nested || k == WF_TOK_STR;
+        close += depth > 0u ? 1u : 0u;
+    }
+    uint32_t next = close < limit ? close + 1u : limit;
+    if (close >= limit)
+    {
+        wf_fail_cold(eng, "a subscript of a string literal has no closing ']'");
+    }
+    else if (ucn)
+    {
+        wf_fail_cold(eng, "a string literal with a \\u or \\U escape subscripted in a constant expression is not supported");
+    }
+    else if (numeric && width > 1u)
+    {
+        wf_fail_cold(eng, "a wide string literal with a \\x or octal escape subscripted in a constant expression is not supported");
+    }
+    else if (nested)
+    {
+        wf_fail_cold(eng, "a string literal inside the subscript of a string literal in a constant expression is not supported");
+    }
+    else
+    {
+        uint8_t bytes[4096];
+        uint32_t sp = p;
+        const uint32_t ulen = wf_unescape_adj_str_cold(eng, &sp, q, bytes, (uint32_t)sizeof(bytes));
+        uint32_t idx_end = q + 1u;
+        const int64_t idx = close > q + 1u ? wf_eval_const_expr_cold(eng, q + 1u, close, &idx_end) : 0;
+        if (ulen >= (uint32_t)sizeof(bytes))
+        {
+            wf_fail_cold(eng, "a string literal of 4 KiB or more subscripted in a constant expression is not supported");
+        }
+        else if (close == q + 1u || idx_end != close)
+        {
+            wf_fail_cold(eng, "the subscript of a string literal in a constant expression is not an integer constant");
+        }
+        else
+        {
+            // units[] holds the array's elements as their int values (char is signed), without the terminating NUL,
+            // which is element `count`.
+            uint32_t units[4096];
+            uint32_t count = 0u;
+            if (width == 1u)
+            {
+                for (uint32_t i = 0u; i < ulen; i += 1u)
+                {
+                    units[i] = (uint32_t)(int32_t)(int8_t)bytes[i];
+                }
+                count = ulen;
+            }
+            else
+            {
+                uint32_t cps[4096];
+                const uint32_t ncp = wf_utf8_to_utf32_cold(bytes, ulen, cps, (uint32_t)(sizeof(cps) / sizeof(cps[0])));
+                for (uint32_t i = 0u; i < ncp && count + 2u <= (uint32_t)(sizeof(units) / sizeof(units[0])); i += 1u)
+                {
+                    const uint32_t cp = cps[i];
+                    if (width == 2u && cp > 0xffffu)
+                    {
+                        units[count] = 0xd800u | ((cp - 0x10000u) >> 10);
+                        units[count + 1u] = 0xdc00u | ((cp - 0x10000u) & 0x3ffu);
+                        count += 2u;
+                    }
+                    else
+                    {
+                        units[count] = width == 2u ? (cp & 0xffffu) : cp;
+                        count += 1u;
+                    }
+                }
+            }
+            if (idx < 0 || idx > (int64_t)count)
+            {
+                wf_fail_cold(eng, "a subscript of a string literal in a constant expression is outside the array");
+            }
+            else
+            {
+                result = idx == (int64_t)count ? 0 : (int64_t)(int32_t)units[idx];
+            }
+        }
+    }
+    *out_next = next;
+    return result;
+}
 
 // Iterative constant integer expression evaluator (enums, case labels, array sizes, global initializers).
 BUSTER_WF_COLD
@@ -1292,6 +1447,21 @@ static int64_t wf_eval_const_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit
                 const WfBind b = eng->binds[datas[p++]];
                 vtop = wf_val_is_imm(b) ? (int64_t)wf_val_disp(b) : 0;
                 got_atom = true;
+                break;
+            }
+            if (k == WF_TOK_STR)
+            {
+                // Only `"..."[i]` is an atom; a bare literal ends the expression where it stands, as before.
+                uint32_t q = p;
+                while (q < limit && kinds[q] == WF_TOK_STR)
+                {
+                    q += 1u;
+                }
+                if (q < limit && kinds[q] == WF_TOK_LBRACKET)
+                {
+                    vtop = wf_eval_str_subscript_cold(eng, p, limit, &p);
+                    got_atom = true;
+                }
                 break;
             }
             if (k == WF_TOK_KW_BUILTIN_OFFSETOF)
@@ -10693,24 +10863,7 @@ static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, u
         {
             uint32_t total_len = 0u;
             uint32_t sp = cur_s;
-            uint32_t char_w = 1u;
-            const uint32_t d0 = datas[sp];
-            if (d0 > 0u)
-            {
-                const uint8_t prev_c = eng->src[d0 - 1u];
-                const bool prev_ok = (d0 < 2u) || !((eng->src[d0 - 2u] >= 'a' && eng->src[d0 - 2u] <= 'z') ||
-                                                    (eng->src[d0 - 2u] >= 'A' && eng->src[d0 - 2u] <= 'Z') ||
-                                                    (eng->src[d0 - 2u] >= '0' && eng->src[d0 - 2u] <= '9') ||
-                                                    eng->src[d0 - 2u] == '_');
-                if (prev_ok && (prev_c == 'L' || prev_c == 'U'))
-                {
-                    char_w = 4u;
-                }
-                else if (prev_ok && prev_c == 'u')
-                {
-                    char_w = 2u;
-                }
-            }
+            const uint32_t char_w = wf_str_lit_char_width(eng, datas[sp]);
             while (sp < cur_e && kinds[sp] == WF_TOK_STR)
             {
                 const uint32_t sd = datas[sp];

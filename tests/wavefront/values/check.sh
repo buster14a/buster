@@ -8,12 +8,14 @@
 # be refused within 10 seconds with clang's diagnostic, as clang refuses it (#5375).
 # A unit named X_crlf is X.c with CR LF line ends, written with its X*.h headers to the scratch directory; it uses
 # X_main.c.
+# Each one-line unit in the refusal list subscripts a string literal in a constant expression in a way the engine
+# does not fold (#5343), and must fail with a diagnostic instead of compiling.
 set -eu
 cc="$1"; clang="${2:-clang}"
 here=$(cd "$(dirname "$0")" && pwd)
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
-units="literals cond holes tiles dense pp_tmpl two_phase unity wide zero_fill counter_if splice_skip splice_skip_crlf elide"
+units="literals cond holes tiles dense pp_tmpl two_phase unity wide zero_fill counter_if splice_skip splice_skip_crlf str_subscript elide"
 tiled="tiles dense pp_tmpl two_phase unity zero_fill counter_if splice_skip splice_skip_crlf elide"
 src() { case "$1" in *_crlf) echo "$out/$1.c" ;; *) echo "$here/$1.c" ;; esac; }
 crlf() { awk '{ printf "%s\r\n", $0 }' "$1" > "$2"; }
@@ -47,6 +49,31 @@ if command -v nm > /dev/null 2>&1; then
         if ! nm "$out/unity-wf.o" | grep -q " t $kept\$"; then echo "unity: $kept is marked used, and the object lacks it"; bad=$((bad + 1)); fi
     done
 fi
+refused=0
+nrefuse=0
+while IFS= read -r body; do
+    nrefuse=$((nrefuse + 1))
+    printf '%s\n' "$body" > "$out/refuse.c"
+    if "$cc" -c -w "$out/refuse.c" -o "$out/refuse.o" > "$out/refuse.txt" 2>&1; then
+        echo "refusal $nrefuse compiled, and must fail: $body"
+    elif ! grep -q 'string literal' "$out/refuse.txt"; then
+        echo "refusal $nrefuse failed without the string literal diagnostic: $body"
+        cat "$out/refuse.txt"
+    else
+        refused=$((refused + 1))
+    fi
+done <<'UNITS'
+int x = "abc"[4];
+int x = "abc"[-1];
+int x[] = { 1, "7"[2] };
+int x = L"ab"[3];
+int x = "ab" "c"[4];
+int x = u"\u00e9"[0];
+int x = L"\x100"[0];
+int x = "ab"["c"[0]];
+void f(void) { switch (0) { case "abc"[9]: break; } }
+UNITS
+if [ "$refused" -ne "$nrefuse" ]; then bad=$((bad + 1)); fi
 refuse_bad=0
 refuse_cases=9
 case_n=1
@@ -74,5 +101,5 @@ while [ "$t" -le 80 ]; do
     done
     t=$((t + 1))
 done
-echo "value fixtures: $bad of $count units differ from clang; $refuse_bad of $refuse_cases refusal cases fail; $targets of $builds tile builds differ from the default"
+echo "value fixtures: $bad of $count units differ from clang or compile a refusal ($refused of $nrefuse refused); $refuse_bad of $refuse_cases elide_refuse.c cases fail; $targets of $builds tile builds differ from the default"
 [ "$bad" -eq 0 ] && [ "$refuse_bad" -eq 0 ] && [ "$targets" -eq 0 ]
