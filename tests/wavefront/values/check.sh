@@ -4,7 +4,9 @@
 # with the same clang-built harness, must print the same values. For tiles.c, dense.c, pp_tmpl.c, two_phase.c,
 # unity.c, zero_fill.c, counter_if.c, counter_args.c, splice_skip.c, splice_token.c (LF and CRLF), t1l_pp.c and
 # hide_chain.c every tile target from 16 to 80 must give the default target's object. unity.c links only if the
-# functions nothing names are left out, and its two `used` functions must be in the object.
+# functions nothing names are left out, and its two `used` functions must be in the object. elide.c is checked at
+# every tile target too, and each case of elide_refuse.c must be refused within 10 seconds with clang's diagnostic, as
+# clang refuses it (#5375).
 # A unit named X_crlf is X.c with CR LF line ends, written with its X*.h headers to the scratch directory; it uses
 # X_main.c.
 # Each one-line unit in the refusal list subscripts a string literal in a constant expression in a way the engine
@@ -14,8 +16,8 @@ cc="$1"; clang="${2:-clang}"
 here=$(cd "$(dirname "$0")" && pwd)
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
-units="literals cond holes tiles dense pp_tmpl two_phase unity wide zero_fill counter_if counter_args splice_skip splice_skip_crlf str_subscript splice_token splice_token_crlf t1l_pp hide_chain"
-tiled="tiles dense pp_tmpl two_phase unity zero_fill counter_if counter_args splice_skip splice_skip_crlf splice_token splice_token_crlf t1l_pp hide_chain"
+units="literals cond holes tiles dense pp_tmpl two_phase unity wide zero_fill counter_if counter_args splice_skip splice_skip_crlf str_subscript splice_token splice_token_crlf t1l_pp hide_chain elide"
+tiled="tiles dense pp_tmpl two_phase unity zero_fill counter_if counter_args splice_skip splice_skip_crlf splice_token splice_token_crlf t1l_pp hide_chain elide"
 src() { case "$1" in *_crlf) echo "$out/$1.c" ;; *) echo "$here/$1.c" ;; esac; }
 crlf() { awk '{ printf "%s\r\n", $0 }' "$1" > "$2"; }
 for unit in $units; do
@@ -73,6 +75,22 @@ int x = "ab"["c"[0]];
 void f(void) { switch (0) { case "abc"[9]: break; } }
 UNITS
 if [ "$refused" -ne "$nrefuse" ]; then bad=$((bad + 1)); fi
+refuse_bad=0
+refuse_cases=9
+case_n=1
+while [ "$case_n" -le "$refuse_cases" ]; do
+    if "$clang" -w -c -DCASE="$case_n" "$here/elide_refuse.c" -o "$out/refuse.o" 2> /dev/null; then
+        echo "elide_refuse.c case $case_n: clang accepts it"
+        refuse_bad=$((refuse_bad + 1))
+    fi
+    status=0
+    timeout 10 "$cc" -c -w -DCASE="$case_n" "$here/elide_refuse.c" -o "$out/refuse.o" 2> "$out/refuse.txt" || status=$?
+    if [ "$status" -eq 0 ] || [ "$status" -eq 124 ] || ! grep -q "initializer for aggregate with no elements requires explicit braces" "$out/refuse.txt"; then
+        echo "elide_refuse.c case $case_n: not refused with the diagnostic (exit $status)"
+        refuse_bad=$((refuse_bad + 1))
+    fi
+    case_n=$((case_n + 1))
+done
 targets=0
 builds=0
 t=16
@@ -84,5 +102,5 @@ while [ "$t" -le 80 ]; do
     done
     t=$((t + 1))
 done
-echo "value fixtures: $bad of $count units differ from clang or compile a refusal ($refused of $nrefuse refused); $targets of $builds tile builds differ from the default"
-[ "$bad" -eq 0 ] && [ "$targets" -eq 0 ]
+echo "value fixtures: $bad of $count units differ from clang or compile a refusal ($refused of $nrefuse refused); $refuse_bad of $refuse_cases elide_refuse.c cases fail; $targets of $builds tile builds differ from the default"
+[ "$bad" -eq 0 ] && [ "$refuse_bad" -eq 0 ] && [ "$targets" -eq 0 ]
