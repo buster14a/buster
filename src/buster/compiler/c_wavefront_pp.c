@@ -9899,6 +9899,9 @@ static uint64_t wf_pp_handle_include_impl_cold(WfEngine* eng, uint64_t q, uint64
                         const int fd = wf_pp_open_include_cold(eng, name, is_angled, is_next, resolved, (uint32_t)sizeof(resolved), &dir_idx);
                         if (fd < 0)
                         {
+                            // An active `#include`/`#include_next` that finds no file is an input that couldn't be
+                            // read: stop the compile and name it (#5316). `__has_include` resolves elsewhere.
+                            wf_fail_named_cold(eng, name, " file not found");
                             result = next;
                         }
                         else

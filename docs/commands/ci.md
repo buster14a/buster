@@ -326,8 +326,8 @@ there at a time, so everything takes one lock:
   2026-11-10): its merged first-parent state is measured in the nightly window,
   where each job queues behind the others, so keep the job short. A state's
   backlog run decides as a pull request's run did, on the state's change against
-  its first parent. It runs a benchmark's plain run, which checks its paths
-  against their scalar twins, where that change touches what the benchmark
+  its first parent. It runs a benchmark's plain run
+  where that change touches what the benchmark
   measures (the `changes` job's `measure`): a file that the benchmark's
   translation unit includes, for one built as a unit of its own (the build's
   `*_benchmark.c`), or one that its entry in `changes_benchmarks` names, for one
@@ -380,8 +380,9 @@ there at a time, so everything takes one lock:
   input, and every number the test job's `shards:` passes must be one the
   lookup has, since a list and an N that disagree would leave a shard's
   commands unrun with every job green; and when the row workflow weakens its shared products
-  (`changes_row_policy`: the portable rows alone, the triggering revision, the
-  ownership check on the build's tree, the shards' wait for the build, its
+  (`changes_row_policy`: native rows build their own, a vector configuration's
+  product is built once and verified by its items, for the triggering revision,
+  with the ownership check on the build's tree, the items' wait for the build, its
   SHA-256 and their verified install, nothing from a cache or another run); and
   when the vector row's probe, `host_isa.h`'s predicate and the build's vector
   flags fall out of step, or its records and products stop being per attempt
@@ -749,7 +750,7 @@ the policy. In short:
   required every cycle. States start at the epoch (the merge that added
   `tools/ci/nightly.c`); earlier ones predate the worker and are reported as
   out of scope. A state whose branch GitHub refuses to create is skipped for
-  the rest of the job and reported (docs/ci.md, "Refused branches").
+  the rest of the job and reported ([docs/ci.md](../ci.md#the-coordinator-githubworkflowsnightly-backfillyml), "Refused branches").
 - The coordinator reads each state's immutable `nightly.c` window declarations
   with `nightly worker-window`, cached by source blob and rebuilt for every
   job. Historical 04:00-07:00 workers run only in that interval; later

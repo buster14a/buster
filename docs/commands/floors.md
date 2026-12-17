@@ -59,7 +59,7 @@ input), and call failures preserve their error across cleanup. Short reads are
 errors, not successful samples.
 
 `./build/compiler test-floors-input` tests discovery without timing or CPU
-pinning. It runs on scalar and vector hosts through the correctness inventory:
+pinning. It runs on hosted and native vector hosts through the correctness inventory:
 the real process's lookup and the installed-directory route without mappings,
 plus original fixtures for mapped preference, explicit selection, absent and
 invalid inputs, path limits, nonregular files and truncated or incompatible ELF

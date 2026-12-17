@@ -13,7 +13,7 @@ draws and qualification rules are in [CI](ci.md#the-vector-row).
 | Run | Vector host | Other coverage |
 | --- | --- | --- |
 | Code-changing pull request | `vector`, plain | No sanitizer rows or libFuzzer campaigns |
-| Merge-queue candidate and full daily/dispatched runs | `vector`, plain, ASan/UBSan, TSan and MSan | `native` plain; frontend and ELF libFuzzer campaigns and a crash/replay proof |
+| Merge-queue candidate and full daily/dispatched runs | `vector`, plain, ASan/UBSan, TSan and MSan | `native` plain; assembler and ELF libFuzzer campaigns and a crash/replay proof |
 | Plain-scope nightly runs | No guaranteed vector row | `native` plain |
 
 The `x86-64` rows, which built the scalar host's compiler, are gone (#2924, the
@@ -52,7 +52,7 @@ claim about every kernel or input:
 
 | Host implementation area | Inventory evidence | Boundary or oracle covered |
 | --- | --- | --- |
-| Encoder, assembler and branch sizing (`x86_64_encoder.c`, `assembler*.c`, `branch_sizing.c`) | `test-x86-encoder`, `test-assembler --cross-check`, `test-branch-sizing --cross-check` | Scalar comparisons, protected boundaries, and GNU assembler cross-checks where specified; see [encoder](commands/x86-encoder.md), [assembler](commands/assembler.md), and [branch sizing](commands/branch-sizing.md). |
+| Encoder, assembler and branch sizing (`x86_64_encoder.c`, `assembler*.c`, `branch_sizing.c`) | `test-x86-encoder`, `test-assembler --cross-check`, `test-branch-sizing --cross-check` | Frozen digests, reference encoders, protected boundaries, and GNU assembler cross-checks where specified; see [encoder](commands/x86-encoder.md), [assembler](commands/assembler.md), and [branch sizing](commands/branch-sizing.md). |
 | Object writer, linkers and executable writer (`object_writer.c`, `link.c`, `foreign*.c`, `executable*.c`) | `test-object-writer --cross-check`, `test-link`, `test-foreign --cross-check`, `test-foreign-corpus`, `test-executable` | Byte, ELF and execution checks against GNU ld, lld and GNU as where specified. Consult each [command guide](commands/README.md); execution of every host kernel is not separately attested. |
 
 There is no scalar host build to fall back to: a host without the predicate
@@ -87,10 +87,6 @@ compiler. Those options alone do not establish host-vector execution.
   with qualifying full hosted evidence runs the [native smoke](../tools/ci/znver5-smoke.tests)
   and its selected measurements. Other backlog states run the full native suite. Neither the hosted row nor this map establishes
   native performance or complete Zen 5 equivalence.
-- The full SQLite Tcl suite is nightly, outside the ordinary hosted inventory.
-  Self-host qualification is a separate workflow, with a bounded smoke and a
-  conditional native path. It is not part of every hosted row; the queue
-  requires it as an auxiliary workflow when the changed paths select it.
 
 When the workflow, host predicate or inventory changes, update this map along
 with the detailed CI and command guides. A new test or a selected host target

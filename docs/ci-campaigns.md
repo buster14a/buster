@@ -74,7 +74,7 @@ result consumes its entire reserved budget; interruption cannot reset it.
 An exhausted campaign remains incomplete. Starting a distinct request
 creates separately identified evidence and does not erase the old campaign.
 
-All ten blocks are represented, including blocks whose cases the existing
+All three blocks are represented, including blocks whose cases the existing
 selector skips. A skipped case has no execution receipt. A failed or
 partially executed case cannot be relabeled as skipped. An already accepted
 block is verified and returns `run=false`; it is not measured again. Such a
@@ -211,7 +211,7 @@ Coverage records use version 3 with `hardware_protocol=campaign` and the
 measures past their band, `moves` ([CI](ci.md)); version 2 records have the
 same protocol and moved nothing. Historical version 1 records remain the
 original single-job protocol. Campaign coverage
-requires the preparation, all ten distinct declared block jobs, the hosted
+requires the preparation, all three distinct declared block jobs, the hosted
 collector and the valid coverage record. Missing or extra blocks, duplicates,
 unknown protocol values and incomplete artifacts never imply completion.
 
