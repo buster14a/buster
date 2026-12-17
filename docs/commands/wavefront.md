@@ -8,7 +8,7 @@ Standalone single-threaded Zen 5 AVX-512 C17 compiler engine (`src/buster/compil
 | --- | --- | --- |
 | `buster-wf-cc` | `tools/wavefront/wf_cc.c` | Lean static production `-c` driver (zero test/bench harness, zero `-lm`) |
 | `buster-wf` | `tools/wavefront/wf_driver.c` | Driver with `--test`, `--bench-warm`, `--bench-batch`, `--perf-stages`, `--census`, `--census-json`, `--record`, `--dump-baked-predefs` |
-| `wf_gates` | `tools/wavefront/wf_gates.c` | Single-command C gate runner (builds Release/static/ASan+UBSan, runs `--test`, tile invariance, c-testsuite 220/220, SQLite0/14, Lua 33u x 3 link orders, musl 1,336u + run set, RAD 5/5 + 8/8 official tests, ASan+UBSan sweep with the label check) |
+| `wf_gates` | `tools/wavefront/wf_gates.c` | Single-command C gate runner (builds Release/static/ASan+UBSan, runs `--test`, tile invariance, c-testsuite 220/220, SQLite0/14, Lua 33u x 3 link orders, musl 1,336u + run set, RAD 5/5 + 8/8 official tests, ASan+UBSan sweep with the label check, value fixtures included) |
 
 ## Build commands (Zen 5 / `benchpress`)
 
@@ -252,6 +252,13 @@ compiled them all.
     no definition, so the link fails if one is emitted. Two more are marked `used`, on the definition and on a
     separate declaration, and `check.sh` looks for both in the object where `nm` is installed. Verified at
     every tile target from 16 to 80.
+  - `wide.c` (#5310): constant byte offsets at and past the signed 32-bit limit, from a literal subscript
+    (pointer, stack array, global array, a pointer held in a frame slot or a global), pointer `+`/`-` a
+    constant, `+=`/`-=`, and a member offset after a subscript. The final displacement is computed at full
+    width; one that fits keeps its disp32 or imm32, and one that doesn't is formed with `movabs` and an add.
+    Element types stay below 512 MiB (type sizes are #5311). The functions form addresses that the harness
+    prints as differences from an unmapped base; three loads and a store each use one page mapped where the
+    wide displacement lands. The `san` gate also compiles every value fixture under ASan+UBSan.
 
   ```sh
   tests/wavefront/values/check.sh build/buster-wf-cc
