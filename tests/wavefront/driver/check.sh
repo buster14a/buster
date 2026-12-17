@@ -77,7 +77,7 @@ done
 # 2. Ignored options: the object is byte-identical. Values: clang's.
 "$cc" -c t.c -o base.o
 for opt in -O -O0 -O1 -O2 -O3 -Os -Oz -Og -g -g0 -g3 -ggdb -gdwarf-5 -Wall -Wextra -Werror -Wno-unused -Wl,--as-needed -w \
-           -pedantic -pipe -march=znver5 -mtune=generic -m64 -std=c17 -std=gnu17 -std=gnu18 -fno-strict-aliasing -fwrapv \
+           -pedantic -pipe -march=znver5 -mtune=generic -m64 -mcx16 -std=c17 -std=gnu17 -std=gnu18 -fno-strict-aliasing -fwrapv \
            -fno-omit-frame-pointer -fno-common -fsigned-char -fno-stack-protector -fPIE -fpie -fno-pic -fno-PIE \
            -fno-builtin -fno-builtin-memcpy -fno-asynchronous-unwind-tables -fdiagnostics-color=always \
            -fvisibility=default -x:c -xc; do

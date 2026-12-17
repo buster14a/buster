@@ -18,7 +18,7 @@ Both drivers read their gcc/clang options through `tools/wavefront/wf_cli.c` (`w
 | Class | Options | Behaviour |
 | --- | --- | --- |
 | Supported | `-c`, `-o FILE`/`-oFILE`, `-I`, `-D`, `-U`, `-include`, `-iquote`, `-isystem`, `-idirafter` (joined and separate), `-nostdinc`, `-pthread` (`_REENTRANT`), `-std=` C99, C11 and C17 values (`__STDC_VERSION__` and `__STRICT_ANSI__` as clang 23 sets them), `-ffreestanding`/`-fhosted` (`__STDC_HOSTED__`), `-x c`, `-MD`, `-MMD`, `-MF`, `-MT`, `-MQ`, `-MP` | As clang |
-| Ignored | `-O`, `-O0`..`-O3`, `-Os`, `-Oz`, `-Og`, `-g*`, `-W*` (but `-Wp,` and `-Wa,`), `-w`, `-pedantic`, `-pipe`, `-m64`, `-march=`, `-mtune=`, and the `-f` flags in `wf_cli_ignored_exact`/`wf_cli_ignored_prefix` | The object is byte-identical |
+| Ignored | `-O`, `-O0`..`-O3`, `-Os`, `-Oz`, `-Og`, `-g*`, `-W*` (but `-Wp,` and `-Wa,`), `-w`, `-pedantic`, `-pipe`, `-m64`, `-mcx16`, `-march=`, `-mtune=`, and the `-f` flags in `wf_cli_ignored_exact`/`wf_cli_ignored_prefix` | The object is byte-identical |
 | Rejected | everything else: `-E`, `-S`, `-M`, `-MM`, `-m32`, `-mx32`, `-funsigned-char`, `-fshort-enums`, `-fshort-wchar`, `-fpack-struct*`, `-fPIC`/`-fpic`, `-fcommon`, `-Ofast`, `-ansi`, `-std=c89`/`c23`, ... | Exit 1, a diagnostic naming the option, no object or depfile |
 
 An option that takes an operand (`-imacros`, `-isysroot`, `--sysroot`, `-iprefix`, `-iwithprefix`, `-Xclang`,

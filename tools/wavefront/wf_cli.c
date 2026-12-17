@@ -64,7 +64,8 @@ struct WfCli
 };
 
 // Options that leave this compiler's object byte-identical: optimization levels, debug information (the engine
-// writes none), warnings, and code-generation flags that ask for what the engine already emits (signed char, no
+// writes none), warnings, ISA selections the engine's code does not depend on (-m64, -mcx16, -march=, -mtune=; RAD's
+// gates pass -mcx16), and code-generation flags that ask for what the engine already emits (signed char, no
 // common symbols, no stack protector, objects that link into non-PIC and PIE executables: PC32, PLT32, 64, TPOFF32
 // and GOTTPOFF relocations only) or that only an optimizer would act on.
 static const char* const wf_cli_ignored_exact[] = {
@@ -83,6 +84,7 @@ static const char* const wf_cli_ignored_exact[] = {
     "-Oz",
     "-Og",
     "-m64",
+    "-mcx16",
     "-fno-strict-aliasing",
     "-fstrict-aliasing",
     "-fwrapv",
