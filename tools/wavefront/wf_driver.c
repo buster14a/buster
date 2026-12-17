@@ -3025,7 +3025,7 @@ int main(int argc, char** argv)
                                                         }
                                                         wf_cli_apply(cli, &eng);
                                                         const uint32_t in_count = cli->in_count;
-                                                        const char* const* const in_files = cli->in_files;
+                                                        char* const* const in_files = cli->in_files;
                                                         const char* const out_path = cli->out_path;
                                                         if (!wf_cli_check(cli))
                                                         {

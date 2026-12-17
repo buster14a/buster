@@ -18,7 +18,6 @@
 //
 // These run once per process over argv or once per unit over its header list: scalar code, off the compile path.
 
-#define BUSTER_WF_CLI_MAX_INPUTS 2048u
 #define BUSTER_WF_CLI_MAX_UNDEFS 64u
 #define BUSTER_WF_CLI_MAX_INCLUDES 16u
 #define BUSTER_WF_CLI_MAX_TARGETS 16u
@@ -32,28 +31,23 @@
 // clang breaks a depfile's lines before 75 columns; so does wf_cli_write_depfile.
 #define BUSTER_WF_CLI_DEP_COLUMNS 75u
 
+// The fields every compile touches come first, on one page; the lists after them are touched only when used.
+// The input files stay in argv: wf_cli_take moves each to the front of argv, at in_files[0..in_count).
 typedef struct WfCli WfCli;
 struct WfCli
 {
     const char* tool;
-    const char* in_files[BUSTER_WF_CLI_MAX_INPUTS];
+    char** in_files;
     uint32_t in_count;
+    uint32_t error_count;
     const char* out_path;
-    const char* dirs[BUSTER_WF_MAX_INC_DIRS];
-    uint8_t dir_kinds[BUSTER_WF_MAX_INC_DIRS];
-    uint32_t dir_count;
-    const char* defines[BUSTER_WF_MAX_CLI_DEFS];
-    uint32_t define_count;
-    const char* undefs[BUSTER_WF_CLI_MAX_UNDEFS];
-    uint32_t undef_count;
-    const char* includes[BUSTER_WF_CLI_MAX_INCLUDES];
-    uint32_t include_count;
     const char* std_define;
     const char* dep_path;
-    const char* dep_targets[BUSTER_WF_CLI_MAX_TARGETS];
-    bool dep_target_quoted[BUSTER_WF_CLI_MAX_TARGETS];
+    uint32_t dir_count;
+    uint32_t define_count;
+    uint32_t undef_count;
+    uint32_t include_count;
     uint32_t dep_target_count;
-    uint32_t error_count;
     bool nostdinc;
     bool strict_ansi;
     bool freestanding;
@@ -61,6 +55,13 @@ struct WfCli
     bool dep_write;
     bool dep_user_only;
     bool dep_phony;
+    uint8_t dir_kinds[BUSTER_WF_MAX_INC_DIRS];
+    bool dep_target_quoted[BUSTER_WF_CLI_MAX_TARGETS];
+    const char* dep_targets[BUSTER_WF_CLI_MAX_TARGETS];
+    const char* dirs[BUSTER_WF_MAX_INC_DIRS];
+    const char* undefs[BUSTER_WF_CLI_MAX_UNDEFS];
+    const char* includes[BUSTER_WF_CLI_MAX_INCLUDES];
+    const char* defines[BUSTER_WF_MAX_CLI_DEFS];
 };
 
 // Options that leave this compiler's object byte-identical: optimization levels, debug information (the engine
@@ -156,8 +157,8 @@ static const char* const wf_cli_ignored_prefix[] = {
     "-fno-builtin-",
 };
 
-// Rejected options that take an operand, joined or as the next argument. Checked before the supported ones, so
-// that -include-pch is not read as -include, nor -isystem-after as -isystem. A name ending in '=' takes its
+// Rejected options that take an operand, joined or as the next argument. Checked before the supported -i options, so
+// that -include-pch is not read as -include, nor -isystem-after as -isystem; none shares -c, -o, -I, -D or -U's prefix. A name ending in '=' takes its
 // operand joined only, and its name without the '=' takes the next argument.
 static const char* const wf_cli_operand_rejected[] = {
     "-include-pch",
@@ -215,18 +216,18 @@ static const WfCliStd wf_cli_stds[] = {
     { "gnu9x", "__STDC_VERSION__=199901L", false },
 };
 
-static void wf_cli_error(WfCli* cli, const char* what, const char* option)
+BUSTER_WF_COLD static void wf_cli_error(WfCli* cli, const char* what, const char* option)
 {
     fprintf(stderr, "%s: error: %s '%s'\n", cli->tool, what, option);
     cli->error_count += 1u;
 }
 
-static bool wf_cli_starts_with(const char* a, const char* prefix)
+BUSTER_WF_COLD static bool wf_cli_starts_with(const char* a, const char* prefix)
 {
     return strncmp(a, prefix, strlen(prefix)) == 0;
 }
 
-static bool wf_cli_in_list(const char* a, const char* const* list, uint32_t count, bool prefix)
+BUSTER_WF_COLD static bool wf_cli_in_list(const char* a, const char* const* list, uint32_t count, bool prefix)
 {
     bool found = false;
     for (uint32_t i = 0u; !found && i < count; i += 1u)
@@ -237,7 +238,7 @@ static bool wf_cli_in_list(const char* a, const char* const* list, uint32_t coun
 }
 
 // The operand of an option `name` that argv[*io_i] starts with: the rest of the argument, or the next argument.
-static const char* wf_cli_operand(WfCli* cli, int argc, char** argv, int* io_i, uint32_t name_len)
+BUSTER_WF_COLD static const char* wf_cli_operand(WfCli* cli, int argc, char** argv, int* io_i, uint32_t name_len)
 {
     const char* result = NULL;
     const char* const a = argv[*io_i];
@@ -257,7 +258,7 @@ static const char* wf_cli_operand(WfCli* cli, int argc, char** argv, int* io_i, 
     return result;
 }
 
-static void wf_cli_add_dir(WfCli* cli, const char* dir, uint8_t kind, const char* option)
+BUSTER_WF_COLD static void wf_cli_add_dir(WfCli* cli, const char* dir, uint8_t kind, const char* option)
 {
     if (dir != NULL)
     {
@@ -274,7 +275,7 @@ static void wf_cli_add_dir(WfCli* cli, const char* dir, uint8_t kind, const char
     }
 }
 
-static void wf_cli_add_dep_target(WfCli* cli, const char* target, bool quoted, const char* option)
+BUSTER_WF_COLD static void wf_cli_add_dep_target(WfCli* cli, const char* target, bool quoted, const char* option)
 {
     if (target != NULL)
     {
@@ -291,7 +292,7 @@ static void wf_cli_add_dep_target(WfCli* cli, const char* target, bool quoted, c
     }
 }
 
-static void wf_cli_std(WfCli* cli, const char* a)
+BUSTER_WF_COLD static void wf_cli_std(WfCli* cli, const char* a)
 {
     const char* const value = a + 5;
     bool found = false;
@@ -311,21 +312,21 @@ static void wf_cli_std(WfCli* cli, const char* a)
 }
 
 // Whether -D's operand `def` (NAME, NAME=VALUE or NAME(PARAMS)=VALUE) names `name`.
-static bool wf_cli_define_names(const char* def, const char* name)
+BUSTER_WF_COLD static bool wf_cli_define_names(const char* def, const char* name)
 {
     const size_t len = strlen(name);
     return strncmp(def, name, len) == 0 && (def[len] == '\0' || def[len] == '=' || def[len] == '(');
 }
 
 // Removes entry `at` from a list of `count` strings, keeping the others in order.
-static uint32_t wf_cli_list_remove(const char** list, uint32_t count, uint32_t at)
+BUSTER_WF_COLD static uint32_t wf_cli_list_remove(const char** list, uint32_t count, uint32_t at)
 {
     for (uint32_t i = at; i + 1u < count; i += 1u) list[i] = list[i + 1u];
     return count - 1u;
 }
 
 // A rejected option with an operand: report it and consume the operand.
-static bool wf_cli_take_rejected_operand(WfCli* cli, int argc, char** argv, int* io_i)
+BUSTER_WF_COLD static bool wf_cli_take_rejected_operand(WfCli* cli, int argc, char** argv, int* io_i)
 {
     bool found = false;
     const char* const a = argv[*io_i];
@@ -359,64 +360,26 @@ static bool wf_cli_take_rejected_operand(WfCli* cli, int argc, char** argv, int*
 }
 
 // Reads argv[*io_i], which no driver-specific option matched, and leaves *io_i on its last argument.
-static void wf_cli_take(WfCli* cli, int argc, char** argv, int* io_i)
+BUSTER_WF_COLD static void wf_cli_take(WfCli* cli, int argc, char** argv, int* io_i)
 {
-    const char* const a = argv[*io_i];
+    char* const a = argv[*io_i];
     if (a[0] != '-')
     {
-        if (cli->in_count < BUSTER_WF_CLI_MAX_INPUTS)
-        {
-            cli->in_files[cli->in_count] = a;
-            cli->in_count += 1u;
-        }
-        else
-        {
-            wf_cli_error(cli, "too many input files (2048 at most), at", a);
-        }
+        // Each input moves to argv[1 + in_count], which is at or before *io_i, so no argument still to be read is
+        // overwritten.
+        cli->in_files = argv + 1;
+        cli->in_files[cli->in_count] = a;
+        cli->in_count += 1u;
     }
     else if (a[1] == '\0')
     {
         wf_cli_error(cli, "unsupported input (standard input)", a);
     }
-    else if (wf_cli_in_list(a, wf_cli_ignored_exact, (uint32_t)(sizeof(wf_cli_ignored_exact) / sizeof(wf_cli_ignored_exact[0])), false))
+    else if (a[1] == 'c' && a[2] == '\0')
     {
-        // Ignored: the object does not depend on it.
+        // -c: every compile has it.
     }
-    else if (strcmp(a, "-pthread") == 0)
-    {
-        cli->pthread = true;
-    }
-    else if (strcmp(a, "-nostdinc") == 0)
-    {
-        cli->nostdinc = true;
-    }
-    else if (strcmp(a, "-ffreestanding") == 0 || strcmp(a, "-fhosted") == 0)
-    {
-        cli->freestanding = a[2] == 'f';
-    }
-    else if (strcmp(a, "-MD") == 0 || strcmp(a, "-MMD") == 0)
-    {
-        cli->dep_write = true;
-        cli->dep_user_only = a[2] == 'M';
-    }
-    else if (strcmp(a, "-MP") == 0)
-    {
-        cli->dep_phony = true;
-    }
-    else if (wf_cli_take_rejected_operand(cli, argc, argv, io_i))
-    {
-        // Reported, operand consumed.
-    }
-    else if (wf_cli_starts_with(a, "-MF"))
-    {
-        const char* const path = wf_cli_operand(cli, argc, argv, io_i, 3u);
-        if (path != NULL) cli->dep_path = path;
-    }
-    else if (wf_cli_starts_with(a, "-MT") || wf_cli_starts_with(a, "-MQ"))
-    {
-        wf_cli_add_dep_target(cli, wf_cli_operand(cli, argc, argv, io_i, 3u), a[2] == 'Q', a);
-    }
-    else if (wf_cli_starts_with(a, "-o"))
+    else if (a[1] == 'o')
     {
         const char* const path = wf_cli_operand(cli, argc, argv, io_i, 2u);
         if (path != NULL) cli->out_path = path;
@@ -428,34 +391,6 @@ static void wf_cli_take(WfCli* cli, int argc, char** argv, int* io_i)
     else if (wf_cli_starts_with(a, "-I"))
     {
         wf_cli_add_dir(cli, wf_cli_operand(cli, argc, argv, io_i, 2u), BUSTER_WF_CLI_DIR_ANGLE, a);
-    }
-    else if (wf_cli_starts_with(a, "-iquote"))
-    {
-        wf_cli_add_dir(cli, wf_cli_operand(cli, argc, argv, io_i, 7u), BUSTER_WF_CLI_DIR_QUOTE, a);
-    }
-    else if (wf_cli_starts_with(a, "-isystem"))
-    {
-        wf_cli_add_dir(cli, wf_cli_operand(cli, argc, argv, io_i, 8u), BUSTER_WF_CLI_DIR_SYSTEM, a);
-    }
-    else if (wf_cli_starts_with(a, "-idirafter"))
-    {
-        wf_cli_add_dir(cli, wf_cli_operand(cli, argc, argv, io_i, 10u), BUSTER_WF_CLI_DIR_AFTER, a);
-    }
-    else if (wf_cli_starts_with(a, "-include"))
-    {
-        const char* const file = wf_cli_operand(cli, argc, argv, io_i, 8u);
-        if (file != NULL)
-        {
-            if (cli->include_count < BUSTER_WF_CLI_MAX_INCLUDES)
-            {
-                cli->includes[cli->include_count] = file;
-                cli->include_count += 1u;
-            }
-            else
-            {
-                wf_cli_error(cli, "too many -include files (16 at most), at", a);
-            }
-        }
     }
     else if (wf_cli_starts_with(a, "-D"))
     {
@@ -500,6 +435,72 @@ static void wf_cli_take(WfCli* cli, int argc, char** argv, int* io_i)
             }
         }
     }
+    else if (wf_cli_in_list(a, wf_cli_ignored_exact, (uint32_t)(sizeof(wf_cli_ignored_exact) / sizeof(wf_cli_ignored_exact[0])), false))
+    {
+        // Ignored: the object does not depend on it.
+    }
+    else if (strcmp(a, "-pthread") == 0)
+    {
+        cli->pthread = true;
+    }
+    else if (strcmp(a, "-nostdinc") == 0)
+    {
+        cli->nostdinc = true;
+    }
+    else if (strcmp(a, "-ffreestanding") == 0 || strcmp(a, "-fhosted") == 0)
+    {
+        cli->freestanding = a[2] == 'f';
+    }
+    else if (strcmp(a, "-MD") == 0 || strcmp(a, "-MMD") == 0)
+    {
+        cli->dep_write = true;
+        cli->dep_user_only = a[2] == 'M';
+    }
+    else if (strcmp(a, "-MP") == 0)
+    {
+        cli->dep_phony = true;
+    }
+    else if (wf_cli_take_rejected_operand(cli, argc, argv, io_i))
+    {
+        // Reported, operand consumed.
+    }
+    else if (wf_cli_starts_with(a, "-MF"))
+    {
+        const char* const path = wf_cli_operand(cli, argc, argv, io_i, 3u);
+        if (path != NULL) cli->dep_path = path;
+    }
+    else if (wf_cli_starts_with(a, "-MT") || wf_cli_starts_with(a, "-MQ"))
+    {
+        wf_cli_add_dep_target(cli, wf_cli_operand(cli, argc, argv, io_i, 3u), a[2] == 'Q', a);
+    }
+    else if (wf_cli_starts_with(a, "-iquote"))
+    {
+        wf_cli_add_dir(cli, wf_cli_operand(cli, argc, argv, io_i, 7u), BUSTER_WF_CLI_DIR_QUOTE, a);
+    }
+    else if (wf_cli_starts_with(a, "-isystem"))
+    {
+        wf_cli_add_dir(cli, wf_cli_operand(cli, argc, argv, io_i, 8u), BUSTER_WF_CLI_DIR_SYSTEM, a);
+    }
+    else if (wf_cli_starts_with(a, "-idirafter"))
+    {
+        wf_cli_add_dir(cli, wf_cli_operand(cli, argc, argv, io_i, 10u), BUSTER_WF_CLI_DIR_AFTER, a);
+    }
+    else if (wf_cli_starts_with(a, "-include"))
+    {
+        const char* const file = wf_cli_operand(cli, argc, argv, io_i, 8u);
+        if (file != NULL)
+        {
+            if (cli->include_count < BUSTER_WF_CLI_MAX_INCLUDES)
+            {
+                cli->includes[cli->include_count] = file;
+                cli->include_count += 1u;
+            }
+            else
+            {
+                wf_cli_error(cli, "too many -include files (16 at most), at", a);
+            }
+        }
+    }
     else if (wf_cli_starts_with(a, "-x"))
     {
         const char* const language = wf_cli_operand(cli, argc, argv, io_i, 2u);
@@ -528,7 +529,7 @@ static void wf_cli_take(WfCli* cli, int argc, char** argv, int* io_i)
 }
 
 // After the whole command line: the checks that need every option. True when the drivers may compile.
-static bool wf_cli_check(WfCli* cli)
+BUSTER_WF_COLD static bool wf_cli_check(WfCli* cli)
 {
     if (cli->error_count == 0u)
     {
@@ -552,7 +553,7 @@ static bool wf_cli_check(WfCli* cli)
 }
 
 // Copies the options into an initialised engine, after the driver has set hdr_cache_enabled.
-static void wf_cli_apply(const WfCli* cli, WfEngine* eng)
+BUSTER_WF_COLD static void wf_cli_apply(const WfCli* cli, WfEngine* eng)
 {
     eng->pp_nostdinc = cli->nostdinc;
     eng->pp_strict_ansi = cli->strict_ansi;
@@ -622,7 +623,7 @@ struct WfCliDepWriter
 
 static WfCliDepWriter wf_cli_dep_writer;
 
-static void wf_cli_dep_flush(WfCliDepWriter* w)
+BUSTER_WF_COLD static void wf_cli_dep_flush(WfCliDepWriter* w)
 {
     uint32_t at = 0u;
     while (w->ok && at < w->used)
@@ -640,21 +641,21 @@ static void wf_cli_dep_flush(WfCliDepWriter* w)
     w->used = 0u;
 }
 
-static void wf_cli_dep_byte(WfCliDepWriter* w, char c)
+BUSTER_WF_COLD static void wf_cli_dep_byte(WfCliDepWriter* w, char c)
 {
     if (w->used == (uint32_t)sizeof(w->buf)) wf_cli_dep_flush(w);
     w->buf[w->used] = c;
     w->used += 1u;
 }
 
-static void wf_cli_dep_text(WfCliDepWriter* w, const char* s, uint32_t len)
+BUSTER_WF_COLD static void wf_cli_dep_text(WfCliDepWriter* w, const char* s, uint32_t len)
 {
     for (uint32_t i = 0u; i < len; i += 1u) wf_cli_dep_byte(w, s[i]);
 }
 
 // A name as make reads it, as clang writes it: '$' doubled, '#' and blanks behind a backslash, and the backslashes
 // before a blank doubled. Returns the length written.
-static uint32_t wf_cli_dep_escaped(WfCliDepWriter* w, const char* s, uint32_t len)
+BUSTER_WF_COLD static uint32_t wf_cli_dep_escaped(WfCliDepWriter* w, const char* s, uint32_t len)
 {
     uint32_t written = 0u;
     for (uint32_t i = 0u; i < len; i += 1u)
@@ -687,7 +688,7 @@ static uint32_t wf_cli_dep_escaped(WfCliDepWriter* w, const char* s, uint32_t le
 }
 
 // The depfile of a unit whose object is obj_path: -MF's, or the object's path with its suffix replaced by .d.
-static void wf_cli_dep_path(const WfCli* cli, const char* obj_path, char* out, uint32_t cap)
+BUSTER_WF_COLD static void wf_cli_dep_path(const WfCli* cli, const char* obj_path, char* out, uint32_t cap)
 {
     if (cli->dep_path != NULL)
     {
@@ -706,7 +707,7 @@ static void wf_cli_dep_path(const WfCli* cli, const char* obj_path, char* out, u
 
 // Whether a header the unit entered counts as a system header for -MMD: found in a system directory (from
 // -isystem on), or, when it was found next to the file that included it or by an absolute name, lying in one.
-static bool wf_cli_dep_is_system(const WfEngine* eng, const WfHdrCacheEntry* ce, const char* path)
+BUSTER_WF_COLD static bool wf_cli_dep_is_system(const WfEngine* eng, const WfHdrCacheEntry* ce, const char* path)
 {
     bool result = false;
     if (eng->pp_sys_dirs_inited)
@@ -729,7 +730,7 @@ static bool wf_cli_dep_is_system(const WfEngine* eng, const WfHdrCacheEntry* ce,
 }
 
 // Removes the depfile of a unit that failed, so that no stale rule survives it (as gcc and clang do).
-static void wf_cli_remove_depfile(const WfCli* cli, const char* obj_path)
+BUSTER_WF_COLD static void wf_cli_remove_depfile(const WfCli* cli, const char* obj_path)
 {
     if (cli->dep_write)
     {
@@ -744,7 +745,7 @@ static void wf_cli_remove_depfile(const WfCli* cli, const char* obj_path)
 // entry). -MMD leaves out system headers; -MP adds a phony rule for each header. hdr_cache holds every file the unit
 // entered, including those the preamble pool restored, since dep_track keeps header replay off. The rule goes to a
 // temporary file that is renamed over the depfile, so a reader never sees part of one. True when it was written.
-static bool wf_cli_write_depfile(const WfCli* cli, const WfEngine* eng, const char* in_file, const char* obj_path)
+BUSTER_WF_COLD static bool wf_cli_write_depfile(const WfCli* cli, const WfEngine* eng, const char* in_file, const char* obj_path)
 {
     bool result = false;
     char path[1024];
