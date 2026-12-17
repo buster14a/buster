@@ -668,54 +668,85 @@ BUSTER_WF_COLD static void wf_cli_dep_flush(WfCliDepWriter* w)
     w->used = 0u;
 }
 
-BUSTER_WF_COLD static void wf_cli_dep_byte(WfCliDepWriter* w, char c)
+// Makes room for n more bytes (n at most the buffer's size).
+static inline void wf_cli_dep_reserve(WfCliDepWriter* w, uint32_t n)
 {
-    if (w->used == (uint32_t)sizeof(w->buf))
+    if (w->used + n > (uint32_t)sizeof(w->buf))
     {
         wf_cli_dep_flush(w);
     }
+}
+
+BUSTER_WF_COLD static void wf_cli_dep_byte(WfCliDepWriter* w, char c)
+{
+    wf_cli_dep_reserve(w, 1u);
     w->buf[w->used] = c;
     w->used += 1u;
 }
 
+// Text written as it is, in 64-byte pieces.
 BUSTER_WF_COLD static void wf_cli_dep_text(WfCliDepWriter* w, const char* s, uint32_t len)
 {
-    for (uint32_t i = 0u; i < len; i += 1u)
+    for (uint32_t i = 0u; i < len; i += 64u)
     {
-        wf_cli_dep_byte(w, s[i]);
+        const uint32_t n = len - i < 64u ? len - i : 64u;
+        wf_cli_dep_reserve(w, 64u);
+        memcpy(w->buf + w->used, s + i, n);
+        w->used += n;
     }
 }
 
 // A name as make reads it, as clang writes it: '$' doubled, '#' and blanks behind a backslash, and the backslashes
-// before a blank doubled. Returns the length written.
+// before a blank doubled. Returns the length written. Each 64 bytes are one masked load and four compares; a piece
+// without such a byte is one masked store, and one with them goes byte by byte.
 BUSTER_WF_COLD static uint32_t wf_cli_dep_escaped(WfCliDepWriter* w, const char* s, uint32_t len)
 {
     uint32_t written = 0u;
-    for (uint32_t i = 0u; i < len; i += 1u)
+    for (uint32_t i = 0u; i < len; i += 64u)
     {
-        const char c = s[i];
-        if (c == ' ' || c == '\t')
+        const uint32_t n = len - i < 64u ? len - i : 64u;
+        const __mmask64 m = n == 64u ? ~(__mmask64)0 : (((__mmask64)1 << n) - 1u);
+        const __m512i v = _mm512_maskz_loadu_epi8(m, s + i);
+        const __mmask64 special = (_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(' ')) |
+                                   _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\t')) |
+                                   _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('#')) |
+                                   _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('$'))) & m;
+        if (special == 0u)
         {
-            for (uint32_t j = i; j > 0u && s[j - 1u] == '\\'; j -= 1u)
+            wf_cli_dep_reserve(w, 64u);
+            _mm512_mask_storeu_epi8(w->buf + w->used, m, v);
+            w->used += n;
+            written += n;
+        }
+        else
+        {
+            for (uint32_t k = i; k < i + n; k += 1u)
             {
-                wf_cli_dep_byte(w, '\\');
+                const char c = s[k];
+                if (c == ' ' || c == '\t')
+                {
+                    for (uint32_t j = k; j > 0u && s[j - 1u] == '\\'; j -= 1u)
+                    {
+                        wf_cli_dep_byte(w, '\\');
+                        written += 1u;
+                    }
+                    wf_cli_dep_byte(w, '\\');
+                    written += 1u;
+                }
+                else if (c == '#')
+                {
+                    wf_cli_dep_byte(w, '\\');
+                    written += 1u;
+                }
+                else if (c == '$')
+                {
+                    wf_cli_dep_byte(w, '$');
+                    written += 1u;
+                }
+                wf_cli_dep_byte(w, c);
                 written += 1u;
             }
-            wf_cli_dep_byte(w, '\\');
-            written += 1u;
         }
-        else if (c == '#')
-        {
-            wf_cli_dep_byte(w, '\\');
-            written += 1u;
-        }
-        else if (c == '$')
-        {
-            wf_cli_dep_byte(w, '$');
-            written += 1u;
-        }
-        wf_cli_dep_byte(w, c);
-        written += 1u;
     }
     return written;
 }
@@ -744,15 +775,15 @@ BUSTER_WF_COLD static void wf_cli_dep_path(const WfCli* cli, const char* obj_pat
     }
 }
 
-// Entry fi of a unit's depfile list: 0 is the main file, 1 to hdr_cache_count the files it entered, and the rest the
-// files it lists unentered (dep_extra). Sets the path's length and whether -MMD leaves it out.
-BUSTER_WF_COLD static const char* wf_cli_dep_entry(const WfEngine* eng, const char* in_file, uint32_t fi, uint32_t* out_len, bool* out_sys)
+// Entry fi of a unit's depfile list: 0 is the main file (in_len bytes), 1 to hdr_cache_count the files it entered,
+// and the rest the files it lists unentered (dep_extra). Sets the path's length and whether -MMD leaves it out.
+static inline const char* wf_cli_dep_entry(const WfEngine* eng, const char* in_file, uint32_t in_len, uint32_t fi, uint32_t* out_len, bool* out_sys)
 {
     const char* result;
     if (fi == 0u)
     {
         result = in_file;
-        *out_len = (uint32_t)strlen(in_file);
+        *out_len = in_len;
         *out_sys = false;
     }
     else if (fi <= eng->hdr_cache_count)
@@ -772,20 +803,88 @@ BUSTER_WF_COLD static const char* wf_cli_dep_entry(const WfEngine* eng, const ch
     return result;
 }
 
-// Whether entry fi repeats an earlier one: the main file among the entered files, or any earlier one for an unentered
-// file. hdr_cache holds each file once, so only those two cases compare paths.
-BUSTER_WF_COLD static bool wf_cli_dep_repeats(const WfEngine* eng, const char* in_file, uint32_t fi, const char* fp, uint32_t flen)
+#define BUSTER_WF_CLI_DEP_ENTRIES (1u + BUSTER_WF_MAX_HDR_CACHE + BUSTER_WF_MAX_DEP_EXTRA)
+#define BUSTER_WF_CLI_DEP_SLOTS 16384u
+_Static_assert(BUSTER_WF_CLI_DEP_SLOTS >= 2u * BUSTER_WF_CLI_DEP_ENTRIES, "the depfile path set stays at most half full");
+
+// The entries a depfile lists (a bit each) and the path set that finds repeats: slots hold (entry + 1) for the
+// generation that wrote them, one generation a depfile.
+typedef struct WfCliDepSet WfCliDepSet;
+struct WfCliDepSet
 {
-    bool found = false;
-    const uint32_t last = fi <= eng->hdr_cache_count ? 1u : fi;
-    for (uint32_t pi = 0u; !found && fi != 0u && pi < last; pi += 1u)
+    uint32_t gen;
+    uint32_t slot_gen[BUSTER_WF_CLI_DEP_SLOTS];
+    uint32_t slot_entry[BUSTER_WF_CLI_DEP_SLOTS];
+    uint64_t listed[(BUSTER_WF_CLI_DEP_ENTRIES + 63u) / 64u];
+};
+
+static WfCliDepSet wf_cli_dep_set;
+
+// A path's hash: CRC32-C over its 8-byte words, the last one zero-filled.
+static inline uint32_t wf_cli_dep_hash(const char* p, uint32_t len)
+{
+    uint64_t h = len;
+    uint32_t i = 0u;
+    for (; i + 8u <= len; i += 8u)
     {
-        uint32_t plen = 0u;
-        bool psys = false;
-        const char* const pp = wf_cli_dep_entry(eng, in_file, pi, &plen, &psys);
-        found = plen == flen && memcmp(pp, fp, flen) == 0;
+        uint64_t word;
+        memcpy(&word, p + i, 8u);
+        h = _mm_crc32_u64(h, word);
     }
-    return found;
+    if (i < len)
+    {
+        uint64_t word = 0u;
+        memcpy(&word, p + i, len - i);
+        h = _mm_crc32_u64(h, word);
+    }
+    return (uint32_t)h;
+}
+
+// Marks the entries the depfile lists: each path once, at its first entry (the main file can recur among the entered
+// files, and an unentered file among any), and no system header under -MMD. Returns how many it marked.
+BUSTER_WF_COLD static uint32_t wf_cli_dep_mark_listed(const WfCli* cli, const WfEngine* eng, const char* in_file, uint32_t in_len, uint32_t entry_count)
+{
+    WfCliDepSet* const set = &wf_cli_dep_set;
+    set->gen += 1u;
+    if (set->gen == 0u)
+    {
+        memset(set->slot_gen, 0, sizeof(set->slot_gen));
+        set->gen = 1u;
+    }
+    memset(set->listed, 0, ((size_t)entry_count + 63u) / 64u * sizeof(uint64_t));
+    uint32_t marked = 0u;
+    for (uint32_t fi = 0u; fi < entry_count; fi += 1u)
+    {
+        uint32_t flen = 0u;
+        bool sys = false;
+        const char* const fp = wf_cli_dep_entry(eng, in_file, in_len, fi, &flen, &sys);
+        uint32_t slot = wf_cli_dep_hash(fp, flen) & (BUSTER_WF_CLI_DEP_SLOTS - 1u);
+        bool repeat = false;
+        bool placed = false;
+        while (!repeat && !placed)
+        {
+            if (set->slot_gen[slot] != set->gen)
+            {
+                set->slot_gen[slot] = set->gen;
+                set->slot_entry[slot] = fi + 1u;
+                placed = true;
+            }
+            else
+            {
+                uint32_t plen = 0u;
+                bool psys = false;
+                const char* const pp = wf_cli_dep_entry(eng, in_file, in_len, set->slot_entry[slot] - 1u, &plen, &psys);
+                repeat = plen == flen && memcmp(pp, fp, flen) == 0;
+                slot = (slot + 1u) & (BUSTER_WF_CLI_DEP_SLOTS - 1u);
+            }
+        }
+        if (!repeat && !(cli->dep_user_only && sys))
+        {
+            set->listed[fi >> 6] |= UINT64_C(1) << (fi & 63u);
+            marked += 1u;
+        }
+    }
+    return marked;
 }
 
 // Removes the depfile of a unit that failed, so that no stale rule survives it (as gcc and clang do).
@@ -867,14 +966,17 @@ BUSTER_WF_COLD static bool wf_cli_write_depfile(const WfCli* cli, const WfEngine
         columns += 1u;
         // The main file, the files the unit entered, then those it lists unentered (wf_cli_dep_entry), each once.
         const uint32_t entry_count = 1u + eng->hdr_cache_count + eng->dep_extra_count;
-        for (uint32_t pass = 0u; pass < 2u; pass += 1u)
+        const uint32_t in_len = (uint32_t)strlen(in_file);
+        (void)wf_cli_dep_mark_listed(cli, eng, in_file, in_len, entry_count);
+        const uint32_t pass_count = cli->dep_phony ? 2u : 1u;
+        for (uint32_t pass = 0u; pass < pass_count; pass += 1u)
         {
             for (uint32_t fi = 0u; fi < entry_count; fi += 1u)
             {
                 uint32_t flen = 0u;
                 bool sys = false;
-                const char* const fp = wf_cli_dep_entry(eng, in_file, fi, &flen, &sys);
-                const bool listed = !(cli->dep_user_only && sys) && !wf_cli_dep_repeats(eng, in_file, fi, fp, flen);
+                const char* const fp = wf_cli_dep_entry(eng, in_file, in_len, fi, &flen, &sys);
+                const bool listed = ((wf_cli_dep_set.listed[fi >> 6] >> (fi & 63u)) & 1u) != 0u;
                 if (listed && pass == 0u)
                 {
                     if (columns + flen + 3u > BUSTER_WF_CLI_DEP_COLUMNS)
