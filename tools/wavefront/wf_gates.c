@@ -1880,7 +1880,38 @@ static bool wf_gate_san(const WfGateCfg* cfg)
                         }
                         if (!done)
                         {
-                            printf("  [san] ASan+UBSan and the label check clean across --test, SQLite14, Lua 33u, RAD raddbg_main, musl 1,336u, c-testsuite 220u\n");
+                            // 9g. The value fixtures under ASan+UBSan: wide.c's constant offsets past 32 bits (#5310).
+                            char vdir[PATH_MAX];
+                            snprintf(vdir, sizeof(vdir), "%s/tests/wavefront/values", cfg->repo);
+                            static const char* const vunits[] = { "literals", "cond", "holes", "tiles", "dense", "pp_tmpl", "two_phase", "unity", "wide" };
+                            char* vfiles[sizeof(vunits) / sizeof(vunits[0])];
+                            char* av[sizeof(vunits) / sizeof(vunits[0]) + 8u];
+                            uint32_t k = 0u;
+                            av[k++] = (char*)cfg->wf_san_bin;
+                            av[k++] = "-w";
+                            av[k++] = "--no-write";
+                            av[k++] = "-c";
+                            for (uint32_t i = 0u; i < sizeof(vunits) / sizeof(vunits[0]); i += 1u)
+                            {
+                                char full[PATH_MAX + 64];
+                                snprintf(full, sizeof(full), "%s/%s.c", vdir, vunits[i]);
+                                vfiles[i] = strdup(full);
+                                av[k++] = vfiles[i];
+                            }
+                            av[k] = NULL;
+                            const int rc = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, san_env, 2u, 120u);
+                            for (uint32_t i = 0u; i < sizeof(vunits) / sizeof(vunits[0]); i += 1u) free(vfiles[i]);
+                            if (rc != 0)
+                            {
+                                fprintf(stderr, "[san] FAIL: value fixtures under ASan+UBSan:\n");
+                                wf_print_file_tail(log, 4096u);
+                                result = false;
+                                done = true;
+                            }
+                        }
+                        if (!done)
+                        {
+                            printf("  [san] ASan+UBSan and the label check clean across --test, SQLite14, Lua 33u, RAD raddbg_main, musl 1,336u, c-testsuite 220u, value fixtures 9u\n");
                             result = true;
                         }
                     }
