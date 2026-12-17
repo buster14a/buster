@@ -263,9 +263,24 @@ compiled them all.
     (pointer, stack array, global array, a pointer held in a frame slot or a global), pointer `+`/`-` a
     constant, `+=`/`-=`, and a member offset after a subscript. The final displacement is computed at full
     width; one that fits keeps its disp32 or imm32, and one that doesn't is formed with `movabs` and an add.
+    A subscript also takes that form when `disp + stride` doesn't fit, so a member offset after it never
+    carries the postfix loop's 32-bit `.` add past the limit and the hot loop needs no check.
     Element types stay below 512 MiB (type sizes are #5311). The functions form addresses that the harness
     prints as differences from an unmapped base; three loads and a store each use one page mapped where the
     wide displacement lands. The `san` gate also compiles every value fixture under ASan+UBSan.
+  - `zero_fill.c` (#5315): local stack-slot zero-fill, including a 64 MiB zero-initialized local array (run on a
+    72 MiB pthread stack after dirtying the stack), 512-byte `rep stosq` threshold boundaries (`503..520` B),
+    partial and designated initializers, string-array and struct-array initializers, and deep expressions
+    preserving live `wf_sreg[]` registers across large compound literals and GNU statement-expressions.
+    Verified against clang and at every tile target from 16 to 80.
+  - `counter_if.c`: `__COUNTER__` read by `#if` and `#elif`
+    ([#5317](https://github.com/buster14a/buster/issues/5317)), directly and through object-like and
+    function-like macros, with text uses before, between and after; `#elif` after a false `#if`, in skipped
+    `#if 0` and `#ifdef` groups and in a chain; two such conditionals in one function body; 300 declarations
+    between a text use and the directive. Verified at every tile target from 16 to 80. The lexer evaluates a
+    directive before the tile text lexed ahead of it is expanded, so a directive that reads the counter while
+    such text waits undoes its read and stops the lex at its `#`, as `#define` does (`wf_pp_eval_if_cold`);
+    an `#elif` found while skipping is evaluated when the next lex starts (`wf_lex_resume_elif_cold`).
 
   ```sh
   tests/wavefront/values/check.sh build/buster-wf-cc
@@ -282,7 +297,7 @@ compiled them all.
   ```sh
   ./build/buster-wf --census --census-json /dev/shm/census.json --record /dev/shm/trace.wfr --no-write -c [flags...] input.c ...
   ```
-  Counts all nine M0 categories (statements by kind/length and `<= 64`-token slice coverage, records by operator/form/type class and cold rate, calls by arity and argument forms, member accesses and offsets/bit-fields, macro stops by plan kind, directive lines and skipped groups, file-scope declarations vs used symbols, locals/shadows per function, body tokens, and C17/GNU idioms) and writes a binary `WFR1` recording for M1 kernel prototyping in `tools/wavefront/wf_kernels.c`.
+  Counts all nine M0 categories (statements by kind/length and `<= 64`-token slice coverage, records by operator/form/type class and cold rate, calls by arity and argument forms, member accesses and offsets/bit-fields, macro stops by plan kind, directive lines and skipped groups, file-scope declarations vs used symbols, locals/shadows per function, body tokens, and C17/GNU idioms) and writes a binary `WFR1` recording, which the M1 kernel prototypes read (`wf_kernels.c`, deleted in #5358; [their record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-m1-2026-12-12) pins the commits that hold it).
 
 ## Timing and code placement (`wf_bench`, `wf_pad.c`)
 
