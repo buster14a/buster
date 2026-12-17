@@ -186,11 +186,11 @@ compiled them all.
   | `raddbg_server_main.c` | 1,039 to 462 | 846,928 to 603,686 | 39.18 to 37.66 (-3.9%) | -7.5% |
   | `raddbg_main.c` | 3,477 to 2,515 | 6,659,483 to 5,803,140 | 188.08 to 186.89 (-0.6%) | -2.5% |
 
-  Paired wall time (`wf_bench --pair`, three placements): `radbin_main.c` 0.904 to 0.907 of the base's,
-  `lnk.c` 0.926 to 0.934, `raddbg_main.c` 0.986 to 0.994. `raddbg_main.c` keeps 1.72 million tokens back and
-  lowers 81% of them at its end, so the store's round trip (8.6 MB written, read back from memory, and 3.0
-  million kernel cycles to map it) takes most of what its 962 unlowered functions save; `radbin_main.c` lowers
-  59% of the 0.65 million it keeps.
+  Paired wall time (`wf_bench --pair`'s per-round median before #5266, three placements): `radbin_main.c` 0.904 to
+  0.907 of the base's, `lnk.c` 0.926 to 0.934, `raddbg_main.c` 0.986 to 0.994. `raddbg_main.c` keeps 1.72 million
+  tokens back and lowers 81% of them at its end, so the store's round trip (8.6 MB written, read back from memory,
+  and 3.0 million kernel cycles to map it) takes most of what its 962 unlowered functions save; `radbin_main.c`
+  lowers 59% of the 0.65 million it keeps.
 - **Other corpora compile to the same objects** (1,651 of 1,657 compared objects are byte-identical; the five RAD
   units and the new fixture differ). They retire 0.05% to 0.25% more instructions (the scan of the unit's first
   64 KiB and the queue's test). `sqlite3.c`, `shell.c` and a Lua unit alone measured within 0.2%; Lua's and musl's
@@ -278,11 +278,25 @@ compiled them all.
     (default 2%). On the 9700X the sibling of CPU 2 is offline, and it says so.
   - The untimed warm-up run is printed as `first`. `--raw FILE` keeps every sample in run order.
   - `--perf-reps K` reads `perf stat -j` by key and rejects a running share that is not finite, is
-    above 100 or under 99.5%, and any zero event runtime. `--self-test` checks the reader (7 cases).
+    above 100 or under 99.5%, and any zero event runtime. `--self-test` checks the reader (7 cases)
+    and `--pair`'s split by state (2 cases).
   - `--perproc-list FILE` times one command a line; with `--perf-reps` the whole list is counted
     through `--run-list-once`.
-  - `--pair -- LABEL cmd... ::: LABEL cmd...` interleaves builds round by round, starting each
-    round one slot later, and prints per-round ratios against the first.
+  - `--pair -- LABEL cmd... ::: LABEL cmd...` interleaves builds round by round. A fresh process runs
+    faster after a run of its own binary than after another arm's: in #5212's receipts the base by
+    0.8% to 5.5%, the candidate by 0.2% to 3.1% (#5266). So each round runs every arm twice in a row,
+    in the order given (`--repeat N`, 1 to 4, default 2): an arm's first run follows another arm, its
+    second follows itself (`--repeat 1` times the after-other state alone, at half the cost). After
+    one untimed `first` run of each arm, round 0 is warm-up (printed as `warmup`, not counted);
+    `--reps N` counts the rounds after it. Every sample line carries the arm that ran before it
+    (`prev=`) and its state (`state=self` or `state=other`).
+  - The summary gives each arm's median after itself and after another arm, with quartiles and
+    counts, and each arm's ratio to the first arm's median in both states. **A gate uses the
+    after-itself ratio**, the state a build is in: it starts the same compiler again and again. The
+    after-other ratio is printed beside it. `--pair` before #5266 printed the median of per-round
+    ratios; with two arms its rounds alternated between the two states and the median landed on round
+    0, so #5212's cells read up to 3 points off its after-itself ratios. `--self-test` checks that
+    pattern.
 
   ```sh
   build/wf_bench --reps 31 --bytes 9507037 --raw pair.raw --pair -- base build/a/buster-wf-cc -c -w -Idir dir/sqlite3.c -o /dev/shm/a.o ::: head build/b/buster-wf-cc -c -w -Idir dir/sqlite3.c -o /dev/shm/b.o
