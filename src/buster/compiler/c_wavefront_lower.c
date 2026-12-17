@@ -7982,17 +7982,14 @@ static WfVal wf_expr_postfix_rare_cold(WfEngine* eng, WfVal vtop, uint32_t p, ui
     const uint8_t sreg_v = wf_sreg[rb + vsp];
     const uint8_t pk = tile->kind[p];
 
-    // `.` comes here from the postfix loop only when its member offset carries the displacement past 32 bits (#5310).
-    if (pk == WF_TOK_ARROW || pk == WF_TOK_DOT)
+    if (pk == WF_TOK_ARROW)
     {
         if (p + 1u < end)
         {
-            const bool is_dot = pk == WF_TOK_DOT;
             const uint8_t base_reg = wf_val_reg(vtop);
-            const uint32_t sid = is_dot ? wf_val_struct_id(vtop) : wf_val_arrow_struct_id(eng, vtop);
-            const WfVal mf = wf_member_lookup(eng, sid, tile->data[p + 1u]);
+            const WfVal mf = wf_member_lookup(eng, wf_val_arrow_struct_id(eng, vtop), tile->data[p + 1u]);
             eng->expr_io[1] = (uint64_t)(p + 2u);
-            if (!is_dot && !wf_val_is_lval(vtop))
+            if (!wf_val_is_lval(vtop))
             {
                 result = mf | (uint64_t)base_reg;
             }
@@ -8103,7 +8100,9 @@ static WfVal wf_expr_postfix_slow_io_cold(WfEngine* eng)
                         br = sreg_v;
                     }
                 }
-                if (!wf_disp_fits32(disp))
+                // A member offset is below the element's stride, and only a subscript makes a displacement this
+                // large, so `disp + stride` fitting keeps the postfix loop's 32-bit `.` add from overflowing.
+                if (!wf_disp_fits32(disp) || !wf_disp_fits32(disp + (uint64_t)stride))
                 {
                     wf_emit_wide_addr_cold(eng, sreg_v, br, disp);
                     br = sreg_v;
@@ -9117,11 +9116,6 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
                     }
                     uint8_t base_reg = wf_val_reg(vtop);
                     const WfVal mf = wf_member_lookup(eng, wf_val_struct_id(vtop), eng->tok_data[p + 1u]);
-                    int32_t dot_disp;
-                    if (__builtin_expect(!is_arr && __builtin_add_overflow(wf_val_disp(mf), wf_val_disp(vtop), &dot_disp), 0))
-                    {
-                        goto wf_postfix_cold;
-                    }
                     const uint32_t need_ld = (uint32_t)(is_arr && (vtop & BUSTER_WF_VAL_LVAL) != 0u);
                     wf_mop_put(eng, mc, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, sv, base_reg, 0u, 0u, wf_val_disp(vtop)));
                     mc += need_ld;
