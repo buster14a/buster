@@ -181,11 +181,10 @@ fully audited merely because this rule was added.
   outputs or a semantic check (a decode round-trip, an assembled object's
   bytes). Make sure each test fails
   when the vector path is broken by trying it on a mutated copy.
-- The scalar twins and fallbacks that exist today go module by module, through
-  #2924's gate. A scalar path is deleted once its vector path is at least as
-  fast on the 9700X in Release. Where the vector path loses, the pair stays,
-  with an issue to make the vector path faster. Until a module's turn comes,
-  its twin tests keep running.
+- The scalar twins and fallbacks went module by module through #2924's gate,
+  which closed on 2026-12-13: each was deleted once its vector path was at
+  least as fast on the 9700X in Release. None comes back; a vector path that
+  loses is an issue to make it faster, not a reason for a twin.
 - A part with no vector implementation is not a twin. It says why it stays
   scalar with measurements on the 9700X, as "SIMD: what pays" in
   `docs/object-writer-and-linker.md` does.
@@ -256,9 +255,9 @@ fully audited merely because this rule was added.
   from its entry. Where a load must follow, store whole vectors on a cache
   line's boundary: `_Alignas(64)` for a struct copied to the stack, whose
   address the kernel's stack randomization otherwise decides run by run, and
-  an arena push at 64 for a table, as `bind_join`'s view and
-  `bind_join_block`'s maps have. Keep a masked store where it saves a
-  tail's branch and nothing loads it at once
+  an arena push at 64 for a table, as the binder's join view and its blocks'
+  maps had (`bind_join`, `bind_join_block`, deleted in #5156). Keep a masked
+  store where it saves a tail's branch and nothing loads it at once
   ([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/store-forwarding-3453-2026-12-07)).
 - Spell out assumptions about sentinel bytes, alignment, vector widths,
   overlap, and inactive lanes. Test empty inputs, short inputs, page edges,
