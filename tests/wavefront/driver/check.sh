@@ -128,7 +128,10 @@ done
 printf '#include <stdio.h>\n#include <stdlib.h>\n#include "common.h"\n#include <sys.h>\nint u5(void) { return SYS_REL; }\n' > u5.c
 printf '#include <stdio.h>\nint u6(void) { return 6; }\n' > u6.c
 # A depfile's files, one per line, through realpath: clang names its resource directory through a symbolic link.
-files() { tr -d '\\\n' < "$1" | tr ' ' '\n' | grep -v -e '^$' -e ':$' | while read -r f; do realpath -m "$f"; done | sort -u; }
+# Clang's builtin headers (stddef.h, stdarg.h, ...) are compared by name: the engine takes them from the system's
+# /usr/lib/clang/N/include, and the oracle clang from its own resource directory, which differs where the oracle is
+# a staged toolchain (the 9700X's).
+files() { tr -d '\\\n' < "$1" | tr ' ' '\n' | grep -v -e '^$' -e ':$' | while read -r f; do realpath -m "$f"; done | sed 's#^.*/lib/clang/[0-9][0-9]*/include/#<clang builtin>/#' | sort -u; }
 units="u1.c u2.c u3.c u4.c u5.c u6.c"
 for mode in -MD -MMD; do
     mkdir -p "clang$mode"
