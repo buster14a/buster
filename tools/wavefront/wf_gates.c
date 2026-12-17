@@ -392,6 +392,133 @@ static bool wf_gate_build(const WfGateCfg* cfg)
 // ---------------------------------------------------------------------------
 // Gate 2: Self-tests (--test: oracle + >32,768 FP cap + __LINE__ tile straddle)
 // ---------------------------------------------------------------------------
+// Whether the file holds `text` with its terminating NUL right after a NUL: a symbol name in an object's string table.
+static bool wf_file_has_symbol_name(const char* path, const char* text)
+{
+    bool found = false;
+    FILE* const fp = fopen(path, "rb");
+    if (fp != NULL)
+    {
+        static char buf[1u << 20];
+        const size_t n = fread(buf, 1u, sizeof(buf), fp);
+        const size_t tl = strlen(text) + 1u;
+        for (size_t i = 1u; i + tl <= n && !found; i += 1u)
+        {
+            found = buf[i - 1u] == '\0' && memcmp(buf + i, text, tl) == 0;
+        }
+        fclose(fp);
+    }
+    return found;
+}
+
+typedef struct WfIncludeCase WfIncludeCase;
+struct WfIncludeCase
+{
+    const char* src;
+    const char* dir_a;
+    const char* dir_b;
+    const char* missing;
+    const char* symbol;
+    const char* absent_symbol;
+};
+
+// An active #include or #include_next that finds no header exits nonzero, names the header and leaves no object at
+// -o; a stale object there is removed or left untouched. Includes that resolve, __has_include and skipped groups
+// compile as before (#5316, tests/wavefront/include).
+static bool wf_gate_self_include(const WfGateCfg* cfg)
+{
+    static const WfIncludeCase cases[] = {
+        { "missing_angled.c", NULL, NULL, "'missing.h'", NULL, NULL },
+        { "missing_quoted.c", NULL, NULL, "'missing.h'", NULL, NULL },
+        { "config.c", NULL, NULL, "'config.h'", NULL, NULL },
+        { "config.c", "gen", NULL, NULL, "fast_path", "slow_path" },
+        { "probe.c", NULL, NULL, "'nonexistent_xyz.h'", NULL, NULL },
+        { "next.c", "next_a", NULL, "'nx.h'", NULL, NULL },
+        { "next.c", "next_a", "next_b", NULL, "second_nx", NULL },
+        { "has_include.c", NULL, NULL, NULL, "no_header", "have_header" },
+        { "skipped.c", NULL, NULL, NULL, "skipped_ok", NULL },
+        { "found.c", NULL, NULL, NULL, "found_ok", NULL },
+    };
+    const uint32_t case_count = (uint32_t)(sizeof(cases) / sizeof(cases[0]));
+    char dir[PATH_MAX];
+    char obj[PATH_MAX];
+    char log[PATH_MAX];
+    snprintf(dir, sizeof(dir), "%s/tests/wavefront/include", cfg->repo);
+    snprintf(obj, sizeof(obj), "%s/self-include.o", cfg->tmp_dir);
+    snprintf(log, sizeof(log), "%s/self-include.log", cfg->tmp_dir);
+    bool ok = true;
+    for (uint32_t ci = 0u; ci < case_count + 1u && ok; ci += 1u)
+    {
+        // The last pass repeats the first case over a stale object.
+        const bool stale = ci == case_count;
+        const WfIncludeCase* const c = &cases[stale ? 0u : ci];
+        char src[PATH_MAX];
+        char inc_a[PATH_MAX + 2];
+        char inc_b[PATH_MAX + 2];
+        snprintf(src, sizeof(src), "%s/%s", dir, c->src);
+        snprintf(inc_a, sizeof(inc_a), "-I%s/%s", dir, c->dir_a != NULL ? c->dir_a : "");
+        snprintf(inc_b, sizeof(inc_b), "-I%s/%s", dir, c->dir_b != NULL ? c->dir_b : "");
+        char* argv[9];
+        uint32_t k = 0u;
+        argv[k++] = (char*)cfg->wf_cc_bin;
+        argv[k++] = "-c";
+        argv[k++] = src;
+        argv[k++] = "-o";
+        argv[k++] = obj;
+        if (c->dir_a != NULL) argv[k++] = inc_a;
+        if (c->dir_b != NULL) argv[k++] = inc_b;
+        argv[k] = NULL;
+        (void)unlink(obj);
+        if (stale) ok = wf_write_text(obj, "stale");
+        const int rc = ok ? wf_run_proc(argv, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) : -1;
+        if (c->missing != NULL)
+        {
+            char text[4096];
+            size_t n = 0u;
+            FILE* const fp = fopen(log, "rb");
+            if (fp != NULL)
+            {
+                n = fread(text, 1u, sizeof(text) - 1u, fp);
+                fclose(fp);
+            }
+            text[n] = '\0';
+            char want[256];
+            snprintf(want, sizeof(want), "%s file not found", c->missing);
+            const bool named = strstr(text, want) != NULL;
+            char left[8] = { 0 };
+            FILE* const op = fopen(obj, "rb");
+            if (op != NULL)
+            {
+                (void)fread(left, 1u, sizeof(left) - 1u, op);
+                fclose(op);
+            }
+            const bool no_object = !wf_path_exists(obj) || (stale && strcmp(left, "stale") == 0);
+            ok = ok && rc > 0 && named && no_object;
+            if (!ok)
+            {
+                fprintf(stderr, "[self] FAIL: %s%s: exit %d, %s, %s (want nonzero, \"%s\", no object)\n",
+                        c->src, stale ? " over a stale object" : "", rc, named ? "named" : "not named",
+                        wf_path_exists(obj) ? "object present" : "no object", want);
+                wf_print_file_tail(log, 4096u);
+            }
+        }
+        else
+        {
+            const bool has = wf_file_has_symbol_name(obj, c->symbol);
+            const bool clean = c->absent_symbol == NULL || !wf_file_has_symbol_name(obj, c->absent_symbol);
+            ok = rc == 0 && has && clean;
+            if (!ok)
+            {
+                fprintf(stderr, "[self] FAIL: %s %s: exit %d, %s %s, %s\n", c->src, c->dir_b != NULL ? c->dir_b : (c->dir_a != NULL ? c->dir_a : ""),
+                        rc, c->symbol, has ? "defined" : "missing", clean ? "clean" : "the other branch is defined too");
+                wf_print_file_tail(log, 4096u);
+            }
+        }
+    }
+    (void)unlink(obj);
+    return ok;
+}
+
 static bool wf_gate_self(const WfGateCfg* cfg)
 {
     char log[PATH_MAX];
@@ -442,6 +569,14 @@ static bool wf_gate_self(const WfGateCfg* cfg)
         {
             fprintf(stderr, "[self] FAIL: tests/wavefront/values/check.sh exited %d:\n", vrc);
             wf_print_file_tail(vlog, 4096u);
+        }
+    }
+    if (ok)
+    {
+        ok = wf_gate_self_include(cfg);
+        if (ok)
+        {
+            printf("  [self] include fixtures (a missing #include and #include_next fail naming the header, no object; found, __has_include and skipped unchanged) PASS\n");
         }
     }
     return ok;

@@ -422,3 +422,19 @@ Found this way (#4961): a signed exponent without a `.` (`1e-3f`, musl's `0x1p-1
 ## Explicit hard-limit failures
 
 Every fixed capacity across `c_wavefront_{base.h,lex.c,intern.c,pp.c,c17_cold.c,lower.c,encode.c}` (floating and integer literal pools, macros, hide-set pool, header cache, pragma-pack stack, string pool, structs/unions, struct fields, arrays, function signatures and `BUSTER_WF_MAX_PARAMS`, undo log, control frames, goto labels, switch cases, label data fixups, symbol aliases, section buffers, `label_off`, `patches`, `relocs`, `syms`, and dynamic `__LINE__` slots) sets `eng->failed = true` and `eng->fail_reason` via `wf_fail_cold` instead of silently dropping or clamping data.
+
+## A header that can't be found stops the compile (#5316)
+
+An active `#include` or `#include_next` that finds no file is an input that couldn't be read, not a diagnostic: the
+engine stops through `wf_fail_named_cold` with `'NAME' file not found`, the drivers print it after the unit's path,
+exit 1 and write no object (an existing object at `-o` is removed or left as it was). Before, the directive was
+skipped and the unit compiled without the header, so a missing generated `config.h` compiled the `#else` branch and
+every configure header probe passed. `__has_include`/`__has_include_next` still answer 0, and an `#include` in a
+skipped group is still not resolved. The name lives in the engine's `fail_text`; `wf_fail_adopt_cold` copies it at
+the pipe's sync points, since the frontend engine is unmapped before the driver prints it. Malformed computed
+includes (`#include MACRO` expanding to neither form) are outside this.
+
+- **Fixtures**: `tests/wavefront/include`, checked in C by `wf_gates`' `self` gate (`wf_gate_self_include`): missing
+  `<...>`, `"..."`, generated header and probe, `#include_next` with no later file, one of them over a stale object;
+  and the controls, the generated header present (`-Igen`), `#include_next` reaching `next_b`, `__has_include`,
+  skipped groups and resolved includes.
