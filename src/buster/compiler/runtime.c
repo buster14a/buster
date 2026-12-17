@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
-// The C runtime a dynamic PIE or a static executable links (docs/object-writer-and-linker.md, "The runtime
-// snapshot"): finding its files as GCC's driver does, and importing them with import.c.
+// The C runtime's files, found as GCC's driver finds them, and what link-foreign reads of a shared library beside its
+// import (its DT_NEEDED names and its versions). The import of the whole runtime into a link of its own, which the
+// deleted C driver's binder joined (runtime_import), went in #5361.
 //
 // The files, for `cc main.c -o main` on this system (RUNTIME_KIND_DYNAMIC):
 //   - GCC's installation: <base>/<triple>/<version> under /usr/lib/gcc or /usr/lib64/gcc, for the triples Linux
@@ -11,68 +12,41 @@
 //     it, crtendS.o and crtn.o after it. Scrt1.o, crti.o and crtn.o are glibc's, found in the library directories
 //     (Debian's multiarch ones, /usr/lib64 and /lib64, then /usr/lib and /lib), crtbeginS.o and crtendS.o GCC's;
 //   - libc.so, found in the same directories: a linker script naming libc.so.6, libc_nonshared.a and, as needed, the
-//     dynamic loader (ld-linux-x86-64.so.2), whose exports a link takes only for a name libc.so.6 doesn't export
-//     (__tls_get_addr, _r_debug, __libc_stack_end), as GNU ld and lld take them, making the loader needed;
+//     dynamic loader (ld-linux-x86-64.so.2);
 //   - GCC's libgcc.a, which the driver names before libc.so and again after it (-lgcc -lgcc_s_asneeded -lc -lgcc
-//     -lgcc_s_asneeded), and whose members a link needs for the calls compilers make of their own accord: the 128-bit
-//     integers' division and conversions (__udivti3, __floattidf), the complex types' arithmetic (__muldc3). It defines
-//     no name libc.so.6 exports, so that binding a name to libc.so.6's export before a member of libgcc.a's binds it as
-//     the driver's order does;
+//     -lgcc_s_asneeded);
 //   - libgcc_s.so.1, which the driver names as needed after each libgcc.a (-lgcc_s_asneeded, or --as-needed -lgcc_s
-//     before GCC 16), found in GCC's installation, then the library directories: the unwinder (_Unwind_Resume,
-//     _Unwind_Backtrace, __gcc_personality_v0), which libgcc.a's split-stack member (morestack.o) and a program's own
-//     code refer to, and copies of most of libgcc.a's functions, which a member that defines the name comes before. It
-//     defines no name libc.so.6 or the loader exports either, so that the driver's order (libgcc_s.so.1 before libc.so)
-//     binds as libc.so.6's first does. On a system without it the runtime has none, and a member's reference to the
-//     unwinder is refused (bind.c's BIND_ERROR_MEMBER_UNDEFINED).
+//     before GCC 16), found in GCC's installation, then the library directories. On a system without it the runtime
+//     has none.
 // And for `cc -static main.c -o main` (RUNTIME_KIND_STATIC):
 //   - the crt objects crt1.o, crti.o, crtbeginT.o, crtend.o and crtn.o, in the same order and places;
 //   - the archives of the driver's group, --start-group -lgcc -lgcc_eh -latomic_asneeded -lc --end-group, in its order:
 //     libgcc.a and libgcc_eh.a, GCC's; libatomic_asneeded.a, which GCC 16 installs as a link to libatomic.a, where -L
 //     finds it if GCC has it; and libc.a, where -L finds it: GCC's installation, then the library directories.
 // And for `cc -static-pie main.c -o main` (RUNTIME_KIND_STATIC_PIE), the same archives with the crt objects rcrt1.o,
-// crti.o, crtbeginS.o, crtendS.o and crtn.o. rcrt1.o doesn't define _dl_relocate_static_pie, as crt1.o does (an empty
-// one), so libc.a's member that relocates the executable joins, which refers to _DYNAMIC.
+// crti.o, crtbeginS.o, crtendS.o and crtn.o.
 // And for `cc -shared lib.c -o lib.so` (RUNTIME_KIND_SHARED), a dynamic PIE's but its start object: crti.o,
 // crtbeginS.o, crtendS.o and crtn.o, with libgcc.a, libgcc_s.so.1 and libc.so's libc.so.6, libc_nonshared.a and
-// loader. The start object's unit and piece are there, empty, so that each object keeps its unit (RuntimeObject), and
-// nothing refers to main.
+// loader.
 // And for `cc -no-pie main.c -o main` (RUNTIME_KIND_NO_PIE, #1503), a dynamic PIE's libraries with the static
 // executable's position-dependent crt objects but crtbeginT.o: crt1.o, crti.o, crtbegin.o, crtend.o and crtn.o, as
 // clang's and GCC's drivers name them for a dynamically linked executable that isn't a PIE.
 // Each path probed, found or absent, is recorded with what identifies a found file (st_dev, st_ino, st_size, st_mtim
-// and st_ctim), so that the snapshot can tell with one stat per path whether it still describes the system
+// and st_ctim), so that one stat per path tells whether the search still describes the system
 // (runtime_probes_current).
 // Among them are the directory GCC's versions were chosen from, whose times change when a
 // version's directory comes or goes, and each version's crtbeginS.o, found or not, so that one installed into a
 // version's existing directory shows too.
 //
-// The import (runtime_import, runtime_import_static) reads every file once into the runtime's arena, which the atoms
-// then point into, and fills a link of the runtime's own: the crt objects as units 0 to 4 (RuntimeObject), then each
-// archive's members, in the archives' order (RuntimeArchive: libgcc.a first in every kind, libc's archive last), as
-// units after them (Runtime.member_unit on), each object's records a piece. libc.so.6, the loader and libgcc_s.so.1
-// become ImportLibraries: their exports with their default versions, their versions and the names they refer to. The
-// loader's version indices are moved past libc.so.6's, and libgcc_s.so.1's past both, so that an index, which a link's
-// symbols hold (LinkSymbols.version), names one library's version. Then it binds each name the runtime refers to
-// (runtime_bind): to a definition in the runtime's own objects (an index of them by name hash, as the libraries'
-// exports have; an absolute symbol is one), to the linker for a name it defines (_GLOBAL_OFFSET_TABLE_, and for a
-// static executable the bounds of its sections and tables, runtime_linker_names), to an export of libc.so.6, else of
-// the loader, else of libgcc_s.so.1, to nothing for a weak reference that none defines, or else to the program (main):
-// RuntimeBinding, by symbol.
+// link-foreign calls runtime_discover_interpreter for its default interpreter, and reads the kinds, the linker's names
+// and a library's versions here; its tests and benchmarks take the system's files from runtime_discover.
 //
-// What binding's closure over the members needs (bind.c), from the global names (RuntimeNames): the member whose
-// definition each name has; each piece's strong references to names (Runtime.references, a range per piece), with the
-// member each loads (Runtime.reference_members); and its COMDAT groups (RuntimeGroup, a range per piece, each with its
-// atoms and its signature's number among the runtime's distinct signatures), whose first in link order the link keeps.
-//
-// main.c includes this file after import.c. The four runtime_import functions take
-// BUSTER_LINKER_ENTRY rather than static: main.c's units compile them in one unit alone (link.c). Layout, in this
-// order:
-//   - API: RuntimeError, RuntimeObject, RuntimeProbe, RuntimeBinding, Runtime and the entry points' prototypes.
+// main.c includes this file after import.c. Layout, in this order:
+//   - API: RuntimeError, RuntimeKind, RuntimeObject, RuntimeProbe, Runtime and the entry points' prototypes.
 //   - Files: probing and reading.
 //   - The search: GCC's installation, the crt objects and libc's script.
-//   - Importing and binding.
-//   - Bytes and pieces: the accessors of a loaded runtime's bytes.
+//   - The script, the kinds and the names the linker defines.
+//   - Libraries a link names (-l).
 
 #include <stdint.h>
 #include <stdbool.h>
@@ -125,8 +99,8 @@ typedef enum RuntimeKind
     RUNTIME_KINDS,
 } RuntimeKind;
 
-// The crt objects, in the order GCC's driver links them, which is their units' order in the runtime's link: the
-// first three before the program's objects, the last two after.
+// The crt objects, in the order GCC's driver links them: the first three before the program's objects, the last two
+// after.
 typedef enum RuntimeObject
 {
     RUNTIME_OBJECT_START,
@@ -141,25 +115,11 @@ typedef enum RuntimeObject
 #define BUSTER_RUNTIME_ARCHIVES 4
 
 // One of the runtime's archives (libgcc.a and libc_nonshared.a; libgcc.a, libgcc_eh.a, libatomic.a and libc.a), in the
-// driver's order (libgcc.a first, libc's archive last: runtime_libc_archive): its path, its bytes as import_archive read
-// them, and its members' place among the runtime's (Runtime.members, whose units and pieces follow the crt objects').
+// driver's order (libgcc.a first, libc's archive last): its path.
 typedef struct RuntimeArchive RuntimeArchive;
 struct RuntimeArchive
 {
     String8 path;
-    String8 bytes;
-    ImportArchive archive;
-    uint32_t first_member;
-};
-
-// A COMDAT group of one of the runtime's objects: its signature's number among the runtime's distinct signatures, and
-// its atoms, `count` from `first` in Runtime.group_atoms.
-typedef struct RuntimeGroup RuntimeGroup;
-struct RuntimeGroup
-{
-    uint32_t signature;
-    uint32_t first;
-    uint32_t count;
 };
 
 // A path the search probed, for a regular file or a directory: found, with what identifies it, or absent.
@@ -169,7 +129,7 @@ struct RuntimeProbe
     String8 path;
     bool directory;
     bool found;
-    // libgcc_s's search is checked only when binding can depend on it.
+    // libgcc_s's search, which a caller checks only when it depends on it (runtime_check_probes).
     bool deferred;
     uint64_t device;
     uint64_t inode;
@@ -180,124 +140,13 @@ struct RuntimeProbe
     int64_t changed_nanoseconds;
 };
 
-// What a name the runtime's objects refer to without defining it binds to.
-typedef enum RuntimeBindingKind
-{
-    // The symbol is a definition (or none of the runtime's symbols refers to it).
-    RUNTIME_BINDING_NONE,
-    // A definition in another of the runtime's objects: RuntimeBinding.symbol.
-    RUNTIME_BINDING_RUNTIME,
-    // An export of libc.so.6, the loader or libgcc_s.so.1: RuntimeBinding.export, its number among the three
-    // (runtime_export_library).
-    RUNTIME_BINDING_SHARED,
-    // A weak reference that nothing defines: 0.
-    RUNTIME_BINDING_NOWHERE,
-    // A name the linker defines (runtime_linker_names): _GLOBAL_OFFSET_TABLE_, which the crt objects' GOT references
-    // name.
-    RUNTIME_BINDING_LINKER,
-    // A name the program defines (main).
-    RUNTIME_BINDING_PROGRAM,
-} RuntimeBindingKind;
-
-typedef struct RuntimeBinding RuntimeBinding;
-struct RuntimeBinding
-{
-    RuntimeBindingKind kind;
-    SymbolId symbol;
-    uint32_t export;
-};
-
-// The records one of the runtime's objects (a crt object, or an archive's member) added to its link: the counts of
-// each table before it and after it, the ranges a link the runtime joins copies (bind.c); and the room its atoms' bytes
-// take in a link, each with its alignment, which the import sums. A snapshot keeps the pieces in its directory, which
-// loading checks whole, so that a link's room (bind_capacity_needed) reads none of a piece's records, which binding
-// checks only as it joins the piece.
-typedef struct RuntimePiece RuntimePiece;
-struct RuntimePiece
-{
-    ImportMark begin;
-    ImportMark end;
-    uint64_t packet_offset;
-    uint64_t atom_room;
-};
-
-// Directory-only upper bound for the CRT roots and their complete reference closure.
-// This includes members that symbol interposition may later remove from the actual binding.
-struct RuntimeCapacity
-{
-    LinkCapacity records;
-    uint64_t name_bytes;
-    uint64_t atom_bytes;
-};
-typedef struct RuntimeCapacity RuntimeCapacity;
-
-// A partial link of the startup members in one 64-member archive window. IDs in its
-// columns are local to the packet. Its names and atoms still refer to the original bytes.
-typedef struct RuntimeBatch RuntimeBatch;
-struct RuntimeBatch
-{
-    uint64_t startup;
-    uint64_t capacity_members;
-    uint64_t offset;
-    uint64_t bytes;
-    RuntimePiece records;
-    uint64_t name_room;
-    LinkCapacity raw;
-    uint32_t signature_word;
-    uint64_t signatures;
-    uint64_t prior_signatures;
-    uint64_t copied_names;
-    uint32_t strong;
-    uint64_t original_offset;
-    uint64_t original_bytes;
-    uint8_t original_hash[16];
-    uint8_t hash[16];
-};
-
-// The names a program's are bound against (bind.c): each distinct name of a global or weak symbol of the runtime's
-// objects, of libc.so.6's exports and of its references, and of those the linker defines, once, as columns, with what
-// binding needs to know of it, and indexed by hash. A name's bytes are `length` bytes at its offset in `strings`, so
-// that the columns hold no pointers and a snapshot's can be mapped as they are (snapshot.c).
-typedef struct RuntimeNames RuntimeNames;
-struct RuntimeNames
-{
-    const uint8_t* strings;
-    uint64_t strings_length;
-    uint32_t* offset;
-    uint32_t* length;
-    uint64_t* hash;
-    // The first of the runtime's symbols that defines the name, in symbol order, or 0; and if a member defines it there,
-    // the member plus 1, or 0.
-    SymbolId* definition;
-    uint32_t* member;
-    // Its export plus 1, or 0: libc.so.6's exports are numbered first, then the loader's, which a name that libc.so.6
-    // exports doesn't take, then libgcc_s.so.1's, which a name that either exports doesn't take
-    // (runtime_export_library). A member of libgcc.a may define a name that libgcc_s.so.1 exports: binding takes the
-    // member first (runtime_export_after_members).
-    uint32_t* export;
-    // Whether libc.so.6 refers to it, and whether the linker defines it (runtime_linker_names).
-    bool* referenced;
-    bool* linker;
-    uint32_t count;
-    ImportNameIndex index;
-    // A blocked Bloom filter of the names' hashes, which a lookup of a name that isn't among them mostly reads alone:
-    // 2^filter_bits words of 64 bits, each name setting two bits (runtime_name_filter_bits) of the word its hash's top
-    // bits choose. Its 8 KB for libc's names stay in L1 while a program's columns stream past, where the index's
-    // buckets and hashes don't.
-    uint64_t* filter;
-    uint32_t filter_bits;
-};
-
 #define BUSTER_RUNTIME_PATH_BYTES 4096
 
 typedef struct Runtime Runtime;
 struct Runtime
 {
     RuntimeKind kind;
-    // The runtime's link, its arenas, and the files' bytes, which its atoms point into.
-    Link link;
-    Arena tables;
-    Arena names;
+    // The paths' and the probes' arena, and libc.so's script's bytes.
     Arena files;
     // GCC's installation, and the directory its version was chosen from.
     String8 gcc_directory;
@@ -314,157 +163,34 @@ struct Runtime
     uint32_t probe_count;
     uint32_t probe_capacity;
     bool probes_full;
-    // The imported files: the crt objects (and their bytes, which their atoms point into), libc.so.6's bytes, the
-    // archives, and every archive's members, one after another in the archives' order, with each one's ImportObject.
-    String8 object_bytes[RUNTIME_OBJECTS];
-    ImportObject objects[RUNTIME_OBJECTS];
-    String8 libc_bytes;
-    String8 loader_bytes;
-    String8 gcc_s_bytes;
+    // The archives, in the driver's order.
     RuntimeArchive archives[BUSTER_RUNTIME_ARCHIVES];
     uint32_t archive_count;
-    ImportMember* members;
-    ImportObject* member_objects;
-    uint32_t member_count;
-    // The first member's unit (RUNTIME_OBJECTS): the members follow it one per unit.
-    uint32_t member_unit;
-    ImportLibrary libc;
-    // The loader that libc.so's script names as needed, whose version indices follow libc.so.6's (see the orientation
-    // comment); empty when the script names none, and for a static runtime.
-    ImportLibrary loader;
-    // libgcc_s.so.1, which GCC's driver names as needed after libgcc.a, whose version indices follow the loader's (see
-    // the orientation comment); empty without one, and for a static runtime.
-    ImportLibrary gcc_s;
-    // Scrt1.o's (or crt1.o's) .note.ABI-tag, which an executable repeats.
-    String8 abi_note;
-    // By symbol of the runtime's link.
-    RuntimeBinding* bindings;
-    // Each object's records: the crt objects' in RuntimeObject order, then each member's.
-    RuntimePiece* pieces;
-    // By piece (RUNTIME_OBJECTS + member_count of them, and one more for the end): where its strong references to
-    // global names start in `references` (each an entry of global_names), and its COMDAT groups in `groups`. By
-    // reference, the member plus 1 that it loads unless the link defines its name (the name's member, 0 for a name the
-    // linker defines). The groups' atoms are in `group_atoms`, and their signatures are `group_signatures` distinct
-    // ones.
-    uint32_t* reference_begin;
-    uint32_t* references;
-    uint32_t* reference_members;
-    uint32_t* group_begin;
-    RuntimeGroup* groups;
-    AtomId* group_atoms;
-    uint32_t group_signatures;
-    // The names binding looks a program's up in, and by symbol of the runtime's link its name's entry among them plus 1
-    // (0 for a local or unnamed symbol).
-    RuntimeNames global_names;
-    uint32_t* symbol_names;
-    // The room a link that binds against the runtime needs for the runtime's names' bytes, each with its NUL, and for
-    // its atoms' bytes with their alignments (bind_capacity), which the import sums once.
-    uint64_t name_room;
-    uint64_t atom_room;
-    // For a runtime loaded from a snapshot (snapshot.c), the file, mapped, whose columns it uses where they are; 0 for one
-    // runtime_import made. A loaded runtime has what binding and an executable read: none of the files' bytes, the
-    // objects' and members' ImportObjects, the archives' indices, or libc.so.6's export names, sizes, references and
-    // index, which only the import uses. Its arenas are empty. Each piece's binding columns, names and atom bytes
-    // occupy one packet, exposed by runtime_piece_view.
-    uint8_t* snapshot;
-    uint64_t snapshot_bytes;
-    // A loaded runtime's link holds its names' and atoms' bytes as offsets into the snapshot's data plus 1 (0 for none),
-    // and its members their names as offsets into the snapshot's strings plus 1, which these deltas make pointers
-    // (runtime_name_bytes), so that loading writes none of those columns.
-    // Both are 0 for an imported runtime, whose columns hold the pointers.
-    uintptr_t byte_delta;
-    uintptr_t string_delta;
-    // A loaded runtime's pieces' records are trusted a piece at a time, when binding first reads them:
-    // each piece's hash, 16 bytes, and where each piece's packet starts in the snapshot's
-    // data, the pieces' count plus 1 of them, the last the end. The checked directory bounds every packet before
-    // hashing or constructing a view reads any packet bytes.
-    const uint8_t* snapshot_data;
-    const uint8_t* piece_hashes;
-    const uint64_t* piece_data;
-    uint64_t startup_bytes;
-    uint64_t batch_bytes;
-    // After a successful check of the imported static runtime with unit base one, byte zero is one and each
-    // global name has the TLS classes its relocations require (bit zero ordinary, bit one thread-local).
-    const uint8_t* target_classes;
-    const RuntimeBatch* batches;
-    RuntimeCapacity startup_capacity;
-    const uint8_t* batch_data;
-    // When it failed: the file that didn't import or couldn't be read, or the name that wasn't found, the importer's
-    // result and errno.
+    // When it failed: the file that wasn't found, didn't read or (libc.so's script) didn't parse, the importer's result
+    // and errno.
     char failed_file[BUSTER_RUNTIME_PATH_BYTES];
     ImportResult import;
     int system_error;
 };
 
-// One piece's columns, indexed by the runtime's unchanged global ids. A loaded view owns no storage: its binding
-// columns point into the checked packet, its other columns and counts are Runtime.link's. `names` is biased so that
-// the piece's begin.name_bytes indexes its first name byte, as it does the imported runtime's name arena.
-typedef struct RuntimePieceView RuntimePieceView;
-struct RuntimePieceView
-{
-    Link link;
-    const uint32_t* symbol_names;
-    const uint8_t* names;
-};
-
-typedef enum RuntimePieceColumn
-{
-    RUNTIME_PIECE_NAME_BYTES,
-    RUNTIME_PIECE_NAME_LENGTH,
-    RUNTIME_PIECE_NAME_HASH,
-    RUNTIME_PIECE_ATOM_CLASS,
-    RUNTIME_PIECE_ATOM_ALIGNMENT,
-    RUNTIME_PIECE_ATOM_UNIT,
-    RUNTIME_PIECE_ATOM_SIZE,
-    RUNTIME_PIECE_ATOM_BYTES,
-    RUNTIME_PIECE_ATOM_FIXUP_BEGIN,
-    RUNTIME_PIECE_ATOM_FIXUP_COUNT,
-    RUNTIME_PIECE_SYMBOL_NAME,
-    RUNTIME_PIECE_SYMBOL_ATOM,
-    RUNTIME_PIECE_SYMBOL_VALUE,
-    RUNTIME_PIECE_SYMBOL_SIZE,
-    RUNTIME_PIECE_SYMBOL_FLAGS,
-    RUNTIME_PIECE_SYMBOL_SOURCE,
-    RUNTIME_PIECE_FIXUP_OFFSET,
-    RUNTIME_PIECE_FIXUP_TARGET,
-    RUNTIME_PIECE_FIXUP_ADDEND,
-    RUNTIME_PIECE_FIXUP_KIND,
-    RUNTIME_PIECE_WIDE_ADDENDS,
-    RUNTIME_PIECE_PRIORITY_ATOM,
-    RUNTIME_PIECE_PRIORITY_VALUE,
-    RUNTIME_PIECE_SYMBOL_NAMES,
-    BUSTER_RUNTIME_PIECE_COLUMNS,
-} RuntimePieceColumn;
-
-// Packet offsets follow only the directory's marks, never an unchecked packet's fields. Columns have natural alignment and packets
-// begin at multiples of 8 bytes; names and atom bytes need no stronger alignment. The packet hash includes all gaps.
-typedef struct RuntimePieceLayout RuntimePieceLayout;
-struct RuntimePieceLayout
-{
-    uint64_t offsets[BUSTER_RUNTIME_PIECE_COLUMNS];
-    uint64_t names;
-    uint64_t atoms;
-};
-
-// Finds a dynamic PIE's runtime's files and imports them, with arenas of its own; runtime_release frees them (or a
-// snapshot's mapping, for a runtime loaded from one). On failure, the error says what went wrong and the runtime's
-// fields where. runtime_import_static does the same for a static executable's runtime, runtime_import_static_pie for a
-// static PIE's and runtime_import_shared for a shared library's.
-BUSTER_LINKER_ENTRY __attribute__((unused)) RuntimeError runtime_import(Runtime* runtime);
-BUSTER_LINKER_ENTRY __attribute__((unused)) RuntimeError runtime_import_static(Runtime* runtime);
-BUSTER_LINKER_ENTRY __attribute__((unused)) RuntimeError runtime_import_static_pie(Runtime* runtime);
-BUSTER_LINKER_ENTRY __attribute__((unused)) RuntimeError runtime_import_shared(Runtime* runtime);
-// runtime_import, runtime_import_static, runtime_import_static_pie or runtime_import_shared, by `kind`.
-static __attribute__((unused)) RuntimeError runtime_import_kind(Runtime* runtime, RuntimeKind kind);
 // Finds the default interpreter through libc.so's script without importing CRT objects, archives or library symbols.
 // The path and probe records belong to runtime->files until runtime_release. This is path discovery, not ELF validation.
 static __attribute__((unused)) RuntimeError runtime_discover_interpreter(Runtime* runtime);
+// Finds the files of a runtime of `kind` as GCC's driver does (see the orientation comment): GCC's installation, the crt
+// objects and the archives, and for a kind with libc.so its script's libc.so.6, libc_nonshared.a and loader. It reads the
+// script alone. The paths and probe records belong to runtime->files until runtime_release. The tests and benchmarks
+// of link-foreign take the system's files from it.
+static __attribute__((unused)) RuntimeError runtime_discover(Runtime* runtime, RuntimeKind kind);
 static __attribute__((unused)) bool runtime_library_identity(const char* name, uint64_t* device, uint64_t* inode);
 static __attribute__((unused)) void runtime_release(Runtime* runtime);
 // Whether a runtime of `kind` is libc.a's, with archives and without a shared library: a static executable's or a static
 // PIE's.
 static __attribute__((unused)) bool runtime_kind_is_static(RuntimeKind kind);
 static __attribute__((unused)) bool runtime_kind_is_dynamic_executable(RuntimeKind kind);
+// The section's contents in an object, by name (Scrt1.o's .note.ABI-tag), and whether a name is one the linker of an
+// output of `kind` defines (runtime_linker_names): link-foreign's.
+static __attribute__((unused)) String8 runtime_section(String8 bytes, const char* name);
+static __attribute__((unused)) bool runtime_linker_name(RuntimeKind kind, const uint8_t* bytes, uint32_t length);
 
 // A library's exports at a version other than their name's default (name@VERSION, a .gnu.version entry with the hidden
 // bit), which import_library leaves out of its exports (ImportLibrary.hidden): their names, with the lengths and hashes
@@ -518,35 +244,11 @@ static __attribute__((unused)) bool runtime_library_defines_version(const Import
 // Whether every path the search probed is as it found it: absent still, or the same file or directory, by st_dev, st_ino,
 // st_size, st_mtim and st_ctim, except the optional library's deferred probes, checked by binding only when needed.
 static __attribute__((unused)) bool runtime_probes_current(const Runtime* runtime);
-// The library of an export of the runtime's (RuntimeNames.export less 1, or RuntimeBinding.export): libc.so.6 for one
-// below its exports' count, then the loader, then libgcc_s.so.1; and the export's index among that library's.
-static __attribute__((unused)) const ImportLibrary* runtime_export_library(const Runtime* runtime, uint32_t export, uint32_t* index);
-// Whether an export of the runtime's (as runtime_export_library takes it) is libgcc_s.so.1's, which binding takes only
-// for a name that no member of libgcc.a defines: the driver names libgcc.a before it.
-static __attribute__((unused)) bool runtime_export_after_members(const Runtime* runtime, uint32_t export);
-// The entry of the runtime's global names (RuntimeNames) with these bytes, plus 1, or 0.
-static __attribute__((unused)) uint32_t runtime_find_global_name(const RuntimeNames* names, const uint8_t* bytes, uint32_t length, uint64_t hash);
-// The bytes of an entry of the runtime's global names.
-static __attribute__((unused)) const uint8_t* runtime_global_name(const RuntimeNames* names, uint32_t entry);
-// The two bits a name's hash sets in its word of the global names' filter: the hash's low six bits and the six above.
-static __attribute__((unused)) uint64_t runtime_name_filter_bits(uint64_t hash);
-// The bytes of a name and of an atom of the runtime's link (0 for an atom without bytes), and a member's name: what the
-// link's columns and the members point to, for a loaded runtime through its deltas.
-static __attribute__((unused)) const uint8_t* runtime_name_bytes(const Runtime* runtime, NameId name);
-// The view of piece `piece` (a crt object, or RUNTIME_OBJECTS + m for member m). A loaded piece must be checked before
-// its columns' values are read. Construct it once per join and pass it to the consumers, retaining the global ids.
-static __attribute__((unused)) void runtime_piece_view(const Runtime* runtime, uint32_t piece, RuntimePieceView* view);
-static __attribute__((unused)) const uint8_t* runtime_view_name_bytes(const Runtime* runtime, const RuntimePieceView* view, NameId name);
-// libc's archive: libc_nonshared.a for a dynamic PIE and a shared library, libc.a for a static executable and a static
-// PIE. The archives keep the driver's order, in which it comes last.
-static __attribute__((unused)) const RuntimeArchive* runtime_libc_archive(const Runtime* runtime);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Files
 
 #define BUSTER_RUNTIME_MAX_PROBES 256
-#define BUSTER_RUNTIME_TABLES_BYTES (64ull << 20)
-#define BUSTER_RUNTIME_NAMES_BYTES (16ull << 20)
 #define BUSTER_RUNTIME_FILES_BYTES (1ull << 30)
 
 // A copy of `path` in the runtime's arena, with a NUL for the system calls.
@@ -564,16 +266,14 @@ static String8 runtime_copy_path(Runtime* runtime, const char* path)
     return result;
 }
 
-// Reserves the runtime's arenas and its probes: false if they can't be had.
+// Reserves the runtime's arena and its probes: false if they can't be had.
 static bool runtime_begin(Runtime* runtime)
 {
     *runtime = (Runtime){ 0 };
-    runtime->tables = arena_reserve(BUSTER_RUNTIME_TABLES_BYTES);
-    runtime->names = arena_reserve(BUSTER_RUNTIME_NAMES_BYTES);
     runtime->files = arena_reserve(BUSTER_RUNTIME_FILES_BYTES);
     runtime->probe_capacity = BUSTER_RUNTIME_MAX_PROBES;
     runtime->probes = BUSTER_ARENA_PUSH_ARRAY(&runtime->files, RuntimeProbe, runtime->probe_capacity);
-    return runtime->tables.base != 0 && runtime->names.base != 0 && runtime->probes != 0;
+    return runtime->probes != 0;
 }
 
 static void runtime_identify(RuntimeProbe* probe, const struct stat* status)
@@ -589,7 +289,7 @@ static void runtime_identify(RuntimeProbe* probe, const struct stat* status)
 }
 
 // Probes a path with stat and records it: whether it is a regular file (or with `directory`, a directory). A probe that
-// finds no room is recorded as Runtime.probes_full, which fails the import, since the snapshot must check every path.
+// finds no room is recorded as Runtime.probes_full, which fails the discovery: the probes must cover every path the search read.
 static bool runtime_probe(Runtime* runtime, const char* path, bool directory)
 {
     struct stat status;
@@ -748,8 +448,7 @@ static bool runtime_kind_begins_shared(RuntimeKind kind)
 // that has crtbeginS.o. Each version's crtbeginS.o is probed, found or not, so that the probes show one installed into a
 // version's existing directory, and in the order of the versions' names, highest first, so that they don't depend on
 // the order readdir gives them in. The chosen file's path becomes the begin object's path: every position-independent
-// kind uses that very crtbeginS.o (runtime_kind_begins_shared), so runtime_search must not probe it a second time and
-// charge every snapshot load for it.
+// kind uses that very crtbeginS.o (runtime_kind_begins_shared), so runtime_search doesn't probe it a second time.
 static bool runtime_find_gcc(Runtime* runtime, const char* const* bases, uint32_t base_count)
 {
     char path[BUSTER_RUNTIME_PATH_BYTES];
@@ -1011,7 +710,7 @@ static RuntimeError runtime_search(Runtime* runtime)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Importing and binding
+// The script, the kinds and the names the linker defines
 
 static RuntimeError runtime_fail_import(Runtime* runtime, String8 path, ImportResult import)
 {
@@ -1105,26 +804,19 @@ static RuntimeError runtime_discover_interpreter(Runtime* runtime)
     return result;
 }
 
-// Adds an object's capacity to the runtime link's.
-static RuntimeError runtime_count(Runtime* runtime, String8 path, String8 bytes, LinkCapacity* total)
+static RuntimeError runtime_discover(Runtime* runtime, RuntimeKind kind)
 {
-    LinkCapacity capacity;
-    const ImportResult counted = import_object_capacity(bytes, &capacity, NULL);
-    RuntimeError result = RUNTIME_ERROR_NONE;
-    if (counted.error != IMPORT_ERROR_NONE)
+    RuntimeError result = runtime_begin(runtime) ? RUNTIME_ERROR_NONE : RUNTIME_ERROR_MEMORY;
+    runtime->kind = kind;
+    if (result == RUNTIME_ERROR_NONE)
     {
-        result = runtime_fail_import(runtime, path, counted);
+        result = runtime_search(runtime);
     }
-    else
+    if (result == RUNTIME_ERROR_NONE && !runtime_kind_is_static(kind))
     {
-        total->names += capacity.names;
-        total->atoms += capacity.atoms;
-        total->symbols += capacity.symbols;
-        total->fixups += capacity.fixups;
-        total->wide_addends += capacity.wide_addends;
-        total->priorities += capacity.priorities;
+        result = runtime_read_script(runtime);
     }
-    return result;
+    return result == RUNTIME_ERROR_NONE && runtime->probes_full ? RUNTIME_ERROR_MEMORY : result;
 }
 
 // The section's contents in an object, by name: Scrt1.o's .note.ABI-tag.
@@ -1228,767 +920,9 @@ static bool runtime_kind_is_dynamic_executable(RuntimeKind kind)
     return kind == RUNTIME_KIND_DYNAMIC || kind == RUNTIME_KIND_NO_PIE;
 }
 
-// The runtime's first symbol that defines the name (a global or weak definition in an atom), by the definitions' index:
-// the name's bucket in symbol order, each hash compared, then the bytes of an equal one. 0 for none.
-static SymbolId runtime_definition(const Link* link, const ImportNameIndex* index, const SymbolId* definitions, NameId name)
-{
-    const LinkNames* names = &link->names;
-    const uint64_t hash = names->hash[name];
-    SymbolId result = 0;
-    uint32_t begin = 0;
-    uint32_t end = 0;
-    import_index_bucket(index, hash, &begin, &end);
-    for (uint32_t place = begin; result == 0 && place < end; place += 1)
-    {
-        const SymbolId symbol = definitions[index->order[place]];
-        const NameId other = link->symbols.name[symbol];
-        const bool same = index->hash[place] == hash && names->length[other] == names->length[name] && import_same_bytes(names->bytes[other], names->bytes[name], names->length[name]);
-        result = same ? symbol : 0;
-    }
-    return result;
-}
-
-// Binds each undefined symbol of the runtime's link (see the orientation comment). The definitions are found eight
-// symbols at a time (a compress of the ids whose binding isn't local, with an atom or absolute, and with a name) and
-// indexed by their names' hashes (import_index_build), rather than searched for each reference.
-static RuntimeError runtime_bind(Runtime* runtime)
-{
-    Link* link = &runtime->link;
-    const LinkSymbols* symbols = &link->symbols;
-    const uint32_t count = symbols->count;
-    RuntimeError result = RUNTIME_ERROR_NONE;
-    runtime->bindings = BUSTER_ARENA_PUSH_ARRAY(&runtime->tables, RuntimeBinding, count);
-    Scratch scratch = scratch_begin(&runtime->tables);
-    SymbolId* definitions = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, SymbolId, count);
-    uint64_t* hashes = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint64_t, count);
-    ImportNameIndex index = { 0 };
-    if (runtime->bindings == 0 || definitions == 0 || hashes == 0)
-    {
-        result = RUNTIME_ERROR_MEMORY;
-    }
-    const __m512i lane_index = _mm512_set_epi64(7, 6, 5, 4, 3, 2, 1, 0);
-    uint32_t defined = 0;
-    for (uint32_t first = 1; result == RUNTIME_ERROR_NONE && first < count; first += BUSTER_IMPORT_BATCH)
-    {
-        const uint32_t n = count - first < BUSTER_IMPORT_BATCH ? count - first : BUSTER_IMPORT_BATCH;
-        const __mmask8 loaded = (__mmask8)import_lane_mask(n);
-        const __m512i flags = _mm512_cvtepu8_epi64(_mm_maskz_loadu_epi8(loaded, symbols->flags + first));
-        const __m512i atoms = _mm512_cvtepu32_epi64(_mm256_maskz_loadu_epi32(loaded, symbols->atom + first));
-        const __m512i names = _mm512_cvtepu32_epi64(_mm256_maskz_loadu_epi32(loaded, symbols->name + first));
-        const __m512i sources = _mm512_cvtepu8_epi64(_mm_maskz_loadu_epi8(loaded, symbols->source + first));
-        const uint32_t placed = _mm512_test_epi64_mask(atoms, atoms) | import_lanes_equal(sources, BUSTER_LINK_SOURCE_ABSOLUTE);
-        const uint32_t kept = _mm512_test_epi64_mask(flags, _mm512_set1_epi64(BUSTER_LINK_SYMBOL_BINDING)) & placed & _mm512_test_epi64_mask(names, names) & loaded;
-        import_store32(definitions + defined, _mm512_maskz_compress_epi64((__mmask8)kept, _mm512_add_epi64(lane_index, _mm512_set1_epi64(first))),
-                       (uint32_t)__builtin_popcount(kept));
-        defined += (uint32_t)__builtin_popcount(kept);
-    }
-    for (uint32_t i = 0; result == RUNTIME_ERROR_NONE && i < defined; i += 1)
-    {
-        hashes[i] = link->names.hash[symbols->name[definitions[i]]];
-    }
-    if (result == RUNTIME_ERROR_NONE && !import_index_build(&index, hashes, defined, scratch.arena))
-    {
-        result = RUNTIME_ERROR_MEMORY;
-    }
-    for (SymbolId symbol = 1; result == RUNTIME_ERROR_NONE && symbol < count; symbol += 1)
-    {
-        const NameId name = symbols->name[symbol];
-        RuntimeBinding binding = { 0 };
-        if (symbols->atom[symbol] == 0 && symbols->source[symbol] != BUSTER_LINK_SOURCE_ABSOLUTE && name != 0)
-        {
-            const SymbolId definition = runtime_definition(link, &index, definitions, name);
-            const bool linker = definition == 0 && runtime_linker_name(runtime->kind, link->names.bytes[name], link->names.length[name]);
-            // A static executable's or a static PIE's runtime has no shared library.
-            const bool shared = definition == 0 && !linker && !runtime_kind_is_static(runtime->kind);
-            // libc.so.6's export, or else the loader's, numbered after libc.so.6's, or else libgcc_s.so.1's, after
-            // both.
-            const uint32_t libc = shared ? import_library_find(&runtime->libc, link->names.bytes[name], link->names.length[name], link->names.hash[name]) : 0;
-            const uint32_t loader = shared && libc == 0 ? import_library_find(&runtime->loader, link->names.bytes[name], link->names.length[name], link->names.hash[name]) : 0;
-            const uint32_t gcc_s = shared && libc == 0 && loader == 0
-                                       ? import_library_find(&runtime->gcc_s, link->names.bytes[name], link->names.length[name], link->names.hash[name])
-                                       : 0;
-            const uint32_t export = libc != 0     ? libc
-                                    : loader != 0 ? runtime->libc.exports.count + loader
-                                    : gcc_s != 0  ? runtime->libc.exports.count + runtime->loader.exports.count + gcc_s
-                                                  : 0;
-            const bool weak = (symbols->flags[symbol] & BUSTER_LINK_SYMBOL_BINDING) == BUSTER_LINK_SYMBOL_WEAK;
-            const RuntimeBindingKind otherwise = export != 0 ? RUNTIME_BINDING_SHARED : weak ? RUNTIME_BINDING_NOWHERE : RUNTIME_BINDING_PROGRAM;
-            binding.kind = definition != 0 ? RUNTIME_BINDING_RUNTIME : linker ? RUNTIME_BINDING_LINKER : otherwise;
-            binding.symbol = definition;
-            binding.export = export != 0 ? export - 1 : 0;
-        }
-        runtime->bindings[symbol] = binding;
-    }
-    scratch_end(scratch);
-    return result;
-}
-
-// Builds the runtime's global names (RuntimeNames). The candidates are the names of its global and weak symbols (a
-// compress of their ids, eight at a time, as runtime_bind's), of libc.so.6's exports and of its references, of the
-// loader's and libgcc_s.so.1's exports, and the names the linker defines (runtime_linker_names), in that order, indexed
-// by hash. A candidate that repeats an earlier one of its bucket, by hash and bytes, is folded into it;
-// the first of each name is numbered by an exclusive prefix sum of the first ones, so that the entries keep the
-// candidates' order, and the entries are indexed again.
-static RuntimeError runtime_global_names(Runtime* runtime)
-{
-    const Link* link = &runtime->link;
-    const LinkSymbols* symbols = &link->symbols;
-    const ImportExports* exports = &runtime->libc.exports;
-    const ImportReferences* references = &runtime->libc.references;
-    const ImportExports* loader = &runtime->loader.exports;
-    const ImportExports* gcc_s = &runtime->gcc_s.exports;
-    RuntimeNames* names = &runtime->global_names;
-    Arena* arena = &runtime->tables;
-    const uint32_t symbol_count = symbols->count;
-    uint32_t linker_count = 0;
-    for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(runtime_linker_names); i += 1)
-    {
-        linker_count += (runtime_linker_names[i].kinds & BUSTER_RUNTIME_KIND_BIT(runtime->kind)) != 0 ? 1 : 0;
-    }
-    const uint64_t bound = (uint64_t)symbol_count + exports->count + references->count + loader->count + gcc_s->count + linker_count;
-    runtime->symbol_names = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, symbol_count);
-    Scratch scratch = scratch_begin(arena);
-    SymbolId* named = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, SymbolId, symbol_count);
-    const uint8_t** bytes = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, const uint8_t*, bound);
-    uint32_t* lengths = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, bound);
-    uint64_t* hashes = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint64_t, bound);
-    uint32_t* first = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, bound);
-    uint32_t* entries = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, bound + 1);
-    RuntimeError result = runtime->symbol_names != 0 && named != 0 && bytes != 0 && lengths != 0 && hashes != 0 && first != 0 && entries != 0 ? RUNTIME_ERROR_NONE : RUNTIME_ERROR_MEMORY;
-    const __m512i lane_index = _mm512_set_epi64(7, 6, 5, 4, 3, 2, 1, 0);
-    uint32_t named_count = 0;
-    for (uint32_t batch = 1; result == RUNTIME_ERROR_NONE && batch < symbol_count; batch += BUSTER_IMPORT_BATCH)
-    {
-        const uint32_t n = symbol_count - batch < BUSTER_IMPORT_BATCH ? symbol_count - batch : BUSTER_IMPORT_BATCH;
-        const __mmask8 loaded = (__mmask8)import_lane_mask(n);
-        const __m512i flags = _mm512_cvtepu8_epi64(_mm_maskz_loadu_epi8(loaded, symbols->flags + batch));
-        const __m512i name = _mm512_cvtepu32_epi64(_mm256_maskz_loadu_epi32(loaded, symbols->name + batch));
-        const uint32_t kept = _mm512_test_epi64_mask(flags, _mm512_set1_epi64(BUSTER_LINK_SYMBOL_BINDING)) & _mm512_test_epi64_mask(name, name) & loaded;
-        import_store32(named + named_count, _mm512_maskz_compress_epi64((__mmask8)kept, _mm512_add_epi64(lane_index, _mm512_set1_epi64(batch))), (uint32_t)__builtin_popcount(kept));
-        named_count += (uint32_t)__builtin_popcount(kept);
-    }
-    // The candidates: the objects' global names, libc's exports and references, the loader's and libgcc_s.so.1's
-    // exports, and the names the linker defines, which a program can refer to whether or not the runtime does.
-    const uint32_t references_end = named_count + exports->count + references->count;
-    const uint32_t loader_end = references_end + loader->count;
-    const uint32_t gcc_s_end = loader_end + gcc_s->count;
-    const uint32_t count = gcc_s_end + linker_count;
-    for (uint32_t i = 0; result == RUNTIME_ERROR_NONE && i < named_count; i += 1)
-    {
-        const NameId name = symbols->name[named[i]];
-        bytes[i] = link->names.bytes[name];
-        lengths[i] = link->names.length[name];
-        hashes[i] = link->names.hash[name];
-    }
-    // A static executable's runtime has no exports or references.
-    if (result == RUNTIME_ERROR_NONE && exports->count != 0)
-    {
-        memcpy(bytes + named_count, exports->name, exports->count * sizeof(*bytes));
-        memcpy(lengths + named_count, exports->length, exports->count * sizeof(*lengths));
-        memcpy(hashes + named_count, exports->hash, exports->count * sizeof(*hashes));
-    }
-    if (result == RUNTIME_ERROR_NONE && references->count != 0)
-    {
-        memcpy(bytes + named_count + exports->count, references->name, references->count * sizeof(*bytes));
-        memcpy(lengths + named_count + exports->count, references->length, references->count * sizeof(*lengths));
-        memcpy(hashes + named_count + exports->count, references->hash, references->count * sizeof(*hashes));
-    }
-    if (result == RUNTIME_ERROR_NONE && loader->count != 0)
-    {
-        memcpy(bytes + references_end, loader->name, loader->count * sizeof(*bytes));
-        memcpy(lengths + references_end, loader->length, loader->count * sizeof(*lengths));
-        memcpy(hashes + references_end, loader->hash, loader->count * sizeof(*hashes));
-    }
-    if (result == RUNTIME_ERROR_NONE && gcc_s->count != 0)
-    {
-        memcpy(bytes + loader_end, gcc_s->name, gcc_s->count * sizeof(*bytes));
-        memcpy(lengths + loader_end, gcc_s->length, gcc_s->count * sizeof(*lengths));
-        memcpy(hashes + loader_end, gcc_s->hash, gcc_s->count * sizeof(*hashes));
-    }
-    if (result == RUNTIME_ERROR_NONE)
-    {
-        uint32_t taken = 0;
-        for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(runtime_linker_names); i += 1)
-        {
-            const uint32_t at = gcc_s_end + taken;
-            const bool defined = (runtime_linker_names[i].kinds & BUSTER_RUNTIME_KIND_BIT(runtime->kind)) != 0;
-            bytes[at] = defined ? (const uint8_t*)runtime_linker_names[i].name : bytes[at];
-            lengths[at] = defined ? (uint32_t)strlen(runtime_linker_names[i].name) : lengths[at];
-            hashes[at] = defined ? link_hash(bytes[at], lengths[at]) : hashes[at];
-            taken += defined ? 1 : 0;
-        }
-    }
-    ImportNameIndex candidates = { 0 };
-    if (result == RUNTIME_ERROR_NONE && !import_index_build(&candidates, hashes, count, scratch.arena))
-    {
-        result = RUNTIME_ERROR_MEMORY;
-    }
-    // Each candidate's first one with its name: itself, or an earlier one of its bucket.
-    const uint64_t buckets = result == RUNTIME_ERROR_NONE ? (uint64_t)1 << candidates.bucket_bits : 0;
-    for (uint64_t b = 0; b < buckets; b += 1)
-    {
-        for (uint32_t place = candidates.start[b]; place < candidates.start[b + 1]; place += 1)
-        {
-            const uint32_t candidate = candidates.order[place];
-            uint32_t same = candidate;
-            for (uint32_t other = candidates.start[b]; same == candidate && other < place; other += 1)
-            {
-                const uint32_t earlier = candidates.order[other];
-                const bool equal = candidates.hash[other] == hashes[candidate] && lengths[earlier] == lengths[candidate] &&
-                                   import_same_bytes(bytes[earlier], bytes[candidate], lengths[candidate]);
-                same = equal ? first[earlier] : same;
-            }
-            first[candidate] = same;
-        }
-    }
-    // The first ones numbered in candidate order: entries[c] is the number of first ones before candidate c.
-    for (uint32_t c = 0; result == RUNTIME_ERROR_NONE && c < count; c += 1)
-    {
-        entries[c] = first[c] == c ? 1 : 0;
-    }
-    if (result == RUNTIME_ERROR_NONE)
-    {
-        entries[count] = 0;
-        import_exclusive_scan(entries, count + 1);
-    }
-    const uint32_t entry_count = result == RUNTIME_ERROR_NONE ? entries[count] : 0;
-    // The first ones' bytes, one after another in entry order.
-    uint64_t strings_length = 0;
-    for (uint32_t c = 0; result == RUNTIME_ERROR_NONE && c < count; c += 1)
-    {
-        strings_length += first[c] == c ? lengths[c] : 0;
-    }
-    if (result == RUNTIME_ERROR_NONE)
-    {
-        uint8_t* strings = strings_length <= UINT32_MAX ? arena_push(arena, strings_length, 64) : 0;
-        names->strings = strings;
-        names->strings_length = strings_length;
-        names->offset = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, entry_count);
-        names->length = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, entry_count);
-        names->hash = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, entry_count);
-        names->definition = BUSTER_ARENA_PUSH_ARRAY(arena, SymbolId, entry_count);
-        names->member = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, entry_count);
-        names->export = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, entry_count);
-        names->referenced = BUSTER_ARENA_PUSH_ARRAY(arena, bool, entry_count);
-        names->linker = BUSTER_ARENA_PUSH_ARRAY(arena, bool, entry_count);
-        names->count = entry_count;
-        const bool pushed = (strings != 0 || strings_length == 0) && names->offset != 0 && names->length != 0 && names->hash != 0 && names->definition != 0 &&
-                            names->member != 0 && names->export != 0 && names->referenced != 0 && names->linker != 0;
-        result = pushed ? result : RUNTIME_ERROR_MEMORY;
-    }
-    if (result == RUNTIME_ERROR_NONE)
-    {
-        memset(names->definition, 0, entry_count * sizeof(*names->definition));
-        memset(names->member, 0, entry_count * sizeof(*names->member));
-        memset(names->export, 0, entry_count * sizeof(*names->export));
-        memset(names->referenced, 0, entry_count * sizeof(*names->referenced));
-        memset(names->linker, 0, entry_count * sizeof(*names->linker));
-        memset(runtime->symbol_names, 0, symbol_count * sizeof(*runtime->symbol_names));
-    }
-    // Each candidate's entry: a first one's spelling, and what each candidate says of its name. The symbols' candidates
-    // come in symbol order, and so do the pieces, so the piece of each is the one the walk is in.
-    uint64_t position = 0;
-    uint32_t piece = 0;
-    const uint32_t piece_count = RUNTIME_OBJECTS + runtime->member_count;
-    for (uint32_t c = 0; result == RUNTIME_ERROR_NONE && c < count; c += 1)
-    {
-        const uint32_t entry = entries[first[c]];
-        if (first[c] == c)
-        {
-            memcpy((uint8_t*)names->strings + position, bytes[c], lengths[c]);
-            names->offset[entry] = (uint32_t)position;
-            names->length[entry] = lengths[c];
-            names->hash[entry] = hashes[c];
-            position += lengths[c];
-        }
-        if (c < named_count)
-        {
-            const SymbolId symbol = named[c];
-            while (piece + 1 < piece_count && runtime->pieces[piece].end.symbols <= symbol)
-            {
-                piece += 1;
-            }
-            const bool first_definition = names->definition[entry] == 0 && (symbols->atom[symbol] != 0 || symbols->source[symbol] == BUSTER_LINK_SOURCE_ABSOLUTE);
-            runtime->symbol_names[symbol] = entry + 1;
-            names->definition[entry] = first_definition ? symbol : names->definition[entry];
-            names->member[entry] = first_definition && piece >= RUNTIME_OBJECTS ? piece - RUNTIME_OBJECTS + 1 : names->member[entry];
-        }
-        else if (c < named_count + exports->count)
-        {
-            names->export[entry] = c - named_count + 1;
-        }
-        else if (c < references_end)
-        {
-            names->referenced[entry] = true;
-        }
-        else if (c < loader_end)
-        {
-            // The loader's export, numbered after libc.so.6's, unless libc.so.6 exports the name too: GNU ld takes
-            // libc.so.6's, which libc.so's script names first.
-            names->export[entry] = names->export[entry] != 0 ? names->export[entry] : exports->count + (c - references_end) + 1;
-        }
-        else if (c < gcc_s_end)
-        {
-            // libgcc_s.so.1's, numbered after the loader's, unless libc.so.6 or the loader exports the name too, which
-            // the import checks none does (test-import).
-            names->export[entry] = names->export[entry] != 0 ? names->export[entry] : exports->count + loader->count + (c - loader_end) + 1;
-        }
-        else
-        {
-            names->linker[entry] = true;
-        }
-    }
-    if (result == RUNTIME_ERROR_NONE && !import_index_build(&names->index, names->hash, entry_count, arena))
-    {
-        result = RUNTIME_ERROR_MEMORY;
-    }
-    // The filter: a word per four names at most, a power of two of them and 16 at least, so that a word holds about eight
-    // bits at most and a name that isn't there passes for one at most about 1.6% of the time (a dynamic runtime's 2,700
-    // or so names, libc.so.6's and the loader's among them, in 1,024 words, about 0.7%).
-    uint32_t filter_bits = 4;
-    while (((uint64_t)1 << filter_bits) * 4 < entry_count)
-    {
-        filter_bits += 1;
-    }
-    names->filter_bits = filter_bits;
-    names->filter = result == RUNTIME_ERROR_NONE ? BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, (uint64_t)1 << filter_bits) : 0;
-    result = result == RUNTIME_ERROR_NONE && names->filter == 0 ? RUNTIME_ERROR_MEMORY : result;
-    if (result == RUNTIME_ERROR_NONE)
-    {
-        memset(names->filter, 0, ((uint64_t)1 << filter_bits) * sizeof(uint64_t));
-        for (uint32_t e = 0; e < entry_count; e += 1)
-        {
-            names->filter[names->hash[e] >> (64 - filter_bits)] |= runtime_name_filter_bits(names->hash[e]);
-        }
-    }
-    scratch_end(scratch);
-    return result;
-}
-
-static uint64_t runtime_name_filter_bits(uint64_t hash)
-{
-    return (1ull << (hash & 63)) | (1ull << ((hash >> 6) & 63));
-}
-
-static const ImportLibrary* runtime_export_library(const Runtime* runtime, uint32_t export, uint32_t* index)
-{
-    const uint32_t libc = runtime->libc.exports.count;
-    const uint32_t loader = libc + runtime->loader.exports.count;
-    *index = export < libc ? export : export < loader ? export - libc : export - loader;
-    return export < libc ? &runtime->libc : export < loader ? &runtime->loader : &runtime->gcc_s;
-}
-
-static bool runtime_export_after_members(const Runtime* runtime, uint32_t export)
-{
-    return export >= runtime->libc.exports.count + runtime->loader.exports.count;
-}
-
-static uint32_t runtime_find_global_name(const RuntimeNames* names, const uint8_t* bytes, uint32_t length, uint64_t hash)
-{
-    const ImportNameIndex* index = &names->index;
-    uint32_t result = 0;
-    uint32_t begin = 0;
-    uint32_t end = 0;
-    import_index_bucket(index, hash, &begin, &end);
-    for (uint32_t place = begin; result == 0 && place < end; place += 1)
-    {
-        const uint32_t entry = index->order[place];
-        const bool same = index->hash[place] == hash && names->length[entry] == length && import_same_bytes(names->strings + names->offset[entry], bytes, length);
-        result = same ? entry + 1 : 0;
-    }
-    return result;
-}
-
-static const uint8_t* runtime_global_name(const RuntimeNames* names, uint32_t entry)
-{
-    return names->strings + names->offset[entry];
-}
-
-// The strong references of each piece to global names (Runtime.reference_begin and references): eight symbols at a time,
-// a compress of the global names' entries of those that have no atom, aren't absolute and are global rather than weak,
-// a piece's after the last piece's. Then the member each loads (Runtime.reference_members), a scalar load of its name's
-// member per reference, in a pass of its own.
-static RuntimeError runtime_references(Runtime* runtime)
-{
-    const LinkSymbols* symbols = &runtime->link.symbols;
-    const RuntimeNames* names = &runtime->global_names;
-    const uint32_t piece_count = RUNTIME_OBJECTS + runtime->member_count;
-    runtime->reference_begin = BUSTER_ARENA_PUSH_ARRAY(&runtime->tables, uint32_t, (uint64_t)piece_count + 1);
-    runtime->references = BUSTER_ARENA_PUSH_ARRAY(&runtime->tables, uint32_t, (uint64_t)symbols->count + BUSTER_IMPORT_BATCH);
-    runtime->reference_members = BUSTER_ARENA_PUSH_ARRAY(&runtime->tables, uint32_t, (uint64_t)symbols->count + BUSTER_IMPORT_BATCH);
-    RuntimeError result = runtime->reference_begin != 0 && runtime->references != 0 && runtime->reference_members != 0 ? RUNTIME_ERROR_NONE : RUNTIME_ERROR_MEMORY;
-    uint32_t total = 0;
-    for (uint32_t p = 0; result == RUNTIME_ERROR_NONE && p < piece_count; p += 1)
-    {
-        const SymbolId begin = runtime->pieces[p].begin.symbols;
-        const SymbolId end = runtime->pieces[p].end.symbols;
-        runtime->reference_begin[p] = total;
-        for (SymbolId first = begin; first < end; first += BUSTER_IMPORT_BATCH)
-        {
-            const uint32_t n = end - first < BUSTER_IMPORT_BATCH ? end - first : BUSTER_IMPORT_BATCH;
-            const __mmask8 loaded = (__mmask8)import_lane_mask(n);
-            const __m512i atoms = _mm512_cvtepu32_epi64(_mm256_maskz_loadu_epi32(loaded, symbols->atom + first));
-            const __m512i sources = _mm512_cvtepu8_epi64(_mm_maskz_loadu_epi8(loaded, symbols->source + first));
-            const __m512i bindings = _mm512_and_si512(_mm512_cvtepu8_epi64(_mm_maskz_loadu_epi8(loaded, symbols->flags + first)), _mm512_set1_epi64(BUSTER_LINK_SYMBOL_BINDING));
-            const __m512i entries = _mm512_cvtepu32_epi64(_mm256_maskz_loadu_epi32(loaded, runtime->symbol_names + first));
-            const uint32_t strong = _mm512_testn_epi64_mask(atoms, atoms) & import_lanes_equal(sources, BUSTER_LINK_SOURCE_NONE) &
-                                    import_lanes_equal(bindings, BUSTER_LINK_SYMBOL_GLOBAL) & _mm512_test_epi64_mask(entries, entries) & loaded;
-            const uint32_t count = (uint32_t)__builtin_popcount(strong);
-            import_store32(runtime->references + total, _mm512_maskz_compress_epi64((__mmask8)strong, _mm512_sub_epi64(entries, _mm512_set1_epi64(1))), count);
-            total += count;
-        }
-    }
-    if (result == RUNTIME_ERROR_NONE)
-    {
-        runtime->reference_begin[piece_count] = total;
-    }
-    for (uint32_t r = 0; result == RUNTIME_ERROR_NONE && r < total; r += 1)
-    {
-        const uint32_t entry = runtime->references[r];
-        runtime->reference_members[r] = names->linker[entry] ? 0 : names->member[entry];
-    }
-    return result;
-}
-
-// The pieces' COMDAT groups (RuntimeGroup, Runtime.group_begin and group_atoms), from each object's ImportObject: each
-// group's atoms (its sections' that became atoms), and its signature's number, the same for groups of the same
-// signature, numbered in the order the signatures first come. The signatures are indexed by their hashes, and a group
-// takes the number of the first one in its bucket with its bytes.
-static RuntimeError runtime_groups(Runtime* runtime)
-{
-    const uint32_t piece_count = RUNTIME_OBJECTS + runtime->member_count;
-    uint32_t group_count = 0;
-    uint64_t atom_count = 0;
-    for (uint32_t p = 0; p < piece_count; p += 1)
-    {
-        const ImportObject* object = p < RUNTIME_OBJECTS ? &runtime->objects[p] : &runtime->member_objects[p - RUNTIME_OBJECTS];
-        group_count += object->group_count;
-        for (uint32_t g = 0; g < object->group_count; g += 1)
-        {
-            atom_count += object->groups[g].count;
-        }
-    }
-    Arena* arena = &runtime->tables;
-    runtime->group_begin = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, (uint64_t)piece_count + 1);
-    runtime->groups = BUSTER_ARENA_PUSH_ARRAY(arena, RuntimeGroup, (uint64_t)group_count + 1);
-    runtime->group_atoms = BUSTER_ARENA_PUSH_ARRAY(arena, AtomId, atom_count + 1);
-    Scratch scratch = scratch_begin(arena);
-    String8* signatures = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, String8, (uint64_t)group_count + 1);
-    uint64_t* hashes = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint64_t, (uint64_t)group_count + 1);
-    uint32_t* firsts = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, (uint64_t)group_count + 1);
-    RuntimeError result = runtime->group_begin != 0 && runtime->groups != 0 && runtime->group_atoms != 0 && signatures != 0 && hashes != 0 && firsts != 0
-                              ? RUNTIME_ERROR_NONE
-                              : RUNTIME_ERROR_MEMORY;
-    uint32_t group = 0;
-    uint32_t atoms = 0;
-    for (uint32_t p = 0; result == RUNTIME_ERROR_NONE && p < piece_count; p += 1)
-    {
-        const ImportObject* object = p < RUNTIME_OBJECTS ? &runtime->objects[p] : &runtime->member_objects[p - RUNTIME_OBJECTS];
-        runtime->group_begin[p] = group;
-        for (uint32_t g = 0; g < object->group_count; g += 1)
-        {
-            const ImportGroup* imported = &object->groups[g];
-            runtime->groups[group] = (RuntimeGroup){
-                .first = atoms,
-            };
-            for (uint32_t i = 0; i < imported->count; i += 1)
-            {
-                const AtomId atom = object->section_atoms[object->group_sections[imported->first + i]];
-                runtime->group_atoms[atoms] = atom;
-                atoms += atom != 0 ? 1 : 0;
-            }
-            runtime->groups[group].count = atoms - runtime->groups[group].first;
-            signatures[group] = imported->signature;
-            hashes[group] = link_hash((const uint8_t*)imported->signature.pointer, imported->signature.length);
-            group += 1;
-        }
-    }
-    ImportNameIndex index = { 0 };
-    if (result == RUNTIME_ERROR_NONE)
-    {
-        runtime->group_begin[piece_count] = group;
-        result = import_index_build(&index, hashes, group_count, scratch.arena) ? result : RUNTIME_ERROR_MEMORY;
-    }
-    // Each group's first group of its signature: itself, or an earlier one of its bucket, whose places come in group order.
-    const uint64_t buckets = result == RUNTIME_ERROR_NONE ? (uint64_t)1 << index.bucket_bits : 0;
-    for (uint64_t b = 0; b < buckets; b += 1)
-    {
-        for (uint32_t place = index.start[b]; place < index.start[b + 1]; place += 1)
-        {
-            const uint32_t g = index.order[place];
-            uint32_t same = g;
-            for (uint32_t other = index.start[b]; same == g && other < place; other += 1)
-            {
-                const uint32_t earlier = index.order[other];
-                const bool equal = index.hash[other] == hashes[g] && signatures[earlier].length == signatures[g].length &&
-                                   import_same_bytes((const uint8_t*)signatures[earlier].pointer, (const uint8_t*)signatures[g].pointer, signatures[g].length);
-                same = equal ? firsts[earlier] : same;
-            }
-            firsts[g] = same;
-        }
-    }
-    // Numbered in group order: a first one takes the next number, the others their first one's.
-    uint32_t distinct = 0;
-    for (uint32_t g = 0; result == RUNTIME_ERROR_NONE && g < group_count; g += 1)
-    {
-        runtime->groups[g].signature = firsts[g] == g ? distinct : runtime->groups[firsts[g]].signature;
-        distinct += firsts[g] == g ? 1 : 0;
-    }
-    runtime->group_signatures = distinct;
-    scratch_end(scratch);
-    return result;
-}
-
-// What failed to import: the file's path, or for a member, the archive's and the member's name.
-static RuntimeError runtime_fail_member(Runtime* runtime, const RuntimeArchive* archive, const ImportMember* member, ImportResult import)
-{
-    runtime->import = import;
-    snprintf(runtime->failed_file, sizeof(runtime->failed_file), "%.*s(%.*s)", (int)archive->path.length, archive->path.pointer, (int)member->name.length,
-             member->name.pointer);
-    return RUNTIME_ERROR_IMPORT;
-}
-
-// The largest of `count` libraries' version indices, 0 for none.
-static uint16_t runtime_versions_top(const ImportLibrary* const* libraries, uint32_t count)
-{
-    uint16_t top = 0;
-    for (uint32_t l = 0; l < count; l += 1)
-    {
-        for (uint32_t v = 0; v < libraries[l]->version_count; v += 1)
-        {
-            top = libraries[l]->versions[v].index > top ? libraries[l]->versions[v].index : top;
-        }
-    }
-    return top;
-}
-
-// Moves a library's version indices, its versions' and its exports', past `base`: the loader's past libc.so.6's
-// largest, libgcc_s.so.1's past both, so that an index names one library's version (see the orientation comment).
-// VER_NDX_LOCAL and VER_NDX_GLOBAL, which no export of a library with versions has, stay as they are. False, with
-// nothing moved, if an index would pass 15 bits.
-static bool runtime_move_versions(ImportLibrary* library, uint16_t base)
-{
-    const ImportLibrary* const libraries[] = { library };
-    const bool fits = (uint32_t)base + runtime_versions_top(libraries, 1) < 0x8000;
-    for (uint32_t v = 0; fits && v < library->version_count; v += 1)
-    {
-        library->versions[v].index = (uint16_t)(library->versions[v].index + base);
-    }
-    for (uint32_t e = 0; fits && e < library->exports.count; e += 1)
-    {
-        const uint16_t version = library->exports.version[e];
-        library->exports.version[e] = version > VER_NDX_GLOBAL ? (uint16_t)(version + base) : version;
-    }
-    return fits;
-}
-
-// Imports the runtime of `kind` (see the orientation comment).
-static RuntimeError runtime_import_kind(Runtime* runtime, RuntimeKind kind)
-{
-    RuntimeError result = runtime_begin(runtime) ? RUNTIME_ERROR_NONE : RUNTIME_ERROR_MEMORY;
-    runtime->kind = kind;
-    // A dynamic PIE's runtime and a shared library's have libc.so's libraries.
-    const bool dynamic = !runtime_kind_is_static(kind);
-    if (result == RUNTIME_ERROR_NONE)
-    {
-        result = runtime_search(runtime);
-    }
-    if (result == RUNTIME_ERROR_NONE && dynamic)
-    {
-        result = runtime_read_script(runtime);
-    }
-    // Read every file, then size the runtime's link for the objects and the archives' members. A shared library's runtime
-    // has no start object: no file, and an empty piece.
-    for (uint32_t i = 0; result == RUNTIME_ERROR_NONE && i < RUNTIME_OBJECTS; i += 1)
-    {
-        runtime->object_bytes[i] = runtime->object_paths[i].length != 0 ? runtime_read(runtime, runtime->object_paths[i], &result) : (String8){ 0 };
-    }
-    for (uint32_t a = 0; result == RUNTIME_ERROR_NONE && a < runtime->archive_count; a += 1)
-    {
-        RuntimeArchive* archive = &runtime->archives[a];
-        archive->bytes = runtime_read(runtime, archive->path, &result);
-        const ImportResult read = result == RUNTIME_ERROR_NONE ? import_archive(&archive->archive, archive->bytes, &runtime->files) : (ImportResult){ 0 };
-        result = read.error == IMPORT_ERROR_NONE ? result : runtime_fail_import(runtime, archive->path, read);
-        archive->first_member = runtime->member_count;
-        runtime->member_count += result == RUNTIME_ERROR_NONE ? archive->archive.member_count : 0;
-    }
-    if (result == RUNTIME_ERROR_NONE && dynamic)
-    {
-        runtime->libc_bytes = runtime_read(runtime, runtime->libc_path, &result);
-    }
-    if (result == RUNTIME_ERROR_NONE && dynamic)
-    {
-        const ImportResult library = import_library(&runtime->libc, runtime->libc_bytes, &runtime->files);
-        result = library.error == IMPORT_ERROR_NONE ? result : runtime_fail_import(runtime, runtime->libc_path, library);
-    }
-    // The loader, when libc.so's script names one, its version indices moved past libc.so.6's.
-    const bool loader = dynamic && runtime->loader_path.length != 0;
-    if (result == RUNTIME_ERROR_NONE && loader)
-    {
-        runtime->loader_bytes = runtime_read(runtime, runtime->loader_path, &result);
-    }
-    if (result == RUNTIME_ERROR_NONE && loader)
-    {
-        const ImportResult library = import_library(&runtime->loader, runtime->loader_bytes, &runtime->files);
-        result = library.error == IMPORT_ERROR_NONE ? result : runtime_fail_import(runtime, runtime->loader_path, library);
-    }
-    if (result == RUNTIME_ERROR_NONE && loader)
-    {
-        const ImportLibrary* const before[] = { &runtime->libc };
-        result = runtime_move_versions(&runtime->loader, runtime_versions_top(before, 1)) ? result : runtime_fail_import(runtime, runtime->loader_path, (ImportResult){ 0 });
-    }
-    // libgcc_s.so.1, when the search found one, its version indices moved past the loader's.
-    const bool gcc_s = dynamic && runtime->gcc_s_path.length != 0;
-    if (result == RUNTIME_ERROR_NONE && gcc_s)
-    {
-        runtime->gcc_s_bytes = runtime_read(runtime, runtime->gcc_s_path, &result);
-    }
-    if (result == RUNTIME_ERROR_NONE && gcc_s)
-    {
-        const ImportResult library = import_library(&runtime->gcc_s, runtime->gcc_s_bytes, &runtime->files);
-        result = library.error == IMPORT_ERROR_NONE ? result : runtime_fail_import(runtime, runtime->gcc_s_path, library);
-    }
-    if (result == RUNTIME_ERROR_NONE && gcc_s)
-    {
-        const ImportLibrary* const before[] = { &runtime->libc, &runtime->loader };
-        result = runtime_move_versions(&runtime->gcc_s, runtime_versions_top(before, 2)) ? result : runtime_fail_import(runtime, runtime->gcc_s_path, (ImportResult){ 0 });
-    }
-    // Every archive's members, one after another.
-    if (result == RUNTIME_ERROR_NONE)
-    {
-        runtime->members = BUSTER_ARENA_PUSH_ARRAY(&runtime->files, ImportMember, (uint64_t)runtime->member_count + 1);
-        result = runtime->members != 0 ? result : RUNTIME_ERROR_MEMORY;
-    }
-    for (uint32_t a = 0; result == RUNTIME_ERROR_NONE && a < runtime->archive_count; a += 1)
-    {
-        const RuntimeArchive* archive = &runtime->archives[a];
-        memcpy(runtime->members + archive->first_member, archive->archive.members, (uint64_t)archive->archive.member_count * sizeof(ImportMember));
-    }
-    LinkCapacity capacity = { 0 };
-    for (uint32_t i = 0; result == RUNTIME_ERROR_NONE && i < RUNTIME_OBJECTS; i += 1)
-    {
-        result = runtime->object_paths[i].length != 0 ? runtime_count(runtime, runtime->object_paths[i], runtime->object_bytes[i], &capacity) : result;
-    }
-    for (uint32_t a = 0; result == RUNTIME_ERROR_NONE && a < runtime->archive_count; a += 1)
-    {
-        const RuntimeArchive* archive = &runtime->archives[a];
-        for (uint32_t m = 0; result == RUNTIME_ERROR_NONE && m < archive->archive.member_count; m += 1)
-        {
-            result = runtime_count(runtime, archive->path, archive->archive.members[m].bytes, &capacity);
-        }
-    }
-    if (result == RUNTIME_ERROR_NONE && !link_initialize(&runtime->link, &runtime->tables, &runtime->names, capacity))
-    {
-        result = RUNTIME_ERROR_MEMORY;
-    }
-    // The crt objects as units 0 to 4, then each archive's members, each a unit of its own, each object's records a
-    // piece.
-    runtime->member_unit = RUNTIME_OBJECTS;
-    if (result == RUNTIME_ERROR_NONE)
-    {
-        runtime->member_objects = BUSTER_ARENA_PUSH_ARRAY(&runtime->files, ImportObject, (uint64_t)runtime->member_count + 1);
-        runtime->pieces = BUSTER_ARENA_PUSH_ARRAY(&runtime->files, RuntimePiece, (uint64_t)RUNTIME_OBJECTS + runtime->member_count);
-        result = runtime->member_objects != 0 && runtime->pieces != 0 ? result : RUNTIME_ERROR_MEMORY;
-    }
-    for (uint32_t i = 0; result == RUNTIME_ERROR_NONE && i < RUNTIME_OBJECTS; i += 1)
-    {
-        const bool present = runtime->object_paths[i].length != 0;
-        runtime->pieces[i].begin = import_mark(&runtime->link, &runtime->files);
-        const ImportResult imported = present ? import_object(&runtime->link, runtime->object_bytes[i], i, BUSTER_LINK_SOURCE_RUNTIME_ARCHIVE, &runtime->files,
-                                                              &runtime->objects[i])
-                                              : (ImportResult){ 0 };
-        runtime->pieces[i].end = import_mark(&runtime->link, &runtime->files);
-        result = imported.error == IMPORT_ERROR_NONE ? result : runtime_fail_import(runtime, runtime->object_paths[i], imported);
-    }
-    for (uint32_t a = 0; result == RUNTIME_ERROR_NONE && a < runtime->archive_count; a += 1)
-    {
-        const RuntimeArchive* archive = &runtime->archives[a];
-        for (uint32_t i = 0; result == RUNTIME_ERROR_NONE && i < archive->archive.member_count; i += 1)
-        {
-            const uint32_t m = archive->first_member + i;
-            RuntimePiece* piece = &runtime->pieces[RUNTIME_OBJECTS + m];
-            piece->begin = import_mark(&runtime->link, &runtime->files);
-            const ImportResult imported = import_object(&runtime->link, runtime->members[m].bytes, runtime->member_unit + m, BUSTER_LINK_SOURCE_RUNTIME_ARCHIVE,
-                                                        &runtime->files, &runtime->member_objects[m]);
-            piece->end = import_mark(&runtime->link, &runtime->files);
-            result = imported.error == IMPORT_ERROR_NONE ? result : runtime_fail_member(runtime, archive, &runtime->members[m], imported);
-        }
-    }
-    if (result == RUNTIME_ERROR_NONE)
-    {
-        runtime->abi_note = runtime_section(runtime->object_bytes[RUNTIME_OBJECT_START], ".note.ABI-tag");
-        result = runtime_bind(runtime);
-    }
-    if (result == RUNTIME_ERROR_NONE)
-    {
-        result = runtime_global_names(runtime);
-    }
-    if (result == RUNTIME_ERROR_NONE)
-    {
-        result = runtime_references(runtime);
-    }
-    if (result == RUNTIME_ERROR_NONE)
-    {
-        result = runtime_groups(runtime);
-    }
-    // The room a link that binds against the runtime needs for its names' and atoms' bytes, summed once here rather than
-    // by each link (bind_capacity), and each piece's atoms' (RuntimePiece.atom_room).
-    for (NameId name = 1; result == RUNTIME_ERROR_NONE && name < runtime->link.names.count; name += 1)
-    {
-        runtime->name_room += (uint64_t)runtime->link.names.length[name] + 1;
-    }
-    for (uint32_t p = 0; result == RUNTIME_ERROR_NONE && p < RUNTIME_OBJECTS + runtime->member_count; p += 1)
-    {
-        const LinkAtoms* atoms = &runtime->link.atoms;
-        RuntimePiece* piece = &runtime->pieces[p];
-        piece->atom_room = 0;
-        for (AtomId atom = piece->begin.atoms; atom < piece->end.atoms; atom += 1)
-        {
-            piece->atom_room += atoms->bytes[atom] != 0 ? atoms->size[atom] + ((uint64_t)1 << atoms->alignment_log2[atom]) - 1 : 0;
-        }
-    }
-    for (AtomId atom = 1; result == RUNTIME_ERROR_NONE && atom < runtime->link.atoms.count; atom += 1)
-    {
-        const LinkAtoms* atoms = &runtime->link.atoms;
-        runtime->atom_room += atoms->bytes[atom] != 0 ? atoms->size[atom] + ((uint64_t)1 << atoms->alignment_log2[atom]) - 1 : 0;
-    }
-    result = result == RUNTIME_ERROR_NONE && runtime->probes_full ? RUNTIME_ERROR_MEMORY : result;
-    return result;
-}
-
-BUSTER_LINKER_ENTRY RuntimeError runtime_import(Runtime* runtime)
-{
-    return runtime_import_kind(runtime, RUNTIME_KIND_DYNAMIC);
-}
-
-BUSTER_LINKER_ENTRY RuntimeError runtime_import_static(Runtime* runtime)
-{
-    return runtime_import_kind(runtime, RUNTIME_KIND_STATIC);
-}
-
-BUSTER_LINKER_ENTRY RuntimeError runtime_import_static_pie(Runtime* runtime)
-{
-    return runtime_import_kind(runtime, RUNTIME_KIND_STATIC_PIE);
-}
-
-BUSTER_LINKER_ENTRY RuntimeError runtime_import_shared(Runtime* runtime)
-{
-    return runtime_import_kind(runtime, RUNTIME_KIND_SHARED);
-}
-
 static void runtime_release(Runtime* runtime)
 {
-    if (runtime->snapshot != 0)
-    {
-        munmap(runtime->snapshot, runtime->snapshot_bytes);
-        runtime->snapshot = 0;
-    }
-    else
-    {
-        arena_release(&runtime->tables);
-        arena_release(&runtime->names);
-        arena_release(&runtime->files);
-    }
+    arena_release(&runtime->files);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -2237,178 +1171,3 @@ static bool runtime_library_defines_version(const ImportLibrary* library, String
     return defined;
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// Bytes and pieces
-
-// Record zero belongs to the first packet, so every retained column byte has exactly one owning piece.
-static ImportMark runtime_piece_first(const RuntimePiece* piece, bool first)
-{
-    return first ? (ImportMark){ 0 } : piece->begin;
-}
-
-static uint32_t runtime_piece_records(ImportMark mark, uint32_t column)
-{
-    uint32_t result = mark.symbols;
-    if (column <= RUNTIME_PIECE_NAME_HASH)
-    {
-        result = mark.names;
-    }
-    else if (column <= RUNTIME_PIECE_ATOM_FIXUP_COUNT)
-    {
-        result = mark.atoms;
-    }
-    else if (column >= RUNTIME_PIECE_FIXUP_OFFSET && column <= RUNTIME_PIECE_FIXUP_KIND)
-    {
-        result = mark.fixups;
-    }
-    else if (column == RUNTIME_PIECE_WIDE_ADDENDS)
-    {
-        result = mark.wide_addends;
-    }
-    else if (column == RUNTIME_PIECE_PRIORITY_ATOM || column == RUNTIME_PIECE_PRIORITY_VALUE)
-    {
-        result = mark.priorities;
-    }
-    return result;
-}
-
-static const uint8_t runtime_piece_widths[BUSTER_RUNTIME_PIECE_COLUMNS] = {
-    [RUNTIME_PIECE_NAME_BYTES] = 8,
-    [RUNTIME_PIECE_NAME_LENGTH] = 4,
-    [RUNTIME_PIECE_NAME_HASH] = 8,
-    [RUNTIME_PIECE_ATOM_CLASS] = 1,
-    [RUNTIME_PIECE_ATOM_ALIGNMENT] = 1,
-    [RUNTIME_PIECE_ATOM_UNIT] = 4,
-    [RUNTIME_PIECE_ATOM_SIZE] = 8,
-    [RUNTIME_PIECE_ATOM_BYTES] = 8,
-    [RUNTIME_PIECE_ATOM_FIXUP_BEGIN] = 4,
-    [RUNTIME_PIECE_ATOM_FIXUP_COUNT] = 4,
-    [RUNTIME_PIECE_SYMBOL_NAME] = 4,
-    [RUNTIME_PIECE_SYMBOL_ATOM] = 4,
-    [RUNTIME_PIECE_SYMBOL_VALUE] = 8,
-    [RUNTIME_PIECE_SYMBOL_SIZE] = 8,
-    [RUNTIME_PIECE_SYMBOL_FLAGS] = 1,
-    [RUNTIME_PIECE_SYMBOL_SOURCE] = 1,
-    [RUNTIME_PIECE_FIXUP_OFFSET] = 4,
-    [RUNTIME_PIECE_FIXUP_TARGET] = 4,
-    [RUNTIME_PIECE_FIXUP_ADDEND] = 4,
-    [RUNTIME_PIECE_FIXUP_KIND] = 1,
-    [RUNTIME_PIECE_WIDE_ADDENDS] = 8,
-    [RUNTIME_PIECE_PRIORITY_ATOM] = 4,
-    [RUNTIME_PIECE_PRIORITY_VALUE] = 2,
-    [RUNTIME_PIECE_SYMBOL_NAMES] = 4,
-};
-
-// Place wider columns first so every column is naturally aligned without inter-column padding.
-static const uint8_t runtime_packet_columns[BUSTER_RUNTIME_PIECE_COLUMNS] = {
-    RUNTIME_PIECE_NAME_BYTES, RUNTIME_PIECE_NAME_HASH, RUNTIME_PIECE_ATOM_SIZE, RUNTIME_PIECE_ATOM_BYTES,
-    RUNTIME_PIECE_SYMBOL_VALUE, RUNTIME_PIECE_SYMBOL_SIZE, RUNTIME_PIECE_WIDE_ADDENDS,
-    RUNTIME_PIECE_NAME_LENGTH, RUNTIME_PIECE_ATOM_UNIT, RUNTIME_PIECE_ATOM_FIXUP_BEGIN, RUNTIME_PIECE_ATOM_FIXUP_COUNT,
-    RUNTIME_PIECE_SYMBOL_NAME, RUNTIME_PIECE_SYMBOL_ATOM, RUNTIME_PIECE_SYMBOL_NAMES,
-    RUNTIME_PIECE_FIXUP_OFFSET, RUNTIME_PIECE_FIXUP_TARGET, RUNTIME_PIECE_FIXUP_ADDEND, RUNTIME_PIECE_PRIORITY_ATOM,
-    RUNTIME_PIECE_PRIORITY_VALUE,
-    RUNTIME_PIECE_ATOM_CLASS, RUNTIME_PIECE_ATOM_ALIGNMENT, RUNTIME_PIECE_SYMBOL_FLAGS, RUNTIME_PIECE_SYMBOL_SOURCE, RUNTIME_PIECE_FIXUP_KIND,
-};
-
-// Only the checked directory determines this layout. Packet columns have their original ids, with their original
-// widths; eight-byte column alignment permits the same masked vector loads as the imported runtime's columns.
-static RuntimePieceLayout runtime_piece_layout(const RuntimePiece* piece, bool first)
-{
-    const ImportMark begin = runtime_piece_first(piece, first);
-    const ImportMark end = piece->end;
-    RuntimePieceLayout result;
-    uint64_t at = 0;
-#pragma clang loop unroll(full)
-    for (uint32_t i = 0; i < BUSTER_RUNTIME_PIECE_COLUMNS; i += 1)
-    {
-        const uint32_t c = runtime_packet_columns[i];
-        const uint64_t count = (uint64_t)runtime_piece_records(end, c) - runtime_piece_records(begin, c);
-        result.offsets[c] = at;
-        at += count * runtime_piece_widths[c];
-    }
-    result.names = (at + 7) & ~7ull;
-    result.atoms = result.names + end.name_bytes - begin.name_bytes;
-    return result;
-}
-
-static void runtime_packet_view(const RuntimePiece* records, bool first, const uint8_t* packet, RuntimePieceView* view)
-{
-    const ImportMark begin = runtime_piece_first(records, first);
-    const RuntimePieceLayout layout = runtime_piece_layout(records, first);
-    view->link.names.bytes = (const uint8_t**)(packet + layout.offsets[RUNTIME_PIECE_NAME_BYTES] - (uint64_t)begin.names * 8);
-    view->link.names.length = (uint32_t*)(packet + layout.offsets[RUNTIME_PIECE_NAME_LENGTH] - (uint64_t)begin.names * 4);
-    view->link.names.hash = (uint64_t*)(packet + layout.offsets[RUNTIME_PIECE_NAME_HASH] - (uint64_t)begin.names * 8);
-    view->link.atoms.class = (uint8_t*)(packet + layout.offsets[RUNTIME_PIECE_ATOM_CLASS] - (uint64_t)begin.atoms * 1);
-    view->link.atoms.alignment_log2 = (uint8_t*)(packet + layout.offsets[RUNTIME_PIECE_ATOM_ALIGNMENT] - (uint64_t)begin.atoms * 1);
-    view->link.atoms.unit = (uint32_t*)(packet + layout.offsets[RUNTIME_PIECE_ATOM_UNIT] - (uint64_t)begin.atoms * 4);
-    view->link.atoms.size = (uint64_t*)(packet + layout.offsets[RUNTIME_PIECE_ATOM_SIZE] - (uint64_t)begin.atoms * 8);
-    view->link.atoms.bytes = (uint8_t**)(packet + layout.offsets[RUNTIME_PIECE_ATOM_BYTES] - (uint64_t)begin.atoms * 8);
-    view->link.atoms.fixup_begin = (uint32_t*)(packet + layout.offsets[RUNTIME_PIECE_ATOM_FIXUP_BEGIN] - (uint64_t)begin.atoms * 4);
-    view->link.atoms.fixup_count = (uint32_t*)(packet + layout.offsets[RUNTIME_PIECE_ATOM_FIXUP_COUNT] - (uint64_t)begin.atoms * 4);
-    view->link.symbols.name = (uint32_t*)(packet + layout.offsets[RUNTIME_PIECE_SYMBOL_NAME] - (uint64_t)begin.symbols * 4);
-    view->link.symbols.atom = (uint32_t*)(packet + layout.offsets[RUNTIME_PIECE_SYMBOL_ATOM] - (uint64_t)begin.symbols * 4);
-    view->link.symbols.value = (uint64_t*)(packet + layout.offsets[RUNTIME_PIECE_SYMBOL_VALUE] - (uint64_t)begin.symbols * 8);
-    view->link.symbols.size = (uint64_t*)(packet + layout.offsets[RUNTIME_PIECE_SYMBOL_SIZE] - (uint64_t)begin.symbols * 8);
-    view->link.symbols.flags = (uint8_t*)(packet + layout.offsets[RUNTIME_PIECE_SYMBOL_FLAGS] - (uint64_t)begin.symbols * 1);
-    view->link.symbols.source = (uint8_t*)(packet + layout.offsets[RUNTIME_PIECE_SYMBOL_SOURCE] - (uint64_t)begin.symbols * 1);
-    view->link.fixups.offset = (uint32_t*)(packet + layout.offsets[RUNTIME_PIECE_FIXUP_OFFSET] - (uint64_t)begin.fixups * 4);
-    view->link.fixups.target = (uint32_t*)(packet + layout.offsets[RUNTIME_PIECE_FIXUP_TARGET] - (uint64_t)begin.fixups * 4);
-    view->link.fixups.addend = (int32_t*)(packet + layout.offsets[RUNTIME_PIECE_FIXUP_ADDEND] - (uint64_t)begin.fixups * 4);
-    view->link.fixups.kind = (uint8_t*)(packet + layout.offsets[RUNTIME_PIECE_FIXUP_KIND] - (uint64_t)begin.fixups * 1);
-    view->link.fixups.wide_addends = (int64_t*)(packet + layout.offsets[RUNTIME_PIECE_WIDE_ADDENDS] - (uint64_t)begin.wide_addends * 8);
-    view->link.priorities.atom = (uint32_t*)(packet + layout.offsets[RUNTIME_PIECE_PRIORITY_ATOM] - (uint64_t)begin.priorities * 4);
-    view->link.priorities.priority = (uint16_t*)(packet + layout.offsets[RUNTIME_PIECE_PRIORITY_VALUE] - (uint64_t)begin.priorities * 2);
-    view->symbol_names = (uint32_t*)(packet + layout.offsets[RUNTIME_PIECE_SYMBOL_NAMES] - (uint64_t)begin.symbols * 4);
-    view->names = packet + layout.names - begin.name_bytes;
-}
-
-static void runtime_piece_view(const Runtime* runtime, uint32_t piece, RuntimePieceView* view)
-{
-    view->link = runtime->link;
-    view->symbol_names = runtime->symbol_names;
-    view->names = runtime->names.base;
-    if (runtime->snapshot != 0)
-    {
-        runtime_packet_view(&runtime->pieces[piece], piece == 0, runtime->snapshot_data + runtime->pieces[piece].packet_offset, view);
-    }
-}
-
-static const uint8_t* runtime_view_name_bytes(const Runtime* runtime, const RuntimePieceView* view, NameId name)
-{
-    const uintptr_t value = (uintptr_t)view->link.names.bytes[name];
-    return value != 0 ? (const uint8_t*)(value + runtime->byte_delta) : 0;
-}
-
-// Generic inspection helpers find a record's piece in the directory. Binding passes the current piece's view instead
-// of paying this search for each name, atom or symbol; only deferred definitions need it outside that view.
-static uint32_t runtime_record_piece(const Runtime* runtime, uint32_t record, uint32_t column)
-{
-    uint32_t first = 0;
-    uint32_t end = RUNTIME_OBJECTS + runtime->member_count;
-    while (first < end)
-    {
-        const uint32_t middle = first + (end - first) / 2;
-        if (runtime_piece_records(runtime->pieces[middle].end, column) <= record)
-        {
-            first = middle + 1;
-        }
-        else
-        {
-            end = middle;
-        }
-    }
-    return first;
-}
-
-static const uint8_t* runtime_name_bytes(const Runtime* runtime, NameId name)
-{
-    RuntimePieceView view;
-    const uint32_t piece = runtime->snapshot != 0 ? runtime_record_piece(runtime, name, RUNTIME_PIECE_NAME_BYTES) : 0;
-    runtime_piece_view(runtime, piece, &view);
-    return runtime_view_name_bytes(runtime, &view, name);
-}
-
-static const RuntimeArchive* runtime_libc_archive(const Runtime* runtime)
-{
-    return runtime->archive_count != 0 ? &runtime->archives[runtime->archive_count - 1] : 0;
-}

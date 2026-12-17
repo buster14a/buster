@@ -341,7 +341,7 @@ static bool foreign_link_order_test(const char* directory, Arena* arena, bool cr
     ForeignTestTally tally = { .check = "foreign SHF_LINK_ORDER" };
     const uint64_t saved = arena->length;
     Runtime runtime;
-    const bool found = runtime_import(&runtime) == RUNTIME_ERROR_NONE && runtime.loader_path.length != 0;
+    const bool found = runtime_discover(&runtime, RUNTIME_KIND_DYNAMIC) == RUNTIME_ERROR_NONE && runtime.loader_path.length != 0;
     foreign_test_expect(&tally, found, "find system loader for SHF_LINK_ORDER tests", 0);
     if (found && foreign_link_order_test_compile(&tally, directory))
     {

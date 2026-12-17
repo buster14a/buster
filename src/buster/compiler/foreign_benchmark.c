@@ -243,12 +243,12 @@ struct ForeignBenchmarkSystem
 
 static bool foreign_benchmark_system(ForeignBenchmarkSystem* system)
 {
-    // Zeroed, so that either releases whether or not its import ran (the second doesn't when the first fails).
+    // Zeroed, so that either releases whether or not its search ran (the second doesn't when the first fails).
     Runtime dynamic = { 0 };
     Runtime static_runtime = { 0 };
     *system = (ForeignBenchmarkSystem){ 0 };
-    const bool imported = runtime_import(&dynamic) == RUNTIME_ERROR_NONE && runtime_import_static(&static_runtime) == RUNTIME_ERROR_NONE;
-    if (imported)
+    const bool discovered = runtime_discover(&dynamic, RUNTIME_KIND_DYNAMIC) == RUNTIME_ERROR_NONE && runtime_discover(&static_runtime, RUNTIME_KIND_STATIC) == RUNTIME_ERROR_NONE;
+    if (discovered)
     {
         for (uint32_t i = 0; i < RUNTIME_OBJECTS; i += 1)
         {

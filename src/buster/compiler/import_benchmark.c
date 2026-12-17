@@ -11,19 +11,15 @@
 //   - program: the objects the object writer makes of a generated program of --units units (64 by default) of
 //     --functions workers each (200), like benchmark-object-writer's: about one of synth's translation units each;
 //   - function sections: the same objects with a section per function;
-//   - many sections: one unit of 33,000 functions in sections of their own, past SHN_LORESERVE sections;
-//   - runtime objects: this system's crt objects and libc_nonshared.a's members, as runtime_import finds them;
-//   - static runtime objects: a static executable's crt objects and its archives' members (libgcc.a, libgcc_eh.a,
-//     libatomic.a where GCC has it, and libc.a), as runtime_import_static finds them.
+//   - many sections: one unit of 33,000 functions in sections of their own, past SHN_LORESERVE sections.
 // Each run imports every object of its case into a link of its own (import_object_capacity's room): the time per
 // object, and per record (each symbol table entry and relocation). Then the files: this system's libc.so.6 and each --library, read by import_library, per export and
 // reference; libc_nonshared.a and each --archive, by import_archive, per index entry (per member, of an archive
 // without an index); and for each library, the exports' index (import_library_index) against the open-addressing
 // table it replaced, built and then looked up for every export's name and every reference's; libc.so's script, which
-// one reader reads a byte at a time; runtime_import end to end, as a link without the snapshot would run it; the static
-// runtime's archives, by import_archive; and runtime_import_static and runtime_import_static_pie end to end (a static
-// PIE's runtime is the static executable's archives with rcrt1.o, crtbeginS.o and crtendS.o for crt1.o, crtbeginT.o
-// and crtend.o, so the static rows above are its too). Each figure is the median of BUSTER_IMPORT_BENCHMARK_RUNS runs
+// one reader reads a byte at a time; and a static executable's archives (libgcc.a, libgcc_eh.a, libatomic.a where GCC
+// has it, and libc.a), by import_archive. runtime_discover finds this system's files (the rows that imported the whole
+// runtime went with runtime_import in #5361). Each figure is the median of BUSTER_IMPORT_BENCHMARK_RUNS runs
 // after a warm-up, with cycles and instructions from the hardware counters (zero when unavailable).
 // With --reads N, nothing but each --library and each --archive read N times in a row, BUSTER_IMPORT_BENCHMARK_RUNS
 // times: one line a file of its path, a library's exports and references or an archive's members and index entries,
@@ -77,7 +73,7 @@ struct String8
 #define BUSTER_IMPORT_BENCHMARK_MAX_OBJECTS 4096
 #define BUSTER_IMPORT_BENCHMARK_ARENA_BYTES (1ull << 36)
 #define BUSTER_IMPORT_BENCHMARK_MAX_FILES 16
-#define BUSTER_IMPORT_BENCHMARK_CASES 5
+#define BUSTER_IMPORT_BENCHMARK_CASES 3
 
 // A case: its objects' bytes, and what they hold.
 typedef struct ImportBenchmarkCase ImportBenchmarkCase;
@@ -206,23 +202,6 @@ static bool import_benchmark_program(ImportBenchmarkCase* benchmark, LinkProgram
     }
     link_program_release(&program);
     scratch_end(scratch);
-    return result;
-}
-
-// This system's crt objects and archives' members, for a runtime of `kind`: libc_nonshared.a's for a dynamic PIE, and
-// libgcc.a's, libgcc_eh.a's, libatomic.a's and libc.a's for a static executable.
-static bool import_benchmark_runtime(ImportBenchmarkCase* benchmark, Runtime* runtime, RuntimeKind kind, Arena* arena)
-{
-    bool result = runtime_import_kind(runtime, kind) == RUNTIME_ERROR_NONE;
-    for (uint32_t i = 0; result && i < RUNTIME_OBJECTS; i += 1)
-    {
-        result = import_benchmark_add(benchmark, (const uint8_t*)runtime->object_bytes[i].pointer, runtime->object_bytes[i].length, arena);
-    }
-    for (uint32_t m = 0; result && m < runtime->member_count; m += 1)
-    {
-        const String8 member = runtime->members[m].bytes;
-        result = import_benchmark_add(benchmark, (const uint8_t*)member.pointer, member.length, arena);
-    }
     return result;
 }
 
@@ -603,50 +582,6 @@ static bool import_benchmark_script(String8 path, int cycles_counter, int instru
     return result;
 }
 
-// runtime_import (or runtime_import_static or runtime_import_static_pie, for `kind`) end to end, as a link without a
-// snapshot would run it: the search's probes, each file read, imported and bound.
-static bool import_benchmark_runtime_import(RuntimeKind kind, int cycles_counter, int instructions_counter)
-{
-    static const char* const names[RUNTIME_KINDS] = {
-        [RUNTIME_KIND_DYNAMIC] = "runtime_import",
-        [RUNTIME_KIND_STATIC] = "runtime_import_static",
-        [RUNTIME_KIND_STATIC_PIE] = "runtime_import_static_pie",
-        [RUNTIME_KIND_SHARED] = "runtime_import_shared",
-        [RUNTIME_KIND_NO_PIE] = "runtime_import_kind (no PIE)",
-    };
-    uint64_t nanoseconds[BUSTER_IMPORT_BENCHMARK_RUNS];
-    uint64_t cycles[BUSTER_IMPORT_BENCHMARK_RUNS];
-    uint64_t instructions[BUSTER_IMPORT_BENCHMARK_RUNS];
-    bool result = true;
-    uint32_t probes = 0;
-    uint32_t members = 0;
-    for (uint32_t run = 0; result && run < BUSTER_IMPORT_BENCHMARK_RUNS + 1; run += 1)
-    {
-        Runtime runtime;
-        const uint64_t cycles_before = import_benchmark_count(cycles_counter);
-        const uint64_t instructions_before = import_benchmark_count(instructions_counter);
-        const uint64_t start = import_benchmark_now();
-        result = runtime_import_kind(&runtime, kind) == RUNTIME_ERROR_NONE;
-        const uint64_t end = import_benchmark_now();
-        // The first run is the warm-up.
-        if (run != 0)
-        {
-            cycles[run - 1] = import_benchmark_count(cycles_counter) - cycles_before;
-            instructions[run - 1] = import_benchmark_count(instructions_counter) - instructions_before;
-            nanoseconds[run - 1] = end - start;
-        }
-        probes = runtime.probe_count;
-        members = runtime.member_count;
-        runtime_release(&runtime);
-    }
-    if (result)
-    {
-        printf("%s, end to end: %u probes, %u members\n", names[kind], probes, members);
-        import_benchmark_print("vector", nanoseconds, cycles, instructions, 1, "import");
-    }
-    return result;
-}
-
 static bool import_benchmark_parse(const char* text, uint64_t* value)
 {
     char* end = 0;
@@ -777,18 +712,17 @@ int run_import_benchmark(int argc, char** argv)
         cases[0].name = "program";
         cases[1].name = "function sections";
         cases[2].name = "many sections";
-        cases[3].name = "runtime objects";
-        cases[4].name = "static runtime objects";
         result = import_benchmark_program(&cases[0], options, false, &arena) && import_benchmark_program(&cases[1], options, true, &arena);
         LinkProgramOptions many = options;
         many.units = 1;
         many.functions = BUSTER_IMPORT_BENCHMARK_MANY_FUNCTIONS;
         many.filler = 0;
         result = result && import_benchmark_program(&cases[2], many, true, &arena);
+        // Where this system keeps a dynamic PIE's and a static executable's files: the paths of the files below.
         runtime_started = result;
-        result = result && import_benchmark_runtime(&cases[3], &runtime, RUNTIME_KIND_DYNAMIC, &arena);
+        result = result && runtime_discover(&runtime, RUNTIME_KIND_DYNAMIC) == RUNTIME_ERROR_NONE;
         static_started = result;
-        result = result && import_benchmark_runtime(&cases[4], &static_runtime, RUNTIME_KIND_STATIC, &arena);
+        result = result && runtime_discover(&static_runtime, RUNTIME_KIND_STATIC) == RUNTIME_ERROR_NONE;
     }
     for (uint32_t c = 0; result && c < BUSTER_IMPORT_BENCHMARK_CASES; c += 1)
     {
@@ -797,27 +731,30 @@ int run_import_benchmark(int argc, char** argv)
                benchmark->capacity.symbols, benchmark->capacity.fixups);
         result = import_benchmark_case(benchmark, &arena);
     }
-    // The files: the runtime's libc.so.6 and libc_nonshared.a (libgcc.a is the static runtime's row's too), then the ones
+    // The files: this system's libc.so.6 and libc_nonshared.a (libgcc.a is among the static archives' rows), then the ones
     // the arguments name.
     const int cycles_counter = result ? import_benchmark_counter(PERF_COUNT_HW_CPU_CYCLES) : -1;
     const int instructions_counter = result ? import_benchmark_counter(PERF_COUNT_HW_INSTRUCTIONS) : -1;
     if (result)
     {
-        result = import_benchmark_file(IMPORT_BENCHMARK_LIBRARY, "libc.so.6", runtime.libc_bytes, cycles_counter, instructions_counter, &arena) &&
-                 import_benchmark_index("libc.so.6", runtime.libc_bytes, cycles_counter, instructions_counter, &arena);
-        result = result && import_benchmark_file(IMPORT_BENCHMARK_ARCHIVE, "libc_nonshared.a", runtime_libc_archive(&runtime)->bytes, cycles_counter, instructions_counter, &arena);
+        const String8 libc = import_benchmark_read(runtime.libc_path.pointer, &arena);
+        const String8 nonshared = import_benchmark_read(runtime.archives[runtime.archive_count - 1].path.pointer, &arena);
+        result = libc.length != 0 && nonshared.length != 0;
+        result = result && import_benchmark_file(IMPORT_BENCHMARK_LIBRARY, "libc.so.6", libc, cycles_counter, instructions_counter, &arena) &&
+                 import_benchmark_index("libc.so.6", libc, cycles_counter, instructions_counter, &arena);
+        result = result && import_benchmark_file(IMPORT_BENCHMARK_ARCHIVE, "libc_nonshared.a", nonshared, cycles_counter, instructions_counter, &arena);
         result = result && import_benchmark_script(runtime.libc_script, cycles_counter, instructions_counter, &arena);
-        result = result && import_benchmark_runtime_import(RUNTIME_KIND_DYNAMIC, cycles_counter, instructions_counter);
     }
-    // The static runtime's archives, then its import end to end, and the static PIE's, of the same archives.
+    // A static executable's archives.
     for (uint32_t a = 0; result && a < static_runtime.archive_count; a += 1)
     {
-        const char* name = strrchr(static_runtime.archives[a].path.pointer, '/');
-        result = import_benchmark_file(IMPORT_BENCHMARK_ARCHIVE, name != 0 ? name + 1 : static_runtime.archives[a].path.pointer, static_runtime.archives[a].bytes, cycles_counter,
-                                       instructions_counter, &arena);
+        const char* path = static_runtime.archives[a].path.pointer;
+        const char* name = strrchr(path, '/');
+        const uint64_t position = arena.length;
+        const String8 bytes = import_benchmark_read(path, &arena);
+        result = bytes.length != 0 && import_benchmark_file(IMPORT_BENCHMARK_ARCHIVE, name != 0 ? name + 1 : path, bytes, cycles_counter, instructions_counter, &arena);
+        arena_pop_to(&arena, position);
     }
-    result = result && import_benchmark_runtime_import(RUNTIME_KIND_STATIC, cycles_counter, instructions_counter);
-    result = result && import_benchmark_runtime_import(RUNTIME_KIND_STATIC_PIE, cycles_counter, instructions_counter);
     for (uint32_t i = 0; result && i < library_count + archive_count; i += 1)
     {
         const bool library = i < library_count;

@@ -26,19 +26,12 @@ requirements. [Command index](README.md).
   `libgcc.a`, which the driver names around `libc.so`, `libgcc_s.so.1`, which
   it names as needed after each `libgcc.a`, where the system has one, and the
   `libc.so.6`, `libc_nonshared.a` and loader that `libc.so` names, the loader
-  as needed) and imports them into a link of their own, with what each name
-  they refer to binds to (the first part of step 5 of the design's plan), each
-  object's records as a piece, and an index and a filter of their global
-  names and the libraries' (the loader's version indices numbered after
-  `libc.so.6`'s, and `libgcc_s.so.1`'s after both);
-  `runtime_import_static` does the same for a static executable's runtime
-  (`crt1.o`, `crtbeginT.o` and `crtend.o`, and the archives of GCC's group:
-  `libgcc.a`, `libgcc_eh.a`, `libatomic.a` where GCC has it, and `libc.a`),
-  with each member's strong references and COMDAT groups (step 6's first
-  part), `runtime_import_static_pie` for a static PIE's (`rcrt1.o`,
-  `crtbeginS.o` and `crtendS.o` with the same archives; step 6's fifth part),
-  and `runtime_import_shared` for a shared library's (the dynamic runtime
-  without `Scrt1.o`, its unit and piece empty).
+  as needed; and each other kind's crt objects and archives):
+  `runtime_discover`, which the tests and benchmarks of `link-foreign` take
+  the system's files from. The import of those files into a link of their
+  own, with their bindings, pieces and global names (`runtime_import` and
+  its static, static-PIE and shared forms), went with its tests in #5361,
+  after #5156 deleted the driver that linked against it.
   The object reader gives `GOTPCRELX` and `REX_GOTPCRELX` relocations the
   kinds a linker may rewrite (`CALL_GOT` and `LOAD_GOT`) only on the
   instructions those kinds are (`call` or `jmp` through the slot, a `mov`
@@ -354,9 +347,8 @@ archive is `libc_nonshared.a`, is at main's time within both builds' spread
 `SHF_EXCLUDE` sections do not create atoms, definitions or fixups in final
 links. The symbol importer drops global and weak definitions from them too.
 
-`./build/compiler test-import [--seed N] [--cross-check]` (about 0.21 s on
-the 9700X, and 0.32 s with `--cross-check`) checks `import.c` and
-`runtime.c`:
+`./build/compiler test-import [--seed N] [--cross-check]` checks `import.c`
+and `runtime.c`'s search:
 
 - round trips: each unit's object of `test-link`'s seven programs (with 500
   workers in the one that takes `--functions`), with and without function
@@ -469,93 +461,21 @@ the 9700X, and 0.32 s with `--cross-check`) checks `import.c` and
   another's section, fewer sections), one in four into a table with less
   room than it needs: seed 1's reads, results and records, must give the
   digest the reader of a record at a time gave for them before it went, and
-  each must report a place within the file; and each crt object and member
-  of this system's runtimes must read into the room
-  `import_object_capacity` counts for it. A library has one reader: each
-  library above that reads, this system's among them, must have an index
-  that finds what a linear scan of its exports finds. An archive has one
-  too: each archive that reads, this system's runtime's and static
-  runtime's among them, is checked against its file as above;
+  each must report a place within the file. A library has one reader: each
+  library above that reads must have an index that finds what a linear scan
+  of its exports finds. An archive has one too: each archive that reads is
+  checked against its file as above;
 - discovery: GCC's search under a directory of the test's own, whose newer
   version's directory has no `crtbeginS.o`: the search picks the older
   version and probes the newer one's `crtbeginS.o` too, so that installing it
   leaves the probes stale (`runtime_probes_current`) and a fresh search picks
   it;
-- the runtime: `runtime_import` on this system's files. Each crt object must
-  import with what it is for (`_start`, `_init` and `_fini` in `.init` and
-  `.fini` atoms, crti.o's fragment first, `__dso_handle`, `__TMC_END__`),
-  `libc.so.6` with its soname, `write`, `strlen`, `environ` and
-  `__errno_location` at `GLIBC_2.2.5`, `__libc_start_main` at `GLIBC_2.34`
-  and `GLIBC_ABI_DT_RELR`, the loader with its soname, `__tls_get_addr` at
-  `GLIBC_2.3` and `_r_debug` and `__libc_stack_end` at `GLIBC_2.2.5`, its
-  version indices past `libc.so.6`'s, `libgcc_s.so.1` with its soname,
-  `_Unwind_Resume` and `__udivti3` at `GCC_3.0`, `_Unwind_Backtrace` at
-  `GCC_3.3` and `__gcc_personality_v0` at `GCC_3.3.1`, its version indices
-  past both libraries' and none of its exports one of theirs (binding takes
-  theirs first, where the driver's order has `libgcc_s.so.1` first),
-  `libgcc.a` then `libc_nonshared.a`, `libc_nonshared.a` with `atexit` in its
-  index, `__udivti3` a member's of `libgcc.a` and `libgcc_s.so.1`'s export
-  after it, `_Unwind_Backtrace` `libgcc_s.so.1`'s alone, and none of
-  `libgcc.a`'s names an export of `libc.so.6` or the loader (binding takes
-  an export before a member, which the driver's order, `libgcc.a` first,
-  agrees with only so), and every reference to each name bound: `main` to the program,
-  `__libc_start_main` and `__cxa_finalize` to libc, `__gmon_start__` and the
-  `_ITM_` functions to nothing, `__TMC_END__` to `crtendS.o`, and
-  `_GLOBAL_OFFSET_TABLE_`, which the crt objects that use the GOT name, to the
-  linker. Each object's piece must follow the one before, with its atoms in
-  its own unit and its names' bytes one run, and the global names (binding's
-  index of the runtime's names and libc's) must hold each name once, found by
-  its bytes and in its filter, each global symbol's its own: `main` defined by
-  none of them, `__libc_start_main` libc.so.6's, `_r_debug` the loader's,
-  numbered after `libc.so.6`'s exports, `__dso_handle` crtbeginS.o's, `atexit`
-  a member's, and `_GLOBAL_OFFSET_TABLE_` and the init and fini arrays' bounds
-  the linker's, whether or not the runtime refers to them;
-- the static runtime: `runtime_import_static` on this system's files.
-  `crt1.o`, `crtbeginT.o` and `crtend.o` with `_start`, `_init`,
-  `__dso_handle` and `__TMC_END__`, and `crt1.o`'s ABI note; the archives in
-  GCC's group order, each one's members one after another; `main` bound to
-  the program, `__libc_start_main` to `libc.a`'s member,
-  `__gmon_start__` to nothing, `__TMC_END__` to `crtend.o`,
-  `_dl_relocate_static_pie` to `crt1.o`'s empty one, and
-  `_GLOBAL_OFFSET_TABLE_` and the IRELATIVE relocations' bounds to the
-  linker, and nothing to a shared library; the names its linker defines
-  among the global names, the linker's, and no other; `memcpy` an IFUNC of
-  `libc.a`'s, `_nl_current_LC_CTYPE_used` absolute, and `libgcc.a`'s
-  priorities; each object's COMDAT groups as its `ImportObject` has them,
-  with the same signature numbers for groups of the same signature and
-  different ones otherwise; each piece's strong references as a scan of its
-  symbols finds them, with the member each loads, and each global name's
-  defining member; `link_check` on the whole runtime; and every crt object
-  and member read on its own;
-- the static PIE's runtime: `runtime_import_static_pie`, checked as the
-  static runtime is: `rcrt1.o`, `crtbeginS.o` and `crtendS.o`, with the
-  same archives; `_dl_relocate_static_pie` bound to `libc.a`'s
-  `dl-reloc-static-pie.o`, which relocates the executable, and its
-  `_DYNAMIC` to the linker; the IRELATIVE relocations' bounds, which
-  `libc.a` refers to weakly and a static PIE's linker doesn't define, to
-  nothing; and with `--cross-check`, every relocation compared with
-  readelf's, as the static runtime's are;
-- the shared library's runtime: `runtime_import_shared`, without a start
-  object (its piece empty, no ABI note); `crti.o`, `crtbeginS.o`, `crtendS.o`
-  and `crtn.o`; `libgcc.a`, `libgcc_s.so.1`, `libc.so.6`, the loader and
-  `libc_nonshared.a`; nothing referring to `main`, which is no global name,
-  only `libgcc.a`'s members referring to names nothing in the runtime
-  defines, and `morestack.o`'s `_Unwind_Resume` bound to `libgcc_s.so.1`;
-  `_init` crti.o's and
-  `__dso_handle` crtbeginS.o's; the names its linker defines (`_DYNAMIC`
-  among them), and no other; and every crt object and member read on its
-  own.
+- the system's libraries: `libc.so.6`, its loader and `libgcc_s.so.1`, where
+  `runtime_discover` finds them, each read by `import_library`.
 
 `--cross-check`, which needs `readelf`, compares `libc.so.6`'s, the
 loader's and `libgcc_s.so.1`'s exports (name, version, type, binding and
-size) and references with
-`readelf -W --dyn-syms`, and every relocation of the crt objects and the
-archives' members, the static runtime's among them, with `readelf -W -r`:
-each one must be a fixup of its kind at its offset (a `GOTPCRELX` or
-`REX_GOTPCRELX` one's by the instruction before it, as the test reads it: 379
-of `libgcc.a`'s are `GOTPCREL` on the 9700X, adds of slots), against the
-symbol (or the section) readelf names, with its addend, and there must be no
-other fixups. `--seed N` changes the programs
+size) and references with `readelf -W --dyn-syms`. `--seed N` changes the programs
 and the random bytes. The 9700X job's test step runs it with `--cross-check`.
 
 ## Import benchmark
@@ -567,21 +487,19 @@ instructions, IPC):
 
 - objects: the object writer's objects of a generated program of `--units`
   units (64) of `--functions` workers (200), each about one of synth's
-  translation units; the same with function sections; one of 33,000
-  functions in sections of their own; this system's crt objects and
-  `libc_nonshared.a`'s members; and a static executable's crt objects and
-  archives' members, per symbol table entry and relocation;
+  translation units; the same with function sections; and one of 33,000
+  functions in sections of their own, per symbol table entry and relocation;
 - `libc.so.6` and each `--library` (per export and reference), with its
   exports' index against the open-addressing table it replaced, built and
   looked up for every name (the table leaves out non-default versions, as
   the index's lookup skips them); both must agree, and a disagreement
   names its first lookup and both answers; `libc_nonshared.a` and each `--archive` (per
   index entry, or per member when it has no index); `libc.so`'s script,
-  read a byte at a time;
-  `runtime_import` end to end; the static runtime's archives; and
-  `runtime_import_static` and `runtime_import_static_pie` end to end (a
-  static PIE's runtime is the static executable's archives with other crt
-  objects, so the archives' rows are its too).
+  read a byte at a time; and a static executable's archives (`libgcc.a`,
+  `libgcc_eh.a`, `libatomic.a` where GCC has it, and `libc.a`).
+  `runtime_discover` finds this system's files; the rows that imported the
+  whole runtime (its objects, and `runtime_import` end to end) went with it
+  in #5361.
 
 Run it under the 9700X's lock with `taskset -c 2`. With `--library
 /usr/lib/libstdc++.so.6 --library /usr/lib/libLLVM.so.23.1 --archive

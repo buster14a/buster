@@ -253,7 +253,7 @@ struct LinkBenchmarkSettings
     uint64_t runs;
     bool no_linker_fork;
     // The kinds of link to measure, a dynamic PIE's, a static executable's, a static PIE's and a shared library's
-    // (--kinds), and each one's runtime, imported once: the linkers' inputs come from its paths.
+    // (--kinds), and each one's runtime's files, found once: the linkers' inputs come from its paths.
     bool kinds[RUNTIME_KINDS];
     const Runtime* runtimes[RUNTIME_KINDS];
     // With a shared library's kind, the program that loads one and runs its buster_library_main (dlopen), which clang
@@ -1194,16 +1194,16 @@ int run_link_benchmark(int argc, char** argv)
     snprintf(settings.harness, sizeof(settings.harness), "%s/harness", settings.work);
     const bool harnessed = !made || !settings.kinds[RUNTIME_KIND_SHARED] || link_benchmark_build_harness(&settings);
     Runtime runtimes[RUNTIME_KINDS];
-    RuntimeError imported[RUNTIME_KINDS];
+    RuntimeError found[RUNTIME_KINDS];
     bool result = made;
-    // The first kind whose runtime didn't import, if one didn't.
+    // The first kind whose runtime wasn't found, if one didn't.
     uint32_t failed = RUNTIME_KINDS;
     for (uint32_t kind = 0; kind < RUNTIME_KINDS; kind += 1)
     {
         const bool wanted = made && settings.kinds[kind];
-        imported[kind] = wanted ? runtime_import_kind(&runtimes[kind], (RuntimeKind)kind) : RUNTIME_ERROR_NONE;
-        result = result && imported[kind] == RUNTIME_ERROR_NONE;
-        failed = failed == RUNTIME_KINDS && imported[kind] != RUNTIME_ERROR_NONE ? kind : failed;
+        found[kind] = wanted ? runtime_discover(&runtimes[kind], (RuntimeKind)kind) : RUNTIME_ERROR_NONE;
+        result = result && found[kind] == RUNTIME_ERROR_NONE;
+        failed = failed == RUNTIME_KINDS && found[kind] != RUNTIME_ERROR_NONE ? kind : failed;
         settings.runtimes[kind] = wanted ? &runtimes[kind] : 0;
     }
     if (helper)
@@ -1234,7 +1234,7 @@ int run_link_benchmark(int argc, char** argv)
     }
     else if (!result)
     {
-        fprintf(stderr, "benchmark-link: the %s runtime didn't import: error %d, %s\n", link_benchmark_kind_names[failed], (int)imported[failed], runtimes[failed].failed_file);
+        fprintf(stderr, "benchmark-link: the %s runtime wasn't found: error %d, %s\n", link_benchmark_kind_names[failed], (int)found[failed], runtimes[failed].failed_file);
     }
     LaneTeam team = { 0 };
     const bool started = made && result && lane_team_start(&team, settings.lanes, settings.cpus);
@@ -1289,7 +1289,7 @@ int run_link_benchmark(int argc, char** argv)
     }
     for (uint32_t kind = 0; made && kind < RUNTIME_KINDS; kind += 1)
     {
-        if (settings.kinds[kind] && imported[kind] == RUNTIME_ERROR_NONE)
+        if (settings.kinds[kind] && found[kind] == RUNTIME_ERROR_NONE)
         {
             runtime_release(&runtimes[kind]);
         }

@@ -1237,7 +1237,7 @@ static void foreign_test_system(ForeignTestSystem* system)
 {
     Runtime runtime;
     *system = (ForeignTestSystem){ 0 };
-    if (runtime_import(&runtime) == RUNTIME_ERROR_NONE)
+    if (runtime_discover(&runtime, RUNTIME_KIND_DYNAMIC) == RUNTIME_ERROR_NONE)
     {
         for (uint32_t i = 0; i < RUNTIME_OBJECTS; i += 1)
         {
@@ -3621,7 +3621,7 @@ static bool foreign_test_versioned_driver(bool cross_check, const char* director
         .check = "versioned library archive driver",
     };
     Runtime runtime;
-    const bool found = runtime_import(&runtime) == RUNTIME_ERROR_NONE && runtime.loader_path.length != 0;
+    const bool found = runtime_discover(&runtime, RUNTIME_KIND_DYNAMIC) == RUNTIME_ERROR_NONE && runtime.loader_path.length != 0;
     foreign_test_expect(&tally, found, "find system loader for versioned archive fixtures", 0);
     static const char* const names[] = {
         "ver_start.o",

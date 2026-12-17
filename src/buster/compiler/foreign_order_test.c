@@ -490,7 +490,7 @@ static bool foreign_order_test(const char* directory, Arena* arena)
     ForeignTestTally tally = { .check = "foreign canonical name order" };
     foreign_order_test_kernel(&tally, arena);
     Runtime runtime;
-    const bool loader = runtime_import(&runtime) == RUNTIME_ERROR_NONE && runtime.loader_path.length != 0;
+    const bool loader = runtime_discover(&runtime, RUNTIME_KIND_DYNAMIC) == RUNTIME_ERROR_NONE && runtime.loader_path.length != 0;
     foreign_test_expect(&tally, loader, "find dynamic loader for PIE order comparison", 0);
     if (foreign_order_test_compile(directory, &tally))
     {
