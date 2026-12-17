@@ -321,7 +321,10 @@ BUSTER_WF_COLD static bool wf_cli_define_names(const char* def, const char* name
 // Removes entry `at` from a list of `count` strings, keeping the others in order.
 BUSTER_WF_COLD static uint32_t wf_cli_list_remove(const char** list, uint32_t count, uint32_t at)
 {
-    for (uint32_t i = at; i + 1u < count; i += 1u) list[i] = list[i + 1u];
+    for (uint32_t i = at; i + 1u < count; i += 1u)
+    {
+        list[i] = list[i + 1u];
+    }
     return count - 1u;
 }
 
@@ -343,13 +346,19 @@ BUSTER_WF_COLD static bool wf_cli_take_rejected_operand(WfCli* cli, int argc, ch
             else if (strncmp(a, name, len - 1u) == 0 && a[len - 1u] == '\0')
             {
                 found = true;
-                if (*io_i + 1 < argc) *io_i += 1;
+                if (*io_i + 1 < argc)
+                {
+                    *io_i += 1;
+                }
             }
         }
         else if (strncmp(a, name, len) == 0)
         {
             found = true;
-            if (a[len] == '\0' && *io_i + 1 < argc) *io_i += 1;
+            if (a[len] == '\0' && *io_i + 1 < argc)
+            {
+                *io_i += 1;
+            }
         }
     }
     if (found)
@@ -382,7 +391,10 @@ BUSTER_WF_COLD static void wf_cli_take(WfCli* cli, int argc, char** argv, int* i
     else if (a[1] == 'o')
     {
         const char* const path = wf_cli_operand(cli, argc, argv, io_i, 2u);
-        if (path != NULL) cli->out_path = path;
+        if (path != NULL)
+        {
+            cli->out_path = path;
+        }
     }
     else if (strcmp(a, "-I-") == 0)
     {
@@ -401,7 +413,10 @@ BUSTER_WF_COLD static void wf_cli_take(WfCli* cli, int argc, char** argv, int* i
             // command line's order decides, as in gcc and clang.
             for (uint32_t u = cli->undef_count; u > 0u; u -= 1u)
             {
-                if (wf_cli_define_names(def, cli->undefs[u - 1u])) cli->undef_count = wf_cli_list_remove(cli->undefs, cli->undef_count, u - 1u);
+                if (wf_cli_define_names(def, cli->undefs[u - 1u]))
+                {
+                    cli->undef_count = wf_cli_list_remove(cli->undefs, cli->undef_count, u - 1u);
+                }
             }
             if (cli->define_count < BUSTER_WF_MAX_CLI_DEFS - BUSTER_WF_CLI_IMPLIED_DEFINES)
             {
@@ -422,7 +437,10 @@ BUSTER_WF_COLD static void wf_cli_take(WfCli* cli, int argc, char** argv, int* i
             // And a -U drops the -D of its name before it.
             for (uint32_t d = cli->define_count; d > 0u; d -= 1u)
             {
-                if (wf_cli_define_names(cli->defines[d - 1u], name)) cli->define_count = wf_cli_list_remove(cli->defines, cli->define_count, d - 1u);
+                if (wf_cli_define_names(cli->defines[d - 1u], name))
+                {
+                    cli->define_count = wf_cli_list_remove(cli->defines, cli->define_count, d - 1u);
+                }
             }
             if (cli->undef_count < BUSTER_WF_CLI_MAX_UNDEFS)
             {
@@ -467,7 +485,10 @@ BUSTER_WF_COLD static void wf_cli_take(WfCli* cli, int argc, char** argv, int* i
     else if (wf_cli_starts_with(a, "-MF"))
     {
         const char* const path = wf_cli_operand(cli, argc, argv, io_i, 3u);
-        if (path != NULL) cli->dep_path = path;
+        if (path != NULL)
+        {
+            cli->dep_path = path;
+        }
     }
     else if (wf_cli_starts_with(a, "-MT") || wf_cli_starts_with(a, "-MQ"))
     {
@@ -605,9 +626,15 @@ BUSTER_WF_COLD static void wf_cli_apply(const WfCli* cli, WfEngine* eng)
         define_count += 1u;
     }
     eng->cli_define_count = define_count;
-    for (uint32_t i = 0u; i < cli->undef_count; i += 1u) eng->cli_undefs[i] = cli->undefs[i];
+    for (uint32_t i = 0u; i < cli->undef_count; i += 1u)
+    {
+        eng->cli_undefs[i] = cli->undefs[i];
+    }
     eng->cli_undef_count = cli->undef_count;
-    for (uint32_t i = 0u; i < cli->include_count; i += 1u) eng->cli_includes[i] = cli->includes[i];
+    for (uint32_t i = 0u; i < cli->include_count; i += 1u)
+    {
+        eng->cli_includes[i] = cli->includes[i];
+    }
     eng->cli_include_count = cli->include_count;
 }
 
@@ -643,14 +670,20 @@ BUSTER_WF_COLD static void wf_cli_dep_flush(WfCliDepWriter* w)
 
 BUSTER_WF_COLD static void wf_cli_dep_byte(WfCliDepWriter* w, char c)
 {
-    if (w->used == (uint32_t)sizeof(w->buf)) wf_cli_dep_flush(w);
+    if (w->used == (uint32_t)sizeof(w->buf))
+    {
+        wf_cli_dep_flush(w);
+    }
     w->buf[w->used] = c;
     w->used += 1u;
 }
 
 BUSTER_WF_COLD static void wf_cli_dep_text(WfCliDepWriter* w, const char* s, uint32_t len)
 {
-    for (uint32_t i = 0u; i < len; i += 1u) wf_cli_dep_byte(w, s[i]);
+    for (uint32_t i = 0u; i < len; i += 1u)
+    {
+        wf_cli_dep_byte(w, s[i]);
+    }
 }
 
 // A name as make reads it, as clang writes it: '$' doubled, '#' and blanks behind a backslash, and the backslashes
@@ -699,8 +732,14 @@ BUSTER_WF_COLD static void wf_cli_dep_path(const WfCli* cli, const char* obj_pat
         const uint32_t len = (uint32_t)strlen(obj_path);
         uint32_t stem = len;
         uint32_t at = len;
-        while (at > 0u && obj_path[at - 1u] != '/' && obj_path[at - 1u] != '.') at -= 1u;
-        if (at > 0u && obj_path[at - 1u] == '.' && at > 1u && obj_path[at - 2u] != '/') stem = at - 1u;
+        while (at > 0u && obj_path[at - 1u] != '/' && obj_path[at - 1u] != '.')
+        {
+            at -= 1u;
+        }
+        if (at > 0u && obj_path[at - 1u] == '.' && at > 1u && obj_path[at - 2u] != '/')
+        {
+            stem = at - 1u;
+        }
         (void)wf_str_put(out, cap, wf_str_put(out, cap, 0u, obj_path, stem), ".d", 2u);
     }
 }
@@ -832,10 +871,16 @@ BUSTER_WF_COLD static bool wf_cli_write_depfile(const WfCli* cli, const WfEngine
                     wf_cli_dep_text(w, ":\n", 2u);
                 }
             }
-            if (pass == 0u) wf_cli_dep_byte(w, '\n');
+            if (pass == 0u)
+            {
+                wf_cli_dep_byte(w, '\n');
+            }
         }
         wf_cli_dep_flush(w);
-        if (w->fd >= 0 && close(w->fd) != 0) w->ok = false;
+        if (w->fd >= 0 && close(w->fd) != 0)
+        {
+            w->ok = false;
+        }
         result = w->ok && rename(tmp, path) == 0;
         if (!result)
         {

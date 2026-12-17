@@ -13,7 +13,8 @@ The Linux kernel accounts writable private anonymous mappings against commit;
 that charge. See the kernel's [overcommit accounting](https://docs.kernel.org/mm/overcommit-accounting.html).
 A reservation and a successful push are therefore distinct operations that can
 both fail. The driver reports the failed operation and requested byte count.
-The early C-driver checks from #852 remain in place.
+The early C-driver checks from #852 were deleted with the C driver in #5156 and
+replaced by `assemble` and `link-foreign` admission checks in #5164 (below).
 
 ## Tables committed whole (#1521)
 
@@ -153,22 +154,18 @@ measurements in [c-preprocessor.md](https://github.com/buster14a/buster/blob/894
 tables that are pushed whole as it starts therefore share an arena of tables
 (below).
 
-The compile commands (the C driver and `-E`, `check`, `parse`) also advise the
-executable's `.bss` `MADV_NOHUGEPAGE` first (`arena_static_base_pages`). It is
-220 MB of statics, mostly the tests' and benchmarks', of which any compile, an
-empty file's or sqlite3.c's, writes 11 pages in three 2 MB stretches; with
-transparent huge pages `always`, as on the 9700X, two of them took a huge page
-each, 4 MB cleared for 44 KB of statics. Tests and benchmarks keep their
-`.bss` as the kernel gives it. The advice comes before the process reads or
-writes any of `.bss` (`main_driver`), because it doesn't undo a touch before
-it: a read maps the huge zero page over its 2 MB, and a write there, even after
-the advice, then takes a huge page of its own. Until #1444, `arena_page_policy`'s
-statics were written first, and that page took one of an empty file's two huge
-pages. `main_driver` advises for a first argument that is an option, as a
-compile's usually is, or that holds a byte no command's name has, such as a file
-first (`hello.c -o hello`, `main_source_first`), and for `check`, `parse` and
-`measure-attested`. A first argument of a name's bytes alone (a file named `a`)
-is a source command's only once no command has taken it, and is advised then.
+`link-foreign` (and before #5156 deleted them, the C driver and `-E`, `check`,
+`parse` and `measure-attested`) also advises the executable's `.bss`
+`MADV_NOHUGEPAGE` first (`arena_static_base_pages`, called from `main_driver`).
+Tests and benchmarks keep their `.bss` as the kernel gives it. The advice comes
+before the process reads or writes any of `.bss`, because it doesn't undo a
+touch before it: a read maps the huge zero page over its 2 MB, and a write
+there, even after the advice, then takes a huge page of its own. Until #1444,
+`arena_page_policy`'s statics were written first, and that page took one of an
+empty file's two huge pages. Before #5156, the executable held 220 MB of
+statics (mostly tests' and benchmarks'), of which a compile wrote 11 pages in
+three 2 MB stretches — two of which took a huge page each (4 MB cleared for
+44 KB of statics) under transparent huge pages `always` on the 9700X.
 
 ## Finite address spaces
 
@@ -215,9 +212,9 @@ A lane's arenas grow too, and its emission maps its writer's columns whole,
 each with room for any of the unit's bodies, so each lane maps tens of
 megabytes: a generated unit of 2,000 functions (500 KB) compiled in 700 MiB on
 one lane, 800 on two and 1 GiB on four. Under a finite limit the C driver's
-default lanes are therefore at most one, and one more for each 512 MiB the
-limit leaves past what the process maps as it starts
-(`check_driver_address_lanes`); `--lanes N` still takes N.
+default lanes (before #5156 deleted it) were therefore at most one, and one
+more for each 512 MiB the limit left past what the process mapped as it started
+(`check_driver_address_lanes`); `--lanes N` still took N.
 
 With both, the issue's program compiles and links from 448 MiB, of which the
 executable's own image (its `.bss` the tests' and benchmarks' arrays) is 279
@@ -364,7 +361,6 @@ KB against 241,656, an empty file's `-c` 13,864 against 13,780).
 of those 21 rounds and 0.3% fewer in 13 of 21 by the compile's own counters:
 the two builds' code is placed differently. Its calls are few beside its
 pages: the gain is a small unit's, 183,000 kernel cycles of its 4.06 M.
-
 
 ## Ownership, reuse and tests
 
@@ -602,7 +598,7 @@ on `main` names one now; `test-lanes` checks the mechanism.
   bounds the pool, and removing the files frees it. The files hold the memory
   of the user's last compiles, readable by that user alone.
 
-The C driver's command reserves its three arenas warm
+Before #5156 deleted it, the C driver's command reserved its three arenas warm
 (`check_driver_command`). On the 9700X, sqlite3.c's fresh `-c` on one lane,
 seven rounds a hold, every round lower:
 

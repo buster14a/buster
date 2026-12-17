@@ -15,7 +15,7 @@ runtime they need were implemented (`src/buster/compiler/lane.c`, `x86_64_encode
 `executable.c`, `executable_impl.c`, `dynamic.c` and `snapshot.c`, with generated
 test programs in `link_program.c`). #5001 retired the direct path's binding,
 snapshot and dynamic inputs (`bind.c`, `snapshot.c`, `dynamic.c`): every C
-executable is now the foreign objects' link of its objects (`foreign*.c`, the
+executable was then the foreign objects' link of its objects (`foreign*.c`, the
 C driver's `check_driver_mixed_link`), and `benchmark-link` measures link-foreign
 against the other linkers ("The whole link"). The direct path's sections below
 are its record. #5156 then deleted the C compile path itself: the C driver,
@@ -5352,8 +5352,10 @@ it. It writes every kind the direct path writes: static executables (with
   `IRELATIVE` relocation that the writer's shared mode doesn't write.
 - **DWARF (#395).** The selected objects' debug sections, which the importer
   leaves out of the link, are described beside it (`foreign_debug.c`):
-  concatenated by name in input order, as GNU ld and lld concatenate them, but
-  without merging `.debug_str`'s strings, which lld does. Each contribution is
+  concatenated by name in input order, as GNU ld and lld concatenate them, and
+  with `.debug_str` and `.debug_line_str` strings merged by default since #4273
+  (`foreign_debug_strings.c`, [Merged debug strings](foreign-driver.md#merged-debug-strings);
+  `--no-merge-debug-strings` restores concatenation). Each contribution is
   a part that the writer reads in its input's mapping (#4273): as a lane
   stages a chunk of the output it applies the part's relocations whose fields
   are in the chunk (`ExecutableOptions.debug_sections`), a reference into a
@@ -5376,7 +5378,11 @@ it. It writes every kind the direct path writes: static executables (with
   ([40088135270](https://github.com/buster14a/buster/actions/runs/40088135270),
   [40090244483](https://github.com/buster14a/buster/actions/runs/40090244483)).
 
-**Foreign DWARF strings (#607).** Keep the current concatenation. A locked
+**Foreign DWARF strings (#607; superseded by #4273).** The earlier #607
+experiment kept concatenation; #4273 later landed a one-pass streaming hash
+table (`foreign_debug_strings.c`, enabled by default; see
+[Merged debug strings](foreign-driver.md#merged-debug-strings)). The historical
+#607 record below is kept for reference. A locked
 9700X experiment at `92c025e7` reused the existing exact-string producer with
 per-contribution offset maps, translating `S+A` before applying 32/64-bit
 debug relocations. In 1,000 shared-header units plus startup, the two string
@@ -5409,8 +5415,8 @@ interior/negative-addend relocation fixtures validate the admitted inputs.
 The [record](https://github.com/buster14a/buster-performance/tree/55e2b56472ba967e17be314136d2e6b1c663c6a5/docs/measurements/foreign-debug-strings-607-2026-10-27)
 retains the experimental patch, complete small/large/control/DWARF64/SQLite
 matrix, lld reference, source/tool identities and reproduction harnesses.
-The production compiler gains no merging option or implementation from this
-negative experiment.
+The production compiler gained no merging option or implementation from #607's
+negative experiment (before #4273's separate design above).
 
 **The corpus.** `test-foreign-corpus` links each program from one command line
 by `link-foreign`, lld and mold, as each kind (a dynamic PIE, a static
@@ -5641,15 +5647,15 @@ way, but always starts at least one thread, and its main thread isn't one of
 them; radbin, like a session, runs its whole program on its lanes, but on
 threads it starts, its main thread waiting.
 
-`benchmark-files`, `test-files`, `benchmark-foreign`, `benchmark-link` and the
-output modes of `benchmark-executable` own teams; `link-foreign` owned one, for
+`benchmark-foreign`, `benchmark-link` and the
+output modes of `benchmark-executable` own teams (as `benchmark-files` and
+`test-files` did before #5156 deleted them); `link-foreign` owned one, for
 its resolution, conversion and write (#501), until its session. Each
 handler starts and stops its team in the translation unit that runs the
 operations: the
 benchmarks' units have thread-local contexts of their own, beside the one
-that `main.c`'s units share (`lane.c`). The ordinary
-preprocess/parse command still runs on one lane; the broader frontend work is
-tracked in [#149](https://github.com/buster14a/buster/issues/149).
+that `main.c`'s units share (`lane.c`). (Before #5156, the C preprocess/parse
+command ran on one lane.)
 
 The lane lives in a thread-local context with the thread's scratch arenas, as
 `TCTX` holds the RAD Debugger's `LaneCtx`. A thread that has to run a phase
@@ -6340,14 +6346,15 @@ and with this document updated with what was measured:
    ld picks them where its result doesn't depend on the archives' order and
    as lld does where it does, which the tests check against both.
    The second part is done: the loaded objects into the representation and
-   written by `executable.c` as static executables without libc and dynamic
-   PIEs, by `link-foreign`, with section GC, CIE pooling and string merging
+   written by `executable.c` as static executables (with and without libc),
+   dynamic PIEs (including their own IFUNCs), position-dependent dynamic
+   executables, static PIEs and shared libraries, by `link-foreign`, with
+   section GC, CIE pooling and string merging
    opt-in; the differential tests against lld and mold pass on the corpus
    (`test-foreign-corpus`: two programs of its own, SQLite's shell, Lua and
    this compiler, each by gcc and clang), and the per-lane throughput is
    measured against mold's and wild's single thread ("Foreign executables, as
-   built"). Static executables with libc, static PIEs, shared libraries and the
-   dynamic PIE's own IFUNCs remain.
+   built").
 8. **More than one lane:** measured scaling, and the per-filesystem write
    choice. Done ([linker scaling](linker-scaling.md)): the direct path's and
    the foreign link's phases on 1 to 8 lanes, one per core, and on the SMT

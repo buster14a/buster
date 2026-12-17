@@ -1946,6 +1946,7 @@ struct WfEngine
     uint64_t hdr_vfs_po[16];
     uint16_t snap_dirty_ids[128];
     uint16_t snap_dirty_mids[64];
+    char fail_text[576]; // a failure that names its input (a header not found); fail_reason points here
 };
 
 #define BUSTER_WF_PMUT_STRUCTS       (UINT32_C(1) << 0)
@@ -2925,6 +2926,106 @@ static void wf_fail_cold(WfEngine* eng, const char* reason)
     if (!eng->failed)
     {
         eng->failed = true;
+        eng->fail_reason = reason;
+    }
+}
+
+// Layout limits (#5311): every type and object is below 2^31 bytes, a function's frame below %rbp is below 2^31
+// bytes and .bss and .tbss each end at or below 2^32 - 16 bytes, so their 16-byte alignment cannot wrap. The records hold sizes and offsets in 32 bits, so layout
+// computes them in 64 bits and a compile that reaches a limit stops here instead of wrapping.
+#define BUSTER_WF_OBJ_LIMIT (UINT64_C(1) << 31)
+#define BUSTER_WF_SECTION_LIMIT (UINT64_C(1) << 32)
+
+static inline __attribute__((always_inline)) uint32_t wf_checked_size(WfEngine* eng, uint64_t bytes)
+{
+    uint32_t result = (uint32_t)bytes;
+    if (__builtin_expect(bytes >= BUSTER_WF_OBJ_LIMIT, 0))
+    {
+        wf_fail_cold(eng, "type or object size reaches 2^31 bytes");
+        result = 0u;
+    }
+    return result;
+}
+
+// An array dimension from a constant expression: 0 for none or a non-positive value, refused from 2^31.
+static inline __attribute__((always_inline)) uint32_t wf_array_dim(WfEngine* eng, int64_t dim)
+{
+    uint32_t result = 0u;
+    if (dim > 0)
+    {
+        if (__builtin_expect((uint64_t)dim >= BUSTER_WF_OBJ_LIMIT, 0))
+        {
+            wf_fail_cold(eng, "array dimension reaches 2^31");
+        }
+        else
+        {
+            result = (uint32_t)dim;
+        }
+    }
+    return result;
+}
+
+// The end of an object placed at `off` in .bss or .tbss, refused past 2^32 - 16 bytes.
+static inline __attribute__((always_inline)) uint32_t wf_section_end(WfEngine* eng, uint32_t off, uint32_t size)
+{
+    const uint64_t end = (uint64_t)off + size;
+    uint32_t result = (uint32_t)end;
+    if (__builtin_expect(end > BUSTER_WF_SECTION_LIMIT - 16u, 0))
+    {
+        wf_fail_cold(eng, ".bss or .tbss passes 2^32 - 16 bytes");
+        result = off;
+    }
+    return result;
+}
+
+// Moves the frame's next slot down by `bytes`; refuses a frame that reaches 2^31 bytes below %rbp.
+static inline __attribute__((always_inline)) int32_t wf_frame_sub(WfEngine* eng, uint32_t bytes)
+{
+    const int64_t next = (int64_t)eng->fn_next_slot - (int64_t)bytes;
+    int32_t result = (int32_t)next;
+    if (__builtin_expect(next <= -(int64_t)BUSTER_WF_OBJ_LIMIT + 16 || next > 0, 0))
+    {
+        wf_fail_cold(eng, "local frame reaches 2^31 bytes");
+        result = eng->fn_next_slot;
+    }
+    eng->fn_next_slot = result;
+    return result;
+}
+
+// Fails with `'NAME' SUFFIX`, kept in the engine's own text buffer: an input that couldn't be read is
+// named, as the drivers name the source file they couldn't open (#5316).
+BUSTER_WF_PRESERVE_COLD
+static void wf_fail_named_cold(WfEngine* eng, const char* name, const char* suffix)
+{
+    if (!eng->failed)
+    {
+        const uint32_t cap = (uint32_t)sizeof(eng->fail_text);
+        const size_t name_len = strlen(name);
+        const size_t suffix_len = strlen(suffix);
+        const uint32_t nl = name_len < (size_t)(cap - 4u) ? (uint32_t)name_len : cap - 4u;
+        const uint32_t room = cap - 3u - nl;
+        const uint32_t sl = suffix_len < (size_t)room ? (uint32_t)suffix_len : room;
+        eng->fail_text[0] = '\'';
+        memcpy(eng->fail_text + 1u, name, nl);
+        eng->fail_text[1u + nl] = '\'';
+        memcpy(eng->fail_text + 2u + nl, suffix, sl);
+        eng->fail_text[2u + nl + sl] = '\0';
+        wf_fail_cold(eng, eng->fail_text);
+    }
+}
+
+// Copies a failure reason from another engine, taking its text along when the reason lives in that
+// engine's buffer: the pipe's frontend engine is unmapped before the driver prints the reason.
+BUSTER_WF_PRESERVE_COLD
+static void wf_fail_adopt_cold(WfEngine* eng, const WfEngine* from, const char* reason)
+{
+    if (reason == from->fail_text)
+    {
+        memcpy(eng->fail_text, from->fail_text, sizeof(eng->fail_text));
+        eng->fail_reason = eng->fail_text;
+    }
+    else
+    {
         eng->fail_reason = reason;
     }
 }

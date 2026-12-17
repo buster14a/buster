@@ -7455,7 +7455,10 @@ static void wf_pp_init_sys_dirs_cold(WfEngine* eng)
         const char* after_dirs[BUSTER_WF_MAX_INC_DIRS];
         const uint32_t after_count = eng->inc_after_count <= eng->inc_dir_count ? eng->inc_after_count : eng->inc_dir_count;
         const uint32_t user_end = eng->inc_dir_count - after_count;
-        for (uint32_t i = 0u; i < after_count; i += 1u) after_dirs[i] = eng->inc_dirs[user_end + i];
+        for (uint32_t i = 0u; i < after_count; i += 1u)
+        {
+            after_dirs[i] = eng->inc_dirs[user_end + i];
+        }
         eng->inc_dir_count = user_end;
         eng->inc_sys_start = eng->inc_isystem_count <= user_end ? user_end - eng->inc_isystem_count : 0u;
 
@@ -7499,7 +7502,10 @@ static void wf_pp_init_sys_dirs_cold(WfEngine* eng)
         }
         for (uint32_t i = 0u; i < after_count; i += 1u)
         {
-            if (eng->inc_dir_count < BUSTER_WF_MAX_INC_DIRS) eng->inc_dirs[eng->inc_dir_count++] = after_dirs[i];
+            if (eng->inc_dir_count < BUSTER_WF_MAX_INC_DIRS)
+            {
+                eng->inc_dirs[eng->inc_dir_count++] = after_dirs[i];
+            }
         }
 
         // Lazily open dir FDs when reached and defer getdents64 bloom build until a directory misses repeatedly!
@@ -9913,6 +9919,9 @@ static uint64_t wf_pp_handle_include_impl_cold(WfEngine* eng, uint64_t q, uint64
                         const int fd = wf_pp_open_include_cold(eng, name, is_angled, is_next, resolved, (uint32_t)sizeof(resolved), &dir_idx);
                         if (fd < 0)
                         {
+                            // An active `#include`/`#include_next` that finds no file is an input that couldn't be
+                            // read: stop the compile and name it (#5316). `__has_include` resolves elsewhere.
+                            wf_fail_named_cold(eng, name, " file not found");
                             result = next;
                         }
                         else

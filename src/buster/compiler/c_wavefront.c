@@ -3052,7 +3052,7 @@ static void wf_pipe_sync_fe_back(WfEngine* eng, const WfEngine* fe)
     if (!eng->failed && fe->failed)
     {
         eng->failed = true;
-        eng->fail_reason = fe->fail_reason;
+        wf_fail_adopt_cold(eng, fe, fe->fail_reason);
     }
 }
 
@@ -3138,7 +3138,7 @@ static bool wf_compile_memory_pipe_cold(
                     if (s->failed)
                     {
                         eng->failed = true;
-                        eng->fail_reason = s->fail_reason;
+                        wf_fail_adopt_cold(eng, &pipe->fe_eng, s->fail_reason);
                         fe_done = true;
                         be_seq += 1u;
                         wf_pipe_advance(&pipe->consumed, be_seq);
@@ -3223,7 +3223,7 @@ static bool wf_compile_memory_pipe_cold(
                     if (s->failed)
                     {
                         eng->failed = true;
-                        eng->fail_reason = s->fail_reason;
+                        wf_fail_adopt_cold(eng, &pipe->fe_eng, s->fail_reason);
                         fe_done = true;
                         be_seq += 1u;
                         wf_pipe_advance(&pipe->consumed, be_seq);

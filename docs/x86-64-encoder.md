@@ -322,12 +322,13 @@ compile's process starts with it and reads the pages it touches from the page
 cache, shared with every other process, rather than building 25,062 templates
 and their marked copies and clearing 3.2 MB of pages.
 - **What's baked.** The section holds everything the backend's initializers
-  write: this table, the x86 semantics' tables, and the checker unit's copies
-  of Tier 0's, the Zen 5 cost model's and the unwind templates (the C driver's:
-  another unit's copies would only add their bytes to the file). It is writable
-  data with file bytes, 5.1 MB, at the same fixed addresses, so the encoder's
+  write: this table, the x86 semantics' tables and the x86 disassembler's
+  tables (`baked.c`; before #5156 deleted the C compile path, it also held the
+  checker unit's copies of Tier 0's, the Zen 5 cost model's and the unwind
+  templates). It is writable
+  data with file bytes, at the same fixed addresses, so the encoder's
   loop still reads `x86_templates` as a constant address.
-- **Checked.** The bake zeroes the section, runs the five initializers, and
+- **Checked.** The bake zeroes the section, runs the initializers, and
   refuses (failing the build) if they wrote any byte of the image's writable
   memory outside the section, but the GOT, which the loader fills as functions
   are first called. Its first run found Tier 0's window and vector tables and
@@ -479,7 +480,7 @@ from memory).
 static int64_t x86_measure(const X86Instruction* instructions, uint64_t count, uint32_t* offsets);
 ```
 
-This internal entry point returns the total byte length and write the same
+This internal entry point returns the total byte length and writes the same
 instruction-start offsets as `x86_encode`, starting from zero on each call.
 It requires `x86_encoder_initialize` and instructions accepted by
 `x86_validate`; it doesn't validate the records. It uses the ordinary
@@ -516,10 +517,10 @@ starting offset is added and the 16 u32 starts are stored. A final partial
 group is copied to a zeroed 16-record local array and its offsets are stored
 with a mask; zero records contribute zero length.
 
-The scalar twin derives each length from `encode_one` and its independent
-form rules, using a local buffer of `BUSTER_X86_MAX_INSTRUCTION_BYTES` for one
-instruction. It provides a separate reference for the vector length rules.
-`test-x86-encoder` checks both against the known encodings and both encoders,
+Before #2924 removed it, the scalar twin derived each length from `encode_one`
+and its independent form rules, using a local buffer of
+`BUSTER_X86_MAX_INSTRUCTION_BYTES` for one instruction.
+`test-x86-encoder` checks `x86_measure` against the known encodings and both `x86_encode` and the test reference encoder,
 over all admitted forms with segment overrides and fixup markings, random
 streams, vector and former chunk boundaries, and separately rebased
 partitions. Guard pages and canaries check input and output bounds at every
@@ -1792,7 +1793,7 @@ processes.
   segment override where the instruction can't take one, or past GS.
 
 `--print-assembly` and `--compare-object` cross-check the reference encoder
-(before #2924, the scalar encoder) against GNU as for any seed (AGENTS.md has the commands): 1.7 million random
+(before #2924, the scalar encoder) against GNU as for any seed ([the x86-encoder guide](commands/x86-encoder.md) has the commands): 1.7 million random
 instructions over all forms (seeds 1, 7 and 99), 0 differences. The streams have
 every family in proportion to its forms: of 200,000 instructions, 104,700 EVEX
 (49,800 with an opmask, 22,000 zeroing, 33,800 broadcasts, 9,800 rounding or
@@ -1892,7 +1893,7 @@ and MOVABS's addresses; GNU as makes `jmp` and `jcc` to a symbol rel32), with a
 random sequence of its own, so that the instructions and the digest stay the
 same. `--print-assembly` prints those fields as `dsym` or `offset isym` plus the
 field's value, and GNU as writes zeros and a relocation for each.
-`--compare-object` zeroes the fields where the scalar encoder's fixup ends and
+`--compare-object` zeroes the fields where the reference encoder's fixup ends and
 `x86_fixup_distance` put them before comparing the bytes, and checks GNU as's
 relocations (offset, type, addend and symbol, matched by offset, since GNU as
 emits a relaxed branch's late) against the ones they give, with GNU as's types:
@@ -1905,7 +1906,7 @@ PC32, 78 PLT32, 227 PC8, 152,289 32S, 5,743 32 and 547 64), 0 different, on all
 7,010 forms whose memory operand or branch target the streams print (of 7,018
 that have one: the other 8 are the MOVQ memory forms GNU as encodes otherwise)
 and all 226 with an imm32 or a 64-bit immediate, and `x86_encode`'s fixup ends
-the same as the scalar encoder's. `test-x86-encoder`
+the same as the reference encoder's. `test-x86-encoder`
 has 29 known fixups from GNU as too, so that the regular tests check
 `x86_fixup_distance` and the reported ends without GNU as. Twelve broken copies
 fail the tests: the vectorized loop's byte order of the lengths, the byte that
@@ -2190,20 +2191,18 @@ knows.
 
 - **The rest of 64-bit mode** (#17): the instructions in "Coverage" that no
   assembler checks yet, once one does. Of #39's prefixes, `67` has its entry
-  point (see "32-bit addresses"), and the CS, DS, ES and SS overrides on
+  point (see "32-bit addresses") and `SS` has its own override (#1447, above);
+  the CS, DS and ES overrides on
   instructions other than branches are left out: 64-bit mode ignores them, and
   they only pad, as GNU as's branch alignment's CS prefixes do, which the
   multi-byte NOPs do too. Template copies can't hold them (copies of every form
   for each would take the templates past the 32,768 that the form number's 15
   bits beside the fixup flag reach, of which there are 24,723), and a prefix
   the loop builds from a bit of the record would cost every group operations.
-- **Labels.** Fixups are done (see "Fixups"); branches inside a function are
-  resolved before encoding, with forms that branch relaxation chooses, and
-  Phase II's length alone is a cheap length-only pass for it. A symbolic
-  displacement after a base needs a placeholder that doesn't fit in 8 bits;
-  forcing 32 bits there instead would take a free bit of the record (the mode's
-  bit 6, say) and an operation or two on Phase II's displacement path, not
-  measured yet.
+- **Labels.** Fixups are done (see "Fixups"), `x86_measure` provides the
+  length-only pass for branch relaxation (see "Lengths without bytes"), and
+  `BUSTER_X86_MODE_DISP32` forces a 32-bit displacement when needed (see
+  "Input").
 - **Threads.** Sections are independent: encode them in parallel into
   separate buffers.
 - **Speed.** #182 shortened the group's chain and took validation out of the
