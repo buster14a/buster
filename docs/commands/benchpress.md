@@ -115,7 +115,7 @@ owner's tailnet; a cloud session doesn't need a CI job or the owner to measure.
   files (`.gz`, `.xz`, `.zst`, `.zip`, `.npz`, images) to 64 KiB, and each
   record under `docs/measurements/` to 50 MB (its `AGENTS.md`): keep summaries,
   tables, receipts, scripts and hashes on `main` (archive larger raw logs with
-  `.github/scripts/archive.sh`), and leave out build trees, binaries, full perf
+  [its `archive.sh`](https://github.com/buster14a/buster-performance/blob/main/.github/scripts/archive.sh)), and leave out build trees, binaries, full perf
   data and archives of whole directories.
 - Every session that has `buster-performance` attached downloads its whole tree
   (4.1 GB on 2026-12-06 before the 2026-12-15 trim; ~2.7 GB tree / ~252 MiB
