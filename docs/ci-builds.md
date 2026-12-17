@@ -48,7 +48,7 @@ recipe digest; and exact harness pin. The bundle contains:
 
 | Path | Contents |
 | --- | --- |
-| `head/`, optional `base/` | Each revision's complete tracked source/resources, compiler in `build/compiler`, predefines and requested placements inside `build/placements/` |
+| `head/`, optional `base/` | Each revision's complete tracked source/resources, compiler in `build/compiler` and requested placements inside `build/placements/` |
 | `toolchain/`, `sysroot/` | Pinned compiler/resource headers/linkers/build tools and the explicit C build root |
 | `harness/` | The exact branch-sizing harness pin and its revision record |
 | `records/` | Effective configuration, compile/link commands, target probes, source identities, generated input digests, package provenance and preparation costs |

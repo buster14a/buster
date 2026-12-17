@@ -28,9 +28,10 @@ table are entry points, not an exhaustive list of every subtest or flag.
 | `feedback / hosted records and reproductions` | `tools/ci/feedback.sh` | [ci](ci.md#early-hosted-feedback-and-reproductions-1427) |
 | `rerun / setup failures re-run once` | `tools/ci/rerun.c`, `tools/ci/rerun.sh` | [ci](ci.md#setup-failures-re-run-once) |
 | `dco status, audit, compose` | `tools/dco/dco.c` | [dco](dco.md) |
+| `single_return list, check` (one return per function) | `tools/ci/single_return.c` | [ci](ci.md) |
 | `test-debug, benchmark-debug` | `debug.c` | [debug](debug.md) |
 | `build/compiler COMMAND`, the usage message, `buster-ld`'s response files | `main.c`, `main_response.c` | [driver](driver.md) |
-| `test-executable` | `executable.c` | [executable](executable.md) |
+| `test-executable, benchmark-executable` | `executable.c` | [executable](executable.md) |
 | `benchmark-floors, test-floors-input` | `floors_benchmark.c` | [floors](floors.md) |
 | `test-foreign, benchmark-foreign` | `foreign.c` | [foreign](foreign.md) |
 | `test-foreign-corpus` | `foreign_corpus_test.c` | [foreign-corpus](foreign-corpus.md) |
@@ -50,7 +51,7 @@ table are entry points, not an exhaustive list of every subtest or flag.
 | `test-oracle-cache, BUSTER_ORACLE_CACHE` | `oracle_cache.c` | [oracle-cache](oracle-cache.md) |
 | `parallel, test-parallel, test-tool` | `parallel.c`, `test_tool.c` | [parallel](parallel.md) |
 | `ab, time-runs, start-order, start-trace, test-profile` | `profile.c` | [profiling](profiling.md) |
-| `buster-wf, buster-wf-cc, wf_gates` | `c_wavefront.c`, `tools/wavefront/` | [wavefront](wavefront.md) |
+| `buster-wf, buster-wf-cc, wf_gates, wf_bench` | `c_wavefront.c`, `tools/wavefront/` | [wavefront](wavefront.md) |
 | `disassemble, test-x86-disassembler, benchmark-x86-disassembler` | `x86_64_disassembler.c` | [x86-disassembler](x86-disassembler.md) |
 | `test-x86-encoder, benchmark-x86-encoder` | `x86_64_encoder.c` | [x86-encoder](x86-encoder.md) |
 | `test-x86-semantics, benchmark-x86-semantics` | `x86_semantics.c` | [x86-semantics](x86-semantics.md) |

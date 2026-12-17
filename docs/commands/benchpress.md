@@ -111,13 +111,17 @@ owner's tailnet; a cloud session doesn't need a CI job or the owner to measure.
 - The raw results go to
   [buster-performance](https://github.com/buster14a/buster-performance/tree/main/docs/measurements),
   never to this repository (AGENTS.md's "Issue ownership"). Its `Size
-  limits` check holds each file a push adds to 10 MB and each record to 50 MB
-  (its AGENTS.md): keep summaries, tables, receipts, scripts and hashes, not
-  build trees, binaries or archives of whole directories.
-- Every session that has buster-performance attached downloads its whole tree
-  (4.1 GB on 2026-12-06: 64 s of an 89 s session start). Leave it out of
-  sessions that only read records (link to them on GitHub instead), and attach
-  it with `add_repo` when a session has a record to push.
+  limits` check holds each added or changed file to 1 MB, already-compressed
+  files (`.gz`, `.xz`, `.zst`, `.zip`, `.npz`, images) to 64 KiB, and each
+  record under `docs/measurements/` to 50 MB (its `AGENTS.md`): keep summaries,
+  tables, receipts, scripts and hashes on `main` (archive larger raw logs with
+  `.github/scripts/archive.sh`), and leave out build trees, binaries, full perf
+  data and archives of whole directories.
+- Every session that has `buster-performance` attached downloads its whole tree
+  (4.1 GB on 2026-12-06 before the 2026-12-15 trim; ~2.7 GB tree / ~252 MiB
+  pack after). Leave it out of sessions that only read records (link to them on
+  GitHub instead), and attach it with `add_repo` when a session has a record to
+  push.
 - Write the busiest processes and `/proc/loadavg` into the record before and
   after each run, inside its hold
   (`ps -eo psr,pcpu,pid,etimes,user,comm --sort=-pcpu | head`), so that the

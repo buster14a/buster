@@ -344,8 +344,9 @@ dependent chain of about 600 cycles that a narrower window doesn't shorten.
 | 8 | 9.1 to 9.2 | 13.8 to 14.1 |
 | 16 | 8.5 to 8.7 | 7.7 to 8.2 |
 
-The compiler's own callers decode more at once: `measure-frames` a function a
-call (`frame_measure.c`), `disassemble` the whole file in batches of records.
+The compiler's own callers decode more at once: `disassemble` decodes the whole
+file in batches of records (and `measure-frames` in `frame_measure.c` decoded a
+function per call before #5156 deleted it).
 
 The tests check the lane index against a scan of each bucket's signatures, and
 every supported form's hint against its encoded length. The decoder's contract
