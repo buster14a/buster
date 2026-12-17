@@ -28,6 +28,11 @@ inherit its portability layers, build system, or performance-acceptance machiner
 - Put each field in a `struct` or `union` on its own line, with one field per
   declaration. Put each aggregate initializer entry and each enum enumerator on
   its own line as well; apply the same layout to nested aggregates.
+- CI's policy job checks the layout rules above and `goto` (`tools/ci/style.c`,
+  #5338): braces and their placement, one statement a line (a one-line `case`
+  arm may end in `break;`), one field a declaration and one enumerator a line,
+  tabs and the macro prefix. `tools/ci/style-allowed.txt` lists what each file
+  doesn't pass yet and only shrinks; a file off the list passes them all.
 - Declare structs explicitly as `typedef struct Name Name;` followed by
   `struct Name { ... };`, matching the existing codebase.
 - Use plain `static` for functions private to a translation unit. Do not

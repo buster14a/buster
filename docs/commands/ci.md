@@ -161,6 +161,27 @@ nothing, since the queue tested it before it landed.
   the check, which prints each with its line; `list` prints them as
   `path function`.
 
+- **Layout rules.** The policy job's `Check the coding style's layout rules`
+  builds `tools/ci/style.c` with `cc`, runs its samples (`style self-test`) and
+  then `style check tools/ci/style-allowed.txt` over every tracked path
+  (#5338, part of #5337). In C files under `src/` and `tools/` it checks
+  `braces` (a block for every `if`, `else`, `for`, `while`, `switch` and `do`),
+  `brace-line` (the opening brace of a function, statement or type body starts
+  its line; `else` gets a line of its own), `statements` (nothing after a
+  statement's `;` on its line, bar the `break;` that ends a one-line `case`
+  arm), `fields` (one field a declaration, one enumerator a line), `tabs`,
+  `goto` and `macros` (the `BUSTER_` prefix). `paths` fails a repository path
+  with a file extension that those files' comments or a Markdown file name and
+  Git doesn't track; a path inside a longer one (a URL, another repository's)
+  or with a component in capitals (`NAME.c`) is not read as one. Macro bodies
+  and string literals aren't checked.
+  The allowlist's lines are `rule path count`: the most breaks of the rule the
+  file may have. A file with more, or with breaks and no line, fails, as does
+  a line whose file passes its rule, so the list only shrinks; a line higher
+  than its file needs is only reported. `style show` prints every break as
+  `path:line: rule: what`, and `style list` the counts in the allowlist's
+  format. After fixing a file, lower or remove its lines in the same change.
+
 [The merge queue](../ci.md#the-merge-queue) has the details and the ruleset's
 settings.
 
