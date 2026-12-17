@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Literals of several pieces at every column (#4961): check.sh compiles this at every tile target from 16 to 80,
-// so that lexing rounds end inside them, and compares each object with the default target's.
+// so that lexing rounds end inside them, and compares each object with the default target's. The lone integers
+// before '/' at the end once made a round with one slot left give its only token back forever (#5312).
 
 double v0(double x) {return x * 1.5e-3f + .5e-2f; }
 double v1(double x) {return x * 0x1p-120f + 3.e+2f; }
@@ -131,3 +132,69 @@ double v124(double x) {                                                         
 double v125(double x) {                                                              return x * 12e-3f + 6e+1; }
 double v126(double x) {                                                               return x * 1.5e-3f + .5e-2f; }
 double v127(double x) {                                                               return x * 0x1p-120f + 3.e+2f; }
+
+int lone0 = 7 / 1;
+int lone1 = 7 / 1;
+int lone2 = 7 / 1;
+int lone3 = 7 / 1;
+int lone4 = 7 / 1;
+int lone5 = 7 / 1;
+int lone6 = 7 / 1;
+int lone7 = 7 / 1;
+int lone8 = 7 / 1;
+int lone9 = 7 / 1;
+int lone10 = 7 / 1;
+int lone11 = 7 / 1;
+int lone12 = 7 / 1;
+int lone13 = 7 / 1;
+int lone14 = 7 / 1;
+int lone15 = 7 / 1;
+int lone16 = 7 / 1;
+int lone17 = 7 / 1;
+int lone18 = 7 / 1;
+int lone19 = 7 / 1;
+int lone20 = 7 / 1;
+int lone21 = 7 / 1;
+int lone22 = 7 / 1;
+int lone23 = 7 / 1;
+int lone24 = 7 / 1;
+int lone25 = 7 / 1;
+int lone26 = 7 / 1;
+int lone27 = 7 / 1;
+int lone28 = 7 / 1;
+int lone29 = 7 / 1;
+int lone30 = 7 / 1;
+int lone31 = 7 / 1;
+int lone32 = 7 / 1;
+int lone33 = 7 / 1;
+int lone34 = 7 / 1;
+int lone35 = 7 / 1;
+int lone36 = 7 / 1;
+int lone37 = 7 / 1;
+int lone38 = 7 / 1;
+int lone39 = 7 / 1;
+int lone40 = 7 / 1;
+int lone41 = 7 / 1;
+int lone42 = 7 / 1;
+int lone43 = 7 / 1;
+int lone44 = 7 / 1;
+int lone45 = 7 / 1;
+int lone46 = 7 / 1;
+int lone47 = 7 / 1;
+int lone48 = 7 / 1;
+int lone49 = 7 / 1;
+int lone50 = 7 / 1;
+int lone51 = 7 / 1;
+int lone52 = 7 / 1;
+int lone53 = 7 / 1;
+int lone54 = 7 / 1;
+int lone55 = 7 / 1;
+int lone56 = 7 / 1;
+int lone57 = 7 / 1;
+int lone58 = 7 / 1;
+int lone59 = 7 / 1;
+int lone60 = 7 / 1;
+int lone61 = 7 / 1;
+int lone62 = 7 / 1;
+int lone63 = 7 / 1;
+int lone_sum(void) { return lone0 + lone31 + lone63; }

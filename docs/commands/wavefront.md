@@ -293,7 +293,8 @@ compiled them all.
     packed bitfields, nested calls and the six-register argument boundary. The 65 tile targets
     from 16 through 80 must each produce the default object's bytes.
   - `tiles.c`: literals of up to five pieces at every column, at every tile target from 16 to 80. A lexing
-    round must not end inside a literal, and each object must equal the default target's.
+    round must not end inside a literal, and each object must equal the default target's. Its 64 `int loneN = 7 / 1;`
+    lines hung the driver at 17 of those targets before #5312's fix (below).
   - `pp_tmpl.c`: C17 preprocessor bytecode template, redefinition invalidation (`pdep` dedup and `>272`
     overflow fallback), dynamic `__LINE__` pasting, Tag-7 SIMD burst, Tag-8 fast patching, hoisted
     object/function X-list streaming, hideset disjointness, `#exp` spacing, and `__COUNTER__` exactness,
@@ -352,6 +353,13 @@ compiled them all.
     `check.sh` also compiles one-line units that must fail with a diagnostic: an index outside the array, a
     string literal inside the index, and, until the shared unescaper decodes them (#5345), a `\u` or `\U` escape in
     any literal and a `\x` or octal escape in a wide one.
+  - `splice_token.c`: backslash-newline splices inside tokens, comment openers and directive names, which C17's
+    phase 2 joins (#5312, #5308): #5312's table, chained splices, character constants and literal
+    prefixes, pp-numbers, `<<=` `...` `##`, `/\⏎/` and `/\⏎*`, a multi-line `#define`, a function-like macro's
+    name cut before `(`, `#if`/`#ifdef`/`#elif`/`#undef` lines, spliced `#endif`/`#else`/`#elif` in skipped
+    groups, splices between tokens and in strings, `__LINE__` on and after each kind, and 64 records of each of
+    four kinds whose splices reach every lane of a 64-byte block. `check.sh` also builds `splice_token_crlf`, a CRLF
+    copy it writes, with the same harness; both run at every tile target from 16 to 80.
 
   ```sh
   tests/wavefront/values/check.sh build/buster-wf-cc
@@ -504,6 +512,40 @@ written back for later units with the same block (`wf_compile_unit_pooled` in `c
   ```sh
   tests/wavefront/preamble/check.sh build/buster-wf build/buster-wf-cc
   ```
+
+## Splices that cut a token (#5312, #5308)
+
+C17 translation phase 2 deletes every backslash-newline before tokenizing, so `in\⏎t`, `12\⏎34`, `p-\⏎>a`,
+`'\⏎A'`, `/\⏎/`, `#def\⏎ine` and a skipped `#endi\⏎f` are one token each. The lexer and the directive scanners
+read a splice as a blank, which is right between tokens and costs nothing; only paths that already meet a splice
+test whether it joins the bytes around it (`wf_splice_joins`):
+
+- the lexer's rare-special handler at a splice between two tokens (`wf_splice_join_tokens_cold`), and
+  `wf_lex_tile` when a round stops at a splice at the tile limit, so that the token before it is still in the round;
+- an escaped character constant longer than 4 bytes (`wf_splice_char_cold`);
+- a directive whose first 64 bytes hold a backslash before the newline (`wf_handle_directive_slow_cold`), and a
+  multi-line `#define` whose name ends at a backslash (`wf_pp_define_full_cold` already removes the body's splices);
+  `wf_splice_line_cold` finds the line's splices 64 bytes at a time;
+- the flat `#if` evaluator (`wf_if_skip_cmt_cold` refuses a joining splice, and `wf_pp_eval_if_cold` already reads
+  the line with its splices removed);
+- a skipped group's unmatched directive name with a backslash in its first 8 bytes (`wf_splice_skip_name_cold`).
+
+Each check is out of line, and the lexer's core loop (`wf_lex_tile_core`) and `wf_warp_directive_line` are
+unchanged. On the 9700X `sqlite3.c` (581 splices, none joining) and the gated corpora compile to the same bytes,
+and LEX reads the same cycles as on `main`
+([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-5312-splice-token-2026-12-17)).
+
+A splice that joins gets its logical line rewritten in place (`wf_splice_rewrite_cold`, scalar): each splice inside
+a token moves to that token's end, and one between a directive's `#` and the end of its name moves in front of the
+`#`. The line keeps its length and every newline, so later lines keep their numbers, a token after the joined one
+keeps the physical line clang gives `__LINE__`, and every handler sees an unbroken `#name`. A read-only mapped
+source is made writable first (`MAP_PRIVATE`). A file without a joining splice is never written. Digraphs (`%\⏎:`, #5303), a splice inside `*/`
+that no rewrite reaches, and #5293's continuation lines in skipped groups are not covered.
+
+The lexer round's end also stops a round that gave back every token it lexed (`wf_lex_tile`, as at a directive):
+before #5312's fix a round with one slot left that held only `10` of `10\⏎;` or `7` of `7 /` gave it back forever.
+`int v = 10\⏎;` repeated hung `buster-wf-cc` at tile targets 19, 24, 29, 34 and 39, and `int v = 7 / 1;` at
+18, 25, 32, 39, 46, 53 and 60; `tiles.c` and `splice_token.c` now cover it.
 
 ## Label check (`BUSTER_WF_CHECK_LABELS`)
 
