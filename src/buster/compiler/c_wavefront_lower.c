@@ -10140,6 +10140,20 @@ static WfInitFrame wf_make_init_frame_cold(WfEngine* eng, int32_t base_off, uint
     return fr;
 }
 
+// Brace elision gives a member's values to the frame of the aggregate that holds it. A struct with no named member
+// has nothing to take them: its frame would end at once without taking a token, and the frame that opened it would
+// open it again, without end (#5375). clang refuses the initializer, and so does this.
+BUSTER_WF_PRESERVE_COLD
+static bool wf_elided_frame_ok_cold(WfEngine* eng, const WfInitFrame* fr)
+{
+    const bool ok = !fr->is_struct || fr->cur_fi != 0u;
+    if (!ok)
+    {
+        wf_fail_cold(eng, "initializer for aggregate with no elements requires explicit braces");
+    }
+    return ok;
+}
+
 BUSTER_WF_PRESERVE_COLD
 static bool wf_match_compound_lit_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_lbrace, uint8_t* out_outer_p, uint32_t* out_cty)
 {
@@ -11273,7 +11287,8 @@ static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty
                         const bool sub_st = !sub_arr && (tty & BUSTER_WF_TY_STRUCT) != 0u && (tty & BUSTER_WF_TY_PTR_MASK) == 0u;
                         if ((sub_arr || sub_st) && sp < 16u)
                         {
-                            st[sp++] = wf_make_init_frame_cold(eng, toff, tty, false);
+                            st[sp] = wf_make_init_frame_cold(eng, toff, tty, false);
+                            sp = wf_elided_frame_ok_cold(eng, &st[sp]) ? sp + 1u : 0u;
                             continue;
                         }
                         const uint32_t bv = (uint32_t)rsrc[bi++];
@@ -11583,7 +11598,8 @@ static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty
                     }
                     if (!is_struct_expr)
                     {
-                        st[sp++] = wf_make_init_frame_cold(eng, target_off, target_ty, false);
+                        st[sp] = wf_make_init_frame_cold(eng, target_off, target_ty, false);
+                        sp = wf_elided_frame_ok_cold(eng, &st[sp]) ? sp + 1u : 0u;
                         continue;
                     }
                 }
@@ -13556,7 +13572,8 @@ static void wf_init_global_raw_bytes_cold(
         const bool sub_st = !sub_arr && (tty & BUSTER_WF_TY_STRUCT) != 0u && (tty & BUSTER_WF_TY_PTR_MASK) == 0u;
         if ((sub_arr || sub_st) && sp < 16u)
         {
-            st[sp++] = wf_make_init_frame_cold(eng, (int32_t)toff, tty, false);
+            st[sp] = wf_make_init_frame_cold(eng, (int32_t)toff, tty, false);
+            sp = wf_elided_frame_ok_cold(eng, &st[sp]) ? sp + 1u : 0u;
             continue;
         }
         const uint32_t bv = (uint32_t)rsrc[bi++];
@@ -14272,7 +14289,8 @@ static uint32_t wf_init_global_step_cold(
                 continue;
             }
             const bool braced = (kinds[p] == WF_TOK_LBRACE);
-            const uint32_t tsz = wf_push_init_frame_inline(eng, &st[sp++], (int32_t)target_off, target_ty, braced);
+            const uint32_t tsz = wf_push_init_frame_inline(eng, &st[sp], (int32_t)target_off, target_ty, braced);
+            sp = braced || wf_elided_frame_ok_cold(eng, &st[sp]) ? sp + 1u : 0u;
             if (braced)
             {
                 p += 1u;
