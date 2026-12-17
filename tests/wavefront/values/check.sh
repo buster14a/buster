@@ -1,9 +1,12 @@
 #!/usr/bin/env sh
 # usage: tests/wavefront/values/check.sh BUSTER_WF_CC [CLANG]
 # Value fixtures (#4961): each unit's functions, built by the wavefront production driver and by clang and linked
-# with the same clang-built harness, must print the same values. For tiles.c, dense.c, pp_tmpl.c, two_phase.c, unity.c,
-# zero_fill.c and counter_if.c every tile target from 16 to 80 must give the default target's object. unity.c links
-# only if the functions nothing names are left out, and its two `used` functions must be in the object.
+# with the same clang-built harness, must print the same values. For tiles.c, dense.c, pp_tmpl.c, two_phase.c,
+# unity.c, zero_fill.c, counter_if.c and splice_skip.c (LF and CRLF) every tile target from 16 to 80 must give the
+# default target's object. unity.c links only if the functions nothing names are left out, and its two `used`
+# functions must be in the object.
+# A unit named X_crlf is X.c with CR LF line ends, written with its X*.h headers to the scratch directory; it uses
+# X_main.c.
 # Each one-line unit in the refusal list subscripts a string literal in a constant expression in a way the engine
 # does not fold (#5343), and must fail with a diagnostic instead of compiling.
 set -eu
@@ -11,13 +14,27 @@ cc="$1"; clang="${2:-clang}"
 here=$(cd "$(dirname "$0")" && pwd)
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
+units="literals cond holes tiles dense pp_tmpl two_phase unity wide zero_fill counter_if splice_skip splice_skip_crlf str_subscript"
+tiled="tiles dense pp_tmpl two_phase unity zero_fill counter_if splice_skip splice_skip_crlf"
+src() { case "$1" in *_crlf) echo "$out/$1.c" ;; *) echo "$here/$1.c" ;; esac; }
+crlf() { awk '{ printf "%s\r\n", $0 }' "$1" > "$2"; }
+for unit in $units; do
+    case "$unit" in
+        *_crlf)
+            crlf "$here/${unit%_crlf}.c" "$out/$unit.c"
+            for h in "$here/${unit%_crlf}"*.h; do [ -e "$h" ] && crlf "$h" "$out/$(basename "$h")"; done
+            ;;
+    esac
+done
 bad=0
-for unit in literals cond holes tiles dense pp_tmpl two_phase unity wide zero_fill counter_if str_subscript; do
-    "$clang" -w -c "$here/$unit.c" -o "$out/$unit-clang.o"
-    "$clang" -w -c "$here/${unit}_main.c" -o "$out/$unit-main.o"
+count=0
+for unit in $units; do
+    count=$((count + 1))
+    "$clang" -w -c "$(src "$unit")" -o "$out/$unit-clang.o"
+    "$clang" -w -c "$here/${unit%_crlf}_main.c" -o "$out/$unit-main.o"
     "$clang" -pthread "$out/$unit-main.o" "$out/$unit-clang.o" -o "$out/$unit-clang"
     "$out/$unit-clang" > "$out/$unit-clang.txt"
-    "$cc" -c -w "$here/$unit.c" -o "$out/$unit-wf.o"
+    "$cc" -c -w "$(src "$unit")" -o "$out/$unit-wf.o"
     "$clang" -pthread "$out/$unit-main.o" "$out/$unit-wf.o" -o "$out/$unit-wf"
     if ! "$out/$unit-wf" > "$out/$unit-wf.txt"; then echo "$unit: the wavefront build exited non-zero"; bad=$((bad + 1)); continue; fi
     if ! cmp -s "$out/$unit-clang.txt" "$out/$unit-wf.txt"; then
@@ -57,13 +74,15 @@ void f(void) { switch (0) { case "abc"[9]: break; } }
 UNITS
 if [ "$refused" -ne "$nrefuse" ]; then bad=$((bad + 1)); fi
 targets=0
+builds=0
 t=16
 while [ "$t" -le 80 ]; do
-    for unit in tiles dense pp_tmpl two_phase unity zero_fill counter_if; do
-        "$cc" --tile-target "$t" -c -w "$here/$unit.c" -o "$out/$unit-$t.o"
+    for unit in $tiled; do
+        builds=$((builds + 1))
+        "$cc" --tile-target "$t" -c -w "$(src "$unit")" -o "$out/$unit-$t.o"
         if ! cmp -s "$out/$unit-$t.o" "$out/$unit-wf.o"; then echo "$unit.c: tile target $t gives another object"; targets=$((targets + 1)); fi
     done
     t=$((t + 1))
 done
-echo "value fixtures: $bad of 12 units differ from clang or compile a refusal ($refused of $nrefuse refused); $targets of 455 tile builds differ from the default"
+echo "value fixtures: $bad of $count units differ from clang or compile a refusal ($refused of $nrefuse refused); $targets of $builds tile builds differ from the default"
 [ "$bad" -eq 0 ] && [ "$targets" -eq 0 ]

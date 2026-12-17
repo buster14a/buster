@@ -1399,7 +1399,11 @@ static inline uint32_t wf_hdr_ino_hash(uint64_t dev, uint64_t ino)
 BUSTER_WF_WARM_FE
 static void wf_hdr_rec_start_cold(WfEngine* eng, uint64_t dev, uint64_t ino, uint32_t dir_idx, uint32_t hdr_cache_base)
 {
-    bool done = false;
+    // A unit that writes a depfile records nothing (#5301): with neither recordings nor the disk cache, hdr_pool stays
+    // NULL, so no variant or conditional header is replayed, and hdr_cache keeps every file the unit enters. The test
+    // is here, in cold code, rather than in wf_hdr_replay_on: there it moved the batch's hot code and cost the musl
+    // batch 0.7% in cycles on the 9700X at 0.08% more instructions.
+    bool done = eng->dep_track;
     if (!eng->batch_mode && eng->hdr_cache_enabled)
     {
         const WfIncFrame* const cf = &eng->inc_stack[eng->inc_depth];
@@ -8145,7 +8149,16 @@ static void wf_pp_init_sys_dirs_cold(WfEngine* eng)
     if (!eng->pp_sys_dirs_inited)
     {
         eng->pp_sys_dirs_inited = true;
-        eng->inc_sys_start = eng->inc_dir_count;
+        // The `-idirafter` directories come after the system ones: set them aside while those are appended.
+        const char* after_dirs[BUSTER_WF_MAX_INC_DIRS];
+        const uint32_t after_count = eng->inc_after_count <= eng->inc_dir_count ? eng->inc_after_count : eng->inc_dir_count;
+        const uint32_t user_end = eng->inc_dir_count - after_count;
+        for (uint32_t i = 0u; i < after_count; i += 1u)
+        {
+            after_dirs[i] = eng->inc_dirs[user_end + i];
+        }
+        eng->inc_dir_count = user_end;
+        eng->inc_sys_start = eng->inc_isystem_count <= user_end ? user_end - eng->inc_isystem_count : 0u;
 
         if (!eng->pp_nostdinc)
         {
@@ -8189,6 +8202,13 @@ static void wf_pp_init_sys_dirs_cold(WfEngine* eng)
                 {
                     eng->inc_dirs[eng->inc_dir_count++] = std_dirs[i];
                 }
+            }
+        }
+        for (uint32_t i = 0u; i < after_count; i += 1u)
+        {
+            if (eng->inc_dir_count < BUSTER_WF_MAX_INC_DIRS)
+            {
+                eng->inc_dirs[eng->inc_dir_count++] = after_dirs[i];
             }
         }
 
@@ -8431,7 +8451,7 @@ static bool wf_pp_resolve_include_cold(WfEngine* eng, const char* name, bool is_
             (void)wf_str_put(out_path, out_cap, 0u, name, (uint32_t)strlen(name));
             if (out_dir_idx != NULL)
             {
-                *out_dir_idx = 0u;
+                *out_dir_idx = UINT32_MAX;
             }
             result = true;
         }
@@ -8500,7 +8520,9 @@ static bool wf_pp_resolve_include_cold(WfEngine* eng, const char* name, bool is_
         if (!done)
         {
             wf_pp_init_sys_dirs_cold(eng);
-            const uint32_t start_d = is_next ? (cur->dir_idx == UINT32_MAX ? 0u : cur->dir_idx + 1u) : 0u;
+            // `#include <...>` skips the `-iquote` directories (#5301).
+            const uint32_t next_d = is_next ? (cur->dir_idx == UINT32_MAX ? 0u : cur->dir_idx + 1u) : 0u;
+            const uint32_t start_d = is_angled && next_d < eng->inc_quote_count ? eng->inc_quote_count : next_d;
             for (uint32_t d = start_d; d < eng->inc_dir_count; d += 1u)
             {
                 if (eng->inc_dir_empty[d])
@@ -8559,7 +8581,7 @@ static int wf_pp_open_include_cold(WfEngine* eng, const char* name, bool is_angl
             (void)wf_str_put(out_path, out_cap, 0u, name, (uint32_t)strlen(name));
             if (out_dir_idx != NULL)
             {
-                *out_dir_idx = 0u;
+                *out_dir_idx = UINT32_MAX;
             }
             result = fd;
         }
@@ -8628,7 +8650,9 @@ static int wf_pp_open_include_cold(WfEngine* eng, const char* name, bool is_angl
         if (!done)
         {
             wf_pp_init_sys_dirs_cold(eng);
-            const uint32_t start_d = is_next ? (cur->dir_idx == UINT32_MAX ? 0u : cur->dir_idx + 1u) : 0u;
+            // `#include <...>` skips the `-iquote` directories (#5301).
+            const uint32_t next_d = is_next ? (cur->dir_idx == UINT32_MAX ? 0u : cur->dir_idx + 1u) : 0u;
+            const uint32_t start_d = is_angled && next_d < eng->inc_quote_count ? eng->inc_quote_count : next_d;
             for (uint32_t d = start_d; d < eng->inc_dir_count; d += 1u)
             {
                 if (eng->inc_dir_empty[d])
@@ -8873,6 +8897,7 @@ static uint32_t wf_pp_detect_guard_cold(const WfEngine* eng, uint32_t start, uin
                         {
                             // Verify the opening `#ifndef` stays at depth >= 1 all the way to the final `#endif` (no trailing tokens after it!).
                             uint32_t depth = 1u;
+                            WfSkipLine skip_line = BUSTER_WF_SKIP_LINE_AT(p);
                             bool in_bc = false;
 
                             const __m512i v_nl = _mm512_set1_epi8('\n');
@@ -9007,7 +9032,7 @@ static uint32_t wf_pp_detect_guard_cold(const WfEngine* eng, uint32_t start, uin
                                             continue;
                                         }
                                     }
-                                    if (__builtin_expect(hpos > start && src[hpos - 1u] != '\n', 0) && !wf_is_line_start_hash(src, hpos))
+                                    if (!wf_skip_hash_line_start(src, start, hpos, &skip_line))
                                     {
                                         continue;
                                     }
@@ -9100,7 +9125,7 @@ static uint32_t wf_pp_detect_guard_cold(const WfEngine* eng, uint32_t start, uin
                                         }
                                         continue;
                                     }
-                                    if (c == '#' && (p == start || wf_is_line_start_hash(src, p)))
+                                    if (c == '#' && wf_skip_hash_line_start(src, start, p, &skip_line))
                                     {
                                         uint32_t q = p + 1u;
                                         while (q < end && (src[q] == ' ' || src[q] == '\t'))

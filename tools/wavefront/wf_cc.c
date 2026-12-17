@@ -4,8 +4,10 @@
 #define BUSTER_WF_ENABLE_TRACE 0
 #include "buster/compiler/c_wavefront.c"
 #include "wf_cc_start.c"
+#include "wf_cli.c"
 
 static WfEngine eng;
+static WfCli wf_cc_cli;
 
 // crtbegin's frame_dummy registers the static binary's .eh_frame at start-up, and libgcc then classifies every FDE:
 // about 180 K instructions and 6 to 9 us a process (#4961). The compiler never unwinds, and an unwinder still finds
@@ -64,20 +66,8 @@ static int wf_cc_main(int argc, char** argv)
 {
     int result;
     bool done = false;
-    const char* in_files[2048];
-    const char* inc_dirs[BUSTER_WF_MAX_INC_DIRS];
-    const char* cli_defines[BUSTER_WF_MAX_CLI_DEFS];
-    const char* cli_undefs[64];
-    const char* cli_includes[16];
-    uint32_t in_count = 0u;
-    uint32_t inc_dir_count = 0u;
-    uint32_t cli_define_count = 0u;
-    uint32_t cli_undef_count = 0u;
-    uint32_t cli_include_count = 0u;
-    const char* out_path = NULL;
+    WfCli* const cli = &wf_cc_cli;
     const char* hdr_cache_dir = NULL;
-    bool pp_nostdinc = false;
-    bool pp_strict_ansi = false;
     bool hdr_cache_enabled = false;
     bool preamble_pool = true;
     bool preamble_stats = false;
@@ -85,23 +75,11 @@ static int wf_cc_main(int argc, char** argv)
     bool pipe_mode = false;
     bool hdr_compose = true;
 
+    cli->tool = "buster-wf-cc";
     for (int i = 1; i < argc; i += 1)
     {
         const char* const a = argv[i];
-        if (strcmp(a, "-c") == 0 || strcmp(a, "-pipe") == 0 || strcmp(a, "-pthread") == 0 ||
-            strcmp(a, "-MMD") == 0 || strcmp(a, "-MD") == 0 || strcmp(a, "-MP") == 0)
-        {
-            continue;
-        }
-        else if (strcmp(a, "-nostdinc") == 0)
-        {
-            pp_nostdinc = true;
-        }
-        else if (strcmp(a, "-o") == 0 && i + 1 < argc)
-        {
-            out_path = argv[++i];
-        }
-        else if (strcmp(a, "--hdr-cache") == 0 && i + 1 < argc)
+        if (strcmp(a, "--hdr-cache") == 0 && i + 1 < argc)
         {
             hdr_cache_dir = argv[++i];
             hdr_cache_enabled = (hdr_cache_dir != NULL && hdr_cache_dir[0] != '\0');
@@ -135,64 +113,19 @@ static int wf_cc_main(int argc, char** argv)
         {
             eng.pre_trace = true;
         }
-        else if ((strcmp(a, "-MF") == 0 || strcmp(a, "-MT") == 0 || strcmp(a, "-MQ") == 0 ||
-                  strcmp(a, "-x") == 0 || strcmp(a, "--lanes") == 0 || strcmp(a, "--lane-cpus") == 0) &&
-                 i + 1 < argc)
+        else if ((strcmp(a, "--lanes") == 0 || strcmp(a, "--lane-cpus") == 0) && i + 1 < argc)
         {
             i += 1;
         }
-        else if (strncmp(a, "-I", 2u) == 0)
+        else
         {
-            const char* dir = a[2] != '\0' ? (a + 2) : (i + 1 < argc ? argv[++i] : NULL);
-            if (dir != NULL && inc_dir_count < BUSTER_WF_MAX_INC_DIRS)
-            {
-                inc_dirs[inc_dir_count++] = dir;
-            }
-        }
-        else if ((strcmp(a, "-isystem") == 0 || strcmp(a, "-iquote") == 0) && i + 1 < argc)
-        {
-            if (inc_dir_count < BUSTER_WF_MAX_INC_DIRS)
-            {
-                inc_dirs[inc_dir_count++] = argv[++i];
-            }
-        }
-        else if (strncmp(a, "-D", 2u) == 0)
-        {
-            const char* def = a[2] != '\0' ? (a + 2) : (i + 1 < argc ? argv[++i] : NULL);
-            if (def != NULL && cli_define_count < BUSTER_WF_MAX_CLI_DEFS)
-            {
-                cli_defines[cli_define_count++] = def;
-            }
-        }
-        else if (strncmp(a, "-U", 2u) == 0)
-        {
-            const char* ud = a[2] != '\0' ? (a + 2) : (i + 1 < argc ? argv[++i] : NULL);
-            if (ud != NULL && cli_undef_count < 64u)
-            {
-                cli_undefs[cli_undef_count++] = ud;
-            }
-        }
-        else if (strcmp(a, "-include") == 0 && i + 1 < argc)
-        {
-            if (cli_include_count < 16u)
-            {
-                cli_includes[cli_include_count++] = argv[++i];
-            }
-        }
-        else if (strncmp(a, "-std=c", 6u) == 0)
-        {
-            pp_strict_ansi = true;
-        }
-        else if (a[0] == '-')
-        {
-            continue;
-        }
-        else if (in_count < 2048u)
-        {
-            in_files[in_count++] = a;
+            wf_cli_take(cli, argc, argv, &i);
         }
     }
-    if (in_count == 0u || (in_count > 1u && out_path != NULL))
+    const uint32_t in_count = cli->in_count;
+    char* const* const in_files = cli->in_files;
+    const char* const out_path = cli->out_path;
+    if (!wf_cli_check(cli))
     {
         fprintf(stderr, "usage: buster-wf-cc [-nostdinc] [-I dir] [-D NAME[=VAL]] [-U NAME] -c input.c [-o output.o]\n");
         result = 1;
@@ -258,7 +191,7 @@ static int wf_cc_main(int argc, char** argv)
                             {
                                 init_flags |= BUSTER_WF_INIT_UNITY;
                             }
-                            else if (cli_include_count == 0u && hint == 0u)
+                            else if (cli->include_count == 0u && hint == 0u)
                             {
                                 init_flags |= BUSTER_WF_INIT_SMALL_UNIT;
                             }
@@ -328,35 +261,14 @@ static int wf_cc_main(int argc, char** argv)
             else
             {
                 eng.elf_direct_data = true;
-                eng.pp_nostdinc = pp_nostdinc;
-                eng.pp_strict_ansi = pp_strict_ansi;
                 eng.hdr_cache_dir = hdr_cache_dir;
                 eng.hdr_cache_enabled = hdr_cache_enabled;
+                wf_cli_apply(cli, &eng);
                 eng.tile_target = tile_target;
                 eng.pipe_mode = pipe_mode;
                 eng.hdr_compose = hdr_compose;
                 eng.batch_mode = in_count > 1u;
                 eng.pre_pool_off = !preamble_pool;
-                for (uint32_t i = 0u; i < inc_dir_count; i += 1u)
-                {
-                    eng.inc_dirs[i] = inc_dirs[i];
-                }
-                eng.inc_dir_count = inc_dir_count;
-                for (uint32_t i = 0u; i < cli_define_count; i += 1u)
-                {
-                    eng.cli_defines[i] = cli_defines[i];
-                }
-                eng.cli_define_count = cli_define_count;
-                for (uint32_t i = 0u; i < cli_undef_count; i += 1u)
-                {
-                    eng.cli_undefs[i] = cli_undefs[i];
-                }
-                eng.cli_undef_count = cli_undef_count;
-                for (uint32_t i = 0u; i < cli_include_count; i += 1u)
-                {
-                    eng.cli_includes[i] = cli_includes[i];
-                }
-                eng.cli_include_count = cli_include_count;
 
                 char obuf[1024];
                 for (uint32_t fi = 0u; fi < in_count; fi += 1u)
@@ -399,8 +311,9 @@ static int wf_cc_main(int argc, char** argv)
                     {
                         built = wf_compile_unit_pooled(&eng, in_files[fi], false);
                     }
-                    if (!built || !wf_write_elf_file(&eng, dst_o))
+                    if (!built || !wf_write_elf_file(&eng, dst_o) || (cli->dep_write && !wf_cli_write_depfile(cli, &eng, in_files[fi], dst_o)))
                     {
+                        wf_cli_remove_depfile(cli, dst_o);
                         if (eng.elf_map != NULL)
                         {
                             wf_elf_map_abort_cold(&eng, true);

@@ -1,0 +1,892 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+// Command-line options of the wavefront drivers, buster-wf-cc (wf_cc.c) and buster-wf (wf_driver.c), #5301/#5324.
+//
+// wf_cli_take reads one argument, and the operand of an option that has one. Each option is supported, ignored or
+// rejected:
+//  - supported: -c, -o, -I, -D, -U, -include, -iquote, -isystem, -idirafter (joined and separate), -nostdinc,
+//    -pthread (_REENTRANT), -std= (C99, C11 and C17 values), -ffreestanding, -x c, and the depfile options
+//    -MD, -MMD, -MF, -MT, -MQ and -MP (wf_cli_write_depfile);
+//  - ignored, because this compiler's object does not depend on them: wf_cli_ignored_exact and
+//    wf_cli_ignored_prefix (-O0..3/s/z/g, -g*, -W*, -march=, -mtune=, and the -f flags listed there);
+//  - rejected with a diagnostic naming the option: every other one, -E, -S, -M, -m32 and -funsigned-char among them.
+//    An option with an operand consumes it whether it is supported or rejected (wf_cli_operand_rejected), so the
+//    operand is never taken for an input file.
+// wf_cli_apply copies the options into the engine, with the include directories in gcc's search order: -iquote,
+// -I, -isystem, the system directories, -idirafter (c_wavefront_pp.c's wf_pp_init_sys_dirs_cold).
+// wf_cli_write_depfile writes one make rule for a compiled unit from the engine's header table.
+//
+// These run once per process over argv or once per unit over its header list: scalar code, off the compile path.
+
+#define BUSTER_WF_CLI_MAX_UNDEFS 64u
+#define BUSTER_WF_CLI_MAX_INCLUDES 16u
+#define BUSTER_WF_CLI_MAX_TARGETS 16u
+// -std=, -ffreestanding and -pthread each add one definition ahead of the -D ones.
+#define BUSTER_WF_CLI_IMPLIED_DEFINES 3u
+#define BUSTER_WF_CLI_DIR_QUOTE 0u
+#define BUSTER_WF_CLI_DIR_ANGLE 1u
+#define BUSTER_WF_CLI_DIR_SYSTEM 2u
+#define BUSTER_WF_CLI_DIR_AFTER 3u
+#define BUSTER_WF_CLI_DIR_KINDS 4u
+// clang breaks a depfile's lines before 75 columns; so does wf_cli_write_depfile.
+#define BUSTER_WF_CLI_DEP_COLUMNS 75u
+
+// The fields every compile touches come first, on one page; the lists after them are touched only when used.
+// The input files stay in argv: wf_cli_take moves each to the front of argv, at in_files[0..in_count).
+typedef struct WfCli WfCli;
+struct WfCli
+{
+    const char* tool;
+    char** in_files;
+    uint32_t in_count;
+    uint32_t error_count;
+    const char* out_path;
+    const char* std_define;
+    const char* dep_path;
+    uint32_t dir_count;
+    uint32_t define_count;
+    uint32_t undef_count;
+    uint32_t include_count;
+    uint32_t dep_target_count;
+    bool nostdinc;
+    bool strict_ansi;
+    bool freestanding;
+    bool pthread;
+    bool dep_write;
+    bool dep_user_only;
+    bool dep_phony;
+    uint8_t dir_kinds[BUSTER_WF_MAX_INC_DIRS];
+    bool dep_target_quoted[BUSTER_WF_CLI_MAX_TARGETS];
+    const char* dep_targets[BUSTER_WF_CLI_MAX_TARGETS];
+    const char* dirs[BUSTER_WF_MAX_INC_DIRS];
+    const char* undefs[BUSTER_WF_CLI_MAX_UNDEFS];
+    const char* includes[BUSTER_WF_CLI_MAX_INCLUDES];
+    const char* defines[BUSTER_WF_MAX_CLI_DEFS];
+};
+
+// Options that leave this compiler's object byte-identical: optimization levels, debug information (the engine
+// writes none), warnings, ISA selections the engine's code does not depend on (-m64, -mcx16, -march=, -mtune=; RAD's
+// gates pass -mcx16), and code-generation flags that ask for what the engine already emits (signed char, no
+// common symbols, no stack protector, objects that link into non-PIC and PIE executables: PC32, PLT32, 64, TPOFF32
+// and GOTTPOFF relocations only) or that only an optimizer would act on.
+static const char* const wf_cli_ignored_exact[] = {
+    "-c",
+    "-pipe",
+    "-w",
+    "-pedantic",
+    "-pedantic-errors",
+    "-Qunused-arguments",
+    "-O",
+    "-O0",
+    "-O1",
+    "-O2",
+    "-O3",
+    "-Os",
+    "-Oz",
+    "-Og",
+    "-m64",
+    "-mcx16",
+    "-fno-strict-aliasing",
+    "-fstrict-aliasing",
+    "-fwrapv",
+    "-fno-wrapv",
+    "-fstrict-overflow",
+    "-fno-strict-overflow",
+    "-fno-delete-null-pointer-checks",
+    "-fomit-frame-pointer",
+    "-fno-omit-frame-pointer",
+    "-fno-common",
+    "-fsigned-char",
+    "-fno-unsigned-char",
+    "-fno-short-enums",
+    "-fno-short-wchar",
+    "-fno-stack-protector",
+    "-fno-stack-clash-protection",
+    "-fcf-protection=none",
+    "-fno-builtin",
+    "-fno-inline",
+    "-finline",
+    "-fno-inline-functions",
+    "-finline-functions",
+    "-fno-unroll-loops",
+    "-funroll-loops",
+    "-fno-optimize-sibling-calls",
+    "-foptimize-sibling-calls",
+    "-fno-tree-vectorize",
+    "-ftree-vectorize",
+    "-fno-vectorize",
+    "-fno-slp-vectorize",
+    "-fno-exceptions",
+    "-fno-asynchronous-unwind-tables",
+    "-fasynchronous-unwind-tables",
+    "-fno-unwind-tables",
+    "-funwind-tables",
+    "-fno-ident",
+    "-fident",
+    "-fvisibility=default",
+    "-fno-semantic-interposition",
+    "-fsemantic-interposition",
+    "-fno-lto",
+    "-fmath-errno",
+    "-fno-fast-math",
+    "-fno-function-sections",
+    "-fno-data-sections",
+    "-fno-pic",
+    "-fno-PIC",
+    "-fno-pie",
+    "-fno-PIE",
+    "-fpie",
+    "-fPIE",
+    "-fno-gnu89-inline",
+    "-fno-ms-extensions",
+    "-fcolor-diagnostics",
+    "-fno-color-diagnostics",
+    "-fdiagnostics-color",
+    "-fno-diagnostics-color",
+    "-fno-caret-diagnostics",
+    "-fno-show-column",
+};
+
+static const char* const wf_cli_ignored_prefix[] = {
+    "-g",
+    "-march=",
+    "-mtune=",
+    "-fdiagnostics-",
+    "-fmessage-length=",
+    "-fdebug-prefix-map=",
+    "-fno-builtin-",
+};
+
+// Rejected options that take an operand, joined or as the next argument. Checked before the supported -i options, so
+// that -include-pch is not read as -include, nor -isystem-after as -isystem; none shares -c, -o, -I, -D or -U's prefix. A name ending in '=' takes its
+// operand joined only, and its name without the '=' takes the next argument.
+static const char* const wf_cli_operand_rejected[] = {
+    "-include-pch",
+    "-imacros",
+    "-isysroot",
+    "-isystem-after",
+    "-iprefix",
+    "-iwithprefixbefore",
+    "-iwithprefix",
+    "-iframework",
+    "-ivfsoverlay",
+    "-imultilib",
+    "-Xclang",
+    "-Xpreprocessor",
+    "-Xassembler",
+    "-Xlinker",
+    "-MJ",
+    "-target",
+    "-aux-info",
+    "-L",
+    "-l",
+    "-T",
+    "-B",
+    "--sysroot=",
+    "--param=",
+    "--target=",
+};
+
+typedef struct WfCliStd WfCliStd;
+struct WfCliStd
+{
+    const char* name;
+    const char* define;
+    bool strict;
+};
+
+// -std= values the engine compiles: C17 as it is, C11 and C99 with their __STDC_VERSION__ (clang 23's values).
+static const WfCliStd wf_cli_stds[] = {
+    { "c17", NULL, true },
+    { "c18", NULL, true },
+    { "iso9899:2017", NULL, true },
+    { "iso9899:2018", NULL, true },
+    { "gnu17", NULL, false },
+    { "gnu18", NULL, false },
+    { "c11", "__STDC_VERSION__=201112L", true },
+    { "c1x", "__STDC_VERSION__=201112L", true },
+    { "iso9899:2011", "__STDC_VERSION__=201112L", true },
+    { "gnu11", "__STDC_VERSION__=201112L", false },
+    { "gnu1x", "__STDC_VERSION__=201112L", false },
+    { "c99", "__STDC_VERSION__=199901L", true },
+    { "c9x", "__STDC_VERSION__=199901L", true },
+    { "iso9899:1999", "__STDC_VERSION__=199901L", true },
+    { "iso9899:199x", "__STDC_VERSION__=199901L", true },
+    { "gnu99", "__STDC_VERSION__=199901L", false },
+    { "gnu9x", "__STDC_VERSION__=199901L", false },
+};
+
+BUSTER_WF_COLD static void wf_cli_error(WfCli* cli, const char* what, const char* option)
+{
+    fprintf(stderr, "%s: error: %s '%s'\n", cli->tool, what, option);
+    cli->error_count += 1u;
+}
+
+BUSTER_WF_COLD static bool wf_cli_starts_with(const char* a, const char* prefix)
+{
+    return strncmp(a, prefix, strlen(prefix)) == 0;
+}
+
+BUSTER_WF_COLD static bool wf_cli_in_list(const char* a, const char* const* list, uint32_t count, bool prefix)
+{
+    bool found = false;
+    for (uint32_t i = 0u; !found && i < count; i += 1u)
+    {
+        found = prefix ? wf_cli_starts_with(a, list[i]) : strcmp(a, list[i]) == 0;
+    }
+    return found;
+}
+
+// The operand of an option `name` that argv[*io_i] starts with: the rest of the argument, or the next argument.
+BUSTER_WF_COLD static const char* wf_cli_operand(WfCli* cli, int argc, char** argv, int* io_i, uint32_t name_len)
+{
+    const char* result = NULL;
+    const char* const a = argv[*io_i];
+    if (a[name_len] != '\0')
+    {
+        result = a + name_len;
+    }
+    else if (*io_i + 1 < argc)
+    {
+        *io_i += 1;
+        result = argv[*io_i];
+    }
+    else
+    {
+        wf_cli_error(cli, "missing argument to", a);
+    }
+    return result;
+}
+
+BUSTER_WF_COLD static void wf_cli_add_dir(WfCli* cli, const char* dir, uint8_t kind, const char* option)
+{
+    if (dir != NULL)
+    {
+        if (cli->dir_count < BUSTER_WF_MAX_INC_DIRS)
+        {
+            cli->dirs[cli->dir_count] = dir;
+            cli->dir_kinds[cli->dir_count] = kind;
+            cli->dir_count += 1u;
+        }
+        else
+        {
+            wf_cli_error(cli, "too many include directories (64 at most), at", option);
+        }
+    }
+}
+
+BUSTER_WF_COLD static void wf_cli_add_dep_target(WfCli* cli, const char* target, bool quoted, const char* option)
+{
+    if (target != NULL)
+    {
+        if (cli->dep_target_count < BUSTER_WF_CLI_MAX_TARGETS)
+        {
+            cli->dep_targets[cli->dep_target_count] = target;
+            cli->dep_target_quoted[cli->dep_target_count] = quoted;
+            cli->dep_target_count += 1u;
+        }
+        else
+        {
+            wf_cli_error(cli, "too many depfile targets (16 at most), at", option);
+        }
+    }
+}
+
+BUSTER_WF_COLD static void wf_cli_std(WfCli* cli, const char* a)
+{
+    const char* const value = a + 5;
+    bool found = false;
+    for (uint32_t i = 0u; !found && i < (uint32_t)(sizeof(wf_cli_stds) / sizeof(wf_cli_stds[0])); i += 1u)
+    {
+        if (strcmp(value, wf_cli_stds[i].name) == 0)
+        {
+            cli->std_define = wf_cli_stds[i].define;
+            cli->strict_ansi = wf_cli_stds[i].strict;
+            found = true;
+        }
+    }
+    if (!found)
+    {
+        wf_cli_error(cli, "unsupported option", a);
+    }
+}
+
+// Whether -D's operand `def` (NAME, NAME=VALUE or NAME(PARAMS)=VALUE) names `name`.
+BUSTER_WF_COLD static bool wf_cli_define_names(const char* def, const char* name)
+{
+    const size_t len = strlen(name);
+    return strncmp(def, name, len) == 0 && (def[len] == '\0' || def[len] == '=' || def[len] == '(');
+}
+
+// Removes entry `at` from a list of `count` strings, keeping the others in order.
+BUSTER_WF_COLD static uint32_t wf_cli_list_remove(const char** list, uint32_t count, uint32_t at)
+{
+    for (uint32_t i = at; i + 1u < count; i += 1u)
+    {
+        list[i] = list[i + 1u];
+    }
+    return count - 1u;
+}
+
+// A rejected option with an operand: report it and consume the operand.
+BUSTER_WF_COLD static bool wf_cli_take_rejected_operand(WfCli* cli, int argc, char** argv, int* io_i)
+{
+    bool found = false;
+    const char* const a = argv[*io_i];
+    for (uint32_t i = 0u; !found && i < (uint32_t)(sizeof(wf_cli_operand_rejected) / sizeof(wf_cli_operand_rejected[0])); i += 1u)
+    {
+        const char* const name = wf_cli_operand_rejected[i];
+        const size_t len = strlen(name);
+        if (name[len - 1u] == '=')
+        {
+            if (strncmp(a, name, len) == 0)
+            {
+                found = true;
+            }
+            else if (strncmp(a, name, len - 1u) == 0 && a[len - 1u] == '\0')
+            {
+                found = true;
+                if (*io_i + 1 < argc)
+                {
+                    *io_i += 1;
+                }
+            }
+        }
+        else if (strncmp(a, name, len) == 0)
+        {
+            found = true;
+            if (a[len] == '\0' && *io_i + 1 < argc)
+            {
+                *io_i += 1;
+            }
+        }
+    }
+    if (found)
+    {
+        wf_cli_error(cli, "unsupported option", a);
+    }
+    return found;
+}
+
+// Reads argv[*io_i], which no driver-specific option matched, and leaves *io_i on its last argument.
+BUSTER_WF_COLD static void wf_cli_take(WfCli* cli, int argc, char** argv, int* io_i)
+{
+    char* const a = argv[*io_i];
+    if (a[0] != '-')
+    {
+        // Each input moves to argv[1 + in_count], which is at or before *io_i, so no argument still to be read is
+        // overwritten.
+        cli->in_files = argv + 1;
+        cli->in_files[cli->in_count] = a;
+        cli->in_count += 1u;
+    }
+    else if (a[1] == '\0')
+    {
+        wf_cli_error(cli, "unsupported input (standard input)", a);
+    }
+    else if (a[1] == 'c' && a[2] == '\0')
+    {
+        // -c: every compile has it.
+    }
+    else if (a[1] == 'o')
+    {
+        const char* const path = wf_cli_operand(cli, argc, argv, io_i, 2u);
+        if (path != NULL)
+        {
+            cli->out_path = path;
+        }
+    }
+    else if (strcmp(a, "-I-") == 0)
+    {
+        wf_cli_error(cli, "unsupported option", a);
+    }
+    else if (wf_cli_starts_with(a, "-I"))
+    {
+        wf_cli_add_dir(cli, wf_cli_operand(cli, argc, argv, io_i, 2u), BUSTER_WF_CLI_DIR_ANGLE, a);
+    }
+    else if (wf_cli_starts_with(a, "-D"))
+    {
+        const char* const def = wf_cli_operand(cli, argc, argv, io_i, 2u);
+        if (def != NULL)
+        {
+            // The engine applies every -D before every -U: a -D drops the -U of its name before it, so that the
+            // command line's order decides, as in gcc and clang.
+            for (uint32_t u = cli->undef_count; u > 0u; u -= 1u)
+            {
+                if (wf_cli_define_names(def, cli->undefs[u - 1u]))
+                {
+                    cli->undef_count = wf_cli_list_remove(cli->undefs, cli->undef_count, u - 1u);
+                }
+            }
+            if (cli->define_count < BUSTER_WF_MAX_CLI_DEFS - BUSTER_WF_CLI_IMPLIED_DEFINES)
+            {
+                cli->defines[cli->define_count] = def;
+                cli->define_count += 1u;
+            }
+            else
+            {
+                wf_cli_error(cli, "too many -D definitions (253 at most), at", a);
+            }
+        }
+    }
+    else if (wf_cli_starts_with(a, "-U"))
+    {
+        const char* const name = wf_cli_operand(cli, argc, argv, io_i, 2u);
+        if (name != NULL)
+        {
+            // And a -U drops the -D of its name before it.
+            for (uint32_t d = cli->define_count; d > 0u; d -= 1u)
+            {
+                if (wf_cli_define_names(cli->defines[d - 1u], name))
+                {
+                    cli->define_count = wf_cli_list_remove(cli->defines, cli->define_count, d - 1u);
+                }
+            }
+            if (cli->undef_count < BUSTER_WF_CLI_MAX_UNDEFS)
+            {
+                cli->undefs[cli->undef_count] = name;
+                cli->undef_count += 1u;
+            }
+            else
+            {
+                wf_cli_error(cli, "too many -U names (64 at most), at", a);
+            }
+        }
+    }
+    else if (wf_cli_in_list(a, wf_cli_ignored_exact, (uint32_t)(sizeof(wf_cli_ignored_exact) / sizeof(wf_cli_ignored_exact[0])), false))
+    {
+        // Ignored: the object does not depend on it.
+    }
+    else if (strcmp(a, "-pthread") == 0)
+    {
+        cli->pthread = true;
+    }
+    else if (strcmp(a, "-nostdinc") == 0)
+    {
+        cli->nostdinc = true;
+    }
+    else if (strcmp(a, "-ffreestanding") == 0 || strcmp(a, "-fhosted") == 0)
+    {
+        cli->freestanding = a[2] == 'f';
+    }
+    else if (strcmp(a, "-MD") == 0 || strcmp(a, "-MMD") == 0)
+    {
+        cli->dep_write = true;
+        cli->dep_user_only = a[2] == 'M';
+    }
+    else if (strcmp(a, "-MP") == 0)
+    {
+        cli->dep_phony = true;
+    }
+    else if (wf_cli_take_rejected_operand(cli, argc, argv, io_i))
+    {
+        // Reported, operand consumed.
+    }
+    else if (wf_cli_starts_with(a, "-MF"))
+    {
+        const char* const path = wf_cli_operand(cli, argc, argv, io_i, 3u);
+        if (path != NULL)
+        {
+            cli->dep_path = path;
+        }
+    }
+    else if (wf_cli_starts_with(a, "-MT") || wf_cli_starts_with(a, "-MQ"))
+    {
+        wf_cli_add_dep_target(cli, wf_cli_operand(cli, argc, argv, io_i, 3u), a[2] == 'Q', a);
+    }
+    else if (wf_cli_starts_with(a, "-iquote"))
+    {
+        wf_cli_add_dir(cli, wf_cli_operand(cli, argc, argv, io_i, 7u), BUSTER_WF_CLI_DIR_QUOTE, a);
+    }
+    else if (wf_cli_starts_with(a, "-isystem"))
+    {
+        wf_cli_add_dir(cli, wf_cli_operand(cli, argc, argv, io_i, 8u), BUSTER_WF_CLI_DIR_SYSTEM, a);
+    }
+    else if (wf_cli_starts_with(a, "-idirafter"))
+    {
+        wf_cli_add_dir(cli, wf_cli_operand(cli, argc, argv, io_i, 10u), BUSTER_WF_CLI_DIR_AFTER, a);
+    }
+    else if (wf_cli_starts_with(a, "-include"))
+    {
+        const char* const file = wf_cli_operand(cli, argc, argv, io_i, 8u);
+        if (file != NULL)
+        {
+            if (cli->include_count < BUSTER_WF_CLI_MAX_INCLUDES)
+            {
+                cli->includes[cli->include_count] = file;
+                cli->include_count += 1u;
+            }
+            else
+            {
+                wf_cli_error(cli, "too many -include files (16 at most), at", a);
+            }
+        }
+    }
+    else if (wf_cli_starts_with(a, "-x"))
+    {
+        const char* const language = wf_cli_operand(cli, argc, argv, io_i, 2u);
+        if (language != NULL && strcmp(language, "c") != 0 && strcmp(language, "none") != 0)
+        {
+            fprintf(stderr, "%s: error: unsupported option '%s' (language '%s')\n", cli->tool, a, language);
+            cli->error_count += 1u;
+        }
+    }
+    else if (wf_cli_starts_with(a, "-std="))
+    {
+        wf_cli_std(cli, a);
+    }
+    else if (wf_cli_starts_with(a, "-W") && !wf_cli_starts_with(a, "-Wp,") && !wf_cli_starts_with(a, "-Wa,"))
+    {
+        // Warnings, and -Wl, (nothing is linked).
+    }
+    else if (wf_cli_in_list(a, wf_cli_ignored_prefix, (uint32_t)(sizeof(wf_cli_ignored_prefix) / sizeof(wf_cli_ignored_prefix[0])), true))
+    {
+        // Ignored: the object does not depend on it.
+    }
+    else
+    {
+        wf_cli_error(cli, "unsupported option", a);
+    }
+}
+
+// After the whole command line: the checks that need every option. True when the drivers may compile.
+BUSTER_WF_COLD static bool wf_cli_check(WfCli* cli)
+{
+    if (cli->error_count == 0u)
+    {
+        if (cli->in_count == 0u)
+        {
+            fprintf(stderr, "%s: error: no input files\n", cli->tool);
+            cli->error_count += 1u;
+        }
+        else if (cli->in_count > 1u && cli->out_path != NULL)
+        {
+            fprintf(stderr, "%s: error: cannot specify '-o' with more than one input file\n", cli->tool);
+            cli->error_count += 1u;
+        }
+        else if (cli->in_count > 1u && cli->dep_write && (cli->dep_path != NULL || cli->dep_target_count != 0u))
+        {
+            fprintf(stderr, "%s: error: cannot specify '-MF', '-MT' or '-MQ' with more than one input file\n", cli->tool);
+            cli->error_count += 1u;
+        }
+    }
+    return cli->error_count == 0u;
+}
+
+// Copies the options into an initialised engine, after the driver has set hdr_cache_enabled.
+BUSTER_WF_COLD static void wf_cli_apply(const WfCli* cli, WfEngine* eng)
+{
+    eng->pp_nostdinc = cli->nostdinc;
+    eng->pp_strict_ansi = cli->strict_ansi;
+    eng->dep_track = cli->dep_write;
+    // The disk header cache's variants record no paths of the headers they nest, so a depfile can't list them.
+    eng->hdr_cache_enabled = eng->hdr_cache_enabled && !cli->dep_write;
+    uint32_t dir_count = 0u;
+    for (uint32_t kind = 0u; kind < BUSTER_WF_CLI_DIR_KINDS; kind += 1u)
+    {
+        for (uint32_t d = 0u; d < cli->dir_count; d += 1u)
+        {
+            if (cli->dir_kinds[d] == kind)
+            {
+                eng->inc_dirs[dir_count] = cli->dirs[d];
+                dir_count += 1u;
+            }
+        }
+    }
+    eng->inc_dir_count = dir_count;
+    eng->inc_quote_count = 0u;
+    eng->inc_isystem_count = 0u;
+    eng->inc_after_count = 0u;
+    for (uint32_t d = 0u; d < cli->dir_count; d += 1u)
+    {
+        eng->inc_quote_count += cli->dir_kinds[d] == BUSTER_WF_CLI_DIR_QUOTE ? 1u : 0u;
+        eng->inc_isystem_count += cli->dir_kinds[d] == BUSTER_WF_CLI_DIR_SYSTEM ? 1u : 0u;
+        eng->inc_after_count += cli->dir_kinds[d] == BUSTER_WF_CLI_DIR_AFTER ? 1u : 0u;
+    }
+    // The implied definitions come first, so that a -D or -U on the command line overrides them.
+    uint32_t define_count = 0u;
+    if (cli->std_define != NULL)
+    {
+        eng->cli_defines[define_count] = cli->std_define;
+        define_count += 1u;
+    }
+    if (cli->freestanding)
+    {
+        eng->cli_defines[define_count] = "__STDC_HOSTED__=0";
+        define_count += 1u;
+    }
+    if (cli->pthread)
+    {
+        eng->cli_defines[define_count] = "_REENTRANT";
+        define_count += 1u;
+    }
+    for (uint32_t i = 0u; i < cli->define_count; i += 1u)
+    {
+        eng->cli_defines[define_count] = cli->defines[i];
+        define_count += 1u;
+    }
+    eng->cli_define_count = define_count;
+    for (uint32_t i = 0u; i < cli->undef_count; i += 1u)
+    {
+        eng->cli_undefs[i] = cli->undefs[i];
+    }
+    eng->cli_undef_count = cli->undef_count;
+    for (uint32_t i = 0u; i < cli->include_count; i += 1u)
+    {
+        eng->cli_includes[i] = cli->includes[i];
+    }
+    eng->cli_include_count = cli->include_count;
+}
+
+// A buffered writer for one depfile.
+typedef struct WfCliDepWriter WfCliDepWriter;
+struct WfCliDepWriter
+{
+    int fd;
+    uint32_t used;
+    bool ok;
+    char buf[65536];
+};
+
+static WfCliDepWriter wf_cli_dep_writer;
+
+BUSTER_WF_COLD static void wf_cli_dep_flush(WfCliDepWriter* w)
+{
+    uint32_t at = 0u;
+    while (w->ok && at < w->used)
+    {
+        const ssize_t n = write(w->fd, w->buf + at, (size_t)(w->used - at));
+        if (n > 0)
+        {
+            at += (uint32_t)n;
+        }
+        else
+        {
+            w->ok = false;
+        }
+    }
+    w->used = 0u;
+}
+
+BUSTER_WF_COLD static void wf_cli_dep_byte(WfCliDepWriter* w, char c)
+{
+    if (w->used == (uint32_t)sizeof(w->buf))
+    {
+        wf_cli_dep_flush(w);
+    }
+    w->buf[w->used] = c;
+    w->used += 1u;
+}
+
+BUSTER_WF_COLD static void wf_cli_dep_text(WfCliDepWriter* w, const char* s, uint32_t len)
+{
+    for (uint32_t i = 0u; i < len; i += 1u)
+    {
+        wf_cli_dep_byte(w, s[i]);
+    }
+}
+
+// A name as make reads it, as clang writes it: '$' doubled, '#' and blanks behind a backslash, and the backslashes
+// before a blank doubled. Returns the length written.
+BUSTER_WF_COLD static uint32_t wf_cli_dep_escaped(WfCliDepWriter* w, const char* s, uint32_t len)
+{
+    uint32_t written = 0u;
+    for (uint32_t i = 0u; i < len; i += 1u)
+    {
+        const char c = s[i];
+        if (c == ' ' || c == '\t')
+        {
+            for (uint32_t j = i; j > 0u && s[j - 1u] == '\\'; j -= 1u)
+            {
+                wf_cli_dep_byte(w, '\\');
+                written += 1u;
+            }
+            wf_cli_dep_byte(w, '\\');
+            written += 1u;
+        }
+        else if (c == '#')
+        {
+            wf_cli_dep_byte(w, '\\');
+            written += 1u;
+        }
+        else if (c == '$')
+        {
+            wf_cli_dep_byte(w, '$');
+            written += 1u;
+        }
+        wf_cli_dep_byte(w, c);
+        written += 1u;
+    }
+    return written;
+}
+
+// The depfile of a unit whose object is obj_path: -MF's, or the object's path with its suffix replaced by .d.
+BUSTER_WF_COLD static void wf_cli_dep_path(const WfCli* cli, const char* obj_path, char* out, uint32_t cap)
+{
+    if (cli->dep_path != NULL)
+    {
+        (void)wf_str_put(out, cap, 0u, cli->dep_path, (uint32_t)strlen(cli->dep_path));
+    }
+    else
+    {
+        const uint32_t len = (uint32_t)strlen(obj_path);
+        uint32_t stem = len;
+        uint32_t at = len;
+        while (at > 0u && obj_path[at - 1u] != '/' && obj_path[at - 1u] != '.')
+        {
+            at -= 1u;
+        }
+        if (at > 0u && obj_path[at - 1u] == '.' && at > 1u && obj_path[at - 2u] != '/')
+        {
+            stem = at - 1u;
+        }
+        (void)wf_str_put(out, cap, wf_str_put(out, cap, 0u, obj_path, stem), ".d", 2u);
+    }
+}
+
+// Whether a header the unit entered counts as a system header for -MMD: found in a system directory (from
+// -isystem on), or, when it was found next to the file that included it or by an absolute name, lying in one.
+BUSTER_WF_COLD static bool wf_cli_dep_is_system(const WfEngine* eng, const WfHdrCacheEntry* ce, const char* path)
+{
+    bool result = false;
+    if (eng->pp_sys_dirs_inited)
+    {
+        if (ce->dir_idx != UINT32_MAX)
+        {
+            result = ce->dir_idx >= eng->inc_sys_start && ce->dir_idx < eng->inc_dir_count;
+        }
+        else
+        {
+            for (uint32_t d = eng->inc_sys_start; !result && d < eng->inc_dir_count; d += 1u)
+            {
+                const char* const dir = eng->inc_dirs[d];
+                const size_t dlen = strlen(dir);
+                result = dlen > 0u && strncmp(path, dir, dlen) == 0 && (dir[dlen - 1u] == '/' || path[dlen] == '/');
+            }
+        }
+    }
+    return result;
+}
+
+// Removes the depfile of a unit that failed, so that no stale rule survives it (as gcc and clang do).
+BUSTER_WF_COLD static void wf_cli_remove_depfile(const WfCli* cli, const char* obj_path)
+{
+    if (cli->dep_write)
+    {
+        char path[1024];
+        wf_cli_dep_path(cli, obj_path, path, (uint32_t)sizeof(path));
+        (void)unlink(path);
+    }
+}
+
+// Writes the make rule of a unit compiled into obj_path, after its object: its targets (-MT/-MQ, or the object), then
+// the main file and each file the unit entered, -include files among them, once each, in hdr_cache order (first
+// entry). -MMD leaves out system headers; -MP adds a phony rule for each header. hdr_cache holds every file the unit
+// entered, including those the preamble pool restored, since dep_track keeps header replay off. The rule goes to a
+// temporary file that is renamed over the depfile, so a reader never sees part of one. True when it was written.
+BUSTER_WF_COLD static bool wf_cli_write_depfile(const WfCli* cli, const WfEngine* eng, const char* in_file, const char* obj_path)
+{
+    bool result = false;
+    char path[1024];
+    char tmp[1100];
+    wf_cli_dep_path(cli, obj_path, path, (uint32_t)sizeof(path));
+    char digits[10];
+    const uint32_t digit_count = wf_str_u32(digits, (uint32_t)getpid());
+    const uint32_t path_len = (uint32_t)strlen(path);
+    (void)wf_str_put(tmp, (uint32_t)sizeof(tmp), wf_str_put(tmp, (uint32_t)sizeof(tmp), wf_str_put(tmp, (uint32_t)sizeof(tmp), 0u, path, path_len), ".wftmp", 6u), digits, digit_count);
+    bool known = true;
+    for (uint32_t hi = 0u; hi < eng->hdr_cache_count; hi += 1u)
+    {
+        known = known && eng->hdr_cache[hi].path_len != 0u;
+    }
+    if (!known)
+    {
+        fprintf(stderr, "%s: error: cannot write depfile %s: a header of %s has no recorded path\n", cli->tool, path, in_file);
+    }
+    else
+    {
+        WfCliDepWriter* const w = &wf_cli_dep_writer;
+        w->fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
+        w->used = 0u;
+        w->ok = w->fd >= 0;
+        uint32_t columns = 0u;
+        if (cli->dep_target_count == 0u)
+        {
+            columns = wf_cli_dep_escaped(w, obj_path, (uint32_t)strlen(obj_path));
+        }
+        for (uint32_t t = 0u; t < cli->dep_target_count; t += 1u)
+        {
+            const char* const target = cli->dep_targets[t];
+            const uint32_t len = (uint32_t)strlen(target);
+            if (t != 0u)
+            {
+                if (columns + len + 2u > BUSTER_WF_CLI_DEP_COLUMNS)
+                {
+                    wf_cli_dep_text(w, " \\\n  ", 5u);
+                    columns = 2u;
+                }
+                else
+                {
+                    wf_cli_dep_byte(w, ' ');
+                    columns += 1u;
+                }
+            }
+            if (cli->dep_target_quoted[t])
+            {
+                columns += wf_cli_dep_escaped(w, target, len);
+            }
+            else
+            {
+                wf_cli_dep_text(w, target, len);
+                columns += len;
+            }
+        }
+        wf_cli_dep_byte(w, ':');
+        columns += 1u;
+        // The main file, then each entered file: index 0 is the main file, i + 1 is hdr_cache[i].
+        const uint32_t main_len = (uint32_t)strlen(in_file);
+        for (uint32_t pass = 0u; pass < 2u; pass += 1u)
+        {
+            for (uint32_t fi = 0u; fi <= eng->hdr_cache_count; fi += 1u)
+            {
+                const WfHdrCacheEntry* const ce = fi != 0u ? &eng->hdr_cache[fi - 1u] : NULL;
+                const char* const fp = ce != NULL ? (const char*)(eng->src_arena + ce->path_off) : in_file;
+                const uint32_t flen = ce != NULL ? ce->path_len : main_len;
+                const bool same_as_main = ce != NULL && flen == main_len && memcmp(fp, in_file, main_len) == 0;
+                const bool listed = !same_as_main && !(ce != NULL && cli->dep_user_only && wf_cli_dep_is_system(eng, ce, fp));
+                if (listed && pass == 0u)
+                {
+                    if (columns + flen + 3u > BUSTER_WF_CLI_DEP_COLUMNS)
+                    {
+                        wf_cli_dep_text(w, " \\\n ", 4u);
+                        columns = 2u;
+                    }
+                    wf_cli_dep_byte(w, ' ');
+                    (void)wf_cli_dep_escaped(w, fp, flen);
+                    columns += flen + 1u;
+                }
+                else if (listed && ce != NULL && cli->dep_phony)
+                {
+                    (void)wf_cli_dep_escaped(w, fp, flen);
+                    wf_cli_dep_text(w, ":\n", 2u);
+                }
+            }
+            if (pass == 0u)
+            {
+                wf_cli_dep_byte(w, '\n');
+            }
+        }
+        wf_cli_dep_flush(w);
+        if (w->fd >= 0 && close(w->fd) != 0)
+        {
+            w->ok = false;
+        }
+        result = w->ok && rename(tmp, path) == 0;
+        if (!result)
+        {
+            (void)unlink(tmp);
+            fprintf(stderr, "%s: error: cannot write depfile %s\n", cli->tool, path);
+        }
+    }
+    return result;
+}

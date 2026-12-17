@@ -611,23 +611,156 @@ static inline __attribute__((always_inline)) uint32_t wf_parse_int_fast(const ui
     return result;
 }
 
-static inline __attribute__((always_inline)) bool wf_is_line_start_hash(const uint8_t* src, uint64_t hash_pos)
+// Whether the newline before the physical line that starts at `line` is escaped: a splice (C17 5.1.1.2 phase 2),
+// `\` LF or `\` CR LF, so the line continues the logical line before it.
+static inline __attribute__((always_inline)) bool wf_newline_escaped(const uint8_t* src, uint64_t floor, uint64_t line)
 {
-    bool result;
-    if (__builtin_expect(hash_pos == 0u || src[hash_pos - 1u] == '\n' || src[hash_pos - 1u] == '\0', 1))
+    return line >= floor + 2u && src[line - 1u] == '\n' &&
+           (src[line - 2u] == '\\' || (line >= floor + 3u && src[line - 2u] == '\r' && src[line - 3u] == '\\'));
+}
+
+// The first byte at or after p that a splice doesn't remove.
+static inline __attribute__((always_inline)) uint64_t wf_after_splices(const uint8_t* src, uint64_t p)
+{
+    uint64_t q = p;
+    while (src[q] == '\\' && (src[q + 1u] == '\n' || (src[q + 1u] == '\r' && src[q + 2u] == '\n')))
     {
-        result = true;
+        q += (src[q + 1u] == '\r') ? 3u : 2u;
     }
-    else
+    return q;
+}
+
+// Where a skipped-group scan's check of logical lines (#5293) has got to: pos, and whether a token precedes pos on
+// its logical line (token 2: not known yet, as at the scan's start, where the first check works it out). The checks
+// only move it forward.
+typedef struct WfSkipLine
+{
+    uint64_t pos;
+    uint64_t accept;
+    uint8_t token;
+} WfSkipLine;
+
+#define BUSTER_WF_SKIP_LINE_AT(start) ((WfSkipLine){ .pos = (start), .accept = UINT64_MAX, .token = 2u })
+
+// #5293: a '#' at the start of a physical line whose newline before it is escaped is a directive only if
+// nothing but whitespace and comments precedes it on its logical line (C17 5.1.1.2 phases 2 and 3, 6.10p2). Lex from
+// line->pos to the '#' with comment, quote and splice state: a newline ends the logical line unless a splice removes
+// it or a block comment holds it, as in clang. A '#' that this finds inside a comment or literal is no directive, and
+// the next check lexes that construct again. A line after a `\` or CR comes here; one whose newline isn't escaped
+// (a CR LF line end) leaves at once. Only a '#' after a splice lexes, so each group pays for its text about once.
+BUSTER_WF_COLD
+static bool wf_skip_hash_after_splice_cold(const uint8_t* src, uint64_t hash_pos, WfSkipLine* line)
+{
+    uint64_t start = hash_pos;
+    while (start > 0u && (src[start - 1u] == ' ' || src[start - 1u] == '\t'))
     {
-        uint64_t q = hash_pos;
-        while (q > 0u && (src[q - 1u] == ' ' || src[q - 1u] == '\t'))
+        start -= 1u;
+    }
+    const bool escaped = wf_newline_escaped(src, 0u, start);
+    uint64_t p = line->pos;
+    const bool at_line = p == 0u || src[p - 1u] == '\0' || (src[p - 1u] == '\n' && !wf_newline_escaped(src, 0u, p));
+    bool token = line->token == 2u ? !at_line : line->token != 0u;
+    bool hidden = false;
+    while (escaped && !hidden && p < hash_pos)
+    {
+        const uint8_t c = src[p];
+        const uint64_t n = wf_after_splices(src, p + 1u);
+        const uint64_t spliced = wf_after_splices(src, p);
+        if (spliced > p)
         {
-            q -= 1u;
+            p = spliced;
         }
-        result = q == 0u || src[q - 1u] == '\n' || src[q - 1u] == '\0';
+        else if (c == '\n')
+        {
+            token = false;
+            p += 1u;
+        }
+        else if (c == ' ' || c == '\t' || c == '\r' || c == '\f' || c == '\v')
+        {
+            p += 1u;
+        }
+        else if (c == '/' && src[n] == '*')
+        {
+            uint64_t r = wf_after_splices(src, n + 1u);
+            while (r < hash_pos && !(src[r] == '*' && src[wf_after_splices(src, r + 1u)] == '/'))
+            {
+                r = wf_after_splices(src, r + 1u);
+            }
+            if (r < hash_pos)
+            {
+                p = wf_after_splices(src, r + 1u) + 1u;
+            }
+            else
+            {
+                hidden = true;
+            }
+        }
+        else if (c == '/' && src[n] == '/')
+        {
+            uint64_t r = wf_after_splices(src, n + 1u);
+            while (r < hash_pos && src[r] != '\n')
+            {
+                r = wf_after_splices(src, r + 1u);
+            }
+            hidden = r >= hash_pos;
+            p = hidden ? p : r;
+        }
+        else if (c == '"' || c == '\'')
+        {
+            uint64_t r = wf_after_splices(src, p + 1u);
+            bool closed = false;
+            while (!closed && r < hash_pos && src[r] != '\n')
+            {
+                closed = src[r] == c;
+                const uint64_t after = wf_after_splices(src, r + 1u);
+                r = (src[r] == '\\' && src[after] != '\n') ? wf_after_splices(src, after + 1u) : after;
+            }
+            hidden = !closed && r >= hash_pos;
+            token = true;
+            p = hidden ? p : r;
+        }
+        else
+        {
+            token = true;
+            p += 1u;
+        }
+    }
+    const bool result = !escaped || (!hidden && !token);
+    if (escaped)
+    {
+        line->pos = hidden ? p : hash_pos;
+        line->token = (uint8_t)(hidden ? token : true);
     }
     return result;
+}
+
+// Classifies a '#' a skipped-group scan meets at hash_pos (at or after floor): 0 when something but whitespace precedes
+// it on its physical line, so it starts no directive; 1 when nothing does and the newline before that line can't be
+// escaped; 2 when the newline may be escaped, and wf_skip_hash_after_splice_cold decides (#5293). The byte before the
+// newline is a `\` (0x5C) or CR (0x0D, CR LF) then; one mask matches both and six rare bytes, which go cold too.
+static inline __attribute__((always_inline)) uint32_t wf_skip_hash_class(const uint8_t* src, uint64_t floor, uint64_t hash_pos)
+{
+    uint64_t start = hash_pos;
+    bool at_line = true;
+    if (__builtin_expect(hash_pos > floor && src[hash_pos - 1u] != '\n', 0))
+    {
+        while (start > floor && (src[start - 1u] == ' ' || src[start - 1u] == '\t'))
+        {
+            start -= 1u;
+        }
+        at_line = start == floor || src[start - 1u] == '\n' || src[start - 1u] == '\0';
+    }
+    const uint8_t before_nl = start >= 2u ? src[start - 2u] : 0u;
+    const bool maybe_spliced = (before_nl & 0xAEu) == 0x0Cu;
+    return at_line ? 1u + (uint32_t)maybe_spliced : 0u;
+}
+
+// Whether that '#' starts a directive: only whitespace precedes it on its physical line and, after a splice, only
+// whitespace and comments on its logical line.
+static inline __attribute__((always_inline)) bool wf_skip_hash_line_start(const uint8_t* src, uint64_t floor, uint64_t hash_pos, WfSkipLine* line)
+{
+    const uint32_t hash_class = wf_skip_hash_class(src, floor, hash_pos);
+    return __builtin_expect(hash_class == 2u, 0) ? wf_skip_hash_after_splice_cold(src, hash_pos, line) : hash_class != 0u;
 }
 
 static bool wf_is_macro_defined_src(WfEngine* eng, const uint8_t* name, uint32_t name_len);
@@ -1094,6 +1227,8 @@ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, b
 {
     const uint8_t* const restrict src = eng->src;
     const uint64_t start_pos = pos;
+    WfSkipLine skip_line = BUSTER_WF_SKIP_LINE_AT(pos);
+    bool splice_check = false;
     uint32_t nest = 0u;
     bool in_bc = false;
     bool done = false;
@@ -1220,9 +1355,19 @@ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, b
                     continue;
                 }
             }
-            if (__builtin_expect(hpos > 0u && src[hpos - 1u] != '\n', 0) && !wf_is_line_start_hash(src, hpos))
+            const uint32_t hash_class = wf_skip_hash_class(src, 0u, hpos);
+            if (hash_class == 0u)
             {
                 continue;
+            }
+            if (__builtin_expect(hash_class == 2u && skip_line.accept != hpos, 0))
+            {
+                // Decided between blocks, so the event loop keeps its registers: the scan resumes at this '#' if
+                // it starts a directive (accept), else just past it.
+                pos = hpos;
+                splice_check = true;
+                jumped = true;
+                break;
             }
             uint16_t d2 = 0u;
             if (q + 1u < len)
@@ -1302,6 +1447,13 @@ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, b
                     }
                 }
             }
+        }
+        if (__builtin_expect(splice_check, 0))
+        {
+            splice_check = false;
+            const bool directive = wf_skip_hash_after_splice_cold(src, pos, &skip_line);
+            skip_line.accept = directive ? pos : UINT64_MAX;
+            pos += directive ? 0u : 1u;
         }
         if (!done && !jumped)
         {

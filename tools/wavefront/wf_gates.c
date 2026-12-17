@@ -618,6 +618,26 @@ static bool wf_gate_self(const WfGateCfg* cfg)
             printf("  [self] include fixtures (a missing #include and #include_next fail naming the header, no object; found, __has_include and skipped unchanged) PASS\n");
         }
     }
+    if (ok)
+    {
+        // The drivers' options against clang: rejected and ignored options, include order, depfiles (#5301).
+        char script[PATH_MAX];
+        char dlog[PATH_MAX];
+        snprintf(script, sizeof(script), "%s/tests/wavefront/driver/check.sh", cfg->repo);
+        snprintf(dlog, sizeof(dlog), "%s/self-driver.log", cfg->tmp_dir);
+        char* dargv[] = { "/bin/sh", script, (char*)cfg->wf_bin, (char*)cfg->wf_cc_bin, (char*)cfg->clang_bin, NULL };
+        const int drc = wf_run_proc(dargv, cfg->tmp_dir, NULL, dlog, dlog, NULL, 0u, 300u);
+        ok = drc == 0;
+        if (ok)
+        {
+            printf("  [self] driver options (rejected, ignored, include order, depfiles, ninja) PASS against clang\n");
+        }
+        else
+        {
+            fprintf(stderr, "[self] FAIL: tests/wavefront/driver/check.sh exited %d:\n", drc);
+            wf_print_file_tail(dlog, 4096u);
+        }
+    }
     return ok;
 }
 
@@ -2198,10 +2218,11 @@ static bool wf_gate_san(const WfGateCfg* cfg)
                         }
                         if (!done)
                         {
-                            // 9g. The value fixtures under ASan+UBSan: wide.c (#5310) and zero_fill.c (#5315).
+                            // 9g. The value fixtures under ASan+UBSan: wide.c (#5310), zero_fill.c (#5315) and splice_skip.c's
+                            // logical-line checks in skipped groups and include guards (#5293).
                             char vdir[PATH_MAX];
                             snprintf(vdir, sizeof(vdir), "%s/tests/wavefront/values", cfg->repo);
-                            static const char* const vunits[] = { "literals", "cond", "holes", "tiles", "dense", "pp_tmpl", "two_phase", "unity", "wide", "zero_fill", "str_subscript" };
+                            static const char* const vunits[] = { "literals", "cond", "holes", "tiles", "dense", "pp_tmpl", "two_phase", "unity", "wide", "zero_fill", "splice_skip", "str_subscript" };
                             char* vfiles[sizeof(vunits) / sizeof(vunits[0])];
                             char* av[sizeof(vunits) / sizeof(vunits[0]) + 8u];
                             uint32_t k = 0u;
@@ -2232,7 +2253,7 @@ static bool wf_gate_san(const WfGateCfg* cfg)
                         }
                         if (!done)
                         {
-                            printf("  [san] ASan+UBSan and the label check clean across --test, SQLite14, Lua 33u, RAD raddbg_main, musl 1,336u, c-testsuite 220u, value fixtures 10u\n");
+                            printf("  [san] ASan+UBSan and the label check clean across --test, SQLite14, Lua 33u, RAD raddbg_main, musl 1,336u, c-testsuite 220u, value fixtures 11u\n");
                             result = true;
                         }
                     }
