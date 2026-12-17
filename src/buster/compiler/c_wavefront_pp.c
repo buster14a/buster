@@ -11651,9 +11651,16 @@ static inline void wf_pp_eval_apply_cold(WfPpVal* vs, uint32_t* vsp_io, uint8_t 
     }
 }
 
+// __COUNTER__ read by #if or #elif (#5317). Its value counts every expansion above the directive in source order, as
+// clang's does, but the lexer evaluates a directive before the text it lexed ahead of it in the tile is expanded. So a
+// directive that reads the counter while such text waits undoes its read, gives 0 and sets pp_if_counter_stop: its
+// caller stops the lex at the directive's '#', as #define does, the text is expanded, and the directive is evaluated
+// again first in the next lex, where nothing waits. Text alone, and a directive with nothing lexed before it, count
+// as they did. The flat evaluator (wf_try_eval_if_flat) refuses dynamic macros, so every read comes here.
 BUSTER_WF_WARM_FE
 static int64_t wf_pp_eval_if_cold(WfEngine* eng, uint64_t p, uint64_t end)
 {
+    const uint32_t counter = eng->pp_counter;
     uint8_t sbuf[4096 + 64];
     const uint64_t raw_len = end > p ? (end - p) : 0u;
     const uint8_t* sptr = eng->src + p;
@@ -11956,7 +11963,14 @@ static int64_t wf_pp_eval_if_cold(WfEngine* eng, uint64_t p, uint64_t end)
             wf_pp_eval_apply_cold(vs, &vsp, op);
         }
     }
-    return vsp > 0u ? vs[0].v : 0;
+    int64_t result = vsp > 0u ? vs[0].v : 0;
+    if (__builtin_expect(eng->pp_counter != counter, 0) && eng->tile->count > eng->lex_start_count)
+    {
+        eng->pp_counter = counter;
+        eng->pp_if_counter_stop = true;
+        result = 0;
+    }
+    return result;
 }
 
 // ---------------------------------------------------------------------------

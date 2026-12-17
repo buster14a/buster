@@ -11,7 +11,7 @@
 #include "buster/compiler/c_wavefront_predefs_baked.h"
 #endif
 // Defined below; the lexer and preprocessor units included next call it. Declared here, not in
-// c_wavefront_base.h, so that tools including only the header (wf_kernels.c) see no unused static declaration.
+// c_wavefront_base.h, so that a tool including only the header sees no unused static declaration.
 BUSTER_WF_PRESERVE_FE_COLD static void wf_materialize_baked_pp_cold(WfEngine* eng);
 
 BUSTER_WF_COLD
@@ -2018,6 +2018,8 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->pp_has_line_macros = false;
     eng->tile->dyn_line_count = 0u;
     eng->lex_stopped_at_dir = false;
+    eng->pp_if_counter_stop = false;
+    eng->pp_elif_resume = false;
     eng->cur_src_start = 0u;
     eng->cur_src_end = (uint32_t)eng->src_len;
     eng->inc_stack[0].line_off = 0u;
@@ -6019,6 +6021,8 @@ static bool wf_compile_unit_pooled(WfEngine* eng, const char* path, bool timed)
                         eng->expr_cond_false_lbl = 0u;
                         eng->tile->dyn_line_count = 0u;
                         eng->lex_stopped_at_dir = false;
+                        eng->pp_if_counter_stop = false;
+                        eng->pp_elif_resume = false;
                         eng->hdr_replay_var = NULL;
                         eng->lazy_tile_used = 0u;
                         eng->raw_byte_buf_used = 0u;
