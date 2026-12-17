@@ -8226,7 +8226,7 @@ static ExecutableShared* executable_allocate(Arena* arena, const Link* link, uin
                shared->addend_magnitudes != 0 && shared->absolute_bounds != 0 && shared->pieces != 0 &&
                (!debug_relocated || shared->debug_addresses != 0);
     }
-    if (fits && (options->symbols != 0 || options->debug != 0))
+    if (fits && options->symbols != 0)
     {
         shared->symbol_counts = arena_push_array(arena, lanes, sizeof(ExecutableSymbolCounts), BUSTER_LANE_CACHE_LINE_BYTES);
         fits = shared->symbol_counts != 0;
@@ -8873,14 +8873,14 @@ static uint64_t executable_debug_tombstone(uint32_t section, uint8_t kind)
     return kind == BUSTER_EXECUTABLE_DEBUG_ABS32 ? (uint32_t)tombstone : tombstone;
 }
 
-// Whether a producer's debug sections are ones the writer takes: none with ExecutableDebug; each kind's size within
+// Whether a producer's debug sections are ones the writer takes: each kind's size within
 // DWARF32's reach and its alignment a power of two to 4096 (or 0); a kind of no size without parts and another with
 // one at least, each of at least a byte, with bytes, one after another within the size; and a part's relocations and
 // meanings there when it has relocations.
 static bool executable_debug_sections_valid(const ExecutableOptions* options)
 {
     const ExecutableDebugSections* debug = options->debug_sections;
-    bool valid = debug == 0 || (options->debug == 0 && debug->part_begin[0] == 0 && (debug->part_begin[BUSTER_EXECUTABLE_DEBUG_KINDS] == 0 || debug->parts != 0));
+    bool valid = debug == 0 || (debug->part_begin[0] == 0 && (debug->part_begin[BUSTER_EXECUTABLE_DEBUG_KINDS] == 0 || debug->parts != 0));
     for (uint32_t kind = 0; valid && debug != 0 && kind < BUSTER_EXECUTABLE_DEBUG_KINDS; kind += 1)
     {
         const uint64_t alignment = debug->alignments[kind];
@@ -10436,94 +10436,9 @@ static bool executable_dynamic_valid(const Link* link, const ExecutableDynamic* 
     return valid;
 }
 
-// A unit's function count (ExecutableDebug.unit_functions, or every function for a descriptor of one unit).
-static uint32_t executable_debug_unit_functions(const ExecutableDebug* debug, uint32_t unit)
-{
-    return debug->unit_count != 0 ? debug->unit_functions[unit] : debug->function_count;
-}
-
-// Descriptor bounds before allocating or copying debug bytes. Format interpretation belongs to debug.c; the writer
-// checks its address slots and symbol definitions, so a malformed descriptor cannot patch headers or escape a slice:
-// the units' function counts add up to the functions, and each unit's .debug_addr contribution is its header (its
-// unit_length 4 + 8 * n, DWARF 5, 8-byte addresses, no segment selector) and its addresses, the contributions filling
-// the slice.
-static bool executable_debug_valid(const Link* link, const ExecutableDebug* debug)
-{
-    bool valid = true;
-    if (debug != 0)
-    {
-        for (uint32_t section = 0; section < BUSTER_EXECUTABLE_DEBUG_SECTIONS; section += 1)
-        {
-            valid &= (section >= BUSTER_NATIVE_DEBUG_CORE_SECTIONS && debug->sections[section].length == 0) ||
-                     (debug->sections[section].pointer != 0 && debug->sections[section].length != 0 && debug->sections[section].length < 0xfffffff0u);
-        }
-        const uint32_t units = debug->unit_count != 0 ? debug->unit_count : 1;
-        valid &= (debug->function_count == 0 || (debug->functions != 0 && debug->line_addresses != 0)) && (debug->unit_count == 0 || debug->unit_functions != 0);
-        uint64_t functions = 0;
-        uint64_t addr = 0;
-        const String8 addresses = debug->sections[3];
-        for (uint32_t unit = 0; valid && unit < units; unit += 1)
-        {
-            const uint64_t count = executable_debug_unit_functions(debug, unit);
-            uint32_t length = 0;
-            uint16_t version = 0;
-            valid = addr + 8 + 8 * count <= addresses.length;
-            if (valid)
-            {
-                memcpy(&length, addresses.pointer + addr, 4);
-                memcpy(&version, addresses.pointer + addr + 4, 2);
-                valid = length == 4 + 8 * count && version == 5 && addresses.pointer[addr + 6] == 8 && addresses.pointer[addr + 7] == 0;
-            }
-            functions += count;
-            addr += 8 + 8 * count;
-        }
-        valid &= functions == debug->function_count && addr == addresses.length;
-        valid = valid && native_debug_extra_valid(debug->sections, &debug->extra);
-        for (uint32_t a = 0; valid && a < debug->extra.address_count; a += 1)
-        {
-            const NativeDebugAddress address = debug->extra.addresses[a];
-            valid = address.symbol < link->symbols.count;
-            const AtomId atom = valid ? link->symbols.atom[address.symbol] : 0;
-            valid = valid && atom != 0 && atom < link->atoms.count && (link->symbols.flags[address.symbol] & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_OBJECT &&
-                    link->symbols.value[address.symbol] <= link->atoms.size[atom] && address.addend <= link->atoms.size[atom] - link->symbols.value[address.symbol];
-        }
-        uint64_t previous_end = 0;
-        uint64_t names = 1;
-        for (uint32_t function = 0; valid && function < debug->function_count; function += 1)
-        {
-            const SymbolId symbol = debug->functions[function];
-            const uint64_t offset = debug->line_addresses[function];
-            const String8 line = debug->sections[2];
-            valid = symbol != 0 && symbol < link->symbols.count && offset >= 3 && offset >= previous_end && offset + 8 <= line.length;
-            if (valid)
-            {
-                const AtomId atom = link->symbols.atom[symbol];
-                valid = atom != 0 && atom < link->atoms.count && link->atoms.class[atom] == BUSTER_LINK_CLASS_TEXT &&
-                        (link->symbols.flags[symbol] & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_FUNCTION &&
-                        link->symbols.value[symbol] < link->atoms.size[atom] && link->symbols.size[symbol] <= link->atoms.size[atom] - link->symbols.value[symbol] &&
-                        line.pointer[offset - 3] == 0 && line.pointer[offset - 2] == 9 && line.pointer[offset - 1] == 2;
-                const NameId name = link->symbols.name[symbol];
-                valid = valid && name < link->names.count;
-                if (valid)
-                {
-                    const uint32_t length = link->names.length[name];
-                    valid = length == 0 || (link->names.bytes[name] != 0 && memchr(link->names.bytes[name], 0, length) == 0);
-                    names += (uint64_t)length + 1;
-                    valid &= names <= UINT32_MAX;
-                }
-            }
-            previous_end = offset + 8;
-        }
-    }
-    return valid;
-}
-
 static ExecutableSymbols executable_symbol_list(const ExecutableOptions* options)
 {
-    const ExecutableSymbols result = options->symbols != 0 ? *options->symbols : (ExecutableSymbols){
-        .ids = options->debug != 0 ? options->debug->functions : 0,
-        .count = options->debug != 0 ? options->debug->function_count : 0,
-    };
+    const ExecutableSymbols result = options->symbols != 0 ? *options->symbols : (ExecutableSymbols){ 0 };
     return result;
 }
 
@@ -10799,49 +10714,6 @@ static void executable_symbol_sections(const Link* link, const ExecutableLayout*
     }
 }
 
-// Lane 0 after placement: copy caller bytes before patching, preserving them for another output or another layout.
-// .debug_addr and line sequence addresses are the only final-address operands in these bounded contributions: each
-// unit's addresses after its .debug_addr contribution's header, its functions' from where the units before it end.
-static uint32_t executable_native_debug_section(uint32_t section)
-{
-    return section == BUSTER_NATIVE_DEBUG_LOCLISTS ? EXECUTABLE_SECTION_DEBUG_LOCLISTS : EXECUTABLE_SECTION_DEBUG_INFO + section;
-}
-
-static void executable_debug_sections(const Link* link, const ExecutableLayout* layout, ExecutableShared* shared, const ExecutableDebug* debug)
-{
-    for (uint32_t section = 0; section < BUSTER_EXECUTABLE_DEBUG_SECTIONS; section += 1)
-    {
-        if (debug->sections[section].length != 0)
-        {
-            memcpy(shared->section_bytes[executable_native_debug_section(section)], debug->sections[section].pointer, debug->sections[section].length);
-        }
-    }
-    for (uint32_t a = 0; a < debug->extra.address_count; a += 1)
-    {
-        const NativeDebugAddress entry = debug->extra.addresses[a];
-        const uint64_t value = layout->base + link->atoms.address[link->symbols.atom[entry.symbol]] + link->symbols.value[entry.symbol] + entry.addend;
-        memcpy(shared->section_bytes[EXECUTABLE_SECTION_DEBUG_INFO] + entry.offset, &value, 8);
-    }
-    uint8_t* addr = shared->section_bytes[EXECUTABLE_SECTION_DEBUG_ADDR];
-    uint8_t* line = shared->section_bytes[EXECUTABLE_SECTION_DEBUG_LINE];
-    const uint32_t units = debug->unit_count != 0 ? debug->unit_count : 1;
-    uint32_t function = 0;
-    uint64_t slots = 0;
-    for (uint32_t unit = 0; unit < units; unit += 1)
-    {
-        const uint32_t count = executable_debug_unit_functions(debug, unit);
-        for (uint32_t i = 0; i < count; i += 1)
-        {
-            const SymbolId symbol = debug->functions[function];
-            const uint64_t address = layout->base + link->atoms.address[link->symbols.atom[symbol]] + link->symbols.value[symbol];
-            memcpy(addr + slots + 8 + 8ull * i, &address, 8);
-            memcpy(line + debug->line_addresses[function], &address, 8);
-            function += 1;
-        }
-        slots += 8 + 8ull * count;
-    }
-}
-
 // The --build-id=sha1/=md5 digest (#5044): over the whole output with the descriptor zeroed. A sequential output
 // (a FIFO) is digested from its pieces before they are written -- its chunks were patched in place, so the pieces
 // hold final bytes, in file order, with .text gaps as the int3 fill they will read as. A mapped or pwritten output
@@ -11008,7 +10880,7 @@ static void executable_build_id_digest_file(int file, uint64_t file_size, uint64
 BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* options, ExecutableResult* result, bool plain_static)
 {
     const ExecutableSymbols selected = executable_symbol_list(options);
-    const bool symbols = options->symbols != 0 || options->debug != 0;
+    const bool symbols = options->symbols != 0;
     const uint32_t lane = lane_index();
     const uint32_t lanes = lane_count();
     const ExecutableDynamic* dynamic_options = plain_static ? NULL : options->dynamic;
@@ -11097,7 +10969,7 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
         executable_lane_fail_detail(executable_error(shared, EXECUTABLE_PHASE_COUNT, lane, lanes), EXECUTABLE_ERROR_UNSUPPORTED, EXECUTABLE_CAUSE_UNSUPPORTED_VERSION,
                                     link->symbols.version[unknown], 0x8000, 0, unknown, 0);
     }
-    if (ok && lane == 0 && (!executable_debug_valid(link, options->debug) || !executable_debug_sections_valid(options)))
+    if (ok && lane == 0 && !executable_debug_sections_valid(options))
     {
         executable_lane_fail_detail(executable_error(shared, EXECUTABLE_PHASE_COUNT, lane, lanes), EXECUTABLE_ERROR_UNSUPPORTED, EXECUTABLE_CAUSE_UNSUPPORTED_DEBUG, 0, 0, 0, 0, 0);
     }
@@ -11222,10 +11094,6 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
         unwind = unwind || shared->counts[other].bytes[executable_bucket(BUSTER_LINK_CLASS_EH_FRAME, 0)] != 0;
     }
     totals.linker_bytes[EXECUTABLE_SECTION_EH_FRAME_HDR] = unwind && !options->no_eh_frame_hdr ? BUSTER_EXECUTABLE_EH_FRAME_HDR_BYTES + 8 * fdes : 0;
-    for (uint32_t section = 0; ok && options->debug != 0 && section < BUSTER_EXECUTABLE_DEBUG_SECTIONS; section += 1)
-    {
-        totals.linker_bytes[executable_native_debug_section(section)] = options->debug->sections[section].length;
-    }
     for (uint32_t kind = 0; ok && options->debug_sections != 0 && kind < BUSTER_EXECUTABLE_DEBUG_KINDS; kind += 1)
     {
         totals.linker_bytes[EXECUTABLE_SECTION_DEBUG_INFO + kind] = options->debug_sections->sizes[kind];
@@ -11492,10 +11360,6 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
     {
         memcpy(shared->section_bytes[EXECUTABLE_SECTION_GNU_PROPERTY], options->gnu_property.pointer, options->gnu_property.length);
     }
-    if (ok && options->debug != 0 && lane == 0)
-    {
-        executable_debug_sections(link, layout, shared, options->debug);
-    }
     if (ok && shared->debug_addresses != 0)
     {
         executable_debug_addresses(link, shared, layout);
@@ -11504,7 +11368,7 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
     {
         executable_symbol_sections(link, layout, shared, &selected, lane);
     }
-    if (dynamic || indexed || runtime || options->debug != 0 || options->debug_sections != 0 || symbols)
+    if (dynamic || indexed || runtime || options->debug_sections != 0 || symbols)
     {
         lane_sync();
     }

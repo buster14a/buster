@@ -301,7 +301,6 @@ typedef enum ExecutableSection
     EXECUTABLE_SECTION_DEBUG_LINE,
     EXECUTABLE_SECTION_DEBUG_ADDR,
     EXECUTABLE_SECTION_DEBUG_RNGLISTS,
-    // The other DWARF sections a foreign object may have (ExecutableDebugSections), after debug.c's five.
     EXECUTABLE_SECTION_DEBUG_STR_OFFSETS,
     EXECUTABLE_SECTION_DEBUG_STR,
     EXECUTABLE_SECTION_DEBUG_LINE_STR,
@@ -357,34 +356,8 @@ typedef enum ExecutableSection
     EXECUTABLE_SECTION_COUNT,
 } ExecutableSection;
 
-#include "native_debug.h"
-
-#define BUSTER_EXECUTABLE_DEBUG_SECTIONS BUSTER_NATIVE_DEBUG_SECTIONS
-// The DWARF sections, debug.c's five and the others, EXECUTABLE_SECTION_DEBUG_INFO onwards in that order: an
-// ExecutableDebugSections's kinds.
+// The DWARF sections, EXECUTABLE_SECTION_DEBUG_INFO onwards in that order: an ExecutableDebugSections's kinds.
 #define BUSTER_EXECUTABLE_DEBUG_KINDS (EXECUTABLE_SECTION_SYMTAB - EXECUTABLE_SECTION_DEBUG_INFO)
-
-// DWARF 5 units emitted by debug.c (info, abbrev, line, addr, rnglists in that order): each section's slice holds the
-// units' contributions one after another, in unit order, each unit after the first written at its contributions' places
-// in the slices (DebugOutput.bases), so that its header and DIE point at its own. `functions` and `line_addresses` are
-// the units' functions one unit after another, unit k having unit_functions[k] of them (unit_count 0: one unit of all
-// of them), and each line address is an offset in the whole .debug_line slice. The caller keeps all slices alive and
-// unchanged for executable_write; no padding is required. The writer copies the bytes, then patches each function's
-// address into its unit's .debug_addr contribution (unit k's starts at the earlier units' 8 + 8 * n bytes: function i
-// of it at that plus 8 + 8 * i) and into .debug_line[line_addresses[i]]. Function ids describe ordinary TEXT
-// definitions, not imports, IFUNCs or stubs. These addresses describe the definitions even if ELF interposition changes
-// references to them. The producer must match the emitted function order and sizes to these definitions.
-typedef struct ExecutableDebug ExecutableDebug;
-struct ExecutableDebug
-{
-    String8 sections[BUSTER_EXECUTABLE_DEBUG_SECTIONS];
-    NativeDebugExtra extra;
-    const SymbolId* functions;
-    const uint32_t* line_addresses;
-    uint32_t function_count;
-    const uint32_t* unit_functions;
-    uint32_t unit_count;
-};
 
 // Debug sections a producer gives as their inputs' own bytes, as a foreign link's are (foreign_debug.c, #395, #4273):
 // each DWARF section by kind (section EXECUTABLE_SECTION_DEBUG_INFO + kind) is `sizes[kind]` bytes (0 for none), its
@@ -428,8 +401,7 @@ struct ExecutableDebug
 // bytes). `parts` holds every kind's parts,
 // kind k's from part_begin[k] to part_begin[k + 1], in the order of their offsets, each of at least a byte (an empty
 // contribution is no part); `owner` is the producer's own, which the writer doesn't read. The parts, their bytes,
-// relocations and meanings stay alive and unchanged through executable_write; the writer takes this or
-// ExecutableDebug, not both.
+// relocations and meanings stay alive and unchanged through executable_write.
 #define BUSTER_EXECUTABLE_DEBUG_ABS64 0
 #define BUSTER_EXECUTABLE_DEBUG_ABS32 1
 #define BUSTER_EXECUTABLE_DEBUG_DTPOFF32 2
@@ -773,9 +745,8 @@ struct ExecutableOptions
     // For the static runtime, what it has besides: a static executable's that links the C runtime, or with `dynamic`
     // a static PIE's (dynamic.c's dynamic_static_pie_inputs fills both); 0 for one without, and for a dynamic PIE.
     const ExecutableRuntime* runtime;
-    // Optional caller-produced DWARF bytes, finalized with this layout and written outside the loaded segments: debug.c's
-    // units, or debug sections of a producer's inputs' bytes (a foreign link's), not both.
-    const ExecutableDebug* debug;
+    // Optional debug sections of a producer's inputs' bytes (a foreign link's), finalized with this layout and written
+    // outside the loaded segments.
     const ExecutableDebugSections* debug_sections;
     const ExecutableSymbols* symbols;
     // A linker script's layout (linker_script.c), or null for the fixed class layout: a static executable's alone.
