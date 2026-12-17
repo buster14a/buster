@@ -2,9 +2,9 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Macro chains past the 63-identifier hide sets the wavefront once allowed (#5372): every expansion inside a chain
 // carries the hide set of all the levels above it, so a chain d levels deep needs a hide set of d identifiers. Each
-// chain's deepest macro names its top one, which the hide set must still hold after 300 levels (past the 255 at which
-// hs_len saturates), so it stays an identifier. Parenthesized chains stay below 256 nested parentheses. The chains
-// were written by a loop; comments give clang's values.
+// chain's deepest macro names its top one, which the hide set must still hold after 300 levels (past the 255 from
+// which a hide set takes a descriptor), so it stays an identifier. Parenthesized chains stay below 256 nested
+// parentheses (#5373). The chains were written by a loop; comments give clang's values.
 
 // 1. Object-like, 300 levels: R300 -> R299 + 1 -> ... -> R000 -> R300, which names the variable. Entered at R150,
 // the chain runs through R000 and R300 back to R150, which names the other.
@@ -950,6 +950,8 @@ int hide_chain_values(int* out)
     out[n++] = HC_APPLY(N100, 3);       // 6
     out[n++] = HC_ID2(R300);            // 307
     out[n++] = HC_ID2(HC_APPLY(N064, G300(2))); // 608
+    out[n++] = HC_ID2(F100(1));         // 101
+    out[n++] = HC_ID2(G300(1));         // 302
     out[n++] = HC_IF;                   // 1
     return n;
 }
