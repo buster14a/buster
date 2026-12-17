@@ -264,7 +264,7 @@ compiled them all.
     and `u8` literals, stringized macro arguments, adjacent pieces and the terminating NUL fold to the element's
     value in static initializers, enumerators, case labels and array sizes (`wf_eval_str_subscript_cold`).
     `check.sh` also compiles one-line units that must fail with a diagnostic: an index outside the array, a
-    string literal inside the index, and, until the shared unescaper decodes them, a `\u` or `\U` escape in
+    string literal inside the index, and, until the shared unescaper decodes them (#5345), a `\u` or `\U` escape in
     any literal and a `\x` or octal escape in a wide one.
 
   ```sh

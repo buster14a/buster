@@ -1259,7 +1259,7 @@ static int64_t wf_eval_str_subscript_cold(WfEngine* eng, uint32_t p, uint32_t li
         const uint32_t w = wf_str_lit_char_width(eng, d);
         width = w > width ? w : width;
         // The bytes come from wf_unescape_str_cold, which does not decode \u and \U yet and makes a \x or octal
-        // escape one byte, where a wide literal takes it as one element. Such literals are refused, not folded.
+        // escape one byte, where a wide literal takes it as one element (#5345). Such literals are refused, not folded.
         const uint32_t raw_end = (uint32_t)wf_scan_string(eng->src, d, eng->src_arena_cap);
         uint32_t i = d + 1u;
         while (i + 1u < raw_end)
