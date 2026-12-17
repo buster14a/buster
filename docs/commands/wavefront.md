@@ -56,14 +56,16 @@ for byte (`tests/wavefront/driver/check.sh` compares). The rule goes to a tempor
 a failed compile removes the unit's depfile. In a batch each unit gets its own depfile; `-MF`, `-MT` and `-MQ` are
 refused with more than one input.
 
-A depfile needs `hdr_cache` to hold every file the unit entered. Units the preamble pool restores have the
-preamble's entries in their restored table, but header replay variants keep entries only for nested headers that
-have a VFS entry, and the disk cache (`--hdr-cache`) keeps only `#pragma once` files' `dev`/`ino`. So a requested
-depfile sets `dep_track`: the disk cache is off, and `wf_hdr_rec_start_cold` records nothing, so `hdr_pool` stays
-NULL and neither variants nor conditional headers are replayed. The test sits in that cold function; in
-`wf_hdr_replay_on` it moved the batch's hot code and cost the musl batch 0.7% in cycles. Objects are the
-same either way. The single-unit compile that build systems run never replays, so it pays only the depfile's write;
-a batch or `--hdr-cache` compile with `-MD` loses replay's speed-up.
+A depfile needs `hdr_cache` and `dep_extra` to hold every file the unit lists. A replayed variant's guard effects
+recreate only the entries its recording created that have a VFS entry, so under `dep_track` each variant also keeps
+(`pool->dep_files`, `wf_hdr_rec_keeps_dep_file`) the entries without a VFS entry (an `#include_next`'d header), the
+entries the recording re-entered that predate it (glibc's unguarded `bits/wordsize.h`, and an unguarded header
+recorded on a later inclusion), and the files it listed unentered; a replay adds them to the unit's `dep_extra`, each
+path once (`dep_seen_*`). A conditional header applied or skipped whole is noted too. A recording whose includer is
+a system header is refused under `dep_track`, so that the kept `dep_sys` flags hold relative to a user includer and a
+replay adds its own includer's (#5368). The disk cache (`--hdr-cache`) stays off under `-MD`: its files record
+`dev`/`ino`/size/mtime only for the files the recording created, and the files a variant keeps would need records of
+their own. Objects are the same with and without a depfile.
 
 **Tests:** `tests/wavefront/driver/check.sh BUSTER_WF BUSTER_WF_CC [CLANG]`, run by `wf_gates`' `self` gate:
 rejected options (separate and joined, with and without `-o`), ignored options (byte-identical objects), values of

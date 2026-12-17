@@ -2031,6 +2031,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     wf_hdr_ht_clear(eng);
     eng->hdr_cache_count = 0u;
     eng->dep_extra_count = 0u;
+    eng->dep_seen_epoch += 1u;
     {
         const uint32_t vc = eng->vfs_count < 1024u ? eng->vfs_count : 1024u;
         const size_t vfs_bw = (size_t)((vc + 63u) >> 6) * sizeof(uint64_t);

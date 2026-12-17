@@ -803,9 +803,9 @@ BUSTER_WF_COLD static void wf_cli_remove_depfile(const WfCli* cli, const char* o
 // the main file, each file the unit entered (-include files among them, in hdr_cache order) and each it lists
 // unentered (dep_extra: __has_include hits, guard-skipped headers), once each. -MMD leaves out system headers
 // (dep_sys: found in a system directory or entered from a system header). -MP adds a phony rule for each header.
-// hdr_cache and dep_extra hold every such file, including those the preamble pool restored, since dep_track keeps
-// header replay off. The rule goes to a temporary file that is renamed over the depfile, so a reader never sees part
-// of one. True when it was written.
+// hdr_cache and dep_extra hold every such file, including those the preamble pool restored and those a replayed
+// variant stands for (its guard effects and its kept files, #5368). The rule goes to a temporary file that is renamed
+// over the depfile, so a reader never sees part of one. True when it was written.
 BUSTER_WF_COLD static bool wf_cli_write_depfile(const WfCli* cli, const WfEngine* eng, const char* in_file, const char* obj_path)
 {
     bool result = false;
