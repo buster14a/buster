@@ -1198,16 +1198,16 @@ static const char ownership_main_units[] =
 
 static const OwnershipException ownership_exceptions[] = {
     { "src/buster/compiler/branch_sizing_test.c", "main.c main_unit_x86.c", "branch sizing's tests and the process runner the driver's x86 semantics tests take", UINT64_C(0x08ec91d539e1427a) },
-    { "src/buster/compiler/executable_test.c", "main_unit_assembler.c main_unit_link.c main_unit_executable.c", "native assembly, execution and ELF reading helpers for the assembler's, the link unit's and the linkers' tests", UINT64_C(0x39493fcb9e0e38f9) },
+    { "src/buster/compiler/executable_test.c", "main_unit_assembler.c main_unit_executable.c", "native assembly, execution and ELF reading helpers for the assembler's and the linkers' tests", UINT64_C(0xe7b9146dda3b57b0) },
     { "src/buster/compiler/lane_test.c", "main.c main_unit_executable.c", "CPU topology for the lanes' tests and the foreign process tests", UINT64_C(0x2171324881aeda5c) },
     { "src/buster/compiler/link_order_test.c", "main_unit_link.c main_unit_executable.c", "link permutation helper used by link and writer fixtures", UINT64_C(0xf333f04efcd50426) },
     { "src/buster/compiler/link_test.c", "main_unit_link.c main_unit_executable.c", "linked-program inputs for link and the ELF writer", UINT64_C(0x0f55fe051f0cb9c7) },
-    { "src/buster/compiler/object_writer_test.c", "main_unit_x86.c main_unit_assembler.c main_unit_link.c main_unit_executable.c", "object metadata types and readers for these four test families, and the shared program runner with how a run ended (ObjectTestRun, #5055)", UINT64_C(0xb4db3144f2c64d94) },
+    { "src/buster/compiler/object_writer_test.c", "main_unit_x86.c main_unit_assembler.c main_unit_link.c main_unit_executable.c", "object metadata types and readers for these four test families, and the shared program runner with how a run ended (ObjectTestRun, #5055)", UINT64_C(0xa74c327c02610e79) },
     { "src/buster/compiler/x86_64_encoder_test.c", "main.c main_unit_x86.c main_unit_assembler.c main_unit_link.c", "encoding/execute helpers for these four test families", UINT64_C(0xde02683ddf3616c7) },
     { "src/buster/compiler/x86_semantics_test.c", ownership_main_units, "form names for DRIVER and forced-emission globals retained in all units", UINT64_C(0x571a92fa0102b4d3) },
     { "src/buster/compiler/test_paths.h", ownership_main_units, "temporary-directory normalization, profiling paths and bounded runtime-fixture path joins", UINT64_C(0x1f29cb264f9b7ee3) },
-    { "src/buster/compiler/test_tool.c", "main.c main_unit_x86.c main_unit_link.c", "external tool probes for these three test families", UINT64_C(0x1647f6763640faaf) },
-    { "src/buster/compiler/test_tool.h", "main.c main_unit_x86.c main_unit_link.c", "tool probe interface for its three implementation consumers", UINT64_C(0x9d5f37aabf9abb39) },
+    { "src/buster/compiler/test_tool.c", "main.c main_unit_x86.c", "external tool probes for these two test families", UINT64_C(0x6ec5745a924a74ef) },
+    { "src/buster/compiler/test_tool.h", "main.c main_unit_x86.c", "tool probe interface for its two implementation consumers", UINT64_C(0x4d640bddff519959) },
     { "src/buster/compiler/test_deal.h", ownership_main_units, "deterministic work assignment, by weight and by simulated shard schedule with shard 1's once-only time and the runner's memory by commands' peaks (#2031), in the shard's run order, the widest commands first (#2658), used by parallel.c's runner and tools/ci/costs.c", UINT64_C(0xda01fd7363dfa3d1) },
 };
 
