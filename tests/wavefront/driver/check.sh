@@ -187,18 +187,19 @@ done
 if "$cc" -c -MD -MF x.d u1.c u2.c 2> /dev/null; then fail "-MF with two inputs was accepted"; fi
 
 # 4b. Files a depfile lists that the unit never enters, and -MMD's system headers, against clang (#5301):
-#  - a header __has_include finds, even in an #if operand that is already false;
+#  - a header __has_include finds, even in an #if operand that is already false, and through a macro;
 #  - a user-directory header entered from a system header, which -MMD leaves out as clang does;
 #  - a guarded header skipped through the batch's VFS because a header before it defined its guard (d1.c includes
 #    g.h twice, which records its guard in the VFS).
 mkdir -p dx/inc dx/sys
 printf '#define PROBE 1\n' > dx/inc/probe.h
 printf '#define PROBE2 1\n' > dx/inc/probe2.h
+printf '#define PROBE3 1\n' > dx/inc/probe3.h
 printf '#define FROM_SYS 1\n' > dx/inc/user_from_sys.h
 printf '#ifndef SYSX_H\n#define SYSX_H\n#include <user_from_sys.h>\n#endif\n' > dx/sys/sysx.h
 printf '#ifndef G_H\n#define G_H\nint g;\n#endif\n' > dx/inc/g.h
 printf '#define G_H 1\n' > dx/inc/def.h
-printf '#if defined(NOT_DEFINED) && __has_include("probe.h")\n#endif\n#if __has_include(<probe2.h>) && !__has_include("missing.h")\n#endif\n#include <sysx.h>\n#include "g.h"\n#include "g.h"\nint d1(void) { return FROM_SYS; }\n' > dx/d1.c
+printf '#define HAS_INC(x) __has_include(x)\n#if defined(NOT_DEFINED) && __has_include("probe.h")\n#endif\n#if defined(NOT_DEFINED) && HAS_INC(<probe3.h>)\n#endif\n#if __has_include(<probe2.h>) && !__has_include("missing.h")\n#endif\n#include <sysx.h>\n#include "g.h"\n#include "g.h"\nint d1(void) { return FROM_SYS; }\n' > dx/d1.c
 printf '#include "def.h"\n#include "g.h"\nint d2(void) { return 2; }\n' > dx/d2.c
 for mode in -MD -MMD; do
     for drv in "$cc" "$wf"; do

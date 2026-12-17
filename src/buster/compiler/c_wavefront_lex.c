@@ -2225,6 +2225,9 @@ static bool wf_if_parse_val(WfEngine* eng, const uint8_t* s, uint32_t* io_i, uin
 
 // Compact flat non-recursive #if/#elif evaluator: handles inline comments, splices,
 // nested (...) groups (depth <= 8), mixed &&/|| precedence with short-circuit, !, defined(X), (X+-N) cmp INT.
+// A unit that writes a depfile leaves a short-circuited line to wf_pp_eval_if_cold, which evaluates every operand:
+// this evaluator skips such an operand unread, and gcc and clang list a header __has_include finds even there, also
+// through a macro (xxhash.h's XXH_HAS_INCLUDE), #5301.
 BUSTER_WF_WARM_FE
 static bool wf_try_eval_if_flat(WfEngine* eng, const uint8_t* s, uint32_t n, bool* out_true)
 {
@@ -2524,7 +2527,11 @@ static bool wf_try_eval_if_flat(WfEngine* eng, const uint8_t* s, uint32_t n, boo
         else if (i + 1u < n && s[i] == '&' && s[i + 1u] == '&')
         {
             i += 2u;
-            if (!stk[sp].and_acc)
+            if (!stk[sp].and_acc && __builtin_expect(eng->dep_track, 0))
+            {
+                running = false;
+            }
+            else if (!stk[sp].and_acc)
             {
                 // Short-circuit &&: skip balanced RHS up to '||', ')' at depth 0, or end of line.
                 i = wf_if_skip_operand(s, i, n, true);
@@ -2538,7 +2545,11 @@ static bool wf_try_eval_if_flat(WfEngine* eng, const uint8_t* s, uint32_t n, boo
             stk[sp].and_acc = true;
             stk[sp].has_atom = false;
             i += 2u;
-            if (stk[sp].or_acc)
+            if (stk[sp].or_acc && __builtin_expect(eng->dep_track, 0))
+            {
+                running = false;
+            }
+            else if (stk[sp].or_acc)
             {
                 // Short-circuit ||: skip balanced RHS up to ')' at depth 0 or end of line.
                 i = wf_if_skip_operand(s, i, n, false);
