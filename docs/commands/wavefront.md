@@ -285,11 +285,11 @@ compiled them all.
   - `--pair -- LABEL cmd... ::: LABEL cmd...` interleaves builds round by round. A fresh process runs
     faster after a run of its own binary than after another arm's: in #5212's receipts the base by
     0.8% to 5.5%, the candidate by 0.2% to 3.1% (#5266). So each round runs every arm twice in a row,
-    in the order given (`--repeat N`, 1 to 4, default 2): an arm's first run follows another arm, its
-    second follows itself (`--repeat 1` times the after-other state alone, at half the cost). After
-    one untimed `first` run of each arm, round 0 is warm-up (printed as `warmup`, not counted);
-    `--reps N` counts the rounds after it. Every sample line carries the arm that ran before it
-    (`prev=`) and its state (`state=self` or `state=other`).
+    in the order given (`--repeat N`, 1 to 4, default 2; any other value exits 2): an arm's first run
+    follows another arm, its second follows itself (`--repeat 1` times the after-other state alone, at
+    half the cost, and prints GB/s beside it). After one untimed `first` run of each arm, round 0 is
+    warm-up (printed as `warmup`, not counted); `--reps N` counts the rounds after it. Every sample
+    line carries the arm that ran before it (`prev=`) and its state (`state=self` or `state=other`).
   - The summary gives each arm's median after itself and after another arm, with quartiles and
     counts, and each arm's ratio to the first arm's median in both states. **A gate uses the
     after-itself ratio**, the state a build is in: it starts the same compiler again and again. The

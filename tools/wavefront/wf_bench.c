@@ -873,10 +873,10 @@ static void wfb_pair_summarize(const WfbPairSample* samples, uint32_t sample_cou
     }
 }
 
-// Ratio of two arms' medians in one state; NaN when either has no sample in it.
+// Ratio of two arms' medians in one state; NaN when either has no sample in it or the base median is not positive.
 static double wfb_state_ratio(const WfbArmState* arm, const WfbArmState* base)
 {
-    const double result = (arm->count > 0u && base->count > 0u) ? arm->median_ns / base->median_ns : NAN;
+    const double result = (arm->count > 0u && base->count > 0u && base->median_ns > 0.0) ? arm->median_ns / base->median_ns : NAN;
     return result;
 }
 
@@ -991,11 +991,14 @@ static int wfb_pair_main(char** groups, int ngroups_args, int reps, int repeat, 
                 {
                     const WfbArmSummary* arm = &summary[v];
                     printf("  %-24s ", var_label[v]);
+                    // GB/s follows the state it is computed from: after itself, or after other when no run followed itself.
+                    const bool gbs_self = arm->self.count > 0u;
+                    const bool gbs_other = !gbs_self && arm->other.count > 0u;
                     wfb_print_state("itself", &arm->self);
-                    const double gbs_ns = (arm->self.count > 0u) ? arm->self.median_ns : arm->other.median_ns;
-                    if (src_bytes > 0u && gbs_ns > 0.0) printf(" %5.3f GB/s", (double)src_bytes / gbs_ns);
+                    if (src_bytes > 0u && gbs_self && arm->self.median_ns > 0.0) printf(" %5.3f GB/s", (double)src_bytes / arm->self.median_ns);
                     printf(" | ");
                     wfb_print_state("other", &arm->other);
+                    if (src_bytes > 0u && gbs_other && arm->other.median_ns > 0.0) printf(" %5.3f GB/s", (double)src_bytes / arm->other.median_ns);
                     if (v > 0)
                     {
                         printf(" | to %s: ", var_label[0]);
@@ -1161,7 +1164,17 @@ int main(int argc, char** argv)
         }
         else if (strcmp(argv[i], "--repeat") == 0 && i + 1 < argc)
         {
-            repeat = atoi(argv[++i]);
+            const char* text = argv[++i];
+            char* end = NULL;
+            const long value = strtol(text, &end, 10);
+            if (end == text || *end != '\0' || value < 1 || value > WFB_MAX_REPEAT)
+            {
+                fprintf(stderr, "wf_bench: --repeat takes a count from 1 to %d, not '%s'\n", WFB_MAX_REPEAT, text);
+                result = 2;
+                done = true;
+                break;
+            }
+            repeat = (int)value;
         }
         else if (strcmp(argv[i], "--perf-reps") == 0 && i + 1 < argc)
         {
@@ -1213,8 +1226,6 @@ int main(int argc, char** argv)
     {
         if (reps < 1) reps = 1;
         if (reps > WFB_MAX_REPS) reps = WFB_MAX_REPS;
-        if (repeat < 1) repeat = 1;
-        if (repeat > WFB_MAX_REPEAT) repeat = WFB_MAX_REPEAT;
         if (cwd != NULL && chdir(cwd) != 0)
         {
             perror("chdir");
