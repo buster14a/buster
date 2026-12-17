@@ -1160,7 +1160,17 @@ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, b
                     uint64_t el_end = len;
                     const bool cond_ok = wf_warp_eval_elif_cold(eng, q, len, &el_end);
                     pos = el_end;
-                    if (cond_ok)
+                    if (__builtin_expect(eng->pp_if_counter_stop, 0))
+                    {
+                        // It read __COUNTER__ while text waits (#5317): stop the lex at its '#' and evaluate it there
+                        // once the text is expanded (wf_lex_resume_elif_cold).
+                        eng->pp_if_counter_stop = false;
+                        eng->pp_elif_resume = true;
+                        eng->lex_stopped_at_dir = true;
+                        pos = hpos;
+                        done = true;
+                    }
+                    else if (cond_ok)
                     {
                         done = true;
                     }
@@ -1397,7 +1407,14 @@ static uint64_t wf_handle_directive_slow_cold(WfEngine* eng, uint64_t pos, uint6
                                ? (int64_t)ftrue
                                : wf_pp_eval_if_cold(eng, q, next);
                 }
-                if (cond != 0)
+                if (__builtin_expect(eng->pp_if_counter_stop, 0))
+                {
+                    // It read __COUNTER__ while text waits (#5317): stop at its '#', as #define does.
+                    eng->pp_if_counter_stop = false;
+                    eng->lex_stopped_at_dir = true;
+                    result = pos;
+                }
+                else if (cond != 0)
                 {
                     if (eng->pp_if_depth < 64u) eng->pp_if_stack[eng->pp_if_depth++] = 1u;
                 }
@@ -2539,7 +2556,14 @@ static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
                             const bool cond_ok = (elen > 0u && wf_try_eval_if_flat(eng, src + q, elen, &ftrue))
                                                      ? ftrue
                                                      : (wf_pp_eval_if_cold(eng, q, next) != 0);
-                            if (cond_ok)
+                            if (__builtin_expect(eng->pp_if_counter_stop, 0))
+                            {
+                                // It read __COUNTER__ while text waits (#5317): stop at its '#', as #define does.
+                                eng->pp_if_counter_stop = false;
+                                eng->lex_stopped_at_dir = true;
+                                stop_lex = true;
+                            }
+                            else if (cond_ok)
                             {
                                 if (eng->pp_if_depth < 64u) eng->pp_if_stack[eng->pp_if_depth++] = 1u;
                                 pos = next;
@@ -2611,6 +2635,8 @@ static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
             pos = wf_handle_directive_slow_cold(eng, pos, 0u, 0u, 0u);
             stop_lex = eng->lex_stopped_at_dir || eng->failed;
         }
+        // An #elif met while skipping can stop the lex too (#5317).
+        stop_lex = stop_lex || eng->lex_stopped_at_dir;
         const uint64_t clen = (uint64_t)eng->cur_src_end;
         if (stop_lex || pos >= clen)
         {
@@ -3770,12 +3796,35 @@ wf_lex_done:;
     return count;
 }
 
+// An #elif met while skipping stopped the last lex at its '#' (#5317). The text before it is expanded now, so evaluate
+// it as the skip would have: a true arm is entered, a false one skipped to the group's next arm or its #endif.
+BUSTER_WF_COLD
+static uint64_t wf_lex_resume_elif_cold(WfEngine* eng, uint64_t pos)
+{
+    const uint8_t* const src = eng->src;
+    const uint64_t len = (uint64_t)eng->cur_src_end;
+    uint64_t q = pos + 1u;
+    while (q < len && (src[q] == ' ' || src[q] == '\t')) q += 1u;
+    uint64_t el_end = len;
+    const bool cond_ok = wf_warp_eval_elif_cold(eng, q, len, &el_end);
+    return cond_ok ? el_end : wf_warp_inactive_if(eng, el_end, len, true);
+}
+
 BUSTER_WF_HOT_FE
 static uint32_t wf_lex_tile(WfEngine* eng, uint32_t start_count, uint32_t max_tokens)
 {
     WfTile* const tile = eng->tile;
     eng->lex_start_count = start_count;
     eng->lex_stopped_at_dir = false;
+    if (__builtin_expect(eng->pp_elif_resume, 0))
+    {
+        // Nothing waits before the #elif now: its read of __COUNTER__ stands.
+        const uint32_t held = tile->count;
+        eng->pp_elif_resume = false;
+        tile->count = start_count;
+        eng->lex_pos = wf_lex_resume_elif_cold(eng, eng->lex_pos);
+        tile->count = held;
+    }
     const uint32_t hard_cap = BUSTER_WF_TILE_MAX - 2048u;
     const uint32_t limit = max_tokens < hard_cap ? max_tokens : hard_cap;
     uint32_t count = start_count;

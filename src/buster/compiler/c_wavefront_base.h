@@ -1636,6 +1636,10 @@ struct WfEngine
     uint32_t cur_src_end;
     uint32_t lex_start_count;
     bool lex_stopped_at_dir;
+    // A #if/#elif read __COUNTER__ while text before it waited unexpanded (#5317): the read was undone and the lex
+    // stops at its '#'. pp_elif_resume: the directive there is an #elif met while skipping, evaluated when lexing resumes.
+    bool pp_if_counter_stop;
+    bool pp_elif_resume;
     bool pp_deferred_macro;
     bool pp_stream_saw_dynamic;
     bool pp_stream_saw_paste;

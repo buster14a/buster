@@ -252,6 +252,14 @@ compiled them all.
     no definition, so the link fails if one is emitted. Two more are marked `used`, on the definition and on a
     separate declaration, and `check.sh` looks for both in the object where `nm` is installed. Verified at
     every tile target from 16 to 80.
+  - `counter_if.c`: `__COUNTER__` read by `#if` and `#elif`
+    ([#5317](https://github.com/buster14a/buster/issues/5317)), directly and through object-like and
+    function-like macros, with text uses before, between and after; `#elif` after a false `#if`, in skipped
+    `#if 0` and `#ifdef` groups and in a chain; two such conditionals in one function body; 300 declarations
+    between a text use and the directive. Verified at every tile target from 16 to 80. The lexer evaluates a
+    directive before the tile text lexed ahead of it is expanded, so a directive that reads the counter while
+    such text waits undoes its read and stops the lex at its `#`, as `#define` does (`wf_pp_eval_if_cold`);
+    an `#elif` found while skipping is evaluated when the next lex starts (`wf_lex_resume_elif_cold`).
 
   ```sh
   tests/wavefront/values/check.sh build/buster-wf-cc

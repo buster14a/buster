@@ -1821,6 +1821,8 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->pp_has_line_macros = false;
     eng->tile->dyn_line_count = 0u;
     eng->lex_stopped_at_dir = false;
+    eng->pp_if_counter_stop = false;
+    eng->pp_elif_resume = false;
     eng->cur_src_start = 0u;
     eng->cur_src_end = (uint32_t)eng->src_len;
     eng->inc_stack[0].line_off = 0u;
@@ -5397,6 +5399,8 @@ static bool wf_compile_unit_pooled(WfEngine* eng, const char* path, bool timed)
                         eng->expr_cond_false_lbl = 0u;
                         eng->tile->dyn_line_count = 0u;
                         eng->lex_stopped_at_dir = false;
+                        eng->pp_if_counter_stop = false;
+                        eng->pp_elif_resume = false;
                         eng->hdr_replay_var = NULL;
                         eng->lazy_tile_used = 0u;
                         eng->raw_byte_buf_used = 0u;
