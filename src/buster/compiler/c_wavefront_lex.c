@@ -2453,11 +2453,13 @@ static inline uint32_t wf_if_skip_ws(const uint8_t* s, uint32_t i, uint32_t n)
 // Skips a short-circuited operand up to ")" at depth 0, or to "||" at depth 0 when stop_at_or, or to the end.
 // Returns n + 1 when the operand holds a quote or '?' or leaves a parenthesis open (the caller refuses the line).
 // Single-pass 64B AVX-512 scanner keeps all 10 character compares in k-registers (1 kmovq per 64B).
-static uint32_t wf_if_skip_operand(const uint8_t* s, uint32_t i, uint32_t n, bool stop_at_or)
+// refuse (dep_track) refuses every operand: wf_pp_eval_if_cold then evaluates it, and gcc and clang list a header
+// __has_include finds even in a short-circuited operand, also through a macro (xxhash.h's XXH_HAS_INCLUDE), #5301.
+static uint32_t wf_if_skip_operand(const uint8_t* s, uint32_t i, uint32_t n, bool stop_at_or, bool refuse)
 {
     uint32_t d = 0u;
     uint32_t r = n;
-    bool bad = false;
+    bool bad = refuse;
     bool stop = false;
     const __m512i v_lp = _mm512_set1_epi8('(');
     const __m512i v_rp = _mm512_set1_epi8(')');
@@ -2716,6 +2718,7 @@ static bool wf_if_parse_val(WfEngine* eng, const uint8_t* s, uint32_t* io_i, uin
 
 // Compact flat non-recursive #if/#elif evaluator: handles inline comments, splices,
 // nested (...) groups (depth <= 8), mixed &&/|| precedence with short-circuit, !, defined(X), (X+-N) cmp INT.
+// A unit that writes a depfile leaves a short-circuited line to wf_pp_eval_if_cold (wf_if_skip_operand's refuse).
 BUSTER_WF_WARM_FE
 static bool wf_try_eval_if_flat(WfEngine* eng, const uint8_t* s, uint32_t n, bool* out_true)
 {
@@ -3018,7 +3021,7 @@ static bool wf_try_eval_if_flat(WfEngine* eng, const uint8_t* s, uint32_t n, boo
             if (!stk[sp].and_acc)
             {
                 // Short-circuit &&: skip balanced RHS up to '||', ')' at depth 0, or end of line.
-                i = wf_if_skip_operand(s, i, n, true);
+                i = wf_if_skip_operand(s, i, n, true, eng->dep_track);
                 running = i <= n;
                 after_atom = true;
             }
@@ -3032,7 +3035,7 @@ static bool wf_try_eval_if_flat(WfEngine* eng, const uint8_t* s, uint32_t n, boo
             if (stk[sp].or_acc)
             {
                 // Short-circuit ||: skip balanced RHS up to ')' at depth 0 or end of line.
-                i = wf_if_skip_operand(s, i, n, false);
+                i = wf_if_skip_operand(s, i, n, false, eng->dep_track);
                 running = i <= n;
                 stk[sp].has_atom = true;
                 after_atom = true;

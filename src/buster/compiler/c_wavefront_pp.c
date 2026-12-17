@@ -116,6 +116,71 @@ static uint32_t wf_vfs_arena_copy_str_cold(WfEngine* eng, const uint8_t* data, u
     return off;
 }
 
+// Whether directory dir_idx of the search is a system directory: from the first -isystem one on (#5301).
+static inline bool wf_dep_dir_is_sys(const WfEngine* eng, uint32_t dir_idx)
+{
+    return dir_idx != UINT32_MAX && dir_idx >= eng->inc_sys_start && dir_idx < eng->inc_dir_count;
+}
+
+// Whether a header entered now, found through directory dir_idx, is a system header for -MMD: found in a system
+// directory, or entered from one (the frame on top of the include stack), as clang's FileCharacteristic is.
+static inline bool wf_dep_entry_sys(const WfEngine* eng, uint32_t dir_idx)
+{
+    const int32_t parent = eng->inc_stack[eng->inc_depth].hdr_idx;
+    return wf_dep_dir_is_sys(eng, dir_idx) || (parent >= 0 && eng->hdr_cache[parent].dep_sys);
+}
+
+// Marks hdr_cache entry idx, just created for a header found through dir_idx and not yet pushed, as a system header
+// when wf_dep_entry_sys says so. Only under dep_track, out of the push paths' hot code (#5301).
+BUSTER_WF_COLD
+static void wf_dep_mark_sys_cold(WfEngine* eng, uint32_t idx, uint32_t dir_idx)
+{
+    eng->hdr_cache[idx].dep_sys = wf_dep_entry_sys(eng, dir_idx);
+}
+
+// Records a file the depfile lists although the unit never enters it (#5301): a header `__has_include` found, or one
+// skipped through the VFS because its guard was already defined. gcc and clang list both. Only under dep_track.
+BUSTER_WF_COLD
+static void wf_dep_note_cold(WfEngine* eng, const char* path, uint32_t len, bool sys)
+{
+    if (eng->dep_extra_count >= BUSTER_WF_MAX_DEP_EXTRA)
+    {
+        wf_fail_cold(eng, "depfile dependency list capacity exceeded");
+    }
+    else
+    {
+        uint32_t off = wf_vfs_arena_copy_str_cold(eng, (const uint8_t*)path, len);
+        if (off == 0u)
+        {
+            off = wf_src_arena_copy_str_cold(eng, (const uint8_t*)path, len);
+        }
+        if (off != 0u)
+        {
+            eng->dep_extra[eng->dep_extra_count] = (WfDepExtra){
+                .path_off = off,
+                .path_len = len,
+                .sys = sys ? 1u : 0u,
+            };
+            eng->dep_extra_count += 1u;
+        }
+    }
+}
+
+// A header __has_include found (path, through dir_idx): clang's HasInclude callback classifies it by its directory
+// alone (#5301).
+BUSTER_WF_COLD
+static void wf_dep_note_probe_cold(WfEngine* eng, const char* path, uint32_t dir_idx)
+{
+    wf_dep_note_cold(eng, path, (uint32_t)strlen(path), wf_dep_dir_is_sys(eng, dir_idx));
+}
+
+// A header skipped through its VFS entry ve because its guard was already defined (#5301).
+BUSTER_WF_COLD
+static void wf_dep_note_skipped_cold(WfEngine* eng, const WfVfsEntry* ve)
+{
+    wf_dep_note_cold(eng, (const char*)(eng->src_arena + ve->path_off), ve->path_len, wf_dep_entry_sys(eng, ve->dir_idx));
+}
+
 BUSTER_WF_WARM_FE
 static uint32_t wf_pp_count_newlines_avx512(const uint8_t* p, uint32_t len)
 {
@@ -325,18 +390,14 @@ static __attribute__((noinline)) uint64_t wf_pp_intern_baked_zmm56(
     WfEngine* eng, __m512i vk, uint32_t len)
 {
     const uint32_t hash = wf_t1l_hash_zmm(vk);
-    const uint32_t sl0 = (hash & eng->t1l_mask) << 1;
-    WfT1LongEntry* const el0 = eng->t1_long + sl0;
+    const uint32_t sl0 = hash & eng->t1l_mask;
+    const WfT1LongEntry* const el0 = eng->t1_long + sl0;
     const __m512i vk_g = _mm512_mask_blend_epi64((__mmask8)0x80, vk, _mm512_set1_epi64((long long)((uint64_t)eng->t1_gen << 48)));
     const __m512i vm = _mm512_setr_epi64(-1LL, -1LL, -1LL, -1LL, -1LL, -1LL, -1LL, (long long)UINT64_C(0xffff000000000000));
     uint64_t ret;
     if (__builtin_expect(_mm512_test_epi64_mask(_mm512_xor_si512(_mm512_load_si512((const void*)el0), vk_g), vm) == 0, 1))
     {
         ret = wf_pp_finish_baked(eng, (uint64_t)el0->data | ((uint64_t)el0->kind << 32));
-    }
-    else if (__builtin_expect(_mm512_test_epi64_mask(_mm512_xor_si512(_mm512_load_si512((const void*)(el0 + 1u)), vk_g), vm) == 0, 1))
-    {
-        ret = wf_pp_finish_baked(eng, (uint64_t)el0[1].data | ((uint64_t)el0[1].kind << 32));
     }
     else
     {
@@ -4008,6 +4069,10 @@ static uint32_t wf_hdr_replay_seg_cold(WfEngine* eng, const WfHdrVariant* v, uin
                 .guard_id = 0u,
             };
             wf_hdr_ino_put(eng, nidx, ve->dev, ve->ino);
+            if (__builtin_expect(eng->dep_track, 0))
+            {
+                wf_dep_mark_sys_cold(eng, nidx, ve->dir_idx);
+            }
             if (ve->req_angled)
             {
                 wf_hdr_ang_put(eng, nidx, ve->req_hash);
@@ -5410,69 +5475,127 @@ static WfPpTok wf_pp_paste_pair_cold(WfEngine* eng, const WfPpTok* lhs, const Wf
 // 5. Hide-Set Operations & Iterative Prosser C17 Macro Expander
 // ---------------------------------------------------------------------------
 
-static inline bool wf_pp_hs_contains(const WfEngine* eng, const WfPpTok* t, uint32_t id)
+// A hide set is a run of distinct identifiers in pp_hs_pool, named by a token's hs_off and hs_len. A run of fewer
+// than 255 starts at hs_off and holds hs_len identifiers; hs_len 0 is the empty set, whatever hs_off holds. A longer
+// run has hs_len 255, and hs_off names its descriptor, two words holding its start and its length. Runs grow from
+// the bottom of the pool and descriptors from its top, below the last word, which holds the lowest descriptor's
+// offset. A set that adds identifiers to a run ending at the pool's top extends that run in place, so a nested
+// expansion shares the hide set around it and a chain of any depth costs a word a level (#5372).
+#define BUSTER_WF_HS_LONG 255u
+
+static inline void wf_pp_hs_reset(WfEngine* eng)
 {
-    bool result;
-    bool done = false;
-    const uint32_t n = t->hs_len;
-    if (n == 0u)
+    eng->pp_hs_used = 0u;
+    eng->pp_hs_pool[eng->pp_hs_cap - 1u] = eng->pp_hs_cap - 1u;
+}
+
+// Words free between the runs and the descriptors.
+static inline uint32_t wf_pp_hs_room(const WfEngine* eng)
+{
+    const uint32_t low = eng->pp_hs_pool[eng->pp_hs_cap - 1u];
+    return low > eng->pp_hs_used ? low - eng->pp_hs_used : 0u;
+}
+
+// The run of set (off, len): its start, and its length in *n.
+static inline uint32_t wf_pp_hs_run(const WfEngine* eng, uint32_t off, uint8_t len, uint32_t* n)
+{
+    uint32_t start = off;
+    uint32_t count = len;
+    if (len == BUSTER_WF_HS_LONG)
     {
-        result = false;
+        start = eng->pp_hs_pool[off];
+        count = eng->pp_hs_pool[off + 1u];
+        count = start <= eng->pp_hs_cap && count <= eng->pp_hs_cap - start ? count : 0u;
+    }
+    *n = count;
+    return start;
+}
+
+// Names run (start, n) as a set, with a descriptor from 255 identifiers. Returns false when the pool is full.
+static inline bool wf_pp_hs_name(WfEngine* eng, uint32_t start, uint32_t n, uint32_t* out_off, uint8_t* out_len)
+{
+    bool ok = true;
+    if (__builtin_expect(n < BUSTER_WF_HS_LONG, 1))
+    {
+        *out_off = start;
+        *out_len = (uint8_t)n;
     }
     else
     {
-        const uint32_t* const hs = eng->pp_hs_pool + t->hs_off;
-        for (uint32_t i = 0u; i < n; i += 1u)
+        ok = wf_pp_hs_room(eng) >= 2u;
+        if (ok)
         {
-            if (hs[i] == id)
-            {
-                result = true;
-                done = true;
-                break;
-            }
-        }
-        if (!done)
-        {
-            result = false;
+            const uint32_t d = eng->pp_hs_pool[eng->pp_hs_cap - 1u] - 2u;
+            eng->pp_hs_pool[d] = start;
+            eng->pp_hs_pool[d + 1u] = n;
+            eng->pp_hs_pool[eng->pp_hs_cap - 1u] = d;
+            *out_off = d;
+            *out_len = (uint8_t)BUSTER_WF_HS_LONG;
         }
     }
-    return result;
+    return ok;
+}
+
+static inline bool wf_pp_hs_scan(const uint32_t* ids, uint32_t n, uint32_t id)
+{
+    bool found = false;
+    for (uint32_t i = 0u; i < n && !found; i += 1u)
+    {
+        found = ids[i] == id;
+    }
+    return found;
+}
+
+// Whether id is among ids[0..n), 16 at a time with masked loads.
+static inline bool wf_pp_hs_ids_have(const uint32_t* ids, uint32_t n, uint32_t id)
+{
+    const __m512i v = _mm512_set1_epi32((int)id);
+    bool found = false;
+    for (uint32_t i = 0u; i < n && !found; i += 16u)
+    {
+        const __mmask16 live = (__mmask16)_bzhi_u32(0xffffu, n - i);
+        found = _mm512_mask_cmpeq_epi32_mask(live, _mm512_maskz_loadu_epi32(live, ids + i), v) != 0u;
+    }
+    return found;
+}
+
+static inline bool wf_pp_hs_contains(const WfEngine* eng, const WfPpTok* t, uint32_t id)
+{
+    uint32_t n = 0u;
+    const uint32_t start = wf_pp_hs_run(eng, t->hs_off, t->hs_len, &n);
+    return wf_pp_hs_scan(eng->pp_hs_pool + start, n, id);
 }
 
 BUSTER_WF_WARM_FE
 static void wf_pp_hs_union_add(WfEngine* eng, uint32_t base_off, uint8_t base_len, uint32_t add_id,
                                uint32_t* out_off, uint8_t* out_len)
 {
-    bool done = false;
-    for (uint32_t i = 0u; i < base_len; i += 1u)
+    uint32_t n = 0u;
+    const uint32_t start = wf_pp_hs_run(eng, base_off, base_len, &n);
+    *out_off = base_off;
+    *out_len = base_len;
+    if (!wf_pp_hs_scan(eng->pp_hs_pool + start, n, add_id))
     {
-        if (eng->pp_hs_pool[base_off + i] == add_id)
+        const uint32_t used = eng->pp_hs_used;
+        const bool in_place = start + n == used;
+        const uint32_t need = in_place ? 1u : n + 1u;
+        bool ok = wf_pp_hs_room(eng) >= need;
+        if (ok)
         {
-            *out_off = base_off;
-            *out_len = base_len;
-            done = true;
-            break;
+            const uint32_t nstart = in_place ? start : used;
+            if (!in_place)
+            {
+                memcpy(eng->pp_hs_pool + used, eng->pp_hs_pool + start, (size_t)n * sizeof(uint32_t));
+            }
+            eng->pp_hs_pool[used + need - 1u] = add_id;
+            eng->pp_hs_used = used + need;
+            ok = wf_pp_hs_name(eng, nstart, n + 1u, out_off, out_len);
         }
-    }
-    if (!done)
-    {
-        if (__builtin_expect(base_len >= 63u || eng->pp_hs_used + (uint32_t)base_len + 1u >= eng->pp_hs_cap, 0))
+        if (__builtin_expect(!ok, 0))
         {
             wf_fail_cold(eng, "macro hide-set pool exhausted");
             *out_off = base_off;
             *out_len = base_len;
-        }
-        else
-        {
-            const uint32_t noff = eng->pp_hs_used;
-            for (uint32_t i = 0u; i < base_len; i += 1u)
-            {
-                eng->pp_hs_pool[noff + i] = eng->pp_hs_pool[base_off + i];
-            }
-            eng->pp_hs_pool[noff + base_len] = add_id;
-            eng->pp_hs_used = noff + (uint32_t)base_len + 1u;
-            *out_off = noff;
-            *out_len = (uint8_t)(base_len + 1u);
         }
     }
 }
@@ -5480,7 +5603,7 @@ static void wf_pp_hs_union_add(WfEngine* eng, uint32_t base_off, uint8_t base_le
 static inline __attribute__((always_inline)) void wf_pp_hs_union_add_fast(
     WfEngine* eng, uint32_t base_off, uint8_t base_len, uint32_t add_id, uint32_t* out_off, uint8_t* out_len)
 {
-    if (__builtin_expect(base_len == 0u && eng->pp_hs_used + 1u < eng->pp_hs_cap, 1))
+    if (__builtin_expect(base_len == 0u && wf_pp_hs_room(eng) >= 1u, 1))
     {
         const uint32_t noff = eng->pp_hs_used;
         eng->pp_hs_pool[noff] = add_id;
@@ -5494,6 +5617,8 @@ static inline __attribute__((always_inline)) void wf_pp_hs_union_add_fast(
     }
 }
 
+// The union of two sets: the identifiers of the smaller that the larger lacks, added to the larger's run (in place
+// when it ends at the pool's top, else on a copy). When there are none the larger set is the union.
 BUSTER_WF_WARM_FE
 static void wf_pp_hs_union_two(WfEngine* eng, uint32_t a_off, uint8_t a_len, uint32_t b_off, uint8_t b_len,
                                uint32_t* out_off, uint8_t* out_len)
@@ -5512,115 +5637,105 @@ static void wf_pp_hs_union_two(WfEngine* eng, uint32_t a_off, uint8_t a_len, uin
         }
         else
         {
-            if (b_len == 1u)
+            uint32_t na = 0u;
+            uint32_t nb = 0u;
+            const uint32_t ra = wf_pp_hs_run(eng, a_off, a_len, &na);
+            const uint32_t rb = wf_pp_hs_run(eng, b_off, b_len, &nb);
+            const bool b_big = nb > na;
+            const uint32_t big = b_big ? rb : ra;
+            const uint32_t nbig = b_big ? nb : na;
+            const uint32_t small = b_big ? ra : rb;
+            const uint32_t nsmall = b_big ? na : nb;
+            *out_off = b_big ? b_off : a_off;
+            *out_len = b_big ? b_len : a_len;
+            const uint32_t used = eng->pp_hs_used;
+            const uint32_t room = wf_pp_hs_room(eng);
+            const bool in_place = big + nbig == used;
+            const uint32_t at = in_place ? 0u : nbig;
+            uint32_t m = 0u;
+            bool ok = true;
+            for (uint32_t i = 0u; i < nsmall && ok; i += 1u)
             {
-                wf_pp_hs_union_add(eng, a_off, a_len, eng->pp_hs_pool[b_off], out_off, out_len);
+                const uint32_t id = eng->pp_hs_pool[small + i];
+                if (!wf_pp_hs_ids_have(eng->pp_hs_pool + big, nbig, id))
+                {
+                    ok = at + m + 1u <= room;
+                    if (ok)
+                    {
+                        eng->pp_hs_pool[used + at + m] = id;
+                        m += 1u;
+                    }
+                }
             }
-            else
+            if (ok && m != 0u)
             {
-                if (a_len == 1u)
+                const uint32_t nstart = in_place ? big : used;
+                if (!in_place)
                 {
-                    wf_pp_hs_union_add(eng, b_off, b_len, eng->pp_hs_pool[a_off], out_off, out_len);
+                    memcpy(eng->pp_hs_pool + used, eng->pp_hs_pool + big, (size_t)nbig * sizeof(uint32_t));
                 }
-                else
-                {
-                    uint32_t tmp[64];
-                    uint32_t n = 0u;
-                    for (uint32_t i = 0u; i < a_len && n < 64u; i += 1u)
-                    {
-                        tmp[n++] = eng->pp_hs_pool[a_off + i];
-                    }
-                    bool added = false;
-                    for (uint32_t j = 0u; j < b_len && n < 64u; j += 1u)
-                    {
-                        const uint32_t id = eng->pp_hs_pool[b_off + j];
-                        bool dup = false;
-                        for (uint32_t i = 0u; i < n; i += 1u)
-                        {
-                            if (tmp[i] == id)
-                            {
-                                dup = true;
-                                break;
-                            }
-                        }
-                        if (!dup)
-                        {
-                            tmp[n++] = id;
-                            added = true;
-                        }
-                    }
-                    if (!added)
-                    {
-                        *out_off = a_off;
-                        *out_len = a_len;
-                    }
-                    else
-                    {
-                        if (__builtin_expect(eng->pp_hs_used + n >= eng->pp_hs_cap, 0))
-                        {
-                            wf_fail_cold(eng, "macro hide-set pool exhausted");
-                            *out_off = a_off;
-                            *out_len = a_len;
-                        }
-                        else
-                        {
-                            const uint32_t noff = eng->pp_hs_used;
-                            memcpy(eng->pp_hs_pool + noff, tmp, (size_t)n * sizeof(uint32_t));
-                            eng->pp_hs_used = noff + n;
-                            *out_off = noff;
-                            *out_len = (uint8_t)n;
-                        }
-                    }
-                }
+                eng->pp_hs_used = used + at + m;
+                ok = wf_pp_hs_name(eng, nstart, nbig + m, out_off, out_len);
+            }
+            if (__builtin_expect(!ok, 0))
+            {
+                wf_fail_cold(eng, "macro hide-set pool exhausted");
+                *out_off = a_off;
+                *out_len = a_len;
             }
         }
     }
 }
 
+// (a ∩ b) ∪ {add_id}, the hide set of a function-like expansion (C17 Prosser). Runs with the same start are
+// prefixes of each other, so the shorter is the intersection; otherwise a's identifiers that b holds are written at
+// the pool's top.
 BUSTER_WF_WARM_FE
 static void wf_pp_hs_intersect_add(WfEngine* eng, uint32_t a_off, uint8_t a_len, uint32_t b_off, uint8_t b_len,
                                    uint32_t add_id, uint32_t* out_off, uint8_t* out_len)
 {
-    uint32_t tmp[64];
-    uint32_t n = 0u;
-    for (uint32_t i = 0u; i < a_len && n < 63u; i += 1u)
+    uint32_t na = 0u;
+    uint32_t nb = 0u;
+    const uint32_t ra = wf_pp_hs_run(eng, a_off, a_len, &na);
+    const uint32_t rb = wf_pp_hs_run(eng, b_off, b_len, &nb);
+    if (ra == rb)
     {
-        const uint32_t id = eng->pp_hs_pool[a_off + i];
-        for (uint32_t j = 0u; j < b_len; j += 1u)
-        {
-            if (eng->pp_hs_pool[b_off + j] == id)
-            {
-                tmp[n++] = id;
-                break;
-            }
-        }
-    }
-    bool dup = false;
-    for (uint32_t i = 0u; i < n; i += 1u)
-    {
-        if (tmp[i] == add_id)
-        {
-            dup = true;
-            break;
-        }
-    }
-    if (!dup && n < 64u)
-    {
-        tmp[n++] = add_id;
-    }
-    if (__builtin_expect(eng->pp_hs_used + n >= eng->pp_hs_cap, 0))
-    {
-        wf_fail_cold(eng, "macro hide-set pool exhausted");
-        *out_off = 0u;
-        *out_len = 0u;
+        const bool a_short = na <= nb;
+        wf_pp_hs_union_add(eng, a_short ? a_off : b_off, a_short ? a_len : b_len, add_id, out_off, out_len);
     }
     else
     {
-        const uint32_t noff = eng->pp_hs_used;
-        memcpy(eng->pp_hs_pool + noff, tmp, (size_t)n * sizeof(uint32_t));
-        eng->pp_hs_used = noff + n;
-        *out_off = noff;
-        *out_len = (uint8_t)n;
+        const uint32_t used = eng->pp_hs_used;
+        const uint32_t room = wf_pp_hs_room(eng);
+        uint32_t m = 0u;
+        bool ok = true;
+        for (uint32_t i = 0u; i < na && ok; i += 1u)
+        {
+            const uint32_t id = eng->pp_hs_pool[ra + i];
+            if (id != add_id && wf_pp_hs_ids_have(eng->pp_hs_pool + rb, nb, id))
+            {
+                ok = m + 1u <= room;
+                if (ok)
+                {
+                    eng->pp_hs_pool[used + m] = id;
+                    m += 1u;
+                }
+            }
+        }
+        ok = ok && m + 1u <= room;
+        if (ok)
+        {
+            eng->pp_hs_pool[used + m] = add_id;
+            m += 1u;
+            eng->pp_hs_used = used + m;
+            ok = wf_pp_hs_name(eng, used, m, out_off, out_len);
+        }
+        if (__builtin_expect(!ok, 0))
+        {
+            wf_fail_cold(eng, "macro hide-set pool exhausted");
+            *out_off = 0u;
+            *out_len = 0u;
+        }
     }
 }
 
@@ -5628,7 +5743,7 @@ static inline __attribute__((always_inline)) void wf_pp_hs_intersect_add_fast(
     WfEngine* eng, uint32_t a_off, uint8_t a_len, uint32_t b_off, uint8_t b_len,
     uint32_t add_id, uint32_t* out_off, uint8_t* out_len)
 {
-    if (__builtin_expect((a_len == 0u || b_len == 0u) && eng->pp_hs_used + 1u < eng->pp_hs_cap, 1))
+    if (__builtin_expect((a_len == 0u || b_len == 0u) && wf_pp_hs_room(eng) >= 1u, 1))
     {
         const uint32_t noff = eng->pp_hs_used;
         eng->pp_hs_pool[noff] = add_id;
@@ -5644,7 +5759,7 @@ static inline __attribute__((always_inline)) void wf_pp_hs_intersect_add_fast(
         }
         else
         {
-            if (a_len == 1u && b_len == 1u && eng->pp_hs_used + 2u < eng->pp_hs_cap)
+            if (a_len == 1u && b_len == 1u && wf_pp_hs_room(eng) >= 2u)
             {
                 const uint32_t a0 = eng->pp_hs_pool[a_off];
                 const uint32_t b0 = eng->pp_hs_pool[b_off];
@@ -6020,7 +6135,7 @@ static uint32_t wf_pp_expand_stream_cold(
         const uint32_t scr_cap = eng->pp_work_cap;
 
         // Reset transient hide-set pool per top-level expansion call.
-        eng->pp_hs_used = 0u;
+        wf_pp_hs_reset(eng);
         eng->pp_stream_saw_dynamic = false;
         eng->pp_stream_saw_paste = false;
 
@@ -10638,6 +10753,10 @@ static uint64_t wf_pp_push_fd_cold(WfEngine* eng, int fd, const char* full_path,
                                 .guard_id = 0u,
                             };
                             wf_hdr_ino_put(eng, (uint32_t)cidx, (uint64_t)st.st_dev, (uint64_t)st.st_ino);
+                            if (__builtin_expect(eng->dep_track, 0))
+                            {
+                                wf_dep_mark_sys_cold(eng, (uint32_t)cidx, dir_idx);
+                            }
                         }
                         else
                         {
@@ -10841,6 +10960,12 @@ static uint64_t wf_pp_handle_include_impl_cold(WfEngine* eng, uint64_t q, uint64
                                     if (ve->guard_checked && ve->guard_len > 0u &&
                                         wf_is_macro_defined_src(eng, eng->src + ve->guard_off, ve->guard_len))
                                     {
+                                        // Skipped unread: its guard is already defined, so the unit never enters it.
+                                        // gcc and clang open it and list it.
+                                        if (__builtin_expect(eng->dep_track, 0))
+                                        {
+                                            wf_dep_note_skipped_cold(eng, ve);
+                                        }
                                         result = next;
                                         done = true;
                                         break;
@@ -10893,6 +11018,10 @@ static uint64_t wf_pp_handle_include_impl_cold(WfEngine* eng, uint64_t q, uint64
                                             .guard_id = 0u,
                                         };
                                         wf_hdr_ino_put(eng, (uint32_t)cidx, ve->dev, ve->ino);
+                                        if (__builtin_expect(eng->dep_track, 0))
+                                        {
+                                            wf_dep_mark_sys_cold(eng, (uint32_t)cidx, ve->dir_idx);
+                                        }
                                         if (is_angled)
                                         {
                                             wf_hdr_ang_put(eng, (uint32_t)cidx, nhash);
@@ -11412,7 +11541,12 @@ static int64_t wf_pp_eval_has_query_cold(WfEngine* eng, uint32_t qid, const WfPp
             if (!done)
             {
                 char resolved[1024];
-                result = wf_pp_resolve_include_cold(eng, name, is_angled, is_next, resolved, (uint32_t)sizeof(resolved), NULL) ? 1 : 0;
+                uint32_t dir_idx = UINT32_MAX;
+                result = wf_pp_resolve_include_cold(eng, name, is_angled, is_next, resolved, (uint32_t)sizeof(resolved), &dir_idx) ? 1 : 0;
+                if (__builtin_expect(result != 0 && eng->dep_track, 0))
+                {
+                    wf_dep_note_probe_cold(eng, resolved, dir_idx);
+                }
             }
         }
         else

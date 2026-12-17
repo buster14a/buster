@@ -43,8 +43,14 @@ directories between `-isystem` and `-idirafter` and sets `inc_sys_start` at the 
 **Depfiles** (`wf_cli_write_depfile`): after a unit's object, `-MD`/`-MMD` write one make rule to `-MF`'s file or
 to the object's path with `.d` for its suffix. Its targets are the `-MT`/`-MQ` ones or the object (quoted as `-MQ`
 quotes); its prerequisites are the main file and each entry of the unit's `hdr_cache`, `-include` files among them,
-once each. `-MMD` leaves out headers found in a system directory, or found next to their includer or by absolute
-name inside one (clang also leaves out a user-directory header that a system header includes; this does not).
+then the files the unit lists without entering them (`dep_extra`, `wf_dep_note_cold`): each header `__has_include`
+found, even in an `#if` operand that is already false, and each header skipped through the batch's VFS because its
+guard was already defined, as gcc and clang list both. Each file is listed once. `-MMD` leaves out system headers:
+`hdr_cache`'s `dep_sys` marks a header found in a system directory or entered from a system header (clang's
+`FileCharacteristic`); a `__has_include` hit counts by its directory alone, as clang's `HasInclude` callback does.
+The preamble pool captures and restores `dep_extra` with the rest of the unit's state.
+Every unit of Lua (33), musl (1,336), sqlite3 and RAD's five programs lists clang's files under `-MD` and `-MMD`,
+alone and in a batch (#5301).
 `-MP` adds a phony rule per header. Names are escaped as clang escapes them, and the format is clang 23's, byte
 for byte (`tests/wavefront/driver/check.sh` compares). The rule goes to a temporary file renamed over the depfile;
 a failed compile removes the unit's depfile. In a batch each unit gets its own depfile; `-MF`, `-MT` and `-MQ` are
@@ -346,6 +352,19 @@ compiled them all.
     about once there. The skipped-group scan makes that call between blocks, not inside its event loop, where a
     call kept the loop's state on the stack: on the 9700X `sqlite3.c`'s LEX stage retired 0.17 M more
     instructions with it inside, 0.03 M (0.18%) with it outside, for about 5,500 candidate `#`s in 2,600 groups.
+  - `hide_chain.c` ([#5372](https://github.com/buster14a/buster/issues/5372)): macro chains up to 300 levels deep,
+    object-like and function-like, with `##`, through arguments and in `#if`, each ending in the macro at its top or
+    entered in its middle, which the hide set must still hold. Hide sets are runs of identifiers in `pp_hs_pool`
+    with no size limit (63 before): a run under 255 is named by its start and length, a longer one by a two-word
+    descriptor that descriptors grow down to from the pool's top (`wf_pp_hs_name`). A set that adds to a run ending
+    at the pool's top extends it in place, so a nested expansion shares the hide set around it and a plain chain
+    costs a word a level (`wf_pp_hs_union_add`). A union tests the smaller set against the larger 16 identifiers at
+    a time and writes only what is missing (`wf_pp_hs_union_two`), with no 64-entry buffer to drop identifiers. A
+    `)` token d levels deep in a macro argument still takes a copy of its d-identifier set, so the pool's 131,072
+    words hold about 510 such levels; parentheses fail at 256 before that (#5373). On the 9700X, against
+    `a00a9e09`, Lua's `lvm.c` retired 37 K fewer instructions (21.897 M to 21.860 M), Lua's batch 35 K fewer and
+    `sqlite3.c` 0.9 K more; the gate corpora's objects are unchanged. Parenthesized chains stay below 256 nested
+    parentheses, and `#if` chains use none.
   - `str_subscript.c` (#5343): a subscript of a string literal by an integer constant in a constant
     expression, `"7"[0]`, which clang and gcc fold though C17 6.6 does not require it. Narrow, `L`, `u`, `U`
     and `u8` literals, stringized macro arguments, adjacent pieces and the terminating NUL fold to the element's
@@ -366,6 +385,22 @@ compiled them all.
     gives up returns the values it took before the call is expanded again (`wf_pp_phase2_slow_stop_cold`), and
     the Prosser expander prescans an argument once however many times its parameter is used
     (`WfPpExpFrame.pre_done`). Verified at every tile target from 16 to 80.
+  - `t1l_pp.c` ([#5322](https://github.com/buster14a/buster/issues/5322)): `25–56 B` preprocessor-interned
+    identifiers via `##` token pastes (64 distinct identifiers spanning lengths 25–56), `#define`/`#ifdef`/
+    `#ifndef`/`#undef`/redefine directives, a 40-byte include guard (`t1l_pp_guard.h`), dynamic `__LINE__`
+    macro eviction, within-batch repeat patterns (1-, 4-, 8-, and 12-period), and `>56 B` identifiers.
+    Verified at every tile target from 16 to 80; under ASan, `eng->t1_long` carries a poisoned trailing guard
+    region so any out-of-bounds `T1L` access fails immediately.
+  - `elide.c` ([#5375](https://github.com/buster14a/buster/issues/5375)): values that leave out struct elements'
+    braces, in globals, locals and static locals, from separate tokens and from the lexer's packed byte runs, and GNU
+    empty structs given their braces, alone and as members; verified at every tile target from 16 to 80. Locals are
+    sized: a local unsized array counts one element per value ([#5376](https://github.com/buster14a/buster/issues/5376)).
+    `elide_refuse.c` holds nine forms that give a struct with no named member values without its braces (global, local,
+    static local, nested, an unnamed bit-field, a designator, an undeclared member type as in compiling the unity
+    fragment `assembler.c` alone, and packed runs, global and local); each must be refused within 10 s with clang's
+    `initializer for aggregate with no elements requires explicit braces`. Such a struct's frame took no token, and
+    the enclosing array opened it again without end; `wf_elided_frame_ok_cold` now refuses it where brace elision opens
+    a frame (`wf_init_global_step_cold`, `wf_init_global_raw_bytes_cold` and `wf_init_local_mem_cold`'s two sites). The `san` gate compiles `elide.c` under ASan+UBSan.
 
   ```sh
   tests/wavefront/values/check.sh build/buster-wf-cc
